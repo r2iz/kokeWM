@@ -1,0 +1,1128 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The size modes a move changes, against the headless fixture (the user's request of
+//! 2026-10-07): a drop at the top edge of an output maximizes the window there, with a
+//! preview while the pointer is at the edge; a maximized window dragged by its title bar, with
+//! Mod, or by its client goes back to its own size under the pointer and moves on.
+
+use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Scale120, Size, Transform};
+use koke_policy::contract::{
+    ChangeReason, Command, Event, FractionRect, GroupDecl, GroupId, HeadIdentity, PolicyWindowId,
+    SnapEdge, SnapResult, SnapTrigger, SnapZone, SnapZoneId, WindowState,
+};
+
+use crate::app::policy::bridge::Effect;
+use crate::config::{CONFIG_FILE, ModContext};
+use crate::input::{InputEvent, OutputId};
+use crate::testkit::client::{
+    ClientToplevel, DecorationMode, ShmContents, TestClient, ToplevelConfigure,
+};
+use crate::testkit::fixture::Fixture;
+use crate::testkit::input_codes::{BTN_LEFT, BTN_RIGHT, KEY_DOWN, KEY_LEFTMETA};
+use crate::wm::WindowId;
+use crate::wm::ops::{WindowMode, WmOp};
+
+fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect<f64, GlobalLogical> {
+    Rect::new(Point::new(x, y), Size::new(w, h).expect("a valid size")).expect("a valid rect")
+}
+
+/// The fixture's only window.
+fn only_window(fixture: &Fixture) -> WindowId {
+    let windows = fixture.state().windows();
+    assert_eq!(windows.len(), 1, "one window");
+    windows.iter().map(|(id, _)| id).next().expect("one window")
+}
+
+/// Where the only window's frame is, as the window manager has it.
+fn window_rect(fixture: &Fixture) -> Rect<f64, GlobalLogical> {
+    let world = fixture.state().windows().world();
+    assert_eq!(world.windows.len(), 1, "one mapped window");
+    world.windows[0].rect
+}
+
+fn mode(fixture: &Fixture) -> Option<WindowMode> {
+    fixture.state().windows().mode(only_window(fixture))
+}
+
+/// Maps a 64x48 window (decorated by kokeWM if `decorated`) of a new client, and moves it
+/// to (`x`, `y`). Its activation configure is acknowledged.
+fn window_at(
+    mut fixture: Fixture,
+    decorated: bool,
+    (x, y): (f64, f64),
+) -> (Fixture, TestClient, ClientToplevel) {
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = client.create_toplevel_without_commit().expect("a toplevel");
+    if decorated {
+        client
+            .decorate(toplevel, Some(DecorationMode::Server))
+            .expect("a decoration");
+    }
+    client.commit(toplevel).expect("the initial commit");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    client.ack_configure_and_attach(toplevel).expect("mapped");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let id = only_window(&fixture);
+    let size = window_rect(&fixture).size();
+    fixture
+        .state_mut()
+        .apply_effect(Effect::Wm(WmOp::Place(id, rect(x, y, size.w(), size.h()))));
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    if client.is_configured(toplevel) {
+        client.ack_configure_and_attach(toplevel).expect("acked");
+    }
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    (fixture, client, toplevel)
+}
+
+/// The configure `toplevel` received last, with its serial.
+fn last_configure(client: &TestClient, toplevel: ClientToplevel) -> (u32, ToplevelConfigure) {
+    *client
+        .configures(toplevel)
+        .last()
+        .expect("a configure was received")
+}
+
+/// Acknowledges the configure `toplevel` received last and commits a buffer of the size it
+/// asked for (`frame`: less kokeWM's decoration).
+fn take_configure(fixture: &mut Fixture, client: &mut TestClient, toplevel: ClientToplevel) {
+    let (serial, configure) = last_configure(client, toplevel);
+    let (width, height) = configure.size;
+    client.ack_configure(toplevel, serial).expect("acked");
+    client
+        .attach_shm(toplevel, ShmContents::SizedPattern { width, height })
+        .expect("committed");
+    fixture.roundtrip(client).expect("a roundtrip");
+}
+
+/// Maximizes the only window as Mod+Up does, and lets its client take the size.
+fn maximize(fixture: &mut Fixture, client: &mut TestClient, toplevel: ClientToplevel) {
+    let id = only_window(fixture);
+    fixture
+        .state_mut()
+        .apply_effect(Effect::Wm(WmOp::SetMode(id, WindowMode::Maximized)));
+    fixture.roundtrip(client).expect("a roundtrip");
+    assert!(last_configure(client, toplevel).1.maximized);
+    take_configure(fixture, client, toplevel);
+    assert_eq!(mode(fixture), Some(WindowMode::Maximized));
+}
+
+/// Presses `button` at `from` with Mod (Super) held, moves the pointer through `path`, and
+/// leaves the button down.
+fn mod_press(fixture: &mut Fixture, button: u32, from: (f64, f64), path: &[(f64, f64)]) {
+    fixture.key(KEY_LEFTMETA, true);
+    fixture.pointer_at(from.0, from.1);
+    fixture.button(button, true);
+    fixture.key(KEY_LEFTMETA, false);
+    for &(x, y) in path {
+        fixture.pointer_at(x, y);
+    }
+}
+
+/// The preview that output `id` shows, if any: the area a drop now would fill.
+fn preview(fixture: &mut Fixture, id: OutputId) -> Option<Rect<f64, GlobalLogical>> {
+    fixture
+        .state_mut()
+        .scene_for(id)
+        .snap_preview
+        .map(|preview| preview.rect)
+}
+
+fn policy_window(id: WindowId) -> PolicyWindowId {
+    let (index, generation) = id.parts();
+    PolicyWindowId { index, generation }
+}
+
+/// What the policy was told of moves and resizes: that they started, and the size mode of
+/// the window and where its frame was when they ended.
+fn told(fixture: &Fixture) -> Vec<(&'static str, WindowState, (f64, f64))> {
+    fixture
+        .state()
+        .policy_events()
+        .iter()
+        .filter_map(|e| match e {
+            Event::InteractiveStarted { .. } => Some(("started", WindowState::Normal, (0.0, 0.0))),
+            Event::WindowChanged {
+                reason: ChangeReason::Interactive,
+                info,
+                ..
+            } => Some(("ended", info.state, (info.rect.x, info.rect.y))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The user's request: a window dropped against the top edge of an output fills that
+/// output's usable area, there even while most of the window is still on the other output
+/// (its own output then). A preview shows the area while the pointer is at the edge, on that
+/// output only. The policy is told once the window is there; Mod+Down takes the window back
+/// to where the move began.
+#[test]
+fn a_window_dropped_at_the_top_edge_is_maximized_on_that_output() {
+    let fixture = Fixture::two_outputs().expect("a fixture");
+    let (mut fixture, mut client, toplevel) = window_at(fixture, false, (1200.0, 300.0));
+    let [left, right] = fixture.output_ids()[..] else {
+        panic!("two outputs");
+    };
+
+    // Held 60 px from its left edge: 55 px of it stay on the left output.
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (1260.0, 310.0),
+        &[(1270.0, 100.0), (1285.0, 3.0)],
+    );
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(window_rect(&fixture), rect(1225.0, -7.0, 64.0, 48.0));
+    let id = only_window(&fixture);
+    assert_eq!(
+        fixture.state().window_output(id),
+        Some(left),
+        "its own output"
+    );
+    assert_eq!(
+        preview(&mut fixture, right),
+        Some(rect(1280.0, 0.0, 1280.0, 800.0))
+    );
+    assert_eq!(
+        preview(&mut fixture, left),
+        None,
+        "on the right output only"
+    );
+
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(preview(&mut fixture, right), None, "gone with the drop");
+    let (_, asked) = last_configure(&client, toplevel);
+    assert!(asked.maximized);
+    assert_eq!(asked.size, (1280, 800));
+    assert_eq!(
+        window_rect(&fixture),
+        rect(1225.0, -7.0, 64.0, 48.0),
+        "nothing moves before the client takes the size"
+    );
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(window_rect(&fixture), rect(1280.0, 0.0, 1280.0, 800.0));
+    assert_eq!(mode(&fixture), Some(WindowMode::Maximized));
+    assert_eq!(client.entered_output_names(toplevel), ["fixture-2"]);
+    assert_eq!(
+        told(&fixture),
+        [
+            ("started", WindowState::Normal, (0.0, 0.0)),
+            ("ended", WindowState::Maximized, (1280.0, 0.0)),
+        ]
+    );
+
+    fixture.key_combo(&[KEY_LEFTMETA, KEY_DOWN]);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(last_configure(&client, toplevel).1.size, (64, 48));
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(
+        window_rect(&fixture),
+        rect(1200.0, 300.0, 64.0, 48.0),
+        "back where the move began"
+    );
+}
+
+/// The preview goes when the pointer leaves the edge, and a drop away from it only moves the
+/// window.
+#[test]
+fn a_window_dropped_away_from_the_top_edge_only_moves() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    let output = fixture.output_id();
+    let configures = client.configures(toplevel).len();
+
+    mod_press(&mut fixture, BTN_LEFT, (110.0, 110.0), &[(300.0, 5.0)]);
+    assert_eq!(
+        preview(&mut fixture, output),
+        Some(rect(0.0, 0.0, 1280.0, 800.0))
+    );
+    fixture.pointer_at(300.0, 200.0);
+    assert_eq!(preview(&mut fixture, output), None);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    assert_eq!(window_rect(&fixture), rect(290.0, 190.0, 64.0, 48.0));
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+    assert_eq!(
+        client.configures(toplevel).len(),
+        configures,
+        "no configure"
+    );
+}
+
+/// m4-plan E10: the preview looks as config.toml's `[effects.snap_preview]` says,
+/// premultiplied: Wayfire's `#8080FF80` with a border of `#404080CC` 3 pixels wide by
+/// default, and another after a reload that sets one, from the pointer's next motion.
+#[test]
+fn the_preview_looks_as_the_configuration_says() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let (mut fixture, _client, _toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    fixture
+        .state_mut()
+        .start_config(Some(dir.path().to_owned()), ModContext::Tty);
+    let output = fixture.output_id();
+    mod_press(&mut fixture, BTN_LEFT, (110.0, 110.0), &[(300.0, 5.0)]);
+    let look = |fixture: &mut Fixture| {
+        let preview = fixture
+            .state_mut()
+            .scene_for(output)
+            .snap_preview
+            .expect("a preview");
+        (
+            preview.color.components(),
+            preview.border.components(),
+            preview.border_width,
+        )
+    };
+    let premultiplied = |[r, g, b, a]: [u8; 4]| {
+        let a = f32::from(a) / 255.0;
+        [r, g, b]
+            .map(|c| f32::from(c) / 255.0 * a)
+            .into_iter()
+            .chain([a])
+            .collect::<Vec<_>>()
+    };
+    let (color, border, width) = look(&mut fixture);
+    assert_eq!(color.to_vec(), premultiplied([0x80, 0x80, 0xFF, 0x80]));
+    assert_eq!(border.to_vec(), premultiplied([0x40, 0x40, 0x80, 0xCC]));
+    assert_eq!(width, 3.0);
+
+    std::fs::write(
+        dir.path().join(CONFIG_FILE),
+        "[effects.snap_preview]\ncolor = \"#FF000080\"\nborder = \"#00FF00\"\nborder_width = 1\n",
+    )
+    .expect("written");
+    fixture.state_mut().reload_config().expect("reloaded");
+    fixture.pointer_at(301.0, 5.0);
+    let (color, border, width) = look(&mut fixture);
+    assert_eq!(color.to_vec(), premultiplied([0xFF, 0, 0, 0x80]));
+    assert_eq!(border.to_vec(), premultiplied([0, 0xFF, 0, 0xFF]));
+    assert_eq!(width, 1.0);
+}
+
+/// A press near the top edge that the pointer hardly leaves (a click on a title bar at the
+/// top of the screen) does not maximize the window.
+#[test]
+fn a_drag_that_has_not_gone_far_does_not_snap() {
+    let (mut fixture, mut client, _toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 0.0));
+    let output = fixture.output_id();
+
+    mod_press(&mut fixture, BTN_LEFT, (110.0, 5.0), &[(115.0, 3.0)]);
+    assert_eq!(preview(&mut fixture, output), None);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+    assert_eq!(window_rect(&fixture), rect(105.0, -2.0, 64.0, 48.0));
+}
+
+/// The policy ends the move while the preview shows: the preview goes, and the release that
+/// follows maximizes nothing.
+#[test]
+fn a_cancelled_move_takes_the_preview_away_and_does_not_snap() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    let output = fixture.output_id();
+    let configures = client.configures(toplevel).len();
+
+    mod_press(&mut fixture, BTN_LEFT, (110.0, 110.0), &[(300.0, 5.0)]);
+    assert!(preview(&mut fixture, output).is_some());
+    let id = only_window(&fixture);
+    fixture
+        .state_mut()
+        .apply_effect(Effect::CancelInteractive(id));
+    assert_eq!(preview(&mut fixture, output), None);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+    assert_eq!(window_rect(&fixture), rect(290.0, -5.0, 64.0, 48.0));
+    assert_eq!(client.configures(toplevel).len(), configures);
+}
+
+/// The window goes while the preview shows: the preview goes with it.
+#[test]
+fn the_preview_goes_with_the_window() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    let output = fixture.output_id();
+
+    mod_press(&mut fixture, BTN_LEFT, (110.0, 110.0), &[(300.0, 5.0)]);
+    assert!(preview(&mut fixture, output).is_some());
+    client.destroy_toplevel(toplevel).expect("destroyed");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    assert_eq!(preview(&mut fixture, output), None);
+    fixture.button(BTN_LEFT, false);
+}
+
+/// The output the preview shows on goes while the pointer stays: no other output shows it,
+/// and the drop maximizes nothing.
+#[test]
+fn a_drop_after_the_previews_output_went_does_not_snap() {
+    let fixture = Fixture::two_outputs().expect("a fixture");
+    let (mut fixture, mut client, toplevel) = window_at(fixture, false, (1400.0, 300.0));
+    let [left, right] = fixture.output_ids()[..] else {
+        panic!("two outputs");
+    };
+
+    mod_press(&mut fixture, BTN_LEFT, (1410.0, 310.0), &[(1600.0, 5.0)]);
+    assert!(preview(&mut fixture, right).is_some());
+    fixture.remove_output(right);
+    assert_eq!(preview(&mut fixture, left), None);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+    assert!(!last_configure(&client, toplevel).1.maximized);
+}
+
+/// The session pauses (a VT switch) while the preview shows: the buttons go up there, but
+/// that is not the user's drop (as for a drag between clients, B5): the move ends where it
+/// is, maximizing nothing, and the preview goes.
+#[test]
+fn a_move_ended_by_a_pause_does_not_snap() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    let output = fixture.output_id();
+    let configures = client.configures(toplevel).len();
+
+    mod_press(&mut fixture, BTN_LEFT, (110.0, 110.0), &[(300.0, 5.0)]);
+    assert!(preview(&mut fixture, output).is_some());
+    fixture.inject(InputEvent::PointerReset);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    assert_eq!(preview(&mut fixture, output), None);
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+    assert_eq!(window_rect(&fixture), rect(290.0, -5.0, 64.0, 48.0));
+    assert_eq!(client.configures(toplevel).len(), configures);
+}
+
+/// The session locks while the preview shows: the lock takes the pointer's grab away, which
+/// is not the user's drop either.
+#[test]
+fn a_move_ended_by_the_lock_does_not_snap() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    let mut locker = fixture.connect().expect("a lock client");
+    let configures = client.configures(toplevel).len();
+
+    mod_press(&mut fixture, BTN_LEFT, (110.0, 110.0), &[(300.0, 5.0)]);
+    locker.lock_session().expect("a lock");
+    fixture.roundtrip(&mut locker).expect("a roundtrip");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+    assert_eq!(window_rect(&fixture), rect(290.0, -5.0, 64.0, 48.0));
+    assert_eq!(client.configures(toplevel).len(), configures);
+}
+
+/// The pointer at the top of an output with another output right above it goes on into that
+/// one: that edge does not snap (the top of the output above does).
+#[test]
+fn the_top_edge_under_another_output_does_not_snap() {
+    let mut fixture = Fixture::two_outputs().expect("a fixture");
+    let [top, below] = fixture.output_ids()[..] else {
+        panic!("two outputs");
+    };
+    let frame = OutputFrame::new(
+        Point::new(0, 800),
+        Size::new(1280, 800).expect("a valid size"),
+        Scale120::from_wire(120).expect("a valid scale"),
+        Transform::Normal,
+    )
+    .expect("a valid output frame");
+    fixture.change_output_of(below, frame);
+    let (mut fixture, mut client, _toplevel) = window_at(fixture, false, (100.0, 1000.0));
+
+    mod_press(&mut fixture, BTN_LEFT, (110.0, 1010.0), &[(300.0, 805.0)]);
+    assert_eq!(preview(&mut fixture, below), None);
+    assert_eq!(preview(&mut fixture, top), None);
+    fixture.pointer_at(300.0, 3.0);
+    assert_eq!(
+        preview(&mut fixture, top),
+        Some(rect(0.0, 0.0, 1280.0, 800.0))
+    );
+    fixture.pointer_at(300.0, 805.0);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+    assert_eq!(window_rect(&fixture), rect(290.0, 795.0, 64.0, 48.0));
+}
+
+/// The user's request: a maximized window dragged by its title bar goes back to its own
+/// size once the pointer went 10 px, held where the pointer held it (as far across, as far
+/// down from its top), and moves on. It stays where it is until its client takes the size:
+/// the restored window shows where the pointer is when it comes, not where it was asked for.
+#[test]
+fn a_maximized_window_dragged_by_its_title_bar_goes_back_to_its_size_under_the_pointer() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), true, (200.0, 150.0));
+    maximize(&mut fixture, &mut client, toplevel);
+    assert_eq!(window_rect(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
+    let configures = client.configures(toplevel).len();
+
+    fixture.pointer_at(640.0, 16.0);
+    fixture.button(BTN_LEFT, true);
+    fixture.pointer_at(645.0, 20.0);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(
+        client.configures(toplevel).len(),
+        configures,
+        "not 10 px yet"
+    );
+    assert_eq!(mode(&fixture), Some(WindowMode::Maximized));
+
+    fixture.pointer_at(640.0, 40.0);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let (_, asked) = last_configure(&client, toplevel);
+    assert!(!asked.maximized);
+    assert_eq!(asked.size, (64, 48), "the size it had");
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+    fixture.pointer_at(700.0, 60.0);
+    assert_eq!(
+        window_rect(&fixture),
+        rect(0.0, 0.0, 1280.0, 800.0),
+        "it waits for its client"
+    );
+
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(
+        window_rect(&fixture),
+        rect(665.0, 44.0, 70.0, 79.0),
+        "half across and 16 px down, under the pointer"
+    );
+    fixture.pointer_at(800.0, 100.0);
+    assert_eq!(window_rect(&fixture), rect(765.0, 84.0, 70.0, 79.0));
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    assert_eq!(window_rect(&fixture), rect(765.0, 84.0, 70.0, 79.0));
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+    let id = policy_window(only_window(&fixture));
+    let ended: Vec<&Event> = fixture
+        .state()
+        .policy_events()
+        .iter()
+        .filter(|e| {
+            matches!(
+                e,
+                Event::WindowChanged {
+                    reason: ChangeReason::Interactive,
+                    ..
+                }
+            )
+        })
+        .collect();
+    let [Event::WindowChanged { info, .. }] = ended[..] else {
+        panic!("one end: {ended:?}");
+    };
+    assert_eq!(
+        (info.id, info.state, info.rect.x, info.rect.y),
+        (id, WindowState::Normal, 765.0, 84.0)
+    );
+}
+
+/// Mod+drag takes a maximized window out of its maximize too. Held deeper than the restored
+/// window is tall, the pointer holds it as far down its height.
+#[test]
+fn a_maximized_window_dragged_with_mod_goes_back_to_its_size_under_the_pointer() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    maximize(&mut fixture, &mut client, toplevel);
+
+    mod_press(&mut fixture, BTN_LEFT, (320.0, 400.0), &[(320.0, 420.0)]);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(last_configure(&client, toplevel).1.size, (64, 48));
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(
+        window_rect(&fixture),
+        rect(304.0, 396.0, 64.0, 48.0),
+        "a quarter across, half down"
+    );
+
+    fixture.pointer_at(340.0, 430.0);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(window_rect(&fixture), rect(324.0, 406.0, 64.0, 48.0));
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+}
+
+/// A client that draws its own title bar asks to move its maximized window from a press on
+/// it: the window goes back to its size under the pointer as well.
+#[test]
+fn a_client_moves_its_maximized_window_out_of_the_maximize() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    maximize(&mut fixture, &mut client, toplevel);
+
+    fixture.pointer_at(640.0, 10.0);
+    fixture.button(BTN_LEFT, true);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    client.request_move(toplevel).expect("a request");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    fixture.pointer_at(640.0, 30.0);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    take_configure(&mut fixture, &mut client, toplevel);
+    fixture.button(BTN_LEFT, false);
+
+    assert_eq!(window_rect(&fixture), rect(608.0, 20.0, 64.0, 48.0));
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+}
+
+/// A client that leaves its maximize itself as it asks to move its window: the window, at
+/// the size its client took, goes under the pointer once the pointer went 10 px, and
+/// follows it.
+#[test]
+fn a_window_whose_client_leaves_the_maximize_itself_follows_the_pointer() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    maximize(&mut fixture, &mut client, toplevel);
+
+    fixture.pointer_at(640.0, 10.0);
+    fixture.button(BTN_LEFT, true);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    client.request_move(toplevel).expect("a request");
+    client.unset_maximized(toplevel).expect("a request");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+    assert_eq!(window_rect(&fixture), rect(100.0, 100.0, 64.0, 48.0));
+
+    fixture.pointer_at(640.0, 30.0);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(window_rect(&fixture), rect(608.0, 20.0, 64.0, 48.0));
+    fixture.pointer_at(650.0, 40.0);
+    assert_eq!(window_rect(&fixture), rect(618.0, 30.0, 64.0, 48.0));
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(window_rect(&fixture), rect(618.0, 30.0, 64.0, 48.0));
+}
+
+/// A press and release that the pointer does not take 10 px leaves a maximized window as it
+/// is.
+#[test]
+fn a_click_on_a_maximized_window_leaves_it_maximized() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), true, (100.0, 100.0));
+    maximize(&mut fixture, &mut client, toplevel);
+    let configures = client.configures(toplevel).len();
+
+    fixture.drag((640.0, 16.0), (646.0, 22.0));
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    assert_eq!(mode(&fixture), Some(WindowMode::Maximized));
+    assert_eq!(window_rect(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
+    assert_eq!(client.configures(toplevel).len(), configures);
+}
+
+/// A client that does not take its own size within the batch's 100 ms: the window follows
+/// the pointer at the size it has, held as it was held.
+#[test]
+fn a_maximized_window_whose_client_does_not_answer_follows_the_pointer_after_100_ms() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    maximize(&mut fixture, &mut client, toplevel);
+
+    mod_press(&mut fixture, BTN_LEFT, (640.0, 400.0), &[(640.0, 420.0)]);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    fixture.pointer_at(650.0, 430.0);
+    assert_eq!(window_rect(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
+
+    let deadline = fixture.state().txn_deadline().expect("a batch waits");
+    fixture.state_mut().apply_due_batches(deadline);
+    assert_eq!(window_rect(&fixture), rect(10.0, 30.0, 1280.0, 800.0));
+    fixture.pointer_at(660.0, 440.0);
+    assert_eq!(window_rect(&fixture), rect(20.0, 40.0, 1280.0, 800.0));
+    fixture.button(BTN_LEFT, false);
+}
+
+/// A client that takes its own size after the batch's 100 ms: the window, which followed the
+/// pointer at its maximized size, goes under the pointer at the size it took, held as it
+/// was held, and follows the pointer from there.
+#[test]
+fn a_maximized_window_whose_client_answers_late_goes_under_the_pointer_at_its_size() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    maximize(&mut fixture, &mut client, toplevel);
+
+    mod_press(&mut fixture, BTN_LEFT, (640.0, 400.0), &[(640.0, 420.0)]);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let deadline = fixture.state().txn_deadline().expect("a batch waits");
+    fixture.state_mut().apply_due_batches(deadline);
+    fixture.pointer_at(660.0, 440.0);
+    assert_eq!(window_rect(&fixture), rect(20.0, 40.0, 1280.0, 800.0));
+
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(
+        window_rect(&fixture),
+        rect(628.0, 416.0, 64.0, 48.0),
+        "half across and half down, under the pointer"
+    );
+    fixture.pointer_at(670.0, 450.0);
+    assert_eq!(window_rect(&fixture), rect(638.0, 426.0, 64.0, 48.0));
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(window_rect(&fixture), rect(638.0, 426.0, 64.0, 48.0));
+}
+
+/// A client that leaves its maximize itself as it asks to move its window, and takes its
+/// size only after the pointer went 10 px: the window does not jump to where its client's
+/// request put it, and goes under the pointer at the size it took.
+#[test]
+fn a_window_whose_client_leaves_the_maximize_late_goes_under_the_pointer_at_its_size() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    maximize(&mut fixture, &mut client, toplevel);
+
+    fixture.pointer_at(640.0, 10.0);
+    fixture.button(BTN_LEFT, true);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    client.request_move(toplevel).expect("a request");
+    client.unset_maximized(toplevel).expect("a request");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    fixture.pointer_at(640.0, 30.0);
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+    assert_eq!(
+        window_rect(&fixture),
+        rect(608.0, 20.0, 64.0, 48.0),
+        "half across and 10 px down, under the pointer"
+    );
+
+    fixture.pointer_at(650.0, 40.0);
+    assert_eq!(window_rect(&fixture), rect(618.0, 30.0, 64.0, 48.0));
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(window_rect(&fixture), rect(618.0, 30.0, 64.0, 48.0));
+}
+
+/// A window with no place of its own to go back to (its client left the maximize itself),
+/// dragged back to the top edge: from that maximize it goes back to where it came out of the
+/// first one, not to where it was dropped (its top above the output's).
+#[test]
+fn a_window_with_no_place_to_go_back_to_goes_back_where_it_came_out_of_the_maximize() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    maximize(&mut fixture, &mut client, toplevel);
+
+    fixture.pointer_at(640.0, 10.0);
+    fixture.button(BTN_LEFT, true);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    client.request_move(toplevel).expect("a request");
+    client.unset_maximized(toplevel).expect("a request");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    take_configure(&mut fixture, &mut client, toplevel);
+    fixture.pointer_at(640.0, 30.0);
+    assert_eq!(window_rect(&fixture), rect(608.0, 20.0, 64.0, 48.0));
+    fixture.pointer_at(700.0, 5.0);
+    assert_eq!(window_rect(&fixture), rect(668.0, -5.0, 64.0, 48.0));
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(window_rect(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
+
+    fixture.key_combo(&[KEY_LEFTMETA, KEY_DOWN]);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(window_rect(&fixture), rect(608.0, 20.0, 64.0, 48.0));
+}
+
+/// Dropped before its client took its size, the window comes where the pointer left the
+/// maximize.
+#[test]
+fn a_maximized_window_dropped_before_it_has_its_size_comes_where_it_left() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    maximize(&mut fixture, &mut client, toplevel);
+
+    mod_press(&mut fixture, BTN_LEFT, (640.0, 400.0), &[(640.0, 420.0)]);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    take_configure(&mut fixture, &mut client, toplevel);
+
+    assert_eq!(window_rect(&fixture), rect(608.0, 396.0, 64.0, 48.0));
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+}
+
+/// Dragged out of its maximize and back against the top edge, a window is maximized again,
+/// and Mod+Down still takes it back to where it was before the first maximize.
+#[test]
+fn a_window_dragged_out_and_back_to_the_top_goes_back_where_it_was_first() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    maximize(&mut fixture, &mut client, toplevel);
+
+    mod_press(&mut fixture, BTN_LEFT, (640.0, 400.0), &[(640.0, 420.0)]);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    take_configure(&mut fixture, &mut client, toplevel);
+    fixture.pointer_at(640.0, 5.0);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(last_configure(&client, toplevel).1.size, (1280, 800));
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(window_rect(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
+
+    fixture.key_combo(&[KEY_LEFTMETA, KEY_DOWN]);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(window_rect(&fixture), rect(100.0, 100.0, 64.0, 48.0));
+}
+
+/// A fullscreen window is not moved, and a maximized one is not resized.
+#[test]
+fn fullscreen_windows_do_not_move_and_maximized_ones_do_not_resize() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    maximize(&mut fixture, &mut client, toplevel);
+    let configures = client.configures(toplevel).len();
+    mod_press(&mut fixture, BTN_RIGHT, (640.0, 400.0), &[(300.0, 300.0)]);
+    fixture.button(BTN_RIGHT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(window_rect(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
+    assert_eq!(client.configures(toplevel).len(), configures);
+
+    let id = only_window(&fixture);
+    fixture
+        .state_mut()
+        .apply_effect(Effect::Wm(WmOp::SetMode(id, WindowMode::Fullscreen)));
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    take_configure(&mut fixture, &mut client, toplevel);
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (640.0, 400.0),
+        &[(640.0, 500.0), (900.0, 600.0)],
+    );
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    assert_eq!(window_rect(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
+    assert_eq!(mode(&fixture), Some(WindowMode::Fullscreen));
+    assert_eq!(told(&fixture), [], "nothing started");
+}
+
+/// A snap zone of the policy's along `edge` of every output, taking `to`, 10 px deep with
+/// corners of 100 px, snapping at inner edges too.
+fn zone(id: u32, edge: SnapEdge, to: SnapResult) -> SnapZone {
+    SnapZone {
+        id: SnapZoneId(id),
+        outputs: Vec::new(),
+        trigger: SnapTrigger {
+            edge,
+            depth: 10.0,
+            corner: 100.0,
+            inner_edges: true,
+        },
+        result: to,
+        transition: None,
+    }
+}
+
+fn half_left() -> SnapResult {
+    SnapResult::Rect(FractionRect {
+        x: 0.0,
+        y: 0.0,
+        width: 0.5,
+        height: 1.0,
+    })
+}
+
+/// The policy (a host of version 2, in one batch) declares `zones`.
+fn declare_zones(fixture: &mut Fixture, zones: Vec<SnapZone>) {
+    fixture
+        .state_mut()
+        .apply_commands(vec![Command::DeclareSnapZones(zones)], 2);
+}
+
+/// The zone the policy was told the last move's drop snapped to.
+fn snapped_zone(fixture: &Fixture) -> Option<Option<SnapZoneId>> {
+    fixture
+        .state()
+        .policy_events()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::WindowChanged {
+                reason: ChangeReason::Interactive,
+                snap_zone,
+                ..
+            } => Some(*snap_zone),
+            _ => None,
+        })
+}
+
+/// ADR-022 decision 11: a drop in the policy's zone at the left edge puts the window on the
+/// left half of the usable area, at its own size mode, tiled at the edges it touches; the
+/// policy is told the zone; moved again, it goes back to its size under the pointer.
+#[test]
+fn a_window_dropped_in_a_zone_snaps_to_its_part_and_back() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (300.0, 300.0));
+    declare_zones(&mut fixture, vec![zone(4, SnapEdge::Left, half_left())]);
+    let output = fixture.output_id();
+
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (310.0, 310.0),
+        &[(100.0, 300.0), (3.0, 400.0)],
+    );
+    assert_eq!(
+        preview(&mut fixture, output),
+        Some(rect(0.0, 0.0, 640.0, 800.0))
+    );
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let (_, asked) = last_configure(&client, toplevel);
+    assert_eq!(asked.size, (640, 800));
+    assert!(!asked.maximized);
+    assert_eq!(
+        client.tiled(toplevel),
+        [true, false, true, true],
+        "left, top, bottom"
+    );
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(window_rect(&fixture), rect(0.0, 0.0, 640.0, 800.0));
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+    assert_eq!(snapped_zone(&fixture), Some(Some(SnapZoneId(4))));
+
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (320.0, 10.0),
+        &[(340.0, 30.0), (360.0, 60.0)],
+    );
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let (_, asked) = last_configure(&client, toplevel);
+    assert_eq!(asked.size, (64, 48), "its own size again");
+    assert_eq!(client.tiled(toplevel), [false; 4]);
+    take_configure(&mut fixture, &mut client, toplevel);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(snapped_zone(&fixture), Some(None));
+    assert_eq!(
+        window_rect(&fixture).size(),
+        Size::new(64.0, 48.0).expect("a size")
+    );
+}
+
+/// ADR-022 decision 11: the policy's empty declaration snaps nowhere, not even at the top.
+#[test]
+fn no_zones_declared_snap_nowhere() {
+    let (mut fixture, mut client, _toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    declare_zones(&mut fixture, Vec::new());
+    let output = fixture.output_id();
+
+    mod_press(&mut fixture, BTN_LEFT, (110.0, 110.0), &[(300.0, 5.0)]);
+    assert_eq!(preview(&mut fixture, output), None);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+    assert_eq!(snapped_zone(&fixture), Some(None));
+}
+
+/// kokeWM's own zone at the top maximizes, and the policy is told its id (0), once the window
+/// is where it snapped.
+#[test]
+fn kokewms_own_zone_is_told_by_its_id() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (100.0, 100.0));
+    mod_press(&mut fixture, BTN_LEFT, (110.0, 110.0), &[(300.0, 5.0)]);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert!(last_configure(&client, toplevel).1.maximized);
+    assert_eq!(snapped_zone(&fixture), None, "not there yet");
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(snapped_zone(&fixture), Some(Some(SnapZoneId(0))));
+}
+
+/// m4-stage2-freeze 7.1: a window dragged onto another output goes into the group that
+/// output shows (not hidden on its way), and the policy is told so.
+#[test]
+fn a_window_dropped_on_another_output_joins_its_group() {
+    let fixture = Fixture::two_outputs().expect("a fixture");
+    let (mut fixture, mut client, _toplevel) = window_at(fixture, false, (100.0, 100.0));
+    let id = only_window(&fixture);
+    group_per_output(&mut fixture, id);
+
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (110.0, 110.0),
+        &[(800.0, 200.0), (1500.0, 300.0)],
+    );
+    assert!(
+        fixture.state().windows().is_shown(id),
+        "shown while dragged"
+    );
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    assert!(fixture.state().windows().is_shown(id));
+    let world = fixture.state_mut().policy_world_now();
+    assert_eq!(world.windows[0].group, Some(GroupId(2)));
+    assert_eq!(told_group(&fixture), Some(Some(GroupId(2))));
+}
+
+/// The group the policy was told the window of the last move or resize is in when it ended.
+fn told_group(fixture: &Fixture) -> Option<Option<GroupId>> {
+    fixture
+        .state()
+        .policy_events()
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Event::WindowChanged {
+                info,
+                reason: ChangeReason::Interactive,
+                ..
+            } => Some(info.group),
+            _ => None,
+        })
+}
+
+/// m4-stage2-freeze 7.1 (CP-M4-2 K4-1): a window snapped on another output joins the group
+/// that output showed at the drop (the dropped output's group then, as WF's; a switch of that
+/// output while the window is on its way does not change it: CP-M4-3 Q2-4), once it gets
+/// there, though most of it was still on the output it came from at the drop: in a zone of
+/// the policy's or at the top edge, whether its client takes the size (`answers`) or the
+/// batch's 100 ms pass. The policy is told so once it is there.
+fn a_window_snapped_on_another_output_joins_its_group(zones: Option<Vec<SnapZone>>, answers: bool) {
+    let fixture = Fixture::two_outputs().expect("a fixture");
+    let (mut fixture, mut client, toplevel) = window_at(fixture, false, (1200.0, 300.0));
+    let [_, right] = fixture.output_ids()[..] else {
+        panic!("two outputs");
+    };
+    let id = only_window(&fixture);
+    let at_top = zones.is_none();
+    if let Some(zones) = zones {
+        declare_zones(&mut fixture, zones);
+    }
+    group_per_output(&mut fixture, id);
+
+    // Held 60 px from its left edge: most of it stays on the left output.
+    let drop = if at_top {
+        (1285.0, 3.0)
+    } else {
+        (1283.0, 400.0)
+    };
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (1260.0, 310.0),
+        &[(1270.0, 350.0), drop],
+    );
+    assert!(preview(&mut fixture, right).is_some());
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert!(
+        fixture.state().windows().is_shown(id),
+        "shown where it was until it is placed"
+    );
+    if answers {
+        take_configure(&mut fixture, &mut client, toplevel);
+    } else {
+        let deadline = fixture.state().txn_deadline().expect("a batch waits");
+        fixture.state_mut().apply_due_batches(deadline);
+    }
+
+    assert_eq!(window_rect(&fixture).left(), 1280.0, "on the right output");
+    assert_eq!(
+        fixture.state().windows().group(id),
+        fixture.state().windows().shown_group(right)
+    );
+    assert!(fixture.state().windows().shown_at(id).is_some(), "shown");
+    let world = fixture.state_mut().policy_world_now();
+    assert_eq!(world.windows[0].group, Some(GroupId(2)));
+    assert_eq!(told_group(&fixture), Some(Some(GroupId(2))));
+}
+
+#[test]
+fn a_window_snapped_in_a_zone_on_another_output_joins_its_group() {
+    let zones = || Some(vec![zone(4, SnapEdge::Left, half_left())]);
+    a_window_snapped_on_another_output_joins_its_group(zones(), true);
+    a_window_snapped_on_another_output_joins_its_group(zones(), false);
+}
+
+#[test]
+fn a_window_maximized_on_another_output_joins_its_group() {
+    a_window_snapped_on_another_output_joins_its_group(None, true);
+    a_window_snapped_on_another_output_joins_its_group(None, false);
+}
+
+/// The policy (a host of version 2) declares group 1 on the left output and group 2 on the
+/// right one, and puts window `id` in group 1.
+fn group_per_output(fixture: &mut Fixture, id: WindowId) {
+    let [left, right] = fixture.output_ids()[..] else {
+        panic!("two outputs");
+    };
+    let group = |n: u32, on: &str| GroupDecl {
+        id: GroupId(n),
+        name: String::new(),
+        output: Some(HeadIdentity {
+            make: String::new(),
+            model: String::new(),
+            serial: String::new(),
+            connector: on.into(),
+        }),
+        cell: None,
+    };
+    fixture.state_mut().apply_commands(
+        vec![
+            Command::DeclareGroups(vec![group(1, "fixture-1"), group(2, "fixture-2")]),
+            Command::SetGroup {
+                id: policy_window(id),
+                group: Some(GroupId(1)),
+            },
+        ],
+        2,
+    );
+    assert_eq!(
+        fixture.state().windows().shown_group(left),
+        Some(crate::wm::groups::GroupId(1))
+    );
+    assert_eq!(
+        fixture.state().windows().shown_group(right),
+        Some(crate::wm::groups::GroupId(2))
+    );
+}
+
+/// Note 3 (2026-11-16): a snapped window that goes fullscreen is no longer snapped, and
+/// leaves fullscreen back on the part it was snapped to, at that size (not tiled).
+#[test]
+fn a_snapped_window_leaves_fullscreen_back_on_its_part() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (300.0, 300.0));
+    declare_zones(&mut fixture, vec![zone(4, SnapEdge::Left, half_left())]);
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (310.0, 310.0),
+        &[(100.0, 300.0), (3.0, 400.0)],
+    );
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(window_rect(&fixture), rect(0.0, 0.0, 640.0, 800.0));
+
+    client.set_fullscreen(toplevel).expect("a request");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(window_rect(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
+
+    client.unset_fullscreen(toplevel).expect("a request");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let (_, asked) = last_configure(&client, toplevel);
+    assert_eq!(asked.size, (640, 800), "the size of its part");
+    assert!(!asked.fullscreen);
+    assert_eq!(client.tiled(toplevel), [false; 4]);
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(window_rect(&fixture), rect(0.0, 0.0, 640.0, 800.0));
+    assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+}

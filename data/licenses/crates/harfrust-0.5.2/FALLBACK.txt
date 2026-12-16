@@ -1,0 +1,24 @@
+harfrust 0.5.2: the LICENSE of harfrust 0.12.0, a later release of the same repository
+(taken, by inference, as 0.5.2's too: see Source), and HarfBuzz's COPYING.
+
+License: MIT AND MIT-Modern-Variant
+
+Why: the published crate declares license = "MIT" but holds no license file, names no
+authors and has no copyright line in its files; its README says HarfRust is a port of
+HarfBuzz, which is under the Old MIT license, that it started as a fork of RustyBuzz, and
+that HarfRust is under the MIT license.
+
+Source:
+- LICENSE: the LICENSE file of the crate harfrust 0.12.0 (crates.io, in the local cargo
+  registry; Cargo.lock does not hold it), unchanged. It is the MIT text with two copyright
+  lines, "Copyright (c) HarfBuzz developers" and "Copyright (c) 2020 Yevhenii Reizner". The
+  Cargo.toml of both releases declares repository harfbuzz/harfrust and no authors, and the
+  README of both says HarfRust started as a fork of RustyBuzz. That this LICENSE also
+  covers 0.5.2, holders included, is an inference from the same repository's later
+  release, not checked against 0.5.2 upstream. Before, this fallback held an MIT text
+  kokeWM wrote with no copyright line.
+- COPYING-HarfBuzz: /usr/share/licenses/harfbuzz/COPYING of Arch's harfbuzz package
+  (15.2.0-1), unchanged: the notice of the code HarfRust was ported from.
+
+Not checked against the upstream repository: the bundle is built offline, from what is on
+this disk.

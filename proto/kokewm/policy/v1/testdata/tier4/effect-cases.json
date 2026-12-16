@@ -1,0 +1,732 @@
+{
+ "about": "Sample 2 (m7-stage4-freeze 4): a Reset, then an effect of two atoms and its four cases (the default package's zoom, standing for EFFECT_ZOOM, with a reach of 16), and four of a wrong shape, each refused alone as the effect's (EFFECT, INVALID, its id; the app keeps the one of that id before): three cases for two atoms, two cases of one mask, two values of one channel, a continuing effect bound to a channel no case drives. Then the first forgotten (no body). koke-policy checks the shape; the app applies the batch (E5).",
+ "direction": "from_policy",
+ "version": 4,
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "resetDeclarations": {}
+     },
+     {
+      "declareEffect": {
+       "id": {
+        "value": 1
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_OPEN",
+         "EFFECT_KIND_CLOSE"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_DURATION"
+            },
+            {
+             "config": "animations.open.duration_ms"
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ]
+         },
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_DURATION"
+            },
+            {
+             "config": "animations.open.duration_ms"
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ],
+          "mask": 1
+         },
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_DURATION"
+            },
+            {
+             "config": "animations.open.duration_ms"
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ],
+          "mask": 2
+         },
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_DURATION"
+            },
+            {
+             "config": "animations.open.duration_ms"
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ],
+          "mask": 3
+         }
+        ],
+        "input": "EFFECT_INPUT_WINDOW",
+        "atoms": [
+         "EFFECT_ATOM_HAS_TARGET",
+         "EFFECT_ATOM_DIALOG"
+        ],
+        "reach": 16
+       },
+       "defaultPackage": true,
+       "standsFor": "EFFECT_ZOOM"
+      }
+     },
+     {
+      "declareEffect": {
+       "id": {
+        "value": 2
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_OPEN",
+         "EFFECT_KIND_CLOSE"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_DURATION"
+            },
+            {
+             "config": "animations.open.duration_ms"
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ]
+         },
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_DURATION"
+            },
+            {
+             "config": "animations.open.duration_ms"
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ],
+          "mask": 1
+         },
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_DURATION"
+            },
+            {
+             "config": "animations.open.duration_ms"
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ],
+          "mask": 2
+         }
+        ],
+        "input": "EFFECT_INPUT_WINDOW",
+        "atoms": [
+         "EFFECT_ATOM_HAS_TARGET",
+         "EFFECT_ATOM_DIALOG"
+        ]
+       }
+      }
+     },
+     {
+      "declareEffect": {
+       "id": {
+        "value": 3
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_OPEN",
+         "EFFECT_KIND_CLOSE"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_DURATION"
+            },
+            {
+             "config": "animations.open.duration_ms"
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ],
+          "mask": 1
+         },
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_DURATION"
+            },
+            {
+             "config": "animations.open.duration_ms"
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ],
+          "mask": 1
+         }
+        ],
+        "input": "EFFECT_INPUT_WINDOW",
+        "atoms": [
+         "EFFECT_ATOM_HAS_TARGET"
+        ]
+       }
+      }
+     },
+     {
+      "declareEffect": {
+       "id": {
+        "value": 4
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_OPEN",
+         "EFFECT_KIND_CLOSE"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_DURATION"
+            },
+            {
+             "config": "animations.open.duration_ms"
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           },
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_WINDOW"
+       }
+      }
+     },
+     {
+      "declareEffect": {
+       "id": {
+        "value": 5
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_MOVE"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_DURATION"
+            },
+            {
+             "config": "animations.open.duration_ms"
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_WINDOW",
+        "bindings": [
+         {
+          "channel": {
+           "look": "EFFECT_LOOK_SCALE"
+          },
+          "source": "UI_INTERACTION_WINDOW_DRAG",
+          "component": "UI_INPUT_COMPONENT_X",
+          "stages": [
+           {
+            "map": {
+             "in0": 0,
+             "in1": 100,
+             "out0": 0,
+             "out1": 1
+            }
+           }
+          ]
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "declareEffect": {
+       "id": {
+        "value": 1
+       }
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "refused": [
+    {
+     "kind": "EFFECT",
+     "reason": "INVALID",
+     "index": 2,
+     "slot": null,
+     "declared_id": 2
+    },
+    {
+     "kind": "EFFECT",
+     "reason": "INVALID",
+     "index": 3,
+     "slot": null,
+     "declared_id": 3
+    },
+    {
+     "kind": "EFFECT",
+     "reason": "INVALID",
+     "index": 4,
+     "slot": null,
+     "declared_id": 4
+    },
+    {
+     "kind": "EFFECT",
+     "reason": "INVALID",
+     "index": 5,
+     "slot": null,
+     "declared_id": 5
+    }
+   ],
+   "effects": [
+    "reset",
+    {
+     "declare": 1,
+     "kinds": 2,
+     "atoms": 2,
+     "cases": 4,
+     "reach": 16.0,
+     "default_package": true,
+     "stands_for": "ZOOM"
+    },
+    {
+     "refused": 2
+    },
+    {
+     "refused": 3
+    },
+    {
+     "refused": 4
+    },
+    {
+     "refused": 5
+    }
+   ]
+  },
+  {
+   "read": "commands",
+   "effects": [
+    {
+     "forget": 1
+    }
+   ]
+  }
+ ]
+}

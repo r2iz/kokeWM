@@ -1,0 +1,66 @@
+   Compiling koke-gpu v0.1.0 (~/git/kokeWM/crates/koke-gpu)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.38s
+────────────
+ Nextest run ID d93322e7-57ba-4d3d-b8ef-281a971c348d with nextest profile: default
+    Starting 1 test across 1 binary (1 test skipped)
+       START [         ] (1/1) koke-gpu::spike_gate spike_gate_all_modifiers
+
+running 1 test
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_MANGOHUD_overlay_x86_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_optimus" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_present" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_anti_lag" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_device_select" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+device syncval-self-test: "Intel(R) Arc(tm) A770 Graphics (DG2)", "Intel open-source Mesa driver" "Mesa 26.2.3-arch1.1", Vulkan 1.4.354
+[syncval-self-test ERROR VALIDATION] SYNC-HAZARD-WRITE-AFTER-WRITE: vkCmdFillBuffer(): WRITE_AFTER_WRITE hazard detected. vkCmdFillBuffer writes to dstBuffer VkBuffer 0x140000000014, which was previously written by another vkCmdFillBuffer command. 
+No sufficient synchronization is present to ensure that a write (VK_ACCESS_2_TRANSFER_WRITE_BIT) at VK_PIPELINE_STAGE_2_CLEAR_BIT does not conflict with a prior write of the same type at the same stage.
+Buffer access region: {
+  offset = 0
+  size = 256
+}
+
+synchronization validation self-test: 1 SYNC-HAZARD of 1 validation messages
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_MANGOHUD_overlay_x86_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_optimus" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_present" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_anti_lag" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_device_select" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+device A: "Intel(R) Arc(tm) A770 Graphics (DG2)", "Intel open-source Mesa driver" "Mesa 26.2.3-arch1.1", Vulkan 1.4.354
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_MANGOHUD_overlay_x86_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_optimus" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_present" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_anti_lag" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_device_select" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+device B: "Intel(R) Arc(tm) A770 Graphics (DG2)", "Intel open-source Mesa driver" "Mesa 26.2.3-arch1.1", Vulkan 1.4.354
+heavy pass: 317902 iterations x 4096 invocations take 17.334342ms (target 20ms, limit 5ms, shader limit 2097152)
+
+thread 'spike_gate_all_modifiers' (2198350) panicked at crates/koke-gpu/tests/spike_gate.rs:1194:13:
+the calibrated heavy pass takes 17.334342ms, not less than 5ms
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test spike_gate_all_modifiers ... FAILED
+
+failures:
+
+failures:
+    spike_gate_all_modifiers
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.20s
+
+        FAIL [   0.208s] (1/1) koke-gpu::spike_gate spike_gate_all_modifiers
+  Cancelling due to test failure: 
+────────────
+     Summary [   0.209s] 1 test run: 0 passed, 1 failed, 1 skipped
+        FAIL [   0.208s] (1/1) koke-gpu::spike_gate spike_gate_all_modifiers
+error: test run failed

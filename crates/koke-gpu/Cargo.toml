@@ -1,0 +1,41 @@
+[package]
+name = "koke-gpu"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# `pub mod testing`: GpuTestEnv, TestBuffers (GBM), FdHistogram, SecondDevice, GpuSlot.
+testing = ["dep:gbm"]
+# Builds the GPU test binaries. A GPU is then required; run them through scripts/check-gpu.sh.
+gpu-tests = ["testing"]
+
+[dependencies]
+koke-resource.workspace = true
+ash.workspace = true
+gpu-allocator.workspace = true
+rustix = { workspace = true, features = ["fs", "mm", "event"] }
+thiserror.workspace = true
+tracing.workspace = true
+
+gbm = { workspace = true, optional = true }
+
+[dev-dependencies]
+koke-gpu = { path = ".", features = ["testing"] }
+gbm.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+tracing-subscriber.workspace = true
+
+[[test]]
+name = "gpu_tests"
+required-features = ["gpu-tests"]
+
+[[test]]
+name = "spike_gate"
+required-features = ["gpu-tests"]
+
+[lints]
+workspace = true

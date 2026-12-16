@@ -1,0 +1,63 @@
+kinds Open Close; atoms ; input Window; reach 0; bindings 0; fallback -
+case 0
+  value Alpha (Fraction): from s0 to s1, from the trigger, else Timed { Duration = 00:00:00.3000000, Curve = Bezier { X1 = 0, Y1 = 0.544, X2 = 0.44, Y2 = 1 } }
+  outputs DrawnLeft DrawnTop DrawnRight DrawnBottom Alpha
+  start inputs start Showing, start RestLeft, start RestTop, start RestRight, start RestBottom
+  slots 6: f64 f64 f64 f64 f64 f64; inputs 5
+  entry start: 40 instructions
+    r0 = input 0
+    r1 = const.f64 0
+    r2 = ne.bool r0 r1
+    r3 = const.f64 1
+    r4 = select.f64 r2 r1 r3
+    r5 = select.f64 r2 r3 r1
+    r6 = input 1
+    r7 = input 2
+    r8 = input 3
+    r9 = input 4
+    r10 = sub.f64 r8 r6
+    r11 = const.f64 2
+    r12 = sub.f64 r9 r7
+    r13 = lt.bool r11 r12
+    r14 = div.f64 r11 r12
+    r15 = select.f64 r13 r14 r3
+    r16 = sub.f64 r3 r15
+    r17 = mul.f64 r1 r16
+    r18 = sub.f64 r3 r17
+    r19 = eq.bool r18 r3
+    r20 = mul.f64 r12 r18
+    r21 = div.f64 r10 r11
+    r22 = add.f64 r6 r21
+    r23 = div.f64 r12 r11
+    r24 = add.f64 r7 r23
+    r25 = sub.f64 r22 r21
+    r26 = div.f64 r20 r11
+    r27 = sub.f64 r24 r26
+    r28 = add.f64 r25 r10
+    r29 = add.f64 r27 r20
+    r30 = select.f64 r19 r6 r25
+    r31 = select.f64 r19 r7 r27
+    r32 = select.f64 r19 r8 r28
+    r33 = select.f64 r19 r9 r29
+    store.f64 s0 <- r4
+    store.f64 s1 <- r5
+    store.f64 s2 <- r30
+    store.f64 s3 <- r31
+    store.f64 s4 <- r32
+    store.f64 s5 <- r33
+  frame inputs driven 0, start output 2, start output 3, start output 4, start output 5
+  slots 5: f64 f64 f64 f64 f64; inputs 5
+  entry frame: 13 instructions
+    r0 = const.f64 0
+    r1 = const.f64 1
+    r2 = input 0
+    r3 = input 1
+    r4 = input 2
+    r5 = input 3
+    r6 = input 4
+    r7 = clamp.f64 r2 r0 r1
+    store.f64 s0 <- r3
+    store.f64 s1 <- r4
+    store.f64 s2 <- r5
+    store.f64 s3 <- r6
+    store.f64 s4 <- r7

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 1e8cf05181d2eb9e6bcd4cc1ced97855d26f0925ec11924c4dba525d84bfd3e6 # shrinks to curve = CubicBezier(CubicBezier { x1: 0.0, y1: 0.0, x2: 0.58, y2: 1.0 }), from = 0.0, to = 0.0, new_to = -427.0440188510981, length_ms = 100, at = 0.0

@@ -1,0 +1,28 @@
+[package]
+name = "koke-dbus"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Test support: a fake MutterBackend, a MutterHandle whose notices a test reads, and
+# SleepDelays made of a test's fds (kokewm-core's testkit turns it on). Never in the product
+# build (check-deps.sh).
+testing = []
+
+[dependencies]
+zbus.workspace = true
+async-channel.workspace = true
+async-io.workspace = true
+# Receiving a message's fds close-on-exec (bus_socket; J-6846): zbus's own recvmsg does not.
+rustix = { workspace = true, features = ["net"] }
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+koke-dbus = { path = ".", features = ["testing"] }
+
+[lints]
+workspace = true

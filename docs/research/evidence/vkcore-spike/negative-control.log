@@ -1,0 +1,42 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.04s
+────────────
+ Nextest run ID 699c4f27-ff13-400d-b862-56e5f8fb1ea1 with nextest profile: default
+    Starting 1 test across 1 binary (1 test skipped)
+       START [         ] (1/1) koke-gpu::spike_gate spike_gate_negative_control
+
+running 1 test
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_MANGOHUD_overlay_x86_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_optimus" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_present" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_anti_lag" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_device_select" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+device A: "Intel(R) Arc(tm) A770 Graphics (DG2)", "Intel open-source Mesa driver" "Mesa 26.2.3-arch1.1", Vulkan 1.4.354
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_MANGOHUD_overlay_x86_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_optimus" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_present" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_anti_lag" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_device_select" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+device B: "Intel(R) Arc(tm) A770 Graphics (DG2)", "Intel open-source Mesa driver" "Mesa 26.2.3-arch1.1", Vulkan 1.4.354
+heavy pass: 319438 iterations x 4096 invocations take 17.627866ms (target 20ms, limit 100ms, shader limit 2097152)
+case 4_TILED/ARGB8888/RENDERING: target planes [(0, 256)]
+case 4_TILED/ARGB8888/RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED/ARGB8888/RENDERING: frame 1 opaque texels exact 1024/1024
+case 4_TILED/ARGB8888/RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED/ARGB8888/RENDERING: frame 2 opaque texels exact 1024/1024
+case 4_TILED/ARGB8888/RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it false; heavy read 16.467672ms, done before A's frame 2 completed false
+negative control attempt 1: B's heavy read saw 256 frame-2 pixels
+test spike_gate_negative_control ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.21s
+
+        PASS [   0.214s] (1/1) koke-gpu::spike_gate spike_gate_negative_control
+────────────
+     Summary [   0.215s] 1 test run: 1 passed, 1 skipped

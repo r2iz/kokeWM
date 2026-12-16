@@ -1,0 +1,49 @@
+{
+ "about": "Sample 11's to_policy half (m7-stage4-freeze 4; F stage 1's CONTRACT; the from_policy half is unknown-enum-from-policy-tier4): ShaderRejected events whose reason is no value of ShaderRejection (99) or UNSPECIFIED (0, which proto3 does not write: the reason is absent on the wire and reads as 0): the host drops each whole event (BadEnum; the SDK's mapping gives no event), as version 3's sample 11; then a ShaderRejected it reads. kokeWM does not send them.",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "event": {
+    "shaderRejected": {
+     "key": "xmWe8yFxMMroO7VSSrIAWJ91KABzKbucp7WiVx7EjBo=",
+     "reason": 99,
+     "log": "a later reason"
+    }
+   }
+  },
+  {
+   "event": {
+    "shaderRejected": {
+     "key": "xmWe8yFxMMroO7VSSrIAWJ91KABzKbucp7WiVx7EjBo=",
+     "reason": "SHADER_REJECTION_UNSPECIFIED"
+    }
+   }
+  },
+  {
+   "event": {
+    "shaderRejected": {
+     "key": "xmWe8yFxMMroO7VSSrIAWJ91KABzKbucp7WiVx7EjBo=",
+     "reason": "SHADER_REJECTION_LOOP",
+     "log": "a loop is left"
+    }
+   }
+  }
+ ],
+ "expect": [
+  {
+   "error": "BadEnum ShaderRejected.reason 99"
+  },
+  {
+   "error": "BadEnum ShaderRejected.reason 0"
+  },
+  {
+   "event": {
+    "shader_rejected": {
+     "reason": "LOOP",
+     "key": true,
+     "log": "a loop is left"
+    }
+   }
+  }
+ ]
+}

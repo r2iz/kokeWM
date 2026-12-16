@@ -1,0 +1,269 @@
+{
+ "about": "Welcome (version 3), the whole World (2 windows, 2 outputs), then Request.toplevel six times: activate, close, set_minimized(true), set_maximized(false), set_fullscreen(true, output 2) and set_fullscreen(false), each read as the taskbar's request of its kind, window and output (none included).",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "welcome": {
+    "protocolVersion": 3
+   }
+  },
+  {
+   "fullState": {
+    "serial": 1,
+    "outputs": [
+     {
+      "id": {
+       "value": 1
+      },
+      "identity": {
+       "connector": "DP-1"
+      },
+      "rect": {
+       "width": 1920,
+       "height": 1080,
+       "x": 0
+      },
+      "usable": {
+       "width": 1920,
+       "height": 1080,
+       "x": 0
+      },
+      "scale": 1,
+      "powered": true
+     },
+     {
+      "id": {
+       "value": 2
+      },
+      "identity": {
+       "connector": "DP-2"
+      },
+      "rect": {
+       "width": 1920,
+       "height": 1080,
+       "x": 1920
+      },
+      "usable": {
+       "width": 1920,
+       "height": 1080,
+       "x": 1920
+      },
+      "scale": 1,
+      "powered": true
+     }
+    ],
+    "windows": [
+     {
+      "id": {
+       "index": 1,
+       "generation": 1
+      },
+      "appId": "foot",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "output": {
+       "value": 1
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     },
+     {
+      "id": {
+       "index": 2,
+       "generation": 1
+      },
+      "appId": "foot",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "output": {
+       "value": 1
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ],
+    "stack": [
+     {
+      "index": 1,
+      "generation": 1
+     },
+     {
+      "index": 2,
+      "generation": 1
+     }
+    ],
+    "keyboardOwnerKind": "OWNER_KIND_NONE"
+   }
+  },
+  {
+   "request": {
+    "seq": 1,
+    "budgetMs": 100,
+    "toplevel": {
+     "id": {
+      "index": 1,
+      "generation": 1
+     },
+     "action": {
+      "activate": {}
+     }
+    }
+   }
+  },
+  {
+   "request": {
+    "seq": 2,
+    "budgetMs": 100,
+    "toplevel": {
+     "id": {
+      "index": 1,
+      "generation": 1
+     },
+     "action": {
+      "close": {}
+     }
+    }
+   }
+  },
+  {
+   "request": {
+    "seq": 3,
+    "budgetMs": 100,
+    "toplevel": {
+     "id": {
+      "index": 1,
+      "generation": 1
+     },
+     "action": {
+      "setMinimized": true
+     }
+    }
+   }
+  },
+  {
+   "request": {
+    "seq": 4,
+    "budgetMs": 100,
+    "toplevel": {
+     "id": {
+      "index": 1,
+      "generation": 1
+     },
+     "action": {
+      "setMaximized": false
+     }
+    }
+   }
+  },
+  {
+   "request": {
+    "seq": 5,
+    "budgetMs": 100,
+    "toplevel": {
+     "id": {
+      "index": 1,
+      "generation": 1
+     },
+     "action": {
+      "setFullscreen": {
+       "fullscreen": true,
+       "output": {
+        "value": 2
+       }
+      }
+     }
+    }
+   }
+  },
+  {
+   "request": {
+    "seq": 6,
+    "budgetMs": 100,
+    "toplevel": {
+     "id": {
+      "index": 1,
+      "generation": 1
+     },
+     "action": {
+      "setFullscreen": {
+       "fullscreen": false
+      }
+     }
+    }
+   }
+  }
+ ],
+ "expect": [
+  {
+   "welcome": 3
+  },
+  {
+   "world": {
+    "windows": 2,
+    "outputs": 2
+   }
+  },
+  {
+   "request": {
+    "seq": 1,
+    "kind": "toplevel",
+    "window": "1.1",
+    "action": "activate",
+    "value": null,
+    "output": null
+   }
+  },
+  {
+   "request": {
+    "seq": 2,
+    "kind": "toplevel",
+    "window": "1.1",
+    "action": "close",
+    "value": null,
+    "output": null
+   }
+  },
+  {
+   "request": {
+    "seq": 3,
+    "kind": "toplevel",
+    "window": "1.1",
+    "action": "set_minimized",
+    "value": true,
+    "output": null
+   }
+  },
+  {
+   "request": {
+    "seq": 4,
+    "kind": "toplevel",
+    "window": "1.1",
+    "action": "set_maximized",
+    "value": false,
+    "output": null
+   }
+  },
+  {
+   "request": {
+    "seq": 5,
+    "kind": "toplevel",
+    "window": "1.1",
+    "action": "set_fullscreen",
+    "value": true,
+    "output": 2
+   }
+  },
+  {
+   "request": {
+    "seq": 6,
+    "kind": "toplevel",
+    "window": "1.1",
+    "action": "set_fullscreen",
+    "value": false,
+    "output": null
+   }
+  }
+ ]
+}

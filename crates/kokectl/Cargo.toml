@@ -1,0 +1,21 @@
+[package]
+name = "kokectl"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+koke-ipc.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+# The tests' lines of the event stream, and the names of its kinds.
+serde_json.workspace = true
+# net: the tests' kokeWM that takes no connections (a listener with a full backlog).
+rustix = { workspace = true, features = ["net"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true

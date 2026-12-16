@@ -1,0 +1,175 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "GPL-3.0-or-later"
+publish = false
+repository = "https://github.com/sim1222/kokeWM"
+description = "A floating Wayland compositor in Rust on Smithay, with its own Vulkan renderer and an out-of-process C# policy host"
+
+[workspace.dependencies]
+# Internal crates
+koke-time = { path = "crates/koke-time" }
+koke-timing = { path = "crates/koke-timing" }
+koke-geom = { path = "crates/koke-geom" }
+koke-anim = { path = "crates/koke-anim" }
+# M7 E0 (ADR-007, M7 E0 addendum; m7-plan 4.3): the intermediate form (KIR1) and its solver.
+koke-ir = { path = "crates/koke-ir" }
+koke-color = { path = "crates/koke-color" }
+koke-resource = { path = "crates/koke-resource" }
+koke-gpu = { path = "crates/koke-gpu" }
+koke-render = { path = "crates/koke-render" }
+koke-policy = { path = "crates/koke-policy" }
+koke-ipc = { path = "crates/koke-ipc" }
+kokewm-core = { path = "crates/kokewm-core" }
+koke-dbus = { path = "crates/koke-dbus" }
+koke-pipewire = { path = "crates/koke-pipewire" }
+# M6 (m6-plan 3 の 25, 3 の 26; ADR-031 decisions 2-5): the UI tree (U1, U2) and its text (U3).
+koke-ui = { path = "crates/koke-ui" }
+koke-text = { path = "crates/koke-text" }
+
+# Smithay is pinned to an upstream master revision (ADR-002). Features are
+# selected by the crates that use it, never here, so that no member inherits
+# backend features by accident.
+smithay = { git = "https://github.com/Smithay/smithay.git", rev = "24647fc8d00131eb7f388efed26e35ea316b0018", default-features = false }
+
+# Vulkan (koke-gpu only; and kokewm-core's WSI test client, a dev-dependency: m5b-plan E1).
+# ash is the same version as Smithay's; gpu-allocator's
+# default features would pull in d3d12 / metal.
+ash = { version = "=0.38.0", default-features = false, features = ["loaded", "debug", "std"] }
+gpu-allocator = { version = "=0.28.0", default-features = false, features = ["vulkan", "std"] }
+# Test buffers of koke-gpu's `testing` feature. Smithay's backend_gbm pulls gbm
+# in as a normal dependency of kokewm-core on its own.
+gbm = { version = "=0.18.0", default-features = false }
+
+# OS interfaces. Each crate selects its rustix features.
+rustix = "1.1.5"
+nix = { version = "0.31.3", default-features = false, features = ["signal"] }
+
+# Event loop and the host connection of the nested backend. Same versions as Smithay.
+calloop = "0.14.5"
+calloop-wayland-source = "0.4.1"
+wayland-client = "0.31.15"
+# client: nested backend. server: the fake host of testkit. staging: fractional-scale.
+# unstable: xdg-decoration.
+wayland-protocols = { version = "0.32.13", features = ["client", "server", "staging", "unstable"] }
+
+# M4 (ADR-007, M4 addendum; m4-plan 3 の 13): koke-geom's projective maps, inside koke-geom
+# only. The package is Smithay's (already in Cargo.lock); no new package resolves.
+glam = "0.33.11"
+
+anyhow = "1.0.104"
+thiserror = "2.0.21"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi", "env-filter"] }
+# Pinned with the drm 0.14.1 that Smithay uses (kokewm-core's AUTH_MAGIC check).
+drm-ffi = "=0.9.1"
+
+# M2 (ADR-007, M2 addendum; resolved offline). Each crate opts in; the check-deps.sh tables
+# say which may. xcursor, toml and serde: kokewm-core (cursor themes, config.toml and
+# outputs.toml). prost: koke-policy's wire. serde and serde_json: koke-ipc. prost-build: a
+# dev-dependency of koke-policy only (a test regenerates the committed code and compares).
+# prost-types (M4 V8; already in the lock through prost-build): a dev-dependency of
+# koke-policy only (a test reads the frozen descriptors of the contract's stages).
+xcursor = "0.3.11"
+toml = "1.1.6"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
+prost = "0.14.4"
+prost-build = "0.14.4"
+prost-types = "0.14.4"
+
+# M3 (ADR-007, M3-0 addendum 2; resolved offline): the sha256 of each file of the defaults
+# kokewm-core copies (core/defaults, K2).
+sha2 = { version = "0.11.0", default-features = false }
+# M3 P6a (ADR-007, M3-0 addendum 2; resolved offline): the PNG files of Shell.Screenshot
+# (kokewm-core), read back by the e2e's golden (kokewm's dev-dependency).
+png = "0.18.1"
+resvg = { version = "=0.47.0", default-features = false }
+
+# M6 (ADR-007, M6 addendum; m6-plan 1.2; resolved offline): koke-ui's layout (taffy, hidden
+# inside koke-ui; never its `parse` or `parse_faster`, whose cssparser and dtoa-short are
+# MPL-2.0: check-deps.sh refuses them) and koke-text's shaping and rasterizing (cosmic-text,
+# hidden inside koke-text; fontconfig is the pure-Rust fontconfig-parser, not libfontconfig).
+# Both are pinned with `=` because ADR-007 and ADR-031 cite their behavior (taffy's layout
+# cost per node, cosmic-text's fallback chain under ja-JP). unicode-script is the version
+# cosmic-text uses: its `Script` is in the signature of cosmic-text's `Fallback`, which
+# koke-text implements (KokeFallback: CJK by the locale's language subtag).
+taffy = { version = "=0.12.1", default-features = false, features = ["std", "flexbox", "block_layout", "content_size"] }
+cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash", "fontconfig"] }
+unicode-script = "0.5.8"
+# The glyph image's source (a color bitmap is straight alpha, a color outline premultiplied):
+# the version and features cosmic-text 0.19.0 takes, named by koke-text's raster only.
+swash = { version = "0.2.10", default-features = false, features = ["std", "scale"] }
+
+# M3 (ADR-007, M3-0 addendum and its 2026-10-10 addendum; resolved offline): koke-dbus's
+# D-Bus, on its own thread with async-io (no tokio: m3-plan 3 の 17). zbus is pinned with
+# `=` because ADR-007 cites its address fallbacks; its default `blocking-api` stays off.
+# async-io is the same version zbus runs on (its timers bound koke-dbus's waits).
+zbus = { version = "=5.14.0", default-features = false, features = ["async-io"] }
+async-channel = "2.5.0"
+async-io = "2.6.0"
+# M3 P5 (ADR-007, M3-0 addendum 2; resolved offline): koke-pipewire's video streams. Pinned
+# with `=` because ADR-007 and ADR-014 cite its raw buffer API (and libspa's `Data` layout);
+# its default features only (no version feature). libspa comes re-exported as
+# `pipewire::spa`, so it is not a direct dependency.
+pipewire = { version = "=0.10.0" }
+
+# Test-only
+proptest = "1.11.0"
+tempfile = "3.27.0"
+# The e2e input injector (kokewm-core's testkit::host_input, behind `testkit`): the virtual
+# pointer and keyboard of the harness's headless sway; and the client side of KDE's
+# server-decoration protocol for testkit's test client (the server side comes with
+# Smithay). The versions Smithay uses.
+wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
+wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+[profile.dev.package."*"]
+opt-level = 1
+
+# The declared simulations' and effects' evaluation (koke-ir) and the meshes (koke-anim) are
+# optimized in the debug builds too: the e2e subject is one, and at opt-level 0 a declared
+# simulation's steps are slow enough that its catch-up cap rests the meshes on a loaded machine
+# (J-6520). Optimizing keeps IEEE arithmetic (no fast math): the goldens stay bit-exact.
+[profile.dev.package.koke-ir]
+opt-level = 3
+
+[profile.dev.package.koke-anim]
+opt-level = 3
+
+# The build of the user's sessions (target/tty-subject/session: scripts/tty-run.sh,
+# nested-run.sh, u4-session.sh): optimized as a release, with the debug build's overflow
+# checks and debug assertions kept, and line tables for the backtraces. S5's unoptimized
+# subject took twice the time to draw a frame (docs/architecture.md).
+[profile.session]
+inherits = "release"
+debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true
+
+# Smithay at the pinned rev with kokeWM's patch (third_party/smithay/README.md; ADR-002).
+# Remove this section and third_party/smithay to go back to the upstream rev.
+[patch."https://github.com/Smithay/smithay.git"]
+smithay = { path = "third_party/smithay" }
+
+# drm-ffi 0.9.1 with kokeWM's patch (third_party/drm-ffi/README.md; ADR-002, ADR-007): for
+# kokewm-core, Smithay and the drm 0.14.1 under them. Remove this section and
+# third_party/drm-ffi to go back to the crates.io release.
+# wayland-backend 0.3.17 with kokeWM's patch (third_party/wayland-backend/README.md; ADR-002):
+# under Smithay's wayland-server and kokeWM's wayland-client. Remove its line and
+# third_party/wayland-backend to go back to the crates.io release.
+[patch.crates-io]
+drm-ffi = { path = "third_party/drm-ffi" }
+wayland-backend = { path = "third_party/wayland-backend" }

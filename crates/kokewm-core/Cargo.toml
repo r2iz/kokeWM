@@ -1,0 +1,125 @@
+[package]
+name = "kokewm-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Test support (recording renderer, fakes, headless fixture, test client, GpuSlot).
+# Enabled for this crate's own tests through the self dev-dependency below.
+testkit = [
+  "koke-dbus/testing",
+  "koke-pipewire/testing",
+  "koke-render/testing",
+  "koke-gpu/testing",
+  "dep:wayland-protocols-wlr",
+  "dep:wayland-protocols-misc",
+]
+# Builds the in-crate `gpu_tests` modules. A GPU is then required; run them through
+# scripts/check-gpu.sh.
+gpu-tests = ["testkit", "koke-gpu/testing"]
+# Builds the WSI test client (`examples/wsi_client`; m5b-plan E1): Mesa's Vulkan WSI needs
+# libwayland's own display and surface, so its build takes wayland-client's libwayland
+# backend. Only scripts/check-gpu.sh builds it, in a target directory of its own, and the
+# lint pass of the test features: no other build of the crate or of the product turns it on.
+# It draws testkit's known pattern (`testkit::wsi_pattern`, S10's s10-wsi; J-3187).
+wsi-client = ["wayland-client/system", "testkit"]
+# Builds S11's test client of the shell protocols (`examples/shell_client`; m6-plan 3.48,
+# J-3377): testkit's wire procedures (`testkit::shell_client`) on the TTY. Only the lint pass
+# of the test features and the session's subject build turn it on.
+shell-client = ["testkit"]
+
+[dependencies]
+koke-time.workspace = true
+koke-timing.workspace = true
+koke-anim.workspace = true
+koke-geom.workspace = true
+koke-color.workspace = true
+koke-resource.workspace = true
+koke-gpu.workspace = true
+koke-render.workspace = true
+koke-policy.workspace = true
+koke-ipc.workspace = true
+# The D-Bus faces for the desktop portal (app::portal; m3-plan P2, P3). zbus stays inside it.
+koke-dbus.workspace = true
+# The screen casts' PipeWire streams (app::screencast; m3-plan P5). pipewire stays inside it.
+koke-pipewire.workspace = true
+# The policy's declared effects (fx::declared; m7-plan 4.3, 4.4): koke-ir checks their KIR1
+# programs and solves them every frame (ADR-007's M7 E2 addendum, check-deps.sh).
+koke-ir.workspace = true
+# The decorations' UI tree, layout, hit table and scene (app::ui; m6-plan 4.12). The policy's
+# handshake announces its node cap, which the app's L2 holds equal (m6-plan K2).
+koke-ui.workspace = true
+# The decorations' text: shaping and rasters on the text worker, measured for koke-ui's
+# layout and drawn from the app's text cache (app::ui::text_cache; m6-plan U4).
+koke-text.workspace = true
+# backend_libinput and backend_udev: the TTY's input devices, on the seat's udev (M2 B5).
+smithay = { workspace = true, features = ["wayland_frontend", "desktop", "backend_drm", "backend_gbm", "backend_session_libseat", "backend_libinput", "backend_udev"] }
+wayland-client.workspace = true
+wayland-protocols.workspace = true
+calloop = { workspace = true, features = ["signals"] }
+calloop-wayland-source.workspace = true
+# net: SO_PEERCRED (testkit's host_input guard, the IPC socket; M2's privileged clients),
+# socketpair and the X11 sockets (M2 stage 3). process: getuid (the IPC socket's user), the
+# pidfds that watch the supervised services, and the reaper's subreaper, pidfds and waits
+# (`reap`). thread: the reaper's process name. rand: the handles of xdg-foreign's exports
+# (`protocols::xdg_foreign`).
+rustix = { workspace = true, features = ["time", "fs", "pipe", "event", "net", "process", "thread", "rand"] }
+nix.workspace = true
+# AUTH_MAGIC(0) in output::drm::kms (whether a refused modeset lost the DRM master); tests
+# also build drm::control::Mode values with it, which drm-rs has no constructor for.
+drm-ffi.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+# outputs.toml (app::profiles) and config.toml (M2 stage 1, A8).
+serde.workspace = true
+toml.workspace = true
+# The cursor themes (M2 stage 1, A6).
+xcursor.workspace = true
+# The record of the defaults copied into the user's directories (`defaults`, m3-plan K2).
+sha2.workspace = true
+# The screenshots of Shell.Screenshot (`app::screenshot`, m3-plan P6a).
+png.workspace = true
+resvg.workspace = true
+# testkit only: the e2e input injector's virtual devices (testkit::host_input), and the
+# test client's KDE server decorations.
+wayland-protocols-wlr = { workspace = true, optional = true }
+wayland-protocols-misc = { workspace = true, optional = true }
+
+
+[dev-dependencies]
+kokewm-core = { path = ".", features = ["testkit"] }
+# The UI's copy read as a build of a frozen stage reads it: its descriptor
+# (`proto/kokewm/policy/v1/frozen/`) over the copy's frames (m8-plan 3.1's copy row).
+prost.workspace = true
+prost-types.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+# The page size, for the truncated-pool test of vk_smithay::renderer::shm; the standard output
+# the test trampoline gives back to the program it starts (`app::fd_limit::tests`).
+rustix = { workspace = true, features = ["param", "stdio"] }
+# The production log format (kokewm's main.rs installs it), for the tests that pin the log
+# lines the scripts and reports read (testkit::log_capture::written).
+tracing-subscriber.workspace = true
+# The client of app::portal's test on a private bus (the faces' D-Bus side is koke-dbus's;
+# kokewm-core itself never uses zbus: check-deps.sh, ADR-007).
+zbus = { workspace = true, features = ["blocking-api"] }
+# The WSI test client's Vulkan (`examples/wsi_client`, feature `wsi-client`; m5b-plan E1).
+ash.workspace = true
+
+[[example]]
+name = "wsi_client"
+path = "examples/wsi_client/main.rs"
+required-features = ["wsi-client"]
+
+[[example]]
+name = "shell_client"
+path = "examples/shell_client/main.rs"
+required-features = ["shell-client"]
+# Its own unit tests (the portal's calls on a private bus; check.sh runs them).
+test = true
+
+[lints]
+workspace = true

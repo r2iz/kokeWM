@@ -1,0 +1,16 @@
+== 20 busy loops: 3460492 3460493 3460494 3460495 3460496 3460497 3460499 3460501 3460504 3460506 3460507 3460510 3460511 3460514 3460515 3460517 3460519 3460520 3460521 3460524
+ 23:34:17 up 7 days, 18:04,  2 users,  load average: 7.00, 6.97, 5.66
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=64 reply_bytes=40 hello_ms=135.3 primed_ms=135.7 host_exit=exit status: 0
+  all (us):        n=10000 min=12.4 p50=29.4 p90=37.6 p99=109.2 p99.9=1098.3 max=2225.7 mean=35.7
+  after 100 (us):  n=9900 min=12.4 p50=29.4 p90=37.5 p99=101.7 p99.9=1109.1 max=2225.7 mean=35.5
+  first 10 (us):   [130.4, 34.9, 30.2, 38.5, 30.4, 29.5, 29.3, 32.4, 29.7, 51.6]
+  host at the end: VmHWM: 42928 kB, VmRSS: 42928 kB, Threads: 21
+rtt scenario=manage transport=fd gap_us=10000 prime=3 req_bytes=63 reply_bytes=40 hello_ms=127.8 primed_ms=128.0 host_exit=exit status: 0
+  all (us):        n=1000 min=36.7 p50=76.7 p90=519.7 p99=1891.8 p99.9=2140.8 max=2800.0 mean=193.5
+  after 100 (us):  n=900 min=36.7 p50=75.4 p90=269.5 p99=1667.1 p99.9=2800.0 max=2800.0 mean=162.4
+  first 10 (us):   [481.2, 905.8, 125.4, 140.7, 94.6, 107.6, 102.6, 108.4, 83.9, 84.8]
+  host at the end: VmHWM: 41744 kB, VmRSS: 41744 kB, Threads: 13
+startup transport=fd runs=10 host=["~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/bin/Release/net10.0/Koke.Policy.Host", "--warmup"]
+  spawn -> Hello (ms):         n=10 min=112.3 p50=123.8 p90=131.6 p99=139.0 p99.9=139.0 max=139.0 mean=123.0
+  spawn -> first Pong (ms):    n=10 min=112.6 p50=123.9 p90=133.7 p99=139.3 p99.9=139.3 max=139.3 mean=123.3
+ 23:34:30 up 7 days, 18:04,  2 users,  load average: 11.21, 7.88, 5.97

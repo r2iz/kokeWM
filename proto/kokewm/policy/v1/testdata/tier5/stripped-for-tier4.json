@@ -1,0 +1,341 @@
+{
+ "about": "The commands of text-shadows, cursor-live and overview-send as the SDK's TierGate strips them for a session of version 4 (m8-stage5-freeze 2, J-8419, J-8438; the draft of step K1): the decoration and the patch without their text shadows, animation and mix (the patch's hover style empty), the cursor without live and its ANGLE binding (a ring drawn at rest), expo without its drop and sends. Each is of version 3 or 4, and a session of version 4 takes them whole.",
+ "direction": "from_policy",
+ "version": 4,
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "decoration": {
+        "insets": {
+         "top": 28,
+         "right": 3,
+         "bottom": 3,
+         "left": 3
+        },
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "role": "UI_ROLE_TITLE",
+           "content": {
+            "text": {
+             "windowTitle": {}
+            }
+           },
+           "style": {
+            "color": 4294967295
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "content": {
+            "text": {
+             "literal": "x"
+            }
+           },
+           "style": {}
+          },
+          {
+           "id": {
+            "value": 4
+           },
+           "content": {
+            "clientArea": {}
+           }
+          }
+         ],
+         "style": {
+          "direction": "UI_DIRECTION_COLUMN"
+         }
+        }
+       },
+       "revision": 1
+      }
+     },
+     {
+      "uiPatch": {
+       "slot": {
+        "value": 1
+       },
+       "ops": [
+        {
+         "setStyle": {
+          "id": {
+           "value": 2
+          },
+          "state": "UI_STYLE_STATE_HOVER",
+          "style": {}
+         }
+        }
+       ],
+       "revision": 1
+      }
+     },
+     {
+      "declareCursor": {
+       "id": {
+        "value": 2
+       },
+       "look": {
+        "tree": {
+         "id": {
+          "value": 1468288138
+         },
+         "style": {
+          "width": {
+           "px": 28
+          },
+          "height": {
+           "px": 28
+          },
+          "borderWidth": 2,
+          "borderColor": 1032585164,
+          "cornerRadius": 14,
+          "scale": {
+           "x": 1,
+           "y": 1
+          },
+          "fill": {
+           "solid": 1032584994
+          }
+         },
+         "pressed": {
+          "scale": {
+           "x": 0.85,
+           "y": 0.7
+          }
+         },
+         "motion": {
+          "tracks": [
+           {
+            "trigger": "UI_TRIGGER_PRESS",
+            "segments": [
+             {
+              "durationMs": 120,
+              "value": {
+               "opacity": 0.6
+              }
+             },
+             {
+              "durationMs": 200,
+              "value": {
+               "opacity": 1
+              }
+             }
+            ]
+           }
+          ]
+         },
+         "animation": {
+          "spring": {
+           "response": 0.2,
+           "dampingFraction": 1
+          }
+         }
+        }
+       },
+       "hotspot": {
+        "x": 14,
+        "y": 14
+       },
+       "scope": {
+        "everywhere": {}
+       },
+       "form": "CURSOR_FORM_DECORATE",
+       "brightness": 2
+      }
+     },
+     {
+      "declareOverview": {
+       "id": {
+        "value": 1
+       },
+       "body": {
+        "entry": {
+         "key": "Super+E",
+         "configAction": "expo"
+        },
+        "source": "OVERVIEW_SOURCE_GROUP_GRID",
+        "closing": "OVERVIEW_CLOSING_AFTER_MOTION_AND_ANSWER",
+        "groupCause": "GROUP_SWITCH_CAUSE_EXPO",
+        "windowSource": "ACTIVATION_SOURCE_OVERVIEW",
+        "background": 255,
+        "nodes": [
+         {
+          "view": "OVERVIEW_VIEW_GROUP",
+          "forEach": true,
+          "tint": 9,
+          "panels": true
+         }
+        ],
+        "frame": {
+         "code": "S0lSMQsAAAAAAAAAAAAAAAAIAAMAAAAAAAAAAADwPwAAAAAAAABAAAAAAAAAAAABAAVmcmFtZTIAAAADAAAAAAAAAAMAAQAAAAAAAwACAAAAAAADAAMAAAAAAAMABAAAAAAAAwAFAAAAAAABAAAAAAAAADYABQAGAAAANgAEAAYAAAA/AAEABwAAAA0AAQAHAAAANwAKAAAAAAADAAYAAAAAAA0AAgAHAAAADAANAAwAAAANAAMACAAAAAwADwAMAAAACwAGAAAAAAAMABEAAgAAAAwAAAAOAAAACgASABMAAAAMABEAAwAAAAwAAAAQAAAACgAVABYAAAAMAAkAAgAAAA0AGAAHAAAACwANAA4AAAABAAEAAAAAAA0AGgAbAAAACgAZABwAAAAMAAAAHQAAAAwACwADAAAADQAfAAgAAAALAA8AEAAAAA0AIQAbAAAACgAgACIAAAAMAAAAIwAAAAMABwAAAAAAAQACAAAAAAAEAAAAFAAAAAQAAQAmAAAABAACAB4AAAAEAAMAJgAAAAQABAAXAAAABAAFACQAAAAEAAYAJgAAAAQABwAmAAAABAAIAAYAAAAEAAkAJQAAAAQACgAGAAAA",
+         "inputs": [
+          {
+           "overview": "OVERVIEW_SYMBOL_OPEN"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_INDEX"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_OUTPUT_WIDTH"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_OUTPUT_HEIGHT"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ROWS"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_COLUMNS"
+          },
+          {
+           "overviewValue": 0
+          },
+          {
+           "overviewValue": 1
+          }
+         ]
+        },
+        "inputs": [
+         {
+          "key": "Return",
+          "action": {
+           "showGroup": {}
+          }
+         },
+         {
+          "click": 0,
+          "action": {
+           "showUnderPointer": {}
+          }
+         },
+         {
+          "key": "Escape",
+          "action": {
+           "close": {}
+          }
+         },
+         {
+          "key": "Right",
+          "action": {
+           "step": 1
+          }
+         },
+         {
+          "key": "Left",
+          "action": {
+           "step": -1
+          }
+         },
+         {
+          "key": "1",
+          "action": {
+           "number": 1
+          }
+         },
+         {
+          "key": "Up",
+          "action": {
+           "direction": "SNAP_EDGE_TOP"
+          }
+         }
+        ],
+        "openAnimation": {
+         "spring": {
+          "response": 0.5,
+          "dampingFraction": 1
+         }
+        },
+        "modeValues": [
+         {
+          "target": {
+           "code": "S0lSMQEAAAEAAgAAAM3MzMzMzOw/mpmZmZmZuT8BAAZ0YXJnZXQGAAAAAwAAAAAAAAABAAAAAAAAAAwAAAABAAAAAQABAAAAAAAKAAIAAwAAAAQAAAAEAAAA",
+           "inputs": [
+            {
+             "overview": "OVERVIEW_SYMBOL_OPEN"
+            }
+           ]
+          },
+          "animation": {
+           "spring": {
+            "response": 0.5,
+            "dampingFraction": 1
+           }
+          },
+          "precision": "EFFECT_PRECISION_SCALE"
+         }
+        ],
+        "itemValues": [
+         {
+          "target": {
+           "code": "S0lSMQEAAAIAAgAAAAAAAAAAAPA/MzMzMzMz4z8BAAZ0YXJnZXQHAAAAAwAAAAAAAAADAAEAAAAAABYCAAABAAAAAQAAAAAAAAABAAEAAAAAACgAAgADAAQABAAAAAUAAAA=",
+           "inputs": [
+            {
+             "overview": "OVERVIEW_SYMBOL_INDEX"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_CHOICE"
+            }
+           ]
+          },
+          "animation": {
+           "timed": {
+            "durationMs": 150
+           }
+          },
+          "precision": "EFFECT_PRECISION_FRACTION"
+         }
+        ],
+        "backgroundFromConfig": "effects.cube.background",
+        "pointerChooses": true
+       },
+       "revision": 2329118882
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "versions": [
+    3,
+    3,
+    3,
+    4
+   ],
+   "refused": [],
+   "rejected": [],
+   "ui_slots": 1,
+   "text_shadows": [],
+   "cursors": [
+    {
+     "id": 2,
+     "live": null
+    }
+   ],
+   "overviews": [
+    {
+     "id": 1,
+     "drops": 0,
+     "sends": 0
+    }
+   ]
+  }
+ ]
+}

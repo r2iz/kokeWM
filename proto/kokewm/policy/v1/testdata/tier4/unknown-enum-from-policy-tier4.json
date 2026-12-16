@@ -1,0 +1,318 @@
+{
+ "about": "Sample 11's from_policy half (m7-stage4-freeze 4; the to_policy half, ShaderRejection, is wave G's): effect declarations with values of version 4's enums that no version has or that are UNSPECIFIED, written: a kind of 99, a start symbol of 0, a precision of 0, a rule's trigger of 9; kokeWM drops each whole message (BadEnum) and keeps the session, and reads the effect after them. The C# SDK cannot make them.",
+ "direction": "from_policy",
+ "version": 4,
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "declareEffect": {
+       "id": {
+        "value": 1
+       },
+       "body": {
+        "kinds": [
+         99
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_DURATION"
+            },
+            {
+             "config": "animations.open.duration_ms"
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_WINDOW"
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "declareEffect": {
+       "id": {
+        "value": 1
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_OPEN",
+         "EFFECT_KIND_CLOSE"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": 0
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_WINDOW"
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "declareEffect": {
+       "id": {
+        "value": 1
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_OPEN",
+         "EFFECT_KIND_CLOSE"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_DURATION"
+            },
+            {
+             "config": "animations.open.duration_ms"
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": 0,
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_WINDOW"
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "setAnimationRules": {
+       "rules": [
+        {
+         "trigger": 9,
+         "spec": {
+          "effect": "EFFECT_FADE"
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "declareEffect": {
+       "id": {
+        "value": 1
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_OPEN",
+         "EFFECT_KIND_CLOSE"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_DURATION"
+            },
+            {
+             "config": "animations.open.duration_ms"
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_WINDOW"
+       }
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "error": "BadEnum EffectBody.kinds 99"
+  },
+  {
+   "error": "BadEnum IrSymbol.start 0"
+  },
+  {
+   "error": "BadEnum EffectValue.precision 0"
+  },
+  {
+   "error": "BadEnum AnimationRule.trigger 9"
+  },
+  {
+   "read": "commands",
+   "effects": [
+    {
+     "declare": 1,
+     "kinds": 2,
+     "atoms": 0,
+     "cases": 1,
+     "reach": 0.0,
+     "default_package": false,
+     "stands_for": null
+    }
+   ]
+  }
+ ]
+}

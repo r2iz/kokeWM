@@ -1,0 +1,79 @@
+# The in-loop bound re-derived for the UI share, and tools 6-10 after CP-M7-1's last gate fixes (worker FX2, CP-M7-1's second part; judgment-log 100.1, J-5993-J-6010, the orchestrator's (a)-(e))
+# date: 2026-11-08 13:39-14:56 JST; tree: f75479fe with FX2's patch (target/m7/cp1b/C16.patch), in a detached worktree; NOT the quiet-time gate (that runs after integration)
+# machine: Intel Core i9-10850K, linux 7.3.0; the desktop's own work beside (its 1-minute load about 3-5 at rest)
+# build: cargo test --offline --release -p kokewm-core --lib --no-run (and the same for koke-ui's profiling), under the build wrapper (flock build.lock, capped.sh --mem 16G,
+#   env --default-signal=INT,QUIT,HUP, no sccache, display or bus), the worker's own target dir, after the user's session wait
+# run: each measurement alone by exact name in the prebuilt binary, from crates/kokewm-core:
+#   scripts/capped.sh --mem 4G --timeout 1800 -- env --default-signal=INT,QUIT,HUP -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS <bin> --exact <name> --ignored --nocapture --test-threads=1
+#   a round = the loop bound's sweep, tools 6, 7, 8, records 9, 10, the whole round inside flock build.lock, each measurement after the session wait and a settle (up to 300 s for the
+#   1-minute load to fall below 3.5; every run of rounds r1-r4 settled: loads before 2.36-3.38)
+# lines (unchanged; J-5187, J-5552): 500 us for tools 6-8 (tool 8 now over the loops that are no UI clock exception, as tool 7: J-5987, J-6000); 9 and 10 are records;
+#   the new loop bound measurement holds each shape at the loop's bound (SYNC_LAYOUT_COST) to 500 us and prints the sweep
+
+## 1. koke-ui's layout (J-4253 (b), J-5993): FlexTree's cache keys narrowed to what a node reads (release, one window's layout alone, 500 runs, load 4-5)
+# J-4260's costliest shape (17 chains of 7 alternating growing boxes, a text at each foot; 138 nodes, cost 734): median 579 -> 414 us, p99 595 -> 456-476 us
+# the 256-node loop tree (rows of texts and boxes, cost 749): median 221 -> 223 us (unchanged: each row's four computations are taffy's flexbox algorithm itself)
+# where the time goes (callgrind, the loop tree): 88% in taffy's compute_preliminary (FlexItem vectors, style resolution) over 64 row computations and 1,080 leaf computations
+
+## 2. The loop bound's sweep (windows::tests::loop_bound, release, one window resized every loop, a layout as the loop lays a tree out and its publication, 300 loops, 1 ms between loops)
+# p99 / longest of layout + publication (us), the costliest shapes at each cost; sweep r4 (load 3.28):
+#   cost   chains of 7     loop tree      texts          wrapped        skewed         growing columns
+#   384    318.7 / 322.7   274.2 / 280.1  276.6 / 283.8  192.5 / 220.2  155.4 / 159.9  176.4 / 178.5
+# and at 416 / 448 / 512 / 768 (chains of 7, the worst shape; the sweeps that started quiet or near it, loads 3.11-3.59: two alone, and those of rounds r1-r4):
+#   416: p99 335-344, longest 347-410      448: p99 350-368, longest 357-378      512: p99 391-554, longest 394-647      768 (J-4260's): p99 554-591, longest 565-621
+#   texts at 448 reached 526 us longest in one sweep (load 3.59 at its start)
+# chosen (J-5994): 384. The largest bound whose worst shape's longest stays within 4/5 of the share (400 us) at a quiet time is 416; a window's two lanes, laid out in one unit
+#   during a configure (J-5925), and two windows' layouts in one loop reached 428-497 us with the loop tree of 416 in tools 7 and 8 (rounds r1, r2), so the bound went to 384
+#   (the loop tree of 384: 134 nodes, cost 383). A tree of 256 nodes costs at least 511 (a flat one): no tree of 256 nodes is laid out in the loop any more (256 stays the
+#   nodes' bound); the old loop tree (256 nodes, cost 749) is a worker tree, kept as a record row in tools 7 and 8.
+# J-4253's revisit condition (J-5997): the default package's decoration (7 nodes, cost 17), the policy samples' (ui-decoration: 7 nodes, cost 17, and 6-7 nodes, cost 15-18;
+#   ui-decoration-aero: 10 nodes, cost 29), koke-ui's WF fixture (8 nodes, 7 present, cost 17), kokeWM's emergency frame and the tests' bar stay in the loop (L0s check the last
+#   three; the C# ones counted from their sources).
+
+## 3. Rounds r1-r4 (one run each; r4 is this patch's final code: bound 384, FIT_HEADROOM 150 us)
+# r1: bound 416, no headroom; r2: bound 416, headroom 50 us; r3: bound 384, headroom 100 us; r4: bound 384, headroom 150 us (J-6002)
+# the loop tree (p99 / longest / median, us; 0 UI clock exceptions in every run):
+#   r1 tool 7 (cost 416) x1 405.3 / 428.4 / 205.2   x8 454.6 / 491.9 / 395.7     tool 8 x1 304.8 / 375.3 / 208.4   x8 450.9 / 458.0 / 408.3
+#   r2 tool 7 (cost 416) x1 402.7 / 454.1 / 205.0   x8 442.4 / 451.3 / 402.7     tool 8 x1 290.6 / 297.8 / 205.1   x8 438.7 / 497.1 / 405.5
+#   r3 tool 7 (cost 383) x1 360.5 / 372.9 / 185.8   x8 392.1 / 488.7 / 361.6     tool 8 x1 289.8 / 376.7 / 199.3   x8 399.6 / 403.7 / 208.0
+#   r4 tool 7 (cost 383) x1 365.6 / 386.0 / 184.8   x8 370.5 / 377.6 / 202.8     tool 8 x1 294.9 / 305.9 / 198.6   x8 295.4 / 304.8 / 208.1
+#   (r1-r3's x8 laid two windows out in most loops: the estimate let a second layout start and the loop ended 40-90 us past it; r4 lays one a loop. The x1 longest is the
+#    restore's two lanes in one unit, J-5925: layouts 351.5 us in r4.)
+# r4, everything else (load 2.36-2.55 before each):
+#   tool 7: every worker configuration p99 <= 109.7, longest <= 112.2 us; the old loop tree (worker) x1 30.1 / 42.6, x8 76.6 / 104.0; warm-up and its first build within the line;
+#     0 UI clock exceptions in every configuration's measured loops: Crowded x8's publication unit of 4.4-4.7 ms (J-5922) is gone. Printed only (first builds of the other
+#     configurations, J-5920): Crowded x8's first build still has one publication unit of 2.8-2.9 ms (r2, r3: eight windows' first publication of a 4096-node tree in one loop,
+#     most of it the draw path's walk of each new tree; J-6004's open point)
+#   tool 8: every worker configuration p99 <= 168.9, longest <= 168.9 us; the old loop tree x1 63.7 / 115.1, x8 58.8 / 77.6; 0 exceptions
+#   tool 6 (resize publications of the largest tree, now as prepared on the worker): p99 6.5-8.6 us, longest <= 29.0 us (r1-r3: p99 5.9-22.2 us; before, 98.7/99.11: p99 <= 24 us)
+#   record 9 (switch from the largest tree to a frame tree, J-5743, unchanged path): median 380-394 us, p99 477-573 us, 1-6 of 200 over 500 us (UI clock exceptions)
+#   record 10 (last drop on the main thread, J-5721): Crowded median 4.33 ms (unchanged; the redeclaration path's drops go to the worker since J-5973)
+#   sweep: as in section 2
+
+## 4. The 144 Hz cadence (L2 windows::tests::cadence, debug, a fake worker taking a job when free and handing it back after 3 frames of 6.944 ms)
+# 144 frames of a continuous resize: the decoration landed 35 times, at most 5 frames apart; the final size after 5 frames (the bound held: 5 frames, J-5999).
+# Without CX1-2's hold (the lane keeps its request in flight): it never lands (the mutation fails the test), J-5905 (1)'s behaviour.
+
+## 5. The verifier's runs (CP-M7-1, second part; release, capped 4G/1800 s, after the session wait; one run each, loads 3.1-3.5, not the quiet-time gate)
+# tool 7: loop tree x1 p99 352.0 / longest 361.4 us, x8 347.6 / 356.1 (a second run: 351.0 / 357.6, 348.7 / 353.0); every worker configuration p99 <= 100.5 us; the old
+#   loop tree (worker) x1 23.4 / 29.2, x8 77.9 / 100.7; 0 exceptions in every configuration's measured loops. First builds (printed only): Crowded x8 4.28 ms and 2.71 ms,
+#   Crowded x1 757-851 us, Cased x8 592-954 us, Styled x8 710 us publication units (J-6004's open point). The summary at the end now names each configuration's first-build
+#   exceptions too (J-6011): before, it printed "0" for Crowded x8 beside a 4.28 ms first-build unit.
+# tool 8: loop tree x1 287.7 / 291.1, x8 293.6 / 311.4; every worker configuration p99 <= 135.7 us; old loop tree x1 46.2 / 59.8, x8 63.4 / 72.0; 0 exceptions.
+# Shapes at cost <= 384 that the sweep has not (laid out and published on the main loop as the sweep does, FixedAdvance, a resize each loop): flat texts (192 nodes)
+#   layout + publication p99 238-258 / longest 241-313 us, the same with 324-byte texts 223-244 / 230-244, a row of 126 shrinking texts 248-254 / 254-258, rows of mixed
+#   growing, bounded and fixed leaves 275-282 / 279-408, the loop tree 269-270 / 275-393 in the same runs: none lays out slower than chains of 7 (J-6012).
+# Publications that start springs (not measured by the sweep or by tools 7 and 8, whose trees declare no animation): the loop tree with every node's colour moving on a
+#   focus change (an implicit spring at the root, 134 springs): publication 242-302 us, layout + publication p99 498-514 us (over the share with no unit over it);
+#   every paint channel moving (about 1,340 springs) 2.1-3.6 ms; a 4096-node Crowded tree with an implicit spring, prepared on the worker, its publication on the main
+#   loop 14.5-21.5 ms (prepared work 8,205). A spring's start alone (Transition::new, koke-anim's settle time by bisection) takes about 1.41 us (J-6013, open).
+
+## 6. The last verifier's mutations (retarget on the worker, landing, parity; debug, the kokewm-core app::ui tests, each mutation switched on alone)
+# Caught by the tests before: a resize that flips boxes (1 test), the fades read with the new tree's motion (9), appeared boxes from the base's layout (1), a spring
+#   in flight started anew (1), a move from its target (7), a prepared result used over another revision in the playback (1) or installed over one (3), no hold
+#   for the worker (4).
+# Not caught before, caught by the tests added (J-6019-J-6022): what goes at once left in flight (a channel's spring kept when its new revision changes it at once),
+#   the left nodes' parent filter dropped (a fading root's children each take a motion), Prepared::work as 0, and the publication estimate without the windows
+#   touched before the unit.
+# Memory (J-6023, open): a prepared retarget is 608 bytes (two 32-number values); a 4096-node tree with every channel moving holds about 24.9 MB in its prepared
+#   result (seven paint channels: about 17.4 MB), from its build to its publication; before J-5922 it held a node id per changed node (about 16 KB).

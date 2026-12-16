@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "p0-bench"
+description = "M8 P0 (throwaway): the text shadow's mask and the live cursor's raster, measured"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+koke-geom.workspace = true
+koke-text.workspace = true
+koke-ui.workspace = true
+rustix = { workspace = true, features = ["time"] }

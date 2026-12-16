@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#[path = "../../../../crates/kokewm-core/src/testkit/fake_host.rs"]
+pub mod fake_host;
+#[path = "../../../../crates/kokewm-core/src/testkit/fake_scene.rs"]
+pub mod fake_scene;
+#[path = "../../../../crates/kokewm-core/src/testkit/memfd.rs"]
+pub mod memfd;
+#[path = "../../../../crates/kokewm-core/src/testkit/recording.rs"]
+pub mod recording;
+pub mod recording_view;

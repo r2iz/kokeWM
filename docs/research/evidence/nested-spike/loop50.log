@@ -1,0 +1,202 @@
+# locks: e2e.lock + gpu-0.lock
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=17.02 reuse_done_ms=19.13 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=6.14 reuse_done_ms=8.05 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=14.71 reuse_done_ms=17.33 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=9.03 reuse_done_ms=11.52 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=6.95 reuse_done_ms=9.24 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=14.79 reuse_done_ms=16.87 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=8.17 reuse_done_ms=8.99 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=12.72 reuse_done_ms=14.03 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=20.67 reuse_done_ms=23.28 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=13.14 reuse_done_ms=13.81 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=22.93 reuse_done_ms=25.03 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=17.15 reuse_done_ms=19.80 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=18.46 reuse_done_ms=20.11 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=11.60 reuse_done_ms=12.43 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=7.71 reuse_done_ms=8.44 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=5.18 reuse_done_ms=5.66 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=16.98 reuse_done_ms=19.11 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=17.39 reuse_done_ms=19.23 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=22.95 reuse_done_ms=25.55 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=20.01 reuse_done_ms=22.82 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=5.11 reuse_done_ms=6.78 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=18.10 reuse_done_ms=20.29 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=19.30 reuse_done_ms=21.64 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=11.22 reuse_done_ms=11.64 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=8.16 reuse_done_ms=9.09 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=8.79 reuse_done_ms=11.43 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=19.03 reuse_done_ms=21.99 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=16.75 reuse_done_ms=19.99 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=14.89 reuse_done_ms=18.92 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=16.52 reuse_done_ms=18.64 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=12.09 reuse_done_ms=15.73 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=10.33 reuse_done_ms=11.02 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=16.17 reuse_done_ms=18.17 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=14.71 reuse_done_ms=18.92 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=18.75 reuse_done_ms=20.55 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=11.98 reuse_done_ms=14.03 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=14.39 reuse_done_ms=16.54 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=12.21 reuse_done_ms=14.39 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=17.00 reuse_done_ms=17.75 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=8.16 reuse_done_ms=8.74 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=10.97 reuse_done_ms=12.31 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=21.54 reuse_done_ms=23.37 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=5.23 reuse_done_ms=5.75 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=12.80 reuse_done_ms=17.86 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=17.23 reuse_done_ms=19.46 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=7.48 reuse_done_ms=9.27 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=17.71 reuse_done_ms=19.70 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=13.63 reuse_done_ms=14.49 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=12.22 reuse_done_ms=13.90 reuse_after_busy=true 
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=20.89 reuse_done_ms=22.86 reuse_after_busy=true 
+== failures: 0

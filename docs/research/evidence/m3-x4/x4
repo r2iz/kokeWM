@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# One spike process under a 4G memory cap: X4_NICE=0 runs it at the normal priority, else nice 19.
+# Usage: target/m3-x4/x4 nuget|sdk MODE [ARGS...]
+set -euo pipefail
+repo=~/git/kokeWM
+cd "$repo"
+prefix=(nice -n 19)
+[[ ${X4_NICE:-19} == 0 ]] && prefix=()
+exec scripts/capped.sh --mem 4G --timeout 20m -- "${prefix[@]}" \
+  env -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS \
+  "$repo/target/m3-x4/run.sh" "$@"

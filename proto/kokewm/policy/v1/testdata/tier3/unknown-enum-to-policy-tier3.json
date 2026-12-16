@@ -1,0 +1,60 @@
+{
+ "about": "An Event.ui whose kind is 9, no value of UiEventKind: the host drops the whole event (BadEnum), as version 2's sample 4 (a); then an Event.ui it reads.",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "event": {
+    "ui": {
+     "slot": {
+      "value": 1
+     },
+     "window": {
+      "index": 1,
+      "generation": 1
+     },
+     "node": {
+      "value": 7
+     },
+     "kind": 9,
+     "button": 272,
+     "revision": 1
+    }
+   }
+  },
+  {
+   "event": {
+    "ui": {
+     "slot": {
+      "value": 1
+     },
+     "window": {
+      "index": 1,
+      "generation": 1
+     },
+     "node": {
+      "value": 7
+     },
+     "kind": "UI_EVENT_KIND_CLICK",
+     "button": 272,
+     "revision": 1
+    }
+   }
+  }
+ ],
+ "expect": [
+  {
+   "error": "BadEnum UiEvent.kind 9"
+  },
+  {
+   "event": {
+    "ui": {
+     "slot": 1,
+     "window": "1.1",
+     "node": 7,
+     "button": 272,
+     "revision": 1
+    }
+   }
+  }
+ ]
+}

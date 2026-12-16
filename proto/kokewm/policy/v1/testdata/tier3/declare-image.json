@@ -1,0 +1,99 @@
+{
+ "about": "A DeclareImage of 2x2 pixels at scale120 180 (its key the SHA-256 of \"kokewm-image-v1\", the size and the scale as little-endian u32, then the pixels), a declaration whose node shows that image, and a DeclareImage whose pixels are one byte short of 2x2x4 (refused: IMAGE, INVALID, index 0). kokeWM's app checks the key's hash (L2); koke-policy reads the first two.",
+ "direction": "from_policy",
+ "frames": [
+  {
+   "declareImage": {
+    "key": "cbcuULLLH7KahmMW7XBt02vs0cRw6zKlm0Pq4aqBF/8=",
+    "width": 2,
+    "height": 2,
+    "scale120": 180,
+    "rgba": "/wAA//8AAP//AAD//wAA/w=="
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 1,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "content": {
+            "imageKey": "cbcuULLLH7KahmMW7XBt02vs0cRw6zKlm0Pq4aqBF/8="
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "declareImage": {
+    "key": "cbcuULLLH7KahmMW7XBt02vs0cRw6zKlm0Pq4aqBF/8=",
+    "width": 2,
+    "height": 2,
+    "scale120": 180,
+    "rgba": "/wAA//8AAP//AAD//wAA"
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "image"
+  },
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 1,
+      "nodes": 3,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   }
+  },
+  {
+   "read": "image",
+   "refused": [
+    {
+     "kind": "IMAGE",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": null
+    }
+   ]
+  }
+ ]
+}

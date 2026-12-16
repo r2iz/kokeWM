@@ -1,0 +1,238 @@
+== default package, pass 1 (load 5.92)
+compiled yes
+compile-ms 1550.4
+compile-ms 43.9
+compile-ms 18.6
+compile-ms 18.4
+compile-ms 18.5
+compile-ms 18.3
+peak-kib 125344
+exit 0
+== Jelly4, pass 1 (load 5.78)
+compiled yes
+compile-ms 1629.3
+compile-ms 51.4
+compile-ms 45.4
+compile-ms 40.8
+compile-ms 43.1
+compile-ms 45.1
+peak-kib 131172
+exit 0
+== Jelly8, pass 1 (load 5.72)
+compiled yes
+compile-ms 1698.0
+compile-ms 84.3
+compile-ms 75.0
+compile-ms 70.6
+compile-ms 70.8
+compile-ms 73.4
+peak-kib 135824
+exit 0
+== Features, pass 1 (load 5.74)
+compiled yes
+compile-ms 1706.9
+compile-ms 53.0
+compile-ms 36.0
+compile-ms 36.2
+compile-ms 39.7
+compile-ms 36.2
+peak-kib 124708
+exit 0
+== Loop4096, pass 1 (load 5.74)
+compiled yes
+compile-ms 1454.7
+compile-ms 68.7
+compile-ms 61.7
+compile-ms 54.8
+compile-ms 53.9
+compile-ms 52.0
+peak-kib 142080
+exit 0
+== large user policy, pass 1 (load 5.68)
+compiled yes
+compile-ms 2252.2
+compile-ms 247.9
+compile-ms 215.1
+compile-ms 291.5
+compile-ms 281.6
+compile-ms 292.9
+peak-kib 181640
+exit 0
+== default package, pass 2 (load 5.78)
+compiled yes
+compile-ms 1606.4
+compile-ms 45.3
+compile-ms 18.8
+compile-ms 18.4
+compile-ms 18.6
+compile-ms 18.5
+peak-kib 125292
+exit 0
+== Jelly4, pass 2 (load 5.78)
+compiled yes
+compile-ms 1645.0
+compile-ms 54.7
+compile-ms 47.1
+compile-ms 40.8
+compile-ms 42.8
+compile-ms 43.7
+peak-kib 131372
+exit 0
+== Jelly8, pass 2 (load 5.72)
+compiled yes
+compile-ms 1643.1
+compile-ms 81.8
+compile-ms 73.1
+compile-ms 69.1
+compile-ms 67.1
+compile-ms 69.8
+peak-kib 136200
+exit 0
+== Features, pass 2 (load 5.72)
+compiled yes
+compile-ms 1692.3
+compile-ms 51.7
+compile-ms 35.9
+compile-ms 36.3
+compile-ms 39.7
+compile-ms 35.8
+peak-kib 124508
+exit 0
+== Loop4096, pass 2 (load 5.66)
+compiled yes
+compile-ms 1467.5
+compile-ms 70.5
+compile-ms 62.9
+compile-ms 55.0
+compile-ms 54.3
+compile-ms 53.5
+peak-kib 142000
+exit 0
+== large user policy, pass 2 (load 5.66)
+compiled yes
+compile-ms 2318.9
+compile-ms 247.3
+compile-ms 218.9
+compile-ms 294.0
+compile-ms 248.6
+compile-ms 244.8
+peak-kib 187216
+exit 0
+== default package, pass 3 (load 5.53)
+compiled yes
+compile-ms 1623.2
+compile-ms 44.4
+compile-ms 19.4
+compile-ms 19.1
+compile-ms 19.1
+compile-ms 18.7
+peak-kib 125312
+exit 0
+== Jelly4, pass 3 (load 5.41)
+compiled yes
+compile-ms 1656.5
+compile-ms 53.1
+compile-ms 46.7
+compile-ms 41.2
+compile-ms 43.9
+compile-ms 45.0
+peak-kib 131180
+exit 0
+== Jelly8, pass 3 (load 5.41)
+compiled yes
+compile-ms 1677.9
+compile-ms 82.2
+compile-ms 73.7
+compile-ms 68.6
+compile-ms 66.9
+compile-ms 67.5
+peak-kib 135768
+exit 0
+== Features, pass 3 (load 5.37)
+compiled yes
+compile-ms 1642.7
+compile-ms 55.2
+compile-ms 38.1
+compile-ms 37.7
+compile-ms 43.3
+compile-ms 38.1
+peak-kib 124428
+exit 0
+== Loop4096, pass 3 (load 5.51)
+compiled yes
+compile-ms 1445.9
+compile-ms 68.0
+compile-ms 60.4
+compile-ms 53.8
+compile-ms 53.9
+compile-ms 52.7
+peak-kib 142020
+exit 0
+== large user policy, pass 3 (load 5.51)
+compiled yes
+compile-ms 2329.8
+compile-ms 298.9
+compile-ms 240.1
+compile-ms 246.3
+compile-ms 247.0
+compile-ms 247.1
+peak-kib 188644
+exit 0
+== deadline 100 ms, large (load 5.38)
+stopped-after-ms 101.0
+error: compiling the policy took longer than 0.1 s and was stopped
+peak-kib 148420
+exit 0
+== deadline 1000 ms, large (load 5.27)
+stopped-after-ms 247.3
+peak-kib 151160
+exit 0
+== large under DOTNET_GCHeapHardLimit=0x40000000 (load 5.27)
+compiled yes
+compile-ms 2271.9
+compile-ms 250.9
+peak-kib 150392
+exit 0
+== default under DOTNET_GCHeapHardLimit=0x40000000 (load 5.77)
+compiled yes
+compile-ms 1596.1
+compile-ms 44.5
+peak-kib 125248
+exit 0
+== large under DOTNET_GCHeapHardLimit=0x15555555 (load 5.71)
+compiled yes
+compile-ms 2231.7
+compile-ms 308.7
+peak-kib 154168
+exit 0
+== default under DOTNET_GCHeapHardLimit=0x15555555 (load 5.57)
+compiled yes
+compile-ms 1590.4
+compile-ms 43.3
+peak-kib 125144
+exit 0
+== large under DOTNET_GCHeapHardLimit=0x8000000 (load 5.57)
+compiled yes
+compile-ms 2195.3
+compile-ms 242.1
+peak-kib 150700
+exit 0
+== default under DOTNET_GCHeapHardLimit=0x8000000 (load 6.74)
+compiled yes
+compile-ms 1579.5
+compile-ms 44.0
+peak-kib 125284
+exit 0
+== large under DOTNET_GCHeapHardLimit=0x4000000 (load 6.44)
+compiled yes
+compile-ms 2220.1
+compile-ms 316.8
+peak-kib 154984
+exit 0
+== default under DOTNET_GCHeapHardLimit=0x4000000 (load 6.44)
+compiled yes
+compile-ms 1605.7
+compile-ms 34.9
+peak-kib 122008
+exit 0
+done

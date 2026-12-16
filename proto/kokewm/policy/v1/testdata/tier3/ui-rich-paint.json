@@ -1,0 +1,483 @@
+{
+ "about": "Rich paint: a solid fill, linear and radial gradients, an image fill fixed to the screen (of sample 10's key, declared first), a backdrop under the client on the root and on a child (read; kokeWM ignores the child's and warns: the app's L2), shadows of an empty list (no shadow), of 4, the blends; then 5 shadows, a gradient of 1 stop, of 9 and of descending stops, each refused (INVALID).",
+ "direction": "from_policy",
+ "frames": [
+  {
+   "declareImage": {
+    "key": "cbcuULLLH7KahmMW7XBt02vs0cRw6zKlm0Pq4aqBF/8=",
+    "width": 2,
+    "height": 2,
+    "scale120": 180,
+    "rgba": "/wAA//8AAP//AAD//wAA/w=="
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 1,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "style": {
+          "fill": {
+           "solid": 538976384
+          },
+          "backdrop": {
+           "blurRadius": 24,
+           "saturation": 1.2,
+           "tint": 269488192,
+           "underClient": true
+          },
+          "shadows": {
+           "items": [
+            {
+             "color": 96,
+             "radius": 8,
+             "offsetY": 2,
+             "spread": 0
+            },
+            {
+             "color": 96,
+             "radius": 8,
+             "offsetY": 2,
+             "spread": 1
+            },
+            {
+             "color": 96,
+             "radius": 8,
+             "offsetY": 2,
+             "spread": 2
+            },
+            {
+             "color": 4294967104,
+             "radius": 6,
+             "blend": "UI_BLEND_SCREEN"
+            }
+           ]
+          },
+          "blend": "UI_BLEND_NORMAL"
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "style": {
+            "backdrop": {
+             "blurRadius": 8,
+             "tint": 4294967072,
+             "underClient": true
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 2
+       },
+       "revision": 1,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "style": {
+            "fill": {
+             "gradient": {
+              "stops": [
+               {
+                "offset": 0,
+                "color": 4294967168
+               },
+               {
+                "offset": 1,
+                "color": 4294967168
+               }
+              ],
+              "linearDegrees": 90
+             }
+            },
+            "shadows": {},
+            "blend": "UI_BLEND_ADD"
+           },
+           "children": [
+            {
+             "id": {
+              "value": 4
+             },
+             "style": {
+              "fill": {
+               "gradient": {
+                "stops": [
+                 {
+                  "offset": 0,
+                  "color": 4294967168
+                 },
+                 {
+                  "offset": 0.5,
+                  "color": 4294967168
+                 },
+                 {
+                  "offset": 1,
+                  "color": 4294967168
+                 }
+                ],
+                "radial": {
+                 "radius": 0.75
+                }
+               }
+              },
+              "blend": "UI_BLEND_MULTIPLY"
+             }
+            },
+            {
+             "id": {
+              "value": 5
+             },
+             "style": {
+              "fill": {
+               "image": {
+                "imageKey": "cbcuULLLH7KahmMW7XBt02vs0cRw6zKlm0Pq4aqBF/8=",
+                "anchor": "UI_ANCHOR_SCREEN",
+                "fit": "UI_FIT_TILE"
+               }
+              },
+              "blend": "UI_BLEND_SCREEN"
+             }
+            }
+           ]
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 3
+       },
+       "revision": 1,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "style": {
+            "shadows": {
+             "items": [
+              {
+               "color": 96,
+               "radius": 8,
+               "offsetY": 2,
+               "spread": 0
+              },
+              {
+               "color": 96,
+               "radius": 8,
+               "offsetY": 2,
+               "spread": 0
+              },
+              {
+               "color": 96,
+               "radius": 8,
+               "offsetY": 2,
+               "spread": 0
+              },
+              {
+               "color": 96,
+               "radius": 8,
+               "offsetY": 2,
+               "spread": 0
+              },
+              {
+               "color": 96,
+               "radius": 8,
+               "offsetY": 2,
+               "spread": 0
+              }
+             ]
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 3
+       },
+       "revision": 2,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "style": {
+            "fill": {
+             "gradient": {
+              "stops": [
+               {
+                "offset": 0,
+                "color": 4294967168
+               }
+              ]
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 3
+       },
+       "revision": 3,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "style": {
+            "fill": {
+             "gradient": {
+              "stops": [
+               {
+                "offset": 0.0,
+                "color": 4294967168
+               },
+               {
+                "offset": 0.125,
+                "color": 4294967168
+               },
+               {
+                "offset": 0.25,
+                "color": 4294967168
+               },
+               {
+                "offset": 0.375,
+                "color": 4294967168
+               },
+               {
+                "offset": 0.5,
+                "color": 4294967168
+               },
+               {
+                "offset": 0.625,
+                "color": 4294967168
+               },
+               {
+                "offset": 0.75,
+                "color": 4294967168
+               },
+               {
+                "offset": 0.875,
+                "color": 4294967168
+               },
+               {
+                "offset": 1.0,
+                "color": 4294967168
+               }
+              ]
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 3
+       },
+       "revision": 4,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "style": {
+            "fill": {
+             "gradient": {
+              "stops": [
+               {
+                "offset": 0.5,
+                "color": 4294967168
+               },
+               {
+                "offset": 0.2,
+                "color": 4294967168
+               }
+              ]
+             }
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "image"
+  },
+  {
+   "read": "commands",
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 2,
+     "slot": 3
+    },
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 3,
+     "slot": 3
+    },
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 4,
+     "slot": 3
+    },
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 5,
+     "slot": 3
+    }
+   ],
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 1,
+      "nodes": 3,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     },
+     {
+      "slot": 2,
+      "revision": 1,
+      "nodes": 5,
+      "depth": 3,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   }
+  }
+ ]
+}

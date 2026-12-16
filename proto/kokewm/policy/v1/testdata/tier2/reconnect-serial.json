@@ -1,0 +1,194 @@
+{
+ "about": "A new connection starts from Welcome and a whole World: the host forgets the world of the one before. kokeWM's serial goes on increasing across connections.",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "welcome": {
+    "protocolVersion": 2
+   }
+  },
+  {
+   "fullState": {
+    "serial": "1",
+    "windows": [
+     {
+      "id": {
+       "index": 1
+      },
+      "title": "a",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ],
+    "stack": [
+     {
+      "index": 1
+     }
+    ],
+    "keyboardOwnerKind": "OWNER_KIND_WINDOW",
+    "windowFocus": {
+     "index": 1
+    }
+   }
+  },
+  {
+   "worldDelta": {
+    "serial": "2",
+    "base": "1",
+    "windows": [
+     {
+      "id": {
+       "index": 1
+      },
+      "title": "b",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ]
+   }
+  },
+  {
+   "welcome": {
+    "protocolVersion": 2
+   }
+  },
+  {
+   "fullState": {
+    "serial": "5",
+    "windows": [
+     {
+      "id": {
+       "index": 2
+      },
+      "title": "c",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ],
+    "stack": [
+     {
+      "index": 2
+     }
+    ],
+    "keyboardOwnerKind": "OWNER_KIND_WINDOW",
+    "windowFocus": {
+     "index": 2
+    }
+   }
+  },
+  {
+   "worldDelta": {
+    "serial": "6",
+    "base": "5",
+    "windows": [
+     {
+      "id": {
+       "index": 2
+      },
+      "title": "d",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "follow": "forgot",
+   "world": null
+  },
+  {
+   "follow": "held",
+   "world": {
+    "serial": 1,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": "a"
+     }
+    ],
+    "stack": [
+     "1.0"
+    ],
+    "focus": "1.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  },
+  {
+   "follow": "held",
+   "world": {
+    "serial": 2,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": "b"
+     }
+    ],
+    "stack": [
+     "1.0"
+    ],
+    "focus": "1.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  },
+  {
+   "follow": "forgot",
+   "world": null
+  },
+  {
+   "follow": "held",
+   "world": {
+    "serial": 5,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "2.0",
+      "title": "c"
+     }
+    ],
+    "stack": [
+     "2.0"
+    ],
+    "focus": "2.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  },
+  {
+   "follow": "held",
+   "world": {
+    "serial": 6,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "2.0",
+      "title": "d"
+     }
+    ],
+    "stack": [
+     "2.0"
+    ],
+    "focus": "2.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  }
+ ]
+}

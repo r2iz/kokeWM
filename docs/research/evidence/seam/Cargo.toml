@@ -1,0 +1,25 @@
+[package]
+name = "scratch-seam"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone: not a member of the kokeWM workspace.
+[workspace]
+
+# kokewm-core's in-crate `gpu_tests` modules are declared under this feature.
+[features]
+gpu-tests = []
+
+[dependencies]
+koke-time = { path = "../../crates/koke-time" }
+koke-geom = { path = "../../crates/koke-geom" }
+koke-resource = { path = "../../crates/koke-resource" }
+koke-gpu = { path = "../../crates/koke-gpu" }
+koke-render = { path = "../../crates/koke-render" }
+# Same source, rev and features as kokewm-core.
+smithay = { git = "https://github.com/Smithay/smithay.git", rev = "928d4a9b222b2adcd739a2c60caf3e8f304a45a5", default-features = false, features = ["wayland_frontend", "desktop", "backend_drm", "backend_gbm"] }
+wayland-client = "0.31.15"
+calloop = { version = "0.14.4", features = ["signals"] }
+rustix = { version = "1.1.5", features = ["fs"] }
+thiserror = "2.0.21"

@@ -1,0 +1,420 @@
+{
+ "about": "Made from the recipe: one FromPolicy { commands: [one command] } a step. A step of boxes, texts, client_areas, present_on_root, duplicate_id or zero_id is UiDeclare { slot 1, revision: the step's place from 1 } of a root box (id 1) whose children are `client_areas` ClientAreas (default 1; the n-th, from 0, of id 2 if n is 0, else 1,000,000 + n), then `boxes` boxes (ids from 3), then a text node of each length of `texts` (its literal that many 'a's; ids after the boxes); present_on_root gives the root present (combination 0 of no atom), duplicate_id adds a box of id 2, zero_id a box of id 0. A step of removes is a UiPatch { slot 1, revision: the slot's, `removes` Removes of id 999,999 }. Inside the caps is taken; outside, refused (INVALID): 4096 and 4097 nodes, a text of 4096 and 4097 bytes, 64 KiB of text in the slot and one byte more, 1024 and 1025 operations, 0 and 2 client areas, present over the client area, an id twice, an id 0. The budget's bounds are the app's (L2).",
+ "direction": "from_policy",
+ "recipe": {
+  "steps": [
+   {
+    "boxes": 4094
+   },
+   {
+    "boxes": 4095
+   },
+   {
+    "texts": [
+     4096
+    ]
+   },
+   {
+    "texts": [
+     4097
+    ]
+   },
+   {
+    "texts": [
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096
+    ]
+   },
+   {
+    "texts": [
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     4096,
+     1
+    ]
+   },
+   {
+    "removes": 1024
+   },
+   {
+    "removes": 1025
+   },
+   {
+    "client_areas": 0
+   },
+   {
+    "client_areas": 2
+   },
+   {
+    "present_on_root": true
+   },
+   {
+    "duplicate_id": true
+   },
+   {
+    "zero_id": true
+   }
+  ]
+ },
+ "expect": [
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 1,
+      "nodes": 4096,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   }
+  },
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 1,
+      "nodes": 4096,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   },
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": 1
+    }
+   ]
+  },
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 3,
+      "nodes": 3,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   }
+  },
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 3,
+      "nodes": 3,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   },
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": 1
+    }
+   ]
+  },
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 5,
+      "nodes": 18,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   }
+  },
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 5,
+      "nodes": 18,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   },
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": 1
+    }
+   ]
+  },
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 5,
+      "nodes": 18,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   }
+  },
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 5,
+      "nodes": 18,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   },
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": 1
+    }
+   ]
+  },
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 5,
+      "nodes": 18,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   },
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": 1
+    }
+   ]
+  },
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 5,
+      "nodes": 18,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   },
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": 1
+    }
+   ]
+  },
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 5,
+      "nodes": 18,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   },
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": 1
+    }
+   ]
+  },
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 5,
+      "nodes": 18,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   },
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": 1
+    }
+   ]
+  },
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 5,
+      "nodes": 18,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   },
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": 1
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,23 @@
+kms-probe 0.1.0 (kokeWM M5a K0)  end: completed
+target DP-2 on CRTC 272: 1920x1080@120.000 (start 1920x1080@120.000)
+vrr: capable Some(true), TEST without modeset ok, TEST with modeset ok, real toggles non-modeset (6 of 6 ok)
+  segment 0 vrr=1 : 601 flips, p50 16.64 ms, within ±1 ms of 16.67: 100 %, on the refresh grid: 100 %
+  segment 1 vrr=0 : 601 flips, p50 16.67 ms, within ±1 ms of 16.67: 82 %, on the refresh grid: 100 %
+  segment 2 vrr=1 : 601 flips, p50 16.67 ms, within ±1 ms of 16.67: 100 %, on the refresh grid: 100 %
+  segment 3 vrr=0 : 601 flips, p50 16.67 ms, within ±1 ms of 16.67: 84 %, on the refresh grid: 100 %
+  segment 4 vrr=1 : 601 flips, p50 16.68 ms, within ±1 ms of 16.67: 100 %, on the refresh grid: 100 %
+  segment 5 vrr=0 : 601 flips, p50 16.67 ms, within ±1 ms of 16.67: 90 %, on the refresh grid: 100 %
+  segment 6 vrr=1 : 601 flips, p50 16.67 ms, within ±1 ms of 16.67: 100 %, on the refresh grid: 100 %
+  toggle 1 -> 0: ok, gap 16.7 ms, black hint none
+  toggle 2 -> 1: ok, gap 8.3 ms, black hint none
+  toggle 3 -> 0: ok, gap 16.7 ms, black hint none
+  toggle 4 -> 1: ok, gap 8.3 ms, black hint none
+  toggle 5 -> 0: ok, gap 16.7 ms, black hint none
+  toggle 6 -> 1: ok, gap 8.3 ms, black hint none
+cursor plane Some(265), SIZE_HINTS Some([(64, 64), (128, 128), (256, 256)]); 64: TEST ok, commit ok; 128: TEST ok, commit ok; 256: TEST ok, commit ok
+primary TEST: 155 XR24 linear: ok; 155 XR24 tiled: ok; 155 XR30 linear: ok; 155 XR30 tiled: ok
+overlay TEST: 185 XR24 linear 1:1: ok; 185 XR24 linear 2x: ok; 185 AR24 linear 1:1: ok; 185 AR24 linear 2x: ok; (cap) 185 NV12 linear 1:1: ok; (cap) 185 NV12 linear 2x: ok; 215 XR24 linear 1:1: ok; 215 XR24 linear 2x: ok; 215 AR24 linear 1:1: ok; 215 AR24 linear 2x: ok; (cap) 215 NV12 linear 1:1: ok; (cap) 215 NV12 linear 2x: ok; 245 XR24 linear 1:1: ok; 245 XR24 linear 2x: ok; 245 AR24 linear 1:1: ok; 245 AR24 linear 2x: ok; (cap) 245 NV12 linear 1:1: refused (EINVAL); (cap) 245 NV12 linear 2x: refused (EINVAL); 255 XR24 linear 1:1: ok; 255 XR24 linear 2x: ok; 255 AR24 linear 1:1: ok; 255 AR24 linear 2x: ok; (cap) 255 NV12 linear 1:1: refused (EINVAL); (cap) 255 NV12 linear 2x: refused (EINVAL)
+device TEST: linear: ok; tiled: ok; tiled+ccs: ok
+session: 1 pause(s), 0 KMS call(s) refused while paused, restore ok
+census: FBs 34/34 destroyed, blobs 7/7 destroyed, outstanding [], kernel still has []
+K0 pass line: PASS (seat Pass, no call while paused Pass, resumed Pass, restored Pass, nothing left Pass)

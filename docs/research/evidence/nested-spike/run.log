@@ -1,0 +1,338 @@
+# locks: e2e.lock + gpu-0.lock
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=4.40 reuse_done_ms=4.92 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=1440x900 scale=120 format=XR24 modifier=linear frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=linear frame=180
+   ok   scale 1 -> 1.5: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=linear frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== renderer=gles2 scale=1 modifier=4tiled (Creating GLES2 renderer)
+   chosen: XR24 4tiled; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=4tiled frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=22.25 reuse_done_ms=22.57 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=1440x900 scale=120 format=XR24 modifier=4tiled frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=4tiled frame=180
+   ok   scale 1 -> 1.5: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=4tiled frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=1 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== renderer=gles2 scale=1 modifier=rc_ccs (Creating GLES2 renderer)
+   chosen: XR24 rc_ccs; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=13.63 reuse_done_ms=15.65 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=1440x900 scale=120 format=XR24 modifier=rc_ccs frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=rc_ccs frame=180
+   ok   scale 1 -> 1.5: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=rc_ccs frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== renderer=gles2 scale=1 modifier=rc_ccs_cc (Creating GLES2 renderer)
+   chosen: XR24 rc_ccs_cc; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs_cc frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=13.10 reuse_done_ms=14.15 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=1440x900 scale=120 format=XR24 modifier=rc_ccs_cc frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=rc_ccs_cc frame=180
+   ok   scale 1 -> 1.5: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=rc_ccs_cc frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== renderer=gles2 scale=1.5 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=5.90 reuse_done_ms=6.44 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=960x600 scale=180 format=XR24 modifier=linear frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=180
+   ok   scale 1.5 -> 1: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== renderer=gles2 scale=1.5 modifier=4tiled (Creating GLES2 renderer)
+   chosen: XR24 4tiled; STATIC n=1 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=4tiled frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=15.82 reuse_done_ms=17.39 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=960x600 scale=180 format=XR24 modifier=4tiled frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=4tiled frame=180
+   ok   scale 1.5 -> 1: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=4tiled frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== renderer=gles2 scale=1.5 modifier=rc_ccs (Creating GLES2 renderer)
+   chosen: XR24 rc_ccs; STATIC n=1 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=rc_ccs frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=7.70 reuse_done_ms=7.97 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=960x600 scale=180 format=XR24 modifier=rc_ccs frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs frame=180
+   ok   scale 1.5 -> 1: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== renderer=gles2 scale=1.5 modifier=rc_ccs_cc (Creating GLES2 renderer)
+   chosen: XR24 rc_ccs_cc; STATIC n=1 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=rc_ccs_cc frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=13.56 reuse_done_ms=18.97 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=960x600 scale=180 format=XR24 modifier=rc_ccs_cc frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs_cc frame=180
+   ok   scale 1.5 -> 1: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs_cc frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== renderer=vulkan scale=1 modifier=linear (The vulkan renderer is only experimental)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=6.53 reuse_done_ms=8.26 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=1440x900 scale=120 format=XR24 modifier=linear frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=linear frame=180
+   ok   scale 1 -> 1.5: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=linear frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== renderer=vulkan scale=1 modifier=4tiled (The vulkan renderer is only experimental)
+   chosen: XR24 4tiled; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=4tiled frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=21.03 reuse_done_ms=23.40 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=1440x900 scale=120 format=XR24 modifier=4tiled frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=4tiled frame=180
+   ok   scale 1 -> 1.5: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=4tiled frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== renderer=vulkan scale=1 modifier=rc_ccs (The vulkan renderer is only experimental)
+   chosen: XR24 rc_ccs; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=12.96 reuse_done_ms=13.29 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=1440x900 scale=120 format=XR24 modifier=rc_ccs frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=rc_ccs frame=180
+   ok   scale 1 -> 1.5: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=rc_ccs frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== renderer=vulkan scale=1 modifier=rc_ccs_cc (The vulkan renderer is only experimental)
+   chosen: XR24 rc_ccs_cc; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs_cc frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=18.75 reuse_done_ms=22.19 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=1440x900 scale=120 format=XR24 modifier=rc_ccs_cc frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=rc_ccs_cc frame=180
+   ok   scale 1 -> 1.5: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=rc_ccs_cc frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== renderer=vulkan scale=1.5 modifier=linear (The vulkan renderer is only experimental)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=9.87 reuse_done_ms=11.83 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=960x600 scale=180 format=XR24 modifier=linear frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=180
+   ok   scale 1.5 -> 1: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== renderer=vulkan scale=1.5 modifier=4tiled (The vulkan renderer is only experimental)
+   chosen: XR24 4tiled; STATIC n=1 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=4tiled frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=8.05 reuse_done_ms=10.27 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=960x600 scale=180 format=XR24 modifier=4tiled frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=4tiled frame=180
+   ok   scale 1.5 -> 1: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=4tiled frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== renderer=vulkan scale=1.5 modifier=rc_ccs (The vulkan renderer is only experimental)
+   chosen: XR24 rc_ccs; STATIC n=1 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=rc_ccs frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=7.68 reuse_done_ms=8.35 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=960x600 scale=180 format=XR24 modifier=rc_ccs frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs frame=180
+   ok   scale 1.5 -> 1: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== renderer=vulkan scale=1.5 modifier=rc_ccs_cc (The vulkan renderer is only experimental)
+   chosen: XR24 rc_ccs_cc; STATIC n=1 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=rc_ccs_cc frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   forced pending reuse: slot=3 busy_signaled_ms=12.91 reuse_done_ms=16.51 reuse_after_busy=true 
+   ok   fullscreen toggle x2: bufferless acks 0 -> 2
+   ok   after state-only configures: exact 1920x1080 (0 of 2073600 pixels differ)
+   STATIC n=2 buffer=1440x900 dst=960x600 scale=180 format=XR24 modifier=rc_ccs_cc frame=120
+   ok   resize 1440x900: exact 1440x900 (0 of 1296000 pixels differ)
+   STATIC n=3 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs_cc frame=180
+   ok   scale 1.5 -> 1: exact 1920x1080 (0 of 2073600 pixels differ)
+   stopped resize churn: configures 6->11; STATIC n=4 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs_cc frame=240
+   ok   after stopped resize churn: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   acks taken with >= 2 configures pending during the stopped churn: 1
+   workspace away/back: leave 0->0 enter 1->1 bufferless acks 3->5
+   ok   after workspace away/back: exact 1920x1080 (0 of 2073600 pixels differ)
+   ok   xdg close -> exit 0
+   SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+   validation messages counted: 0
+   ack-check ok: configures=14 buffer_acks=5 bufferless_acks=5 stacked_acks=1 stacked_acks_after_line_0=1 max_pending_at_ack=5
+     stacked ack line=412 serial=19 pending=5
+   stale frame dones ignored: 0; sway import-failure lines: 0
+== failures: 0

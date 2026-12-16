@@ -1,0 +1,29 @@
+hover enter: scale to 1.15 in 150 ms, linear
+    0.000 ms: scale (1.0000, 1.0000)
+   75.000 ms: scale (1.0750, 1.0750)
+  150.000 ms: scale (1.1500, 1.1500)
+  300.000 ms: scale (1.1500, 1.1500)
+hover leave at 75 ms: scale to 1 in 150 ms
+   75.000 ms: scale (1.0750, 1.0750)
+   80.000 ms: scale (1.0795, 1.0795)
+  150.000 ms: scale (1.0656, 1.0656)
+  225.000 ms: scale (1.0000, 1.0000)
+click: from 0.8, wait 100 + 200 to 0.2, jump to 1, wait 50 + 100 to 0.5, 2 rounds
+    0.000 ms: opacity 0.8000
+   50.000 ms: opacity 0.8000
+  100.000 ms: opacity 0.8000
+  200.000 ms: opacity 0.5000
+  299.000 ms: opacity 0.2030
+  300.000 ms: opacity 1.0000
+  325.000 ms: opacity 1.0000
+  400.000 ms: opacity 0.7500
+  450.000 ms: opacity 0.8000
+  500.000 ms: opacity 0.8000
+  650.000 ms: opacity 0.5000
+  899.000 ms: opacity 0.5050
+  900.000 ms: opacity 0.5000
+  1000.000 ms: opacity 0.5000
+appear: tint to FF000080 in 100 ms
+    0.000 ms: tint FFFFFFFF
+   50.000 ms: tint FF8080C0
+  100.000 ms: tint FF000080

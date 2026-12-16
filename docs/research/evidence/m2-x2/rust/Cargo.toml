@@ -1,0 +1,18 @@
+[package]
+name = "x2-wire"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+[dependencies]
+prost = "=0.14.4"
+rustix = { version = "=1.1.5", features = ["std"] }
+
+[build-dependencies]
+prost-build = "=0.14.4"
+
+[profile.release]
+debug = false
+
+[workspace]

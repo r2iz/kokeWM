@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The scene of one output: the FP16 scene buffer, its backdrops, its history, its encode
+//! plan, what changed in it frame by frame (for its captures) and the captures its next frame
+//! carries.
+
+use koke_color::OutputColor;
+use koke_geom::{Framebuffer, Size};
+use koke_render::history::{SceneContents, SceneHistory};
+use koke_render::{Backdrops, SceneBuffer};
+use smithay::utils::{Physical, Rectangle};
+
+use super::renderer::capture::Riding;
+use crate::capture::CaptureHistory;
+use crate::output::{EncodePlan, OutputSceneOps};
+
+/// What a frame of a scene borrows of it.
+pub(crate) struct FrameParts<'a> {
+    pub(crate) buffer: &'a mut SceneBuffer,
+    pub(crate) backdrops: &'a mut Backdrops,
+    pub(crate) history: &'a mut SceneHistory,
+    pub(crate) changes: &'a mut CaptureHistory,
+    pub(crate) riding: Vec<Riding>,
+}
+
+/// The scene of one output, lent to its view for each frame.
+#[derive(Debug)]
+pub(crate) struct OutputScene {
+    buffer: SceneBuffer,
+    backdrops: Backdrops,
+    history: SceneHistory,
+    encode: EncodePlan,
+    /// What each frame changed, for the captures (ADR-010 decision 9).
+    changes: CaptureHistory,
+    /// The captures the next frame carries (`CaptureView::ride`).
+    riding: Vec<Riding>,
+    /// Where the next frame shows the cursor, drawn or not (`CaptureView::show_cursor`).
+    cursor: Option<Rectangle<i32, Physical>>,
+    /// What the next frame shows the scene through (`PostView::post_process`).
+    warp: Option<koke_render::Warp>,
+}
+
+impl OutputScene {
+    /// The scene of `buffer`, whose contents are unknown until a frame redraws all of it,
+    /// encoded with the SDR plan.
+    pub(crate) fn new(buffer: SceneBuffer) -> Self {
+        Self {
+            buffer,
+            backdrops: Backdrops::new(),
+            history: SceneHistory::new(),
+            encode: OutputColor::Sdr.encode_plan(),
+            changes: CaptureHistory::new(),
+            riding: Vec::new(),
+            cursor: None,
+            warp: None,
+        }
+    }
+
+    /// The next frame shows the scene through `warp` (`None`: as it is).
+    pub(crate) fn post_process(&mut self, warp: Option<koke_render::Warp>) {
+        self.warp = warp;
+    }
+
+    /// What the frame about to start shows the scene through, taken: a frame that was not
+    /// told shows it as it is.
+    pub(crate) fn take_warp(&mut self) -> Option<koke_render::Warp> {
+        self.warp.take()
+    }
+
+    /// The next frame shows the cursor over `region` (`None`: no cursor), drawn or not.
+    pub(crate) fn show_cursor(&mut self, region: Option<Rectangle<i32, Physical>>) {
+        self.cursor = region;
+    }
+
+    /// Where the frame about to start shows the cursor, taken: a frame that was not told
+    /// shows none unless it draws one.
+    pub(crate) fn take_shown_cursor(&mut self) -> Option<Rectangle<i32, Physical>> {
+        self.cursor.take()
+    }
+
+    /// Its backdrops (its glasses' blurs among them).
+    pub(crate) fn backdrops(&self) -> &Backdrops {
+        &self.backdrops
+    }
+
+    /// Its backdrops, to change (a glass forgotten).
+    pub(crate) fn backdrops_mut(&mut self) -> &mut Backdrops {
+        &mut self.backdrops
+    }
+
+    /// The plan the frames of this scene encode with.
+    pub(crate) fn encode_plan(&self) -> EncodePlan {
+        self.encode
+    }
+
+    /// The buffer, which a frame records into, its backdrops, which the frame captures into
+    /// and draws, and the history, which the same frame begins and commits.
+    #[cfg(test)]
+    pub(crate) fn parts_mut(&mut self) -> (&mut SceneBuffer, &mut Backdrops, &mut SceneHistory) {
+        (&mut self.buffer, &mut self.backdrops, &mut self.history)
+    }
+
+    /// [`OutputScene::parts_mut`], and what the frames changed, which the frame adds to, and
+    /// the captures it carries, which it takes.
+    pub(crate) fn frame_parts_mut(&mut self) -> FrameParts<'_> {
+        FrameParts {
+            buffer: &mut self.buffer,
+            backdrops: &mut self.backdrops,
+            history: &mut self.history,
+            changes: &mut self.changes,
+            riding: std::mem::take(&mut self.riding),
+        }
+    }
+
+    /// Gives the next frame `riding` to carry, after those it carries already.
+    pub(crate) fn ride(&mut self, riding: impl IntoIterator<Item = Riding>) {
+        self.riding.extend(riding);
+    }
+
+    /// The captures no frame carried, taken; the buffer, and what the frames changed in it,
+    /// for an encode without a frame.
+    pub(crate) fn capture_only_parts_mut(
+        &mut self,
+    ) -> (Vec<Riding>, &mut SceneBuffer, &CaptureHistory) {
+        (
+            std::mem::take(&mut self.riding),
+            &mut self.buffer,
+            &self.changes,
+        )
+    }
+
+    /// Whether the buffer holds the latest frame (a frame must redraw it all otherwise).
+    pub(crate) fn is_known(&self) -> bool {
+        self.history.contents() == SceneContents::Known
+    }
+}
+
+impl OutputSceneOps for OutputScene {
+    fn invalidate(&mut self) {
+        self.history.invalidate();
+    }
+
+    fn size(&self) -> Size<i32, Framebuffer> {
+        self.buffer.size()
+    }
+
+    fn set_encode(&mut self, plan: &EncodePlan) {
+        self.encode = *plan;
+    }
+}

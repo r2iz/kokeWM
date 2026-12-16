@@ -1,0 +1,223 @@
+{
+ "about": "Changes of a shape kokeWM never makes: a window both changed and removed, and a removed window the world does not have. The host applies neither and sends Resync.",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "fullState": {
+    "serial": "1",
+    "windows": [
+     {
+      "id": {
+       "index": 1
+      },
+      "title": "",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     },
+     {
+      "id": {
+       "index": 3
+      },
+      "title": "",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ],
+    "stack": [
+     {
+      "index": 3
+     },
+     {
+      "index": 1
+     }
+    ],
+    "keyboardOwnerKind": "OWNER_KIND_WINDOW",
+    "windowFocus": {
+     "index": 3
+    }
+   }
+  },
+  {
+   "worldDelta": {
+    "serial": "2",
+    "base": "1",
+    "windows": [
+     {
+      "id": {
+       "index": 3
+      },
+      "title": "changed",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ],
+    "removed": [
+     {
+      "index": 3
+     }
+    ]
+   }
+  },
+  {
+   "fullState": {
+    "serial": "4",
+    "windows": [
+     {
+      "id": {
+       "index": 1
+      },
+      "title": "",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     },
+     {
+      "id": {
+       "index": 3
+      },
+      "title": "",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ],
+    "stack": [
+     {
+      "index": 3
+     },
+     {
+      "index": 1
+     }
+    ],
+    "keyboardOwnerKind": "OWNER_KIND_WINDOW",
+    "windowFocus": {
+     "index": 3
+    }
+   }
+  },
+  {
+   "worldDelta": {
+    "serial": "5",
+    "base": "4",
+    "removed": [
+     {
+      "index": 9
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "follow": "held",
+   "world": {
+    "serial": 1,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": ""
+     },
+     {
+      "id": "3.0",
+      "title": ""
+     }
+    ],
+    "stack": [
+     "3.0",
+     "1.0"
+    ],
+    "focus": "3.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  },
+  {
+   "follow": "resync",
+   "refused": "RemovedAndChanged",
+   "world": {
+    "serial": 1,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": ""
+     },
+     {
+      "id": "3.0",
+      "title": ""
+     }
+    ],
+    "stack": [
+     "3.0",
+     "1.0"
+    ],
+    "focus": "3.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  },
+  {
+   "follow": "held",
+   "world": {
+    "serial": 4,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": ""
+     },
+     {
+      "id": "3.0",
+      "title": ""
+     }
+    ],
+    "stack": [
+     "3.0",
+     "1.0"
+    ],
+    "focus": "3.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  },
+  {
+   "follow": "resync",
+   "refused": "UnknownRemoved",
+   "world": {
+    "serial": 4,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": ""
+     },
+     {
+      "id": "3.0",
+      "title": ""
+     }
+    ],
+    "stack": [
+     "3.0",
+     "1.0"
+    ],
+    "focus": "3.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  }
+ ]
+}

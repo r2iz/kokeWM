@@ -1,0 +1,848 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use std::fs;
+use std::path::Path;
+
+use koke_color::Nits;
+use koke_geom::{Framebuffer, Point, Scale120, Size};
+
+use super::OutputWishes;
+use crate::app::power::PowerAsk;
+use crate::app::profiles::file::{ProfilesError, load};
+use crate::app::profiles::{OutputSettings, Overrides, Profiles};
+use crate::output::configure::{
+    ColorOverrides, DesiredColor, DesiredOutput, Head, HeadId, HeadIdentity, Mode, Power,
+};
+use crate::output::vrr::VrrMode;
+
+const DP2: HeadId = HeadId(1);
+const DP4: HeadId = HeadId(2);
+const DP5: HeadId = HeadId(3);
+
+/// A directory under the workspace's `target/` (never the user's configuration).
+fn scratch() -> tempfile::TempDir {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-profiles");
+    fs::create_dir_all(&base).expect("the scratch base");
+    tempfile::Builder::new()
+        .prefix("wishes-")
+        .tempdir_in(base)
+        .expect("a scratch directory")
+}
+
+fn scale(value: f64) -> Scale120 {
+    Scale120::from_f64_rounded(value).expect("a scale")
+}
+
+fn identity(model: &str, serial: &str, connector: &str) -> HeadIdentity {
+    HeadIdentity {
+        make: "IOC".into(),
+        model: model.into(),
+        serial: serial.into(),
+        connector: connector.into(),
+    }
+}
+
+/// The head `id` showing the monitor of `identity` in one mode of `w`×`h` at 60 Hz.
+fn head(id: HeadId, identity: HeadIdentity, w: i32, h: i32) -> Head {
+    Head {
+        id,
+        identity,
+        modes: vec![Mode {
+            size: Size::<i32, Framebuffer>::new(w, h).expect("a size"),
+            refresh_mhz: 60_000,
+        }],
+    }
+}
+
+/// Two monitors: DP-2 (4K) and DP-4 (1080p), each with a serial.
+fn heads() -> Vec<Head> {
+    vec![
+        head(DP2, identity("27M2V", "S2", "DP-2"), 3840, 2160),
+        head(DP4, identity("GW2480", "S4", "DP-4"), 1920, 1080),
+    ]
+}
+
+/// DP-2's monitor (the 27M2V) on DP-5.
+fn on_dp5() -> Head {
+    head(DP5, identity("27M2V", "S2", "DP-5"), 3840, 2160)
+}
+
+/// [`heads`] with DP-2's monitor moved to DP-5.
+fn moved() -> Vec<Head> {
+    vec![on_dp5(), heads()[1].clone()]
+}
+
+/// What `wishes` want of the head `id` of `heads`.
+fn wanted(wishes: &OutputWishes, heads: &[Head], id: HeadId) -> DesiredOutput {
+    *wishes.desired(heads).get(id).expect("the head")
+}
+
+fn scaled(value: f64) -> OutputSettings {
+    OutputSettings {
+        scale: Some(scale(value)),
+        ..OutputSettings::default()
+    }
+}
+
+/// The `outputs.toml` of a test: DP-2 at the origin at 1.5 with an SDR white, and a comment.
+const OUTPUTS_TOML: &str = r#"# mine
+[[output]]
+match = { make = "IOC", model = "27M2V", serial = "S2" }
+scale = 1.5
+position = [0, 0]
+hdr = false
+sdr_white = 250
+
+[[output]]
+match = { connector = "HDMI-A-2" }
+enabled = false
+"#;
+
+/// The wishes of a session started on [`OUTPUTS_TOML`] in `dir`, without a command line.
+fn started(dir: &Path) -> OutputWishes {
+    fs::write(dir.join("outputs.toml"), OUTPUTS_TOML).expect("written");
+    let saved = load(dir).expect("readable").expect("a file");
+    OutputWishes::new(Some(dir.to_owned()), saved, Overrides::default())
+}
+
+fn scale_of(wishes: &OutputWishes, head: HeadId) -> Scale120 {
+    wishes.desired(&heads()).get(head).expect("the head").scale
+}
+
+/// m2-plan 3.23: a runtime change wins over the command line, which wins over the profile;
+/// a change makes new wishes and leaves the old ones as they were.
+#[test]
+fn a_runtime_change_wins_over_the_command_line_and_the_profiles() {
+    let dir = scratch();
+    let saved = started(dir.path()).saved;
+    let mut session = Overrides::default();
+    session.set(heads()[0].identity.clone(), scaled(1.25));
+    let wishes = OutputWishes::new(Some(dir.path().to_owned()), saved, session);
+    assert_eq!(scale_of(&wishes, DP2), scale(1.25), "the command line");
+
+    let changed = wishes.changed(&heads()[0].identity, scaled(2.0));
+
+    assert_eq!(scale_of(&changed, DP2), scale(2.0), "the runtime change");
+    assert_eq!(scale_of(&wishes, DP2), scale(1.25), "the old wishes stay");
+    let dp4 = changed.desired(&heads());
+    let dp4 = dp4.get(DP4).expect("DP-4");
+    assert_eq!(
+        dp4.position,
+        Point::new(1920, 0),
+        "DP-4 packs right of DP-2 at 2.0"
+    );
+}
+
+/// m2-plan 3.23 and O2b: a reload takes what `outputs.toml` asks now, but a runtime change
+/// still wins over it; without the file the wishes stay, and a file that cannot be read is
+/// an error.
+#[test]
+fn a_reload_takes_the_files_profiles_and_keeps_the_runtime_changes() {
+    let dir = scratch();
+    let wishes = started(dir.path()).changed(&heads()[0].identity, scaled(2.0));
+    fs::write(
+        dir.path().join("outputs.toml"),
+        "[[output]]\nmatch = { connector = \"DP-2\" }\nscale = 1.0\n\n\
+         [[output]]\nmatch = { connector = \"DP-4\" }\nscale = 1.25\n",
+    )
+    .expect("edited");
+
+    let reloaded = wishes
+        .reloaded()
+        .expect("readable")
+        .expect("the file is there");
+
+    assert_eq!(scale_of(&reloaded, DP2), scale(2.0), "the runtime change");
+    assert_eq!(scale_of(&reloaded, DP4), scale(1.25), "the file's");
+
+    fs::remove_file(dir.path().join("outputs.toml")).expect("removed");
+    assert!(matches!(wishes.reloaded(), Ok(None)), "no file: no reload");
+    fs::write(dir.path().join("outputs.toml"), "[[output]]\nmatch = {}\n").expect("written");
+    assert!(matches!(
+        wishes.reloaded(),
+        Err(ProfilesError::Entry { .. })
+    ));
+    let without = OutputWishes::new(None, Profiles::default(), Overrides::default());
+    assert!(matches!(without.reloaded(), Ok(None)), "no directory");
+}
+
+/// m2-plan O2b (`--save`): a save writes the monitor's runtime changes into its profile of
+/// the file as it is now (its other fields, the SDR white of a monitor in SDR included, and
+/// the other profiles kept), or a new profile for a monitor without one; the command line is
+/// not written, and what is wanted does not change.
+#[test]
+fn a_save_writes_the_monitors_runtime_changes_into_the_file() {
+    let dir = scratch();
+    let [dp2, dp4] = [heads()[0].identity.clone(), heads()[1].identity.clone()];
+    let mut session = Overrides::default();
+    session.set(
+        dp2.clone(),
+        OutputSettings {
+            transform: Some(koke_geom::Transform::_90),
+            ..OutputSettings::default()
+        },
+    );
+    let started = started(dir.path());
+    let wishes = OutputWishes::new(Some(dir.path().to_owned()), started.saved.clone(), session)
+        .changed(
+            &dp2,
+            OutputSettings {
+                hdr: Some(true),
+                ..OutputSettings::default()
+            },
+        )
+        .changed(&dp2, scaled(1.75))
+        .changed(
+            &dp2,
+            OutputSettings {
+                hdr: Some(false),
+                ..OutputSettings::default()
+            },
+        )
+        .changed(&dp4, scaled(1.25));
+    let desired = wishes.desired(&heads());
+
+    wishes.save(&dp2, &heads()).expect("saved");
+    wishes.save(&dp4, &heads()).expect("saved");
+
+    let written = load(dir.path()).expect("readable").expect("a file");
+    assert_eq!(written.outputs.len(), 3, "{written:?}");
+    let dp2_profile = &written.outputs[0].settings;
+    assert_eq!(dp2_profile.scale, Some(scale(1.75)));
+    assert_eq!(dp2_profile.hdr, Some(false));
+    assert_eq!(
+        dp2_profile.sdr_white,
+        Some(Nits::new(250.0).expect("a luminance"))
+    );
+    assert_eq!(dp2_profile.position, Some(Point::new(0, 0)), "kept");
+    assert_eq!(
+        dp2_profile.transform, None,
+        "the command line is not written"
+    );
+    assert_eq!(written.outputs[1].settings.enabled, Some(false), "kept");
+    assert_eq!(
+        written.outputs[2].settings,
+        scaled(1.25),
+        "DP-4's new profile"
+    );
+    assert_eq!(wishes.desired(&heads()), desired, "nothing else changes");
+    let reloaded = wishes.reloaded().expect("readable").expect("a file");
+    assert_eq!(reloaded.desired(&heads()), desired);
+}
+
+/// A save merges into the file as it is now: a profile added since the start is kept.
+#[test]
+fn a_save_keeps_what_was_added_to_the_file_since() {
+    let dir = scratch();
+    let dp2 = heads()[0].identity.clone();
+    let wishes = started(dir.path()).changed(&dp2, scaled(2.0));
+    let path = dir.path().join("outputs.toml");
+    let mut text = fs::read_to_string(&path).expect("the file");
+    text.push_str("\n[[output]]\nmatch = { connector = \"DP-4\" }\nscale = 1.25\n");
+    fs::write(&path, text).expect("edited");
+
+    wishes.save(&dp2, &heads()).expect("saved");
+
+    let written = load(dir.path()).expect("readable").expect("a file");
+    assert_eq!(written.outputs.len(), 3, "{written:?}");
+    assert_eq!(written.outputs[0].settings.scale, Some(scale(2.0)));
+    assert_eq!(written.outputs[2].settings, scaled(1.25));
+}
+
+/// A save refuses without a configuration directory, and leaves a file it cannot read as
+/// it is.
+#[test]
+fn a_save_needs_a_directory_and_a_file_it_can_read() {
+    let dp2 = heads()[0].identity.clone();
+    let without = OutputWishes::new(None, Profiles::default(), Overrides::default())
+        .changed(&dp2, scaled(2.0));
+    assert!(matches!(
+        without.save(&dp2, &heads()),
+        Err(ProfilesError::NoDirectory)
+    ));
+
+    let dir = scratch();
+    let wishes = started(dir.path()).changed(&dp2, scaled(2.0));
+    let path = dir.path().join("outputs.toml");
+    fs::write(&path, "[[output]]\nmatch = {}\n").expect("broken");
+
+    assert!(matches!(
+        wishes.save(&dp2, &heads()),
+        Err(ProfilesError::Entry { .. })
+    ));
+    assert_eq!(
+        fs::read_to_string(&path).expect("the file"),
+        "[[output]]\nmatch = {}\n"
+    );
+}
+
+/// The session's own change of a monitor (the start drives HDR above the rules' refresh in
+/// SDR) stays under the runtime changes.
+#[test]
+fn a_session_change_stays_under_the_runtime_changes() {
+    let dp2 = heads()[0].identity.clone();
+    let mut wishes = OutputWishes::new(None, Profiles::default(), Overrides::default()).changed(
+        &dp2,
+        OutputSettings {
+            hdr: Some(true),
+            ..OutputSettings::default()
+        },
+    );
+    wishes.change_session(
+        &dp2,
+        OutputSettings {
+            hdr: Some(false),
+            ..OutputSettings::default()
+        },
+    );
+    let color = |wishes: &OutputWishes| wishes.desired(&heads()).get(DP2).expect("DP-2").color;
+    assert_eq!(color(&wishes), DesiredColor::Hdr(ColorOverrides::default()));
+
+    let mut session_only = OutputWishes::new(None, Profiles::default(), Overrides::default());
+    session_only.change_session(
+        &dp2,
+        OutputSettings {
+            hdr: Some(false),
+            ..OutputSettings::default()
+        },
+    );
+    assert_eq!(color(&session_only), DesiredColor::Sdr);
+}
+
+fn power_of(wishes: &OutputWishes, head: HeadId) -> Power {
+    wishes.desired(&heads()).get(head).expect("the head").power
+}
+
+/// m2-plan 3.26 and O3: a monitor powered off is wanted off, with the rest of what is
+/// wanted of it, until it is powered on again; the other monitors stay on, and the old
+/// wishes stay as they were.
+#[test]
+fn a_monitor_powered_off_is_wanted_off_until_powered_on() {
+    let dir = scratch();
+    let dp2 = heads()[0].identity.clone();
+    let wishes = started(dir.path());
+
+    let off = wishes.powered(&dp2, PowerAsk::ExternalOff);
+
+    assert_eq!(power_of(&off, DP2), Power::Off);
+    assert_eq!(power_of(&off, DP4), Power::On, "the other monitor");
+    assert_eq!(power_of(&wishes, DP2), Power::On, "the old wishes stay");
+    let mut lit = off.desired(&heads());
+    let mut dp2_off = *lit.get(DP2).expect("DP-2");
+    dp2_off.power = Power::On;
+    lit.set(DP2, dp2_off);
+    assert_eq!(lit, wishes.desired(&heads()), "only the power changes");
+
+    let on = off.powered(&dp2, PowerAsk::ExplicitOn);
+    assert_eq!(on.desired(&heads()), wishes.desired(&heads()));
+}
+
+/// The power outlives the other changes and a reload, and is never saved.
+#[test]
+fn the_power_is_kept_by_changes_and_reloads_and_never_saved() {
+    let dir = scratch();
+    let dp2 = heads()[0].identity.clone();
+    let off = started(dir.path()).powered(&dp2, PowerAsk::ExternalOff);
+
+    let changed = off.changed(&dp2, scaled(2.0));
+    assert_eq!(power_of(&changed, DP2), Power::Off);
+    assert_eq!(scale_of(&changed, DP2), scale(2.0));
+    let reloaded = changed.reloaded().expect("readable").expect("a file");
+    assert_eq!(power_of(&reloaded, DP2), Power::Off);
+
+    changed.save(&dp2, &heads()).expect("saved");
+    let written = fs::read_to_string(dir.path().join("outputs.toml")).expect("the file");
+    assert!(!written.contains("power"), "{written}");
+    let saved = load(dir.path()).expect("readable").expect("a file");
+    let restarted = OutputWishes::new(Some(dir.path().to_owned()), saved, Overrides::default());
+    assert_eq!(power_of(&restarted, DP2), Power::On);
+    assert_eq!(scale_of(&restarted, DP2), scale(2.0));
+}
+
+fn hdr(on: bool) -> OutputSettings {
+    OutputSettings {
+        hdr: Some(on),
+        ..OutputSettings::default()
+    }
+}
+
+fn color_of(wishes: &OutputWishes, head: HeadId) -> DesiredColor {
+    wishes.desired(&heads()).get(head).expect("the head").color
+}
+
+/// m2-plan O8: the color a monitor keeps because the backend could not change it (KMS
+/// refused HDR, or a switch to it rolled back) is wanted for the rest of the session, over
+/// its profile and over the runtime change that asked for the other color, and survives a
+/// reload; a save writes the monitor's other runtime changes but neither color; asking for
+/// a color again wins over it.
+#[test]
+fn a_kept_color_is_wanted_until_asked_again_and_never_saved() {
+    let dir = scratch();
+    let dp2 = heads()[0].identity.clone();
+    fs::write(
+        dir.path().join("outputs.toml"),
+        "[[output]]\nmatch = { connector = \"DP-2\" }\nscale = 1.5\n",
+    )
+    .expect("written");
+    let saved = load(dir.path()).expect("readable").expect("a file");
+    let asked = OutputWishes::new(Some(dir.path().to_owned()), saved, Overrides::default())
+        .changed(&dp2, hdr(true))
+        .changed(&dp2, scaled(2.0));
+    let hdr10 = DesiredColor::Hdr(ColorOverrides::default());
+    assert_eq!(color_of(&asked, DP2), hdr10);
+
+    let kept = asked.kept_color(&dp2, false);
+
+    assert_eq!(color_of(&kept, DP2), DesiredColor::Sdr);
+    assert_eq!(color_of(&asked, DP2), hdr10, "the old wishes stay");
+    assert_eq!(scale_of(&kept, DP2), scale(2.0), "the other changes stay");
+    let reloaded = kept.reloaded().expect("readable").expect("a file");
+    assert_eq!(color_of(&reloaded, DP2), DesiredColor::Sdr, "over a reload");
+    kept.save(&dp2, &heads()).expect("saved");
+    let written = load(dir.path()).expect("readable").expect("a file");
+    assert_eq!(written.outputs[0].settings.scale, Some(scale(2.0)));
+    assert_eq!(written.outputs[0].settings.hdr, None, "no color is written");
+    assert_eq!(
+        color_of(&kept.changed(&dp2, hdr(true)), DP2),
+        hdr10,
+        "asked again"
+    );
+
+    let mut profiles = Profiles::default();
+    profiles.merge(&dp2, hdr(true), &heads());
+    let from_the_file = OutputWishes::new(None, profiles, Overrides::default());
+    assert_eq!(color_of(&from_the_file, DP2), hdr10);
+    assert_eq!(
+        color_of(&from_the_file.kept_color(&dp2, false), DP2),
+        DesiredColor::Sdr,
+        "over the profile"
+    );
+}
+
+/// m2-plan 3.23 (a monitor is told apart by its serial) and ADR-019 decision 4: a monitor
+/// with a serial moved to another connector while kokeWM runs keeps its runtime changes and
+/// its power there once its old head went (the hotplug follows it), and a save writes the
+/// changes into its profile; moved back, it keeps them again.
+#[test]
+fn a_monitor_moved_to_another_connector_keeps_its_runtime_changes_and_power() {
+    let dir = scratch();
+    let dp2 = heads()[0].identity.clone();
+    let wishes = started(dir.path())
+        .changed(&dp2, scaled(2.0))
+        .powered(&dp2, PowerAsk::ExternalOff);
+    let moved = moved();
+    assert_eq!(
+        wanted(&wishes, &moved, DP5).scale,
+        scale(1.5),
+        "known by its connector until followed"
+    );
+
+    let followed = wishes.followed(&moved);
+
+    let there = wanted(&followed, &moved, DP5);
+    assert_eq!(there.scale, scale(2.0), "the runtime change");
+    assert_eq!(there.power, Power::Off, "the power");
+    assert_eq!(scale_of(&wishes, DP2), scale(2.0), "the old wishes stay");
+    followed.save(&on_dp5().identity, &moved).expect("saved");
+    let saved = load(dir.path()).expect("readable").expect("a file");
+    let restarted = OutputWishes::new(Some(dir.path().to_owned()), saved, Overrides::default());
+    assert_eq!(wanted(&restarted, &moved, DP5).scale, scale(2.0), "saved");
+
+    let back = followed.followed(&heads());
+    assert_eq!(scale_of(&back, DP2), scale(2.0), "back on DP-2");
+    assert_eq!(power_of(&back, DP2), Power::Off);
+}
+
+/// The heads that come settle before those that go (2.5 s and 5 s), and a head powered off
+/// holds its disconnect: while the monitor's old head is still connected, two heads show
+/// it, and nothing is followed; once the old one went, the new one is.
+#[test]
+fn a_monitor_is_followed_only_once_its_old_connector_went() {
+    let dir = scratch();
+    let dp2 = heads()[0].identity.clone();
+    let both = vec![heads()[0].clone(), on_dp5()];
+    let wishes = started(dir.path())
+        .changed(&dp2, scaled(2.0))
+        .powered(&dp2, PowerAsk::ExternalOff);
+
+    let held = wishes.followed(&both);
+
+    assert_eq!(wanted(&held, &both, DP5).scale, scale(1.5));
+    assert_eq!(wanted(&held, &both, DP5).power, Power::On);
+    let went = [on_dp5()];
+    let followed = held.followed(&went);
+    assert_eq!(wanted(&followed, &went, DP5).scale, scale(2.0));
+    assert_eq!(wanted(&followed, &went, DP5).power, Power::Off);
+}
+
+/// Two monitors with one make, model and serial are told apart by their connectors: what
+/// was asked of one is not given to the other.
+#[test]
+fn twins_with_one_serial_keep_their_changes_apart() {
+    let dir = scratch();
+    let dp2 = heads()[0].identity.clone();
+    let twins = vec![heads()[0].clone(), on_dp5()];
+
+    let wishes = started(dir.path())
+        .changed(&dp2, scaled(2.0))
+        .powered(&dp2, PowerAsk::ExternalOff)
+        .followed(&twins);
+
+    assert_eq!(wanted(&wishes, &twins, DP2).scale, scale(2.0));
+    assert_eq!(wanted(&wishes, &twins, DP2).power, Power::Off);
+    assert_eq!(
+        wanted(&wishes, &twins, DP5).scale,
+        scale(1.5),
+        "the profile"
+    );
+    assert_eq!(wanted(&wishes, &twins, DP5).power, Power::On);
+}
+
+/// A monitor moved while another took its old connector: its changes go with it, and the
+/// other monitor gets none of them.
+#[test]
+fn a_monitor_is_followed_when_another_took_its_old_connector() {
+    let dir = scratch();
+    let dp2 = heads()[0].identity.clone();
+    let swapped = vec![
+        on_dp5(),
+        head(DP2, identity("GW2480", "S4", "DP-2"), 1920, 1080),
+    ];
+
+    let wishes = started(dir.path())
+        .changed(&dp2, scaled(2.0))
+        .powered(&dp2, PowerAsk::ExternalOff)
+        .followed(&swapped);
+
+    assert_eq!(wanted(&wishes, &swapped, DP5).scale, scale(2.0));
+    assert_eq!(wanted(&wishes, &swapped, DP5).power, Power::Off);
+    assert_eq!(wanted(&wishes, &swapped, DP2).scale, Scale120::ONE);
+    assert_eq!(wanted(&wishes, &swapped, DP2).power, Power::On);
+}
+
+/// What is tied to a connector stays with it: a monitor without a serial is known by its
+/// connector, and so are the session's changes (the command line's `--connector`, a color
+/// KMS could not change there).
+#[test]
+fn a_monitor_without_a_serial_and_the_sessions_changes_stay_with_their_connector() {
+    let plain = identity("27M2V", "", "DP-2");
+    let moved_plain = vec![head(DP5, identity("27M2V", "", "DP-5"), 3840, 2160)];
+    let wishes = OutputWishes::new(None, Profiles::default(), Overrides::default())
+        .changed(&plain, scaled(2.0))
+        .powered(&plain, PowerAsk::ExternalOff)
+        .followed(&moved_plain);
+    assert_eq!(wanted(&wishes, &moved_plain, DP5).scale, Scale120::ONE);
+    assert_eq!(wanted(&wishes, &moved_plain, DP5).power, Power::On);
+
+    let dp2 = heads()[0].identity.clone();
+    let mut session = Overrides::default();
+    session.set(dp2.clone(), scaled(1.25));
+    let wishes = OutputWishes::new(None, Profiles::default(), session)
+        .kept_color(&dp2, true)
+        .followed(&moved());
+    assert_eq!(wanted(&wishes, &moved(), DP5).scale, Scale120::ONE);
+    assert_eq!(wanted(&wishes, &moved(), DP5).color, DesiredColor::Sdr);
+}
+
+fn vrr(mode: VrrMode) -> OutputSettings {
+    OutputSettings {
+        vrr: Some(mode),
+        ..OutputSettings::default()
+    }
+}
+
+/// m5a-tables 4.1 (J-1339): a monitor's VRR mode is its profile's, under the session's and
+/// the runtime changes (kokectl's `output NAME vrr`), on demand where none sets it; it
+/// follows the monitor, asks nothing of the heads' configuration, and a save writes it.
+#[test]
+fn the_vrr_mode_is_the_profiles_under_the_changes_and_on_demand_by_default() {
+    let dir = scratch();
+    let dp2 = heads()[0].identity.clone();
+    let dp4 = heads()[1].identity.clone();
+    fs::write(
+        dir.path().join("outputs.toml"),
+        format!("{OUTPUTS_TOML}\n[[output]]\nmatch = {{ connector = \"DP-4\" }}\nvrr = \"off\"\n"),
+    )
+    .expect("written");
+    let saved = load(dir.path()).expect("readable").expect("a file");
+    let wishes = OutputWishes::new(Some(dir.path().to_owned()), saved, Overrides::default());
+    assert_eq!(wishes.vrr_mode(&dp2), VrrMode::OnDemand, "the default");
+    assert_eq!(wishes.vrr_mode(&dp4), VrrMode::Off, "the profile's");
+
+    let changed = wishes.changed(&dp2, vrr(VrrMode::Always));
+    assert_eq!(
+        changed.vrr_mode(&dp2),
+        VrrMode::Always,
+        "the runtime change"
+    );
+    assert_eq!(
+        changed.desired(&heads()),
+        wishes.desired(&heads()),
+        "nothing of the configuration"
+    );
+    let changed = changed.changed(&dp2, scaled(2.0));
+    assert_eq!(
+        changed.vrr_mode(&dp2),
+        VrrMode::Always,
+        "kept by another change"
+    );
+
+    let mut session = Overrides::default();
+    session.set(dp4.clone(), vrr(VrrMode::Always));
+    let saved = load(dir.path()).expect("readable").expect("a file");
+    let wishes = OutputWishes::new(Some(dir.path().to_owned()), saved, session);
+    assert_eq!(wishes.vrr_mode(&dp4), VrrMode::Always, "the session's");
+    assert_eq!(
+        wishes.changed(&dp4, vrr(VrrMode::OnDemand)).vrr_mode(&dp4),
+        VrrMode::OnDemand
+    );
+
+    let moved_dp2 = &moved()[0].identity;
+    let followed = changed.followed(&moved());
+    assert_eq!(followed.vrr_mode(moved_dp2), VrrMode::Always, "on DP-5");
+
+    changed.save(&dp2, &heads()).expect("saved");
+    let text = fs::read_to_string(dir.path().join("outputs.toml")).expect("the file");
+    assert!(text.contains("vrr = \"always\""), "{text}");
+}
+
+/// m6-plan W6 (3.18, 4.13): one candidate over several heads is each change in turn, a later
+/// change of a monitor over an earlier one field by field; the wishes it was made from stay
+/// as they were, so a candidate that is not taken changes nothing.
+#[test]
+fn a_change_of_several_heads_is_each_change_in_turn() {
+    let dir = scratch();
+    let [dp2, dp4] = [heads()[0].identity.clone(), heads()[1].identity.clone()];
+    let wishes = started(dir.path());
+    let changes = [
+        (dp2.clone(), scaled(2.0)),
+        (dp4.clone(), scaled(1.25)),
+        (dp2.clone(), hdr(true)),
+    ];
+
+    let candidate = wishes.changed_many(&changes);
+
+    let in_turn = changes
+        .iter()
+        .fold(wishes.clone(), |w, (monitor, settings)| {
+            w.changed(monitor, *settings)
+        });
+    assert_eq!(candidate.desired(&heads()), in_turn.desired(&heads()));
+    assert_eq!(scale_of(&candidate, DP2), scale(2.0), "kept by the color");
+    assert!(matches!(color_of(&candidate, DP2), DesiredColor::Hdr(_)));
+    assert_eq!(scale_of(&candidate, DP4), scale(1.25));
+    assert_eq!(scale_of(&wishes, DP2), scale(1.5), "the old wishes stay");
+    assert_eq!(scale_of(&wishes, DP4), Scale120::ONE);
+    assert_eq!(
+        wishes.changed_many(&[]).desired(&heads()),
+        wishes.desired(&heads()),
+        "no change"
+    );
+}
+
+/// m2-plan 3.23 for a change of several heads: what runs wins over `outputs.toml`, which
+/// wins over the automatic (the preferred mode, scale 1, packed to the right); a reload
+/// takes the file's new profiles under it.
+#[test]
+fn a_change_of_several_heads_wins_over_the_file_which_wins_over_the_automatic() {
+    let dir = scratch();
+    let [dp2, dp4] = [heads()[0].identity.clone(), heads()[1].identity.clone()];
+    let wishes = started(dir.path());
+    let automatic = wanted(&wishes, &heads(), DP4);
+    assert_eq!(automatic.scale, Scale120::ONE, "no profile: automatic");
+    assert_eq!(
+        automatic.position,
+        Point::new(2560, 0),
+        "right of DP-2 at 1.5"
+    );
+
+    let candidate = wishes.changed_many(&[(dp4.clone(), scaled(1.25))]);
+    assert_eq!(scale_of(&candidate, DP2), scale(1.5), "the file's");
+    assert_eq!(scale_of(&candidate, DP4), scale(1.25), "what runs");
+    let candidate = candidate.changed_many(&[(dp2.clone(), scaled(2.0))]);
+    assert_eq!(scale_of(&candidate, DP2), scale(2.0), "over the file");
+    assert_eq!(
+        wanted(&candidate, &heads(), DP4).position,
+        Point::new(1920, 0)
+    );
+
+    fs::write(
+        dir.path().join("outputs.toml"),
+        "[[output]]\nmatch = { connector = \"DP-2\" }\nscale = 1.0\n\n\
+         [[output]]\nmatch = { connector = \"DP-4\" }\nscale = 1.0\ntransform = \"90\"\n",
+    )
+    .expect("edited");
+    let reloaded = candidate
+        .reloaded()
+        .expect("readable")
+        .expect("the file is there");
+    assert_eq!(scale_of(&reloaded, DP2), scale(2.0), "what runs, still");
+    let dp4_wanted = wanted(&reloaded, &heads(), DP4);
+    assert_eq!(dp4_wanted.scale, scale(1.25), "what runs, still");
+    assert_eq!(
+        dp4_wanted.transform,
+        koke_geom::Transform::_90,
+        "the file's, under it"
+    );
+}
+
+/// m6-plan W6: after a hotplug the changes of several heads apply again as the heads come
+/// back (`followed`): a monitor unplugged and plugged again gets them on its connector, and
+/// a monitor that moved to another connector takes them, and its power, along.
+#[test]
+fn a_change_of_several_heads_applies_again_after_a_hotplug() {
+    let dir = scratch();
+    let [dp2, dp4] = [heads()[0].identity.clone(), heads()[1].identity.clone()];
+    let wishes = started(dir.path())
+        .changed_many(&[(dp2.clone(), scaled(2.0)), (dp4.clone(), scaled(1.25))])
+        .powered(&dp2, PowerAsk::ExternalOff);
+
+    let only_dp2 = [heads()[0].clone()];
+    let unplugged = wishes.followed(&only_dp2);
+    assert!(unplugged.desired(&only_dp2).get(DP4).is_none());
+    let plugged = unplugged.followed(&heads());
+    assert_eq!(scale_of(&plugged, DP4), scale(1.25), "back on DP-4");
+    assert_eq!(power_of(&plugged, DP2), Power::Off);
+
+    let moved = moved();
+    let followed = plugged.followed(&moved);
+    let there = wanted(&followed, &moved, DP5);
+    assert_eq!(there.scale, scale(2.0), "DP-2's monitor on DP-5");
+    assert_eq!(there.power, Power::Off, "held off from outside");
+    let woken = followed.powered(&moved[0].identity, PowerAsk::Wake);
+    assert_eq!(
+        wanted(&woken, &moved, DP5).power,
+        Power::Off,
+        "the reason went along: the input does not wake it"
+    );
+    assert_eq!(wanted(&followed, &moved, DP4).scale, scale(1.25));
+}
+
+/// m6-plan W6 (3.18): a change of several heads and the power are never saved: the file is
+/// left as it was, and a save of a monitor writes its runtime changes but no power.
+#[test]
+fn a_change_of_several_heads_and_the_power_are_never_saved() {
+    let dir = scratch();
+    let [dp2, dp4] = [heads()[0].identity.clone(), heads()[1].identity.clone()];
+    let path = dir.path().join("outputs.toml");
+    let wishes = started(dir.path());
+    let before = fs::read(&path).expect("the file");
+
+    let candidate = wishes
+        .changed_many(&[(dp2.clone(), scaled(2.0)), (dp4.clone(), scaled(1.25))])
+        .powered(&dp2, PowerAsk::ExternalOff)
+        .powered(&dp4, PowerAsk::IdleOff);
+    let _ = candidate.followed(&moved());
+    let _ = candidate.reloaded().expect("readable");
+
+    assert_eq!(fs::read(&path).expect("the file"), before, "untouched");
+    candidate.save(&dp2, &heads()).expect("saved");
+    let written = fs::read_to_string(&path).expect("the file");
+    assert!(!written.contains("power"), "{written}");
+    let saved = load(dir.path()).expect("readable").expect("a file");
+    let restarted = OutputWishes::new(Some(dir.path().to_owned()), saved, Overrides::default());
+    assert_eq!(scale_of(&restarted, DP2), scale(2.0), "the asked save");
+    assert_eq!(power_of(&restarted, DP2), Power::On);
+    assert_eq!(scale_of(&restarted, DP4), Scale120::ONE, "not saved");
+}
+
+/// m6-plan 12.10 (a), ADR-030 decision 24: the wishes keep each monitor's reasons to be
+/// off. The input's wake lets on what the timeout put off but not what was asked off from
+/// outside; the explicit on lets that on, but not what the sleep holds, which logind's wake
+/// lets on; the other monitors and the rest of what is wanted stay.
+#[test]
+fn the_wishes_keep_why_each_monitor_is_off() {
+    let dir = scratch();
+    let [dp2, dp4] = [heads()[0].identity.clone(), heads()[1].identity.clone()];
+    let wishes = started(dir.path());
+
+    let off = wishes
+        .powered(&dp2, PowerAsk::ExternalOff)
+        .powered(&dp4, PowerAsk::IdleOff);
+    let woken = off
+        .powered(&dp2, PowerAsk::Wake)
+        .powered(&dp4, PowerAsk::Wake);
+    assert_eq!(power_of(&woken, DP2), Power::Off, "asked off from outside");
+    assert_eq!(power_of(&woken, DP4), Power::On, "put off by the timeout");
+    assert_eq!(power_of(&off, DP4), Power::Off, "the old wishes stay");
+
+    let on = woken.powered(&dp2, PowerAsk::ExplicitOn);
+    assert_eq!(on.desired(&heads()), wishes.desired(&heads()), "as before");
+
+    let asleep = wishes
+        .powered(&dp2, PowerAsk::SleepOff)
+        .powered(&dp2, PowerAsk::ExplicitOn);
+    assert_eq!(power_of(&asleep, DP2), Power::Off, "the sleep holds it");
+    assert_eq!(
+        asleep.powered(&dp2, PowerAsk::Resume).desired(&heads()),
+        wishes.desired(&heads())
+    );
+}
+
+/// The power the backend refused is no longer wanted (`unwish_refused`, `unwish_power_off`):
+/// a monitor whose off was refused is wanted on with no reason left, one whose on was
+/// refused stays wanted off, held as if asked off from outside (the input does not ask for
+/// it again; the explicit on does), and one already held keeps its reasons.
+#[test]
+fn a_refused_power_keeps_what_the_head_shows() {
+    let dir = scratch();
+    let dp2 = heads()[0].identity.clone();
+    let wishes = started(dir.path());
+
+    let refused_off = wishes
+        .powered(&dp2, PowerAsk::IdleOff)
+        .powered(&dp2, PowerAsk::ExternalOff)
+        .kept_power(&dp2, Power::On, None);
+    assert_eq!(refused_off.desired(&heads()), wishes.desired(&heads()));
+
+    let refused_on = wishes.kept_power(&dp2, Power::Off, None);
+    assert_eq!(power_of(&refused_on, DP2), Power::Off);
+    assert_eq!(
+        power_of(&refused_on.powered(&dp2, PowerAsk::Wake), DP2),
+        Power::Off
+    );
+    assert_eq!(
+        power_of(&refused_on.powered(&dp2, PowerAsk::ExplicitOn), DP2),
+        Power::On
+    );
+
+    let idle = wishes
+        .powered(&dp2, PowerAsk::IdleOff)
+        .kept_power(&dp2, Power::Off, None);
+    assert_eq!(
+        power_of(&idle.powered(&dp2, PowerAsk::Wake), DP2),
+        Power::On,
+        "its reason kept"
+    );
+}
+
+/// CP-M6-3 G1-1 (J-4017 (a)): the input's wake has taken the timeout's reason away when the
+/// backend refuses its on; the monitor is held off for the idleness again (the reasons before
+/// the wake), so that the next input asks it again, not as if asked off from outside. An
+/// explicit on refused is held as the outside's (J-3613 (a)).
+#[test]
+fn a_refused_wake_is_the_timeouts_again() {
+    let dir = scratch();
+    let dp2 = heads()[0].identity.clone();
+    let idle = started(dir.path()).powered(&dp2, PowerAsk::IdleOff);
+
+    let woken = idle.powered(&dp2, PowerAsk::Wake);
+    let refused = woken.kept_power(&dp2, Power::Off, Some((PowerAsk::Wake, &idle)));
+    assert_eq!(power_of(&refused, DP2), Power::Off);
+    assert_eq!(
+        power_of(&refused.powered(&dp2, PowerAsk::Wake), DP2),
+        Power::On,
+        "the next input asks it again"
+    );
+
+    let explicit = idle.powered(&dp2, PowerAsk::ExplicitOn);
+    let refused = explicit.kept_power(&dp2, Power::Off, Some((PowerAsk::ExplicitOn, &idle)));
+    assert_eq!(
+        power_of(&refused.powered(&dp2, PowerAsk::Wake), DP2),
+        Power::Off,
+        "only the explicit on asks it again"
+    );
+    assert_eq!(
+        power_of(&refused.powered(&dp2, PowerAsk::ExplicitOn), DP2),
+        Power::On
+    );
+}

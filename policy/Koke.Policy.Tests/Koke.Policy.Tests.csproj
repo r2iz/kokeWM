@@ -1,0 +1,93 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- Program.cs is the tests' own child (the capped compiles of Simulations/), which the test
+         host never calls. -->
+    <GenerateProgramFile>false</GenerateProgramFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="[17.14.1]" />
+    <PackageReference Include="xunit" Version="[2.9.3]" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="[3.1.4]" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Sample policy sources, which the tests compile themselves (m3-plan 6.1). -->
+    <Compile Remove="Samples/**" />
+    <None Include="Samples/**" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The GLSL samples the SDK's helper compiles (Shaders/), shader-sample's among them. -->
+    <None Include="Shaders/Samples/*.frag" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The runnable UI sample (m6-plan K4), which the tests compile as the launcher does. -->
+    <None Include="../samples/ui-decoration/*.cs" LinkBase="samples/ui-decoration" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The glass sample (m6-plan K6), compiled as the launcher does. -->
+    <None Include="../samples/ui-decoration-glass/*.cs" LinkBase="samples/ui-decoration-glass" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The cursor sample (m6-plan C5), compiled as the launcher does. -->
+    <None Include="../samples/ui-cursor/*.cs" LinkBase="samples/ui-cursor" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The text shadow sample (m8-plan 3.1), compiled as the launcher does. -->
+    <None Include="../samples/ui-text-shadow/*.cs" LinkBase="samples/ui-text-shadow" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The skel an installed kokeWM copies from (m3-plan K2): its policy and skel.toml. -->
+    <None Include="../../data/skel/**" LinkBase="skel" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The policy contract's conformance vectors, which koke-policy's tests read too. -->
+    <None Include="../../proto/kokewm/policy/v1/conformance/*.json" LinkBase="conformance" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The wire fixtures of version 2 (m4-stage2-freeze 8), which koke-policy's tests read too. -->
+    <None Include="../../proto/kokewm/policy/v1/testdata/tier2/*.json;../../proto/kokewm/policy/v1/testdata/tier2/*.frames" LinkBase="tier2" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The wire fixtures of version 3 (m6-stage3-freeze 4), which koke-policy's tests read too. -->
+    <None Include="../../proto/kokewm/policy/v1/testdata/tier3/*.json;../../proto/kokewm/policy/v1/testdata/tier3/*.frames" LinkBase="tier3" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The wire fixtures of version 4 (m7-stage4-freeze 4), which koke-policy's tests read too. -->
+    <None Include="../../proto/kokewm/policy/v1/testdata/tier4/*.json;../../proto/kokewm/policy/v1/testdata/tier4/*.frames" LinkBase="tier4" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The wire fixtures of version 5 (m8-stage5-freeze 4), which koke-policy's tests read too. -->
+    <None Include="../../proto/kokewm/policy/v1/testdata/tier5/*.json;../../proto/kokewm/policy/v1/testdata/tier5/*.frames" LinkBase="tier5" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- koke-ir's shared data (the E0/E1 join): KIR1's op table, its typed semantics' cases, the grid
+         of the sample effects (Effects/Kir1OpTableTests, Kir1SemanticsTests, EffectGridTests) and the
+         translated simulation sample (Simulations/SimulationGoldenTests, TranslatorSemanticsTests). -->
+    <None Include="../../crates/koke-ir/data/kir1-ops.txt;../../crates/koke-ir/testdata/kir1-semantics.txt;../../crates/koke-ir/testdata/effects-sdk-grid.txt;../../crates/koke-ir/testdata/effects-default-grid.txt;../../crates/koke-ir/testdata/simulation-sdk.txt;../../crates/koke-ir/testdata/hypot-bits.txt" LinkBase="kir1" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- koke_anim::Wobbly's reference trajectories (S4: Simulations/WobblyGoldenTests), which
+         koke-anim's tests/wobbly_golden.rs writes. -->
+    <None Include="../../crates/koke-anim/testdata/wobbly-golden.txt" LinkBase="anim" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- When a Place keeps a window's home (HomePlacesTests), the table kokeWM's and koke-policy's
+         tests play too (m7 dog2). -->
+    <None Include="../../crates/koke-policy/testdata/home-places.txt" LinkBase="homes" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The KIR1 listings of the sample effects (Effects/EffectSampleTests). -->
+    <None Include="Effects/Golden/*.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The public constructors of the SDK's records at each version of its API (SdkApiTests). -->
+    <None Include="SdkApi/*.txt" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Koke.Policy.Wire/Koke.Policy.Wire.csproj" />
+    <ProjectReference Include="../Koke.Policy.Sdk/Koke.Policy.Sdk.csproj" />
+    <ProjectReference Include="../Koke.Policy.Defaults/Koke.Policy.Defaults.csproj" />
+    <ProjectReference Include="../Koke.Policy.Host/Koke.Policy.Host.csproj" />
+    <ProjectReference Include="../Koke.Policy.Compiler/Koke.Policy.Compiler.csproj" />
+    <ProjectReference Include="../Koke.Policy.Default/Koke.Policy.Default.csproj" />
+    <ProjectReference Include="../Koke.Policy.Launcher/Koke.Policy.Launcher.csproj" />
+  </ItemGroup>
+</Project>

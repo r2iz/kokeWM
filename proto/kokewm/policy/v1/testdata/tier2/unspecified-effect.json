@@ -1,0 +1,74 @@
+{
+ "about": "EFFECT_UNSPECIFIED (0) is not specified (kokeWM's configuration decides), EFFECT_NONE is at once, and parameters of another effect refuse the transition alone (it is then not specified).",
+ "direction": "from_policy",
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "setMinimized": {
+       "id": {
+        "index": 1
+       },
+       "minimized": true,
+       "transition": {
+        "durationMs": 300
+       }
+      }
+     },
+     {
+      "place": {
+       "id": {
+        "index": 1
+       },
+       "rect": {
+        "x": 10,
+        "y": 10,
+        "width": 640,
+        "height": 480
+       },
+       "transition": {
+        "effect": "EFFECT_NONE"
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "answer": {
+    "seq": "4",
+    "reply": {
+     "manage": {
+      "x": 10,
+      "y": 10,
+      "state": "WINDOW_STATE_NORMAL",
+      "decoration": "DECORATION_MODE_CLIENT",
+      "open": {
+       "effect": "EFFECT_ZOOM",
+       "durationMs": 400,
+       "slide": {
+        "gapPx": 20
+       }
+      }
+     }
+    }
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "transitions": [
+    "unspecified",
+    "none"
+   ]
+  },
+  {
+   "read": "answer",
+   "transitions": [
+    "refused"
+   ]
+  }
+ ]
+}

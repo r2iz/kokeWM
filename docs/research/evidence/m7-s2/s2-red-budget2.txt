@@ -1,0 +1,7 @@
+== NestedLoops2 (no total budget) under capped.sh --mem 2G --timeout 60
+compiled yes
+elapsed-ms 32308.7
+peak-kib 120188
+exit 0 after 32.488653263 s
+== FanOut (no total budget) under capped.sh --mem 2G --timeout 60
+exit 124 after 60.025745045 s

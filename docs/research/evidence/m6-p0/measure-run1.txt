@@ -1,0 +1,54 @@
+# M6 P0 (1), (2) measurements; LANG=ja_JP.UTF-8   (run 1, 2026-10-23; copied from the run's standard output: the file was overwritten by run 2)
+## (1) one title, calling thread (release)
+fontdb load_system_fonts: 2524 faces, 28.7 ms; FontSystem: 0.0 ms; TitleShaper::new (shapes "Ag": loads Noto Sans): 15.2 ms
+first shape of the title (loads Noto Sans CJK JP): 0.26 ms; width 202.9 logical px; faces: 端 NotoSansCJKjp-Regular k NotoSans-Regular
+scale 1: raster 203x25 (20300 B), cold glyphs 530.0 µs
+scale 1.5: raster 305x38 (46360 B), cold glyphs 478.7 µs
+scale 1 shape (warm): n 500 median 13.6 µs p99 17.1 µs max 30.8 µs
+scale 1 raster (warm glyphs): n 500 median 11.7 µs p99 15.8 µs max 94.9 µs
+scale 1 shape+raster (warm): n 500 median 25.3 µs p99 33.2 µs max 108.4 µs
+scale 1.5 shape (warm): n 500 median 13.8 µs p99 18.0 µs max 38.3 µs
+scale 1.5 raster (warm glyphs): n 500 median 25.5 µs p99 30.9 µs max 45.7 µs
+scale 1.5 shape+raster (warm): n 500 median 39.4 µs p99 46.0 µs max 84.0 µs
+shape+raster, cold glyphs at a new scale (12 scales 1.05–1.65): n 12 median 495.9 µs p99 659.6 µs max 659.6 µs
+glyph cache: 228 entries, 0.06 MiB
+
+## (2) the worker and the main loop (144 Hz ticks)
+### idle loop (baseline)
+main loop busy per iteration: n 2000 median 0.7 µs p99 1.6 µs max 19.7 µs
+worker setup (fontdb + FontSystem + Noto Sans): 41.4 ms
+### cold: the worker starts, 10 windows × 2 scales at once
+main loop busy per iteration: n 400 median 0.9 µs p99 3.3 µs max 204.6 µs
+increase over the idle loop: p99 +1.8 µs, longest +184.9 µs (budget 868 µs = 1/8 of 144 Hz)
+results taken 20, 1065948 B
+worker latency (request → done): n 20 median 50822.5 µs p99 53786.8 µs max 53786.8 µs
+latency (request → taken by the loop): n 20 median 55641.5 µs p99 55784.4 µs max 55784.4 µs
+worker time per title: n 20 median 508.0 µs p99 1032.1 µs max 1032.1 µs
+### every title: 10 windows × 2 scales change every 4th tick, 50 rounds
+main loop busy per iteration: n 400 median 1.3 µs p99 218.5 µs max 250.0 µs
+increase over the idle loop: p99 +217.0 µs, longest +230.4 µs (budget 868 µs = 1/8 of 144 Hz)
+results taken 1000, 54695992 B
+worker latency (request → done): n 1000 median 1189.1 µs p99 2348.3 µs max 2500.7 µs
+latency (request → taken by the loop): n 1000 median 7027.6 µs p99 13939.0 µs max 13956.2 µs
+worker time per title: n 1000 median 87.6 µs p99 274.8 µs max 383.4 µs
+### fonts loaded: 2 titles of new faces, then all 20
+main loop busy per iteration: n 200 median 1.0 µs p99 47.9 µs max 90.6 µs
+increase over the idle loop: p99 +46.4 µs, longest +70.9 µs (budget 868 µs = 1/8 of 144 Hz)
+results taken 24, 1363520 B
+worker latency (request → done): n 24 median 6487.8 µs p99 7563.7 µs max 7563.7 µs
+latency (request → taken by the loop): n 24 median 7066.8 µs p99 13979.9 µs max 13979.9 µs
+worker time per title: n 24 median 97.9 µs p99 2208.4 µs max 2208.4 µs
+### scale change: all windows to 1.25 and 2.0
+main loop busy per iteration: n 200 median 0.7 µs p99 75.6 µs max 107.1 µs
+increase over the idle loop: p99 +74.1 µs, longest +87.5 µs (budget 868 µs = 1/8 of 144 Hz)
+results taken 20, 1992344 B
+worker latency (request → done): n 20 median 6167.6 µs p99 9051.9 µs max 9051.9 µs
+latency (request → taken by the loop): n 20 median 7086.0 µs p99 14009.1 µs max 14009.1 µs
+worker time per title: n 20 median 469.7 µs p99 797.9 µs max 797.9 µs
+worker: setup 44.4 ms, done 1064, skipped (superseded before work) 0, glyph cache 782 entries 0.30 MiB
+memory: heap before 0.00 MiB after the workers stopped 0.11 MiB; VmRSS 7208 kB (RssAnon 1688 kB, RssFile 5520 kB), VmHWM 9104 kB → VmRSS 13716 kB (RssAnon 7940 kB, RssFile 5776 kB), VmHWM 18232 kB
+live worker with 20 rasters kept: heap +2.41 MiB (rasters 1.02 MiB), VmRSS 17532 kB (RssAnon 7948 kB, RssFile 9584 kB), VmHWM 18232 kB
+
+## (2) layout (taffy 0.12.1)
+4096-node tree: build + layout: n 50 median 17465.5 µs p99 33151.6 µs max 33151.6 µs
+built-in tree (7 nodes): build + layout: n 500 median 5.0 µs p99 5.7 µs max 16.2 µs

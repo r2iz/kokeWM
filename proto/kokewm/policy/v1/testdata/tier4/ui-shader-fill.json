@@ -1,0 +1,74 @@
+{
+ "about": "Sample 9 (m7-stage4-freeze 4; F stage 1's CONTRACT): a decoration of version 4 whose nodes are filled by the UI_FILL shader of shader-sample (its key reused; no glslc here): the root not animated (cached while its inputs stay the same) with four values, a box animated (drawn every frame while it shows) with none. koke-policy takes the declaration (one slot) and the fixture's summary lists each fill of its tree, depth first (\"fills\": SOLID, GRADIENT, IMAGE, SHADER or SHADER_ANIMATED). Whether the shader is declared is the app's to check.",
+ "direction": "from_policy",
+ "version": 4,
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "style": {
+            "fill": {
+             "shaderFill": {
+              "key": "yQaFy4FMkIr2ie570ukvN38oKdu/45uNodM/kJZDd38=",
+              "animated": true
+             }
+            }
+           }
+          }
+         ],
+         "style": {
+          "fill": {
+           "shaderFill": {
+            "key": "yQaFy4FMkIr2ie570ukvN38oKdu/45uNodM/kJZDd38=",
+            "params": [
+             0.1,
+             0.2,
+             0.3,
+             1
+            ]
+           }
+          }
+         }
+        }
+       },
+       "revision": 1
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "ui_slots": 1,
+   "fills": [
+    "SHADER",
+    "SHADER_ANIMATED"
+   ]
+  }
+ ]
+}

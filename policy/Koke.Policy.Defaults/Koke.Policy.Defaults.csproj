@@ -1,0 +1,14 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- kokeWM's default package (m6-plan K6; ADR-031 decision 41, ADR-032 decision 13): the built-in
+     looks written with the SDK, which kokeWM ships beside it. The default policy declares them,
+     and a user's policy may too (kokeWM's compile references this assembly as it does the SDK).
+     M7's built-in effects go here too, and its wobbly windows' simulation. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Koke.Policy.Sdk/Koke.Policy.Sdk.csproj" />
+    <!-- The translator (m7-plan 4.3, S4) runs on this build as on a policy's: the Wobbly's entries
+         become KIR1 that its generated module initializer hands the SDK. An analyzer only: none of
+         its Roslyn comes along. -->
+    <ProjectReference Include="../Koke.Policy.Translate/Koke.Policy.Translate.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+  </ItemGroup>
+</Project>

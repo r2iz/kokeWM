@@ -1,0 +1,89 @@
+[seat] listening to 20 input devices, 2 of them with an Esc key
+[      56.2 ms] stage read
+[      67.3 ms] TEST+MODESET restore before any change: ok
+[      67.5 ms] stage setup
+[      71.4 ms] TEST setup: ok
+[      72.8 ms] COMMIT setup: ok
+[      72.8 ms] stage tests
+[      75.1 ms] TEST primary XR24 linear: ok
+[      88.4 ms] TEST primary XR24 tiled: ok
+[      94.5 ms] TEST primary XR30 linear: ok
+[      95.0 ms] TEST primary XR30 tiled: ok
+[      95.8 ms] TEST overlay 185 XR24 1:1: ok
+[      96.3 ms] TEST overlay 185 XR24 2x: ok
+[      97.1 ms] TEST overlay 185 AR24 1:1: ok
+[      97.6 ms] TEST overlay 185 AR24 2x: ok
+[      97.9 ms] TEST overlay 185 NV12 1:1: ok
+[      98.2 ms] TEST overlay 185 NV12 2x: ok
+[      98.2 ms] TEST overlay 215 XR24 1:1: ok
+[      98.2 ms] TEST overlay 215 XR24 2x: ok
+[      98.2 ms] TEST overlay 215 AR24 1:1: ok
+[      98.2 ms] TEST overlay 215 AR24 2x: ok
+[      98.3 ms] TEST overlay 215 NV12 1:1: ok
+[      98.3 ms] TEST overlay 215 NV12 2x: ok
+[      98.3 ms] TEST overlay 245 XR24 1:1: ok
+[      98.3 ms] TEST overlay 245 XR24 2x: ok
+[      98.3 ms] TEST overlay 245 AR24 1:1: ok
+[      98.4 ms] TEST overlay 245 AR24 2x: ok
+[      98.4 ms] TEST overlay 245 NV12 1:1: refused (EINVAL)
+[      98.4 ms] TEST overlay 245 NV12 2x: refused (EINVAL)
+[      98.4 ms] TEST overlay 255 XR24 1:1: ok
+[      98.4 ms] TEST overlay 255 XR24 2x: ok
+[      98.4 ms] TEST overlay 255 AR24 1:1: ok
+[      98.5 ms] TEST overlay 255 AR24 2x: ok
+[      98.5 ms] TEST overlay 255 NV12 1:1: refused (EINVAL)
+[      98.5 ms] TEST overlay 255 NV12 2x: refused (EINVAL)
+[     109.4 ms] TEST+MODESET device linear: ok
+[     109.5 ms] TEST+MODESET device tiled: ok
+[     109.6 ms] TEST+MODESET device tiled+ccs: ok
+[     109.7 ms] stage cursor
+[     122.9 ms] COMMIT show navy: ok
+[     123.0 ms] TEST cursor 64: ok
+[     131.2 ms] COMMIT cursor 64: ok
+[    5136.5 ms] TEST cursor 128: ok
+[    5139.2 ms] COMMIT cursor 128: ok
+[   10144.5 ms] TEST cursor 256: ok
+[   10146.9 ms] COMMIT cursor 256: ok
+[   15154.8 ms] COMMIT cursor off: ok
+[   15154.9 ms] stage vrr
+[   15171.0 ms] COMMIT show teal: ok
+[   15171.0 ms] TEST VRR_ENABLED toggle: ok
+[   15171.0 ms] TEST+MODESET VRR_ENABLED toggle: ok
+[   25188.2 ms] toggle 1: VRR_ENABLED=0 ok (black hint none)
+[   35197.4 ms] toggle 2: VRR_ENABLED=1 ok (black hint none)
+[   45214.4 ms] toggle 3: VRR_ENABLED=0 ok (black hint none)
+[   55223.6 ms] toggle 4: VRR_ENABLED=1 ok (black hint none)
+[   65240.6 ms] toggle 5: VRR_ENABLED=0 ok (black hint none)
+[   75249.6 ms] toggle 6: VRR_ENABLED=1 ok (black hint none)
+[   85250.2 ms] stage vt-roundtrip
+[   85258.5 ms] COMMIT show purple: ok
+[  107410.5 ms] switching to VT 2
+[seat] an input device went away; 2 with an Esc key left
+[seat] an input device went away; 2 with an Esc key left
+[seat] an input device went away; 2 with an Esc key left
+[seat] an input device went away; 2 with an Esc key left
+[seat] an input device went away; 1 with an Esc key left
+[seat] an input device went away; 0 with an Esc key left
+[seat] an input device went away; 0 with an Esc key left
+[seat] an input device went away; 0 with an Esc key left
+[seat] an input device went away; 0 with an Esc key left
+[seat] an input device went away; 0 with an Esc key left
+[seat] an input device went away; 0 with an Esc key left
+[seat] an input device went away; 0 with an Esc key left
+[seat] an input device went away; 0 with an Esc key left
+[seat] an input device went away; 0 with an Esc key left
+[seat] an input device went away; 0 with an Esc key left
+[seat] an input device went away; 0 with an Esc key left
+[seat] an input device went away; 0 with an Esc key left
+[seat] an input device went away; 0 with an Esc key left
+[seat] an input device went away; 0 with an Esc key left
+[  107560.7 ms] seat disabled: no KMS calls until it is enabled again
+[seat] listening to 20 input devices, 2 of them with an Esc key
+[  115544.1 ms] seat enabled: putting the probe's picture back
+[  115646.6 ms] reassert: ok
+[  117648.1 ms] stage done
+[  117654.1 ms] COMMIT show green: ok
+[  125727.4 ms] quit key
+[  125727.5 ms] end: completed
+[  125727.5 ms] stage restore
+[  125788.7 ms] restore: ok

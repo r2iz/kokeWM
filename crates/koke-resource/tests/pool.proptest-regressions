@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc fa4115b8f1b3e3013b6fc5125dce52593e449b74f3d308131ad6a1168eb095f1 # shrinks to ops = [Lease { w: 1, h: 1, rgba8: false }, SetBudget { mib: 0 }, Use { index: 0, point: 2 }, Lease { w: 1, h: 1, rgba8: false }]

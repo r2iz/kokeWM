@@ -1,0 +1,10 @@
+tree: bdd7e79b1a40-e3b0c44298fc-e3b0c44298fc
+commit: bdd7e79b1a40f4716bb35ce3463bf80d80b4beea
+date: 2026-10-01T08:25:40+09:00
+mesa 1:26.2.3-1
+vulkan-intel 1:26.2.3-1
+vulkan-icd-loader 1.4.357.0-1
+vulkan-validation-layers 1.4.357.0-1
+7.2.2-1-cachyos-bore
+rustc 1.98.1 (48a229cea 2026-09-01)
+governor: powersave

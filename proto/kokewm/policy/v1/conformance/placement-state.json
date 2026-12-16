@@ -1,0 +1,18 @@
+{
+  "about": "A new window starts in the state its client asked for, at the size its client chooses; its app id, title and size limits do not move it. Written for the first stage; played in the second since kokeWM speaks versions 2 and 3 (m6-plan K5): the world's pointer is in the requests that follow it.",
+  "stage": 2,
+  "steps": [
+    {"world": {
+      "serial": 1,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "keyboardOwnerKind": "OWNER_KIND_NONE"
+    }},
+    {"manage": {"pointer": {"x": 3200, "y": 720}, "id": {"index": 1}, "hints": {"appId": "mpv", "title": "video.mkv", "requested": "WINDOW_STATE_FULLSCREEN"}}, "expect": {"x": 1920, "y": 30, "state": "WINDOW_STATE_FULLSCREEN", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}, "why": "the state its client asked for"},
+    {"manage": {"pointer": {"x": 3200, "y": 720}, "id": {"index": 2}, "hints": {"appId": "firefox", "minSize": {"width": 400, "height": 300}, "maxSize": {"width": 4000, "height": 3000}, "requested": "WINDOW_STATE_MAXIMIZED"}}, "expect": {"x": 1920, "y": 30, "state": "WINDOW_STATE_MAXIMIZED", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}},
+    {"manage": {"pointer": {"x": 3200, "y": 720}, "id": {"index": 3}, "hints": {"appId": "foot", "size": {"width": 640, "height": 480}, "requested": "WINDOW_STATE_NORMAL"}}, "expect": {"x": 1920, "y": 30, "state": "WINDOW_STATE_NORMAL", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}, "why": "the size its client chose stays the client's (no size in the answer)"}
+  ]
+}

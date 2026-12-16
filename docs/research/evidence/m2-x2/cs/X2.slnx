@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="Koke.Policy.Wire/Koke.Policy.Wire.csproj" />
+  <Project Path="Koke.Policy.Host/Koke.Policy.Host.csproj" />
+  <Project Path="Koke.Policy.Tests/Koke.Policy.Tests.csproj" />
+</Solution>

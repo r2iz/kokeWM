@@ -1,0 +1,34 @@
+# headless_scheduler_ab: the M6 acceptance gate's headless_scheduler_ab stage (m5a-plan 2.1 の 8, 12 の 16 (a); judgment-log J-5169, 91)
+# date: 2026-11-06; commit d9b18c3d; build of the e2e subject (KOKEWM_BUILD_ID, Cargo's session profile): d9b18c3d9541-e3b0c44298fc-e3b0c44298fc (the frozen tree target/session-m6's ID)
+# run: scripts/check-gpu.sh --session-subject -p kokewm --run-ignored only -E 'test(=headless_scheduler::headless_scheduler_ab)' (by name, alone, no KOKEWM_SHELL_SOAK_SECS), under the build wrapper -> PASS (525.5 s); desktop fingerprint unchanged before and after
+# two headless outputs (HEADLESS-1 144 Hz, HEADLESS-2 60 Hz); verdict.txt as the test wrote it (names and numbers only):
+passed
+warm-up 30 s, 8 sections of 60 s
+ok   HEADLESS-1: commit->shown p50 on 6.43 ms, off 12.94 ms (needs no longer)
+ok   HEADLESS-1: commit->shown p99 on 6.56 ms, off 13.12 ms (needs no more than a refresh, 6.94 ms, longer)
+ok   HEADLESS-1: kokeWM's misses on 0.009 %, off 0.000 % (needs at most off + 0.100 %)
+ok   HEADLESS-1: the client's feedback with the prediction on: 33403 presented, 3 discarded (0.009 %), 0 pending of 33406 commits, for 33401 flips due (presented for 100.0 %; needs none pending, at most 0.1 % discarded, presented for 90 % of the flips)
+ok   HEADLESS-1: the client's feedback with the prediction off: 33404 presented, 2 discarded (0.006 %), 0 pending of 33406 commits, for 33404 flips due (presented for 100.0 %; needs none pending, at most 0.1 % discarded, presented for 90 % of the flips)
+ok   HEADLESS-1: the client's commit->shown p50 on 5.69 ms, off 12.21 ms (needs no longer)
+ok   HEADLESS-1: the client's commit->shown p99 on 5.83 ms, off 12.40 ms (needs no more than a refresh, 6.94 ms, longer)
+ok   HEADLESS-1: the switch took in each section (an on section plans a start and none disabled; an off section's plans all disabled, on 90 % of its frames at least; the least off section's 100.0 %): 0 on: 8352 submitted, 8352 with a plan (100.0 %), 8352 as planned, 0 disabled; 1 off: 8352 submitted, 8352 with a plan (100.0 %), 0 as planned, 8352 disabled; 2 on: 8351 submitted, 8351 with a plan (100.0 %), 8350 as planned, 0 disabled; 3 off: 8352 submitted, 8352 with a plan (100.0 %), 0 as planned, 8352 disabled; 4 on: 8351 submitted, 8351 with a plan (100.0 %), 8350 as planned, 0 disabled; 5 off: 8352 submitted, 8352 with a plan (100.0 %), 0 as planned, 8352 disabled; 6 on: 8351 submitted, 8351 with a plan (100.0 %), 8350 as planned, 0 disabled; 7 off: 8352 submitted, 8352 with a plan (100.0 %), 0 as planned, 8352 disabled
+ok   HEADLESS-2: commit->shown p50 on 16.12 ms, off 32.47 ms (needs 5 ms shorter)
+ok   HEADLESS-2: commit->shown p99 on 16.27 ms, off 32.82 ms (needs no more than a refresh, 16.67 ms, longer)
+ok   HEADLESS-2: kokeWM's misses on 0.000 %, off 0.000 % (needs at most off + 0.100 %)
+ok   HEADLESS-2: the client's feedback with the prediction on: 13920 presented, 0 discarded (0.000 %), 0 pending of 13920 commits, for 13916 flips due (presented for 100.0 %; needs none pending, at most 0.1 % discarded, presented for 90 % of the flips)
+ok   HEADLESS-2: the client's feedback with the prediction off: 13918 presented, 2 discarded (0.014 %), 0 pending of 13920 commits, for 13916 flips due (presented for 100.0 %; needs none pending, at most 0.1 % discarded, presented for 90 % of the flips)
+ok   HEADLESS-2: the client's commit->shown p50 on 15.37 ms, off 31.65 ms (needs 5 ms shorter)
+ok   HEADLESS-2: the client's commit->shown p99 on 15.54 ms, off 31.89 ms (needs no more than a refresh, 16.67 ms, longer)
+ok   HEADLESS-2: the switch took in each section (an on section plans a start and none disabled; an off section's plans all disabled, on 90 % of its frames at least; the least off section's 100.0 %): 0 on: 3480 submitted, 3480 with a plan (100.0 %), 3480 as planned, 0 disabled; 1 off: 3480 submitted, 3480 with a plan (100.0 %), 0 as planned, 3480 disabled; 2 on: 3480 submitted, 3480 with a plan (100.0 %), 3480 as planned, 0 disabled; 3 off: 3480 submitted, 3480 with a plan (100.0 %), 0 as planned, 3480 disabled; 4 on: 3480 submitted, 3480 with a plan (100.0 %), 3480 as planned, 0 disabled; 5 off: 3480 submitted, 3480 with a plan (100.0 %), 0 as planned, 3480 disabled; 6 on: 3480 submitted, 3480 with a plan (100.0 %), 3480 as planned, 0 disabled; 7 off: 3480 submitted, 3480 with a plan (100.0 %), 0 as planned, 3480 disabled
+note client HEADLESS-1: callback->commit p50 1.07 p95 1.13 p99 1.30 ms (due after 1 ms)
+note client HEADLESS-2: callback->commit p50 1.10 p95 1.38 p99 1.48 ms (due after 1 ms)
+note scheduler HEADLESS-1 predictive=on  (4 x 58 s): commit->shown p50 6.43 p95 6.55 p99 6.56 ms (33402 frames; on 33398 of 33401 flips due) | input->shown - | target->shown p50 0.00 p95 0.00 p99 0.00 ms | misses 0.009 % (kokeWM cpu 0, gpu 3; late-commit 0; of 33401 flips)
+note scheduler HEADLESS-1 predictive=off (4 x 58 s): commit->shown p50 12.94 p95 13.10 p99 13.12 ms (33407 frames; on 33403 of 33404 flips due) | input->shown - | target->shown p50 0.00 p95 0.00 p99 0.00 ms | misses 0.000 % (kokeWM cpu 0, gpu 0; late-commit 0; of 33404 flips)
+note gpu HEADLESS-1: kokeWM's commit->GPU done seen on p50 0.37 p95 0.57 p99 0.91 ms max 2.09 ms, off p50 0.40 p95 0.59 p99 0.91 ms max 2.29 ms (t_gpu_done; J-2201)
+note stats HEADLESS-1: a client commit's latency on 100.0 % of the flips due with the prediction on, 100.0 % off (MIN_COMMIT_SHARE 90 %)
+note client HEADLESS-1: commit->shown on p50 5.69 p95 5.80 p99 5.83 ms, off p50 12.21 p95 12.37 p99 12.40 ms (wp_presentation)
+note scheduler HEADLESS-2 predictive=on  (4 x 58 s): commit->shown p50 16.12 p95 16.25 p99 16.27 ms (13920 frames; on 13916 of 13916 flips due) | input->shown - | target->shown p50 0.00 p95 0.00 p99 0.00 ms | misses 0.000 % (kokeWM cpu 0, gpu 0; late-commit 0; of 13916 flips)
+note scheduler HEADLESS-2 predictive=off (4 x 58 s): commit->shown p50 32.47 p95 32.60 p99 32.82 ms (13920 frames; on 13916 of 13916 flips due) | input->shown - | target->shown p50 0.00 p95 0.00 p99 0.00 ms | misses 0.000 % (kokeWM cpu 0, gpu 0; late-commit 0; of 13916 flips)
+note gpu HEADLESS-2: kokeWM's commit->GPU done seen on p50 0.29 p95 0.72 p99 0.92 ms max 1.84 ms, off p50 0.29 p95 0.43 p99 0.50 ms max 1.41 ms (t_gpu_done; J-2201)
+note stats HEADLESS-2: a client commit's latency on 100.0 % of the flips due with the prediction on, 100.0 % off (MIN_COMMIT_SHARE 90 %)
+note client HEADLESS-2: commit->shown on p50 15.37 p95 15.49 p99 15.54 ms, off p50 31.65 p95 31.85 p99 31.89 ms (wp_presentation)

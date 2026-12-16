@@ -1,0 +1,25 @@
+{
+ "about": "Sample 13 (m7-stage4-freeze 4; CX3-10), made from the recipe: FromPolicy { commands: [`effects` DeclareEffects] }, effect n (id n, OPEN, one case: an empty start program and a frame program of `code_bytes` zero bytes; WINDOW), the last of `last_code_bytes` instead. Its body is exactly 1 MiB, read and taken on both sides; one byte more is TooLarge: the host does not send it (its frame check throws, and the generation before stays) and kokeWM would not read it.",
+ "direction": "from_policy",
+ "version": 4,
+ "recipe": {
+  "effects": 16,
+  "code_bytes": 65536,
+  "last_code_bytes": [
+   64956,
+   64957
+  ]
+ },
+ "expect": [
+  {
+   "body_bytes": 1048576,
+   "sha256": "95ee5439c7e5e194430033c3794a5ac8f4b3e083ffa1d9e924d728ad80d0d83a",
+   "read": true
+  },
+  {
+   "body_bytes": 1048577,
+   "sha256": "4f641b4c65882ad6256d41d364ad8d0237fecfb72e9eedde0919b9497360224b",
+   "read": false
+  }
+ ]
+}

@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# S3's release measurement, run 2 of 2 (2026-11-12, load average 9.2-9.9: not a quiet machine).
+# fx::meshes::measure::declared_jellies_against_the_share, release, scripts/capped.sh --mem 4G --timeout 1800.
+jelly step_units windows steady_median_us steady_p99_us steady_max_us steady_per_window_us stall_median_us stall_max_us stall_per_window_us share_us
+Jelly4(golden) 798 1 5.9 6.6 9.2 5.89 86.7 118.7 86.7 150
+Jelly4(golden) 798 4 22.6 26.8 44.6 5.65 339.2 393.6 84.8 150
+Jelly4(golden) 798 8 44.7 55.7 86.2 5.59 675.4 738.6 84.4 150
+Jelly8(twin) 3221 1 22.0 29.8 46.2 21.98 337.5 500.1 337.5 150
+Jelly8(twin) 3221 4 88.5 122.9 141.0 22.13 1330.2 1542.8 332.6 150
+Jelly8(twin) 3221 8 174.0 229.6 277.3 21.75 2660.8 2886.6 332.6 150
+jelly windows steady_stops steady_forced_rests stall_stops stall_forced_rests (40 stalls)
+Jelly4(golden) 1 0 0 0 1
+Jelly4(golden) 4 0 0 0 80
+Jelly4(golden) 8 0 0 0 240
+Jelly8(twin) 1 0 0 0 40
+Jelly8(twin) 4 0 0 0 160
+Jelly8(twin) 8 1 26 1 26
+test fx::meshes::measure::declared_jellies_against_the_share ... ok

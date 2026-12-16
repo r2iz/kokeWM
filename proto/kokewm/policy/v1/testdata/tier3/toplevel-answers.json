@@ -1,0 +1,83 @@
+{
+ "about": "Answers to taskbars' requests: allow with an ActivateGroup along, deny with a SetMinimized (with its transition) along, and a ManageReply to a toplevel request. kokeWM reads all three as answers; matching the kinds and dropping the third are the app's (L2; m6-stage3-freeze 3, row 4).",
+ "direction": "from_policy",
+ "frames": [
+  {
+   "answer": {
+    "seq": 1,
+    "reply": {
+     "allow": true
+    },
+    "along": {
+     "commands": [
+      {
+       "activateGroup": {
+        "output": {
+         "value": 1
+        },
+        "group": {
+         "value": 2
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "answer": {
+    "seq": 2,
+    "reply": {
+     "allow": false
+    },
+    "along": {
+     "commands": [
+      {
+       "setMinimized": {
+        "id": {
+         "index": 1,
+         "generation": 1
+        },
+        "minimized": true,
+        "transition": {
+         "effect": "EFFECT_SQUEEZIMIZE",
+         "durationMs": 300
+        }
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "answer": {
+    "seq": 3,
+    "reply": {
+     "manage": {
+      "x": 1,
+      "y": 2,
+      "state": "WINDOW_STATE_NORMAL",
+      "decoration": "DECORATION_MODE_SERVER"
+     }
+    }
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "answer",
+   "reply": "allow true",
+   "along": 1
+  },
+  {
+   "read": "answer",
+   "reply": "allow false",
+   "along": 1
+  },
+  {
+   "read": "answer",
+   "reply": "manage",
+   "along": 0
+  }
+ ]
+}

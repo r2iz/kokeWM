@@ -1,0 +1,133 @@
+{
+ "about": "Declarations with values of enums version 3 does not have or that are UNSPECIFIED, written: an icon of 9, a state atom of 0, a blend of 0. kokeWM drops each whole message (BadEnum) and keeps the session. The C# SDK cannot make them.",
+ "direction": "from_policy",
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 1,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "content": {
+            "icon": 9
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 1,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          }
+         ]
+        },
+        "space": {
+         "atoms": [
+          {
+           "state": 0
+          }
+         ]
+        }
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 1,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "style": {
+            "blend": 0
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "error": "BadEnum UiContent.icon 9"
+  },
+  {
+   "error": "BadEnum UiAtom.state 0"
+  },
+  {
+   "error": "BadEnum UiStyle.blend 0"
+  }
+ ]
+}

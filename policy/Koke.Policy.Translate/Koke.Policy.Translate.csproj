@@ -1,0 +1,19 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- The translator (m7-plan 4.3, S2): a source generator that runs a WindowSimulation's entries
+     symbolically and writes their raw KIR1 for the SDK to replay. It runs inside Roslyn, the SDK's
+     csc (5.0.0-dev) in an IDE build and the host's (5.9.0) in kokeWM's, so it is built against the
+     oldest of them (J-5413, J-5686: 5.0.0 from the local NuGet cache) and takes none of it along. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <EnforceExtendedAnalyzerRules>true</EnforceExtendedAnalyzerRules>
+    <IsRoslynComponent>true</IsRoslynComponent>
+    <!-- Release tracking of the diagnostics' ids (RS2008) is for analyzers shipped as packages. -->
+    <NoWarn>$(NoWarn);RS2008</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="[5.0.0]" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

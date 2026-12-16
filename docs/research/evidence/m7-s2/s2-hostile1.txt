@@ -1,0 +1,30 @@
+== xunit: TranslatorHostileTests under capped.sh --mem 2G --timeout 60
+VSTest のバージョン 18.0.2-dev (x64)
+テスト実行を開始しています。お待ちください...
+合計 1 個のテスト ファイルが指定されたパターンと一致しました。
+成功!   -失敗:     0、合格:     4、スキップ:     0、合計:     4、期間: 6 s - Koke.Policy.Tests.dll (net10.0)
+exit 0
+== NestedLoops2 under capped.sh --mem 2G --timeout 60
+<tree>/target/tmp/koke-policy-tests-X/source/NestedLoops2.cs(28,13): error KOKE7014: The translated entry is too large: more than 4096 loop iterations in all (nested loops count the product of their iterations)
+compiled no
+elapsed-ms 1312.2
+peak-kib 112088
+exit 0
+== NestedLoops3 under capped.sh --mem 2G --timeout 60
+<tree>/target/tmp/koke-policy-tests-X/source/NestedLoops3.cs(29,17): error KOKE7014: The translated entry is too large: more than 4096 loop iterations in all (nested loops count the product of their iterations)
+compiled no
+elapsed-ms 1329.5
+peak-kib 113188
+exit 0
+== FanOut under capped.sh --mem 2G --timeout 60
+<tree>/target/tmp/koke-policy-tests-X/source/FanOut.cs(47,30): error KOKE7014: The translated entry is too large: more than 4096 inlined calls in all
+compiled no
+elapsed-ms 1384.6
+peak-kib 118316
+exit 0
+== ForkQuadratic under capped.sh --mem 2G --timeout 60
+<tree>/target/tmp/koke-policy-tests-X/source/ForkQuadratic.cs(28,13): error KOKE7014: The translated entry is too large: more than 4096 loop iterations in all (nested loops count the product of their iterations)
+compiled no
+elapsed-ms 1419.9
+peak-kib 118772
+exit 0

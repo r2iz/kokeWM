@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# S3, S4 JOIN (2026-11-12): fx::meshes::measure::the_default_wobbly_against_the_share, release, alone, under scripts/capped.sh --mem 4G --timeout 1800, after the user-session wait; load average 9.95 (1 min) before.
+running 1 test
+simulation step_units windows steady_median_us steady_p99_us steady_max_us steady_per_window_us stall_median_us stall_max_us stall_per_window_us share_us
+Wobbly(default) 780 1 5.6 10.4 27.7 5.60 82.2 83.3 82.2 150
+Wobbly(default) 780 4 22.1 35.9 41.7 5.53 329.0 457.8 82.2 150
+Wobbly(default) 780 8 43.8 72.0 109.6 5.48 659.6 864.0 82.5 150
+simulation windows steady_stops steady_forced_rests stall_stops stall_forced_rests (40 stalls)
+Wobbly(default) 1 0 0 0 0
+Wobbly(default) 4 0 0 0 80
+Wobbly(default) 8 0 0 0 242
+test fx::meshes::measure::the_default_wobbly_against_the_share ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4444 filtered out; finished in 0.19s

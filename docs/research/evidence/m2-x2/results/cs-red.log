@@ -1,0 +1,400 @@
+  Koke.Policy.Wire -> ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/bin/Debug/net10.0/Koke.Policy.Wire.dll
+  Koke.Policy.Host -> ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/bin/Debug/net10.0/Koke.Policy.Host.dll
+  Koke.Policy.Tests -> ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/bin/Debug/net10.0/Koke.Policy.Tests.dll
+Test run for ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/bin/Debug/net10.0/Koke.Policy.Tests.dll (.NETCoreApp,Version=v10.0)
+VSTest version 18.0.2-dev (x64)
+
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.18]     Koke.Policy.Tests.FrameTests.AnAnnouncedLengthOverTheCapFailsBeforeTheBody [FAIL]
+[xUnit.net 00:00:00.19]     Koke.Policy.Tests.SessionTests.AnotherProtocolVersionEndsTheSessionAfterHello [FAIL]
+[xUnit.net 00:00:00.20]     Koke.Policy.Tests.FrameTests.APrefixTooLongForTheCapFailsWithoutWaitingForItsEnd [FAIL]
+[xUnit.net 00:00:00.20]     Koke.Policy.Tests.FrameTests.ABodyOfExactlyTheCapIsAccepted [FAIL]
+[xUnit.net 00:00:00.20]     Koke.Policy.Tests.FrameTests.WriterEmitsTheStockDelimitedFormat [FAIL]
+[xUnit.net 00:00:00.20]     Koke.Policy.Tests.SessionTests.HelloFirstThenOneAnswerPerMessageUntilTheEnd [FAIL]
+[xUnit.net 00:00:00.20]     Koke.Policy.Tests.SessionTests.ASecondWelcomeEndsTheSession [FAIL]
+[xUnit.net 00:00:00.20]     Koke.Policy.Tests.FrameTests.TheStreamEndingInsideAPrefixIsAnError [FAIL]
+  Failed Koke.Policy.Tests.SessionTests.AnotherProtocolVersionEndsTheSessionAfterHello [8 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.SessionTests.Run(ToPolicy[] input) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 27
+   at Koke.Policy.Tests.SessionTests.AnotherProtocolVersionEndsTheSessionAfterHello() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 77
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.AnAnnouncedLengthOverTheCapFailsBeforeTheBody [6 ms]
+  Error Message:
+   Assert.Throws() Failure: Exception type was not an exact match
+Expected: typeof(Koke.Policy.Wire.WireException)
+Actual:   typeof(System.NotImplementedException)
+---- System.NotImplementedException : System.IO.MemoryStream 300
+  Stack Trace:
+     at Koke.Policy.Tests.FrameTests.ReadFails(Byte[] bytes, Int32 max) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 15
+   at Koke.Policy.Tests.FrameTests.AnAnnouncedLengthOverTheCapFailsBeforeTheBody() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 79
+--- End of stack trace from previous location ---
+----- Inner Stack Trace -----
+   at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameTests.<>c__DisplayClass2_0.<<ReadFails>b__0>d.MoveNext() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 16
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.APrefixTooLongForTheCapFailsWithoutWaitingForItsEnd [< 1 ms]
+  Error Message:
+   Assert.Throws() Failure: Exception type was not an exact match
+Expected: typeof(Koke.Policy.Wire.WireException)
+Actual:   typeof(System.NotImplementedException)
+---- System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Tests.FrameTests.ReadFails(Byte[] bytes, Int32 max) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 15
+   at Koke.Policy.Tests.FrameTests.APrefixTooLongForTheCapFailsWithoutWaitingForItsEnd() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 86
+--- End of stack trace from previous location ---
+----- Inner Stack Trace -----
+   at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameTests.<>c__DisplayClass2_0.<<ReadFails>b__0>d.MoveNext() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 16
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.ABodyOfExactlyTheCapIsAccepted [< 1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 300
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameTests.ABodyOfExactlyTheCapIsAccepted() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 72
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.WriterEmitsTheStockDelimitedFormat [< 1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameWriter.WriteFrameAsync(IMessage message, CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 63
+   at Koke.Policy.Tests.FrameTests.WriterEmitsTheStockDelimitedFormat() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 30
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.SessionTests.HelloFirstThenOneAnswerPerMessageUntilTheEnd [2 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.SessionTests.Run(ToPolicy[] input) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 27
+   at Koke.Policy.Tests.SessionTests.HelloFirstThenOneAnswerPerMessageUntilTheEnd() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 36
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.SessionTests.ASecondWelcomeEndsTheSession [< 1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.SessionTests.Run(ToPolicy[] input) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 27
+   at Koke.Policy.Tests.SessionTests.ASecondWelcomeEndsTheSession() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 100
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.TheStreamEndingInsideAPrefixIsAnError [< 1 ms]
+  Error Message:
+   Assert.Throws() Failure: Exception type was not an exact match
+Expected: typeof(Koke.Policy.Wire.WireException)
+Actual:   typeof(System.NotImplementedException)
+---- System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Tests.FrameTests.ReadFails(Byte[] bytes, Int32 max) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 15
+   at Koke.Policy.Tests.FrameTests.TheStreamEndingInsideAPrefixIsAnError() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 64
+--- End of stack trace from previous location ---
+----- Inner Stack Trace -----
+   at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameTests.<>c__DisplayClass2_0.<<ReadFails>b__0>d.MoveNext() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 16
+--- End of stack trace from previous location ---
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.FrameTests.TheWriterRefusesAMessageOverTheCapAndWritesNothing [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.FrameTests.GoldenPingFrameFromProstDecodes [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.FrameTests.FramesSplitIntoSingleBytesComeOutWhole [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.FrameTests.AnEmptyMessageIsAZeroLengthFrameNotTheEnd [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.FrameTests.TheStreamEndingInsideABodyIsAnError [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.SessionTests.FullStatePlacesTheFirstFourWindowsOnePixelFurther [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.SessionTests.ClosingBeforeWelcomeEndsTheSession [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.SessionTests.BindingAndActivateRequestsAreAnswered [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.SessionTests.AnythingButWelcomeFirstEndsTheSession [FAIL]
+  Failed Koke.Policy.Tests.FrameTests.TheWriterRefusesAMessageOverTheCapAndWritesNothing [< 1 ms]
+  Error Message:
+   Assert.Throws() Failure: Exception type was not an exact match
+Expected: typeof(Koke.Policy.Wire.WireException)
+Actual:   typeof(System.NotImplementedException)
+---- System.NotImplementedException : System.IO.MemoryStream 8
+  Stack Trace:
+     at Koke.Policy.Tests.FrameTests.TheWriterRefusesAMessageOverTheCapAndWritesNothing() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 94
+--- End of stack trace from previous location ---
+----- Inner Stack Trace -----
+   at Koke.Policy.Wire.FrameWriter.WriteFrameAsync(IMessage message, CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 63
+   at Koke.Policy.Tests.FrameTests.<>c__DisplayClass12_0.<<TheWriterRefusesAMessageOverTheCapAndWritesNothing>b__0>d.MoveNext() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 95
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.GoldenPingFrameFromProstDecodes [< 1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.FrameTests.GoldenPingFrameFromProstDecodes() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 22
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.FramesSplitIntoSingleBytesComeOutWhole [< 1 ms]
+  Error Message:
+   System.NotImplementedException : Koke.Policy.Tests.TrickleStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameTests.FramesSplitIntoSingleBytesComeOutWhole() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 38
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.AnEmptyMessageIsAZeroLengthFrameNotTheEnd [< 1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameTests.AnEmptyMessageIsAZeroLengthFrameNotTheEnd() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 48
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.TheStreamEndingInsideABodyIsAnError [1 ms]
+  Error Message:
+   Assert.Throws() Failure: Exception type was not an exact match
+Expected: typeof(Koke.Policy.Wire.WireException)
+Actual:   typeof(System.NotImplementedException)
+---- System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Tests.FrameTests.ReadFails(Byte[] bytes, Int32 max) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 15
+   at Koke.Policy.Tests.FrameTests.TheStreamEndingInsideABodyIsAnError() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 57
+--- End of stack trace from previous location ---
+----- Inner Stack Trace -----
+   at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameTests.<>c__DisplayClass2_0.<<ReadFails>b__0>d.MoveNext() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 16
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.SessionTests.FullStatePlacesTheFirstFourWindowsOnePixelFurther [7 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.SessionTests.Run(ToPolicy[] input) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 27
+   at Koke.Policy.Tests.SessionTests.FullStatePlacesTheFirstFourWindowsOnePixelFurther() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 66
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.SessionTests.ClosingBeforeWelcomeEndsTheSession [< 1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.SessionTests.Run(ToPolicy[] input) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 27
+   at Koke.Policy.Tests.SessionTests.ClosingBeforeWelcomeEndsTheSession() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 93
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.SessionTests.BindingAndActivateRequestsAreAnswered [1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.SessionTests.Run(ToPolicy[] input) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 27
+   at Koke.Policy.Tests.SessionTests.BindingAndActivateRequestsAreAnswered() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 51
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.SessionTests.AnythingButWelcomeFirstEndsTheSession [< 1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.SessionTests.Run(ToPolicy[] input) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 27
+   at Koke.Policy.Tests.SessionTests.AnythingButWelcomeFirstEndsTheSession() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 85
+--- End of stack trace from previous location ---
+
+Failed!  - Failed:    17, Passed:     0, Skipped:     0, Total:    17, Duration: 73 ms - Koke.Policy.Tests.dll (net10.0)
+  Koke.Policy.Wire -> ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/bin/Debug/net10.0/Koke.Policy.Wire.dll
+  Koke.Policy.Host -> ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/bin/Debug/net10.0/Koke.Policy.Host.dll
+  Koke.Policy.Tests -> ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/bin/Debug/net10.0/Koke.Policy.Tests.dll
+Test run for ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/bin/Debug/net10.0/Koke.Policy.Tests.dll (.NETCoreApp,Version=v10.0)
+VSTest version 18.0.2-dev (x64)
+
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+[xUnit.net 00:00:00.18]     Koke.Policy.Tests.SessionTests.AnotherProtocolVersionEndsTheSessionAfterHello [FAIL]
+[xUnit.net 00:00:00.19]     Koke.Policy.Tests.FrameTests.AnAnnouncedLengthOverTheCapFailsBeforeTheBody [FAIL]
+[xUnit.net 00:00:00.20]     Koke.Policy.Tests.SessionTests.AMessageOfAnUnknownKindIsSkipped [FAIL]
+[xUnit.net 00:00:00.20]     Koke.Policy.Tests.FrameTests.APrefixTooLongForTheCapFailsWithoutWaitingForItsEnd [FAIL]
+[xUnit.net 00:00:00.20]     Koke.Policy.Tests.FrameTests.ABodyOfExactlyTheCapIsAccepted [FAIL]
+[xUnit.net 00:00:00.20]     Koke.Policy.Tests.FrameTests.WriterEmitsTheStockDelimitedFormat [FAIL]
+[xUnit.net 00:00:00.20]     Koke.Policy.Tests.FrameTests.TheStreamEndingInsideAPrefixIsAnError [FAIL]
+[xUnit.net 00:00:00.20]     Koke.Policy.Tests.SessionTests.HelloFirstThenOneAnswerPerMessageUntilTheEnd [FAIL]
+  Failed Koke.Policy.Tests.FrameTests.AnAnnouncedLengthOverTheCapFailsBeforeTheBody [6 ms]
+  Error Message:
+   Assert.Throws() Failure: Exception type was not an exact match
+Expected: typeof(Koke.Policy.Wire.WireException)
+Actual:   typeof(System.NotImplementedException)
+---- System.NotImplementedException : System.IO.MemoryStream 300
+  Stack Trace:
+     at Koke.Policy.Tests.FrameTests.ReadFails(Byte[] bytes, Int32 max) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 15
+   at Koke.Policy.Tests.FrameTests.AnAnnouncedLengthOverTheCapFailsBeforeTheBody() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 79
+--- End of stack trace from previous location ---
+----- Inner Stack Trace -----
+   at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameTests.<>c__DisplayClass2_0.<<ReadFails>b__0>d.MoveNext() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 16
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.SessionTests.AnotherProtocolVersionEndsTheSessionAfterHello [8 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.SessionTests.Run(ToPolicy[] input) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 27
+   at Koke.Policy.Tests.SessionTests.AnotherProtocolVersionEndsTheSessionAfterHello() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 77
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.SessionTests.AMessageOfAnUnknownKindIsSkipped [< 1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.SessionTests.Run(ToPolicy[] input) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 27
+   at Koke.Policy.Tests.SessionTests.AMessageOfAnUnknownKindIsSkipped() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 100
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.APrefixTooLongForTheCapFailsWithoutWaitingForItsEnd [< 1 ms]
+  Error Message:
+   Assert.Throws() Failure: Exception type was not an exact match
+Expected: typeof(Koke.Policy.Wire.WireException)
+Actual:   typeof(System.NotImplementedException)
+---- System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Tests.FrameTests.ReadFails(Byte[] bytes, Int32 max) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 15
+   at Koke.Policy.Tests.FrameTests.APrefixTooLongForTheCapFailsWithoutWaitingForItsEnd() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 86
+--- End of stack trace from previous location ---
+----- Inner Stack Trace -----
+   at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameTests.<>c__DisplayClass2_0.<<ReadFails>b__0>d.MoveNext() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 16
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.ABodyOfExactlyTheCapIsAccepted [< 1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 300
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameTests.ABodyOfExactlyTheCapIsAccepted() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 72
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.WriterEmitsTheStockDelimitedFormat [< 1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameWriter.WriteFrameAsync(IMessage message, CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 63
+   at Koke.Policy.Tests.FrameTests.WriterEmitsTheStockDelimitedFormat() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 30
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.TheStreamEndingInsideAPrefixIsAnError [< 1 ms]
+  Error Message:
+   Assert.Throws() Failure: Exception type was not an exact match
+Expected: typeof(Koke.Policy.Wire.WireException)
+Actual:   typeof(System.NotImplementedException)
+---- System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Tests.FrameTests.ReadFails(Byte[] bytes, Int32 max) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 15
+   at Koke.Policy.Tests.FrameTests.TheStreamEndingInsideAPrefixIsAnError() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 64
+--- End of stack trace from previous location ---
+----- Inner Stack Trace -----
+   at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameTests.<>c__DisplayClass2_0.<<ReadFails>b__0>d.MoveNext() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 16
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.SessionTests.HelloFirstThenOneAnswerPerMessageUntilTheEnd [2 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.SessionTests.Run(ToPolicy[] input) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 27
+   at Koke.Policy.Tests.SessionTests.HelloFirstThenOneAnswerPerMessageUntilTheEnd() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 36
+--- End of stack trace from previous location ---
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.SessionTests.ASecondWelcomeEndsTheSession [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.FrameTests.TheWriterRefusesAMessageOverTheCapAndWritesNothing [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.FrameTests.GoldenPingFrameFromProstDecodes [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.FrameTests.FramesSplitIntoSingleBytesComeOutWhole [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.FrameTests.AnEmptyMessageIsAZeroLengthFrameNotTheEnd [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.FrameTests.TheStreamEndingInsideABodyIsAnError [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.SessionTests.FullStatePlacesTheFirstFourWindowsOnePixelFurther [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.SessionTests.ClosingBeforeWelcomeEndsTheSession [FAIL]
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.SessionTests.BindingAndActivateRequestsAreAnswered [FAIL]
+  Failed Koke.Policy.Tests.SessionTests.ASecondWelcomeEndsTheSession [< 1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.SessionTests.Run(ToPolicy[] input) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 27
+   at Koke.Policy.Tests.SessionTests.ASecondWelcomeEndsTheSession() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 108
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.TheWriterRefusesAMessageOverTheCapAndWritesNothing [< 1 ms]
+  Error Message:
+   Assert.Throws() Failure: Exception type was not an exact match
+Expected: typeof(Koke.Policy.Wire.WireException)
+Actual:   typeof(System.NotImplementedException)
+---- System.NotImplementedException : System.IO.MemoryStream 8
+  Stack Trace:
+     at Koke.Policy.Tests.FrameTests.TheWriterRefusesAMessageOverTheCapAndWritesNothing() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 94
+--- End of stack trace from previous location ---
+----- Inner Stack Trace -----
+   at Koke.Policy.Wire.FrameWriter.WriteFrameAsync(IMessage message, CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 63
+   at Koke.Policy.Tests.FrameTests.<>c__DisplayClass12_0.<<TheWriterRefusesAMessageOverTheCapAndWritesNothing>b__0>d.MoveNext() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 95
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.GoldenPingFrameFromProstDecodes [< 1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.FrameTests.GoldenPingFrameFromProstDecodes() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 22
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.FramesSplitIntoSingleBytesComeOutWhole [< 1 ms]
+  Error Message:
+   System.NotImplementedException : Koke.Policy.Tests.TrickleStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameTests.FramesSplitIntoSingleBytesComeOutWhole() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 38
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.AnEmptyMessageIsAZeroLengthFrameNotTheEnd [< 1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameTests.AnEmptyMessageIsAZeroLengthFrameNotTheEnd() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 48
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.FrameTests.TheStreamEndingInsideABodyIsAnError [1 ms]
+  Error Message:
+   Assert.Throws() Failure: Exception type was not an exact match
+Expected: typeof(Koke.Policy.Wire.WireException)
+Actual:   typeof(System.NotImplementedException)
+---- System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Tests.FrameTests.ReadFails(Byte[] bytes, Int32 max) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 15
+   at Koke.Policy.Tests.FrameTests.TheStreamEndingInsideABodyIsAnError() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 57
+--- End of stack trace from previous location ---
+----- Inner Stack Trace -----
+   at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameTests.<>c__DisplayClass2_0.<<ReadFails>b__0>d.MoveNext() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/FrameTests.cs:line 16
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.SessionTests.FullStatePlacesTheFirstFourWindowsOnePixelFurther [7 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.SessionTests.Run(ToPolicy[] input) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 27
+   at Koke.Policy.Tests.SessionTests.FullStatePlacesTheFirstFourWindowsOnePixelFurther() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 66
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.SessionTests.ClosingBeforeWelcomeEndsTheSession [< 1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.SessionTests.Run(ToPolicy[] input) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 27
+   at Koke.Policy.Tests.SessionTests.ClosingBeforeWelcomeEndsTheSession() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 93
+--- End of stack trace from previous location ---
+  Failed Koke.Policy.Tests.SessionTests.BindingAndActivateRequestsAreAnswered [1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.SessionTests.Run(ToPolicy[] input) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 27
+   at Koke.Policy.Tests.SessionTests.BindingAndActivateRequestsAreAnswered() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 51
+--- End of stack trace from previous location ---
+[xUnit.net 00:00:00.23]     Koke.Policy.Tests.SessionTests.AnythingButWelcomeFirstEndsTheSession [FAIL]
+  Failed Koke.Policy.Tests.SessionTests.AnythingButWelcomeFirstEndsTheSession [< 1 ms]
+  Error Message:
+   System.NotImplementedException : System.IO.MemoryStream 1048576
+  Stack Trace:
+     at Koke.Policy.Wire.FrameReader.ReadFrameAsync(CancellationToken ct) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Frames.cs:line 45
+   at Koke.Policy.Tests.FrameBytes.ReadAll[T](Byte[] bytes, MessageParser`1 parser) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/TestStreams.cs:line 30
+   at Koke.Policy.Tests.SessionTests.Run(ToPolicy[] input) in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 27
+   at Koke.Policy.Tests.SessionTests.AnythingButWelcomeFirstEndsTheSession() in ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/SessionTests.cs:line 85
+--- End of stack trace from previous location ---
+
+Failed!  - Failed:    18, Passed:     0, Skipped:     0, Total:    18, Duration: 70 ms - Koke.Policy.Tests.dll (net10.0)

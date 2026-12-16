@@ -1,0 +1,27 @@
+# headless_shell_soak: the short form run in M6's wave 4b (m6-plan F2, 付録 C の C-24): NOT the gate's 2-hour soak
+# date: 2026-10-30; build of the e2e subject (KOKEWM_BUILD_ID): d5ca51d1f33d-d30b6303fcd5-e3b0c44298fc (d5ca51d1 with F2's working tree after its verification: each stretch reloads the policy's source, binds the shell's clients and an IPC subscriber and applies an output configuration, each cycle switches both outputs' workspaces, the second window is on the output at scale 1.5; RSS slope 1 MiB/h, quiets of 5 s; J-4803, J-4804)
+# run: KOKEWM_SHELL_SOAK_SECS=600 scripts/check-gpu.sh -p kokewm --run-ignored only -E '...' (with nested_real_shell_clients) -> PASS (608 s); desktop fingerprint unchanged before and after
+# the worker's two earlier 10-minute runs (without the churn) passed with the same shape: the text LRU full in about 3 minutes, then about 1.8-1.9 MiB more RSS in about 7 minutes
+# verdict.txt:
+the soak ran 10 min, shorter than the gate's 120 min: a short form, not the gate's soak; 20 samples; 1176 cycles; rebuilds asked 3577, answer batches 3574; reloads 20, generations on trial 21; workspace switches 2352; output configurations 20, refused 20; subscribed stretches 20; resident memory 148112 KiB at the first sample, 218624 KiB at the last; passed
+# per quiet: seconds since the start, kokewm's VmRSS (KiB), gpu.image.ui_text count/bytes, ui.nodes
+30 148112 1509/6576352 7
+60 163100 2566/11153128 7
+90 180392 3741/16203568 7
+120 190672 4914/21351640 7
+150 197792 5805/25286584 6
+181 203352 6483/28288168 6
+211 210824 7119/31075936 6
+241 217080 7658/33556772 7
+271 217364 7641/33558036 6
+302 217496 7618/33557352 6
+332 217580 7617/33557496 6
+362 217604 7620/33556200 6
+393 217652 7613/33553212 7
+423 217828 7612/33557640 7
+453 217876 7611/33558000 7
+483 218092 7608/33555516 7
+514 218092 7601/33557280 6
+544 218624 7603/33557064 7
+574 218624 7604/33558900 7
+600 218624 7603/33557208 7

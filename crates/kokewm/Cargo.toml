@@ -1,0 +1,61 @@
+[package]
+name = "kokewm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Builds the e2e test binary (headless sway). It uses kokewm-core's testkit (TestClient,
+# GpuSlot); the kokewm under test is built separately with product features only
+# (scripts/check-gpu.sh passes it in KOKEWM_E2E_BIN).
+e2e = ["kokewm-core/testkit"]
+
+[dependencies]
+kokewm-core.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+# The e2e asks the kokewm under test for its census over IPC, as kokectl does.
+koke-ipc.workspace = true
+# The stages of the contract kokeWM speaks, which the TTY report's s11-check names.
+koke-policy.workspace = true
+# The CPU clock of a thread: tests/check_spirv.rs bounds the parent's re-checks by it.
+nix = { workspace = true, features = ["time"] }
+# The e2e's cleanup signals a session's processes through pidfds.
+rustix = { workspace = true, features = ["process"] }
+# The configuration directories of tests/check_config.rs.
+tempfile.workspace = true
+# REUSE.toml, read by the e2e's spdx_tags for the annotation that applies to a file.
+toml.workspace = true
+# The screen cast's e2e (m3-plan P5): its consumer (koke-pipewire's test reader), and the
+# portal backend's stand-in on the private session bus.
+koke-pipewire = { workspace = true, features = ["testing"] }
+serde.workspace = true
+# The golden of Shell.Screenshot's PNG (nested_screenshot; m3-plan P6a).
+png.workspace = true
+# M5b's e2e of color (m5b-plan 6.1, E1): the CPU reference of what kokewm draws of a client's
+# color-managed, 10-bit and YCbCr buffers and of ext_wsi's window (koke-color, koke-render's
+# reference), and the test client's device on the render node that exports and fills those
+# dmabufs (koke-gpu).
+koke-color.workspace = true
+koke-geom.workspace = true
+koke-gpu = { workspace = true, features = ["testing"] }
+koke-render = { workspace = true, features = ["testing"] }
+koke-resource.workspace = true
+# The test client's shm formats (`ShmContents::PatternIn`).
+wayland-client.workspace = true
+# The e2e's D-Bus clients, the portal backend's and logind's stand-ins on the sandbox's
+# private buses (addresses are always explicit: check-deps.sh refuses zbus's default buses).
+zbus = { workspace = true, features = ["blocking-api"] }
+
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"
+required-features = ["e2e"]
+
+[lints]
+workspace = true

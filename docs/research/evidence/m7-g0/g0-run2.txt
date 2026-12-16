@@ -1,0 +1,64 @@
+g0_user_shader_cost_at_4k (m7-plan G0; J-5409, J-5508)
+device: Intel(R) Arc(tm) A770 Graphics (DG2) (Intel open-source Mesa driver, Vulkan 1.4.354); validation off
+build: Cargo profile `debug` (dev/test: this workspace's crates unoptimized, so the CPU times are not a release build's), debug assertions on
+scene: 3840x2160 Rgba16Float filled with noise; the shaders sample a 3840x2160 Rgba16Float noise layer 1:1 (linear) and draw premultiplied-over with quad.vert
+areas: full 3840x2160, quarter 1920x1080 centered, 8 windows of 1929x1242 cascaded
+first a heater of about 300 ms; per case: 2 warm-up repetitions, then 5 repetitions, two submissions in flight; submissions planned within 45 ms from a 256x256 probe (x1.5); a draw's time is its bands' sum
+
+sweep (marks in the scene pass; ms p50 / max)
+N	S	area	draws	submissions	per draw	case total	ns/px	ps/(px*instr)
+256	1	quarter	1	1	0.251 / 0.251	0.251 / 0.251	0.121	0.472
+256	1	full	1	1	0.970 / 0.970	0.970 / 0.970	0.117	0.457
+256	1	8 windows	8	1	0.288 / 0.307	2.315 / 2.329	0.121	0.472
+256	4	quarter	1	1	0.232 / 0.251	0.232 / 0.251	0.112	0.438
+256	4	full	1	1	0.909 / 0.909	0.909 / 0.909	0.110	0.428
+256	4	8 windows	8	1	0.270 / 0.284	2.154 / 2.169	0.112	0.439
+256	16	quarter	1	1	0.158 / 0.159	0.158 / 0.159	0.076	0.298
+256	16	full	1	1	0.621 / 0.635	0.621 / 0.635	0.075	0.292
+256	16	8 windows	8	1	0.185 / 0.189	1.490 / 1.493	0.078	0.304
+1024	1	quarter	1	1	1.249 / 1.250	1.249 / 1.250	0.602	0.588
+1024	1	full	1	1	4.804 / 4.825	4.804 / 4.825	0.579	0.566
+1024	1	8 windows	8	1	1.369 / 1.422	11.019 / 11.093	0.575	0.561
+1024	4	quarter	1	1	1.193 / 1.196	1.193 / 1.196	0.575	0.562
+1024	4	full	1	1	4.767 / 4.774	4.767 / 4.774	0.575	0.561
+1024	4	8 windows	8	1	1.399 / 1.415	11.184 / 11.195	0.584	0.570
+1024	16	quarter	1	1	1.105 / 1.106	1.105 / 1.106	0.533	0.521
+1024	16	full	1	1	4.433 / 4.434	4.433 / 4.434	0.535	0.522
+1024	16	8 windows	8	1	1.296 / 1.301	10.368 / 10.379	0.541	0.528
+4096	1	quarter	1	1	5.110 / 5.111	5.110 / 5.111	2.464	0.602
+4096	1	full	1	2 (bands)	20.240 / 20.356	20.240 / 20.356	2.440	0.596
+4096	1	8 windows	8	4	5.859 / 5.948	46.917 / 46.973	2.448	0.598
+4096	4	quarter	1	1	5.072 / 5.090	5.072 / 5.090	2.446	0.597
+4096	4	full	1	2 (bands)	20.145 / 20.257	20.145 / 20.257	2.429	0.593
+4096	4	8 windows	8	4	5.839 / 5.884	46.769 / 46.781	2.440	0.596
+4096	16	quarter	1	1	5.554 / 5.633	5.554 / 5.633	2.678	0.654
+4096	16	full	1	2 (bands)	21.569 / 21.643	21.569 / 21.643	2.600	0.635
+4096	16	8 windows	8	3	6.423 / 6.595	51.385 / 51.545	2.681	0.655
+
+J-5409 on the 8 windows (ms p50 / max)
+shader	method	submissions	per draw (effect)	composite	total
+Shader { instructions: 256, samples: 1 }	marks in the scene pass	1	0.289 / 0.305	-	2.316 / 2.326
+Shader { instructions: 256, samples: 1 }	one scene pass, one mark	1	-	-	2.280 / 2.280
+Shader { instructions: 256, samples: 1 }	own offscreen pass + composite	1	0.283 / 0.288	0.118 / 0.124	3.211 / 3.228
+Shader { instructions: 256, samples: 16 }	marks in the scene pass	1	0.182 / 0.200	-	1.464 / 1.481
+Shader { instructions: 256, samples: 16 }	one scene pass, one mark	1	-	-	1.366 / 1.395
+Shader { instructions: 256, samples: 16 }	own offscreen pass + composite	1	0.183 / 0.204	0.119 / 0.128	2.421 / 2.472
+Shader { instructions: 1024, samples: 4 }	marks in the scene pass	1	1.400 / 1.435	-	11.189 / 11.424
+Shader { instructions: 1024, samples: 4 }	one scene pass, one mark	1	-	-	11.029 / 11.030
+Shader { instructions: 1024, samples: 4 }	own offscreen pass + composite	1	1.369 / 1.411	0.117 / 0.126	11.925 / 11.979
+Shader { instructions: 4096, samples: 1 }	marks in the scene pass	4	5.860 / 5.913	-	46.950 / 46.982
+Shader { instructions: 4096, samples: 1 }	one scene pass, one mark	4	-	-	46.833 / 46.906
+Shader { instructions: 4096, samples: 1 }	own offscreen pass + composite	4	5.881 / 5.904	0.117 / 0.123	48.025 / 48.074
+
+probes (ns/px: the probe's, then the largest the cases raised it to)
+Shader { instructions: 256, samples: 1 }	0.534	0.534
+Shader { instructions: 256, samples: 4 }	0.297	0.297
+Shader { instructions: 256, samples: 16 }	0.215	0.215
+Shader { instructions: 1024, samples: 1 }	1.146	1.146
+Shader { instructions: 1024, samples: 4 }	1.055	1.055
+Shader { instructions: 1024, samples: 16 }	0.892	0.892
+Shader { instructions: 4096, samples: 1 }	4.377	4.377
+Shader { instructions: 4096, samples: 4 }	4.301	4.301
+Shader { instructions: 4096, samples: 16 }	4.075	4.075
+
+GPU work: 3.388 s in 444 submissions; the largest 19.822 ms; over 50 ms: none

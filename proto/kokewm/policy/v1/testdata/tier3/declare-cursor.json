@@ -1,0 +1,331 @@
+{
+ "about": "Sample 14 (the decoration cursor, the bonus kept: J-4532): a DeclareImage, then three cursors (an image's look everywhere, REPLACE, brightness 0; a tree's look over the windows of app id foot, DECORATE, brightness 9, clamped to 8; an image's look on a UI node's hover, DECORATE, 2.5); then the second forgotten (no look), and four refused (CURSOR): an image kokeWM does not hold (UNKNOWN_IMAGE), a tree with a client area, a NaN brightness, an infinite hotspot (INVALID); then a ResetDeclarations (the plain cursor) and the third declared again. The cursors after each frame, in their order.",
+ "direction": "from_policy",
+ "frames": [
+  {
+   "declareImage": {
+    "key": "cbcuULLLH7KahmMW7XBt02vs0cRw6zKlm0Pq4aqBF/8=",
+    "width": 2,
+    "height": 2,
+    "scale120": 180,
+    "rgba": "/wAA//8AAP//AAD//wAA/w=="
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "declareCursor": {
+       "id": {
+        "value": 1
+       },
+       "look": {
+        "image": "cbcuULLLH7KahmMW7XBt02vs0cRw6zKlm0Pq4aqBF/8="
+       },
+       "hotspot": {
+        "x": 1,
+        "y": 1
+       },
+       "scope": {
+        "everywhere": {}
+       },
+       "form": "CURSOR_FORM_REPLACE",
+       "brightness": 0
+      }
+     },
+     {
+      "declareCursor": {
+       "id": {
+        "value": 2
+       },
+       "look": {
+        "tree": {
+         "id": {
+          "value": 1
+         },
+         "style": {
+          "width": {
+           "px": 12
+          },
+          "height": {
+           "px": 12
+          },
+          "cornerRadius": 6,
+          "fill": {
+           "solid": 980329983
+          }
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "icon": "UI_ICON_CLOSE"
+           }
+          }
+         ]
+        }
+       },
+       "hotspot": {
+        "x": -4,
+        "y": -4
+       },
+       "scope": {
+        "windows": {
+         "appId": "foot"
+        }
+       },
+       "form": "CURSOR_FORM_DECORATE",
+       "brightness": 9
+      }
+     },
+     {
+      "declareCursor": {
+       "id": {
+        "value": 3
+       },
+       "look": {
+        "image": "cbcuULLLH7KahmMW7XBt02vs0cRw6zKlm0Pq4aqBF/8="
+       },
+       "hotspot": {
+        "x": 0,
+        "y": 0
+       },
+       "scope": {
+        "hover": {
+         "slot": {
+          "value": 1
+         },
+         "node": {
+          "value": 7
+         }
+        }
+       },
+       "form": "CURSOR_FORM_DECORATE",
+       "brightness": 2.5
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "declareCursor": {
+       "id": {
+        "value": 2
+       }
+      }
+     },
+     {
+      "declareCursor": {
+       "id": {
+        "value": 4
+       },
+       "look": {
+        "image": "d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3d3c="
+       },
+       "hotspot": {
+        "x": 0,
+        "y": 0
+       },
+       "scope": {
+        "everywhere": {}
+       },
+       "form": "CURSOR_FORM_REPLACE"
+      }
+     },
+     {
+      "declareCursor": {
+       "id": {
+        "value": 5
+       },
+       "look": {
+        "tree": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          }
+         ]
+        }
+       },
+       "hotspot": {
+        "x": 0,
+        "y": 0
+       },
+       "scope": {
+        "everywhere": {}
+       },
+       "form": "CURSOR_FORM_REPLACE"
+      }
+     },
+     {
+      "declareCursor": {
+       "id": {
+        "value": 6
+       },
+       "look": {
+        "image": "cbcuULLLH7KahmMW7XBt02vs0cRw6zKlm0Pq4aqBF/8="
+       },
+       "hotspot": {
+        "x": 0,
+        "y": 0
+       },
+       "scope": {
+        "everywhere": {}
+       },
+       "form": "CURSOR_FORM_REPLACE",
+       "brightness": "NaN"
+      }
+     },
+     {
+      "declareCursor": {
+       "id": {
+        "value": 7
+       },
+       "look": {
+        "image": "cbcuULLLH7KahmMW7XBt02vs0cRw6zKlm0Pq4aqBF/8="
+       },
+       "hotspot": {
+        "x": "Infinity",
+        "y": 0
+       },
+       "scope": {
+        "everywhere": {}
+       },
+       "form": "CURSOR_FORM_REPLACE"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "resetDeclarations": {}
+     },
+     {
+      "declareCursor": {
+       "id": {
+        "value": 3
+       },
+       "look": {
+        "image": "cbcuULLLH7KahmMW7XBt02vs0cRw6zKlm0Pq4aqBF/8="
+       },
+       "hotspot": {
+        "x": 0,
+        "y": 0
+       },
+       "scope": {
+        "everywhere": {}
+       },
+       "form": "CURSOR_FORM_REPLACE",
+       "brightness": 1
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "image"
+  },
+  {
+   "read": "commands",
+   "refused": [],
+   "cursors": [
+    {
+     "id": 1,
+     "look": "image",
+     "scope": "everywhere",
+     "form": "REPLACE",
+     "brightness": 0.0
+    },
+    {
+     "id": 2,
+     "look": "tree",
+     "scope": "windows",
+     "form": "DECORATE",
+     "brightness": 8.0
+    },
+    {
+     "id": 3,
+     "look": "image",
+     "scope": "hover",
+     "form": "DECORATE",
+     "brightness": 2.5
+    }
+   ]
+  },
+  {
+   "read": "commands",
+   "refused": [
+    {
+     "kind": "CURSOR",
+     "reason": "UNKNOWN_IMAGE",
+     "index": 1,
+     "slot": null
+    },
+    {
+     "kind": "CURSOR",
+     "reason": "INVALID",
+     "index": 2,
+     "slot": null
+    },
+    {
+     "kind": "CURSOR",
+     "reason": "INVALID",
+     "index": 3,
+     "slot": null
+    },
+    {
+     "kind": "CURSOR",
+     "reason": "INVALID",
+     "index": 4,
+     "slot": null
+    }
+   ],
+   "cursors": [
+    {
+     "id": 1,
+     "look": "image",
+     "scope": "everywhere",
+     "form": "REPLACE",
+     "brightness": 0.0
+    },
+    {
+     "id": 3,
+     "look": "image",
+     "scope": "hover",
+     "form": "DECORATE",
+     "brightness": 2.5
+    }
+   ]
+  },
+  {
+   "read": "commands",
+   "refused": [],
+   "cursors": [
+    {
+     "id": 3,
+     "look": "image",
+     "scope": "everywhere",
+     "form": "REPLACE",
+     "brightness": 1.0
+    }
+   ]
+  }
+ ]
+}

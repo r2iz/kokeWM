@@ -1,0 +1,1132 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! M8 P0-T (throwaway, never in the product tree): a text shadow's mask made from koke-text's
+//! real coverage of a title run (`Typesetter::raster` in white: the alpha is the coverage),
+//! padded by `ceil((radius + spread) × s) + 1` physical px, grown by the spread with an exact
+//! Euclidean distance transform (Felzenszwalb–Huttenlocher, O(N)), blurred by three box blurs
+//! that approximate a Gaussian of σ = radius × s / 3 (the box shadow's reading of a radius),
+//! and written as white premultiplied RGBA8 (m8-plan 3.1). It measures the worker's time and
+//! bytes, the work when one coverage serves several shadows, and the three boxes against a
+//! true Gaussian.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use koke_geom::Scale120;
+use koke_text::{
+    FontFamily, FontLibrary, Overflow, RasterSpec, ShapeId, TextRaster, TextStyle, Typesetter,
+    WorkerLimits,
+};
+use p0_bench::{stats, thread_cpu};
+
+/// A synthetic title (the bundled subset fonts: ASCII, the dash and 端末), repeated past the
+/// room so that the run is ellipsized at it.
+const TITLE: &str = "端末 — kokeWM P0-T: The quick brown fox jumps over the lazy dog 0123456789 ";
+
+/// The work area the worker keeps between masks: grown to the largest mask, never shrunk.
+#[derive(Default)]
+struct Work {
+    plane: Vec<u8>,
+    tmp: Vec<u8>,
+    grid: Vec<f32>,
+    line_f: Vec<f64>,
+    line_d: Vec<f64>,
+    line_z: Vec<f64>,
+    line_v: Vec<u32>,
+    acc: Vec<u32>,
+    g16: Vec<u16>,
+    sites_v: Vec<u32>,
+    sites_f: Vec<f64>,
+    sites_z: Vec<f64>,
+    method: Method,
+}
+
+/// Which distance transform and which small blur a mask is made with.
+#[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
+struct Method {
+    /// The column pass as two integer scans and the row pass on the sites within the reach
+    /// only (the same mask: [`grow_bounded`]); else the full transform of every pixel.
+    bounded: bool,
+    /// A sampled Gaussian of `ceil(3σ)` taps a side below [`SMALL_SIGMA`]; else three boxes.
+    direct_small: bool,
+}
+
+/// Below this σ (physical px) the direct kernel replaces the three boxes ([`Method`]).
+const SMALL_SIGMA: f64 = 3.0;
+
+impl Work {
+    fn bytes(&self) -> usize {
+        self.plane.capacity()
+            + self.tmp.capacity()
+            + self.grid.capacity() * 4
+            + (self.line_f.capacity() + self.line_d.capacity() + self.line_z.capacity()) * 8
+            + self.line_v.capacity() * 4
+            + self.acc.capacity() * 4
+            + self.g16.capacity() * 2
+            + self.sites_v.capacity() * 4
+            + (self.sites_f.capacity() + self.sites_z.capacity()) * 8
+    }
+}
+
+/// The time of a mask's steps.
+#[derive(Default, Clone, Copy)]
+struct Parts {
+    pad: Duration,
+    edt: Duration,
+    blur: Duration,
+    rgba: Duration,
+}
+
+/// A shadow's mask: white premultiplied RGBA8, `pad` px around the coverage.
+struct Mask {
+    width: usize,
+    height: usize,
+    pad: usize,
+    rgba: Vec<u8>,
+}
+
+fn pad_of(scale: f64, radius: f32, spread: f32) -> usize {
+    (f64::from(radius + spread) * scale).ceil() as usize + 1
+}
+
+/// The shadow's mask of `cov` at `scale` (radius and spread in logical px).
+fn shadow(
+    cov: &TextRaster,
+    scale: f64,
+    radius: f32,
+    spread: f32,
+    work: &mut Work,
+    parts: &mut Parts,
+) -> Mask {
+    let t0 = Instant::now();
+    let (w, h) = cov.size_px();
+    let (w, h) = (w as usize, h as usize);
+    let pad = pad_of(scale, radius, spread);
+    let (mw, mh) = (w + 2 * pad, h + 2 * pad);
+    work.plane.clear();
+    work.plane.resize(mw * mh, 0);
+    let px = cov.pixels();
+    for y in 0..h {
+        let dst = &mut work.plane[(y + pad) * mw + pad..][..w];
+        for (d, s) in dst
+            .iter_mut()
+            .zip(px[y * w * 4..(y + 1) * w * 4].chunks_exact(4))
+        {
+            *d = s[3];
+        }
+    }
+    let t1 = Instant::now();
+    if spread > 0.0 {
+        if work.method.bounded {
+            grow_bounded(work, mw, mh, f64::from(spread) * scale);
+        } else {
+            grow(work, mw, mh, f64::from(spread) * scale);
+        }
+    }
+    let t2 = Instant::now();
+    if radius > 0.0 {
+        let sigma = f64::from(radius) * scale / 3.0;
+        if work.method.direct_small && sigma < SMALL_SIGMA {
+            blur_direct(work, mw, mh, sigma);
+        } else {
+            blur(work, mw, mh, sigma);
+        }
+    }
+    let t3 = Instant::now();
+    let mut rgba = vec![0u8; mw * mh * 4];
+    for (o, &m) in rgba.chunks_exact_mut(4).zip(&work.plane) {
+        o.copy_from_slice(&[m; 4]);
+    }
+    let t4 = Instant::now();
+    parts.pad += t1 - t0;
+    parts.edt += t2 - t1;
+    parts.blur += t3 - t2;
+    parts.rgba += t4 - t3;
+    Mask {
+        width: mw,
+        height: mh,
+        pad,
+        rgba,
+    }
+}
+
+/// Grows the plane by `spread` physical px: the exact Euclidean distance `d` to the nearest
+/// pixel of at least half coverage, `max(coverage, clamp(spread + 0.5 − d, 0, 1))`.
+fn grow(work: &mut Work, w: usize, h: usize, spread: f64) {
+    const FAR: f32 = 1e20;
+    let Work {
+        plane,
+        grid,
+        line_f,
+        line_d,
+        line_z,
+        line_v,
+        ..
+    } = work;
+    grid.clear();
+    grid.extend(plane.iter().map(|&c| if c >= 128 { 0.0 } else { FAR }));
+    let long = w.max(h);
+    line_f.resize(long, 0.0);
+    line_d.resize(long, 0.0);
+    line_z.resize(long + 1, 0.0);
+    line_v.resize(long, 0);
+    for x in 0..w {
+        for y in 0..h {
+            line_f[y] = f64::from(grid[y * w + x]);
+        }
+        edt_1d(
+            &line_f[..h],
+            &mut line_d[..h],
+            &mut line_v[..h],
+            &mut line_z[..=h],
+        );
+        for y in 0..h {
+            grid[y * w + x] = line_d[y] as f32;
+        }
+    }
+    let reach = spread + 0.5;
+    for y in 0..h {
+        let row = &mut grid[y * w..(y + 1) * w];
+        for (f, &g) in line_f[..w].iter_mut().zip(row.iter()) {
+            *f = f64::from(g);
+        }
+        edt_1d(
+            &line_f[..w],
+            &mut line_d[..w],
+            &mut line_v[..w],
+            &mut line_z[..=w],
+        );
+        let out = &mut plane[y * w..(y + 1) * w];
+        for (m, &d2) in out.iter_mut().zip(&line_d[..w]) {
+            if d2 < reach * reach {
+                let v = ((reach - d2.sqrt()).min(1.0) * 255.0).round() as u8;
+                *m = (*m).max(v);
+            }
+        }
+    }
+}
+
+/// The squared distance transform of one line (Felzenszwalb and Huttenlocher, 2012).
+fn edt_1d(f: &[f64], d: &mut [f64], v: &mut [u32], z: &mut [f64]) {
+    let n = f.len();
+    v[0] = 0;
+    z[0] = f64::NEG_INFINITY;
+    z[1] = f64::INFINITY;
+    let mut k = 0usize;
+    for q in 1..n {
+        let qf = q as f64;
+        let fq = f[q] + qf * qf;
+        let mut s;
+        loop {
+            let p = v[k] as usize;
+            let pf = p as f64;
+            s = (fq - (f[p] + pf * pf)) / (2.0 * (qf - pf));
+            if s <= z[k] && k > 0 {
+                k -= 1;
+            } else {
+                break;
+            }
+        }
+        k += 1;
+        v[k] = q as u32;
+        z[k] = s;
+        z[k + 1] = f64::INFINITY;
+    }
+    k = 0;
+    for (q, out) in d.iter_mut().enumerate().take(n) {
+        let qf = q as f64;
+        while z[k + 1] < qf {
+            k += 1;
+        }
+        let p = v[k] as usize;
+        let pf = p as f64;
+        *out = (qf - pf) * (qf - pf) + f[p];
+    }
+}
+
+/// [`grow`]'s mask by another way: only a distance under `spread + 0.5` changes a pixel, so
+/// the column pass is two integer scans of the plane's rows (the vertical distance to the
+/// nearest half-covered pixel, capped past the reach: Meijster's first phase) and the row
+/// pass is the lower envelope of the parabolas of the columns within the reach only, a row
+/// with none left as it is.
+fn grow_bounded(work: &mut Work, w: usize, h: usize, spread: f64) {
+    let Work {
+        plane,
+        g16,
+        sites_v,
+        sites_f,
+        sites_z,
+        ..
+    } = work;
+    let reach = spread + 0.5;
+    let within = reach.ceil() as u16;
+    let far = within + 1;
+    g16.clear();
+    g16.resize(w * h, far);
+    for y in 0..h {
+        let (above, here) = g16.split_at_mut(y * w);
+        let here = &mut here[..w];
+        let row = &plane[y * w..(y + 1) * w];
+        if y == 0 {
+            for (g, &c) in here.iter_mut().zip(row) {
+                *g = if c >= 128 { 0 } else { far };
+            }
+        } else {
+            let prev = &above[(y - 1) * w..];
+            for ((g, &c), &p) in here.iter_mut().zip(row).zip(prev) {
+                *g = if c >= 128 { 0 } else { (p + 1).min(far) };
+            }
+        }
+    }
+    for y in (0..h.saturating_sub(1)).rev() {
+        let (here, below) = g16.split_at_mut((y + 1) * w);
+        let here = &mut here[y * w..];
+        for (g, &b) in here.iter_mut().zip(&below[..w]) {
+            *g = (*g).min(b + 1);
+        }
+    }
+    sites_v.resize(w, 0);
+    sites_f.resize(w, 0.0);
+    sites_z.resize(w + 1, 0.0);
+    let reach2 = reach * reach;
+    for y in 0..h {
+        let row = &g16[y * w..(y + 1) * w];
+        let mut k = 0usize;
+        for (u, &gu) in row.iter().enumerate() {
+            if gu > within {
+                continue;
+            }
+            let uf = u as f64;
+            let fu = f64::from(gu) * f64::from(gu);
+            let mut s = f64::NEG_INFINITY;
+            while k > 0 {
+                let pf = f64::from(sites_v[k - 1]);
+                s = ((fu + uf * uf) - (sites_f[k - 1] + pf * pf)) / (2.0 * (uf - pf));
+                if k > 1 && s <= sites_z[k - 1] {
+                    k -= 1;
+                } else {
+                    break;
+                }
+            }
+            if k == 0 {
+                s = f64::NEG_INFINITY;
+            }
+            sites_v[k] = u as u32;
+            sites_f[k] = fu;
+            sites_z[k] = s;
+            k += 1;
+        }
+        if k == 0 {
+            continue;
+        }
+        let out = &mut plane[y * w..(y + 1) * w];
+        let mut j = 0usize;
+        for (x, m) in out.iter_mut().enumerate() {
+            let xf = x as f64;
+            while j + 1 < k && sites_z[j + 1] < xf {
+                j += 1;
+            }
+            let dx = xf - f64::from(sites_v[j]);
+            let d2 = dx * dx + sites_f[j];
+            if d2 < reach2 {
+                let v = ((reach - d2.sqrt()).min(1.0) * 255.0).round() as u8;
+                *m = (*m).max(v);
+            }
+        }
+    }
+}
+
+/// A sampled Gaussian of σ, `ceil(3σ)` taps a side, normalized in 16-bit weights, across then
+/// down, in u8 (outside the plane is 0).
+fn blur_direct(work: &mut Work, w: usize, h: usize, sigma: f64) {
+    let Work { plane, tmp, .. } = work;
+    tmp.clear();
+    tmp.resize(w * h, 0);
+    let k = (3.0 * sigma).ceil() as usize;
+    let raw: Vec<f64> = (0..=2 * k)
+        .map(|i| {
+            let d = i as f64 - k as f64;
+            (-(d * d) / (2.0 * sigma * sigma)).exp()
+        })
+        .collect();
+    let sum: f64 = raw.iter().sum();
+    let weights: Vec<u32> = raw
+        .iter()
+        .map(|v| (v / sum * 65536.0).round() as u32)
+        .collect();
+    for y in 0..h {
+        let row = &plane[y * w..(y + 1) * w];
+        for x in 0..w {
+            let mut acc = 0u32;
+            for (i, &wt) in weights.iter().enumerate() {
+                let sx = x as i64 + i as i64 - k as i64;
+                if sx >= 0 && (sx as usize) < w {
+                    acc += wt * u32::from(row[sx as usize]);
+                }
+            }
+            tmp[y * w + x] = ((acc + 32768) >> 16).min(255) as u8;
+        }
+    }
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = 0u32;
+            for (i, &wt) in weights.iter().enumerate() {
+                let sy = y as i64 + i as i64 - k as i64;
+                if sy >= 0 && (sy as usize) < h {
+                    acc += wt * u32::from(tmp[sy as usize * w + x]);
+                }
+            }
+            plane[y * w + x] = ((acc + 32768) >> 16).min(255) as u8;
+        }
+    }
+}
+
+/// Three odd box widths whose sum of variances approximates σ² (Kutskir's boxes for a Gauss).
+fn boxes(sigma: f64) -> [usize; 3] {
+    let n = 3.0;
+    let ideal = (12.0 * sigma * sigma / n + 1.0).sqrt();
+    let mut wl = ideal.floor() as i64;
+    if wl % 2 == 0 {
+        wl -= 1;
+    }
+    let wl = wl.max(1);
+    let wu = wl + 2;
+    let m_ideal = (12.0 * sigma * sigma - n * (wl * wl) as f64 - 4.0 * n * wl as f64 - 3.0 * n)
+        / (-4.0 * wl as f64 - 4.0);
+    let m = m_ideal.round().clamp(0.0, 3.0) as usize;
+    std::array::from_fn(|i| if i < m { wl as usize } else { wu as usize })
+}
+
+/// The σ the three boxes make.
+fn boxes_sigma(sigma: f64) -> f64 {
+    boxes(sigma)
+        .iter()
+        .map(|&w| ((w * w) as f64 - 1.0) / 12.0)
+        .sum::<f64>()
+        .sqrt()
+}
+
+fn reciprocal(width: usize) -> u64 {
+    ((1u64 << 32) as f64 / width as f64).round() as u64
+}
+
+fn divide(acc: u32, m: u64) -> u8 {
+    ((u64::from(acc) * m + (1 << 31)) >> 32) as u8
+}
+
+/// Three box blurs, each across then down, in u8 (outside the plane is 0).
+fn blur(work: &mut Work, w: usize, h: usize, sigma: f64) {
+    let Work {
+        plane, tmp, acc, ..
+    } = work;
+    tmp.clear();
+    tmp.resize(w * h, 0);
+    for width in boxes(sigma) {
+        if width <= 1 {
+            continue;
+        }
+        let r = (width - 1) / 2;
+        blur_across(plane, tmp, w, h, r);
+        blur_down(tmp, plane, w, h, r, acc);
+    }
+}
+
+fn blur_across(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize) {
+    let m = reciprocal(2 * r + 1);
+    for y in 0..h {
+        let row = &src[y * w..(y + 1) * w];
+        let out = &mut dst[y * w..(y + 1) * w];
+        let mut acc: u32 = row[..=r.min(w - 1)].iter().map(|&v| u32::from(v)).sum();
+        for x in 0..w {
+            out[x] = divide(acc, m);
+            if x + r + 1 < w {
+                acc += u32::from(row[x + r + 1]);
+            }
+            if x >= r {
+                acc -= u32::from(row[x - r]);
+            }
+        }
+    }
+}
+
+fn blur_down(src: &[u8], dst: &mut [u8], w: usize, h: usize, r: usize, acc: &mut Vec<u32>) {
+    let m = reciprocal(2 * r + 1);
+    acc.clear();
+    acc.resize(w, 0);
+    for y in 0..=r.min(h - 1) {
+        for (a, &v) in acc.iter_mut().zip(&src[y * w..(y + 1) * w]) {
+            *a += u32::from(v);
+        }
+    }
+    for y in 0..h {
+        for (o, &a) in dst[y * w..(y + 1) * w].iter_mut().zip(acc.iter()) {
+            *o = divide(a, m);
+        }
+        if y + r + 1 < h {
+            let add = &src[(y + r + 1) * w..(y + r + 2) * w];
+            for (a, &v) in acc.iter_mut().zip(add) {
+                *a += u32::from(v);
+            }
+        }
+        if y >= r {
+            let sub = &src[(y - r) * w..(y - r + 1) * w];
+            for (a, &v) in acc.iter_mut().zip(sub) {
+                *a -= u32::from(v);
+            }
+        }
+    }
+}
+
+struct Case {
+    name: &'static str,
+    font_px: f32,
+    room: f32,
+    scale_wire: u32,
+    radius: f32,
+    spread: f32,
+    runs: usize,
+}
+
+fn fonts_dir() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../koke-text/tests/fonts")
+}
+
+fn title_shape(typesetter: &mut Typesetter, font_px: f32, room: f32) -> ShapeId {
+    let style = TextStyle::new(FontFamily::SansSerif, font_px, 400, Overflow::Ellipsis);
+    let text = TITLE.repeat((room / (font_px * 2.0)).ceil() as usize + 2);
+    typesetter.shape(&text, &style, room).id
+}
+
+fn spec(scale_wire: u32) -> RasterSpec {
+    RasterSpec {
+        scale: Scale120::from_wire(scale_wire).expect("a scale"),
+        color: [255; 4],
+        subpixel_x: 0,
+    }
+}
+
+fn mib(bytes: usize) -> f64 {
+    bytes as f64 / f64::from(1 << 20)
+}
+
+fn measure(typesetter: &mut Typesetter, case: &Case, method: Method) {
+    let shape = title_shape(typesetter, case.font_px, case.room);
+    let spec = spec(case.scale_wire);
+    let scale = spec.scale.as_f64();
+    // The first: the glyphs' images cold, the work area fresh.
+    let t = Instant::now();
+    let cov = typesetter.raster(shape, spec).expect("a raster");
+    let cov_first = t.elapsed();
+    let mut work = Work {
+        method,
+        ..Work::default()
+    };
+    let mut parts = Parts::default();
+    let t = Instant::now();
+    let mask = shadow(&cov, scale, case.radius, case.spread, &mut work, &mut parts);
+    let mask_first = t.elapsed();
+    let same = if method == Method::default() {
+        "-"
+    } else {
+        let mut plain = Work::default();
+        let reference = shadow(
+            &cov,
+            scale,
+            case.radius,
+            case.spread,
+            &mut plain,
+            &mut Parts::default(),
+        );
+        if reference.rgba == mask.rgba {
+            "same bytes"
+        } else {
+            "DIFFERENT"
+        }
+    };
+    let (cw, ch) = cov.size_px();
+    let mut wall = Vec::with_capacity(case.runs);
+    let mut cpu = Vec::with_capacity(case.runs);
+    let mut cov_wall = Vec::with_capacity(case.runs);
+    let mut mask_wall = Vec::with_capacity(case.runs);
+    let mut parts = Parts::default();
+    let mut ink: u64 = 0;
+    for _ in 0..case.runs {
+        let c0 = thread_cpu();
+        let t0 = Instant::now();
+        let cov = typesetter.raster(shape, spec).expect("a raster");
+        let t1 = Instant::now();
+        let mask = shadow(&cov, scale, case.radius, case.spread, &mut work, &mut parts);
+        let t2 = Instant::now();
+        cpu.push(thread_cpu() - c0);
+        wall.push(t2 - t0);
+        cov_wall.push(t1 - t0);
+        mask_wall.push(t2 - t1);
+        ink = ink.wrapping_add(u64::from(mask.rgba[mask.rgba.len() / 2]));
+    }
+    let n = case.runs as f64;
+    let per = |d: Duration| d.as_secs_f64() * 1e6 / n;
+    let (wm, wp, wx) = stats(&mut wall);
+    let (cm, cp, cx) = stats(&mut cpu);
+    let (vm, _, _) = stats(&mut cov_wall);
+    let (mm, mp, mx) = stats(&mut mask_wall);
+    let side_over = mask.width > 8192 || mask.height > 8192;
+    let pixels_over = mask.width * mask.height > 4 << 20;
+    println!(
+        "| {} {} | {}x{} | {}x{} (pad {}) | {:.2} | {:.2} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | {:.0} | pad {:.0} edt {:.0} blur {:.0} rgba {:.0} | {:.0} / {:.0} | {}{} | {} | {} |",
+        case.name,
+        if method.bounded { "[bounded edt]" } else { "" },
+        cw,
+        ch,
+        mask.width,
+        mask.height,
+        mask.pad,
+        mib(mask.rgba.len()),
+        mib(work.bytes()),
+        wm,
+        wp,
+        wx,
+        cm,
+        cp,
+        cx,
+        vm,
+        mm,
+        mp,
+        mx,
+        per(parts.pad),
+        per(parts.edt),
+        per(parts.blur),
+        per(parts.rgba),
+        cov_first.as_secs_f64() * 1e6,
+        mask_first.as_secs_f64() * 1e6,
+        if side_over { "side>8192 " } else { "" },
+        if pixels_over { "px>4M" } else { "" },
+        same,
+        ink % 7,
+    );
+}
+
+/// One coverage serving four shadows: each shadow its own request (the coverage rastered
+/// again, as one slot a layer does) against one coverage shared.
+fn sharing(typesetter: &mut Typesetter) {
+    let shape = title_shape(typesetter, 20.0, 450.0);
+    let spec = spec(240);
+    let scale = spec.scale.as_f64();
+    let shadows = [(8.0, 0.0), (3.0, 0.0), (8.0, 2.0), (0.0, 2.0)];
+    let mut work = Work::default();
+    let mut parts = Parts::default();
+    let runs = 1000;
+    let (mut each, mut shared, mut one) = (Vec::new(), Vec::new(), Vec::new());
+    let mut ink = 0u64;
+    for _ in 0..runs {
+        let t = Instant::now();
+        for &(r, s) in &shadows {
+            let cov = typesetter.raster(shape, spec).expect("a raster");
+            ink += u64::from(shadow(&cov, scale, r, s, &mut work, &mut parts).rgba[0]);
+        }
+        each.push(t.elapsed());
+        let t = Instant::now();
+        let cov = typesetter.raster(shape, spec).expect("a raster");
+        for &(r, s) in &shadows {
+            ink += u64::from(shadow(&cov, scale, r, s, &mut work, &mut parts).rgba[0]);
+        }
+        shared.push(t.elapsed());
+        let t = Instant::now();
+        let cov = typesetter.raster(shape, spec).expect("a raster");
+        ink += u64::from(cov.pixels()[0]);
+        one.push(t.elapsed());
+    }
+    let (em, ep, ex) = stats(&mut each);
+    let (sm, sp, sx) = stats(&mut shared);
+    let (om, op, ox) = stats(&mut one);
+    println!(
+        "sharing (900x50 coverage at scale 2; shadows r8/s0, r3/s0, r8/s2, r0/s2): each its own coverage median {em:.0} p99 {ep:.0} max {ex:.0} µs; one coverage shared median {sm:.0} p99 {sp:.0} max {sx:.0} µs; the coverage alone median {om:.0} p99 {op:.0} max {ox:.0} µs ({})",
+        ink % 3
+    );
+    // The spread's distance transform depends on the coverage alone: one per spread value.
+    let cov = typesetter.raster(shape, spec).expect("a raster");
+    for (bounded, (r, s)) in [false, true].into_iter().flat_map(|b| {
+        [
+            (8.0, 0.0),
+            (8.0, 2.0),
+            (8.0, 16.0),
+            (32.0, 0.0),
+            (32.0, 16.0),
+            (64.0, 16.0),
+        ]
+        .map(|c| (b, c))
+    }) {
+        let mut parts = Parts::default();
+        let mut work = Work {
+            method: Method {
+                bounded,
+                direct_small: false,
+            },
+            ..Work::default()
+        };
+        let runs = 500;
+        for _ in 0..runs {
+            shadow(&cov, scale, r, s, &mut work, &mut parts);
+        }
+        let per = |d: Duration| d.as_secs_f64() * 1e6 / runs as f64;
+        println!(
+            "steps{} r{r} s{s} at scale 2 on 900x50: pad {:.1} edt {:.1} blur {:.1} rgba {:.1} µs (mean)",
+            if bounded { " [bounded edt]" } else { "" },
+            per(parts.pad),
+            per(parts.edt),
+            per(parts.blur),
+            per(parts.rgba)
+        );
+    }
+}
+
+/// The three boxes (u8, and in f64) against a true Gaussian (sampled, normalized, out to 4σ)
+/// on the same coverage, over the mask's region.
+fn compare(
+    typesetter: &mut Typesetter,
+    scale_wire: u32,
+    room: f32,
+    radius: f32,
+    direct_small: bool,
+) {
+    let shape = title_shape(typesetter, 20.0, room);
+    let spec = spec(scale_wire);
+    let scale = spec.scale.as_f64();
+    let cov = typesetter.raster(shape, spec).expect("a raster");
+    let mut work = Work {
+        method: Method {
+            bounded: false,
+            direct_small,
+        },
+        ..Work::default()
+    };
+    let mut parts = Parts::default();
+    let runs = 200;
+    let t = Instant::now();
+    for _ in 0..runs - 1 {
+        shadow(&cov, scale, radius, 0.0, &mut work, &mut parts);
+    }
+    let mask = shadow(&cov, scale, radius, 0.0, &mut work, &mut parts);
+    let blur_us = parts.blur.as_secs_f64() * 1e6 / runs as f64;
+    let _ = t;
+    let sigma = f64::from(radius) * scale / 3.0;
+    let reach = (4.0 * sigma).ceil() as usize;
+    let big = mask.pad.max(reach + 2);
+    let (w, h) = cov.size_px();
+    let (w, h) = (w as usize, h as usize);
+    let (bw, bh) = (w + 2 * big, h + 2 * big);
+    let mut plane = vec![0f64; bw * bh];
+    for y in 0..h {
+        for x in 0..w {
+            plane[(y + big) * bw + x + big] = f64::from(cov.pixels()[(y * w + x) * 4 + 3]);
+        }
+    }
+    let kernel: Vec<f64> = {
+        let k: Vec<f64> = (-(reach as i64)..=reach as i64)
+            .map(|i| (-((i * i) as f64) / (2.0 * sigma * sigma)).exp())
+            .collect();
+        let s: f64 = k.iter().sum();
+        k.into_iter().map(|v| v / s).collect()
+    };
+    let convolve = |src: &[f64], across: bool| -> Vec<f64> {
+        let mut out = vec![0f64; bw * bh];
+        for y in 0..bh {
+            for x in 0..bw {
+                let mut acc = 0.0;
+                for (j, &k) in kernel.iter().enumerate() {
+                    let o = j as i64 - reach as i64;
+                    let (sx, sy) = if across {
+                        (x as i64 + o, y as i64)
+                    } else {
+                        (x as i64, y as i64 + o)
+                    };
+                    if sx >= 0 && sy >= 0 && (sx as usize) < bw && (sy as usize) < bh {
+                        acc += k * src[sy as usize * bw + sx as usize];
+                    }
+                }
+                out[y * bw + x] = acc;
+            }
+        }
+        out
+    };
+    let gauss = convolve(&convolve(&plane, true), false);
+    let box_f = {
+        let mut p = plane.clone();
+        for width in boxes(sigma) {
+            if width <= 1 {
+                continue;
+            }
+            let r = (width - 1) as i64 / 2;
+            for across in [true, false] {
+                let src = p.clone();
+                for y in 0..bh {
+                    for x in 0..bw {
+                        let mut acc = 0.0;
+                        for o in -r..=r {
+                            let (sx, sy) = if across {
+                                (x as i64 + o, y as i64)
+                            } else {
+                                (x as i64, y as i64 + o)
+                            };
+                            if sx >= 0 && sy >= 0 && (sx as usize) < bw && (sy as usize) < bh {
+                                acc += src[sy as usize * bw + sx as usize];
+                            }
+                        }
+                        p[y * bw + x] = acc / (2 * r + 1) as f64;
+                    }
+                }
+            }
+        }
+        p
+    };
+    let off = big - mask.pad;
+    let (mut max_g, mut max_f, mut max_q) = (0f64, 0f64, 0f64);
+    let (mut sum_abs, mut sum_sq) = (0f64, 0f64);
+    let (mut over1, mut over2, mut over4) = (0usize, 0usize, 0usize);
+    let mut mass_mask = 0f64;
+    for y in 0..mask.height {
+        for x in 0..mask.width {
+            let m = f64::from(mask.rgba[(y * mask.width + x) * 4 + 3]);
+            let i = (y + off) * bw + x + off;
+            let e = (m - gauss[i]).abs();
+            max_g = max_g.max(e);
+            max_f = max_f.max((box_f[i] - gauss[i]).abs());
+            max_q = max_q.max((m - box_f[i]).abs());
+            sum_abs += e;
+            sum_sq += e * e;
+            over1 += usize::from(e > 1.0);
+            over2 += usize::from(e > 2.0);
+            over4 += usize::from(e > 4.0);
+            mass_mask += m;
+        }
+    }
+    let mass_cov: f64 = plane.iter().sum();
+    let mut outside = 0f64;
+    let mut outside_max = 0f64;
+    for y in 0..bh {
+        for x in 0..bw {
+            let inside = y >= off && y < off + mask.height && x >= off && x < off + mask.width;
+            if !inside {
+                outside += gauss[y * bw + x];
+                outside_max = outside_max.max(gauss[y * bw + x]);
+            }
+        }
+    }
+    let n = (mask.width * mask.height) as f64;
+    let gauss_max = gauss.iter().cloned().fold(0.0, f64::max);
+    let mask_max = mask
+        .rgba
+        .iter()
+        .step_by(4)
+        .map(|&v| f64::from(v))
+        .fold(0.0, f64::max);
+    println!(
+        "| r{radius} s{scale}{} | σ {sigma:.2} (boxes {:?}: σ {:.2}) | blur {blur_us:.0} µs | {:.2} | {:.3} | {:.3} | {} / {} / {} of {} | {:.2} | {:.2} | {:.4} | {:.5} | {:.3} | {:.0} / {:.1} |",
+        if direct_small && sigma < SMALL_SIGMA {
+            " direct"
+        } else {
+            ""
+        },
+        boxes(sigma),
+        boxes_sigma(sigma),
+        max_g,
+        sum_abs / n,
+        (sum_sq / n).sqrt(),
+        over1,
+        over2,
+        over4,
+        mask.width * mask.height,
+        max_f,
+        max_q,
+        mass_mask / mass_cov,
+        outside / mass_cov,
+        outside_max,
+        mask_max,
+        gauss_max,
+    );
+}
+
+/// A step edge and a point through the three boxes and the Gaussian, in one dimension
+/// (f64): the profile the eye sees at a stroke's edge.
+fn profiles() {
+    for (radius, scale) in [
+        (2.0f64, 1.0f64),
+        (8.0, 1.0),
+        (8.0, 2.0),
+        (32.0, 1.0),
+        (64.0, 2.0),
+    ] {
+        let sigma = radius * scale / 3.0;
+        let reach = (6.0 * sigma).ceil() as i64 + 2;
+        let len = (4 * reach + 1) as usize;
+        let mid = 2 * reach;
+        let step: Vec<f64> = (0..len as i64)
+            .map(|i| f64::from(u8::from(i >= mid)))
+            .collect();
+        let mut point = vec![0f64; len];
+        point[mid as usize] = 1.0;
+        let three = |mut p: Vec<f64>| {
+            for width in boxes(sigma) {
+                if width <= 1 {
+                    continue;
+                }
+                let r = (width - 1) as i64 / 2;
+                let src = p.clone();
+                for (i, out) in p.iter_mut().enumerate() {
+                    let mut acc = 0.0;
+                    for o in -r..=r {
+                        let j = i as i64 + o;
+                        if j >= 0 && (j as usize) < len {
+                            acc += src[j as usize];
+                        }
+                    }
+                    *out = acc / (2 * r + 1) as f64;
+                }
+            }
+            p
+        };
+        let k = (6.0 * sigma).ceil() as i64;
+        let kernel: Vec<f64> = (-k..=k)
+            .map(|i| (-((i * i) as f64) / (2.0 * sigma * sigma)).exp())
+            .collect();
+        let ks: f64 = kernel.iter().sum();
+        let gauss = |p: &[f64]| -> Vec<f64> {
+            (0..len as i64)
+                .map(|i| {
+                    (-k..=k)
+                        .map(|o| {
+                            let j = i + o;
+                            if j >= 0 && (j as usize) < len {
+                                kernel[(o + k) as usize] / ks * p[j as usize]
+                            } else {
+                                0.0
+                            }
+                        })
+                        .sum()
+                })
+                .collect()
+        };
+        let (bs, gs) = (three(step.clone()), gauss(&step));
+        let (bp, gp) = (three(point.clone()), gauss(&point));
+        let reach_box: usize = boxes(sigma).iter().map(|w| (w - 1) / 2).sum();
+        let mut line = format!(
+            "profile r{radius} s{scale} σ {sigma:.2} boxes {:?} (reach {reach_box} px): step ×255 at kσ/2 (box/gauss):",
+            boxes(sigma)
+        );
+        for q in -6..=6i64 {
+            let i = (mid as f64 - 0.5 + q as f64 * sigma / 2.0).round() as i64;
+            let i = i.clamp(0, len as i64 - 1) as usize;
+            line += &format!(" {:.1}/{:.1}", bs[i] * 255.0, gs[i] * 255.0);
+        }
+        line += "; point of peak 1 at 0,σ,2σ,3σ,reach (box/gauss):";
+        let peak_b = bp[mid as usize];
+        let peak_g = gp[mid as usize];
+        for at in [0.0, sigma, 2.0 * sigma, 3.0 * sigma, reach_box as f64] {
+            let i = (mid as f64 + at).round() as usize;
+            line += &format!(" {:.3}/{:.3}", bp[i] / peak_b, gp[i] / peak_g);
+        }
+        let centre = (mid - reach) as usize..(mid + reach) as usize;
+        let max_step = bs[centre.clone()]
+            .iter()
+            .zip(&gs[centre])
+            .map(|(a, b)| (a - b).abs() * 255.0)
+            .fold(0.0, f64::max);
+        line += &format!("; step max |box − gauss| {max_step:.2} codes");
+        println!("{line}");
+    }
+}
+
+fn main() {
+    let library = FontLibrary::from_dirs([fonts_dir()], "ja_JP.UTF-8");
+    let mut typesetter = Typesetter::load(&library, WorkerLimits::default().typesetter);
+    let which: Vec<String> = std::env::args().skip(1).collect();
+    let all = which.is_empty();
+    let wants = |s: &str| all || which.iter().any(|w| w == s);
+    if wants("time") {
+        let cases = [
+            Case {
+                name: "typ s1 r8 s0",
+                font_px: 20.0,
+                room: 900.0,
+                scale_wire: 120,
+                radius: 8.0,
+                spread: 0.0,
+                runs: 2000,
+            },
+            Case {
+                name: "typ s1 r8 s2",
+                font_px: 20.0,
+                room: 900.0,
+                scale_wire: 120,
+                radius: 8.0,
+                spread: 2.0,
+                runs: 2000,
+            },
+            Case {
+                name: "typ s1.5 r8 s0",
+                font_px: 20.0,
+                room: 600.0,
+                scale_wire: 180,
+                radius: 8.0,
+                spread: 0.0,
+                runs: 2000,
+            },
+            Case {
+                name: "typ s1.5 r8 s2",
+                font_px: 20.0,
+                room: 600.0,
+                scale_wire: 180,
+                radius: 8.0,
+                spread: 2.0,
+                runs: 2000,
+            },
+            Case {
+                name: "typ s2 r8 s0",
+                font_px: 20.0,
+                room: 450.0,
+                scale_wire: 240,
+                radius: 8.0,
+                spread: 0.0,
+                runs: 2000,
+            },
+            Case {
+                name: "typ s2 r8 s2",
+                font_px: 20.0,
+                room: 450.0,
+                scale_wire: 240,
+                radius: 8.0,
+                spread: 2.0,
+                runs: 2000,
+            },
+            Case {
+                name: "typ s1 r0 s2 (outline)",
+                font_px: 20.0,
+                room: 900.0,
+                scale_wire: 120,
+                radius: 0.0,
+                spread: 2.0,
+                runs: 2000,
+            },
+            Case {
+                name: "typ s2 r32 s0",
+                font_px: 20.0,
+                room: 450.0,
+                scale_wire: 240,
+                radius: 32.0,
+                spread: 0.0,
+                runs: 1000,
+            },
+            Case {
+                name: "typ s2 r32 s16",
+                font_px: 20.0,
+                room: 450.0,
+                scale_wire: 240,
+                radius: 32.0,
+                spread: 16.0,
+                runs: 1000,
+            },
+            Case {
+                name: "typ s2 r64 s0",
+                font_px: 20.0,
+                room: 450.0,
+                scale_wire: 240,
+                radius: 64.0,
+                spread: 0.0,
+                runs: 1000,
+            },
+            Case {
+                name: "typ s2 r64 s16",
+                font_px: 20.0,
+                room: 450.0,
+                scale_wire: 240,
+                radius: 64.0,
+                spread: 16.0,
+                runs: 1000,
+            },
+            Case {
+                name: "worst 4096 s2 r32 s16",
+                font_px: 20.0,
+                room: 4096.0,
+                scale_wire: 240,
+                radius: 32.0,
+                spread: 16.0,
+                runs: 60,
+            },
+            Case {
+                name: "worst 4096 s2 r64 s16",
+                font_px: 20.0,
+                room: 4096.0,
+                scale_wire: 240,
+                radius: 64.0,
+                spread: 16.0,
+                runs: 60,
+            },
+            Case {
+                name: "cap 128px s2 r32 s16",
+                font_px: 128.0,
+                room: 3983.0,
+                scale_wire: 240,
+                radius: 32.0,
+                spread: 16.0,
+                runs: 40,
+            },
+            Case {
+                name: "cap 64px s2 r64 s16",
+                font_px: 64.0,
+                room: 3935.0,
+                scale_wire: 240,
+                radius: 64.0,
+                spread: 16.0,
+                runs: 40,
+            },
+            Case {
+                name: "cap 64px s2 r64 s0",
+                font_px: 64.0,
+                room: 3935.0,
+                scale_wire: 240,
+                radius: 64.0,
+                spread: 0.0,
+                runs: 40,
+            },
+        ];
+        println!(
+            "| case | coverage px | mask px | mask MiB (RGBA8) | work MiB | wall med | wall p99 | wall max | cpu med | cpu p99 | cpu max | coverage med | mask med | mask p99 | mask max | mean steps µs | first coverage / first mask µs | over the text raster's bounds | bounded = full | - |"
+        );
+        for case in &cases {
+            measure(&mut typesetter, case, Method::default());
+            if case.spread > 0.0 {
+                let bounded = Method {
+                    bounded: true,
+                    ..Method::default()
+                };
+                measure(&mut typesetter, case, bounded);
+            }
+        }
+    }
+    if wants("sharing") {
+        sharing(&mut typesetter);
+    }
+    if wants("gauss") {
+        println!(
+            "| case | σ | blur mean | max |u8 − gauss| | mean | rms | px >1 / >2 / >4 codes | max |box f64 − gauss| | max |u8 − box f64| | mass u8 / coverage | gauss mass outside the mask | gauss max outside | peak u8 / gauss |"
+        );
+        for (scale_wire, room, radius) in [
+            (120, 900.0, 1.0),
+            (120, 900.0, 2.0),
+            (120, 900.0, 4.0),
+            (120, 900.0, 6.0),
+            (120, 900.0, 8.0),
+            (120, 900.0, 12.0),
+            (120, 900.0, 32.0),
+            (120, 900.0, 64.0),
+            (240, 450.0, 2.0),
+            (240, 450.0, 4.0),
+            (240, 450.0, 8.0),
+            (240, 450.0, 32.0),
+        ] {
+            compare(&mut typesetter, scale_wire, room, radius, false);
+            if f64::from(radius) * f64::from(scale_wire) / 120.0 / 3.0 < SMALL_SIGMA {
+                compare(&mut typesetter, scale_wire, room, radius, true);
+            }
+        }
+        profiles();
+    }
+}

@@ -1,0 +1,4 @@
+# tracing-core 0.1.36: the license files it keeps below its root
+# (scripts/license-bundle.sh; data/licenses/README.md). Four fields between tabs: take or
+# skip, the path in the crate, its license (- when skipped), why.
+skip	src/spin/LICENSE	-	The spin module (a copy of spin 0.5.2), compiled only without the std feature; kokewm's tree builds tracing-core with std.

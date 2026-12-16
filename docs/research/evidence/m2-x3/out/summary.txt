@@ -1,0 +1,102 @@
+== smoke
+  fcitx5:
+    Wayland connections (get_registry): 1
+    activate / deactivate / done: 1 / 0 / 91
+    grab_keyboard / grab release: 1 / 1
+    grab keymap sizes: [35798]; repeat_info: [(40, 400)]; grab modifiers events: 9
+    grab key events: 98
+    VK created: 1 at ['15:53:41.076790']; VK destroyed: 1; VK keymap uploads (sizes): [35798]
+    VK key requests: 151 (matched releases 52, releases with no VK press 47, release+press repeat pairs 25); VK modifiers: 9
+    commit_string: 28 {'"日本語"': 1, '"あ"': 26, '"寛治"': 1}
+    set_preedit_string: 18; commit: 48; popup surfaces: 3 (text_input_rectangle 10)
+    own wl_keyboard keymap events: 2
+  foot:
+    wl_keyboard keymap events: 2 [35798, 35798]; repeat_info: [(40, 400), (40, 400)]
+    enter: ['array[0]']; leave: 1
+    key events: 104 (releases with no press since enter: 0); modifiers: 10
+    text_input enter / leave: 1 / 1; enable / disable: 1 / 1; commit_string: 28; preedit: 18
+== socket
+  fcitx5:
+    Wayland connections (get_registry): 1
+    activate / deactivate / done: 1 / 0 / 91
+    grab_keyboard / grab release: 1 / 1
+    grab keymap sizes: [35798]; repeat_info: [(40, 400)]; grab modifiers events: 9
+    grab key events: 98
+    VK created: 1 at ['15:53:56.842429']; VK destroyed: 1; VK keymap uploads (sizes): [35798]
+    VK key requests: 151 (matched releases 52, releases with no VK press 47, release+press repeat pairs 25); VK modifiers: 9
+    commit_string: 28 {'"日本語"': 1, '"あ"': 26, '"寛治"': 1}
+    set_preedit_string: 18; commit: 48; popup surfaces: 3 (text_input_rectangle 10)
+    own wl_keyboard keymap events: 2
+  foot:
+    wl_keyboard keymap events: 2 [35798, 35798]; repeat_info: [(40, 400), (40, 400)]
+    enter: ['array[0]']; leave: 1
+    key events: 104 (releases with no press since enter: 0); modifiers: 10
+    text_input enter / leave: 1 / 1; enable / disable: 1 / 1; commit_string: 28; preedit: 18
+== socket-display
+  fcitx5:
+    Wayland connections (get_registry): 1
+    activate / deactivate / done: 1 / 0 / 91
+    grab_keyboard / grab release: 1 / 1
+    grab keymap sizes: [35798]; repeat_info: [(40, 400)]; grab modifiers events: 9
+    grab key events: 98
+    VK created: 1 at ['15:54:12.607623']; VK destroyed: 1; VK keymap uploads (sizes): [35798]
+    VK key requests: 151 (matched releases 52, releases with no VK press 47, release+press repeat pairs 25); VK modifiers: 9
+    commit_string: 28 {'"日本語"': 1, '"あ"': 26, '"寛治"': 1}
+    set_preedit_string: 18; commit: 48; popup surfaces: 3 (text_input_rectangle 10)
+    own wl_keyboard keymap events: 2
+  foot:
+    wl_keyboard keymap events: 2 [35798, 35798]; repeat_info: [(40, 400), (40, 400)]
+    enter: ['array[0]']; leave: 1
+    key events: 104 (releases with no press since enter: 0); modifiers: 10
+    text_input enter / leave: 1 / 1; enable / disable: 1 / 1; commit_string: 28; preedit: 18
+== held
+  fcitx5:
+    Wayland connections (get_registry): 1
+    activate / deactivate / done: 5 / 4 / 40
+    grab_keyboard / grab release: 5 / 4
+    grab keymap sizes: [35798, 35798, 35798, 35798, 0, 35798]; repeat_info: [(40, 400), (40, 400), (40, 400), (40, 400), (40, 400), (40, 400)]; grab modifiers events: 8
+    grab key events: 19
+    VK created: 5 at ['15:57:44.408545', '15:57:46.393087', '15:57:48.356139', '15:57:50.919964', '15:57:53.282839']; VK destroyed: 4; VK keymap uploads (sizes): [35798, 35798, 35798, 35798, 35798]
+    VK key requests: 62 (matched releases 30, releases with no VK press 0, release+press repeat pairs 21); VK modifiers: 7
+    commit_string: 0 {}
+    set_preedit_string: 0; commit: 0; popup surfaces: 0 (text_input_rectangle 0)
+    own wl_keyboard keymap events: 14
+  foot:
+    wl_keyboard keymap events: 17 [35798, 35798, 35798, 35798, 35798, 35798, 35798, 35798, 35798, 35798, 35798, 35798, 0, 35798, 35798, 35798, 35798]; repeat_info: [(40, 400), (40, 400), (40, 400), (40, 400), (40, 400), (40, 400), (40, 400), (40, 400), (40, 400), (40, 400), (40, 400), (40, 400), (40, 400), (40, 400), (40, 400), (40, 400)]
+    enter: ['array[0]', 'array[4]', 'array[4]', 'array[0]', 'array[0]']; leave: 5
+    key events: 68 (releases with no press since enter: 2); modifiers: 18
+    text_input enter / leave: 5 / 5; enable / disable: 5 / 5; commit_string: 0; preedit: 0
+== churn
+  fcitx5:
+    Wayland connections (get_registry): 1
+    activate / deactivate / done: 1 / 0 / 21
+    grab_keyboard / grab release: 1 / 1
+    grab keymap sizes: [35798, 35572, 35798]; repeat_info: [(40, 400), (20, 400)]; grab modifiers events: 1
+    grab key events: 24
+    VK created: 1 at ['15:54:40.224365']; VK destroyed: 1; VK keymap uploads (sizes): [35798, 35572, 35798]
+    VK key requests: 49 (matched releases 24, releases with no VK press 1, release+press repeat pairs 13); VK modifiers: 1
+    commit_string: 1 {'"["': 1}
+    set_preedit_string: 0; commit: 1; popup surfaces: 2 (text_input_rectangle 7)
+    own wl_keyboard keymap events: 4
+  foot:
+    wl_keyboard keymap events: 4 [35798, 35798, 35572, 35798]; repeat_info: [(40, 400), (40, 400), (20, 400)]
+    enter: ['array[0]']; leave: 1
+    key events: 48 (releases with no press since enter: 0); modifiers: 2
+    text_input enter / leave: 1 / 1; enable / disable: 1 / 1; commit_string: 1; preedit: 0
+== xim
+  fcitx5:
+    Wayland connections (get_registry): 1
+    activate / deactivate / done: 1 / 0 / 11
+    grab_keyboard / grab release: 1 / 1
+    grab keymap sizes: [35798]; repeat_info: [(40, 400)]; grab modifiers events: 3
+    grab key events: 22
+    VK created: 1 at ['15:54:52.103500']; VK destroyed: 1; VK keymap uploads (sizes): [35798]
+    VK key requests: 13 (matched releases 2, releases with no VK press 9, release+press repeat pairs 0); VK modifiers: 3
+    commit_string: 1 {'"日本語"': 1}
+    set_preedit_string: 8; commit: 10; popup surfaces: 1 (text_input_rectangle 4)
+    own wl_keyboard keymap events: 2
+  foot:
+    wl_keyboard keymap events: 2 [35798, 35798]; repeat_info: [(40, 400), (40, 400)]
+    enter: ['array[0]']; leave: 1
+    key events: 4 (releases with no press since enter: 0); modifiers: 4
+    text_input enter / leave: 1 / 1; enable / disable: 1 / 1; commit_string: 1; preedit: 8

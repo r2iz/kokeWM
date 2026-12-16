@@ -1,0 +1,21 @@
+[package]
+name = "koke-color"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# `pub mod metrics`: ICtCp, ΔE_ITP and the hue angle, for M1b's blend-space comparison.
+testing = []
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+koke-color = { path = ".", features = ["testing"] }
+proptest.workspace = true
+
+[lints]
+workspace = true

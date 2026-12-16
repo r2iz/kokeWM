@@ -1,0 +1,1296 @@
+kokeWM's patch of drm-ffi 0.9.1 as published on crates.io (see README.md).
+Apply from the root of the unpacked drm-ffi-0.9.1.crate: patch -p1 < kokewm.patch
+
+mode: let the kernel write the one-mode temporary of get_connector
+through a mutable place, and fill the buffers of the two-call ioctls
+only as far as the kernel filled them
+
+1. `get_connector` sizes a connector with `count_modes = 1` and
+   `modes_ptr` pointing at `tmp_mode`, a binding that is not `mut`,
+   through a pointer made from a shared reference (as drm_mode.h asks:
+   a temporary drm_mode_modeinfo for the sizing call). The kernel
+   writes the mode there when the connector has exactly one
+   (drm_mode_getconnector copies the modes when `count_modes >=
+   mode_count`), which mutates immutable bytes: undefined behaviour.
+   Without a buffer for the modes, the filling calls hand over the same
+   pointer. `tmp_mode` is now `mut` and passed through `addr_of_mut!`.
+
+2. The wrappers that size their buffers with one ioctl and fill them
+   with a second one (get_resources, get_plane_resources, get_plane,
+   get_property, get_property_blob, get_properties, list_lessees,
+   get_lease, get_bus_id, get_version) set the length of each buffer to
+   the count of the second answer. When the object gained elements
+   between the two calls (a DP-MST connector appears; a freed blob ID is
+   given to another blob), the kernel writes as many as fit, or none,
+   and reports the new count, so the length went past the capacity or
+   over elements the kernel never wrote. They now size the buffers again
+   and ask again while a count does not fit the room they gave (for a
+   blob, while its length is not the one they asked for), and give up
+   with EAGAIN after 8 filling calls. `get_properties` and
+   `get_connector` give the kernel room for no more properties than
+   both the ID and the value buffers hold: it writes as many values as
+   IDs. The buffers' pointers now come from `as_mut_ptr`, since the
+   kernel writes through them.
+
+3. Tests. In the crate's own test build, `ioctl_readwrite!` hands the
+   argument to a fake kernel that writes through the user pointers as
+   the kernel does (src/fake_kernel.rs), and src/tests.rs drives the
+   wrappers with counts that change between the calls. The undefined
+   behaviour of 1 shows only under Miri.
+
+The loop of `get_connector` that asks until two answers agree is left
+without a bound.
+
+--- /dev/null
++++ b/src/fake_kernel.rs
+@@ -0,0 +1,82 @@
++//! A fake kernel for the crate's tests.
++//!
++//! In a test build, the ioctls that the kernel answers in their argument
++//! (`ioctl_readwrite!`) call `answer`, which hands the argument to the kernel the test
++//! installed with `with`. That kernel writes to the user buffers of the argument through
++//! their addresses, as `put_user` and `copy_to_user` do.
++
++use std::{
++    any::Any,
++    cell::RefCell,
++    io,
++    os::unix::io::{AsFd, BorrowedFd},
++};
++
++type Kernel = Box<dyn FnMut(&mut dyn Any) -> io::Result<()>>;
++
++thread_local! {
++    static KERNEL: RefCell<Option<Kernel>> = const { RefCell::new(None) };
++}
++
++/// Answers an ioctl with the installed fake kernel.
++pub(crate) fn answer<A: Any>(arg: &mut A) -> io::Result<()> {
++    KERNEL.with(|kernel| {
++        let mut kernel = kernel.borrow_mut();
++        let kernel = kernel.as_mut().expect("no fake kernel is installed");
++        kernel(arg)
++    })
++}
++
++/// Runs `test` with the ioctls on arguments of type `A` answered by `kernel`.
++///
++/// The fd given to `test` is never used.
++pub(crate) fn with<A: Any, R>(
++    mut kernel: impl FnMut(&mut A) -> io::Result<()> + 'static,
++    test: impl FnOnce(BorrowedFd<'_>) -> R,
++) -> R {
++    let kernel: Kernel = Box::new(move |arg: &mut dyn Any| {
++        let arg = arg
++            .downcast_mut::<A>()
++            .expect("an ioctl the fake kernel does not answer");
++        kernel(arg)
++    });
++    KERNEL.with(|installed| *installed.borrow_mut() = Some(kernel));
++    let stdin = io::stdin();
++    let result = test(stdin.as_fd());
++    KERNEL.with(|installed| *installed.borrow_mut() = None);
++    result
++}
++
++/// Writes as many of `items` as there is `room` for to the user buffer at `address`, as the
++/// kernel does for the arrays it fills with `put_user` in a loop (resources, properties,
++/// lessees, the strings of the version).
++pub(crate) fn put_what_fits<T: Copy>(address: u64, room: u32, items: &[T]) -> io::Result<()> {
++    put_user(address, &items[..items.len().min(room as usize)])
++}
++
++/// Writes all of `items` to the user buffer at `address` if there is `room` for them, and
++/// nothing otherwise, as the kernel does for the arrays it copies whole (modes, encoders and
++/// formats, the bus ID).
++pub(crate) fn put_all_or_nothing<T: Copy>(address: u64, room: u32, items: &[T]) -> io::Result<()> {
++    if room as usize >= items.len() {
++        put_user(address, items)
++    } else {
++        Ok(())
++    }
++}
++
++fn put_user<T: Copy>(address: u64, items: &[T]) -> io::Result<()> {
++    if items.is_empty() {
++        return Ok(());
++    }
++    if address == 0 {
++        return Err(rustix::io::Errno::FAULT.into());
++    }
++    let buffer = address as usize as *mut T;
++    for (index, item) in items.iter().enumerate() {
++        // SAFETY: the wrapper under test gave the kernel this address with room for at least
++        // `items.len()` elements, which is what the kernel relies on too.
++        unsafe { buffer.add(index).write(*item) };
++    }
++    Ok(())
++}
+--- a/src/ioctl.rs
++++ b/src/ioctl.rs
+@@ -1,8 +1,11 @@
+ use std::{ffi::c_uint, io, os::unix::io::BorrowedFd};
+ 
+ use drm_sys::*;
+-use rustix::ioctl::{ioctl, opcode, Getter, NoArg, Opcode, Setter, Updater};
++#[cfg(not(test))]
++use rustix::ioctl::Updater;
++use rustix::ioctl::{ioctl, opcode, Getter, NoArg, Opcode, Setter};
+ 
++#[cfg(not(test))]
+ macro_rules! ioctl_readwrite {
+     ($name:ident, $ioty:expr, $nr:expr, $ty:ty) => {
+         pub unsafe fn $name(fd: BorrowedFd, data: &mut $ty) -> io::Result<()> {
+@@ -12,6 +15,17 @@ macro_rules! ioctl_readwrite {
+     };
+ }
+ 
++/// In the crate's own tests, the ioctls that the kernel answers in their argument go to the
++/// test's fake kernel (`crate::fake_kernel`).
++#[cfg(test)]
++macro_rules! ioctl_readwrite {
++    ($name:ident, $ioty:expr, $nr:expr, $ty:ty) => {
++        pub unsafe fn $name(_fd: BorrowedFd, data: &mut $ty) -> io::Result<()> {
++            crate::fake_kernel::answer(data)
++        }
++    };
++}
++
+ macro_rules! ioctl_read {
+     ($name:ident, $ioty:expr, $nr:expr, $ty:ty) => {
+         pub unsafe fn $name(fd: BorrowedFd) -> io::Result<$ty> {
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -10,16 +10,21 @@ pub use drm_sys::{self, *};
+ #[macro_use]
+ pub(crate) mod utils;
+ 
++#[cfg(test)]
++mod fake_kernel;
+ pub mod gem;
+ mod ioctl;
+ pub mod mode;
+ pub mod syncobj;
++#[cfg(test)]
++mod tests;
+ 
+ use std::{
+     ffi::{c_int, c_ulong},
+     io,
+     os::unix::io::BorrowedFd,
+ };
++use utils::{fill_buffers, kernel_filled};
+ 
+ ///
+ /// Bindings to the methods of authentication the DRM provides.
+@@ -68,16 +73,23 @@ pub fn get_bus_id(fd: BorrowedFd<'_>, mut buf: Option<&mut Vec<u8>>) -> io::Resu
+         return Ok(sizes);
+     }
+ 
+-    map_reserve!(buf, sizes.unique_len as usize);
++    let busid = fill_buffers(sizes, |sizes| {
++        map_reserve!(buf, sizes.unique_len as usize);
+ 
+-    let mut busid = drm_unique {
+-        unique_len: sizes.unique_len,
+-        unique: map_ptr!(&buf),
+-    };
++        let mut busid = drm_unique {
++            unique_len: sizes.unique_len,
++            unique: map_ptr!(&mut buf),
++        };
+ 
+-    unsafe {
+-        ioctl::get_bus_id(fd, &mut busid)?;
+-    }
++        unsafe {
++            ioctl::get_bus_id(fd, &mut busid)?;
++        }
++
++        Ok((
++            busid,
++            kernel_filled(&buf, sizes.unique_len, busid.unique_len),
++        ))
++    })?;
+ 
+     map_set!(buf, busid.unique_len as usize);
+ 
+@@ -162,21 +174,29 @@ pub fn get_version(
+     let mut sizes = drm_version::default();
+     unsafe { ioctl::get_version(fd, &mut sizes) }?;
+ 
+-    map_reserve!(name_buf, sizes.name_len as usize);
+-    map_reserve!(date_buf, sizes.date_len as usize);
+-    map_reserve!(desc_buf, sizes.desc_len as usize);
+-
+-    let mut version = drm_version {
+-        name_len: map_len!(&name_buf),
+-        name: map_ptr!(&name_buf),
+-        date_len: map_len!(&date_buf),
+-        date: map_ptr!(&date_buf),
+-        desc_len: map_len!(&desc_buf),
+-        desc: map_ptr!(&desc_buf),
+-        ..Default::default()
+-    };
+-
+-    unsafe { ioctl::get_version(fd, &mut version) }?;
++    let version = fill_buffers(sizes, |sizes| {
++        map_reserve!(name_buf, sizes.name_len as usize);
++        map_reserve!(date_buf, sizes.date_len as usize);
++        map_reserve!(desc_buf, sizes.desc_len as usize);
++
++        let mut version = drm_version {
++            name_len: map_len!(&name_buf),
++            name: map_ptr!(&mut name_buf),
++            date_len: map_len!(&date_buf),
++            date: map_ptr!(&mut date_buf),
++            desc_len: map_len!(&desc_buf),
++            desc: map_ptr!(&mut desc_buf),
++            ..Default::default()
++        };
++        let room = version;
++
++        unsafe { ioctl::get_version(fd, &mut version) }?;
++
++        let filled = kernel_filled(&name_buf, room.name_len, version.name_len)
++            && kernel_filled(&date_buf, room.date_len, version.date_len)
++            && kernel_filled(&desc_buf, room.desc_len, version.desc_len);
++        Ok((version, filled))
++    })?;
+ 
+     map_set!(name_buf, version.name_len as usize);
+     map_set!(date_buf, version.date_len as usize);
+--- a/src/mode.rs
++++ b/src/mode.rs
+@@ -5,6 +5,7 @@
+ #![allow(clippy::too_many_arguments)]
+ 
+ use crate::ioctl;
++use crate::utils::{fill_buffers, kernel_filled};
+ use drm_sys::*;
+ 
+ use std::{io, os::unix::io::BorrowedFd};
+@@ -22,26 +23,35 @@ pub fn get_resources(
+         ioctl::mode::get_resources(fd, &mut sizes)?;
+     }
+ 
+-    map_reserve!(fbs, sizes.count_fbs as usize);
+-    map_reserve!(crtcs, sizes.count_crtcs as usize);
+-    map_reserve!(connectors, sizes.count_connectors as usize);
+-    map_reserve!(encoders, sizes.count_encoders as usize);
+-
+-    let mut res = drm_mode_card_res {
+-        fb_id_ptr: map_ptr!(&fbs),
+-        crtc_id_ptr: map_ptr!(&crtcs),
+-        connector_id_ptr: map_ptr!(&connectors),
+-        encoder_id_ptr: map_ptr!(&encoders),
+-        count_fbs: map_len!(&fbs),
+-        count_crtcs: map_len!(&crtcs),
+-        count_connectors: map_len!(&connectors),
+-        count_encoders: map_len!(&encoders),
+-        ..Default::default()
+-    };
++    let res = fill_buffers(sizes, |sizes| {
++        map_reserve!(fbs, sizes.count_fbs as usize);
++        map_reserve!(crtcs, sizes.count_crtcs as usize);
++        map_reserve!(connectors, sizes.count_connectors as usize);
++        map_reserve!(encoders, sizes.count_encoders as usize);
+ 
+-    unsafe {
+-        ioctl::mode::get_resources(fd, &mut res)?;
+-    }
++        let mut res = drm_mode_card_res {
++            fb_id_ptr: map_ptr!(&mut fbs),
++            crtc_id_ptr: map_ptr!(&mut crtcs),
++            connector_id_ptr: map_ptr!(&mut connectors),
++            encoder_id_ptr: map_ptr!(&mut encoders),
++            count_fbs: map_len!(&fbs),
++            count_crtcs: map_len!(&crtcs),
++            count_connectors: map_len!(&connectors),
++            count_encoders: map_len!(&encoders),
++            ..Default::default()
++        };
++        let room = res;
++
++        unsafe {
++            ioctl::mode::get_resources(fd, &mut res)?;
++        }
++
++        let filled = kernel_filled(&fbs, room.count_fbs, res.count_fbs)
++            && kernel_filled(&crtcs, room.count_crtcs, res.count_crtcs)
++            && kernel_filled(&connectors, room.count_connectors, res.count_connectors)
++            && kernel_filled(&encoders, room.count_encoders, res.count_encoders);
++        Ok((res, filled))
++    })?;
+ 
+     map_set!(fbs, res.count_fbs as usize);
+     map_set!(crtcs, res.count_crtcs as usize);
+@@ -65,16 +75,23 @@ pub fn get_plane_resources(
+         return Ok(sizes);
+     }
+ 
+-    map_reserve!(planes, sizes.count_planes as usize);
++    let res = fill_buffers(sizes, |sizes| {
++        map_reserve!(planes, sizes.count_planes as usize);
+ 
+-    let mut res = drm_mode_get_plane_res {
+-        plane_id_ptr: map_ptr!(&planes),
+-        count_planes: sizes.count_planes,
+-    };
++        let mut res = drm_mode_get_plane_res {
++            plane_id_ptr: map_ptr!(&mut planes),
++            count_planes: sizes.count_planes,
++        };
+ 
+-    unsafe {
+-        ioctl::mode::get_plane_resources(fd, &mut res)?;
+-    }
++        unsafe {
++            ioctl::mode::get_plane_resources(fd, &mut res)?;
++        }
++
++        Ok((
++            res,
++            kernel_filled(&planes, sizes.count_planes, res.count_planes),
++        ))
++    })?;
+ 
+     map_set!(planes, res.count_planes as usize);
+ 
+@@ -388,13 +405,14 @@ pub fn get_connector(
+ ) -> io::Result<drm_mode_get_connector> {
+     assert_eq!(props.is_some(), prop_values.is_some());
+ 
+-    let tmp_mode = drm_mode_modeinfo::default();
++    // The kernel writes the connector's mode here when it has exactly one.
++    let mut tmp_mode = drm_mode_modeinfo::default();
+     let mut sizes = drm_mode_get_connector {
+         connector_id,
+         modes_ptr: if force_probe {
+             0
+         } else {
+-            &tmp_mode as *const _ as _
++            std::ptr::addr_of_mut!(tmp_mode) as _
+         },
+         count_modes: u32::from(!force_probe),
+         ..Default::default()
+@@ -412,24 +430,25 @@ pub fn get_connector(
+ 
+         let mut info = drm_mode_get_connector {
+             connector_id,
+-            encoders_ptr: map_ptr!(&encoders),
++            encoders_ptr: map_ptr!(&mut encoders),
+             modes_ptr: match &mut modes {
+                 Some(b) => b.as_mut_ptr() as _,
+                 None => {
+                     if force_probe {
+                         0 as _
+                     } else {
+-                        &tmp_mode as *const _ as _
++                        std::ptr::addr_of_mut!(tmp_mode) as _
+                     }
+                 }
+             },
+-            props_ptr: map_ptr!(&props),
+-            prop_values_ptr: map_ptr!(&prop_values),
++            props_ptr: map_ptr!(&mut props),
++            prop_values_ptr: map_ptr!(&mut prop_values),
+             count_modes: match &modes {
+                 Some(b) => b.capacity() as _,
+                 None => u32::from(!force_probe),
+             },
+-            count_props: map_len!(&props),
++            // The kernel writes as many values as properties.
++            count_props: Ord::min(map_len!(&props), map_len!(&prop_values)),
+             count_encoders: map_len!(&encoders),
+             ..Default::default()
+         };
+@@ -489,18 +508,23 @@ pub fn get_plane(
+         return Ok(sizes);
+     }
+ 
+-    map_reserve!(formats, sizes.count_format_types as usize);
++    let info = fill_buffers(sizes, |sizes| {
++        map_reserve!(formats, sizes.count_format_types as usize);
+ 
+-    let mut info = drm_mode_get_plane {
+-        plane_id,
+-        count_format_types: sizes.count_format_types,
+-        format_type_ptr: map_ptr!(&formats),
+-        ..Default::default()
+-    };
++        let mut info = drm_mode_get_plane {
++            plane_id,
++            count_format_types: sizes.count_format_types,
++            format_type_ptr: map_ptr!(&mut formats),
++            ..Default::default()
++        };
+ 
+-    unsafe {
+-        ioctl::mode::get_plane(fd, &mut info)?;
+-    }
++        unsafe {
++            ioctl::mode::get_plane(fd, &mut info)?;
++        }
++
++        let filled = kernel_filled(&formats, sizes.count_format_types, info.count_format_types);
++        Ok((info, filled))
++    })?;
+ 
+     map_set!(formats, info.count_format_types as usize);
+ 
+@@ -566,15 +590,22 @@ pub fn get_property(
+         return Ok(prop);
+     }
+ 
+-    map_reserve!(values, prop.count_values as usize);
+-    map_reserve!(enums, prop.count_enum_blobs as usize);
++    let prop = fill_buffers(prop, |sizes| {
++        map_reserve!(values, sizes.count_values as usize);
++        map_reserve!(enums, sizes.count_enum_blobs as usize);
+ 
+-    prop.values_ptr = map_ptr!(&values);
+-    prop.enum_blob_ptr = map_ptr!(&enums);
++        let mut prop = *sizes;
++        prop.values_ptr = map_ptr!(&mut values);
++        prop.enum_blob_ptr = map_ptr!(&mut enums);
+ 
+-    unsafe {
+-        ioctl::mode::get_property(fd, &mut prop)?;
+-    }
++        unsafe {
++            ioctl::mode::get_property(fd, &mut prop)?;
++        }
++
++        let filled = kernel_filled(&values, sizes.count_values, prop.count_values)
++            && kernel_filled(&enums, sizes.count_enum_blobs, prop.count_enum_blobs);
++        Ok((prop, filled))
++    })?;
+ 
+     map_set!(values, prop.count_values as usize);
+     map_set!(enums, prop.count_enum_blobs as usize);
+@@ -621,17 +652,22 @@ pub fn get_property_blob(
+         return Ok(sizes);
+     }
+ 
+-    map_reserve!(data, sizes.length as usize);
++    let blob = fill_buffers(sizes, |sizes| {
++        map_reserve!(data, sizes.length as usize);
+ 
+-    let mut blob = drm_mode_get_blob {
+-        blob_id,
+-        length: sizes.length,
+-        data: map_ptr!(&data),
+-    };
++        let mut blob = drm_mode_get_blob {
++            blob_id,
++            length: sizes.length,
++            data: map_ptr!(&mut data),
++        };
+ 
+-    unsafe {
+-        ioctl::mode::get_blob(fd, &mut blob)?;
+-    }
++        unsafe {
++            ioctl::mode::get_blob(fd, &mut blob)?;
++        }
++
++        // The kernel copies the blob only into a buffer of the blob's length.
++        Ok((blob, blob.length == sizes.length))
++    })?;
+ 
+     map_set!(data, blob.length as usize);
+ 
+@@ -687,20 +723,26 @@ pub fn get_properties(
+         ioctl::mode::obj_get_properties(fd, &mut sizes)?;
+     }
+ 
+-    map_reserve!(props, sizes.count_props as usize);
+-    map_reserve!(values, sizes.count_props as usize);
++    let info = fill_buffers(sizes, |sizes| {
++        map_reserve!(props, sizes.count_props as usize);
++        map_reserve!(values, sizes.count_props as usize);
++
++        // The kernel writes as many values as properties.
++        let room = Ord::min(map_len!(&props), map_len!(&values));
++        let mut info = drm_mode_obj_get_properties {
++            props_ptr: map_ptr!(&mut props),
++            prop_values_ptr: map_ptr!(&mut values),
++            count_props: room,
++            obj_id,
++            obj_type,
++        };
+ 
+-    let mut info = drm_mode_obj_get_properties {
+-        props_ptr: map_ptr!(&props),
+-        prop_values_ptr: map_ptr!(&values),
+-        count_props: map_len!(&props),
+-        obj_id,
+-        obj_type,
+-    };
++        unsafe {
++            ioctl::mode::obj_get_properties(fd, &mut info)?;
++        }
+ 
+-    unsafe {
+-        ioctl::mode::obj_get_properties(fd, &mut info)?;
+-    }
++        Ok((info, kernel_filled(&props, room, info.count_props)))
++    })?;
+ 
+     map_set!(props, info.count_props as usize);
+     map_set!(values, info.count_props as usize);
+@@ -811,17 +853,22 @@ pub fn list_lessees(
+         ioctl::mode::list_lessees(fd, &mut sizes)?;
+     };
+ 
+-    map_reserve!(lessees, sizes.count_lessees as usize);
++    let data = fill_buffers(sizes, |sizes| {
++        map_reserve!(lessees, sizes.count_lessees as usize);
+ 
+-    let mut data = drm_mode_list_lessees {
+-        lessees_ptr: map_ptr!(&lessees),
+-        count_lessees: map_len!(&lessees),
+-        ..Default::default()
+-    };
++        let mut data = drm_mode_list_lessees {
++            lessees_ptr: map_ptr!(&mut lessees),
++            count_lessees: map_len!(&lessees),
++            ..Default::default()
++        };
++        let room = data.count_lessees;
+ 
+-    unsafe {
+-        ioctl::mode::list_lessees(fd, &mut data)?;
+-    };
++        unsafe {
++            ioctl::mode::list_lessees(fd, &mut data)?;
++        };
++
++        Ok((data, kernel_filled(&lessees, room, data.count_lessees)))
++    })?;
+ 
+     map_set!(lessees, data.count_lessees as usize);
+ 
+@@ -839,17 +886,22 @@ pub fn get_lease(
+         ioctl::mode::get_lease(fd, &mut sizes)?;
+     }
+ 
+-    map_reserve!(objects, sizes.count_objects as usize);
++    let data = fill_buffers(sizes, |sizes| {
++        map_reserve!(objects, sizes.count_objects as usize);
+ 
+-    let mut data = drm_mode_get_lease {
+-        count_objects: map_len!(&objects),
+-        objects_ptr: map_ptr!(&objects),
+-        ..Default::default()
+-    };
++        let mut data = drm_mode_get_lease {
++            count_objects: map_len!(&objects),
++            objects_ptr: map_ptr!(&mut objects),
++            ..Default::default()
++        };
++        let room = data.count_objects;
+ 
+-    unsafe {
+-        ioctl::mode::get_lease(fd, &mut data)?;
+-    }
++        unsafe {
++            ioctl::mode::get_lease(fd, &mut data)?;
++        }
++
++        Ok((data, kernel_filled(&objects, room, data.count_objects)))
++    })?;
+ 
+     map_set!(objects, data.count_objects as usize);
+ 
+--- /dev/null
++++ b/src/tests.rs
+@@ -0,0 +1,631 @@
++//! The two-call wrappers against a fake kernel (`crate::fake_kernel`).
++//!
++//! Each wrapper sizes its buffers with one ioctl and fills them with another. Between the two,
++//! an object can gain elements (a DP-MST connector appears, a blob ID is freed and given to
++//! another blob, ...): the kernel then writes some or none of them and reports the new count.
++//! The fakes here answer as the kernel does, with counts that change from call to call.
++//!
++//! What they cannot show is the bug of the sizing call of `get_connector`: the kernel wrote the
++//! connector's one mode into a binding that is not `mut`, through a pointer made from a shared
++//! reference. That is undefined behaviour of the abstract machine, but the compiled code does
++//! the same with or without the fix, so `the_sizing_call_lets_the_kernel_write_its_one_mode`
++//! passes before and after it. Only Miri tells the two apart
++//! (`cargo +nightly miri test -p drm-ffi -- sizing_call`).
++
++use std::{cell::RefCell, io, rc::Rc};
++
++use crate::fake_kernel::{self, put_all_or_nothing, put_what_fits};
++use drm_sys::*;
++
++/// The counts a fake kernel reports, one per call; the last one stays.
++#[derive(Clone)]
++struct Counts(Rc<RefCell<(Vec<u32>, usize)>>);
++
++impl Counts {
++    fn new(counts: &[u32]) -> Self {
++        Self(Rc::new(RefCell::new((counts.to_vec(), 0))))
++    }
++
++    fn next(&self) -> u32 {
++        let (counts, calls) = &mut *self.0.borrow_mut();
++        let count = counts[(*calls).min(counts.len() - 1)];
++        *calls += 1;
++        count
++    }
++
++    fn calls(&self) -> usize {
++        self.0.borrow().1
++    }
++}
++
++/// `count` IDs from `first` on.
++fn ids(first: u32, count: u32) -> Vec<u32> {
++    (first..first + count).collect()
++}
++
++fn values(count: u32) -> Vec<u64> {
++    (0..u64::from(count)).map(|v| 1000 + v).collect()
++}
++
++fn is_eagain(error: &io::Error) -> bool {
++    error.raw_os_error() == Some(rustix::io::Errno::AGAIN.raw_os_error())
++}
++
++#[test]
++fn fill_buffers_takes_the_first_answer_that_filled_the_buffers() {
++    let mut sizes_seen = Vec::new();
++    let answer = crate::utils::fill_buffers(1, |&sizes| {
++        sizes_seen.push(sizes);
++        Ok((sizes + 1, sizes == 3))
++    })
++    .unwrap();
++    assert_eq!(answer, 4);
++    assert_eq!(sizes_seen, [1, 2, 3]);
++}
++
++#[test]
++fn fill_buffers_gives_up_with_eagain_after_its_attempts() {
++    let mut calls = 0;
++    let error = crate::utils::fill_buffers(1, |&sizes| {
++        calls += 1;
++        Ok((sizes + 1, false))
++    })
++    .unwrap_err();
++    assert!(is_eagain(&error), "{error}");
++    assert_eq!(calls, crate::utils::FILL_ATTEMPTS);
++}
++
++#[test]
++fn fill_buffers_stops_at_an_ioctl_error() {
++    let mut calls = 0;
++    let error = crate::utils::fill_buffers(1, |_| -> io::Result<(u32, bool)> {
++        calls += 1;
++        Err(rustix::io::Errno::NOENT.into())
++    })
++    .unwrap_err();
++    assert_eq!(
++        error.raw_os_error(),
++        Some(rustix::io::Errno::NOENT.raw_os_error())
++    );
++    assert_eq!(calls, 1);
++}
++
++#[test]
++fn the_kernel_fills_a_buffer_only_when_the_count_fits_its_room() {
++    let mut buffer = vec![0u32; 2];
++    assert!(crate::utils::kernel_filled(&Some(&mut buffer), 2, 2));
++    assert!(crate::utils::kernel_filled(&Some(&mut buffer), 2, 1));
++    assert!(!crate::utils::kernel_filled(&Some(&mut buffer), 2, 3));
++    assert!(crate::utils::kernel_filled(&None::<&mut Vec<u32>>, 0, 3));
++}
++
++/// GETPROPERTIES: as many IDs and values as fit, and the object's count.
++fn properties_kernel(
++    counts: Counts,
++    rooms: Rc<RefCell<Vec<u32>>>,
++) -> impl FnMut(&mut drm_mode_obj_get_properties) -> io::Result<()> {
++    move |arg| {
++        let count = counts.next();
++        rooms.borrow_mut().push(arg.count_props);
++        put_what_fits(arg.props_ptr, arg.count_props, &ids(100, count))?;
++        put_what_fits(arg.prop_values_ptr, arg.count_props, &values(count))?;
++        arg.count_props = count;
++        Ok(())
++    }
++}
++
++#[test]
++fn get_properties_asks_again_when_a_property_appears_between_the_calls() {
++    let counts = Counts::new(&[2, 3]);
++    let kernel = properties_kernel(counts.clone(), Rc::default());
++    let (mut props, mut vals) = (Vec::new(), Vec::new());
++    let info = fake_kernel::with(kernel, |fd| {
++        crate::mode::get_properties(fd, 7, 0, Some(&mut props), Some(&mut vals))
++    })
++    .unwrap();
++    assert_eq!(info.count_props, 3);
++    assert_eq!(props, ids(100, 3));
++    assert_eq!(vals, values(3));
++    assert_eq!(counts.calls(), 3);
++}
++
++#[test]
++fn get_properties_gives_up_on_a_count_that_keeps_growing() {
++    let counts = Counts::new(&(1..=40).collect::<Vec<_>>());
++    let kernel = properties_kernel(counts.clone(), Rc::default());
++    let (mut props, mut vals) = (Vec::new(), Vec::new());
++    let error = fake_kernel::with(kernel, |fd| {
++        crate::mode::get_properties(fd, 7, 0, Some(&mut props), Some(&mut vals))
++    })
++    .unwrap_err();
++    assert!(is_eagain(&error), "{error}");
++    // The sizing call and the filling calls.
++    assert_eq!(counts.calls(), 1 + crate::utils::FILL_ATTEMPTS);
++    assert!(props.is_empty() && vals.is_empty());
++}
++
++#[test]
++fn get_properties_gives_the_kernel_no_more_room_than_the_values_have() {
++    let rooms = Rc::new(RefCell::new(Vec::new()));
++    let mut kernel = properties_kernel(Counts::new(&[2, 3]), rooms.clone());
++    // Room for 8 IDs, but the values are sized from the counts only.
++    let (mut props, mut vals) = (Vec::with_capacity(8), Vec::new());
++    let guarded = move |arg: &mut drm_mode_obj_get_properties| {
++        let largest_count_so_far = 3;
++        assert!(
++            arg.count_props <= largest_count_so_far,
++            "room for {} values in a buffer sized for at most {largest_count_so_far}",
++            arg.count_props
++        );
++        kernel(arg)
++    };
++    fake_kernel::with(guarded, |fd| {
++        crate::mode::get_properties(fd, 7, 0, Some(&mut props), Some(&mut vals))
++    })
++    .unwrap();
++    assert_eq!(props, ids(100, 3));
++    assert_eq!(vals, values(3));
++    assert_eq!(*rooms.borrow(), [0, 2, 3]);
++}
++
++#[test]
++fn get_properties_without_buffers_only_counts() {
++    let counts = Counts::new(&[4]);
++    let kernel = properties_kernel(counts.clone(), Rc::default());
++    let info = fake_kernel::with(kernel, |fd| {
++        crate::mode::get_properties(fd, 7, 0, None, None)
++    })
++    .unwrap();
++    assert_eq!(info.count_props, 4);
++    assert_eq!(counts.calls(), 2);
++}
++
++/// GETRESOURCES: as many IDs of each kind as fit, and the counts. Only the connectors change.
++fn resources_kernel(connectors: Counts) -> impl FnMut(&mut drm_mode_card_res) -> io::Result<()> {
++    move |arg| {
++        let connector_count = connectors.next();
++        put_what_fits(arg.fb_id_ptr, arg.count_fbs, &ids(10, 5))?;
++        put_what_fits(arg.crtc_id_ptr, arg.count_crtcs, &ids(20, 3))?;
++        put_what_fits(arg.encoder_id_ptr, arg.count_encoders, &ids(30, 4))?;
++        put_what_fits(
++            arg.connector_id_ptr,
++            arg.count_connectors,
++            &ids(40, connector_count),
++        )?;
++        arg.count_fbs = 5;
++        arg.count_crtcs = 3;
++        arg.count_encoders = 4;
++        arg.count_connectors = connector_count;
++        Ok(())
++    }
++}
++
++#[test]
++fn get_resources_asks_again_when_a_connector_appears_between_the_calls() {
++    let counts = Counts::new(&[2, 3]);
++    let (mut fbs, mut crtcs, mut connectors, mut encoders) =
++        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
++    let res = fake_kernel::with(resources_kernel(counts.clone()), |fd| {
++        crate::mode::get_resources(
++            fd,
++            Some(&mut fbs),
++            Some(&mut crtcs),
++            Some(&mut connectors),
++            Some(&mut encoders),
++        )
++    })
++    .unwrap();
++    assert_eq!(res.count_connectors, 3);
++    assert_eq!(connectors, ids(40, 3));
++    assert_eq!((fbs, crtcs, encoders), (ids(10, 5), ids(20, 3), ids(30, 4)));
++    assert_eq!(counts.calls(), 3);
++}
++
++#[test]
++fn get_resources_fills_only_the_buffers_it_is_given() {
++    let counts = Counts::new(&[2]);
++    let (mut crtcs, mut connectors) = (Vec::new(), Vec::new());
++    let res = fake_kernel::with(resources_kernel(counts.clone()), |fd| {
++        crate::mode::get_resources(fd, None, Some(&mut crtcs), Some(&mut connectors), None)
++    })
++    .unwrap();
++    assert_eq!((crtcs, connectors), (ids(20, 3), ids(40, 2)));
++    assert_eq!((res.count_fbs, res.count_encoders), (5, 4));
++    assert_eq!(counts.calls(), 2);
++}
++
++#[test]
++fn get_plane_resources_asks_again_when_a_plane_appears_between_the_calls() {
++    let counts = Counts::new(&[3, 4]);
++    let kernel = {
++        let counts = counts.clone();
++        move |arg: &mut drm_mode_get_plane_res| {
++            let count = counts.next();
++            put_what_fits(arg.plane_id_ptr, arg.count_planes, &ids(50, count))?;
++            arg.count_planes = count;
++            Ok(())
++        }
++    };
++    let mut planes = Vec::new();
++    let res = fake_kernel::with(kernel, |fd| {
++        crate::mode::get_plane_resources(fd, Some(&mut planes))
++    })
++    .unwrap();
++    assert_eq!(res.count_planes, 4);
++    assert_eq!(planes, ids(50, 4));
++}
++
++#[test]
++fn get_plane_asks_again_when_its_formats_grow_between_the_calls() {
++    let counts = Counts::new(&[2, 3]);
++    let kernel = {
++        let counts = counts.clone();
++        move |arg: &mut drm_mode_get_plane| {
++            let count = counts.next();
++            put_all_or_nothing(arg.format_type_ptr, arg.count_format_types, &ids(60, count))?;
++            arg.count_format_types = count;
++            Ok(())
++        }
++    };
++    let mut formats = Vec::new();
++    let info = fake_kernel::with(kernel, |fd| {
++        crate::mode::get_plane(fd, 1, Some(&mut formats))
++    })
++    .unwrap();
++    assert_eq!(info.count_format_types, 3);
++    assert_eq!(formats, ids(60, 3));
++}
++
++#[test]
++fn get_property_asks_again_when_its_values_grow_between_the_calls() {
++    let counts = Counts::new(&[2, 3]);
++    let kernel = {
++        let counts = counts.clone();
++        move |arg: &mut drm_mode_get_property| {
++            let count = counts.next();
++            let enums: Vec<_> = (0..u64::from(count))
++                .map(|value| drm_mode_property_enum {
++                    value,
++                    ..Default::default()
++                })
++                .collect();
++            put_what_fits(arg.values_ptr, arg.count_values, &values(count))?;
++            put_what_fits(arg.enum_blob_ptr, arg.count_enum_blobs, &enums)?;
++            arg.count_values = count;
++            arg.count_enum_blobs = count;
++            Ok(())
++        }
++    };
++    let (mut vals, mut enums) = (Vec::new(), Vec::new());
++    let prop = fake_kernel::with(kernel, |fd| {
++        crate::mode::get_property(fd, 1, Some(&mut vals), Some(&mut enums))
++    })
++    .unwrap();
++    assert_eq!((prop.count_values, prop.count_enum_blobs), (3, 3));
++    assert_eq!(vals, values(3));
++    assert_eq!(enums.iter().map(|e| e.value).collect::<Vec<_>>(), [0, 1, 2]);
++}
++
++/// GETPROPBLOB: the data only when the length asked for is the blob's, and the blob's length.
++/// The blob behind the ID changes once, after the sizing call (the ID was freed and given to
++/// another blob).
++fn blob_kernel(lengths: Counts) -> impl FnMut(&mut drm_mode_get_blob) -> io::Result<()> {
++    move |arg| {
++        let length = lengths.next();
++        if arg.length == length {
++            put_all_or_nothing(arg.data, arg.length, &blob(length))?;
++        }
++        arg.length = length;
++        Ok(())
++    }
++}
++
++fn blob(length: u32) -> Vec<u8> {
++    (0..length)
++        .map(|byte| length as u8 * 16 + byte as u8)
++        .collect()
++}
++
++#[test]
++fn get_property_blob_asks_again_when_its_id_names_a_longer_blob() {
++    let mut data = Vec::new();
++    let info = fake_kernel::with(blob_kernel(Counts::new(&[4, 6])), |fd| {
++        crate::mode::get_property_blob(fd, 9, Some(&mut data))
++    })
++    .unwrap();
++    assert_eq!(info.length, 6);
++    assert_eq!(data, blob(6));
++}
++
++#[test]
++fn get_property_blob_asks_again_when_its_id_names_a_shorter_blob() {
++    let mut data = Vec::new();
++    let info = fake_kernel::with(blob_kernel(Counts::new(&[6, 4])), |fd| {
++        crate::mode::get_property_blob(fd, 9, Some(&mut data))
++    })
++    .unwrap();
++    assert_eq!(info.length, 4);
++    assert_eq!(data, blob(4));
++}
++
++#[test]
++fn get_property_blob_without_a_buffer_only_sizes() {
++    let lengths = Counts::new(&[6]);
++    let info = fake_kernel::with(blob_kernel(lengths.clone()), |fd| {
++        crate::mode::get_property_blob(fd, 9, None)
++    })
++    .unwrap();
++    assert_eq!(info.length, 6);
++    assert_eq!(lengths.calls(), 1);
++}
++
++#[test]
++fn list_lessees_asks_again_when_a_lessee_appears_between_the_calls() {
++    let counts = Counts::new(&[1, 2]);
++    let kernel = {
++        let counts = counts.clone();
++        move |arg: &mut drm_mode_list_lessees| {
++            let count = counts.next();
++            put_what_fits(arg.lessees_ptr, arg.count_lessees, &ids(70, count))?;
++            arg.count_lessees = count;
++            Ok(())
++        }
++    };
++    let mut lessees = Vec::new();
++    let data = fake_kernel::with(kernel, |fd| {
++        crate::mode::list_lessees(fd, Some(&mut lessees))
++    })
++    .unwrap();
++    assert_eq!(data.count_lessees, 2);
++    assert_eq!(lessees, ids(70, 2));
++}
++
++#[test]
++fn get_lease_asks_again_when_an_object_appears_between_the_calls() {
++    let counts = Counts::new(&[1, 2]);
++    let kernel = {
++        let counts = counts.clone();
++        move |arg: &mut drm_mode_get_lease| {
++            let count = counts.next();
++            put_what_fits(arg.objects_ptr, arg.count_objects, &ids(80, count))?;
++            arg.count_objects = count;
++            Ok(())
++        }
++    };
++    let mut objects = Vec::new();
++    let data =
++        fake_kernel::with(kernel, |fd| crate::mode::get_lease(fd, Some(&mut objects))).unwrap();
++    assert_eq!(data.count_objects, 2);
++    assert_eq!(objects, ids(80, 2));
++}
++
++#[test]
++fn get_bus_id_asks_again_when_the_bus_id_grows_between_the_calls() {
++    let lengths = Counts::new(&[5, 7]);
++    let kernel = {
++        let lengths = lengths.clone();
++        move |arg: &mut drm_unique| {
++            let length = lengths.next();
++            let unique = &b"pci:0000:03:00.0"[..length as usize];
++            put_all_or_nothing(arg.unique as u64, arg.unique_len as u32, unique)?;
++            arg.unique_len = length as _;
++            Ok(())
++        }
++    };
++    let mut bus_id = Vec::new();
++    let unique = fake_kernel::with(kernel, |fd| crate::get_bus_id(fd, Some(&mut bus_id))).unwrap();
++    assert_eq!(unique.unique_len, 7);
++    assert_eq!(bus_id, b"pci:000");
++}
++
++#[test]
++fn get_version_asks_again_when_a_name_grows_between_the_calls() {
++    let lengths = Counts::new(&[2, 4]);
++    let kernel = {
++        let lengths = lengths.clone();
++        move |arg: &mut drm_version| {
++            let length = lengths.next();
++            let name: Vec<i8> = b"i915"[..length as usize]
++                .iter()
++                .map(|&c| c as i8)
++                .collect();
++            put_what_fits(arg.name as u64, arg.name_len as u32, &name)?;
++            arg.name_len = length as _;
++            arg.date_len = 0;
++            arg.desc_len = 0;
++            Ok(())
++        }
++    };
++    let (mut name, mut date, mut desc) = (Vec::new(), Vec::new(), Vec::new());
++    let version = fake_kernel::with(kernel, |fd| {
++        crate::get_version(fd, Some(&mut name), Some(&mut date), Some(&mut desc))
++    })
++    .unwrap();
++    assert_eq!(version.name_len, 4);
++    assert_eq!(name, b"i915".map(|c| c as i8));
++}
++
++const MODE: drm_mode_modeinfo = drm_mode_modeinfo {
++    clock: 148_500,
++    hdisplay: 1920,
++    hsync_start: 2008,
++    hsync_end: 2052,
++    htotal: 2200,
++    hskew: 0,
++    vdisplay: 1080,
++    vsync_start: 1084,
++    vsync_end: 1089,
++    vtotal: 1125,
++    vscan: 0,
++    vrefresh: 60,
++    flags: 0,
++    type_: 0,
++    name: [0; 32],
++};
++
++/// GETCONNECTOR: the modes and encoders when all of them fit, as many properties as fit, and
++/// the counts. A call with no room for modes probes (not modelled).
++#[derive(Clone, Default)]
++struct ConnectorKernel {
++    modes: Option<Counts>,
++    encoders: Option<Counts>,
++    props: Option<Counts>,
++    /// The (address, room) of the modes in each call.
++    mode_rooms: Rc<RefCell<Vec<(u64, u32)>>>,
++    /// The room for properties in each call.
++    prop_rooms: Rc<RefCell<Vec<u32>>>,
++}
++
++impl ConnectorKernel {
++    fn answer(&self, arg: &mut drm_mode_get_connector) -> io::Result<()> {
++        let count = |counts: &Option<Counts>| counts.as_ref().map_or(0, Counts::next);
++        let (modes, encoders, props) = (
++            count(&self.modes),
++            count(&self.encoders),
++            count(&self.props),
++        );
++        self.mode_rooms
++            .borrow_mut()
++            .push((arg.modes_ptr, arg.count_modes));
++        self.prop_rooms.borrow_mut().push(arg.count_props);
++        put_all_or_nothing(arg.encoders_ptr, arg.count_encoders, &ids(90, encoders))?;
++        put_all_or_nothing(arg.modes_ptr, arg.count_modes, &vec![MODE; modes as usize])?;
++        put_what_fits(arg.props_ptr, arg.count_props, &ids(100, props))?;
++        put_what_fits(arg.prop_values_ptr, arg.count_props, &values(props))?;
++        arg.count_modes = modes;
++        arg.count_encoders = encoders;
++        arg.count_props = props;
++        Ok(())
++    }
++}
++
++/// Under Miri, red before the fix: the kernel writes the one mode in the sizing call into a
++/// binding that is not `mut`, through a pointer made from a shared reference.
++#[test]
++fn the_sizing_call_lets_the_kernel_write_its_one_mode() {
++    let kernel = ConnectorKernel {
++        modes: Some(Counts::new(&[1])),
++        encoders: Some(Counts::new(&[1])),
++        ..Default::default()
++    };
++    let (mut modes, mut encoders) = (Vec::new(), Vec::new());
++    let k = kernel.clone();
++    let info = fake_kernel::with(
++        move |arg| k.answer(arg),
++        |fd| {
++            crate::mode::get_connector(
++                fd,
++                5,
++                None,
++                None,
++                Some(&mut modes),
++                Some(&mut encoders),
++                false,
++            )
++        },
++    )
++    .unwrap();
++    assert_eq!(info.count_modes, 1);
++    assert_eq!(modes, [MODE]);
++    assert_eq!(encoders, ids(90, 1));
++    let rooms = kernel.mode_rooms.borrow();
++    assert_eq!(rooms.len(), 2);
++    assert_eq!(rooms[0].1, 1, "the sizing call has room for one mode");
++}
++
++/// Under Miri, red before the fix, as above; without a buffer for the modes, the filling
++/// calls also hand the kernel the one-mode temporary.
++#[test]
++fn the_sizing_call_lets_the_kernel_write_its_one_mode_with_no_buffer_for_modes() {
++    let kernel = ConnectorKernel {
++        modes: Some(Counts::new(&[1])),
++        encoders: Some(Counts::new(&[1])),
++        ..Default::default()
++    };
++    let mut encoders = Vec::new();
++    let k = kernel.clone();
++    let info = fake_kernel::with(
++        move |arg| k.answer(arg),
++        |fd| crate::mode::get_connector(fd, 5, None, None, None, Some(&mut encoders), false),
++    )
++    .unwrap();
++    assert_eq!(info.count_modes, 1);
++    assert_eq!(encoders, ids(90, 1));
++    assert!(kernel
++        .mode_rooms
++        .borrow()
++        .iter()
++        .all(|&(ptr, room)| ptr != 0 && room == 1));
++}
++
++#[test]
++fn a_forced_probe_sizes_with_no_room_for_modes() {
++    let kernel = ConnectorKernel {
++        modes: Some(Counts::new(&[3])),
++        ..Default::default()
++    };
++    let mut modes = Vec::new();
++    let k = kernel.clone();
++    fake_kernel::with(
++        move |arg| k.answer(arg),
++        |fd| crate::mode::get_connector(fd, 5, None, None, Some(&mut modes), None, true),
++    )
++    .unwrap();
++    assert_eq!(modes, [MODE; 3]);
++    assert_eq!(kernel.mode_rooms.borrow()[0], (0, 0));
++}
++
++#[test]
++fn get_connector_asks_again_when_an_encoder_appears_between_the_calls() {
++    let kernel = ConnectorKernel {
++        modes: Some(Counts::new(&[0])),
++        encoders: Some(Counts::new(&[1, 2])),
++        ..Default::default()
++    };
++    let (mut modes, mut encoders) = (Vec::new(), Vec::new());
++    let k = kernel.clone();
++    fake_kernel::with(
++        move |arg| k.answer(arg),
++        |fd| {
++            crate::mode::get_connector(
++                fd,
++                5,
++                None,
++                None,
++                Some(&mut modes),
++                Some(&mut encoders),
++                false,
++            )
++        },
++    )
++    .unwrap();
++    assert!(modes.is_empty());
++    assert_eq!(encoders, ids(90, 2));
++}
++
++#[test]
++fn get_connector_gives_the_kernel_no_more_room_than_the_values_have() {
++    let kernel = ConnectorKernel {
++        props: Some(Counts::new(&[2, 3])),
++        ..Default::default()
++    };
++    // Room for 8 IDs, but the values are sized from the counts only.
++    let (mut props, mut vals) = (Vec::with_capacity(8), Vec::new());
++    let k = kernel.clone();
++    let guarded = move |arg: &mut drm_mode_get_connector| {
++        let largest_count_so_far = 3;
++        assert!(
++            arg.count_props <= largest_count_so_far,
++            "room for {} values in a buffer sized for at most {largest_count_so_far}",
++            arg.count_props
++        );
++        k.answer(arg)
++    };
++    fake_kernel::with(guarded, |fd| {
++        crate::mode::get_connector(fd, 5, Some(&mut props), Some(&mut vals), None, None, true)
++    })
++    .unwrap();
++    assert_eq!(props, ids(100, 3));
++    assert_eq!(vals, values(3));
++    assert_eq!(*kernel.prop_rooms.borrow(), [0, 2, 3]);
++}
+--- a/src/utils.rs
++++ b/src/utils.rs
+@@ -1,8 +1,11 @@
+-/// Takes an `Option<&mut Vec<T>>` style buffer and gets its pointer.
++use std::io;
++
++/// Takes an `Option<&mut Vec<T>>` style buffer and gets its pointer, for the kernel to write
++/// through.
+ macro_rules! map_ptr {
+     ($buffer:expr) => {
+         match $buffer {
+-            Some(b) => b.as_ptr() as _,
++            Some(b) => b.as_mut_ptr() as _,
+             None => 0 as _,
+         }
+     };
+@@ -51,3 +54,39 @@ macro_rules! map_set {
+         }
+     };
+ }
++
++/// How many filling calls a two-call wrapper makes before it gives up on counts that keep
++/// growing.
++pub(crate) const FILL_ATTEMPTS: usize = 8;
++
++/// Makes the filling call of a two-call ioctl until the kernel fills the buffers.
++///
++/// `fill` sizes the buffers from the kernel's last answer (at first, the sizing call's), makes
++/// the call, and returns the kernel's answer with whether it filled every buffer it was given.
++/// When an object gained elements between the two calls, the kernel writes some or none of
++/// them and reports the new count, and the buffers are sized again. After `FILL_ATTEMPTS`
++/// calls that each found more elements, this gives up with `EAGAIN`.
++pub(crate) fn fill_buffers<A>(
++    mut answer: A,
++    mut fill: impl FnMut(&A) -> io::Result<(A, bool)>,
++) -> io::Result<A> {
++    for _ in 0..FILL_ATTEMPTS {
++        let (next, filled) = fill(&answer)?;
++        if filled {
++            return Ok(next);
++        }
++        answer = next;
++    }
++    Err(rustix::io::Errno::AGAIN.into())
++}
++
++/// Whether the kernel filled `buffer`, given room for `room` elements, when it reports `count`
++/// of them: it writes all of them only if they fit. A buffer the caller did not pass has
++/// nothing to fill.
++pub(crate) fn kernel_filled<T, N: PartialOrd>(
++    buffer: &Option<&mut Vec<T>>,
++    room: N,
++    count: N,
++) -> bool {
++    buffer.is_none() || count <= room
++}

@@ -1,0 +1,6 @@
+/target
+# The C# policy solution's build outputs (scripts/check-cs.sh)
+/policy/*/bin/
+/policy/*/obj/
+# The author's local working note: kept out of the published tree (2026-12-15)
+/handoff.md

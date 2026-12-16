@@ -1,0 +1,183 @@
+{
+  "about": "Every kind of event, an output powered off, the screen locked and unlocked, and activations: whatever each policy answers, kokeWM accepts every command. Written for the first stage; played in the second since kokeWM speaks versions 2 and 3 (m6-plan K5): the world's pointer is in the requests that follow it.",
+  "stage": 2,
+  "steps": [
+    {"world": {
+      "serial": 1,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "org.gnome.Terminal", "title": "~", "rect": {"x": 2400, "y": 500, "width": 640, "height": 480}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"windowMapped": {"id": {"index": 2}, "appId": "org.gnome.Terminal", "title": "~", "rect": {"x": 2400, "y": 500, "width": 640, "height": 480}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}}},
+    {"world": {
+      "serial": 2,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "org.gnome.Terminal", "title": "~/src", "rect": {"x": 2400, "y": 500, "width": 640, "height": 480}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"windowChanged": {"info": {"id": {"index": 2}, "appId": "org.gnome.Terminal", "title": "~/src", "rect": {"x": 2400, "y": 500, "width": 640, "height": 480}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}, "reason": "CHANGE_REASON_CLIENT"}}},
+    {"world": {
+      "serial": 3,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "org.gnome.Terminal", "title": "~/src", "rect": {"x": 2400, "y": 500, "width": 700, "height": 520}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"geometryTaken": {"id": {"index": 2}, "rect": {"x": 2400, "y": 500, "width": 700, "height": 520}}}},
+    {"event": {"interactiveStarted": {"id": {"index": 2}, "kind": {"move": {}}}}},
+    {"world": {
+      "serial": 4,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "org.gnome.Terminal", "title": "~/src", "rect": {"x": 4000, "y": 600, "width": 700, "height": 520}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"windowChanged": {"info": {"id": {"index": 2}, "appId": "org.gnome.Terminal", "title": "~/src", "rect": {"x": 4000, "y": 600, "width": 700, "height": 520}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}, "reason": "CHANGE_REASON_INTERACTIVE"}}},
+    {"event": {"interactiveStarted": {"id": {"index": 2}, "kind": {"resize": {"bottom": true, "right": true}}}}},
+    {"world": {
+      "serial": 5,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "org.gnome.Terminal", "title": "~/src", "rect": {"x": 4000, "y": 600, "width": 900, "height": 700}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"windowChanged": {"info": {"id": {"index": 2}, "appId": "org.gnome.Terminal", "title": "~/src", "rect": {"x": 4000, "y": 600, "width": 900, "height": 700}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}, "reason": "CHANGE_REASON_INTERACTIVE"}}},
+    {"world": {
+      "serial": 6,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "org.gnome.Terminal", "title": "~/src", "rect": {"x": 4000, "y": 600, "width": 900, "height": 700}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 1},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"focusChanged": {"id": {"index": 1}}}},
+    {"world": {
+      "serial": 7,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "org.gnome.Terminal", "title": "~/src", "rect": {"x": 4000, "y": 600, "width": 900, "height": 700}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 1},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }, "why": "HDMI-A-2 was powered off"},
+    {"event": {"outputsChanged": {"outputs": [{"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1}, {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true}, {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}]}}},
+    {"world": {
+      "serial": 8,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "org.gnome.Terminal", "title": "~/src", "rect": {"x": 4000, "y": 600, "width": 900, "height": 700}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 1},
+      "keyboardOwnerKind": "OWNER_KIND_LOCK"
+    }},
+    {"event": {"session": "SESSION_EVENT_LOCKED"}},
+    {"activate": {"id": {"index": 2}, "token": {"fromFocused": true}}, "why": "an activation while the screen is locked"},
+    {"world": {
+      "serial": 9,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "org.gnome.Terminal", "title": "~/src", "rect": {"x": 4000, "y": 600, "width": 900, "height": 700}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 1},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"session": "SESSION_EVENT_UNLOCKED"}},
+    {"activate": {"id": {"index": 2}, "token": {}}},
+    {"world": {
+      "serial": 10,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 1}],
+      "windowFocus": {"index": 1},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"windowUnmapped": {"index": 2}}},
+    {"world": {
+      "serial": 11,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 1}],
+      "keyboardOwnerKind": "OWNER_KIND_LAYER"
+    }, "why": "a launcher took the keyboard"},
+    {"event": {"focusChanged": {}}}
+  ]
+}

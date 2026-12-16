@@ -1,0 +1,969 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! M8 P0-C1 (throwaway, never in the product tree): the live cursor's per-frame cost, a tree's
+//! scene at a time (koke-ui's `UiScene::new` with an animator) and its CPU raster at an
+//! output's scale. The raster is a copy of kokewm-core's `app/cursor/look.rs` (9764574a) —
+//! `TreeLook::raster`, `Canvas`, `RoundedBox`, `bilinear`, and `app/ui/paint.rs`'s
+//! `premultiplied` and `texture_tint` — whose only changes are a plain image store for the
+//! policy's `ImageStore`, `[f32; 4]` for smithay's `Color32F`, and the bounded `each` that
+//! this measurement adds (m8-plan 3.2: a pixel loop over the item's bounding box).
+
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use koke_geom::{Affine2, Point};
+use koke_ui::{
+    Align, Animator, AtRest, Color, Combination, Content, Decoration, Direction, Fill,
+    FixedAdvance, Item, Justify, Layout, LayoutInput, Length, Look, Node, NodeId, Paint,
+    PointerState, Selection, Sides, Style, Tree, UiScene, UiSpace, Vec2, WindowFacts, WindowSize,
+    layout,
+};
+use p0_bench::{stats, thread_cpu};
+
+/// A tree's raster's largest side, px (look.rs).
+const MAX_RASTER_SIDE: u32 = 256;
+
+/// How `each` walks the canvas.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Walk {
+    /// Every pixel of the canvas for every item (look.rs today).
+    Full,
+    /// The item's mapped frame, its corners' bounding box widened by one px.
+    PixelMargin,
+    /// The item's frame widened by the cover's ramp in its own space (half a px of its
+    /// stretch), mapped, its bounding box widened by one px.
+    RampMargin,
+}
+
+/// A plain image store: premultiplied RGBA8 by key.
+#[derive(Default)]
+struct Images(HashMap<Vec<u8>, (u32, u32, Vec<u8>)>);
+
+struct ImageView<'a> {
+    rgba: &'a [u8],
+    width: u32,
+    height: u32,
+}
+
+impl Images {
+    fn image(&self, key: &[u8]) -> Option<ImageView<'_>> {
+        self.0.get(key).map(|(width, height, rgba)| ImageView {
+            rgba,
+            width: *width,
+            height: *height,
+        })
+    }
+}
+
+/// What an output draws of a cursor (look.rs's `Picture`, its pixels BGRA).
+struct Picture {
+    pixels: Rc<[u8]>,
+    width: u32,
+    height: u32,
+}
+
+/// look.rs's `TreeLook::raster`: the picture of `scene` (a tree of `size` logical px) at
+/// `scale120`.
+fn raster(
+    scene: &UiScene,
+    size: (u32, u32),
+    scale120: u32,
+    images: &Images,
+    walk: Walk,
+) -> (Picture, u64) {
+    let longest = size.0.max(size.1);
+    let scale120 = scale120.min(MAX_RASTER_SIDE * 120 / longest).max(1);
+    let at = f64::from(scale120) / 120.0;
+    let px = |side: u32| (f64::from(side) * at).round().max(1.0) as u32;
+    let (w, h) = (px(size.0), px(size.1));
+    let mut canvas = Canvas::new(w, h, at, walk);
+    for item in scene.items() {
+        canvas.paint(item, images);
+    }
+    let walked = canvas.walked;
+    (canvas.picture(), walked)
+}
+
+struct Canvas {
+    width: u32,
+    height: u32,
+    scale: f64,
+    pixels: Vec<[f32; 4]>,
+    walk: Walk,
+    /// Pixels walked, of every item (the work a per-frame cap would count).
+    walked: u64,
+}
+
+impl Canvas {
+    fn new(width: u32, height: u32, scale: f64, walk: Walk) -> Self {
+        Self {
+            width,
+            height,
+            scale,
+            pixels: vec![[0.0; 4]; (width * height) as usize],
+            walk,
+            walked: 0,
+        }
+    }
+
+    fn paint(&mut self, item: &Item, images: &Images) {
+        let Some(inverse) = item.transform().inverse() else {
+            return;
+        };
+        let rows = item.transform().rows();
+        let stretch = (rows[0][0] * rows[1][1] - rows[0][1] * rows[1][0])
+            .abs()
+            .sqrt()
+            * self.scale;
+        let shape = RoundedBox {
+            x: item.frame.left(),
+            y: item.frame.top(),
+            w: item.frame.width(),
+            h: item.frame.height(),
+            r: f64::from(item.corner_radius.max(0.0)),
+        };
+        let bounds = self.bounds(item, &shape, stretch);
+        match &item.paint {
+            Paint::Fill(Fill::Solid(color)) => {
+                let c = color_of(*color, item);
+                self.each(&inverse, bounds, |q| c.map(|v| v * shape.cover(q, stretch)));
+            }
+            Paint::Border { width, color } => {
+                let c = color_of(*color, item);
+                let inner = shape.inset(f64::from(width.max(0.0)));
+                self.each(&inverse, bounds, |q| {
+                    let ring = shape.cover(q, stretch) - inner.cover(q, stretch);
+                    c.map(|v| v * ring.max(0.0))
+                });
+            }
+            Paint::Image(key) => {
+                self.image(key, &shape, item, &inverse, bounds, stretch, 1.0, images)
+            }
+            Paint::Fill(Fill::Image(fill)) => {
+                let opacity = fill.opacity.unwrap_or(1.0);
+                self.image(
+                    &fill.image_key,
+                    &shape,
+                    item,
+                    &inverse,
+                    bounds,
+                    stretch,
+                    opacity,
+                    images,
+                );
+            }
+            Paint::Fill(Fill::Shader(_)) => {}
+            _ => {}
+        }
+    }
+
+    /// The pixels `each` walks for `item`: `(x0, y0, x1, y1)`, ends excluded.
+    fn bounds(&self, item: &Item, shape: &RoundedBox, stretch: f64) -> (u32, u32, u32, u32) {
+        let margin = match self.walk {
+            Walk::Full => return (0, 0, self.width, self.height),
+            Walk::PixelMargin => 0.0,
+            Walk::RampMargin => {
+                if stretch > 0.0 {
+                    0.5 / stretch
+                } else {
+                    return (0, 0, self.width, self.height);
+                }
+            }
+        };
+        let t = item.transform();
+        let (l, tp) = (shape.x - margin, shape.y - margin);
+        let (r, b) = (shape.x + shape.w + margin, shape.y + shape.h + margin);
+        let corners = [(l, tp), (r, tp), (l, b), (r, b)].map(|(x, y)| t.map(Point::new(x, y)));
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for c in corners {
+            x0 = x0.min(c.x() * self.scale);
+            y0 = y0.min(c.y() * self.scale);
+            x1 = x1.max(c.x() * self.scale);
+            y1 = y1.max(c.y() * self.scale);
+        }
+        let clamp = |v: f64, hi: u32| v.clamp(0.0, f64::from(hi)) as u32;
+        (
+            clamp(x0.floor() - 1.0, self.width),
+            clamp(y0.floor() - 1.0, self.height),
+            clamp(x1.ceil() + 1.0, self.width),
+            clamp(y1.ceil() + 1.0, self.height),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn image(
+        &mut self,
+        key: &[u8],
+        shape: &RoundedBox,
+        item: &Item,
+        inverse: &Affine2<UiSpace>,
+        bounds: (u32, u32, u32, u32),
+        stretch: f64,
+        opacity: f32,
+        images: &Images,
+    ) {
+        let Some(view) = images.image(key) else {
+            return;
+        };
+        if shape.w <= 0.0 || shape.h <= 0.0 {
+            return;
+        }
+        let tint = texture_tint(item.opacity * opacity, item.tint);
+        self.each(inverse, bounds, |q| {
+            let cover = shape.cover(q, stretch);
+            if cover <= 0.0 {
+                return [0.0; 4];
+            }
+            let u = (q.x() - shape.x) / shape.w * f64::from(view.width);
+            let v = (q.y() - shape.y) / shape.h * f64::from(view.height);
+            let texel = bilinear(&view, u, v);
+            std::array::from_fn(|c| texel[c] * tint[c] * cover)
+        });
+    }
+
+    fn each(
+        &mut self,
+        inverse: &Affine2<UiSpace>,
+        (x0, y0, x1, y1): (u32, u32, u32, u32),
+        at: impl Fn(Point<f64, UiSpace>) -> [f32; 4],
+    ) {
+        self.walked += u64::from(x1.saturating_sub(x0)) * u64::from(y1.saturating_sub(y0));
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let center = Point::new(
+                    (f64::from(x) + 0.5) / self.scale,
+                    (f64::from(y) + 0.5) / self.scale,
+                );
+                let src = at(inverse.map(center));
+                if src[3] <= 0.0 && src[..3].iter().all(|v| *v <= 0.0) {
+                    continue;
+                }
+                let dst = &mut self.pixels[(y * self.width + x) as usize];
+                let keep = 1.0 - src[3].clamp(0.0, 1.0);
+                *dst = std::array::from_fn(|c| src[c] + dst[c] * keep);
+            }
+        }
+    }
+
+    /// `picture` into a buffer of its size, a channel at a time (the same bytes).
+    fn picture_sized(self) -> Picture {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let mut pixels = vec![0u8; self.pixels.len() * 4];
+        for (o, [r, g, b, a]) in pixels.chunks_exact_mut(4).zip(&self.pixels) {
+            o[0] = byte(*b);
+            o[1] = byte(*g);
+            o[2] = byte(*r);
+            o[3] = byte(*a);
+        }
+        Picture {
+            pixels: pixels.into(),
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    /// `picture` with `(v × 255 + 0.5) as u8` for the rounding (the same bytes for 0..=255).
+    fn picture_fast(self) -> Picture {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        let mut pixels = vec![0u8; self.pixels.len() * 4];
+        for (o, [r, g, b, a]) in pixels.chunks_exact_mut(4).zip(&self.pixels) {
+            o[0] = byte(*b);
+            o[1] = byte(*g);
+            o[2] = byte(*r);
+            o[3] = byte(*a);
+        }
+        Picture {
+            pixels: pixels.into(),
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    fn picture(self) -> Picture {
+        let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let pixels: Vec<u8> = self
+            .pixels
+            .iter()
+            .flat_map(|[r, g, b, a]| [byte(*b), byte(*g), byte(*r), byte(*a)])
+            .collect();
+        Picture {
+            pixels: pixels.into(),
+            width: self.width,
+            height: self.height,
+        }
+    }
+}
+
+fn color_of(color: Color, item: &Item) -> [f32; 4] {
+    premultiplied(color, item.opacity, item.tint)
+}
+
+fn premultiplied(color: Color, opacity: f32, tint: Color) -> [f32; 4] {
+    let [r, g, b, a] = unit(color);
+    let alpha = a * clamped(opacity);
+    let [tr, tg, tb, ta] = texture_tint(1.0, tint);
+    [r * alpha * tr, g * alpha * tg, b * alpha * tb, alpha * ta]
+}
+
+fn texture_tint(opacity: f32, tint: Color) -> [f32; 4] {
+    let [r, g, b, a] = unit(tint);
+    let alpha = a * clamped(opacity);
+    [r * alpha, g * alpha, b * alpha, alpha]
+}
+
+fn unit(color: Color) -> [f32; 4] {
+    color.rgba().map(|c| f32::from(c) / 255.0)
+}
+
+fn clamped(v: f32) -> f32 {
+    if v.is_nan() { 0.0 } else { v.clamp(0.0, 1.0) }
+}
+
+fn bilinear(view: &ImageView<'_>, u: f64, v: f64) -> [f32; 4] {
+    let (w, h) = (i64::from(view.width), i64::from(view.height));
+    let texel = |x: i64, y: i64| -> [f32; 4] {
+        let at = ((y.clamp(0, h - 1) * w + x.clamp(0, w - 1)) * 4) as usize;
+        std::array::from_fn(|c| f32::from(view.rgba[at + c]) / 255.0)
+    };
+    let (fx, fy) = (u - 0.5, v - 0.5);
+    let (x0, y0) = (fx.floor(), fy.floor());
+    let (tx, ty) = ((fx - x0) as f32, (fy - y0) as f32);
+    let (x0, y0) = (x0 as i64, y0 as i64);
+    let [a, b, c, d] = [
+        texel(x0, y0),
+        texel(x0 + 1, y0),
+        texel(x0, y0 + 1),
+        texel(x0 + 1, y0 + 1),
+    ];
+    std::array::from_fn(|i| {
+        let top = a[i] + (b[i] - a[i]) * tx;
+        let bottom = c[i] + (d[i] - c[i]) * tx;
+        top + (bottom - top) * ty
+    })
+}
+
+#[derive(Copy, Clone, Debug)]
+struct RoundedBox {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    r: f64,
+}
+
+impl RoundedBox {
+    fn inset(&self, by: f64) -> Self {
+        Self {
+            x: self.x + by,
+            y: self.y + by,
+            w: (self.w - 2.0 * by).max(0.0),
+            h: (self.h - 2.0 * by).max(0.0),
+            r: (self.r - by).max(0.0),
+        }
+    }
+
+    fn cover(&self, p: Point<f64, UiSpace>, stretch: f64) -> f32 {
+        if self.w <= 0.0 || self.h <= 0.0 {
+            return 0.0;
+        }
+        let r = self.r.min(self.w / 2.0).min(self.h / 2.0);
+        let (hw, hh) = (self.w / 2.0, self.h / 2.0);
+        let dx = (p.x() - (self.x + hw)).abs() - (hw - r);
+        let dy = (p.y() - (self.y + hh)).abs() - (hh - r);
+        let outside = (dx.max(0.0).powi(2) + dy.max(0.0).powi(2)).sqrt();
+        let distance = outside + dx.max(dy).min(0.0) - r;
+        (0.5 - distance * stretch).clamp(0.0, 1.0) as f32
+    }
+}
+
+/// A tree laid out at rest, as `TreeLook::new` does (koke-ui's standalone tree).
+struct Laid {
+    tree: Tree,
+    selection: Selection,
+    layout: Layout,
+    size: (u32, u32),
+}
+
+fn laid(root: Node) -> Laid {
+    let size = match (&root.style.width, &root.style.height) {
+        (Some(Length::Px(w)), Some(Length::Px(h))) => (*w as u32, *h as u32),
+        _ => (24, 24),
+    };
+    let decoration = Decoration {
+        root,
+        ..Decoration::default()
+    };
+    let tree = Tree::standalone(decoration).expect("a tree");
+    let selection = Selection::new(&tree, Combination(0), &PointerState::default());
+    let facts = WindowFacts::default();
+    let input = LayoutInput::new(
+        &tree,
+        &selection,
+        &facts,
+        WindowSize {
+            width: size.0,
+            height: size.1,
+        },
+        &FixedAdvance::default(),
+    );
+    let layout = layout(&input);
+    Laid {
+        tree,
+        selection,
+        layout,
+        size,
+    }
+}
+
+impl Laid {
+    fn scene(&self, animator: &dyn Animator) -> UiScene {
+        UiScene::new(
+            &self.tree,
+            &self.selection,
+            &self.layout,
+            &WindowFacts::default(),
+            animator,
+        )
+    }
+}
+
+fn px(v: f32) -> Option<Length> {
+    Some(Length::Px(v))
+}
+
+fn round_box(id: u32, side: f32, fill: u32, border: Option<(f32, u32)>) -> Node {
+    let mut node = Node::new(id, Content::Box);
+    node.style = Style {
+        width: px(side),
+        height: px(side),
+        corner_radius: Some(side / 2.0),
+        fill: Some(Fill::Solid(Color(fill))),
+        border_width: border.map(|b| b.0),
+        border_color: border.map(|b| Color(b.1)),
+        align_items: Some(Align::Center),
+        justify_content: Some(Justify::Center),
+        ..Style::default()
+    };
+    node
+}
+
+/// A 24 px ring: a fill and a border, a dot in the middle (3 items).
+fn ring() -> Node {
+    let mut root = round_box(1, 24.0, 0x3080_FF60, Some((2.0, 0xFFFF_FFFF)));
+    root.children.push(round_box(2, 6.0, 0xFFFF_FFFF, None));
+    root
+}
+
+/// The ring with a 16 px declared image in the middle (an arrow; 4 items).
+fn ring_image() -> Node {
+    let mut root = round_box(1, 24.0, 0x3080_FF60, Some((2.0, 0xFFFF_FFFF)));
+    let mut arrow = Node::new(2, Content::Image(vec![7; 32]));
+    arrow.style = Style {
+        width: px(16.0),
+        height: px(16.0),
+        ..Style::default()
+    };
+    root.children.push(arrow);
+    root
+}
+
+/// A 64 px ripple: five nested rings, each a fill and a border (10 items).
+fn ripple() -> Node {
+    let sides = [64.0, 52.0, 40.0, 28.0, 16.0];
+    let mut inner: Option<Node> = None;
+    for (i, side) in sides.iter().enumerate().rev() {
+        let alpha = 0x30 + 0x20 * i as u32;
+        let mut node = round_box(
+            i as u32 + 1,
+            *side,
+            0x60A0_FF00 | alpha,
+            Some((2.0, 0xFFFF_FFC0)),
+        );
+        if let Some(child) = inner.take() {
+            node.children.push(child);
+        }
+        inner = Some(node);
+    }
+    inner.expect("a ripple")
+}
+
+/// 256 px, 64 nodes: the root, 7 rows, 56 cells, each a fill and a border (128 items).
+fn grid() -> Node {
+    let mut root = Node::new(1, Content::Box);
+    root.style = Style {
+        width: px(256.0),
+        height: px(256.0),
+        direction: Some(Direction::Column),
+        fill: Some(Fill::Solid(Color(0x2020_20A0))),
+        border_width: Some(2.0),
+        border_color: Some(Color(0xFFFF_FFFF)),
+        corner_radius: Some(16.0),
+        ..Style::default()
+    };
+    let mut id = 2;
+    for row in 0..7 {
+        let mut r = Node::new(id, Content::Box);
+        id += 1;
+        r.style = Style {
+            height: px(36.0),
+            direction: Some(Direction::Row),
+            fill: Some(Fill::Solid(Color(0x4040_4060 + row))),
+            border_width: Some(1.0),
+            border_color: Some(Color(0x8080_80FF)),
+            ..Style::default()
+        };
+        for cell in 0..8 {
+            let mut c = Node::new(id, Content::Box);
+            id += 1;
+            c.style = Style {
+                width: px(32.0),
+                height: px(36.0),
+                corner_radius: Some(8.0),
+                fill: Some(Fill::Solid(Color(0x80C0_FF80 + cell))),
+                border_width: Some(2.0),
+                border_color: Some(Color(0xFFFF_FFFF)),
+                ..Style::default()
+            };
+            r.children.push(c);
+        }
+        root.children.push(r);
+    }
+    root
+}
+
+/// 256 px, 64 nodes nested, every one the whole canvas (the bounding box saves little; 128
+/// items). koke-ui clamps an offset to ±256, so the nodes overlap by nesting.
+fn stack() -> Node {
+    let mut inner: Option<Node> = None;
+    for i in (0..64u32).rev() {
+        let fill = if i == 0 { 0x2020_20A0 } else { 0x60A0_FF08 };
+        let mut node = round_box(i + 1, 256.0, fill, Some((2.0, 0xFFFF_FF40)));
+        node.style.corner_radius = Some(16.0);
+        if let Some(child) = inner.take() {
+            node.children.push(child);
+        }
+        inner = Some(node);
+    }
+    inner.expect("a stack")
+}
+
+/// What a frame's tracks and springs make of the looks: every node scaled, turned and faded
+/// by the time (a ripple growing, a ring pulsing; `squash` scales across and down unequally).
+struct Moving {
+    t: f64,
+    squash: bool,
+    /// Only the opacity moves (every item keeps its box: the worst of a full-canvas stack).
+    fade_only: bool,
+}
+
+impl Animator for Moving {
+    fn look(&self, node: NodeId, target: &Look) -> Option<Look> {
+        let phase = self.t * 2.0 + f64::from(node.0) * 0.37;
+        if self.fade_only {
+            return Some(Look {
+                opacity: target.opacity * (0.6 + 0.4 * (phase * 0.5).cos().abs()) as f32,
+                ..target.clone()
+            });
+        }
+        let k = (0.8 + 0.2 * phase.sin()) as f32;
+        let (sx, sy) = if self.squash {
+            (k * 3.0, k * 0.3)
+        } else {
+            (k, k)
+        };
+        Some(Look {
+            scale: Vec2 {
+                x: target.scale.x * sx,
+                y: target.scale.y * sy,
+            },
+            rotation: target.rotation + (self.t * 90.0 + f64::from(node.0)) as f32,
+            opacity: target.opacity * (0.6 + 0.4 * (phase * 0.5).cos().abs()) as f32,
+            ..target.clone()
+        })
+    }
+}
+
+fn images() -> Images {
+    let mut store = Images::default();
+    let rgba: Vec<u8> = (0..32 * 32)
+        .flat_map(|i| {
+            let a = if (i % 32) + (i / 32) < 32 { 255 } else { 0 };
+            [a, a, a, a]
+        })
+        .collect();
+    store.0.insert(vec![7; 32], (32, 32, rgba));
+    store
+}
+
+/// look.rs's L0 golden (`a_tree_rasters_its_fills_and_borders_at_the_scale`) through the
+/// copy: an 8 × 6 red fill in a 1 px blue border, a 2 × 2 green child at (3, 2).
+fn golden() {
+    let mut root = Node::new(1, Content::Box);
+    root.style = Style {
+        width: px(8.0),
+        height: px(6.0),
+        fill: Some(Fill::Solid(Color(0xFF00_00FF))),
+        border_width: Some(1.0),
+        border_color: Some(Color(0x0000_FFFF)),
+        ..Style::default()
+    };
+    let mut child = Node::new(2, Content::Box);
+    child.style = Style {
+        width: px(2.0),
+        height: px(2.0),
+        fill: Some(Fill::Solid(Color(0x00FF_00FF))),
+        margin: Some(Sides {
+            top: 2.0,
+            right: 0.0,
+            bottom: 0.0,
+            left: 3.0,
+        }),
+        ..Style::default()
+    };
+    root.children.push(child);
+    let tree = laid(root);
+    let scene = tree.scene(&AtRest);
+    let at = |p: &Picture, x: u32, y: u32| -> [u8; 4] {
+        let i = ((y * p.width + x) * 4) as usize;
+        p.pixels[i..i + 4].try_into().expect("4 bytes")
+    };
+    let (blue, red, green) = ([255, 0, 0, 255], [0, 0, 255, 255], [0, 255, 0, 255]);
+    for walk in [Walk::Full, Walk::PixelMargin, Walk::RampMargin] {
+        let (one, _) = raster(&scene, tree.size, 120, &Images::default(), walk);
+        assert_eq!((one.width, one.height), (8, 6));
+        assert_eq!(at(&one, 0, 0), blue);
+        assert_eq!(at(&one, 7, 5), blue);
+        assert_eq!(at(&one, 1, 1), red);
+        assert_eq!(at(&one, 3, 2), green);
+        assert_eq!(at(&one, 4, 3), green);
+        assert_eq!(at(&one, 5, 3), red);
+        let (two, _) = raster(&scene, tree.size, 240, &Images::default(), walk);
+        assert_eq!((two.width, two.height), (16, 12));
+        assert_eq!(at(&two, 1, 1), blue);
+        assert_eq!(at(&two, 2, 2), red);
+    }
+    println!("golden: look.rs's L0 values hold through the copy, for every walk");
+}
+
+/// Whether the bounded walks draw the full walk's bytes, over `frames` frames.
+fn same_bytes(name: &str, tree: &Laid, scale120: u32, squash: bool, images: &Images) {
+    let mut differ = [0usize; 2];
+    let mut worst = [0u8; 2];
+    let frames = 200;
+    for f in 0..frames {
+        let scene = tree.scene(&Moving {
+            t: f64::from(f) / 144.0 * 3.0,
+            squash,
+            fade_only: false,
+        });
+        let (full, _) = raster(&scene, tree.size, scale120, images, Walk::Full);
+        for (i, walk) in [Walk::PixelMargin, Walk::RampMargin]
+            .into_iter()
+            .enumerate()
+        {
+            let (bounded, _) = raster(&scene, tree.size, scale120, images, walk);
+            if bounded.pixels != full.pixels {
+                differ[i] += 1;
+                let d = bounded
+                    .pixels
+                    .iter()
+                    .zip(full.pixels.iter())
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max()
+                    .unwrap_or(0);
+                worst[i] = worst[i].max(d);
+            }
+        }
+    }
+    let rest = tree.scene(&AtRest);
+    let (full, _) = raster(&rest, tree.size, scale120, images, Walk::Full);
+    let (bounded, _) = raster(&rest, tree.size, scale120, images, Walk::RampMargin);
+    println!(
+        "bytes {name} scale {} squash {squash}: frames differing from the full walk: pixel margin {} (largest byte difference {}), ramp margin {} (largest {}) of {frames}; at rest the ramp margin is {}",
+        f64::from(scale120) / 120.0,
+        differ[0],
+        worst[0],
+        differ[1],
+        worst[1],
+        if bounded.pixels == full.pixels {
+            "the same bytes"
+        } else {
+            "DIFFERENT"
+        },
+    );
+}
+
+fn measure(name: &str, tree: &Laid, scale120: u32, images: &Images, frames: usize) {
+    let mut scene_t = Vec::with_capacity(frames);
+    let mut full_t = Vec::with_capacity(frames);
+    let mut bounded_t = Vec::with_capacity(frames);
+    let mut frame_cpu = Vec::with_capacity(frames);
+    let (mut walked_full, mut walked_bounded, mut items) = (0u64, 0u64, 0usize);
+    let mut ink = 0u64;
+    let mut size = (0, 0);
+    for f in 0..frames {
+        let animator = Moving {
+            t: f as f64 / 144.0,
+            squash: false,
+            fade_only: name.starts_with("stack"),
+        };
+        let c0 = thread_cpu();
+        let t0 = Instant::now();
+        let scene = tree.scene(&animator);
+        let t1 = Instant::now();
+        let (picture, walked) = raster(&scene, tree.size, scale120, images, Walk::RampMargin);
+        let t2 = Instant::now();
+        frame_cpu.push(thread_cpu() - c0);
+        let (full, walked_all) = raster(&scene, tree.size, scale120, images, Walk::Full);
+        let t3 = Instant::now();
+        scene_t.push(t1 - t0);
+        bounded_t.push(t2 - t1);
+        full_t.push(t3 - t2);
+        walked_full += walked_all;
+        walked_bounded += walked;
+        items = scene.items().len();
+        size = (picture.width, picture.height);
+        ink += u64::from(picture.pixels[picture.pixels.len() / 2]) + u64::from(full.pixels[0]);
+    }
+    let n = frames as u64;
+    let (sm, sp, sx) = stats(&mut scene_t);
+    let (bm, bp, bx) = stats(&mut bounded_t);
+    let (fm, fp, fx) = stats(&mut full_t);
+    let (cm, cp, cx) = stats(&mut frame_cpu);
+    println!(
+        "| {name} | {} | {}x{} | {items} | {} | {} | {sm:.1} / {sp:.1} / {sx:.1} | {fm:.1} / {fp:.1} / {fx:.1} | {bm:.1} / {bp:.1} / {bx:.1} | {cm:.1} / {cp:.1} / {cx:.1} | {} |",
+        f64::from(scale120) / 120.0,
+        size.0,
+        size.1,
+        walked_full / n,
+        walked_bounded / n,
+        ink % 5,
+    );
+}
+
+/// The raster's cost without items (the canvas, its zeroes and the picture's bytes) and per
+/// walked pixel of each paint, at 256 × 256.
+fn unit_costs(images: &Images) {
+    let frames = 400;
+    let cases: [(&str, Node); 4] = [
+        ("no item", {
+            let mut n = Node::new(1, Content::Box);
+            n.style.width = px(256.0);
+            n.style.height = px(256.0);
+            n
+        }),
+        ("one fill", round_box(1, 256.0, 0x60A0_FFC0, None)),
+        (
+            "one fill and one border",
+            round_box(1, 256.0, 0x60A0_FFC0, Some((4.0, 0xFFFF_FFFF))),
+        ),
+        ("one image", {
+            let mut n = Node::new(1, Content::Image(vec![7; 32]));
+            n.style.width = px(256.0);
+            n.style.height = px(256.0);
+            n
+        }),
+    ];
+    for (name, node) in cases {
+        let tree = laid(node);
+        for (label, animator) in [
+            ("still", None),
+            (
+                "turning",
+                Some(Moving {
+                    t: 0.3,
+                    squash: false,
+                    fade_only: false,
+                }),
+            ),
+        ] {
+            let scene = match &animator {
+                Some(a) => tree.scene(a),
+                None => tree.scene(&AtRest),
+            };
+            let mut t = Vec::with_capacity(frames);
+            let mut walked = 0;
+            let mut ink = 0u64;
+            for _ in 0..frames {
+                let t0 = Instant::now();
+                let (p, w) = raster(&scene, tree.size, 120, images, Walk::Full);
+                t.push(t0.elapsed());
+                walked = w;
+                ink += u64::from(p.pixels[0]);
+            }
+            let (m, p, x) = stats(&mut t);
+            println!(
+                "unit {name} ({label}): 256x256, {} items, {walked} px walked: median {m:.1} p99 {p:.1} max {x:.1} µs ({})",
+                scene.items().len(),
+                ink % 3
+            );
+        }
+    }
+}
+
+/// Where the raster's cost without items goes: the canvas, the picture's bytes (as look.rs
+/// makes them, and into a buffer of its size), at three sizes.
+fn fixed_costs() {
+    for side in [48u32, 128, 256] {
+        let runs = 2000;
+        let (mut new, mut picture, mut sized, mut fast) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let mut ink = 0u64;
+        for _ in 0..runs {
+            let t0 = Instant::now();
+            let canvas = Canvas::new(side, side, 1.0, Walk::Full);
+            let t1 = Instant::now();
+            let p = canvas.picture();
+            let t2 = Instant::now();
+            let canvas = Canvas::new(side, side, 1.0, Walk::Full);
+            let t3 = Instant::now();
+            let q = canvas.picture_sized();
+            let t4 = Instant::now();
+            assert_eq!(p.pixels, q.pixels);
+            let mut canvas = Canvas::new(side, side, 1.0, Walk::Full);
+            for (i, px) in canvas.pixels.iter_mut().enumerate() {
+                let v = (i % 1021) as f32 / 1020.0;
+                *px = [v, 1.0 - v, v * 0.5, v];
+            }
+            let mut twin = Canvas::new(side, side, 1.0, Walk::Full);
+            twin.pixels.clone_from(&canvas.pixels);
+            let t5 = Instant::now();
+            let r = canvas.picture_fast();
+            fast.push(t5.elapsed());
+            assert_eq!(r.pixels, twin.picture().pixels, "the fast rounding's bytes");
+            ink += u64::from(p.pixels[0]) + u64::from(q.pixels[0]);
+            new.push(t1 - t0);
+            picture.push(t2 - t1);
+            sized.push(t4 - t3);
+        }
+        let (nm, np, _) = stats(&mut new);
+        let (pm, pp, _) = stats(&mut picture);
+        let (sm, sp, _) = stats(&mut sized);
+        let (fm, fp, _) = stats(&mut fast);
+        println!(
+            "fixed {side}x{side}: canvas new median {nm:.1} p99 {np:.1} µs; picture (look.rs) median {pm:.1} p99 {pp:.1} µs; picture into a sized buffer median {sm:.1} p99 {sp:.1} µs; with + 0.5 for the rounding median {fm:.1} p99 {fp:.1} µs ({})",
+            ink % 2
+        );
+    }
+}
+
+/// The scene's cost by the number of nodes (a flat tree, every node a fill), with the
+/// moving animator.
+fn scene_by_nodes() {
+    for n in [64u32, 256, 1024, 4095] {
+        let mut root = round_box(1, 256.0, 0x2020_20A0, None);
+        root.style.direction = Some(Direction::Column);
+        for i in 0..n - 1 {
+            let mut c = Node::new(i + 2, Content::Box);
+            c.style = Style {
+                width: px(8.0),
+                height: px(0.5),
+                fill: Some(Fill::Solid(Color(0x80C0_FF80))),
+                ..Style::default()
+            };
+            root.children.push(c);
+        }
+        let tree = laid(root);
+        let mut t = Vec::new();
+        let frames = if n > 1000 { 200 } else { 1000 };
+        let mut items = 0;
+        for f in 0..frames {
+            let t0 = Instant::now();
+            let scene = tree.scene(&Moving {
+                t: f64::from(f) / 144.0,
+                squash: false,
+                fade_only: false,
+            });
+            t.push(t0.elapsed());
+            items = scene.items().len();
+        }
+        let (m, p, x) = stats(&mut t);
+        println!("scene {n} nodes ({items} items): median {m:.1} p99 {p:.1} max {x:.1} µs");
+    }
+}
+
+fn debug_stack() {
+    let tree = laid(stack());
+    for t in [None, Some(0.0), Some(0.5)] {
+        let scene = match t {
+            None => tree.scene(&AtRest),
+            Some(t) => tree.scene(&Moving {
+                t,
+                squash: false,
+                fade_only: false,
+            }),
+        };
+        let (_, walked) = raster(&scene, tree.size, 120, &Images::default(), Walk::RampMargin);
+        let mut canvas = Canvas::new(256, 256, 1.0, Walk::RampMargin);
+        let item = &scene.items()[10];
+        let rows = item.transform().rows();
+        let stretch = (rows[0][0] * rows[1][1] - rows[0][1] * rows[1][0])
+            .abs()
+            .sqrt();
+        let shape = RoundedBox {
+            x: item.frame.left(),
+            y: item.frame.top(),
+            w: item.frame.width(),
+            h: item.frame.height(),
+            r: f64::from(item.corner_radius.max(0.0)),
+        };
+        let b = canvas.bounds(item, &shape, stretch);
+        canvas.walked = 0;
+        println!(
+            "stack at {t:?}: walked {walked}; item 10 rows {:?} frame y {:.1} bounds {b:?}",
+            item.transform,
+            item.frame.top()
+        );
+    }
+    let scene = tree.scene(&AtRest);
+    for item in scene.items().iter().take(6) {
+        println!(
+            "stack item {:?} {:?}: frame ({:.1}, {:.1}) {:.1}x{:.1} rows {:?}",
+            item.node,
+            item.part,
+            item.frame.left(),
+            item.frame.top(),
+            item.frame.width(),
+            item.frame.height(),
+            item.transform
+        );
+    }
+}
+
+fn main() {
+    golden();
+    if std::env::args().nth(1).as_deref() == Some("debug") {
+        debug_stack();
+        scene_by_nodes();
+        return;
+    }
+    fixed_costs();
+    if std::env::args().nth(1).as_deref() == Some("fixed") {
+        return;
+    }
+    let store = images();
+    let trees = [
+        ("ring 24 px", laid(ring())),
+        ("ring + image 24 px", laid(ring_image())),
+        ("ripple 64 px", laid(ripple())),
+        ("grid 256 px 64 nodes", laid(grid())),
+        ("stack 256 px 64 nodes", laid(stack())),
+    ];
+    for (name, tree) in &trees {
+        for scale in [120, 180, 240] {
+            same_bytes(name, tree, scale, false, &store);
+        }
+        same_bytes(name, tree, 180, true, &store);
+    }
+    unit_costs(&store);
+    println!(
+        "| tree | scale | raster px | items | px walked full | px walked bounded | scene µs med/p99/max | raster full µs med/p99/max | raster bounded µs med/p99/max | frame cpu (scene + bounded) µs med/p99/max | - |"
+    );
+    for (name, tree) in &trees {
+        let frames = if tree.size.0 >= 256 { 300 } else { 3000 };
+        for scale in [120, 180, 240] {
+            measure(name, tree, scale, &store, frames);
+        }
+    }
+    let _ = Duration::ZERO;
+}

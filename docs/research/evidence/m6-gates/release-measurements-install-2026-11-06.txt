@@ -1,0 +1,61 @@
+# The release measurements of CP-M6-R's fix round, worker FXMEAS (m6-plan C-16, U5; Codex CP-M6-R R2-3; judgment-log J-5187, J-5200, J-5217, J-5142; judgment-log 92.2 J-5272-J-5281, the worker's provisional J-5340-J-5349)
+# date: 2026-11-06; tree: eb5f379d (the acceptance freeze's HEAD) and the worker's change (test code and comments only: the product the acceptance tree d9b18c3d builds is the same); release profile
+# quiet-time rule: each run waited for a 1-minute load below 3.5, re-checked every 5 minutes for an hour, then ran anyway (other workers' builds); the load is recorded with each run
+# run: cargo test --offline --release -p kokewm-core --lib -- --ignored --exact app::ui::windows::tests::install_budget::a_largest_tree_relayout_and_its_install_stay_within_the_loop_budget --nocapture
+# run: cargo test --offline --release -p kokewm-core --lib -- --ignored --exact app::ui::layouts::tests::a_tree_of_256_nodes_lays_out_in_the_loop_within_its_share --nocapture
+# run: cargo test --offline --release -p koke-ui --test layout -- --ignored --exact deep_nesting_lays_out_within_the_frames_share --nocapture
+# all under the build wrapper (flock build.lock, capped.sh --mem 16G); no GPU
+
+## R2-3: kokewm-core app::ui::windows::tests::install_budget::a_largest_tree_relayout_and_its_install_stay_within_the_loop_budget
+# the real UiWindows::run on kokeWM's own tree (koke-ui's largest_tree_budget shapes: 4096 nodes, 60 deep, Bare / Styled / Cased / Crowded), a real layout worker, the real clock;
+# every loop resizes the windows (the selection kept) and runs; the loops measured are the ones that made a revision (UiEntity::laid: UiScene::new and HitTable::new, the revision before let go)
+# and laid windows out again; the thread's CPU time (us); budget 868 us (ADR-031 decision 18) for the p99 and the longest; 200 loops that installed a shape and window count
+# run 1 (a first form of the test: the worker finished after every loop, so with 8 windows most loops took the one or two results of the windows the loop before laid out), load 10.72 before, 9.22 after -> FAIL (red where it should be: over the budget)
+# (median / p99 / longest)
+1 window   Bare:    1208.1 / 1604.8 / 1630.1
+8 windows  Bare:    839.6 / 1389.2 / 5843.8
+1 window   Styled:  1233.6 / 1670.9 / 1755.0
+8 windows  Styled:  1277.0 / 2216.8 / 2233.2
+1 window   Cased:   1247.6 / 1630.2 / 1980.8
+8 windows  Cased:   1138.5 / 1705.6 / 2550.3
+1 window   Crowded: 967.8 / 1621.7 / 1654.0
+8 windows  Crowded: 1063.5 / 2289.3 / 2587.6
+# run 2 (the committed form: with 8 windows the worker finishes after a round of 8 loops, so the round's first loop takes 8 results; record only: the medians of a revision's two parts, 50 runs each), load 4.73 before, 4.01 after (the quiet time did not come within the hour) -> FAIL
+# (median / p99 / longest; a revision's scene at rest / hit table, medians)
+1 window   Bare:    783.3 / 1310.4 / 1317.8;    scene 401.2, hit table 135.0
+8 windows  Bare:    5837.4 / 6909.3 / 7107.1;   scene 401.5, hit table 130.4
+1 window   Styled:  1247.7 / 1616.0 / 1756.1;   scene 410.8, hit table 137.0
+8 windows  Styled:  6692.4 / 7917.8 / 7943.8;   scene 411.8, hit table 133.8
+1 window   Cased:   1008.2 / 1462.8 / 1568.4;   scene 397.7, hit table 128.8
+8 windows  Cased:   6957.6 / 8268.1 / 8537.5;   scene 400.0, hit table 128.4
+1 window   Crowded: 945.8 / 1565.1 / 1607.3;    scene 400.6, hit table 132.2
+8 windows  Crowded: 6814.7 / 7773.1 / 7790.4;   scene 410.3, hit table 136.7
+# run 3 (the verifier's: the form above with a warm-up, every window on a revision before the rounds, so that the first measured loop with 8 windows also takes 8 results; in run 2 that loop took the 1-8 results the first loop laid out, a single sample of 200, so its p99 and longest stand), quiet: load 3.11 before, 6.30 after -> FAIL
+# (median / p99 / longest; a revision's scene at rest / hit table, medians)
+1 window   Bare:    755.7 / 1306.4 / 1328.7;    scene 394.7, hit table 128.1
+8 windows  Bare:    5788.7 / 7150.7 / 7210.5;   scene 398.6, hit table 125.0
+1 window   Styled:  1222.3 / 1599.6 / 2089.4;   scene 420.4, hit table 139.2
+8 windows  Styled:  6765.0 / 9590.1 / 10106.4;  scene 418.9, hit table 137.9
+1 window   Cased:   1155.7 / 1606.3 / 1746.9;   scene 445.9, hit table 140.7
+8 windows  Cased:   7035.4 / 8314.1 / 8756.3;   scene 404.2, hit table 130.9
+1 window   Crowded: 1011.2 / 1654.9 / 1844.5;   scene 396.7, hit table 127.6
+8 windows  Crowded: 6676.4 / 7819.1 / 7894.6;   scene 405.6, hit table 129.2
+# reading: a revision of a 4096-node tree costs the main loop about 0.53 ms to make (scene 0.40, hit table 0.13) and more to let the one before go; with the relayout's snapshot one loop is over the budget for every shape,
+# and a loop that takes 8 results is over one frame (6944 us) too: run's poll installs every result it finds, with no budget of its own (LoopLayouts bounds the relayouts only)
+# not fixed in this round (the round's rule: the scene and the hit table to the worker is the worker-side selection and install of J-5187's recommendation, M7); C-16 stays deferred
+# koke-ui's measurement of the same shapes without the install (2026-11-06, release-measurements-2026-11-06.txt): Resize p99 171-580 us, medians 52-190 us; so the install (the revision made, the one before let go) is roughly 0.6-1.1 ms of the loops above
+
+## J-5200 / J-5217: the named measurements of C-16 and U5 (the 870 us line of J-5142 unchanged)
+# run once, right after run 1 above (the quiet time did not come within the hour), load 9.22 before and after
+# koke-ui tests/layout.rs::deep_nesting_lays_out_within_the_frames_share -> PASS (p99 / longest; the test holds the p99 to the line)
+16 columns:                          34.8 / 54.6
+63 growing columns:                  80.8 / 117.0
+4 x 63 alternating, growing:         718.9 / 881.0
+chains of 7 with texts at the bound: 617.6 / 820.9
+# kokewm-core app::ui::layouts::tests::a_tree_of_256_nodes_lays_out_in_the_loop_within_its_share (U5, C3-4) -> PASS (p99 / longest)
+skewed:  345.6 / 391.1
+wrapped: 794.2 / 849.9
+texts:   411.0 / 427.3
+# the runs before (release-measurements-2026-11-06.txt): the last ones were red at the line (4 x 63 p99 875.4 us, wrapped 882.3 us; load 7.8-9.1);
+# the base 2dec8637 in the A/Bs of the same day reached 928.8 us (deep nesting) and 919.5 us (wrapped), so both sides wander about the line on this machine (J-5142)
+# the product on these paths is the same as the acceptance tree d9b18c3d's (this round changes no product code)

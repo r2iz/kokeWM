@@ -1,0 +1,668 @@
+diff --git a/crates/koke-gpu/src/dmabuf/sync.rs b/crates/koke-gpu/src/dmabuf/sync.rs
+index e0f4b5f..f54e6f2 100644
+--- a/crates/koke-gpu/src/dmabuf/sync.rs
++++ b/crates/koke-gpu/src/dmabuf/sync.rs
+@@ -54,6 +54,41 @@ pub(crate) fn import_sync_file(
+     unsafe { rustix::ioctl::ioctl(fd, op) }.map_err(|e| SyncError::Ioctl(e.into()))
+ }
+ 
++/// FLAKE EXPERIMENT (scratch only): the first 16 bytes of the dmabuf as the CPU sees them
++/// (DMA_BUF_IOCTL_SYNC around a read of a shared mapping of the first page).
++pub(crate) fn flake_peek(fd: BorrowedFd<'_>) -> std::io::Result<[u8; 16]> {
++    #[repr(C)]
++    struct DmaBufSync {
++        flags: u64,
++    }
++    const SYNC: Opcode = opcode::write::<DmaBufSync>(b'b', 0);
++    // SAFETY: DMA_BUF_IOCTL_SYNC reads exactly this struct.
++    let start = unsafe { Setter::<SYNC, _>::new(DmaBufSync { flags: 1 }) };
++    // SAFETY: the opcode matches the argument.
++    unsafe { rustix::ioctl::ioctl(fd, start) }?;
++    // SAFETY: a new private-to-this-call shared read-only mapping of one page of the dmabuf.
++    let ptr = unsafe {
++        rustix::mm::mmap(
++            std::ptr::null_mut(),
++            4096,
++            rustix::mm::ProtFlags::READ,
++            rustix::mm::MapFlags::SHARED,
++            fd,
++            0,
++        )
++    }?;
++    let mut out = [0u8; 16];
++    // SAFETY: the mapping is at least 16 bytes long and readable.
++    unsafe { std::ptr::copy_nonoverlapping(ptr.cast::<u8>(), out.as_mut_ptr(), 16) };
++    // SAFETY: the mapping was created above and is not used after this.
++    unsafe { rustix::mm::munmap(ptr, 4096) }?;
++    // SAFETY: DMA_BUF_IOCTL_SYNC reads exactly this struct.
++    let end = unsafe { Setter::<SYNC, _>::new(DmaBufSync { flags: 1 | 4 }) };
++    // SAFETY: the opcode matches the argument.
++    unsafe { rustix::ioctl::ioctl(fd, end) }?;
++    Ok(out)
++}
++
+ /// True if the running kernel has the sync_file ioctls (Linux 5.20, released as 6.0).
+ /// There is no better probe than the version (wlroots `render/dmabuf_linux.c`).
+ pub(crate) fn kernel_has_sync_file_ioctls() -> bool {
+diff --git a/crates/koke-gpu/src/lib.rs b/crates/koke-gpu/src/lib.rs
+index 9c09ef4..2d8e3cc 100644
+--- a/crates/koke-gpu/src/lib.rs
++++ b/crates/koke-gpu/src/lib.rs
+@@ -57,3 +57,17 @@ pub use submit::{
+     Filter, HostReadback, Input, Load, PxRect, RenderPass, StagedUpload, Submission, Target,
+ };
+ pub use sync::{RenderFence, SyncFile};
++
++/// FLAKE EXPERIMENT (scratch only): the committed test SPIR-V by name.
++pub use pipeline::committed_test_shader as flake_shader;
++
++/// FLAKE EXPERIMENT (scratch only): `DMA_BUF_IOCTL_EXPORT_SYNC_FILE(READ)` on a dmabuf fd:
++/// the writers' fences that a reader of the buffer must wait for.
++pub fn flake_peek(fd: std::os::fd::BorrowedFd<'_>) -> std::io::Result<[u8; 16]> {
++    dmabuf::sync::flake_peek(fd)
++}
++
++/// FLAKE EXPERIMENT (scratch only): EXPORT_SYNC_FILE(READ).
++pub fn flake_export_read_fence(fd: std::os::fd::BorrowedFd<'_>) -> Result<SyncFile, SyncError> {
++    dmabuf::sync::export_sync_file(fd, dmabuf::sync::Access::Read)
++}
+diff --git a/crates/koke-gpu/src/pipeline.rs b/crates/koke-gpu/src/pipeline.rs
+index 232f170..4769606 100644
+--- a/crates/koke-gpu/src/pipeline.rs
++++ b/crates/koke-gpu/src/pipeline.rs
+@@ -350,8 +350,7 @@ impl Drop for ShaderModule<'_> {
+ 
+ /// The committed SPIR-V of `shaders/spv`, by path relative to that directory (for example
+ /// `quad.vert.spv` or `contract/set1.frag.spv`), or `None` for another name.
+-#[cfg(feature = "testing")]
+-pub(crate) fn committed_test_shader(name: &str) -> Option<ShaderCode<'static>> {
++pub fn committed_test_shader(name: &str) -> Option<ShaderCode<'static>> {
+     macro_rules! committed {
+         ($($file:literal),* $(,)?) => {
+             match name {
+@@ -399,7 +398,6 @@ pub(crate) fn committed_test_shader(name: &str) -> Option<ShaderCode<'static>> {
+ }
+ 
+ /// The little-endian words of a committed SPIR-V module, at compile time.
+-#[cfg(feature = "testing")]
+ const fn spirv_words<const N: usize>(bytes: &[u8]) -> [u32; N] {
+     assert!(bytes.len() == N * 4, "SPIR-V is a whole number of words");
+     let mut words = [0u32; N];
+diff --git a/crates/koke-gpu/src/submit.rs b/crates/koke-gpu/src/submit.rs
+index d5e774b..16e481c 100644
+--- a/crates/koke-gpu/src/submit.rs
++++ b/crates/koke-gpu/src/submit.rs
+@@ -678,7 +678,12 @@ impl<'d> Submission<'d> {
+             return Ok(());
+         };
+         let mut write_error = None;
++        // FLAKE EXPERIMENT (scratch only): the negative control attaches no write fence.
++        let no_import = std::env::var_os("KOKEWM_FLAKE_NO_IMPORT").is_some();
+         for f in &self.foreign {
++            if no_import && f.written {
++                continue;
++            }
+             let access = if f.written {
+                 Access::Write
+             } else {
+diff --git a/crates/koke-gpu/src/sync.rs b/crates/koke-gpu/src/sync.rs
+index 5acd086..e48c2b3 100644
+--- a/crates/koke-gpu/src/sync.rs
++++ b/crates/koke-gpu/src/sync.rs
+@@ -87,7 +87,7 @@ impl SyncFile {
+     }
+ 
+     /// Waits up to `timeout` (forever for `None`) for the fence; true if it signaled.
+-    pub(crate) fn wait(&self, timeout: Option<Duration>) -> Result<bool, SyncError> {
++    pub fn wait(&self, timeout: Option<Duration>) -> Result<bool, SyncError> {
+         let timeout = timeout
+             .map(rustix::event::Timespec::try_from)
+             .transpose()
+diff --git a/crates/koke-render/src/frame.rs b/crates/koke-render/src/frame.rs
+index 62d0dbf..2a9b0c5 100644
+--- a/crates/koke-render/src/frame.rs
++++ b/crates/koke-render/src/frame.rs
+@@ -110,11 +110,26 @@ impl FrameRecorder<'_> {
+             )?;
+         }
+         if let Some(pass) = &plan.encode {
++            let flake = renderer.flake();
++            if let Some(f) = flake {
++                let full = PxRect {
++                    x: 0,
++                    y: 0,
++                    width: 64,
++                    height: 64,
++                };
++                let mut heavy = s.render(Target::Image(&f.scratch), koke_gpu::Load::Discard, full, &[])?;
++                heavy.draw(&f.heavy, &f.iterations.to_ne_bytes(), None)?;
++            }
++            let mut encode_inputs = vec![Input::Image(scene.image())];
++            if let Some(f) = flake {
++                encode_inputs.push(Input::Image(&f.scratch));
++            }
+             record_pass(
+                 &mut s,
+                 Target::Foreign(target.image()),
+                 pass,
+-                &[Input::Image(scene.image())],
++                &encode_inputs,
+                 |kind| renderer.pipeline(kind, target),
+                 |source| match source {
+                     Source::Scene => Some((0, Filter::Nearest)),
+diff --git a/crates/koke-render/src/renderer.rs b/crates/koke-render/src/renderer.rs
+index 2943a58..1bf7e73 100644
+--- a/crates/koke-render/src/renderer.rs
++++ b/crates/koke-render/src/renderer.rs
+@@ -21,6 +21,61 @@ pub struct Renderer {
+     gpu: GpuDevice,
+     pipelines: Pipelines,
+     uploads: PendingUploads,
++    flake: Option<FlakeDelay>,
++}
++
++/// FLAKE EXPERIMENT (scratch only): a bounded heavy pass recorded before every encode pass,
++/// which the encode pass depends on (its scratch target is an extra encode input), so the
++/// target is written only after the heavy pass. `KOKEWM_FLAKE_HEAVY_ITERS` = iterations per
++/// fragment of koke-gpu's heavy.frag on 64x64 fragments (350000 is about 20 ms on the A770).
++#[derive(Debug)]
++pub(crate) struct FlakeDelay {
++    pub(crate) heavy: Pipeline,
++    pub(crate) scratch: Image,
++    pub(crate) iterations: u32,
++}
++
++impl FlakeDelay {
++    fn from_env(gpu: &GpuDevice) -> Result<Option<Self>, RenderError> {
++        Self::from_var(gpu, "KOKEWM_FLAKE_HEAVY_ITERS")
++    }
++
++    fn from_var(gpu: &GpuDevice, var: &str) -> Result<Option<Self>, RenderError> {
++        let Some(iterations) = std::env::var(var)
++            .ok()
++            .and_then(|v| v.parse::<u32>().ok())
++            .filter(|&n| n > 0)
++        else {
++            return Ok(None);
++        };
++        let shader = |name| koke_gpu::flake_shader(name).expect("a committed shader");
++        let heavy = gpu.create_pipeline(&PipelineDesc {
++            vertex: shader("fullscreen.vert.spv"),
++            fragment: shader("heavy.frag.spv"),
++            target: ImageFormat::Rgba8Unorm,
++            blend: koke_gpu::Blend::Replace,
++            geometry: koke_gpu::Geometry::FullscreenTriangle,
++        })?;
++        let scratch = gpu.create_image(&ImageDesc {
++            width: 64,
++            height: 64,
++            format: ImageFormat::Rgba8Unorm,
++            usage: ImageUsage {
++                sampled: true,
++                render_target: true,
++                upload_dst: false,
++                copy_src: false,
++            },
++            opaque: false,
++            category: MemoryCategory::Readback,
++        })?;
++        tracing::warn!(iterations, "FLAKE EXPERIMENT: heavy pass before every encode");
++        Ok(Some(Self {
++            heavy,
++            scratch,
++            iterations,
++        }))
++    }
+ }
+ 
+ /// The pipelines of the renderer: the scene pipelines draw into the FP16 scene, the encode
+@@ -38,6 +93,12 @@ struct Pipelines {
+ impl Renderer {
+     /// Creates the pipelines on `gpu`.
+     pub fn new(gpu: &GpuDevice) -> Result<Self, RenderError> {
++        let mut r = Self::new_without_flake(gpu)?;
++        r.flake = FlakeDelay::from_env(gpu)?;
++        Ok(r)
++    }
++
++    fn new_without_flake(gpu: &GpuDevice) -> Result<Self, RenderError> {
+         let create = |kind: PipelineKind, target: ImageFormat| {
+             let (vertex, fragment) = kind.shaders();
+             gpu.create_pipeline(&PipelineDesc {
+@@ -61,6 +122,7 @@ impl Renderer {
+             gpu: gpu.clone(),
+             pipelines,
+             uploads: PendingUploads::default(),
++            flake: None,
+         })
+     }
+ 
+@@ -69,6 +131,43 @@ impl Renderer {
+         &self.gpu
+     }
+ 
++    pub(crate) fn flake(&self) -> Option<&FlakeDelay> {
++        self.flake.as_ref()
++    }
++
++    /// FLAKE EXPERIMENT (scratch only): a renderer whose only use is
++    /// [`Renderer::flake_contend`], with the heavy pass of the env var `var`.
++    pub fn new_flake_contender(gpu: &GpuDevice, var: &str) -> Result<Self, RenderError> {
++        let mut r = Self::new_without_flake(gpu)?;
++        r.flake = FlakeDelay::from_var(gpu, var)?;
++        Ok(r)
++    }
++
++    /// FLAKE EXPERIMENT (scratch only): submits the heavy pass alone, without waiting.
++    pub fn flake_contend(&self) -> Result<(), RenderError> {
++        let Some(f) = &self.flake else {
++            return Ok(());
++        };
++        let mut s = self.gpu.begin_submission()?;
++        {
++            let full = koke_gpu::PxRect {
++                x: 0,
++                y: 0,
++                width: 64,
++                height: 64,
++            };
++            let mut heavy = s.render(
++                koke_gpu::Target::Image(&f.scratch),
++                koke_gpu::Load::Discard,
++                full,
++                &[],
++            )?;
++            heavy.draw(&f.heavy, &f.iterations.to_ne_bytes(), None)?;
++        }
++        s.submit().map_err(RenderError::from)?;
++        Ok(())
++    }
++
+     /// Creates an FP16 scene buffer (census category SceneBuffer).
+     pub fn create_scene(&self, size: Size<i32, Framebuffer>) -> Result<SceneBuffer, RenderError> {
+         if size.is_empty() {
+diff --git a/crates/kokewm-core/src/app/nested.rs b/crates/kokewm-core/src/app/nested.rs
+index 4b923ec..3420337 100644
+--- a/crates/kokewm-core/src/app/nested.rs
++++ b/crates/kokewm-core/src/app/nested.rs
+@@ -147,6 +147,11 @@ impl NestedApp {
+             max_in_flight: NonZeroU32::new(MAX_IN_FLIGHT).expect("not zero"),
+         })
+         .map_err(LaunchErrorKind::Gpu)?;
++        if std::env::var_os("KOKEWM_FLAKE_CONTEND_ITERS").is_some() {
++            crate::output::nested::flake_open_contender(DrmNodeId::from_dev(
++                host.caps().formats.main_device(),
++            ));
++        }
+         let render =
+             koke_render::Renderer::new(&gpu).map_err(|e| LaunchErrorKind::Renderer(e.into()))?;
+         let mut vk = VkRenderer::new(render, cfg.modifiers).map_err(LaunchErrorKind::Renderer)?;
+diff --git a/crates/kokewm-core/src/output/nested/mod.rs b/crates/kokewm-core/src/output/nested/mod.rs
+index c0e7133..7adc0a0 100644
+--- a/crates/kokewm-core/src/output/nested/mod.rs
++++ b/crates/kokewm-core/src/output/nested/mod.rs
+@@ -8,3 +8,4 @@ pub(crate) mod presenter;
+ mod gpu_tests;
+ 
+ pub(crate) use presenter::NestedPresenter;
++pub(crate) use presenter::flake_open_contender;
+diff --git a/crates/kokewm-core/src/output/nested/presenter.rs b/crates/kokewm-core/src/output/nested/presenter.rs
+index 9a255ec..115311c 100644
+--- a/crates/kokewm-core/src/output/nested/presenter.rs
++++ b/crates/kokewm-core/src/output/nested/presenter.rs
+@@ -130,11 +130,12 @@ where
+             }
+             Err(ChainError::Host(e)) => return Err(PresentError::Host(e)),
+         };
++        flake_contend();
+         let mut target = lease.dmabuf().clone();
+         let mut fb = r
+             .bind(&mut target)
+             .map_err(|e| PresentError::Render(Box::new(e)))?;
+-        let (damage, point) = {
++        let (damage, point, sync) = {
+             let result = self
+                 .damage
+                 .render_output(r, &mut fb, lease.age(), elements, CLEAR)
+@@ -143,8 +144,47 @@ where
+                 return Ok(PresentOutcome::Skipped);
+             };
+             let damage: Vec<_> = damage.iter().map(|d| space.to_buffer(*d)).collect();
+-            (damage, R::completion_point(&result.sync))
++            (damage, R::completion_point(&result.sync), result.sync.clone())
+         };
++        // FLAKE EXPERIMENT (scratch only): a 1x1 marker in the bottom-right corner whose
++        // colour encodes the frame, drawn by a second submission into the same buffer.
++        let (damage, point, sync) = if std::env::var_os("KOKEWM_FLAKE_CORNER").is_some() {
++            use smithay::backend::renderer::{Frame as _, Renderer as _};
++            let n = FLAKE_FRAME.with(|c| {
++                c.set(c.get() + 1);
++                c.get()
++            });
++            let (w, h) = (space.output.w, space.output.h);
++            let corner = Rectangle::<i32, Physical>::new((w - 1, h - 1).into(), (1, 1).into());
++            let color = Color32F::new((n * 20 % 256) as f32 / 255.0, 200.0 / 255.0, 100.0 / 255.0, 1.0);
++            let mut frame = r
++                .render(&mut fb, space.output, Transform::Normal)
++                .map_err(|e| PresentError::Render(Box::new(e)))?;
++            frame
++                .clear(color, &[corner])
++                .map_err(|e| PresentError::Render(Box::new(e)))?;
++            let sync2 = frame.finish().map_err(|e| PresentError::Render(Box::new(e)))?;
++            let mut damage = damage;
++            damage.push(space.to_buffer(corner));
++            flake_thread_log(format!("FLAKE corner frame={n} buffer_id={:?} color_r={}", lease.id(), n * 20 % 256));
++            (damage, R::completion_point(&sync2), sync2)
++        } else {
++            (damage, point, sync)
++        };
++        // FLAKE EXPERIMENT (scratch only): the state of the frame's fence and of the
++        // buffer's implicit write fences at the host commit.
++        let flake_cpu_wait = std::env::var_os("KOKEWM_FLAKE_CPU_WAIT").is_some();
++        let flake_t0 = std::time::Instant::now();
++        if flake_cpu_wait {
++            let _ = sync.wait();
++        }
++        let flake_waited_ms = flake_t0.elapsed().as_secs_f64() * 1e3;
++        let flake_reached_before = sync.is_reached();
++        let flake_resv_read_pending = lease
++            .dmabuf()
++            .handles()
++            .next()
++            .map(|fd| koke_gpu::flake_export_read_fence(fd).map(|f| !f.is_signaled()));
+         let sent = match point {
+             Some(point) => self
+                 .host
+@@ -159,6 +199,50 @@ where
+                 .map_err(|error| PresentError::Undelivered { point, error }),
+             None => Err(PresentError::NonExportableRenderFence),
+         };
++        if sent.is_ok() {
++            let reached_after = sync.is_reached();
++            let id = lease.id();
++            let age = lease.age();
++            tracing::info!(
++                ?id,
++                age,
++                damage = ?damage,
++                cpu_wait = flake_cpu_wait,
++                waited_ms = flake_waited_ms,
++                reached_before = flake_reached_before,
++                reached_after,
++                resv_read_pending = ?flake_resv_read_pending,
++                "FLAKE commit"
++            );
++            let dmabuf_fd = lease
++                .dmabuf()
++                .handles()
++                .next()
++                .and_then(|fd| fd.try_clone_to_owned().ok());
++            let fence_fd = sync.export();
++            let t_commit = std::time::Instant::now();
++            std::thread::spawn(move || {
++                use std::os::fd::AsFd;
++                if let Some(fd) = fence_fd {
++                    let file = koke_gpu::SyncFile::from_fd(fd);
++                    let done = file.wait(Some(std::time::Duration::from_secs(3)));
++                    flake_thread_log(format!(
++                        "FLAKE fence signaled id={id:?} done={done:?} after_commit_ms={}",
++                        t_commit.elapsed().as_secs_f64() * 1e3
++                    ));
++                }
++                if let Some(fd) = dmabuf_fd {
++                    let first = koke_gpu::flake_peek(fd.as_fd());
++                    std::thread::sleep(std::time::Duration::from_millis(40));
++                    let later = koke_gpu::flake_peek(fd.as_fd());
++                    flake_thread_log(format!(
++                        "FLAKE peek pixel0 (BGRX) id={id:?} first={:?} later_40ms={:?}",
++                        first.map(|b| b[..4].to_vec()),
++                        later.map(|b| b[..4].to_vec())
++                    ));
++                }
++            });
++        }
+         match sent {
+             Ok(point) => {
+                 self.chain.submitted(lease);
+@@ -184,6 +268,65 @@ where
+     }
+ }
+ 
++thread_local! {
++    static FLAKE_FRAME: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
++}
++
++thread_local! {
++    /// FLAKE EXPERIMENT (scratch only): a second device (its own instance and context)
++    /// that submits a bounded heavy pass before every present, without waiting.
++    static FLAKE_CONTENDER: std::cell::RefCell<Option<(koke_gpu::GpuDevice, koke_render::Renderer)>> =
++        const { std::cell::RefCell::new(None) };
++}
++
++/// FLAKE EXPERIMENT (scratch only): opens the contender on `node`.
++pub(crate) fn flake_open_contender(node: koke_gpu::DrmNodeId) {
++    let gpu = koke_gpu::GpuDevice::open(koke_gpu::DeviceOptions {
++        node,
++        census: Census::default(),
++        validation: koke_gpu::Validation::Off,
++        max_in_flight: std::num::NonZeroU32::new(8).expect("not zero"),
++    })
++    .expect("the contender device");
++    let r = koke_render::Renderer::new_flake_contender(&gpu, "KOKEWM_FLAKE_CONTEND_ITERS")
++        .expect("the contender renderer");
++    tracing::warn!("FLAKE EXPERIMENT: contender device opened");
++    FLAKE_CONTENDER.with(|c| *c.borrow_mut() = Some((gpu, r)));
++}
++
++fn flake_contend() {
++    FLAKE_CONTENDER.with(|c| {
++        if let Some((_, r)) = c.borrow().as_ref()
++            && let Err(e) = r.flake_contend()
++        {
++            flake_thread_log(format!("FLAKE contend failed: {e}"));
++        }
++    });
++}
++
++/// FLAKE EXPERIMENT (scratch only): a line with a wall-clock time (UTC) in the file
++/// `KOKEWM_FLAKE_THREAD_LOG`, so that threads do not interleave with the wire log.
++fn flake_thread_log(line: String) {
++    use std::io::Write;
++    let Some(path) = std::env::var_os("KOKEWM_FLAKE_THREAD_LOG") else {
++        return;
++    };
++    let wall = std::time::SystemTime::now()
++        .duration_since(std::time::UNIX_EPOCH)
++        .unwrap_or_default();
++    let day = wall.as_micros() % 86_400_000_000;
++    let text = format!(
++        "{:02}:{:02}:{:02}.{:06} {line}\n",
++        day / 3_600_000_000,
++        day / 60_000_000 % 60,
++        day / 1_000_000 % 60,
++        day % 1_000_000
++    );
++    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
++        let _ = f.write_all(text.as_bytes());
++    }
++}
++
+ /// The host buffer the damage tracker draws the output into: its size, and how the
+ /// tracker's output space maps onto it.
+ #[derive(Copy, Clone, Debug)]
+diff --git a/crates/kokewm/tests/e2e/kokewm.rs b/crates/kokewm/tests/e2e/kokewm.rs
+index 4d9cbe5..38d7964 100644
+--- a/crates/kokewm/tests/e2e/kokewm.rs
++++ b/crates/kokewm/tests/e2e/kokewm.rs
+@@ -29,7 +29,7 @@ const READY_TIMEOUT: Duration = Duration::from_secs(30);
+ /// How long Drop waits after SIGTERM before SIGKILL.
+ const DROP_TIMEOUT: Duration = Duration::from_secs(10);
+ /// Variables passed on from the test's environment: check-gpu.sh's choice of Vulkan driver.
+-const PASSED_VARS: [&str; 1] = ["VK_DRIVER_FILES"];
++const PASSED_VARS: [&str; 6] = ["VK_DRIVER_FILES", "KOKEWM_FLAKE_HEAVY_ITERS", "KOKEWM_FLAKE_CPU_WAIT", "KOKEWM_FLAKE_NO_IMPORT", "KOKEWM_FLAKE_CONTEND_ITERS", "KOKEWM_FLAKE_CORNER"];
+ /// Lines of the log shown when a test fails.
+ const TAIL_LINES: usize = 60;
+ 
+@@ -95,6 +95,7 @@ impl Kokewm {
+         command
+             .args(args)
+             .env("NO_COLOR", "1")
++            .env("KOKEWM_FLAKE_THREAD_LOG", artifacts.path("flake-thread.log"))
+             .env("VK_LOADER_LAYERS_DISABLE", "~implicit~")
+             .envs(
+                 PASSED_VARS
+diff --git a/crates/kokewm/tests/e2e/nested_pattern.rs b/crates/kokewm/tests/e2e/nested_pattern.rs
+index c9123f0..017a8a7 100644
+--- a/crates/kokewm/tests/e2e/nested_pattern.rs
++++ b/crates/kokewm/tests/e2e/nested_pattern.rs
+@@ -210,9 +210,54 @@ fn modifier_matrix(test: &str, renderer: HostRenderer) {
+ /// else; then checks that the comparison would have rejected a wrong picture.
+ fn assert_shows_pattern(s: &NestedSession, window: &mut PatternWindow) {
+     let expected = pattern_window::expected();
++    // FLAKE EXPERIMENT (scratch only): every capture's verdict and time.
++    if let Some(ms) = std::env::var("KOKEWM_FLAKE_CAPTURE_DELAY_MS")
++        .ok()
++        .and_then(|v| v.parse::<u64>().ok())
++    {
++        std::thread::sleep(Duration::from_millis(ms));
++    }
++    let t0 = std::time::Instant::now();
++    let mut captures: Vec<String> = Vec::new();
+     let shown = screen::wait_until(&s.sway, SHOW_TIMEOUT, |screen| {
+-        shows_exactly(screen, &expected, (0, 0))
++        let ok = shows_exactly(screen, &expected, (0, 0));
++        let what = if ok {
++            "exact".to_string()
++        } else {
++            match screen.bounding_box(BACKGROUND) {
++                None => "black".to_string(),
++                Some(r) => format!("other{r:?}/{}", screen.diff_at(&expected, (0, 0))),
++            }
++        };
++        let wall = std::time::SystemTime::now()
++            .duration_since(std::time::UNIX_EPOCH)
++            .expect("after the epoch");
++        let day = wall.as_micros() % 86_400_000_000;
++        let clock = format!(
++            "{:02}:{:02}:{:02}.{:06}",
++            day / 3_600_000_000,
++            day / 60_000_000 % 60,
++            day / 1_000_000 % 60,
++            day % 1_000_000
++        );
++        let corner = flake_corner(screen).map(|c| format!("/corner{c:?}")).unwrap_or_default();
++        captures.push(format!("{}ms@{clock}:{what}{corner}", t0.elapsed().as_millis()));
++        ok
+     });
++    let summary = format!(
++        "{} {} captures={} [{}]\n",
++        s.artifacts.dir().display(),
++        if shown.is_ok() { "PASS" } else { "FAIL" },
++        captures.len(),
++        captures.join(" ")
++    );
++    s.artifacts.write("captures.txt", &summary);
++    if let Some(path) = std::env::var_os("KOKEWM_FLAKE_CAPTURE_LOG") {
++        use std::io::Write;
++        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
++            let _ = f.write_all(summary.as_bytes());
++        }
++    }
+     let screen = shown.unwrap_or_else(|last| {
+         s.artifacts.write("screen.ppm", last.to_ppm());
+         s.artifacts.write("expected.ppm", expected.to_ppm());
+@@ -246,13 +291,23 @@ fn failure_diagnosis(s: &NestedSession, window: &mut PatternWindow, expected: &R
+         shown.is_ok()
+     };
+     let word = |shown: bool| if shown { "shown" } else { "not shown" };
++    // FLAKE EXPERIMENT (scratch only): a full host recomposite that kokeWM does not see
++    // (a new swapchain for another render format).
+     let commits_before = buffer_commits(s);
++    s.artifacts.write("tree-at-failure.json", s.sway.swaymsg(&["-t", "get_tree"]));
++    s.sway.swaymsg(&["output", "HEADLESS-1", "render_bit_depth", "10"]);
++    let full = shown_now("screen-full-recomposite.ppm");
++    let flake_prefix = format!(
++        "after a full host recomposite (render_bit_depth 10): {} (kokewm committed {} buffers meanwhile); ",
++        word(full),
++        buffer_commits(s) - commits_before
++    );
+     s.sway.swaymsg(&["workspace", "2"]);
+     s.sway.swaymsg(&["workspace", "1"]);
+     let recomposited = shown_now("screen-recomposited.ppm");
+     let redrawn = buffer_commits(s) - commits_before;
+     let mut report = format!(
+-        "after sway composited again: {} (kokewm committed {redrawn} buffers meanwhile)",
++        "{flake_prefix}after sway composited again: {} (kokewm committed {redrawn} buffers meanwhile)",
+         word(recomposited)
+     );
+     if !recomposited {
+@@ -273,8 +328,29 @@ fn buffer_commits(s: &NestedSession) -> usize {
+         .count()
+ }
+ 
++/// FLAKE EXPERIMENT (scratch only): the corner marker's colour, if kokeWM draws one.
++fn flake_corner(screen: &RgbImage) -> Option<[u8; 3]> {
++    std::env::var_os("KOKEWM_FLAKE_CORNER")
++        .map(|_| screen.pixel(screen.width() - 1, screen.height() - 1))
++}
++
+ /// `expected` at `at`, pixel for pixel, and nothing else drawn.
+ fn shows_exactly(screen: &RgbImage, expected: &RgbImage, at: (u32, u32)) -> bool {
++    if flake_corner(screen).is_some() {
++        let (w, h) = (screen.width(), screen.height());
++        let masked = RgbImage::from_fn(w, h, |x, y| {
++            if (x, y) == (w - 1, h - 1) {
++                BACKGROUND
++            } else {
++                screen.pixel(x, y)
++            }
++        });
++        return shows_exactly_raw(&masked, expected, at);
++    }
++    shows_exactly_raw(screen, expected, at)
++}
++
++fn shows_exactly_raw(screen: &RgbImage, expected: &RgbImage, at: (u32, u32)) -> bool {
+     let rect = Rect {
+         x: at.0,
+         y: at.1,
+diff --git a/crates/kokewm/tests/e2e/sway.rs b/crates/kokewm/tests/e2e/sway.rs
+index 00b0a46..f2b60fd 100644
+--- a/crates/kokewm/tests/e2e/sway.rs
++++ b/crates/kokewm/tests/e2e/sway.rs
+@@ -260,9 +260,14 @@ impl HeadlessSway {
+                 "output HEADLESS-1 mode {width}x{height}@60Hz scale {scale}\n\
+                  default_border none\n\
+                  gaps inner 0\n\
+-                 swaybg_command -\n\
++                 {}\n\
+                  swaynag_command -\n\
+-                 xwayland disable\n"
++                 xwayland disable\n",
++                if std::env::var_os("KOKEWM_FLAKE_SWAYBG").is_some() {
++                    "output HEADLESS-1 bg #ff00ff solid_color"
++                } else {
++                    "swaybg_command -"
++                }
+             ),
+         )
+         .expect("the sway config is written");
+@@ -272,7 +277,17 @@ impl HeadlessSway {
+             ("WLR_RENDERER", renderer.wlr_renderer()),
+             ("VK_LOADER_LAYERS_DISABLE", "~implicit~"),
+         ];
+-        let args = [OsStr::new("-c"), config.as_os_str()];
++        let mut env = env.to_vec();
++        if std::env::var_os("KOKEWM_FLAKE_SWAY_RERENDER").is_some() {
++            env.push(("WLR_SCENE_DEBUG_DAMAGE", "rerender"));
++        }
++        if std::env::var_os("KOKEWM_FLAKE_SWAY_NO_SCANOUT").is_some() {
++            env.push(("WLR_SCENE_DISABLE_DIRECT_SCANOUT", "1"));
++        }
++        let mut args = vec![OsStr::new("-c"), config.as_os_str()];
++        if std::env::var_os("KOKEWM_FLAKE_SWAY_DEBUG").is_some() {
++            args.push(OsStr::new("-d"));
++        }
+         self.sway = Some(self.spawn_logged("sway", &args, &env, "sway.log"));
+ 
+         let (socket, ipc_socket) = self.poll_until("sway's sockets", |session| {

@@ -1,0 +1,11 @@
+#compdef kokectl
+# SPDX-License-Identifier: GPL-3.0-or-later
+# kokectl's completion for zsh (`kokectl completions zsh`, data/completions/_kokectl, for a
+# directory of $fpath): kokectl itself tells what completes the word being typed.
+local -a candidates open
+candidates=("${(@f)$(kokectl __complete -- "${(@)words[2,CURRENT]}" 2>/dev/null)}")
+candidates=(${candidates:#})
+open=(${(M)candidates:#*=})
+candidates=(${candidates:#*=})
+compadd -- "${candidates[@]}"
+compadd -S '' -- "${open[@]}"

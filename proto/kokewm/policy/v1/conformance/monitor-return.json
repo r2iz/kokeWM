@@ -1,0 +1,68 @@
+{
+  "about": "Windows that kokeWM moved off unplugged monitors (each with its home) while the monitors come back, one on its connector without a serial and one with a serial on another connector. Written for the first stage; played in the second since kokeWM speaks versions 2 and 3 (m6-plan K5): the world's pointer is in the requests that follow it.",
+  "stage": 2,
+  "steps": [
+    {"world": {
+      "serial": 1,
+      "outputs": [
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "home": {"head": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 100, "y": 400, "width": 800, "height": 600}}},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 3648, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "home": {"head": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4600, "y": 400, "width": 800, "height": 600}}}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }, "why": "HDMI-A-2 (no serial) and DP-4 (serial S-4) were unplugged: kokeWM moved their windows onto DP-2"},
+    {"event": {"windowChanged": {"info": {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "home": {"head": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 100, "y": 400, "width": 800, "height": 600}}}, "reason": "CHANGE_REASON_REHOMED"}}},
+    {"event": {"windowChanged": {"info": {"id": {"index": 2}, "appId": "foot", "rect": {"x": 3648, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "home": {"head": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4600, "y": 400, "width": 800, "height": 600}}}, "reason": "CHANGE_REASON_REHOMED"}}},
+    {"event": {"outputsChanged": {"outputs": [{"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true}]}}},
+    {"world": {
+      "serial": 2,
+      "outputs": [
+        {"id": {"value": 3}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "home": {"head": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 100, "y": 400, "width": 800, "height": 600}}},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 3648, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "home": {"head": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4600, "y": 400, "width": 800, "height": 600}}}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }, "why": "HDMI-A-2 is back on its connector (a new output id)"},
+    {"event": {"outputsChanged": {"outputs": [{"id": {"value": 3}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}, {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true}]}}},
+    {"world": {
+      "serial": 3,
+      "outputs": [
+        {"id": {"value": 3}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 100, "y": 400, "width": 800, "height": 600}, "output": {"value": 3}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 3648, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "home": {"head": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4600, "y": 400, "width": 800, "height": 600}}}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"windowChanged": {"info": {"id": {"index": 1}, "appId": "foot", "rect": {"x": 100, "y": 400, "width": 800, "height": 600}, "output": {"value": 3}, "state": "WINDOW_STATE_NORMAL"}, "reason": "CHANGE_REASON_POLICY"}}},
+    {"world": {
+      "serial": 4,
+      "outputs": [
+        {"id": {"value": 3}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 4}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-5"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 100, "y": 400, "width": 800, "height": 600}, "output": {"value": 3}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 3648, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "home": {"head": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4600, "y": 400, "width": 800, "height": 600}}}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }, "why": "the monitor with serial S-4 is back, on another connector"},
+    {"event": {"outputsChanged": {"outputs": [{"id": {"value": 3}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}, {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true}, {"id": {"value": 4}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-5"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}]}}}
+  ]
+}

@@ -1,0 +1,416 @@
+{
+ "about": "Animations: a spring of response 9 and damping 0.01 (clamped to 5 and 0.1), a timed one of 100 ms, none; two of one property (refused); bindings of a map, a clamp and a rubber band (taken), one of a map of in0 == in1 (refused); tracks of no segment, of repeat 0 and of 30,001 ms in all (each refused). Every refusal is INVALID.",
+ "direction": "from_policy",
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 1,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "animation": {
+            "spring": {
+             "response": 9,
+             "dampingFraction": 0.01
+            }
+           },
+           "animations": [
+            {
+             "property": "UI_PROPERTY_FILL",
+             "animation": {
+              "timed": {
+               "durationMs": 100
+              }
+             }
+            },
+            {
+             "property": "UI_PROPERTY_OPACITY",
+             "animation": {
+              "none": {}
+             }
+            }
+           ],
+           "bindings": [
+            {
+             "target": "UI_BIND_TARGET_OFFSET_X",
+             "source": "UI_INTERACTION_POINTER",
+             "component": "UI_INPUT_COMPONENT_X",
+             "stages": [
+              {
+               "map": {
+                "in0": -1,
+                "in1": 1,
+                "out0": -4,
+                "out1": 4
+               }
+              },
+              {
+               "clamp": {
+                "min": -2,
+                "max": 2
+               }
+              }
+             ]
+            },
+            {
+             "target": "UI_BIND_TARGET_SCALE",
+             "source": "UI_INTERACTION_PRESS",
+             "component": "UI_INPUT_COMPONENT_LENGTH",
+             "stages": [
+              {
+               "rubber": {
+                "min": 0.9,
+                "max": 1.1,
+                "range": 0.2
+               }
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 2,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "animations": [
+            {
+             "property": "UI_PROPERTY_FILL",
+             "animation": {
+              "none": {}
+             }
+            },
+            {
+             "property": "UI_PROPERTY_FILL",
+             "animation": {
+              "none": {}
+             }
+            }
+           ]
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 3,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "bindings": [
+            {
+             "target": "UI_BIND_TARGET_OPACITY",
+             "source": "UI_INTERACTION_POINTER",
+             "component": "UI_INPUT_COMPONENT_Y",
+             "stages": [
+              {
+               "map": {
+                "in0": 1,
+                "in1": 1,
+                "out0": 0,
+                "out1": 1
+               }
+              }
+             ]
+            }
+           ]
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 4,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "motion": {
+            "tracks": [
+             {
+              "trigger": "UI_TRIGGER_APPEAR",
+              "segments": []
+             }
+            ]
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 5,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "motion": {
+            "tracks": [
+             {
+              "trigger": "UI_TRIGGER_APPEAR",
+              "segments": [
+               {
+                "delayMs": 0,
+                "durationMs": 100,
+                "value": {
+                 "opacity": 1
+                }
+               }
+              ],
+              "repeat": 0
+             }
+            ]
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 6,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "motion": {
+            "tracks": [
+             {
+              "trigger": "UI_TRIGGER_CLICK",
+              "segments": [
+               {
+                "delayMs": 1,
+                "durationMs": 5000,
+                "value": {
+                 "rotation": 90
+                }
+               },
+               {
+                "delayMs": 0,
+                "durationMs": 5000,
+                "value": {
+                 "rotation": 0
+                }
+               },
+               {
+                "delayMs": 0,
+                "durationMs": 5000,
+                "value": {
+                 "rotation": 90
+                }
+               },
+               {
+                "delayMs": 0,
+                "durationMs": 5000,
+                "value": {
+                 "rotation": 0
+                }
+               },
+               {
+                "delayMs": 0,
+                "durationMs": 5000,
+                "value": {
+                 "rotation": 90
+                }
+               },
+               {
+                "delayMs": 0,
+                "durationMs": 5000,
+                "value": {
+                 "rotation": 0
+                }
+               }
+              ]
+             }
+            ]
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 1,
+     "slot": 1
+    },
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 2,
+     "slot": 1
+    },
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 3,
+     "slot": 1
+    },
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 4,
+     "slot": 1
+    },
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 5,
+     "slot": 1
+    }
+   ],
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 1,
+      "nodes": 3,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   },
+   "spring": [
+    5.0,
+    0.1
+   ]
+  }
+ ]
+}

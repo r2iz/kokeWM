@@ -1,0 +1,4 @@
+# fontdb 0.23.0: the license files it keeps below its root (scripts/license-bundle.sh;
+# data/licenses/README.md). Four fields between tabs: take or skip, the path in the crate,
+# its license (- when skipped), why.
+skip	tests/fonts/LICENSE.txt	-	The fonts of the crate's tests, which are not built into kokewm.

@@ -1,0 +1,15 @@
+SMOOTH (response 0.5 s, damping fraction 1): 0 -> 100 px, lands at 928.900 ms
+       0     0.000 ms:    0.0000 px,     0.0000 px/s
+    half   464.450 ms:   98.0043 px,    21.4101 px/s
+  landed   928.900 ms:  100.0000 px,     0.0000 px/s
+  interrupted at 100.000 ms to 50 px: 35.7740 px, 449.4374 px/s before; 35.7740 px, 449.4374 px/s after; 41.9070 px at 116.000 ms; lands at 973.892 ms
+SNAPPY (response 0.5 s, damping fraction 0.85): 0 -> 100 px, lands at 922.781 ms
+       0     0.000 ms:    0.0000 px,     0.0000 px/s
+    half   461.390 ms:  100.6193 px,     1.5057 px/s
+  landed   922.781 ms:  100.0000 px,     0.0000 px/s
+  interrupted at 100.000 ms to 50 px: 38.8102 px, 503.8907 px/s before; 38.8102 px, 503.8907 px/s after; 45.7950 px at 116.000 ms; lands at 960.269 ms
+BOUNCY (response 0.5 s, damping fraction 0.7): 0 -> 100 px, lands at 1085.927 ms
+       0     0.000 ms:    0.0000 px,     0.0000 px/s
+    half   542.963 ms:  100.6811 px,   -14.6408 px/s
+  landed  1085.927 ms:  100.0000 px,     0.0000 px/s
+  interrupted at 100.000 ms to 50 px: 42.3302 px, 570.7558 px/s before; 42.3302 px, 570.7558 px/s after; 50.3771 px at 116.000 ms; lands at 1113.943 ms

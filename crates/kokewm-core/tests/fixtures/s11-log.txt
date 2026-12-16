@@ -1,0 +1,19 @@
+2026-11-06T01:00:00.000000Z  INFO kokewm_core::app::shell::toplevels::taskbars: a taskbar bound bar=ManagerId(0) global=zwlr_foreign_toplevel_manager_v1 version=2 pid=4242 comm="fcitx5" toplevels=1
+2026-11-06T01:00:02.000000Z  INFO kokewm_core::app::tty::heads_change: a head as the heads change left it connector=DP-2 heads=3 enabled=true mode=600x360@60000 scale=1 vrr=on color=sdr wish=sdr wish_before=sdr
+2026-11-06T01:00:04.000000Z  INFO kokewm_core::app::ui::text_cache: the decorations' text rasters went up again after a device rebuild rasters=2 dropped=1
+2026-11-06T01:00:06.000000Z  INFO kokewm_core::app::cursor::path: the output's cursor path changed output=DP-2 cursor=composited:Decorated
+2026-11-06T01:00:07.000000Z  INFO kokewm_core::app::screenshot::pick: a pick starts id=4 kind=Screenshot
+2026-11-06T01:00:08.000000Z  INFO kokewm_core::app::screenshot::pick: a pick's picture is answered id=4 width=300 height=150 scale=1.5 logical=200x100 outputs=fixture-1@1.5,fixture-2@1
+2026-11-06T01:00:10.000000Z  INFO kokewm_core::app::screenshot::color: a color is picked id=3 output=fixture-2 hdr=true color=[0.1568627450980392, 0.11764705882352941, 0.30196078431372547] at=Point(1320.5, 30.5)
+2026-11-06T01:00:12.000000Z  INFO kokewm_core::app::ui::last_good: kokeWM starts on a stage of its copy of the policy's UI stage=now default=true
+2026-11-06T01:00:14.000000Z  INFO kokewm_core::app::ui::drive: the decorations take the policy's UI slots=1 revisions=1@2 title_windows=0
+2026-11-06T01:00:16.000000Z  INFO kokewm_core::app::ui::drive: the decorations settled a declaration of the policy's UI declarations=1 windows=1 insets_changed=1 configures=1 settled=1 timed_out=0
+2026-11-06T01:00:18.000000Z  INFO kokewm_core::app::ui::drive: a window's decoration settled with its configures window=0.0 states=1 configures=1 timed_out=false
+2026-11-06T01:00:20.000000Z  INFO kokewm_core::app::ui::drive: a window's decoration switched its state set window=0.0 from=0 to=1
+2026-11-06T01:00:22.000000Z  INFO kokewm_core::app::ui::drive: kokeWM asks the policy to rebuild a window's decoration slot=1 window=0.0 rebuild_id=2 cause=title
+2026-11-06T01:00:24.000000Z  INFO kokewm_core::app::ui::drive: the policy answered a rebuild of a window's decoration slot=1 window=0.0 rebuild_id=1 taken=true
+2026-11-06T01:00:26.000000Z  INFO kokewm_core::app::policy::declarations: dropping a window's UI patch slot=1 window=0.0 why=Stale
+2026-11-06T01:00:26.500000Z  INFO kokewm_core::app::ui::drive: kokeWM held back lines of the policy's answers of a window's rebuilds window=0.0 taken=0 not_taken=24
+2026-11-06T01:00:27.000000Z  INFO kokewm_core::app::policy::declarations: kokeWM held back lines of dropping a window's UI patch window=0.0 stale=24 unknown_window=0 no_longer_applies=0
+2026-11-06T01:00:28.000000Z  INFO kokewm_core::app::effects::glass_log: a window's glass blurs on an output window=1.0 output=0 glass=2856 client=3072 covered=3072 under=0
+2026-11-06T01:00:30.000000Z  INFO kokewm_core::app::ui::last_good: kokeWM's own UI applies: its windows draw a stage of its copy stage=default cause=give_up

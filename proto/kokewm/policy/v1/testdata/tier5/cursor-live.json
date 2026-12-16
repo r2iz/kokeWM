@@ -1,0 +1,113 @@
+{
+ "about": "Stage 5's live cursor (m8-stage5-freeze 1.2-1.4, 4): the ring of the sample policy/samples/ui-cursor as the SDK declares it on a connection of stage 5 (cursor 2: a DECORATE ring of 28 logical px, twice as bright on an HDR output, live for the left and right buttons (bits 0 and 1), squashed while pressed, dimmed for a moment on PRESS, turned with the pointer's heading: POINTER's ANGLE driving the rotation). Koke.Policy.Tests' UiCursorSampleTests writes it with KOKE_REGEN=1 (W-C's C3; K1's draft held ids and a brightness the SDK does not write). The summary's \"cursors\" are the cursors after the batch, each its id and its live buttons (null: not live).",
+ "direction": "from_policy",
+ "version": 5,
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "declareCursor": {
+       "id": {
+        "value": 2
+       },
+       "look": {
+        "tree": {
+         "id": {
+          "value": 1468288138
+         },
+         "style": {
+          "width": {
+           "px": 28
+          },
+          "height": {
+           "px": 28
+          },
+          "borderWidth": 2,
+          "borderColor": 1032585164,
+          "cornerRadius": 14,
+          "scale": {
+           "x": 1,
+           "y": 1
+          },
+          "fill": {
+           "solid": 1032584994
+          }
+         },
+         "pressed": {
+          "scale": {
+           "x": 0.85,
+           "y": 0.7
+          }
+         },
+         "motion": {
+          "tracks": [
+           {
+            "trigger": "UI_TRIGGER_PRESS",
+            "segments": [
+             {
+              "durationMs": 120,
+              "value": {
+               "opacity": 0.6
+              }
+             },
+             {
+              "durationMs": 200,
+              "value": {
+               "opacity": 1
+              }
+             }
+            ]
+           }
+          ]
+         },
+         "animation": {
+          "spring": {
+           "response": 0.2,
+           "dampingFraction": 1
+          }
+         },
+         "bindings": [
+          {
+           "target": "UI_BIND_TARGET_ROTATION",
+           "source": "UI_INTERACTION_POINTER",
+           "component": "UI_INPUT_COMPONENT_ANGLE"
+          }
+         ]
+        }
+       },
+       "hotspot": {
+        "x": 14,
+        "y": 14
+       },
+       "scope": {
+        "everywhere": {}
+       },
+       "form": "CURSOR_FORM_DECORATE",
+       "brightness": 2,
+       "live": {
+        "buttons": 3
+       }
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "versions": [
+    5
+   ],
+   "refused": [],
+   "rejected": [],
+   "cursors": [
+    {
+     "id": 2,
+     "live": 3
+    }
+   ]
+  }
+ ]
+}

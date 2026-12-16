@@ -1,0 +1,1051 @@
+# The C16 gate at quiet times (m7-plan 6 C16-6's gate and 4.11; judgment-log J-5552, J-5553, J-5277, J-5349 (b), J-5187, J-5142; the measurement agent's 98.7, J-5873-J-5883)
+# date: 2026-11-08 05:14-05:28 JST; tree: a8914cbf (branch m7, the round-3 integration: C16-6 a46c92c1 and JF); release profile; CARGO_TARGET_DIR target/meas-m7 (kept)
+# machine: Intel Core i9-10850K, linux 7.3.0, rustc 1.98.1, dotnet SDK 10.0.113 / runtime 10.0.13; the desktop's own work beside, no other build (build.lock held for each round)
+# build: cargo test --offline --release -p koke-ui -p koke-text -p kokewm-core --no-run, under the build wrapper (flock build.lock, capped.sh --mem 16G, env --default-signal=INT,QUIT,HUP, no sccache, display or bus)
+# run, each measurement alone by exact name in the prebuilt binary, from its crate's directory:
+#   scripts/capped.sh --mem 4G --timeout 1800 -- env --default-signal=INT,QUIT,HUP -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY -u DBUS_SESSION_BUS_ADDRESS <bin> --exact <name> --ignored --nocapture --test-threads=1
+#   (kokewm-core: the lib's test binary; koke-ui: tests/largest_tree_budget.rs and tests/layout.rs)
+# quiet (J-5277): a round starts when the 1-minute load is below 3.5 (checked every 5 minutes, up to 1 hour, then it runs anyway, recorded as not quiet);
+#   every round was quiet at its first check (1-minute load 2.59-3.35 before every measurement); a run is quiet when its round is and its own 1-minute load before is below 3.5: all 50 runs are
+# the five rounds ran back to back (05:14-05:25): the scatter is the spread within one quiet morning, not across days
+# no GPU; the user's session wait before every build and every measurement
+# lines (in the tests, unchanged; J-5187): 868 us (largest_tree_budget, install_budget, a poll that writes nothing), 6944 us (a poll that writes, and round 4), 870 us (deep_nesting, U5; on p99 only),
+#   500 us (the UI clock's share, J-5552: publish_budget, ui_clock_budget over the loops that are no UI clock exception, real_measure_budget); 9 (switch) and 10 (drop) are records
+# p99 / longest / median in us, as the tests print them; "exc" = UI clock exceptions (a loop whose one unit alone overran); "rests" = forced rests
+
+## Verdict: the C16 gate is RED (C-16 stays deferred; M6's pre_accept deferred=C-16 is not closed)
+# 1. ui_clock_budget, the largest loop tree (256 nodes) x8: over the 500 us share in 5 of 5 quiet runs:
+#    p99 662.5-748.9 (median 698.6; +33% to +50%), longest 692.4-804.7 (median 706.6; +38% to +61%), median 619.3-633.0; 14-15 exceptions of 400 loops; 0 forced rests; load 2.76-2.99
+#    cause (the tool's own figures; J-5816): one layout of that tree takes about 315-320 us (the 1-window median 314.2-319.7), so a loop that starts a second layout under 500 us ends at about 620-700 us;
+#    C16-1's rule (J-5593) bounds a unit's start only. The 1-window case stays within (p99 345.7-398.5, longest 361.1-479.9; its 50-51 exceptions match the hover loops, one in 8: inferred)
+# 2. ui_clock_budget, the largest tree (4096 nodes, Bare) x1, a tree the worker builds: the longest loop over the share in 2 of 5 quiet runs (rounds 3 and 4: 585.9 and 549.0; +17% and +10%; load 2.78 and 2.76),
+#    p99 within in all 5 (179.3-433.2). New at a quiet time (the integrator's loaded single run had longest 447.5). The tool does not split a loop's UI time into its parts, so the cause is inferred, not measured:
+#    Bare is the first configuration the tool measures in its process, with no warm-up loop (publish_budget's first configuration, also Bare, has the same signature: longest 23.4-33.2 against 5.4-10.3 for the
+#    other three in every run), or a Bare worker result's estimated runs (about 2,000; J-5807) installed on the loop. 0 exceptions, 0 forced rests
+# every other line passes in 5 of 5 quiet runs: the five named measurements (868 / 6944 / 870 us), publish_budget (500 us), the other 8 ui_clock_budget configurations, real_measure_budget (500 us)
+# compared with the recorded M6 numbers (not a same-time A/B; J-5880): largest_tree Pointer Crowded p99 2237.6 -> 17.8-35.8; install 1 window p99 1.31-1.67 ms -> 29.4-70.5, 8 windows 6.9-9.6 ms -> 113.3-172.3;
+#   deep_nesting 4 x 63 p99 875.4 (load 4.9-6.4) -> 664.7-754.3; U5 wrapped p99 882.3 -> 669.3-694.8 (the line-edge reds of J-5142 do not come back at a quiet time)
+
+## koke-ui tests/largest_tree_budget.rs::a_largest_tree_layout_stays_within_the_loop_budget
+# line: 868 us on p99 and longest
+# loads (1/5/15 min) before -> after, rc, quiet (round quiet and the 1-minute load before < 3.5):
+round 1: 3.35 5.75 4.49 -> 3.35 5.75 4.49; rc 0; quiet
+round 2: 2.85 4.70 4.27 -> 2.85 4.70 4.27; rc 0; quiet
+round 3: 2.59 3.99 4.07 -> 2.62 3.97 4.06; rc 0; quiet
+round 4: 2.66 3.53 3.88 -> 2.69 3.52 3.88; rc 0; quiet
+round 5: 3.34 3.42 3.79 -> 3.34 3.42 3.79; rc 0; quiet
+# per round (p99 / longest / median, us; extra)
+r1 Bare Resize                        30.7 / 35.5 / 13.2
+r1 Bare Pointer                       15.7 / 16.5 / 10.4
+r1 Styled Resize                      18.3 / 19.6 / 10.8
+r1 Styled Pointer                     19.8 / 21.9 / 10.7
+r1 Cased Resize                       20.2 / 21.9 / 11.5
+r1 Cased Pointer                      18.3 / 20.4 / 11.6
+r1 Crowded Resize                     17.9 / 18.3 / 11.0
+r1 Crowded Pointer                    19.5 / 22.3 / 11.9
+r2 Bare Resize                        22.2 / 22.3 / 10.9
+r2 Bare Pointer                       15.1 / 15.6 / 10.7
+r2 Styled Resize                      23.8 / 26.1 / 11.5
+r2 Styled Pointer                     36.4 / 45.2 / 11.0
+r2 Cased Resize                       51.0 / 53.0 / 12.0
+r2 Cased Pointer                      35.5 / 43.2 / 13.7
+r2 Crowded Resize                     17.0 / 21.7 / 10.3
+r2 Crowded Pointer                    19.5 / 21.2 / 11.6
+r3 Bare Resize                        18.5 / 21.8 / 11.7
+r3 Bare Pointer                       23.8 / 24.9 / 13.1
+r3 Styled Resize                      27.5 / 27.6 / 11.4
+r3 Styled Pointer                     24.8 / 76.3 / 11.9
+r3 Cased Resize                       17.3 / 33.5 / 10.7
+r3 Cased Pointer                      16.7 / 17.1 / 11.4
+r3 Crowded Resize                     31.6 / 37.0 / 10.6
+r3 Crowded Pointer                    35.8 / 36.7 / 14.4
+r4 Bare Resize                        20.7 / 20.7 / 10.6
+r4 Bare Pointer                       24.5 / 49.0 / 11.5
+r4 Styled Resize                      26.0 / 32.1 / 13.9
+r4 Styled Pointer                     29.7 / 35.3 / 14.8
+r4 Cased Resize                       19.2 / 22.5 / 10.9
+r4 Cased Pointer                      22.7 / 23.4 / 11.3
+r4 Crowded Resize                     37.6 / 52.0 / 11.8
+r4 Crowded Pointer                    17.8 / 24.1 / 10.9
+r5 Bare Resize                        36.3 / 73.2 / 13.5
+r5 Bare Pointer                       15.6 / 16.9 / 10.1
+r5 Styled Resize                      46.7 / 60.5 / 11.6
+r5 Styled Pointer                     35.0 / 59.3 / 13.1
+r5 Cased Resize                       23.8 / 24.6 / 12.5
+r5 Cased Pointer                      18.8 / 19.1 / 10.9
+r5 Crowded Resize                     22.2 / 23.2 / 10.5
+r5 Crowded Pointer                    29.6 / 103.1 / 11.8
+# scatter over the 5 runs: p99 min / median / max; longest min / median / max (us); verdict
+Bare Resize                           p99 18.5 / 22.2 / 36.3; longest 20.7 / 22.3 / 73.2; PASS 5/5 (<= 868 us)
+Bare Pointer                          p99 15.1 / 15.7 / 24.5; longest 15.6 / 16.9 / 49.0; PASS 5/5 (<= 868 us)
+Styled Resize                         p99 18.3 / 26.0 / 46.7; longest 19.6 / 27.6 / 60.5; PASS 5/5 (<= 868 us)
+Styled Pointer                        p99 19.8 / 29.7 / 36.4; longest 21.9 / 45.2 / 76.3; PASS 5/5 (<= 868 us)
+Cased Resize                          p99 17.3 / 20.2 / 51.0; longest 21.9 / 24.6 / 53.0; PASS 5/5 (<= 868 us)
+Cased Pointer                         p99 16.7 / 18.8 / 35.5; longest 17.1 / 20.4 / 43.2; PASS 5/5 (<= 868 us)
+Crowded Resize                        p99 17.0 / 22.2 / 37.6; longest 18.3 / 23.2 / 52.0; PASS 5/5 (<= 868 us)
+Crowded Pointer                       p99 17.8 / 19.5 / 35.8; longest 21.2 / 24.1 / 103.1; PASS 5/5 (<= 868 us)
+
+## kokewm-core app::ui::windows::tests::install_budget::a_largest_tree_relayout_and_its_install_stay_within_the_loop_budget
+# line: 868 us on p99 and longest
+# loads (1/5/15 min) before -> after, rc, quiet (round quiet and the 1-minute load before < 3.5):
+round 1: 3.35 5.75 4.49 -> 3.17 5.11 4.37; rc 0; quiet
+round 2: 3.02 4.71 4.28 -> 2.81 4.29 4.16; rc 0; quiet
+round 3: 2.62 3.97 4.06 -> 2.71 3.70 3.96; rc 0; quiet
+round 4: 2.69 3.52 3.88 -> 2.81 3.38 3.80; rc 0; quiet
+round 5: 3.34 3.42 3.79 -> 2.81 3.24 3.70; rc 0; quiet
+# per round (p99 / longest / median, us; extra)
+r1 Bare x1                            41.0 / 52.1 / 27.9; exc 0
+r1 Bare x8                            117.4 / 144.4 / 100.9; exc 0
+r1 Styled x1                          46.2 / 62.5 / 30.7; exc 0
+r1 Styled x8                          117.7 / 118.5 / 103.8; exc 0
+r1 Cased x1                           34.0 / 37.9 / 22.7; exc 0
+r1 Cased x8                           123.9 / 128.4 / 101.5; exc 0
+r1 Crowded x1                         43.5 / 44.9 / 22.7; exc 0
+r1 Crowded x8                         119.0 / 137.5 / 100.3; exc 0
+r2 Bare x1                            34.9 / 36.7 / 19.8; exc 0
+r2 Bare x8                            140.3 / 162.5 / 99.1; exc 0
+r2 Styled x1                          41.7 / 43.4 / 30.4; exc 0
+r2 Styled x8                          122.5 / 126.3 / 102.9; exc 0
+r2 Cased x1                           32.3 / 32.6 / 21.8; exc 0
+r2 Cased x8                           116.1 / 124.0 / 99.2; exc 0
+r2 Crowded x1                         29.4 / 30.3 / 21.0; exc 0
+r2 Crowded x8                         113.3 / 138.4 / 99.3; exc 0
+r3 Bare x1                            33.6 / 41.4 / 19.9; exc 0
+r3 Bare x8                            116.9 / 117.6 / 100.2; exc 0
+r3 Styled x1                          37.8 / 38.3 / 29.3; exc 0
+r3 Styled x8                          124.6 / 171.7 / 103.5; exc 0
+r3 Cased x1                           38.2 / 39.5 / 22.9; exc 0
+r3 Cased x8                           132.2 / 240.6 / 101.8; exc 0
+r3 Crowded x1                         36.0 / 39.5 / 21.0; exc 0
+r3 Crowded x8                         137.1 / 221.8 / 101.0; exc 0
+r4 Bare x1                            41.1 / 41.7 / 20.6; exc 0
+r4 Bare x8                            121.9 / 128.1 / 99.8; exc 0
+r4 Styled x1                          40.9 / 47.1 / 30.1; exc 0
+r4 Styled x8                          127.2 / 136.8 / 102.6; exc 0
+r4 Cased x1                           41.6 / 41.7 / 25.1; exc 0
+r4 Cased x8                           129.8 / 134.8 / 100.8; exc 0
+r4 Crowded x1                         59.8 / 81.9 / 29.4; exc 0
+r4 Crowded x8                         117.0 / 127.4 / 99.4; exc 0
+r5 Bare x1                            38.1 / 40.3 / 25.6; exc 0
+r5 Bare x8                            118.6 / 137.0 / 99.7; exc 0
+r5 Styled x1                          70.5 / 72.3 / 28.5; exc 0
+r5 Styled x8                          172.3 / 194.7 / 102.1; exc 0
+r5 Cased x1                           37.5 / 41.8 / 21.8; exc 0
+r5 Cased x8                           154.0 / 160.5 / 101.6; exc 0
+r5 Crowded x1                         36.5 / 39.3 / 22.7; exc 0
+r5 Crowded x8                         122.7 / 134.3 / 101.5; exc 0
+# scatter over the 5 runs: p99 min / median / max; longest min / median / max (us); verdict
+Bare x1                               p99 33.6 / 38.1 / 41.1; longest 36.7 / 41.4 / 52.1; PASS 5/5 (<= 868 us)
+Bare x8                               p99 116.9 / 118.6 / 140.3; longest 117.6 / 137.0 / 162.5; PASS 5/5 (<= 868 us)
+Styled x1                             p99 37.8 / 41.7 / 70.5; longest 38.3 / 47.1 / 72.3; PASS 5/5 (<= 868 us)
+Styled x8                             p99 117.7 / 124.6 / 172.3; longest 118.5 / 136.8 / 194.7; PASS 5/5 (<= 868 us)
+Cased x1                              p99 32.3 / 37.5 / 41.6; longest 32.6 / 39.5 / 41.8; PASS 5/5 (<= 868 us)
+Cased x8                              p99 116.1 / 129.8 / 154.0; longest 124.0 / 134.8 / 240.6; PASS 5/5 (<= 868 us)
+Crowded x1                            p99 29.4 / 36.5 / 59.8; longest 30.3 / 39.5 / 81.9; PASS 5/5 (<= 868 us)
+Crowded x8                            p99 113.3 / 119.0 / 137.1; longest 127.4 / 137.5 / 221.8; PASS 5/5 (<= 868 us)
+
+## kokewm-core app::ui::last_good::tests::the_poll_s_sets_cost_on_the_main_loop
+# line: 868 us (a poll that writes nothing, not round 4); 6944 us (a poll that writes, and round 4)
+# loads (1/5/15 min) before -> after, rc, quiet (round quiet and the 1-minute load before < 3.5):
+round 1: 3.17 5.11 4.37 -> 3.17 5.11 4.37; rc 0; quiet
+round 2: 2.81 4.29 4.16 -> 2.81 4.29 4.16; rc 0; quiet
+round 3: 2.71 3.70 3.96 -> 2.71 3.70 3.96; rc 0; quiet
+round 4: 2.81 3.38 3.80 -> 2.81 3.38 3.80; rc 0; quiet
+round 5: 2.81 3.24 3.70 -> 2.81 3.24 3.70; rc 0; quiet
+# per round (p99 / longest / median, us; extra)
+r1 1 slot(s) 63 images r0             1655.3 / - / -; written 1; line 6944
+r1 1 slot(s) 63 images r1             7.4 / - / -; written 0; line 868
+r1 1 slot(s) 63 images r2             0.2 / - / -; written 0; line 868
+r1 1 slot(s) 63 images r3             3183.8 / - / -; written 1; line 6944
+r1 1 slot(s) 63 images r4             217.7 / - / -; written 0; line 6944
+r1 1 slot(s) 63 images r5             0.2 / - / -; written 0; line 868
+r1 1 slot(s) 63 images r6             0.5 / - / -; written 0; line 868
+r1 8 slot(s) 0 images r0              3.0 / - / -; written 1; line 6944
+r1 8 slot(s) 0 images r1              2.3 / - / -; written 0; line 868
+r1 8 slot(s) 0 images r2              0.2 / - / -; written 0; line 868
+r1 8 slot(s) 0 images r3              243.2 / - / -; written 1; line 6944
+r1 8 slot(s) 0 images r4              2593.5 / - / -; written 0; line 6944
+r1 8 slot(s) 0 images r5              0.7 / - / -; written 0; line 868
+r1 8 slot(s) 0 images r6              0.5 / - / -; written 0; line 868
+r2 1 slot(s) 63 images r0             1639.1 / - / -; written 1; line 6944
+r2 1 slot(s) 63 images r1             8.7 / - / -; written 0; line 868
+r2 1 slot(s) 63 images r2             0.2 / - / -; written 0; line 868
+r2 1 slot(s) 63 images r3             3238.3 / - / -; written 1; line 6944
+r2 1 slot(s) 63 images r4             230.6 / - / -; written 0; line 6944
+r2 1 slot(s) 63 images r5             0.3 / - / -; written 0; line 868
+r2 1 slot(s) 63 images r6             0.4 / - / -; written 0; line 868
+r2 8 slot(s) 0 images r0              2.7 / - / -; written 1; line 6944
+r2 8 slot(s) 0 images r1              1.8 / - / -; written 0; line 868
+r2 8 slot(s) 0 images r2              0.2 / - / -; written 0; line 868
+r2 8 slot(s) 0 images r3              272.2 / - / -; written 1; line 6944
+r2 8 slot(s) 0 images r4              2687.9 / - / -; written 0; line 6944
+r2 8 slot(s) 0 images r5              0.3 / - / -; written 0; line 868
+r2 8 slot(s) 0 images r6              0.9 / - / -; written 0; line 868
+r3 1 slot(s) 63 images r0             1816.7 / - / -; written 1; line 6944
+r3 1 slot(s) 63 images r1             7.6 / - / -; written 0; line 868
+r3 1 slot(s) 63 images r2             0.3 / - / -; written 0; line 868
+r3 1 slot(s) 63 images r3             3181.3 / - / -; written 1; line 6944
+r3 1 slot(s) 63 images r4             225.6 / - / -; written 0; line 6944
+r3 1 slot(s) 63 images r5             0.3 / - / -; written 0; line 868
+r3 1 slot(s) 63 images r6             1.0 / - / -; written 0; line 868
+r3 8 slot(s) 0 images r0              3.3 / - / -; written 1; line 6944
+r3 8 slot(s) 0 images r1              2.3 / - / -; written 0; line 868
+r3 8 slot(s) 0 images r2              0.2 / - / -; written 0; line 868
+r3 8 slot(s) 0 images r3              207.2 / - / -; written 1; line 6944
+r3 8 slot(s) 0 images r4              2610.6 / - / -; written 0; line 6944
+r3 8 slot(s) 0 images r5              0.2 / - / -; written 0; line 868
+r3 8 slot(s) 0 images r6              1.0 / - / -; written 0; line 868
+r4 1 slot(s) 63 images r0             1601.0 / - / -; written 1; line 6944
+r4 1 slot(s) 63 images r1             7.8 / - / -; written 0; line 868
+r4 1 slot(s) 63 images r2             0.2 / - / -; written 0; line 868
+r4 1 slot(s) 63 images r3             3154.9 / - / -; written 1; line 6944
+r4 1 slot(s) 63 images r4             240.5 / - / -; written 0; line 6944
+r4 1 slot(s) 63 images r5             0.3 / - / -; written 0; line 868
+r4 1 slot(s) 63 images r6             1.0 / - / -; written 0; line 868
+r4 8 slot(s) 0 images r0              3.1 / - / -; written 1; line 6944
+r4 8 slot(s) 0 images r1              2.3 / - / -; written 0; line 868
+r4 8 slot(s) 0 images r2              0.2 / - / -; written 0; line 868
+r4 8 slot(s) 0 images r3              254.3 / - / -; written 1; line 6944
+r4 8 slot(s) 0 images r4              2508.6 / - / -; written 0; line 6944
+r4 8 slot(s) 0 images r5              0.4 / - / -; written 0; line 868
+r4 8 slot(s) 0 images r6              0.6 / - / -; written 0; line 868
+r5 1 slot(s) 63 images r0             1949.3 / - / -; written 1; line 6944
+r5 1 slot(s) 63 images r1             7.2 / - / -; written 0; line 868
+r5 1 slot(s) 63 images r2             0.2 / - / -; written 0; line 868
+r5 1 slot(s) 63 images r3             3395.8 / - / -; written 1; line 6944
+r5 1 slot(s) 63 images r4             218.9 / - / -; written 0; line 6944
+r5 1 slot(s) 63 images r5             0.3 / - / -; written 0; line 868
+r5 1 slot(s) 63 images r6             0.5 / - / -; written 0; line 868
+r5 8 slot(s) 0 images r0              3.6 / - / -; written 1; line 6944
+r5 8 slot(s) 0 images r1              2.2 / - / -; written 0; line 868
+r5 8 slot(s) 0 images r2              0.2 / - / -; written 0; line 868
+r5 8 slot(s) 0 images r3              219.0 / - / -; written 1; line 6944
+r5 8 slot(s) 0 images r4              2856.2 / - / -; written 0; line 6944
+r5 8 slot(s) 0 images r5              0.7 / - / -; written 0; line 868
+r5 8 slot(s) 0 images r6              0.6 / - / -; written 0; line 868
+# scatter over the 5 runs: p99 min / median / max; longest min / median / max (us); verdict
+1 slot(s) 63 images r0                p99 1601.0 / 1655.3 / 1949.3; longest -; PASS 5/5 (<= 6944 us)
+1 slot(s) 63 images r1                p99 7.2 / 7.6 / 8.7; longest -; PASS 5/5 (<= 868 us)
+1 slot(s) 63 images r2                p99 0.2 / 0.2 / 0.3; longest -; PASS 5/5 (<= 868 us)
+1 slot(s) 63 images r3                p99 3154.9 / 3183.8 / 3395.8; longest -; PASS 5/5 (<= 6944 us)
+1 slot(s) 63 images r4                p99 217.7 / 225.6 / 240.5; longest -; PASS 5/5 (<= 6944 us)
+1 slot(s) 63 images r5                p99 0.2 / 0.3 / 0.3; longest -; PASS 5/5 (<= 868 us)
+1 slot(s) 63 images r6                p99 0.4 / 0.5 / 1.0; longest -; PASS 5/5 (<= 868 us)
+8 slot(s) 0 images r0                 p99 2.7 / 3.1 / 3.6; longest -; PASS 5/5 (<= 6944 us)
+8 slot(s) 0 images r1                 p99 1.8 / 2.3 / 2.3; longest -; PASS 5/5 (<= 868 us)
+8 slot(s) 0 images r2                 p99 0.2 / 0.2 / 0.2; longest -; PASS 5/5 (<= 868 us)
+8 slot(s) 0 images r3                 p99 207.2 / 243.2 / 272.2; longest -; PASS 5/5 (<= 6944 us)
+8 slot(s) 0 images r4                 p99 2508.6 / 2610.6 / 2856.2; longest -; PASS 5/5 (<= 6944 us)
+8 slot(s) 0 images r5                 p99 0.2 / 0.4 / 0.7; longest -; PASS 5/5 (<= 868 us)
+8 slot(s) 0 images r6                 p99 0.5 / 0.6 / 1.0; longest -; PASS 5/5 (<= 868 us)
+
+## koke-ui tests/layout.rs::deep_nesting_lays_out_within_the_frames_share
+# line: 870 us on p99
+# loads (1/5/15 min) before -> after, rc, quiet (round quiet and the 1-minute load before < 3.5):
+round 1: 3.17 5.11 4.37 -> 3.17 5.11 4.37; rc 0; quiet
+round 2: 2.81 4.29 4.16 -> 2.81 4.29 4.16; rc 0; quiet
+round 3: 2.66 3.67 3.95 -> 2.66 3.67 3.95; rc 0; quiet
+round 4: 2.81 3.38 3.80 -> 2.81 3.38 3.80; rc 0; quiet
+round 5: 2.81 3.24 3.70 -> 2.81 3.24 3.70; rc 0; quiet
+# per round (p99 / longest / median, us; extra)
+r1 16 columns                         24.6 / 33.7 / -
+r1 63 growing columns                 83.5 / 113.4 / -
+r1 4 x 63 alternating, growing        664.7 / 731.9 / -
+r1 chains of 7 with texts at the bound 615.1 / 693.0 / -
+r2 16 columns                         18.4 / 22.3 / -
+r2 63 growing columns                 79.1 / 80.7 / -
+r2 4 x 63 alternating, growing        678.8 / 830.1 / -
+r2 chains of 7 with texts at the bound 586.1 / 594.2 / -
+r3 16 columns                         30.0 / 61.8 / -
+r3 63 growing columns                 100.8 / 125.3 / -
+r3 4 x 63 alternating, growing        754.3 / 854.7 / -
+r3 chains of 7 with texts at the bound 650.4 / 669.3 / -
+r4 16 columns                         17.9 / 20.7 / -
+r4 63 growing columns                 76.2 / 78.6 / -
+r4 4 x 63 alternating, growing        694.7 / 800.3 / -
+r4 chains of 7 with texts at the bound 584.1 / 618.4 / -
+r5 16 columns                         18.3 / 20.1 / -
+r5 63 growing columns                 78.0 / 107.7 / -
+r5 4 x 63 alternating, growing        674.0 / 794.7 / -
+r5 chains of 7 with texts at the bound 586.2 / 742.0 / -
+# scatter over the 5 runs: p99 min / median / max; longest min / median / max (us); verdict
+16 columns                            p99 17.9 / 18.4 / 30.0; longest 20.1 / 22.3 / 61.8; PASS 5/5 (<= 870 us)
+63 growing columns                    p99 76.2 / 79.1 / 100.8; longest 78.6 / 107.7 / 125.3; PASS 5/5 (<= 870 us)
+4 x 63 alternating, growing           p99 664.7 / 678.8 / 754.3; longest 731.9 / 800.3 / 854.7; PASS 5/5 (<= 870 us)
+chains of 7 with texts at the bound   p99 584.1 / 586.2 / 650.4; longest 594.2 / 669.3 / 742.0; PASS 5/5 (<= 870 us)
+
+## kokewm-core app::ui::layouts::tests::a_tree_of_256_nodes_lays_out_in_the_loop_within_its_share
+# line: 870 us on p99
+# loads (1/5/15 min) before -> after, rc, quiet (round quiet and the 1-minute load before < 3.5):
+round 1: 3.17 5.11 4.37 -> 3.08 5.05 4.36; rc 0; quiet
+round 2: 2.83 4.27 4.16 -> 2.83 4.27 4.16; rc 0; quiet
+round 3: 2.66 3.67 3.95 -> 2.66 3.67 3.95; rc 0; quiet
+round 4: 2.81 3.38 3.80 -> 2.81 3.38 3.80; rc 0; quiet
+round 5: 2.81 3.24 3.70 -> 2.74 3.22 3.69; rc 0; quiet
+# per round (p99 / longest / median, us; extra)
+r1 skewed                             260.6 / 303.0 / -
+r1 wrapped                            677.9 / 782.3 / -
+r1 texts                              281.9 / 316.2 / -
+r2 skewed                             282.0 / 294.6 / -
+r2 wrapped                            669.3 / 696.1 / -
+r2 texts                              280.0 / 296.7 / -
+r3 skewed                             258.6 / 266.8 / -
+r3 wrapped                            694.8 / 702.5 / -
+r3 texts                              279.1 / 281.8 / -
+r4 skewed                             363.1 / 442.0 / -
+r4 wrapped                            674.3 / 719.0 / -
+r4 texts                              280.9 / 352.9 / -
+r5 skewed                             258.4 / 292.9 / -
+r5 wrapped                            694.4 / 921.4 / -
+r5 texts                              314.2 / 358.3 / -
+# scatter over the 5 runs: p99 min / median / max; longest min / median / max (us); verdict
+skewed                                p99 258.4 / 260.6 / 363.1; longest 266.8 / 294.6 / 442.0; PASS 5/5 (<= 870 us)
+wrapped                               p99 669.3 / 677.9 / 694.8; longest 696.1 / 719.0 / 921.4; PASS 5/5 (<= 870 us)
+texts                                 p99 279.1 / 280.9 / 314.2; longest 281.8 / 316.2 / 358.3; PASS 5/5 (<= 870 us)
+
+## kokewm-core app::ui::windows::tests::publish_budget::a_largest_tree_publication_stays_within_the_loop_s_ui_share
+# line: 500 us on p99 and longest
+# loads (1/5/15 min) before -> after, rc, quiet (round quiet and the 1-minute load before < 3.5):
+round 1: 3.08 5.05 4.36 -> 2.99 5.00 4.34; rc 0; quiet
+round 2: 2.83 4.27 4.16 -> 2.76 4.23 4.14; rc 0; quiet
+round 3: 2.66 3.67 3.95 -> 2.78 3.66 3.94; rc 0; quiet
+round 4: 2.83 3.37 3.79 -> 2.76 3.35 3.78; rc 0; quiet
+round 5: 2.74 3.22 3.69 -> 2.68 3.20 3.68; rc 0; quiet
+# per round (p99 / longest / median, us; extra)
+r1 Bare                               7.2 / 23.4 / 2.6
+r1 Styled                             8.4 / 8.9 / 5.6
+r1 Cased                              5.9 / 6.0 / 3.1
+r1 Crowded                            7.9 / 9.4 / 3.3
+r2 Bare                               5.8 / 25.8 / 2.2
+r2 Styled                             6.8 / 7.3 / 4.0
+r2 Cased                              5.5 / 5.7 / 2.5
+r2 Crowded                            5.5 / 6.5 / 2.4
+r3 Bare                               5.0 / 24.2 / 2.7
+r3 Styled                             6.6 / 6.8 / 4.1
+r3 Cased                              5.3 / 5.4 / 2.7
+r3 Crowded                            7.8 / 8.7 / 3.4
+r4 Bare                               23.9 / 33.2 / 3.8
+r4 Styled                             8.4 / 10.3 / 6.0
+r4 Cased                              8.5 / 9.3 / 4.4
+r4 Crowded                            6.7 / 7.7 / 3.2
+r5 Bare                               6.7 / 24.5 / 3.0
+r5 Styled                             8.0 / 10.0 / 5.8
+r5 Cased                              8.7 / 9.3 / 4.3
+r5 Crowded                            6.6 / 7.1 / 3.0
+# scatter over the 5 runs: p99 min / median / max; longest min / median / max (us); verdict
+Bare                                  p99 5.0 / 6.7 / 23.9; longest 23.4 / 24.5 / 33.2; PASS 5/5 (<= 500 us)
+Styled                                p99 6.6 / 8.0 / 8.4; longest 6.8 / 8.9 / 10.3; PASS 5/5 (<= 500 us)
+Cased                                 p99 5.3 / 5.9 / 8.7; longest 5.4 / 6.0 / 9.3; PASS 5/5 (<= 500 us)
+Crowded                               p99 5.5 / 6.7 / 7.9; longest 6.5 / 7.7 / 9.4; PASS 5/5 (<= 500 us)
+
+## kokewm-core app::ui::drive::tests::ui_clock_budget::the_loop_s_ui_work_stays_within_its_share_on_the_ui_clock
+# line: 500 us on p99 and longest over the loops that are no exception
+# loads (1/5/15 min) before -> after, rc, quiet (round quiet and the 1-minute load before < 3.5):
+round 1: 2.99 5.00 4.34 -> 3.10 4.90 4.33; rc 101; quiet
+round 2: 2.78 4.21 4.14 -> 2.81 4.15 4.12; rc 101; quiet
+round 3: 2.78 3.66 3.94 -> 2.89 3.65 3.93; rc 101; quiet
+round 4: 2.76 3.35 3.78 -> 3.17 3.41 3.80; rc 101; quiet
+round 5: 2.79 3.22 3.68 -> 2.88 3.22 3.67; rc 101; quiet
+# per round (p99 / longest / median, us; extra)
+r1 Bare x1                            179.3 / 398.0 / 23.8; exc 0, rests 0; every loop p99 179.3 longest 398.0 median 23.8
+r1 Bare x8                            324.9 / 343.5 / 118.8; exc 0, rests 0; every loop p99 324.9 longest 343.5 median 118.8
+r1 Styled x1                          36.7 / 61.4 / 20.5; exc 0, rests 0; every loop p99 36.7 longest 61.4 median 20.5
+r1 Styled x8                          147.0 / 215.7 / 118.3; exc 0, rests 0; every loop p99 147.0 longest 215.7 median 118.3
+r1 Cased x1                           33.2 / 37.8 / 20.5; exc 0, rests 0; every loop p99 33.2 longest 37.8 median 20.5
+r1 Cased x8                           143.2 / 200.6 / 121.0; exc 0, rests 0; every loop p99 143.2 longest 200.6 median 121.0
+r1 Crowded x1                         61.6 / 86.7 / 25.3; exc 0, rests 0; every loop p99 61.6 longest 86.7 median 25.3
+r1 Crowded x8                         142.8 / 180.4 / 119.1; exc 0, rests 0; every loop p99 142.8 longest 180.4 median 119.1
+r1 Loop tree 256 x1                   398.5 / 479.9 / 319.7; exc 50, rests 0; every loop p99 635.0 longest 657.3 median 321.2
+r1 Loop tree 256 x8                   735.6 / 749.5 / 623.8; exc 14, rests 0; every loop p99 899.5 longest 963.5 median 623.9
+r2 Bare x1                            180.9 / 384.2 / 22.3; exc 0, rests 0; every loop p99 180.9 longest 384.2 median 22.3
+r2 Bare x8                            309.0 / 335.6 / 116.6; exc 0, rests 0; every loop p99 309.0 longest 335.6 median 116.6
+r2 Styled x1                          34.5 / 45.6 / 20.7; exc 0, rests 0; every loop p99 34.5 longest 45.6 median 20.7
+r2 Styled x8                          147.7 / 171.7 / 119.9; exc 0, rests 0; every loop p99 147.7 longest 171.7 median 119.9
+r2 Cased x1                           32.6 / 38.8 / 20.6; exc 0, rests 0; every loop p99 32.6 longest 38.8 median 20.6
+r2 Cased x8                           149.7 / 172.8 / 122.6; exc 0, rests 0; every loop p99 149.7 longest 172.8 median 122.6
+r2 Crowded x1                         32.9 / 75.9 / 20.7; exc 0, rests 0; every loop p99 32.9 longest 75.9 median 20.7
+r2 Crowded x8                         138.0 / 165.0 / 118.5; exc 0, rests 0; every loop p99 138.0 longest 165.0 median 118.5
+r2 Loop tree 256 x1                   373.2 / 408.3 / 319.0; exc 50, rests 0; every loop p99 639.6 longest 716.5 median 321.7
+r2 Loop tree 256 x8                   748.9 / 804.7 / 633.0; exc 14, rests 0; every loop p99 926.6 longest 1129.6 median 633.0
+r3 Bare x1                            433.2 / 549.0 / 21.6; exc 0, rests 0; every loop p99 433.2 longest 549.0 median 21.6
+r3 Bare x8                            158.9 / 299.7 / 117.8; exc 0, rests 0; every loop p99 158.9 longest 299.7 median 117.8
+r3 Styled x1                          42.3 / 54.8 / 21.3; exc 0, rests 0; every loop p99 42.3 longest 54.8 median 21.3
+r3 Styled x8                          159.1 / 283.3 / 120.8; exc 0, rests 0; every loop p99 159.1 longest 283.3 median 120.8
+r3 Cased x1                           34.3 / 54.1 / 20.0; exc 0, rests 0; every loop p99 34.3 longest 54.1 median 20.0
+r3 Cased x8                           159.1 / 191.8 / 118.1; exc 0, rests 0; every loop p99 159.1 longest 191.8 median 118.1
+r3 Crowded x1                         46.8 / 75.7 / 20.9; exc 0, rests 0; every loop p99 46.8 longest 75.7 median 20.9
+r3 Crowded x8                         146.8 / 186.8 / 119.7; exc 0, rests 0; every loop p99 146.8 longest 186.8 median 119.7
+r3 Loop tree 256 x1                   345.7 / 366.4 / 315.7; exc 50, rests 0; every loop p99 628.3 longest 643.5 median 316.8
+r3 Loop tree 256 x8                   674.5 / 699.1 / 619.3; exc 14, rests 0; every loop p99 891.9 longest 916.4 median 619.2
+r4 Bare x1                            295.7 / 585.9 / 20.7; exc 0, rests 0; every loop p99 295.7 longest 585.9 median 20.7
+r4 Bare x8                            152.1 / 220.5 / 115.6; exc 0, rests 0; every loop p99 152.1 longest 220.5 median 115.6
+r4 Styled x1                          34.6 / 48.7 / 21.3; exc 0, rests 0; every loop p99 34.6 longest 48.7 median 21.3
+r4 Styled x8                          169.3 / 180.8 / 122.6; exc 0, rests 0; every loop p99 169.3 longest 180.8 median 122.6
+r4 Cased x1                           33.0 / 39.7 / 20.5; exc 0, rests 0; every loop p99 33.0 longest 39.7 median 20.5
+r4 Cased x8                           132.1 / 153.8 / 117.5; exc 0, rests 0; every loop p99 132.1 longest 153.8 median 117.5
+r4 Crowded x1                         49.9 / 72.5 / 20.5; exc 0, rests 0; every loop p99 49.9 longest 72.5 median 20.5
+r4 Crowded x8                         133.3 / 169.6 / 118.7; exc 0, rests 0; every loop p99 133.3 longest 169.6 median 118.7
+r4 Loop tree 256 x1                   363.0 / 409.2 / 314.2; exc 51, rests 0; every loop p99 634.6 longest 677.8 median 315.3
+r4 Loop tree 256 x8                   662.5 / 692.4 / 623.9; exc 14, rests 0; every loop p99 903.1 longest 935.5 median 623.9
+r5 Bare x1                            185.6 / 271.1 / 24.2; exc 0, rests 0; every loop p99 185.6 longest 271.1 median 24.2
+r5 Bare x8                            327.5 / 349.3 / 117.7; exc 0, rests 0; every loop p99 327.5 longest 349.3 median 117.7
+r5 Styled x1                          37.2 / 66.1 / 20.4; exc 0, rests 0; every loop p99 37.2 longest 66.1 median 20.4
+r5 Styled x8                          134.9 / 139.5 / 118.2; exc 0, rests 0; every loop p99 134.9 longest 139.5 median 118.2
+r5 Cased x1                           35.5 / 65.4 / 20.4; exc 0, rests 0; every loop p99 35.5 longest 65.4 median 20.4
+r5 Cased x8                           138.4 / 233.0 / 117.5; exc 0, rests 0; every loop p99 138.4 longest 233.0 median 117.5
+r5 Crowded x1                         43.4 / 127.9 / 24.0; exc 0, rests 0; every loop p99 43.4 longest 127.9 median 24.0
+r5 Crowded x8                         147.9 / 198.9 / 118.7; exc 0, rests 0; every loop p99 147.9 longest 198.9 median 118.7
+r5 Loop tree 256 x1                   350.8 / 361.1 / 315.1; exc 50, rests 0; every loop p99 622.5 longest 640.5 median 316.4
+r5 Loop tree 256 x8                   698.6 / 706.6 / 629.2; exc 15, rests 0; every loop p99 908.2 longest 911.3 median 629.2
+# scatter over the 5 runs: p99 min / median / max; longest min / median / max (us); verdict
+Bare x1                               p99 179.3 / 185.6 / 433.2; longest 271.1 / 398.0 / 585.9; FAIL in 2/5 (rounds 3,4; line 500 us)
+Bare x8                               p99 152.1 / 309.0 / 327.5; longest 220.5 / 335.6 / 349.3; PASS 5/5 (<= 500 us)
+Styled x1                             p99 34.5 / 36.7 / 42.3; longest 45.6 / 54.8 / 66.1; PASS 5/5 (<= 500 us)
+Styled x8                             p99 134.9 / 147.7 / 169.3; longest 139.5 / 180.8 / 283.3; PASS 5/5 (<= 500 us)
+Cased x1                              p99 32.6 / 33.2 / 35.5; longest 37.8 / 39.7 / 65.4; PASS 5/5 (<= 500 us)
+Cased x8                              p99 132.1 / 143.2 / 159.1; longest 153.8 / 191.8 / 233.0; PASS 5/5 (<= 500 us)
+Crowded x1                            p99 32.9 / 46.8 / 61.6; longest 72.5 / 75.9 / 127.9; PASS 5/5 (<= 500 us)
+Crowded x8                            p99 133.3 / 142.8 / 147.9; longest 165.0 / 180.4 / 198.9; PASS 5/5 (<= 500 us)
+Loop tree 256 x1                      p99 345.7 / 363.0 / 398.5; longest 361.1 / 408.3 / 479.9; PASS 5/5 (<= 500 us)
+Loop tree 256 x8                      p99 662.5 / 698.6 / 748.9; longest 692.4 / 706.6 / 804.7; FAIL in 5/5 (rounds 1,2,3,4,5; line 500 us)
+
+## kokewm-core app::ui::windows::tests::real_measure_budget::installs_and_publications_on_real_measures_stay_within_the_loop_s_ui_share
+# line: 500 us on p99 and longest
+# loads (1/5/15 min) before -> after, rc, quiet (round quiet and the 1-minute load before < 3.5):
+round 1: 3.10 4.90 4.33 -> 3.01 4.86 4.31; rc 0; quiet
+round 2: 2.81 4.15 4.12 -> 2.83 4.13 4.11; rc 0; quiet
+round 3: 2.89 3.65 3.93 -> 2.82 3.62 3.92; rc 0; quiet
+round 4: 3.08 3.39 3.79 -> 3.08 3.39 3.79; rc 0; quiet
+round 5: 2.88 3.22 3.67 -> 2.81 3.20 3.67; rc 0; quiet
+# per round (p99 / longest / median, us; extra)
+r1 Bare x1                            57.5 / 173.4 / 13.5; exc 0, notes 263
+r1 Bare x8                            80.6 / 98.1 / 63.6; exc 0, notes 277
+r1 Styled x1                          30.5 / 41.9 / 12.9; exc 0, notes 239
+r1 Styled x8                          104.2 / 109.0 / 64.4; exc 0, notes 245
+r1 Cased x1                           46.1 / 63.6 / 12.9; exc 0, notes 244
+r1 Cased x8                           83.0 / 165.4 / 66.1; exc 0, notes 245
+r1 Crowded x1                         55.3 / 156.0 / 13.1; exc 0, notes 273
+r1 Crowded x8                         94.2 / 272.5 / 69.3; exc 0, notes 237
+r2 Bare x1                            54.0 / 70.9 / 13.1; exc 0, notes 238
+r2 Bare x8                            80.6 / 97.3 / 64.2; exc 0, notes 290
+r2 Styled x1                          37.9 / 117.3 / 12.7; exc 0, notes 235
+r2 Styled x8                          83.7 / 210.0 / 63.7; exc 0, notes 231
+r2 Cased x1                           66.7 / 87.9 / 13.7; exc 0, notes 244
+r2 Cased x8                           90.1 / 104.1 / 66.8; exc 0, notes 245
+r2 Crowded x1                         62.8 / 83.8 / 15.6; exc 0, notes 237
+r2 Crowded x8                         90.5 / 155.1 / 64.0; exc 0, notes 233
+r3 Bare x1                            53.5 / 67.6 / 12.7; exc 0, notes 260
+r3 Bare x8                            86.4 / 96.8 / 64.8; exc 0, notes 277
+r3 Styled x1                          33.8 / 43.7 / 14.6; exc 0, notes 231
+r3 Styled x8                          112.6 / 177.2 / 65.7; exc 0, notes 236
+r3 Cased x1                           40.3 / 61.5 / 12.6; exc 0, notes 249
+r3 Cased x8                           89.5 / 97.8 / 64.5; exc 0, notes 255
+r3 Crowded x1                         55.1 / 93.6 / 13.4; exc 0, notes 253
+r3 Crowded x8                         99.7 / 171.1 / 64.6; exc 0, notes 248
+r4 Bare x1                            58.7 / 83.7 / 16.8; exc 0, notes 246
+r4 Bare x8                            82.5 / 111.4 / 63.5; exc 0, notes 293
+r4 Styled x1                          30.2 / 74.8 / 12.6; exc 0, notes 237
+r4 Styled x8                          88.9 / 222.9 / 63.4; exc 0, notes 242
+r4 Cased x1                           30.2 / 71.7 / 12.6; exc 0, notes 263
+r4 Cased x8                           91.4 / 204.3 / 65.7; exc 0, notes 248
+r4 Crowded x1                         61.2 / 75.2 / 14.1; exc 0, notes 250
+r4 Crowded x8                         92.1 / 109.7 / 64.7; exc 0, notes 248
+r5 Bare x1                            47.1 / 63.3 / 13.0; exc 0, notes 259
+r5 Bare x8                            85.6 / 111.7 / 64.4; exc 0, notes 295
+r5 Styled x1                          41.6 / 47.7 / 14.2; exc 0, notes 235
+r5 Styled x8                          87.1 / 150.8 / 63.9; exc 0, notes 232
+r5 Cased x1                           57.2 / 106.9 / 12.9; exc 0, notes 237
+r5 Cased x8                           82.6 / 97.2 / 63.5; exc 0, notes 243
+r5 Crowded x1                         49.0 / 76.9 / 12.7; exc 0, notes 262
+r5 Crowded x8                         109.7 / 132.6 / 67.8; exc 0, notes 238
+# scatter over the 5 runs: p99 min / median / max; longest min / median / max (us); verdict
+Bare x1                               p99 47.1 / 54.0 / 58.7; longest 63.3 / 70.9 / 173.4; PASS 5/5 (<= 500 us)
+Bare x8                               p99 80.6 / 82.5 / 86.4; longest 96.8 / 98.1 / 111.7; PASS 5/5 (<= 500 us)
+Styled x1                             p99 30.2 / 33.8 / 41.6; longest 41.9 / 47.7 / 117.3; PASS 5/5 (<= 500 us)
+Styled x8                             p99 83.7 / 88.9 / 112.6; longest 109.0 / 177.2 / 222.9; PASS 5/5 (<= 500 us)
+Cased x1                              p99 30.2 / 46.1 / 66.7; longest 61.5 / 71.7 / 106.9; PASS 5/5 (<= 500 us)
+Cased x8                              p99 82.6 / 89.5 / 91.4; longest 97.2 / 104.1 / 204.3; PASS 5/5 (<= 500 us)
+Crowded x1                            p99 49.0 / 55.3 / 62.8; longest 75.2 / 83.8 / 156.0; PASS 5/5 (<= 500 us)
+Crowded x8                            p99 90.5 / 94.2 / 109.7; longest 109.7 / 155.1 / 272.5; PASS 5/5 (<= 500 us)
+
+## kokewm-core app::ui::windows::tests::publish_budget::a_switch_from_the_largest_tree_to_a_frame_tree_is_measured_on_the_ui_clock
+# line: a record (J-5743); no line
+# loads (1/5/15 min) before -> after, rc, quiet (round quiet and the 1-minute load before < 3.5):
+round 1: 3.01 4.86 4.31 -> 3.01 4.79 4.30; rc 0; quiet
+round 2: 2.83 4.13 4.11 -> 2.70 4.06 4.09; rc 0; quiet
+round 3: 2.82 3.62 3.92 -> 2.70 3.56 3.90; rc 0; quiet
+round 4: 2.99 3.37 3.78 -> 3.21 3.40 3.79; rc 0; quiet
+round 5: 2.81 3.20 3.67 -> 2.84 3.19 3.66; rc 0; quiet
+# per round (p99 / longest / median, us; extra)
+r1 Bare                               474.7 / 543.4 / 373.9; over 500 us: 1/200
+r1 Styled                             458.8 / 475.9 / 383.0; over 500 us: 0/200
+r1 Cased                              479.7 / 557.4 / 387.1; over 500 us: 1/200
+r1 Crowded                            514.6 / 551.9 / 391.4; over 500 us: 2/200
+r2 Bare                               487.6 / 492.1 / 367.7; over 500 us: 0/200
+r2 Styled                             456.6 / 548.0 / 375.4; over 500 us: 1/200
+r2 Cased                              434.4 / 478.1 / 379.7; over 500 us: 0/200
+r2 Crowded                            481.3 / 492.4 / 374.1; over 500 us: 0/200
+r3 Bare                               462.1 / 468.6 / 384.6; over 500 us: 0/200
+r3 Styled                             458.7 / 528.3 / 381.2; over 500 us: 1/200
+r3 Cased                              474.9 / 504.8 / 396.2; over 500 us: 1/200
+r3 Crowded                            440.1 / 445.2 / 375.0; over 500 us: 0/200
+r4 Bare                               498.5 / 509.4 / 368.0; over 500 us: 1/200
+r4 Styled                             449.9 / 561.5 / 375.6; over 500 us: 1/200
+r4 Cased                              456.4 / 460.5 / 379.5; over 500 us: 0/200
+r4 Crowded                            464.8 / 497.6 / 366.4; over 500 us: 0/200
+r5 Bare                               475.9 / 478.5 / 375.8; over 500 us: 0/200
+r5 Styled                             515.8 / 606.3 / 378.1; over 500 us: 3/200
+r5 Cased                              645.1 / 697.3 / 380.1; over 500 us: 2/200
+r5 Crowded                            481.3 / 487.9 / 377.0; over 500 us: 0/200
+# scatter over the 5 runs: p99 min / median / max; longest min / median / max (us); verdict
+Bare                                  p99 462.1 / 475.9 / 498.5; longest 468.6 / 492.1 / 543.4; record
+Styled                                p99 449.9 / 458.7 / 515.8; longest 475.9 / 548.0 / 606.3; record
+Cased                                 p99 434.4 / 474.9 / 645.1; longest 460.5 / 504.8 / 697.3; record
+Crowded                               p99 440.1 / 481.3 / 514.6; longest 445.2 / 492.4 / 551.9; record
+
+## kokewm-core app::ui::windows::tests::drop_cost::the_largest_tree_s_last_drop_on_the_main_thread_is_measured
+# line: a record (J-5721); no line
+# loads (1/5/15 min) before -> after, rc, quiet (round quiet and the 1-minute load before < 3.5):
+round 1: 3.01 4.79 4.30 -> 2.85 4.70 4.27; rc 0; quiet
+round 2: 2.70 4.06 4.09 -> 2.59 3.99 4.07; rc 0; quiet
+round 3: 2.70 3.56 3.90 -> 2.66 3.53 3.88; rc 0; quiet
+round 4: 3.21 3.40 3.79 -> 3.20 3.40 3.78; rc 0; quiet
+round 5: 2.84 3.19 3.66 -> 2.79 3.17 3.64; rc 0; quiet
+# per round (p99 / longest / median, us; extra)
+r1 Bare                               - / 181.0 / 126.0; parts median 175.2 longest 487.8
+r1 Styled                             - / 293.7 / 207.3; parts median 242.4 longest 690.3
+r1 Cased                              - / 1082.7 / 391.5; parts median 300.8 longest 620.0
+r1 Crowded                            - / 5587.0 / 4052.1; parts median 291.1 longest 593.9
+r2 Bare                               - / 221.1 / 127.5; parts median 168.7 longest 441.4
+r2 Styled                             - / 270.5 / 205.4; parts median 230.6 longest 416.2
+r2 Cased                              - / 1043.2 / 646.3; parts median 215.0 longest 359.4
+r2 Crowded                            - / 5521.6 / 4036.7; parts median 389.6 longest 585.1
+r3 Bare                               - / 159.7 / 129.8; parts median 184.5 longest 420.9
+r3 Styled                             - / 358.6 / 261.3; parts median 247.5 longest 402.7
+r3 Cased                              - / 802.4 / 373.1; parts median 233.0 longest 369.2
+r3 Crowded                            - / 5923.3 / 4110.6; parts median 295.1 longest 549.1
+r4 Bare                               - / 221.7 / 128.4; parts median 183.6 longest 453.0
+r4 Styled                             - / 393.7 / 204.8; parts median 233.2 longest 315.1
+r4 Cased                              - / 687.4 / 400.9; parts median 226.9 longest 395.6
+r4 Crowded                            - / 5057.1 / 4142.8; parts median 303.0 longest 778.1
+r5 Bare                               - / 198.1 / 140.9; parts median 198.6 longest 524.0
+r5 Styled                             - / 451.3 / 241.5; parts median 250.9 longest 802.2
+r5 Cased                              - / 713.0 / 405.9; parts median 304.4 longest 559.0
+r5 Crowded                            - / 5962.1 / 4214.2; parts median 314.7 longest 603.1
+# scatter over the 5 runs: p99 min / median / max; longest min / median / max (us); verdict
+Bare                                  p99 -; longest 159.7 / 198.1 / 221.7; record
+Styled                                p99 -; longest 270.5 / 358.6 / 451.3; record
+Cased                                 p99 -; longest 687.4 / 802.4 / 1082.7; record
+Crowded                               p99 -; longest 5057.1 / 5587.0 / 5962.1; record
+
+## verdicts
+1-largest_tree Bare Resize: PASS 5/5 (<= 868 us)
+1-largest_tree Bare Pointer: PASS 5/5 (<= 868 us)
+1-largest_tree Styled Resize: PASS 5/5 (<= 868 us)
+1-largest_tree Styled Pointer: PASS 5/5 (<= 868 us)
+1-largest_tree Cased Resize: PASS 5/5 (<= 868 us)
+1-largest_tree Cased Pointer: PASS 5/5 (<= 868 us)
+1-largest_tree Crowded Resize: PASS 5/5 (<= 868 us)
+1-largest_tree Crowded Pointer: PASS 5/5 (<= 868 us)
+2-install Bare x1: PASS 5/5 (<= 868 us)
+2-install Bare x8: PASS 5/5 (<= 868 us)
+2-install Styled x1: PASS 5/5 (<= 868 us)
+2-install Styled x8: PASS 5/5 (<= 868 us)
+2-install Cased x1: PASS 5/5 (<= 868 us)
+2-install Cased x8: PASS 5/5 (<= 868 us)
+2-install Crowded x1: PASS 5/5 (<= 868 us)
+2-install Crowded x8: PASS 5/5 (<= 868 us)
+3-poll 1 slot(s) 63 images r0: PASS 5/5 (<= 6944 us)
+3-poll 1 slot(s) 63 images r1: PASS 5/5 (<= 868 us)
+3-poll 1 slot(s) 63 images r2: PASS 5/5 (<= 868 us)
+3-poll 1 slot(s) 63 images r3: PASS 5/5 (<= 6944 us)
+3-poll 1 slot(s) 63 images r4: PASS 5/5 (<= 6944 us)
+3-poll 1 slot(s) 63 images r5: PASS 5/5 (<= 868 us)
+3-poll 1 slot(s) 63 images r6: PASS 5/5 (<= 868 us)
+3-poll 8 slot(s) 0 images r0: PASS 5/5 (<= 6944 us)
+3-poll 8 slot(s) 0 images r1: PASS 5/5 (<= 868 us)
+3-poll 8 slot(s) 0 images r2: PASS 5/5 (<= 868 us)
+3-poll 8 slot(s) 0 images r3: PASS 5/5 (<= 6944 us)
+3-poll 8 slot(s) 0 images r4: PASS 5/5 (<= 6944 us)
+3-poll 8 slot(s) 0 images r5: PASS 5/5 (<= 868 us)
+3-poll 8 slot(s) 0 images r6: PASS 5/5 (<= 868 us)
+4-deep_nesting 16 columns: PASS 5/5 (<= 870 us)
+4-deep_nesting 63 growing columns: PASS 5/5 (<= 870 us)
+4-deep_nesting 4 x 63 alternating, growing: PASS 5/5 (<= 870 us)
+4-deep_nesting chains of 7 with texts at the bound: PASS 5/5 (<= 870 us)
+5-u5_256 skewed: PASS 5/5 (<= 870 us)
+5-u5_256 wrapped: PASS 5/5 (<= 870 us)
+5-u5_256 texts: PASS 5/5 (<= 870 us)
+6-publish Bare: PASS 5/5 (<= 500 us)
+6-publish Styled: PASS 5/5 (<= 500 us)
+6-publish Cased: PASS 5/5 (<= 500 us)
+6-publish Crowded: PASS 5/5 (<= 500 us)
+7-ui_clock Bare x1: FAIL in 2/5 (rounds 3,4; line 500 us)
+7-ui_clock Bare x8: PASS 5/5 (<= 500 us)
+7-ui_clock Styled x1: PASS 5/5 (<= 500 us)
+7-ui_clock Styled x8: PASS 5/5 (<= 500 us)
+7-ui_clock Cased x1: PASS 5/5 (<= 500 us)
+7-ui_clock Cased x8: PASS 5/5 (<= 500 us)
+7-ui_clock Crowded x1: PASS 5/5 (<= 500 us)
+7-ui_clock Crowded x8: PASS 5/5 (<= 500 us)
+7-ui_clock Loop tree 256 x1: PASS 5/5 (<= 500 us)
+7-ui_clock Loop tree 256 x8: FAIL in 5/5 (rounds 1,2,3,4,5; line 500 us)
+8-real Bare x1: PASS 5/5 (<= 500 us)
+8-real Bare x8: PASS 5/5 (<= 500 us)
+8-real Styled x1: PASS 5/5 (<= 500 us)
+8-real Styled x8: PASS 5/5 (<= 500 us)
+8-real Cased x1: PASS 5/5 (<= 500 us)
+8-real Cased x8: PASS 5/5 (<= 500 us)
+8-real Crowded x1: PASS 5/5 (<= 500 us)
+8-real Crowded x8: PASS 5/5 (<= 500 us)
+
+## S2's budgets in Release (the round-2 head record's open point (v); judgment-log 97.6-97.8; J-5881)
+# the same child and samples as round 2 (policy/Koke.Policy.Tests Program: translate | measure N | deadline MS; the hostile samples of policy/Koke.Policy.Tests/Samples/Simulations/Hostile
+#   and the verifier's written ones kept outside git), now the Release build (dotnet build policy/Koke.Policy.slnx -c Release, offline, locked restore, no build servers); 05:25-05:28, load 2.63-3.35 (quiet)
+# each run alone under flock build.lock and the outermost scripts/capped.sh --mem 4G --timeout 120 (hostile samples and their xunit cases: --mem 2G --timeout 60)
+# compile times (ms; 3 passes of 6 compiles in one process; first = the process's first; warm = the other 15, median / longest; peak = VmHWM). Debug (round 2, load 5.3-6.7) beside
+default package     Release first 1551-1594, warm 18.9 / 45.2, peak 122 MiB;      Debug first 1550-1623, warm 18.7 / 45.3, peak 122 MiB
+Jelly4              Release first 1626-1708, warm 45.5 / 52.5, peak 128 MiB;      Debug first 1629-1657, warm 45.0 / 54.7, peak 128 MiB
+Jelly8              Release first 1655-1694, warm 72.0 / 87.4, peak 132-133 MiB;  Debug first 1643-1698, warm 70.8 / 84.3, peak 133 MiB
+Features            Release first 1648-1712, warm 37.9 / 57.5, peak 121-125 MiB;  Debug first 1643-1707, warm 38.1 / 55.2, peak 121 MiB
+Loop4096            Release first 1430-1438, warm 61.7 / 75.8, peak 136 MiB;      Debug first 1446-1468, warm 54.8 / 70.5, peak 138 MiB
+large user policy   Release first 2257-2349, warm 222.1 / 335.7, peak 169-172 MiB; Debug first 2252-2330, warm 247.3 / 298.9, peak 177-184 MiB
+# Release and Debug are the same within the spread: Roslyn (a release package either way) and the runtime's cold start are most of a compile; the translator's own build hardly shows
+# the deadline (PolicyCompiler.Deadline, default 10 s): a stop of 100 ms returned after 101.1 ms (Debug 101.0), one diagnostic "compiling the policy took longer than 0.1 s and was stopped";
+#   1 s and 10 s over the large policy did not stop (330.0 and 253.0 ms); the default 10 s over BigCopies (the 4096-lane struct copies, which only the deadline stops) stopped after 10000.8 ms (Debug 10000.6), peak 121 MiB
+# the host's GC heap bound (DOTNET_GCHeapHardLimit; kokeWM's launcher passes 1 GiB): every compile succeeds at each bound; peak VmHWM (MiB)
+large user policy   1 GiB 146.8; 341 MiB 150.1; 128 MiB 146.8; 64 MiB 148.4   (Debug 146, 150, 147, 151)
+default package     1 GiB 122.3; 341 MiB 122.4; 128 MiB 122.5; 64 MiB 119.3   (Debug 122, 122, 122, 119)
+# margin: a correct compile fits a 64 MiB GC heap (1 GiB is 16 times that); the largest process peak of the correct compiles is 172 MiB (1 GiB is 5.9 times that)
+# hostile samples (capped.sh --mem 2G --timeout 60; time is the process's first compile, ms; peak MiB). Debug (round 2) beside
+xunit TranslatorHostileTests.AHostileSampleIsRefusedWellBelowTwoGiB: 4/4 passed (6 s); AWrittenHostileSourceIsDecidedWellBelowTwoGiB DeepStruct, DeepNamesState, DeepNamesLocal, ManyTypes: 1/1 each
+NestedLoops2     KOKE7014 (loop iterations in all)   1312.6, 110 MiB   (Debug 1312.2, 109)
+NestedLoops3     KOKE7014 (loop iterations in all)   1322.8, 115 MiB   (Debug 1329.5, 111)
+FanOut           KOKE7014 (inlined calls in all)     1379.3, 116 MiB   (Debug 1384.6, 116)
+ForkQuadratic    KOKE7014 (loop iterations in all)   1446.8, 116 MiB   (Debug 1419.9, 116)
+DeepStruct6000   KOKE7014 (nested too deeply)        3454.7, 152 MiB   (Debug: KOKE7014; before J-5786 a stack overflow)
+DeepNames        accepted (100 levels, a local)      1399.8, 109 MiB   (Debug 1.43 s, 109)
+DeepNamesState   KOKE7014 (state over 1024 slots)    1166.3, 105 MiB   (Debug 1.15 s, 105)
+ManyTypes        KOKE7014 (262144 raw in all)        1744.7, 119 MiB   (Debug 342 ms, 131)
+HelperLoops      KOKE7014 (loop iterations in all)   1451.5, 117 MiB   (Debug 56 ms)
+ElseIfChain      KOKE7014 (branch saves in all)      5467.4, 176 MiB   (Debug 3.5 s, 180)
+# every sample is decided well below 2 GiB and before 60 s; the slowest, ElseIfChain, is refused at 5.5 s, 55% of the 10 s deadline (refused either way: past the deadline it stops as above)
+# verdict: no budget, deadline or bound needs to change (J-5765, J-5772, J-5773 stand): the deadline is 4.3 times the slowest correct first compile (2.35 s), the GC bound 16 times a correct compile's need
+
+## Raw report lines (the tests' own lines; per round, each measurement's 1/5/15-minute load before -> after and rc; the C3-4 chain lines of U5 are left out, as the test does not assert them)
+# raw logs (not committed): target/m7/r3/meas/round-<n>/<key>.log, S2: target/m7/r3/meas/s2/s2.log
+### round 1
+# 1-largest_tree: load 3.35 5.75 4.49 -> 3.35 5.75 4.49; rc=0
+largest tree (4096 nodes, 60 deep, Bare, Resize): CPU p99 30.685µs, longest 35.479µs, median 13.208µs
+largest tree (4096 nodes, 60 deep, Bare, Pointer): CPU p99 15.661µs, longest 16.459µs, median 10.355µs
+largest tree (4096 nodes, 60 deep, Styled, Resize): CPU p99 18.306µs, longest 19.608µs, median 10.753µs
+largest tree (4096 nodes, 60 deep, Styled, Pointer): CPU p99 19.79µs, longest 21.884µs, median 10.739µs
+largest tree (4096 nodes, 60 deep, Cased, Resize): CPU p99 20.214µs, longest 21.909µs, median 11.504µs
+largest tree (4096 nodes, 60 deep, Cased, Pointer): CPU p99 18.341µs, longest 20.438µs, median 11.585µs
+largest tree (4096 nodes, 60 deep, Crowded, Resize): CPU p99 17.859µs, longest 18.275µs, median 11.04µs
+largest tree (4096 nodes, 60 deep, Crowded, Pointer): CPU p99 19.505µs, longest 22.34µs, median 11.867µs
+# 2-install: load 3.35 5.75 4.49 -> 3.17 5.11 4.37; rc=0
+largest tree (4096 nodes, 60 deep, Bare), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 40.986µs, longest 52.125µs, median 27.875µs; a revision's scene 388.319µs, hit table 130.613µs (medians); every loop (201): CPU p99 39.605µs, longest 52.125µs
+largest tree (4096 nodes, 60 deep, Bare), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 117.415µs, longest 144.433µs, median 100.897µs; a revision's scene 396.132µs, hit table 133.006µs (medians); every loop (1601): CPU p99 109.917µs, longest 144.433µs
+largest tree (4096 nodes, 60 deep, Styled), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 46.19µs, longest 62.484µs, median 30.684µs; a revision's scene 413.794µs, hit table 135.454µs (medians); every loop (201): CPU p99 38.699µs, longest 62.484µs
+largest tree (4096 nodes, 60 deep, Styled), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 117.7µs, longest 118.518µs, median 103.756µs; a revision's scene 404.183µs, hit table 133.584µs (medians); every loop (1601): CPU p99 111.013µs, longest 118.518µs
+largest tree (4096 nodes, 60 deep, Cased), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 34.006µs, longest 37.914µs, median 22.703µs; a revision's scene 408.908µs, hit table 134.393µs (medians); every loop (201): CPU p99 33.597µs, longest 37.914µs
+largest tree (4096 nodes, 60 deep, Cased), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 123.87µs, longest 128.413µs, median 101.481µs; a revision's scene 424.92µs, hit table 142.633µs (medians); every loop (1601): CPU p99 109.349µs, longest 128.413µs
+largest tree (4096 nodes, 60 deep, Crowded), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 43.471µs, longest 44.925µs, median 22.672µs; a revision's scene 410.934µs, hit table 143.648µs (medians); every loop (201): CPU p99 38.347µs, longest 44.925µs
+largest tree (4096 nodes, 60 deep, Crowded), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 118.983µs, longest 137.536µs, median 100.306µs; a revision's scene 411.978µs, hit table 143.69µs (medians); every loop (1601): CPU p99 107.299µs, longest 137.536µs
+# 3-poll: load 3.17 5.11 4.37 -> 3.17 5.11 4.37; rc=0
+J-4380 poll, 1 slots, 63 images, round 0: 1 written; the due poll took 1.655309ms of CPU
+J-4380 poll, 1 slots, 63 images, round 1: 0 written; the due poll took 7.442µs of CPU
+J-4380 poll, 1 slots, 63 images, round 2: 0 written; the due poll took 230ns of CPU
+J-4380 poll, 1 slots, 63 images, round 3: 1 written; the due poll took 3.183756ms of CPU
+J-4380 poll, 1 slots, 63 images, round 4: 0 written; the due poll took 217.689µs of CPU
+J-4380 poll, 1 slots, 63 images, round 5: 0 written; the due poll took 233ns of CPU
+J-4380 poll, 1 slots, 63 images, round 6: 0 written; the due poll took 497ns of CPU
+J-4380 poll, 1 slots, 63 images: the now stage is 16549460 bytes
+J-4380 poll, 8 slots, 0 images, round 0: 1 written; the due poll took 3.014µs of CPU
+J-4380 poll, 8 slots, 0 images, round 1: 0 written; the due poll took 2.267µs of CPU
+J-4380 poll, 8 slots, 0 images, round 2: 0 written; the due poll took 232ns of CPU
+J-4380 poll, 8 slots, 0 images, round 3: 1 written; the due poll took 243.161µs of CPU
+J-4380 poll, 8 slots, 0 images, round 4: 0 written; the due poll took 2.593457ms of CPU
+J-4380 poll, 8 slots, 0 images, round 5: 0 written; the due poll took 715ns of CPU
+J-4380 poll, 8 slots, 0 images, round 6: 0 written; the due poll took 484ns of CPU
+J-4380 poll, 8 slots, 0 images: the now stage is 230472 bytes
+# 4-deep_nesting: load 3.17 5.11 4.37 -> 3.17 5.11 4.37; rc=0
+deep nesting 16 columns: 18 nodes, cost 110, p99 24.643µs, longest 33.733µs
+deep nesting 63 growing columns: 65 nodes, cost 486, p99 83.479µs, longest 113.414µs
+deep nesting 4 x 63 alternating, growing: 254 nodes, cost 1935, p99 664.694µs, longest 731.855µs
+deep nesting chains of 7 with texts at the bound: 138 nodes, cost 734, p99 615.142µs, longest 693.008µs
+# 5-u5_256: load 3.17 5.11 4.37 -> 3.08 5.05 4.36; rc=0
+C3-4 skewed: 256 nodes, p99 260.615µs, longest 302.957µs
+C3-4 wrapped: 254 nodes, p99 677.859µs, longest 782.269µs
+C3-4 texts: 256 nodes, p99 281.916µs, longest 316.24µs
+(and 60 C3-4 chain lines, not asserted; in the raw log)
+# 6-publish: load 3.08 5.05 4.36 -> 2.99 5.00 4.34; rc=0
+largest tree (Bare), 200 resize publications on the UI clock: p99 7.152µs, longest 23.432µs, median 2.641µs
+largest tree (Styled), 200 resize publications on the UI clock: p99 8.399µs, longest 8.932µs, median 5.625µs
+largest tree (Cased), 200 resize publications on the UI clock: p99 5.886µs, longest 5.965µs, median 3.066µs
+largest tree (Crowded), 200 resize publications on the UI clock: p99 7.857µs, longest 9.379µs, median 3.272µs
+# 7-ui_clock: load 2.99 5.00 4.34 -> 3.10 4.90 4.33; rc=101
+UI clock, largest tree (4096 nodes, Bare), 1 windows, 400 loops (400 with UI work): p99 179.273µs, longest 398.02µs, median 23.837µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 179.273µs, longest 398.02µs, median 23.837µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Bare), 8 windows, 400 loops (400 with UI work): p99 324.925µs, longest 343.487µs, median 118.84µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 324.925µs, longest 343.487µs, median 118.84µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Styled), 1 windows, 400 loops (400 with UI work): p99 36.716µs, longest 61.357µs, median 20.469µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 36.716µs, longest 61.357µs, median 20.469µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Styled), 8 windows, 400 loops (400 with UI work): p99 147.007µs, longest 215.726µs, median 118.283µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 147.007µs, longest 215.726µs, median 118.283µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Cased), 1 windows, 400 loops (400 with UI work): p99 33.246µs, longest 37.757µs, median 20.481µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 33.246µs, longest 37.757µs, median 20.481µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Cased), 8 windows, 400 loops (400 with UI work): p99 143.224µs, longest 200.565µs, median 120.997µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 143.224µs, longest 200.565µs, median 120.997µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Crowded), 1 windows, 400 loops (400 with UI work): p99 61.556µs, longest 86.668µs, median 25.302µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 61.556µs, longest 86.668µs, median 25.302µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Crowded), 8 windows, 400 loops (400 with UI work): p99 142.754µs, longest 180.365µs, median 119.056µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 142.754µs, longest 180.365µs, median 119.056µs), 0 forced rests
+UI clock, largest loop tree (256 nodes), 1 windows, 400 loops (399 with UI work): p99 398.527µs, longest 479.937µs, median 319.721µs of the 349 that are no exception; 50 UI clock exceptions (every loop: p99 635.025µs, longest 657.288µs, median 321.217µs), 0 forced rests
+UI clock, largest loop tree (256 nodes), 8 windows, 400 loops (400 with UI work): p99 735.631µs, longest 749.55µs, median 623.758µs of the 386 that are no exception; 14 UI clock exceptions (every loop: p99 899.492µs, longest 963.527µs, median 623.908µs), 0 forced rests
+thread 'app::ui::drive::tests::ui_clock_budget::the_loop_s_ui_work_stays_within_its_share_on_the_ui_clock' panicked at crates/kokewm-core/src/app/ui/drive/tests/ui_clock_budget.rs:423:5:
+the UI's share of the loop: ["largest loop tree (256 nodes) x8: p99 735.631µs, longest 749.55µs over 500µs"]
+# 8-real: load 3.10 4.90 4.33 -> 3.01 4.86 4.31; rc=0
+real measures, largest tree (Bare), 1 windows, 400 loops (400 with UI work, 263 notes to the worker): UI clock p99 57.512µs, longest 173.433µs, median 13.452µs; 0 UI clock exceptions
+real measures, largest tree (Bare), 8 windows, 400 loops (400 with UI work, 277 notes to the worker): UI clock p99 80.631µs, longest 98.136µs, median 63.584µs; 0 UI clock exceptions
+real measures, largest tree (Styled), 1 windows, 400 loops (400 with UI work, 239 notes to the worker): UI clock p99 30.486µs, longest 41.927µs, median 12.869µs; 0 UI clock exceptions
+real measures, largest tree (Styled), 8 windows, 400 loops (400 with UI work, 245 notes to the worker): UI clock p99 104.182µs, longest 109.035µs, median 64.434µs; 0 UI clock exceptions
+real measures, largest tree (Cased), 1 windows, 400 loops (400 with UI work, 244 notes to the worker): UI clock p99 46.102µs, longest 63.563µs, median 12.902µs; 0 UI clock exceptions
+real measures, largest tree (Cased), 8 windows, 400 loops (400 with UI work, 245 notes to the worker): UI clock p99 83.045µs, longest 165.431µs, median 66.125µs; 0 UI clock exceptions
+real measures, largest tree (Crowded), 1 windows, 400 loops (400 with UI work, 273 notes to the worker): UI clock p99 55.313µs, longest 155.963µs, median 13.116µs; 0 UI clock exceptions
+real measures, largest tree (Crowded), 8 windows, 400 loops (400 with UI work, 237 notes to the worker): UI clock p99 94.2µs, longest 272.519µs, median 69.296µs; 0 UI clock exceptions
+# 9-switch: load 3.01 4.86 4.31 -> 3.01 4.79 4.30; rc=0
+largest tree (Bare) to a frame tree, 200 switches on the UI clock: p99 474.733µs, longest 543.366µs, median 373.857µs; 1 over the share 500µs (each a UI clock exception)
+largest tree (Styled) to a frame tree, 200 switches on the UI clock: p99 458.842µs, longest 475.937µs, median 383.037µs; 0 over the share 500µs (each a UI clock exception)
+largest tree (Cased) to a frame tree, 200 switches on the UI clock: p99 479.721µs, longest 557.423µs, median 387.15µs; 1 over the share 500µs (each a UI clock exception)
+largest tree (Crowded) to a frame tree, 200 switches on the UI clock: p99 514.638µs, longest 551.926µs, median 391.354µs; 2 over the share 500µs (each a UI clock exception)
+# 10-drop: load 3.01 4.79 4.30 -> 2.85 4.70 4.27; rc=0
+largest tree (Bare): its last drop median 125.956µs, longest 181.032µs; a revision's parts (the tree shared) median 175.212µs, longest 487.836µs (100 drops each)
+largest tree (Styled): its last drop median 207.348µs, longest 293.692µs; a revision's parts (the tree shared) median 242.366µs, longest 690.294µs (100 drops each)
+largest tree (Cased): its last drop median 391.506µs, longest 1.082747ms; a revision's parts (the tree shared) median 300.792µs, longest 620.025µs (100 drops each)
+largest tree (Crowded): its last drop median 4.052147ms, longest 5.58705ms; a revision's parts (the tree shared) median 291.132µs, longest 593.884µs (100 drops each)
+### round 2
+# 1-largest_tree: load 2.85 4.70 4.27 -> 2.85 4.70 4.27; rc=0
+largest tree (4096 nodes, 60 deep, Bare, Resize): CPU p99 22.225µs, longest 22.292µs, median 10.911µs
+largest tree (4096 nodes, 60 deep, Bare, Pointer): CPU p99 15.113µs, longest 15.55µs, median 10.738µs
+largest tree (4096 nodes, 60 deep, Styled, Resize): CPU p99 23.846µs, longest 26.133µs, median 11.477µs
+largest tree (4096 nodes, 60 deep, Styled, Pointer): CPU p99 36.441µs, longest 45.183µs, median 11.044µs
+largest tree (4096 nodes, 60 deep, Cased, Resize): CPU p99 51.035µs, longest 53.018µs, median 12.021µs
+largest tree (4096 nodes, 60 deep, Cased, Pointer): CPU p99 35.536µs, longest 43.193µs, median 13.683µs
+largest tree (4096 nodes, 60 deep, Crowded, Resize): CPU p99 16.985µs, longest 21.666µs, median 10.3µs
+largest tree (4096 nodes, 60 deep, Crowded, Pointer): CPU p99 19.456µs, longest 21.232µs, median 11.568µs
+# 2-install: load 3.02 4.71 4.28 -> 2.81 4.29 4.16; rc=0
+largest tree (4096 nodes, 60 deep, Bare), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 34.894µs, longest 36.701µs, median 19.818µs; a revision's scene 395.027µs, hit table 133.52µs (medians); every loop (201): CPU p99 34.894µs, longest 42.064µs
+largest tree (4096 nodes, 60 deep, Bare), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 140.3µs, longest 162.483µs, median 99.126µs; a revision's scene 388.007µs, hit table 127.58µs (medians); every loop (1601): CPU p99 108.95µs, longest 162.483µs
+largest tree (4096 nodes, 60 deep, Styled), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 41.71µs, longest 43.445µs, median 30.418µs; a revision's scene 406.347µs, hit table 133.935µs (medians); every loop (201): CPU p99 41.233µs, longest 43.445µs
+largest tree (4096 nodes, 60 deep, Styled), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 122.533µs, longest 126.279µs, median 102.887µs; a revision's scene 405.226µs, hit table 133.041µs (medians); every loop (1601): CPU p99 110.402µs, longest 126.279µs
+largest tree (4096 nodes, 60 deep, Cased), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 32.277µs, longest 32.592µs, median 21.835µs; a revision's scene 402.556µs, hit table 133.754µs (medians); every loop (201): CPU p99 31.513µs, longest 32.592µs
+largest tree (4096 nodes, 60 deep, Cased), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 116.144µs, longest 123.967µs, median 99.163µs; a revision's scene 419.934µs, hit table 138.811µs (medians); every loop (1601): CPU p99 105.64µs, longest 123.967µs
+largest tree (4096 nodes, 60 deep, Crowded), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 29.392µs, longest 30.271µs, median 21.037µs; a revision's scene 410.134µs, hit table 143.602µs (medians); every loop (201): CPU p99 29.19µs, longest 30.271µs
+largest tree (4096 nodes, 60 deep, Crowded), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 113.275µs, longest 138.409µs, median 99.329µs; a revision's scene 408.929µs, hit table 138.032µs (medians); every loop (1601): CPU p99 107.625µs, longest 138.409µs
+# 3-poll: load 2.81 4.29 4.16 -> 2.81 4.29 4.16; rc=0
+J-4380 poll, 1 slots, 63 images, round 0: 1 written; the due poll took 1.639094ms of CPU
+J-4380 poll, 1 slots, 63 images, round 1: 0 written; the due poll took 8.673µs of CPU
+J-4380 poll, 1 slots, 63 images, round 2: 0 written; the due poll took 212ns of CPU
+J-4380 poll, 1 slots, 63 images, round 3: 1 written; the due poll took 3.23828ms of CPU
+J-4380 poll, 1 slots, 63 images, round 4: 0 written; the due poll took 230.635µs of CPU
+J-4380 poll, 1 slots, 63 images, round 5: 0 written; the due poll took 260ns of CPU
+J-4380 poll, 1 slots, 63 images, round 6: 0 written; the due poll took 423ns of CPU
+J-4380 poll, 1 slots, 63 images: the now stage is 16549460 bytes
+J-4380 poll, 8 slots, 0 images, round 0: 1 written; the due poll took 2.747µs of CPU
+J-4380 poll, 8 slots, 0 images, round 1: 0 written; the due poll took 1.809µs of CPU
+J-4380 poll, 8 slots, 0 images, round 2: 0 written; the due poll took 234ns of CPU
+J-4380 poll, 8 slots, 0 images, round 3: 1 written; the due poll took 272.235µs of CPU
+J-4380 poll, 8 slots, 0 images, round 4: 0 written; the due poll took 2.68793ms of CPU
+J-4380 poll, 8 slots, 0 images, round 5: 0 written; the due poll took 270ns of CPU
+J-4380 poll, 8 slots, 0 images, round 6: 0 written; the due poll took 950ns of CPU
+J-4380 poll, 8 slots, 0 images: the now stage is 230472 bytes
+# 4-deep_nesting: load 2.81 4.29 4.16 -> 2.81 4.29 4.16; rc=0
+deep nesting 16 columns: 18 nodes, cost 110, p99 18.416µs, longest 22.274µs
+deep nesting 63 growing columns: 65 nodes, cost 486, p99 79.146µs, longest 80.731µs
+deep nesting 4 x 63 alternating, growing: 254 nodes, cost 1935, p99 678.826µs, longest 830.059µs
+deep nesting chains of 7 with texts at the bound: 138 nodes, cost 734, p99 586.127µs, longest 594.234µs
+# 5-u5_256: load 2.83 4.27 4.16 -> 2.83 4.27 4.16; rc=0
+C3-4 skewed: 256 nodes, p99 282.012µs, longest 294.636µs
+C3-4 wrapped: 254 nodes, p99 669.329µs, longest 696.108µs
+C3-4 texts: 256 nodes, p99 280.026µs, longest 296.677µs
+(and 60 C3-4 chain lines, not asserted; in the raw log)
+# 6-publish: load 2.83 4.27 4.16 -> 2.76 4.23 4.14; rc=0
+largest tree (Bare), 200 resize publications on the UI clock: p99 5.834µs, longest 25.843µs, median 2.18µs
+largest tree (Styled), 200 resize publications on the UI clock: p99 6.762µs, longest 7.32µs, median 3.995µs
+largest tree (Cased), 200 resize publications on the UI clock: p99 5.485µs, longest 5.723µs, median 2.548µs
+largest tree (Crowded), 200 resize publications on the UI clock: p99 5.525µs, longest 6.539µs, median 2.38µs
+# 7-ui_clock: load 2.78 4.21 4.14 -> 2.81 4.15 4.12; rc=101
+UI clock, largest tree (4096 nodes, Bare), 1 windows, 400 loops (400 with UI work): p99 180.928µs, longest 384.196µs, median 22.329µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 180.928µs, longest 384.196µs, median 22.329µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Bare), 8 windows, 400 loops (400 with UI work): p99 308.988µs, longest 335.603µs, median 116.572µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 308.988µs, longest 335.603µs, median 116.572µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Styled), 1 windows, 400 loops (400 with UI work): p99 34.507µs, longest 45.616µs, median 20.748µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 34.507µs, longest 45.616µs, median 20.748µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Styled), 8 windows, 400 loops (400 with UI work): p99 147.711µs, longest 171.716µs, median 119.924µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 147.711µs, longest 171.716µs, median 119.924µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Cased), 1 windows, 400 loops (400 with UI work): p99 32.563µs, longest 38.765µs, median 20.597µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 32.563µs, longest 38.765µs, median 20.597µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Cased), 8 windows, 400 loops (400 with UI work): p99 149.688µs, longest 172.808µs, median 122.556µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 149.688µs, longest 172.808µs, median 122.556µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Crowded), 1 windows, 400 loops (400 with UI work): p99 32.891µs, longest 75.933µs, median 20.651µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 32.891µs, longest 75.933µs, median 20.651µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Crowded), 8 windows, 400 loops (400 with UI work): p99 137.965µs, longest 165.03µs, median 118.51µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 137.965µs, longest 165.03µs, median 118.51µs), 0 forced rests
+UI clock, largest loop tree (256 nodes), 1 windows, 400 loops (399 with UI work): p99 373.201µs, longest 408.251µs, median 318.964µs of the 349 that are no exception; 50 UI clock exceptions (every loop: p99 639.601µs, longest 716.533µs, median 321.703µs), 0 forced rests
+UI clock, largest loop tree (256 nodes), 8 windows, 400 loops (400 with UI work): p99 748.907µs, longest 804.656µs, median 632.987µs of the 386 that are no exception; 14 UI clock exceptions (every loop: p99 926.622µs, longest 1.129592ms, median 632.987µs), 0 forced rests
+thread 'app::ui::drive::tests::ui_clock_budget::the_loop_s_ui_work_stays_within_its_share_on_the_ui_clock' panicked at crates/kokewm-core/src/app/ui/drive/tests/ui_clock_budget.rs:423:5:
+the UI's share of the loop: ["largest loop tree (256 nodes) x8: p99 748.907µs, longest 804.656µs over 500µs"]
+# 8-real: load 2.81 4.15 4.12 -> 2.83 4.13 4.11; rc=0
+real measures, largest tree (Bare), 1 windows, 400 loops (400 with UI work, 238 notes to the worker): UI clock p99 53.966µs, longest 70.91µs, median 13.127µs; 0 UI clock exceptions
+real measures, largest tree (Bare), 8 windows, 400 loops (400 with UI work, 290 notes to the worker): UI clock p99 80.579µs, longest 97.283µs, median 64.151µs; 0 UI clock exceptions
+real measures, largest tree (Styled), 1 windows, 400 loops (400 with UI work, 235 notes to the worker): UI clock p99 37.949µs, longest 117.321µs, median 12.694µs; 0 UI clock exceptions
+real measures, largest tree (Styled), 8 windows, 400 loops (400 with UI work, 231 notes to the worker): UI clock p99 83.716µs, longest 209.977µs, median 63.655µs; 0 UI clock exceptions
+real measures, largest tree (Cased), 1 windows, 400 loops (400 with UI work, 244 notes to the worker): UI clock p99 66.711µs, longest 87.858µs, median 13.74µs; 0 UI clock exceptions
+real measures, largest tree (Cased), 8 windows, 400 loops (400 with UI work, 245 notes to the worker): UI clock p99 90.081µs, longest 104.067µs, median 66.8µs; 0 UI clock exceptions
+real measures, largest tree (Crowded), 1 windows, 400 loops (400 with UI work, 237 notes to the worker): UI clock p99 62.777µs, longest 83.828µs, median 15.647µs; 0 UI clock exceptions
+real measures, largest tree (Crowded), 8 windows, 400 loops (400 with UI work, 233 notes to the worker): UI clock p99 90.545µs, longest 155.098µs, median 63.987µs; 0 UI clock exceptions
+# 9-switch: load 2.83 4.13 4.11 -> 2.70 4.06 4.09; rc=0
+largest tree (Bare) to a frame tree, 200 switches on the UI clock: p99 487.558µs, longest 492.07µs, median 367.665µs; 0 over the share 500µs (each a UI clock exception)
+largest tree (Styled) to a frame tree, 200 switches on the UI clock: p99 456.605µs, longest 547.98µs, median 375.422µs; 1 over the share 500µs (each a UI clock exception)
+largest tree (Cased) to a frame tree, 200 switches on the UI clock: p99 434.359µs, longest 478.051µs, median 379.732µs; 0 over the share 500µs (each a UI clock exception)
+largest tree (Crowded) to a frame tree, 200 switches on the UI clock: p99 481.256µs, longest 492.37µs, median 374.068µs; 0 over the share 500µs (each a UI clock exception)
+# 10-drop: load 2.70 4.06 4.09 -> 2.59 3.99 4.07; rc=0
+largest tree (Bare): its last drop median 127.53µs, longest 221.056µs; a revision's parts (the tree shared) median 168.71µs, longest 441.37µs (100 drops each)
+largest tree (Styled): its last drop median 205.406µs, longest 270.488µs; a revision's parts (the tree shared) median 230.611µs, longest 416.184µs (100 drops each)
+largest tree (Cased): its last drop median 646.272µs, longest 1.043208ms; a revision's parts (the tree shared) median 215.019µs, longest 359.427µs (100 drops each)
+largest tree (Crowded): its last drop median 4.036742ms, longest 5.521555ms; a revision's parts (the tree shared) median 389.622µs, longest 585.125µs (100 drops each)
+### round 3
+# 1-largest_tree: load 2.59 3.99 4.07 -> 2.62 3.97 4.06; rc=0
+largest tree (4096 nodes, 60 deep, Bare, Resize): CPU p99 18.544µs, longest 21.757µs, median 11.74µs
+largest tree (4096 nodes, 60 deep, Bare, Pointer): CPU p99 23.777µs, longest 24.865µs, median 13.086µs
+largest tree (4096 nodes, 60 deep, Styled, Resize): CPU p99 27.507µs, longest 27.647µs, median 11.425µs
+largest tree (4096 nodes, 60 deep, Styled, Pointer): CPU p99 24.801µs, longest 76.274µs, median 11.863µs
+largest tree (4096 nodes, 60 deep, Cased, Resize): CPU p99 17.307µs, longest 33.54µs, median 10.726µs
+largest tree (4096 nodes, 60 deep, Cased, Pointer): CPU p99 16.676µs, longest 17.135µs, median 11.386µs
+largest tree (4096 nodes, 60 deep, Crowded, Resize): CPU p99 31.585µs, longest 36.987µs, median 10.599µs
+largest tree (4096 nodes, 60 deep, Crowded, Pointer): CPU p99 35.793µs, longest 36.66µs, median 14.407µs
+# 2-install: load 2.62 3.97 4.06 -> 2.71 3.70 3.96; rc=0
+largest tree (4096 nodes, 60 deep, Bare), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 33.573µs, longest 41.425µs, median 19.887µs; a revision's scene 386.53µs, hit table 127.031µs (medians); every loop (201): CPU p99 32.13µs, longest 41.425µs
+largest tree (4096 nodes, 60 deep, Bare), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 116.903µs, longest 117.638µs, median 100.239µs; a revision's scene 389.589µs, hit table 128.807µs (medians); every loop (1601): CPU p99 107.646µs, longest 117.638µs
+largest tree (4096 nodes, 60 deep, Styled), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 37.812µs, longest 38.308µs, median 29.31µs; a revision's scene 406.457µs, hit table 133.334µs (medians); every loop (201): CPU p99 37.763µs, longest 38.308µs
+largest tree (4096 nodes, 60 deep, Styled), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 124.602µs, longest 171.728µs, median 103.488µs; a revision's scene 407.843µs, hit table 134.823µs (medians); every loop (1601): CPU p99 111.478µs, longest 171.728µs
+largest tree (4096 nodes, 60 deep, Cased), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 38.205µs, longest 39.503µs, median 22.871µs; a revision's scene 433.667µs, hit table 141.548µs (medians); every loop (201): CPU p99 35.533µs, longest 39.503µs
+largest tree (4096 nodes, 60 deep, Cased), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 132.183µs, longest 240.596µs, median 101.8µs; a revision's scene 424.932µs, hit table 141.12µs (medians); every loop (1601): CPU p99 110.195µs, longest 240.596µs
+largest tree (4096 nodes, 60 deep, Crowded), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 35.997µs, longest 39.514µs, median 21.017µs; a revision's scene 414.632µs, hit table 143.725µs (medians); every loop (201): CPU p99 34.693µs, longest 39.514µs
+largest tree (4096 nodes, 60 deep, Crowded), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 137.139µs, longest 221.833µs, median 101.049µs; a revision's scene 409.365µs, hit table 143.863µs (medians); every loop (1601): CPU p99 109.236µs, longest 221.833µs
+# 3-poll: load 2.71 3.70 3.96 -> 2.71 3.70 3.96; rc=0
+J-4380 poll, 1 slots, 63 images, round 0: 1 written; the due poll took 1.816718ms of CPU
+J-4380 poll, 1 slots, 63 images, round 1: 0 written; the due poll took 7.639µs of CPU
+J-4380 poll, 1 slots, 63 images, round 2: 0 written; the due poll took 301ns of CPU
+J-4380 poll, 1 slots, 63 images, round 3: 1 written; the due poll took 3.181334ms of CPU
+J-4380 poll, 1 slots, 63 images, round 4: 0 written; the due poll took 225.649µs of CPU
+J-4380 poll, 1 slots, 63 images, round 5: 0 written; the due poll took 289ns of CPU
+J-4380 poll, 1 slots, 63 images, round 6: 0 written; the due poll took 1.009µs of CPU
+J-4380 poll, 1 slots, 63 images: the now stage is 16549460 bytes
+J-4380 poll, 8 slots, 0 images, round 0: 1 written; the due poll took 3.276µs of CPU
+J-4380 poll, 8 slots, 0 images, round 1: 0 written; the due poll took 2.259µs of CPU
+J-4380 poll, 8 slots, 0 images, round 2: 0 written; the due poll took 220ns of CPU
+J-4380 poll, 8 slots, 0 images, round 3: 1 written; the due poll took 207.176µs of CPU
+J-4380 poll, 8 slots, 0 images, round 4: 0 written; the due poll took 2.610618ms of CPU
+J-4380 poll, 8 slots, 0 images, round 5: 0 written; the due poll took 249ns of CPU
+J-4380 poll, 8 slots, 0 images, round 6: 0 written; the due poll took 976ns of CPU
+J-4380 poll, 8 slots, 0 images: the now stage is 230472 bytes
+# 4-deep_nesting: load 2.66 3.67 3.95 -> 2.66 3.67 3.95; rc=0
+deep nesting 16 columns: 18 nodes, cost 110, p99 30.043µs, longest 61.819µs
+deep nesting 63 growing columns: 65 nodes, cost 486, p99 100.816µs, longest 125.324µs
+deep nesting 4 x 63 alternating, growing: 254 nodes, cost 1935, p99 754.257µs, longest 854.726µs
+deep nesting chains of 7 with texts at the bound: 138 nodes, cost 734, p99 650.361µs, longest 669.341µs
+# 5-u5_256: load 2.66 3.67 3.95 -> 2.66 3.67 3.95; rc=0
+C3-4 skewed: 256 nodes, p99 258.611µs, longest 266.846µs
+C3-4 wrapped: 254 nodes, p99 694.842µs, longest 702.537µs
+C3-4 texts: 256 nodes, p99 279.136µs, longest 281.844µs
+(and 60 C3-4 chain lines, not asserted; in the raw log)
+# 6-publish: load 2.66 3.67 3.95 -> 2.78 3.66 3.94; rc=0
+largest tree (Bare), 200 resize publications on the UI clock: p99 5.023µs, longest 24.203µs, median 2.716µs
+largest tree (Styled), 200 resize publications on the UI clock: p99 6.591µs, longest 6.8µs, median 4.137µs
+largest tree (Cased), 200 resize publications on the UI clock: p99 5.273µs, longest 5.351µs, median 2.681µs
+largest tree (Crowded), 200 resize publications on the UI clock: p99 7.846µs, longest 8.716µs, median 3.385µs
+# 7-ui_clock: load 2.78 3.66 3.94 -> 2.89 3.65 3.93; rc=101
+UI clock, largest tree (4096 nodes, Bare), 1 windows, 400 loops (400 with UI work): p99 433.156µs, longest 549.024µs, median 21.564µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 433.156µs, longest 549.024µs, median 21.564µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Bare), 8 windows, 400 loops (400 with UI work): p99 158.887µs, longest 299.714µs, median 117.752µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 158.887µs, longest 299.714µs, median 117.752µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Styled), 1 windows, 400 loops (400 with UI work): p99 42.294µs, longest 54.828µs, median 21.325µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 42.294µs, longest 54.828µs, median 21.325µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Styled), 8 windows, 400 loops (400 with UI work): p99 159.059µs, longest 283.338µs, median 120.824µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 159.059µs, longest 283.338µs, median 120.824µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Cased), 1 windows, 400 loops (400 with UI work): p99 34.297µs, longest 54.132µs, median 20.036µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 34.297µs, longest 54.132µs, median 20.036µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Cased), 8 windows, 400 loops (400 with UI work): p99 159.131µs, longest 191.763µs, median 118.095µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 159.131µs, longest 191.763µs, median 118.095µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Crowded), 1 windows, 400 loops (400 with UI work): p99 46.846µs, longest 75.654µs, median 20.916µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 46.846µs, longest 75.654µs, median 20.916µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Crowded), 8 windows, 400 loops (400 with UI work): p99 146.755µs, longest 186.836µs, median 119.692µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 146.755µs, longest 186.836µs, median 119.692µs), 0 forced rests
+UI clock, largest loop tree (256 nodes), 1 windows, 400 loops (399 with UI work): p99 345.652µs, longest 366.441µs, median 315.718µs of the 349 that are no exception; 50 UI clock exceptions (every loop: p99 628.258µs, longest 643.482µs, median 316.762µs), 0 forced rests
+UI clock, largest loop tree (256 nodes), 8 windows, 400 loops (400 with UI work): p99 674.461µs, longest 699.114µs, median 619.253µs of the 386 that are no exception; 14 UI clock exceptions (every loop: p99 891.914µs, longest 916.36µs, median 619.2µs), 0 forced rests
+thread 'app::ui::drive::tests::ui_clock_budget::the_loop_s_ui_work_stays_within_its_share_on_the_ui_clock' panicked at crates/kokewm-core/src/app/ui/drive/tests/ui_clock_budget.rs:423:5:
+the UI's share of the loop: ["largest tree (4096 nodes, Bare) x1: p99 433.156µs, longest 549.024µs over 500µs", "largest loop tree (256 nodes) x8: p99 674.461µs, longest 699.114µs over 500µs"]
+# 8-real: load 2.89 3.65 3.93 -> 2.82 3.62 3.92; rc=0
+real measures, largest tree (Bare), 1 windows, 400 loops (400 with UI work, 260 notes to the worker): UI clock p99 53.469µs, longest 67.568µs, median 12.705µs; 0 UI clock exceptions
+real measures, largest tree (Bare), 8 windows, 400 loops (400 with UI work, 277 notes to the worker): UI clock p99 86.376µs, longest 96.829µs, median 64.81µs; 0 UI clock exceptions
+real measures, largest tree (Styled), 1 windows, 400 loops (400 with UI work, 231 notes to the worker): UI clock p99 33.824µs, longest 43.73µs, median 14.616µs; 0 UI clock exceptions
+real measures, largest tree (Styled), 8 windows, 400 loops (400 with UI work, 236 notes to the worker): UI clock p99 112.586µs, longest 177.189µs, median 65.707µs; 0 UI clock exceptions
+real measures, largest tree (Cased), 1 windows, 400 loops (400 with UI work, 249 notes to the worker): UI clock p99 40.292µs, longest 61.454µs, median 12.558µs; 0 UI clock exceptions
+real measures, largest tree (Cased), 8 windows, 400 loops (400 with UI work, 255 notes to the worker): UI clock p99 89.45µs, longest 97.824µs, median 64.485µs; 0 UI clock exceptions
+real measures, largest tree (Crowded), 1 windows, 400 loops (400 with UI work, 253 notes to the worker): UI clock p99 55.097µs, longest 93.581µs, median 13.446µs; 0 UI clock exceptions
+real measures, largest tree (Crowded), 8 windows, 400 loops (400 with UI work, 248 notes to the worker): UI clock p99 99.669µs, longest 171.104µs, median 64.599µs; 0 UI clock exceptions
+# 9-switch: load 2.82 3.62 3.92 -> 2.70 3.56 3.90; rc=0
+largest tree (Bare) to a frame tree, 200 switches on the UI clock: p99 462.132µs, longest 468.576µs, median 384.578µs; 0 over the share 500µs (each a UI clock exception)
+largest tree (Styled) to a frame tree, 200 switches on the UI clock: p99 458.661µs, longest 528.275µs, median 381.193µs; 1 over the share 500µs (each a UI clock exception)
+largest tree (Cased) to a frame tree, 200 switches on the UI clock: p99 474.85µs, longest 504.815µs, median 396.174µs; 1 over the share 500µs (each a UI clock exception)
+largest tree (Crowded) to a frame tree, 200 switches on the UI clock: p99 440.093µs, longest 445.184µs, median 375.02µs; 0 over the share 500µs (each a UI clock exception)
+# 10-drop: load 2.70 3.56 3.90 -> 2.66 3.53 3.88; rc=0
+largest tree (Bare): its last drop median 129.777µs, longest 159.728µs; a revision's parts (the tree shared) median 184.516µs, longest 420.878µs (100 drops each)
+largest tree (Styled): its last drop median 261.346µs, longest 358.6µs; a revision's parts (the tree shared) median 247.516µs, longest 402.711µs (100 drops each)
+largest tree (Cased): its last drop median 373.145µs, longest 802.402µs; a revision's parts (the tree shared) median 232.978µs, longest 369.212µs (100 drops each)
+largest tree (Crowded): its last drop median 4.110614ms, longest 5.923337ms; a revision's parts (the tree shared) median 295.068µs, longest 549.085µs (100 drops each)
+### round 4
+# 1-largest_tree: load 2.66 3.53 3.88 -> 2.69 3.52 3.88; rc=0
+largest tree (4096 nodes, 60 deep, Bare, Resize): CPU p99 20.666µs, longest 20.699µs, median 10.556µs
+largest tree (4096 nodes, 60 deep, Bare, Pointer): CPU p99 24.532µs, longest 49.015µs, median 11.48µs
+largest tree (4096 nodes, 60 deep, Styled, Resize): CPU p99 26.037µs, longest 32.111µs, median 13.865µs
+largest tree (4096 nodes, 60 deep, Styled, Pointer): CPU p99 29.679µs, longest 35.28µs, median 14.779µs
+largest tree (4096 nodes, 60 deep, Cased, Resize): CPU p99 19.218µs, longest 22.463µs, median 10.869µs
+largest tree (4096 nodes, 60 deep, Cased, Pointer): CPU p99 22.673µs, longest 23.356µs, median 11.333µs
+largest tree (4096 nodes, 60 deep, Crowded, Resize): CPU p99 37.619µs, longest 52.008µs, median 11.83µs
+largest tree (4096 nodes, 60 deep, Crowded, Pointer): CPU p99 17.761µs, longest 24.123µs, median 10.88µs
+# 2-install: load 2.69 3.52 3.88 -> 2.81 3.38 3.80; rc=0
+largest tree (4096 nodes, 60 deep, Bare), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 41.086µs, longest 41.667µs, median 20.576µs; a revision's scene 397.546µs, hit table 131.972µs (medians); every loop (201): CPU p99 37.201µs, longest 41.667µs
+largest tree (4096 nodes, 60 deep, Bare), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 121.895µs, longest 128.082µs, median 99.847µs; a revision's scene 391.937µs, hit table 130.907µs (medians); every loop (1601): CPU p99 106.352µs, longest 128.082µs
+largest tree (4096 nodes, 60 deep, Styled), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 40.939µs, longest 47.086µs, median 30.065µs; a revision's scene 409.035µs, hit table 135.185µs (medians); every loop (201): CPU p99 40.588µs, longest 47.086µs
+largest tree (4096 nodes, 60 deep, Styled), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 127.223µs, longest 136.85µs, median 102.604µs; a revision's scene 436.414µs, hit table 143.27µs (medians); every loop (1601): CPU p99 110.603µs, longest 136.85µs
+largest tree (4096 nodes, 60 deep, Cased), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 41.563µs, longest 41.748µs, median 25.08µs; a revision's scene 423.839µs, hit table 139.586µs (medians); every loop (201): CPU p99 41.465µs, longest 41.748µs
+largest tree (4096 nodes, 60 deep, Cased), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 129.847µs, longest 134.804µs, median 100.83µs; a revision's scene 416.868µs, hit table 133.841µs (medians); every loop (1601): CPU p99 109.808µs, longest 134.804µs
+largest tree (4096 nodes, 60 deep, Crowded), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 59.751µs, longest 81.932µs, median 29.369µs; a revision's scene 413.165µs, hit table 143.642µs (medians); every loop (201): CPU p99 56.71µs, longest 81.932µs
+largest tree (4096 nodes, 60 deep, Crowded), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 116.995µs, longest 127.395µs, median 99.43µs; a revision's scene 408.412µs, hit table 136.787µs (medians); every loop (1601): CPU p99 105.705µs, longest 127.395µs
+# 3-poll: load 2.81 3.38 3.80 -> 2.81 3.38 3.80; rc=0
+J-4380 poll, 1 slots, 63 images, round 0: 1 written; the due poll took 1.600961ms of CPU
+J-4380 poll, 1 slots, 63 images, round 1: 0 written; the due poll took 7.801µs of CPU
+J-4380 poll, 1 slots, 63 images, round 2: 0 written; the due poll took 230ns of CPU
+J-4380 poll, 1 slots, 63 images, round 3: 1 written; the due poll took 3.154878ms of CPU
+J-4380 poll, 1 slots, 63 images, round 4: 0 written; the due poll took 240.473µs of CPU
+J-4380 poll, 1 slots, 63 images, round 5: 0 written; the due poll took 269ns of CPU
+J-4380 poll, 1 slots, 63 images, round 6: 0 written; the due poll took 1.038µs of CPU
+J-4380 poll, 1 slots, 63 images: the now stage is 16549460 bytes
+J-4380 poll, 8 slots, 0 images, round 0: 1 written; the due poll took 3.092µs of CPU
+J-4380 poll, 8 slots, 0 images, round 1: 0 written; the due poll took 2.269µs of CPU
+J-4380 poll, 8 slots, 0 images, round 2: 0 written; the due poll took 209ns of CPU
+J-4380 poll, 8 slots, 0 images, round 3: 1 written; the due poll took 254.326µs of CPU
+J-4380 poll, 8 slots, 0 images, round 4: 0 written; the due poll took 2.508568ms of CPU
+J-4380 poll, 8 slots, 0 images, round 5: 0 written; the due poll took 389ns of CPU
+J-4380 poll, 8 slots, 0 images, round 6: 0 written; the due poll took 555ns of CPU
+J-4380 poll, 8 slots, 0 images: the now stage is 230472 bytes
+# 4-deep_nesting: load 2.81 3.38 3.80 -> 2.81 3.38 3.80; rc=0
+deep nesting 16 columns: 18 nodes, cost 110, p99 17.933µs, longest 20.719µs
+deep nesting 63 growing columns: 65 nodes, cost 486, p99 76.193µs, longest 78.647µs
+deep nesting 4 x 63 alternating, growing: 254 nodes, cost 1935, p99 694.691µs, longest 800.302µs
+deep nesting chains of 7 with texts at the bound: 138 nodes, cost 734, p99 584.138µs, longest 618.379µs
+# 5-u5_256: load 2.81 3.38 3.80 -> 2.81 3.38 3.80; rc=0
+C3-4 skewed: 256 nodes, p99 363.097µs, longest 442.013µs
+C3-4 wrapped: 254 nodes, p99 674.263µs, longest 719.01µs
+C3-4 texts: 256 nodes, p99 280.901µs, longest 352.915µs
+(and 60 C3-4 chain lines, not asserted; in the raw log)
+# 6-publish: load 2.83 3.37 3.79 -> 2.76 3.35 3.78; rc=0
+largest tree (Bare), 200 resize publications on the UI clock: p99 23.949µs, longest 33.25µs, median 3.769µs
+largest tree (Styled), 200 resize publications on the UI clock: p99 8.44µs, longest 10.316µs, median 6.008µs
+largest tree (Cased), 200 resize publications on the UI clock: p99 8.533µs, longest 9.253µs, median 4.421µs
+largest tree (Crowded), 200 resize publications on the UI clock: p99 6.681µs, longest 7.717µs, median 3.221µs
+# 7-ui_clock: load 2.76 3.35 3.78 -> 3.17 3.41 3.80; rc=101
+UI clock, largest tree (4096 nodes, Bare), 1 windows, 400 loops (400 with UI work): p99 295.669µs, longest 585.941µs, median 20.681µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 295.669µs, longest 585.941µs, median 20.681µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Bare), 8 windows, 400 loops (400 with UI work): p99 152.111µs, longest 220.506µs, median 115.58µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 152.111µs, longest 220.506µs, median 115.58µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Styled), 1 windows, 400 loops (400 with UI work): p99 34.643µs, longest 48.696µs, median 21.305µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 34.643µs, longest 48.696µs, median 21.305µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Styled), 8 windows, 400 loops (400 with UI work): p99 169.271µs, longest 180.818µs, median 122.601µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 169.271µs, longest 180.818µs, median 122.601µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Cased), 1 windows, 400 loops (400 with UI work): p99 33.032µs, longest 39.697µs, median 20.484µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 33.032µs, longest 39.697µs, median 20.484µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Cased), 8 windows, 400 loops (400 with UI work): p99 132.058µs, longest 153.779µs, median 117.497µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 132.058µs, longest 153.779µs, median 117.497µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Crowded), 1 windows, 400 loops (400 with UI work): p99 49.946µs, longest 72.521µs, median 20.495µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 49.946µs, longest 72.521µs, median 20.495µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Crowded), 8 windows, 400 loops (400 with UI work): p99 133.338µs, longest 169.578µs, median 118.724µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 133.338µs, longest 169.578µs, median 118.724µs), 0 forced rests
+UI clock, largest loop tree (256 nodes), 1 windows, 400 loops (399 with UI work): p99 362.989µs, longest 409.2µs, median 314.156µs of the 348 that are no exception; 51 UI clock exceptions (every loop: p99 634.6µs, longest 677.778µs, median 315.301µs), 0 forced rests
+UI clock, largest loop tree (256 nodes), 8 windows, 400 loops (400 with UI work): p99 662.51µs, longest 692.427µs, median 623.942µs of the 386 that are no exception; 14 UI clock exceptions (every loop: p99 903.123µs, longest 935.475µs, median 623.942µs), 0 forced rests
+thread 'app::ui::drive::tests::ui_clock_budget::the_loop_s_ui_work_stays_within_its_share_on_the_ui_clock' panicked at crates/kokewm-core/src/app/ui/drive/tests/ui_clock_budget.rs:423:5:
+the UI's share of the loop: ["largest tree (4096 nodes, Bare) x1: p99 295.669µs, longest 585.941µs over 500µs", "largest loop tree (256 nodes) x8: p99 662.51µs, longest 692.427µs over 500µs"]
+# 8-real: load 3.08 3.39 3.79 -> 3.08 3.39 3.79; rc=0
+real measures, largest tree (Bare), 1 windows, 400 loops (400 with UI work, 246 notes to the worker): UI clock p99 58.743µs, longest 83.653µs, median 16.76µs; 0 UI clock exceptions
+real measures, largest tree (Bare), 8 windows, 400 loops (400 with UI work, 293 notes to the worker): UI clock p99 82.512µs, longest 111.382µs, median 63.464µs; 0 UI clock exceptions
+real measures, largest tree (Styled), 1 windows, 400 loops (400 with UI work, 237 notes to the worker): UI clock p99 30.246µs, longest 74.771µs, median 12.594µs; 0 UI clock exceptions
+real measures, largest tree (Styled), 8 windows, 400 loops (400 with UI work, 242 notes to the worker): UI clock p99 88.931µs, longest 222.937µs, median 63.438µs; 0 UI clock exceptions
+real measures, largest tree (Cased), 1 windows, 400 loops (400 with UI work, 263 notes to the worker): UI clock p99 30.179µs, longest 71.748µs, median 12.588µs; 0 UI clock exceptions
+real measures, largest tree (Cased), 8 windows, 400 loops (400 with UI work, 248 notes to the worker): UI clock p99 91.367µs, longest 204.297µs, median 65.734µs; 0 UI clock exceptions
+real measures, largest tree (Crowded), 1 windows, 400 loops (400 with UI work, 250 notes to the worker): UI clock p99 61.221µs, longest 75.205µs, median 14.141µs; 0 UI clock exceptions
+real measures, largest tree (Crowded), 8 windows, 400 loops (400 with UI work, 248 notes to the worker): UI clock p99 92.109µs, longest 109.719µs, median 64.726µs; 0 UI clock exceptions
+# 9-switch: load 2.99 3.37 3.78 -> 3.21 3.40 3.79; rc=0
+largest tree (Bare) to a frame tree, 200 switches on the UI clock: p99 498.48µs, longest 509.425µs, median 368.038µs; 1 over the share 500µs (each a UI clock exception)
+largest tree (Styled) to a frame tree, 200 switches on the UI clock: p99 449.945µs, longest 561.46µs, median 375.558µs; 1 over the share 500µs (each a UI clock exception)
+largest tree (Cased) to a frame tree, 200 switches on the UI clock: p99 456.394µs, longest 460.522µs, median 379.49µs; 0 over the share 500µs (each a UI clock exception)
+largest tree (Crowded) to a frame tree, 200 switches on the UI clock: p99 464.828µs, longest 497.607µs, median 366.414µs; 0 over the share 500µs (each a UI clock exception)
+# 10-drop: load 3.21 3.40 3.79 -> 3.20 3.40 3.78; rc=0
+largest tree (Bare): its last drop median 128.367µs, longest 221.729µs; a revision's parts (the tree shared) median 183.642µs, longest 453.047µs (100 drops each)
+largest tree (Styled): its last drop median 204.776µs, longest 393.743µs; a revision's parts (the tree shared) median 233.204µs, longest 315.067µs (100 drops each)
+largest tree (Cased): its last drop median 400.862µs, longest 687.443µs; a revision's parts (the tree shared) median 226.942µs, longest 395.594µs (100 drops each)
+largest tree (Crowded): its last drop median 4.142752ms, longest 5.057057ms; a revision's parts (the tree shared) median 303.048µs, longest 778.077µs (100 drops each)
+### round 5
+# 1-largest_tree: load 3.34 3.42 3.79 -> 3.34 3.42 3.79; rc=0
+largest tree (4096 nodes, 60 deep, Bare, Resize): CPU p99 36.278µs, longest 73.172µs, median 13.499µs
+largest tree (4096 nodes, 60 deep, Bare, Pointer): CPU p99 15.565µs, longest 16.911µs, median 10.067µs
+largest tree (4096 nodes, 60 deep, Styled, Resize): CPU p99 46.733µs, longest 60.453µs, median 11.618µs
+largest tree (4096 nodes, 60 deep, Styled, Pointer): CPU p99 35.018µs, longest 59.264µs, median 13.055µs
+largest tree (4096 nodes, 60 deep, Cased, Resize): CPU p99 23.75µs, longest 24.576µs, median 12.485µs
+largest tree (4096 nodes, 60 deep, Cased, Pointer): CPU p99 18.812µs, longest 19.072µs, median 10.871µs
+largest tree (4096 nodes, 60 deep, Crowded, Resize): CPU p99 22.183µs, longest 23.19µs, median 10.523µs
+largest tree (4096 nodes, 60 deep, Crowded, Pointer): CPU p99 29.565µs, longest 103.051µs, median 11.85µs
+# 2-install: load 3.34 3.42 3.79 -> 2.81 3.24 3.70; rc=0
+largest tree (4096 nodes, 60 deep, Bare), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 38.147µs, longest 40.302µs, median 25.557µs; a revision's scene 397.404µs, hit table 134.246µs (medians); every loop (201): CPU p99 35.71µs, longest 40.302µs
+largest tree (4096 nodes, 60 deep, Bare), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 118.633µs, longest 136.959µs, median 99.727µs; a revision's scene 399.046µs, hit table 134.751µs (medians); every loop (1601): CPU p99 109.057µs, longest 136.959µs
+largest tree (4096 nodes, 60 deep, Styled), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 70.496µs, longest 72.32µs, median 28.538µs; a revision's scene 418.237µs, hit table 140.844µs (medians); every loop (201): CPU p99 48.679µs, longest 72.32µs
+largest tree (4096 nodes, 60 deep, Styled), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 172.294µs, longest 194.684µs, median 102.085µs; a revision's scene 408.103µs, hit table 135.315µs (medians); every loop (1601): CPU p99 110.907µs, longest 194.684µs
+largest tree (4096 nodes, 60 deep, Cased), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 37.453µs, longest 41.828µs, median 21.816µs; a revision's scene 408.729µs, hit table 135.002µs (medians); every loop (201): CPU p99 37.362µs, longest 41.828µs
+largest tree (4096 nodes, 60 deep, Cased), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 153.995µs, longest 160.501µs, median 101.552µs; a revision's scene 412.441µs, hit table 140.185µs (medians); every loop (1601): CPU p99 112.389µs, longest 160.501µs
+largest tree (4096 nodes, 60 deep, Crowded), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 36.54µs, longest 39.343µs, median 22.681µs; a revision's scene 395.844µs, hit table 132.668µs (medians); every loop (201): CPU p99 36.073µs, longest 39.343µs
+largest tree (4096 nodes, 60 deep, Crowded), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 122.664µs, longest 134.291µs, median 101.539µs; a revision's scene 412.429µs, hit table 140.39µs (medians); every loop (1601): CPU p99 108.35µs, longest 134.291µs
+# 3-poll: load 2.81 3.24 3.70 -> 2.81 3.24 3.70; rc=0
+J-4380 poll, 1 slots, 63 images, round 0: 1 written; the due poll took 1.949312ms of CPU
+J-4380 poll, 1 slots, 63 images, round 1: 0 written; the due poll took 7.164µs of CPU
+J-4380 poll, 1 slots, 63 images, round 2: 0 written; the due poll took 242ns of CPU
+J-4380 poll, 1 slots, 63 images, round 3: 1 written; the due poll took 3.395813ms of CPU
+J-4380 poll, 1 slots, 63 images, round 4: 0 written; the due poll took 218.929µs of CPU
+J-4380 poll, 1 slots, 63 images, round 5: 0 written; the due poll took 307ns of CPU
+J-4380 poll, 1 slots, 63 images, round 6: 0 written; the due poll took 490ns of CPU
+J-4380 poll, 1 slots, 63 images: the now stage is 16549460 bytes
+J-4380 poll, 8 slots, 0 images, round 0: 1 written; the due poll took 3.63µs of CPU
+J-4380 poll, 8 slots, 0 images, round 1: 0 written; the due poll took 2.199µs of CPU
+J-4380 poll, 8 slots, 0 images, round 2: 0 written; the due poll took 226ns of CPU
+J-4380 poll, 8 slots, 0 images, round 3: 1 written; the due poll took 218.959µs of CPU
+J-4380 poll, 8 slots, 0 images, round 4: 0 written; the due poll took 2.856156ms of CPU
+J-4380 poll, 8 slots, 0 images, round 5: 0 written; the due poll took 720ns of CPU
+J-4380 poll, 8 slots, 0 images, round 6: 0 written; the due poll took 585ns of CPU
+J-4380 poll, 8 slots, 0 images: the now stage is 230472 bytes
+# 4-deep_nesting: load 2.81 3.24 3.70 -> 2.81 3.24 3.70; rc=0
+deep nesting 16 columns: 18 nodes, cost 110, p99 18.289µs, longest 20.121µs
+deep nesting 63 growing columns: 65 nodes, cost 486, p99 77.983µs, longest 107.661µs
+deep nesting 4 x 63 alternating, growing: 254 nodes, cost 1935, p99 673.965µs, longest 794.746µs
+deep nesting chains of 7 with texts at the bound: 138 nodes, cost 734, p99 586.185µs, longest 741.955µs
+# 5-u5_256: load 2.81 3.24 3.70 -> 2.74 3.22 3.69; rc=0
+C3-4 skewed: 256 nodes, p99 258.434µs, longest 292.868µs
+C3-4 wrapped: 254 nodes, p99 694.415µs, longest 921.39µs
+C3-4 texts: 256 nodes, p99 314.189µs, longest 358.272µs
+(and 60 C3-4 chain lines, not asserted; in the raw log)
+# 6-publish: load 2.74 3.22 3.69 -> 2.68 3.20 3.68; rc=0
+largest tree (Bare), 200 resize publications on the UI clock: p99 6.661µs, longest 24.499µs, median 2.977µs
+largest tree (Styled), 200 resize publications on the UI clock: p99 7.965µs, longest 9.991µs, median 5.779µs
+largest tree (Cased), 200 resize publications on the UI clock: p99 8.685µs, longest 9.283µs, median 4.274µs
+largest tree (Crowded), 200 resize publications on the UI clock: p99 6.563µs, longest 7.085µs, median 2.958µs
+# 7-ui_clock: load 2.79 3.22 3.68 -> 2.88 3.22 3.67; rc=101
+UI clock, largest tree (4096 nodes, Bare), 1 windows, 400 loops (400 with UI work): p99 185.591µs, longest 271.137µs, median 24.165µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 185.591µs, longest 271.137µs, median 24.165µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Bare), 8 windows, 400 loops (400 with UI work): p99 327.457µs, longest 349.263µs, median 117.732µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 327.457µs, longest 349.263µs, median 117.732µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Styled), 1 windows, 400 loops (400 with UI work): p99 37.224µs, longest 66.085µs, median 20.407µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 37.224µs, longest 66.085µs, median 20.407µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Styled), 8 windows, 400 loops (400 with UI work): p99 134.892µs, longest 139.546µs, median 118.196µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 134.892µs, longest 139.546µs, median 118.196µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Cased), 1 windows, 400 loops (400 with UI work): p99 35.464µs, longest 65.355µs, median 20.437µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 35.464µs, longest 65.355µs, median 20.437µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Cased), 8 windows, 400 loops (400 with UI work): p99 138.361µs, longest 233.041µs, median 117.509µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 138.361µs, longest 233.041µs, median 117.509µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Crowded), 1 windows, 400 loops (400 with UI work): p99 43.386µs, longest 127.874µs, median 23.989µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 43.386µs, longest 127.874µs, median 23.989µs), 0 forced rests
+UI clock, largest tree (4096 nodes, Crowded), 8 windows, 400 loops (400 with UI work): p99 147.936µs, longest 198.863µs, median 118.659µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 147.936µs, longest 198.863µs, median 118.659µs), 0 forced rests
+UI clock, largest loop tree (256 nodes), 1 windows, 400 loops (399 with UI work): p99 350.819µs, longest 361.1µs, median 315.108µs of the 349 that are no exception; 50 UI clock exceptions (every loop: p99 622.493µs, longest 640.489µs, median 316.394µs), 0 forced rests
+UI clock, largest loop tree (256 nodes), 8 windows, 400 loops (400 with UI work): p99 698.554µs, longest 706.582µs, median 629.186µs of the 385 that are no exception; 15 UI clock exceptions (every loop: p99 908.19µs, longest 911.28µs, median 629.186µs), 0 forced rests
+thread 'app::ui::drive::tests::ui_clock_budget::the_loop_s_ui_work_stays_within_its_share_on_the_ui_clock' panicked at crates/kokewm-core/src/app/ui/drive/tests/ui_clock_budget.rs:423:5:
+the UI's share of the loop: ["largest loop tree (256 nodes) x8: p99 698.554µs, longest 706.582µs over 500µs"]
+# 8-real: load 2.88 3.22 3.67 -> 2.81 3.20 3.67; rc=0
+real measures, largest tree (Bare), 1 windows, 400 loops (400 with UI work, 259 notes to the worker): UI clock p99 47.058µs, longest 63.274µs, median 13.003µs; 0 UI clock exceptions
+real measures, largest tree (Bare), 8 windows, 400 loops (400 with UI work, 295 notes to the worker): UI clock p99 85.569µs, longest 111.736µs, median 64.434µs; 0 UI clock exceptions
+real measures, largest tree (Styled), 1 windows, 400 loops (400 with UI work, 235 notes to the worker): UI clock p99 41.624µs, longest 47.714µs, median 14.219µs; 0 UI clock exceptions
+real measures, largest tree (Styled), 8 windows, 400 loops (400 with UI work, 232 notes to the worker): UI clock p99 87.11µs, longest 150.806µs, median 63.944µs; 0 UI clock exceptions
+real measures, largest tree (Cased), 1 windows, 400 loops (400 with UI work, 237 notes to the worker): UI clock p99 57.209µs, longest 106.946µs, median 12.863µs; 0 UI clock exceptions
+real measures, largest tree (Cased), 8 windows, 400 loops (400 with UI work, 243 notes to the worker): UI clock p99 82.552µs, longest 97.175µs, median 63.545µs; 0 UI clock exceptions
+real measures, largest tree (Crowded), 1 windows, 400 loops (400 with UI work, 262 notes to the worker): UI clock p99 48.983µs, longest 76.88µs, median 12.72µs; 0 UI clock exceptions
+real measures, largest tree (Crowded), 8 windows, 400 loops (400 with UI work, 238 notes to the worker): UI clock p99 109.718µs, longest 132.572µs, median 67.838µs; 0 UI clock exceptions
+# 9-switch: load 2.81 3.20 3.67 -> 2.84 3.19 3.66; rc=0
+largest tree (Bare) to a frame tree, 200 switches on the UI clock: p99 475.944µs, longest 478.543µs, median 375.76µs; 0 over the share 500µs (each a UI clock exception)
+largest tree (Styled) to a frame tree, 200 switches on the UI clock: p99 515.767µs, longest 606.295µs, median 378.1µs; 3 over the share 500µs (each a UI clock exception)
+largest tree (Cased) to a frame tree, 200 switches on the UI clock: p99 645.142µs, longest 697.323µs, median 380.113µs; 2 over the share 500µs (each a UI clock exception)
+largest tree (Crowded) to a frame tree, 200 switches on the UI clock: p99 481.278µs, longest 487.905µs, median 376.971µs; 0 over the share 500µs (each a UI clock exception)
+# 10-drop: load 2.84 3.19 3.66 -> 2.79 3.17 3.64; rc=0
+largest tree (Bare): its last drop median 140.887µs, longest 198.101µs; a revision's parts (the tree shared) median 198.58µs, longest 524.034µs (100 drops each)
+largest tree (Styled): its last drop median 241.487µs, longest 451.292µs; a revision's parts (the tree shared) median 250.898µs, longest 802.176µs (100 drops each)
+largest tree (Cased): its last drop median 405.918µs, longest 713.044µs; a revision's parts (the tree shared) median 304.386µs, longest 559.035µs (100 drops each)
+largest tree (Crowded): its last drop median 4.214237ms, longest 5.962062ms; a revision's parts (the tree shared) median 314.688µs, longest 603.101µs (100 drops each)

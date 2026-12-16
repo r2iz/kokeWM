@@ -1,0 +1,25 @@
+Additional permission under GNU GPL version 3 section 7
+
+sim1222, the copyright holder of kokeWM's GPL-licensed code, grants you the
+following additional permission.
+
+A "Policy" is C# source code that kokeWM's policy compiler builds and kokeWM's
+policy host runs, and a "Shader" is a shader that kokeWM's compositor checks,
+loads and draws, in each case where the Policy or Shader interfaces with kokeWM
+only through kokeWM's MIT-licensed side for policy authors: the policy SDK
+(Koke.Policy.Sdk, including the shader ABI headers koke/*.glsl),
+Koke.Policy.Wire, the default package (Koke.Policy.Defaults),
+Koke.Policy.Translate, the policy contract (proto/) and KIR1's op table
+(crates/koke-ir/data/kir1-ops.txt).
+
+When kokeWM's GPL-licensed parts (the policy host, compiler and launcher, and
+the compositor) compile, load, link, run or draw a Policy or a Shader, you may
+convey that Policy or Shader under terms of your choice. You may also convey it
+under terms of your choice together with kokeWM, provided that you convey
+kokeWM itself under the terms of the GNU General Public License, version 3 or
+later, with this additional permission.
+
+This permission does not apply to modifications of kokeWM's GPL-licensed code,
+and it adds no permission for any code taken from that code. You may remove
+this additional permission from your copies of kokeWM; if you modify kokeWM,
+you may extend this permission to your version, but you are not obliged to.

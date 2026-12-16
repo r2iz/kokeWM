@@ -1,0 +1,93 @@
+{
+ "about": "A change with a window state no version has (9): the host applies none of it and sends Resync.",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "fullState": {
+    "serial": "1",
+    "windows": [
+     {
+      "id": {
+       "index": 1
+      },
+      "title": "",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ],
+    "stack": [
+     {
+      "index": 1
+     }
+    ],
+    "keyboardOwnerKind": "OWNER_KIND_WINDOW",
+    "windowFocus": {
+     "index": 1
+    }
+   }
+  },
+  {
+   "worldDelta": {
+    "serial": "2",
+    "base": "1",
+    "windows": [
+     {
+      "id": {
+       "index": 1
+      },
+      "title": "",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": 9
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "follow": "held",
+   "world": {
+    "serial": 1,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": ""
+     }
+    ],
+    "stack": [
+     "1.0"
+    ],
+    "focus": "1.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  },
+  {
+   "follow": "resync",
+   "refused": "BadEnum",
+   "world": {
+    "serial": 1,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": ""
+     }
+    ],
+    "stack": [
+     "1.0"
+    ],
+    "focus": "1.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  }
+ ]
+}

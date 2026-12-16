@@ -1,0 +1,4 @@
+# Microsoft.CodeAnalysis.CSharp 5.9.0: the record of a package without a license text of
+# its own (scripts/license-bundle.sh; data/licenses/README.md). Four fields between tabs:
+# own, the root notice that holds the package's own license, that license, why.
+own	ThirdPartyNotices.rtf	MIT	The package's nuspec declares MIT and the package holds no LICENSE file; its ThirdPartyNotices.rtf (the same bytes in Microsoft.CodeAnalysis.Common and Microsoft.CodeAnalysis.CSharp 5.9.0) holds the .NET Compiler Platform's MIT text, "Copyright (c) .NET Foundation and Contributors", the package's own license and holder (checked in the local NuGet packages folder, 2026-12-12).

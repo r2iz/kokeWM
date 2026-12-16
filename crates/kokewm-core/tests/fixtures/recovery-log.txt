@@ -1,0 +1,6 @@
+2026-10-09T01:15:10.000000Z  WARN kokewm_core::app::recovery: gpu lost cause=Injected
+2026-10-09T01:15:10.400000Z  INFO kokewm_core::app::recovery: gpu recovered n=1 epoch=5 timeline_from=100 outcome=idle devices=1 cause=Injected submit_failed=false
+2026-10-09T01:15:50.000000Z  WARN kokewm_core::app::recovery: gpu lost cause=Detected
+2026-10-09T01:15:50.400000Z  INFO kokewm_core::app::recovery: gpu recovered n=2 epoch=6 timeline_from=240 outcome=lost-retired devices=1 cause=Detected submit_failed=true
+2026-10-09T01:16:00.000000Z  WARN kokewm_core::app::recovery: gpu lost cause=Detected
+2026-10-09T01:16:00.000100Z ERROR kokewm_core::app::recovery: gpu lost too often cause=Detected rebuilds=2

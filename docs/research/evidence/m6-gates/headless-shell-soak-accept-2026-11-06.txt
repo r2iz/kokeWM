@@ -1,0 +1,38 @@
+# headless_shell_soak: the M6 acceptance gate's 2-hour soak stage (m6-plan 2.1 の 10, F2, 6.5, 付録 C の C-24; judgment-log J-5169, 91)
+# date: 2026-11-06; commit d9b18c3d; build of the e2e subject (KOKEWM_BUILD_ID): d9b18c3d9541-e3b0c44298fc-e3b0c44298fc
+# run: scripts/check-gpu.sh -p kokewm --run-ignored only -E 'test(=headless_shell_soak::headless_shell_soak)' (no KOKEWM_SHELL_SOAK_SECS), alone, under the build wrapper, for the acceptance gate's soak stage (the frozen tree target/session-m6's ID) -> PASS (7209.8 s); desktop fingerprint unchanged before and after
+# verdict.txt:
+the soak ran 120 min; 24 samples; 27243 cycles; rebuilds asked 81753, answer batches 81753; reloads 24, generations on trial 25; workspace switches 54486; output configurations 24, refused 24; subscribed stretches 24; resident memory 124644 KiB at the first sample, 125084 KiB at the last; passed
+# exit: INFO kokewm_core::app::stop: exiting on a signal signal=SIGTERM
+# exit: INFO kokewm_core::app::census_curve: census at=exit n=9 uptime_s=7208 rss_kib=125020 fds=54 kinds=color.image_descriptions:1,fd.sync_file:1,gpu.buffer.staging_idle:3/1803688,gpu.devices:1,gpu.image.compositor:128/548864,gpu.image.effect_cache:8/8220672,gpu.image.foreign_target:4/24248448,gpu.image.scene:2/24248320,gpu.image.ui_text:128/106032,gpu.pipeline:60,gpu.query_pools:1,ui.last_good.bytes:1/2308,ui.text.raster_bytes:1/114532,vk_smithay.target_cache:4,vk_smithay.textures:128
+# exit: INFO kokewm_core::app::stop: exit status=0 gpu=idle census=ok validation_errors=0 clients_terminated=1 device=destroyed
+# per quiet: seconds since the start, kokewm's VmRSS (KiB), gpu.image.ui_text count/bytes, gpu.image.effect_cache count/bytes, ui.nodes, gpu.image.compositor count/bytes, vk_smithay.textures, toplevels, clients
+306 124644 19/34408 9/8228864 7 19/102400 20 1 1
+611 124668 47/52720 9/8228864 7 47/217088 48 1 1
+917 124688 71/67408 9/8228864 7 71/315392 72 1 1
+1222 124704 89/78424 9/8228864 6 89/389120 90 1 1
+1528 124728 89/78424 9/8228864 7 89/389120 90 1 1
+1834 124740 102/86380 9/8228864 7 102/442368 103 1 1
+2139 124816 112/92500 9/8228864 7 112/483328 113 1 1
+2445 124968 119/96784 9/8228864 7 119/512000 120 1 1
+2751 125036 130/104468 9/8228864 7 130/557056 131 1 1
+3057 125048 129/105828 9/8228864 6 129/552960 130 1 1
+3362 125048 129/105828 9/8228864 7 129/552960 130 1 1
+3668 125060 129/106644 9/8228864 6 129/552960 130 1 1
+3974 125060 129/106644 9/8228864 6 129/552960 130 1 1
+4280 125060 129/106644 9/8228864 6 129/552960 130 1 1
+4587 125060 129/106644 9/8228864 7 129/552960 130 1 1
+4893 125068 130/107256 9/8228864 7 130/557056 131 1 1
+5199 125068 130/107256 9/8228864 7 130/557056 131 1 1
+5506 125068 130/107256 9/8228864 7 130/557056 131 1 1
+5812 125084 129/106644 9/8228864 6 129/552960 130 1 1
+6118 125084 129/106644 9/8228864 7 129/552960 130 1 1
+6425 125084 129/106644 9/8228864 6 129/552960 130 1 1
+6731 125084 129/106644 9/8228864 6 129/552960 130 1 1
+7038 125084 129/106644 9/8228864 7 129/552960 130 1 1
+7200 125084 129/106644 9/8228864 6 129/552960 130 1 1
+# derived: RSS first 124644 KiB, last 125084 KiB, max 125084 KiB, min 124644 KiB
+# derived: after the settle (from 1834s): RSS 124740 -> 125084 KiB, growth 344 KiB, least-squares slope 0.137 MiB/h
+# derived: the GPU text LRU reached its count of 128 (129 with the referenced one) at the quiet of 2751 s; from there to the end RSS 125036 -> 125084 KiB
+# derived: gpu.image.effect_cache count/bytes over the quiets: 9/8228864; ui.nodes: 6, 7; toplevels/clients: 1/1
+# frame statistics: the soak writes none (no frame or present counter in its samples or kokewm's log)

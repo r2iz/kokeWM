@@ -1,0 +1,14 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 376ebaecf37631798e939e39435a8452b6c3fc061228e4fac8ce33186cd6fe04 # shrinks to seq = 0, reply = Manage(ManageReply { x: 0.0, y: 0.0, size: None, state: Normal, focus: false, decoration: Client })
+cc e1189c585dd4a07055901fb402fab0c2732086e4ecbabbbdd6395a52fac721d1 # shrinks to msg = Hello(Hello { protocol_version: 0, host_name: "" })
+cc b57e06048bf2d37f9ab904111bb95d7688ae0e5de6b8fa74a3ec813a38e0b227 # shrinks to request = Request { seq: 0, budget_ms: 0, kind: Manage { id: PolicyWindowId { index: 0, generation: 0 }, hints: ManageHints { app_id: "", title: "", parent: None, size: None, min_size: None, max_size: None, requested: Normal } } }
+cc 373ac81bb2af908aed6efcfca68ffc99bea2e9002d75cde7c192d763650d5f2a # shrinks to world = World { serial: 0, outputs: [], windows: [], stack: [], window_focus: None, keyboard_owner_kind: None, pointer: Point { x: 0.0, y: 0.0 } }
+cc 15bd48f178b6fc109b26ae2b93e8be7e8a332a75e5fabf004df9251215c34b32 # shrinks to msgs = [Welcome { protocol_version: 0 }], cuts = []
+cc 5d8bb88dc6d1a53832ec4c0e3b7ba15c563ba0869acb8bff510f8bc5bb70477a # shrinks to command = Place { id: PolicyWindowId { index: 0, generation: 0 }, rect: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 } }
+cc 9f38b409a2a81ba2fe413a3ba566e0c8bd7d04143974158000676d42116e110e # shrinks to event = WindowMapped(WindowInfo { id: PolicyWindowId { index: 0, generation: 0 }, app_id: "", title: "", rect: Rect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }, output: None, state: Normal, minimized: false, hidden_by_policy: false, parent: None, home: None })
+cc e6cdeea797abd40756622da9cfd67745b3ed2c43cdc5ba2b987b0d63a9f28c0a # shrinks to msg = Welcome { protocol_version: 0 }

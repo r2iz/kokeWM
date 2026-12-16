@@ -1,0 +1,788 @@
+{
+ "about": "Commands that hold both a part of stage 4 (a UI_FILL shader's fill, ui-shader-fill's key) and parts of stage 5 (m8-stage5-freeze 2, 4; J-8438; the draft of step K1): a decoration filled by the shader with text-shadows' text shadows, animation and mix, and a live cursor (left button) whose ring the shader fills. A session of version 5 takes them (version 5 each); a session of version 4 refuses them whole (NotInVersion: the SDK strips them first); stripped for version 4 (TierGate strips from the top stage down, then judges the version again) the fills stay and the parts of stage 5 go (version 4 each); stripped for version 3 both go (version 3 each). Each frame's \"session\" is the version it is read in.",
+ "direction": "from_policy",
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "decoration": {
+        "insets": {
+         "top": 28,
+         "right": 3,
+         "bottom": 3,
+         "left": 3
+        },
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "role": "UI_ROLE_TITLE",
+           "content": {
+            "text": {
+             "windowTitle": {}
+            }
+           },
+           "style": {
+            "color": 4294967295,
+            "textShadows": {
+             "items": [
+              {
+               "color": 102,
+               "radius": 3,
+               "offsetY": 1
+              },
+              {
+               "color": 255,
+               "spread": 1
+              }
+             ]
+            }
+           },
+           "animations": [
+            {
+             "property": "UI_PROPERTY_TEXT_SHADOWS",
+             "animation": {
+              "spring": {
+               "response": 0.3,
+               "dampingFraction": 1
+              }
+             }
+            }
+           ],
+           "bindings": [
+            {
+             "target": "UI_BIND_TARGET_TEXT_SHADOW_MIX",
+             "source": "UI_INTERACTION_POINTER",
+             "component": "UI_INPUT_COMPONENT_X",
+             "mixTo": 4292280448
+            }
+           ]
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "content": {
+            "text": {
+             "literal": "x"
+            }
+           },
+           "style": {
+            "textShadows": {}
+           }
+          },
+          {
+           "id": {
+            "value": 4
+           },
+           "content": {
+            "clientArea": {}
+           }
+          }
+         ],
+         "style": {
+          "direction": "UI_DIRECTION_COLUMN",
+          "fill": {
+           "shaderFill": {
+            "key": "yQaFy4FMkIr2ie570ukvN38oKdu/45uNodM/kJZDd38=",
+            "params": [
+             0.1,
+             0.2,
+             0.3,
+             1
+            ]
+           }
+          },
+          "textShadows": {
+           "items": [
+            {
+             "color": 4294967168,
+             "radius": 8,
+             "blend": "UI_BLEND_ADD"
+            }
+           ]
+          }
+         }
+        }
+       },
+       "revision": 1
+      }
+     },
+     {
+      "declareCursor": {
+       "id": {
+        "value": 1
+       },
+       "look": {
+        "tree": {
+         "id": {
+          "value": 1
+         },
+         "style": {
+          "width": {
+           "px": 24
+          },
+          "height": {
+           "px": 24
+          },
+          "borderWidth": 2,
+          "borderColor": 4294967295,
+          "cornerRadius": 12,
+          "fill": {
+           "shaderFill": {
+            "key": "yQaFy4FMkIr2ie570ukvN38oKdu/45uNodM/kJZDd38=",
+            "animated": true
+           }
+          }
+         },
+         "pressed": {
+          "scale": {
+           "x": 0.85,
+           "y": 0.85
+          }
+         },
+         "motion": {
+          "tracks": [
+           {
+            "trigger": "UI_TRIGGER_PRESS",
+            "segments": [
+             {
+              "durationMs": 120,
+              "value": {
+               "opacity": 0.6
+              }
+             },
+             {
+              "durationMs": 200,
+              "value": {
+               "opacity": 1
+              }
+             }
+            ]
+           }
+          ]
+         },
+         "animation": {
+          "spring": {
+           "response": 0.2,
+           "dampingFraction": 1
+          }
+         },
+         "bindings": [
+          {
+           "target": "UI_BIND_TARGET_ROTATION",
+           "source": "UI_INTERACTION_POINTER",
+           "component": "UI_INPUT_COMPONENT_ANGLE",
+           "stages": [
+            {
+             "map": {
+              "in0": 0,
+              "in1": 1,
+              "out0": 0,
+              "out1": 1
+             }
+            }
+           ]
+          }
+         ]
+        }
+       },
+       "hotspot": {
+        "x": 12,
+        "y": 12
+       },
+       "scope": {
+        "everywhere": {}
+       },
+       "form": "CURSOR_FORM_DECORATE",
+       "live": {
+        "buttons": 1
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "decoration": {
+        "insets": {
+         "top": 28,
+         "right": 3,
+         "bottom": 3,
+         "left": 3
+        },
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "role": "UI_ROLE_TITLE",
+           "content": {
+            "text": {
+             "windowTitle": {}
+            }
+           },
+           "style": {
+            "color": 4294967295,
+            "textShadows": {
+             "items": [
+              {
+               "color": 102,
+               "radius": 3,
+               "offsetY": 1
+              },
+              {
+               "color": 255,
+               "spread": 1
+              }
+             ]
+            }
+           },
+           "animations": [
+            {
+             "property": "UI_PROPERTY_TEXT_SHADOWS",
+             "animation": {
+              "spring": {
+               "response": 0.3,
+               "dampingFraction": 1
+              }
+             }
+            }
+           ],
+           "bindings": [
+            {
+             "target": "UI_BIND_TARGET_TEXT_SHADOW_MIX",
+             "source": "UI_INTERACTION_POINTER",
+             "component": "UI_INPUT_COMPONENT_X",
+             "mixTo": 4292280448
+            }
+           ]
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "content": {
+            "text": {
+             "literal": "x"
+            }
+           },
+           "style": {
+            "textShadows": {}
+           }
+          },
+          {
+           "id": {
+            "value": 4
+           },
+           "content": {
+            "clientArea": {}
+           }
+          }
+         ],
+         "style": {
+          "direction": "UI_DIRECTION_COLUMN",
+          "fill": {
+           "shaderFill": {
+            "key": "yQaFy4FMkIr2ie570ukvN38oKdu/45uNodM/kJZDd38=",
+            "params": [
+             0.1,
+             0.2,
+             0.3,
+             1
+            ]
+           }
+          },
+          "textShadows": {
+           "items": [
+            {
+             "color": 4294967168,
+             "radius": 8,
+             "blend": "UI_BLEND_ADD"
+            }
+           ]
+          }
+         }
+        }
+       },
+       "revision": 1
+      }
+     },
+     {
+      "declareCursor": {
+       "id": {
+        "value": 1
+       },
+       "look": {
+        "tree": {
+         "id": {
+          "value": 1
+         },
+         "style": {
+          "width": {
+           "px": 24
+          },
+          "height": {
+           "px": 24
+          },
+          "borderWidth": 2,
+          "borderColor": 4294967295,
+          "cornerRadius": 12,
+          "fill": {
+           "shaderFill": {
+            "key": "yQaFy4FMkIr2ie570ukvN38oKdu/45uNodM/kJZDd38=",
+            "animated": true
+           }
+          }
+         },
+         "pressed": {
+          "scale": {
+           "x": 0.85,
+           "y": 0.85
+          }
+         },
+         "motion": {
+          "tracks": [
+           {
+            "trigger": "UI_TRIGGER_PRESS",
+            "segments": [
+             {
+              "durationMs": 120,
+              "value": {
+               "opacity": 0.6
+              }
+             },
+             {
+              "durationMs": 200,
+              "value": {
+               "opacity": 1
+              }
+             }
+            ]
+           }
+          ]
+         },
+         "animation": {
+          "spring": {
+           "response": 0.2,
+           "dampingFraction": 1
+          }
+         },
+         "bindings": [
+          {
+           "target": "UI_BIND_TARGET_ROTATION",
+           "source": "UI_INTERACTION_POINTER",
+           "component": "UI_INPUT_COMPONENT_ANGLE",
+           "stages": [
+            {
+             "map": {
+              "in0": 0,
+              "in1": 1,
+              "out0": 0,
+              "out1": 1
+             }
+            }
+           ]
+          }
+         ]
+        }
+       },
+       "hotspot": {
+        "x": 12,
+        "y": 12
+       },
+       "scope": {
+        "everywhere": {}
+       },
+       "form": "CURSOR_FORM_DECORATE",
+       "live": {
+        "buttons": 1
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "decoration": {
+        "insets": {
+         "top": 28,
+         "right": 3,
+         "bottom": 3,
+         "left": 3
+        },
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "role": "UI_ROLE_TITLE",
+           "content": {
+            "text": {
+             "windowTitle": {}
+            }
+           },
+           "style": {
+            "color": 4294967295
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "content": {
+            "text": {
+             "literal": "x"
+            }
+           },
+           "style": {}
+          },
+          {
+           "id": {
+            "value": 4
+           },
+           "content": {
+            "clientArea": {}
+           }
+          }
+         ],
+         "style": {
+          "direction": "UI_DIRECTION_COLUMN",
+          "fill": {
+           "shaderFill": {
+            "key": "yQaFy4FMkIr2ie570ukvN38oKdu/45uNodM/kJZDd38=",
+            "params": [
+             0.1,
+             0.2,
+             0.3,
+             1
+            ]
+           }
+          }
+         }
+        }
+       },
+       "revision": 1
+      }
+     },
+     {
+      "declareCursor": {
+       "id": {
+        "value": 1
+       },
+       "look": {
+        "tree": {
+         "id": {
+          "value": 1
+         },
+         "style": {
+          "width": {
+           "px": 24
+          },
+          "height": {
+           "px": 24
+          },
+          "borderWidth": 2,
+          "borderColor": 4294967295,
+          "cornerRadius": 12,
+          "fill": {
+           "shaderFill": {
+            "key": "yQaFy4FMkIr2ie570ukvN38oKdu/45uNodM/kJZDd38=",
+            "animated": true
+           }
+          }
+         },
+         "pressed": {
+          "scale": {
+           "x": 0.85,
+           "y": 0.85
+          }
+         },
+         "motion": {
+          "tracks": [
+           {
+            "trigger": "UI_TRIGGER_PRESS",
+            "segments": [
+             {
+              "durationMs": 120,
+              "value": {
+               "opacity": 0.6
+              }
+             },
+             {
+              "durationMs": 200,
+              "value": {
+               "opacity": 1
+              }
+             }
+            ]
+           }
+          ]
+         },
+         "animation": {
+          "spring": {
+           "response": 0.2,
+           "dampingFraction": 1
+          }
+         }
+        }
+       },
+       "hotspot": {
+        "x": 12,
+        "y": 12
+       },
+       "scope": {
+        "everywhere": {}
+       },
+       "form": "CURSOR_FORM_DECORATE"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "decoration": {
+        "insets": {
+         "top": 28,
+         "right": 3,
+         "bottom": 3,
+         "left": 3
+        },
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "role": "UI_ROLE_TITLE",
+           "content": {
+            "text": {
+             "windowTitle": {}
+            }
+           },
+           "style": {
+            "color": 4294967295
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "content": {
+            "text": {
+             "literal": "x"
+            }
+           },
+           "style": {}
+          },
+          {
+           "id": {
+            "value": 4
+           },
+           "content": {
+            "clientArea": {}
+           }
+          }
+         ],
+         "style": {
+          "direction": "UI_DIRECTION_COLUMN"
+         }
+        }
+       },
+       "revision": 1
+      }
+     },
+     {
+      "declareCursor": {
+       "id": {
+        "value": 1
+       },
+       "look": {
+        "tree": {
+         "id": {
+          "value": 1
+         },
+         "style": {
+          "width": {
+           "px": 24
+          },
+          "height": {
+           "px": 24
+          },
+          "borderWidth": 2,
+          "borderColor": 4294967295,
+          "cornerRadius": 12
+         },
+         "pressed": {
+          "scale": {
+           "x": 0.85,
+           "y": 0.85
+          }
+         },
+         "motion": {
+          "tracks": [
+           {
+            "trigger": "UI_TRIGGER_PRESS",
+            "segments": [
+             {
+              "durationMs": 120,
+              "value": {
+               "opacity": 0.6
+              }
+             },
+             {
+              "durationMs": 200,
+              "value": {
+               "opacity": 1
+              }
+             }
+            ]
+           }
+          ]
+         },
+         "animation": {
+          "spring": {
+           "response": 0.2,
+           "dampingFraction": 1
+          }
+         }
+        }
+       },
+       "hotspot": {
+        "x": 12,
+        "y": 12
+       },
+       "scope": {
+        "everywhere": {}
+       },
+       "form": "CURSOR_FORM_DECORATE"
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "session": 5,
+   "versions": [
+    5,
+    5
+   ],
+   "refused": [],
+   "rejected": [],
+   "ui_slots": 1,
+   "text_shadows": [
+    1,
+    2,
+    0
+   ],
+   "cursors": [
+    {
+     "id": 1,
+     "live": 1
+    }
+   ]
+  },
+  {
+   "read": "commands",
+   "session": 4,
+   "versions": [
+    5,
+    5
+   ],
+   "refused": [],
+   "rejected": [
+    {
+     "index": 0,
+     "why": "NotInVersion"
+    },
+    {
+     "index": 1,
+     "why": "NotInVersion"
+    }
+   ],
+   "ui_slots": 0,
+   "cursors": []
+  },
+  {
+   "read": "commands",
+   "session": 4,
+   "versions": [
+    4,
+    4
+   ],
+   "refused": [],
+   "rejected": [],
+   "ui_slots": 1,
+   "text_shadows": [],
+   "cursors": [
+    {
+     "id": 1,
+     "live": null
+    }
+   ]
+  },
+  {
+   "read": "commands",
+   "session": 3,
+   "versions": [
+    3,
+    3
+   ],
+   "refused": [],
+   "rejected": [],
+   "ui_slots": 1,
+   "text_shadows": [],
+   "cursors": [
+    {
+     "id": 1,
+     "live": null
+    }
+   ]
+  }
+ ]
+}

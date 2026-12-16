@@ -1,0 +1,123 @@
+{
+ "about": "Two whole frames, then a stream that ends inside a third: the host applies the two and ends the session at the stream's end; kokeWM's decoder returns the two and holds the rest, without an error.",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "fullState": {
+    "serial": "1",
+    "windows": [
+     {
+      "id": {
+       "index": 1
+      },
+      "title": "a",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ],
+    "stack": [
+     {
+      "index": 1
+     }
+    ],
+    "keyboardOwnerKind": "OWNER_KIND_WINDOW",
+    "windowFocus": {
+     "index": 1
+    }
+   }
+  },
+  {
+   "worldDelta": {
+    "serial": "2",
+    "base": "1",
+    "windows": [
+     {
+      "id": {
+       "index": 1
+      },
+      "title": "b",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ]
+   }
+  },
+  {
+   "fullState": {
+    "serial": "3",
+    "windows": [
+     {
+      "id": {
+       "index": 1
+      },
+      "title": "c",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ],
+    "stack": [
+     {
+      "index": 1
+     }
+    ],
+    "keyboardOwnerKind": "OWNER_KIND_WINDOW",
+    "windowFocus": {
+     "index": 1
+    }
+   }
+  }
+ ],
+ "cut": 5,
+ "expect": [
+  {
+   "follow": "held",
+   "world": {
+    "serial": 1,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": "a"
+     }
+    ],
+    "stack": [
+     "1.0"
+    ],
+    "focus": "1.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  },
+  {
+   "follow": "held",
+   "world": {
+    "serial": 2,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": "b"
+     }
+    ],
+    "stack": [
+     "1.0"
+    ],
+    "focus": "1.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  },
+  {
+   "incomplete": true
+  }
+ ]
+}

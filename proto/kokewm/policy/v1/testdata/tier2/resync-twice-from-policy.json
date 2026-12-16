@@ -1,0 +1,20 @@
+{
+ "about": "Two Resyncs in a row: kokeWM answers each with a whole World (its serial goes on increasing).",
+ "direction": "from_policy",
+ "frames": [
+  {
+   "resync": {}
+  },
+  {
+   "resync": {}
+  }
+ ],
+ "expect": [
+  {
+   "read": "resync"
+  },
+  {
+   "read": "resync"
+  }
+ ]
+}

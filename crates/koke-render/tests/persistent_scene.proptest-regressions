@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc ef8f2f71403a3cb609749e028c6fd83b3f7e617cf3db8e4ab6c72504c328a769 # shrinks to slot_count = 1, steps = [FrameStep { changes: [], invalidate: false, outcome: Presented }, FrameStep { changes: [], invalidate: false, outcome: Discarded }, FrameStep { changes: [], invalidate: false, outcome: Presented }]
+cc 340d431970a27eb86db02801c70a76da03642824d531420057a8c5b3cae428db # shrinks to slot_count = 6, steps = [FrameStep { changes: [(3, Some(Element { rect: Rect([0, 1) x [0, 1)), color: 1 }))], invalidate: false, outcome: Presented }, FrameStep { changes: [(3, None)], invalidate: false, outcome: Presented }, FrameStep { changes: [], invalidate: false, outcome: Presented }, FrameStep { changes: [], invalidate: false, outcome: Presented }, FrameStep { changes: [], invalidate: false, outcome: Presented }, FrameStep { changes: [], invalidate: false, outcome: Presented }, FrameStep { changes: [], invalidate: false, outcome: Presented }]
+cc fab334645232375cab0e7c783c334fcc9ac01cac46e1e78131e2ddced8a29035 # shrinks to slot_count = 2, steps = [FrameStep { changes: [(1, Some(Element { rect: Rect([0, 1) x [0, 1)), color: 1 }))], invalidate: false, outcome: Presented }, FrameStep { changes: [(1, None)], invalidate: false, outcome: DrawnNotPresented }, FrameStep { changes: [], invalidate: false, outcome: Presented }]

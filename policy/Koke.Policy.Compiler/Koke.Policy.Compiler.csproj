@@ -1,0 +1,28 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Compiles a policy's source into the generations Koke.Policy.Host loads (m3-plan 4.5, H2). -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!-- Roslyn's resource assemblies for other languages are not shipped (m3-plan 3.34), and its
+         messages are in English then. -->
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The user's decision 3 (m3-plan 1.2): restored once from nuget.org in X4, offline since. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="[5.9.0]" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Koke.Policy.Host/Koke.Policy.Host.csproj" />
+    <!-- A policy's source is compiled against the default package too (m6-plan K6). -->
+    <ProjectReference Include="../Koke.Policy.Defaults/Koke.Policy.Defaults.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The translator (m7-plan 4.3, S2) runs as a file the compiler loads (an AnalyzerFileReference):
+         referenced as a project it would bring its Roslyn [5.0.0] into this one's [5.9.0] (NU1608,
+         J-5441), so it is only built first and copied beside this assembly, and on to the hosts'. -->
+    <ProjectReference Include="../Koke.Policy.Translate/Koke.Policy.Translate.csproj" ReferenceOutputAssembly="false" Private="false" />
+    <None Include="../Koke.Policy.Translate/bin/$(Configuration)/netstandard2.0/Koke.Policy.Translate.dll" Link="Koke.Policy.Translate.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Visible="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Koke.Policy.Tests" />
+  </ItemGroup>
+</Project>

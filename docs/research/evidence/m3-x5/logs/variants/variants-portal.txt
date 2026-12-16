@@ -1,0 +1,63 @@
+# portal asks the bus about xdp-gnome's names (sorted)
+AddMatch ["type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',path='/org/freedesktop/DBus',arg0='org.freedesktop.impl.portal.desktop.gnome'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/freedesktop/portal/desktop',arg0='org.freedesktop.impl.portal.Access'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/freedesktop/portal/desktop',arg0='org.freedesktop.impl.portal.ScreenCast'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/freedesktop/portal/desktop',arg0='org.freedesktop.impl.portal.Screenshot'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/freedesktop/portal/desktop/session/<app>/x5s0',arg0='org.freedesktop.impl.portal.Session'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/freedesktop/portal/desktop/session/<app>/x5s5',arg0='org.freedesktop.impl.portal.Session'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Access',path='/org/freedesktop/portal/desktop'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_1'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_10'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_2'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_3'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_5'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_6'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_7'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_8'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.ScreenCast',path='/org/freedesktop/portal/desktop'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Screenshot',path='/org/freedesktop/portal/desktop'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Session',path='/org/freedesktop/portal/desktop/session/<app>/x5s0'"]
+AddMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Session',path='/org/freedesktop/portal/desktop/session/<app>/x5s5'"]
+GetNameOwner ["org.freedesktop.impl.portal.desktop.gnome"] => ["<xdp-gnome>"]
+GetNameOwner ["org.freedesktop.impl.portal.desktop.gnome"] => org.freedesktop.DBus.Error.NameHasNoOwner
+RemoveMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/freedesktop/portal/desktop/session/<app>/x5s0',arg0='org.freedesktop.impl.portal.Session'"]
+RemoveMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.DBus.Properties',member='PropertiesChanged',path='/org/freedesktop/portal/desktop/session/<app>/x5s5',arg0='org.freedesktop.impl.portal.Session'"]
+RemoveMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_1'"]
+RemoveMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_10'"]
+RemoveMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_2'"]
+RemoveMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_3'"]
+RemoveMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_5'"]
+RemoveMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_6'"]
+RemoveMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_7'"]
+RemoveMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Request',path='/org/freedesktop/portal/desktop/request/<app>/x5_8'"]
+RemoveMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Session',path='/org/freedesktop/portal/desktop/session/<app>/x5s0'"]
+RemoveMatch ["type='signal',sender='org.freedesktop.impl.portal.desktop.gnome',interface='org.freedesktop.impl.portal.Session',path='/org/freedesktop/portal/desktop/session/<app>/x5s5'"]
+StartServiceByName ["org.freedesktop.impl.portal.desktop.gnome", 0] => [1]
+StartServiceByName ["org.freedesktop.impl.portal.desktop.gnome", 0] => [2]
+# calls between portal and xdp-gnome, and xdp-gnome's signals, in order
+== no-channel
+portal -> xdp-gnome /org/freedesktop/portal/desktop org.freedesktop.DBus.Properties.GetAll (s) ["org.freedesktop.impl.portal.Access"] => (a{sv}) [{}]
+portal -> xdp-gnome /org/freedesktop/portal/desktop org.freedesktop.DBus.Properties.GetAll (s) ["org.freedesktop.impl.portal.Screenshot"] => (a{sv}) [{"version": 2}]
+portal -> xdp-gnome /org/freedesktop/portal/desktop org.freedesktop.DBus.Properties.GetAll (s) ["org.freedesktop.impl.portal.ScreenCast"] => (a{sv}) [{"AvailableCursorModes": 7, "AvailableSourceTypes": 7, "version": 5}]
+portal -> xdp-gnome /org/freedesktop/portal/desktop/session/<app>/x5s0 org.freedesktop.DBus.Properties.GetAll (s) ["org.freedesktop.impl.portal.Session"] => org.freedesktop.DBus.Error.UnknownMethod
+portal -> xdp-gnome /org/freedesktop/portal/desktop org.freedesktop.impl.portal.ScreenCast.CreateSession (oosa{sv}) ["/org/freedesktop/portal/desktop/request/<app>/x5_1", "/org/freedesktop/portal/desktop/session/<app>/x5s0", "", {}] => (ua{sv}) [0, {}]
+portal -> xdp-gnome /org/freedesktop/portal/desktop org.freedesktop.impl.portal.ScreenCast.SelectSources (oosa{sv}) ["/org/freedesktop/portal/desktop/request/<app>/x5_2", "/org/freedesktop/portal/desktop/session/<app>/x5s0", "", {"cursor_mode": 2, "multiple": false, "persist_mode": 2, "types": 1}] => (ua{sv}) [0, {}]
+portal -> xdp-gnome /org/freedesktop/portal/desktop org.freedesktop.impl.portal.ScreenCast.Start (oossa{sv}) ["/org/freedesktop/portal/desktop/request/<app>/x5_3", "/org/freedesktop/portal/desktop/session/<app>/x5s0", "", "", {}] => (ua{sv}) [0, {"persist_mode": 2, "restore_data": ["GNOME", 1, [<time>, <time>, [[0, 1, "KKW:X5 fake monitor:0001"]]]], "streams": [["<node>", {"id": "0", "position": [0, 0], "size": [1280, 720], "source_type": 1}]]}]
+portal -> xdp-gnome /org/freedesktop/portal/desktop/session/<app>/x5s0 org.freedesktop.impl.portal.Session.Close () [] => () []
+== no-shell-unpermitted
+portal -> xdp-gnome /org/freedesktop/portal/desktop org.freedesktop.impl.portal.Access.AccessDialog (osssssa{sv}) ["/org/freedesktop/portal/desktop/request/<app>/x5_4", "", "", "Allow Apps to Take Screenshots?", "An app wants to take screenshots at any time", "This permission can be changed at any time from the privacy settings", {"deny_label": "Deny", "grant_label": "Allow", "icon": "applets-screenshooter-symbolic", "modal": true}] => org.freedesktop.DBus.Error.ServiceUnknown
+== no-shell-interactive
+portal -> xdp-gnome /org/freedesktop/portal/desktop org.freedesktop.impl.portal.Screenshot.Screenshot (ossa{sv}) ["/org/freedesktop/portal/desktop/request/<app>/x5_5", "", "", {"interactive": true, "modal": true, "permission_store_checked": true}] => (ua{sv}) [2, {"uri": ""}]
+xdp-gnome signal /org/freedesktop/portal/desktop org.freedesktop.impl.portal.Settings.SettingChanged ["org.gnome.desktop.interface", "enable-animations", false]
+== names-dropped
+xdp-gnome signal /org/freedesktop/portal/desktop org.freedesktop.impl.portal.Settings.SettingChanged ["org.gnome.desktop.interface", "enable-animations", true]
+== names-back-restored
+portal -> xdp-gnome /org/freedesktop/portal/desktop/session/<app>/x5s5 org.freedesktop.DBus.Properties.GetAll (s) ["org.freedesktop.impl.portal.Session"] => org.freedesktop.DBus.Error.UnknownMethod
+portal -> xdp-gnome /org/freedesktop/portal/desktop org.freedesktop.impl.portal.ScreenCast.CreateSession (oosa{sv}) ["/org/freedesktop/portal/desktop/request/<app>/x5_6", "/org/freedesktop/portal/desktop/session/<app>/x5s5", "", {}] => (ua{sv}) [0, {}]
+portal -> xdp-gnome /org/freedesktop/portal/desktop org.freedesktop.impl.portal.ScreenCast.SelectSources (oosa{sv}) ["/org/freedesktop/portal/desktop/request/<app>/x5_7", "/org/freedesktop/portal/desktop/session/<app>/x5s5", "", {"cursor_mode": 2, "multiple": false, "persist_mode": 2, "restore_data": ["GNOME", 1, [<time>, <time>, [[0, 1, "KKW:X5 fake monitor:0001"]]]], "types": 1}] => (ua{sv}) [0, {}]
+portal -> xdp-gnome /org/freedesktop/portal/desktop org.freedesktop.impl.portal.ScreenCast.Start (oossa{sv}) ["/org/freedesktop/portal/desktop/request/<app>/x5_8", "/org/freedesktop/portal/desktop/session/<app>/x5s5", "", "", {}] => (ua{sv}) [0, {"persist_mode": 2, "restore_data": ["GNOME", 1, [<time>, <time>, [[0, 1, "KKW:X5 fake monitor:0001"]]]], "streams": [["<node>", {"id": "0", "position": [0, 0], "size": [1280, 720], "source_type": 1}]]}]
+portal -> xdp-gnome /org/freedesktop/portal/desktop/session/<app>/x5s5 org.freedesktop.impl.portal.Session.Close () [] => () []
+== shell-unpermitted
+portal -> xdp-gnome /org/freedesktop/portal/desktop org.freedesktop.impl.portal.Access.AccessDialog (osssssa{sv}) ["/org/freedesktop/portal/desktop/request/<app>/x5_9", "", "", "Allow Apps to Take Screenshots?", "An app wants to take screenshots at any time", "This permission can be changed at any time from the privacy settings", {"deny_label": "Deny", "grant_label": "Allow", "icon": "applets-screenshooter-symbolic", "modal": true}] => org.freedesktop.DBus.Error.UnknownMethod
+== shell-interactive-cancel
+portal -> xdp-gnome /org/freedesktop/portal/desktop org.freedesktop.impl.portal.Screenshot.Screenshot (ossa{sv}) ["/org/freedesktop/portal/desktop/request/<app>/x5_10", "", "", {"interactive": true, "modal": true, "permission_store_checked": true}] => (ua{sv}) [2, {"uri": ""}]

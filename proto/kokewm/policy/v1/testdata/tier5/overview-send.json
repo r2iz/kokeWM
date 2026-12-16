@@ -1,0 +1,249 @@
+{
+ "about": "Stage 5's send (m8-stage5-freeze 1.1, 1.2, 1.5, 4; the draft of step K1), in the order of a session: the policy's expo (overview-sample's mode 1, the grid of groups) with its drop on the workspaces' tile template (the lifted window to the tile under the pointer) and two keys that send the window under the pointer (to the first cell; to the cell on the left, following it), then kokeWM's WindowChanged{INTERACTIVE} of a send that moved a window, naming the mode (version 5's field: a session of version 4 is told the same change without it). koke-policy takes the mode (the sends are W-O's). The summary's \"overviews\" are the modes declared, each its id and its counts of drops and sends.",
+ "direction": "both",
+ "frames": [
+  {
+   "from_policy": {
+    "commands": {
+     "commands": [
+      {
+       "declareOverview": {
+        "id": {
+         "value": 1
+        },
+        "body": {
+         "entry": {
+          "key": "Super+E",
+          "configAction": "expo"
+         },
+         "source": "OVERVIEW_SOURCE_GROUP_GRID",
+         "closing": "OVERVIEW_CLOSING_AFTER_MOTION_AND_ANSWER",
+         "groupCause": "GROUP_SWITCH_CAUSE_EXPO",
+         "windowSource": "ACTIVATION_SOURCE_OVERVIEW",
+         "background": 255,
+         "nodes": [
+          {
+           "view": "OVERVIEW_VIEW_GROUP",
+           "forEach": true,
+           "tint": 9,
+           "panels": true
+          }
+         ],
+         "frame": {
+          "code": "S0lSMQsAAAAAAAAAAAAAAAAIAAMAAAAAAAAAAADwPwAAAAAAAABAAAAAAAAAAAABAAVmcmFtZTIAAAADAAAAAAAAAAMAAQAAAAAAAwACAAAAAAADAAMAAAAAAAMABAAAAAAAAwAFAAAAAAABAAAAAAAAADYABQAGAAAANgAEAAYAAAA/AAEABwAAAA0AAQAHAAAANwAKAAAAAAADAAYAAAAAAA0AAgAHAAAADAANAAwAAAANAAMACAAAAAwADwAMAAAACwAGAAAAAAAMABEAAgAAAAwAAAAOAAAACgASABMAAAAMABEAAwAAAAwAAAAQAAAACgAVABYAAAAMAAkAAgAAAA0AGAAHAAAACwANAA4AAAABAAEAAAAAAA0AGgAbAAAACgAZABwAAAAMAAAAHQAAAAwACwADAAAADQAfAAgAAAALAA8AEAAAAA0AIQAbAAAACgAgACIAAAAMAAAAIwAAAAMABwAAAAAAAQACAAAAAAAEAAAAFAAAAAQAAQAmAAAABAACAB4AAAAEAAMAJgAAAAQABAAXAAAABAAFACQAAAAEAAYAJgAAAAQABwAmAAAABAAIAAYAAAAEAAkAJQAAAAQACgAGAAAA",
+          "inputs": [
+           {
+            "overview": "OVERVIEW_SYMBOL_OPEN"
+           },
+           {
+            "overview": "OVERVIEW_SYMBOL_INDEX"
+           },
+           {
+            "overview": "OVERVIEW_SYMBOL_OUTPUT_WIDTH"
+           },
+           {
+            "overview": "OVERVIEW_SYMBOL_OUTPUT_HEIGHT"
+           },
+           {
+            "overview": "OVERVIEW_SYMBOL_ROWS"
+           },
+           {
+            "overview": "OVERVIEW_SYMBOL_COLUMNS"
+           },
+           {
+            "overviewValue": 0
+           },
+           {
+            "overviewValue": 1
+           }
+          ]
+         },
+         "inputs": [
+          {
+           "key": "Return",
+           "action": {
+            "showGroup": {}
+           }
+          },
+          {
+           "click": 0,
+           "action": {
+            "showUnderPointer": {}
+           }
+          },
+          {
+           "key": "Escape",
+           "action": {
+            "close": {}
+           }
+          },
+          {
+           "key": "Right",
+           "action": {
+            "step": 1
+           }
+          },
+          {
+           "key": "Left",
+           "action": {
+            "step": -1
+           }
+          },
+          {
+           "key": "1",
+           "action": {
+            "number": 1
+           }
+          },
+          {
+           "key": "Up",
+           "action": {
+            "direction": "SNAP_EDGE_TOP"
+           }
+          },
+          {
+           "drop": 0,
+           "action": {
+            "sendWindow": {
+             "dragged": {},
+             "toUnderPointer": {}
+            }
+           }
+          },
+          {
+           "key": "Shift+1",
+           "action": {
+            "sendWindow": {
+             "underPointer": {},
+             "toNumber": 1
+            }
+           }
+          },
+          {
+           "key": "Shift+Left",
+           "action": {
+            "sendWindow": {
+             "underPointer": {},
+             "toDirection": "SNAP_EDGE_LEFT",
+             "follow": true
+            }
+           }
+          }
+         ],
+         "openAnimation": {
+          "spring": {
+           "response": 0.5,
+           "dampingFraction": 1
+          }
+         },
+         "modeValues": [
+          {
+           "target": {
+            "code": "S0lSMQEAAAEAAgAAAM3MzMzMzOw/mpmZmZmZuT8BAAZ0YXJnZXQGAAAAAwAAAAAAAAABAAAAAAAAAAwAAAABAAAAAQABAAAAAAAKAAIAAwAAAAQAAAAEAAAA",
+            "inputs": [
+             {
+              "overview": "OVERVIEW_SYMBOL_OPEN"
+             }
+            ]
+           },
+           "animation": {
+            "spring": {
+             "response": 0.5,
+             "dampingFraction": 1
+            }
+           },
+           "precision": "EFFECT_PRECISION_SCALE"
+          }
+         ],
+         "itemValues": [
+          {
+           "target": {
+            "code": "S0lSMQEAAAIAAgAAAAAAAAAAAPA/MzMzMzMz4z8BAAZ0YXJnZXQHAAAAAwAAAAAAAAADAAEAAAAAABYCAAABAAAAAQAAAAAAAAABAAEAAAAAACgAAgADAAQABAAAAAUAAAA=",
+            "inputs": [
+             {
+              "overview": "OVERVIEW_SYMBOL_INDEX"
+             },
+             {
+              "overview": "OVERVIEW_SYMBOL_CHOICE"
+             }
+            ]
+           },
+           "animation": {
+            "timed": {
+             "durationMs": 150
+            }
+           },
+           "precision": "EFFECT_PRECISION_FRACTION"
+          }
+         ],
+         "backgroundFromConfig": "effects.cube.background",
+         "pointerChooses": true
+        },
+        "revision": 2329118882
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "to_policy": {
+    "event": {
+     "windowChanged": {
+      "info": {
+       "id": {
+        "index": 5,
+        "generation": 2
+       },
+       "appId": "org.example.app",
+       "title": "a window",
+       "rect": {
+        "x": 1920,
+        "y": 40,
+        "width": 800,
+        "height": 600
+       },
+       "output": {
+        "value": 1
+       },
+       "state": "WINDOW_STATE_NORMAL",
+       "group": {
+        "value": 3
+       }
+      },
+      "reason": "CHANGE_REASON_INTERACTIVE",
+      "overview": {
+       "value": 1
+      }
+     }
+    }
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "versions": [
+    5
+   ],
+   "refused": [],
+   "rejected": [],
+   "overviews": [
+    {
+     "id": 1,
+     "drops": 1,
+     "sends": 3
+    }
+   ]
+  },
+  {
+   "event": {
+    "window_changed": {
+     "reason": "INTERACTIVE",
+     "overview": 1,
+     "to_version_4": null
+    }
+   }
+  }
+ ]
+}

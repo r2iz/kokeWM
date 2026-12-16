@@ -1,0 +1,1454 @@
+{
+ "about": "Added by E4 (DEF): kokeWM's default package of effects (Koke.Policy.Defaults' DefaultEffects: zoom, zap, squeezimize, fade, slide and crossfade, ids 1 to 6, each of the default package's mark and standing for its built-in) as a connection of stage 4 opens with them: the host's opening batch of a policy that declares nothing of its own (ResetDeclarations, its empty groups, the six effects). Koke.Policy.Tests' DefaultEffectsTests writes it from the SDK's recording and fails when it is stale; koke-policy reads it (its shape is taken, nothing refused), and kokeWM's tests may run its programs (the seam of E4's DEF and JOIN).",
+ "direction": "from_policy",
+ "version": 4,
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "resetDeclarations": {}
+     },
+     {
+      "declareGroups": {}
+     },
+     {
+      "declareEffect": {
+       "id": {
+        "value": 1
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_OPEN",
+         "EFFECT_KIND_CLOSE",
+         "EFFECT_KIND_MINIMIZE",
+         "EFFECT_KIND_RESTORE"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMRAAAAAAAAAAAAAAAAAAAAAAAAYAAwAAAAAAAAAAAAAAAAAAAAAA8D8AAAAAAAAAQAEABXN0YXJ0LAAAAAMAAAAAAAAAAQAAAAAAAAABAAEAAAAAAAMAAQAAAAAAFwIDAAEAAAAoAAQAAAACACgABAACAAAAKAAEAAEAAgAoAAQAAgABAAMAAgAAAAAAAwADAAAAAAADAAQAAAAAAAMABQAAAAAACwALAAkAAAABAAIAAAAAABQCDgANAAAADQAOAA0AAAAoAA8AEAACAAsADAAKAAAAFAIOABIAAAANAA4AEgAAACgAEwAUAAIACwACABEAAAALAAIAFQAAAA0ADQAOAAAACgAJABgAAAANABIADgAAAAoACgAaAAAABAAAAAUAAAAEAAEABgAAAAQAAgAHAAAABAADAAgAAAAEAAQAAQAAAAQABQAJAAAABAAGAAoAAAAEAAcACwAAAAQACAAMAAAABAAJAA0AAAAEAAoAEgAAAAQACwAVAAAABAAMABYAAAAEAA0AFwAAAAQADgAZAAAABAAPABsAAAA=",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_ZOOM_FROM"
+            },
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_LEFT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_TOP"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_RIGHT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_BOTTOM"
+            }
+           ]
+          },
+          "values": [
+           {
+            "to": 1,
+            "precision": "EFFECT_PRECISION_SCALE",
+            "channel": {
+             "look": "EFFECT_LOOK_SCALE"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 400,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 2,
+            "to": 3,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 400,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 4,
+            "to": 4,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_SQUEEZE"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 400,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 4,
+            "to": 4,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ZAP"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 400,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQYAAAAAAAAADwAEAAAAAAAAAAAAAAAAAAAAAADwPwAAAAAAAABAAAAAAAAA4D8BAAVmcmFtZTkAAAABAAAAAAAAAAEAAQAAAAAAAwAAAAAAAAADAAEAAAAAAAMAAgAAAAAAAwADAAAAAAADAAQAAAAAAAMABQAAAAAAAwAGAAAAAAADAAcAAAAAADYAAgAAAAAAFwIFAAUAAABAAAUAAAABACgACwAAAAwAAwAIAAAAAAABAAIAAAAAAAMACQAAAAAAAwAKAAAAAAABAAMAAAAAABUCDQASAAAACwANABIAAAAMABQADwAAAAMACwAAAAAADAAVABYAAAALAAEAFwAAACgAEwABABgADAANAA8AAAADAAwAAAAAAAwAGgAbAAAACwABABwAAAAoABMAHQARAAwACgAZAAAADAAKAB4AAAAWAh8AAQAAABYCIAABAAAAHgIhACIAAAAMAA4AHwAAAAwAEAAgAAAAAwANAAAAAAADAA4AAAAAAA0AJAAPAAAACwAmACgAAAANACUADwAAAAsAJwAqAAAACgApACQAAAAKACsAJQAAACgAIwAGACkAKAAjAAcAKwAoACMACAAsACgAIwAJAC0AQAADAAAAAQAEAAAALgAAAAQAAQAvAAAABAACADAAAAAEAAMAMQAAAAQABAAyAAAABAAFAAQAAAA=",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "driven": 1
+            },
+            {
+             "driven": 2
+            },
+            {
+             "driven": 3
+            },
+            {
+             "startOutput": 5
+            },
+            {
+             "startOutput": 6
+            },
+            {
+             "startOutput": 7
+            },
+            {
+             "startOutput": 8
+            },
+            {
+             "startOutput": 9
+            },
+            {
+             "startOutput": 10
+            },
+            {
+             "startOutput": 11
+            },
+            {
+             "startOutput": 12
+            },
+            {
+             "startOutput": 13
+            },
+            {
+             "startOutput": 14
+            },
+            {
+             "startOutput": 15
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_DRAWN_LEFT",
+           "EFFECT_OUTPUT_DRAWN_TOP",
+           "EFFECT_OUTPUT_DRAWN_RIGHT",
+           "EFFECT_OUTPUT_DRAWN_BOTTOM",
+           "EFFECT_OUTPUT_ALPHA",
+           "EFFECT_OUTPUT_SQUEEZE"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_SNAPSHOT"
+       },
+       "defaultPackage": true,
+       "standsFor": "EFFECT_ZOOM"
+      }
+     },
+     {
+      "declareEffect": {
+       "id": {
+        "value": 2
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_OPEN",
+         "EFFECT_KIND_CLOSE",
+         "EFFECT_KIND_MINIMIZE",
+         "EFFECT_KIND_RESTORE"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQ8AAAAAAAAAAAAAAAAAAAAABQADAAAAAAAAAAAA8D8AAAAAAAAAAAAAAAAAAABAAQAFc3RhcnQoAAAAAQAAAAAAAAABAAEAAAAAAAMAAAAAAAAAFwICAAEAAAAoAAMAAQAAACgAAwAAAAEAAwABAAAAAAADAAIAAAAAAAMAAwAAAAAAAwAEAAAAAAALAAgABgAAAAEAAgAAAAAAFAILAAoAAAANAAsACgAAACgADAANAAAACwAJAAcAAAAUAgsADwAAAA0ACwAPAAAAKAAQABEAAAALAAAADgAAAAsAAAASAAAADQAKAAsAAAAKAAYAFQAAAA0ADwALAAAACgAHABcAAAAEAAAAAAAAAAQAAQAEAAAABAACAAUAAAAEAAMAAQAAAAQABAAGAAAABAAFAAcAAAAEAAYACAAAAAQABwAJAAAABAAIAAoAAAAEAAkADwAAAAQACgASAAAABAALABMAAAAEAAwAFAAAAAQADQAWAAAABAAOABgAAAA=",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_LEFT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_TOP"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_RIGHT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_BOTTOM"
+            }
+           ]
+          },
+          "values": [
+           {
+            "precision": "EFFECT_PRECISION_SCALE",
+            "channel": {
+             "look": "EFFECT_LOOK_SCALE"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 250
+             }
+            }
+           },
+           {
+            "from": 1,
+            "to": 2,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 250
+             }
+            }
+           },
+           {
+            "from": 3,
+            "to": 3,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_SQUEEZE"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 250
+             }
+            }
+           },
+           {
+            "from": 2,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ZAP"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 250
+             }
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQYAAAAAAAAADwAEAAAAAAAAAAAA8D8AAAAAAAAAAAAAAAAAAABAAAAAAAAA4D8BAAVmcmFtZTkAAAABAAAAAAAAAAEAAQAAAAAAAwAAAAAAAAADAAEAAAAAAAMAAgAAAAAAAwADAAAAAAADAAQAAAAAAAMABQAAAAAAAwAGAAAAAAADAAcAAAAAADYAAgABAAAAFwIFAAUAAABAAAUAAQAAACgACwABAAwAAwAIAAAAAAABAAIAAAAAAAMACQAAAAAAAwAKAAAAAAABAAMAAAAAABUCDQASAAAACwANABIAAAAMABQADwAAAAMACwAAAAAADAAVABYAAAALAAAAFwAAACgAEwAAABgADAANAA8AAAADAAwAAAAAAAwAGgAbAAAACwAAABwAAAAoABMAHQARAAwACgAZAAAADAAKAB4AAAAWAh8AAAAAABYCIAAAAAAAHgIhACIAAAAMAA4AHwAAAAwAEAAgAAAAAwANAAAAAAADAA4AAAAAAA0AJAAPAAAACwAmACgAAAANACUADwAAAAsAJwAqAAAACgApACQAAAAKACsAJQAAACgAIwAGACkAKAAjAAcAKwAoACMACAAsACgAIwAJAC0AQAADAAEAAAAEAAAALgAAAAQAAQAvAAAABAACADAAAAAEAAMAMQAAAAQABAAyAAAABAAFAAQAAAA=",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "driven": 1
+            },
+            {
+             "driven": 2
+            },
+            {
+             "driven": 3
+            },
+            {
+             "startOutput": 4
+            },
+            {
+             "startOutput": 5
+            },
+            {
+             "startOutput": 6
+            },
+            {
+             "startOutput": 7
+            },
+            {
+             "startOutput": 8
+            },
+            {
+             "startOutput": 9
+            },
+            {
+             "startOutput": 10
+            },
+            {
+             "startOutput": 11
+            },
+            {
+             "startOutput": 12
+            },
+            {
+             "startOutput": 13
+            },
+            {
+             "startOutput": 14
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_DRAWN_LEFT",
+           "EFFECT_OUTPUT_DRAWN_TOP",
+           "EFFECT_OUTPUT_DRAWN_RIGHT",
+           "EFFECT_OUTPUT_DRAWN_BOTTOM",
+           "EFFECT_OUTPUT_ALPHA",
+           "EFFECT_OUTPUT_SQUEEZE"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_SNAPSHOT"
+       },
+       "defaultPackage": true,
+       "standsFor": "EFFECT_ZAP"
+      }
+     },
+     {
+      "declareEffect": {
+       "id": {
+        "value": 3
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_OPEN",
+         "EFFECT_KIND_MINIMIZE",
+         "EFFECT_KIND_RESTORE"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQ8AAAAAAAAAAAAAAAAAAAAABQADAAAAAAAAAAAA8D8AAAAAAAAAAAAAAAAAAABAAQAFc3RhcnQoAAAAAQAAAAAAAAABAAEAAAAAAAMAAAAAAAAAFwICAAEAAAAoAAMAAAABACgAAwABAAAAAwABAAAAAAADAAIAAAAAAAMAAwAAAAAAAwAEAAAAAAALAAgABgAAAAEAAgAAAAAAFAILAAoAAAANAAsACgAAACgADAANAAAACwAJAAcAAAAUAgsADwAAAA0ACwAPAAAAKAAQABEAAAALAAAADgAAAAsAAAASAAAADQAKAAsAAAAKAAYAFQAAAA0ADwALAAAACgAHABcAAAAEAAAAAAAAAAQAAQAEAAAABAACAAUAAAAEAAMAAQAAAAQABAAGAAAABAAFAAcAAAAEAAYACAAAAAQABwAJAAAABAAIAAoAAAAEAAkADwAAAAQACgASAAAABAALABMAAAAEAAwAFAAAAAQADQAWAAAABAAOABgAAAA=",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_LEFT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_TOP"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_RIGHT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_BOTTOM"
+            }
+           ]
+          },
+          "values": [
+           {
+            "precision": "EFFECT_PRECISION_SCALE",
+            "channel": {
+             "look": "EFFECT_LOOK_SCALE"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 500,
+              "curve": {
+               "lut": {
+                "values": [
+                 0.0024787523,
+                 0.0029973027,
+                 0.00362394,
+                 0.004381012,
+                 0.0052954047,
+                 0.0063994233,
+                 0.0077318293,
+                 0.009339051,
+                 0.01127658,
+                 0.013610571,
+                 0.01641964,
+                 0.019796865,
+                 0.02385192,
+                 0.028713314,
+                 0.034530576,
+                 0.041476205,
+                 0.049747106,
+                 0.05956511,
+                 0.07117601,
+                 0.08484655,
+                 0.10085838,
+                 0.119498394,
+                 0.14104444,
+                 0.16574608,
+                 0.19380057,
+                 0.22532485,
+                 0.26032627,
+                 0.29867515,
+                 0.34008452,
+                 0.38410184,
+                 0.43011692,
+                 0.47738886,
+                 0.5250899,
+                 0.5723618,
+                 0.6183769,
+                 0.6623942,
+                 0.7038036,
+                 0.7421525,
+                 0.7771539,
+                 0.8086782,
+                 0.8367327,
+                 0.86143434,
+                 0.88298035,
+                 0.9016204,
+                 0.9176322,
+                 0.9313027,
+                 0.94291365,
+                 0.95273167,
+                 0.9610025,
+                 0.9679482,
+                 0.97376543,
+                 0.97862685,
+                 0.9826819,
+                 0.9860591,
+                 0.9888682,
+                 0.9912022,
+                 0.9931397,
+                 0.9947469,
+                 0.9960793,
+                 0.9971833,
+                 0.9980977,
+                 0.9988548,
+                 0.99948144,
+                 1
+                ]
+               }
+              }
+             }
+            }
+           },
+           {
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 500,
+              "curve": {
+               "lut": {
+                "values": [
+                 0.0024787523,
+                 0.0029973027,
+                 0.00362394,
+                 0.004381012,
+                 0.0052954047,
+                 0.0063994233,
+                 0.0077318293,
+                 0.009339051,
+                 0.01127658,
+                 0.013610571,
+                 0.01641964,
+                 0.019796865,
+                 0.02385192,
+                 0.028713314,
+                 0.034530576,
+                 0.041476205,
+                 0.049747106,
+                 0.05956511,
+                 0.07117601,
+                 0.08484655,
+                 0.10085838,
+                 0.119498394,
+                 0.14104444,
+                 0.16574608,
+                 0.19380057,
+                 0.22532485,
+                 0.26032627,
+                 0.29867515,
+                 0.34008452,
+                 0.38410184,
+                 0.43011692,
+                 0.47738886,
+                 0.5250899,
+                 0.5723618,
+                 0.6183769,
+                 0.6623942,
+                 0.7038036,
+                 0.7421525,
+                 0.7771539,
+                 0.8086782,
+                 0.8367327,
+                 0.86143434,
+                 0.88298035,
+                 0.9016204,
+                 0.9176322,
+                 0.9313027,
+                 0.94291365,
+                 0.95273167,
+                 0.9610025,
+                 0.9679482,
+                 0.97376543,
+                 0.97862685,
+                 0.9826819,
+                 0.9860591,
+                 0.9888682,
+                 0.9912022,
+                 0.9931397,
+                 0.9947469,
+                 0.9960793,
+                 0.9971833,
+                 0.9980977,
+                 0.9988548,
+                 0.99948144,
+                 1
+                ]
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 1,
+            "to": 2,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_SQUEEZE"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 500,
+              "curve": {
+               "lut": {
+                "values": [
+                 0.0024787523,
+                 0.0029973027,
+                 0.00362394,
+                 0.004381012,
+                 0.0052954047,
+                 0.0063994233,
+                 0.0077318293,
+                 0.009339051,
+                 0.01127658,
+                 0.013610571,
+                 0.01641964,
+                 0.019796865,
+                 0.02385192,
+                 0.028713314,
+                 0.034530576,
+                 0.041476205,
+                 0.049747106,
+                 0.05956511,
+                 0.07117601,
+                 0.08484655,
+                 0.10085838,
+                 0.119498394,
+                 0.14104444,
+                 0.16574608,
+                 0.19380057,
+                 0.22532485,
+                 0.26032627,
+                 0.29867515,
+                 0.34008452,
+                 0.38410184,
+                 0.43011692,
+                 0.47738886,
+                 0.5250899,
+                 0.5723618,
+                 0.6183769,
+                 0.6623942,
+                 0.7038036,
+                 0.7421525,
+                 0.7771539,
+                 0.8086782,
+                 0.8367327,
+                 0.86143434,
+                 0.88298035,
+                 0.9016204,
+                 0.9176322,
+                 0.9313027,
+                 0.94291365,
+                 0.95273167,
+                 0.9610025,
+                 0.9679482,
+                 0.97376543,
+                 0.97862685,
+                 0.9826819,
+                 0.9860591,
+                 0.9888682,
+                 0.9912022,
+                 0.9931397,
+                 0.9947469,
+                 0.9960793,
+                 0.9971833,
+                 0.9980977,
+                 0.9988548,
+                 0.99948144,
+                 1
+                ]
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 3,
+            "to": 3,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ZAP"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 500,
+              "curve": {
+               "lut": {
+                "values": [
+                 0.0024787523,
+                 0.0029973027,
+                 0.00362394,
+                 0.004381012,
+                 0.0052954047,
+                 0.0063994233,
+                 0.0077318293,
+                 0.009339051,
+                 0.01127658,
+                 0.013610571,
+                 0.01641964,
+                 0.019796865,
+                 0.02385192,
+                 0.028713314,
+                 0.034530576,
+                 0.041476205,
+                 0.049747106,
+                 0.05956511,
+                 0.07117601,
+                 0.08484655,
+                 0.10085838,
+                 0.119498394,
+                 0.14104444,
+                 0.16574608,
+                 0.19380057,
+                 0.22532485,
+                 0.26032627,
+                 0.29867515,
+                 0.34008452,
+                 0.38410184,
+                 0.43011692,
+                 0.47738886,
+                 0.5250899,
+                 0.5723618,
+                 0.6183769,
+                 0.6623942,
+                 0.7038036,
+                 0.7421525,
+                 0.7771539,
+                 0.8086782,
+                 0.8367327,
+                 0.86143434,
+                 0.88298035,
+                 0.9016204,
+                 0.9176322,
+                 0.9313027,
+                 0.94291365,
+                 0.95273167,
+                 0.9610025,
+                 0.9679482,
+                 0.97376543,
+                 0.97862685,
+                 0.9826819,
+                 0.9860591,
+                 0.9888682,
+                 0.9912022,
+                 0.9931397,
+                 0.9947469,
+                 0.9960793,
+                 0.9971833,
+                 0.9980977,
+                 0.9988548,
+                 0.99948144,
+                 1
+                ]
+               }
+              }
+             }
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQYAAAAAAAAADwAEAAAAAAAAAAAA8D8AAAAAAAAAAAAAAAAAAABAAAAAAAAA4D8BAAVmcmFtZTkAAAABAAAAAAAAAAEAAQAAAAAAAwAAAAAAAAADAAEAAAAAAAMAAgAAAAAAAwADAAAAAAADAAQAAAAAAAMABQAAAAAAAwAGAAAAAAADAAcAAAAAADYAAgABAAAAFwIFAAUAAABAAAUAAQAAACgACwABAAwAAwAIAAAAAAABAAIAAAAAAAMACQAAAAAAAwAKAAAAAAABAAMAAAAAABUCDQASAAAACwANABIAAAAMABQADwAAAAMACwAAAAAADAAVABYAAAALAAAAFwAAACgAEwAAABgADAANAA8AAAADAAwAAAAAAAwAGgAbAAAACwAAABwAAAAoABMAHQARAAwACgAZAAAADAAKAB4AAAAWAh8AAAAAABYCIAAAAAAAHgIhACIAAAAMAA4AHwAAAAwAEAAgAAAAAwANAAAAAAADAA4AAAAAAA0AJAAPAAAACwAmACgAAAANACUADwAAAAsAJwAqAAAACgApACQAAAAKACsAJQAAACgAIwAGACkAKAAjAAcAKwAoACMACAAsACgAIwAJAC0AQAADAAEAAAAEAAAALgAAAAQAAQAvAAAABAACADAAAAAEAAMAMQAAAAQABAAyAAAABAAFAAQAAAA=",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "driven": 1
+            },
+            {
+             "driven": 2
+            },
+            {
+             "driven": 3
+            },
+            {
+             "startOutput": 4
+            },
+            {
+             "startOutput": 5
+            },
+            {
+             "startOutput": 6
+            },
+            {
+             "startOutput": 7
+            },
+            {
+             "startOutput": 8
+            },
+            {
+             "startOutput": 9
+            },
+            {
+             "startOutput": 10
+            },
+            {
+             "startOutput": 11
+            },
+            {
+             "startOutput": 12
+            },
+            {
+             "startOutput": 13
+            },
+            {
+             "startOutput": 14
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_DRAWN_LEFT",
+           "EFFECT_OUTPUT_DRAWN_TOP",
+           "EFFECT_OUTPUT_DRAWN_RIGHT",
+           "EFFECT_OUTPUT_DRAWN_BOTTOM",
+           "EFFECT_OUTPUT_ALPHA",
+           "EFFECT_OUTPUT_SQUEEZE"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_WINDOW"
+       },
+       "defaultPackage": true,
+       "standsFor": "EFFECT_SQUEEZIMIZE"
+      }
+     },
+     {
+      "declareEffect": {
+       "id": {
+        "value": 4
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_OPEN",
+         "EFFECT_KIND_CLOSE",
+         "EFFECT_KIND_MINIMIZE",
+         "EFFECT_KIND_RESTORE",
+         "EFFECT_KIND_GROUP_SWITCH"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQ8AAAAAAAAAAAAAAAAAAAAABQADAAAAAAAAAAAA8D8AAAAAAAAAAAAAAAAAAABAAQAFc3RhcnQoAAAAAQAAAAAAAAABAAEAAAAAAAMAAAAAAAAAFwICAAEAAAAoAAMAAQAAACgAAwAAAAEAAwABAAAAAAADAAIAAAAAAAMAAwAAAAAAAwAEAAAAAAALAAgABgAAAAEAAgAAAAAAFAILAAoAAAANAAsACgAAACgADAANAAAACwAJAAcAAAAUAgsADwAAAA0ACwAPAAAAKAAQABEAAAALAAAADgAAAAsAAAASAAAADQAKAAsAAAAKAAYAFQAAAA0ADwALAAAACgAHABcAAAAEAAAAAAAAAAQAAQAEAAAABAACAAUAAAAEAAMAAQAAAAQABAAGAAAABAAFAAcAAAAEAAYACAAAAAQABwAJAAAABAAIAAoAAAAEAAkADwAAAAQACgASAAAABAALABMAAAAEAAwAFAAAAAQADQAWAAAABAAOABgAAAA=",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_LEFT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_TOP"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_RIGHT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_BOTTOM"
+            }
+           ]
+          },
+          "values": [
+           {
+            "precision": "EFFECT_PRECISION_SCALE",
+            "channel": {
+             "look": "EFFECT_LOOK_SCALE"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 1,
+            "to": 2,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 3,
+            "to": 3,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_SQUEEZE"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 3,
+            "to": 3,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ZAP"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQYAAAAAAAAADwAEAAAAAAAAAAAA8D8AAAAAAAAAAAAAAAAAAABAAAAAAAAA4D8BAAVmcmFtZTkAAAABAAAAAAAAAAEAAQAAAAAAAwAAAAAAAAADAAEAAAAAAAMAAgAAAAAAAwADAAAAAAADAAQAAAAAAAMABQAAAAAAAwAGAAAAAAADAAcAAAAAADYAAgABAAAAFwIFAAUAAABAAAUAAQAAACgACwABAAwAAwAIAAAAAAABAAIAAAAAAAMACQAAAAAAAwAKAAAAAAABAAMAAAAAABUCDQASAAAACwANABIAAAAMABQADwAAAAMACwAAAAAADAAVABYAAAALAAAAFwAAACgAEwAAABgADAANAA8AAAADAAwAAAAAAAwAGgAbAAAACwAAABwAAAAoABMAHQARAAwACgAZAAAADAAKAB4AAAAWAh8AAAAAABYCIAAAAAAAHgIhACIAAAAMAA4AHwAAAAwAEAAgAAAAAwANAAAAAAADAA4AAAAAAA0AJAAPAAAACwAmACgAAAANACUADwAAAAsAJwAqAAAACgApACQAAAAKACsAJQAAACgAIwAGACkAKAAjAAcAKwAoACMACAAsACgAIwAJAC0AQAADAAEAAAAEAAAALgAAAAQAAQAvAAAABAACADAAAAAEAAMAMQAAAAQABAAyAAAABAAFAAQAAAA=",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "driven": 1
+            },
+            {
+             "driven": 2
+            },
+            {
+             "driven": 3
+            },
+            {
+             "startOutput": 4
+            },
+            {
+             "startOutput": 5
+            },
+            {
+             "startOutput": 6
+            },
+            {
+             "startOutput": 7
+            },
+            {
+             "startOutput": 8
+            },
+            {
+             "startOutput": 9
+            },
+            {
+             "startOutput": 10
+            },
+            {
+             "startOutput": 11
+            },
+            {
+             "startOutput": 12
+            },
+            {
+             "startOutput": 13
+            },
+            {
+             "startOutput": 14
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_DRAWN_LEFT",
+           "EFFECT_OUTPUT_DRAWN_TOP",
+           "EFFECT_OUTPUT_DRAWN_RIGHT",
+           "EFFECT_OUTPUT_DRAWN_BOTTOM",
+           "EFFECT_OUTPUT_ALPHA",
+           "EFFECT_OUTPUT_SQUEEZE"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_SNAPSHOT"
+       },
+       "defaultPackage": true,
+       "standsFor": "EFFECT_FADE"
+      }
+     },
+     {
+      "declareEffect": {
+       "id": {
+        "value": 5
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_GROUP_SWITCH"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMREAAAAAAAAAAAAAAAAAAAAAAAAHAAMAAAAAAAAAAADwPwAAAAAAAAAAAAAAAAAAAEABAAVzdGFydC4AAAABAAAAAAAAAAEAAQAAAAAAAwAAAAAAAAADAAEAAAAAAA4AAgAAAAAADgADAAAAAAADAAIAAAAAABcCBgABAAAAKAAHAAEABAAoAAcAAQAFAAMAAwAAAAAAAwAEAAAAAAADAAUAAAAAAAMABgAAAAAACwAMAAoAAAABAAIAAAAAABQCDwAOAAAADQAPAA4AAAAoABAAEQAAAAsADQALAAAAFAIPABMAAAANAA8AEwAAACgAFAAVAAAACwAAABIAAAALAAAAFgAAAA0ADgAPAAAACgAKABkAAAANABMADwAAAAoACwAbAAAABAAAAAAAAAAEAAEAAQAAAAQAAgAEAAAABAADAAUAAAAEAAQACAAAAAQABQAJAAAABAAGAAoAAAAEAAcACwAAAAQACAAMAAAABAAJAA0AAAAEAAoADgAAAAQACwATAAAABAAMABYAAAAEAA0AFwAAAAQADgAYAAAABAAPABoAAAAEABAAHAAAAA==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SWITCH_DX"
+            },
+            {
+             "start": "EFFECT_SYMBOL_SWITCH_DY"
+            },
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_LEFT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_TOP"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_RIGHT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_BOTTOM"
+            }
+           ]
+          },
+          "values": [
+           {
+            "precision": "EFFECT_PRECISION_SCALE",
+            "channel": {
+             "look": "EFFECT_LOOK_SCALE"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 1,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_SQUEEZE"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 1,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ZAP"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 2,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_PX",
+            "channel": {
+             "user": 1
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 3,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_PX",
+            "channel": {
+             "user": 2
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQYAAAAAAAAAEwAEAAAAAAAAAAAA8D8AAAAAAAAAAAAAAAAAAABAAAAAAAAA4D8BAAVmcmFtZUwAAAABAAAAAAAAAAMAAAAAAAAAAwABAAAAAAABAAEAAAAAAAMAAgAAAAAAAwADAAAAAAADAAQAAAAAAAMABQAAAAAAAwAGAAAAAAADAAcAAAAAAAsACAAGAAAACwAJAAcAAAADAAgAAAAAAAMACQAAAAAAAwAKAAAAAAADAAsAAAAAADYAAQADAAAAFwIFAAUAAABAAAUAAwAAACgAEQADABIAAwAMAAAAAAABAAIAAAAAAAMADQAAAAAAAwAOAAAAAAABAAMAAAAAABUCEwAYAAAACwATABgAAAAMABoAFQAAAAMADwAAAAAADAAbABwAAAALAAAAHQAAACgAGQAAAB4ADAATABUAAAADABAAAAAAAAwAIAAhAAAACwAAACIAAAAoABkAIwAXAAwAEAAfAAAADAAQACQAAAAWAiUAAAAAABYCJgAAAAAAHgInACgAAAAMABQAJQAAAAwAFgAmAAAAAwARAAAAAAADABIAAAAAAA0AKgAVAAAACwAsAC4AAAANACsAFQAAAAsALQAwAAAACgAvACoAAAAKADEAKwAAACgAKQAMAC8AKAApAA0AMQAoACkADgAyACgAKQAPADMAFgIKAAMAAAAWAgsAAwAAAB4COAA5AAAACgA0AAoAAAAKADUACwAAAAsANgA0AAAACwA3ADUAAAAKADsAPQAAAAoAPAA+AAAAKAA6ADQAOwAoADoANQA8ACgAOgA2AD8AKAA6ADcAQABAAAIAAwAAAAQAAABBAAAABAABAEIAAAAEAAIAQwAAAAQAAwBEAAAABAAEAEUAAAAEAAUABAAAAA==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "driven": 1
+            },
+            {
+             "driven": 2
+            },
+            {
+             "driven": 3
+            },
+            {
+             "driven": 4
+            },
+            {
+             "driven": 5
+            },
+            {
+             "startOutput": 4
+            },
+            {
+             "startOutput": 5
+            },
+            {
+             "startOutput": 6
+            },
+            {
+             "startOutput": 7
+            },
+            {
+             "startOutput": 8
+            },
+            {
+             "startOutput": 9
+            },
+            {
+             "startOutput": 10
+            },
+            {
+             "startOutput": 11
+            },
+            {
+             "startOutput": 12
+            },
+            {
+             "startOutput": 13
+            },
+            {
+             "startOutput": 14
+            },
+            {
+             "startOutput": 15
+            },
+            {
+             "startOutput": 16
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_DRAWN_LEFT",
+           "EFFECT_OUTPUT_DRAWN_TOP",
+           "EFFECT_OUTPUT_DRAWN_RIGHT",
+           "EFFECT_OUTPUT_DRAWN_BOTTOM",
+           "EFFECT_OUTPUT_ALPHA",
+           "EFFECT_OUTPUT_SQUEEZE"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_WINDOW"
+       },
+       "defaultPackage": true,
+       "standsFor": "EFFECT_SLIDE"
+      }
+     },
+     {
+      "declareEffect": {
+       "id": {
+        "value": 6
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_STATE"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQoAAAAAAAAAAAAAAAgAAgAAAAAAAAAAAPA/AAAAAAAAAAABAAVzdGFydBwAAAABAAAAAAAAAAEAAQAAAAAAAwAAAAAAAAADAAEAAAAAAAMAAgAAAAAAAwADAAAAAAADAAQAAAAAAAMABQAAAAAAAwAGAAAAAAADAAcAAAAAAAsABgACAAAACwAHAAMAAAALAAQAAgAAAAsACAAGAAAACwANAAwAAAALAAUAAwAAAAsACQAHAAAACwAQAA8AAAAEAAAAAAAAAAQAAQABAAAABAACAAIAAAAEAAMAAwAAAAQABAAKAAAABAAFAAsAAAAEAAYADAAAAAQABwAOAAAABAAIAA8AAAAEAAkAEQAAAA==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_OLD_LEFT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_OLD_TOP"
+            },
+            {
+             "start": "EFFECT_SYMBOL_OLD_RIGHT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_OLD_BOTTOM"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_LEFT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_TOP"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_RIGHT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_BOTTOM"
+            }
+           ]
+          },
+          "values": [
+           {
+            "precision": "EFFECT_PRECISION_SCALE",
+            "channel": {
+             "look": "EFFECT_LOOK_SCALE"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 1,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_SQUEEZE"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 1,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ZAP"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "user": 3
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQcAAAAAAAAAAAsAAgAAAAAAAAAAAPA/AAAAAAAAAAABAAVmcmFtZSEAAAABAAAAAAAAAAMAAAAAAAAAAQABAAAAAAADAAEAAAAAAAMAAgAAAAAAQAAEAAIAAAADAAMAAAAAAAMABAAAAAAAAwAFAAAAAAAMAAgABQAAAAoABgAJAAAAAwAGAAAAAAAMAAsABQAAAAoABwAMAAAAAwAHAAAAAAADAAgAAAAAAAwADwAFAAAACgAOABAAAAADAAkAAAAAAAMACgAAAAAADAATAAUAAAAKABIAFAAAAAoACgARAAAACgANABUAAAAKAAIABQAAAEAAAQACAAAABAAAAAoAAAAEAAEADQAAAAQAAgAWAAAABAADABcAAAAEAAQAGQAAAAQABQADAAAABAAGABgAAAA=",
+           "inputs": [
+            {
+             "driven": 1
+            },
+            {
+             "driven": 2
+            },
+            {
+             "driven": 4
+            },
+            {
+             "startOutput": 2
+            },
+            {
+             "startOutput": 3
+            },
+            {
+             "startOutput": 4
+            },
+            {
+             "startOutput": 5
+            },
+            {
+             "startOutput": 6
+            },
+            {
+             "startOutput": 7
+            },
+            {
+             "startOutput": 8
+            },
+            {
+             "startOutput": 9
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_DRAWN_LEFT",
+           "EFFECT_OUTPUT_DRAWN_TOP",
+           "EFFECT_OUTPUT_DRAWN_RIGHT",
+           "EFFECT_OUTPUT_DRAWN_BOTTOM",
+           "EFFECT_OUTPUT_ALPHA",
+           "EFFECT_OUTPUT_SQUEEZE",
+           "EFFECT_OUTPUT_CROSSFADE"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_OLD_AND_NEW"
+       },
+       "defaultPackage": true,
+       "standsFor": "EFFECT_CROSSFADE"
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "refused": [],
+   "rejected": [],
+   "effects": [
+    "reset",
+    {
+     "declare": 1,
+     "kinds": 4,
+     "atoms": 0,
+     "cases": 1,
+     "reach": 0.0,
+     "default_package": true,
+     "stands_for": "ZOOM"
+    },
+    {
+     "declare": 2,
+     "kinds": 4,
+     "atoms": 0,
+     "cases": 1,
+     "reach": 0.0,
+     "default_package": true,
+     "stands_for": "ZAP"
+    },
+    {
+     "declare": 3,
+     "kinds": 3,
+     "atoms": 0,
+     "cases": 1,
+     "reach": 0.0,
+     "default_package": true,
+     "stands_for": "SQUEEZIMIZE"
+    },
+    {
+     "declare": 4,
+     "kinds": 5,
+     "atoms": 0,
+     "cases": 1,
+     "reach": 0.0,
+     "default_package": true,
+     "stands_for": "FADE"
+    },
+    {
+     "declare": 5,
+     "kinds": 1,
+     "atoms": 0,
+     "cases": 1,
+     "reach": 0.0,
+     "default_package": true,
+     "stands_for": "SLIDE"
+    },
+    {
+     "declare": 6,
+     "kinds": 1,
+     "atoms": 0,
+     "cases": 1,
+     "reach": 0.0,
+     "default_package": true,
+     "stands_for": "CROSSFADE"
+    }
+   ]
+  }
+ ]
+}

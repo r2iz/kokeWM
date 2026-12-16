@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# When a Place keeps or drops a window's home (m7 dog2, the homes: the user's Q2 and the rule
+# of J-8096, J-8099, J-8118). Each implementation plays every case and must agree:
+# kokeWM's wm::Windows (wm/windows/tests.rs), koke-policy's Home::kept_by_place as a batch's
+# world applies it (bundle.rs's tests) and the SDK's Changes.Place (ChangesTests.cs).
+#
+#   monitor <name> <make> <model> <serial, or - for none> <connector> <x>,<y>,<width>,<height>
+#   case <name> | <outputs, in kokeWM's order> | <the home's monitor> | <the window's rect>
+#        | <the rect of each Place, in turn, separated by ;> | kept or dropped
+#
+# The window was moved off its home's monitor (which may be back among the outputs) and is
+# at its rect, on the output it overlaps more than any other (none when it overlaps none or
+# two equally). A Place drops the home where it puts the window on its home's monitor, or on
+# another output than the one it was on; it keeps it otherwise. A drag is judged at its drop
+# and the second unplug keeps the first home: kokeWM's own (wm/windows/tests.rs), since the
+# policy only sees the world they leave.
+
+monitor N   BNQ BenQ-GW2480 SN-5 DP-4 0,0,1000,800
+monitor H   IOC 27M2V 0000000000000 DP-2 1000,0,1000,800
+monitor T   ONK HTX-22HDX - DP-1 2000,0,1000,800
+monitor Hs  IOC 27M2V 0000000000000 DP-2 0,0,1000,800
+monitor W   IOC 27M2V 0000000000000 DP-3 2000,0,1000,800
+monitor H0  IOC 27M2V - DP-2 1000,0,1000,800
+monitor X0  IOC 27M2V - DP-3 2000,0,1000,800
+
+case moved on the neighbor | N T | H | 100,100,200,100 | 500,300,200,100 | kept
+case moved on the neighbor, its monitor back | N H T | H | 100,100,200,100 | 500,300,200,100 | kept
+case snapped on the neighbor | N T | H | 100,100,200,100 | 0,0,500,800 | kept
+case maximized on the neighbor | N T | H | 100,100,200,100 | 0,30,1000,770 | kept
+case fullscreen on the neighbor | N T | H | 100,100,200,100 | 0,0,1000,800 | kept
+case maximized on the neighbor, its monitor back | N H T | H | 100,100,200,100 | 0,30,1000,770 | kept
+case placed onto its monitor | N H T | H | 100,100,200,100 | 1100,100,200,100 | dropped
+case already home | N H T | H | 1100,100,200,100 | 1100,100,200,100 | dropped
+case placed mostly onto its monitor | N H T | H | 100,100,200,100 | 950,100,200,100 | dropped
+case maximized onto its monitor | N H T | H | 100,100,200,100 | 1000,30,1000,770 | dropped
+case placed onto a third output | N T | H | 100,100,200,100 | 2100,100,200,100 | dropped
+case placed onto a third output, its monitor back | N H T | H | 100,100,200,100 | 2100,100,200,100 | dropped
+case placed across and back | N T | H | 100,100,200,100 | 2100,100,200,100; 100,100,200,100 | dropped
+case placed onto no output | N T | H | 100,100,200,100 | 100,2000,200,100 | kept
+case placed onto no output and back | N T | H | 100,100,200,100 | 100,2000,200,100; 100,100,200,100 | kept
+case placed from no output onto an output | N T | H | 100,2000,200,100 | 2100,100,200,100 | kept
+case placed from no output onto its monitor | N H | H | 100,2000,200,100 | 1100,100,200,100 | dropped
+case placed onto a twin of its monitor | N W | H | 100,100,200,100 | 2100,100,200,100 | dropped
+case moved on a twin of its monitor | N W | H | 2100,100,200,100 | 2300,300,200,100 | dropped
+case moved on a monitor of its model without a serial | N X0 | H0 | 2100,100,200,100 | 2300,300,200,100 | kept
+case placed onto a monitor of its model without a serial | N X0 | H0 | 100,100,200,100 | 2100,100,200,100 | dropped
+case moved where its monitor came back over the neighbor | N Hs | H | 100,100,200,100 | 300,300,200,100 | kept
+case moved where its monitor came back over the neighbor, listed first | Hs N | H | 100,100,200,100 | 300,300,200,100 | kept
+case placed from over both onto a third output | N Hs T | H | 100,100,200,100 | 2100,100,200,100 | kept

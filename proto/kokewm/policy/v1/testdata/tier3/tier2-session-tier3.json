@@ -1,0 +1,80 @@
+{
+ "about": "A session of version 2 sends a Commands of SetGroup and a UiDeclare, then a DeclareImage: kokeWM refuses the UiDeclare as of a later version (warned once a kind; no DeclarationsRefused), takes the SetGroup, and drops the image the same way; the session goes on.",
+ "direction": "from_policy",
+ "version": 2,
+ "world": {
+  "windows": [
+   "1.1"
+  ]
+ },
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "setGroup": {
+       "id": {
+        "index": 1,
+        "generation": 1
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 1,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "declareImage": {
+    "key": "cbcuULLLH7KahmMW7XBt02vs0cRw6zKlm0Pq4aqBF/8=",
+    "width": 2,
+    "height": 2,
+    "scale120": 180,
+    "rgba": "/wAA//8AAP//AAD//wAA/w=="
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "applied": 1,
+   "rejected": [
+    {
+     "index": 1,
+     "why": "NotInVersion"
+    }
+   ],
+   "ui": {
+    "slots": [],
+    "windows": []
+   }
+  },
+  {
+   "read": "image",
+   "rejected": "NotInVersion"
+  }
+ ]
+}

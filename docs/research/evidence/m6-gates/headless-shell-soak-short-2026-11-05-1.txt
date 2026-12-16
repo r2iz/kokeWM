@@ -1,0 +1,26 @@
+# headless_shell_soak: the short form run in M6's wave 4c by worker SK (gate run 1 of 2; m6-plan F2, 付録 C の C-24): NOT the gate's 2-hour soak
+# date: 2026-11-05; build of the e2e subject (KOKEWM_BUILD_ID): d3649bc45f00-7110dfb83fa9-a213cfe8bcb8 (d3649bc4 with SK's working tree: the kept window answers its configures, rooms that fit share a raster, the text colour's alpha at draw, the GPU text LRU's count of 128, the verdict's byte budget of the effect cache, the text count and the slope from the full LRU; judgment-log 84.3, J-4898-J-4909)
+# run: KOKEWM_SHELL_SOAK_SECS=600 scripts/check-gpu.sh -p kokewm --run-ignored only -E 'test(=headless_shell_soak::headless_shell_soak)' -> PASS (605.827 s); desktop fingerprint unchanged before and after
+# verdict.txt:
+the soak ran 10 min, shorter than the gate's 120 min: a short form, not the gate's soak; 20 samples; 2106 cycles; rebuilds asked 6378, answer batches 6378; reloads 20, generations on trial 21; workspace switches 4212; output configurations 20, refused 20; subscribed stretches 20; resident memory 123164 KiB at the first sample, 123824 KiB at the last; passed
+# per quiet: seconds since the start, kokewm's VmRSS (KiB), gpu.image.ui_text count/bytes, gpu.image.effect_cache count/bytes, ui.nodes
+30 123164 18/33796 9/8228864 7
+60 123196 48/53332 9/8228864 7
+90 123216 73/68632 9/8228864 7
+121 123224 88/77812 9/8228864 7
+151 123296 96/82708 9/8228864 6
+181 123340 102/88732 9/8228864 7
+211 123428 109/93016 9/8228864 6
+241 123480 114/98428 9/8228864 6
+271 123536 120/104452 9/8228864 6
+302 123588 125/109864 9/8228864 6
+332 123612 128/112876 9/8228864 6
+362 123620 129/117156 9/8228864 6
+392 123624 129/119352 9/8228864 7
+422 123800 129/120168 9/8228864 6
+452 123804 129/121344 9/8228864 7
+482 123812 129/121344 9/8228864 6
+512 123816 129/123696 9/8228864 7
+543 123820 129/123696 9/8228864 6
+573 123820 129/124284 9/8228864 6
+600 123824 129/126048 9/8228864 7

@@ -1,0 +1,10 @@
+== renderer=gles2 scale=1 final (1920, 1080) sizes (1920, 1080) (1920, 1080) max diff 0 nonzero 0 of 6220800 
+== renderer=gles2 scale=1.25 final (1920, 1080) sizes (1920, 1080) (1920, 1080) max diff 0 nonzero 0 of 6220800 
+== renderer=gles2 scale=1.5 final (1920, 1080) sizes (1920, 1080) (1920, 1080) max diff 0 nonzero 0 of 6220800 
+== renderer=gles2 scale=2 final (1920, 1080) sizes (1920, 1080) (1920, 1080) max diff 0 nonzero 0 of 6220800 
+== renderer=gles2 scale=1.75 final (1920, 1080) sizes (1920, 1080) (1920, 1079) 
+== renderer=vulkan scale=1 final (1920, 1080) sizes (1920, 1080) (1920, 1080) max diff 0 nonzero 0 of 6220800 
+== renderer=vulkan scale=1.25 final (1920, 1080) sizes (1920, 1080) (1920, 1080) max diff 0 nonzero 0 of 6220800 
+== renderer=vulkan scale=1.5 final (1920, 1080) sizes (1920, 1080) (1920, 1080) max diff 0 nonzero 0 of 6220800 
+== renderer=vulkan scale=2 final (1920, 1080) sizes (1920, 1080) (1920, 1080) max diff 0 nonzero 0 of 6220800 
+== renderer=vulkan scale=1.75 final (1920, 1080) sizes (1920, 1080) (1920, 1079) 

@@ -1,0 +1,23 @@
+{
+  "about": "A new window while the output under the pointer is powered off. Written for the first stage; played in the second since kokeWM speaks versions 2 and 3 (m6-plan K5): the world's pointer is in the requests that follow it.",
+  "stage": 2,
+  "steps": [
+    {"world": {
+      "serial": 1,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 1}],
+      "windowFocus": {"index": 1},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }, "why": "DP-2 is powered off and the pointer is on it"},
+    {"manage": {"pointer": {"x": 3200, "y": 720}, "id": {"index": 2}, "hints": {"appId": "foot", "requested": "WINDOW_STATE_NORMAL"}}, "why": "where the window goes is up to each policy; kokeWM keeps it on a powered output"},
+    {"press": "Alt+Tab", "pointer": {"x": 3200, "y": 720}},
+    {"event": {"modifiersReleased": {}}}
+  ]
+}

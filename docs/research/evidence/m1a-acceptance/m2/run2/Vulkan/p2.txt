@@ -1,0 +1,6 @@
+kokewm ~/git/kokeWM/target/e2e-subject/debug/kokewm --validation off
+Vulkan host, host period 16.022 ms, max in flight 1
+P2: frame done to commit over 514 frames: min 0.452 ms, p50 0.562 ms, p99 0.742 ms, max 0.888 ms
+  frame done to render over 514 frames: min 0.203 ms, p50 0.262 ms, p99 0.394 ms, max 0.576 ms
+  render to commit over 514 frames: min 0.246 ms, p50 0.296 ms, p99 0.377 ms, max 0.412 ms
+P2 measures 514 of 514 frame dones with work; after the others: 0 exhausted, 0 skipped, 0 bufferless, 0 no attempt

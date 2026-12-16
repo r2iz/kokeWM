@@ -1,0 +1,4 @@
+# What this skel is (m3-plan K2): kokeWM records it with each module it copies from here.
+# sdk_api: the version of the policy SDK's public API (Koke.Policy.Sdk's KokeSdkApi) that
+# policy/ is written against.
+sdk_api = 5

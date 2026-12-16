@@ -1,0 +1,4 @@
+# wayland-protocols 0.32.13: the license files it keeps below its root
+# (scripts/license-bundle.sh; data/licenses/README.md). Four fields between tabs: take or
+# skip, the path in the crate, its license (- when skipped), why.
+take	protocols/COPYING	MIT	The notice of the protocols' XML files under protocols/, from which the crate generates the code kokewm links (ADR-001 takes the protocols' values for facts of the interface; the notice goes with them all the same).

@@ -1,0 +1,60 @@
+{
+ "about": "Made from the recipe: for each depth, FromPolicy { commands: [UiDeclare { slot 1, revision n + 1 (the n-th depth, from 0), decoration { root } }] } whose root is a chain of `depth` nodes of ids 1 to depth, each the only child of the one before, the last a ClientArea, the others boxes. 64 deep is taken, 65 refused (INVALID).",
+ "direction": "from_policy",
+ "recipe": {
+  "depths": [
+   64,
+   65
+  ]
+ },
+ "expect": [
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 1,
+      "nodes": 64,
+      "depth": 64,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   }
+  },
+  {
+   "read": "commands",
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": 1
+    }
+   ],
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 1,
+      "nodes": 64,
+      "depth": 64,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   }
+  }
+ ]
+}

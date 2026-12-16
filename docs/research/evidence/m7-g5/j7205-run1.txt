@@ -1,0 +1,15 @@
+j7205_matrix_cost_at_window_area (G5; J-7205, J-7158, J-7199)
+device: Intel(R) Arc(tm) A770 Graphics (DG2) (Intel open-source Mesa driver, Vulkan 1.4.354); validation off
+build: Cargo profile `debug` (dev/test: this workspace's crates unoptimized, so the CPU times are not a release build's), debug assertions on
+scene: 3840x2160 Rgba16Float, the product's frame path (offscreen frame, the user draw timed by PassTimes::user); the shaders sample a 256x256 noise window (linear)
+per shader: 2 probes of 128x128, then 2 warm-up and 5 measured frames of rows of a 1929-wide window, planned within 40 ms (x1.5) and the common budget's weight; a heater of about 300 ms first
+
+shader	N (weighted)	S	expanding	weight	area	user ms p50 / max	ps/(px*(N+16S))	of 0.65	implied weight
+alu (control)	3368	1	0	1	1929x916	4.523 / 4.912	0.7565	1.16	-
+inverse	2798	1	100	16	1929x1102	2.711 / 2.740	0.4531	0.70	4.8
+determinant	2481	1	400	4	1929x1168	4.480 / 4.540	0.7962	1.22	4.3
+matrix x matrix	3889	1	380	8	1929x793	4.873 / 4.875	0.8157	1.25	8.8
+outer product	3692	1	180	4	1929x835	0.436 / 0.436	0.0729	0.11	-14.5
+matrix x vector	2082	1	1000	2	1929x1206	5.138 / 5.177	1.0526	1.62	2.8
+
+GPU work: 0.460 s in 248 frames; the largest 5.177 ms; over 50 ms: none

@@ -1,0 +1,264 @@
+# kokeWM's configuration. kokeWM copied this file here once, from its defaults; it is yours
+# to change. Every setting below is commented out and shows its default: a key that is not
+# set keeps the default, so a later kokeWM's defaults still reach the ones you leave alone.
+# To change one, remove the `#` of its line (and of its [section]'s line).
+#
+# kokeWM reads this file again whenever it is saved; `kokewm --check-config` reads it
+# without starting anything. A file that cannot be used is reported, and the settings in
+# use stay as they were.
+#
+# The monitors' modes, scales and positions are kept in outputs.toml, beside this file.
+
+## The keyboard: xkb's names of the keymap (empty: xkbcommon's default, which the
+## XKB_DEFAULT_* variables may set), and the key repeat (1 to 10000 ms before the first
+## repeat, then 0 (never) to 1000 repeats a second).
+#[input.keyboard]
+#rules = ""
+#model = ""
+#layout = ""
+#variant = ""
+#options = ""
+#repeat = { delay_ms = 600, rate_hz = 25 }
+
+## Every pointing device: "adaptive" or "flat" acceleration, its speed (-1 to 1), and
+## natural scrolling.
+#[input.pointer]
+#accel_profile = "adaptive"
+#accel_speed = 0.0
+#natural_scroll = false
+
+## The touchpads take [input.pointer]'s settings, but those set here (accel_profile,
+## accel_speed, natural_scroll) and tapping (libinput's default unless set):
+##   [input.touchpad]
+##   tap = true
+##   natural_scroll = true
+
+## Key bindings. Mod is Super on the TTY; nested in another compositor, "auto" is Super
+## when the host can be asked to pass its shortcuts, else Alt. A binding is an action's
+## name ("exit", "reload-config", "fast-switcher" and "fast-switcher-backward" (the next
+## window while the keys' modifier is held, the others dimmed; let go, it takes the focus),
+## "switcher" and "switcher-backward" (likewise, the output's windows small on a row, the
+## hidden ones too; they come before the policy's Alt+Tab), "expo" (the output's groups
+## side by side: arrows, 1-9, Return or a click choose one), "wrot-reset" and
+## "wrot-reset-one" (every window, or the focused one, straight again after Ctrl+Super and
+## the right button turned it), "annotate-clear" (the output under the pointer shows no
+## line Alt+Super and the left button drew), "fisheye-toggle" (a fisheye lens about the
+## pointer, on or off), or "none" to remove the default of its keys) or a table
+## of one of spawn (a command's arguments, not a shell line), vt (a VT to switch to) and
+## action, with the flags repeat, when_locked, when_inhibited and ime_key (all false by
+## default). A binding of the same keys replaces the default. The defaults are:
+##   "Mod+Shift+E" = "exit"                     # press it twice within 2 s
+##   "Mod+Return" = { spawn = ["alacritty"] }
+##   "Mod+R" = { spawn = ["wofi", "--show", "drun"] }
+##   "Mod+Shift+Return" = { spawn = ["wofi", "--show", "run"] }
+##   "Mod+F" = { spawn = ["dolphin"] }
+##   "Mod+Shift+Escape" = { spawn = ["swaylock"] }
+##   XF86AudioRaiseVolume = { spawn = ["amixer", "set", "Master", "5%+"], repeat = true }
+##   XF86AudioLowerVolume = { spawn = ["amixer", "set", "Master", "5%-"], repeat = true }
+##   XF86AudioMute = { spawn = ["amixer", "set", "Master", "toggle"] }
+##   XF86MonBrightnessUp = { spawn = ["light", "-A", "5"], repeat = true }
+##   XF86MonBrightnessDown = { spawn = ["light", "-U", "5"], repeat = true }
+##   "Mod+E" = "expo"
+##   "Alt+Tab" = "switcher"
+##   "Alt+Shift+Tab" = "switcher-backward"
+##   "Alt+Escape" = "fast-switcher"
+##   "Alt+Shift+Escape" = "fast-switcher-backward"
+##   "Ctrl+Super+R" = "wrot-reset"
+##   "Alt+Super+C" = "annotate-clear"
+##   "Ctrl+Super+F" = "fisheye-toggle"
+## Super and the wheel zoom the output under the pointer (see [effects.zoom]); Alt+Ctrl and
+## the left button open the cube (see [effects.cube]).
+## The policy (policy/ beside this file) declares the window management's own bindings.
+#[bindings]
+#mod = "auto"
+
+## Commands started once the session serves its clients, in this order; restart is
+## "never" (the default) or "on-failure":
+##   [[startup]]
+##   command = ["waybar"]
+##   restart = "on-failure"
+
+## The cursor's xcursor theme (a name, not a path) and size (8 to 256 logical pixels).
+## Unset, they are XCURSOR_THEME and XCURSOR_SIZE of kokeWM's environment, else "default"
+## and 24. plane: the cursor may show on its output's cursor plane (false: it is always
+## drawn into the frame):
+##   [cursor]
+##   theme = "Adwaita"
+##   size = 24
+##   plane = true
+
+## Who decorates a window whose client states no preference: "client" or "server".
+#[decoration]
+#preferred = "client"
+
+## How kokeWM animates what the policy does not animate itself (Wayfire's values by
+## default). A window's change is "none" (at once) or a table of an effect ("fade" or
+## "zoom"; a close also "zap", a minimize also "squeezimize", a group switch "slide" or
+## "fade"), duration_ms (0 to 10000) and curve ("linear", "circle" or "sigmoid", Wayfire's
+## easings). layer_fade (a panel of the overlay layer as it maps and unmaps, a launcher
+## say) and startup (the outputs fading in from black as kokeWM starts) take no effect.
+#[animations]
+#open = { effect = "zoom", duration_ms = 400, curve = "circle" }
+#close = { effect = "zap", duration_ms = 250, curve = "linear" }
+#minimize = { effect = "squeezimize", duration_ms = 500, curve = "sigmoid" }
+#group_switch = { effect = "slide", duration_ms = 300, curve = "circle" }
+#layer_fade = { duration_ms = 250, curve = "circle" }
+#startup = { duration_ms = 600, curve = "linear" }
+
+## X11 clients, through xwayland-satellite.
+#[xwayland]
+#enabled = true
+#command = ["xwayland-satellite"]
+
+## The input method kokeWM starts, with the privileges of one.
+#[ime]
+#enabled = true
+#command = ["fcitx5"]
+
+## The window management's policy: its C# source in policy/ beside this file, which kokeWM
+## copied there once as its default policy. The policy host builds it again at each save
+## (watch), and says how it fares in its log, in policy-status.json of the session's runtime
+## directory (kokewm-<display>/), and in a desktop notification of each problem (notify).
+## source is "policy" (that source; an installed kokeWM's default), "builtin" (the default
+## policy built into the host) or "none" (no policy process: kokeWM's floating windows);
+## host runs another policy process, a build of your own, told the same places:
+##   [policy]
+##   source = "builtin"
+##   host = ["dotnet", "/home/me/kokeWM/build/Koke.Policy.Launcher.dll"]
+#[policy]
+#watch = true
+#notify = false
+
+## The primary selection (middle-click paste).
+#[selection]
+#primary = false
+
+## The outputs are powered off after dpms_timeout seconds without input (0 to 86400; 0:
+## never), but not while a fullscreen window is shown if disable_on_fullscreen; input
+## powers them on again if wake_on_input. With logind = true kokeWM holds logind's delay
+## inhibitor (on the bus DBUS_SYSTEM_BUS_ADDRESS names) and powers the outputs off before
+## the machine sleeps; unset, it does so in its own session and not nested.
+#[power]
+#dpms_timeout = 2700
+#disable_on_fullscreen = true
+#wake_on_input = true
+
+## Import the session's environment into systemd and D-Bus, as a desktop session does, and
+## bring up graphical-session.target while kokeWM runs: the GNOME portal that shares the
+## screen requires it, and the user services it wants start with it. Unset, it does so in
+## its own session and not nested:
+##   [session]
+##   import_environment = false
+#[session]
+
+## The fastest refresh an output is driven at in HDR (1 to 1000 Hz). HDR asked of an output
+## in a faster mode drives it in the fastest refresh of the same size this allows, and SDR
+## takes its own mode back (kokectl output NAME hdr on|off|toggle).
+#[outputs]
+#hdr_max_refresh_hz = 60.0
+
+## Client buffers shown as they are by the display planes, without kokeWM drawing them
+## (SDR outputs only). direct: a fullscreen window's buffer may be scanned out on the primary
+## plane and a video on an overlay plane (false: kokeWM draws every window); overlay: the
+## overlay planes may be used (false: the primary plane only).
+#[scanout]
+#direct = true
+#overlay = true
+
+## While anything captures (a screenshot tool's or a recorder's session, a screen cast),
+## every output shows a red badge at its top-right corner, on the screen alone: no capture
+## shows it, and no window is scanned out directly meanwhile. indicator: "badge" or "none".
+## policy_cursor: what a screen share whose app draws the cursor itself (the cursor as
+## "metadata", as Discord and OBS ask) gets while a cursor of the policy's shows: "theme"
+## (the theme's cursor; the policy's shows on the screen alone), "embed" (a share of an
+## output draws the policy's cursor into its video, as the screen shows it, even for an app
+## that would hide the cursor, such as OBS with its cursor off; a share of a window keeps
+## the theme's) or "image" (every such share, of an output or of a window, and a cursor
+## capture get the policy's cursor's picture as the cursor's image, which the app draws a
+## frame or more behind the screen). A running share follows a change from its next frame.
+## For a share of a monitor in Discord (Vesktop) to show the policy's cursor:
+##   [capture]
+##   policy_cursor = "embed"
+## window_decoration: what a share of a window (a screen share of one window, a screenshot
+## tool's capture of a window) shows around the window kokeWM decorates: "frame" (its title
+## bar and border as kokeWM draws them, without the shadow and the decoration's shader
+## fills; glass as its tint) or "none" (the window alone, as before 2026-11-27). A running
+## share takes a change as a new size.
+#[capture]
+#indicator = "badge"
+#policy_cursor = "theme"
+#window_decoration = "frame"
+
+## The decorations' fonts: the families the generic names sans-serif, serif and monospace
+## map to (1 to 64 bytes each), among fontconfig's fonts (kokewm --font-dir DIR reads DIR's
+## alone). CJK text falls back by the locale (LC_ALL, LC_CTYPE or LANG).
+#[ui]
+#font_sans = "Noto Sans"
+#font_serif = "Noto Serif"
+#font_mono = "Noto Sans Mono"
+
+## VRR. Each output's mode is outputs.toml's vrr: off, on-demand (the default: VRR while the
+## front-most window there is fullscreen, or the focused window shown there is a game that
+## fills it, or matches a rule on) or always. The rules: the focused window whose app_id and
+## title match (whole names; * stands for any run of characters; the first rule that matches
+## decides) turns its output's VRR on, or off even fullscreen. cursor_max_interval_ms (1 to
+## 1000): the longest a moving cursor waits for a flip while VRR runs (by default the longest
+## interval of the output's VRR range).
+#[vrr]
+##   [[vrr.rule]]
+##   app_id = "mpv"
+##   vrr = "off"
+
+## How kokeWM's lasting effects look. The snap preview shows where a move's drop would snap
+## the window: its color and its border's ("#RRGGBB" or "#RRGGBBAA", not premultiplied),
+## and the border's width in logical pixels (0 to 64; 0: none). Wayfire's move plugin's.
+#[effects.snap_preview]
+#color = "#8080FF80"
+#border = "#404080CC"
+#border_width = 3
+
+## A window the pointer moves wobbles on springs, and rests where it is dropped (false:
+## it moves as it is, with or without a policy host). Their friction and stiffness, each in
+## (0, 50]: Wayfire's wobbly plugin's. The springs are the policy's default package's
+## Wobbly, which kokeWM runs with these values (the policy host declares it; without one,
+## kokeWM's copy of it from an earlier session: none on the first start, no wobble then).
+## After a long stall a wobbling window rests at once.
+#[effects.wobbly]
+#enabled = true
+#friction = 3.0
+#spring_k = 8.0
+
+## The lines Alt+Super and the left button draw: their color and width in logical pixels
+## (0.5 to 64). Wayfire's annotate's.
+#[effects.annotate]
+#color = "#FF0000FF"
+#line_width = 3
+
+## Super and the wheel's screen zoom: how much a logical pixel of scroll magnifies (0.001 to
+## 1), how long it eases there (0 to 10000 ms, on Wayfire's circle), and whether it samples
+## the nearest pixel. Wayfire's zoom's.
+#[effects.zoom]
+#speed = 0.01
+#smoothing_ms = 300
+#nearest = true
+
+## Ctrl+Super+F's fisheye lens: its radius in logical pixels (1 to 10000) and its zoom at its
+## middle (1 to 50). Wayfire's fisheye's.
+#[effects.fisheye]
+#radius = 450
+#zoom = 7
+
+## Alt+Ctrl and the left button's cube (the groups of a row of the grid on its faces):
+## how far back it stands beyond where it opens to, in half-heights of the output (-1.5 to
+## 10), whether its faces darken as they turn away, how it opens and closes (as
+## [animations] has them), the radians a logical pixel of the pointer turns it across and
+## tilts it (0.0001 to 1), how far a notch of the wheel moves it back (0.001 to 1), and the
+## color behind it. Wayfire's cube's (without its skydome).
+#[effects.cube]
+#zoom = 0.1
+#light = true
+#opening = { duration_ms = 350, curve = "circle" }
+#speed_spin_horiz = 0.02
+#speed_spin_vert = 0.02
+#speed_zoom = 0.07
+#background = "#1A1A1AFF"

@@ -1,0 +1,27 @@
+{
+  "about": "kokeWM tells the policy which of its bindings it refused, after its declaration and again when the configuration's bindings change, and that it refused none: whatever each policy does with it, kokeWM accepts every command, and its bindings still call back. Written for the first stage; played in the second since kokeWM speaks versions 2 and 3 (m6-plan K5): the world's pointer is in the requests that follow it.",
+  "stage": 2,
+  "steps": [
+    {"world": {
+      "serial": 1,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 0, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 0, "y": 30, "width": 2560, "height": 1410}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 0, "y": 30, "width": 800, "height": 600}, "output": {"value": 0}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 32, "y": 62, "width": 800, "height": 600}, "output": {"value": 0}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"bindingsRefused": {"bindings": [
+      {"spec": "Mod+Q", "reason": "BINDING_REFUSAL_CONFIGURED", "detail": "the keys are bound already (in the Config tier)"},
+      {"spec": "Alt+F4", "reason": "BINDING_REFUSAL_EMERGENCY", "detail": "the keys are bound already (in the Emergency tier)"}
+    ]}}, "why": "the configuration binds Mod+Q, and Alt+F4 is taken"},
+    {"press": "Alt+Tab", "pointer": {"x": 100, "y": 100}, "why": "the bindings kokeWM took still call back"},
+    {"event": {"modifiersReleased": {}}},
+    {"event": {"bindingsRefused": {}}, "why": "the configuration changed: kokeWM refused none this time"},
+    {"manage": {"pointer": {"x": 100, "y": 100}, "id": {"index": 3}, "hints": {"appId": "foot", "requested": "WINDOW_STATE_NORMAL"}}, "expect": {"x": 64, "y": 94, "state": "WINDOW_STATE_NORMAL", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}}
+  ]
+}

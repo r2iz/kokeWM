@@ -1,0 +1,354 @@
+{
+ "about": "The default package's tree (m6-plan 4.5): its insets 28/3/3/3, the atoms focused and maximized (4 combinations), the maximize and restore icons as two nodes that present splits on maximized, the unfocused background as a case of focused, Wayfire's look (m6-plan U6: each button a grey disc #9999A15C in a ring #00000045 with its glyph #00000022, lighter hovered and darker pressed; Wayfire's window shadow #00000070 of radius 60, 5 down, unless maximized; square corners; the title shrinks before the buttons, shrink 64), and a timed animation of 100 ms. Read after a ResetDeclarations, without a refusal. Its node ids are the SDK's structural ids of the default package's DefaultDecoration: C#'s default package writes the same bytes (K6, C-49).",
+ "direction": "from_policy",
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "resetDeclarations": {}
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "decoration": {
+        "insets": {
+         "top": 28,
+         "right": 3,
+         "bottom": 3,
+         "left": 3
+        },
+        "root": {
+         "id": {
+          "value": 2642597665
+         },
+         "role": "UI_ROLE_RESIZE_EDGE",
+         "children": [
+          {
+           "id": {
+            "value": 2175086861
+           },
+           "role": "UI_ROLE_TITLE",
+           "children": [
+            {
+             "id": {
+              "value": 3790483703
+             },
+             "content": {
+              "text": {
+               "windowTitle": {}
+              }
+             },
+             "style": {
+              "grow": 1,
+              "shrink": 64,
+              "fontFamily": {
+               "generic": "UI_GENERIC_FAMILY_SANS_SERIF"
+              },
+              "fontSize": 20,
+              "color": 4294967295,
+              "overflow": "UI_OVERFLOW_ELLIPSIS"
+             }
+            },
+            {
+             "id": {
+              "value": 1667655456
+             },
+             "role": "UI_ROLE_MINIMIZE",
+             "content": {
+              "icon": "UI_ICON_MINIMIZE"
+             },
+             "style": {
+              "margin": {
+               "top": 4,
+               "right": 4,
+               "bottom": 4,
+               "left": 4
+              },
+              "width": {
+               "px": 17.5
+              },
+              "height": {
+               "px": 17.5
+              },
+              "borderWidth": 1,
+              "borderColor": 69,
+              "cornerRadius": 8.75,
+              "color": 34,
+              "fill": {
+               "solid": 2576982364
+              }
+             },
+             "hover": {
+              "fill": {
+               "solid": 3149644410
+              }
+             },
+             "pressed": {
+              "fill": {
+               "solid": 1717988474
+              }
+             }
+            },
+            {
+             "id": {
+              "value": 193749637
+             },
+             "role": "UI_ROLE_MAXIMIZE",
+             "content": {
+              "icon": "UI_ICON_MAXIMIZE"
+             },
+             "style": {
+              "margin": {
+               "top": 4,
+               "right": 4,
+               "bottom": 4,
+               "left": 4
+              },
+              "width": {
+               "px": 17.5
+              },
+              "height": {
+               "px": 17.5
+              },
+              "borderWidth": 1,
+              "borderColor": 69,
+              "cornerRadius": 8.75,
+              "color": 34,
+              "fill": {
+               "solid": 2576982364
+              }
+             },
+             "hover": {
+              "fill": {
+               "solid": 3149644410
+              }
+             },
+             "pressed": {
+              "fill": {
+               "solid": 1717988474
+              }
+             },
+             "present": {
+              "bits": "AwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+             }
+            },
+            {
+             "id": {
+              "value": 176972018
+             },
+             "role": "UI_ROLE_MAXIMIZE",
+             "content": {
+              "icon": "UI_ICON_RESTORE"
+             },
+             "style": {
+              "margin": {
+               "top": 4,
+               "right": 4,
+               "bottom": 4,
+               "left": 4
+              },
+              "width": {
+               "px": 17.5
+              },
+              "height": {
+               "px": 17.5
+              },
+              "borderWidth": 1,
+              "borderColor": 69,
+              "cornerRadius": 8.75,
+              "color": 34,
+              "fill": {
+               "solid": 2576982364
+              }
+             },
+             "hover": {
+              "fill": {
+               "solid": 3149644410
+              }
+             },
+             "pressed": {
+              "fill": {
+               "solid": 1717988474
+              }
+             },
+             "present": {
+              "bits": "DAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+             }
+            },
+            {
+             "id": {
+              "value": 1701210694
+             },
+             "role": "UI_ROLE_CLOSE",
+             "content": {
+              "icon": "UI_ICON_CLOSE"
+             },
+             "style": {
+              "margin": {
+               "top": 4,
+               "right": 4,
+               "bottom": 4,
+               "left": 4
+              },
+              "width": {
+               "px": 17.5
+              },
+              "height": {
+               "px": 17.5
+              },
+              "borderWidth": 1,
+              "borderColor": 69,
+              "cornerRadius": 8.75,
+              "color": 34,
+              "fill": {
+               "solid": 2576982364
+              }
+             },
+             "hover": {
+              "fill": {
+               "solid": 3149644410
+              }
+             },
+             "pressed": {
+              "fill": {
+               "solid": 1717988474
+              }
+             }
+            }
+           ],
+           "style": {
+            "direction": "UI_DIRECTION_ROW",
+            "alignItems": "UI_ALIGN_CENTER",
+            "padding": {
+             "right": 4,
+             "left": 4
+            },
+            "margin": {
+             "top": 3,
+             "right": 3,
+             "left": 3
+            },
+            "height": {
+             "px": 25
+            }
+           }
+          },
+          {
+           "id": {
+            "value": 1906057067
+           },
+           "content": {
+            "clientArea": {}
+           }
+          }
+         ],
+         "style": {
+          "direction": "UI_DIRECTION_COLUMN",
+          "fill": {
+           "solid": 572662442
+          },
+          "shadows": {}
+         },
+         "cases": [
+          {
+           "when": {
+            "bits": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+           },
+           "style": {
+            "fill": {
+             "solid": 858993629
+            },
+            "shadows": {
+             "items": [
+              {
+               "color": 112,
+               "radius": 60,
+               "offsetY": 5
+              }
+             ]
+            }
+           }
+          },
+          {
+           "when": {
+            "bits": "AgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+           },
+           "style": {
+            "shadows": {
+             "items": [
+              {
+               "color": 112,
+               "radius": 60,
+               "offsetY": 5
+              }
+             ]
+            }
+           }
+          },
+          {
+           "when": {
+            "bits": "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+           },
+           "style": {
+            "fill": {
+             "solid": 858993629
+            }
+           }
+          }
+         ],
+         "animation": {
+          "timed": {
+           "durationMs": 100
+          }
+         }
+        },
+        "space": {
+         "atoms": [
+          {
+           "state": "UI_STATE_ATOM_FOCUSED"
+          },
+          {
+           "state": "UI_STATE_ATOM_MAXIMIZED"
+          }
+         ]
+        },
+        "defaultPackage": true
+       },
+       "revision": 1
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 1,
+      "nodes": 8,
+      "depth": 3,
+      "client_areas": 1,
+      "insets": [
+       28,
+       3,
+       3,
+       3
+      ],
+      "atoms": 2,
+      "combinations": 4,
+      "insets_cases": 0,
+      "default_package": true
+     }
+    ],
+    "windows": []
+   }
+  }
+ ]
+}

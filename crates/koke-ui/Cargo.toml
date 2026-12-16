@@ -1,0 +1,21 @@
+[package]
+name = "koke-ui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+koke-geom.workspace = true
+koke-anim.workspace = true
+koke-time.workspace = true
+taffy.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# The thread's CPU time of the main loop's share (tests/largest_tree_budget.rs).
+rustix = { workspace = true, features = ["time"] }
+
+[lints]
+workspace = true

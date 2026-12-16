@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc b0d9d578ea6c4dc0df89c4942815e0cea83c9bde2b107bf8eb774570d26ec112 # shrinks to ops = [Configure { w: 0, h: 0 }, Fail(1), Advance(334), Advance(666), ClientFrameRequest, FrameDone, Advance(16), Damage]

@@ -1,0 +1,2 @@
+# The spike's diff, kept byte for byte: its context lines end in blanks.
+spike.patch -whitespace

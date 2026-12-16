@@ -1,0 +1,105 @@
+== smoke: sway pid 3969883 socket ~/git/kokeWM/target/m2-x3/sb-smoke/run/wayland-1
+fcitx5 pid 3969925
+pid 3969925: 5 connected unix sockets, 1 of them to sway
+  local * 450396749 peer 450395315  <- sway
+  local @182c3386a9a4f897/bus/fcitx5/ 450396753 peer 450361574
+  local @24e394185cc593f4/bus/fcitx5/ 450396751 peer 450397281
+  local @3fae208004a5d0bc/bus/fcitx5/user 450396750 peer 450397277
+  local @449feae0649bafc/bus/fcitx5/ 450396752 peer 450397282
+pid 3969925: 5 connected unix sockets, 1 of them to sway
+  local * 450396749 peer 450395315  <- sway
+  local @182c3386a9a4f897/bus/fcitx5/ 450396753 peer 450361574
+  local @24e394185cc593f4/bus/fcitx5/ 450396751 peer 450397281
+  local @3fae208004a5d0bc/bus/fcitx5/user 450396750 peer 450397277
+  local @449feae0649bafc/bus/fcitx5/ 450396752 peer 450397282
+typed (smoke):
+Hello
+abc
+xxxxxxxxxxxxxxxxxxxxxxxxxx
+日本語
+ああああああああああああああああああああああああああ
+寛治
+end
+== socket: sway pid 3971196 socket ~/git/kokeWM/target/m2-x3/sb-socket/run/wayland-1
+fcitx5 pid 3971241
+pid 3971241: 5 connected unix sockets, 1 of them to sway
+  local * 450404112 peer 450398508  <- sway
+  local @bb43a34fad12d211/bus/fcitx5/ 450404117 peer 450401588
+  local @2ff2099127673bb8/bus/fcitx5/user 450404115 peer 450395598
+  local @6c005f7056be62a4/bus/fcitx5/ 450404116 peer 450395602
+  local @2221257c32902ddd/bus/fcitx5/ 450404118 peer 450401590
+pid 3971241: 5 connected unix sockets, 1 of them to sway
+  local * 450404112 peer 450398508  <- sway
+  local @bb43a34fad12d211/bus/fcitx5/ 450404117 peer 450401588
+  local @2ff2099127673bb8/bus/fcitx5/user 450404115 peer 450395598
+  local @6c005f7056be62a4/bus/fcitx5/ 450404116 peer 450395602
+  local @2221257c32902ddd/bus/fcitx5/ 450404118 peer 450401590
+typed (socket):
+Hello
+abc
+xxxxxxxxxxxxxxxxxxxxxxxxxx
+日本語
+ああああああああああああああああああああああああああ
+寛治
+end
+== socket-display: sway pid 3972535 socket ~/git/kokeWM/target/m2-x3/sb-socket-display/run/wayland-1
+fcitx5 pid 3972573
+pid 3972573: 5 connected unix sockets, 1 of them to sway
+  local * 450398981 peer 450403163  <- sway
+  local @d0af8099b2238424/bus/fcitx5/ 450398986 peer 450368709
+  local @408554f6b01f2fb0/bus/fcitx5/ 450398985 peer 450403170
+  local @1a98dfa3a68638ff/bus/fcitx5/user 450398984 peer 450403164
+  local @3ce0a77ab97d3d39/bus/fcitx5/ 450410511 peer 450409685
+pid 3972573: 5 connected unix sockets, 1 of them to sway
+  local * 450398981 peer 450403163  <- sway
+  local @d0af8099b2238424/bus/fcitx5/ 450398986 peer 450368709
+  local @408554f6b01f2fb0/bus/fcitx5/ 450398985 peer 450403170
+  local @1a98dfa3a68638ff/bus/fcitx5/user 450398984 peer 450403164
+  local @3ce0a77ab97d3d39/bus/fcitx5/ 450410511 peer 450409685
+typed (socket-display):
+Hello
+abc
+xxxxxxxxxxxxxxxxxxxxxxxxxx
+日本語
+ああああああああああああああああああああああああああ
+寛治
+end
+== held: sway pid 3973947 socket ~/git/kokeWM/target/m2-x3/sb-held/run/wayland-1
+fcitx5 pid 3973995
+pid 3973995: 5 connected unix sockets, 1 of them to sway
+  local * 450406225 peer 450416708  <- sway
+  local @f1b716c6f27e3a6d/bus/fcitx5/user 450406226 peer 450401235
+  local @1926bded83de3d4/bus/fcitx5/ 450415806 peer 450401244
+  local @e9987e019c03f08b/bus/fcitx5/ 450406228 peer 450401246
+  local @7c160181e0758419/bus/fcitx5/ 450406227 peer 450401242
+killing fcitx5 3973995 at 15:54:36.317567652
+typed (held):
+a
+b
+xxxxxxxxxxc
+xxxxxxxxxxxxxxd
+target/m2-x3/run.sh: 1 行: 3973995 強制終了               setsid env -i "${fenv[@]}" WAYLAND_DISPLAY="$sock" "${cmd[@]}" > "$out/$name.fcitx5.out" 2> "$out/$name.fcitx5.log" < /dev/null
+== churn: sway pid 3974957 socket ~/git/kokeWM/target/m2-x3/sb-churn/run/wayland-1
+fcitx5 pid 3974997
+switch to keyboard-us at 15:54:42.097012259
+keyboard-us
+switch to keyboard-jp at 15:54:42.823278371
+keyboard-jp
+repeat rate 20 at 15:54:44.142748124
+[
+  {
+    "success": true
+  }
+]
+typed (churn):
+@
+[
+@
+[
+xxxxxxxxxxxxxx
+@
+== xim: sway pid 3975720 socket ~/git/kokeWM/target/m2-x3/sb-xim/run/wayland-1
+fcitx5 start at 15:54:47.795791854
+fcitx5 pid 3975780
+typed (xim):
+日本語

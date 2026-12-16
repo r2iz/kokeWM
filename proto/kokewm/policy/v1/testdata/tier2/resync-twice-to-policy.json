@@ -1,0 +1,189 @@
+{
+ "about": "The host sends Resync once at the first change that does not apply, drops the changes after it until the whole world comes, takes that world and applies the next change.",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "fullState": {
+    "serial": "4",
+    "windows": [
+     {
+      "id": {
+       "index": 1
+      },
+      "title": "",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ],
+    "stack": [
+     {
+      "index": 1
+     }
+    ],
+    "keyboardOwnerKind": "OWNER_KIND_WINDOW",
+    "windowFocus": {
+     "index": 1
+    }
+   }
+  },
+  {
+   "worldDelta": {
+    "serial": "5",
+    "base": "3"
+   }
+  },
+  {
+   "worldDelta": {
+    "serial": "6",
+    "base": "5"
+   }
+  },
+  {
+   "fullState": {
+    "serial": "6",
+    "windows": [
+     {
+      "id": {
+       "index": 1
+      },
+      "title": "6",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ],
+    "stack": [
+     {
+      "index": 1
+     }
+    ],
+    "keyboardOwnerKind": "OWNER_KIND_WINDOW",
+    "windowFocus": {
+     "index": 1
+    }
+   }
+  },
+  {
+   "worldDelta": {
+    "serial": "7",
+    "base": "6",
+    "windows": [
+     {
+      "id": {
+       "index": 1
+      },
+      "title": "7",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "follow": "held",
+   "world": {
+    "serial": 4,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": ""
+     }
+    ],
+    "stack": [
+     "1.0"
+    ],
+    "focus": "1.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  },
+  {
+   "follow": "resync",
+   "refused": "Base",
+   "world": {
+    "serial": 4,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": ""
+     }
+    ],
+    "stack": [
+     "1.0"
+    ],
+    "focus": "1.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  },
+  {
+   "follow": "dropped",
+   "world": {
+    "serial": 4,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": ""
+     }
+    ],
+    "stack": [
+     "1.0"
+    ],
+    "focus": "1.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  },
+  {
+   "follow": "held",
+   "world": {
+    "serial": 6,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": "6"
+     }
+    ],
+    "stack": [
+     "1.0"
+    ],
+    "focus": "1.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  },
+  {
+   "follow": "held",
+   "world": {
+    "serial": 7,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": "7"
+     }
+    ],
+    "stack": [
+     "1.0"
+    ],
+    "focus": "1.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  }
+ ]
+}

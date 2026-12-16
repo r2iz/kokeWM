@@ -1,0 +1,70 @@
+Build started 2026/10/03 23:21:34.
+     1>Project "~/git/kokeWM/target/m2-x2/cs/X2.slnx" on node 1 (Restore target(s)).
+     1>ValidateSolutionConfiguration:
+         Building solution configuration "Debug|Any CPU".
+       _GetAllRestoreProjectPathItems:
+         Determining projects to restore...
+     1>Project "~/git/kokeWM/target/m2-x2/cs/X2.slnx" (1) is building "~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/Koke.Policy.Host.csproj" (2:6) on node 1 (_GenerateProjectRestoreGraph target(s)).
+     2>AddPrunePackageReferences:
+         Loading prune package data from PrunePackageData folder
+         Failed to load prune package data from PrunePackageData folder, loading from targeting packs instead
+     1>Project "~/git/kokeWM/target/m2-x2/cs/X2.slnx" (1) is building "~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/Koke.Policy.Tests.csproj" (3:5) on node 2 (_GenerateProjectRestoreGraph target(s)).
+     3>AddPrunePackageReferences:
+         Loading prune package data from PrunePackageData folder
+     1>Project "~/git/kokeWM/target/m2-x2/cs/X2.slnx" (1) is building "~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Koke.Policy.Wire.csproj" (4:7) on node 3 (_GenerateProjectRestoreGraph target(s)).
+     4>AddPrunePackageReferences:
+         Loading prune package data from PrunePackageData folder
+         Failed to load prune package data from PrunePackageData folder, loading from targeting packs instead
+     3>AddPrunePackageReferences:
+         Failed to load prune package data from PrunePackageData folder, loading from targeting packs instead
+     2>AddPrunePackageReferences:
+         Looking for targeting packs in /usr/share/dotnet/packs/Microsoft.NETCore.App.Ref
+         Pack directories found: /usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.12
+         Found package overrides file /usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.12/data/PackageOverrides.txt
+     2>Done Building Project "~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/Koke.Policy.Host.csproj" (_GenerateProjectRestoreGraph target(s)).
+     4>AddPrunePackageReferences:
+         Looking for targeting packs in /usr/share/dotnet/packs/Microsoft.NETCore.App.Ref
+         Pack directories found: /usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.12
+     3>AddPrunePackageReferences:
+         Looking for targeting packs in /usr/share/dotnet/packs/Microsoft.NETCore.App.Ref
+         Pack directories found: /usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.12
+     4>AddPrunePackageReferences:
+         Found package overrides file /usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.12/data/PackageOverrides.txt
+     3>AddPrunePackageReferences:
+         Found package overrides file /usr/share/dotnet/packs/Microsoft.NETCore.App.Ref/10.0.12/data/PackageOverrides.txt
+     4>Done Building Project "~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Koke.Policy.Wire.csproj" (_GenerateProjectRestoreGraph target(s)).
+     3>Done Building Project "~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/Koke.Policy.Tests.csproj" (_GenerateProjectRestoreGraph target(s)).
+     1>Restore:
+         X.509 certificate chain validation will use the fallback certificate bundle at '/usr/share/dotnet/sdk/10.0.112/trustedroots/codesignctl.pem'.
+         X.509 certificate chain validation will use the fallback certificate bundle at '/usr/share/dotnet/sdk/10.0.112/trustedroots/timestampctl.pem'.
+         Restoring packages for ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/Koke.Policy.Host.csproj...
+         Restoring packages for ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/Koke.Policy.Tests.csproj...
+         Restoring packages for ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Koke.Policy.Wire.csproj...
+         Generating MSBuild file ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/obj/Koke.Policy.Tests.csproj.nuget.g.props.
+         Generating MSBuild file ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/obj/Koke.Policy.Host.csproj.nuget.g.props.
+         Generating MSBuild file ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/obj/Koke.Policy.Wire.csproj.nuget.g.props.
+         Generating MSBuild file ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/obj/Koke.Policy.Wire.csproj.nuget.g.targets.
+         Generating MSBuild file ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/obj/Koke.Policy.Host.csproj.nuget.g.targets.
+         Generating MSBuild file ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/obj/Koke.Policy.Tests.csproj.nuget.g.targets.
+         Writing assets file to disk. Path: ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/obj/project.assets.json
+         Writing assets file to disk. Path: ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/obj/project.assets.json
+         Writing assets file to disk. Path: ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/obj/project.assets.json
+         Writing packages lock file at disk. Path: ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/packages.lock.json
+         Writing packages lock file at disk. Path: ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/packages.lock.json
+         Restored ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Koke.Policy.Wire.csproj (in 151 ms).
+         Restored ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/Koke.Policy.Host.csproj (in 151 ms).
+         Restored ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/Koke.Policy.Tests.csproj (in 151 ms).
+         
+         NuGet Config files used:
+             ~/git/kokeWM/target/m2-x2/cs/nuget.config
+             ~/.nuget/NuGet/NuGet.Config
+         
+         Feeds used:
+             ~/git/kokeWM/target/m2-x2/empty-feed
+     1>Done Building Project "~/git/kokeWM/target/m2-x2/cs/X2.slnx" (Restore target(s)).
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:01.17

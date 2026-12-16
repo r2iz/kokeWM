@@ -1,0 +1,39 @@
+{
+  "about": "kokeWM keeps each window's tag for the policy, across its sessions: a policy that starts on tagged windows (a restarted C# default policy, whose workspaces are in the tags, or FloatingPolicy, which reads none) tags only windows of the world, within the length kokeWM takes, and its windows' tags change no placement. Written for the first stage; played in the second since kokeWM speaks versions 2 and 3 (m6-plan K5): the world's pointer is in the requests that follow it.",
+  "stage": 2,
+  "steps": [
+    {"world": {
+      "serial": 1,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 0, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 0, "y": 30, "width": 2560, "height": 1410}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 0, "y": 30, "width": 800, "height": 600}, "output": {"value": 0}, "state": "WINDOW_STATE_NORMAL", "tag": "ws=1,0"},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 32, "y": 62, "width": 800, "height": 600}, "output": {"value": 0}, "state": "WINDOW_STATE_NORMAL", "hiddenByPolicy": true, "tag": "ws=0,0"},
+        {"id": {"index": 3}, "appId": "foot", "rect": {"x": 900, "y": 500, "width": 800, "height": 600}, "output": {"value": 0}, "state": "WINDOW_STATE_NORMAL", "tag": "a tag of another policy"}
+      ],
+      "stack": [{"index": 1}, {"index": 3}, {"index": 2}],
+      "windowFocus": {"index": 1},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }, "why": "the world a policy that restarts is welcomed with"},
+    {"event": {"focusChanged": {"id": {"index": 1}}}},
+    {"press": "Alt+Tab", "pointer": {"x": 100, "y": 100}, "why": "the cycle visits the windows shown"},
+    {"event": {"modifiersReleased": {}}},
+    {"reconnect": {}},
+    {"world": {
+      "serial": 2,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 0, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 0, "y": 30, "width": 2560, "height": 1410}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 0, "y": 30, "width": 800, "height": 600}, "output": {"value": 0}, "state": "WINDOW_STATE_NORMAL", "tag": "ws=1,0"},
+        {"id": {"index": 3}, "appId": "foot", "rect": {"x": 900, "y": 500, "width": 800, "height": 600}, "output": {"value": 0}, "state": "WINDOW_STATE_NORMAL", "tag": "ws=1,0"}
+      ],
+      "stack": [{"index": 3}, {"index": 1}],
+      "windowFocus": {"index": 3},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }, "why": "window 2 closed while the policy was away"},
+    {"event": {"windowUnmapped": {"index": 2}}},
+    {"manage": {"pointer": {"x": 100, "y": 100}, "id": {"index": 4}, "hints": {"appId": "foot", "requested": "WINDOW_STATE_NORMAL"}}, "expect": {"x": 32, "y": 62, "state": "WINDOW_STATE_NORMAL", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}, "why": "window 1 holds the first step"}
+  ]
+}

@@ -1,0 +1,10 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Koke.Policy.Wire/Koke.Policy.Wire.csproj" />
+    <ProjectReference Include="../Koke.Policy.Sdk/Koke.Policy.Sdk.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Koke.Policy.Tests" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,24 @@
+[package]
+name = "koke-text"
+description = "Text for kokeWM's UI tree: shaped with fonts, rasterized per scale on the CPU, off the main loop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cosmic-text.workspace = true
+koke-geom.workspace = true
+sha2.workspace = true
+swash.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+unicode-script.workspace = true
+
+[dev-dependencies]
+# The thread's CPU time of the main loop's share (tests/loop_budget.rs).
+rustix = { workspace = true, features = ["time"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,151 @@
+== environment
+2026-10-03T23:28:04+09:00
+7.2.2-1-cachyos-bore
+Model name:                              Intel(R) Core(TM) i9-10850K CPU @ 3.60GHz
+powersave
+ 23:28:04 up 7 days, 17:58,  2 users,  load average: 5.55, 5.76, 4.75
+10.0.112
+Microsoft.NETCore.App 6.0.36 [/usr/share/dotnet/shared/Microsoft.NETCore.App]
+Microsoft.NETCore.App 8.0.31 [/usr/share/dotnet/shared/Microsoft.NETCore.App]
+Microsoft.NETCore.App 9.0.20 [/usr/share/dotnet/shared/Microsoft.NETCore.App]
+Microsoft.NETCore.App 10.0.12 [/usr/share/dotnet/shared/Microsoft.NETCore.App]
+libprotoc 36.1
+Google.Protobuf 3.36.2
+version = "0.14.4"
+
+== A. 10 000 back-to-back round trips (apphost, --warmup, 3 priming pings)
+rtt scenario=ping transport=fd gap_us=0 prime=3 req_bytes=5 reply_bytes=5 hello_ms=61.4 primed_ms=66.6 host_exit=exit status: 0
+  all (us):        n=10000 min=6.1 p50=9.0 p90=12.6 p99=28.4 p99.9=82.8 max=585.1 mean=10.3
+  after 100 (us):  n=9900 min=6.1 p50=9.0 p90=12.6 p99=28.3 p99.9=82.8 max=585.1 mean=10.3
+  first 10 (us):   [200.8, 33.5, 12.1, 23.3, 14.1, 11.9, 15.0, 17.3, 11.0, 17.2]
+  host at the end: VmHWM: 41784 kB, VmRSS: 41784 kB, Threads: 14
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=64 reply_bytes=40 hello_ms=59.6 primed_ms=64.9 host_exit=exit status: 0
+  all (us):        n=10000 min=8.6 p50=12.1 p90=18.5 p99=32.9 p99.9=80.0 max=398.1 mean=13.9
+  after 100 (us):  n=9900 min=8.6 p50=12.1 p90=18.4 p99=32.7 p99.9=77.9 max=398.1 mean=13.8
+  first 10 (us):   [222.6, 28.4, 27.9, 17.4, 13.4, 16.2, 15.6, 11.0, 13.3, 17.2]
+  host at the end: VmHWM: 45484 kB, VmRSS: 45484 kB, Threads: 14
+rtt scenario=full-state transport=fd gap_us=0 prime=3 req_bytes=6341 reply_bytes=199 hello_ms=63.8 primed_ms=69.2 host_exit=exit status: 0
+  all (us):        n=10000 min=33.9 p50=91.1 p90=134.6 p99=190.3 p99.9=483.1 max=1058.0 mean=99.7
+  after 100 (us):  n=9900 min=33.9 p50=90.6 p90=134.6 p99=190.3 p99.9=483.1 max=1058.0 mean=99.5
+  first 10 (us):   [569.4, 125.8, 102.6, 98.5, 103.4, 90.8, 132.7, 109.8, 91.9, 97.0]
+  host at the end: VmHWM: 52248 kB, VmRSS: 52248 kB, Threads: 14
+rtt scenario=manage transport=path gap_us=0 prime=3 req_bytes=64 reply_bytes=40 hello_ms=68.0 primed_ms=73.4 host_exit=exit status: 0
+  all (us):        n=10000 min=9.2 p50=12.5 p90=19.4 p99=35.0 p99.9=83.2 max=388.9 mean=14.4
+  after 100 (us):  n=9900 min=9.2 p50=12.5 p90=19.3 p99=34.8 p99.9=81.2 max=237.1 mean=14.3
+  first 10 (us):   [388.9, 62.6, 29.1, 12.3, 12.8, 15.4, 23.6, 16.7, 11.5, 29.1]
+  host at the end: VmHWM: 45200 kB, VmRSS: 45200 kB, Threads: 15
+-- the same without warm-up or priming
+rtt scenario=manage transport=fd gap_us=0 prime=0 req_bytes=64 reply_bytes=40 hello_ms=39.9 primed_ms=39.9 host_exit=exit status: 0
+  all (us):        n=10000 min=8.9 p50=12.2 p90=19.6 p99=39.2 p99.9=170.5 max=12694.3 mean=16.3
+  after 100 (us):  n=9900 min=8.9 p50=12.2 p90=19.4 p99=38.0 p99.9=150.4 max=503.6 mean=14.4
+  first 10 (us):   [12694.3, 5206.0, 315.7, 42.8, 27.9, 17.6, 31.4, 24.9, 18.1, 12.0]
+  host at the end: VmHWM: 44260 kB, VmRSS: 44260 kB, Threads: 14
+-- inline socket completions
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=64 reply_bytes=40 hello_ms=70.8 primed_ms=76.5 host_exit=exit status: 0
+  all (us):        n=10000 min=6.9 p50=8.9 p90=14.5 p99=30.0 p99.9=60.5 max=334.9 mean=10.5
+  after 100 (us):  n=9900 min=6.9 p50=8.9 p90=14.5 p99=29.8 p99.9=60.5 max=166.6 mean=10.5
+  first 10 (us):   [334.9, 31.3, 14.0, 9.6, 10.3, 9.4, 9.2, 9.6, 15.5, 9.4]
+  host at the end: VmHWM: 45668 kB, VmRSS: 45668 kB, Threads: 30
+
+== B. the first requests of a fresh host (5 hosts each)
+-- none
+rtt scenario=manage transport=fd gap_us=0 prime=0 req_bytes=62 reply_bytes=48 hello_ms=36.6 primed_ms=36.6 host_exit=exit status: 0
+  first 10 (us):   [11708.4, 5062.0, 236.3, 74.2, 19.2, 17.0, 36.6, 19.1, 13.8, 17.7]
+rtt scenario=manage transport=fd gap_us=0 prime=0 req_bytes=62 reply_bytes=48 hello_ms=37.2 primed_ms=37.2 host_exit=exit status: 0
+  first 10 (us):   [12084.2, 5103.6, 339.9, 16.0, 19.1, 11.4, 10.5, 21.4, 24.2, 11.7]
+rtt scenario=manage transport=fd gap_us=0 prime=0 req_bytes=62 reply_bytes=48 hello_ms=37.0 primed_ms=37.0 host_exit=exit status: 0
+  first 10 (us):   [12278.1, 50.7, 5056.0, 209.4, 20.6, 10.8, 10.5, 24.5, 10.6, 13.2]
+rtt scenario=manage transport=fd gap_us=0 prime=0 req_bytes=62 reply_bytes=48 hello_ms=35.5 primed_ms=35.5 host_exit=exit status: 0
+  first 10 (us):   [11278.0, 5070.0, 187.0, 23.8, 13.9, 27.5, 18.7, 14.0, 12.0, 11.8]
+rtt scenario=manage transport=fd gap_us=0 prime=0 req_bytes=62 reply_bytes=48 hello_ms=37.1 primed_ms=37.1 host_exit=exit status: 0
+  first 10 (us):   [11951.7, 5097.1, 196.8, 50.6, 18.4, 17.0, 11.1, 11.0, 23.6, 29.8]
+-- warmup
+rtt scenario=manage transport=fd gap_us=0 prime=0 req_bytes=62 reply_bytes=48 hello_ms=61.9 primed_ms=61.9 host_exit=exit status: 0
+  first 10 (us):   [211.9, 15.1, 4935.2, 16.6, 177.5, 14.0, 22.6, 10.5, 13.4, 30.0]
+rtt scenario=manage transport=fd gap_us=0 prime=0 req_bytes=62 reply_bytes=48 hello_ms=63.0 primed_ms=63.0 host_exit=exit status: 0
+  first 10 (us):   [215.8, 5213.8, 171.2, 39.0, 15.9, 26.7, 18.8, 14.8, 22.9, 15.8]
+rtt scenario=manage transport=fd gap_us=0 prime=0 req_bytes=62 reply_bytes=48 hello_ms=63.6 primed_ms=63.6 host_exit=exit status: 0
+  first 10 (us):   [186.5, 4809.8, 185.5, 21.3, 33.2, 11.5, 22.5, 10.8, 16.2, 12.4]
+rtt scenario=manage transport=fd gap_us=0 prime=0 req_bytes=62 reply_bytes=48 hello_ms=60.2 primed_ms=60.2 host_exit=exit status: 0
+  first 10 (us):   [241.2, 4969.0, 166.6, 21.4, 25.0, 23.1, 24.7, 11.5, 13.5, 18.3]
+rtt scenario=manage transport=fd gap_us=0 prime=0 req_bytes=62 reply_bytes=48 hello_ms=63.4 primed_ms=63.4 host_exit=exit status: 0
+  first 10 (us):   [236.8, 4991.0, 202.8, 46.4, 17.1, 17.9, 11.0, 10.6, 10.8, 10.8]
+-- prime
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=62 reply_bytes=48 hello_ms=38.4 primed_ms=51.3 host_exit=exit status: 0
+  first 10 (us):   [4474.9, 157.9, 129.1, 29.6, 21.9, 75.7, 61.8, 77.9, 71.2, 78.4]
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=62 reply_bytes=48 hello_ms=36.5 primed_ms=50.3 host_exit=exit status: 0
+  first 10 (us):   [4463.9, 36.0, 12.4, 11.3, 28.9, 13.9, 19.8, 15.7, 11.5, 14.7]
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=62 reply_bytes=48 hello_ms=37.1 primed_ms=50.7 host_exit=exit status: 0
+  first 10 (us):   [4329.7, 34.6, 28.6, 9.9, 12.2, 14.4, 12.5, 12.3, 12.0, 11.6]
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=62 reply_bytes=48 hello_ms=35.9 primed_ms=48.5 host_exit=exit status: 0
+  first 10 (us):   [4187.5, 33.3, 13.3, 20.6, 13.3, 193.8, 48.7, 44.7, 17.5, 72.4]
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=62 reply_bytes=48 hello_ms=35.5 primed_ms=48.1 host_exit=exit status: 0
+  first 10 (us):   [4321.5, 156.8, 13.1, 22.4, 13.2, 15.0, 11.2, 10.8, 12.6, 13.6]
+-- both
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=62 reply_bytes=48 hello_ms=62.8 primed_ms=67.6 host_exit=exit status: 0
+  first 10 (us):   [108.7, 159.6, 12.4, 70.0, 12.3, 34.9, 19.4, 82.0, 15.9, 17.8]
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=62 reply_bytes=48 hello_ms=60.5 primed_ms=66.1 host_exit=exit status: 0
+  first 10 (us):   [248.2, 23.3, 33.4, 12.9, 15.0, 14.7, 28.0, 17.9, 21.7, 24.2]
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=62 reply_bytes=48 hello_ms=62.7 primed_ms=67.7 host_exit=exit status: 0
+  first 10 (us):   [293.7, 27.9, 31.6, 18.9, 16.2, 17.4, 24.6, 14.7, 15.5, 14.9]
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=62 reply_bytes=48 hello_ms=58.6 primed_ms=63.9 host_exit=exit status: 0
+  first 10 (us):   [234.4, 26.2, 12.2, 11.6, 12.1, 11.0, 25.1, 11.4, 12.6, 12.8]
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=62 reply_bytes=48 hello_ms=62.3 primed_ms=67.8 host_exit=exit status: 0
+  first 10 (us):   [299.4, 26.1, 32.3, 12.8, 22.8, 30.3, 12.8, 13.6, 11.1, 13.3]
+-- both, TieredCompilation=0
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=62 reply_bytes=48 hello_ms=100.4 primed_ms=107.1 host_exit=exit status: 0
+  first 10 (us):   [27.6, 69.2, 8.8, 113.0, 6.3, 7.6, 88.3, 14.3, 10.1, 27.4]
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=62 reply_bytes=48 hello_ms=99.9 primed_ms=106.6 host_exit=exit status: 0
+  first 10 (us):   [81.9, 166.9, 102.4, 10.2, 18.4, 8.8, 7.5, 15.1, 8.8, 112.8]
+rtt scenario=manage transport=fd gap_us=0 prime=3 req_bytes=62 reply_bytes=48 hello_ms=102.1 primed_ms=108.7 host_exit=exit status: 0
+  first 10 (us):   [143.3, 153.7, 11.4, 110.7, 32.1, 10.4, 10.6, 9.6, 8.3, 12.0]
+
+== C. sparse requests (an idle host woken per request)
+rtt scenario=manage transport=fd gap_us=10000 prime=3 req_bytes=63 reply_bytes=40 hello_ms=61.1 primed_ms=65.9 host_exit=exit status: 0
+  all (us):        n=1000 min=46.7 p50=65.5 p90=101.5 p99=167.1 p99.9=404.0 max=446.2 mean=74.7
+  after 100 (us):  n=900 min=46.7 p50=64.1 p90=91.3 p99=145.2 p99.9=183.2 max=183.2 mean=70.2
+  first 10 (us):   [404.0, 106.2, 92.2, 81.8, 83.7, 85.4, 81.7, 90.7, 117.0, 97.2]
+  host at the end: VmHWM: 41692 kB, VmRSS: 41692 kB, Threads: 13
+rtt scenario=manage transport=fd gap_us=1000000 prime=3 req_bytes=62 reply_bytes=48 hello_ms=61.5 primed_ms=66.6 host_exit=exit status: 0
+  all (us):        n=30 min=86.5 p50=120.3 p90=189.2 p99=532.4 p99.9=532.4 max=532.4 mean=150.1
+  after 100 (us):  n=30 min=86.5 p50=120.3 p90=189.2 p99=532.4 p99.9=532.4 max=532.4 mean=150.1
+  first 10 (us):   [408.9, 137.8, 170.3, 128.0, 116.3, 236.1, 189.2, 173.3, 127.0, 113.4]
+  host at the end: VmHWM: 38200 kB, VmRSS: 38200 kB, Threads: 12
+
+== D. process start to handshake (20 runs each)
+startup transport=fd runs=20 host=["~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/bin/Release/net10.0/Koke.Policy.Host", "--raw-hello"]
+  spawn -> Hello (ms):         n=20 min=27.1 p50=27.4 p90=28.7 p99=29.8 p99.9=29.8 max=29.8 mean=27.8
+startup transport=fd runs=20 host=["~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/bin/Release/net10.0/Koke.Policy.Host"]
+  spawn -> Hello (ms):         n=20 min=35.4 p50=36.5 p90=38.2 p99=39.4 p99.9=39.4 max=39.4 mean=36.8
+  spawn -> first Pong (ms):    n=20 min=43.2 p50=44.6 p90=46.5 p99=48.5 p99.9=48.5 max=48.5 mean=44.8
+startup transport=fd runs=20 host=["~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/bin/Release/net10.0/Koke.Policy.Host", "--warmup"]
+  spawn -> Hello (ms):         n=20 min=59.7 p50=62.0 p90=63.4 p99=64.5 p99.9=64.5 max=64.5 mean=62.2
+  spawn -> first Pong (ms):    n=20 min=59.9 p50=62.2 p90=63.6 p99=64.6 p99.9=64.6 max=64.6 mean=62.3
+startup transport=fd runs=20 host=["dotnet", "~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/bin/Release/net10.0/Koke.Policy.Host.dll"]
+  spawn -> Hello (ms):         n=20 min=35.3 p50=36.8 p90=37.5 p99=38.0 p99.9=38.0 max=38.0 mean=36.8
+  spawn -> first Pong (ms):    n=20 min=43.0 p50=44.7 p90=45.9 p99=47.0 p99.9=47.0 max=47.0 mean=44.8
+startup transport=path runs=20 host=["~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/bin/Release/net10.0/Koke.Policy.Host"]
+  spawn -> Hello (ms):         n=20 min=35.1 p50=35.9 p90=37.0 p99=37.6 p99.9=37.6 max=37.6 mean=36.1
+  spawn -> first Pong (ms):    n=20 min=42.7 p50=43.8 p90=45.0 p99=45.7 p99.9=45.7 max=45.7 mean=44.0
+startup transport=fd runs=20 host=["~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/bin/Release/net10.0/Koke.Policy.Host"]
+  spawn -> Hello (ms):         n=20 min=34.3 p50=35.4 p90=36.2 p99=37.1 p99.9=37.1 max=37.1 mean=35.4
+  spawn -> first Pong (ms):    n=20 min=41.9 p50=43.3 p90=44.2 p99=45.2 p99.9=45.2 max=45.2 mean=43.4
+startup transport=fd runs=20 host=["~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/bin/Release/net10.0/Koke.Policy.Host"]
+  spawn -> Hello (ms):         n=20 min=35.6 p50=37.5 p90=38.6 p99=38.7 p99.9=38.7 max=38.7 mean=37.6
+  spawn -> first Pong (ms):    n=20 min=43.3 p50=45.5 p90=46.6 p99=47.1 p99.9=47.1 max=47.1 mean=45.6
+startup transport=fd runs=20 host=["~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/bin/Release/net10.0/Koke.Policy.Host"]
+  spawn -> Hello (ms):         n=20 min=47.7 p50=49.4 p90=51.7 p99=52.9 p99.9=52.9 max=52.9 mean=49.8
+  spawn -> first Pong (ms):    n=20 min=61.9 p50=64.6 p90=66.8 p99=68.0 p99.9=68.0 max=68.0 mean=64.5
+
+== E. large full state
+rtt scenario=full-state transport=fd gap_us=0 prime=3 req_bytes=102380 reply_bytes=199 hello_ms=61.3 primed_ms=66.3 host_exit=exit status: 0
+  all (us):        n=1000 min=387.9 p50=700.3 p90=1411.1 p99=1711.2 p99.9=3449.3 max=6157.2 mean=858.3
+  after 100 (us):  n=900 min=387.9 p50=684.6 p90=1415.9 p99=1708.8 p99.9=6157.2 max=6157.2 mean=830.3
+  first 10 (us):   [1619.1, 1172.7, 1123.1, 1099.1, 3449.3, 1266.8, 1285.2, 1161.1, 1284.2, 1242.0]
+  host at the end: VmHWM: 53236 kB, VmRSS: 53236 kB, Threads: 13
+rtt scenario=full-state transport=fd gap_us=0 prime=3 req_bytes=808222 reply_bytes=198 hello_ms=59.6 primed_ms=64.5 host_exit=exit status: 0
+  all (us):        n=100 min=3551.3 p50=6454.5 p90=9031.8 p99=11530.6 p99.9=11633.2 max=11633.2 mean=6413.4
+  after 100 (us):  n=100 min=3551.3 p50=6454.5 p90=9031.8 p99=11530.6 p99.9=11633.2 max=11633.2 mean=6413.4
+  first 10 (us):   [11530.6, 8047.4, 7618.9, 10157.6, 7208.0, 7254.7, 6678.3, 7803.5, 6433.2, 6454.5]
+  host at the end: VmHWM: 60252 kB, VmRSS: 60252 kB, Threads: 14
+ 23:28:59 up 7 days, 17:59,  2 users,  load average: 5.06, 5.59, 4.75

@@ -1,0 +1,14 @@
+2026-10-15T22:08:35.616160Z  INFO kokewm_core::backend::tty::device_test: config test result=ok lit=3 kept=0
+2026-10-15T22:08:35.616377Z  INFO kokewm_core::backend::tty::device_test: config test result=refused:EINVAL lit=3 kept=0
+2026-10-15T22:08:35.615754Z  INFO kokewm_core::app::tty::vrr: the head can run at a variable refresh connector="DP-2" range=48-160 Hz from edid-1.4 max_mhz=143998
+2026-10-15T22:08:35.616175Z  INFO kokewm_core::app::tty::vrr: vrr applied output=DP-2 value=off
+2026-10-15T22:08:35.616348Z  INFO kokewm_core::app::tty::vrr: vrr prepared output=DP-2 value=on
+2026-10-15T22:08:35.616418Z  INFO kokewm_core::app::tty::vrr: vrr queued output=DP-2 value=on frame=3
+2026-10-15T22:08:35.616424Z  INFO kokewm_core::app::tty::vrr: vrr applied output=DP-2 value=on
+2026-10-15T22:08:35.616478Z  INFO kokewm_core::app::tty::vrr: the head can run at a variable refresh connector="DP-2" range=48-160 Hz from edid-1.4 max_mhz=143998
+2026-10-15T22:08:35.616581Z  INFO kokewm_core::app::tty::vrr: vrr applied output=DP-2 value=off
+2026-10-15T22:08:35.616588Z  WARN kokewm_core::app::tty::vrr: vrr refused output=DP-2 value=on fallback=always
+2026-10-15T22:08:35.616594Z  INFO kokewm_core::app::tty::vrr::policy: vrr requested output=DP-2 value=on reason=fullscreen
+2026-10-15T22:08:35.616596Z  INFO kokewm_core::app::tty::vrr::policy: vrr requested output=DP-2 value=off reason=lock
+2026-10-15T22:08:35.616598Z  INFO kokewm_core::app::tty::vrr::policy: vrr exit output=DP-2 reason=forbidden:lock ask=lock
+2026-10-15T22:08:35.616599Z  INFO kokewm_core::app::tty::vrr::policy: vrr cooldown output=DP-2 reason=game until_ns=9000000000

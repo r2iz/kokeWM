@@ -1,0 +1,91 @@
+{
+ "about": "Sample 3 (m7-stage4-freeze 4), made from the recipe: one DeclareEffect (id 1, OPEN, one case of one ALPHA value timed by the trigger) a step, at each cap of its shape and one past it: a frame program's code of `code_bytes`, a start program of `inputs` inputs (the SCALE start symbol), `values` values (user channels 1..), a value of `segments` segments of 0 ms. Inside, taken; past, refused alone (EFFECT, INVALID). A program's weighted cost (4096 units) is not the wire's: koke-ir checks it (E0) and the app tells it (E2, E5).",
+ "direction": "from_policy",
+ "version": 4,
+ "recipe": {
+  "steps": [
+   {
+    "code_bytes": 65536
+   },
+   {
+    "code_bytes": 65537
+   },
+   {
+    "inputs": 64
+   },
+   {
+    "inputs": 65
+   },
+   {
+    "values": 16
+   },
+   {
+    "values": 17
+   },
+   {
+    "segments": 32
+   },
+   {
+    "segments": 33
+   }
+  ]
+ },
+ "expect": [
+  {
+   "refused": []
+  },
+  {
+   "refused": [
+    {
+     "kind": "EFFECT",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": null,
+     "declared_id": 1
+    }
+   ]
+  },
+  {
+   "refused": []
+  },
+  {
+   "refused": [
+    {
+     "kind": "EFFECT",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": null,
+     "declared_id": 1
+    }
+   ]
+  },
+  {
+   "refused": []
+  },
+  {
+   "refused": [
+    {
+     "kind": "EFFECT",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": null,
+     "declared_id": 1
+    }
+   ]
+  },
+  {
+   "refused": []
+  },
+  {
+   "refused": [
+    {
+     "kind": "EFFECT",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": null,
+     "declared_id": 1
+    }
+   ]
+  }
+ ]
+}

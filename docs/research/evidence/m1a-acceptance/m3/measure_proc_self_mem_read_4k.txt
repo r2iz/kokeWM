@@ -1,0 +1,3 @@
+measure_proc_self_mem_read_4k: 3840x2160 ARGB8888, 33177600 bytes a read, debug assertions off
+into a new buffer (as copy_rows): PoolMemory 3.44 GB/s, 9.635 ms a read (median of 50); copy_from_slice 5.95 GB/s, 5.573 ms a read (median of 50)
+into a reused buffer: PoolMemory 3.57 GB/s, 9.284 ms a read (median of 50); copy_from_slice 14.36 GB/s, 2.310 ms a read (median of 50)

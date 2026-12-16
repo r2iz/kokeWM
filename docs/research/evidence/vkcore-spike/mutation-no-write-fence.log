@@ -1,0 +1,239 @@
+   Compiling koke-gpu v0.1.0 (~/git/kokeWM/crates/koke-gpu)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.60s
+────────────
+ Nextest run ID f08226b7-0187-48a1-b629-31a7d30b9bbe with nextest profile: default
+    Starting 1 test across 1 binary (1 test skipped)
+       START [         ] (1/1) koke-gpu::spike_gate spike_gate_all_modifiers
+
+running 1 test
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_MANGOHUD_overlay_x86_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_optimus" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_present" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_anti_lag" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[syncval-self-test WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_device_select" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+device syncval-self-test: "Intel(R) Arc(tm) A770 Graphics (DG2)", "Intel open-source Mesa driver" "Mesa 26.2.3-arch1.1", Vulkan 1.4.354
+[syncval-self-test ERROR VALIDATION] SYNC-HAZARD-WRITE-AFTER-WRITE: vkCmdFillBuffer(): WRITE_AFTER_WRITE hazard detected. vkCmdFillBuffer writes to dstBuffer VkBuffer 0x140000000014, which was previously written by another vkCmdFillBuffer command. 
+No sufficient synchronization is present to ensure that a write (VK_ACCESS_2_TRANSFER_WRITE_BIT) at VK_PIPELINE_STAGE_2_CLEAR_BIT does not conflict with a prior write of the same type at the same stage.
+Buffer access region: {
+  offset = 0
+  size = 256
+}
+
+synchronization validation self-test: 1 SYNC-HAZARD of 1 validation messages
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_MANGOHUD_overlay_x86_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_optimus" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_present" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_anti_lag" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[A WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_device_select" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+device A: "Intel(R) Arc(tm) A770 Graphics (DG2)", "Intel open-source Mesa driver" "Mesa 26.2.3-arch1.1", Vulkan 1.4.354
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_overlay_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_32" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_VALVE_steam_fossilize_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_MANGOHUD_overlay_x86_64" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_optimus" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_NV_present" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_anti_lag" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+[B WARNING GENERAL] Loader Message: Layer "VK_LAYER_MESA_device_select" forced disabled because name matches filter of env var 'VK_LOADER_LAYERS_DISABLE'.
+device B: "Intel(R) Arc(tm) A770 Graphics (DG2)", "Intel open-source Mesa driver" "Mesa 26.2.3-arch1.1", Vulkan 1.4.354
+heavy pass: 336279 iterations x 4096 invocations take 17.855625ms (target 20ms, limit 100ms, shader limit 2097152)
+case LINEAR/ARGB8888/RENDERING: target planes [(0, 256)]
+case LINEAR/ARGB8888/RENDERING: frame 1 read by B: 4096 of 4096 px mismatched (tolerance 1), 0 off by one; first at (0, 0): got [0, 0, 0, 0], expected [100, 200, 32, 255]
+artifacts: ~/git/kokeWM/target/worker-s1/gpu-artifacts/spike_gate/LINEAR_ARGB8888_RENDERING-frame_1_read_by_B-{actual,expected,diff}.ppm
+case LINEAR/ARGB8888/RENDERING: frame 1 opaque texels exact 0/1024
+case LINEAR/ARGB8888/RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case LINEAR/ARGB8888/RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case LINEAR/ARGB8888/RENDERING: frame 2 opaque texels exact 1024/1024
+case LINEAR/ARGB8888/RENDERING: frame 2 CPU mmap: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case LINEAR/ARGB8888/RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 18.702302ms, done before A's frame 2 completed true
+case LINEAR/ARGB8888/SCANOUT|RENDERING: target planes [(0, 256)]
+case LINEAR/ARGB8888/SCANOUT|RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case LINEAR/ARGB8888/SCANOUT|RENDERING: frame 1 opaque texels exact 1024/1024
+case LINEAR/ARGB8888/SCANOUT|RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case LINEAR/ARGB8888/SCANOUT|RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case LINEAR/ARGB8888/SCANOUT|RENDERING: frame 2 opaque texels exact 1024/1024
+case LINEAR/ARGB8888/SCANOUT|RENDERING: frame 2 CPU mmap: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case LINEAR/ARGB8888/SCANOUT|RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 19.040566ms, done before A's frame 2 completed true
+case LINEAR/XRGB8888/RENDERING: target planes [(0, 256)]
+case LINEAR/XRGB8888/RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case LINEAR/XRGB8888/RENDERING: frame 1 opaque texels exact 1024/1024
+case LINEAR/XRGB8888/RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case LINEAR/XRGB8888/RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case LINEAR/XRGB8888/RENDERING: frame 2 opaque texels exact 1024/1024
+case LINEAR/XRGB8888/RENDERING: frame 2 CPU mmap: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case LINEAR/XRGB8888/RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 18.129546ms, done before A's frame 2 completed true
+case LINEAR/XRGB8888/SCANOUT|RENDERING: target planes [(0, 256)]
+case LINEAR/XRGB8888/SCANOUT|RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case LINEAR/XRGB8888/SCANOUT|RENDERING: frame 1 opaque texels exact 1024/1024
+case LINEAR/XRGB8888/SCANOUT|RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case LINEAR/XRGB8888/SCANOUT|RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case LINEAR/XRGB8888/SCANOUT|RENDERING: frame 2 opaque texels exact 1024/1024
+case LINEAR/XRGB8888/SCANOUT|RENDERING: frame 2 CPU mmap: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case LINEAR/XRGB8888/SCANOUT|RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 19.611849ms, done before A's frame 2 completed true
+case 4_TILED/ARGB8888/RENDERING: target planes [(0, 256)]
+case 4_TILED/ARGB8888/RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED/ARGB8888/RENDERING: frame 1 opaque texels exact 1024/1024
+case 4_TILED/ARGB8888/RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED/ARGB8888/RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED/ARGB8888/RENDERING: frame 2 opaque texels exact 1024/1024
+case 4_TILED/ARGB8888/RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 18.682219ms, done before A's frame 2 completed true
+case 4_TILED/ARGB8888/SCANOUT|RENDERING: target planes [(0, 256)]
+case 4_TILED/ARGB8888/SCANOUT|RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED/ARGB8888/SCANOUT|RENDERING: frame 1 opaque texels exact 1024/1024
+case 4_TILED/ARGB8888/SCANOUT|RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED/ARGB8888/SCANOUT|RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED/ARGB8888/SCANOUT|RENDERING: frame 2 opaque texels exact 1024/1024
+case 4_TILED/ARGB8888/SCANOUT|RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 18.81931ms, done before A's frame 2 completed true
+case 4_TILED/XRGB8888/RENDERING: target planes [(0, 256)]
+case 4_TILED/XRGB8888/RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED/XRGB8888/RENDERING: frame 1 opaque texels exact 1024/1024
+case 4_TILED/XRGB8888/RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED/XRGB8888/RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED/XRGB8888/RENDERING: frame 2 opaque texels exact 1024/1024
+case 4_TILED/XRGB8888/RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 27.115049ms, done before A's frame 2 completed true
+case 4_TILED/XRGB8888/SCANOUT|RENDERING: target planes [(0, 256)]
+case 4_TILED/XRGB8888/SCANOUT|RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED/XRGB8888/SCANOUT|RENDERING: frame 1 opaque texels exact 1024/1024
+case 4_TILED/XRGB8888/SCANOUT|RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED/XRGB8888/SCANOUT|RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED/XRGB8888/SCANOUT|RENDERING: frame 2 opaque texels exact 1024/1024
+case 4_TILED/XRGB8888/SCANOUT|RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 31.8584ms, done before A's frame 2 completed true
+case 4_TILED_DG2_RC_CCS/ARGB8888/RENDERING: target planes [(0, 512)]
+case 4_TILED_DG2_RC_CCS/ARGB8888/RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS/ARGB8888/RENDERING: frame 1 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS/ARGB8888/RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS/ARGB8888/RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS/ARGB8888/RENDERING: frame 2 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS/ARGB8888/RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 33.020781ms, done before A's frame 2 completed true
+case 4_TILED_DG2_RC_CCS/ARGB8888/SCANOUT|RENDERING: target planes [(0, 512)]
+case 4_TILED_DG2_RC_CCS/ARGB8888/SCANOUT|RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS/ARGB8888/SCANOUT|RENDERING: frame 1 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS/ARGB8888/SCANOUT|RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS/ARGB8888/SCANOUT|RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS/ARGB8888/SCANOUT|RENDERING: frame 2 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS/ARGB8888/SCANOUT|RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 32.708169ms, done before A's frame 2 completed true
+case 4_TILED_DG2_RC_CCS/XRGB8888/RENDERING: target planes [(0, 512)]
+case 4_TILED_DG2_RC_CCS/XRGB8888/RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS/XRGB8888/RENDERING: frame 1 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS/XRGB8888/RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS/XRGB8888/RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS/XRGB8888/RENDERING: frame 2 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS/XRGB8888/RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 18.847718ms, done before A's frame 2 completed true
+case 4_TILED_DG2_RC_CCS/XRGB8888/SCANOUT|RENDERING: target planes [(0, 512)]
+case 4_TILED_DG2_RC_CCS/XRGB8888/SCANOUT|RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS/XRGB8888/SCANOUT|RENDERING: frame 1 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS/XRGB8888/SCANOUT|RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS/XRGB8888/SCANOUT|RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS/XRGB8888/SCANOUT|RENDERING: frame 2 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS/XRGB8888/SCANOUT|RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 19.161419ms, done before A's frame 2 completed true
+case 4_TILED_DG2_RC_CCS_CC/ARGB8888/RENDERING: target planes [(0, 512), (32768, 64)]
+case 4_TILED_DG2_RC_CCS_CC/ARGB8888/RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS_CC/ARGB8888/RENDERING: frame 1 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS_CC/ARGB8888/RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS_CC/ARGB8888/RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS_CC/ARGB8888/RENDERING: frame 2 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS_CC/ARGB8888/RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 18.985306ms, done before A's frame 2 completed true
+case 4_TILED_DG2_RC_CCS_CC/ARGB8888/SCANOUT|RENDERING: target planes [(0, 512), (32768, 64)]
+case 4_TILED_DG2_RC_CCS_CC/ARGB8888/SCANOUT|RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS_CC/ARGB8888/SCANOUT|RENDERING: frame 1 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS_CC/ARGB8888/SCANOUT|RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS_CC/ARGB8888/SCANOUT|RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS_CC/ARGB8888/SCANOUT|RENDERING: frame 2 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS_CC/ARGB8888/SCANOUT|RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 18.782325ms, done before A's frame 2 completed true
+case 4_TILED_DG2_RC_CCS_CC/XRGB8888/RENDERING: target planes [(0, 512), (32768, 64)]
+case 4_TILED_DG2_RC_CCS_CC/XRGB8888/RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS_CC/XRGB8888/RENDERING: frame 1 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS_CC/XRGB8888/RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS_CC/XRGB8888/RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS_CC/XRGB8888/RENDERING: frame 2 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS_CC/XRGB8888/RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 18.78066ms, done before A's frame 2 completed true
+case 4_TILED_DG2_RC_CCS_CC/XRGB8888/SCANOUT|RENDERING: target planes [(0, 512), (32768, 64)]
+case 4_TILED_DG2_RC_CCS_CC/XRGB8888/SCANOUT|RENDERING: frame 1 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS_CC/XRGB8888/SCANOUT|RENDERING: frame 1 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS_CC/XRGB8888/SCANOUT|RENDERING: heavy read by B during frame 2: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS_CC/XRGB8888/SCANOUT|RENDERING: frame 2 read by B: 0 of 4096 px mismatched (tolerance 1), 0 off by one
+case 4_TILED_DG2_RC_CCS_CC/XRGB8888/SCANOUT|RENDERING: frame 2 opaque texels exact 1024/1024
+case 4_TILED_DG2_RC_CCS_CC/XRGB8888/SCANOUT|RENDERING: frame 1 fence pending at export true; frame 2 fence pending at export true; WRITE fence pending at frame 2 true; A waited for it true; heavy read 19.013298ms, done before A's frame 2 completed true
+fast-clear control: child [10000000000000c ARGB8888 3e800000 3f000000 3f400000 3f800000 8 8 496 496] exit status: 0, completed true, validation 0, failures [], clear color stored Some(false), B's declines ["[B WARNING PERFORMANCE] ../mesa-26.2.3/src/intel/vulkan/anv_image.c:4147: partial clear rect unsupported for fast clear. Slow clearing."]; clear-color plane raw [0.0, 0.0, 0.0, 0.0], then 00 00 00 00 00 00 00 00 00 00 00 00 ff ff ff ff, holds [0.25, 0.5, 0.75, 1.0]: false
+sample 4_TILED_DG2_RC_CCS/ARGB8888/clear [0.25, 0.5, 0.75, 1.0]: 0 of 262144 px mismatched (tolerance 1), 0 off by one
+fast-clear probe 4_TILED_DG2_RC_CCS/ARGB8888/clear [0.25, 0.5, 0.75, 1.0]: child [10000000000000a ARGB8888 3e800000 3f000000 3f400000 3f800000 0 0 512 512] exit status: 0, completed true, validation 0, failures [], clear color stored None, B's declines []; readback 0 of 262144 px mismatched (tolerance 1), 0 off by one
+sample 4_TILED_DG2_RC_CCS/ARGB8888/clear [0.0, 0.0, 0.0, 0.0]: 0 of 262144 px mismatched (tolerance 1), 0 off by one
+fast-clear probe 4_TILED_DG2_RC_CCS/ARGB8888/clear [0.0, 0.0, 0.0, 0.0]: child [10000000000000a ARGB8888 0 0 0 0 0 0 512 512] exit status: 0, completed true, validation 0, failures [], clear color stored None, B's declines []; readback 0 of 262144 px mismatched (tolerance 1), 0 off by one
+fast clear 4_TILED_DG2_RC_CCS/ARGB8888: fast for [[0.25, 0.5, 0.75, 1.0], [0.0, 0.0, 0.0, 0.0]], slow for []
+sample 4_TILED_DG2_RC_CCS/XRGB8888/clear [0.25, 0.5, 0.75, 1.0]: 0 of 262144 px mismatched (tolerance 1), 0 off by one
+fast-clear probe 4_TILED_DG2_RC_CCS/XRGB8888/clear [0.25, 0.5, 0.75, 1.0]: child [10000000000000a XRGB8888 3e800000 3f000000 3f400000 3f800000 0 0 512 512] exit status: 0, completed true, validation 0, failures [], clear color stored None, B's declines []; readback 0 of 262144 px mismatched (tolerance 1), 0 off by one
+sample 4_TILED_DG2_RC_CCS/XRGB8888/clear [0.0, 0.0, 0.0, 0.0]: 0 of 262144 px mismatched (tolerance 1), 0 off by one
+fast-clear probe 4_TILED_DG2_RC_CCS/XRGB8888/clear [0.0, 0.0, 0.0, 0.0]: child [10000000000000a XRGB8888 0 0 0 0 0 0 512 512] exit status: 0, completed true, validation 0, failures [], clear color stored None, B's declines []; readback 0 of 262144 px mismatched (tolerance 1), 0 off by one
+fast clear 4_TILED_DG2_RC_CCS/XRGB8888: fast for [[0.25, 0.5, 0.75, 1.0], [0.0, 0.0, 0.0, 0.0]], slow for []
+sample 4_TILED_DG2_RC_CCS_CC/ARGB8888/clear [0.25, 0.5, 0.75, 1.0]: 0 of 262144 px mismatched (tolerance 1), 0 off by one
+sample 4_TILED_DG2_RC_CCS_CC/ARGB8888/clear [0.25, 0.5, 0.75, 1.0]: clear-color plane raw [0.2509804, 0.5019608, 0.7490196, 1.0], then bf 80 40 ff bf 80 40 ff 02 00 00 00 ff ff ff ff, holds [0.25, 0.5, 0.75, 1.0]: true
+fast-clear probe 4_TILED_DG2_RC_CCS_CC/ARGB8888/clear [0.25, 0.5, 0.75, 1.0]: child [10000000000000c ARGB8888 3e800000 3f000000 3f400000 3f800000 0 0 512 512] exit status: 0, completed true, validation 0, failures [], clear color stored Some(true), B's declines []; readback 0 of 262144 px mismatched (tolerance 1), 0 off by one; clear-color plane raw [0.2509804, 0.5019608, 0.7490196, 1.0], then bf 80 40 ff bf 80 40 ff 02 00 00 00 ff ff ff ff, holds [0.25, 0.5, 0.75, 1.0]: true
+fast clear 4_TILED_DG2_RC_CCS_CC/ARGB8888: fast for [[0.25, 0.5, 0.75, 1.0]], slow for []
+sample 4_TILED_DG2_RC_CCS_CC/XRGB8888/clear [0.25, 0.5, 0.75, 1.0]: 262144 of 262144 px mismatched (tolerance 1), 0 off by one; first at (0, 0): got [0, 0, 0, 0], expected [191, 128, 64, 255]
+artifacts: ~/git/kokeWM/target/worker-s1/gpu-artifacts/spike_gate/sample-4_TILED_DG2_RC_CCS_CC_XRGB8888_clear__0.25__0.5__0.75__1.0_-{actual,expected,diff}.ppm
+sample 4_TILED_DG2_RC_CCS_CC/XRGB8888/clear [0.25, 0.5, 0.75, 1.0]: clear-color plane raw [0.2509804, 0.5019608, 0.7490196, 1.0], then bf 80 40 ff bf 80 40 ff 02 00 00 00 ff ff ff ff, holds [0.25, 0.5, 0.75, 1.0]: true
+fast-clear probe 4_TILED_DG2_RC_CCS_CC/XRGB8888/clear [0.25, 0.5, 0.75, 1.0]: child [10000000000000c XRGB8888 3e800000 3f000000 3f400000 3f800000 0 0 512 512] exit status: 0, completed true, validation 0, failures [], clear color stored Some(true), B's declines []; readback 0 of 262144 px mismatched (tolerance 1), 0 off by one; clear-color plane raw [0.2509804, 0.5019608, 0.7490196, 1.0], then bf 80 40 ff bf 80 40 ff 02 00 00 00 ff ff ff ff, holds [0.25, 0.5, 0.75, 1.0]: true
+fast clear 4_TILED_DG2_RC_CCS_CC/XRGB8888: fast for [[0.25, 0.5, 0.75, 1.0]], slow for []
+device A: 0 validation messages
+device B: 0 validation messages
+
+thread 'spike_gate_all_modifiers' (2194328) panicked at crates/koke-gpu/tests/spike_gate.rs:149:5:
+S1 failed:
+  LINEAR/ARGB8888/RENDERING: the dma-buf does not carry A's frame 1 fence for its readers
+  LINEAR/ARGB8888/RENDERING: frame 1 read by B: 4096 of 4096 px mismatched (tolerance 1), 0 off by one; first at (0, 0): got [0, 0, 0, 0], expected [100, 200, 32, 255]
+  LINEAR/ARGB8888/RENDERING: frame 1 opaque texels exact 0/1024
+  LINEAR/ARGB8888/RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  LINEAR/ARGB8888/SCANOUT|RENDERING: the dma-buf does not carry A's frame 1 fence for its readers
+  LINEAR/ARGB8888/SCANOUT|RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  LINEAR/XRGB8888/RENDERING: the dma-buf does not carry A's frame 1 fence for its readers
+  LINEAR/XRGB8888/RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  LINEAR/XRGB8888/SCANOUT|RENDERING: the dma-buf does not carry A's frame 1 fence for its readers
+  LINEAR/XRGB8888/SCANOUT|RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  4_TILED/ARGB8888/RENDERING: the dma-buf does not carry A's frame 1 fence for its readers
+  4_TILED/ARGB8888/RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  4_TILED/ARGB8888/SCANOUT|RENDERING: the dma-buf does not carry A's frame 1 fence for its readers
+  4_TILED/ARGB8888/SCANOUT|RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  4_TILED/XRGB8888/RENDERING: the dma-buf does not carry A's frame 1 fence for its readers
+  4_TILED/XRGB8888/RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  4_TILED/XRGB8888/SCANOUT|RENDERING: the dma-buf does not carry A's frame 1 fence for its readers
+  4_TILED/XRGB8888/SCANOUT|RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  4_TILED_DG2_RC_CCS/ARGB8888/RENDERING: the dma-buf does not carry A's frame 1 fence for its readers
+  4_TILED_DG2_RC_CCS/ARGB8888/RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  4_TILED_DG2_RC_CCS/ARGB8888/SCANOUT|RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  4_TILED_DG2_RC_CCS/XRGB8888/RENDERING: the dma-buf does not carry A's frame 1 fence for its readers
+  4_TILED_DG2_RC_CCS/XRGB8888/RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  4_TILED_DG2_RC_CCS/XRGB8888/SCANOUT|RENDERING: the dma-buf does not carry A's frame 1 fence for its readers
+  4_TILED_DG2_RC_CCS/XRGB8888/SCANOUT|RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  4_TILED_DG2_RC_CCS_CC/ARGB8888/RENDERING: the dma-buf does not carry A's frame 1 fence for its readers
+  4_TILED_DG2_RC_CCS_CC/ARGB8888/RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  4_TILED_DG2_RC_CCS_CC/ARGB8888/SCANOUT|RENDERING: the dma-buf does not carry A's frame 1 fence for its readers
+  4_TILED_DG2_RC_CCS_CC/ARGB8888/SCANOUT|RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  4_TILED_DG2_RC_CCS_CC/XRGB8888/RENDERING: the dma-buf does not carry A's frame 1 fence for its readers
+  4_TILED_DG2_RC_CCS_CC/XRGB8888/RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  4_TILED_DG2_RC_CCS_CC/XRGB8888/SCANOUT|RENDERING: the dma-buf does not carry A's frame 1 fence for its readers
+  4_TILED_DG2_RC_CCS_CC/XRGB8888/SCANOUT|RENDERING: the dma-buf does not carry A's frame 2 fence for its readers
+  sample 4_TILED_DG2_RC_CCS_CC/XRGB8888/clear [0.25, 0.5, 0.75, 1.0]: 262144 of 262144 px mismatched (tolerance 1), 0 off by one; first at (0, 0): got [0, 0, 0, 0], expected [191, 128, 64, 255]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test spike_gate_all_modifiers ... FAILED
+
+failures:
+
+failures:
+    spike_gate_all_modifiers
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 1 filtered out; finished in 3.42s
+
+        FAIL [   3.425s] (1/1) koke-gpu::spike_gate spike_gate_all_modifiers
+  Cancelling due to test failure: 
+────────────
+     Summary [   3.425s] 1 test run: 0 passed, 1 failed, 1 skipped
+        FAIL [   3.425s] (1/1) koke-gpu::spike_gate spike_gate_all_modifiers
+error: test run failed

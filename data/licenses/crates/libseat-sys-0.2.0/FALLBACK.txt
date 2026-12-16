@@ -1,0 +1,15 @@
+libseat-sys 0.2.0: the MIT text for the crate's declared authors, written by kokeWM.
+
+License: MIT
+
+Why: the published crate declares license = "MIT" in its Cargo.toml but holds no license
+file (no LICENSE*, COPYING* or license-file), and the MIT license asks that its text and the
+copyright notice go with copies.
+
+Source:
+- LICENSE-MIT.txt: the MIT text of kokeWM's LICENSES/MIT.txt (the standard text), after a
+  paragraph that says kokeWM wrote it, with a copyright line for each author of the crate's
+  Cargo.toml `authors` (no year: the crate states none).
+
+Not checked against the upstream repository: the bundle is built offline, from what is on
+this disk.

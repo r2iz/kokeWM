@@ -1,0 +1,128 @@
+{
+ "about": "Sample 12 (m7-stage4-freeze 4): Welcome as kokeWM sends it, one frame a session: a session of version 4 announces the caps of version 4's declarations (Welcome.declaration_limits; the effects', simulations', overview modes' and shaders' rows of 1.7, version 4's floor; the simulations' added by S3's WIRE, the overview modes' by O1's KO, the shaders' by G's KS), a later kokeWM's raises them (twice each: without breaking a host), and a session of version 3 announces none. The host bounds its declarations by the caps announced.",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "welcome": {
+    "protocolVersion": 4,
+    "uiLimits": {
+     "maxNodes": 4096
+    },
+    "declarationLimits": {
+     "effectCost": 4096,
+     "simulationStepCost": 4096,
+     "overviewCost": 8192,
+     "shaderBytes": 983040,
+     "shaderInstructions": 4096,
+     "shaderSamples": 16,
+     "concurrentUserEffects": 8,
+     "overviewTotalCost": 65536,
+     "simulationEventCost": 8192,
+     "effects": 64,
+     "simulations": 8,
+     "overviewModes": 16,
+     "shaders": 64,
+     "shaderStoreBytes": 16777216,
+     "programBytes": 65536,
+     "programInputs": 64,
+     "simulationSlots": 1024,
+     "simulationRules": 256,
+     "overviewInputs": 64
+    }
+   }
+  },
+  {
+   "welcome": {
+    "protocolVersion": 4,
+    "uiLimits": {
+     "maxNodes": 4096
+    },
+    "declarationLimits": {
+     "effectCost": 8192,
+     "simulationStepCost": 8192,
+     "overviewCost": 16384,
+     "shaderBytes": 1966080,
+     "shaderInstructions": 8192,
+     "shaderSamples": 32,
+     "concurrentUserEffects": 16,
+     "overviewTotalCost": 131072,
+     "simulationEventCost": 16384,
+     "effects": 128,
+     "simulations": 16,
+     "overviewModes": 32,
+     "shaders": 128,
+     "shaderStoreBytes": 33554432,
+     "programBytes": 131072,
+     "programInputs": 128,
+     "simulationSlots": 2048,
+     "simulationRules": 512,
+     "overviewInputs": 128
+    }
+   }
+  },
+  {
+   "welcome": {
+    "protocolVersion": 3,
+    "uiLimits": {
+     "maxNodes": 4096
+    }
+   }
+  }
+ ],
+ "expect": [
+  {
+   "welcome": 4,
+   "max_nodes": 4096,
+   "declaration_limits": {
+    "effect_cost": 4096,
+    "concurrent_user_effects": 8,
+    "effects": 64,
+    "program_bytes": 65536,
+    "program_inputs": 64,
+    "simulation_step_cost": 4096,
+    "simulation_event_cost": 8192,
+    "simulations": 8,
+    "simulation_slots": 1024,
+    "simulation_rules": 256,
+    "overview_cost": 8192,
+    "overview_total_cost": 65536,
+    "overview_modes": 16,
+    "overview_inputs": 64,
+    "shader_bytes": 983040,
+    "shader_instructions": 4096,
+    "shader_samples": 16,
+    "shaders": 64,
+    "shader_store_bytes": 16777216
+   }
+  },
+  {
+   "welcome": 4,
+   "max_nodes": 4096,
+   "declaration_limits": {
+    "effect_cost": 8192,
+    "concurrent_user_effects": 16,
+    "effects": 128,
+    "program_bytes": 131072,
+    "program_inputs": 128,
+    "simulation_step_cost": 8192,
+    "simulation_event_cost": 16384,
+    "simulations": 16,
+    "simulation_slots": 2048,
+    "simulation_rules": 512,
+    "overview_cost": 16384,
+    "overview_total_cost": 131072,
+    "overview_modes": 32,
+    "overview_inputs": 128,
+    "shader_bytes": 1966080,
+    "shader_instructions": 8192,
+    "shader_samples": 32,
+    "shaders": 128,
+    "shader_store_bytes": 33554432
+   }
+  },
+  {
+   "welcome": 3,
+   "max_nodes": 4096
+  }
+ ]
+}

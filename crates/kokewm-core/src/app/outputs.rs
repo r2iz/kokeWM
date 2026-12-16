@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The outputs that show windows, in one table (m2-plan 3.25, 4.4): each output's id, its
+//! Smithay `Output`, the frame the backend shows it in, its head and that head's monitor,
+//! and the part of it windows may use. The only place that maps an [`OutputId`] to a
+//! [`HeadId`] and a [`HeadIdentity`]. An output is staged first (in the table for its first
+//! frame), then published or discarded (W9#2).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use koke_geom::{GlobalLogical, OutputFrame, Rect};
+use smithay::output::Output;
+
+use crate::input::OutputId;
+use crate::output::configure::{HeadId, HeadIdentity};
+
+/// One output that shows windows.
+#[derive(Debug)]
+pub(crate) struct OutputEntry {
+    pub(crate) output: Output,
+    /// As the backend last handed it over.
+    pub(crate) frame: OutputFrame,
+    pub(crate) head: HeadId,
+    /// The monitor, as the backend shows it on `output` (its make, model, serial and name).
+    pub(crate) identity: HeadIdentity,
+    /// The part of the output windows may use: what the layer surfaces' exclusive zones
+    /// leave of it (`app::layers`).
+    pub(crate) usable: Rect<i32, GlobalLogical>,
+    /// The backend shows it: its session is active and it is powered (an output that is not
+    /// lit shows nothing, which the session lock and the idle inhibitors count on).
+    pub(crate) lit: bool,
+    /// The backend powered it on (DPMS), whether its session is active or not.
+    pub(crate) powered: bool,
+}
+
+/// The outputs that show windows, by id. Ids are never reused.
+#[derive(Debug, Default)]
+pub(crate) struct Outputs {
+    entries: BTreeMap<OutputId, OutputEntry>,
+    /// The id the next output gets.
+    next: u32,
+    /// While no output is left: the area of the last one that went, where the windows wait
+    /// for the next one (m2-plan 3.25).
+    place: Option<Rect<i32, GlobalLogical>>,
+    /// The outputs staged and not yet published or discarded.
+    staged: BTreeSet<OutputId>,
+}
+
+impl Outputs {
+    /// Adds `output` of `head`, shown in `frame`, and returns its new id: the windows' place
+    /// goes (a staged output, published at once).
+    #[cfg(test)]
+    pub(crate) fn add(&mut self, output: Output, frame: OutputFrame, head: HeadId) -> OutputId {
+        let id = self.stage(output, frame, head);
+        self.publish(id);
+        id
+    }
+
+    /// Adds `output` of `head`, shown in `frame`, and returns its new id; the windows' place
+    /// stays until the output is [published](Self::publish) (or it is
+    /// [discarded](Self::discard)).
+    ///
+    /// # Panics
+    ///
+    /// If `u32::MAX` outputs were added before.
+    pub(crate) fn stage(&mut self, output: Output, frame: OutputFrame, head: HeadId) -> OutputId {
+        let id = OutputId(self.next);
+        self.next = self.next.checked_add(1).expect("output ids exhausted");
+        let entry = OutputEntry {
+            identity: identity_of(&output),
+            usable: frame.logical_rect(),
+            lit: true,
+            powered: true,
+            output,
+            frame,
+            head,
+        };
+        self.entries.insert(id, entry);
+        self.staged.insert(id);
+        id
+    }
+
+    /// The staged output `id` stays: the windows' place goes, and is returned if there was
+    /// one (the windows that wait there go onto the output). `None` if `id` is not in the
+    /// table.
+    pub(crate) fn publish(&mut self, id: OutputId) -> Option<Rect<i32, GlobalLogical>> {
+        self.staged.remove(&id);
+        if self.entries.contains_key(&id) {
+            self.place.take()
+        } else {
+            None
+        }
+    }
+
+    /// Takes the staged output `id` out of the table and returns it, or `None` if it is not
+    /// in the table: the windows' place stays as it was.
+    pub(crate) fn discard(&mut self, id: OutputId) -> Option<OutputEntry> {
+        self.staged.remove(&id);
+        self.entries.remove(&id)
+    }
+
+    /// Removes output `id` and returns it, or `None` if it is not in the table. The last one
+    /// leaves its area as the windows' place.
+    pub(crate) fn remove(&mut self, id: OutputId) -> Option<OutputEntry> {
+        self.staged.remove(&id);
+        let entry = self.entries.remove(&id)?;
+        if self.entries.is_empty() {
+            self.place = Some(entry.frame.logical_rect());
+        }
+        Some(entry)
+    }
+
+    /// Where the windows wait while no output is left: the area of the last output that
+    /// went, until an output is published (`publish` hands it over). `None` while there are
+    /// outputs other than a staged one (or never were).
+    #[cfg(test)]
+    pub(crate) fn place(&self) -> Option<Rect<i32, GlobalLogical>> {
+        self.place
+    }
+
+    /// Whether output `id` is staged: in the table for its first frame, not yet published.
+    pub(crate) fn is_staged(&self, id: OutputId) -> bool {
+        self.staged.contains(&id)
+    }
+
+    /// Output `id`, if it is in the table.
+    pub(crate) fn get(&self, id: OutputId) -> Option<&OutputEntry> {
+        self.entries.get(&id)
+    }
+
+    /// Shows output `id` in `frame` from now on (its usable part with it). False if it is
+    /// not in the table.
+    pub(crate) fn set_frame(&mut self, id: OutputId, frame: OutputFrame) -> bool {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return false;
+        };
+        entry.frame = frame;
+        entry.usable = frame.logical_rect();
+        true
+    }
+
+    /// Sets the usable part of output `id`. False if it is not in the table or already so.
+    pub(crate) fn set_usable(&mut self, id: OutputId, usable: Rect<i32, GlobalLogical>) -> bool {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return false;
+        };
+        std::mem::replace(&mut entry.usable, usable) != usable
+    }
+
+    /// Marks output `id` as lit or not. False if it is not in the table or already so.
+    pub(crate) fn set_lit(&mut self, id: OutputId, lit: bool) -> bool {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return false;
+        };
+        std::mem::replace(&mut entry.lit, lit) != lit
+    }
+
+    /// Marks output `id` as powered or not. False if it is not in the table or already so.
+    pub(crate) fn set_powered(&mut self, id: OutputId, powered: bool) -> bool {
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return false;
+        };
+        std::mem::replace(&mut entry.powered, powered) != powered
+    }
+
+    /// The outputs that are lit, in the order they were added.
+    pub(crate) fn lit(&self) -> impl Iterator<Item = (OutputId, &OutputEntry)> {
+        self.iter().filter(|(_, entry)| entry.lit)
+    }
+
+    /// The output on `head`, if one is.
+    pub(crate) fn by_head(&self, head: HeadId) -> Option<OutputId> {
+        self.iter()
+            .find_map(|(id, entry)| (entry.head == head).then_some(id))
+    }
+
+    /// The outputs, in the order they were added.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (OutputId, &OutputEntry)> {
+        self.entries.iter().map(|(id, entry)| (*id, entry))
+    }
+
+    /// The output added first: the one output that new windows are placed on until they are
+    /// placed per output (M2 stage 2, B1 and B3).
+    pub(crate) fn first(&self) -> Option<&OutputEntry> {
+        self.entries.values().next()
+    }
+}
+
+/// The monitor that `output` shows, as its backend described it.
+fn identity_of(output: &Output) -> HeadIdentity {
+    let properties = output.physical_properties();
+    HeadIdentity {
+        make: properties.make,
+        model: properties.model,
+        serial: properties.serial_number,
+        connector: output.name(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use koke_geom::{OutputFrame, Point, Scale120, Size, Transform};
+    use smithay::output::{Output, PhysicalProperties, Subpixel};
+
+    use super::Outputs;
+    use crate::input::OutputId;
+    use crate::output::configure::{HeadId, HeadIdentity};
+
+    fn output(name: &str) -> Output {
+        Output::new(
+            name.into(),
+            PhysicalProperties {
+                size: (600, 340).into(),
+                subpixel: Subpixel::Unknown,
+                make: "Maker".into(),
+                model: "27M2V".into(),
+                serial_number: "S123".into(),
+            },
+        )
+    }
+
+    fn frame(x: i32, w: i32) -> OutputFrame {
+        OutputFrame::new(
+            Point::new(x, 0),
+            Size::new(w, 1080).expect("a valid size"),
+            Scale120::ONE,
+            Transform::Normal,
+        )
+        .expect("a valid frame")
+    }
+
+    #[test]
+    fn an_output_is_found_by_its_id_and_its_head() {
+        let mut outputs = Outputs::default();
+        let left = outputs.add(output("HDMI-A-2"), frame(0, 1920), HeadId(7));
+        let right = outputs.add(output("DP-2"), frame(1920, 3840), HeadId(9));
+
+        let entry = outputs.get(right).expect("the right output");
+        assert_eq!(entry.output.name(), "DP-2");
+        assert_eq!(entry.head, HeadId(9));
+        assert_eq!(
+            entry.identity,
+            HeadIdentity {
+                make: "Maker".into(),
+                model: "27M2V".into(),
+                serial: "S123".into(),
+                connector: "DP-2".into(),
+            }
+        );
+        assert_eq!(entry.usable, frame(1920, 3840).logical_rect());
+        assert_eq!(outputs.by_head(HeadId(7)), Some(left));
+        assert_eq!(outputs.by_head(HeadId(8)), None);
+        let order: Vec<OutputId> = outputs.iter().map(|(id, _)| id).collect();
+        assert_eq!(order, [left, right]);
+        assert_eq!(
+            outputs.first().map(|e| e.head),
+            Some(HeadId(7)),
+            "the first added"
+        );
+    }
+
+    #[test]
+    fn a_new_frame_moves_the_usable_part_with_it() {
+        let mut outputs = Outputs::default();
+        let id = outputs.add(output("DP-2"), frame(0, 1920), HeadId(1));
+
+        assert!(outputs.set_frame(id, frame(100, 1280)));
+
+        let entry = outputs.get(id).expect("the output");
+        assert_eq!(entry.frame, frame(100, 1280));
+        assert_eq!(entry.usable, frame(100, 1280).logical_rect());
+        assert!(!outputs.set_frame(OutputId(99), frame(0, 1920)));
+    }
+
+    #[test]
+    fn an_output_is_lit_until_the_backend_says_otherwise() {
+        let mut outputs = Outputs::default();
+        let left = outputs.add(output("HDMI-A-2"), frame(0, 1920), HeadId(7));
+        let right = outputs.add(output("DP-2"), frame(1920, 3840), HeadId(9));
+        let lit = |outputs: &Outputs| outputs.lit().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(lit(&outputs), [left, right]);
+
+        assert!(outputs.set_lit(left, false));
+        assert!(!outputs.set_lit(left, false), "no change");
+        assert_eq!(lit(&outputs), [right]);
+        assert!(outputs.set_lit(left, true));
+        assert_eq!(lit(&outputs), [left, right]);
+        assert!(!outputs.set_lit(OutputId(99), false));
+    }
+
+    /// m2-plan 3.25: the last output to go leaves its area as the windows' place, until the
+    /// next output comes.
+    #[test]
+    fn the_last_output_leaves_its_place_until_the_next_comes() {
+        let mut outputs = Outputs::default();
+        assert_eq!(outputs.place(), None, "no output ever");
+        let left = outputs.add(output("HDMI-A-2"), frame(0, 1920), HeadId(7));
+        let right = outputs.add(output("DP-2"), frame(1920, 3840), HeadId(9));
+
+        outputs.remove(left);
+        assert_eq!(outputs.place(), None, "an output is left");
+        outputs.remove(right);
+        assert_eq!(outputs.place(), Some(frame(1920, 3840).logical_rect()));
+        assert!(outputs.remove(right).is_none());
+        assert_eq!(outputs.place(), Some(frame(1920, 3840).logical_rect()));
+
+        outputs.add(output("DP-4"), frame(0, 1280), HeadId(8));
+        assert_eq!(outputs.place(), None);
+    }
+
+    /// W9#2: a staged output keeps the windows' place until it is published, which hands the
+    /// place over; a discarded one leaves it as it was.
+    #[test]
+    fn a_staged_output_takes_the_place_once_published() {
+        let mut outputs = Outputs::default();
+        let gone = outputs.add(output("DP-2"), frame(1920, 3840), HeadId(9));
+        outputs.remove(gone);
+        let place = Some(frame(1920, 3840).logical_rect());
+
+        let staged = outputs.stage(output("DP-2"), frame(0, 1920), HeadId(9));
+        assert_eq!(outputs.place(), place, "staged");
+        assert!(outputs.discard(staged).is_some());
+        assert_eq!(outputs.place(), place, "discarded");
+        assert!(outputs.get(staged).is_none());
+
+        let staged = outputs.stage(output("DP-2"), frame(0, 1920), HeadId(9));
+        assert_eq!(outputs.publish(OutputId(99)), None, "not in the table");
+        assert_eq!(outputs.place(), place);
+        assert_eq!(outputs.publish(staged), place);
+        assert_eq!(outputs.place(), None, "published");
+        assert!(outputs.get(staged).is_some());
+    }
+
+    #[test]
+    fn an_output_is_powered_until_the_backend_says_otherwise() {
+        let mut outputs = Outputs::default();
+        let id = outputs.add(output("DP-2"), frame(0, 1920), HeadId(9));
+        assert!(outputs.get(id).expect("the output").powered);
+
+        assert!(outputs.set_powered(id, false));
+        assert!(!outputs.set_powered(id, false), "no change");
+        assert!(!outputs.get(id).expect("the output").powered);
+        assert!(
+            outputs.get(id).expect("the output").lit,
+            "lit is the backend's"
+        );
+        assert!(!outputs.set_powered(OutputId(99), false));
+    }
+
+    #[test]
+    fn ids_are_never_reused() {
+        let mut outputs = Outputs::default();
+        let first = outputs.add(output("DP-2"), frame(0, 1920), HeadId(1));
+        assert!(outputs.remove(first).is_some());
+        assert!(outputs.remove(first).is_none());
+
+        let second = outputs.add(output("DP-2"), frame(0, 1920), HeadId(1));
+
+        assert_ne!(second, first);
+        assert!(outputs.get(first).is_none());
+        assert_eq!(outputs.iter().count(), 1);
+    }
+}

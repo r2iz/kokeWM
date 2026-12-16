@@ -1,0 +1,772 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! How windows change place, size and size mode (m2-plan 3.13, 3.14).
+//!
+//! The operations of one batch (the policy's commands of one decision, a client's request)
+//! that change a window's size wait for it (`wm::txn`): the window is configured with its
+//! new size at once, and its new position and the batch's stacking apply in the dispatch of
+//! the commit that brings the size, or after 100 ms. So the window is never drawn at its
+//! new position with its old size, nor the other way round. A move that keeps the size, and
+//! everything else, applies at once.
+//!
+//! The size modes: maximized is the usable part of the window's output (the one it is on,
+//! `State::output_of_window`, or the one the user dropped it at: `State::maximize_on`), and
+//! normal goes back to where the window was before it was maximized, at that size;
+//! fullscreen covers the window's output (or the one its client named), waiting for the new
+//! size as a maximize does. Normal for a fullscreen window (the client's unfullscreen, the
+//! policy's normal state) is the mode it had before (`wm::Windows::after_fullscreen`):
+//! maximized again, or where it was at its size (a window that started fullscreen, which
+//! has no such place: the middle of its output's usable part, at the size its client
+//! chooses). A client's maximize or unmaximize request while its window is fullscreen only
+//! changes that mode, as xdg-shell says (2026-11-16). A client's requests for a mode or to
+//! be minimized go the way of the policy's commands, and the policy is told.
+
+use koke_geom::{GlobalLogical, Point, Rect, Size};
+use koke_policy::contract::AnimationTrigger;
+use koke_time::{Clock, MonoTime};
+use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::Serial;
+use smithay::wayland::shell::xdg::ToplevelSurface;
+
+use super::State;
+use super::policy::bridge::{Change, Effect};
+use super::transitions::TransitionTarget;
+use crate::input::OutputId;
+use crate::wm::WindowId;
+use crate::wm::ops::{WindowMode, WmOp};
+
+/// The window operations of one batch that wait for new sizes: the configures the windows
+/// are to commit first, and what applies then. Other code that changes a window's size and
+/// place together waits the same way: it configures the window, then [`Batch::wait`]s for
+/// the configure and [`Batch::hold`]s what goes with the new size. (A decoration switched
+/// on or off needs neither: the client keeps its size, and the frame grows or shrinks from
+/// its corner with the commit that takes the new mode.)
+#[derive(Debug, Default)]
+pub(crate) struct Batch {
+    waiting: Vec<(WindowId, Serial)>,
+    held: Vec<WmOp>,
+    /// Windows that go to the middle of an area (an output's usable part) at the sizes they
+    /// take: they go with the held operations.
+    centered: Vec<(WindowId, Rect<f64, GlobalLogical>)>,
+    /// Raises and lowers: they apply with the held operations, or at the end of the batch.
+    stacking: Vec<WmOp>,
+    /// What the policy is told once the batch's operations applied.
+    told: Vec<Change>,
+}
+
+/// What a batch holds while it waits (`wm::txn`): its operations, then what the policy is
+/// told of them.
+#[derive(Debug)]
+pub(super) enum Held {
+    Op(WmOp),
+    /// The window goes to the middle of the area at the size it took then.
+    Centered(WindowId, Rect<f64, GlobalLogical>),
+    Tell(Change),
+}
+
+impl Held {
+    /// What it is once a place at `at` wins over where it puts window `id` once the window
+    /// took its new size: a place of the window goes to `at` at the size it holds, and a place
+    /// in the middle of an area goes; anything else stays as it is.
+    fn placed_over(self, id: WindowId, at: Point<f64, GlobalLogical>) -> Option<Self> {
+        match self {
+            Self::Op(WmOp::Place(w, rect)) if w == id => {
+                let moved = Rect::new(at, rect.size()).unwrap_or(rect);
+                Some(Self::Op(WmOp::Place(w, moved)))
+            }
+            Self::Centered(w, _) if w == id => None,
+            held => Some(held),
+        }
+    }
+}
+
+/// Where a change of size mode puts a window once its client took the new size.
+enum Goes {
+    To(Rect<f64, GlobalLogical>),
+    /// To the middle of the area (a window that has no place of its own to go back to).
+    Centered(Rect<f64, GlobalLogical>),
+}
+
+impl Batch {
+    /// The batch waits until window `id` has committed the configure of `serial` (or a
+    /// newer one).
+    pub(crate) fn wait(&mut self, id: WindowId, serial: Serial) {
+        self.waiting.push((id, serial));
+    }
+
+    /// `op` applies once the batch no longer waits.
+    pub(crate) fn hold(&mut self, op: WmOp) {
+        self.held.push(op);
+    }
+
+    /// The policy is told `change` once the batch's operations applied (so that it sees
+    /// the windows where they went).
+    pub(crate) fn tell(&mut self, change: Change) {
+        self.told.push(change);
+    }
+}
+
+impl State {
+    /// Applies `effects` as one batch (see the module documentation), telling the policy
+    /// of the focus as each changes it, and of the window under the pointer once, at the end
+    /// (`app::input::hover`); the switches of the outputs' groups it made show as the rules
+    /// of transitions choose (`app::windows::group_switch`).
+    pub(crate) fn apply_batch(&mut self, effects: Vec<Effect>) {
+        let before = self.groups_before();
+        let focus = self.one_hover_look(|state| {
+            let mut batch = Batch::default();
+            for effect in effects {
+                let focus = state.windows.focus();
+                state.batch_effect(effect, &mut batch);
+                state.tell_focus_change(focus);
+            }
+            let focus = state.windows.focus();
+            state.commit_batch(batch);
+            focus
+        });
+        self.tell_focus_change(focus);
+        self.group_switches_applied(before);
+    }
+
+    /// Ends `batch`: what it holds applies once the windows it waits for have committed
+    /// their configures, or now if it waits for none.
+    pub(crate) fn commit_batch(&mut self, batch: Batch) {
+        let Batch {
+            waiting,
+            held,
+            centered,
+            stacking,
+            told,
+        } = batch;
+        let held = held
+            .into_iter()
+            .map(Held::Op)
+            .chain(
+                centered
+                    .into_iter()
+                    .map(|(id, area)| Held::Centered(id, area)),
+            )
+            .chain(stacking.into_iter().map(Held::Op))
+            .chain(told.into_iter().map(Held::Tell))
+            .collect();
+        let now = self.clock.now();
+        let ready = self.txns.begin(held, waiting, now);
+        self.apply_held(ready);
+        self.windows.settle_focus();
+    }
+
+    /// When the batch that waits longest applies without its windows' sizes: the loop's
+    /// timer for [`Self::apply_due_batches`].
+    pub(crate) fn txn_deadline(&self) -> Option<MonoTime> {
+        self.txns.deadline()
+    }
+
+    /// Applies the batches whose windows did not commit their sizes by their deadline, and
+    /// tells the focus they moved as [`Self::apply_batch`] does (HOVER#4 of chapter 151).
+    pub(crate) fn apply_due_batches(&mut self, now: MonoTime) {
+        let focus = self.windows.focus();
+        let ready = self.txns.due(now);
+        let due = !ready.is_empty();
+        self.apply_held(ready);
+        if due {
+            self.tell_focus_change(focus);
+        }
+    }
+
+    /// Adds window operation `op` to `batch`: a place with a new size and a mode that
+    /// changes the size wait for it, raises and lowers go with the batch, the rest applies
+    /// now.
+    pub(super) fn batch_op(&mut self, op: WmOp, batch: &mut Batch) {
+        match op {
+            WmOp::SetMode(id, mode) => {
+                self.set_mode(id, mode, batch);
+            }
+            WmOp::Raise(id) | WmOp::Lower(id) if self.windows.is_mapped(id) => {
+                batch.stacking.push(op);
+            }
+            WmOp::Place(id, rect) => {
+                self.seed_crossfade(id);
+                match self.resize_to(id, rect.size()) {
+                    Some(serial) => {
+                        batch.wait(id, serial);
+                        batch.hold(op);
+                    }
+                    None => self.apply_now(op),
+                }
+            }
+            op => self.apply_now(op),
+        }
+    }
+
+    /// Puts window `id` in size mode `mode` within `batch` (see the module documentation).
+    /// Returns whether a configure went out: before the initial configure, none does (that
+    /// one carries the mode), and a window already so is left as it is.
+    pub(super) fn set_mode(&mut self, id: WindowId, mode: WindowMode, batch: &mut Batch) -> bool {
+        self.set_mode_on(id, mode, None, batch)
+    }
+
+    /// Maximizes window `id` on output `output` (its usable area) within `batch`, whichever
+    /// output the window is on: the user dropped it at that output's top edge
+    /// (`app::interactive`).
+    pub(super) fn maximize_on(
+        &mut self,
+        id: WindowId,
+        output: OutputId,
+        batch: &mut Batch,
+    ) -> bool {
+        self.set_mode_on(id, WindowMode::Maximized, Some(output), batch)
+    }
+
+    /// [`Self::set_mode`], with a maximize filling `output` if given, else the window's own.
+    /// Normal for a fullscreen window is the mode it leaves fullscreen to
+    /// (`wm::Windows::after_fullscreen`).
+    fn set_mode_on(
+        &mut self,
+        id: WindowId,
+        mode: WindowMode,
+        output: Option<OutputId>,
+        batch: &mut Batch,
+    ) -> bool {
+        let Some(window) = self.windows.get(id).map(|r| r.window().clone()) else {
+            return false;
+        };
+        let Some(toplevel) = window.toplevel().cloned() else {
+            return false;
+        };
+        let before = self.windows.mode(id).unwrap_or(WindowMode::Normal);
+        let mode = self.mode_taken(id, mode);
+        if mode != WindowMode::Normal {
+            // Only a window at its own size is moved or resized (`app::interactive`).
+            self.cancel_interactive(id);
+            self.forget_snapped(id);
+        }
+        let place = match (mode, before) {
+            (WindowMode::Fullscreen, _) => {
+                // For a maximize from fullscreen, and its end, to go back to the window's own
+                // place.
+                self.windows.keep_restore(id);
+                toplevel.with_pending_state(|state| {
+                    state.states.unset(xdg_toplevel::State::Maximized);
+                    state.states.set(xdg_toplevel::State::Fullscreen);
+                });
+                self.fullscreen_cover(id).map(Goes::To)
+            }
+            (WindowMode::Maximized, _) => {
+                self.windows.keep_restore(id);
+                let area = self.output_area_of(id, output);
+                toplevel.with_pending_state(|state| {
+                    state.states.unset(xdg_toplevel::State::Fullscreen);
+                    state.states.set(xdg_toplevel::State::Maximized);
+                });
+                let size = area.map(|area| self.client_size(&window, area.size()));
+                toplevel.with_pending_state(|state| state.size = size);
+                area.map(Goes::To)
+            }
+            (WindowMode::Normal, WindowMode::Maximized | WindowMode::Fullscreen) => {
+                let restore = self.windows.take_restore(id);
+                let own = restore.filter(|r| !r.size().is_empty());
+                toplevel.with_pending_state(|state| {
+                    state.states.unset(xdg_toplevel::State::Fullscreen);
+                    state.states.unset(xdg_toplevel::State::Maximized);
+                });
+                let size = own.map(|r| self.client_size(&window, r.size()));
+                toplevel.with_pending_state(|state| state.size = size);
+                match (own, before) {
+                    // A window that started fullscreen has no place of its own (the one it
+                    // mapped at was chosen without its size).
+                    (None, WindowMode::Fullscreen) => {
+                        self.output_area_of(id, None).map(Goes::Centered)
+                    }
+                    _ => restore.map(Goes::To),
+                }
+            }
+            (WindowMode::Normal, WindowMode::Normal) => {
+                self.place_without_crossfade(id);
+                return false;
+            }
+        };
+        // The change cross-fades to the place it puts the window in (a maximize, a restore, a
+        // fullscreen's cover); a place the window's new size decides (the middle of its
+        // output) takes no seed of the crossfade it was chosen for (J-1228; judgment-log 129).
+        // Either way the choice was this change's.
+        if matches!(place, Some(Goes::To(_))) {
+            self.seed_crossfade(id);
+        } else {
+            self.place_without_crossfade(id);
+        }
+        let _known = self.windows.apply(WmOp::SetMode(id, mode));
+        // While the client has not answered a configure, or a batch still waits for this
+        // window (a configure acked but not yet committed), a place waits on a configure of
+        // its own though the state asked for is the one sent last (a second fullscreen on
+        // another output of the same size): batches apply oldest first, so a place held for
+        // the earlier configure cannot come after it (CXM2-1, CXMR-1).
+        let unanswered = place.is_some() && (awaits_answer(&toplevel) || self.txns.waits_for(id));
+        let serial = toplevel
+            .is_initial_configure_sent()
+            .then(|| match toplevel.send_pending_configure() {
+                None if unanswered => Some(toplevel.send_configure()),
+                sent => sent,
+            })
+            .flatten();
+        match (place, serial) {
+            (Some(goes), Some(serial)) => {
+                batch.wait(id, serial);
+                match goes {
+                    Goes::To(rect) => batch.hold(WmOp::Place(id, rect)),
+                    Goes::Centered(area) => batch.centered.push((id, area)),
+                }
+            }
+            (Some(Goes::To(rect)), None) => self.apply_now(WmOp::Place(id, rect)),
+            // Before the initial configure the window has no size to be centered at: it stays
+            // where the policy put it.
+            (Some(Goes::Centered(_)), None) | (None, _) => {}
+        }
+        serial.is_some()
+    }
+
+    /// The size mode window `id` takes when `mode` is asked for: normal for a fullscreen
+    /// window is the mode it leaves fullscreen to (`wm::Windows::after_fullscreen`), before its
+    /// initial configure as after it (CXM2-3).
+    fn mode_taken(&self, id: WindowId, mode: WindowMode) -> WindowMode {
+        match (mode, self.windows.mode(id)) {
+            (WindowMode::Normal, Some(WindowMode::Fullscreen)) => self
+                .windows
+                .after_fullscreen(id)
+                .unwrap_or(WindowMode::Normal),
+            _ => mode,
+        }
+    }
+
+    /// Snaps window `id` to `rect`, a part of an output's `usable` area, within `batch` (a
+    /// move's drop in a snap zone, `app::interactive`): at its own size mode, tiled at the
+    /// edges of the usable area it touches (xdg-shell's `tiled_*`), to go back to `restore`
+    /// when it is moved again.
+    pub(super) fn snap_to(
+        &mut self,
+        id: WindowId,
+        rect: Rect<f64, GlobalLogical>,
+        usable: Rect<f64, GlobalLogical>,
+        restore: Rect<f64, GlobalLogical>,
+        batch: &mut Batch,
+    ) {
+        let Some(toplevel) = self
+            .windows
+            .get(id)
+            .and_then(|r| r.window().toplevel().cloned())
+        else {
+            return;
+        };
+        self.windows.remember_restore(id, restore);
+        self.windows.set_snapped(id, true);
+        let near = |a: f64, b: f64| (a - b).abs() < 0.5;
+        let tiled = [
+            (
+                xdg_toplevel::State::TiledLeft,
+                near(rect.left(), usable.left()),
+            ),
+            (
+                xdg_toplevel::State::TiledRight,
+                near(rect.right(), usable.right()),
+            ),
+            (
+                xdg_toplevel::State::TiledTop,
+                near(rect.top(), usable.top()),
+            ),
+            (
+                xdg_toplevel::State::TiledBottom,
+                near(rect.bottom(), usable.bottom()),
+            ),
+        ];
+        toplevel.with_pending_state(|state| {
+            for (tile, on) in tiled {
+                if on {
+                    state.states.set(tile);
+                } else {
+                    state.states.unset(tile);
+                }
+            }
+        });
+        self.batch_op(WmOp::Place(id, rect), batch);
+        if toplevel.is_initial_configure_sent() {
+            // The tiles go out even when the size stays.
+            let _sent = toplevel.send_pending_configure();
+        }
+    }
+
+    /// Takes window `id` out of its snap within `batch`: it goes back to its own size, where
+    /// it remembered to go (`app::interactive` puts it under the pointer), not tiled.
+    pub(super) fn unsnap(&mut self, id: WindowId, batch: &mut Batch) {
+        let Some(window) = self.windows.get(id).map(|r| r.window().clone()) else {
+            return;
+        };
+        let Some(toplevel) = window.toplevel().cloned() else {
+            return;
+        };
+        self.windows.set_snapped(id, false);
+        let restore = self.windows.take_restore(id);
+        let size = restore
+            .map(|r| r.size())
+            .filter(|size| !size.is_empty())
+            .map(|size| self.client_size(&window, size));
+        toplevel.with_pending_state(|state| {
+            untile(&mut state.states);
+            state.size = size;
+        });
+        let serial = toplevel
+            .is_initial_configure_sent()
+            .then(|| toplevel.send_pending_configure())
+            .flatten();
+        match (restore.map(|r| WmOp::Place(id, r)), serial) {
+            (Some(place), Some(serial)) => {
+                batch.wait(id, serial);
+                batch.hold(place);
+            }
+            (Some(place), None) => self.apply_now(place),
+            (None, _) => {}
+        }
+    }
+
+    /// Window `id` is placed or sized by other means than its snap (the policy's command, a
+    /// resize): it is no longer snapped, nor tiled from its next configure.
+    pub(super) fn forget_snapped(&mut self, id: WindowId) {
+        if !self.windows.is_snapped(id) {
+            return;
+        }
+        self.windows.set_snapped(id, false);
+        self.windows.forget_restore(id);
+        if let Some(toplevel) = self.windows.get(id).and_then(|r| r.window().toplevel()) {
+            toplevel.with_pending_state(|state| untile(&mut state.states));
+        }
+    }
+
+    /// Puts window `id` in size mode `mode` now, as a batch of its own.
+    pub(super) fn change_mode(&mut self, id: WindowId, mode: WindowMode) -> bool {
+        let mut batch = Batch::default();
+        let configured = self.set_mode(id, mode, &mut batch);
+        self.commit_batch(batch);
+        configured
+    }
+
+    /// The client of `toplevel` asked for size mode `mode`: it goes the policy's way (as
+    /// [`Self::set_mode`] does for a command), animated as the policy's rules of trigger
+    /// `STATE` choose (`koke_policy::transition`), the policy is told, and the request is
+    /// answered with a configure, as xdg-shell requires. Before the initial configure, the
+    /// policy decides from the request (the mode it asked for) on the first commit.
+    pub(super) fn client_set_mode(&mut self, toplevel: &ToplevelSurface, mode: WindowMode) {
+        let Some(id) = self.window_of(toplevel.wl_surface()) else {
+            return;
+        };
+        if mode == WindowMode::Maximized && self.leaves_fullscreen_to(id, toplevel, mode) {
+            return;
+        }
+        if !toplevel.is_initial_configure_sent() {
+            let mode = self.mode_taken(id, mode);
+            let _known = self.windows.apply(WmOp::SetMode(id, mode));
+            return;
+        }
+        let choice = self.transition_by_rules(AnimationTrigger::State, id);
+        self.transitions
+            .choose(TransitionTarget::Resize(id), choice);
+        let focus = self.windows.focus();
+        if !self.change_mode(id, mode) {
+            toplevel.send_configure();
+        }
+        if self.windows.is_mapped(id) {
+            self.tell_policy(Change::ClientChanged(id));
+        }
+        self.tell_focus_change(focus);
+        self.poll_policy();
+    }
+
+    /// The client of `toplevel` asked to leave size mode `mode`: back to normal if it is in
+    /// that mode (a fullscreen window: to the mode it leaves fullscreen to), else only
+    /// answered (a fullscreen window asked to unmaximize stays, to leave fullscreen to
+    /// normal).
+    pub(super) fn client_leave_mode(&mut self, toplevel: &ToplevelSurface, mode: WindowMode) {
+        let id = self.window_of(toplevel.wl_surface());
+        if mode == WindowMode::Maximized
+            && let Some(id) = id
+            && self.leaves_fullscreen_to(id, toplevel, WindowMode::Normal)
+        {
+            return;
+        }
+        let current = id.and_then(|id| self.windows.mode(id));
+        if current == Some(mode) {
+            self.client_set_mode(toplevel, WindowMode::Normal);
+        } else if toplevel.is_initial_configure_sent() {
+            toplevel.send_configure();
+        }
+    }
+
+    /// If window `id` is fullscreen, its client's maximize or unmaximize request (`mode`:
+    /// maximized or normal) only makes it leave fullscreen to `mode` later, as xdg-shell
+    /// says, and is answered. Returns whether the window was fullscreen.
+    fn leaves_fullscreen_to(
+        &mut self,
+        id: WindowId,
+        toplevel: &ToplevelSurface,
+        mode: WindowMode,
+    ) -> bool {
+        if self.windows.mode(id) != Some(WindowMode::Fullscreen) {
+            return false;
+        }
+        self.windows.set_after_fullscreen(id, mode);
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_configure();
+        }
+        true
+    }
+
+    /// The client of window `surface` asked to minimize it: it goes the policy's way, and
+    /// the policy is told. A window that is not mapped stays as it is.
+    pub(super) fn client_minimize(&mut self, surface: &WlSurface) {
+        let Some(id) = self.window_of(surface) else {
+            return;
+        };
+        if !self.windows.is_mapped(id) {
+            return;
+        }
+        let focus = self.windows.focus();
+        self.apply_effect(Effect::Wm(WmOp::SetMinimized(id, true)));
+        self.tell_policy(Change::ClientChanged(id));
+        self.tell_focus_change(focus);
+        self.poll_policy();
+    }
+
+    /// Places window `id` as the commit it applied asks, before the window manager takes
+    /// its new size: where the edges a resize keeps put it, what the batches that waited
+    /// for its size hold, and under the pointer for a window the user drags out of its
+    /// maximize (`app::interactive`).
+    pub(super) fn follow_configure(&mut self, id: WindowId, toplevel: &ToplevelSurface) {
+        let acked = toplevel.with_cached_state(|state| state.last_acked.as_ref().map(|c| c.serial));
+        self.anchor_resized(id, acked);
+        let ready = self.txns.committed(id, acked);
+        self.apply_held(ready);
+        self.follow_held_size(id);
+    }
+
+    /// Applies `ops` at once and in their order as one reassignment no transition animates (an
+    /// overview's send: groups, places at the windows' sizes, raises; m8-plan 3.3, J-8449), and
+    /// gives the pointer to what is under it. A place wins over the places batches hold for the
+    /// window until it takes a new size (the policy's, a maximize's end): they move to its top
+    /// left at the sizes they hold, a place in the middle of an area goes, and the batches still
+    /// wait for the size; so does where the window goes back to from its mode. Unlike a batch's
+    /// end, it leaves the focus where it is and tells the policy nothing: the caller settles the
+    /// focus, then tells.
+    pub(super) fn reassign(&mut self, ops: Vec<WmOp>) {
+        for op in ops {
+            if let WmOp::Place(id, rect) = op {
+                let at = rect.origin();
+                self.txns.rework(|held| held.placed_over(id, at));
+                self.windows.move_going_back(id, at);
+                self.place_without_crossfade(id);
+            }
+            self.apply_now(op);
+        }
+        self.refresh_pointer();
+        self.fail_hidden_window_shots();
+    }
+
+    /// The place the batches hold for window `id` until it takes a new size, the one that
+    /// applies last: where the window goes, at that size, once its client took it.
+    pub(super) fn held_place(&self, id: WindowId) -> Option<Rect<f64, GlobalLogical>> {
+        (self.txns.held())
+            .filter_map(|held| match held {
+                Held::Op(WmOp::Place(w, rect)) if *w == id => Some(*rect),
+                _ => None,
+            })
+            .last()
+    }
+
+    /// Applies now what the batches that wait for fullscreen windows hold (the covers their
+    /// clients did not take yet): the outputs changed, and each covers its output again from
+    /// where it was going, not from where it waited to leave (`app::windows::follow_outputs`).
+    pub(super) fn apply_held_fullscreen(&mut self) {
+        let fullscreen: Vec<WindowId> = self
+            .windows
+            .iter()
+            .map(|(id, _)| id)
+            .filter(|&id| self.windows.mode(id) == Some(WindowMode::Fullscreen))
+            .collect();
+        for id in fullscreen {
+            let ready = self.txns.forget(id);
+            self.apply_held(ready);
+        }
+    }
+
+    /// Window `id` went: the batches stop waiting for it.
+    pub(super) fn forget_batched(&mut self, id: WindowId) {
+        let ready = self.txns.forget(id);
+        self.apply_held(ready);
+    }
+
+    /// Keeps every mapped maximized window on the usable part of its output, after the
+    /// outputs changed.
+    pub(super) fn refit_maximized(&mut self) {
+        let maximized: Vec<WindowId> = self
+            .windows
+            .iter()
+            .map(|(id, _)| id)
+            .filter(|&id| {
+                self.windows.is_mapped(id) && self.windows.mode(id) == Some(WindowMode::Maximized)
+            })
+            .collect();
+        let mut batch = Batch::default();
+        for id in maximized {
+            self.set_mode(id, WindowMode::Maximized, &mut batch);
+        }
+        self.commit_batch(batch);
+    }
+
+    /// Applies the operations batches held and, if there were any, gives the pointer to what
+    /// is under it now; a batch's application ends here (its end, or its held part's), and a
+    /// shot whose window it left hidden fails (`app::screenshot`). Then tells the policy what
+    /// the batches had for it.
+    fn apply_held(&mut self, held: Vec<Held>) {
+        let mut told = Vec::new();
+        let mut applied = false;
+        for held in held {
+            match held {
+                Held::Op(op) => {
+                    self.apply_now(op);
+                    applied = true;
+                }
+                Held::Centered(id, area) => {
+                    self.center_in(id, area);
+                    applied = true;
+                }
+                Held::Tell(change) => told.push(change),
+            }
+        }
+        if applied {
+            self.windows.settle_focus();
+            self.refresh_pointer();
+        }
+        self.fail_hidden_window_shots();
+        for change in told {
+            self.tell_policy(change);
+        }
+    }
+
+    /// Applies `op` now; a place or a window shown or hidden (by a switch of a group too)
+    /// tells the window's surfaces
+    /// which outputs they are on, a place puts the window's reactive popups again and wins
+    /// over a resize that still places the window (or puts a window the user drags out of
+    /// its maximize under the pointer: `app::interactive`), and a place on another output
+    /// takes the window off a slide of the output it left (CP-M4-3 Q2-3). The switchers'
+    /// rounds follow the windows (CP-M4-3 Q3-4, J-1261). What is drawn changes without a
+    /// commit.
+    fn apply_now(&mut self, op: WmOp) {
+        let shown_before = match op {
+            WmOp::SetMinimized(id, _) => Some(self.windows.shown_at(id).is_some()),
+            _ => None,
+        };
+        let output_before = match op {
+            WmOp::Place(id, _) => self.windows.output_of(id),
+            _ => None,
+        };
+        if let Err(e) = self.windows.apply(op) {
+            tracing::debug!(%e, "not applying a window operation");
+            return;
+        }
+        if let WmOp::Place(id, _) = op {
+            self.placed_elsewhere(id);
+            if self.windows.output_of(id) != output_before {
+                self.fx.detach_slide(id, self.clock.now());
+            }
+        }
+        match op {
+            WmOp::Place(id, rect) => {
+                self.crossfade_placed(id, rect);
+                self.reconstrain_popups(id);
+                self.show_on_outputs(id);
+                self.redraw_scene();
+            }
+            WmOp::SetHidden(id, _) | WmOp::SetMinimized(id, _) | WmOp::SetGroup(id, _) => {
+                self.show_on_outputs(id);
+                if let Some(before) = shown_before {
+                    self.minimize_animated(id, before);
+                }
+                // The taskbar that asked for this minimize or restore has had its rectangle.
+                self.taskbar_minimize_started(id);
+                self.redraw_scene();
+            }
+            WmOp::ShowGroup(..) | WmOp::ShowGroupOf(_) => {
+                let ids: Vec<WindowId> = self.windows.iter().map(|(id, _)| id).collect();
+                for id in ids {
+                    self.show_on_outputs(id);
+                }
+                self.redraw_scene();
+            }
+            WmOp::Raise(_) | WmOp::Lower(_) => self.redraw_scene(),
+            WmOp::Focus(_) | WmOp::SetMode(..) => {}
+        }
+        self.switchers_follow_windows();
+    }
+
+    /// Places window `id` in the middle of `area` at the size its frame has now (its top
+    /// left corner in `area` if it is larger).
+    fn center_in(&mut self, id: WindowId, area: Rect<f64, GlobalLogical>) {
+        let Some(size) = self.windows.get(id).map(|r| self.frame_size(r.window())) else {
+            return;
+        };
+        let middle = |start: f64, room: f64, length: f64| start + ((room - length) / 2.0).max(0.0);
+        let at = Point::new(
+            middle(area.left(), area.width(), size.w()),
+            middle(area.top(), area.height(), size.h()),
+        );
+        if let Ok(rect) = Rect::new(at, size) {
+            self.apply_now(WmOp::Place(id, rect));
+        }
+    }
+
+    /// Asks the client of window `id` for the size inside a frame of `size` if its frame has
+    /// another. Returns the serial of the configure that asks, if one went out (none before
+    /// the initial configure).
+    fn resize_to(&mut self, id: WindowId, size: Size<f64, GlobalLogical>) -> Option<Serial> {
+        let record = self.windows.get(id)?;
+        let toplevel = record.window().toplevel()?;
+        if self.frame_size(record.window()) == size || !toplevel.is_initial_configure_sent() {
+            return None;
+        }
+        let inside = self.client_size(record.window(), size);
+        toplevel.with_pending_state(|state| state.size = Some(inside));
+        toplevel.send_pending_configure()
+    }
+
+    /// The usable part of `output`, else of window `id`'s output.
+    fn output_area_of(
+        &self,
+        id: WindowId,
+        output: Option<OutputId>,
+    ) -> Option<Rect<f64, GlobalLogical>> {
+        let output = output.or_else(|| self.output_of_window(id))?;
+        Some(self.outputs.get(output)?.usable.to_f64())
+    }
+}
+
+/// `states` without the tiles of a snap.
+fn untile(states: &mut smithay::wayland::shell::xdg::ToplevelStateSet) {
+    for tile in [
+        xdg_toplevel::State::TiledLeft,
+        xdg_toplevel::State::TiledRight,
+        xdg_toplevel::State::TiledTop,
+        xdg_toplevel::State::TiledBottom,
+    ] {
+        states.unset(tile);
+    }
+}
+
+/// Whether `toplevel` was sent a configure it has not acked yet.
+fn awaits_answer(toplevel: &ToplevelSurface) -> bool {
+    smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+        states
+            .data_map
+            .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+            .and_then(|data| data.lock().ok())
+            .is_some_and(|role| !role.pending_configures().is_empty())
+    })
+}
+
+#[cfg(all(test, feature = "testkit"))]
+mod tests;

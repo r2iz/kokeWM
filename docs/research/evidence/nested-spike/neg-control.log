@@ -1,0 +1,18 @@
+# locks: e2e.lock + gpu-0.lock
+== renderer=gles2 scale=1 modifier=linear (Creating GLES2 renderer)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   FAIL forced pending reuse: reuse slot=3 export_sync_file(WRITE) pending=true -> NOT waited (negative control) forced_pending_reuse slot=3 busy_signaled_ms=11.48 reuse_done_ms=2.83 reuse_after_busy=false 
+== renderer=gles2 scale=1 modifier=rc_ccs_cc (Creating GLES2 renderer)
+   chosen: XR24 rc_ccs_cc; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs_cc frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   FAIL forced pending reuse: reuse slot=3 export_sync_file(WRITE) pending=true -> NOT waited (negative control) forced_pending_reuse slot=3 busy_signaled_ms=16.44 reuse_done_ms=3.20 reuse_after_busy=false 
+== renderer=vulkan scale=1 modifier=linear (The vulkan renderer is only experimental)
+   chosen: XR24 linear; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=linear frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   FAIL forced pending reuse: reuse slot=3 export_sync_file(WRITE) pending=true -> NOT waited (negative control) forced_pending_reuse slot=3 busy_signaled_ms=13.40 reuse_done_ms=2.15 reuse_after_busy=false 
+== renderer=vulkan scale=1 modifier=rc_ccs_cc (The vulkan renderer is only experimental)
+   chosen: XR24 rc_ccs_cc; STATIC n=1 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs_cc frame=60
+   ok   initial: exact 1920x1080 (0 of 2073600 pixels differ)
+   FAIL forced pending reuse: reuse slot=3 export_sync_file(WRITE) pending=true -> NOT waited (negative control) forced_pending_reuse slot=3 busy_signaled_ms=6.45 reuse_done_ms=1.81 reuse_after_busy=false 
+== failures: 4

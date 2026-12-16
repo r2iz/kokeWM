@@ -1,0 +1,654 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What a client asks kokeWM, one JSON object per request, named by its `request` field.
+
+use serde::{Deserialize, Serialize};
+
+use crate::event::EventKind;
+use crate::reply::Mode;
+
+/// One request to kokeWM, as JSON: `{"request":"output_scale","output":"DP-2","scale":1.5,
+/// "save":true}`. The fields of each request are those of its variant; `save` may be left
+/// out (false) and so may `sdr_white`, `peak` and `min` (kokeWM keeps the ones it has).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "request", rename_all = "snake_case")]
+pub enum Request {
+    /// The outputs as kokeWM shows them now ([`reply::Outputs`](crate::reply::Outputs)).
+    Outputs,
+    /// Shows `output` (a connector name) at `scale`; `save` also keeps it in `outputs.toml`.
+    OutputScale {
+        /// The output's connector name, such as `DP-2`.
+        output: String,
+        /// The new scale, such as 1.5. kokeWM refuses one it cannot show exactly.
+        scale: f64,
+        /// Also keep it in `outputs.toml`.
+        #[serde(default)]
+        save: bool,
+    },
+    /// Drives `output` in HDR10 (`on`) or SDR, with SDR white at `sdr_white` cd/m² and the
+    /// display's peak and minimum luminance at `peak` and `min` cd/m² (over its EDID's) if
+    /// given; `save` also keeps it in `outputs.toml`.
+    OutputHdr {
+        /// The output's connector name.
+        output: String,
+        /// HDR10 when true, SDR when false.
+        on: bool,
+        /// The luminance of SDR white in HDR10, in cd/m².
+        #[serde(default)]
+        sdr_white: Option<f64>,
+        /// The display's peak luminance in HDR10, in cd/m², over its EDID's.
+        #[serde(default)]
+        peak: Option<f64>,
+        /// The display's minimum luminance in HDR10, in cd/m², over its EDID's.
+        #[serde(default)]
+        min: Option<f64>,
+        /// Also keep it in `outputs.toml`.
+        #[serde(default)]
+        save: bool,
+    },
+    /// Drives `output` in SDR if it shows HDR10, in HDR10 otherwise (m5b-plan H1a), with the
+    /// luminances of [`OutputHdr`](Self::OutputHdr) if given; `save` also keeps it in
+    /// `outputs.toml`.
+    OutputHdrToggle {
+        /// The output's connector name.
+        output: String,
+        /// The luminance of SDR white in HDR10, in cd/m².
+        #[serde(default)]
+        sdr_white: Option<f64>,
+        /// The display's peak luminance in HDR10, in cd/m², over its EDID's.
+        #[serde(default)]
+        peak: Option<f64>,
+        /// The display's minimum luminance in HDR10, in cd/m², over its EDID's.
+        #[serde(default)]
+        min: Option<f64>,
+        /// Also keep it in `outputs.toml`.
+        #[serde(default)]
+        save: bool,
+    },
+    /// The image description color-managed clients are told `output` shows
+    /// ([`reply::OutputColor`](crate::reply::OutputColor)): the color its screen shows now.
+    OutputColor {
+        /// The output's connector name.
+        output: String,
+    },
+    /// Powers the selected outputs on or off, keeping their configuration.
+    OutputPower {
+        /// One output, or all of them.
+        output: OutputSelector,
+        /// On when true, off when false.
+        on: bool,
+    },
+    /// What `outputs` does not tell of each output: its VRR
+    /// ([`reply::OutputStatuses`](crate::reply::OutputStatuses)).
+    OutputStatus,
+    /// Runs `output`'s VRR as `mode`; `save` also keeps it in `outputs.toml`. Refused by a
+    /// kokeWM that drives no VRR (not on a TTY).
+    OutputVrr {
+        /// The output's connector name.
+        output: String,
+        /// The mode.
+        mode: VrrMode,
+        /// Also keep it in `outputs.toml`.
+        #[serde(default)]
+        save: bool,
+    },
+    /// TESTs the outputs as kokeWM wants them now, with `changes`, on the whole display
+    /// without applying anything: every output it enables lit anew in its mode
+    /// ([`reply::TestedOutputs`](crate::reply::TestedOutputs)). Refused when the rules or
+    /// KMS refuse it, and by a kokeWM that drives no KMS device (not on a TTY).
+    OutputTest {
+        /// What the test changes of the outputs, in order: a later change of an output wins
+        /// over an earlier one of what both set.
+        #[serde(default)]
+        changes: Vec<OutputTestChange>,
+    },
+    /// Restarts the input method (fcitx5).
+    ImeRestart,
+    /// Restarts the policy process.
+    PolicyRestart,
+    /// Reads the configuration again and applies it if it is valid.
+    ConfigReload,
+    /// The resource counts of kokeWM's census ([`reply::Census`](crate::reply::Census)).
+    DebugCensus,
+    /// Injects a GPU device loss, to exercise the device-loss recovery. Refused unless
+    /// kokeWM was launched with `--debug-allow-gpu-lost` (m3-plan Z2).
+    DebugGpuLost,
+    /// The GPU time of each pass of every output's latest frames
+    /// ([`reply::Frames`](crate::reply::Frames); m3-plan Z3).
+    DebugFrames,
+    /// The capture sessions now, with who captures what and their counts, never a title
+    /// ([`reply::Captures`](crate::reply::Captures); m3-plan C4).
+    DebugCapture,
+    /// The surfaces of the mapped toplevels with the color kokeWM applies to each: its image
+    /// description, color representation, buffer format and modifier, and whether it may
+    /// bypass composition; never a title ([`reply::Surfaces`](crate::reply::Surfaces); m5b-plan
+    /// 7.1 s10-mpv, 7.2 s10-yuv).
+    DebugSurfaces,
+    /// Turns the predictive start of the renders on or off until the configuration's
+    /// `[scheduler] predictive` changes (an A/B of the scheduler; m5a-plan T2); answers with
+    /// what it is then ([`reply::Scheduler`](crate::reply::Scheduler)).
+    DebugSchedulerPredictive {
+        /// On (`true`) or off.
+        on: bool,
+    },
+    /// The mapped toplevels by their identifiers and app_ids, never their titles
+    /// ([`reply::Toplevels`](crate::reply::Toplevels); m3-plan T1); with `focused`, the one
+    /// with the focus alone (`not_found` when none has it).
+    DebugToplevels {
+        /// Only the toplevel with the focus.
+        #[serde(default)]
+        focused: bool,
+    },
+    /// The decorations of the mapped toplevels: their counts, and what each window shows
+    /// ([`reply::Ui`](crate::reply::Ui); m6-plan 3 の 49); with `window` (an identifier of
+    /// [`DebugToplevels`](Self::DebugToplevels)), that window alone with its decoration's
+    /// text form (`not_found` for one that is not mapped). Never a title.
+    DebugUi {
+        /// The toplevel's identifier.
+        #[serde(default)]
+        window: Option<String>,
+        /// With `window`: the page of its text form that starts at a byte of a revision (left
+        /// out: the first page of the revision it shows). The text form comes in pages of at
+        /// most 128 KiB, cut at a character's boundary, so that every answer fits on a line;
+        /// [`reply::UiWindow::text_next`](crate::reply::UiWindow::text_next) tells where the
+        /// next one starts. A page of a revision the window no longer shows is `refused`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text_page: Option<TextPage>,
+    },
+    /// kokeWM's version and the contract's ([`reply::Version`](crate::reply::Version)).
+    Version,
+    /// The heavy effects: their trial markers, whether each is proven, on trial or
+    /// quarantined, and which the GPU time budget sent back to their defaults
+    /// ([`reply::Effects`](crate::reply::Effects); m4-plan G7, G8).
+    EffectsStatus,
+    /// Takes `effect` (every effect, and every user shader, when absent) out of its quarantine
+    /// and its budget's revert; answers with the status after it
+    /// ([`reply::Effects`](crate::reply::Effects)).
+    EffectsReset {
+        /// The effect's name, such as `zap`.
+        #[serde(default)]
+        effect: Option<String>,
+    },
+    /// The mapped toplevels as a taskbar sees them: their identifiers (those of
+    /// [`DebugToplevels`](Self::DebugToplevels)), app_ids, outputs and states, in the order
+    /// they mapped, never their titles ([`reply::ToplevelList`](crate::reply::ToplevelList);
+    /// m6-plan I4).
+    ToplevelList,
+    /// Asks to activate toplevel `id` (restore it, show its group, raise and focus it) as a
+    /// taskbar's activate does: the policy decides, as it decides a taskbar's request, and
+    /// an activate while the session is locked waits for the unlock. The answer (`null`)
+    /// tells that it was asked, not what the policy decided; `not_found` for an identifier
+    /// of no mapped toplevel.
+    ToplevelActivate {
+        /// The toplevel's identifier.
+        id: String,
+    },
+    /// Asks to close toplevel `id` as a taskbar's close does (the policy decides, then its
+    /// client is asked to close it); answered as
+    /// [`ToplevelActivate`](Self::ToplevelActivate).
+    ToplevelClose {
+        /// The toplevel's identifier.
+        id: String,
+    },
+    /// The workspaces as ext-workspace shows them: each group the policy declared, with the
+    /// output it is a workspace of and whether that output shows it
+    /// ([`reply::Workspaces`](crate::reply::Workspaces); m6-plan I4).
+    WorkspaceList,
+    /// Asks to show workspace `id` (a group's identifier, as
+    /// [`WorkspaceList`](Self::WorkspaceList) tells) on its output, as a taskbar's activate
+    /// and commit do: the policy decides, and a commit while the session is locked waits for
+    /// the unlock. The answer (`null`) tells that it was asked; `not_found` for a group the
+    /// policy did not declare, `refused` for a workspace of no output (its monitor is away,
+    /// or any output may show it).
+    WorkspaceActivate {
+        /// The group's identifier.
+        id: u32,
+    },
+    /// A picture of `window` (the window with the focus when absent) drawn from its own
+    /// layers, kokeWM's frame and, with `shadow`, its theme's shadow, on a transparent
+    /// background. Answers a ticket at once
+    /// ([`reply::ScreenshotTicket`](crate::reply::ScreenshotTicket)), whose shot
+    /// [`ScreenshotStatus`](Self::ScreenshotStatus) follows; `not_found` for no such window;
+    /// `refused` when it cannot be taken now: while the session is locked, with the spool
+    /// full or unusable, with no output showing the window, with its frame past the window
+    /// limit, with eight tickets live, or without a free random ticket.
+    ScreenshotWindow {
+        /// The toplevel's identifier (as [`DebugToplevels`](Self::DebugToplevels) tells).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window: Option<String>,
+        /// Draw the theme's shadow around the frame.
+        shadow: bool,
+    },
+    /// The state of `ticket`'s shot
+    /// ([`reply::ScreenshotStatus`](crate::reply::ScreenshotStatus)). A shot that failed after
+    /// its ticket is this request's `failed` error. Once told written or failed, the ticket is
+    /// gone (`not_found`), as it is 30 s after it was issued.
+    ScreenshotStatus {
+        /// The ticket [`ScreenshotWindow`](Self::ScreenshotWindow) answered.
+        ticket: String,
+    },
+    /// Turns the connection into a stream of events of `events` (none or absent: every kind;
+    /// m6-plan 3 の 42, 4.7): a snapshot of their state, then their changes, one line each,
+    /// until the client goes away (see [`event`](crate::event)). There is no answer on
+    /// success: the first line is the snapshot. A refusal is an error answer, and the
+    /// connection stays one of requests.
+    Subscribe {
+        /// The kinds of events.
+        #[serde(default)]
+        events: Vec<EventKind>,
+    },
+}
+
+/// Which page of a window's text form [`Request::DebugUi`] asks for.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextPage {
+    /// The revision whose text form it is (the one the first page told).
+    pub revision: u64,
+    /// The byte of the text form it starts at (a `text_next` of the page before).
+    pub from: u64,
+}
+
+/// What [`Request::OutputTest`] changes of one output; what it leaves out stays as kokeWM
+/// wants it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputTestChange {
+    /// The output's connector name.
+    pub output: String,
+    /// Enabled (`true`) or turned off.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    /// The mode: of this size, with the refresh nearest `refresh_mhz` (within 0.5 Hz), or the
+    /// fastest of the size without one.
+    #[serde(default)]
+    pub mode: Option<Mode>,
+    /// HDR10 (`true`) or SDR.
+    #[serde(default)]
+    pub hdr: Option<bool>,
+}
+
+/// How an output's VRR runs (`outputs.toml`'s `vrr`). In JSON its name: `off`, `on-demand`
+/// or `always`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum VrrMode {
+    /// Never.
+    Off,
+    /// While its content asks for it (a fullscreen window, a rule, a game).
+    OnDemand,
+    /// Always, but while the lock, an overview or a color switch forbids it.
+    Always,
+}
+
+/// The outputs a request acts on: one by its connector name, or all of them. In JSON a
+/// string: the name, or `*` for all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
+pub enum OutputSelector {
+    /// Every output.
+    All,
+    /// The output of this connector name.
+    Named(String),
+}
+
+/// The name that selects every output.
+const ALL: &str = "*";
+
+impl From<String> for OutputSelector {
+    fn from(name: String) -> Self {
+        if name == ALL {
+            Self::All
+        } else {
+            Self::Named(name)
+        }
+    }
+}
+
+impl From<OutputSelector> for String {
+    fn from(selector: OutputSelector) -> Self {
+        match selector {
+            OutputSelector::All => ALL.into(),
+            OutputSelector::Named(name) => name,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{OutputSelector, OutputTestChange, Request, TextPage, VrrMode};
+    use crate::event::EventKind;
+    use crate::reply::Mode;
+
+    /// The JSON of each request, as clients write it (the documented shapes).
+    fn table() -> Vec<(Request, serde_json::Value)> {
+        vec![
+            (Request::Outputs, json!({"request": "outputs"})),
+            (
+                Request::OutputScale {
+                    output: "DP-2".into(),
+                    scale: 1.5,
+                    save: true,
+                },
+                json!({"request": "output_scale", "output": "DP-2", "scale": 1.5, "save": true}),
+            ),
+            (
+                Request::OutputHdr {
+                    output: "DP-2".into(),
+                    on: true,
+                    sdr_white: Some(203.0),
+                    peak: Some(600.0),
+                    min: Some(0.0),
+                    save: false,
+                },
+                json!({"request": "output_hdr", "output": "DP-2", "on": true,
+                       "sdr_white": 203.0, "peak": 600.0, "min": 0.0, "save": false}),
+            ),
+            (
+                Request::OutputHdrToggle {
+                    output: "DP-2".into(),
+                    sdr_white: None,
+                    peak: None,
+                    min: None,
+                    save: true,
+                },
+                json!({"request": "output_hdr_toggle", "output": "DP-2", "sdr_white": null,
+                       "peak": null, "min": null, "save": true}),
+            ),
+            (
+                Request::OutputColor {
+                    output: "DP-2".into(),
+                },
+                json!({"request": "output_color", "output": "DP-2"}),
+            ),
+            (
+                Request::OutputPower {
+                    output: OutputSelector::All,
+                    on: false,
+                },
+                json!({"request": "output_power", "output": "*", "on": false}),
+            ),
+            (
+                Request::OutputPower {
+                    output: OutputSelector::Named("HDMI-A-2".into()),
+                    on: true,
+                },
+                json!({"request": "output_power", "output": "HDMI-A-2", "on": true}),
+            ),
+            (Request::OutputStatus, json!({"request": "output_status"})),
+            (
+                Request::OutputVrr {
+                    output: "DP-2".into(),
+                    mode: VrrMode::OnDemand,
+                    save: true,
+                },
+                json!({"request": "output_vrr", "output": "DP-2", "mode": "on-demand",
+                       "save": true}),
+            ),
+            (
+                Request::OutputVrr {
+                    output: "DP-2".into(),
+                    mode: VrrMode::Always,
+                    save: false,
+                },
+                json!({"request": "output_vrr", "output": "DP-2", "mode": "always",
+                       "save": false}),
+            ),
+            (
+                Request::OutputTest {
+                    changes: vec![
+                        OutputTestChange {
+                            output: "DP-2".into(),
+                            enabled: None,
+                            mode: Some(Mode {
+                                width: 3840,
+                                height: 2160,
+                                refresh_mhz: Some(144_000),
+                            }),
+                            hdr: Some(true),
+                        },
+                        OutputTestChange {
+                            output: "DP-4".into(),
+                            enabled: Some(false),
+                            mode: None,
+                            hdr: None,
+                        },
+                    ],
+                },
+                json!({"request": "output_test", "changes": [
+                    {"output": "DP-2", "enabled": null,
+                     "mode": {"width": 3840, "height": 2160, "refresh_mhz": 144000},
+                     "hdr": true},
+                    {"output": "DP-4", "enabled": false, "mode": null, "hdr": null},
+                ]}),
+            ),
+            (
+                Request::OutputTest { changes: vec![] },
+                json!({"request": "output_test", "changes": []}),
+            ),
+            (Request::ImeRestart, json!({"request": "ime_restart"})),
+            (Request::PolicyRestart, json!({"request": "policy_restart"})),
+            (Request::ConfigReload, json!({"request": "config_reload"})),
+            (Request::DebugCensus, json!({"request": "debug_census"})),
+            (Request::DebugGpuLost, json!({"request": "debug_gpu_lost"})),
+            (Request::DebugFrames, json!({"request": "debug_frames"})),
+            (Request::DebugCapture, json!({"request": "debug_capture"})),
+            (Request::DebugSurfaces, json!({"request": "debug_surfaces"})),
+            (
+                Request::DebugSchedulerPredictive { on: false },
+                json!({"request": "debug_scheduler_predictive", "on": false}),
+            ),
+            (
+                Request::DebugToplevels { focused: false },
+                json!({"request": "debug_toplevels", "focused": false}),
+            ),
+            (
+                Request::DebugToplevels { focused: true },
+                json!({"request": "debug_toplevels", "focused": true}),
+            ),
+            (
+                Request::DebugUi {
+                    window: None,
+                    text_page: None,
+                },
+                json!({"request": "debug_ui", "window": null}),
+            ),
+            (
+                Request::DebugUi {
+                    window: Some("6e3f".into()),
+                    text_page: None,
+                },
+                json!({"request": "debug_ui", "window": "6e3f"}),
+            ),
+            (
+                Request::DebugUi {
+                    window: Some("6e3f".into()),
+                    text_page: Some(TextPage {
+                        revision: 12,
+                        from: 131_072,
+                    }),
+                },
+                json!({"request": "debug_ui", "window": "6e3f",
+                       "text_page": {"revision": 12, "from": 131072}}),
+            ),
+            (Request::ToplevelList, json!({"request": "toplevel_list"})),
+            (
+                Request::ToplevelActivate { id: "6e3f".into() },
+                json!({"request": "toplevel_activate", "id": "6e3f"}),
+            ),
+            (
+                Request::ToplevelClose { id: "6e3f".into() },
+                json!({"request": "toplevel_close", "id": "6e3f"}),
+            ),
+            (Request::WorkspaceList, json!({"request": "workspace_list"})),
+            (
+                Request::WorkspaceActivate { id: 2 },
+                json!({"request": "workspace_activate", "id": 2}),
+            ),
+            (
+                Request::ScreenshotWindow {
+                    window: None,
+                    shadow: true,
+                },
+                json!({"request": "screenshot_window", "shadow": true}),
+            ),
+            (
+                Request::ScreenshotWindow {
+                    window: Some("0000002a.7".into()),
+                    shadow: true,
+                },
+                json!({"request": "screenshot_window", "window": "0000002a.7", "shadow": true}),
+            ),
+            (
+                Request::ScreenshotWindow {
+                    window: None,
+                    shadow: false,
+                },
+                json!({"request": "screenshot_window", "shadow": false}),
+            ),
+            (
+                Request::ScreenshotStatus {
+                    ticket: "shot-00000000deadbeef".into(),
+                },
+                json!({"request": "screenshot_status", "ticket": "shot-00000000deadbeef"}),
+            ),
+            (Request::Version, json!({"request": "version"})),
+            (Request::EffectsStatus, json!({"request": "effects_status"})),
+            (
+                Request::EffectsReset {
+                    effect: Some("zap".into()),
+                },
+                json!({"request": "effects_reset", "effect": "zap"}),
+            ),
+            (
+                Request::EffectsReset { effect: None },
+                json!({"request": "effects_reset", "effect": null}),
+            ),
+            (
+                Request::Subscribe {
+                    events: EventKind::ALL.to_vec(),
+                },
+                json!({"request": "subscribe", "events": ["outputs", "toplevels", "focus",
+                    "groups", "capture", "policy", "config", "effects"]}),
+            ),
+            (
+                Request::Subscribe {
+                    events: vec![EventKind::Capture],
+                },
+                json!({"request": "subscribe", "events": ["capture"]}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn every_request_has_its_documented_json() {
+        for (request, value) in table() {
+            assert_eq!(
+                serde_json::to_value(&request).unwrap(),
+                value,
+                "{request:?}"
+            );
+            assert_eq!(serde_json::from_value::<Request>(value).unwrap(), request);
+        }
+    }
+
+    #[test]
+    fn save_and_sdr_white_may_be_left_out() {
+        let scale = json!({"request": "output_scale", "output": "DP-2", "scale": 2.0});
+        assert_eq!(
+            serde_json::from_value::<Request>(scale).unwrap(),
+            Request::OutputScale {
+                output: "DP-2".into(),
+                scale: 2.0,
+                save: false
+            }
+        );
+        let hdr = json!({"request": "output_hdr", "output": "DP-2", "on": false});
+        assert_eq!(
+            serde_json::from_value::<Request>(hdr).unwrap(),
+            Request::OutputHdr {
+                output: "DP-2".into(),
+                on: false,
+                sdr_white: None,
+                peak: None,
+                min: None,
+                save: false
+            }
+        );
+    }
+
+    #[test]
+    fn the_effect_of_a_reset_may_be_left_out() {
+        assert_eq!(
+            serde_json::from_value::<Request>(json!({"request": "effects_reset"})).unwrap(),
+            Request::EffectsReset { effect: None }
+        );
+    }
+
+    #[test]
+    fn the_events_of_a_subscription_may_be_left_out() {
+        assert_eq!(
+            serde_json::from_value::<Request>(json!({"request": "subscribe"})).unwrap(),
+            Request::Subscribe { events: vec![] }
+        );
+    }
+
+    #[test]
+    fn the_window_of_debug_ui_may_be_left_out() {
+        assert_eq!(
+            serde_json::from_value::<Request>(json!({"request": "debug_ui"})).unwrap(),
+            Request::DebugUi {
+                window: None,
+                text_page: None
+            }
+        );
+    }
+
+    /// Judgment-log 149.6: a shot of the focused window names none, and is written without it.
+    #[test]
+    fn the_window_of_a_screenshot_may_be_left_out() {
+        let focused = json!({"request": "screenshot_window", "shadow": true});
+        let request = serde_json::from_value::<Request>(focused.clone()).unwrap();
+        assert_eq!(
+            request,
+            Request::ScreenshotWindow {
+                window: None,
+                shadow: true
+            }
+        );
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            focused,
+            "written without it"
+        );
+    }
+
+    #[test]
+    fn focused_may_be_left_out() {
+        assert_eq!(
+            serde_json::from_value::<Request>(json!({"request": "debug_toplevels"})).unwrap(),
+            Request::DebugToplevels { focused: false }
+        );
+    }
+
+    #[test]
+    fn unknown_requests_and_missing_fields_are_refused() {
+        for value in [
+            json!({"request": "reboot"}),
+            json!({"request": "output_scale", "output": "DP-2"}),
+            json!({"request": "output_vrr", "output": "DP-2", "mode": "sometimes"}),
+            json!({"request": "subscribe", "events": ["weather"]}),
+            json!({"request": "toplevel_activate"}),
+            json!({"request": "workspace_activate", "id": "2"}),
+            json!({"request": "screenshot_window"}),
+            json!({"request": "screenshot_window", "window": "0000002a.7"}),
+            json!({"request": "screenshot_status"}),
+            json!({"output": "DP-2"}),
+            json!("version"),
+        ] {
+            assert!(
+                serde_json::from_value::<Request>(value.clone()).is_err(),
+                "{value}"
+            );
+        }
+    }
+}

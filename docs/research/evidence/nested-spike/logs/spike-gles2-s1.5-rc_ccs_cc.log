@@ -1,0 +1,541 @@
+host: bound wl_output global 57 v4
+host: main_device 226:128 main-device tranche pairs 253
+host: XR24 modifiers ["linear", "other", "4tiled", "rc_ccs", "other", "rc_ccs_cc"]
+host: AR24 modifiers ["linear", "other", "4tiled", "rc_ccs", "other", "rc_ccs_cc"]
+render node /dev/dri/renderD128
+gpu: Intel(R) Arc(tm) A770 Graphics (DG2) (render 226:128)
+probe: XR24 linear planes=1 -> created
+probe: XR24 4tiled planes=1 -> created
+probe: XR24 rc_ccs planes=1 -> created
+probe: XR24 rc_ccs_cc planes=2 -> created
+probe: AR24 linear planes=1 -> created
+probe: AR24 4tiled planes=1 -> created
+probe: AR24 rc_ccs planes=1 -> created
+probe: AR24 rc_ccs_cc planes=2 -> created
+chosen: XR24 rc_ccs_cc
+gpu: Intel(R) Arc(tm) A770 Graphics (DG2) (render 226:128)
+slow reader: last calibration pass took 6.57 ms -> 636 draws per pass
+host: decoration mode Value(ServerSide)
+configure serial=3 size=0x0 states=[] -> target 1280x800 (resize)
+realloc buffers 1280x800 XR24 rc_ccs_cc (held slots retired until release: 0)
+slot 1 allocated 1280x800 planes=[(0, 5120), (4096000, 64)]
+commit seq=1 t_ms=4 frame=0 slot=1 buffer=1280x800 dst=1280x800 scale=120 ack=Some(3) timeline=1 fence_pending_at_attach=true
+preferred_scale 180 (1.500)
+configure serial=4 size=1280x720 states=["maximized", "activated"] -> target 1280x720 (resize)
+realloc buffers 1920x1080 XR24 rc_ccs_cc (held slots retired until release: 1)
+slot 2 allocated 1920x1080 planes=[(0, 7680), (8355840, 64)]
+commit seq=2 t_ms=8 frame=1 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=Some(4) timeline=2 fence_pending_at_attach=true
+enter HEADLESS-1 t_ms=8
+retired slot=1 destroyed on release
+slot 3 allocated 1920x1080 planes=[(0, 7680), (8355840, 64)]
+commit seq=3 t_ms=9 frame=2 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=3 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=4 t_ms=25 frame=3 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=4 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=5 t_ms=41 frame=4 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=5 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=6 t_ms=57 frame=5 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=6 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=7 t_ms=73 frame=6 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=7 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=8 t_ms=89 frame=7 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=8 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=9 t_ms=106 frame=8 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=9 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=10 t_ms=122 frame=9 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=10 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=11 t_ms=138 frame=10 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=11 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=12 t_ms=154 frame=11 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=12 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=13 t_ms=170 frame=12 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=13 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=14 t_ms=186 frame=13 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=14 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=15 t_ms=202 frame=14 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=15 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=16 t_ms=218 frame=15 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=16 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=17 t_ms=234 frame=16 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=17 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=18 t_ms=250 frame=17 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=18 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=19 t_ms=266 frame=18 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=19 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=20 t_ms=282 frame=19 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=20 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=21 t_ms=298 frame=20 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=21 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=22 t_ms=314 frame=21 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=22 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=23 t_ms=330 frame=22 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=23 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=24 t_ms=346 frame=23 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=24 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=25 t_ms=362 frame=24 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=25 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=26 t_ms=378 frame=25 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=26 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=27 t_ms=394 frame=26 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=27 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=28 t_ms=410 frame=27 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=28 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=29 t_ms=426 frame=28 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=29 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=30 t_ms=442 frame=29 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=30 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=31 t_ms=458 frame=30 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=31 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=32 t_ms=474 frame=31 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=32 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=33 t_ms=490 frame=32 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=33 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=34 t_ms=506 frame=33 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=34 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=35 t_ms=522 frame=34 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=35 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=36 t_ms=538 frame=35 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=36 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=37 t_ms=555 frame=36 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=37 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=38 t_ms=571 frame=37 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=38 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=39 t_ms=587 frame=38 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=39 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=40 t_ms=602 frame=39 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=40 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=41 t_ms=618 frame=40 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=41 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=42 t_ms=634 frame=41 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=42 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=43 t_ms=650 frame=42 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=43 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=44 t_ms=666 frame=43 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=44 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=45 t_ms=682 frame=44 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=45 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=46 t_ms=699 frame=45 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=46 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=47 t_ms=714 frame=46 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=47 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=48 t_ms=730 frame=47 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=48 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=49 t_ms=747 frame=48 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=49 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=50 t_ms=763 frame=49 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=50 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=51 t_ms=779 frame=50 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=51 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=52 t_ms=795 frame=51 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=52 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=53 t_ms=811 frame=52 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=53 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=54 t_ms=827 frame=53 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=54 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=55 t_ms=843 frame=54 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=55 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=56 t_ms=859 frame=55 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=56 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=57 t_ms=875 frame=56 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=57 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=58 t_ms=891 frame=57 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=58 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=59 t_ms=907 frame=58 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=59 fence_pending_at_attach=true
+reuse slot=2 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=60 t_ms=923 frame=59 slot=2 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=60 fence_pending_at_attach=true
+reuse slot=3 export_sync_file(WRITE) pending=true -> GPU wait
+forced_pending_reuse slot=3 busy_signaled_ms=13.56 reuse_done_ms=18.97 reuse_after_busy=true
+commit seq=61 t_ms=960 frame=60 slot=3 buffer=1920x1080 dst=1280x720 scale=180 ack=None timeline=61 fence_pending_at_attach=true
+frame_done seq=61
+STATIC n=1 buffer=1920x1080 dst=1280x720 scale=180 format=XR24 modifier=rc_ccs_cc frame=60
+configure serial=5 size=1280x720 states=["maximized", "fullscreen", "activated"] -> target 1280x720 (state-only)
+bufferless commit ack=5
+configure serial=6 size=1280x720 states=["maximized", "activated"] -> target 1280x720 (state-only)
+bufferless commit ack=6
+configure serial=8 size=960x600 states=["maximized", "activated"] -> target 960x600 (resize)
+realloc buffers 1440x900 XR24 rc_ccs_cc (held slots retired until release: 1)
+slot 4 allocated 1440x900 planes=[(0, 6144), (5701632, 64)]
+commit seq=62 t_ms=3137 frame=61 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=Some(8) timeline=62 fence_pending_at_attach=true
+retired slot=3 destroyed on release
+slot 5 allocated 1440x900 planes=[(0, 6144), (5701632, 64)]
+commit seq=63 t_ms=3150 frame=62 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=63 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=64 t_ms=3166 frame=63 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=64 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=65 t_ms=3182 frame=64 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=65 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=66 t_ms=3198 frame=65 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=66 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=67 t_ms=3214 frame=66 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=67 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=68 t_ms=3230 frame=67 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=68 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=69 t_ms=3246 frame=68 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=69 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=70 t_ms=3262 frame=69 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=70 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=71 t_ms=3278 frame=70 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=71 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=72 t_ms=3294 frame=71 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=72 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=73 t_ms=3310 frame=72 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=73 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=74 t_ms=3327 frame=73 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=74 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=75 t_ms=3342 frame=74 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=75 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=76 t_ms=3359 frame=75 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=76 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=77 t_ms=3374 frame=76 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=77 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=78 t_ms=3390 frame=77 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=78 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=79 t_ms=3407 frame=78 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=79 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=80 t_ms=3423 frame=79 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=80 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=81 t_ms=3439 frame=80 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=81 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=82 t_ms=3455 frame=81 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=82 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=83 t_ms=3471 frame=82 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=83 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=84 t_ms=3487 frame=83 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=84 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=85 t_ms=3503 frame=84 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=85 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=86 t_ms=3519 frame=85 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=86 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=87 t_ms=3535 frame=86 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=87 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=88 t_ms=3551 frame=87 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=88 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=89 t_ms=3567 frame=88 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=89 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=90 t_ms=3583 frame=89 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=90 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=91 t_ms=3599 frame=90 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=91 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=92 t_ms=3615 frame=91 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=92 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=93 t_ms=3631 frame=92 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=93 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=94 t_ms=3647 frame=93 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=94 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=95 t_ms=3663 frame=94 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=95 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=96 t_ms=3679 frame=95 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=96 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=97 t_ms=3695 frame=96 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=97 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=98 t_ms=3711 frame=97 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=98 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=99 t_ms=3727 frame=98 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=99 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=100 t_ms=3743 frame=99 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=100 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=101 t_ms=3759 frame=100 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=101 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=102 t_ms=3775 frame=101 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=102 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=103 t_ms=3791 frame=102 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=103 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=104 t_ms=3807 frame=103 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=104 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=105 t_ms=3823 frame=104 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=105 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=106 t_ms=3839 frame=105 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=106 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=107 t_ms=3855 frame=106 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=107 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=108 t_ms=3871 frame=107 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=108 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=109 t_ms=3887 frame=108 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=109 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=110 t_ms=3904 frame=109 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=110 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=111 t_ms=3919 frame=110 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=111 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=112 t_ms=3935 frame=111 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=112 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=113 t_ms=3951 frame=112 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=113 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=114 t_ms=3968 frame=113 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=114 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=115 t_ms=3983 frame=114 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=115 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=116 t_ms=3999 frame=115 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=116 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=117 t_ms=4015 frame=116 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=117 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=118 t_ms=4031 frame=117 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=118 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=119 t_ms=4047 frame=118 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=119 fence_pending_at_attach=true
+reuse slot=4 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=120 t_ms=4064 frame=119 slot=4 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=120 fence_pending_at_attach=true
+reuse slot=5 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=121 t_ms=4080 frame=120 slot=5 buffer=1440x900 dst=960x600 scale=180 ack=None timeline=121 fence_pending_at_attach=true
+frame_done seq=121
+STATIC n=2 buffer=1440x900 dst=960x600 scale=180 format=XR24 modifier=rc_ccs_cc frame=120
+preferred_scale 120 (1.000)
+configure serial=10 size=1920x1080 states=["maximized", "activated"] -> target 1920x1080 (resize)
+realloc buffers 1920x1080 XR24 rc_ccs_cc (held slots retired until release: 1)
+slot 6 allocated 1920x1080 planes=[(0, 7680), (8355840, 64)]
+commit seq=122 t_ms=4475 frame=121 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=Some(10) timeline=122 fence_pending_at_attach=true
+retired slot=5 destroyed on release
+slot 7 allocated 1920x1080 planes=[(0, 7680), (8355840, 64)]
+commit seq=123 t_ms=4490 frame=122 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=123 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=124 t_ms=4506 frame=123 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=124 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=125 t_ms=4522 frame=124 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=125 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=126 t_ms=4538 frame=125 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=126 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=127 t_ms=4554 frame=126 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=127 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=128 t_ms=4570 frame=127 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=128 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=129 t_ms=4586 frame=128 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=129 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=130 t_ms=4602 frame=129 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=130 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=131 t_ms=4618 frame=130 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=131 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=132 t_ms=4634 frame=131 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=132 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=133 t_ms=4650 frame=132 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=133 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=134 t_ms=4666 frame=133 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=134 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=135 t_ms=4682 frame=134 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=135 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=136 t_ms=4698 frame=135 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=136 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=137 t_ms=4714 frame=136 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=137 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=138 t_ms=4730 frame=137 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=138 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=139 t_ms=4746 frame=138 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=139 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=140 t_ms=4762 frame=139 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=140 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=141 t_ms=4778 frame=140 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=141 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=142 t_ms=4794 frame=141 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=142 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=143 t_ms=4811 frame=142 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=143 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=144 t_ms=4826 frame=143 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=144 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=145 t_ms=4842 frame=144 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=145 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=146 t_ms=4858 frame=145 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=146 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=147 t_ms=4874 frame=146 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=147 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=148 t_ms=4890 frame=147 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=148 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=149 t_ms=4907 frame=148 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=149 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=150 t_ms=4922 frame=149 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=150 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=151 t_ms=4939 frame=150 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=151 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=152 t_ms=4955 frame=151 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=152 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=153 t_ms=4971 frame=152 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=153 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=154 t_ms=4987 frame=153 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=154 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=155 t_ms=5002 frame=154 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=155 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=156 t_ms=5019 frame=155 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=156 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=157 t_ms=5035 frame=156 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=157 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=158 t_ms=5051 frame=157 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=158 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=159 t_ms=5067 frame=158 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=159 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=160 t_ms=5083 frame=159 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=160 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=161 t_ms=5099 frame=160 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=161 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=162 t_ms=5115 frame=161 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=162 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=163 t_ms=5131 frame=162 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=163 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=164 t_ms=5147 frame=163 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=164 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=165 t_ms=5163 frame=164 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=165 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=166 t_ms=5179 frame=165 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=166 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=167 t_ms=5195 frame=166 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=167 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=168 t_ms=5211 frame=167 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=168 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=169 t_ms=5227 frame=168 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=169 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=170 t_ms=5243 frame=169 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=170 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=171 t_ms=5259 frame=170 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=171 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=172 t_ms=5275 frame=171 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=172 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=173 t_ms=5291 frame=172 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=173 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=174 t_ms=5307 frame=173 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=174 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=175 t_ms=5323 frame=174 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=175 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=176 t_ms=5339 frame=175 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=176 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=177 t_ms=5355 frame=176 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=177 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=178 t_ms=5371 frame=177 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=178 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=179 t_ms=5387 frame=178 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=179 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=180 t_ms=5403 frame=179 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=180 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=181 t_ms=5419 frame=180 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=181 fence_pending_at_attach=true
+frame_done seq=181
+STATIC n=3 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs_cc frame=180
+configure serial=12 size=1600x900 states=["maximized", "activated"] -> target 1600x900 (resize)
+configure serial=14 size=1280x1024 states=["maximized", "activated"] -> target 1280x1024 (resize)
+configure serial=16 size=1680x1050 states=["maximized", "activated"] -> target 1680x1050 (resize)
+configure serial=17 size=1680x1050 states=["maximized", "fullscreen", "activated"] -> target 1680x1050 (resize)
+configure serial=19 size=1920x1080 states=["maximized", "fullscreen", "activated"] -> target 1920x1080 (state-only)
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=182 t_ms=7603 frame=181 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=Some(19) timeline=182 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=true -> GPU wait
+commit seq=183 t_ms=7604 frame=182 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=183 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=184 t_ms=7620 frame=183 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=184 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=185 t_ms=7636 frame=184 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=185 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=186 t_ms=7652 frame=185 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=186 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=187 t_ms=7668 frame=186 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=187 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=188 t_ms=7684 frame=187 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=188 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=189 t_ms=7700 frame=188 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=189 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=190 t_ms=7716 frame=189 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=190 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=191 t_ms=7732 frame=190 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=191 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=192 t_ms=7748 frame=191 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=192 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=193 t_ms=7764 frame=192 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=193 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=194 t_ms=7780 frame=193 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=194 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=195 t_ms=7796 frame=194 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=195 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=196 t_ms=7812 frame=195 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=196 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=197 t_ms=7828 frame=196 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=197 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=198 t_ms=7844 frame=197 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=198 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=199 t_ms=7860 frame=198 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=199 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=200 t_ms=7876 frame=199 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=200 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=201 t_ms=7893 frame=200 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=201 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=202 t_ms=7908 frame=201 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=202 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=203 t_ms=7924 frame=202 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=203 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=204 t_ms=7941 frame=203 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=204 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=205 t_ms=7957 frame=204 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=205 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=206 t_ms=7973 frame=205 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=206 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=207 t_ms=7989 frame=206 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=207 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=208 t_ms=8005 frame=207 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=208 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=209 t_ms=8021 frame=208 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=209 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=210 t_ms=8037 frame=209 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=210 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=211 t_ms=8053 frame=210 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=211 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=212 t_ms=8069 frame=211 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=212 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=213 t_ms=8085 frame=212 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=213 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=214 t_ms=8101 frame=213 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=214 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=215 t_ms=8117 frame=214 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=215 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=216 t_ms=8133 frame=215 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=216 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=217 t_ms=8149 frame=216 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=217 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=218 t_ms=8165 frame=217 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=218 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=219 t_ms=8181 frame=218 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=219 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=220 t_ms=8197 frame=219 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=220 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=221 t_ms=8213 frame=220 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=221 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=222 t_ms=8229 frame=221 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=222 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=223 t_ms=8245 frame=222 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=223 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=224 t_ms=8261 frame=223 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=224 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=225 t_ms=8277 frame=224 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=225 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=226 t_ms=8293 frame=225 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=226 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=227 t_ms=8309 frame=226 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=227 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=228 t_ms=8325 frame=227 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=228 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=229 t_ms=8341 frame=228 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=229 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=230 t_ms=8357 frame=229 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=230 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=231 t_ms=8373 frame=230 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=231 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=232 t_ms=8389 frame=231 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=232 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=233 t_ms=8405 frame=232 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=233 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=234 t_ms=8422 frame=233 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=234 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=235 t_ms=8438 frame=234 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=235 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=236 t_ms=8453 frame=235 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=236 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=237 t_ms=8470 frame=236 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=237 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=238 t_ms=8486 frame=237 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=238 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=239 t_ms=8502 frame=238 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=239 fence_pending_at_attach=true
+reuse slot=6 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=240 t_ms=8518 frame=239 slot=6 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=240 fence_pending_at_attach=true
+reuse slot=7 export_sync_file(WRITE) pending=false -> GPU wait
+commit seq=241 t_ms=8534 frame=240 slot=7 buffer=1920x1080 dst=1920x1080 scale=120 ack=None timeline=241 fence_pending_at_attach=true
+frame_done seq=241
+STATIC n=4 buffer=1920x1080 dst=1920x1080 scale=120 format=XR24 modifier=rc_ccs_cc frame=240
+configure serial=20 size=1920x1080 states=["maximized", "activated"] -> target 1920x1080 (state-only)
+bufferless commit ack=20
+configure serial=21 size=1920x1080 states=["maximized"] -> target 1920x1080 (state-only)
+bufferless commit ack=21
+configure serial=22 size=1920x1080 states=["maximized", "activated"] -> target 1920x1080 (state-only)
+bufferless commit ack=22
+close requested
+SUMMARY commits=241 buffer_acks=5 bufferless_acks=5 releases=240 reuses=234 reuse_fence_pending=2 fence_pending_at_attach=241 exhausted=0 starvation=0 realloc=4 retired_on_release=3 statics=4 forced_pending_reuse=waited
+validation messages counted: 0

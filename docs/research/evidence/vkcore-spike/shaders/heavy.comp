@@ -1,0 +1,16 @@
+#version 450
+// A bounded busy loop (the independent reader's "heavy pass" before it reads the dmabuf).
+// Each invocation runs a dependent integer hash chain of min(iterations, MAX_ITERATIONS) steps.
+layout(local_size_x = 64) in;
+layout(push_constant) uniform PC { uint iterations; } pc;
+layout(set = 0, binding = 0) buffer Out { uint v[]; } o;
+const uint MAX_ITERATIONS = 1u << 21;
+void main() {
+    uint h = gl_GlobalInvocationID.x;
+    uint n = min(pc.iterations, MAX_ITERATIONS);
+    for (uint i = 0u; i < n; ++i) {
+        h = h * 1664525u + 1013904223u;
+        h ^= h >> 13;
+    }
+    o.v[gl_GlobalInvocationID.x] = h;
+}

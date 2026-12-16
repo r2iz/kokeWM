@@ -1,0 +1,54 @@
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Activating service name='org.freedesktop.portal.Desktop' requested by ':1.0' (uid=<n> pid=<n> comm="python3 <repo>/target/wt-w2-x5/crat")
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Activating service name='org.freedesktop.impl.portal.PermissionStore' requested by ':1.3' (uid=<n> pid=<n> comm="/usr/lib/xdg-desktop-portal")
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Successfully activated service 'org.freedesktop.impl.portal.PermissionStore'
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-WARNING **: <time>: Document portal fuse mount point unknown: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.portal.Documents was not provided by any .service files
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-DEBUG: <time>: Using gnome.portal for org.freedesktop.impl.portal.Access (interface specific config)
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Activating service name='org.freedesktop.impl.portal.desktop.gnome' requested by ':1.3' (uid=<n> pid=<n> comm="/usr/lib/xdg-desktop-portal")
+** (xdg-desktop-portal-gnome:<pid>): WARNING **: <time>: Missing X11 interop protocol support, portal dialogs may missbehave
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.Settings
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.FileChooser
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.Access
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.Account
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.AppChooser
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.Background
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.Lockdown
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.Print
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.Screenshot
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.Wallpaper
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.DynamicLauncher
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.Notification
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.Usb
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Activating service name='org.gnome.Settings.GlobalShortcutsProvider' requested by ':1.5' (uid=<n> pid=<n> comm="/usr/lib/xdg-desktop-portal-gnome")
+** (process:<pid>): WARNING **: <time>: Missing X11 interop protocol support, portal dialogs may misbehave
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Successfully activated service 'org.gnome.Settings.GlobalShortcutsProvider'
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.GlobalShortcuts
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Successfully activated service 'org.freedesktop.impl.portal.desktop.gnome'
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.ScreenCast
+(/usr/lib/xdg-desktop-portal:<pid>): GLib-GIO-DEBUG: <time>: Failed to initialize portal (GMemoryMonitorPortal) for gio-memory-monitor: Not using portals
+(/usr/lib/xdg-desktop-portal:<pid>): GLib-GIO-DEBUG: <time>: Failed to initialize portal (GPowerProfileMonitorPortal) for gio-power-profile-monitor: Not using portals
+(/usr/lib/xdg-desktop-portal:<pid>): GLib-GIO-DEBUG: <time>: Failed to initialize portal (GNetworkMonitorPortal) for gio-network-monitor: Not using portals
+(/usr/lib/xdg-desktop-portal:<pid>): GLib-GIO-DEBUG: <time>: Failed to initialize networkmanager (GNetworkMonitorNM) for gio-network-monitor: NetworkManager not running
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-WARNING **: <time>: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.RealtimeKit1 was not provided by any .service files
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-WARNING **: <time>: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.RealtimeKit1 was not provided by any .service files
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-WARNING **: <time>: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.RealtimeKit1 was not provided by any .service files
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-DEBUG: <time>: Using gnome.portal for org.freedesktop.impl.portal.Screenshot (interface specific config)
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-DEBUG: <time>: Using gnome.portal for org.freedesktop.impl.portal.ScreenCast (interface specific config)
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Successfully activated service 'org.freedesktop.portal.Desktop'
+** (xdg-desktop-portal-gnome:<pid>): WARNING **: <time>: Failed to associate portal window with parent window 
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Activating service name='org.a11y.Bus' requested by ':1.5' (uid=<n> pid=<n> comm="/usr/lib/xdg-desktop-portal-gnome")
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Successfully activated service 'org.a11y.Bus'
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Activating service name='org.freedesktop.systemd1' requested by ':1.8' (uid=<n> pid=<n> comm="/usr/bin/dbus-broker-launch --config-file=/usr/sha")
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Activated service 'org.freedesktop.systemd1' failed: Process org.freedesktop.systemd1 exited with status 1
+Gdk-INFO: <time>: Vulkan: Loader Message: Failed to find vkGetDeviceProcAddr in layer "/usr/lib/libVkLayer_MESA_device_select.so"
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Activating service name='org.freedesktop.systemd1' requested by ':1.8' (uid=<n> pid=<n> comm="/usr/bin/dbus-broker-launch --config-file=/usr/sha")
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Activated service 'org.freedesktop.systemd1' failed: Process org.freedesktop.systemd1 exited with status 1
+(xdg-desktop-portal-gnome:<pid>): Gtk-CRITICAL **: <time>: Unable to register the application: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Could not activate remote peer 'org.a11y.atspi.Registry': unit failed
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Activating service name='org.freedesktop.systemd1' requested by ':1.8' (uid=<n> pid=<n> comm="/usr/bin/dbus-broker-launch --config-file=/usr/sha")
+dbus-daemon[<pid>]: [session uid=<n> pid=<n> pidfd=5] Activated service 'org.freedesktop.systemd1' failed: Process org.freedesktop.systemd1 exited with status 1
+(xdg-desktop-portal-gnome:<pid>): Gtk-CRITICAL **: <time>: Unable to register the application: GDBus.Error:org.freedesktop.DBus.Error.NameHasNoOwner: Could not activate remote peer 'org.a11y.atspi.Registry': unit failed
+** (xdg-desktop-portal-gnome:<pid>): WARNING **: <time>: Failed to associate portal window with parent window 
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-WARNING **: <time>: Failed to show access dialog: GDBus.Error:org.freedesktop.DBus.Error.UnknownMethod: GDBus.Error:org.freedesktop.DBus.Error.UnknownMethod: Method "AccessDialog" with signature "osssssa{sv}" on interface "org.freedesktop.impl.portal.Access" doesn't exist
+Gdk-Message: <time>: Lost connection to Wayland compositor.
+Gdk-Message: <time>: Lost connection to Wayland compositor.
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-WARNING **: <time>: Caught PipeWire error: connection error
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-WARNING **: <time>: Failed connect to PipeWire: No node factory discovered

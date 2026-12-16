@@ -1,0 +1,21 @@
+gbm-sys 0.4.0: the LICENSE of the gbm crate (taken, by inference, as the same author's
+and repository's: see Source), and the notice of the gbm.h it carries.
+
+License: MIT
+
+Why: the published crate declares license = "MIT" but holds no license file; its bindings
+are generated from include/gbm.h, which it carries with Mesa's notice.
+
+Source:
+- LICENSE: the LICENSE file of the crate gbm 0.18.0 (crates.io, in the local cargo
+  registry), unchanged. gbm-sys 0.4.0's Cargo.toml declares authors "Drakulix (Victor
+  Brekenfeld)" and repository Drakulix/gbm.rs (its gbm-sys directory); gbm 0.18.0's declares
+  authors "Victoria Brekenfeld <github@drakulix.de>" and repository Smithay/gbm.rs, and its
+  LICENSE reads "Copyright (c) 2017 Victor Brekenfeld". That the two are one author and one
+  repository (moved from Drakulix to Smithay), so that this LICENSE also covers gbm-sys, is
+  an inference from these declarations, not checked upstream.
+- NOTICE-gbm.h.txt: the leading comment of gbm-sys 0.4.0's own include/gbm.h, its comment
+  markers taken off.
+
+Not checked against the upstream repository: the bundle is built offline, from what is on
+this disk.

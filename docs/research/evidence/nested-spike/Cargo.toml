@@ -1,0 +1,17 @@
+[package]
+name = "nested-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "kokeWM M1a stage 0 S2 spike: Vulkan-drawn GBM dmabufs presented to a Wayland host"
+license = "GPL-3.0-or-later"
+
+[workspace]
+
+[dependencies]
+ash = { version = "=0.38.0", default-features = false, features = ["loaded", "debug", "std"] }
+gbm = { version = "=0.18.0", default-features = false }
+drm-fourcc = "2.2"
+rustix = { version = "1.1.5", features = ["fs", "mm", "event"] }
+wayland-client = "=0.31.15"
+wayland-protocols = { version = "=0.32.13", features = ["client", "staging", "unstable"] }

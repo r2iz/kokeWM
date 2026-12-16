@@ -1,0 +1,209 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the app wants of the monitors while it runs (m2-plan 3.23, O2b): the profiles of the
+//! configuration directory's `outputs.toml`, under the session's own changes (its command
+//! line, and what the start had to give up), under the changes made while running, which
+//! win until kokeWM ends. A reload of the file takes its new profiles and keeps every change;
+//! a save writes a monitor's runtime changes into its profile of the file. The monitors
+//! powered off while running (O3, O5) stay off while any reason to be off holds them (the
+//! reasons of `app::power`'s [`PowerHold`]: m6-plan 3.24), and a color the backend could
+//! not change is kept (O8); neither is ever saved. A monitor's VRR mode is
+//! wanted the same way, but asks nothing of the heads' configuration (`vrr_mode`). The runtime changes and the
+//! power follow a monitor with a serial to another connector, as its profile does; the
+//! session's changes stay with their connectors.
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use super::file::{self, ProfilesError};
+use super::{OutputSettings, Overrides, Profiles, left_behind, resolve};
+use crate::app::power::{PowerAsk, PowerHold};
+use crate::output::configure::{DesiredOutput, DesiredOutputs, Head, HeadIdentity, Power};
+use crate::output::vrr::VrrMode;
+
+/// The layers of what the app wants of the monitors, from the bottom: the saved profiles,
+/// the session's changes, the runtime changes; and why monitors are powered off.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OutputWishes {
+    /// Where `outputs.toml` is read from and saved to, if anywhere.
+    dir: Option<PathBuf>,
+    saved: Profiles,
+    session: Overrides,
+    runtime: Overrides,
+    /// The monitors powered off while running, each with its reasons (none is not kept).
+    holds: BTreeMap<HeadIdentity, PowerHold>,
+}
+
+impl OutputWishes {
+    /// The wishes of a session started on `saved` (read from `dir`) with `session`'s
+    /// changes, and no runtime change yet.
+    pub(crate) fn new(dir: Option<PathBuf>, saved: Profiles, session: Overrides) -> Self {
+        Self {
+            dir,
+            saved,
+            session,
+            runtime: Overrides::default(),
+            holds: BTreeMap::new(),
+        }
+    }
+
+    /// What the app wants of `heads` ([`resolve`]), those of the monitors a reason holds off
+    /// [`Power::Off`].
+    pub(crate) fn desired(&self, heads: &[Head]) -> DesiredOutputs {
+        let mut desired = resolve(heads, &self.saved, &self.runtime.over(&self.session));
+        for head in heads {
+            if let Some(&output) = desired.get(head.id) {
+                let power = self.hold(&head.identity).power();
+                desired.set(head.id, DesiredOutput { power, ..output });
+            }
+        }
+        desired
+    }
+
+    /// How the VRR of the monitor of `identity` runs (m5a-tables 4.1): the runtime change's
+    /// mode, else the session's, else its profile's, else on demand.
+    pub(crate) fn vrr_mode(&self, identity: &HeadIdentity) -> VrrMode {
+        [&self.runtime, &self.session]
+            .into_iter()
+            .find_map(|layer| layer.get(identity)?.vrr)
+            .or_else(|| self.saved.for_head(identity)?.vrr)
+            .unwrap_or_default()
+    }
+
+    /// These wishes with the runtime change of what `settings` sets of the monitor of
+    /// `identity` (the rest of an earlier change of it kept).
+    pub(crate) fn changed(&self, identity: &HeadIdentity, settings: OutputSettings) -> Self {
+        let mut changed = self.clone();
+        changed.runtime.change(identity, settings);
+        changed
+    }
+
+    /// These wishes with the runtime changes of `changes` (each what its settings set of the
+    /// monitor of its identity), one after the other: a later change of a monitor over an
+    /// earlier one, field by field. One candidate over several heads (m6-plan 3.18), which
+    /// becomes what is wanted only once taken.
+    pub(crate) fn changed_many(&self, changes: &[(HeadIdentity, OutputSettings)]) -> Self {
+        let mut changed = self.clone();
+        for (identity, settings) in changes {
+            changed.runtime.change(identity, *settings);
+        }
+        changed
+    }
+
+    /// These wishes with `ask` of the monitor of `identity`: the reasons it is held off
+    /// after it ([`PowerHold::asked`]), its other wishes kept.
+    pub(crate) fn powered(&self, identity: &HeadIdentity, ask: PowerAsk) -> Self {
+        let held = self.hold(identity).asked(ask);
+        self.with_hold(identity, held)
+    }
+
+    /// These wishes with the monitor of `identity` wanted `shown`, the power it shows, which
+    /// the backend could not change ([`PowerHold::after_refused`]). `asked` is the last on
+    /// asked of it and the wishes before that ask, when an ask led to the refused step: on
+    /// with no reason left; off after the input's wake held off for the reasons before it
+    /// (so that the next input asks it again); else off with the reasons it has, as if asked
+    /// off from outside if none (so that only an explicit on asks it again).
+    pub(crate) fn kept_power(
+        &self,
+        identity: &HeadIdentity,
+        shown: Power,
+        asked: Option<(PowerAsk, &Self)>,
+    ) -> Self {
+        let asked = asked.map(|(ask, before)| (ask, before.hold(identity)));
+        let held = self.hold(identity).after_refused(asked, shown);
+        self.with_hold(identity, held)
+    }
+
+    fn hold(&self, identity: &HeadIdentity) -> PowerHold {
+        self.holds.get(identity).copied().unwrap_or_default()
+    }
+
+    fn with_hold(&self, identity: &HeadIdentity, held: PowerHold) -> Self {
+        let mut powered = self.clone();
+        if held.is_held() {
+            powered.holds.insert(identity.clone(), held);
+        } else {
+            powered.holds.remove(identity);
+        }
+        powered
+    }
+
+    /// These wishes with the runtime changes and the power of each monitor with a serial
+    /// that moved to another connector following it there, as its profile does; called as
+    /// the `connected` heads change. A monitor is followed once the head it left went, and
+    /// one whose make, model and serial another connected head shows too is not (twins are
+    /// told apart by their connectors; once one of them went, its changes go to the other
+    /// if that has none of its own, as a move would). The session's changes stay with their
+    /// connectors.
+    pub(crate) fn followed(&self, connected: &[Head]) -> Self {
+        let mut followed = self.clone();
+        for head in connected {
+            let to = &head.identity;
+            if let Some(from) = left_behind(to, connected, self.runtime.monitors()) {
+                followed.runtime.moved(from, to.clone());
+            }
+            if let Some(from) = left_behind(to, connected, self.holds.keys())
+                && let Some(held) = followed.holds.remove(from)
+            {
+                followed.holds.insert(to.clone(), held);
+            }
+        }
+        followed
+    }
+
+    /// These wishes with the monitor of `identity` kept in the color it shows (HDR if
+    /// `hdr`), which the backend could not change (O8: KMS refused the other, or a switch
+    /// to it rolled back). It is the session's (the start's own fallbacks): wanted over the
+    /// profile until kokeWM ends, never saved, and the runtime change that asked for the
+    /// other color is dropped, so that only asking for a color again wins over it.
+    pub(crate) fn kept_color(&self, identity: &HeadIdentity, hdr: bool) -> Self {
+        let mut kept = self.clone();
+        let color = OutputSettings {
+            hdr: Some(hdr),
+            ..OutputSettings::default()
+        };
+        kept.session.change(identity, color);
+        if let Some(mut asked) = kept.runtime.get(identity) {
+            asked.hdr = None;
+            kept.runtime.set(identity.clone(), asked);
+        }
+        kept
+    }
+
+    /// Changes what `settings` sets of the session's wish for the monitor of `identity`,
+    /// under the runtime changes (the start's own fallbacks).
+    pub(crate) fn change_session(&mut self, identity: &HeadIdentity, settings: OutputSettings) {
+        self.session.change(identity, settings);
+    }
+
+    /// These wishes with the profiles `outputs.toml` holds now, every change kept. `None`
+    /// without a directory or without the file (the wishes then stay as they are).
+    pub(crate) fn reloaded(&self) -> Result<Option<Self>, ProfilesError> {
+        let Some(dir) = &self.dir else {
+            return Ok(None);
+        };
+        Ok(file::load(dir)?.map(|saved| Self {
+            saved,
+            ..self.clone()
+        }))
+    }
+
+    /// Writes the runtime changes of the monitor of `identity` into its profile of
+    /// `outputs.toml` as the file is now (a new profile for a monitor without one), keeping
+    /// the rest of that profile and the other profiles. The session's changes are not
+    /// written, and what is wanted stays as it is. Refused without a directory, and for a
+    /// file that cannot be read, which is left as it is.
+    pub(crate) fn save(
+        &self,
+        identity: &HeadIdentity,
+        connected: &[Head],
+    ) -> Result<(), ProfilesError> {
+        let dir = self.dir.as_deref().ok_or(ProfilesError::NoDirectory)?;
+        let mut profiles = file::load(dir)?.unwrap_or_default();
+        let settings = self.runtime.get(identity).unwrap_or_default();
+        profiles.merge(identity, settings, connected);
+        file::save(dir, &profiles)
+    }
+}

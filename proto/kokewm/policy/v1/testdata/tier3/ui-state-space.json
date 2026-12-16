@@ -1,0 +1,437 @@
+{
+ "about": "A slot of two atoms (focused, and app_id glob \"foot*\") whose node has present (combination 3) and a case (combinations 1 and 3); then insets cases on maximized, which the space lacks (refused), and with maximized added (taken: 8 combinations); a mask with combination 4 of a space of 4 (refused), a mask of 31 bytes (refused), and 9 atoms (refused). Each refusal is INVALID.",
+ "direction": "from_policy",
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 1,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "present": {
+            "bits": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+           },
+           "cases": [
+            {
+             "when": {
+              "bits": "CgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+             },
+             "style": {
+              "opacity": 0.5
+             }
+            }
+           ]
+          }
+         ]
+        },
+        "space": {
+         "atoms": [
+          {
+           "state": "UI_STATE_ATOM_FOCUSED"
+          },
+          {
+           "matcher": {
+            "field": "UI_MATCH_FIELD_APP_ID",
+            "kind": "UI_MATCH_KIND_GLOB",
+            "pattern": "foot*"
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 2,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           }
+          }
+         ]
+        },
+        "space": {
+         "atoms": [
+          {
+           "state": "UI_STATE_ATOM_FOCUSED"
+          },
+          {
+           "matcher": {
+            "field": "UI_MATCH_FIELD_APP_ID",
+            "kind": "UI_MATCH_KIND_GLOB",
+            "pattern": "foot*"
+           }
+          }
+         ]
+        },
+        "insetsCases": [
+         {
+          "when": {
+           "bits": "CgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          },
+          "insets": {
+           "top": 25
+          }
+         }
+        ]
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 3,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           }
+          }
+         ]
+        },
+        "space": {
+         "atoms": [
+          {
+           "state": "UI_STATE_ATOM_FOCUSED"
+          },
+          {
+           "matcher": {
+            "field": "UI_MATCH_FIELD_APP_ID",
+            "kind": "UI_MATCH_KIND_GLOB",
+            "pattern": "foot*"
+           }
+          },
+          {
+           "state": "UI_STATE_ATOM_MAXIMIZED"
+          }
+         ]
+        },
+        "insetsCases": [
+         {
+          "when": {
+           "bits": "8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          },
+          "insets": {
+           "top": 25
+          }
+         }
+        ]
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 4,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "present": {
+            "bits": "EAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+           }
+          }
+         ]
+        },
+        "space": {
+         "atoms": [
+          {
+           "state": "UI_STATE_ATOM_FOCUSED"
+          },
+          {
+           "matcher": {
+            "field": "UI_MATCH_FIELD_APP_ID",
+            "kind": "UI_MATCH_KIND_GLOB",
+            "pattern": "foot*"
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 5,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "present": {
+            "bits": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+           }
+          }
+         ]
+        },
+        "space": {
+         "atoms": [
+          {
+           "state": "UI_STATE_ATOM_FOCUSED"
+          },
+          {
+           "matcher": {
+            "field": "UI_MATCH_FIELD_APP_ID",
+            "kind": "UI_MATCH_KIND_GLOB",
+            "pattern": "foot*"
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 6,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           }
+          }
+         ]
+        },
+        "space": {
+         "atoms": [
+          {
+           "state": "UI_STATE_ATOM_HOVERED"
+          },
+          {
+           "state": "UI_STATE_ATOM_PRESSED"
+          },
+          {
+           "state": "UI_STATE_ATOM_FOCUSED"
+          },
+          {
+           "state": "UI_STATE_ATOM_MAXIMIZED"
+          },
+          {
+           "state": "UI_STATE_ATOM_FULLSCREEN"
+          },
+          {
+           "state": "UI_STATE_ATOM_SNAPPED_LEFT"
+          },
+          {
+           "state": "UI_STATE_ATOM_SNAPPED_RIGHT"
+          },
+          {
+           "state": "UI_STATE_ATOM_SNAPPED_TOP"
+          },
+          {
+           "state": "UI_STATE_ATOM_SNAPPED_BOTTOM"
+          }
+         ]
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 1,
+      "nodes": 3,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 2,
+      "combinations": 4,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   }
+  },
+  {
+   "read": "commands",
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": 1
+    }
+   ],
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 3,
+      "nodes": 3,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 3,
+      "combinations": 8,
+      "insets_cases": 1,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   }
+  },
+  {
+   "read": "commands",
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": 1
+    },
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 1,
+     "slot": 1
+    },
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 2,
+     "slot": 1
+    }
+   ],
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 3,
+      "nodes": 3,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 3,
+      "combinations": 8,
+      "insets_cases": 1,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   }
+  }
+ ]
+}

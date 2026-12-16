@@ -1,0 +1,219 @@
+{
+ "about": "F's sixth fixture of m8-stage5-freeze 4 (the table's unknown-enum-to-policy-tier5: a UiProperty goes from the policy alone, so it is made from_policy, in the shape of version 4's unknown-enum-from-policy-tier4; judgment-log 128.6): a decoration whose title has one animation, its property a value no version has (99), then UNSPECIFIED (0, which proto3 does not write: the property is absent on the wire and reads as 0); kokeWM's reader drops each whole message (BadEnum). Then the same decoration with the property of version 5, TEXT_SHADOWS (10), which koke-policy takes: that animation alone makes it a command of version 5 (no style of it has a text shadow). The C# SDK cannot make the first two; its tests check their bytes alone.",
+ "direction": "from_policy",
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "decoration": {
+        "insets": {
+         "top": 28,
+         "right": 3,
+         "bottom": 3,
+         "left": 3
+        },
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "role": "UI_ROLE_TITLE",
+           "content": {
+            "text": {
+             "windowTitle": {}
+            }
+           },
+           "style": {
+            "color": 4294967295
+           },
+           "animations": [
+            {
+             "property": 99,
+             "animation": {
+              "spring": {
+               "response": 0.3,
+               "dampingFraction": 1
+              }
+             }
+            }
+           ]
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "content": {
+            "clientArea": {}
+           }
+          }
+         ],
+         "style": {
+          "direction": "UI_DIRECTION_COLUMN"
+         }
+        }
+       },
+       "revision": 1
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "decoration": {
+        "insets": {
+         "top": 28,
+         "right": 3,
+         "bottom": 3,
+         "left": 3
+        },
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "role": "UI_ROLE_TITLE",
+           "content": {
+            "text": {
+             "windowTitle": {}
+            }
+           },
+           "style": {
+            "color": 4294967295
+           },
+           "animations": [
+            {
+             "property": "UI_PROPERTY_UNSPECIFIED",
+             "animation": {
+              "spring": {
+               "response": 0.3,
+               "dampingFraction": 1
+              }
+             }
+            }
+           ]
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "content": {
+            "clientArea": {}
+           }
+          }
+         ],
+         "style": {
+          "direction": "UI_DIRECTION_COLUMN"
+         }
+        }
+       },
+       "revision": 1
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "decoration": {
+        "insets": {
+         "top": 28,
+         "right": 3,
+         "bottom": 3,
+         "left": 3
+        },
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "role": "UI_ROLE_TITLE",
+           "content": {
+            "text": {
+             "windowTitle": {}
+            }
+           },
+           "style": {
+            "color": 4294967295
+           },
+           "animations": [
+            {
+             "property": "UI_PROPERTY_TEXT_SHADOWS",
+             "animation": {
+              "spring": {
+               "response": 0.3,
+               "dampingFraction": 1
+              }
+             }
+            }
+           ]
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "content": {
+            "clientArea": {}
+           }
+          }
+         ],
+         "style": {
+          "direction": "UI_DIRECTION_COLUMN"
+         }
+        }
+       },
+       "revision": 1
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "error": "BadEnum UiPropertyAnimation.property 99"
+  },
+  {
+   "error": "BadEnum UiPropertyAnimation.property 0"
+  },
+  {
+   "read": "commands",
+   "versions": [
+    5
+   ],
+   "refused": [],
+   "rejected": [],
+   "ui_slots": 1,
+   "text_shadows": []
+  }
+ ]
+}

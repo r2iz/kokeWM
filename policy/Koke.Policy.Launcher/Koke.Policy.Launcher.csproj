@@ -1,0 +1,14 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- The policy host as kokeWM starts it to build a policy's source (m3-plan 4.5, A13): the
+     composition of Koke.Policy.Host, Koke.Policy.Compiler and the built-in default policy. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Koke.Policy.Host/Koke.Policy.Host.csproj" />
+    <ProjectReference Include="../Koke.Policy.Compiler/Koke.Policy.Compiler.csproj" />
+    <ProjectReference Include="../Koke.Policy.Default/Koke.Policy.Default.csproj" />
+  </ItemGroup>
+</Project>

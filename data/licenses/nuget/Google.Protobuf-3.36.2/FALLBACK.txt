@@ -1,0 +1,15 @@
+Google.Protobuf 3.36.2: Protocol Buffers' LICENSE, from Arch's protobuf package.
+
+License: BSD-3-Clause
+
+Why: the package's nuspec declares the license expression BSD-3-Clause (authors Google Inc.,
+repository protocolbuffers/protobuf), but the package holds no license file; the
+BSD-3-Clause license asks that its text and the copyright notice go with binaries.
+
+Source:
+- LICENSE: /usr/share/licenses/protobuf/LICENSE of Arch's protobuf package (36.1-1),
+  unchanged: the LICENSE of the same repository (protocolbuffers/protobuf), of a release
+  near the package's (3.36.2).
+
+Not checked against the upstream repository: the bundle is built offline, from what is on
+this disk.

@@ -1,0 +1,8 @@
+# the first run without XDG_SESSION_TYPE in the activation environment (2026-10-09)
+GetAll(["org.freedesktop.impl.portal.PermissionStore"]) => [{"version": 2}]
+GetAll(["org.freedesktop.impl.portal.Access"]) => org.freedesktop.DBus.Error.InvalidArgs
+GetAll(["org.freedesktop.impl.portal.Screenshot"]) => org.freedesktop.DBus.Error.InvalidArgs
+GetAll(["org.freedesktop.impl.portal.ScreenCast"]) => org.freedesktop.DBus.Error.InvalidArgs
+Get(["org.freedesktop.portal.ScreenCast", "version"]) => [0]
+Get(["org.freedesktop.portal.ScreenCast", "AvailableSourceTypes"]) => [0]
+Get(["org.freedesktop.portal.ScreenCast", "AvailableCursorModes"]) => [0]

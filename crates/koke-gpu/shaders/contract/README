@@ -1,0 +1,4 @@
+Shaders for the SPIR-V interface contract of create_pipeline (spirv_iface). Each one either
+violates one rule, and the unit tests check that it is rejected for that rule, or pins a
+value at the edge of a rule (a size at the limit, a decoration the contract allows), and the
+unit tests check that it is accepted with that value.

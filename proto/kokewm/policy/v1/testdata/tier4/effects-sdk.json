@@ -1,0 +1,546 @@
+{
+ "about": "Added by the SDK part of E1 (round 1): the four built-in effects of P0-4 (zoom, fade, zap and squeezimize, ids 1 to 4) as the Build methods of the SDK record them (policy/Koke.Policy.Tests/Effects: SampleEffects.cs, and their KIR1 listings in Golden/). koke-policy takes their shape (nothing refused); koke-ir checks the programs (E0), and the default package (sample 1, E4) is to be written from them.",
+ "direction": "from_policy",
+ "version": 4,
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "declareEffect": {
+       "id": {
+        "value": 1
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_OPEN"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQwAAAAAAAAAAAAAAAAABQADAAAAAAAAAAAA8D8AAAAAAAAAAAAAAAAAAABAAQAFc3RhcnQgAAAAAwAAAAAAAAABAAAAAAAAAAEAAQAAAAAAAwABAAAAAAADAAIAAAAAAAMAAwAAAAAAAwAEAAAAAAALAAUAAwAAAAEAAgAAAAAACwAGAAQAAAAUAggACQAAAA0ACAAJAAAAKAAKAAsAAQALAAEADAAAAAwAAgANAAAACwABAA4AAAANAAcACAAAAAoAAwAQAAAADQAJAAgAAAAKAAQAEgAAAAQAAAAAAAAABAABAAEAAAAEAAIAAgAAAAQAAwADAAAABAAEAAQAAAAEAAUABQAAAAQABgAGAAAABAAHAAcAAAAEAAgACQAAAAQACQAPAAAABAAKABEAAAAEAAsAEwAAAA==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_ZOOM_FROM"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_LEFT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_TOP"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_RIGHT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_BOTTOM"
+            }
+           ]
+          },
+          "values": [
+           {
+            "to": 1,
+            "precision": "EFFECT_PRECISION_SCALE",
+            "channel": {
+             "look": "EFFECT_LOOK_SCALE"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 2,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQUAAAAAAAALAAMAAAAAAAAAAADwPwAAAAAAAAAAAAAAAAAAAEABAAVmcmFtZSUAAAABAAAAAAAAAAMAAAAAAAAAAQABAAAAAAADAAEAAAAAAAMAAgAAAAAAAwADAAAAAAADAAQAAAAAAAMABQAAAAAANgABAAIAAAADAAYAAAAAAAEAAgAAAAAAAwAHAAAAAAADAAgAAAAAAAwACAAMAAAAFgIIAAAAAAAWAg0AAAAAAB4CDgAPAAAADAAJAAgAAAAMAAsADQAAAAMACQAAAAAAAwAKAAAAAAANABEACgAAAAsAEwAVAAAADQASAAoAAAALABQAFwAAAAoAFgARAAAACgAYABIAAAAoABAABAAWACgAEAAFABgAKAAQAAYAGQAoABAABwAaAEAAAwACAAAABAAAABsAAAAEAAEAHAAAAAQAAgAdAAAABAADAB4AAAAEAAQAHwAAAA==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "driven": 1
+            },
+            {
+             "startOutput": 3
+            },
+            {
+             "startOutput": 4
+            },
+            {
+             "startOutput": 5
+            },
+            {
+             "startOutput": 6
+            },
+            {
+             "startOutput": 7
+            },
+            {
+             "startOutput": 8
+            },
+            {
+             "startOutput": 9
+            },
+            {
+             "startOutput": 10
+            },
+            {
+             "startOutput": 11
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_DRAWN_LEFT",
+           "EFFECT_OUTPUT_DRAWN_TOP",
+           "EFFECT_OUTPUT_DRAWN_RIGHT",
+           "EFFECT_OUTPUT_DRAWN_BOTTOM",
+           "EFFECT_OUTPUT_ALPHA"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_WINDOW"
+       }
+      }
+     },
+     {
+      "declareEffect": {
+       "id": {
+        "value": 2
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_OPEN",
+         "EFFECT_KIND_CLOSE"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQYAAAAAAAAABQADAAAAAAAAAAAAAAAAAAAAAADwPwAAAAAAAABAAQAFc3RhcnQoAAAAAwAAAAAAAAABAAAAAAAAABcCAAABAAAAAQABAAAAAAAoAAIAAQADACgAAgADAAEAAwABAAAAAAADAAIAAAAAAAMAAwAAAAAAAwAEAAAAAAALAAgABgAAAAEAAgAAAAAACwAJAAcAAAAUAgsADAAAAA0ACwAMAAAAKAANAA4AAwALAAMADwAAAAwAAQAQAAAACwADABEAAAAWAhIAAwAAAAwADAASAAAADQAKAAsAAAAKAAYAFQAAAA0ADAALAAAACgAHABcAAAALABYAFQAAAA0AFAALAAAACwAYABoAAAAKABkACgAAAAoAGwAUAAAAKAATAAYAGQAoABMABwAbACgAEwAIABwAKAATAAkAHQAEAAAABAAAAAQAAQAFAAAABAACAB4AAAAEAAMAHwAAAAQABAAgAAAABAAFACEAAAA=",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_LEFT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_TOP"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_RIGHT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_BOTTOM"
+            }
+           ]
+          },
+          "values": [
+           {
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQUAAAAAAAAFAAIAAAAAAAAAAAAAAAAAAAAAAPA/AQAFZnJhbWUNAAAAAQAAAAAAAAABAAEAAAAAAAMAAAAAAAAAAwABAAAAAAADAAIAAAAAAAMAAwAAAAAAAwAEAAAAAABAAAIAAAABAAQAAAADAAAABAABAAQAAAAEAAIABQAAAAQAAwAGAAAABAAEAAcAAAA=",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "startOutput": 2
+            },
+            {
+             "startOutput": 3
+            },
+            {
+             "startOutput": 4
+            },
+            {
+             "startOutput": 5
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_DRAWN_LEFT",
+           "EFFECT_OUTPUT_DRAWN_TOP",
+           "EFFECT_OUTPUT_DRAWN_RIGHT",
+           "EFFECT_OUTPUT_DRAWN_BOTTOM",
+           "EFFECT_OUTPUT_ALPHA"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_WINDOW"
+       }
+      }
+     },
+     {
+      "declareEffect": {
+       "id": {
+        "value": 3
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_CLOSE"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQ0AAAAAAAAAAAAAAAAAAAQAAwAAAAAAAAAAAPA/AAAAAAAAAAAAAAAAAAAAQAEABXN0YXJ0IgAAAAEAAAAAAAAAAQABAAAAAAADAAAAAAAAAAMAAQAAAAAAAwACAAAAAAADAAMAAAAAAAsABAACAAAAAQACAAAAAAAUAgcABgAAAA0ABwAGAAAAKAAIAAkAAAALAAUAAwAAABQCBwALAAAADQAHAAsAAAAoAAwADQAAAAsAAAAKAAAACwAAAA4AAAANAAYABwAAAAoAAgARAAAADQALAAcAAAAKAAMAEwAAAAQAAAAAAAAABAABAAEAAAAEAAIAAgAAAAQAAwADAAAABAAEAAQAAAAEAAUABQAAAAQABgAGAAAABAAHAAsAAAAEAAgADgAAAAQACQAPAAAABAAKABAAAAAEAAsAEgAAAAQADAAUAAAA",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_REST_LEFT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_TOP"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_RIGHT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_BOTTOM"
+            }
+           ]
+          },
+          "values": [
+           {
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           },
+           {
+            "from": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ZAP"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQUAAAAAAAANAAQAAAAAAAAAAADwPwAAAAAAAAAAAAAAAAAAAEAAAAAAAADgPwEABWZyYW1lMwAAAAEAAAAAAAAAAQABAAAAAAADAAAAAAAAAAMAAQAAAAAAAwACAAAAAAADAAMAAAAAAAMABAAAAAAAAwAFAAAAAAAXAgMAAwAAAEAAAwABAAAAKAAIAAEACQADAAYAAAAAAAEAAgAAAAAAAwAHAAAAAAADAAgAAAAAAAEAAwAAAAAAFQIKAA8AAAALAAoADwAAAAwAEQAMAAAAAwAJAAAAAAAMABIAEwAAAAsAAAAUAAAAKAAQAAAAFQAMAAoADAAAAAMACgAAAAAADAAXABgAAAALAAAAGQAAACgAEAAaAA4AFgIWAAAAAAAWAhsAAAAAAB4CHAAdAAAADAALABYAAAAMAA0AGwAAAAMACwAAAAAAAwAMAAAAAAANAB8ADAAAAAsAIQAjAAAADQAgAAwAAAALACIAJQAAAAoAJAAfAAAACgAmACAAAAAoAB4ABAAkACgAHgAFACYAKAAeAAYAJwAoAB4ABwAoAEAAAgABAAAABAAAACkAAAAEAAEAKgAAAAQAAgArAAAABAADACwAAAAEAAQALQAAAA==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "driven": 1
+            },
+            {
+             "startOutput": 2
+            },
+            {
+             "startOutput": 3
+            },
+            {
+             "startOutput": 4
+            },
+            {
+             "startOutput": 5
+            },
+            {
+             "startOutput": 6
+            },
+            {
+             "startOutput": 7
+            },
+            {
+             "startOutput": 8
+            },
+            {
+             "startOutput": 9
+            },
+            {
+             "startOutput": 10
+            },
+            {
+             "startOutput": 11
+            },
+            {
+             "startOutput": 12
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_DRAWN_LEFT",
+           "EFFECT_OUTPUT_DRAWN_TOP",
+           "EFFECT_OUTPUT_DRAWN_RIGHT",
+           "EFFECT_OUTPUT_DRAWN_BOTTOM",
+           "EFFECT_OUTPUT_ALPHA"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_SNAPSHOT"
+       }
+      }
+     },
+     {
+      "declareEffect": {
+       "id": {
+        "value": 4
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_MINIMIZE"
+        ],
+        "atoms": [
+         "EFFECT_ATOM_HAS_TARGET"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQYAAAAAAAAABAADAAAAAAAAAAAA8D8AAAAAAAAAAAAAAAAAAABAAQAFc3RhcnQkAAAAAQAAAAAAAAABAAEAAAAAAAMAAAAAAAAAAwABAAAAAAADAAIAAAAAAAMAAwAAAAAACwAEAAIAAAABAAIAAAAAAAsABQADAAAAFAIHAAgAAAANAAcACAAAACgACQAKAAAACwAAAAsAAAAMAAEADAAAAAsAAAANAAAAFgIOAAAAAAAMAAgADgAAAA0ABgAHAAAACgACABEAAAANAAgABwAAAAoAAwATAAAACwASABEAAAANABAABwAAAAsAFAAWAAAACgAVAAYAAAAKABcAEAAAACgADwACABUAKAAPAAMAFwAoAA8ABAAYACgADwAFABkABAAAAAAAAAAEAAEAAQAAAAQAAgAaAAAABAADABsAAAAEAAQAHAAAAAQABQAdAAAA",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_REST_LEFT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_TOP"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_RIGHT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_BOTTOM"
+            }
+           ]
+          },
+          "values": [
+           {
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQUAAAAAAAAFAAIAAAAAAAAAAADwPwAAAAAAAAAAAQAFZnJhbWUNAAAAAQAAAAAAAAABAAEAAAAAAAMAAAAAAAAAAwABAAAAAAADAAIAAAAAAAMAAwAAAAAAAwAEAAAAAABAAAIAAQAAAAQAAAADAAAABAABAAQAAAAEAAIABQAAAAQAAwAGAAAABAAEAAcAAAA=",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "startOutput": 2
+            },
+            {
+             "startOutput": 3
+            },
+            {
+             "startOutput": 4
+            },
+            {
+             "startOutput": 5
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_DRAWN_LEFT",
+           "EFFECT_OUTPUT_DRAWN_TOP",
+           "EFFECT_OUTPUT_DRAWN_RIGHT",
+           "EFFECT_OUTPUT_DRAWN_BOTTOM",
+           "EFFECT_OUTPUT_ALPHA"
+          ]
+         },
+         {
+          "mask": 1,
+          "start": {
+           "code": "S0lSMQYAAAAAAAAABAADAAAAAAAAAAAAAAAAAAAAAADwPwAAAAAAAABAAQAFc3RhcnQkAAAAAQAAAAAAAAABAAEAAAAAAAMAAAAAAAAAAwABAAAAAAADAAIAAAAAAAMAAwAAAAAACwAEAAIAAAABAAIAAAAAAAsABQADAAAAFAIHAAgAAAANAAcACAAAACgACQAKAAEACwABAAsAAAAMAAAADAAAAAsAAQANAAAAFgIOAAEAAAAMAAgADgAAAA0ABgAHAAAACgACABEAAAANAAgABwAAAAoAAwATAAAACwASABEAAAANABAABwAAAAsAFAAWAAAACgAVAAYAAAAKABcAEAAAACgADwACABUAKAAPAAMAFwAoAA8ABAAYACgADwAFABkABAAAAAAAAAAEAAEAAQAAAAQAAgAaAAAABAADABsAAAAEAAQAHAAAAAQABQAdAAAA",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_REST_LEFT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_TOP"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_RIGHT"
+            },
+            {
+             "start": "EFFECT_SYMBOL_REST_BOTTOM"
+            }
+           ]
+          },
+          "values": [
+           {
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "channel": {
+             "look": "EFFECT_LOOK_SQUEEZE"
+            },
+            "animationFromTrigger": {
+             "timed": {
+              "durationMs": 300,
+              "curve": {
+               "bezier": {
+                "y1": 0.544,
+                "x2": 0.44,
+                "y2": 1
+               }
+              }
+             }
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQYAAAAAAAAABQACAAAAAAAAAAAAAAAAAAAAAADwPwEABWZyYW1lDgAAAAEAAAAAAAAAAQABAAAAAAADAAAAAAAAAAMAAQAAAAAAAwACAAAAAAADAAMAAAAAAAMABAAAAAAAQAACAAAAAQAEAAAAAwAAAAQAAQAEAAAABAACAAUAAAAEAAMABgAAAAQABAABAAAABAAFAAcAAAA=",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "startOutput": 2
+            },
+            {
+             "startOutput": 3
+            },
+            {
+             "startOutput": 4
+            },
+            {
+             "startOutput": 5
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_DRAWN_LEFT",
+           "EFFECT_OUTPUT_DRAWN_TOP",
+           "EFFECT_OUTPUT_DRAWN_RIGHT",
+           "EFFECT_OUTPUT_DRAWN_BOTTOM",
+           "EFFECT_OUTPUT_ALPHA",
+           "EFFECT_OUTPUT_SQUEEZE"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_WINDOW"
+       }
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "refused": [],
+   "rejected": [],
+   "effects": [
+    {
+     "declare": 1,
+     "kinds": 1,
+     "atoms": 0,
+     "cases": 1,
+     "reach": 0.0,
+     "default_package": false,
+     "stands_for": null
+    },
+    {
+     "declare": 2,
+     "kinds": 2,
+     "atoms": 0,
+     "cases": 1,
+     "reach": 0.0,
+     "default_package": false,
+     "stands_for": null
+    },
+    {
+     "declare": 3,
+     "kinds": 1,
+     "atoms": 0,
+     "cases": 1,
+     "reach": 0.0,
+     "default_package": false,
+     "stands_for": null
+    },
+    {
+     "declare": 4,
+     "kinds": 1,
+     "atoms": 1,
+     "cases": 2,
+     "reach": 0.0,
+     "default_package": false,
+     "stands_for": null
+    }
+   ]
+  }
+ ]
+}

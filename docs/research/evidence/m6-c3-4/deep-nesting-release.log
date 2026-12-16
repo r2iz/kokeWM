@@ -1,0 +1,5 @@
+deep nesting 16 columns: 18 nodes, cost 110, p99 20.397µs, longest 27.175µs
+deep nesting 63 growing columns: 65 nodes, cost 486, p99 80.755µs, longest 83.715µs
+deep nesting 4 x 63 alternating, growing: 254 nodes, cost 1935, p99 671.868µs, longest 698.147µs
+deep nesting chains of 7 with texts at the bound: 138 nodes, cost 734, p99 584.355µs, longest 587.209µs
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 12 filtered out; finished in 0.69s

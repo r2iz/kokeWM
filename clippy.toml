@@ -1,0 +1,7 @@
+# Wall clocks are only read by the application layer's Clock implementation.
+# Everything else takes time from an injected `koke_time::Clock`.
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "inject koke_time::Clock instead" },
+    { path = "std::time::SystemTime::now", reason = "inject koke_time::Clock instead" },
+    { path = "smithay::utils::Clock::now", reason = "inject koke_time::Clock instead", allow-invalid = true },
+]

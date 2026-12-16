@@ -1,0 +1,7 @@
+# CM の付録の写し(M5b の A3)
+
+- `appendix.md`: wayland-protocols の `staging/color-management/appendix.md` をバイトのまま写したもの(commit `35d9638cf0c3f0bbf0c42996580a284f3d8ce564`、<https://gitlab.freedesktop.org/wayland/wayland-protocols>。2026-10-16 の M5b の取得。sha256 `3303f31b6d5862968db3e24f61dbbfa855413df0ba601f9b80bb6a44303ce169`)。ライセンスは頭の SPDX のとおり MIT(© 2025 Collabora, Ltd.)。
+- `color-management-v1.xml`: 同じ commit の `staging/color-management/color-management-v1.xml` をバイトのまま写したもの(sha256 `afa46ce15b135cce09cb46e0fbe9469914f5f9819cb938662c3cea370bd825ca`、1756 行。ライセンスは頭の著作権の注のとおり MIT)。M5b の波 1 の Q1 が足した(m5b-tables 5 章の 1): kokewm-core の L0 の試験(`protocols::color_management::advertisement::tests`)がこれを試験の中で読み、sha256 を照らしてから、版ごとの広告の表を `since` と `deprecated-since` と照らす。
+- `color-representation-v1.xml`: 同じ commit の `staging/color-representation/color-representation-v1.xml` をバイトのまま写したもの(sha256 `b824688e0e5c1d01e12afe1d3f82503092ec7599affcd6471fda6d296d4f7e3b`、433 行。lock の wayland-protocols 0.32.13 の写しとバイトまで同じ。ライセンスは頭の著作権の注のとおり MIT)。M5b の波 2 の Q5 が足した: kokewm-core の L0 の試験(`protocols::color_representation::advertisement::tests`)がこれを試験の中で読み、sha256 を照らしてから、広告と setter の表が列挙の全部の値に行を持つこと、誤りの値の全部に赤の試験があること(m5b-tables 2.1 の覆い)を照らす。
+- `COPYING.wayland-protocols`: 同じ commit のリポジトリの `COPYING`(MIT。sha256 `f1a2b233e8a9a71c40f4aa885be08a0842ac85bb8588703c1dd7e6e6502e3124`)。MIT の許諾の文を写しに添えるため。
+- 照らしの表は `docs/research/m5b-cm-appendix.md`。kokeWM のコード(GPL-3.0-or-later)はこの付録を写さず、式を koke-color に自分で書く。

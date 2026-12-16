@@ -1,0 +1,1424 @@
+{
+ "about": "Added by O4 (DEF): kokeWM's default package's four overview modes (Koke.Policy.Defaults' Overview/: today's expo, cube, switcher and fast-switcher, frame programs translated to KIR1, targets recorded) as a connection of stage 4 declares them when the policy declares no mode of its own (ids 1-4, the default package's mark), in overview-sample's format. \"reference\" holds the C# reference values of each mode's frame program and targets at fixed times of that mode (the expo opening and closing on a 4x3 grid, the cube at rest, open and turned, and closing, the switcher fading in and sliding, the fast switcher on its chosen window and another), on inputs by name (the OverviewSymbol's, value:N for overview_value N, config:PATH; outputs in the program's output order, output_names their lanes; targets the mode's values then the item's), for kokeWM's tests to evaluate through koke-ir and compare. Koke.Policy.Tests' DefaultOverviewFixtureTests writes it and fails when it is stale; koke-policy reads it (its shape is taken, nothing refused). Not on the product path until O4's stage 3. M8 (W-O's O3): the expo's drop (version 5) is left out by the host's TierGate, as a session of stage 4 gets the expo; its revision is the SDK's of the whole mode.",
+ "direction": "from_policy",
+ "version": 4,
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "declareOverview": {
+       "id": {
+        "value": 1
+       },
+       "body": {
+        "entry": {
+         "key": "Mod+E",
+         "configAction": "expo"
+        },
+        "source": "OVERVIEW_SOURCE_GROUP_GRID",
+        "closing": "OVERVIEW_CLOSING_AFTER_MOTION",
+        "holdsModifiers": true,
+        "showsGroupSwitch": true,
+        "groupCause": "GROUP_SWITCH_CAUSE_EXPO",
+        "windowSource": "ACTIVATION_SOURCE_OVERVIEW",
+        "background": 437918463,
+        "nodes": [
+         {
+          "view": "OVERVIEW_VIEW_GROUP",
+          "forEach": true,
+          "tint": 9
+         }
+        ],
+        "frame": {
+         "code": "S0lSMQsAAAAAAAAAAAAAAAAMAAQAAAAAAAAAAADwPwAAAAAAACRAAAAAAAAAAEAAAAAAAAAAAAEABWZyYW1lXQAAAAMAAAAAAAAAAwABAAAAAAADAAIAAAAAAAMAAwAAAAAAAwAEAAAAAAADAAUAAAAAAAMABgAAAAAAAwAHAAAAAAADAAgAAAAAAAsABQADAAAACwAGAAQAAAANAAIACQAAAAEAAAAAAAAACgAIAAwAAAABAAEAAAAAAAwADgANAAAACwAJAA8AAAAMAAgACQAAAA0AEAARAAAACgAHAAwAAAAMAA4AEwAAAAsACgAUAAAADAAHAAoAAAANABUAFgAAADUAEgAXAAAADAAJABgAAAAMAAoAGAAAAAwACAAZAAAACwAIAAwAAAAMABwADgAAAAoAGwAdAAAACwAJAB4AAAABAAIAAAAAAA0AHwAgAAAADAAHABoAAAALAAcADAAAAAwAIwAOAAAACgAiACQAAAALAAoAJQAAAA0AJgAgAAAAPwABAAgAAAAKABkADgAAAAwAKAApAAAACgAhACoAAAANAAEACAAAADcALAAAAAAACgAaAA4AAAAMAC0ALgAAAAoAJwAvAAAACwAJABkAAAAMADEAAAAAAAoAGQAyAAAACwAKABoAAAAMADQAAAAAAAoAGgA1AAAAAwAJAAAAAAADAAoAAAAAAA0ACQAgAAAACwA5ADcAAAAMADoAAAAAAAoANwA7AAAADQAKACAAAAALAD0AOAAAAAwAPgAAAAAACgA4AD8AAAANAAkAMwAAAA0AMwAgAAAACwA8AEIAAAANADYAIAAAAAsAQABEAAAADAAZAEEAAAAMAEYACwAAAAsAKwBDAAAADABIAEEAAAAMAEkACwAAAAwAGgBBAAAADABLAAsAAAALADAARQAAAAwATQBBAAAADABOAAsAAAADAAsAAAAAAAEAAwAAAAAABAAAAEcAAAAEAAEAUQAAAAQAAgBKAAAABAADAFEAAAAEAAQATAAAAAQABQBPAAAABAAGAFEAAAAEAAcAUQAAAAQACAAMAAAABAAJAFAAAAAEAAoADAAAAA==",
+         "inputs": [
+          {
+           "overview": "OVERVIEW_SYMBOL_OPEN"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_INDEX"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_OUTPUT_WIDTH"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_LEFT"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_TOP"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_RIGHT"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_BOTTOM"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ROWS"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_COLUMNS"
+          },
+          {
+           "overviewValue": 0
+          },
+          {
+           "overviewValue": 1
+          },
+          {
+           "overviewValue": 2
+          }
+         ]
+        },
+        "inputs": [
+         {
+          "key": "Return",
+          "action": {
+           "showGroup": {}
+          }
+         },
+         {
+          "key": "KP_Enter",
+          "action": {
+           "showGroup": {}
+          }
+         },
+         {
+          "key": "space",
+          "action": {
+           "showGroup": {}
+          }
+         },
+         {
+          "key": "Left",
+          "action": {
+           "direction": "SNAP_EDGE_LEFT"
+          }
+         },
+         {
+          "key": "Right",
+          "action": {
+           "direction": "SNAP_EDGE_RIGHT"
+          }
+         },
+         {
+          "key": "Up",
+          "action": {
+           "direction": "SNAP_EDGE_TOP"
+          }
+         },
+         {
+          "key": "Down",
+          "action": {
+           "direction": "SNAP_EDGE_BOTTOM"
+          }
+         },
+         {
+          "key": "1",
+          "action": {
+           "number": 1
+          }
+         },
+         {
+          "key": "2",
+          "action": {
+           "number": 2
+          }
+         },
+         {
+          "key": "3",
+          "action": {
+           "number": 3
+          }
+         },
+         {
+          "key": "4",
+          "action": {
+           "number": 4
+          }
+         },
+         {
+          "key": "5",
+          "action": {
+           "number": 5
+          }
+         },
+         {
+          "key": "6",
+          "action": {
+           "number": 6
+          }
+         },
+         {
+          "key": "7",
+          "action": {
+           "number": 7
+          }
+         },
+         {
+          "key": "8",
+          "action": {
+           "number": 8
+          }
+         },
+         {
+          "key": "9",
+          "action": {
+           "number": 9
+          }
+         },
+         {
+          "key": "KP_1",
+          "action": {
+           "number": 1
+          }
+         },
+         {
+          "key": "KP_2",
+          "action": {
+           "number": 2
+          }
+         },
+         {
+          "key": "KP_3",
+          "action": {
+           "number": 3
+          }
+         },
+         {
+          "key": "KP_4",
+          "action": {
+           "number": 4
+          }
+         },
+         {
+          "key": "KP_5",
+          "action": {
+           "number": 5
+          }
+         },
+         {
+          "key": "KP_6",
+          "action": {
+           "number": 6
+          }
+         },
+         {
+          "key": "KP_7",
+          "action": {
+           "number": 7
+          }
+         },
+         {
+          "key": "KP_8",
+          "action": {
+           "number": 8
+          }
+         },
+         {
+          "key": "KP_9",
+          "action": {
+           "number": 9
+          }
+         },
+         {
+          "click": 0,
+          "action": {
+           "showUnderPointer": {}
+          }
+         }
+        ],
+        "openAnimation": {
+         "timed": {
+          "durationMs": 300,
+          "curve": {
+           "bezier": {
+            "y1": 0.544,
+            "x2": 0.44,
+            "y2": 1
+           }
+          }
+         }
+        },
+        "modeValues": [
+         {
+          "target": {
+           "code": "S0lSMQEAAAgABAAAAAAAAAAAAPA/AAAAAAAA+P8AAAAAAAAkQAAAAAAAAABAAQAGdGFyZ2V0KQAAAAMAAAAAAAAAAQAAAAAAAAAVAgEAAAAAAAEAAQAAAAAAAwABAAAAAAADAAIAAAAAAAsABAAFAAAAAwADAAAAAAADAAQAAAAAAAsABwAIAAAAAwAFAAAAAAADAAYAAAAAAAEAAgAAAAAACgAKAAEAAAAMAAwADQAAAAsABgAOAAAADAAKAAYAAAANAA8AEAAAAAoACwABAAAADAAMABIAAAALAAkAEwAAAAwACwAJAAAADQAUABUAAAA1ABEAFgAAAAwABgAXAAAADAAKABgAAAALAAoAAQAAAAwAGgAMAAAACgAZABsAAAALAAYAHAAAAAEAAwAAAAAADQAdAB4AAAADAAcAAAAAAD8AIAAKAAAACgAYAAwAAAAMACEAIgAAAAoAHwAjAAAADQAYAB4AAAAKACQAJQAAACgAAgADACYABAAAACcAAAA=",
+           "inputs": [
+            {
+             "overview": "OVERVIEW_SYMBOL_OPEN"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_ITEM_RIGHT"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_ITEM_LEFT"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_ITEM_BOTTOM"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_ITEM_TOP"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_COLUMNS"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_ROWS"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_CHOICE"
+            }
+           ]
+          },
+          "animation": {
+           "timed": {
+            "durationMs": 300,
+            "curve": {
+             "bezier": {
+              "y1": 0.544,
+              "x2": 0.44,
+              "y2": 1
+             }
+            }
+           }
+          },
+          "precision": "EFFECT_PRECISION_PX"
+         },
+         {
+          "target": {
+           "code": "S0lSMQEAAAgABAAAAAAAAAAAAPA/AAAAAAAA+P8AAAAAAAAkQAAAAAAAAABAAQAGdGFyZ2V0KgAAAAMAAAAAAAAAAQAAAAAAAAAVAgEAAAAAAAEAAQAAAAAAAwABAAAAAAADAAIAAAAAAAsABAAFAAAAAwADAAAAAAADAAQAAAAAAAsABwAIAAAAAwAFAAAAAAADAAYAAAAAAAEAAgAAAAAACgAKAAEAAAAMAAwADQAAAAsABgAOAAAADAAKAAYAAAANAA8AEAAAAAoACwABAAAADAAMABIAAAALAAkAEwAAAAwACwAJAAAADQAUABUAAAA1ABEAFgAAAAwACQAXAAAADAALABgAAAALAAsAAQAAAAwAGgAMAAAACgAZABsAAAALAAkAHAAAAAEAAwAAAAAADQAdAB4AAAADAAcAAAAAAA0AIAAKAAAANwAhAAAAAAAKABgADAAAAAwAIgAjAAAACgAfACQAAAANABgAHgAAAAoAJQAmAAAAKAACAAMAJwAEAAAAKAAAAA==",
+           "inputs": [
+            {
+             "overview": "OVERVIEW_SYMBOL_OPEN"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_ITEM_RIGHT"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_ITEM_LEFT"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_ITEM_BOTTOM"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_ITEM_TOP"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_COLUMNS"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_ROWS"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_CHOICE"
+            }
+           ]
+          },
+          "animation": {
+           "timed": {
+            "durationMs": 300,
+            "curve": {
+             "bezier": {
+              "y1": 0.544,
+              "x2": 0.44,
+              "y2": 1
+             }
+            }
+           }
+          },
+          "precision": "EFFECT_PRECISION_PX"
+         }
+        ],
+        "itemValues": [
+         {
+          "target": {
+           "code": "S0lSMQEAAAIAAgAAAAAAAAAAAPA/ZmZmZmZm5j8BAAZ0YXJnZXQHAAAAAwAAAAAAAAADAAEAAAAAABYCAAABAAAAAQAAAAAAAAABAAEAAAAAACgAAgADAAQABAAAAAUAAAA=",
+           "inputs": [
+            {
+             "overview": "OVERVIEW_SYMBOL_INDEX"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_CHOICE"
+            }
+           ]
+          },
+          "animation": {
+           "timed": {
+            "durationMs": 200,
+            "curve": {
+             "bezier": {
+              "y1": 0.544,
+              "x2": 0.44,
+              "y2": 1
+             }
+            }
+           }
+          },
+          "precision": "EFFECT_PRECISION_FRACTION"
+         }
+        ],
+        "pointerChooses": true
+       },
+       "defaultPackage": true,
+       "revision": 1431571360
+      }
+     },
+     {
+      "declareOverview": {
+       "id": {
+        "value": 2
+       },
+       "body": {
+        "entry": {
+         "pointer": {
+          "modifiers": "Alt+Ctrl",
+          "button": 272
+         }
+        },
+        "source": "OVERVIEW_SOURCE_GROUP_ROW",
+        "closing": "OVERVIEW_CLOSING_AFTER_MOTION_AND_ANSWER",
+        "showsGroupSwitch": true,
+        "groupCause": "GROUP_SWITCH_CAUSE_CUBE",
+        "windowSource": "ACTIVATION_SOURCE_OVERVIEW",
+        "background": 437918463,
+        "nodes": [
+         {
+          "view": "OVERVIEW_VIEW_GROUP",
+          "forEach": true,
+          "tint": 9,
+          "panels": true,
+          "depth": 11
+         }
+        ],
+        "frame": {
+         "code": "S0lSMQwAAAAAAAAAAAAAAAAACgAMAAAAAAAAAAAAAEAYLURU+yEJQAAAAAAAAAAAGC1EVPsh2T8AAAAAAAD4PwAAAAAAAPi/AAAAAAAAJEAYLURU+yEZQAAAAAAAAPA/AAAAAAAA4D9mZmZmZmbmPzMzMzMzM9M/AQAFZnJhbWWOAAAAAwAAAAAAAAADAAEAAAAAAAMAAgAAAAAAAwADAAAAAAADAAQAAAAAAAMABQAAAAAAAwAGAAAAAAADAAcAAAAAAAEAAAAAAAAANgACAAgAAAANAAYACAAAAA0ABwAIAAAAFgIJAAgAAAABAAEAAAAAAA0ADQAJAAAAOwAOAAAAAAANAAoADwAAAAEAAgAAAAAAKAAMABEAEAAMABIAEgAAAAwACgAKAAAACgATABQAAAAMAAsACwAAAAoAFQAWAAAAMgAXAAAAAAALABgAEgAAAAEAAwAAAAAAOwAaAAAAAAANAAsAGwAAAAEABAAAAAAADAAdABkAAAA2ABwAHgAAAAMACAAAAAAACgAgAAUAAAABAAUAAAAAAAEABgAAAAAAQAAhACIAIwAKAB0AJAAAAAwAAAAlAAAANgAmABEAAAAMACcACwAAAAEABwAAAAAADQApAAkAAAAMAAEAKgAAAAoAKwADAAAADgAEAAAAAAAMAC0AAAAAADkALAAAAAAAOAAsAAAAAAA5AC4AAAAAADgALgAAAAAADAAyADAAAAAOADIAAAAAAAwANAAvAAAADgAxAAAAAAAMADYAMAAAAAwAMQAvAAAADgAvAAAAAAAMADkACgAAAAwAMAASAAAACgA6ADsAAAAOADMAAAAAAAwAPQAKAAAADAAxAAsAAAALAD4APwAAAAwANQASAAAACgBAAEEAAAAOADcAAAAAAAwAQwAKAAAADAAyAAsAAAALAEQARQAAAAwAOAASAAAACgBGAEcAAAALAEgAEgAAAAsASQAoAAAADQBDAB8AAAANADQAHwAAAA0ASgAfAAAAAQAIAAAAAAALAE4ATQAAAAwACgBLAAAACgAvAFAAAAAMAFEACAAAAAwAUgAKAAAADAAKAEwAAAAMAFQACAAAAAwAVQALAAAADAAKAE8AAAAKADwAVwAAAAwACwBLAAAACgAzAFkAAAAMAFoACAAAAAwAWwAKAAAADAALAEwAAAAKADEAXQAAAAwAXgAIAAAADABfAAsAAAAMAAsATwAAAAoAQgBhAAAADABLAAgAAAAMAGMACgAAAAwATAAIAAAADABlAAsAAAALAEcAEgAAAAsAZwAoAAAADgA7AAAAAAAOAEEAAAAAAAsAHwBoAAAADAAwAGkAAAAMADUAagAAAAoAbABtAAAADAA4AGsAAAAKAG4AbwAAAAwAaQBpAAAADABqAGoAAAAKAHEAcgAAAAwAawBrAAAACgBzAHQAAAAyAHUAAAAAAA0AcAB2AAAAAwAJAAAAAAABAAkAAAAAABQCeQB4AAAANQB3AE4AAAABAAoAAAAAAAwAfAB7AAAAAQALAAAAAAAKAH4AfQAAACgAegB/AE4ADgBoAAAAAAAEAAAAUwAAAAQAAQBWAAAABAACAFgAAAAEAAMAXAAAAAQABABgAAAABAAFAGIAAAAEAAYAZAAAAAQABwBmAAAABAAIAE8AAAAEAAkAgAAAAAQACgBOAAAABAALAIEAAAA=",
+         "inputs": [
+          {
+           "overview": "OVERVIEW_SYMBOL_OPEN"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_INDEX"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_COUNT"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_DRAG_X"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_DRAG_Y"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_WHEEL"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_OUTPUT_WIDTH"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_OUTPUT_HEIGHT"
+          },
+          {
+           "config": "effects.cube.zoom"
+          },
+          {
+           "config": "effects.cube.light"
+          }
+         ]
+        },
+        "drag": {
+         "scaleX": 0.02,
+         "minY": -0.7853982,
+         "maxY": 0.7853982,
+         "snapAnimation": {
+          "timed": {
+           "durationMs": 350,
+           "curve": {
+            "bezier": {
+             "y1": 0.544,
+             "x2": 0.44,
+             "y2": 1
+            }
+           }
+          }
+         },
+         "onRelease": {
+          "showGroup": {}
+         },
+         "scaleY": 0.02,
+         "scaleXFromConfig": "effects.cube.speed_spin_horiz",
+         "scaleYFromConfig": "effects.cube.speed_spin_vert",
+         "snapAnimationFromConfig": "effects.cube.opening",
+         "pages": {
+          "period": 6.283185307179586,
+          "reversed": true
+         }
+        },
+        "wheel": {
+         "step": 0.07,
+         "stepFromConfig": "effects.cube.speed_zoom",
+         "min": -1.6,
+         "max": 9.9
+        },
+        "openAnimation": {
+         "timed": {
+          "durationMs": 350,
+          "curve": {
+           "bezier": {
+            "y1": 0.544,
+            "x2": 0.44,
+            "y2": 1
+           }
+          }
+         }
+        },
+        "backgroundFromConfig": "effects.cube.background",
+        "openAnimationFromConfig": "effects.cube.opening"
+       },
+       "defaultPackage": true,
+       "revision": 3808620602
+      }
+     },
+     {
+      "declareOverview": {
+       "id": {
+        "value": 3
+       },
+       "body": {
+        "entry": {
+         "key": "Alt+Tab",
+         "configAction": "switcher"
+        },
+        "source": "OVERVIEW_SOURCE_OUTPUT_WINDOWS",
+        "closing": "OVERVIEW_CLOSING_AT_ONCE",
+        "holdsModifiers": true,
+        "groupCause": "GROUP_SWITCH_CAUSE_EXPO",
+        "windowSource": "ACTIVATION_SOURCE_SWITCHER",
+        "background": 102,
+        "nodes": [
+         {
+          "view": "OVERVIEW_VIEW_WINDOW",
+          "forEach": true,
+          "tint": 9,
+          "depth": 11
+         }
+        ],
+        "frame": {
+         "code": "S0lSMQwAAAAAAAAAAAAAAAAACwAIAAAAMzMzMzMz0z8AAAAAAADwP5qZmZmZmdk/AAAAAAAAAEAAAAAAAAA0QGZmZmZmZuY/AAAAAAAAkEAAAAAAAAAAAAEABWZyYW1lPgAAAAMAAAAAAAAAAwABAAAAAAADAAIAAAAAAAMAAwAAAAAAAwAEAAAAAAADAAUAAAAAAAMABgAAAAAAAwAHAAAAAAADAAgAAAAAAAMACQAAAAAAAwAKAAAAAAANAAQACQAAAAEAAAAAAAAADAAJAAwAAAABAAEAAAAAAAEAAgAAAAAADAAKAA8AAAALAAcABQAAAAsACAAGAAAADQANABEAAAANABAAEgAAADUAEwAUAAAANQAOABUAAAABAAMAAAAAAA0ACQAXAAAACwABAAMAAAABAAQAAAAAAAoADQAaAAAADAAZABsAAAAKABgAHAAAAA0ACgAXAAAADAARABYAAAAMAB8ACwAAAA0AHwAXAAAACwAdACEAAAAMACIACwAAAAwAEgAWAAAADAAkAAsAAAANACQAFwAAAAsAHgAmAAAADAAnAAsAAAAWAgEAAgAAAAEABQAAAAAAKAApAA4AKgALAAEAAgAAADQALAAAAAAAAQAGAAAAAAANAAEALgAAAAoALQAvAAAAAQAHAAAAAAAEAAAAIAAAAAQAAQAxAAAABAACACMAAAAEAAMAMQAAAAQABAAlAAAABAAFACgAAAAEAAYAMQAAAAQABwAxAAAABAAIAA4AAAAEAAkAKwAAAAQACgAAAAAABAALADAAAAA=",
+         "inputs": [
+          {
+           "overview": "OVERVIEW_SYMBOL_OPEN"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_INDEX"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_CHOICE"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_CHOICE_MOTION"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_OUTPUT_WIDTH"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_LEFT"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_TOP"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_RIGHT"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_BOTTOM"
+          },
+          {
+           "overviewValue": 0
+          },
+          {
+           "overviewValue": 1
+          }
+         ]
+        },
+        "inputs": [
+         {
+          "release": {},
+          "action": {
+           "showWindow": {}
+          }
+         },
+         {
+          "key": "Tab",
+          "action": {
+           "step": 1
+          }
+         },
+         {
+          "key": "Shift+Tab",
+          "action": {
+           "step": -1
+          }
+         }
+        ],
+        "openAnimation": {
+         "timed": {
+          "durationMs": 500,
+          "curve": {
+           "bezier": {
+            "y1": 0.544,
+            "x2": 0.44,
+            "y2": 1
+           }
+          }
+         }
+        },
+        "modeValues": [
+         {
+          "target": {
+           "code": "S0lSMQEAAAIAAAAAAAEABnRhcmdldAQAAAADAAAAAAAAAAMAAQAAAAAACwAAAAEAAAAEAAAAAgAAAA==",
+           "inputs": [
+            {
+             "overview": "OVERVIEW_SYMBOL_ITEM_RIGHT"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_ITEM_LEFT"
+            }
+           ]
+          },
+          "animation": {
+           "none": {}
+          },
+          "precision": "EFFECT_PRECISION_PX"
+         },
+         {
+          "target": {
+           "code": "S0lSMQEAAAIAAAAAAAEABnRhcmdldAQAAAADAAAAAAAAAAMAAQAAAAAACwAAAAEAAAAEAAAAAgAAAA==",
+           "inputs": [
+            {
+             "overview": "OVERVIEW_SYMBOL_ITEM_BOTTOM"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_ITEM_TOP"
+            }
+           ]
+          },
+          "animation": {
+           "none": {}
+          },
+          "precision": "EFFECT_PRECISION_PX"
+         }
+        ]
+       },
+       "defaultPackage": true,
+       "revision": 2207206653
+      }
+     },
+     {
+      "declareOverview": {
+       "id": {
+        "value": 4
+       },
+       "body": {
+        "entry": {
+         "key": "Alt+Escape",
+         "configAction": "fast-switcher"
+        },
+        "source": "OVERVIEW_SOURCE_SHOWN_OUTPUT_WINDOWS",
+        "closing": "OVERVIEW_CLOSING_AT_ONCE",
+        "holdsModifiers": true,
+        "groupCause": "GROUP_SWITCH_CAUSE_EXPO",
+        "windowSource": "ACTIVATION_SOURCE_SWITCHER",
+        "nodes": [
+         {
+          "view": "OVERVIEW_VIEW_WINDOWS_IN_PLACE",
+          "forEach": true,
+          "tint": 9
+         }
+        ],
+        "frame": {
+         "code": "S0lSMQsAAAAAAAAAAAAAAAAIAAMAAAAAAAAAAADwP2ZmZmZmZuY/AAAAAAAAAAABAAVmcmFtZR8AAAADAAAAAAAAAAMAAQAAAAAAAwACAAAAAAADAAMAAAAAAAMABAAAAAAAAwAFAAAAAAADAAYAAAAAAAMABwAAAAAADQACAAcAAAALAAUAAwAAAAwACQAIAAAADAADAAgAAAALAAYABAAAAAwADAAIAAAADAAEAAgAAAAWAgAAAQAAAAEAAAAAAAAAAQABAAAAAAAoAA8AEAARAAEAAgAAAAAABAAAAAoAAAAEAAEAEwAAAAQAAgALAAAABAADABMAAAAEAAQADQAAAAQABQAOAAAABAAGABMAAAAEAAcAEwAAAAQACAAQAAAABAAJABAAAAAEAAoAEgAAAA==",
+         "inputs": [
+          {
+           "overview": "OVERVIEW_SYMBOL_INDEX"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_CHOICE"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_OUTPUT_WIDTH"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_LEFT"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_TOP"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_RIGHT"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_BOTTOM"
+          },
+          {
+           "overviewValue": 0
+          }
+         ]
+        },
+        "inputs": [
+         {
+          "release": {},
+          "action": {
+           "showWindow": {}
+          }
+         },
+         {
+          "key": "Escape",
+          "action": {
+           "step": 1
+          }
+         },
+         {
+          "key": "Shift+Escape",
+          "action": {
+           "step": -1
+          }
+         }
+        ],
+        "openAnimation": {
+         "none": {}
+        },
+        "modeValues": [
+         {
+          "target": {
+           "code": "S0lSMQEAAAIAAAAAAAEABnRhcmdldAQAAAADAAAAAAAAAAMAAQAAAAAACwAAAAEAAAAEAAAAAgAAAA==",
+           "inputs": [
+            {
+             "overview": "OVERVIEW_SYMBOL_ITEM_RIGHT"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_ITEM_LEFT"
+            }
+           ]
+          },
+          "animation": {
+           "none": {}
+          },
+          "precision": "EFFECT_PRECISION_PX"
+         }
+        ]
+       },
+       "defaultPackage": true,
+       "revision": 4018879233
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "refused": [],
+   "rejected": [],
+   "overviews": [
+    {
+     "declare": 1,
+     "revision": 1431571360,
+     "source": "GROUP_GRID",
+     "closing": "AFTER_MOTION",
+     "nodes": 1,
+     "for_each": 1,
+     "inputs": 26,
+     "mode_values": 2,
+     "item_values": 1,
+     "frame_inputs": [
+      "open",
+      "index",
+      "output_width",
+      "item_left",
+      "item_top",
+      "item_right",
+      "item_bottom",
+      "rows",
+      "columns",
+      "value:0",
+      "value:1",
+      "value:2"
+     ],
+     "drag": null,
+     "wheel": false,
+     "default_package": true
+    },
+    {
+     "declare": 2,
+     "revision": 3808620602,
+     "source": "GROUP_ROW",
+     "closing": "AFTER_MOTION_AND_ANSWER",
+     "nodes": 1,
+     "for_each": 1,
+     "inputs": 0,
+     "mode_values": 0,
+     "item_values": 0,
+     "frame_inputs": [
+      "open",
+      "index",
+      "count",
+      "drag_x",
+      "drag_y",
+      "wheel",
+      "output_width",
+      "output_height",
+      "config:effects.cube.zoom",
+      "config:effects.cube.light"
+     ],
+     "drag": "pages",
+     "wheel": true,
+     "default_package": true
+    },
+    {
+     "declare": 3,
+     "revision": 2207206653,
+     "source": "OUTPUT_WINDOWS",
+     "closing": "AT_ONCE",
+     "nodes": 1,
+     "for_each": 1,
+     "inputs": 3,
+     "mode_values": 2,
+     "item_values": 0,
+     "frame_inputs": [
+      "open",
+      "index",
+      "choice",
+      "choice_motion",
+      "output_width",
+      "item_left",
+      "item_top",
+      "item_right",
+      "item_bottom",
+      "value:0",
+      "value:1"
+     ],
+     "drag": null,
+     "wheel": false,
+     "default_package": true
+    },
+    {
+     "declare": 4,
+     "revision": 4018879233,
+     "source": "SHOWN_OUTPUT_WINDOWS",
+     "closing": "AT_ONCE",
+     "nodes": 1,
+     "for_each": 1,
+     "inputs": 3,
+     "mode_values": 1,
+     "item_values": 0,
+     "frame_inputs": [
+      "index",
+      "choice",
+      "output_width",
+      "item_left",
+      "item_top",
+      "item_right",
+      "item_bottom",
+      "value:0"
+     ],
+     "drag": null,
+     "wheel": false,
+     "default_package": true
+    }
+   ]
+  }
+ ],
+ "reference": [
+  {
+   "mode": 1,
+   "inputs": {
+    "open": 0,
+    "index": 5,
+    "count": 12,
+    "choice": 5,
+    "choice_motion": 5,
+    "drag_x": 0,
+    "drag_y": 0,
+    "wheel": 0,
+    "output_width": 1920,
+    "output_height": 1080,
+    "item_left": 0,
+    "item_top": 0,
+    "item_right": 1920,
+    "item_bottom": 1080,
+    "rows": 3,
+    "columns": 4,
+    "value:0": 721.25,
+    "value:1": 540,
+    "value:2": 1
+   },
+   "output_names": [
+    "Tile.M11",
+    "Tile.M12",
+    "Tile.M13",
+    "Tile.M21",
+    "Tile.M22",
+    "Tile.M23",
+    "Tile.M31",
+    "Tile.M32",
+    "Tile.M33",
+    "Light.Brightness",
+    "Light.Alpha"
+   ],
+   "outputs": [
+    1920.0000000000002,
+    0,
+    0,
+    0,
+    1080,
+    0,
+    0,
+    0,
+    1,
+    1,
+    1
+   ],
+   "targets": [
+    721.25,
+    540,
+    1
+   ]
+  },
+  {
+   "mode": 1,
+   "inputs": {
+    "open": 0.8664012364581768,
+    "index": 2,
+    "count": 12,
+    "choice": 5,
+    "choice_motion": 5,
+    "drag_x": 0,
+    "drag_y": 0,
+    "wheel": 0,
+    "output_width": 2880,
+    "output_height": 1620,
+    "item_left": 0,
+    "item_top": 0,
+    "item_right": 1920,
+    "item_bottom": 1080,
+    "rows": 3,
+    "columns": 4,
+    "value:0": 721.25,
+    "value:1": 540,
+    "value:2": 0.7
+   },
+   "output_names": [
+    "Tile.M11",
+    "Tile.M12",
+    "Tile.M13",
+    "Tile.M21",
+    "Tile.M22",
+    "Tile.M23",
+    "Tile.M31",
+    "Tile.M32",
+    "Tile.M33",
+    "Light.Brightness",
+    "Light.Alpha"
+   ],
+   "outputs": [
+    780.0931193603219,
+    0,
+    1501.5676268195177,
+    0,
+    438.80237964018113,
+    135.10994670314386,
+    0,
+    0,
+    1,
+    0.7,
+    1
+   ],
+   "targets": [
+    721.25,
+    540,
+    0.7
+   ]
+  },
+  {
+   "mode": 1,
+   "inputs": {
+    "open": 0.2547156418980254,
+    "index": 6,
+    "count": 12,
+    "choice": 6,
+    "choice_motion": 6,
+    "drag_x": 0,
+    "drag_y": 0,
+    "wheel": 0,
+    "output_width": 1920,
+    "output_height": 1080,
+    "item_left": 0,
+    "item_top": 0,
+    "item_right": 1920,
+    "item_bottom": 1080,
+    "rows": 3,
+    "columns": 4,
+    "value:0": 1077.1232809936928,
+    "value:1": 540,
+    "value:2": 1
+   },
+   "output_names": [
+    "Tile.M11",
+    "Tile.M12",
+    "Tile.M13",
+    "Tile.M21",
+    "Tile.M22",
+    "Tile.M23",
+    "Tile.M31",
+    "Tile.M32",
+    "Tile.M33",
+    "Light.Brightness",
+    "Light.Alpha"
+   ],
+   "outputs": [
+    1071.7938663293141,
+    0,
+    771.3410111811185,
+    0,
+    602.8840498102392,
+    238.55797509488048,
+    0,
+    0,
+    1,
+    1,
+    1
+   ],
+   "targets": [
+    1198.75,
+    540,
+    1
+   ]
+  },
+  {
+   "mode": 2,
+   "inputs": {
+    "open": 0,
+    "index": 0,
+    "count": 4,
+    "choice": 0,
+    "choice_motion": 0,
+    "drag_x": 0,
+    "drag_y": 0,
+    "wheel": 0,
+    "output_width": 3840,
+    "output_height": 2160,
+    "item_left": 0,
+    "item_top": 0,
+    "item_right": 1920,
+    "item_bottom": 1080,
+    "rows": 1,
+    "columns": 4,
+    "config:effects.cube.light": 1,
+    "config:effects.cube.zoom": 0.1
+   },
+   "output_names": [
+    "Face.M11",
+    "Face.M12",
+    "Face.M13",
+    "Face.M21",
+    "Face.M22",
+    "Face.M23",
+    "Face.M31",
+    "Face.M32",
+    "Face.M33",
+    "Light.Brightness",
+    "Light.Alpha",
+    "Depth"
+   ],
+   "outputs": [
+    3840,
+    0,
+    0,
+    0,
+    2160,
+    0,
+    0,
+    0,
+    1,
+    1,
+    1,
+    -0
+   ],
+   "targets": []
+  },
+  {
+   "mode": 2,
+   "inputs": {
+    "open": 1,
+    "index": 1,
+    "count": 4,
+    "choice": 0,
+    "choice_motion": 0,
+    "drag_x": 0.7,
+    "drag_y": 0.2,
+    "wheel": 0,
+    "output_width": 3840,
+    "output_height": 2160,
+    "item_left": 0,
+    "item_top": 0,
+    "item_right": 1920,
+    "item_bottom": 1080,
+    "rows": 1,
+    "columns": 4,
+    "config:effects.cube.light": 1,
+    "config:effects.cube.zoom": 0.1
+   },
+   "output_names": [
+    "Face.M11",
+    "Face.M12",
+    "Face.M13",
+    "Face.M21",
+    "Face.M22",
+    "Face.M23",
+    "Face.M31",
+    "Face.M32",
+    "Face.M33",
+    "Light.Brightness",
+    "Light.Alpha",
+    "Depth"
+   ],
+   "outputs": [
+    -354.16412003418657,
+    315.9994799727404,
+    6986.56296035534,
+    608.8022545494847,
+    2294.6935156217482,
+    1395.6967229548127,
+    1.10397489529091,
+    0.1645830624858023,
+    2.229775000662893,
+    -0.23957490747583182,
+    1,
+    4860.242350302419
+   ],
+   "targets": []
+  },
+  {
+   "mode": 2,
+   "inputs": {
+    "open": 0.1335987635418232,
+    "index": 3,
+    "count": 4,
+    "choice": 3,
+    "choice_motion": 0,
+    "drag_x": 1.494538643300884,
+    "drag_y": 0.2,
+    "wheel": -0.5,
+    "output_width": 3840,
+    "output_height": 2160,
+    "item_left": 0,
+    "item_top": 0,
+    "item_right": 1920,
+    "item_bottom": 1080,
+    "rows": 1,
+    "columns": 4,
+    "config:effects.cube.light": 0,
+    "config:effects.cube.zoom": 0.1
+   },
+   "output_names": [
+    "Face.M11",
+    "Face.M12",
+    "Face.M13",
+    "Face.M21",
+    "Face.M22",
+    "Face.M23",
+    "Face.M31",
+    "Face.M32",
+    "Face.M33",
+    "Light.Brightness",
+    "Light.Alpha",
+    "Depth"
+   ],
+   "outputs": [
+    3613.492295697649,
+    42.49484946736488,
+    67.22043073744362,
+    -113.3173528926755,
+    2183.1323378993166,
+    164.57562822325895,
+    -0.11216034589855427,
+    0.022132734097585875,
+    1.1082882282280027,
+    1,
+    1,
+    164.9786060171713
+   ],
+   "targets": []
+  },
+  {
+   "mode": 3,
+   "inputs": {
+    "open": 0.8664012364581768,
+    "index": 1,
+    "count": 5,
+    "choice": 1,
+    "choice_motion": 1,
+    "drag_x": 0,
+    "drag_y": 0,
+    "wheel": 0,
+    "output_width": 2000,
+    "output_height": 1000,
+    "item_left": 200,
+    "item_top": 100,
+    "item_right": 1400,
+    "item_bottom": 500,
+    "rows": 1,
+    "columns": 5,
+    "value:0": 2000,
+    "value:1": 1000
+   },
+   "output_names": [
+    "Card.M11",
+    "Card.M12",
+    "Card.M13",
+    "Card.M21",
+    "Card.M22",
+    "Card.M23",
+    "Card.M31",
+    "Card.M32",
+    "Card.M33",
+    "Light.Brightness",
+    "Light.Alpha",
+    "Depth"
+   ],
+   "outputs": [
+    600,
+    0,
+    700,
+    0,
+    200,
+    400,
+    0,
+    0,
+    1,
+    1,
+    0.8664012364581768,
+    0.0009765625
+   ],
+   "targets": [
+    1200,
+    400
+   ]
+  },
+  {
+   "mode": 3,
+   "inputs": {
+    "open": 1,
+    "index": 3,
+    "count": 5,
+    "choice": 1,
+    "choice_motion": 1.4,
+    "drag_x": 0,
+    "drag_y": 0,
+    "wheel": 0,
+    "output_width": 2000,
+    "output_height": 1000,
+    "item_left": 0,
+    "item_top": 0,
+    "item_right": 100,
+    "item_bottom": 50,
+    "rows": 1,
+    "columns": 5,
+    "value:0": 2000,
+    "value:1": 1000
+   },
+   "output_names": [
+    "Card.M11",
+    "Card.M12",
+    "Card.M13",
+    "Card.M21",
+    "Card.M22",
+    "Card.M23",
+    "Card.M31",
+    "Card.M32",
+    "Card.M33",
+    "Light.Brightness",
+    "Light.Alpha",
+    "Depth"
+   ],
+   "outputs": [
+    100,
+    0,
+    1942,
+    0,
+    50,
+    475,
+    0,
+    0,
+    1,
+    0.7,
+    1,
+    2.0029296875
+   ],
+   "targets": [
+    100,
+    50
+   ]
+  },
+  {
+   "mode": 3,
+   "inputs": {
+    "open": 1,
+    "index": 0,
+    "count": 5,
+    "choice": 2,
+    "choice_motion": 2,
+    "drag_x": 0,
+    "drag_y": 0,
+    "wheel": 0,
+    "output_width": 3000,
+    "output_height": 1500,
+    "item_left": 300,
+    "item_top": 20,
+    "item_right": 1100,
+    "item_bottom": 920,
+    "rows": 1,
+    "columns": 5,
+    "value:0": 2000,
+    "value:1": 1000
+   },
+   "output_names": [
+    "Card.M11",
+    "Card.M12",
+    "Card.M13",
+    "Card.M21",
+    "Card.M22",
+    "Card.M23",
+    "Card.M31",
+    "Card.M32",
+    "Card.M33",
+    "Light.Brightness",
+    "Light.Alpha",
+    "Depth"
+   ],
+   "outputs": [
+    533.3333333333333,
+    0,
+    -626.6666666666666,
+    0,
+    600,
+    450,
+    0,
+    0,
+    1,
+    0.7,
+    1,
+    2
+   ],
+   "targets": [
+    800,
+    900
+   ]
+  },
+  {
+   "mode": 4,
+   "inputs": {
+    "open": 1,
+    "index": 0,
+    "count": 3,
+    "choice": 0,
+    "choice_motion": 0,
+    "drag_x": 0,
+    "drag_y": 0,
+    "wheel": 0,
+    "output_width": 2400,
+    "output_height": 1350,
+    "item_left": 100,
+    "item_top": 40,
+    "item_right": 900,
+    "item_bottom": 640,
+    "rows": 1,
+    "columns": 3,
+    "value:0": 1920
+   },
+   "output_names": [
+    "Window.M11",
+    "Window.M12",
+    "Window.M13",
+    "Window.M21",
+    "Window.M22",
+    "Window.M23",
+    "Window.M31",
+    "Window.M32",
+    "Window.M33",
+    "Light.Brightness",
+    "Light.Alpha"
+   ],
+   "outputs": [
+    1000,
+    0,
+    125,
+    0,
+    750,
+    50,
+    0,
+    0,
+    1,
+    1,
+    1
+   ],
+   "targets": [
+    800
+   ]
+  },
+  {
+   "mode": 4,
+   "inputs": {
+    "open": 1,
+    "index": 2,
+    "count": 3,
+    "choice": 0,
+    "choice_motion": 0,
+    "drag_x": 0,
+    "drag_y": 0,
+    "wheel": 0,
+    "output_width": 2400,
+    "output_height": 1350,
+    "item_left": 0,
+    "item_top": 0,
+    "item_right": 1920,
+    "item_bottom": 1080,
+    "rows": 1,
+    "columns": 3,
+    "value:0": 1920
+   },
+   "output_names": [
+    "Window.M11",
+    "Window.M12",
+    "Window.M13",
+    "Window.M21",
+    "Window.M22",
+    "Window.M23",
+    "Window.M31",
+    "Window.M32",
+    "Window.M33",
+    "Light.Brightness",
+    "Light.Alpha"
+   ],
+   "outputs": [
+    2400,
+    0,
+    0,
+    0,
+    1350,
+    0,
+    0,
+    0,
+    1,
+    1,
+    0.7
+   ],
+   "targets": [
+    1920
+   ]
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The one source of the default policy: the skel's, which kokeWM copies into a user's
+         policy/ (m3-plan 4.5, K2), so that the built-in default and the copy are the same. -->
+    <Compile Include="../../data/skel/policy/Default.cs" Link="Default.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Koke.Policy.Sdk/Koke.Policy.Sdk.csproj" />
+    <ProjectReference Include="../Koke.Policy.Defaults/Koke.Policy.Defaults.csproj" />
+    <ProjectReference Include="../Koke.Policy.Host/Koke.Policy.Host.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,4093 @@
+kokeWM's patch of Smithay 24647fc8d00131eb7f388efed26e35ea316b0018 (see README.md).
+Apply from the root of a Smithay checkout at that revision: patch -p1 < kokewm.patch
+
+drm_syncobj: destroy the syncobj of a dropped timeline, release a
+buffer committed again only once it is no longer used, signal the
+release point of a commit dropped before it was applied, and release a
+commit replaced before it applied along with the buffer shown; xdg:
+let a popup's surface commit once its xdg_popup is gone, tell the
+decoration handler when a toplevel's decoration object is destroyed,
+configuring the one made after it again, and reject a positioner whose
+popup would leave 32-bit coordinates (xdg_wm_base.invalid_positioner)
+and place popups in 64-bit arithmetic; data_device: hand a drag's
+origin surface to the handler; renderer: let a renderer context be
+retired, so that surfaces drop its texture and commit mark at their
+next import; image_copy_capture: post duplicate_session on a second
+get_capture_session of a cursor session instead of panicking, free a
+cursor session and its capture session once both are gone, let a
+destroyed frame leave its session whether or not that is still listed,
+and send the failure of a frame whose session stopped before it was
+captured; security_context: post invalid_listen_fd on a listen_fd that
+is not a listening Unix stream socket; drm: switch VRR only where the
+kernel needs no modeset for it, changing nothing when it refuses;
+dmabuf: count the releases of a dmabuf's client buffer; compositor:
+list the states of a surface committed and not applied yet, release
+the buffers of those a destroyed surface had queued, and desynchronize
+a surface whose wl_subsurface is destroyed, applying what it queued
+(synchronized again once it is a subsurface again); drm compositor:
+let the stand-in of an element on an overlay plane clear what it
+claims of its damage, and export it; compositor: post bad_surface on
+a subsurface placed above or below itself, which could panic.
+The xdg_toplevel_icon handler bounds the candidate list, validates
+the scale, and ties destruction hooks to retained representations.
+Numbers a client sends that Smithay could not take no longer end the
+compositor: xdg: reject a negative xdg_positioner.set_parent_size
+(invalid_input); wlr_layer: reject a zwlr_layer_surface_v1.set_size
+past i32 (invalid_size); dmabuf: stop at invalid_dimensions instead of
+building a dmabuf of a negative or zero size, and add a plane's offset
+and stride in 64 bits; shm: stop after invalid_fd on a
+wl_shm_pool.resize to 0 or below; compositor: drop a wl_surface.damage
+of no or negative size; renderer: clip a surface's damage to the
+surface before the buffer transform, and map none for a surface shown
+at no size; output: make the zxdg_output_v1 of a gone output's
+wl_output inert; drm compositor: compute an element's plane
+destination on a turned output in 64 bits.
+
+1. An imported timeline (`DrmTimeline`) never destroyed its syncobj
+   handle on the import device: the handle stayed until the device was
+   closed, so a long session piles up handles in the kernel (Mesa
+   imports new timelines whenever it recreates a swapchain). The
+   device-specific part now destroys its handle when it is dropped,
+   which is when the last sync point of the timeline is gone. After
+   `invalidate()`, which destroys the handle itself, there is no device
+   left and the drop does nothing.
+
+2. When a client committed the same wl_buffer again with new sync
+   points, `RendererSurfaceState::update_buffer` kept the existing
+   `Buffer` (rightly: a new one would release the buffer still in use)
+   but left the new release point in the surface's cached state. The
+   next commit with sync points then signalled it in
+   `DrmSyncobjCachedState::merge_into`, before the renderer was done
+   with the buffer; with one release timeline per buffer, as the
+   protocol recommends, that also signals the buffer's earlier release
+   points. The `Buffer` now keeps the release points of all its commits
+   (the latest per timeline, which signals the earlier ones) and
+   signals them when it is dropped.
+
+3. A client may destroy a popup's xdg_popup and xdg_surface and keep
+   its wl_surface for a later popup, committing it in between: Qt
+   attaches a null buffer and commits for every tooltip and menu it
+   hides. The destroyed handler resets the role data, so the popup
+   pre-commit hook then found no parent, failed to find the popup to
+   post `NotConstructed` on, and logged "surface missing from known
+   popups" at the error level for a valid request. The hook now leaves
+   a surface without a live xdg_popup alone: it is unmapped, and there
+   is nothing to check.
+
+4. A commit still held by a blocker (a fifo barrier, a commit timer,
+   an acquire point) when its surface was destroyed, as when its
+   client goes, was dropped with the surface's queued states and its
+   release point never signalled: the buffer was never used, but the
+   client could wait for it forever (mpv's swapchain waits for a free
+   image in DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT, also once the compositor
+   has exited). The destruction hook signalled only the pending and
+   current points. `DrmSyncobjCachedState` now signals a release point
+   it still holds when it is dropped; the destruction hook takes the
+   points it signals, so none is signalled twice.
+
+5. Destroying a toplevel's zxdg_toplevel_decoration_v1 only dropped it
+   from the toplevel's data, and `XdgDecorationHandler` was not told:
+   a compositor had no way to switch the toplevel back to a mode
+   without server-side decorations at its next commit, as the
+   protocol's destroy request requires. The trait gets a default
+   method, `decoration_destroyed`, called when the client destroys the
+   decoration object. It is not called when the toplevel was destroyed
+   first (a protocol error that ends the client) or when the client
+   goes.
+
+   The destroy also clears `initial_decoration_configure_sent`, which
+   only an unmap or the toplevel's destruction cleared: a decoration
+   object made for the toplevel after its initial configure and before
+   its first buffer, as version 1 allows, got no configure when the
+   mode had not changed, and its client must not attach a buffer before
+   that configure. The flag is set only while a decoration object
+   exists, so clearing it on destroy tracks it per object.
+
+6. A commit replaced by a later one before either applied (a
+   synchronized subsurface committing twice before its parent does,
+   or commits held by a blocker) had its release point signalled at
+   once in `DrmSyncobjCachedState::merge_into`. Its buffer was never
+   used from that commit, but with one release timeline per buffer, as
+   the protocol recommends, the point also signals the earlier points
+   of that buffer: when the replaced commit attached the buffer shown,
+   the client could reuse it while the renderer still read it. The
+   state now keeps such points (the latest per timeline), and
+   `RendererSurfaceState::update_buffer` hands them to the `Buffer`
+   shown before the state applied (or, with none, to the one it
+   shows), which signals them once it is no longer used. A release
+   point left behind by a commit whose buffer was removed again before
+   it applied, or cannot be used, goes the same way instead of waiting
+   for the next commit with sync points. Dropping the state or
+   destroying the surface signals them.
+
+7. `wl_data_device.start_drag` names the surface the drag originates
+   from, on which the client must hold the implicit grab of the
+   serial, but only the serial was checked and the origin was dropped
+   (it was passed on only as the source of a drag without a data
+   source). `WaylandDndGrabHandler::dnd_requested` now gets the origin,
+   so that a compositor can check it against the grab's focus, as
+   wlroots and mutter do. This changes the method's signature.
+
+8. A surface keeps a texture and a commit mark per renderer context
+   that imported it (`RendererSurfaceState::{textures, renderer_seen}`).
+   A new buffer drops the textures only, and nothing but the surface's
+   destruction drops the commit marks, so a compositor that replaces
+   its renderer (after a GPU device loss) grows both maps by one entry
+   per surface and replacement, and the old textures stay alive until
+   the surface commits again; there was no public way to drop them.
+   `ContextId::retire` marks a context as gone for good, and
+   `import_surface` first drops the entries of retired contexts, so a
+   surface drawn again keeps the entries of the contexts in use only.
+   `RendererSurfaceState::renderer_context_count` tells how many
+   contexts a surface keeps entries for. `MemoryRenderBuffer`, which
+   has the same per-context maps, is left as it is.
+
+9. A second `get_capture_session` of an
+   ext_image_copy_capture_cursor_session_v1 returned without
+   initializing the new object and without a protocol error, so the
+   wayland backend panicked ("did not provide any object data") on the
+   compositor's side: any client that may capture could abort the
+   compositor. It now posts `duplicate_session`, as the protocol
+   requires, which ends the client.
+
+10. A cursor session's state held its capture session's resource
+    strongly, and that resource's data holds the cursor session's state,
+    so neither was ever freed, whether the client destroyed both or
+    disconnected; the active frame (its damage and buffer) stayed with
+    them. The cursor session now holds the capture session weakly. A
+    destroyed frame also left its session only if the compositor still
+    listed that session, so a frame made on the capture session of a
+    destroyed cursor session stayed active, and the next `create_frame`
+    was a `duplicate_frame` error; a frame now holds its session's state
+    weakly and leaves it directly.
+
+11. A frame whose session stopped (its source went) before the client
+    captured it recorded the failure, but `capture` then returned without
+    sending it, while the protocol requires a failed event for a failed
+    capture. `capture` now sends the recorded failure. A frame made on a
+    session that has already stopped fails as `stopped` from the start
+    (it failed as `buffer_constraints` before, the session's constraints
+    being gone).
+
+12. `create_listener` turned any fd into a `UnixListener` unchecked. A
+    pipe's read end, a connected socket or a socket that was never
+    listened on made the listener source's `accept` fail with ENOTSOCK
+    or EINVAL once the fd was ready to read (at once for an unconnected
+    socket), and calloop returned that error from the compositor's
+    event loop. The protocol requires a listening socket and has
+    `invalid_listen_fd` for it: `create_listener` now checks that the
+    fd is a Unix stream socket that is listening (`getsockname`,
+    `SO_TYPE`, `SO_ACCEPTCONN`) and posts that error on the manager
+    otherwise, leaving the new object uninitialized as for 9.
+
+13. `use_vrr` tries the VRR change in a TEST_ONLY commit without
+    ALLOW_MODESET only while nothing else is pending, and when the
+    kernel refuses it, it tests and takes the change with ALLOW_MODESET:
+    the next commit is a modeset, which blanks the screen for seconds on
+    some hardware. A compositor that turns VRR on and off with its
+    content (a fullscreen game or video) needs a switch that is never a
+    modeset and that changes nothing when the kernel refuses it. When
+    the test without a modeset passes, `use_vrr` also sets the current
+    state, which the kernel has not taken yet.
+    `DrmSurface::try_vrr_without_modeset` (and the same entry of
+    `DrmCompositor`) makes only a TEST_ONLY commit without ALLOW_MODESET
+    of the CRTC's properties (ACTIVE and VRR_ENABLED; no mode, no plane)
+    on its current state, and returns a `VrrTry`: `Prepared` (the value
+    is pending), `Refused` (EINVAL; nothing changed) or `Busy` (other
+    changes wait for a commit; nothing tested). Asking for the value
+    already pending, or the current one, tests nothing; other errnos
+    are errors, changing nothing either. A prepared value does not make
+    `commit_pending` true: the next page flip writes it, and it becomes
+    the current one once the flip (or a commit) is taken; a page flip or
+    commit that fails puts it back, and so do `reset_state` and `clear`
+    before one carried it. `use_vrr` setting the pending value drops the
+    mark. While a prepared value waits (`DrmSurface::vrr_change_pending`),
+    `DrmCompositor::render_frame` returns no empty frame and skips no
+    cursor-only update for SKIP_CURSOR_ONLY_UPDATES, so that the page
+    flip carries it on a still screen too; `try_vrr_without_modeset` is
+    therefore called before `render_frame`. A page flip and a commit
+    build their request, test it (a commit) and make it in one carry
+    that settles the prepared value whichever step fails, building the
+    request included. The rule is six private functions on the current
+    and pending states, which the unit tests drive with fake TEST_ONLY
+    commits and carries.
+
+14. A compositor could not tell a client buffer it released from one it
+    still holds: `wl_buffer.release` is sent from four places (a
+    renderer state letting go of the buffer it showed, a commit replaced
+    before it applied, and a surface's destruction for its current and
+    pending buffers), none of which tells the compositor, so a client
+    that keeps released buffers and buffers that are never released look
+    alike. Every release now goes through one function,
+    `wayland::buffer::release`, which counts it in the buffer's dmabuf if
+    it is one: `Dmabuf::releases` is that count, and a compositor that
+    keeps the count at a commit of the buffer tells whether it was
+    released since. `CachedState::queued` lists, read only, the states
+    committed and not applied yet (held by a blocker, or waiting for the
+    commit of the parent of a synchronized subsurface), so that a
+    compositor can count the buffers they hold.
+
+15. A surface destroyed with states committed and not applied yet (held
+    by a blocker, or waiting for the commit of the parent of a
+    synchronized subsurface) dropped them without releasing their
+    buffers: only its current and pending buffers were released, so a
+    client that waits for the release of such a buffer never got it.
+    The destruction now releases the buffer of each queued state once
+    (`CachedState::drain_queued`), skipping one released for the current
+    or pending state just before, one queued twice, and the buffer the
+    renderer state shows: that one is released once by its last user
+    (the renderer state as the destruction hooks drop it, or a frame
+    still in flight), not while the GPU or a scanout may still read it.
+
+16. The wl_subsurface destructor left the surface synchronized (it
+    stored `sync = true`) and without a parent. A surface kept after its
+    wl_subsurface is destroyed, as a client may keep one to make it a
+    subsurface again later, so queued every later commit in a pending
+    transaction that no parent commit would take: never applied, its
+    buffers never released. A surface of no parent is desynchronized
+    ("the main surface can be thought to be always in desynchronized
+    mode"), and wl_surface.commit turns the synchronized updates of a
+    surface that becomes effectively desynchronized into desynchronized
+    ones. The destroy request now unsets the parent, stores
+    `sync = false` and puts the surface's pending transaction in its
+    client's queue as a desynchronized commit does, applying what is
+    ready (`apply_desynchronized`, sharing `queue_pending_transaction`
+    with `commit`). The destructor, which also runs when the client
+    disconnects and then applies nothing, stores `false` as well and
+    still resets the position, after that apply. A surface destroyed
+    before its wl_subsurface took its queue along (15), and the request
+    then leaves it alone. `get_subsurface` stores `sync = true` once the
+    state exists, so that a surface made a subsurface again starts
+    synchronized, as a new subsurface does. Effectively desynchronized
+    children of such a surface keep what they queued until their own
+    next commit, as after `set_desync`.
+
+17. `DrmCompositor::render_frame` puts an `OverlayPlaneElement` in
+    front of the primary plane's elements for each element that an
+    overlay plane above the primary shows. It carries the element's
+    opaque regions, so that the damage tracker draws nothing behind it
+    there, and its draw drew nothing either: those pixels of the
+    primary plane's buffer kept whatever they held, which a renderer
+    that checks that a frame draws every pixel it must repair (after
+    its contents were lost, say) cannot accept. The stand-in now
+    clears to transparent the parts of its damage within the opaque
+    regions it is drawn with (those the tracker passes: clipped to the
+    output, and trimmed by a framebuffer effect behind it), offset by
+    its destination as `HolepunchRenderElement` does, and skips an
+    empty clear. It does not clear the rest of its damage: its geometry
+    is the bounding box of the regions, and the elements behind it
+    were drawn in the parts of the box outside them. The plane hides
+    the cleared pixels. The type is exported, hidden from the
+    documentation and with a `Debug` implementation and documentation
+    of its own, so that a compositor can draw the stand-ins this one
+    draws when it models the primary plane's render in its tests.
+
+18. `wl_subsurface.place_above` and `place_below` took the subsurface's
+    own surface as the reference: `PrivateSurfaceData::reorder` checked
+    only that the reference is in the parent's stack (the parent and its
+    children), and the subsurface is in it too. Placed above itself
+    while top-most, the subsurface was taken from the stack and inserted
+    past its end, a panic that any client could cause to end the
+    compositor; otherwise it moved above the next entry of the stack (a
+    sibling or the parent), or, placed below itself, stayed. The
+    reference must be a sibling or the parent ("Using any other surface,
+    including this sub-surface, will cause a protocol error"): `reorder`
+    now fails when the reference is the subsurface itself, so that the
+    request handlers post `bad_surface`, as for any other surface that
+    is neither.
+
+19. `xdg_toplevel_icon_v1` stops handling requests that would modify a
+    frozen icon or add a nonpositive scale. It keeps at most 64 buffer
+    candidates per icon, while a later buffer at the same size and
+    scale can still replace a retained candidate. The cap applies
+    before installing a destruction hook. Each hook refers weakly to
+    its icon and is tracked by both buffer and scale, so replacing one
+    representation leaves the hooks for other scales intact. The
+    handler documentation explains how to clear pending resource
+    handles after copying an icon into compositor-owned storage.
+
+20. `XdgActivationState::forget_surface`: the tokens made with a
+    surface forget it once it is destroyed, and stay known until the
+    compositor removes them, as wlroots keeps a token whose surface
+    goes. A compositor had only `retain_tokens`, which hands out each
+    token's data immutably, so it could only drop such tokens (a
+    notification daemon destroys its surface right after the click it
+    asked a token with, and the application's activation with that
+    token then found none) or keep their `WlSurface` handles, and the
+    surfaces' data with them, alive.
+
+21. `XdgActivationHandler::unknown_token_activation`: an activation
+    request with a token that is not known (never created, or removed
+    already) reached no handler, so a compositor could not tell it
+    from nothing happening. The handler gets a provided method, called
+    with the surface whose activation was requested; the default does
+    nothing. The diff of `src/wayland/xdg_activation/mod.rs` carries
+    20 and 21.
+
+22. A positioner could put its popup, or its anchor point, outside
+    32-bit coordinates (an anchor rectangle at the edge of i32, an
+    offset of i32::MAX), and the positioner's sums in
+    `get_anchor_point`, `get_geometry` and `compute_offsets` overflowed:
+    under overflow checks, `xdg_surface.get_popup` panicked before any
+    handler ran, and so did a compositor placing such a popup with
+    `get_unconstrained_geometry`, or a flip or slide near those edges.
+    `PositionerState::try_geometry` computes the anchor point and the
+    geometry in 64-bit coordinates and is `None` when either leaves
+    32-bit ones; `get_popup` and `xdg_popup.reposition` post
+    `xdg_wm_base.invalid_positioner` for such a positioner, before the
+    role is given or the handler is called. `get_anchor_point` and
+    `get_geometry` compute in 64-bit coordinates and clamp into 32-bit
+    ones; `get_unconstrained_geometry` adjusts in 64-bit coordinates,
+    takes no flip that would leave them, and clamps its result inside
+    them, keeping its size (a popup slid to a target at their edge).
+    The diff of `src/wayland/shell/xdg/mod.rs` carries 3, the doc line
+    of 5, and 22.
+
+23. Numbers a client sends could end the compositor inside Smithay:
+    under the overflow checks and debug assertions a session build
+    keeps (`Size::new` and `Point::to_size` assert sizes that are not
+    negative), or in any build (an unwrap). Each request now refuses
+    them with the protocol error that fits, or, where its protocol has
+    none, takes them as harmless.
+
+    `xdg_positioner.set_parent_size` with a negative width or height
+    posts `invalid_input` (0 is accepted); the parent size is stored
+    and read nowhere. `zwlr_layer_surface_v1.set_size` (two u32) past
+    i32::MAX posts `invalid_size` before it is stored; it was cast to
+    a negative i32. `zwp_linux_buffer_params_v1.create` and
+    `create_immed` return after the `invalid_dimensions` they post for
+    a width or height under 1 instead of building a dmabuf of that
+    size, and a plane's offset and stride are added in 64 bits for the
+    `out_of_bounds` check. `wl_shm_pool.resize` to 0 or below returns
+    after the `invalid_fd` it posts instead of remapping the pool to
+    that size.
+
+    `wl_surface.damage` of a width or height of 0 or below damages
+    nothing (the request has no error; `damage_buffer` already dropped
+    negative sizes). `RendererSurfaceState::update_buffer` maps a
+    surface damage through `SurfaceView::damage_to_buffer`, which
+    clips it to the surface before it is rounded to whole units and
+    before the buffer transform: damage far outside the surface of a
+    turned or flipped buffer overflowed in
+    `Transform::transform_rect_in`, and the rounding of damage reaching
+    in from below i32 saturated and lost its part on the surface (as
+    the scaling lost a whole surface's damage of such a buffer at a
+    scale of 2 or more). A buffer whose size is no multiple
+    of its scale (wl_surface's invalid_size, not posted) so gets no
+    surface damage in its last partial column and row, outside the
+    view's source. A surface shown at no size (a viewport source under
+    a unit wide or high with no destination, or a buffer smaller than
+    its scale) maps no damage: its zero scale made a damage of no size
+    a negative rectangle.
+
+    `zxdg_output_manager_v1.get_xdg_output` on the wl_output of an
+    output that is gone (its global removed while the client kept the
+    resource) unwrapped the missing `Output`; that xdg_output is now
+    inert and told nothing, as wlroots does. `DrmCompositor` computes
+    where an element is on a turned output's planes
+    (`plane_destination`) in 64 bits: an element reaching into the
+    output from far outside it (a client's subsurface placed there)
+    overflowed though where it lands fits; one that lands outside
+    32-bit coordinates is not put on a plane.
+
+    The diff of `src/backend/renderer/utils/wayland.rs` carries 2, 6,
+    8, 14 and 23, that of `src/wayland/compositor/handlers.rs` 14, 16
+    and 23, and that of `src/backend/drm/compositor/mod.rs` 13, 17 and
+    23.
+
+--- a/src/wayland/drm_syncobj/sync_point.rs
++++ b/src/wayland/drm_syncobj/sync_point.rs
+@@ -71,6 +71,14 @@
+     }
+ }
+ 
++impl Drop for DrmTimelineDeviceSpecific {
++    fn drop(&mut self) {
++        if let Some(device) = self.device.upgrade() {
++            let _ = device.destroy_syncobj(self.syncobj);
++        }
++    }
++}
++
+ /// DRM timeline syncobj
+ #[derive(Clone, Debug)]
+ pub struct DrmTimeline(pub(super) Arc<DrmTimelineInner>);
+--- a/src/backend/renderer/utils/wayland.rs
++++ b/src/backend/renderer/utils/wayland.rs
+@@ -61,16 +61,51 @@
+     buffer: WlBuffer,
+     #[cfg(feature = "backend_drm")]
+     acquire_point: Option<DrmSyncPoint>,
++    /// Release points of the commits of this buffer, the latest one per timeline
+     #[cfg(feature = "backend_drm")]
+-    release_point: Option<DrmSyncPoint>,
++    release_points: Mutex<Vec<DrmSyncPoint>>,
++}
++
++impl InnerBuffer {
++    /// Adds the release point of another commit of this buffer
++    ///
++    /// Signaling a point signals every earlier point of its timeline,
++    /// so only the latest point per timeline is kept.
++    #[cfg(feature = "backend_drm")]
++    fn add_release_point(&self, release_point: DrmSyncPoint) {
++        let mut release_points = self.release_points.lock().unwrap();
++        match release_points
++            .iter_mut()
++            .find(|point| point.timeline() == release_point.timeline())
++        {
++            Some(point) if point.point() >= release_point.point() => {}
++            Some(point) => *point = release_point,
++            None => release_points.push(release_point),
++        }
++    }
++}
++
++/// Signals `release_points` once `buffer` is no longer used, or at once without one
++#[cfg(feature = "backend_drm")]
++fn release_with(buffer: Option<&Buffer>, release_points: impl IntoIterator<Item = DrmSyncPoint>) {
++    for release_point in release_points {
++        match buffer {
++            Some(buffer) => buffer.inner.add_release_point(release_point),
++            None => {
++                if let Err(err) = release_point.signal() {
++                    tracing::error!("Failed to signal syncobj release point: {}", err);
++                }
++            }
++        }
++    }
+ }
+ 
+ impl Drop for InnerBuffer {
+     #[inline]
+     fn drop(&mut self) {
+-        self.buffer.release();
++        crate::wayland::buffer::release(&self.buffer);
+         #[cfg(feature = "backend_drm")]
+-        if let Some(release_point) = &self.release_point {
++        for release_point in self.release_points.get_mut().unwrap().iter() {
+             if let Err(err) = release_point.signal() {
+                 tracing::error!("Failed to signal syncobj release point: {}", err);
+             }
+@@ -93,7 +128,7 @@
+                 #[cfg(feature = "backend_drm")]
+                 acquire_point: None,
+                 #[cfg(feature = "backend_drm")]
+-                release_point: None,
++                release_points: Mutex::new(Vec::new()),
+             }),
+         }
+     }
+@@ -105,7 +140,7 @@
+             inner: Arc::new(InnerBuffer {
+                 buffer,
+                 acquire_point: Some(acquire_point),
+-                release_point: Some(release_point),
++                release_points: Mutex::new(vec![release_point]),
+             }),
+         }
+     }
+@@ -151,11 +186,22 @@
+         let mut guard = states.cached_state.get::<SurfaceAttributes>();
+         let attrs = guard.current();
+ 
++        // Release points of commits that never got to show their buffer: those a later commit
++        // replaced before they applied, and that of a commit whose buffer is removed again or
++        // cannot be used (see `DrmSyncobjCachedState::superseded_release_points`)
++        #[cfg(feature = "backend_drm")]
++        let superseded = std::mem::take(&mut syncobj_state.superseded_release_points);
++
+         let new_buffer = matches!(attrs.buffer, Some(BufferAssignment::NewBuffer(_)));
+         match attrs.buffer.take() {
+             Some(BufferAssignment::NewBuffer(buffer)) => {
+                 self.buffer_dimensions = buffer_dimensions(&buffer);
+                 if self.buffer_dimensions.is_none() {
++                    #[cfg(feature = "backend_drm")]
++                    release_with(
++                        self.buffer.as_ref(),
++                        superseded.into_iter().chain(syncobj_state.release_point.take()),
++                    );
+                     // This results in us rendering nothing (can happen e.g. for failed egl-buffer-calls),
+                     // but it is better than crashing the compositor for a bad buffer
+                     self.reset();
+@@ -165,6 +211,8 @@
+                 self.buffer_scale = attrs.buffer_scale;
+                 self.buffer_transform = attrs.buffer_transform.into();
+ 
++                #[cfg(feature = "backend_drm")]
++                let shown_before = self.buffer.clone();
+                 if !self.buffer.as_ref().is_some_and(|b| b == buffer) {
+                     self.buffer = Some(Buffer {
+                         inner: Arc::new(InnerBuffer {
+@@ -172,18 +220,38 @@
+                             #[cfg(feature = "backend_drm")]
+                             acquire_point: syncobj_state.acquire_point.take(),
+                             #[cfg(feature = "backend_drm")]
+-                            release_point: syncobj_state.release_point.take(),
++                            release_points: Mutex::new(
++                                syncobj_state.release_point.take().into_iter().collect(),
++                            ),
+                         }),
+                     });
+                 }
++                // The same buffer committed again with new sync points keeps its `Buffer`,
++                // which also signals the new release point once it is no longer used.
++                #[cfg(feature = "backend_drm")]
++                if let (Some(current), Some(release_point)) =
++                    (self.buffer.as_ref(), syncobj_state.release_point.take())
++                {
++                    current.inner.add_release_point(release_point);
++                }
++                #[cfg(feature = "backend_drm")]
++                release_with(shown_before.as_ref().or(self.buffer.as_ref()), superseded);
+ 
+                 self.textures.clear();
+             }
+             Some(BufferAssignment::Removed) => {
++                #[cfg(feature = "backend_drm")]
++                release_with(
++                    self.buffer.as_ref(),
++                    superseded.into_iter().chain(syncobj_state.release_point.take()),
++                );
+                 self.reset();
+                 return;
+             }
+-            None => {}
++            None => {
++                #[cfg(feature = "backend_drm")]
++                release_with(self.buffer.as_ref(), superseded);
++            }
+         };
+ 
+         let Some(buffer_dimensions) = self.buffer_dimensions else {
+@@ -200,11 +268,12 @@
+             let buffer_damage = attrs.damage.drain(..).flat_map(|dmg| {
+                 match dmg {
+                     Damage::Buffer(rect) => rect,
+-                    Damage::Surface(rect) => surface_view.rect_to_local(rect).to_i32_up().to_buffer(
++                    Damage::Surface(rect) => surface_view.damage_to_buffer(
++                        rect,
++                        surface_size,
+                         self.buffer_scale,
+                         self.buffer_transform,
+-                        &surface_size,
+-                    ),
++                    )?,
+                 }
+                 .intersection(Rectangle::from_size(buffer_dimensions))
+             });
+@@ -325,6 +394,24 @@
+         self.textures.get(&id.erased()).and_then(|e| e.downcast_ref())
+     }
+ 
++    /// The number of renderer contexts this surface keeps a texture or a commit mark for.
++    ///
++    /// Those of a retired context ([`ContextId::retire`]) are counted until the surface's
++    /// next import.
++    pub fn renderer_context_count(&self) -> usize {
++        let only_seen = self
++            .renderer_seen
++            .keys()
++            .filter(|id| !self.textures.contains_key(*id))
++            .count();
++        self.textures.len() + only_seen
++    }
++
++    fn prune_retired_contexts(&mut self) {
++        self.textures.retain(|id, _| !id.is_retired());
++        self.renderer_seen.retain(|id, _| !id.is_retired());
++    }
++
+     /// Gets the opaque regions of this surface
+     pub fn opaque_regions(&self) -> Option<&[Rectangle<i32, Logical>]> {
+         // If the surface is unmapped there can be no opaque regions
+@@ -466,6 +553,29 @@
+             self.dst.h as f64 / self.src.size.h,
+         ))
+     }
++
++    /// Where the surface damage `rect` lands in a buffer of `surface_size` in logical
++    /// coordinates, under `buffer_scale` and `buffer_transform`: the part of it on the
++    /// buffer, or `None` if there is none or the surface is shown at no size
++    fn damage_to_buffer(
++        &self,
++        rect: Rectangle<i32, Logical>,
++        surface_size: Size<i32, Logical>,
++        buffer_scale: i32,
++        buffer_transform: Transform,
++    ) -> Option<Rectangle<i32, BufferCoord>> {
++        // A zero scale makes the local rectangle of a damage of no size a negative one
++        if self.dst.is_empty() {
++            return None;
++        }
++        // Clipped first, before it is rounded to whole units: a rectangle far outside the
++        // surface saturates i32 in the rounding and overflows it in the transform
++        let local = self
++            .rect_to_local(rect)
++            .intersection(Rectangle::from_size(surface_size.to_f64()))?
++            .to_i32_up();
++        Some(local.to_buffer(buffer_scale, buffer_transform, &surface_size))
++    }
+ }
+ 
+ /// Access the buffer related states associated to this surface
+@@ -501,6 +611,7 @@
+         let context_id = renderer.context_id().erased();
+         let mut data_ref = data.lock().unwrap();
+         let data = &mut *data_ref;
++        data.prune_retired_contexts();
+ 
+         let last_commit = data.renderer_seen.get(&context_id);
+         let buffer_damage = data.damage_since(last_commit.copied());
+@@ -684,3 +795,312 @@
+ 
+     Ok(Some(render_damage))
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const TRANSFORMS: [Transform; 8] = [
++        Transform::Normal,
++        Transform::_90,
++        Transform::_180,
++        Transform::_270,
++        Transform::Flipped,
++        Transform::Flipped90,
++        Transform::Flipped180,
++        Transform::Flipped270,
++    ];
++
++    /// The view of a surface of `size` with no viewport
++    fn plain(size: Size<i32, Logical>) -> SurfaceView {
++        SurfaceView {
++            src: Rectangle::from_size(size.to_f64()),
++            dst: size,
++            offset: Point::default(),
++        }
++    }
++
++    /// The view of a surface whose viewport shows a part of it scaled
++    fn scaled() -> SurfaceView {
++        SurfaceView {
++            src: Rectangle::new((4.5, 2.25).into(), (20.5, 30.0).into()),
++            dst: (41, 15).into(),
++            offset: Point::default(),
++        }
++    }
++
++    fn rect<Kind>([x, y, w, h]: [i32; 4]) -> Rectangle<i32, Kind> {
++        Rectangle::new((x, y).into(), (w, h).into())
++    }
++
++    /// The buffer damage of the surface damage `damage`, as `update_buffer` keeps it
++    fn mapped(
++        view: SurfaceView,
++        damage: [i32; 4],
++        buffer: Size<i32, BufferCoord>,
++        scale: i32,
++        transform: Transform,
++    ) -> Option<Rectangle<i32, BufferCoord>> {
++        let surface_size = buffer.to_logical(scale, transform);
++        view.damage_to_buffer(rect(damage), surface_size, scale, transform)?
++            .intersection(Rectangle::from_size(buffer))
++    }
++
++    /// The buffer damage of the surface damage `damage` as 24647fc mapped it
++    fn upstream(
++        view: SurfaceView,
++        damage: [i32; 4],
++        buffer: Size<i32, BufferCoord>,
++        scale: i32,
++        transform: Transform,
++    ) -> Option<Rectangle<i32, BufferCoord>> {
++        let surface_size = buffer.to_logical(scale, transform);
++        view.rect_to_local(rect(damage))
++            .to_i32_up()
++            .to_buffer(scale, transform, &surface_size)
++            .intersection(Rectangle::from_size(buffer))
++    }
++
++    /// The buffer damage of the surface damage `damage` computed in 64 bits, where nothing
++    /// saturates: the local rectangle rounded out to whole units, clipped to the surface, then
++    /// transformed and scaled
++    fn exact(
++        view: SurfaceView,
++        damage: [i32; 4],
++        buffer: Size<i32, BufferCoord>,
++        scale: i32,
++        transform: Transform,
++    ) -> Option<Rectangle<i32, BufferCoord>> {
++        let wide = |s: Size<i32, Logical>| Size::<i64, Logical>::from((i64::from(s.w), i64::from(s.h)));
++        let surface = wide(buffer.to_logical(scale, transform));
++        let local = view.rect_to_local(rect::<Logical>(damage));
++        let start = (local.loc.x.floor() as i64, local.loc.y.floor() as i64);
++        let end = (
++            (local.loc.x + local.size.w).ceil() as i64,
++            (local.loc.y + local.size.h).ceil() as i64,
++        );
++        let mapped = Rectangle::<i64, Logical>::from_extremities(start, end)
++            .intersection(Rectangle::from_size(surface))?
++            .to_buffer(i64::from(scale), transform, &surface);
++        let narrow = |v: i64| i32::try_from(v).ok();
++        Some(Rectangle::new(
++            (narrow(mapped.loc.x)?, narrow(mapped.loc.y)?).into(),
++            (narrow(mapped.size.w)?, narrow(mapped.size.h)?).into(),
++        ))
++    }
++
++    /// The buffers, with their scale, the tables run over
++    fn buffers() -> [(Size<i32, BufferCoord>, i32); 2] {
++        [((64, 48).into(), 1), ((128, 96).into(), 2)]
++    }
++
++    /// Damage inside and around the surface maps as before, by hand for one rectangle under
++    /// each transform, and as 24647fc mapped it for a table of rectangles, buffers, scales and
++    /// views
++    #[test]
++    fn ordinary_damage_maps_as_before() {
++        let buffer: Size<i32, BufferCoord> = Size::from((64, 48));
++        for (transform, expected) in [
++            (Transform::Normal, [1, 2, 3, 4]),
++            (Transform::_90, [58, 1, 4, 3]),
++            (Transform::_180, [60, 42, 3, 4]),
++            (Transform::_270, [2, 44, 4, 3]),
++            (Transform::Flipped, [60, 2, 3, 4]),
++            (Transform::Flipped90, [58, 44, 4, 3]),
++            (Transform::Flipped180, [1, 42, 3, 4]),
++            (Transform::Flipped270, [2, 1, 4, 3]),
++        ] {
++            let view = plain(buffer.to_logical(1, transform));
++            assert_eq!(
++                mapped(view, [1, 2, 3, 4], buffer, 1, transform),
++                Some(rect(expected)),
++                "{transform:?}"
++            );
++        }
++
++        let edges = [-70, -5, 0, 3, 30, 45, 60, 70];
++        let extents = [1, 7, 100];
++        for (buffer, scale) in buffers() {
++            for transform in TRANSFORMS {
++                for view in [plain(buffer.to_logical(scale, transform)), scaled()] {
++                    for x in edges {
++                        for w in extents {
++                            for y in edges {
++                                for h in extents {
++                                    let damage = [x, y, w, h];
++                                    assert_eq!(
++                                        mapped(view, damage, buffer, scale, transform),
++                                        upstream(view, damage, buffer, scale, transform),
++                                        "{damage:?} {buffer:?} {scale} {transform:?} {view:?}"
++                                    );
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    /// Damage far outside a transformed surface, which overflowed in the transform, maps to
++    /// the part of the surface it covers, or to none: by hand for two rectangles reaching
++    /// into the surface from far away, then as computed in 64 bits for a table of extreme ones
++    #[test]
++    fn damage_far_outside_the_surface_maps_inside_the_buffer() {
++        let buffer: Size<i32, BufferCoord> = Size::from((64, 48));
++        let from_far_left = [i32::MIN + 10, 20, i32::MAX, 1];
++        let from_far_up = [30, i32::MIN + 10, 1, i32::MAX];
++        for (transform, left, up) in [
++            (Transform::_90, [43, 0, 1, 9], [55, 30, 9, 1]),
++            (Transform::_180, [55, 27, 9, 1], [33, 39, 1, 9]),
++            (Transform::_270, [20, 39, 1, 9], [0, 17, 9, 1]),
++            (Transform::Flipped, [55, 20, 9, 1], [33, 0, 1, 9]),
++            (Transform::Flipped90, [43, 39, 1, 9], [55, 17, 9, 1]),
++            (Transform::Flipped180, [0, 27, 9, 1], [30, 39, 1, 9]),
++            (Transform::Flipped270, [20, 0, 1, 9], [0, 30, 9, 1]),
++            (Transform::Normal, [0, 20, 9, 1], [30, 0, 1, 9]),
++        ] {
++            let view = plain(buffer.to_logical(1, transform));
++            assert_eq!(
++                mapped(view, from_far_left, buffer, 1, transform),
++                Some(rect(left)),
++                "{transform:?}"
++            );
++            assert_eq!(
++                mapped(view, from_far_up, buffer, 1, transform),
++                Some(rect(up)),
++                "{transform:?}"
++            );
++        }
++
++        let edges = [i32::MIN, i32::MIN + 10, -1, 0, 5, i32::MAX - 1, i32::MAX];
++        let extents = [1, 9, i32::MAX];
++        for (buffer, scale) in buffers() {
++            for transform in TRANSFORMS {
++                for view in [plain(buffer.to_logical(scale, transform)), scaled()] {
++                    for x in edges {
++                        for w in extents {
++                            for y in edges {
++                                for h in extents {
++                                    let damage = [x, y, w, h];
++                                    assert_eq!(
++                                        mapped(view, damage, buffer, scale, transform),
++                                        exact(view, damage, buffer, scale, transform),
++                                        "{damage:?} {buffer:?} {scale} {transform:?} {view:?}"
++                                    );
++                                }
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++
++    /// Damage reaching into a surface from far outside it under a viewport that shows more of
++    /// its buffer than its size, whose start in the buffer is below i32, keeps its part on the
++    /// surface: it is clipped before it is rounded to whole units, where its start saturated
++    /// and the part was lost
++    #[test]
++    fn damage_reaching_in_from_far_under_a_shrinking_viewport_keeps_its_part_on_the_surface() {
++        let tenfold = SurfaceView {
++            src: Rectangle::from_size((1000.0, 1000.0).into()),
++            dst: (100, 100).into(),
++            offset: Point::default(),
++        };
++        for (view, damage, buffer, expected) in [
++            (scaled(), [0, i32::MIN + 10, 9, i32::MAX], (64, 48), [4, 0, 5, 21]),
++            (
++                tenfold,
++                [-300_000_000, 0, 300_000_050, 10],
++                (1000, 1000),
++                [0, 0, 500, 100],
++            ),
++        ] {
++            assert_eq!(
++                mapped(view, damage, buffer.into(), 1, Transform::Normal),
++                Some(rect(expected)),
++                "{damage:?} {view:?}"
++            );
++        }
++    }
++
++    /// The whole surface damaged as clients do (0, 0, i32::MAX, i32::MAX) is the whole buffer
++    /// under every transform and scale; under a viewport, the buffer from its source's start on
++    #[test]
++    fn the_whole_surface_damaged_is_the_whole_buffer() {
++        let whole = [0, 0, i32::MAX, i32::MAX];
++        for (buffer, scale) in buffers() {
++            for transform in TRANSFORMS {
++                let view = plain(buffer.to_logical(scale, transform));
++                assert_eq!(
++                    mapped(view, whole, buffer, scale, transform),
++                    Some(Rectangle::from_size(buffer)),
++                    "{buffer:?} {scale} {transform:?}"
++                );
++            }
++        }
++        assert_eq!(
++            mapped(scaled(), whole, (64, 48).into(), 1, Transform::Normal),
++            Some(rect([4, 2, 60, 46]))
++        );
++    }
++
++    /// A surface shown at no size (a viewport source under a unit wide or high and no
++    /// destination, or a buffer smaller than its scale) maps no damage: its scale is zero,
++    /// where a damage of no size and a positive offset reached the negative `Size` assert
++    #[test]
++    fn a_surface_shown_at_no_size_has_no_damage() {
++        let half = SurfaceView {
++            src: Rectangle::new((0.0, 0.0).into(), (0.5, 0.5).into()),
++            dst: (0, 0).into(),
++            offset: Point::default(),
++        };
++        let half_wide = SurfaceView {
++            src: Rectangle::new((0.0, 0.0).into(), (0.5, 10.0).into()),
++            dst: (0, 10).into(),
++            offset: Point::default(),
++        };
++        for (view, surface_size) in [
++            (half, Size::from((1, 1))),
++            (half_wide, Size::from((1, 10))),
++            (plain(Size::from((0, 0))), Size::from((0, 0))),
++        ] {
++            for damage in [
++                [1, 1, 0, 0],
++                [1, 1, 1, 1],
++                [0, 0, 1, 1],
++                [-1, -1, 1, 1],
++                [-5, 3, 2, 0],
++            ] {
++                for transform in TRANSFORMS {
++                    assert_eq!(
++                        view.damage_to_buffer(rect(damage), surface_size, 1, transform),
++                        None,
++                        "{damage:?} {transform:?} {view:?}"
++                    );
++                }
++            }
++        }
++    }
++
++    /// A buffer whose size is no multiple of its scale (wl_surface.invalid_size, which is not
++    /// posted) gets surface damage only where its surface is: not in its last partial column
++    /// and row, which are outside of the view's source (24647fc damaged them too: (0, 0, 65,
++    /// 49) and (64, 46, 1, 2) for these two)
++    #[test]
++    fn a_buffer_not_a_multiple_of_its_scale_gets_damage_where_its_surface_shows() {
++        let buffer: Size<i32, BufferCoord> = Size::from((65, 49));
++        for (transform, damage, expected) in [
++            (Transform::Normal, [0, 0, 40, 30], Some(rect([0, 0, 64, 48]))),
++            (Transform::_180, [-1, 0, 1, 1], None),
++        ] {
++            let view = plain(buffer.to_logical(2, transform));
++            assert_eq!(
++                mapped(view, damage, buffer, 2, transform),
++                expected,
++                "{transform:?}"
++            );
++        }
++    }
++}
+--- a/src/wayland/shell/xdg/mod.rs
++++ b/src/wayland/shell/xdg/mod.rs
+@@ -377,7 +377,7 @@
+         /// service name.
+         pub app_id: Option<String>,
+         /// An `zxdg_toplevel_decoration_v1::configure` event has been sent
+-        /// to the client.
++        /// to the toplevel's current decoration object.
+         pub initial_decoration_configure_sent: bool
+     },
+     /// Represents the xdg_toplevel pending state
+@@ -576,24 +576,32 @@
+     /// Get the anchor point for a popup as defined by this positioner.
+     ///
+     /// Defined by `xdg_positioner.set_anchor_rect` and
+-    /// `xdg_positioner.set_anchor`.
++    /// `xdg_positioner.set_anchor`. A point outside 32-bit coordinates is
++    /// clamped into them; [`PositionerState::try_geometry`] tells such a positioner.
+     pub fn get_anchor_point(&self) -> Point<i32, Logical> {
+-        let mut point = self.anchor_rect.loc;
++        let point = self.anchor_point();
++        (clamp_coordinate(point.x), clamp_coordinate(point.y)).into()
++    }
++
++    /// The anchor point, in 64-bit coordinates, where it cannot overflow.
++    fn anchor_point(&self) -> Point<i64, Logical> {
++        let rect = widen(self.anchor_rect);
++        let mut point = rect.loc;
+ 
+         point.y += if self.anchor_has_edge(xdg_positioner::Anchor::Top) {
+             0
+         } else if self.anchor_has_edge(xdg_positioner::Anchor::Bottom) {
+-            self.anchor_rect.size.h
++            rect.size.h
+         } else {
+-            self.anchor_rect.size.h / 2
++            rect.size.h / 2
+         };
+ 
+         point.x += if self.anchor_has_edge(xdg_positioner::Anchor::Left) {
+             0
+         } else if self.anchor_has_edge(xdg_positioner::Anchor::Right) {
+-            self.anchor_rect.size.w
++            rect.size.w
+         } else {
+-            self.anchor_rect.size.w / 2
++            rect.size.w / 2
+         };
+ 
+         point
+@@ -639,7 +647,34 @@
+     /// in the compositor if the compositor implements `constraint_adjustment`
+     ///
+     /// [`PositionerState::get_unconstrained_geometry`] does take `constraint_adjustment` into account.
++    ///
++    /// A geometry outside 32-bit coordinates is clamped into them;
++    /// [`PositionerState::try_geometry`] tells such a positioner.
+     pub fn get_geometry(&self) -> Rectangle<i32, Logical> {
++        clamp_rectangle(self.geometry())
++    }
++
++    /// Get the geometry for a popup as defined by this positioner, as [`PositionerState::get_geometry`]
++    /// does, if the anchor point and the four edges of the popup are inside 32-bit coordinates.
++    ///
++    /// `None` means that the positioner places the popup where no 32-bit coordinate reaches. The
++    /// `xdg_surface.get_popup` and `xdg_popup.reposition` requests post `xdg_wm_base.invalid_positioner`
++    /// for such a positioner, so the positioners handed to [`XdgShellHandler`] pass this check.
++    pub fn try_geometry(&self) -> Option<Rectangle<i32, Logical>> {
++        let anchor = self.anchor_point();
++        let geometry = self.geometry();
++        let inside = fits(anchor.x)
++            && fits(anchor.y)
++            && fits(geometry.loc.x)
++            && fits(geometry.loc.y)
++            && fits(geometry.loc.x + geometry.size.w)
++            && fits(geometry.loc.y + geometry.size.h);
++        inside.then(|| clamp_rectangle(geometry))
++    }
++
++    /// The geometry of [`PositionerState::get_geometry`], in 64-bit coordinates, where it cannot
++    /// overflow.
++    fn geometry(&self) -> Rectangle<i64, Logical> {
+         // From the `xdg_shell` prococol specification:
+         //
+         // set_offset:
+@@ -649,7 +684,7 @@
+         //  example if the anchor of the anchor rectangle is at (x, y), the surface
+         //  has the gravity bottom|right, and the offset is (ox, oy), the calculated
+         //  surface position will be (x + ox, y + oy)
+-        let mut geometry = Rectangle::new(self.offset, self.rect_size);
++        let mut geometry = widen(Rectangle::new(self.offset, self.rect_size));
+ 
+         // Defines the anchor point for the anchor rectangle. The specified anchor
+         // is used derive an anchor point that the child surface will be
+@@ -657,7 +692,7 @@
+         // 'bottom_right'), the anchor point will be at the specified corner;
+         // otherwise, the derived anchor point will be centered on the specified
+         // edge, or in the center of the anchor rectangle if no edge is specified.
+-        geometry.loc += self.get_anchor_point();
++        geometry.loc += self.anchor_point();
+ 
+         // Defines in what direction a surface should be positioned, relative to
+         // the anchor point of the parent surface. If a corner gravity is
+@@ -692,7 +727,18 @@
+     /// This method does consider `constrain_adjustment` by trying to fit the popup into the provided target
+     /// rectangle. The target rectangle is in the same coordinate system as the rectangle returned by this
+     /// method. So, it is relative to the parent surface's geometry.
+-    pub fn get_unconstrained_geometry(mut self, target: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
++    ///
++    /// The adjustments are computed in 64-bit coordinates. A result outside 32-bit coordinates (a popup
++    /// [`PositionerState::try_geometry`] refuses, or one slid to a target at their edge) is clamped into
++    /// them, keeping its size.
++    pub fn get_unconstrained_geometry(self, target: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
++        clamp_rectangle(self.unconstrained_geometry(target))
++    }
++
++    /// The geometry of [`PositionerState::get_unconstrained_geometry`], in 64-bit coordinates, before it
++    /// is clamped into 32-bit ones.
++    fn unconstrained_geometry(mut self, target: Rectangle<i32, Logical>) -> Rectangle<i64, Logical> {
++        let target = widen(target);
+         // The protocol defines the following order for adjustments: flip, slide, resize. If the flip fails
+         // to remove the constraints, it is reverted.
+         //
+@@ -700,7 +746,7 @@
+         // that both our target and our popup are simple rectangles. The code is grouped per adjustment for
+         // easier copy-paste checking, and because flips replace the geometry entirely, while further
+         // adjustments change individual fields.
+-        let mut geo = self.get_geometry();
++        let mut geo = self.geometry();
+         let (mut off_left, mut off_right, mut off_top, mut off_bottom) = compute_offsets(target, geo);
+ 
+         // Try to flip horizontally.
+@@ -709,7 +755,7 @@
+             let mut new = self;
+             new.anchor_edges = invert_anchor_x(new.anchor_edges);
+             new.gravity = invert_gravity_x(new.gravity);
+-            let new_geo = new.get_geometry();
++            let new_geo = new.geometry();
+             let (new_off_left, new_off_right, _, _) = compute_offsets(target, new_geo);
+ 
+             // Apply flip only if it removed the constraint.
+@@ -728,7 +774,7 @@
+             let mut new = self;
+             new.anchor_edges = invert_anchor_y(new.anchor_edges);
+             new.gravity = invert_gravity_y(new.gravity);
+-            let new_geo = new.get_geometry();
++            let new_geo = new.geometry();
+             let (_, _, new_off_top, new_off_bottom) = compute_offsets(target, new_geo);
+ 
+             // Apply flip only if it removed the constraint.
+@@ -807,7 +853,7 @@
+     }
+ }
+ 
+-fn compute_offsets(target: Rectangle<i32, Logical>, popup: Rectangle<i32, Logical>) -> (i32, i32, i32, i32) {
++fn compute_offsets(target: Rectangle<i64, Logical>, popup: Rectangle<i64, Logical>) -> (i64, i64, i64, i64) {
+     let off_left = target.loc.x - popup.loc.x;
+     let off_right = (popup.loc.x + popup.size.w) - (target.loc.x + target.size.w);
+     let off_top = target.loc.y - popup.loc.y;
+@@ -815,6 +861,34 @@
+     (off_left, off_right, off_top, off_bottom)
+ }
+ 
++/// `rect` in 64-bit coordinates, where the positioner's sums of 32-bit ones cannot overflow.
++fn widen(rect: Rectangle<i32, Logical>) -> Rectangle<i64, Logical> {
++    Rectangle::new(
++        (i64::from(rect.loc.x), i64::from(rect.loc.y)).into(),
++        (i64::from(rect.size.w), i64::from(rect.size.h)).into(),
++    )
++}
++
++/// Whether `coordinate` is a 32-bit one.
++fn fits(coordinate: i64) -> bool {
++    i32::try_from(coordinate).is_ok()
++}
++
++/// `coordinate` clamped into 32-bit coordinates.
++fn clamp_coordinate(coordinate: i64) -> i32 {
++    coordinate.clamp(i32::MIN.into(), i32::MAX.into()) as i32
++}
++
++/// `rect` clamped into 32-bit coordinates: its size, then its location so that its far edges are
++/// inside them too.
++fn clamp_rectangle(rect: Rectangle<i64, Logical>) -> Rectangle<i32, Logical> {
++    let w = rect.size.w.clamp(0, i32::MAX.into());
++    let h = rect.size.h.clamp(0, i32::MAX.into());
++    let x = rect.loc.x.clamp(i32::MIN.into(), i64::from(i32::MAX) - w);
++    let y = rect.loc.y.clamp(i32::MIN.into(), i64::from(i32::MAX) - h);
++    Rectangle::new((x as i32, y as i32).into(), (w as i32, h as i32).into())
++}
++
+ fn invert_anchor_x(anchor: Anchor) -> Anchor {
+     match anchor {
+         Anchor::Left => Anchor::Right,
+@@ -1964,6 +2038,18 @@
+     ) {
+         let _span = trace_span!("xdg-popup pre-commit", surface = %surface.id()).entered();
+ 
++        // Once its xdg_popup is destroyed, the surface is unmapped and there is no role object
++        // left to check or to post an error on. Clients keep such a surface for their next
++        // popup and may commit it meanwhile (Qt attaches a null buffer before destroying it).
++        if !state
++            .xdg_shell_state()
++            .known_popups
++            .iter()
++            .any(|popup| popup.wl_surface == *surface)
++        {
++            return;
++        }
++
+         let res = compositor::with_states(surface, |states| {
+             let mut role = states
+                 .data_map
+@@ -2179,3 +2265,379 @@
+         Configure::Popup(configure)
+     }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
++        Rectangle::new((x, y).into(), (w, h).into())
++    }
++
++    fn positioner(
++        anchor_rect: Rectangle<i32, Logical>,
++        anchor: Anchor,
++        gravity: Gravity,
++        size: (i32, i32),
++    ) -> PositionerState {
++        PositionerState {
++            rect_size: size.into(),
++            anchor_rect,
++            anchor_edges: anchor,
++            gravity,
++            ..Default::default()
++        }
++    }
++
++    fn adjusted(positioner: PositionerState, adjustment: ConstraintAdjustment) -> PositionerState {
++        PositionerState {
++            constraint_adjustment: adjustment,
++            ..positioner
++        }
++    }
++
++    fn offset(positioner: PositionerState, offset: (i32, i32)) -> PositionerState {
++        PositionerState {
++            offset: offset.into(),
++            ..positioner
++        }
++    }
++
++    /// Whether all four edges of `rect` are inside i32, computed in i64.
++    fn inside_i32(rect: Rectangle<i32, Logical>) -> bool {
++        let right = i64::from(rect.loc.x) + i64::from(rect.size.w);
++        let bottom = i64::from(rect.loc.y) + i64::from(rect.size.h);
++        rect.size.w >= 0 && rect.size.h >= 0 && right <= i64::from(i32::MAX) && bottom <= i64::from(i32::MAX)
++    }
++
++    #[test]
++    fn ordinary_positioners_keep_their_geometry() {
++        let anchor_rect = rect(100, 200, 40, 20);
++        let size = (30, 10);
++        // The anchor, the gravity, the offset, and where the 30x10 popup goes.
++        let rows = [
++            // Each anchor, towards the bottom right.
++            (Anchor::None, Gravity::BottomRight, (0, 0), (120, 210)),
++            (Anchor::Top, Gravity::BottomRight, (0, 0), (120, 200)),
++            (Anchor::Bottom, Gravity::BottomRight, (0, 0), (120, 220)),
++            (Anchor::Left, Gravity::BottomRight, (0, 0), (100, 210)),
++            (Anchor::Right, Gravity::BottomRight, (0, 0), (140, 210)),
++            (Anchor::TopLeft, Gravity::BottomRight, (0, 0), (100, 200)),
++            (Anchor::TopRight, Gravity::BottomRight, (0, 0), (140, 200)),
++            (Anchor::BottomLeft, Gravity::BottomRight, (0, 0), (100, 220)),
++            (Anchor::BottomRight, Gravity::BottomRight, (0, 0), (140, 220)),
++            // Each gravity, from the top-left corner moved by (7, -3).
++            (Anchor::TopLeft, Gravity::None, (7, -3), (92, 192)),
++            (Anchor::TopLeft, Gravity::Top, (7, -3), (92, 187)),
++            (Anchor::TopLeft, Gravity::Bottom, (7, -3), (92, 197)),
++            (Anchor::TopLeft, Gravity::Left, (7, -3), (77, 192)),
++            (Anchor::TopLeft, Gravity::Right, (7, -3), (107, 192)),
++            (Anchor::TopLeft, Gravity::TopLeft, (7, -3), (77, 187)),
++            (Anchor::TopLeft, Gravity::TopRight, (7, -3), (107, 187)),
++            (Anchor::TopLeft, Gravity::BottomLeft, (7, -3), (77, 197)),
++            (Anchor::TopLeft, Gravity::BottomRight, (7, -3), (107, 197)),
++            // Centred on both axes.
++            (Anchor::None, Gravity::None, (0, 0), (105, 205)),
++        ];
++        for (anchor, gravity, moved, (x, y)) in rows {
++            let p = offset(positioner(anchor_rect, anchor, gravity, size), moved);
++            assert_eq!(
++                p.get_geometry(),
++                rect(x, y, 30, 10),
++                "{anchor:?} {gravity:?} {moved:?}"
++            );
++        }
++
++        // Odd sizes halve down; negative coordinates work the same.
++        let odd = positioner(rect(100, 200, 41, 21), Anchor::None, Gravity::None, (31, 11));
++        assert_eq!(odd.get_geometry(), rect(105, 205, 31, 11));
++        let negative = positioner(
++            rect(-100, -200, 40, 20),
++            Anchor::BottomRight,
++            Gravity::TopLeft,
++            (30, 10),
++        );
++        assert_eq!(negative.get_geometry(), rect(-90, -190, 30, 10));
++        // A positioner the client never set up stays at the origin, empty.
++        assert_eq!(PositionerState::default().get_geometry(), rect(0, 0, 0, 0));
++    }
++
++    #[test]
++    fn ordinary_constraints_flip_slide_and_resize_as_before() {
++        let target = rect(0, 0, 1920, 1080);
++        // 144 past the right edge and 68 past the bottom.
++        let corner = positioner(
++            rect(1800, 1000, 64, 48),
++            Anchor::BottomRight,
++            Gravity::BottomRight,
++            (200, 100),
++        );
++        let wide = positioner(
++            rect(1800, 1000, 64, 48),
++            Anchor::BottomRight,
++            Gravity::BottomRight,
++            (1900, 100),
++        );
++        let left = positioner(
++            rect(-50, 10, 1, 1),
++            Anchor::TopLeft,
++            Gravity::BottomRight,
++            (100, 10),
++        );
++        let above = positioner(
++            rect(10, -50, 1, 1),
++            Anchor::TopLeft,
++            Gravity::BottomRight,
++            (100, 10),
++        );
++        let beyond = positioner(
++            rect(2000, 10, 1, 1),
++            Anchor::TopLeft,
++            Gravity::BottomRight,
++            (100, 10),
++        );
++        let rows = [
++            (corner, ConstraintAdjustment::empty(), rect(1864, 1048, 200, 100)),
++            (corner, ConstraintAdjustment::FlipX, rect(1600, 1048, 200, 100)),
++            (corner, ConstraintAdjustment::FlipY, rect(1864, 900, 200, 100)),
++            (
++                corner,
++                ConstraintAdjustment::FlipX | ConstraintAdjustment::FlipY,
++                rect(1600, 900, 200, 100),
++            ),
++            (corner, ConstraintAdjustment::SlideX, rect(1720, 1048, 200, 100)),
++            (corner, ConstraintAdjustment::SlideY, rect(1864, 980, 200, 100)),
++            (
++                corner,
++                ConstraintAdjustment::SlideX | ConstraintAdjustment::SlideY,
++                rect(1720, 980, 200, 100),
++            ),
++            (corner, ConstraintAdjustment::ResizeX, rect(1864, 1048, 56, 100)),
++            (corner, ConstraintAdjustment::ResizeY, rect(1864, 1048, 200, 32)),
++            // The flip would leave the left edge: not taken.
++            (wide, ConstraintAdjustment::FlipX, rect(1864, 1048, 1900, 100)),
++            (
++                wide,
++                ConstraintAdjustment::FlipX | ConstraintAdjustment::SlideX,
++                rect(20, 1048, 1900, 100),
++            ),
++            (left, ConstraintAdjustment::SlideX, rect(0, 10, 100, 10)),
++            (left, ConstraintAdjustment::ResizeX, rect(0, 10, 50, 10)),
++            (above, ConstraintAdjustment::SlideY, rect(10, 0, 100, 10)),
++            // Wholly outside: no resize to nothing.
++            (above, ConstraintAdjustment::ResizeY, rect(10, -50, 100, 10)),
++            (beyond, ConstraintAdjustment::ResizeX, rect(2000, 10, 100, 10)),
++        ];
++        for (p, adjustment, expected) in rows {
++            let p = adjusted(p, adjustment);
++            assert_eq!(
++                p.get_unconstrained_geometry(target),
++                expected,
++                "{:?} {adjustment:?}",
++                p.anchor_rect
++            );
++        }
++    }
++
++    #[test]
++    fn an_anchor_point_past_i32_is_no_geometry() {
++        let cases = [
++            (rect(i32::MAX, 0, 1, 1), Anchor::Right, (i32::MAX, 0)),
++            // The centre of the anchor rectangle: its width halved.
++            (rect(i32::MAX, 0, 2, 1), Anchor::None, (i32::MAX, 0)),
++            (rect(0, i32::MAX, 1, 1), Anchor::Bottom, (0, i32::MAX)),
++        ];
++        for (anchor_rect, anchor, clamped) in cases {
++            let p = positioner(anchor_rect, anchor, Gravity::BottomRight, (1, 1));
++            assert_eq!(p.try_geometry(), None, "{anchor_rect:?} {anchor:?}");
++            assert_eq!(p.get_anchor_point(), Point::from(clamped));
++            let _ = p.get_geometry();
++        }
++    }
++
++    #[test]
++    fn a_popup_inside_i32_anchored_past_it_is_no_geometry() {
++        // The anchor point is at i32::MAX + 2; the gravity and the offset bring the popup back
++        // inside i32, so only the anchor point refuses it.
++        let p = offset(
++            positioner(rect(i32::MAX, 0, 2, 1), Anchor::Right, Gravity::Left, (1, 1)),
++            (-10, 0),
++        );
++        assert_eq!(p.get_geometry().loc.x, i32::MAX - 9);
++        assert_eq!(p.try_geometry(), None);
++    }
++
++    #[test]
++    fn an_offset_below_i32_is_no_geometry() {
++        for (moved, gravity) in [((i32::MIN, 0), Gravity::Left), ((0, i32::MIN), Gravity::Top)] {
++            // Of size 1x1: the default size (0x0) would subtract nothing.
++            let p = offset(
++                positioner(rect(0, 0, 1, 1), Anchor::TopLeft, gravity, (1, 1)),
++                moved,
++            );
++            assert_eq!(p.try_geometry(), None, "{moved:?} {gravity:?}");
++            let _ = p.get_geometry();
++        }
++    }
++
++    #[test]
++    fn an_offset_past_i32_is_no_geometry() {
++        for moved in [(i32::MAX, 0), (0, i32::MAX)] {
++            let p = offset(
++                positioner(rect(0, 0, 1, 1), Anchor::TopLeft, Gravity::BottomRight, (1, 1)),
++                moved,
++            );
++            // Its corner is at i32::MAX exactly, so its far edge is past it.
++            assert_eq!(p.try_geometry(), None, "{moved:?}");
++            let placed = p.get_unconstrained_geometry(rect(0, 0, 1920, 1080));
++            assert!(inside_i32(placed), "{moved:?}: {placed:?}");
++        }
++    }
++
++    #[test]
++    fn a_flip_that_would_leave_i32_is_not_taken() {
++        let target = rect(0, 0, 1920, 1080);
++        let x = adjusted(
++            positioner(
++                rect(i32::MAX - 5, 0, 1, 1),
++                Anchor::Left,
++                Gravity::Left,
++                (100, 10),
++            ),
++            ConstraintAdjustment::FlipX | ConstraintAdjustment::SlideX,
++        );
++        assert!(x.try_geometry().is_some());
++        assert_eq!(x.get_unconstrained_geometry(target), rect(1820, -5, 100, 10));
++
++        let y = adjusted(
++            positioner(rect(0, i32::MAX - 5, 1, 1), Anchor::Top, Gravity::Top, (10, 100)),
++            ConstraintAdjustment::FlipY | ConstraintAdjustment::SlideY,
++        );
++        assert!(y.try_geometry().is_some());
++        assert_eq!(y.get_unconstrained_geometry(target), rect(-5, 980, 10, 100));
++    }
++
++    #[test]
++    fn a_slide_from_far_left_stays_in_i32() {
++        let x = adjusted(
++            positioner(
++                rect(i32::MIN + 50, 0, 1, 1),
++                Anchor::Right,
++                Gravity::Right,
++                (10, 10),
++            ),
++            ConstraintAdjustment::SlideX,
++        );
++        // Past the right edge of the first target, the popup's offset overflows; from the
++        // second, already its offset from the left edge.
++        for target in [rect(0, 0, 1920, 1080), rect(100, 0, 1820, 1080)] {
++            assert_eq!(
++                x.get_unconstrained_geometry(target).loc.x,
++                target.loc.x,
++                "{target:?}"
++            );
++        }
++
++        let y = adjusted(
++            positioner(
++                rect(0, i32::MIN + 50, 1, 1),
++                Anchor::Bottom,
++                Gravity::Bottom,
++                (10, 10),
++            ),
++            ConstraintAdjustment::SlideY,
++        );
++        for target in [rect(0, 0, 1920, 1080), rect(0, 100, 1920, 980)] {
++            assert_eq!(
++                y.get_unconstrained_geometry(target).loc.y,
++                target.loc.y,
++                "{target:?}"
++            );
++        }
++    }
++
++    #[test]
++    fn accepted_positioners_place_inside_i32() {
++        // Slid to a target at the right edge of i32, a popup wider than the target is clamped
++        // back inside, keeping its size.
++        let edge = adjusted(
++            positioner(rect(0, 0, 1, 1), Anchor::TopLeft, Gravity::BottomRight, (100, 10)),
++            ConstraintAdjustment::SlideX,
++        );
++        let placed = edge.get_unconstrained_geometry(rect(i32::MAX - 10, 0, 10, 1080));
++        assert_eq!(placed, rect(i32::MAX - 100, 0, 100, 10));
++
++        // A positioner the client never set up is still accepted.
++        assert_eq!(PositionerState::default().try_geometry(), Some(rect(0, 0, 0, 0)));
++
++        let edges = [i32::MIN, i32::MIN + 50, 0, i32::MAX - 50, i32::MAX];
++        let offsets = [i32::MIN, 0, i32::MAX];
++        let anchors = [
++            Anchor::None,
++            Anchor::Top,
++            Anchor::Bottom,
++            Anchor::Left,
++            Anchor::Right,
++            Anchor::TopLeft,
++            Anchor::BottomLeft,
++            Anchor::TopRight,
++            Anchor::BottomRight,
++        ];
++        let gravities = [
++            Gravity::None,
++            Gravity::Top,
++            Gravity::Bottom,
++            Gravity::Left,
++            Gravity::Right,
++            Gravity::TopLeft,
++            Gravity::BottomLeft,
++            Gravity::TopRight,
++            Gravity::BottomRight,
++        ];
++        let adjustments = [
++            ConstraintAdjustment::empty(),
++            ConstraintAdjustment::FlipX,
++            ConstraintAdjustment::FlipY,
++            ConstraintAdjustment::SlideX,
++            ConstraintAdjustment::SlideY,
++            ConstraintAdjustment::ResizeX,
++            ConstraintAdjustment::ResizeY,
++            ConstraintAdjustment::all(),
++        ];
++        let targets = [
++            rect(0, 0, 1920, 1080),
++            rect(i32::MIN, i32::MIN, 100, 100),
++            rect(i32::MAX - 10, i32::MAX - 10, 10, 10),
++        ];
++        let size = (100, 50);
++        let mut accepted = 0;
++        for (x, y) in edges.into_iter().flat_map(|x| edges.map(|y| (x, y))) {
++            for (ox, oy) in offsets.into_iter().flat_map(|ox| offsets.map(|oy| (ox, oy))) {
++                for (anchor, gravity) in anchors.into_iter().flat_map(|a| gravities.map(|g| (a, g))) {
++                    let p = offset(positioner(rect(x, y, 10, 10), anchor, gravity, size), (ox, oy));
++                    if p.try_geometry().is_none() {
++                        continue;
++                    }
++                    accepted += 1;
++                    for (adjustment, target) in adjustments.into_iter().flat_map(|a| targets.map(|t| (a, t)))
++                    {
++                        let p = adjusted(p, adjustment);
++                        let placed = p.get_unconstrained_geometry(target);
++                        assert!(inside_i32(placed), "{p:?} in {target:?}: {placed:?}");
++                        // Where the popup can reach from the target's corner, nothing is clamped.
++                        if i64::from(target.loc.x) + i64::from(size.0) <= i64::from(i32::MAX)
++                            && i64::from(target.loc.y) + i64::from(size.1) <= i64::from(i32::MAX)
++                        {
++                            assert_eq!(
++                                p.unconstrained_geometry(target),
++                                widen(placed),
++                                "{p:?} in {target:?}"
++                            );
++                        }
++                    }
++                }
++            }
++        }
++        assert!(accepted > 0);
++    }
++}
+--- a/src/wayland/drm_syncobj/mod.rs
++++ b/src/wayland/drm_syncobj/mod.rs
+@@ -96,6 +96,55 @@
+     pub acquire_point: Option<DrmSyncPoint>,
+     /// Timeline point to be signaled when server is done with buffer
+     pub release_point: Option<DrmSyncPoint>,
++    /// Release points of earlier commits this state replaced before they applied (a
++    /// synchronized subsurface committed again before its parent), the latest one per
++    /// timeline
++    ///
++    /// Their buffers were never used from those commits, but signaling a point signals the
++    /// earlier points of its timeline, which may belong to a buffer still in use (the buffer
++    /// shown committed again, with one release timeline per buffer as the protocol
++    /// recommends). The renderer state hands them over to the buffer shown when this state
++    /// applies, which signals them once it is no longer used.
++    pub(crate) superseded_release_points: Vec<DrmSyncPoint>,
++}
++
++impl DrmSyncobjCachedState {
++    /// Signals the release point and those of the commits this state replaced, and forgets
++    /// them
++    fn release(&mut self) {
++        for release_point in self
++            .release_point
++            .take()
++            .into_iter()
++            .chain(self.superseded_release_points.drain(..))
++        {
++            if let Err(err) = release_point.signal() {
++                tracing::error!("Failed to signal syncobj release point: {}", err);
++            }
++        }
++    }
++
++    /// Keeps `release_point` of a commit this state replaced
++    fn supersede(&mut self, release_point: DrmSyncPoint) {
++        match self
++            .superseded_release_points
++            .iter_mut()
++            .find(|point| point.timeline() == release_point.timeline())
++        {
++            Some(point) if point.point() >= release_point.point() => {}
++            Some(point) => *point = release_point,
++            None => self.superseded_release_points.push(release_point),
++        }
++    }
++}
++
++impl Drop for DrmSyncobjCachedState {
++    /// A state that still holds release points when it is dropped was never applied (a
++    /// commit still held by a blocker when its surface is destroyed), so their buffers are
++    /// released
++    fn drop(&mut self) {
++        self.release();
++    }
+ }
+ 
+ impl Cacheable for DrmSyncobjCachedState {
+@@ -103,18 +152,20 @@
+         Self {
+             acquire_point: self.acquire_point.take(),
+             release_point: self.release_point.take(),
++            superseded_release_points: std::mem::take(&mut self.superseded_release_points),
+         }
+     }
+ 
+-    fn merge_into(self, into: &mut Self, _dh: &DisplayHandle) {
++    fn merge_into(mut self, into: &mut Self, _dh: &DisplayHandle) {
++        for release_point in self.superseded_release_points.drain(..) {
++            into.supersede(release_point);
++        }
+         if self.acquire_point.is_some() && self.release_point.is_some() {
+-            if let Some(release_point) = &into.release_point {
+-                if let Err(err) = release_point.signal() {
+-                    tracing::error!("Failed to signal syncobj release point: {}", err);
+-                }
++            if let Some(release_point) = into.release_point.take() {
++                into.supersede(release_point);
+             }
+-            into.acquire_point = self.acquire_point;
+-            into.release_point = self.release_point;
++            into.acquire_point = self.acquire_point.take();
++            into.release_point = self.release_point.take();
+         }
+     }
+ }
+@@ -283,16 +334,8 @@
+ fn destruction_hook<D: DrmSyncobjHandler>(_data: &mut D, surface: &WlSurface) {
+     compositor::with_states(surface, |states| {
+         let mut cached = states.cached_state.get::<DrmSyncobjCachedState>();
+-        if let Some(release_point) = &cached.pending().release_point {
+-            if let Err(err) = release_point.signal() {
+-                tracing::error!("Failed to signal syncobj release point: {}", err);
+-            }
+-        }
+-        if let Some(release_point) = &cached.current().release_point {
+-            if let Err(err) = release_point.signal() {
+-                tracing::error!("Failed to signal syncobj release point: {}", err);
+-            }
+-        }
++        cached.pending().release();
++        cached.current().release();
+     });
+ }
+ 
+--- a/src/wayland/shell/xdg/decoration.rs
++++ b/src/wayland/shell/xdg/decoration.rs
+@@ -102,7 +102,8 @@
+     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource, WEnum, backend::GlobalId,
+ };
+ 
+-use super::{ToplevelSurface, XdgShellHandler};
++use super::{ToplevelSurface, XdgShellHandler, XdgToplevelSurfaceData};
++use crate::wayland::compositor;
+ use crate::wayland::{Dispatch2, GlobalData, GlobalDispatch2, shell::xdg::XdgShellSurfaceUserData};
+ 
+ /// Delegate type for handling xdg decoration events.
+@@ -162,6 +163,7 @@
+ }
+ 
+ /// Handler trait for xdg decoration events.
++#[allow(unused_variables)]
+ pub trait XdgDecorationHandler {
+     /// Notification the client supports server side decoration on the toplevel.
+     fn new_decoration(&mut self, toplevel: ToplevelSurface);
+@@ -171,6 +173,14 @@
+ 
+     /// Notification the client does not prefer a particular decoration mode on the toplevel.
+     fn unset_mode(&mut self, toplevel: ToplevelSurface);
++
++    /// Notification the client destroyed the decoration object of the toplevel.
++    ///
++    /// The protocol has the toplevel switch back to a mode without server side decorations
++    /// at its next commit, unless a new decoration object is created for it first.
++    ///
++    /// Not called when the toplevel is destroyed first (a protocol error) or the client goes.
++    fn decoration_destroyed(&mut self, toplevel: ToplevelSurface) {}
+ }
+ 
+ pub(super) fn send_decoration_configure(
+@@ -292,8 +302,18 @@
+             }
+ 
+             Request::Destroy => {
+-                if let Some(data) = self.xdg_toplevel().data::<XdgShellSurfaceUserData>() {
+-                    data.decoration.lock().unwrap().take();
++                let destroyed = self
++                    .xdg_toplevel()
++                    .data::<XdgShellSurfaceUserData>()
++                    .and_then(|data| data.decoration.lock().unwrap().take());
++                if destroyed.is_some() {
++                    // A decoration object made for the toplevel later gets its own first configure.
++                    compositor::with_states(self.wl_surface(), |states| {
++                        if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
++                            data.lock().unwrap().initial_decoration_configure_sent = false;
++                        }
++                    });
++                    state.decoration_destroyed(self.clone());
+                 }
+             }
+ 
+--- a/src/wayland/selection/data_device/mod.rs
++++ b/src/wayland/selection/data_device/mod.rs
+@@ -135,6 +135,9 @@
+     /// A client requested a drag'n'drop as response to a user pointer action
+     ///
+     /// * `source` - The data source provided by the client.
++    /// * `origin` - The surface the client says the drag'n'drop originates from. Only the
++    ///   serial is validated: the protocol has the client hold the implicit grab of the serial
++    ///   on this surface, which the compositor may check against the grab's focus.
+     /// * `icon` - The icon the client requested to be used to be associated with the cursor icon
+     ///   during the drag'n'drop.
+     /// * `seat` - The seat on which the DnD operation was started
+@@ -143,13 +146,14 @@
+     fn dnd_requested<S: Source>(
+         &mut self,
+         source: S,
++        origin: WlSurface,
+         icon: Option<WlSurface>,
+         seat: Seat<Self>,
+         serial: Serial,
+         type_: GrabType,
+     ) {
+         source.cancel();
+-        let _ = (icon, seat, type_);
++        let _ = (origin, icon, seat, type_);
+     }
+ }
+ 
+--- a/src/wayland/selection/data_device/device.rs
++++ b/src/wayland/selection/data_device/device.rs
+@@ -92,6 +92,7 @@
+                         if let Some(source) = source {
+                             handler.dnd_requested(
+                                 source,
++                                origin,
+                                 icon.clone(),
+                                 seat.clone(),
+                                 serial,
+@@ -99,6 +100,7 @@
+                             );
+                         } else {
+                             handler.dnd_requested(
++                                origin.clone(),
+                                 origin,
+                                 icon.clone(),
+                                 seat.clone(),
+@@ -125,6 +127,7 @@
+                         if let Some(source) = source {
+                             handler.dnd_requested(
+                                 source,
++                                origin,
+                                 icon.clone(),
+                                 seat.clone(),
+                                 serial,
+@@ -132,6 +135,7 @@
+                             );
+                         } else {
+                             handler.dnd_requested(
++                                origin.clone(),
+                                 origin,
+                                 icon.clone(),
+                                 seat.clone(),
+--- a/src/backend/renderer/mod.rs
++++ b/src/backend/renderer/mod.rs
+@@ -16,7 +16,10 @@
+     fmt,
+     hash::{Hash, Hasher},
+     marker::PhantomData,
+-    sync::Arc,
++    sync::{
++        Arc,
++        atomic::{AtomicBool, Ordering as AtomicOrdering},
++    },
+ };
+ 
+ #[cfg(feature = "wayland_frontend")]
+@@ -101,6 +104,25 @@
+     {
+         ErasedContextId(self.0.clone(), TypeId::of::<T>())
+     }
++
++    /// Marks this context as gone for good, as when its renderer is replaced after a GPU
++    /// device loss.
++    ///
++    /// A surface keeps a texture and a commit mark per context it was imported by
++    /// ([`import_surface`](crate::backend::renderer::utils::import_surface)); it drops those
++    /// of retired contexts at its next import, whatever the importing renderer. Clones and
++    /// [`map`](Self::map)ped copies of this context are retired too.
++    pub fn retire(&self) {
++        self.0.retired.store(true, AtomicOrdering::Relaxed);
++    }
++}
++
++impl ErasedContextId {
++    /// Whether the context was retired ([`ContextId::retire`]).
++    #[cfg_attr(not(feature = "wayland_frontend"), allow(dead_code))]
++    pub(crate) fn is_retired(&self) -> bool {
++        self.0.retired.load(AtomicOrdering::Relaxed)
++    }
+ }
+ 
+ impl<T: Texture> Default for ContextId<T> {
+@@ -152,18 +174,50 @@
+ 
+ id_gen!(context_id);
+ 
+-#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+-struct InnerContextId(usize);
++#[derive(Debug)]
++struct InnerContextId {
++    id: usize,
++    retired: AtomicBool,
++}
+ 
+ impl InnerContextId {
+     fn new() -> Self {
+-        Self(context_id::next())
++        Self {
++            id: context_id::next(),
++            retired: AtomicBool::new(false),
++        }
++    }
++}
++
++impl PartialEq for InnerContextId {
++    fn eq(&self, other: &Self) -> bool {
++        self.id == other.id
++    }
++}
++
++impl Eq for InnerContextId {}
++
++impl PartialOrd for InnerContextId {
++    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
++        Some(self.cmp(other))
++    }
++}
++
++impl Ord for InnerContextId {
++    fn cmp(&self, other: &Self) -> Ordering {
++        self.id.cmp(&other.id)
++    }
++}
++
++impl Hash for InnerContextId {
++    fn hash<H: Hasher>(&self, state: &mut H) {
++        self.id.hash(state);
+     }
+ }
+ 
+ impl Drop for InnerContextId {
+     fn drop(&mut self) {
+-        context_id::remove(self.0);
++        context_id::remove(self.id);
+     }
+ }
+ 
+--- a/src/wayland/image_copy_capture/mod.rs
++++ b/src/wayland/image_copy_capture/mod.rs
+@@ -379,7 +379,10 @@
+ /// Inner state for a cursor capture session.
+ #[derive(Debug)]
+ struct CursorSessionInner {
+-    session_obj: Option<ExtImageCopyCaptureSessionV1>,
++    /// The capture session the client got of this cursor session (it may get one only).
++    /// Held weakly: the capture session's resource holds this state through its data, so a
++    /// strong handle here would keep both alive for ever.
++    session_obj: Option<Weak<ExtImageCopyCaptureSessionV1>>,
+     stopped: bool,
+     constraints: Option<BufferConstraints>,
+     source: ImageCaptureSource,
+@@ -433,7 +436,7 @@
+             return;
+         }
+ 
+-        if let Some(session_obj) = inner.session_obj.as_ref() {
++        if let Some(session_obj) = inner.session_obj.as_ref().and_then(|s| s.upgrade().ok()) {
+             session_obj.buffer_size(constraints.size.w as u32, constraints.size.h as u32);
+             for fmt in &constraints.shm {
+                 session_obj.shm_format(*fmt);
+@@ -561,7 +564,7 @@
+             return;
+         }
+ 
+-        if let Some(session_obj) = inner.session_obj.as_ref() {
++        if let Some(session_obj) = inner.session_obj.as_ref().and_then(|s| s.upgrade().ok()) {
+             session_obj.stopped();
+         }
+         inner.constraints.take();
+@@ -610,14 +613,19 @@
+ }
+ 
+ impl FrameInner {
+-    fn new(session_obj: ExtImageCopyCaptureSessionV1, constraints: Option<BufferConstraints>) -> Self {
++    /// A frame of a session that has already stopped has failed from the start, as `stopped`.
++    fn new(
++        session_obj: ExtImageCopyCaptureSessionV1,
++        constraints: Option<BufferConstraints>,
++        session_stopped: bool,
++    ) -> Self {
+         Self {
+             constraints,
+             buffer: None,
+             damage: Vec::new(),
+             session_obj: session_obj.downgrade(),
+             capture_requested: false,
+-            failed: None,
++            failed: session_stopped.then_some(FailureReason::Stopped),
+             ready: false,
+         }
+     }
+@@ -889,6 +897,16 @@
+ #[derive(Debug)]
+ pub struct FrameData {
+     inner: Arc<Mutex<FrameInner>>,
++    session: FrameSession,
++}
++
++/// The state of the session a frame was made of, held weakly (the session holds its active
++/// frame), so that a destroyed frame leaves its session whether or not the compositor still
++/// lists that session.
++#[derive(Debug)]
++enum FrameSession {
++    Capture(std::sync::Weak<Mutex<SessionInner>>),
++    Cursor(std::sync::Weak<Mutex<CursorSessionInner>>),
+ }
+ 
+ /// State of the image copy capture protocol.
+@@ -1122,17 +1140,27 @@
+     ) {
+         match request {
+             ext_image_copy_capture_session_v1::Request::CreateFrame { frame } => {
+-                if self.inner.lock().unwrap().active_frame.is_some() {
++                let mut session = self.inner.lock().unwrap();
++                if session.active_frame.is_some() {
+                     resource.post_error(
+                         ext_image_copy_capture_session_v1::Error::DuplicateFrame,
+                         "create_frame sent before the previous frame was destroyed",
+                     );
+                     return;
+                 }
+-                let constraints = self.inner.lock().unwrap().constraints.clone();
+-                let inner = Arc::new(Mutex::new(FrameInner::new(resource.clone(), constraints)));
+-                let obj = data_init.init(frame, FrameData { inner: inner.clone() });
+-                self.inner.lock().unwrap().active_frame = Some(FrameRef { obj, inner });
++                let inner = Arc::new(Mutex::new(FrameInner::new(
++                    resource.clone(),
++                    session.constraints.clone(),
++                    session.stopped,
++                )));
++                let obj = data_init.init(
++                    frame,
++                    FrameData {
++                        inner: inner.clone(),
++                        session: FrameSession::Capture(Arc::downgrade(&self.inner)),
++                    },
++                );
++                session.active_frame = Some(FrameRef { obj, inner });
+             }
+             ext_image_copy_capture_session_v1::Request::Destroy => {}
+             _ => unreachable!(),
+@@ -1170,17 +1198,27 @@
+     ) {
+         match request {
+             ext_image_copy_capture_session_v1::Request::CreateFrame { frame } => {
+-                if self.inner.lock().unwrap().active_frame.is_some() {
++                let mut session = self.inner.lock().unwrap();
++                if session.active_frame.is_some() {
+                     resource.post_error(
+                         ext_image_copy_capture_session_v1::Error::DuplicateFrame,
+                         "create_frame sent before the previous frame was destroyed",
+                     );
+                     return;
+                 }
+-                let constraints = self.inner.lock().unwrap().constraints.clone();
+-                let inner = Arc::new(Mutex::new(FrameInner::new(resource.clone(), constraints)));
+-                let obj = data_init.init(frame, FrameData { inner: inner.clone() });
+-                self.inner.lock().unwrap().active_frame = Some(FrameRef { obj, inner });
++                let inner = Arc::new(Mutex::new(FrameInner::new(
++                    resource.clone(),
++                    session.constraints.clone(),
++                    session.stopped,
++                )));
++                let obj = data_init.init(
++                    frame,
++                    FrameData {
++                        inner: inner.clone(),
++                        session: FrameSession::Cursor(Arc::downgrade(&self.inner)),
++                    },
++                );
++                session.active_frame = Some(FrameRef { obj, inner });
+             }
+             ext_image_copy_capture_session_v1::Request::Destroy => {}
+             _ => unreachable!(),
+@@ -1196,7 +1234,7 @@
+         &self,
+         _state: &mut D,
+         _client: &Client,
+-        _resource: &ExtImageCopyCaptureCursorSessionV1,
++        resource: &ExtImageCopyCaptureCursorSessionV1,
+         request: ext_image_copy_capture_cursor_session_v1::Request,
+         _dh: &DisplayHandle,
+         data_init: &mut DataInit<'_, D>,
+@@ -1206,7 +1244,12 @@
+                 let mut inner = self.inner.lock().unwrap();
+ 
+                 if inner.session_obj.is_some() {
+-                    // Protocol error: only one session allowed
++                    // The new object is left uninitialized: posting the error kills the client,
++                    // which the backend requires for that.
++                    resource.post_error(
++                        ext_image_copy_capture_cursor_session_v1::Error::DuplicateSession,
++                        "get_capture_session sent twice",
++                    );
+                     return;
+                 }
+ 
+@@ -1240,7 +1283,7 @@
+                     obj.done();
+                 }
+ 
+-                inner.session_obj = Some(obj);
++                inner.session_obj = Some(obj.downgrade());
+             }
+             ext_image_copy_capture_cursor_session_v1::Request::Destroy => {}
+             _ => unreachable!(),
+@@ -1306,10 +1349,16 @@
+ 
+                 {
+                     let mut inner = self.inner.lock().unwrap();
+-                    if inner.capture_requested || inner.failed.is_some() {
++                    if inner.capture_requested {
+                         return;
+                     }
+                     inner.capture_requested = true;
++                    // A frame that failed before it was captured (its session stopped) is
++                    // told so now: the protocol requires a failed event for a failed capture.
++                    if let Some(reason) = inner.failed {
++                        resource.failed(reason);
++                        return;
++                    }
+ 
+                     let buffer = match inner.buffer.as_ref() {
+                         Some(b) => b,
+@@ -1386,22 +1435,18 @@
+             inner: self.inner.clone(),
+         };
+ 
+-        // Remove the frame from whichever session holds it
+-        for session in &state.image_copy_capture_state().sessions {
+-            session
+-                .inner
+-                .lock()
+-                .unwrap()
+-                .active_frame
+-                .take_if(|f| f == &frame_ref);
+-        }
+-        for session in &state.image_copy_capture_state().cursor_sessions {
+-            session
+-                .inner
+-                .lock()
+-                .unwrap()
+-                .active_frame
+-                .take_if(|f| f == &frame_ref);
++        // Remove the frame from the session that holds it
++        match &self.session {
++            FrameSession::Capture(session) => {
++                if let Some(session) = session.upgrade() {
++                    session.lock().unwrap().active_frame.take_if(|f| f == &frame_ref);
++                }
++            }
++            FrameSession::Cursor(session) => {
++                if let Some(session) = session.upgrade() {
++                    session.lock().unwrap().active_frame.take_if(|f| f == &frame_ref);
++                }
++            }
+         }
+ 
+         state.frame_aborted(frame_ref);
+--- a/src/wayland/security_context/mod.rs
++++ b/src/wayland/security_context/mod.rs
+@@ -1,7 +1,10 @@
+ //! Utilities for handling the security context protocol
+ 
+ use std::{
+-    os::unix::{io::OwnedFd, net::UnixListener},
++    os::unix::{
++        io::{AsFd, OwnedFd},
++        net::UnixListener,
++    },
+     sync::Mutex,
+ };
+ use tracing::error;
+@@ -125,7 +128,7 @@
+         &self,
+         _state: &mut D,
+         _client: &wayland_server::Client,
+-        _manager: &WpSecurityContextManagerV1,
++        manager: &WpSecurityContextManagerV1,
+         request: wp_security_context_manager_v1::Request,
+         _dh: &DisplayHandle,
+         data_init: &mut wayland_server::DataInit<'_, D>,
+@@ -136,6 +139,15 @@
+                 listen_fd,
+                 close_fd,
+             } => {
++                if let Err(reason) = check_listen_fd(&listen_fd) {
++                    // The new object is left uninitialized: posting the error kills the client,
++                    // which the backend requires for that.
++                    manager.post_error(
++                        wp_security_context_manager_v1::Error::InvalidListenFd,
++                        format!("listen_fd {reason}"),
++                    );
++                    return;
++                }
+                 let data = SecurityContextUserData(Mutex::new(Some(SecurityContextBuilder {
+                     listen_fd: UnixListener::from(listen_fd),
+                     close_fd,
+@@ -151,6 +163,24 @@
+     }
+ }
+ 
++/// Checks that `fd` is what `create_listener` requires: a Unix stream socket, bound and
++/// listening. Anything else would fail the listener's `accept` once it is ready to read.
++fn check_listen_fd(fd: impl AsFd) -> Result<(), &'static str> {
++    use rustix::net::{AddressFamily, SocketType, getsockname, sockopt};
++
++    let not_a_socket = |_| "is not a socket";
++    if getsockname(&fd).map_err(not_a_socket)?.address_family() != AddressFamily::UNIX {
++        return Err("is not a Unix socket");
++    }
++    if sockopt::socket_type(&fd).map_err(not_a_socket)? != SocketType::STREAM {
++        return Err("is not a stream socket");
++    }
++    if !sockopt::socket_acceptconn(&fd).map_err(not_a_socket)? {
++        return Err("is not listening");
++    }
++    Ok(())
++}
++
+ impl<D> Dispatch2<WpSecurityContextV1, D> for SecurityContextUserData
+ where
+     D: SecurityContextHandler + 'static,
+--- a/src/backend/drm/mod.rs
++++ b/src/backend/drm/mod.rs
+@@ -98,7 +98,7 @@
+ use indexmap::IndexSet;
+ #[cfg(feature = "backend_gbm")]
+ pub use surface::gbm::{Error as GbmBufferedSurfaceError, GbmBufferedSurface};
+-pub use surface::{DrmSurface, PlaneConfig, PlaneDamageClips, PlaneState, VrrSupport};
++pub use surface::{DrmSurface, PlaneConfig, PlaneDamageClips, PlaneState, VrrSupport, VrrTry};
+ 
+ use drm::{
+     DriverCapability,
+--- a/src/backend/drm/surface/mod.rs
++++ b/src/backend/drm/surface/mod.rs
+@@ -170,6 +170,17 @@
+     Supported,
+ }
+ 
++/// The outcome of [`DrmSurface::try_vrr_without_modeset`]
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum VrrTry {
++    /// The value is pending: the next page flip or commit carries it, without a modeset
++    Prepared,
++    /// The kernel refused the change without a modeset; nothing changed
++    Refused,
++    /// Other changes wait for a commit, which may be a modeset; nothing was tested or changed
++    Busy,
++}
++
+ #[derive(Debug)]
+ #[allow(clippy::large_enum_variant)]
+ pub enum DrmSurfaceInternal {
+@@ -351,6 +362,42 @@
+         }
+     }
+ 
++    /// Tries to set Variable Refresh Rate (VRR) for the next frame without a modeset.
++    ///
++    /// Unlike [`use_vrr`](Self::use_vrr), which falls back to a change that needs a modeset,
++    /// this makes only a TEST_ONLY commit without `ALLOW_MODESET` that sets the CRTC's
++    /// `VRR_ENABLED` on its current state, and changes nothing unless the kernel takes it:
++    /// - [`VrrTry::Prepared`]: the value is pending, and the next
++    ///   [`page_flip`](Self::page_flip) (or [`commit`](Self::commit)) carries it; it does
++    ///   not make [`commit_pending`](Self::commit_pending) true. A page flip or commit that
++    ///   fails puts the value back, and so do [`reset_state`](Self::reset_state) and
++    ///   [`clear`](Self::clear) before one carried it.
++    /// - [`VrrTry::Refused`]: the kernel refused it without a modeset (`EINVAL`).
++    /// - [`VrrTry::Busy`]: other changes wait for a commit (a mode, connectors, a CRTC turned
++    ///   off, a value set by `use_vrr`); nothing is tested.
++    ///
++    /// Asking for the value already pending, or for the current one, tests nothing.
++    ///
++    /// Errors on an inactive device, when enabling VRR on a CRTC without `VRR_ENABLED`
++    /// ([`Error::UnknownProperty`], also on the legacy DRM api), and when the test fails
++    /// otherwise ([`Error::Access`], e.g. `EACCES` once the fd is no longer the DRM master);
++    /// nothing changes then either. Disabling VRR on legacy DRM is a no-op.
++    pub fn try_vrr_without_modeset(&self, vrr: bool) -> Result<VrrTry, Error> {
++        match &*self.internal {
++            DrmSurfaceInternal::Atomic(surf) => surf.try_vrr_without_modeset(vrr),
++            DrmSurfaceInternal::Legacy(_) => {
++                if vrr {
++                    Err(Error::UnknownProperty {
++                        handle: self.crtc.into(),
++                        name: "VRR_ENABLED",
++                    })
++                } else {
++                    Ok(VrrTry::Prepared)
++                }
++            }
++        }
++    }
++
+     /// Disables the given plane.
+     ///
+     /// Errors if the plane is not supported by this crtc or if the underlying
+@@ -368,6 +415,10 @@
+     /// - [`add_connector`](DrmSurface::add_connector)
+     /// - [`remove_connector`](DrmSurface::remove_connector)
+     /// - [`use_mode`](DrmSurface::use_mode)
++    /// - [`use_vrr`](DrmSurface::use_vrr)
++    ///
++    /// A VRR value prepared by [`try_vrr_without_modeset`](DrmSurface::try_vrr_without_modeset)
++    /// does not: a page flip carries it.
+     pub fn commit_pending(&self) -> bool {
+         match &*self.internal {
+             DrmSurfaceInternal::Atomic(surf) => surf.commit_pending(),
+@@ -375,6 +426,18 @@
+         }
+     }
+ 
++    /// Returns true while a VRR value prepared by
++    /// [`try_vrr_without_modeset`](DrmSurface::try_vrr_without_modeset) waits for the next
++    /// [`page_flip`](Self::page_flip) (or [`commit`](Self::commit)) to carry it: that flip
++    /// changes the CRTC even when no plane changes, so a frame without changes of its own is
++    /// still worth flipping. Always false on the legacy DRM api.
++    pub fn vrr_change_pending(&self) -> bool {
++        match &*self.internal {
++            DrmSurfaceInternal::Atomic(surf) => surf.vrr_change_pending(),
++            DrmSurfaceInternal::Legacy(_) => false,
++        }
++    }
++
+     /// Test a state given a set of framebuffers.
+     ///
+     /// *Note*: This will always return `Ok` for legacy devices if `allow_modeset = false`.
+--- a/src/backend/drm/surface/atomic.rs
++++ b/src/backend/drm/surface/atomic.rs
+@@ -35,7 +35,7 @@
+ 
+ use tracing::{debug, info, info_span, instrument, trace, warn};
+ 
+-use super::{PlaneConfig, PlaneState, VrrSupport};
++use super::{PlaneConfig, PlaneState, VrrSupport, VrrTry};
+ 
+ #[derive(Debug, Clone)]
+ pub struct State {
+@@ -162,6 +162,98 @@
+     }
+ }
+ 
++// The rule of a VRR value prepared without a modeset (`try_vrr_without_modeset`), on the
++// surface's current and pending states. `prepared` says whether `pending.vrr` is such a
++// value that no commit or page flip has carried yet.
++
++/// Whether `pending` needs a commit rather than a page flip: it differs from `current` in
++/// anything but a VRR value prepared without a modeset.
++fn needs_commit(current: &State, pending: &State, prepared: bool) -> bool {
++    if prepared {
++        let mut but_vrr = pending.clone();
++        but_vrr.vrr = current.vrr;
++        but_vrr != *current
++    } else {
++        pending != current
++    }
++}
++
++/// Prepares `value` as the VRR state of the next commit or page flip if the kernel takes
++/// it without a modeset: `test` makes the TEST_ONLY commit of the CRTC's properties with
++/// VRR set to `value`, with the flags it is given. Nothing changes unless it is
++/// [`VrrTry::Prepared`].
++fn try_vrr_without_modeset(
++    current: &State,
++    pending: &mut State,
++    prepared: &mut bool,
++    value: bool,
++    test: impl FnOnce(AtomicCommitFlags) -> Result<(), Error>,
++) -> Result<VrrTry, Error> {
++    if needs_commit(current, pending, *prepared) {
++        return Ok(VrrTry::Busy);
++    }
++    if value == pending.vrr {
++        return Ok(VrrTry::Prepared);
++    }
++    if value == current.vrr {
++        // Back to the state the kernel has, before a commit carried the prepared value.
++        pending.vrr = value;
++        *prepared = false;
++        return Ok(VrrTry::Prepared);
++    }
++    match test(AtomicCommitFlags::TEST_ONLY) {
++        Ok(()) => {
++            pending.vrr = value;
++            *prepared = true;
++            Ok(VrrTry::Prepared)
++        }
++        // The kernel's answer to a state it takes only with a modeset (or not at all).
++        Err(Error::Access(access)) if access.source.raw_os_error() == Some(libc::EINVAL) => {
++            Ok(VrrTry::Refused)
++        }
++        Err(err) => Err(err),
++    }
++}
++
++/// The VRR value a page flip writes: a value prepared without a modeset, else the current
++/// one.
++fn flip_vrr(current: &State, pending: &State, prepared: bool) -> bool {
++    if prepared { pending.vrr } else { current.vrr }
++}
++
++/// Whether a VRR value prepared without a modeset differs from the kernel's: the next page
++/// flip carries a change of the CRTC even when no plane changes.
++fn vrr_change_pending(current: &State, pending: &State, prepared: bool) -> bool {
++    prepared && pending.vrr != current.vrr
++}
++
++/// Settles a VRR value prepared without a modeset once the commit or page flip that carried
++/// it returned: the kernel took it (`carried`), or it is put back.
++fn settle_prepared_vrr(current: &mut State, pending: &mut State, carried: bool) {
++    if carried {
++        current.vrr = pending.vrr;
++    } else {
++        pending.vrr = current.vrr;
++    }
++}
++
++/// Runs `carry`, which builds the request of a commit or page flip of `pending` on
++/// `current` and makes it, and settles a VRR value prepared without a modeset by what it
++/// returned, whichever step failed (building the request, a TEST, the commit): the one place
++/// a commit or page flip settles it.
++fn carry_prepared_vrr<T>(
++    current: &mut State,
++    pending: &mut State,
++    prepared: &mut bool,
++    carry: impl FnOnce(&State, &State) -> Result<T, Error>,
++) -> Result<T, Error> {
++    let result = carry(current, pending);
++    if std::mem::take(prepared) {
++        settle_prepared_vrr(current, pending, result.is_ok());
++    }
++    result
++}
++
+ #[derive(Debug)]
+ pub struct AtomicDrmSurface {
+     pub(in crate::backend::drm) fd: Arc<DrmDeviceInternal>,
+@@ -172,6 +264,9 @@
+     prop_mapping: Arc<RwLock<PropMapping>>,
+     state: RwLock<State>,
+     pending: RwLock<State>,
++    /// Whether `pending.vrr` was prepared by `try_vrr_without_modeset` and no commit or page
++    /// flip has carried it yet.
++    vrr_prepared: AtomicBool,
+     pub(super) span: tracing::Span,
+ }
+ 
+@@ -219,6 +314,7 @@
+             prop_mapping,
+             state: RwLock::new(state),
+             pending: RwLock::new(pending),
++            vrr_prepared: AtomicBool::new(false),
+             span,
+         };
+ 
+@@ -669,6 +765,7 @@
+             {
+                 pending.vrr = value;
+                 current.vrr = value;
++                self.vrr_prepared.store(false, Ordering::SeqCst);
+                 return Ok(());
+             }
+         }
+@@ -682,11 +779,57 @@
+             .map_err(|_| Error::TestFailed(self.crtc))?;
+ 
+         pending.vrr = value;
++        self.vrr_prepared.store(false, Ordering::SeqCst);
+         Ok(())
+     }
+ 
++    pub fn try_vrr_without_modeset(&self, value: bool) -> Result<VrrTry, Error> {
++        if !self.active.load(Ordering::SeqCst) {
++            return Err(Error::DeviceInactive);
++        }
++
++        let current = self.state.read().unwrap();
++        let mut pending = self.pending.write().unwrap();
++        let mut prepared = self.vrr_prepared.load(Ordering::SeqCst);
++        let prop_mapping = self.prop_mapping.read().unwrap();
++        let result = try_vrr_without_modeset(&current, &mut pending, &mut prepared, value, |flags| {
++            // Only the CRTC's properties: the planes keep the state the kernel has.
++            let req = AtomicRequest::build_request(&prop_mapping, self.crtc, None, value, [], [], [])?;
++            self.fd.atomic_commit(flags, req.build()?).map_err(|source| {
++                Error::Access(AccessError {
++                    errmsg: "Error testing VRR without a modeset",
++                    dev: self.fd.dev_path(),
++                    source,
++                })
++            })
++        });
++        self.vrr_prepared.store(prepared, Ordering::SeqCst);
++        result
++    }
++
++    /// Puts back a VRR value prepared without a modeset that no commit or page flip carried:
++    /// the state it was tested on is gone.
++    fn drop_prepared_vrr(&self) {
++        if self.vrr_prepared.swap(false, Ordering::SeqCst) {
++            let mut current = self.state.write().unwrap();
++            settle_prepared_vrr(&mut current, &mut self.pending.write().unwrap(), false);
++        }
++    }
++
++    pub fn vrr_change_pending(&self) -> bool {
++        vrr_change_pending(
++            &self.state.read().unwrap(),
++            &self.pending.read().unwrap(),
++            self.vrr_prepared.load(Ordering::SeqCst),
++        )
++    }
++
+     pub fn commit_pending(&self) -> bool {
+-        *self.pending.read().unwrap() != *self.state.read().unwrap()
++        needs_commit(
++            &self.state.read().unwrap(),
++            &self.pending.read().unwrap(),
++            self.vrr_prepared.load(Ordering::SeqCst),
++        )
+     }
+ 
+     #[instrument(level = "trace", parent = &self.span, skip(self, planes))]
+@@ -758,7 +901,7 @@
+         let planes = planes.into_iter().collect::<Vec<_>>();
+         let mut current = self.state.write().unwrap();
+         let mut used_planes = self.used_planes.lock().unwrap();
+-        let pending = self.pending.read().unwrap();
++        let mut pending = self.pending.write().unwrap();
+ 
+         debug!(current = ?*current, pending = ?*pending, ?planes, "Preparing Commit",);
+ 
+@@ -789,65 +932,69 @@
+ 
+         trace!("Testing screen config");
+ 
+-        // test the new config and return the request if it would be accepted by the driver.
+         let prop_mapping = self.prop_mapping.read().unwrap();
+-        let req = {
+-            let req = AtomicRequest::build_request(
+-                &prop_mapping,
+-                self.crtc,
+-                Some(pending.blob),
+-                pending.vrr,
+-                &pending_conns,
+-                removed,
+-                &*planes,
+-            )?;
++        let mut prepared = self.vrr_prepared.load(Ordering::SeqCst);
++        // The request is built, tested and committed in one carry, which settles a VRR value
++        // prepared without a modeset whichever step fails.
++        let result = carry_prepared_vrr(&mut current, &mut pending, &mut prepared, |current, pending| {
++            // test the new config and return the request if it would be accepted by the driver.
++            let req = {
++                let req = AtomicRequest::build_request(
++                    &prop_mapping,
++                    self.crtc,
++                    Some(pending.blob),
++                    pending.vrr,
++                    &pending_conns,
++                    removed,
++                    &*planes,
++                )?;
+ 
+-            if let Err(err) = self.fd.atomic_commit(
+-                AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::TEST_ONLY,
+-                req.build()?,
+-            ) {
+-                warn!("New screen configuration invalid!:\n\t{:?}\n\t{}\n", req, err);
+-
+-                return Err(Error::TestFailed(self.crtc));
+-            } else {
+-                if current.mode != pending.mode {
+-                    if let Err(err) = self.fd.destroy_property_blob(current.blob.into()) {
+-                        warn!("Failed to destroy old mode property blob: {}", err);
++                if let Err(err) = self.fd.atomic_commit(
++                    AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::TEST_ONLY,
++                    req.build()?,
++                ) {
++                    warn!("New screen configuration invalid!:\n\t{:?}\n\t{}\n", req, err);
++                    return Err(Error::TestFailed(self.crtc));
++                } else {
++                    if current.mode != pending.mode {
++                        if let Err(err) = self.fd.destroy_property_blob(current.blob.into()) {
++                            warn!("Failed to destroy old mode property blob: {}", err);
++                        }
+                     }
+-                }
+ 
+-                // new config
+-                req
+-            }
+-        };
++                    // new config
++                    req
++                }
++            };
+ 
+-        debug!("Setting screen: {:?}", req);
+-        let result = self
+-            .fd
+-            .atomic_commit(
+-                if event {
+-                    // on the atomic api we can modeset and trigger a page_flip event on the same call!
+-                    AtomicCommitFlags::PAGE_FLIP_EVENT | AtomicCommitFlags::ALLOW_MODESET
+-                    // we also *should* not need to wait for completion, like with `set_crtc`,
+-                    // because we have tested this exact commit already, so we do not expect any errors later down the line.
+-                    //
+-                    // but there is always an exception and `amdgpu` can fail in interesting ways with this flag set...
+-                    // https://gitlab.freedesktop.org/drm/amd/-/issues?scope=all&utf8=%E2%9C%93&state=opened&search=drm_atomic_helper_wait_for_flip_done
+-                    //
+-                    // so we skip this flag:
+-                    // AtomicCommitFlags::Nonblock,
+-                } else {
+-                    AtomicCommitFlags::ALLOW_MODESET
+-                },
+-                req.build()?,
+-            )
+-            .map_err(|source| {
+-                Error::Access(AccessError {
+-                    errmsg: "Error setting crtc",
+-                    dev: self.fd.dev_path(),
+-                    source,
++            debug!("Setting screen: {:?}", req);
++            self.fd
++                .atomic_commit(
++                    if event {
++                        // on the atomic api we can modeset and trigger a page_flip event on the same call!
++                        AtomicCommitFlags::PAGE_FLIP_EVENT | AtomicCommitFlags::ALLOW_MODESET
++                        // we also *should* not need to wait for completion, like with `set_crtc`,
++                        // because we have tested this exact commit already, so we do not expect any errors later down the line.
++                        //
++                        // but there is always an exception and `amdgpu` can fail in interesting ways with this flag set...
++                        // https://gitlab.freedesktop.org/drm/amd/-/issues?scope=all&utf8=%E2%9C%93&state=opened&search=drm_atomic_helper_wait_for_flip_done
++                        //
++                        // so we skip this flag:
++                        // AtomicCommitFlags::Nonblock,
++                    } else {
++                        AtomicCommitFlags::ALLOW_MODESET
++                    },
++                    req.build()?,
++                )
++                .map_err(|source| {
++                    Error::Access(AccessError {
++                        errmsg: "Error setting crtc",
++                        dev: self.fd.dev_path(),
++                        source,
++                    })
+                 })
+-            });
++        });
++        self.vrr_prepared.store(prepared, Ordering::SeqCst);
+ 
+         if result.is_ok() {
+             *current = pending.clone();
+@@ -874,42 +1021,44 @@
+             return Err(Error::DeviceInactive);
+         }
+ 
++        // The same order of locks as `commit`.
++        let mut current = self.state.write().unwrap();
+         let mut used_planes = self.used_planes.lock().unwrap();
++        let mut pending = self.pending.write().unwrap();
+         let planes = planes.into_iter().collect::<Vec<_>>();
+ 
+         // page flips work just like commits with fewer parameters..
+         let prop_mapping = self.prop_mapping.read().unwrap();
+-        let req = AtomicRequest::build_request(
+-            &prop_mapping,
+-            self.crtc,
+-            None,
+-            self.state.read().unwrap().vrr,
+-            [],
+-            [],
+-            &*planes,
+-        )?;
+-
+-        // .. and without `AtomicCommitFlags::AllowModeset`.
+-        // If we would set anything here, that would require a modeset, this would fail,
+-        // indicating a problem in our assumptions.
+-        trace!(?planes, "Queueing page flip: {:?}", req);
+-        let res = self
+-            .fd
+-            .atomic_commit(
+-                if event {
+-                    AtomicCommitFlags::PAGE_FLIP_EVENT | AtomicCommitFlags::NONBLOCK
+-                } else {
+-                    AtomicCommitFlags::NONBLOCK
+-                },
+-                req.build()?,
+-            )
+-            .map_err(|source| {
+-                Error::Access(AccessError {
+-                    errmsg: "Page flip commit failed",
+-                    dev: self.fd.dev_path(),
+-                    source,
++        let mut prepared = self.vrr_prepared.load(Ordering::SeqCst);
++        let carries_prepared = prepared;
++        // The request is built and committed in one carry, which settles a VRR value prepared
++        // without a modeset whichever step fails.
++        let res = carry_prepared_vrr(&mut current, &mut pending, &mut prepared, |current, pending| {
++            let vrr = flip_vrr(current, pending, carries_prepared);
++            let req = AtomicRequest::build_request(&prop_mapping, self.crtc, None, vrr, [], [], &*planes)?;
++
++            // .. and without `AtomicCommitFlags::AllowModeset`.
++            // If we would set anything here, that would require a modeset, this would fail,
++            // indicating a problem in our assumptions.
++            trace!(?planes, "Queueing page flip: {:?}", req);
++            self.fd
++                .atomic_commit(
++                    if event {
++                        AtomicCommitFlags::PAGE_FLIP_EVENT | AtomicCommitFlags::NONBLOCK
++                    } else {
++                        AtomicCommitFlags::NONBLOCK
++                    },
++                    req.build()?,
++                )
++                .map_err(|source| {
++                    Error::Access(AccessError {
++                        errmsg: "Page flip commit failed",
++                        dev: self.fd.dev_path(),
++                        source,
++                    })
+                 })
+-            });
++        });
++        self.vrr_prepared.store(prepared, Ordering::SeqCst);
+ 
+         if res.is_ok() {
+             for plane in planes.iter() {
+@@ -993,6 +1142,7 @@
+ 
+         if res.is_ok() {
+             self.used_planes.lock().unwrap().clear();
++            self.drop_prepared_vrr();
+             self.state.write().unwrap().clear();
+         }
+ 
+@@ -1003,6 +1153,7 @@
+         &self,
+         fd: Option<&B>,
+     ) -> Result<(), Error> {
++        self.drop_prepared_vrr();
+         *self.state.write().unwrap() = if let Some(fd) = fd {
+             State::current_state(fd, self.crtc, &mut self.prop_mapping.write().unwrap())?
+         } else {
+@@ -1132,6 +1283,352 @@
+         let fixed = to_fixed(geometry.size.w) as u64;
+         assert_eq!(125835674, fixed);
+     }
++
++    mod vrr_without_modeset {
++        use std::collections::HashSet;
++        use std::io;
++
++        use drm::control::{AtomicCommitFlags, property};
++
++        use crate::backend::drm::error::{AccessError, Error};
++        use crate::backend::drm::surface::VrrTry;
++
++        use super::super::{
++            State, carry_prepared_vrr, flip_vrr, needs_commit, settle_prepared_vrr, try_vrr_without_modeset,
++            vrr_change_pending,
++        };
++
++        /// The fake device's TEST_ONLY commits: answers each with `refusal` (an errno) or
++        /// success, and records the flags it was given.
++        struct FakeTests {
++            refusal: Option<i32>,
++            flags: Vec<AtomicCommitFlags>,
++        }
++
++        impl FakeTests {
++            fn accepting() -> Self {
++                Self {
++                    refusal: None,
++                    flags: Vec::new(),
++                }
++            }
++
++            fn refusing(errno: i32) -> Self {
++                Self {
++                    refusal: Some(errno),
++                    flags: Vec::new(),
++                }
++            }
++
++            fn test(&mut self, flags: AtomicCommitFlags) -> Result<(), Error> {
++                self.flags.push(flags);
++                match self.refusal {
++                    None => Ok(()),
++                    Some(errno) => Err(Error::Access(AccessError {
++                        errmsg: "fake TEST_ONLY commit",
++                        dev: None,
++                        source: io::Error::from_raw_os_error(errno),
++                    })),
++                }
++            }
++        }
++
++        /// A lit CRTC's state with `vrr`.
++        fn lit(vrr: bool) -> State {
++            State {
++                active: true,
++                mode: unsafe { std::mem::zeroed() },
++                blob: property::Value::Unknown(0),
++                vrr,
++                connectors: HashSet::new(),
++            }
++        }
++
++        fn try_vrr(
++            current: &State,
++            pending: &mut State,
++            prepared: &mut bool,
++            value: bool,
++            tests: &mut FakeTests,
++        ) -> Result<VrrTry, Error> {
++            try_vrr_without_modeset(current, pending, prepared, value, |flags| tests.test(flags))
++        }
++
++        #[test]
++        fn a_change_the_kernel_takes_without_a_modeset_is_prepared_for_the_next_flip() {
++            let current = lit(false);
++            let mut pending = lit(false);
++            let mut prepared = false;
++            let mut tests = FakeTests::accepting();
++
++            let result = try_vrr(&current, &mut pending, &mut prepared, true, &mut tests);
++
++            assert!(matches!(result, Ok(VrrTry::Prepared)));
++            assert_eq!(tests.flags, [AtomicCommitFlags::TEST_ONLY]);
++            assert!(pending.vrr && prepared);
++            assert!(!current.vrr, "only a commit or flip changes the current state");
++            assert!(
++                !needs_commit(&current, &pending, prepared),
++                "a page flip carries it"
++            );
++            assert!(flip_vrr(&current, &pending, prepared));
++        }
++
++        #[test]
++        fn a_change_refused_without_a_modeset_changes_nothing_and_tests_no_modeset() {
++            let current = lit(false);
++            let mut pending = lit(false);
++            let mut prepared = false;
++            let mut tests = FakeTests::refusing(libc::EINVAL);
++
++            let result = try_vrr(&current, &mut pending, &mut prepared, true, &mut tests);
++
++            assert!(matches!(result, Ok(VrrTry::Refused)));
++            assert_eq!(
++                tests.flags,
++                [AtomicCommitFlags::TEST_ONLY],
++                "no ALLOW_MODESET test"
++            );
++            assert!(!pending.vrr && !prepared);
++            assert!(
++                !needs_commit(&current, &pending, prepared),
++                "no modeset is reserved"
++            );
++            assert!(!flip_vrr(&current, &pending, prepared));
++        }
++
++        #[test]
++        fn a_test_failing_otherwise_is_an_error_and_changes_nothing() {
++            let current = lit(false);
++            let mut pending = lit(false);
++            let mut prepared = false;
++            let mut tests = FakeTests::refusing(libc::EACCES);
++
++            let result = try_vrr(&current, &mut pending, &mut prepared, true, &mut tests);
++
++            assert!(matches!(
++                result,
++                Err(Error::Access(ref access)) if access.source.raw_os_error() == Some(libc::EACCES)
++            ));
++            assert!(!pending.vrr && !prepared);
++            assert!(!needs_commit(&current, &pending, prepared));
++        }
++
++        #[test]
++        fn other_pending_changes_make_it_busy_without_a_test() {
++            let mut tests = FakeTests::accepting();
++            // A CRTC turned off (`clear`), whose next commit is a modeset.
++            let mut off = lit(false);
++            off.active = false;
++            let mut pending = lit(false);
++            let mut prepared = false;
++            assert!(matches!(
++                try_vrr(&off, &mut pending, &mut prepared, true, &mut tests),
++                Ok(VrrTry::Busy)
++            ));
++            assert!(!pending.vrr && !prepared);
++            // A VRR value `use_vrr` set, which a modeset commit carries.
++            let current = lit(false);
++            let mut pending = lit(true);
++            assert!(matches!(
++                try_vrr(&current, &mut pending, &mut prepared, false, &mut tests),
++                Ok(VrrTry::Busy)
++            ));
++            assert!(pending.vrr && !prepared);
++            assert!(needs_commit(&current, &pending, prepared));
++            assert!(tests.flags.is_empty());
++        }
++
++        #[test]
++        fn asking_for_the_prepared_or_the_current_value_tests_nothing() {
++            let current = lit(false);
++            let mut pending = lit(false);
++            let mut prepared = false;
++            let mut tests = FakeTests::accepting();
++            assert!(matches!(
++                try_vrr(&current, &mut pending, &mut prepared, false, &mut tests),
++                Ok(VrrTry::Prepared)
++            ));
++            assert!(tests.flags.is_empty() && !prepared);
++            try_vrr(&current, &mut pending, &mut prepared, true, &mut tests).unwrap();
++            let mut tests = FakeTests::refusing(libc::EINVAL);
++
++            assert!(matches!(
++                try_vrr(&current, &mut pending, &mut prepared, true, &mut tests),
++                Ok(VrrTry::Prepared)
++            ));
++            assert!(pending.vrr && prepared);
++            // Back to the current value before a flip carried the prepared one.
++            assert!(matches!(
++                try_vrr(&current, &mut pending, &mut prepared, false, &mut tests),
++                Ok(VrrTry::Prepared)
++            ));
++            assert!(!pending.vrr && !prepared);
++            assert!(tests.flags.is_empty());
++        }
++
++        #[test]
++        fn a_prepared_value_is_a_change_to_carry_until_a_flip_settles_it() {
++            let mut current = lit(false);
++            let mut pending = lit(false);
++            let mut prepared = false;
++            let mut tests = FakeTests::accepting();
++            assert!(!vrr_change_pending(&current, &pending, prepared));
++
++            try_vrr(&current, &mut pending, &mut prepared, true, &mut tests).unwrap();
++            assert!(
++                vrr_change_pending(&current, &pending, prepared),
++                "a flip carries it with no plane changed"
++            );
++            settle_prepared_vrr(&mut current, &mut pending, true);
++            prepared = false;
++            assert!(!vrr_change_pending(&current, &pending, prepared));
++
++            try_vrr(&current, &mut pending, &mut prepared, false, &mut tests).unwrap();
++            assert!(vrr_change_pending(&current, &pending, prepared));
++            settle_prepared_vrr(&mut current, &mut pending, false);
++            prepared = false;
++            assert!(
++                !vrr_change_pending(&current, &pending, prepared),
++                "a refused flip put it back"
++            );
++
++            try_vrr(&current, &mut pending, &mut prepared, false, &mut tests).unwrap();
++            try_vrr(&current, &mut pending, &mut prepared, true, &mut tests).unwrap();
++            assert!(
++                !vrr_change_pending(&current, &pending, prepared),
++                "back to the current value before a flip carried it"
++            );
++        }
++
++        #[test]
++        fn neither_a_refused_nor_a_busy_try_is_a_change_to_carry() {
++            let current = lit(false);
++            let mut pending = lit(false);
++            let mut prepared = false;
++            try_vrr(
++                &current,
++                &mut pending,
++                &mut prepared,
++                true,
++                &mut FakeTests::refusing(libc::EINVAL),
++            )
++            .unwrap();
++            assert!(!vrr_change_pending(&current, &pending, prepared));
++
++            // A value `use_vrr` set waits for a commit, which `commit_pending` already makes.
++            let mut pending = lit(true);
++            let tried = try_vrr(
++                &current,
++                &mut pending,
++                &mut prepared,
++                false,
++                &mut FakeTests::accepting(),
++            );
++            assert!(matches!(tried, Ok(VrrTry::Busy)));
++            assert!(!vrr_change_pending(&current, &pending, prepared));
++        }
++
++        /// A request the carry cannot build: an error before any ioctl.
++        fn unbuildable() -> Error {
++            Error::UnknownProperty {
++                handle: drm::control::from_u32::<drm::control::crtc::Handle>(151)
++                    .expect("a CRTC handle")
++                    .into(),
++                name: "VRR_ENABLED",
++            }
++        }
++
++        #[test]
++        fn a_carry_that_cannot_build_its_request_puts_the_prepared_value_back() {
++            let mut current = lit(false);
++            let mut pending = lit(false);
++            let mut prepared = false;
++            try_vrr(
++                &current,
++                &mut pending,
++                &mut prepared,
++                true,
++                &mut FakeTests::accepting(),
++            )
++            .unwrap();
++
++            let carried =
++                carry_prepared_vrr(&mut current, &mut pending, &mut prepared, |current, pending| {
++                    assert!(
++                        flip_vrr(current, pending, true),
++                        "the carry writes the prepared value"
++                    );
++                    Err::<(), _>(unbuildable())
++                });
++
++            assert!(matches!(carried, Err(Error::UnknownProperty { .. })));
++            assert!(!pending.vrr && !current.vrr && !prepared, "put back");
++            assert!(!vrr_change_pending(&current, &pending, prepared));
++        }
++
++        #[test]
++        fn a_carry_that_succeeds_settles_the_prepared_value_once() {
++            let mut current = lit(false);
++            let mut pending = lit(false);
++            let mut prepared = false;
++            try_vrr(
++                &current,
++                &mut pending,
++                &mut prepared,
++                true,
++                &mut FakeTests::accepting(),
++            )
++            .unwrap();
++
++            carry_prepared_vrr(&mut current, &mut pending, &mut prepared, |_, _| Ok(())).unwrap();
++
++            assert!(current.vrr && pending.vrr && !prepared);
++            assert!(!needs_commit(&current, &pending, prepared));
++        }
++
++        #[test]
++        fn a_failed_carry_leaves_a_value_set_for_a_modeset_pending() {
++            // `use_vrr` set it: the modeset that carries it is tried again, as before.
++            let mut current = lit(false);
++            let mut pending = lit(true);
++            let mut prepared = false;
++
++            let carried = carry_prepared_vrr(&mut current, &mut pending, &mut prepared, |_, _| {
++                Err::<(), _>(unbuildable())
++            });
++
++            assert!(carried.is_err());
++            assert!(pending.vrr && !current.vrr && !prepared);
++            assert!(needs_commit(&current, &pending, prepared));
++        }
++
++        #[test]
++        fn a_carried_value_becomes_current_and_a_refused_commit_puts_it_back() {
++            let mut current = lit(false);
++            let mut pending = lit(false);
++            let mut prepared = false;
++            let mut tests = FakeTests::accepting();
++            try_vrr(&current, &mut pending, &mut prepared, true, &mut tests).unwrap();
++
++            settle_prepared_vrr(&mut current, &mut pending, false);
++
++            assert!(
++                !pending.vrr && !current.vrr,
++                "a refused commit puts pending.vrr back"
++            );
++            try_vrr(&current, &mut pending, &mut prepared, true, &mut tests).unwrap();
++
++            settle_prepared_vrr(&mut current, &mut pending, true);
++
++            assert!(pending.vrr && current.vrr);
++            assert!(!needs_commit(&current, &pending, false));
++            assert!(
++                flip_vrr(&current, &pending, false),
++                "later flips write the current value"
++            );
++        }
++    }
+ }
+ 
+ #[cfg(debug_assertions)]
+--- a/src/backend/drm/compositor/mod.rs
++++ b/src/backend/drm/compositor/mod.rs
+@@ -178,13 +178,15 @@
+     DrmSurface, Framebuffer, PlaneClaim, PlaneInfo, Planes,
+     error::AccessError,
+     exporter::{ExportBuffer, ExportFramebuffer, gbm::GbmFramebufferExporter, gbm::NodeFilter},
+-    surface::VrrSupport,
++    surface::{VrrSupport, VrrTry},
+ };
+ 
+ mod elements;
+ mod frame_result;
+ 
+ use elements::*;
++#[doc(hidden)]
++pub use elements::OverlayPlaneElement;
+ pub use frame_result::*;
+ 
+ impl RenderElementState {
+@@ -992,14 +994,20 @@
+ struct PreparedFrame<A: Allocator, F: ExportFramebuffer<<A as Allocator>::Buffer>> {
+     frame: CompositorFrameState<A, F>,
+     kind: PreparedFrameKind,
++    /// The page flip changes the CRTC (a VRR value prepared without a modeset), whatever
++    /// the planes do.
++    crtc_change: bool,
+ }
+ 
+ impl<A: Allocator, F: ExportFramebuffer<<A as Allocator>::Buffer>> PreparedFrame<A, F> {
+     #[inline]
+     fn is_empty(&self) -> bool {
+         // It can happen that we have no changes, but there is a pending commit or
+-        // we are forced to do a full update in which case we just set the previous state again
+-        self.kind == PreparedFrameKind::Partial && self.frame.planes.iter().all(|p| p.1.skip)
++        // we are forced to do a full update in which case we just set the previous state again.
++        // A CRTC change alone is carried the same way, by a page flip of the previous state.
++        !self.crtc_change
++            && self.kind == PreparedFrameKind::Partial
++            && self.frame.planes.iter().all(|p| p.1.skip)
+     }
+ }
+ 
+@@ -1014,6 +1022,7 @@
+         f.debug_struct("PreparedFrame")
+             .field("frame", &self.frame)
+             .field("kind", &self.kind)
++            .field("crtc_change", &self.crtc_change)
+             .finish()
+     }
+ }
+@@ -1711,6 +1720,8 @@
+         // state, but we want to queue a frame so we just fake the damage to
+         // make sure queue_frame won't be skipped because of no damage
+         let allow_partial_update = !self.reset_pending && !self.surface.commit_pending();
++        // A VRR value prepared without a modeset needs a page flip, but no commit
++        let crtc_change = self.surface.vrr_change_pending();
+ 
+         let (current_size, output_scale, output_transform) = (&self.output_mode_source)
+             .try_into()
+@@ -2376,8 +2387,10 @@
+         };
+ 
+         // if the update only contains a cursor position update, skip it for vrr
++        // (unless the flip has to carry a change of the CRTC anyway)
+         if frame_flags.contains(FrameFlags::SKIP_CURSOR_ONLY_UPDATES)
+             && allow_partial_update
++            && !crtc_change
+             && next_frame_state.planes.iter().all(|(plane, state)| {
+                 state.skip
+                     || (self.planes.cursor.iter().any(|p| *plane == p.handle)
+@@ -2400,6 +2413,7 @@
+                 PreparedFrameKind::Full
+             },
+             frame: next_frame_state,
++            crtc_change,
+         };
+         let frame_reference: RenderFrameResult<'a, A::Buffer, F::Framebuffer, E> = RenderFrameResult {
+             is_empty: next_frame.is_empty(),
+@@ -2745,6 +2759,22 @@
+         self.surface.use_vrr(vrr).map_err(FrameError::DrmError)
+     }
+ 
++    /// Tries to set variable refresh rate (VRR) for the next frame without a modeset.
++    ///
++    /// Changes nothing unless the kernel takes the change without a modeset; then the next
++    /// queued frame carries it in its page flip. See [`DrmSurface::try_vrr_without_modeset`].
++    ///
++    /// Call it before [`render_frame`](Self::render_frame): a frame rendered after a
++    /// prepared value is never empty (nor are its cursor-only updates skipped by
++    /// [`FrameFlags::SKIP_CURSOR_ONLY_UPDATES`]), so that its page flip carries the value even
++    /// when nothing else changed. A frame rendered before it carries the value only when it
++    /// has changes of its own.
++    pub fn try_vrr_without_modeset(&mut self, vrr: bool) -> FrameResult<VrrTry, A, F> {
++        self.surface
++            .try_vrr_without_modeset(vrr)
++            .map_err(FrameError::DrmError)
++    }
++
+     /// Set the [`DebugFlags`] to use
+     ///
+     /// Note: This will reset the primary plane swapchain if
+@@ -3558,7 +3588,8 @@
+             element_fb_cache.get(&element_cache_key).unwrap()?;
+ 
+         let src = element.src();
+-        let dst = output_transform.transform_rect_in(element_geometry, &output_geometry.size);
++        let dst = plane_destination(output_transform, element_geometry, output_geometry.size)
++            .ok_or(ExportBufferError::Unsupported)?;
+         // the output transform we are passed is already inverted to represent CW rotation (this is done to match what the
+         // renderer is doing), but drm and the elements actually use/expect CCW rotation. to solve this we just invert
+         // the transform again here.
+@@ -4193,6 +4224,27 @@
+     }
+ }
+ 
++/// Where an element of `geometry` on an output of `output_size` is on the output's planes
++/// under `output_transform`, or `None` if that is outside of 32-bit coordinates
++fn plane_destination(
++    output_transform: Transform,
++    geometry: Rectangle<i32, Physical>,
++    output_size: Size<i32, Physical>,
++) -> Option<Rectangle<i32, Physical>> {
++    // In 64 bits: an element reaching into the output from far outside it overflows i32 on
++    // the way, though where it lands fits
++    let geometry = Rectangle::<i64, Physical>::new(
++        (i64::from(geometry.loc.x), i64::from(geometry.loc.y)).into(),
++        (i64::from(geometry.size.w), i64::from(geometry.size.h)).into(),
++    );
++    let output_size = Size::<i64, Physical>::from((i64::from(output_size.w), i64::from(output_size.h)));
++    let dst = output_transform.transform_rect_in(geometry, &output_size);
++    Some(Rectangle::new(
++        (i32::try_from(dst.loc.x).ok()?, i32::try_from(dst.loc.y).ok()?).into(),
++        (i32::try_from(dst.size.w).ok()?, i32::try_from(dst.size.h).ok()?).into(),
++    ))
++}
++
+ #[profiling::function]
+ fn copy_element_to_cursor_bo<R, E>(
+     renderer: &mut R,
+@@ -4443,3 +4495,132 @@
+     is_send::<DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>>(
+     );
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const TRANSFORMS: [Transform; 8] = [
++        Transform::Normal,
++        Transform::_90,
++        Transform::_180,
++        Transform::_270,
++        Transform::Flipped,
++        Transform::Flipped90,
++        Transform::Flipped180,
++        Transform::Flipped270,
++    ];
++
++    fn rect([x, y, w, h]: [i32; 4]) -> Rectangle<i32, Physical> {
++        Rectangle::new((x, y).into(), (w, h).into())
++    }
++
++    /// An element on a 1920x1080 output is where the transform puts it, by hand
++    #[test]
++    fn an_element_on_a_turned_output_has_its_plane_destination() {
++        let output = Size::from((1920, 1080));
++        let element = rect([100, 200, 300, 400]);
++        for (transform, expected) in [
++            (Transform::Normal, [100, 200, 300, 400]),
++            (Transform::_90, [480, 100, 400, 300]),
++            (Transform::_180, [1520, 480, 300, 400]),
++            (Transform::_270, [200, 1520, 400, 300]),
++            (Transform::Flipped, [1520, 200, 300, 400]),
++            (Transform::Flipped90, [480, 1520, 400, 300]),
++            (Transform::Flipped180, [100, 480, 300, 400]),
++            (Transform::Flipped270, [200, 100, 400, 300]),
++        ] {
++            assert_eq!(
++                plane_destination(transform, element, output),
++                Some(rect(expected)),
++                "{transform:?}"
++            );
++        }
++    }
++
++    /// An element that reaches into a turned output from far outside it (a client's surface
++    /// placed far left of its window and as wide as i32 allows), whose transform overflowed,
++    /// has its exact destination: overlapping the output, it is inside 32-bit coordinates.
++    /// Every element of a table of extreme ones that overlaps the output has one; one that
++    /// does not, which `render_frame` never offers to a plane, may have none
++    #[test]
++    fn an_element_reaching_far_into_a_turned_output_has_its_plane_destination() {
++        let output = Size::from((1920, 1080));
++        // From i32::MIN + 100, i32::MAX wide: its right edge at 99
++        let from_far_left = rect([i32::MIN + 100, 0, i32::MAX, 1080]);
++        let from_far_up = rect([0, i32::MIN + 100, 1920, i32::MAX]);
++        for (transform, left, up) in [
++            (
++                Transform::_180,
++                [1821, 0, i32::MAX, 1080],
++                [0, 981, 1920, i32::MAX],
++            ),
++            (
++                Transform::_90,
++                [0, i32::MIN + 100, 1080, i32::MAX],
++                [981, 0, i32::MAX, 1920],
++            ),
++            (
++                Transform::_270,
++                [0, 1821, 1080, i32::MAX],
++                [i32::MIN + 100, 0, i32::MAX, 1920],
++            ),
++            (
++                Transform::Flipped,
++                [1821, 0, i32::MAX, 1080],
++                [0, i32::MIN + 100, 1920, i32::MAX],
++            ),
++        ] {
++            assert_eq!(
++                plane_destination(transform, from_far_left, output),
++                Some(rect(left)),
++                "{transform:?}"
++            );
++            assert_eq!(
++                plane_destination(transform, from_far_up, output),
++                Some(rect(up)),
++                "{transform:?}"
++            );
++        }
++        assert_eq!(
++            plane_destination(Transform::_180, rect([i32::MIN, 0, 1, 1]), output),
++            None,
++            "an element far left of the output, overlapping none of it"
++        );
++
++        let edges = [
++            i32::MIN,
++            i32::MIN + 100,
++            -500,
++            0,
++            1000,
++            1919,
++            i32::MAX - 1,
++            i32::MAX,
++        ];
++        let extents = [1, 300, i32::MAX];
++        for transform in TRANSFORMS {
++            for x in edges {
++                for w in extents {
++                    for y in edges {
++                        for h in extents {
++                            let element = rect([x, y, w, h]);
++                            let overlaps = i64::from(x) < i64::from(output.w)
++                                && i64::from(x) + i64::from(w) > 0
++                                && i64::from(y) < i64::from(output.h)
++                                && i64::from(y) + i64::from(h) > 0;
++                            let destination = plane_destination(transform, element, output);
++                            if overlaps {
++                                assert_eq!(
++                                    destination.map(|d| d.size),
++                                    Some(transform.transform_size(element.size)),
++                                    "{element:?} {transform:?}"
++                                );
++                            }
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
+--- a/src/backend/allocator/dmabuf.rs
++++ b/src/backend/allocator/dmabuf.rs
+@@ -24,7 +24,7 @@
+ use std::os::unix::io::{AsFd, BorrowedFd, OwnedFd};
+ #[cfg(feature = "backend_drm")]
+ use std::sync::Mutex;
+-use std::sync::atomic::{AtomicBool, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+ use std::sync::{Arc, Weak};
+ use std::{error, fmt};
+ 
+@@ -50,6 +50,8 @@
+     /// This is inferred from client apis, however there is no kernel api or guarantee this is correct
+     #[cfg(feature = "backend_drm")]
+     node: Mutex<Option<DrmNode>>,
++    /// How many times its client buffer was released (see [`Dmabuf::releases`])
++    releases: AtomicU64,
+ }
+ 
+ #[derive(Debug)]
+@@ -201,10 +203,26 @@
+                 flags,
+                 #[cfg(feature = "backend_drm")]
+                 node: Mutex::new(None),
++                releases: AtomicU64::new(0),
+             },
+         }
+     }
+ 
++    /// How many times Smithay released the client buffer of this dmabuf
++    ///
++    /// Each `wl_buffer.release` Smithay sends for the `wl_buffer` of this dmabuf counts
++    /// once. A compositor that keeps the count at a commit of the buffer can tell later
++    /// whether it was released since.
++    pub fn releases(&self) -> u64 {
++        self.0.releases.load(Ordering::Relaxed)
++    }
++
++    /// Counts a release of the client buffer of this dmabuf
++    #[cfg(feature = "wayland_frontend")]
++    pub(crate) fn count_release(&self) {
++        self.0.releases.fetch_add(1, Ordering::Relaxed);
++    }
++
+     /// The amount of planes this Dmabuf has
+     pub fn num_planes(&self) -> usize {
+         self.0.planes.len()
+--- a/src/wayland/buffer/mod.rs
++++ b/src/wayland/buffer/mod.rs
+@@ -21,3 +21,15 @@
+     /// At this point the buffer is no longer usable by Smithay.
+     fn buffer_destroyed(&mut self, buffer: &wl_buffer::WlBuffer);
+ }
++
++/// Sends `wl_buffer.release` for `buffer`, counting it in the
++/// [`Dmabuf::releases`](crate::backend::allocator::dmabuf::Dmabuf::releases) of its dmabuf if it
++/// is one
++///
++/// Every release Smithay sends goes through here.
++pub(crate) fn release(buffer: &wl_buffer::WlBuffer) {
++    if let Ok(dmabuf) = crate::wayland::dmabuf::get_dmabuf(buffer) {
++        dmabuf.count_release();
++    }
++    buffer.release();
++}
+--- a/src/wayland/compositor/cache.rs
++++ b/src/wayland/compositor/cache.rs
+@@ -90,6 +90,20 @@
+     pub fn pending(&mut self) -> &mut T {
+         &mut self.pending
+     }
++
++    /// The states committed and not applied yet, oldest first
++    ///
++    /// A state stays queued while a blocker holds its commit, or while it waits for the
++    /// commit of the parent of a synchronized subsurface.
++    pub fn queued(&self) -> impl Iterator<Item = &T> + '_ {
++        self.cache.iter().map(|(_, state)| state)
++    }
++
++    /// Takes the states committed and not applied yet, oldest first: for a surface being
++    /// destroyed, whose queue nothing will apply any more.
++    pub(crate) fn drain_queued(&mut self) -> impl Iterator<Item = T> + '_ {
++        self.cache.drain(..).map(|(_, state)| state)
++    }
+ }
+ 
+ trait Cache: Downcast {
+--- a/src/wayland/compositor/handlers.rs
++++ b/src/wayland/compositor/handlers.rs
+@@ -133,7 +133,7 @@
+                 });
+ 
+                 if Some(&buffer) != new_buffer {
+-                    buffer.release();
++                    crate::wayland::buffer::release(&buffer);
+                 }
+             }
+         }
+@@ -210,6 +210,10 @@
+                 });
+             }
+             wl_surface::Request::Damage { x, y, width, height } => {
++                // No protocol error fits a damage of no or negative size: it damages nothing
++                if width <= 0 || height <= 0 {
++                    return;
++                }
+                 let client_scale = state.client_compositor_state(client).client_scale();
+                 PrivateSurfaceData::with_states(surface, |states| {
+                     states
+@@ -474,7 +478,15 @@
+                 );
+ 
+                 super::with_states(&surface, |states| {
+-                    states.data_map.insert_if_missing_threadsafe(SubsurfaceState::new)
++                    states.data_map.insert_if_missing_threadsafe(SubsurfaceState::new);
++                    // A surface made a subsurface again starts synchronized too, though the
++                    // destruction of its earlier wl_subsurface desynchronized it.
++                    states
++                        .data_map
++                        .get::<SubsurfaceState>()
++                        .unwrap()
++                        .sync
++                        .store(true, Ordering::Release);
+                 });
+ 
+                 state.new_subsurface(&surface, &parent);
+@@ -571,7 +583,7 @@
+         client: &wayland_server::Client,
+         subsurface: &WlSubsurface,
+         request: wl_subsurface::Request,
+-        _dh: &DisplayHandle,
++        dh: &DisplayHandle,
+         _data_init: &mut DataInit<'_, D>,
+     ) {
+         match request {
+@@ -621,7 +633,25 @@
+                     .store(false, Ordering::Release);
+             }),
+             wl_subsurface::Request::Destroy => {
+-                // Our destructor already handles it
++                // The surface has no parent now, and a surface of no parent is desynchronized
++                // ("the main surface can be thought to be always in desynchronized mode").
++                // What it committed while synchronized applies now, as wl_surface.commit
++                // turns the synchronized updates of a surface that becomes desynchronized into
++                // desynchronized ones: they would otherwise wait for a parent commit that never
++                // takes them, and keep their buffers. A surface destroyed first took its queue
++                // along.
++                if self.surface.alive() {
++                    PrivateSurfaceData::unset_parent(&self.surface);
++                    PrivateSurfaceData::with_states(&self.surface, |state| {
++                        state
++                            .data_map
++                            .get::<SubsurfaceState>()
++                            .unwrap()
++                            .sync
++                            .store(false, Ordering::Release);
++                    });
++                    PrivateSurfaceData::apply_desynchronized(&self.surface, dh, state);
++                }
+             }
+             _ => unreachable!(),
+         }
+@@ -633,6 +663,7 @@
+         _client_id: wayland_server::backend::ClientId,
+         _object: &WlSubsurface,
+     ) {
++        // Also when its client disconnects, which applies nothing.
+         PrivateSurfaceData::unset_parent(&self.surface);
+         PrivateSurfaceData::with_states(&self.surface, |state| {
+             state
+@@ -640,7 +671,7 @@
+                 .get::<SubsurfaceState>()
+                 .unwrap()
+                 .sync
+-                .store(true, Ordering::Release);
++                .store(false, Ordering::Release);
+ 
+             let mut guard = state.cached_state.get::<SubsurfaceCachedState>();
+             *guard.pending() = Default::default();
+--- a/src/wayland/compositor/tree.rs
++++ b/src/wayland/compositor/tree.rs
+@@ -1,4 +1,5 @@
+ use crate::{
++    backend::renderer::utils::RendererSurfaceStateUserData,
+     utils::{
+         Serial,
+         hook::{Hook, HookId},
+@@ -146,13 +147,36 @@
+             let mut child_guard = child_mutex.lock().unwrap();
+             child_guard.parent = None;
+         }
++        // The buffer the renderer state shows is released as its last user lets go of it
++        // (the renderer state at the destruction hooks below, or a frame still in flight),
++        // not as a queued state of it goes.
++        let shown = my_data
++            .public_data
++            .data_map
++            .get::<RendererSurfaceStateUserData>()
++            .and_then(|state| state.lock().unwrap().buffer().map(|buffer| (**buffer).clone()));
+         let mut guard = my_data.public_data.cached_state.get::<SurfaceAttributes>();
++        let mut released = Vec::new();
+         if let Some(BufferAssignment::NewBuffer(buffer)) = guard.current().buffer.take() {
+-            buffer.release();
++            crate::wayland::buffer::release(&buffer);
++            released.push(buffer);
+         };
+         if let Some(BufferAssignment::NewBuffer(buffer)) = guard.pending().buffer.take() {
+-            buffer.release();
++            crate::wayland::buffer::release(&buffer);
++            released.push(buffer);
+         };
++        released.extend(shown);
++        // The states committed and not applied yet (held by a blocker, or waiting for the
++        // parent of a synchronized subsurface) go with the surface: release each of their
++        // buffers once, unless it was released just above or is the one shown.
++        for queued in guard.drain_queued() {
++            if let Some(BufferAssignment::NewBuffer(buffer)) = queued.buffer {
++                if !released.contains(&buffer) {
++                    crate::wayland::buffer::release(&buffer);
++                    released.push(buffer);
++                }
++            }
++        }
+ 
+         let hooks = my_data.destruction_hooks.clone();
+         // don't hold the mutex while the hooks are invoked
+@@ -312,25 +336,48 @@
+             .insert_state(surface.clone(), current_txid);
+         my_data.current_txid.0 = my_data.current_txid.0.wrapping_add(1);
+         if !is_sync {
+-            let client = match surface.client() {
+-                Some(client) => client,
+-                None => return,
+-            };
+-            // if we are not sync, add the transaction to the queue
+-            let tx = std::mem::take(&mut my_data.pending_transaction);
+-            let mut queue_guard = state.client_compositor_state(&client).queue.lock().unwrap();
+-            let queue = queue_guard.get_or_insert_with(TransactionQueue::default);
+-            queue.append(tx.finalize());
+-            // release the mutex, as applying the transaction will try to lock it
+-            std::mem::drop(my_data);
+-            // trigger the queue
+-            let transactions = queue.take_ready();
+-            // release the queue lock
+-            std::mem::drop(queue_guard);
+-            // apply might call commit, which might call blocker_cleared, so we need to free the queue before applying
+-            for transaction in transactions {
+-                transaction.apply(dh, state)
+-            }
++            Self::queue_pending_transaction(surface, my_data, dh, state);
++        }
++    }
++
++    /// Applies what `surface` committed while it was a synchronized subsurface, now that it is
++    /// desynchronized (its wl_subsurface destroyed): its pending transaction goes to its
++    /// client's queue as a desynchronized commit's does, and what is ready applies.
++    pub fn apply_desynchronized<C: CompositorHandler + 'static>(
++        surface: &WlSurface,
++        dh: &DisplayHandle,
++        state: &mut C,
++    ) {
++        let my_data = Self::lock_user_data(surface);
++        Self::queue_pending_transaction(surface, my_data, dh, state);
++    }
++
++    /// Puts the pending transaction of `surface`, whose data `my_data` is, in its client's
++    /// queue, and applies the transactions of that queue that are ready.
++    fn queue_pending_transaction<'s, C: CompositorHandler + 'static>(
++        surface: &'s WlSurface,
++        mut my_data: MutexGuard<'s, PrivateSurfaceData>,
++        dh: &DisplayHandle,
++        state: &mut C,
++    ) {
++        let client = match surface.client() {
++            Some(client) => client,
++            None => return,
++        };
++        // add the transaction to the queue
++        let tx = std::mem::take(&mut my_data.pending_transaction);
++        let mut queue_guard = state.client_compositor_state(&client).queue.lock().unwrap();
++        let queue = queue_guard.get_or_insert_with(TransactionQueue::default);
++        queue.append(tx.finalize());
++        // release the mutex, as applying the transaction will try to lock it
++        std::mem::drop(my_data);
++        // trigger the queue
++        let transactions = queue.take_ready();
++        // release the queue lock
++        std::mem::drop(queue_guard);
++        // apply might call commit, which might call blocker_cleared, so we need to free the queue before applying
++        for transaction in transactions {
++            transaction.apply(dh, state)
+         }
+     }
+ 
+@@ -415,8 +462,12 @@
+ 
+     /// Reorders a surface relative to one of its sibling
+     ///
+-    /// Fails if `relative_to` is not a sibling or parent of `surface`.
++    /// Fails if `relative_to` is not a sibling or parent of `surface`, `surface` itself
++    /// included (it is in its parent's list of children too).
+     pub fn reorder(surface: &WlSurface, to: Location, relative_to: &WlSurface) -> Result<(), ()> {
++        if surface == relative_to {
++            return Err(());
++        }
+         let parent = Self::get_parent(surface).ok_or(())?;
+ 
+         fn index_of(surface: &WlSurface, slice: &[WlSurface]) -> Option<usize> {
+--- a/src/backend/drm/compositor/elements.rs
++++ b/src/backend/drm/compositor/elements.rs
+@@ -86,6 +86,11 @@
+     }
+ }
+ 
++/// The stand-in [`DrmCompositor::render_frame`](super::DrmCompositor::render_frame) puts in
++/// front of the primary plane's elements for an element an overlay plane above the primary
++/// shows: it carries the element's opaque regions, so that nothing behind it is drawn
++/// there.
++#[derive(Debug)]
+ pub struct OverlayPlaneElement {
+     id: Id,
+     geometry: Rectangle<i32, Physical>,
+@@ -93,6 +98,8 @@
+ }
+ 
+ impl OverlayPlaneElement {
++    /// The stand-in of `element` at `scale`, of the id `id`, or `None` if the element has
++    /// no opaque region.
+     pub fn from_render_element<R, E>(id: Id, element: &E, scale: impl Into<Scale<f64>>) -> Option<Self>
+     where
+         R: Renderer,
+@@ -173,14 +180,33 @@
+ {
+     fn draw(
+         &self,
+-        _frame: &mut R::Frame<'_, '_>,
++        frame: &mut R::Frame<'_, '_>,
+         _src: Rectangle<f64, Buffer>,
+-        _dst: Rectangle<i32, Physical>,
+-        _damage: &[Rectangle<i32, Physical>],
+-        _opaque_regions: &[Rectangle<i32, Physical>],
++        dst: Rectangle<i32, Physical>,
++        damage: &[Rectangle<i32, Physical>],
++        opaque_regions: &[Rectangle<i32, Physical>],
+         _cache: Option<&UserDataMap>,
+     ) -> Result<(), R::Error> {
+-        // We do not actually draw anything here
+-        Ok(())
++        // The plane hides what we clear, but clearing it leaves no pixel of the damage
++        // we claim undefined, which a renderer that keeps its target's contents, or checks
++        // that a frame draws everything it must repair, relies on. Only the damage within
++        // the opaque regions: the elements behind us were drawn in the rest of our
++        // geometry, the bounding box of the regions.
++        let at = damage
++            .iter()
++            .flat_map(|damage| {
++                opaque_regions
++                    .iter()
++                    .filter_map(move |region| damage.intersection(*region))
++            })
++            .map(|mut rect| {
++                rect.loc += dst.loc;
++                rect
++            })
++            .collect::<Vec<_>>();
++        if at.is_empty() {
++            return Ok(());
++        }
++        frame.clear(Color32F::TRANSPARENT, &at)
+     }
+ }
+--- a/src/wayland/xdg_toplevel_icon.rs
++++ b/src/wayland/xdg_toplevel_icon.rs
+@@ -55,10 +55,13 @@
+     },
+ };
+ 
++const MAX_ICON_BUFFERS: usize = 64;
++
+ /// Handler trait for xdg toplevel icon events.
+ pub trait XdgToplevelIconHandler: 'static {
+     /// Called when icon becomes pending, and awaits surface commit.
+-    /// Icon is stored in wl_surface [ToplevelIconCachedState]
++    /// The icon is stored in the surface's [ToplevelIconCachedState].
++    /// Handlers that copy the icon here can reset the pending state to release its resource handles.
+     fn set_icon(&mut self, toplevel: XdgToplevel, wl_surface: WlSurface) {
+         let _ = toplevel;
+         let _ = wl_surface;
+@@ -130,7 +133,7 @@
+ pub struct XdgToplevelIconUserData {
+     builder: Mutex<IconData>,
+     constructed: OnceLock<IconData>,
+-    buffer_destruction_hooks: Mutex<Vec<(WlBuffer, HookId)>>,
++    buffer_destruction_hooks: Mutex<Vec<(WlBuffer, i32, HookId)>>,
+ }
+ 
+ impl XdgToplevelIconUserData {
+@@ -153,22 +156,31 @@
+     fn register_buffer_destruction_hook(
+         &self,
+         buffer: WlBuffer,
++        scale: i32,
+         shm: &ShmBufferUserData,
+-        hook: impl Fn() + Send + Sync + 'static,
++        icon: &XdgToplevelIconV1,
+     ) {
+-        let buffer_destruction_hook = shm.add_destruction_hook(move |_, _| hook());
++        let icon = icon.downgrade();
++        let hook = shm.add_destruction_hook(move |_, _| {
++            if let Ok(icon) = icon.upgrade() {
++                icon.post_error(
++                    xdg_toplevel_icon_v1::Error::NoBuffer,
++                    "The provided buffer has been destroyed before the toplevel icon",
++                );
++            }
++        });
+         self.buffer_destruction_hooks
+             .lock()
+             .unwrap()
+-            .push((buffer, buffer_destruction_hook));
++            .push((buffer, scale, hook));
+     }
+ 
+-    fn unregister_buffer_destruction_hook(&self, buffer: &WlBuffer) {
++    fn unregister_buffer_destruction_hook(&self, buffer: &WlBuffer, scale: i32) {
+         let mut guard = self.buffer_destruction_hooks.lock().unwrap();
+ 
+-        if let Some((buffer, hook)) = guard
++        if let Some((buffer, _, hook)) = guard
+             .iter()
+-            .position(|(b, _)| b == buffer)
++            .position(|(b, s, _)| b == buffer && *s == scale)
+             .map(|id| guard.remove(id))
+         {
+             if let Some(shm) = buffer.data::<ShmBufferUserData>() {
+@@ -180,39 +192,12 @@
+     fn unregister_all_hooks(&self) {
+         let mut guard = self.buffer_destruction_hooks.lock().unwrap();
+ 
+-        for (buffer, hook) in guard.drain(..) {
++        for (buffer, _, hook) in guard.drain(..) {
+             if let Some(shm) = buffer.data::<ShmBufferUserData>() {
+                 shm.remove_destruction_hook(&hook);
+             }
+         }
+     }
+-
+-    fn add_buffer(&self, buffer: WlBuffer, scale: i32, shm: &ShmBufferUserData) {
+-        debug_assert!(!self.is_immutable());
+-
+-        let mut guard = self.builder.lock().unwrap();
+-        let list = &mut guard.buffers;
+-
+-        for (existing_buffer, existing_scale) in list.iter_mut() {
+-            let existing_data = &existing_buffer.data::<ShmBufferUserData>().unwrap().data;
+-
+-            let same_width = existing_data.width == shm.data.width;
+-            let same_height = existing_data.height == shm.data.height;
+-            let same_scale = *existing_scale == scale;
+-
+-            // If this icon instance already has a buffer of the same size and scale from a previous 'add_buffer' request,
+-            // data from the last request overrides the preexisting pixel data.
+-            if same_width && same_height && same_scale {
+-                // The existing buffer will not be used, so let's assume we don't care about it's
+-                // destruction
+-                self.unregister_buffer_destruction_hook(existing_buffer);
+-                *existing_buffer = buffer;
+-                return;
+-            }
+-        }
+-
+-        list.push((buffer, scale));
+-    }
+ }
+ 
+ #[derive(Debug, Default)]
+@@ -355,6 +340,7 @@
+                         "Request made after the icon has been assigned to a toplevel via 'set_icon'"
+                             .to_string(),
+                     );
++                    return;
+                 }
+ 
+                 self.set_icon_name(icon_name);
+@@ -366,6 +352,15 @@
+                         "Request made after the icon has been assigned to a toplevel via 'set_icon'"
+                             .to_string(),
+                     );
++                    return;
++                }
++
++                if scale <= 0 {
++                    icon.post_error(
++                        xdg_toplevel_icon_v1::Error::InvalidBuffer,
++                        "The buffer scale must be positive".to_string(),
++                    );
++                    return;
+                 }
+ 
+                 let Some(shm) = buffer.data::<ShmBufferUserData>() else {
+@@ -384,18 +379,24 @@
+                     return;
+                 };
+ 
+-                // Let's listen for buffer destruction event to catch no_buffer protocol error
+-                // This hook has to be unregistered once the icon is destroyed
+-                self.register_buffer_destruction_hook(buffer.clone(), shm, {
+-                    let icon = icon.clone();
+-                    move || {
+-                        icon.post_error(
+-                            xdg_toplevel_icon_v1::Error::NoBuffer,
+-                            "The provided buffer has been destroyed before the toplevel icon",
+-                        )
+-                    }
++                let mut builder = self.builder.lock().unwrap();
++                let buffers = &mut builder.buffers;
++                let replacement = buffers.iter_mut().find(|(existing, existing_scale)| {
++                    let existing = &existing.data::<ShmBufferUserData>().unwrap().data;
++                    existing.width == shm.data.width
++                        && existing.height == shm.data.height
++                        && *existing_scale == scale
+                 });
+-                self.add_buffer(buffer.clone(), scale, shm);
++                if let Some((existing, _)) = replacement {
++                    self.unregister_buffer_destruction_hook(existing, scale);
++                    *existing = buffer.clone();
++                } else if buffers.len() < MAX_ICON_BUFFERS {
++                    buffers.push((buffer.clone(), scale));
++                } else {
++                    // Extra valid representations can be ignored without a protocol error.
++                    return;
++                }
++                self.register_buffer_destruction_hook(buffer.clone(), scale, shm, icon);
+             }
+             Request::Destroy => {}
+             _ => unreachable!(),
+--- a/src/wayland/xdg_activation/mod.rs
++++ b/src/wayland/xdg_activation/mod.rs
+@@ -227,6 +227,19 @@
+         self.known_tokens.retain(|k, v| f(k, v))
+     }
+ 
++    /// The tokens made with `surface` forget it: it was destroyed.
++    ///
++    /// The tokens stay known, and may still be used, until the compositor removes them with
++    /// [`Self::remove_token`] or [`Self::retain_tokens`], as wlroots keeps a token whose surface
++    /// is destroyed.
++    pub fn forget_surface(&mut self, surface: &WlSurface) {
++        for data in self.known_tokens.values_mut() {
++            if data.surface.as_ref() == Some(surface) {
++                data.surface = None;
++            }
++        }
++    }
++
+     /// Removes an activation token from the internal storage.
+     ///
+     /// Returns `true` if the token was found and subsequently removed.
+@@ -269,6 +282,14 @@
+         token_data: XdgActivationTokenData,
+         surface: WlSurface,
+     );
++
++    /// A client has requested surface activation with a token that is not known: it was never
++    /// created, or the compositor removed it already.
++    ///
++    /// Nothing is activated. The default implementation does nothing; a compositor may log it.
++    fn unknown_token_activation(&mut self, surface: WlSurface) {
++        let _ = surface;
++    }
+ }
+ 
+ /// Data associated with an activation token protocol object.
+--- a/src/wayland/xdg_activation/dispatch.rs
++++ b/src/wayland/xdg_activation/dispatch.rs
+@@ -50,6 +50,8 @@
+ 
+                 if let Some(token_data) = activation_state.known_tokens.get(&token).cloned() {
+                     state.request_activation(token, token_data, surface);
++                } else {
++                    state.unknown_token_activation(surface);
+                 }
+             }
+ 
+--- a/src/wayland/shell/xdg/handlers/surface.rs
++++ b/src/wayland/shell/xdg/handlers/surface.rs
+@@ -36,6 +36,10 @@
+ mod popup;
+ pub use popup::{make_popup_handle, send_popup_configure};
+ 
++/// The message of the `xdg_wm_base.invalid_positioner` posted for a positioner that places its popup
++/// or its anchor point outside 32-bit coordinates.
++const POSITIONER_OUTSIDE_I32: &str = "the popup or its anchor point is outside the 32-bit coordinate range";
++
+ /// User data of XdgSurface
+ #[derive(Debug)]
+ pub struct XdgSurfaceUserData {
+@@ -162,6 +166,12 @@
+                     .lock()
+                     .unwrap();
+ 
++                let shell = &self.wm_base;
++                let Some(geometry) = positioner_data.try_geometry() else {
++                    shell.post_error(xdg_wm_base::Error::InvalidPositioner, POSITIONER_OUTSIDE_I32);
++                    return;
++                };
++
+                 let parent_surface = parent.map(|parent| {
+                     let parent_data = parent.data::<XdgSurfaceUserData>().unwrap();
+                     parent_data.wl_surface.clone()
+@@ -169,13 +179,12 @@
+ 
+                 // We now can assign a role to the surface
+                 let surface = &self.wl_surface;
+-                let shell = &self.wm_base;
+ 
+                 let attributes = XdgPopupSurfaceRoleAttributes {
+                     parent: parent_surface,
+                     server_pending: Some(PopupState {
+                         // Set the positioner data as the popup geometry
+-                        geometry: positioner_data.get_geometry(),
++                        geometry,
+                         positioner: positioner_data,
+                     }),
+                     ..Default::default()
+--- a/src/wayland/shell/xdg/handlers/surface/popup.rs
++++ b/src/wayland/shell/xdg/handlers/surface/popup.rs
+@@ -10,10 +10,13 @@
+ };
+ 
+ use wayland_protocols::xdg::shell::server::xdg_popup::{self, XdgPopup};
++use wayland_protocols::xdg::shell::server::xdg_wm_base;
+ 
+ use wayland_server::{DataInit, DisplayHandle, Resource, backend::ClientId};
+ 
+-use super::{PopupConfigure, XdgShellHandler, XdgShellSurfaceUserData, XdgSurfaceUserData};
++use super::{
++    POSITIONER_OUTSIDE_I32, PopupConfigure, XdgShellHandler, XdgShellSurfaceUserData, XdgSurfaceUserData,
++};
+ 
+ impl<D> Dispatch2<XdgPopup, D> for XdgShellSurfaceUserData
+ where
+@@ -66,6 +69,12 @@
+                     .lock()
+                     .unwrap();
+ 
++                if positioner_data.try_geometry().is_none() {
++                    self.wm_base
++                        .post_error(xdg_wm_base::Error::InvalidPositioner, POSITIONER_OUTSIDE_I32);
++                    return;
++                }
++
+                 XdgShellHandler::reposition_request(state, handle, positioner_data, token);
+             }
+             _ => unreachable!(),
+--- a/src/wayland/shell/xdg/handlers/positioner.rs
++++ b/src/wayland/shell/xdg/handlers/positioner.rs
+@@ -81,7 +81,14 @@
+                 parent_width,
+                 parent_height,
+             } => {
+-                state.parent_size = Some((parent_width, parent_height).into());
++                if parent_width < 0 || parent_height < 0 {
++                    positioner.post_error(
++                        xdg_positioner::Error::InvalidInput,
++                        "Invalid parent size for positioner.",
++                    );
++                } else {
++                    state.parent_size = Some((parent_width, parent_height).into());
++                }
+             }
+             xdg_positioner::Request::SetParentConfigure { serial } => {
+                 state.parent_configure = Some(Serial::from(serial));
+--- a/src/wayland/shell/wlr_layer/handlers.rs
++++ b/src/wayland/shell/wlr_layer/handlers.rs
+@@ -186,8 +186,15 @@
+     ) {
+         match request {
+             zwlr_layer_surface_v1::Request::SetSize { width, height } => {
++                let (Ok(width), Ok(height)) = (i32::try_from(width), i32::try_from(height)) else {
++                    layer_surface.post_error(
++                        zwlr_layer_surface_v1::Error::InvalidSize,
++                        "width or height larger than 2147483647 requested",
++                    );
++                    return;
++                };
+                 let _ = with_surface_pending_state(layer_surface, |data| {
+-                    data.size = (width as i32, height as i32).into();
++                    data.size = (width, height).into();
+                 });
+             }
+             zwlr_layer_surface_v1::Request::SetAnchor { anchor } => {
+--- a/src/wayland/dmabuf/mod.rs
++++ b/src/wayland/dmabuf/mod.rs
+@@ -1093,6 +1093,7 @@
+                 zwp_linux_buffer_params_v1::Error::InvalidDimensions,
+                 "invalid width",
+             );
++            return None;
+         }
+ 
+         if height < 1 {
+@@ -1100,6 +1101,7 @@
+                 zwp_linux_buffer_params_v1::Error::InvalidDimensions,
+                 "invalid height",
+             );
++            return None;
+         }
+ 
+         // 3. Validate all the planes
+@@ -1137,7 +1139,7 @@
+                     return None;
+                 }
+ 
+-                if (plane.offset + plane.stride) as u64 > size {
++                if u64::from(plane.offset) + u64::from(plane.stride) > size {
+                     params.post_error(
+                         zwp_linux_buffer_params_v1::Error::OutOfBounds,
+                         format!("Invalid stride {} for plane {}.", plane.stride, plane.plane_idx),
+--- a/src/wayland/shm/handlers.rs
++++ b/src/wayland/shm/handlers.rs
+@@ -185,6 +185,7 @@
+             Request::Resize { size } => {
+                 if size <= 0 {
+                     pool.post_error(wl_shm::Error::InvalidFd, "invalid wl_shm_pool size");
++                    return;
+                 }
+ 
+                 if let Err(err) = arc_pool.resize(NonZeroUsize::try_from(size as usize).unwrap()) {
+--- a/src/wayland/output/handlers.rs
++++ b/src/wayland/output/handlers.rs
+@@ -166,7 +166,19 @@
+                 id,
+                 output: wl_output,
+             } => {
+-                let output = Output::from_resource(&wl_output).unwrap();
++                let client_scale = state.client_compositor_state(client).clone_client_scale();
++                // The wl_output of a head that is gone: an inert xdg_output, told nothing
++                let Some(output) = Output::from_resource(&wl_output) else {
++                    data_init.init(
++                        id,
++                        XdgOutputUserData {
++                            xdg_output: None,
++                            last_client_scale: AtomicF64::new(client_scale.load(Ordering::Acquire)),
++                            client_scale,
++                        },
++                    );
++                    return;
++                };
+                 let mut inner = output.inner.0.lock().unwrap();
+ 
+                 if inner.xdg_output.is_none() {
+@@ -174,11 +186,10 @@
+                 }
+                 let xdg_output = inner.xdg_output.as_ref().unwrap();
+ 
+-                let client_scale = state.client_compositor_state(client).clone_client_scale();
+                 let id = data_init.init(
+                     id,
+                     XdgOutputUserData {
+-                        xdg_output: xdg_output.clone(),
++                        xdg_output: Some(xdg_output.clone()),
+                         last_client_scale: AtomicF64::new(client_scale.load(Ordering::Acquire)),
+                         client_scale,
+                     },
+@@ -195,7 +206,7 @@
+ /// User data of Xdg Output
+ #[derive(Debug)]
+ pub struct XdgOutputUserData {
+-    xdg_output: XdgOutput,
++    xdg_output: Option<XdgOutput>,
+     pub(super) last_client_scale: AtomicF64,
+     pub(super) client_scale: Arc<AtomicF64>,
+ }
+@@ -218,11 +229,13 @@
+         _client_id: wayland_server::backend::ClientId,
+         xdg_output: &ZxdgOutputV1,
+     ) {
+-        self.xdg_output
+-            .inner
+-            .lock()
+-            .unwrap()
+-            .instances
+-            .retain(|o| o.id() != xdg_output.id());
++        if let Some(output) = &self.xdg_output {
++            output
++                .inner
++                .lock()
++                .unwrap()
++                .instances
++                .retain(|o| o.id() != xdg_output.id());
++        }
+     }
+ }

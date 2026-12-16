@@ -1,0 +1,65 @@
+# The release measurements before S11 (m6-plan C-16, U10; judgment-log J-4380, J-4821, J-4893, J-4922, J-4979; cp-m6-4-review I4-2)
+# date: 2026-11-05; tree: f5f4b610 and the worker WM's change (S11-before remainder); release profile, the thread's CPU time; the machine's load average 7-17 (other workers' builds)
+# run: cargo test --offline --release -p koke-ui --test largest_tree_budget -- --ignored --exact a_largest_tree_layout_stays_within_the_loop_budget --nocapture
+# run: cargo test --offline --release -p kokewm-core --lib -- --ignored --exact app::ui::last_good::tests::the_poll_s_sets_cost_on_the_main_loop --nocapture
+# both under the build wrapper (flock build.lock, capped.sh --mem 16G); no GPU
+
+## C-16: koke-ui largest_tree_budget::a_largest_tree_layout_stays_within_the_loop_budget (4096 nodes, 60 deep; budget 868 us for the p99 and the longest; 200 loops)
+# before (f5f4b610), 1 run -> FAIL
+median 1431.9 us; p99 2982.7 us; longest 3104.7 us
+# after the shared styles of the selection alone (an intermediate step), 1 run -> FAIL
+median 782.4 us; p99 2141.9 us; longest 2181.7 us
+# after the shared styles and the base layers at a glance (an intermediate step), 2 runs -> FAIL
+median 442.1 us; p99 1219.7 us; longest 1340.5 us
+median 550.9 us; p99 1780.6 us; longest 2021.3 us
+# after (the tree's flattened walk, the shared selection and layout styles), 13 runs -> PASS each
+median 125.7 us; p99 333.0 us; longest 334.8 us
+median 158.7 us; p99 555.8 us; longest 564.4 us
+median 145.7 us; p99 524.6 us; longest 597.9 us
+median 102.4 us; p99 363.2 us; longest 376.5 us
+median 104.7 us; p99 325.1 us; longest 328.2 us
+median 100.3 us; p99 287.9 us; longest 347.0 us
+median 99.4 us; p99 370.2 us; longest 433.2 us
+median 117.7 us; p99 469.9 us; longest 548.0 us
+median 101.8 us; p99 258.7 us; longest 264.3 us
+median 107.1 us; p99 298.6 us; longest 324.2 us
+median 105.1 us; p99 365.2 us; longest 422.7 us
+median 104.2 us; p99 393.8 us; longest 494.3 us
+median 104.6 us; p99 304.8 us; longest 329.2 us
+# where the time went (a probe, not committed; release, the same tree; "hot": 200 calls back to back; "in the loop": the test's loop with its worker, 1.736 ms apart, 200 rounds)
+# before: Selection::new hot median 384.8 us (of it: copying each node's Style 207 us, a Resolved per node 203 us, the id index 139 us); LayoutInput::new hot median 100.7 us; with a 1.736 ms sleep between calls 718.9 us and 341.6 us
+# after: Selection::new hot median 34.6 us, in the loop median 70.3 us, p99 245.8 us; LayoutInput::new hot median 39.9 us, in the loop median 59.0 us, p99 219.9 us; the request 0.9 us, the poll 0.3 us
+
+## J-4380 (1), I4-2, J-4893 (c): kokewm-core app::ui::last_good::tests::the_poll_s_sets_cost_on_the_main_loop (the due poll's CPU time; round 0 writes, rounds 1-2 are the same sets)
+# lines: a poll that writes within one 144 Hz frame (6944 us, J-4821), one that writes nothing within a loop's budget (868 us, J-4380)
+# the now stage's encoded size: 1 slot of 4096 nodes with 63 images of 256x256: 16549460 bytes; 8 slots of 4096 nodes, no image: 230472 bytes (the cap: 16777216)
+# before (f5f4b610's poll with the 8-slot shape), 4 runs, then 2 runs with the lines -> FAIL (8 slots, round 1 over 868 us)
+1 slot 63 images: write 3211.1 / 3633.4 / 3765.4 / 3495.2 / 4136.3 / 2926.8 us; same sets 507.3 511.9 / 536.2 520.7 / 382.7 346.7 / 336.6 288.6 / 348.9 339.0 / 361.2 368.7 us
+8 slots 0 images: write 9404.1 / 8077.9 / 6495.7 / 7048.2 / 6560.9 / 6479.8 us; same sets 4414.4 4999.7 / 3094.6 4212.1 / 4589.9 3309.9 / 2943.1 2773.8 / 3296.0 2809.8 / 2917.8 2823.1 us
+# after (the slots' trees shared by Arc with the declarations), 4 runs -> PASS each
+1 slot 63 images: write 1811.7 / 1958.1 / 2150.4 / 3764.9 us; same sets 11.2 4.5 / 11.6 4.4 / 13.4 4.4 / 12.7 4.5 us
+8 slots 0 images: write 3.3 / 3.0 / 2.9 / 2.9 us; same sets 1.8 0.29 / 2.3 0.27 / 1.5 0.27 / 5.4 0.29 us
+# the WM review's fourth round (round 3: after a patch of the last slot's last node, its revision kept; it writes, so the line is one frame), 3 runs -> PASS each
+1 slot 63 images: write 1878.5 / 1762.9 / 3181.4 us; same sets 11.8 4.4 / 11.6 4.4 / 10.1 4.4 us; after the patch, write 3605.6 / 3244.4 / 3941.5 us
+8 slots 0 images: write 7.2 / 5.2 / 3.6 us; same sets 2.8 0.28 / 2.0 0.28 / 2.4 0.28 us; after the patch, write 2122.3 / 1843.9 / 2154.5 us
+# the WM verify's fifth and sixth rounds (round 4: after a batch that declares every slot again with the same trees and revisions; round 5: the next due poll, no batch of its own; both write nothing)
+# before (the change as reviewed), 2 runs -> FAIL (8 slots, round 4 over 868 us in the first run; with round 4 held to the frame's line, round 5 over 868 us in the second)
+1 slot 63 images: round 4 287.0 / 307.9 us; round 5 247.1 / 278.3 us
+8 slots 0 images: round 4 4036.9 / 4073.8 us; round 5 2888.4 / 3286.1 us
+# after (the declarations' trees held once told the sets sent: last_good::set::HeldTrees), 3 runs -> PASS each (round 4 held to the frame's line, round 5 to the loop's budget)
+1 slot 63 images: write 3300.3 / 2168.3 / 2106.9 us; same sets 11.0 0.22 / 10.2 0.22 / 11.5 0.26 us; after the patch, write 3246.0 / 3357.2 / 3926.5 us; round 4 260.0 / 288.6 / 276.8 us; round 5 0.23 / 0.21 / 0.26 us
+8 slots 0 images: write 3.2 / 3.9 / 5.2 us; same sets 2.2 0.22 / 2.0 0.21 / 1.9 0.25 us; after the patch, write 1673.3 / 1794.2 / 1635.6 us; round 4 2547.4 / 2890.8 / 2592.2 us; round 5 0.25 / 0.27 / 0.40 us
+
+## C-16, the WM verify's probe (not committed): the same measurement's loop and tree shape, its nodes dressed; after the change; 3 runs each; budget 868 us
+# plain: the measurement's tree as it is
+median 103.9 us; p99 264.8 us; longest 275.6 us
+median 114.9 us; p99 315.7 us; longest 416.1 us
+median 117.3 us; p99 425.9 us; longest 444.5 us
+# styled: every node sets a padding and a border color of its own -> over
+median 680.6 us; p99 1430.0 us; longest 1449.6 us
+median 650.1 us; p99 1427.2 us; longest 1515.9 us
+median 600.8 us; p99 1361.8 us; longest 1434.1 us
+# cased: styled, and every node has a case that holds in the combination laid out -> over
+median 1152.1 us; p99 2395.7 us; longest 2737.8 us
+median 1131.3 us; p99 2385.5 us; longest 2457.1 us
+median 1207.2 us; p99 2459.3 us; longest 2489.8 us

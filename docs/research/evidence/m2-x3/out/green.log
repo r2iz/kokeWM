@@ -1,0 +1,12 @@
+   Compiling x3-probe v0.0.0 (~/git/kokeWM/target/m2-x3/probe)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.13s
+     Running unittests src/main.rs (~/git/kokeWM/target/worker-m2-x3/debug/deps/x3_probe-05e21da70ef674bf)
+
+running 2 tests
+test tests::ascii_text_maps_to_evdev_codes_with_shift_for_capitals ... ok
+test tests::characters_without_a_key_are_refused - should panic ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Compiling x3-probe v0.0.0 (~/git/kokeWM/target/m2-x3/probe)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.20s

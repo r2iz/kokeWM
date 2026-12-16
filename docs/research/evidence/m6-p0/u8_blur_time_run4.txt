@@ -1,0 +1,65 @@
+U8 backdrop blur, 3840x2160 FP16 scene, validation off, 60 rounds after 10, cases interleaved
+radius 36 px (24 logical at 1.5): 5 halvings, disc 2.02 texels, 8 taps, grain 0.0027
+columns: median / p90 with the GPU idle before the frame; median / p90 after a 2 ms delay pass
+1 title bar: 1 glasses, 1 batches, read 0.80 Mpx, visible 0.08 Mpx
+  blur passes, blurred anew: 0.145 / 0.148 ms; 0.146 / 0.152 ms
+  frame, blurred anew: 1.052 / 1.072 ms; 8.739 / 9.175 ms
+  frame, the kept blurs: 0.890 / 0.921 ms; 8.623 / 9.012 ms
+  frame, the tint alone: 0.889 / 0.914 ms; 8.614 / 9.213 ms
+  frame with blur − tint alone (medians): 0.162 ms idle, 0.124 ms clocked; kept − tint alone: 0.001, 0.009
+1 frame band (4 strips): 4 glasses, 1 batches, read 2.67 Mpx, visible 0.10 Mpx
+  blur passes, blurred anew: 0.289 / 0.304 ms; 0.287 / 0.300 ms
+  frame, blurred anew: 1.196 / 1.221 ms; 8.889 / 9.530 ms
+  frame, the kept blurs: 0.895 / 0.922 ms; 8.594 / 9.169 ms
+  frame, the tint alone: 0.888 / 0.914 ms; 8.272 / 9.027 ms
+  frame with blur − tint alone (medians): 0.308 ms idle, 0.617 ms clocked; kept − tint alone: 0.007, 0.322
+1 window: 1 glasses, 1 batches, read 3.56 Mpx, visible 2.40 Mpx
+  blur passes, blurred anew: 0.343 / 0.347 ms; 0.344 / 0.357 ms
+  frame, blurred anew: 1.417 / 1.442 ms; 8.853 / 9.582 ms
+  frame, the kept blurs: 1.054 / 1.089 ms; 8.449 / 9.190 ms
+  frame, the tint alone: 0.889 / 0.911 ms; 8.581 / 9.008 ms
+  frame with blur − tint alone (medians): 0.528 ms idle, 0.272 ms clocked; kept − tint alone: 0.165, -0.132
+3 title bars: 3 glasses, 3 batches, read 2.53 Mpx, visible 0.24 Mpx
+  blur passes, blurred anew: 0.421 / 0.746 ms; 0.421 / 0.826 ms
+  frame, blurred anew: 1.916 / 2.173 ms; 9.323 / 10.068 ms
+  frame, the kept blurs: 1.426 / 1.459 ms; 9.087 / 9.487 ms
+  frame, the tint alone: 1.413 / 1.447 ms; 9.127 / 9.461 ms
+  frame with blur − tint alone (medians): 0.503 ms idle, 0.196 ms clocked; kept − tint alone: 0.013, -0.040
+3 frame bands (12 strips): 12 glasses, 3 batches, read 8.02 Mpx, visible 0.31 Mpx
+  blur passes, blurred anew: 0.826 / 1.199 ms; 0.835 / 1.225 ms
+  frame, blurred anew: 2.363 / 2.734 ms; 9.757 / 10.478 ms
+  frame, the kept blurs: 1.441 / 1.477 ms; 8.847 / 9.486 ms
+  frame, the tint alone: 1.422 / 1.445 ms; 9.146 / 9.532 ms
+  frame with blur − tint alone (medians): 0.940 ms idle, 0.611 ms clocked; kept − tint alone: 0.019, -0.299
+3 windows (the plan's case): 3 glasses, 3 batches, read 10.63 Mpx, visible 7.19 Mpx
+  blur passes, blurred anew: 0.975 / 1.359 ms; 0.990 / 1.442 ms
+  frame, blurred anew: 3.010 / 3.413 ms; 10.409 / 11.304 ms
+  frame, the kept blurs: 1.955 / 2.020 ms; 9.425 / 10.101 ms
+  frame, the tint alone: 1.420 / 1.448 ms; 8.891 / 9.558 ms
+  frame with blur − tint alone (medians): 1.590 ms idle, 1.518 ms clocked; kept − tint alone: 0.534, 0.534
+whole output: 1 glasses, 1 batches, read 8.29 Mpx, visible 8.29 Mpx
+  blur passes, blurred anew: 0.697 / 0.965 ms; 0.697 / 0.979 ms
+  frame, blurred anew: 2.634 / 3.125 ms; 10.018 / 11.124 ms
+  frame, the kept blurs: 1.905 / 1.939 ms; 9.624 / 10.109 ms
+  frame, the tint alone: 1.181 / 1.206 ms; 8.890 / 9.342 ms
+  frame with blur − tint alone (medians): 1.453 ms idle, 1.128 ms clocked; kept − tint alone: 0.724, 0.734
+the plan's case (3 windows, blurred anew every frame): blur passes median 0.990 ms, p90 1.442 ms (the worse of the two clocks) against the stop point 1 ms: within
+candidates (the plan's case, blurred anew, the GPU idle before the frame; blur passes and frame medians / p90; Gaussian distance at radius 12 px, mean / max codes):
+  8 taps, 4 halvings (shift -1), grain 0.0000: blur 0.854 / 1.589 ms, frame 3.199 / 4.002 ms; Gaussian 4.29 / 19.1
+  8 taps, 4 halvings (shift -1), grain 0.0027: blur 0.851 / 1.267 ms, frame 3.208 / 3.651 ms; Gaussian 4.29 / 19.8
+  8 taps, 5 halvings (shift +0), grain 0.0000: blur 0.991 / 1.592 ms, frame 3.022 / 3.678 ms; Gaussian 2.73 / 10.7
+  8 taps, 5 halvings (shift +0), grain 0.0027: blur 0.986 / 1.739 ms, frame 3.038 / 3.911 ms; Gaussian 2.75 / 11.4
+  8 taps, 6 halvings (shift +1), grain 0.0000: blur 1.106 / 1.468 ms, frame 3.132 / 3.533 ms; Gaussian 8.22 / 29.6
+  8 taps, 6 halvings (shift +1), grain 0.0027: blur 1.117 / 1.452 ms, frame 3.133 / 3.508 ms; Gaussian 8.22 / 30.4
+  12 taps, 4 halvings (shift -1), grain 0.0000: blur 0.866 / 1.265 ms, frame 3.780 / 4.214 ms; Gaussian 3.84 / 17.0
+  12 taps, 4 halvings (shift -1), grain 0.0027: blur 0.854 / 1.408 ms, frame 3.780 / 4.356 ms; Gaussian 3.85 / 16.8
+  12 taps, 5 halvings (shift +0), grain 0.0000: blur 0.983 / 1.532 ms, frame 3.325 / 3.964 ms; Gaussian 2.72 / 10.8
+  12 taps, 5 halvings (shift +0), grain 0.0027: blur 0.998 / 1.535 ms, frame 3.327 / 3.939 ms; Gaussian 2.74 / 10.9
+  12 taps, 6 halvings (shift +1), grain 0.0000: blur 1.113 / 1.917 ms, frame 3.413 / 4.221 ms; Gaussian 8.22 / 29.6
+  12 taps, 6 halvings (shift +1), grain 0.0027: blur 1.113 / 1.713 ms, frame 3.398 / 3.989 ms; Gaussian 8.22 / 30.4
+  16 taps, 4 halvings (shift -1), grain 0.0000: blur 0.855 / 1.590 ms, frame 4.365 / 5.173 ms; Gaussian 3.53 / 12.9
+  16 taps, 4 halvings (shift -1), grain 0.0027: blur 0.852 / 1.570 ms, frame 4.347 / 5.191 ms; Gaussian 3.54 / 13.6
+  16 taps, 5 halvings (shift +0), grain 0.0000: blur 0.994 / 1.577 ms, frame 3.620 / 4.334 ms; Gaussian 2.65 / 9.8
+  16 taps, 5 halvings (shift +0), grain 0.0027: blur 0.981 / 1.590 ms, frame 3.626 / 4.253 ms; Gaussian 2.67 / 10.2
+  16 taps, 6 halvings (shift +1), grain 0.0000: blur 1.139 / 1.528 ms, frame 3.676 / 4.378 ms; Gaussian 8.22 / 29.6
+  16 taps, 6 halvings (shift +1), grain 0.0027: blur 1.115 / 1.466 ms, frame 3.672 / 4.046 ms; Gaussian 8.22 / 30.4

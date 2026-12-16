@@ -1,0 +1,26 @@
+# headless_shell_soak: the short form run in M6's wave 4c by SK's verifier (gate run 2 of 2 on the final tree; m6-plan F2, 付録 C の C-24): NOT the gate's 2-hour soak
+# date: 2026-11-05; build of the e2e subject (KOKEWM_BUILD_ID): d3649bc45f00-b50aac1af1de-e3b0c44298fc (d3649bc4 with SK's working tree: the kept window answers its configures, rooms that fit share a raster, the text colour's alpha at draw, the GPU text LRU's count of 128, the verdict's byte budget of the effect cache, the text count and the slope from the full LRU; judgment-log 84.3, J-4898-J-4909; and the verifier's fix: an answer that fits its room goes to the holder that now wants the run's whole shape, J-4910)
+# run: KOKEWM_SHELL_SOAK_SECS=600 scripts/check-gpu.sh -p kokewm --run-ignored only -E 'test(=headless_shell_soak::headless_shell_soak)' -> PASS (605.529 s); desktop fingerprint unchanged before and after
+# verdict.txt:
+the soak ran 10 min, shorter than the gate's 120 min: a short form, not the gate's soak; 20 samples; 2108 cycles; rebuilds asked 6384, answer batches 6384; reloads 20, generations on trial 21; workspace switches 4216; output configurations 20, refused 20; subscribed stretches 20; resident memory 123124 KiB at the first sample, 123640 KiB at the last; passed
+# per quiet: seconds since the start, kokewm's VmRSS (KiB), gpu.image.ui_text count/bytes, gpu.image.effect_cache count/bytes, ui.nodes
+30 123124 18/33796 9/8228864 7
+60 123152 48/53332 9/8228864 6
+90 123156 51/56344 9/8228864 6
+120 123164 57/61780 9/8228864 6
+151 123168 59/64180 9/8228864 6
+181 123172 65/70204 9/8228864 6
+211 123180 72/76840 9/8228864 7
+241 123216 91/88468 9/8228864 7
+271 123356 110/100096 9/8228864 7
+301 123500 120/106216 9/8228864 7
+331 123568 127/110500 9/8228864 7
+362 123588 129/114036 9/8228864 6
+392 123592 129/117476 9/8228864 7
+422 123596 130/118292 9/8228864 7
+452 123596 129/116640 9/8228864 6
+482 123600 129/116640 9/8228864 7
+512 123632 129/112524 9/8228864 6
+542 123640 129/113700 9/8228864 6
+572 123640 129/114876 9/8228864 7
+600 123640 129/114876 9/8228864 7

@@ -1,0 +1,18 @@
+   Compiling x2-wire v0.0.0 (~/git/kokeWM/target/m2-x2/rust)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.16s
+     Running unittests src/lib.rs (~/git/kokeWM/target/worker-m2-x2/debug/deps/x2_wire-9ce82fdaaa161de9)
+
+running 10 tests
+test frame::tests::a_body_of_exactly_the_cap_is_accepted ... ok
+test frame::tests::a_frame_round_trips ... ok
+test frame::tests::a_prefix_too_long_for_the_cap_fails_without_waiting_for_its_end ... ok
+test frame::tests::an_empty_message_is_a_zero_length_frame ... ok
+test frame::tests::a_frame_split_into_single_bytes_completes_on_the_last_byte ... ok
+test frame::tests::an_announced_length_over_the_cap_fails_before_the_body_arrives ... ok
+test frame::tests::golden_ping_frame_matches_the_bytes_the_csharp_test_decodes ... ok
+test frame::tests::two_frames_in_one_chunk_come_out_in_order ... ok
+test stats::tests::one_sample_is_every_percentile ... ok
+test stats::tests::nearest_rank_percentiles ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

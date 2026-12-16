@@ -1,0 +1,8 @@
+test vk_smithay::renderer::shm::tests::measure_shm_copy ... ignored, measurement for ADR-014 (M1a stage 5, the shm copy); run with the user's permission: `scripts/capped.sh --mem 8G -- cargo test --offline --release -p kokewm-core --lib -- --ignored --exact vk_smithay::renderer::shm::tests::measure_shm_copy --nocapture`
+test vk_smithay::renderer::shm::tests::a_read_rate_is_the_median_read ... ok
+test vk_smithay::renderer::shm::tests::a_row_range_is_a_part_of_the_buffer ... ok
+test vk_smithay::renderer::shm::tests::rows_must_lie_in_the_pool_and_fit_the_stride ... ok
+test vk_smithay::renderer::shm::tests::rows_of_a_client_buffer_are_copied ... ok
+test vk_smithay::renderer::shm::tests::a_buffer_is_copied_after_its_pool_grows ... ok
+test vk_smithay::renderer::shm::tests::a_truncated_pool_is_bad_map_and_the_client_is_told ... ok
+test result: ok. 6 passed; 0 failed; 1 ignored; 0 measured; 454 filtered out; finished in 0.00s

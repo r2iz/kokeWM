@@ -1,0 +1,386 @@
+{
+ "about": "After the default tree, a patch whose third operation removes the root, and a patch that inserts under a text node: each is refused whole (UI, INVALID, its place in its Commands) and the tree stays as it was (m6-plan 4.3a).",
+ "direction": "from_policy",
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "resetDeclarations": {}
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 1,
+       "decoration": {
+        "insets": {
+         "top": 28,
+         "right": 3,
+         "bottom": 3,
+         "left": 3
+        },
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "role": "UI_ROLE_RESIZE_EDGE",
+         "style": {
+          "direction": "UI_DIRECTION_COLUMN",
+          "fill": {
+           "solid": 572662442
+          }
+         },
+         "cases": [
+          {
+           "when": {
+            "bits": "BQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+           },
+           "style": {
+            "fill": {
+             "solid": 858993629
+            }
+           }
+          }
+         ],
+         "animation": {
+          "timed": {
+           "durationMs": 100
+          }
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "role": "UI_ROLE_TITLE",
+           "style": {
+            "direction": "UI_DIRECTION_ROW",
+            "height": {
+             "px": 25
+            },
+            "margin": {
+             "top": 3,
+             "right": 3,
+             "bottom": 0,
+             "left": 3
+            },
+            "padding": {
+             "top": 0,
+             "right": 4,
+             "bottom": 0,
+             "left": 4
+            },
+            "alignItems": "UI_ALIGN_CENTER"
+           },
+           "children": [
+            {
+             "id": {
+              "value": 3
+             },
+             "content": {
+              "text": {
+               "windowTitle": {}
+              }
+             },
+             "style": {
+              "grow": 1,
+              "fontFamily": {
+               "generic": "UI_GENERIC_FAMILY_SANS_SERIF"
+              },
+              "fontSize": 20,
+              "color": 4294967295,
+              "overflow": "UI_OVERFLOW_ELLIPSIS"
+             }
+            },
+            {
+             "id": {
+              "value": 4
+             },
+             "role": "UI_ROLE_MINIMIZE",
+             "content": {
+              "icon": "UI_ICON_MINIMIZE"
+             },
+             "style": {
+              "width": {
+               "px": 17.5
+              },
+              "height": {
+               "px": 17.5
+              },
+              "margin": {
+               "top": 4,
+               "right": 4,
+               "bottom": 4,
+               "left": 4
+              },
+              "color": 3722305023
+             },
+             "hover": {
+              "color": 4294967295
+             },
+             "pressed": {
+              "color": 2863311615
+             }
+            },
+            {
+             "id": {
+              "value": 5
+             },
+             "role": "UI_ROLE_MAXIMIZE",
+             "content": {
+              "icon": "UI_ICON_MAXIMIZE"
+             },
+             "style": {
+              "width": {
+               "px": 17.5
+              },
+              "height": {
+               "px": 17.5
+              },
+              "margin": {
+               "top": 4,
+               "right": 4,
+               "bottom": 4,
+               "left": 4
+              },
+              "color": 3722305023
+             },
+             "hover": {
+              "color": 4294967295
+             },
+             "pressed": {
+              "color": 2863311615
+             },
+             "present": {
+              "bits": "AwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+             }
+            },
+            {
+             "id": {
+              "value": 6
+             },
+             "role": "UI_ROLE_MAXIMIZE",
+             "content": {
+              "icon": "UI_ICON_RESTORE"
+             },
+             "style": {
+              "width": {
+               "px": 17.5
+              },
+              "height": {
+               "px": 17.5
+              },
+              "margin": {
+               "top": 4,
+               "right": 4,
+               "bottom": 4,
+               "left": 4
+              },
+              "color": 3722305023
+             },
+             "hover": {
+              "color": 4294967295
+             },
+             "pressed": {
+              "color": 2863311615
+             },
+             "present": {
+              "bits": "DAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+             }
+            },
+            {
+             "id": {
+              "value": 7
+             },
+             "role": "UI_ROLE_CLOSE",
+             "content": {
+              "icon": "UI_ICON_CLOSE"
+             },
+             "style": {
+              "width": {
+               "px": 17.5
+              },
+              "height": {
+               "px": 17.5
+              },
+              "margin": {
+               "top": 4,
+               "right": 4,
+               "bottom": 4,
+               "left": 4
+              },
+              "color": 3722305023
+             },
+             "hover": {
+              "color": 4294967295
+             },
+             "pressed": {
+              "color": 2863311615
+             }
+            }
+           ]
+          },
+          {
+           "id": {
+            "value": 8
+           },
+           "content": {
+            "clientArea": {}
+           }
+          }
+         ]
+        },
+        "space": {
+         "atoms": [
+          {
+           "state": "UI_STATE_ATOM_FOCUSED"
+          },
+          {
+           "state": "UI_STATE_ATOM_MAXIMIZED"
+          }
+         ]
+        },
+        "defaultPackage": true
+       }
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "setGroup": {
+       "id": {
+        "index": 1,
+        "generation": 1
+       }
+      }
+     },
+     {
+      "uiPatch": {
+       "slot": {
+        "value": 1
+       },
+       "ops": [
+        {
+         "remove": {
+          "value": 4
+         }
+        },
+        {
+         "remove": {
+          "value": 5
+         }
+        },
+        {
+         "remove": {
+          "value": 1
+         }
+        }
+       ],
+       "revision": 1
+      }
+     },
+     {
+      "uiPatch": {
+       "slot": {
+        "value": 1
+       },
+       "ops": [
+        {
+         "insert": {
+          "parent": {
+           "value": 3
+          },
+          "index": 0,
+          "node": {
+           "id": {
+            "value": 9
+           }
+          }
+         }
+        }
+       ],
+       "revision": 1
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "world": {
+  "windows": [
+   "1.1"
+  ]
+ },
+ "expect": [
+  {
+   "read": "commands",
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 1,
+      "nodes": 8,
+      "depth": 3,
+      "client_areas": 1,
+      "insets": [
+       28,
+       3,
+       3,
+       3
+      ],
+      "atoms": 2,
+      "combinations": 4,
+      "insets_cases": 0,
+      "default_package": true
+     }
+    ],
+    "windows": []
+   }
+  },
+  {
+   "read": "commands",
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 1,
+     "slot": 1
+    },
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 2,
+     "slot": 1
+    }
+   ],
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 1,
+      "nodes": 8,
+      "depth": 3,
+      "client_areas": 1,
+      "insets": [
+       28,
+       3,
+       3,
+       3
+      ],
+      "atoms": 2,
+      "combinations": 4,
+      "insets_cases": 0,
+      "default_package": true
+     }
+    ],
+    "windows": []
+   }
+  }
+ ]
+}

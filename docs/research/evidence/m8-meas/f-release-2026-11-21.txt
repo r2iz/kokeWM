@@ -1,0 +1,710 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# M8 F's combined release measurement and its companions (M7's F's 20 runs, m7-meas and m7-c16), and
+# M8's rows: the live cursor's share (C1), the send's carry and flight (X1), the shadow worker's time
+# and the loop's share with shadows (W1, W2) (m8-plan 7's measurements; judgment-log 128.4).
+# date: 2026-11-21 11:34-11:38 JST; tree: m8's c221ad7f with this step's tests (the code tree recorded in
+#   the README); release; one at a time by exact name under the build lock and scripts/capped.sh --mem 4G
+#   --timeout 1800, gate-env read inside the cap, each after the user-session wait returned 0; CPU only
+#   (no GPU).
+# machine: Intel Core i9-10850K (20 threads), linux 7.3.4, rustc 1.98.1; the user's desktop session beside,
+#   no build; 1-minute load average 1.16-4.36 at the starts (not a quiet-time run: J-6105, recorded, not
+#   chased).
+# Extracted from the raw logs (kept outside git): each run's test output; blank lines, the harness's
+# counts and the binary names dropped.
+
+# key F1
+# name app::ui::drive::tests::loop_budget::f_combined_main_loop_release
+# start 2026-11-21T11:34:44+09:00
+# loadavg 4.36 5.03 3.13 2/3606 2276211
+test app::ui::drive::tests::loop_budget::f_combined_main_loop_release ... F combined main loop: 761 loops (572 fixture loops with UI work, 572 publications, 0 UI clock exceptions); Seen { built: 8, slid: true, wobbled: 8, on_second: 4, expo_opened: true, expo_closed: true }
+  UI clock: p99 345.392µs, longest 479.857µs, median 212.312µs (572 loops)
+  frame 1: p99 89.83µs, longest 306.507µs, median 34.83µs (761 loops)
+    Map: p99 50.907µs, longest 50.907µs, median 31.193µs (16 loops)
+    Switch: p99 68.621µs, longest 71.557µs, median 35.009µs (120 loops)
+    Wobble: p99 115.573µs, longest 142.671µs, median 49.032µs (152 loops)
+    Stall: p99 77.867µs, longest 306.507µs, median 37.423µs (150 loops)
+    Expo: p99 81.809µs, longest 203.233µs, median 34.668µs (123 loops)
+    Quiet: p99 42.29µs, longest 54.92µs, median 20.675µs (200 loops)
+  frame 1 with the loop's UI work (B9: an output frame against 868µs): p99 529.648µs, longest 606.12µs, median 234.546µs (761 loops); 0 over
+  frame 2: p99 35.479µs, longest 79.138µs, median 13.587µs (761 loops)
+    Map: p99 20.965µs, longest 20.965µs, median 14.115µs (16 loops)
+    Switch: p99 27.592µs, longest 44.658µs, median 13.77µs (120 loops)
+    Wobble: p99 53.874µs, longest 54.675µs, median 17.823µs (152 loops)
+    Stall: p99 39.138µs, longest 48.417µs, median 15.56µs (150 loops)
+    Expo: p99 32.598µs, longest 79.138µs, median 12.68µs (123 loops)
+    Quiet: p99 34.845µs, longest 35.479µs, median 11.885µs (200 loops)
+  frame 2 with the loop's UI work (B9: an output frame against 868µs): p99 494.738µs, longest 582.009µs, median 219.023µs (761 loops); 0 over
+  forced rests: [5, 0] by share, 0 no share counted; 5 in the stall's first loop (its frames Some(240.177869ms) after the previous loop's); out of it (loop, phase, by share, elsewhere): []
+ok
+# rc 0
+
+# key F2
+# name app::ui::drive::tests::loop_budget::f_combined_main_loop_release
+# start 2026-11-21T11:34:50+09:00
+# loadavg 3.77 4.88 3.10 1/3601 2277950
+test app::ui::drive::tests::loop_budget::f_combined_main_loop_release ... F combined main loop: 761 loops (572 fixture loops with UI work, 572 publications, 0 UI clock exceptions); Seen { built: 8, slid: true, wobbled: 8, on_second: 4, expo_opened: true, expo_closed: true }
+  UI clock: p99 328.116µs, longest 369.645µs, median 204.273µs (572 loops)
+  frame 1: p99 105.073µs, longest 318.169µs, median 33.381µs (761 loops)
+    Map: p99 48.816µs, longest 48.816µs, median 31.798µs (16 loops)
+    Switch: p99 77.947µs, longest 86.186µs, median 35.214µs (120 loops)
+    Wobble: p99 126.045µs, longest 129.159µs, median 52.642µs (152 loops)
+    Stall: p99 105.073µs, longest 318.169µs, median 33.033µs (150 loops)
+    Expo: p99 78.731µs, longest 224.044µs, median 33.779µs (123 loops)
+    Quiet: p99 43.121µs, longest 50.208µs, median 19.668µs (200 loops)
+  frame 1 with the loop's UI work (B9: an output frame against 868µs): p99 508.579µs, longest 609.736µs, median 226.537µs (761 loops); 0 over
+  frame 2: p99 35.772µs, longest 80.605µs, median 13.183µs (761 loops)
+    Map: p99 21.231µs, longest 21.231µs, median 13.939µs (16 loops)
+    Switch: p99 45.407µs, longest 57.867µs, median 14.331µs (120 loops)
+    Wobble: p99 36.86µs, longest 43.162µs, median 18.209µs (152 loops)
+    Stall: p99 22.522µs, longest 24.008µs, median 15.303µs (150 loops)
+    Expo: p99 20.319µs, longest 80.605µs, median 12.178µs (123 loops)
+    Quiet: p99 25.293µs, longest 34.417µs, median 11.438µs (200 loops)
+  frame 2 with the loop's UI work (B9: an output frame against 868µs): p99 491.858µs, longest 585.948µs, median 213.17µs (761 loops); 0 over
+  forced rests: [5, 0] by share, 0 no share counted; 5 in the stall's first loop (its frames Some(240.095046ms) after the previous loop's); out of it (loop, phase, by share, elsewhere): []
+ok
+# rc 0
+
+# key E4
+# name app::effects::declared::measure::the_default_package_in_bursts
+# start 2026-11-21T11:34:56+09:00
+# loadavg 3.47 4.80 3.08 1/3604 2279687
+test app::effects::declared::measure::the_default_package_in_bursts ... effect windows frames median_us p95_us max_us per_window_median_us share_us
+Zoom 1 480 1.5 1.7 28.7 1.47 50
+Zoom 20 480 26.6 29.6 84.6 1.33 50
+Zoom 50 480 69.0 75.3 99.1 1.38 50
+Zap 1 300 1.2 1.4 2.3 1.21 50
+Zap 20 300 21.9 22.8 27.6 1.09 50
+Zap 50 300 55.8 57.7 66.8 1.12 50
+Squeezimize 1 600 1.2 1.3 2.6 1.20 50
+Squeezimize 20 600 22.6 23.4 25.0 1.13 50
+Squeezimize 50 600 59.0 60.8 85.5 1.18 50
+Fade 1 360 1.5 1.7 2.9 1.50 50
+Fade 20 360 26.9 29.9 42.8 1.35 50
+Fade 50 360 68.8 75.6 77.0 1.38 50
+Slide 1 360 1.7 2.0 3.9 1.68 50
+Slide 20 360 30.9 36.0 39.6 1.55 50
+Slide 50 360 80.1 90.0 113.2 1.60 50
+Crossfade 1 360 1.7 2.1 4.6 1.71 50
+Crossfade 20 360 31.1 36.0 37.7 1.55 50
+Crossfade 50 360 80.4 92.8 137.8 1.61 50
+stops 0
+ok
+# rc 0
+
+# key S3
+# name fx::meshes::measure::declared_jellies_against_the_share
+# start 2026-11-21T11:34:57+09:00
+# loadavg 3.47 4.80 3.08 1/3604 2281387
+test fx::meshes::measure::declared_jellies_against_the_share ... jelly step_units windows steady_median_us steady_p99_us steady_max_us steady_per_window_us stall_median_us stall_max_us stall_per_window_us share_us
+Jelly4(golden) 798 1 5.7 5.9 9.4 5.71 83.7 84.5 83.7 150
+Jelly4(golden) 798 4 21.8 23.0 32.9 5.46 327.6 337.0 81.9 150
+Jelly4(golden) 798 8 43.2 45.8 66.1 5.40 651.0 657.3 81.4 150
+Jelly8(twin) 3221 1 22.0 26.2 33.8 22.00 332.5 353.3 332.5 150
+Jelly8(twin) 3221 4 86.9 95.0 134.0 21.72 1293.8 1340.2 323.4 150
+Jelly8(twin) 3221 8 169.7 209.2 259.4 21.21 2575.5 2720.1 321.9 150
+jelly windows steady_stops steady_forced_rests stall_stops stall_forced_rests (40 stalls)
+Jelly4(golden) 1 0 0 0 0
+Jelly4(golden) 4 0 0 0 0
+Jelly4(golden) 8 0 0 0 17
+Jelly8(twin) 1 0 0 0 40
+Jelly8(twin) 4 0 0 0 160
+Jelly8(twin) 8 1 0 1 0
+ok
+# rc 0
+
+# key S3J
+# name fx::meshes::measure::the_default_wobbly_against_the_share
+# start 2026-11-21T11:34:58+09:00
+# loadavg 3.47 4.80 3.08 1/3604 2283106
+test fx::meshes::measure::the_default_wobbly_against_the_share ... simulation step_units windows steady_median_us steady_p99_us steady_max_us steady_per_window_us stall_median_us stall_max_us stall_per_window_us share_us
+Wobbly(default) 780 1 5.5 6.7 11.1 5.48 80.1 88.2 80.1 150
+Wobbly(default) 780 4 21.6 24.4 37.7 5.39 320.2 333.6 80.0 150
+Wobbly(default) 780 8 42.7 48.4 75.9 5.33 637.9 647.1 79.7 150
+simulation windows steady_stops steady_forced_rests stall_stops stall_forced_rests (40 stalls)
+Wobbly(default) 1 0 0 0 0
+Wobbly(default) 4 0 0 0 0
+Wobbly(default) 8 0 0 0 0
+ok
+# rc 0
+
+# key O1
+# name app::overview::declared::measure::declared_modes_against_the_share
+# start 2026-11-21T11:34:59+09:00
+# loadavg 3.47 4.80 3.08 1/3591 2284807
+test app::overview::declared::measure::declared_modes_against_the_share ... expo-like, 12 tiles: items 12 frame program 46 units, expanded 3654; evaluate median 8.83 µs p99 9.85 µs longest 15.39 µs; the watch's sum median 4.95 µs; nodes drawn 12.00 a frame; items reused 0 (share 150 µs)
+switcher-like, 24 windows: items 24 frame program 32 units, expanded 2048; evaluate median 14.57 µs p99 16.94 µs longest 24.35 µs; the watch's sum median 7.22 µs; nodes drawn 24.00 a frame; items reused 0 (share 150 µs)
+cube-like, 4 faces: items 4 frame program 280 units, expanded 17920; evaluate median 3.08 µs p99 4.18 µs longest 5.40 µs; the watch's sum median 1.60 µs; nodes drawn 2.00 a frame; items reused 0 (share 150 µs)
+cube-like, 6 faces: items 6 frame program 280 units, expanded 17920; evaluate median 4.30 µs p99 4.83 µs longest 7.42 µs; the watch's sum median 2.34 µs; nodes drawn 3.00 a frame; items reused 0 (share 150 µs)
+cube-like, 8 faces: items 8 frame program 280 units, expanded 17920; evaluate median 5.59 µs p99 6.67 µs longest 30.01 µs; the watch's sum median 3.07 µs; nodes drawn 4.00 a frame; items reused 0 (share 150 µs)
+ok
+# rc 0
+
+# key O23
+# name app::overview_draw::measure::declared_frames_against_the_share
+# start 2026-11-21T11:35:00+09:00
+# loadavg 3.27 4.73 3.07 1/3591 2286507
+test app::overview_draw::measure::declared_frames_against_the_share ... expo-like (sample mode 1), 12 tiles, 24 windows: scene (move on, evaluate, build) median 26.34 µs p99 42.80 µs longest 57.97 µs; elements median 51.28 µs p99 80.37 µs; frame median 77.73 µs p99 122.15 µs longest 140.48 µs; 12.00 nodes and 24.00 thumbnails a frame (share 150 µs)
+cube-like (sample mode 2), 4 faces, 24 windows: scene (move on, evaluate, build) median 12.07 µs p99 19.86 µs longest 55.70 µs; elements median 52.00 µs p99 84.32 µs; frame median 64.08 µs p99 104.47 µs longest 134.23 µs; 3.00 nodes and 0.00 thumbnails a frame (share 150 µs)
+cube-like (sample mode 2), 6 faces, 24 windows: scene (move on, evaluate, build) median 16.09 µs p99 20.69 µs longest 50.09 µs; elements median 61.92 µs p99 79.28 µs; frame median 78.20 µs p99 99.82 µs longest 142.94 µs; 4.51 nodes and 0.00 thumbnails a frame (share 150 µs)
+cube-like (sample mode 2), 8 faces, 24 windows: scene (move on, evaluate, build) median 18.30 µs p99 27.45 µs longest 57.45 µs; elements median 59.79 µs p99 88.97 µs; frame median 78.11 µs p99 112.40 µs longest 193.82 µs; 6.00 nodes and 0.00 thumbnails a frame (share 150 µs)
+ok
+# rc 0
+
+# key O4M
+# name app::overview_draw::measure::default_modes_against_the_share
+# start 2026-11-21T11:35:01+09:00
+# loadavg 3.27 4.73 3.07 1/3584 2288207
+test app::overview_draw::measure::default_modes_against_the_share ... default expo (3x3 grid), 1 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 22.77 µs p99 26.16 µs longest 40.04 µs; elements median 53.61 µs p99 63.97 µs; frame median 76.52 µs p99 89.82 µs longest 116.20 µs; 9.00 nodes and 24.00 thumbnails a frame (share 150 µs)
+default cube (3 faces on its row, dragged), 1 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 7.23 µs p99 15.46 µs longest 30.34 µs; elements median 12.62 µs p99 35.20 µs; frame median 19.88 µs p99 47.99 µs longest 65.91 µs; 1.32 nodes and 0.00 thumbnails a frame (share 150 µs)
+default cube (9 faces on its row, dragged), 1 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 16.23 µs p99 19.49 µs longest 27.47 µs; elements median 31.40 µs p99 39.97 µs; frame median 47.77 µs p99 59.37 µs longest 82.41 µs; 2.84 nodes and 0.00 thumbnails a frame (share 150 µs)
+default switcher, 1 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 30.73 µs p99 36.40 µs longest 52.60 µs; elements median 52.31 µs p99 60.97 µs; frame median 82.97 µs p99 95.51 µs longest 124.34 µs; 24.00 nodes and 24.00 thumbnails a frame (share 150 µs)
+default fast switcher (in place), 1 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 4.76 µs p99 5.41 µs longest 7.70 µs; elements median 0.58 µs p99 0.65 µs; frame median 5.35 µs p99 6.15 µs longest 8.47 µs; 0.00 nodes and 0.00 thumbnails a frame (share 150 µs)
+default expo (3x3 grid), 2 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 23.18 µs p99 42.17 µs longest 61.39 µs; elements median 51.13 µs p99 91.47 µs; frame median 74.28 µs p99 132.76 µs longest 174.21 µs; 9.00 nodes and 24.00 thumbnails a frame (share 150 µs)
+default cube (3 faces on its row, dragged), 2 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 7.37 µs p99 10.63 µs longest 27.94 µs; elements median 12.47 µs p99 25.58 µs; frame median 19.88 µs p99 35.33 µs longest 56.04 µs; 1.32 nodes and 0.00 thumbnails a frame (share 150 µs)
+default cube (9 faces on its row, dragged), 2 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 15.95 µs p99 17.92 µs longest 31.73 µs; elements median 30.11 µs p99 36.76 µs; frame median 46.26 µs p99 54.15 µs longest 80.86 µs; 2.84 nodes and 0.00 thumbnails a frame (share 150 µs)
+default switcher, 2 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 30.94 µs p99 43.82 µs longest 72.52 µs; elements median 50.92 µs p99 67.69 µs; frame median 81.84 µs p99 111.81 µs longest 152.49 µs; 24.00 nodes and 24.00 thumbnails a frame (share 150 µs)
+default fast switcher (in place), 2 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 4.82 µs p99 5.17 µs longest 6.12 µs; elements median 0.59 µs p99 0.68 µs; frame median 5.41 µs p99 5.89 µs longest 6.86 µs; 0.00 nodes and 0.00 thumbnails a frame (share 150 µs)
+ok
+# rc 0
+
+# key O4A
+# name app::overview_draw::measure::alt_tab_to_the_first_frame
+# start 2026-11-21T11:35:03+09:00
+# loadavg 3.27 4.73 3.07 1/3576 2289905
+test app::overview_draw::measure::alt_tab_to_the_first_frame ... Alt+Tab to its first frame, today's Rust switcher: median 22.8 µs p99 31.1 µs longest 45.5 µs (500 rounds, 24 windows, the thumbnails' GPU work aside)
+Alt+Tab to its first frame, default package's: median 73.9 µs p99 103.0 µs longest 125.1 µs (500 rounds, 24 windows, the thumbnails' GPU work aside)
+ok
+# rc 0
+
+# key T1
+# name a_largest_tree_layout_stays_within_the_loop_budget
+# start 2026-11-21T11:35:04+09:00
+# loadavg 3.27 4.73 3.07 1/3579 2291626
+test a_largest_tree_layout_stays_within_the_loop_budget ... largest tree (4096 nodes, 60 deep, Bare, Resize): CPU p99 17.379µs, longest 32.986µs, median 9.255µs
+largest tree (4096 nodes, 60 deep, Bare, Pointer): CPU p99 25.581µs, longest 65.646µs, median 9.403µs
+largest tree (4096 nodes, 60 deep, Styled, Resize): CPU p99 35.821µs, longest 39.254µs, median 10.553µs
+largest tree (4096 nodes, 60 deep, Styled, Pointer): CPU p99 26.881µs, longest 52.22µs, median 9.379µs
+largest tree (4096 nodes, 60 deep, Cased, Resize): CPU p99 28.685µs, longest 52.327µs, median 9.578µs
+largest tree (4096 nodes, 60 deep, Cased, Pointer): CPU p99 26.3µs, longest 37.367µs, median 9.846µs
+largest tree (4096 nodes, 60 deep, Crowded, Resize): CPU p99 52.127µs, longest 52.967µs, median 11.208µs
+largest tree (4096 nodes, 60 deep, Crowded, Pointer): CPU p99 28.648µs, longest 30.41µs, median 13.112µs
+ok
+# rc 0
+
+# key T2
+# name app::ui::windows::tests::install_budget::a_largest_tree_relayout_and_its_install_stay_within_the_loop_budget
+# start 2026-11-21T11:35:08+09:00
+# loadavg 3.09 4.67 3.06 1/3568 2293331
+test app::ui::windows::tests::install_budget::a_largest_tree_relayout_and_its_install_stay_within_the_loop_budget ... largest tree (4096 nodes, 60 deep, Bare), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 23.424µs, longest 26.318µs, median 9.047µs; a revision's scene 390.906µs, hit table 127.119µs (medians); every loop (201): CPU p99 22.679µs, longest 26.318µs
+largest tree (4096 nodes, 60 deep, Bare), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 104.436µs, longest 104.664µs, median 51.047µs; a revision's scene 399.898µs, hit table 129.311µs (medians); every loop (1601): CPU p99 56.673µs, longest 104.664µs
+largest tree (4096 nodes, 60 deep, Styled), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 27.123µs, longest 35.731µs, median 17.805µs; a revision's scene 415.841µs, hit table 133.492µs (medians); every loop (201): CPU p99 25.29µs, longest 35.731µs
+largest tree (4096 nodes, 60 deep, Styled), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 84.968µs, longest 91.588µs, median 54.626µs; a revision's scene 523.663µs, hit table 146.966µs (medians); every loop (1601): CPU p99 59.136µs, longest 91.588µs
+largest tree (4096 nodes, 60 deep, Cased), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 26.979µs, longest 27.128µs, median 11.003µs; a revision's scene 417.129µs, hit table 137.121µs (medians); every loop (201): CPU p99 24.463µs, longest 27.128µs
+largest tree (4096 nodes, 60 deep, Cased), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 75.958µs, longest 110.99µs, median 52.511µs; a revision's scene 421.627µs, hit table 134.388µs (medians); every loop (1601): CPU p99 56.693µs, longest 110.99µs
+largest tree (4096 nodes, 60 deep, Crowded), 1 windows, 200 loops that installed 1..=1 each (0 UI clock exceptions): CPU p99 28.424µs, longest 33.736µs, median 8.953µs; a revision's scene 411.955µs, hit table 139.29µs (medians); every loop (201): CPU p99 23.659µs, longest 33.736µs
+largest tree (4096 nodes, 60 deep, Crowded), 8 windows, 200 loops that installed 8..=8 each (0 UI clock exceptions): CPU p99 78.997µs, longest 102.029µs, median 52.451µs; a revision's scene 414.023µs, hit table 136.28µs (medians); every loop (1601): CPU p99 56.736µs, longest 102.029µs
+ok
+# rc 0
+
+# key T3
+# name app::ui::last_good::tests::the_poll_s_sets_cost_on_the_main_loop
+# start 2026-11-21T11:36:12+09:00
+# loadavg 1.78 3.98 2.93 2/3596 2295736
+test app::ui::last_good::tests::the_poll_s_sets_cost_on_the_main_loop ... J-4380 poll, 1 slots, 63 images, round 0: 1 written; the due poll took 1.863355ms of CPU
+J-4380 poll, 1 slots, 63 images, round 1: 0 written; the due poll took 7.7µs of CPU
+J-4380 poll, 1 slots, 63 images, round 2: 0 written; the due poll took 202ns of CPU
+J-4380 poll, 1 slots, 63 images, round 3: 1 written; the due poll took 3.516702ms of CPU
+J-4380 poll, 1 slots, 63 images, round 4: 0 written; the due poll took 236.563µs of CPU
+J-4380 poll, 1 slots, 63 images, round 5: 0 written; the due poll took 238ns of CPU
+J-4380 poll, 1 slots, 63 images, round 6: 0 written; the due poll took 469ns of CPU
+J-4380 poll, 1 slots, 63 images: the now stage is 16549460 bytes
+J-4380 poll, 8 slots, 0 images, round 0: 1 written; the due poll took 1.096384ms of CPU
+J-4380 poll, 8 slots, 0 images, round 1: 0 written; the due poll took 2.143µs of CPU
+J-4380 poll, 8 slots, 0 images, round 2: 0 written; the due poll took 219ns of CPU
+J-4380 poll, 8 slots, 0 images, round 3: 1 written; the due poll took 1.72816ms of CPU
+J-4380 poll, 8 slots, 0 images, round 4: 0 written; the due poll took 2.776716ms of CPU
+J-4380 poll, 8 slots, 0 images, round 5: 0 written; the due poll took 316ns of CPU
+J-4380 poll, 8 slots, 0 images, round 6: 0 written; the due poll took 518ns of CPU
+J-4380 poll, 8 slots, 0 images: the now stage is 230472 bytes
+ok
+# rc 0
+
+# key T4
+# name deep_nesting_lays_out_within_the_frames_share
+# start 2026-11-21T11:36:13+09:00
+# loadavg 1.78 3.98 2.93 1/3596 2297424
+test deep_nesting_lays_out_within_the_frames_share ... deep nesting 16 columns: 18 nodes, cost 110, p99 20.776µs, longest 29.036µs
+deep nesting 63 growing columns: 65 nodes, cost 486, p99 83.111µs, longest 87.552µs
+deep nesting 4 x 63 alternating, growing: 254 nodes, cost 1935, p99 738.882µs, longest 794.134µs
+deep nesting chains of 7 with texts at the bound: 66 nodes, cost 347, p99 229.608µs, longest 306.731µs
+ok
+# rc 0
+
+# key T5
+# name app::ui::layouts::tests::a_tree_of_256_nodes_lays_out_in_the_loop_within_its_share
+# start 2026-11-21T11:36:14+09:00
+# loadavg 1.78 3.98 2.93 1/3601 2299137
+test app::ui::layouts::tests::a_tree_of_256_nodes_lays_out_in_the_loop_within_its_share ... C3-4 skewed: 256 nodes, p99 333.422µs, longest 402.107µs
+C3-4 wrapped: 254 nodes, p99 754.773µs, longest 842.144µs
+C3-4 texts: 256 nodes, p99 231.316µs, longest 271.583µs
+C3-4 chain of 4 alternate true grow true: 6 nodes, 6.148µs
+C3-4 chain of 8 alternate true grow true: 10 nodes, 15.43µs
+C3-4 chain of 12 alternate true grow true: 14 nodes, 24.94µs
+C3-4 chain of 16 alternate true grow true: 18 nodes, 34.867µs
+C3-4 chain of 20 alternate true grow true: 22 nodes, 46.046µs
+C3-4 chain of 24 alternate true grow true: 26 nodes, 57.72µs
+C3-4 chain of 28 alternate true grow true: 30 nodes, 68.062µs
+C3-4 chain of 32 alternate true grow true: 34 nodes, 79.266µs
+C3-4 chain of 36 alternate true grow true: 38 nodes, 90.63µs
+C3-4 chain of 40 alternate true grow true: 42 nodes, 101.103µs
+C3-4 chain of 44 alternate true grow true: 46 nodes, 111.633µs
+C3-4 chain of 48 alternate true grow true: 50 nodes, 123.173µs
+C3-4 chain of 52 alternate true grow true: 54 nodes, 133.55µs
+C3-4 chain of 56 alternate true grow true: 58 nodes, 147.57µs
+C3-4 chain of 60 alternate true grow true: 62 nodes, 156.228µs
+C3-4 chain of 4 alternate true grow false: 6 nodes, 5.049µs
+C3-4 chain of 8 alternate true grow false: 10 nodes, 11.672µs
+C3-4 chain of 12 alternate true grow false: 14 nodes, 17.963µs
+C3-4 chain of 16 alternate true grow false: 18 nodes, 34.86µs
+C3-4 chain of 20 alternate true grow false: 22 nodes, 32.709µs
+C3-4 chain of 24 alternate true grow false: 26 nodes, 39.741µs
+C3-4 chain of 28 alternate true grow false: 30 nodes, 51.588µs
+C3-4 chain of 32 alternate true grow false: 34 nodes, 54.284µs
+C3-4 chain of 36 alternate true grow false: 38 nodes, 61.926µs
+C3-4 chain of 40 alternate true grow false: 42 nodes, 69.459µs
+C3-4 chain of 44 alternate true grow false: 46 nodes, 76.832µs
+C3-4 chain of 48 alternate true grow false: 50 nodes, 84.706µs
+C3-4 chain of 52 alternate true grow false: 54 nodes, 92.236µs
+C3-4 chain of 56 alternate true grow false: 58 nodes, 99.74µs
+C3-4 chain of 60 alternate true grow false: 62 nodes, 107.282µs
+C3-4 chain of 4 alternate false grow true: 6 nodes, 4.286µs
+C3-4 chain of 8 alternate false grow true: 10 nodes, 8.134µs
+C3-4 chain of 12 alternate false grow true: 14 nodes, 12.269µs
+C3-4 chain of 16 alternate false grow true: 18 nodes, 16.709µs
+C3-4 chain of 20 alternate false grow true: 22 nodes, 22.199µs
+C3-4 chain of 24 alternate false grow true: 26 nodes, 27.269µs
+C3-4 chain of 28 alternate false grow true: 30 nodes, 31.867µs
+C3-4 chain of 32 alternate false grow true: 34 nodes, 36.708µs
+C3-4 chain of 36 alternate false grow true: 38 nodes, 41.373µs
+C3-4 chain of 40 alternate false grow true: 42 nodes, 46.624µs
+C3-4 chain of 44 alternate false grow true: 46 nodes, 51.468µs
+C3-4 chain of 48 alternate false grow true: 50 nodes, 56.906µs
+C3-4 chain of 52 alternate false grow true: 54 nodes, 62.183µs
+C3-4 chain of 56 alternate false grow true: 58 nodes, 67.109µs
+C3-4 chain of 60 alternate false grow true: 62 nodes, 71.933µs
+C3-4 chain of 4 alternate false grow false: 6 nodes, 4.157µs
+C3-4 chain of 8 alternate false grow false: 10 nodes, 8.055µs
+C3-4 chain of 12 alternate false grow false: 14 nodes, 12.006µs
+C3-4 chain of 16 alternate false grow false: 18 nodes, 16.261µs
+C3-4 chain of 20 alternate false grow false: 22 nodes, 21.706µs
+C3-4 chain of 24 alternate false grow false: 26 nodes, 26.236µs
+C3-4 chain of 28 alternate false grow false: 30 nodes, 31.384µs
+C3-4 chain of 32 alternate false grow false: 34 nodes, 36.133µs
+C3-4 chain of 36 alternate false grow false: 38 nodes, 40.487µs
+C3-4 chain of 40 alternate false grow false: 42 nodes, 50.247µs
+C3-4 chain of 44 alternate false grow false: 46 nodes, 50.589µs
+C3-4 chain of 48 alternate false grow false: 50 nodes, 55.566µs
+C3-4 chain of 52 alternate false grow false: 54 nodes, 60.949µs
+C3-4 chain of 56 alternate false grow false: 58 nodes, 65.973µs
+C3-4 chain of 60 alternate false grow false: 62 nodes, 70.943µs
+ok
+# rc 0
+
+# key T6
+# name app::ui::windows::tests::publish_budget::a_largest_tree_publication_stays_within_the_loop_s_ui_share
+# start 2026-11-21T11:36:16+09:00
+# loadavg 1.88 3.96 2.93 1/3603 2300828
+test app::ui::windows::tests::publish_budget::a_largest_tree_publication_stays_within_the_loop_s_ui_share ... largest tree (Bare), 200 resize publications on the UI clock: p99 8.471µs, longest 28.628µs, median 2.07µs
+largest tree (Styled), 200 resize publications on the UI clock: p99 7.674µs, longest 8.591µs, median 3.491µs
+largest tree (Cased), 200 resize publications on the UI clock: p99 6.127µs, longest 18.585µs, median 1.877µs
+largest tree (Crowded), 200 resize publications on the UI clock: p99 6.508µs, longest 6.534µs, median 2.011µs
+ok
+# rc 0
+
+# key T7
+# name app::ui::drive::tests::ui_clock_budget::the_loop_s_ui_work_stays_within_its_share_on_the_ui_clock
+# start 2026-11-21T11:36:23+09:00
+# loadavg 1.81 3.91 2.92 1/3627 2302598
+test app::ui::drive::tests::ui_clock_budget::the_loop_s_ui_work_stays_within_its_share_on_the_ui_clock ... UI clock, warm-up: largest tree (4096 nodes, Bare), 1 windows, 400 loops (78 with UI work): p99 321.846µs, longest 321.846µs, median 11.685µs of the 78 that are no exception; 0 UI clock exceptions (every loop: p99 321.846µs, longest 321.846µs, median 11.685µs), 0 forced rests
+  longest: loop 52, 321.8 us in 4 units: installs 1.3, layouts 4.6, publication 275.2, before the units 40.7
+  first loops (us): 0.0, 12.7, 0.0, 0.0, 6.6, 0.0; 0 units waited for their estimate; a window's layout landed within 5 loops; a window got a new revision within 19 loops
+  units: 33 installs, 84 layouts, 31 publications; every window showed its last size Some(17) loops after the measured ones
+  the windows' first build (before the measured loops, from the first map): 12 loops, 3 with UI work, 0 UI clock exceptions; no exception: p99 298.327µs, longest Some(298.327µs)
+    longest: build loop 11, 298.3 us in 2 units: installs 5.0, layouts 0.0, publication 212.4, before the units 81.0
+    first build loops (us): 0.0, 0.0, 32.9, 75.4, 0.0, 0.0
+  (the warm-up: the first configuration's 400 loops in the process, after its first build, whose loops are the process's first; both held to the share: J-5878's longest loop was the estimated runs' handoff, no cold start; J-5920)
+UI clock, largest tree (4096 nodes, Bare), 1 windows, 400 loops (77 with UI work): p99 374.693µs, longest 374.693µs, median 10.319µs of the 77 that are no exception; 0 UI clock exceptions (every loop: p99 374.693µs, longest 374.693µs, median 10.319µs), 0 forced rests
+  longest: loop 172, 374.7 us in 4 units: installs 1.4, layouts 4.4, publication 323.0, before the units 45.9
+  first loops (us): 0.0, 10.0, 0.0, 0.0, 6.5, 0.0; 0 units waited for their estimate; a window's layout landed within 5 loops; a window got a new revision within 20 loops
+  units: 31 installs, 82 layouts, 29 publications; every window showed its last size Some(19) loops after the measured ones
+  the windows' first build (before the measured loops, from the first map): 11 loops, 3 with UI work, 0 UI clock exceptions; no exception: p99 249.782µs, longest Some(249.782µs)
+    longest: build loop 10, 249.8 us in 2 units: installs 1.7, layouts 0.0, publication 195.7, before the units 52.5
+    first build loops (us): 0.0, 0.0, 24.0, 48.9, 0.0, 0.0
+UI clock, largest tree (4096 nodes, Bare), 8 windows, 400 loops (119 with UI work): p99 385.752µs, longest 454.125µs, median 22.203µs of the 118 that are no exception; 1 UI clock exceptions (every loop: p99 454.125µs, longest 639.489µs, median 22.203µs), 0 forced rests
+  longest: loop 233, 454.1 us in 2 units: installs 1.8, layouts 0.0, publication 420.2, before the units 32.1
+  longest exception: loop 63, its unit 597.08µs, 639.5 us in 4 units: installs 2.4, layouts 3.7, publication 563.2, before the units 70.2
+  first loops (us): 0.0, 0.0, 0.0, 0.0, 28.6, 0.0; 0 units waited for their estimate; a window's layout landed within 61 loops; a window got a new revision within 88 loops
+  units: 79 installs, 107 layouts, 57 publications; every window showed its last size Some(112) loops after the measured ones
+  the windows' first build (before the measured loops, from the first map): 96 loops, 44 with UI work, 0 UI clock exceptions; no exception: p99 456.549µs, longest Some(456.549µs)
+    longest: build loop 86, 456.5 us in 2 units: installs 1.5, layouts 0.0, publication 361.2, before the units 93.8
+    first build loops (us): 0.0, 0.0, 25.7, 46.1, 0.0, 14.1
+UI clock, largest tree (4096 nodes, Styled), 1 windows, 400 loops (55 with UI work): p99 354.628µs, longest 354.628µs, median 8.55µs of the 55 that are no exception; 0 UI clock exceptions (every loop: p99 354.628µs, longest 354.628µs, median 8.55µs), 0 forced rests
+  longest: loop 182, 354.6 us in 2 units: installs 1.1, layouts 0.0, publication 318.9, before the units 34.6
+  first loops (us): 11.8, 0.0, 0.0, 0.0, 7.1, 0.0; 0 units waited for their estimate; a window's layout landed within 3 loops; a window got a new revision within 111 loops
+  units: 4 installs, 55 layouts, 4 publications; every window showed its last size Some(323) loops after the measured ones
+  the windows' first build (before the measured loops, from the first map): 52 loops, 3 with UI work, 0 UI clock exceptions; no exception: p99 327.494µs, longest Some(327.494µs)
+    longest: build loop 51, 327.5 us in 2 units: installs 1.4, layouts 0.0, publication 258.1, before the units 68.1
+    first build loops (us): 0.0, 0.0, 24.5, 49.2, 0.0, 0.0
+UI clock, largest tree (4096 nodes, Styled), 8 windows, 400 loops (51 with UI work): p99 329.02µs, longest 329.02µs, median 11.706µs of the 51 that are no exception; 0 UI clock exceptions (every loop: p99 329.02µs, longest 329.02µs, median 11.706µs), 0 forced rests
+  longest: loop 259, 329.0 us in 2 units: installs 1.4, layouts 0.0, publication 293.4, before the units 34.3
+  first loops (us): 0.0, 0.0, 0.0, 0.0, 13.9, 0.0; 0 units waited for their estimate; a window's layout landed within 401 loops; a window got a new revision within 400 loops
+  units: 1 installs, 58 layouts, 1 publications; every window showed its last size Some(1869) loops after the measured ones
+  the windows' first build (before the measured loops, from the first map): 1426 loops, 236 with UI work, 1 UI clock exceptions; no exception: p99 383.091µs, longest Some(413.642µs)
+    longest: build loop 362, 413.6 us in 2 units: installs 1.7, layouts 0.0, publication 353.1, before the units 58.9
+    longest exception: build loop 164, its unit 503.453µs, 521.1 us in 2 units: installs 2.0, layouts 0.0, publication 430.7, before the units 88.4
+    first build loops (us): 0.0, 0.0, 24.3, 48.3, 0.0, 14.2
+UI clock, largest tree (4096 nodes, Cased), 1 windows, 400 loops (55 with UI work): p99 382.004µs, longest 382.004µs, median 10.23µs of the 55 that are no exception; 0 UI clock exceptions (every loop: p99 382.004µs, longest 382.004µs, median 10.23µs), 0 forced rests
+  longest: loop 397, 382.0 us in 2 units: installs 1.5, layouts 0.0, publication 312.3, before the units 68.2
+  first loops (us): 0.0, 26.2, 0.0, 0.0, 8.3, 0.0; 0 units waited for their estimate; a window's layout landed within 4 loops; a window got a new revision within 131 loops
+  units: 4 installs, 54 layouts, 4 publications; every window showed its last size Some(0) loops after the measured ones
+  the windows' first build (before the measured loops, from the first map): 37 loops, 3 with UI work, 0 UI clock exceptions; no exception: p99 404.68µs, longest Some(404.68µs)
+    longest: build loop 36, 404.7 us in 2 units: installs 1.8, layouts 0.0, publication 310.9, before the units 92.0
+    first build loops (us): 0.0, 0.0, 24.0, 50.5, 0.0, 0.0
+UI clock, largest tree (4096 nodes, Cased), 8 windows, 400 loops (52 with UI work): p99 321.392µs, longest 321.392µs, median 11.569µs of the 52 that are no exception; 0 UI clock exceptions (every loop: p99 321.392µs, longest 321.392µs, median 11.569µs), 0 forced rests
+  longest: loop 315, 321.4 us in 3 units: installs 1.8, layouts 3.5, publication 284.2, before the units 31.9
+  first loops (us): 0.0, 0.0, 0.0, 0.0, 12.6, 0.0; 0 units waited for their estimate; a window's layout landed within 401 loops; a window got a new revision within 400 loops
+  units: 3 installs, 60 layouts, 3 publications; every window showed its last size Some(1292) loops after the measured ones
+  the windows' first build (before the measured loops, from the first map): 1358 loops, 221 with UI work, 0 UI clock exceptions; no exception: p99 382.638µs, longest Some(456.059µs)
+    longest: build loop 947, 456.1 us in 2 units: installs 1.4, layouts 0.0, publication 403.7, before the units 50.9
+    first build loops (us): 0.0, 0.0, 25.2, 50.1, 0.0, 14.6
+UI clock, largest tree (4096 nodes, Crowded), 1 windows, 400 loops (55 with UI work): p99 400.463µs, longest 400.463µs, median 8.685µs of the 55 that are no exception; 0 UI clock exceptions (every loop: p99 400.463µs, longest 400.463µs, median 8.685µs), 0 forced rests
+  longest: loop 383, 400.5 us in 2 units: installs 1.7, layouts 0.0, publication 344.6, before the units 54.1
+  first loops (us): 11.9, 0.0, 0.0, 0.0, 6.9, 0.0; 0 units waited for their estimate; a window's layout landed within 3 loops; a window got a new revision within 104 loops
+  units: 4 installs, 55 layouts, 4 publications; every window showed its last size Some(359) loops after the measured ones
+  the windows' first build (before the measured loops, from the first map): 54 loops, 3 with UI work, 0 UI clock exceptions; no exception: p99 437.624µs, longest Some(437.624µs)
+    longest: build loop 53, 437.6 us in 2 units: installs 2.0, layouts 0.0, publication 326.7, before the units 108.9
+    first build loops (us): 0.0, 0.0, 28.8, 61.3, 0.0, 0.0
+UI clock, largest tree (4096 nodes, Crowded), 8 windows, 400 loops (52 with UI work): p99 291.254µs, longest 291.254µs, median 11.42µs of the 52 that are no exception; 0 UI clock exceptions (every loop: p99 291.254µs, longest 291.254µs, median 11.42µs), 0 forced rests
+  longest: loop 216, 291.3 us in 2 units: installs 1.6, layouts 0.0, publication 255.8, before the units 33.9
+  first loops (us): 0.0, 0.0, 0.0, 0.0, 11.2, 0.0; 0 units waited for their estimate; a window's layout landed within 401 loops; a window got a new revision within 400 loops
+  units: 2 installs, 59 layouts, 2 publications; every window showed its last size Some(1425) loops after the measured ones
+  the windows' first build (before the measured loops, from the first map): 1371 loops, 232 with UI work, 0 UI clock exceptions; no exception: p99 343.066µs, longest Some(454.703µs)
+    longest: build loop 1163, 454.7 us in 2 units: installs 1.4, layouts 0.0, publication 402.9, before the units 50.4
+    first build loops (us): 0.0, 0.0, 24.7, 49.7, 0.0, 14.9
+UI clock, largest loop tree (134 nodes, cost 383), 1 windows, 400 loops (399 with UI work): p99 262.711µs, longest 351.283µs, median 196.658µs of the 399 that are no exception; 0 UI clock exceptions (every loop: p99 262.711µs, longest 351.283µs, median 196.658µs), 0 forced rests
+  longest: loop 2, 351.3 us in 2 units: installs 0.0, layouts 313.6, publication 30.0, before the units 7.7
+  first loops (us): 0.0, 201.5, 351.3, 223.9, 203.3, 204.5; 50 units waited for their estimate; a window's layout landed within 1 loops; a window got a new revision within 1 loops
+  units: 0 installs, 399 layouts, 399 publications; every window showed its last size Some(0) loops after the measured ones
+  the windows' first build (before the measured loops, from the first map): 5 loops, 2 with UI work, 0 UI clock exceptions; no exception: p99 262.97µs, longest Some(262.97µs)
+    longest: build loop 2, 263.0 us in 2 units: installs 0.0, layouts 238.4, publication 13.0, before the units 11.6
+    first build loops (us): 0.0, 0.0, 263.0, 218.8, 0.0
+UI clock, largest loop tree (134 nodes, cost 383), 8 windows, 400 loops (400 with UI work): p99 319.26µs, longest 458.425µs, median 205.736µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 319.26µs, longest 458.425µs, median 205.736µs), 0 forced rests
+  longest: loop 221, 458.4 us in 2 units: installs 0.0, layouts 369.3, publication 64.1, before the units 25.0
+  first loops (us): 202.3, 201.9, 206.4, 204.0, 205.0, 203.8; 400 units waited for their estimate; a window's layout landed within 3 loops; a window got a new revision within 120 loops
+  units: 0 installs, 400 layouts, 391 publications; every window showed its last size Some(8) loops after the measured ones
+  the windows' first build (before the measured loops, from the first map): 26 loops, 23 with UI work, 0 UI clock exceptions; no exception: p99 235.48µs, longest Some(235.48µs)
+    longest: build loop 24, 235.5 us in 2 units: installs 0.0, layouts 198.7, publication 26.7, before the units 10.1
+    first build loops (us): 0.0, 0.0, 226.8, 211.6, 0.0, 216.6
+UI clock, the old loop tree (256 nodes, cost 749; on the worker since J-5994), 1 windows, 400 loops (399 with UI work): p99 51.652µs, longest 69.033µs, median 19.795µs of the 399 that are no exception; 0 UI clock exceptions (every loop: p99 51.652µs, longest 69.033µs, median 19.795µs), 0 forced rests
+  longest: loop 5, 69.0 us in 4 units: installs 1.1, layouts 1.8, publication 29.0, before the units 37.0
+  first loops (us): 0.0, 10.1, 42.8, 31.3, 48.0, 69.0; 0 units waited for their estimate; a window's layout landed within 16 loops; a window got a new revision within 2 loops
+  units: 424 installs, 425 layouts, 374 publications; every window showed its last size Some(2) loops after the measured ones
+  the windows' first build (before the measured loops, from the first map): 7 loops, 3 with UI work, 0 UI clock exceptions; no exception: p99 62.563µs, longest Some(62.563µs)
+    longest: build loop 6, 62.6 us in 2 units: installs 1.1, layouts 0.0, publication 26.7, before the units 34.7
+    first build loops (us): 0.0, 0.0, 13.4, 30.9, 0.0, 0.0
+UI clock, the old loop tree (256 nodes, cost 749; on the worker since J-5994), 8 windows, 400 loops (400 with UI work): p99 114.96µs, longest 161.442µs, median 59.614µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 114.96µs, longest 161.442µs, median 59.614µs), 0 forced rests
+  longest: loop 0, 161.4 us in 17 units: installs 3.6, layouts 7.1, publication 81.0, before the units 69.8
+  first loops (us): 161.4, 101.2, 115.0, 135.4, 73.2, 89.3; 0 units waited for their estimate; a window's layout landed within 7 loops; a window got a new revision within 5 loops
+  units: 1532 installs, 1532 layouts, 400 publications; every window showed its last size Some(5) loops after the measured ones
+  the windows' first build (before the measured loops, from the first map): 30 loops, 14 with UI work, 0 UI clock exceptions; no exception: p99 158.246µs, longest Some(158.246µs)
+    longest: build loop 29, 158.2 us in 12 units: installs 3.0, layouts 4.7, publication 59.4, before the units 91.0
+    first build loops (us): 0.0, 0.0, 7.6, 37.0, 0.0, 7.4
+UI clock, chains of 7 at the loop's bound (66 nodes, cost 347), 1 windows, 400 loops (399 with UI work): p99 330.482µs, longest 416.705µs, median 257.579µs of the 399 that are no exception; 0 UI clock exceptions (every loop: p99 330.482µs, longest 416.705µs, median 257.579µs), 0 forced rests
+  longest: loop 228, 416.7 us in 2 units: installs 0.0, layouts 354.4, publication 28.7, before the units 33.6
+  first loops (us): 0.0, 253.6, 244.6, 239.5, 249.1, 241.1; 50 units waited for their estimate; a window's layout landed within 1 loops; a window got a new revision within 1 loops
+  units: 0 installs, 399 layouts, 399 publications; every window showed its last size Some(0) loops after the measured ones
+  the windows' first build (before the measured loops, from the first map): 5 loops, 2 with UI work, 0 UI clock exceptions; no exception: p99 250.729µs, longest Some(250.729µs)
+    longest: build loop 2, 250.7 us in 1 units: installs 0.0, layouts 243.4, publication 0.0, before the units 7.3
+    first build loops (us): 0.0, 0.0, 250.7, 247.7, 0.0
+UI clock, chains of 7 at the loop's bound (66 nodes, cost 347), 8 windows, 400 loops (400 with UI work): p99 437.052µs, longest 450.286µs, median 250.119µs of the 400 that are no exception; 0 UI clock exceptions (every loop: p99 437.052µs, longest 450.286µs, median 250.119µs), 0 forced rests
+  longest: loop 5, 450.3 us in 2 units: installs 0.0, layouts 412.7, publication 22.1, before the units 15.6
+  first loops (us): 430.2, 437.1, 442.5, 442.2, 405.7, 450.3; 400 units waited for their estimate; a window's layout landed within 3 loops; a window got a new revision within 120 loops
+  units: 0 installs, 400 layouts, 394 publications; every window showed its last size Some(8) loops after the measured ones
+  the windows' first build (before the measured loops, from the first map): 26 loops, 23 with UI work, 0 UI clock exceptions; no exception: p99 431.477µs, longest Some(431.477µs)
+    longest: build loop 18, 431.5 us in 2 units: installs 0.0, layouts 403.2, publication 15.7, before the units 12.6
+    first build loops (us): 0.0, 0.0, 339.7, 398.7, 0.0, 370.6
+UI clock, redeclared, largest tree (4096 nodes) Styled to Crowded, 1 windows: 94 loops, 2 with UI work, 0 UI clock exceptions; no exception: p99 296.136µs, longest Some(296.136µs)
+  longest: loop 93, 296.1 us in 2 units: installs 1.7, layouts 0.0, publication 240.4, before the units 54.0
+UI clock, redeclared, largest tree (4096 nodes) Styled to Crowded, 8 windows: 389 loops, 16 with UI work, 0 UI clock exceptions; no exception: p99 459.829µs, longest Some(459.829µs)
+  longest: loop 267, 459.8 us in 2 units: installs 1.8, layouts 0.0, publication 430.4, before the units 27.6
+UI clock, redeclared, largest tree (4096 nodes) Crowded to an equal new Crowded, 1 windows: 88 loops, 2 with UI work, 0 UI clock exceptions; no exception: p99 280.339µs, longest Some(280.339µs)
+  longest: loop 87, 280.3 us in 2 units: installs 1.7, layouts 0.0, publication 236.6, before the units 42.1
+UI clock, redeclared, largest tree (4096 nodes) Crowded to an equal new Crowded, 8 windows: 383 loops, 10 with UI work, 0 UI clock exceptions; no exception: p99 365.156µs, longest Some(365.156µs)
+  longest: loop 296, 365.2 us in 3 units: installs 2.0, layouts 4.2, publication 322.1, before the units 36.8
+UI clock exceptions per configuration (each one's longest unit; J-5987):
+  largest tree (4096 nodes, Bare) x1: 0 (longest unit 0ns); first build: 0 (longest unit 0ns)
+  largest tree (4096 nodes, Bare) x8: 1 (longest unit 597.08µs); first build: 0 (longest unit 0ns)
+  largest tree (4096 nodes, Styled) x1: 0 (longest unit 0ns); first build: 0 (longest unit 0ns)
+  largest tree (4096 nodes, Styled) x8: 0 (longest unit 0ns); first build: 1 (longest unit 503.453µs)
+  largest tree (4096 nodes, Cased) x1: 0 (longest unit 0ns); first build: 0 (longest unit 0ns)
+  largest tree (4096 nodes, Cased) x8: 0 (longest unit 0ns); first build: 0 (longest unit 0ns)
+  largest tree (4096 nodes, Crowded) x1: 0 (longest unit 0ns); first build: 0 (longest unit 0ns)
+  largest tree (4096 nodes, Crowded) x8: 0 (longest unit 0ns); first build: 0 (longest unit 0ns)
+  largest loop tree (134 nodes, cost 383) x1: 0 (longest unit 0ns); first build: 0 (longest unit 0ns)
+  largest loop tree (134 nodes, cost 383) x8: 0 (longest unit 0ns); first build: 0 (longest unit 0ns)
+  the old loop tree (256 nodes, cost 749; on the worker since J-5994) x1: 0 (longest unit 0ns); first build: 0 (longest unit 0ns)
+  the old loop tree (256 nodes, cost 749; on the worker since J-5994) x8: 0 (longest unit 0ns); first build: 0 (longest unit 0ns)
+  chains of 7 at the loop's bound (66 nodes, cost 347) x1: 0 (longest unit 0ns); first build: 0 (longest unit 0ns)
+  chains of 7 at the loop's bound (66 nodes, cost 347) x8: 0 (longest unit 0ns); first build: 0 (longest unit 0ns)
+  redeclared largest tree (4096 nodes) Styled to Crowded x1: 0 (longest unit 0ns)
+  redeclared largest tree (4096 nodes) Styled to Crowded x8: 0 (longest unit 0ns)
+  redeclared largest tree (4096 nodes) Crowded to an equal new Crowded x1: 0 (longest unit 0ns)
+  redeclared largest tree (4096 nodes) Crowded to an equal new Crowded x8: 0 (longest unit 0ns)
+thread 'app::ui::drive::tests::ui_clock_budget::the_loop_s_ui_work_stays_within_its_share_on_the_ui_clock' (2302606) panicked at crates/kokewm-core/src/app/ui/drive/tests/ui_clock_budget.rs:973:5:
+the UI's share of the loop: ["2 UI clock exceptions in the run, over 1 (J-6056)"]
+FAILED
+# rc 101
+
+# key T8
+# name app::ui::windows::tests::real_measure_budget::installs_and_publications_on_real_measures_stay_within_the_loop_s_ui_share
+# start 2026-11-21T11:36:56+09:00
+# loadavg 1.55 3.62 2.86 1/3610 2304579
+test app::ui::windows::tests::real_measure_budget::installs_and_publications_on_real_measures_stay_within_the_loop_s_ui_share ... real measures, largest tree (4096 nodes, Bare), 1 windows, 400 loops (231 notes to the worker): every loop with UI work 56 loops: p99 147.801µs, longest 147.801µs, median 32.829µs of the 56 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 147.801µs, longest 147.801µs, median 32.829µs)
+  longest: loop 109, 147.8 us in 3 units: installs 5.0, layouts 10.5, publication 6.0, before the units 126.3
+  first loops (us): 97.5, 83.7, 0.0, 0.0, 0.0, 0.0; 0 units waited for their estimate; a window's layout landed within 14 loops; a window got a new revision within 14 loops
+  cold (runs estimated): 31 loops: p99 147.801µs, longest 147.801µs, median 41.778µs of the 31 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 147.801µs, longest 147.801µs, median 41.778µs); every run measured: 25 loops: p99 115.58µs, longest 115.58µs, median 9.942µs of the 25 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 115.58µs, longest 115.58µs, median 9.942µs)
+  7234 runs estimated; units: 53 installs, 55 layouts, 53 publications (53 windows); every window showed its last size Some(10) loops after the measured ones
+real measures, largest tree (4096 nodes, Bare), 8 windows, 400 loops (236 notes to the worker): every loop with UI work 71 loops: p99 83.114µs, longest 83.114µs, median 27.169µs of the 71 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 83.114µs, longest 83.114µs, median 27.169µs)
+  longest: loop 0, 83.1 us in 8 units: installs 0.0, layouts 6.9, publication 0.0, before the units 76.2
+  first loops (us): 83.1, 56.6, 0.0, 0.0, 0.0, 0.0; 8 units waited for their estimate; a window's layout landed within 80 loops; a window got a new revision within 78 loops
+  cold (runs estimated): 32 loops: p99 61.343µs, longest 61.343µs, median 38.112µs of the 32 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 61.343µs, longest 61.343µs, median 38.112µs); every run measured: 39 loops: p99 83.114µs, longest 83.114µs, median 14.93µs of the 39 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 83.114µs, longest 83.114µs, median 14.93µs)
+  7579 runs estimated; units: 54 installs, 70 layouts, 54 publications (54 windows); every window showed its last size Some(121) loops after the measured ones
+real measures, largest tree (4096 nodes, Styled), 1 windows, 400 loops (234 notes to the worker): every loop with UI work 38 loops: p99 122.717µs, longest 122.717µs, median 44.074µs of the 38 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 122.717µs, longest 122.717µs, median 44.074µs)
+  longest: loop 210, 122.7 us in 3 units: installs 5.1, layouts 9.1, publication 2.6, before the units 105.9
+  first loops (us): 27.9, 59.1, 0.0, 0.0, 0.0, 0.0; 1 units waited for their estimate; a window's layout landed within 14 loops; a window got a new revision within 15 loops
+  cold (runs estimated): 21 loops: p99 122.717µs, longest 122.717µs, median 49.119µs of the 21 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 122.717µs, longest 122.717µs, median 49.119µs); every run measured: 17 loops: p99 59.066µs, longest 59.066µs, median 13.137µs of the 17 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 59.066µs, longest 59.066µs, median 13.137µs)
+  4977 runs estimated; units: 32 installs, 34 layouts, 32 publications (32 windows); every window showed its last size Some(18) loops after the measured ones
+real measures, largest tree (4096 nodes, Styled), 8 windows, 400 loops (244 notes to the worker): every loop with UI work 45 loops: p99 95.945µs, longest 95.945µs, median 35.386µs of the 45 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 95.945µs, longest 95.945µs, median 35.386µs)
+  longest: loop 174, 95.9 us in 3 units: installs 2.0, layouts 4.7, publication 10.7, before the units 78.5
+  first loops (us): 77.2, 49.5, 0.0, 0.0, 0.0, 0.0; 7 units waited for their estimate; a window's layout landed within 74 loops; a window got a new revision within 105 loops
+  cold (runs estimated): 23 loops: p99 95.945µs, longest 95.945µs, median 53.717µs of the 23 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 95.945µs, longest 95.945µs, median 53.717µs); every run measured: 22 loops: p99 77.226µs, longest 77.226µs, median 22.549µs of the 22 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 77.226µs, longest 77.226µs, median 22.549µs)
+  5404 runs estimated; units: 34 installs, 50 layouts, 34 publications (34 windows); every window showed its last size Some(196) loops after the measured ones
+real measures, largest tree (4096 nodes, Cased), 1 windows, 400 loops (233 notes to the worker): every loop with UI work 59 loops: p99 128.281µs, longest 128.281µs, median 28.317µs of the 59 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 128.281µs, longest 128.281µs, median 28.317µs)
+  longest: loop 197, 128.3 us in 3 units: installs 5.6, layouts 10.4, publication 4.7, before the units 107.6
+  first loops (us): 28.1, 45.6, 0.0, 0.0, 0.0, 0.0; 1 units waited for their estimate; a window's layout landed within 14 loops; a window got a new revision within 12 loops
+  cold (runs estimated): 32 loops: p99 128.281µs, longest 128.281µs, median 36.035µs of the 32 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 128.281µs, longest 128.281µs, median 36.035µs); every run measured: 27 loops: p99 45.56µs, longest 45.56µs, median 8.296µs of the 27 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 45.56µs, longest 45.56µs, median 8.296µs)
+  7531 runs estimated; units: 55 installs, 57 layouts, 55 publications (55 windows); every window showed its last size Some(13) loops after the measured ones
+real measures, largest tree (4096 nodes, Cased), 8 windows, 400 loops (235 notes to the worker): every loop with UI work 66 loops: p99 94.304µs, longest 94.304µs, median 20.863µs of the 66 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 94.304µs, longest 94.304µs, median 20.863µs)
+  longest: loop 176, 94.3 us in 3 units: installs 2.3, layouts 5.5, publication 9.7, before the units 76.8
+  first loops (us): 79.5, 52.9, 0.0, 0.0, 0.0, 0.0; 8 units waited for their estimate; a window's layout landed within 77 loops; a window got a new revision within 75 loops
+  cold (runs estimated): 32 loops: p99 94.304µs, longest 94.304µs, median 48.394µs of the 32 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 94.304µs, longest 94.304µs, median 48.394µs); every run measured: 34 loops: p99 79.474µs, longest 79.474µs, median 11.631µs of the 34 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 79.474µs, longest 79.474µs, median 11.631µs)
+  7336 runs estimated; units: 54 installs, 70 layouts, 54 publications (54 windows); every window showed its last size Some(104) loops after the measured ones
+real measures, largest tree (4096 nodes, Crowded), 1 windows, 400 loops (232 notes to the worker): every loop with UI work 56 loops: p99 143.243µs, longest 143.243µs, median 34.254µs of the 56 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 143.243µs, longest 143.243µs, median 34.254µs)
+  longest: loop 151, 143.2 us in 3 units: installs 5.2, layouts 10.2, publication 6.2, before the units 121.7
+  first loops (us): 25.2, 43.3, 0.0, 0.0, 0.0, 0.0; 1 units waited for their estimate; a window's layout landed within 14 loops; a window got a new revision within 13 loops
+  cold (runs estimated): 31 loops: p99 143.243µs, longest 143.243µs, median 47.946µs of the 31 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 143.243µs, longest 143.243µs, median 47.946µs); every run measured: 25 loops: p99 44.656µs, longest 44.656µs, median 13.407µs of the 25 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 44.656µs, longest 44.656µs, median 13.407µs)
+  7248 runs estimated; units: 52 installs, 54 layouts, 52 publications (52 windows); every window showed its last size Some(11) loops after the measured ones
+real measures, largest tree (4096 nodes, Crowded), 8 windows, 400 loops (242 notes to the worker): every loop with UI work 71 loops: p99 130.005µs, longest 130.005µs, median 18.321µs of the 71 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 130.005µs, longest 130.005µs, median 18.321µs)
+  longest: loop 12, 130.0 us in 2 units: installs 1.8, layouts 0.0, publication 2.3, before the units 125.9
+  first loops (us): 85.0, 77.6, 0.0, 0.0, 0.0, 0.0; 8 units waited for their estimate; a window's layout landed within 80 loops; a window got a new revision within 79 loops
+  cold (runs estimated): 32 loops: p99 130.005µs, longest 130.005µs, median 47.587µs of the 32 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 130.005µs, longest 130.005µs, median 47.587µs); every run measured: 39 loops: p99 84.969µs, longest 84.969µs, median 10.578µs of the 39 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 84.969µs, longest 84.969µs, median 10.578µs)
+  7415 runs estimated; units: 54 installs, 70 layouts, 54 publications (54 windows); every window showed its last size Some(107) loops after the measured ones
+real measures, largest loop tree (134 nodes, cost 383), 1 windows, 400 loops (14 notes to the worker): every loop with UI work 400 loops: p99 338.457µs, longest 369.264µs, median 193.421µs of the 400 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 338.457µs, longest 369.264µs, median 193.421µs)
+  longest: loop 205, 369.3 us in 2 units: installs 0.0, layouts 352.0, publication 13.2, before the units 4.1
+  first loops (us): 255.6, 215.0, 210.9, 301.4, 219.7, 199.0; 0 units waited for their estimate; a window's layout landed within 1 loops; a window got a new revision within 1 loops
+  cold (runs estimated): 5 loops: p99 301.396µs, longest 301.396µs, median 219.684µs of the 5 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 301.396µs, longest 301.396µs, median 219.684µs); every run measured: 395 loops: p99 338.457µs, longest 369.264µs, median 193.315µs of the 395 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 338.457µs, longest 369.264µs, median 193.315µs)
+  224 runs estimated; units: 0 installs, 400 layouts, 400 publications (400 windows); every window showed its last size Some(1) loops after the measured ones
+real measures, largest loop tree (134 nodes, cost 383), 8 windows, 400 loops (14 notes to the worker): every loop with UI work 400 loops: p99 331.946µs, longest 448.696µs, median 197.322µs of the 400 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 331.946µs, longest 448.696µs, median 197.322µs)
+  longest: loop 24, 448.7 us in 2 units: installs 0.0, layouts 343.3, publication 83.1, before the units 22.3
+  first loops (us): 212.3, 209.9, 217.3, 213.4, 306.6, 405.3; 400 units waited for their estimate; a window's layout landed within 8 loops; a window got a new revision within 8 loops
+  cold (runs estimated): 5 loops: p99 306.645µs, longest 306.645µs, median 213.446µs of the 5 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 306.645µs, longest 306.645µs, median 213.446µs); every run measured: 395 loops: p99 331.946µs, longest 448.696µs, median 197.257µs of the 395 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 331.946µs, longest 448.696µs, median 197.257µs)
+  224 runs estimated; units: 0 installs, 400 layouts, 400 publications (400 windows); every window showed its last size Some(8) loops after the measured ones
+real measures, the old loop tree (256 nodes, cost 749; on the worker since J-5994), 1 windows, 400 loops (29 notes to the worker): every loop with UI work 400 loops: p99 46.883µs, longest 62.827µs, median 6.158µs of the 400 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 46.883µs, longest 62.827µs, median 6.158µs)
+  longest: loop 11, 62.8 us in 3 units: installs 2.6, layouts 5.6, publication 6.1, before the units 48.5
+  first loops (us): 5.6, 37.8, 34.9, 19.4, 33.9, 38.9; 0 units waited for their estimate; a window's layout landed within 401 loops; a window got a new revision within 3 loops
+  cold (runs estimated): 17 loops: p99 62.827µs, longest 62.827µs, median 23.803µs of the 17 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 62.827µs, longest 62.827µs, median 23.803µs); every run measured: 383 loops: p99 46.742µs, longest 54.131µs, median 6.112µs of the 383 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 46.742µs, longest 54.131µs, median 6.112µs)
+  979 runs estimated; units: 398 installs, 400 layouts, 398 publications (398 windows); every window showed its last size Some(2) loops after the measured ones
+real measures, the old loop tree (256 nodes, cost 749; on the worker since J-5994), 8 windows, 400 loops (31 notes to the worker): every loop with UI work 400 loops: p99 66.828µs, longest 81.864µs, median 15.809µs of the 400 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 66.828µs, longest 81.864µs, median 15.809µs)
+  longest: loop 4, 81.9 us in 9 units: installs 1.6, layouts 4.4, publication 5.6, before the units 70.3
+  first loops (us): 20.5, 59.5, 76.2, 52.3, 81.9, 59.6; 0 units waited for their estimate; a window's layout landed within 6 loops; a window got a new revision within 5 loops
+  cold (runs estimated): 20 loops: p99 81.864µs, longest 81.864µs, median 46.417µs of the 20 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 81.864µs, longest 81.864µs, median 46.417µs); every run measured: 380 loops: p99 40.718µs, longest 62.006µs, median 15.744µs of the 380 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 40.718µs, longest 62.006µs, median 15.744µs)
+  2849 runs estimated; units: 1198 installs, 1213 layouts, 398 publications (1198 windows); every window showed its last size Some(5) loops after the measured ones
+real measures, chains of 7 at the loop's bound (66 nodes, cost 347), 1 windows, 400 loops (2 notes to the worker): every loop with UI work 400 loops: p99 323.1µs, longest 395.568µs, median 231.394µs of the 400 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 323.1µs, longest 395.568µs, median 231.394µs)
+  longest: loop 310, 395.6 us in 2 units: installs 0.0, layouts 383.1, publication 8.7, before the units 3.8
+  first loops (us): 232.9, 206.0, 235.6, 234.5, 232.6, 231.6; 0 units waited for their estimate; a window's layout landed within 1 loops; a window got a new revision within 1 loops
+  cold (runs estimated): 2 loops: p99 232.854µs, longest 232.854µs, median 232.854µs of the 2 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 232.854µs, longest 232.854µs, median 232.854µs); every run measured: 398 loops: p99 323.1µs, longest 395.568µs, median 231.394µs of the 398 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 323.1µs, longest 395.568µs, median 231.394µs)
+  2 runs estimated; units: 0 installs, 400 layouts, 400 publications (400 windows); every window showed its last size Some(1) loops after the measured ones
+real measures, chains of 7 at the loop's bound (66 nodes, cost 347), 8 windows, 400 loops (2 notes to the worker): every loop with UI work 400 loops: p99 344.183µs, longest 440.28µs, median 232.53µs of the 400 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 344.183µs, longest 440.28µs, median 232.53µs)
+  longest: loop 43, 440.3 us in 2 units: installs 0.0, layouts 401.8, publication 19.5, before the units 19.0
+  first loops (us): 218.0, 250.3, 250.0, 247.7, 316.8, 248.1; 400 units waited for their estimate; a window's layout landed within 8 loops; a window got a new revision within 8 loops
+  cold (runs estimated): 2 loops: p99 250.335µs, longest 250.335µs, median 250.335µs of the 2 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 250.335µs, longest 250.335µs, median 250.335µs); every run measured: 398 loops: p99 344.183µs, longest 440.28µs, median 232.53µs of the 398 that are no exception; 0 UI clock exceptions (their units: []; every loop: p99 344.183µs, longest 440.28µs, median 232.53µs)
+  2 runs estimated; units: 0 installs, 400 layouts, 400 publications (400 windows); every window showed its last size Some(8) loops after the measured ones
+UI clock exceptions per configuration (each one's longest unit; J-5987):
+  largest tree (4096 nodes, Bare) x1: 0 (longest unit 0ns)
+  largest tree (4096 nodes, Bare) x8: 0 (longest unit 0ns)
+  largest tree (4096 nodes, Styled) x1: 0 (longest unit 0ns)
+  largest tree (4096 nodes, Styled) x8: 0 (longest unit 0ns)
+  largest tree (4096 nodes, Cased) x1: 0 (longest unit 0ns)
+  largest tree (4096 nodes, Cased) x8: 0 (longest unit 0ns)
+  largest tree (4096 nodes, Crowded) x1: 0 (longest unit 0ns)
+  largest tree (4096 nodes, Crowded) x8: 0 (longest unit 0ns)
+  largest loop tree (134 nodes, cost 383) x1: 0 (longest unit 0ns)
+  largest loop tree (134 nodes, cost 383) x8: 0 (longest unit 0ns)
+  the old loop tree (256 nodes, cost 749; on the worker since J-5994) x1: 0 (longest unit 0ns)
+  the old loop tree (256 nodes, cost 749; on the worker since J-5994) x8: 0 (longest unit 0ns)
+  chains of 7 at the loop's bound (66 nodes, cost 347) x1: 0 (longest unit 0ns)
+  chains of 7 at the loop's bound (66 nodes, cost 347) x8: 0 (longest unit 0ns)
+ok
+# rc 0
+
+# key TLB
+# name app::ui::windows::tests::loop_bound::the_heaviest_shapes_of_the_loop_s_bound_lay_out_and_publish_within_its_share
+# start 2026-11-21T11:37:04+09:00
+# loadavg 1.67 3.61 2.86 1/3582 2306339
+test app::ui::windows::tests::loop_bound::the_heaviest_shapes_of_the_loop_s_bound_lay_out_and_publish_within_its_share ... loop bound 256: chains of 7, 42 nodes, cost 218: layout and publication p99 228.6 us, longest 232.3 us, median 137.6 us (1.049 us a unit of cost at the p99); layout p99 220.7, longest 224.5, median 131.1; publication p99 8.9, longest 41.9, median 5.5
+loop bound 256: the loop tree, 91 nodes, cost 254: layout and publication p99 212.9 us, longest 291.1 us, median 115.7 us (0.838 us a unit of cost at the p99); layout p99 202.8, longest 283.0, median 106.9; publication p99 22.5, longest 24.5, median 8.0
+loop bound 256: skewed, 36 nodes, cost 254: layout and publication p99 87.4 us, longest 91.4 us, median 42.2 us (0.344 us a unit of cost at the p99); layout p99 83.1, longest 87.2, median 37.8; publication p99 5.9, longest 7.3, median 3.7
+loop bound 256: wrapped, 42 nodes, cost 239: layout and publication p99 190.0 us, longest 192.5 us, median 96.3 us (0.795 us a unit of cost at the p99); layout p99 181.9, longest 185.6, median 90.5; publication p99 8.8, longest 20.9, median 5.0
+loop bound 256: texts, 102 nodes, cost 253: layout and publication p99 218.0 us, longest 235.0 us, median 122.5 us (0.862 us a unit of cost at the p99); layout p99 191.2, longest 207.3, median 109.7; publication p99 27.6, longest 32.9, median 11.9
+loop bound 256: growing columns, 36 nodes, cost 254: layout and publication p99 146.2 us, longest 153.9 us, median 54.2 us (0.576 us a unit of cost at the p99); layout p99 138.9, longest 147.7, median 49.2; publication p99 12.6, longest 22.7, median 4.2
+loop bound 320: chains of 7, 58 nodes, cost 304: layout and publication p99 283.3 us, longest 289.5 us, median 185.4 us (0.932 us a unit of cost at the p99); layout p99 275.3, longest 281.8, median 177.7; publication p99 21.3, longest 22.9, median 7.1
+loop bound 320: the loop tree, 113 nodes, cost 320: layout and publication p99 256.2 us, longest 309.7 us, median 148.7 us (0.801 us a unit of cost at the p99); layout p99 235.0, longest 295.1, median 137.3; publication p99 18.8, longest 28.6, median 10.6
+loop bound 320: skewed, 44 nodes, cost 318: layout and publication p99 140.5 us, longest 146.6 us, median 52.8 us (0.442 us a unit of cost at the p99); layout p99 134.5, longest 140.6, median 47.7; publication p99 8.4, longest 10.4, median 4.3
+loop bound 320: wrapped, 50 nodes, cost 303: layout and publication p99 207.5 us, longest 239.7 us, median 116.5 us (0.685 us a unit of cost at the p99); layout p99 200.0, longest 231.5, median 110.1; publication p99 10.0, longest 20.2, median 5.6
+loop bound 320: texts, 128 nodes, cost 318: layout and publication p99 268.0 us, longest 359.9 us, median 153.2 us (0.843 us a unit of cost at the p99); layout p99 245.7, longest 327.2, median 137.6; publication p99 23.3, longest 31.3, median 14.7
+loop bound 320: growing columns, 44 nodes, cost 318: layout and publication p99 160.8 us, longest 169.8 us, median 67.8 us (0.506 us a unit of cost at the p99); layout p99 153.2, longest 162.4, median 61.8; publication p99 9.9, longest 20.0, median 5.2
+loop bound 384 (the loop's): chains of 7, 66 nodes, cost 347: layout and publication p99 324.5 us, longest 346.4 us, median 214.2 us (0.935 us a unit of cost at the p99); layout p99 312.1, longest 332.4, median 205.1; publication p99 12.0, longest 14.6, median 8.4
+loop bound 384 (the loop's): the loop tree, 134 nodes, cost 383: layout and publication p99 376.6 us, longest 390.0 us, median 171.5 us (0.983 us a unit of cost at the p99); layout p99 344.2, longest 357.9, median 158.1; publication p99 35.2, longest 39.8, median 12.3
+loop bound 384 (the loop's): skewed, 52 nodes, cost 382: layout and publication p99 83.4 us, longest 91.4 us, median 60.8 us (0.218 us a unit of cost at the p99); layout p99 77.7, longest 86.0, median 55.1; publication p99 7.5, longest 19.7, median 5.0
+loop bound 384 (the loop's): wrapped, 58 nodes, cost 367: layout and publication p99 308.4 us, longest 355.0 us, median 142.6 us (0.840 us a unit of cost at the p99); layout p99 286.5, longest 341.5, median 135.0; publication p99 20.8, longest 21.9, median 6.9
+loop bound 384 (the loop's): texts, 154 nodes, cost 383: layout and publication p99 324.4 us, longest 397.0 us, median 185.5 us (0.847 us a unit of cost at the p99); layout p99 297.0, longest 332.5, median 166.3; publication p99 35.6, longest 62.4, median 18.2
+loop bound 384 (the loop's): growing columns, 52 nodes, cost 382: layout and publication p99 177.2 us, longest 198.7 us, median 79.5 us (0.464 us a unit of cost at the p99); layout p99 169.8, longest 191.1, median 73.0; publication p99 9.1, longest 11.6, median 5.7
+loop bound 416: chains of 7, 74 nodes, cost 390: layout and publication p99 432.0 us, longest 472.4 us, median 244.7 us (1.108 us a unit of cost at the p99); layout p99 415.3, longest 445.3, median 234.1; publication p99 18.1, longest 25.2, median 9.5
+loop bound 416: the loop tree, 145 nodes, cost 416: layout and publication p99 299.1 us, longest 469.5 us, median 187.9 us (0.719 us a unit of cost at the p99); layout p99 275.4, longest 427.0, median 173.1; publication p99 23.8, longest 40.1, median 13.9
+loop bound 416: skewed, 56 nodes, cost 414: layout and publication p99 132.6 us, longest 158.0 us, median 64.8 us (0.320 us a unit of cost at the p99); layout p99 125.7, longest 151.6, median 58.7; publication p99 19.4, longest 20.5, median 5.4
+loop bound 416: wrapped, 62 nodes, cost 399: layout and publication p99 246.9 us, longest 248.4 us, median 161.4 us (0.619 us a unit of cost at the p99); layout p99 237.4, longest 238.7, median 152.8; publication p99 18.7, longest 25.1, median 7.7
+loop bound 416: texts, 166 nodes, cost 413: layout and publication p99 294.7 us, longest 335.7 us, median 198.5 us (0.713 us a unit of cost at the p99); layout p99 272.0, longest 314.9, median 178.0; publication p99 34.3, longest 56.2, median 19.6
+loop bound 416: growing columns, 56 nodes, cost 414: layout and publication p99 179.9 us, longest 193.9 us, median 86.0 us (0.435 us a unit of cost at the p99); layout p99 170.9, longest 184.9, median 78.9; publication p99 11.7, longest 20.6, median 6.3
+loop bound 448: chains of 7, 82 nodes, cost 433: layout and publication p99 390.1 us, longest 470.5 us, median 272.0 us (0.901 us a unit of cost at the p99); layout p99 372.7, longest 455.3, median 260.0; publication p99 14.2, longest 14.9, median 10.5
+loop bound 448: the loop tree, 155 nodes, cost 446: layout and publication p99 314.3 us, longest 319.1 us, median 197.6 us (0.705 us a unit of cost at the p99); layout p99 292.9, longest 296.5, median 181.8; publication p99 21.8, longest 36.4, median 14.6
+loop bound 448: skewed, 60 nodes, cost 446: layout and publication p99 169.1 us, longest 181.6 us, median 71.0 us (0.379 us a unit of cost at the p99); layout p99 160.2, longest 175.1, median 63.7; publication p99 19.5, longest 20.1, median 5.9
+loop bound 448: wrapped, 66 nodes, cost 431: layout and publication p99 258.3 us, longest 277.8 us, median 166.3 us (0.599 us a unit of cost at the p99); layout p99 248.2, longest 268.0, median 157.5; publication p99 11.4, longest 14.9, median 7.9
+loop bound 448: texts, 180 nodes, cost 448: layout and publication p99 365.8 us, longest 385.3 us, median 218.4 us (0.816 us a unit of cost at the p99); layout p99 333.1, longest 349.8, median 196.0; publication p99 33.3, longest 39.2, median 21.4
+loop bound 448: growing columns, 60 nodes, cost 446: layout and publication p99 187.6 us, longest 195.3 us, median 92.6 us (0.421 us a unit of cost at the p99); layout p99 177.7, longest 179.3, median 85.0; publication p99 12.1, longest 22.2, median 6.8
+loop bound 480: chains of 7, 90 nodes, cost 476: layout and publication p99 500.8 us, longest 522.1 us, median 296.7 us (1.052 us a unit of cost at the p99); layout p99 481.3, longest 502.6, median 283.2; publication p99 18.7, longest 27.0, median 12.6
+loop bound 480: the loop tree, 166 nodes, cost 479: layout and publication p99 382.8 us, longest 517.1 us, median 212.5 us (0.799 us a unit of cost at the p99); layout p99 354.3, longest 478.5, median 195.9; publication p99 35.6, longest 39.0, median 15.7
+loop bound 480: skewed, 64 nodes, cost 478: layout and publication p99 168.6 us, longest 171.0 us, median 76.1 us (0.353 us a unit of cost at the p99); layout p99 159.8, longest 162.4, median 68.7; publication p99 10.2, longest 23.1, median 6.4
+loop bound 480: wrapped, 70 nodes, cost 463: layout and publication p99 321.2 us, longest 332.5 us, median 179.9 us (0.694 us a unit of cost at the p99); layout p99 305.7, longest 323.5, median 170.9; publication p99 14.2, longest 15.5, median 8.3
+loop bound 480: texts, 192 nodes, cost 478: layout and publication p99 353.5 us, longest 476.7 us, median 235.8 us (0.739 us a unit of cost at the p99); layout p99 319.7, longest 442.2, median 210.7; publication p99 37.9, longest 44.0, median 24.1
+loop bound 480: growing columns, 64 nodes, cost 478: layout and publication p99 195.3 us, longest 198.0 us, median 99.8 us (0.409 us a unit of cost at the p99); layout p99 186.3, longest 188.9, median 91.5; publication p99 10.9, longest 11.8, median 7.2
+loop bound 512: chains of 7, 90 nodes, cost 476: layout and publication p99 515.6 us, longest 616.2 us, median 300.0 us (1.083 us a unit of cost at the p99); layout p99 495.1, longest 573.9, median 286.0; publication p99 27.6, longest 48.1, median 13.0
+loop bound 512: the loop tree, 177 nodes, cost 512: layout and publication p99 354.0 us, longest 405.7 us, median 224.6 us (0.691 us a unit of cost at the p99); layout p99 320.0, longest 378.3, median 206.8; publication p99 40.9, longest 45.6, median 16.6
+loop bound 512: skewed, 68 nodes, cost 510: layout and publication p99 177.0 us, longest 177.7 us, median 82.3 us (0.347 us a unit of cost at the p99); layout p99 167.9, longest 168.6, median 74.3; publication p99 12.7, longest 23.5, median 7.0
+loop bound 512: wrapped, 74 nodes, cost 495: layout and publication p99 332.7 us, longest 381.6 us, median 193.6 us (0.672 us a unit of cost at the p99); layout p99 316.0, longest 364.4, median 183.5; publication p99 16.3, longest 17.9, median 9.2
+loop bound 512: texts, 204 nodes, cost 508: layout and publication p99 398.6 us, longest 517.8 us, median 248.9 us (0.785 us a unit of cost at the p99); layout p99 336.4, longest 461.5, median 223.5; publication p99 52.6, longest 84.7, median 24.6
+loop bound 512: growing columns, 65 nodes, cost 486: layout and publication p99 193.0 us, longest 313.6 us, median 102.9 us (0.397 us a unit of cost at the p99); layout p99 183.2, longest 301.6, median 94.5; publication p99 12.4, longest 21.0, median 7.6
+loop bound 576: chains of 7, 106 nodes, cost 562: layout and publication p99 518.6 us, longest 563.8 us, median 358.2 us (0.923 us a unit of cost at the p99); layout p99 496.5, longest 534.7, median 342.2; publication p99 21.1, longest 26.9, median 14.7
+loop bound 576: the loop tree, 198 nodes, cost 575: layout and publication p99 356.1 us, longest 376.1 us, median 249.4 us (0.619 us a unit of cost at the p99); layout p99 334.4, longest 353.0, median 229.4; publication p99 25.1, longest 26.5, median 19.0
+loop bound 576: skewed, 76 nodes, cost 574: layout and publication p99 183.6 us, longest 186.5 us, median 90.8 us (0.320 us a unit of cost at the p99); layout p99 173.1, longest 176.6, median 81.9; publication p99 13.3, longest 26.4, median 7.8
+loop bound 576: wrapped, 82 nodes, cost 559: layout and publication p99 309.2 us, longest 329.3 us, median 214.2 us (0.553 us a unit of cost at the p99); layout p99 295.9, longest 313.1, median 203.2; publication p99 13.5, longest 24.2, median 10.1
+loop bound 576: texts, 230 nodes, cost 573: layout and publication p99 385.5 us, longest 415.4 us, median 278.2 us (0.673 us a unit of cost at the p99); layout p99 353.6, longest 382.7, median 249.4; publication p99 32.9, longest 42.3, median 27.1
+loop bound 576: growing columns, 65 nodes, cost 486: layout and publication p99 192.8 us, longest 250.8 us, median 104.5 us (0.397 us a unit of cost at the p99); layout p99 183.3, longest 222.7, median 96.0; publication p99 14.1, longest 25.9, median 7.7
+loop bound 640: chains of 7, 114 nodes, cost 605: layout and publication p99 526.7 us, longest 565.0 us, median 375.4 us (0.871 us a unit of cost at the p99); layout p99 493.6, longest 548.9, median 358.9; publication p99 31.0, longest 38.2, median 15.6
+loop bound 640: the loop tree, 219 nodes, cost 638: layout and publication p99 470.6 us, longest 649.7 us, median 273.5 us (0.738 us a unit of cost at the p99); layout p99 437.4, longest 585.3, median 251.4; publication p99 36.5, longest 61.7, median 21.3
+loop bound 640: skewed, 84 nodes, cost 638: layout and publication p99 196.8 us, longest 219.2 us, median 98.8 us (0.308 us a unit of cost at the p99); layout p99 186.4, longest 207.5, median 89.4; publication p99 13.4, longest 14.5, median 8.5
+loop bound 640: wrapped, 90 nodes, cost 623: layout and publication p99 400.6 us, longest 451.8 us, median 240.8 us (0.643 us a unit of cost at the p99); layout p99 382.9, longest 431.5, median 228.2; publication p99 18.7, longest 30.2, median 11.6
+loop bound 640: texts, 256 nodes, cost 638: layout and publication p99 467.8 us, longest 543.7 us, median 305.6 us (0.733 us a unit of cost at the p99); layout p99 409.1, longest 468.5, median 273.6; publication p99 59.4, longest 73.6, median 30.9
+loop bound 640: growing columns, 65 nodes, cost 486: layout and publication p99 196.2 us, longest 197.0 us, median 101.8 us (0.404 us a unit of cost at the p99); layout p99 186.8, longest 187.7, median 93.5; publication p99 15.8, longest 29.4, median 7.3
+loop bound 704: chains of 7, 130 nodes, cost 691: layout and publication p99 735.8 us, longest 751.8 us, median 439.2 us (1.065 us a unit of cost at the p99); layout p99 698.5, longest 724.1, median 420.0; publication p99 35.5, longest 46.3, median 18.2
+loop bound 704: the loop tree, 241 nodes, cost 704: layout and publication p99 432.4 us, longest 531.9 us, median 298.0 us (0.614 us a unit of cost at the p99); layout p99 400.9, longest 465.4, median 273.2; publication p99 40.5, longest 69.6, median 23.8
+loop bound 704: skewed, 92 nodes, cost 702: layout and publication p99 202.4 us, longest 208.8 us, median 111.1 us (0.288 us a unit of cost at the p99); layout p99 190.2, longest 196.9, median 99.8; publication p99 17.0, longest 30.9, median 10.1
+loop bound 704: wrapped, 98 nodes, cost 687: layout and publication p99 405.8 us, longest 663.6 us, median 266.0 us (0.591 us a unit of cost at the p99); layout p99 387.9, longest 632.5, median 252.6; publication p99 26.0, longest 33.9, median 12.4
+loop bound 704: texts, 256 nodes, cost 638: layout and publication p99 429.8 us, longest 557.4 us, median 304.4 us (0.674 us a unit of cost at the p99); layout p99 387.6, longest 512.0, median 272.6; publication p99 68.1, longest 78.8, median 30.6
+loop bound 704: growing columns, 65 nodes, cost 486: layout and publication p99 174.4 us, longest 235.0 us, median 102.3 us (0.359 us a unit of cost at the p99); layout p99 145.5, longest 208.5, median 94.1; publication p99 14.1, longest 28.2, median 7.5
+loop bound 768: chains of 7, 138 nodes, cost 734: layout and publication p99 593.5 us, longest 712.2 us, median 454.9 us (0.809 us a unit of cost at the p99); layout p99 558.4, longest 686.3, median 434.8; publication p99 28.3, longest 49.6, median 19.2
+loop bound 768: the loop tree, 256 nodes, cost 749: layout and publication p99 425.1 us, longest 476.0 us, median 307.2 us (0.568 us a unit of cost at the p99); layout p99 399.4, longest 435.8, median 281.9; publication p99 40.1, longest 63.1, median 24.6
+loop bound 768: skewed, 100 nodes, cost 766: layout and publication p99 206.7 us, longest 208.1 us, median 115.8 us (0.270 us a unit of cost at the p99); layout p99 176.5, longest 195.2, median 104.3; publication p99 27.6, longest 33.1, median 10.9
+loop bound 768: wrapped, 106 nodes, cost 751: layout and publication p99 407.7 us, longest 499.5 us, median 287.5 us (0.543 us a unit of cost at the p99); layout p99 375.5, longest 449.4, median 272.4; publication p99 29.6, longest 49.2, median 14.2
+loop bound 768: texts, 256 nodes, cost 638: layout and publication p99 384.8 us, longest 467.2 us, median 301.1 us (0.603 us a unit of cost at the p99); layout p99 352.9, longest 419.3, median 269.7; publication p99 47.2, longest 49.2, median 30.6
+loop bound 768: growing columns, 65 nodes, cost 486: layout and publication p99 155.5 us, longest 188.0 us, median 98.4 us (0.320 us a unit of cost at the p99); layout p99 145.3, longest 178.0, median 90.6; publication p99 9.6, longest 22.1, median 7.0
+ok
+# rc 0
+
+# key R9
+# name app::ui::windows::tests::publish_budget::a_switch_from_the_largest_tree_to_a_frame_tree_is_measured_on_the_ui_clock
+# start 2026-11-21T11:37:30+09:00
+# loadavg 1.39 3.34 2.79 1/3587 2308233
+test app::ui::windows::tests::publish_budget::a_switch_from_the_largest_tree_to_a_frame_tree_is_measured_on_the_ui_clock ... largest tree (Bare) to a frame tree, 200 switches on the UI clock: p99 593.799µs, longest 631.528µs, median 383.606µs; 3 over the share 500µs (each a UI clock exception)
+largest tree (Styled) to a frame tree, 200 switches on the UI clock: p99 634.193µs, longest 726.413µs, median 402.837µs; 9 over the share 500µs (each a UI clock exception)
+largest tree (Cased) to a frame tree, 200 switches on the UI clock: p99 581.639µs, longest 783.999µs, median 400.558µs; 15 over the share 500µs (each a UI clock exception)
+largest tree (Crowded) to a frame tree, 200 switches on the UI clock: p99 589.694µs, longest 601.907µs, median 398.841µs; 8 over the share 500µs (each a UI clock exception)
+ok
+# rc 0
+
+# key T11
+# name app::ui::windows::tests::drop_cost::the_largest_tree_s_last_drop_on_the_main_thread_is_measured
+# start 2026-11-21T11:37:39+09:00
+# loadavg 1.36 3.31 2.78 1/3568 2309963
+test app::ui::windows::tests::drop_cost::the_largest_tree_s_last_drop_on_the_main_thread_is_measured ... largest tree (Bare): its last drop median 137.414µs, longest 235.782µs; a revision's parts (the tree shared) median 160.717µs, longest 520.45µs (100 drops each)
+largest tree (Styled): its last drop median 215.273µs, longest 294.989µs; a revision's parts (the tree shared) median 228.093µs, longest 452.953µs (100 drops each)
+largest tree (Cased): its last drop median 523.863µs, longest 1.030887ms; a revision's parts (the tree shared) median 320.914µs, longest 716.992µs (100 drops each)
+largest tree (Crowded): its last drop median 4.169246ms, longest 5.404097ms; a revision's parts (the tree shared) median 244.087µs, longest 583.563µs (100 drops each)
+ok
+# rc 0
+
+# key C1
+# name app::cursor::measure::a_live_cursors_share_of_the_frames_release
+# start 2026-11-21T11:37:48+09:00
+# loadavg 1.38 3.25 2.77 1/3584 2311728
+test app::cursor::measure::a_live_cursors_share_of_the_frames_release ... M8 live cursor (the sample's ring) on 2 outputs: 1305 frames; settled in Some(11) frames; the worker's rasters 768 (768 when settled), skipped 0, longest 246 µs, walked 3528 px·item; allotment 100µs an output frame
+  output 1: p99 37.782µs, longest 101.717µs, median 9.944µs (1305 frames, 1 over)
+    Still: p99 27.407µs, longest 101.717µs, median 3.212µs (144 frames, 1 over) (it drew in 144)
+    Moving: p99 59.129µs, longest 65.868µs, median 11.404µs (288 frames, 0 over) (it drew in 288)
+    Pressing: p99 39.17µs, longest 58.873µs, median 12.129µs (430 frames, 0 over) (it drew in 430)
+    Crossing: p99 18.048µs, longest 34.047µs, median 2.345µs (288 frames, 0 over) (it drew in 150)
+    Settling: p99 21.482µs, longest 21.482µs, median 6.148µs (11 frames, 0 over) (it drew in 11)
+    Quiet: p99 21.313µs, longest 25.243µs, median 3.559µs (144 frames, 0 over) (it drew in 144)
+  output 2: p99 10.339µs, longest 68.486µs, median 518ns (1305 frames, 0 over)
+    Still: p99 665ns, longest 20.645µs, median 398ns (144 frames, 0 over) (it drew in 0)
+    Moving: p99 932ns, longest 1.009µs, median 640ns (288 frames, 0 over) (it drew in 0)
+    Pressing: p99 827ns, longest 1.808µs, median 542ns (430 frames, 0 over) (it drew in 0)
+    Crossing: p99 31.794µs, longest 68.486µs, median 1.789µs (288 frames, 0 over) (it drew in 150)
+    Settling: p99 811ns, longest 811ns, median 458ns (11 frames, 0 over) (it drew in 0)
+    Quiet: p99 574ns, longest 580ns, median 419ns (144 frames, 0 over) (it drew in 0)
+ok
+# rc 0
+
+# key X1
+# name app::overview_draw::measure::a_send_s_carry_and_flight_against_the_share
+# start 2026-11-21T11:37:57+09:00
+# loadavg 1.17 3.14 2.74 1/3595 2313506
+test app::overview_draw::measure::a_send_s_carry_and_flight_against_the_share ... default expo's sends (1 output, 9 groups, 24 windows): scene (move on, evaluate, build) median 23.04 µs p99 35.63 µs longest 44.97 µs; elements median 51.13 µs p99 72.16 µs; frame median 74.19 µs p99 101.91 µs longest 128.08 µs; 9.57 nodes and 24.00 thumbnails a frame (share 150 µs)
+  Rest: frame median 73.70 µs p99 90.87 µs longest 122.20 µs (1230 frames, 0 over the share of 150 µs)
+  Carry: frame median 75.78 µs p99 120.96 µs longest 128.08 µs (240 frames, 0 over the share of 150 µs)
+  Flight: frame median 74.59 µs p99 105.48 µs longest 120.30 µs (1410 frames, 0 over the share of 150 µs)
+  the drops' input (the send resolved and applied): median 49.21 µs longest 58.32 µs (10 drops); sent 10, not sent 0; 9 nodes at rest
+ok
+# rc 0
+
+# key W1
+# name text_shadow_masks_worker_time_is_recorded
+# start 2026-11-21T11:37:58+09:00
+# loadavg 1.17 3.14 2.74 1/3596 2315205
+test text_shadow_masks_worker_time_is_recorded ... typical s1 r8 s0: mask 902x43 (room 9 px); median 971.145µs, p99 1.618442ms, max 1.70146ms over 300; P0-T release median 275-278 µs; work area kept 77640 bytes
+typical s1 r8 s2: mask 906x47 (room 11 px); median 1.305784ms, p99 1.475367ms, max 1.780771ms over 300; P0-T release median 587-595 µs; work area kept 188524 bytes
+typical s1.5 r8 s2: mask 919x70 (room 16 px); median 700.535µs, p99 799.506µs, max 833.134µs over 300; P0-T release median 837-853 µs; work area kept 279452 bytes
+typical s2 r8 s2: mask 916x92 (room 21 px); median 887.411µs, p99 995.565µs, max 1.043051ms over 300; P0-T release median 997-1002 µs; work area kept 359220 bytes
+outline s1 r0 s2: mask 890x31 (room 3 px); median 294.498µs, p99 367.939µs, max 381.497µs over 300; P0-T release median 367-370 µs; work area kept 359220 bytes
+s2 r32 s16: mask 1068x244 (room 97 px); median 2.615573ms, p99 5.165642ms, max 5.536466ms over 300; P0-T release median 2771-2785 µs; work area kept 0 bytes
+s2 r64 s0: mask 1132x308 (room 129 px); median 1.668167ms, p99 1.913576ms, max 1.946918ms over 300; P0-T release median 1697-1711 µs; work area kept 701840 bytes
+s2 r64 s16: mask 1196x372 (room 161 px); median 3.672815ms, p99 4.01295ms, max 4.039565ms over 300; P0-T release median 3807-3868 µs; work area kept 0 bytes
+ok
+# rc 0
+
+# key W2
+# name text_worker_keeps_the_loop_within_budget_with_shadows
+# start 2026-11-21T11:38:03+09:00
+# loadavg 1.16 3.10 2.73 2/3569 2316972
+test text_worker_keeps_the_loop_within_budget_with_shadows ... with_shadows: 61 loops, 546 rasters; cpu p99 157.324µs, max 157.324µs; own p99 153.66µs; wall p99 153.66µs, max 153.66µs
+ok
+# rc 0

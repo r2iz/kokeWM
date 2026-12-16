@@ -1,0 +1,7 @@
+  Determining projects to restore...
+~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/Koke.Policy.Host.csproj : error NU1101: Unable to find package Google.Protobuf. No packages exist with this id in source(s): ~/git/kokeWM/target/m2-x2/empty-feed [~/git/kokeWM/target/m2-x2/cs/X2.slnx]
+~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Koke.Policy.Wire.csproj : error NU1101: Unable to find package Google.Protobuf. No packages exist with this id in source(s): ~/git/kokeWM/target/m2-x2/empty-feed [~/git/kokeWM/target/m2-x2/cs/X2.slnx]
+~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/Koke.Policy.Tests.csproj : error NU1101: Unable to find package Google.Protobuf. No packages exist with this id in source(s): ~/git/kokeWM/target/m2-x2/empty-feed [~/git/kokeWM/target/m2-x2/cs/X2.slnx]
+  Failed to restore ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/Koke.Policy.Host.csproj (in 109 ms).
+  Failed to restore ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/Koke.Policy.Tests.csproj (in 130 ms).
+  Failed to restore ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/Koke.Policy.Wire.csproj (in 105 ms).

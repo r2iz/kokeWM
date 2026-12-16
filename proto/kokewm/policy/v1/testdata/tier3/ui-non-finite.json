@@ -1,0 +1,193 @@
+{
+ "about": "Styles of NaN opacity, +Infinity width and -Infinity margin are refused whole (INVALID; never clamped); an opacity of 2 is clamped to 1 and taken.",
+ "direction": "from_policy",
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 1,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "style": {
+            "opacity": "NaN"
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 2,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "style": {
+            "width": {
+             "px": "Infinity"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 3,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "style": {
+            "margin": {
+             "top": "-Infinity"
+            }
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 4,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "style": {
+            "opacity": 2
+           }
+          }
+         ]
+        }
+       }
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "refused": [
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 0,
+     "slot": 1
+    },
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 1,
+     "slot": 1
+    },
+    {
+     "kind": "UI",
+     "reason": "INVALID",
+     "index": 2,
+     "slot": 1
+    }
+   ],
+   "ui": {
+    "slots": [
+     {
+      "slot": 1,
+      "revision": 4,
+      "nodes": 3,
+      "depth": 2,
+      "client_areas": 1,
+      "insets": null,
+      "atoms": 0,
+      "combinations": 1,
+      "insets_cases": 0,
+      "default_package": false
+     }
+    ],
+    "windows": []
+   },
+   "opacity": [
+    1.0
+   ]
+  }
+ ]
+}

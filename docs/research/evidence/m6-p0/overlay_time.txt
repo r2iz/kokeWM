@@ -1,0 +1,1 @@
+P0 (3) scanout overlay on 3840x2160 XRGB8888, A770, validation off, median of 48: mark pass 0.0042 ms (encode of the frame 0.709 ms); budget 0.05 ms

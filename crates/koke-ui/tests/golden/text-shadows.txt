@@ -1,0 +1,36 @@
+# layout
+window 640x400 combination 1 insets 28 3 3 3
+outer 0,0 646x431
+client 3,28 640x400
+# nodes
+1 box role=ResizeEdge 0,0 646x431 direction=Column fill=#222222AA text-shadows=1
+  2 box role=Title 3,3 640x25 align=Center padding=0 4 0 4 margin=3 3 0 3 height=25 shrink=0 text-shadows=1
+    3 title(6 bytes) 7,3 509x25 run=60x25^20 grow=1 size=20 text-shadows=1
+    9 text="label" 516,7.38 32.5x16.25 run=32.5x16.25^13 text-shadows=2
+    10 text="none" 548.5,7.38 26x16.25 run=26x16.25^13
+    4 icon=Minimize role=Minimize 578.5,6.75 17.5x17.5 margin=0 0 0 4 width=17.5 height=17.5 shrink=0 text-shadows=1
+    5 icon=Maximize role=Maximize 600,6.75 17.5x17.5 margin=0 0 0 4 width=17.5 height=17.5 shrink=0 text-shadows=1
+    6 icon=Restore role=Maximize absent
+    7 icon=Close role=Close 621.5,6.75 17.5x17.5 margin=0 0 0 4 width=17.5 height=17.5 shrink=0 text-shadows=1
+  8 client-area 3,28 640x400 text-shadows=1
+# hits
+1 0,0 646x431 r0 band trbl 4 no role
+2 3,3 640x25 r0 role Title of 2
+3 7,3 509x25 r0 role Title of 2
+9 516,7.38 32.5x16.25 r0 role Title of 2
+10 548.5,7.38 26x16.25 r0 role Title of 2
+4 578.5,6.75 17.5x17.5 r0 role Minimize of 4
+5 600,6.75 17.5x17.5 r0 role Maximize of 5
+7 621.5,6.75 17.5x17.5 r0 role Close of 7
+8 3,28 640x400 r0 client-area
+# scene
+1 fill #222222AA 0,0 646x431 r0
+3 text-shadow0 #FFFFFF80 r8 at 0,0 spread 0 of text(6 bytes) 7,3 509x25 r0 blend Add
+3 content text(6 bytes) SansSerif 20 #FFFFFFFF Start Ellipsis 7,3 509x25 r0
+9 text-shadow0 #00000066 r3 at 0,1 spread 0 of text(5 bytes) 516,7.38 32.5x16.25 r0
+9 text-shadow1 #000000FF r0 at 0,0 spread 1.5 of text(5 bytes) 516,7.38 32.5x16.25 r0
+9 content text(5 bytes) SansSerif 13 #FFFFFFFF Start Ellipsis 516,7.38 32.5x16.25 r0
+10 content text(4 bytes) SansSerif 13 #FFFFFFFF Start Ellipsis 548.5,7.38 26x16.25 r0
+4 content Minimize #FFFFFFFF 578.5,6.75 17.5x17.5 r0
+5 content Maximize #FFFFFFFF 600,6.75 17.5x17.5 r0
+7 content Close #FFFFFFFF 621.5,6.75 17.5x17.5 r0

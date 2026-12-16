@@ -1,0 +1,184 @@
+.\" SPDX-License-Identifier: GPL-3.0-or-later
+.\" Made from kokectl's command table (crates/kokectl/src/table.rs); kokectl's tests check it,
+.\" and KOKECTL_BLESS=1 cargo test -p kokectl writes it again.
+.TH KOKECTL 1 "" "kokeWM" "kokeWM Manual"
+.SH NAME
+kokectl \- ask a running kokeWM to do one thing, or stream its events
+.SH SYNOPSIS
+.B kokectl
+.I COMMAND
+.RI [ ARGUMENTS ]
+.SH DESCRIPTION
+kokectl talks to the kokeWM of the session over its IPC socket, in JSON lines.
+Each command is one request: kokectl sends it, waits up to 10 seconds for kokeWM to take
+it and answer, and prints the answer for people.
+.B events
+instead streams kokeWM's events as JSON lines, without a timeout, until it is interrupted
+or kokeWM ends the stream.
+No command tells the titles of windows.
+.SH COMMANDS
+.TP
+\fBoutputs\fR
+the outputs as kokeWM shows them
+.TP
+\fBoutput\fR \fINAME\fR \fBscale\fR \fISCALE\fR [\fB\-\-save\fR]
+show output NAME at SCALE (such as 1.5)
+.TP
+\fBoutput\fR \fINAME\fR \fBhdr\fR \fBon\fR|\fBoff\fR|\fBtoggle\fR [\fB\-\-sdr\-white\fR \fIN\fR] [\fB\-\-peak\fR \fIN\fR] [\fB\-\-min\fR \fIN\fR] [\fB\-\-save\fR]
+drive output NAME in HDR10 or SDR (toggle: the other), with SDR white at N cd/m2, and the display's peak and minimum at N cd/m2 over its EDID's; HDR above hdr_max_refresh_hz takes the fastest refresh it allows, and SDR its own mode again
+.TP
+\fBoutput\fR \fINAME\fR \fBcolor\fR
+the color output NAME's screen shows, as color\-managed clients are told it
+.TP
+\fBoutput\fR \fINAME|*\fR \fBpower\fR \fBon\fR|\fBoff\fR
+power output NAME, or all of them (*)
+.TP
+\fBoutput\fR \fINAME\fR \fBvrr\fR \fBoff\fR|\fBon\-demand\fR|\fBalways\fR [\fB\-\-save\fR]
+run output NAME's VRR never, while its content asks for it, or always
+.TP
+\fBoutput\fR \fBstatus\fR
+each output's VRR: its mode, range, and whether it runs and why
+.TP
+\fBoutput\fR \fBtest\fR [\fINAME=SETTING[,SETTING...]\fR ...]
+TEST the outputs as kokeWM wants them, with these changes, on the whole display without applying anything; SETTING: off, on, hdr, sdr or WIDTHxHEIGHT[@HZ]
+.TP
+\fBime\fR \fBrestart\fR
+restart the input method
+.TP
+\fBpolicy\fR \fBrestart\fR
+restart the policy process
+.TP
+\fBconfig\fR \fBreload\fR
+read the configuration again
+.TP
+\fBtoplevel\fR \fBlist\fR
+the mapped windows as a taskbar sees them: identifier, app_id, output and states (no titles); an app_id with a space, a control, a quote or a backslash, or of \-, shows quoted as a string
+.TP
+\fBtoplevel\fR \fBactivate\fR \fIWINDOW\fR
+ask to activate window WINDOW (restore it, show its group, raise and focus it) as a taskbar's click does: the policy decides, and while the session is locked it waits for the unlock
+.TP
+\fBtoplevel\fR \fBclose\fR \fIWINDOW\fR
+ask to close window WINDOW as a taskbar's close does: the policy decides, then its client is asked to close it
+.TP
+\fBworkspace\fR \fBlist\fR
+the workspaces as a taskbar sees them: each group the policy declared, its identifier, name, output and cell, and whether its output shows it; a name with a space, a control, a quote or a backslash, or of \-, or empty, shows quoted as a string
+.TP
+\fBworkspace\fR \fBactivate\fR \fIWORKSPACE\fR
+ask to show workspace WORKSPACE on its output as a taskbar's activate and commit do: the policy decides, and while the session is locked it waits for the unlock
+.TP
+\fBscreenshot\fR \fBwindow\fR [\fB\-\-focused\fR] [\fB\-\-id\fR \fIWINDOW\fR] [\fB\-\-no\-shadow\fR] [\fB\-o\fR \fIFILE|\-\fR]
+a PNG of window WINDOW (\-\-id) or of the focused one (\-\-focused; one of the two), drawn by kokeWM from the window alone with kokeWM's title bar and border and the theme's shadow (\-\-no\-shadow: the frame alone) on a transparent background, at its output's scale; \-o is required: \-o FILE writes FILE (a UTF\-8 path; whole or not at all, through .FILE.kokectl\-PID beside it, which a kokectl killed meanwhile leaves; made as the umask allows), \-o \- the standard output (nothing before the picture is written; a copy that fails midway may leave part of it); refused while the session is locked; the capture indicator shows meanwhile (unless turned off)
+.TP
+\fBevents\fR [\fB\-\-kind\fR \fIKIND[,KIND...]\fR]...
+stream kokeWM's events of these kinds (all without \-\-kind) as JSON lines until interrupted: a sync line of their state first and again after a lag, then a line a change; KIND: outputs, toplevels, focus, groups, capture, policy, config or effects (with each output's blur; no titles)
+.TP
+\fBdebug\fR \fBcensus\fR
+kokeWM's resource counts
+.TP
+\fBdebug\fR \fBframes\fR
+the GPU time of each pass of every output's latest frames (the decorations' blur among them), how their starts were planned, and how often each output was asked to draw and what its attempts ended in
+.TP
+\fBdebug\fR \fBcapture\fR
+the capture sessions: who captures what (pid and executable, no titles) and their counts
+.TP
+\fBdebug\fR \fBsurfaces\fR
+each window's surfaces with their color: description, representation, format, modifier, composited or not (no titles)
+.TP
+\fBdebug\fR \fBtoplevels\fR [\fB\-\-focused\fR]
+the mapped windows' identifiers and app_ids (no titles); \-\-focused prints the focused window's identifier alone (for grim \-T)
+.TP
+\fBdebug\fR \fBui\fR [\fIWINDOW\fR]
+the decorations: their counts, and what each window shows (its revision, insets and nodes); with WINDOW, that window alone and its decoration's text form (no titles)
+.TP
+\fBdebug\fR \fBgpu\-lost\fR
+inject a GPU device loss (needs \-\-debug\-allow\-gpu\-lost)
+.TP
+\fBdebug\fR \fBscheduler\fR \fBpredictive\fR \fBon\fR|\fBoff\fR
+start the renders as predicted, or at once, until [scheduler] predictive changes (an A/B of the scheduler)
+.TP
+\fBeffects\fR \fBstatus\fR
+the heavy effects: their trial markers and what the GPU time budget sent back to its default; the users' shaders: their states and trials; and each output's blur: enabled, fallen back to its tint for a cooling, or probed again, its glasses' blurs and reuses, and those past its blur area (keeping their blur, or drawn as their tint)
+.TP
+\fBeffects\fR \fBreset\fR [\fIEFFECT\fR]
+take EFFECT (every effect, and every user shader, if none) out of its quarantine and its budget's revert
+.TP
+\fBversion\fR
+the versions of kokeWM and kokectl
+.TP
+\fBcompletions\fR \fBbash\fR|\fBzsh\fR|\fBfish\fR
+the completion script of a shell (as installed from data/completions)
+.TP
+\fBhelp\fR [\fICOMMAND\fR ...]
+this text, or the commands that start with COMMAND
+.PP
+.B \-\-save
+also keeps the change in
+.IR outputs.toml .
+.SH EVENTS
+The first line of
+.B events
+is a
+.B sync
+line: the state of the kinds subscribed to, with the
+.B revision
+it was made at.
+Each change follows as a line of its own (such as
+.BR toplevel_added ,
+.B focus
+or
+.BR capture ).
+A subscriber that did not read in time gets a
+.B lagged
+line with the number of changes it missed, then a
+.B sync
+line again.
+Every line has
+.BR seq ,
+the number of the line in kokeWM's stream; a snapshot that kokeWM sends in chunks is
+printed as one
+.B sync
+line with the
+.B seq
+of its last chunk.
+kokeWM may add fields and events; a reader ignores those it does not know.
+.SH ENVIRONMENT
+.TP
+.B KOKEWM_SOCKET
+The path of kokeWM's IPC socket.
+.TP
+.BR XDG_RUNTIME_DIR ", " WAYLAND_DISPLAY
+Without
+.BR KOKEWM_SOCKET ,
+kokectl finds kokeWM at
+.IR $XDG_RUNTIME_DIR/kokewm\-$WAYLAND_DISPLAY.sock .
+.SH EXIT STATUS
+.TP
+.B 0
+Done.
+.TP
+.B 1
+kokeWM refused the request (or the subscription) and said why,
+or a window screenshot failed or could not be written.
+.TP
+.B 2
+The arguments are no command.
+.TP
+.B 3
+kokeWM cannot be reached: no socket, no answer, an answer kokectl does not understand, or
+the end of an event stream.
+.SH EXAMPLES
+.EX
+kokectl output DP\-2 hdr toggle
+kokectl output test DP\-2=3840x2160@144,hdr DP\-4=off
+kokectl events \-\-kind toplevels,focus
+kokectl screenshot window \-\-focused \-o shot.png
+grim \-T "$(kokectl debug toplevels \-\-focused)"
+.EE
+.SH FILES
+The shells' completions:
+.IR data/completions/kokectl.bash ,
+.I data/completions/_kokectl
+and
+.I data/completions/kokectl.fish
+of kokeWM's tree (also printed by
+.BR "kokectl completions" ).

@@ -1,0 +1,3 @@
+2026-10-22T01:00:11.000000Z  INFO kokewm_core::app::capture::session_log: capture session started session=1 pid=4242 exe=/usr/bin/grim source="output" sink="image-copy"
+2026-10-22T01:00:11.200000Z  INFO kokewm_core::app::capture::session_log: capture session ended session=1 pid=4242 exe=/usr/bin/grim source="output" sink="image-copy" frames=1 hdr_clipped=0 hdr_tonemapped_frames=1
+2026-10-22T01:02:10.000000Z  INFO kokewm_core::app::screencast: a screen cast stopped cast=7 frames=3 missed=1 late=0 tone_switches=0 cursor_embedded=0 cursor_switches=0

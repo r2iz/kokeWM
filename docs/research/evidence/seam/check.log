@@ -1,0 +1,10 @@
+$ rustc --version
+rustc 1.98.1 (48a229cea 2026-09-01)
+$ cargo check --offline   (scratch-seam, smithay 928d4a9b; kokewm-core tree at 99bd88f + stage-0 working tree)
+    Checking scratch-seam v0.0.0 (~/git/kokeWM/target/scratch-seam)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.16s
+exit 0
+$ cargo build --offline
+   Compiling scratch-seam v0.0.0 (~/git/kokeWM/target/scratch-seam)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.42s
+exit 0

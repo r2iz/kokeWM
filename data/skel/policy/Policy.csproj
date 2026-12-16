@@ -1,0 +1,44 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- SPDX-FileCopyrightText: 2026 sim1222 -->
+<!-- For an IDE only (completion, navigation, diagnostics): kokeWM builds the *.cs files of this
+     directory itself whenever they change, and does not read this file. Edit it freely.
+     It references the policy SDK and the default package as kokeWM installed them
+     (KokePolicyLibDir, by default /usr/lib/kokewm/policy; an environment variable of that name
+     overrides it), with the same language settings as kokeWM's build (no preprocessor symbol
+     defined), and keeps the IDE's build out of this directory: in $XDG_CACHE_HOME/kokewm/ide
+     (only an absolute one, as the XDG spec says), else ~/.cache/kokewm/ide. -->
+<Project>
+  <PropertyGroup>
+    <KokeCacheHome Condition="$([System.String]::Copy('$(XDG_CACHE_HOME)').StartsWith('/'))">$(XDG_CACHE_HOME)</KokeCacheHome>
+    <KokeCacheHome Condition="'$(KokeCacheHome)' == ''">$(HOME)/.cache</KokeCacheHome>
+    <BaseIntermediateOutputPath>$(KokeCacheHome)/kokewm/ide/obj/</BaseIntermediateOutputPath>
+    <BaseOutputPath>$(KokeCacheHome)/kokewm/ide/bin/</BaseOutputPath>
+  </PropertyGroup>
+  <Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Library</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <!-- kokeWM parses a policy with no symbol defined: neither the SDK's TRACE, DEBUG and
+         RELEASE nor the framework's NET symbols. -->
+    <DisableImplicitConfigurationDefines>true</DisableImplicitConfigurationDefines>
+    <DisableImplicitFrameworkDefines>true</DisableImplicitFrameworkDefines>
+    <DefineConstants></DefineConstants>
+    <KokePolicyLibDir Condition="'$(KokePolicyLibDir)' == ''">/usr/lib/kokewm/policy</KokePolicyLibDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- The SDK a policy is written against and kokeWM's default package written with it: what
+         kokeWM's compile references beside the framework, and nothing more (not the contract's
+         wire), so that what builds here builds in kokeWM. -->
+    <Reference Include="Koke.Policy.Sdk" HintPath="$(KokePolicyLibDir)/Koke.Policy.Sdk.dll" Private="false" />
+    <Reference Include="Koke.Policy.Defaults" HintPath="$(KokePolicyLibDir)/Koke.Policy.Defaults.dll" Private="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The translator kokeWM's build runs (m7-plan 4.3): an IDE shows a simulation's KOKE7xxx
+         errors where kokeWM would refuse it, and its WindowSimulation entries compile as kokeWM
+         compiles them. -->
+    <Analyzer Include="$(KokePolicyLibDir)/Koke.Policy.Translate.dll" />
+  </ItemGroup>
+  <Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+</Project>

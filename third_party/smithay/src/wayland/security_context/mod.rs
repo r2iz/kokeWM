@@ -1,0 +1,258 @@
+//! Utilities for handling the security context protocol
+
+use std::{
+    os::unix::{
+        io::{AsFd, OwnedFd},
+        net::UnixListener,
+    },
+    sync::Mutex,
+};
+use tracing::error;
+use wayland_protocols::wp::security_context::v1::server::{
+    wp_security_context_manager_v1::{self, WpSecurityContextManagerV1},
+    wp_security_context_v1::{self, WpSecurityContextV1},
+};
+use wayland_server::{
+    Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
+    backend::{ClientId, GlobalId},
+};
+
+use crate::wayland::{Dispatch2, GlobalData, GlobalDispatch2};
+
+mod listener_source;
+pub use listener_source::SecurityContextListenerSource;
+
+const MANAGER_VERSION: u32 = 1;
+
+/// Handler for security context protocol
+pub trait SecurityContextHandler {
+    /// A client has created a security context. `source` is a callop `EventSource` that listens on
+    /// the socket and produces streams when clients connect. `context` has the metadata associated
+    /// with the security context.
+    fn context_created(&mut self, source: SecurityContextListenerSource, context: SecurityContext);
+}
+
+/// State of the [WpSecurityContextManagerV1] global
+#[derive(Debug)]
+pub struct SecurityContextState {
+    global: GlobalId,
+}
+
+/// User data for a `WpSecurityContextV1`
+#[derive(Debug)]
+pub struct SecurityContextUserData(Mutex<Option<SecurityContextBuilder>>);
+
+#[derive(Debug)]
+struct SecurityContextBuilder {
+    listen_fd: UnixListener,
+    close_fd: OwnedFd,
+    sandbox_engine: Option<String>,
+    app_id: Option<String>,
+    instance_id: Option<String>,
+}
+
+/// A security context associated with a listener created through security
+/// context protocol, and with clients connected through that listener.
+#[derive(Clone, Debug)]
+pub struct SecurityContext {
+    /// Name of the sandbox engine associated with the security context
+    pub sandbox_engine: Option<String>,
+    /// Opaque sandbox-specific ID for an application
+    pub app_id: Option<String>,
+    /// Opaque sandbox-specific ID for an instance of an application
+    pub instance_id: Option<String>,
+    /// Client that created the security context
+    pub creator_client_id: ClientId,
+}
+
+impl SecurityContextState {
+    /// Register new [WpSecurityContextManagerV1] global
+    ///
+    /// Filter determines if what clients see the global. It *must* exclude clients
+    /// created through a security context for the protocol to be correct and secure.
+    pub fn new<D, F>(display: &DisplayHandle, filter: F) -> Self
+    where
+        D: GlobalDispatch<WpSecurityContextManagerV1, SecurityContextGlobalData>,
+        D: Dispatch<WpSecurityContextManagerV1, GlobalData>,
+        D: Dispatch<WpSecurityContextV1, SecurityContextUserData>,
+        D: 'static,
+        F: for<'c> Fn(&'c Client) -> bool + Send + Sync + 'static,
+    {
+        let global_data = SecurityContextGlobalData {
+            filter: Box::new(filter),
+        };
+        let global = display.create_global::<D, WpSecurityContextManagerV1, _>(MANAGER_VERSION, global_data);
+
+        Self { global }
+    }
+
+    /// [WpSecurityContextManagerV1] GlobalId getter
+    pub fn global(&self) -> GlobalId {
+        self.global.clone()
+    }
+}
+
+/// User data for a `WpSecurityContextManagerV1` global
+#[allow(missing_debug_implementations)]
+pub struct SecurityContextGlobalData {
+    filter: Box<dyn for<'c> Fn(&'c Client) -> bool + Send + Sync>,
+}
+
+impl<D> GlobalDispatch2<WpSecurityContextManagerV1, D> for SecurityContextGlobalData
+where
+    D: Dispatch<WpSecurityContextManagerV1, GlobalData>,
+    D: 'static,
+{
+    fn bind(
+        &self,
+        _state: &mut D,
+        _dh: &DisplayHandle,
+        _client: &Client,
+        resource: New<WpSecurityContextManagerV1>,
+        data_init: &mut DataInit<'_, D>,
+    ) {
+        data_init.init(resource, GlobalData);
+    }
+
+    fn can_view(&self, client: &Client) -> bool {
+        (self.filter)(client)
+    }
+}
+
+impl<D> Dispatch2<WpSecurityContextManagerV1, D> for GlobalData
+where
+    D: Dispatch<WpSecurityContextV1, SecurityContextUserData>,
+    D: 'static,
+{
+    fn request(
+        &self,
+        _state: &mut D,
+        _client: &wayland_server::Client,
+        manager: &WpSecurityContextManagerV1,
+        request: wp_security_context_manager_v1::Request,
+        _dh: &DisplayHandle,
+        data_init: &mut wayland_server::DataInit<'_, D>,
+    ) {
+        match request {
+            wp_security_context_manager_v1::Request::CreateListener {
+                id,
+                listen_fd,
+                close_fd,
+            } => {
+                if let Err(reason) = check_listen_fd(&listen_fd) {
+                    // The new object is left uninitialized: posting the error kills the client,
+                    // which the backend requires for that.
+                    manager.post_error(
+                        wp_security_context_manager_v1::Error::InvalidListenFd,
+                        format!("listen_fd {reason}"),
+                    );
+                    return;
+                }
+                let data = SecurityContextUserData(Mutex::new(Some(SecurityContextBuilder {
+                    listen_fd: UnixListener::from(listen_fd),
+                    close_fd,
+                    sandbox_engine: None,
+                    app_id: None,
+                    instance_id: None,
+                })));
+                data_init.init(id, data);
+            }
+            wp_security_context_manager_v1::Request::Destroy => {}
+            _ => unreachable!(),
+        }
+    }
+}
+
+/// Checks that `fd` is what `create_listener` requires: a Unix stream socket, bound and
+/// listening. Anything else would fail the listener's `accept` once it is ready to read.
+fn check_listen_fd(fd: impl AsFd) -> Result<(), &'static str> {
+    use rustix::net::{AddressFamily, SocketType, getsockname, sockopt};
+
+    let not_a_socket = |_| "is not a socket";
+    if getsockname(&fd).map_err(not_a_socket)?.address_family() != AddressFamily::UNIX {
+        return Err("is not a Unix socket");
+    }
+    if sockopt::socket_type(&fd).map_err(not_a_socket)? != SocketType::STREAM {
+        return Err("is not a stream socket");
+    }
+    if !sockopt::socket_acceptconn(&fd).map_err(not_a_socket)? {
+        return Err("is not listening");
+    }
+    Ok(())
+}
+
+impl<D> Dispatch2<WpSecurityContextV1, D> for SecurityContextUserData
+where
+    D: SecurityContextHandler + 'static,
+{
+    fn request(
+        &self,
+        state: &mut D,
+        client: &wayland_server::Client,
+        context: &WpSecurityContextV1,
+        request: wp_security_context_v1::Request,
+        _dh: &DisplayHandle,
+        _data_init: &mut wayland_server::DataInit<'_, D>,
+    ) {
+        let mut data = self.0.lock().unwrap();
+
+        if matches!(request, wp_security_context_v1::Request::Destroy) {
+            return;
+        }
+
+        let Some(builder) = &mut *data else {
+            context.post_error(
+                wp_security_context_v1::Error::AlreadyUsed,
+                "Security context already used",
+            );
+            return;
+        };
+
+        match request {
+            wp_security_context_v1::Request::SetSandboxEngine { name } => {
+                if builder.sandbox_engine.is_some() {
+                    context.post_error(
+                        wp_security_context_v1::Error::AlreadySet,
+                        "Security context already has a sandbox engine",
+                    );
+                }
+                builder.sandbox_engine = Some(name);
+            }
+            wp_security_context_v1::Request::SetAppId { app_id } => {
+                if builder.app_id.is_some() {
+                    context.post_error(
+                        wp_security_context_v1::Error::AlreadySet,
+                        "Security context already has an app id",
+                    );
+                }
+                builder.app_id = Some(app_id);
+            }
+            wp_security_context_v1::Request::SetInstanceId { instance_id } => {
+                if builder.instance_id.is_some() {
+                    context.post_error(
+                        wp_security_context_v1::Error::AlreadySet,
+                        "Security context already has an instance id",
+                    );
+                }
+                builder.instance_id = Some(instance_id);
+            }
+            wp_security_context_v1::Request::Commit => {
+                let builder = data.take().unwrap();
+                let listener_source = SecurityContextListenerSource::new(builder.listen_fd, builder.close_fd);
+                let security_context = SecurityContext {
+                    sandbox_engine: builder.sandbox_engine,
+                    app_id: builder.app_id,
+                    instance_id: builder.instance_id,
+                    creator_client_id: client.id(),
+                };
+                match listener_source {
+                    Ok(listener_source) => state.context_created(listener_source, security_context),
+                    Err(e) => {
+                        error!(error = ?e, "Failed to create security context listener source");
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+    }
+}

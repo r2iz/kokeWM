@@ -1,0 +1,5 @@
+# Microsoft.CodeAnalysis.Analyzers 5.9.0-1.26328.17: the record of a package without a
+# license text of its own (scripts/license-bundle.sh; data/licenses/README.md). Four fields
+# between tabs: unshipped, -, -, why (the bundle checks that the nuspec marks the package a
+# development dependency and that it holds no lib/, runtimes/, contentFiles/ or content/).
+unshipped	-	-	The package's nuspec declares MIT and the package holds no LICENSE file; its ThirdPartyNotices.txt holds the notices of the code it takes from others (the .NET Compiler Platform's Apache-2.0 text, Humanizer's MIT), not its own MIT grant. It is a development dependency (analyzers for code that uses the Roslyn API, which run only while the policy host is compiled) with no lib/, runtimes/, contentFiles/ or content/ (its buildTransitive/ props and targets wire up the analyzers and copy no file), so nothing of it is in the published policy host; its nuspec and ThirdPartyNotices.txt stay in the bundle all the same.

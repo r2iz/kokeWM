@@ -1,0 +1,25 @@
+{
+ "about": "Made from the recipe: FromPolicy { commands: [UiDeclare { slot 1, revision 1, decoration { root } }] } whose root (id 1, a box) has the ClientArea (id 2), `boxes` boxes (ids from 3) of `cases` cases each (the first `extra_cases` boxes one more), each case { when: combination 0, style { border_color 0x11223344, opacity 0.5 } }, and last a text node (id 3 + boxes) whose literal is that many 'x's. Its body is exactly 1 MiB, read on both sides and taken; one byte more is TooLarge (as version 2's sample 7).",
+ "direction": "from_policy",
+ "recipe": {
+  "boxes": 4093,
+  "cases": 4,
+  "extra_cases": 3123,
+  "text_bytes": [
+   2159,
+   2160
+  ]
+ },
+ "expect": [
+  {
+   "body_bytes": 1048576,
+   "sha256": "f717f59bfce1e7f4fb06163f7722ca53664228afb3537104be9d1ef3a5243c05",
+   "read": true
+  },
+  {
+   "body_bytes": 1048577,
+   "sha256": "50e53fb1f75c6cc1afb7cc8fbf094e8dceba258cf183a1935b4b5f1b2e42dce9",
+   "read": false
+  }
+ ]
+}

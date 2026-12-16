@@ -1,0 +1,130 @@
+{
+ "about": "Event.ui of a decoration's CUSTOM node, clicked with the left and the right button; Event.images_evicted of two keys; Event.declarations_refused of a UI command past the budget (slot 3) and of one naming an image kokeWM does not hold (its key). The SDK's handling of each is its xunit's (K4); Rust reads them.",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "event": {
+    "ui": {
+     "slot": {
+      "value": 3
+     },
+     "window": {
+      "index": 1,
+      "generation": 1
+     },
+     "node": {
+      "value": 7
+     },
+     "kind": "UI_EVENT_KIND_CLICK",
+     "button": 272,
+     "revision": 2
+    }
+   }
+  },
+  {
+   "event": {
+    "ui": {
+     "slot": {
+      "value": 3
+     },
+     "window": {
+      "index": 1,
+      "generation": 1
+     },
+     "node": {
+      "value": 7
+     },
+     "kind": "UI_EVENT_KIND_CLICK",
+     "button": 273,
+     "revision": 2
+    }
+   }
+  },
+  {
+   "event": {
+    "imagesEvicted": {
+     "keys": [
+      "cbcuULLLH7KahmMW7XBt02vs0cRw6zKlm0Pq4aqBF/8=",
+      "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+     ]
+    }
+   }
+  },
+  {
+   "event": {
+    "declarationsRefused": {
+     "declarations": [
+      {
+       "kind": "DECLARATION_KIND_UI",
+       "index": 1,
+       "detail": "past the whole budget of nodes",
+       "reason": "DECLARATION_REFUSAL_BUDGET",
+       "slot": {
+        "value": 3
+       }
+      },
+      {
+       "kind": "DECLARATION_KIND_UI",
+       "index": 2,
+       "detail": "an image kokeWM does not hold",
+       "reason": "DECLARATION_REFUSAL_UNKNOWN_IMAGE",
+       "image": "cbcuULLLH7KahmMW7XBt02vs0cRw6zKlm0Pq4aqBF/8=",
+       "slot": {
+        "value": 4
+       }
+      }
+     ]
+    }
+   }
+  }
+ ],
+ "expect": [
+  {
+   "event": {
+    "ui": {
+     "slot": 3,
+     "window": "1.1",
+     "node": 7,
+     "button": 272,
+     "revision": 2
+    }
+   }
+  },
+  {
+   "event": {
+    "ui": {
+     "slot": 3,
+     "window": "1.1",
+     "node": 7,
+     "button": 273,
+     "revision": 2
+    }
+   }
+  },
+  {
+   "event": {
+    "images_evicted": 2
+   }
+  },
+  {
+   "event": {
+    "declarations_refused": [
+     {
+      "kind": "UI",
+      "reason": "BUDGET",
+      "index": 1,
+      "slot": 3,
+      "image": false
+     },
+     {
+      "kind": "UI",
+      "reason": "UNKNOWN_IMAGE",
+      "index": 2,
+      "slot": 4,
+      "image": true
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -1,0 +1,9 @@
+# M6 P0 (2) taffy 0.12.1 layout of 4096 nodes (run 2, release; copied from the run's standard output). Complete trees, breadth first; every container a flex row; leaves are text measured at 9 px a char.
+4096 nodes, fan-out 8, depth 4, wrap true: build median 382.2 µs max 601.9 µs; layout median 15604.8 µs max 18464.3 µs; relayout after one leaf median 1706.6 µs max 2375.8 µs
+4096 nodes, fan-out 8, depth 4, wrap false: build 359.3 / 414.9 µs; layout 6572.8 / 7086.4 µs; relayout 457.7 / 526.1 µs
+4096 nodes, fan-out 4, depth 6, wrap false: build 360.2 / 388.3 µs; layout 9718.5 / 10359.2 µs; relayout 803.5 / 863.2 µs
+4096 nodes, fan-out 16, depth 3, wrap false: build 356.9 / 418.4 µs; layout 4748.6 / 5187.3 µs; relayout 313.2 / 370.5 µs
+4096 nodes, fan-out 64, depth 2, wrap false: build 328.6 / 342.4 µs; layout 3560.9 / 3639.3 µs; relayout 242.9 / 254.9 µs
+4096 nodes, fan-out 4095, depth 1, wrap false: build 309.0 / 316.9 µs; layout 1604.5 / 1723.7 µs; relayout 992.9 / 1030.5 µs
+4096 nodes, fan-out 2, depth 12, wrap false: build 399.6 / 435.3 µs; layout 20462.7 / 21336.1 µs; relayout 2344.3 / 2683.1 µs
+built-in tree (7 nodes): build + layout: median 5.0 µs p99 7.0 µs max 21.0 µs

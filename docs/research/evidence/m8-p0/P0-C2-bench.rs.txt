@@ -1,0 +1,405 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! P0-C2 (m8-plan 5 章の P0 の行と 3.2; J-8411, J-8610). Throwaway: never committed. A live
+//! cursor's picture changes at 144 Hz for 10 s (1,440 changes) at the picture sizes W-C makes
+//! (`app::cursor::look::raster`: round(tree side × scale), at most 256 px a side), drawn by
+//! a frame each, as two paths:
+//!
+//! - (a) `Import`: today's path. `OverlayCache::image` imports each new picture
+//!   (`import_memory`, a new texture) and drops the old texture (the cache's entry replaced;
+//!   the next frame's sweep and the completion's maintenance destroy it).
+//! - (b) `Rewrite`: one texture of the same size rewritten in place (`update_memory`, the
+//!   renderer's memory-update path).
+//!
+//! Measured per change: the CPU time of the import or the rewrite (with the cache's
+//! bookkeeping for (a)), of the frame that draws it (bind, draw, submit; the frame's sweep),
+//! of the maintenance after it completed (as the completion path retires); the Rust heap
+//! allocations and frees during the import or rewrite; the GPU objects the maintenance
+//! destroyed; the compositor's GPU images (`gpu.image.compositor`) before, at most during, and
+//! after. `p0_c2_validated` checks both paths under validation with a frame in flight at each
+//! change (sync validation sees a rewrite racing the frame before) and the last picture's
+//! pixel; `p0_c2_timing` measures on a device without validation.
+#![allow(unsafe_code)]
+
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::{Duration, Instant};
+
+use koke_geom::Point;
+use koke_gpu::census_keys::{
+    BUFFER_STAGING, BUFFER_STAGING_IDLE, IMAGE_COMPOSITOR, RETIRE_PENDING,
+};
+use koke_gpu::testing::{GbmUsage, GpuTestEnv, TestBuffer};
+use smithay::backend::allocator::dmabuf::{Dmabuf, DmabufFlags};
+use smithay::backend::allocator::{Fourcc, Modifier};
+use smithay::backend::renderer::sync::SyncPoint;
+use smithay::backend::renderer::{Bind, Color32F, Frame, ImportMem, Renderer};
+use smithay::utils::{Physical, Rectangle, Transform};
+
+use super::OverlayCache;
+use crate::elements::scene::{OverlayKey, SceneImage};
+use crate::output::OutputViewSource;
+use crate::vk_smithay::formats::{fourcc_to_gpu, modifier_to_gpu};
+use crate::vk_smithay::testing::read_image;
+use crate::vk_smithay::texture::VkTexture;
+use crate::vk_smithay::{ModifierPolicy, OutputScene, VkRenderer};
+
+/// Counts the Rust heap's allocations and frees (a realloc as one of each).
+struct Counting;
+
+static ALLOCS: AtomicU64 = AtomicU64::new(0);
+static FREES: AtomicU64 = AtomicU64::new(0);
+
+// SAFETY: every call goes to the system allocator unchanged.
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        ALLOCS.fetch_add(1, Relaxed);
+        // SAFETY: the caller's contract is the system allocator's.
+        unsafe { System.alloc(layout) }
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        ALLOCS.fetch_add(1, Relaxed);
+        // SAFETY: as `alloc`.
+        unsafe { System.alloc_zeroed(layout) }
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        FREES.fetch_add(1, Relaxed);
+        // SAFETY: as `alloc`.
+        unsafe { System.dealloc(ptr, layout) }
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        ALLOCS.fetch_add(1, Relaxed);
+        FREES.fetch_add(1, Relaxed);
+        // SAFETY: as `alloc`.
+        unsafe { System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static COUNTING: Counting = Counting;
+
+/// The target's side: the largest picture fits.
+const TARGET: i32 = 256;
+/// 144 Hz.
+const PERIOD: Duration = Duration::from_nanos(1_000_000_000 / 144);
+/// 10 s at 144 Hz.
+const CHANGES: u32 = 1_440;
+/// The picture sides: the sample's 28 px ring at scales 1, 1.5 and 2, P0-C1's 64 px ripple at
+/// scale 2, and the raster's cap (`MAX_RASTER_SIDE`).
+const SIDES: [(i32, &str); 5] = [
+    (28, "28 px (the sample's ring, scale 1)"),
+    (42, "42 px (the ring, scale 1.5)"),
+    (56, "56 px (the ring, scale 2)"),
+    (128, "128 px (a 64 px ripple, scale 2)"),
+    (256, "256 px (the raster's cap)"),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Path {
+    Import,
+    Rewrite,
+}
+
+/// The color of change `n`: its ARGB8888 bytes (B, G, R, A in memory), opaque.
+fn color(n: u32) -> [u8; 4] {
+    [(n * 7 % 251) as u8, (n * 13 % 241) as u8, (n % 239) as u8, 255]
+}
+
+/// The picture of change `n`, `side` px a side: a new `Rc`, as a raster the worker hands over.
+fn picture(side: i32, n: u32) -> Rc<[u8]> {
+    let px = color(n);
+    px.iter()
+        .copied()
+        .cycle()
+        .take(usize::try_from(side * side * 4).expect("a size"))
+        .collect()
+}
+
+fn target(env: &GpuTestEnv) -> (TestBuffer, Dmabuf) {
+    let side = TARGET.unsigned_abs();
+    let bo = env.buffers().allocate(
+        side,
+        side,
+        fourcc_to_gpu(Fourcc::Xrgb8888),
+        modifier_to_gpu(Modifier::Linear),
+        GbmUsage::Rendering,
+    );
+    let mut builder = Dmabuf::builder(
+        (TARGET, TARGET),
+        Fourcc::Xrgb8888,
+        Modifier::Linear,
+        DmabufFlags::empty(),
+    );
+    for plane in bo.planes() {
+        let fd = plane.fd.try_clone_to_owned().expect("dup a dmabuf fd");
+        assert!(builder.add_plane(fd, plane.offset, plane.stride));
+    }
+    let dmabuf = builder.build().expect("a dmabuf");
+    (bo, dmabuf)
+}
+
+/// What one run measured.
+#[derive(Debug, Default)]
+struct Run {
+    change_us: Vec<f64>,
+    frame_us: Vec<f64>,
+    retire_us: Vec<f64>,
+    allocs: u64,
+    frees: u64,
+    destroyed: u64,
+    images_before: (u64, u64),
+    images_max: u64,
+    images_after: (u64, u64),
+    retire_pending_max: u64,
+    staging_before: (u64, u64),
+    staging_after: (u64, u64),
+}
+
+fn us(d: Duration) -> f64 {
+    d.as_secs_f64() * 1e6
+}
+
+/// p50, p99, max.
+fn spread(values: &[f64]) -> (f64, f64, f64) {
+    let mut v = values.to_vec();
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    (v[n / 2], v[(n * 99) / 100], v[n - 1])
+}
+
+/// One run of `changes` picture changes (after one more that is not counted: the first import,
+/// which both paths make) at `side` px by `path`, each drawn by a frame; `paced` at 144 Hz
+/// (each frame waited for before the next change), else with the previous frame still in
+/// flight at each change.
+#[allow(clippy::too_many_arguments)]
+fn run(
+    env: &mut GpuTestEnv,
+    vk: &mut VkRenderer,
+    scene: &mut OutputScene,
+    target: &mut Dmabuf,
+    path: Path,
+    side: i32,
+    changes: u32,
+    paced: bool,
+) -> Run {
+    env.settle();
+    let census = env.census().clone();
+    let snapshot = |key| {
+        let s = census.snapshot();
+        (s.count(key), s.bytes(key))
+    };
+    let mut out = Run {
+        images_before: snapshot(IMAGE_COMPOSITOR),
+        staging_before: (
+            census.snapshot().count(BUFFER_STAGING),
+            census.snapshot().count(BUFFER_STAGING_IDLE),
+        ),
+        ..Run::default()
+    };
+    let size = koke_geom::Size::new(side, side).expect("a size");
+    let whole = Rectangle::<i32, Physical>::from_size((TARGET, TARGET).into());
+    let dst = Rectangle::<i32, Physical>::from_size((side, side).into());
+    let src = Rectangle::from_size((f64::from(side), f64::from(side)).into());
+    let mut cache = OverlayCache::new();
+    let mut kept: Option<VkTexture> = None;
+    let mut in_flight: Option<SyncPoint> = None;
+    let start = Instant::now();
+    for n in 0..=changes {
+        let image = SceneImage {
+            key: OverlayKey(1),
+            pixels: picture(side, n),
+            size,
+            loc: Point::new(0.0, 0.0),
+        };
+        let (a0, f0) = (ALLOCS.load(Relaxed), FREES.load(Relaxed));
+        let t0 = Instant::now();
+        let texture = {
+            let mut view = vk.view(scene);
+            match (path, &kept) {
+                (Path::Import, _) => {
+                    cache
+                        .image(&image, || {
+                            view.import_memory(
+                                &image.pixels,
+                                Fourcc::Argb8888,
+                                (side, side).into(),
+                                false,
+                            )
+                        })
+                        .expect("the import")
+                        .2
+                }
+                (Path::Rewrite, Some(texture)) => {
+                    view.update_memory(texture, &image.pixels, Rectangle::from_size((side, side).into()))
+                        .expect("the rewrite");
+                    texture.clone()
+                }
+                (Path::Rewrite, None) => {
+                    let texture = view
+                        .import_memory(&image.pixels, Fourcc::Argb8888, (side, side).into(), false)
+                        .expect("the first import");
+                    kept = Some(texture.clone());
+                    texture
+                }
+            }
+        };
+        let changed = t0.elapsed();
+        let (a1, f1) = (ALLOCS.load(Relaxed), FREES.load(Relaxed));
+        let t1 = Instant::now();
+        let sync = {
+            let mut view = vk.view(scene);
+            let mut fb = view.bind(target).expect("bind the target");
+            let mut frame = view
+                .render(&mut fb, (TARGET, TARGET).into(), Transform::Normal)
+                .expect("a frame");
+            frame.clear(Color32F::BLACK, &[whole]).expect("clear");
+            frame
+                .render_texture_from_to(&texture, src, dst, &[dst], &[], Transform::Normal, 1.0)
+                .expect("the picture");
+            frame.finish().expect("the submission")
+        };
+        let framed = t1.elapsed();
+        drop(texture);
+        let previous = if paced {
+            Some(sync)
+        } else {
+            in_flight.replace(sync)
+        };
+        if let Some(previous) = previous {
+            previous.wait().expect("the frame completes");
+        }
+        let t2 = Instant::now();
+        let maintained = vk.gpu().maintain().expect("the maintenance");
+        let retired = t2.elapsed();
+        let images = census.snapshot().count(IMAGE_COMPOSITOR);
+        let pending = census.snapshot().count(RETIRE_PENDING);
+        if n > 0 {
+            out.change_us.push(us(changed));
+            out.frame_us.push(us(framed));
+            out.retire_us.push(us(retired));
+            out.allocs += a1 - a0;
+            out.frees += f1 - f0;
+            out.destroyed += maintained.destroyed as u64;
+            out.images_max = out.images_max.max(images);
+            out.retire_pending_max = out.retire_pending_max.max(pending);
+        }
+        if paced {
+            let due = start + PERIOD * (n + 1);
+            if let Some(wait) = due.checked_duration_since(Instant::now()) {
+                std::thread::sleep(wait);
+            }
+        }
+    }
+    if let Some(last) = in_flight.take() {
+        last.wait().expect("the last frame completes");
+    }
+    drop(kept);
+    drop(cache);
+    vk.sweep_caches();
+    env.settle();
+    out.images_after = snapshot(IMAGE_COMPOSITOR);
+    out.staging_after = (
+        census.snapshot().count(BUFFER_STAGING),
+        census.snapshot().count(BUFFER_STAGING_IDLE),
+    );
+    out
+}
+
+fn report(label: &str, path: Path, changes: u32, r: &Run) {
+    let (c50, c99, cmax) = spread(&r.change_us);
+    let (f50, f99, fmax) = spread(&r.frame_us);
+    let (r50, r99, rmax) = spread(&r.retire_us);
+    let total: Vec<f64> = (0..r.change_us.len())
+        .map(|i| r.change_us[i] + r.frame_us[i] + r.retire_us[i])
+        .collect();
+    let (t50, t99, tmax) = spread(&total);
+    let n = f64::from(changes);
+    println!(
+        "P0-C2 {label} {path:?}: change p50 {c50:.1} p99 {c99:.1} max {cmax:.1} us | frame p50 \
+         {f50:.1} p99 {f99:.1} max {fmax:.1} us | retire p50 {r50:.1} p99 {r99:.1} max {rmax:.1} \
+         us | sum p50 {t50:.1} p99 {t99:.1} max {tmax:.1} us | heap allocs/change {:.2} \
+         frees/change {:.2} | GPU objects destroyed {} ({:.2}/change) | compositor images \
+         before {:?} max {} after {:?} (count, bytes) | retire pending max {} | staging \
+         (buffers, idle) before {:?} after {:?}",
+        r.allocs as f64 / n,
+        r.frees as f64 / n,
+        r.destroyed,
+        r.destroyed as f64 / n,
+        r.images_before,
+        r.images_max,
+        r.images_after,
+        r.retire_pending_max,
+        r.staging_before,
+        r.staging_after,
+    );
+}
+
+/// Both paths under validation (core and sync), a frame in flight at each change: no
+/// validation message, the last picture on the target, the compositor's images back to before.
+#[test]
+fn p0_c2_validated() {
+    let mut env = GpuTestEnv::new("p0_c2_validated");
+    let second = env.second_device();
+    let render = koke_render::Renderer::new(env.device()).expect("koke-render");
+    let mut vk = VkRenderer::new(render, ModifierPolicy::Linear);
+    let mut scene = vk
+        .create_output_scene(koke_geom::Size::new(TARGET, TARGET).expect("a size"))
+        .expect("a scene");
+    let (_bo, mut target) = target(&env);
+    let changes = 144;
+    for (side, label) in SIDES {
+        for path in [Path::Import, Path::Rewrite] {
+            let r = run(&mut env, &mut vk, &mut scene, &mut target, path, side, changes, false);
+            report(&format!("validated {label}"), path, changes, &r);
+            let image = read_image(&second, &target);
+            let [b, g, red, _] = color(changes);
+            let got = image.rgba(0, 0);
+            let want = [red, g, b];
+            for c in 0..3 {
+                assert!(
+                    got[c].abs_diff(want[c]) <= 2,
+                    "{label} {path:?}: {got:?}, the last picture's {want:?}"
+                );
+            }
+            if side < TARGET {
+                assert_eq!(
+                    image.rgba(u32::try_from(side).expect("a side"), 0)[..3],
+                    [0, 0, 0],
+                    "{label} {path:?}: black beside the picture"
+                );
+            }
+            assert_eq!(r.images_after, r.images_before, "{label} {path:?}");
+        }
+    }
+    drop(scene);
+    drop(vk);
+    env.finish();
+}
+
+/// The numbers: 144 Hz for 10 s at each size, by each path, on a device without validation.
+#[test]
+fn p0_c2_timing() {
+    let mut env = GpuTestEnv::for_timing("p0_c2_timing");
+    let render = koke_render::Renderer::new(env.device()).expect("koke-render");
+    let mut vk = VkRenderer::new(render, ModifierPolicy::Linear);
+    let mut scene = vk
+        .create_output_scene(koke_geom::Size::new(TARGET, TARGET).expect("a size"))
+        .expect("a scene");
+    let (_bo, mut target) = target(&env);
+    // A warm-up of each path (pipelines, staging, the allocator's blocks).
+    for path in [Path::Import, Path::Rewrite] {
+        let _ = run(&mut env, &mut vk, &mut scene, &mut target, path, 256, 144, false);
+    }
+    for (side, label) in SIDES {
+        for path in [Path::Import, Path::Rewrite] {
+            let r = run(&mut env, &mut vk, &mut scene, &mut target, path, side, CHANGES, true);
+            report(label, path, CHANGES, &r);
+        }
+    }
+    drop(scene);
+    drop(vk);
+    env.finish();
+}

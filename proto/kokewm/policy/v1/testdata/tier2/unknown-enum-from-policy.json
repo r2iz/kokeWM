@@ -1,0 +1,30 @@
+{
+ "about": "A rule whose effect no version has (8): kokeWM drops the whole message (BadEnum) and keeps the session. The C# SDK cannot make this value.",
+ "direction": "from_policy",
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "setAnimationRules": {
+       "rules": [
+        {
+         "trigger": "ANIMATION_TRIGGER_CLOSE",
+         "spec": {
+          "effect": 8,
+          "durationMs": 250
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "error": "BadEnum AnimationSpec.effect 8"
+  }
+ ]
+}

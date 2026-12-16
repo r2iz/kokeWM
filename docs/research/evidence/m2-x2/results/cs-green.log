@@ -1,0 +1,10 @@
+  Koke.Policy.Wire -> ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/bin/Debug/net10.0/Koke.Policy.Wire.dll
+  Koke.Policy.Host -> ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/bin/Debug/net10.0/Koke.Policy.Host.dll
+  Koke.Policy.Tests -> ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/bin/Debug/net10.0/Koke.Policy.Tests.dll
+Test run for ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/bin/Debug/net10.0/Koke.Policy.Tests.dll (.NETCoreApp,Version=v10.0)
+VSTest version 18.0.2-dev (x64)
+
+Starting test execution, please wait...
+A total of 1 test files matched the specified pattern.
+
+Passed!  - Failed:     0, Passed:    18, Skipped:     0, Total:    18, Duration: 63 ms - Koke.Policy.Tests.dll (net10.0)

@@ -1,0 +1,2741 @@
+// SPDX-License-Identifier: MIT
+//
+// The window-management policy contract between kokeWM and a policy process (ADR-018,
+// ADR-022). This file is the only schema: koke-policy's `contract` module has the same
+// messages and fields (its wire module converts without defaults, so a field added here
+// alone fails to compile there), and the C# SDK is generated from it.
+//
+// Versions (ADR-022): one package, grown by adding. A version is a tier of features
+// (1: M2, 2: M4, 3: M6, 4: M7, 5: M8); each addition belongs to one, and a side sends only
+// what the version the session chose has. Nothing is removed: a field no longer sent is
+// deprecated.
+//
+// Positions and sizes are global logical pixels. The ids kokeWM gives (windows, outputs) are
+// never reused while kokeWM runs; the ids a policy gives (callbacks, groups, snap zones,
+// cursors, UI nodes) are that policy's. Enum value 0 is UNSPECIFIED and never sent; a
+// message that holds it is refused (but for AnimationSpec.effect, whose 0 means "not
+// specified"). A message field is required unless its comment says what its absence means.
+//
+// The session (frozen in every version): every message is one `ToPolicy` or `FromPolicy`,
+// framed by its length as a varint (as `encode_length_delimited` and `WriteDelimitedTo`
+// write it); a body is at most 1 MiB. The policy host speaks first with `Hello` (the range
+// of versions it speaks); kokeWM answers `Welcome` (the highest version in both ranges) and
+// the whole `World`, then sends requests, events and pings. Before a request or an event
+// whose world differs (but for its serial) from the last one it sent, kokeWM sends the whole
+// `World` (version 1) or a `WorldDelta` (from version 2).
+// Field numbers 100 to 199 of `Event` and `Command` are the UI tree's (M6): version 3 (M6)
+// holds 100 and 101 of each. Version 4 (M7) adds what is not the UI's below 100
+// (m7-stage4-freeze 1.1). Version 5 (M8) adds fields and values to messages of versions 1, 3
+// and 4 (ActivationToken.from_press, the fifth amendment, among them), five messages, one enum
+// and one event (PointerHover, the fourth amendment; m8-stage5-freeze 1.1–1.3), no command or
+// request.
+
+syntax = "proto3";
+
+package kokewm.policy.v1;
+
+option csharp_namespace = "Koke.Policy.Wire.V1";
+
+message PolicyWindowId {
+  uint32 index = 1;
+  uint32 generation = 2;
+}
+
+message PolicyOutputId {
+  uint32 value = 1;
+}
+
+message CallbackId {
+  uint32 value = 1;
+}
+
+message Rect {
+  double x = 1;
+  double y = 2;
+  double width = 3;
+  double height = 4;
+}
+
+message Size {
+  double width = 1;
+  double height = 2;
+}
+
+message Point {
+  double x = 1;
+  double y = 2;
+}
+
+message HeadIdentity {
+  string make = 1;
+  string model = 2;
+  string serial = 3;
+  string connector = 4;
+}
+
+message OutputInfo {
+  PolicyOutputId id = 1;
+  HeadIdentity identity = 2;
+  Rect rect = 3;
+  Rect usable = 4;
+  double scale = 5;
+  bool powered = 6;
+  // The group this output shows (ActivateGroup). Absent: no group is declared for it.
+  // Version 2.
+  GroupId active_group = 7;
+}
+
+enum WindowState {
+  WINDOW_STATE_UNSPECIFIED = 0;
+  WINDOW_STATE_NORMAL = 1;
+  WINDOW_STATE_MAXIMIZED = 2;
+  WINDOW_STATE_FULLSCREEN = 3;
+}
+
+message Home {
+  HeadIdentity head = 1;
+  Rect rect = 2;
+}
+
+message WindowInfo {
+  PolicyWindowId id = 1;
+  string app_id = 2;
+  string title = 3;
+  Rect rect = 4;
+  // Absent: on no output.
+  PolicyOutputId output = 5;
+  WindowState state = 6;
+  bool minimized = 7;
+  bool hidden_by_policy = 8;
+  // Absent: not a dialog.
+  PolicyWindowId parent = 9;
+  // Absent: never moved off a disconnected output.
+  Home home = 10;
+  // The policy's tag of the window (SetTag); empty: none. kokeWM keeps it with the window
+  // for the window's life, across the policy's restarts and kokeWM's own answers in its
+  // stead, and reads nothing into it.
+  string tag = 11;
+  // The window's group (SetGroup, ManageReply.group). Absent: none; it shows with every
+  // group of its output. Version 2.
+  GroupId group = 12;
+}
+
+enum OwnerKind {
+  OWNER_KIND_UNSPECIFIED = 0;
+  OWNER_KIND_NONE = 1;
+  OWNER_KIND_WINDOW = 2;
+  OWNER_KIND_POPUP = 3;
+  OWNER_KIND_LAYER = 4;
+  OWNER_KIND_LOCK = 5;
+}
+
+message World {
+  uint64 serial = 1;
+  repeated OutputInfo outputs = 2;
+  // In the order of their ids.
+  repeated WindowInfo windows = 3;
+  // Front to back.
+  repeated PolicyWindowId stack = 4;
+  // Absent: no window has the focus.
+  PolicyWindowId window_focus = 5;
+  OwnerKind keyboard_owner_kind = 6;
+  // Where the pointer is. Version 1 only: from version 2 it is not sent (absent), and the
+  // requests and events that need it carry it (Manage, Binding, InteractiveStarted,
+  // PointerHover).
+  Point pointer = 7 [deprecated = true];
+  // The groups the policy declared (DeclareGroups), in its order. Version 2.
+  repeated GroupDecl groups = 8;
+}
+
+// What changed in the world since the one whose serial is `base` (version 2). kokeWM sends
+// it, instead of the whole World, before a request or an event whose world changed; the host
+// applies it to the world it holds. A part that is absent did not change.
+message WorldDelta {
+  uint64 serial = 1;
+  // The serial of the world (whole, or after a delta) this applies to. A host that holds
+  // another sends Resync.
+  uint64 base = 2;
+  // The windows mapped or changed since, whole.
+  repeated WindowInfo windows = 3;
+  // The windows unmapped since.
+  repeated PolicyWindowId removed = 4;
+  // Absent: the outputs did not change.
+  OutputsUpdate outputs = 5;
+  // Absent: the stack did not change.
+  StackUpdate stack = 6;
+  // Absent: the focus did not change.
+  FocusUpdate window_focus = 7;
+  // Absent: the keyboard's owner did not change.
+  KeyboardOwnerUpdate keyboard_owner = 8;
+  // Absent: the declared groups did not change.
+  GroupsUpdate groups = 9;
+}
+
+// All the outputs, as World.outputs.
+message OutputsUpdate {
+  repeated OutputInfo outputs = 1;
+}
+
+// The whole stack, front to back, as World.stack.
+message StackUpdate {
+  repeated PolicyWindowId stack = 1;
+}
+
+message FocusUpdate {
+  // Absent: no window has the focus.
+  PolicyWindowId window_focus = 1;
+}
+
+message KeyboardOwnerUpdate {
+  OwnerKind kind = 1;
+}
+
+// All the declared groups, as World.groups.
+message GroupsUpdate {
+  repeated GroupDecl groups = 1;
+}
+
+enum ChangeReason {
+  CHANGE_REASON_UNSPECIFIED = 0;
+  CHANGE_REASON_CLIENT = 1;
+  CHANGE_REASON_POLICY = 2;
+  CHANGE_REASON_INTERACTIVE = 3;
+  CHANGE_REASON_REHOMED = 4;
+}
+
+message ResizeEdges {
+  bool top = 1;
+  bool bottom = 2;
+  bool left = 3;
+  bool right = 4;
+}
+
+message InteractiveKind {
+  oneof kind {
+    Empty move = 1;
+    ResizeEdges resize = 2;
+  }
+}
+
+enum SessionEvent {
+  SESSION_EVENT_UNSPECIFIED = 0;
+  SESSION_EVENT_LOCKED = 1;
+  SESSION_EVENT_UNLOCKED = 2;
+}
+
+message Empty {}
+
+message WindowChanged {
+  WindowInfo info = 1;
+  ChangeReason reason = 2;
+  // The zone a move's drop snapped the window to (reason INTERACTIVE). Absent: none.
+  // Version 2.
+  SnapZoneId snap_zone = 3;
+  // The overview mode whose send (OverviewAction.send_window) moved the window to another
+  // group or place (reason INTERACTIVE); a send that changes nothing is not told. Absent: no
+  // send. Version 5: a session of a lower version is not sent it.
+  OverviewModeId overview = 4;
+}
+
+message GeometryTaken {
+  PolicyWindowId id = 1;
+  Rect rect = 2;
+}
+
+message FocusChanged {
+  // Absent: no window has the focus.
+  PolicyWindowId id = 1;
+}
+
+message OutputsChanged {
+  repeated OutputInfo outputs = 1;
+}
+
+message InteractiveStarted {
+  PolicyWindowId id = 1;
+  InteractiveKind kind = 2;
+  // Where the pointer is. Version 2 (absent in version 1, where World.pointer holds it).
+  Point pointer = 3;
+}
+
+// Why kokeWM told a PointerHover. Version 5.
+enum HoverCause {
+  HOVER_CAUSE_UNSPECIFIED = 0;
+  // The pointer moved onto another window than the last one told, or off every window.
+  HOVER_CAUSE_MOTION = 1;
+  // The window under a still pointer is another than the last one told (a window was raised,
+  // lowered, hidden, shown, moved, mapped or unmapped), or a hold ended over another window;
+  // and after each Welcome and each time the user gives the policy back, the window under the
+  // pointer, even the same one or none.
+  HOVER_CAUSE_SCENE = 2;
+  // The pointer moved within the window last told, which does not have the window focus: told
+  // only for the first motion after a change of the focus or a SCENE notice.
+  HOVER_CAUSE_MOTION_UNFOCUSED = 3;
+}
+
+// The window under the pointer (a policy may give it the focus: the focus follows the mouse).
+// A window is its surfaces, subsurfaces, popups and decoration (its resize margins too, and a
+// fullscreen window); the desktop, layer surfaces and their popups, the input method's popup,
+// the lock screen, a mode that owns the pointer and the outside of the outputs are no window.
+// Nothing is told while the pointer is held (a button is down, a window is moved or resized,
+// a popup grab holds); when the hold ends, the window under the pointer is told as SCENE if
+// it is another than the last one told. Of one batch of the policy's commands, only the
+// window under the pointer at its end is told. kokeWM does not wait for the policy: keys
+// typed before its answer go where the focus was. A session of a lower version is not sent
+// it. Version 5.
+message PointerHover {
+  // Absent: no window is under the pointer.
+  PolicyWindowId window = 1;
+  HoverCause cause = 2;
+  // Where the pointer is.
+  Point pointer = 3;
+}
+
+// Why kokeWM took no binding of a declaration.
+enum BindingRefusal {
+  BINDING_REFUSAL_UNSPECIFIED = 0;
+  // Its keys cannot be read: an unknown key or modifier, or modifiers alone.
+  BINDING_REFUSAL_UNREADABLE = 1;
+  // Its keys are one of kokeWM's fixed emergency combinations.
+  BINDING_REFUSAL_EMERGENCY = 2;
+  // The configuration binds its keys (the configuration's bindings win).
+  BINDING_REFUSAL_CONFIGURED = 3;
+  // An earlier declaration of the policy binds the same keys (written another way).
+  BINDING_REFUSAL_DUPLICATE = 4;
+  // Its key is the input method's (Zenkaku_Hankaku, Henkan…), which a policy never binds.
+  BINDING_REFUSAL_INPUT_METHOD_KEY = 5;
+}
+
+// A declaration of the policy kokeWM did not bind.
+message RefusedBinding {
+  // The keys, as declared.
+  string spec = 1;
+  BindingRefusal reason = 2;
+  // kokeWM's words for why, for the log.
+  string detail = 3;
+}
+
+// kokeWM read the policy's declarations (after its SetBindings, and again when the
+// configuration's bindings change) and refused these; it bound the others. Empty when it
+// bound them all.
+message BindingsRefused {
+  repeated RefusedBinding bindings = 1;
+}
+
+// Which declaration kokeWM refused part of.
+enum DeclarationKind {
+  DECLARATION_KIND_UNSPECIFIED = 0;
+  DECLARATION_KIND_ANIMATION_RULE = 1;
+  DECLARATION_KIND_SNAP_ZONE = 2;
+  DECLARATION_KIND_GROUP = 3;
+  // DeclareCursor (version 3).
+  DECLARATION_KIND_CURSOR = 4;
+  // DeclareImage (version 3).
+  DECLARATION_KIND_IMAGE = 5;
+  // Command.ui_declare and Command.ui_patch (version 3).
+  DECLARATION_KIND_UI = 6;
+  // DeclareEffect (version 4).
+  DECLARATION_KIND_EFFECT = 7;
+  // DeclareSimulation (version 4).
+  DECLARATION_KIND_SIMULATION = 8;
+  // SetSimulationRules (version 4).
+  DECLARATION_KIND_SIMULATION_RULE = 9;
+  // DeclareOverview (version 4).
+  DECLARATION_KIND_OVERVIEW = 10;
+  // DeclareShader (version 4).
+  DECLARATION_KIND_SHADER = 11;
+}
+
+// Why kokeWM refused a declaration of version 3 (m6-stage3-freeze 1.5).
+enum DeclarationRefusal {
+  DECLARATION_REFUSAL_UNSPECIFIED = 0;
+  // Past a cap, or against the UI's rules (m6-plan 4.3, 4.3a): `detail` says which.
+  DECLARATION_REFUSAL_INVALID = 1;
+  // It would take kokeWM past its whole budget of declarations (m6-plan 4.11): `detail`
+  // says which.
+  DECLARATION_REFUSAL_BUDGET = 2;
+  // It names an image kokeWM does not hold: `image` is its key. The host sends the image
+  // and the declaration again.
+  DECLARATION_REFUSAL_UNKNOWN_IMAGE = 3;
+  // A slot's patch for another declaration of the slot than its current one: `slot` is the
+  // slot. The host declares the slot again.
+  DECLARATION_REFUSAL_STALE = 4;
+  // It names a shader kokeWM has not been sent on this connection (an effect's, a
+  // UiShaderFill's): `shader` is its key (a shader being checked is known). The host sends it
+  // and the declaration again. Version 4.
+  DECLARATION_REFUSAL_UNKNOWN_SHADER = 5;
+  // It names an effect kokeWM does not hold (a rule's user_effect, an effect's fallback):
+  // `declared_id` is its id. The host declares it and the declaration again. Version 4.
+  DECLARATION_REFUSAL_UNKNOWN_EFFECT = 6;
+}
+
+message RefusedDeclaration {
+  DeclarationKind kind = 1;
+  // Its place in the declaration's list; for a UI command, its place in its Commands; for
+  // a DeclareImage, 0.
+  uint32 index = 2;
+  // kokeWM's words for why, for the log.
+  string detail = 3;
+  // Why, for the host to act on. Absent: version 2 (the detail alone). Version 3.
+  optional DeclarationRefusal reason = 4;
+  // The key of the image that is unknown (reason UNKNOWN_IMAGE); empty otherwise. Version 3.
+  bytes image = 5;
+  // The slot of a refused UI command. Absent: no UI command. Version 3.
+  UiSlotId slot = 6;
+  // The id of a refused declaration of version 4 that has one (an EffectId's, a
+  // SimulationId's or an OverviewModeId's value, by its kind), or of the unknown effect
+  // (reason UNKNOWN_EFFECT). Absent: none. Version 4.
+  optional uint32 declared_id = 7;
+  // The key of a refused DeclareShader (kind SHADER) or of the unknown shader (reason
+  // UNKNOWN_SHADER); empty otherwise. Version 4.
+  bytes shader = 8;
+}
+
+// kokeWM read a declaration of the policy and refused these parts of it (it took the
+// others). Version 2.
+message DeclarationsRefused {
+  repeated RefusedDeclaration declarations = 1;
+}
+
+// kokeWM dropped the answer to request `seq` (and the commands along with it): the host may
+// rebuild what it decided for it from the world. Not sent while the user has handed the
+// policy over. Version 2.
+message AnswerDropped {
+  uint64 seq = 1;
+}
+
+message Event {
+  oneof kind {
+    WindowInfo window_mapped = 1;
+    PolicyWindowId window_unmapped = 2;
+    WindowChanged window_changed = 3;
+    GeometryTaken geometry_taken = 4;
+    FocusChanged focus_changed = 5;
+    OutputsChanged outputs_changed = 6;
+    InteractiveStarted interactive_started = 7;
+    Empty modifiers_released = 8;
+    SessionEvent session = 9;
+    BindingsRefused bindings_refused = 10;
+    // Version 2.
+    DeclarationsRefused declarations_refused = 11;
+    // Version 2.
+    AnswerDropped answer_dropped = 12;
+    // Version 3.
+    ImagesEvicted images_evicted = 13;
+    // kokeWM's checks refused a shader the host declared. Version 4.
+    ShaderRejected shader_rejected = 14;
+    // A Custom action of an open overview mode. Version 4.
+    OverviewCustom overview_custom = 15;
+    // The window under the pointer is another, or kokeWM tells it again. Version 5.
+    PointerHover pointer_hover = 16;
+    // A click on a CUSTOM node of a decoration. Version 3.
+    UiEvent ui = 100;
+    // A window's rebuild inputs (UiDecoration.rebuild_on). Version 3.
+    UiStateNotice ui_state = 101;
+  }
+  // The UI tree's events to come: what the user did on the UI the policy declared.
+  reserved 102 to 199;
+}
+
+message ManageHints {
+  string app_id = 1;
+  string title = 2;
+  // Absent: not a dialog.
+  PolicyWindowId parent = 3;
+  // Absent: the client chose no size.
+  Size size = 4;
+  // Absent: no minimum.
+  Size min_size = 5;
+  // Absent: no maximum.
+  Size max_size = 6;
+  WindowState requested = 7;
+}
+
+message ActivationToken {
+  bool from_focused = 1;
+  // The token was made with the serial of a press (a pointer button, or a touch point, going
+  // down) on a surface of the client that made it, less than a token's lifetime (30 s)
+  // before, and no other press or device key went down on its seat between that press and
+  // the token's making: a notification or a panel the user just clicked. Version 5.
+  bool from_press = 2;
+}
+
+message Manage {
+  PolicyWindowId id = 1;
+  ManageHints hints = 2;
+  // Where the pointer is. Version 2 (absent in version 1, where World.pointer holds it).
+  Point pointer = 3;
+}
+
+message Binding {
+  CallbackId callback = 1;
+  // Where the pointer is. Version 2.
+  Point pointer = 2;
+}
+
+// Who asks to activate a window.
+enum ActivationSource {
+  ACTIVATION_SOURCE_UNSPECIFIED = 0;
+  // A client, with its activation token.
+  ACTIVATION_SOURCE_CLIENT = 1;
+  // The user picked the window in an overview (expo).
+  ACTIVATION_SOURCE_OVERVIEW = 2;
+  // The user picked the window with a switcher (Alt+Tab, Alt+Esc).
+  ACTIVATION_SOURCE_SWITCHER = 3;
+}
+
+message Activate {
+  PolicyWindowId id = 1;
+  // From version 2: absent unless the source is CLIENT. Version 1: always there.
+  ActivationToken token = 2;
+  // Version 2; version 1: CLIENT.
+  ActivationSource source = 3;
+  // The declared overview mode the user picked the window in. Absent: not from a declared
+  // mode. Version 4.
+  OverviewModeId mode = 4;
+}
+
+// Why kokeWM asks to switch an output's group.
+enum GroupSwitchCause {
+  GROUP_SWITCH_CAUSE_UNSPECIFIED = 0;
+  // The user picked a group in the expo overview.
+  GROUP_SWITCH_CAUSE_EXPO = 1;
+  // The user turned the cube to a group.
+  GROUP_SWITCH_CAUSE_CUBE = 2;
+  // A client of ext-workspace asked (M6).
+  GROUP_SWITCH_CAUSE_EXT_WORKSPACE = 3;
+  // A key binding of kokeWM's configuration.
+  GROUP_SWITCH_CAUSE_BUILTIN = 4;
+}
+
+// May the output show the group? (version 2). The answer is Reply.activate_group; the
+// commands along it apply first, then kokeWM checks the switch again.
+message ActivateGroupRequest {
+  PolicyOutputId output = 1;
+  GroupId group = 2;
+  GroupSwitchCause cause = 3;
+  // The declared overview mode the user picked the group in. Absent: not from a declared
+  // mode. Version 4.
+  OverviewModeId mode = 4;
+}
+
+// Where a taskbar wants a window fullscreen (version 3).
+message FullscreenAction {
+  bool fullscreen = 1;
+  // Absent: the output the window is on. Not sent when `fullscreen` is false.
+  PolicyOutputId output = 2;
+}
+
+// What a taskbar (wlr-foreign-toplevel-management) asks of a window (version 3).
+message ToplevelAction {
+  oneof kind {
+    Empty activate = 1;
+    Empty close = 2;
+    // false: restore. kokeWM asks it only for a minimized window; when allowed, kokeWM
+    // finishes it as an activate (restored, shown, its group shown, raised and focused; a
+    // window no longer mapped is only restored), for every version from 3 (2026-12-06).
+    bool set_minimized = 3;
+    bool set_maximized = 4;
+    FullscreenAction set_fullscreen = 5;
+  }
+  // 6: set_rectangle, a hint kokeWM keeps itself (m6-plan 12.6): never a request.
+  reserved 6;
+}
+
+// May a taskbar do this to the window? (version 3). Answered as Activate is: Reply.allow,
+// after the commands decided along with it. FloatingPolicy allows. An allowed restore
+// (set_minimized false, asked only for a minimized window) is finished as an activate
+// (restored, shown, its group shown, raised and focused; a window no longer mapped is only
+// restored), for every version from 3 (2026-12-06).
+message ToplevelRequest {
+  PolicyWindowId id = 1;
+  ToplevelAction action = 2;
+}
+
+message Request {
+  uint64 seq = 1;
+  uint32 budget_ms = 2;
+  oneof kind {
+    Manage manage = 3;
+    Binding binding = 4;
+    Activate activate = 5;
+    // Version 3.
+    ToplevelRequest toplevel = 6;
+    // Version 2.
+    ActivateGroupRequest activate_group = 7;
+  }
+}
+
+enum DecorationMode {
+  DECORATION_MODE_UNSPECIFIED = 0;
+  DECORATION_MODE_CLIENT = 1;
+  DECORATION_MODE_SERVER = 2;
+}
+
+message ManageReply {
+  double x = 1;
+  double y = 2;
+  // Absent: the size the client chooses.
+  Size size = 3;
+  WindowState state = 4;
+  bool focus = 5;
+  DecorationMode decoration = 6;
+  // How the window opens. Absent: not specified (kokeWM's rules of transitions go on to its
+  // configuration). Version 2.
+  AnimationSpec open = 7;
+  // The window's group. Absent: the group its output shows. Version 2.
+  GroupId group = 8;
+}
+
+message ActivateGroupReply {
+  bool allow = 1;
+  // How the switch goes. Absent: not specified (kokeWM's configuration).
+  AnimationSpec transition = 2;
+}
+
+message Commands {
+  repeated Command commands = 1;
+}
+
+message Reply {
+  oneof kind {
+    ManageReply manage = 1;
+    Commands commands = 2;
+    bool allow = 3;
+    // Version 2.
+    ActivateGroupReply activate_group = 4;
+  }
+}
+
+message WindowAction {
+  oneof kind {
+    Empty close = 1;
+    Empty raise = 2;
+    Empty lower = 3;
+    WindowState set_state = 4;
+    bool set_minimized = 5;
+  }
+}
+
+message BindingAction {
+  oneof kind {
+    WindowAction focused = 1;
+    CallbackId callback = 2;
+  }
+}
+
+// When a binding applies besides its keys being pressed; each is off unless set.
+message BindingFlags {
+  // It applies again while its keys are held, at the keyboard's repeat delay and rate.
+  bool repeat = 1;
+  // It applies while the screen is locked too.
+  bool when_locked = 2;
+  // It applies while a client inhibits the shortcuts too.
+  bool when_inhibited = 3;
+}
+
+message BindingDecl {
+  string spec = 1;
+  BindingAction action = 2;
+  // Absent: no flags.
+  BindingFlags flags = 3;
+}
+
+message Place {
+  PolicyWindowId id = 1;
+  Rect rect = 2;
+  // Absent: not specified (at once by default). Version 2.
+  AnimationSpec transition = 3;
+}
+
+message SetVisible {
+  PolicyWindowId id = 1;
+  bool visible = 2;
+}
+
+message SetState {
+  PolicyWindowId id = 1;
+  WindowState state = 2;
+  // Absent: not specified (at once by default). Version 2.
+  AnimationSpec transition = 3;
+}
+
+message SetMinimized {
+  PolicyWindowId id = 1;
+  bool minimized = 2;
+  // Absent: not specified (kokeWM's configuration). Version 2.
+  AnimationSpec transition = 3;
+}
+
+message Spawn {
+  repeated string argv = 1;
+}
+
+// Tags a window (WindowInfo.tag); an empty tag takes it off. At most 256 bytes.
+message SetTag {
+  PolicyWindowId id = 1;
+  string tag = 2;
+}
+
+message SetBindings {
+  repeated BindingDecl bindings = 1;
+}
+
+// A built-in effect (version 2). User shaders are not in the contract.
+enum Effect {
+  // Accepted here, unlike the other enums: not specified (kokeWM goes on to its rules and
+  // its configuration).
+  EFFECT_UNSPECIFIED = 0;
+  // No animation: at once.
+  EFFECT_NONE = 1;
+  EFFECT_FADE = 2;
+  // Wayfire's zoom (open).
+  EFFECT_ZOOM = 3;
+  // Wayfire's zap (close).
+  EFFECT_ZAP = 4;
+  // Wayfire's squeezimize (minimize).
+  EFFECT_SQUEEZIMIZE = 5;
+  // A group switch that slides (vswitch).
+  EFFECT_SLIDE = 6;
+  // The old and the new contents cross-fade (grid).
+  EFFECT_CROSSFADE = 7;
+}
+
+message Spring {
+  double stiffness = 1;
+  double damping = 2;
+  double mass = 3;
+}
+
+// From (0, 0) to (1, 1) through (x1, y1) and (x2, y2), as CSS's cubic-bezier.
+message CubicBezier {
+  double x1 = 1;
+  double y1 = 2;
+  double x2 = 3;
+  double y2 = 4;
+}
+
+// The progress at evenly spaced times from start to end: 2 to 64 values.
+message Lut {
+  repeated float values = 1;
+}
+
+message Curve {
+  oneof kind {
+    Spring spring = 1;
+    CubicBezier bezier = 2;
+    Lut lut = 3;
+  }
+}
+
+// Wayfire's zoom: the window grows (or shrinks) from `from_scale` of its size (version 2).
+message ZoomParams {
+  // Above 0, at most 1.
+  double from_scale = 1;
+}
+
+// A group switch that slides (version 2).
+message SlideParams {
+  // Logical pixels between the old group and the new as they slide; 0: none.
+  uint32 gap_px = 1;
+}
+
+// Wayfire's squeezimize (version 2).
+message SqueezimizeParams {
+  // Where the window squeezes into, in global logical pixels. Absent: the bottom middle of
+  // the window's output.
+  Rect target = 1;
+}
+
+// How kokeWM animates a change, every frame on its own (version 2).
+message AnimationSpec {
+  // UNSPECIFIED (0) is accepted here and means "not specified": kokeWM goes on to its rules
+  // and its configuration. NONE: at once.
+  Effect effect = 1;
+  // Clamped to kokeWM's cap. 0: at once. For a spring, the longest it may take.
+  uint32 duration_ms = 2;
+  // Absent: linear.
+  Curve curve = 3;
+  // The effect's own parameters; parameters of another effect refuse the spec. Absent:
+  // kokeWM's configuration.
+  oneof params {
+    ZoomParams zoom = 4;
+    SlideParams slide = 5;
+    SqueezimizeParams squeezimize = 6;
+  }
+  // An effect the policy declared (DeclareEffect) instead of `effect`, which stays what a
+  // session of a lower version and a forgotten or refused id take: duration, curve and
+  // params go into its start context. Absent: `effect` alone. Not read in UiAnimation.timed.
+  // Version 4.
+  EffectId user_effect = 7;
+}
+
+enum WindowRole {
+  WINDOW_ROLE_UNSPECIFIED = 0;
+  WINDOW_ROLE_NORMAL = 1;
+  // A window with a parent (WindowInfo.parent).
+  WINDOW_ROLE_DIALOG = 2;
+}
+
+// Which windows a rule is for: those that match every part given.
+message WindowMatch {
+  // Empty: any app id.
+  string app_id = 1;
+  // Empty: any role.
+  repeated WindowRole roles = 2;
+}
+
+// What kokeWM animates on its own, without asking the policy (version 2).
+enum AnimationTrigger {
+  ANIMATION_TRIGGER_UNSPECIFIED = 0;
+  // The window's surface went: kokeWM animates its last picture.
+  ANIMATION_TRIGGER_CLOSE = 1;
+  // The client asked to minimize the window (SetMinimized.transition covers the policy's).
+  ANIMATION_TRIGGER_MINIMIZE = 2;
+  // The client asked to maximize or fullscreen the window, or to leave either.
+  ANIMATION_TRIGGER_STATE = 3;
+  // The window's first commit after it maps. Version 4.
+  ANIMATION_TRIGGER_OPEN = 4;
+  // Its output switches its group. Version 4.
+  ANIMATION_TRIGGER_GROUP_SWITCH = 5;
+  // It comes back from minimized. Version 4.
+  ANIMATION_TRIGGER_RESTORE = 6;
+}
+
+message AnimationRule {
+  AnimationTrigger trigger = 1;
+  // Absent: every window.
+  WindowMatch match = 2;
+  AnimationSpec spec = 3;
+}
+
+// The policy's animation rules instead of the ones kokeWM has; the first rule that matches
+// applies, and none: kokeWM's configuration. A declaration (ResetDeclarations: none).
+// Version 2.
+message SetAnimationRules {
+  repeated AnimationRule rules = 1;
+}
+
+// Identifies a group the policy declared; the policy numbers them.
+message GroupId {
+  uint32 value = 1;
+}
+
+// A place on a grid of groups (Wayfire's workspaces), (0, 0) at the top left.
+message GridCell {
+  uint32 column = 1;
+  uint32 row = 2;
+}
+
+message GroupDecl {
+  GroupId id = 1;
+  // For the user (ext-workspace, M6). Empty: none.
+  string name = 2;
+  // The monitor whose group it is. Absent: any output may show it.
+  HeadIdentity output = 3;
+  // Absent: on no grid.
+  GridCell cell = 4;
+}
+
+// The policy's groups instead of the ones kokeWM has. A window of a group that is no
+// longer declared goes into the group its output shows. A declaration (ResetDeclarations
+// keeps the groups). Version 2.
+message DeclareGroups {
+  repeated GroupDecl groups = 1;
+}
+
+message SetGroup {
+  PolicyWindowId id = 1;
+  // Absent: no group (the window shows with every group of its output).
+  GroupId group = 2;
+}
+
+message ActivateGroup {
+  PolicyOutputId output = 1;
+  GroupId group = 2;
+  // Absent: not specified (kokeWM's configuration).
+  AnimationSpec transition = 3;
+}
+
+message SnapZoneId {
+  uint32 value = 1;
+}
+
+enum SnapEdge {
+  SNAP_EDGE_UNSPECIFIED = 0;
+  SNAP_EDGE_TOP = 1;
+  SNAP_EDGE_BOTTOM = 2;
+  SNAP_EDGE_LEFT = 3;
+  SNAP_EDGE_RIGHT = 4;
+  SNAP_EDGE_TOP_LEFT = 5;
+  SNAP_EDGE_TOP_RIGHT = 6;
+  SNAP_EDGE_BOTTOM_LEFT = 7;
+  SNAP_EDGE_BOTTOM_RIGHT = 8;
+}
+
+// Outputs by monitor: a head matches on the fields given (non-empty).
+message OutputSelector {
+  // Empty: every output.
+  repeated HeadIdentity heads = 1;
+}
+
+// Where a move's pointer snaps: a band along an edge (or two, at a corner) of an output's
+// usable area.
+message SnapTrigger {
+  SnapEdge edge = 1;
+  // Logical pixels into the usable area from the edge; the part of the output outside the
+  // usable area (a panel) counts too.
+  double depth = 2;
+  // At a corner: how far along each edge.
+  double corner = 3;
+  // Snaps at an edge where another output lies past it too (an edge between outputs);
+  // false: no zone snaps there.
+  bool inner_edges = 4;
+}
+
+// A rectangle as parts (0 to 1) of an output's usable area.
+message FractionRect {
+  double x = 1;
+  double y = 2;
+  double width = 3;
+  double height = 4;
+}
+
+message SnapResult {
+  oneof kind {
+    // The window is maximized on that output.
+    Empty maximize = 1;
+    // The window goes there (normal state), and back to its size when moved again.
+    FractionRect rect = 2;
+  }
+}
+
+message SnapZone {
+  SnapZoneId id = 1;
+  // Absent: every output.
+  OutputSelector outputs = 2;
+  SnapTrigger trigger = 3;
+  SnapResult result = 4;
+  // How the window goes to the result. Absent: not specified (at once by default).
+  AnimationSpec transition = 5;
+}
+
+// The policy's snap zones instead of the ones kokeWM has; none: no snapping. kokeWM's own
+// (without a policy, and after ResetDeclarations): the top edge of every output, 10 px,
+// maximizes. kokeWM tells the policy a move's start and end only, as before. A declaration.
+// Version 2.
+message DeclareSnapZones {
+  repeated SnapZone zones = 1;
+}
+
+message Command {
+  oneof kind {
+    Place place = 1;
+    PolicyWindowId focus = 2;
+    PolicyWindowId raise = 3;
+    PolicyWindowId lower = 4;
+    SetVisible set_visible = 5;
+    SetState set_state = 6;
+    SetMinimized set_minimized = 7;
+    PolicyWindowId close = 8;
+    PolicyWindowId cancel_interactive = 9;
+    Spawn spawn = 10;
+    SetBindings set_bindings = 11;
+    SetTag set_tag = 12;
+    // kokeWM's own declarations instead of the policy's: its key bindings (FloatingPolicy's),
+    // no animation rules, its snap zone; the groups stay. A host sends it first in one
+    // Commands with its declarations, on connecting and on every new generation. Version 2.
+    Empty reset_declarations = 13;
+    // Version 2.
+    SetAnimationRules set_animation_rules = 14;
+    // Version 2.
+    DeclareSnapZones declare_snap_zones = 15;
+    // Version 2.
+    DeclareGroups declare_groups = 16;
+    // Version 2.
+    SetGroup set_group = 17;
+    // Version 2.
+    ActivateGroup activate_group = 18;
+    // A cursor of the policy's, which kokeWM draws (a declaration). Version 3.
+    DeclareCursor declare_cursor = 19;
+    // One effect of the policy's, which kokeWM evaluates (a declaration). Version 4.
+    DeclareEffect declare_effect = 20;
+    // One simulation of the policy's, which kokeWM runs while a window moves (a
+    // declaration). Version 4.
+    DeclareSimulation declare_simulation = 21;
+    // What each window does while it moves (a declaration). Version 4.
+    SetSimulationRules set_simulation_rules = 22;
+    // One overview mode of the policy's, which kokeWM runs (a declaration). Version 4.
+    DeclareOverview declare_overview = 23;
+    // The answer to an OverviewCustom: closes the open mode, or chooses. Version 4.
+    OverviewCommand overview = 24;
+    // One slot of the UI, whole (a declaration). Version 3.
+    UiDeclare ui_declare = 100;
+    // Changes to one slot's tree, or to one window's. Version 3.
+    UiPatch ui_patch = 101;
+  }
+  // The UI tree's commands to come: the UI the policy declares and kokeWM draws.
+  reserved 102 to 199;
+}
+
+// The policy host is ready: the first message of a session. Frozen in every version
+// (ADR-022 decision 3): its fields' numbers and meanings never change.
+message Hello {
+  // The highest version of the contract the host speaks (a version 1 host's only one).
+  uint32 protocol_version = 1;
+  string host_name = 2;
+  // The lowest version the host speaks; 0 (not sent): the same as protocol_version.
+  uint32 min_version = 3;
+}
+
+// kokeWM accepts the session; the whole World follows. Frozen in every version: a version
+// adds fields (ADR-022 decision 3), never changes one.
+message Welcome {
+  // The version kokeWM chose: the highest in both its range and the host's.
+  uint32 protocol_version = 1;
+  // The caps of the UI kokeWM takes in this session. Version 3: always sent in a session of
+  // version 3 or later; absent in one of a lower version (which has no UI).
+  UiLimits ui_limits = 2;
+  // The caps of version 4's declarations kokeWM takes in this session. Version 4: always sent
+  // in a session of version 4 or later; absent in one of a lower version.
+  DeclarationLimits declaration_limits = 3;
+}
+
+// The caps of the UI kokeWM announces at the handshake (the user's answer of 2026-10-23: a
+// later kokeWM may raise them without breaking a host; it never lowers them below a
+// version's first). A tree past one is refused (INVALID). Version 3.
+message UiLimits {
+  // The most nodes of one slot's tree, and of a window's after its diff: 4096 or more.
+  uint32 max_nodes = 1;
+}
+
+message Ping {
+  uint64 nonce = 1;
+}
+
+message Pong {
+  uint64 nonce = 1;
+}
+
+// The policy's answer to the Request with the same seq.
+message Answer {
+  uint64 seq = 1;
+  Reply reply = 2;
+  // The commands the host decided along with this answer: kokeWM applies them just before
+  // the answer, in the same batch, and drops them whenever it drops the answer (late, of
+  // another kind, handed over, or an activation its own rules hold off). Absent: none. A
+  // version 1 host sends them as Commands of its own just before the Answer instead.
+  // Version 2.
+  Commands along = 3;
+}
+
+message ToPolicy {
+  oneof msg {
+    Welcome welcome = 1;
+    Request request = 2;
+    Ping ping = 3;
+    // The whole world: after Welcome on every (re)connection; in version 1 also before a
+    // request or an event whose world changed; from version 2 also in answer to Resync. The
+    // host keeps the latest.
+    World full_state = 4;
+    Event event = 5;
+    // From version 2, before a request or an event whose world changed.
+    WorldDelta world_delta = 6;
+  }
+}
+
+message FromPolicy {
+  oneof msg {
+    Hello hello = 1;
+    Answer answer = 2;
+    Pong pong = 3;
+    // Commands the policy sends on its own (after an event).
+    Commands commands = 4;
+    // The host holds no world a WorldDelta applies to: kokeWM sends the whole World next.
+    // Version 2.
+    Empty resync = 5;
+    // An image the declarations name by its key. Version 3.
+    DeclareImage declare_image = 6;
+    // A fragment shader the declarations name by its key. Version 4.
+    DeclareShader declare_shader = 7;
+  }
+}
+
+// --- Images (version 3; m6-stage3-freeze 1.3). ---
+
+// An image the policy's declarations name by its key, sent once per connection before its
+// first use (one image a message). kokeWM checks the key and keeps the image across
+// generations and the host's restarts.
+message DeclareImage {
+  // SHA-256 of "kokewm-image-v1", width, height and scale120 (each a little-endian u32),
+  // then rgba.
+  bytes key = 1;
+  // 1 to 256 each.
+  uint32 width = 2;
+  uint32 height = 3;
+  // The output scale the pixels are for, in 120ths (120 to 480).
+  uint32 scale120 = 4;
+  // Premultiplied RGBA8, rows top to bottom, SDR colors (1.0 is the reference white):
+  // width * height * 4 bytes.
+  bytes rgba = 5;
+}
+
+// kokeWM -> host: images it no longer holds (m6-plan 3.52): the host sends them again
+// before it uses them.
+message ImagesEvicted { repeated bytes keys = 1; }
+
+// --- The UI tree (version 3; m6-plan 4.3, 4.3a; m6-stage3-freeze 1.4, 1.5). Enum value 0
+// is UNSPECIFIED and never sent: an enum whose absence means something is `optional`. A
+// number outside its range is clamped to it; NaN and infinities refuse the declaration. ---
+
+// A node's id: the SDK's structural id (the component's path and an optional Key), the same
+// across hot reloads; unique in its slot, not 0. kokeWM reads nothing in it.
+message UiNodeId { uint32 value = 1; }
+
+// A slot's id, given by the host. Declaring an id again replaces its slot, in its place.
+message UiSlotId { uint32 value = 1; }
+
+// The whole of one slot instead of what it had (Command.ui_declare). No kind: the slot is
+// forgotten, and its windows take the next decoration that matches.
+message UiDeclare {
+  UiSlotId slot = 1;
+  oneof kind {
+    UiDecoration decoration = 2;
+  }
+  // 3: a policy's overlay slot, kept for version 4 (m6-plan 3.58).
+  reserved 3;
+  // The host's revision of this declaration, not 0; another for each declaration of the slot.
+  // Patches, notices and events name it.
+  uint32 revision = 4;
+}
+
+// The decoration of the server-side-decorated windows that match (m6-plan 3.30, 3.59-60).
+message UiDecoration {
+  // Version 2's. Absent: every window.
+  WindowMatch match = 1;
+  // Absent: 0 on every side.
+  UiInsets insets = 2;
+  // With exactly one ClientArea in its tree.
+  UiNode root = 3;
+  // Absent: no atom, one combination.
+  UiStateSpace space = 4;
+  // At most 16; on window-state atoms only.
+  repeated UiInsetsCase insets_cases = 5;
+  // The default package's slot (m6-plan 3.63).
+  bool default_package = 6;
+  // Absent: nothing asks for a rebuild.
+  UiRebuildInputs rebuild_on = 7;
+}
+
+// Whole logical px, 0..=256 each.
+message UiInsets { uint32 top = 1; uint32 right = 2; uint32 bottom = 3; uint32 left = 4; }
+
+message UiNode {
+  UiNodeId id = 1;
+  // Absent: no role; its press and drag go to the nearest role on the way to the root.
+  optional UiRole role = 2;
+  // RESIZE_EDGE's. Absent or all false: every edge.
+  ResizeEdges edges = 3;
+  // A box's only.
+  repeated UiNode children = 4;
+  // Absent: a box.
+  UiContent content = 5;
+  // The base. Absent: every field unspecified.
+  UiStyle style = 6;
+  // Over the cases while the pointer is on the node. Absent: none.
+  UiStyle hover = 7;
+  // Over hover while a button is held on it. Absent: none.
+  UiStyle pressed = 8;
+  // 9: inactive, 10: transition (drafts): FOCUSED's cases and `animation` took their place.
+  reserved 9, 10;
+  reserved "inactive", "transition";
+  // RESIZE_EDGE's band, logical px, 0..=32. Absent: 4.
+  optional uint32 edge_band = 11;
+  // Draw-only tracks (m6-plan 3.57). Absent: none.
+  UiMotion motion = 12;
+  // Overrides by state, the first that holds; at most 16.
+  repeated UiCase cases = 13;
+  // Absent: present in every combination.
+  UiMask present = 14;
+  // The node's and its subtree's default (m6-plan 3.61). Absent: its parent's.
+  UiAnimation animation = 15;
+  // Per property; one per property.
+  repeated UiPropertyAnimation animations = 16;
+  // Interaction-driven values; at most 4.
+  repeated UiBinding bindings = 17;
+}
+
+// What kokeWM does with a node on its own; only CUSTOM nodes' clicks go to the policy.
+enum UiRole {
+  UI_ROLE_UNSPECIFIED = 0;
+  UI_ROLE_CLOSE = 1;
+  // Maximizes, or restores a maximized window.
+  UI_ROLE_MAXIMIZE = 2;
+  UI_ROLE_MINIMIZE = 3;
+  UI_ROLE_MOVE = 4;
+  UI_ROLE_RESIZE_EDGE = 5;
+  // The title's text; a drag moves the window.
+  UI_ROLE_TITLE = 6;
+  UI_ROLE_CUSTOM = 7;
+}
+
+message UiContent {
+  oneof kind {
+    Empty box = 1;
+    UiText text = 2;
+    // A DeclareImage's key (m6-plan 3.52).
+    bytes image_key = 3;
+    // Where the window goes (one per decoration tree).
+    Empty client_area = 4;
+    // A built-in glyph (m6-plan 3.29).
+    UiIcon icon = 5;
+    // kokeWM draws the window's resolved app icon at the output scale. The node's style
+    // supplies its size and the icon bytes stay in kokeWM. Decoration leaf, version 5.
+    Empty window_app_icon = 6;
+  }
+}
+
+// One glyph a node; a window-state switch (maximize / restore) is two nodes with `present`.
+enum UiIcon {
+  UI_ICON_UNSPECIFIED = 0;
+  UI_ICON_CLOSE = 1;
+  UI_ICON_MAXIMIZE = 2;
+  UI_ICON_RESTORE = 3;
+  UI_ICON_MINIMIZE = 4;
+}
+
+message UiText {
+  oneof kind {
+    // At most 4 KiB. No kind: the empty text.
+    string literal = 1;
+    // kokeWM puts the title in (cut to 512 bytes).
+    Empty window_title = 2;
+    Empty window_app_id = 3;
+  }
+}
+
+// A node's style (m6-plan 3.28, 4.3a): every field is optional, absent is unspecified. An
+// override (hover, pressed, a case) sets only the fields it has.
+message UiStyle {
+  // Layout: never inherited; moved by FLIP only (UI_PROPERTY_LAYOUT). Logical px 0..=4096.
+  optional UiDirection direction = 1;
+  optional UiAlign align_items = 2;
+  optional UiJustify justify_content = 3;
+  optional float gap = 4;
+  UiEdges padding = 5;
+  UiEdges margin = 6;
+  UiLength width = 7;
+  UiLength height = 8;
+  UiLength min_width = 9;
+  UiLength min_height = 10;
+  UiLength max_width = 11;
+  UiLength max_height = 12;
+  // 0..=64.
+  optional float grow = 13;
+  optional float shrink = 14;
+  // Look: never inherited. Colors are 0xRRGGBBAA, straight alpha, as untagged SDR (m6-plan
+  // 3.35). 20: background (became fill.solid), 24: shadow (became shadows).
+  reserved 20, 24;
+  reserved "background", "shadow";
+  // 0..=1024.
+  optional float border_width = 21;
+  optional fixed32 border_color = 22;
+  // 0..=1024.
+  optional float corner_radius = 23;
+  // 0..=1.
+  optional float opacity = 25;
+  // Text: inherited from the parent's resolved style when absent.
+  UiFontFamily font_family = 30;
+  // Logical px, 4..=256.
+  optional float font_size = 31;
+  // 100..=900.
+  optional uint32 font_weight = 32;
+  // Text and icons.
+  optional fixed32 color = 33;
+  optional UiTextAlign text_align = 34;
+  optional UiOverflow overflow = 35;
+  // The shadows of the text (UiTextShadows): inherited too. Present and empty: no text
+  // shadow. Version 5.
+  UiTextShadows text_shadows = 36;
+  // Draw-only transform (m6-plan 3.61): never layout, hits or insets.
+  // Logical px, -256..=256 each.
+  UiVec2 offset = 40;
+  // 0..=4 each.
+  UiVec2 scale = 41;
+  // Degrees, clockwise, -3600..=3600.
+  optional float rotation = 42;
+  // The pivot of scale and rotation, tracks' too.
+  UiOrigin origin = 43;
+  // Rich paint (m6-plan 3.62).
+  UiFill fill = 44;
+  UiBackdrop backdrop = 45;
+  // Present and empty: no shadow.
+  UiShadows shadows = 46;
+  // The node's own paint; children do not inherit it.
+  optional UiBlend blend = 47;
+}
+
+// Logical px.
+message UiEdges { float top = 1; float right = 2; float bottom = 3; float left = 4; }
+
+message UiLength {
+  oneof kind {
+    Empty auto = 1;
+    // Logical px.
+    float px = 2;
+    // Of the parent's box, 0..=1.
+    float fraction = 3;
+  }
+}
+
+message UiFontFamily {
+  oneof kind {
+    UiGenericFamily generic = 1;
+    // At most 64 bytes.
+    string name = 2;
+  }
+}
+
+enum UiDirection { UI_DIRECTION_UNSPECIFIED = 0; UI_DIRECTION_ROW = 1; UI_DIRECTION_COLUMN = 2; }
+enum UiAlign {
+  UI_ALIGN_UNSPECIFIED = 0;
+  UI_ALIGN_START = 1;
+  UI_ALIGN_CENTER = 2;
+  UI_ALIGN_END = 3;
+  UI_ALIGN_STRETCH = 4;
+}
+enum UiJustify {
+  UI_JUSTIFY_UNSPECIFIED = 0;
+  UI_JUSTIFY_START = 1;
+  UI_JUSTIFY_CENTER = 2;
+  UI_JUSTIFY_END = 3;
+  UI_JUSTIFY_SPACE_BETWEEN = 4;
+  UI_JUSTIFY_SPACE_AROUND = 5;
+  UI_JUSTIFY_SPACE_EVENLY = 6;
+}
+enum UiGenericFamily {
+  UI_GENERIC_FAMILY_UNSPECIFIED = 0;
+  UI_GENERIC_FAMILY_SANS_SERIF = 1;
+  UI_GENERIC_FAMILY_SERIF = 2;
+  UI_GENERIC_FAMILY_MONOSPACE = 3;
+}
+enum UiTextAlign {
+  UI_TEXT_ALIGN_UNSPECIFIED = 0;
+  UI_TEXT_ALIGN_START = 1;
+  UI_TEXT_ALIGN_CENTER = 2;
+  UI_TEXT_ALIGN_END = 3;
+}
+enum UiOverflow { UI_OVERFLOW_UNSPECIFIED = 0; UI_OVERFLOW_CLIP = 1; UI_OVERFLOW_ELLIPSIS = 2; }
+
+message UiVec2 { float x = 1; float y = 2; }
+// Fractions of the node's box, 0..=1 each.
+message UiOrigin { float x = 1; float y = 2; }
+
+// Rich paint (m6-plan 3.62).
+message UiFill {
+  oneof kind {
+    // 0xRRGGBBAA, straight alpha, untagged SDR (m6-plan 3.35).
+    fixed32 solid = 1;
+    UiGradient gradient = 2;
+    UiImageFill image = 3;
+    // A fill drawn by a shader of the policy's (kind UI_FILL). Version 4.
+    UiShaderFill shader_fill = 4;
+  }
+}
+message UiGradient {
+  oneof shape {
+    // Clockwise from the top. No shape: 180 (to the bottom).
+    float linear_degrees = 1;
+    UiRadial radial = 2;
+  }
+  // 2..=8, offsets ascending in 0..=1.
+  repeated UiStop stops = 3;
+}
+// `center` absent: the middle. `radius`: of the box's longer side, 0..=4.
+message UiRadial { UiOrigin center = 1; float radius = 2; }
+message UiStop { float offset = 1; fixed32 color = 2; }
+message UiImageFill {
+  // A DeclareImage's key.
+  bytes image_key = 1;
+  // Absent: NODE.
+  optional UiAnchor anchor = 2;
+  // Absent: STRETCH.
+  optional UiFit fit = 3;
+  // 0..=1. Absent: 1.
+  optional float opacity = 4;
+}
+// A node's fill drawn by a shader (ADR-032 decision 9; m7-stage4-freeze 1.5). kokeWM draws it
+// into a cache of the node's physical size with the UI fill ABI v1 and composites it on the
+// image fill's path (the node's shape, corners, clip and opacity). Version 4.
+message UiShaderFill {
+  // A DeclareShader's key, of kind UI_FILL.
+  bytes key = 1;
+  // At most 16 floats.
+  repeated float params = 2;
+  // false: not drawn again while its inputs stay the same (the cache is per window and node,
+  // its content keyed by the shader's key, params, physical size, scale and the state word
+  // the ABI passes, its version and bits; time is 0). true: every frame while the node shows
+  // (needs_frame stays on: the one exception to version 3's "motions end"). A shader that
+  // declares binding 1 (the backdrop) is not cached: drawn again in each frame that draws
+  // its node.
+  bool animated = 3;
+}
+enum UiAnchor { UI_ANCHOR_UNSPECIFIED = 0; UI_ANCHOR_NODE = 1; UI_ANCHOR_WINDOW = 2; UI_ANCHOR_SCREEN = 3; }
+enum UiFit { UI_FIT_UNSPECIFIED = 0; UI_FIT_STRETCH = 1; UI_FIT_TILE = 2; UI_FIT_COVER = 3; }
+message UiBackdrop {
+  // Logical px, 0..=64; 0: the tint alone.
+  float blur_radius = 1;
+  // 0..=2. Absent: 1.
+  optional float saturation = 2;
+  // Over the blurred scene; alone when the budget drops the blur.
+  fixed32 tint = 3;
+  // The root's only. Absent: true.
+  optional bool under_client = 4;
+}
+// At most 4, drawn back to front.
+message UiShadows { repeated UiShadow items = 1; }
+message UiShadow {
+  fixed32 color = 1;
+  // 0..=256.
+  float radius = 2;
+  // -256..=256 each.
+  float offset_x = 3;
+  float offset_y = 4;
+  // 0..=256; a glow: offset 0, a color, ADD or SCREEN.
+  float spread = 5;
+  // Absent: NORMAL.
+  optional UiBlend blend = 6;
+}
+// At most 4, drawn back to front under the glyphs of a text node's non-empty text (not under
+// icons, images, the client area or a cursor's tree). Draw-only: never layout, hits or
+// insets. Version 5.
+message UiTextShadows { repeated UiTextShadow items = 1; }
+// A shadow, a glow or an outline of a text's glyphs: their coverage grown by spread, then
+// blurred. Its color, offsets and blend move without kokeWM drawing it again; its radius and
+// spread make it draw again. The text color's alpha is not applied to it; the node's opacity
+// and tint are. Version 5.
+message UiTextShadow {
+  fixed32 color = 1;
+  // How far the blur reaches, logical px 0..=64 (a Gaussian of a third of it, as UiShadow's
+  // radius). 0: a hard edge.
+  float radius = 2;
+  // Logical px, -64..=64 each.
+  float offset_x = 3;
+  float offset_y = 4;
+  // How far the glyphs' outline grows before the blur, logical px 0..=16 (with radius 0: an
+  // outline of this width).
+  float spread = 5;
+  // Absent: NORMAL.
+  optional UiBlend blend = 6;
+}
+enum UiBlend {
+  UI_BLEND_UNSPECIFIED = 0;
+  UI_BLEND_NORMAL = 1;
+  UI_BLEND_ADD = 2;
+  UI_BLEND_SCREEN = 3;
+  UI_BLEND_MULTIPLY = 4;
+}
+
+// Changes to one slot's tree (Command.ui_patch): applied in order, all or none (m6-plan 4.3a).
+message UiPatch {
+  UiSlotId slot = 1;
+  // At most 1024.
+  repeated UiOp ops = 2;
+  // Present: that window's whole diff from the slot's tree, replacing the one before (m6-plan
+  // 3.59).
+  PolicyWindowId window = 3;
+  // The slot's declaration it is for. Another: a slot's patch is refused (STALE), a window's
+  // is dropped.
+  uint32 revision = 4;
+  // A window's patch: the Event.ui_state it answers. Absent: no answer.
+  optional uint32 rebuild_id = 5;
+}
+
+message UiOp {
+  oneof kind {
+    // The subtree whose root has this node's id.
+    UiNode replace = 1;
+    UiInsert insert = 2;
+    UiNodeId remove = 3;
+    UiSetStyle set_style = 4;
+    UiSetText set_text = 5;
+    UiSetInsets set_insets = 6;
+    UiSetMotion set_motion = 7;
+    // The node's own fields, by its id; no children (its own stay).
+    UiNode update_node = 8;
+  }
+}
+
+message UiInsert {
+  UiNodeId parent = 1;
+  // Among the parent's children; past the end: last.
+  uint32 index = 2;
+  UiNode node = 3;
+}
+
+// The whole style of one state. Absent style: the state has none (an empty base).
+message UiSetStyle { UiNodeId id = 1; UiStyleState state = 2; UiStyle style = 3; }
+enum UiStyleState {
+  UI_STYLE_STATE_UNSPECIFIED = 0;
+  UI_STYLE_STATE_BASE = 1;
+  UI_STYLE_STATE_HOVER = 2;
+  UI_STYLE_STATE_PRESSED = 3;
+  // INACTIVE (a draft): a FOCUSED case now.
+  reserved 4;
+}
+
+// A text node only.
+message UiSetText { UiNodeId id = 1; UiText text = 2; }
+// Both replaced (a slot's patch only).
+message UiSetInsets { UiInsets insets = 1; repeated UiInsetsCase cases = 2; }
+// Absent motion: none.
+message UiSetMotion { UiNodeId id = 1; UiMotion motion = 2; }
+
+// kokeWM -> host (Event.ui): a click on a CUSTOM node (m6-stage3-freeze 1.5).
+message UiEvent {
+  UiSlotId slot = 1;
+  // The window whose decoration it was (always).
+  PolicyWindowId window = 2;
+  UiNodeId node = 3;
+  UiEventKind kind = 4;
+  // BTN_LEFT, BTN_RIGHT or BTN_MIDDLE.
+  uint32 button = 5;
+  // The slot's declaration it was on.
+  uint32 revision = 6;
+}
+enum UiEventKind { UI_EVENT_KIND_UNSPECIFIED = 0; UI_EVENT_KIND_CLICK = 1; }
+
+// A node's draw-only tracks (m6-plan 3.57; ADR-031 decisions 14-16): a state change starts
+// them; they move how the node and its children are drawn, never layout, hits or insets. They
+// turn about the style's origin.
+message UiMotion {
+  // At most 16.
+  repeated UiTrack tracks = 1;
+  // origin (a draft): UiStyle.origin.
+  reserved 2;
+}
+
+message UiTrack {
+  UiTrigger trigger = 1;
+  // 1 to 32, all of one property, each with a value. Each waits `delay_ms` after the one before
+  // ends (the first: after the trigger) and moves from the value then to its own.
+  repeated UiSegment segments = 2;
+  // How many times the segments play in all, 1..=16, each time from the value the trigger
+  // found. Absent: 1. An explicit 0 (an endless loop) refuses the declaration.
+  optional uint32 repeat = 3;
+}
+
+message UiSegment {
+  // At most 5000.
+  uint32 delay_ms = 1;
+  // At most 5000; 0: a jump.
+  uint32 duration_ms = 2;
+  UiMotionValue value = 3;
+  // Absent: linear.
+  Curve curve = 4;
+}
+
+message UiMotionValue {
+  oneof kind {
+    // Logical px, -256..=256 each; adds to the style's.
+    UiVec2 offset = 1;
+    // 0..=4 each; multiplies.
+    UiVec2 scale = 2;
+    // Degrees, clockwise, -3600..=3600; adds.
+    float rotation = 3;
+    // 0..=1; multiplies the node's and its children's.
+    float opacity = 4;
+    // 0xRRGGBBAA; multiplies the node and its children, premultiplied.
+    fixed32 tint = 5;
+  }
+}
+
+enum UiTrigger {
+  UI_TRIGGER_UNSPECIFIED = 0;
+  // The node starts to be drawn for its window: the window maps with it, or it becomes present.
+  UI_TRIGGER_APPEAR = 1;
+  UI_TRIGGER_HOVER_ENTER = 2;
+  UI_TRIGGER_HOVER_LEAVE = 3;
+  UI_TRIGGER_PRESS = 4;
+  UI_TRIGGER_RELEASE = 5;
+  // The window gains or loses the policy's focus (the FOCUSED atom's change).
+  UI_TRIGGER_FOCUS_GAIN = 6;
+  UI_TRIGGER_FOCUS_LOSS = 7;
+  // A press and a release on the node; a CUSTOM node sends Event.ui then.
+  UI_TRIGGER_CLICK = 8;
+}
+
+// A slot's state space: the atoms the decoration's Build read, at most 8, in the SDK's order.
+message UiStateSpace { repeated UiAtom atoms = 1; }
+
+message UiAtom {
+  oneof kind {
+    UiStateAtom state = 1;
+    UiMatcher matcher = 2;
+  }
+}
+
+enum UiStateAtom {
+  UI_STATE_ATOM_UNSPECIFIED = 0;
+  // The pointer is on the decoration (not its ClientArea).
+  UI_STATE_ATOM_HOVERED = 1;
+  // A button is held on the decoration.
+  UI_STATE_ATOM_PRESSED = 2;
+  // The policy's window focus.
+  UI_STATE_ATOM_FOCUSED = 3;
+  UI_STATE_ATOM_MAXIMIZED = 4;
+  // A fullscreen window still draws no decoration (m6-plan 3.30).
+  UI_STATE_ATOM_FULLSCREEN = 5;
+  // The edges a snap zone's result touches (xdg tiled_*).
+  UI_STATE_ATOM_SNAPPED_LEFT = 6;
+  UI_STATE_ATOM_SNAPPED_RIGHT = 7;
+  UI_STATE_ATOM_SNAPPED_TOP = 8;
+  UI_STATE_ATOM_SNAPPED_BOTTOM = 9;
+  // An interactive move.
+  UI_STATE_ATOM_MOVING = 10;
+  // An interactive resize.
+  UI_STATE_ATOM_RESIZING = 11;
+  // An activation was not granted; no focus since.
+  UI_STATE_ATOM_URGENT = 12;
+  // The window is xwayland-satellite's.
+  UI_STATE_ATOM_XWAYLAND = 13;
+  // The window itself is shared: a window cast of it, or a capture session of it that is not a
+  // cursor's; never a monitor's. kokeWM switches it and never tells the host which window: it
+  // is never a rebuild input, nor an insets case's. Version 5.
+  UI_STATE_ATOM_CAPTURED = 14;
+  // The window has a resolved app icon. kokeWM switches this atom. Version 5.
+  UI_STATE_ATOM_HAS_ICON = 15;
+}
+
+message UiMatcher {
+  UiMatchField field = 1;
+  UiMatchKind kind = 2;
+  // At most 256 bytes; GLOB knows * and ? only.
+  string pattern = 3;
+}
+enum UiMatchField { UI_MATCH_FIELD_UNSPECIFIED = 0; UI_MATCH_FIELD_TITLE = 1; UI_MATCH_FIELD_APP_ID = 2; }
+enum UiMatchKind {
+  UI_MATCH_KIND_UNSPECIFIED = 0;
+  UI_MATCH_KIND_EXACT = 1;
+  UI_MATCH_KIND_PREFIX = 2;
+  UI_MATCH_KIND_GLOB = 3;
+}
+
+// A set of the space's combinations: bit i (byte i / 8, bit i % 8, least significant first)
+// stands for the combination in which atom j has the value of bit j of i. Exactly 32 bytes.
+message UiMask { bytes bits = 1; }
+
+// The first that holds applies.
+message UiCase { UiMask when = 1; UiStyle style = 2; }
+// On window-state atoms only (m6-plan 3.60).
+message UiInsetsCase { UiMask when = 1; UiInsets insets = 2; }
+
+// What the decoration's Build read that kokeWM cannot switch on (m6-plan 3.59).
+message UiRebuildInputs {
+  // Atoms past the space's 8; at most 8.
+  repeated UiAtom atoms = 1;
+  // The title's text.
+  bool title = 2;
+  // The app id's text.
+  bool app_id = 3;
+}
+
+// kokeWM -> host (Event.ui_state): a window's rebuild inputs, when it starts to use the slot
+// and when they change. The title and the app id travel in the World; this carries the atoms.
+message UiStateNotice {
+  UiSlotId slot = 1;
+  PolicyWindowId window = 2;
+  // rebuild_on.atoms' values, in order.
+  repeated bool atoms = 3;
+  // The slot's declaration the window uses.
+  uint32 revision = 4;
+  // kokeWM's, per window and slot; the answer names it.
+  uint32 rebuild_id = 5;
+}
+
+// Implicit animation (m6-plan 3.61). Nothing on the node or its ancestors: changes at once.
+message UiAnimation {
+  oneof kind {
+    // At once, over an ancestor's.
+    Empty none = 1;
+    UiSpring spring = 2;
+    // Version 2's duration and curve; effect and params unread.
+    AnimationSpec timed = 3;
+  }
+}
+// Seconds 0.05..=5; 0.1..=2.
+message UiSpring { float response = 1; float damping_fraction = 2; }
+message UiPropertyAnimation { UiProperty property = 1; UiAnimation animation = 2; }
+
+enum UiProperty {
+  UI_PROPERTY_UNSPECIFIED = 0;
+  // The solid color and the gradient stops' colors.
+  UI_PROPERTY_FILL = 1;
+  // Width and color.
+  UI_PROPERTY_BORDER = 2;
+  // Text and icons.
+  UI_PROPERTY_COLOR = 3;
+  UI_PROPERTY_OPACITY = 4;
+  UI_PROPERTY_CORNER_RADIUS = 5;
+  // Colors, radii, offsets, spreads (same count only).
+  UI_PROPERTY_SHADOWS = 6;
+  // Offset, scale, rotation.
+  UI_PROPERTY_TRANSFORM = 7;
+  // Blur radius, saturation, tint.
+  UI_PROPERTY_BACKDROP = 8;
+  // The FLIP box, appearing and leaving.
+  UI_PROPERTY_LAYOUT = 9;
+  // The text shadows' colors and offsets (same count and blends only); their radii and
+  // spreads change at once. Version 5.
+  UI_PROPERTY_TEXT_SHADOWS = 10;
+}
+
+// An interaction-driven value (m6-plan 3.61): draw-only targets, at most 4 fixed stages.
+// Version 5 adds how an angle's value is drawn over time (chase, spin_back; m8-stage5-freeze
+// 1.4); any of the three present makes the command version 5's.
+message UiBinding {
+  UiBindTarget target = 1;
+  UiInteraction source = 2;
+  UiInputComponent component = 3;
+  // At most 4, in order.
+  repeated UiStage stages = 4;
+  // The *_MIX targets: 0 is the resolved color, 1 is this one.
+  fixed32 mix_to = 5;
+  // How the value drawn chases the value read while the source is on. Each input that changes
+  // the value read restarts it at the input's time from the value drawn then, moved by whole
+  // turns to the turn nearest the value read: a timed one along its curve from the start with
+  // no velocity carried (unlike an implicit animation's interruption), a spring with the
+  // velocity drawn. A return starts from the value drawn and its rate. With chase or
+  // spin_back, the source coming on again while the value goes back (a new press, the pointer
+  // back after a cancel) lets it go on until the source reads its first angle, which unwinds
+  // near the value drawn then (not the declared one). Absent (or none): the value read is
+  // drawn. Only on an ANGLE binding (INVALID otherwise). Version 5.
+  UiAnimation chase = 6;
+  // How the value goes back once the source is off (a release, a cancel, the binding taken
+  // away): from the value drawn with all the turns it made, along this duration and curve (the
+  // rest of the spec unread), with no velocity carried, over duration_ms plus
+  // spin_back_ms_per_degree for each degree it goes back (clamped to kokeWM's cap); a new press
+  // as chase says. Absent: on its property's spring (else SMOOTH) from the turn nearest the
+  // declared value, with the rate (a cancel's still). Only on a PRESS ANGLE binding (INVALID
+  // otherwise). Version 5.
+  AnimationSpec spin_back = 7;
+  // 0..=10 (clamped); 0: duration_ms alone. Not 0 without spin_back (INVALID). Version 5.
+  float spin_back_ms_per_degree = 8;
+}
+enum UiBindTarget {
+  UI_BIND_TARGET_UNSPECIFIED = 0;
+  UI_BIND_TARGET_OFFSET_X = 1;
+  UI_BIND_TARGET_OFFSET_Y = 2;
+  UI_BIND_TARGET_SCALE = 3;
+  UI_BIND_TARGET_SCALE_X = 4;
+  UI_BIND_TARGET_SCALE_Y = 5;
+  UI_BIND_TARGET_ROTATION = 6;
+  UI_BIND_TARGET_OPACITY = 7;
+  UI_BIND_TARGET_FILL_MIX = 8;
+  UI_BIND_TARGET_COLOR_MIX = 9;
+  UI_BIND_TARGET_SHADOW_MIX = 10;
+  // The text shadows' colors. Version 5.
+  UI_BIND_TARGET_TEXT_SHADOW_MIX = 11;
+}
+enum UiInteraction {
+  UI_INTERACTION_UNSPECIFIED = 0;
+  // While the pointer is on the node or the decoration.
+  UI_INTERACTION_POINTER = 1;
+  // While a button is held on the node.
+  UI_INTERACTION_PRESS = 2;
+  // While the window is moved.
+  UI_INTERACTION_WINDOW_DRAG = 3;
+  // While the window is resized.
+  UI_INTERACTION_WINDOW_RESIZE = 4;
+}
+enum UiInputComponent {
+  UI_INPUT_COMPONENT_UNSPECIFIED = 0;
+  // POINTER: -1..=1 across the node's box from its middle; the others: logical px from the start.
+  // Each is a value and its rate in the same unit per second; a release hands the rate on.
+  UI_INPUT_COMPONENT_X = 1;
+  UI_INPUT_COMPONENT_Y = 2;
+  UI_INPUT_COMPONENT_LENGTH = 3;
+  // Logical px per second, clamped to +-20000. A release hands no rate on.
+  UI_INPUT_COMPONENT_VELOCITY_X = 4;
+  UI_INPUT_COMPONENT_VELOCITY_Y = 5;
+  UI_INPUT_COMPONENT_SPEED = 6;
+  // Degrees, clockwise, +X is 0: POINTER's velocity's heading, PRESS's heading from the
+  // pressed point; held (rate 0) under 60 logical px per second (POINTER) or within 4 logical
+  // px of the point (PRESS), unwrapped to stay continuous. Only in a live cursor's tree
+  // (DeclareCursor.live), only targeting ROTATION, through maps of slope 1 or -1 alone.
+  // Version 5.
+  UI_INPUT_COMPONENT_ANGLE = 7;
+}
+message UiStage {
+  oneof kind {
+    UiMap map = 1;
+    UiClamp clamp = 2;
+    UiRubber rubber = 3;
+  }
+}
+// Linear; in0 != in1.
+message UiMap { float in0 = 1; float in1 = 2; float out0 = 3; float out1 = 4; }
+// min <= max.
+message UiClamp { float min = 1; float max = 2; }
+// min <= max, range > 0. Past an end by d: range * (1 - 1 / (1 + d / range)).
+message UiRubber { float min = 1; float max = 2; float range = 3; }
+
+// --- The decoration cursor (version 3; m6-plan 4.8, 12.27; m6-stage3-freeze 1.4, 1.5). ---
+
+// A cursor of the policy's: the policy's own number, which it declares again to replace the
+// cursor.
+message CursorId { uint32 value = 1; }
+
+// What a cursor of the policy looks like.
+message CursorLook {
+  oneof kind {
+    // The key of an image the host declared (DeclareImage, version 3's).
+    bytes image = 1;
+    // A small UI tree (no client area, no role, no resize edges): kokeWM draws it once a scale
+    // when it is declared; its hover and pressed styles do not change it.
+    UiNode tree = 2;
+  }
+}
+
+// A node of a slot's tree, as the policy declared it.
+message UiNodeRef {
+  UiSlotId slot = 1;
+  UiNodeId node = 2;
+}
+
+// Where a cursor applies. Where several do: a node's hover over a window's over everywhere.
+message CursorScope {
+  oneof kind {
+    Empty everywhere = 1;
+    // Over the windows this matches (the matches of animation rules).
+    WindowMatch windows = 2;
+    // While the pointer is over this node of a decoration (a node kokeWM does not know of
+    // shows no cursor of the policy's).
+    UiNodeRef hover = 3;
+  }
+}
+
+// How a cursor of the policy goes with the plain cursor.
+enum CursorForm {
+  CURSOR_FORM_UNSPECIFIED = 0;
+  // Instead of the plain cursor.
+  CURSOR_FORM_REPLACE = 1;
+  // Behind and around the plain cursor, which stays on the cursor plane where it is on one
+  // (m6-plan 12.27: under the plain cursor, on a plane or composited alike).
+  CURSOR_FORM_DECORATE = 2;
+}
+
+// A cursor of the policy, drawn by kokeWM (composited, on the cursor's tile). The same id
+// declared again replaces it. A declaration: ResetDeclarations, kokeWM's own (FloatingPolicy's)
+// and a host welcomed in a lower version leave the plain cursor. With a look, hotspot, scope
+// and form are required (as the file's head says: a message without one, or with form
+// UNSPECIFIED, is refused). Refused (CURSOR): past the cursors kokeWM takes (64 ids); a look's
+// image key of another length than 32 bytes (INVALID) or an image it does not hold
+// (UNKNOWN_IMAGE); a NaN or infinite number; a tree past a cap of the UI's (64 nodes for a
+// cursor) or with a client area, a role, resize edges or a backdrop (INVALID); windows of an
+// app id past 256 bytes (INVALID). The hotspot is clamped to 256 logical pixels either way.
+message DeclareCursor {
+  CursorId id = 1;
+  // Absent: the cursor is forgotten (the fields below are not read).
+  CursorLook look = 2;
+  // In the look's logical pixels; for DECORATE, from the plain cursor's hotspot.
+  Point hotspot = 3;
+  CursorScope scope = 4;
+  CursorForm form = 5;
+  // A factor on the look's (SDR) colors on an HDR output: 0 is 1.0; clamped to 8.
+  double brightness = 6;
+  // The tree look plays its motion against the pointer and the buttons held anywhere
+  // (m8-stage5-freeze 1.4). Absent: version 3's reading (drawn once a scale at rest; its
+  // motion and pressed style unread). Refused with an image look (INVALID). Version 5.
+  CursorLive live = 7;
+}
+
+// A cursor that plays its tree's motion against the pointer and the buttons held anywhere:
+// while one of its buttons is held, every node is pressed. Its tree has no hover style, no
+// HOVER_ENTER, HOVER_LEAVE, FOCUS_GAIN or FOCUS_LOSS track, no POINTER X, Y or LENGTH and no
+// WINDOW_DRAG or WINDOW_RESIZE binding (INVALID). Version 5.
+message CursorLive {
+  // The buttons whose press counts: bit 0 BTN_LEFT, 1 BTN_RIGHT, 2 BTN_MIDDLE, 3 BTN_SIDE,
+  // 4 BTN_EXTRA. 0: all of them. Other bits: refused (INVALID).
+  uint32 buttons = 1;
+}
+
+// --- The caps of version 4's declarations (m7-stage4-freeze 1.7). ---
+
+// The caps of version 4's declarations kokeWM announces at the handshake (as UiLimits): a
+// later kokeWM may raise them without breaking a host, never below version 4's first. A
+// declaration past one is refused (INVALID). The caps of shape (an effect's atoms, values,
+// segments and bindings) are fixed by the contract and not announced. Version 4.
+message DeclarationLimits {
+  // The weighted cost of one effect program (KIR1), in units (one unit is about an add):
+  // 4096 or more.
+  uint32 effect_cost = 1;
+  // The weighted cost of a simulation's step program: 4096 or more.
+  uint32 simulation_step_cost = 2;
+  // The weighted cost of an overview mode's frame program, and of each of its driven values'
+  // target programs: 8192 or more.
+  uint32 overview_cost = 3;
+  // The bytes of one shader's SPIR-V words (DeclareShader.spirv): 983040 (960 KiB) or more.
+  uint32 shader_bytes = 4;
+  // The instructions of one shader after kokeWM's unrolling (R2S): 4096 or more.
+  uint32 shader_instructions = 5;
+  // The samples (texture reads) of one shader after kokeWM's unrolling: 16 or more.
+  uint32 shader_samples = 6;
+  // The user's effects that run at once; past them, an effect takes its fallback: 8 or more.
+  uint32 concurrent_user_effects = 7;
+  // The weighted cost of an overview mode after its expansion (each template's frame cost, 64
+  // times for a for_each one, and its driven values' targets'): 65536 or more.
+  uint32 overview_total_cost = 8;
+  // The weighted cost of each of a simulation's event programs (init, grab, drag, release,
+  // resize, scale, jump): 8192 or more.
+  uint32 simulation_event_cost = 9;
+  // The effects declared at once: 64 or more.
+  uint32 effects = 10;
+  // The simulations declared at once: 8 or more.
+  uint32 simulations = 11;
+  // The overview modes declared at once: 16 or more.
+  uint32 overview_modes = 12;
+  // The shaders a connection holds at once: 64 or more.
+  uint32 shaders = 13;
+  // The bytes of the SPIR-V words a connection holds at once: 16777216 (16 MiB) or more.
+  uint32 shader_store_bytes = 14;
+  // The bytes of one program's code: 65536 or more.
+  uint32 program_bytes = 15;
+  // The inputs of one program: 64 or more.
+  uint32 program_inputs = 16;
+  // The slots of one simulation's state (f64 and i32 together): 1024 or more.
+  uint32 simulation_slots = 17;
+  // The rules of SetSimulationRules: 256 or more.
+  uint32 simulation_rules = 18;
+  // The inputs of one overview mode (OverviewBody.inputs): 64 or more.
+  uint32 overview_inputs = 19;
+}
+
+// --- Effects (version 4; m7-plan 4.2–4.4, m7-stage4-freeze 1.2). ---
+
+// Identifies an effect the policy declared; the policy numbers them. Version 4.
+message EffectId { uint32 value = 1; }
+
+// A program of kokeWM's intermediate form (KIR1; m7-plan 4.3): straight-line SSA code with no
+// branch back and no call. kokeWM checks it again (types, operands before use, slots, the
+// weighted cost) and evaluates it itself. Version 4.
+message IrProgram {
+  // KIR1: header, constant table (i64 bits), instructions (8 bytes each). At most
+  // DeclarationLimits.program_bytes.
+  bytes code = 1;
+  // What the program's inputs are, in order: at most DeclarationLimits.program_inputs.
+  repeated IrSymbol inputs = 2;
+}
+
+// One input of a program. Version 4.
+message IrSymbol {
+  oneof kind {
+    // A value kokeWM resolves once, when the effect starts.
+    EffectSymbol start = 1;
+    // A value kokeWM gives every frame.
+    FrameSymbol frame = 2;
+    // A driven value of the effect, by its place in `EffectCase.values`.
+    uint32 driven = 3;
+    // A config.toml value by its path ("animations.open.duration_ms"), a number or a bool
+    // (1 or 0); kokeWM refuses a path it does not know (m7-plan 12.9).
+    string config = 4;
+    // A start output of the same case, by its place.
+    uint32 start_output = 5;
+    // A value kokeWM gives a simulation's entry (simulation programs only).
+    SimulationSymbol simulation = 6;
+    // An overview mode's frame input (overview programs only).
+    OverviewSymbol overview = 7;
+    // An overview mode's driven value (its frame program only): its mode_values by place, then
+    // the item's item_values (mode_values' count + place).
+    uint32 overview_value = 8;
+  }
+}
+
+// The symbols an effect reads when it starts (m7-plan 4.4). Version 4.
+enum EffectSymbol {
+  EFFECT_SYMBOL_UNSPECIFIED = 0;
+  // The window's rest rectangle, global logical px: its edges.
+  EFFECT_SYMBOL_REST_LEFT = 1;
+  EFFECT_SYMBOL_REST_TOP = 2;
+  EFFECT_SYMBOL_REST_RIGHT = 3;
+  EFFECT_SYMBOL_REST_BOTTOM = 4;
+  // The output's logical rectangle: its edges.
+  EFFECT_SYMBOL_OUTPUT_LEFT = 5;
+  EFFECT_SYMBOL_OUTPUT_TOP = 6;
+  EFFECT_SYMBOL_OUTPUT_RIGHT = 7;
+  EFFECT_SYMBOL_OUTPUT_BOTTOM = 8;
+  // The launch origin (m7-plan 4.4) and the pointer's velocity at the press, px and px/s.
+  EFFECT_SYMBOL_ORIGIN_X = 9;
+  EFFECT_SYMBOL_ORIGIN_Y = 10;
+  EFFECT_SYMBOL_ORIGIN_VELOCITY_X = 11;
+  EFFECT_SYMBOL_ORIGIN_VELOCITY_Y = 12;
+  EFFECT_SYMBOL_POINTER_X = 13;
+  EFFECT_SYMBOL_POINTER_Y = 14;
+  // Where a minimize goes (and where a squeeze ends; the frame output is its progress only):
+  // the rule's SqueezimizeParams.target, else the set_rectangle hint, else the output's
+  // bottom middle.
+  EFFECT_SYMBOL_TARGET_LEFT = 15;
+  EFFECT_SYMBOL_TARGET_TOP = 16;
+  EFFECT_SYMBOL_TARGET_RIGHT = 17;
+  EFFECT_SYMBOL_TARGET_BOTTOM = 18;
+  // A group switch: cells times (the output's size plus the gap), logical px.
+  EFFECT_SYMBOL_SWITCH_DX = 19;
+  EFFECT_SYMBOL_SWITCH_DY = 20;
+  // The output's scale.
+  EFFECT_SYMBOL_SCALE = 21;
+  // The start context (m7-plan 4.4): 1 when the effect runs toward shown (OPEN, RESTORE, a
+  // state's new look), 0 toward hidden (CLOSE, MINIMIZE). The running kind is the one of
+  // `kinds` the trigger matched.
+  EFFECT_SYMBOL_SHOWING = 22;
+  // Seconds: the trigger's resolved duration (the rule's AnimationSpec, then config.toml,
+  // then the declaration's own).
+  EFFECT_SYMBOL_DURATION = 23;
+  // Zoom's from_scale (the rule's ZoomParams, then config.toml).
+  EFFECT_SYMBOL_ZOOM_FROM = 24;
+  // Slide's gap between outputs, logical px (the rule's SlideParams, then config.toml).
+  EFFECT_SYMBOL_SLIDE_GAP = 25;
+  // The rest rectangle before a state change (the crossfade's old one): its edges. Absent
+  // (no state change): the rest rectangle's.
+  EFFECT_SYMBOL_OLD_LEFT = 26;
+  EFFECT_SYMBOL_OLD_TOP = 27;
+  EFFECT_SYMBOL_OLD_RIGHT = 28;
+  EFFECT_SYMBOL_OLD_BOTTOM = 29;
+}
+
+// The symbols an effect reads every frame. Version 4.
+enum FrameSymbol {
+  FRAME_SYMBOL_UNSPECIFIED = 0;
+  // Seconds since the effect started (sim clock).
+  FRAME_SYMBOL_TIME = 1;
+  // The interaction's reading while the window moves or resizes: the mapped reading of the
+  // bound channel (EffectBinding), held or returning.
+  FRAME_SYMBOL_DRAG_X = 2;
+  FRAME_SYMBOL_DRAG_Y = 3;
+  FRAME_SYMBOL_DRAG_VELOCITY_X = 4;
+  FRAME_SYMBOL_DRAG_VELOCITY_Y = 5;
+}
+
+// What triggers an effect (ADR-032 decision 4's Kinds). Version 4.
+enum EffectKind {
+  EFFECT_KIND_UNSPECIFIED = 0;
+  EFFECT_KIND_OPEN = 1;
+  EFFECT_KIND_CLOSE = 2;
+  EFFECT_KIND_MINIMIZE = 3;
+  // Back from minimized.
+  EFFECT_KIND_RESTORE = 4;
+  // Maximize, fullscreen, tiled and back; with the old content's crossfade.
+  EFFECT_KIND_STATE = 5;
+  EFFECT_KIND_GROUP_SWITCH = 6;
+  // While the window is moved or resized (a continuing effect; SetSimulationRules picks it).
+  EFFECT_KIND_MOVE = 7;
+}
+
+// A discrete fact an effect may branch on (M6's atoms; m7-plan 4.2). Version 4.
+enum EffectAtom {
+  EFFECT_ATOM_UNSPECIFIED = 0;
+  // A minimize target hint is there.
+  EFFECT_ATOM_HAS_TARGET = 1;
+  EFFECT_ATOM_MAXIMIZED = 2;
+  EFFECT_ATOM_FULLSCREEN = 3;
+  // The window has a parent (a dialog).
+  EFFECT_ATOM_DIALOG = 4;
+}
+
+// A field of the window's look the frame program gives (VisualState; m7-plan 4.4). Version 4.
+enum EffectOutput {
+  EFFECT_OUTPUT_UNSPECIFIED = 0;
+  // The drawn rectangle's edges, global logical px (koke-geom's rect is edge-authoritative).
+  EFFECT_OUTPUT_DRAWN_LEFT = 1;
+  EFFECT_OUTPUT_DRAWN_TOP = 2;
+  EFFECT_OUTPUT_DRAWN_RIGHT = 3;
+  EFFECT_OUTPUT_DRAWN_BOTTOM = 4;
+  EFFECT_OUTPUT_ALPHA = 5;
+  // Radians, added to the window's own rotation.
+  EFFECT_OUTPUT_ROTATION = 6;
+  // The squeeze mesh toward the target (EFFECT_SYMBOL_TARGET_*): 0 none, 1 all the way.
+  EFFECT_OUTPUT_SQUEEZE = 7;
+  // The crossfade from the old content: 0 old, 1 new.
+  EFFECT_OUTPUT_CROSSFADE = 8;
+  // A shader's animated values, by place, after EffectShader.params: the two together at
+  // most 16 (WINDOW_PLANE) or 4 (WINDOW_MESH); more is INVALID. May be given more than once
+  // (in order).
+  EFFECT_OUTPUT_SHADER_PARAM = 9;
+}
+
+// One driven value: kokeWM animates it from its start to its end (spring, timed or segments,
+// keeping value and velocity when a running effect is retargeted). Version 4.
+message EffectValue {
+  // What it is, so that an interruption carries it: a later effect takes over the value and
+  // its velocity only on the same channel with the same precision; others start fresh.
+  // Distinct within a case.
+  EffectChannel channel = 7;
+  // Places of the case's start outputs: from, to, and the starting velocity per second.
+  uint32 from = 1;
+  uint32 to = 2;
+  // Absent: 0. Whether an interruption carries (koke-ui's Transition) does not depend on it.
+  optional uint32 velocity = 3;
+  // How it moves: exactly one.
+  oneof motion {
+    // Version 3's type (spring, timed, none). For timed, effect, params and user_effect are
+    // unread.
+    UiAnimation animation = 4;
+    // A config.toml animation ("animations.open"): its duration and curve.
+    string animation_from_config = 5;
+    // The trigger's resolved duration and curve (the rule's AnimationSpec, then config.toml);
+    // this when neither gives one.
+    UiAnimation animation_from_trigger = 8;
+    // Segments in order (ADR-032 decision 4's Delay and Then).
+    EffectSegments segments = 9;
+  }
+  // How it lands: PX, FRACTION, DEGREES or SCALE (koke-ui's Precision steps); also the
+  // channel's unit.
+  EffectPrecision precision = 6;
+}
+
+// A driven value's channel (m7-plan 4.4). Version 4.
+message EffectChannel {
+  oneof kind {
+    // One of the window's look channels (the default package's effects use these).
+    EffectLook look = 1;
+    // The user's key, 1.. (with EffectValue.precision as its unit).
+    uint32 user = 2;
+  }
+}
+
+// The window's look channels of the built-in effects (koke-ui's Look). Version 4.
+enum EffectLook {
+  EFFECT_LOOK_UNSPECIFIED = 0;
+  EFFECT_LOOK_SCALE = 1;
+  EFFECT_LOOK_ALPHA = 2;
+  EFFECT_LOOK_SQUEEZE = 3;
+  EFFECT_LOOK_ZAP = 4;
+}
+
+// Version 3's UiSegment's shape and caps, with a start output as each one's target. Version 4.
+message EffectSegments {
+  // 1..=32. Each waits `delay_ms` after the one before ends and moves to its own target; an
+  // interruption retargets to the last one's.
+  repeated EffectSegment segments = 1;
+}
+
+message EffectSegment {
+  // At most 5000.
+  uint32 delay_ms = 1;
+  // At most 5000; 0: a jump.
+  uint32 duration_ms = 2;
+  // A start output's place.
+  uint32 to = 3;
+  // Absent: linear.
+  Curve curve = 4;
+}
+
+// A continuing effect's binding: the channel the interaction drives while it is held, and how
+// (version 3's UiBinding without its draw target, which the channel is). Version 4.
+message EffectBinding {
+  EffectChannel channel = 1;
+  // WINDOW_DRAG or WINDOW_RESIZE.
+  UiInteraction source = 2;
+  UiInputComponent component = 3;
+  // At most 4, in order.
+  repeated UiStage stages = 4;
+}
+
+// How a driven value lands (koke-ui's Precision steps), and its unit. Version 4.
+enum EffectPrecision {
+  EFFECT_PRECISION_UNSPECIFIED = 0;
+  EFFECT_PRECISION_PX = 1;
+  EFFECT_PRECISION_FRACTION = 2;
+  EFFECT_PRECISION_DEGREES = 3;
+  EFFECT_PRECISION_SCALE = 4;
+}
+
+// One combination of the effect's atoms (bit i: atoms[i] holds). Version 4.
+message EffectCase {
+  uint32 mask = 1;
+  // Reads start symbols and config values only; its outputs are named by EffectValue.
+  IrProgram start = 2;
+  // At most 16, of distinct channels.
+  repeated EffectValue values = 3;
+  // Reads driven values, frame symbols, start outputs and config values.
+  IrProgram frame = 4;
+  // What each frame output is, in order: each at most once.
+  repeated EffectOutput outputs = 5;
+}
+
+// What an effect draws from (ADR-032 decision 4's Inputs). Version 4.
+enum EffectInput {
+  EFFECT_INPUT_UNSPECIFIED = 0;
+  // The live window (and its decoration as one layer while a mesh bends it).
+  EFFECT_INPUT_WINDOW = 1;
+  // The last picture (close).
+  EFFECT_INPUT_SNAPSHOT = 2;
+  // The old content and the new (state changes).
+  EFFECT_INPUT_OLD_AND_NEW = 3;
+}
+
+// A shader an effect draws with (m7-stage4-freeze 1.2, 1.5). Version 4.
+message EffectShader {
+  // A DeclareShader's key, of kind WINDOW_PLANE or WINDOW_MESH.
+  bytes key = 1;
+  // The user values that do not move, in order, first in the push block's p[] (p0 on a
+  // mesh); the case's SHADER_PARAM outputs follow them. Together at most 16 floats (plane),
+  // 4 (mesh).
+  repeated float params = 2;
+  // binding 1: the old content (OLD_AND_NEW) or the background copy. Absent: none.
+  optional EffectSecond second = 3;
+}
+
+// What an effect's shader reads at binding 1. Version 4.
+enum EffectSecond {
+  EFFECT_SECOND_UNSPECIFIED = 0;
+  // The old content (an effect of input OLD_AND_NEW).
+  EFFECT_SECOND_OLD = 1;
+  // The copy of what is behind the window (BackdropEffect::Copy; none on a bent or offscreen
+  // layer: a transparent 1x1).
+  EFFECT_SECOND_BACKDROP = 2;
+}
+
+message EffectBody {
+  // At least one, at most 8, distinct.
+  repeated EffectKind kinds = 1;
+  // At most 8, distinct; 2^n cases.
+  repeated EffectAtom atoms = 2;
+  // Exactly 2^atoms cases with distinct masks below 2^atoms.
+  repeated EffectCase cases = 3;
+  EffectInput input = 4;
+  // How far the drawn rectangle may go past the hull of the rectangles kokeWM holds for the
+  // effect (the rest one, the launch origin, the minimize target, the slide wall's base
+  // transform, the old rectangle), logical px, clamped to 0..=512. kokeWM clamps to that and
+  // derives damage and bounds from it. Absent: 0.
+  float reach = 5;
+  // Used when kokeWM cannot run this one as a change starts: over its CPU budget, past the
+  // concurrent user effects, or its shader cannot draw then (not ready, no pipeline built in
+  // this generation, refused, quarantined, sent back by the user watch, or not admitted to
+  // its trial; after a hot reload, the shader the effect named before draws while it can).
+  // kokeWM chooses once, at the start; a fallback that cannot run either is at once. A frame
+  // over the shared shader budget, a quarantine or a send-back while it runs draws this same
+  // effect without its shader. Absent: at once.
+  EffectId fallback = 6;
+  // The shader the effect draws with. Absent: none (a built-in path).
+  EffectShader shader = 7;
+  // The bindings of a continuing effect (MOVE), each to a channel every case drives (at most
+  // 4, distinct channels). kokeWM runs held -> returning -> done per channel; the effect does
+  // not end while one is held (m7-plan 4.4).
+  repeated EffectBinding bindings = 8;
+}
+
+// One effect, whole (a declaration; another of the same id replaces it, and a refused one
+// leaves the one before). No body: the id is forgotten, and rules that name it take their
+// `effect`. A declaration: ResetDeclarations forgets every one. Version 4.
+message DeclareEffect {
+  EffectId id = 1;
+  // Absent: the id is forgotten (the fields below are not read).
+  EffectBody body = 2;
+  // The default package's (m7-plan 4.8: its copy's default stage).
+  bool default_package = 3;
+  // The default package's effect for a version 2 built-in: version 3 hosts' rules that name
+  // that Effect use it (m7-stage4-freeze 2), and their AnimationSpec's duration, curve and
+  // params go into its start context (DURATION, animation_from_trigger, ZOOM_FROM,
+  // SLIDE_GAP, TARGET_*), not dropped. Absent: none. Only with default_package; never
+  // UNSPECIFIED or NONE.
+  optional Effect stands_for = 4;
+}
+
+// --- Simulations (version 4; m7-plan 4.5, m7-stage4-freeze 1.3). ---
+
+// Identifies a simulation the policy declared; the policy numbers them. Version 4.
+message SimulationId { uint32 value = 1; }
+
+// Where the mesh is in a simulation's state: 16 control points of a bicubic Bézier patch,
+// row by row (koke-render's mesh), each as an f64 slot for x and y, and their velocities'
+// slots (kokeWM's rest rule reads them). Version 4.
+message SimulationMesh {
+  // 32 slots each: x0, y0, x1, y1, ...
+  repeated uint32 position = 1;
+  repeated uint32 velocity = 2;
+  // Logical px/s per unit of a velocity slot (Compiz's model: px per 15 ms step, 1/0.015).
+  // kokeWM converts its rest threshold with it; the state stays in the model's units.
+  // Absent: 1. Finite and above 0.
+  double velocity_unit = 3;
+}
+
+// The inputs a simulation's entries read (ADR-032 decision 14). Version 4.
+enum SimulationSymbol {
+  SIMULATION_SYMBOL_UNSPECIFIED = 0;
+  SIMULATION_SYMBOL_REST_LEFT = 1;
+  SIMULATION_SYMBOL_REST_TOP = 2;
+  SIMULATION_SYMBOL_REST_RIGHT = 3;
+  SIMULATION_SYMBOL_REST_BOTTOM = 4;
+  // The grab point and the pointer, global logical px; its velocity, px/s.
+  SIMULATION_SYMBOL_ANCHOR_X = 5;
+  SIMULATION_SYMBOL_ANCHOR_Y = 6;
+  SIMULATION_SYMBOL_POINTER_X = 7;
+  SIMULATION_SYMBOL_POINTER_Y = 8;
+  SIMULATION_SYMBOL_POINTER_VELOCITY_X = 9;
+  SIMULATION_SYMBOL_POINTER_VELOCITY_Y = 10;
+  // 1/240 s.
+  SIMULATION_SYMBOL_DT = 11;
+  SIMULATION_SYMBOL_SCALE = 12;
+}
+
+message SimulationBody {
+  // State: f64 and i32 slots, at most 1024 in all.
+  uint32 f64_slots = 1;
+  uint32 i32_slots = 2;
+  SimulationMesh mesh = 3;
+  // Entries (each reads IrSymbol's simulation and config inputs only; m7-plan 4.5's table).
+  // init, step, grab and release are required. drag, resize and scale may be left out:
+  // kokeWM then only updates their inputs (the rest rectangle, the anchor, the scale).
+  // A forced rest after a jump of the simulation clock, or a catch-up past kokeWM's step cap
+  // or CPU budget, runs jump on the state as it is, with the inputs now (the rest rectangle
+  // may be unchanged); kokeWM writes nothing of the state, and a window held stays grabbed
+  // (grab is not run again). jump may be left out: kokeWM then resets the state through init
+  // on the rest rectangle and runs grab again for a window held. Every other forced rest
+  // (settle_ms, a value not finite) resets the state through init.
+  IrProgram init = 4;
+  IrProgram step = 5;
+  IrProgram grab = 6;
+  IrProgram drag = 7;
+  IrProgram release = 8;
+  IrProgram resize = 9;
+  IrProgram scale = 10;
+  IrProgram jump = 11;
+  // How far control points may leave the rest rectangle, logical px 0..=2048.
+  float reach = 12;
+  // Most sim time from release to rest, ms; at most (and absent:) 3000.
+  optional uint32 settle_ms = 13;
+}
+
+// One simulation, whole. No body: forgotten (windows that use it stop wobbling at rest).
+// Version 4.
+message DeclareSimulation {
+  SimulationId id = 1;
+  SimulationBody body = 2;
+  bool default_package = 3;
+}
+
+// What a window does while it is moved or resized: the first rule that matches. None: no
+// wobble. A declaration (ResetDeclarations: none). Version 4.
+message SimulationRule {
+  // Absent: every window.
+  WindowMatch match = 1;
+  oneof kind {
+    SimulationId simulation = 2;
+    // A continuing effect (EffectKind MOVE).
+    EffectId effect = 3;
+    // Nothing (a rule that keeps later rules from matching).
+    Empty none = 4;
+  }
+  // A config.toml bool by its path ("effects.wobbly.enabled"): while it reads false, the
+  // rule is skipped (later rules may match). A path kokeWM does not know, or not a bool,
+  // refuses the rules. Absent: always on (J-5555).
+  string enabled_by_config = 5;
+}
+
+// Version 4.
+message SetSimulationRules {
+  repeated SimulationRule rules = 1;
+}
+
+// --- Overview modes (version 4; m7-plan 4.6, m7-stage4-freeze 1.4). ---
+
+// Identifies an overview mode the policy declared; the policy numbers them. Version 4.
+message OverviewModeId { uint32 value = 1; }
+
+// Where a mode's nodes come from (m7-plan 4.6). Version 4.
+enum OverviewSource {
+  OVERVIEW_SOURCE_UNSPECIFIED = 0;
+  // The policy's grid of groups (DeclareGroups' cells); a change of the grid ends the mode.
+  OVERVIEW_SOURCE_GROUP_GRID = 1;
+  // The output's row of groups, from the one shown when it opened.
+  OVERVIEW_SOURCE_GROUP_ROW = 2;
+  // The output's windows, minimized and hidden ones too.
+  OVERVIEW_SOURCE_OUTPUT_WINDOWS = 3;
+  // The output's shown windows.
+  OVERVIEW_SOURCE_SHOWN_OUTPUT_WINDOWS = 4;
+}
+
+// When a choice closes the mode. Version 4.
+enum OverviewClosing {
+  OVERVIEW_CLOSING_UNSPECIFIED = 0;
+  OVERVIEW_CLOSING_AT_ONCE = 1;
+  // After its closing motion; a refusal moves back from where it is.
+  OVERVIEW_CLOSING_AFTER_MOTION = 2;
+  // After its closing motion and the policy's answer; a choice of what already shows asks
+  // nothing.
+  OVERVIEW_CLOSING_AFTER_MOTION_AND_ANSWER = 3;
+}
+
+// What a node shows. Version 4.
+enum OverviewView {
+  OVERVIEW_VIEW_UNSPECIFIED = 0;
+  // A group composited at the output's size (a miniature or a face).
+  OVERVIEW_VIEW_GROUP = 1;
+  // One window's miniature.
+  OVERVIEW_VIEW_WINDOW = 2;
+  // The live windows where they are, with an alpha each (the fast switcher).
+  OVERVIEW_VIEW_WINDOWS_IN_PLACE = 3;
+}
+
+// A node of the scene: a template kokeWM repeats once per item of the source when
+// `for_each`. Version 4.
+message OverviewNode {
+  OverviewView view = 1;
+  bool for_each = 2;
+  // The frame program's outputs that hold this node's transform: 9 (a 3x3 homography to
+  // the output, row by row) from this place.
+  uint32 transform = 3;
+  // Outputs for its tint (a brightness, then an alpha): the cube's facing light too is the
+  // program's (kokeWM adds none). Absent: 1 and 1.
+  optional uint32 tint = 4;
+  // GROUP: the output's bottom and background layer-shell panels under its windows.
+  bool panels = 5;
+  // 6 is reserved: text and boxes over a node (a UI node) are not in version 4 (m7-plan 1.3,
+  // 11; J-5557). A later version may add them with their caps after expansion, the item's
+  // context, the layout on the worker, and hits and UiEvents.
+  reserved 6;
+  // The output that holds its depth: eye-space z, larger is farther. kokeWM draws far to near
+  // (ties in declaration order; a painter's algorithm, faces that cross are not handled, no
+  // depth buffer) and hit-tests near to far from the same frame. A depth not finite: the
+  // node is not drawn that frame. Absent: 0.
+  optional uint32 depth = 7;
+}
+
+// A value an open mode drives (expo's zoom and focus, a cell's light; m7-plan 4.6). kokeWM
+// keeps its value and velocity and retargets it when the target changes. Version 4.
+message OverviewValue {
+  // Reads OverviewSymbol and config inputs; one output, the target.
+  IrProgram target = 1;
+  UiAnimation animation = 2;
+  EffectPrecision precision = 3;
+}
+
+// What an input does (ADR-032 decision 15). Version 4.
+message OverviewAction {
+  oneof kind {
+    // Show the chosen group (ActivateGroupRequest with the mode's group cause).
+    Empty show_group = 1;
+    // Show the chosen window (Activate with the mode's window source).
+    Empty show_window = 2;
+    // Move the choice: by a step (-1, +1), to a number (1..), or in a direction.
+    int32 step = 3;
+    uint32 number = 4;
+    SnapEdge direction = 5;
+    // Close without choosing.
+    Empty close = 6;
+    // Ask the policy (Event.overview_custom); the scene stays as it is meanwhile.
+    uint32 custom = 7;
+    // A click on a GROUP view: kokeWM maps the point back to the output (the last drawn
+    // frame's homography) and shows the topmost shown window of that group on that output
+    // that holds it (show_window), else the item's group (show_group). Today's expo click.
+    // On another view: as show_group or show_window by the view (J-5556).
+    Empty show_under_pointer = 8;
+    // Send a window into another group of the mode's output's grid: an input's action (not a
+    // drag's release's: INVALID). Version 5.
+    OverviewSend send_window = 9;
+  }
+}
+
+// A window sent into a group of the mode's output's grid of groups: kokeWM applies it by its
+// rules (no question to the policy) and tells it as WindowChanged{INTERACTIVE, overview}. The
+// window stays on its output and keeps its home. Both oneofs are required (INVALID).
+// Version 5.
+message OverviewSend {
+  oneof window {
+    // The window a `drop` input lifted (only a drop's action).
+    Empty dragged = 1;
+    // The topmost shown window under the pointer in a GROUP view, as show_under_pointer finds
+    // it (only a mode of a group source).
+    Empty under_pointer = 2;
+    // The chosen item, a window (only a mode of a window source).
+    Empty chosen = 3;
+  }
+  oneof to {
+    // The GROUP view's item under the pointer: a drop's release, or a key's time (only a mode
+    // of a group source).
+    Empty to_under_pointer = 4;
+    // The chosen item, a group (only a mode of a group source).
+    Empty to_chosen = 5;
+    // The output's grid's cell of this number, row by row (1..=64; holes count, as INDEX).
+    uint32 to_number = 6;
+    // The cell next to the window's own group that way (UNSPECIFIED refuses the message, as
+    // OverviewAction.direction's).
+    SnapEdge to_direction = 7;
+  }
+  // After it: show that group as show_group does, and close. False: the mode stays open.
+  bool follow = 8;
+}
+
+// A key, a click or a release the mode takes while it is open. Version 4.
+message OverviewInput {
+  oneof on {
+    // A key in BindingDecl.spec's form ("Return", "Shift+Tab").
+    string key = 1;
+    // A click on a node: the node's place.
+    uint32 click = 2;
+    // The release of the opening binding's held modifiers (but Shift).
+    Empty release = 3;
+    // A window lifted from a node and released over another: the node's place, a `for_each`
+    // template of a GROUP view in a mode of source GROUP_GRID; its click acts on the release
+    // that did not lift. At most one a mode, none in a mode with a drag; its action is
+    // send_window { dragged, to_under_pointer } (follow may be set). Version 5.
+    uint32 drop = 5;
+  }
+  OverviewAction action = 4;
+}
+
+// A value the pointer drags while a button is held, and where it snaps. Version 4.
+message OverviewDrag {
+  // The frame program's inputs it drives (OverviewSymbol DRAG_X and DRAG_Y read it), per
+  // logical px of the pointer: the first axis's, and the second's (absent: as the first's).
+  // A config number path over each when given (the cube's speed_spin_horiz and
+  // speed_spin_vert; J-5555).
+  float scale_x = 1;
+  optional float scale_y = 7;
+  string scale_x_from_config = 8;
+  string scale_y_from_config = 9;
+  // Clamps of the second axis (the cube's tilt), radians. Absent: none.
+  optional float min_y = 2;
+  optional float max_y = 3;
+  // How the first axis snaps on release: exactly one of the two, or neither (no snap).
+  oneof snap_to {
+    // To multiples of this.
+    float snap = 4;
+    // To pages that depend on the item count (J-5556).
+    OverviewPaging pages = 11;
+  }
+  // The snap's motion (timed or spring; m7-plan 12.10); a config animation path over it when
+  // given (the cube's "effects.cube.opening"). The motion is read only with a snap (snap or
+  // pages), which needs it, the path given or not; a path given is checked with or without
+  // a snap.
+  UiAnimation snap_animation = 5;
+  string snap_animation_from_config = 10;
+  // What the release does after the snap. Absent: nothing.
+  OverviewAction on_release = 6;
+}
+
+// Paging (the cube's turn to a face): a page is `period / COUNT` wide (COUNT: the source's
+// items when the mode opened). On release kokeWM moves the first axis's value x to the
+// nearest page k = round(x / width), at k * width, and sets CHOICE to item
+// (reversed ? -k : k) mod COUNT before on_release (today's prism.nearest(spin) and
+// (shown + face) mod n: GROUP_ROW's items count from the group shown at the open). Version 4.
+message OverviewPaging {
+  // Finite and above 0 (the cube: 2π).
+  double period = 1;
+  bool reversed = 2;
+}
+
+// A wheel notch steps a value (m7-plan 12.11; overview modes only). A notch is v120 / 120
+// when the axis frame carries v120, else its value / 15 logical px (today's cube); a part
+// of a notch steps a part (J-5556). Version 4.
+message OverviewWheel {
+  // Per notch; a config path over it when given.
+  float step = 1;
+  string step_from_config = 2;
+  float min = 3;
+  float max = 4;
+}
+
+// How a mode opens. Version 4.
+message OverviewEntry {
+  oneof kind {
+    // Keys in BindingDecl.spec's form ("Super+E"); with BindingDecl's flags.
+    string key = 1;
+    // Modifiers and a button held, then a drag (the cube's Alt+Ctrl+BTN_LEFT).
+    OverviewPointerEntry pointer = 2;
+  }
+  // Absent: no flags.
+  BindingFlags flags = 4;
+  // config.toml's [bindings] action that names this mode ("expo", "switcher",
+  // "fast-switcher"): the configured keys open it. Absent: none.
+  string config_action = 3;
+}
+
+message OverviewPointerEntry {
+  // Modifiers in BindingDecl.spec's form ("Alt+Ctrl"); held exactly (no Super, no Shift).
+  string modifiers = 1;
+  // BTN_LEFT, BTN_RIGHT or BTN_MIDDLE.
+  uint32 button = 2;
+}
+
+message OverviewBody {
+  OverviewEntry entry = 1;
+  OverviewSource source = 2;
+  OverviewClosing closing = 3;
+  // While the opening binding's modifiers (but Shift) stay held, the mode's keys are read
+  // without them; their release is its OverviewInput release, if it declares one (the
+  // switcher chooses with it). A mode that declares none does not take the opening
+  // binding's key as one of its own keys: the opening press only opens it.
+  bool holds_modifiers = 4;
+  // While it is open on an output, that output's group switch does not slide.
+  bool shows_group_switch = 5;
+  // 6: ends_on_output_change (a draft): whether an output change ends the mode is kokeWM's,
+  // from the accepted scene (a mode whose views are all WINDOWS_IN_PLACE goes on; others
+  // end. CX2-9).
+  reserved 6;
+  // What it asks the policy with (existing values only; J-5392).
+  GroupSwitchCause group_cause = 7;
+  ActivationSource window_source = 8;
+  // RGBA8 behind the nodes; a config color path over it when given (18).
+  fixed32 background = 9;
+  // At most 64 templates; at most 64 items for each `for_each`.
+  repeated OverviewNode nodes = 10;
+  // Reads OverviewSymbol and config inputs; outputs the nodes' transforms and tints.
+  IrProgram frame = 11;
+  repeated OverviewInput inputs = 12;
+  // Absent: no drag.
+  OverviewDrag drag = 13;
+  // Absent: no wheel.
+  OverviewWheel wheel = 14;
+  // Opening and closing motions (the frame program reads OverviewSymbol OPEN).
+  UiAnimation open_animation = 15;
+  // At most 8: the mode's own driven values.
+  repeated OverviewValue mode_values = 16;
+  // At most 4: each item's driven values (per item of a `for_each`, kept by the item's
+  // stable id: PolicyWindowId or GroupId).
+  repeated OverviewValue item_values = 17;
+  // Config paths over `background` (a color: "effects.cube.background") and over
+  // `open_animation` (an animation: "effects.cube.opening"). Absent: the constants (J-5555).
+  string background_from_config = 18;
+  string open_animation_from_config = 19;
+  // Hovering a `for_each` node (the last drawn frame's hits, near to far) sets CHOICE to its
+  // item; nothing under the pointer keeps CHOICE. Today's expo (J-5556).
+  bool pointer_chooses = 20;
+}
+
+// The values a mode's frame program reads. Version 4.
+enum OverviewSymbol {
+  OVERVIEW_SYMBOL_UNSPECIFIED = 0;
+  // 0 closed .. 1 open.
+  OVERVIEW_SYMBOL_OPEN = 1;
+  // The item's index and the count (for_each).
+  OVERVIEW_SYMBOL_INDEX = 2;
+  OVERVIEW_SYMBOL_COUNT = 3;
+  // The chosen item's index, and its motion's value (a scroll).
+  OVERVIEW_SYMBOL_CHOICE = 4;
+  OVERVIEW_SYMBOL_CHOICE_MOTION = 5;
+  OVERVIEW_SYMBOL_DRAG_X = 6;
+  OVERVIEW_SYMBOL_DRAG_Y = 7;
+  OVERVIEW_SYMBOL_WHEEL = 8;
+  // The output's physical size, the item's logical rectangle edges, the grid's rows and
+  // columns.
+  OVERVIEW_SYMBOL_OUTPUT_WIDTH = 9;
+  OVERVIEW_SYMBOL_OUTPUT_HEIGHT = 10;
+  OVERVIEW_SYMBOL_ITEM_LEFT = 11;
+  OVERVIEW_SYMBOL_ITEM_TOP = 12;
+  OVERVIEW_SYMBOL_ITEM_RIGHT = 13;
+  OVERVIEW_SYMBOL_ITEM_BOTTOM = 14;
+  OVERVIEW_SYMBOL_ROWS = 15;
+  OVERVIEW_SYMBOL_COLUMNS = 16;
+}
+
+// One overview mode, whole. No body: forgotten (an open one closes first). Version 4.
+message DeclareOverview {
+  OverviewModeId id = 1;
+  OverviewBody body = 2;
+  bool default_package = 3;
+  // The host's revision of this declaration, not 0 with a body (OverviewCustom.revision
+  // carries it back; ADR-031's revision model). Unread without a body. (4 is not used: the
+  // freeze table's draft numbers the revision of version 4's declarations 5.)
+  uint32 revision = 5;
+}
+
+// The policy closes or moves an open mode after a Custom action: the answer to one
+// OverviewCustom. kokeWM applies it once, when the connection, instance and request match
+// one it has not answered yet; it drops the others. Version 4.
+message OverviewCommand {
+  OverviewModeId mode = 1;
+  oneof kind {
+    Empty close = 2;
+    // Choose what the Custom action was on (its window or group); no index.
+    Empty choose = 3;
+  }
+  // The OverviewCustom's.
+  uint32 instance = 4;
+  uint32 request = 5;
+}
+
+// A Custom action of an open mode (kokeWM -> host). Version 4.
+message OverviewCustom {
+  OverviewModeId mode = 1;
+  uint32 action = 2;
+  // What is chosen: one of the two, or neither.
+  PolicyWindowId window = 3;
+  GroupId group = 4;
+  PolicyOutputId output = 5;
+  // The mode's declaration it was on (ADR-031's revision model).
+  uint32 revision = 6;
+  // kokeWM's, new each time a mode opens (not 0).
+  uint32 instance = 7;
+  // kokeWM's, new for each Custom action within an instance (not 0). It lapses when the mode
+  // ends, the connection changes or its answer deadline passes.
+  uint32 request = 8;
+}
+
+// --- Shaders (version 4; m7-plan 4.7, m7-stage4-freeze 1.5; ADR-032 decisions 5-9). ---
+
+// What a shader is for: which built-in vertex stage it is checked against. Version 4.
+enum ShaderKind {
+  SHADER_KIND_UNSPECIFIED = 0;
+  // A window effect on a plane (plane.vert; push 152 + 104 bytes).
+  SHADER_KIND_WINDOW_PLANE = 1;
+  // A window effect on a mesh (mesh.vert; push 240 + 16 bytes).
+  SHADER_KIND_WINDOW_MESH = 2;
+  // A UI node's fill (UiShaderFill): plane.vert over the node's cache texture; push 256 bytes
+  // of the UI fill ABI v1; binding 1 only.
+  SHADER_KIND_UI_FILL = 3;
+}
+
+// A fragment shader the declarations name by its key, sent once per connection before its
+// first use (one shader a message). kokeWM checks it in a child (m7-plan 4.7) and keeps the
+// checked words across generations and the host's restarts. Version 4.
+message DeclareShader {
+  // SHA-256 of "kokewm-shader-v1", abi and kind (little-endian u32 each), then spirv.
+  bytes key = 1;
+  // ABI version: 1.
+  uint32 abi = 2;
+  // A value this side does not know is refused as the other faults of its form are:
+  // DeclarationsRefused(SHADER, INVALID) naming the key.
+  ShaderKind kind = 3;
+  // SPIR-V words, little-endian: at most 960 KiB (more, or not whole words:
+  // DeclarationsRefused(SHADER, INVALID)).
+  bytes spirv = 4;
+}
+
+// Why kokeWM refused a shader. Version 4.
+enum ShaderRejection {
+  SHADER_REJECTION_UNSPECIFIED = 0;
+  // Its form before the tools: version, capabilities, extensions, imports, execution modes,
+  // specialization constants, entry point, and the type walk's caps. (Size, ABI, kind and a
+  // key that does not match are refused on the wire: DeclarationsRefused(SHADER, INVALID).)
+  SHADER_REJECTION_FORM = 1;
+  // spirv-opt or spirv-val refused it.
+  SHADER_REJECTION_INVALID = 2;
+  // A loop, a branch back or a call is left.
+  SHADER_REJECTION_LOOP = 3;
+  // Past the instructions, samples or id bound.
+  SHADER_REJECTION_LIMIT = 4;
+  // Its push block, bindings, input or output do not match the ABI.
+  SHADER_REJECTION_INTERFACE = 5;
+  // The checking child ran out of its time or memory (an unroll too large).
+  SHADER_REJECTION_UNROLL_BUDGET = 6;
+  // Making its pipeline ran out of the helper's time or memory.
+  SHADER_REJECTION_COMPILE_BUDGET = 7;
+  // The runtime SPIRV-Tools are not there (m7-plan 12.3).
+  SHADER_REJECTION_NO_TOOLS = 8;
+  // The helper that makes its pipeline died.
+  SHADER_REJECTION_DRIVER = 9;
+  // It was on trial when the device was lost or kokeWM went down.
+  SHADER_REJECTION_QUARANTINED = 10;
+}
+
+// kokeWM -> host: its checks refused a shader. An effect that names it runs its fallback from
+// its next start (or, after a hot reload, the shader it named before while that one draws);
+// a fill that names it draws transparent. Version 4.
+message ShaderRejected {
+  // The DeclareShader's key.
+  bytes key = 1;
+  ShaderRejection reason = 2;
+  // The child's words for why, cut to 4 KiB, for the log and the editor.
+  string log = 3;
+}

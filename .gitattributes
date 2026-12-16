@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Binary data that git must neither diff nor merge as text: SPIR-V (scripts/compile-shaders.sh
+# writes it), the contract's binary protobuf descriptors and its recorded wire frames (some of
+# them hold no NUL, so git would take them for text).
+*.spv binary
+*.binpb binary
+*.frames binary
+# Generated code, committed so that a build needs neither protoc nor glslc: the C# wire that
+# protoc writes (scripts/check-cs.sh writes it again and compares) and the Rust wire that
+# prost-build writes (crates/koke-policy/tests/generated.rs writes it again and compares).
+policy/Koke.Policy.Wire/Generated/** linguist-generated
+crates/koke-policy/src/wire/kokewm.policy.v1.rs linguist-generated

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Comparison only: the SDK's own ReadyToRun Roslyn (source-built 5.0.0-dev), not a distribution path. -->
+  <ItemGroup>
+    <Reference Include="Microsoft.CodeAnalysis" HintPath="/usr/share/dotnet/sdk/10.0.112/Roslyn/bincore/Microsoft.CodeAnalysis.dll" Private="true" />
+    <Reference Include="Microsoft.CodeAnalysis.CSharp" HintPath="/usr/share/dotnet/sdk/10.0.112/Roslyn/bincore/Microsoft.CodeAnalysis.CSharp.dll" Private="true" />
+  </ItemGroup>
+</Project>

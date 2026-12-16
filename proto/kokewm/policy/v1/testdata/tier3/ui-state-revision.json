@@ -1,0 +1,71 @@
+{
+ "about": "Event.ui_state of revision 2 and rebuild_id 11, and Event.ui of revision 1: the host copies the notice's revision and rebuild_id to its answer and passes no Event.ui of another revision than the current one to its callback (xunit, K4).",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "event": {
+    "uiState": {
+     "slot": {
+      "value": 1
+     },
+     "window": {
+      "index": 1,
+      "generation": 1
+     },
+     "atoms": [
+      false,
+      true
+     ],
+     "revision": 2,
+     "rebuildId": 11
+    }
+   }
+  },
+  {
+   "event": {
+    "ui": {
+     "slot": {
+      "value": 1
+     },
+     "window": {
+      "index": 1,
+      "generation": 1
+     },
+     "node": {
+      "value": 7
+     },
+     "kind": "UI_EVENT_KIND_CLICK",
+     "button": 274,
+     "revision": 1
+    }
+   }
+  }
+ ],
+ "expect": [
+  {
+   "event": {
+    "ui_state": {
+     "slot": 1,
+     "window": "1.1",
+     "atoms": [
+      false,
+      true
+     ],
+     "revision": 2,
+     "rebuild_id": 11
+    }
+   }
+  },
+  {
+   "event": {
+    "ui": {
+     "slot": 1,
+     "window": "1.1",
+     "node": 7,
+     "button": 274,
+     "revision": 1
+    }
+   }
+  }
+ ]
+}

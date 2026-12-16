@@ -1,0 +1,17 @@
+exit code: 0
+chosen: XR24 linear
+realloc buffers 1280x800 XR24 linear (held slots retired until release: 0)
+preferred_scale 180 (1.500)
+realloc buffers 1920x1080 XR24 linear (held slots retired until release: 1)
+switch modifier -> 4tiled
+realloc buffers 1920x1080 XR24 4tiled (held slots retired until release: 1)
+preferred_scale 120 (1.000)
+switch modifier -> rc_ccs
+realloc buffers 1920x1080 XR24 rc_ccs (held slots retired until release: 1)
+switch modifier -> rc_ccs_cc
+realloc buffers 1920x1080 XR24 rc_ccs_cc (held slots retired until release: 1)
+switch modifier -> linear
+realloc buffers 1920x1080 XR24 linear (held slots retired until release: 1)
+SUMMARY commits=876 buffer_acks=3 bufferless_acks=0 releases=875 reuses=865 reuse_fence_pending=0 fence_pending_at_attach=876 exhausted=0 starvation=0 realloc=6 retired_on_release=5 statics=0 forced_pending_reuse=not-run
+validation messages counted: 0
+commits: 876 over ~14 s

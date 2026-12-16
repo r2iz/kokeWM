@@ -1,0 +1,111 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; A push block of structs that share one struct, four members a level, all at offset 0,
+; 16 levels deep (CX2-1): 4^16 leaves at no offset. spirv-val refuses the overlaps; the
+; parent's re-check meets it only as words a child vouched for, and refuses it by the
+; type walks' visit cap.
+OpCapability Shader
+%glsl = OpExtInstImport "GLSL.std.450"
+OpMemoryModel Logical GLSL450
+OpEntryPoint Fragment %main "main" %o %pc
+OpExecutionMode %main OriginUpperLeft
+OpDecorate %o Location 0
+OpDecorate %s15 Block
+OpMemberDecorate %s0 0 Offset 0
+OpMemberDecorate %s0 1 Offset 0
+OpMemberDecorate %s0 2 Offset 0
+OpMemberDecorate %s0 3 Offset 0
+OpMemberDecorate %s1 0 Offset 0
+OpMemberDecorate %s1 1 Offset 0
+OpMemberDecorate %s1 2 Offset 0
+OpMemberDecorate %s1 3 Offset 0
+OpMemberDecorate %s2 0 Offset 0
+OpMemberDecorate %s2 1 Offset 0
+OpMemberDecorate %s2 2 Offset 0
+OpMemberDecorate %s2 3 Offset 0
+OpMemberDecorate %s3 0 Offset 0
+OpMemberDecorate %s3 1 Offset 0
+OpMemberDecorate %s3 2 Offset 0
+OpMemberDecorate %s3 3 Offset 0
+OpMemberDecorate %s4 0 Offset 0
+OpMemberDecorate %s4 1 Offset 0
+OpMemberDecorate %s4 2 Offset 0
+OpMemberDecorate %s4 3 Offset 0
+OpMemberDecorate %s5 0 Offset 0
+OpMemberDecorate %s5 1 Offset 0
+OpMemberDecorate %s5 2 Offset 0
+OpMemberDecorate %s5 3 Offset 0
+OpMemberDecorate %s6 0 Offset 0
+OpMemberDecorate %s6 1 Offset 0
+OpMemberDecorate %s6 2 Offset 0
+OpMemberDecorate %s6 3 Offset 0
+OpMemberDecorate %s7 0 Offset 0
+OpMemberDecorate %s7 1 Offset 0
+OpMemberDecorate %s7 2 Offset 0
+OpMemberDecorate %s7 3 Offset 0
+OpMemberDecorate %s8 0 Offset 0
+OpMemberDecorate %s8 1 Offset 0
+OpMemberDecorate %s8 2 Offset 0
+OpMemberDecorate %s8 3 Offset 0
+OpMemberDecorate %s9 0 Offset 0
+OpMemberDecorate %s9 1 Offset 0
+OpMemberDecorate %s9 2 Offset 0
+OpMemberDecorate %s9 3 Offset 0
+OpMemberDecorate %s10 0 Offset 0
+OpMemberDecorate %s10 1 Offset 0
+OpMemberDecorate %s10 2 Offset 0
+OpMemberDecorate %s10 3 Offset 0
+OpMemberDecorate %s11 0 Offset 0
+OpMemberDecorate %s11 1 Offset 0
+OpMemberDecorate %s11 2 Offset 0
+OpMemberDecorate %s11 3 Offset 0
+OpMemberDecorate %s12 0 Offset 0
+OpMemberDecorate %s12 1 Offset 0
+OpMemberDecorate %s12 2 Offset 0
+OpMemberDecorate %s12 3 Offset 0
+OpMemberDecorate %s13 0 Offset 0
+OpMemberDecorate %s13 1 Offset 0
+OpMemberDecorate %s13 2 Offset 0
+OpMemberDecorate %s13 3 Offset 0
+OpMemberDecorate %s14 0 Offset 0
+OpMemberDecorate %s14 1 Offset 0
+OpMemberDecorate %s14 2 Offset 0
+OpMemberDecorate %s14 3 Offset 0
+OpMemberDecorate %s15 0 Offset 0
+OpMemberDecorate %s15 1 Offset 0
+OpMemberDecorate %s15 2 Offset 0
+OpMemberDecorate %s15 3 Offset 0
+%void = OpTypeVoid
+%fn = OpTypeFunction %void
+%float = OpTypeFloat 32
+%v4 = OpTypeVector %float 4
+%int = OpTypeInt 32 1
+%c0 = OpConstant %int 0
+%s0 = OpTypeStruct %float %float %float %float
+%s1 = OpTypeStruct %s0 %s0 %s0 %s0
+%s2 = OpTypeStruct %s1 %s1 %s1 %s1
+%s3 = OpTypeStruct %s2 %s2 %s2 %s2
+%s4 = OpTypeStruct %s3 %s3 %s3 %s3
+%s5 = OpTypeStruct %s4 %s4 %s4 %s4
+%s6 = OpTypeStruct %s5 %s5 %s5 %s5
+%s7 = OpTypeStruct %s6 %s6 %s6 %s6
+%s8 = OpTypeStruct %s7 %s7 %s7 %s7
+%s9 = OpTypeStruct %s8 %s8 %s8 %s8
+%s10 = OpTypeStruct %s9 %s9 %s9 %s9
+%s11 = OpTypeStruct %s10 %s10 %s10 %s10
+%s12 = OpTypeStruct %s11 %s11 %s11 %s11
+%s13 = OpTypeStruct %s12 %s12 %s12 %s12
+%s14 = OpTypeStruct %s13 %s13 %s13 %s13
+%s15 = OpTypeStruct %s14 %s14 %s14 %s14
+%ppc = OpTypePointer PushConstant %s15
+%pc = OpVariable %ppc PushConstant
+%pf = OpTypePointer PushConstant %float
+%po = OpTypePointer Output %v4
+%o = OpVariable %po Output
+%main = OpFunction %void None %fn
+%entry = OpLabel
+%ptr = OpAccessChain %pf %pc %c0 %c0 %c0 %c0 %c0 %c0 %c0 %c0 %c0 %c0 %c0 %c0 %c0 %c0 %c0 %c0
+%x = OpLoad %float %ptr
+%v = OpCompositeConstruct %v4 %x %x %x %x
+OpStore %o %v
+OpReturn
+OpFunctionEnd

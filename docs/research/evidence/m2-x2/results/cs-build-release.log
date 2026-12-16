@@ -1,0 +1,9 @@
+  Koke.Policy.Wire -> ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Wire/bin/Release/net10.0/Koke.Policy.Wire.dll
+  Koke.Policy.Host -> ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Host/bin/Release/net10.0/Koke.Policy.Host.dll
+  Koke.Policy.Tests -> ~/git/kokeWM/target/m2-x2/cs/Koke.Policy.Tests/bin/Release/net10.0/Koke.Policy.Tests.dll
+
+Build succeeded.
+    0 Warning(s)
+    0 Error(s)
+
+Time Elapsed 00:00:08.57

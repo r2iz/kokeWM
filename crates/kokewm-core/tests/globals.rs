@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The globals kokeWM advertises, as clients see them.
+
+use std::error::Error;
+
+use kokewm_core::testkit::fixture::Fixture;
+use smithay::backend::allocator::{Fourcc, Modifier};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+#[test]
+fn globals_satisfy_foot_and_gtk4_requirements() -> TestResult {
+    let mut fixture = Fixture::new()?;
+    let mut client = fixture.connect()?;
+
+    for (interface, min_version) in [
+        ("wl_compositor", 4),
+        ("wl_subcompositor", 1),
+        ("wl_shm", 1),
+        ("xdg_wm_base", 1),
+        ("wl_seat", 5),
+        ("wl_data_device_manager", 3),
+        ("wl_output", 1),
+        ("zxdg_output_manager_v1", 1),
+        ("zwp_linux_dmabuf_v1", 4),
+        ("wp_fractional_scale_manager_v1", 1),
+        ("wp_viewporter", 1),
+    ] {
+        let version = client
+            .global_version(interface)
+            .ok_or_else(|| format!("{interface} is not advertised"))?;
+        assert!(version >= min_version, "{interface} v{version}");
+    }
+    assert_eq!(
+        client.global_version("wl_compositor"),
+        Some(6),
+        "preferred_buffer_scale and preferred_buffer_transform (m2-plan A13)"
+    );
+
+    assert_eq!(
+        client.seat_capabilities(),
+        Some(3),
+        "the seat has a pointer (1) and a keyboard (2)"
+    );
+    client.create_data_device()?;
+    fixture.roundtrip(&mut client)?;
+    Ok(())
+}
+
+#[test]
+fn dmabuf_feedback_has_no_scanout_tranche_and_has_xrgb8888() -> TestResult {
+    let mut fixture = Fixture::new()?;
+    let mut client = fixture.connect()?;
+
+    client.request_dmabuf_feedback()?;
+    fixture.roundtrip(&mut client)?;
+
+    let feedback = client.dmabuf_feedback().ok_or("no dmabuf feedback")?;
+    assert_eq!(feedback.main_device, fixture.dmabuf_main_device());
+    assert!(!feedback.tranches.is_empty());
+    for tranche in &feedback.tranches {
+        assert!(!tranche.scanout, "{tranche:?}");
+        assert_eq!(tranche.target_device, feedback.main_device);
+    }
+    let xrgb8888_linear = (Fourcc::Xrgb8888 as u32, u64::from(Modifier::Linear));
+    assert!(
+        feedback
+            .tranches
+            .iter()
+            .any(|t| t.formats.contains(&xrgb8888_linear)),
+        "{feedback:?}"
+    );
+    Ok(())
+}

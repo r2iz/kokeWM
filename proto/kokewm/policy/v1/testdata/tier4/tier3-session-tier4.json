@@ -1,0 +1,174 @@
+{
+ "about": "Sample 10 (m7-stage4-freeze 4): a session of version 3 sends a Commands of a DeclareEffect, a UiDeclare and a SetAnimationRules of an OPEN rule, then one of a rule that names a declared effect (user_effect), then a DeclareShader (wave G's part, a SPIR-V header alone): kokeWM refuses the version 4 commands whole as of a later version (warned once a kind; no DeclarationsRefused), takes the UiDeclare, and drops the DeclareShader (warned once); the session goes on. The C# host sends none of them in version 3 (TierGate).",
+ "direction": "from_policy",
+ "version": 3,
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "declareEffect": {
+       "id": {
+        "value": 1
+       },
+       "body": {
+        "kinds": [
+         "EFFECT_KIND_OPEN",
+         "EFFECT_KIND_CLOSE"
+        ],
+        "cases": [
+         {
+          "start": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "start": "EFFECT_SYMBOL_SHOWING"
+            },
+            {
+             "start": "EFFECT_SYMBOL_DURATION"
+            },
+            {
+             "config": "animations.open.duration_ms"
+            }
+           ]
+          },
+          "values": [
+           {
+            "channel": {
+             "look": "EFFECT_LOOK_ALPHA"
+            },
+            "from": 0,
+            "to": 1,
+            "precision": "EFFECT_PRECISION_FRACTION",
+            "animationFromTrigger": {
+             "none": {}
+            }
+           }
+          ],
+          "frame": {
+           "code": "S0lSMQ==",
+           "inputs": [
+            {
+             "driven": 0
+            },
+            {
+             "frame": "FRAME_SYMBOL_TIME"
+            },
+            {
+             "startOutput": 0
+            }
+           ]
+          },
+          "outputs": [
+           "EFFECT_OUTPUT_ALPHA"
+          ]
+         }
+        ],
+        "input": "EFFECT_INPUT_WINDOW"
+       }
+      }
+     },
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "revision": 1,
+       "decoration": {
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "content": {
+            "clientArea": {}
+           }
+          }
+         ]
+        }
+       }
+      }
+     },
+     {
+      "setAnimationRules": {
+       "rules": [
+        {
+         "trigger": "ANIMATION_TRIGGER_OPEN",
+         "spec": {
+          "effect": "EFFECT_FADE",
+          "durationMs": 200
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "commands": {
+    "commands": [
+     {
+      "setAnimationRules": {
+       "rules": [
+        {
+         "trigger": "ANIMATION_TRIGGER_CLOSE",
+         "spec": {
+          "effect": "EFFECT_FADE",
+          "durationMs": 200,
+          "userEffect": {
+           "value": 1
+          }
+         }
+        }
+       ]
+      }
+     }
+    ]
+   }
+  },
+  {
+   "declareShader": {
+    "key": "lFroZyK01WscKc5bv/jBgQP7Z3YoPq2d5HJyhICaOLQ=",
+    "abi": 1,
+    "kind": "SHADER_KIND_WINDOW_PLANE",
+    "spirv": "AwIjBwAGAQAAAAAACAAAAAAAAAA="
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "rejected": [
+    {
+     "index": 0,
+     "why": "NotInVersion"
+    },
+    {
+     "index": 2,
+     "why": "NotInVersion"
+    }
+   ],
+   "ui_slots": 1,
+   "effects": []
+  },
+  {
+   "read": "commands",
+   "rejected": [
+    {
+     "index": 0,
+     "why": "NotInVersion"
+    }
+   ],
+   "effects": []
+  },
+  {
+   "read": "dropped",
+   "needs": 4
+  }
+ ]
+}

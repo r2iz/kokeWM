@@ -1,0 +1,16 @@
+== held: sway pid 3987625 socket ~/git/kokeWM/target/m2-x3/sb-held/run/wayland-1
+fcitx5 pid 3987670
+pid 3987670: 5 connected unix sockets, 1 of them to sway
+  local * 450446240 peer 450436214  <- sway
+  local @ccbedb0a96ac6c75/bus/fcitx5/ 450446243 peer 450457973
+  local @8903db62e0d07e26/bus/fcitx5/ 450464962 peer 450465923
+  local @479cec1fc142ad07/bus/fcitx5/ 450446242 peer 450457971
+  local @ab88b0282f51504f/bus/fcitx5/user 450446241 peer 450457967
+killing fcitx5 3987670 at 15:57:54.818365692
+typed (held):
+a
+e
+b
+xxxxxxxxxxc
+xxxxxxxxxxxxxd
+target/m2-x3/run.sh: 1 行: 3987670 強制終了               setsid env -i "${fenv[@]}" WAYLAND_DISPLAY="$sock" "${cmd[@]}" > "$out/$name.fcitx5.out" 2> "$out/$name.fcitx5.log" < /dev/null

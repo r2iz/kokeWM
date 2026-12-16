@@ -1,0 +1,244 @@
+{
+ "about": "Sample 8 (m7-stage4-freeze 4; wave G's KS): kokeWM's refusals of a shader to a session of version 4: ShaderRejected for each reason of its checks (1.5's refusal table: kept per key), then a DeclarationsRefused of the wire's refusals naming the key (SHADER, INVALID: the same bytes again, the same refusal; SHADER, BUDGET: for now, sent again with the next generation) and a UI fill's unknown shader (UNKNOWN_SHADER: the SDK sends it again). The host reads each as the SDK's event (Event.ShaderRejected; RefusedDeclaration.Shader) and forgets the keys of BUDGET and UNKNOWN_SHADER. A session of version 3 is sent none of them (tier::outgoing).",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "event": {
+    "shaderRejected": {
+     "key": "lFroZyK01WscKc5bv/jBgQP7Z3YoPq2d5HJyhICaOLQ=",
+     "reason": "SHADER_REJECTION_FORM"
+    }
+   }
+  },
+  {
+   "event": {
+    "shaderRejected": {
+     "key": "lFroZyK01WscKc5bv/jBgQP7Z3YoPq2d5HJyhICaOLQ=",
+     "reason": "SHADER_REJECTION_INVALID"
+    }
+   }
+  },
+  {
+   "event": {
+    "shaderRejected": {
+     "key": "lFroZyK01WscKc5bv/jBgQP7Z3YoPq2d5HJyhICaOLQ=",
+     "reason": "SHADER_REJECTION_LOOP",
+     "log": "a loop is left after the unrolling"
+    }
+   }
+  },
+  {
+   "event": {
+    "shaderRejected": {
+     "key": "lFroZyK01WscKc5bv/jBgQP7Z3YoPq2d5HJyhICaOLQ=",
+     "reason": "SHADER_REJECTION_LIMIT",
+     "log": "4288 instructions, past 4096"
+    }
+   }
+  },
+  {
+   "event": {
+    "shaderRejected": {
+     "key": "lFroZyK01WscKc5bv/jBgQP7Z3YoPq2d5HJyhICaOLQ=",
+     "reason": "SHADER_REJECTION_INTERFACE"
+    }
+   }
+  },
+  {
+   "event": {
+    "shaderRejected": {
+     "key": "lFroZyK01WscKc5bv/jBgQP7Z3YoPq2d5HJyhICaOLQ=",
+     "reason": "SHADER_REJECTION_UNROLL_BUDGET",
+     "log": "the checker ran past its CPU time"
+    }
+   }
+  },
+  {
+   "event": {
+    "shaderRejected": {
+     "key": "lFroZyK01WscKc5bv/jBgQP7Z3YoPq2d5HJyhICaOLQ=",
+     "reason": "SHADER_REJECTION_COMPILE_BUDGET"
+    }
+   }
+  },
+  {
+   "event": {
+    "shaderRejected": {
+     "key": "lFroZyK01WscKc5bv/jBgQP7Z3YoPq2d5HJyhICaOLQ=",
+     "reason": "SHADER_REJECTION_NO_TOOLS"
+    }
+   }
+  },
+  {
+   "event": {
+    "shaderRejected": {
+     "key": "lFroZyK01WscKc5bv/jBgQP7Z3YoPq2d5HJyhICaOLQ=",
+     "reason": "SHADER_REJECTION_DRIVER"
+    }
+   }
+  },
+  {
+   "event": {
+    "shaderRejected": {
+     "key": "lFroZyK01WscKc5bv/jBgQP7Z3YoPq2d5HJyhICaOLQ=",
+     "reason": "SHADER_REJECTION_QUARANTINED"
+    }
+   }
+  },
+  {
+   "event": {
+    "declarationsRefused": {
+     "declarations": [
+      {
+       "kind": "DECLARATION_KIND_SHADER",
+       "detail": "a key that is not the hash of its ABI, kind and words",
+       "reason": "DECLARATION_REFUSAL_INVALID",
+       "shader": "lFroZyK01WscKc5bv/jBgQP7Z3YoPq2d5HJyhICaOLQ="
+      },
+      {
+       "kind": "DECLARATION_KIND_SHADER",
+       "detail": "past the 64 shaders of the connection",
+       "reason": "DECLARATION_REFUSAL_BUDGET",
+       "shader": "lFroZyK01WscKc5bv/jBgQP7Z3YoPq2d5HJyhICaOLQ="
+      },
+      {
+       "kind": "DECLARATION_KIND_UI",
+       "index": 2,
+       "detail": "a shader fill of a shader kokeWM was not sent",
+       "reason": "DECLARATION_REFUSAL_UNKNOWN_SHADER",
+       "slot": {
+        "value": 1
+       },
+       "shader": "lFroZyK01WscKc5bv/jBgQP7Z3YoPq2d5HJyhICaOLQ="
+      }
+     ]
+    }
+   }
+  }
+ ],
+ "expect": [
+  {
+   "event": {
+    "shader_rejected": {
+     "reason": "FORM",
+     "key": true,
+     "log": ""
+    }
+   }
+  },
+  {
+   "event": {
+    "shader_rejected": {
+     "reason": "INVALID",
+     "key": true,
+     "log": ""
+    }
+   }
+  },
+  {
+   "event": {
+    "shader_rejected": {
+     "reason": "LOOP",
+     "key": true,
+     "log": "a loop is left after the unrolling"
+    }
+   }
+  },
+  {
+   "event": {
+    "shader_rejected": {
+     "reason": "LIMIT",
+     "key": true,
+     "log": "4288 instructions, past 4096"
+    }
+   }
+  },
+  {
+   "event": {
+    "shader_rejected": {
+     "reason": "INTERFACE",
+     "key": true,
+     "log": ""
+    }
+   }
+  },
+  {
+   "event": {
+    "shader_rejected": {
+     "reason": "UNROLL_BUDGET",
+     "key": true,
+     "log": "the checker ran past its CPU time"
+    }
+   }
+  },
+  {
+   "event": {
+    "shader_rejected": {
+     "reason": "COMPILE_BUDGET",
+     "key": true,
+     "log": ""
+    }
+   }
+  },
+  {
+   "event": {
+    "shader_rejected": {
+     "reason": "NO_TOOLS",
+     "key": true,
+     "log": ""
+    }
+   }
+  },
+  {
+   "event": {
+    "shader_rejected": {
+     "reason": "DRIVER",
+     "key": true,
+     "log": ""
+    }
+   }
+  },
+  {
+   "event": {
+    "shader_rejected": {
+     "reason": "QUARANTINED",
+     "key": true,
+     "log": ""
+    }
+   }
+  },
+  {
+   "event": {
+    "declarations_refused": [
+     {
+      "kind": "SHADER",
+      "reason": "INVALID",
+      "index": 0,
+      "slot": null,
+      "declared_id": null,
+      "image": false,
+      "shader": true
+     },
+     {
+      "kind": "SHADER",
+      "reason": "BUDGET",
+      "index": 0,
+      "slot": null,
+      "declared_id": null,
+      "image": false,
+      "shader": true
+     },
+     {
+      "kind": "UI",
+      "reason": "UNKNOWN_SHADER",
+      "index": 2,
+      "slot": 1,
+      "declared_id": null,
+      "image": false,
+      "shader": true
+     }
+    ]
+   }
+  }
+ ]
+}

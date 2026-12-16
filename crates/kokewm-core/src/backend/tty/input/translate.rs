@@ -1,0 +1,1000 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! libinput's events, as Smithay's input backend hands them over, as kokeWM's own
+//! [`InputEvent`]s (m2-plan 3.1, 4.10). Pure: generic over Smithay's [`InputBackend`], so
+//! that the tests translate a fake backend's events.
+//!
+//! - A key or a button is translated on the seat's first press and its last release
+//!   (libinput's seat counts): two keyboards that hold the same key, or two pointers that
+//!   hold the same button, make one press and one release.
+//! - Relative motion keeps libinput's accelerated and unaccelerated deltas, which are in
+//!   logical pixels; an absolute position (a tablet as a pointer, a virtual machine's
+//!   pointer) spans the [`AbsoluteSpace`] the app gives (the whole layout of the outputs, on
+//!   the TTY), and is dropped without one.
+//! - A scroll carries its value per axis and, from a wheel, its clicks times 120; a
+//!   finger's (or a continuous device's) scroll of 0 stops that axis (kinetic scrolling).
+//! - The devices get ids as they are added (never reused), which [`Translator`] keeps with
+//!   what each can do until it is removed. Touch, tablets and switches are not translated.
+
+use koke_geom::{OutputLogical, Point, Rect};
+use smithay::backend::input::{
+    AbsolutePositionEvent, Axis, AxisSource as SmithayAxisSource, ButtonState, Device,
+    DeviceCapability, Event, GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent,
+    GestureSwipeUpdateEvent, InputBackend, InputEvent as BackendEvent, KeyState, KeyboardKeyEvent,
+    PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+};
+
+use crate::input::{
+    AxisFrame, AxisSource, DeviceId, DeviceInfo, GestureEvent, InputEvent, KeySource, OutputId,
+};
+
+/// Where absolute positions go: the device's whole area spans `area`, which is relative to
+/// `output`'s origin (it may reach past that output: the layout of every output).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct AbsoluteSpace {
+    pub(crate) output: OutputId,
+    pub(crate) area: Rect<i32, OutputLogical>,
+}
+
+/// A pointer button's event that knows how many devices of the seat hold its button after
+/// it (libinput's seat button count, which Smithay's event does not carry).
+pub(crate) trait SeatButtonCount {
+    /// The devices of the seat that hold the event's button after it.
+    fn seat_count(&self) -> u32;
+}
+
+/// One device while it is plugged in.
+#[derive(Debug)]
+struct Plugged<D> {
+    device: D,
+    info: DeviceInfo,
+}
+
+/// Translates a backend's input events, and knows its devices by the ids it gave them.
+#[derive(Debug)]
+pub(crate) struct Translator<D> {
+    devices: Vec<Plugged<D>>,
+    /// The id the next device gets.
+    next: u64,
+}
+
+impl<D> Default for Translator<D> {
+    fn default() -> Self {
+        Self {
+            devices: Vec::new(),
+            next: 0,
+        }
+    }
+}
+
+impl<D: Device> Translator<D> {
+    /// `event` as kokeWM's event, if kokeWM takes it; absolute positions span `absolute`.
+    pub(crate) fn translate<B: InputBackend<Device = D>>(
+        &mut self,
+        event: BackendEvent<B>,
+        absolute: Option<AbsoluteSpace>,
+    ) -> Option<InputEvent>
+    where
+        B::PointerButtonEvent: SeatButtonCount,
+    {
+        Some(match event {
+            BackendEvent::DeviceAdded { device } => InputEvent::DeviceAdded(self.added(device)),
+            BackendEvent::DeviceRemoved { device } => {
+                InputEvent::DeviceRemoved(self.removed(&device)?)
+            }
+            BackendEvent::Keyboard { event } => {
+                let pressed = event.state() == KeyState::Pressed;
+                // The seat holds the key on 1 keyboard after its first press, and on none
+                // after its last release.
+                if event.count() != u32::from(pressed) {
+                    return None;
+                }
+                InputEvent::Key {
+                    code: event.key_code(),
+                    pressed,
+                    time_us: event.time().micros(),
+                    source: KeySource::Physical,
+                }
+            }
+            BackendEvent::PointerMotion { event } => InputEvent::PointerMotion {
+                delta: Point::new(event.delta_x(), event.delta_y()),
+                unaccel: Point::new(event.delta_x_unaccel(), event.delta_y_unaccel()),
+                time_us: event.time().micros(),
+            },
+            BackendEvent::PointerMotionAbsolute { event } => {
+                let AbsoluteSpace { output, area } = absolute?;
+                InputEvent::PointerMotionAbsolute {
+                    output,
+                    at: Point::new(
+                        f64::from(area.left()) + event.x_transformed(area.width()),
+                        f64::from(area.top()) + event.y_transformed(area.height()),
+                    ),
+                    time_us: event.time().micros(),
+                }
+            }
+            BackendEvent::PointerButton { event } => {
+                let pressed = event.state() == ButtonState::Pressed;
+                // As for the keys: 1 device holds the button after the seat's first press,
+                // none after its last release.
+                if event.seat_count() != u32::from(pressed) {
+                    return None;
+                }
+                InputEvent::PointerButton {
+                    button: event.button_code(),
+                    pressed,
+                    time_us: event.time().micros(),
+                }
+            }
+            BackendEvent::PointerAxis { event } => InputEvent::PointerAxis(axis_frame(&event)),
+            BackendEvent::GestureSwipeBegin { event } => {
+                InputEvent::Gesture(GestureEvent::SwipeBegin {
+                    fingers: event.fingers(),
+                    time_us: event.time().micros(),
+                })
+            }
+            BackendEvent::GestureSwipeUpdate { event } => {
+                InputEvent::Gesture(GestureEvent::SwipeUpdate {
+                    delta: Point::new(event.delta_x(), event.delta_y()),
+                    time_us: event.time().micros(),
+                })
+            }
+            BackendEvent::GestureSwipeEnd { event } => {
+                InputEvent::Gesture(GestureEvent::SwipeEnd {
+                    cancelled: event.cancelled(),
+                    time_us: event.time().micros(),
+                })
+            }
+            BackendEvent::GesturePinchBegin { event } => {
+                InputEvent::Gesture(GestureEvent::PinchBegin {
+                    fingers: event.fingers(),
+                    time_us: event.time().micros(),
+                })
+            }
+            BackendEvent::GesturePinchUpdate { event } => {
+                InputEvent::Gesture(GestureEvent::PinchUpdate {
+                    delta: Point::new(event.delta_x(), event.delta_y()),
+                    scale: event.scale(),
+                    rotation: event.rotation(),
+                    time_us: event.time().micros(),
+                })
+            }
+            BackendEvent::GesturePinchEnd { event } => {
+                InputEvent::Gesture(GestureEvent::PinchEnd {
+                    cancelled: event.cancelled(),
+                    time_us: event.time().micros(),
+                })
+            }
+            BackendEvent::GestureHoldBegin { event } => {
+                InputEvent::Gesture(GestureEvent::HoldBegin {
+                    fingers: event.fingers(),
+                    time_us: event.time().micros(),
+                })
+            }
+            BackendEvent::GestureHoldEnd { event } => InputEvent::Gesture(GestureEvent::HoldEnd {
+                cancelled: event.cancelled(),
+                time_us: event.time().micros(),
+            }),
+            BackendEvent::TouchDown { .. }
+            | BackendEvent::TouchMotion { .. }
+            | BackendEvent::TouchUp { .. }
+            | BackendEvent::TouchCancel { .. }
+            | BackendEvent::TouchFrame { .. }
+            | BackendEvent::TabletToolAxis { .. }
+            | BackendEvent::TabletToolProximity { .. }
+            | BackendEvent::TabletToolTip { .. }
+            | BackendEvent::TabletToolButton { .. }
+            | BackendEvent::SwitchToggle { .. }
+            | BackendEvent::Special(_) => return None,
+        })
+    }
+
+    /// Gives `device` the next id, and keeps it with what it can do.
+    fn added(&mut self, device: D) -> DeviceInfo {
+        let id = DeviceId(self.next);
+        self.next += 1;
+        let pointer = device.has_capability(DeviceCapability::Pointer);
+        let info = DeviceInfo {
+            id,
+            name: device.name(),
+            keyboard: device.has_capability(DeviceCapability::Keyboard),
+            pointer,
+            // libinput gives touchpads, and only them, the gesture capability.
+            touchpad: pointer && device.has_capability(DeviceCapability::Gesture),
+        };
+        self.devices.push(Plugged {
+            device,
+            info: info.clone(),
+        });
+        info
+    }
+
+    /// Forgets `device`; its id, if it was plugged in.
+    fn removed(&mut self, device: &D) -> Option<DeviceId> {
+        let at = self
+            .devices
+            .iter()
+            .position(|plugged| plugged.device == *device)?;
+        Some(self.devices.remove(at).info.id)
+    }
+
+    /// Device `id`, while it is plugged in.
+    pub(crate) fn device_mut(&mut self, id: DeviceId) -> Option<&mut D> {
+        self.devices
+            .iter_mut()
+            .find(|plugged| plugged.info.id == id)
+            .map(|plugged| &mut plugged.device)
+    }
+
+    /// The devices plugged in, with what each can do, in the order they were added.
+    pub(crate) fn devices_mut(&mut self) -> impl Iterator<Item = (&DeviceInfo, &mut D)> {
+        self.devices
+            .iter_mut()
+            .map(|plugged| (&plugged.info, &mut plugged.device))
+    }
+}
+
+/// One scroll event as a frame of both axes, horizontal first.
+fn axis_frame<B: InputBackend>(event: &impl PointerAxisEvent<B>) -> AxisFrame {
+    let source = match event.source() {
+        SmithayAxisSource::Wheel => AxisSource::Wheel,
+        SmithayAxisSource::Finger => AxisSource::Finger,
+        SmithayAxisSource::Continuous => AxisSource::Continuous,
+        SmithayAxisSource::WheelTilt => AxisSource::WheelTilt,
+    };
+    // Only fingers and continuous devices end a scroll, with a value of 0.
+    let stops = matches!(source, AxisSource::Finger | AxisSource::Continuous);
+    let mut frame = AxisFrame {
+        source,
+        value: [0.0; 2],
+        v120: [0; 2],
+        stop: [false; 2],
+        time_us: event.time().micros(),
+    };
+    for (axis, i) in [(Axis::Horizontal, 0), (Axis::Vertical, 1)] {
+        let amount = event.amount(axis);
+        frame.value[i] = amount.unwrap_or(0.0);
+        frame.stop[i] = stops && amount == Some(0.0);
+        // libinput's v120 are whole numbers; a wheel turns at most a few clicks per event.
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "whole numbers far within i32"
+        )]
+        let v120 = event
+            .amount_v120(axis)
+            .map_or(0, |v120| v120.round() as i32);
+        frame.v120[i] = v120;
+    }
+    frame
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use koke_geom::{OutputLogical, Point, Rect, Size};
+    use smithay::backend::input::{
+        AbsolutePositionEvent, Axis, AxisRelativeDirection, AxisSource as SmithayAxisSource,
+        ButtonState, Device, DeviceCapability, Event, GestureBeginEvent, GestureEndEvent,
+        GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent,
+        GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent,
+        GestureSwipeUpdateEvent, InputBackend, InputEvent as BackendEvent, InputTime, KeyState,
+        KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
+        PointerMotionAbsoluteEvent, PointerMotionEvent, UnusedEvent,
+    };
+
+    use super::{AbsoluteSpace, SeatButtonCount, Translator};
+    use crate::input::{
+        AxisFrame, AxisSource, DeviceId, DeviceInfo, GestureEvent, InputEvent, KeySource, OutputId,
+    };
+
+    /// A device of the fake backend: its name and what it can do.
+    #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+    struct FakeDevice {
+        name: &'static str,
+        capabilities: Vec<FakeCapability>,
+    }
+
+    /// `DeviceCapability` is not `Hash`: the capabilities the tests give a device.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+    enum FakeCapability {
+        Keyboard,
+        Pointer,
+        Gesture,
+    }
+
+    impl Device for FakeDevice {
+        fn id(&self) -> String {
+            self.name.into()
+        }
+
+        fn name(&self) -> String {
+            self.name.into()
+        }
+
+        fn has_capability(&self, capability: DeviceCapability) -> bool {
+            self.capabilities.iter().any(|c| {
+                matches!(
+                    (c, capability),
+                    (FakeCapability::Keyboard, DeviceCapability::Keyboard)
+                        | (FakeCapability::Pointer, DeviceCapability::Pointer)
+                        | (FakeCapability::Gesture, DeviceCapability::Gesture)
+                )
+            })
+        }
+
+        fn usb_id(&self) -> Option<(u32, u32)> {
+            None
+        }
+
+        fn syspath(&self) -> Option<PathBuf> {
+            None
+        }
+    }
+
+    fn keyboard() -> FakeDevice {
+        FakeDevice {
+            name: "a keyboard",
+            capabilities: vec![FakeCapability::Keyboard],
+        }
+    }
+
+    fn mouse() -> FakeDevice {
+        FakeDevice {
+            name: "a mouse",
+            capabilities: vec![FakeCapability::Pointer],
+        }
+    }
+
+    fn touchpad() -> FakeDevice {
+        FakeDevice {
+            name: "a touchpad",
+            capabilities: vec![FakeCapability::Pointer, FakeCapability::Gesture],
+        }
+    }
+
+    /// The fake backend: the events the tests make, of `FakeDevice`s.
+    #[derive(Debug)]
+    struct Fake;
+
+    /// Each fake event's time.
+    const TIME_US: u64 = 123_456;
+
+    macro_rules! fake_event {
+        ($name:ident { $($field:ident: $ty:ty),* $(,)? }) => {
+            #[derive(Debug)]
+            struct $name {
+                $($field: $ty,)*
+            }
+
+            impl Event<Fake> for $name {
+                fn time(&self) -> InputTime {
+                    InputTime::from_micros(TIME_US)
+                }
+
+                fn device(&self) -> FakeDevice {
+                    keyboard()
+                }
+            }
+        };
+    }
+
+    fake_event!(FakeKey {
+        code: u32,
+        pressed: bool,
+        count: u32
+    });
+    fake_event!(FakeMotion {
+        delta: (f64, f64),
+        unaccel: (f64, f64)
+    });
+    fake_event!(FakeAbsolute {
+        fraction: (f64, f64)
+    });
+    fake_event!(FakeButton {
+        code: u32,
+        pressed: bool,
+        count: u32
+    });
+    fake_event!(FakeAxis {
+        source: SmithayAxisSource,
+        amount: [Option<f64>; 2],
+        v120: [Option<f64>; 2],
+    });
+    fake_event!(FakeBegin { fingers: u32 });
+    fake_event!(FakeSwipe { delta: (f64, f64) });
+    fake_event!(FakePinch {
+        delta: (f64, f64),
+        scale: f64,
+        rotation: f64
+    });
+    fake_event!(FakeEnd { cancelled: bool });
+
+    impl KeyboardKeyEvent<Fake> for FakeKey {
+        fn key_code(&self) -> Keycode {
+            Keycode::new(self.code + 8)
+        }
+
+        fn state(&self) -> KeyState {
+            if self.pressed {
+                KeyState::Pressed
+            } else {
+                KeyState::Released
+            }
+        }
+
+        fn count(&self) -> u32 {
+            self.count
+        }
+    }
+
+    impl PointerMotionEvent<Fake> for FakeMotion {
+        fn delta_x(&self) -> f64 {
+            self.delta.0
+        }
+
+        fn delta_y(&self) -> f64 {
+            self.delta.1
+        }
+
+        fn delta_x_unaccel(&self) -> f64 {
+            self.unaccel.0
+        }
+
+        fn delta_y_unaccel(&self) -> f64 {
+            self.unaccel.1
+        }
+    }
+
+    impl AbsolutePositionEvent<Fake> for FakeAbsolute {
+        fn x(&self) -> f64 {
+            self.fraction.0
+        }
+
+        fn y(&self) -> f64 {
+            self.fraction.1
+        }
+
+        fn x_transformed(&self, width: i32) -> f64 {
+            self.fraction.0 * f64::from(width)
+        }
+
+        fn y_transformed(&self, height: i32) -> f64 {
+            self.fraction.1 * f64::from(height)
+        }
+    }
+
+    impl PointerMotionAbsoluteEvent<Fake> for FakeAbsolute {}
+
+    impl PointerButtonEvent<Fake> for FakeButton {
+        fn button_code(&self) -> u32 {
+            self.code
+        }
+
+        fn state(&self) -> ButtonState {
+            if self.pressed {
+                ButtonState::Pressed
+            } else {
+                ButtonState::Released
+            }
+        }
+    }
+
+    impl SeatButtonCount for FakeButton {
+        fn seat_count(&self) -> u32 {
+            self.count
+        }
+    }
+
+    impl PointerAxisEvent<Fake> for FakeAxis {
+        fn amount(&self, axis: Axis) -> Option<f64> {
+            self.amount[index(axis)]
+        }
+
+        fn amount_v120(&self, axis: Axis) -> Option<f64> {
+            self.v120[index(axis)]
+        }
+
+        fn source(&self) -> SmithayAxisSource {
+            self.source
+        }
+
+        fn relative_direction(&self, _axis: Axis) -> AxisRelativeDirection {
+            AxisRelativeDirection::Identical
+        }
+    }
+
+    fn index(axis: Axis) -> usize {
+        match axis {
+            Axis::Horizontal => 0,
+            Axis::Vertical => 1,
+        }
+    }
+
+    impl GestureBeginEvent<Fake> for FakeBegin {
+        fn fingers(&self) -> u32 {
+            self.fingers
+        }
+    }
+
+    impl GestureSwipeBeginEvent<Fake> for FakeBegin {}
+    impl GesturePinchBeginEvent<Fake> for FakeBegin {}
+    impl GestureHoldBeginEvent<Fake> for FakeBegin {}
+
+    impl GestureSwipeUpdateEvent<Fake> for FakeSwipe {
+        fn delta_x(&self) -> f64 {
+            self.delta.0
+        }
+
+        fn delta_y(&self) -> f64 {
+            self.delta.1
+        }
+    }
+
+    impl GesturePinchUpdateEvent<Fake> for FakePinch {
+        fn delta_x(&self) -> f64 {
+            self.delta.0
+        }
+
+        fn delta_y(&self) -> f64 {
+            self.delta.1
+        }
+
+        fn scale(&self) -> f64 {
+            self.scale
+        }
+
+        fn rotation(&self) -> f64 {
+            self.rotation
+        }
+    }
+
+    impl GestureEndEvent<Fake> for FakeEnd {
+        fn cancelled(&self) -> bool {
+            self.cancelled
+        }
+    }
+
+    impl GestureSwipeEndEvent<Fake> for FakeEnd {}
+    impl GesturePinchEndEvent<Fake> for FakeEnd {}
+    impl GestureHoldEndEvent<Fake> for FakeEnd {}
+
+    impl InputBackend for Fake {
+        type Device = FakeDevice;
+        type KeyboardKeyEvent = FakeKey;
+        type PointerAxisEvent = FakeAxis;
+        type PointerButtonEvent = FakeButton;
+        type PointerMotionEvent = FakeMotion;
+        type PointerMotionAbsoluteEvent = FakeAbsolute;
+        type GestureSwipeBeginEvent = FakeBegin;
+        type GestureSwipeUpdateEvent = FakeSwipe;
+        type GestureSwipeEndEvent = FakeEnd;
+        type GesturePinchBeginEvent = FakeBegin;
+        type GesturePinchUpdateEvent = FakePinch;
+        type GesturePinchEndEvent = FakeEnd;
+        type GestureHoldBeginEvent = FakeBegin;
+        type GestureHoldEndEvent = FakeEnd;
+        type TouchDownEvent = UnusedEvent;
+        type TouchUpEvent = UnusedEvent;
+        type TouchMotionEvent = UnusedEvent;
+        type TouchCancelEvent = UnusedEvent;
+        type TouchFrameEvent = UnusedEvent;
+        type TabletToolAxisEvent = UnusedEvent;
+        type TabletToolProximityEvent = UnusedEvent;
+        type TabletToolTipEvent = UnusedEvent;
+        type TabletToolButtonEvent = UnusedEvent;
+        type SwitchToggleEvent = UnusedEvent;
+        type SpecialEvent = ();
+    }
+
+    const OUTPUT: OutputId = OutputId(7);
+
+    fn space() -> AbsoluteSpace {
+        AbsoluteSpace {
+            output: OUTPUT,
+            area: Rect::from_size(Size::new(1280, 720).expect("a size")),
+        }
+    }
+
+    /// `event` translated by a translator without devices, with the absolute space.
+    fn translated(event: BackendEvent<Fake>) -> Option<InputEvent> {
+        Translator::<FakeDevice>::default().translate(event, Some(space()))
+    }
+
+    fn key(code: u32, pressed: bool, count: u32) -> BackendEvent<Fake> {
+        BackendEvent::Keyboard {
+            event: FakeKey {
+                code,
+                pressed,
+                count,
+            },
+        }
+    }
+
+    fn axis(
+        source: SmithayAxisSource,
+        amount: [Option<f64>; 2],
+        v120: [Option<f64>; 2],
+    ) -> BackendEvent<Fake> {
+        BackendEvent::PointerAxis {
+            event: FakeAxis {
+                source,
+                amount,
+                v120,
+            },
+        }
+    }
+
+    fn frame(
+        source: AxisSource,
+        value: [f64; 2],
+        v120: [i32; 2],
+        stop: [bool; 2],
+    ) -> Option<InputEvent> {
+        Some(InputEvent::PointerAxis(AxisFrame {
+            source,
+            value,
+            v120,
+            stop,
+            time_us: TIME_US,
+        }))
+    }
+
+    #[test]
+    fn a_key_is_its_xkb_keycode_on_the_seats_first_press_and_last_release() {
+        let physical = |code: u32, pressed| {
+            Some(InputEvent::Key {
+                code: Keycode::new(code + 8),
+                pressed,
+                time_us: TIME_US,
+                source: KeySource::Physical,
+            })
+        };
+        assert_eq!(translated(key(30, true, 1)), physical(30, true));
+        assert_eq!(translated(key(30, false, 0)), physical(30, false));
+        assert_eq!(
+            translated(key(30, true, 2)),
+            None,
+            "another keyboard holds it already"
+        );
+        assert_eq!(
+            translated(key(30, false, 1)),
+            None,
+            "another keyboard still holds it"
+        );
+    }
+
+    #[test]
+    fn relative_motion_keeps_both_deltas() {
+        let event = BackendEvent::PointerMotion {
+            event: FakeMotion {
+                delta: (3.5, -2.0),
+                unaccel: (1.75, -1.0),
+            },
+        };
+        assert_eq!(
+            translated(event),
+            Some(InputEvent::PointerMotion {
+                delta: Point::new(3.5, -2.0),
+                unaccel: Point::new(1.75, -1.0),
+                time_us: TIME_US,
+            })
+        );
+    }
+
+    #[test]
+    fn an_absolute_position_spans_the_absolute_space_and_is_dropped_without_one() {
+        let event = || BackendEvent::PointerMotionAbsolute {
+            event: FakeAbsolute {
+                fraction: (0.5, 0.25),
+            },
+        };
+        let at: Point<f64, OutputLogical> = Point::new(640.0, 180.0);
+        assert_eq!(
+            translated(event()),
+            Some(InputEvent::PointerMotionAbsolute {
+                output: OUTPUT,
+                at,
+                time_us: TIME_US,
+            })
+        );
+        assert_eq!(
+            Translator::<FakeDevice>::default().translate(event(), None),
+            None
+        );
+    }
+
+    /// M2 B4: on the TTY the space is the layout of every output, which can begin left of
+    /// and above the output the positions are relative to.
+    #[test]
+    fn an_absolute_position_spans_an_area_beyond_its_output() {
+        let event = BackendEvent::<Fake>::PointerMotionAbsolute {
+            event: FakeAbsolute {
+                fraction: (0.5, 0.25),
+            },
+        };
+        let layout = AbsoluteSpace {
+            output: OUTPUT,
+            area: Rect::from_edges(-1920, -360, 3840, 1080).expect("a rectangle"),
+        };
+
+        let translated = Translator::<FakeDevice>::default().translate(event, Some(layout));
+
+        assert_eq!(
+            translated,
+            Some(InputEvent::PointerMotionAbsolute {
+                output: OUTPUT,
+                at: Point::new(960.0, 0.0),
+                time_us: TIME_US,
+            })
+        );
+    }
+
+    #[test]
+    fn a_button_keeps_its_code() {
+        for pressed in [true, false] {
+            let event = BackendEvent::PointerButton {
+                event: FakeButton {
+                    code: 0x111,
+                    pressed,
+                    count: u32::from(pressed),
+                },
+            };
+            assert_eq!(
+                translated(event),
+                Some(InputEvent::PointerButton {
+                    button: 0x111,
+                    pressed,
+                    time_us: TIME_US,
+                })
+            );
+        }
+    }
+
+    /// B4-04: two devices that hold the same button make one press and one release.
+    #[test]
+    fn a_button_is_translated_on_the_seats_first_press_and_last_release() {
+        let button = |pressed, count| BackendEvent::PointerButton {
+            event: FakeButton {
+                code: 0x110,
+                pressed,
+                count,
+            },
+        };
+        let translated_button = |pressed| {
+            Some(InputEvent::PointerButton {
+                button: 0x110,
+                pressed,
+                time_us: TIME_US,
+            })
+        };
+        assert_eq!(translated(button(true, 1)), translated_button(true));
+        assert_eq!(translated(button(false, 0)), translated_button(false));
+        assert_eq!(
+            translated(button(true, 2)),
+            None,
+            "another device holds it already"
+        );
+        assert_eq!(
+            translated(button(false, 1)),
+            None,
+            "another device still holds it"
+        );
+    }
+
+    #[test]
+    fn a_wheels_scroll_has_its_value_and_clicks_on_the_axes_it_names() {
+        assert_eq!(
+            translated(axis(
+                SmithayAxisSource::Wheel,
+                [None, Some(15.0)],
+                [None, Some(120.0)]
+            )),
+            frame(AxisSource::Wheel, [0.0, 15.0], [0, 120], [false, false])
+        );
+        assert_eq!(
+            translated(axis(
+                SmithayAxisSource::WheelTilt,
+                [Some(-7.5), None],
+                [Some(-60.0), None]
+            )),
+            frame(AxisSource::WheelTilt, [-7.5, 0.0], [-60, 0], [false, false]),
+            "a high-resolution wheel's half click"
+        );
+    }
+
+    #[test]
+    fn a_fingers_scroll_of_zero_stops_its_axis() {
+        assert_eq!(
+            translated(axis(
+                SmithayAxisSource::Finger,
+                [Some(1.25), Some(-4.0)],
+                [None, None]
+            )),
+            frame(AxisSource::Finger, [1.25, -4.0], [0, 0], [false, false])
+        );
+        assert_eq!(
+            translated(axis(
+                SmithayAxisSource::Finger,
+                [None, Some(0.0)],
+                [None, None]
+            )),
+            frame(AxisSource::Finger, [0.0, 0.0], [0, 0], [false, true])
+        );
+        assert_eq!(
+            translated(axis(
+                SmithayAxisSource::Continuous,
+                [Some(0.0), Some(2.0)],
+                [None, None]
+            )),
+            frame(AxisSource::Continuous, [0.0, 2.0], [0, 0], [true, false])
+        );
+        assert_eq!(
+            translated(axis(
+                SmithayAxisSource::Wheel,
+                [None, Some(0.0)],
+                [None, Some(0.0)]
+            )),
+            frame(AxisSource::Wheel, [0.0, 0.0], [0, 0], [false, false]),
+            "a wheel never stops"
+        );
+    }
+
+    #[test]
+    fn the_gestures_keep_their_fingers_deltas_and_ends() {
+        let cases: Vec<(BackendEvent<Fake>, GestureEvent)> = vec![
+            (
+                BackendEvent::GestureSwipeBegin {
+                    event: FakeBegin { fingers: 3 },
+                },
+                GestureEvent::SwipeBegin {
+                    fingers: 3,
+                    time_us: TIME_US,
+                },
+            ),
+            (
+                BackendEvent::GestureSwipeUpdate {
+                    event: FakeSwipe { delta: (4.0, -1.0) },
+                },
+                GestureEvent::SwipeUpdate {
+                    delta: Point::new(4.0, -1.0),
+                    time_us: TIME_US,
+                },
+            ),
+            (
+                BackendEvent::GestureSwipeEnd {
+                    event: FakeEnd { cancelled: true },
+                },
+                GestureEvent::SwipeEnd {
+                    cancelled: true,
+                    time_us: TIME_US,
+                },
+            ),
+            (
+                BackendEvent::GesturePinchBegin {
+                    event: FakeBegin { fingers: 2 },
+                },
+                GestureEvent::PinchBegin {
+                    fingers: 2,
+                    time_us: TIME_US,
+                },
+            ),
+            (
+                BackendEvent::GesturePinchUpdate {
+                    event: FakePinch {
+                        delta: (0.5, 0.25),
+                        scale: 1.5,
+                        rotation: -10.0,
+                    },
+                },
+                GestureEvent::PinchUpdate {
+                    delta: Point::new(0.5, 0.25),
+                    scale: 1.5,
+                    rotation: -10.0,
+                    time_us: TIME_US,
+                },
+            ),
+            (
+                BackendEvent::GesturePinchEnd {
+                    event: FakeEnd { cancelled: false },
+                },
+                GestureEvent::PinchEnd {
+                    cancelled: false,
+                    time_us: TIME_US,
+                },
+            ),
+            (
+                BackendEvent::GestureHoldBegin {
+                    event: FakeBegin { fingers: 4 },
+                },
+                GestureEvent::HoldBegin {
+                    fingers: 4,
+                    time_us: TIME_US,
+                },
+            ),
+            (
+                BackendEvent::GestureHoldEnd {
+                    event: FakeEnd { cancelled: true },
+                },
+                GestureEvent::HoldEnd {
+                    cancelled: true,
+                    time_us: TIME_US,
+                },
+            ),
+        ];
+        for (event, gesture) in cases {
+            assert_eq!(translated(event), Some(InputEvent::Gesture(gesture)));
+        }
+    }
+
+    #[test]
+    fn devices_get_new_ids_as_they_come_and_say_what_they_can_do() {
+        let mut translator = Translator::default();
+        let added = |translator: &mut Translator<FakeDevice>, device| {
+            translator.translate::<Fake>(BackendEvent::DeviceAdded { device }, None)
+        };
+
+        assert_eq!(
+            added(&mut translator, keyboard()),
+            Some(InputEvent::DeviceAdded(DeviceInfo {
+                id: DeviceId(0),
+                name: "a keyboard".into(),
+                keyboard: true,
+                pointer: false,
+                touchpad: false,
+            }))
+        );
+        assert_eq!(
+            added(&mut translator, mouse()),
+            Some(InputEvent::DeviceAdded(DeviceInfo {
+                id: DeviceId(1),
+                name: "a mouse".into(),
+                keyboard: false,
+                pointer: true,
+                touchpad: false,
+            }))
+        );
+        assert_eq!(
+            added(&mut translator, touchpad()),
+            Some(InputEvent::DeviceAdded(DeviceInfo {
+                id: DeviceId(2),
+                name: "a touchpad".into(),
+                keyboard: false,
+                pointer: true,
+                touchpad: true,
+            }))
+        );
+        assert_eq!(
+            translator.device_mut(DeviceId(1)).map(|d| d.name),
+            Some("a mouse")
+        );
+
+        assert_eq!(
+            translator.translate::<Fake>(BackendEvent::DeviceRemoved { device: mouse() }, None),
+            Some(InputEvent::DeviceRemoved(DeviceId(1)))
+        );
+        assert!(translator.device_mut(DeviceId(1)).is_none());
+        assert_eq!(
+            translator.translate::<Fake>(BackendEvent::DeviceRemoved { device: mouse() }, None),
+            None,
+            "removed already"
+        );
+        let ids: Vec<DeviceId> = translator.devices_mut().map(|(info, _)| info.id).collect();
+        assert_eq!(ids, [DeviceId(0), DeviceId(2)]);
+
+        assert_eq!(
+            added(&mut translator, mouse()),
+            Some(InputEvent::DeviceAdded(DeviceInfo {
+                id: DeviceId(3),
+                name: "a mouse".into(),
+                keyboard: false,
+                pointer: true,
+                touchpad: false,
+            })),
+            "plugged in again: a new id"
+        );
+    }
+
+    #[test]
+    fn what_kokewm_does_not_take_is_dropped() {
+        assert_eq!(translated(BackendEvent::Special(())), None);
+    }
+}

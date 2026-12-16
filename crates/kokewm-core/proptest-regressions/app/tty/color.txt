@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc db400d9b61d58a0fb4cb634f73f6b6f0b069e7bff024f27626dbe6d656667104 # shrinks to hdr = true, sink = Some(HdrSink { eotfs: 4, max_luminance: Some(0.0), max_frame_average: None, min_luminance: None }), white = None

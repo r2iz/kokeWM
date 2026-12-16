@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# F's combined release measurement and the E4, S3, O1, O2/O3, O4 share measurements (m7-plan 4.11; judgment-log 115.10).
+# date: 2026-11-15 22:40-22:41 JST; tree: 619605d9 (branch m7, F stage 2 integrated); release; one at a time by exact name
+#   under scripts/capped.sh --mem 4G --timeout 1800, each after the user-session wait returned 0; CPU only (no GPU).
+# machine: Intel Core i9-10850K (20 threads), linux 7.3.4, rustc 1.98.1; the user's desktop session beside, no build;
+#   1-minute load average 4.45-5.50 at the starts (not a quiet-time run: J-6105, recorded, not chased).
+# Extracted from the raw logs (kept outside git): each run's test output, blank lines dropped.
+
+# key F1
+# name app::ui::drive::tests::loop_budget::f_combined_main_loop_release
+# start 2026-11-15T22:40:49+09:00
+# loadavg 5.50 5.06 3.61 3/3726 1838077
+test app::ui::drive::tests::loop_budget::f_combined_main_loop_release ... F combined main loop: 761 loops (583 fixture loops with UI work, 583 publications, 0 UI clock exceptions); Seen { built: 8, slid: true, wobbled: 8, on_second: 4, expo_opened: true, expo_closed: true }
+  UI clock: p99 374.999µs, longest 388.657µs, median 220.122µs (583 loops)
+  frame 1: p99 100.511µs, longest 312.415µs, median 44.054µs (761 loops)
+    Map: p99 59.053µs, longest 59.053µs, median 34.719µs (16 loops)
+    Switch: p99 92.728µs, longest 100.511µs, median 45.563µs (120 loops)
+    Wobble: p99 108.337µs, longest 115.515µs, median 57.286µs (152 loops)
+    Stall: p99 101.718µs, longest 312.415µs, median 48.455µs (150 loops)
+    Expo: p99 102.344µs, longest 215.124µs, median 49.55µs (123 loops)
+    Quiet: p99 52.287µs, longest 53.812µs, median 26.849µs (200 loops)
+  frame 1 with the loop's UI work (B9: an output frame against 868µs): p99 492.709µs, longest 563.228µs, median 244.695µs (761 loops); 0 over
+  frame 2: p99 29.113µs, longest 82.852µs, median 14.039µs (761 loops)
+    Map: p99 22.265µs, longest 22.265µs, median 14.103µs (16 loops)
+    Switch: p99 29.737µs, longest 30.636µs, median 14.73µs (120 loops)
+    Wobble: p99 31.207µs, longest 31.918µs, median 18.629µs (152 loops)
+    Stall: p99 23.675µs, longest 25.432µs, median 15.67µs (150 loops)
+    Expo: p99 23.303µs, longest 82.852µs, median 12.451µs (123 loops)
+    Quiet: p99 26.922µs, longest 47.769µs, median 11.949µs (200 loops)
+  frame 2 with the loop's UI work (B9: an output frame against 868µs): p99 479.926µs, longest 536.809µs, median 222.837µs (761 loops); 0 over
+  forced rests: [6, 0] by share, 0 no share counted; 6 in the stall's first loop (its frames Some(240.100492ms) after the previous loop's); out of it (loop, phase, by share, elsewhere): []
+ok
+
+# key F2
+# name app::ui::drive::tests::loop_budget::f_combined_main_loop_release
+# start 2026-11-15T22:40:55+09:00
+# loadavg 4.89 4.94 3.59 1/3721 1839746
+test app::ui::drive::tests::loop_budget::f_combined_main_loop_release ... F combined main loop: 761 loops (583 fixture loops with UI work, 583 publications, 0 UI clock exceptions); Seen { built: 8, slid: true, wobbled: 8, on_second: 4, expo_opened: true, expo_closed: true }
+  UI clock: p99 310.755µs, longest 371.732µs, median 222.726µs (583 loops)
+  frame 1: p99 96.761µs, longest 243.545µs, median 42.692µs (761 loops)
+    Map: p99 66.534µs, longest 66.534µs, median 36.148µs (16 loops)
+    Switch: p99 83.374µs, longest 85.188µs, median 45.326µs (120 loops)
+    Wobble: p99 118.14µs, longest 146.484µs, median 72.625µs (152 loops)
+    Stall: p99 96.215µs, longest 243.545µs, median 38.872µs (150 loops)
+    Expo: p99 100.817µs, longest 199.939µs, median 57.539µs (123 loops)
+    Quiet: p99 44.515µs, longest 51.907µs, median 30.423µs (200 loops)
+  frame 1 with the loop's UI work (B9: an output frame against 868µs): p99 506.049µs, longest 705.641µs, median 247.651µs (761 loops); 0 over
+  frame 2: p99 28.936µs, longest 84.498µs, median 14.415µs (761 loops)
+    Map: p99 31.095µs, longest 31.095µs, median 15.084µs (16 loops)
+    Switch: p99 28.936µs, longest 32.522µs, median 15.12µs (120 loops)
+    Wobble: p99 31.543µs, longest 32.243µs, median 19.749µs (152 loops)
+    Stall: p99 27.27µs, longest 35.644µs, median 16.173µs (150 loops)
+    Expo: p99 25.986µs, longest 84.498µs, median 13.332µs (123 loops)
+    Quiet: p99 19.737µs, longest 21.036µs, median 12.513µs (200 loops)
+  frame 2 with the loop's UI work (B9: an output frame against 868µs): p99 490.076µs, longest 673.983µs, median 228.774µs (761 loops); 0 over
+  forced rests: [6, 0] by share, 0 no share counted; 6 in the stall's first loop (its frames Some(240.056585ms) after the previous loop's); out of it (loop, phase, by share, elsewhere): []
+ok
+
+# key E4
+# name app::effects::declared::measure::the_default_package_in_bursts
+# start 2026-11-15T22:41:01+09:00
+# loadavg 4.58 4.88 3.57 2/3729 1841433
+test app::effects::declared::measure::the_default_package_in_bursts ... effect windows frames median_us p95_us max_us per_window_median_us share_us
+Zoom 1 480 1.4 1.6 19.4 1.40 50
+Zoom 20 480 26.2 28.9 47.4 1.31 50
+Zoom 50 480 68.2 74.5 96.9 1.36 50
+Zap 1 300 1.2 1.3 2.2 1.16 50
+Zap 20 300 21.3 22.2 29.1 1.07 50
+Zap 50 300 56.1 58.6 71.2 1.12 50
+Squeezimize 1 600 1.2 1.3 39.5 1.17 50
+Squeezimize 20 600 23.0 24.1 35.3 1.15 50
+Squeezimize 50 600 60.5 63.5 88.0 1.21 50
+Fade 1 360 1.4 1.7 2.7 1.43 50
+Fade 20 360 26.5 29.7 35.7 1.32 50
+Fade 50 360 69.1 75.8 86.6 1.38 50
+Slide 1 360 1.7 2.0 3.7 1.71 50
+Slide 20 360 31.2 35.9 38.7 1.56 50
+Slide 50 360 80.5 91.7 96.1 1.61 50
+Crossfade 1 360 1.7 2.1 3.8 1.74 50
+Crossfade 20 360 31.6 36.7 41.9 1.58 50
+Crossfade 50 360 82.5 94.1 108.2 1.65 50
+stops 0
+ok
+
+# key S3
+# name fx::meshes::measure::declared_jellies_against_the_share
+# start 2026-11-15T22:41:02+09:00
+# loadavg 4.58 4.88 3.57 2/3725 1843073
+test fx::meshes::measure::declared_jellies_against_the_share ... jelly step_units windows steady_median_us steady_p99_us steady_max_us steady_per_window_us stall_median_us stall_max_us stall_per_window_us share_us
+Jelly4(golden) 798 1 5.9 8.4 9.9 5.89 86.3 126.1 86.3 150
+Jelly4(golden) 798 4 22.7 26.2 33.7 5.66 340.3 375.9 85.1 150
+Jelly4(golden) 798 8 44.9 49.3 80.0 5.62 676.9 702.8 84.6 150
+Jelly8(twin) 3221 1 22.0 22.9 29.9 21.98 334.2 352.0 334.2 150
+Jelly8(twin) 3221 4 87.4 99.6 128.3 21.85 1327.0 1390.6 331.7 150
+Jelly8(twin) 3221 8 174.2 189.0 261.3 21.77 2653.7 2969.8 331.7 150
+jelly windows steady_stops steady_forced_rests stall_stops stall_forced_rests (40 stalls)
+Jelly4(golden) 1 0 0 0 0
+Jelly4(golden) 4 0 0 0 0
+Jelly4(golden) 8 0 0 0 0
+Jelly8(twin) 1 0 0 0 40
+Jelly8(twin) 4 0 0 0 160
+Jelly8(twin) 8 1 0 1 0
+ok
+
+# key S3J
+# name fx::meshes::measure::the_default_wobbly_against_the_share
+# start 2026-11-15T22:41:04+09:00
+# loadavg 4.58 4.88 3.57 3/3718 1844734
+test fx::meshes::measure::the_default_wobbly_against_the_share ... simulation step_units windows steady_median_us steady_p99_us steady_max_us steady_per_window_us stall_median_us stall_max_us stall_per_window_us share_us
+Wobbly(default) 780 1 5.5 6.1 11.2 5.54 81.4 82.6 81.4 150
+Wobbly(default) 780 4 21.9 32.7 42.2 5.48 324.4 376.0 81.1 150
+Wobbly(default) 780 8 43.3 53.5 74.7 5.41 644.4 692.2 80.6 150
+simulation windows steady_stops steady_forced_rests stall_stops stall_forced_rests (40 stalls)
+Wobbly(default) 1 0 0 0 0
+Wobbly(default) 4 0 0 0 104
+Wobbly(default) 8 0 0 0 0
+ok
+
+# key O1
+# name app::overview::declared::measure::declared_modes_against_the_share
+# start 2026-11-15T22:41:04+09:00
+# loadavg 4.58 4.88 3.57 1/3718 1846375
+test app::overview::declared::measure::declared_modes_against_the_share ... expo-like, 12 tiles: items 12 frame program 46 units, expanded 3654; evaluate median 9.09 µs p99 11.62 µs longest 42.85 µs; the watch's sum median 5.19 µs; nodes drawn 12.00 a frame; items reused 0 (share 150 µs)
+switcher-like, 24 windows: items 24 frame program 32 units, expanded 2048; evaluate median 14.69 µs p99 23.62 µs longest 25.50 µs; the watch's sum median 7.42 µs; nodes drawn 24.00 a frame; items reused 0 (share 150 µs)
+cube-like, 4 faces: items 4 frame program 280 units, expanded 17920; evaluate median 3.16 µs p99 5.01 µs longest 8.19 µs; the watch's sum median 1.66 µs; nodes drawn 2.00 a frame; items reused 0 (share 150 µs)
+cube-like, 6 faces: items 6 frame program 280 units, expanded 17920; evaluate median 4.46 µs p99 5.77 µs longest 7.24 µs; the watch's sum median 2.45 µs; nodes drawn 3.00 a frame; items reused 0 (share 150 µs)
+cube-like, 8 faces: items 8 frame program 280 units, expanded 17920; evaluate median 5.78 µs p99 9.88 µs longest 24.91 µs; the watch's sum median 3.23 µs; nodes drawn 4.00 a frame; items reused 0 (share 150 µs)
+ok
+
+# key O23
+# name app::overview_draw::measure::declared_frames_against_the_share
+# start 2026-11-15T22:41:05+09:00
+# loadavg 4.45 4.85 3.57 1/3722 1848020
+test app::overview_draw::measure::declared_frames_against_the_share ... expo-like (sample mode 1), 12 tiles, 24 windows: scene (move on, evaluate, build) median 27.00 µs p99 38.41 µs longest 47.62 µs; elements median 51.51 µs p99 68.05 µs; frame median 78.54 µs p99 101.56 µs longest 166.19 µs; 12.00 nodes and 24.00 thumbnails a frame (share 150 µs)
+cube-like (sample mode 2), 4 faces, 24 windows: scene (move on, evaluate, build) median 12.53 µs p99 13.93 µs longest 18.31 µs; elements median 53.30 µs p99 58.34 µs; frame median 65.83 µs p99 71.18 µs longest 85.28 µs; 3.00 nodes and 0.00 thumbnails a frame (share 150 µs)
+cube-like (sample mode 2), 6 faces, 24 windows: scene (move on, evaluate, build) median 16.19 µs p99 17.94 µs longest 51.28 µs; elements median 61.68 µs p99 68.00 µs; frame median 78.29 µs p99 86.22 µs longest 115.55 µs; 4.51 nodes and 0.00 thumbnails a frame (share 150 µs)
+cube-like (sample mode 2), 8 faces, 24 windows: scene (move on, evaluate, build) median 18.86 µs p99 28.23 µs longest 55.81 µs; elements median 59.53 µs p99 92.61 µs; frame median 78.44 µs p99 121.34 µs longest 152.00 µs; 6.00 nodes and 0.00 thumbnails a frame (share 150 µs)
+ok
+
+# key O4M
+# name app::overview_draw::measure::default_modes_against_the_share
+# start 2026-11-15T22:41:07+09:00
+# loadavg 4.45 4.85 3.57 1/3721 1849663
+test app::overview_draw::measure::default_modes_against_the_share ... default expo (3x3 grid), 1 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 23.10 µs p99 26.30 µs longest 43.42 µs; elements median 52.32 µs p99 60.48 µs; frame median 75.45 µs p99 84.61 µs longest 133.54 µs; 9.00 nodes and 24.00 thumbnails a frame (share 150 µs)
+default cube (3 faces on its row, dragged), 1 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 7.00 µs p99 12.99 µs longest 15.52 µs; elements median 12.38 µs p99 34.83 µs; frame median 19.42 µs p99 47.82 µs longest 54.80 µs; 1.32 nodes and 0.00 thumbnails a frame (share 150 µs)
+default cube (9 faces on its row, dragged), 1 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 15.99 µs p99 25.32 µs longest 28.98 µs; elements median 30.30 µs p99 50.22 µs; frame median 46.32 µs p99 73.85 µs longest 87.78 µs; 2.84 nodes and 0.00 thumbnails a frame (share 150 µs)
+default switcher, 1 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 31.45 µs p99 43.83 µs longest 140.04 µs; elements median 51.56 µs p99 67.25 µs; frame median 83.03 µs p99 103.81 µs longest 235.09 µs; 24.00 nodes and 24.00 thumbnails a frame (share 150 µs)
+default fast switcher (in place), 1 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 4.90 µs p99 6.35 µs longest 10.95 µs; elements median 0.64 µs p99 0.84 µs; frame median 5.55 µs p99 7.16 µs longest 11.84 µs; 0.00 nodes and 0.00 thumbnails a frame (share 150 µs)
+default expo (3x3 grid), 2 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 24.16 µs p99 36.75 µs longest 43.29 µs; elements median 52.84 µs p99 68.38 µs; frame median 77.02 µs p99 102.74 µs longest 124.01 µs; 9.00 nodes and 24.00 thumbnails a frame (share 150 µs)
+default cube (3 faces on its row, dragged), 2 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 7.28 µs p99 10.25 µs longest 14.29 µs; elements median 12.64 µs p99 26.09 µs; frame median 19.99 µs p99 36.39 µs longest 43.55 µs; 1.32 nodes and 0.00 thumbnails a frame (share 150 µs)
+default cube (9 faces on its row, dragged), 2 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 16.18 µs p99 19.69 µs longest 28.06 µs; elements median 30.09 µs p99 39.45 µs; frame median 46.32 µs p99 59.21 µs longest 80.14 µs; 2.84 nodes and 0.00 thumbnails a frame (share 150 µs)
+default switcher, 2 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 31.12 µs p99 36.17 µs longest 41.43 µs; elements median 51.04 µs p99 59.33 µs; frame median 82.20 µs p99 92.11 µs longest 98.57 µs; 24.00 nodes and 24.00 thumbnails a frame (share 150 µs)
+default fast switcher (in place), 2 output(s), 9 groups, 24 windows: scene (move on, evaluate, build) median 4.95 µs p99 6.15 µs longest 8.68 µs; elements median 0.62 µs p99 0.82 µs; frame median 5.57 µs p99 6.89 µs longest 9.73 µs; 0.00 nodes and 0.00 thumbnails a frame (share 150 µs)
+ok
+
+# key O4A
+# name app::overview_draw::measure::alt_tab_to_the_first_frame
+# start 2026-11-15T22:41:08+09:00
+# loadavg 4.45 4.85 3.57 7/3729 1851335
+test app::overview_draw::measure::alt_tab_to_the_first_frame ... Alt+Tab to its first frame, today's Rust switcher: median 23.1 µs p99 38.7 µs longest 45.8 µs (500 rounds, 24 windows, the thumbnails' GPU work aside)
+Alt+Tab to its first frame, default package's: median 75.6 µs p99 107.1 µs longest 126.7 µs (500 rounds, 24 windows, the thumbnails' GPU work aside)
+ok

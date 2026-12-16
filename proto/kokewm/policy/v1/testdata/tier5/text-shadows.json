@@ -1,0 +1,162 @@
+{
+ "about": "Stage 5's text shadows (m8-stage5-freeze 1.1-1.3, 4; the draft of step K1): a decoration whose root's glow (ADD) the title overrides with a drop shadow and an outline (radius 0, spread 1) and a label empties (present and empty: no text shadow; text shadows are inherited), the title's TEXT_SHADOWS animation and its TEXT_SHADOW_MIX binding, then a slot's patch that sets the hover's. Both commands are of version 5; koke-policy takes them (the drawing is W-T's). The summary's \"text_shadows\" are the counts of text shadows of each style that has them, after the batch, node by node depth first and each node's base, hover and pressed style in that order.",
+ "direction": "from_policy",
+ "version": 5,
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "uiDeclare": {
+       "slot": {
+        "value": 1
+       },
+       "decoration": {
+        "insets": {
+         "top": 28,
+         "right": 3,
+         "bottom": 3,
+         "left": 3
+        },
+        "root": {
+         "id": {
+          "value": 1
+         },
+         "children": [
+          {
+           "id": {
+            "value": 2
+           },
+           "role": "UI_ROLE_TITLE",
+           "content": {
+            "text": {
+             "windowTitle": {}
+            }
+           },
+           "style": {
+            "color": 4294967295,
+            "textShadows": {
+             "items": [
+              {
+               "color": 102,
+               "radius": 3,
+               "offsetY": 1
+              },
+              {
+               "color": 255,
+               "spread": 1
+              }
+             ]
+            }
+           },
+           "animations": [
+            {
+             "property": "UI_PROPERTY_TEXT_SHADOWS",
+             "animation": {
+              "spring": {
+               "response": 0.3,
+               "dampingFraction": 1
+              }
+             }
+            }
+           ],
+           "bindings": [
+            {
+             "target": "UI_BIND_TARGET_TEXT_SHADOW_MIX",
+             "source": "UI_INTERACTION_POINTER",
+             "component": "UI_INPUT_COMPONENT_X",
+             "mixTo": 4292280448
+            }
+           ]
+          },
+          {
+           "id": {
+            "value": 3
+           },
+           "content": {
+            "text": {
+             "literal": "x"
+            }
+           },
+           "style": {
+            "textShadows": {}
+           }
+          },
+          {
+           "id": {
+            "value": 4
+           },
+           "content": {
+            "clientArea": {}
+           }
+          }
+         ],
+         "style": {
+          "direction": "UI_DIRECTION_COLUMN",
+          "textShadows": {
+           "items": [
+            {
+             "color": 4294967168,
+             "radius": 8,
+             "blend": "UI_BLEND_ADD"
+            }
+           ]
+          }
+         }
+        }
+       },
+       "revision": 1
+      }
+     },
+     {
+      "uiPatch": {
+       "slot": {
+        "value": 1
+       },
+       "ops": [
+        {
+         "setStyle": {
+          "id": {
+           "value": 2
+          },
+          "state": "UI_STYLE_STATE_HOVER",
+          "style": {
+           "textShadows": {
+            "items": [
+             {
+              "color": 4294967295,
+              "radius": 12,
+              "blend": "UI_BLEND_SCREEN"
+             }
+            ]
+           }
+          }
+         }
+        }
+       ],
+       "revision": 1
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "versions": [
+    5,
+    5
+   ],
+   "refused": [],
+   "rejected": [],
+   "ui_slots": 1,
+   "text_shadows": [
+    1,
+    2,
+    1,
+    0
+   ]
+  }
+ ]
+}

@@ -1,0 +1,6 @@
+kokewm ~/git/kokeWM/target/e2e-subject/debug/kokewm --validation off
+Gles2 host, host period 16.022 ms, max in flight 1
+P2: frame done to commit over 514 frames: min 0.452 ms, p50 0.565 ms, p99 0.909 ms, max 1.219 ms
+  frame done to render over 514 frames: min 0.195 ms, p50 0.265 ms, p99 0.456 ms, max 0.531 ms
+  render to commit over 514 frames: min 0.248 ms, p50 0.300 ms, p99 0.512 ms, max 0.688 ms
+P2 measures 514 of 514 frame dones with work; after the others: 0 exhausted, 0 skipped, 0 bufferless, 0 no attempt

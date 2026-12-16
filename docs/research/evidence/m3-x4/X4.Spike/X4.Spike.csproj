@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Roslyn from nuget.org (the candidate for the host). -->
+  <ItemGroup>
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="[5.9.0]" />
+  </ItemGroup>
+</Project>

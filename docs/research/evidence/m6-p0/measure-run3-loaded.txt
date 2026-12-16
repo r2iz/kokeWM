@@ -1,0 +1,81 @@
+# M6 P0 (1), (2) measurements; LANG=ja_JP.UTF-8
+## (1) one title, calling thread (release)
+fontdb load_system_fonts: 2524 faces, 67.7 ms; FontSystem: 0.1 ms; TitleShaper::new (shapes "Ag": loads Noto Sans): 31.3 ms
+first shape of the title (loads Noto Sans CJK JP): 0.76 ms; width 202.9 logical px; faces: 端 NotoSansCJKjp-Regular k NotoSans-Regular
+scale 1: raster 203x25 (20300 B), cold glyphs 1898.3 µs
+scale 1.5: raster 305x38 (46360 B), cold glyphs 784.5 µs
+scale 1 shape (warm): n 500 median 25.2 µs p99 80.6 µs max 237.3 µs
+scale 1 raster (warm glyphs): n 500 median 18.4 µs p99 96.7 µs max 259.4 µs
+scale 1 shape+raster (warm): n 500 median 44.1 µs p99 166.7 µs max 286.1 µs
+scale 1.5 shape (warm): n 500 median 26.1 µs p99 43.1 µs max 262.0 µs
+scale 1.5 raster (warm glyphs): n 500 median 40.9 µs p99 245.5 µs max 292.3 µs
+scale 1.5 shape+raster (warm): n 500 median 67.5 µs p99 287.1 µs max 322.1 µs
+shape+raster, cold glyphs at a new scale (12 scales 1.05–1.65): n 12 median 728.1 µs p99 1051.9 µs max 1051.9 µs
+glyph cache: 228 entries, 0.06 MiB
+
+## (2) the worker and the main loop (144 Hz ticks)
+### idle loop (baseline)
+main loop busy per iteration: n 2000 median 1.4 µs p99 3.5 µs max 1710.6 µs
+worker setup (fontdb + FontSystem + Noto Sans): 99.2 ms
+### cold: the worker starts, 10 windows × 2 scales at once
+main loop busy per iteration: n 400 median 1.4 µs p99 39.2 µs max 170.1 µs
+increase over the idle loop: p99 +35.7 µs, longest -1540.5 µs (budget 868 µs = 1/8 of 144 Hz)
+results taken 20, 1065948 B
+worker latency (request → done): n 20 median 108978.0 µs p99 125056.1 µs max 125056.1 µs
+latency (request → taken by the loop): n 20 median 111201.1 µs p99 132010.7 µs max 132010.7 µs
+worker time per title: n 20 median 1190.7 µs p99 7231.1 µs max 7231.1 µs
+### every title: 10 windows × 2 scales change every 4th tick, 50 rounds
+main loop busy per iteration: n 400 median 1.7 µs p99 315.8 µs max 336.7 µs
+increase over the idle loop: p99 +312.2 µs, longest -1373.9 µs (budget 868 µs = 1/8 of 144 Hz)
+results taken 1000, 54695992 B
+worker latency (request → done): n 1000 median 1823.2 µs p99 4319.7 µs max 6571.8 µs
+latency (request → taken by the loop): n 1000 median 7046.3 µs p99 13926.2 µs max 13968.3 µs
+worker time per title: n 1000 median 126.8 µs p99 456.9 µs max 2509.0 µs
+### fonts loaded: 2 titles of new faces, then all 20
+main loop busy per iteration: n 200 median 1.4 µs p99 91.4 µs max 116.3 µs
+increase over the idle loop: p99 +87.9 µs, longest -1594.3 µs (budget 868 µs = 1/8 of 144 Hz)
+results taken 24, 1363520 B
+worker latency (request → done): n 24 median 13709.0 µs p99 15463.9 µs max 15463.9 µs
+latency (request → taken by the loop): n 24 median 14012.6 µs p99 20991.3 µs max 20991.3 µs
+worker time per title: n 24 median 208.9 µs p99 4105.2 µs max 4105.2 µs
+### scale change: all windows to 1.25 and 2.0
+main loop busy per iteration: n 200 median 0.9 µs p99 132.3 µs max 257.9 µs
+increase over the idle loop: p99 +128.8 µs, longest -1452.6 µs (budget 868 µs = 1/8 of 144 Hz)
+results taken 20, 1992344 B
+worker latency (request → done): n 20 median 9226.0 µs p99 13985.0 µs max 13985.0 µs
+latency (request → taken by the loop): n 20 median 14002.2 µs p99 20889.5 µs max 20889.5 µs
+worker time per title: n 20 median 826.2 µs p99 1200.7 µs max 1200.7 µs
+worker: setup 87.3 ms, done 1064, skipped (superseded before work) 0, glyph cache 782 entries 0.30 MiB
+memory: heap before 0.00 MiB after the workers stopped 0.11 MiB; VmRSS 7244 kB (RssAnon 1688 kB, RssFile 5556 kB), VmHWM 9204 kB → VmRSS 13820 kB (RssAnon 8072 kB, RssFile 5748 kB), VmHWM 17964 kB
+live worker with 20 rasters kept: heap +2.41 MiB (rasters 1.02 MiB), VmRSS 17636 kB (RssAnon 8080 kB, RssFile 9556 kB), VmHWM 17964 kB
+
+## (2) layout (taffy 0.12.1)
+4096 nodes, fan-out 8, depth 4, wrap true: build: n 30 median 415.5 µs p99 636.6 µs max 636.6 µs
+4096 nodes, fan-out 8, depth 4, wrap true: layout: n 30 median 16379.8 µs p99 16940.0 µs max 16940.0 µs
+4096 nodes, fan-out 8, depth 4, wrap true: relayout after one leaf: n 30 median 1840.9 µs p99 2277.8 µs max 2277.8 µs
+4096 nodes, fan-out 8, depth 4, wrap false: build: n 30 median 399.8 µs p99 470.7 µs max 470.7 µs
+4096 nodes, fan-out 8, depth 4, wrap false: layout: n 30 median 6991.9 µs p99 7525.0 µs max 7525.0 µs
+4096 nodes, fan-out 8, depth 4, wrap false: relayout after one leaf: n 30 median 463.9 µs p99 572.6 µs max 572.6 µs
+4096 nodes, fan-out 4, depth 6, wrap false: build: n 30 median 378.1 µs p99 409.3 µs max 409.3 µs
+4096 nodes, fan-out 4, depth 6, wrap false: layout: n 30 median 9903.0 µs p99 10768.0 µs max 10768.0 µs
+4096 nodes, fan-out 4, depth 6, wrap false: relayout after one leaf: n 30 median 814.0 µs p99 912.3 µs max 912.3 µs
+4096 nodes, fan-out 16, depth 3, wrap false: build: n 30 median 369.0 µs p99 396.4 µs max 396.4 µs
+4096 nodes, fan-out 16, depth 3, wrap false: layout: n 30 median 4824.1 µs p99 5202.6 µs max 5202.6 µs
+4096 nodes, fan-out 16, depth 3, wrap false: relayout after one leaf: n 30 median 314.7 µs p99 361.4 µs max 361.4 µs
+4096 nodes, fan-out 64, depth 2, wrap false: build: n 30 median 324.5 µs p99 348.4 µs max 348.4 µs
+4096 nodes, fan-out 64, depth 2, wrap false: layout: n 30 median 3551.0 µs p99 3685.7 µs max 3685.7 µs
+4096 nodes, fan-out 64, depth 2, wrap false: relayout after one leaf: n 30 median 236.4 µs p99 257.7 µs max 257.7 µs
+4096 nodes, fan-out 4095, depth 1, wrap false: build: n 30 median 307.9 µs p99 323.8 µs max 323.8 µs
+4096 nodes, fan-out 4095, depth 1, wrap false: layout: n 30 median 1583.2 µs p99 1746.1 µs max 1746.1 µs
+4096 nodes, fan-out 4095, depth 1, wrap false: relayout after one leaf: n 30 median 955.2 µs p99 1087.3 µs max 1087.3 µs
+4096 nodes, fan-out 2, depth 12, wrap false: build: n 30 median 395.7 µs p99 466.4 µs max 466.4 µs
+4096 nodes, fan-out 2, depth 12, wrap false: layout: n 30 median 20719.2 µs p99 21940.1 µs max 21940.1 µs
+4096 nodes, fan-out 2, depth 12, wrap false: relayout after one leaf: n 30 median 2366.3 µs p99 2803.2 µs max 2803.2 µs
+### the layout's worst by node count (layout only, median / max of 30)
+64 nodes: fan-out 63 depth 1 wrap false: 22 / 30 µs; fan-out 8 depth 2 wrap false: 60 / 103 µs; fan-out 8 depth 2 wrap true: 65 / 70 µs; fan-out 2 depth 6 wrap false: 147 / 189 µs;
+128 nodes: fan-out 127 depth 1 wrap false: 45 / 51 µs; fan-out 8 depth 3 wrap false: 150 / 224 µs; fan-out 8 depth 3 wrap true: 205 / 231 µs; fan-out 2 depth 7 wrap false: 346 / 364 µs;
+256 nodes: fan-out 255 depth 1 wrap false: 91 / 96 µs; fan-out 8 depth 3 wrap false: 331 / 341 µs; fan-out 8 depth 3 wrap true: 503 / 508 µs; fan-out 2 depth 8 wrap false: 811 / 854 µs;
+512 nodes: fan-out 511 depth 1 wrap false: 187 / 265 µs; fan-out 8 depth 3 wrap false: 697 / 820 µs; fan-out 8 depth 3 wrap true: 1102 / 1138 µs; fan-out 2 depth 9 wrap false: 1864 / 1916 µs;
+1024 nodes: fan-out 1023 depth 1 wrap false: 380 / 390 µs; fan-out 8 depth 4 wrap false: 1421 / 1466 µs; fan-out 8 depth 4 wrap true: 3037 / 3103 µs; fan-out 2 depth 10 wrap false: 4023 / 4848 µs;
+2048 nodes: fan-out 2047 depth 1 wrap false: 779 / 979 µs; fan-out 8 depth 4 wrap false: 3163 / 3365 µs; fan-out 8 depth 4 wrap true: 7238 / 7593 µs; fan-out 2 depth 11 wrap false: 9048 / 9208 µs;
+built-in tree (7 nodes): build + layout: n 500 median 4.9 µs p99 6.7 µs max 17.2 µs

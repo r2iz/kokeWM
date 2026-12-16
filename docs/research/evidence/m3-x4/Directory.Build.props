@@ -1,0 +1,20 @@
+<Project>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseSharedCompilation>false</UseSharedCompilation>
+    <UseAppHost>false</UseAppHost>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RootNamespace>X4</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../src/*.cs" />
+    <Reference Include="Koke.Policy.Sdk" HintPath="../sdk-build/Koke.Policy.Sdk.dll" />
+    <Reference Include="Koke.Policy.Wire" HintPath="../sdk-build/Koke.Policy.Wire.dll" />
+    <Reference Include="Koke.Policy.Default" HintPath="../sdk-build/Koke.Policy.Default.dll" />
+    <Reference Include="Koke.Policy.Host" HintPath="../sdk-build/Koke.Policy.Host.dll" />
+    <Reference Include="Google.Protobuf" HintPath="../sdk-build/Google.Protobuf.dll" />
+  </ItemGroup>
+</Project>

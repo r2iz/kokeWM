@@ -1,0 +1,232 @@
+kokeWM's patch of wayland-backend 0.3.17 as published on crates.io (see README.md).
+Apply from the root of the unpacked wayland-backend-0.3.17.crate: patch -p1 < kokewm.patch
+
+rs: end the connection when the kernel drops file descriptors of a
+message, the client whose request came without its fd, and the peer
+that queues more file descriptors than its messages take
+
+1. When the receiver is at its open-file limit (EMFILE), or a sendmsg
+   carries more file descriptors than the control buffer holds (28),
+   recvmsg delivers the bytes, drops the file descriptors it cannot
+   install and sets MSG_CTRUNC. Socket::rcv_msg did not look at the
+   flags, so the file descriptors queued no longer matched the messages
+   that carry them: a request whose fd was dropped waited for one, took
+   the fd of the next message that carried one, and every later fd
+   stayed shifted by one. rcv_msg now closes the file descriptors that
+   did arrive and fails with FdsLost (an io::Error of kind Other); the
+   stream is not read again. A server posts wl_display.error
+   `implementation` to that client ("the compositor could not receive
+   the file descriptors this client sent ...") and ends it; a client
+   stores FdsLost as its connection's error, as it does any other read
+   error.
+
+2. On Linux and Android the file descriptors of a sendmsg arrive with
+   its first byte, so a complete request whose fd is not queued was sent
+   without one (a dropped one is (1)). The server posted nothing and
+   waited for more data, which handed the request the fd of the client's
+   next request that carries one. It now posts wl_display.error
+   `invalid_method` ("INTERFACE@ID.REQUEST is missing its file
+   descriptor") and ends that client. Elsewhere it waits as before.
+
+3. A BufferedSocket queued every file descriptor it received until a
+   message took it, without a bound: a peer whose sendmsgs carry file
+   descriptors that no message takes (one byte and 28 of them each)
+   filled the receiver's file table, and the kernel then dropped the file
+   descriptors of the receiver's other connections (1).
+   fill_incoming_buffers now closes the queued file descriptors and fails
+   with FdsPastLimit once more than MAX_FDS_QUEUED (1024, as many as
+   libwayland's wl_connection holds in fds_in) wait; the stream is not
+   read again. A server posts wl_display.error `no_memory` to that client
+   ("this client sent more than 1024 file descriptors that no request has
+   taken") and ends it; a client stores FdsPastLimit as its connection's
+   error, as it does any other read error.
+
+--- a/src/rs/server_impl/client.rs
++++ b/src/rs/server_impl/client.rs
+@@ -23,7 +23,7 @@
+ 
+ use crate::rs::{
+     map::{Object, ObjectMap},
+-    socket::{BufferedSocket, Socket},
++    socket::{BufferedSocket, FdsLost, FdsPastLimit, Socket, MAX_FDS_QUEUED},
+     wire::MessageParseError,
+ };
+ 
+@@ -352,16 +352,58 @@
+         }
+         loop {
+             let map = &self.map;
++            let mut header = None;
+             let msg = match self.socket.read_one_message(|id, opcode| {
++                header = Some((id, opcode));
+                 map.find(id)
+                     .and_then(|o| o.interface.requests.get(opcode as usize))
+                     .map(|desc| desc.signature)
+             }) {
+                 Ok(msg) => msg,
++                // On Linux the fds of a sendmsg arrive with its first byte, so a complete
++                // request without its fd was sent without one (MSG_CTRUNC is FdsLost below).
++                // Waiting would hand it the fd of the client's next request that carries one.
++                Err(MessageParseError::MissingFD)
++                    if cfg!(any(target_os = "linux", target_os = "android")) =>
++                {
++                    let request = header
++                        .and_then(|(id, opcode)| {
++                            let object = self.map.find(id)?;
++                            let name = object.interface.requests.get(opcode as usize)?.name;
++                            Some(format!("{}@{id}.{name}", object.interface.name))
++                        })
++                        .unwrap_or_else(|| "a request".into());
++                    self.post_display_error(
++                        DisplayError::InvalidMethod,
++                        CString::new(format!("{request} is missing its file descriptor")).unwrap(),
++                    );
++                    return Err(rustix::io::Errno::PROTO.into());
++                }
+                 Err(MessageParseError::MissingData) | Err(MessageParseError::MissingFD) => {
+                     // need to read more data
+                     if let Err(e) = self.socket.fill_incoming_buffers() {
+-                        if e.kind() != std::io::ErrorKind::WouldBlock {
++                        if FdsLost::is(&e) {
++                            // The fds queued no longer match the requests that carry them.
++                            self.post_display_error(
++                                DisplayError::Implementation,
++                                CString::new(
++                                    "the compositor could not receive the file descriptors this \
++                                     client sent (it is out of file descriptors, or more than 28 \
++                                     were sent at once)",
++                                )
++                                .unwrap(),
++                            );
++                        } else if FdsPastLimit::is(&e) {
++                            // The fds this client sent that no request took are closed.
++                            self.post_display_error(
++                                DisplayError::NoMemory,
++                                CString::new(format!(
++                                    "this client sent more than {MAX_FDS_QUEUED} file \
++                                     descriptors that no request has taken"
++                                ))
++                                .unwrap(),
++                            );
++                        } else if e.kind() != std::io::ErrorKind::WouldBlock {
+                             self.kill(DisconnectReason::ConnectionClosed);
+                         }
+                         return Err(e);
+--- a/src/rs/socket.rs
++++ b/src/rs/socket.rs
+@@ -9,7 +9,7 @@
+ 
+ use rustix::io::retry_on_intr;
+ use rustix::net::{
+-    recvmsg, send, sendmsg, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags,
++    recvmsg, send, sendmsg, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
+     SendAncillaryBuffer, SendAncillaryMessage, SendFlags,
+ };
+ 
+@@ -23,6 +23,60 @@
+ /// Maximum number of bytes that can be sent in a single socket message
+ pub const MAX_BYTES_OUT: usize = 4096;
+ 
++/// The most file descriptors a [`BufferedSocket`] queues for the messages that have not
++/// taken them yet: 1024, as libwayland's `wl_connection` holds in `fds_in`. A peer past it
++/// sends file descriptors that no message takes (every `sendmsg` of one byte can carry
++/// [`MAX_FDS_OUT`]), which would fill the receiver's file table.
++pub const MAX_FDS_QUEUED: usize = 1024;
++
++/// The error of [`BufferedSocket::fill_incoming_buffers`] when more than [`MAX_FDS_QUEUED`]
++/// file descriptors wait for the messages that take them: the queued ones are closed, and the
++/// stream cannot be used any more.
++#[derive(Debug)]
++pub struct FdsPastLimit;
++
++impl std::fmt::Display for FdsPastLimit {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        write!(
++            f,
++            "more than {MAX_FDS_QUEUED} file descriptors were received that no message has taken"
++        )
++    }
++}
++
++impl std::error::Error for FdsPastLimit {}
++
++impl FdsPastLimit {
++    /// Whether `e` is this error.
++    pub fn is(e: &std::io::Error) -> bool {
++        e.get_ref().is_some_and(|inner| inner.is::<FdsPastLimit>())
++    }
++}
++
++/// The error of [`Socket::rcv_msg`] when the kernel dropped file descriptors of the message
++/// it received (`MSG_CTRUNC`): the receiver is at its `RLIMIT_NOFILE` (`EMFILE`), or the sender
++/// sent more than [`MAX_FDS_OUT`] at once.
++#[derive(Debug)]
++pub struct FdsLost;
++
++impl std::fmt::Display for FdsLost {
++    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
++        f.write_str(
++            "the kernel dropped file descriptors of a message (MSG_CTRUNC): the receiver is out \
++             of file descriptors, or more than 28 were sent at once",
++        )
++    }
++}
++
++impl std::error::Error for FdsLost {}
++
++impl FdsLost {
++    /// Whether `e` is this error.
++    pub fn is(e: &std::io::Error) -> bool {
++        e.get_ref().is_some_and(|inner| inner.is::<FdsLost>())
++    }
++}
++
+ /*
+  * Socket
+  */
+@@ -65,7 +119,9 @@
+     ///
+     /// Return the number of bytes received and the number of Fds received.
+     ///
+-    /// Errors with `WouldBlock` is no message is available.
++    /// Errors with `WouldBlock` is no message is available, and with [`FdsLost`] if the kernel
++    /// dropped file descriptors of the message: the stream cannot be used any more then, since
++    /// the file descriptors queued no longer match the messages that carry them.
+     ///
+     /// A single socket message can contain several wayland messages.
+     ///
+@@ -90,6 +146,11 @@
+                 _ => None,
+             })
+             .flatten();
++        if msg.flags.contains(ReturnFlags::CTRUNC) {
++            // The fds that did arrive are closed here.
++            drop(received_fds.collect::<Vec<_>>());
++            return Err(std::io::Error::other(FdsLost));
++        }
+         fds.extend(received_fds);
+         #[cfg(any(target_os = "macos", target_os = "redox"))]
+         for fd in fds.iter() {
+@@ -256,6 +317,10 @@
+ 
+     /// Try to fill the incoming buffers of this socket, to prepare
+     /// a new round of parsing.
++    ///
++    /// Errors with [`FdsPastLimit`] once more than [`MAX_FDS_QUEUED`] file descriptors wait
++    /// for the messages that take them: they are closed, and the stream cannot be used any
++    /// more.
+     pub fn fill_incoming_buffers(&mut self) -> IoResult<()> {
+         // reorganize the buffers
+         self.in_data.move_to_front();
+@@ -264,6 +329,11 @@
+             let bytes = self.in_data.get_writable_storage();
+             self.socket.rcv_msg(bytes, &mut self.in_fds)?
+         };
++        if self.in_fds.len() > MAX_FDS_QUEUED {
++            // Closed at once: the stream is not read again.
++            self.in_fds.clear();
++            return Err(std::io::Error::other(FdsPastLimit));
++        }
+         if in_bytes == 0 {
+             // the other end of the socket was closed
+             return Err(rustix::io::Errno::PIPE.into());

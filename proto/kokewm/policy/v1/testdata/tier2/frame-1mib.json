@@ -1,0 +1,24 @@
+{
+ "about": "A body of exactly 1 MiB is read on both sides; one byte more is refused (TooLarge) and the connection ends. The bytes are made from the recipe (a whole World of `windows` windows, each {id: {index: n}, rect: {width: 640, height: 480}, state: NORMAL, title: `title_bytes` x's}, the last one's title `last_title_bytes` long; serial 1, keyboard owner NONE), not committed.",
+ "direction": "to_policy",
+ "recipe": {
+  "windows": 1924,
+  "title_bytes": 512,
+  "last_title_bytes": [
+   627,
+   628
+  ]
+ },
+ "expect": [
+  {
+   "body_bytes": 1048576,
+   "sha256": "4098c16cedcf32f12404821aff7d6cdb6d1b47cc3c4a3d19093ee13a4c1b9e43",
+   "read": true
+  },
+  {
+   "body_bytes": 1048577,
+   "sha256": "8336fb36c6045a55bb01d53fbf56a04b8f99faec1e14348daebf960fef2fe603",
+   "read": false
+  }
+ ]
+}

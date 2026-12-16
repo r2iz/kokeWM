@@ -1,0 +1,20 @@
+<!-- SPDX-License-Identifier: MIT -->
+<!-- The SDK a policy's source is written against: its public API names none of the contract's
+     wire types (ADR-022 decision 16), which the host maps to and from (Koke.Policy.Host). -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <!-- The decorations' precompute limits and clock, which the tests give their own. -->
+    <InternalsVisibleTo Include="Koke.Policy.Tests" />
+    <!-- The emissions of UiSession, which the host begins and commits around each call. -->
+    <InternalsVisibleTo Include="Koke.Policy.Host" />
+    <!-- The default package's mark and stands_for of its effects (WindowEffect), which a user's
+         policy does not set. -->
+    <InternalsVisibleTo Include="Koke.Policy.Defaults" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- KIR1's op table and weights, koke-ir's own data file (Effects/IrOpTable.cs). -->
+    <EmbeddedResource Include="../../crates/koke-ir/data/kir1-ops.txt" LogicalName="Koke.Policy.Sdk.Effects.kir1-ops.txt" />
+    <!-- The user shader ABI v1's GLSL headers (Shaders/ShaderAbi.cs, Shaders/GlslCompiler.cs). -->
+    <EmbeddedResource Include="Shaders/glsl/*.glsl" LogicalName="Koke.Policy.Sdk.Shaders.glsl.%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

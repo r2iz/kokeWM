@@ -1,0 +1,40 @@
+{
+  "about": "A dialog (a window with a parent in the world) goes over the middle of its parent, or one step into it before it has a size; fractional positions come out the same in both policies. Written for the first stage; played in the second since kokeWM speaks versions 2 and 3 (m6-plan K5): the world's pointer is in the requests that follow it.",
+  "stage": 2,
+  "steps": [
+    {"world": {
+      "serial": 1,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "gimp", "rect": {"x": 2100, "y": 200, "width": 1200, "height": 800}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 1}],
+      "windowFocus": {"index": 1},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"manage": {"pointer": {"x": 3200, "y": 720}, "id": {"index": 2}, "hints": {"appId": "gimp", "parent": {"index": 1}, "size": {"width": 400, "height": 300}, "requested": "WINDOW_STATE_NORMAL"}}, "expect": {"x": 2500, "y": 450, "state": "WINDOW_STATE_NORMAL", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}, "why": "over the middle of its parent"},
+    {"manage": {"pointer": {"x": 3200, "y": 720}, "id": {"index": 3}, "hints": {"appId": "gimp", "parent": {"index": 1}, "requested": "WINDOW_STATE_NORMAL"}}, "expect": {"x": 2132, "y": 232, "state": "WINDOW_STATE_NORMAL", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}, "why": "before it has a size: one step into its parent"},
+    {"manage": {"pointer": {"x": 3200, "y": 720}, "id": {"index": 4}, "hints": {"appId": "gimp", "parent": {"index": 1}, "size": {"width": 1600, "height": 1000}, "requested": "WINDOW_STATE_NORMAL"}}, "expect": {"x": 1900, "y": 100, "state": "WINDOW_STATE_NORMAL", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}, "why": "larger than its parent: centred over it all the same"},
+    {"manage": {"pointer": {"x": 3200, "y": 720}, "id": {"index": 5}, "hints": {"appId": "gimp", "parent": {"index": 9}, "size": {"width": 400, "height": 300}, "requested": "WINDOW_STATE_NORMAL"}}, "expect": {"x": 1920, "y": 30, "state": "WINDOW_STATE_NORMAL", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}, "why": "its parent is not in the world: placed as any new window"},
+    {"world": {
+      "serial": 2,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "gimp", "rect": {"x": 2253.3333333333335, "y": 100.66666666666667, "width": 801.3333333333334, "height": 600.6666666666666}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 1}],
+      "windowFocus": {"index": 1},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }, "why": "the user dragged the parent at scale 1.5: its edges are thirds of a pixel"},
+    {"manage": {"pointer": {"x": 3200, "y": 720}, "id": {"index": 6}, "hints": {"appId": "gimp", "parent": {"index": 1}, "size": {"width": 400, "height": 300}, "requested": "WINDOW_STATE_NORMAL"}}, "expect": {"x": 2454, "y": 251, "state": "WINDOW_STATE_NORMAL", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}},
+    {"manage": {"pointer": {"x": 3200, "y": 720}, "id": {"index": 7}, "hints": {"appId": "gimp", "parent": {"index": 1}, "requested": "WINDOW_STATE_NORMAL"}}, "expect": {"x": 2285.3333333333335, "y": 132.66666666666669, "state": "WINDOW_STATE_NORMAL", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}, "why": "the same doubles on both sides, to the last bit"}
+  ]
+}

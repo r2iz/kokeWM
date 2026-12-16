@@ -1,0 +1,137 @@
+{
+ "about": "Sample 6 (m7-stage4-freeze 4; F stage 1's CONTRACT): the overview's Custom actions in both directions, in the order of a session: kokeWM's Event.overview_custom (the mode, the action, what is chosen: a window, then a group, the output, the declaration's revision, kokeWM's instance and request), each followed by the policy's Commands with the OverviewCommand that answers it (close, then choose) carrying the instance and the request back unchanged (the second request near the top of u32). Each frame is {\"to_policy\": ToPolicy} or {\"from_policy\": FromPolicy}; the .frames hold them in that order. The host reads each custom as the SDK's event, whose Close() and Choose() write the same commands; koke-policy reads the answers in a batch of version 4 and keeps them with its commands (that kokeWM applies one once is the app's L2).",
+ "direction": "both",
+ "frames": [
+  {
+   "to_policy": {
+    "event": {
+     "overviewCustom": {
+      "mode": {
+       "value": 3
+      },
+      "action": 7,
+      "window": {
+       "index": 5,
+       "generation": 2
+      },
+      "output": {
+       "value": 1
+      },
+      "revision": 9,
+      "instance": 41,
+      "request": 1
+     }
+    }
+   }
+  },
+  {
+   "from_policy": {
+    "commands": {
+     "commands": [
+      {
+       "overview": {
+        "mode": {
+         "value": 3
+        },
+        "close": {},
+        "instance": 41,
+        "request": 1
+       }
+      }
+     ]
+    }
+   }
+  },
+  {
+   "to_policy": {
+    "event": {
+     "overviewCustom": {
+      "mode": {
+       "value": 3
+      },
+      "action": 8,
+      "group": {
+       "value": 2
+      },
+      "output": {
+       "value": 1
+      },
+      "revision": 9,
+      "instance": 41,
+      "request": 4294967280
+     }
+    }
+   }
+  },
+  {
+   "from_policy": {
+    "commands": {
+     "commands": [
+      {
+       "overview": {
+        "mode": {
+         "value": 3
+        },
+        "choose": {},
+        "instance": 41,
+        "request": 4294967280
+       }
+      }
+     ]
+    }
+   }
+  }
+ ],
+ "expect": [
+  {
+   "event": {
+    "overview_custom": {
+     "mode": 3,
+     "action": 7,
+     "window": "5.2",
+     "group": null,
+     "output": 1,
+     "revision": 9,
+     "instance": 41,
+     "request": 1
+    }
+   }
+  },
+  {
+   "read": "commands",
+   "overview_commands": [
+    {
+     "mode": 3,
+     "kind": "CLOSE",
+     "instance": 41,
+     "request": 1
+    }
+   ]
+  },
+  {
+   "event": {
+    "overview_custom": {
+     "mode": 3,
+     "action": 8,
+     "window": null,
+     "group": 2,
+     "output": 1,
+     "revision": 9,
+     "instance": 41,
+     "request": 4294967280
+    }
+   }
+  },
+  {
+   "read": "commands",
+   "overview_commands": [
+    {
+     "mode": 3,
+     "kind": "CHOOSE",
+     "instance": 41,
+     "request": 4294967280
+    }
+   ]
+  }
+ ]
+}

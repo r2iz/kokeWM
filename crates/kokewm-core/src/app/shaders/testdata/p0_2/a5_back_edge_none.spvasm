@@ -1,0 +1,518 @@
+; SPDX-License-Identifier: GPL-3.0-or-later
+; SPIR-V
+; Version: 1.6
+; Generator: Google Shaderc over Glslang; 11
+; Bound: 358
+; Schema: 0
+               OpCapability Shader
+               OpCapability ImageQuery
+          %1 = OpExtInstImport "GLSL.std.450"
+               OpMemoryModel Logical GLSL450
+               OpEntryPoint Fragment %main "main" %v_local %pc %koke_window %o %koke_second
+               OpExecutionMode %main OriginUpperLeft
+               OpSource GLSL 450
+               OpSourceExtension "GL_EXT_control_flow_attributes"
+               OpSourceExtension "GL_GOOGLE_cpp_style_line_directive"
+               OpSourceExtension "GL_GOOGLE_include_directive"
+               OpName %main "main"
+               OpName %koke_rounded_rect_vf2_vf4_vf4_ "koke_rounded_rect(vf2;vf4;vf4;"
+               OpName %p "p"
+               OpName %r "r"
+               OpName %radii "radii"
+               OpName %koke_coverage_vf3_ "koke_coverage(vf3;"
+               OpName %d "d"
+               OpName %koke_within_sampled_vf2_ "koke_within_sampled(vf2;"
+               OpName %uv "uv"
+               OpName %KokeIn "KokeIn"
+               OpMemberName %KokeIn 0 "local"
+               OpMemberName %KokeIn 1 "st"
+               OpMemberName %KokeIn 2 "uv"
+               OpName %koke_effect_struct_KokeIn_vf2_vf2_vf21_ "koke_effect(struct-KokeIn-vf2-vf2-vf21;"
+               OpName %k "k"
+               OpName %half_size "half_size"
+               OpName %q "q"
+               OpName %rad "rad"
+               OpName %s "s"
+               OpName %k_0 "k"
+               OpName %len "len"
+               OpName %g "g"
+               OpName %s_0 "s"
+               OpName %v_local "v_local"
+               OpName %a "a"
+               OpName %KokePush "KokePush"
+               OpMemberName %KokePush 0 "corner"
+               OpMemberName %KokePush 1 "drawn"
+               OpMemberName %KokePush 2 "plane"
+               OpMemberName %KokePush 3 "radii"
+               OpMemberName %KokePush 4 "tint"
+               OpMemberName %KokePush 5 "uv_origin"
+               OpMemberName %KokePush 6 "uv_s"
+               OpMemberName %KokePush 7 "uv_t"
+               OpMemberName %KokePush 8 "koke_tpsx"
+               OpMemberName %KokePush 9 "koke_size"
+               OpMemberName %KokePush 10 "p"
+               OpName %pc "pc"
+               OpName %b "b"
+               OpName %c "c"
+               OpName %d_0 "d"
+               OpName %half_texel "half_texel"
+               OpName %koke_window "koke_window"
+               OpName %lo "lo"
+               OpName %hi "hi"
+               OpName %cover "cover"
+               OpName %param "param"
+               OpName %param_0 "param"
+               OpName %param_1 "param"
+               OpName %param_2 "param"
+               OpName %st "st"
+               OpName %k_1 "k"
+               OpName %param_3 "param"
+               OpName %o "o"
+               OpName %param_4 "param"
+               OpName %acc "acc"
+               OpName %i "i"
+               OpName %koke_second "koke_second"
+               OpDecorate %v_local Location 0
+               OpDecorate %_arr_v4float_uint_4 ArrayStride 16
+               OpDecorate %_arr_v4float_uint_4_0 ArrayStride 16
+               OpDecorate %KokePush Block
+               OpMemberDecorate %KokePush 0 Offset 0
+               OpMemberDecorate %KokePush 1 Offset 64
+               OpMemberDecorate %KokePush 2 Offset 80
+               OpMemberDecorate %KokePush 3 Offset 96
+               OpMemberDecorate %KokePush 4 Offset 112
+               OpMemberDecorate %KokePush 5 Offset 128
+               OpMemberDecorate %KokePush 6 Offset 136
+               OpMemberDecorate %KokePush 7 Offset 144
+               OpMemberDecorate %KokePush 8 Offset 160
+               OpMemberDecorate %KokePush 9 Offset 176
+               OpMemberDecorate %KokePush 10 Offset 192
+               OpDecorate %koke_window Binding 0
+               OpDecorate %koke_window DescriptorSet 0
+               OpDecorate %o Location 0
+               OpDecorate %koke_second Binding 1
+               OpDecorate %koke_second DescriptorSet 0
+       %void = OpTypeVoid
+          %3 = OpTypeFunction %void
+      %float = OpTypeFloat 32
+    %v2float = OpTypeVector %float 2
+%_ptr_Function_v2float = OpTypePointer Function %v2float
+    %v4float = OpTypeVector %float 4
+%_ptr_Function_v4float = OpTypePointer Function %v4float
+    %v3float = OpTypeVector %float 3
+         %12 = OpTypeFunction %v3float %_ptr_Function_v2float %_ptr_Function_v4float %_ptr_Function_v4float
+%_ptr_Function_v3float = OpTypePointer Function %v3float
+         %19 = OpTypeFunction %float %_ptr_Function_v3float
+         %23 = OpTypeFunction %v2float %_ptr_Function_v2float
+     %KokeIn = OpTypeStruct %v2float %v2float %v2float
+%_ptr_Function_KokeIn = OpTypePointer Function %KokeIn
+         %29 = OpTypeFunction %v4float %_ptr_Function_KokeIn
+  %float_0_5 = OpConstant %float 0.5
+%_ptr_Function_float = OpTypePointer Function %float
+       %uint = OpTypeInt 32 0
+     %uint_0 = OpConstant %uint 0
+    %float_0 = OpConstant %float 0
+       %bool = OpTypeBool
+     %uint_1 = OpConstant %uint 1
+     %uint_3 = OpConstant %uint 3
+     %uint_2 = OpConstant %uint 2
+   %float_n1 = OpConstant %float -1
+    %float_1 = OpConstant %float 1
+%_ptr_Input_v2float = OpTypePointer Input %v2float
+    %v_local = OpVariable %_ptr_Input_v2float Input
+%float_9_99999972en10 = OpConstant %float 9.99999972e-10
+     %uint_4 = OpConstant %uint 4
+%_arr_v4float_uint_4 = OpTypeArray %v4float %uint_4
+%_arr_v4float_uint_4_0 = OpTypeArray %v4float %uint_4
+   %KokePush = OpTypeStruct %_arr_v4float_uint_4 %v4float %v4float %v4float %v4float %v2float %v2float %v2float %v4float %v4float %_arr_v4float_uint_4_0
+%_ptr_PushConstant_KokePush = OpTypePointer PushConstant %KokePush
+         %pc = OpVariable %_ptr_PushConstant_KokePush PushConstant
+        %int = OpTypeInt 32 1
+      %int_5 = OpConstant %int 5
+%_ptr_PushConstant_v2float = OpTypePointer PushConstant %v2float
+      %int_6 = OpConstant %int 6
+      %int_7 = OpConstant %int 7
+        %218 = OpTypeImage %float 2D 0 0 0 1 Unknown
+        %219 = OpTypeSampledImage %218
+%_ptr_UniformConstant_219 = OpTypePointer UniformConstant %219
+%koke_window = OpVariable %_ptr_UniformConstant_219 UniformConstant
+      %int_0 = OpConstant %int 0
+      %v2int = OpTypeVector %int 2
+      %int_2 = OpConstant %int 2
+      %int_3 = OpConstant %int 3
+%_ptr_PushConstant_v4float = OpTypePointer PushConstant %v4float
+      %int_1 = OpConstant %int 1
+%_ptr_Output_v4float = OpTypePointer Output %v4float
+          %o = OpVariable %_ptr_Output_v4float Output
+      %int_4 = OpConstant %int 4
+        %325 = OpConstantComposite %v4float %float_0 %float_0 %float_0 %float_0
+%_ptr_Function_int = OpTypePointer Function %int
+      %int_8 = OpConstant %int 8
+     %int_10 = OpConstant %int 10
+%float_0_125 = OpConstant %float 0.125
+%koke_second = OpVariable %_ptr_UniformConstant_219 UniformConstant
+       %main = OpFunction %void None %3
+          %5 = OpLabel
+      %cover = OpVariable %_ptr_Function_float Function
+      %param = OpVariable %_ptr_Function_v2float Function
+    %param_0 = OpVariable %_ptr_Function_v4float Function
+    %param_1 = OpVariable %_ptr_Function_v4float Function
+    %param_2 = OpVariable %_ptr_Function_v3float Function
+         %st = OpVariable %_ptr_Function_v2float Function
+        %k_1 = OpVariable %_ptr_Function_KokeIn Function
+    %param_3 = OpVariable %_ptr_Function_v2float Function
+    %param_4 = OpVariable %_ptr_Function_KokeIn Function
+        %262 = OpLoad %v2float %v_local
+               OpStore %param %262
+        %265 = OpAccessChain %_ptr_PushConstant_v4float %pc %int_2
+        %266 = OpLoad %v4float %265
+               OpStore %param_0 %266
+        %268 = OpAccessChain %_ptr_PushConstant_v4float %pc %int_3
+        %269 = OpLoad %v4float %268
+               OpStore %param_1 %269
+        %270 = OpFunctionCall %v3float %koke_rounded_rect_vf2_vf4_vf4_ %param %param_0 %param_1
+               OpStore %param_2 %270
+        %272 = OpFunctionCall %float %koke_coverage_vf3_ %param_2
+               OpStore %cover %272
+        %274 = OpLoad %v2float %v_local
+        %275 = OpAccessChain %_ptr_PushConstant_v4float %pc %int_2
+        %276 = OpLoad %v4float %275
+        %277 = OpVectorShuffle %v2float %276 %276 0 1
+        %278 = OpFSub %v2float %274 %277
+        %279 = OpAccessChain %_ptr_PushConstant_v4float %pc %int_2
+        %280 = OpLoad %v4float %279
+        %281 = OpVectorShuffle %v2float %280 %280 2 3
+        %282 = OpAccessChain %_ptr_PushConstant_v4float %pc %int_2
+        %283 = OpLoad %v4float %282
+        %284 = OpVectorShuffle %v2float %283 %283 0 1
+        %285 = OpFSub %v2float %281 %284
+        %286 = OpFDiv %v2float %278 %285
+        %287 = OpCompositeConstruct %v2float %float_0 %float_0
+        %288 = OpCompositeConstruct %v2float %float_1 %float_1
+        %289 = OpExtInst %v2float %1 FClamp %286 %287 %288
+               OpStore %st %289
+        %291 = OpLoad %v2float %v_local
+        %292 = OpAccessChain %_ptr_Function_v2float %k_1 %int_0
+               OpStore %292 %291
+        %294 = OpLoad %v2float %st
+        %295 = OpAccessChain %_ptr_Function_v2float %k_1 %int_1
+               OpStore %295 %294
+        %296 = OpAccessChain %_ptr_PushConstant_v2float %pc %int_5
+        %297 = OpLoad %v2float %296
+        %298 = OpAccessChain %_ptr_Function_float %st %uint_0
+        %299 = OpLoad %float %298
+        %300 = OpAccessChain %_ptr_PushConstant_v2float %pc %int_6
+        %301 = OpLoad %v2float %300
+        %302 = OpVectorTimesScalar %v2float %301 %299
+        %303 = OpFAdd %v2float %297 %302
+        %304 = OpAccessChain %_ptr_Function_float %st %uint_1
+        %305 = OpLoad %float %304
+        %306 = OpAccessChain %_ptr_PushConstant_v2float %pc %int_7
+        %307 = OpLoad %v2float %306
+        %308 = OpVectorTimesScalar %v2float %307 %305
+        %309 = OpFAdd %v2float %303 %308
+               OpStore %param_3 %309
+        %311 = OpFunctionCall %v2float %koke_within_sampled_vf2_ %param_3
+        %312 = OpAccessChain %_ptr_Function_v2float %k_1 %int_2
+               OpStore %312 %311
+        %316 = OpLoad %KokeIn %k_1
+               OpStore %param_4 %316
+        %317 = OpFunctionCall %v4float %koke_effect_struct_KokeIn_vf2_vf2_vf21_ %param_4
+        %319 = OpAccessChain %_ptr_PushConstant_v4float %pc %int_4
+        %320 = OpLoad %v4float %319
+        %321 = OpFMul %v4float %317 %320
+        %322 = OpLoad %float %cover
+        %323 = OpVectorTimesScalar %v4float %321 %322
+               OpStore %o %323
+               OpReturn
+               OpFunctionEnd
+%koke_rounded_rect_vf2_vf4_vf4_ = OpFunction %v3float None %12
+          %p = OpFunctionParameter %_ptr_Function_v2float
+          %r = OpFunctionParameter %_ptr_Function_v4float
+      %radii = OpFunctionParameter %_ptr_Function_v4float
+         %17 = OpLabel
+  %half_size = OpVariable %_ptr_Function_v2float Function
+          %q = OpVariable %_ptr_Function_v2float Function
+        %rad = OpVariable %_ptr_Function_float Function
+         %57 = OpVariable %_ptr_Function_float Function
+         %64 = OpVariable %_ptr_Function_float Function
+         %78 = OpVariable %_ptr_Function_float Function
+          %s = OpVariable %_ptr_Function_v2float Function
+        %k_0 = OpVariable %_ptr_Function_v2float Function
+        %len = OpVariable %_ptr_Function_float Function
+        %141 = OpVariable %_ptr_Function_v3float Function
+         %34 = OpLoad %v4float %r
+         %35 = OpVectorShuffle %v2float %34 %34 2 3
+         %36 = OpLoad %v4float %r
+         %37 = OpVectorShuffle %v2float %36 %36 0 1
+         %38 = OpFSub %v2float %35 %37
+         %40 = OpVectorTimesScalar %v2float %38 %float_0_5
+               OpStore %half_size %40
+         %42 = OpLoad %v2float %p
+         %43 = OpLoad %v4float %r
+         %44 = OpVectorShuffle %v2float %43 %43 0 1
+         %45 = OpLoad %v2float %half_size
+         %46 = OpFAdd %v2float %44 %45
+         %47 = OpFSub %v2float %42 %46
+               OpStore %q %47
+         %52 = OpAccessChain %_ptr_Function_float %q %uint_0
+         %53 = OpLoad %float %52
+         %56 = OpFOrdLessThan %bool %53 %float_0
+               OpSelectionMerge %59 None
+               OpBranchConditional %56 %58 %74
+         %58 = OpLabel
+         %61 = OpAccessChain %_ptr_Function_float %q %uint_1
+         %62 = OpLoad %float %61
+         %63 = OpFOrdLessThan %bool %62 %float_0
+               OpSelectionMerge %66 None
+               OpBranchConditional %63 %65 %69
+         %65 = OpLabel
+         %67 = OpAccessChain %_ptr_Function_float %radii %uint_0
+         %68 = OpLoad %float %67
+               OpStore %64 %68
+               OpBranch %66
+         %69 = OpLabel
+         %71 = OpAccessChain %_ptr_Function_float %radii %uint_3
+         %72 = OpLoad %float %71
+               OpStore %64 %72
+               OpBranch %66
+         %66 = OpLabel
+         %73 = OpLoad %float %64
+               OpStore %57 %73
+               OpBranch %59
+         %74 = OpLabel
+         %75 = OpAccessChain %_ptr_Function_float %q %uint_1
+         %76 = OpLoad %float %75
+         %77 = OpFOrdLessThan %bool %76 %float_0
+               OpSelectionMerge %80 None
+               OpBranchConditional %77 %79 %83
+         %79 = OpLabel
+         %81 = OpAccessChain %_ptr_Function_float %radii %uint_1
+         %82 = OpLoad %float %81
+               OpStore %78 %82
+               OpBranch %80
+         %83 = OpLabel
+         %85 = OpAccessChain %_ptr_Function_float %radii %uint_2
+         %86 = OpLoad %float %85
+               OpStore %78 %86
+               OpBranch %80
+         %80 = OpLabel
+         %87 = OpLoad %float %78
+               OpStore %57 %87
+               OpBranch %59
+         %59 = OpLabel
+         %88 = OpLoad %float %57
+               OpStore %rad %88
+         %90 = OpAccessChain %_ptr_Function_float %q %uint_0
+         %91 = OpLoad %float %90
+         %92 = OpFOrdLessThan %bool %91 %float_0
+         %95 = OpSelect %float %92 %float_n1 %float_1
+         %96 = OpAccessChain %_ptr_Function_float %q %uint_1
+         %97 = OpLoad %float %96
+         %98 = OpFOrdLessThan %bool %97 %float_0
+         %99 = OpSelect %float %98 %float_n1 %float_1
+        %100 = OpCompositeConstruct %v2float %95 %99
+               OpStore %s %100
+        %102 = OpLoad %v2float %q
+        %103 = OpExtInst %v2float %1 FAbs %102
+        %104 = OpLoad %v2float %half_size
+        %105 = OpFSub %v2float %103 %104
+        %106 = OpLoad %float %rad
+        %107 = OpCompositeConstruct %v2float %106 %106
+        %108 = OpFAdd %v2float %105 %107
+               OpStore %k_0 %108
+        %109 = OpAccessChain %_ptr_Function_float %k_0 %uint_0
+        %110 = OpLoad %float %109
+        %111 = OpFOrdGreaterThan %bool %110 %float_0
+               OpSelectionMerge %113 None
+               OpBranchConditional %111 %112 %113
+        %112 = OpLabel
+        %114 = OpAccessChain %_ptr_Function_float %k_0 %uint_1
+        %115 = OpLoad %float %114
+        %116 = OpFOrdGreaterThan %bool %115 %float_0
+               OpBranch %113
+        %113 = OpLabel
+        %117 = OpPhi %bool %111 %59 %116 %112
+               OpSelectionMerge %119 None
+               OpBranchConditional %117 %118 %119
+        %118 = OpLabel
+        %121 = OpLoad %v2float %k_0
+        %122 = OpExtInst %float %1 Length %121
+               OpStore %len %122
+        %123 = OpLoad %float %len
+        %124 = OpLoad %float %rad
+        %125 = OpFSub %float %123 %124
+        %126 = OpLoad %v2float %k_0
+        %127 = OpLoad %float %len
+        %128 = OpCompositeConstruct %v2float %127 %127
+        %129 = OpFDiv %v2float %126 %128
+        %130 = OpLoad %v2float %s
+        %131 = OpFMul %v2float %129 %130
+        %132 = OpCompositeExtract %float %131 0
+        %133 = OpCompositeExtract %float %131 1
+        %134 = OpCompositeConstruct %v3float %125 %132 %133
+               OpReturnValue %134
+        %119 = OpLabel
+        %136 = OpAccessChain %_ptr_Function_float %k_0 %uint_0
+        %137 = OpLoad %float %136
+        %138 = OpAccessChain %_ptr_Function_float %k_0 %uint_1
+        %139 = OpLoad %float %138
+        %140 = OpFOrdGreaterThan %bool %137 %139
+               OpSelectionMerge %143 None
+               OpBranchConditional %140 %142 %151
+        %142 = OpLabel
+        %144 = OpAccessChain %_ptr_Function_float %k_0 %uint_0
+        %145 = OpLoad %float %144
+        %146 = OpLoad %float %rad
+        %147 = OpFSub %float %145 %146
+        %148 = OpAccessChain %_ptr_Function_float %s %uint_0
+        %149 = OpLoad %float %148
+        %150 = OpCompositeConstruct %v3float %147 %149 %float_0
+               OpStore %141 %150
+               OpBranch %143
+        %151 = OpLabel
+        %152 = OpAccessChain %_ptr_Function_float %k_0 %uint_1
+        %153 = OpLoad %float %152
+        %154 = OpLoad %float %rad
+        %155 = OpFSub %float %153 %154
+        %156 = OpAccessChain %_ptr_Function_float %s %uint_1
+        %157 = OpLoad %float %156
+        %158 = OpCompositeConstruct %v3float %155 %float_0 %157
+               OpStore %141 %158
+               OpBranch %143
+        %143 = OpLabel
+        %159 = OpLoad %v3float %141
+               OpReturnValue %159
+               OpFunctionEnd
+%koke_coverage_vf3_ = OpFunction %float None %19
+          %d = OpFunctionParameter %_ptr_Function_v3float
+         %22 = OpLabel
+          %g = OpVariable %_ptr_Function_v2float Function
+        %s_0 = OpVariable %_ptr_Function_float Function
+        %163 = OpLoad %v3float %d
+        %164 = OpVectorShuffle %v2float %163 %163 1 2
+               OpStore %g %164
+        %166 = OpLoad %v2float %g
+        %169 = OpLoad %v2float %v_local
+        %170 = OpDPdx %v2float %169
+        %171 = OpDot %float %166 %170
+        %172 = OpLoad %v2float %g
+        %173 = OpLoad %v2float %v_local
+        %174 = OpDPdy %v2float %173
+        %175 = OpDot %float %172 %174
+        %176 = OpCompositeConstruct %v2float %171 %175
+        %177 = OpExtInst %float %1 Length %176
+               OpStore %s_0 %177
+        %178 = OpAccessChain %_ptr_Function_float %d %uint_0
+        %179 = OpLoad %float %178
+        %180 = OpLoad %float %s_0
+        %182 = OpExtInst %float %1 FMax %180 %float_9_99999972en10
+        %183 = OpFDiv %float %179 %182
+        %184 = OpFSub %float %float_0_5 %183
+        %185 = OpExtInst %float %1 FClamp %184 %float_0 %float_1
+               OpReturnValue %185
+               OpFunctionEnd
+%koke_within_sampled_vf2_ = OpFunction %v2float None %23
+         %uv = OpFunctionParameter %_ptr_Function_v2float
+         %26 = OpLabel
+          %a = OpVariable %_ptr_Function_v2float Function
+          %b = OpVariable %_ptr_Function_v2float Function
+          %c = OpVariable %_ptr_Function_v2float Function
+        %d_0 = OpVariable %_ptr_Function_v2float Function
+ %half_texel = OpVariable %_ptr_Function_v2float Function
+         %lo = OpVariable %_ptr_Function_v2float Function
+         %hi = OpVariable %_ptr_Function_v2float Function
+        %198 = OpAccessChain %_ptr_PushConstant_v2float %pc %int_5
+        %199 = OpLoad %v2float %198
+               OpStore %a %199
+        %201 = OpLoad %v2float %a
+        %203 = OpAccessChain %_ptr_PushConstant_v2float %pc %int_6
+        %204 = OpLoad %v2float %203
+        %205 = OpFAdd %v2float %201 %204
+               OpStore %b %205
+        %207 = OpLoad %v2float %a
+        %209 = OpAccessChain %_ptr_PushConstant_v2float %pc %int_7
+        %210 = OpLoad %v2float %209
+        %211 = OpFAdd %v2float %207 %210
+               OpStore %c %211
+        %213 = OpLoad %v2float %b
+        %214 = OpAccessChain %_ptr_PushConstant_v2float %pc %int_7
+        %215 = OpLoad %v2float %214
+        %216 = OpFAdd %v2float %213 %215
+               OpStore %d_0 %216
+        %222 = OpLoad %219 %koke_window
+        %224 = OpImage %218 %222
+        %226 = OpImageQuerySizeLod %v2int %224 %int_0
+        %227 = OpConvertSToF %v2float %226
+        %228 = OpCompositeConstruct %v2float %float_0_5 %float_0_5
+        %229 = OpFDiv %v2float %228 %227
+               OpStore %half_texel %229
+        %231 = OpLoad %v2float %a
+        %232 = OpLoad %v2float %b
+        %233 = OpExtInst %v2float %1 FMin %231 %232
+        %234 = OpLoad %v2float %c
+        %235 = OpLoad %v2float %d_0
+        %236 = OpExtInst %v2float %1 FMin %234 %235
+        %237 = OpExtInst %v2float %1 FMin %233 %236
+        %238 = OpLoad %v2float %half_texel
+        %239 = OpFAdd %v2float %237 %238
+               OpStore %lo %239
+        %241 = OpLoad %v2float %a
+        %242 = OpLoad %v2float %b
+        %243 = OpExtInst %v2float %1 FMax %241 %242
+        %244 = OpLoad %v2float %c
+        %245 = OpLoad %v2float %d_0
+        %246 = OpExtInst %v2float %1 FMax %244 %245
+        %247 = OpExtInst %v2float %1 FMax %243 %246
+        %248 = OpLoad %v2float %half_texel
+        %249 = OpFSub %v2float %247 %248
+        %250 = OpLoad %v2float %lo
+        %251 = OpExtInst %v2float %1 FMax %249 %250
+               OpStore %hi %251
+        %252 = OpLoad %v2float %uv
+        %253 = OpLoad %v2float %lo
+        %254 = OpLoad %v2float %hi
+        %255 = OpExtInst %v2float %1 FClamp %252 %253 %254
+               OpReturnValue %255
+               OpFunctionEnd
+%koke_effect_struct_KokeIn_vf2_vf2_vf21_ = OpFunction %v4float None %29
+          %k = OpFunctionParameter %_ptr_Function_KokeIn
+         %32 = OpLabel
+        %acc = OpVariable %_ptr_Function_v4float Function
+          %i = OpVariable %_ptr_Function_int Function
+               OpStore %acc %325
+               OpStore %i %int_0
+               OpBranch %328
+        %328 = OpLabel
+               OpLoopMerge %330 %331 None
+               OpBranch %332
+        %332 = OpLabel
+        %333 = OpLoad %int %i
+        %335 = OpSLessThan %bool %333 %int_8
+               OpBranchConditional %335 %329 %330
+        %329 = OpLabel
+        %336 = OpLoad %219 %koke_window
+        %337 = OpAccessChain %_ptr_Function_v2float %k %int_2
+        %338 = OpLoad %v2float %337
+        %339 = OpLoad %int %i
+        %340 = OpConvertSToF %float %339
+        %342 = OpAccessChain %_ptr_PushConstant_v4float %pc %int_10 %int_0
+        %343 = OpLoad %v4float %342
+        %344 = OpVectorShuffle %v2float %343 %343 0 1
+        %345 = OpVectorTimesScalar %v2float %344 %340
+        %346 = OpFAdd %v2float %338 %345
+        %347 = OpImageSampleImplicitLod %v4float %336 %346
+        %348 = OpLoad %v4float %acc
+        %349 = OpFAdd %v4float %348 %347
+               OpStore %acc %349
+               OpBranch %331
+        %331 = OpLabel
+        %350 = OpLoad %int %i
+        %351 = OpIAdd %int %350 %int_1
+               OpStore %i %351
+               OpBranch %328
+        %330 = OpLabel
+        %352 = OpLoad %v4float %acc
+        %354 = OpVectorTimesScalar %v4float %352 %float_0_125
+               OpReturnValue %354
+               OpFunctionEnd

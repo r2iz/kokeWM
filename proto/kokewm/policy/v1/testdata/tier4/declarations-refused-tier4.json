@@ -1,0 +1,52 @@
+{
+ "about": "Added to chapter 4's list by E1 (round 1): a DeclarationsRefused of version 4 as kokeWM tells it: an effect of a wrong shape (EFFECT, INVALID, at its command's place 2, its id 7) and a rule that names an effect kokeWM does not hold (ANIMATION_RULE, UNKNOWN_EFFECT, rule 0, the effect's id 9). The host reads each with its declared id.",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "event": {
+    "declarationsRefused": {
+     "declarations": [
+      {
+       "kind": "DECLARATION_KIND_EFFECT",
+       "index": 2,
+       "detail": "its reach is not finite",
+       "reason": "DECLARATION_REFUSAL_INVALID",
+       "declaredId": 7
+      },
+      {
+       "kind": "DECLARATION_KIND_ANIMATION_RULE",
+       "index": 0,
+       "detail": "an effect kokeWM does not hold",
+       "reason": "DECLARATION_REFUSAL_UNKNOWN_EFFECT",
+       "declaredId": 9
+      }
+     ]
+    }
+   }
+  }
+ ],
+ "expect": [
+  {
+   "event": {
+    "declarations_refused": [
+     {
+      "kind": "EFFECT",
+      "reason": "INVALID",
+      "index": 2,
+      "slot": null,
+      "image": false,
+      "declared_id": 7
+     },
+     {
+      "kind": "ANIMATION_RULE",
+      "reason": "UNKNOWN_EFFECT",
+      "index": 0,
+      "slot": null,
+      "image": false,
+      "declared_id": 9
+     }
+    ]
+   }
+  }
+ ]
+}

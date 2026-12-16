@@ -1,0 +1,49 @@
+   Compiling pkg-config v0.3.34
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.14
+   Compiling proc-macro2 v1.0.107
+   Compiling cc v1.5.1
+   Compiling quote v1.0.47
+   Compiling rustix v1.1.5
+   Compiling unicode-ident v1.0.26
+   Compiling wayland-sys v0.31.11
+   Compiling bitflags v2.13.2
+   Compiling linux-raw-sys v0.12.1
+   Compiling memchr v2.8.3
+   Compiling quick-xml v0.41.0
+   Compiling smallvec v1.16.2
+   Compiling wayland-client v0.31.15
+   Compiling downcast-rs v1.2.1
+   Compiling wayland-backend v0.3.17
+   Compiling wayland-scanner v0.31.11
+   Compiling wayland-protocols v0.32.13
+   Compiling wayland-protocols-misc v0.3.12
+   Compiling wayland-protocols-wlr v0.3.12
+   Compiling x3-probe v0.0.0 (~/git/kokeWM/target/m2-x3/probe)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.54s
+     Running unittests src/main.rs (~/git/kokeWM/target/worker-m2-x3/debug/deps/x3_probe-05e21da70ef674bf)
+
+running 2 tests
+test tests::characters_without_a_key_are_refused - should panic ... FAILED
+test tests::ascii_text_maps_to_evdev_codes_with_shift_for_capitals ... FAILED
+
+failures:
+
+---- tests::characters_without_a_key_are_refused stdout ----
+note: test did not panic as expected at src/main.rs:544:8
+---- tests::ascii_text_maps_to_evdev_codes_with_shift_for_capitals stdout ----
+
+thread 'tests::ascii_text_maps_to_evdev_codes_with_shift_for_capitals' (3938271) panicked at src/main.rs:535:9:
+assertion `left == right` failed
+  left: []
+ right: [(35, true), (23, false), (57, false), (30, false)]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    tests::ascii_text_maps_to_evdev_codes_with_shift_for_capitals
+    tests::characters_without_a_key_are_refused
+
+test result: FAILED. 0 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `--bin x3-probe`

@@ -1,0 +1,192 @@
+{
+ "about": "Empty outputs, stack and groups (their wrappers present and empty) empty them; a change without the wrappers leaves them empty.",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "fullState": {
+    "serial": "1",
+    "windows": [
+     {
+      "id": {
+       "index": 1
+      },
+      "title": "a",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     },
+     {
+      "id": {
+       "index": 2
+      },
+      "title": "b",
+      "rect": {
+       "width": 640,
+       "height": 480
+      },
+      "state": "WINDOW_STATE_NORMAL"
+     }
+    ],
+    "stack": [
+     {
+      "index": 2
+     },
+     {
+      "index": 1
+     }
+    ],
+    "keyboardOwnerKind": "OWNER_KIND_WINDOW",
+    "windowFocus": {
+     "index": 1
+    },
+    "outputs": [
+     {
+      "id": {
+       "value": 1
+      },
+      "identity": {
+       "connector": "DP-1"
+      },
+      "rect": {
+       "x": 0,
+       "width": 1920,
+       "height": 1080
+      },
+      "usable": {
+       "x": 0,
+       "width": 1920,
+       "height": 1080
+      },
+      "scale": 1,
+      "powered": true
+     },
+     {
+      "id": {
+       "value": 2
+      },
+      "identity": {
+       "connector": "DP-2"
+      },
+      "rect": {
+       "x": 1920,
+       "width": 1920,
+       "height": 1080
+      },
+      "usable": {
+       "x": 1920,
+       "width": 1920,
+       "height": 1080
+      },
+      "scale": 1,
+      "powered": true
+     }
+    ],
+    "groups": [
+     {
+      "id": {
+       "value": 7
+      },
+      "name": "g7"
+     },
+     {
+      "id": {
+       "value": 8
+      },
+      "name": "g8"
+     }
+    ]
+   }
+  },
+  {
+   "worldDelta": {
+    "serial": "2",
+    "base": "1",
+    "outputs": {},
+    "stack": {},
+    "groups": {}
+   }
+  },
+  {
+   "worldDelta": {
+    "serial": "3",
+    "base": "2"
+   }
+  }
+ ],
+ "expect": [
+  {
+   "follow": "held",
+   "world": {
+    "serial": 1,
+    "outputs": [
+     1,
+     2
+    ],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": "a"
+     },
+     {
+      "id": "2.0",
+      "title": "b"
+     }
+    ],
+    "stack": [
+     "2.0",
+     "1.0"
+    ],
+    "focus": "1.0",
+    "keyboard": "WINDOW",
+    "groups": [
+     7,
+     8
+    ]
+   }
+  },
+  {
+   "follow": "held",
+   "world": {
+    "serial": 2,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": "a"
+     },
+     {
+      "id": "2.0",
+      "title": "b"
+     }
+    ],
+    "stack": [],
+    "focus": "1.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  },
+  {
+   "follow": "held",
+   "world": {
+    "serial": 3,
+    "outputs": [],
+    "windows": [
+     {
+      "id": "1.0",
+      "title": "a"
+     },
+     {
+      "id": "2.0",
+      "title": "b"
+     }
+    ],
+    "stack": [],
+    "focus": "1.0",
+    "keyboard": "WINDOW",
+    "groups": []
+   }
+  }
+ ]
+}

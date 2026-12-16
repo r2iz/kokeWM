@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# KIR1's hypot, bit for bit on both sides (m7-plan 4.3): koke-ir's algorithm (src/hypot.rs)
+# and the C# SDK's SimulationMath.Hypot are the same steps, so they give the same bits. Both
+# run this stream and compare the FNV-1a digests of their results (each result's 8 bytes,
+# little-endian, from the offset basis 0xcbf29ce484222325, prime 0x100000001b3):
+#
+#   SplitMix64 (Vigna's: state += 0x9e3779b97f4a7c15, multipliers 0xbf58476d1ce4e5b9 and
+#   0x94d049bb133111eb, shifts 30, 27, 31) from `seed`; each pair takes u = next(),
+#   v = next(); a is u's bits; b is v's bits when v is even, else v's sign and fraction with
+#   a's biased exponent less (v >> 1) & 31, floored at 0.
+#
+#   raw    the algorithm on the pairs as they are (koke-ir's hypot, SimulationMath.Hypot)
+#   kir1   KIR1's hypot: operands and result flushed (koke-ir's solver, the C# IrMath.Apply)
+#
+# koke-ir's src/hypot/tests.rs and Koke.Policy.Tests' HypotTests read this file.
+seed 0x6879706f74000001
+pairs 1048576
+raw 0x61b904c3bf752dd4
+kir1 0x5d1d89ec21c13789

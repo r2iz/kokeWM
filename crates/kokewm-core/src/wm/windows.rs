@@ -1,0 +1,1039 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The windows kokeWM manages and what the window manager knows of them (m2-plan 3.10,
+//! 3.12, 3.13, 3.15): where each is, whether it is mapped, minimized or hidden by the
+//! policy, the order they are drawn in ([`Stack`]), the policy's window focus ([`Focus`])
+//! and the policy's tag of each (kept for the window's life, whichever policy decides). It
+//! changes only through the calls below and [`WmOp`]s, and tells what it knows as a
+//! [`Snapshot`], in kokeWM's own terms (the policy contract is converted in
+//! `app::policy::bridge`).
+//!
+//! The policy's workspace groups are kept here too ([`Groups`]): each window's group, the
+//! group each output shows, and the outputs. A window is shown when it is mapped, neither
+//! minimized nor hidden by the policy, and its group does not hide it ([`Groups::hides`]);
+//! a window the user drags is never hidden by its group, so that it does not vanish on its
+//! way to another output.
+//!
+//! A window kokeWM moved off a monitor that went keeps where it was there ([`Home`]) until
+//! it is placed onto that monitor again or onto another output than the one it is on (the
+//! user took it elsewhere), or goes: moves, snaps, size modes, groups and kokeWM's own moves
+//! on the output it is on keep it ([`Self::apply`]).
+//!
+//! What always holds (`verify_invariants`): the focus is a mapped, shown window or none,
+//! or the focused window its own new size hid ([`Self::resize`]: it took a size that put it
+//! on an output whose group hides it; a change of its frame's size, the client's or its
+//! decoration's insets) until the focus is next settled or set, nothing else hiding it
+//! meanwhile (judgment-log J-12670);
+//! the stack holds the mapped windows, each once, a dialog right in front of its parent
+//! ([`Stack`]); every mapped window is placed, so that it is drawn or (minimized or hidden)
+//! the Alt+Tab cycle reaches it through the stack; no focus, stack, history or parent names
+//! a window that is gone.
+
+use koke_geom::{GlobalLogical, Point, Rect, Size};
+
+use super::focus::Focus;
+use super::groups::{GroupId, GroupSpec, Groups, OutputSlot};
+use super::home::Home;
+use super::ops::{WindowMode, WmOp};
+use super::stack::Stack;
+use super::{WindowId, WindowRegistry};
+use crate::input::OutputId;
+
+/// What a client says about its window.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ClientFacts {
+    pub(crate) app_id: String,
+    pub(crate) title: String,
+    /// The window it is a dialog of.
+    pub(crate) parent: Option<WindowId>,
+    /// Its client is the portal's dialogs' (`ClientCaps::PORTAL_DIALOG`): it stays in front
+    /// of the other windows, with its family ([`Stack`]).
+    pub(crate) above: bool,
+}
+
+/// One mapped window, as the window manager sees it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct WindowView {
+    pub(crate) id: WindowId,
+    pub(crate) facts: ClientFacts,
+    /// Where its frame is (its geometry, with kokeWM's decoration if it has one): where it
+    /// was placed, at the size its client last took.
+    pub(crate) rect: Rect<f64, GlobalLogical>,
+    pub(crate) mode: WindowMode,
+    pub(crate) minimized: bool,
+    /// Hidden by the policy.
+    pub(crate) hidden: bool,
+    pub(crate) home: Option<Home>,
+    /// The policy's tag (empty: none).
+    pub(crate) tag: String,
+    /// Its group, if any.
+    pub(crate) group: Option<GroupId>,
+    /// The output it overlaps most, if any.
+    pub(crate) output: Option<OutputId>,
+}
+
+/// The mapped windows, as the window manager sees them now.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Snapshot {
+    /// By id.
+    pub(crate) windows: Vec<WindowView>,
+    /// Front to back.
+    pub(crate) stack: Vec<WindowId>,
+    pub(crate) focus: Option<WindowId>,
+    /// The groups the policy declared, in its order.
+    pub(crate) groups: Vec<GroupSpec>,
+    /// The group each output shows, of the outputs that show one.
+    pub(crate) shown_groups: Vec<(OutputId, GroupId)>,
+}
+
+/// Why the window manager did not do something.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum WmError {
+    #[error("no window {0:?}")]
+    Unknown(WindowId),
+    #[error("window {0:?} is not mapped")]
+    NotMapped(WindowId),
+    #[error("window {0:?} has no place to map at")]
+    NotPlaced(WindowId),
+    #[error("window {0:?} is minimized or hidden")]
+    NotShown(WindowId),
+}
+
+/// A broken rule of the window manager (a bug), as `verify_invariants` found it.
+#[cfg(test)]
+#[derive(Debug, thiserror::Error)]
+#[error("broken window-manager invariant: {0}")]
+pub(crate) struct InvariantViolation(String);
+
+/// The focused window its own new size hid, as it was then: what `verify_invariants` allows
+/// of a focus on a hidden window (J-12670). A test-only record: the window manager keeps no
+/// reason why a window is hidden.
+#[cfg(test)]
+#[derive(Debug, PartialEq)]
+struct HiddenByOwnSize {
+    id: WindowId,
+    rect: Rect<f64, GlobalLogical>,
+    group: Option<GroupId>,
+    shown_groups: Vec<(OutputId, GroupId)>,
+}
+
+/// What the window manager keeps of one window.
+#[derive(Debug)]
+struct Managed {
+    facts: ClientFacts,
+    position: Option<Point<f64, GlobalLogical>>,
+    /// The size its client last took.
+    size: Size<f64, GlobalLogical>,
+    mapped: bool,
+    mode: WindowMode,
+    /// The mode it leaves fullscreen to (normal or maximized): normal unless it is
+    /// fullscreen.
+    after_fullscreen: WindowMode,
+    minimized: bool,
+    hidden: bool,
+    home: Option<Home>,
+    /// Where it was before it left its own size (maximized or fullscreen), to go back to.
+    restore: Option<Rect<f64, GlobalLogical>>,
+    /// Where it goes back to now, until that place applies: what it is to remember if it
+    /// leaves its own size again before its client took the size (CXM2-2). One of no size of
+    /// its own (its client chooses, and the window may be centered at that size) lasts until
+    /// any place applies.
+    going_back: Option<Rect<f64, GlobalLogical>>,
+    /// The policy's tag, kept for the window's life whichever policy decides.
+    tag: String,
+    group: Option<GroupId>,
+    /// A move's drop snapped it to a part of an output (a zone that does not maximize): a
+    /// move takes it back to its own size, as from a maximize.
+    snapped: bool,
+}
+
+struct Entry<P> {
+    payload: P,
+    managed: Managed,
+}
+
+/// The windows, each with the app's payload `P` (the protocol objects): see the module
+/// documentation.
+pub struct Windows<P> {
+    registry: WindowRegistry<Entry<P>>,
+    stack: Stack,
+    focus: Focus,
+    groups: Groups,
+    /// The window the user drags, which its group never hides.
+    dragged: Option<WindowId>,
+    /// The output the dragged window was on when the drag started.
+    drag_from: Option<OutputId>,
+    /// A window the user dropped where the drop's batch places it, with the output it lands
+    /// on ([`Self::drop_onto`]): the output that place takes it from.
+    landing: Option<(WindowId, OutputId)>,
+    #[cfg(test)]
+    hidden_by_own_size: Option<HiddenByOwnSize>,
+}
+
+impl<P> Default for Windows<P> {
+    fn default() -> Self {
+        Self {
+            registry: WindowRegistry::new(),
+            stack: Stack::default(),
+            focus: Focus::default(),
+            groups: Groups::default(),
+            dragged: None,
+            drag_from: None,
+            landing: None,
+            #[cfg(test)]
+            hidden_by_own_size: None,
+        }
+    }
+}
+
+impl<P> Windows<P> {
+    /// Adds a window, not mapped and not placed yet, and returns its new id.
+    pub(crate) fn insert(&mut self, payload: P) -> WindowId {
+        self.registry.insert(Entry {
+            payload,
+            managed: Managed {
+                facts: ClientFacts::default(),
+                position: None,
+                size: Size::new(0.0, 0.0).expect("a zero size is valid"),
+                mapped: false,
+                mode: WindowMode::Normal,
+                after_fullscreen: WindowMode::Normal,
+                minimized: false,
+                hidden: false,
+                home: None,
+                restore: None,
+                going_back: None,
+                tag: String::new(),
+                group: None,
+                snapped: false,
+            },
+        })
+    }
+
+    /// Removes window `id` (unmapping it first) and returns its payload, or `None` if `id`
+    /// is gone. Its dialogs become dialogs of its parent if it was mapped, else of none (see
+    /// [`Self::hand_dialogs_up`]).
+    pub(crate) fn remove(&mut self, id: WindowId) -> Option<P> {
+        let managed = self.managed(id).ok()?;
+        let to = managed.facts.parent.filter(|_| managed.mapped);
+        self.hand_dialogs_up(id, to);
+        self.unmap(id).ok()?;
+        let entry = self.registry.remove(id)?;
+        Some(entry.payload)
+    }
+
+    /// Window `id` unmapped or goes: as xdg-shell's `set_parent` says, its dialogs become
+    /// dialogs of `to` (the parent `id` had while it was mapped, or none), all in one step.
+    /// Returns them.
+    pub(crate) fn hand_dialogs_up(&mut self, id: WindowId, to: Option<WindowId>) -> Vec<WindowId> {
+        let to = to.filter(|&to| to != id && self.registry.get(to).is_some());
+        let dialogs: Vec<WindowId> = self
+            .registry
+            .iter()
+            .filter(|(_, entry)| entry.managed.facts.parent == Some(id))
+            .map(|(w, _)| w)
+            .collect();
+        for &w in &dialogs {
+            // No window is its own dialog (a loop of parents, which no client can make).
+            self.managed_mut(w).expect("a live window").facts.parent = to.filter(|&to| to != w);
+        }
+        if !dialogs.is_empty() {
+            self.stack.regroup(parent_in(&self.registry));
+        }
+        dialogs
+    }
+
+    /// The payload of window `id`, or `None` if `id` is gone.
+    pub(crate) fn get(&self, id: WindowId) -> Option<&P> {
+        self.registry.get(id).map(|entry| &entry.payload)
+    }
+
+    /// The payload of window `id` to change, or `None` if `id` is gone.
+    pub(crate) fn get_mut(&mut self, id: WindowId) -> Option<&mut P> {
+        self.registry.get_mut(id).map(|entry| &mut entry.payload)
+    }
+
+    /// Every window (mapped or not) and its payload, by id.
+    pub fn iter(&self) -> impl Iterator<Item = (WindowId, &P)> + '_ {
+        self.registry.iter().map(|(id, entry)| (id, &entry.payload))
+    }
+
+    /// How many windows there are (mapped or not).
+    pub fn len(&self) -> usize {
+        self.registry.len()
+    }
+
+    /// True if there is no window.
+    pub fn is_empty(&self) -> bool {
+        self.registry.is_empty()
+    }
+
+    /// Records what the client says about window `id`. Returns whether it changed.
+    pub(crate) fn set_facts(&mut self, id: WindowId, facts: ClientFacts) -> Result<bool, WmError> {
+        let parent_gone = facts.parent.is_some_and(|p| self.registry.get(p).is_none());
+        let managed = self.managed_mut(id)?;
+        let facts = ClientFacts {
+            parent: facts.parent.filter(|_| !parent_gone),
+            ..facts
+        };
+        let changed = managed.facts != facts;
+        let new_parent = managed.facts.parent != facts.parent;
+        managed.facts = facts;
+        if new_parent {
+            self.stack.regroup(parent_in(&self.registry));
+        }
+        Ok(changed)
+    }
+
+    /// Maps window `id`, which its client shows at `size` from now: it goes in front. A
+    /// window is placed before it maps. Mapping a mapped window only takes its size.
+    pub(crate) fn map(
+        &mut self,
+        id: WindowId,
+        size: Size<f64, GlobalLogical>,
+    ) -> Result<(), WmError> {
+        let managed = self.managed_mut(id)?;
+        if managed.position.is_none() {
+            return Err(WmError::NotPlaced(id));
+        }
+        managed.size = size;
+        if !managed.mapped {
+            managed.mapped = true;
+            if managed.facts.above {
+                self.stack.keep_above(id);
+            }
+            self.stack.push_front(id, parent_in(&self.registry));
+        }
+        Ok(())
+    }
+
+    /// Unmaps window `id`: it leaves the stack, and the focus if it had it. It keeps its
+    /// place for when it maps again.
+    pub(crate) fn unmap(&mut self, id: WindowId) -> Result<(), WmError> {
+        let managed = self.managed_mut(id)?;
+        if !managed.mapped {
+            return Ok(());
+        }
+        managed.mapped = false;
+        self.stack.remove(id, parent_in(&self.registry));
+        let shows = shows_in(&self.registry, &self.groups, self.dragged);
+        self.focus.forget(id, shows);
+        Ok(())
+    }
+
+    /// Window `id`'s frame is `size` now (its client took a size, or its decoration's insets
+    /// changed: `app::ui::drive`). Returns whether the size changed. The focus
+    /// stays on a window its new size hides (it is on an output whose group hides it now),
+    /// until it is next settled ([`Self::settle_focus`]): the policy, told, may take it into
+    /// the group shown there.
+    pub(crate) fn resize(
+        &mut self,
+        id: WindowId,
+        size: Size<f64, GlobalLogical>,
+    ) -> Result<bool, WmError> {
+        let managed = self.managed_mut(id)?;
+        let changed = managed.size != size;
+        managed.size = size;
+        #[cfg(test)]
+        if changed && self.focus.current() == Some(id) {
+            self.hidden_by_own_size = (!self.is_shown(id))
+                .then(|| self.hidden_as_now(id))
+                .flatten();
+        }
+        Ok(changed)
+    }
+
+    /// Applies `op`. A `Place` moves the window (its size is the client's to take), and
+    /// drops its home where it puts the window on its home's monitor, or on another output
+    /// than the one it was on (each the output the window overlaps more than any other: none
+    /// while two overlap it equally; the user's answers U1 and Q2): a window put back on its
+    /// monitor goes back from a maximize or a fullscreen to its own size's place there
+    /// ([`Home::own_on`]). A place of the window the user drags leaves the home to the drop
+    /// ([`Self::set_dragged`]), and the place a drop's batch puts it at is taken from the
+    /// output the drop landed it on ([`Self::drop_onto`]). Focus, raise and lower are for
+    /// mapped windows, and the focus for shown ones. A window a place or a group's switch no
+    /// longer shows keeps the focus until [`Self::settle_focus`] (the end of the batch: a
+    /// batch that switches an output to a group and puts windows in it decides the focus as
+    /// it leaves them). A `SetMode` into
+    /// fullscreen remembers the mode the window had, to leave fullscreen to
+    /// ([`Self::after_fullscreen`]).
+    pub(crate) fn apply(&mut self, op: WmOp) -> Result<(), WmError> {
+        match op {
+            WmOp::Place(id, rect) => {
+                let from = match self.landing {
+                    Some((landed, on)) if landed == id => {
+                        self.landing = None;
+                        Some(on)
+                    }
+                    _ => self.home_output_of(id),
+                };
+                let managed = self.managed_mut(id)?;
+                managed.position = Some(rect.origin());
+                if (managed.going_back).is_some_and(|back| back == rect || back.size().is_empty()) {
+                    managed.going_back = None;
+                }
+                if self.dragged != Some(id) {
+                    let on = self.groups.sole_output_of(rect);
+                    self.settle_home(id, from, on);
+                }
+            }
+            WmOp::Focus(None) => {
+                self.focus.set(None);
+                #[cfg(test)]
+                self.forget_hidden_by_own_size(None);
+            }
+            WmOp::Focus(Some(id)) => {
+                self.mapped(id)?;
+                if !self.is_shown(id) {
+                    return Err(WmError::NotShown(id));
+                }
+                self.focus.set(Some(id));
+                #[cfg(test)]
+                self.forget_hidden_by_own_size(None);
+            }
+            WmOp::Raise(id) => {
+                self.mapped(id)?;
+                self.stack.raise(id, parent_in(&self.registry));
+            }
+            WmOp::Lower(id) => {
+                self.mapped(id)?;
+                self.stack.lower(id, parent_in(&self.registry));
+            }
+            WmOp::SetHidden(id, hidden) => {
+                self.managed_mut(id)?.hidden = hidden;
+                self.step_aside_if_not_shown(id);
+            }
+            WmOp::SetMinimized(id, minimized) => {
+                self.managed_mut(id)?.minimized = minimized;
+                self.step_aside_if_not_shown(id);
+            }
+            WmOp::SetMode(id, mode) => {
+                let managed = self.managed_mut(id)?;
+                managed.after_fullscreen = match (managed.mode, mode) {
+                    (WindowMode::Fullscreen, WindowMode::Fullscreen) => managed.after_fullscreen,
+                    (before, WindowMode::Fullscreen) => before,
+                    _ => WindowMode::Normal,
+                };
+                managed.mode = mode;
+            }
+            WmOp::SetGroup(id, group) => self.managed_mut(id)?.group = group,
+            WmOp::ShowGroup(output, group) => self.groups.show(output, group),
+            WmOp::ShowGroupOf(id) => {
+                if self.hidden_by_group(id)
+                    && let Some(output) = self.output_of(id)
+                {
+                    let group = self.managed(id)?.group;
+                    if group.is_some_and(|group| !self.groups.may_show(output, group)) {
+                        self.managed_mut(id)?.group = self.groups.shown_on(output);
+                    } else {
+                        self.groups.show(output, group);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The policy declared `groups` instead of the ones before: the windows and outputs keep
+    /// theirs (the caller moves them, `koke_policy::groups::moves`).
+    pub(crate) fn declare_groups(&mut self, groups: Vec<GroupSpec>) {
+        self.groups.declare(groups);
+        self.settle_focus();
+    }
+
+    /// The outputs are `outputs` now (one that went shows no group any more).
+    pub(crate) fn set_outputs(&mut self, outputs: Vec<OutputSlot>) {
+        self.groups.set_outputs(outputs);
+        self.settle_focus();
+    }
+
+    /// The user drags window `id` (or none): its group does not hide it meanwhile, and the
+    /// places of the drag keep its home; the drop (none, or another window) settles the home
+    /// of the window dragged until then, from the output it was on when the drag started to
+    /// the one it lands on: where it is, or where the drop's batch puts it
+    /// ([`Self::drop_onto`]; see [`Self::apply`]).
+    pub(crate) fn set_dragged(&mut self, id: Option<WindowId>) {
+        if id != self.dragged {
+            if let Some(dropped) = self.dragged {
+                let on = match self.landing {
+                    Some((landed, on)) if landed == dropped => Some(on),
+                    _ => self.home_output_of(dropped),
+                };
+                self.settle_home(dropped, self.drag_from, on);
+            }
+            self.drag_from = id.and_then(|id| self.home_output_of(id));
+        }
+        self.dragged = id;
+        self.settle_focus();
+    }
+
+    /// The drop of the window the user drags puts it on output `on` through the drop's batch
+    /// (a snap zone's part of it, or a maximize at its top edge, wherever the window's body
+    /// was at the drop): the drop lands it there, and that place takes it from there.
+    pub(crate) fn drop_onto(&mut self, on: OutputId) {
+        self.landing = self.dragged.map(|id| (id, on));
+    }
+
+    /// The output window `id` is on for its home: the one it overlaps more than any other.
+    fn home_output_of(&self, id: WindowId) -> Option<OutputId> {
+        self.groups.sole_output_of(self.rect(id)?)
+    }
+
+    /// Window `id` was put on output `on` (none: on no output, or on two equally), off
+    /// output `from`: it loses its home on its home's monitor (going back from its mode to
+    /// its own size's place there) or on another output than `from`, if `from` is still
+    /// there (see [`Self::apply`]).
+    fn settle_home(&mut self, id: WindowId, from: Option<OutputId>, on: Option<OutputId>) {
+        let Some(slot) = on.and_then(|on| self.groups.slot(on)).cloned() else {
+            return;
+        };
+        let from = from.filter(|&from| self.groups.slot(from).is_some());
+        let Ok(managed) = self.managed_mut(id) else {
+            return;
+        };
+        let Some(home) = managed.home.as_ref() else {
+            return;
+        };
+        if home.is_on(&slot.head) {
+            let own = home.own_on(slot.rect);
+            managed.home = None;
+            if managed.mode != WindowMode::Normal && own.is_some() {
+                managed.restore = own;
+            }
+        } else if from.is_some_and(|from| from != slot.id) {
+            managed.home = None;
+        }
+    }
+
+    /// Notes whether a move's drop snapped window `id` to a part of an output.
+    pub(crate) fn set_snapped(&mut self, id: WindowId, snapped: bool) {
+        if let Ok(managed) = self.managed_mut(id) {
+            managed.snapped = snapped;
+        }
+    }
+
+    /// Whether a move's drop snapped window `id` to a part of an output (and nothing placed
+    /// it since).
+    pub(crate) fn is_snapped(&self, id: WindowId) -> bool {
+        self.managed(id).is_ok_and(|managed| managed.snapped)
+    }
+
+    /// Window `id`'s group, if it has one.
+    pub(crate) fn group(&self, id: WindowId) -> Option<GroupId> {
+        self.managed(id).ok()?.group
+    }
+
+    /// The group output `output` shows, if any.
+    pub(crate) fn shown_group(&self, output: OutputId) -> Option<GroupId> {
+        self.groups.shown_on(output)
+    }
+
+    /// The groups the policy declared, in its order.
+    pub(crate) fn declared_groups(&self) -> &[GroupSpec] {
+        self.groups.declared()
+    }
+
+    /// The output window `id` overlaps most (the one its group is shown on), if any.
+    pub(crate) fn output_of(&self, id: WindowId) -> Option<OutputId> {
+        self.groups.output_of(self.rect(id)?)
+    }
+
+    /// The output a window at `rect` would be on (as [`Self::output_of`] judges a window's).
+    pub(crate) fn output_at(&self, rect: Rect<f64, GlobalLogical>) -> Option<OutputId> {
+        self.groups.output_of(rect)
+    }
+
+    /// The groups output `output` may show that have a cell on the grid of groups, with
+    /// their cells (column, row): the grid of its overview (m4-plan E9).
+    pub(crate) fn group_cells(&self, output: OutputId) -> Vec<(GroupId, (u32, u32))> {
+        self.groups.cells_for(output)
+    }
+
+    /// The windows output `output` would show were it to show `group` (an overview's tile
+    /// of the group: m4-plan E9), front to back: mapped, neither minimized nor hidden by the
+    /// policy, on the output (the one they overlap most), and not hidden by their group
+    /// then, with their positions.
+    pub(crate) fn shown_with(
+        &self,
+        output: OutputId,
+        group: GroupId,
+    ) -> Vec<(WindowId, Point<f64, GlobalLogical>)> {
+        self.shown_if(output, group)
+            .into_iter()
+            .map(|(id, _, at)| (id, at))
+            .collect()
+    }
+
+    /// The mapped windows on output `output` (the one each overlaps most), front to back,
+    /// shown or not (minimized, hidden by the policy or by their group): the windows a
+    /// switcher goes through (m4-plan E13).
+    pub(crate) fn on_output(&self, output: OutputId) -> Vec<WindowId> {
+        self.stack
+            .front_to_back()
+            .iter()
+            .copied()
+            .filter(|&id| self.is_mapped(id) && self.output_of(id) == Some(output))
+            .collect()
+    }
+
+    /// Whether window `id`'s group hides it now (it is not dragged).
+    pub(crate) fn hidden_by_group(&self, id: WindowId) -> bool {
+        self.dragged != Some(id)
+            && self.managed(id).is_ok_and(|managed| {
+                managed
+                    .position
+                    .and_then(|at| Rect::new(at, managed.size).ok())
+                    .is_some_and(|rect| self.groups.hides(managed.group, rect))
+            })
+    }
+
+    /// Gives window `id` the policy's `tag` (empty: none). Returns whether it changed.
+    pub(crate) fn set_tag(&mut self, id: WindowId, tag: String) -> Result<bool, WmError> {
+        let managed = self.managed_mut(id)?;
+        let changed = managed.tag != tag;
+        managed.tag = tag;
+        Ok(changed)
+    }
+
+    /// Moves window `id` to `at`, off a monitor that went away, and remembers `home` (where
+    /// it was) unless it keeps one from a monitor that went before. What it goes back to from
+    /// its mode moves as far, kept inside `within` (the output it goes to) if given.
+    pub(crate) fn rehome(
+        &mut self,
+        id: WindowId,
+        at: Point<f64, GlobalLogical>,
+        within: Option<Rect<f64, GlobalLogical>>,
+        home: Home,
+    ) -> Result<(), WmError> {
+        let managed = self.managed_mut(id)?;
+        let (dx, dy) = managed
+            .position
+            .map_or((0.0, 0.0), |was| (at.x() - was.x(), at.y() - was.y()));
+        managed.restore = managed.restore.map(|restore| {
+            let moved = Point::new(restore.left() + dx, restore.top() + dy);
+            let moved = Rect::new(moved, restore.size()).unwrap_or(restore);
+            within.map_or(moved, |within| moved.kept_inside(&within))
+        });
+        managed.position = Some(at);
+        managed.home.get_or_insert(home);
+        Ok(())
+    }
+
+    /// Moves window `id` to `at`, and what it goes back to from its mode to `restore_at` if
+    /// given, as the outputs under them moved or shrank: unlike a `Place`, it keeps its home
+    /// (CXM3-1: the restore follows its output as the window does).
+    pub(crate) fn relocate(
+        &mut self,
+        id: WindowId,
+        at: Point<f64, GlobalLogical>,
+        restore_at: Option<Point<f64, GlobalLogical>>,
+    ) -> Result<(), WmError> {
+        let managed = self.managed_mut(id)?;
+        managed.position = Some(at);
+        if let (Some(restore), Some(to)) = (managed.restore, restore_at) {
+            managed.restore = Some(Rect::new(to, restore.size()).unwrap_or(restore));
+        }
+        Ok(())
+    }
+
+    /// Remembers where window `id` is (its place, at the size its client last took) to go
+    /// back to, unless it remembers a place already. A window not placed has none. One going
+    /// back to its place ([`Self::take_restore`]) that its client did not take yet remembers
+    /// that place: where it is now is still the size it leaves (CXM2-2).
+    pub(crate) fn keep_restore(&mut self, id: WindowId) {
+        let going_back = self.managed_mut(id).ok().and_then(|m| m.going_back.take());
+        if let Some(rect) = going_back.or_else(|| self.rect(id)) {
+            self.remember_restore(id, rect);
+        }
+    }
+
+    /// Remembers `rect` as where window `id` goes back to, unless it remembers a place
+    /// already.
+    pub(crate) fn remember_restore(&mut self, id: WindowId, rect: Rect<f64, GlobalLogical>) {
+        if let Ok(managed) = self.managed_mut(id) {
+            managed.restore.get_or_insert(rect);
+        }
+    }
+
+    /// Where window `id` goes back to from its mode, if it remembers a place.
+    pub(crate) fn restore(&self, id: WindowId) -> Option<Rect<f64, GlobalLogical>> {
+        self.managed(id).ok()?.restore
+    }
+
+    /// Where window `id` was when it was told to remember it ([`Self::keep_restore`]),
+    /// which it then forgets: the window goes back there, which it is until a `Place` there
+    /// applies.
+    pub(crate) fn take_restore(&mut self, id: WindowId) -> Option<Rect<f64, GlobalLogical>> {
+        let managed = self.managed_mut(id).ok()?;
+        managed.going_back = managed.restore.take();
+        managed.going_back
+    }
+
+    /// Window `id`, going back to its place ([`Self::take_restore`]) before its client took
+    /// that place's size, goes back to `at` instead, at that size: a place that wins over the
+    /// one it was going back to (an overview's drop).
+    pub(crate) fn move_going_back(&mut self, id: WindowId, at: Point<f64, GlobalLogical>) {
+        if let Ok(managed) = self.managed_mut(id) {
+            managed.going_back =
+                (managed.going_back).map(|back| Rect::new(at, back.size()).unwrap_or(back));
+        }
+    }
+
+    /// Forgets where window `id` was to go back to, without going there.
+    pub(crate) fn forget_restore(&mut self, id: WindowId) {
+        if let Ok(managed) = self.managed_mut(id) {
+            managed.restore = None;
+        }
+    }
+
+    /// Where window `id`'s frame is: its place (the frame's corner, as `WindowView::rect`), at
+    /// the size its client last took with the decoration around it.
+    pub(crate) fn rect(&self, id: WindowId) -> Option<Rect<f64, GlobalLogical>> {
+        let managed = self.managed(id).ok()?;
+        Rect::new(managed.position?, managed.size).ok()
+    }
+
+    /// Whether window `id` is mapped.
+    pub(crate) fn is_mapped(&self, id: WindowId) -> bool {
+        self.mapped(id).is_ok()
+    }
+
+    /// Where window `id` is placed, if it is.
+    pub(crate) fn position(&self, id: WindowId) -> Option<Point<f64, GlobalLogical>> {
+        self.managed(id).ok()?.position
+    }
+
+    /// Where window `id` was before kokeWM moved it off a monitor that went, if it was.
+    pub(crate) fn home(&self, id: WindowId) -> Option<&Home> {
+        self.managed(id).ok()?.home.as_ref()
+    }
+
+    /// The size mode of window `id`.
+    pub(crate) fn mode(&self, id: WindowId) -> Option<WindowMode> {
+        self.managed(id).ok().map(|managed| managed.mode)
+    }
+
+    /// The size mode window `id` leaves fullscreen to: the one it had when it became
+    /// fullscreen, or the one its client asked for since (normal for a window that is not
+    /// fullscreen).
+    pub(crate) fn after_fullscreen(&self, id: WindowId) -> Option<WindowMode> {
+        self.managed(id)
+            .ok()
+            .map(|managed| managed.after_fullscreen)
+    }
+
+    /// Window `id`, if it is fullscreen, is to leave fullscreen to `mode` (normal or
+    /// maximized; fullscreen is none).
+    pub(crate) fn set_after_fullscreen(&mut self, id: WindowId, mode: WindowMode) {
+        if let Ok(managed) = self.managed_mut(id)
+            && managed.mode == WindowMode::Fullscreen
+            && mode != WindowMode::Fullscreen
+        {
+            managed.after_fullscreen = mode;
+        }
+    }
+
+    /// What the client of window `id` says about it.
+    pub(crate) fn facts(&self, id: WindowId) -> Option<&ClientFacts> {
+        self.managed(id).ok().map(|managed| &managed.facts)
+    }
+
+    /// The window the policy focused.
+    pub(crate) fn focus(&self) -> Option<WindowId> {
+        self.focus.current()
+    }
+
+    /// The window focused most recently of those shown on one of `outputs` (the focused one
+    /// if it is).
+    pub(crate) fn recent_focus_on(&self, outputs: &[OutputId]) -> Option<WindowId> {
+        self.focus.recent(|id| {
+            self.is_shown(id)
+                && self
+                    .output_of(id)
+                    .is_some_and(|output| outputs.contains(&output))
+        })
+    }
+
+    /// The window that window `id` is a dialog of: the one its client named its parent, or
+    /// the one it was handed to when that one unmapped or went ([`Self::hand_dialogs_up`]).
+    pub(crate) fn parent(&self, id: WindowId) -> Option<WindowId> {
+        self.managed(id).ok()?.facts.parent
+    }
+
+    /// Whether window `id` is a dialog of window `of`: its client named `of` its parent, or
+    /// named a dialog of `of`.
+    pub(crate) fn is_dialog_of(&self, id: WindowId, of: WindowId) -> bool {
+        let parent = parent_in(&self.registry);
+        std::iter::successors(parent(id), |&p| parent(p))
+            .take(self.registry.len())
+            .any(|p| p == of)
+    }
+
+    /// Where window `id` is drawn: its position while it is shown (see the module
+    /// documentation).
+    pub(crate) fn shown_at(&self, id: WindowId) -> Option<Point<f64, GlobalLogical>> {
+        self.position(id).filter(|_| self.is_shown(id))
+    }
+
+    /// The windows that are drawn (shown: see the module documentation), front to back,
+    /// with their payloads and positions.
+    pub(crate) fn shown(
+        &self,
+    ) -> impl Iterator<Item = (WindowId, &P, Point<f64, GlobalLogical>)> + '_ {
+        self.stacked()
+            .filter_map(|(id, payload, position, shown)| shown.then_some((id, payload, position)))
+    }
+
+    /// The stacked windows that have a position, front to back, with their payloads,
+    /// positions and whether they are shown (as [`Self::shown`] has them): those hidden are
+    /// where an animation that hides them draws them.
+    pub(crate) fn stacked(
+        &self,
+    ) -> impl Iterator<Item = (WindowId, &P, Point<f64, GlobalLogical>, bool)> + '_ {
+        self.stack.front_to_back().iter().filter_map(|&id| {
+            let entry = self.registry.get(id)?;
+            let shown = self.is_shown(id);
+            Some((id, &entry.payload, entry.managed.position?, shown))
+        })
+    }
+
+    /// The windows on output `output` that would show if it showed `group` (the other
+    /// outputs as they are), front to back, with their payloads and positions: what a cube's
+    /// face of `group` shows (m4-plan E12).
+    pub(crate) fn shown_if(
+        &self,
+        output: OutputId,
+        group: GroupId,
+    ) -> Vec<(WindowId, &P, Point<f64, GlobalLogical>)> {
+        self.stack
+            .front_to_back()
+            .iter()
+            .filter_map(|&id| {
+                let entry = self.registry.get(id)?;
+                let m = &entry.managed;
+                let rect = Rect::new(m.position?, m.size).ok()?;
+                let shows = m.mapped
+                    && !m.minimized
+                    && !m.hidden
+                    && self.groups.output_of(rect) == Some(output)
+                    && !self.groups.hides_while(m.group, rect, (output, group));
+                shows.then_some((id, &entry.payload, rect.origin()))
+            })
+            .collect()
+    }
+
+    /// The groups of the cube's faces on output `output` and the place among them of the
+    /// one it shows (`Groups::row_of`).
+    pub(crate) fn group_row(&self, output: OutputId) -> Option<(Vec<GroupId>, usize)> {
+        self.groups.row_of(output)
+    }
+
+    /// Whether window `id` is shown (see the module documentation).
+    pub(crate) fn is_shown(&self, id: WindowId) -> bool {
+        self.shows()(id)
+    }
+
+    /// The mapped windows as they are now.
+    pub(crate) fn world(&self) -> Snapshot {
+        let windows = self
+            .registry
+            .iter()
+            .filter_map(|(id, entry)| {
+                let m = &entry.managed;
+                let rect = Rect::new(m.position?, m.size).ok()?;
+                m.mapped.then(|| WindowView {
+                    id,
+                    facts: m.facts.clone(),
+                    rect,
+                    mode: m.mode,
+                    minimized: m.minimized,
+                    hidden: m.hidden,
+                    home: m.home.clone(),
+                    tag: m.tag.clone(),
+                    group: m.group,
+                    output: self.groups.output_of(rect),
+                })
+            })
+            .collect();
+        Snapshot {
+            windows,
+            stack: self.stack.front_to_back().to_vec(),
+            focus: self.focus.current(),
+            groups: self.groups.declared().to_vec(),
+            shown_groups: self.groups.shown(),
+        }
+    }
+
+    /// Checks the rules of the module documentation.
+    #[cfg(test)]
+    pub(crate) fn verify_invariants(&self) -> Result<(), InvariantViolation> {
+        let broken = |what: String| Err(InvariantViolation(what));
+        let mapped: Vec<WindowId> = self
+            .registry
+            .iter()
+            .filter(|(_, entry)| entry.managed.mapped)
+            .map(|(id, _)| id)
+            .collect();
+        let mut stacked = self.stack.front_to_back().to_vec();
+        stacked.sort();
+        if stacked != mapped {
+            return broken(format!(
+                "the stack {stacked:?} is not the mapped windows {mapped:?}"
+            ));
+        }
+        for &id in &mapped {
+            if self.position(id).is_none() {
+                return broken(format!("{id:?} is mapped without a place"));
+            }
+        }
+        if let Some(id) = self.focus.current()
+            && !self.is_shown(id)
+            && !self.is_hidden_by_own_size(id)
+        {
+            return broken(format!("the focus {id:?} is not a mapped, shown window"));
+        }
+        let history = self.focus.history();
+        if let Some(id) = history.iter().find(|&&id| !mapped.contains(&id)) {
+            return broken(format!(
+                "the focus history names {id:?}, which is not mapped"
+            ));
+        }
+        let mut distinct = history.to_vec();
+        distinct.sort();
+        distinct.dedup();
+        if distinct.len() != history.len() {
+            return broken(format!("the focus history {history:?} repeats a window"));
+        }
+        if self.focus.current().is_some() && history.last() != self.focus.current().as_ref() {
+            return broken("the focused window is not the most recent in the history".into());
+        }
+        for (id, entry) in self.registry.iter() {
+            if let Some(parent) = entry.managed.facts.parent
+                && self.registry.get(parent).is_none()
+            {
+                return broken(format!("{id:?} names its gone parent {parent:?}"));
+            }
+        }
+        if !self.stack.is_grouped(parent_in(&self.registry)) {
+            return broken(format!(
+                "a dialog in the stack {:?} is not right in front of its parent",
+                self.stack.front_to_back()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether mapped window `id` is hidden by its group only, as [`Self::resize`] noted its
+    /// own new size hid it while it had the focus, and as it was then: in the same place, at
+    /// the same size, in the same group, with the outputs showing the same groups.
+    #[cfg(test)]
+    fn is_hidden_by_own_size(&self, id: WindowId) -> bool {
+        self.mapped(id)
+            .is_ok_and(|m| !m.minimized && !m.hidden && !self.is_shown(id))
+            && self
+                .hidden_by_own_size
+                .as_ref()
+                .is_some_and(|noted| Some(noted) == self.hidden_as_now(id).as_ref())
+    }
+
+    /// Window `id` as [`HiddenByOwnSize`] records it, if it is placed.
+    #[cfg(test)]
+    fn hidden_as_now(&self, id: WindowId) -> Option<HiddenByOwnSize> {
+        Some(HiddenByOwnSize {
+            id,
+            rect: self.rect(id)?,
+            group: self.group(id),
+            shown_groups: self.groups.shown(),
+        })
+    }
+
+    /// Forgets that the focus was hidden by its own size: the focus was settled or set
+    /// (`None`), or window `id` stepped aside (the focus may come back to it from the
+    /// history; a window that unmaps leaves the history).
+    #[cfg(test)]
+    fn forget_hidden_by_own_size(&mut self, id: Option<WindowId>) {
+        if id.is_none_or(|id| self.hidden_by_own_size.as_ref().is_some_and(|h| h.id == id)) {
+            self.hidden_by_own_size = None;
+        }
+    }
+
+    fn managed(&self, id: WindowId) -> Result<&Managed, WmError> {
+        self.registry
+            .get(id)
+            .map(|entry| &entry.managed)
+            .ok_or(WmError::Unknown(id))
+    }
+
+    fn managed_mut(&mut self, id: WindowId) -> Result<&mut Managed, WmError> {
+        self.registry
+            .get_mut(id)
+            .map(|entry| &mut entry.managed)
+            .ok_or(WmError::Unknown(id))
+    }
+
+    fn mapped(&self, id: WindowId) -> Result<&Managed, WmError> {
+        let managed = self.managed(id)?;
+        if managed.mapped {
+            Ok(managed)
+        } else {
+            Err(WmError::NotMapped(id))
+        }
+    }
+
+    /// If window `id` is minimized or hidden now, the focus leaves it.
+    fn step_aside_if_not_shown(&mut self, id: WindowId) {
+        if !self.is_shown(id) {
+            let shows = shows_in(&self.registry, &self.groups, self.dragged);
+            self.focus.step_aside(id, shows);
+            #[cfg(test)]
+            self.forget_hidden_by_own_size(Some(id));
+        }
+    }
+
+    /// If the focused window is not shown any more (its group was switched away, or its own
+    /// new size hid it, say), the focus leaves it.
+    pub(crate) fn settle_focus(&mut self) {
+        if let Some(id) = self.focus.current() {
+            self.step_aside_if_not_shown(id);
+        }
+        #[cfg(test)]
+        self.forget_hidden_by_own_size(None);
+    }
+
+    /// [`shows_in`] of the windows as they are.
+    fn shows(&self) -> impl Fn(WindowId) -> bool + use<'_, P> {
+        shows_in(&self.registry, &self.groups, self.dragged)
+    }
+}
+
+/// Whether a window is shown: mapped, neither minimized nor hidden by the policy, and not
+/// hidden by its group unless it is the one `dragged`.
+fn shows_in<'a, P>(
+    registry: &'a WindowRegistry<Entry<P>>,
+    groups: &'a Groups,
+    dragged: Option<WindowId>,
+) -> impl Fn(WindowId) -> bool + 'a {
+    move |id| {
+        registry.get(id).is_some_and(|entry| {
+            let m = &entry.managed;
+            m.mapped
+                && !m.minimized
+                && !m.hidden
+                && (dragged == Some(id)
+                    || !m
+                        .position
+                        .and_then(|at| Rect::new(at, m.size).ok())
+                        .is_some_and(|rect| groups.hides(m.group, rect)))
+        })
+    }
+}
+
+/// The window each window's client named its parent.
+fn parent_in<P>(registry: &WindowRegistry<Entry<P>>) -> impl Fn(WindowId) -> Option<WindowId> + '_ {
+    |id| registry.get(id)?.managed.facts.parent
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod home_places_tests;

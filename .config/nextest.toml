@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# GPU and e2e test groups. The groups limit concurrency within one `cargo nextest run`; the
+# machine-wide limits (2 GPU tests, 1 e2e) are the GpuSlot and e2e locks in
+# $KOKEWM_LOCK_DIR (scripts/check-gpu.sh).
+
+[test-groups]
+gpu = { max-threads = 2 }
+e2e = { max-threads = 1 }
+
+# kokewm-core's color budget (m5b-plan E3, 6.4; GPU_FULL_IGNORED): about 9.5 minutes of its
+# own after both GpuSlots. Before the GPU tests' override: the first that matches sets it.
+[[profile.default.overrides]]
+filter = 'test(/::color_budget::headless_color_budget$/)'
+test-group = 'gpu'
+slow-timeout = { period = "60s", terminate-after = 25 }
+
+[[profile.default.overrides]]
+filter = 'binary(gpu_tests) | binary(spike_gate) | test(/::gpu_tests::/)'
+test-group = 'gpu'
+# Includes waiting for a GpuSlot (at most 10 minutes).
+slow-timeout = { period = "60s", terminate-after = 12 }
+
+# The effects' heavy runs (scripts/effects-run.sh, with the user's permission; m4-plan 2.1
+# の 5): the 3-output load and the 8-hour soak (not the module's short tests). Before the
+# e2e's override: the first that matches a test sets it.
+[[profile.default.overrides]]
+filter = 'binary(e2e) & test(/^headless_effects::headless_effects_(budget_3out|soak)$/)'
+test-group = 'e2e'
+slow-timeout = { period = "60s", terminate-after = 660 }
+
+# The shell's 2-hour soak (m6-plan C-24, E2E_FULL_IGNORED): its two hours, kokewm's start
+# and the e2e lock's wait. Before the e2e's override.
+[[profile.default.overrides]]
+filter = 'binary(e2e) & test(/^headless_shell_soak::headless_shell_soak$/)'
+test-group = 'e2e'
+slow-timeout = { period = "60s", terminate-after = 150 }
+
+[[profile.default.overrides]]
+filter = 'binary(e2e)'
+test-group = 'e2e'
+# Includes waiting for the e2e lock (at most 10 minutes).
+slow-timeout = { period = "60s", terminate-after = 15 }

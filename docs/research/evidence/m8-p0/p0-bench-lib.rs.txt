@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! M8 P0 (throwaway, never in the product tree): what the two CPU measurements share.
+
+use std::time::Duration;
+
+use rustix::time::{ClockId, clock_gettime};
+
+/// This thread's CPU time.
+pub fn thread_cpu() -> Duration {
+    let t = clock_gettime(ClockId::ThreadCPUTime);
+    Duration::new(t.tv_sec as u64, t.tv_nsec as u32)
+}
+
+/// Median, p99 and max of `samples`, in µs.
+pub fn stats(samples: &mut [Duration]) -> (f64, f64, f64) {
+    samples.sort();
+    let us = |d: Duration| d.as_secs_f64() * 1e6;
+    let n = samples.len();
+    let p99 = samples[((n as f64 * 0.99).ceil() as usize).clamp(1, n) - 1];
+    (us(samples[n / 2]), us(p99), us(samples[n - 1]))
+}

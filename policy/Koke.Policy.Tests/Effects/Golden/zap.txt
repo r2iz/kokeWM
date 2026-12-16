@@ -1,0 +1,96 @@
+kinds Close; atoms ; input Snapshot; reach 0; bindings 0; fallback -
+case 0
+  value Alpha (Fraction): from s0 to s1, from the trigger, else Timed { Duration = 00:00:00.3000000, Curve = Bezier { X1 = 0, Y1 = 0.544, X2 = 0.44, Y2 = 1 } }
+  value Zap (Fraction): from s1 to s0, from the trigger, else Timed { Duration = 00:00:00.3000000, Curve = Bezier { X1 = 0, Y1 = 0.544, X2 = 0.44, Y2 = 1 } }
+  outputs DrawnLeft DrawnTop DrawnRight DrawnBottom Alpha
+  start inputs start RestLeft, start RestTop, start RestRight, start RestBottom
+  slots 13: f64 f64 f64 f64 f64 f64 f64 f64 f64 f64 f64 f64 f64; inputs 4
+  entry start: 34 instructions
+    r0 = const.f64 1
+    r1 = const.f64 0
+    r2 = input 0
+    r3 = input 1
+    r4 = input 2
+    r5 = input 3
+    r6 = sub.f64 r4 r2
+    r7 = const.f64 2
+    r8 = lt.bool r7 r6
+    r9 = div.f64 r7 r6
+    r10 = select.f64 r8 r9 r0
+    r11 = sub.f64 r5 r3
+    r12 = lt.bool r7 r11
+    r13 = div.f64 r7 r11
+    r14 = select.f64 r12 r13 r0
+    r15 = sub.f64 r0 r10
+    r16 = sub.f64 r0 r14
+    r17 = div.f64 r6 r7
+    r18 = add.f64 r2 r17
+    r19 = div.f64 r11 r7
+    r20 = add.f64 r3 r19
+    store.f64 s0 <- r0
+    store.f64 s1 <- r1
+    store.f64 s2 <- r2
+    store.f64 s3 <- r3
+    store.f64 s4 <- r4
+    store.f64 s5 <- r5
+    store.f64 s6 <- r6
+    store.f64 s7 <- r11
+    store.f64 s8 <- r14
+    store.f64 s9 <- r15
+    store.f64 s10 <- r16
+    store.f64 s11 <- r18
+    store.f64 s12 <- r20
+  frame inputs driven 0, driven 1, start output 2, start output 3, start output 4, start output 5, start output 6, start output 7, start output 8, start output 9, start output 10, start output 11, start output 12
+  slots 5: f64 f64 f64 f64 f64; inputs 13
+  entry frame: 51 instructions
+    r0 = const.f64 1
+    r1 = const.f64 0
+    r2 = input 0
+    r3 = input 1
+    r4 = input 2
+    r5 = input 3
+    r6 = input 4
+    r7 = input 5
+    r8 = ne.bool r3 r3
+    r9 = clamp.f64 r3 r1 r0
+    r10 = select.f64 r8 r1 r9
+    r11 = input 6
+    r12 = const.f64 2
+    r13 = input 7
+    r14 = input 8
+    r15 = const.f64 0.5
+    r16 = le.bool r10 r15
+    r17 = sub.f64 r10 r15
+    r18 = mul.f64 r17 r12
+    r19 = input 9
+    r20 = mul.f64 r18 r19
+    r21 = sub.f64 r0 r20
+    r22 = select.f64 r16 r0 r21
+    r23 = mul.f64 r10 r12
+    r24 = input 10
+    r25 = mul.f64 r23 r24
+    r26 = sub.f64 r0 r25
+    r27 = select.f64 r16 r26 r14
+    r28 = eq.bool r22 r0
+    r29 = eq.bool r27 r0
+    r30 = and.bool r28 r29
+    r31 = mul.f64 r11 r22
+    r32 = mul.f64 r13 r27
+    r33 = input 11
+    r34 = input 12
+    r35 = div.f64 r31 r12
+    r36 = sub.f64 r33 r35
+    r37 = div.f64 r32 r12
+    r38 = sub.f64 r34 r37
+    r39 = add.f64 r36 r31
+    r40 = add.f64 r38 r32
+    r41 = select.f64 r30 r4 r36
+    r42 = select.f64 r30 r5 r38
+    r43 = select.f64 r30 r6 r39
+    r44 = select.f64 r30 r7 r40
+    r45 = clamp.f64 r2 r1 r0
+    store.f64 s0 <- r41
+    store.f64 s1 <- r42
+    store.f64 s2 <- r43
+    store.f64 s3 <- r44
+    store.f64 s4 <- r45

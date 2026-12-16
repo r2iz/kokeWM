@@ -1,0 +1,40 @@
+{
+ "about": "Welcome as kokeWM sends it at the handshake, one frame a session: a session of version 3 announces the most nodes of a slot it takes (Welcome.ui_limits; 4096, the floor of version 3), a later kokeWM's announces more (65536: raised without breaking a host), and a session of version 2 announces none (it has no UI). The host sizes the connection's UI by the nodes announced.",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "welcome": {
+    "protocolVersion": 3,
+    "uiLimits": {
+     "maxNodes": 4096
+    }
+   }
+  },
+  {
+   "welcome": {
+    "protocolVersion": 3,
+    "uiLimits": {
+     "maxNodes": 65536
+    }
+   }
+  },
+  {
+   "welcome": {
+    "protocolVersion": 2
+   }
+  }
+ ],
+ "expect": [
+  {
+   "welcome": 3,
+   "max_nodes": 4096
+  },
+  {
+   "welcome": 3,
+   "max_nodes": 65536
+  },
+  {
+   "welcome": 2
+  }
+ ]
+}

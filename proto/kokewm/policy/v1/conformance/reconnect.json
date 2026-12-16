@@ -1,0 +1,56 @@
+{
+  "about": "A new session starts from the whole world kokeWM sends with Welcome: what the policy kept from the session before (an Alt+Tab cycle) names no window that went meanwhile, and new windows are placed by the new world. Written for the first stage; played in the second since kokeWM speaks versions 2 and 3 (m6-plan K5): the world's pointer is in the requests that follow it.",
+  "stage": 2,
+  "steps": [
+    {"world": {
+      "serial": 1,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 1952, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"press": "Alt+Tab", "pointer": {"x": 3200, "y": 720}},
+    {"world": {
+      "serial": 2,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 1952, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 1}, {"index": 2}],
+      "windowFocus": {"index": 1},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }, "why": "as kokeWM shows the cycle on window 1; Alt is still held"},
+    {"reconnect": {}, "why": "the policy's process restarts while Alt is held"},
+    {"world": {
+      "serial": 3,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 1952, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 3}, "appId": "foot", "rect": {"x": 2200, "y": 400, "width": 600, "height": 400}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 3}, {"index": 2}],
+      "windowFocus": {"index": 3},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }, "why": "window 1 closed and window 3 opened while the policy was away; the new session starts with this world"},
+    {"press": "Alt+Tab", "pointer": {"x": 3200, "y": 720}, "why": "a cycle of the new session's world, which has no window 1"},
+    {"event": {"modifiersReleased": {}}},
+    {"manage": {"pointer": {"x": 3200, "y": 720}, "id": {"index": 4}, "hints": {"appId": "foot", "requested": "WINDOW_STATE_NORMAL"}}, "expect": {"x": 1920, "y": 30, "state": "WINDOW_STATE_NORMAL", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}, "why": "the first step is free in the new session's world: window 1, which held it, closed"}
+  ]
+}

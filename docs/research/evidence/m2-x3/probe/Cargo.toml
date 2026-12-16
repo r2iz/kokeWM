@@ -1,0 +1,16 @@
+[package]
+name = "x3-probe"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-or-later"
+
+# A throwaway spike (M2 plan, stage 0, X3; copied from X1), not a member of the kokeWM workspace.
+[workspace]
+
+[dependencies]
+wayland-client = "0.31.14"
+wayland-protocols = { version = "0.32.12", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3.12", features = ["client"] }
+wayland-protocols-misc = { version = "0.3.12", features = ["client"] }
+rustix = { version = "1", features = ["net", "fs", "event"] }

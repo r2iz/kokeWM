@@ -1,0 +1,27 @@
+[package]
+name = "koke-policy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+koke-time.workspace = true
+prost.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# The committed wire code is regenerated and compared by tests/generated.rs.
+prost-build.workspace = true
+# The frozen descriptors of the stages (tests/compatibility.rs) are FileDescriptorSets.
+prost-types.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+# The conformance vectors (tests/conformance) are JSON; their doubles must come out exact.
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+# The wire fixture of 1 MiB (tests/tier2_fixtures.rs) is checked by its SHA-256.
+sha2.workspace = true
+
+[lints]
+workspace = true

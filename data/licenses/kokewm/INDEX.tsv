@@ -1,0 +1,13 @@
+# The notices of code kokeWM ported or carries in its own files, kokeWM's license texts of
+# LICENSES/, and license texts for code the package carries that no crate's own files hold
+# (PipeWire's SPA headers, KDE's server-decoration protocol), for the bundle's kokewm/
+# (scripts/license-bundle.sh). Fields between tabs:
+# the name in the bundle, the source in the repository, the license, what it covers. Every
+# other file of this directory, and every file of LICENSES/, is a source here.
+compiz-wobbly.txt	data/licenses/kokewm/compiz-wobbly.txt	HPND-sell-variant	The wobbly spring model of koke-anim (wobbly.rs) and of the policy's Wobbly.cs, ported from Compiz's wobbly.c as Wayfire carries it.
+kde-server-decoration.txt	data/licenses/kokewm/kde-server-decoration.txt	LGPL-2.1-or-later	The text of the GNU LGPL version 2.1 for KDE's server-decoration protocol (protocols/server-decoration.xml of wayland-protocols-misc, LGPL-2.1-or-later), from which wayland-protocols-misc generates protocol code kokewm carries; the protocol's holder is in that crate's PROTOCOL-COPYRIGHT.txt. Arch's licenses package's /usr/share/licenses/spdx/LGPL-2.1-or-later.txt as it is.
+kokeWM-policy-exception.txt	LICENSES/kokeWM-policy-exception.txt	LicenseRef-kokeWM-policy-exception	The additional permission under GPLv3 section 7 on kokeWM's GPL-licensed code, for Policies and Shaders that interface with kokeWM only through its MIT side for policy authors; the file states its terms.
+lockless.txt	data/licenses/kokewm/lockless.txt	MIT	The lock-free list of Smithay's user_data.rs (third_party/smithay), extracted from lockless; provisional: the file states the license and the holder, the MIT text is the standard one.
+pipewire-spa.txt	data/licenses/kokewm/pipewire-spa.txt	MIT	The MIT text of PipeWire's SPA headers, whose inline functions libspa-sys compiles into kokewm (its static_fns.c): PipeWire's COPYING, as libpipewire 1.6.12 installs it (the package that holds the headers and libspa-0.2.pc, a PKGBUILD's depends). Their holders are in pipewire-spa-holders.txt beside it, which the bundle writes from the headers of the build's host (scripts/license-bundle.sh).
+policy-MIT.txt	LICENSES/MIT.txt	MIT	kokeWM's policy author side: the policy SDK, Wire, Defaults and Translate assemblies and the skel.
+wlroots.txt	data/licenses/kokewm/wlroots.txt	MIT	The format table of koke-gpu (format.rs), ported from wlroots' render/vulkan/pixel_format.c.

@@ -1,0 +1,12 @@
+# nested_real_shell_clients: the M6 acceptance gate's real_clients stage (m6-plan F2, 付録 C の C-29; judgment-log J-5169, 91)
+# date: 2026-11-06; commit d9b18c3d; build of the e2e subject (KOKEWM_BUILD_ID): d9b18c3d9541-e3b0c44298fc-e3b0c44298fc (the frozen tree target/session-m6's ID)
+# run: scripts/check-gpu.sh -p kokewm --run-ignored only -E 'test(=nested_real_shell_clients::nested_real_shell_clients)' (by name, no KOKEWM_SHELL_SOAK_SECS), under the build wrapper -> PASS (13.0 s); the same test passed in the gate's full tier too (13.0 s)
+# host: headless sway 1.12-4; the nested kokewm runs the C# default host; GPU through the render node (check-gpu.sh), desktop fingerprint unchanged before and after
+# versions (pacman -Q): waybar 0.15.0-3, wofi 1.5.3-1, wlr-randr 0.5.0-1, wdisplays 1.1.3-2, kanshi 1.9.0-1, fcitx5 5.1.23-1
+# each line: client: outcome; interface@bound-version (events received: counts). Names, outcomes and counts only.
+wlr-randr: passed; zwlr_output_manager_v1@4 (done 1, head 1); zwlr_output_head_v1 (adaptive_sync 1, current_mode 1, description 1, enabled 1, make 1, mode 1, model 1, name 1, position 1, scale 1, transform 1); zwlr_output_configuration_v1 -
+kanshi: passed; zwlr_output_manager_v1@4 (done 1, head 1); zwlr_output_head_v1 (adaptive_sync 1, current_mode 1, description 1, enabled 1, make 1, mode 1, model 1, name 1, position 1, scale 1, transform 1); zwlr_output_configuration_v1 (failed 1)
+waybar: passed; zwlr_layer_shell_v1@4; zwlr_layer_surface_v1 (configure 2); zwlr_foreign_toplevel_manager_v1@3 (toplevel 1); zwlr_foreign_toplevel_handle_v1 (app_id 1, done 1, output_enter 1, state 1, title 1); ext_workspace_manager_v1@1 (done 1, workspace 12, workspace_group 1); ext_workspace_handle_v1 (capabilities 12, coordinates 12, name 12, state 12)
+wofi: passed; zwlr_layer_shell_v1@4; zwlr_layer_surface_v1 (configure 2); wl_keyboard (enter 1, keymap 1, modifiers 1, repeat_info 1)
+wdisplays: passed; zwlr_output_manager_v1@1 (done 1, head 1); zwlr_output_head_v1 (current_mode 1, description 1, enabled 1, mode 1, name 1, position 1, scale 1, transform 1); zwlr_output_configuration_v1 -
+fcitx5: passed; zwlr_foreign_toplevel_manager_v1@3 (toplevel 2); zwlr_foreign_toplevel_handle_v1 (app_id 2, done 4, output_enter 2, state 3, title 2)

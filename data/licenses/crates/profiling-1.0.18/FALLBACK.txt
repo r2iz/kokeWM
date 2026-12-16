@@ -1,0 +1,19 @@
+profiling 1.0.18: an MIT text kokeWM wrote for the crate's declared author, and the
+unchanged SPDX text of Apache-2.0.
+
+License: MIT AND Apache-2.0
+
+Why: the published crate declares license = "MIT OR Apache-2.0" and its README names
+LICENSE-APACHE and LICENSE-MIT, but it holds neither file; both licenses ask that their text
+goes with copies.
+
+Source:
+- LICENSE-MIT.txt: the MIT text of kokeWM's LICENSES/MIT.txt (the standard text), after a
+  paragraph that says kokeWM wrote it, with a copyright line for the author of the crate's
+  Cargo.toml `authors` (no year: the crate states none).
+- LICENSE-APACHE.txt: the SPDX standard text of Apache-2.0,
+  /usr/share/licenses/spdx/Apache-2.0.txt of Arch's licenses package (20240728-1),
+  unchanged.
+
+Not checked against the upstream repository: the bundle is built offline, from what is on
+this disk.

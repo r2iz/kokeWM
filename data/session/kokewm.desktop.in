@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# kokeWM in GDM's list of sessions (docs/daily-use.md). Each installer of kokeWM fills in the
+# entry's name, its comment and the absolute path of its launcher (Exec) for its own install,
+# so that a package's entry and a user's development install's stand side by side in the
+# list. No TryExec: GDM's greeter tests it as its own user, who cannot reach a launcher under
+# a user's 0700 home directory, and would leave the entry out of its list. DesktopNames (GDM's
+# key: the session's XDG_CURRENT_DESKTOP) is what kokeWM tells its children (app::launch),
+# which xdg-desktop-portal looks up as kokewm-portals.conf.
+[Desktop Entry]
+Name=@NAME@
+Comment=@COMMENT@
+Exec=@LAUNCHER@
+Type=Application
+DesktopNames=kokeWM

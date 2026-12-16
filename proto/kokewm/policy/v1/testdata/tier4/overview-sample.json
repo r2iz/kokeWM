@@ -1,0 +1,1001 @@
+{
+ "about": "O1's overview sample (KO): four small overview modes, one per source kind (GROUP_GRID, GROUP_ROW, OUTPUT_WINDOWS, SHOWN_OUTPUT_WINDOWS), between them every closing kind, a key and a pointer entry, a drag with pages and one with a snap, a wheel, mode and item values, Custom actions and config paths over the background, the motions, the drag's scales and the wheel's step, as a connection of stage 4 declares them (Koke.Policy.Tests' Overview/OverviewSample.cs over Samples/Overview/SampleFrames.cs, frame programs translated to KIR1, targets recorded). Not the default package's modes (O4). \"reference\" holds the C# reference values of each mode's frame program and targets on fixed inputs (inputs by name: the OverviewSymbol's, value:N for overview_value N, config:PATH; outputs in the program's output order, output_names their lanes; targets the mode's values then the item's), for kokeWM's tests to evaluate through koke-ir and compare. Koke.Policy.Tests' OverviewFixtureTests writes it and fails when it is stale; koke-policy reads it (its shape is taken, nothing refused).",
+ "direction": "from_policy",
+ "version": 4,
+ "frames": [
+  {
+   "commands": {
+    "commands": [
+     {
+      "declareOverview": {
+       "id": {
+        "value": 1
+       },
+       "body": {
+        "entry": {
+         "key": "Super+E",
+         "configAction": "expo"
+        },
+        "source": "OVERVIEW_SOURCE_GROUP_GRID",
+        "closing": "OVERVIEW_CLOSING_AFTER_MOTION_AND_ANSWER",
+        "groupCause": "GROUP_SWITCH_CAUSE_EXPO",
+        "windowSource": "ACTIVATION_SOURCE_OVERVIEW",
+        "background": 255,
+        "nodes": [
+         {
+          "view": "OVERVIEW_VIEW_GROUP",
+          "forEach": true,
+          "tint": 9,
+          "panels": true
+         }
+        ],
+        "frame": {
+         "code": "S0lSMQsAAAAAAAAAAAAAAAAIAAMAAAAAAAAAAADwPwAAAAAAAABAAAAAAAAAAAABAAVmcmFtZTIAAAADAAAAAAAAAAMAAQAAAAAAAwACAAAAAAADAAMAAAAAAAMABAAAAAAAAwAFAAAAAAABAAAAAAAAADYABQAGAAAANgAEAAYAAAA/AAEABwAAAA0AAQAHAAAANwAKAAAAAAADAAYAAAAAAA0AAgAHAAAADAANAAwAAAANAAMACAAAAAwADwAMAAAACwAGAAAAAAAMABEAAgAAAAwAAAAOAAAACgASABMAAAAMABEAAwAAAAwAAAAQAAAACgAVABYAAAAMAAkAAgAAAA0AGAAHAAAACwANAA4AAAABAAEAAAAAAA0AGgAbAAAACgAZABwAAAAMAAAAHQAAAAwACwADAAAADQAfAAgAAAALAA8AEAAAAA0AIQAbAAAACgAgACIAAAAMAAAAIwAAAAMABwAAAAAAAQACAAAAAAAEAAAAFAAAAAQAAQAmAAAABAACAB4AAAAEAAMAJgAAAAQABAAXAAAABAAFACQAAAAEAAYAJgAAAAQABwAmAAAABAAIAAYAAAAEAAkAJQAAAAQACgAGAAAA",
+         "inputs": [
+          {
+           "overview": "OVERVIEW_SYMBOL_OPEN"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_INDEX"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_OUTPUT_WIDTH"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_OUTPUT_HEIGHT"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ROWS"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_COLUMNS"
+          },
+          {
+           "overviewValue": 0
+          },
+          {
+           "overviewValue": 1
+          }
+         ]
+        },
+        "inputs": [
+         {
+          "key": "Return",
+          "action": {
+           "showGroup": {}
+          }
+         },
+         {
+          "click": 0,
+          "action": {
+           "showUnderPointer": {}
+          }
+         },
+         {
+          "key": "Escape",
+          "action": {
+           "close": {}
+          }
+         },
+         {
+          "key": "Right",
+          "action": {
+           "step": 1
+          }
+         },
+         {
+          "key": "Left",
+          "action": {
+           "step": -1
+          }
+         },
+         {
+          "key": "1",
+          "action": {
+           "number": 1
+          }
+         },
+         {
+          "key": "Up",
+          "action": {
+           "direction": "SNAP_EDGE_TOP"
+          }
+         }
+        ],
+        "openAnimation": {
+         "spring": {
+          "response": 0.5,
+          "dampingFraction": 1
+         }
+        },
+        "modeValues": [
+         {
+          "target": {
+           "code": "S0lSMQEAAAEAAgAAAM3MzMzMzOw/mpmZmZmZuT8BAAZ0YXJnZXQGAAAAAwAAAAAAAAABAAAAAAAAAAwAAAABAAAAAQABAAAAAAAKAAIAAwAAAAQAAAAEAAAA",
+           "inputs": [
+            {
+             "overview": "OVERVIEW_SYMBOL_OPEN"
+            }
+           ]
+          },
+          "animation": {
+           "spring": {
+            "response": 0.5,
+            "dampingFraction": 1
+           }
+          },
+          "precision": "EFFECT_PRECISION_SCALE"
+         }
+        ],
+        "itemValues": [
+         {
+          "target": {
+           "code": "S0lSMQEAAAIAAgAAAAAAAAAAAPA/MzMzMzMz4z8BAAZ0YXJnZXQHAAAAAwAAAAAAAAADAAEAAAAAABYCAAABAAAAAQAAAAAAAAABAAEAAAAAACgAAgADAAQABAAAAAUAAAA=",
+           "inputs": [
+            {
+             "overview": "OVERVIEW_SYMBOL_INDEX"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_CHOICE"
+            }
+           ]
+          },
+          "animation": {
+           "timed": {
+            "durationMs": 150
+           }
+          },
+          "precision": "EFFECT_PRECISION_FRACTION"
+         }
+        ],
+        "backgroundFromConfig": "effects.cube.background",
+        "pointerChooses": true
+       },
+       "revision": 2329118882
+      }
+     },
+     {
+      "declareOverview": {
+       "id": {
+        "value": 2
+       },
+       "body": {
+        "entry": {
+         "pointer": {
+          "modifiers": "Alt+Ctrl",
+          "button": 272
+         }
+        },
+        "source": "OVERVIEW_SOURCE_GROUP_ROW",
+        "closing": "OVERVIEW_CLOSING_AFTER_MOTION_AND_ANSWER",
+        "showsGroupSwitch": true,
+        "groupCause": "GROUP_SWITCH_CAUSE_CUBE",
+        "windowSource": "ACTIVATION_SOURCE_OVERVIEW",
+        "background": 270545151,
+        "nodes": [
+         {
+          "view": "OVERVIEW_VIEW_GROUP",
+          "forEach": true,
+          "tint": 9,
+          "panels": true,
+          "depth": 11
+         }
+        ],
+        "frame": {
+         "code": "S0lSMQwAAAAAAAAAAAAAAAAACgAHAAAAAAAAAAAA8D8YLURU+yEZQJqZmZmZmbk/AAAAAAAAAECamZmZmZnJPwAAAAAAAOA/AAAAAAAAAAABAAVmcmFtZTwAAAADAAAAAAAAAAMAAQAAAAAAAwACAAAAAAADAAMAAAAAAAMABAAAAAAAAwAFAAAAAAADAAYAAAAAAAMABwAAAAAAAQAAAAAAAAA2AAIACAAAAAEAAQAAAAAADQAKAAkAAAAMAAEACwAAAAoAAwAMAAAAAwAIAAAAAAAKAA4ABQAAAAEAAgAAAAAAAQADAAAAAABAAA8AEAARADkADQAAAAAADAAGABIAAAA0ABMAAAAAAAwAFAAVAAAADAAHABIAAAANAAYAEQAAADgADQAAAAAADAAZAAYAAAANABoAEQAAAAwAGwASAAAACgAYABwAAAANABYAEQAAAAsAHQAeAAAACwAHABcAAAANACAAEQAAAAwABAAHAAAADAAiABAAAAAKACEAIwAAAAEABAAAAAAADAAZACUAAAADAAkAAAAAAAEABQAAAAAAFAIoACcAAAABAAYAAAAAADYAEwAqAAAADAAoACsAAAAKACgALAAAACgAKQAtAAgADgATAAAAAAAEAAAAFgAAAAQAAQAqAAAABAACAB8AAAAEAAMAKgAAAAQABAAXAAAABAAFACQAAAAEAAYAJgAAAAQABwAqAAAABAAIAAgAAAAEAAkALgAAAAQACgAAAAAABAALAC8AAAA=",
+         "inputs": [
+          {
+           "overview": "OVERVIEW_SYMBOL_OPEN"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_INDEX"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_COUNT"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_DRAG_X"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_DRAG_Y"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_WHEEL"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_OUTPUT_WIDTH"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_OUTPUT_HEIGHT"
+          },
+          {
+           "config": "effects.cube.zoom"
+          },
+          {
+           "config": "effects.cube.light"
+          }
+         ]
+        },
+        "inputs": [
+         {
+          "key": "Escape",
+          "action": {
+           "close": {}
+          }
+         }
+        ],
+        "drag": {
+         "scaleX": 0.005,
+         "minY": -0.7853982,
+         "maxY": 0.7853982,
+         "snapAnimation": {
+          "timed": {
+           "durationMs": 350,
+           "curve": {
+            "bezier": {
+             "y1": 0.544,
+             "x2": 0.44,
+             "y2": 1
+            }
+           }
+          }
+         },
+         "onRelease": {
+          "showGroup": {}
+         },
+         "scaleY": 0.004,
+         "scaleXFromConfig": "effects.cube.speed_spin_horiz",
+         "scaleYFromConfig": "effects.cube.speed_spin_vert",
+         "snapAnimationFromConfig": "effects.cube.opening",
+         "pages": {
+          "period": 6.283185307179586,
+          "reversed": true
+         }
+        },
+        "wheel": {
+         "step": 0.1,
+         "stepFromConfig": "effects.cube.speed_zoom",
+         "min": -0.5,
+         "max": 1
+        },
+        "openAnimation": {
+         "timed": {
+          "durationMs": 350,
+          "curve": {
+           "bezier": {
+            "y1": 0.544,
+            "x2": 0.44,
+            "y2": 1
+           }
+          }
+         }
+        },
+        "backgroundFromConfig": "effects.cube.background",
+        "openAnimationFromConfig": "effects.cube.opening"
+       },
+       "revision": 3628477069
+      }
+     },
+     {
+      "declareOverview": {
+       "id": {
+        "value": 3
+       },
+       "body": {
+        "entry": {
+         "key": "Alt+Tab",
+         "configAction": "switcher"
+        },
+        "source": "OVERVIEW_SOURCE_OUTPUT_WINDOWS",
+        "closing": "OVERVIEW_CLOSING_AFTER_MOTION",
+        "holdsModifiers": true,
+        "groupCause": "GROUP_SWITCH_CAUSE_EXPO",
+        "windowSource": "ACTIVATION_SOURCE_SWITCHER",
+        "background": 255,
+        "nodes": [
+         {
+          "view": "OVERVIEW_VIEW_WINDOW",
+          "forEach": true,
+          "tint": 9
+         }
+        ],
+        "frame": {
+         "code": "S0lSMQsAAAAAAAAAAAAAAAAKAAUAAAAAAAAAAADwPwAAAAAAAGlAAAAAAAAAAEAAAAAAAIBrQAAAAAAAAAAAAQAFZnJhbWUrAAAAAwAAAAAAAAADAAEAAAAAAAMAAgAAAAAAAwADAAAAAAADAAQAAAAAAAMABQAAAAAAAwAGAAAAAAADAAcAAAAAAAMACAAAAAAACwAHAAUAAAABAAAAAAAAADYACQAKAAAACwAIAAYAAAA2AAwACgAAADYACwANAAAAAQABAAAAAAANAA8ADgAAAAEAAgAAAAAADQADABEAAAALAAEAAgAAAAEAAwAAAAAADAATABQAAAAKABIAFQAAAAwACwAQAAAADQAXABEAAAALABYAGAAAAAwADQAQAAAACwAEABoAAAANABsAEQAAAAMACQAAAAAADAAAAB0AAAABAAQAAAAAAAQAAAAXAAAABAABAB8AAAAEAAIAGQAAAAQAAwAfAAAABAAEABoAAAAEAAUAHAAAAAQABgAfAAAABAAHAB8AAAAEAAgACgAAAAQACQAKAAAABAAKAB4AAAA=",
+         "inputs": [
+          {
+           "overview": "OVERVIEW_SYMBOL_OPEN"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_INDEX"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_CHOICE_MOTION"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_OUTPUT_WIDTH"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_OUTPUT_HEIGHT"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_LEFT"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_TOP"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_RIGHT"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_ITEM_BOTTOM"
+          },
+          {
+           "overviewValue": 0
+          }
+         ]
+        },
+        "inputs": [
+         {
+          "release": {},
+          "action": {
+           "showWindow": {}
+          }
+         },
+         {
+          "key": "Tab",
+          "action": {
+           "step": 1
+          }
+         },
+         {
+          "key": "Shift+Tab",
+          "action": {
+           "step": -1
+          }
+         },
+         {
+          "key": "Delete",
+          "action": {
+           "custom": 1
+          }
+         },
+         {
+          "click": 0,
+          "action": {
+           "showWindow": {}
+          }
+         }
+        ],
+        "drag": {
+         "scaleX": 1,
+         "snap": 220,
+         "snapAnimation": {
+          "spring": {
+           "response": 0.5,
+           "dampingFraction": 1
+          }
+         }
+        },
+        "openAnimation": {
+         "spring": {
+          "response": 0.5,
+          "dampingFraction": 1
+         }
+        },
+        "itemValues": [
+         {
+          "target": {
+           "code": "S0lSMQEAAAIAAgAAAAAAAAAAAPA/ZmZmZmZm5j8BAAZ0YXJnZXQHAAAAAwAAAAAAAAADAAEAAAAAABYCAAABAAAAAQAAAAAAAAABAAEAAAAAACgAAgADAAQABAAAAAUAAAA=",
+           "inputs": [
+            {
+             "overview": "OVERVIEW_SYMBOL_INDEX"
+            },
+            {
+             "overview": "OVERVIEW_SYMBOL_CHOICE"
+            }
+           ]
+          },
+          "animation": {
+           "spring": {
+            "response": 0.5,
+            "dampingFraction": 1
+           }
+          },
+          "precision": "EFFECT_PRECISION_FRACTION"
+         }
+        ]
+       },
+       "revision": 2510423767
+      }
+     },
+     {
+      "declareOverview": {
+       "id": {
+        "value": 4
+       },
+       "body": {
+        "entry": {
+         "key": "Alt+Escape",
+         "configAction": "fast-switcher",
+         "flags": {
+          "repeat": true
+         }
+        },
+        "source": "OVERVIEW_SOURCE_SHOWN_OUTPUT_WINDOWS",
+        "closing": "OVERVIEW_CLOSING_AT_ONCE",
+        "holdsModifiers": true,
+        "groupCause": "GROUP_SWITCH_CAUSE_EXPO",
+        "windowSource": "ACTIVATION_SOURCE_SWITCHER",
+        "background": 255,
+        "nodes": [
+         {
+          "view": "OVERVIEW_VIEW_WINDOWS_IN_PLACE",
+          "tint": 9
+         }
+        ],
+        "frame": {
+         "code": "S0lSMQsAAAAAAAAAAAAAAAADAAMAAAAAAAAAAADgPwAAAAAAAPA/AAAAAAAAAAABAAVmcmFtZRMAAAADAAAAAAAAAAMAAQAAAAAAAwACAAAAAAABAAAAAAAAAAwAAwAAAAAAAQABAAAAAAALAAUABAAAAAEAAgAAAAAABAAAAAEAAAAEAAEABwAAAAQAAgAHAAAABAADAAcAAAAEAAQAAgAAAAQABQAHAAAABAAGAAcAAAAEAAcABwAAAAQACAAFAAAABAAJAAUAAAAEAAoABgAAAA==",
+         "inputs": [
+          {
+           "overview": "OVERVIEW_SYMBOL_OPEN"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_OUTPUT_WIDTH"
+          },
+          {
+           "overview": "OVERVIEW_SYMBOL_OUTPUT_HEIGHT"
+          }
+         ]
+        },
+        "inputs": [
+         {
+          "release": {},
+          "action": {
+           "showWindow": {}
+          }
+         },
+         {
+          "key": "Escape",
+          "action": {
+           "custom": 2
+          }
+         }
+        ],
+        "openAnimation": {
+         "none": {}
+        }
+       },
+       "revision": 4164008041
+      }
+     }
+    ]
+   }
+  }
+ ],
+ "expect": [
+  {
+   "read": "commands",
+   "refused": [],
+   "rejected": [],
+   "overviews": [
+    {
+     "declare": 1,
+     "revision": 2329118882,
+     "source": "GROUP_GRID",
+     "closing": "AFTER_MOTION_AND_ANSWER",
+     "nodes": 1,
+     "for_each": 1,
+     "inputs": 7,
+     "mode_values": 1,
+     "item_values": 1,
+     "frame_inputs": [
+      "open",
+      "index",
+      "output_width",
+      "output_height",
+      "rows",
+      "columns",
+      "value:0",
+      "value:1"
+     ],
+     "drag": null,
+     "wheel": false,
+     "default_package": false
+    },
+    {
+     "declare": 2,
+     "revision": 3628477069,
+     "source": "GROUP_ROW",
+     "closing": "AFTER_MOTION_AND_ANSWER",
+     "nodes": 1,
+     "for_each": 1,
+     "inputs": 1,
+     "mode_values": 0,
+     "item_values": 0,
+     "frame_inputs": [
+      "open",
+      "index",
+      "count",
+      "drag_x",
+      "drag_y",
+      "wheel",
+      "output_width",
+      "output_height",
+      "config:effects.cube.zoom",
+      "config:effects.cube.light"
+     ],
+     "drag": "pages",
+     "wheel": true,
+     "default_package": false
+    },
+    {
+     "declare": 3,
+     "revision": 2510423767,
+     "source": "OUTPUT_WINDOWS",
+     "closing": "AFTER_MOTION",
+     "nodes": 1,
+     "for_each": 1,
+     "inputs": 5,
+     "mode_values": 0,
+     "item_values": 1,
+     "frame_inputs": [
+      "open",
+      "index",
+      "choice_motion",
+      "output_width",
+      "output_height",
+      "item_left",
+      "item_top",
+      "item_right",
+      "item_bottom",
+      "value:0"
+     ],
+     "drag": "snap",
+     "wheel": false,
+     "default_package": false
+    },
+    {
+     "declare": 4,
+     "revision": 4164008041,
+     "source": "SHOWN_OUTPUT_WINDOWS",
+     "closing": "AT_ONCE",
+     "nodes": 1,
+     "for_each": 0,
+     "inputs": 2,
+     "mode_values": 0,
+     "item_values": 0,
+     "frame_inputs": [
+      "open",
+      "output_width",
+      "output_height"
+     ],
+     "drag": null,
+     "wheel": false,
+     "default_package": false
+    }
+   ]
+  }
+ ],
+ "reference": [
+  {
+   "mode": 1,
+   "inputs": {
+    "open": 0.5,
+    "index": 2,
+    "count": 5,
+    "choice": 1,
+    "choice_motion": 1.25,
+    "drag_x": 0.3,
+    "drag_y": -0.2,
+    "wheel": 0.25,
+    "output_width": 1920,
+    "output_height": 1080,
+    "item_left": 100,
+    "item_top": 50,
+    "item_right": 900,
+    "item_bottom": 650,
+    "rows": 2,
+    "columns": 3,
+    "value:0": 0.55,
+    "value:1": 0.6,
+    "config:effects.cube.light": 1,
+    "config:effects.cube.zoom": 0.8
+   },
+   "output_names": [
+    "Tile.M11",
+    "Tile.M12",
+    "Tile.M13",
+    "Tile.M21",
+    "Tile.M22",
+    "Tile.M23",
+    "Tile.M31",
+    "Tile.M32",
+    "Tile.M33",
+    "Light.Brightness",
+    "Light.Alpha"
+   ],
+   "outputs": [
+    1136,
+    0,
+    712,
+    0,
+    688.5,
+    60.75,
+    0,
+    0,
+    1,
+    0.6,
+    1
+   ],
+   "targets": [
+    0.55,
+    0.6
+   ]
+  },
+  {
+   "mode": 1,
+   "inputs": {
+    "open": 1,
+    "index": 4,
+    "count": 6,
+    "choice": 4,
+    "choice_motion": 3.5,
+    "drag_x": -1.7,
+    "drag_y": 0.6,
+    "wheel": -0.4,
+    "output_width": 2560,
+    "output_height": 1440,
+    "item_left": -300,
+    "item_top": 0,
+    "item_right": 500,
+    "item_bottom": 1200,
+    "rows": 3,
+    "columns": 3,
+    "value:0": 1,
+    "value:1": 1,
+    "config:effects.cube.light": 0,
+    "config:effects.cube.zoom": 1.1
+   },
+   "output_names": [
+    "Tile.M11",
+    "Tile.M12",
+    "Tile.M13",
+    "Tile.M21",
+    "Tile.M22",
+    "Tile.M23",
+    "Tile.M31",
+    "Tile.M32",
+    "Tile.M33",
+    "Light.Brightness",
+    "Light.Alpha"
+   ],
+   "outputs": [
+    853.3333333333334,
+    0,
+    853.3333333333334,
+    0,
+    480,
+    480,
+    0,
+    0,
+    1,
+    1,
+    1
+   ],
+   "targets": [
+    1,
+    1
+   ]
+  },
+  {
+   "mode": 2,
+   "inputs": {
+    "open": 0.5,
+    "index": 2,
+    "count": 5,
+    "choice": 1,
+    "choice_motion": 1.25,
+    "drag_x": 0.3,
+    "drag_y": -0.2,
+    "wheel": 0.25,
+    "output_width": 1920,
+    "output_height": 1080,
+    "item_left": 100,
+    "item_top": 50,
+    "item_right": 900,
+    "item_bottom": 650,
+    "rows": 2,
+    "columns": 3,
+    "config:effects.cube.light": 1,
+    "config:effects.cube.zoom": 0.8
+   },
+   "output_names": [
+    "Face.M11",
+    "Face.M12",
+    "Face.M13",
+    "Face.M21",
+    "Face.M22",
+    "Face.M23",
+    "Face.M31",
+    "Face.M32",
+    "Face.M33",
+    "Light.Brightness",
+    "Light.Alpha",
+    "Depth"
+   ],
+   "outputs": [
+    1908.3171225466083,
+    0,
+    330.87288328069315,
+    0,
+    1134,
+    -48.6,
+    0.06449036598293598,
+    0,
+    1,
+    0.5,
+    0.5,
+    0.9465858742790716
+   ],
+   "targets": []
+  },
+  {
+   "mode": 2,
+   "inputs": {
+    "open": 1,
+    "index": 4,
+    "count": 6,
+    "choice": 4,
+    "choice_motion": 3.5,
+    "drag_x": -1.7,
+    "drag_y": 0.6,
+    "wheel": -0.4,
+    "output_width": 2560,
+    "output_height": 1440,
+    "item_left": -300,
+    "item_top": 0,
+    "item_right": 500,
+    "item_bottom": 1200,
+    "rows": 3,
+    "columns": 3,
+    "config:effects.cube.light": 0,
+    "config:effects.cube.zoom": 1.1
+   },
+   "output_names": [
+    "Face.M11",
+    "Face.M12",
+    "Face.M13",
+    "Face.M21",
+    "Face.M22",
+    "Face.M23",
+    "Face.M31",
+    "Face.M32",
+    "Face.M33",
+    "Light.Brightness",
+    "Light.Alpha",
+    "Depth"
+   ],
+   "outputs": [
+    1423.5373299717344,
+    0,
+    1112.4751843539636,
+    0,
+    1008.0000000000001,
+    302.4,
+    0.12148300208478369,
+    0,
+    1,
+    1,
+    1,
+    0.7943846707431552
+   ],
+   "targets": []
+  },
+  {
+   "mode": 3,
+   "inputs": {
+    "open": 0.5,
+    "index": 2,
+    "count": 5,
+    "choice": 1,
+    "choice_motion": 1.25,
+    "drag_x": 0.3,
+    "drag_y": -0.2,
+    "wheel": 0.25,
+    "output_width": 1920,
+    "output_height": 1080,
+    "item_left": 100,
+    "item_top": 50,
+    "item_right": 900,
+    "item_bottom": 650,
+    "rows": 2,
+    "columns": 3,
+    "value:0": 0.6,
+    "config:effects.cube.light": 1,
+    "config:effects.cube.zoom": 0.8
+   },
+   "output_names": [
+    "Card.M11",
+    "Card.M12",
+    "Card.M13",
+    "Card.M21",
+    "Card.M22",
+    "Card.M23",
+    "Card.M31",
+    "Card.M32",
+    "Card.M33",
+    "Light.Brightness",
+    "Light.Alpha"
+   ],
+   "outputs": [
+    200,
+    0,
+    1025,
+    0,
+    150,
+    465,
+    0,
+    0,
+    1,
+    1,
+    0.3
+   ],
+   "targets": [
+    0.7
+   ]
+  },
+  {
+   "mode": 3,
+   "inputs": {
+    "open": 1,
+    "index": 4,
+    "count": 6,
+    "choice": 4,
+    "choice_motion": 3.5,
+    "drag_x": -1.7,
+    "drag_y": 0.6,
+    "wheel": -0.4,
+    "output_width": 2560,
+    "output_height": 1440,
+    "item_left": -300,
+    "item_top": 0,
+    "item_right": 500,
+    "item_bottom": 1200,
+    "rows": 3,
+    "columns": 3,
+    "value:0": 1,
+    "config:effects.cube.light": 0,
+    "config:effects.cube.zoom": 1.1
+   },
+   "output_names": [
+    "Card.M11",
+    "Card.M12",
+    "Card.M13",
+    "Card.M21",
+    "Card.M22",
+    "Card.M23",
+    "Card.M31",
+    "Card.M32",
+    "Card.M33",
+    "Light.Brightness",
+    "Light.Alpha"
+   ],
+   "outputs": [
+    133.33333333333331,
+    0,
+    1323.3333333333333,
+    0,
+    200,
+    620,
+    0,
+    0,
+    1,
+    1,
+    1
+   ],
+   "targets": [
+    1
+   ]
+  },
+  {
+   "mode": 4,
+   "inputs": {
+    "open": 0.5,
+    "index": 2,
+    "count": 5,
+    "choice": 1,
+    "choice_motion": 1.25,
+    "drag_x": 0.3,
+    "drag_y": -0.2,
+    "wheel": 0.25,
+    "output_width": 1920,
+    "output_height": 1080,
+    "item_left": 100,
+    "item_top": 50,
+    "item_right": 900,
+    "item_bottom": 650,
+    "rows": 2,
+    "columns": 3,
+    "config:effects.cube.light": 1,
+    "config:effects.cube.zoom": 0.8
+   },
+   "output_names": [
+    "Whole.M11",
+    "Whole.M12",
+    "Whole.M13",
+    "Whole.M21",
+    "Whole.M22",
+    "Whole.M23",
+    "Whole.M31",
+    "Whole.M32",
+    "Whole.M33",
+    "Light.Brightness",
+    "Light.Alpha"
+   ],
+   "outputs": [
+    1920,
+    0,
+    0,
+    0,
+    1080,
+    0,
+    0,
+    0,
+    1,
+    1,
+    0.75
+   ],
+   "targets": []
+  },
+  {
+   "mode": 4,
+   "inputs": {
+    "open": 1,
+    "index": 4,
+    "count": 6,
+    "choice": 4,
+    "choice_motion": 3.5,
+    "drag_x": -1.7,
+    "drag_y": 0.6,
+    "wheel": -0.4,
+    "output_width": 2560,
+    "output_height": 1440,
+    "item_left": -300,
+    "item_top": 0,
+    "item_right": 500,
+    "item_bottom": 1200,
+    "rows": 3,
+    "columns": 3,
+    "config:effects.cube.light": 0,
+    "config:effects.cube.zoom": 1.1
+   },
+   "output_names": [
+    "Whole.M11",
+    "Whole.M12",
+    "Whole.M13",
+    "Whole.M21",
+    "Whole.M22",
+    "Whole.M23",
+    "Whole.M31",
+    "Whole.M32",
+    "Whole.M33",
+    "Light.Brightness",
+    "Light.Alpha"
+   ],
+   "outputs": [
+    2560,
+    0,
+    0,
+    0,
+    1440,
+    0,
+    0,
+    0,
+    1,
+    1,
+    0.5
+   ],
+   "targets": []
+  }
+ ]
+}

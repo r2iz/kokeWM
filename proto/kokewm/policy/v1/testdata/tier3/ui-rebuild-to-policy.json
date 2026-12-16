@@ -1,0 +1,39 @@
+{
+ "about": "Event.ui_state: window 1's rebuild inputs of slot 1 (one atom, true), of revision 1 and rebuild_id 4. The host hands it to the SDK's rebuild (xunit, K4).",
+ "direction": "to_policy",
+ "frames": [
+  {
+   "event": {
+    "uiState": {
+     "slot": {
+      "value": 1
+     },
+     "window": {
+      "index": 1,
+      "generation": 1
+     },
+     "atoms": [
+      true
+     ],
+     "revision": 1,
+     "rebuildId": 4
+    }
+   }
+  }
+ ],
+ "expect": [
+  {
+   "event": {
+    "ui_state": {
+     "slot": 1,
+     "window": "1.1",
+     "atoms": [
+      true
+     ],
+     "revision": 1,
+     "rebuild_id": 4
+    }
+   }
+  }
+ ]
+}

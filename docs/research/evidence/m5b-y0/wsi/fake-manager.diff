@@ -1,0 +1,21 @@
+diff --git a/crates/kokewm-core/src/app/mod.rs b/crates/kokewm-core/src/app/mod.rs
+index fc1e36b..b1f302f 100644
+--- a/crates/kokewm-core/src/app/mod.rs
++++ b/crates/kokewm-core/src/app/mod.rs
+@@ -248,6 +248,7 @@ impl State {
+     /// global appears once the renderer's formats are known.
+     pub fn new(display: &DisplayHandle, census: Census) -> Self {
+         let globals = Globals::new(display);
++        crate::protocols::y0c_cm::create_global_from_env::<State>(display);
+         let seat = AppSeat::new(display);
+         let cursor = cursor::PointerCursor::new(&census);
+         let toplevel_list = toplevel_list::ToplevelList::new(
+diff --git a/crates/kokewm-core/src/protocols/mod.rs b/crates/kokewm-core/src/protocols/mod.rs
+index 391ae51..8e497e6 100644
+--- a/crates/kokewm-core/src/protocols/mod.rs
++++ b/crates/kokewm-core/src/protocols/mod.rs
+@@ -8,3 +8,4 @@ pub(crate) mod input_method_v2;
+ pub(crate) mod text_input_v3;
+ pub(crate) mod virtual_keyboard;
+ pub(crate) mod xdg_foreign;
++pub(crate) mod y0c_cm;

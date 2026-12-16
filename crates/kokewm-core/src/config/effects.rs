@@ -1,0 +1,620 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `[effects]`: how kokeWM's lasting effects look (ADR-027 decision 10; m4-plan 12 の 7):
+//! Wayfire's values in the user's configuration by default. Colors are `"#RRGGBB"` or
+//! `"#RRGGBBAA"`, not premultiplied, as Wayfire writes them.
+//!
+//! - `[effects.snap_preview]`: where a move's drop would snap the window, the preview's
+//!   `color`, its `border` and the border's width in logical pixels (`border_width`, 0 to
+//!   64; Wayfire's move plugin's `preview_base_color`, `preview_base_border` and
+//!   `preview_border_width`).
+//! - `[effects.wobbly]`: whether a window the pointer moves wobbles (`enabled`), and its
+//!   springs (`friction`, `spring_k`, in (0, 50]; Wayfire's wobbly plugin's options of those
+//!   names). Wayfire's `grid_resolution` is how finely it draws the mesh; kokeWM draws every
+//!   mesh on its own finer grid (m4-plan G4), so there is no such key.
+//! - `[effects.annotate]`: the lines annotate draws (m4-plan E19), their `color` and their
+//!   width in logical pixels (`line_width`, 0.5 to 64; Wayfire's `stroke_color` and
+//!   `line_width`).
+//! - `[effects.zoom]`: the screen zoom (m4-plan E18): how much a logical pixel of scroll
+//!   magnifies (`speed`, 0.001 to 1), how long it eases there (`smoothing_ms`, 0 to 10000,
+//!   on Wayfire's circle), and whether it samples the nearest pixel (`nearest`; Wayfire's
+//!   `speed`, `smoothing_duration` and `interpolation_method = 1`).
+//! - `[effects.fisheye]`: the fisheye lens (m4-plan E17), its `radius` in logical pixels (1
+//!   to 10000) and its `zoom` at its middle (1 to 50).
+//! - `[effects.cube]`: the cube (m4-plan E12): how far back it stands beyond where an open
+//!   cube stands, in half-heights of the output (`zoom`, −1.5 to 10), whether its faces
+//!   darken as they turn away (`light`), how it opens and closes (`opening`: a table of
+//!   `duration_ms` and `curve`, as `[animations]` has them), how far a logical pixel of the
+//!   pointer turns it about either axis (`speed_spin_horiz`, `speed_spin_vert`, radians,
+//!   0.0001 to 1), how far a notch of the wheel moves it (`speed_zoom`, 0.001 to 1), and
+//!   the color behind it (`background`); Wayfire's values of the same names, `zoom` read as
+//!   our distance (J-1188).
+
+use std::ops::RangeInclusive;
+
+#[cfg(test)]
+use koke_anim::WobblyParams;
+use toml::Value;
+
+use super::animations::{Easing, Timing, timing};
+use super::read::{Section, boolean, expected, integer, number};
+
+/// The widest border of a snap preview, in logical pixels.
+const MAX_BORDER_WIDTH: f64 = 64.0;
+
+/// The narrowest and widest line of annotate, in logical pixels.
+const LINE_WIDTHS: std::ops::RangeInclusive<f64> = 0.5..=64.0;
+
+/// `[effects]`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct EffectsConfig {
+    pub(crate) snap_preview: SnapPreviewConfig,
+    pub(crate) wobbly: WobblyConfig,
+    pub(crate) annotate: AnnotateConfig,
+    pub(crate) zoom: ZoomConfig,
+    pub(crate) fisheye: FisheyeConfig,
+    pub(crate) cube: CubeConfig,
+}
+
+/// `[effects.cube]`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct CubeConfig {
+    /// How far back the cube stands beyond where an open cube stands, in half-heights of
+    /// the output.
+    pub(crate) zoom: f64,
+    /// Whether the faces darken as they turn away from the eye.
+    pub(crate) light: bool,
+    /// How the cube opens (moves back) and closes (turns to a face and comes forward).
+    pub(crate) opening: Timing,
+    /// Radians a logical pixel of the pointer turns it about its vertical axis.
+    pub(crate) speed_spin_horiz: f64,
+    /// Radians a logical pixel of the pointer tilts it.
+    pub(crate) speed_spin_vert: f64,
+    /// How far a notch of the wheel moves it back or forward (as `zoom`).
+    pub(crate) speed_zoom: f64,
+    /// Behind the cube.
+    pub(crate) background: Rgba8,
+}
+
+impl Default for CubeConfig {
+    /// Wayfire's values in the user's configuration (m4-plan E12): `zoom = 0.1`,
+    /// `light = true`, `initial_animation = 350ms circle`, `speed_spin_horiz` and
+    /// `speed_spin_vert` 0.02, `speed_zoom = 0.07`, `background = #1A1A1AFF`.
+    fn default() -> Self {
+        Self {
+            zoom: 0.1,
+            light: true,
+            opening: Timing {
+                duration: std::time::Duration::from_millis(350),
+                curve: Easing::Circle,
+            },
+            speed_spin_horiz: 0.02,
+            speed_spin_vert: 0.02,
+            speed_zoom: 0.07,
+            background: Rgba8([0x1A, 0x1A, 0x1A, 0xFF]),
+        }
+    }
+}
+
+/// `[effects.wobbly]`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct WobblyConfig {
+    pub(crate) enabled: bool,
+    pub(crate) friction: f64,
+    pub(crate) spring_k: f64,
+}
+
+impl Default for WobblyConfig {
+    /// Wayfire's values in the user's configuration (m4-plan E5): on, friction 3.0 and
+    /// spring_k 8.0.
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            friction: 3.0,
+            spring_k: 8.0,
+        }
+    }
+}
+
+impl WobblyConfig {
+    /// The springs of the reference `koke_anim::Wobbly` for these values; `None`: off (the
+    /// product runs the default package's declared Wobbly, which reads them by their paths).
+    #[cfg(test)]
+    pub(crate) fn params(&self) -> Option<WobblyParams> {
+        self.enabled
+            .then(|| WobblyParams::new(self.friction, self.spring_k).ok())
+            .flatten()
+    }
+}
+
+/// `[effects.zoom]`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct ZoomConfig {
+    /// How much a logical pixel of scroll magnifies.
+    pub(crate) speed: f64,
+    /// How long the zoom eases to where the wheel takes it (on Wayfire's circle).
+    pub(crate) smoothing: std::time::Duration,
+    /// Whether the zoom samples the nearest pixel (else linearly).
+    pub(crate) nearest: bool,
+}
+
+impl Default for ZoomConfig {
+    /// Wayfire's values in the user's configuration (m4-plan E18): `speed = 0.01`,
+    /// `smoothing_duration = 300ms circle`, `interpolation_method = 1` (nearest; 推論 from
+    /// its option's values, J-1179).
+    fn default() -> Self {
+        Self {
+            speed: 0.01,
+            smoothing: std::time::Duration::from_millis(300),
+            nearest: true,
+        }
+    }
+}
+
+/// `[effects.fisheye]`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct FisheyeConfig {
+    /// In logical pixels.
+    pub(crate) radius: f64,
+    /// The magnification at the lens's middle.
+    pub(crate) zoom: f64,
+}
+
+impl Default for FisheyeConfig {
+    /// Wayfire's values in the user's configuration (m4-plan E17): `radius = 450`,
+    /// `zoom = 7`.
+    fn default() -> Self {
+        Self {
+            radius: 450.0,
+            zoom: 7.0,
+        }
+    }
+}
+
+/// `[effects.annotate]`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct AnnotateConfig {
+    pub(crate) color: Rgba8,
+    /// In logical pixels.
+    pub(crate) line_width: f64,
+}
+
+impl Default for AnnotateConfig {
+    /// Wayfire's values in the user's configuration (m4-plan E19): 3 pixels of `#FF0000FF`.
+    fn default() -> Self {
+        Self {
+            color: Rgba8([0xFF, 0x00, 0x00, 0xFF]),
+            line_width: 3.0,
+        }
+    }
+}
+
+/// `[effects.snap_preview]`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct SnapPreviewConfig {
+    pub(crate) color: Rgba8,
+    pub(crate) border: Rgba8,
+    /// In logical pixels.
+    pub(crate) border_width: f64,
+}
+
+impl Default for SnapPreviewConfig {
+    /// Wayfire's values in the user's configuration (m4-plan E10): `#8080FF80`, a border
+    /// of `#404080CC` 3 pixels wide.
+    fn default() -> Self {
+        Self {
+            color: Rgba8([0x80, 0x80, 0xFF, 0x80]),
+            border: Rgba8([0x40, 0x40, 0x80, 0xCC]),
+            border_width: 3.0,
+        }
+    }
+}
+
+/// A color as the configuration writes it: 8-bit red, green, blue and alpha, not
+/// premultiplied.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Rgba8(pub(crate) [u8; 4]);
+
+impl Rgba8 {
+    /// The color premultiplied by its alpha, each channel in [0, 1].
+    pub(crate) fn premultiplied(self) -> [f32; 4] {
+        let [r, g, b, a] = self.0.map(|c| f32::from(c) / 255.0);
+        [r * a, g * a, b * a, a]
+    }
+}
+
+impl EffectsConfig {
+    pub(super) fn read(s: &mut Section<'_>) -> Self {
+        Self {
+            wobbly: s.section("wobbly", |s| {
+                let d = WobblyConfig::default();
+                WobblyConfig {
+                    enabled: s.get("enabled", boolean).unwrap_or(d.enabled),
+                    friction: s.get("friction", number(SPRINGS)).unwrap_or(d.friction),
+                    spring_k: s.get("spring_k", number(SPRINGS)).unwrap_or(d.spring_k),
+                }
+            }),
+            snap_preview: s.section("snap_preview", |s| {
+                let d = SnapPreviewConfig::default();
+                SnapPreviewConfig {
+                    color: s.get("color", color).unwrap_or(d.color),
+                    border: s.get("border", color).unwrap_or(d.border),
+                    border_width: s
+                        .get("border_width", number(0.0..=MAX_BORDER_WIDTH))
+                        .unwrap_or(d.border_width),
+                }
+            }),
+            zoom: s.section("zoom", |s| {
+                let d = ZoomConfig::default();
+                ZoomConfig {
+                    speed: s.get("speed", number(0.001..=1.0)).unwrap_or(d.speed),
+                    smoothing: s
+                        .get("smoothing_ms", integer(0..=10_000u64))
+                        .map_or(d.smoothing, std::time::Duration::from_millis),
+                    nearest: s.get("nearest", boolean).unwrap_or(d.nearest),
+                }
+            }),
+            fisheye: s.section("fisheye", |s| {
+                let d = FisheyeConfig::default();
+                FisheyeConfig {
+                    radius: s.get("radius", number(1.0..=10_000.0)).unwrap_or(d.radius),
+                    zoom: s.get("zoom", number(1.0..=50.0)).unwrap_or(d.zoom),
+                }
+            }),
+            cube: s.section("cube", |s| {
+                let d = CubeConfig::default();
+                let speed = || number(0.0001..=1.0);
+                CubeConfig {
+                    zoom: s.get("zoom", number(-1.5..=10.0)).unwrap_or(d.zoom),
+                    light: s.get("light", boolean).unwrap_or(d.light),
+                    opening: s
+                        .get("opening", Ok::<&Value, String>)
+                        .and_then(|value| match value {
+                            Value::Table(table) => s.table_at("opening", table, timing),
+                            other => {
+                                s.problem_at("opening", expected("a table", other));
+                                None
+                            }
+                        })
+                        .unwrap_or(d.opening),
+                    speed_spin_horiz: s
+                        .get("speed_spin_horiz", speed())
+                        .unwrap_or(d.speed_spin_horiz),
+                    speed_spin_vert: s
+                        .get("speed_spin_vert", speed())
+                        .unwrap_or(d.speed_spin_vert),
+                    speed_zoom: s
+                        .get("speed_zoom", number(0.001..=1.0))
+                        .unwrap_or(d.speed_zoom),
+                    background: s.get("background", color).unwrap_or(d.background),
+                }
+            }),
+            annotate: s.section("annotate", |s| {
+                let d = AnnotateConfig::default();
+                AnnotateConfig {
+                    color: s.get("color", color).unwrap_or(d.color),
+                    line_width: s
+                        .get("line_width", number(LINE_WIDTHS))
+                        .unwrap_or(d.line_width),
+                }
+            }),
+        }
+    }
+}
+
+/// The springs' parameters the integration is stable with: (0, 50] (koke-anim's
+/// `WobblyParams`).
+const SPRINGS: RangeInclusive<f64> = f64::MIN_POSITIVE..=50.0;
+
+/// A color: `"#RRGGBB"` or `"#RRGGBBAA"`.
+fn color(value: &Value) -> Result<Rgba8, String> {
+    let s = value
+        .as_str()
+        .ok_or_else(|| expected("a color \"#RRGGBB\" or \"#RRGGBBAA\"", value))?;
+    let refused = || format!("{s:?} is not a color \"#RRGGBB\" or \"#RRGGBBAA\"");
+    let hex = s.strip_prefix('#').ok_or_else(refused)?;
+    if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(refused());
+    }
+    let channel = |i: usize| {
+        hex.get(2 * i..2 * i + 2)
+            .and_then(|c| u8::from_str_radix(c, 16).ok())
+            .unwrap_or(0xFF)
+    };
+    Ok(Rgba8([0, 1, 2, 3].map(channel)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::super::{ConfigError, parse};
+    use super::*;
+
+    fn problem_paths(text: &str) -> BTreeSet<String> {
+        match parse(text) {
+            Err(ConfigError::Invalid(problems)) => problems.into_iter().map(|p| p.path).collect(),
+            other => panic!("{text:?} gave {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_snap_preview_is_wayfires_by_default() {
+        let config = parse("").expect("an empty configuration");
+        assert_eq!(
+            config.effects.snap_preview,
+            SnapPreviewConfig {
+                color: Rgba8([0x80, 0x80, 0xFF, 0x80]),
+                border: Rgba8([0x40, 0x40, 0x80, 0xCC]),
+                border_width: 3.0,
+            }
+        );
+    }
+
+    #[test]
+    fn the_snap_preview_reads_its_colors_and_width() {
+        let config = parse(
+            "[effects.snap_preview]\n\
+             color = \"#11223344\"\n\
+             border = \"#a0B0c0\"\n\
+             border_width = 1.5\n",
+        )
+        .expect("a configuration");
+        assert_eq!(
+            config.effects.snap_preview,
+            SnapPreviewConfig {
+                color: Rgba8([0x11, 0x22, 0x33, 0x44]),
+                border: Rgba8([0xA0, 0xB0, 0xC0, 0xFF]),
+                border_width: 1.5,
+            }
+        );
+        let none = parse("[effects.snap_preview]\nborder_width = 0\n").expect("no border");
+        assert_eq!(none.effects.snap_preview.border_width, 0.0);
+    }
+
+    #[test]
+    fn bad_snap_preview_values_are_problems() {
+        for (text, path) in [
+            ("[effects]\nsnap_preview = 1\n", "effects.snap_preview"),
+            ("[effects]\nblur = true\n", "effects.blur"),
+            (
+                "[effects.snap_preview]\ncolor = \"red\"\n",
+                "effects.snap_preview.color",
+            ),
+            (
+                "[effects.snap_preview]\ncolor = \"#12345\"\n",
+                "effects.snap_preview.color",
+            ),
+            (
+                "[effects.snap_preview]\ncolor = \"#1234567g\"\n",
+                "effects.snap_preview.color",
+            ),
+            (
+                "[effects.snap_preview]\nborder = 3\n",
+                "effects.snap_preview.border",
+            ),
+            (
+                "[effects.snap_preview]\nborder_width = -1\n",
+                "effects.snap_preview.border_width",
+            ),
+            (
+                "[effects.snap_preview]\nborder_width = 65\n",
+                "effects.snap_preview.border_width",
+            ),
+        ] {
+            assert_eq!(
+                problem_paths(text),
+                BTreeSet::from([path.to_owned()]),
+                "{text}"
+            );
+        }
+    }
+
+    /// m4-plan E5: wobbly windows are on with Wayfire's springs (friction 3, spring_k 8) by
+    /// default; the configuration turns them off or changes the springs within the range
+    /// the integration is stable in.
+    #[test]
+    fn wobbly_windows_are_wayfires_by_default_and_read_their_springs() {
+        let config = parse("").expect("an empty configuration");
+        assert_eq!(
+            config.effects.wobbly,
+            WobblyConfig {
+                enabled: true,
+                friction: 3.0,
+                spring_k: 8.0,
+            }
+        );
+        assert_eq!(
+            config.effects.wobbly.params(),
+            Some(koke_anim::WobblyParams::WAYFIRE)
+        );
+        let config = parse(
+            "[effects.wobbly]
+friction = 2.5
+spring_k = 10
+",
+        )
+        .expect("springs");
+        assert_eq!(
+            config.effects.wobbly.params(),
+            Some(koke_anim::WobblyParams::new(2.5, 10.0).expect("valid"))
+        );
+        let off = parse(
+            "[effects.wobbly]
+enabled = false
+",
+        )
+        .expect("off");
+        assert_eq!(off.effects.wobbly.params(), None);
+        for (text, path) in [
+            (
+                "[effects.wobbly]
+friction = 0
+",
+                "effects.wobbly.friction",
+            ),
+            (
+                "[effects.wobbly]
+spring_k = 51
+",
+                "effects.wobbly.spring_k",
+            ),
+            (
+                "[effects.wobbly]
+enabled = 1
+",
+                "effects.wobbly.enabled",
+            ),
+            (
+                "[effects.wobbly]
+grid_resolution = 6
+",
+                "effects.wobbly.grid_resolution",
+            ),
+        ] {
+            assert_eq!(
+                problem_paths(text),
+                BTreeSet::from([path.to_owned()]),
+                "{text}"
+            );
+        }
+    }
+
+    /// m4-plan E19: annotate's line is Wayfire's by default, and reads its color and width.
+    #[test]
+    fn annotates_line_is_wayfires_by_default_and_reads_its_values() {
+        let config = parse("").expect("an empty configuration");
+        assert_eq!(
+            config.effects.annotate,
+            AnnotateConfig {
+                color: Rgba8([0xFF, 0, 0, 0xFF]),
+                line_width: 3.0,
+            }
+        );
+        let config = parse("[effects.annotate]\ncolor = \"#00ff0080\"\nline_width = 5\n")
+            .expect("a configuration");
+        assert_eq!(
+            config.effects.annotate,
+            AnnotateConfig {
+                color: Rgba8([0, 0xFF, 0, 0x80]),
+                line_width: 5.0,
+            }
+        );
+        for text in [
+            "[effects.annotate]\nline_width = 0\n",
+            "[effects.annotate]\ncolor = 1\n",
+        ] {
+            assert_eq!(problem_paths(text).len(), 1, "{text}");
+        }
+    }
+
+    /// m4-plan E17, E18: the zoom and the fisheye are Wayfire's by default and read their
+    /// values; values out of range are problems.
+    #[test]
+    fn the_zoom_and_the_fisheye_are_wayfires_by_default_and_read_their_values() {
+        let config = parse("").expect("an empty configuration");
+        assert_eq!(
+            config.effects.zoom,
+            ZoomConfig {
+                speed: 0.01,
+                smoothing: std::time::Duration::from_millis(300),
+                nearest: true,
+            }
+        );
+        assert_eq!(
+            config.effects.fisheye,
+            FisheyeConfig {
+                radius: 450.0,
+                zoom: 7.0,
+            }
+        );
+        let config = parse(
+            "[effects.zoom]\nspeed = 0.02\nsmoothing_ms = 0\nnearest = false\n\
+             [effects.fisheye]\nradius = 300\nzoom = 3.5\n",
+        )
+        .expect("a configuration");
+        assert_eq!(config.effects.zoom.speed, 0.02);
+        assert_eq!(config.effects.zoom.smoothing, std::time::Duration::ZERO);
+        assert!(!config.effects.zoom.nearest);
+        assert_eq!(
+            config.effects.fisheye,
+            FisheyeConfig {
+                radius: 300.0,
+                zoom: 3.5,
+            }
+        );
+        for text in [
+            "[effects.zoom]\nspeed = 0\n",
+            "[effects.zoom]\nsmoothing_ms = -1\n",
+            "[effects.fisheye]\nzoom = 0.5\n",
+            "[effects.fisheye]\nradius = 0\n",
+        ] {
+            assert_eq!(problem_paths(text).len(), 1, "{text}");
+        }
+    }
+
+    /// m4-plan E12: the cube is Wayfire's by default (the user's configuration: zoom 0.1,
+    /// light, 350 ms circle, spin speeds 0.02, zoom speed 0.07, background #1A1A1AFF), and
+    /// reads its values; values out of range are problems.
+    #[test]
+    fn the_cube_is_wayfires_by_default_and_reads_its_values() {
+        let config = parse("").expect("an empty configuration");
+        assert_eq!(
+            config.effects.cube,
+            CubeConfig {
+                zoom: 0.1,
+                light: true,
+                opening: Timing {
+                    duration: std::time::Duration::from_millis(350),
+                    curve: Easing::Circle,
+                },
+                speed_spin_horiz: 0.02,
+                speed_spin_vert: 0.02,
+                speed_zoom: 0.07,
+                background: Rgba8([0x1A, 0x1A, 0x1A, 0xFF]),
+            }
+        );
+        let config = parse(
+            "[effects.cube]\nzoom = 1.5\nlight = false\n\
+             opening = { duration_ms = 200, curve = \"linear\" }\n\
+             speed_spin_horiz = 0.01\nspeed_spin_vert = 0.03\nspeed_zoom = 0.1\n\
+             background = \"#000000\"\n",
+        )
+        .expect("a configuration");
+        assert_eq!(
+            config.effects.cube,
+            CubeConfig {
+                zoom: 1.5,
+                light: false,
+                opening: Timing {
+                    duration: std::time::Duration::from_millis(200),
+                    curve: Easing::Linear,
+                },
+                speed_spin_horiz: 0.01,
+                speed_spin_vert: 0.03,
+                speed_zoom: 0.1,
+                background: Rgba8([0, 0, 0, 0xFF]),
+            }
+        );
+        for text in [
+            "[effects.cube]\nzoom = -2\n",
+            "[effects.cube]\nzoom = 11\n",
+            "[effects.cube]\nspeed_spin_horiz = 0\n",
+            "[effects.cube]\nspeed_zoom = 2\n",
+            "[effects.cube]\nopening = { duration_ms = 200 }\n",
+            "[effects.cube]\nlight = 1\n",
+        ] {
+            assert_eq!(problem_paths(text).len(), 1, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_color_premultiplies_its_channels() {
+        let [r, g, b, a] = Rgba8([0x80, 0x40, 0xFF, 0x80]).premultiplied();
+        let alpha = 128.0 / 255.0;
+        assert!((a - alpha).abs() < 1e-7);
+        assert!((r - 128.0 / 255.0 * alpha).abs() < 1e-7);
+        assert!((g - 64.0 / 255.0 * alpha).abs() < 1e-7);
+        assert!((b - alpha).abs() < 1e-7);
+        assert_eq!(Rgba8([9, 9, 9, 0]).premultiplied(), [0.0; 4]);
+    }
+}

@@ -1,0 +1,2213 @@
+diff --git a/crates/koke-gpu/src/error.rs b/crates/koke-gpu/src/error.rs
+index d520a7c..066052d 100644
+--- a/crates/koke-gpu/src/error.rs
++++ b/crates/koke-gpu/src/error.rs
+@@ -128,7 +128,8 @@ pub enum ContractError {
+     /// The pipeline samples a texture but none was given.
+     #[error("the pipeline samples a texture but none was given")]
+     MissingTexture,
+-    /// An upload was recorded after a render pass.
++    /// An upload was recorded after a render pass. No longer returned (M4 P0 spike: uploads
++    /// may follow render passes).
+     #[error("uploads must precede the first render pass")]
+     UploadAfterPass,
+     /// The render target is also an input of the pass: the same image, or an import of the
+diff --git a/crates/koke-gpu/src/memory.rs b/crates/koke-gpu/src/memory.rs
+index a60978a..95581a6 100644
+--- a/crates/koke-gpu/src/memory.rs
++++ b/crates/koke-gpu/src/memory.rs
+@@ -37,10 +37,12 @@ pub enum MemoryCategory {
+     EffectCache,
+     /// Images a capture is encoded into and read back from (ADR-010 decision 12).
+     CaptureBuffer,
++    /// Layer and snapshot images of the renderer's generation, live and idle (M4 P0).
++    Layer,
+ }
+ 
+ impl MemoryCategory {
+-    const ALL: [MemoryCategory; 10] = [
++    const ALL: [MemoryCategory; 11] = [
+         MemoryCategory::ImportedDmabuf,
+         MemoryCategory::ForeignTarget,
+         MemoryCategory::ShmTexture,
+@@ -51,6 +53,7 @@ impl MemoryCategory {
+         MemoryCategory::Readback,
+         MemoryCategory::EffectCache,
+         MemoryCategory::CaptureBuffer,
++        MemoryCategory::Layer,
+     ];
+ 
+     /// The census key that counts the objects of this category and their bytes.
+@@ -66,6 +69,7 @@ impl MemoryCategory {
+             MemoryCategory::Readback => census_keys::BUFFER_READBACK,
+             MemoryCategory::EffectCache => census_keys::IMAGE_EFFECT_CACHE,
+             MemoryCategory::CaptureBuffer => census_keys::IMAGE_CAPTURE,
++            MemoryCategory::Layer => census_keys::IMAGE_LAYER,
+         }
+     }
+ }
+@@ -89,6 +93,9 @@ pub mod census_keys {
+     pub const IMAGE_EFFECT_CACHE: CensusKey = CensusKey::new("gpu.image.effect_cache");
+     /// Images a capture is encoded into and read back from (count and bytes; ADR-010).
+     pub const IMAGE_CAPTURE: CensusKey = CensusKey::new("gpu.image.capture");
++    /// Layer and snapshot images of the renderer's generation (count and bytes; M4 P0):
++    /// device-wide, not of an output.
++    pub const IMAGE_LAYER: CensusKey = CensusKey::new("gpu.image.layer");
+     /// Upload staging buffers (count and bytes).
+     pub const BUFFER_STAGING: CensusKey = CensusKey::new("gpu.buffer.staging");
+     /// Upload staging buffers kept idle for reuse (count and bytes; m3-plan Z4): a device
+diff --git a/crates/koke-gpu/src/submit.rs b/crates/koke-gpu/src/submit.rs
+index 6c278a1..558a54c 100644
+--- a/crates/koke-gpu/src/submit.rs
++++ b/crates/koke-gpu/src/submit.rs
+@@ -208,7 +208,6 @@ pub struct Submission<'d> {
+     /// The foreign images whose implicit fences this submission already waits for, and for
+     /// which access. The fences belong to the BO, so one entry covers every import of it.
+     implicit_waits: Vec<(ForeignImage, Access)>,
+-    rendered: bool,
+     /// A render pass has begun and its [`RenderPass`] has not been dropped. Leaking the pass
+     /// is safe, so the next command outside a pass ends it first ([`Submission::end_pass`]).
+     pass_open: bool,
+@@ -283,7 +282,6 @@ pub(crate) fn begin(device: &GpuDevice, slot: Slot) -> Result<Submission<'_>, Gp
+         keep: Keep::default(),
+         foreign: Vec::new(),
+         implicit_waits: Vec::new(),
+-        rendered: false,
+         pass_open: false,
+         marks,
+     })
+@@ -342,7 +340,7 @@ impl<'d> Submission<'d> {
+ 
+     /// Copies `rects` of `src` (rows of `stride` bytes) into `dst` through staging memory:
+     /// [`GpuDevice::stage_upload`] followed by [`Submission::record_upload`]. An error
+-    /// after the first render pass, for an image of another device, without `upload_dst`
++    /// for an image of another device, without `upload_dst`
+     /// usage, out of bounds, or for rectangles that overlap
+     /// ([`ContractError::OverlappingRegions`]).
+     pub fn upload(
+@@ -355,33 +353,29 @@ impl<'d> Submission<'d> {
+         if !dst.belongs_to(self.shared()) {
+             return Err(cross_device(dst.device_epoch(), self.shared().epoch));
+         }
+-        if self.rendered {
+-            return Err(ContractError::UploadAfterPass.into());
+-        }
+         match stage_upload(&self.device.0, dst, rects, src, stride)? {
+             Some(staged) => self.record_upload(staged),
+             None => Ok(()),
+         }
+     }
+ 
+-    /// Records the copy of pixels staged by [`GpuDevice::stage_upload`]. An error after the
+-    /// first render pass or for an upload staged on another device; the staged memory is
+-    /// then freed.
++    /// Records the copy of pixels staged by [`GpuDevice::stage_upload`]. It may follow
++    /// render passes (M4 P0: a snapshot pass reads a texture before the submission's
++    /// upload into it); the barriers order it after them. An error for an upload staged on
++    /// another device; the staged memory is then freed.
+     pub fn record_upload(&mut self, staged: StagedUpload) -> Result<(), GpuError> {
+         if !staged.dst.belongs_to(self.shared()) {
+             return Err(cross_device(staged.dst.device_epoch(), self.shared().epoch));
+         }
+-        if self.rendered {
+-            return Err(ContractError::UploadAfterPass.into());
+-        }
+         let StagedUpload {
+             dst,
+             buffer,
+             regions,
+         } = staged;
++        self.end_pass();
+         let barrier = self.use_image(&dst, ImageUse::CopyDst, Contents::Preserve);
+         self.barriers(&barrier.into_iter().collect::<Vec<_>>(), &[]);
+-        // SAFETY: the command buffer is recording outside a render pass (no pass has begun);
++        // SAFETY: the command buffer is recording outside a render pass (ended above);
+         // the staging buffer holds every region, inside the image (checked when staged),
+         // and the image is in TRANSFER_DST_OPTIMAL (barrier above).
+         unsafe {
+@@ -545,7 +539,6 @@ impl<'d> Submission<'d> {
+         unsafe { shared.device.cmd_set_viewport(cb, 0, &[viewport]) };
+         // SAFETY: as above; the scissor is the area, inside the target.
+         unsafe { shared.device.cmd_set_scissor(cb, 0, &[area.vk()]) };
+-        self.rendered = true;
+         self.pass_open = true;
+         Ok(RenderPass {
+             shared,
+diff --git a/crates/koke-gpu/tests/gpu_tests.rs b/crates/koke-gpu/tests/gpu_tests.rs
+index 5a8b09f..441a248 100644
+--- a/crates/koke-gpu/tests/gpu_tests.rs
++++ b/crates/koke-gpu/tests/gpu_tests.rs
+@@ -1708,9 +1708,12 @@ fn draw_with_oversized_push_is_error() {
+     env.finish();
+ }
+ 
++/// M4 P0: an upload may follow a render pass in the same submission (a snapshot pass reads
++/// a texture before the submission's upload into it); a copy recorded after it reads the
++/// uploaded pixels.
+ #[test]
+-fn upload_after_render_is_error() {
+-    let env = GpuTestEnv::new("upload_after_render_is_error");
++fn upload_after_a_pass_is_recorded_in_order() {
++    let env = GpuTestEnv::new("upload_after_a_pass_is_recorded_in_order");
+     let device = env.device();
+     let target = device
+         .create_image(&image_desc(
+@@ -1723,23 +1726,34 @@ fn upload_after_render_is_error() {
+         .create_image(&image_desc(
+             (16, 16),
+             ImageFormat::Rgba8Unorm,
+-            usage(true, false, true, false),
++            usage(true, false, true, true),
+         ))
+         .expect("a texture");
+     let mut s = device.begin_submission().expect("a slot");
+     s.upload(&texture, &[full((16, 16))], &[1; 16 * 16 * 4], 64)
+         .expect("an upload before the pass");
++    let before = s
++        .copy_to_host(Input::Image(&texture), full((16, 16)))
++        .expect("a copy");
+     drop(
+-        s.render(Target::Image(&target), Load::Discard, full((16, 16)), &[])
+-            .expect("a pass"),
++        s.render(
++            Target::Image(&target),
++            Load::Discard,
++            full((16, 16)),
++            &[Input::Image(&texture)],
++        )
++        .expect("a pass"),
+     );
+-    assert!(matches!(
+-        contract(s.upload(&texture, &[full((16, 16))], &[1; 16 * 16 * 4], 64)),
+-        ContractError::UploadAfterPass
+-    ));
++    s.upload(&texture, &[full((16, 16))], &[2; 16 * 16 * 4], 64)
++        .expect("an upload after the pass");
++    let after = s
++        .copy_to_host(Input::Image(&texture), full((16, 16)))
++        .expect("a copy");
+     let fence = s.submit().expect("submit");
+     wait(&fence);
+-    drop((target, texture));
++    assert!(before.bytes().expect("complete").iter().all(|&b| b == 1));
++    assert!(after.bytes().expect("complete").iter().all(|&b| b == 2));
++    drop((before, after, target, texture));
+     env.finish();
+ }
+ 
+@@ -1802,13 +1816,15 @@ fn staged_upload_is_recorded_by_a_later_submission() {
+         .stage_upload(&image, &[full(size)], &[0; 8 * 4 * 4], 32)
+         .expect("staged")
+         .expect("one rectangle");
+-    assert!(matches!(
+-        contract(s.record_upload(late)),
+-        ContractError::UploadAfterPass
+-    ));
++    s.record_upload(late)
++        .expect("an upload after a pass (M4 P0)");
+     let fence = s.submit().expect("submit");
+     wait(&fence);
+-    assert_eq!(readback.bytes().expect("complete"), expected.as_slice());
++    assert_eq!(
++        readback.bytes().expect("complete"),
++        expected.as_slice(),
++        "the copy recorded before the late upload reads the earlier pixels"
++    );
+     drop((readback, image));
+     env.finish();
+ }
+diff --git a/crates/koke-render/src/frame.rs b/crates/koke-render/src/frame.rs
+index 2f798a9..7a95782 100644
+--- a/crates/koke-render/src/frame.rs
++++ b/crates/koke-render/src/frame.rs
+@@ -12,7 +12,7 @@ use crate::encode::{CursorDraw, EncodeDest, EncodeTarget, Encoded};
+ use crate::ops::{BackdropEffect, DrawOp};
+ use crate::pass_times::Pass;
+ use crate::plan::{self, DisplayList, DrawPass, EncodeSpec, PipelineKind, Source, TileRead};
+-use crate::renderer::{RenderError, Renderer};
++use crate::renderer::{OffscreenDraw, RenderError, Renderer};
+ use crate::scene::{RenderTarget, SceneBuffer};
+ use crate::texture::Texture;
+ 
+@@ -269,6 +269,62 @@ impl Renderer {
+     }
+ }
+ 
++impl Renderer {
++    /// Records the start of a submission (M4 P0): the snapshot passes, the pending
++    /// uploads, then the layer passes, each kind timed apart ([`Pass::Snapshot`],
++    /// [`Pass::Upload`], [`Pass::Layer`]). They stay pending until the submission settles.
++    pub(crate) fn record_prologue(&mut self, s: &mut Submission<'_>) -> Result<(), GpuError> {
++        for draw in &self.offscreen.snapshots {
++            record_offscreen(s, draw, |kind| self.pipeline(kind, None))?;
++        }
++        if !self.offscreen.snapshots.is_empty() {
++            s.mark_time(Pass::Snapshot.tag());
++        }
++        self.record_uploads(s)?;
++        s.mark_time(Pass::Upload.tag());
++        for draw in &self.offscreen.layers {
++            record_offscreen(s, draw, |kind| self.pipeline(kind, None))?;
++        }
++        if !self.offscreen.layers.is_empty() {
++            s.mark_time(Pass::Layer.tag());
++        }
++        Ok(())
++    }
++}
++
++/// Records the whole redraw `draw` of a layer or a snapshot.
++fn record_offscreen<'p>(
++    s: &mut Submission<'_>,
++    draw: &OffscreenDraw,
++    pipeline: impl Fn(PipelineKind) -> &'p koke_gpu::Pipeline,
++) -> Result<(), GpuError> {
++    let image = draw
++        .target
++        .rendered_image()
++        .expect("only layers and snapshots are queued");
++    let size = draw.target.size();
++    let size = koke_geom::Size::<i32, koke_geom::Framebuffer>::new(size.w(), size.h())
++        .expect("a texture's size is valid");
++    let pass = plan::offscreen_pass(&draw.ops, size, Texture::size);
++    let textures = pass_textures(&draw.ops, &pass);
++    let inputs: Vec<Input<'_>> = textures.iter().map(|t| t.input()).collect();
++    record_pass(
++        s,
++        Target::Image(image),
++        &pass,
++        &inputs,
++        pipeline,
++        |source| match source {
++            Source::OpTexture { op, filter } => {
++                let tex = op_texture(&draw.ops, op);
++                let index = textures.iter().position(|t| t.same(tex));
++                Some((index.expect("every sampled texture is an input"), filter))
++            }
++            Source::Backdrop { .. } | Source::Scene | Source::CursorTile => None,
++        },
++    )
++}
++
+ /// Plans `list` on `scene` with `encodes` and submits it once (see
+ /// [`FrameRecorder::finish`]); the frame's backdrops are `backdrops` (`None`: a submission
+ /// that captures none).
+@@ -334,8 +390,7 @@ fn submit(
+     for f in waits {
+         s.wait_for(f);
+     }
+-    renderer.record_uploads(&mut s)?;
+-    s.mark_time(Pass::Upload.tag());
++    renderer.record_prologue(&mut s)?;
+     let pipelines: &Renderer = renderer;
+     let pipeline = |kind, format| pipelines.pipeline(kind, format);
+     let scene_format = None;
+diff --git a/crates/koke-render/src/pass_times.rs b/crates/koke-render/src/pass_times.rs
+index 78976cc..c616a61 100644
+--- a/crates/koke-render/src/pass_times.rs
++++ b/crates/koke-render/src/pass_times.rs
+@@ -21,6 +21,10 @@ pub(crate) enum Pass {
+     /// The encodes of the scene into captures' targets, and their readbacks (ADR-010
+     /// decision 17).
+     Capture,
++    /// The snapshot passes, before the uploads (M4 P0).
++    Snapshot,
++    /// The layer passes, after the uploads and before the scene (M4 P0).
++    Layer,
+ }
+ 
+ impl Pass {
+@@ -32,6 +36,8 @@ impl Pass {
+             Self::Backdrop => 3,
+             Self::Encode => 4,
+             Self::Capture => 5,
++            Self::Snapshot => 6,
++            Self::Layer => 7,
+         }
+     }
+ }
+@@ -49,12 +55,22 @@ pub struct PassTimes {
+     pub encode: Duration,
+     /// The captures' encodes and readbacks.
+     pub capture: Duration,
++    /// The snapshot passes (M4 P0).
++    pub snapshot: Duration,
++    /// The layer passes (M4 P0).
++    pub layer: Duration,
+ }
+ 
+ impl PassTimes {
+     /// The passes together: the frame's GPU time from its first timestamp to its last.
+     pub fn total(&self) -> Duration {
+-        self.upload + self.scene + self.backdrop + self.encode + self.capture
++        self.upload
++            + self.scene
++            + self.backdrop
++            + self.encode
++            + self.capture
++            + self.snapshot
++            + self.layer
+     }
+ 
+     /// The passes of a frame from its submission's `sections`; `None` if one is of no pass.
+@@ -67,6 +83,8 @@ impl PassTimes {
+                 3 => &mut times.backdrop,
+                 4 => &mut times.encode,
+                 5 => &mut times.capture,
++                6 => &mut times.snapshot,
++                7 => &mut times.layer,
+                 _ => return None,
+             };
+             *pass += section.duration();
+@@ -123,6 +141,8 @@ mod tests {
+             Pass::Backdrop,
+             Pass::Encode,
+             Pass::Capture,
++            Pass::Snapshot,
++            Pass::Layer,
+         ]
+         .map(Pass::tag);
+         for (i, tag) in tags.iter().enumerate() {
+@@ -149,6 +169,8 @@ mod tests {
+             backdrop: Duration::from_micros(70),
+             encode: Duration::from_micros(300),
+             capture: Duration::ZERO,
++            snapshot: Duration::ZERO,
++            layer: Duration::ZERO,
+         };
+         assert_eq!(times, FrameTimes::Measured(expected));
+         assert_eq!(expected.total(), Duration::from_micros(900));
+diff --git a/crates/koke-render/src/plan.rs b/crates/koke-render/src/plan.rs
+index dc64d44..1dbae36 100644
+--- a/crates/koke-render/src/plan.rs
++++ b/crates/koke-render/src/plan.rs
+@@ -694,6 +694,29 @@ pub(crate) fn plan<T>(
+     Ok(FramePlan { passes })
+ }
+ 
++/// The pass that draws `ops` (in the image's own coordinates) on a whole image of `size`, a
++/// layer or a snapshot (M4 P0): cleared to transparent first, then every operation with
++/// its damage, without the output's damage or occlusion. A backdrop operation draws
++/// nothing.
++pub(crate) fn offscreen_pass<T>(
++    ops: &[DrawOp<T>],
++    size: Size<i32, Framebuffer>,
++    texture_size: impl Fn(&T) -> Size<i32, Buffer>,
++) -> DrawPass {
++    let full = Rect::from_size(size);
++    let draws = SceneDraws {
++        target: Ndc::new(size),
++        full,
++        backdrop_area: |_: &BackdropKey| None,
++        texture_size,
++    };
++    DrawPass {
++        load: Load::Clear([0.0; 4]),
++        area: full,
++        draws: draws.of(ops, 0),
++    }
++}
++
+ /// The cursor pass of a cursor over `region` (inside a scene of `scene` size) that draws
+ /// `ops`: one draw that copies the region of the scene 1:1 (nearest) into the tile, then
+ /// the draws of `ops` within the region, all in the tile's coordinates. A backdrop
+diff --git a/crates/koke-render/src/renderer.rs b/crates/koke-render/src/renderer.rs
+index 1ad621e..c8013cc 100644
+--- a/crates/koke-render/src/renderer.rs
++++ b/crates/koke-render/src/renderer.rs
+@@ -12,6 +12,7 @@ use koke_resource::retire::GpuPoint;
+ use crate::backdrop::Backdrops;
+ use crate::encode::CaptureImage;
+ use crate::frame::FrameRecorder;
++use crate::ops::DrawOp;
+ use crate::pass_times::FrameTimes;
+ use crate::plan::PipelineKind;
+ use crate::scene::{EncodeFormat, RenderTarget, SceneBuffer};
+@@ -25,6 +26,43 @@ pub struct Renderer {
+     gpu: GpuDevice,
+     pipelines: Pipelines,
+     uploads: PendingUploads,
++    /// The snapshot and layer draws waiting for the next submission (M4 P0).
++    pub(crate) offscreen: PendingOffscreen,
++}
++
++/// The offscreen draws of the next submission (M4 P0): its snapshot passes, recorded before
++/// its uploads, and its layer passes, after them and before every other pass.
++#[derive(Debug, Default)]
++pub(crate) struct PendingOffscreen {
++    pub(crate) snapshots: Vec<OffscreenDraw>,
++    pub(crate) layers: Vec<OffscreenDraw>,
++}
++
++impl PendingOffscreen {
++    pub(crate) fn is_empty(&self) -> bool {
++        self.snapshots.is_empty() && self.layers.is_empty()
++    }
++
++    /// Settles them after the submission they were recorded into, as the uploads are.
++    pub(crate) fn settle(&mut self, submitted: &Result<RenderFence, SubmitError>) {
++        match submitted {
++            Ok(_)
++            | Err(
++                SubmitError::FenceExport(_) | SubmitError::FenceAttach(_) | SubmitError::DeviceLost,
++            ) => {
++                self.snapshots.clear();
++                self.layers.clear();
++            }
++            Err(SubmitError::Gpu(_)) => {}
++        }
++    }
++}
++
++/// A whole redraw of a layer or snapshot: `ops` in its own coordinates.
++#[derive(Debug)]
++pub(crate) struct OffscreenDraw {
++    pub(crate) target: Texture,
++    pub(crate) ops: Vec<DrawOp<Texture>>,
+ }
+ 
+ /// The pipelines of the renderer: the scene pipelines draw into the FP16 scene (and the
+@@ -74,6 +112,7 @@ impl Renderer {
+             gpu: gpu.clone(),
+             pipelines,
+             uploads: PendingUploads::default(),
++            offscreen: PendingOffscreen::default(),
+         })
+     }
+ 
+@@ -184,6 +223,71 @@ impl Renderer {
+         Ok(CaptureImage::new(image, size, format, encode_format))
+     }
+ 
++    /// Creates the image of a layer or a snapshot of `size` (M4 P0): FP16, drawn whole by
++    /// offscreen passes ([`Renderer::draw_layer`], [`Renderer::draw_snapshot`]) and sampled
++    /// by frames as a texture of premultiplied pixels. Census category Layer.
++    pub fn create_layer(&self, size: Size<i32, Buffer>) -> Result<Texture, RenderError> {
++        if size.is_empty() {
++            return Err(RenderError::EmptyTarget);
++        }
++        let image = self.gpu.create_image(&ImageDesc {
++            width: size.w().unsigned_abs(),
++            height: size.h().unsigned_abs(),
++            format: ImageFormat::Rgba16Float,
++            usage: ImageUsage {
++                sampled: true,
++                render_target: true,
++                upload_dst: false,
++                copy_src: true,
++            },
++            opaque: false,
++            category: MemoryCategory::Layer,
++        })?;
++        Ok(Texture::rendered(image, size))
++    }
++
++    /// Draws `ops` (in the layer's own coordinates) on the whole `layer` in the next
++    /// submission, after its uploads and before every frame pass: cleared to transparent,
++    /// then every operation with its own damage (no output's damage or occlusion). Replaces
++    /// a draw of the same layer still waiting. An error for a texture that is not a layer.
++    pub fn draw_layer(
++        &mut self,
++        layer: &Texture,
++        ops: Vec<DrawOp<Texture>>,
++    ) -> Result<(), RenderError> {
++        Self::queue(&mut self.offscreen.layers, layer, ops)
++    }
++
++    /// Draws `ops` on the whole `snapshot` in the next submission, before its uploads: the
++    /// textures they sample show what earlier submissions left in them, not the uploads
++    /// staged since (M4 P0). Replaces a draw of the same snapshot still waiting.
++    pub fn draw_snapshot(
++        &mut self,
++        snapshot: &Texture,
++        ops: Vec<DrawOp<Texture>>,
++    ) -> Result<(), RenderError> {
++        Self::queue(&mut self.offscreen.snapshots, snapshot, ops)
++    }
++
++    fn queue(
++        list: &mut Vec<OffscreenDraw>,
++        target: &Texture,
++        ops: Vec<DrawOp<Texture>>,
++    ) -> Result<(), RenderError> {
++        if !target.is_rendered() {
++            return Err(GpuError::Contract(ContractError::MissingUsage {
++                needed: "render_target (a layer or a snapshot)",
++            })
++            .into());
++        }
++        list.retain(|d| !d.target.same(target));
++        list.push(OffscreenDraw {
++            target: target.clone(),
++            ops,
++        });
++        Ok(())
++    }
++
+     /// Imports a dmabuf to encode frames into.
+     pub fn import_target(&self, d: &DmabufDesc<'_>) -> Result<RenderTarget, RenderError> {
+         let unsupported = ImportError::UnsupportedModifier {
+@@ -355,12 +459,12 @@ impl Renderer {
+     /// Submits the pending uploads when no frame follows (when idle). `None` if nothing
+     /// was pending. On an error the uploads stay pending, as in [`FrameRecorder::finish`].
+     pub fn flush_uploads(&mut self) -> Result<Option<RenderFence>, RenderError> {
+-        if self.uploads.is_empty() {
++        if self.uploads.is_empty() && self.offscreen.is_empty() {
+             return Ok(None);
+         }
+         let gpu = self.gpu.clone();
+         let mut s = gpu.begin_submission()?;
+-        self.record_uploads(&mut s)?;
++        self.record_prologue(&mut s)?;
+         let submitted = s.submit();
+         self.settle_uploads(&submitted);
+         Ok(Some(submitted?))
+@@ -375,6 +479,7 @@ impl Renderer {
+     /// Settles the pending uploads after the submission they were recorded into.
+     pub(crate) fn settle_uploads(&mut self, submitted: &Result<RenderFence, SubmitError>) {
+         self.uploads.settle(submitted);
++        self.offscreen.settle(submitted);
+     }
+ 
+     /// The pipeline of `kind`. The encode pipeline writes targets of `encode` (`None` for
+diff --git a/crates/koke-render/src/texture.rs b/crates/koke-render/src/texture.rs
+index b3dcb16..ac7ffe1 100644
+--- a/crates/koke-render/src/texture.rs
++++ b/crates/koke-render/src/texture.rs
+@@ -24,6 +24,8 @@ enum Source {
+     Uploaded(Image),
+     /// A client dmabuf.
+     Imported(ForeignImage),
++    /// Drawn by the renderer: a layer or a snapshot (M4 P0), FP16, sampled by frames.
++    Rendered(Image),
+ }
+ 
+ impl Texture {
+@@ -46,6 +48,29 @@ impl Texture {
+         }))
+     }
+ 
++    /// An image of `size` that offscreen passes draw (a layer or a snapshot).
++    pub(crate) fn rendered(image: Image, size: Size<i32, Buffer>) -> Self {
++        Self(Rc::new(TextureInner {
++            source: Source::Rendered(image),
++            size,
++            opaque: false,
++        }))
++    }
++
++    /// The image offscreen passes draw into, for a layer or a snapshot; `None` for the
++    /// textures of clients.
++    pub(crate) fn rendered_image(&self) -> Option<&Image> {
++        match &self.0.source {
++            Source::Rendered(image) => Some(image),
++            Source::Uploaded(_) | Source::Imported(_) => None,
++        }
++    }
++
++    /// True for a layer or a snapshot ([`Renderer::create_layer`](crate::Renderer::create_layer)).
++    pub fn is_rendered(&self) -> bool {
++        self.rendered_image().is_some()
++    }
++
+     /// The size in buffer pixels.
+     pub fn size(&self) -> Size<i32, Buffer> {
+         self.0.size
+@@ -61,7 +86,7 @@ impl Texture {
+     /// false for other imports, which frames wait for, and for textures of pixels.
+     pub fn writers_awaited(&self) -> bool {
+         match &self.0.source {
+-            Source::Uploaded(_) => false,
++            Source::Uploaded(_) | Source::Rendered(_) => false,
+             Source::Imported(image) => image.writers_awaited(),
+         }
+     }
+@@ -70,14 +95,14 @@ impl Texture {
+     pub(crate) fn upload_image(&self) -> Option<&Image> {
+         match &self.0.source {
+             Source::Uploaded(image) => Some(image),
+-            Source::Imported(_) => None,
++            Source::Imported(_) | Source::Rendered(_) => None,
+         }
+     }
+ 
+     /// The texture as an input of a render pass.
+     pub(crate) fn input(&self) -> Input<'_> {
+         match &self.0.source {
+-            Source::Uploaded(image) => Input::Image(image),
++            Source::Uploaded(image) | Source::Rendered(image) => Input::Image(image),
+             Source::Imported(image) => Input::Foreign(image),
+         }
+     }
+diff --git a/crates/kokewm-core/src/app/headless/gpu_tests.rs b/crates/kokewm-core/src/app/headless/gpu_tests.rs
+index adfcaca..686ab61 100644
+--- a/crates/kokewm-core/src/app/headless/gpu_tests.rs
++++ b/crates/kokewm-core/src/app/headless/gpu_tests.rs
+@@ -1195,3 +1195,98 @@ fn a_screenshot_shows_what_each_output_shows() {
+     drop(second);
+     env.finish();
+ }
++
++/// M4 P0 path 4 (PR-02) in the app: a layer of the window, drawn by the renderer's
++/// generation, whose handle the test keeps across an injected device loss: the rebuild
++/// installs the new renderer without `OldDeviceRetained`, one device is left, the handle
++/// resolves in the new renderer to nothing, and a new layer is drawn on the new device.
++#[test]
++fn p0_a_layer_handle_held_across_a_device_loss_leaves_one_device() {
++    use smithay::backend::renderer::element::surface::{
++        WaylandSurfaceRenderElement, render_elements_from_surface_tree,
++    };
++    use smithay::backend::renderer::element::{Element, Kind, RenderElement};
++    use smithay::backend::renderer::{Frame, Renderer};
++    use smithay::utils::{Rectangle, Scale, Transform};
++
++    use crate::vk_smithay::VkRenderer;
++    use crate::vk_smithay::renderer::layers::LayerTarget;
++
++    fn draw_window_layer(
++        vk: &mut VkRenderer,
++        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
++    ) -> crate::vk_smithay::texture::VkTexture {
++        let layer = vk.create_layer(WINDOW.into()).expect("a layer");
++        let mut lr = vk.layer_view();
++        let elements = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<_>>(
++            &mut lr,
++            surface,
++            (0, 0),
++            Scale::from(1.0),
++            1.0,
++            Kind::Unspecified,
++        );
++        let mut target = LayerTarget::layer(layer.clone());
++        let mut frame = lr
++            .render(&mut target, WINDOW.into(), Transform::Normal)
++            .expect("a layer frame");
++        for e in elements.iter().rev() {
++            let g = e.geometry(Scale::from(1.0));
++            e.draw(
++                &mut frame,
++                e.src(),
++                g,
++                &[Rectangle::from_size(g.size)],
++                &[],
++                None,
++            )
++            .expect("draws");
++        }
++        let _ = frame.finish().expect("queued");
++        drop(elements);
++        vk.flush_uploads().expect("the layer is drawn");
++        let _ = vk.take_submitted_inputs();
++        layer
++    }
++
++    let env = GpuTestEnv::new("p0_a_layer_handle_held_across_a_device_loss_leaves_one_device");
++    let mut s = Session::start(&env, &["--debug-allow-gpu-lost"]);
++    let mut client = s.connect();
++    s.map_white_window(&mut client);
++    let window = only_window(&s);
++    let surface = s
++        .app
++        .runtime
++        .state()
++        .windows()
++        .get(window)
++        .expect("the window")
++        .window()
++        .toplevel()
++        .expect("a toplevel")
++        .wl_surface()
++        .clone();
++    let kept = draw_window_layer(s.app.runtime.renderer_mut(), &surface);
++    assert!(s.app.runtime.renderer_mut().owns(&kept));
++
++    s.app.inject_gpu_lost();
++    s.until(&mut client, "the device is rebuilt", |s, _| {
++        s.app.recovery.rebuilds() == 1 || s.app.stop.is_stopping()
++    });
++    assert!(!s.app.stop.is_stopping(), "{:?}", s.app.stop.reason());
++    let census = s.app.runtime.state().census().snapshot();
++    assert_eq!(census.count(koke_gpu::census_keys::DEVICES), 1);
++    assert!(
++        !s.app.runtime.renderer_mut().owns(&kept),
++        "the old generation's handle resolves to nothing"
++    );
++    for _ in 0..5 {
++        s.iterate(Some(&mut client));
++    }
++    let again = draw_window_layer(s.app.runtime.renderer_mut(), &surface);
++    assert!(s.app.runtime.renderer_mut().owns(&again));
++    drop((kept, again, surface));
++    drop(client);
++    s.end();
++    env.finish();
++}
+diff --git a/crates/kokewm-core/src/app/ipc/answer.rs b/crates/kokewm-core/src/app/ipc/answer.rs
+index 336dc4a..f96ec56 100644
+--- a/crates/kokewm-core/src/app/ipc/answer.rs
++++ b/crates/kokewm-core/src/app/ipc/answer.rs
+@@ -636,6 +636,7 @@ mod tests {
+             backdrop: Duration::from_nanos(3),
+             encode: Duration::from_nanos(4),
+             capture: Duration::from_nanos(5),
++            ..PassTimes::default()
+         });
+         // Handed out in the other order: the reply follows the outputs table.
+         target.recent = vec![
+diff --git a/crates/kokewm-core/src/app/mod.rs b/crates/kokewm-core/src/app/mod.rs
+index 6b76826..3c515c0 100644
+--- a/crates/kokewm-core/src/app/mod.rs
++++ b/crates/kokewm-core/src/app/mod.rs
+@@ -36,7 +36,7 @@ mod idle;
+ mod ime;
+ mod ime_service;
+ mod implicit_sync;
+-mod in_flight;
++pub(crate) mod in_flight;
+ pub(crate) mod input;
+ mod interactive;
+ mod ipc;
+diff --git a/crates/kokewm-core/src/app/stats.rs b/crates/kokewm-core/src/app/stats.rs
+index 7d7d3a5..113bf0c 100644
+--- a/crates/kokewm-core/src/app/stats.rs
++++ b/crates/kokewm-core/src/app/stats.rs
+@@ -779,6 +779,7 @@ mod tests {
+             backdrop: Duration::from_nanos(backdrop),
+             encode: Duration::from_nanos(encode),
+             capture: Duration::ZERO,
++            ..koke_render::PassTimes::default()
+         })
+     }
+ 
+diff --git a/crates/kokewm-core/src/vk_smithay/frame.rs b/crates/kokewm-core/src/vk_smithay/frame.rs
+index a3889c8..7b66947 100644
+--- a/crates/kokewm-core/src/vk_smithay/frame.rs
++++ b/crates/kokewm-core/src/vk_smithay/frame.rs
+@@ -19,6 +19,7 @@ use super::error::VkSmithayError;
+ use super::fence::{VkFence, fence_to_wait};
+ use super::frame_ops::{FrameCall, FrameSpace, TextureFilters, backdrop_effect};
+ use super::renderer::capture::{self, CaptureImages, Riding};
++use super::renderer::layers::OffscreenInputs;
+ use super::texture::{VkFramebuffer, VkTexture};
+ use super::texture_table::TextureTable;
+ use crate::capture::CaptureHistory;
+@@ -55,6 +56,8 @@ pub(crate) struct VkFrame<'frame, 'buffer> {
+     context_id: ContextId<VkTexture>,
+     filters: TextureFilters,
+     encode: EncodePlan,
++    /// The client buffers of the offscreen draws this frame's submission records (M4 P0).
++    offscreen_inputs: &'frame mut OffscreenInputs,
+ }
+ 
+ impl<'frame, 'buffer> VkFrame<'frame, 'buffer> {
+@@ -77,6 +80,7 @@ impl<'frame, 'buffer> VkFrame<'frame, 'buffer> {
+         filters: TextureFilters,
+         encode: EncodePlan,
+         captures: FrameCaptures<'frame>,
++        offscreen_inputs: &'frame mut OffscreenInputs,
+     ) -> Self {
+         Self {
+             recorder,
+@@ -91,6 +95,7 @@ impl<'frame, 'buffer> VkFrame<'frame, 'buffer> {
+             context_id,
+             filters,
+             encode,
++            offscreen_inputs,
+         }
+     }
+ 
+@@ -234,6 +239,7 @@ impl Frame for VkFrame<'_, '_> {
+         drop(targets);
+         checked.commit();
+         self.renderer_waits.clear();
++        self.offscreen_inputs.submitted(encoded.fence.point());
+         let fence = encoded.fence.clone();
+         let clipped = self.encode.pq().is_some();
+         capture::answer(
+diff --git a/crates/kokewm-core/src/vk_smithay/gpu_tests.rs b/crates/kokewm-core/src/vk_smithay/gpu_tests.rs
+index 566be4e..b118cd1 100644
+--- a/crates/kokewm-core/src/vk_smithay/gpu_tests.rs
++++ b/crates/kokewm-core/src/vk_smithay/gpu_tests.rs
+@@ -45,6 +45,7 @@ use crate::testkit::recording::{RecordedFrame, RecordingFramebuffer, RecordingRe
+ 
+ mod effects;
+ mod generations;
++mod p0;
+ mod shm_upload;
+ 
+ /// The census counts of the three caches: dmabuf textures, render targets, shm textures.
+diff --git a/crates/kokewm-core/src/vk_smithay/gpu_tests/generations.rs b/crates/kokewm-core/src/vk_smithay/gpu_tests/generations.rs
+index e228062..25329a2 100644
+--- a/crates/kokewm-core/src/vk_smithay/gpu_tests/generations.rs
++++ b/crates/kokewm-core/src/vk_smithay/gpu_tests/generations.rs
+@@ -26,7 +26,7 @@ use crate::vk_smithay::{ModifierPolicy, VkRenderer, VkSmithayError};
+ 
+ /// A device of its own on the test device's node, counted in `census`, whose validation
+ /// messages go to the test device's diagnostics (so `GpuTestEnv::finish` checks them).
+-fn own_device(env: &GpuTestEnv, census: &Census) -> GpuDevice {
++pub(super) fn own_device(env: &GpuTestEnv, census: &Census) -> GpuDevice {
+     GpuDevice::open_with_diagnostics(
+         DeviceOptions {
+             node: env.device().info().render_node,
+diff --git a/crates/kokewm-core/src/vk_smithay/gpu_tests/p0.rs b/crates/kokewm-core/src/vk_smithay/gpu_tests/p0.rs
+new file mode 100644
+index 0000000..b5cb465
+--- /dev/null
++++ b/crates/kokewm-core/src/vk_smithay/gpu_tests/p0.rs
+@@ -0,0 +1,828 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! M4 P0 spike (docs/design/m4-plan.md 5 章 P, PR-01..PR-04): layers and snapshots of the
++//! renderer's generation, on the real GPU.
++//!
++//! 1. A layer's contents are drawn by calling the surface tree elements' `draw` directly, in
++//!    the layer's coordinates with full damage, and queued in the renderer for the next
++//!    submission, where they are recorded after the uploads and before the frame's passes:
++//!    a window hidden from the output, a subsurface past the output's edge and a window
++//!    under an opaque one come out whole, where the output's damage tracker skips or clips
++//!    them.
++//! 2. A snapshot is recorded before the submission's uploads: an shm commit of the same size
++//!    uploaded into the same persistent texture in that submission does not reach it.
++//! 3. The client buffers a layer or a snapshot reads are held until that submission
++//!    completes.
++//! 4. The layer images belong to the renderer: dropping it leaves no device, while handles
++//!    outlive it.
++//!
++//! Plus the GPU time of one 4K layer (`#[ignore]`, run on demand).
++
++use std::time::Duration;
++
++use koke_gpu::census_keys::DEVICES;
++use koke_gpu::testing::{GpuTestEnv, SecondDevice};
++use koke_render::FrameTimes;
++use koke_resource::census::Census;
++use smithay::backend::allocator::Fourcc as DrmFourcc;
++use smithay::backend::renderer::damage::OutputDamageTracker;
++use smithay::backend::renderer::element::surface::{
++    WaylandSurfaceRenderElement, render_elements_from_surface_tree,
++};
++use smithay::backend::renderer::element::texture::TextureRenderElement;
++use smithay::backend::renderer::element::{
++    Element, Id, Kind, RenderElement, RenderElementPresentationState,
++};
++use smithay::backend::renderer::utils::Buffer as ClientBuffer;
++use smithay::backend::renderer::{
++    Bind, Color32F, Frame, ImportAll, ImportMem, Renderer, RendererSuper, Texture as _,
++};
++use smithay::desktop::utils::bbox_from_surface_tree;
++use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
++use smithay::utils::{Physical, Point, Rectangle, Scale, Transform};
++
++use super::generations::own_device;
++use super::{buffer, linear_dmabuf, renderer, scene_of};
++use crate::app::in_flight::ClientBuffersInFlight;
++use crate::output::{OutputViewSource, PresentRenderer as _};
++use crate::testkit::client::{
++    ClientToplevel, PATTERN_OFFSET, PATTERN_STRIDE, ShmContents, TestClient, pattern_byte,
++};
++use crate::testkit::fixture::Fixture;
++use crate::vk_smithay::renderer::layers::{LayerRenderer, LayerTarget};
++use crate::vk_smithay::testing::read_back;
++use crate::vk_smithay::texture::VkTexture;
++use crate::vk_smithay::{ModifierPolicy, VkRenderer};
++
++/// The size of the test client's toplevel buffers.
++const WINDOW: (i32, i32) = (64, 48);
++/// Where the subsurface sits on the toplevel's surface: it sticks out right and below.
++const SUBSURFACE_AT: (i32, i32) = (48, 32);
++/// The surface tree's bounds: the toplevel and the subsurface.
++const TREE: (i32, i32) = (SUBSURFACE_AT.0 + WINDOW.0, SUBSURFACE_AT.1 + WINDOW.1);
++/// The output of the cases: smaller than the tree placed on it.
++const OUTPUT: (i32, i32) = (100, 60);
++/// Where the tree's origin is placed on the output: the subsurface crosses its right and
++/// bottom edges.
++const ON_OUTPUT: (i32, i32) = (40, 10);
++
++fn scale1() -> Scale<f64> {
++    Scale::from(1.0)
++}
++
++/// Draws `elements` (front to back, in the target's own coordinates) whole into `target`
++/// with `lr`: each element's `draw` called directly with its whole geometry as damage, back
++/// to front. The draw is queued for the next submission.
++fn draw_offscreen<'a, E>(lr: &mut LayerRenderer<'a>, target: LayerTarget, elements: &[E])
++where
++    E: RenderElement<LayerRenderer<'a>>,
++{
++    let mut target = target;
++    let size = (target.width() as i32, target.height() as i32);
++    let mut frame = lr
++        .render(&mut target, size.into(), Transform::Normal)
++        .expect("a layer frame");
++    for element in elements.iter().rev() {
++        let geometry = element.geometry(scale1());
++        let damage = [Rectangle::from_size(geometry.size)];
++        element
++            .draw(&mut frame, element.src(), geometry, &damage, &[], None)
++            .expect("an element draws into the layer");
++    }
++    let _ = frame.finish().expect("the layer's draw is queued");
++}
++
++/// The surface tree of `surface` as elements of `lr`, its bounds' corner at the layer's
++/// origin, and the client buffers they sample.
++fn tree_elements<'a>(
++    lr: &mut LayerRenderer<'a>,
++    surface: &WlSurface,
++) -> (
++    Vec<WaylandSurfaceRenderElement<LayerRenderer<'a>>>,
++    Vec<ClientBuffer>,
++) {
++    let bbox = bbox_from_surface_tree(surface, (0, 0));
++    let origin: Point<i32, Physical> = (-bbox.loc.x, -bbox.loc.y).into();
++    let elements = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<_>>(
++        lr,
++        surface,
++        origin,
++        scale1(),
++        1.0,
++        Kind::Unspecified,
++    );
++    let buffers = elements.iter().map(|e| e.buffer().clone()).collect();
++    (elements, buffers)
++}
++
++/// The blue, green and red bytes of `pixels` (4 bytes each).
++fn bgr(pixels: &[u8]) -> Vec<[u8; 3]> {
++    pixels
++        .as_chunks::<4>()
++        .0
++        .iter()
++        .map(|[b, g, r, _]| [*b, *g, *r])
++        .collect()
++}
++
++/// `count` pixels of `got` and `want` that differ by more than one code in a channel.
++fn off_by_more_than_one(got: &[[u8; 3]], want: &[[u8; 3]]) -> usize {
++    assert_eq!(got.len(), want.len());
++    got.iter()
++        .zip(want)
++        .filter(|(g, w)| g.iter().zip(w.iter()).any(|(a, b)| a.abs_diff(*b) > 1))
++        .count()
++}
++
++/// Draws `texture` 1:1 over transparent black into a `w`x`h` XRGB8888 target and reads its
++/// blue, green and red bytes back.
++fn shown(
++    env: &GpuTestEnv,
++    second: &SecondDevice,
++    vk: &mut VkRenderer,
++    texture: &VkTexture,
++    (w, h): (i32, i32),
++) -> Vec<[u8; 3]> {
++    let mut output = scene_of(vk, w, h);
++    let bo = buffer(env, w as u32, h as u32, DrmFourcc::Xrgb8888);
++    let mut target = linear_dmabuf(&bo, w, h, DrmFourcc::Xrgb8888);
++    {
++        let mut view = vk.view(&mut output);
++        let mut fb = view.bind(&mut target).expect("bind the target");
++        let mut frame = view
++            .render(&mut fb, (w, h).into(), Transform::Normal)
++            .expect("a frame");
++        let whole = Rectangle::from_size((w, h).into());
++        frame
++            .clear(Color32F::new(0.0, 0.0, 0.0, 0.0), &[whole])
++            .expect("clear");
++        frame
++            .render_texture_from_to(
++                texture,
++                Rectangle::from_size((f64::from(w), f64::from(h)).into()),
++                whole,
++                &[whole],
++                &[],
++                Transform::Normal,
++                1.0,
++            )
++            .expect("draw the texture");
++        frame.finish().expect("a frame").wait().expect("done");
++    }
++    bgr(&read_back(second, &target))
++}
++
++/// A client with toplevel A (a patterned buffer and a patterned subsurface sticking out of
++/// it) and toplevel B (opaque white, larger than the output).
++struct Windows {
++    fixture: Fixture,
++    client: TestClient,
++    a: ClientToplevel,
++    a_surface: WlSurface,
++    b_surface: WlSurface,
++}
++
++impl Windows {
++    fn new() -> Self {
++        let mut fixture = Fixture::new().expect("the headless compositor");
++        let mut client = fixture.connect().expect("a client");
++        let a = fixture
++            .map_toplevel_with(&mut client, ShmContents::Pattern, |_, _| Ok(()))
++            .expect("toplevel A");
++        let sub = client
++            .create_subsurface(a, SUBSURFACE_AT)
++            .expect("a subsurface of A");
++        client
++            .attach_subsurface_shm(
++                sub,
++                ShmContents::PatternIn(wayland_client::protocol::wl_shm::Format::Xrgb8888),
++            )
++            .expect("the subsurface's buffer");
++        client.commit(a).expect("A applies its subsurface");
++        fixture.roundtrip(&mut client).expect("A's tree is applied");
++        let a_surface = only_surface(&fixture, None);
++        let (bw, bh) = (OUTPUT.0 * 2, OUTPUT.1 * 2);
++        fixture
++            .map_toplevel_with(
++                &mut client,
++                ShmContents::White {
++                    width: bw,
++                    height: bh,
++                },
++                |client, t| client.set_opaque_region(t, [0, 0, bw, bh], &[]),
++            )
++            .expect("toplevel B");
++        let b_surface = only_surface(&fixture, Some(&a_surface));
++        Self {
++            fixture,
++            client,
++            a,
++            a_surface,
++            b_surface,
++        }
++    }
++}
++
++/// The toplevel surface of the fixture's windows other than `except`.
++fn only_surface(fixture: &Fixture, except: Option<&WlSurface>) -> WlSurface {
++    fixture
++        .state()
++        .windows()
++        .iter()
++        .map(|(_, record)| {
++            record
++                .window()
++                .toplevel()
++                .expect("a Wayland toplevel")
++                .wl_surface()
++                .clone()
++        })
++        .find(|s| Some(s) != except)
++        .expect("the toplevel")
++}
++
++/// How A is on the output in each case of the first path.
++#[derive(Copy, Clone, Debug, PartialEq, Eq)]
++enum Case {
++    /// Not drawn on the output at all (as when its group or the policy hides it).
++    Hidden,
++    /// Its subsurface crosses the output's edges.
++    PastTheEdge,
++    /// Under B, which is opaque over the whole output.
++    Covered,
++}
++
++/// P0 path 1 (PR-04): for each case, A's layer, drawn by calling its tree's elements
++/// directly in the layer's coordinates and recorded in the same submission as the output's
++/// frame (before the frame's passes), shows the whole tree as A's tree drawn alone on a
++/// target of the tree's size does; while the output's damage tracker, in that same frame,
++/// leaves A out (hidden), clips its subsurface (past the edge) or skips every element of A
++/// (covered): a layer made through the output's tracker would miss them (the red side).
++#[test]
++fn p0_a_layer_holds_the_whole_window_whatever_the_output_shows() {
++    let env = GpuTestEnv::new("p0_a_layer_holds_the_whole_window_whatever_the_output_shows");
++    let second = env.second_device();
++    let mut w = Windows::new();
++    let mut vk = renderer(&env);
++
++    // The reference: A's tree alone, drawn through a tracker on a target of its size.
++    let reference = {
++        let mut output = scene_of(&mut vk, TREE.0, TREE.1);
++        let bo = buffer(&env, TREE.0 as u32, TREE.1 as u32, DrmFourcc::Xrgb8888);
++        let mut target = linear_dmabuf(&bo, TREE.0, TREE.1, DrmFourcc::Xrgb8888);
++        {
++            let mut view = vk.view(&mut output);
++            let elements = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<_>>(
++                &mut view,
++                &w.a_surface,
++                (0, 0),
++                scale1(),
++                1.0,
++                Kind::Unspecified,
++            );
++            assert_eq!(elements.len(), 2, "A and its subsurface");
++            let mut fb = view.bind(&mut target).expect("bind");
++            let mut tracker = OutputDamageTracker::new(TREE, 1.0, Transform::Normal);
++            let result = tracker
++                .render_output(&mut view, &mut fb, 0, &elements, Color32F::TRANSPARENT)
++                .expect("the reference frame");
++            result.sync.wait().expect("done");
++        }
++        bgr(&read_back(&second, &target))
++    };
++    let lit = reference.iter().filter(|p| **p != [0, 0, 0]).count();
++    assert!(
++        lit > (WINDOW.0 * WINDOW.1) as usize,
++        "the reference shows both surfaces"
++    );
++
++    for case in [Case::Hidden, Case::PastTheEdge, Case::Covered] {
++        let layer = vk.create_layer(TREE.into()).expect("a layer image");
++        {
++            let mut lr = vk.layer_view();
++            let (elements, buffers) = tree_elements(&mut lr, &w.a_surface);
++            draw_offscreen(&mut lr, LayerTarget::layer(layer.clone()), &elements);
++            drop(elements);
++            vk.hold_offscreen_inputs(buffers);
++        }
++
++        // The output's frame, in whose submission the layer is drawn.
++        let mut output = scene_of(&mut vk, OUTPUT.0, OUTPUT.1);
++        let bo = buffer(&env, OUTPUT.0 as u32, OUTPUT.1 as u32, DrmFourcc::Xrgb8888);
++        let mut target = linear_dmabuf(&bo, OUTPUT.0, OUTPUT.1, DrmFourcc::Xrgb8888);
++        {
++            let mut view = vk.view(&mut output);
++            let mut elements = Vec::new();
++            if case == Case::Covered {
++                elements.extend(render_elements_from_surface_tree::<
++                    _,
++                    WaylandSurfaceRenderElement<_>,
++                >(
++                    &mut view,
++                    &w.b_surface,
++                    (0, 0),
++                    scale1(),
++                    1.0,
++                    Kind::Unspecified,
++                ));
++            }
++            let a_elements = if case == Case::Hidden {
++                Vec::new()
++            } else {
++                render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<_>>(
++                    &mut view,
++                    &w.a_surface,
++                    ON_OUTPUT,
++                    scale1(),
++                    1.0,
++                    Kind::Unspecified,
++                )
++            };
++            let a_ids: Vec<Id> = a_elements.iter().map(|e| e.id().clone()).collect();
++            let a_geometries: Vec<_> = a_elements.iter().map(|e| e.geometry(scale1())).collect();
++            elements.extend(a_elements);
++            let mut fb = view.bind(&mut target).expect("bind");
++            let mut tracker = OutputDamageTracker::new(OUTPUT, 1.0, Transform::Normal);
++            let result = tracker
++                .render_output(&mut view, &mut fb, 0, &elements, Color32F::TRANSPARENT)
++                .expect("the output's frame");
++            result.sync.wait().expect("done");
++            let output_rect = Rectangle::<i32, Physical>::from_size(OUTPUT.into());
++            match case {
++                Case::Hidden => assert!(a_ids.is_empty()),
++                Case::PastTheEdge => {
++                    let sub = a_geometries[0];
++                    let visible = sub.intersection(output_rect).expect("partly on the output");
++                    assert!(
++                        visible.size.w * visible.size.h < sub.size.w * sub.size.h,
++                        "the subsurface is clipped by the output: {sub:?}"
++                    );
++                }
++                Case::Covered => {
++                    for id in &a_ids {
++                        let state = result.states.element_render_state(id.clone());
++                        assert!(
++                            state
++                                .is_none_or(|s| s.presentation_state
++                                    == RenderElementPresentationState::Skipped),
++                            "the tracker skips A's elements under B: {state:?}"
++                        );
++                    }
++                }
++            }
++        }
++        let inputs = vk.take_submitted_inputs();
++        assert_eq!(
++            inputs.len(),
++            1,
++            "{case:?}: the frame's submission recorded the layer"
++        );
++        assert_eq!(inputs[0].1.len(), 2, "{case:?}: both surfaces' buffers");
++        drop((output, target, bo));
++
++        let got = shown(&env, &second, &mut vk, &layer, TREE);
++        assert_eq!(
++            off_by_more_than_one(&got, &reference),
++            0,
++            "{case:?}: the layer shows the whole tree"
++        );
++    }
++    w.fixture.roundtrip(&mut w.client).expect("roundtrip");
++    let _ = w.a;
++    drop((vk, w));
++    env.finish();
++}
++
++/// The blue, green and red bytes of the pool of a [`ShmContents::Pattern`] buffer at pixel
++/// (x, y), inverted `generation` times.
++fn pool_bgr(x: usize, y: usize, generation: u8) -> [u8; 3] {
++    let at = PATTERN_OFFSET as usize + y * PATTERN_STRIDE as usize + x * 4;
++    [0, 1, 2].map(|i| {
++        let b = pattern_byte(at + i);
++        if generation.is_multiple_of(2) { b } else { !b }
++    })
++}
++
++/// Runs path 2 with the old contents copied by a pass of `target`'s kind: A shows the
++/// pattern and is drawn once; the copy of A's tree is queued; the client inverts its pool
++/// and commits the same buffer (same size: the same persistent texture); the next frame
++/// draws A (its import stages the upload) left and the copy right. Returns what the right
++/// half shows, and checks that the left half shows the inverted pattern.
++fn copy_then_commit(make: fn(VkTexture) -> LayerTarget) -> Vec<[u8; 3]> {
++    let env = GpuTestEnv::new("p0_snapshot");
++    let second = env.second_device();
++    let mut fixture = Fixture::new().expect("the headless compositor");
++    let mut client = fixture.connect().expect("a client");
++    let toplevel = fixture
++        .map_toplevel_with(&mut client, ShmContents::Pattern, |_, _| Ok(()))
++        .expect("a toplevel");
++    let surface = only_surface(&fixture, None);
++    let mut vk = renderer(&env);
++    let (w, h) = WINDOW;
++    let mut output = scene_of(&mut vk, 2 * w, h);
++    let bo = buffer(&env, 2 * w as u32, h as u32, DrmFourcc::Xrgb8888);
++    let mut target = linear_dmabuf(&bo, 2 * w, h, DrmFourcc::Xrgb8888);
++    let mut tracker = OutputDamageTracker::new((2 * w, h), 1.0, Transform::Normal);
++    {
++        let mut view = vk.view(&mut output);
++        let elements = render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<_>>(
++            &mut view,
++            &surface,
++            (0, 0),
++            scale1(),
++            1.0,
++            Kind::Unspecified,
++        );
++        let mut fb = view.bind(&mut target).expect("bind");
++        let result = tracker
++            .render_output(&mut view, &mut fb, 0, &elements, Color32F::TRANSPARENT)
++            .expect("the first frame");
++        result.sync.wait().expect("done");
++    }
++    let copy = vk.create_layer(WINDOW.into()).expect("a copy's image");
++    {
++        let mut lr = vk.layer_view();
++        let (elements, buffers) = tree_elements(&mut lr, &surface);
++        draw_offscreen(&mut lr, make(copy.clone()), &elements);
++        drop(elements);
++        vk.hold_offscreen_inputs(buffers);
++    }
++    client
++        .rewrite(toplevel, [0, 0, w, h])
++        .expect("the client inverts its pool");
++    fixture.roundtrip(&mut client).expect("the commit applies");
++    {
++        let mut view = vk.view(&mut output);
++        let context = view.context_id();
++        let mut elements: Vec<SnapshotOrSurface<_>> =
++            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<_>>(
++                &mut view,
++                &surface,
++                (0, 0),
++                scale1(),
++                1.0,
++                Kind::Unspecified,
++            )
++            .into_iter()
++            .map(SnapshotOrSurface::Surface)
++            .collect();
++        elements.push(SnapshotOrSurface::Copy(
++            TextureRenderElement::from_static_texture(
++                Id::new(),
++                context,
++                (f64::from(w), 0.0),
++                copy.clone(),
++                1,
++                Transform::Normal,
++                None,
++                None,
++                None,
++                None,
++                Kind::Unspecified,
++            ),
++        ));
++        let mut fb = view.bind(&mut target).expect("bind");
++        let mut tracker = OutputDamageTracker::new((2 * w, h), 1.0, Transform::Normal);
++        let result = tracker
++            .render_output(&mut view, &mut fb, 0, &elements, Color32F::TRANSPARENT)
++            .expect("the second frame");
++        result.sync.wait().expect("done");
++    }
++    let pixels = bgr(&read_back(&second, &target));
++    let (wu, hu) = (w as usize, h as usize);
++    let half = |left: bool| -> Vec<[u8; 3]> {
++        (0..hu)
++            .flat_map(|y| (0..wu).map(move |x| (x, y)))
++            .map(|(x, y)| pixels[y * 2 * wu + x + if left { 0 } else { wu }])
++            .collect()
++    };
++    let inverted: Vec<[u8; 3]> = (0..hu)
++        .flat_map(|y| (0..wu).map(move |x| pool_bgr(x, y, 1)))
++        .collect();
++    assert_eq!(
++        off_by_more_than_one(&half(true), &inverted),
++        0,
++        "A shows its new commit"
++    );
++    let right = half(false);
++    drop((tracker, output, target, bo, copy, vk));
++    drop((surface, client, fixture));
++    env.finish();
++    right
++}
++
++smithay::backend::renderer::element::render_elements! {
++    SnapshotOrSurface<R> where R: ImportAll;
++    Surface = WaylandSurfaceRenderElement<R>,
++    Copy = TextureRenderElement<<R as RendererSuper>::TextureId>,
++}
++
++/// P0 path 2 (PR-03): a snapshot drawn before the submission's uploads shows the shm
++/// contents of before the commit, though the same submission uploads the new commit into
++/// the same persistent texture; the same copy drawn as a layer (after the uploads) shows the
++/// new commit (the red side).
++#[test]
++fn p0_a_snapshot_is_drawn_before_the_uploads_of_its_submission() {
++    let (w, h) = (WINDOW.0 as usize, WINDOW.1 as usize);
++    let pattern = |generation| -> Vec<[u8; 3]> {
++        (0..h)
++            .flat_map(|y| (0..w).map(move |x| (x, y)))
++            .map(|(x, y)| pool_bgr(x, y, generation))
++            .collect()
++    };
++    let snapshot = copy_then_commit(LayerTarget::snapshot);
++    assert_eq!(
++        off_by_more_than_one(&snapshot, &pattern(0)),
++        0,
++        "the snapshot keeps the old pattern"
++    );
++    let layer = copy_then_commit(LayerTarget::layer);
++    assert_eq!(
++        off_by_more_than_one(&layer, &pattern(1)),
++        0,
++        "a layer pass shows the new commit (red)"
++    );
++}
++
++/// Runs path 3 for a copy made by `make`: the copy of A's tree is queued with A's buffer
++/// held, a slow frame (30 ms of GPU delay) records it, then the client attaches another
++/// buffer, so that nothing but kokeWM's hold keeps the first. With `hold`, the frame's
++/// inputs are held until its submission completes (ClientBuffersInFlight); without, they
++/// are dropped at once. Returns whether the first buffer was released while the frame was
++/// still running, and checks that it is released once the frame completed.
++fn released_while_running(make: fn(VkTexture) -> LayerTarget, hold: bool) -> bool {
++    let env = GpuTestEnv::new("p0_holds");
++    let mut fixture = Fixture::new().expect("the headless compositor");
++    let mut client = fixture.connect().expect("a client");
++    let toplevel = fixture
++        .map_toplevel_with(&mut client, ShmContents::Pattern, |_, _| Ok(()))
++        .expect("a toplevel");
++    let first = client.shm_buffer(toplevel).expect("its buffer");
++    let surface = only_surface(&fixture, None);
++    let mut vk = renderer(&env);
++    let census = Census::default();
++    let mut in_flight = ClientBuffersInFlight::new(&census);
++    let copy = vk.create_layer(WINDOW.into()).expect("a copy's image");
++    {
++        let mut lr = vk.layer_view();
++        let (elements, buffers) = tree_elements(&mut lr, &surface);
++        draw_offscreen(&mut lr, make(copy.clone()), &elements);
++        drop(elements);
++        vk.hold_offscreen_inputs(buffers);
++    }
++    vk.set_gpu_delay(Duration::from_millis(30))
++        .expect("a delay");
++    let mut output = scene_of(&mut vk, 16, 16);
++    let bo = buffer(&env, 16, 16, DrmFourcc::Xrgb8888);
++    let mut target = linear_dmabuf(&bo, 16, 16, DrmFourcc::Xrgb8888);
++    let sync = {
++        let mut view = vk.view(&mut output);
++        let mut fb = view.bind(&mut target).expect("bind");
++        let mut tracker = OutputDamageTracker::new((16, 16), 1.0, Transform::Normal);
++        let elements: Vec<WaylandSurfaceRenderElement<_>> = Vec::new();
++        tracker
++            .render_output(&mut view, &mut fb, 0, &elements, Color32F::TRANSPARENT)
++            .expect("a slow frame")
++            .sync
++    };
++    let mut submitted = vk.take_submitted_inputs();
++    assert_eq!(submitted.len(), 1, "the frame recorded the copy");
++    let (point, buffers) = submitted.pop().expect("one");
++    if hold {
++        in_flight.hold(point, buffers);
++    } else {
++        drop(buffers);
++    }
++    client
++        .attach_shm(toplevel, ShmContents::Pattern)
++        .expect("another buffer");
++    fixture.roundtrip(&mut client).expect("the commit applies");
++    let running = vk.gpu().completed().expect("the timeline") < point;
++    assert!(running, "the 30 ms frame is still running");
++    let early = client.is_released(first);
++    sync.wait().expect("the frame completes");
++    in_flight.release_completed(vk.gpu().completed().expect("the timeline"));
++    fixture.roundtrip(&mut client).expect("roundtrip");
++    assert!(
++        client.is_released(first),
++        "released once the frame completed"
++    );
++    drop((output, target, bo, copy, in_flight, vk));
++    drop((surface, client, fixture));
++    env.finish();
++    early
++}
++
++/// P0 path 3 (PR-01): the client buffers a layer's or a snapshot's draw reads join the
++/// client buffers of the submission that records it and are held until it completes: not
++/// released while the GPU may read them. Dropped at the submission instead (the red side),
++/// the buffer is released while the frame still runs.
++#[test]
++fn p0_offscreen_inputs_are_held_until_their_submission_completes() {
++    assert!(
++        !released_while_running(LayerTarget::layer, true),
++        "a layer's input"
++    );
++    assert!(
++        !released_while_running(LayerTarget::snapshot, true),
++        "a snapshot's input"
++    );
++    assert!(
++        released_while_running(LayerTarget::layer, false),
++        "red: without the hold"
++    );
++}
++
++/// P0 path 4 (PR-02): the layer images (live and idle in the pool) belong to the renderer:
++/// once it is dropped the device can be destroyed and none is left, though a layer's
++/// handle outlives it (and resolves in no other renderer). A koke-render texture of a
++/// layer kept outside the renderer keeps the device (the red side).
++#[test]
++fn p0_layer_images_belong_to_the_renderer_generation() {
++    let env = GpuTestEnv::new("p0_layer_images_belong_to_the_renderer_generation");
++    for leak in [false, true] {
++        let census = Census::default();
++        let device = own_device(&env, &census);
++        let render = koke_render::Renderer::new(&device).expect("koke-render");
++        let mut vk = VkRenderer::new(render, ModifierPolicy::Linear);
++        let kept = vk.create_layer((32, 16).into()).expect("a layer");
++        let pooled = vk.create_layer((32, 16).into()).expect("another");
++        {
++            let pixels = [0x80u8; 8 * 8 * 4];
++            let mut output = scene_of(&mut vk, 8, 8);
++            let tex = vk
++                .view(&mut output)
++                .import_memory(&pixels, DrmFourcc::Argb8888, (8, 8).into(), false)
++                .expect("a texture");
++            let context = vk.view(&mut output).context_id();
++            let element = TextureRenderElement::from_static_texture(
++                Id::new(),
++                context,
++                (0.0, 0.0),
++                tex,
++                1,
++                Transform::Normal,
++                None,
++                None,
++                None,
++                None,
++                Kind::Unspecified,
++            );
++            for layer in [&kept, &pooled] {
++                let mut lr = vk.layer_view();
++                draw_offscreen(
++                    &mut lr,
++                    LayerTarget::layer(layer.clone()),
++                    std::slice::from_ref(&element),
++                );
++            }
++            vk.flush_uploads().expect("the layers are drawn");
++            drop((element, output));
++        }
++        drop(pooled);
++        vk.sweep_caches();
++        assert_eq!(
++            vk.idle_layers(),
++            1,
++            "the dropped layer's image went to the pool"
++        );
++        assert!(vk.owns(&kept));
++        let leaked = leak.then(|| vk.resolve(&kept).expect("resolves").clone());
++        vk.retire();
++        let destroyed = device.destroy();
++        if leak {
++            let device = destroyed.expect_err("red: a layer image kept outside keeps the device");
++            drop(leaked);
++            let _ = device.destroy();
++        } else {
++            assert!(
++                destroyed.is_ok(),
++                "a layer's handle does not keep the device"
++            );
++            assert_eq!(census.snapshot().count(DEVICES), 0);
++            let other = renderer(&env);
++            assert!(
++                !other.owns(&kept),
++                "the handle resolves in no other renderer"
++            );
++        }
++        drop(kept);
++    }
++    env.finish();
++}
++
++/// The GPU time of one 4K layer (Z3's pass timestamps): a 3840x2160 compositor texture is
++/// drawn whole into a 4K layer (FP16) every frame, and a 4K output samples the layer whole;
++/// then the same as a snapshot (before the uploads). Prints the p50, p99 and max of the
++/// layer, snapshot and scene passes over 120 frames each. Run on demand:
++/// `scripts/check-gpu.sh -p kokewm-core --run-ignored only --no-capture p0_measure`.
++#[test]
++#[ignore = "M4 P0 measurement: run on demand"]
++fn p0_measure_a_4k_layer() {
++    const FRAMES: usize = 120;
++    let (w, h) = (3840, 2160);
++    let env = GpuTestEnv::new("p0_measure_a_4k_layer");
++    let mut vk = renderer(&env);
++    let pixels: Vec<u8> = (0..w * h * 4).map(|i| (i % 251) as u8).collect();
++    let mut output = scene_of(&mut vk, w, h);
++    let source = vk
++        .view(&mut output)
++        .import_memory(&pixels, DrmFourcc::Argb8888, (w, h).into(), false)
++        .expect("a 4K texture");
++    drop(pixels);
++    vk.flush_uploads().expect("uploaded");
++    let context = vk.view(&mut output).context_id();
++    let bo = buffer(&env, w as u32, h as u32, DrmFourcc::Xrgb8888);
++    let mut target = linear_dmabuf(&bo, w, h, DrmFourcc::Xrgb8888);
++    let layer = vk.create_layer((w, h).into()).expect("a 4K layer");
++    let element = TextureRenderElement::from_static_texture(
++        Id::new(),
++        context.clone(),
++        (0.0, 0.0),
++        source.clone(),
++        1,
++        Transform::Normal,
++        None,
++        None,
++        None,
++        None,
++        Kind::Unspecified,
++    );
++    let shown = TextureRenderElement::from_static_texture(
++        Id::new(),
++        context,
++        (0.0, 0.0),
++        layer.clone(),
++        1,
++        Transform::Normal,
++        None,
++        None,
++        None,
++        None,
++        Kind::Unspecified,
++    );
++    let mut report = Vec::new();
++    let runs: [(&str, fn(VkTexture) -> LayerTarget); 2] = [
++        ("layer", LayerTarget::layer),
++        ("snapshot", LayerTarget::snapshot),
++    ];
++    for (kind, make) in runs {
++        let mut layer_ms = Vec::new();
++        let mut snapshot_ms = Vec::new();
++        let mut scene_ms = Vec::new();
++        let mut total_ms = Vec::new();
++        for _ in 0..FRAMES {
++            {
++                let mut lr = vk.layer_view();
++                draw_offscreen(&mut lr, make(layer.clone()), std::slice::from_ref(&element));
++            }
++            let point = {
++                let mut view = vk.view(&mut output);
++                let mut fb = view.bind(&mut target).expect("bind");
++                let mut tracker = OutputDamageTracker::new((w, h), 1.0, Transform::Normal);
++                let result = tracker
++                    .render_output(
++                        &mut view,
++                        &mut fb,
++                        0,
++                        std::slice::from_ref(&shown),
++                        Color32F::TRANSPARENT,
++                    )
++                    .expect("a frame");
++                result.sync.wait().expect("done");
++                crate::vk_smithay::view::OutputRenderer::completion_point(&result.sync)
++                    .expect("a point")
++            };
++            let _ = vk.take_submitted_inputs();
++            let times = match vk.frame_times(point) {
++                FrameTimes::Measured(t) => t,
++                other => panic!("no times: {other:?}"),
++            };
++            layer_ms.push(times.layer.as_secs_f64() * 1e3);
++            snapshot_ms.push(times.snapshot.as_secs_f64() * 1e3);
++            scene_ms.push(times.scene.as_secs_f64() * 1e3);
++            total_ms.push(times.total().as_secs_f64() * 1e3);
++        }
++        let stats = |name: &str, v: &mut Vec<f64>| {
++            v.sort_by(f64::total_cmp);
++            let at = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
++            format!(
++                "{name} p50={:.3} p99={:.3} max={:.3} ms",
++                at(0.5),
++                at(0.99),
++                at(1.0)
++            )
++        };
++        report.push(format!(
++            "P0-MEASURE {kind}-run: {} | {} | {} | {}",
++            stats("layer", &mut layer_ms),
++            stats("snapshot", &mut snapshot_ms),
++            stats("scene(4K sample)", &mut scene_ms),
++            stats("frame total", &mut total_ms),
++        ));
++    }
++    for line in &report {
++        println!("{line}");
++    }
++    drop((element, shown, source, layer, output, target, bo, vk));
++    env.finish();
++}
+diff --git a/crates/kokewm-core/src/vk_smithay/renderer.rs b/crates/kokewm-core/src/vk_smithay/renderer.rs
+index e40b421..028fda6 100644
+--- a/crates/kokewm-core/src/vk_smithay/renderer.rs
++++ b/crates/kokewm-core/src/vk_smithay/renderer.rs
+@@ -3,6 +3,7 @@
+ //! It implements no Smithay trait; its per-output views do.
+ 
+ pub(crate) mod capture;
++pub(crate) mod layers;
+ mod shm;
+ 
+ use std::time::Duration;
+@@ -21,6 +22,7 @@ use smithay::utils::{Buffer, Rectangle, Size as SmithaySize};
+ use smithay::wayland::compositor::SurfaceData;
+ 
+ use self::capture::CaptureImages;
++use self::layers::{LayerPool, OffscreenInputs};
+ use self::shm::ShmBuffer;
+ use super::cache::{
+     DMABUF_CACHE, ImportCache, SURFACE_TEXTURES, SurfaceTextureCache, SurfaceTextureToken,
+@@ -73,6 +75,10 @@ pub(crate) struct VkRenderer {
+     gpu_delay: u32,
+     /// The captures' own images (the shm path; ADR-010 decision 11).
+     capture_images: CaptureImages,
++    /// The idle layer images (M4 P0).
++    layer_pool: LayerPool,
++    /// The client buffers of queued offscreen draws (M4 P0).
++    offscreen_inputs: OffscreenInputs,
+ }
+ 
+ impl VkRenderer {
+@@ -93,6 +99,8 @@ impl VkRenderer {
+             pending_waits: Vec::new(),
+             gpu_delay: 0,
+             capture_images: CaptureImages::default(),
++            layer_pool: LayerPool::default(),
++            offscreen_inputs: OffscreenInputs::default(),
+         }
+     }
+ 
+@@ -170,7 +178,8 @@ impl VkRenderer {
+         self.dmabuf_textures.sweep();
+         self.dmabuf_targets.sweep();
+         self.surface_textures.sweep();
+-        self.textures.sweep();
++        let pool = &mut self.layer_pool;
++        self.textures.sweep_with(|t| pool.give_back(t));
+         self.capture_images.sweep();
+     }
+ 
+@@ -186,7 +195,9 @@ impl VkRenderer {
+ 
+     /// Submits pending uploads when no frame follows.
+     pub(crate) fn flush_uploads(&mut self) -> Result<(), VkSmithayError> {
+-        self.renderer.flush_uploads()?;
++        if let Some(fence) = self.renderer.flush_uploads()? {
++            self.offscreen_inputs.submitted(fence.point());
++        }
+         Ok(())
+     }
+ 
+@@ -425,6 +436,7 @@ impl VkRenderer {
+                 images: &mut self.capture_images,
+                 census,
+             },
++            &mut self.offscreen_inputs,
+         ))
+     }
+ 
+@@ -488,6 +500,7 @@ impl VkRenderer {
+         };
+         drop(targets);
+         let point = encoded.fence.point();
++        self.offscreen_inputs.submitted(point);
+         let census = self.gpu().census().clone();
+         capture::answer(
+             riding,
+diff --git a/crates/kokewm-core/src/vk_smithay/renderer/layers.rs b/crates/kokewm-core/src/vk_smithay/renderer/layers.rs
+new file mode 100644
+index 0000000..dd4aa52
+--- /dev/null
++++ b/crates/kokewm-core/src/vk_smithay/renderer/layers.rs
+@@ -0,0 +1,415 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++//! M4 P0 spike: layers and snapshots of the renderer's generation.
++//!
++//! A layer (or a snapshot) is an FP16 image that the renderer's texture table owns; outside
++//! the renderer there are only [`VkTexture`] handles. Its contents are drawn whole, in its
++//! own coordinates, by Smithay elements whose `draw` is called directly on a
++//! [`LayerFrame`] (no output damage tracker: no element is skipped for lying off an output
++//! or under an opaque one). The frame queues the draw in koke-render, which records it in
++//! the next submission: a snapshot before that submission's uploads, a layer after them and
++//! before every frame pass. The client buffers the draw reads are held from the queueing
++//! until the submission that records it, then handed to the app with that submission's
++//! point ([`VkRenderer::take_submitted_inputs`]).
++
++use koke_resource::retire::GpuPoint;
++use smithay::backend::allocator::Fourcc;
++use smithay::backend::allocator::dmabuf::Dmabuf;
++use smithay::backend::allocator::format::FormatSet;
++use smithay::backend::renderer::sync::SyncPoint;
++use smithay::backend::renderer::utils::Buffer as ClientBuffer;
++use smithay::backend::renderer::{
++    Color32F, ContextId, DebugFlags, Frame, ImportDma, ImportDmaWl, ImportMem, ImportMemWl,
++    Renderer, RendererSuper, Texture, TextureFilter,
++};
++use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
++use smithay::utils::{Buffer, Physical, Rectangle, Size, Transform};
++use smithay::wayland::compositor::SurfaceData;
++use smithay::wayland::dmabuf::get_dmabuf;
++
++use super::VkRenderer;
++use crate::geom_bridge::buffer_size_from_smithay;
++use crate::vk_smithay::error::VkSmithayError;
++use crate::vk_smithay::formats::mem_formats;
++use crate::vk_smithay::frame_ops::{FrameCall, FrameSpace};
++use crate::vk_smithay::texture::VkTexture;
++
++/// The most idle layer images the renderer keeps for reuse.
++const MAX_IDLE_LAYERS: usize = 8;
++
++/// What a layer frame's draw becomes.
++#[derive(Copy, Clone, Debug, PartialEq, Eq)]
++pub(crate) enum OffscreenKind {
++    /// Drawn after the uploads of its submission.
++    Layer,
++    /// Drawn before the uploads of its submission: it shows the textures as earlier
++    /// submissions left them.
++    Snapshot,
++}
++
++/// The client buffers that queued offscreen draws read: held until the submission that
++/// records them, then handed to the app with that submission's point.
++#[derive(Debug, Default)]
++pub(crate) struct OffscreenInputs {
++    pending: Vec<ClientBuffer>,
++    submitted: Vec<(GpuPoint, Vec<ClientBuffer>)>,
++}
++
++impl OffscreenInputs {
++    /// The queued draws were recorded in the submission of `point`.
++    pub(crate) fn submitted(&mut self, point: GpuPoint) {
++        if !self.pending.is_empty() {
++            self.submitted
++                .push((point, std::mem::take(&mut self.pending)));
++        }
++    }
++}
++
++/// The idle layer images of a renderer, for reuse (the spike's stand-in for G5's pool):
++/// owned by the renderer, dropped with it.
++#[derive(Debug, Default)]
++pub(crate) struct LayerPool {
++    idle: Vec<koke_render::Texture>,
++}
++
++impl LayerPool {
++    /// Keeps `texture` for reuse if it is a layer image and the pool has room.
++    pub(crate) fn give_back(&mut self, texture: koke_render::Texture) {
++        if texture.is_rendered() && self.idle.len() < MAX_IDLE_LAYERS {
++            self.idle.push(texture);
++        }
++    }
++
++    fn take(
++        &mut self,
++        size: koke_geom::Size<i32, koke_geom::Buffer>,
++    ) -> Option<koke_render::Texture> {
++        let index = self.idle.iter().position(|t| t.size() == size)?;
++        Some(self.idle.swap_remove(index))
++    }
++
++    /// The idle images.
++    pub(crate) fn len(&self) -> usize {
++        self.idle.len()
++    }
++}
++
++impl VkRenderer {
++    /// A layer (or snapshot) image of `size`, from the pool or new: a handle of the
++    /// renderer's table. Its pixels are undefined until a layer frame draws it.
++    pub(crate) fn create_layer(
++        &mut self,
++        size: Size<i32, Buffer>,
++    ) -> Result<VkTexture, VkSmithayError> {
++        let size = buffer_size_from_smithay(size).map_err(|_| VkSmithayError::InvalidSize)?;
++        let texture = match self.layer_pool.take(size) {
++            Some(texture) => texture,
++            None => self.renderer.create_layer(size)?,
++        };
++        Ok(self.keep(texture, Fourcc::Abgr16161616f, false))
++    }
++
++    /// The view that draws layers and snapshots.
++    pub(crate) fn layer_view(&mut self) -> LayerRenderer<'_> {
++        LayerRenderer { vk: self }
++    }
++
++    /// Holds `buffers` until the submission that records the offscreen draws queued so far
++    /// (the client buffers their elements sample).
++    pub(crate) fn hold_offscreen_inputs(
++        &mut self,
++        buffers: impl IntoIterator<Item = ClientBuffer>,
++    ) {
++        self.offscreen_inputs.pending.extend(buffers);
++    }
++
++    /// The client buffers of offscreen draws recorded by submissions since the last call,
++    /// with their submissions' points: the app holds them until those complete.
++    pub(crate) fn take_submitted_inputs(&mut self) -> Vec<(GpuPoint, Vec<ClientBuffer>)> {
++        std::mem::take(&mut self.offscreen_inputs.submitted)
++    }
++
++    /// The idle layer images.
++    pub(crate) fn idle_layers(&self) -> usize {
++        self.layer_pool.len()
++    }
++}
++
++/// What a layer frame draws into: a layer or snapshot image (by its handle), and when.
++#[derive(Debug, Clone)]
++pub(crate) struct LayerTarget {
++    texture: VkTexture,
++    kind: OffscreenKind,
++}
++
++impl LayerTarget {
++    /// The layer `texture`, drawn after the uploads of its submission.
++    pub(crate) fn layer(texture: VkTexture) -> Self {
++        Self {
++            texture,
++            kind: OffscreenKind::Layer,
++        }
++    }
++
++    /// The snapshot `texture`, drawn before the uploads of its submission.
++    pub(crate) fn snapshot(texture: VkTexture) -> Self {
++        Self {
++            texture,
++            kind: OffscreenKind::Snapshot,
++        }
++    }
++}
++
++impl Texture for LayerTarget {
++    fn width(&self) -> u32 {
++        self.texture.width()
++    }
++
++    fn height(&self) -> u32 {
++        self.texture.height()
++    }
++
++    fn format(&self) -> Option<Fourcc> {
++        self.texture.format()
++    }
++}
++
++/// The renderer seen by the elements of a layer: imports as an output's view does (the same
++/// context, so the same surface textures), frames that queue offscreen draws.
++#[derive(Debug)]
++pub(crate) struct LayerRenderer<'a> {
++    vk: &'a mut VkRenderer,
++}
++
++impl RendererSuper for LayerRenderer<'_> {
++    type Error = VkSmithayError;
++    type TextureId = VkTexture;
++    type Framebuffer<'buffer> = LayerTarget;
++    type Frame<'frame, 'buffer>
++        = LayerFrame<'frame>
++    where
++        'buffer: 'frame,
++        Self: 'frame;
++}
++
++impl Renderer for LayerRenderer<'_> {
++    fn context_id(&self) -> ContextId<VkTexture> {
++        self.vk.context_id()
++    }
++
++    fn downscale_filter(&mut self, filter: TextureFilter) -> Result<(), VkSmithayError> {
++        self.vk.filters_mut().downscale = filter;
++        Ok(())
++    }
++
++    fn upscale_filter(&mut self, filter: TextureFilter) -> Result<(), VkSmithayError> {
++        self.vk.filters_mut().upscale = filter;
++        Ok(())
++    }
++
++    fn set_debug_flags(&mut self, flags: DebugFlags) {
++        self.vk.set_debug_flags(flags);
++    }
++
++    fn debug_flags(&self) -> DebugFlags {
++        self.vk.debug_flags()
++    }
++
++    /// A frame over the whole target in its own coordinates; `output_size` and
++    /// `dst_transform` are ignored (a layer has no output).
++    fn render<'frame, 'buffer>(
++        &'frame mut self,
++        framebuffer: &'frame mut LayerTarget,
++        _output_size: Size<i32, Physical>,
++        _dst_transform: Transform,
++    ) -> Result<LayerFrame<'frame>, VkSmithayError>
++    where
++        'buffer: 'frame,
++    {
++        self.vk.textures.resolve(&framebuffer.texture)?;
++        let size = framebuffer.texture.info().size;
++        Ok(LayerFrame {
++            space: FrameSpace {
++                output_size: (size.w, size.h).into(),
++                render_transform: Transform::Normal,
++            },
++            target: framebuffer.clone(),
++            ops: Vec::new(),
++            vk: self.vk,
++        })
++    }
++
++    fn wait(&mut self, sync: &SyncPoint) -> Result<(), VkSmithayError> {
++        self.vk.wait(sync)
++    }
++
++    fn cleanup_texture_cache(&mut self) -> Result<(), VkSmithayError> {
++        self.vk.sweep_caches();
++        Ok(())
++    }
++}
++
++impl ImportMem for LayerRenderer<'_> {
++    fn import_memory(
++        &mut self,
++        data: &[u8],
++        format: Fourcc,
++        size: Size<i32, Buffer>,
++        flipped: bool,
++    ) -> Result<VkTexture, VkSmithayError> {
++        self.vk.import_memory(data, format, size, flipped)
++    }
++
++    fn update_memory(
++        &mut self,
++        texture: &VkTexture,
++        data: &[u8],
++        region: Rectangle<i32, Buffer>,
++    ) -> Result<(), VkSmithayError> {
++        self.vk.update_memory(texture, data, region)
++    }
++
++    fn mem_formats(&self) -> Box<dyn Iterator<Item = Fourcc>> {
++        Box::new(mem_formats())
++    }
++}
++
++impl ImportMemWl for LayerRenderer<'_> {
++    fn import_shm_buffer(
++        &mut self,
++        buffer: &WlBuffer,
++        surface: Option<&SurfaceData>,
++        damage: &[Rectangle<i32, Buffer>],
++    ) -> Result<VkTexture, VkSmithayError> {
++        self.vk.import_shm(buffer, surface, damage)
++    }
++}
++
++impl ImportDma for LayerRenderer<'_> {
++    fn dmabuf_formats(&self) -> FormatSet {
++        self.vk.dmabuf_formats()
++    }
++
++    fn import_dmabuf(
++        &mut self,
++        dmabuf: &Dmabuf,
++        _damage: Option<&[Rectangle<i32, Buffer>]>,
++    ) -> Result<VkTexture, VkSmithayError> {
++        self.vk.dmabuf_texture(dmabuf)
++    }
++}
++
++impl ImportDmaWl for LayerRenderer<'_> {
++    fn import_dma_buffer(
++        &mut self,
++        buffer: &WlBuffer,
++        surface: Option<&SurfaceData>,
++        damage: &[Rectangle<i32, Buffer>],
++    ) -> Result<VkTexture, VkSmithayError> {
++        if let Some(surface) = surface {
++            self.vk.forget_surface_texture(surface);
++        }
++        let dmabuf = get_dmabuf(buffer).map_err(|_| VkSmithayError::NotADmabuf)?;
++        self.import_dmabuf(dmabuf, Some(damage))
++    }
++}
++
++/// A whole redraw of a layer or snapshot being recorded: its operations in the target's own
++/// coordinates. `finish` queues it in koke-render for the next submission; dropping it
++/// queues nothing.
++#[derive(Debug)]
++pub(crate) struct LayerFrame<'frame> {
++    vk: &'frame mut VkRenderer,
++    target: LayerTarget,
++    space: FrameSpace,
++    ops: Vec<koke_render::ops::DrawOp<koke_render::Texture>>,
++}
++
++impl LayerFrame<'_> {
++    fn draw(&mut self, call: FrameCall<'_, koke_render::Texture>) {
++        let filters = *self.vk.filters_mut();
++        self.ops.extend(self.space.ops(call, filters));
++    }
++}
++
++impl Frame for LayerFrame<'_> {
++    type Error = VkSmithayError;
++    type TextureId = VkTexture;
++
++    fn context_id(&self) -> ContextId<VkTexture> {
++        self.vk.context_id()
++    }
++
++    fn clear(
++        &mut self,
++        color: Color32F,
++        at: &[Rectangle<i32, Physical>],
++    ) -> Result<(), VkSmithayError> {
++        self.draw(FrameCall::Clear { color, at });
++        Ok(())
++    }
++
++    fn draw_solid(
++        &mut self,
++        dst: Rectangle<i32, Physical>,
++        damage: &[Rectangle<i32, Physical>],
++        color: Color32F,
++    ) -> Result<(), VkSmithayError> {
++        self.draw(FrameCall::Solid { dst, damage, color });
++        Ok(())
++    }
++
++    fn render_texture_from_to(
++        &mut self,
++        texture: &VkTexture,
++        src: Rectangle<f64, Buffer>,
++        dst: Rectangle<i32, Physical>,
++        damage: &[Rectangle<i32, Physical>],
++        opaque_regions: &[Rectangle<i32, Physical>],
++        src_transform: Transform,
++        alpha: f32,
++    ) -> Result<(), VkSmithayError> {
++        let tex = self.vk.textures.resolve(texture)?.clone();
++        self.draw(FrameCall::Texture {
++            tex,
++            info: texture.info(),
++            src,
++            dst,
++            damage,
++            opaque: opaque_regions,
++            src_transform,
++            alpha,
++        });
++        Ok(())
++    }
++
++    fn transformation(&self) -> Transform {
++        Transform::Normal
++    }
++
++    fn output_size(&self) -> Size<i32, Physical> {
++        self.space.output_size
++    }
++
++    fn wait(&mut self, sync: &SyncPoint) -> Result<(), VkSmithayError> {
++        self.vk.wait(sync)
++    }
++
++    /// Queues the draw for the next submission; the sync point is already signaled (the
++    /// draw's completion is that submission's).
++    fn finish(self) -> Result<SyncPoint, VkSmithayError> {
++        let target = self.vk.textures.resolve(&self.target.texture)?.clone();
++        match self.target.kind {
++            OffscreenKind::Layer => self.vk.renderer.draw_layer(&target, self.ops)?,
++            OffscreenKind::Snapshot => self.vk.renderer.draw_snapshot(&target, self.ops)?,
++        }
++        Ok(SyncPoint::signaled())
++    }
++}
++
++#[cfg(feature = "gpu-tests")]
++impl VkRenderer {
++    /// True if `t` resolves in this renderer's table (tests only).
++    pub(crate) fn owns(&self, t: &VkTexture) -> bool {
++        self.textures.resolve(t).is_ok()
++    }
++}
+diff --git a/crates/kokewm-core/src/vk_smithay/texture_table.rs b/crates/kokewm-core/src/vk_smithay/texture_table.rs
+index d096bcd..2be8a5d 100644
+--- a/crates/kokewm-core/src/vk_smithay/texture_table.rs
++++ b/crates/kokewm-core/src/vk_smithay/texture_table.rs
+@@ -104,8 +104,23 @@ impl<T> TextureTable<T> {
+ 
+     /// Drops the entries whose handles are all gone.
+     pub(crate) fn sweep(&mut self) {
+-        self.entries
+-            .retain(|_, entry| entry.handle.strong_count() > 0);
++        self.sweep_with(drop);
++    }
++
++    /// Drops the entries whose handles are all gone, handing each one's texture to `gone`
++    /// (M4 P0: layer images go back to the renderer's pool).
++    pub(crate) fn sweep_with(&mut self, mut gone: impl FnMut(T)) {
++        let dead: Vec<u64> = self
++            .entries
++            .iter()
++            .filter(|(_, entry)| entry.handle.strong_count() == 0)
++            .map(|(id, _)| *id)
++            .collect();
++        for id in dead {
++            if let Some(entry) = self.entries.remove(&id) {
++                gone(entry.texture);
++            }
++        }
+     }
+ }
+ 

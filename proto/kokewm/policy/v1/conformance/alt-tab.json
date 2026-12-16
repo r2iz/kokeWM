@@ -1,0 +1,129 @@
+{
+  "about": "The window cycle and the fullscreen toggle on windows that are minimized and hidden by the policy, and with no focus: whatever each policy answers, kokeWM accepts every command. Written for the first stage; played in the second since kokeWM speaks versions 2 and 3 (m6-plan K5): the world's pointer is in the requests that follow it.",
+  "stage": 2,
+  "steps": [
+    {"world": {
+      "serial": 1,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 1952, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "minimized": true},
+        {"id": {"index": 3}, "appId": "foot", "rect": {"x": 1984, "y": 94, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "hiddenByPolicy": true}
+      ],
+      "stack": [{"index": 1}, {"index": 2}, {"index": 3}],
+      "windowFocus": {"index": 1},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }, "why": "window 2 is minimized, window 3 hidden by the policy"},
+    {"press": "Alt+Tab", "pointer": {"x": 3200, "y": 720}},
+    {"world": {
+      "serial": 2,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 1952, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 3}, "appId": "foot", "rect": {"x": 1984, "y": 94, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "hiddenByPolicy": true}
+      ],
+      "stack": [{"index": 2}, {"index": 1}, {"index": 3}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }, "why": "as kokeWM shows FloatingPolicy's commands: window 2 shown, raised and focused"},
+    {"press": "Alt+Tab", "pointer": {"x": 3200, "y": 720}},
+    {"world": {
+      "serial": 3,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 1952, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "minimized": true},
+        {"id": {"index": 3}, "appId": "foot", "rect": {"x": 1984, "y": 94, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 3}, {"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 3},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"press": "Alt+Shift+Tab", "pointer": {"x": 3200, "y": 720}},
+    {"world": {
+      "serial": 4,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 1952, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 3}, "appId": "foot", "rect": {"x": 1984, "y": 94, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "hiddenByPolicy": true}
+      ],
+      "stack": [{"index": 2}, {"index": 3}, {"index": 1}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"modifiersReleased": {}}},
+    {"press": "Alt+Mod+F", "pointer": {"x": 3200, "y": 720}},
+    {"world": {
+      "serial": 5,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "output": {"value": 1}, "state": "WINDOW_STATE_FULLSCREEN"},
+        {"id": {"index": 3}, "appId": "foot", "rect": {"x": 1984, "y": 94, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "hiddenByPolicy": true}
+      ],
+      "stack": [{"index": 2}, {"index": 3}, {"index": 1}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"windowChanged": {"info": {"id": {"index": 2}, "appId": "foot", "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "output": {"value": 1}, "state": "WINDOW_STATE_FULLSCREEN"}, "reason": "CHANGE_REASON_POLICY"}}},
+    {"press": "Alt+Mod+F", "pointer": {"x": 3200, "y": 720}},
+    {"world": {
+      "serial": 6,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 1952, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 3}, "appId": "foot", "rect": {"x": 1984, "y": 94, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "hiddenByPolicy": true}
+      ],
+      "stack": [{"index": 2}, {"index": 3}, {"index": 1}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"windowChanged": {"info": {"id": {"index": 2}, "appId": "foot", "rect": {"x": 1952, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}, "reason": "CHANGE_REASON_POLICY"}}},
+    {"world": {
+      "serial": 7,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 1952, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 3}, "appId": "foot", "rect": {"x": 1984, "y": 94, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL", "hiddenByPolicy": true}
+      ],
+      "stack": [{"index": 2}, {"index": 3}, {"index": 1}],
+      "keyboardOwnerKind": "OWNER_KIND_NONE"
+    }, "why": "the focus went to a panel"},
+    {"event": {"focusChanged": {}}},
+    {"press": "Alt+Mod+F", "pointer": {"x": 3200, "y": 720}, "why": "no window has the focus"},
+    {"press": "Alt+Tab", "pointer": {"x": 3200, "y": 720}, "why": "a cycle from no focus"},
+    {"event": {"modifiersReleased": {}}}
+  ]
+}

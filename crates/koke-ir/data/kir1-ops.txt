@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: MIT
+# KIR1's ops and their weights (m7-plan 4.3; J-5497, J-5604): the one table that koke-ir's
+# reader (src/op.rs) and weighted cost (src/cost.rs) agree with (tests/ops.rs proves it), and
+# that the C# SDK reads for its IrBuilder's codes and its own weighted cost (embedded in
+# Koke.Policy.Sdk; Koke.Policy.Tests' Kir1OpTableTests). One op per line:
+#
+#   <mnemonic> <code> <operands> <type>:<weight>...
+#
+# <code> is the instruction's first byte (frozen with stage 4), <operands> how many of the
+# three operand fields it reads (the others must be 0), and <type>:<weight> one pair for each
+# type an instruction of the op may have (its result's; a compare's is bool, a store's the
+# slot's) with what it weighs in units of about one f64 add of the solver: its worst measured
+# time (docs/research/evidence/m7-e0/, examples/cost_weights.rs). An entry's cost is the sum of
+# its instructions' weights. The mnemonics are the ones of testdata/kir1-semantics.txt.
+const 1 1 f64:1 i32:1 bool:1
+load 2 1 f64:1 i32:1 bool:1
+input 3 1 f64:1
+store 4 2 f64:1 i32:1 bool:1
+add 10 2 f64:1 i32:3
+sub 11 2 f64:1 i32:3
+mul 12 2 f64:1 i32:3
+div 13 2 f64:2 i32:5
+neg 14 1 f64:1 i32:3
+rem 15 2 i32:6
+lt 20 2 bool:1
+le 21 2 bool:1
+eq 22 2 bool:1
+ne 23 2 bool:1
+and 30 2 bool:1
+or 31 2 bool:1
+not 32 1 bool:1
+select 40 3 f64:1 i32:1 bool:1
+sqrt 50 1 f64:3
+hypot 51 2 f64:12
+abs 52 1 f64:1
+min 53 2 f64:2
+max 54 2 f64:2
+floor 55 1 f64:2
+sin 56 1 f64:56
+cos 57 1 f64:56
+exp 58 1 f64:21
+tan 59 1 f64:56
+atan2 60 2 f64:23
+round_even 61 1 f64:2
+round_away 62 1 f64:3
+rem_euclid 63 2 f64:34
+clamp 64 3 f64:1
+i2f 70 1 f64:1

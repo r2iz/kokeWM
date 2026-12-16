@@ -1,0 +1,15 @@
+P0 (6) dual Kawase blur, 3840x2160 FP16 scene, A770, validation off, median of 48 frames (run 1: each case's 56 frames in a row, one scene and backdrops per case, images reused; copied from the file before run 2 replaced it)
+radius 36 px (24 logical at 1.5): 4 halvings, offset 1.125 half texels, reach 52 px
+1 title bar: 1 captures, read area 0.30 Mpx (0.04x the output): 0.151 ms
+1 frame band (4 strips): 4 captures, read area 0.80 Mpx (0.10x the output): 0.173 ms
+1 window: 1 captures, read area 2.74 Mpx (0.33x the output): 0.164 ms
+3 title bars: 3 captures, read area 0.89 Mpx (0.11x the output): 0.148 ms
+3 frame bands (12 strips): 12 captures, read area 2.40 Mpx (0.29x the output): 0.612 ms
+3 windows: 3 captures, read area 8.21 Mpx (0.99x the output): 0.612 ms
+whole output: 1 captures, read area 8.29 Mpx (1.00x the output): 0.628 ms
+1 window, 2 halvings (offset 1.125, reach 13 px): 0.196 ms
+1 window, 3 halvings (offset 1.125, reach 26 px): 0.247 ms
+1 window, 4 halvings (offset 1.125, reach 52 px): 0.323 ms
+1 window, 5 halvings (offset 1.125, reach 104 px): 0.495 ms
+1 window, 6 halvings (offset 1.125, reach 208 px): 0.638 ms
+the plan's case (3 windows, frames and contents): 0.612 ms against the stop point 1 ms: within

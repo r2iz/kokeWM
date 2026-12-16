@@ -1,0 +1,17 @@
+measure_4k_fp16_frame (M1a acceptance 7)
+device: Intel(R) Arc(tm) A770 Graphics (DG2) (Intel open-source Mesa driver, Vulkan 1.4.354); validation off
+build: Cargo profile `release`, debug assertions off
+frame: 3840x2160 FP16 scene, full damage: a clear and 8 blended 960x1080 textures; encoded in full into ARGB8888 RC_CCS_CC
+30 warm-up frames, then 600 frames each way
+budgets: 60 Hz 16.667 ms, 144 Hz 6.944 ms
+(a) one frame at a time
+  CPU, frame() to the return of finish(): n 600: min 0.038 ms, p50 0.049 ms, p99 0.141 ms, max 0.200 ms
+    p50 0.3% / p99 0.8% of 60 Hz, p50 0.7% / p99 2.0% of 144 Hz
+  finish() to the fence (an upper bound of the GPU time): n 600: min 0.584 ms, p50 0.640 ms, p99 1.358 ms, max 2.006 ms
+    p50 3.8% / p99 8.1% of 60 Hz, p50 9.2% / p99 19.6% of 144 Hz
+  the return of finish() to the fence (about the GPU time; finish() ends with the submission): n 600: min 0.529 ms, p50 0.587 ms, p99 1.298 ms, max 1.946 ms
+    p50 3.5% / p99 7.8% of 60 Hz, p50 8.5% / p99 18.7% of 144 Hz
+(b) two frames in flight
+  interval between completions (the larger of the CPU and GPU time): n 599: min 0.485 ms, p50 0.554 ms, p99 0.858 ms, max 1.015 ms
+    p50 3.3% / p99 5.1% of 60 Hz, p50 8.0% / p99 12.4% of 144 Hz
+bandwidth estimate, 40 bytes per pixel (331.8 MB per frame): 599.1 GB/s at the p50 of (b), at least 518.2 GB/s at the p50 of finish() to the fence

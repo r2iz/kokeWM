@@ -1,0 +1,8 @@
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-WARNING **: <time>: Document portal fuse mount point unknown: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.portal.Documents was not provided by any .service files
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: Failed to initialize display server connection: Unsupported or missing session type ''
+** (xdg-desktop-portal-gnome:<pid>): DEBUG: <time>: providing org.freedesktop.impl.portal.Settings
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-WARNING **: <time>: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.RealtimeKit1 was not provided by any .service files
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-WARNING **: <time>: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.RealtimeKit1 was not provided by any .service files
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-WARNING **: <time>: Failed to load RealtimeKit property: GDBus.Error:org.freedesktop.DBus.Error.ServiceUnknown: The name org.freedesktop.RealtimeKit1 was not provided by any .service files
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-WARNING **: <time>: Caught PipeWire error: connection error
+(/usr/lib/xdg-desktop-portal:<pid>): xdg-desktop-portal-WARNING **: <time>: Failed connect to PipeWire: Couldn't connect to PipeWire

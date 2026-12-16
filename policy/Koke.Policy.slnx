@@ -1,0 +1,12 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<Solution>
+  <Project Path="Koke.Policy.Wire/Koke.Policy.Wire.csproj" />
+  <Project Path="Koke.Policy.Sdk/Koke.Policy.Sdk.csproj" />
+  <Project Path="Koke.Policy.Defaults/Koke.Policy.Defaults.csproj" />
+  <Project Path="Koke.Policy.Host/Koke.Policy.Host.csproj" />
+  <Project Path="Koke.Policy.Translate/Koke.Policy.Translate.csproj" />
+  <Project Path="Koke.Policy.Compiler/Koke.Policy.Compiler.csproj" />
+  <Project Path="Koke.Policy.Default/Koke.Policy.Default.csproj" />
+  <Project Path="Koke.Policy.Launcher/Koke.Policy.Launcher.csproj" />
+  <Project Path="Koke.Policy.Tests/Koke.Policy.Tests.csproj" />
+</Solution>

@@ -1,0 +1,12 @@
+== NestedLoops2 (no total budget) under capped.sh --mem 2G --timeout 60
+<tree>/target/tmp/koke-policy-tests-X/source/NestedLoops2.cs(28,50): error KOKE7014: The translated entry is too large: more than 1048576 values of locals and parameters made in all
+compiled no
+elapsed-ms 3438.4
+peak-kib 117300
+exit 0 after 3.614838379 s
+== FanOut (no total budget) under capped.sh --mem 2G --timeout 60
+<tree>/target/tmp/koke-policy-tests-X/source/FanOut.cs(49,30): error KOKE7014: The translated entry is too large: more than 1048576 values of locals and parameters made in all
+compiled no
+elapsed-ms 4494.2
+peak-kib 119032
+exit 0 after 4.675957854 s

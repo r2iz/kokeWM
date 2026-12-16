@@ -1,0 +1,173 @@
+// Spike X2: a slice of the M2 policy contract (m2-plan 4.3), only to measure the wire.
+// Not the contract itself: A3 writes the real one.
+syntax = "proto3";
+
+package kokewm.policy.v1;
+
+option csharp_namespace = "Koke.Policy.Wire.V1";
+
+// Handshake: the host speaks first, the compositor answers.
+message Hello {
+  uint32 protocol_version = 1;
+  string host_name = 2;
+}
+
+message Welcome {
+  uint32 protocol_version = 1;
+}
+
+message Ping {
+  uint64 nonce = 1;
+}
+
+message Pong {
+  uint64 nonce = 1;
+}
+
+message PolicyWindowId {
+  uint32 index = 1;
+  uint32 generation = 2;
+}
+
+message Rect {
+  double x = 1;
+  double y = 2;
+  double width = 3;
+  double height = 4;
+}
+
+enum OwnerKind {
+  OWNER_KIND_UNSPECIFIED = 0;
+  OWNER_KIND_NONE = 1;
+  OWNER_KIND_WINDOW = 2;
+  OWNER_KIND_LAYER = 3;
+  OWNER_KIND_LOCK = 4;
+}
+
+message OutputInfo {
+  string name = 1;
+  Rect logical = 2;
+  uint32 scale120 = 3;
+}
+
+message WindowInfo {
+  PolicyWindowId id = 1;
+  string app_id = 2;
+  string title = 3;
+  Rect geometry = 4;
+  bool minimized = 5;
+  bool hidden_by_policy = 6;
+}
+
+message World {
+  uint64 serial = 1;
+  repeated OutputInfo outputs = 2;
+  repeated WindowInfo windows = 3;
+  repeated PolicyWindowId stack = 4;
+  PolicyWindowId window_focus = 5;
+  OwnerKind keyboard_owner_kind = 6;
+  double pointer_x = 7;
+  double pointer_y = 8;
+}
+
+message ManageHints {
+  string app_id = 1;
+  string title = 2;
+  PolicyWindowId parent = 3;
+  double min_width = 4;
+  double min_height = 5;
+}
+
+message Manage {
+  PolicyWindowId id = 1;
+  ManageHints hints = 2;
+}
+
+message Binding {
+  uint32 callback = 1;
+}
+
+message Activate {
+  PolicyWindowId id = 1;
+  string token = 2;
+}
+
+message Request {
+  uint64 seq = 1;
+  uint32 budget_ms = 2;
+  oneof kind {
+    Manage manage = 3;
+    Binding binding = 4;
+    Activate activate = 5;
+  }
+}
+
+enum DecorationMode {
+  DECORATION_MODE_UNSPECIFIED = 0;
+  DECORATION_MODE_CLIENT = 1;
+  DECORATION_MODE_SERVER = 2;
+}
+
+message ManageReply {
+  Rect rect = 1;
+  bool focus = 2;
+  DecorationMode decoration = 3;
+}
+
+message Place {
+  PolicyWindowId id = 1;
+  Rect rect = 2;
+}
+
+message Focus {
+  PolicyWindowId id = 1;
+}
+
+message Raise {
+  PolicyWindowId id = 1;
+}
+
+message Command {
+  oneof kind {
+    Place place = 1;
+    Focus focus = 2;
+    Raise raise = 3;
+  }
+}
+
+message Commands {
+  repeated Command commands = 1;
+}
+
+message Reply {
+  uint64 seq = 1;
+  oneof kind {
+    ManageReply manage = 2;
+    Commands commands = 3;
+    bool allow = 4;
+  }
+}
+
+// Spike only: the full-state resend, answered by a Reply with Commands for the same seq,
+// so that its cost can be measured as a round trip.
+message FullState {
+  uint64 seq = 1;
+  World world = 2;
+}
+
+message ToPolicy {
+  oneof msg {
+    Welcome welcome = 1;
+    Request request = 2;
+    Ping ping = 3;
+    FullState full_state = 4;
+  }
+}
+
+message FromPolicy {
+  oneof msg {
+    Hello hello = 1;
+    Reply reply = 2;
+    Pong pong = 3;
+  }
+}

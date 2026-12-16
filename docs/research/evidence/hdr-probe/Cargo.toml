@@ -1,0 +1,37 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# kokeWM M1a stage 4 scratch (plan section 4): raw atomic TEST_ONLY checks of the HDR
+# connector properties. Outside the workspace on purpose (the empty [workspace] detaches it).
+
+[package]
+name = "hdr-probe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace]
+
+[dependencies]
+drm = "=0.14.1"
+drm-ffi = "=0.9.1"
+libseat = "=0.2.4"
+rustix = { version = "0.38.44", features = ["event"] }
+serde_json = "1"
+signal-hook = "0.3.18"
+thiserror = "2.0.21"
+
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+
+# The SDR restore runs from a Drop guard, so a panic must unwind.
+[profile.dev]
+panic = "unwind"
+
+[profile.release]
+panic = "unwind"

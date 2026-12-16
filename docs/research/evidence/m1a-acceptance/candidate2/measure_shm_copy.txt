@@ -1,0 +1,11 @@
+measure_shm_copy: ARGB8888, 50 copies each, debug assertions off
+3840x2160, 33177600 bytes a copy
+copy_rows (memfd pool, into a new buffer): 7.91 GB/s, 4.195 ms a read (median of 50)
+heap pool, copy_from_slice into a new zeroed buffer: 5.97 GB/s, 5.561 ms a read (median of 50)
+heap pool, copy_from_slice into a reused buffer: 11.93 GB/s, 2.781 ms a read (median of 50)
+heap pool, extend_from_slice into a new buffer with capacity: 7.03 GB/s, 4.718 ms a read (median of 50)
+5120x2880, 58982400 bytes a copy
+copy_rows (memfd pool, into a new buffer): 7.05 GB/s, 8.368 ms a read (median of 50)
+heap pool, copy_from_slice into a new zeroed buffer: 7.21 GB/s, 8.176 ms a read (median of 50)
+heap pool, copy_from_slice into a reused buffer: 12.10 GB/s, 4.876 ms a read (median of 50)
+heap pool, extend_from_slice into a new buffer with capacity: 7.84 GB/s, 7.526 ms a read (median of 50)

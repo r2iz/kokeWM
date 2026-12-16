@@ -1,0 +1,86 @@
+{
+  "about": "New windows cascade from the top left of the usable part of the output under the pointer, 32 px a step, at the first step whose corner no window holds; they take the focus, keep the size and state their client chose and decorate themselves. kokeWM's two policies place them alike, each on the latest world kokeWM sent. Written for the first stage; played in the second since kokeWM speaks versions 2 and 3 (m6-plan K5): the world's pointer is in the requests that follow it.",
+  "stage": 2,
+  "steps": [
+    {"world": {
+      "serial": 1,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "keyboardOwnerKind": "OWNER_KIND_NONE"
+    }},
+    {"manage": {"pointer": {"x": 3200, "y": 720}, "id": {"index": 1}, "hints": {"appId": "foot", "requested": "WINDOW_STATE_NORMAL"}}, "expect": {"x": 1920, "y": 30, "state": "WINDOW_STATE_NORMAL", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}, "why": "the top left of the usable part (below the panel) of the output under the pointer"},
+    {"world": {
+      "serial": 2,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 1}],
+      "windowFocus": {"index": 1},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"windowMapped": {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}}},
+    {"event": {"focusChanged": {"id": {"index": 1}}}},
+    {"manage": {"pointer": {"x": 3200, "y": 720}, "id": {"index": 2}, "hints": {"appId": "foot", "requested": "WINDOW_STATE_NORMAL"}}, "expect": {"x": 1952, "y": 62, "state": "WINDOW_STATE_NORMAL", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}, "why": "one step (32 px) right and down"},
+    {"world": {
+      "serial": 3,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 1952, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 2},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"windowMapped": {"id": {"index": 2}, "appId": "foot", "rect": {"x": 1952, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}}},
+    {"event": {"focusChanged": {"id": {"index": 2}}}},
+    {"manage": {"pointer": {"x": 3200, "y": 720}, "id": {"index": 3}, "hints": {"appId": "foot", "requested": "WINDOW_STATE_NORMAL"}}, "expect": {"x": 1984, "y": 94, "state": "WINDOW_STATE_NORMAL", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}},
+    {"world": {
+      "serial": 4,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 2}, "appId": "foot", "rect": {"x": 1952, "y": 62, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 3}, "appId": "foot", "rect": {"x": 1984, "y": 94, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 3}, {"index": 2}, {"index": 1}],
+      "windowFocus": {"index": 3},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }},
+    {"event": {"windowMapped": {"id": {"index": 3}, "appId": "foot", "rect": {"x": 1984, "y": 94, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}}},
+    {"event": {"focusChanged": {"id": {"index": 3}}}},
+    {"world": {
+      "serial": 5,
+      "outputs": [
+        {"id": {"value": 0}, "identity": {"make": "Maker", "model": "Amp", "connector": "HDMI-A-2"}, "rect": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 0, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true},
+        {"id": {"value": 1}, "identity": {"make": "Maker", "model": "27M2V", "connector": "DP-2"}, "rect": {"x": 1920, "y": 0, "width": 2560, "height": 1440}, "usable": {"x": 1920, "y": 30, "width": 2560, "height": 1410}, "scale": 1.5, "powered": true},
+        {"id": {"value": 2}, "identity": {"make": "Maker", "model": "Side", "serial": "S-4", "connector": "DP-4"}, "rect": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "usable": {"x": 4480, "y": 360, "width": 1920, "height": 1080}, "scale": 1, "powered": true}
+      ],
+      "windows": [
+        {"id": {"index": 1}, "appId": "foot", "rect": {"x": 1920, "y": 30, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"},
+        {"id": {"index": 3}, "appId": "foot", "rect": {"x": 1984, "y": 94, "width": 800, "height": 600}, "output": {"value": 1}, "state": "WINDOW_STATE_NORMAL"}
+      ],
+      "stack": [{"index": 3}, {"index": 1}],
+      "windowFocus": {"index": 3},
+      "keyboardOwnerKind": "OWNER_KIND_WINDOW"
+    }, "why": "window 2 closed"},
+    {"event": {"windowUnmapped": {"index": 2}}},
+    {"manage": {"pointer": {"x": 3200, "y": 720}, "id": {"index": 4}, "hints": {"appId": "foot", "requested": "WINDOW_STATE_NORMAL"}}, "expect": {"x": 1952, "y": 62, "state": "WINDOW_STATE_NORMAL", "focus": true, "decoration": "DECORATION_MODE_CLIENT"}, "why": "the first step whose corner no window holds: the closed window's"}
+  ]
+}
