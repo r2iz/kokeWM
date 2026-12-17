@@ -1,15 +1,13 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# waybar の custom の module: キャプチャ中の印
+# Waybar にキャプチャ中のインジケータを表示する
 
-m6-plan 4.7 の「waybar の custom の module の例(印)」(I3)。kokeWM は画面のキャプチャ(スクリーンショット、配信、録画)の間、scanout にだけ小さな印を描く(12 の 18。キャプチャには入らない)。同じ状態を waybar のバーにも出すには、`kokectl events --kind capture` の流れを waybar の custom の module に読ませる。
+kokeWM はスクリーンショットの撮影中や画面の配信・録画中に小さなインジケータを表示します。このインジケータはディスプレイへの出力時（scanout）にだけ描画するため、キャプチャ画像には映りません。
 
-この例の設定とコードは MIT で使ってよい(Copyright (c) 2026 sim1222、`LICENSES/MIT.txt`)。
+Waybar にも同じ状態を表示するには、カスタムモジュールで `kokectl events --kind capture` の出力を読み取ります。この例ではキャプチャ中に赤い `● REC` を表示し、ツールチップにセッション数を表示します。 画面全体を共有すると、Waybar 上の表示も共有されます。
 
-- `kokectl events` は時間切れなしで流し、Ctrl-C(waybar が module を止めるとき)で終わる。最初の行は `sync`(`capture` の欄が今の状態)、その後はキャプチャが始まるか終わるたびに `capture` の行(`active` と `sessions`)。読み遅れたときは `lagged` の後にまた `sync` が来る。行の形の全部は `kokectl(1)`(`data/man/kokectl.1`)の EVENTS と `docs/architecture.md` の koke-ipc の節。
-- 題は流れに出ない。
-- kokeWM が終わると `kokectl` も終わる(終了コード 3)。waybar は `restart-interval` で起こし直す。
+## 設定
 
-`~/.config/waybar/config` の module(`modules-right` などに `"custom/capture"` を足す):
+`~/.config/waybar/config` に次のモジュールを定義し、`modules-right` などに `"custom/capture"` を追加してください。
 
 ```json
 "custom/capture": {
@@ -19,7 +17,7 @@ m6-plan 4.7 の「waybar の custom の module の例(印)」(I3)。kokeWM は�
 }
 ```
 
-`~/.config/waybar/style.css`:
+`~/.config/waybar/style.css` に文字色を指定します。
 
 ```css
 #custom-capture.active {
@@ -27,5 +25,19 @@ m6-plan 4.7 の「waybar の custom の module の例(印)」(I3)。kokeWM は�
 }
 ```
 
-- `jq` の代わりに小さなスクリプトでもよい。読むのは `event` が `sync` の行の `capture` と、`event` が `capture` の行で、ほかの行(`lagged`、知らない事象)は飛ばす。
-- 同じ形で、`--kind policy` の `host`(`up`、`failover`、`give_up`、`evacuated`)をバーに出せる。
+## イベントの読み方
+
+`kokectl events` はタイムアウトなしで JSON を 1 行ずつ出力します。ウィンドウのタイトルは含みません。`jq` の代わりにスクリプトを使う場合も、`event` フィールドで処理を分けてください。
+
+| `event` | 処理 |
+|---|---|
+| `sync` | 初回と再同期時に `capture` フィールドから現在の状態を取得する |
+| `capture` | キャプチャの開始・終了時に `active` と `sessions` を読み取る |
+| `lagged` | 読み取りが遅れたので、次の `sync` で状態を更新する |
+| その他 | 読み飛ばす |
+
+Waybar がモジュールを停止するか、手動で Ctrl-C を押すと購読が終了します。kokeWM が終了した場合は `kokectl` も終了コード 3 で終了し、Waybar が `restart-interval` の設定に従って再起動します。
+
+イベント形式の詳細は [`kokectl(1)` の EVENTS](../../data/man/kokectl.1) を参照してください。`--kind policy` に切り替えると、同じ方法で `host` の状態も表示できます。値は `up` `failover` `give_up` `evacuated` のいずれかです。
+
+この例の設定とコードは [MIT ライセンス](../../LICENSES/MIT.txt) で利用できます。Copyright (c) 2026 sim1222
