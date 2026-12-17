@@ -5,6 +5,7 @@
 
 - [インストールと動作環境](../README.md)
 - [セッションの起動、設定、トラブルシューティング](daily-use.md)
+- [VRR と HDR の設定](daily-use.md#vrr-と-hdr-の設定)・[4K 144 Hz での設定例](daily-use.md#4k-144-hz-で-sdr-と-hdr-を切り替えながら-vrr-を使う)
 - [C# ポリシーでカスタムシェーダを書く](writing-shaders.md)
 - [画面のキャプチャ中に Waybar にインジケーターを表示する](examples/waybar-capture-indicator.md)
 
