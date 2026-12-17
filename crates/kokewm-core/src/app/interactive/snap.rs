@@ -41,10 +41,10 @@ use crate::app::transitions::TransitionTarget;
 use crate::config::{Rgba8, SnapPreviewConfig};
 use crate::elements::scene::SceneSnapPreview;
 use crate::input::OutputId;
-use crate::wm::WindowId;
 use crate::wm::interactive::Drag;
 use crate::wm::ops::{WindowMode, WmOp};
 use crate::wm::snap::{SnapArea, SnapTo, Zone, far_enough, zone_at};
+use crate::wm::{ArrivalTicket, WindowId};
 
 /// Where a drop now would put the moving window: `area` of `output` (its usable area for a
 /// maximize), as zone `zone` says.
@@ -60,11 +60,13 @@ pub(super) struct SnapPreview {
     ids: [Id; 2],
 }
 
-/// Where a drop snapped the moving window: by zone `zone`, on output `output`.
+/// Where a drop snapped the moving window: by zone `zone`, on output `output`, where it
+/// arrives with the ticket `arrival` (`wm::Windows::drop_onto`).
 #[derive(Copy, Clone, Debug)]
 pub(super) struct Snapped {
     pub(super) zone: u32,
     pub(super) output: OutputId,
+    pub(super) arrival: Option<ArrivalTicket>,
 }
 
 impl State {
@@ -141,7 +143,11 @@ impl State {
     /// The user dropped the window of `dragging`: with the preview showing, it is maximized
     /// on the preview's output, or snapped to the preview's part of it, within `batch`, to go
     /// back to where it was at its own size before the move (a window that came out of a
-    /// maximize with no such place: where it came out). Returns where it snapped.
+    /// maximize with no such place: where it came out). Returns where it snapped. The drop
+    /// lands the window on the preview's output before the snap's place is made
+    /// (`wm::Windows::drop_onto`), so that a place that applies at once (at the size the
+    /// window has) takes it from there as one that waits for the window's size does; the
+    /// window's arrival there ends with `batch` (`Batch::arrive`).
     pub(super) fn snap_dropped(
         &mut self,
         dragging: &Dragging,
@@ -159,6 +165,7 @@ impl State {
         );
         self.transitions
             .choose(TransitionTarget::Resize(id), choice);
+        let arrival = self.windows.drop_onto(preview.output);
         match preview.to {
             SnapTo::Maximize => {
                 self.windows.remember_restore(id, restore);
@@ -166,9 +173,13 @@ impl State {
             }
             SnapTo::Part { .. } => self.snap_to(id, preview.area, usable, restore, batch),
         }
+        if let Some(arrival) = arrival {
+            batch.arrive(arrival);
+        }
         Some(Snapped {
             zone: preview.zone,
             output: preview.output,
+            arrival,
         })
     }
 

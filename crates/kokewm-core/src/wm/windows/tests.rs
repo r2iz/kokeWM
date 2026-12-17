@@ -2,7 +2,7 @@
 use koke_geom::{GlobalLogical, Point, Rect, Size};
 use proptest::prelude::*;
 
-use super::{ClientFacts, Home, WindowView, Windows, WmError};
+use super::{ArrivalTicket, ClientFacts, Home, WindowView, Windows, WmError};
 use crate::input::OutputId;
 use crate::output::configure::HeadIdentity;
 use crate::wm::WindowId;
@@ -1015,6 +1015,218 @@ fn focused_at_the_edge(windows: &mut Windows<&'static str>) -> (WindowId, Window
     windows.apply(WmOp::Focus(Some(b))).expect("focused");
     windows.apply(WmOp::Focus(Some(a))).expect("focused");
     (a, b)
+}
+
+/// `focused_at_the_edge`, with `a` dragged onto DP-2 (whose group, 2, is not its own) and
+/// dropped there into a snap back onto DP-1, whose place waits for its size: the ticket of
+/// its arrival on DP-1.
+fn dropped_back(windows: &mut Windows<&'static str>, a: WindowId) -> ArrivalTicket {
+    windows.set_dragged(Some(a));
+    windows.apply(place(a, 1500.0, 20.0)).expect("dragged");
+    let ticket = windows.drop_onto(OutputId(1)).expect("a mapped window");
+    windows.set_dragged(None);
+    ticket
+}
+
+/// A window a drop brings back to DP-1 (`drop_onto`) is not hidden by its group where the
+/// drop left it (DP-2, whose group is not its own) until the drop's batch applied
+/// (`arrived`): it keeps the focus through the drop (the user's report of 2026-12-17), and
+/// through another place of it meanwhile (the policy's: CX review of eb2faac9). Without an
+/// arrival, a drop there hides it and the focus steps aside.
+#[test]
+fn a_dropped_window_keeps_the_focus_until_its_drop_arrives() {
+    let mut windows = Windows::default();
+    let (a, b) = focused_at_the_edge(&mut windows);
+    let ticket = dropped_back(&mut windows, a);
+    assert!(windows.is_shown(a), "arriving");
+    assert!(!windows.hidden_by_group(a));
+    assert_eq!(windows.focus(), Some(a));
+    windows.verify_invariants().expect("a shown focus");
+
+    windows
+        .apply(place(a, 1600.0, 20.0))
+        .expect("another place, at the window's size");
+    windows.settle_focus();
+    assert!(windows.is_shown(a), "still arriving");
+    assert_eq!(windows.focus(), Some(a));
+
+    windows
+        .apply(place(a, 500.0, 20.0))
+        .expect("the drop's place");
+    windows.arrived(ticket);
+    windows.settle_focus();
+    assert!(windows.is_shown(a));
+    assert_eq!(windows.focus(), Some(a));
+    windows
+        .apply(place(a, 1500.0, 20.0))
+        .expect("a later place");
+    assert!(
+        windows.hidden_by_group(a),
+        "arrived: its group hides it again"
+    );
+
+    let mut windows = Windows::default();
+    let (a, _) = focused_at_the_edge(&mut windows);
+    windows.set_dragged(Some(a));
+    windows.apply(place(a, 1500.0, 20.0)).expect("dragged");
+    windows.set_dragged(None);
+    assert!(!windows.is_shown(a), "no arrival");
+    assert_eq!(windows.focus(), Some(b));
+}
+
+/// CX review of eb2faac9 (its must-fix): a switch of the group the arrival's output shows,
+/// or the window put in another group, hides it at once (the switch's focus settles as
+/// usual); so does its group once its body is on that output, whatever the arrival.
+#[test]
+fn an_arrival_does_not_outlast_a_switch_or_a_group_or_the_output_it_is_on() {
+    let mut windows = Windows::default();
+    let (a, b) = focused_at_the_edge(&mut windows);
+    let _ticket = dropped_back(&mut windows, a);
+    windows
+        .apply(WmOp::ShowGroup(OutputId(1), Some(GroupId(3))))
+        .expect("switched");
+    assert!(!windows.is_shown(a), "DP-1 no longer shows group 1");
+    windows.settle_focus();
+    assert_ne!(windows.focus(), Some(a));
+    assert!(!windows.is_shown(b), "the premise: b is of group 1 too");
+    windows.verify_invariants().expect("the invariants hold");
+    windows
+        .apply(WmOp::ShowGroup(OutputId(1), Some(GroupId(1))))
+        .expect("switched back");
+    assert!(windows.is_shown(b), "the premise: DP-1 shows group 1 again");
+    assert!(
+        !windows.is_shown(a),
+        "a switch back does not bring the arrival back"
+    );
+    assert!(
+        windows.apply(WmOp::Focus(Some(a))).is_err(),
+        "and a stays out of reach"
+    );
+
+    let mut windows = Windows::default();
+    let (a, _) = focused_at_the_edge(&mut windows);
+    let _ticket = dropped_back(&mut windows, a);
+    windows
+        .apply(WmOp::SetGroup(a, Some(GroupId(1))))
+        .expect("the group it is in");
+    assert!(
+        windows.is_shown(a),
+        "a put into its own group keeps the arrival"
+    );
+    windows
+        .apply(WmOp::SetGroup(a, Some(GroupId(3))))
+        .expect("another group");
+    windows
+        .apply(WmOp::SetGroup(a, Some(GroupId(1))))
+        .expect("back in its group");
+    assert!(!windows.is_shown(a), "the group put ended the arrival");
+
+    let mut windows = Windows::default();
+    let (a, _) = focused_at_the_edge(&mut windows);
+    windows.set_dragged(Some(a));
+    let _ticket = windows.drop_onto(OutputId(1)).expect("a mapped window");
+    windows.set_dragged(None);
+    windows
+        .apply(WmOp::ShowGroup(OutputId(1), Some(GroupId(3))))
+        .expect("switched");
+    assert!(
+        !windows.is_shown(a),
+        "its body is on DP-1, which shows group 3"
+    );
+}
+
+/// A window back from a maximize, dropped before it took its size, arrives wherever that size
+/// lands it (CX review of c960a093): its group hides it meanwhile as it would any window, a
+/// switch to the group an output already shows leaves the arrival, and any other switch ends
+/// it. So does the window's put into the group its output shows by `ShowGroupOf`.
+#[test]
+fn a_landing_ends_with_a_switch_of_any_output() {
+    let mut windows = Windows::default();
+    let (a, _) = focused_at_the_edge(&mut windows);
+    let ticket = windows
+        .expect_landing(a, Some(OutputId(1)))
+        .expect("a mapped window");
+    windows.apply(place(a, 1500.0, 20.0)).expect("on DP-2");
+    assert!(
+        !windows.is_shown(a),
+        "group 1 is hidden on DP-2 all the same"
+    );
+    windows
+        .apply(WmOp::ShowGroup(OutputId(2), Some(GroupId(2))))
+        .expect("the group DP-2 shows");
+    assert!(windows.arrival(ticket).is_some(), "nothing switched");
+    windows
+        .apply(WmOp::ShowGroup(OutputId(2), Some(GroupId(3))))
+        .expect("switched");
+    assert!(windows.arrival(ticket).is_none(), "a switch ended it");
+
+    let mut windows = Windows::default();
+    let (a, _) = focused_at_the_edge(&mut windows);
+    let on = |connector: &str| {
+        Some(HeadIdentity {
+            make: String::new(),
+            model: String::new(),
+            serial: String::new(),
+            connector: connector.into(),
+        })
+    };
+    let mut groups = windows.declared_groups().to_vec();
+    for group in &mut groups {
+        group.head = on(if group.id == GroupId(1) {
+            "DP-1"
+        } else {
+            "DP-2"
+        });
+    }
+    windows.declare_groups(groups);
+    windows.apply(place(a, 1500.0, 20.0)).expect("on DP-2");
+    let ticket = windows.expect_landing(a, None).expect("a mapped window");
+    windows.apply(WmOp::ShowGroupOf(a)).expect("shown");
+    assert_eq!(
+        windows.group(a),
+        Some(GroupId(2)),
+        "the premise: DP-2 may not show DP-1's group 1"
+    );
+    assert_eq!(
+        windows.shown_group(OutputId(2)),
+        Some(GroupId(2)),
+        "no switch"
+    );
+    assert!(windows.arrival(ticket).is_none(), "put in DP-2's group");
+}
+
+/// Each window arrives by its own latest drop: a second window's drop does not end the
+/// first's arrival, a later drop of a window supersedes its earlier one (whose batch then ends
+/// nothing), a new drag of it ends it, and so does its unmap.
+#[test]
+fn arrivals_are_each_windows_own_and_end_with_their_own_drop() {
+    let mut windows = Windows::default();
+    let (a, b) = focused_at_the_edge(&mut windows);
+    let first = dropped_back(&mut windows, a);
+    let of_b = dropped_back(&mut windows, b);
+    assert!(windows.is_shown(a) && windows.is_shown(b), "both arriving");
+    windows.arrived(of_b);
+    assert!(windows.is_shown(a), "b's drop ended b's arrival only");
+
+    let second = dropped_back(&mut windows, a);
+    windows.arrived(first);
+    assert!(windows.is_shown(a), "the earlier drop ends nothing");
+    windows.arrived(second);
+    assert!(!windows.is_shown(a));
+
+    let mut windows = Windows::default();
+    let (a, _) = focused_at_the_edge(&mut windows);
+    let _ticket = dropped_back(&mut windows, a);
+    windows.set_dragged(Some(a));
+    windows.set_dragged(None);
+    assert!(!windows.is_shown(a), "dragged again");
+
+    let mut windows = Windows::default();
+    let (a, _) = focused_at_the_edge(&mut windows);
+    let _ticket = dropped_back(&mut windows, a);
+    windows.unmap(a).expect("unmapped");
+    windows.map(a, size(100.0, 50.0)).expect("mapped again");
+    assert!(windows.hidden_by_group(a), "the arrival ends as it unmaps");
 }
 
 /// J-12670 (the user kept the behaviour, chapter 151's CP3): the focused window's own new

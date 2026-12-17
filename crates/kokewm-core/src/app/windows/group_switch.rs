@@ -102,14 +102,17 @@ impl State {
     ) {
         let on_output = |state: &Self, id: WindowId| state.windows.output_of(id) == Some(output);
         let ids: Vec<WindowId> = self.windows.iter().map(|(id, _)| id).collect();
-        let hidden: Vec<WindowId> = ids
+        // A window a drop is still bringing here is hidden by the switch while it is on
+        // another output: its popups go too, but the switch's transition is this output's.
+        let went: Vec<WindowId> = ids
             .iter()
             .copied()
-            .filter(|&id| {
-                before.shown.contains(&id)
-                    && self.windows.hidden_by_group(id)
-                    && on_output(self, id)
-            })
+            .filter(|&id| before.shown.contains(&id) && self.windows.hidden_by_group(id))
+            .collect();
+        let hidden: Vec<WindowId> = went
+            .iter()
+            .copied()
+            .filter(|&id| on_output(self, id))
             .collect();
         let shown: Vec<WindowId> = ids
             .iter()
@@ -124,7 +127,7 @@ impl State {
                 before.shown.contains(&id) && self.windows.is_shown(id) && on_output(self, id)
             })
             .collect();
-        for &id in &hidden {
+        for &id in &went {
             if let Some(toplevel) = self
                 .windows
                 .get(id)

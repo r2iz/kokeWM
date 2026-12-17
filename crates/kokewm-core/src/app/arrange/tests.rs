@@ -1317,9 +1317,8 @@ fn a_place_after_the_own_resize_hides_the_focus_settles_it() {
 /// grows the focused `a` across the line between the outputs, onto the one whose ワークスペース
 /// hides it. While the button is held, the focus stays with `a`; at the release the focus is
 /// settled, as at the end of every move or resize, and steps aside to `c` while `a` is still
-/// hidden (the policy here takes it into no ワークスペース). That step is not told yet: the
-/// policy hears no `FocusChanged` and the keyboard stays with `a` until the focus is next
-/// followed (older than chapter 151; an open point of its CP3, not pinned here).
+/// hidden (the policy here takes it into no ワークスペース). The release tells that step: the
+/// policy hears `FocusChanged` for `c` and the keyboard goes to `c` with it.
 #[test]
 fn a_window_still_hidden_by_the_users_resize_loses_the_focus_at_the_release() {
     let mut s = ThreeOnTheLeft::new(|right_x| right_x - 40.0);
@@ -1355,10 +1354,16 @@ fn a_window_still_hidden_by_the_users_resize_loses_the_focus_at_the_release() {
     assert_eq!(s.fixture.state().window_focus(), Some(a), "while held");
     assert_eq!(focus_told_since(&s.fixture, from), []);
 
+    let at_release = s.told();
     s.fixture.button(BTN_RIGHT, false);
     s.fixture.roundtrip(&mut s.client).expect("a roundtrip");
 
     assert_eq!(s.fixture.state().window_focus(), Some(c), "at the release");
+    assert_eq!(
+        focus_told_since(&s.fixture, at_release),
+        [Event::FocusChanged(Some(bridge::policy_window(c)))]
+    );
+    assert_eq!(s.client.keyboard_focus(), Some(s.c_toplevel.into()));
     s.fixture
         .state()
         .windows()

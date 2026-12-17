@@ -6,6 +6,7 @@
 //! or resize (`interactive`), and how a move snaps a window or takes it out of a maximize
 //! (`snap`); and the list of the mapped toplevels other programs are shown (`export`).
 
+mod arrivals;
 pub(crate) mod export;
 mod focus;
 pub(crate) mod groups;
@@ -18,6 +19,7 @@ mod stack;
 pub(crate) mod txn;
 mod windows;
 
+pub(crate) use arrivals::{Arrival, ArrivalTicket};
 pub(crate) use home::Home;
 pub use registry::{WindowId, WindowRegistry};
 pub use windows::Windows;
