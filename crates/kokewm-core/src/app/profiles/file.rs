@@ -122,6 +122,7 @@ struct Entry {
     hdr: Option<bool>,
     auto_hdr: Option<bool>,
     blue_noise: Option<bool>,
+    tearing: Option<bool>,
     sdr_white: Option<f64>,
     peak: Option<f64>,
     min: Option<f64>,
@@ -186,6 +187,7 @@ impl Entry {
             hdr: self.hdr,
             auto_hdr: self.auto_hdr,
             blue_noise: self.blue_noise,
+            tearing: self.tearing,
             sdr_white: self.sdr_white.map(sdr_white).transpose()?,
             peak: self
                 .peak
@@ -394,6 +396,7 @@ const HEADER: &str = "\
 #              to 5 cd/m²
 #   vrr        off, on-demand (VRR while a fullscreen window, a game or a [[vrr.rule]] of
 #              config.toml asks for it; the default) or always
+#   tearing    true to opt in to atomic async page flips for eligible fullscreen surfaces
 ";
 
 /// The profiles of the first `outputs.toml`: what `desired` wants of each head of `heads`
@@ -422,6 +425,7 @@ fn running(heads: &[Head], desired: &DesiredOutputs) -> Profiles {
                 hdr: Some(hdr),
                 auto_hdr: None,
                 blue_noise: None,
+                tearing: None,
                 sdr_white: overrides.reference_white,
                 peak: overrides.peak,
                 min: overrides.min,
@@ -486,6 +490,9 @@ fn render(profiles: &Profiles) -> String {
         }
         if let Some(auto) = settings.auto_hdr {
             text.push_str(&format!("auto_hdr = {auto}\n"));
+        }
+        if let Some(tearing) = settings.tearing {
+            text.push_str(&format!("tearing = {tearing}\n"));
         }
         if let Some(hdr) = settings.hdr {
             text.push_str(&format!("hdr = {hdr}\n"));

@@ -101,6 +101,17 @@ impl Shown {
         }
     }
 
+    /// An asynchronous completion promises neither vertical sync nor a next refresh time.
+    pub(super) fn with_async_flip(mut self, accepted: bool, received: MonoTime) -> Self {
+        if accepted {
+            // The DRM stamp can describe the preceding vblank, even before submission.
+            self.time = received;
+            self.flags.remove(Kind::Vsync | Kind::HwClock);
+            self.refresh = FrameRefresh::Unknown;
+        }
+        self
+    }
+
     /// At the `seq`th vblank of a timer's grid (the headless backend), at `time`, of an output
     /// refreshing every `refresh`: vsync, but no hardware clock or completion.
     pub(crate) fn synthetic_vblank(time: MonoTime, refresh: Duration, seq: u64) -> Self {

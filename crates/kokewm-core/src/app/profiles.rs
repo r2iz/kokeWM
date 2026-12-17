@@ -148,6 +148,8 @@ pub(crate) struct OutputSettings {
     pub(crate) hdr: Option<bool>,
     pub(crate) auto_hdr: Option<bool>,
     pub(crate) blue_noise: Option<bool>,
+    /// Opt-in permission for atomic async page flips (tearing) on this output.
+    pub(crate) tearing: Option<bool>,
     /// SDR white in HDR; kept, and unused, while the output is SDR.
     pub(crate) sdr_white: Option<Nits>,
     /// The display's peak luminance in HDR, over its EDID's; kept, and unused, while the
@@ -173,6 +175,7 @@ impl OutputSettings {
             hdr: self.hdr.or(below.hdr),
             auto_hdr: self.auto_hdr.or(below.auto_hdr),
             blue_noise: self.blue_noise.or(below.blue_noise),
+            tearing: self.tearing.or(below.tearing),
             sdr_white: self.sdr_white.or(below.sdr_white),
             peak: self.peak.or(below.peak),
             min: self.min.or(below.min),

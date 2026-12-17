@@ -263,6 +263,15 @@ impl OutputWishes {
             .unwrap_or_default()
     }
 
+    /// Whether the monitor of `id` opts in to atomic async page flips (default false).
+    pub(crate) fn allows_tearing(&self, id: &HeadIdentity) -> bool {
+        [&self.runtime, &self.session]
+            .into_iter()
+            .find_map(|layer| layer.get(id)?.tearing)
+            .or_else(|| self.saved.for_head(id)?.tearing)
+            .unwrap_or(false)
+    }
+
     pub(crate) fn allows_auto_hdr(&self, id: &HeadIdentity) -> bool {
         self.saved
             .for_head(id)

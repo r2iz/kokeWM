@@ -381,6 +381,8 @@ pub(crate) struct FakeScanout<A: Allocator<Buffer = Dmabuf>> {
     fail_next_draw: Option<DrawFailure>,
     /// Every draw fails so, after `fail_next_draw`'s ([`FakeScanout::fail_draws`]).
     fail_draws: Option<DrawFailure>,
+    async_capable: bool,
+    reject_async: bool,
     fail_next_queue: Option<CommitFailure>,
     /// The `queue`s after `fail_next_queue`'s fail so, one each ([`FakeScanout::fail_queues`]).
     fail_queues: VecDeque<CommitFailure>,
@@ -429,6 +431,16 @@ pub(crate) struct FakeScanout<A: Allocator<Buffer = Dmabuf>> {
 }
 
 impl<A: Allocator<Buffer = Dmabuf>> FakeScanout<A> {
+    #[cfg(test)]
+    pub(crate) fn set_async_capable(&mut self, capable: bool) {
+        self.async_capable = capable;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn reject_next_async(&mut self) {
+        self.reject_async = true;
+    }
+
     /// A chain on DP-2's CRTC following `output`, with 8-bit buffers from `allocator` of the
     /// format [`ScanoutFormat::of`] picks from `render_formats` (the primary plane of the
     /// fake takes every format), recording its calls in `journal`. It supports fencing; it
@@ -512,6 +524,8 @@ impl<A: Allocator<Buffer = Dmabuf>> FakeScanout<A> {
             reset_pending: true,
             fail_next_draw: None,
             fail_draws: None,
+            async_capable: false,
+            reject_async: false,
             fail_next_queue: None,
             fail_queues: VecDeque::new(),
             fail_next_set_format: None,
@@ -1393,6 +1407,26 @@ impl<A: Allocator<Buffer = Dmabuf>> ScanoutChain for FakeScanout<A> {
         let full = matches!(result, Ok((_, true)));
         self.journal.record(TtyEntry::Draw { full });
         result.map(|(drawn, _)| drawn)
+    }
+
+    fn supports_async_page_flip(&self) -> bool {
+        self.async_capable
+    }
+
+    fn queue_with_async(&mut self, request_async: bool) -> Result<(Queued, bool), ScanoutError> {
+        let accepted = request_async
+            && self.async_capable
+            && self
+                .current
+                .as_ref()
+                .zip(self.next.as_ref())
+                .is_some_and(|(current, next)| {
+                    current.planes.cursor == next.planes.cursor
+                        && current.planes.overlays == next.planes.overlays
+                        && (next.drawn || current.planes.primary != next.planes.primary)
+                })
+            && !std::mem::take(&mut self.reject_async);
+        self.queue().map(|q| (q, accepted && !q.modeset))
     }
 
     /// # Panics

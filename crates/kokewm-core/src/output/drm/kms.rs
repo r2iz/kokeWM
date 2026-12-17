@@ -678,7 +678,15 @@ impl ScanoutChain for KmsScanout {
     }
 
     fn queue(&mut self) -> Result<Queued, ScanoutError> {
-        self.queue_with_async(false).map(|(queued, _)| queued)
+        KmsScanout::queue_with_async(self, false).map(|(queued, _)| queued)
+    }
+
+    fn supports_async_page_flip(&self) -> bool {
+        self.compositor.surface().supports_atomic_async_page_flip()
+    }
+
+    fn queue_with_async(&mut self, request_async: bool) -> Result<(Queued, bool), ScanoutError> {
+        KmsScanout::queue_with_async(self, request_async)
     }
 
     fn flipped(&mut self) -> Result<bool, ScanoutError> {

@@ -10,7 +10,9 @@ use smithay::reexports::wayland_server::{
 };
 use smithay::wayland::{
     Dispatch2, GlobalDispatch2,
-    compositor::{Cacheable, with_states},
+    compositor::{
+        BufferAssignment, Cacheable, SurfaceAttributes, add_pre_commit_hook, with_states,
+    },
 };
 use wayland_protocols::wp::tearing_control::v1::server::{
     wp_tearing_control_manager_v1::{self as manager, WpTearingControlManagerV1},
@@ -20,6 +22,7 @@ use wayland_protocols::wp::tearing_control::v1::server::{
 #[derive(Clone, Copy, Default)]
 struct Hint {
     asynchronous: bool,
+    buffer_async: bool,
 }
 
 impl Cacheable for Hint {
@@ -36,6 +39,32 @@ pub(crate) fn wants_async(surface: &WlSurface) -> bool {
     with_states(surface, |states| {
         states.cached_state.get::<Hint>().current().asynchronous
     })
+}
+
+/// Whether the applied buffer was committed with permission that has not been revoked.
+pub(crate) fn buffer_wants_async(surface: &WlSurface) -> bool {
+    with_states(surface, |states| {
+        states.cached_state.get::<Hint>().current().buffer_async
+    })
+}
+
+// Snapshot before synchronized or blocked commits can merge a later hint into this buffer.
+fn snapshot_buffer(surface: &WlSurface) {
+    with_states(surface, |states| {
+        let mut hints = states.cached_state.get::<Hint>();
+        let hint = hints.pending();
+        hint.buffer_async = hint.asynchronous
+            && match states
+                .cached_state
+                .get::<SurfaceAttributes>()
+                .pending()
+                .buffer
+            {
+                Some(BufferAssignment::NewBuffer(_)) => true,
+                Some(BufferAssignment::Removed) => false,
+                None => hint.buffer_async,
+            };
+    });
 }
 
 #[derive(Default)]
@@ -79,12 +108,17 @@ impl<D: Dispatch<WpTearingControlV1, Control> + 'static> Dispatch2<WpTearingCont
     ) {
         match request {
             manager::Request::GetTearingControl { id, surface } => {
-                let taken = with_states(&surface, |states| {
-                    states
+                let (first, taken) = with_states(&surface, |states| {
+                    let mut first = false;
+                    let taken = states
                         .data_map
-                        .get_or_insert_threadsafe(Associated::default)
+                        .get_or_insert_threadsafe(|| {
+                            first = true;
+                            Associated::default()
+                        })
                         .0
-                        .swap(true, Ordering::Relaxed)
+                        .swap(true, Ordering::Relaxed);
+                    (first, taken)
                 });
                 if taken {
                     resource.post_error(
@@ -92,6 +126,9 @@ impl<D: Dispatch<WpTearingControlV1, Control> + 'static> Dispatch2<WpTearingCont
                         "the surface already has a tearing control",
                     );
                     return;
+                }
+                if first {
+                    add_pre_commit_hook::<D, _>(&surface, |_, _, s| snapshot_buffer(s));
                 }
                 init.init(id, Control(surface.downgrade()));
             }
@@ -129,7 +166,7 @@ impl<D: 'static> Dispatch2<WpTearingControlV1, D> for Control {
                     .get_or_insert_threadsafe(Associated::default)
                     .0
                     .store(false, Ordering::Relaxed);
-                *states.cached_state.get::<Hint>().pending() = Hint::default();
+                states.cached_state.get::<Hint>().pending().asynchronous = false;
             });
         }
     }

@@ -30,6 +30,8 @@ IPC の要求は `{"request":"debug_frames"}`。応答の `outputs[].frames[]` �
 | `target_deviation_ns` | 固定周期で計画し、固定周期で提示した場合の `t_flip_ns − start.target_ns`。正なら予測目標より遅く、負なら早い。計画がない場合や VRR 中は省略する |
 | `vrr` | flip で適用された VRR の有無。VRR の要求値とは区別する |
 
+[非同期フリップ](tty-immediate-vrr.md) では DRM イベントの時刻が実際の画像切替時刻と異なることがある。`submit→flip` はイベントに記録された時刻との差で、画面上の遅延短縮を示す値ではない。提出からの差が負になる場合は表示しない。
+
 ## 欠測と区切り
 
 `timing.state` は flip 待ちの間は `pending`、有効な計測は `measured`。時刻がない場合や実時間時計の値しかない場合は `no_timestamp`、flip の取得エラーは `failed`、待機中に計測をリセットした場合は `reset`。新しい版が送った未知の状態は `kokectl` で `unknown` と表示し、ほかの計測値を引き続き表示する。

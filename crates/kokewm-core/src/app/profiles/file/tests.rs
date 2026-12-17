@@ -61,6 +61,7 @@ fn the_example_of_the_plan_reads() {
                     settings: OutputSettings {
                         auto_hdr: None,
                         blue_noise: None,
+                        tearing: None,
                         enabled: None,
                         mode: Some(ModeSpec {
                             width: 3840,
@@ -118,6 +119,7 @@ fn every_field_reads() {
         position = [-1920, 0]
         transform = "flipped-90"
         hdr = true
+        tearing = true
         peak = 600
         min = 0
         vrr = "always"
@@ -132,6 +134,7 @@ fn every_field_reads() {
         OutputSettings {
             auto_hdr: None,
             blue_noise: None,
+            tearing: Some(true),
             enabled: Some(false),
             mode: Some(ModeSpec {
                 width: 1920,
@@ -602,6 +605,7 @@ fn every_kind() -> Profiles {
                 settings: OutputSettings {
                     auto_hdr: None,
                     blue_noise: None,
+                    tearing: Some(true),
                     enabled: Some(true),
                     mode: Some(ModeSpec {
                         width: 3840,

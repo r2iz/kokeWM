@@ -1,13 +1,13 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # Atomic KMS の非同期ページフリップ
 
-現在の TTY 描画経路は非同期フリップを要求しない。kokeWM 側の [`impl ScanoutChain for KmsScanout`](../../crates/kokewm-core/src/output/drm/kms.rs#L627-L682) で `ScanoutChain::queue` は常に `queue_with_async(false)` を呼ぶ。[tearing-control](tearing-control.md) のヒントはここに渡しておらず、出力ごとに非同期を許可する設定もない。
+TTY では [出力ごとの許可と VRR の方針](tty-immediate-vrr.md) を適用する。[`DrmPresenter`](../../crates/kokewm-core/src/output/drm.rs) は実際のプレーン構成を確認してから [`ScanoutChain::queue_with_async`](../../crates/kokewm-core/src/output/drm/kms.rs) に要求を渡す。`ScanoutChain::queue` を直接使う場合は常に通常の提出になる。
 
 [Smithay のパッチ 24](../../third_party/smithay/README.md) は、KMS への提出時に受理された要求を呼び出し側に返す。出力設定、描画の周期、VRR の選択は変更しない。[ADR-002](../adr/0002-smithay-tracking.md) 決定 3・4 を参照。
 
 ## 提出と完了
 
-`KmsScanout::queue_with_async(request_async: bool) -> Result<(Queued, bool), ScanoutError>` を描画後、従来のフェンス検査を通ったフレームに一度だけ使う。将来 `true` を渡す呼び出し側は、出力での明示的な許可、全画面の所有者、今回の更新を駆動するバッファとそのコミットに適用済みのヒントを照合する必要がある。ロック中、切り替え中、カーソルだけの更新、所有者やバッファが確定できない場合は `false` を渡す。合成した主プレーンの画像だけから Smithay はこれらを判定できない。
+`KmsScanout::queue_with_async(request_async: bool) -> Result<(Queued, bool), ScanoutError>` を描画後、従来のフェンス検査を通ったフレームに一度だけ使う。`true` を渡す前に、TTY 側で出力の明示的な許可、全画面の所有者、今回の更新を駆動するバッファとそのコミットに適用済みの[ヒント](tearing-control.md)を照合する。ロック中、切り替え中、カーソルだけの更新、所有者やバッファが確定できない場合は `false` を渡す。合成した主プレーンの画像だけから Smithay はこれらを判定できない。
 
 `false` の場合は Smithay の `queue_frame` を使う。完了待ちのフレームがあれば、次のフレームは提出待ちになり、先のフレームの完了時に通常の経路で提出される。`Queued.modeset` は従来どおりキューに入れる時点の `commit_pending()` で、第 2 要素は常に `false`。
 

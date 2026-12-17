@@ -8,6 +8,21 @@ use std::time::Duration;
 
 use super::read::{self, Section};
 
+/// Policy for immediate (async) page flips while VRR is active on an output that
+/// opts into tearing.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum VrrImmediatePolicy {
+    /// Preserve synchronized presentation inside the VRR range and allow immediate
+    /// flips only when measured producer cadence exceeds the VRR ceiling.
+    #[default]
+    AboveCeiling,
+    /// Allow immediate flips under VRR whenever output opt-in and surface gates pass.
+    Always,
+    /// Preserve synchronized VRR presentation and disallow immediate flips while VRR
+    /// is applied.
+    Never,
+}
+
 /// `[vrr]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct VrrConfig {
@@ -17,6 +32,8 @@ pub(crate) struct VrrConfig {
     /// next flip while VRR runs (m5a-plan 12 の 6); `None`: the longest interval of the
     /// output's VRR range. The cursor's throttle (m5a-plan V4) reads it.
     pub(crate) cursor_max_interval: Option<Duration>,
+    /// `immediate`: `"above-ceiling"` (default), `"always"`, or `"never"`.
+    pub(crate) immediate: VrrImmediatePolicy,
 }
 
 /// What a `[[vrr.rule]]` asks of the VRR of a window's output while it has the focus.
@@ -103,6 +120,16 @@ impl VrrConfig {
                     read::integer(Self::CURSOR_INTERVAL_MS),
                 )
                 .map(Duration::from_millis),
+            immediate: s
+                .get(
+                    "immediate",
+                    read::word(&[
+                        ("above-ceiling", VrrImmediatePolicy::AboveCeiling),
+                        ("always", VrrImmediatePolicy::Always),
+                        ("never", VrrImmediatePolicy::Never),
+                    ]),
+                )
+                .unwrap_or_default(),
         }
     }
 }

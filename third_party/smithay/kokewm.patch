@@ -397,10 +397,12 @@ destination on a turned output in 64 bits.
 
 24. DrmCompositor::submit_frame reports the request accepted by KMS
     and leaves a busy queue alone. For compatible primary FB changes
-    on atomic devices advertising atomic async page flips, allow an
-    explicit request for PAGE_FLIP_ASYNC. Omit only planes verified
-    unchanged. Fall back on assembly failure or unsupported requests
-    as an ordinary flip with the same frame and fence. The existing
+    on atomic devices advertising atomic async page flips (probed once
+    and cached per surface, exposed via
+    DrmSurface::supports_atomic_async_page_flip), allow an explicit
+    request for PAGE_FLIP_ASYNC. Omit only planes verified unchanged.
+    Fall back on assembly failure or unsupported requests as an
+    ordinary flip with the same frame and fence. The existing
     queue_frame API continues to request ordinary submission.
 
 --- a/src/wayland/drm_syncobj/sync_point.rs
@@ -2280,11 +2282,20 @@ destination on a turned output in 64 bits.
      /// Test a state given a set of framebuffers.
      ///
      /// *Note*: This will always return `Ok` for legacy devices if `allow_modeset = false`.
-@@ -440,11 +515,23 @@
+@@ -440,11 +515,32 @@
          planes: impl IntoIterator<Item = PlaneState<'a>>,
          event: bool,
      ) -> Result<(), Error> {
 +        self.submit_page_flip(planes, event, None).map(drop)
++    }
++
++    /// Whether the underlying atomic DRM device advertises `DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP`.
++    /// Always false for legacy surfaces. The probe result is cached per surface.
++    pub fn supports_atomic_async_page_flip(&self) -> bool {
++        match &*self.internal {
++            DrmSurfaceInternal::Atomic(surf) => surf.supports_async_page_flip(),
++            DrmSurfaceInternal::Legacy(_) => false,
++        }
 +    }
 +
 +    /// Pass `Some` only for a compatible primary FB change. List only active planes
@@ -2316,6 +2327,15 @@ destination on a turned output in 64 bits.
 
  #[cfg(debug_assertions)]
  use std::collections::HashMap;
+@@ -13,7 +14,7 @@
+ use std::fmt;
+ use std::os::unix::io::AsRawFd;
+ use std::sync::{
+-    Arc, Mutex, RwLock,
++    Arc, Mutex, OnceLock, RwLock,
+     atomic::{AtomicBool, Ordering},
+ };
+
 @@ -35,7 +36,7 @@
  
  use tracing::{debug, info, info_span, instrument, trace, warn};
@@ -2325,7 +2345,7 @@ destination on a turned output in 64 bits.
  
  #[derive(Debug, Clone)]
  pub struct State {
-@@ -162,6 +163,173 @@
+@@ -162,6 +163,172 @@
      }
  }
  
@@ -2421,16 +2441,15 @@ destination on a turned output in 64 bits.
 +    result
 +}
 +
-+fn async_supported(
-+    current: &State,
-+    pending: &State,
-+    prepared: bool,
++fn cached_async_capability(
++    cache: &OnceLock<bool>,
 +    probe: impl FnOnce(DriverCapability) -> std::io::Result<u64>,
 +) -> bool {
-+    current.active
-+        && !prepared
-+        && current == pending
-+        && matches!(probe(DriverCapability::AtomicASyncPageFlip), Ok(1))
++    *cache.get_or_init(|| matches!(probe(DriverCapability::AtomicASyncPageFlip), Ok(1)))
++}
++
++fn async_supported(current: &State, pending: &State, prepared: bool, capable: impl FnOnce() -> bool) -> bool {
++    current.active && !prepared && current == pending && capable()
 +}
 +
 +fn primary_flip_request(
@@ -2499,25 +2518,28 @@ destination on a turned output in 64 bits.
  #[derive(Debug)]
  pub struct AtomicDrmSurface {
      pub(in crate::backend::drm) fd: Arc<DrmDeviceInternal>,
-@@ -172,6 +340,9 @@
+@@ -172,6 +339,11 @@
      prop_mapping: Arc<RwLock<PropMapping>>,
      state: RwLock<State>,
      pending: RwLock<State>,
 +    /// Whether `pending.vrr` was prepared by `try_vrr_without_modeset` and no commit or page
 +    /// flip has carried it yet.
 +    vrr_prepared: AtomicBool,
++    /// Cached result of `DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP` so async flips do not probe every frame.
++    async_page_flip: OnceLock<bool>,
      pub(super) span: tracing::Span,
  }
  
-@@ -219,6 +390,7 @@
+@@ -219,6 +391,8 @@
              prop_mapping,
              state: RwLock::new(state),
              pending: RwLock::new(pending),
 +            vrr_prepared: AtomicBool::new(false),
++            async_page_flip: OnceLock::new(),
              span,
          };
  
-@@ -669,6 +841,7 @@
+@@ -669,6 +843,7 @@
              {
                  pending.vrr = value;
                  current.vrr = value;
@@ -2525,7 +2547,7 @@ destination on a turned output in 64 bits.
                  return Ok(());
              }
          }
-@@ -682,11 +855,57 @@
+@@ -682,11 +857,61 @@
              .map_err(|_| Error::TestFailed(self.crtc))?;
  
          pending.vrr = value;
@@ -2574,6 +2596,10 @@ destination on a turned output in 64 bits.
 +        )
 +    }
 +
++    pub(super) fn supports_async_page_flip(&self) -> bool {
++        cached_async_capability(&self.async_page_flip, |cap| self.fd.get_driver_capability(cap))
++    }
++
      pub fn commit_pending(&self) -> bool {
 -        *self.pending.read().unwrap() != *self.state.read().unwrap()
 +        needs_commit(
@@ -2584,7 +2610,7 @@ destination on a turned output in 64 bits.
      }
  
      #[instrument(level = "trace", parent = &self.span, skip(self, planes))]
-@@ -758,7 +977,7 @@
+@@ -758,7 +983,7 @@
          let planes = planes.into_iter().collect::<Vec<_>>();
          let mut current = self.state.write().unwrap();
          let mut used_planes = self.used_planes.lock().unwrap();
@@ -2593,7 +2619,7 @@ destination on a turned output in 64 bits.
  
          debug!(current = ?*current, pending = ?*pending, ?planes, "Preparing Commit",);
  
-@@ -789,65 +1008,69 @@
+@@ -789,65 +1014,69 @@
  
          trace!("Testing screen config");
  
@@ -2716,7 +2742,7 @@ destination on a turned output in 64 bits.
  
          if result.is_ok() {
              *current = pending.clone();
-@@ -865,51 +1088,57 @@
+@@ -865,51 +1094,57 @@
 
      #[instrument(level = "trace", parent = &self.span, skip(self, planes))]
      #[profiling::function]
@@ -2768,8 +2794,8 @@ destination on a turned output in 64 bits.
 +        let res = carry_prepared_vrr(&mut current, &mut pending, &mut prepared, |current, pending| {
 +            let asynchronous = async_unchanged_planes
 +                .filter(|_| {
-+                    async_supported(current, pending, carries_prepared, |cap| {
-+                        self.fd.get_driver_capability(cap)
++                    async_supported(current, pending, carries_prepared, || {
++                        self.supports_async_page_flip()
 +                    })
 +                })
 +                .and_then(|unchanged| primary_flip_request(&prop_mapping, self.plane, &planes, unchanged));
@@ -2805,7 +2831,7 @@ destination on a turned output in 64 bits.
  
          if res.is_ok() {
              for plane in planes.iter() {
-@@ -993,6 +1222,7 @@
+@@ -993,6 +1228,7 @@
  
          if res.is_ok() {
              self.used_planes.lock().unwrap().clear();
@@ -2813,7 +2839,7 @@ destination on a turned output in 64 bits.
              self.state.write().unwrap().clear();
          }
  
-@@ -1003,6 +1233,7 @@
+@@ -1003,6 +1239,7 @@
          &self,
          fd: Option<&B>,
      ) -> Result<(), Error> {
@@ -2821,7 +2847,7 @@ destination on a turned output in 64 bits.
          *self.state.write().unwrap() = if let Some(fd) = fd {
              State::current_state(fd, self.crtc, &mut self.prop_mapping.write().unwrap())?
          } else {
-@@ -1132,6 +1363,589 @@
+@@ -1132,6 +1369,604 @@
          let fixed = to_fixed(geometry.size.w) as u64;
          assert_eq!(125835674, fixed);
      }
@@ -3044,8 +3070,10 @@ destination on a turned output in 64 bits.
 +    }
 +
 +    mod vrr_without_modeset {
++        use super::super::cached_async_capability;
 +        use std::collections::HashSet;
 +        use std::io;
++        use std::sync::OnceLock;
 +
 +        use drm::control::{AtomicCommitFlags, property};
 +
@@ -3097,19 +3125,32 @@ destination on a turned output in 64 bits.
 +            use super::super::async_supported;
 +            let current = lit(false);
 +            let mut pending = current.clone();
-+            assert!(async_supported(&current, &pending, false, |cap| {
-+                assert_eq!(cap, drm::DriverCapability::AtomicASyncPageFlip);
-+                Ok(1)
-+            }));
-+            assert!(!async_supported(&current, &pending, false, |_| Ok(0)));
-+            assert!(!async_supported(&current, &pending, false, |_| Err(
-+                io::ErrorKind::Unsupported.into()
-+            )));
++            assert!(async_supported(&current, &pending, false, || true));
++            assert!(!async_supported(&current, &pending, false, || false));
 +            pending.vrr = true;
-+            assert!(!async_supported(&current, &pending, true, |_| unreachable!()));
-+            assert!(!async_supported(&current, &pending, false, |_| unreachable!()));
++            assert!(!async_supported(&current, &pending, true, || unreachable!()));
++            assert!(!async_supported(&current, &pending, false, || unreachable!()));
 +            pending.active = false;
-+            assert!(!async_supported(&pending, &pending, false, |_| unreachable!()));
++            assert!(!async_supported(&pending, &pending, false, || unreachable!()));
++        }
++
++        #[test]
++        fn async_capability_is_probed_once_and_cached() {
++            for (answer, expected) in [
++                (Ok(1), true),
++                (Ok(0), false),
++                (Err(io::ErrorKind::Unsupported), false),
++            ] {
++                let cache = OnceLock::new();
++                assert_eq!(
++                    cached_async_capability(&cache, |cap| {
++                        assert_eq!(cap, drm::DriverCapability::AtomicASyncPageFlip);
++                        answer.map_err(Into::into)
++                    }),
++                    expected
++                );
++                assert_eq!(cached_async_capability(&cache, |_| unreachable!()), expected);
++            }
 +        }
 +
 +        /// A lit CRTC's state with `vrr`.

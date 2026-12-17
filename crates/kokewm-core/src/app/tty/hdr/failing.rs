@@ -89,6 +89,19 @@ impl<C: ScanoutChain> ScanoutChain for Failing<C> {
         self.inner.queue()
     }
 
+    fn supports_async_page_flip(&self) -> bool {
+        self.inner.supports_async_page_flip()
+    }
+
+    fn queue_with_async(&mut self, request_async: bool) -> Result<(Queued, bool), ScanoutError> {
+        if self.faults.spend() {
+            return Err(ScanoutError::Kms(
+                "an injected refusal of the commit".into(),
+            ));
+        }
+        self.inner.queue_with_async(request_async)
+    }
+
     fn flipped(&mut self) -> Result<bool, ScanoutError> {
         self.inner.flipped()
     }

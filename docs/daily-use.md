@@ -194,9 +194,13 @@ HDR の上限（既定は 60 Hz）は全出力に共通で、自動切替にも 
 
 `kokectl outputs` で解像度・リフレッシュレートと SDR/HDR を、`kokectl output status` で VRR の要求（`wanted`）と適用結果（`applied`）を確認できます。`kokectl debug frames` では [フレームごとの提示間隔](design/frame-latency.md) を確認できます。
 
-### ティアリングのヒント（非同期フリップは無効）
+### 全画面表示でティアリングを許可する
 
-現在の描画経路は [非同期ページフリップ](design/atomic-async-page-flip.md) を要求せず、有効にする設定もありません。カーネルが対応していても、アプリが [Wayland の tearing-control](design/tearing-control.md) で送るヒントは受け取るだけです。VRR は独立して動作します。
+既定ではティアリングを許可しません。`outputs.toml` の対象モニターの `[[output]]` に `tearing = true` を加えると、全画面を覆うサーフェスが [Wayland の tearing-control](design/tearing-control.md) で許可した更新に限り、対応する KMS で [非同期ページフリップ](design/atomic-async-page-flip.md) を試します。VRR を有効にするだけではティアリングは許可されません。
+
+VRR 適用中は、既定でアプリのバッファ更新が VRR の上限を超えた場合にだけ試します。`config.toml` の `[vrr]` で `immediate = "above-ceiling"`（既定）、`"always"`（範囲内でも試す）、`"never"`（VRR 適用中は同期）を選べます。固定リフレッシュ時にもティアリングを禁止するには、対象出力で `tearing = false` にしてください。
+
+全画面に切り替えた直後の最初のフレームは同期します。KMS が非同期の要求を受理しても、実際の走査タイミングや遅延はドライバーに依存します。詳細は [判定条件と提示結果の確認方法](design/tty-immediate-vrr.md) を参照してください。
 
 ## VRAM の使用量
 

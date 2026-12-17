@@ -1024,6 +1024,32 @@ vrr = "on"
     assert_eq!(config.vrr.rule_for("foot", "mpv"), None);
     assert!(Config::default().vrr.rules.is_empty());
     assert_eq!(Config::default().vrr.cursor_max_interval, None);
+    assert_eq!(
+        Config::default().vrr.immediate,
+        super::VrrImmediatePolicy::AboveCeiling
+    );
+}
+
+#[test]
+fn vrr_immediate_policy_reads_all_modes_and_rejects_unknown() {
+    use super::VrrImmediatePolicy;
+
+    assert_eq!(
+        Config::default().vrr.immediate,
+        VrrImmediatePolicy::AboveCeiling
+    );
+    for (name, expected) in [
+        ("above-ceiling", VrrImmediatePolicy::AboveCeiling),
+        ("always", VrrImmediatePolicy::Always),
+        ("never", VrrImmediatePolicy::Never),
+    ] {
+        let config = parse(&format!("[vrr]\nimmediate = \"{name}\"\n")).expect("valid policy");
+        assert_eq!(config.vrr.immediate, expected, "{name}");
+    }
+    assert_eq!(
+        problem_paths("[vrr]\nimmediate = \"sometimes\"\n"),
+        BTreeSet::from(["vrr.immediate".to_owned()])
+    );
 }
 
 /// A pattern matches a whole name; `*` any run of characters.

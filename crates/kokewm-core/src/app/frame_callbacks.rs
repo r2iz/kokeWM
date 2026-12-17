@@ -80,7 +80,9 @@ use smithay::reexports::wayland_server::backend::ObjectId;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Resource, Weak};
 use smithay::utils::{Monotonic, Time};
-use smithay::wayland::commit_timing::{CommitTimerBarrierStateUserData, CommitTimerStateUserData};
+use smithay::wayland::commit_timing::{
+    CommitTimerBarrierStateUserData, CommitTimerStateUserData, Timestamp,
+};
 use smithay::wayland::compositor::{
     Barrier, CompositorHandler, SUBSURFACE_ROLE, SurfaceAttributes, SurfaceData, TraversalAction,
     add_pre_commit_hook, get_children, get_parent, get_role, is_sync_subsurface, with_states,
@@ -102,7 +104,8 @@ pub(crate) struct FramePace {
     /// answers, as the nested host's do, of a rate kokeWM does not know).
     pub(crate) refresh: Option<Duration>,
     /// When its next frame shows, as its clock targets it (ADR-006's M5a addendum, 9): the
-    /// commits timed no later go now. `None`: a refresh after the frame.
+    /// commits timed no later go now. Use the current time for deadline-only
+    /// release if the next scan is unknown. `None`: a refresh after the frame.
     pub(crate) next_flip: Option<MonoTime>,
 }
 
@@ -127,6 +130,8 @@ pub(crate) struct FrameCallbacks {
     captures: BTreeMap<WindowId, CaptureClock>,
     /// Outputs that are off, or whose session is paused.
     stopped: BTreeSet<OutputId>,
+    /// Latest deadline released in anticipation of each output's next vblank.
+    timed_until: BTreeMap<OutputId, Timestamp>,
     /// The orphaned subsurfaces whose trees the fallback paces, by id (those that asked
     /// something since their wl_subsurface went, and those the idle maintenance found); some
     /// may be gone or subsurfaces again until they are forgotten
@@ -418,11 +423,29 @@ struct Answered {
     /// Some of its surfaces still wait: answered too recently, or holding commits whose
     /// time has not come.
     waiting: bool,
+    retry_at: Option<MonoTime>,
+    next_timed: Option<MonoTime>,
+    timed_until: Option<Timestamp>,
     /// The clients whose held commits it let go.
     cleared: Vec<Client>,
 }
 
+/// Pending requests, including the next safe retry for rate-limited callbacks.
+pub(super) struct CallbackWait {
+    pub(super) retry_at: Option<MonoTime>,
+}
+
 impl State {
+    /// A composited frame can include early-released content from any paced surface.
+    pub(super) fn immediate_blocked(&self, id: OutputId, now: MonoTime) -> bool {
+        self.frame_callbacks
+            .timed_until
+            .get(&id)
+            .is_some_and(|&deadline| {
+                deadline > Timestamp::from(Time::<Monotonic>::from(now.since_origin()))
+            })
+    }
+
     /// Answers what a frame of output `id` at `now`, whose frames come as `pace` tells, is
     /// due to: the frame callbacks of the surfaces it paces, answered no less than half its
     /// refresh ago, and lets go of their latched fifo barriers and of their commits timed no
@@ -435,7 +458,16 @@ impl State {
         now: MonoTime,
         pace: impl Into<FramePace>,
     ) -> bool {
-        let FramePace { refresh, next_flip } = pace.into();
+        self.answer_output_frame(id, now, pace.into()).is_some()
+    }
+
+    pub(super) fn answer_output_frame(
+        &mut self,
+        id: OutputId,
+        now: MonoTime,
+        pace: FramePace,
+    ) -> Option<CallbackWait> {
+        let FramePace { refresh, next_flip } = pace;
         self.pace_pointer_surfaces();
         self.pace_lock_surfaces();
         self.pace_layer_surfaces();
@@ -444,8 +476,21 @@ impl State {
         let refresh = refresh.unwrap_or(Duration::ZERO);
         let shows_at = next_flip.unwrap_or_else(|| now.checked_add(refresh).unwrap_or(now));
         let answered = self.answer(Pacer::Output(id), now, refresh, shows_at);
+        if let Some(deadline) = answered.timed_until {
+            self.frame_callbacks
+                .timed_until
+                .entry(id)
+                .and_modify(|until| *until = (*until).max(deadline))
+                .or_insert(deadline);
+        }
         self.blockers_cleared(answered.cleared);
-        answered.waiting
+        answered.waiting.then_some(CallbackWait {
+            retry_at: answered
+                .retry_at
+                .into_iter()
+                .chain(answered.next_timed)
+                .min(),
+        })
     }
 
     /// Output `id` redrew as `redraw`: it latched the content of the surfaces it paces, so
@@ -693,6 +738,7 @@ impl State {
 
     /// An output went: what it paced goes to the fallback until its pacer is known again.
     pub(super) fn forget_output_pacing(&mut self, id: OutputId) {
+        self.frame_callbacks.timed_until.remove(&id);
         self.frame_callbacks.stopped.remove(&id);
         self.request_fallback(self.clock.now());
     }
@@ -948,11 +994,20 @@ impl State {
         // The protocol's time is in milliseconds, wrapping.
         let time = now.since_origin().as_millis() as u32;
         let mut answered = Answered::default();
+        let deadline_only = matches!(pacer, Pacer::Output(_)) && shows_at == now;
         self.for_each_paced(pacer, |surface, states, mapped| {
-            let asks = Asks {
+            let mut asks = Asks {
                 unmapped: !mapped,
                 ..Asks::of(states)
             };
+            // While there is no safe lookahead, commit timers run independently
+            // of the half-refresh callback throttle and do not advance it.
+            if deadline_only && asks.timed {
+                if release_timed(states, now, now, &mut answered) {
+                    answered.cleared.extend(surface.client());
+                }
+                asks.timed = false;
+            }
             if !asks.of_pacer(pacer) {
                 return;
             }
@@ -960,8 +1015,12 @@ impl State {
                 let due = pacing_of(states).last.map_or(Some(now), |last| {
                     callback_due(last, !fallback, refresh, now)
                 });
-                if due.is_some_and(|due| due > now) {
+                if let Some(due) = due.filter(|&due| due > now) {
                     answered.waiting = true;
+                    if asks.callbacks || asks.latched {
+                        // Coalesce throttled clients into a single half-refresh retry.
+                        answered.retry_at = answered.retry_at.max(Some(due));
+                    }
                     return;
                 }
                 for callback in states
@@ -982,14 +1041,17 @@ impl State {
                     data.0.lock().unwrap_or_else(PoisonError::into_inner).last = Some(now);
                 }
             }
-            let mut cleared = release_timed(states, shows_at) | release_latched(states);
+            let mut cleared = release_latched(states);
+            if asks.timed {
+                cleared |= release_timed(states, now, shows_at, &mut answered);
+                answered.waiting |= Asks::of(states).timed;
+            }
             if shows_nothing || !mapped {
                 cleared |= clear_barrier(states);
             }
             if cleared {
                 answered.cleared.extend(surface.client());
             }
-            answered.waiting |= Asks::of(states).timed;
         });
         answered
     }
@@ -1212,14 +1274,31 @@ fn clear_barrier(states: &SurfaceData) -> bool {
 }
 
 /// Lets go of the commits of the surface of `states` held for a time no later than `at`.
-fn release_timed(states: &SurfaceData, at: MonoTime) -> bool {
+fn release_timed(
+    states: &SurfaceData,
+    now: MonoTime,
+    at: MonoTime,
+    answered: &mut Answered,
+) -> bool {
     states
         .data_map
         .get::<CommitTimerBarrierStateUserData>()
         .is_some_and(|timers| {
-            timers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .signal_until(Time::<Monotonic>::from(at.since_origin()))
+            let mut timers = timers.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut cleared =
+                timers.signal_until(Time::<Monotonic>::from(now.min(at).since_origin()));
+            if at == now
+                && let Some(next) = timers.next_deadline()
+            {
+                let next = MonoTime::from_since_origin(Time::<Monotonic>::from(next).into());
+                answered.next_timed = Some(answered.next_timed.map_or(next, |old| old.min(next)));
+                answered.waiting = true;
+            }
+            let limit = Timestamp::from(Time::<Monotonic>::from(at.since_origin()));
+            while let Some(deadline) = timers.next_deadline().filter(|&d| d <= limit) {
+                answered.timed_until = answered.timed_until.max(Some(deadline));
+                cleared |= timers.signal_until(deadline);
+            }
+            cleared
         })
 }

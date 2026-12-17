@@ -17,4 +17,4 @@
 `crate::protocols::tearing_control::wants_async(&WlSurface) -> bool` は Smithay の適用済み状態だけを読む。
 同期中の subsurface は子の commit をキャッシュし、実効的に同期を解く祖先の commit で反映する。
 祖先が同期中なら子だけを desync にしても同じで、破棄によるリセットも同じ経路を通る。
-async は tearing を許すというヒントであり、このプロトコル自体は KMS や表示方式を変更しない。
+async は tearing を許すというヒントで、TTY の[全画面表示での非同期フリップ判定](tty-immediate-vrr.md)に使う。出力の許可とフレームごとの適格性は別に確認する。nested と headless の提示には使わない。
