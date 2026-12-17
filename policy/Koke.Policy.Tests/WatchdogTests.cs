@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using Koke.Policy.Host;
 
 namespace Koke.Policy.Tests;
@@ -129,9 +128,12 @@ public class WatchdogTests
         Assert.Empty(hung);
 
         // After a brief call finishes, the thread returns to idle waiting with 0 wakeups.
+        long wakeupsBefore = watchdog.ThreadWakeups;
         watchdog.Enter(P);
         watchdog.Leave();
-        Assert.True(SpinWait.SpinUntil(() => watchdog.IsWaitingIdle, TimeSpan.FromSeconds(5)));
+        Assert.True(SpinWait.SpinUntil(
+            () => watchdog.ThreadWakeups > wakeupsBefore && watchdog.IsWaitingIdle,
+            TimeSpan.FromSeconds(5)));
 
         long checksAfterReturn = watchdog.ThreadChecks;
         long wakeupsAfterReturn = watchdog.ThreadWakeups;
@@ -160,11 +162,9 @@ public class WatchdogTests
         Assert.True(SpinWait.SpinUntil(() => watchdog.IsWaitingTimed, TimeSpan.FromSeconds(5)));
         watchdog.Leave();
 
-        var sw = Stopwatch.StartNew();
         watchdog.Enter(L, starting: false);
         Assert.True(hung.TryTake(out var hash, TimeSpan.FromSeconds(2)));
         Assert.Equal(L, hash);
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2));
         Assert.True(watchdog.WaitForThreadExit(TimeSpan.FromSeconds(5)));
     }
 
@@ -179,6 +179,14 @@ public class WatchdogTests
         Assert.True(watchdog.WaitForThreadExit(TimeSpan.FromSeconds(5)));
         // Idempotent second dispose.
         watchdog.Dispose();
+
+        // Enter/Leave after Dispose preserves state queries without throwing.
+        watchdog.Enter(P);
+        Assert.Equal(P, watchdog.InFlight);
+        Assert.True(watchdog.EndsInACall);
+        watchdog.Leave();
+        Assert.Null(watchdog.InFlight);
+        Assert.False(watchdog.EndsInACall);
 
         // Disposing before Start must not spawn or leak a thread.
         using var disposedFirst = new Watchdog(TimeProvider.System, _ => { });
@@ -196,10 +204,8 @@ public class WatchdogTests
         watchdog.Enter(P);
         Assert.True(SpinWait.SpinUntil(() => watchdog.IsWaitingTimed, TimeSpan.FromSeconds(5)));
 
-        var sw = Stopwatch.StartNew();
         watchdog.Dispose();
         Assert.True(watchdog.WaitForThreadExit(TimeSpan.FromSeconds(2)));
-        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2));
 
         // Extreme timeout values (TimeSpan.MaxValue limit and zero period) clamp safely.
         using var extreme = new Watchdog(TimeProvider.System, _ => { }, limit: TimeSpan.MaxValue);
@@ -254,6 +260,23 @@ public class WatchdogTests
         Assert.True(hung.TryTake(out var hash, TimeSpan.FromSeconds(5)));
         Assert.Equal(P, hash);
         Assert.True(watchdog.WaitForThreadExit(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public void CheckCatchingAHangWakesAndExitsRunningThread()
+    {
+        var clock = new AtomicClock();
+        var hung = new BlockingCollection<string>();
+        using var watchdog = new Watchdog(clock, hung.Add, limit: TimeSpan.FromMilliseconds(100));
+        // Long polling period ensures Check()'s PulseAll wakes the thread rather than the timer.
+        watchdog.Start(TimeSpan.FromSeconds(30));
+        watchdog.Enter(P);
+        Assert.True(SpinWait.SpinUntil(() => watchdog.IsWaitingTimed, TimeSpan.FromSeconds(5)));
+
+        clock.Advance(TimeSpan.FromMilliseconds(101));
+        Assert.True(watchdog.Check());
+        Assert.Equal([P], hung);
+        Assert.True(watchdog.WaitForThreadExit(TimeSpan.FromSeconds(2)));
     }
 
     sealed class AtomicClock : TimeProvider
