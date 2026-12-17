@@ -170,7 +170,8 @@ scripts/system-install.sh install "$pkgdir" "$pkgname"
 
 検査の前に用意するもの:
 
-- **道具**: `scripts/check.sh` は `protoc`、`jq`、`python3`、`patch`、`shellcheck` を使い、その試験は自分の `dbus-daemon` と `pipewire` を起こします。`scripts/check-cs.sh` は `protoc` 36.x を求めます。`scripts/check-gpu.sh` は `cargo-nextest`、headless の `sway` と Intel の Vulkan ドライバを使います。
+- **道具**: `scripts/check.sh` は `protoc`、`jq`、`python3`、`patch`、`shellcheck` を使い、その試験は自分の `dbus-daemon` と `pipewire` を起こします。検査スクリプトが `tomllib` を使うため `python3` は 3.11 以上にし、Rust のツールチェーンには `rustfmt` と `clippy` も入れておきます。`scripts/check-cs.sh` は `protoc` 36.x を求めます。`scripts/check-gpu.sh` は `cargo-nextest`、headless の `sway` と Intel の Vulkan ドライバを使います。e2e の試験はほかにも `foot`、`gtk4-demo`、`grim`、`swaybg`、`xwayland-satellite`、`fcitx5-skk` と SKK の辞書などを使い、足りないものがあると落ちます。事前に確かめる試験は足りない名前を出しますが、確かめずに時間切れで落ちるものもあります。
+- **C# のホスト**: `scripts/check-gpu.sh` の e2e は、`scripts/check-cs.sh` がビルドした既定のポリシーホスト（`Koke.Policy.Default`）とポリシー用ランチャー（`Koke.Policy.Launcher`）を動かすので、同じチェックアウトで先に `scripts/check-cs.sh` を実行しておきます。
 - **先に取っておくもの**: 検査はネットにつながず、手元の cache だけで動きます。`scripts/install-session.sh` が取るのは、kokewm と kokectl のビルドと、ポリシーのホスト（`Koke.Policy.Launcher`）の restore のためのものです。検査の試験はそのほかの crate と NuGet パッケージも使うので、先に一度ネットにつないで、`Cargo.lock` の crate（試験だけが使うものも）と、試験のプロジェクトを含む C# のソリューション（`policy/Koke.Policy.slnx`）全体の NuGet パッケージを手元の cache に取っておきます。
 - **チェックアウトのパス**: `scripts/check.sh` の試験は、チェックアウトの下の `target/` に unix ソケットを作ります。ソケットのパスの上限は 107 バイトで、試験がチェックアウトの絶対パス（シンボリックリンクを解いたもの）に足す部分は 64 バイトなので、チェックアウトの絶対パスは 43 バイト以下にします。
 - **full と s9 の段**: `scripts/check-gpu.sh` の `--tier full` と `--tier s9` は、公開より前の履歴のコミットから前の段の kokeWM をビルドするので、このリポジトリでは動きません。その履歴がある場合も、旧版のビルドと実行には当時の `policy/global.json` が指定する .NET 10 SDK と対応するランタイム、targeting pack が別途必要です。
