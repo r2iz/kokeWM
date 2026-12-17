@@ -1685,6 +1685,96 @@ fn a_window_snapped_onto_another_output_joins_its_group_whatever_the_switches() 
     }
 }
 
+/// A 64x48 window of the right output's group 2, which has the focus, dropped in the right
+/// half of the left output (group 1) while most of it is still on the right: its snap waits
+/// for the client.
+fn dropped_onto_the_left() -> (Fixture, TestClient, ClientToplevel, WindowId) {
+    let fixture = Fixture::two_outputs().expect("a fixture");
+    let (mut fixture, mut client, toplevel) = window_at(fixture, false, (1400.0, 100.0));
+    let id = only_window(&fixture);
+    let half_right = SnapResult::Rect(FractionRect {
+        x: 0.5,
+        y: 0.0,
+        width: 0.5,
+        height: 1.0,
+    });
+    declare_zones(&mut fixture, vec![zone(4, SnapEdge::Right, half_right)]);
+    group_per_output(&mut fixture, id);
+    fixture.state_mut().apply_batch(vec![
+        Effect::Wm(WmOp::SetGroup(id, Some(crate::wm::groups::GroupId(2)))),
+        Effect::Wm(WmOp::Focus(Some(id))),
+    ]);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (1405.0, 110.0),
+        &[(1300.0, 350.0), (1277.0, 400.0)],
+    );
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert!(fixture.state().txn_deadline().is_some(), "the snap waits");
+    (fixture, client, toplevel, id)
+}
+
+/// Codex's re-review of 8d1a863e: two places of the policy's while a drop onto the left
+/// output waits, one on the left (in the drop's part) and one on the right, in either order,
+/// in one batch or two. The later decides, when the batches apply, whether the window joins
+/// the drop's group 1: on the left it does, on the right it stays in group 2; either way it
+/// is shown on its output with the focus and the keyboard.
+#[test]
+fn the_later_of_two_places_decides_whether_a_drop_joins_its_group() {
+    let [left_x, right_x] = [640.0, 1400.0];
+    for (xs, one_batch) in [
+        ([left_x, right_x], true),
+        ([right_x, left_x], true),
+        ([left_x, right_x], false),
+        ([right_x, left_x], false),
+    ] {
+        let case = format!("{xs:?}, one batch: {one_batch}");
+        let (mut fixture, mut client, toplevel, id) = dropped_onto_the_left();
+        let [left, right] = fixture.output_ids()[..] else {
+            panic!("two outputs");
+        };
+        let places: Vec<Effect> = xs
+            .iter()
+            .map(|&x| Effect::Wm(WmOp::Place(id, rect(x, 0.0, 640.0, 800.0))))
+            .collect();
+        if one_batch {
+            fixture.state_mut().apply_batch(places);
+        } else {
+            for place in places {
+                fixture.state_mut().apply_batch(vec![place]);
+            }
+        }
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        take_configure(&mut fixture, &mut client, toplevel);
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+
+        assert_eq!(fixture.state().txn_deadline(), None, "{case}");
+        assert_eq!(
+            window_rect(&fixture),
+            rect(xs[1], 0.0, 640.0, 800.0),
+            "{case}"
+        );
+        let (output, group) = if xs[1] == left_x {
+            (left, crate::wm::groups::GroupId(1))
+        } else {
+            (right, crate::wm::groups::GroupId(2))
+        };
+        assert_eq!(fixture.state().window_output(id), Some(output), "{case}");
+        assert_eq!(fixture.state().windows().group(id), Some(group), "{case}");
+        assert!(fixture.state().windows().is_shown(id), "{case}");
+        assert_eq!(fixture.state().window_focus(), Some(id), "{case}");
+        assert_eq!(client.keyboard_focus(), Some(toplevel.into()), "{case}");
+        fixture
+            .state()
+            .windows()
+            .verify_invariants()
+            .expect("the invariants hold");
+    }
+}
+
 /// The policy switches the left output to group 3, which no window is in.
 fn switch_left_to_the_empty_group(fixture: &mut Fixture) {
     switch_left_to(fixture, GroupId(3));

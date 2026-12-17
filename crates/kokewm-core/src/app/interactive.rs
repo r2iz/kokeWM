@@ -808,7 +808,7 @@ impl State {
             return;
         }
         if let Some(ticket) = arrival {
-            batch.join(ticket);
+            batch.join(ticket, None);
         }
     }
 
@@ -821,9 +821,9 @@ impl State {
         let Some(ticket) = self.windows.expect_landing(id, from) else {
             return;
         };
-        if let Some(Held::Join(ticket)) = self
+        if let Some(Held::Join(ticket, _)) = self
             .txns
-            .hold_with(|held| held.places(id), Held::Join(ticket))
+            .hold_with(|held| held.places(id), Held::Join(ticket, None))
         {
             self.windows.arrived(ticket);
         }

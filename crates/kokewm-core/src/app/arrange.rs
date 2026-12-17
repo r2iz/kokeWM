@@ -63,8 +63,9 @@ pub(crate) struct Batch {
     /// What the policy is told once the batch's operations applied.
     told: Vec<Change>,
     /// The drops whose windows join the groups they bring them into once the batch's
-    /// operations put them there ([`State::join_arrival`]).
-    joins: Vec<ArrivalTicket>,
+    /// operations put them there ([`State::join_arrival`]), each with where a newer place of
+    /// the window puts it instead of the drop, if one does.
+    joins: Vec<(ArrivalTicket, Option<Rect<f64, GlobalLogical>>)>,
     /// The drops whose windows arrive with the batch's operations
     /// (`wm::Windows::drop_onto`): their arrivals end once those applied.
     arrivals: Vec<ArrivalTicket>,
@@ -84,8 +85,10 @@ pub(super) enum Held {
     Centered(WindowId, Rect<f64, GlobalLogical>),
     /// A drop's window is where the drop puts it (`wm::Windows::arrived`).
     Arrived(ArrivalTicket),
-    /// A drop's window joins the group the drop brings it into ([`State::join_arrival`]).
-    Join(ArrivalTicket),
+    /// A drop's window joins the group the drop brings it into ([`State::join_arrival`]), if
+    /// it lands where the drop brings it: the place of the drop does; a newer place that took
+    /// the place of the drop's (at the rectangle) does if it is on the drop's output.
+    Join(ArrivalTicket, Option<Rect<f64, GlobalLogical>>),
     Tell(Change),
 }
 
@@ -100,7 +103,7 @@ impl Held {
     fn superseded_for(self, id: WindowId) -> Superseded {
         match self {
             Self::Op(WmOp::Place(w, _)) | Self::Centered(w, _) if w == id => Superseded::Goes,
-            Self::Arrived(ticket) | Self::Join(ticket) if ticket.window() == id => {
+            Self::Arrived(ticket) | Self::Join(ticket, _) if ticket.window() == id => {
                 Superseded::Follows(self)
             }
             Self::Tell(Change::Interactive(w, _)) if w == id => Superseded::Follows(self),
@@ -147,12 +150,17 @@ impl Batch {
         self.waiting.iter().any(|&(w, _)| w == id)
     }
 
-    /// The batch no longer puts window `id` anywhere: a newer place of it takes the place of
-    /// its own.
-    fn forget_places(&mut self, id: WindowId) {
+    /// A newer place of window `id` at `to` takes the place of the batch's own: the batch no
+    /// longer puts the window anywhere, and its drops' joins of the window go by `to`.
+    fn superseded(&mut self, id: WindowId, to: Rect<f64, GlobalLogical>) {
         self.held
             .retain(|op| !matches!(op, WmOp::Place(w, _) if *w == id));
         self.centered.retain(|&(w, _)| w != id);
+        for (ticket, at) in &mut self.joins {
+            if ticket.window() == id {
+                *at = Some(to);
+            }
+        }
     }
 
     /// The batch waits until window `id` has committed the configure of `serial` (or a
@@ -191,10 +199,11 @@ impl Batch {
 
     /// The window of the drop of `ticket` joins the group the drop brings it into once the
     /// batch's operations put it there ([`State::join_arrival`]), which ends its arrival
-    /// instead of the batch.
-    pub(crate) fn join(&mut self, ticket: ArrivalTicket) {
+    /// instead of the batch; `to`: where a newer place puts it instead of the drop, if one
+    /// does ([`Held::Join`]).
+    pub(crate) fn join(&mut self, ticket: ArrivalTicket, to: Option<Rect<f64, GlobalLogical>>) {
         self.arrivals.retain(|&arriving| arriving != ticket);
-        self.joins.push(ticket);
+        self.joins.push((ticket, to));
     }
 }
 
@@ -265,7 +274,7 @@ impl State {
                     .map(|(id, area)| Held::Centered(id, area)),
             )
             .chain(stacking.into_iter().map(Held::Op))
-            .chain(joins.into_iter().map(Held::Join))
+            .chain(joins.into_iter().map(|(ticket, to)| Held::Join(ticket, to)))
             .chain(arrivals.into_iter().map(Held::Arrived))
             .chain(told.into_iter().map(Held::Tell))
             .collect();
@@ -327,9 +336,8 @@ impl State {
     /// A newer place of window `id` at `to` (in `batch`) takes the place of where the batches
     /// that wait, and `batch` itself, put it: an older batch that applies later, when another
     /// of its windows commits or it times out, does not take the window back. What ended
-    /// with the older place goes with `batch`: a drop's arrival of the window, and the end of
-    /// its move; the drop's join of a group too if `to` is still on the drop's output, else
-    /// only its arrival ends (the window stays in its group).
+    /// with the older place goes with `batch`: a drop's arrival of the window, its join of a
+    /// group (which goes by `to` when it applies: [`Held::Join`]), and the end of its move.
     fn supersede_places(&mut self, id: WindowId, to: Rect<f64, GlobalLogical>, batch: &mut Batch) {
         let mut follows = Vec::new();
         self.txns.rework(|held| match held.superseded_for(id) {
@@ -340,23 +348,14 @@ impl State {
                 None
             }
         });
-        batch.forget_places(id);
+        batch.superseded(id, to);
         for held in follows {
             match held {
-                Held::Join(ticket) if self.still_dropped_at(ticket, to) => batch.join(ticket),
-                Held::Join(ticket) | Held::Arrived(ticket) => batch.arrive(ticket),
+                Held::Join(ticket, _) => batch.join(ticket, Some(to)),
+                Held::Arrived(ticket) => batch.arrive(ticket),
                 Held::Tell(change) => batch.tell(change),
                 Held::Op(_) | Held::Centered(..) => {}
             }
-        }
-    }
-
-    /// Whether a place at `to` still brings the window of the drop of `ticket` where the drop
-    /// does: on its output (a window back from a maximize lands wherever its place puts it).
-    fn still_dropped_at(&self, ticket: ArrivalTicket, to: Rect<f64, GlobalLogical>) -> bool {
-        match self.windows.arrival(ticket) {
-            Some(Arrival::On { output, .. }) => self.windows.output_at(to) == Some(output),
-            Some(Arrival::Landing { .. }) | None => true,
         }
     }
 
@@ -868,8 +867,8 @@ impl State {
                     self.arrived(ticket);
                     applied = true;
                 }
-                Held::Join(ticket) => {
-                    self.join_arrival(ticket);
+                Held::Join(ticket, to) => {
+                    self.join_arrival(ticket, to);
                     applied = true;
                 }
                 Held::Tell(change) => told.push(change),
@@ -950,19 +949,22 @@ impl State {
 
     /// The window of the drop of `ticket` joins the group the drop brings it into: a snap's,
     /// the group its output showed at the drop (`wm::Arrival::On`; whatever that output shows
-    /// now, and wherever the size the window has puts it: the snap's place puts it there);
-    /// back from a maximize, the group the output it lands on shows, at the size its client
+    /// now, and wherever the size the window has puts it: the snap's place puts it there),
+    /// unless a newer place took the place of the drop's at `to` off the drop's output (the
+    /// window stays in its group); back from a maximize, the group the output it lands on shows, at the size its client
     /// took (which the window manager may not have taken yet: a commit's batches apply first;
     /// at a batch's deadline, the size it still has), unless that is the output it left
     /// (`wm::Arrival::Landing`). The arrival ends. A window put in another group, moved by the
     /// user or unmapped since, or whose landing a switch of groups ended, stays as it is.
-    fn join_arrival(&mut self, ticket: ArrivalTicket) {
+    fn join_arrival(&mut self, ticket: ArrivalTicket, to: Option<Rect<f64, GlobalLogical>>) {
         let id = ticket.window();
         let Some(arrival) = self.windows.arrival(ticket) else {
             return;
         };
         let group = match arrival {
-            Arrival::On { group, .. } => Some(group),
+            Arrival::On { output, group } => to
+                .is_none_or(|to| self.windows.output_at(to) == Some(output))
+                .then_some(group),
             Arrival::Landing { from } => (self.windows.position(id))
                 .zip(self.windows.get(id))
                 .and_then(|(at, record)| Rect::new(at, self.frame_size(record.window())).ok())
@@ -975,7 +977,7 @@ impl State {
         {
             self.apply_now(WmOp::SetGroup(id, group));
         }
-        self.windows.arrived(ticket);
+        self.arrived(ticket);
     }
 
     /// A drop's batch applied: the window's arrival ends, and with it the group may hide the
