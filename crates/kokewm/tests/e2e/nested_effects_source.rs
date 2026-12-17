@@ -1038,10 +1038,10 @@ fn nested_tier4_host_without_default_package() {
 }
 
 /// The files of the policy M6's skel put in the user's configuration directory (`policy/` of
-/// the user's m3's `data/skel`), pinned in `policies/m6-skel/`.
+/// the user's m3's `data/skel`), with the IDE project retargeted in `policies/m6-skel/`.
 pub(crate) const M6_SKEL_POLICY: [&str; 2] = ["Default.cs", "Policy.csproj"];
 
-/// The pinned file `name` of M6's skel's policy.
+/// The fixture file `name` of M6's skel's policy.
 pub(crate) fn m6_skel_policy(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/e2e/policies/m6-skel/policy")
@@ -1116,8 +1116,6 @@ fn nested_m6_skel_policy_on_sdk4() {
 /// The variable that names M6's C# build (`scripts/tier3-subject.sh`'s: the user's m3's
 /// `policy/` and `data/`, its launcher built in place), which check-gpu.sh passes.
 const TIER3_CS_VAR: &str = "KOKEWM_E2E_TIER3_CS";
-/// M6's launcher in its C# build.
-const M6_LAUNCHER: &str = "policy/Koke.Policy.Launcher/bin/Debug/net10.0/Koke.Policy.Launcher.dll";
 /// What a launcher (M6's and M7's alike) logs when it cannot build, load or keep running the
 /// policy's source, or runs its built-in policy in its stead.
 const HOST_TROUBLE: [&str; 9] = [
@@ -1140,12 +1138,7 @@ fn m6_build() -> Build {
         panic!("{TIER3_CS_VAR} is not set: run e2e through scripts/check-gpu.sh --tier full")
     });
     let cs = PathBuf::from(cs);
-    let launcher = cs.join(M6_LAUNCHER);
-    assert!(
-        launcher.is_file(),
-        "{} is not built: run scripts/tier3-subject.sh",
-        launcher.display()
-    );
+    let launcher = policy_source::archived_dll(&cs, "Koke.Policy.Launcher");
     Build {
         launch,
         launcher,

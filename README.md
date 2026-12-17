@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # kokeWM
 
-kokeWM is a floating Wayland compositor written in Rust on [Smithay](https://github.com/Smithay/smithay), with its own Vulkan renderer and an out-of-process C# (.NET 10) policy host.
+kokeWM is a floating Wayland compositor written in Rust on [Smithay](https://github.com/Smithay/smithay), with its own Vulkan renderer and an out-of-process C# (.NET 11) policy host.
 It is tested on Intel Arc (A770) and runs on Vulkan only. It is GPL-3.0-or-later, with an MIT side for policy authors and an additional permission under GPLv3 section 7 (see [COPYING](COPYING) and [LICENSES/](LICENSES/)).
 The documentation is in Japanese.
 
@@ -10,7 +10,7 @@ Rust（[Smithay](https://github.com/Smithay/smithay)）＋自前 Vulkan レン�
 ## 主な特徴
 
 - **Vulkan ベースの描画**: FP16 シーン合成、出力ごとの手動 HDR10、VRR、実行時に変更できる出力ごとの分数スケール、ダイレクトスキャンアウトに対応。
-- **C#（.NET 10）によるポリシー拡張**: ウィンドウ配置・フォーカス・ワークスペース・スナップ・ウィンドウ装飾・アニメーション・Wobbly・Expo / Cube / Switcher・カスタムシェーダ・ライブカーソルなどを `~/.config/kokewm/policy/` の C# コードで記述でき、保存すると自動でホットリロードされます。ポリシープロセスが落ちたり応答しなくなったりした場合は、組み込みの Rust 側 `FloatingPolicy` へ自動フォールバックします。
+- **C#（.NET 11）によるポリシー拡張**: ウィンドウ配置・フォーカス・ワークスペース・スナップ・ウィンドウ装飾・アニメーション・Wobbly・Expo / Cube / Switcher・カスタムシェーダ・ライブカーソルなどを `~/.config/kokewm/policy/` の C# コードで記述でき、保存すると自動でホットリロードされます。ポリシープロセスが落ちたり応答しなくなったりした場合は、組み込みの Rust 側 `FloatingPolicy` へ自動フォールバックします。
 - **デスクトップ統合**: `fcitx5` による日本語入力、`xwayland-satellite` による X11 クライアント対応、`xdg-desktop-portal`（Mutter 互換 D-Bus インターフェース経由の画面共有・スクリーンショット）に対応。
 
 ## 対応環境・前提
@@ -23,7 +23,7 @@ Rust（[Smithay](https://github.com/Smithay/smithay)）＋自前 Vulkan レン�
 ### ビルド時
 
 - **Rust**: edition 2024（対応バージョンは [Cargo.toml](Cargo.toml) の `rust-version` を参照）
-- **.NET 10 SDK**: バージョンは [global.json](global.json) で指定
+- **.NET 11 SDK**: [global.json](global.json) で 11.0.101（同じ feature band の最新パッチを許可）を指定。SDK に対応する .NET 11 ランタイムと targeting pack も必要です。
 - **システムライブラリ**: Vulkan、libgbm、libseat、libinput、udev、xkbcommon、PipeWire（開発ヘッダ含む）
 - **ビルドの道具**: C コンパイラ、`pkg-config`、`clang`（PipeWire の Rust バインディングを作る bindgen が libclang を使います）
 - **パッケージのビルド**: `scripts/system-install.sh build` は、ライセンスの表示の束を作るのに `jq` も使います
@@ -109,6 +109,7 @@ KOKEWM_BUILD_ID="$pkgver-$pkgrel" scripts/system-install.sh build
 scripts/system-install.sh install "$pkgdir" "$pkgname"
 ```
 
+- C# ポリシーホストは .NET 11 ランタイムを使います。ポリシーのコンパイルには .NET 11 の targeting pack を推奨します。なければ実行中のランタイムのアセンブリを参照します。
 - 入るもの: `/usr/bin/kokewm`、`/usr/bin/kokectl`、`/usr/bin/kokewm-session`、`/usr/share/kokewm/skel`、`/usr/lib/kokewm/policy`、`/usr/share/xdg-desktop-portal/kokewm-portals.conf`、kokectl の man と補完。
 - ライセンスの表示の束（kokeWM 自身のライセンスの文と、組み込む crate、NuGet パッケージ、Rust の標準ライブラリなどの表示）は `/usr/share/licenses/<LICENSE_NAME>/` に入ります（`install` の 2 つ目の引数。既定は `kokewm`、PKGBUILD は `$pkgname` を渡します）。束は kokeWM 自身の GPL-3.0-or-later の本文（`COPYING`）を持ちません（Arch では `licenses` パッケージが `/usr/share/licenses/spdx/GPL-3.0-or-later.txt` を持ちます）。`license=()` は、ビルドが作る `target/system/licenses/license-symbols.txt` と `license-expressions.txt` から見直します。GPLv3 第 7 条の追加の許可は `LicenseRef-kokeWM-policy-exception` という別の項にします（namcap は `GPL-3.0-or-later WITH …` の形を断ります）。kokewm は KDE の server decoration のプロトコル（wayland-protocols-misc の `server-decoration.xml`。LGPL-2.1-or-later）から作られたコードを組み込むので、`license=()` には `LGPL-2.1-or-later` も入れます（束は LGPL 2.1 の本文を `kokewm/kde-server-decoration.txt` に、プロトコルの権利者をその crate の `PROTOCOL-COPYRIGHT.txt` に持ちます）。
 - セッションの項目: GDM の `/usr/share/wayland-sessions/kokewm.desktop`（一覧の名は「kokeWM」、`Exec` は `/usr/bin/kokewm-session`）。上の `scripts/install-session.sh` の開発版（「kokeWM (dev)」）と並べられます。
@@ -172,7 +173,7 @@ scripts/system-install.sh install "$pkgdir" "$pkgname"
 - **道具**: `scripts/check.sh` は `protoc`、`jq`、`python3`、`patch`、`shellcheck` を使い、その試験は自分の `dbus-daemon` と `pipewire` を起こします。`scripts/check-cs.sh` は `protoc` 36.x を求めます。`scripts/check-gpu.sh` は `cargo-nextest`、headless の `sway` と Intel の Vulkan ドライバを使います。
 - **先に取っておくもの**: 検査はネットにつながず、手元の cache だけで動きます。`scripts/install-session.sh` が取るのは、kokewm と kokectl のビルドと、ポリシーのホスト（`Koke.Policy.Launcher`）の restore のためのものです。検査の試験はそのほかの crate と NuGet パッケージも使うので、先に一度ネットにつないで、`Cargo.lock` の crate（試験だけが使うものも）と、試験のプロジェクトを含む C# のソリューション（`policy/Koke.Policy.slnx`）全体の NuGet パッケージを手元の cache に取っておきます。
 - **チェックアウトのパス**: `scripts/check.sh` の試験は、チェックアウトの下の `target/` に unix ソケットを作ります。ソケットのパスの上限は 107 バイトで、試験がチェックアウトの絶対パス（シンボリックリンクを解いたもの）に足す部分は 64 バイトなので、チェックアウトの絶対パスは 43 バイト以下にします。
-- **full と s9 の段**: `scripts/check-gpu.sh` の `--tier full` と `--tier s9` は、公開より前の履歴のコミットから前の段の kokeWM をビルドするので、このリポジトリでは動きません。
+- **full と s9 の段**: `scripts/check-gpu.sh` の `--tier full` と `--tier s9` は、公開より前の履歴のコミットから前の段の kokeWM をビルドするので、このリポジトリでは動きません。その履歴がある場合も、旧版のビルドと実行には当時の `policy/global.json` が指定する .NET 10 SDK と対応するランタイム、targeting pack が別途必要です。
 
 ## ライセンス
 

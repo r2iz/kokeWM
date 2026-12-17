@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Reflection;
+using System.Runtime.Versioning;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using Koke.Policy.Host;
@@ -119,6 +120,16 @@ public partial class SkelTests(CompilerFixture shared) : IClassFixture<CompilerF
         Assert.Equal(["Koke.Policy.Defaults.dll", "Koke.Policy.Sdk.dll"], given);
         Assert.Equal(given, Named("Reference", "HintPath"));
         Assert.Equal([Koke.Policy.Compiler.GeneratorSet.TranslatorFile], Named("Analyzer", "Include"));
+    }
+
+    [Fact]
+    public void TheSkelsIdeProjectTargetsTheHostsFrameworkAndLanguage()
+    {
+        var project = XDocument.Load(Path.Combine(Skel, "policy", "Policy.csproj"));
+        var target = typeof(GenerationLoader).Assembly.GetCustomAttribute<TargetFrameworkAttribute>()!;
+        var version = new FrameworkName(target.FrameworkName).Version;
+        Assert.Equal($"net{version.ToString(2)}", project.Descendants("TargetFramework").Single().Value);
+        Assert.Equal(shared.Compiler.Language, project.Descendants("LangVersion").Single().Value);
     }
 
     [Fact]

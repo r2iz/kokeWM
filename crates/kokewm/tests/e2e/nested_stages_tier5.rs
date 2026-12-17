@@ -87,9 +87,6 @@ use crate::sway::STILL_ANIMATIONS;
 /// place), which check-gpu.sh passes.
 const TIER3_CS_VAR: &str = "KOKEWM_E2E_TIER3_CS";
 const TIER4_CS_VAR: &str = "KOKEWM_E2E_TIER4_CS";
-/// The default host and the launcher in such a C# build.
-const DEFAULT_HOST: &str = "policy/Koke.Policy.Default/bin/Debug/net10.0/Koke.Policy.Default.dll";
-const LAUNCHER: &str = "policy/Koke.Policy.Launcher/bin/Debug/net10.0/Koke.Policy.Launcher.dll";
 /// What the host's tier gate logs when it leaves the text shadows (and any other part of the
 /// fifth stage) out of a decoration for a session of the fourth stage.
 const UI_PARTS_NOT_SENT: &str = "version 4 of the contract has no UiDeclare's parts of version 5";
@@ -98,18 +95,12 @@ const SECOND_PLACE: (f64, f64) = (32.0, 32.0);
 const SCREEN_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(20);
 
-/// The default host of the older build whose C# the variable `var` names (`script` builds it).
-fn older_host(var: &str, script: &str) -> PathBuf {
+/// The default host of the older build whose C# the variable `var` names.
+fn older_host(var: &str) -> PathBuf {
     let cs = std::env::var_os(var).unwrap_or_else(|| {
         panic!("{var} is not set: run e2e through scripts/check-gpu.sh --tier full")
     });
-    let host = PathBuf::from(cs).join(DEFAULT_HOST);
-    assert!(
-        host.is_file(),
-        "{} is not built: run {script}",
-        host.display()
-    );
-    host
+    policy_source::archived_dll(Path::new(&cs), "Koke.Policy.Default")
 }
 
 /// M7's build of a policy's source (`scripts/tier4-subject.sh`'s): its kokewm, its launcher and
@@ -120,12 +111,7 @@ pub(crate) fn m7_build() -> Build {
         panic!("{TIER4_CS_VAR} is not set: run e2e through scripts/check-gpu.sh --tier full")
     });
     let cs = PathBuf::from(cs);
-    let launcher = cs.join(LAUNCHER);
-    assert!(
-        launcher.is_file(),
-        "{} is not built: run scripts/tier4-subject.sh",
-        launcher.display()
-    );
+    let launcher = policy_source::archived_dll(&cs, "Koke.Policy.Launcher");
     Build {
         launch,
         launcher,
@@ -359,7 +345,7 @@ fn expect_the_host_shows(
 #[ignore = "full tier (M7's C# build, built by scripts/tier4-subject.sh): \
             `scripts/check-gpu.sh --tier full`"]
 fn nested_tier4_host_on_tier5_compositor() {
-    let m7 = older_host(TIER4_CS_VAR, "scripts/tier4-subject.sh");
+    let m7 = older_host(TIER4_CS_VAR);
     // An empty state directory: the first start.
     let artifacts = Artifacts::new("nested_tier4_host_on_tier5_compositor.empty");
     let state = artifacts.path("state");
@@ -647,7 +633,7 @@ fn nested_tier_switch_5_4_5() {
 #[ignore = "full tier (M6's C# build, built by scripts/tier3-subject.sh): \
             `scripts/check-gpu.sh --tier full`"]
 fn nested_m6_host_follows_a_send_in_the_copy_s_expo() {
-    let m6 = older_host(TIER3_CS_VAR, "scripts/tier3-subject.sh");
+    let m6 = older_host(TIER3_CS_VAR);
     let fifth = default_package_copy("nested_m6_host_follows_a_send_in_the_copy_s_expo.copy");
     assert_eq!(copy_stage(&fifth), Some(5), "the shipped host's copy");
     let mut p = session(

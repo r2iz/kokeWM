@@ -38,7 +38,7 @@ public class CompilerTests(CompilerFixture shared) : IClassFixture<CompilerFixtu
         Roslyn: "5.9.0",
         Language: "14.0",
         Defines: "",
-        References: "targeting pack 10.0.12");
+        References: "targeting pack 11.0.1");
 
     [Fact]
     public async Task ASourceCompilesIntoAnImageThatLoadsAsAGeneration()
@@ -78,7 +78,7 @@ public class CompilerTests(CompilerFixture shared) : IClassFixture<CompilerFixtu
     {
         var log = new StringWriter();
         var references = ReferenceSet.Load(log);
-        Assert.StartsWith("targeting pack ", references.Kind);
+        Assert.StartsWith($"targeting pack {Environment.Version.ToString(2)}.", references.Kind);
         Assert.Contains(references.References, r => r.Display?.EndsWith("System.Runtime.dll") == true);
         Assert.Equal("", log.ToString());
     }
@@ -88,7 +88,7 @@ public class CompilerTests(CompilerFixture shared) : IClassFixture<CompilerFixtu
     public async Task WithoutTheTargetingPackTheRuntimesAssembliesAreReferencedWithAWarning()
     {
         using var dir = new TempDir();
-        var runtime = dir.Sub("dotnet/shared/Microsoft.NETCore.App/10.0.12");
+        var runtime = dir.Sub("dotnet/shared/Microsoft.NETCore.App/11.0.1");
         Directory.CreateDirectory(runtime);
         var log = new StringWriter();
         var references = ReferenceSet.Load(log, runtime);
@@ -137,7 +137,7 @@ public class CompilerTests(CompilerFixture shared) : IClassFixture<CompilerFixtu
             CacheKey.Of(hash, Identity with { Roslyn = "5.9.1" }),
             CacheKey.Of(hash, Identity with { Language = "15.0" }),
             CacheKey.Of(hash, Identity with { Defines = "DEBUG" }),
-            CacheKey.Of(hash, Identity with { References = "runtime 10.0.12" }),
+            CacheKey.Of(hash, Identity with { References = "runtime 11.0.1" }),
         ];
         Assert.Equal(keys.Length, keys.Distinct().Count());
         Assert.Equal(CacheKey.Of(hash, Identity), CacheKey.Of(hash, Identity with { }));

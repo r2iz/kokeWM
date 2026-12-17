@@ -52,6 +52,38 @@ impl Build {
     }
 }
 
+/// A tier subject builds its archived commit with that commit's target framework.
+pub(crate) fn archived_dll(cs: &Path, project: &str) -> PathBuf {
+    let debug = cs.join("policy").join(project).join("bin/Debug");
+    let dll = format!("{project}.dll");
+    let mut builds = fs::read_dir(&debug)
+        .unwrap_or_else(|e| panic!("{}: {e}", debug.display()))
+        .map(|entry| entry.expect("a framework directory").path().join(&dll))
+        .filter(|path| path.is_file());
+    let path = builds
+        .next()
+        .unwrap_or_else(|| panic!("no {dll} under {}", debug.display()));
+    assert!(
+        builds.next().is_none(),
+        "multiple builds of {dll} under {}",
+        debug.display()
+    );
+    path
+}
+
+#[test]
+fn an_archived_build_uses_its_own_framework_directory() {
+    let build = Artifacts::new("an_archived_build_uses_its_own_framework_directory");
+    let debug = build.path("policy/Koke.Policy.Launcher/bin/Debug");
+    for framework in ["net9.0", "net11.0"] {
+        let dll = debug.join(framework).join("Koke.Policy.Launcher.dll");
+        fs::create_dir_all(debug.join(framework)).unwrap();
+        fs::write(&dll, []).unwrap();
+        assert_eq!(archived_dll(build.dir(), "Koke.Policy.Launcher"), dll);
+        fs::remove_file(dll).unwrap();
+    }
+}
+
 /// Starts the session of `source` in `artifacts`; also gives the state directory.
 ///
 /// # Panics
