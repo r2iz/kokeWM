@@ -25,13 +25,21 @@ sealed class Watchdog(TimeProvider clock, Action<string> hung, TimeSpan? limit =
 
     readonly TimeSpan _limit = limit ?? Limit;
     readonly TimeSpan _startLimit = startLimit ?? StartLimit;
-    readonly Lock _lock = new();
-    readonly CancellationTokenSource _stop = new();
+    readonly bool _isSystemClock = ReferenceEquals(clock, TimeProvider.System);
+    readonly object _sync = new();
+    Thread? _thread;
     string? _hash;
     long _since;
     TimeSpan _callLimit;
     // The hash of the call caught past its limit, once one was.
     string? _caught;
+    bool _stopped;
+    bool _waitingIdle;
+    bool _waitingTimed;
+    long _waitSince;
+    TimeSpan _waitFor;
+    long _threadChecks;
+    long _threadWakeups;
 
     /// <summary>How long a call may run: one that starts a generation when <paramref name="starting"/>.</summary>
     public TimeSpan LimitOf(bool starting) => starting ? _startLimit : _limit;
@@ -41,7 +49,7 @@ sealed class Watchdog(TimeProvider clock, Action<string> hung, TimeSpan? limit =
     {
         get
         {
-            lock (_lock) return _hash;
+            lock (_sync) return _hash;
         }
     }
 
@@ -53,8 +61,52 @@ sealed class Watchdog(TimeProvider clock, Action<string> hung, TimeSpan? limit =
     {
         get
         {
-            lock (_lock) return _hash is not null || _caught is not null;
+            lock (_sync) return _hash is not null || _caught is not null;
         }
+    }
+
+    /// <summary>How many in-flight deadline checks the watchdog thread has performed.</summary>
+    internal long ThreadChecks
+    {
+        get
+        {
+            lock (_sync) return _threadChecks;
+        }
+    }
+
+    /// <summary>How many times the watchdog thread has returned from waiting.</summary>
+    internal long ThreadWakeups
+    {
+        get
+        {
+            lock (_sync) return _threadWakeups;
+        }
+    }
+
+    /// <summary>Whether the watchdog thread is currently parked in an unbounded idle wait.</summary>
+    internal bool IsWaitingIdle
+    {
+        get
+        {
+            lock (_sync) return _waitingIdle;
+        }
+    }
+
+    /// <summary>Whether the watchdog thread is currently parked in a timed wait.</summary>
+    internal bool IsWaitingTimed
+    {
+        get
+        {
+            lock (_sync) return _waitingTimed;
+        }
+    }
+
+    /// <summary>Waits up to <paramref name="timeout"/> for the watchdog thread (if started) to exit.</summary>
+    internal bool WaitForThreadExit(TimeSpan timeout)
+    {
+        Thread? thread;
+        lock (_sync) thread = _thread;
+        return thread is null || thread.Join(timeout);
     }
 
     /// <summary>
@@ -63,18 +115,23 @@ sealed class Watchdog(TimeProvider clock, Action<string> hung, TimeSpan? limit =
     /// </summary>
     public void Enter(string hash, bool starting = false)
     {
-        lock (_lock)
+        lock (_sync)
         {
+            long now = clock.GetTimestamp();
+            TimeSpan callLimit = starting ? _startLimit : _limit;
             _hash = hash;
-            _since = clock.GetTimestamp();
-            _callLimit = starting ? _startLimit : _limit;
+            _since = now;
+            _callLimit = callLimit;
+            if (_stopped || _caught is not null) return;
+            if (_waitingIdle || (_waitingTimed && _isSystemClock && IsEarlierThanWait(callLimit, now)))
+                Monitor.Pulse(_sync);
         }
     }
 
     /// <summary>The call ended.</summary>
     public void Leave()
     {
-        lock (_lock) _hash = null;
+        lock (_sync) _hash = null;
     }
 
     /// <summary>
@@ -84,29 +141,128 @@ sealed class Watchdog(TimeProvider clock, Action<string> hung, TimeSpan? limit =
     public bool Check()
     {
         string hash;
-        lock (_lock)
+        lock (_sync)
         {
             if (_caught is not null || _hash is null || clock.GetElapsedTime(_since) <= _callLimit) return false;
             hash = _caught = _hash;
+            if (_waitingIdle || _waitingTimed) Monitor.PulseAll(_sync);
         }
         hung(hash);
         return true;
     }
 
-    /// <summary>Starts the thread that checks every <paramref name="period"/>, until the watchdog is disposed.</summary>
+    /// <summary>
+    /// Starts the watchdog thread until the watchdog is disposed or catches a hang. While idle,
+    /// the thread waits without polling; while a call is in flight, it sleeps until the call's
+    /// deadline on <see cref="TimeProvider.System"/>, or every <paramref name="period"/> on a
+    /// custom <see cref="TimeProvider"/>.
+    /// </summary>
     public void Start(TimeSpan period)
     {
-        var stop = _stop.Token;
-        var thread = new Thread(() =>
+        lock (_sync)
         {
-            while (!stop.WaitHandle.WaitOne(period)) Check();
-        })
-        {
-            IsBackground = true,
-            Name = "koke-policy-watchdog",
-        };
-        thread.Start();
+            if (_stopped || _caught is not null || _thread is not null) return;
+            var thread = new Thread(() => Loop(period))
+            {
+                IsBackground = true,
+                Name = "koke-policy-watchdog",
+            };
+            thread.Start();
+            _thread = thread;
+        }
     }
 
-    public void Dispose() => _stop.Cancel();
+    public void Dispose()
+    {
+        lock (_sync)
+        {
+            if (_stopped) return;
+            _stopped = true;
+            Monitor.PulseAll(_sync);
+        }
+    }
+
+    void Loop(TimeSpan period)
+    {
+        int periodMs = ClampWaitMs(period);
+        while (true)
+        {
+            string? caughtHash = null;
+            lock (_sync)
+            {
+                if (_stopped || _caught is not null) return;
+
+                if (_hash is null)
+                {
+                    _waitingIdle = true;
+                    try
+                    {
+                        Monitor.Wait(_sync);
+                    }
+                    finally
+                    {
+                        _waitingIdle = false;
+                        _threadWakeups++;
+                    }
+                    continue;
+                }
+
+                _threadChecks++;
+                long now = clock.GetTimestamp();
+                TimeSpan elapsed = clock.GetElapsedTime(_since, now);
+                if (elapsed > _callLimit)
+                {
+                    caughtHash = _caught = _hash;
+                }
+                else
+                {
+                    int waitMs = _isSystemClock
+                        ? ComputeSystemWaitMs(_callLimit - (elapsed < TimeSpan.Zero ? TimeSpan.Zero : elapsed))
+                        : periodMs;
+                    _waitSince = now;
+                    _waitFor = TimeSpan.FromMilliseconds(waitMs);
+                    _waitingTimed = true;
+                    try
+                    {
+                        Monitor.Wait(_sync, waitMs);
+                    }
+                    finally
+                    {
+                        _waitingTimed = false;
+                        _threadWakeups++;
+                    }
+                    continue;
+                }
+            }
+
+            if (caughtHash is not null)
+            {
+                hung(caughtHash);
+                return;
+            }
+        }
+    }
+
+    bool IsEarlierThanWait(TimeSpan callLimit, long now)
+    {
+        TimeSpan waited = clock.GetElapsedTime(_waitSince, now);
+        if (waited < TimeSpan.Zero) waited = TimeSpan.Zero;
+        TimeSpan remainingWait = _waitFor - waited;
+        return remainingWait - TimeSpan.FromMilliseconds(1) > callLimit;
+    }
+
+    static int ComputeSystemWaitMs(TimeSpan remaining)
+    {
+        if (remaining <= TimeSpan.Zero) return 1;
+        // Wait remaining + 1 ms (rounded up) so elapsed strictly exceeds _callLimit on wakeup.
+        double ms = Math.Ceiling(remaining.TotalMilliseconds) + 1.0;
+        return ms >= int.MaxValue ? int.MaxValue : (int)ms;
+    }
+
+    static int ClampWaitMs(TimeSpan wait)
+    {
+        if (wait <= TimeSpan.Zero) return 1;
+        double ms = Math.Ceiling(wait.TotalMilliseconds);
+        return ms >= int.MaxValue ? int.MaxValue : (int)ms;
+    }
 }
