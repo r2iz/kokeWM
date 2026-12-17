@@ -233,6 +233,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         state.set_output_paced(id, false);
         let now = self.runtime.now();
         if let Some(h) = self.heads.get_mut(head) {
+            h.recent.reset_timing(now);
             h.starts.change(GenerationChange::Pause);
             let decision = h.clock.handle(ClockEvent::Pause, now);
             self.apply(head, decision);
@@ -274,6 +275,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let now = self.runtime.now();
         if let Some(h) = self.heads.get_mut(head) {
             let flip_pending = h.output.presenter_mut().flip_pending();
+            h.recent.reset_timing(now);
             h.starts.change(GenerationChange::Resume);
             let decision = h.clock.handle(ClockEvent::Resume { flip_pending }, now);
             self.apply(head, decision);

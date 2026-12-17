@@ -370,6 +370,9 @@ fn frames(f: &Frames) -> String {
             );
         }
         let skip = output.frames.len().saturating_sub(LATEST);
+        if output.frames[skip..].iter().any(|f| f.timing.is_some()) {
+            text.push_str("  CLOCK_MONOTONIC: first applied client commit, render start, submit (present return), DRM flip timestamp (kernel estimate)\n");
+        }
         for frame in &output.frames[skip..] {
             let _ = match Passes::of(&frame.gpu) {
                 Some(passes) => {
@@ -400,6 +403,9 @@ fn frames(f: &Frames) -> String {
                     writeln!(text, "  {}: {state}{}", label(frame), start_of(frame))
                 }
             };
+            if let Some(timing) = &frame.timing {
+                frame_timing(&mut text, timing);
+            }
         }
     }
     if !f.reverted.is_empty() {
@@ -415,6 +421,38 @@ fn frames(f: &Frames) -> String {
         );
     }
     text
+}
+
+fn frame_timing(text: &mut String, timing: &reply::FrameTiming) {
+    use reply::FlipState;
+
+    let state = match timing.state {
+        FlipState::Pending => "pending",
+        FlipState::Measured => "measured",
+        FlipState::NoTimestamp => "no timestamp",
+        FlipState::InvalidOrder => "invalid timestamp order",
+        FlipState::Failed => "failed",
+        FlipState::Reset => "reset",
+        FlipState::Unknown => "unknown",
+    };
+    let _ = write!(text, "    flip {state}");
+    if let Some(vrr) = timing.vrr {
+        text.push_str(if vrr { " (VRR)" } else { " (fixed)" });
+    }
+    for (label, value) in [
+        ("commit→submit", timing.commit_to_submit_ns),
+        ("render→submit", timing.render_to_submit_ns),
+        ("submit→flip", timing.submit_to_flip_ns),
+        ("interval", timing.interval_ns),
+    ] {
+        if let Some(ns) = value {
+            let _ = write!(text, ", {label} {:.3} ms", ms(ns));
+        }
+    }
+    if let Some(ns) = timing.target_deviation_ns {
+        let _ = write!(text, ", flip−estimated target {:+.3} ms", ns as f64 / 1e6);
+    }
+    text.push('\n');
 }
 
 /// An output's counts in one line (judgment-log 146.3): `output N: damage in D of I
@@ -1274,6 +1312,7 @@ mod tests {
             frame: Some(id),
             point: Some(point),
             t_render_ns: 0,
+            timing: None,
             gpu,
             start: None,
         };
@@ -1291,6 +1330,7 @@ mod tests {
                             frame: Some(5),
                             point: None,
                             t_render_ns: 0,
+                            timing: None,
                             gpu: GpuTime::NoWork,
                             start: None,
                         },
@@ -1347,6 +1387,7 @@ mod tests {
                     frame: Some(1),
                     point: Some(10),
                     t_render_ns: 0,
+                    timing: None,
                     gpu: GpuTime::Measured {
                         upload_ns: 0,
                         scene_ns: u64::MAX,
@@ -1513,6 +1554,7 @@ mod tests {
             frame: Some(id),
             point: None,
             t_render_ns: 0,
+            timing: None,
             gpu: GpuTime::NoWork,
             start,
         };
@@ -1614,6 +1656,7 @@ mod tests {
             frame: None,
             point: Some(point),
             t_render_ns: 0,
+            timing: None,
             gpu,
             start: None,
         };
@@ -1672,6 +1715,7 @@ mod tests {
             frame: None,
             point: Some(point),
             t_render_ns: 0,
+            timing: None,
             gpu,
             start: None,
         };
@@ -2717,5 +2761,60 @@ mod tests {
             reply(&Request::Version, wrong),
             Err(IpcError::Malformed(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::reply;
+    use koke_ipc::Request;
+    use serde_json::json;
+
+    #[test]
+    fn future_flip_states_and_early_flips_keep_available_times() {
+        let payload = json!({"outputs":[{"name":"DP-1","frames":[
+            {"frame":1, "gpu":{"state":"no_work"}, "t_render_ns":2000000,
+             "timing":{"state":"newer_state", "t_submit_ns":3000000}},
+            {"frame":2, "gpu":{"state":"no_work"}, "t_render_ns":6000000,
+             "timing":{"state":"measured", "t_submit_ns":8000000, "t_flip_ns":7000000,
+                "interval_ns":4000000, "vrr":true}}
+        ]}]});
+        let text = reply(&Request::DebugFrames, payload).unwrap();
+        assert!(text.contains("flip unknown"), "{text}");
+        assert!(
+            text.contains("flip measured (VRR), interval 4.000 ms"),
+            "{text}"
+        );
+        assert!(!text.contains("submit→flip"), "{text}");
+    }
+
+    #[test]
+    fn frames_show_measured_ms_and_the_origin_without_guessing_missing_times() {
+        let payload = json!({"outputs":[{"name":"DP-1","frames":[
+            {"frame":1, "gpu":{"state":"no_work"}, "t_render_ns":2000000,
+             "timing":{"state":"measured", "vrr":false, "t_client_commit_ns":1000000,
+                "t_submit_ns":3000000, "t_flip_ns":5500000,
+                "commit_to_submit_ns":2000000, "render_to_submit_ns":1000000,
+                "submit_to_flip_ns":2500000, "interval_ns":4000000, "target_deviation_ns":-500000}},
+            {"frame":2, "gpu":{"state":"pending"}, "t_render_ns":6000000,
+             "timing":{"state":"no_timestamp", "t_submit_ns":7000000,
+                "render_to_submit_ns":1000000, "vrr":true}}
+        ]}]});
+        let text = reply(&Request::DebugFrames, payload).unwrap();
+        for part in [
+            "CLOCK_MONOTONIC",
+            "present return",
+            "DRM flip",
+            "commit→submit 2.000",
+            "render→submit 1.000",
+            "submit→flip 2.500",
+            "interval 4.000",
+            "flip−estimated target -0.500",
+            "VRR",
+            "no timestamp",
+        ] {
+            assert!(text.contains(part), "{part} in {text}");
+        }
+        assert_eq!(text.matches("submit→flip ").count(), 1);
     }
 }

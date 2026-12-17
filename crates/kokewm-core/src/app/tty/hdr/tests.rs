@@ -212,6 +212,7 @@ impl Display {
             renderer: &mut self.renderer,
             kms: &mut *self.kms,
             scene,
+            client_commit: None,
             planes: PlaneFlags::COMPOSITE,
             clock: &self.clock,
             at_fd_limit: self.at_fd_limit,
@@ -301,6 +302,7 @@ impl Rig {
             renderer,
             kms: &mut gated,
             scene: &scene,
+            client_commit: None,
             planes: PlaneFlags::COMPOSITE,
             clock,
             at_fd_limit: *at_fd_limit,
@@ -2077,5 +2079,21 @@ fn auto_hdr_refused_on_the_fake_connector_rolls_back_without_repeated_switches()
     assert_eq!(
         policy.step(at(2000), owner, rig.driver.desired() != &sdr(), false),
         None
+    );
+}
+
+#[test]
+fn driven_frame_records_the_scene_commit_and_present_return() {
+    let mut rig = Rig::new(colors(HdrMode::Off, &[]), None);
+    rig.start();
+    let scene = rig.d.scene();
+    let mut target = rig.d.target(&scene);
+    target.client_commit = Some(MonoTime::ORIGIN);
+    let first = rig.driver.present(&mut target);
+    assert!(queued(&first));
+    assert_eq!(first.client_commit, Some(MonoTime::ORIGIN));
+    assert_eq!(
+        first.t_submit.checked_duration_since(first.t_render),
+        Some(Duration::from_millis(1))
     );
 }

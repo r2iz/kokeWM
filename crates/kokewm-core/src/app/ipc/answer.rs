@@ -707,6 +707,49 @@ fn chromaticities(p: &Primaries) -> reply::Chromaticities {
     }
 }
 
+fn presentation_timing(frame: &RecentFrame) -> Option<reply::FrameTiming> {
+    use crate::app::frame_times::Flip;
+    use koke_ipc::reply::FlipState;
+    use koke_timing::Grid;
+
+    let timing = frame.timing?;
+    let nanos = |d: std::time::Duration| u64::try_from(d.as_nanos()).ok();
+    let (state, flip, interval) = match timing.flip {
+        Flip::Pending => (FlipState::Pending, None, None),
+        Flip::Measured { at, interval } => (FlipState::Measured, Some(at), interval),
+        Flip::InvalidOrder => (FlipState::InvalidOrder, None, None),
+        Flip::NoTimestamp => (FlipState::NoTimestamp, None, None),
+        Flip::Reset => (FlipState::Reset, None, None),
+        Flip::Failed => (FlipState::Failed, None, None),
+    };
+    let t_flip_ns = flip.and_then(|at| nanos(at.since_origin()));
+    let target_deviation_ns = frame.start.and_then(|start| {
+        if timing.vrr != Some(false) || !matches!(start.record.grid, Grid::Fixed { .. }) {
+            return None;
+        }
+        let target = nanos(start.record.planned.target.since_origin())?;
+        i64::try_from(i128::from(t_flip_ns?) - i128::from(target)).ok()
+    });
+    let until_submit = |at| timing.submit.checked_duration_since(at).and_then(nanos);
+    Some(reply::FrameTiming {
+        state,
+        t_client_commit_ns: timing.commit.and_then(|at| nanos(at.since_origin())),
+        t_submit_ns: nanos(timing.submit.since_origin())?,
+        commit_to_submit_ns: timing
+            .commit
+            .filter(|&at| at <= frame.t_render)
+            .and_then(until_submit),
+        render_to_submit_ns: until_submit(frame.t_render),
+        t_flip_ns,
+        submit_to_flip_ns: flip
+            .and_then(|at| at.checked_duration_since(timing.submit))
+            .and_then(nanos),
+        interval_ns: interval.and_then(nanos),
+        target_deviation_ns,
+        vrr: timing.vrr,
+    })
+}
+
 /// A frame's line of `debug frames` (m5a-plan 3 の 25): its id (none for captures submitted
 /// without a frame), and its GPU point and pass times, or `NoWork` for a frame without GPU
 /// work.
@@ -720,6 +763,7 @@ fn frame_time(frame: &RecentFrame) -> reply::FrameTime {
             frame: id,
             point: None,
             t_render_ns,
+            timing: presentation_timing(frame),
             gpu: reply::GpuTime::NoWork,
             start,
         };
@@ -728,6 +772,7 @@ fn frame_time(frame: &RecentFrame) -> reply::FrameTime {
         frame: id,
         point: Some(gpu.point.get()),
         t_render_ns,
+        timing: presentation_timing(frame),
         start,
         gpu: match gpu.times {
             FrameTimes::Pending => reply::GpuTime::Pending,
@@ -1591,6 +1636,7 @@ mod tests {
         let frame = |point: u64, times| RecentFrame {
             frame: Some(FrameId(point)),
             t_render: MonoTime::from_since_origin(Duration::from_nanos(point * 10)),
+            timing: None,
             gpu: Some(GpuTimes {
                 point: GpuPoint::new(point),
                 times,
@@ -1600,6 +1646,7 @@ mod tests {
         let without_gpu_work = RecentFrame {
             frame: Some(FrameId(9)),
             t_render: MonoTime::from_since_origin(Duration::from_nanos(90)),
+            timing: None,
             gpu: None,
             start: None,
         };
@@ -1632,6 +1679,7 @@ mod tests {
             frame: Some(point),
             point: Some(point),
             t_render_ns: point * 10,
+            timing: None,
             gpu,
             start: None,
         };
@@ -1669,6 +1717,7 @@ mod tests {
                                 frame: Some(9),
                                 point: None,
                                 t_render_ns: 90,
+                                timing: None,
                                 gpu: reply::GpuTime::NoWork,
                                 start: None,
                             },
@@ -1762,6 +1811,7 @@ mod tests {
         let frame = |point: u64, blur: Option<u64>| RecentFrame {
             frame: Some(FrameId(point)),
             t_render: MonoTime::from_since_origin(Duration::from_nanos(point * 10)),
+            timing: None,
             gpu: Some(GpuTimes {
                 point: GpuPoint::new(point),
                 times: FrameTimes::Measured(PassTimes {
@@ -1826,6 +1876,7 @@ mod tests {
         let frame = |id: u64, start| RecentFrame {
             frame: Some(FrameId(id)),
             t_render: at(id),
+            timing: None,
             gpu: None,
             start: Some(start),
         };
@@ -3409,5 +3460,80 @@ mod tests {
                 save: true,
             }]
         );
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::frame_time;
+    use crate::app::frame_times::RecentFrames;
+    use crate::app::render_starts::FrameStart;
+    use crate::app::stats::StartRecord;
+    use crate::output::{FrameId, PresentedFrame};
+    use koke_ipc::reply::FlipState;
+    use koke_time::MonoTime;
+    use koke_timing::{CostClass, Generation, Grid, NowReason, Planned, Start};
+    use std::time::Duration;
+
+    #[test]
+    fn a_flip_during_present_omits_only_the_unavailable_delay() {
+        let at = |ns| MonoTime::from_since_origin(Duration::from_nanos(ns));
+        let mut recent = RecentFrames::default();
+        for (id, render, submit, stamp) in [(1, 1, 3, 5), (2, 11, 15, 13)] {
+            let frame = PresentedFrame {
+                id: FrameId(id),
+                gpu_work: None,
+            };
+            recent.submitted(frame, at(render), None, None, at(submit));
+            recent.flipped(frame.id, Some(at(stamp)), at(20), true);
+        }
+        let timing = frame_time(recent.frames().last().unwrap()).timing.unwrap();
+        assert_eq!(timing.state, FlipState::Measured);
+        assert_eq!(timing.t_flip_ns, Some(13));
+        assert_eq!(timing.interval_ns, Some(8));
+        assert_eq!(timing.render_to_submit_ns, Some(4));
+        assert_eq!(timing.submit_to_flip_ns, None);
+    }
+
+    #[test]
+    fn timing_uses_the_actual_submission_and_only_compares_fixed_targets() {
+        let at = |ns| MonoTime::from_since_origin(Duration::from_nanos(ns));
+        let start = FrameStart {
+            record: StartRecord {
+                planned: Planned {
+                    target: at(20),
+                    start: Start::Now(NowReason::Cold),
+                    overload: false,
+                    generation: Generation::default(),
+                },
+                decided: at(10),
+                class: CostClass::Composite,
+                estimate: None,
+                grid: Grid::Fixed {
+                    shown: None,
+                    refresh: Duration::from_nanos(10),
+                },
+            },
+            replan: None,
+            started: at(10),
+        };
+        for vrr in [false, true] {
+            let mut recent = RecentFrames::default();
+            let frame = PresentedFrame {
+                id: FrameId(1),
+                gpu_work: None,
+            };
+            recent.submitted(frame, at(11), Some(start), Some(at(8)), at(13));
+            let timing = frame_time(recent.frames().next().unwrap()).timing.unwrap();
+            assert_eq!(timing.state, FlipState::Pending);
+            assert_eq!(timing.commit_to_submit_ns, Some(5));
+            assert_eq!(timing.render_to_submit_ns, Some(2));
+            assert_eq!(timing.submit_to_flip_ns, None);
+            recent.flipped(frame.id, Some(at(17)), at(25), vrr);
+            let timing = frame_time(recent.frames().next().unwrap()).timing.unwrap();
+            assert_eq!(timing.state, FlipState::Measured);
+            assert_eq!(timing.submit_to_flip_ns, Some(4));
+            assert_eq!(timing.target_deviation_ns, (!vrr).then_some(-3));
+        }
     }
 }

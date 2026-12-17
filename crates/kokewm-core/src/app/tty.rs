@@ -671,11 +671,18 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             // A stale vblank (the presenter logs it).
             Ok(None) => return,
             Err(e) => {
+                h.recent.flip_failed();
                 tracing::warn!(%e, "cannot take a flip");
                 return;
             }
         };
         h.planes.flipped(frame.frame.id);
+        h.recent.flipped(
+            frame.frame.id,
+            time.monotonic(),
+            self.runtime.now(),
+            frame.vrr,
+        );
         self.kms_order.flip_done(crtc);
         let (frame, output) = (frame.frame, h.id);
         if self.recovery.deadline().is_some() {
@@ -868,6 +875,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             let Some(h) = self.heads.get_mut(head) else {
                 continue;
             };
+            h.recent.reset_timing(now);
             h.starts.change(GenerationChange::Pause);
             let decision = h.clock.handle(ClockEvent::Pause, now);
             self.apply(head, decision);
@@ -983,6 +991,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 continue;
             };
             let flip_pending = h.output.presenter_mut().flip_pending();
+            h.recent.reset_timing(now);
             h.starts.change(GenerationChange::Resume);
             let decision = h.clock.handle(ClockEvent::Resume { flip_pending }, now);
             self.apply(head, decision);
@@ -1285,6 +1294,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             renderer: self.runtime.renderer_mut(),
             kms: &mut color,
             scene: &scene,
+            client_commit: commit.map(|c| c.at),
             planes,
             clock: &MonotonicClock,
             at_fd_limit,
@@ -1547,7 +1557,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             return false;
         }
         // The frames of the new device cost what nothing measured yet.
+        let now = self.runtime.now();
         for (_, h) in self.heads.iter_mut() {
+            h.recent.reset_timing(now);
             h.starts.change(GenerationChange::Rebuild);
         }
         self.arm_recovery_timer();
@@ -1879,6 +1891,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     fn presented(&mut self, head: HeadId, frame: DrivenFrame, of: FrameOf) {
         let DrivenFrame {
             t_render,
+            t_submit,
+            client_commit,
             result,
             epoch,
         } = frame;
@@ -1954,7 +1968,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                     now,
                     gpu_work,
                 );
-                h.recent.queued(frame, t_render, start);
+                if queued.is_some_and(|q| q.modeset) {
+                    h.recent.modeset();
+                }
+                h.recent
+                    .submitted(frame, t_render, start, client_commit, t_submit);
                 if let Some(point) = captures {
                     h.recent.captured(point, t_render);
                 }
