@@ -53,6 +53,8 @@ pub enum StreamEvent {
     },
     /// The consumer took this format; the buffers follow.
     Format(VideoFormat),
+    /// The previous format and all of its buffers have been retired.
+    FormatLost,
     /// A buffer was made: duplicates of its memory's descriptors, to draw or write into.
     Added {
         /// The buffer.
@@ -202,6 +204,8 @@ impl PipeWire {
             table: BufferTable::default(),
             events: Vec::new(),
             next_id: 0,
+            generation_start: 0,
+            retry: None,
             node: None,
         }));
         let buffers = spa_fill::listen(&stream, Rc::clone(&shared))
@@ -234,7 +238,7 @@ impl PipeWire {
                     return;
                 }
                 let Some(pod) = pod else {
-                    shared.borrow_mut().format = None;
+                    shared.borrow_mut().retire_format();
                     return;
                 };
                 let params = shared.borrow_mut().format_taken(pod.as_bytes());
@@ -243,6 +247,9 @@ impl PipeWire {
                         params.iter().filter_map(|p| Pod::from_bytes(p)).collect();
                     if let Err(e) = stream.update_params(&mut pods) {
                         tracing::warn!(%e, "the stream's parameters are not updated");
+                        let mut s = shared.borrow_mut();
+                        s.retire_format();
+                        s.events.push(StreamEvent::Ended(e.to_string()));
                     }
                 }
             })
@@ -295,9 +302,11 @@ impl VideoStream {
     pub fn events(&mut self) -> Vec<StreamEvent> {
         let mut shared = self.shared.borrow_mut();
         let freed = spa_fill::dequeue_all(&self.stream, &mut shared.table);
-        shared
-            .events
-            .extend(freed.into_iter().map(StreamEvent::Free));
+        for id in freed {
+            if shared.current(id) {
+                shared.events.push(StreamEvent::Free(id));
+            }
+        }
         std::mem::take(&mut shared.events)
     }
 
@@ -331,6 +340,9 @@ impl VideoStream {
             cursor: meta.cursor.as_ref(),
         };
         let mut shared = self.shared.borrow_mut();
+        if !shared.current(id) {
+            return Err(StreamError::NotFree(id.0));
+        }
         if !spa_fill::queue(&self.stream, &mut shared.table, id, &fill) {
             return Err(StreamError::NotFree(id.0));
         }
@@ -351,7 +363,13 @@ impl VideoStream {
     /// # Errors
     /// PipeWire refused the new parameters.
     pub fn set_offer(&mut self, offer: StreamOffer) -> Result<(), StreamError> {
-        self.shared.borrow_mut().offer = offer;
+        {
+            let mut s = self.shared.borrow_mut();
+            s.offer = offer;
+            if s.format.is_some_and(|format| !s.offered(format)) {
+                s.retire_format();
+            }
+        }
         self.renegotiate()
     }
 
@@ -364,6 +382,7 @@ impl VideoStream {
         let params = {
             let mut s = self.shared.borrow_mut();
             s.fixed = None;
+            s.retry = None;
             format::enum_formats(&s.offer, s.allocator.makes_dmabufs())
         };
         let mut pods: Vec<&Pod> = params.iter().filter_map(|p| Pod::from_bytes(p)).collect();
@@ -389,11 +408,26 @@ pub(crate) struct Shared {
     /// The format the consumer took, fixed.
     format: Option<VideoFormat>,
     /// The planes and the stride of the buffers of the dmabuf modifier the producer fixed.
-    fixed: Option<Layout>,
+    fixed: Option<(VideoFormat, Layout)>,
     pub(crate) table: BufferTable,
     events: Vec<StreamEvent>,
     next_id: u64,
+    /// Buffer ids are monotonic. All earlier generations end below this id.
+    generation_start: u64,
+    retry: Option<Retry>,
     node: Option<u32>,
+}
+
+enum Rejection {
+    InvalidFormat,
+    InvalidHdr,
+    NoDmabuf,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Retry {
+    Formats,
+    MemfdOnly,
 }
 
 /// The planes of a buffer and its first plane's stride.
@@ -404,17 +438,73 @@ struct Layout {
 }
 
 impl Shared {
+    fn current(&self, id: BufferId) -> bool {
+        self.format.is_some() && id.0 >= self.generation_start
+    }
+
+    fn retire_format(&mut self) {
+        self.generation_start = self.next_id;
+        if self.format.take().is_some() {
+            self.events.push(StreamEvent::FormatLost);
+        }
+    }
+
+    fn offers_dmabufs(&self) -> bool {
+        self.retry != Some(Retry::MemfdOnly) && self.allocator.makes_dmabufs()
+    }
+
+    fn offered(&self, format: VideoFormat) -> bool {
+        format.width == self.offer.width
+            && format.height == self.offer.height
+            && self.offer.formats.iter().any(|f| {
+                f.fourcc == format.fourcc
+                    && match format.memory {
+                        Memory::Memfd => true,
+                        Memory::Dmabuf { modifier } => {
+                            self.offers_dmabufs() && f.modifiers.contains(&modifier)
+                        }
+                    }
+            })
+    }
+
+    fn reject(&mut self, reason: Rejection) -> Option<Vec<Vec<u8>>> {
+        self.retire_format();
+        self.fixed = None;
+        // After one retry, each further reply must narrow the remaining choices.
+        self.retry = Some(match reason {
+            Rejection::InvalidHdr if self.offer.offers_hdr() => {
+                self.offer
+                    .formats
+                    .retain(|f| f.fourcc != format::XRGB2101010);
+                self.retry.unwrap_or(Retry::Formats)
+            }
+            Rejection::NoDmabuf if self.offers_dmabufs() => Retry::MemfdOnly,
+            _ if self.retry.is_none() => Retry::Formats,
+            _ => {
+                self.events.push(StreamEvent::Ended(
+                    "repeated unsupported stream format".into(),
+                ));
+                return None;
+            }
+        });
+        Some(format::enum_formats(&self.offer, self.offers_dmabufs()))
+    }
+
     /// The consumer took the format `pod`: the parameters to set in answer (the modifier
-    /// fixed, or the buffers and their metadata), or `None` for a format this stream did
-    /// not offer.
+    /// fixed, the buffers and their metadata, or fresh offers after a rejection).
     fn format_taken(&mut self, pod: &[u8]) -> Option<Vec<Vec<u8>>> {
         match format::negotiated(pod) {
-            None => {
-                tracing::warn!("the consumer took a format the stream did not offer");
-                None
+            Some(Negotiated::Fixate { format, modifiers })
+                if self.offers_dmabufs() && self.offered(format) =>
+            {
+                self.retire_format();
+                self.fixate(format, &modifiers)
             }
-            Some(Negotiated::Fixate { format, modifiers }) => Some(self.fixate(format, &modifiers)),
-            Some(Negotiated::Fixed(format)) => self.fixed_format(format),
+            Some(Negotiated::Fixed(format)) if self.offered(format) => self.fixed_format(format),
+            None if self.offer.offers_hdr() && format::requests_hdr(pod, &self.offer) => {
+                self.reject(Rejection::InvalidHdr)
+            }
+            _ => self.reject(Rejection::InvalidFormat),
         }
     }
 
@@ -422,7 +512,7 @@ impl Shared {
     /// them, in the offer's order (4_TILED and LINEAR before render compression), that can
     /// be made: that format alone is offered again. If none can be made, dmabufs are
     /// offered no more.
-    fn fixate(&mut self, format: VideoFormat, modifiers: &[u64]) -> Vec<Vec<u8>> {
+    fn fixate(&mut self, format: VideoFormat, modifiers: &[u64]) -> Option<Vec<Vec<u8>>> {
         let mut last_error = None;
         for modifier in self.preferred(format.fourcc, modifiers) {
             match self
@@ -430,13 +520,13 @@ impl Shared {
                 .dmabuf(format.width, format.height, format.fourcc, modifier)
             {
                 Ok(memory) => {
-                    self.fixed = Some(layout_of(&memory));
                     tracing::debug!(modifier, "the stream's modifier is fixed");
                     let fixed = VideoFormat {
                         memory: Memory::Dmabuf { modifier },
                         ..format
                     };
-                    return format::fixed_formats(&self.offer, &fixed);
+                    self.fixed = Some((fixed, layout_of(&memory)));
+                    return Some(format::fixed_formats(&self.offer, &fixed));
                 }
                 Err(e) => last_error = Some(e),
             }
@@ -447,11 +537,11 @@ impl Shared {
             }
             None => tracing::warn!("the consumer left no modifier: memfds are offered"),
         }
-        format::enum_formats(&self.offer, false)
+        self.reject(Rejection::NoDmabuf)
     }
 
     /// `modifiers` (a consumer's, in any order) in the order the offer lists them for
-    /// `fourcc`; those it does not list after them.
+    /// `fourcc`, excluding any that were not offered.
     fn preferred(&self, fourcc: u32, modifiers: &[u64]) -> Vec<u64> {
         let offered = self
             .offer
@@ -459,22 +549,27 @@ impl Shared {
             .iter()
             .find(|f| f.fourcc == fourcc)
             .map_or(&[][..], |f| f.modifiers.as_slice());
-        let listed = offered.iter().filter(|m| modifiers.contains(m));
-        let unlisted = modifiers.iter().filter(|m| !offered.contains(m));
-        listed.chain(unlisted).copied().collect()
+        offered
+            .iter()
+            .filter(|m| modifiers.contains(m))
+            .copied()
+            .collect()
     }
 
-    /// The consumer took `format`, fixed: its buffers and metadata, or `None` if a dmabuf
-    /// of it cannot be made (memfds are offered then).
+    /// The consumer took `format`, fixed: its buffers and metadata, or memfd offers
+    /// if its dmabuf cannot be made.
     fn fixed_format(&mut self, format: VideoFormat) -> Option<Vec<Vec<u8>>> {
+        if self.format != Some(format) {
+            self.retire_format();
+        }
         let layout = match format.memory {
             Memory::Memfd => Layout {
                 planes: 1,
                 stride: format.width.saturating_mul(4),
             },
             Memory::Dmabuf { modifier } => match self.fixed {
-                Some(layout) => layout,
-                None => match self.allocator.dmabuf(
+                Some((fixed, layout)) if fixed == format => layout,
+                _ => match self.allocator.dmabuf(
                     format.width,
                     format.height,
                     format.fourcc,
@@ -483,8 +578,7 @@ impl Shared {
                     Ok(memory) => layout_of(&memory),
                     Err(e) => {
                         tracing::warn!(%e, "no dmabuf of the consumer's format: memfds are offered");
-                        self.fixed = None;
-                        return Some(format::enum_formats(&self.offer, false));
+                        return self.reject(Rejection::NoDmabuf);
                     }
                 },
             },
@@ -492,9 +586,10 @@ impl Shared {
         // The dmabufs' layout stays fixed (the consumer may take that format again); a
         // memfd's is its own.
         if let Memory::Dmabuf { .. } = format.memory {
-            self.fixed = Some(layout);
+            self.fixed = Some((format, layout));
         }
         self.format = Some(format);
+        self.retry = None;
         tracing::info!(
             fourcc = format.fourcc,
             width = format.width,
@@ -637,6 +732,8 @@ mod tests {
             table: BufferTable::default(),
             events: Vec::new(),
             next_id: 0,
+            generation_start: 0,
+            retry: None,
             node: None,
         }
     }
@@ -705,6 +802,145 @@ mod tests {
                 Value::Int(stride) => Some(stride),
                 _ => None,
             })
+    }
+
+    fn with_hdr(mut offer: StreamOffer) -> StreamOffer {
+        offer.formats.insert(
+            0,
+            FormatOffer {
+                fourcc: crate::XRGB2101010,
+                modifiers: vec![],
+            },
+        );
+        offer
+    }
+
+    fn xr30_with_modifier(offer: &StreamOffer) -> Vec<u8> {
+        let invalid = VideoFormat {
+            width: offer.width,
+            height: offer.height,
+            max_fps: (offer.max_fps, 1),
+            fourcc: crate::XRGB2101010,
+            memory: Memory::Dmabuf { modifier: CCS },
+        };
+        format::fixed_formats(offer, &invalid).remove(0)
+    }
+
+    #[test]
+    fn stale_formats_and_unreadable_pods_keep_the_current_hdr_offer() {
+        let mut producer = shared(&[]);
+        producer.offer = with_hdr(producer.offer);
+        let current = format::enum_formats(&producer.offer, true);
+        let old = StreamOffer {
+            width: 1280,
+            ..producer.offer.clone()
+        };
+        let mut stale = format::enum_formats(&old, true);
+        stale.push(xr30_with_modifier(&old));
+        stale.push(Vec::new());
+        for pod in stale {
+            assert_eq!(producer.format_taken(&pod), Some(current.clone()));
+            let params = producer.format_taken(&current[0]).unwrap();
+            assert_eq!(buffers_stride(&params), Some(1920 * 4));
+            assert_eq!(producer.format.unwrap().fourcc, crate::XRGB2101010);
+        }
+        assert!(
+            !producer
+                .events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::Ended(_)))
+        );
+    }
+
+    #[test]
+    fn a_repeated_unoffered_format_ends_instead_of_reoffering_forever() {
+        let mut producer = shared(&[]);
+        let hdr = format::enum_formats(&with_hdr(producer.offer.clone()), true);
+        let sdr = format::enum_formats(&producer.offer, true);
+        assert_eq!(producer.format_taken(&hdr[0]), Some(sdr));
+        assert_eq!(producer.format_taken(&hdr[0]), None);
+        assert!(matches!(&producer.events[..], [StreamEvent::Ended(_)]));
+    }
+
+    #[test]
+    fn a_repeated_unallocatable_modifier_cannot_loop_or_disable_hdr() {
+        let mut producer = shared(&[I915_4_TILED, LINEAR, CCS]);
+        let dma = format::enum_formats(&producer.offer, true);
+        producer.offer = with_hdr(producer.offer);
+        let memfds = format::enum_formats(&producer.offer, false);
+        assert_eq!(producer.format_taken(&dma[0]), Some(memfds));
+        assert_eq!(producer.format_taken(&dma[0]), None);
+        assert!(matches!(&producer.events[..], [StreamEvent::Ended(_)]));
+    }
+
+    #[test]
+    fn fallback_can_narrow_to_sdr_memfds_in_either_order() {
+        for hdr_first in [true, false] {
+            let mut producer = shared(&[I915_4_TILED, LINEAR, CCS]);
+            let sdr = format::enum_formats(&producer.offer, true);
+            let memfd = format::enum_formats(&producer.offer, false);
+            producer.offer = with_hdr(producer.offer);
+            let hdr = format::enum_formats(&producer.offer, false);
+            let bad_hdr = &xr30_with_modifier(&producer.offer);
+            let dma = &sdr[0];
+            let (first, second, expected) = if hdr_first {
+                (bad_hdr, dma, sdr.clone())
+            } else {
+                (dma, bad_hdr, hdr)
+            };
+            assert_eq!(producer.format_taken(first), Some(expected));
+            assert_eq!(producer.format_taken(second), Some(memfd.clone()));
+            assert!(producer.format_taken(&memfd[0]).is_some());
+            assert_eq!(producer.format.unwrap().fourcc, XRGB8888);
+        }
+    }
+
+    #[test]
+    fn hdr_rejects_unoffered_formats_and_modifiers_and_falls_back_to_sdr() {
+        let mut producer = shared(&[]);
+        let offer = with_hdr(producer.offer.clone());
+        let hdr = format::enum_formats(&offer, true);
+        let sdr = format::enum_formats(&producer.offer, true);
+        assert_eq!(producer.format_taken(&hdr[0]), Some(sdr.clone()));
+        assert!(producer.format.is_none());
+        producer.offer = offer;
+        let params = producer.format_taken(&hdr[0]).unwrap();
+        assert_eq!(buffers_stride(&params), Some(1920 * 4));
+        assert_eq!(producer.format.unwrap().fourcc, crate::XRGB2101010);
+        let invalid = xr30_with_modifier(&producer.offer);
+        assert_eq!(producer.format_taken(&invalid), Some(sdr.clone()));
+        assert!(producer.format.is_none());
+        assert!(producer.format_taken(sdr.last().unwrap()).is_some());
+        assert_eq!(producer.format.unwrap().fourcc, XRGB8888);
+    }
+
+    #[test]
+    fn a_late_buffer_cannot_be_queued_after_a_format_change() {
+        let mut producer = shared(&[]);
+        producer.offer.formats.insert(
+            0,
+            FormatOffer {
+                fourcc: crate::XRGB2101010,
+                modifiers: vec![],
+            },
+        );
+        let formats = format::enum_formats(&producer.offer, false);
+        producer.format_taken(&formats[0]).unwrap();
+        producer.next_id = 3;
+        assert!(producer.current(BufferId(2)));
+        producer.format_taken(&formats[1]).unwrap();
+        assert!(!producer.current(BufferId(2)));
+        assert!(producer.current(BufferId(3)));
+        assert!(matches!(
+            &producer.events[..],
+            [
+                StreamEvent::Format(_),
+                StreamEvent::FormatLost,
+                StreamEvent::Format(_)
+            ]
+        ));
+        producer.retire_format();
+        assert!(!producer.current(BufferId(3)));
     }
 
     /// A consumer that took the memfds after the modifier was fixed, then the fixed dmabuf

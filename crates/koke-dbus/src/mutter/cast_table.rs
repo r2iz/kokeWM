@@ -212,6 +212,12 @@ mod tests {
             Err(TableError::NotOwner)
         );
         assert_eq!(t.check(n + 100, Some(":1.4")), Err(TableError::NoSession));
+        t.record(n, Some(":1.4"), monitor(), CursorMode::Hidden)
+            .unwrap();
+        assert_eq!(t.start(n, Some(":1.5")), Err(TableError::NotOwner));
+        assert_eq!(t.start(n, None), Err(TableError::NotOwner));
+        t.close(n).unwrap();
+        assert_eq!(t.start(n, Some(":1.4")), Err(TableError::NoSession));
     }
 
     /// Mutter's order: record, then start once; nothing is recorded after the start, and a

@@ -136,6 +136,8 @@ impl UiConfig {
 /// a window shows around it (judgment-log 144).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct CaptureConfig {
+    /// Offer PQ monitor streams to compatible PipeWire consumers.
+    pub(crate) pipewire_hdr: bool,
     /// `indicator`: `"badge"` (the default) or `"none"`.
     pub(crate) indicator: IndicatorStyle,
     /// `policy_cursor`: `"theme"` (the default), `"embed"` or `"image"`.
@@ -719,6 +721,7 @@ impl Config {
                     .unwrap_or(SchedulerConfig::default().predictive),
             }),
             capture: s.section("capture", |s| CaptureConfig {
+                pipewire_hdr: s.get("pipewire_hdr", read::boolean).unwrap_or_default(),
                 indicator: s
                     .get(
                         "indicator",

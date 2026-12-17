@@ -357,13 +357,12 @@ fn with(damage: &EncodeDamage, more: &[Rect<i32, Framebuffer>]) -> EncodeDamage 
 }
 
 /// The encode targets of the planned captures of `riding`, in order, showing `cursor` if
-/// they embed it, each encoded with its tone if the source shows HDR (`hdr`: an HDR output's
-/// scene, a window's layer) and with SDR's plan otherwise.
+/// they embed it. A window layer has no output encode.
 pub(in crate::vk_smithay) fn targets<'r>(
     riding: &'r [Riding],
     plans: &[Option<Plan>],
     cursor: Option<CursorDraw>,
-    hdr: bool,
+    source: Option<koke_color::EncodePlan>,
 ) -> Vec<EncodeTarget<'r>> {
     riding
         .iter()
@@ -378,8 +377,7 @@ pub(in crate::vk_smithay) fn targets<'r>(
             Some(EncodeTarget {
                 dest,
                 damage: plan.encode.clone(),
-                // Clipped (ADR-010 decision 8) or tone mapped (ADR-029 decision 25).
-                color: r.encode.tone.encode_plan(hdr),
+                color: r.encode.color_plan(source),
                 cursor: cursor.filter(|_| r.encode.cursor),
                 readback: plan.readback,
             })
@@ -417,7 +415,8 @@ pub(in crate::vk_smithay) fn answer(
         let delivery: Box<dyn CaptureDelivery> = match r.dest {
             RidingDest::Target(_) => Box::new(DmabufDelivery(encoded.fence.clone())),
             RidingDest::Shm { buffer, key, .. } => {
-                images.held(&key, Some(now), Encoding::of(&r.encode));
+                let holds = (hdr || !r.encode.requires_pq()).then_some(now);
+                images.held(&key, holds, Encoding::of(&r.encode));
                 match (readback, plan.readback) {
                     (Some(readback), Some(rect)) => {
                         let bytes =

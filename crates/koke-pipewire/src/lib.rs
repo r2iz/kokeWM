@@ -38,6 +38,7 @@ pub use debounce::{Debounce, LONGEST, QUIET};
 pub use error::StreamError;
 pub use format::{
     ABGR8888, ARGB8888, FormatOffer, Memory, StreamOffer, VideoFormat, XBGR8888, XRGB8888,
+    XRGB2101010,
 };
 pub use remote::{PipeWireRemote, RemoteError};
 pub use stream::{ClientConfig, FrameMeta, PipeWire, StreamEvent, VideoStream};

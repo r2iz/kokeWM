@@ -108,6 +108,14 @@ impl FakeStream {
         ids
     }
 
+    /// PipeWire clears the negotiated format before the next one is selected.
+    pub(crate) fn lose_format(&self) {
+        let mut inner = self.inner();
+        if inner.format.take().is_some() {
+            inner.events.push(StreamEvent::FormatLost);
+        }
+    }
+
     /// PipeWire removes every buffer (a new format follows).
     pub(crate) fn remove_buffers(&self) {
         let mut inner = self.inner();

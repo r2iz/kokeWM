@@ -256,24 +256,36 @@ impl Renderer {
         })
     }
 
-    /// Creates an image of `size` to encode captures into and read back, in the 8-bit
-    /// `format` (ARGB8888, XRGB8888, ABGR8888 or XBGR8888: a clipped SDR capture needs no
-    /// more; ADR-010 decision 8). Census category CaptureBuffer.
+    /// Checks whether the device can render and read back this capture layout.
+    pub fn supports_capture_image(&self, size: Size<i32, Framebuffer>, format: Fourcc) -> bool {
+        Self::capture_desc(size, format).is_ok_and(|(desc, _)| self.gpu.image_bytes(&desc).is_ok())
+    }
+
+    /// Creates a packed RGB image to encode captures into and read back.
     pub fn create_capture_image(
         &self,
         size: Size<i32, Framebuffer>,
         format: Fourcc,
     ) -> Result<CaptureImage, RenderError> {
+        let (desc, encode_format) = Self::capture_desc(size, format)?;
+        let image = self.gpu.create_image(&desc)?;
+        Ok(CaptureImage::new(image, size, format, encode_format))
+    }
+
+    fn capture_desc(
+        size: Size<i32, Framebuffer>,
+        format: Fourcc,
+    ) -> Result<(ImageDesc, EncodeFormat), RenderError> {
         if size.is_empty() {
             return Err(RenderError::EmptyTarget);
         }
         let encode_format = EncodeFormat::of(format)
-            .filter(|f| f.color_bits() == 8)
+            .filter(|f| f.color_bits() == 8 || format == Fourcc::XRGB2101010)
             .ok_or(ImportError::UnsupportedModifier {
                 format,
                 modifier: Modifier::LINEAR,
             })?;
-        let image = self.gpu.create_image(&ImageDesc {
+        let desc = ImageDesc {
             width: size.w().unsigned_abs(),
             height: size.h().unsigned_abs(),
             format: encode_format.image_format(),
@@ -286,8 +298,8 @@ impl Renderer {
             opaque: FormatTable::is_opaque(format),
             category: MemoryCategory::CaptureBuffer,
             mip_levels: 1,
-        })?;
-        Ok(CaptureImage::new(image, size, format, encode_format))
+        };
+        Ok((desc, encode_format))
     }
 
     /// An offscreen image for `kind` of at least `size`: its size class (each edge rounded

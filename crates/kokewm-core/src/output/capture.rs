@@ -49,6 +49,25 @@ pub(crate) struct CaptureEncode {
     pub(crate) ticket: CaptureTicket,
 }
 
+impl CaptureEncode {
+    /// This stream cannot reuse an image encoded from an SDR scene.
+    pub(crate) fn requires_pq(&self) -> bool {
+        matches!(&self.dest, CaptureDest::Memfd(dest) if dest.format == Fourcc::Xrgb2101010)
+    }
+
+    /// XR30 carries the output's own PQ encode. A layer has no output plan and
+    /// retains extended values for the existing SDR adaptation.
+    pub(crate) fn color_plan(&self, source: Option<EncodePlan>) -> EncodePlan {
+        if self.requires_pq()
+            && let Some(plan) = source
+        {
+            return plan;
+        }
+        self.tone
+            .encode_plan(source.is_none_or(|plan| plan.pq().is_some()))
+    }
+}
+
 /// How a capture of a source that shows HDR (an HDR output's scene, a window's layer, both in
 /// the blend space and beyond SDR white) is encoded into its 8-bit buffer (m5b-plan 4.11;
 /// ADR-029 decision 25). A source that shows SDR only is always encoded with SDR's plan.

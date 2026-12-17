@@ -733,6 +733,11 @@ impl VkRenderer {
         scene.ride(riding);
     }
 
+    pub(crate) fn supports_hdr_capture(&self, size: Size<i32, Framebuffer>) -> bool {
+        self.renderer
+            .supports_capture_image(size, koke_gpu::Fourcc::XRGB2101010)
+    }
+
     /// Resolves `captures` of a source of `size` (see [`VkRenderer::ride_captures`]); those
     /// it cannot draw into are answered `Refused` and left out.
     fn resolve_captures(
@@ -784,7 +789,7 @@ impl VkRenderer {
         }
         let plans = capture::plan(changes, &riding, size);
         // A window's layer holds its decoded values, beyond SDR white for HDR content.
-        let targets = capture::targets(&riding, &plans, None, true);
+        let targets = capture::targets(&riding, &plans, None, None);
         if targets.is_empty() {
             capture::answer_unchanged(riding);
             return Ok(None);
@@ -828,7 +833,8 @@ impl VkRenderer {
     ) -> Result<Option<koke_resource::retire::GpuPoint>, VkSmithayError> {
         let known = scene.is_known();
         let size = scene.size();
-        let hdr = scene.encode_plan().pq().is_some();
+        let source = scene.encode_plan();
+        let hdr = source.pq().is_some();
         let (riding, buffer, changes) = scene.capture_only_parts_mut();
         if riding.is_empty() || !known {
             capture::abandon(riding, &mut self.capture_images);
@@ -836,7 +842,7 @@ impl VkRenderer {
         }
         let plans = capture::plan(changes, &riding, size);
         let now = changes.now();
-        let targets = capture::targets(&riding, &plans, buffer.cursor(), hdr);
+        let targets = capture::targets(&riding, &plans, buffer.cursor(), Some(source));
         if targets.is_empty() {
             capture::answer_unchanged(riding);
             return Ok(None);

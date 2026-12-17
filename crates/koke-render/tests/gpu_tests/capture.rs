@@ -9,7 +9,7 @@ use koke_geom::{Framebuffer, Point, Rect};
 use koke_gpu::testing::{GbmUsage, GpuTestEnv, TestBuffer};
 use koke_gpu::{Fourcc, HostReadback, MemoryCategory, Modifier};
 use koke_render::ops::{DrawOp, Premultiplied};
-use koke_render::reference::{Image8, RefFrame, RefTexture};
+use koke_render::reference::{Image8, Image10, RefFrame, RefTexture};
 use koke_render::{
     Backdrops, CaptureImage, EncodeDamage, EncodeDest, EncodeTarget, FrameTimes, OffscreenKind,
     Renderer, ShmFormat,
@@ -392,12 +392,6 @@ fn a_capture_of_another_size_is_refused() {
         &[capture(EncodeDest::Image(&image), None, true)],
     );
     assert!(refused.is_err(), "{refused:?}");
-    assert!(
-        renderer
-            .create_capture_image(frame_size(W, H), Fourcc::XRGB2101010)
-            .is_err(),
-        "a capture image is 8-bit"
-    );
     drop((image, renderer, scene));
     env.finish();
 }
@@ -805,6 +799,9 @@ fn a_tone_mapped_capture_compresses_an_hdr_outputs_highlights() {
         GbmUsage::Rendering,
     );
     let scanout = import_target(&renderer, &scanout_buffer);
+    let stream = renderer
+        .create_capture_image(frame_size(W, H), Fourcc::XRGB2101010)
+        .expect("a PQ stream image");
     let client = dmabuf(&env, Fourcc::ARGB8888);
     let client_target = import_target(&renderer, &client);
     let image = renderer
@@ -830,6 +827,10 @@ fn a_tone_mapped_capture_compresses_an_hdr_outputs_highlights() {
         EncodeTarget {
             color: plan,
             ..capture(EncodeDest::Image(&image), None, true)
+        },
+        EncodeTarget {
+            color: hdr10(),
+            ..capture(EncodeDest::Image(&stream), Some(draw), true)
         },
     ];
     let encoded = frame
@@ -868,6 +869,20 @@ fn a_tone_mapped_capture_compresses_an_hdr_outputs_highlights() {
         &hdr10(),
         &EncodeDamage::Full,
         None,
+    );
+    let readback = encoded.readbacks[2].as_ref().expect("a PQ readback");
+    let streamed = Image10 {
+        width: W as u32,
+        height: H as u32,
+        stride: readback.stride(),
+        format: Fourcc::XRGB2101010,
+        bytes: readback.bytes().expect("completed").to_vec(),
+    };
+    failures.extend(
+        check10(&env, "PQ stream", &scanout_reference, &streamed, |_, _| {
+            String::new()
+        })
+        .err(),
     );
     failures.extend(
         check10(
@@ -950,7 +965,15 @@ fn a_tone_mapped_capture_compresses_an_hdr_outputs_highlights() {
     failures.extend(check_within(&env, "a window's layer", &want, &got, PLUS_MINUS_1).err());
     assert_matches(failures);
     drop(encoded);
-    drop((window, layer, texture, image, client_target, scanout));
+    drop((
+        window,
+        layer,
+        texture,
+        image,
+        stream,
+        client_target,
+        scanout,
+    ));
     drop((renderer, scene, backdrops, second));
     env.finish();
 }

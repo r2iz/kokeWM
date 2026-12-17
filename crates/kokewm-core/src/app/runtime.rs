@@ -1133,6 +1133,8 @@ impl Runtime {
         self.state.follow_policy_shaders();
         self.state.follow_shader_pipelines(&mut self.vk);
         self.state.trim_policy_images();
+        self.state
+            .probe_hdr_casts(|size| self.vk.supports_hdr_capture(size));
         self.state.refresh_published();
         if let Err(e) = self.display.flush_clients() {
             tracing::debug!(%e, "cannot flush the clients");
