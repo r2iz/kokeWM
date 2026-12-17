@@ -184,9 +184,10 @@ use super::{
 mod elements;
 mod frame_result;
 
-use elements::*;
+pub use super::surface::FrameSubmission;
 #[doc(hidden)]
 pub use elements::OverlayPlaneElement;
+use elements::*;
 pub use frame_result::*;
 
 impl RenderElementState {
@@ -745,18 +746,51 @@ impl<B: Buffer, F: Framebuffer> FrameState<B, F> {
         )
     }
 
+    fn can_flip_async(&self, current: &Self, primary: plane::Handle) -> bool {
+        if self.planes.len() != current.planes.len() || !self.is_assigned(primary) {
+            return false;
+        }
+        self.planes.iter().all(|(handle, next)| {
+            let Some(previous) = current.plane_state(*handle) else {
+                return false;
+            };
+            if next.needs_test
+                || !next.is_compatible(previous)
+                || next.element_state.as_ref().map(|e| &e.id)
+                    != previous.element_state.as_ref().map(|e| &e.id)
+            {
+                return false;
+            }
+            let changed = next.buffer().map(|b| &b.fb) != previous.buffer().map(|b| &b.fb);
+            if *handle == primary {
+                !next.skip && changed
+            } else {
+                next.skip && !changed
+            }
+        })
+    }
+
     #[profiling::function]
     fn page_flip(
         &mut self,
         surface: &DrmSurface,
         supports_fencing: bool,
         allow_partial_update: bool,
-        event: bool,
-    ) -> Result<(), crate::backend::drm::error::Error> {
+        request_async: bool,
+    ) -> Result<FrameSubmission, DrmError> {
         debug_assert!(!self.planes.iter().any(|(_, state)| state.needs_test));
-        surface.page_flip(
+        // build_planes includes active planes even when can_flip_async verified they are unchanged.
+        let unchanged = request_async.then(|| {
+            self.planes
+                .iter()
+                .filter(|(_, state)| state.skip && state.config.is_some())
+                .map(|(handle, _)| *handle)
+                .collect::<SmallVec<[plane::Handle; 10]>>()
+        });
+        surface.submit_page_flip(
             self.build_planes(surface, supports_fencing, allow_partial_update),
-            event,
+            true,
+            unchanged.as_deref(),
         )
     }
 
@@ -961,6 +995,21 @@ where
             .field("frame", &self.frame)
             .field("user_data", &self.user_data)
             .finish()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum QueueMode {
+    AllowDeferred,
+    Immediate { request_async: bool },
+}
+
+impl QueueMode {
+    fn can_queue(self, active: bool, busy: bool) -> Result<bool, DrmError> {
+        if !active {
+            return Err(DrmError::DeviceInactive);
+        }
+        Ok(!busy || matches!(self, Self::AllowDeferred))
     }
 }
 
@@ -2453,8 +2502,36 @@ where
     /// `user_data` can be used to attach some data to a specific buffer and later retrieved with [`DrmCompositor::frame_submitted`]
     #[profiling::function]
     pub fn queue_frame(&mut self, user_data: U) -> FrameResult<(), A, F> {
-        if !self.surface.is_active() {
-            return Err(FrameErrorType::<A, F>::DrmError(DrmError::DeviceInactive));
+        self.queue_frame_inner(user_data, QueueMode::AllowDeferred)
+            .map(drop)
+    }
+
+    /// Submit the rendered frame immediately, returning the request accepted by KMS.
+    ///
+    /// An inactive device returns an error even if busy. On an active device,
+    /// returns `Ok(None)` if another frame is pending or queued. In that case the
+    /// rendered frame remains available and `user_data` is dropped. No frame is queued.
+    /// After `Ok(Some(_))`, call [`Self::frame_submitted`] once on the matching flip event.
+    ///
+    /// With `request_async`, a compatible primary framebuffer change may tear. Only
+    /// request this when the content permits tearing. Unsupported updates fall back
+    /// to ordinary submission of the same frame.
+    pub fn submit_frame(
+        &mut self,
+        user_data: U,
+        request_async: bool,
+    ) -> FrameResult<Option<FrameSubmission>, A, F> {
+        self.queue_frame_inner(user_data, QueueMode::Immediate { request_async })
+    }
+
+    fn queue_frame_inner(
+        &mut self,
+        user_data: U,
+        mode: QueueMode,
+    ) -> FrameResult<Option<FrameSubmission>, A, F> {
+        let busy = self.pending_frame.is_some() || self.queued_frame.is_some();
+        if !mode.can_queue(self.surface.is_active(), busy)? {
+            return Ok(None);
         }
 
         let prepared_frame = self.next_frame.take().ok_or(FrameErrorType::<A, F>::EmptyFrame)?;
@@ -2480,9 +2557,11 @@ where
             user_data,
         });
         if self.pending_frame.is_none() {
-            self.submit()?;
+            let request_async = matches!(mode, QueueMode::Immediate { request_async: true });
+            self.submit(request_async).map(Some)
+        } else {
+            Ok(None)
         }
-        Ok(())
     }
 
     /// Commits the current frame for scan-out.
@@ -2552,7 +2631,7 @@ where
     }
 
     #[profiling::function]
-    fn submit(&mut self) -> FrameResult<(), A, F> {
+    fn submit(&mut self, request_async: bool) -> FrameResult<FrameSubmission, A, F> {
         let QueuedFrame {
             mut prepared_frame,
             user_data,
@@ -2563,10 +2642,21 @@ where
             prepared_frame
                 .frame
                 .commit(&self.surface, self.supports_fencing, allow_partial_update, true)
+                .map(|()| FrameSubmission::Modeset)
         } else {
-            prepared_frame
-                .frame
-                .page_flip(&self.surface, self.supports_fencing, allow_partial_update, true)
+            let request_async = request_async
+                && allow_partial_update
+                && !self.reset_pending
+                && !prepared_frame.crtc_change
+                && prepared_frame
+                    .frame
+                    .can_flip_async(&self.current_frame, self.surface.plane());
+            prepared_frame.frame.page_flip(
+                &self.surface,
+                self.supports_fencing,
+                allow_partial_update,
+                request_async,
+            )
         };
 
         let res = self.handle_flip(&prepared_frame, flip);
@@ -2581,11 +2671,11 @@ where
         res
     }
 
-    fn handle_flip(
+    fn handle_flip<T>(
         &mut self,
         prepared_frame: &PreparedFrame<A, F>,
-        flip: Result<(), crate::backend::drm::error::Error>,
-    ) -> FrameResult<(), A, F> {
+        flip: Result<T, DrmError>,
+    ) -> FrameResult<T, A, F> {
         match flip {
             Ok(_) => {
                 if prepared_frame.kind == PreparedFrameKind::Full {
@@ -2633,7 +2723,7 @@ where
         if let Some(PendingFrame { mut frame, user_data }) = self.pending_frame.take() {
             std::mem::swap(&mut frame, &mut self.current_frame);
             if self.queued_frame.is_some() {
-                self.submit()?;
+                self.submit(false)?;
             }
             Ok(Some(user_data))
         } else {
@@ -4513,6 +4603,158 @@ mod tests {
 
     fn rect([x, y, w, h]: [i32; 4]) -> Rectangle<i32, Physical> {
         Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    mod async_flip {
+        use super::*;
+        use crate::backend::drm::device::PlaneClaimStorage;
+        use drm::control::from_u32;
+
+        #[test]
+        fn ordinary_queue_can_defer_but_immediate_submission_never_consumes_a_busy_frame() {
+            for mode in [
+                QueueMode::AllowDeferred,
+                QueueMode::Immediate { request_async: false },
+                QueueMode::Immediate { request_async: true },
+            ] {
+                for busy in [true, false] {
+                    assert!(matches!(
+                        mode.can_queue(false, busy),
+                        Err(DrmError::DeviceInactive)
+                    ));
+                }
+                assert!(mode.can_queue(true, false).unwrap());
+                assert_eq!(
+                    mode.can_queue(true, true).unwrap(),
+                    matches!(mode, QueueMode::AllowDeferred)
+                );
+            }
+        }
+
+        struct TestBuffer;
+
+        impl Buffer for TestBuffer {
+            fn size(&self) -> Size<i32, BufferCoords> {
+                (8, 8).into()
+            }
+            fn format(&self) -> DrmFormat {
+                DrmFormat {
+                    code: DrmFourcc::Xrgb8888,
+                    modifier: DrmModifier::Linear,
+                }
+            }
+        }
+
+        impl Allocator for TestBuffer {
+            type Buffer = Self;
+            type Error = std::convert::Infallible;
+            fn create_buffer(
+                &mut self,
+                _: u32,
+                _: u32,
+                _: DrmFourcc,
+                _: &[DrmModifier],
+            ) -> Result<Self, Self::Error> {
+                Ok(Self)
+            }
+        }
+
+        struct Fb(framebuffer::Handle);
+        impl AsRef<framebuffer::Handle> for Fb {
+            fn as_ref(&self) -> &framebuffer::Handle {
+                &self.0
+            }
+        }
+        impl Framebuffer for Fb {
+            fn format(&self) -> DrmFormat {
+                TestBuffer.format()
+            }
+        }
+
+        fn frame(primary: plane::Handle, fb: u32) -> FrameState<TestBuffer, Fb> {
+            let mut chain = Swapchain::new(TestBuffer, 8, 8, DrmFourcc::Xrgb8888, vec![]);
+            let config = PlaneConfig {
+                properties: PlaneProperties {
+                    src: Rectangle::from_size(TestBuffer.size()).to_f64(),
+                    dst: rect([0, 0, 8, 8]),
+                    transform: Transform::Normal,
+                    alpha: 1.0,
+                    format: TestBuffer.format(),
+                },
+                buffer: DrmScanoutBuffer {
+                    buffer: ScanoutBuffer::Swapchain(Arc::new(chain.acquire().unwrap().unwrap())),
+                    fb: CachedDrmFramebuffer::new(DrmFramebuffer::Exporter(Fb(from_u32(fb).unwrap()))),
+                },
+                plane_claim: PlaneClaimStorage::default()
+                    .claim(primary, from_u32(2).unwrap())
+                    .unwrap(),
+                damage_clips: None,
+                sync: None,
+            };
+            let mut planes = SmallVec::new();
+            planes.push((
+                primary,
+                PlaneState {
+                    skip: false,
+                    config: Some(config),
+                    ..Default::default()
+                },
+            ));
+            planes.push((from_u32(3).unwrap(), PlaneState::default()));
+            FrameState { planes }
+        }
+
+        #[test]
+        fn async_rejects_switching_scanout_elements_and_moving_a_skipped_cursor() {
+            let primary = from_u32(1).unwrap();
+            let mut current = frame(primary, 10);
+            let mut next = frame(primary, 11);
+            let element = PlaneElementState {
+                id: Id::new(),
+                commit: CommitCounter::default(),
+                z_index: 0,
+                cursor_size: None,
+            };
+            next.planes[0].1.element_state = Some(element.clone());
+            assert!(!next.can_flip_async(&current, primary));
+            current.planes[0].1.element_state = Some(element);
+            assert!(next.can_flip_async(&current, primary));
+            next.planes[0].1.element_state.as_mut().unwrap().id = Id::new();
+            assert!(!next.can_flip_async(&current, primary));
+            next.planes[0].1.element_state = current.planes[0].1.element_state.clone();
+            let cursor = from_u32(3).unwrap();
+            let cursor_frame = frame(cursor, 12);
+            current.planes[1].1.config = cursor_frame.planes[0].1.config.clone();
+            next.planes[1].1.config = current.planes[1].1.config.clone();
+            assert!(next.can_flip_async(&current, primary));
+            next.planes[1].1.config.as_mut().unwrap().properties.dst.loc.x += 1;
+            assert!(!next.can_flip_async(&current, primary));
+        }
+
+        #[test]
+        fn only_a_new_primary_fb_in_an_unchanged_configuration_qualifies() {
+            let primary = from_u32(1).unwrap();
+            let current = frame(primary, 10);
+            let mut next = frame(primary, 11);
+            assert!(next.can_flip_async(&current, primary));
+            assert!(!current.can_flip_async(&current, primary));
+            next.planes[1].1.skip = false;
+            assert!(!next.can_flip_async(&current, primary));
+            next.planes[0].1.skip = true;
+            assert!(!next.can_flip_async(&current, primary));
+            next.planes[1].1.skip = true;
+            assert!(!next.can_flip_async(&current, primary));
+            next.planes[0].1.skip = false;
+            let config = next.planes[0].1.config.as_mut().unwrap();
+            config.properties.dst.loc.x += 1;
+            assert!(!next.can_flip_async(&current, primary));
+            let config = next.planes[0].1.config.as_mut().unwrap();
+            config.properties.dst.loc.x -= 1;
+            config.properties.format.modifier = DrmModifier::Invalid;
+            assert!(!next.can_flip_async(&current, primary));
+            next.planes[0].1.config = None;
+            assert!(!next.can_flip_async(&current, primary));
+        }
     }
 
     /// An element on a 1920x1080 output is where the transform puts it, by hand

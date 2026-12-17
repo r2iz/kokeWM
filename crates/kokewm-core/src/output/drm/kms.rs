@@ -37,13 +37,13 @@
 //!   buffer and sync (`:2317-2324`), and a buffer shown with nothing drawn has no fence
 //!   (`:2354-2365`). The points of a device rebuilt after a loss go on from the lost one's
 //!   (ADR-021), so a new point is always greater.
-//! - `queue`: `queue_frame` (`:2441`). While the surface has a commit pending (the first
+//! - `queue`: `queue_frame`. While the surface has a commit pending (the first
 //!   frame, and the first after `resume`), the commit is a blocking modeset whose flip event
-//!   is queued before it returns (`:2548-2556`); otherwise a non-blocking page flip. The
+//!   is queued before it returns. Otherwise it is a non-blocking page flip. The
 //!   frame's fence is exported at the commit as its IN_FENCE_FD, or -1 without one. A
 //!   refused modeset loses its errno in Smithay; AUTH_MAGIC on the surface's fd then tells a
 //!   lost DRM master from an invalid configuration ([`drm_error`]).
-//! - `flipped`: `frame_submitted` (`:2618-2628`); `abandon_flip` (M2 O6, the flip pending
+//! - `flipped`: `frame_submitted`. `abandon_flip` (M2 O6, the flip pending
 //!   across a suspend whose event did not come) is the same call.
 //! - `forget_contents`: `reset_buffer_ages`; `resume`: `reset_state` (`:2534-2538`).
 //! - `turn_off` (M2 O5, DPMS): `clear` (`:4085-4097`), a blocking ALLOW_MODESET commit that
@@ -79,7 +79,8 @@ use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::allocator::gbm::{GbmAllocator, GbmBuffer, GbmBufferFlags, GbmDevice};
 use smithay::backend::allocator::{Buffer as _, Format, Fourcc, Modifier};
 use smithay::backend::drm::compositor::{
-    DrmCompositor, FrameError, FrameFlags, PrimaryPlaneElement, RenderFrameError, RenderFrameResult,
+    DrmCompositor, FrameError, FrameFlags, FrameSubmission, PrimaryPlaneElement, RenderFrameError,
+    RenderFrameResult,
 };
 use smithay::backend::drm::exporter::gbm::{GbmFramebufferExporter, NodeFilter};
 use smithay::backend::drm::{
@@ -310,6 +311,32 @@ impl KmsScanout {
             swapchain_format: None,
             cursor_plane,
         })
+    }
+
+    /// Queue the drawn frame. The second result is true only if KMS accepted
+    /// PAGE_FLIP_ASYNC. Keep it with this frame until its normal flip event.
+    ///
+    /// The caller must check output policy, the fullscreen owner, its applied hint
+    /// and the buffer driving the update before requesting async. Smithay checks
+    /// KMS compatibility and falls back on the same frame. With `request_async`,
+    /// a busy chain returns [`ScanoutError::FlipPending`] without queueing anything.
+    /// Otherwise Smithay may defer the ordinary frame until the pending flip completes.
+    pub(crate) fn queue_with_async(
+        &mut self,
+        request_async: bool,
+    ) -> Result<(Queued, bool), ScanoutError> {
+        if !request_async {
+            let modeset = self.compositor.surface().commit_pending();
+            self.compositor
+                .queue_frame(())
+                .map_err(|e| frame_error(e, || is_master(self.compositor.surface())))?;
+            return Ok((Queued { modeset }, false));
+        }
+        let submitted = self
+            .compositor
+            .submit_frame((), true)
+            .map_err(|e| frame_error(e, || is_master(self.compositor.surface())))?;
+        accepted_submission(submitted)
     }
 
     /// The scanout format and the candidate modifiers (for the log and `--tty-check`).
@@ -587,6 +614,16 @@ struct ChainPlanes {
     render_node: Option<DrmNode>,
 }
 
+fn accepted_submission(submitted: Option<FrameSubmission>) -> Result<(Queued, bool), ScanoutError> {
+    let path = submitted.ok_or(ScanoutError::FlipPending)?;
+    Ok((
+        Queued {
+            modeset: path == FrameSubmission::Modeset,
+        },
+        path == FrameSubmission::AsyncPageFlip,
+    ))
+}
+
 impl ScanoutChain for KmsScanout {
     fn draw<R, E>(
         &mut self,
@@ -641,11 +678,7 @@ impl ScanoutChain for KmsScanout {
     }
 
     fn queue(&mut self) -> Result<Queued, ScanoutError> {
-        let modeset = self.compositor.surface().commit_pending();
-        self.compositor
-            .queue_frame(())
-            .map_err(|e| frame_error(e, || is_master(self.compositor.surface())))?;
-        Ok(Queued { modeset })
+        self.queue_with_async(false).map(|(queued, _)| queued)
     }
 
     fn flipped(&mut self) -> Result<bool, ScanoutError> {
@@ -826,6 +859,25 @@ mod tests {
     use crate::output::{CursorOutcome, ElementOutcome, NotTakenAt, PlaneFlags, RenderingFallback};
 
     type Error = FrameError<io::Error, io::Error, io::Error>;
+
+    #[test]
+    fn queue_reports_only_the_accepted_submission() {
+        use smithay::backend::drm::compositor::FrameSubmission::*;
+
+        assert!(matches!(
+            super::accepted_submission(None),
+            Err(ScanoutError::FlipPending)
+        ));
+        for (path, modeset, asynchronous) in [
+            (Modeset, true, false),
+            (PageFlip, false, false),
+            (AsyncPageFlip, false, true),
+        ] {
+            let (queued, accepted) = super::accepted_submission(Some(path)).unwrap();
+            assert_eq!(queued.modeset, modeset);
+            assert_eq!(accepted, asynchronous);
+        }
+    }
 
     /// m5a-plan 3 の 3 (D5): an overlay plane is offered client buffers only while it blends
     /// premultiplied, as composition does: in KMS's `Pre-multiplied` mode or without the

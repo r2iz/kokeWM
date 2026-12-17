@@ -395,6 +395,14 @@ destination on a turned output in 64 bits.
     and 23, and that of `src/backend/drm/compositor/mod.rs` 13, 17 and
     23.
 
+24. DrmCompositor::submit_frame reports the request accepted by KMS
+    and leaves a busy queue alone. For compatible primary FB changes
+    on atomic devices advertising atomic async page flips, allow an
+    explicit request for PAGE_FLIP_ASYNC. Omit only planes verified
+    unchanged. Fall back on assembly failure or unsupported requests
+    as an ordinary flip with the same frame and fence. The existing
+    queue_frame API continues to request ordinary submission.
+
 --- a/src/wayland/drm_syncobj/sync_point.rs
 +++ b/src/wayland/drm_syncobj/sync_point.rs
 @@ -71,6 +71,14 @@
@@ -2162,7 +2170,26 @@ destination on a turned output in 64 bits.
      DriverCapability,
 --- a/src/backend/drm/surface/mod.rs
 +++ b/src/backend/drm/surface/mod.rs
-@@ -170,6 +170,17 @@
+@@ -159,6 +159,18 @@
+     pub fence: Option<BorrowedFd<'a>>,
+ }
+
++/// The request accepted by KMS for one frame.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum FrameSubmission {
++    /// A commit allowing a modeset.
++    Modeset,
++    /// An ordinary page flip, including fallback from an asynchronous request.
++    PageFlip,
++    /// An atomic flip accepted with PAGE_FLIP_ASYNC. Hardware can still synchronize
++    /// the first flip when switching to asynchronous operation.
++    AsyncPageFlip,
++}
++
+ /// VRR support state
+ #[derive(Debug, Clone, Copy, PartialEq)]
+ pub enum VrrSupport {
+@@ -170,6 +182,17 @@
      Supported,
  }
  
@@ -2180,7 +2207,7 @@ destination on a turned output in 64 bits.
  #[derive(Debug)]
  #[allow(clippy::large_enum_variant)]
  pub enum DrmSurfaceInternal {
-@@ -351,6 +362,42 @@
+@@ -351,6 +374,42 @@
          }
      }
  
@@ -2223,7 +2250,7 @@ destination on a turned output in 64 bits.
      /// Disables the given plane.
      ///
      /// Errors if the plane is not supported by this crtc or if the underlying
-@@ -368,6 +415,10 @@
+@@ -368,6 +427,10 @@
      /// - [`add_connector`](DrmSurface::add_connector)
      /// - [`remove_connector`](DrmSurface::remove_connector)
      /// - [`use_mode`](DrmSurface::use_mode)
@@ -2234,7 +2261,7 @@ destination on a turned output in 64 bits.
      pub fn commit_pending(&self) -> bool {
          match &*self.internal {
              DrmSurfaceInternal::Atomic(surf) => surf.commit_pending(),
-@@ -375,6 +426,18 @@
+@@ -375,6 +438,18 @@
          }
      }
  
@@ -2253,18 +2280,52 @@ destination on a turned output in 64 bits.
      /// Test a state given a set of framebuffers.
      ///
      /// *Note*: This will always return `Ok` for legacy devices if `allow_modeset = false`.
+@@ -440,11 +515,23 @@
+         planes: impl IntoIterator<Item = PlaneState<'a>>,
+         event: bool,
+     ) -> Result<(), Error> {
++        self.submit_page_flip(planes, event, None).map(drop)
++    }
++
++    /// Pass `Some` only for a compatible primary FB change. List only active planes
++    /// verified unchanged against the displayed frame, which the async request may omit.
++    pub(super) fn submit_page_flip<'a>(
++        &self,
++        planes: impl IntoIterator<Item = PlaneState<'a>>,
++        event: bool,
++        async_unchanged_planes: Option<&[plane::Handle]>,
++    ) -> Result<FrameSubmission, Error> {
+         match &*self.internal {
+-            DrmSurfaceInternal::Atomic(surf) => surf.page_flip(planes, event),
++            DrmSurfaceInternal::Atomic(surf) => surf.page_flip(planes, event, async_unchanged_planes),
+             DrmSurfaceInternal::Legacy(surf) => {
+                 let fb = ensure_legacy_planes(self, planes)?;
+-                surf.page_flip(fb, event)
++                surf.page_flip(fb, event)?;
++                Ok(FrameSubmission::PageFlip)
+             }
+         }
+     }
 --- a/src/backend/drm/surface/atomic.rs
 +++ b/src/backend/drm/surface/atomic.rs
-@@ -35,7 +35,7 @@
+@@ -5,6 +5,7 @@
+ use drm::control::{
+     AtomicCommitFlags, Mode, PlaneType, connector, crtc, dumbbuffer::DumbBuffer, framebuffer, plane, property,
+ };
++use drm::{Device as _, DriverCapability};
+
+ #[cfg(debug_assertions)]
+ use std::collections::HashMap;
+@@ -35,7 +36,7 @@
  
  use tracing::{debug, info, info_span, instrument, trace, warn};
  
 -use super::{PlaneConfig, PlaneState, VrrSupport};
-+use super::{PlaneConfig, PlaneState, VrrSupport, VrrTry};
++use super::{FrameSubmission, PlaneConfig, PlaneState, VrrSupport, VrrTry};
  
  #[derive(Debug, Clone)]
  pub struct State {
-@@ -162,6 +162,98 @@
+@@ -162,6 +163,173 @@
      }
  }
  
@@ -2360,10 +2421,85 @@ destination on a turned output in 64 bits.
 +    result
 +}
 +
++fn async_supported(
++    current: &State,
++    pending: &State,
++    prepared: bool,
++    probe: impl FnOnce(DriverCapability) -> std::io::Result<u64>,
++) -> bool {
++    current.active
++        && !prepared
++        && current == pending
++        && matches!(probe(DriverCapability::AtomicASyncPageFlip), Ok(1))
++}
++
++fn primary_flip_request(
++    mapping: &PropMapping,
++    primary: plane::Handle,
++    planes: &[PlaneState<'_>],
++    unchanged: &[plane::Handle],
++) -> Option<AtomicModeReq> {
++    let mut config = None;
++    for plane in planes {
++        let active = plane.config.as_ref()?;
++        if plane.handle == primary && config.is_none() {
++            config = Some(active);
++        } else if plane.handle == primary || !unchanged.contains(&plane.handle) {
++            return None;
++        }
++    }
++    async_request(mapping, primary, config?).ok()
++}
++
++// Some drivers reject even unchanged CRTC and geometry properties on an async flip.
++fn async_request(
++    mapping: &PropMapping,
++    plane: plane::Handle,
++    config: &PlaneConfig<'_>,
++) -> Result<AtomicModeReq, Error> {
++    let mut req = AtomicModeReq::new();
++    req.add_property(
++        plane,
++        mapping.plane_prop_handle(plane, "FB_ID")?,
++        property::Value::Framebuffer(Some(config.fb)),
++    );
++    if let Some(fence) = config.fence {
++        req.add_property(
++            plane,
++            mapping.plane_prop_handle(plane, "IN_FENCE_FD")?,
++            property::Value::SignedRange(fence.as_raw_fd() as i64),
++        );
++    }
++    Ok(req)
++}
++
++fn submit_page_flip(
++    event: bool,
++    asynchronous: Option<AtomicModeReq>,
++    ordinary: impl FnOnce() -> Result<AtomicModeReq, Error>,
++    mut commit: impl FnMut(AtomicCommitFlags, AtomicModeReq) -> Result<(), Error>,
++) -> Result<FrameSubmission, Error> {
++    let mut flags = AtomicCommitFlags::NONBLOCK;
++    flags.set(AtomicCommitFlags::PAGE_FLIP_EVENT, event);
++    if let Some(req) = asynchronous {
++        match commit(flags | AtomicCommitFlags::PAGE_FLIP_ASYNC, req) {
++            Ok(()) => return Ok(FrameSubmission::AsyncPageFlip),
++            Err(Error::Access(access))
++                if matches!(
++                    access.source.raw_os_error(),
++                    Some(libc::EINVAL | libc::EOPNOTSUPP | libc::ENOSYS)
++                ) => {}
++            Err(err) => return Err(err),
++        }
++    }
++    commit(flags, ordinary()?)?;
++    Ok(FrameSubmission::PageFlip)
++}
++
  #[derive(Debug)]
  pub struct AtomicDrmSurface {
      pub(in crate::backend::drm) fd: Arc<DrmDeviceInternal>,
-@@ -172,6 +264,9 @@
+@@ -172,6 +340,9 @@
      prop_mapping: Arc<RwLock<PropMapping>>,
      state: RwLock<State>,
      pending: RwLock<State>,
@@ -2373,7 +2509,7 @@ destination on a turned output in 64 bits.
      pub(super) span: tracing::Span,
  }
  
-@@ -219,6 +314,7 @@
+@@ -219,6 +390,7 @@
              prop_mapping,
              state: RwLock::new(state),
              pending: RwLock::new(pending),
@@ -2381,7 +2517,7 @@ destination on a turned output in 64 bits.
              span,
          };
  
-@@ -669,6 +765,7 @@
+@@ -669,6 +841,7 @@
              {
                  pending.vrr = value;
                  current.vrr = value;
@@ -2389,7 +2525,7 @@ destination on a turned output in 64 bits.
                  return Ok(());
              }
          }
-@@ -682,11 +779,57 @@
+@@ -682,11 +855,57 @@
              .map_err(|_| Error::TestFailed(self.crtc))?;
  
          pending.vrr = value;
@@ -2448,7 +2584,7 @@ destination on a turned output in 64 bits.
      }
  
      #[instrument(level = "trace", parent = &self.span, skip(self, planes))]
-@@ -758,7 +901,7 @@
+@@ -758,7 +977,7 @@
          let planes = planes.into_iter().collect::<Vec<_>>();
          let mut current = self.state.write().unwrap();
          let mut used_planes = self.used_planes.lock().unwrap();
@@ -2457,7 +2593,7 @@ destination on a turned output in 64 bits.
  
          debug!(current = ?*current, pending = ?*pending, ?planes, "Preparing Commit",);
  
-@@ -789,65 +932,69 @@
+@@ -789,65 +1008,69 @@
  
          trace!("Testing screen config");
  
@@ -2473,6 +2609,12 @@ destination on a turned output in 64 bits.
 -                removed,
 -                &*planes,
 -            )?;
+-
+-            if let Err(err) = self.fd.atomic_commit(
+-                AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::TEST_ONLY,
+-                req.build()?,
+-            ) {
+-                warn!("New screen configuration invalid!:\n\t{:?}\n\t{}\n", req, err);
 +        let mut prepared = self.vrr_prepared.load(Ordering::SeqCst);
 +        // The request is built, tested and committed in one carry, which settles a VRR value
 +        // prepared without a modeset whichever step fails.
@@ -2489,12 +2631,6 @@ destination on a turned output in 64 bits.
 +                    &*planes,
 +                )?;
  
--            if let Err(err) = self.fd.atomic_commit(
--                AtomicCommitFlags::ALLOW_MODESET | AtomicCommitFlags::TEST_ONLY,
--                req.build()?,
--            ) {
--                warn!("New screen configuration invalid!:\n\t{:?}\n\t{}\n", req, err);
--
 -                return Err(Error::TestFailed(self.crtc));
 -            } else {
 -                if current.mode != pending.mode {
@@ -2580,7 +2716,19 @@ destination on a turned output in 64 bits.
  
          if result.is_ok() {
              *current = pending.clone();
-@@ -874,42 +1021,44 @@
+@@ -865,51 +1088,57 @@
+
+     #[instrument(level = "trace", parent = &self.span, skip(self, planes))]
+     #[profiling::function]
+-    pub fn page_flip<'a>(
++    pub(super) fn page_flip<'a>(
+         &self,
+         planes: impl IntoIterator<Item = PlaneState<'a>>,
+         event: bool,
+-    ) -> Result<(), Error> {
++        async_unchanged_planes: Option<&[plane::Handle]>,
++    ) -> Result<FrameSubmission, Error> {
+         if !self.active.load(Ordering::SeqCst) {
              return Err(Error::DeviceInactive);
          }
  
@@ -2613,49 +2761,51 @@ destination on a turned output in 64 bits.
 -                    AtomicCommitFlags::PAGE_FLIP_EVENT | AtomicCommitFlags::NONBLOCK
 -                } else {
 -                    AtomicCommitFlags::NONBLOCK
--                },
--                req.build()?,
--            )
--            .map_err(|source| {
--                Error::Access(AccessError {
--                    errmsg: "Page flip commit failed",
--                    dev: self.fd.dev_path(),
--                    source,
 +        let mut prepared = self.vrr_prepared.load(Ordering::SeqCst);
 +        let carries_prepared = prepared;
 +        // The request is built and committed in one carry, which settles a VRR value prepared
 +        // without a modeset whichever step fails.
 +        let res = carry_prepared_vrr(&mut current, &mut pending, &mut prepared, |current, pending| {
-+            let vrr = flip_vrr(current, pending, carries_prepared);
-+            let req = AtomicRequest::build_request(&prop_mapping, self.crtc, None, vrr, [], [], &*planes)?;
-+
-+            // .. and without `AtomicCommitFlags::AllowModeset`.
-+            // If we would set anything here, that would require a modeset, this would fail,
-+            // indicating a problem in our assumptions.
-+            trace!(?planes, "Queueing page flip: {:?}", req);
-+            self.fd
-+                .atomic_commit(
-+                    if event {
-+                        AtomicCommitFlags::PAGE_FLIP_EVENT | AtomicCommitFlags::NONBLOCK
-+                    } else {
-+                        AtomicCommitFlags::NONBLOCK
-+                    },
-+                    req.build()?,
-+                )
-+                .map_err(|source| {
-+                    Error::Access(AccessError {
-+                        errmsg: "Page flip commit failed",
-+                        dev: self.fd.dev_path(),
-+                        source,
++            let asynchronous = async_unchanged_planes
++                .filter(|_| {
++                    async_supported(current, pending, carries_prepared, |cap| {
++                        self.fd.get_driver_capability(cap)
 +                    })
-                 })
++                })
++                .and_then(|unchanged| primary_flip_request(&prop_mapping, self.plane, &planes, unchanged));
++            submit_page_flip(
++                event,
++                asynchronous,
++                || {
++                    let vrr = flip_vrr(current, pending, carries_prepared);
++                    AtomicRequest::build_request(&prop_mapping, self.crtc, None, vrr, [], [], &*planes)?
++                        .build()
++                },
++                |flags, req| {
++                    trace!(?planes, ?flags, "Queueing page flip: {:?}", req);
++                    self.fd.atomic_commit(flags, req).map_err(|source| {
++                        Error::Access(AccessError {
++                            errmsg: "Page flip commit failed",
++                            dev: self.fd.dev_path(),
++                            source,
++                        })
++                    })
+                 },
+-                req.build()?,
+             )
+-            .map_err(|source| {
+-                Error::Access(AccessError {
+-                    errmsg: "Page flip commit failed",
+-                    dev: self.fd.dev_path(),
+-                    source,
+-                })
 -            });
 +        });
 +        self.vrr_prepared.store(prepared, Ordering::SeqCst);
  
          if res.is_ok() {
              for plane in planes.iter() {
-@@ -993,6 +1142,7 @@
+@@ -993,6 +1222,7 @@
  
          if res.is_ok() {
              self.used_planes.lock().unwrap().clear();
@@ -2663,7 +2813,7 @@ destination on a turned output in 64 bits.
              self.state.write().unwrap().clear();
          }
  
-@@ -1003,6 +1153,7 @@
+@@ -1003,6 +1233,7 @@
          &self,
          fd: Option<&B>,
      ) -> Result<(), Error> {
@@ -2671,10 +2821,227 @@ destination on a turned output in 64 bits.
          *self.state.write().unwrap() = if let Some(fd) = fd {
              State::current_state(fd, self.crtc, &mut self.prop_mapping.write().unwrap())?
          } else {
-@@ -1132,6 +1283,352 @@
+@@ -1132,6 +1363,589 @@
          let fixed = to_fixed(geometry.size.w) as u64;
          assert_eq!(125835674, fixed);
      }
++
++    mod async_flip {
++        use super::super::*;
++        use drm::control::from_u32;
++        use std::{io, os::fd::AsFd};
++
++        const NORMAL: AtomicCommitFlags =
++            AtomicCommitFlags::NONBLOCK.union(AtomicCommitFlags::PAGE_FLIP_EVENT);
++        const ASYNC: AtomicCommitFlags = NORMAL.union(AtomicCommitFlags::PAGE_FLIP_ASYNC);
++
++        fn failure(errno: i32) -> Error {
++            Error::Access(AccessError {
++                errmsg: "page flip refused",
++                dev: None,
++                source: io::Error::from_raw_os_error(errno),
++            })
++        }
++
++        #[test]
++        fn accepted_async_is_one_real_commit_with_an_event() {
++            let mut attempts = Vec::new();
++            let path = submit_page_flip(
++                true,
++                Some(AtomicModeReq::new()),
++                || unreachable!(),
++                |flags, _| {
++                    attempts.push(flags);
++                    Ok(())
++                },
++            )
++            .unwrap();
++            assert_eq!(attempts, [ASYNC]);
++            assert_eq!(path, FrameSubmission::AsyncPageFlip);
++        }
++
++        #[test]
++        fn unsupported_async_retries_once_and_reports_the_ordinary_result() {
++            for errno in [libc::EINVAL, libc::EOPNOTSUPP, libc::ENOSYS] {
++                for accepted in [true, false] {
++                    let mut attempts = Vec::new();
++                    let path = submit_page_flip(
++                        true,
++                        Some(AtomicModeReq::new()),
++                        || Ok(AtomicModeReq::new()),
++                        |flags, _| {
++                            attempts.push(flags);
++                            if flags == ASYNC {
++                                Err(failure(errno))
++                            } else if accepted {
++                                Ok(())
++                            } else {
++                                Err(failure(libc::EIO))
++                            }
++                        },
++                    );
++                    assert_eq!(attempts, [ASYNC, NORMAL]);
++                    if accepted {
++                        assert_eq!(path.unwrap(), FrameSubmission::PageFlip);
++                    } else {
++                        assert!(
++                            matches!(path, Err(Error::Access(e)) if e.source.raw_os_error() == Some(libc::EIO))
++                        );
++                    }
++                }
++            }
++        }
++
++        #[test]
++        fn no_retry_on_device_or_resource_failure() {
++            for errno in [libc::EACCES, libc::EPERM, libc::EBUSY, libc::EIO, libc::ENOMEM] {
++                let path = submit_page_flip(
++                    true,
++                    Some(AtomicModeReq::new()),
++                    || unreachable!(),
++                    |flags, _| {
++                        assert_eq!(flags, ASYNC);
++                        Err(failure(errno))
++                    },
++                );
++                assert!(matches!(path, Err(Error::Access(e)) if e.source.raw_os_error() == Some(errno)));
++            }
++        }
++
++        #[test]
++        fn ordinary_flip_preserves_event_selection() {
++            for event in [true, false] {
++                let mut attempts = Vec::new();
++                let path = submit_page_flip(
++                    event,
++                    None,
++                    || Ok(AtomicModeReq::new()),
++                    |flags, _| {
++                        attempts.push(flags);
++                        Ok(())
++                    },
++                )
++                .unwrap();
++                assert_eq!(path, FrameSubmission::PageFlip);
++                assert_eq!(
++                    attempts,
++                    [if event {
++                        NORMAL
++                    } else {
++                        AtomicCommitFlags::NONBLOCK
++                    }]
++                );
++            }
++        }
++
++        #[test]
++        fn only_confirmed_unchanged_secondary_planes_can_be_omitted() {
++            let primary = from_u32(11).unwrap();
++            let cursor = from_u32(12).unwrap();
++            let mut mapping = PropMapping::default();
++            mapping
++                .planes
++                .entry(primary)
++                .or_default()
++                .insert("FB_ID".into(), from_u32(7).unwrap());
++            let mut planes = [primary, cursor].map(|handle| PlaneState {
++                handle,
++                config: Some(PlaneConfig {
++                    fb: from_u32(17).unwrap(),
++                    fence: None,
++                    src: Rectangle::from_size((8.0, 8.0).into()),
++                    dst: Rectangle::from_size((8, 8).into()),
++                    transform: Transform::Normal,
++                    alpha: 1.0,
++                    damage_clips: None,
++                }),
++            });
++            let submit = |planes: &[PlaneState<'_>], unchanged: &[plane::Handle]| {
++                let mut attempts = vec![];
++                let req = primary_flip_request(&mapping, primary, planes, unchanged);
++                let path = submit_page_flip(
++                    true,
++                    req,
++                    || Ok(AtomicModeReq::new()),
++                    |flags, _| {
++                        attempts.push(flags);
++                        Ok(())
++                    },
++                )
++                .unwrap();
++                (path, attempts)
++            };
++            assert_eq!(submit(&planes, &[]), (FrameSubmission::PageFlip, vec![NORMAL]));
++            assert_eq!(
++                submit(&planes, &[cursor]),
++                (FrameSubmission::AsyncPageFlip, vec![ASYNC])
++            );
++            planes[1].config = None;
++            assert_eq!(
++                submit(&planes, &[cursor]),
++                (FrameSubmission::PageFlip, vec![NORMAL])
++            );
++            planes[1] = planes[0].clone();
++            assert_eq!(submit(&planes, &[]), (FrameSubmission::PageFlip, vec![NORMAL]));
++        }
++
++        #[test]
++        fn async_request_needs_only_the_primary_fb_and_its_live_fence() {
++            let plane = from_u32(11).unwrap();
++            let fb = from_u32(17).unwrap();
++            let fence = std::fs::File::open("/dev/null").unwrap();
++            let config = PlaneConfig {
++                fb,
++                fence: Some(fence.as_fd()),
++                src: Rectangle::from_size((8.0, 8.0).into()),
++                dst: Rectangle::from_size((8, 8).into()),
++                transform: Transform::Normal,
++                alpha: 1.0,
++                damage_clips: Some(property::Value::Blob(25)),
++            };
++            let mut mapping = PropMapping::default();
++            let props = mapping.planes.entry(plane).or_default();
++            props.insert("FB_ID".into(), from_u32(7).unwrap());
++            assert!(async_request(&mapping, plane, &config).is_err());
++            let planes = [PlaneState {
++                handle: plane,
++                config: Some(config.clone()),
++            }];
++            let mut attempts = Vec::new();
++            let path = submit_page_flip(
++                true,
++                primary_flip_request(&mapping, plane, &planes, &[]),
++                || Ok(AtomicModeReq::new()),
++                |flags, _| {
++                    attempts.push(flags);
++                    Ok(())
++                },
++            )
++            .unwrap();
++            assert_eq!(path, FrameSubmission::PageFlip);
++            assert_eq!(attempts, [NORMAL]);
++            assert!(fence.metadata().is_ok());
++            mapping
++                .planes
++                .get_mut(&plane)
++                .unwrap()
++                .insert("IN_FENCE_FD".into(), from_u32(8).unwrap());
++            let req = async_request(&mapping, plane, &config).unwrap();
++            let mut expected = AtomicModeReq::new();
++            expected.add_property(
++                plane,
++                from_u32(7).unwrap(),
++                property::Value::Framebuffer(Some(fb)),
++            );
++            expected.add_property(
++                plane,
++                from_u32(8).unwrap(),
++                property::Value::SignedRange(fence.as_raw_fd() as i64),
++            );
++            assert_eq!(format!("{req:?}"), format!("{expected:?}"));
++            assert!(fence.metadata().is_ok());
++        }
++    }
 +
 +    mod vrr_without_modeset {
 +        use std::collections::HashSet;
@@ -2723,6 +3090,26 @@ destination on a turned output in 64 bits.
 +                    })),
 +                }
 +            }
++        }
++
++        #[test]
++        fn async_flip_requires_an_unchanged_active_crtc_and_the_atomic_capability() {
++            use super::super::async_supported;
++            let current = lit(false);
++            let mut pending = current.clone();
++            assert!(async_supported(&current, &pending, false, |cap| {
++                assert_eq!(cap, drm::DriverCapability::AtomicASyncPageFlip);
++                Ok(1)
++            }));
++            assert!(!async_supported(&current, &pending, false, |_| Ok(0)));
++            assert!(!async_supported(&current, &pending, false, |_| Err(
++                io::ErrorKind::Unsupported.into()
++            )));
++            pending.vrr = true;
++            assert!(!async_supported(&current, &pending, true, |_| unreachable!()));
++            assert!(!async_supported(&current, &pending, false, |_| unreachable!()));
++            pending.active = false;
++            assert!(!async_supported(&pending, &pending, false, |_| unreachable!()));
 +        }
 +
 +        /// A lit CRTC's state with `vrr`.
@@ -3026,7 +3413,7 @@ destination on a turned output in 64 bits.
  #[cfg(debug_assertions)]
 --- a/src/backend/drm/compositor/mod.rs
 +++ b/src/backend/drm/compositor/mod.rs
-@@ -178,13 +178,15 @@
+@@ -178,12 +178,15 @@
      DrmSurface, Framebuffer, PlaneClaim, PlaneInfo, Planes,
      error::AccessError,
      exporter::{ExportBuffer, ExportFramebuffer, gbm::GbmFramebufferExporter, gbm::NodeFilter},
@@ -3037,13 +3424,91 @@ destination on a turned output in 64 bits.
  mod elements;
  mod frame_result;
  
- use elements::*;
++pub use super::surface::FrameSubmission;
 +#[doc(hidden)]
 +pub use elements::OverlayPlaneElement;
+ use elements::*;
  pub use frame_result::*;
  
- impl RenderElementState {
-@@ -992,14 +994,20 @@
+@@ -743,18 +746,51 @@
+         )
+     }
+
++    fn can_flip_async(&self, current: &Self, primary: plane::Handle) -> bool {
++        if self.planes.len() != current.planes.len() || !self.is_assigned(primary) {
++            return false;
++        }
++        self.planes.iter().all(|(handle, next)| {
++            let Some(previous) = current.plane_state(*handle) else {
++                return false;
++            };
++            if next.needs_test
++                || !next.is_compatible(previous)
++                || next.element_state.as_ref().map(|e| &e.id)
++                    != previous.element_state.as_ref().map(|e| &e.id)
++            {
++                return false;
++            }
++            let changed = next.buffer().map(|b| &b.fb) != previous.buffer().map(|b| &b.fb);
++            if *handle == primary {
++                !next.skip && changed
++            } else {
++                next.skip && !changed
++            }
++        })
++    }
++
+     #[profiling::function]
+     fn page_flip(
+         &mut self,
+         surface: &DrmSurface,
+         supports_fencing: bool,
+         allow_partial_update: bool,
+-        event: bool,
+-    ) -> Result<(), crate::backend::drm::error::Error> {
++        request_async: bool,
++    ) -> Result<FrameSubmission, DrmError> {
+         debug_assert!(!self.planes.iter().any(|(_, state)| state.needs_test));
+-        surface.page_flip(
++        // build_planes includes active planes even when can_flip_async verified they are unchanged.
++        let unchanged = request_async.then(|| {
++            self.planes
++                .iter()
++                .filter(|(_, state)| state.skip && state.config.is_some())
++                .map(|(handle, _)| *handle)
++                .collect::<SmallVec<[plane::Handle; 10]>>()
++        });
++        surface.submit_page_flip(
+             self.build_planes(surface, supports_fencing, allow_partial_update),
+-            event,
++            true,
++            unchanged.as_deref(),
+         )
+     }
+
+@@ -962,6 +998,21 @@
+     }
+ }
+
++#[derive(Clone, Copy)]
++enum QueueMode {
++    AllowDeferred,
++    Immediate { request_async: bool },
++}
++
++impl QueueMode {
++    fn can_queue(self, active: bool, busy: bool) -> Result<bool, DrmError> {
++        if !active {
++            return Err(DrmError::DeviceInactive);
++        }
++        Ok(!busy || matches!(self, Self::AllowDeferred))
++    }
++}
++
+ struct QueuedFrame<A: Allocator, F: ExportFramebuffer<<A as Allocator>::Buffer>, U> {
+     prepared_frame: PreparedFrame<A, F>,
+     user_data: U,
+@@ -992,14 +1043,20 @@
  struct PreparedFrame<A: Allocator, F: ExportFramebuffer<<A as Allocator>::Buffer>> {
      frame: CompositorFrameState<A, F>,
      kind: PreparedFrameKind,
@@ -3066,7 +3531,7 @@ destination on a turned output in 64 bits.
      }
  }
  
-@@ -1014,6 +1022,7 @@
+@@ -1014,6 +1071,7 @@
          f.debug_struct("PreparedFrame")
              .field("frame", &self.frame)
              .field("kind", &self.kind)
@@ -3074,7 +3539,7 @@ destination on a turned output in 64 bits.
              .finish()
      }
  }
-@@ -1711,6 +1720,8 @@
+@@ -1711,6 +1769,8 @@
          // state, but we want to queue a frame so we just fake the damage to
          // make sure queue_frame won't be skipped because of no damage
          let allow_partial_update = !self.reset_pending && !self.surface.commit_pending();
@@ -3083,7 +3548,7 @@ destination on a turned output in 64 bits.
  
          let (current_size, output_scale, output_transform) = (&self.output_mode_source)
              .try_into()
-@@ -2376,8 +2387,10 @@
+@@ -2376,8 +2436,10 @@
          };
  
          // if the update only contains a cursor position update, skip it for vrr
@@ -3094,7 +3559,7 @@ destination on a turned output in 64 bits.
              && next_frame_state.planes.iter().all(|(plane, state)| {
                  state.skip
                      || (self.planes.cursor.iter().any(|p| *plane == p.handle)
-@@ -2400,6 +2413,7 @@
+@@ -2400,6 +2462,7 @@
                  PreparedFrameKind::Full
              },
              frame: next_frame_state,
@@ -3102,7 +3567,118 @@ destination on a turned output in 64 bits.
          };
          let frame_reference: RenderFrameResult<'a, A::Buffer, F::Framebuffer, E> = RenderFrameResult {
              is_empty: next_frame.is_empty(),
-@@ -2745,6 +2759,22 @@
+@@ -2439,8 +2502,36 @@
+     /// `user_data` can be used to attach some data to a specific buffer and later retrieved with [`DrmCompositor::frame_submitted`]
+     #[profiling::function]
+     pub fn queue_frame(&mut self, user_data: U) -> FrameResult<(), A, F> {
+-        if !self.surface.is_active() {
+-            return Err(FrameErrorType::<A, F>::DrmError(DrmError::DeviceInactive));
++        self.queue_frame_inner(user_data, QueueMode::AllowDeferred)
++            .map(drop)
++    }
++
++    /// Submit the rendered frame immediately, returning the request accepted by KMS.
++    ///
++    /// An inactive device returns an error even if busy. On an active device,
++    /// returns `Ok(None)` if another frame is pending or queued. In that case the
++    /// rendered frame remains available and `user_data` is dropped. No frame is queued.
++    /// After `Ok(Some(_))`, call [`Self::frame_submitted`] once on the matching flip event.
++    ///
++    /// With `request_async`, a compatible primary framebuffer change may tear. Only
++    /// request this when the content permits tearing. Unsupported updates fall back
++    /// to ordinary submission of the same frame.
++    pub fn submit_frame(
++        &mut self,
++        user_data: U,
++        request_async: bool,
++    ) -> FrameResult<Option<FrameSubmission>, A, F> {
++        self.queue_frame_inner(user_data, QueueMode::Immediate { request_async })
++    }
++
++    fn queue_frame_inner(
++        &mut self,
++        user_data: U,
++        mode: QueueMode,
++    ) -> FrameResult<Option<FrameSubmission>, A, F> {
++        let busy = self.pending_frame.is_some() || self.queued_frame.is_some();
++        if !mode.can_queue(self.surface.is_active(), busy)? {
++            return Ok(None);
+         }
+
+         let prepared_frame = self.next_frame.take().ok_or(FrameErrorType::<A, F>::EmptyFrame)?;
+@@ -2466,9 +2557,11 @@
+             user_data,
+         });
+         if self.pending_frame.is_none() {
+-            self.submit()?;
++            let request_async = matches!(mode, QueueMode::Immediate { request_async: true });
++            self.submit(request_async).map(Some)
++        } else {
++            Ok(None)
+         }
+-        Ok(())
+     }
+
+     /// Commits the current frame for scan-out.
+@@ -2538,7 +2631,7 @@
+     }
+
+     #[profiling::function]
+-    fn submit(&mut self) -> FrameResult<(), A, F> {
++    fn submit(&mut self, request_async: bool) -> FrameResult<FrameSubmission, A, F> {
+         let QueuedFrame {
+             mut prepared_frame,
+             user_data,
+@@ -2549,10 +2642,21 @@
+             prepared_frame
+                 .frame
+                 .commit(&self.surface, self.supports_fencing, allow_partial_update, true)
++                .map(|()| FrameSubmission::Modeset)
+         } else {
+-            prepared_frame
+-                .frame
+-                .page_flip(&self.surface, self.supports_fencing, allow_partial_update, true)
++            let request_async = request_async
++                && allow_partial_update
++                && !self.reset_pending
++                && !prepared_frame.crtc_change
++                && prepared_frame
++                    .frame
++                    .can_flip_async(&self.current_frame, self.surface.plane());
++            prepared_frame.frame.page_flip(
++                &self.surface,
++                self.supports_fencing,
++                allow_partial_update,
++                request_async,
++            )
+         };
+
+         let res = self.handle_flip(&prepared_frame, flip);
+@@ -2567,11 +2671,11 @@
+         res
+     }
+
+-    fn handle_flip(
++    fn handle_flip<T>(
+         &mut self,
+         prepared_frame: &PreparedFrame<A, F>,
+-        flip: Result<(), crate::backend::drm::error::Error>,
+-    ) -> FrameResult<(), A, F> {
++        flip: Result<T, DrmError>,
++    ) -> FrameResult<T, A, F> {
+         match flip {
+             Ok(_) => {
+                 if prepared_frame.kind == PreparedFrameKind::Full {
+@@ -2619,7 +2723,7 @@
+         if let Some(PendingFrame { mut frame, user_data }) = self.pending_frame.take() {
+             std::mem::swap(&mut frame, &mut self.current_frame);
+             if self.queued_frame.is_some() {
+-                self.submit()?;
++                self.submit(false)?;
+             }
+             Ok(Some(user_data))
+         } else {
+@@ -2745,6 +2849,22 @@
          self.surface.use_vrr(vrr).map_err(FrameError::DrmError)
      }
  
@@ -3125,7 +3701,7 @@ destination on a turned output in 64 bits.
      /// Set the [`DebugFlags`] to use
      ///
      /// Note: This will reset the primary plane swapchain if
-@@ -3558,7 +3588,8 @@
+@@ -3558,7 +3678,8 @@
              element_fb_cache.get(&element_cache_key).unwrap()?;
  
          let src = element.src();
@@ -3135,7 +3711,7 @@ destination on a turned output in 64 bits.
          // the output transform we are passed is already inverted to represent CW rotation (this is done to match what the
          // renderer is doing), but drm and the elements actually use/expect CCW rotation. to solve this we just invert
          // the transform again here.
-@@ -4193,6 +4224,27 @@
+@@ -4193,6 +4314,27 @@
      }
  }
  
@@ -3163,7 +3739,7 @@ destination on a turned output in 64 bits.
  #[profiling::function]
  fn copy_element_to_cursor_bo<R, E>(
      renderer: &mut R,
-@@ -4443,3 +4495,132 @@
+@@ -4443,3 +4585,284 @@
      is_send::<DrmCompositor<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>>(
      );
  }
@@ -3185,6 +3761,158 @@ destination on a turned output in 64 bits.
 +
 +    fn rect([x, y, w, h]: [i32; 4]) -> Rectangle<i32, Physical> {
 +        Rectangle::new((x, y).into(), (w, h).into())
++    }
++
++    mod async_flip {
++        use super::*;
++        use crate::backend::drm::device::PlaneClaimStorage;
++        use drm::control::from_u32;
++
++        #[test]
++        fn ordinary_queue_can_defer_but_immediate_submission_never_consumes_a_busy_frame() {
++            for mode in [
++                QueueMode::AllowDeferred,
++                QueueMode::Immediate { request_async: false },
++                QueueMode::Immediate { request_async: true },
++            ] {
++                for busy in [true, false] {
++                    assert!(matches!(
++                        mode.can_queue(false, busy),
++                        Err(DrmError::DeviceInactive)
++                    ));
++                }
++                assert!(mode.can_queue(true, false).unwrap());
++                assert_eq!(
++                    mode.can_queue(true, true).unwrap(),
++                    matches!(mode, QueueMode::AllowDeferred)
++                );
++            }
++        }
++
++        struct TestBuffer;
++
++        impl Buffer for TestBuffer {
++            fn size(&self) -> Size<i32, BufferCoords> {
++                (8, 8).into()
++            }
++            fn format(&self) -> DrmFormat {
++                DrmFormat {
++                    code: DrmFourcc::Xrgb8888,
++                    modifier: DrmModifier::Linear,
++                }
++            }
++        }
++
++        impl Allocator for TestBuffer {
++            type Buffer = Self;
++            type Error = std::convert::Infallible;
++            fn create_buffer(
++                &mut self,
++                _: u32,
++                _: u32,
++                _: DrmFourcc,
++                _: &[DrmModifier],
++            ) -> Result<Self, Self::Error> {
++                Ok(Self)
++            }
++        }
++
++        struct Fb(framebuffer::Handle);
++        impl AsRef<framebuffer::Handle> for Fb {
++            fn as_ref(&self) -> &framebuffer::Handle {
++                &self.0
++            }
++        }
++        impl Framebuffer for Fb {
++            fn format(&self) -> DrmFormat {
++                TestBuffer.format()
++            }
++        }
++
++        fn frame(primary: plane::Handle, fb: u32) -> FrameState<TestBuffer, Fb> {
++            let mut chain = Swapchain::new(TestBuffer, 8, 8, DrmFourcc::Xrgb8888, vec![]);
++            let config = PlaneConfig {
++                properties: PlaneProperties {
++                    src: Rectangle::from_size(TestBuffer.size()).to_f64(),
++                    dst: rect([0, 0, 8, 8]),
++                    transform: Transform::Normal,
++                    alpha: 1.0,
++                    format: TestBuffer.format(),
++                },
++                buffer: DrmScanoutBuffer {
++                    buffer: ScanoutBuffer::Swapchain(Arc::new(chain.acquire().unwrap().unwrap())),
++                    fb: CachedDrmFramebuffer::new(DrmFramebuffer::Exporter(Fb(from_u32(fb).unwrap()))),
++                },
++                plane_claim: PlaneClaimStorage::default()
++                    .claim(primary, from_u32(2).unwrap())
++                    .unwrap(),
++                damage_clips: None,
++                sync: None,
++            };
++            let mut planes = SmallVec::new();
++            planes.push((
++                primary,
++                PlaneState {
++                    skip: false,
++                    config: Some(config),
++                    ..Default::default()
++                },
++            ));
++            planes.push((from_u32(3).unwrap(), PlaneState::default()));
++            FrameState { planes }
++        }
++
++        #[test]
++        fn async_rejects_switching_scanout_elements_and_moving_a_skipped_cursor() {
++            let primary = from_u32(1).unwrap();
++            let mut current = frame(primary, 10);
++            let mut next = frame(primary, 11);
++            let element = PlaneElementState {
++                id: Id::new(),
++                commit: CommitCounter::default(),
++                z_index: 0,
++                cursor_size: None,
++            };
++            next.planes[0].1.element_state = Some(element.clone());
++            assert!(!next.can_flip_async(&current, primary));
++            current.planes[0].1.element_state = Some(element);
++            assert!(next.can_flip_async(&current, primary));
++            next.planes[0].1.element_state.as_mut().unwrap().id = Id::new();
++            assert!(!next.can_flip_async(&current, primary));
++            next.planes[0].1.element_state = current.planes[0].1.element_state.clone();
++            let cursor = from_u32(3).unwrap();
++            let cursor_frame = frame(cursor, 12);
++            current.planes[1].1.config = cursor_frame.planes[0].1.config.clone();
++            next.planes[1].1.config = current.planes[1].1.config.clone();
++            assert!(next.can_flip_async(&current, primary));
++            next.planes[1].1.config.as_mut().unwrap().properties.dst.loc.x += 1;
++            assert!(!next.can_flip_async(&current, primary));
++        }
++
++        #[test]
++        fn only_a_new_primary_fb_in_an_unchanged_configuration_qualifies() {
++            let primary = from_u32(1).unwrap();
++            let current = frame(primary, 10);
++            let mut next = frame(primary, 11);
++            assert!(next.can_flip_async(&current, primary));
++            assert!(!current.can_flip_async(&current, primary));
++            next.planes[1].1.skip = false;
++            assert!(!next.can_flip_async(&current, primary));
++            next.planes[0].1.skip = true;
++            assert!(!next.can_flip_async(&current, primary));
++            next.planes[1].1.skip = true;
++            assert!(!next.can_flip_async(&current, primary));
++            next.planes[0].1.skip = false;
++            let config = next.planes[0].1.config.as_mut().unwrap();
++            config.properties.dst.loc.x += 1;
++            assert!(!next.can_flip_async(&current, primary));
++            let config = next.planes[0].1.config.as_mut().unwrap();
++            config.properties.dst.loc.x -= 1;
++            config.properties.format.modifier = DrmModifier::Invalid;
++            assert!(!next.can_flip_async(&current, primary));
++            next.planes[0].1.config = None;
++            assert!(!next.can_flip_async(&current, primary));
++        }
 +    }
 +
 +    /// An element on a 1920x1080 output is where the transform puts it, by hand
