@@ -90,10 +90,11 @@ impl Negotiation {
         self.xdg || self.kde.is_some()
     }
 
-    /// What `kde` should have been told last when the window is decorated in `mode`: what
-    /// its client asked for last when that is `mode` (KDE's "none" kept as asked), else
-    /// `mode`. The client's last request counts: KDE's protocol has it acknowledge a mode it
-    /// was told with the same request as a wish of its own.
+    /// What `kde` should have been told last when the window is decorated in `mode` and the
+    /// preference is forced, or was until now: what its client asked for last when that is
+    /// `mode` (KDE's "none" kept as asked), else `mode`. The client's last request counts: a
+    /// client told a mode may answer with a request (KDE's protocol lets it ask again for
+    /// another), which kokeWM cannot tell from a wish of its own.
     fn kde_target(&self, mode: Mode) -> KdeMode {
         self.kde_requested
             .filter(|asked| mode_of_kde(*asked) == mode)
@@ -184,9 +185,11 @@ impl KdeDecorationHandler for State {
     /// "none" is a wish for client-side decorations that the client does not draw).
     ///
     /// A forced preference (`[decoration] force`) breaks KDE's convention of acknowledging
-    /// the mode asked for: the client is told the forced mode instead, and only when it was
-    /// not told it already, since a client that asks back whenever it is told another mode
-    /// (GTK 3 does) would otherwise loop. The wish is kept for when the force goes.
+    /// the mode asked for with the same mode: the client is told the mode it is decorated
+    /// in instead ([`Negotiation::kde_target`]), and only when it was not told it already.
+    /// KDE's protocol lets a client told a mode ask again for another, and leaves the loop
+    /// to the server to prevent: GTK 3 asks back whenever it is told a mode it did not ask
+    /// for. The wish is kept for when the force goes.
     fn request_mode(
         &mut self,
         surface: &WlSurface,
@@ -244,6 +247,14 @@ impl State {
         }
     }
 
+    /// Decides again who decorates window `id` after a reload of `[decoration]`; the
+    /// preference `was_forced` before it.
+    fn reconfigure_window(&mut self, id: WindowId, was_forced: bool) {
+        if let Some(surface) = self.toplevel_surface(id) {
+            self.renegotiate_after(&surface, false, was_forced);
+        }
+    }
+
     fn toplevel_surface(&self, id: WindowId) -> Option<WlSurface> {
         self.windows
             .get(id)
@@ -252,23 +263,36 @@ impl State {
     }
 
     /// Decides again who decorates `surface` and tells its client what changed: KDE's
-    /// decoration what it was not told yet (the new mode, or the mode its client asked for,
-    /// which was acknowledged, while the preference is not forced), and the toplevel a
-    /// configure once it had its initial one. A client that `asked` is answered with a
-    /// configure even if nothing changed, as xdg-decoration requires; the initial configure
-    /// answers what came before it.
+    /// decoration the new mode while its client states no wish (its requests were
+    /// acknowledged), and the toplevel a configure once it had its initial one. A client
+    /// that `asked` is answered with a configure even if nothing changed, as xdg-decoration
+    /// requires; the initial configure answers what came before it.
     fn renegotiate(&mut self, surface: &WlSurface, asked: bool) {
+        self.renegotiate_after(surface, asked, false);
+    }
+
+    /// [`Self::renegotiate`], the preference having been forced until now if `was_forced`.
+    /// While the preference is forced, and when the force goes, KDE's decoration is told
+    /// what it was not told yet even if its client stated a wish ([`Negotiation::kde_target`]).
+    /// A maximized or snapped window whose mode changes is asked, in the same configure,
+    /// for what the new decoration leaves inside the frame it is held to.
+    fn renegotiate_after(&mut self, surface: &WlSurface, asked: bool, was_forced: bool) {
         let preference = self.decoration_preference();
+        let resync = preference.forced || was_forced;
         let (mode, supported, tell_kde) = negotiation(surface, |n| {
             let mode = decor::negotiate(n.supported(), n.wish, n.chosen, preference);
             if mode == Mode::Server {
                 n.withdrawal = Withdrawal::None;
             }
-            let target = n.kde_target(mode);
+            let target = if resync {
+                n.kde_target(mode)
+            } else {
+                kde_mode(mode)
+            };
             let tell = n
                 .kde
                 .as_ref()
-                .filter(|_| n.kde_sent != Some(target))
+                .filter(|_| (resync || n.wish.is_none()) && n.kde_sent != Some(target))
                 .and_then(|kde| kde.upgrade().ok())
                 .map(|kde| (kde, target));
             if tell.is_some() {
@@ -300,12 +324,9 @@ impl State {
         });
         if changed
             && toplevel.is_initial_configure_sent()
-            && self.windows.mode(id) == Some(WindowMode::Maximized)
-            && let Some(area) = self.maximized_area(id)
+            && let Some(frame) = self.held_frame(id)
         {
-            // A maximized frame keeps filling the area it is maximized in: the client is
-            // asked for what the new decoration leaves inside it.
-            let inside = self.client_size(&window, area.size());
+            let inside = self.client_size(&window, frame.size());
             toplevel.with_pending_state(|state| state.size = Some(inside));
         }
         if toplevel.is_initial_configure_sent() && (changed || asked) {
@@ -337,7 +358,7 @@ impl State {
         if self.config().decoration != *previous {
             let ids: Vec<WindowId> = self.windows.iter().map(|(id, _)| id).collect();
             for id in ids {
-                self.renegotiate_window(id);
+                self.reconfigure_window(id, previous.force);
             }
         }
     }

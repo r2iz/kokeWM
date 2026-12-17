@@ -9,6 +9,7 @@ use koke_policy::contract::{ChangeReason, Event};
 use wayland_client::backend::WaylandError;
 use wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1;
 
+use crate::app::arrange::Batch;
 use crate::app::focus::{FocusTarget, Hit};
 use crate::app::policy::bridge::{Effect, Placement};
 use crate::app::ui::emergency;
@@ -1224,6 +1225,8 @@ fn configured(dir: &std::path::Path, text: &str) -> Fixture {
 
 const FORCED_SERVER: &str = "[decoration]\npreferred = \"server\"\nforce = true\n";
 
+const FORCED_CLIENT: &str = "[decoration]\npreferred = \"client\"\nforce = true\n";
+
 /// Writes `text` as the configuration in `dir` and reloads it.
 fn reload(fixture: &mut Fixture, client: &mut TestClient, dir: &std::path::Path, text: &str) {
     std::fs::write(dir.join(CONFIG_FILE), text).expect("written");
@@ -1403,8 +1406,8 @@ fn a_reload_of_the_forced_preference_keeps_a_maximized_frame_in_the_usable_area(
         (1280 - 6, 800 - 31),
         "the first configure asks for the size inside the decoration"
     );
-    let asked = take_every_configure(&mut fixture, &mut client, toplevel);
-    assert_eq!(asked, (1280 - 6, 800 - 31));
+    let asked = settle(&mut fixture, &mut client, toplevel);
+    assert_eq!(asked, Some((1280 - 6, 800 - 31)));
     assert_eq!(front_frame(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
     assert_eq!(front_scene(&fixture), (Point::new(3.0, 28.0), true));
 
@@ -1413,27 +1416,34 @@ fn a_reload_of_the_forced_preference_keeps_a_maximized_frame_in_the_usable_area(
         client.last_configure(toplevel).expect("a configure").size,
         (1280, 800)
     );
-    let asked = take_every_configure(&mut fixture, &mut client, toplevel);
-    assert_eq!(asked, (1280, 800));
+    let asked = settle(&mut fixture, &mut client, toplevel);
+    assert_eq!(asked, Some((1280, 800)));
     assert_eq!(front_frame(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
 }
 
-/// Takes the size of each configure as it comes until none is left to take; the last size.
-fn take_every_configure(
+/// Takes each configure as it comes, at the size it asks for (a buffer of the client's
+/// own size when it leaves the size to the client), until none is left; at most four. The
+/// last size asked for, if any.
+fn settle(
     fixture: &mut Fixture,
     client: &mut TestClient,
     toplevel: ClientToplevel,
-) -> (i32, i32) {
+) -> Option<(i32, i32)> {
     let mut asked = None;
     for _ in 0..4 {
         if !client.is_configured(toplevel) {
             break;
         }
         let size = client.last_configure(toplevel).expect("a configure").size;
-        take_size(fixture, client, toplevel, size);
+        if size.0 > 0 && size.1 > 0 {
+            take_size(fixture, client, toplevel, size);
+        } else {
+            take_configure(fixture, client, toplevel);
+        }
         asked = Some(size);
     }
-    asked.expect("configured")
+    assert!(!client.is_configured(toplevel), "the configures settle");
+    asked
 }
 
 /// A reload while a maximize waits for its client asks for the maximized size inside the new
@@ -1458,15 +1468,18 @@ fn a_reload_while_a_maximize_waits_asks_for_the_maximized_size() {
     let asked = client.last_configure(toplevel).expect("a configure");
     assert!(asked.maximized);
     assert_eq!(asked.size, (1280 - 6, 800 - 31));
-    take_every_configure(&mut fixture, &mut client, toplevel);
+    settle(&mut fixture, &mut client, toplevel);
     assert_eq!(front_frame(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
     assert_eq!(front_scene(&fixture), (Point::new(3.0, 28.0), true));
 }
 
-/// A client with both decorations: KDE's is told the mode the window is decorated in, not
-/// a request of its own that the xdg wish overrode.
+/// A client with both decorations, KDE's asking for none and xdg's for server-side ones:
+/// while the preference is not forced, KDE's is told nothing past the acknowledgement of
+/// its request (as before `force`); forced client-side, the window loses its frame and KDE's
+/// "none" stands; when the force goes, the frame comes back and KDE's is told the mode the
+/// window is decorated in.
 #[test]
-fn a_kde_decoration_is_told_the_mode_its_window_is_decorated_in() {
+fn a_kde_decoration_is_told_the_mode_its_window_is_decorated_in_when_the_force_goes() {
     let dir = tempfile::tempdir().expect("a directory");
     let mut fixture = configured(dir.path(), "");
     let mut client = fixture.connect().expect("a client");
@@ -1478,17 +1491,236 @@ fn a_kde_decoration_is_told_the_mode_its_window_is_decorated_in() {
         .decorate(toplevel, Some(DecorationMode::Server))
         .expect("an xdg decoration");
     map(&mut fixture, &mut client, toplevel);
-    assert_eq!(front_frame(&fixture), decorated_frame());
-
-    reload(&mut fixture, &mut client, dir.path(), FORCED_SERVER);
-    reload(&mut fixture, &mut client, dir.path(), "");
-    while client.is_configured(toplevel) {
-        take_configure(&mut fixture, &mut client, toplevel);
-    }
-
+    settle(&mut fixture, &mut client, toplevel);
     assert_eq!(front_frame(&fixture), decorated_frame());
     assert_eq!(
-        client.kde_modes(toplevel).last(),
-        Some(&KdeDecorationMode::Server)
+        client.kde_modes(toplevel),
+        [KdeDecorationMode::Client, KdeDecorationMode::None],
+        "no word past the acknowledgement while nothing is forced"
     );
+
+    reload(&mut fixture, &mut client, dir.path(), FORCED_CLIENT);
+    settle(&mut fixture, &mut client, toplevel);
+    assert_eq!(front_frame(&fixture), own_frame());
+    assert_eq!(
+        client.kde_modes(toplevel),
+        [KdeDecorationMode::Client, KdeDecorationMode::None],
+        "its none is client-side already"
+    );
+
+    reload(&mut fixture, &mut client, dir.path(), "");
+    settle(&mut fixture, &mut client, toplevel);
+    assert_eq!(front_frame(&fixture), decorated_frame());
+    assert_eq!(
+        client.kde_modes(toplevel),
+        [
+            KdeDecorationMode::Client,
+            KdeDecorationMode::None,
+            KdeDecorationMode::Server
+        ]
+    );
+}
+
+/// The left half of the 1280x800 output.
+fn left_half() -> Rect<f64, GlobalLogical> {
+    rect(0.0, 0.0, 640.0, 800.0)
+}
+
+/// Snaps the only window to the left half (`app::arrange::snap_to`, as a move's drop in a
+/// snap zone does), without taking the configure.
+fn snap_left(fixture: &mut Fixture) {
+    let id = only_window(fixture);
+    let restore = fixture.state().windows().rect(id).expect("a rect");
+    let state = fixture.state_mut();
+    let mut batch = Batch::default();
+    state.snap_to(
+        id,
+        left_half(),
+        rect(0.0, 0.0, 1280.0, 800.0),
+        restore,
+        &mut batch,
+    );
+    state.commit_batch(batch);
+}
+
+/// A snapped window keeps filling its snap when a reload forces the decoration either way:
+/// the configure that switches the mode asks for what the new decoration leaves inside the
+/// snap, and the window stays tiled.
+#[test]
+fn a_reload_of_the_forced_preference_keeps_a_snapped_frame_in_its_snap() {
+    for (wish, forced, inside_before, inside_after, decorated) in [
+        (
+            DecorationMode::Client,
+            FORCED_SERVER,
+            (640, 800),
+            (634, 769),
+            true,
+        ),
+        (
+            DecorationMode::Server,
+            FORCED_CLIENT,
+            (634, 769),
+            (640, 800),
+            false,
+        ),
+    ] {
+        let dir = tempfile::tempdir().expect("a directory");
+        let mut fixture = configured(dir.path(), "");
+        let mut client = fixture.connect().expect("a client");
+        let toplevel = map_decorated(&mut fixture, &mut client, Some(wish));
+        snap_left(&mut fixture);
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        assert_eq!(
+            settle(&mut fixture, &mut client, toplevel),
+            Some(inside_before),
+            "{wish:?}"
+        );
+        assert_eq!(front_frame(&fixture), left_half(), "{wish:?}");
+
+        reload(&mut fixture, &mut client, dir.path(), forced);
+        assert_eq!(
+            client.last_configure(toplevel).expect("a configure").size,
+            inside_after,
+            "{wish:?}: the first configure"
+        );
+        assert_eq!(
+            client.tiled(toplevel),
+            [true, false, true, true],
+            "{wish:?}"
+        );
+        settle(&mut fixture, &mut client, toplevel);
+        assert_eq!(front_frame(&fixture), left_half(), "{wish:?}");
+        assert_eq!(front_scene(&fixture).1, decorated, "{wish:?}");
+    }
+}
+
+/// A reload before the client took its snap asks for the snap less the new decoration.
+#[test]
+fn a_reload_while_a_snap_waits_asks_for_the_snap_inside_the_new_decoration() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut fixture = configured(dir.path(), "");
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = map_decorated(&mut fixture, &mut client, Some(DecorationMode::Client));
+    snap_left(&mut fixture);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(
+        client.last_configure(toplevel).expect("a configure").size,
+        (640, 800)
+    );
+
+    reload(&mut fixture, &mut client, dir.path(), FORCED_SERVER);
+    assert_eq!(
+        client.last_configure(toplevel).expect("a configure").size,
+        (634, 769)
+    );
+    settle(&mut fixture, &mut client, toplevel);
+    assert_eq!(front_frame(&fixture), left_half());
+    assert_eq!(front_scene(&fixture), (Point::new(3.0, 28.0), true));
+}
+
+/// A reload that keeps forcing but changes the mode switches the window over.
+#[test]
+fn a_reload_from_one_forced_mode_to_the_other_switches_the_window() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut fixture = configured(dir.path(), FORCED_SERVER);
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = map_decorated(&mut fixture, &mut client, Some(DecorationMode::Server));
+    assert_eq!(front_frame(&fixture), decorated_frame());
+
+    reload(&mut fixture, &mut client, dir.path(), FORCED_CLIENT);
+    settle(&mut fixture, &mut client, toplevel);
+
+    assert_eq!(
+        client.decoration_modes(toplevel),
+        [DecorationMode::Server, DecorationMode::Client]
+    );
+    assert_eq!(front_frame(&fixture), own_frame());
+}
+
+/// Under a forced preference, a KDE client that changes its request is told nothing new:
+/// it was told the mode it is decorated in. When the force goes, it is told its last
+/// request.
+#[test]
+fn a_kde_client_that_changes_its_request_under_force_is_told_nothing_new() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut fixture = configured(dir.path(), FORCED_SERVER);
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = map_kde(&mut fixture, &mut client, Some(KdeDecorationMode::Client));
+
+    for request in [
+        KdeDecorationMode::None,
+        KdeDecorationMode::Server,
+        KdeDecorationMode::Client,
+    ] {
+        client.kde_request(toplevel, request).expect("asked");
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        assert_eq!(
+            client.kde_modes(toplevel),
+            [KdeDecorationMode::Server],
+            "{request:?}"
+        );
+        assert_eq!(front_frame(&fixture), decorated_frame(), "{request:?}");
+    }
+
+    reload(&mut fixture, &mut client, dir.path(), "");
+    settle(&mut fixture, &mut client, toplevel);
+    assert_eq!(
+        client.kde_modes(toplevel),
+        [KdeDecorationMode::Server, KdeDecorationMode::Client]
+    );
+    assert_eq!(front_frame(&fixture), own_frame());
+}
+
+/// A client that destroys its xdg decoration under a forced preference decorates itself
+/// from its next commit: it speaks no decoration protocol for the window any more.
+#[test]
+fn a_destroyed_xdg_decoration_under_force_leaves_the_window_to_its_client() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut fixture = configured(dir.path(), FORCED_SERVER);
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = map_decorated(&mut fixture, &mut client, Some(DecorationMode::Client));
+    assert_eq!(front_frame(&fixture), decorated_frame());
+
+    client.destroy_decoration(toplevel).expect("destroyed");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    client.commit(toplevel).expect("a commit");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(front_frame(&fixture), own_frame());
+
+    settle(&mut fixture, &mut client, toplevel);
+    assert_eq!(front_frame(&fixture), own_frame());
+}
+
+/// A fullscreen window is not decorated when a reload forces server-side decorations; it
+/// is when it leaves fullscreen, back in the frame it had (`app::arrange`'s restore).
+#[test]
+fn a_reload_while_fullscreen_decorates_the_window_when_it_leaves_fullscreen() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut fixture = configured(dir.path(), "");
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = map_decorated(&mut fixture, &mut client, Some(DecorationMode::Client));
+    let id = only_window(&fixture);
+    fixture
+        .state_mut()
+        .apply_effect(Effect::Wm(WmOp::SetMode(id, WindowMode::Fullscreen)));
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    settle(&mut fixture, &mut client, toplevel);
+    assert_eq!(front_frame(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
+
+    reload(&mut fixture, &mut client, dir.path(), FORCED_SERVER);
+    settle(&mut fixture, &mut client, toplevel);
+    assert_eq!(front_frame(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
+    assert!(!front_scene(&fixture).1, "no decoration while fullscreen");
+
+    fixture
+        .state_mut()
+        .apply_effect(Effect::Wm(WmOp::SetMode(id, WindowMode::Normal)));
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(
+        settle(&mut fixture, &mut client, toplevel),
+        Some((64 - 6, 48 - 31)),
+        "the frame it had before fullscreen, less the decoration"
+    );
+    assert_eq!(front_frame(&fixture).size(), own_frame().size());
+    assert!(front_scene(&fixture).1);
 }

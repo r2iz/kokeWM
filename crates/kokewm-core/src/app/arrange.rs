@@ -567,11 +567,20 @@ impl State {
         self.fail_hidden_window_shots();
     }
 
-    /// The frame a maximized window `id` fills: where a batch that waits for its client
-    /// puts it, else its output's usable area.
-    pub(super) fn maximized_area(&self, id: WindowId) -> Option<Rect<f64, GlobalLogical>> {
-        self.held_place(id)
-            .or_else(|| self.output_area_of(id, None))
+    /// The frame the window manager holds window `id` to, whatever its client draws: where
+    /// a batch that waits for its client puts it, else, maximized, its output's usable area,
+    /// or, snapped, where it is. `None` for a window at its own size (or fullscreen, which is
+    /// never decorated).
+    pub(super) fn held_frame(&self, id: WindowId) -> Option<Rect<f64, GlobalLogical>> {
+        match self.windows.mode(id)? {
+            WindowMode::Maximized => self
+                .held_place(id)
+                .or_else(|| self.output_area_of(id, None)),
+            WindowMode::Normal if self.windows.is_snapped(id) => {
+                self.held_place(id).or_else(|| self.windows.rect(id))
+            }
+            WindowMode::Normal | WindowMode::Fullscreen => None,
+        }
     }
 
     /// The place the batches hold for window `id` until it takes a new size, the one that
