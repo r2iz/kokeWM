@@ -4,11 +4,15 @@
 
 use koke_ui::{Action, Edges, Hit, NodeId, Role};
 
-use super::{DecorationButton, Edge, Insets, Mode, Part, negotiate};
+use super::{DecorationButton, Edge, Insets, Mode, Part, Preference, negotiate};
 
 #[test]
 fn the_clients_wish_wins_then_the_policys_choice_then_the_preference() {
     use Mode::{Client, Server};
+    let preferred = |mode| Preference {
+        mode,
+        forced: false,
+    };
     // (supported, wish, chosen, preferred, mode)
     let table = [
         (true, None, None, Client, Client),
@@ -20,11 +24,36 @@ fn the_clients_wish_wins_then_the_policys_choice_then_the_preference() {
         (false, Some(Server), Some(Server), Server, Client),
         (false, None, None, Server, Client),
     ];
-    for (supported, wish, chosen, preferred, mode) in table {
+    for (supported, wish, chosen, mode_preferred, mode) in table {
         assert_eq!(
-            negotiate(supported, wish, chosen, preferred),
+            negotiate(supported, wish, chosen, preferred(mode_preferred)),
             mode,
-            "supported {supported}, wish {wish:?}, chosen {chosen:?}, preferred {preferred:?}"
+            "supported {supported}, wish {wish:?}, chosen {chosen:?}, preferred {mode_preferred:?}"
+        );
+    }
+}
+
+/// `[decoration] force`: the preference wins over the client's wish and the policy's
+/// choice, for a client that speaks a decoration protocol; one that speaks none still
+/// decorates itself.
+#[test]
+fn a_forced_preference_wins_over_the_wish_and_the_choice() {
+    use Mode::{Client, Server};
+    let forced = |mode| Preference { mode, forced: true };
+    // (supported, wish, chosen, forced, mode)
+    let table = [
+        (true, Some(Client), Some(Client), Server, Server),
+        (true, None, Some(Client), Server, Server),
+        (true, Some(Server), Some(Server), Client, Client),
+        (true, None, None, Server, Server),
+        (false, Some(Server), Some(Server), Server, Client),
+        (false, None, None, Server, Client),
+    ];
+    for (supported, wish, chosen, mode_forced, mode) in table {
+        assert_eq!(
+            negotiate(supported, wish, chosen, forced(mode_forced)),
+            mode,
+            "supported {supported}, wish {wish:?}, chosen {chosen:?}, forced {mode_forced:?}"
         );
     }
 }

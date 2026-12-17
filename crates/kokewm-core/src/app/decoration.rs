@@ -55,7 +55,7 @@ use super::transitions::TransitionTarget;
 use crate::app::ui::emergency;
 use crate::app::ui::paint::frames::UiMotions;
 use crate::config;
-use crate::decor::{self, DecorationButton, Edge, Insets, Mode, Part};
+use crate::decor::{self, DecorationButton, Edge, Insets, Mode, Part, Preference};
 use crate::elements::layer::{ClientClip, client_geometry};
 use crate::elements::scene::{SceneDecoration, tree_origin_at};
 use crate::geom_bridge::rect_from_smithay;
@@ -76,6 +76,9 @@ struct Negotiation {
     kde: Option<Weak<OrgKdeKwinServerDecoration>>,
     /// The mode last sent on `kde`.
     kde_sent: Option<KdeMode>,
+    /// The mode the client last asked for on `kde`, as asked (KDE's "none" kept apart from
+    /// client-side).
+    kde_requested: Option<KdeMode>,
     /// What the client asked for.
     wish: Option<Mode>,
     /// What the policy chose when it placed the window.
@@ -85,6 +88,16 @@ struct Negotiation {
 impl Negotiation {
     fn supported(&self) -> bool {
         self.xdg || self.kde.is_some()
+    }
+
+    /// What `kde` should have been told last when the window is decorated in `mode`: what
+    /// its client asked for last when that is `mode` (KDE's "none" kept as asked), else
+    /// `mode`. The client's last request counts: KDE's protocol has it acknowledge a mode it
+    /// was told with the same request as a wish of its own.
+    fn kde_target(&self, mode: Mode) -> KdeMode {
+        self.kde_requested
+            .filter(|asked| mode_of_kde(*asked) == mode)
+            .unwrap_or_else(|| kde_mode(mode))
     }
 }
 
@@ -156,10 +169,10 @@ impl KdeDecorationHandler for State {
 
     /// Tells the new decoration the surface's mode at once, as the protocol has it.
     fn new_decoration(&mut self, surface: &WlSurface, decoration: &OrgKdeKwinServerDecoration) {
-        let preferred = self.preferred_decoration();
+        let preference = self.decoration_preference();
         let mode = negotiation(surface, |n| {
             n.kde = Some(decoration.downgrade());
-            let mode = kde_mode(decor::negotiate(true, n.wish, n.chosen, preferred));
+            let mode = kde_mode(decor::negotiate(true, n.wish, n.chosen, preference));
             n.kde_sent = Some(mode);
             mode
         });
@@ -169,6 +182,11 @@ impl KdeDecorationHandler for State {
 
     /// Acknowledges the mode asked for, which the client's wish makes the surface's (KDE's
     /// "none" is a wish for client-side decorations that the client does not draw).
+    ///
+    /// A forced preference (`[decoration] force`) breaks KDE's convention of acknowledging
+    /// the mode asked for: the client is told the forced mode instead, and only when it was
+    /// not told it already, since a client that asks back whenever it is told another mode
+    /// (GTK 3 does) would otherwise loop. The wish is kept for when the force goes.
     fn request_mode(
         &mut self,
         surface: &WlSurface,
@@ -178,14 +196,22 @@ impl KdeDecorationHandler for State {
         let WEnum::Value(mode) = mode else {
             return;
         };
-        negotiation(surface, |n| {
-            n.wish = Some(match mode {
-                KdeMode::Server => Mode::Server,
-                _ => Mode::Client,
-            });
-            n.kde_sent = Some(mode);
+        let preference = self.decoration_preference();
+        let answer = negotiation(surface, |n| {
+            n.wish = Some(mode_of_kde(mode));
+            n.kde_requested = Some(mode);
+            let answer = if preference.forced {
+                n.kde_target(decor::negotiate(true, n.wish, n.chosen, preference))
+            } else {
+                mode
+            };
+            let told = preference.forced && n.kde_sent == Some(answer);
+            n.kde_sent = Some(answer);
+            (!told).then_some(answer)
         });
-        decoration.mode(mode);
+        if let Some(answer) = answer {
+            decoration.mode(answer);
+        }
         self.renegotiate(surface, false);
     }
 
@@ -193,6 +219,7 @@ impl KdeDecorationHandler for State {
         negotiation(surface, |n| {
             n.kde = None;
             n.kde_sent = None;
+            n.kde_requested = None;
             n.wish = None;
         });
         self.renegotiate(surface, false);
@@ -225,34 +252,40 @@ impl State {
     }
 
     /// Decides again who decorates `surface` and tells its client what changed: KDE's
-    /// decoration the new mode (unless the client's own request decided it, which was
-    /// acknowledged), and the toplevel a configure once it had its initial one. A client
-    /// that `asked` is answered with a configure even if nothing changed, as xdg-decoration
-    /// requires; the initial configure answers what came before it.
+    /// decoration what it was not told yet (the new mode, or the mode its client asked for,
+    /// which was acknowledged, while the preference is not forced), and the toplevel a
+    /// configure once it had its initial one. A client that `asked` is answered with a
+    /// configure even if nothing changed, as xdg-decoration requires; the initial configure
+    /// answers what came before it.
     fn renegotiate(&mut self, surface: &WlSurface, asked: bool) {
-        let preferred = self.preferred_decoration();
+        let preference = self.decoration_preference();
         let (mode, supported, tell_kde) = negotiation(surface, |n| {
-            let mode = decor::negotiate(n.supported(), n.wish, n.chosen, preferred);
+            let mode = decor::negotiate(n.supported(), n.wish, n.chosen, preference);
             if mode == Mode::Server {
                 n.withdrawal = Withdrawal::None;
             }
+            let target = n.kde_target(mode);
             let tell = n
                 .kde
                 .as_ref()
-                .filter(|_| n.wish.is_none() && n.kde_sent != Some(kde_mode(mode)))
-                .and_then(|kde| kde.upgrade().ok());
+                .filter(|_| n.kde_sent != Some(target))
+                .and_then(|kde| kde.upgrade().ok())
+                .map(|kde| (kde, target));
             if tell.is_some() {
-                n.kde_sent = Some(kde_mode(mode));
+                n.kde_sent = Some(target);
             }
             (mode, n.supported(), tell)
         });
-        if let Some(kde) = tell_kde {
-            kde.mode(kde_mode(mode));
+        if let Some((kde, target)) = tell_kde {
+            kde.mode(target);
         }
-        let Some(toplevel) = self
+        let Some((id, window)) = self
             .window_of(surface)
-            .and_then(|id| self.windows.get(id)?.window().toplevel().cloned())
+            .and_then(|id| Some((id, self.windows.get(id)?.window().clone())))
         else {
+            return;
+        };
+        let Some(toplevel) = window.toplevel().cloned() else {
             return;
         };
         let changed = toplevel.with_pending_state(|state| {
@@ -265,27 +298,48 @@ impl State {
             };
             std::mem::replace(&mut state.decoration_mode, new) != new
         });
+        if changed
+            && toplevel.is_initial_configure_sent()
+            && self.windows.mode(id) == Some(WindowMode::Maximized)
+            && let Some(area) = self.maximized_area(id)
+        {
+            // A maximized frame keeps filling the area it is maximized in: the client is
+            // asked for what the new decoration leaves inside it.
+            let inside = self.client_size(&window, area.size());
+            toplevel.with_pending_state(|state| state.size = Some(inside));
+        }
         if toplevel.is_initial_configure_sent() && (changed || asked) {
             toplevel.send_configure();
         }
     }
 
-    /// Who decorates a window when neither its client nor the policy says.
-    fn preferred_decoration(&self) -> Mode {
-        match self.config().decoration.preferred {
-            config::DecorationMode::Client => Mode::Client,
-            config::DecorationMode::Server => Mode::Server,
+    /// The configuration's preference (`[decoration]`).
+    fn decoration_preference(&self) -> Preference {
+        let decoration = &self.config().decoration;
+        Preference {
+            mode: match decoration.preferred {
+                config::DecorationMode::Client => Mode::Client,
+                config::DecorationMode::Server => Mode::Server,
+            },
+            forced: decoration.force,
         }
     }
 
     /// Advertises the configured preference to the clients that bind KDE's decoration
-    /// manager from now on.
-    pub(super) fn decoration_configured(&mut self) {
-        let mode = match self.preferred_decoration() {
+    /// manager from now on, and, when `[decoration]` differs from `previous`, decides again
+    /// who decorates each window.
+    pub(super) fn decoration_configured(&mut self, previous: &config::DecorationConfig) {
+        let mode = match self.decoration_preference().mode {
             Mode::Client => KdeDefaultMode::Client,
             Mode::Server => KdeDefaultMode::Server,
         };
         self.globals.shell.kde_decoration.set_default_mode(mode);
+        if self.config().decoration != *previous {
+            let ids: Vec<WindowId> = self.windows.iter().map(|(id, _)| id).collect();
+            for id in ids {
+                self.renegotiate_window(id);
+            }
+        }
     }
 
     /// Follows a commit of `surface`: the first since its client destroyed the toplevel's
@@ -665,6 +719,13 @@ fn xdg_mode(mode: Mode) -> XdgMode {
     match mode {
         Mode::Client => XdgMode::ClientSide,
         Mode::Server => XdgMode::ServerSide,
+    }
+}
+
+fn mode_of_kde(mode: KdeMode) -> Mode {
+    match mode {
+        KdeMode::Server => Mode::Server,
+        _ => Mode::Client,
     }
 }
 

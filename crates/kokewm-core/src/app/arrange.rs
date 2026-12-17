@@ -567,6 +567,13 @@ impl State {
         self.fail_hidden_window_shots();
     }
 
+    /// The frame a maximized window `id` fills: where a batch that waits for its client
+    /// puts it, else its output's usable area.
+    pub(super) fn maximized_area(&self, id: WindowId) -> Option<Rect<f64, GlobalLogical>> {
+        self.held_place(id)
+            .or_else(|| self.output_area_of(id, None))
+    }
+
     /// The place the batches hold for window `id` until it takes a new size, the one that
     /// applies last: where the window goes, at that size, once its client took it.
     pub(super) fn held_place(&self, id: WindowId) -> Option<Rect<f64, GlobalLogical>> {

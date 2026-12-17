@@ -1211,3 +1211,284 @@ fn a_shadow_is_drawn_on_the_output_it_reaches() {
         fixture.state().windows().rect(id)
     );
 }
+
+/// A fixture whose configuration in `dir` is `text`.
+fn configured(dir: &std::path::Path, text: &str) -> Fixture {
+    std::fs::write(dir.join(CONFIG_FILE), text).expect("written");
+    let mut fixture = Fixture::new().expect("a fixture");
+    fixture
+        .state_mut()
+        .start_config(Some(dir.to_owned()), ModContext::Tty);
+    fixture
+}
+
+const FORCED_SERVER: &str = "[decoration]\npreferred = \"server\"\nforce = true\n";
+
+/// Writes `text` as the configuration in `dir` and reloads it.
+fn reload(fixture: &mut Fixture, client: &mut TestClient, dir: &std::path::Path, text: &str) {
+    std::fs::write(dir.join(CONFIG_FILE), text).expect("written");
+    fixture.state_mut().reload_config().expect("reloaded");
+    fixture.roundtrip(client).expect("a roundtrip");
+}
+
+/// `[decoration] force`: an xdg client's wish for client-side decorations gives way to the
+/// preference (xdg-decoration lets the compositor enforce a mode), and the policy's choice
+/// too.
+#[test]
+fn a_forced_preference_decorates_a_client_that_wishes_to_decorate_itself() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut fixture = configured(dir.path(), FORCED_SERVER);
+    let mut client = fixture.connect().expect("a client");
+
+    let toplevel = map_decorated(&mut fixture, &mut client, Some(DecorationMode::Client));
+
+    assert_eq!(client.decoration_modes(toplevel), [DecorationMode::Server]);
+    assert_eq!(front_frame(&fixture), decorated_frame());
+    assert_eq!(front_scene(&fixture), (Point::new(3.0, 28.0), true));
+}
+
+/// A KDE client's request for client-side decorations (or none) is answered with the forced
+/// mode once, not echoed; asking again is not answered, so that a client that asks back
+/// whenever it is told the other mode (GTK 3) does not loop.
+#[test]
+fn a_forced_preference_answers_a_kde_request_once_with_the_forced_mode() {
+    for request in [KdeDecorationMode::Client, KdeDecorationMode::None] {
+        let dir = tempfile::tempdir().expect("a directory");
+        let mut fixture = configured(dir.path(), FORCED_SERVER);
+        let mut client = fixture.connect().expect("a client");
+
+        let toplevel = map_kde(&mut fixture, &mut client, Some(request));
+        assert_eq!(
+            client.kde_modes(toplevel),
+            [KdeDecorationMode::Server],
+            "{request:?}: the forced mode on creation, the request not echoed"
+        );
+        assert_eq!(front_frame(&fixture), decorated_frame(), "{request:?}");
+
+        client.kde_request(toplevel, request).expect("asked again");
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        assert_eq!(
+            client.kde_modes(toplevel),
+            [KdeDecorationMode::Server],
+            "{request:?}: asking again is not answered"
+        );
+    }
+}
+
+/// A client that speaks no decoration protocol is not decorated even when the preference
+/// is forced: kokeWM cannot tell it to stop drawing its own.
+#[test]
+fn a_forced_preference_leaves_a_client_without_a_decoration_protocol_alone() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut fixture = configured(dir.path(), FORCED_SERVER);
+    let mut client = fixture.connect().expect("a client");
+    let _toplevel = fixture
+        .map_toplevel(&mut client)
+        .expect("a mapped toplevel");
+
+    assert_eq!(front_frame(&fixture), own_frame());
+    assert_eq!(front_scene(&fixture), (Point::new(0.0, 0.0), false));
+}
+
+/// A reload that forces the preference renegotiates the windows there are, and one that
+/// stops forcing it gives an xdg client back its own wish.
+#[test]
+fn a_reload_of_the_forced_preference_renegotiates_an_xdg_window() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut fixture = configured(dir.path(), "");
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = map_decorated(&mut fixture, &mut client, Some(DecorationMode::Client));
+    assert_eq!(front_frame(&fixture), own_frame());
+
+    reload(&mut fixture, &mut client, dir.path(), FORCED_SERVER);
+    assert_eq!(
+        client.decoration_modes(toplevel),
+        [DecorationMode::Client, DecorationMode::Server]
+    );
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(front_frame(&fixture), decorated_frame());
+
+    reload(&mut fixture, &mut client, dir.path(), "");
+    assert_eq!(
+        client.decoration_modes(toplevel),
+        [
+            DecorationMode::Client,
+            DecorationMode::Server,
+            DecorationMode::Client
+        ]
+    );
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(front_frame(&fixture), own_frame());
+}
+
+/// The same for a KDE client: forced, it is told the forced mode; no longer forced, the
+/// mode it asked for (KDE's "none" kept as asked).
+#[test]
+fn a_reload_of_the_forced_preference_renegotiates_a_kde_window() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut fixture = configured(dir.path(), "");
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = map_kde(&mut fixture, &mut client, Some(KdeDecorationMode::None));
+    assert_eq!(
+        client.kde_modes(toplevel),
+        [KdeDecorationMode::Client, KdeDecorationMode::None]
+    );
+
+    reload(&mut fixture, &mut client, dir.path(), FORCED_SERVER);
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(
+        client.kde_modes(toplevel),
+        [
+            KdeDecorationMode::Client,
+            KdeDecorationMode::None,
+            KdeDecorationMode::Server
+        ]
+    );
+    assert_eq!(front_frame(&fixture), decorated_frame());
+
+    reload(&mut fixture, &mut client, dir.path(), "");
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(
+        client.kde_modes(toplevel),
+        [
+            KdeDecorationMode::Client,
+            KdeDecorationMode::None,
+            KdeDecorationMode::Server,
+            KdeDecorationMode::None
+        ]
+    );
+    assert_eq!(front_frame(&fixture), own_frame());
+}
+
+/// A reload that changes nothing of `[decoration]` configures no window.
+#[test]
+fn a_reload_that_keeps_the_decoration_configures_no_window() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut fixture = configured(dir.path(), FORCED_SERVER);
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = map_decorated(&mut fixture, &mut client, Some(DecorationMode::Client));
+    let configures = client.configures(toplevel).len();
+
+    reload(
+        &mut fixture,
+        &mut client,
+        dir.path(),
+        &format!("{FORCED_SERVER}[cursor]\nsize = 32\n"),
+    );
+
+    assert_eq!(client.configures(toplevel).len(), configures);
+}
+
+/// A maximized window that the reload decorates is asked for the usable area less the
+/// decoration, and one it no longer decorates for the whole of it: its frame keeps filling
+/// the usable area.
+#[test]
+fn a_reload_of_the_forced_preference_keeps_a_maximized_frame_in_the_usable_area() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut fixture = configured(dir.path(), "");
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = map_decorated(&mut fixture, &mut client, Some(DecorationMode::Client));
+    let id = only_window(&fixture);
+    fixture
+        .state_mut()
+        .apply_effect(Effect::Wm(WmOp::SetMode(id, WindowMode::Maximized)));
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let asked = client.last_configure(toplevel).expect("a configure");
+    take_size(&mut fixture, &mut client, toplevel, asked.size);
+    assert_eq!(front_frame(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
+
+    reload(&mut fixture, &mut client, dir.path(), FORCED_SERVER);
+    assert_eq!(
+        client.last_configure(toplevel).expect("a configure").size,
+        (1280 - 6, 800 - 31),
+        "the first configure asks for the size inside the decoration"
+    );
+    let asked = take_every_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(asked, (1280 - 6, 800 - 31));
+    assert_eq!(front_frame(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
+    assert_eq!(front_scene(&fixture), (Point::new(3.0, 28.0), true));
+
+    reload(&mut fixture, &mut client, dir.path(), "");
+    assert_eq!(
+        client.last_configure(toplevel).expect("a configure").size,
+        (1280, 800)
+    );
+    let asked = take_every_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(asked, (1280, 800));
+    assert_eq!(front_frame(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
+}
+
+/// Takes the size of each configure as it comes until none is left to take; the last size.
+fn take_every_configure(
+    fixture: &mut Fixture,
+    client: &mut TestClient,
+    toplevel: ClientToplevel,
+) -> (i32, i32) {
+    let mut asked = None;
+    for _ in 0..4 {
+        if !client.is_configured(toplevel) {
+            break;
+        }
+        let size = client.last_configure(toplevel).expect("a configure").size;
+        take_size(fixture, client, toplevel, size);
+        asked = Some(size);
+    }
+    asked.expect("configured")
+}
+
+/// A reload while a maximize waits for its client asks for the maximized size inside the new
+/// decoration, not for the size the window has now.
+#[test]
+fn a_reload_while_a_maximize_waits_asks_for_the_maximized_size() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut fixture = configured(dir.path(), "");
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = map_decorated(&mut fixture, &mut client, Some(DecorationMode::Client));
+    let id = only_window(&fixture);
+    fixture
+        .state_mut()
+        .apply_effect(Effect::Wm(WmOp::SetMode(id, WindowMode::Maximized)));
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(
+        client.last_configure(toplevel).expect("a configure").size,
+        (1280, 800)
+    );
+
+    reload(&mut fixture, &mut client, dir.path(), FORCED_SERVER);
+    let asked = client.last_configure(toplevel).expect("a configure");
+    assert!(asked.maximized);
+    assert_eq!(asked.size, (1280 - 6, 800 - 31));
+    take_every_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(front_frame(&fixture), rect(0.0, 0.0, 1280.0, 800.0));
+    assert_eq!(front_scene(&fixture), (Point::new(3.0, 28.0), true));
+}
+
+/// A client with both decorations: KDE's is told the mode the window is decorated in, not
+/// a request of its own that the xdg wish overrode.
+#[test]
+fn a_kde_decoration_is_told_the_mode_its_window_is_decorated_in() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut fixture = configured(dir.path(), "");
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = client.create_toplevel_without_commit().expect("a toplevel");
+    client
+        .kde_decorate(toplevel, Some(KdeDecorationMode::None))
+        .expect("a KDE decoration");
+    client
+        .decorate(toplevel, Some(DecorationMode::Server))
+        .expect("an xdg decoration");
+    map(&mut fixture, &mut client, toplevel);
+    assert_eq!(front_frame(&fixture), decorated_frame());
+
+    reload(&mut fixture, &mut client, dir.path(), FORCED_SERVER);
+    reload(&mut fixture, &mut client, dir.path(), "");
+    while client.is_configured(toplevel) {
+        take_configure(&mut fixture, &mut client, toplevel);
+    }
+
+    assert_eq!(front_frame(&fixture), decorated_frame());
+    assert_eq!(
+        client.kde_modes(toplevel).last(),
+        Some(&KdeDecorationMode::Server)
+    );
+}
