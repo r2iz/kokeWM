@@ -39,6 +39,8 @@ pub(super) struct Channel {
     decoder: Decoder,
     /// The bytes the peer has not taken yet, in order.
     outgoing: Vec<u8>,
+    /// Reusable read scratch buffer to avoid 64 KiB heap allocation + zeroing per readable event.
+    read_buf: Vec<u8>,
     /// How many bytes may wait in `outgoing`.
     cap: usize,
 }
@@ -53,6 +55,7 @@ impl Channel {
             encoder: Encoder::default(),
             decoder: Decoder::default(),
             outgoing: Vec::new(),
+            read_buf: Vec::new(),
             cap,
         })
     }
@@ -91,17 +94,19 @@ impl Channel {
     /// to `out`. A frame that holds no valid message is skipped (a newer kind of message,
     /// say). An error comes after the messages read before it.
     pub(super) fn receive(&mut self, out: &mut Vec<FromPolicy>) -> Result<(), ChannelError> {
-        let mut chunk = vec![0; READ_CHUNK];
+        if self.read_buf.len() != READ_CHUNK {
+            self.read_buf.resize(READ_CHUNK, 0);
+        }
         let mut read = 0;
         let status = loop {
             if read >= READ_BUDGET {
                 break Ok(());
             }
-            match self.stream.read(&mut chunk) {
+            match self.stream.read(&mut self.read_buf) {
                 Ok(0) => break Err(ChannelError::Closed),
                 Ok(n) => {
                     read += n;
-                    self.decoder.push(&chunk[..n]);
+                    self.decoder.push(&self.read_buf[..n]);
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break Ok(()),

@@ -46,6 +46,14 @@ impl State {
         &mut self,
         at: Point<f64, GlobalLogical>,
     ) -> Option<HeldConstraint> {
+        let pointer = self.seat.pointer.clone();
+        // Fast path: a constraint can only apply to the surface that currently holds pointer
+        // focus, so skip the full scene hit-test when that surface has no constraint.
+        let focused = pointer.current_focus()?;
+        let has_constraint = with_pointer_constraint(&focused, &pointer, |found| found.is_some());
+        if !has_constraint {
+            return None;
+        }
         let Some(Hit::Surface {
             target,
             surface,
@@ -54,8 +62,7 @@ impl State {
         else {
             return None;
         };
-        let pointer = self.seat.pointer.clone();
-        if pointer.current_focus().as_ref() != Some(&surface) {
+        if focused != surface {
             return None;
         }
         let window = match &target {

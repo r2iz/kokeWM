@@ -1068,6 +1068,106 @@ mod committed {
     }
 }
 
+/// Stack-allocated push constant bytes (at most Vulkan's 256-byte push constant range),
+/// avoiding per-draw heap allocations during frame recording.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct PushBytes {
+    buf: [u8; Self::MAX],
+    len: usize,
+}
+
+impl PushBytes {
+    /// Maximum size of a push constant block.
+    pub(crate) const MAX: usize = 256;
+
+    pub(crate) const fn new() -> Self {
+        Self {
+            buf: [0; Self::MAX],
+            len: 0,
+        }
+    }
+
+    pub(crate) fn push_bytes(&mut self, src: &[u8]) {
+        let end = self.len + src.len();
+        debug_assert!(end <= Self::MAX, "push constant block exceeds 256 bytes");
+        self.buf[self.len..end].copy_from_slice(src);
+        self.len = end;
+    }
+
+    pub(crate) fn push_f32(&mut self, v: f32) {
+        self.push_bytes(&v.to_ne_bytes());
+    }
+
+    pub(crate) fn push_f32s(&mut self, values: &[f32]) {
+        for &v in values {
+            self.push_f32(v);
+        }
+    }
+
+    pub(crate) fn push_u32(&mut self, v: u32) {
+        self.push_bytes(&v.to_ne_bytes());
+    }
+
+    pub(crate) fn push_i32(&mut self, v: i32) {
+        self.push_bytes(&v.to_ne_bytes());
+    }
+
+    pub(crate) fn pad_to(&mut self, offset: usize) {
+        debug_assert!(
+            self.len <= offset && offset <= Self::MAX,
+            "the block starts past the bytes before it"
+        );
+        self.buf[self.len..offset].fill(0);
+        self.len = offset;
+    }
+
+    pub(crate) fn truncate(&mut self, len: usize) {
+        if len < self.len {
+            self.len = len;
+        }
+    }
+}
+
+impl std::ops::Deref for PushBytes {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
+impl AsRef<[u8]> for PushBytes {
+    fn as_ref(&self) -> &[u8] {
+        self
+    }
+}
+
+impl PartialEq for PushBytes {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl Eq for PushBytes {}
+
+impl PartialEq<[u8]> for PushBytes {
+    fn eq(&self, other: &[u8]) -> bool {
+        &**self == other
+    }
+}
+
+impl<const N: usize> PartialEq<[u8; N]> for PushBytes {
+    fn eq(&self, other: &[u8; N]) -> bool {
+        &**self == other.as_slice()
+    }
+}
+
+impl PartialEq<Vec<u8>> for PushBytes {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        &**self == other.as_slice()
+    }
+}
+
 impl Push {
     /// The bytes to push, in native byte order, in the layout of the shaders' blocks. The
     /// encode's block is `opaque`, a word that selects the encode ([`EncodePush::SDR`],
@@ -1076,114 +1176,118 @@ impl Push {
     /// [`ENCODE_ORIGIN_OFFSET`]; SDR pushes only `opaque` and the word, and the encode of the
     /// scene no origin (koke-gpu pushes zeros past the bytes given). The color variants push
     /// their block, then the decode's or the adaptation's at its byte (`plan::color`).
-    pub(crate) fn bytes(&self) -> Vec<u8> {
+    pub(crate) fn bytes(&self) -> PushBytes {
+        let mut out = PushBytes::new();
         match self {
-            Push::Quad(q) => q.bytes(),
-            Push::Encode(color) => color.bytes(),
+            Push::Quad(q) => q.write_to(&mut out),
+            Push::Encode(color) => color.write_to(&mut out),
             Push::EncodeTile { color, origin } => {
-                let mut bytes = color.bytes();
-                bytes.resize(ENCODE_ORIGIN_OFFSET, 0);
-                bytes.extend(origin.iter().flat_map(|v| v.to_ne_bytes()));
-                bytes
+                color.write_to(&mut out);
+                out.pad_to(ENCODE_ORIGIN_OFFSET);
+                out.push_i32(origin[0]);
+                out.push_i32(origin[1]);
             }
             Push::EncodeWarped { color, warp } => {
-                let mut bytes = color.bytes();
-                bytes.resize(ENCODE_ORIGIN_OFFSET + 8, 0);
-                bytes.extend(warp.kind.to_ne_bytes());
-                bytes.extend(warp.a.to_ne_bytes());
-                bytes.extend(floats(&warp.center));
-                bytes.extend(warp.b.to_ne_bytes());
-                bytes
+                color.write_to(&mut out);
+                out.pad_to(ENCODE_ORIGIN_OFFSET + 8);
+                out.push_u32(warp.kind);
+                out.push_f32(warp.a);
+                out.push_f32s(&warp.center);
+                out.push_f32(warp.b);
             }
-            Push::Delay { iterations } => iterations.to_ne_bytes().to_vec(),
-            Push::Plane(p) => p.bytes(),
-            Push::Crossfade(c) => c.bytes(),
+            Push::Delay { iterations } => out.push_u32(*iterations),
+            Push::Plane(p) => p.write_to(&mut out),
+            Push::Crossfade(c) => c.write_to(&mut out),
             Push::Sdf(p) => {
-                let mut bytes = p.quad.bytes();
-                bytes.extend(floats(
-                    &[p.color, p.rect, p.radii, p.cut_rect, p.cut_radii].concat(),
-                ));
-                bytes.extend(p.width.to_ne_bytes());
-                bytes.extend(p.sigma.to_ne_bytes());
-                bytes.extend(p.kind.to_ne_bytes());
-                bytes.extend(p.cut.to_ne_bytes());
-                bytes.extend(floats(&p.clip));
-                bytes
+                p.quad.write_to(&mut out);
+                out.push_f32s(&p.color);
+                out.push_f32s(&p.rect);
+                out.push_f32s(&p.radii);
+                out.push_f32s(&p.cut_rect);
+                out.push_f32s(&p.cut_radii);
+                out.push_f32(p.width);
+                out.push_f32(p.sigma);
+                out.push_u32(p.kind);
+                out.push_u32(p.cut);
+                out.push_f32s(&p.clip);
             }
-            Push::Mesh(p) => p.bytes(),
-            Push::TextureColor { quad, decode } => with_block(quad.bytes(), 64, &decode.bytes()),
-            Push::PlaneColor { plane, decode } => with_block(plane.bytes(), 160, &decode.bytes()),
+            Push::Mesh(p) => p.write_to(&mut out),
+            Push::TextureColor { quad, decode } => {
+                quad.write_to(&mut out);
+                out.pad_to(64);
+                out.push_bytes(&decode.bytes());
+            }
+            Push::PlaneColor { plane, decode } => {
+                plane.write_to(&mut out);
+                out.pad_to(160);
+                out.push_bytes(&decode.bytes());
+            }
             Push::CrossfadeAdapt { crossfade, adapt } => {
-                with_block(crossfade.bytes(), 192, &adapt.bytes())
+                crossfade.write_to(&mut out);
+                out.pad_to(192);
+                out.push_bytes(&adapt.bytes());
             }
-            Push::MeshAdapt { mesh, adapt } => with_block(mesh.bytes(), 240, &adapt.bytes()),
-            Push::MeshGlass(p) => p.bytes(),
-            Push::Glass(_) | Push::Paint(_) => self.aero_bytes().expect("an Aero block"),
-            Push::User(user) => user.bytes(),
-            Push::UserFill(fill) => fill.bytes(),
+            Push::MeshAdapt { mesh, adapt } => {
+                mesh.write_to(&mut out);
+                out.pad_to(240);
+                out.push_bytes(&adapt.bytes());
+            }
+            Push::MeshGlass(p) => p.write_to(&mut out),
+            Push::Glass(_) | Push::Paint(_) => {
+                assert!(self.write_aero_to(&mut out), "an Aero block");
+            }
+            Push::User(user) => user.write_to(&mut out),
+            Push::UserFill(fill) => fill.write_to(&mut out),
         }
+        out
     }
 }
 
-/// `bytes` padded with zeros to `offset`, then `block`.
-fn with_block(mut bytes: Vec<u8>, offset: usize, block: &[u8]) -> Vec<u8> {
-    debug_assert!(
-        bytes.len() <= offset,
-        "the block starts past the bytes before it"
-    );
-    bytes.resize(offset, 0);
-    bytes.extend_from_slice(block);
-    bytes
-}
-
 impl QuadPush {
-    /// The bytes of the block `Quad`: dst and color (vec4), then the three vec2 of the
+    /// Writes the block `Quad`: dst and color (vec4), then the three vec2 of the
     /// texture coordinates (56 bytes).
-    fn bytes(&self) -> Vec<u8> {
-        floats(
-            &[
-                self.dst.as_slice(),
-                &self.color,
-                &self.uv_origin,
-                &self.uv_s,
-                &self.uv_t,
-            ]
-            .concat(),
-        )
+    fn write_to(&self, out: &mut PushBytes) {
+        out.push_f32s(&self.dst);
+        out.push_f32s(&self.color);
+        out.push_f32s(&self.uv_origin);
+        out.push_f32s(&self.uv_s);
+        out.push_f32s(&self.uv_t);
     }
 }
 
 impl CrossfadePush {
-    /// The bytes of the block: the plane's, then the new texture's coordinates (vec2 each)
+    /// Writes the block: the plane's, then the new texture's coordinates (vec2 each)
     /// from byte 152 and the mix at 176 (180 bytes).
-    fn bytes(&self) -> Vec<u8> {
-        let mut bytes = self.plane.bytes();
-        bytes.extend(floats(&self.uv2.concat()));
-        bytes.extend(self.t.to_ne_bytes());
-        bytes
+    fn write_to(&self, out: &mut PushBytes) {
+        self.plane.write_to(out);
+        for uv in &self.uv2 {
+            out.push_f32s(uv);
+        }
+        out.push_f32(self.t);
     }
 }
 
-/// `v` as bytes in native order.
-fn floats(v: &[f32]) -> Vec<u8> {
-    v.iter().flat_map(|f| f.to_ne_bytes()).collect()
-}
-
 impl PlaneQuad {
-    /// The bytes of the block's prefix: four vec4 corners, then the drawn quad (80 bytes).
-    fn bytes(&self) -> Vec<u8> {
-        floats(&[self.corners.concat().as_slice(), &self.drawn].concat())
+    /// Writes the block's prefix: four vec4 corners, then the drawn quad (80 bytes).
+    pub(super) fn write_to(&self, out: &mut PushBytes) {
+        for corner in &self.corners {
+            out.push_f32s(corner);
+        }
+        out.push_f32s(&self.drawn);
     }
 }
 
 impl PlanePush {
-    /// The bytes of the block: the quad, the plane, radii and tint (vec4 each), then the
+    /// Writes the block: the quad, the plane, radii and tint (vec4 each), then the
     /// three vec2 of the texture coordinates (std430: 152 bytes).
-    fn bytes(&self) -> Vec<u8> {
-        let mut bytes = self.quad.bytes();
-        bytes.extend(floats(&[self.plane, self.radii, self.tint].concat()));
-        bytes.extend(floats(&self.uv.concat()));
-        bytes
+    pub(super) fn write_to(&self, out: &mut PushBytes) {
+        self.quad.write_to(out);
+        out.push_f32s(&self.plane);
+        out.push_f32s(&self.radii);
+        out.push_f32s(&self.tint);
+        for uv in &self.uv {
+            out.push_f32s(uv);
+        }
     }
 }
 
@@ -1268,31 +1372,32 @@ impl SdfPush {
 const ENCODE_ORIGIN_OFFSET: usize = 64;
 
 impl EncodePush {
-    /// The bytes of the encode in the block `Encode`, up to the matrix rows.
-    fn bytes(&self) -> Vec<u8> {
+    /// Writes the encode in the block `Encode`, up to the matrix rows.
+    fn write_to(&self, out: &mut PushBytes) {
         match self {
-            EncodePush::Sdr { opaque } => [opaque.to_ne_bytes(), Self::SDR.to_ne_bytes()].concat(),
-            EncodePush::SdrToneMapped { adapt, opaque } => [
-                opaque.to_ne_bytes().as_slice(),
-                &Self::TONE_MAPPED.to_ne_bytes(),
-                &[0; 8],
-                &adapt.bytes(),
-            ]
-            .concat(),
+            EncodePush::Sdr { opaque } => {
+                out.push_f32(*opaque);
+                out.push_u32(Self::SDR);
+            }
+            EncodePush::SdrToneMapped { adapt, opaque } => {
+                out.push_f32(*opaque);
+                out.push_u32(Self::TONE_MAPPED);
+                out.push_bytes(&[0; 8]);
+                out.push_bytes(&adapt.bytes());
+            }
             EncodePush::Pq {
                 matrix,
                 scale,
                 opaque,
-            } => [
-                opaque.to_ne_bytes(),
-                Self::PQ.to_ne_bytes(),
-                scale.to_ne_bytes(),
-                [0; 4],
-            ]
-            .concat()
-            .into_iter()
-            .chain(matrix.concat().iter().flat_map(|f| f.to_ne_bytes()))
-            .collect(),
+            } => {
+                out.push_f32(*opaque);
+                out.push_u32(Self::PQ);
+                out.push_f32(*scale);
+                out.push_u32(0);
+                for row in matrix {
+                    out.push_f32s(row);
+                }
+            }
         }
     }
 }
@@ -1503,16 +1608,26 @@ fn scanout_pass<T>(
 ) -> Option<DrawPass> {
     let within = |damage: &[Rect<i32, Framebuffer>]| -> Vec<Rect<i32, Framebuffer>> {
         let mut disjoint: Vec<Rect<i32, Framebuffer>> = Vec::new();
+        let mut parts: Vec<Rect<i32, Framebuffer>> = Vec::new();
+        let mut next: Vec<Rect<i32, Framebuffer>> = Vec::new();
         let overlapping = damage
             .iter()
             .flat_map(|d| encoded.iter().filter_map(move |e| d.intersection(e)))
             .filter(|r| !r.is_empty());
         for r in overlapping {
-            let mut parts = vec![r];
+            parts.clear();
+            parts.push(r);
             for before in &disjoint {
-                parts = parts.iter().flat_map(|p| p.subtract(before)).collect();
+                next.clear();
+                for p in &parts {
+                    next.extend(p.subtract(before));
+                }
+                std::mem::swap(&mut parts, &mut next);
+                if parts.is_empty() {
+                    break;
+                }
             }
-            disjoint.extend(parts);
+            disjoint.append(&mut parts);
         }
         disjoint
     };
@@ -4180,7 +4295,7 @@ mod tests {
 
     #[test]
     fn plane_and_shape_push_bytes_follow_the_glsl_block_layout() {
-        let words = |bytes: Vec<u8>| -> Vec<u32> {
+        let words = |bytes: &[u8]| -> Vec<u32> {
             bytes
                 .as_chunks::<4>()
                 .0
@@ -4209,7 +4324,7 @@ mod tests {
         // byte 0), then uv_origin, uv_s, uv_t (vec2) from byte 128: 152 bytes.
         let bytes = Push::Plane(plane).bytes();
         assert_eq!(bytes.len(), 152);
-        assert_eq!(words(bytes), (1..=38).map(f).collect::<Vec<_>>());
+        assert_eq!(words(&bytes), (1..=38).map(f).collect::<Vec<_>>());
         // crossfade.frag: the same, then uv2_origin, uv2_s, uv2_t from byte 152 and t at 176.
         let crossfade = Push::Crossfade(CrossfadePush {
             plane,
@@ -4218,7 +4333,7 @@ mod tests {
         })
         .bytes();
         assert_eq!(crossfade.len(), 180);
-        assert_eq!(words(crossfade), (1..=45).map(f).collect::<Vec<_>>());
+        assert_eq!(words(&crossfade), (1..=45).map(f).collect::<Vec<_>>());
         // sdf.frag: the quad, color, rect, radii, cut_rect, cut_radii (vec4 each), then width
         // and sigma (float) at 160 and 164, kind and cut (uint) at 168 and 172, and the clip
         // (vec4) at 176: 192 bytes.
@@ -4240,7 +4355,7 @@ mod tests {
         let mut expected: Vec<u32> = (1..=42).map(f).collect();
         expected.extend([2, 1]);
         expected.extend((43..=46).map(f));
-        assert_eq!(words(sdf), expected);
+        assert_eq!(words(&sdf), expected);
     }
 
     #[test]

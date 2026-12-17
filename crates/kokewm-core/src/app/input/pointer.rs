@@ -214,7 +214,7 @@ fn move_to(state: &mut State, at: Point<f64, GlobalLogical>, time_us: u64) -> Op
     });
     state.overview_pointer_moved(at);
     state.screenshot_pointer_moved(at);
-    state.cursor_moved();
+    state.cursor_moved_with_hit(hit.as_ref());
     state.drag_pointer_moved();
     state.finish_interactive();
     state.finish_effect_drag();
@@ -407,7 +407,7 @@ pub(super) fn left(state: &mut State) {
     pointer.motion(state, None, &event);
     pointer.frame(state);
     state.decoration_pointer_moved(None);
-    state.cursor_moved();
+    state.cursor_moved_with_hit(None);
     state.finish_interactive();
     state.finish_effect_drag();
     show_compositor_cursor(state, None);
@@ -571,7 +571,7 @@ impl State {
         // but a move or resize the policy ended let the shape go (J-4839's guard went).
         show_compositor_cursor(self, hit.as_ref());
         // The cursor that shows may be another's under a still pointer (a window's scope).
-        self.follow_live_cursors();
+        self.follow_live_cursors_with_hit(hit.as_ref());
         self.hover_looked(hit.and_then(window_of));
     }
 

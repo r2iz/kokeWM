@@ -165,6 +165,8 @@ pub struct Windows<P> {
     /// A window the user dropped where the drop's batch places it, with the output it lands
     /// on ([`Self::drop_onto`]): the output that place takes it from.
     landing: Option<(WindowId, OutputId)>,
+    /// Bumped on every mutation to windows, stack, focus, groups, or payloads.
+    generation: u64,
     #[cfg(test)]
     hidden_by_own_size: Option<HiddenByOwnSize>,
 }
@@ -179,6 +181,7 @@ impl<P> Default for Windows<P> {
             dragged: None,
             drag_from: None,
             landing: None,
+            generation: 0,
             #[cfg(test)]
             hidden_by_own_size: None,
         }
@@ -186,8 +189,18 @@ impl<P> Default for Windows<P> {
 }
 
 impl<P> Windows<P> {
+    /// Monotonic generation bumped on every mutation to windows or their state.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn bump(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
+
     /// Adds a window, not mapped and not placed yet, and returns its new id.
     pub(crate) fn insert(&mut self, payload: P) -> WindowId {
+        self.bump();
         self.registry.insert(Entry {
             payload,
             managed: Managed {
@@ -218,6 +231,7 @@ impl<P> Windows<P> {
         self.hand_dialogs_up(id, to);
         self.unmap(id).ok()?;
         let entry = self.registry.remove(id)?;
+        self.bump();
         Some(entry.payload)
     }
 
@@ -238,6 +252,7 @@ impl<P> Windows<P> {
         }
         if !dialogs.is_empty() {
             self.stack.regroup(parent_in(&self.registry));
+            self.bump();
         }
         dialogs
     }
@@ -249,7 +264,9 @@ impl<P> Windows<P> {
 
     /// The payload of window `id` to change, or `None` if `id` is gone.
     pub(crate) fn get_mut(&mut self, id: WindowId) -> Option<&mut P> {
-        self.registry.get_mut(id).map(|entry| &mut entry.payload)
+        let entry = self.registry.get_mut(id)?;
+        self.generation = self.generation.wrapping_add(1);
+        Some(&mut entry.payload)
     }
 
     /// Every window (mapped or not) and its payload, by id.
@@ -281,6 +298,9 @@ impl<P> Windows<P> {
         if new_parent {
             self.stack.regroup(parent_in(&self.registry));
         }
+        if changed {
+            self.bump();
+        }
         Ok(changed)
     }
 
@@ -303,6 +323,7 @@ impl<P> Windows<P> {
             }
             self.stack.push_front(id, parent_in(&self.registry));
         }
+        self.bump();
         Ok(())
     }
 
@@ -317,6 +338,7 @@ impl<P> Windows<P> {
         self.stack.remove(id, parent_in(&self.registry));
         let shows = shows_in(&self.registry, &self.groups, self.dragged);
         self.focus.forget(id, shows);
+        self.bump();
         Ok(())
     }
 
@@ -338,6 +360,9 @@ impl<P> Windows<P> {
             self.hidden_by_own_size = (!self.is_shown(id))
                 .then(|| self.hidden_as_now(id))
                 .flatten();
+        }
+        if changed {
+            self.bump();
         }
         Ok(changed)
     }
@@ -430,6 +455,7 @@ impl<P> Windows<P> {
                 }
             }
         }
+        self.bump();
         Ok(())
     }
 
@@ -438,12 +464,14 @@ impl<P> Windows<P> {
     pub(crate) fn declare_groups(&mut self, groups: Vec<GroupSpec>) {
         self.groups.declare(groups);
         self.settle_focus();
+        self.bump();
     }
 
     /// The outputs are `outputs` now (one that went shows no group any more).
     pub(crate) fn set_outputs(&mut self, outputs: Vec<OutputSlot>) {
         self.groups.set_outputs(outputs);
         self.settle_focus();
+        self.bump();
     }
 
     /// The user drags window `id` (or none): its group does not hide it meanwhile, and the
@@ -452,7 +480,8 @@ impl<P> Windows<P> {
     /// the one it lands on: where it is, or where the drop's batch puts it
     /// ([`Self::drop_onto`]; see [`Self::apply`]).
     pub(crate) fn set_dragged(&mut self, id: Option<WindowId>) {
-        if id != self.dragged {
+        let changed = id != self.dragged;
+        if changed {
             if let Some(dropped) = self.dragged {
                 let on = match self.landing {
                     Some((landed, on)) if landed == dropped => Some(on),
@@ -464,6 +493,9 @@ impl<P> Windows<P> {
         }
         self.dragged = id;
         self.settle_focus();
+        if changed {
+            self.bump();
+        }
     }
 
     /// The drop of the window the user drags puts it on output `on` through the drop's batch
@@ -591,6 +623,9 @@ impl<P> Windows<P> {
         let managed = self.managed_mut(id)?;
         let changed = managed.tag != tag;
         managed.tag = tag;
+        if changed {
+            self.bump();
+        }
         Ok(changed)
     }
 
@@ -615,6 +650,7 @@ impl<P> Windows<P> {
         });
         managed.position = Some(at);
         managed.home.get_or_insert(home);
+        self.bump();
         Ok(())
     }
 
@@ -632,6 +668,7 @@ impl<P> Windows<P> {
         if let (Some(restore), Some(to)) = (managed.restore, restore_at) {
             managed.restore = Some(Rect::new(to, restore.size()).unwrap_or(restore));
         }
+        self.bump();
         Ok(())
     }
 
@@ -992,8 +1029,12 @@ impl<P> Windows<P> {
     /// If the focused window is not shown any more (its group was switched away, or its own
     /// new size hid it, say), the focus leaves it.
     pub(crate) fn settle_focus(&mut self) {
-        if let Some(id) = self.focus.current() {
+        let before = self.focus.current();
+        if let Some(id) = before {
             self.step_aside_if_not_shown(id);
+        }
+        if self.focus.current() != before {
+            self.bump();
         }
         #[cfg(test)]
         self.forget_hidden_by_own_size(None);

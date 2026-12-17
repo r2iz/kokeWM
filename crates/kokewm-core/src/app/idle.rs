@@ -240,9 +240,12 @@ impl State {
 
     /// Whether a fullscreen window is shown in front on a lit output.
     fn fullscreen_shown(&self) -> bool {
+        if !self.any_shown_fullscreen() {
+            return false;
+        }
         self.outputs.lit().any(|(_, entry)| {
             let area = entry.frame.logical_rect().to_f64();
-            !self.front_fullscreen(&area).is_empty()
+            self.has_front_fullscreen(&area)
         })
     }
 

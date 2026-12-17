@@ -43,9 +43,19 @@ pub(crate) struct Outputs {
     place: Option<Rect<i32, GlobalLogical>>,
     /// The outputs staged and not yet published or discarded.
     staged: BTreeSet<OutputId>,
+    /// Bumped on every mutation to the table so per-iteration publishers can fast-path.
+    generation: u64,
 }
 
 impl Outputs {
+    /// Monotonic generation bumped on every mutation to the outputs table.
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn bump(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+    }
     /// Adds `output` of `head`, shown in `frame`, and returns its new id: the windows' place
     /// goes (a staged output, published at once).
     #[cfg(test)]
@@ -76,6 +86,7 @@ impl Outputs {
         };
         self.entries.insert(id, entry);
         self.staged.insert(id);
+        self.bump();
         id
     }
 
@@ -83,9 +94,13 @@ impl Outputs {
     /// one (the windows that wait there go onto the output). `None` if `id` is not in the
     /// table.
     pub(crate) fn publish(&mut self, id: OutputId) -> Option<Rect<i32, GlobalLogical>> {
-        self.staged.remove(&id);
+        let was_staged = self.staged.remove(&id);
         if self.entries.contains_key(&id) {
-            self.place.take()
+            let taken = self.place.take();
+            if was_staged || taken.is_some() {
+                self.bump();
+            }
+            taken
         } else {
             None
         }
@@ -95,7 +110,11 @@ impl Outputs {
     /// in the table: the windows' place stays as it was.
     pub(crate) fn discard(&mut self, id: OutputId) -> Option<OutputEntry> {
         self.staged.remove(&id);
-        self.entries.remove(&id)
+        let removed = self.entries.remove(&id);
+        if removed.is_some() {
+            self.bump();
+        }
+        removed
     }
 
     /// Removes output `id` and returns it, or `None` if it is not in the table. The last one
@@ -106,6 +125,7 @@ impl Outputs {
         if self.entries.is_empty() {
             self.place = Some(entry.frame.logical_rect());
         }
+        self.bump();
         Some(entry)
     }
 
@@ -133,8 +153,12 @@ impl Outputs {
         let Some(entry) = self.entries.get_mut(&id) else {
             return false;
         };
-        entry.frame = frame;
-        entry.usable = frame.logical_rect();
+        let usable = frame.logical_rect();
+        if entry.frame != frame || entry.usable != usable {
+            entry.frame = frame;
+            entry.usable = usable;
+            self.bump();
+        }
         true
     }
 
@@ -143,7 +167,11 @@ impl Outputs {
         let Some(entry) = self.entries.get_mut(&id) else {
             return false;
         };
-        std::mem::replace(&mut entry.usable, usable) != usable
+        let changed = std::mem::replace(&mut entry.usable, usable) != usable;
+        if changed {
+            self.bump();
+        }
+        changed
     }
 
     /// Marks output `id` as lit or not. False if it is not in the table or already so.
@@ -151,7 +179,11 @@ impl Outputs {
         let Some(entry) = self.entries.get_mut(&id) else {
             return false;
         };
-        std::mem::replace(&mut entry.lit, lit) != lit
+        let changed = std::mem::replace(&mut entry.lit, lit) != lit;
+        if changed {
+            self.bump();
+        }
+        changed
     }
 
     /// Marks output `id` as powered or not. False if it is not in the table or already so.
@@ -159,7 +191,11 @@ impl Outputs {
         let Some(entry) = self.entries.get_mut(&id) else {
             return false;
         };
-        std::mem::replace(&mut entry.powered, powered) != powered
+        let changed = std::mem::replace(&mut entry.powered, powered) != powered;
+        if changed {
+            self.bump();
+        }
+        changed
     }
 
     /// The outputs that are lit, in the order they were added.
@@ -269,6 +305,37 @@ mod tests {
         assert_eq!(entry.frame, frame(100, 1280));
         assert_eq!(entry.usable, frame(100, 1280).logical_rect());
         assert!(!outputs.set_frame(OutputId(99), frame(0, 1920)));
+    }
+
+    #[test]
+    fn generation_bumps_only_on_actual_mutations() {
+        let mut outputs = Outputs::default();
+        let g0 = outputs.generation();
+        let id = outputs.stage(output("DP-2"), frame(0, 1920), HeadId(1));
+        let g1 = outputs.generation();
+        assert_ne!(g0, g1);
+
+        outputs.publish(id);
+        let g2 = outputs.generation();
+        assert_ne!(g1, g2);
+
+        // Setting the same frame / lit / powered state does not bump generation.
+        assert!(outputs.set_frame(id, frame(0, 1920)));
+        assert_eq!(outputs.generation(), g2);
+        assert!(!outputs.set_lit(id, true));
+        assert_eq!(outputs.generation(), g2);
+        assert!(!outputs.set_powered(id, true));
+        assert_eq!(outputs.generation(), g2);
+
+        // Actual changes bump generation.
+        assert!(outputs.set_lit(id, false));
+        let g3 = outputs.generation();
+        assert_ne!(g2, g3);
+        assert!(outputs.set_frame(id, frame(100, 1280)));
+        let g4 = outputs.generation();
+        assert_ne!(g3, g4);
+        assert!(outputs.remove(id).is_some());
+        assert_ne!(outputs.generation(), g4);
     }
 
     #[test]

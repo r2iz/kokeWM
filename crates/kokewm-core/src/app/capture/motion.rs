@@ -23,6 +23,11 @@ pub(super) struct FrameMotion {
 }
 
 impl FrameMotion {
+    /// Whether no shared window is moving or resting.
+    pub(super) fn is_empty(&self) -> bool {
+        self.moving.is_empty() && self.rested.is_none()
+    }
+
     /// Follows at `now` the windows whose shares show their frames and whose decorations move
     /// (each with its capture's interval): the windows whose shares have something new to
     /// show now. A window that starts moving is sampled at once and then once its interval

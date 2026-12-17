@@ -483,4 +483,36 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             .collect();
         Snapshot::new(heads)
     }
+
+    fn heads_unchanged(&self, told: &Snapshot) -> bool {
+        let configured = self.configured.heads();
+        let prev = told.heads();
+        if configured.len() != prev.len() {
+            return false;
+        }
+        configured.iter().zip(prev).all(|(head, view)| {
+            let shown = self
+                .shown
+                .get(head.id)
+                .filter(|o| o.enabled)
+                .map(|o| Shown {
+                    mode: o.mode,
+                    position: o.position,
+                    scale: o.scale,
+                    transform: o.transform,
+                });
+            let adaptive_sync = self
+                .heads
+                .get(head.id)
+                .and_then(|h| h.output.presenter().vrr().applied)
+                == Some(true);
+            view.id == head.id
+                && view.identity == head.identity
+                && view.physical_mm == self.configured.size_mm(head.id)
+                && view.modes == head.modes
+                && view.preferred == self.configured.preferred(head.id)
+                && view.shown == shown
+                && view.adaptive_sync == adaptive_sync
+        })
+    }
 }

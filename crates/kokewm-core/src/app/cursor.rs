@@ -167,6 +167,11 @@ pub(super) struct PointerCursor {
     /// The live cursors' pictures the outputs drew last, recorded under `[capture]
     /// policy_cursor = "image"` alone: the captures' image of the cursor.
     drawn: DrawnPictures,
+    /// `(outputs.generation(), settings.size, capture.policy_cursor)` at the last
+    /// [`State::retain_cursor_sizes`] call when no cursor sessions or casts were active.
+    last_retained: Option<(u64, u32, PolicyCursorCapture)>,
+    /// Whether any cursor sessions or casts were active at the last retain pass.
+    had_capture_scales: bool,
 }
 
 impl PointerCursor {
@@ -184,6 +189,8 @@ impl PointerCursor {
             live_animating: BTreeSet::new(),
             live_follow: false,
             drawn: DrawnPictures::default(),
+            last_retained: None,
+            had_capture_scales: false,
         }
     }
 
@@ -553,6 +560,13 @@ impl State {
     /// decoration edge's resize arrow: J-4597; its arrow on a title bar is none). Its scopes
     /// and the guard read what is under the pointer now (CP-M6-4 H3-1, H3-2).
     fn policy_cursor_shown(&self) -> Option<&CursorDeclaration> {
+        self.policy_cursor_shown_with(None)
+    }
+
+    fn policy_cursor_shown_with(
+        &self,
+        precomputed_hit: Option<Option<&Hit<WlSurface>>>,
+    ) -> Option<&CursorDeclaration> {
         if self.cursor.declared.is_empty()
             || !self.input.pointer_inside()
             || self.session_locked()
@@ -561,17 +575,24 @@ impl State {
             return None;
         }
         let at = self.pointer_location();
-        let hit = self.hit(at);
+        let computed;
+        let hit = match precomputed_hit {
+            Some(hit) => hit,
+            None => {
+                computed = self.hit(at);
+                computed.as_ref()
+            }
+        };
         let window = match hit {
             Some(Hit::Surface {
                 target: FocusTarget::Window(id),
                 ..
             })
-            | Some(Hit::Decoration(id, _)) => self.windows.facts(id),
+            | Some(Hit::Decoration(id, _)) => self.windows.facts(*id),
             _ => None,
         };
         let nodes = match hit {
-            Some(Hit::Decoration(id, _)) => self.policy_nodes_hovered_at(id, at),
+            Some(Hit::Decoration(id, _)) => self.policy_nodes_hovered_at(*id, at),
             _ => None,
         };
         let on = PointerOn {
@@ -727,6 +748,17 @@ impl State {
     /// change.
     pub(super) fn retain_cursor_sizes(&mut self) {
         let size = self.cursor.settings.size;
+        let policy_cursor = self.config().capture.policy_cursor;
+        let has_capture_scales = self.has_cursor_sessions() || self.has_cast_cursor_scales();
+        let key = (self.outputs.generation(), size, policy_cursor);
+        if self.cursor.last_retained == Some(key)
+            && !has_capture_scales
+            && !self.cursor.had_capture_scales
+        {
+            return;
+        }
+        self.cursor.last_retained = Some(key);
+        self.cursor.had_capture_scales = has_capture_scales;
         let outputs: Vec<Scale120> = self
             .outputs
             .iter()
@@ -740,7 +772,7 @@ impl State {
             .collect();
         self.cursor.images.retain_sizes(&sizes);
         let mut scales = outputs.clone();
-        if self.config().capture.policy_cursor == PolicyCursorCapture::Image {
+        if policy_cursor == PolicyCursorCapture::Image {
             scales.extend(self.cursor_session_scales());
             scales.extend(self.cast_cursor_scales());
         }
@@ -782,11 +814,19 @@ impl State {
     /// stops showing (another's scope, the lock, the pointer off the outputs, the plain cursor
     /// hidden by its client, a replacement under kokeWM's own shape) hides and plays nothing.
     pub(crate) fn follow_live_cursors(&mut self) {
+        self.follow_live_cursors_inner(None);
+    }
+
+    pub(crate) fn follow_live_cursors_with_hit(&mut self, hit: Option<&Hit<WlSurface>>) {
+        self.follow_live_cursors_inner(Some(hit));
+    }
+
+    fn follow_live_cursors_inner(&mut self, precomputed_hit: Option<Option<&Hit<WlSurface>>>) {
         self.cursor.live_follow = false;
         if !self.cursor.declared.has_live() {
             return;
         }
-        let shown = self.policy_cursor_shown().map(|c| c.id);
+        let shown = self.policy_cursor_shown_with(precomputed_hit).map(|c| c.id);
         let at = self.pointer_location();
         let now = self.clock.now();
         let held = self.input.buttons().to_vec();
@@ -862,14 +902,23 @@ impl State {
     /// The pointer moved, or left the outputs: the cursor (and the drag's icon) is on the
     /// outputs it touches now, and drawn again; the live cursor that shows follows it, and the
     /// live cursors follow which cursor shows there.
+    #[cfg(test)]
     pub(super) fn cursor_moved(&mut self) {
+        self.cursor_moved_inner(None);
+    }
+
+    pub(super) fn cursor_moved_with_hit(&mut self, hit: Option<&Hit<WlSurface>>) {
+        self.cursor_moved_inner(Some(hit));
+    }
+
+    fn cursor_moved_inner(&mut self, precomputed_hit: Option<Option<&Hit<WlSurface>>>) {
         if self.cursor.declared.has_live() {
             let at = self.pointer_location();
             let now = self.clock.now();
             for (_, live) in self.cursor.declared.live_cursors() {
                 live.moved([at.x(), at.y()], now);
             }
-            self.follow_live_cursors();
+            self.follow_live_cursors_inner(precomputed_hit);
         }
         self.show_pointer_surfaces();
         if self.drag_icon_surface().is_some() {

@@ -268,6 +268,14 @@ pub(crate) struct UiPaint<T> {
     /// The clips the windows' input takes on each output: those of the latest frame it
     /// submitted ([`Self::adopt_input_clips`]).
     adopted: BTreeMap<OutputId, BTreeMap<WindowId, AdoptedClip>>,
+    /// Generation of `Outputs` last passed to [`Self::follow_outputs`].
+    last_outputs_gen: Option<u64>,
+    /// Generation of `Windows` last passed to [`Self::follow_windows`], and whether any
+    /// closing window ghosts were alive then.
+    last_windows_gen: Option<(u64, bool)>,
+    /// Whether any frame shares or window screenshot viewers were active at the last
+    /// [`Self::follow_frame_shares`].
+    had_share_or_shot_viewers: bool,
 }
 
 impl<T> std::fmt::Debug for UiPaint<T> {
@@ -306,6 +314,9 @@ impl<T: Clone> UiPaint<T> {
             shadow_work: (0, None),
             latest: BTreeMap::new(),
             adopted: BTreeMap::new(),
+            last_outputs_gen: None,
+            last_windows_gen: None,
+            had_share_or_shot_viewers: false,
         }
     }
 
@@ -468,6 +479,33 @@ impl<T: Clone> UiPaint<T> {
         for adopted in self.adopted.values_mut() {
             adopted.remove(&window);
         }
+    }
+
+    /// Whether [`Self::follow_outputs`] needs to run for `outputs_gen`.
+    pub(crate) fn needs_follow_outputs(&self, outputs_gen: u64) -> bool {
+        self.last_outputs_gen != Some(outputs_gen)
+    }
+
+    pub(crate) fn note_outputs_followed(&mut self, outputs_gen: u64) {
+        self.last_outputs_gen = Some(outputs_gen);
+    }
+
+    /// Whether [`Self::follow_windows`] needs to run for `windows_gen` and `has_closing`.
+    /// Always runs while any closing window ghost is alive so ending ghosts are retired promptly.
+    pub(crate) fn needs_follow_windows(&self, windows_gen: u64, has_closing: bool) -> bool {
+        has_closing || self.last_windows_gen != Some((windows_gen, false))
+    }
+
+    pub(crate) fn note_windows_followed(&mut self, windows_gen: u64, has_closing: bool) {
+        self.last_windows_gen = Some((windows_gen, has_closing));
+    }
+
+    pub(crate) fn had_share_or_shot_viewers(&self) -> bool {
+        self.had_share_or_shot_viewers
+    }
+
+    pub(crate) fn note_share_or_shot_viewers(&mut self, any: bool) {
+        self.had_share_or_shot_viewers = any;
     }
 
     /// The windows there are now: what any other showed goes (as its unmap's

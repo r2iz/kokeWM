@@ -10,7 +10,7 @@ use koke_geom::{Framebuffer, Homography, Rect, Size};
 use koke_gpu::Blend;
 use koke_gpu::Load;
 
-use super::{Capture, Draw, DrawPass, PipelineKind, PlaneQuad, Push, QuadPush, Source, floats};
+use super::{Capture, Draw, DrawPass, PipelineKind, PlaneQuad, Push, QuadPush, Source};
 use crate::blur::{BlurLayout, level_size};
 use crate::ops::{
     BlendMode, BlurFilter, CornerRadii, GradientShape, ImageAnchor, Paint, RoundedRect,
@@ -169,21 +169,17 @@ impl GlassPush {
         }
     }
 
-    pub(crate) fn bytes(&self) -> Vec<u8> {
-        let mut bytes = self.quad.bytes();
-        bytes.extend(floats(
-            &[
-                self.rect,
-                self.radii,
-                self.clip,
-                self.level,
-                self.params,
-                self.multiply,
-            ]
-            .concat(),
-        ));
-        bytes.extend(self.ints.iter().flat_map(|v| v.to_ne_bytes()));
-        bytes
+    pub(crate) fn write_to(&self, out: &mut super::PushBytes) {
+        self.quad.write_to(out);
+        out.push_f32s(&self.rect);
+        out.push_f32s(&self.radii);
+        out.push_f32s(&self.clip);
+        out.push_f32s(&self.level);
+        out.push_f32s(&self.params);
+        out.push_f32s(&self.multiply);
+        for &v in &self.ints {
+            out.push_u32(v);
+        }
     }
 }
 
@@ -273,12 +269,19 @@ impl PaintPush {
         }
     }
 
-    pub(crate) fn bytes(&self) -> Vec<u8> {
-        let mut bytes = self.quad.bytes();
-        bytes.extend(floats(&[self.rect, self.radii, self.clip].concat()));
-        let words = std::iter::once(self.meta).chain(self.data);
-        bytes.extend(words.flatten().flat_map(|v| v.to_ne_bytes()));
-        bytes
+    pub(crate) fn write_to(&self, out: &mut super::PushBytes) {
+        self.quad.write_to(out);
+        out.push_f32s(&self.rect);
+        out.push_f32s(&self.radii);
+        out.push_f32s(&self.clip);
+        for &v in &self.meta {
+            out.push_u32(v);
+        }
+        for row in &self.data {
+            for &v in row {
+                out.push_u32(v);
+            }
+        }
     }
 }
 
@@ -484,12 +487,18 @@ pub(crate) fn blended(draws: Vec<Draw>, mode: BlendMode, opaque: bool) -> Vec<Dr
 }
 
 impl Push {
-    /// The bytes of the Aero blocks; `None` for another push.
-    pub(crate) fn aero_bytes(&self) -> Option<Vec<u8>> {
+    /// Writes the Aero blocks to `out`; returns `false` for another push.
+    pub(crate) fn write_aero_to(&self, out: &mut super::PushBytes) -> bool {
         match self {
-            Push::Glass(p) => Some(p.bytes()),
-            Push::Paint(p) => Some(p.bytes()),
-            _ => None,
+            Push::Glass(p) => {
+                p.write_to(out);
+                true
+            }
+            Push::Paint(p) => {
+                p.write_to(out);
+                true
+            }
+            _ => false,
         }
     }
 }

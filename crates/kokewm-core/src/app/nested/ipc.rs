@@ -73,4 +73,8 @@ impl ShowsHeads for NestedApp {
     fn heads_snapshot(&mut self) -> Snapshot {
         outputs_snapshot(&self.runtime.state().outputs)
     }
+
+    fn heads_stamp(&self) -> Option<u64> {
+        Some(self.runtime.state().outputs.generation())
+    }
 }

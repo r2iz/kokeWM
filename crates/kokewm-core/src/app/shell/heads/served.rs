@@ -46,6 +46,16 @@ use crate::protocols::output_management::{
 /// The backend's heads as they are applied now.
 pub(crate) trait ShowsHeads {
     fn heads_snapshot(&mut self) -> Snapshot;
+
+    /// Optional monotonic stamp that changes whenever [`Self::heads_snapshot`] could differ.
+    fn heads_stamp(&self) -> Option<u64> {
+        None
+    }
+
+    /// Cheap, allocation-free check whether the backend's current heads match `told`.
+    fn heads_unchanged(&self, _told: &Snapshot) -> bool {
+        false
+    }
 }
 
 /// The heads as the clients were told them, and the configurations waiting for the backend.
@@ -59,6 +69,8 @@ pub(crate) struct ServedHeads {
     global: GlobalId,
     /// What the clients were told last.
     told: Snapshot,
+    /// Last [`ShowsHeads::heads_stamp`] observed when `told` was synced.
+    last_stamp: Option<u64>,
     serial: HeadsSerial,
     asks: Vec<ConfigurationAsk>,
 }
@@ -79,6 +91,7 @@ impl ServedHeads {
             protocol: OutputManagement::new(display, census, keys),
             global,
             told: Snapshot::default(),
+            last_stamp: None,
             serial: HeadsSerial::default(),
             asks: Vec::new(),
         }
@@ -130,8 +143,10 @@ pub(crate) fn serve<A>(app: &mut A)
 where
     A: AppData + HeadsBackend + ShowsHeads,
 {
-    let now = app.heads_snapshot();
-    app.state_mut().heads.tell(now);
+    sync_heads(app);
+    if app.state_mut().heads.asks.is_empty() {
+        return;
+    }
     let asks = std::mem::take(&mut app.state_mut().heads.asks);
     for ask in asks {
         if let Some(answer) = answer(app, &ask) {
@@ -142,8 +157,33 @@ where
                 .answer(ask.configuration, answer);
         }
         let now = app.heads_snapshot();
-        app.state_mut().heads.tell(now);
+        let stamp = app.heads_stamp();
+        let heads = &mut app.state_mut().heads;
+        heads.tell(now);
+        heads.last_stamp = stamp;
     }
+}
+
+/// Syncs `app`'s current heads to clients, skipping snapshot allocation when unchanged.
+fn sync_heads<A>(app: &mut A)
+where
+    A: AppData + ShowsHeads,
+{
+    let stamp = app.heads_stamp();
+    if stamp.is_some() && app.state_mut().heads.last_stamp == stamp {
+        return;
+    }
+    let told = std::mem::take(&mut app.state_mut().heads.told);
+    let unchanged = app.heads_unchanged(&told);
+    app.state_mut().heads.told = told;
+    if unchanged {
+        app.state_mut().heads.last_stamp = stamp;
+        return;
+    }
+    let now = app.heads_snapshot();
+    let heads = &mut app.state_mut().heads;
+    heads.tell(now);
+    heads.last_stamp = stamp;
 }
 
 /// What `ask` is answered, once carried out; `None` for a `test` dropped.

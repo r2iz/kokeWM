@@ -35,6 +35,8 @@ pub(crate) struct ToplevelList {
     handles: BTreeMap<ExportId, ForeignToplevelHandle>,
     /// This launch's generation, the first part of every identifier.
     generation: u32,
+    /// `(windows.generation(), outputs.generation())` as last published.
+    last_published: Option<(u64, u64)>,
 }
 
 impl ToplevelList {
@@ -49,6 +51,7 @@ impl ToplevelList {
             ),
             handles: BTreeMap::new(),
             generation,
+            last_published: None,
         }
     }
 
@@ -124,6 +127,11 @@ impl State {
     /// Brings the toplevel list up to the window manager's windows and tells the list's
     /// clients what changed.
     pub(super) fn publish_toplevels(&mut self) {
+        let key = (self.windows.generation(), self.outputs.generation());
+        if self.toplevel_list.last_published == Some(key) {
+            return;
+        }
+        self.toplevel_list.last_published = Some(key);
         let world = self.windows.world();
         let outputs: BTreeMap<WindowId, _> = world
             .windows

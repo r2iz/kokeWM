@@ -11,8 +11,7 @@
 use koke_geom::{Buffer, Framebuffer, Rect, Size};
 
 use super::{
-    AdaptPush, Draw, Ndc, PipelineKind, Push, Source, damage_scissors, floats, gpu_filter,
-    plane_uv, with_block,
+    AdaptPush, Draw, Ndc, PipelineKind, Push, Source, damage_scissors, gpu_filter, plane_uv,
 };
 use crate::blur::BlurLayout;
 use crate::ops::{BlurFilter, MESH_CELLS, MESH_MARGIN_PX, MeshDraw, MeshSurface};
@@ -103,24 +102,37 @@ impl MeshPush {
         }
     }
 
-    /// The bytes of the block: the first eight points (four vec4), the map to clip
+    /// Writes the block: the first eight points (four vec4), the map to clip
     /// coordinates, plane, radii, tint (vec4 each), the three vec2 of the texture
     /// coordinates, then from byte 160 the other eight points, and from byte 224 the kind,
     /// progress, margin and cells (std430).
-    pub(super) fn bytes(&self) -> Vec<u8> {
+    #[cfg(test)]
+    pub(super) fn bytes(&self) -> super::PushBytes {
+        let mut out = super::PushBytes::new();
+        self.write_to(&mut out);
+        out
+    }
+
+    pub(super) fn write_to(&self, out: &mut super::PushBytes) {
         let (first, second) = self.points.split_at(8);
-        let mut bytes = floats(first.concat().as_slice());
-        bytes.extend(floats(
-            &[self.ndc, self.plane, self.radii, self.tint].concat(),
-        ));
-        bytes.extend(floats(&self.uv.concat()));
-        bytes.resize(160, 0);
-        bytes.extend(floats(second.concat().as_slice()));
-        bytes.extend(self.kind.to_ne_bytes());
-        bytes.extend(self.t.to_ne_bytes());
-        bytes.extend(self.margin.to_ne_bytes());
-        bytes.extend(self.cells.to_ne_bytes());
-        bytes
+        for pt in first {
+            out.push_f32s(pt);
+        }
+        out.push_f32s(&self.ndc);
+        out.push_f32s(&self.plane);
+        out.push_f32s(&self.radii);
+        out.push_f32s(&self.tint);
+        for uv in &self.uv {
+            out.push_f32s(uv);
+        }
+        out.pad_to(160);
+        for pt in second {
+            out.push_f32s(pt);
+        }
+        out.push_u32(self.kind);
+        out.push_f32(self.t);
+        out.push_f32(self.margin);
+        out.push_u32(self.cells);
     }
 }
 
@@ -165,10 +177,13 @@ impl MeshGlassPush {
         }
     }
 
-    pub(super) fn bytes(&self) -> Vec<u8> {
-        let mut block = floats(&self.params);
-        block.extend(self.ints.iter().flat_map(|v| v.to_ne_bytes()));
-        with_block(self.mesh.bytes(), 240, &block)
+    pub(super) fn write_to(&self, out: &mut super::PushBytes) {
+        self.mesh.write_to(out);
+        out.pad_to(240);
+        out.push_f32s(&self.params);
+        for &v in &self.ints {
+            out.push_u32(v);
+        }
     }
 }
 
