@@ -50,22 +50,38 @@ impl From<DrmMode> for ModeFacts {
     }
 }
 
+/// When the device's connectors are being read.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum ConnectorScan {
+    Startup,
+    Rescan,
+}
+
+impl ConnectorScan {
+    fn read(
+        self,
+        mut read: impl FnMut(bool) -> io::Result<ConnectorReading>,
+    ) -> io::Result<ConnectorReading> {
+        let cached = read(false)?;
+        if cached.wants_probe(self) {
+            read(true)
+        } else {
+            Ok(cached)
+        }
+    }
+}
+
 /// The connectors of `dev` as facts, in resource order, with the CRTC each is on.
-///
-/// Each connector is read as the kernel knows it ([`ConnectorReading`]); only one that lists
-/// no modes and that the kernel does not know disconnected is probed for them. A connector
-/// that lists the modes of the monitor plugged in before the one it shows now is not: the
-/// TTY app probes it ([`probed_connector_facts`]) when it sees another monitor there.
-pub(crate) fn connector_facts(dev: &impl ControlDevice) -> io::Result<Vec<ConnectorFacts>> {
+pub(super) fn connector_facts(
+    dev: &impl ControlDevice,
+    scan: ConnectorScan,
+) -> io::Result<Vec<ConnectorFacts>> {
     let resources = dev.resource_handles()?;
     resources
         .connectors()
         .iter()
         .map(|&handle| {
-            let mut reading = ConnectorReading::read(dev, handle, false)?;
-            if reading.wants_probe() {
-                reading = ConnectorReading::read(dev, handle, true)?;
-            }
+            let reading = scan.read(|probe| ConnectorReading::read(dev, handle, probe))?;
             reading.facts(dev, handle, &resources)
         })
         .collect()
@@ -141,15 +157,17 @@ impl ConnectorReading {
         self.state() == connector::State::Connected
     }
 
-    /// Whether the connector is read again after a probe: it lists no modes, and the kernel
-    /// does not know it disconnected (a monitor that came, whose modes no one probed yet, or
-    /// a connector no one detected yet). The kernel's hot-plug detection, or its poll of the
-    /// connectors without one, keeps the state, EDID and size of those it detected, but not
-    /// their modes: a connector into which another monitor is plugged keeps listing the
-    /// modes of the monitor before until the DRM master probes it, which the TTY app tells
-    /// by the EDID and size (B3-07).
-    fn wants_probe(&self) -> bool {
-        self.modes.is_empty() && self.state() != connector::State::Disconnected
+    /// Hot-plug detection can update the EDID and size while leaving the previous modes
+    /// cached. At startup there is no earlier monitor to compare with. On later scans the
+    /// TTY app probes changed monitors separately (`KnownMonitors`, B3-07).
+    fn wants_probe(&self, scan: ConnectorScan) -> bool {
+        match self.state() {
+            connector::State::Connected => {
+                matches!(scan, ConnectorScan::Startup) || self.modes.is_empty()
+            }
+            connector::State::Unknown => self.modes.is_empty(),
+            connector::State::Disconnected => false,
+        }
     }
 
     /// The facts of the connector `handle` of `dev` as read, with the CRTCs it can be
@@ -493,19 +511,68 @@ mod tests {
         }
     }
 
-    /// S6a (2026-10-07): probing every connector that lists no modes held the loop for about
-    /// 0.7 s at each read. A connector the kernel knows disconnected is not probed (its
-    /// hot-plug detection keeps it), nor one that lists modes; one connected without modes
-    /// (a monitor that came, whose modes no one probed yet) or not detected yet is. A
-    /// connector that lists the modes of the monitor before the one plugged in now cannot be
-    /// told here (B3-07): the TTY app probes it when its EDID or size shows another monitor
-    /// (`app::tty::outputs::KnownMonitors`).
     #[test]
-    fn only_a_connector_without_modes_not_known_disconnected_is_probed() {
-        assert!(reading(1, 0).wants_probe(), "connected");
-        assert!(reading(3, 0).wants_probe(), "unknown");
-        assert!(!reading(2, 0).wants_probe(), "disconnected");
-        assert!(!reading(1, 2).wants_probe(), "with modes");
+    fn startup_replaces_a_cached_mode_list_even_when_the_mode_count_is_unchanged() {
+        let fresh = drm_mode((3840, 2160), (594_000, 4400, 2250, 0, 0, 0));
+        let result = ConnectorScan::Startup
+            .read(|probe| {
+                let mut monitor = reading(1, 1);
+                if probe {
+                    monitor.modes[0] = fresh;
+                }
+                Ok(monitor)
+            })
+            .unwrap();
+
+        assert_eq!(result.modes, [fresh]);
+    }
+
+    #[test]
+    fn startup_uses_the_state_observed_during_the_probe() {
+        let result = ConnectorScan::Startup
+            .read(|probe| Ok(if probe { reading(2, 0) } else { reading(1, 2) }))
+            .unwrap();
+
+        assert!(!result.connected());
+        assert!(result.modes.is_empty());
+    }
+
+    #[test]
+    fn startup_propagates_a_failed_probe_instead_of_using_stale_modes() {
+        let result = ConnectorScan::Startup.read(|probe| {
+            if probe {
+                Err(io::Error::from(io::ErrorKind::NotFound))
+            } else {
+                Ok(reading(1, 1))
+            }
+        });
+        assert_eq!(result.err().unwrap().kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn only_startup_probes_connected_ports_that_already_list_modes() {
+        use ConnectorScan::{Rescan, Startup};
+        use connector::State::{Connected, Disconnected, Unknown};
+        let cached: &[bool] = &[false];
+        let probed: &[bool] = &[false, true];
+        for (state, modes, startup, rescan) in [
+            (Connected, 1, probed, cached),
+            (Connected, 0, probed, probed),
+            (Disconnected, 0, cached, cached),
+            (Disconnected, 1, cached, cached),
+            (Unknown, 0, probed, probed),
+            (Unknown, 1, cached, cached),
+        ] {
+            for (scan, expected) in [(Startup, startup), (Rescan, rescan)] {
+                let mut calls = Vec::new();
+                scan.read(|probe| {
+                    calls.push(probe);
+                    Ok(reading(state.into(), modes))
+                })
+                .unwrap();
+                assert_eq!(calls, expected, "{scan:?}, {state:?}, {modes} modes");
+            }
+        }
     }
 
     /// CP-M5a-3 E3-1: the configuration TEST's snapshot (`device_test`) takes a connector as
@@ -640,7 +707,7 @@ mod tests {
         card.set_client_capability(ClientCapability::Atomic, true)
             .expect("the atomic client cap (IN_FENCE_FD is an atomic property)");
 
-        let facts = connector_facts(&card).expect("the connector facts");
+        let facts = connector_facts(&card, ConnectorScan::Rescan).expect("the connector facts");
         let choice = choose_output(&facts, None).expect("an output to drive");
         assert_eq!(choice.name, "DP-2", "{facts:#?}");
         assert!(

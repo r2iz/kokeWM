@@ -24,8 +24,8 @@ use smithay::reexports::rustix::fs::OFlags;
 use smithay::utils::{Buffer as BufferCoords, DeviceFd, Size};
 
 use super::card::{
-    Properties, connector_facts, in_fence_supported, primary_plane, primary_plane_formats,
-    probed_connector_facts,
+    ConnectorScan, Properties, connector_facts, in_fence_supported, primary_plane,
+    primary_plane_formats, probed_connector_facts,
 };
 use super::color::request::{
     BlobId, ColorProperties, ColorspaceProperty, LinkStatusProperty, PropertyWrite,
@@ -108,7 +108,7 @@ pub(crate) struct KmsDevice {
 }
 
 impl KmsDevice {
-    /// Opens `path` with `Session::open`, reads the connectors before anything changes,
+    /// Opens `path` with `Session::open`, probes connected outputs for their current modes,
     /// then creates the GBM device and last the DRM device (`DrmDevice::new(fd, start ==
     /// AllOff)`), so that nothing can fail once the outputs are off. The metadata blobs it
     /// makes count in `census`.
@@ -128,7 +128,7 @@ impl KmsDevice {
                 source,
             })?;
         let fd = DrmDeviceFd::new(DeviceFd::from(fd));
-        let facts = connector_facts(&fd).map_err(TtyError::Query)?;
+        let facts = connector_facts(&fd, ConnectorScan::Startup).map_err(TtyError::Query)?;
         // GBM first: once DrmDevice::new has committed the AllOff reset, nothing may fail
         // before the device is held by someone who pauses it on drop.
         let gbm = GbmDevice::new(fd.clone()).map_err(TtyError::Gbm)?;
@@ -157,7 +157,7 @@ impl KmsDevice {
     /// modes of the monitor before until it is probed
     /// ([`probed_connector`](Self::probed_connector)). Commits nothing.
     pub(crate) fn connectors_now(&self) -> Result<Vec<ConnectorFacts>, TtyError> {
-        connector_facts(&self.drm).map_err(TtyError::Query)
+        connector_facts(&self.drm, ConnectorScan::Rescan).map_err(TtyError::Query)
     }
 
     /// The facts of `connector` after the kernel probed it (`card::probed_connector_facts`):
