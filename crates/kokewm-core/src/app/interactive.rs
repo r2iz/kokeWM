@@ -31,7 +31,8 @@
 //! on another output than the one it started on, or snapped there, it goes into the group
 //! that output shows (m4-stage2-freeze 7.1, as Wayfire does) as it gets there (a snap's
 //! place may wait for the window's size: the group waits with it), and the policy sees so in
-//! the change it is told once the window is there.
+//! the change it is told once the window is there. No group hides it at the drop, nor while a
+//! snap's place waits: it keeps the focus.
 //!
 //! The window's simulation (`app::effects::simulations`) runs on a move and on a resize alike
 //! (U2, CX8-1): its rule's pick at the start grabs the mesh where the pointer is, the move's
@@ -466,7 +467,8 @@ impl State {
     /// maximized window the pointer took far enough is asked for its own size; the surfaces
     /// of a window the move placed learn where it is now; if kokeWM's grab of the pointer
     /// ended, the move or resize ends (a drop at the top edge of an output maximizes the
-    /// window there) and the pointer goes back to the surface under it.
+    /// window there), a focus that changes with it is told, and the pointer goes back to the
+    /// surface under it.
     pub(super) fn finish_interactive(&mut self) {
         self.leave_maximize();
         if std::mem::take(&mut self.interactive.moved)
@@ -478,9 +480,11 @@ impl State {
             return;
         }
         if let Some(dragging) = self.interactive.drag.take() {
+            let focus = self.windows.focus();
             let mut batch = Batch::default();
             let snapped = self.snap_dropped(&dragging, &mut batch);
             self.end_drag_snapped(dragging, snapped, batch);
+            self.tell_focus_change(focus);
         }
         self.refresh_pointer();
         self.poll_policy();
@@ -637,6 +641,12 @@ impl State {
     /// client's again, and, once `batch` applied, the policy is told where the window went
     /// (and the zone that snapped it, if one did). A move's drop settles the window's home on
     /// the output it lands on: the zone's, if one snapped it (`wm::Windows::drop_onto`).
+    ///
+    /// The window joins its new group before it stops being dragged, and one a snap still
+    /// places is not hidden by its group meanwhile (`wm::Windows::drop_onto`): no group hides
+    /// it at the drop, so that it keeps the focus (the user's report of 2026-12-17). Its
+    /// callers tell a focus the end changes all the same ([`Self::finish_interactive`] for a
+    /// release, the batch of a policy's cancel).
     fn end_drag_snapped(
         &mut self,
         Dragging {
@@ -648,16 +658,13 @@ impl State {
         self.interactive.picked = None;
         self.interaction_ended();
         self.release_following_effect(window, drag);
-        if let Some(snapped) = &snapped {
-            self.windows.drop_onto(snapped.output);
-        }
-        self.windows.set_dragged(None);
-        self.decoration_interactive(window, drag.interaction(), false);
-        self.fx.release(window, self.clock.now());
         if drag.interaction() == Interaction::Move {
             let on = snapped.map_or_else(|| self.windows.output_of(window), |s| Some(s.output));
             self.join_dropped_group(window, on, from, &mut batch);
         }
+        self.windows.set_dragged(None);
+        self.decoration_interactive(window, drag.interaction(), false);
+        self.fx.release(window, self.clock.now());
         if let Interaction::Resize(_) = drag.interaction()
             && let Some(toplevel) = self.windows.get(window).and_then(|r| r.window().toplevel())
         {

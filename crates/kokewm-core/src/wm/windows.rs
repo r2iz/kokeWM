@@ -11,7 +11,8 @@
 //! group each output shows, and the outputs. A window is shown when it is mapped, neither
 //! minimized nor hidden by the policy, and its group does not hide it ([`Groups::hides`]);
 //! a window the user drags is never hidden by its group, so that it does not vanish on its
-//! way to another output.
+//! way to another output, nor is one the user dropped until the drop's batch places it
+//! ([`Self::drop_onto`]): its focus stays with it through the drop.
 //!
 //! A window kokeWM moved off a monitor that went keeps where it was there ([`Home`]) until
 //! it is placed onto that monitor again or onto another output than the one it is on (the
@@ -163,7 +164,8 @@ pub struct Windows<P> {
     /// The output the dragged window was on when the drag started.
     drag_from: Option<OutputId>,
     /// A window the user dropped where the drop's batch places it, with the output it lands
-    /// on ([`Self::drop_onto`]): the output that place takes it from.
+    /// on ([`Self::drop_onto`]): the output that place takes it from. Its group does not hide
+    /// it until that place.
     landing: Option<(WindowId, OutputId)>,
     /// Bumped on every mutation to windows, stack, focus, groups, or payloads.
     generation: u64,
@@ -336,7 +338,10 @@ impl<P> Windows<P> {
         }
         managed.mapped = false;
         self.stack.remove(id, parent_in(&self.registry));
-        let shows = shows_in(&self.registry, &self.groups, self.dragged);
+        if self.landing.is_some_and(|(landed, _)| landed == id) {
+            self.landing = None;
+        }
+        let shows = shows_in(&self.registry, &self.groups, self.ungrouped());
         self.focus.forget(id, shows);
         self.bump();
         Ok(())
@@ -500,9 +505,14 @@ impl<P> Windows<P> {
 
     /// The drop of the window the user drags puts it on output `on` through the drop's batch
     /// (a snap zone's part of it, or a maximize at its top edge, wherever the window's body
-    /// was at the drop): the drop lands it there, and that place takes it from there.
+    /// was at the drop): the drop lands it there, and that place takes it from there. Until
+    /// that place its group does not hide it where it is (on an output whose group is not its
+    /// own), as while it was dragged.
     pub(crate) fn drop_onto(&mut self, on: OutputId) {
-        self.landing = self.dragged.map(|id| (id, on));
+        self.landing = self
+            .dragged
+            .filter(|&id| self.is_mapped(id))
+            .map(|id| (id, on));
     }
 
     /// The output window `id` is on for its home: the one it overlaps more than any other.
@@ -607,9 +617,10 @@ impl<P> Windows<P> {
             .collect()
     }
 
-    /// Whether window `id`'s group hides it now (it is not dragged).
+    /// Whether window `id`'s group hides it now (it is neither dragged nor landing from a
+    /// drop: [`Self::drop_onto`]).
     pub(crate) fn hidden_by_group(&self, id: WindowId) -> bool {
-        self.dragged != Some(id)
+        !self.ungrouped().contains(&Some(id))
             && self.managed(id).is_ok_and(|managed| {
                 managed
                     .position
@@ -1019,7 +1030,7 @@ impl<P> Windows<P> {
     /// If window `id` is minimized or hidden now, the focus leaves it.
     fn step_aside_if_not_shown(&mut self, id: WindowId) {
         if !self.is_shown(id) {
-            let shows = shows_in(&self.registry, &self.groups, self.dragged);
+            let shows = shows_in(&self.registry, &self.groups, self.ungrouped());
             self.focus.step_aside(id, shows);
             #[cfg(test)]
             self.forget_hidden_by_own_size(Some(id));
@@ -1042,16 +1053,22 @@ impl<P> Windows<P> {
 
     /// [`shows_in`] of the windows as they are.
     fn shows(&self) -> impl Fn(WindowId) -> bool + use<'_, P> {
-        shows_in(&self.registry, &self.groups, self.dragged)
+        shows_in(&self.registry, &self.groups, self.ungrouped())
+    }
+
+    /// The windows no group hides now: the one the user drags, and one the user dropped
+    /// until the drop's batch places it ([`Self::drop_onto`]).
+    fn ungrouped(&self) -> [Option<WindowId>; 2] {
+        [self.dragged, self.landing.map(|(id, _)| id)]
     }
 }
 
 /// Whether a window is shown: mapped, neither minimized nor hidden by the policy, and not
-/// hidden by its group unless it is the one `dragged`.
+/// hidden by its group unless it is one of the `ungrouped` ([`Windows::ungrouped`]).
 fn shows_in<'a, P>(
     registry: &'a WindowRegistry<Entry<P>>,
     groups: &'a Groups,
-    dragged: Option<WindowId>,
+    ungrouped: [Option<WindowId>; 2],
 ) -> impl Fn(WindowId) -> bool + 'a {
     move |id| {
         registry.get(id).is_some_and(|entry| {
@@ -1059,7 +1076,7 @@ fn shows_in<'a, P>(
             m.mapped
                 && !m.minimized
                 && !m.hidden
-                && (dragged == Some(id)
+                && (ungrouped.contains(&Some(id))
                     || !m
                         .position
                         .and_then(|at| Rect::new(at, m.size).ok())

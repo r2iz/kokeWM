@@ -14,7 +14,7 @@ use crate::app::policy::bridge::Effect;
 use crate::config::{CONFIG_FILE, ModContext};
 use crate::input::{InputEvent, OutputId};
 use crate::testkit::client::{
-    ClientToplevel, DecorationMode, ShmContents, TestClient, ToplevelConfigure,
+    ClientToplevel, DecorationMode, SeatEvent, ShmContents, TestClient, ToplevelConfigure,
 };
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::{BTN_LEFT, BTN_RIGHT, KEY_DOWN, KEY_LEFTMETA};
@@ -970,6 +970,200 @@ fn a_window_dropped_on_another_output_joins_its_group() {
     assert_eq!(told_group(&fixture), Some(Some(GroupId(2))));
 }
 
+/// The user's report of 2026-12-17: a window dragged onto another output kept no focus (its
+/// drop let its old group hide it on the new output, which took the focus away, before it
+/// joined the group shown there). It keeps the focus and the keyboard, and the policy is told
+/// no other focus.
+#[test]
+fn a_window_dropped_on_another_output_keeps_the_focus() {
+    let fixture = Fixture::two_outputs().expect("a fixture");
+    let (mut fixture, mut client, toplevel) = window_at(fixture, false, (100.0, 100.0));
+    let id = only_window(&fixture);
+    group_per_output(&mut fixture, id);
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (110.0, 110.0),
+        &[(800.0, 200.0), (1500.0, 300.0)],
+    );
+    let watch = FocusWatch::start(&mut fixture, &mut client, id);
+
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    watch.kept(&mut fixture, &mut client, toplevel);
+}
+
+/// A move the policy ends (`CancelInteractive`) over another output leaves the window there,
+/// in that output's group, with the focus it had.
+#[test]
+fn a_move_cancelled_over_another_output_keeps_the_focus() {
+    let fixture = Fixture::two_outputs().expect("a fixture");
+    let (mut fixture, mut client, toplevel) = window_at(fixture, false, (100.0, 100.0));
+    let id = only_window(&fixture);
+    group_per_output(&mut fixture, id);
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (110.0, 110.0),
+        &[(800.0, 200.0), (1500.0, 300.0)],
+    );
+    let watch = FocusWatch::start(&mut fixture, &mut client, id);
+
+    fixture
+        .state_mut()
+        .apply_batch(vec![Effect::CancelInteractive(id)]);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(
+        fixture.state().windows().group(id),
+        Some(crate::wm::groups::GroupId(2))
+    );
+    watch.kept(&mut fixture, &mut client, toplevel);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    watch.kept(&mut fixture, &mut client, toplevel);
+}
+
+/// A drop snapped onto the output the move started on, while most of the window is on the
+/// other output: the window stays shown where it is until the snap places it (its group
+/// would hide it on the other output), and keeps the focus.
+#[test]
+fn a_window_snapped_back_from_another_output_keeps_the_focus() {
+    let fixture = Fixture::two_outputs().expect("a fixture");
+    let (mut fixture, mut client, toplevel) = window_at(fixture, false, (1100.0, 300.0));
+    let [left, right] = fixture.output_ids()[..] else {
+        panic!("two outputs");
+    };
+    let id = only_window(&fixture);
+    let half_right = SnapResult::Rect(FractionRect {
+        x: 0.5,
+        y: 0.0,
+        width: 0.5,
+        height: 1.0,
+    });
+    declare_zones(&mut fixture, vec![zone(4, SnapEdge::Right, half_right)]);
+    group_per_output(&mut fixture, id);
+
+    // Held 5 px from its left edge: at the drop 8 px of it are on the left output, in whose
+    // right zone the pointer is.
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (1105.0, 310.0),
+        &[(1200.0, 350.0), (1277.0, 400.0)],
+    );
+    assert_eq!(fixture.state().window_output(id), Some(right));
+    assert!(preview(&mut fixture, left).is_some());
+    let watch = FocusWatch::start(&mut fixture, &mut client, id);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert!(
+        fixture.state().windows().is_shown(id),
+        "shown where it was until it is placed"
+    );
+    watch.kept(&mut fixture, &mut client, toplevel);
+    take_configure(&mut fixture, &mut client, toplevel);
+
+    assert_eq!(window_rect(&fixture), rect(640.0, 0.0, 640.0, 800.0));
+    assert_eq!(
+        fixture.state().windows().group(id),
+        Some(crate::wm::groups::GroupId(1))
+    );
+    watch.kept(&mut fixture, &mut client, toplevel);
+}
+
+/// A drop in a zone whose part is the size the window has places it at once: the landing
+/// ends with that place, and the window's group hides it again as it would any other window
+/// (a switch of its output's group takes it and its focus away).
+#[test]
+fn a_snap_at_the_size_the_window_has_ends_its_landing() {
+    let fixture = Fixture::two_outputs().expect("a fixture");
+    let (mut fixture, mut client, toplevel) = window_at(fixture, false, (300.0, 0.0));
+    let [left, _] = fixture.output_ids()[..] else {
+        panic!("two outputs");
+    };
+    let id = only_window(&fixture);
+    fixture
+        .state_mut()
+        .apply_effect(Effect::Wm(WmOp::Place(id, rect(300.0, 0.0, 640.0, 800.0))));
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(window_rect(&fixture), rect(300.0, 0.0, 640.0, 800.0));
+    declare_zones(&mut fixture, vec![zone(4, SnapEdge::Left, half_left())]);
+    group_per_output(&mut fixture, id);
+
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (310.0, 400.0),
+        &[(100.0, 400.0), (3.0, 400.0)],
+    );
+    let watch = FocusWatch::start(&mut fixture, &mut client, id);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(
+        window_rect(&fixture),
+        rect(0.0, 0.0, 640.0, 800.0),
+        "at once"
+    );
+    watch.kept(&mut fixture, &mut client, toplevel);
+
+    fixture.state_mut().apply_effect(Effect::Wm(WmOp::ShowGroup(
+        left,
+        Some(crate::wm::groups::GroupId(9)),
+    )));
+    assert!(fixture.state().windows().hidden_by_group(id), "landed");
+    assert_eq!(fixture.state().window_focus(), None);
+}
+
+/// What tells whether a window keeps the focus from a point on: the window manager's focus,
+/// the keyboard, and the focus the policy is told.
+struct FocusWatch {
+    id: WindowId,
+    told_before: usize,
+}
+
+impl FocusWatch {
+    /// Window `id` has the focus now; the client's seat events so far are dropped.
+    fn start(fixture: &mut Fixture, client: &mut TestClient, id: WindowId) -> Self {
+        fixture.roundtrip(client).expect("a roundtrip");
+        assert_eq!(fixture.state().window_focus(), Some(id), "focused at first");
+        client.take_seat_events();
+        Self {
+            id,
+            told_before: fixture.state().policy_events().len(),
+        }
+    }
+
+    /// The window still has the focus, its client's toplevel kept the keyboard, and the
+    /// policy was told of no change of the focus since the start.
+    fn kept(&self, fixture: &mut Fixture, client: &mut TestClient, toplevel: ClientToplevel) {
+        fixture.roundtrip(client).expect("a roundtrip");
+        assert_eq!(fixture.state().window_focus(), Some(self.id));
+        assert!(fixture.state().windows().is_shown(self.id), "shown");
+        let left: Vec<SeatEvent> = client
+            .take_seat_events()
+            .into_iter()
+            .filter(|e| matches!(e, SeatEvent::KeyboardLeave { .. }))
+            .collect();
+        assert_eq!(
+            left,
+            [],
+            "the keyboard stays on {toplevel:?}, the focused window"
+        );
+        assert_eq!(
+            client.keyboard_focus(),
+            Some(toplevel.into()),
+            "the keyboard is on the focused window"
+        );
+        let told: Vec<&Event> = fixture.state().policy_events()[self.told_before..]
+            .iter()
+            .filter(|e| matches!(e, Event::FocusChanged(_)))
+            .collect();
+        assert_eq!(told, Vec::<&Event>::new(), "no change of the focus told");
+    }
+}
+
 /// The group the policy was told the window of the last move or resize is in when it ended.
 fn told_group(fixture: &Fixture) -> Option<Option<GroupId>> {
     fixture
@@ -992,7 +1186,7 @@ fn told_group(fixture: &Fixture) -> Option<Option<GroupId>> {
 /// output while the window is on its way does not change it: CP-M4-3 Q2-4), once it gets
 /// there, though most of it was still on the output it came from at the drop: in a zone of
 /// the policy's or at the top edge, whether its client takes the size (`answers`) or the
-/// batch's 100 ms pass. The policy is told so once it is there.
+/// batch's 100 ms pass. The policy is told so once it is there. It keeps the focus all along.
 fn a_window_snapped_on_another_output_joins_its_group(zones: Option<Vec<SnapZone>>, answers: bool) {
     let fixture = Fixture::two_outputs().expect("a fixture");
     let (mut fixture, mut client, toplevel) = window_at(fixture, false, (1200.0, 300.0));
@@ -1019,18 +1213,21 @@ fn a_window_snapped_on_another_output_joins_its_group(zones: Option<Vec<SnapZone
         &[(1270.0, 350.0), drop],
     );
     assert!(preview(&mut fixture, right).is_some());
+    let watch = FocusWatch::start(&mut fixture, &mut client, id);
     fixture.button(BTN_LEFT, false);
     fixture.roundtrip(&mut client).expect("a roundtrip");
     assert!(
         fixture.state().windows().is_shown(id),
         "shown where it was until it is placed"
     );
+    watch.kept(&mut fixture, &mut client, toplevel);
     if answers {
         take_configure(&mut fixture, &mut client, toplevel);
     } else {
         let deadline = fixture.state().txn_deadline().expect("a batch waits");
         fixture.state_mut().apply_due_batches(deadline);
     }
+    watch.kept(&mut fixture, &mut client, toplevel);
 
     assert_eq!(window_rect(&fixture).left(), 1280.0, "on the right output");
     assert_eq!(

@@ -1017,6 +1017,57 @@ fn focused_at_the_edge(windows: &mut Windows<&'static str>) -> (WindowId, Window
     (a, b)
 }
 
+/// A window the user drops where the drop's batch places it (a snap back onto the output it
+/// came from, `drop_onto`) is not hidden by its group where the drop left it (DP-2, whose
+/// group is not its own) until that place: it keeps the focus through the drop (the user's
+/// report of 2026-12-17). Without a landing, a drop there hides it and the focus steps aside.
+#[test]
+fn a_dropped_window_keeps_the_focus_until_the_drop_places_it() {
+    let mut windows = Windows::default();
+    let (a, _) = focused_at_the_edge(&mut windows);
+    windows.set_dragged(Some(a));
+    windows.apply(place(a, 1500.0, 20.0)).expect("dragged");
+    windows.drop_onto(OutputId(1));
+    windows.set_dragged(None);
+
+    assert!(windows.is_shown(a), "landing");
+    assert!(!windows.hidden_by_group(a));
+    assert_eq!(windows.focus(), Some(a));
+    windows.verify_invariants().expect("a shown focus");
+
+    windows
+        .apply(place(a, 500.0, 20.0))
+        .expect("the drop's place");
+    windows.settle_focus();
+    assert!(windows.is_shown(a));
+    assert_eq!(windows.focus(), Some(a));
+    windows
+        .apply(place(a, 1500.0, 20.0))
+        .expect("a later place");
+    assert!(
+        windows.hidden_by_group(a),
+        "landed: its group hides it again"
+    );
+
+    let mut windows = Windows::default();
+    let (a, b) = focused_at_the_edge(&mut windows);
+    windows.set_dragged(Some(a));
+    windows.apply(place(a, 1500.0, 20.0)).expect("dragged");
+    windows.set_dragged(None);
+    assert!(!windows.is_shown(a), "no landing");
+    assert_eq!(windows.focus(), Some(b));
+
+    let mut windows = Windows::default();
+    let (a, _) = focused_at_the_edge(&mut windows);
+    windows.set_dragged(Some(a));
+    windows.apply(place(a, 1500.0, 20.0)).expect("dragged");
+    windows.drop_onto(OutputId(1));
+    windows.set_dragged(None);
+    windows.unmap(a).expect("unmapped");
+    windows.map(a, size(100.0, 50.0)).expect("mapped again");
+    assert!(windows.hidden_by_group(a), "the landing ends as it unmaps");
+}
+
 /// J-12670 (the user kept the behaviour, chapter 151's CP3): the focused window's own new
 /// size takes it onto DP-2, whose group hides it. The focus stays, and the rules allow that
 /// until the focus is next settled (a batch's end, an interactive resize's), or until the

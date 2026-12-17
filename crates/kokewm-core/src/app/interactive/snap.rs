@@ -141,7 +141,10 @@ impl State {
     /// The user dropped the window of `dragging`: with the preview showing, it is maximized
     /// on the preview's output, or snapped to the preview's part of it, within `batch`, to go
     /// back to where it was at its own size before the move (a window that came out of a
-    /// maximize with no such place: where it came out). Returns where it snapped.
+    /// maximize with no such place: where it came out). Returns where it snapped. The drop
+    /// lands the window on the preview's output before the snap's place is made
+    /// (`wm::Windows::drop_onto`), so that a place that applies at once (at the size the window
+    /// has) ends the landing as one that waits for the window's size does.
     pub(super) fn snap_dropped(
         &mut self,
         dragging: &Dragging,
@@ -159,6 +162,7 @@ impl State {
         );
         self.transitions
             .choose(TransitionTarget::Resize(id), choice);
+        self.windows.drop_onto(preview.output);
         match preview.to {
             SnapTo::Maximize => {
                 self.windows.remember_restore(id, restore);
