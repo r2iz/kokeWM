@@ -676,6 +676,7 @@ impl VkRenderer {
         let (context_id, filters) = (self.context_id.clone(), self.filters);
         let device = self.gpu().id();
         let encode = scene.encode_plan();
+        let blue_noise = scene.blue_noise();
         let census = self.gpu().census().clone();
         let warp = scene.take_warp();
         let shown_cursor = scene
@@ -687,6 +688,7 @@ impl VkRenderer {
             Some(target) => self.renderer.frame(parts.buffer, parts.backdrops, target),
             None => self.renderer.offscreen_frame(parts.buffer, parts.backdrops),
         };
+        recorder.dither_scanout(blue_noise);
         for f in waits {
             recorder.wait_for(f);
         }

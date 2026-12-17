@@ -20,6 +20,7 @@ pub(crate) struct TimingGlobals {
     _fifo: FifoManagerState,
     _commit_timing: CommitTimingManagerState,
     _content_type: ContentTypeState,
+    _tearing: smithay::reexports::wayland_server::backend::GlobalId,
 }
 
 impl TimingGlobals {
@@ -29,6 +30,7 @@ impl TimingGlobals {
             _fifo: FifoManagerState::new::<State>(display),
             _commit_timing: CommitTimingManagerState::new::<State>(display),
             _content_type: ContentTypeState::new::<State>(display),
+            _tearing: crate::protocols::tearing_control::create_global::<State>(display),
         }
     }
 }

@@ -2055,3 +2055,27 @@ fn hdr_whose_peak_is_below_its_sdr_white_is_shown_with_a_warning() {
     let (_, log) = capture(|| rig.ask(DesiredColor::Hdr(bright)));
     assert!(log.lines(PEAK_BELOW_SDR_WHITE).is_empty(), "{log:?}");
 }
+
+#[test]
+fn auto_hdr_refused_on_the_fake_connector_rolls_back_without_repeated_switches() {
+    use crate::app::tty::auto_hdr::Debounce;
+    let mut rig = Rig::started(HdrMode::Off, &[]);
+    let mut policy = Debounce::default();
+    let owner = Some(crate::wm::WindowId::from_parts(1, 1));
+    let at = |ms| MonoTime::from_since_origin(Duration::from_millis(ms));
+    assert_eq!(policy.step(at(0), owner, false, false), None);
+    assert_eq!(policy.step(at(500), owner, false, false), Some(true));
+    rig.ask(DesiredColor::Hdr(ColorOverrides::default()))
+        .unwrap();
+    rig.d
+        .color
+        .borrow_mut()
+        .refuse_next(CommitMode::Test, Errno::INVAL);
+    rig.flip();
+    rig.flip();
+    rig.assert_shows(&sdr());
+    assert_eq!(
+        policy.step(at(2000), owner, rig.driver.desired() != &sdr(), false),
+        None
+    );
+}

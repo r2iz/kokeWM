@@ -48,6 +48,8 @@ use crate::scene::EncodeFormat;
 use crate::user_lookup::UserDrawKey;
 
 mod aero;
+#[cfg(test)]
+mod blue_noise;
 mod color;
 mod mesh;
 mod user;
@@ -86,6 +88,7 @@ pub(crate) struct DisplayList<T> {
     pub(crate) captures: Vec<Capture>,
     /// The iterations of the delay pass; 0 for none.
     pub(crate) delay: u32,
+    pub(crate) blue_noise: bool,
     /// The cursor, if the frame draws one.
     pub(crate) cursor: Option<CursorList<T>>,
     /// What the frame draws on its own target after the target's encode, in order
@@ -130,6 +133,7 @@ impl<T> Default for DisplayList<T> {
             ops: Vec::new(),
             captures: Vec::new(),
             delay: 0,
+            blue_noise: false,
             cursor: None,
             scanout: Vec::new(),
             batch: None,
@@ -811,11 +815,13 @@ impl WarpPush {
 pub(crate) enum EncodePush {
     /// M1a's encode: NaN to 0, clamped to [0, 1].
     Sdr {
+        max_code: u32,
         /// 1 for targets whose alpha is ignored (X formats), which get alpha 1; 0 otherwise.
         opaque: f32,
     },
     /// The PQ encode: BT.709 to the output primaries, scaled, PQ.
     Pq {
+        max_code: u32,
         /// The rows of the matrix from linear BT.709 to the output primaries; the fourth
         /// component of each row is 0.
         matrix: [[f32; 4]; 3],
@@ -862,7 +868,10 @@ impl EncodePush {
             });
         }
         let Some(pq) = color.pq() else {
-            return Ok(Self::Sdr { opaque });
+            return Ok(Self::Sdr {
+                opaque,
+                max_code: 0,
+            });
         };
         let scale = pq.scale as f32;
         if !scale.is_finite() {
@@ -871,6 +880,7 @@ impl EncodePush {
             });
         }
         Ok(Self::Pq {
+            max_code: 0,
             matrix: pq
                 .matrix
                 .0
@@ -1171,9 +1181,9 @@ impl PartialEq<Vec<u8>> for PushBytes {
 impl Push {
     /// The bytes to push, in native byte order, in the layout of the shaders' blocks. The
     /// encode's block is `opaque`, a word that selects the encode ([`EncodePush::SDR`],
-    /// [`EncodePush::PQ`] or [`EncodePush::TONE_MAPPED`]), the scale, a word of padding, the
+    /// [`EncodePush::PQ`] or [`EncodePush::TONE_MAPPED`]), the scale, the dithering maximum (zero for none), the
     /// three matrix rows (the tone map's adaptation in the first), then the origin at byte
-    /// [`ENCODE_ORIGIN_OFFSET`]; SDR pushes only `opaque` and the word, and the encode of the
+    /// [`ENCODE_ORIGIN_OFFSET`]; undithered SDR pushes only `opaque` and the word, and the encode of the
     /// scene no origin (koke-gpu pushes zeros past the bytes given). The color variants push
     /// their block, then the decode's or the adaptation's at its byte (`plan::color`).
     pub(crate) fn bytes(&self) -> PushBytes {
@@ -1375,9 +1385,13 @@ impl EncodePush {
     /// Writes the encode in the block `Encode`, up to the matrix rows.
     fn write_to(&self, out: &mut PushBytes) {
         match self {
-            EncodePush::Sdr { opaque } => {
+            EncodePush::Sdr { opaque, max_code } => {
                 out.push_f32(*opaque);
                 out.push_u32(Self::SDR);
+                if *max_code != 0 {
+                    out.push_u32(0);
+                    out.push_u32(*max_code);
+                }
             }
             EncodePush::SdrToneMapped { adapt, opaque } => {
                 out.push_f32(*opaque);
@@ -1386,6 +1400,7 @@ impl EncodePush {
                 out.push_bytes(&adapt.bytes());
             }
             EncodePush::Pq {
+                max_code,
                 matrix,
                 scale,
                 opaque,
@@ -1393,7 +1408,7 @@ impl EncodePush {
                 out.push_f32(*opaque);
                 out.push_u32(Self::PQ);
                 out.push_f32(*scale);
-                out.push_u32(0);
+                out.push_u32(*max_code);
                 for row in matrix {
                     out.push_f32s(row);
                 }
@@ -1422,7 +1437,16 @@ pub(crate) fn plan<T>(
         if encode.color.pq().is_some() && encode.format.color_bits() < 10 {
             return Err(ContractError::EncodeTarget);
         }
-        colors.push(EncodePush::new(encode.color, encode.opaque)?);
+        let mut color = EncodePush::new(encode.color, encode.opaque)?;
+        if encode.scanout && list.blue_noise {
+            match &mut color {
+                EncodePush::Sdr { max_code, .. } | EncodePush::Pq { max_code, .. } => {
+                    *max_code = (1 << encode.format.color_bits()) - 1
+                }
+                EncodePush::SdrToneMapped { .. } => {}
+            }
+        }
+        colors.push(color);
     }
     let full = Rect::from_size(scene);
     let clip = |r: &Rect<i32, Framebuffer>| r.intersection(&full).filter(|r| !r.is_empty());
@@ -2555,7 +2579,7 @@ mod tests {
         OutputColor::Sdr.encode_plan()
     }
 
-    fn hdr10() -> EncodePlan {
+    pub(super) fn hdr10() -> EncodePlan {
         hdr10_white(203.0)
     }
 
@@ -3424,6 +3448,7 @@ mod tests {
             }
         };
         let encode_push = Push::Encode(EncodePush::Sdr {
+            max_code: 0,
             opaque: if target_opaque { 1.0 } else { 0.0 },
         });
         let encode_draws = encode_rects
@@ -3956,6 +3981,7 @@ mod tests {
             assert_eq!(
                 push,
                 Push::Encode(EncodePush::Pq {
+                    max_code: 0,
                     matrix: [row(0), row(1), row(2)],
                     scale: (203.0f64 / 10000.0) as f32,
                     opaque: 1.0,
@@ -3987,7 +4013,10 @@ mod tests {
         let p = plan(&list(&[]), scene(), &[spec], |_| None, tex_size).unwrap();
         assert_eq!(
             encode_pass(&p).unwrap().draws[0].push,
-            Push::Encode(EncodePush::Sdr { opaque: 1.0 })
+            Push::Encode(EncodePush::Sdr {
+                max_code: 0,
+                opaque: 1.0
+            })
         );
     }
 
@@ -4007,7 +4036,10 @@ mod tests {
             let p = plan::<u32>(&list(&[]), scene(), &[spec], |_| None, tex_size).unwrap();
             assert_eq!(
                 encode_pass(&p).unwrap().draws[0].push,
-                Push::Encode(EncodePush::Sdr { opaque: expected })
+                Push::Encode(EncodePush::Sdr {
+                    max_code: 0,
+                    opaque: expected
+                })
             );
         }
     }
@@ -4034,10 +4066,15 @@ mod tests {
             floats(Push::Quad(q)),
             (1..=14).map(|v| v as f32).collect::<Vec<_>>()
         );
-        // encode.frag's block: opaque, pq (a uint), scale, padding, then three vec4 rows.
-        let sdr = Push::Encode(EncodePush::Sdr { opaque: 1.0 }).bytes();
+        // encode.frag's block: opaque, pq (a uint), scale, dither maximum, then three vec4 rows.
+        let sdr = Push::Encode(EncodePush::Sdr {
+            max_code: 0,
+            opaque: 1.0,
+        })
+        .bytes();
         assert_eq!(sdr, [1.0f32.to_ne_bytes(), 0u32.to_ne_bytes()].concat());
         let pq = Push::Encode(EncodePush::Pq {
+            max_code: 0,
             matrix: [
                 [1.0, 2.0, 3.0, 0.0],
                 [4.0, 5.0, 6.0, 0.0],
@@ -5054,7 +5091,10 @@ mod tests {
         assert_eq!(
             tile.push,
             Push::EncodeTile {
-                color: EncodePush::Sdr { opaque: 0.0 },
+                color: EncodePush::Sdr {
+                    max_code: 0,
+                    opaque: 0.0
+                },
                 origin: [30, 20],
             }
         );
@@ -5224,7 +5264,17 @@ mod tests {
     #[test]
     fn the_tile_encode_pushes_the_origin_after_the_matrix() {
         let pq = EncodePush::new(&hdr10(), false).unwrap();
-        for color in [EncodePush::Sdr { opaque: 1.0 }, pq] {
+        for color in [
+            EncodePush::Sdr {
+                max_code: 0,
+                opaque: 1.0,
+            },
+            EncodePush::Sdr {
+                max_code: 255,
+                opaque: 1.0,
+            },
+            pq,
+        ] {
             let bytes = Push::EncodeTile {
                 color,
                 origin: [30, -2],
@@ -5349,7 +5399,10 @@ mod tests {
         ));
         assert_eq!(
             second.draws[0].push,
-            Push::Encode(EncodePush::Sdr { opaque: 1.0 })
+            Push::Encode(EncodePush::Sdr {
+                max_code: 0,
+                opaque: 1.0
+            })
         );
     }
 
@@ -5431,7 +5484,10 @@ mod tests {
         assert_eq!(
             tile_draws[0].push,
             Push::EncodeTile {
-                color: EncodePush::Sdr { opaque: 1.0 },
+                color: EncodePush::Sdr {
+                    max_code: 0,
+                    opaque: 1.0
+                },
                 origin: [30, 20],
             }
         );

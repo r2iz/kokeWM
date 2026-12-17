@@ -20,7 +20,9 @@ use std::path::PathBuf;
 use super::file::{self, ProfilesError};
 use super::{OutputSettings, Overrides, Profiles, left_behind, resolve};
 use crate::app::power::{PowerAsk, PowerHold};
-use crate::output::configure::{DesiredOutput, DesiredOutputs, Head, HeadIdentity, Power};
+use crate::output::configure::{
+    ColorOverrides, DesiredOutput, DesiredOutputs, Head, HeadIdentity, Power,
+};
 use crate::output::vrr::VrrMode;
 
 /// The layers of what the app wants of the monitors, from the bottom: the saved profiles,
@@ -32,8 +34,15 @@ pub(crate) struct OutputWishes {
     saved: Profiles,
     session: Overrides,
     runtime: Overrides,
+    automatic: BTreeMap<HeadIdentity, AutomaticHdr>,
     /// The monitors powered off while running, each with its reasons (none is not kept).
     holds: BTreeMap<HeadIdentity, PowerHold>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AutomaticHdr {
+    Requested,
+    RestoringSdr(ColorOverrides),
 }
 
 impl OutputWishes {
@@ -45,6 +54,7 @@ impl OutputWishes {
             saved,
             session,
             runtime: Overrides::default(),
+            automatic: BTreeMap::new(),
             holds: BTreeMap::new(),
         }
     }
@@ -52,7 +62,19 @@ impl OutputWishes {
     /// What the app wants of `heads` ([`resolve`]), those of the monitors a reason holds off
     /// [`Power::Off`].
     pub(crate) fn desired(&self, heads: &[Head]) -> DesiredOutputs {
-        let mut desired = resolve(heads, &self.saved, &self.runtime.over(&self.session));
+        let mut overrides = self.runtime.over(&self.session);
+        for id in self.automatic.keys() {
+            if self.owns_hdr(id) {
+                overrides.change(
+                    id,
+                    OutputSettings {
+                        hdr: Some(true),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        let mut desired = resolve(heads, &self.saved, &overrides);
         for head in heads {
             if let Some(&output) = desired.get(head.id) {
                 let power = self.hold(&head.identity).power();
@@ -77,6 +99,9 @@ impl OutputWishes {
     pub(crate) fn changed(&self, identity: &HeadIdentity, settings: OutputSettings) -> Self {
         let mut changed = self.clone();
         changed.runtime.change(identity, settings);
+        if settings.hdr.is_some() {
+            changed.automatic.remove(identity);
+        }
         changed
     }
 
@@ -88,6 +113,9 @@ impl OutputWishes {
         let mut changed = self.clone();
         for (identity, settings) in changes {
             changed.runtime.change(identity, *settings);
+            if settings.hdr.is_some() {
+                changed.automatic.remove(identity);
+            }
         }
         changed
     }
@@ -139,6 +167,9 @@ impl OutputWishes {
     /// connectors.
     pub(crate) fn followed(&self, connected: &[Head]) -> Self {
         let mut followed = self.clone();
+        followed
+            .automatic
+            .retain(|id, _| connected.iter().any(|head| head.identity == *id));
         for head in connected {
             let to = &head.identity;
             if let Some(from) = left_behind(to, connected, self.runtime.monitors()) {
@@ -160,6 +191,13 @@ impl OutputWishes {
     /// other color is dropped, so that only asking for a color again wins over it.
     pub(crate) fn kept_color(&self, identity: &HeadIdentity, hdr: bool) -> Self {
         let mut kept = self.clone();
+        if kept.automatic.remove(identity).is_some() {
+            if hdr {
+                kept.automatic
+                    .insert(identity.clone(), AutomaticHdr::Requested);
+            }
+            return kept;
+        }
         let color = OutputSettings {
             hdr: Some(hdr),
             ..OutputSettings::default()
@@ -184,9 +222,18 @@ impl OutputWishes {
         let Some(dir) = &self.dir else {
             return Ok(None);
         };
-        Ok(file::load(dir)?.map(|saved| Self {
-            saved,
-            ..self.clone()
+        Ok(file::load(dir)?.map(|saved| {
+            let mut next = Self {
+                saved,
+                ..self.clone()
+            };
+            next.automatic = self
+                .automatic
+                .iter()
+                .filter(|(id, _)| next.allows_auto_hdr(id))
+                .map(|(id, state)| (id.clone(), *state))
+                .collect();
+            next
         }))
     }
 
@@ -205,5 +252,57 @@ impl OutputWishes {
         let settings = self.runtime.get(identity).unwrap_or_default();
         profiles.merge(identity, settings, connected);
         file::save(dir, &profiles)
+    }
+}
+
+impl OutputWishes {
+    pub(crate) fn blue_noise(&self, id: &HeadIdentity) -> bool {
+        self.saved
+            .for_head(id)
+            .and_then(|s| s.blue_noise)
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn allows_auto_hdr(&self, id: &HeadIdentity) -> bool {
+        self.saved
+            .for_head(id)
+            .is_some_and(|s| s.auto_hdr == Some(true) && s.hdr != Some(true))
+            && [&self.runtime, &self.session]
+                .iter()
+                .all(|layer| layer.get(id).is_none_or(|s| s.hdr.is_none()))
+    }
+
+    pub(crate) fn owns_hdr(&self, id: &HeadIdentity) -> bool {
+        self.automatic.get(id) == Some(&AutomaticHdr::Requested) && self.allows_auto_hdr(id)
+    }
+
+    /// The HDR settings the driver returns to if the pending SDR switch rolls back.
+    pub(crate) fn restoring_from(&self, id: &HeadIdentity) -> Option<ColorOverrides> {
+        match self.automatic.get(id) {
+            Some(AutomaticHdr::RestoringSdr(previous)) => Some(*previous),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn forget_auto_hdr(&mut self, id: &HeadIdentity) {
+        self.automatic.remove(id);
+    }
+
+    pub(crate) fn request_auto_hdr(&self, id: &HeadIdentity) -> Self {
+        let mut wishes = self.clone();
+        if self.allows_auto_hdr(id) {
+            wishes.automatic.insert(id.clone(), AutomaticHdr::Requested);
+        }
+        wishes
+    }
+
+    pub(crate) fn restore_sdr(&self, id: &HeadIdentity, previous: ColorOverrides) -> Self {
+        let mut wishes = self.clone();
+        if self.owns_hdr(id) {
+            wishes
+                .automatic
+                .insert(id.clone(), AutomaticHdr::RestoringSdr(previous));
+        }
+        wishes
     }
 }

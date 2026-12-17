@@ -51,6 +51,7 @@
 //! [`ReleasedOnDrop`].
 
 mod arbitration;
+mod auto_hdr;
 mod changes;
 pub(crate) mod color;
 mod fd_retry;
@@ -293,6 +294,8 @@ pub(crate) struct TtyApp<C: ScanoutChain, K: KmsSession + ConnectorColors, V: Vt
     vrr_policies: vrr::HeadPolicies,
     /// Wakes the loop when a head's VRR debounce or cooldown ends.
     vrr_timer: DeadlineTimer<Self>,
+    auto_hdr_timer: DeadlineTimer<Self>,
+    auto_hdr: auto_hdr::Policies,
     handle: LoopHandle<'static, Self>,
 }
 
@@ -510,6 +513,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             kms_order: KmsOrder::new(),
             vrr_policies: vrr::HeadPolicies::default(),
             vrr_timer: DeadlineTimer::new(handle.clone(), Self::on_vrr_timer),
+            auto_hdr_timer: DeadlineTimer::new(handle.clone(), Self::on_auto_hdr_timer),
+            auto_hdr: auto_hdr::Policies::new(color.manual_hdr),
             handle,
         };
         app.configure_at_start(desired)?;
@@ -1586,6 +1591,22 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.arm(|app| &mut app.recovery_timer, deadline);
     }
 
+    fn follow_output_dithering(&mut self) {
+        for (head, h) in self.heads.iter_mut() {
+            let enabled = self
+                .configured
+                .heads()
+                .iter()
+                .find(|candidate| candidate.id == head)
+                .is_some_and(|candidate| self.wishes.blue_noise(&candidate.identity));
+            if h.output.scene_mut().set_blue_noise(enabled) {
+                h.output
+                    .invalidate_render_state(InvalidateReason::ColorChanged);
+                self.runtime.state_mut().redraw_scene();
+            }
+        }
+    }
+
     /// The end of every loop iteration: deferred requests, what the iteration asked of the
     /// backend, the redraw requests of the iteration's commits, the renders the pacing asks
     /// for, then the flush.
@@ -1614,6 +1635,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         // m6-plan 4.13), each answer followed by the heads it changed.
         crate::app::shell::heads::served::serve(self);
         self.follow_sdr_fallbacks();
+        self.follow_auto_hdr();
+        self.follow_output_dithering();
         self.follow_device_config();
         self.follow_keyboard_leds();
         // The decorations' loop: their configures, layouts, publications and notices

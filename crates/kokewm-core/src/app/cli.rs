@@ -239,6 +239,7 @@ pub(crate) struct TtyColor {
     /// `--tty-hdr` (off unless given) and `--tty-hdr-toggle`: the HDR mode asked from the
     /// start on.
     pub(crate) hdr: HdrSchedule,
+    pub(crate) manual_hdr: bool,
     /// `--debug-fail-hdr-first-frame N`: the display refuses the first frame of the Nth
     /// switch, and its retry after `reset_state`.
     pub(crate) fail_first_frame: Option<NonZeroU32>,
@@ -592,11 +593,8 @@ fn tty_color(
 ) -> Result<TtyColor, CliError> {
     const TOGGLE: &str = "--tty-hdr-toggle";
     const FAIL: &str = "--debug-fail-hdr-first-frame";
-    let initial = flags
-        .take("--tty-hdr")
-        .map(parse_hdr_mode)
-        .transpose()?
-        .unwrap_or(HdrMode::Off);
+    let explicit = flags.take("--tty-hdr").map(parse_hdr_mode).transpose()?;
+    let initial = explicit.unwrap_or(HdrMode::Off);
     if check && initial == HdrMode::On {
         return Err(CliError::Usage(
             "--tty-hdr on does not apply with --tty-check".into(),
@@ -639,6 +637,7 @@ fn tty_color(
     }
 
     Ok(TtyColor {
+        manual_hdr: explicit.is_some() || count > 0,
         hdr,
         fail_first_frame,
     })
@@ -1446,11 +1445,13 @@ mod tests {
 
         let off = tty_color(&["--tty-hdr", "off"]).unwrap();
         assert_eq!(off.hdr.initial(), HdrMode::Off);
+        assert!(off.manual_hdr);
     }
 
     #[test]
     fn tty_color_defaults() {
         let color = tty_color(&[]).unwrap();
+        assert!(!color.manual_hdr);
         assert_eq!(color.hdr.initial(), HdrMode::Off);
         assert_eq!(color.hdr.next_toggle(Duration::ZERO), None);
         assert_eq!(color.fail_first_frame, None);
