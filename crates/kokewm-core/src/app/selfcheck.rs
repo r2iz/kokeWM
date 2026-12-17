@@ -18,6 +18,7 @@ use super::census_keys::{
     SCANOUT_HOLDS, SCREENCAST_BUFFERS, SCREENCAST_CASTS, SHELL_OUTPUT_CONFIGURATIONS,
     SHELL_OUTPUT_HEADS, SHELL_OUTPUT_MODES, SHELL_OUTPUT_POWERS, SHELL_TOPLEVEL_HANDLES,
     SHELL_WORKSPACE_HANDLES, SHELL_WORKSPACE_MANAGERS, SURFACES, TOPLEVELS, TTY_OUTPUTS,
+    VIRTUAL_POINTERS,
 };
 use crate::backend::tty::color::writer::PROPERTY_BLOB;
 use crate::output::nested::chain::{HOST_BUFFERS, IN_FLIGHT};
@@ -37,7 +38,7 @@ use crate::vk_smithay::renderer::generation::OFFSCREEN_PENDING;
 /// dmabufs whose wl_buffer lives, and those by their release state, are client-scoped
 /// (G1c-sync-12); the dmabufs alive past their wl_buffer (`app.dmabuf_destroyed_alive`) are
 /// kokeWM's holds, in neither scope.
-const CLIENT_SCOPED: [CensusKey; 42] = [
+const CLIENT_SCOPED: [CensusKey; 43] = [
     CLIENTS,
     SURFACES,
     TOPLEVELS,
@@ -47,6 +48,7 @@ const CLIENT_SCOPED: [CensusKey; 42] = [
     IME_INPUT_METHODS,
     IME_KEYBOARD_GRABS,
     IME_VIRTUAL_KEYBOARDS,
+    VIRTUAL_POINTERS,
     IME_POPUPS,
     IMAGE_SHM,
     IMAGE_IMPORTED_DMABUF,

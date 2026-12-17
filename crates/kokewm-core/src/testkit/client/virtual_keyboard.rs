@@ -103,3 +103,23 @@ impl TestClient {
 
 delegate_noop!(Events: ignore ZwpVirtualKeyboardManagerV1);
 delegate_noop!(Events: ignore ZwpVirtualKeyboardV1);
+
+impl TestClient {
+    /// Start an ordinary virtual keyboard with the default US layout.
+    pub fn start_virtual_keyboard(&mut self) -> Result<(), ClientError> {
+        use smithay::input::keyboard::xkb;
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let map = xkb::Keymap::new_from_names(
+            &context,
+            "",
+            "",
+            "us",
+            "",
+            None,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .expect("US layout");
+        self.create_virtual_keyboard()?;
+        self.virtual_keyboard_keymap(&map.get_as_string(xkb::KEYMAP_FORMAT_TEXT_V1))
+    }
+}

@@ -82,6 +82,7 @@ mod text_input;
 mod timing;
 mod toplevel_list;
 mod virtual_keyboard;
+mod virtual_pointer;
 mod workspace;
 mod xdg_output;
 
@@ -485,6 +486,7 @@ struct Events {
     input_methods: input_method::InputMethods,
     /// The virtual keyboard.
     virtual_keyboards: virtual_keyboard::VirtualKeyboards,
+    virtual_pointer: Option<virtual_pointer::Manager>,
     /// The security-context manager, as a sandbox's launcher binds it.
     security_context_manager: Option<
         wayland_protocols::wp::security_context::v1::client::wp_security_context_manager_v1::WpSecurityContextManagerV1,
@@ -2312,6 +2314,9 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "zwp_input_method_manager_v2" => {
                 events.input_methods.manager = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwlr_virtual_pointer_manager_v1" => {
+                events.virtual_pointer = Some(registry.bind(name, version.min(2), qh, ()));
             }
             "zwp_virtual_keyboard_manager_v1" => {
                 events.virtual_keyboards.manager = Some(registry.bind(name, 1, qh, ()));

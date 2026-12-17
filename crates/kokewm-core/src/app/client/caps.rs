@@ -6,7 +6,7 @@
 //!
 //! Every client of the listening socket holds [`ClientCaps::ORDINARY`] (session-lock for
 //! swaylock, data-control for cliphist, capture and the toplevel list for grim and xdpw:
-//! m3-plan 3.13, ADR-010 decision 15; the virtual keyboard for a typing tool, m3-plan R5;
+//! m3-plan 3.13, ADR-010 decision 15; virtual input for typing tools and remote control;
 //! the security-context manager for a sandbox's launcher, m3-plan R4; the toplevel, the
 //! workspace, the output and the output power managers for a taskbar, wlr-randr and
 //! fcitx5's per-window state, m6-plan 3 の 3, ADR-030 decision 3). A client of a
@@ -68,12 +68,15 @@ impl ClientCaps {
     /// xwayland-satellite's connection (the instance kokeWM started, J-4280): its windows are
     /// X11 clients' (the decorations' `xwayland` atom). No global needs it.
     pub(crate) const XWAYLAND: Self = Self(1 << 12);
+    /// `zwlr_virtual_pointer_manager_v1`.
+    pub(crate) const VIRTUAL_POINTER: Self = Self(1 << 13);
     /// What every client of the listening socket holds.
     pub(crate) const ORDINARY: Self = Self::SESSION_LOCK
         .union(Self::DATA_CONTROL)
         .union(Self::CAPTURE)
         .union(Self::TOPLEVEL_LIST)
         .union(Self::VIRTUAL_KEYBOARD)
+        .union(Self::VIRTUAL_POINTER)
         .union(Self::SECURITY_CONTEXT)
         .union(Self::TOPLEVEL_MANAGEMENT)
         .union(Self::WORKSPACE)
@@ -92,9 +95,10 @@ impl ClientCaps {
     /// What a client of a security context holds (a sandboxed application).
     pub(crate) const SANDBOXED: Self = Self::NONE;
 
-    const NAMES: [(Self, &'static str); 13] = [
+    const NAMES: [(Self, &'static str); 14] = [
         (Self::INPUT_METHOD, "input_method"),
         (Self::VIRTUAL_KEYBOARD, "virtual_keyboard"),
+        (Self::VIRTUAL_POINTER, "virtual_pointer"),
         (Self::SESSION_LOCK, "session_lock"),
         (Self::DATA_CONTROL, "data_control"),
         (Self::CAPTURE, "capture"),
@@ -163,9 +167,10 @@ mod tests {
     use crate::testkit::client::TestClient;
     use crate::testkit::fixture::Fixture;
 
-    const ALL: [ClientCaps; 13] = [
+    const ALL: [ClientCaps; 14] = [
         ClientCaps::INPUT_METHOD,
         ClientCaps::VIRTUAL_KEYBOARD,
+        ClientCaps::VIRTUAL_POINTER,
         ClientCaps::SESSION_LOCK,
         ClientCaps::DATA_CONTROL,
         ClientCaps::CAPTURE,
@@ -185,6 +190,7 @@ mod tests {
         let names = [
             "input_method",
             "virtual_keyboard",
+            "virtual_pointer",
             "session_lock",
             "data_control",
             "capture",
@@ -223,7 +229,7 @@ mod tests {
         );
         assert_eq!(
             format!("{:?}", ClientCaps::ORDINARY | ClientCaps::INPUT_METHOD),
-            "{input_method, virtual_keyboard, session_lock, data_control, capture, \
+            "{input_method, virtual_keyboard, virtual_pointer, session_lock, data_control, capture, \
              toplevel_list, security_context, toplevel_management, workspace, \
              output_management, output_power}"
         );
@@ -265,6 +271,27 @@ mod tests {
     fn a_sandboxed_client_holds_no_cap() {
         for cap in ALL {
             assert!(!ClientCaps::SANDBOXED.contains(cap), "{cap:?}");
+        }
+    }
+
+    #[test]
+    fn virtual_pointer_v2_is_listed_only_to_authorized_clients() {
+        let mut fixture = Fixture::new().unwrap();
+        for (caps, version) in [
+            (ClientCaps::ORDINARY, Some(2)),
+            (ClientCaps::VIRTUAL_POINTER, Some(2)),
+            (ClientCaps::SANDBOXED, None),
+            (
+                ClientCaps::VIRTUAL_KEYBOARD | ClientCaps::INPUT_METHOD,
+                None,
+            ),
+            (ClientCaps::CAPTURE, None),
+        ] {
+            let client = connect_holding(&mut fixture, caps);
+            assert_eq!(
+                client.global_version("zwlr_virtual_pointer_manager_v1"),
+                version
+            );
         }
     }
 

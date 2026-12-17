@@ -24,7 +24,8 @@
 //! pointer is on no client while the mode owns it (`State::hit`): until its closing ends,
 //! also when a mode of windows gave the keyboard back before (judgment-log 142).
 //!
-//! The keys of the virtual keyboards (`app::ime`) take no binding and never go to the input
+//! Ordinary virtual keyboards use the same routing, except for emergency combinations
+//! and locked bindings. Only the input method's virtual keyboards bypass bindings and the input
 //! method's grab: the router places each press (m2-plan 3.4, 14.4), and the key goes to the
 //! client with the keyboard past Smithay's keyboard state (`input_forward`, for a key whose
 //! press the router took from the seat: the input method hands it back), into that state as
@@ -72,9 +73,12 @@ mod pointer;
 mod shortcuts;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
+mod virtual_pointer;
 // The window under the pointer as the policy hears of it (judgment-log 147).
 #[cfg(all(test, feature = "testkit"))]
 mod hover_tests;
+
+use std::collections::HashSet;
 
 use koke_time::{Clock, MonoTime};
 use smithay::backend::input::{InputTime, KeyState};
@@ -102,12 +106,17 @@ use crate::input::{InputEvent, KeyInput, KeySource};
 /// buttons, and what the policy was told of the window under the pointer.
 pub(super) struct InputState {
     router: KeyRouter,
+    /// Dispatched holds, excluding IME handback. Smithay merges equal keys across sources.
+    keys: Vec<(KeyboardSource, Keycode)>,
     held: HoldQueue,
     exit: ExitConfirm,
     /// What the input (or the policy) asked of the backend, for the loop.
     actions: Vec<Action>,
     /// The pointer's buttons that are down, in the order they went down.
     buttons: Vec<u32>,
+    /// Button holds by virtual pointer ID (`None` for the backend) and button code.
+    button_sources: HashSet<(Option<u64>, u32)>,
+    virtual_pointers: virtual_pointer::Pointers,
     /// The pointer is on an output (it moved there and did not leave).
     pointer_inside: bool,
     /// What is under the pointer may have changed where it could not be looked at then
@@ -134,10 +143,13 @@ impl Default for InputState {
     fn default() -> Self {
         Self {
             router: KeyRouter::new(ModKey::Super),
+            keys: Vec::new(),
             held: HoldQueue::default(),
             exit: ExitConfirm::default(),
             actions: Vec::new(),
             buttons: Vec::new(),
+            button_sources: Default::default(),
+            virtual_pointers: Default::default(),
             pointer_inside: false,
             pointer_stale: false,
             pointer_given: None,
@@ -148,6 +160,12 @@ impl Default for InputState {
 }
 
 impl InputState {
+    fn physical_keys(&self) -> impl Iterator<Item = Keycode> + '_ {
+        self.keys
+            .iter()
+            .filter_map(|&(source, code)| (source == KeyboardSource::MAIN).then_some(code))
+    }
+
     /// Routes keys with `table` from now on.
     pub(super) fn set_bindings(&mut self, table: BindingTable) {
         self.router.set_bindings(table);
@@ -218,7 +236,7 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent) {
     } = event
         && let Some(mods) = emergency_mods(state, code)
     {
-        key(state, code, true, time_us, Some(mods));
+        key(state, KeyboardSource::MAIN, code, true, time_us, Some(mods));
         return;
     }
     if matches!(
@@ -228,6 +246,7 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent) {
             source: KeySource::Physical,
             ..
         } | InputEvent::PointerButton { pressed: true, .. }
+            | InputEvent::VirtualButton { pressed: true, .. }
     ) {
         state.activation_input_went_down();
     }
@@ -263,9 +282,26 @@ pub(super) fn let_held_go(state: &mut State) {
 /// Lets every key the seat's own keyboard holds go up now, each the way its release goes
 /// (the router swallows those of the presses it took): the screen is about to unlock, and no
 /// key pressed on the lock is held into the desktop. Their own releases, later, are nothing.
-/// The keys a virtual keyboard holds stay down.
+/// Only the input method's handback keys have a separate lifetime.
 pub(super) fn release_keys(state: &mut State) {
+    release_remote_keys(state, None);
     reset_keyboard(state, &[]);
+}
+
+/// Release via the original route, including the grab and swallowed shortcuts.
+/// None marks a lock boundary: forget the translations of all previous presses.
+pub(super) fn release_remote_keys(state: &mut State, keyboard: Option<u64>) {
+    if keyboard.is_none() {
+        state.forget_remote_presses();
+    }
+    let time_us = micros(state.clock.now());
+    for (source, code) in state.input.keys.clone() {
+        if let KeyboardSource::Auxiliary(id) = source
+            && keyboard.is_none_or(|k| k == id)
+        {
+            key(state, source, code, false, time_us, None);
+        }
+    }
 }
 
 /// Virtual keyboard `keyboard` went: the keys it holds are released, each the way its press
@@ -344,16 +380,20 @@ impl State {
 /// waits for the policy's answer, if they do: those held once the held input goes on (CP-M2-1
 /// N2), as the seat's keymap gives the keys down then (`Mods::held_by`).
 fn emergency_mods(state: &mut State, code: Keycode) -> Option<Mods> {
+    let down = state.input.held.keys_down(state.input.physical_keys());
+    let mods = physical_mods(state, &down)?;
+    state.input.router.emergency(code, mods).map(|_| mods)
+}
+
+fn physical_mods(state: &mut State, down: &[Keycode]) -> Option<Mods> {
     let keyboard = state.seat.keyboard.clone();
-    let down = state.input.held.keys_down(keyboard.pressed_keys());
-    let mods = keyboard.with_xkb_state(state, |context| {
+    keyboard.with_xkb_state(state, |context| {
         let xkb = context.xkb().lock().ok()?;
         let layout = xkb.active_layout();
         Some(Mods::held_by(down.iter().flat_map(|&key| {
             xkb.raw_syms_for_key_in_layout(key, layout).iter().copied()
         })))
-    })?;
-    state.input.router.emergency(code, mods).map(|_| mods)
+    })
 }
 
 fn dispatch(state: &mut State, event: InputEvent) {
@@ -363,7 +403,24 @@ fn dispatch(state: &mut State, event: InputEvent) {
             pressed,
             time_us,
             source: KeySource::Physical,
-        } => key(state, code, pressed, time_us, None),
+        } => key(state, KeyboardSource::MAIN, code, pressed, time_us, None),
+        InputEvent::Key {
+            code,
+            pressed,
+            time_us,
+            source: KeySource::Remote(id),
+        } => {
+            if state.virtual_keyboard_lives(id) {
+                key(
+                    state,
+                    KeyboardSource::Auxiliary(id),
+                    code,
+                    pressed,
+                    time_us,
+                    None,
+                );
+            }
+        }
         InputEvent::Key {
             code,
             pressed,
@@ -399,7 +456,13 @@ fn dispatch(state: &mut State, event: InputEvent) {
             button,
             pressed,
             time_us,
-        } => pointer::button(state, button, pressed, time_us),
+        } => pointer::button(state, None, button, pressed, time_us),
+        InputEvent::VirtualButton {
+            pointer,
+            button,
+            pressed,
+            time_us,
+        } => pointer::button(state, Some(pointer), button, pressed, time_us),
         InputEvent::PointerAxis(frame) => pointer::axis(state, frame),
         InputEvent::PointerLeft => pointer::left(state),
         InputEvent::PointerReset => pointer::reset(state),
@@ -418,10 +481,36 @@ fn dispatch(state: &mut State, event: InputEvent) {
 
 /// Hands key `code` to Smithay's keyboard, whose filter asks the router where it goes (and
 /// sends it to the input method's grab if it goes there), then carries out the binding it
-/// set off. The router takes the key as pressed with `route_mods` if given (an emergency
-/// combination's modifiers held while input waits), else with the keyboard's.
-fn key(state: &mut State, code: Keycode, pressed: bool, time_us: u64, route_mods: Option<Mods>) {
+/// set off. While input waits, `held_mods` includes physical modifiers in the queue.
+fn key(
+    state: &mut State,
+    source: KeyboardSource,
+    code: Keycode,
+    pressed: bool,
+    time_us: u64,
+    held_mods: Option<Mods>,
+) {
     let keyboard = state.seat.keyboard.clone();
+    let physical = source == KeyboardSource::MAIN;
+    // Virtual modifiers must neither authorize nor disable physical emergencies.
+    let physical_override = if !physical || !pressed {
+        None
+    } else if held_mods.is_some() {
+        held_mods
+    } else if keyboard.pressed_keys().len() > state.input.physical_keys().count() {
+        let down: Vec<_> = state.input.physical_keys().collect();
+        Some(physical_mods(state, &down).unwrap_or_default())
+    } else {
+        None
+    };
+    if pressed {
+        if state.input.keys.contains(&(source, code)) {
+            return;
+        }
+        state.input.keys.push((source, code));
+    } else {
+        state.input.keys.retain(|&pair| pair != (source, code));
+    }
     let modifiers = keyboard.modifier_state();
     let held_modifiers = any_modifier(&modifiers);
     let time = state.clock.now();
@@ -435,7 +524,11 @@ fn key(state: &mut State, code: Keycode, pressed: bool, time_us: u64, route_mods
     let mut to_client = false;
     let mut to_mode = None;
     let mut opening = None;
-    let action = keyboard.input(
+    // Smithay skips the filter for a key held by another source. Check the physical
+    // combination first and let the filter take it only if this is a new seat press.
+    let mut emergency = physical_override.and_then(|mods| state.input.router.emergency(code, mods));
+    let action = keyboard.input_from_source(
+        source,
         state,
         code,
         key_state,
@@ -447,12 +540,23 @@ fn key(state: &mut State, code: Keycode, pressed: bool, time_us: u64, route_mods
             let key = KeyInput {
                 code,
                 pressed,
-                mods: route_mods.unwrap_or_else(|| binding_mods(mods)),
+                mods: physical_override
+                    .filter(|_| cx.locked)
+                    .unwrap_or_else(|| binding_mods(mods)),
                 syms: &syms,
                 raw_syms: &raw_syms,
                 time,
             };
-            let route = state.input.router.route(&key, &cx);
+            let route = if !physical {
+                state.input.router.route_remote(&key, &cx)
+            } else if physical_override.is_some() {
+                state
+                    .input
+                    .router
+                    .route_physical(&key, &cx, emergency.take())
+            } else {
+                state.input.router.route(&key, &cx)
+            };
             if pressed {
                 state.activation_input_went_down();
             }
@@ -509,6 +613,9 @@ fn key(state: &mut State, code: Keycode, pressed: bool, time_us: u64, route_mods
     }
     if let Some(Some(action)) = action {
         run_opening(state, action, opening);
+    } else if let Some(emergency) = emergency {
+        // The original seat press still owns the eventual merged release.
+        run(state, Action::Emergency(emergency));
     }
     if held_modifiers && !any_modifier(&keyboard.modifier_state()) {
         state.modifiers_released();
@@ -572,19 +679,18 @@ fn note_key(keyboard: &KeyboardHandle<State>, pressed: bool, serial: Serial) {
 /// the seat's too, without an event (Smithay keeps who holds each key), so that it stays
 /// down until the seat's release.
 fn reset_keyboard(state: &mut State, held: &[Keycode]) {
-    let keyboard = state.seat.keyboard.clone();
     let time_us = micros(state.clock.now());
-    let mut released: Vec<Keycode> = keyboard
-        .pressed_keys()
-        .into_iter()
+    let mut released: Vec<Keycode> = state
+        .input
+        .physical_keys()
         .filter(|code| !held.contains(code))
         .collect();
     released.sort_unstable_by_key(|code| code.raw());
     for code in released {
-        key(state, code, false, time_us, None);
+        key(state, KeyboardSource::MAIN, code, false, time_us, None);
     }
     for &code in held {
-        key(state, code, true, time_us, None);
+        key(state, KeyboardSource::MAIN, code, true, time_us, None);
     }
 }
 

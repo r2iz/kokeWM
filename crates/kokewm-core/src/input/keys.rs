@@ -18,7 +18,8 @@
 //! keyboard tracks them), not the router's. A binding flagged to repeat repeats on the
 //! router's timer while its key is held.
 //!
-//! The keys of the virtual keyboards pass no stage: they go to the client, through or past
+//! Remote keys skip stage 1 and go straight to stage 5 while locked.
+//! The input method's virtual keys go directly to the client, through or past
 //! the seat's state as the router's ledger says, and the router keeps where each press of
 //! theirs went until its release (`virtual_keys`).
 
@@ -112,6 +113,31 @@ impl KeyRouter {
 
     /// Where `k` goes (see the module documentation).
     pub(crate) fn route(&mut self, k: &KeyInput<'_>, cx: &RouteContext) -> KeyRoute {
+        self.route_physical(k, cx, self.emergency(k.code, k.mods))
+    }
+
+    /// A physical key whose emergency was checked separately from the seat's modifiers.
+    pub(crate) fn route_physical(
+        &mut self,
+        k: &KeyInput<'_>,
+        cx: &RouteContext,
+        emergency: Option<EmergencyAction>,
+    ) -> KeyRoute {
+        self.route_press_or_release(k, cx, true, emergency)
+    }
+
+    /// Remote key presses have no emergency privileges and are lock input only while locked.
+    pub(crate) fn route_remote(&mut self, k: &KeyInput<'_>, cx: &RouteContext) -> KeyRoute {
+        self.route_press_or_release(k, cx, false, None)
+    }
+
+    fn route_press_or_release(
+        &mut self,
+        k: &KeyInput<'_>,
+        cx: &RouteContext,
+        physical: bool,
+        emergency: Option<EmergencyAction>,
+    ) -> KeyRoute {
         if !k.pressed {
             self.repeat.released(k.code);
             let Some(at) = self.taken.iter().position(|(code, _)| *code == k.code) else {
@@ -125,7 +151,10 @@ impl KeyRouter {
         self.repeat.stop();
         // A press whose release never came gives its key up.
         self.taken.retain(|(code, _)| *code != k.code);
-        let (release, route) = if let Some(action) = self.emergency(k.code, k.mods) {
+        if cx.locked && !physical {
+            return KeyRoute::Client;
+        }
+        let (release, route) = if let Some(action) = emergency {
             (
                 Release::Swallow,
                 KeyRoute::Action(Action::Emergency(action)),
@@ -941,6 +970,10 @@ mod tests {
         let l = [sym(keysyms::KEY_l)];
         let a = [sym(keysyms::KEY_a)];
         let q = [sym(keysyms::KEY_q)];
+        assert_eq!(
+            router.route_remote(&key(KEY_L, true, SUPER, &l), &LOCKED),
+            KeyRoute::Client
+        );
 
         assert_eq!(
             router.route(&key(KEY_Q, true, SUPER, &q), &LOCKED),

@@ -361,6 +361,7 @@ impl SessionLockHandler for State {
         if !hidden {
             // The input held for the policy's answer was made on the desktop.
             input::let_held_go(self);
+            input::release_remote_keys(self, None);
         }
         let lit: Vec<OutputId> = self.outputs.lit().map(|(id, _)| id).collect();
         let lock = confirmation.ext_session_lock().clone();

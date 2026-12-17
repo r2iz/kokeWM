@@ -850,16 +850,24 @@ fn processes_of_the_tests_runtime_directories_are_left_out() {
 }
 
 /// Without `--test-runtimes`, the tests' runtime directories are those under the main
-/// checkout's `target/` (from `git rev-parse --git-common-dir`), where every worktree of the
-/// repository is too: a process of this workspace's `target/` is left out, whether the
-/// workspace is the main checkout or a worktree under its `target/`, and one of `/tmp` stays.
+/// checkout's `target/`, even when this worktree is elsewhere. A process of `/tmp` stays.
 #[test]
 fn the_tests_runtime_directories_are_under_the_main_checkouts_target() {
     let desktop = Desktop::new("fingerprint_main_checkouts_target");
     let saved = desktop.save("before.txt");
-    let target = workspace()
+    // Git lists the main checkout first, independently of the script's common-dir lookup.
+    let trees = Command::new("git")
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .current_dir(workspace())
+        .env_clear()
+        .output()
+        .expect("git");
+    assert!(trees.status.success(), "{trees:?}");
+    let main = trees.stdout.split(|&byte| byte == 0).next().unwrap();
+    let path = std::str::from_utf8(main).expect("a UTF-8 path");
+    let target = Path::new(path.strip_prefix("worktree ").expect("the main checkout"))
         .canonicalize()
-        .expect("the workspace")
+        .expect("the main checkout exists")
         .join("target");
 
     desktop.write("proc/700/comm", "pipewire\n");

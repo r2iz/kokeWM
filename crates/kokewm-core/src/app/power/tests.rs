@@ -432,3 +432,30 @@ fn an_ask_for_an_output_that_went_is_dropped() {
         [(HeadId(0), PowerAsk::ExternalOff)]
     );
 }
+
+#[test]
+fn remote_input_wakes_idle_outputs() {
+    for keyboard in [false, true] {
+        let (mut f, _dir) = two_outputs_with_dpms("");
+        let mut c = f.connect().unwrap();
+        let due = dpms_deadline(&mut f);
+        f.state_mut().follow_idle(due);
+        f.state_mut().take_power_requests();
+        for id in f.output_ids() {
+            f.state_mut().set_output_powered(id, false);
+        }
+        if keyboard {
+            c.start_virtual_keyboard().unwrap();
+            c.virtual_key(KEY_A, true).unwrap();
+        } else {
+            c.virtual_pointer(None)
+                .unwrap()
+                .motion_absolute(0, 1, 1, 2, 2);
+        }
+        f.roundtrip(&mut c).unwrap();
+        assert_eq!(
+            f.state_mut().take_power_requests(),
+            HEADS.map(|head| (head, PowerAsk::Wake))
+        );
+    }
+}

@@ -17,14 +17,13 @@
 
 use koke_geom::{OutputLogical, Point, Rect};
 use smithay::backend::input::{
-    AbsolutePositionEvent, Axis, AxisSource as SmithayAxisSource, ButtonState, Device,
-    DeviceCapability, Event, GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent,
-    GestureSwipeUpdateEvent, InputBackend, InputEvent as BackendEvent, KeyState, KeyboardKeyEvent,
-    PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+    AbsolutePositionEvent, ButtonState, Device, DeviceCapability, Event, GestureBeginEvent,
+    GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend,
+    InputEvent as BackendEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent, PointerMotionEvent,
 };
 
 use crate::input::{
-    AxisFrame, AxisSource, DeviceId, DeviceInfo, GestureEvent, InputEvent, KeySource, OutputId,
+    AxisFrame, DeviceId, DeviceInfo, GestureEvent, InputEvent, KeySource, OutputId,
 };
 
 /// Where absolute positions go: the device's whole area spans `area`, which is relative to
@@ -124,7 +123,9 @@ impl<D: Device> Translator<D> {
                     time_us: event.time().micros(),
                 }
             }
-            BackendEvent::PointerAxis { event } => InputEvent::PointerAxis(axis_frame(&event)),
+            BackendEvent::PointerAxis { event } => {
+                InputEvent::PointerAxis(AxisFrame::from_event(&event, event.time().micros()))
+            }
             BackendEvent::GestureSwipeBegin { event } => {
                 InputEvent::Gesture(GestureEvent::SwipeBegin {
                     fingers: event.fingers(),
@@ -230,40 +231,6 @@ impl<D: Device> Translator<D> {
             .iter_mut()
             .map(|plugged| (&plugged.info, &mut plugged.device))
     }
-}
-
-/// One scroll event as a frame of both axes, horizontal first.
-fn axis_frame<B: InputBackend>(event: &impl PointerAxisEvent<B>) -> AxisFrame {
-    let source = match event.source() {
-        SmithayAxisSource::Wheel => AxisSource::Wheel,
-        SmithayAxisSource::Finger => AxisSource::Finger,
-        SmithayAxisSource::Continuous => AxisSource::Continuous,
-        SmithayAxisSource::WheelTilt => AxisSource::WheelTilt,
-    };
-    // Only fingers and continuous devices end a scroll, with a value of 0.
-    let stops = matches!(source, AxisSource::Finger | AxisSource::Continuous);
-    let mut frame = AxisFrame {
-        source,
-        value: [0.0; 2],
-        v120: [0; 2],
-        stop: [false; 2],
-        time_us: event.time().micros(),
-    };
-    for (axis, i) in [(Axis::Horizontal, 0), (Axis::Vertical, 1)] {
-        let amount = event.amount(axis);
-        frame.value[i] = amount.unwrap_or(0.0);
-        frame.stop[i] = stops && amount == Some(0.0);
-        // libinput's v120 are whole numbers; a wheel turns at most a few clicks per event.
-        #[expect(
-            clippy::cast_possible_truncation,
-            reason = "whole numbers far within i32"
-        )]
-        let v120 = event
-            .amount_v120(axis)
-            .map_or(0, |v120| v120.round() as i32);
-        frame.v120[i] = v120;
-    }
-    frame
 }
 
 #[cfg(test)]

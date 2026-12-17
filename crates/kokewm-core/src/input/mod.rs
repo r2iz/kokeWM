@@ -12,6 +12,7 @@
 //! Dependencies go one way: the backends make these events, the app consumes them, and this
 //! module knows neither.
 
+mod axis;
 pub(crate) mod binding;
 pub(crate) mod constraint;
 pub(crate) mod device;
@@ -44,7 +45,9 @@ pub(crate) struct DeviceId(pub(crate) u64);
 pub(crate) enum KeySource {
     /// A keyboard of the backend (libinput's, the nested host's, the testkit's).
     Physical,
-    /// A virtual keyboard, by the id kokeWM gave it.
+    /// A remote keyboard using the seat's normal routing.
+    Remote(u64),
+    /// The input method's virtual keyboard, bypassing the grab.
     Auxiliary(u64),
 }
 
@@ -159,6 +162,13 @@ pub(crate) enum InputEvent {
     },
     /// A button, by its evdev code.
     PointerButton {
+        button: u32,
+        pressed: bool,
+        time_us: u64,
+    },
+    /// A virtual button keeps its source while queued behind a policy decision.
+    VirtualButton {
+        pointer: u64,
         button: u32,
         pressed: bool,
         time_us: u64,
