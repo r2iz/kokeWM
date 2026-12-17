@@ -1174,3 +1174,33 @@ fn a_policy_warp_cannot_enter_a_lock_surface() {
     fixture.roundtrip(&mut locker).unwrap();
     assert_eq!(locker.pointer_focus(), None);
 }
+
+#[test]
+fn remote_input_on_lock_stays_on_lock_even_if_held_at_unlock() {
+    let (mut f, mut app, window, mut locker) = locked_desktop();
+    let mut remote = f.connect().unwrap();
+    remote.start_virtual_keyboard().unwrap();
+    let p = remote.virtual_pointer(Some(LEFT)).unwrap();
+    let surfaces = lock_with(&mut f, &mut locker, &[LEFT, RIGHT]);
+    hold(&mut f, &mut locker);
+    app.take_seat_events();
+    p.motion_absolute(0, 10, 10, 1280, 800);
+    for key in [KEY_LEFTCTRL, KEY_LEFTALT, KEY_F1] {
+        remote.virtual_key(key, true).unwrap();
+    }
+    f.roundtrip(&mut remote).unwrap();
+    f.roundtrip(&mut locker).unwrap();
+    assert!(f.backend().vt_switches.is_empty());
+    assert_eq!(
+        locker.pointer_focus(),
+        Some(ClientSurface::Lock(surfaces[0]))
+    );
+    assert!(locker.keys().contains(&(KEY_F1, true)));
+    locker.unlock_session().unwrap();
+    f.roundtrip(&mut locker).unwrap();
+    f.roundtrip(&mut app).unwrap();
+    assert!(locker.keys().contains(&(KEY_F1, false)));
+    assert!(app.keys().is_empty());
+    assert!(!app.close_requested(window));
+    assert!(f.state().seat.keyboard.pressed_keys().is_empty());
+}

@@ -80,6 +80,12 @@ pub enum SeatEvent {
         /// Pressed, or released.
         pressed: bool,
     },
+    /// The scroll device for this frame.
+    AxisSource(wl_pointer::AxisSource),
+    /// Whole wheel steps.
+    AxisDiscrete(wl_pointer::Axis, i32),
+    /// End of a continuous scroll.
+    AxisStop(wl_pointer::Axis),
     /// A scroll of `value` on the vertical (or the horizontal) axis.
     Axis {
         /// The horizontal axis.
@@ -469,6 +475,17 @@ impl Dispatch<WlPointer, ()> for Events {
                 }
                 SeatEvent::Button { button, pressed }
             }
+            wl_pointer::Event::AxisSource {
+                axis_source: WEnum::Value(source),
+            } => SeatEvent::AxisSource(source),
+            wl_pointer::Event::AxisDiscrete {
+                axis: WEnum::Value(axis),
+                discrete,
+            } => SeatEvent::AxisDiscrete(axis, discrete),
+            wl_pointer::Event::AxisStop {
+                axis: WEnum::Value(axis),
+                ..
+            } => SeatEvent::AxisStop(axis),
             wl_pointer::Event::Axis { axis, value, .. } => SeatEvent::Axis {
                 horizontal: axis == WEnum::Value(wl_pointer::Axis::HorizontalScroll),
                 value,

@@ -52,6 +52,8 @@ pub const IME_INPUT_METHODS: CensusKey = CensusKey::new("app.ime.input_methods")
 /// The seat's input method's keyboard grab (one per activation of fcitx5), until it is
 /// released or its input method goes.
 pub const IME_KEYBOARD_GRABS: CensusKey = CensusKey::new("app.ime.keyboard_grabs");
+/// Virtual pointer devices until destruction or disconnect.
+pub const VIRTUAL_POINTERS: CensusKey = CensusKey::new("app.input.virtual_pointers");
 /// Virtual keyboards (one per activation of fcitx5), until they or their client go.
 pub const IME_VIRTUAL_KEYBOARDS: CensusKey = CensusKey::new("app.ime.virtual_keyboards");
 /// The seat's input method's popup surfaces, until their role or their input method goes.

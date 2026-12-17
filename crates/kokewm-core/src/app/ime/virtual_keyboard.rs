@@ -48,7 +48,7 @@ struct LiveKeyboard {
     logged: bool,
     /// Its own keymap, while it is not the seat's (not the input method's).
     own: Option<OwnKeymap>,
-    /// Its keys pressed under its own keymap, and how each was read.
+    /// Each ordinary key's translation at press time, including identity mappings.
     read: HashMap<Keycode, Read>,
     _tracked: Tracked,
 }
@@ -63,6 +63,18 @@ enum Read {
 }
 
 impl State {
+    pub(in crate::app) fn forget_remote_presses(&mut self) {
+        for keyboard in self
+            .ime
+            .virtual_keyboards
+            .0
+            .values_mut()
+            .filter(|k| !k.input_method)
+        {
+            keyboard.read.clear();
+        }
+    }
+
     /// Whether virtual keyboard `keyboard` (by its number, as its key source names it) lives.
     pub(crate) fn virtual_keyboard_lives(&self, keyboard: u64) -> bool {
         self.ime
@@ -88,13 +100,14 @@ impl State {
         match seat {
             Some(code) => Read::Seat(code),
             None => {
+                self.user_activity();
                 keyboard.inject_text_keysyms(self, &[keysym]);
                 Read::Typed
             }
         }
     }
 
-    fn virtual_key_event(&mut self, id: VirtualKeyboardId, code: Keycode, pressed: bool) {
+    fn virtual_key_event(&mut self, source: KeySource, code: Keycode, pressed: bool) {
         let time_us = micros(self.clock.now());
         input::handle(
             self,
@@ -102,7 +115,7 @@ impl State {
                 code,
                 pressed,
                 time_us,
-                source: KeySource::Auxiliary(id.raw()),
+                source,
             },
         );
     }
@@ -145,35 +158,48 @@ impl VirtualKeyboardHandler for State {
         let Some(keyboard) = self.ime.virtual_keyboards.0.get_mut(&id) else {
             return;
         };
+        if keyboard.input_method {
+            self.virtual_key_event(KeySource::Auxiliary(id.raw()), code, pressed);
+            return;
+        }
+        let source = KeySource::Remote(id.raw());
         if !pressed {
-            // As its press was read, whatever the keymap is now.
-            match keyboard.read.remove(&code) {
-                Some(Read::Seat(seat)) => self.virtual_key_event(id, seat, false),
-                Some(Read::Typed) => {}
-                None => self.virtual_key_event(id, code, false),
+            if let Some(Read::Seat(seat)) = keyboard.read.remove(&code)
+                && !keyboard
+                    .read
+                    .values()
+                    .any(|r| matches!(r, Read::Seat(c) if *c == seat))
+            {
+                self.virtual_key_event(source, seat, false);
             }
             return;
         }
-        let Some(own) = &keyboard.own else {
-            self.virtual_key_event(id, code, true);
-            return;
-        };
         if keyboard.read.contains_key(&code) {
             return;
         }
-        let keysym = own.keysym(code);
-        let read = self.read_own_press(keysym);
+        let read = match &keyboard.own {
+            Some(own) => {
+                let sym = own.keysym(code);
+                self.read_own_press(sym)
+            }
+            None => Read::Seat(code),
+        };
         if let Some(keyboard) = self.ime.virtual_keyboards.0.get_mut(&id) {
             keyboard.read.insert(code, read);
-        }
-        if let Read::Seat(seat) = read {
-            self.virtual_key_event(id, seat, true);
+            if let Read::Seat(seat) = read {
+                self.virtual_key_event(source, seat, true);
+            }
         }
     }
 
     fn virtual_keyboard_gone(&mut self, id: VirtualKeyboardId) {
-        self.ime.virtual_keyboards.0.remove(&id);
-        input::release_virtual_keys(self, id.raw());
+        if let Some(keyboard) = self.ime.virtual_keyboards.0.remove(&id) {
+            if keyboard.input_method {
+                input::release_virtual_keys(self, id.raw());
+            } else {
+                input::release_remote_keys(self, Some(id.raw()));
+            }
+        }
     }
 }
 

@@ -23,7 +23,7 @@ use crate::testkit::fixture::{Fixture, FixtureError};
 use crate::testkit::input_codes::{KEY_ESC, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_Q};
 
 /// The privileged globals (`ClientCaps`), and the security-context manager.
-const PRIVILEGED: [&str; 10] = [
+const PRIVILEGED: [&str; 11] = [
     "ext_image_copy_capture_manager_v1",
     "ext_output_image_capture_source_manager_v1",
     "ext_foreign_toplevel_image_capture_source_manager_v1",
@@ -32,6 +32,7 @@ const PRIVILEGED: [&str; 10] = [
     "ext_data_control_manager_v1",
     "zwlr_data_control_manager_v1",
     "zwp_virtual_keyboard_manager_v1",
+    "zwlr_virtual_pointer_manager_v1",
     "zwp_input_method_manager_v2",
     "wp_security_context_manager_v1",
 ];

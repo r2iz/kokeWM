@@ -888,3 +888,23 @@ fn the_census_counts_the_input_methods_objects_while_they_live() {
     fixture.disconnect(app).expect("the window's client goes");
     assert_eq!(ime_census(&fixture), [0; 5]);
 }
+
+#[test]
+fn remote_keyboard_goes_to_the_grab_once_and_releases_there_on_disconnect() {
+    let mut t = Typing::new();
+    let mut remote = t.fixture.connect().unwrap();
+    remote.start_virtual_keyboard().unwrap();
+    remote.virtual_key(KEY_A, true).unwrap();
+    t.fixture.roundtrip(&mut remote).unwrap();
+    t.settle();
+    assert_eq!(grab_keys(&t.im.take_grab_events()), [(KEY_A, true)]);
+    assert!(t.app_keys().is_empty());
+    t.hand_back(KEY_A, true);
+    assert_eq!(t.app_keys(), [(KEY_A, true)]);
+    t.fixture.disconnect(remote).unwrap();
+    t.settle();
+    assert_eq!(grab_keys(&t.im.take_grab_events()), [(KEY_A, false)]);
+    t.hand_back(KEY_A, false);
+    assert_eq!(t.app_keys(), [(KEY_A, false)]);
+    assert_eq!(t.pressed(), NO_KEYS);
+}

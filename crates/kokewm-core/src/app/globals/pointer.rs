@@ -14,8 +14,11 @@ use smithay::wayland::pointer_gestures::PointerGesturesState;
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
 
 use crate::app::State;
+use crate::app::client::ClientCaps;
+use smithay::wayland::virtual_pointer::VirtualPointerManagerState;
 
 pub(crate) struct PointerGlobals {
+    _virtual_pointer: VirtualPointerManagerState,
     _cursor_shape: CursorShapeManagerState,
     _constraints: PointerConstraintsState,
     _relative: RelativePointerManagerState,
@@ -25,6 +28,10 @@ pub(crate) struct PointerGlobals {
 impl PointerGlobals {
     pub(super) fn new(display: &DisplayHandle) -> Self {
         Self {
+            _virtual_pointer: VirtualPointerManagerState::new::<State, _>(
+                display,
+                ClientCaps::filter(ClientCaps::VIRTUAL_POINTER),
+            ),
             _cursor_shape: CursorShapeManagerState::new::<State>(display),
             _constraints: PointerConstraintsState::new::<State>(display),
             _relative: RelativePointerManagerState::new::<State>(display),

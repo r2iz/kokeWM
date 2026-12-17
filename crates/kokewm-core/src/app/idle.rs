@@ -163,6 +163,10 @@ impl State {
         if !is_activity(event) {
             return;
         }
+        self.user_activity();
+    }
+
+    pub(super) fn user_activity(&mut self) {
         let now = self.clock.now();
         for watch in self.idle.timers.activity(now) {
             if let Watch::Notification(id) = watch
@@ -289,15 +293,16 @@ impl State {
     }
 }
 
-/// Whether input `event` is the user's activity: a key of a keyboard (not of a virtual
-/// one), the pointer's motion (relative too), buttons and scrolls, and touchpad gestures. A
+/// Whether input `event` is the user's activity: a physical or remote key (excluding
+/// input method handback), the pointer's motion (relative too), buttons and scrolls, and touchpad gestures. A
 /// nested host's keyboard entering, the pointer leaving or a reset at a pause is not.
 fn is_activity(event: &InputEvent) -> bool {
     match event {
-        InputEvent::Key { source, .. } => *source == KeySource::Physical,
+        InputEvent::Key { source, .. } => !matches!(source, KeySource::Auxiliary(_)),
         InputEvent::PointerMotion { .. }
         | InputEvent::PointerRelative { .. }
         | InputEvent::PointerMotionAbsolute { .. }
+        | InputEvent::VirtualButton { .. }
         | InputEvent::PointerButton { .. }
         | InputEvent::PointerAxis(_)
         | InputEvent::Gesture(_) => true,

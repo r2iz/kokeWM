@@ -240,8 +240,20 @@ fn move_to(state: &mut State, at: Point<f64, GlobalLogical>, time_us: u64) -> Op
 /// a drag where a client takes it focuses and raises the window there as well (`app::dnd`).
 /// The release of a button that is not down (pressed before kokeWM had the device, or let
 /// go by a reset) is nothing.
-pub(super) fn button(state: &mut State, button: u32, pressed: bool, time_us: u64) {
-    if !pressed && !state.input.buttons.contains(&button) {
+pub(super) fn button(
+    state: &mut State,
+    source: Option<u64>,
+    button: u32,
+    pressed: bool,
+    time_us: u64,
+) {
+    let sources = &mut state.input.button_sources;
+    if pressed {
+        if !sources.insert((source, button)) || state.input.buttons.contains(&button) {
+            return;
+        }
+    } else if !sources.remove(&(source, button)) || sources.iter().any(|&(_, held)| held == button)
+    {
         return;
     }
     let held_before = state.input.buttons.clone();
@@ -430,6 +442,7 @@ pub(super) fn left(state: &mut State) {
 /// the surface that has the pointer sees them go up, and a decoration's button they pressed
 /// does nothing (as when it is released off the button), nor does a move's snap.
 fn release_buttons(state: &mut State) {
+    state.input.button_sources.clear();
     let pointer = state.seat.pointer.clone();
     let time = InputTime::from_micros(micros(state.clock.now()));
     for button in std::mem::take(&mut state.input.buttons) {

@@ -1336,3 +1336,218 @@ fn a_new_window_opens_on_the_output_under_the_pointer() {
     let shown = fixture.state().scene_snapshot();
     assert_eq!(shown.windows[0].loc, Point::new(1280.0, 0.0));
 }
+
+#[test]
+fn virtual_pointer_maps_layout_and_output_and_ignores_missing_targets() {
+    use koke_geom::OutputFrame;
+    let mut f = Fixture::two_outputs().unwrap();
+    let mut c = f.connect().unwrap();
+    let desktop = c.virtual_pointer(None).unwrap();
+    let left = c.virtual_pointer(Some("fixture-1")).unwrap();
+    let id = f.output_id();
+    let old = f.state().output_frame(id).unwrap();
+    f.change_output_of(
+        id,
+        OutputFrame::new(
+            Point::new(-1280, -100),
+            old.mode_size(),
+            old.scale(),
+            old.transform(),
+        )
+        .unwrap(),
+    );
+    desktop.motion_absolute(0, 1, 1, 6, 2);
+    f.roundtrip(&mut c).unwrap();
+    assert_eq!(f.state().pointer_location(), Point::new(-640.0, 350.0));
+    left.motion_absolute(0, 1, 1, 1, 1);
+    f.roundtrip(&mut c).unwrap();
+    let edge = f.state().pointer_location();
+    assert!((-1.0..0.0).contains(&edge.x()) && (699.0..700.0).contains(&edge.y()));
+    left.motion_absolute(0, 1, 1, 4, 2);
+    left.motion_absolute(0, 1, 1, 0, 2);
+    f.roundtrip(&mut c).unwrap();
+    assert_eq!(f.state().pointer_location(), Point::new(-960.0, 300.0));
+    // x = 320 is in the gap, nearer the left output.
+    desktop.motion_absolute(0, 5, 1, 12, 2);
+    f.roundtrip(&mut c).unwrap();
+    assert!(
+        (-1.0..0.0).contains(&f.state().pointer_location().x()),
+        "gap clamped to nearest output"
+    );
+    f.remove_output(id);
+    desktop.motion_absolute(0, 1, 1, 2, 2);
+    left.motion_absolute(0, 0, 0, 1, 1);
+    f.roundtrip(&mut c).unwrap();
+    assert_eq!(f.state().pointer_location(), Point::new(1920.0, 400.0));
+}
+
+#[test]
+fn virtual_pointer_motion_and_axis_frames_reach_the_focused_surface() {
+    use wayland_client::protocol::wl_pointer::{Axis, AxisSource};
+    let mut f = Fixture::new().unwrap();
+    let mut c = f.connect().unwrap();
+    f.map_toplevel(&mut c).unwrap();
+    let p = c.virtual_pointer(None).unwrap();
+    p.motion_absolute(0, 10, 10, 1280, 800);
+    p.motion(0, 2.5, -1.0);
+    p.axis_source(AxisSource::Wheel);
+    p.axis_discrete(0, Axis::VerticalScroll, 15., 1);
+    p.axis(0, Axis::HorizontalScroll, -5.);
+    f.roundtrip(&mut c).unwrap();
+    assert_eq!(f.state().pointer_location(), Point::new(12.5, 9.0));
+    assert!(
+        !c.take_seat_events()
+            .iter()
+            .any(|e| matches!(e, SeatEvent::Axis { .. }))
+    );
+    p.frame();
+    p.axis_source(AxisSource::Finger);
+    p.axis_stop(0, Axis::VerticalScroll);
+    p.frame();
+    f.roundtrip(&mut c).unwrap();
+    for meta in [
+        SeatEvent::AxisSource(AxisSource::Wheel),
+        SeatEvent::AxisDiscrete(Axis::VerticalScroll, 1),
+        SeatEvent::AxisSource(AxisSource::Finger),
+        SeatEvent::AxisStop(Axis::VerticalScroll),
+    ] {
+        assert!(
+            c.seat_events().contains(&meta),
+            "{meta:?} in {:?}",
+            c.seat_events()
+        );
+    }
+    for (horizontal, value) in [(true, -5.), (false, 15.)] {
+        assert!(
+            c.seat_events()
+                .contains(&SeatEvent::Axis { horizontal, value })
+        );
+    }
+}
+
+#[test]
+fn virtual_pointer_holds_are_independent_and_disconnect_releases_only_its_buttons() {
+    use crate::app::census_keys::VIRTUAL_POINTERS;
+    use wayland_client::protocol::wl_pointer::ButtonState::{Pressed, Released};
+    let mut f = Fixture::new().unwrap();
+    let mut app = f.connect().unwrap();
+    f.map_toplevel(&mut app).unwrap();
+    f.pointer_at(10., 10.);
+    let mut c = f.connect().unwrap();
+    let p = c.virtual_pointer(None).unwrap();
+    f.button(BTN_LEFT, true);
+    p.button(0, BTN_LEFT, Pressed);
+    p.button(0, BTN_LEFT, Pressed);
+    f.roundtrip(&mut c).unwrap();
+    assert_eq!(f.census().count(VIRTUAL_POINTERS), 1);
+    f.button(BTN_LEFT, false);
+    assert_eq!(f.state().input.buttons(), &[BTN_LEFT]);
+    p.button(0, BTN_LEFT, Released);
+    f.roundtrip(&mut c).unwrap();
+    assert!(f.state().input.buttons().is_empty());
+    f.button(BTN_LEFT, true);
+    p.button(0, BTN_LEFT, Pressed);
+    p.button(0, BTN_RIGHT, Pressed);
+    f.roundtrip(&mut c).unwrap();
+    f.disconnect(c).unwrap();
+    assert_eq!(f.census().count(VIRTUAL_POINTERS), 0);
+    assert_eq!(f.state().input.buttons(), &[BTN_LEFT]);
+    f.button(BTN_LEFT, false);
+    f.roundtrip(&mut app).unwrap();
+    let events: Vec<_> = app
+        .take_seat_events()
+        .into_iter()
+        .filter(|e| matches!(e, SeatEvent::Button { .. }))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            button(true),
+            button(false),
+            button(true),
+            SeatEvent::Button {
+                button: BTN_RIGHT,
+                pressed: true
+            },
+            SeatEvent::Button {
+                button: BTN_RIGHT,
+                pressed: false
+            },
+            button(false)
+        ]
+    );
+}
+
+#[test]
+fn remote_keyboard_routes_policy_but_never_emergency_combinations() {
+    let (mut f, mut app, _, window) = two_windows();
+    let mut remote = f.connect().unwrap();
+    remote.start_virtual_keyboard().unwrap();
+    for k in [KEY_LEFTCTRL, KEY_LEFTALT, KEY_F1] {
+        remote.virtual_key(k, true).unwrap();
+    }
+    remote.virtual_key(KEY_F1, false).unwrap();
+    f.roundtrip(&mut remote).unwrap();
+    f.key_combo(&[KEY_F1]);
+    assert!(f.backend().vt_switches.is_empty());
+    for k in [KEY_LEFTCTRL, KEY_LEFTALT] {
+        remote.virtual_key(k, false).unwrap();
+    }
+    remote.virtual_key(KEY_LEFTSHIFT, true).unwrap();
+    f.roundtrip(&mut remote).unwrap();
+    f.key_combo(&[KEY_LEFTCTRL, KEY_LEFTALT, KEY_F1]);
+    assert_eq!(
+        f.backend().vt_switches,
+        [1],
+        "remote Shift cannot block a physical emergency"
+    );
+    remote.virtual_key(KEY_LEFTSHIFT, false).unwrap();
+    remote.virtual_key(KEY_LEFTMETA, true).unwrap();
+    remote.virtual_key(KEY_Q, true).unwrap();
+    f.roundtrip(&mut remote).unwrap();
+    f.disconnect(remote).unwrap();
+    f.roundtrip(&mut app).unwrap();
+    assert!(app.close_requested(window));
+    assert!(!app.keys().iter().any(|(key, _)| *key == KEY_Q));
+    assert!(f.state().seat.keyboard.pressed_keys().is_empty());
+}
+
+#[test]
+fn virtual_pointers_share_a_button_across_explicit_destruction() {
+    use wayland_client::protocol::wl_pointer::ButtonState::Pressed;
+    let mut f = Fixture::new().unwrap();
+    let mut c = f.connect().unwrap();
+    let a = c.virtual_pointer(None).unwrap();
+    let b = c.virtual_pointer(None).unwrap();
+    a.button(0, BTN_LEFT, Pressed);
+    b.button(0, BTN_LEFT, Pressed);
+    a.destroy();
+    f.roundtrip(&mut c).unwrap();
+    assert_eq!(f.state().input.buttons(), &[BTN_LEFT]);
+    b.destroy();
+    f.roundtrip(&mut c).unwrap();
+    assert!(f.state().input.buttons().is_empty());
+}
+
+#[test]
+fn remote_keyboard_does_not_release_a_physical_key_or_replay_queued_presses() {
+    let mut f = Fixture::new().unwrap();
+    let mut app = f.connect().unwrap();
+    f.map_toplevel(&mut app).unwrap();
+    let mut c = f.connect().unwrap();
+    c.start_virtual_keyboard().unwrap();
+    c.virtual_key(KEY_A, true).unwrap();
+    f.roundtrip(&mut c).unwrap();
+    f.key(KEY_A, true);
+    let awaited = f.state_mut().policy.pretend_awaiting();
+    c.virtual_key(KEY_B, true).unwrap();
+    f.roundtrip(&mut c).unwrap();
+    f.disconnect(c).unwrap();
+    f.state_mut().policy.pretend_answered(awaited);
+    super::release_held(f.state_mut());
+    f.roundtrip(&mut app).unwrap();
+    assert_eq!(app.keys(), [(KEY_A, true)]);
+    f.key(KEY_A, false);
+    f.roundtrip(&mut app).unwrap();
+    assert_eq!(app.keys(), [(KEY_A, true), (KEY_A, false)]);
+}

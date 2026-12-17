@@ -646,3 +646,26 @@ fn programs_over_dbus_hold_the_notification_back() {
     follow(&mut fixture, &mut client, &clock);
     assert_eq!(client.idle_events(held), [IdleEvent::Idled]);
 }
+
+#[test]
+fn remote_input_resumes_idle_and_restarts_the_timer() {
+    for keyboard in [false, true] {
+        let mut f = Fixture::new().unwrap();
+        let mut c = f.connect().unwrap();
+        let (notification, clock) = notified(&mut f, &mut c, true);
+        clock.advance(ms(1));
+        follow(&mut f, &mut c, &clock);
+        if keyboard {
+            c.start_virtual_keyboard().unwrap();
+            c.virtual_key(KEY_A, true).unwrap();
+        } else {
+            c.virtual_pointer(None).unwrap().motion(0, 1., 2.);
+        }
+        f.roundtrip(&mut c).unwrap();
+        assert_eq!(
+            c.idle_events(notification),
+            [IdleEvent::Idled, IdleEvent::Resumed]
+        );
+        assert!(f.state_mut().follow_idle(clock.now()).unwrap() > clock.now());
+    }
+}

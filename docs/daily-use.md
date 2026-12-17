@@ -394,6 +394,14 @@ M8 の契約の段 5 で、ポリシーのカーソルの木が押しとポイ�
 
   と、どの pid が Firefox だったか。
 
+## wayvnc から操作する
+
+kokeWM のセッション内で wayvnc を起動すると、通常の Wayland ソケットから物理キーボード・マウスと同じ seat を操作できる。kokeWM 側の追加設定は不要。security-context で隔離した接続には仮想入力を公開しない。ロックの解除にも使えるため、接続先を信頼できる相手に限り、認証と暗号化を設定する。
+
+- 1 台だけ操作する場合は `wayvnc -o 出力名`、全体なら `wayvnc -a`。出力を指定したポインタはその出力が外れると絶対移動を受け付けなくなるので、別の出力を選び直す。
+- 遠隔入力でも idle の時間を数え直し、DPMS で消えた画面を点ける。ロック中はロック画面だけを操作でき、IME とショートカットは働かない。解除後は通常のショートカットと IME が使える。VT 切り替えやポリシーの切り替えなど緊急の組は物理キーボード専用。
+- 動作確認では、各画面の隅への移動、ドラッグ、縦横のスクロール、文字の変換と確定、ボタンを押したままの切断を試す。入力を無効にする `-d` は付けない。
+
 ## 動画の間に画面が消える件と idle の抑え(M8 の普段使い、2026-11-25)
 
 2026-11-25 06:05(11-24 21:05 UTC)、Firefox が動画を流している間に、DPMS(`dpms_timeout` 2700 秒)が出力を切った(judgment-log 138 章)。そのセッションでは Firefox の「画面を点けておく」(wake lock)が kokeWM に 1 度も届いていなかった。前のセッションまでは `org.freedesktop.ScreenSaver` で届いていた(ログの `a program holds the idleness back`)。Firefox は wake lock の道を FreeDesktopScreensaver → FreeDesktopPower → FreeDesktopPortal → GNOME → XScreenSaver → WaylandIdleInhibit の順に試し、D-Bus の呼び出しが 1 回失敗すると次の道に移って戻らない(その Firefox のプロセスの間ずっと)。なぜ最初の ScreenSaver の呼び出しが失敗したかは、まだ分からない。3 番目の portal の道は、今の `kokewm-portals.conf`(`default=kde`)では KDE の backend に行き、それは PowerDevil に聞くが、kokeWM のセッションに PowerDevil はない。Firefox には失敗と見えず(見方の推論)、kokeWM には何も来ない(2026-12-10 の注: 見本は Inhibit を gtk に送るようになった。下の「portal の選び」)。kokeWM の D-Bus の側は変わっておらず、名前も取れていた。
