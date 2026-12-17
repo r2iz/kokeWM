@@ -139,6 +139,7 @@ static partial class WireMapping
                 Decoration = (W.DecorationMode)m.Decoration,
                 Open = ToWire(m.Open),
                 Group = m.Group is { } group ? ToWire(group) : null,
+                Tiled = ToWire(m.Tiled),
             },
         },
         Sdk.Reply.ActivateGroup a => new W.Reply
@@ -154,6 +155,7 @@ static partial class WireMapping
     {
         Sdk.Command.Place c => new W.Command { Place = new W.Place { Id = ToWire(c.Id), Rect = ToWire(c.Rect), Transition = ToWire(c.Transition) } },
         Sdk.Command.WarpCursor c => new W.Command { WarpCursor = new W.Point { X = c.Position.X, Y = c.Position.Y } },
+        Sdk.Command.SetTiled c => new W.Command { SetTiled = new W.SetTiled { Id = ToWire(c.Id), Edges = ToWire(c.Edges) } },
         Sdk.Command.Focus c => new W.Command { Focus = ToWire(c.Id) },
         Sdk.Command.Raise c => new W.Command { Raise = ToWire(c.Id) },
         Sdk.Command.Lower c => new W.Command { Lower = ToWire(c.Id) },
@@ -358,6 +360,11 @@ static partial class WireMapping
     static Sdk.Size ToSdk(W.Size size) => new(size.Width, size.Height);
 
     public static W.PolicyWindowId ToWire(Sdk.WindowId id) => new() { Index = id.Index, Generation = id.Generation };
+
+    // Tiled edges as the wire has them: absent when none is tiled.
+    static W.TiledEdges? ToWire(Sdk.TiledEdges edges) => edges == Sdk.TiledEdges.None
+        ? null
+        : new W.TiledEdges { Top = edges.Top, Bottom = edges.Bottom, Left = edges.Left, Right = edges.Right };
 
     static W.Rect ToWire(Sdk.Rect rect) => new() { X = rect.X, Y = rect.Y, Width = rect.Width, Height = rect.Height };
 

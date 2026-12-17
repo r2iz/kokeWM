@@ -8,7 +8,8 @@ namespace Koke.Policy.Host;
 /// 16; m7-stage4-freeze 2, m8-stage5-freeze 2): only what that version has. A command of a
 /// later version is dropped, and a later version's part of a command or an answer (a
 /// transition, a group; a rule of version 4's triggers, a spec's user_effect, whose built-in
-/// effect stands in, a shader fill; version 5's parts, <see cref="Version5Parts"/>) is left
+/// effect stands in, a shader fill; version 5's parts, <see cref="Version5Parts"/>; a new
+/// window's tiled edges, version 6's) is left
 /// out, and so is a later version's message of its own (an image of the UI, version 3); each
 /// kind is warned of once, in the log (kokeWM would refuse it, or drop the whole message it is
 /// in).
@@ -20,7 +21,7 @@ sealed class TierGate(uint version, TextWriter log, string name)
     /// <summary>The version of the contract that has <paramref name="command"/>.</summary>
     public static uint VersionOf(W.Command command) => Version5Parts.In(command) ? 5u : command.KindCase switch
     {
-        W.Command.KindOneofCase.WarpCursor => 6u,
+        W.Command.KindOneofCase.WarpCursor or W.Command.KindOneofCase.SetTiled => 6u,
         W.Command.KindOneofCase.Place => TransitionVersion(command.Place.Transition, 1u),
         W.Command.KindOneofCase.SetState => TransitionVersion(command.SetState.Transition, 1u),
         W.Command.KindOneofCase.SetMinimized => TransitionVersion(command.SetMinimized.Transition, 1u),
@@ -290,6 +291,11 @@ sealed class TierGate(uint version, TextWriter log, string name)
     /// <summary><paramref name="reply"/> without what the session's version does not have.</summary>
     public W.Reply Reply(W.Reply reply)
     {
+        if (version < 6 && reply.KindCase == W.Reply.KindOneofCase.Manage && reply.Manage.Tiled is not null)
+        {
+            Warn("ManageReply.tiled");
+            reply = new W.Reply { Manage = new W.ManageReply(reply.Manage) { Tiled = null } };
+        }
         // A reply's own commands (a callback's Reply.Run) are gated in every version, as the
         // commands along with it are.
         if (reply.KindCase == W.Reply.KindOneofCase.Commands)

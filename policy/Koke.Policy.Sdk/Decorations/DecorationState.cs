@@ -36,19 +36,19 @@ public sealed class DecorationState
     /// <summary>The window is fullscreen (kokeWM draws no decoration then).</summary>
     public bool Fullscreen => Read(UiStateAtom.Fullscreen);
 
-    /// <summary>A snap zone's result touches the output's left edge.</summary>
+    /// <summary>The window is tiled at its left edge: a snap zone's result touches the output's, or the policy said so (<c>SetTiled</c>, stage 6).</summary>
     public bool SnappedLeft => Read(UiStateAtom.SnappedLeft);
 
-    /// <summary>A snap zone's result touches the output's right edge.</summary>
+    /// <summary>The window is tiled at its right edge: a snap zone's result touches the output's, or the policy said so (<c>SetTiled</c>, stage 6).</summary>
     public bool SnappedRight => Read(UiStateAtom.SnappedRight);
 
-    /// <summary>A snap zone's result touches the output's top edge.</summary>
+    /// <summary>The window is tiled at its top edge: a snap zone's result touches the output's, or the policy said so (<c>SetTiled</c>, stage 6).</summary>
     public bool SnappedTop => Read(UiStateAtom.SnappedTop);
 
-    /// <summary>A snap zone's result touches the output's bottom edge.</summary>
+    /// <summary>The window is tiled at its bottom edge: a snap zone's result touches the output's, or the policy said so (<c>SetTiled</c>, stage 6).</summary>
     public bool SnappedBottom => Read(UiStateAtom.SnappedBottom);
 
-    /// <summary>A snap zone's result touches an edge of the output (reads the edges until one does).</summary>
+    /// <summary>The window is tiled at an edge (reads the edges until one is).</summary>
     public bool Snapped => SnappedLeft || SnappedRight || SnappedTop || SnappedBottom;
 
     /// <summary>The user moves the window.</summary>

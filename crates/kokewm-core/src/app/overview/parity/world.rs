@@ -267,6 +267,7 @@ impl Side {
                 decoration: DecorationMode::Client,
                 open: None,
                 group: None,
+                tiled: koke_policy::contract::TiledEdges::NONE,
             }),
         );
         self.fixture

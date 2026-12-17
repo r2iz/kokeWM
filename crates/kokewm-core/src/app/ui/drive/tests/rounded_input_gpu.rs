@@ -110,6 +110,7 @@ fn a_corner_that_rounds_under_a_still_pointer_takes_it_once_after_the_frame_that
             decoration: PolicyDecoration::Server,
             open: None,
             group: None,
+            tiled: koke_policy::contract::TiledEdges::NONE,
         }),
         along: Vec::new(),
     }));

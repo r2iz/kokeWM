@@ -1172,6 +1172,68 @@ fn a_window_dropped_in_a_zone_snaps_to_its_part_and_back() {
     );
 }
 
+/// A window the policy tiled (`SetTiled`) is told the snap's edges while a drop snaps it,
+/// and the policy's again once the user moves it out: a move keeps the policy's edges.
+#[test]
+fn a_policy_tiled_window_snaps_and_gets_the_policys_edges_back() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (300.0, 300.0));
+    let id = only_window(&fixture);
+    let right = crate::wm::ops::TiledEdges {
+        right: true,
+        ..crate::wm::ops::TiledEdges::NONE
+    };
+    fixture.state_mut().apply_effect(Effect::Tiled(id, right));
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let (serial, _) = last_configure(&client, toplevel);
+    client.ack_configure(toplevel, serial).expect("acked");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(client.tiled(toplevel), [false, true, false, false]);
+    declare_zones(&mut fixture, vec![zone(4, SnapEdge::Left, half_left())]);
+
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (310.0, 310.0),
+        &[(250.0, 300.0), (200.0, 300.0)],
+    );
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(
+        client.tiled(toplevel),
+        [false, true, false, false],
+        "moving"
+    );
+    fixture.pointer_at(100.0, 300.0);
+    fixture.pointer_at(3.0, 400.0);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(last_configure(&client, toplevel).1.size, (640, 800));
+    assert_eq!(
+        client.tiled(toplevel),
+        [true, false, true, true],
+        "the snap's"
+    );
+    take_configure(&mut fixture, &mut client, toplevel);
+
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (320.0, 10.0),
+        &[(340.0, 30.0), (360.0, 60.0)],
+    );
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(last_configure(&client, toplevel).1.size, (64, 48));
+    assert_eq!(
+        client.tiled(toplevel),
+        [false, true, false, false],
+        "the policy's again"
+    );
+    take_configure(&mut fixture, &mut client, toplevel);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(fixture.state().windows().tiled(id), right);
+}
+
 /// ADR-022 decision 11: the policy's empty declaration snaps nowhere, not even at the top.
 #[test]
 fn no_zones_declared_snap_nowhere() {
@@ -1359,23 +1421,73 @@ fn a_window_snapped_back_from_another_output_keeps_the_focus() {
     s.kept();
 }
 
-/// CX review of eb2faac9: a place of the policy's (at the window's size, applied at once)
-/// while the snap back waits does not end the window's arrival: it keeps the focus until the
-/// snap's place, and after it.
+/// CX review of eb2faac9: a place of the policy's (at the window's size) while the snap back
+/// waits does not end the window's arrival: it keeps the focus until the batches apply. The
+/// policy's place is the newer: it waits behind the snap's batch and takes the place of the
+/// snap's, which never applies after it (Codex's review of the tiled edges, J-12836; before,
+/// the snap's place applied last and took the window back). On the output the snap brings
+/// the window back to, it keeps the focus after; on the other output, whose group it is not
+/// in, it stays in its group (the superseded drop does not move it into the snap's group).
 #[test]
 fn a_place_while_a_snap_back_waits_keeps_the_focus() {
+    for (x, same_output) in [(300.0, true), (1300.0, false)] {
+        let mut s = SnappedBack::new();
+        let group = s.fixture.state().windows().group(s.id);
+        s.fixture
+            .state_mut()
+            .apply_batch(vec![Effect::Wm(WmOp::Place(
+                s.id,
+                rect(x, 300.0, 64.0, 48.0),
+            ))]);
+        assert!(s.fixture.state().txn_deadline().is_some(), "the snap waits");
+        s.kept();
+        take_configure(&mut s.fixture, &mut s.client, s.toplevel);
+        assert_eq!(window_rect(&s.fixture), rect(x, 300.0, 64.0, 48.0));
+        assert_eq!(s.fixture.state().txn_deadline(), None);
+        assert_eq!(s.fixture.state().windows().group(s.id), group, "x = {x}");
+        if same_output {
+            s.kept();
+        }
+    }
+}
+
+/// Codex's re-review of dfb8ac37: the client acked the snap back's configure before the
+/// policy's place, and commits the snap's size after it. The snap's batch no longer places
+/// the window: its arrival and the move's end go with the policy's place, so the window stays
+/// shown with the focus where it waits, and the policy hears that the move ended where the
+/// place put it.
+#[test]
+fn a_place_after_the_snap_back_was_acked_takes_the_arrival_with_it() {
     let mut s = SnappedBack::new();
+    let (serial, configure) = last_configure(&s.client, s.toplevel);
+    s.client.ack_configure(s.toplevel, serial).expect("acked");
+    s.fixture.roundtrip(&mut s.client).expect("a roundtrip");
     s.fixture
         .state_mut()
         .apply_batch(vec![Effect::Wm(WmOp::Place(
             s.id,
-            rect(1300.0, 300.0, 64.0, 48.0),
+            rect(300.0, 300.0, 64.0, 48.0),
         ))]);
-    assert!(s.fixture.state().txn_deadline().is_some(), "the snap waits");
+    let (width, height) = configure.size;
+    s.client
+        .attach_shm(s.toplevel, ShmContents::SizedPattern { width, height })
+        .expect("committed");
     s.kept();
+    assert!(
+        s.fixture.state().txn_deadline().is_some(),
+        "the place waits"
+    );
+
     take_configure(&mut s.fixture, &mut s.client, s.toplevel);
-    assert_eq!(window_rect(&s.fixture), rect(640.0, 0.0, 640.0, 800.0));
+    assert_eq!(window_rect(&s.fixture), rect(300.0, 300.0, 64.0, 48.0));
+    assert_eq!(s.fixture.state().txn_deadline(), None);
     s.kept();
+    let ends: Vec<(f64, f64)> = told(&s.fixture)
+        .into_iter()
+        .filter(|&(what, ..)| what == "ended")
+        .map(|(.., at)| at)
+        .collect();
+    assert_eq!(ends, [(300.0, 300.0)]);
 }
 
 /// CX review of eb2faac9 (its must-fix): the output a snap back waits to take the window to
@@ -1463,11 +1575,14 @@ fn a_switch_while_a_snap_on_the_same_output_waits_hides_the_window_at_once() {
 /// a late commit), and it shows when the left output shows group 1 again; a switch and a
 /// switch back leave it shown there with the focus. At the deadline a wide window still
 /// mostly on the right joins group 1 all the same, and its late narrow commit shows it on the
-/// left (as before the branch, it lost the focus at the deadline).
+/// left (as before the branch, it lost the focus at the deadline). A place of the policy's
+/// at the snap's part before the client took the size still brings it there in group 1
+/// (Codex's re-review of dfb8ac37).
 #[test]
 fn a_window_snapped_onto_another_output_joins_its_group_whatever_the_switches() {
     for scenario in [
         "control",
+        "control_place",
         "switch",
         "switch_back",
         "switch_timeout",
@@ -1529,6 +1644,13 @@ fn a_window_snapped_onto_another_output_joins_its_group_whatever_the_switches() 
             Some(id),
             "{scenario}: on the right"
         );
+        if scenario == "control_place" {
+            fixture.state_mut().apply_batch(vec![Effect::Wm(WmOp::Place(
+                id,
+                rect(640.0, 0.0, 640.0, 800.0),
+            ))]);
+            fixture.roundtrip(&mut client).expect("a roundtrip");
+        }
         let answers = !scenario.ends_with("timeout");
         place_the_snap(&mut fixture, &mut client, toplevel, answers);
         assert_eq!(fixture.state().windows().group(id), group(1), "{scenario}");
@@ -1545,7 +1667,7 @@ fn a_window_snapped_onto_another_output_joins_its_group_whatever_the_switches() 
             !switched_away,
             "{scenario}"
         );
-        if matches!(scenario, "control" | "switch_back") {
+        if matches!(scenario, "control" | "control_place" | "switch_back") {
             assert_eq!(fixture.state().window_focus(), Some(id), "{scenario}");
             assert_eq!(client.keyboard_focus(), Some(toplevel.into()), "{scenario}");
         }
@@ -1555,6 +1677,96 @@ fn a_window_snapped_onto_another_output_joins_its_group_whatever_the_switches() 
             fixture.roundtrip(&mut client).expect("a roundtrip");
             assert!(fixture.state().windows().is_shown(id), "{scenario}: back");
         }
+        fixture
+            .state()
+            .windows()
+            .verify_invariants()
+            .expect("the invariants hold");
+    }
+}
+
+/// A 64x48 window of the right output's group 2, which has the focus, dropped in the right
+/// half of the left output (group 1) while most of it is still on the right: its snap waits
+/// for the client.
+fn dropped_onto_the_left() -> (Fixture, TestClient, ClientToplevel, WindowId) {
+    let fixture = Fixture::two_outputs().expect("a fixture");
+    let (mut fixture, mut client, toplevel) = window_at(fixture, false, (1400.0, 100.0));
+    let id = only_window(&fixture);
+    let half_right = SnapResult::Rect(FractionRect {
+        x: 0.5,
+        y: 0.0,
+        width: 0.5,
+        height: 1.0,
+    });
+    declare_zones(&mut fixture, vec![zone(4, SnapEdge::Right, half_right)]);
+    group_per_output(&mut fixture, id);
+    fixture.state_mut().apply_batch(vec![
+        Effect::Wm(WmOp::SetGroup(id, Some(crate::wm::groups::GroupId(2)))),
+        Effect::Wm(WmOp::Focus(Some(id))),
+    ]);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (1405.0, 110.0),
+        &[(1300.0, 350.0), (1277.0, 400.0)],
+    );
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert!(fixture.state().txn_deadline().is_some(), "the snap waits");
+    (fixture, client, toplevel, id)
+}
+
+/// Codex's re-review of 8d1a863e: two places of the policy's while a drop onto the left
+/// output waits, one on the left (in the drop's part) and one on the right, in either order,
+/// in one batch or two. The later decides, when the batches apply, whether the window joins
+/// the drop's group 1: on the left it does, on the right it stays in group 2; either way it
+/// is shown on its output with the focus and the keyboard.
+#[test]
+fn the_later_of_two_places_decides_whether_a_drop_joins_its_group() {
+    let [left_x, right_x] = [640.0, 1400.0];
+    for (xs, one_batch) in [
+        ([left_x, right_x], true),
+        ([right_x, left_x], true),
+        ([left_x, right_x], false),
+        ([right_x, left_x], false),
+    ] {
+        let case = format!("{xs:?}, one batch: {one_batch}");
+        let (mut fixture, mut client, toplevel, id) = dropped_onto_the_left();
+        let [left, right] = fixture.output_ids()[..] else {
+            panic!("two outputs");
+        };
+        let places: Vec<Effect> = xs
+            .iter()
+            .map(|&x| Effect::Wm(WmOp::Place(id, rect(x, 0.0, 640.0, 800.0))))
+            .collect();
+        if one_batch {
+            fixture.state_mut().apply_batch(places);
+        } else {
+            for place in places {
+                fixture.state_mut().apply_batch(vec![place]);
+            }
+        }
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        take_configure(&mut fixture, &mut client, toplevel);
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+
+        assert_eq!(fixture.state().txn_deadline(), None, "{case}");
+        assert_eq!(
+            window_rect(&fixture),
+            rect(xs[1], 0.0, 640.0, 800.0),
+            "{case}"
+        );
+        let (output, group) = if xs[1] == left_x {
+            (left, crate::wm::groups::GroupId(1))
+        } else {
+            (right, crate::wm::groups::GroupId(2))
+        };
+        assert_eq!(fixture.state().window_output(id), Some(output), "{case}");
+        assert_eq!(fixture.state().windows().group(id), Some(group), "{case}");
+        assert!(fixture.state().windows().is_shown(id), "{case}");
+        assert_eq!(fixture.state().window_focus(), Some(id), "{case}");
+        assert_eq!(client.keyboard_focus(), Some(toplevel.into()), "{case}");
         fixture
             .state()
             .windows()

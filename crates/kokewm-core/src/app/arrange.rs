@@ -19,6 +19,16 @@
 //! chooses). A client's maximize or unmaximize request while its window is fullscreen only
 //! changes that mode, as xdg-shell says (2026-11-16). A client's requests for a mode or to
 //! be minimized go the way of the policy's commands, and the policy is told.
+//!
+//! The tiled edges a window's client is told (xdg-shell's `tiled_*`, [`State::retile`]):
+//! none in a maximize or fullscreen; a snap's while a move's drop snaps the window (an unmap
+//! keeps them); else the policy's (`SetTiled`, a manage reply's), which the window keeps until
+//! the policy says others. A batch notes the policy's edges before its other operations and
+//! stages them only with a configure: they go out with the configure of a place or a size
+//! mode of the same window, or in one of their own at the batch's end (as do the policy's
+//! edges back when the batch ends a snap), and none when they do not change. A configure asks
+//! for the frame inside the decoration's insets of the edges it tells: a change of edges that
+//! changes the insets keeps the frame the window was asked for.
 
 use koke_geom::{GlobalLogical, Point, Rect, Size};
 use koke_policy::contract::AnimationTrigger;
@@ -32,7 +42,7 @@ use super::State;
 use super::policy::bridge::{Change, Effect};
 use super::transitions::TransitionTarget;
 use crate::input::OutputId;
-use crate::wm::ops::{WindowMode, WmOp};
+use crate::wm::ops::{TiledEdges, WindowMode, WmOp};
 use crate::wm::{Arrival, ArrivalTicket, WindowId};
 
 /// The window operations of one batch that wait for new sizes: the configures the windows
@@ -53,13 +63,17 @@ pub(crate) struct Batch {
     /// What the policy is told once the batch's operations applied.
     told: Vec<Change>,
     /// The drops whose windows join the groups they bring them into once the batch's
-    /// operations put them there ([`State::join_arrival`]).
-    joins: Vec<ArrivalTicket>,
+    /// operations put them there ([`State::join_arrival`]), each with where a newer place of
+    /// the window puts it instead of the drop, if one does.
+    joins: Vec<(ArrivalTicket, Option<Rect<f64, GlobalLogical>>)>,
     /// The drops whose windows arrive with the batch's operations
     /// (`wm::Windows::drop_onto`): their arrivals end once those applied.
     arrivals: Vec<ArrivalTicket>,
     /// Applied once, without waiting for client configures.
     warp: Option<Point<f64, GlobalLogical>>,
+    /// Windows whose tiled edges the batch set or ended a snap of: a configure goes out at
+    /// its end for those whose edges no configure of the batch told yet.
+    retiled: Vec<WindowId>,
 }
 
 /// What a batch holds while it waits (`wm::txn`): its operations, then what the policy is
@@ -71,8 +85,10 @@ pub(super) enum Held {
     Centered(WindowId, Rect<f64, GlobalLogical>),
     /// A drop's window is where the drop puts it (`wm::Windows::arrived`).
     Arrived(ArrivalTicket),
-    /// A drop's window joins the group the drop brings it into ([`State::join_arrival`]).
-    Join(ArrivalTicket),
+    /// A drop's window joins the group the drop brings it into ([`State::join_arrival`]), if
+    /// it lands where the drop brings it: the place of the drop does; a newer place that took
+    /// the place of the drop's (at the rectangle) does if it is on the drop's output.
+    Join(ArrivalTicket, Option<Rect<f64, GlobalLogical>>),
     Tell(Change),
 }
 
@@ -80,6 +96,19 @@ impl Held {
     /// Whether it places window `id`.
     pub(super) fn places(&self, id: WindowId) -> bool {
         matches!(self, Self::Op(WmOp::Place(w, _)) if *w == id)
+    }
+
+    /// What becomes of it once a newer place of window `id` takes the place of where it puts
+    /// the window.
+    fn superseded_for(self, id: WindowId) -> Superseded {
+        match self {
+            Self::Op(WmOp::Place(w, _)) | Self::Centered(w, _) if w == id => Superseded::Goes,
+            Self::Arrived(ticket) | Self::Join(ticket, _) if ticket.window() == id => {
+                Superseded::Follows(self)
+            }
+            Self::Tell(Change::Interactive(w, _)) if w == id => Superseded::Follows(self),
+            held => Superseded::Stays(held),
+        }
     }
 
     /// What it is once a place at `at` wins over where it puts window `id` once the window
@@ -97,6 +126,17 @@ impl Held {
     }
 }
 
+/// What becomes of what a batch holds once a newer place of a window takes the place of where
+/// the batch puts it.
+enum Superseded {
+    Stays(Held),
+    /// A place of the window, or one in the middle of an area.
+    Goes,
+    /// What ends where the window is put (a drop's arrival of it, its join of a group, the
+    /// end of its move) goes with the newer place.
+    Follows(Held),
+}
+
 /// Where a change of size mode puts a window once its client took the new size.
 enum Goes {
     To(Rect<f64, GlobalLogical>),
@@ -105,6 +145,24 @@ enum Goes {
 }
 
 impl Batch {
+    /// Whether the batch waits for window `id` to commit a configure.
+    fn waits_for(&self, id: WindowId) -> bool {
+        self.waiting.iter().any(|&(w, _)| w == id)
+    }
+
+    /// A newer place of window `id` at `to` takes the place of the batch's own: the batch no
+    /// longer puts the window anywhere, and its drops' joins of the window go by `to`.
+    fn superseded(&mut self, id: WindowId, to: Rect<f64, GlobalLogical>) {
+        self.held
+            .retain(|op| !matches!(op, WmOp::Place(w, _) if *w == id));
+        self.centered.retain(|&(w, _)| w != id);
+        for (ticket, at) in &mut self.joins {
+            if ticket.window() == id {
+                *at = Some(to);
+            }
+        }
+    }
+
     /// The batch waits until window `id` has committed the configure of `serial` (or a
     /// newer one).
     pub(crate) fn wait(&mut self, id: WindowId, serial: Serial) {
@@ -114,6 +172,12 @@ impl Batch {
     /// `op` applies once the batch no longer waits.
     pub(crate) fn hold(&mut self, op: WmOp) {
         self.held.push(op);
+    }
+
+    /// Window `id`'s tiled edges go out at the batch's end, if none of its configures told
+    /// them before.
+    pub(super) fn retile(&mut self, id: WindowId) {
+        self.retiled.push(id);
     }
 
     /// Only the last warp applies, after immediate window changes and before the hover look.
@@ -135,10 +199,11 @@ impl Batch {
 
     /// The window of the drop of `ticket` joins the group the drop brings it into once the
     /// batch's operations put it there ([`State::join_arrival`]), which ends its arrival
-    /// instead of the batch.
-    pub(crate) fn join(&mut self, ticket: ArrivalTicket) {
+    /// instead of the batch; `to`: where a newer place puts it instead of the drop, if one
+    /// does ([`Held::Join`]).
+    pub(crate) fn join(&mut self, ticket: ArrivalTicket, to: Option<Rect<f64, GlobalLogical>>) {
         self.arrivals.retain(|&arriving| arriving != ticket);
-        self.joins.push(ticket);
+        self.joins.push((ticket, to));
     }
 }
 
@@ -159,7 +224,12 @@ impl State {
         let before = self.groups_before();
         let focus = self.one_hover_look(|state| {
             let mut batch = Batch::default();
-            for effect in effects {
+            // Tiled edges change only what the windows' next configures tell: noted first,
+            // they go out with the batch's places and size modes of the same windows.
+            let (tiles, rest): (Vec<_>, Vec<_>) = effects
+                .into_iter()
+                .partition(|effect| matches!(effect, Effect::Tiled(..)));
+            for effect in tiles.into_iter().chain(rest) {
                 let focus = state.windows.focus();
                 state.batch_effect(effect, &mut batch);
                 state.tell_focus_change(focus);
@@ -184,7 +254,17 @@ impl State {
             joins,
             arrivals,
             warp,
+            retiled,
         } = batch;
+        for id in retiled {
+            self.retile(id, self.windows.mode(id).unwrap_or(WindowMode::Normal));
+            if let Some(toplevel) = self.windows.get(id).and_then(|r| r.window().toplevel())
+                && toplevel.is_initial_configure_sent()
+            {
+                // It keeps the frame it has: nothing waits for it.
+                let _sent = toplevel.send_pending_configure();
+            }
+        }
         let held = held
             .into_iter()
             .map(Held::Op)
@@ -194,7 +274,7 @@ impl State {
                     .map(|(id, area)| Held::Centered(id, area)),
             )
             .chain(stacking.into_iter().map(Held::Op))
-            .chain(joins.into_iter().map(Held::Join))
+            .chain(joins.into_iter().map(|(ticket, to)| Held::Join(ticket, to)))
             .chain(arrivals.into_iter().map(Held::Arrived))
             .chain(told.into_iter().map(Held::Tell))
             .collect();
@@ -238,15 +318,44 @@ impl State {
             }
             WmOp::Place(id, rect) => {
                 self.seed_crossfade(id);
-                match self.resize_to(id, rect.size()) {
+                self.supersede_places(id, rect, batch);
+                match self.resize_to(id, rect.size(), batch) {
                     Some(serial) => {
                         batch.wait(id, serial);
                         batch.hold(op);
                     }
+                    // The batch already waits for the size the window is asked for.
+                    None if batch.waits_for(id) => batch.hold(op),
                     None => self.apply_now(op),
                 }
             }
             op => self.apply_now(op),
+        }
+    }
+
+    /// A newer place of window `id` at `to` (in `batch`) takes the place of where the batches
+    /// that wait, and `batch` itself, put it: an older batch that applies later, when another
+    /// of its windows commits or it times out, does not take the window back. What ended
+    /// with the older place goes with `batch`: a drop's arrival of the window, its join of a
+    /// group (which goes by `to` when it applies: [`Held::Join`]), and the end of its move.
+    fn supersede_places(&mut self, id: WindowId, to: Rect<f64, GlobalLogical>, batch: &mut Batch) {
+        let mut follows = Vec::new();
+        self.txns.rework(|held| match held.superseded_for(id) {
+            Superseded::Stays(held) => Some(held),
+            Superseded::Goes => None,
+            Superseded::Follows(held) => {
+                follows.push(held);
+                None
+            }
+        });
+        batch.superseded(id, to);
+        for held in follows {
+            match held {
+                Held::Join(ticket, _) => batch.join(ticket, Some(to)),
+                Held::Arrived(ticket) => batch.arrive(ticket),
+                Held::Tell(change) => batch.tell(change),
+                Held::Op(_) | Held::Centered(..) => {}
+            }
         }
     }
 
@@ -292,6 +401,7 @@ impl State {
             self.cancel_interactive(id);
             self.forget_snapped(id);
         }
+        self.retile(id, mode);
         let place = match (mode, before) {
             (WindowMode::Fullscreen, _) => {
                 // For a maximize from fullscreen, and its end, to go back to the window's own
@@ -360,6 +470,9 @@ impl State {
                 sent => sent,
             })
             .flatten();
+        if let Some(Goes::To(to) | Goes::Centered(to)) = place {
+            self.supersede_places(id, to, batch);
+        }
         match (place, serial) {
             (Some(goes), Some(serial)) => {
                 batch.wait(id, serial);
@@ -379,7 +492,7 @@ impl State {
     /// The size mode window `id` takes when `mode` is asked for: normal for a fullscreen
     /// window is the mode it leaves fullscreen to (`wm::Windows::after_fullscreen`), before its
     /// initial configure as after it (CXM2-3).
-    fn mode_taken(&self, id: WindowId, mode: WindowMode) -> WindowMode {
+    pub(super) fn mode_taken(&self, id: WindowId, mode: WindowMode) -> WindowMode {
         match (mode, self.windows.mode(id)) {
             (WindowMode::Normal, Some(WindowMode::Fullscreen)) => self
                 .windows
@@ -409,35 +522,15 @@ impl State {
             return;
         };
         self.windows.remember_restore(id, restore);
-        self.windows.set_snapped(id, true);
         let near = |a: f64, b: f64| (a - b).abs() < 0.5;
-        let tiled = [
-            (
-                xdg_toplevel::State::TiledLeft,
-                near(rect.left(), usable.left()),
-            ),
-            (
-                xdg_toplevel::State::TiledRight,
-                near(rect.right(), usable.right()),
-            ),
-            (
-                xdg_toplevel::State::TiledTop,
-                near(rect.top(), usable.top()),
-            ),
-            (
-                xdg_toplevel::State::TiledBottom,
-                near(rect.bottom(), usable.bottom()),
-            ),
-        ];
-        toplevel.with_pending_state(|state| {
-            for (tile, on) in tiled {
-                if on {
-                    state.states.set(tile);
-                } else {
-                    state.states.unset(tile);
-                }
-            }
-        });
+        let edges = TiledEdges {
+            left: near(rect.left(), usable.left()),
+            right: near(rect.right(), usable.right()),
+            top: near(rect.top(), usable.top()),
+            bottom: near(rect.bottom(), usable.bottom()),
+        };
+        self.windows.set_snapped(id, Some(edges));
+        self.retile(id, WindowMode::Normal);
         self.batch_op(WmOp::Place(id, rect), batch);
         if toplevel.is_initial_configure_sent() {
             // The tiles go out even when the size stays.
@@ -446,7 +539,8 @@ impl State {
     }
 
     /// Takes window `id` out of its snap within `batch`: it goes back to its own size, where
-    /// it remembered to go (`app::interactive` puts it under the pointer), not tiled.
+    /// it remembered to go (`app::interactive` puts it under the pointer), tiled at the
+    /// policy's edges (none unless the policy said some).
     pub(super) fn unsnap(&mut self, id: WindowId, batch: &mut Batch) {
         let Some(window) = self.windows.get(id).map(|r| r.window().clone()) else {
             return;
@@ -454,20 +548,21 @@ impl State {
         let Some(toplevel) = window.toplevel().cloned() else {
             return;
         };
-        self.windows.set_snapped(id, false);
+        self.windows.set_snapped(id, None);
+        self.retile(id, WindowMode::Normal);
         let restore = self.windows.take_restore(id);
         let size = restore
             .map(|r| r.size())
             .filter(|size| !size.is_empty())
             .map(|size| self.client_size(&window, size));
-        toplevel.with_pending_state(|state| {
-            untile(&mut state.states);
-            state.size = size;
-        });
+        toplevel.with_pending_state(|state| state.size = size);
         let serial = toplevel
             .is_initial_configure_sent()
             .then(|| toplevel.send_pending_configure())
             .flatten();
+        if let Some(to) = restore {
+            self.supersede_places(id, to, batch);
+        }
         match (restore.map(|r| WmOp::Place(id, r)), serial) {
             (Some(place), Some(serial)) => {
                 batch.wait(id, serial);
@@ -479,15 +574,68 @@ impl State {
     }
 
     /// Window `id` is placed or sized by other means than its snap (the policy's command, a
-    /// resize): it is no longer snapped, nor tiled from its next configure.
-    pub(super) fn forget_snapped(&mut self, id: WindowId) {
+    /// resize): it is no longer snapped, and tiled at the policy's edges from its next
+    /// configure (none unless the policy said some). Returns whether it was snapped: a batch
+    /// that ends a snap tells the edges at its end if nothing else of it configures the
+    /// window.
+    pub(super) fn forget_snapped(&mut self, id: WindowId) -> bool {
         if !self.windows.is_snapped(id) {
+            return false;
+        }
+        self.windows.set_snapped(id, None);
+        self.windows.forget_restore(id);
+        let mode = self.windows.mode(id).unwrap_or(WindowMode::Normal);
+        self.retile(id, mode);
+        true
+    }
+
+    /// The policy says window `id` is tiled at `edges` (a `SetTiled`) within `batch`: its
+    /// client is told them as [`Self::retile`] says, with the batch's next configure of the
+    /// window that stages them (a place, a size mode) or at the batch's end. Nothing stages
+    /// them now: a resize the batch's maximize cancels does not tell them on the way.
+    pub(super) fn set_tiled(&mut self, id: WindowId, edges: TiledEdges, batch: &mut Batch) {
+        self.windows.set_tiled(id, edges);
+        batch.retile(id);
+    }
+
+    /// Stages the tiled edges window `id`'s next configure tells in size mode `mode`: none in
+    /// a maximize or fullscreen; else its snap's if it is snapped, the policy's if not. When
+    /// the decoration's insets of the edges are others, the size the configure asks for is of
+    /// the same frame inside the new insets (the frame asked for, else the one held or shown).
+    pub(super) fn retile(&self, id: WindowId, mode: WindowMode) {
+        let Some(window) = self.windows.get(id).map(|r| r.window().clone()) else {
+            return;
+        };
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
+        let edges = match mode {
+            WindowMode::Normal => self
+                .windows
+                .snapped(id)
+                .unwrap_or_else(|| self.windows.tiled(id)),
+            WindowMode::Maximized | WindowMode::Fullscreen => TiledEdges::NONE,
+        };
+        if toplevel.with_pending_state(|state| tiled_at(&state.states)) == edges {
             return;
         }
-        self.windows.set_snapped(id, false);
-        self.windows.forget_restore(id);
-        if let Some(toplevel) = self.windows.get(id).and_then(|r| r.window().toplevel()) {
-            toplevel.with_pending_state(|state| untile(&mut state.states));
+        let before = self.configured_insets(&window);
+        toplevel.with_pending_state(|state| tile(&mut state.states, edges));
+        if self.configured_insets(&window) == before {
+            return;
+        }
+        let (w, h) = before.extent();
+        // The frame the pending size asks for, else (its client chose its size) the one the
+        // window manager holds it to or it shows.
+        let frame = toplevel
+            .with_pending_state(|state| state.size)
+            .filter(|size| size.w > 0 && size.h > 0)
+            .and_then(|size| Size::new(f64::from(size.w) + w, f64::from(size.h) + h).ok())
+            .or_else(|| self.held_place(id).map(|place| place.size()))
+            .or_else(|| self.windows.is_mapped(id).then(|| self.frame_size(&window)));
+        if let Some(frame) = frame {
+            let inside = self.client_size(&window, frame);
+            toplevel.with_pending_state(|state| state.size = Some(inside));
         }
     }
 
@@ -719,8 +867,8 @@ impl State {
                     self.arrived(ticket);
                     applied = true;
                 }
-                Held::Join(ticket) => {
-                    self.join_arrival(ticket);
+                Held::Join(ticket, to) => {
+                    self.join_arrival(ticket, to);
                     applied = true;
                 }
                 Held::Tell(change) => told.push(change),
@@ -801,19 +949,22 @@ impl State {
 
     /// The window of the drop of `ticket` joins the group the drop brings it into: a snap's,
     /// the group its output showed at the drop (`wm::Arrival::On`; whatever that output shows
-    /// now, and wherever the size the window has puts it: the snap's place puts it there);
-    /// back from a maximize, the group the output it lands on shows, at the size its client
+    /// now, and wherever the size the window has puts it: the snap's place puts it there),
+    /// unless a newer place took the place of the drop's at `to` off the drop's output (the
+    /// window stays in its group); back from a maximize, the group the output it lands on shows, at the size its client
     /// took (which the window manager may not have taken yet: a commit's batches apply first;
     /// at a batch's deadline, the size it still has), unless that is the output it left
     /// (`wm::Arrival::Landing`). The arrival ends. A window put in another group, moved by the
     /// user or unmapped since, or whose landing a switch of groups ended, stays as it is.
-    fn join_arrival(&mut self, ticket: ArrivalTicket) {
+    fn join_arrival(&mut self, ticket: ArrivalTicket, to: Option<Rect<f64, GlobalLogical>>) {
         let id = ticket.window();
         let Some(arrival) = self.windows.arrival(ticket) else {
             return;
         };
         let group = match arrival {
-            Arrival::On { group, .. } => Some(group),
+            Arrival::On { output, group } => to
+                .is_none_or(|to| self.windows.output_at(to) == Some(output))
+                .then_some(group),
             Arrival::Landing { from } => (self.windows.position(id))
                 .zip(self.windows.get(id))
                 .and_then(|(at, record)| Rect::new(at, self.frame_size(record.window())).ok())
@@ -826,7 +977,7 @@ impl State {
         {
             self.apply_now(WmOp::SetGroup(id, group));
         }
-        self.windows.arrived(ticket);
+        self.arrived(ticket);
     }
 
     /// A drop's batch applied: the window's arrival ends, and with it the group may hide the
@@ -859,17 +1010,37 @@ impl State {
     }
 
     /// Asks the client of window `id` for the size inside a frame of `size` if its frame has
-    /// another. Returns the serial of the configure that asks, if one went out (none before
-    /// the initial configure).
-    fn resize_to(&mut self, id: WindowId, size: Size<f64, GlobalLogical>) -> Option<Serial> {
+    /// another, its next configure's decoration insets are others than those it shows (new
+    /// tiled edges), a batch still waits for it, or `batch` asked it for a size already.
+    /// Returns the serial of the configure that asks, if one went out (none before the initial
+    /// configure).
+    fn resize_to(
+        &mut self,
+        id: WindowId,
+        size: Size<f64, GlobalLogical>,
+        batch: &Batch,
+    ) -> Option<Serial> {
         let record = self.windows.get(id)?;
         let toplevel = record.window().toplevel()?;
-        if self.frame_size(record.window()) == size || !toplevel.is_initial_configure_sent() {
+        let window = record.window();
+        // A place an older batch holds applies once the window commits its configure: this
+        // one waits on a configure of its own though the state asked for is the one sent last
+        // (batches apply oldest first), so the older place cannot come after it (CXM2-1).
+        let behind = self.txns.waits_for(id);
+        if !toplevel.is_initial_configure_sent()
+            || (self.frame_size(window) == size
+                && self.configured_insets(window) == self.shown_insets(window)
+                && !behind
+                && !batch.waits_for(id))
+        {
             return None;
         }
         let inside = self.client_size(record.window(), size);
         toplevel.with_pending_state(|state| state.size = Some(inside));
-        toplevel.send_pending_configure()
+        match toplevel.send_pending_configure() {
+            None if behind => Some(toplevel.send_configure()),
+            sent => sent,
+        }
     }
 
     /// The usable part of `output`, else of window `id`'s output.
@@ -883,15 +1054,29 @@ impl State {
     }
 }
 
-/// `states` without the tiles of a snap.
-fn untile(states: &mut smithay::wayland::shell::xdg::ToplevelStateSet) {
-    for tile in [
-        xdg_toplevel::State::TiledLeft,
-        xdg_toplevel::State::TiledRight,
-        xdg_toplevel::State::TiledTop,
-        xdg_toplevel::State::TiledBottom,
+/// The edges `states` tell the window is tiled at.
+fn tiled_at(states: &smithay::wayland::shell::xdg::ToplevelStateSet) -> TiledEdges {
+    TiledEdges {
+        left: states.contains(xdg_toplevel::State::TiledLeft),
+        right: states.contains(xdg_toplevel::State::TiledRight),
+        top: states.contains(xdg_toplevel::State::TiledTop),
+        bottom: states.contains(xdg_toplevel::State::TiledBottom),
+    }
+}
+
+/// `states` tiled at `edges` alone.
+fn tile(states: &mut smithay::wayland::shell::xdg::ToplevelStateSet, edges: TiledEdges) {
+    for (state, on) in [
+        (xdg_toplevel::State::TiledLeft, edges.left),
+        (xdg_toplevel::State::TiledRight, edges.right),
+        (xdg_toplevel::State::TiledTop, edges.top),
+        (xdg_toplevel::State::TiledBottom, edges.bottom),
     ] {
-        states.unset(tile);
+        if on {
+            states.set(state);
+        } else {
+            states.unset(state);
+        }
     }
 }
 
@@ -908,3 +1093,5 @@ fn awaits_answer(toplevel: &ToplevelSurface) -> bool {
 
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
+#[cfg(all(test, feature = "testkit"))]
+mod tiled_tests;

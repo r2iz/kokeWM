@@ -172,6 +172,7 @@ fn placement(decoration: Mode) -> Placement {
         decoration,
         open: crate::app::transitions::TransitionChoice::Configured,
         group: None,
+        tiled: crate::wm::ops::TiledEdges::NONE,
     }
 }
 

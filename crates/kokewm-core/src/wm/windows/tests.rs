@@ -7,7 +7,7 @@ use crate::input::OutputId;
 use crate::output::configure::HeadIdentity;
 use crate::wm::WindowId;
 use crate::wm::groups::{GroupId, GroupSpec, OutputSlot};
-use crate::wm::ops::{WindowMode, WmOp};
+use crate::wm::ops::{TiledEdges, WindowMode, WmOp};
 
 fn at(x: f64, y: f64) -> Point<f64, GlobalLogical> {
     Point::new(x, y)
@@ -422,7 +422,7 @@ fn the_home_survives_places_snaps_modes_and_groups_while_the_monitor_is_away() {
         windows.apply(op).expect("applied");
         assert_eq!(windows.home(a).cloned(), home, "after {op:?}");
     }
-    windows.set_snapped(a, true);
+    windows.set_snapped(a, Some(crate::wm::ops::TiledEdges::NONE));
     windows
         .relocate(a, at(40.0, 40.0), None)
         .expect("relocated");
@@ -1562,6 +1562,33 @@ fn a_window_placed_after_going_back_to_no_place_of_its_own_remembers_where_it_is
         windows.take_restore(a),
         Some(rect(300.0, 200.0, 100.0, 50.0))
     );
+}
+
+/// The policy's tiled edges and a snap's are window state: a change bumps the generation,
+/// the same value again does not.
+#[test]
+fn generation_bumps_on_a_change_of_tiled_or_snapped_edges() {
+    let mut windows = Windows::default();
+    let a = mapped(&mut windows, "a", 10.0, 20.0);
+    let edges = TiledEdges {
+        left: true,
+        ..TiledEdges::NONE
+    };
+    type Change = fn(&mut Windows<&'static str>, WindowId, TiledEdges);
+    let changes: [Change; 2] = [
+        |w, id, e| w.set_tiled(id, e),
+        |w, id, e| w.set_snapped(id, Some(e)),
+    ];
+    for change in changes {
+        let g0 = windows.generation();
+        change(&mut windows, a, edges);
+        let g1 = windows.generation();
+        assert_ne!(g0, g1);
+        change(&mut windows, a, edges);
+        assert_eq!(windows.generation(), g1, "the same edges");
+    }
+    assert_eq!(windows.tiled(a), edges);
+    assert_eq!(windows.snapped(a), Some(edges));
 }
 
 #[test]

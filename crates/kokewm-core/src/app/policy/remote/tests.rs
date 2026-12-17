@@ -109,6 +109,7 @@ fn placed(x: f64) -> Reply {
         decoration: DecorationMode::Client,
         open: None,
         group: None,
+        tiled: koke_policy::contract::TiledEdges::NONE,
     })
 }
 
@@ -789,7 +790,8 @@ fn the_csharp_default_host_serves_a_session() {
                     focus: true,
                     decoration: DecorationMode::Client,
                     open: None,
-                    group: None
+                    group: None,
+                    tiled: koke_policy::contract::TiledEdges::NONE
                 })
             ),
             (binding, Reply::Commands(Vec::new())),

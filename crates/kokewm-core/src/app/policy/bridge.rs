@@ -36,7 +36,7 @@ use crate::input::table::{BindingRefused, DeclareError};
 use crate::output::configure;
 use crate::wm::groups::{GroupId, GroupSpec};
 use crate::wm::interactive::{Interaction, ResizeEdges};
-use crate::wm::ops::{WindowMode, WmOp};
+use crate::wm::ops::{TiledEdges, WindowMode, WmOp};
 use crate::wm::snap;
 use crate::wm::{ClientFacts, Snapshot, WindowId, WindowView};
 
@@ -75,6 +75,8 @@ pub(crate) enum Change {
 pub(crate) enum Effect {
     Wm(WmOp),
     WarpCursor(Point<f64, GlobalLogical>),
+    /// The edges the policy says the window is tiled at.
+    Tiled(WindowId, TiledEdges),
     Close(WindowId),
     CancelInteractive(WindowId),
     Spawn(Vec<String>),
@@ -105,6 +107,8 @@ pub(crate) struct Placement {
     pub(crate) open: TransitionChoice,
     /// Its group; `None`: the group its output shows.
     pub(crate) group: Option<GroupId>,
+    /// The edges its initial configure says it is tiled at.
+    pub(crate) tiled: TiledEdges,
 }
 
 /// What kokeWM knows of a window before it maps.
@@ -452,6 +456,7 @@ pub(crate) fn effects(
         Command::Close { id } => vec![Effect::Close(window(id))],
         Command::CancelInteractive { id } => vec![Effect::CancelInteractive(window(id))],
         Command::WarpCursor(at) => vec![Effect::WarpCursor(Point::new(at.x, at.y))],
+        Command::SetTiled { id, edges } => vec![Effect::Tiled(window(id), tiled(edges))],
         Command::Spawn { argv } => vec![Effect::Spawn(argv)],
         Command::SetBindings(bindings) => vec![Effect::SetBindings(bindings)],
         Command::SetTag { id, tag } => vec![Effect::Tag(window(id), tag)],
@@ -750,8 +755,10 @@ pub(crate) fn placement(
         decoration,
         open,
         group,
+        tiled: edges,
     } = reply.into_inner();
     Ok(Placement {
+        tiled: tiled(edges),
         open: transition_choice(transition::by_command(open.as_ref(), declared)),
         group: group.map(|g| GroupId(g.0)),
         at: Point::new(x, y),
@@ -765,6 +772,23 @@ pub(crate) fn placement(
             DecorationMode::Server => decor::Mode::Server,
         },
     })
+}
+
+/// The edges the policy says a window is tiled at, in the window manager's terms.
+fn tiled(
+    contract::TiledEdges {
+        top,
+        bottom,
+        left,
+        right,
+    }: contract::TiledEdges,
+) -> TiledEdges {
+    TiledEdges {
+        left,
+        right,
+        top,
+        bottom,
+    }
 }
 
 fn output_info(id: OutputId, entry: &OutputEntry) -> OutputInfo {
@@ -919,7 +943,7 @@ mod tests {
     use crate::output::configure::{HeadId, HeadIdentity};
     use crate::wm::groups::{GroupId, GroupSpec};
     use crate::wm::interactive::{Interaction, ResizeEdges};
-    use crate::wm::ops::{WindowMode, WmOp};
+    use crate::wm::ops::{TiledEdges, WindowMode, WmOp};
     use crate::wm::{ClientFacts, Home, Snapshot, WindowId, WindowView};
 
     fn grect(x: f64, y: f64, w: f64, h: f64) -> Rect<f64, GlobalLogical> {
@@ -1357,6 +1381,10 @@ mod tests {
             decoration: DecorationMode::Server,
             open: None,
             group: None,
+            tiled: koke_policy::contract::TiledEdges {
+                left: true,
+                ..koke_policy::contract::TiledEdges::NONE
+            },
         };
         let checked = check::manage(reply, &w).expect("a fine reply");
 
@@ -1370,6 +1398,10 @@ mod tests {
                 decoration: crate::decor::Mode::Server,
                 open: TransitionChoice::Configured,
                 group: None,
+                tiled: TiledEdges {
+                    left: true,
+                    ..TiledEdges::NONE
+                },
             })
         );
     }
@@ -1393,6 +1425,24 @@ mod tests {
         assert_eq!(
             applied(Command::CancelInteractive { id: pa }),
             Ok(vec![Effect::CancelInteractive(a)])
+        );
+        assert_eq!(
+            applied(Command::SetTiled {
+                id: pa,
+                edges: koke_policy::contract::TiledEdges {
+                    top: true,
+                    right: true,
+                    ..koke_policy::contract::TiledEdges::NONE
+                },
+            }),
+            Ok(vec![Effect::Tiled(
+                a,
+                TiledEdges {
+                    top: true,
+                    right: true,
+                    ..TiledEdges::NONE
+                }
+            )])
         );
         assert_eq!(
             applied(Command::Spawn {

@@ -40,13 +40,13 @@ public enum UiStateAtom
     Maximized = 4,
     /// <summary>The window is fullscreen (and has no decoration drawn).</summary>
     Fullscreen = 5,
-    /// <summary>A snap zone's result touches the output's left edge.</summary>
+    /// <summary>The window is tiled at its left edge: a snap zone's result touches the output's, or the policy said so (<c>SetTiled</c>, stage 6).</summary>
     SnappedLeft = 6,
-    /// <summary>A snap zone's result touches the output's right edge.</summary>
+    /// <summary>The window is tiled at its right edge: a snap zone's result touches the output's, or the policy said so (<c>SetTiled</c>, stage 6).</summary>
     SnappedRight = 7,
-    /// <summary>A snap zone's result touches the output's top edge.</summary>
+    /// <summary>The window is tiled at its top edge: a snap zone's result touches the output's, or the policy said so (<c>SetTiled</c>, stage 6).</summary>
     SnappedTop = 8,
-    /// <summary>A snap zone's result touches the output's bottom edge.</summary>
+    /// <summary>The window is tiled at its bottom edge: a snap zone's result touches the output's, or the policy said so (<c>SetTiled</c>, stage 6).</summary>
     SnappedBottom = 9,
     /// <summary>The user moves the window.</summary>
     Moving = 10,

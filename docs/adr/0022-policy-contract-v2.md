@@ -1107,8 +1107,20 @@ m8-plan 5 章の F で、段 5(ADR-031 の文字の影と動くカーソル、AD
 
 kokeWM とホストの版の範囲は [2, 6]、SDK API は 6。段 1–5 の記述子を変えず、段 6 で `Command.kind` に `Point warp_cursor = 25` だけを足す。段 5 以下の相手に未知の oneof を送ると、同じ束のほかの命令や答えも失いうる。ホストは交渉した版でこの命令だけを外して一度警告する。段 6 の記述子と両言語で読む見本は `frozen/tier6.binpb` と `testdata/tier6/warp-cursor.frames`。
 
-`compatibility.rs` の `the_frozen_stages_are_in_the_schema_unchanged` は段 1–6 を調べる。今のスキーマと凍結の表を比べる検査は、段 5 の `the_fifth_stage_s_entries_are_the_freeze_table_s` から `stage_six_adds_only_warp_cursor_to_stage_five` に移した。段 6 の記述子と今のスキーマのどちらも、段 5 の記録に `Command.kind` の `Point warp_cursor = 25` だけを足した形であることを確かめる。
+`compatibility.rs` の `the_frozen_stages_are_in_the_schema_unchanged` は段 1–6 を調べる。今のスキーマと凍結の表を比べる検査は、段 5 の `the_fifth_stage_s_entries_are_the_freeze_table_s` から `stage_six_adds_only_its_commands_and_tiled_edges_to_stage_five`(前の名は `stage_six_adds_only_warp_cursor_to_stage_five`)に移した。段 6 の記述子と今のスキーマのどちらも、段 5 の記録に下の項の分だけを足した形であることを確かめる。
 
 座標は `OutputInfo.rect` と同じ大域の論理ピクセル。NaN と無限大を含む命令は個別に断る。束の最後の有効な点を現在の出力の和集合に収める。右端と下端は含めない。出力がない、ポインタが外にある、移動先が同じ、セッションがロック中、ボタン押下や窓の移動・大きさ変え、popup やドラッグなどの掴み、概観や画面の選択、クライアントの有効な lock または confine の間は何もしない。後で再生しない。移動の前に、同じ束でほかの出力にキーボードのフォーカスが移ったときも、フォーカスを失った窓の制約を解除する。
 
 移動はポインタのフォーカスを更新する。キーボードのフォーカス、相対移動、アイドル時間は変えない。下の窓の変化は束の最後に `PointerHover` の `SCENE` として知らせる。成否の返答はなく、SDK の `Changes.World.Pointer` は観測した位置のまま保つ。
+
+## 追記(2026-12-17) 段 6 のタイルの辺
+
+Sway のようなタイルのポリシーが、窓のクライアントに xdg-shell の `tiled_*` を伝えられるようにした(GTK、Qt、Electron などが影と角の丸みを外し、与えた大きさをそのまま取る)。段 6 はまだ凍結していないので、同じ段 6 に足す(段 7 は作らない。judgment-log の J-12824)。段 6 は段 5 の記録に、`Command.kind` の `Point warp_cursor = 25` と `SetTiled set_tiled = 26`、`ManageReply` の `TiledEdges tiled = 9`、メッセージ `SetTiled { PolicyWindowId id = 1; TiledEdges edges = 2; }` と `TiledEdges { bool top = 1; bool bottom = 2; bool left = 3; bool right = 4; }` だけを足す。`TiledEdges` は `ResizeEdges` と同じ形。辺がないことは、フィールドがないことでも、全部 false の `TiledEdges` でもよい(送るときはどちらの言語も外す)。両言語で読む見本は `testdata/tier6/set-tiled.frames`(辺のある `SetTiled` と辺のない `SetTiled`)。
+
+- 段 5 以下の相手: ホストの `TierGate` が `SetTiled` を外し、`ManageReply.tiled` を外して残りの答えを送る(それぞれ一度警告)。古いホストから届いても、kokeWM は `SetTiled` を版で断り、`ManageReply.tiled` を外して(`within_version`、一度警告)残りを当てる。
+- 窓の辺は窓ごとに kokeWM が持ち、ポリシーが別の辺を言うまで変わらない(窓のタグと同じく、ポリシーの再起動、ホットリロード、FloatingPolicy への手渡しとクライアントの unmap をまたぐ)。`World` には出さない。SDK の `Changes.SetTiled` は世界にある窓には毎回送り、kokeWM はクライアントに伝える辺が変わらないとき configure を送らない。
+- クライアントに伝える辺(`app::arrange` の `retile`): 最大化と全画面の間はなし。移動の落としでスナップした間はスナップの辺(`SetTiled` はスナップを終えず、辺を覚えるだけ。スナップの辺は窓ごとに覚え、クライアントの unmap と map の後の configure も伝える)。それ以外はポリシーの辺。最大化、全画面、スナップが終わると、その終わりの configure でポリシーの辺を伝える。ポリシーの `Place` と `SetState` は前のとおりスナップを終え、ほかに configure を送らない形(大きさの同じ移動、`SetState(Normal)` だけ)でも束の終わりにポリシーの辺を送る。ユーザーの移動と大きさ変えはポリシーの辺を変えない(ポリシーは `InteractiveStarted` を見て自分で変える)。
+- 束の中: `SetTiled` は束のほかの操作より先に辺を覚える(クライアントの次の configure の中身しか変えないので、ポリシーからは順の違いが見えない)。辺を configure の状態に載せるのは configure を送る所だけ: 同じ窓の `Place` の configure、大きさの状態の configure、なければ束の終わりの辺だけの configure 1 つ。`SetTiled` と `Place` の順によらず configure は 1 つ。束の最大化が取り消す対話の大きさ変えの終わりの configure は、途中の辺を伝えない(2026-12-17、Codex の見直しの S2)。
+- 辺と装飾の内側(2026-12-17、Codex の見直しの M1): 装飾の内側の幅(insets)が辺で変わるとき(`Snapped*` の状態で縁を外す装飾)、configure はそれが伝える辺の insets の内側の大きさを求める。辺だけが変わる configure と、今の枠と同じ大きさの `Place` は、求めていた枠(クライアントが大きさを選んだ窓は、待つ `Place` か見えている枠)を新しい insets の内側で求め直し(同じ大きさの `Place` もその configure を待つ)、新しい窓の最初の configure は答えの大きさから辺の insets を引く。insets の変わらない辺の変わりは大きさを変えず、束はその configure を待たない。前の束がまだ待つ窓への `Place` は、枠が同じでも自分の configure を待つので、前の束の置き場が後の `Place` を上書きしない(2026-12-17、Codex の 2 回目の見直しの M1。J-12835)。さらに新しい置き場は、待つ束(ほかの窓も待つ束を含む)と同じ束が持つその窓の置き場を外すので、ほかの窓を待って後で当たる古い束も窓を戻さない(Codex の 3 回目の見直しの M1。J-12836)。外された置き場と一緒に終わるもの(その窓の落としの到着、ワークスペースへの加わり、動かしの終わりの知らせ)は新しい置き場の束へ移り、加わるかどうかは、束が当たるときに、落としを外した最も新しい置き場が落としの出力の上にあるかで決まる(Codex の 5 回目の見直しの M1。J-12838)。同じ束で前の操作がもう大きさを求めた窓の `Place` は、枠が同じでも自分の大きさを求め直す(Codex の 4 回目の見直しの M1〜M3。J-12837)。
+- 新しい窓: `ManageReply.tiled` は最初の configure に、答えの大きさと状態と一緒に乗る(最大化か全画面で始まる窓には伝えず、そこから出たときに伝える)。窓は地図に載るまで世界にないので、`Answer.along` の `SetTiled` は前のとおり断られる。
+- kokeWM が描く装飾の状態 `SNAPPED_LEFT` などは、クライアントに伝える辺をそのまま映す。ポリシーが辺を言った窓も、スナップした窓と同じ見た目の状態になる。

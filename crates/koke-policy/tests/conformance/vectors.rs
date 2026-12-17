@@ -441,6 +441,7 @@ fn manage_reply(value: &Value, at: &str) -> ManageReply {
         decoration: m.enumeration("decoration", DECORATION_MODES),
         open: None,
         group: m.optional("group", group_id),
+        tiled: koke_policy::contract::TiledEdges::NONE,
     }
 }
 

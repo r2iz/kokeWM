@@ -26,6 +26,14 @@ impl TestClient {
             .map_or([false; 4], |t| t.tiled)
     }
 
+    /// The tiled states of every configure `toplevel` received, in order.
+    pub fn tiled_configures(&self, toplevel: ClientToplevel) -> Vec<[bool; 4]> {
+        self.events
+            .toplevel(toplevel)
+            .map(|t| t.tiled_configures.clone())
+            .unwrap_or_default()
+    }
+
     /// Whether the latest configure of `toplevel` has the `resizing` state.
     pub fn is_resizing(&self, toplevel: ClientToplevel) -> bool {
         self.events.toplevel(toplevel).is_some_and(|t| t.resizing)

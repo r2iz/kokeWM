@@ -13,8 +13,8 @@ use koke_policy::contract::{
     Hello, Home, HoverCause, InteractiveKind, ManageHints, ManageReply, OutputInfo, OwnerKind,
     Point, PolicyOutputId, PolicyWindowId, Rect, RefusedBinding, RefusedDeclaration, Reply,
     Request, RequestKind, ResizeEdges, SessionEvent, Size, SlideParams, SnapEdge, SnapResult,
-    SnapTrigger, SnapZone, SnapZoneId, Spring, SqueezimizeParams, ToPolicy, WindowAction,
-    WindowInfo, WindowMatch, WindowRole, WindowState, World, WorldDelta, ZoomParams,
+    SnapTrigger, SnapZone, SnapZoneId, Spring, SqueezimizeParams, TiledEdges, ToPolicy,
+    WindowAction, WindowInfo, WindowMatch, WindowRole, WindowState, World, WorldDelta, ZoomParams,
 };
 pub mod effect;
 pub mod overview;
@@ -706,6 +706,7 @@ pub fn command() -> BoxedStrategy<Command> {
             transition
         }),
         point().prop_map(Command::WarpCursor),
+        (window_id(), tiled_edges()).prop_map(|(id, edges)| Command::SetTiled { id, edges }),
         window_id().prop_map(|id| Command::Focus { id }),
         window_id().prop_map(|id| Command::Raise { id }),
         window_id().prop_map(|id| Command::Lower { id }),
@@ -754,15 +755,26 @@ pub fn command() -> BoxedStrategy<Command> {
     .boxed()
 }
 
+pub fn tiled_edges() -> impl Strategy<Value = TiledEdges> {
+    (any::<bool>(), any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
+        |(top, bottom, left, right)| TiledEdges {
+            top,
+            bottom,
+            left,
+            right,
+        },
+    )
+}
+
 pub fn reply() -> BoxedStrategy<Reply> {
     let decoration = prop_oneof![Just(DecorationMode::Client), Just(DecorationMode::Server)];
     let manage = (
         (coord(), coord(), option::of(size())),
         (window_state(), any::<bool>(), decoration),
-        (transition(), option::of(group_id())),
+        (transition(), option::of(group_id()), tiled_edges()),
     )
         .prop_map(
-            |((x, y, size), (state, focus, decoration), (open, group))| ManageReply {
+            |((x, y, size), (state, focus, decoration), (open, group, tiled))| ManageReply {
                 x,
                 y,
                 size,
@@ -771,6 +783,7 @@ pub fn reply() -> BoxedStrategy<Reply> {
                 decoration,
                 open,
                 group,
+                tiled,
             },
         );
     prop_oneof![

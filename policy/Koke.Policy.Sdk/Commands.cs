@@ -30,6 +30,17 @@ public abstract record Command
     /// </summary>
     public sealed record WarpCursor(Point Position) : Command;
 
+    /// <summary>
+    /// Tells window <paramref name="Id"/>'s client that it is tiled at <paramref name="Edges"/>
+    /// (stage 6; xdg-shell's tiled states: it draws them without shadows or rounded corners and
+    /// takes the size it is given), until the policy says other edges. kokeWM tells none while
+    /// the window is maximized or fullscreen, and a snap zone's edges while a drop snaps it; it
+    /// tells these again when the window leaves them. The edges go out with the configure of a
+    /// <see cref="Place"/> or <see cref="SetState"/> of the window in the same batch, whatever
+    /// their order, or in one of their own; none goes out when they do not change.
+    /// </summary>
+    public sealed record SetTiled(WindowId Id, TiledEdges Edges) : Command;
+
     /// <summary>Gives window <paramref name="Id"/> the focus.</summary>
     public sealed record Focus(WindowId Id) : Command;
 
