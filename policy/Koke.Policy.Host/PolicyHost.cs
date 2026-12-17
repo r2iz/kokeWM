@@ -199,7 +199,7 @@ public static class PolicyHost
     // addendum of M3's H4).
     static Socket? HeldUntilExit;
 
-    /// <summary>How often the watchdog looks at the call that runs.</summary>
+    /// <summary>Fallback check period for a non-system clock (the real clock waits for each call's deadline).</summary>
     static readonly TimeSpan WatchdogPeriod = TimeSpan.FromMilliseconds(10);
 
     // The watchdog caught a call of the generation of `hash` that hung (on its thread): the source

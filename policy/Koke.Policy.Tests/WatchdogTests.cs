@@ -112,4 +112,181 @@ public class WatchdogTests
         Assert.True(hung.TryTake(out var hash, TimeSpan.FromSeconds(10)));
         Assert.Equal(P, hash);
     }
+
+    [Fact]
+    public void ItsThreadDoesNotPollWhileIdle()
+    {
+        var hung = new BlockingCollection<string>();
+        using var watchdog = new Watchdog(TimeProvider.System, hung.Add, TimeSpan.FromMilliseconds(30));
+        watchdog.Start(TimeSpan.FromMilliseconds(5));
+        Assert.True(SpinWait.SpinUntil(() => watchdog.IsWaitingIdle, TimeSpan.FromSeconds(5)));
+
+        Thread.Sleep(80);
+        Assert.Equal(0, watchdog.ThreadChecks);
+        Assert.Equal(0, watchdog.ThreadWakeups);
+        Assert.True(watchdog.IsWaitingIdle);
+        Assert.Empty(hung);
+
+        // After a brief call finishes, the thread returns to idle waiting with 0 wakeups.
+        long wakeupsBefore = watchdog.ThreadWakeups;
+        watchdog.Enter(P);
+        watchdog.Leave();
+        Assert.True(SpinWait.SpinUntil(
+            () => watchdog.ThreadWakeups > wakeupsBefore && watchdog.IsWaitingIdle,
+            TimeSpan.FromSeconds(5)));
+
+        long checksAfterReturn = watchdog.ThreadChecks;
+        long wakeupsAfterReturn = watchdog.ThreadWakeups;
+        Thread.Sleep(80);
+        Assert.Equal(checksAfterReturn, watchdog.ThreadChecks);
+        Assert.Equal(wakeupsAfterReturn, watchdog.ThreadWakeups);
+        Assert.True(watchdog.IsWaitingIdle);
+        Assert.Empty(hung);
+
+        watchdog.Dispose();
+        Assert.True(watchdog.WaitForThreadExit(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public void ShorterCallAfterLongerStartCallStillCatchesHangPromptly()
+    {
+        var hung = new BlockingCollection<string>();
+        using var watchdog = new Watchdog(
+            TimeProvider.System,
+            hung.Add,
+            limit: TimeSpan.FromMilliseconds(40),
+            startLimit: TimeSpan.FromSeconds(10));
+        watchdog.Start(TimeSpan.FromMilliseconds(5));
+
+        watchdog.Enter(P, starting: true);
+        Assert.True(SpinWait.SpinUntil(() => watchdog.IsWaitingTimed, TimeSpan.FromSeconds(5)));
+        watchdog.Leave();
+
+        watchdog.Enter(L, starting: false);
+        Assert.True(hung.TryTake(out var hash, TimeSpan.FromSeconds(2)));
+        Assert.Equal(L, hash);
+        Assert.True(watchdog.WaitForThreadExit(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public void CleanDisposeFromIdleExitsThreadPromptly()
+    {
+        using var watchdog = new Watchdog(TimeProvider.System, _ => { });
+        watchdog.Start(TimeSpan.FromMilliseconds(5));
+        Assert.True(SpinWait.SpinUntil(() => watchdog.IsWaitingIdle, TimeSpan.FromSeconds(5)));
+
+        watchdog.Dispose();
+        Assert.True(watchdog.WaitForThreadExit(TimeSpan.FromSeconds(5)));
+        // Idempotent second dispose.
+        watchdog.Dispose();
+
+        // Enter/Leave after Dispose preserves state queries without throwing.
+        watchdog.Enter(P);
+        Assert.Equal(P, watchdog.InFlight);
+        Assert.True(watchdog.EndsInACall);
+        watchdog.Leave();
+        Assert.Null(watchdog.InFlight);
+        Assert.False(watchdog.EndsInACall);
+
+        // Disposing before Start must not spawn or leak a thread.
+        using var disposedFirst = new Watchdog(TimeProvider.System, _ => { });
+        disposedFirst.Dispose();
+        disposedFirst.Start(TimeSpan.FromMilliseconds(5));
+        Assert.False(disposedFirst.IsWaitingIdle);
+        Assert.True(disposedFirst.WaitForThreadExit(TimeSpan.FromSeconds(1)));
+    }
+
+    [Fact]
+    public void CleanDisposeFromActiveTimedWaitExitsThreadPromptly()
+    {
+        using var watchdog = new Watchdog(TimeProvider.System, _ => { }, limit: TimeSpan.FromSeconds(30));
+        watchdog.Start(TimeSpan.FromMilliseconds(5));
+        watchdog.Enter(P);
+        Assert.True(SpinWait.SpinUntil(() => watchdog.IsWaitingTimed, TimeSpan.FromSeconds(5)));
+
+        watchdog.Dispose();
+        Assert.True(watchdog.WaitForThreadExit(TimeSpan.FromSeconds(2)));
+
+        // Extreme timeout values (TimeSpan.MaxValue limit and zero period) clamp safely.
+        using var extreme = new Watchdog(TimeProvider.System, _ => { }, limit: TimeSpan.MaxValue);
+        extreme.Start(TimeSpan.Zero);
+        extreme.Enter(P);
+        Assert.True(SpinWait.SpinUntil(() => extreme.IsWaitingTimed, TimeSpan.FromSeconds(5)));
+        extreme.Dispose();
+        Assert.True(extreme.WaitForThreadExit(TimeSpan.FromSeconds(2)));
+    }
+
+    [Fact]
+    public void ReentrantDisposeFromHungCallbackDoesNotDeadlock()
+    {
+        var hung = new BlockingCollection<string>();
+        Watchdog? watchdog = null;
+        watchdog = new Watchdog(
+            TimeProvider.System,
+            hash =>
+            {
+                watchdog!.Dispose();
+                hung.Add(hash);
+            },
+            limit: TimeSpan.FromMilliseconds(20));
+        using (watchdog)
+        {
+            watchdog.Start(TimeSpan.FromMilliseconds(5));
+            watchdog.Enter(P);
+            Assert.True(hung.TryTake(out var caught, TimeSpan.FromSeconds(5)));
+            Assert.Equal(P, caught);
+            Assert.True(watchdog.WaitForThreadExit(TimeSpan.FromSeconds(5)));
+        }
+    }
+
+    [Fact]
+    public void CustomClockThreadWaitsIdleAndCatchesHangWhenAdvanced()
+    {
+        var clock = new AtomicClock();
+        var hung = new BlockingCollection<string>();
+        using var watchdog = new Watchdog(clock, hung.Add, limit: TimeSpan.FromMilliseconds(100));
+        watchdog.Start(TimeSpan.FromMilliseconds(5));
+        Assert.True(SpinWait.SpinUntil(() => watchdog.IsWaitingIdle, TimeSpan.FromSeconds(5)));
+
+        Thread.Sleep(50);
+        Assert.Equal(0, watchdog.ThreadChecks);
+        Assert.Equal(0, watchdog.ThreadWakeups);
+
+        watchdog.Enter(P);
+        Assert.True(SpinWait.SpinUntil(() => watchdog.IsWaitingTimed, TimeSpan.FromSeconds(5)));
+        Assert.Empty(hung);
+
+        clock.Advance(TimeSpan.FromMilliseconds(101));
+        Assert.True(hung.TryTake(out var hash, TimeSpan.FromSeconds(5)));
+        Assert.Equal(P, hash);
+        Assert.True(watchdog.WaitForThreadExit(TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
+    public void CheckCatchingAHangWakesAndExitsRunningThread()
+    {
+        var clock = new AtomicClock();
+        var hung = new BlockingCollection<string>();
+        using var watchdog = new Watchdog(clock, hung.Add, limit: TimeSpan.FromMilliseconds(100));
+        // Long polling period ensures Check()'s PulseAll wakes the thread rather than the timer.
+        watchdog.Start(TimeSpan.FromSeconds(30));
+        watchdog.Enter(P);
+        Assert.True(SpinWait.SpinUntil(() => watchdog.IsWaitingTimed, TimeSpan.FromSeconds(5)));
+
+        clock.Advance(TimeSpan.FromMilliseconds(101));
+        Assert.True(watchdog.Check());
+        Assert.Equal([P], hung);
+        Assert.True(watchdog.WaitForThreadExit(TimeSpan.FromSeconds(2)));
+    }
+
+    sealed class AtomicClock : TimeProvider
+    {
+        long _ticks;
+
+        public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+
+        public override long GetTimestamp() => Interlocked.Read(ref _ticks);
+
+        public void Advance(TimeSpan by) => Interlocked.Add(ref _ticks, by.Ticks);
+    }
 }
