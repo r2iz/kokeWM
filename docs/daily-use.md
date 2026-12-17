@@ -1,15 +1,25 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # 普段の起動(GDM から kokeWM に入る)
 
-M6 の受け入れの後、Wayfire の代わりに kokeWM を毎日使うための手順(judgment-log 91.1 の J-5225)。GDM のセッションの一覧に kokeWM を載せ、試験の記録をとらずに、ユーザーの設定で kokeWM をセッションの全体として動かす。
+GDM から kokeWM を起動し、自分の設定で普段使うための手順。Arch Linux では AUR 版を選ぶと、GDM の一覧に「kokeWM」が加わる。特定のコミットを試したいときは、開発版をユーザーごとに入れて「kokeWM (dev)」から起動できる。両方を入れても設定は共有する。
 
 - `scripts/install-session.sh`: コミット(既定 `HEAD`)を専用の worktree でビルドし、接頭辞(既定 `~/.local/opt/kokewm`)に版ごとに入れる。
 - `scripts/kokewm-session.sh`: GDM が起動する起動役。版のディレクトリに `bin/kokewm-session` として入る(パッケージでは `/usr/bin/kokewm-session`)。
 - `data/session/kokewm.desktop.in`: GDM の項目の雛形(開発版とパッケージで同じもの)。インストーラが一覧の名「kokeWM (dev)」、説明、起動役の絶対パスを埋めて `~/.local/opt/kokewm/share/wayland-sessions/kokewm-dev.desktop` を書く(2026-12-08 から。前は `kokewm.desktop`)。
-- `scripts/system-install.sh`: パッケージ(AUR の PKGBUILD)が kokeWM を `/usr` に入れるための入口(2026-12-08 から)。開発版と並べるときは下の「パッケージと並べる」。
+- `scripts/system-install.sh`: AUR の `kokewm-git` の `PKGBUILD` が呼び出し、パッケージに `/usr` 以下のファイルを収める。
 - **ライセンス(2026-12-10)**: この文書は GPL-3.0-or-later だが、この文書のポリシーとシェーダのコードの例(C# の部品、フック、効果の断片)は MIT で使ってよい(Copyright (c) 2026 sim1222、`LICENSES/MIT.txt`。写すときは MIT の表記を残す。ADR-001 の 2026-12-10 の追記、judgment-log 150 章の J-12567)。
 
 ## 入れる
+
+### AUR 版
+
+以前の開発版で `/usr/share/wayland-sessions/kokewm.desktop` を手で登録した場合は、先に [古い項目を移す](#パッケージと並べる2026-12-08-から)。
+
+AUR の [kokewm-git](https://aur.archlinux.org/packages/kokewm-git) は、ビルド時に GitHub の `main` の最新版を取ってくる。`yay` なら `yay -S kokewm-git`、`paru` なら `paru -S kokewm-git` で入れる。手で入れる場合は [README のクイックスタート](../README.md#クイックスタート) に従い、`git` と `base-devel` を用意する。一般ユーザーで AUR のリポジトリをクローンし、`PKGBUILD` を確認してから `makepkg -si` を実行する。
+
+GDM の項目もパッケージに含まれる。`scripts/install-session.sh` や `sudo install` は要らない。`pacman -Qi kokewm-git` で任意の依存を見て、端末(`alacritty`)、入力メソッド(`fcitx5`)、画面共有などに使うものを用意し、[自分の設定に要るもの](#自分の設定に要るもの) に進む。
+
+### 開発版
 
 リポジトリの根から(デスクトップの端末からでよい。ビルドは `scripts/capped.sh` の下で、エージェントのビルドと同じ `target/locks/build.lock` を待ってから動く。W8 から、錠は主のチェックアウトの `target/locks/build.lock` で、linked worktree から回しても同じ錠):
 
@@ -28,7 +38,7 @@ scripts/install-session.sh             # チェックアウトの HEAD をビル
 
 ## GDM に載せる(sudo、1 回だけ)
 
-インストーラの最後の行が、打つ行を出す(`To list kokeWM (dev) in GDM, type once:` の後):
+この作業は開発版だけに要る。`scripts/install-session.sh` が最後に出す `To list kokeWM (dev) in GDM, type once:` の後に、次のような行がある。
 
 ```sh
 sudo install -D -m 644 ~/.local/opt/kokewm/share/wayland-sessions/kokewm-dev.desktop /usr/local/share/wayland-sessions/kokewm-dev.desktop
@@ -36,15 +46,15 @@ sudo install -D -m 644 ~/.local/opt/kokewm/share/wayland-sessions/kokewm-dev.des
 
 (`~` はインストーラが出す絶対パスのとおりに。)GDM の一覧の名は「kokeWM (dev)」。
 
-- 置き場(2026-12-08 から): `/usr/local/share/wayland-sessions/kokewm-dev.desktop`。前は `/usr/share/wayland-sessions/kokewm.desktop` で、そこはパッケージの項目「kokeWM」の場所になった(下の「パッケージと並べる」)。GDM は `XDG_DATA_DIRS` の既定 `/usr/local/share:/usr/share` の両方の `wayland-sessions` を読むので、2 つが並ぶ。Arch は `/usr/local/share/wayland-sessions` を作らないので、`install -D` が親の dir も作る。
-- 前の場所に残ったこの接頭辞の項目: `/usr/share/wayland-sessions/kokewm.desktop` の `Exec` の最後の語がこの接頭辞の `current/bin/kokewm-session` の絶対パスなら(下の「ほかの機械で使う」の `env VK_DRIVER_FILES=…` で包んだものも)、インストーラは `This install's entry for GDM moved from … to …` の 1 行と見出しの後に、それを消す `sudo rm -- /usr/share/wayland-sessions/kokewm.desktop` を出し、install の行を最後に出す。出たとおりに上から打つ。パッケージの項目(`Exec=/usr/bin/kokewm-session`)とほかの接頭辞の項目には、rm の行を出さない。そのファイルをパッケージが持つとき(`pacman -Qqo` が名を答える。パッケージを入れた後に、古いチェックアウトのインストーラの sudo の行や README の手順で上書きしたもの)も rm の行を出さず、`GDM's entry … is the package …'s, overwritten with this install's entry …: reinstall … to restore it, and do not remove it` と言う。消さずに、そのパッケージを入れ直して戻す(`makepkg -si` か AUR の助け手で)。
+- 置き場(2026-12-08 から): `/usr/local/share/wayland-sessions/kokewm-dev.desktop`。前は `/usr/share/wayland-sessions/kokewm.desktop` で、そこはパッケージの項目「kokeWM」の場所になった(下の「パッケージと並べる」)。GDM は `XDG_DATA_DIRS` の既定 `/usr/local/share:/usr/share` の両方の `wayland-sessions` を読む想定で、置き場を分けた。Arch は `/usr/local/share/wayland-sessions` を作らないので、`install -D` が親の dir も作る。
+- 前の場所の項目を消す `sudo rm` が出ても、先に [パッケージと並べる](#パッケージと並べる2026-12-08-から) の手順で所有者と起動先を確かめる。インストーラは `pacman -Qqo` の失敗と、どのパッケージも持たない場合を区別できない。
 - 項目の `Exec` は `~/.local/opt/kokewm/current/bin/kokewm-session` の絶対パスなので、更新や戻しのたびに打ち直す必要はない。接頭辞を変えたときだけ打ち直す(同じ項目が入っていれば、インストーラは sudo の行を出さずに `GDM's entry … is this one already: nothing to do with sudo` と言う)。
 - 項目と sudo の行は、入れるコミット(`--commit`)でなく、回したチェックアウトの `scripts/install-session.sh` と雛形が決める。
 - 項目に `TryExec` はない: GDM のログインの画面は自分のユーザーでそれを確かめ、0700 の `~/.local` の下には届かないので、kokeWM を一覧から外してしまう。そのかわり、接頭辞を消した後に「kokeWM (dev)」を選ぶと、すぐ GDM に戻る。
 
 ## 自分の設定に要るもの
 
-起動役もインストーラも kokeWM の設定(`~/.config/kokewm/`)を書かない(インストーラが書くのは、ないときの portal の設定だけ: 下の 4)。次は自分で確かめる(`~/.config/kokewm/config.toml`。`~/.local/opt/kokewm/current/bin/kokewm --check-config` で読める):
+起動役もインストーラも `~/.config/kokewm/` を書かない。`config.toml` があれば、AUR 版は `/usr/bin/kokewm --check-config`、開発版は `~/.local/opt/kokewm/current/bin/kokewm --check-config` で確かめる。
 
 1. `[session] import_environment`: 何も書かなくてよい(2026-12-01 から。書かなければ kokeWM 自身のセッションでは入る)。前の手順で書いた `import_environment = true` は残してよい(同じ意味)。`false` と書くと、systemd と D-Bus が起動する portal が kokeWM のセッションを知らない(画面の共有、スクリーンショット)。入れ子(`--backend nested`)と headless では、書かなければ入れず、`true` と書くと WARN で断る(ホストのセッションを変えない)。
    - 普段使いの直し 4(2026-11-20。judgment-log 125.1、125.3)から、これは `graphical-session.target` も起こす。一時の unit `kokewm-graphical-session-<kokewm の pid>.service` が kokeWM の動く間それを持つ。unit は kokeWM が終われば(落ちても殺されても)一緒に終わり、target は、それを要る unit が動いていなくなると止まる(GNOME の portal も要る unit で、kokeWM が接続を閉じると終わる)。GNOME の portal の backend(xdg-desktop-portal-gnome)はこの target がないと起動しないので(`Requisite=`)、前の版では普通に起動した kokeWM で画面の共有ができなかった。
@@ -56,40 +66,41 @@ sudo install -D -m 644 ~/.local/opt/kokewm/share/wayland-sessions/kokewm-dev.des
    - 終わった後(2026-11-21。judgment-log 125.7 の J-8354): 画面の共有かスクリーンショットを使ったセッションの後は、`systemctl --user --failed` に `xdg-desktop-portal-gnome.service` が failed と出ることがある。GNOME の portal は GTK の Wayland のクライアントで、kokeWM との接続を失うと 0 でない終了コードで終わるため(この机では見ていない。前の `tail --pid` の形でも同じ)。そのあと target も止まり、動くものは残らないので害はない。次のセッションでは、求めがあれば普通に起動する。記録を消すなら `systemctl --user reset-failed xdg-desktop-portal-gnome.service`。
 2. `[policy]` に `host = ...` があれば消すかコメントにする(U4 のときの `target/tty-subject/policy/Koke.Policy.Default.dll` など)。`host` は入れた版のポリシーのホストより優先され、別の木のホストは契約が違いうる。なければ、入れた版の `lib/kokewm/policy/` のホストが `~/.config/kokewm/policy/` の C# のソースを組んで動かす。ソースがなければ、最初のセッションが既定のものをそこに写す(`config.toml` も、ないときだけ写す)。組んだものは `~/.cache/kokewm/policy/`、目印は `~/.local/state/kokewm/policy/` に置かれる。
 3. 入力メソッド: `[ime]` は既定で `fcitx5` を kokeWM 自身が起動する(入力メソッドの権限つきの接続で)。何も書かなくてよい。ほかの道(systemd のユーザーのユニット、自分のスクリプト)で fcitx5 を起動しないこと: 先に動いている fcitx5 がいると kokeWM は自分のものを起動せず、その fcitx5 には入力メソッドの権限がない。fcitx5 自身の設定(`~/.config/fcitx5/`)は Wayfire と同じものをそのまま使う。入力メソッドが効かないときは、`latest.log` に `org.fcitx.Fcitx5 is owned by pid <PID>` の行がないかを見る。あれば別の fcitx5(Wayfire のセッションから残ったものや、D-Bus が起動したもの)が動いているので、`kill <PID>` の後に `kokectl ime restart`。
-4. portal の設定: インストーラが入れる(2026-12-01 から)。xdg-desktop-portal が設定を読む dir(`~/.config/xdg-desktop-portal/`、`/etc/xdg/xdg-desktop-portal/`、`/etc/xdg-desktop-portal/`、`~/.local/share/xdg-desktop-portal/`、`/usr/local/share/xdg-desktop-portal/`、`/usr/share/xdg-desktop-portal/`。`XDG_CONFIG_HOME`、`XDG_CONFIG_DIRS`、`XDG_DATA_HOME`、`XDG_DATA_DIRS` があればそれに従う)のどれにも `kokewm-portals.conf` がないときだけ、版の写しを `$XDG_CONFIG_HOME/xdg-desktop-portal/kokewm-portals.conf`(`XDG_CONFIG_HOME` が絶対パスのとき。ないか相対パスなら `~/.config/xdg-desktop-portal/kokewm-portals.conf`。2026-12-12 に正した、151 章の CP3 の段 N、W9#11: 前は `~/.config` の方だけを書いていた)に入れ、`installed:` の行を出す。あるファイルは上書きしない(W8 から: その path に何かあれば、壊れたリンクでもそのまま。書く間に現れたファイルも残し、`kept:` の行を出す)。消すと、次の install がまた入れる。パッケージ(下の「パッケージと並べる」)の `/usr/share/xdg-desktop-portal/kokewm-portals.conf` も探す dir の中にあるので、それがあればインストーラは入れず、起動役も下の注を書かない(2026-12-08 から)。探す dir はセッションの XDG の変数で決まるもので、xdg-desktop-portal の開発用の上書き `XDG_DESKTOP_PORTAL_DIR` は追わない。設定の dir に書けないとき(親が普通のファイル、権限、満ち)は、版を入れたまま WARN `install-session: could not write …; the version is installed: copy … there by hand` を出して GDM の行へ進む(W8 から。前は終了コード 1 で、初めての install では GDM の行も出なかった)。手で入れるなら `install -D -m 644 data/kokewm-portals.conf ~/.config/xdg-desktop-portal/kokewm-portals.conf`(`install -D` は親の dir も作る。入れた版の `~/.local/opt/kokewm/current/share/xdg-desktop-portal/kokewm-portals.conf` も同じもの)。`XDG_CURRENT_DESKTOP` は `kokeWM` で、xdg-desktop-portal はそれを小文字にした名前のファイルを読む。画面のキャプチャは xdg-desktop-portal-gnome が kokeWM の Mutter 互換の D-Bus の面を通して行い、Inhibit(プログラムが画面を点けておく頼み)は 2026-12-10 から xdg-desktop-portal-gtk に送り(入れておく)、ほかの portal は KDE のもの。前に入れたファイルは上書きされないので、Inhibit の行は自分で足す(下の「動画の間に画面が消える件と idle の抑え」の「portal の選び」)。
+4. portal の設定: AUR 版は `/usr/share/xdg-desktop-portal/kokewm-portals.conf` を含む。開発版のインストーラは、xdg-desktop-portal が設定を読む dir(`~/.config/xdg-desktop-portal/`、`/etc/xdg/xdg-desktop-portal/`、`/etc/xdg-desktop-portal/`、`~/.local/share/xdg-desktop-portal/`、`/usr/local/share/xdg-desktop-portal/`、`/usr/share/xdg-desktop-portal/`。`XDG_CONFIG_HOME`、`XDG_CONFIG_DIRS`、`XDG_DATA_HOME`、`XDG_DATA_DIRS` があればそれに従う)のどれにも `kokewm-portals.conf` がないときだけ、版の写しを `$XDG_CONFIG_HOME/xdg-desktop-portal/kokewm-portals.conf`(`XDG_CONFIG_HOME` が絶対パスのとき。ないか相対パスなら `~/.config/xdg-desktop-portal/kokewm-portals.conf`。2026-12-12 に正した、151 章の CP3 の段 N、W9#11: 前は `~/.config` の方だけを書いていた)に入れ、`installed:` の行を出す。あるファイルは上書きしない(W8 から: その path に何かあれば、壊れたリンクでもそのまま。書く間に現れたファイルも残し、`kept:` の行を出す)。消すと、次の install がまた入れる。パッケージ(下の「パッケージと並べる」)の `/usr/share/xdg-desktop-portal/kokewm-portals.conf` も探す dir の中にあるので、それがあればインストーラは入れず、起動役も下の注を書かない(2026-12-08 から)。探す dir はセッションの XDG の変数で決まるもので、xdg-desktop-portal の開発用の上書き `XDG_DESKTOP_PORTAL_DIR` は追わない。設定の dir に書けないとき(親が普通のファイル、権限、満ち)は、版を入れたまま WARN `install-session: could not write …; the version is installed: copy … there by hand` を出して GDM の行へ進む(W8 から。前は終了コード 1 で、初めての install では GDM の行も出なかった)。手で入れるなら `install -D -m 644 data/kokewm-portals.conf ~/.config/xdg-desktop-portal/kokewm-portals.conf`(`install -D` は親の dir も作る。入れた版の `~/.local/opt/kokewm/current/share/xdg-desktop-portal/kokewm-portals.conf` も同じもの)。`XDG_CURRENT_DESKTOP` は `kokeWM` で、xdg-desktop-portal はそれを小文字にした名前のファイルを読む。画面のキャプチャは xdg-desktop-portal-gnome が kokeWM の Mutter 互換の D-Bus の面を通して行い、Inhibit(プログラムが画面を点けておく頼み)は 2026-12-10 から xdg-desktop-portal-gtk に送り(入れておく)、ほかの portal は KDE のもの。前に入れたファイルは上書きされないので、Inhibit の行は自分で足す(下の「動画の間に画面が消える件と idle の抑え」の「portal の選び」)。
 5. `outputs.toml`(モニタのモード、スケール、位置)は、なければ kokeWM が既定から書く。`kokectl output ... --save` が書き直す。
 
 起動役は、上の dir のどれにも `kokewm-portals.conf` がないとき(版の写しを入れる `install -D -m 644 …` の命令(path は引用つき。そのまま貼って打てる)と、インストーラでの入れ直しを名指す。W8 から、xdg-desktop-portal は「another portals configuration or its defaults」で backend を選ぶと言う)と、`config.toml` が `[policy] host` を名指すときに、ログの頭に `note:` の行を書く。
 
 ## 使う
 
-- GDM のパスワードの欄の歯車で「kokeWM (dev)」を選んでログインする(2026-12-08 から。前の名は「kokeWM」で、今はパッケージのセッションの名)。GDM は次から同じものを選ぶ。
-- この機械の GDM は自動ログイン(`/etc/gdm/custom.conf` の `AutomaticLoginEnable`)なので、起動の直後は前に選んだセッション(はじめは Wayfire)に入る。最初は Wayfire からログアウトして GDM の画面でユーザーを選び、歯車で「kokeWM (dev)」を選ぶ。GDM は選んだセッションを覚えるので、次からの自動ログインもふつうはそれに入る(自動ログインの kokeWM がすぐ終われば、GDM の画面に戻る)。Wayfire に戻すときも、GDM の画面で「Wayfire」を選んでログインすれば、次からそちらになる。
+- ログアウトし、GDM のパスワード欄の歯車から、AUR 版なら「kokeWM」、開発版なら「kokeWM (dev)」を選んでログインする。
+- 自動ログインで別のセッションに入ったときも、一度ログアウトして選び直す。元に戻すときは歯車から前のセッション(たとえば「Wayfire」)を選んでログインする。
 - 終わり: Mod+Shift+E を 2 秒以内に 2 回。kokeWM と、その中のすべてのプログラムが終わり、GDM に戻る。
 - 起動役は `--print` で、どの版のどの kokewm を何の引数と Vulkan のドライバで起動するかとログの場所を出す(セッションは起動せず、何も書かない): `~/.local/opt/kokewm/current/bin/kokewm-session --print`(パッケージは `/usr/bin/kokewm-session --print`)。
-- kokectl は版の `bin/` にあり、セッションの中では `PATH` の先頭にある(動いている kokewm と同じビルド)。2026-12-08 から、起動役は `bin/` がもう `PATH` の要素(末尾の `/` つきも)なら足さず、`PATH` をそのままにする。パッケージの `/usr/bin` はふつうそう(下の「パッケージと並べる」)。
+- 起動役は、使う版の `bin/` が `PATH` にないときだけ先頭に足す。AUR 版の `/usr/bin` はふつうすでにある。`command -v kokectl` でどの版のコマンドを使うか確かめられる。
 
 ## パッケージと並べる(2026-12-08 から)
 
-kokeWM は `/usr` に入るパッケージとしても入れられる(AUR の PKGBUILD。PKGBUILD は `scripts/system-install.sh` の 3 つの段 `fetch`、`build`、`install` を呼ぶ。リポジトリでは追跡しない。見本の置き場は計画 `docs/design/system-install-plan.md` の 4 章)。パッケージは `/usr/bin/kokewm`、`/usr/bin/kokectl`、`/usr/bin/kokewm-session`、`/usr/share/kokewm/skel`、`/usr/lib/kokewm/policy`、GDM の項目 `/usr/share/wayland-sessions/kokewm.desktop`(一覧の名「kokeWM」)、`/usr/share/xdg-desktop-portal/kokewm-portals.conf`、kokectl の man と補完、ライセンスの表示の束(`/usr/share/licenses/` の下。kokeWM 自身の `LICENSES/` の文と、写したコード、組み込む crate、NuGet パッケージ、Rust の標準ライブラリの表示)を持つ。開発版(この文書の `install-session.sh` の版)はそのまま使え、GDM の一覧に「kokeWM (dev)」と「kokeWM」が並ぶ。
+AUR 版は `/usr/bin/` に `kokewm`、`kokectl`、`kokewm-session` を入れる。GDM の「kokeWM」は `/usr/share/wayland-sessions/kokewm.desktop` から `/usr/bin/kokewm-session` を起動する。「kokeWM (dev)」は `/usr/local/share/wayland-sessions/kokewm-dev.desktop` から開発版の `current/bin/kokewm-session` を起動する。
 
-移す順(開発版の項目が前の場所 `/usr/share/wayland-sessions/kokewm.desktop` にある機械で、パッケージを入れる前に):
+以前の開発版で「kokeWM」を手で登録していたら、AUR 版を入れる前に次の順で移す。古い項目がなければ移す作業は要らない。
 
-1. この変更の入ったチェックアウトで `scripts/install-session.sh` を回す(`--commit` はどれでもよい。項目と sudo の行はチェックアウトのスクリプトが決める。`--dry-run` ではなく本当の install で: install の行が写す `kokewm-dev.desktop` は install が接頭辞に書く)。
-2. 最後に出る行を上から打つ: まず `sudo rm -- /usr/share/wayland-sessions/kokewm.desktop`(前の場所のこの接頭辞の項目を消す)、次に `sudo install -D -m 644 … /usr/local/share/wayland-sessions/kokewm-dev.desktop`。rm の行は、そこにあるのがこの接頭辞の項目で、パッケージのファイルでないときだけ出る(上の「GDM に載せる」)。インストーラが出さない rm は打たない。
-3. PKGBUILD の dir で `makepkg -si`。pacman が `/usr/share/wayland-sessions/kokewm.desktop` を exists in filesystem で断るなら 2 がまだなので、`--overwrite` で押し切らず、1 と 2 をやり直す。
-4. GDM の画面で、歯車から一度「kokeWM (dev)」を選んでログインする。GDM は選んだセッションを項目のファイルの名で覚え、前の名 `kokewm` はパッケージの「kokeWM」の名になる。選び直さないと、自動ログインはパッケージのセッションに入りうる。
+1. `/usr/share/wayland-sessions/kokewm.desktop` があれば、`LC_ALL=C pacman -Qo -- /usr/share/wayland-sessions/kokewm.desktop` で所有者を、`grep '^Exec=' /usr/share/wayland-sessions/kokewm.desktop` で起動先を確かめる。パッケージが持つファイルは消さず、手順 2 と 3 は飛ばす。開発版で上書きしていたら、所有するパッケージを入れ直して戻す。
+2. `No package owns …` (終了コード 1)と明示され、`Exec` の最後の語が自分の旧接頭辞の `current/bin/kokewm-session` の絶対パスなら、ファイルの控えを別の場所に取る。照会に失敗した場合や、出所や起動先がわからない場合はここで止める。`exists in filesystem` でインストールを断られても `--overwrite` は使わない。
+3. `kokewm-dev.desktop` に対応した kokeWM の最新のチェックアウトで `scripts/install-session.sh --dry-run` を実行する。以前の接頭辞が `~/.local/opt/kokewm` 以外なら `--prefix` でそのパスを指定する。手順 2 で自分の古い項目と確認できた場合に限り、表示された `sudo rm -- /usr/share/wayland-sessions/kokewm.desktop` を実行する。表示されなければ消さず、接頭辞と `Exec` を再確認する。
+4. 開発版も使う場合だけ、同じ接頭辞で `scripts/install-session.sh` を `--dry-run` なしで実行する。これで `kokewm-dev.desktop` ができる。最後に `sudo install -D …` が出たら実行して `/usr/local/share/wayland-sessions/` に登録する。
+5. [AUR 版](#aur-版) がまだなら入れ、GDM で使いたい版を選び直す。以前の項目の名 `kokewm` は今は AUR 版を指す。自動ログインで意図せず AUR 版に入ったら、ログアウトして「kokeWM (dev)」か元のセッションを選ぶ。
 
-パッケージを入れた後は、この変更より前のコミットにあるチェックアウトの `install-session.sh` が出す sudo の行(`sudo install -m 644 … /usr/share/wayland-sessions/kokewm.desktop`)を打たない: パッケージの項目を開発版のもので上書きする。今のインストーラはパッケージの項目に触れる行を出さない。
+移した後は、古い `install-session.sh` が出す `/usr/share/wayland-sessions/kokewm.desktop` への `sudo install` を実行しない。AUR 版の項目を上書きしてしまう。
 
 並べるときに知っておくこと:
 
 - 設定、状態、キャッシュは共有(`~/.config/kokewm`、`~/.local/state/kokewm`、`~/.cache/kokewm`。ログも同じ `logs/` に並ぶ)。どちらのセッションも同じ `config.toml` を読み、片方の版だけが知る鍵があれば、もう片方はファイルを丸ごと断って組み込みの既定で動く(WARN)。鍵を足したら両方で確かめる: `~/.local/opt/kokewm/current/bin/kokewm --check-config` と `/usr/bin/kokewm --check-config`。
-- portal の設定も共有: 2 つのセッションは同じ `XDG_CURRENT_DESKTOP=kokeWM` で、同じ `kokewm-portals.conf` を読む。パッケージの `/usr/share/xdg-desktop-portal/kokewm-portals.conf` があると、インストーラは入れず、起動役も注を書かない(上の「自分の設定に要るもの」の 4)。前に入ったユーザーの側の写し(`$XDG_CONFIG_HOME/xdg-desktop-portal/kokewm-portals.conf`。`XDG_CONFIG_HOME` がないか相対パスなら `~/.config` の下)は残り、xdg-desktop-portal はどちらのセッションでもそれを先に読む。
-- パッケージを更新したら(`pacman -Syu` など)ログインし直す: 更新は、走っているセッションの下のファイルを置き換える(開発版は版ごとの dir なので、走っているセッションは始めた版のまま)。ログインし直すまでにポリシーのホストが起き直すと、新しいホストが古い kokeWM と組む(契約は両方が話す一番高い段を選ぶか、断る)。
+- portal の設定も共有: 2 つのセッションは同じ `XDG_CURRENT_DESKTOP=kokeWM` で、同じ `kokewm-portals.conf` を読む。パッケージの `/usr/share/xdg-desktop-portal/kokewm-portals.conf` があると、インストーラは入れず、起動役も注を書かない(上の「自分の設定に要るもの」の 4)。前に入ったユーザーの側の写し(`$XDG_CONFIG_HOME/xdg-desktop-portal/kokewm-portals.conf`。`XDG_CONFIG_HOME` がないか相対パスなら `~/.config` の下)は残り、xdg-desktop-portal はどちらのセッションでもそれを先に読む。パッケージの設定を使いたいときは、内容を比べてからユーザー側の写しを別の場所に退避する。
+- [AUR 版を更新](#更新と戻し) すると、動いているセッションが使うファイルも置き換わる。ログインし直す前にポリシーのホストが起き直すと、新しいホストが古い kokeWM と組む。開発版は版ごとに置き場が分かれ、動いているセッションは始めた版のまま。
 - 版の見分け: ログの頭の `version` の行。開発版は `version <ビルド ID> (<接頭辞>/versions/<ビルド ID>)`、パッケージは `version <pkgver>-<pkgrel> (/usr)`(どちらもポリシーのホストの `BUILD` から)。
-- kokectl: パッケージのセッションでは起動役は `PATH` を変えない(上の「使う」)。前に自分で `~/.local/bin` に kokectl を置いた(開発版の kokectl へのリンクなど)なら、`PATH` でそれが `/usr/bin` より前にあるとき、パッケージのセッションの `kokectl` はそれになる(別のビルド)。`command -v kokectl` で見て、要らなければ消す。
-- 確かめていないこと: 本物の `makepkg`(ネットが要るのでユーザーが回す)、makechrootpkg、GDM が `/usr/local/share/wayland-sessions` の項目を一覧に出すこと、移した後に GDM が覚えたセッション(上の 4)。試験は偽の `cargo` と `dotnet` でスクリプトの段を見ただけ。
+- `PATH` で `~/.local/bin` が `/usr/bin` より前にあり、そこに開発版の `kokectl` へのリンクがあると、AUR 版のセッションでもそちらが使われる。AUR 版を指定するには `/usr/bin/kokectl` を使う。
+- パッケージ内の GDM の項目と起動先は確認済み。実機の GDM で両方の項目が並ぶことと、移行後に自動ログインでどちらが選ばれるかは未確認。
 
 ## M7 の版に移るとき
 
@@ -953,7 +964,7 @@ GPU の仕事が止まり(hang)、ドライバがデバイスロストを知ら�
   - `gpu lost`(ロストを見た)、`gpu recovered`(戻った。`outcome=lost-retired` がドライバの知らせたロスト)、`gpu recovery failed`(作り直せずに終わった。`error` に訳)、`gpu recovery gave up`(作り直しの後に画面が出ずに終わった)、`gpu lost too often`(60 秒に 3 回)。
   - `gpu recovered` の `cause=` はロストをどう見たか(`Detected` はバックエンドが見た装置のロスト(描画の出し、その終わりの待ち、idle の手入れ、dmabuf の取り込みの確かめのどれか)、`Injected` は `kokectl debug gpu-lost`。2026-12-11 に改めた、151 章の CP2 の見直しの CUDK-5)、`outcome=` は古い GPU の仕事について何を示せたか(`idle` は全部終わるのを待てた、`lost-retired` はドライバがロストを知らせ、カーネルが仕事の終わりを示した)。2 つは別のことで、`cause=Detected outcome=idle`(ロストを見たが、待つと GPU は終わった)もありうる(Intel のドライバではロストの状態が残るので出ないと見ている。装置では確かめていない。木の中では提出での注入が作る)。`submit_failed=true` は、ドライバがロストで GPU への仕事の出しを 1 つ断ったこと(その仕事は何もしなかったとみなして戻る。ADR-021 決定 11 の前提)。
   - カーネルの行は、その時刻のあたりの `GPU HANG`、`reset`、`wedged`。おかしければ、両方を下の「報告するもの」に添える。
-- **前の振る舞いに戻す**: 普段のセッションには選ぶ口がない(起動役が kokewm の引数を組む)。戻すなら `scripts/install-session.sh --rollback` で前の版へ。
+- **前の振る舞いに戻す**: 普段のセッションには選ぶ口がない(起動役が kokewm の引数を組む)。前の版へ戻すには [更新と戻し](#更新と戻し) を参照。
 
 ## デコレーションを kokeWM に描かせる(`[decoration]`)(2026-12-17)
 
@@ -974,6 +985,19 @@ force = true           # 既定は false
 - **読み直し**: 保存したら `~/.local/opt/kokewm/current/bin/kokewm --check-config` で `ok` を見る(前の版は `decoration.force: unknown key` と断るので、前の版に戻す前にこの行を消す)。読み直しで `[decoration]` が変われば、開いている窓もその場で決め直す(アプリがその configure を ack して commit したときに枠が付く、外れる。最大化の窓とスナップした窓は、その枠(最大化の領域、スナップの矩形)から新しいデコレーションを引いた大きさを同じ configure で求め、枠からはみ出さない)。`force` をやめると、各窓はアプリの希望(KDE は最後に求めた mode。None も求めたまま)とポリシーの選びに戻る。
 
 ## 更新と戻し
+
+### AUR 版の更新
+
+`pacman -Q kokewm-git` でインストール済みの版がわかる。`pacman -Syu` だけでは AUR 版は更新されない。AUR の `PKGBUILD` が変わっていなくても、GitHub の `main` の変更を取り込むにはビルドし直す。
+
+前の版に戻せるようにしておくには、更新前にビルド先や AUR ヘルパーのキャッシュにあるパッケージファイルを別の場所に保存する。`pacman -Qp <ファイル>` で名前と版がインストール済みのものと一致することを確かめる。
+
+- `yay` なら `yay -S --rebuild kokewm-git`、`paru` なら `paru -S --rebuild=yes kokewm-git` で再ビルドして入れ直す。
+- 手で更新するなら [初回と同じ手順](../README.md#クイックスタート) で AUR のリポジトリを新しいディレクトリにクローンし、`PKGBUILD` を確認して `makepkg -si` を実行する。
+
+更新後はログインし直す。前の版に戻すには、手元に保存した信頼できる旧版のパッケージファイルを 1 つ選び、`sudo pacman -U` にそのパスを渡す。依存関係を確認してから入れ直し、再びログインする。`scripts/install-session.sh --rollback` は開発版専用。
+
+### 開発版の更新
 
 ```sh
 git pull   # など。入れたいコミットにしてから
@@ -1004,7 +1028,13 @@ scripts/install-session.sh --rollback --dry-run
 
 - 普段: kokeWM を終え(Mod+Shift+E を 2 回)、GDM の歯車で「Wayfire」を選んでログインする。
 - kokeWM が固まったとき: Ctrl+Alt+F3(など、GDM の使っていない VT)でテキストのログインをし、`grep stop: ~/.local/state/kokewm/logs/latest.log` で、そのセッションの止め方を見る(起動役の PID 入り。PID はログの名の最後の数でもある): まず `kill -TERM <PID>`(起動役が kokewm に TERM を渡す)。GDM に戻る。10 秒たっても残れば `pkill -USR1 -P <PID> -x kokewm-reap`(起動役の子の後片付け役。これが kokewm を KILL し、残ったプログラムを終わらせる)。名前だけの `pkill -x kokewm` は使わない: エージェントの試験の kokewm にも届き、後片付け役(プロセスの名は `kokewm-reap`)には届かない。`-KILL` は後片付け役も殺し、fcitx5 などが残る(この機械の logind はログアウトでプロセスを殺さない)ので使わない。VT が切り替わらないときは Alt+SysRq+R の後にもう一度。
-- 普段の起動をやめる: `sudo rm /usr/local/share/wayland-sessions/kokewm-dev.desktop`(移す前の項目が前の場所に残っていれば、`scripts/install-session.sh --dry-run` が出す `sudo rm -- /usr/share/wayland-sessions/kokewm.desktop` の行も。パッケージの同じ名の項目は手で消さず、パッケージごと pacman で外す)、`rm -rf ~/.local/opt/kokewm`、`git worktree remove --force target/install-session/tree` と `rm -rf target/install-session`。`~/.config/kokewm`、`~/.local/state/kokewm`、`~/.cache/kokewm` は Wayfire のセッションに影響しない。
+
+### 使わなくなった版を外す
+
+Wayfire など別のセッションにログインしてから、外したい版の手順だけを行う。どちらを外しても共有の設定、状態、キャッシュは残してよい。
+
+- **AUR 版**は `sudo pacman -R kokewm-git` で外す。GDM の項目も一緒に消える。開発版を残し、`kokewm-portals.conf` がどの場所にもなくなったら、[自分の設定に要るもの](#自分の設定に要るもの) の 4 に従って開発版の写しを入れる。
+- **開発版**は、自分で登録した項目であることを確かめて `sudo rm -- /usr/local/share/wayland-sessions/kokewm-dev.desktop` で一覧から外す。以前の場所にある項目は [移行手順](#パッケージと並べる2026-12-08-から) の 1〜3 に従う。版の置き場(既定 `~/.local/opt/kokewm`)とビルド用の `target/install-session/` は、不要になったら中身を確認して片づける。専用の worktree があれば先に `git worktree remove target/install-session/tree` で外す。
 
 ## 報告するもの
 
@@ -1013,4 +1043,4 @@ scripts/install-session.sh --rollback --dry-run
 - いつ、何をしていて、何が起きたか(時刻は分まで)。
 - そのセッションのログ(`~/.local/state/kokewm/logs/latest.log`、終わった後なら日時の名前のもの)。送る前に中を見る: kokeWM が起動したプログラムの出力も入りうる。
 - 落ちたなら `coredumpctl list kokewm` の行。
-- 版: `scripts/install-session.sh --list` の `(current)` の行(ログの頭の `version` の行と同じ)。パッケージのセッションならログの頭の `version <pkgver>-<pkgrel> (/usr)` の行。
+- 版: 起動時の版はログの頭の `version` の行。AUR 版は `version <pkgver>-<pkgrel> (/usr)`、開発版は `version <ビルド ID> (<接頭辞>/versions/<ビルド ID>)`。更新後は、`pacman -Q kokewm-git` や `scripts/install-session.sh --list` の `(current)` が示す次のログインの版と違うことがある。
