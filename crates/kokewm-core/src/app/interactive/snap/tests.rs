@@ -1451,6 +1451,45 @@ fn a_place_while_a_snap_back_waits_keeps_the_focus() {
     }
 }
 
+/// Codex's re-review of dfb8ac37: the client acked the snap back's configure before the
+/// policy's place, and commits the snap's size after it. The snap's batch no longer places
+/// the window: its arrival and the move's end go with the policy's place, so the window stays
+/// shown with the focus where it waits, and the policy hears that the move ended where the
+/// place put it.
+#[test]
+fn a_place_after_the_snap_back_was_acked_takes_the_arrival_with_it() {
+    let mut s = SnappedBack::new();
+    let (serial, configure) = last_configure(&s.client, s.toplevel);
+    s.client.ack_configure(s.toplevel, serial).expect("acked");
+    s.fixture.roundtrip(&mut s.client).expect("a roundtrip");
+    s.fixture
+        .state_mut()
+        .apply_batch(vec![Effect::Wm(WmOp::Place(
+            s.id,
+            rect(300.0, 300.0, 64.0, 48.0),
+        ))]);
+    let (width, height) = configure.size;
+    s.client
+        .attach_shm(s.toplevel, ShmContents::SizedPattern { width, height })
+        .expect("committed");
+    s.kept();
+    assert!(
+        s.fixture.state().txn_deadline().is_some(),
+        "the place waits"
+    );
+
+    take_configure(&mut s.fixture, &mut s.client, s.toplevel);
+    assert_eq!(window_rect(&s.fixture), rect(300.0, 300.0, 64.0, 48.0));
+    assert_eq!(s.fixture.state().txn_deadline(), None);
+    s.kept();
+    let ends: Vec<(f64, f64)> = told(&s.fixture)
+        .into_iter()
+        .filter(|&(what, ..)| what == "ended")
+        .map(|(.., at)| at)
+        .collect();
+    assert_eq!(ends, [(300.0, 300.0)]);
+}
+
 /// CX review of eb2faac9 (its must-fix): the output a snap back waits to take the window to
 /// switches to another (empty) ワークスペース before the client took the size: the window is
 /// hidden at once, the keyboard leaves it and the policy is told the focus went; the snap's
@@ -1536,11 +1575,14 @@ fn a_switch_while_a_snap_on_the_same_output_waits_hides_the_window_at_once() {
 /// a late commit), and it shows when the left output shows group 1 again; a switch and a
 /// switch back leave it shown there with the focus. At the deadline a wide window still
 /// mostly on the right joins group 1 all the same, and its late narrow commit shows it on the
-/// left (as before the branch, it lost the focus at the deadline).
+/// left (as before the branch, it lost the focus at the deadline). A place of the policy's
+/// at the snap's part before the client took the size still brings it there in group 1
+/// (Codex's re-review of dfb8ac37).
 #[test]
 fn a_window_snapped_onto_another_output_joins_its_group_whatever_the_switches() {
     for scenario in [
         "control",
+        "control_place",
         "switch",
         "switch_back",
         "switch_timeout",
@@ -1602,6 +1644,13 @@ fn a_window_snapped_onto_another_output_joins_its_group_whatever_the_switches() 
             Some(id),
             "{scenario}: on the right"
         );
+        if scenario == "control_place" {
+            fixture.state_mut().apply_batch(vec![Effect::Wm(WmOp::Place(
+                id,
+                rect(640.0, 0.0, 640.0, 800.0),
+            ))]);
+            fixture.roundtrip(&mut client).expect("a roundtrip");
+        }
         let answers = !scenario.ends_with("timeout");
         place_the_snap(&mut fixture, &mut client, toplevel, answers);
         assert_eq!(fixture.state().windows().group(id), group(1), "{scenario}");
@@ -1618,7 +1667,7 @@ fn a_window_snapped_onto_another_output_joins_its_group_whatever_the_switches() 
             !switched_away,
             "{scenario}"
         );
-        if matches!(scenario, "control" | "switch_back") {
+        if matches!(scenario, "control" | "control_place" | "switch_back") {
             assert_eq!(fixture.state().window_focus(), Some(id), "{scenario}");
             assert_eq!(client.keyboard_focus(), Some(toplevel.into()), "{scenario}");
         }

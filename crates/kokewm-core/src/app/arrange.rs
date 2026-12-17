@@ -95,15 +95,16 @@ impl Held {
         matches!(self, Self::Op(WmOp::Place(w, _)) if *w == id)
     }
 
-    /// What it is once a newer place of window `id` takes the place of where it puts the
-    /// window: nothing for a place of the window or one in the middle of an area; a drop's
-    /// join of the window's group only ends its arrival (the drop no longer puts it there:
-    /// `join_arrival`); else itself.
-    fn superseded_for(self, id: WindowId) -> Option<Self> {
+    /// What becomes of it once a newer place of window `id` takes the place of where it puts
+    /// the window.
+    fn superseded_for(self, id: WindowId) -> Superseded {
         match self {
-            Self::Op(WmOp::Place(w, _)) | Self::Centered(w, _) if w == id => None,
-            Self::Join(ticket) if ticket.window() == id => Some(Self::Arrived(ticket)),
-            held => Some(held),
+            Self::Op(WmOp::Place(w, _)) | Self::Centered(w, _) if w == id => Superseded::Goes,
+            Self::Arrived(ticket) | Self::Join(ticket) if ticket.window() == id => {
+                Superseded::Follows(self)
+            }
+            Self::Tell(Change::Interactive(w, _)) if w == id => Superseded::Follows(self),
+            held => Superseded::Stays(held),
         }
     }
 
@@ -120,6 +121,17 @@ impl Held {
             held => Some(held),
         }
     }
+}
+
+/// What becomes of what a batch holds once a newer place of a window takes the place of where
+/// the batch puts it.
+enum Superseded {
+    Stays(Held),
+    /// A place of the window, or one in the middle of an area.
+    Goes,
+    /// What ends where the window is put (a drop's arrival of it, its join of a group, the
+    /// end of its move) goes with the newer place.
+    Follows(Held),
 }
 
 /// Where a change of size mode puts a window once its client took the new size.
@@ -297,8 +309,8 @@ impl State {
             }
             WmOp::Place(id, rect) => {
                 self.seed_crossfade(id);
-                self.supersede_places(id, batch);
-                match self.resize_to(id, rect.size()) {
+                self.supersede_places(id, rect, batch);
+                match self.resize_to(id, rect.size(), batch) {
                     Some(serial) => {
                         batch.wait(id, serial);
                         batch.hold(op);
@@ -312,12 +324,40 @@ impl State {
         }
     }
 
-    /// A newer place of window `id` (in `batch`) takes the place of where the batches that
-    /// wait, and `batch` itself, put it: an older batch that applies later, when another of
-    /// its windows commits or it times out, does not take the window back.
-    fn supersede_places(&mut self, id: WindowId, batch: &mut Batch) {
-        self.txns.rework(|held| held.superseded_for(id));
+    /// A newer place of window `id` at `to` (in `batch`) takes the place of where the batches
+    /// that wait, and `batch` itself, put it: an older batch that applies later, when another
+    /// of its windows commits or it times out, does not take the window back. What ended
+    /// with the older place goes with `batch`: a drop's arrival of the window, and the end of
+    /// its move; the drop's join of a group too if `to` is still on the drop's output, else
+    /// only its arrival ends (the window stays in its group).
+    fn supersede_places(&mut self, id: WindowId, to: Rect<f64, GlobalLogical>, batch: &mut Batch) {
+        let mut follows = Vec::new();
+        self.txns.rework(|held| match held.superseded_for(id) {
+            Superseded::Stays(held) => Some(held),
+            Superseded::Goes => None,
+            Superseded::Follows(held) => {
+                follows.push(held);
+                None
+            }
+        });
         batch.forget_places(id);
+        for held in follows {
+            match held {
+                Held::Join(ticket) if self.still_dropped_at(ticket, to) => batch.join(ticket),
+                Held::Join(ticket) | Held::Arrived(ticket) => batch.arrive(ticket),
+                Held::Tell(change) => batch.tell(change),
+                Held::Op(_) | Held::Centered(..) => {}
+            }
+        }
+    }
+
+    /// Whether a place at `to` still brings the window of the drop of `ticket` where the drop
+    /// does: on its output (a window back from a maximize lands wherever its place puts it).
+    fn still_dropped_at(&self, ticket: ArrivalTicket, to: Rect<f64, GlobalLogical>) -> bool {
+        match self.windows.arrival(ticket) {
+            Some(Arrival::On { output, .. }) => self.windows.output_at(to) == Some(output),
+            Some(Arrival::Landing { .. }) | None => true,
+        }
     }
 
     /// Puts window `id` in size mode `mode` within `batch` (see the module documentation).
@@ -431,8 +471,8 @@ impl State {
                 sent => sent,
             })
             .flatten();
-        if place.is_some() {
-            self.supersede_places(id, batch);
+        if let Some(Goes::To(to) | Goes::Centered(to)) = place {
+            self.supersede_places(id, to, batch);
         }
         match (place, serial) {
             (Some(goes), Some(serial)) => {
@@ -521,8 +561,8 @@ impl State {
             .is_initial_configure_sent()
             .then(|| toplevel.send_pending_configure())
             .flatten();
-        if restore.is_some() {
-            self.supersede_places(id, batch);
+        if let Some(to) = restore {
+            self.supersede_places(id, to, batch);
         }
         match (restore.map(|r| WmOp::Place(id, r)), serial) {
             (Some(place), Some(serial)) => {
@@ -969,9 +1009,15 @@ impl State {
 
     /// Asks the client of window `id` for the size inside a frame of `size` if its frame has
     /// another, its next configure's decoration insets are others than those it shows (new
-    /// tiled edges), or a batch still waits for it. Returns the serial of the configure that
-    /// asks, if one went out (none before the initial configure).
-    fn resize_to(&mut self, id: WindowId, size: Size<f64, GlobalLogical>) -> Option<Serial> {
+    /// tiled edges), a batch still waits for it, or `batch` asked it for a size already.
+    /// Returns the serial of the configure that asks, if one went out (none before the initial
+    /// configure).
+    fn resize_to(
+        &mut self,
+        id: WindowId,
+        size: Size<f64, GlobalLogical>,
+        batch: &Batch,
+    ) -> Option<Serial> {
         let record = self.windows.get(id)?;
         let toplevel = record.window().toplevel()?;
         let window = record.window();
@@ -982,7 +1028,8 @@ impl State {
         if !toplevel.is_initial_configure_sent()
             || (self.frame_size(window) == size
                 && self.configured_insets(window) == self.shown_insets(window)
-                && !behind)
+                && !behind
+                && !batch.waits_for(id))
         {
             return None;
         }

@@ -619,3 +619,51 @@ fn the_later_of_two_places_in_a_batch_wins() {
     assert_eq!(x_of(&hosted, a), 30.0);
     assert_eq!(hosted.fixture.state().txn_deadline(), None);
 }
+
+/// Codex's re-review of dfb8ac37: `SetTiled` and two places of a 64x48 window in one batch,
+/// the first of another size: the later's size is asked for (the earlier's was asked first),
+/// and the window ends at the later's place and size.
+#[test]
+fn the_later_of_two_places_of_other_sizes_in_a_batch_asks_for_its_size() {
+    let mut hosted = Hosted::speaking(
+        Fixture::new().expect("a fixture"),
+        RemoteLimits::default(),
+        6,
+    );
+    let mut client = hosted.fixture.connect().expect("a client");
+    let toplevel = hosted.map_placed(&mut client, 0.0, 0.0);
+    let (id, _) = hosted.corners()[0];
+    let a = policy_window(id);
+    let place = |x: f64, width: f64, height: f64| Command::Place {
+        id: a,
+        rect: Rect {
+            x,
+            y: 0.0,
+            width,
+            height,
+        },
+        transition: None,
+    };
+    hosted.send(vec![
+        Command::SetTiled {
+            id: a,
+            edges: TiledEdges {
+                left: true,
+                ..TiledEdges::NONE
+            },
+        },
+        place(10.0, 320.0, 240.0),
+        place(30.0, 64.0, 48.0),
+    ]);
+    hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
+    let (_, configure) = *client.configures(toplevel).last().expect("a configure");
+    assert_eq!(configure.size, (64, 48));
+
+    take_latest(&mut hosted, &mut client, toplevel);
+    let rect = hosted.fixture.state().windows().rect(id).expect("placed");
+    assert_eq!(
+        (rect.left(), rect.top(), rect.width(), rect.height()),
+        (30.0, 0.0, 64.0, 48.0)
+    );
+    assert_eq!(hosted.fixture.state().txn_deadline(), None);
+}
