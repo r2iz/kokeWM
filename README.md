@@ -38,7 +38,37 @@ Rust（[Smithay](https://github.com/Smithay/smithay)）＋自前 Vulkan レン�
 
 ## クイックスタート
 
-### 1. クローンとインストール
+### Arch Linux で AUR からインストール
+
+AUR の [kokewm-git](https://aur.archlinux.org/packages/kokewm-git) は、GitHub の `main` の最新版をソースからビルドします。
+
+以前の開発版で `/usr/share/wayland-sessions/kokewm.desktop` を手動で登録した場合は、先に [開発版のセッションを移す手順](docs/daily-use.md#パッケージと並べる2026-12-08-から) を確認してください。
+
+AUR ヘルパーの `yay` を使う場合は次を実行します。`paru` なら `paru -S kokewm-git` です。
+
+```sh
+yay -S kokewm-git
+```
+
+手動でインストールする場合は、`git` と `base-devel` を用意し、一般ユーザーで AUR のリポジトリをクローンします。
+
+```sh
+git clone https://aur.archlinux.org/kokewm-git.git
+cd kokewm-git
+cat PKGBUILD
+```
+
+`PKGBUILD` の内容を確認してから、ビルドとインストールを実行します。
+
+```sh
+makepkg -si
+```
+
+インストール後はログアウトし、GDM の歯車メニューから **kokeWM** を選んでログインします。セッションはパッケージに含まれるため、開発版の手順は不要です。
+
+### 開発版をユーザーごとにインストール
+
+#### 1. クローンとインストール
 
 ```sh
 git clone https://github.com/sim1222/kokeWM.git
@@ -52,7 +82,7 @@ scripts/install-session.sh
 - 現在の `HEAD` を専用 worktree でビルドし、`~/.local/opt/kokewm/` にバージョン管理付きでインストール
 - セッションの XDG の変数（`XDG_CONFIG_HOME`、`XDG_CONFIG_DIRS`、`XDG_DATA_HOME`、`XDG_DATA_DIRS`）が示す xdg-desktop-portal の設定のディレクトリのどれにも `kokewm-portals.conf` がなければ `$XDG_CONFIG_HOME/xdg-desktop-portal/kokewm-portals.conf`（`XDG_CONFIG_HOME` が絶対パスのとき。ないか相対パスなら `~/.config/xdg-desktop-portal/kokewm-portals.conf`）にコピー（既存ファイルは上書きしません。開発用の `XDG_DESKTOP_PORTAL_DIR` は見ません）
 
-### 2. GDM に登録（初回のみ）
+#### 2. GDM に登録（初回のみ）
 
 インストーラの最後に表示される `sudo install` コマンド（`To list kokeWM (dev) in GDM, type once:` の後の行）を 1 回だけ実行します（`~` はインストーラが表示する絶対パスのとおりに）。
 
@@ -62,7 +92,7 @@ sudo install -D -m 644 ~/.local/opt/kokewm/share/wayland-sessions/kokewm-dev.des
 
 `Exec` は `~/.local/opt/kokewm/current/bin/kokewm-session` を指すため、以降のアップデートやロールバック時に再実行する必要はありません。`/usr/share/wayland-sessions/kokewm.desktop` はパッケージ（`scripts/system-install.sh`）の項目「kokeWM」の場所です。前のインストーラでそこへ写した項目は、インストーラが表示する行のとおりに移します（[docs/daily-use.md](docs/daily-use.md) の「パッケージと並べる」）。
 
-### 3. ログイン
+#### 3. ログイン
 
 ログアウトし、GDM のログイン画面の歯車メニューから **kokeWM (dev)** を選んでログインします。
 
@@ -73,7 +103,7 @@ sudo install -D -m 644 ~/.local/opt/kokewm/share/wayland-sessions/kokewm-dev.des
 - `~/.config/kokewm/outputs.toml`（接続中モニタの既定構成）
 - セッション環境変数の systemd / D-Bus へのインポートと `graphical-session.target` の起動（TTY / GDM セッションでは既定で有効）
 
-### アップデート・ロールバック・ネスト起動
+#### アップデート・ロールバック・ネスト起動
 
 ```sh
 # 特定のコミットやブランチをインストール（省略時は HEAD）
@@ -111,7 +141,7 @@ scripts/system-install.sh install "$pkgdir" "$pkgname"
 
 - C# ポリシーホストは .NET 11 ランタイムを使います。ポリシーのコンパイルには .NET 11 の targeting pack を推奨します。なければ実行中のランタイムのアセンブリを参照します。
 - 入るもの: `/usr/bin/kokewm`、`/usr/bin/kokectl`、`/usr/bin/kokewm-session`、`/usr/share/kokewm/skel`、`/usr/lib/kokewm/policy`、`/usr/share/xdg-desktop-portal/kokewm-portals.conf`、kokectl の man と補完。
-- ライセンスの表示の束（kokeWM 自身のライセンスの文と、組み込む crate、NuGet パッケージ、Rust の標準ライブラリなどの表示）は `/usr/share/licenses/<LICENSE_NAME>/` に入ります（`install` の 2 つ目の引数。既定は `kokewm`、PKGBUILD は `$pkgname` を渡します）。束は kokeWM 自身の GPL-3.0-or-later の本文（`COPYING`）を持ちません（Arch では `licenses` パッケージが `/usr/share/licenses/spdx/GPL-3.0-or-later.txt` を持ちます）。`license=()` は、ビルドが作る `target/system/licenses/license-symbols.txt` と `license-expressions.txt` から見直します。GPLv3 第 7 条の追加の許可は `LicenseRef-kokeWM-policy-exception` という別の項にします（namcap は `GPL-3.0-or-later WITH …` の形を断ります）。kokewm は KDE の server decoration のプロトコル（wayland-protocols-misc の `server-decoration.xml`。LGPL-2.1-or-later）から作られたコードを組み込むので、`license=()` には `LGPL-2.1-or-later` も入れます（束は LGPL 2.1 の本文を `kokewm/kde-server-decoration.txt` に、プロトコルの権利者をその crate の `PROTOCOL-COPYRIGHT.txt` に持ちます）。
+- ライセンスの表示の束（kokeWM 自身のライセンスの文と、組み込む crate、NuGet パッケージ、Rust の標準ライブラリなどの表示）は `/usr/share/licenses/<LICENSE_NAME>/` に入ります（`install` の 2 つ目の引数。既定は `kokewm`、PKGBUILD は `$pkgname` を渡します）。束は kokeWM 自身の GPL-3.0-or-later の本文（`COPYING`）を持ちません（Arch では `licenses` パッケージが `/usr/share/licenses/spdx/GPL-3.0-or-later.txt` を持ちます）。同梱するライセンスは、ビルド時に生成される `target/system/licenses/license-symbols.txt` と `license-expressions.txt` で確認できます。AUR の `kokewm-git` では `license=()` に `GPL-3.0-or-later` と `MIT` を記載しています。GPLv3 第 7 条の追加の許可と、KDE の server decoration プロトコル（`LGPL-2.1-or-later`）を含む第三者のライセンス表示も同梱します。
 - セッションの項目: GDM の `/usr/share/wayland-sessions/kokewm.desktop`（一覧の名は「kokeWM」、`Exec` は `/usr/bin/kokewm-session`）。上の `scripts/install-session.sh` の開発版（「kokeWM (dev)」）と並べられます。
 
 ## 基本操作（既定のキーバインド）

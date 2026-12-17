@@ -146,6 +146,8 @@ kokeWM を AUR のパッケージとして `/usr` に入れられるようにす
 
 ## 4. PKGBUILD の見本(追跡しない)
 
+2026-12-17 に [kokewm-git](https://aur.archlinux.org/packages/kokewm-git) を AUR に公開し、README のクイックスタートにインストール手順を追加した。公開版の `license=()` は `GPL-3.0-or-later` と `MIT` の 2 項目。GPLv3 第 7 条の追加の許可と第三者のライセンス表示は引き続き同梱する。
+
 - 置き場: メインの checkout の `target/aur/kokewm-git/`(git、`check-forbidden.sh`、`check-spdx.sh`、ビルド ID の計算が見ない。makepkg の `src/`、`pkg/` もそこにできる)。
 - `kokewm-git`: `source=(git+https://github.com/<ns>/kokeWM.git)`(名前空間は GitHub に移した後に決める。2026-12-15 の注: `sim1222` に決まった: `git+https://github.com/sim1222/kokeWM.git`)、`pkgver()` は git から。
 - `prepare()`: `scripts/system-install.sh fetch`。`build()`: `KOKEWM_BUILD_ID=$pkgver-$pkgrel scripts/system-install.sh build`。`package()`: `scripts/system-install.sh install "$pkgdir" "$pkgname"`。
