@@ -4,8 +4,8 @@
 //! told to the policy as `Event::PointerHover` (`app::policy::bridge`).
 //!
 //! - A motion (`pointer::motion`) and the pointer's leaving every output (`pointer::left`)
-//!   are motions; a look under a still pointer (`State::refresh_pointer`, `State::repoint`)
-//!   and the end of a hold are looks.
+//!   are motions; a look under a still pointer (`State::refresh_pointer`, `State::repoint`),
+//!   a policy warp and the end of a hold are looks.
 //! - The pointer is held while a button is down, while a move or resize goes on, and while
 //!   a popup's grab holds; nothing is told then. The release of the last button and a reset
 //!   settle the hold explicitly; the end of a move or of a popup's grab looks through
@@ -40,7 +40,7 @@ impl State {
     /// every output).
     pub(super) fn hover_moved(&mut self, under: Option<WindowId>) {
         if self.input.hover.batch > 0 && !self.input.hover.warned_motion_in_batch {
-            // No path moves the pointer inside a batch; told as outside one (no assert in
+            // No device moves the pointer inside a batch; told as outside one (no assert in
             // the session's code: HOVER#7 of chapter 151).
             self.input.hover.warned_motion_in_batch = true;
             tracing::warn!("a motion of the pointer was observed inside a policy batch");
@@ -51,7 +51,7 @@ impl State {
         self.tell_hover(notice);
     }
 
-    /// The pointer did not move, and `under` is the window under it now. Nothing while a
+    /// The scene changed or a policy warped the pointer, and `under` is the window under it now. Nothing while a
     /// policy batch goes on ([`Self::one_hover_look`]).
     pub(super) fn hover_looked(&mut self, under: Option<WindowId>) {
         if self.input.hover.batch > 0 {
@@ -105,7 +105,7 @@ impl State {
 
     /// Whether the pointer is held: a button is down, a move or resize goes on, or a popup's
     /// grab holds.
-    fn hover_held(&self) -> bool {
+    pub(super) fn hover_held(&self) -> bool {
         !self.input.buttons.is_empty()
             || self.interactive.is_active()
             || self.popup_grab_focus().is_some()

@@ -13,14 +13,14 @@ use koke_time::MonoTime;
 
 use crate::contract::{Answer, Hello, Request, RequestKind, ToPolicy, World};
 
-/// The versions of the contract this kokeWM speaks (ADR-022 decision 4's table: M8 speaks
-/// versions 2 to 5, k = 2: a host of the first stage alone is refused, J-273;
+/// The versions of the contract this kokeWM speaks (ADR-022 decision 4's table: stage 6 adds
+/// cursor warping and retains versions 2 to 5, k = 2: a host of the first stage alone is refused, J-273;
 /// m8-stage5-freeze 2). A session of version 5 has its parts (text shadows, live cursors, the
 /// overview's sends) checked here; the app draws the text shadows, plays and draws the live
 /// cursors and applies the sends (m8-plan 3).
 pub const PROTOCOL_VERSIONS: Versions = Versions {
     lowest: 2,
-    highest: 5,
+    highest: 6,
 };
 
 /// The highest version of the contract this kokeWM speaks.
@@ -503,11 +503,10 @@ mod tests {
         }
     }
 
-    /// This kokeWM speaks the contract's versions of M8 (ADR-022 decision 4's table;
-    /// m8-stage5-freeze 2): the fifth to the second (k = 2, J-273).
+    /// Stage 6 still accepts the second stage (k = 2).
     #[test]
-    fn this_kokewm_speaks_versions_2_to_5() {
-        assert_eq!(PROTOCOL_VERSIONS, Versions::new(2, 5).unwrap());
+    fn this_kokewm_speaks_versions_2_to_6() {
+        assert_eq!(PROTOCOL_VERSIONS, Versions::new(2, 6).unwrap());
         assert_eq!(PROTOCOL_VERSION, PROTOCOL_VERSIONS.highest());
         assert_eq!(Versions::new(0, 1), None);
         assert_eq!(Versions::new(2, 1), None);
@@ -583,7 +582,7 @@ mod tests {
     }
 
     /// A host of version 1 alone (M2's, which sends no `min_version`, and M3's) is refused
-    /// (k = 2): kokeWM speaks [2, 5], and the connection ends as one whose versions do not meet.
+    /// (k = 2): kokeWM speaks [2, 6], and the connection ends as one whose versions do not meet.
     #[test]
     fn a_host_of_version_1_alone_is_refused() {
         for min_version in [0, 1] {
@@ -613,6 +612,7 @@ mod tests {
     fn a_welcome_of_version_3_announces_the_node_cap_and_of_4_the_declarations_caps() {
         let ui = Some(UiLimits { max_nodes: 4096 });
         for (highest, ui_limits, declaration_limits) in [
+            (6, ui, Some(crate::limits::announced())),
             (5, ui, Some(crate::limits::announced())),
             (4, ui, Some(crate::limits::announced())),
             (3, ui, None),

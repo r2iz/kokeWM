@@ -1014,7 +1014,7 @@ pub struct DeclareSnapZones {
 pub struct Command {
     #[prost(
         oneof = "command::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 100, 101"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 100, 101"
     )]
     pub kind: ::core::option::Option<command::Kind>,
 }
@@ -1085,6 +1085,12 @@ pub mod command {
         /// The answer to an OverviewCustom: closes the open mode, or chooses. Version 4.
         #[prost(message, tag = "24")]
         Overview(super::OverviewCommand),
+        /// Move the seat pointer in global logical pixels. Version 6. The last finite target
+        /// in a batch is clamped to the nearest output. Ignored without an inside pointer
+        /// or outputs, during session lock, grabs, pointer-owning modes and active constraints.
+        /// A change of the window under the pointer is reported as SCENE.
+        #[prost(message, tag = "25")]
+        WarpCursor(super::Point),
         /// One slot of the UI, whole (a declaration). Version 3.
         #[prost(message, tag = "100")]
         UiDeclare(super::UiDeclare),
@@ -3203,7 +3209,7 @@ pub enum HoverCause {
     /// The pointer moved onto another window than the last one told, or off every window.
     Motion = 1,
     /// The window under a still pointer is another than the last one told (a window was raised,
-    /// lowered, hidden, shown, moved, mapped or unmapped), or a hold ended over another window;
+    /// lowered, hidden, shown, moved, mapped or unmapped), or a hold or policy warp ended over another window;
     /// and after each Welcome and each time the user gives the policy back, the window under the
     /// pointer, even the same one or none.
     Scene = 2,

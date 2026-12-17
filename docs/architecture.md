@@ -2191,6 +2191,12 @@ kokewm-core 自身のテストは、self dev-dependency で `testkit` feature �
   - 試験: L1(`cli`、表、`completions`、`shot::tests`、`man`)、結合 `tests/screenshot.rs`(偽の kokeWM と `*-shots` の spool で 12 本)、e2e `headless_kokectl_screenshot::headless_kokectl_screenshot_window`(build だけ)。
 - 注(2026-11-20、M8 の W-T、W-C、W-O): `print::ui` の数は名の一覧なので、kokeWM が足した `text_shadows_dropped`(`ops_cut` の後)と `cursor_rasters`、`cursor_rasters_skipped`、`cursor_raster_longest_us`、`cursor_raster_walked`(写しの数の後)も同じ形で出る。`print` の `effects status` は概観の節に `overview sends: N (each moved a window and its family into another workspace or within its own; M not sent: …)` の 1 行を出す(どちらかが 0 でないときだけ。koke-ipc の `reply::Effects` の `overview_sends`、`overview_sends_not_sent` は 0 なら JSON から外す)。
 
+## ポリシーによるカーソルの移動(契約の段 6、SDK API 6)
+
+- `Changes.WarpCursor(Point)` が `Command.WarpCursor` を組み、ホストの `WireMapping` が `Command.warp_cursor` に写す。ホストと kokeWM はともに段 2–6 を話す。段 5 以下には `TierGate` がこの命令だけを外す。古い接続から届いても `bundle::check` が断る。宣言やその保存形式は変わらない。
+- `app::policy::bridge` から `Effect::WarpCursor` を受けた `app::arrange::Batch` は最後の有効な点だけを保つ。`commit_batch` で今すぐ反映できる窓の変更を済ませてから一度だけ動かす。サイズ変更の確定を待つ取引には残さない。後から届く commit でマウスの操作を巻き戻さないため。
+- `app::input::pointer` の `State::warp_cursor` が掴み、ロックと制約を確かめ、相対移動と同じ `onto_desktop` で出力内に収める。`move_to` が移動先を当て直し、座席の motion と frame、デコレーション、カーソルの更新を行う。`cursor_moved` から通常のカーソルの再描画が全出力に届く。装置からの入力や相対移動は作らない。束の最後の `refresh_pointer` が窓の変化だけを `Scene` で知らせる。
+
 ## policy(C# のポリシーのプロセス。M2 の W3、W4、W5、W6、W7。M3 の H1–H3)
 
 リポジトリの直下の `policy/` に置いた .NET の solution(`Koke.Policy.slnx`)。kokeWM が socketpair の片端を継がせて起動し、`.proto` の契約で話す。W3 が骨を、W4 が SDK と既定のポリシーを、W6 が workspace を入れた。M3-0 の波 1b(m3-plan の H1–H3。ADR-023)が SDK の公開の型を Wire から切り離し、ホストを Host(Roslyn を知らない)、Compiler(Roslyn)、Launcher(合成の根)に分け、利用者のソースの世代を差し替えるようにした。kokeWM の側は `app::policy::remote` と、`[policy] host` を `KOKE_POLICY_FD` の channel で起動する Supervisor(W2)で、M3-0 の波 1b では変えていない(セッションが起こすのは今も `Koke.Policy.Default.dll`。ソースの場所を渡すことと Launcher への切り替えは H5 と K2)。

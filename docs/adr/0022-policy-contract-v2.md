@@ -1102,3 +1102,11 @@ m8-plan 5 章の F で、段 5(ADR-031 の文字の影と動くカーソル、AD
 - [契約 v2 の `.proto` の案](../design/policy-v2-proto-sketch.md)(同じ波。フィールド番号、段、上限の案)
 - コード: `PROTO`、`KP/`(`session.rs`、`contract.rs`、`check.rs`、`floating.rs`、`wire/convert.rs`、`wire/frame.rs`)、`KC/app/policy.rs`、`KC/app/policy/`(`remote.rs`、`remote/channel.rs`、`bindings.rs`、`failover.rs`、`bridge.rs`)、`KC/app/activation.rs`、`KC/app/services.rs`、`KC/app/supervisor.rs`、`KC/app/arrange.rs`、`KC/wm/snap.rs`、`KC/app/interactive/snap.rs`、`CS/Koke.Policy.Host/`(`PolicySession.cs`、`PolicyHost.cs`)、`CS/Koke.Policy.Sdk/`(`IPolicy.cs`、`PolicyBuilder.cs`、`KeyBindings.cs`、`Workspaces.cs`、`WorldQueries.cs`)、`CS/Koke.Policy.Default/DefaultPolicy.cs`、`scripts/check.sh`、`CS/Directory.Build.props`
 - ADR-005(台帳)、ADR-006(時間。M3-0)、ADR-007(契約の区分。追記 M2)、ADR-009(カーソル。追記 M2)、ADR-017(バインドの層と保留)、ADR-018(ポリシーの契約)、ADR-020(監督)、ADR-023(C# のソースとホットリロード。M3)
+
+## 追記(2026-12-17) 段 6 のカーソル移動
+
+kokeWM とホストの版の範囲は [2, 6]、SDK API は 6。段 1–5 の記述子を変えず、段 6 で `Command.kind` に `Point warp_cursor = 25` だけを足す。段 5 以下の相手に未知の oneof を送ると、同じ束のほかの命令や答えも失いうる。ホストは交渉した版でこの命令だけを外して一度警告する。段 6 の記述子と両言語で読む見本は `frozen/tier6.binpb` と `testdata/tier6/warp-cursor.frames`。
+
+座標は `OutputInfo.rect` と同じ大域の論理ピクセル。NaN と無限大を含む命令は個別に断る。束の最後の有効な点を現在の出力の和集合に収める。右端と下端は含めない。出力がない、ポインタが外にある、移動先が同じ、セッションがロック中、ボタン押下や窓の移動・大きさ変え、popup やドラッグなどの掴み、概観や画面の選択、クライアントの有効な lock または confine の間は何もしない。後で再生しない。
+
+移動はポインタのフォーカスを更新する。キーボードのフォーカス、相対移動、アイドル時間は変えない。下の窓の変化は束の最後に `PointerHover` の `SCENE` として知らせる。成否の返答はなく、SDK の `Changes.World.Pointer` は観測した位置のまま保つ。

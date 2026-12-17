@@ -7,7 +7,7 @@
 //! decoration, which gets no client the pointer and works its own buttons
 //! (`app::decoration`).
 //!
-//! Every motion goes through the constraint gate first (m2-plan 4.2, `input::constraint`):
+//! Every device motion goes through the constraint gate first (m2-plan 4.2, `input::constraint`):
 //! the constraint of the surface under the pointer activates, the client hears the relative
 //! motion, and only then does the pointer move, as far as a lock or a confinement lets it
 //! (`app::input::constraint`). Touchpad gestures go to the surface the pointer is on. The
@@ -35,7 +35,7 @@ use crate::app::ui::pointer::HitPoint;
 use crate::decor::Part;
 use crate::elements::scene::SceneLayer;
 use crate::geom_bridge::global_point_f64_to_smithay;
-use crate::input::constraint::{ConstraintGate, Motion, RelativeMotion};
+use crate::input::constraint::{ConstraintGate, Motion, RelativeMotion, onto_desktop};
 use crate::input::{AxisFrame, AxisSource, GestureEvent, OutputId};
 use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
@@ -476,6 +476,27 @@ pub(super) fn window_of(hit: Hit<WlSurface>) -> Option<WindowId> {
 }
 
 impl State {
+    /// Warp the seat without device activity or relative motion. The batch's final
+    /// refresh reports a scene change, so focus-follows-mouse can wait for real motion.
+    pub(in crate::app) fn warp_cursor(&mut self, target: Point<f64, GlobalLogical>) {
+        if !self.input.pointer_inside
+            || self.session_locked()
+            || self.mode_owns_pointer()
+            || self.hover_held()
+            || self.drag.is_some()
+            || self.seat.pointer.is_grabbed()
+            || self.pointer_constrained()
+        {
+            return;
+        }
+        if let Some(at) = onto_desktop(target, &self.desktop())
+            && at != self.pointer_location()
+        {
+            let under = move_to(self, at, micros(self.clock.now()));
+            self.hover_looked(under);
+        }
+    }
+
     /// What `at` on the desktop is on: the first layer of the scene's order with something
     /// there.
     pub(crate) fn hit(&self, at: Point<f64, GlobalLogical>) -> Option<Hit<WlSurface>> {

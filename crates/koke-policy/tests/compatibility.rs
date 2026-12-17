@@ -47,7 +47,7 @@ struct FieldShape {
 /// What the freeze keeps of a schema: each message's fields by number and the numbers and
 /// names it reserves, each enum's values by number and the numbers and names it reserves, by
 /// full name.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Shapes {
     messages: BTreeMap<String, BTreeMap<i32, FieldShape>>,
     /// Each message's reserved ranges, `[start, end)`.
@@ -594,7 +594,7 @@ const STAGE5_ENUMS: [&str; 1] = ["HoverCause"];
 fn the_frozen_stages_are_in_the_schema_unchanged() {
     let dir = temporary();
     let now = compiled(Path::new(PROTO_ROOT), dir.path());
-    for stage in ["tier1", "tier2", "tier3", "tier4", "tier5"] {
+    for stage in ["tier1", "tier2", "tier3", "tier4", "tier5", "tier6"] {
         let frozen = frozen(stage);
         assert!(!frozen.messages.is_empty(), "{stage} has messages");
         assert_eq!(now.breaks(&frozen), Vec::<String>::new(), "{stage}");
@@ -948,24 +948,34 @@ fn the_fifth_stage_keeps_the_fourth() {
     }
 }
 
-/// m8-stage5-freeze 1.1–1.3: the schema holds every entry of stage 5 the table names
-/// ([`STAGE5_FIELDS`], [`STAGE5_VALUES`]) at its number and name; what it adds to the messages
-/// and enums of stage 4 is the table's and nothing else (no new command, request, declaration
-/// kind, refusal or Welcome field, one event: `pointer_hover`, the fourth amendment,
-/// judgment-log 147, and one field of a message of stage 1: `ActivationToken.from_press`, the
-/// fifth amendment, judgment-log 148); its new messages are the table's five
-/// ([`STAGE5_MESSAGES`]), of the table's oneofs and presence; and its new enums are the
-/// table's ([`STAGE5_ENUMS`]), each with the table's values alone.
 #[test]
-fn the_fifth_stage_s_entries_are_the_freeze_table_s() {
+fn stage_six_adds_only_warp_cursor_to_stage_five() {
+    let mut expected = frozen("tier5");
+    let commands = expected
+        .messages
+        .get_mut("kokewm.policy.v1.Command")
+        .unwrap();
+    assert!(
+        commands
+            .insert(
+                25,
+                FieldShape {
+                    name: "warp_cursor".into(),
+                    kind: Some(Type::Message),
+                    type_name: ".kokewm.policy.v1.Point".into(),
+                    label: Some(Label::Optional),
+                    oneof: Some("kind".into()),
+                    proto3_optional: false,
+                }
+            )
+            .is_none()
+    );
+    assert_eq!(frozen("tier6"), expected);
     let dir = temporary();
-    let now = compiled(Path::new(PROTO_ROOT), dir.path());
-    assert_adds_the_fifth_stage_s_table(&now, &frozen("tier4"), "the schema");
+    assert_eq!(compiled(Path::new(PROTO_ROOT), dir.path()), expected);
 }
 
-/// The record of stage 5 (its freeze candidate) holds the freeze table's entries, every one of
-/// them, and what it adds to the messages and enums of stage 4 is the table's and nothing else,
-/// as the schema's ([`the_fifth_stage_s_entries_are_the_freeze_table_s`]).
+/// The record of stage 5 adds only the entries from its freeze table.
 #[test]
 fn the_fifth_stage_holds_its_entries() {
     assert_adds_the_fifth_stage_s_table(&frozen("tier5"), &frozen("tier4"), "the record");
@@ -1388,17 +1398,13 @@ fn chosen(kokewm: Versions, hello: &Hello) -> Result<u32, SessionError> {
 /// proposal's (4, 3) left the table but its row stays held here. The M8 host as it ships says
 /// (5, 2) (m8-plan 4).
 #[test]
-fn every_host_and_kokewm_of_m2_to_m8_talk_at_the_highest_stage_they_share() {
+fn every_host_and_kokewm_talk_at_the_highest_stage_they_share() {
     let m3 = Versions::new(1, 1).expect("stage 1");
     let m4 = Versions::new(1, 2).expect("stages 1 and 2");
     let m6 = Versions::new(2, 3).expect("stages 2 and 3");
     let m7 = Versions::new(2, 4).expect("stages 2 to 4");
-    let m8 = PROTOCOL_VERSIONS;
-    assert_eq!(
-        (m8.lowest(), m8.highest()),
-        (2, 5),
-        "M8's kokeWM speaks [2, 5]"
-    );
+    let m8 = Versions::new(2, 5).unwrap();
+    assert_eq!(PROTOCOL_VERSIONS, Versions::new(2, 6).unwrap());
     let hosts = [
         ("M2 and M3-0", hello(1, 0)),
         ("M3", hello(1, 1)),
@@ -1410,18 +1416,22 @@ fn every_host_and_kokewm_of_m2_to_m8_talk_at_the_highest_stage_they_share() {
         ("stage 4 alone", hello(4, 4)),
         ("M8 as shipped", hello(5, 2)),
         ("stage 5 alone", hello(5, 5)),
+        ("current", hello(6, 2)),
+        ("stage 6 alone", hello(6, 6)),
     ];
     let expected = [
-        [Some(1), Some(1), None, None, None],
-        [Some(1), Some(1), None, None, None],
-        [Some(1), Some(2), Some(2), Some(2), Some(2)],
-        [None, Some(2), Some(3), Some(3), Some(3)],
-        [None, None, Some(3), Some(3), Some(3)],
-        [None, None, Some(3), Some(4), Some(4)],
-        [None, Some(2), Some(3), Some(4), Some(4)],
-        [None, None, None, Some(4), Some(4)],
-        [None, Some(2), Some(3), Some(4), Some(5)],
-        [None, None, None, None, Some(5)],
+        [Some(1), Some(1), None, None, None, None],
+        [Some(1), Some(1), None, None, None, None],
+        [Some(1), Some(2), Some(2), Some(2), Some(2), Some(2)],
+        [None, Some(2), Some(3), Some(3), Some(3), Some(3)],
+        [None, None, Some(3), Some(3), Some(3), Some(3)],
+        [None, None, Some(3), Some(4), Some(4), Some(4)],
+        [None, Some(2), Some(3), Some(4), Some(4), Some(4)],
+        [None, None, None, Some(4), Some(4), Some(4)],
+        [None, Some(2), Some(3), Some(4), Some(5), Some(5)],
+        [None, None, None, None, Some(5), Some(5)],
+        [None, Some(2), Some(3), Some(4), Some(5), Some(6)],
+        [None, None, None, None, None, Some(6)],
     ];
     assert_eq!(hosts.len(), expected.len(), "a row for each host");
     for ((name, hello), want) in hosts.iter().zip(expected) {
@@ -1431,6 +1441,7 @@ fn every_host_and_kokewm_of_m2_to_m8_talk_at_the_highest_stage_they_share() {
             chosen(m6, hello),
             chosen(m7, hello),
             chosen(m8, hello),
+            chosen(PROTOCOL_VERSIONS, hello),
         ]
         .map(|r| match r {
             Ok(version) => Some(version),
@@ -1440,7 +1451,7 @@ fn every_host_and_kokewm_of_m2_to_m8_talk_at_the_highest_stage_they_share() {
         assert_eq!(
             got, want,
             "the host of {name}: with M3's kokeWM, with M4's to M5b's, with M6's, with M7's, \
-             with M8's"
+             with M8's and with the current version"
         );
     }
 }

@@ -55,6 +55,7 @@
   </ItemGroup>
   <ItemGroup>
     <!-- The wire fixtures of version 5 (m8-stage5-freeze 4), which koke-policy's tests read too. -->
+    <None Include="../../proto/kokewm/policy/v1/testdata/tier6/*.frames" LinkBase="tier6" CopyToOutputDirectory="PreserveNewest" />
     <None Include="../../proto/kokewm/policy/v1/testdata/tier5/*.json;../../proto/kokewm/policy/v1/testdata/tier5/*.frames" LinkBase="tier5" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>

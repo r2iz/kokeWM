@@ -555,7 +555,7 @@ pub enum HoverCause {
     /// The pointer moved onto another window than the last one told, or off every window.
     Motion,
     /// The window under a still pointer is another than the last one told (the scene changed
-    /// under it), or a hold ended over another window; and after each welcome and each time
+    /// under it), or a hold or policy warp ended over another window; and after each welcome and each time
     /// the user gives the policy back, the window under the pointer, even the same one or none.
     Scene,
     /// The pointer moved within the window last told, which does not have the window focus:
@@ -914,6 +914,8 @@ pub enum Command {
     DeclareOverview(Box<DeclareOverview>),
     /// The answer to an [`OverviewCustom`]: closes the open mode, or chooses. Version 4.
     Overview(OverviewCommand),
+    /// Move the pointer to a finite global logical point, clamped to the desktop. Version 6.
+    WarpCursor(Point),
 }
 
 impl Command {
@@ -946,6 +948,7 @@ impl Command {
             Self::SetSimulationRules(_) => "SetSimulationRules",
             Self::DeclareOverview(_) => "DeclareOverview",
             Self::Overview(_) => "OverviewCommand",
+            Self::WarpCursor(_) => "WarpCursor",
         }
     }
 
@@ -992,6 +995,7 @@ impl Command {
             | Self::DeclareSimulation(_)
             | Self::SetSimulationRules(_)
             | Self::Overview(_) => 4,
+            Self::WarpCursor(_) => 6,
         }
     }
 }

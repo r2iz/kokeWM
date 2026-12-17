@@ -74,6 +74,7 @@ pub(crate) enum Change {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Effect {
     Wm(WmOp),
+    WarpCursor(Point<f64, GlobalLogical>),
     Close(WindowId),
     CancelInteractive(WindowId),
     Spawn(Vec<String>),
@@ -450,6 +451,7 @@ pub(crate) fn effects(
         }
         Command::Close { id } => vec![Effect::Close(window(id))],
         Command::CancelInteractive { id } => vec![Effect::CancelInteractive(window(id))],
+        Command::WarpCursor(at) => vec![Effect::WarpCursor(Point::new(at.x, at.y))],
         Command::Spawn { argv } => vec![Effect::Spawn(argv)],
         Command::SetBindings(bindings) => vec![Effect::SetBindings(bindings)],
         Command::SetTag { id, tag } => vec![Effect::Tag(window(id), tag)],

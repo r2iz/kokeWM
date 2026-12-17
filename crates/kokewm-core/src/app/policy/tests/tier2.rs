@@ -1188,3 +1188,42 @@ fn the_connections_and_the_resets_are_counted_in_the_log() {
         [pair("1", "1"), pair("1", "2"), pair("2", "3")]
     );
 }
+
+#[test]
+fn a_stage_six_switch_can_warp_onto_the_new_group_in_the_same_batch() {
+    use koke_policy::contract::Point;
+    let mut hosted = Hosted::speaking(
+        super::Fixture::new().unwrap(),
+        super::RemoteLimits::default(),
+        6,
+    );
+    let mut client = hosted.fixture.connect().unwrap();
+    let (first, second) = grouped(&mut hosted, &mut client);
+    hosted.fixture.pointer_at(10.0, 10.0);
+    hosted.host.pending();
+    hosted.send(vec![
+        Command::ActivateGroup {
+            output: PolicyOutputId(hosted.fixture.output_id().0),
+            group: GroupId(2),
+            transition: None,
+        },
+        Command::WarpCursor(Point { x: 310.0, y: 310.0 }),
+    ]);
+    assert_eq!(shown(&hosted, &[first, second]), [false, true]);
+    let hovers: Vec<_> = hosted
+        .host
+        .pending()
+        .into_iter()
+        .filter_map(|m| match m {
+            ToPolicy::Event(Event::PointerHover { window, cause, .. }) => Some((window, cause)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        hovers,
+        [(
+            Some(bridge::policy_window(second)),
+            koke_policy::contract::HoverCause::Scene
+        )]
+    );
+}

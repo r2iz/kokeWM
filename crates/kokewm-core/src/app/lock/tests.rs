@@ -1159,3 +1159,18 @@ fn a_key_held_at_the_unlock_goes_up_on_the_lock_surface_and_not_to_the_desktop()
         assert!(fixture.state().seat.keyboard.pressed_keys().is_empty());
     }
 }
+
+#[test]
+fn a_policy_warp_cannot_enter_a_lock_surface() {
+    use koke_policy::contract::{Command, Point};
+    let (mut fixture, _client, _, mut locker) = locked_desktop();
+    fixture.pointer_at(10.0, 10.0);
+    lock_with(&mut fixture, &mut locker, &[RIGHT]);
+    let before = fixture.state().pointer_location();
+    fixture
+        .state_mut()
+        .apply_commands(vec![Command::WarpCursor(Point { x: 1300.0, y: 10.0 })], 6);
+    assert_eq!(fixture.state().pointer_location(), before);
+    fixture.roundtrip(&mut locker).unwrap();
+    assert_eq!(locker.pointer_focus(), None);
+}

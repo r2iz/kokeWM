@@ -20,6 +20,7 @@ sealed class TierGate(uint version, TextWriter log, string name)
     /// <summary>The version of the contract that has <paramref name="command"/>.</summary>
     public static uint VersionOf(W.Command command) => Version5Parts.In(command) ? 5u : command.KindCase switch
     {
+        W.Command.KindOneofCase.WarpCursor => 6u,
         W.Command.KindOneofCase.Place => TransitionVersion(command.Place.Transition, 1u),
         W.Command.KindOneofCase.SetState => TransitionVersion(command.SetState.Transition, 1u),
         W.Command.KindOneofCase.SetMinimized => TransitionVersion(command.SetMinimized.Transition, 1u),

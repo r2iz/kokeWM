@@ -353,3 +353,28 @@ fn the_census_is_back_at_its_baseline_once_a_constraining_client_goes() {
 
     assert_census_eq!(base, fixture.census());
 }
+
+#[test]
+fn a_policy_warp_does_not_disturb_a_lock_or_confinement() {
+    use koke_policy::contract::{Command, Point};
+    for lock in [true, false] {
+        let (mut fixture, mut client, window) = one_window();
+        fixture.pointer_at(10.0, 10.0);
+        let lifetime = ConstraintLifetime::Persistent;
+        if lock {
+            client.lock_pointer(window, None, lifetime).unwrap();
+        } else {
+            client.confine_pointer(window, None, lifetime).unwrap();
+        }
+        fixture.roundtrip(&mut client).unwrap();
+        fixture.pointer_at(11.0, 11.0);
+        fixture.roundtrip(&mut client).unwrap();
+        let before = location(&fixture);
+        fixture
+            .state_mut()
+            .apply_commands(vec![Command::WarpCursor(Point { x: 300.0, y: 200.0 })], 6);
+        fixture.roundtrip(&mut client).unwrap();
+        assert_eq!(location(&fixture), before);
+        assert!(client.relative_motions().is_empty());
+    }
+}

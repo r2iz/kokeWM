@@ -6,7 +6,7 @@
 // alone fails to compile there), and the C# SDK is generated from it.
 //
 // Versions (ADR-022): one package, grown by adding. A version is a tier of features
-// (1: M2, 2: M4, 3: M6, 4: M7, 5: M8); each addition belongs to one, and a side sends only
+// (1: M2, 2: M4, 3: M6, 4: M7, 5: M8, 6: cursor warping); each addition belongs to one, and a side sends only
 // what the version the session chose has. Nothing is removed: a field no longer sent is
 // deprecated.
 //
@@ -28,7 +28,7 @@
 // (m7-stage4-freeze 1.1). Version 5 (M8) adds fields and values to messages of versions 1, 3
 // and 4 (ActivationToken.from_press, the fifth amendment, among them), five messages, one enum
 // and one event (PointerHover, the fourth amendment; m8-stage5-freeze 1.1–1.3), no command or
-// request.
+// request. Version 6 adds only Command.warp_cursor.
 
 syntax = "proto3";
 
@@ -264,7 +264,7 @@ enum HoverCause {
   // The pointer moved onto another window than the last one told, or off every window.
   HOVER_CAUSE_MOTION = 1;
   // The window under a still pointer is another than the last one told (a window was raised,
-  // lowered, hidden, shown, moved, mapped or unmapped), or a hold ended over another window;
+  // lowered, hidden, shown, moved, mapped or unmapped), or a hold or policy warp ended over another window;
   // and after each Welcome and each time the user gives the policy back, the window under the
   // pointer, even the same one or none.
   HOVER_CAUSE_SCENE = 2;
@@ -969,6 +969,11 @@ message Command {
     DeclareOverview declare_overview = 23;
     // The answer to an OverviewCustom: closes the open mode, or chooses. Version 4.
     OverviewCommand overview = 24;
+    // Move the seat pointer in global logical pixels. Version 6. The last finite target
+    // in a batch is clamped to the nearest output. Ignored without an inside pointer
+    // or outputs, during session lock, grabs, pointer-owning modes and active constraints.
+    // A change of the window under the pointer is reported as SCENE.
+    Point warp_cursor = 25;
     // One slot of the UI, whole (a declaration). Version 3.
     UiDeclare ui_declare = 100;
     // Changes to one slot's tree, or to one window's. Version 3.

@@ -825,6 +825,23 @@ macOS のように、窓を kokeWM の題の帯と縁と影ごと 1 枚の PNG �
 - **出力の変えの失敗の文**(J-12177): 開けるファイルが尽きてモニタを点けられず、前のとおりに戻すのも失敗した出力の変えは、ログの ERROR `the heads change could not be rolled back` の `cause` で `head N could not be lit: …` と言う(前は `KMS refused head N: …`)。kokectl の答えは `HeadId(N) could not be lit: …; [..] could not be turned on again`(code は前のとおり `failed`)。(2026-12-11 の注、151 章の CP2 の段 GO の W11#6: KMS でも fd 切れでもない訳(場面が作れないなど)でモニタを点けられず、戻すのも失敗したときも同じく `could not be lit: <訳>` と言う(前は `KMS refused head N: …` と、kokectl の `the display refused HeadId(N): …`)。code は前のとおり `failed`。戻しの WARN `KMS refused a head; driving the heads as they were` と、戻しが通ったときの文は前のまま。CP2 の見直しの FGO-1: 最初のフレームの描画の失敗(GPU のメモリ切れなど)と、点ける前にモニタの connector が見つからないときは、前のとおり `KMS refused head N: …` と `the display refused HeadId(N): …` と言う。`could not be lit` になるのは最初のフレームの前の失敗だけ)
 - **試験の道具**(J-12172–J-12174): `scripts/tty-run.sh` のセッションのない回で、自分の `config.toml` の根に 1 行の `startup = []` があっても、写しは断られない(写しはその行を落とす。頭の行と同じ)。ほかの根の startup(空でない配列、行をまたぐもの、引用符の鍵)は前のとおり断られる。写しが断られたとき、回の `config/` に半端な `config.toml.part` は残らない。(2026-12-11 の注、151 章の CP3 の段 J: 写しの間の Ctrl+C の後と、写しを置く rename が落ちたときも残らない。同じ秒に同じ回を用意した 2 つ目の起動は、その回の dir を共にせず「cannot create … (is it there already, from a run set up in the same second?)」で止まる)
 
+## キーでワークスペースを切り替えたときにカーソルを移す(段 6)
+
+SDK 6 の `Changes.WarpCursor` で、移動先をデスクトップ全体の論理ピクセルで指定できる。たとえば、キーの処理で出力 `output` (`OutputInfo`) にグループ `target` (`GroupId`) を表示して、その画面の中央に移すには、同じ `Changes` に二つの命令を足す。
+
+```csharp
+if (output.ActiveGroup != target)
+{
+    var r = output.Rect;
+    changes.ActivateGroup(output.Id, target)
+           .WarpCursor(new Point(r.X + r.Width / 2, r.Y + r.Height / 2));
+}
+```
+
+パネルを除いた中央なら `output.Usable` を使う。負の座標や小数も使える。画面の外や隙間なら一番近い画面の内側に収める。出力がないとき、ポインタがまだ入っていないときや外に出た後、画面ロック中、ボタンを押している間、ドラッグやメニューの掴み、ポインタの固定や移動範囲の制限、概観やスクリーンショットの選択中は移さない。段 5 以下の接続でもグループの切り替えは届くが、カーソルは移さない。
+
+移動だけでキーボードのフォーカスは変わらない。下の窓が変われば `HoverCause.Scene` で知らせる。これに応じてまた移すと往復しかねないので、キーの処理でだけ移す。既定のポリシーの動きは変わらない。
+
 ## ポインタの下の窓の知らせ(フォーカスがマウスに従う)(M8 の普段使い、2026-12-05)
 
 この版から、kokeWM は段 5 のポリシーに **ポインタの下の窓** を知らせる(事象 `PointerHover`、SDK の `Event.PointerHover`。judgment-log 147 章)。ポリシーはそれで、Sway の `focus_follows_mouse` のようにフォーカスをマウスに従わせられる。**既定のポリシーはクリックでフォーカスのまま**で、何も書かなければ見え方は変わらない。
@@ -866,7 +883,7 @@ macOS のように、窓を kokeWM の題の帯と縁と影ごと 1 枚の PNG �
 - **知っておくこと**:
   - 知らせは非同期: kokeWM はポリシーの答えを待たない。ホストの往復(数 ms)の内に打ったキーは前の窓へ行く。
   - ポリシーが脇に置かれ FloatingPolicy が決める間(手渡しの間、ホストが答えない間)は止まる。戻すとポインタの下の窓を言い直す。
-  - ポインタを窓へ動かすこと(Sway の `mouse_warping`)、自動の上げの遅れ、タッチとタブレットはない。
+  - 自動の上げの遅れ、タッチとタブレットはない。
   - (a) メニューの掴みの間に止めるのは kokeWM の選び。Sway(記憶による推測)は掴みの間もフォーカスを動かし、メニューを閉じる。
   - (b) `Always` は、キーで移したフォーカス(バインド、概観の選び、ホストの再起動)を次の動きで戻す(Sway の文書の `always` と同じ)。窓の巡りの間は止まる。
   - (c) ホットリロードの新しい世代は、次の知らせまでポインタの下の窓を知らない(SDK はそれを World に写さない)。`FocusFollowsMouse` が持つのは、最後にフォーカスを求めた窓だけ(2026-12-10 から。judgment-log 151 章の J-12575)で、その世代の間ずっと持つ。知らせは答えを待たないので、知らせの World は前の答えより古いことがあり、ポリシーはそれを見分けられない。窓 B へ入って直ぐに元のフォーカスの窓 A へ戻ると、A への知らせの World はまだ A にフォーカスを見せうる。そこで、一度フォーカスを求めた後は、World がフォーカスを見せる窓(前に見せる窓)でも、最後に求めた窓でなければもう一度フォーカスし(`raise: true` なら上げ直し)、B にフォーカスが残らないようにする。その代わり、キー、窓の閉じ、ワークスペースの切り替えなどでフォーカスが動いた後は、フォーカスのある窓へ次に入った時に 1 度だけ `Focus` を送る(`raise: true` なら `Raise` も送り、前にない窓は前へ出る)。新しい世代は何も持たずに始まる(切り替えの瞬間の 1 度だけ、前の世代が求めて届く前のフォーカスとの競りが残りうる)。

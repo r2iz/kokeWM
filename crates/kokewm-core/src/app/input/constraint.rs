@@ -39,6 +39,16 @@ pub(super) struct HeldConstraint {
 impl PointerConstraintsHandler for State {}
 
 impl State {
+    /// A warp must leave an active constraint alone, even if the scene is changing.
+    pub(super) fn pointer_constrained(&self) -> bool {
+        let pointer = &self.seat.pointer;
+        pointer.current_focus().is_some_and(|surface| {
+            with_pointer_constraint(&surface, pointer, |found| {
+                found.is_some_and(|c| c.is_active())
+            })
+        })
+    }
+
     /// The constraint that may hold the pointer at `at`: that of the surface it is on, while
     /// what the surface is part of holds the keyboard. The constraint of that surface which
     /// may no longer hold is deactivated instead.

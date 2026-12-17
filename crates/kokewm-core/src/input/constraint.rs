@@ -365,7 +365,7 @@ fn confine(
 }
 
 /// The point of the desktop closest to `to`; none without outputs.
-fn onto_desktop(
+pub(crate) fn onto_desktop(
     to: Point<f64, GlobalLogical>,
     desktop: &[Rect<f64, GlobalLogical>],
 ) -> Option<Point<f64, GlobalLogical>> {

@@ -674,3 +674,18 @@ fn the_census_is_back_at_its_baseline_after_drags() {
 
     assert_census_eq!(base, fixture.census());
 }
+
+#[test]
+fn a_policy_warp_cannot_retarget_a_drag() {
+    use koke_policy::contract::{Command, Point};
+    let mut t = TwoClients::new();
+    t.start_drag(true);
+    let before = t.fixture.state().pointer_location();
+    t.fixture
+        .state_mut()
+        .apply_commands(vec![Command::WarpCursor(Point { x: 80.0, y: 70.0 })], 6);
+    t.both();
+    assert_eq!(t.fixture.state().pointer_location(), before);
+    assert!(t.target.drag_events().is_empty());
+    t.release();
+}

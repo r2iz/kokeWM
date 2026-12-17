@@ -630,3 +630,17 @@ fn a_window_placed_from_under_its_decoration_is_told_once_as_none() {
     assert_eq!(told.next(&fixture), [(None, HoverCause::Scene)]);
     assert_no_motion_in_a_batch(&log);
 }
+
+#[test]
+fn a_policy_warp_cannot_move_the_pointer_of_a_mode() {
+    let (mut fixture, _client, _, _, _) = still_on_both();
+    let output = fixture.output_id();
+    fixture.state_mut().open_overview(Mode::Expo, output, None);
+    assert!(fixture.state().overview_owns_pointer());
+    let before = fixture.state().pointer_location();
+    fixture.state_mut().apply_commands(
+        vec![Command::WarpCursor(contract::Point { x: 600.0, y: 200.0 })],
+        6,
+    );
+    assert_eq!(fixture.state().pointer_location(), before);
+}

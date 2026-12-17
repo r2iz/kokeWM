@@ -50,9 +50,9 @@ sealed class PolicySession(Stream input, Stream output, GenerationalPolicy polic
     /// The highest and the lowest protocol version this host speaks (ADR-022 decision 4's table:
     /// M6's [2, 3], k = 2; J-273; M7's [2, 4] from E4, J-6272; M8's [2, 5] from step K,
     /// m8-stage5-freeze 2: a session below 5 gets its commands without version 5's parts,
-    /// <see cref="TierGate"/>).
+    /// <see cref="TierGate"/>). Stage 6 adds WarpCursor.
     /// </summary>
-    public const uint ProtocolVersion = 5, MinProtocolVersion = 2;
+    public const uint ProtocolVersion = 6, MinProtocolVersion = 2;
 
     /// <summary>The protocol versions this host speaks.</summary>
     public static readonly ProtocolVersions Speaks = new(MinProtocolVersion, ProtocolVersion);

@@ -153,6 +153,7 @@ static partial class WireMapping
     public static W.Command ToWire(Sdk.Command command) => command switch
     {
         Sdk.Command.Place c => new W.Command { Place = new W.Place { Id = ToWire(c.Id), Rect = ToWire(c.Rect), Transition = ToWire(c.Transition) } },
+        Sdk.Command.WarpCursor c => new W.Command { WarpCursor = new W.Point { X = c.Position.X, Y = c.Position.Y } },
         Sdk.Command.Focus c => new W.Command { Focus = ToWire(c.Id) },
         Sdk.Command.Raise c => new W.Command { Raise = ToWire(c.Id) },
         Sdk.Command.Lower c => new W.Command { Lower = ToWire(c.Id) },

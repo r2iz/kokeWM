@@ -946,3 +946,19 @@ fn a_resize_from_the_left_edge_releases_at_the_rate_its_size_grows() {
         "at the size's rate: on up first ({after} after {held})"
     );
 }
+
+#[test]
+fn a_policy_warp_cannot_steer_an_interactive_move_or_resize() {
+    use koke_policy::contract::{Command, Point};
+    for button in [BTN_LEFT, BTN_RIGHT] {
+        let (mut fixture, _client, _) = one_window_at(100.0, 100.0);
+        mod_press(&mut fixture, button, (110.0, 110.0), &[]);
+        assert!(fixture.state().interactive.is_active());
+        let before = fixture.state().pointer_location();
+        fixture
+            .state_mut()
+            .apply_commands(vec![Command::WarpCursor(Point { x: 400.0, y: 300.0 })], 6);
+        assert_eq!(fixture.state().pointer_location(), before);
+        fixture.button(button, false);
+    }
+}

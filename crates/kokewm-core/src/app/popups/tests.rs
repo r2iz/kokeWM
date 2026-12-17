@@ -1114,3 +1114,15 @@ fn the_area_in_a_parents_coordinates_stays_inside_it() {
         );
     }
 }
+
+#[test]
+fn a_policy_warp_leaves_a_popup_grab_alone() {
+    use koke_policy::contract::{Command, Point};
+    let (mut fixture, _client, _, _) = grabbing_menu();
+    let before = fixture.state().pointer_location();
+    fixture
+        .state_mut()
+        .apply_commands(vec![Command::WarpCursor(Point { x: 300.0, y: 200.0 })], 6);
+    assert_eq!(fixture.state().pointer_location(), before);
+    assert!(popup_owns_keyboard(&fixture));
+}
