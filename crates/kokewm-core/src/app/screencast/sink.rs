@@ -32,7 +32,10 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use koke_geom::{Framebuffer, Rect, Scale120, Size};
-use koke_pipewire::{BufferId, BufferMemory, FrameMeta, Memory, StreamEvent, VideoFormat};
+use koke_pipewire::{
+    BufferId, BufferMemory, FrameMeta, Memory, StreamError, StreamEvent, StreamOffer, VideoFormat,
+    XRGB2101010,
+};
 use koke_render::EncodeDamage;
 use koke_resource::census::{Census, Tracked};
 use koke_time::MonoTime;
@@ -59,6 +62,9 @@ const RING: usize = 4;
 pub(super) struct CastSink {
     pub(super) id: SinkId,
     stream: Box<dyn CastStream>,
+    offer: StreamOffer,
+    /// A renderer refusal applies only to this output mode on this device.
+    hdr_refused: bool,
     cursor: CursorMode,
     /// The transform of the frames asked for from now on, as PipeWire numbers it
     /// (wl_output's); each frame keeps the one it was asked for with.
@@ -176,6 +182,7 @@ pub(super) enum Ride {
 /// What [`CastSink::follow`] found.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(super) struct Followed {
+    pub(super) hdr_refused: bool,
     /// The riding frame was drawn at this time.
     pub(super) drawn: Option<MonoTime>,
     /// The riding frame found nothing new to draw.
@@ -192,6 +199,7 @@ impl CastSink {
     pub(super) fn new(
         id: SinkId,
         stream: Box<dyn CastStream>,
+        offer: StreamOffer,
         cursor: CursorMode,
         transform: u32,
         census: &Census,
@@ -199,6 +207,8 @@ impl CastSink {
         Self {
             id,
             stream,
+            offer,
+            hdr_refused: false,
             cursor,
             transform,
             format: None,
@@ -319,6 +329,65 @@ impl CastSink {
         &mut *self.stream
     }
 
+    pub(super) fn offer(&self) -> &StreamOffer {
+        &self.offer
+    }
+
+    pub(super) fn hdr_changed(&mut self, offer: &StreamOffer) -> bool {
+        if !offer.offers_hdr() {
+            self.hdr_refused = false;
+        }
+        self.offer.offers_hdr() != (offer.offers_hdr() && !self.hdr_refused)
+    }
+
+    /// An SDR consumer keeps its negotiated rate. A refused XR30 mode can recover.
+    pub(super) fn follows_refresh(&self) -> bool {
+        self.hdr() || self.hdr_refused
+    }
+
+    pub(super) fn set_offer(&mut self, mut offer: StreamOffer) -> Result<(), StreamError> {
+        if (offer.width, offer.height, offer.max_fps)
+            != (self.offer.width, self.offer.height, self.offer.max_fps)
+        {
+            self.hdr_refused = false;
+        }
+        if self.hdr_refused {
+            offer.formats.retain(|f| f.fourcc != XRGB2101010);
+        }
+        if self.format.is_some_and(|f| {
+            f.width != offer.width
+                || f.height != offer.height
+                || (f.fourcc == XRGB2101010 && !offer.offers_hdr())
+        }) {
+            self.retire_format();
+        }
+        self.stream.set_offer(offer.clone())?;
+        self.offer = offer;
+        Ok(())
+    }
+
+    pub(super) fn refuse_hdr(&mut self) -> Result<(), StreamError> {
+        self.hdr_refused = true;
+        self.set_offer(self.offer.clone())
+    }
+
+    fn hdr(&self) -> bool {
+        self.format.is_some_and(|f| f.fourcc == XRGB2101010)
+    }
+
+    fn retire_format(&mut self) {
+        self.format = None;
+        self.riding = None;
+        self.drawn.clear();
+        self.buffers.clear();
+        self.fresh.clear();
+        self.reset_ring();
+        self.image = CaptureImageKey::new();
+        self.last = None;
+        self.last_tone = None;
+        self.forget_cursor_image();
+    }
+
     /// The transform of the frames asked for from now on (the app tells it as each frame
     /// rides, the source's then: W8-R1#1).
     pub(super) fn set_transform(&mut self, transform: u32) {
@@ -332,9 +401,27 @@ impl CastSink {
             match event {
                 StreamEvent::Ready { node } => news.push(CastNews::Ready(node)),
                 StreamEvent::Format(format) => {
+                    if self.format != Some(format) {
+                        self.retire_format();
+                    }
+                    if format.fourcc == XRGB2101010 {
+                        if !self.offer.offers_hdr()
+                            || (format.width, format.height)
+                                != (self.offer.width, self.offer.height)
+                        {
+                            continue;
+                        }
+                        if format.memory != Memory::Memfd {
+                            if let Err(e) = self.refuse_hdr() {
+                                news.push(CastNews::Ended(e.to_string()));
+                            }
+                            continue;
+                        }
+                    }
                     self.format = Some(format);
                     news.push(CastNews::Format(format));
                 }
+                StreamEvent::FormatLost => self.retire_format(),
                 StreamEvent::Added { id, memory } => self.added(id, memory),
                 StreamEvent::Free(id) => {
                     self.freed(id);
@@ -509,6 +596,7 @@ impl CastSink {
                     followed.unchanged = true;
                 }
                 Receipt::Answered(CaptureOutcome::Refused) => {
+                    followed.hdr_refused = self.hdr();
                     let riding = self.riding.take().expect("a riding frame");
                     self.ring.returned(riding.lease, None);
                     tracing::debug!("the renderer cannot draw into a cast's buffer");
@@ -516,6 +604,14 @@ impl CastSink {
                 }
                 Receipt::Answered(CaptureOutcome::Drawn(drawn)) => {
                     let riding = self.riding.take().expect("a riding frame");
+                    // The applied color can leave PQ before the display reports the change.
+                    if self.hdr() && drawn.tone.is_none() {
+                        self.ring.returned(riding.lease, None);
+                        self.forget(riding.buffer);
+                        self.last = None;
+                        followed.again = true;
+                        return followed;
+                    }
                     let size = self.size();
                     self.drawn.push_back(Drawn {
                         lease: riding.lease,
@@ -530,7 +626,9 @@ impl CastSink {
                 }
             }
         }
-        while let Some(first) = self.drawn.front_mut() {
+        while !followed.hdr_refused
+            && let Some(first) = self.drawn.front_mut()
+        {
             match first.drawn.delivery.poll() {
                 Poll::Pending => break,
                 Poll::Ready(Ok(())) => {
@@ -558,6 +656,7 @@ impl CastSink {
     /// abandoned and their buffers free again; every buffer is drawn whole on the new
     /// device, and the stream offers its formats again. Returns whether a frame ended.
     pub(super) fn device_lost(&mut self) -> bool {
+        self.hdr_refused = false;
         let mut ended = false;
         if let Some(riding) = self.riding.take() {
             self.fresh.push_back(riding.buffer);
@@ -681,6 +780,14 @@ fn destination(
     .ok()?;
     let fourcc = Fourcc::try_from(format.fourcc).ok()?;
     let stride = memory.planes.first()?.stride;
+    if memory.memory != format.memory
+        || (format.fourcc == XRGB2101010
+            && (memory.planes.len() != 1
+                || memory.planes[0].offset != 0
+                || stride != format.width.checked_mul(4)?))
+    {
+        return None;
+    }
     let bytes = u64::from(stride) * u64::from(format.height);
     let dest = match memory.memory {
         Memory::Memfd => {

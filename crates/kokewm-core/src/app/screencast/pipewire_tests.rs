@@ -166,7 +166,13 @@ struct CastRead {
 /// the output shows something new; the cursor's image is drawn once. Checks what every
 /// cast checks: the monitor's parameters, the frames in sequence without a gap and filling
 /// their buffers, the session's end and the census.
-fn cast_to_a_reader(test: &str, mut fixture: Fixture, cursor_mode: u32, cursor: bool) -> CastRead {
+fn cast_to_a_reader(
+    test: &str,
+    mut fixture: Fixture,
+    cursor_mode: u32,
+    cursor: bool,
+    fourcc: u32,
+) -> CastRead {
     let sandbox = sandbox(test);
     let bus = PrivateBus::start(&sandbox, BusKind::Session, &[]).expect("a bus");
     let pipewire = PrivatePipeWire::start(&sandbox).expect("a PipeWire");
@@ -213,7 +219,7 @@ fn cast_to_a_reader(test: &str, mut fixture: Fixture, cursor_mode: u32, cursor: 
         height: 800,
         max_fps: 60,
         formats: vec![FormatOffer {
-            fourcc: XRGB8888,
+            fourcc,
             modifiers: Vec::new(),
         }],
         cursor,
@@ -226,6 +232,7 @@ fn cast_to_a_reader(test: &str, mut fixture: Fixture, cursor_mode: u32, cursor: 
     let client = portal_backend(address, cursor_mode, reports_tx, stop);
 
     let mut drawer = FakeCaptureDrawer::new();
+    drawer.set_hdr(fixture.state().config().capture.pipewire_hdr);
     let mut images = FakeCaptureDrawer::new();
     let id = fixture.output_id();
     let start = MonotonicClock.now();
@@ -271,7 +278,11 @@ fn cast_to_a_reader(test: &str, mut fixture: Fixture, cursor_mode: u32, cursor: 
             reader.link(node).expect("a link");
             linked = true;
         }
-        frames.extend(reader.take_frames());
+        let received = reader.take_frames();
+        if !received.is_empty() {
+            assert_eq!(reader.format().unwrap().fourcc, fourcc);
+        }
+        frames.extend(received);
         if frames.len() >= FRAMES && !closed && fixture.census().count(SCREENCAST_CASTS) == 1 {
             let _ = stop_tx.send(());
         }
@@ -319,7 +330,7 @@ fn a_cast_streams_to_a_linked_consumer_without_gaps_on_a_private_pipewire() {
         )
         .unwrap(),
     );
-    let read = cast_to_a_reader("p5", fixture, 1, true);
+    let read = cast_to_a_reader("p5", fixture, 1, true, XRGB8888);
     let pts: Vec<i64> = read
         .frames
         .iter()
@@ -352,7 +363,7 @@ fn a_metadata_cast_tells_the_consumer_the_cursor_on_a_private_pipewire() {
         .state_mut()
         .use_cursor_images(Box::new(FakeCursorTheme::with(&["default"])), 24);
     fixture.pointer_at(100.0, 50.0);
-    let read = cast_to_a_reader("p5-cursor", fixture, 2, true);
+    let read = cast_to_a_reader("p5-cursor", fixture, 2, true, XRGB8888);
     let first = read.frames[0].cursor.clone().expect("a cursor's metadata");
     let Some(ReadBitmap {
         format,
@@ -425,4 +436,20 @@ fn a_pipewire_connection_and_its_stream_close_cleanly() {
     connection.dispatch().expect("a dispatch");
     drop(connection);
     assert!(pipewire.devices().expect("its descriptors").is_empty());
+}
+
+#[test]
+fn hdr_monitor_negotiates_pq_or_legacy_sdr_on_a_private_pipewire() {
+    for (name, format) in [("pq", koke_pipewire::XRGB2101010), ("legacy", XRGB8888)] {
+        let mut fixture = Fixture::new().unwrap();
+        let id = fixture.output_id();
+        fixture
+            .state_mut()
+            .use_config(crate::config::parse("[capture]\npipewire_hdr = true").unwrap());
+        fixture
+            .state_mut()
+            .output_color_presented(id, koke_color::ImageDescription::windows_bt2100());
+        fixture.state_mut().probe_hdr_casts(|_| true);
+        cast_to_a_reader(name, fixture, 1, false, format);
+    }
 }

@@ -9,6 +9,7 @@
 
 mod captured;
 mod embed;
+mod hdr;
 mod image;
 
 use std::thread;

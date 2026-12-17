@@ -1231,3 +1231,65 @@ fn the_glass_table_is_the_scene_s_at_the_render_epoch() {
         "a replaced scene gives another"
     );
 }
+
+#[test]
+fn same_size_pq_changes_force_full_damage_for_all_xr30_capture_points() {
+    use crate::capture::CaptureHistory;
+    use crate::vk_smithay::coverage;
+    use koke_render::EncodeDamage;
+    use koke_render::history::SceneContents;
+
+    let mut state = state();
+    let mut renderer = RecordingRenderer::new();
+    state.set_color(&pq_color(), state.color_epoch().next());
+    steady(&mut state, &mut renderer);
+    let mut changes = CaptureHistory::new();
+    let OutputColor::Hdr10 { mut display, .. } = pq_color() else {
+        unreachable!();
+    };
+
+    for (white, peak, plan_changed) in [(160., 1107.1, true), (160., 1200., false)] {
+        let older_buffer = changes.now();
+        changes.push(EncodeDamage::Partial(vec![
+            Rect::from_edges(0, 0, 2, 2).unwrap(),
+        ]));
+        let image = changes.now();
+        changes.push(EncodeDamage::Partial(vec![
+            Rect::from_edges(2, 2, 4, 4).unwrap(),
+        ]));
+        let latest = changes.now();
+        let invalidations = state.scene_mut().invalidations();
+        display.peak = Nits::new(peak).unwrap();
+        let color = OutputColor::Hdr10 {
+            reference_white: Nits::new(white).unwrap(),
+            display,
+        };
+        let old = *state.encode();
+        state.set_color(&color, state.color_epoch().next());
+        assert_eq!(state.scene_mut().invalidations(), invalidations + 1);
+        assert_eq!(old != *state.encode(), plan_changed);
+        let (id, damage) = present(&mut state, &mut renderer, &SceneSnapshot::default()).unwrap();
+        assert_eq!(damage, full());
+        let clears: Vec<_> = renderer
+            .frames()
+            .last()
+            .unwrap()
+            .ops
+            .iter()
+            .flat_map(|op| match op {
+                RecordedOp::Clear { at, .. } => at.as_slice(),
+                _ => &[],
+            })
+            .map(|r| {
+                Rect::from_edges(r.loc.x, r.loc.y, r.loc.x + r.size.w, r.loc.y + r.size.h).unwrap()
+            })
+            .collect();
+        let encode =
+            coverage::check(&clears, state.scene_mut().size(), SceneContents::Unknown).unwrap();
+        changes.push(encode);
+        for point in [older_buffer, image, latest] {
+            assert_eq!(changes.since(Some(point)), EncodeDamage::Full);
+        }
+        release(&mut state, id);
+    }
+}

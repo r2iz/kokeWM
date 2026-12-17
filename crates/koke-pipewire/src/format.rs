@@ -3,7 +3,8 @@
 //! the formats as DRM fourcc codes with their modifiers in kokeWM's order of preference,
 //! turned into PipeWire's format parameters, and the format the consumer picked read back.
 //!
-//! - Each format with modifiers is offered as dmabufs first, its modifier left to the
+//! - An opt-in PQ stream first offers XR30 as a linear memfd with mandatory colorimetry.
+//!   Each SDR format with modifiers is offered as dmabufs first, its modifier left to the
 //!   producer (`DONT_FIXATE`, the order kept: 4_TILED and LINEAR before the compressed
 //!   ones), then every format again as memfd buffers without a modifier, the path every
 //!   consumer takes.
@@ -31,8 +32,30 @@ pub const ABGR8888: u32 = fourcc(*b"AB24");
 /// DRM's XBGR8888 (`XB24`): PipeWire's RGBx.
 pub const XBGR8888: u32 = fourcc(*b"XB24");
 
-/// The four 8-bit formats a stream can carry, as DRM codes and PipeWire's names.
-const FORMATS: [(u32, SpaFormat); 4] = [
+/// DRM XR30, carried exclusively as full-range PQ RGB with BT.2020 primaries.
+pub const XRGB2101010: u32 = fourcc(*b"XR30");
+
+const PQ_RGB: [(u32, u32); 4] = [
+    (
+        spa::sys::SPA_FORMAT_VIDEO_colorRange,
+        spa::sys::SPA_VIDEO_COLOR_RANGE_0_255,
+    ),
+    (
+        spa::sys::SPA_FORMAT_VIDEO_colorMatrix,
+        spa::sys::SPA_VIDEO_COLOR_MATRIX_RGB,
+    ),
+    (
+        spa::sys::SPA_FORMAT_VIDEO_transferFunction,
+        spa::sys::SPA_VIDEO_TRANSFER_SMPTE2084,
+    ),
+    (
+        spa::sys::SPA_FORMAT_VIDEO_colorPrimaries,
+        spa::sys::SPA_VIDEO_COLOR_PRIMARIES_BT2020,
+    ),
+];
+
+const FORMATS: [(u32, SpaFormat); 5] = [
+    (XRGB2101010, SpaFormat::xRGB_210LE),
     (ARGB8888, SpaFormat::BGRA),
     (XRGB8888, SpaFormat::BGRx),
     (ABGR8888, SpaFormat::RGBA),
@@ -69,14 +92,21 @@ pub struct StreamOffer {
     pub height: u32,
     /// The most frames a second the source shows (its refresh, rounded up).
     pub max_fps: u32,
-    /// The formats, most wanted first. Each is offered as dmabufs (with its modifiers, when
-    /// the stream can allocate them) and as memfd buffers.
+    /// The formats, most wanted first. XR30 is memfd only. SDR formats also offer
+    /// dmabufs with their listed modifiers when the stream can allocate them.
     pub formats: Vec<FormatOffer>,
     /// The frames tell the cursor as metadata ([`CursorMeta`](crate::CursorMeta)), for a
     /// consumer that draws it itself; their pixels show none, but for a frame whose
     /// producer drew the cursor into them and tells it as the
     /// [transparent](crate::CursorBitmap::transparent) image.
     pub cursor: bool,
+}
+
+impl StreamOffer {
+    /// Whether the offer includes a full-range BT.2020 PQ stream.
+    pub fn offers_hdr(&self) -> bool {
+        self.formats.iter().any(|f| f.fourcc == XRGB2101010)
+    }
 }
 
 /// Where a buffer's pixels are.
@@ -128,17 +158,19 @@ fn drm_format(format: SpaFormat) -> Option<u32> {
     FORMATS.iter().find(|(_, f)| *f == format).map(|(c, _)| *c)
 }
 
-/// The `EnumFormat` parameters of `offer`: each format with modifiers as dmabufs (when
-/// `dmabuf`), its modifier left to the producer, then each format as memfd buffers. A
-/// format a stream does not carry is left out.
+/// An explicit HDR offer precedes the ordinary SDR dmabuf and memfd offers.
 pub(crate) fn enum_formats(offer: &StreamOffer, dmabuf: bool) -> Vec<Vec<u8>> {
     let carried = || {
         offer
             .formats
             .iter()
+            .filter(|f| f.fourcc != XRGB2101010)
             .filter_map(|f| Some((f, spa_format(f.fourcc)?)))
     };
     let mut pods = Vec::new();
+    if offer.offers_hdr() {
+        pods.push(format_pod(offer, SpaFormat::xRGB_210LE, None));
+    }
     if dmabuf {
         for (f, spa) in carried().filter(|(f, _)| !f.modifiers.is_empty()) {
             pods.push(format_pod(
@@ -177,26 +209,10 @@ enum Modifiers<'a> {
 /// size (`offer`'s by default).
 #[cfg(feature = "testing")]
 pub(crate) fn consumer_formats(offer: &StreamOffer, dmabuf: bool) -> Vec<Vec<u8>> {
-    let mut pods = Vec::new();
-    let carried = || {
-        offer
-            .formats
-            .iter()
-            .filter_map(|f| Some((f, spa_format(f.fourcc)?)))
-    };
-    if dmabuf {
-        for (f, spa) in carried().filter(|(f, _)| !f.modifiers.is_empty()) {
-            pods.push(format_pod(
-                offer,
-                spa,
-                Some(Modifiers::Choice(&f.modifiers)),
-            ));
-        }
-    }
-    for (_, spa) in carried() {
-        pods.push(format_pod(offer, spa, None));
-    }
-    pods.into_iter().map(any_size).collect()
+    enum_formats(offer, dmabuf)
+        .into_iter()
+        .map(any_size)
+        .collect()
 }
 
 /// The format `pod` with its size a choice of any size (its own by default).
@@ -245,6 +261,13 @@ fn format_pod(offer: &StreamOffer, format: SpaFormat, modifiers: Option<Modifier
             Value::Id(Id(format.as_raw())),
         ),
     ];
+    if format == SpaFormat::xRGB_210LE {
+        properties.extend(PQ_RGB.map(|(key, value)| Property {
+            key,
+            flags: PropertyFlags::MANDATORY,
+            value: Value::Id(Id(value)),
+        }));
+    }
     match modifiers {
         Some(Modifiers::Choice(list)) => {
             let values: Vec<i64> = list.iter().map(|m| *m as i64).collect();
@@ -392,6 +415,26 @@ pub(crate) fn meta_params(cursor: bool) -> Vec<Vec<u8>> {
     params
 }
 
+/// Only a rejection of the current XR30 offer warrants withdrawing HDR.
+pub(crate) fn requests_hdr(pod: &[u8], offer: &StreamOffer) -> bool {
+    let Ok((_, Value::Object(object))) =
+        spa::pod::deserialize::PodDeserializer::deserialize_any_from(pod)
+    else {
+        return false;
+    };
+    let property = |key: FormatProperties| {
+        object
+            .properties
+            .iter()
+            .find(|p| p.key == key.as_raw())
+            .map(|p| &p.value)
+    };
+    property(FormatProperties::VideoFormat).and_then(id_value)
+        == Some(SpaFormat::xRGB_210LE.as_raw())
+        && property(FormatProperties::VideoSize).and_then(rectangle)
+            == Some((offer.width, offer.height))
+}
+
 /// What the consumer's format `pod` (a `Format` parameter) asks for; `None` for one this
 /// stream did not offer or cannot read.
 pub(crate) fn negotiated(pod: &[u8]) -> Option<Negotiated> {
@@ -425,8 +468,51 @@ pub(crate) fn negotiated(pod: &[u8]) -> Option<Negotiated> {
         }
     }
     let (width, height) = size?;
+    let fourcc = fourcc?;
+    if fourcc == XRGB2101010 {
+        if modifiers.is_some() {
+            return None;
+        }
+        let media = [
+            (
+                FormatProperties::MediaType.as_raw(),
+                MediaType::Video.as_raw(),
+            ),
+            (
+                FormatProperties::MediaSubtype.as_raw(),
+                MediaSubtype::Raw.as_raw(),
+            ),
+            (
+                FormatProperties::VideoFormat.as_raw(),
+                SpaFormat::xRGB_210LE.as_raw(),
+            ),
+        ];
+        for (key, expected) in media.into_iter().chain(PQ_RGB) {
+            let mut values = object.properties.iter().filter(|p| p.key == key);
+            let value = match &values.next()?.value {
+                Value::Id(id) | Value::Choice(ChoiceValue::Id(Choice(_, ChoiceEnum::None(id)))) => {
+                    id.0
+                }
+                _ => return None,
+            };
+            if value != expected || values.next().is_some() {
+                return None;
+            }
+        }
+    } else if object.properties.iter().any(|p| {
+        p.key == spa::sys::SPA_FORMAT_VIDEO_transferFunction
+            && matches!(
+                id_value(&p.value),
+                Some(
+                    spa::sys::SPA_VIDEO_TRANSFER_SMPTE2084
+                        | spa::sys::SPA_VIDEO_TRANSFER_ARIB_STD_B67
+                )
+            )
+    }) {
+        return None;
+    }
     let format = VideoFormat {
-        fourcc: fourcc?,
+        fourcc,
         width,
         height,
         max_fps: max_fps.unwrap_or((0, 1)),
@@ -550,6 +636,80 @@ mod tests {
 
     fn property(object: &Object, key: FormatProperties) -> Option<&Property> {
         object.properties.iter().find(|p| p.key == key.as_raw())
+    }
+
+    #[test]
+    fn hdr_requires_full_range_rgb_pq_bt2020_and_preserves_legacy_pods() {
+        let mut hdr = offer();
+        hdr.formats.insert(
+            0,
+            FormatOffer {
+                fourcc: XRGB2101010,
+                modifiers: vec![],
+            },
+        );
+        let pods = enum_formats(&hdr, true);
+        assert_eq!(&pods[1..], enum_formats(&offer(), true));
+        let pod = object(&pods[0]);
+        assert_eq!(spa_format(XRGB2101010), Some(SpaFormat::xRGB_210LE));
+        assert!(matches!(
+            negotiated(&pods[0]),
+            Some(Negotiated::Fixed(VideoFormat {
+                fourcc: XRGB2101010,
+                memory: Memory::Memfd,
+                ..
+            }))
+        ));
+        for (key, expected) in [
+            (
+                spa::sys::SPA_FORMAT_VIDEO_colorRange,
+                spa::sys::SPA_VIDEO_COLOR_RANGE_0_255,
+            ),
+            (
+                spa::sys::SPA_FORMAT_VIDEO_colorMatrix,
+                spa::sys::SPA_VIDEO_COLOR_MATRIX_RGB,
+            ),
+            (
+                spa::sys::SPA_FORMAT_VIDEO_transferFunction,
+                spa::sys::SPA_VIDEO_TRANSFER_SMPTE2084,
+            ),
+            (
+                spa::sys::SPA_FORMAT_VIDEO_colorPrimaries,
+                spa::sys::SPA_VIDEO_COLOR_PRIMARIES_BT2020,
+            ),
+        ] {
+            let mut broken = pod.clone();
+            let p = broken.properties.iter_mut().find(|p| p.key == key).unwrap();
+            assert_eq!(p.value, Value::Id(Id(expected)));
+            assert!(p.flags.contains(PropertyFlags::MANDATORY));
+            p.value = Value::Id(Id(0));
+            assert_eq!(negotiated(&serialize(broken.clone())), None);
+            broken.properties.retain(|p| p.key != key);
+            assert_eq!(negotiated(&serialize(broken)), None);
+        }
+        let mut sdr = object(pods.last().unwrap());
+        sdr.properties.push(Property::new(
+            spa::sys::SPA_FORMAT_VIDEO_transferFunction,
+            Value::Id(Id(spa::sys::SPA_VIDEO_TRANSFER_SMPTE2084)),
+        ));
+        assert_eq!(negotiated(&serialize(sdr)), None, "no PQ on 8-bit buffers");
+        let mut ambiguous = pod;
+        let transfer = ambiguous
+            .properties
+            .iter_mut()
+            .find(|p| p.key == spa::sys::SPA_FORMAT_VIDEO_transferFunction)
+            .unwrap();
+        transfer.value = Value::Choice(ChoiceValue::Id(Choice(
+            ChoiceFlags::empty(),
+            ChoiceEnum::Enum {
+                default: Id(spa::sys::SPA_VIDEO_TRANSFER_SMPTE2084),
+                alternatives: vec![
+                    Id(spa::sys::SPA_VIDEO_TRANSFER_SMPTE2084),
+                    Id(spa::sys::SPA_VIDEO_TRANSFER_GAMMA22),
+                ],
+            },
+        )));
+        assert_eq!(negotiated(&serialize(ambiguous)), None);
     }
 
     /// The DRM codes are PipeWire's little-endian names: XRGB8888 is BGRx in memory.

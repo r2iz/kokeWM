@@ -307,7 +307,7 @@ impl Frame for VkFrame<'_, '_> {
         let plans = capture::plan(changes, &riding, size);
         // An HDR output's scene holds values beyond SDR white.
         let hdr = self.encode.pq().is_some();
-        let targets = capture::targets(&riding, &plans, self.recorder.cursor(), hdr);
+        let targets = capture::targets(&riding, &plans, self.recorder.cursor(), Some(self.encode));
         let mut encoded = match self.recorder.finish_with(encode, &self.encode, &targets) {
             Ok(encoded) => encoded,
             Err(e) => {

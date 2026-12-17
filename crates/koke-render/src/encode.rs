@@ -15,7 +15,7 @@ use koke_gpu::{FormatTable, Fourcc, HostReadback, Image, Input, RenderFence, Tar
 use crate::frame::EncodeDamage;
 use crate::scene::{EncodeFormat, RenderTarget};
 
-/// An 8-bit image the compositor encodes a capture into and reads back to host memory (the
+/// A packed RGB image the compositor encodes a capture into and reads back to host memory (the
 /// shm path of a capture, ADR-010 decision 12; census category CaptureBuffer). Cheap to
 /// clone: the clones are the same image.
 #[derive(Clone, Debug)]
@@ -143,7 +143,7 @@ pub struct EncodeTarget<'a> {
     pub dest: EncodeDest<'a>,
     /// What it writes; the rest of the target keeps its contents.
     pub damage: EncodeDamage,
-    /// How: a capture of an HDR output is clipped with the SDR plan (ADR-010 decision 8),
+    /// An HDR stream uses the output's PQ plan. An SDR capture is clipped (ADR-010 decision 8),
     /// or tone mapped with `OutputColor::SdrToneMapped`'s while it shows HDR content
     /// (ADR-029 decision 25; SDR white then drops to 243 at 8 bits).
     pub color: EncodePlan,

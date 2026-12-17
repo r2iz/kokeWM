@@ -54,13 +54,14 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::time::Duration;
 
+use koke_color::{NamedPrimaries, Tf};
 use koke_dbus::Answer;
 use koke_dbus::mutter::{CastId, CastRequest, CastSource, CastStarted, CursorMode as WireCursor};
-use koke_geom::{Scale120, Transform};
+use koke_geom::{Framebuffer, Scale120, Size, Transform};
 use koke_gpu::DrmNodeId;
 use koke_pipewire::{
     ABGR8888, ARGB8888, CURSOR_SIZE_MAX, Debounce, FormatOffer, PipeWireRemote, StreamOffer,
-    XBGR8888, XRGB8888,
+    XBGR8888, XRGB8888, XRGB2101010,
 };
 use koke_resource::census::{Census, Tracked};
 use koke_time::{Clock as _, MonoTime};
@@ -76,6 +77,7 @@ use super::census_keys::SCREENCAST_CASTS;
 use super::env_import::SessionKind;
 use crate::capture::{CursorMode, Due, Pacing, SinkId};
 use crate::elements::scene::CaptureContent;
+use crate::input::OutputId;
 use crate::output::capture::CaptureEncode;
 use crate::wm::WindowId;
 
@@ -99,9 +101,18 @@ pub(crate) struct Screencast {
     casts: Vec<Cast>,
     /// The device generation the casts draw on (a device loss starts the next).
     generation: u64,
+    /// Readback support for the current PQ modes, including failed probes.
+    hdr_sizes: Vec<(OutputId, Size<i32, Framebuffer>, bool)>,
     /// When the capture deadline last woke the loop.
     woken: Option<MonoTime>,
     census: Census,
+}
+
+/// A new stream can start in SDR while the output awaits its readback probe.
+/// An existing stream waits for the result before replacing its buffers.
+struct SourceOffer {
+    offer: StreamOffer,
+    awaiting_probe: bool,
 }
 
 /// One cast.
@@ -119,12 +130,9 @@ struct Cast {
     answer: Option<Answer<CastStarted>>,
     /// When its stream's node first came: a window cast is a share of its window from then.
     ready: Option<MonoTime>,
-    /// The size the stream offers.
-    offered: (u32, u32),
-    /// The source's size when the casts last followed it.
+    /// The source's size and refresh last seen by the debounce timer.
     seen: (u32, u32),
-    /// The source's refresh, as the stream offers it.
-    fps: u32,
+    seen_fps: u32,
     debounce: Debounce,
     _tracked: Tracked,
     /// Counts a window cast among the captured toplevels (`app::capture`'s `captured`).
@@ -147,6 +155,7 @@ impl Screencast {
             streams: None,
             casts: Vec::new(),
             generation: 0,
+            hdr_sizes: Vec::new(),
             woken: None,
             census: census.clone(),
         }
@@ -202,6 +211,34 @@ fn spa_transform(transform: Transform) -> u32 {
 }
 
 impl State {
+    fn pq_monitor(&self, id: OutputId) -> bool {
+        self.output_color_description(id)
+            .is_some_and(|description| {
+                description.tf() == Tf::St2084Pq
+                    && description.named_primaries() == Some(NamedPrimaries::Bt2020)
+            })
+    }
+
+    pub(super) fn probe_hdr_casts(&mut self, supports: impl Fn(Size<i32, Framebuffer>) -> bool) {
+        if !self.config().capture.pipewire_hdr {
+            self.screencast.hdr_sizes.clear();
+            return;
+        }
+        let modes: Vec<_> = self
+            .outputs
+            .iter()
+            .filter(|(id, _)| self.pq_monitor(*id))
+            .filter_map(|(id, _)| Some((id, self.source_size(SourceKey::Output(id), None)?)))
+            .collect();
+        let sizes = &mut self.screencast.hdr_sizes;
+        sizes.retain(|&(id, size, _)| modes.contains(&(id, size)));
+        for (id, size) in modes {
+            if !sizes.iter().any(|&(cached, _, _)| cached == id) {
+                sizes.push((id, size, supports(size)));
+            }
+        }
+    }
+
     /// Serves the screen casts with `streams` from now on (the app's PipeWire, or a test's
     /// fakes).
     pub(crate) fn serve_casts(&mut self, streams: Box<dyn CastStreams>) {
@@ -231,10 +268,13 @@ impl State {
             SourceKey::Output(_) => None,
             SourceKey::Toplevel(_) => self.source_scale(key),
         };
-        let Some((offer, fps)) = self.cast_offer(key, scale, cursor == CursorMode::Metadata) else {
+        let Some(SourceOffer { offer, .. }) =
+            self.cast_offer(key, scale, cursor == CursorMode::Metadata)
+        else {
             return;
         };
         let size = (offer.width, offer.height);
+        let seen_fps = offer.max_fps;
         let transform = self.cast_transform(key);
         let allocator = Box::new(CastAllocator::new(self.cast_gbm()));
         let Some(streams) = self.screencast.streams.as_mut() else {
@@ -242,7 +282,7 @@ impl State {
             return;
         };
         let name = format!("kokewm-screencast-{}", request.id.get());
-        let stream = match streams.open(&name, offer, allocator) {
+        let stream = match streams.open(&name, offer.clone(), allocator) {
             Ok(stream) => stream,
             Err(e) => {
                 tracing::warn!(%e, "the screen cast's stream cannot be made");
@@ -250,7 +290,8 @@ impl State {
             }
         };
         let now = self.clock.now();
-        let pacing = Pacing::Interval(interval((fps, 1)).unwrap_or(Duration::from_millis(16)));
+        let pacing =
+            Pacing::Interval(interval((offer.max_fps, 1)).unwrap_or(Duration::from_millis(16)));
         let sink_id = self
             .capture
             .scheduler_mut()
@@ -263,12 +304,11 @@ impl State {
             scale,
             offscreen: matches!(key, SourceKey::Toplevel(_)).then(OffscreenKey::new),
             asked: None,
-            sink: CastSink::new(sink_id, stream, cursor, transform, &census),
+            sink: CastSink::new(sink_id, stream, offer, cursor, transform, &census),
             answer: Some(answer),
             ready: None,
-            offered: size,
             seen: size,
-            fps,
+            seen_fps,
             debounce: Debounce::new(),
             _tracked: census.track(SCREENCAST_CASTS),
             _captured: captured,
@@ -455,7 +495,7 @@ impl State {
                     }
                     CastNews::Format(format) => {
                         let fps = interval(format.max_fps)
-                            .or_else(|| interval((cast.fps, 1)))
+                            .or_else(|| interval((cast.sink.offer().max_fps, 1)))
                             .unwrap_or(Duration::from_millis(16));
                         self.capture
                             .scheduler_mut()
@@ -519,8 +559,17 @@ impl State {
     /// whether a frame that was not drawn must ride again.
     pub(super) fn follow_casts(&mut self, now: MonoTime) -> bool {
         let mut again = false;
+        let mut failed = Vec::new();
         for cast in &mut self.screencast.casts {
             let followed = cast.sink.follow(now);
+            let offer = cast.sink.offer();
+            if followed.hdr_refused
+                && cast.seen == (offer.width, offer.height)
+                && cast.sink.refuse_hdr().is_err()
+            {
+                failed.push(cast.id);
+                continue;
+            }
             let scheduler = self.capture.scheduler_mut();
             if let Some(at) = followed.drawn {
                 scheduler.taken(cast.sink.id, at);
@@ -534,33 +583,53 @@ impl State {
             }
             again |= followed.again;
         }
+        for id in failed {
+            self.end_cast(id, "its SDR fallback was refused");
+        }
         again
     }
 
-    /// The casts follow their sources: one whose source went ends; one whose size changed
-    /// offers it once it stopped changing (their frames take the transform as they ride:
-    /// [`Self::ride_cast`]).
+    /// Changes to HDR availability apply immediately. Size and HDR refresh changes
+    /// share one debounce timer, while SDR streams keep their rate across outputs.
     pub(super) fn follow_cast_sources(&mut self, now: MonoTime) {
         let mut gone = Vec::new();
-        let mut changed = Vec::new();
-        for (index, cast) in self.screencast.casts.iter().enumerate() {
-            match self.cast_offer(cast.key, cast.scale, cast.sink.tells_cursor()) {
-                None => gone.push(cast.id),
-                Some((offer, _)) if (offer.width, offer.height) != cast.seen => {
-                    changed.push((index, (offer.width, offer.height)));
-                }
-                Some(_) => {}
-            }
-        }
-        for (index, size) in changed {
+        for index in 0..self.screencast.casts.len() {
+            let cast = &self.screencast.casts[index];
+            let Some(SourceOffer {
+                offer,
+                awaiting_probe,
+            }) = self.cast_offer(cast.key, cast.scale, cast.sink.tells_cursor())
+            else {
+                gone.push(cast.id);
+                continue;
+            };
+            let size = (offer.width, offer.height);
             let cast = &mut self.screencast.casts[index];
-            tracing::debug!(
-                cast = cast.id.get(),
-                ?size,
-                "a screen cast's source changed size"
-            );
-            cast.seen = size;
-            cast.debounce.changed(now);
+            let old = cast.sink.offer();
+            // A confirmed loss retires XR30 immediately, even during a resize.
+            if !awaiting_probe
+                && (size == (old.width, old.height) || !offer.offers_hdr())
+                && cast.sink.hdr_changed(&offer)
+            {
+                cast.seen = size;
+                cast.seen_fps = offer.max_fps;
+                cast.debounce = Debounce::new();
+                if cast.sink.set_offer(offer).is_err() {
+                    gone.push(cast.id);
+                }
+            } else if size != cast.seen
+                || (cast.sink.follows_refresh() && offer.max_fps != cast.seen_fps)
+            {
+                tracing::debug!(
+                    cast = cast.id.get(),
+                    ?size,
+                    fps = offer.max_fps,
+                    "a screen cast's source changed mode"
+                );
+                cast.seen = size;
+                cast.seen_fps = offer.max_fps;
+                cast.debounce.changed(now);
+            }
         }
         self.offer_due(now);
         for id in gone {
@@ -568,52 +637,52 @@ impl State {
         }
     }
 
-    /// Offers the new size of each cast whose source stopped changing. A cast whose stream
-    /// refuses it ends: its frames would wait for that size forever (G2-3).
+    /// Offers each settled mode once. A cast whose stream refuses it ends (G2-3).
     fn offer_due(&mut self, now: MonoTime) {
-        let due: Vec<usize> = self
-            .screencast
-            .casts
-            .iter_mut()
-            .enumerate()
-            .filter_map(|(i, c)| c.debounce.due(now).then_some(i))
-            .collect();
         let mut refused = Vec::new();
-        for index in due {
+        for index in 0..self.screencast.casts.len() {
             let cast = &self.screencast.casts[index];
-            let Some((offer, fps)) =
-                self.cast_offer(cast.key, cast.scale, cast.sink.tells_cursor())
+            if cast.debounce.deadline().is_none_or(|due| due > now) {
+                continue;
+            }
+            // The deadline can run before the renderer probes the new size.
+            let Some(SourceOffer {
+                offer,
+                awaiting_probe: false,
+            }) = self.cast_offer(cast.key, cast.scale, cast.sink.tells_cursor())
             else {
                 continue;
             };
             let cast = &mut self.screencast.casts[index];
+            cast.debounce = Debounce::new();
             let size = (offer.width, offer.height);
-            if size == cast.offered {
+            let old = cast.sink.offer();
+            if size == (old.width, old.height)
+                && (!cast.sink.follows_refresh() || offer.max_fps == old.max_fps)
+            {
+                // A format lost during debounce can resume XR30 at the same source rate.
+                cast.seen_fps = old.max_fps;
                 continue;
             }
-            match cast.sink.stream_mut().set_offer(offer) {
-                Ok(()) => {
-                    cast.offered = size;
-                    cast.fps = fps;
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        cast = cast.id.get(),
-                        %e,
-                        "a screen cast's new size is not offered"
-                    );
-                    refused.push(cast.id);
-                }
+            cast.seen_fps = offer.max_fps;
+            if let Err(e) = cast.sink.set_offer(offer) {
+                tracing::warn!(
+                    cast = cast.id.get(),
+                    %e,
+                    "a screen cast's new mode is not offered"
+                );
+                refused.push(cast.id);
             }
         }
         for id in refused {
-            self.end_cast(id, "its new size could not be offered");
+            self.end_cast(id, "its new mode could not be offered");
         }
     }
 
     /// The device was lost: the casts abandon the frames drawn on it and negotiate again.
     pub(super) fn casts_device_lost(&mut self) -> usize {
         self.screencast.generation += 1;
+        self.screencast.hdr_sizes.clear();
         self.screencast
             .casts
             .iter_mut()
@@ -793,7 +862,7 @@ impl State {
         key: SourceKey,
         scale: Option<Scale120>,
         cursor: bool,
-    ) -> Option<(StreamOffer, u32)> {
+    ) -> Option<SourceOffer> {
         let size = self.source_size(key, scale)?;
         let output = match key {
             SourceKey::Output(id) => Some(id),
@@ -808,7 +877,7 @@ impl State {
             .filter(|fps| *fps > 0)
             .unwrap_or(DEFAULT_FPS);
         let dma = self.capture.dmabuf_formats();
-        let formats = CAST_FORMATS
+        let mut formats: Vec<_> = CAST_FORMATS
             .iter()
             .map(|code| FormatOffer {
                 fourcc: *code,
@@ -818,16 +887,38 @@ impl State {
                     .unwrap_or_default(),
             })
             .collect();
-        Some((
-            StreamOffer {
+        let hdr = if self.config().capture.pipewire_hdr
+            && let SourceKey::Output(id) = key
+            && self.pq_monitor(id)
+        {
+            self.screencast
+                .hdr_sizes
+                .iter()
+                .find_map(|&(output, mode, supported)| {
+                    (output == id && mode == size).then_some(supported)
+                })
+        } else {
+            Some(false)
+        };
+        if hdr == Some(true) {
+            formats.insert(
+                0,
+                FormatOffer {
+                    fourcc: XRGB2101010,
+                    modifiers: Vec::new(),
+                },
+            );
+        }
+        Some(SourceOffer {
+            offer: StreamOffer {
                 width: u32::try_from(size.w()).ok()?,
                 height: u32::try_from(size.h()).ok()?,
                 max_fps: fps,
                 formats,
                 cursor,
             },
-            fps,
-        ))
+            awaiting_probe: hdr.is_none(),
+        })
     }
 
     /// The transform the frames of `key`'s source are told: the output's.
