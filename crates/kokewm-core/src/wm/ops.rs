@@ -17,6 +17,25 @@ pub(crate) enum WindowMode {
     Fullscreen,
 }
 
+/// The edges of a window that its client is told are tiled (xdg-shell's `tiled_*`): they
+/// touch a neighbour or the edge of the window's area.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TiledEdges {
+    pub(crate) left: bool,
+    pub(crate) right: bool,
+    pub(crate) top: bool,
+    pub(crate) bottom: bool,
+}
+
+impl TiledEdges {
+    pub(crate) const NONE: Self = Self {
+        left: false,
+        right: false,
+        top: false,
+        bottom: false,
+    };
+}
+
 /// One operation on the windows.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum WmOp {

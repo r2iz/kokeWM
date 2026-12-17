@@ -358,6 +358,7 @@ fn placed(x: f64, y: f64) -> Reply {
         decoration: DecorationMode::Client,
         open: None,
         group: None,
+        tiled: koke_policy::contract::TiledEdges::NONE,
     })
 }
 
@@ -1302,6 +1303,8 @@ mod tier5_overview_send;
 mod tier5_hover;
 // What a host of the fifth stage is told of a client's token: from a press (judgment-log 148).
 mod tier5_activation;
+// A new window's and a window's tiled edges, taken from the sixth stage alone.
+mod tier6_tiled;
 mod workspace;
 // The homes end to end with the C# default host (m7 dog2, J-8150).
 mod homes_csharp;

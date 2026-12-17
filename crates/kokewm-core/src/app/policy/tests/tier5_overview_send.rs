@@ -216,6 +216,7 @@ impl Desk {
                 decoration: DecorationMode::Client,
                 open: None,
                 group: None,
+                tiled: koke_policy::contract::TiledEdges::NONE,
             }),
         );
         let client = &mut self.client;

@@ -296,6 +296,44 @@ pub struct ResizeEdges {
     pub right: bool,
 }
 
+/// The edges of a window that touch a neighbour or the edge of its area (xdg-shell's
+/// `tiled_*` states): its client draws them without shadows or rounded corners, and takes the
+/// size it is configured with as it is. The default is none. Version 6.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TiledEdges {
+    /// The top edge.
+    pub top: bool,
+    /// The bottom edge.
+    pub bottom: bool,
+    /// The left edge.
+    pub left: bool,
+    /// The right edge.
+    pub right: bool,
+}
+
+impl TiledEdges {
+    /// No edge.
+    pub const NONE: Self = Self {
+        top: false,
+        bottom: false,
+        left: false,
+        right: false,
+    };
+
+    /// Every edge.
+    pub const ALL: Self = Self {
+        top: true,
+        bottom: true,
+        left: true,
+        right: true,
+    };
+
+    /// Whether no edge is tiled.
+    pub fn is_none(self) -> bool {
+        self == Self::NONE
+    }
+}
+
 /// What an interactive operation does.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum InteractiveKind {
@@ -715,6 +753,9 @@ pub struct ManageReply {
     pub open: Option<AnimationSpec>,
     /// Its group; `None`: the group its output shows. Version 2.
     pub group: Option<GroupId>,
+    /// The edges its initial configure says it is tiled at ([`Command::SetTiled`]).
+    /// Version 6.
+    pub tiled: TiledEdges,
 }
 
 /// The answer to a [`Request`].
@@ -916,6 +957,14 @@ pub enum Command {
     Overview(OverviewCommand),
     /// Move the pointer to a finite global logical point, clamped to the desktop. Version 6.
     WarpCursor(Point),
+    /// The edges a window is tiled at from its next configure, until the policy says others
+    /// (none in a maximize or fullscreen, a snap's while a move's drop snaps it). Version 6.
+    SetTiled {
+        /// The window.
+        id: PolicyWindowId,
+        /// Its edges.
+        edges: TiledEdges,
+    },
 }
 
 impl Command {
@@ -949,6 +998,7 @@ impl Command {
             Self::DeclareOverview(_) => "DeclareOverview",
             Self::Overview(_) => "OverviewCommand",
             Self::WarpCursor(_) => "WarpCursor",
+            Self::SetTiled { .. } => "SetTiled",
         }
     }
 
@@ -995,7 +1045,7 @@ impl Command {
             | Self::DeclareSimulation(_)
             | Self::SetSimulationRules(_)
             | Self::Overview(_) => 4,
-            Self::WarpCursor(_) => 6,
+            Self::WarpCursor(_) | Self::SetTiled { .. } => 6,
         }
     }
 }

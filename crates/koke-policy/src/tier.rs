@@ -3,7 +3,8 @@
 //! m4-stage2-freeze 5; m6-stage3-freeze 2; m7-stage4-freeze 2; m8-stage5-freeze 2): kokeWM
 //! makes every message in the shape of its latest version, and [`outgoing`] leaves out what the
 //! session's version does not have. kokeWM speaks versions 2 to 6 (k = 2, J-273: version 1's
-//! sessions are refused at the handshake), and stage 6 adds only a command from the policy.
+//! sessions are refused at the handshake), and stage 6 adds only what the policy sends (two
+//! commands and a field of a manage reply).
 //!
 //! | What | Version 2 | Version 3 | Version 4 | Versions 5 and 6 |
 //! |---|---|---|---|---|

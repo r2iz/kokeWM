@@ -7,7 +7,8 @@ namespace Koke.Policy.Sdk;
 /// again, a window in front is not raised again, and so on), so that kokeWM gets the least to do.
 /// A command kokeWM would refuse is not sent either: one on a window that is not in the world,
 /// or the focus to a window that is minimized or hidden. Close, CancelInteractive, Spawn and a finite WarpCursor ask
-/// for something to happen and are always sent.
+/// for something to happen and are always sent, and so is SetTiled on a window in the world (the
+/// world does not show the edges; kokeWM sends the client nothing when they do not change).
 /// </summary>
 /// <remarks>
 /// <see cref="World"/> follows the commands as far as each one says: the stack (as kokeWM keeps
@@ -157,6 +158,14 @@ public sealed class Changes
     /// <summary>Ends the move or resize of window <paramref name="id"/> that the user is making, where it is.</summary>
     public Changes CancelInteractive(WindowId id) =>
         Window(id) is null ? this : Add(new Command.CancelInteractive(id));
+
+    /// <summary>
+    /// Tells window <paramref name="id"/>'s client that it is tiled at <paramref name="edges"/>
+    /// (<see cref="Command.SetTiled"/>, stage 6). With a <see cref="Place(WindowId, Rect)"/> of
+    /// the window in the same changes, its client gets both in one configure.
+    /// </summary>
+    public Changes SetTiled(WindowId id, TiledEdges edges) =>
+        Window(id) is null ? this : Add(new Command.SetTiled(id, edges));
 
     /// <summary>The longest tag kokeWM keeps, in bytes of UTF-8.</summary>
     public const int MaxTag = 256;

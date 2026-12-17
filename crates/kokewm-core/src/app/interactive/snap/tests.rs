@@ -1172,6 +1172,68 @@ fn a_window_dropped_in_a_zone_snaps_to_its_part_and_back() {
     );
 }
 
+/// A window the policy tiled (`SetTiled`) is told the snap's edges while a drop snaps it,
+/// and the policy's again once the user moves it out: a move keeps the policy's edges.
+#[test]
+fn a_policy_tiled_window_snaps_and_gets_the_policys_edges_back() {
+    let (mut fixture, mut client, toplevel) =
+        window_at(Fixture::new().expect("a fixture"), false, (300.0, 300.0));
+    let id = only_window(&fixture);
+    let right = crate::wm::ops::TiledEdges {
+        right: true,
+        ..crate::wm::ops::TiledEdges::NONE
+    };
+    fixture.state_mut().apply_effect(Effect::Tiled(id, right));
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let (serial, _) = last_configure(&client, toplevel);
+    client.ack_configure(toplevel, serial).expect("acked");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(client.tiled(toplevel), [false, true, false, false]);
+    declare_zones(&mut fixture, vec![zone(4, SnapEdge::Left, half_left())]);
+
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (310.0, 310.0),
+        &[(250.0, 300.0), (200.0, 300.0)],
+    );
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(
+        client.tiled(toplevel),
+        [false, true, false, false],
+        "moving"
+    );
+    fixture.pointer_at(100.0, 300.0);
+    fixture.pointer_at(3.0, 400.0);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(last_configure(&client, toplevel).1.size, (640, 800));
+    assert_eq!(
+        client.tiled(toplevel),
+        [true, false, true, true],
+        "the snap's"
+    );
+    take_configure(&mut fixture, &mut client, toplevel);
+
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (320.0, 10.0),
+        &[(340.0, 30.0), (360.0, 60.0)],
+    );
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(last_configure(&client, toplevel).1.size, (64, 48));
+    assert_eq!(
+        client.tiled(toplevel),
+        [false, true, false, false],
+        "the policy's again"
+    );
+    take_configure(&mut fixture, &mut client, toplevel);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(fixture.state().windows().tiled(id), right);
+}
+
 /// ADR-022 decision 11: the policy's empty declaration snaps nowhere, not even at the top.
 #[test]
 fn no_zones_declared_snap_nowhere() {

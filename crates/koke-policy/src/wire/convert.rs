@@ -46,8 +46,8 @@ use crate::contract::{
     BindingFlags, BindingRefusal, CallbackId, ChangeReason, Command, DecorationMode, Event,
     FromPolicy, GroupSwitchCause, HeadIdentity, Hello, Home, HoverCause, InteractiveKind,
     ManageHints, ManageReply, OutputInfo, OwnerKind, Point, PolicyOutputId, PolicyWindowId, Rect,
-    RefusedBinding, Reply, Request, RequestKind, ResizeEdges, SessionEvent, Size, ToPolicy,
-    UiLimits, WindowAction, WindowInfo, WindowState, World,
+    RefusedBinding, Reply, Request, RequestKind, ResizeEdges, SessionEvent, Size, TiledEdges,
+    ToPolicy, UiLimits, WindowAction, WindowInfo, WindowState, World,
 };
 use animation::spec;
 
@@ -229,6 +229,40 @@ impl From<pb::ResizeEdges> for ResizeEdges {
             right,
         }
     }
+}
+
+impl From<pb::TiledEdges> for TiledEdges {
+    fn from(
+        pb::TiledEdges {
+            top,
+            bottom,
+            left,
+            right,
+        }: pb::TiledEdges,
+    ) -> Self {
+        Self {
+            top,
+            bottom,
+            left,
+            right,
+        }
+    }
+}
+
+/// `edges` as the wire has them: absent when none is tiled.
+fn tiled_edges(edges: TiledEdges) -> Option<pb::TiledEdges> {
+    let TiledEdges {
+        top,
+        bottom,
+        left,
+        right,
+    } = edges;
+    (!edges.is_none()).then_some(pb::TiledEdges {
+        top,
+        bottom,
+        left,
+        right,
+    })
 }
 
 impl From<ActivationToken> for pb::ActivationToken {
@@ -1023,6 +1057,7 @@ impl From<ManageReply> for pb::ManageReply {
             decoration,
             open,
             group,
+            tiled,
         }: ManageReply,
     ) -> Self {
         Self {
@@ -1034,6 +1069,7 @@ impl From<ManageReply> for pb::ManageReply {
             decoration: pb::DecorationMode::from(decoration) as i32,
             open: open.map(Into::into),
             group: group.map(Into::into),
+            tiled: tiled_edges(tiled),
         }
     }
 }
@@ -1051,6 +1087,7 @@ impl TryFrom<pb::ManageReply> for ManageReply {
             decoration,
             open,
             group,
+            tiled,
         }: pb::ManageReply,
     ) -> Result<Self, WireError> {
         Ok(Self {
@@ -1062,6 +1099,7 @@ impl TryFrom<pb::ManageReply> for ManageReply {
             decoration: decoration_mode(decoration, "ManageReply.decoration")?,
             open: spec(open)?,
             group: group.map(Into::into),
+            tiled: tiled.map(Into::into).unwrap_or_default(),
         })
     }
 }
@@ -1282,6 +1320,10 @@ impl From<Command> for pb::Command {
                 command::Kind::DeclareOverview((*overview).into())
             }
             Command::WarpCursor(at) => command::Kind::WarpCursor(at.into()),
+            Command::SetTiled { id, edges } => command::Kind::SetTiled(pb::SetTiled {
+                id: Some(id.into()),
+                edges: tiled_edges(edges),
+            }),
             Command::Overview(answer) => command::Kind::Overview(answer.into()),
         };
         Self { kind: Some(kind) }
@@ -1376,6 +1418,10 @@ impl TryFrom<pb::Command> for Command {
                 Self::DeclareOverview(Box::new(overview.try_into()?))
             }
             command::Kind::WarpCursor(at) => Self::WarpCursor(at.into()),
+            command::Kind::SetTiled(pb::SetTiled { id, edges }) => Self::SetTiled {
+                id: required(id, "SetTiled.id")?.into(),
+                edges: edges.map(Into::into).unwrap_or_default(),
+            },
             command::Kind::Overview(answer) => Self::Overview(answer.try_into()?),
         })
     }
@@ -1488,5 +1534,43 @@ impl TryFrom<pb::FromPolicy> for FromPolicy {
             from_policy::Msg::DeclareImage(image) => Self::DeclareImage(image.into()),
             from_policy::Msg::DeclareShader(shader) => Self::DeclareShader(shader.into()),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pb;
+    use crate::contract::{Command, PolicyWindowId, TiledEdges};
+
+    /// Absent edges and a message of no edge both read as none, and none is sent absent.
+    #[test]
+    fn absent_tiled_edges_are_none() {
+        let id = Some(pb::PolicyWindowId {
+            index: 3,
+            generation: 1,
+        });
+        for edges in [None, Some(pb::TiledEdges::default())] {
+            let wire = pb::Command {
+                kind: Some(pb::command::Kind::SetTiled(pb::SetTiled { id, edges })),
+            };
+            let command = Command::try_from(wire).unwrap();
+            assert_eq!(
+                command,
+                Command::SetTiled {
+                    id: PolicyWindowId {
+                        index: 3,
+                        generation: 1
+                    },
+                    edges: TiledEdges::NONE,
+                }
+            );
+            assert_eq!(
+                pb::Command::from(command).kind,
+                Some(pb::command::Kind::SetTiled(pb::SetTiled {
+                    id,
+                    edges: None
+                }))
+            );
+        }
     }
 }

@@ -713,6 +713,7 @@ fn a_fullscreen_request_the_policy_maps_normal_keeps_the_policys_place() {
             decoration: Mode::Client,
             open: TransitionChoice::Configured,
             group: None,
+            tiled: crate::wm::ops::TiledEdges::NONE,
         },
     );
 

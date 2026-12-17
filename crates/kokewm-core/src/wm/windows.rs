@@ -36,7 +36,7 @@ use super::arrivals::{Arrival, ArrivalTicket, Arrivals};
 use super::focus::Focus;
 use super::groups::{GroupId, GroupSpec, Groups, OutputSlot};
 use super::home::Home;
-use super::ops::{WindowMode, WmOp};
+use super::ops::{TiledEdges, WindowMode, WmOp};
 use super::stack::Stack;
 use super::{WindowId, WindowRegistry};
 use crate::input::OutputId;
@@ -147,6 +147,8 @@ struct Managed {
     /// A move's drop snapped it to a part of an output (a zone that does not maximize): a
     /// move takes it back to its own size, as from a maximize.
     snapped: bool,
+    /// The edges the policy says it is tiled at (its `SetTiled`).
+    tiled: TiledEdges,
 }
 
 struct Entry<P> {
@@ -224,6 +226,7 @@ impl<P> Windows<P> {
                 tag: String::new(),
                 group: None,
                 snapped: false,
+                tiled: TiledEdges::NONE,
             },
         })
     }
@@ -623,6 +626,19 @@ impl<P> Windows<P> {
     /// it since).
     pub(crate) fn is_snapped(&self, id: WindowId) -> bool {
         self.managed(id).is_ok_and(|managed| managed.snapped)
+    }
+
+    /// Notes the edges the policy says window `id` is tiled at.
+    pub(crate) fn set_tiled(&mut self, id: WindowId, edges: TiledEdges) {
+        if let Ok(managed) = self.managed_mut(id) {
+            managed.tiled = edges;
+        }
+    }
+
+    /// The edges the policy says window `id` is tiled at (none for a window it never said).
+    pub(crate) fn tiled(&self, id: WindowId) -> TiledEdges {
+        self.managed(id)
+            .map_or(TiledEdges::NONE, |managed| managed.tiled)
     }
 
     /// Window `id`'s group, if it has one.

@@ -6,7 +6,7 @@
 // alone fails to compile there), and the C# SDK is generated from it.
 //
 // Versions (ADR-022): one package, grown by adding. A version is a tier of features
-// (1: M2, 2: M4, 3: M6, 4: M7, 5: M8, 6: cursor warping); each addition belongs to one, and a side sends only
+// (1: M2, 2: M4, 3: M6, 4: M7, 5: M8, 6: cursor warping and tiled edges); each addition belongs to one, and a side sends only
 // what the version the session chose has. Nothing is removed: a field no longer sent is
 // deprecated.
 //
@@ -28,7 +28,8 @@
 // (m7-stage4-freeze 1.1). Version 5 (M8) adds fields and values to messages of versions 1, 3
 // and 4 (ActivationToken.from_press, the fifth amendment, among them), five messages, one enum
 // and one event (PointerHover, the fourth amendment; m8-stage5-freeze 1.1–1.3), no command or
-// request. Version 6 adds only Command.warp_cursor.
+// request. Version 6 adds Command.warp_cursor and Command.set_tiled, ManageReply.tiled, and the
+// messages SetTiled and TiledEdges.
 
 syntax = "proto3";
 
@@ -585,6 +586,9 @@ message ManageReply {
   AnimationSpec open = 7;
   // The window's group. Absent: the group its output shows. Version 2.
   GroupId group = 8;
+  // The edges its initial configure says it is tiled at, as SetTiled says. Absent: none.
+  // Version 6.
+  TiledEdges tiled = 9;
 }
 
 message ActivateGroupReply {
@@ -646,6 +650,27 @@ message Place {
   Rect rect = 2;
   // Absent: not specified (at once by default). Version 2.
   AnimationSpec transition = 3;
+}
+
+// The edges of a window that touch a neighbour or the edge of its area (xdg_toplevel's
+// tiled_* states): its client draws them without shadows or rounded corners, and takes
+// the size it is configured with as it is. Version 6.
+message TiledEdges {
+  bool top = 1;
+  bool bottom = 2;
+  bool left = 3;
+  bool right = 4;
+}
+
+// The edges window `id` is tiled at from its next configure, until the policy says others.
+// In a maximize or fullscreen it is told none, and while a move's drop snaps it the snap's;
+// it is told these again when it leaves them. A configure goes out (at the end of the batch,
+// or with the batch's place or size state of the window) only when what it is told changes.
+// Version 6.
+message SetTiled {
+  PolicyWindowId id = 1;
+  // Absent: none.
+  TiledEdges edges = 2;
 }
 
 message SetVisible {
@@ -974,6 +999,8 @@ message Command {
     // or outputs, during session lock, grabs, pointer-owning modes and active constraints.
     // A change of the window under the pointer is reported as SCENE.
     Point warp_cursor = 25;
+    // The edges a window is tiled at. Version 6.
+    SetTiled set_tiled = 26;
     // One slot of the UI, whole (a declaration). Version 3.
     UiDeclare ui_declare = 100;
     // Changes to one slot's tree, or to one window's. Version 3.
@@ -1591,7 +1618,8 @@ enum UiStateAtom {
   UI_STATE_ATOM_MAXIMIZED = 4;
   // A fullscreen window still draws no decoration (m6-plan 3.30).
   UI_STATE_ATOM_FULLSCREEN = 5;
-  // The edges a snap zone's result touches (xdg tiled_*).
+  // The edges the window is tiled at (xdg tiled_*): a snap zone's result touches them, or
+  // the policy said them (SetTiled, ManageReply.tiled; version 6).
   UI_STATE_ATOM_SNAPPED_LEFT = 6;
   UI_STATE_ATOM_SNAPPED_RIGHT = 7;
   UI_STATE_ATOM_SNAPPED_TOP = 8;

@@ -497,7 +497,8 @@ impl State {
     }
 
     /// Places new window `id` as the policy decided, before its initial configure: where it
-    /// maps, the size and state the configure asks for, and whether it takes the focus.
+    /// maps, the size, state and tiled edges the configure asks for, and whether it takes
+    /// the focus.
     /// Who decorates it is the policy's choice when its client states no wish.
     pub(super) fn place_new(&mut self, id: WindowId, placement: Placement) {
         let Placement {
@@ -508,6 +509,7 @@ impl State {
             decoration,
             open,
             group,
+            tiled,
         } = placement;
         self.transitions.choose(TransitionTarget::Open(id), open);
         let rect = at_size(
@@ -520,6 +522,8 @@ impl State {
         if group.is_some() {
             let _known = self.windows.apply(WmOp::SetGroup(id, group));
         }
+        // Its initial configure tells them, with its mode (`app::arrange`).
+        self.windows.set_tiled(id, tiled);
         self.choose_decoration(id, decoration);
         self.show_on_outputs(id);
         let Some(record) = self.windows.get(id) else {
@@ -573,6 +577,7 @@ impl State {
                     .choose(TransitionTarget::Resize(id), choice);
             }
             Effect::WarpCursor(at) => batch.warp_cursor(at),
+            Effect::Tiled(id, edges) => self.set_tiled(id, edges, batch),
             Effect::OverviewAnswer(answer) => self.overview_answer(answer),
         }
     }

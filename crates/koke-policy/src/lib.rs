@@ -79,6 +79,7 @@ mod tests {
                     decoration: DecorationMode::Client,
                     open: None,
                     group: None,
+                    tiled: crate::contract::TiledEdges::NONE,
                 }),
                 RequestKind::Binding { .. } => Reply::Commands(Vec::new()),
                 RequestKind::Activate { .. } => Reply::Allow(true),

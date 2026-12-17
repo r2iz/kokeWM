@@ -818,6 +818,7 @@ fn place_at_origin(
             decoration: DecorationMode::Server,
             open: None,
             group: None,
+            tiled: koke_policy::contract::TiledEdges::NONE,
         }),
         along: Vec::new(),
     }));

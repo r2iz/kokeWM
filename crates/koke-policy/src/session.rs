@@ -14,7 +14,7 @@ use koke_time::MonoTime;
 use crate::contract::{Answer, Hello, Request, RequestKind, ToPolicy, World};
 
 /// The versions of the contract this kokeWM speaks (ADR-022 decision 4's table: stage 6 adds
-/// cursor warping and retains versions 2 to 5, k = 2: a host of the first stage alone is refused, J-273;
+/// cursor warping and tiled edges and retains versions 2 to 5, k = 2: a host of the first stage alone is refused, J-273;
 /// m8-stage5-freeze 2). A session of version 5 has its parts (text shadows, live cursors, the
 /// overview's sends) checked here; the app draws the text shadows, plays and draws the live
 /// cursors and applies the sends (m8-plan 3).

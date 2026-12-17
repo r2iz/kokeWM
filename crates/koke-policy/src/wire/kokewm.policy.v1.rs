@@ -593,6 +593,10 @@ pub struct ManageReply {
     /// The window's group. Absent: the group its output shows. Version 2.
     #[prost(message, optional, tag = "8")]
     pub group: ::core::option::Option<GroupId>,
+    /// The edges its initial configure says it is tiled at, as SetTiled says. Absent: none.
+    /// Version 6.
+    #[prost(message, optional, tag = "9")]
+    pub tiled: ::core::option::Option<TiledEdges>,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct ActivateGroupReply {
@@ -695,6 +699,33 @@ pub struct Place {
     /// Absent: not specified (at once by default). Version 2.
     #[prost(message, optional, tag = "3")]
     pub transition: ::core::option::Option<AnimationSpec>,
+}
+/// The edges of a window that touch a neighbour or the edge of its area (xdg_toplevel's
+/// tiled_* states): its client draws them without shadows or rounded corners, and takes
+/// the size it is configured with as it is. Version 6.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TiledEdges {
+    #[prost(bool, tag = "1")]
+    pub top: bool,
+    #[prost(bool, tag = "2")]
+    pub bottom: bool,
+    #[prost(bool, tag = "3")]
+    pub left: bool,
+    #[prost(bool, tag = "4")]
+    pub right: bool,
+}
+/// The edges window `id` is tiled at from its next configure, until the policy says others.
+/// In a maximize or fullscreen it is told none, and while a move's drop snaps it the snap's;
+/// it is told these again when it leaves them. A configure goes out (at the end of the batch,
+/// or with the batch's place or size state of the window) only when what it is told changes.
+/// Version 6.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct SetTiled {
+    #[prost(message, optional, tag = "1")]
+    pub id: ::core::option::Option<PolicyWindowId>,
+    /// Absent: none.
+    #[prost(message, optional, tag = "2")]
+    pub edges: ::core::option::Option<TiledEdges>,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct SetVisible {
@@ -1014,7 +1045,7 @@ pub struct DeclareSnapZones {
 pub struct Command {
     #[prost(
         oneof = "command::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 100, 101"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 100, 101"
     )]
     pub kind: ::core::option::Option<command::Kind>,
 }
@@ -1091,6 +1122,9 @@ pub mod command {
         /// A change of the window under the pointer is reported as SCENE.
         #[prost(message, tag = "25")]
         WarpCursor(super::Point),
+        /// The edges a window is tiled at. Version 6.
+        #[prost(message, tag = "26")]
+        SetTiled(super::SetTiled),
         /// One slot of the UI, whole (a declaration). Version 3.
         #[prost(message, tag = "100")]
         UiDeclare(super::UiDeclare),
@@ -4188,7 +4222,8 @@ pub enum UiStateAtom {
     Maximized = 4,
     /// A fullscreen window still draws no decoration (m6-plan 3.30).
     Fullscreen = 5,
-    /// The edges a snap zone's result touches (xdg tiled_*).
+    /// The edges the window is tiled at (xdg tiled_*): a snap zone's result touches them, or
+    /// the policy said them (SetTiled, ManageReply.tiled; version 6).
     SnappedLeft = 6,
     SnappedRight = 7,
     SnappedTop = 8,

@@ -1720,14 +1720,20 @@ impl State {
     /// have: a host of the first stage sends neither commands along an answer nor a new
     /// window's opening or group (ADR-022 decision 2; CP-M4-2 K4-6), and one of the second
     /// or third no transition that names a declared effect (version 4's `user_effect`; its
-    /// built-in effect stands in). Each kind is warned of once; the rest of the answer
-    /// applies.
+    /// built-in effect stands in), and one below the sixth no new window's tiled edges. Each
+    /// kind is warned of once; the rest of the answer applies.
     fn within_version(
         &mut self,
         mut reply: Reply,
         mut along: Vec<Command>,
         version: u32,
     ) -> (Reply, Vec<Command>) {
+        if version < 6
+            && let Reply::Manage(manage) = &mut reply
+            && !std::mem::take(&mut manage.tiled).is_none()
+        {
+            self.warn_not_in_version("ManageReply.tiled", 6, version);
+        }
         if version >= 4 {
             return (reply, along);
         }

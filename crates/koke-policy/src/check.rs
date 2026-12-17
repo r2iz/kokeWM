@@ -9,6 +9,7 @@
 //! | `Place` | as above; its rectangle is not finite, or not wider and taller than 0 | its size is at most [`MAX_EXTENT`]; it is moved to keep [`REACH`] on an output |
 //! | a manage reply | its position or size is not finite, or the size not above 0 | as `Place`; without a size, it keeps [`REACH`] × [`REACH`] at its corner on an output |
 //! | `WarpCursor` | either coordinate is not finite | the compositor clamps to the desktop when applying the batch |
+//! | `SetTiled` | as a command on a window | |
 //! | `Spawn` | no program, an empty program, or a NUL byte in an argument | |
 //! | `SetBindings` | a binding without keys, or two bindings of the same keys | |
 //! | `SetTag` | as a command on a window; a tag over [`MAX_TAG`] bytes | |
@@ -300,7 +301,8 @@ pub fn command(command: Command, world: &World) -> Result<Checked<Command>, Reje
         | Command::Lower { id }
         | Command::SetVisible { id, .. }
         | Command::Close { id }
-        | Command::CancelInteractive { id } => {
+        | Command::CancelInteractive { id }
+        | Command::SetTiled { id, .. } => {
             known(id, world)?;
             command
         }
@@ -564,7 +566,7 @@ mod tests {
     use crate::contract::{
         BindingAction, BindingDecl, BindingFlags, CallbackId, Command, DecorationMode,
         HeadIdentity, ManageReply, OutputInfo, OwnerKind, Point, PolicyOutputId, PolicyWindowId,
-        Rect, Size, WindowAction, WindowInfo, WindowState, World,
+        Rect, Size, TiledEdges, WindowAction, WindowInfo, WindowState, World,
     };
 
     const KNOWN: PolicyWindowId = PolicyWindowId {
@@ -666,7 +668,25 @@ mod tests {
             decoration: DecorationMode::Client,
             open: None,
             group: None,
+            tiled: TiledEdges::NONE,
         }
+    }
+
+    #[test]
+    fn set_tiled_requires_stage_six() {
+        let set = Command::SetTiled {
+            id: KNOWN,
+            edges: TiledEdges::ALL,
+        };
+        assert_eq!(set.name(), "SetTiled");
+        assert_eq!(
+            super::version(&set, 5),
+            Err(Rejected::NotInVersion {
+                needs: 6,
+                chosen: 5
+            })
+        );
+        assert_eq!(super::version(&set, 6), Ok(()));
     }
 
     #[test]
@@ -723,6 +743,13 @@ mod tests {
                     id,
                     rect: rect(10.0, 10.0, 50.0, 50.0),
                     transition: None,
+                },
+                Command::SetTiled {
+                    id,
+                    edges: TiledEdges {
+                        left: true,
+                        ..TiledEdges::NONE
+                    },
                 },
             ]
         };
@@ -1177,6 +1204,7 @@ mod tests {
         let fine = ManageReply {
             open: Some(spec(Effect::Fade)),
             group: Some(GroupId(1)),
+            tiled: TiledEdges::ALL,
             ..reply(100.0, 100.0, None)
         };
         assert_eq!(manage(fine.clone(), &w).map(Checked::into_inner), Ok(fine));

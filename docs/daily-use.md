@@ -842,6 +842,26 @@ if (output.ActiveGroup != target)
 
 移動だけでキーボードのフォーカスは変わらない。下の窓が変われば `HoverCause.Scene` で知らせる。これに応じてまた移すと往復しかねないので、キーの処理でだけ移す。既定のポリシーの動きは変わらない。
 
+## タイルのポリシーで窓に「タイルされている」と伝える(段 6)
+
+SDK 6 の `Changes.SetTiled` で、窓のクライアントに xdg-shell のタイルの辺(`tiled_*`)を伝えられる。GTK、Qt、Electron などは伝えた辺の影や角の丸みを外し、与えた大きさをそのまま取る。Sway のように出力の使える範囲を左右に分けて並べるなら、置き場と一緒に辺を足す。
+
+```csharp
+var u = output.Usable;
+var half = u.Width / 2;
+changes.SetTiled(left.Id, TiledEdges.All).Place(left.Id, new Rect(u.X, u.Y, half, u.Height))
+       .SetTiled(right.Id, TiledEdges.All).Place(right.Id, new Rect(u.X + half, u.Y, u.Width - half, u.Height));
+// 浮かせる窓は辺を外す。
+changes.SetTiled(floating.Id, TiledEdges.None);
+```
+
+画面の端だけを辺にするなら `new TiledEdges(Top: true, Bottom: true, Left: true, Right: false)` のように書く。新しい窓は `Reply.Manage` の `Tiled` で、最初の configure から伝えられる(`new Reply.Manage(x, y, size, WindowState.Normal, true, DecorationMode.Client) { Tiled = TiledEdges.All }`)。
+
+- 同じ `Changes` の `SetTiled` と `Place` は、順によらず 1 つの configure で届く。辺が前と同じなら何も送らない。`SetTiled` は世界にある窓には毎回送られる(世界は辺を持たない)。
+- 辺はポリシーが別の辺を言うまで窓に残る。最大化と全画面の間は伝えず、戻るとまた伝える。スナップの区域に落とした間はスナップの辺になり、ドラッグで外すとポリシーの辺に戻る。ユーザーの移動や大きさ変えでは変わらないので、窓を浮かせるならポリシーが `TiledEdges.None` を送る。
+- kokeWM の装飾の状態 `SnappedLeft` などもこの辺を映すので、スナップした窓と同じ見た目になる。
+- 段 5 以下の接続では送られない(ホストが外して一度警告する)。既定のポリシーの動きは変わらない。
+
 ## ポインタの下の窓の知らせ(フォーカスがマウスに従う)(M8 の普段使い、2026-12-05)
 
 この版から、kokeWM は段 5 のポリシーに **ポインタの下の窓** を知らせる(事象 `PointerHover`、SDK の `Event.PointerHover`。judgment-log 147 章)。ポリシーはそれで、Sway の `focus_follows_mouse` のようにフォーカスをマウスに従わせられる。**既定のポリシーはクリックでフォーカスのまま**で、何も書かなければ見え方は変わらない。

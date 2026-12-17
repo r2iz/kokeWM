@@ -1004,3 +1004,32 @@ fn the_stage_six_warp_matches_the_sdk_frame() {
     );
     assert_eq!(frame(msg), bytes);
 }
+
+#[test]
+fn the_stage_six_tiled_edges_match_the_sdk_frame() {
+    let bytes = include_bytes!("../../../proto/kokewm/policy/v1/testdata/tier6/set-tiled.frames");
+    let id = koke_policy::contract::PolicyWindowId {
+        index: 3,
+        generation: 1,
+    };
+    let msg = FromPolicy::Commands(vec![
+        Command::SetTiled {
+            id,
+            edges: koke_policy::contract::TiledEdges {
+                top: true,
+                bottom: true,
+                left: true,
+                right: false,
+            },
+        },
+        Command::SetTiled {
+            id,
+            edges: koke_policy::contract::TiledEdges::NONE,
+        },
+    ]);
+    assert_eq!(
+        decode_all::<FromPolicy>(bytes).unwrap(),
+        std::slice::from_ref(&msg)
+    );
+    assert_eq!(frame(msg), bytes);
+}

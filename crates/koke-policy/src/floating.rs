@@ -32,8 +32,8 @@ use crate::Policy;
 use crate::contract::{
     ActivateGroupReply, ActivationSource, BindingAction, BindingDecl, BindingFlags, CallbackId,
     Command, DecorationMode, Event, GridCell, ManageHints, ManageReply, OutputInfo, Point,
-    PolicyWindowId, Rect, Reply, Request, RequestKind, Size, WindowAction, WindowInfo, WindowState,
-    World,
+    PolicyWindowId, Rect, Reply, Request, RequestKind, Size, TiledEdges, WindowAction, WindowInfo,
+    WindowState, World,
 };
 use crate::{groups, tier};
 
@@ -240,6 +240,7 @@ fn place_new(world: &World, hints: &ManageHints, pointer: Option<Point>) -> Mana
         decoration: DecorationMode::Client,
         open: None,
         group: None,
+        tiled: TiledEdges::NONE,
     }
 }
 
@@ -449,7 +450,7 @@ mod tests {
         ActivateGroupReply, ActivationSource, ActivationToken, BindingAction, BindingFlags,
         CallbackId, Command, DecorationMode, Event, FullscreenAction, GridCell, GroupDecl, GroupId,
         GroupSwitchCause, HeadIdentity, Home, ManageHints, ManageReply, OutputInfo, OwnerKind,
-        Point, PolicyOutputId, PolicyWindowId, Rect, Reply, Request, RequestKind, Size,
+        Point, PolicyOutputId, PolicyWindowId, Rect, Reply, Request, RequestKind, Size, TiledEdges,
         ToplevelAction, ToplevelRequest, WindowAction, WindowInfo, WindowState, World,
     };
 
@@ -595,7 +596,8 @@ mod tests {
                 focus: true,
                 decoration: DecorationMode::Client,
                 open: None,
-                group: None
+                group: None,
+                tiled: TiledEdges::NONE
             },
             "below the panel; the client chooses the size; it takes the focus"
         );

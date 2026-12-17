@@ -159,6 +159,12 @@ public abstract record Reply
 
         /// <summary>Its group (stage 2); null: the group its output shows.</summary>
         public GroupId? Group { get; init; }
+
+        /// <summary>
+        /// The edges its initial configure says it is tiled at (stage 6; none by default), as
+        /// <see cref="Command.SetTiled"/> says them later.
+        /// </summary>
+        public TiledEdges Tiled { get; init; }
     }
 
     /// <summary>The commands a binding's callback runs.</summary>

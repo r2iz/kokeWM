@@ -948,28 +948,78 @@ fn the_fifth_stage_keeps_the_fourth() {
     }
 }
 
+/// One field of the shape the freeze keeps: a message (`type_name`), a bool, in a oneof or not.
+fn field(name: &str, type_name: Option<&str>, oneof: Option<&str>) -> FieldShape {
+    FieldShape {
+        name: name.into(),
+        kind: Some(if type_name.is_some() {
+            Type::Message
+        } else {
+            Type::Bool
+        }),
+        type_name: type_name.map_or_else(String::new, |t| format!(".kokewm.policy.v1.{t}")),
+        label: Some(Label::Optional),
+        oneof: oneof.map(Into::into),
+        proto3_optional: false,
+    }
+}
+
+/// Stage 6 adds to stage 5's record two commands (`warp_cursor`, `set_tiled`), one field of a
+/// manage reply (`tiled`) and two messages (`SetTiled`, `TiledEdges`), and nothing else.
 #[test]
-fn stage_six_adds_only_warp_cursor_to_stage_five() {
+fn stage_six_adds_only_its_commands_and_tiled_edges_to_stage_five() {
     let mut expected = frozen("tier5");
     let commands = expected
         .messages
         .get_mut("kokewm.policy.v1.Command")
         .unwrap();
+    for (number, name, message) in [(25, "warp_cursor", "Point"), (26, "set_tiled", "SetTiled")] {
+        let added = commands.insert(number, field(name, Some(message), Some("kind")));
+        assert!(added.is_none(), "{name}");
+    }
+    let manage = expected
+        .messages
+        .get_mut("kokewm.policy.v1.ManageReply")
+        .unwrap();
     assert!(
-        commands
-            .insert(
-                25,
-                FieldShape {
-                    name: "warp_cursor".into(),
-                    kind: Some(Type::Message),
-                    type_name: ".kokewm.policy.v1.Point".into(),
-                    label: Some(Label::Optional),
-                    oneof: Some("kind".into()),
-                    proto3_optional: false,
-                }
-            )
+        manage
+            .insert(9, field("tiled", Some("TiledEdges"), None))
             .is_none()
     );
+    let messages = [
+        (
+            "SetTiled",
+            vec![
+                (1, field("id", Some("PolicyWindowId"), None)),
+                (2, field("edges", Some("TiledEdges"), None)),
+            ],
+        ),
+        (
+            "TiledEdges",
+            vec![
+                (1, field("top", None, None)),
+                (2, field("bottom", None, None)),
+                (3, field("left", None, None)),
+                (4, field("right", None, None)),
+            ],
+        ),
+    ];
+    for (name, fields) in messages {
+        let name = format!("kokewm.policy.v1.{name}");
+        assert!(expected.reserved.insert(name.clone(), Vec::new()).is_none());
+        assert!(
+            expected
+                .reserved_names
+                .insert(name.clone(), Vec::new())
+                .is_none()
+        );
+        assert!(
+            expected
+                .messages
+                .insert(name, fields.into_iter().collect())
+                .is_none()
+        );
+    }
     assert_eq!(frozen("tier6"), expected);
     let dir = temporary();
     assert_eq!(compiled(Path::new(PROTO_ROOT), dir.path()), expected);
