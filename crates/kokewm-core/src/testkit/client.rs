@@ -582,6 +582,8 @@ struct Toplevel {
     tiled: [bool; 4],
     /// Every configure received, with its serial, in order.
     configures: Vec<(u32, ToplevelConfigure)>,
+    /// The tiled states of each of [`Self::configures`].
+    tiled_configures: Vec<[bool; 4]>,
     /// The compositor asked the toplevel to close.
     close_requested: bool,
     buffer: Option<ShmBuffer>,
@@ -742,6 +744,7 @@ impl TestClient {
             resizing: false,
             pending_tiled: [false; 4],
             tiled: [false; 4],
+            tiled_configures: Vec::new(),
             configures: Vec::new(),
             close_requested: false,
             buffer: None,
@@ -2479,6 +2482,7 @@ impl Dispatch<XdgSurface, usize> for Events {
             toplevel
                 .configures
                 .push((serial, toplevel.pending_configure));
+            toplevel.tiled_configures.push(toplevel.pending_tiled);
             let surface = toplevel.surface.clone();
             events.scales.configured(&surface);
         }

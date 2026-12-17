@@ -21,11 +21,14 @@
 //! be minimized go the way of the policy's commands, and the policy is told.
 //!
 //! The tiled edges a window's client is told (xdg-shell's `tiled_*`, [`State::retile`]):
-//! none in a maximize or fullscreen; a snap's while a move's drop snaps the window; else the
-//! policy's (`SetTiled`, a manage reply's), which the window keeps until the policy says
-//! others. A batch sets its windows' edges before its other operations: they go out with the
-//! configure of a place or a size mode of the same window, or in one of their own at the
-//! batch's end, and none when they do not change.
+//! none in a maximize or fullscreen; a snap's while a move's drop snaps the window (an unmap
+//! keeps them); else the policy's (`SetTiled`, a manage reply's), which the window keeps until
+//! the policy says others. A batch notes the policy's edges before its other operations and
+//! stages them only with a configure: they go out with the configure of a place or a size
+//! mode of the same window, or in one of their own at the batch's end (as do the policy's
+//! edges back when the batch ends a snap), and none when they do not change. A configure asks
+//! for the frame inside the decoration's insets of the edges it tells: a change of edges that
+//! changes the insets keeps the frame the window was asked for.
 
 use koke_geom::{GlobalLogical, Point, Rect, Size};
 use koke_policy::contract::AnimationTrigger;
@@ -67,8 +70,8 @@ pub(crate) struct Batch {
     arrivals: Vec<ArrivalTicket>,
     /// Applied once, without waiting for client configures.
     warp: Option<Point<f64, GlobalLogical>>,
-    /// Windows whose tiled edges the batch set: a configure goes out at its end for those
-    /// whose edges no configure of the batch told yet.
+    /// Windows whose tiled edges the batch set or ended a snap of: a configure goes out at
+    /// its end for those whose edges no configure of the batch told yet.
     retiled: Vec<WindowId>,
 }
 
@@ -126,6 +129,12 @@ impl Batch {
         self.held.push(op);
     }
 
+    /// Window `id`'s tiled edges go out at the batch's end, if none of its configures told
+    /// them before.
+    pub(super) fn retile(&mut self, id: WindowId) {
+        self.retiled.push(id);
+    }
+
     /// Only the last warp applies, after immediate window changes and before the hover look.
     pub(super) fn warp_cursor(&mut self, at: Point<f64, GlobalLogical>) {
         self.warp = Some(at);
@@ -169,7 +178,7 @@ impl State {
         let before = self.groups_before();
         let focus = self.one_hover_look(|state| {
             let mut batch = Batch::default();
-            // Tiled edges change only what the windows' next configures tell: set first,
+            // Tiled edges change only what the windows' next configures tell: noted first,
             // they go out with the batch's places and size modes of the same windows.
             let (tiles, rest): (Vec<_>, Vec<_>) = effects
                 .into_iter()
@@ -202,10 +211,11 @@ impl State {
             retiled,
         } = batch;
         for id in retiled {
+            self.retile(id, self.windows.mode(id).unwrap_or(WindowMode::Normal));
             if let Some(toplevel) = self.windows.get(id).and_then(|r| r.window().toplevel())
                 && toplevel.is_initial_configure_sent()
             {
-                // A tile changes no size: nothing waits for it.
+                // It keeps the frame it has: nothing waits for it.
                 let _sent = toplevel.send_pending_configure();
             }
         }
@@ -404,7 +414,7 @@ impl State {
     /// The size mode window `id` takes when `mode` is asked for: normal for a fullscreen
     /// window is the mode it leaves fullscreen to (`wm::Windows::after_fullscreen`), before its
     /// initial configure as after it (CXM2-3).
-    fn mode_taken(&self, id: WindowId, mode: WindowMode) -> WindowMode {
+    pub(super) fn mode_taken(&self, id: WindowId, mode: WindowMode) -> WindowMode {
         match (mode, self.windows.mode(id)) {
             (WindowMode::Normal, Some(WindowMode::Fullscreen)) => self
                 .windows
@@ -434,7 +444,6 @@ impl State {
             return;
         };
         self.windows.remember_restore(id, restore);
-        self.windows.set_snapped(id, true);
         let near = |a: f64, b: f64| (a - b).abs() < 0.5;
         let edges = TiledEdges {
             left: near(rect.left(), usable.left()),
@@ -442,7 +451,8 @@ impl State {
             top: near(rect.top(), usable.top()),
             bottom: near(rect.bottom(), usable.bottom()),
         };
-        toplevel.with_pending_state(|state| tile(&mut state.states, edges));
+        self.windows.set_snapped(id, Some(edges));
+        self.retile(id, WindowMode::Normal);
         self.batch_op(WmOp::Place(id, rect), batch);
         if toplevel.is_initial_configure_sent() {
             // The tiles go out even when the size stays.
@@ -460,7 +470,7 @@ impl State {
         let Some(toplevel) = window.toplevel().cloned() else {
             return;
         };
-        self.windows.set_snapped(id, false);
+        self.windows.set_snapped(id, None);
         self.retile(id, WindowMode::Normal);
         let restore = self.windows.take_restore(id);
         let size = restore
@@ -484,37 +494,67 @@ impl State {
 
     /// Window `id` is placed or sized by other means than its snap (the policy's command, a
     /// resize): it is no longer snapped, and tiled at the policy's edges from its next
-    /// configure (none unless the policy said some).
-    pub(super) fn forget_snapped(&mut self, id: WindowId) {
+    /// configure (none unless the policy said some). Returns whether it was snapped: a batch
+    /// that ends a snap tells the edges at its end if nothing else of it configures the
+    /// window.
+    pub(super) fn forget_snapped(&mut self, id: WindowId) -> bool {
         if !self.windows.is_snapped(id) {
-            return;
+            return false;
         }
-        self.windows.set_snapped(id, false);
+        self.windows.set_snapped(id, None);
         self.windows.forget_restore(id);
         let mode = self.windows.mode(id).unwrap_or(WindowMode::Normal);
         self.retile(id, mode);
+        true
     }
 
     /// The policy says window `id` is tiled at `edges` (a `SetTiled`) within `batch`: its
     /// client is told them as [`Self::retile`] says, with the batch's next configure of the
-    /// window or at the batch's end.
+    /// window that stages them (a place, a size mode) or at the batch's end. Nothing stages
+    /// them now: a resize the batch's maximize cancels does not tell them on the way.
     pub(super) fn set_tiled(&mut self, id: WindowId, edges: TiledEdges, batch: &mut Batch) {
         self.windows.set_tiled(id, edges);
-        let mode = self.windows.mode(id).unwrap_or(WindowMode::Normal);
-        self.retile(id, mode);
-        batch.retiled.push(id);
+        batch.retile(id);
     }
 
-    /// Sets the tiled edges window `id`'s next configure tells in size mode `mode`: none in a
-    /// maximize or fullscreen; else the policy's, but a snapped window keeps its snap's.
-    fn retile(&self, id: WindowId, mode: WindowMode) {
+    /// Stages the tiled edges window `id`'s next configure tells in size mode `mode`: none in
+    /// a maximize or fullscreen; else its snap's if it is snapped, the policy's if not. When
+    /// the decoration's insets of the edges are others, the size the configure asks for is of
+    /// the same frame inside the new insets (the frame asked for, else the one held or shown).
+    pub(super) fn retile(&self, id: WindowId, mode: WindowMode) {
+        let Some(window) = self.windows.get(id).map(|r| r.window().clone()) else {
+            return;
+        };
+        let Some(toplevel) = window.toplevel() else {
+            return;
+        };
         let edges = match mode {
-            WindowMode::Normal if self.windows.is_snapped(id) => return,
-            WindowMode::Normal => self.windows.tiled(id),
+            WindowMode::Normal => self
+                .windows
+                .snapped(id)
+                .unwrap_or_else(|| self.windows.tiled(id)),
             WindowMode::Maximized | WindowMode::Fullscreen => TiledEdges::NONE,
         };
-        if let Some(toplevel) = self.windows.get(id).and_then(|r| r.window().toplevel()) {
-            toplevel.with_pending_state(|state| tile(&mut state.states, edges));
+        if toplevel.with_pending_state(|state| tiled_at(&state.states)) == edges {
+            return;
+        }
+        let before = self.configured_insets(&window);
+        toplevel.with_pending_state(|state| tile(&mut state.states, edges));
+        if self.configured_insets(&window) == before {
+            return;
+        }
+        let (w, h) = before.extent();
+        // The frame the pending size asks for, else (its client chose its size) the one the
+        // window manager holds it to or it shows.
+        let frame = toplevel
+            .with_pending_state(|state| state.size)
+            .filter(|size| size.w > 0 && size.h > 0)
+            .and_then(|size| Size::new(f64::from(size.w) + w, f64::from(size.h) + h).ok())
+            .or_else(|| self.held_place(id).map(|place| place.size()))
+            .or_else(|| self.windows.is_mapped(id).then(|| self.frame_size(&window)));
+        if let Some(frame) = frame {
+            let inside = self.client_size(&window, frame);
+            toplevel.with_pending_state(|state| state.size = Some(inside));
         }
     }
 
@@ -886,12 +926,17 @@ impl State {
     }
 
     /// Asks the client of window `id` for the size inside a frame of `size` if its frame has
-    /// another. Returns the serial of the configure that asks, if one went out (none before
-    /// the initial configure).
+    /// another, or its next configure's decoration insets are others than those it shows (new
+    /// tiled edges). Returns the serial of the configure that asks, if one went out (none
+    /// before the initial configure).
     fn resize_to(&mut self, id: WindowId, size: Size<f64, GlobalLogical>) -> Option<Serial> {
         let record = self.windows.get(id)?;
         let toplevel = record.window().toplevel()?;
-        if self.frame_size(record.window()) == size || !toplevel.is_initial_configure_sent() {
+        let window = record.window();
+        if !toplevel.is_initial_configure_sent()
+            || (self.frame_size(window) == size
+                && self.configured_insets(window) == self.shown_insets(window))
+        {
             return None;
         }
         let inside = self.client_size(record.window(), size);
@@ -907,6 +952,16 @@ impl State {
     ) -> Option<Rect<f64, GlobalLogical>> {
         let output = output.or_else(|| self.output_of_window(id))?;
         Some(self.outputs.get(output)?.usable.to_f64())
+    }
+}
+
+/// The edges `states` tell the window is tiled at.
+fn tiled_at(states: &smithay::wayland::shell::xdg::ToplevelStateSet) -> TiledEdges {
+    TiledEdges {
+        left: states.contains(xdg_toplevel::State::TiledLeft),
+        right: states.contains(xdg_toplevel::State::TiledRight),
+        top: states.contains(xdg_toplevel::State::TiledTop),
+        bottom: states.contains(xdg_toplevel::State::TiledBottom),
     }
 }
 

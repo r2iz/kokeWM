@@ -144,9 +144,10 @@ struct Managed {
     /// The policy's tag, kept for the window's life whichever policy decides.
     tag: String,
     group: Option<GroupId>,
-    /// A move's drop snapped it to a part of an output (a zone that does not maximize): a
-    /// move takes it back to its own size, as from a maximize.
-    snapped: bool,
+    /// A move's drop snapped it to a part of an output (a zone that does not maximize), at
+    /// the edges of the output its part touches: a move takes it back to its own size, as
+    /// from a maximize.
+    snapped: Option<TiledEdges>,
     /// The edges the policy says it is tiled at (its `SetTiled`).
     tiled: TiledEdges,
 }
@@ -225,7 +226,7 @@ impl<P> Windows<P> {
                 going_back: None,
                 tag: String::new(),
                 group: None,
-                snapped: false,
+                snapped: None,
                 tiled: TiledEdges::NONE,
             },
         })
@@ -615,23 +616,35 @@ impl<P> Windows<P> {
         }
     }
 
-    /// Notes whether a move's drop snapped window `id` to a part of an output.
-    pub(crate) fn set_snapped(&mut self, id: WindowId, snapped: bool) {
-        if let Ok(managed) = self.managed_mut(id) {
+    /// Notes whether a move's drop snapped window `id` to a part of an output, and at which
+    /// of the output's edges (`None`: not snapped).
+    pub(crate) fn set_snapped(&mut self, id: WindowId, snapped: Option<TiledEdges>) {
+        if let Ok(managed) = self.managed_mut(id)
+            && managed.snapped != snapped
+        {
             managed.snapped = snapped;
+            self.bump();
         }
     }
 
     /// Whether a move's drop snapped window `id` to a part of an output (and nothing placed
     /// it since).
     pub(crate) fn is_snapped(&self, id: WindowId) -> bool {
-        self.managed(id).is_ok_and(|managed| managed.snapped)
+        self.snapped(id).is_some()
+    }
+
+    /// The output's edges window `id`'s snap touches, if it is snapped.
+    pub(crate) fn snapped(&self, id: WindowId) -> Option<TiledEdges> {
+        self.managed(id).ok()?.snapped
     }
 
     /// Notes the edges the policy says window `id` is tiled at.
     pub(crate) fn set_tiled(&mut self, id: WindowId, edges: TiledEdges) {
-        if let Ok(managed) = self.managed_mut(id) {
+        if let Ok(managed) = self.managed_mut(id)
+            && managed.tiled != edges
+        {
             managed.tiled = edges;
+            self.bump();
         }
     }
 

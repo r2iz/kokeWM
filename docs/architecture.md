@@ -2201,8 +2201,8 @@ kokewm-core 自身のテストは、self dev-dependency で `testkit` feature �
 ## ポリシーによるタイルの辺(契約の段 6、SDK API 6)
 
 - `Changes.SetTiled(id, TiledEdges)` が `Command.SetTiled` を組み(世界にある窓には毎回)、`Reply.Manage` の `Tiled` が新しい窓の辺を持つ。ホストの `WireMapping` が `Command.set_tiled` と `ManageReply.tiled` に写し(辺がなければ外す)、段 5 以下には `TierGate` がどちらも外す。kokeWM も古い接続からの `SetTiled` を版で断り、`within_version` が `ManageReply.tiled` を外す。
-- `app::policy::bridge` が `Effect::Tiled(id, wm::ops::TiledEdges)` と `Placement.tiled` に写す。辺は `wm::Windows` が窓ごとに持つ(`set_tiled`、`tiled`)。
-- `app::arrange` の `retile` だけが、クライアントの次の configure に乗せる `tiled_*` を決める: 最大化と全画面はなし、スナップした窓はスナップの辺のまま、ほかはポリシーの辺。`set_mode_on`、`forget_snapped`、`unsnap`、`set_tiled` がそれを呼び、`snap_to` はスナップの辺を書く。`apply_batch` は束の `Effect::Tiled` を先に当てるので、同じ窓の `Place` や大きさの状態の configure に乗る。乗らなかった窓には `commit_batch` が辺だけの configure を送り、待たない。`place_new` は辺を覚え、`change_mode` が最初の configure に乗せる。
+- `app::policy::bridge` が `Effect::Tiled(id, wm::ops::TiledEdges)` と `Placement.tiled` に写す。辺は `wm::Windows` が窓ごとに持つ(`set_tiled`、`tiled`)。スナップの辺も `wm::Windows` が持つ(`set_snapped(id, Option<TiledEdges>)`、`snapped`)。どちらも値が変わったときだけ `generation` を進める。
+- `app::arrange` の `retile` だけが、クライアントの次の configure に載せる `tiled_*` を決める: 最大化と全画面はなし、スナップした窓はスナップの辺、ほかはポリシーの辺。載せる辺で装飾の insets(`configured_insets`)が変わるときは、保留の大きさを、それを求めた枠のまま新しい insets の内側に直す(保留の大きさがなければ `held_place` か今の枠)。`set_mode_on`、`forget_snapped`、`unsnap`、`snap_to`、ポリシーの `Place`(`batch_effect`)、`commit_batch`、`place_new` がそれを呼ぶ。`set_tiled` は辺を覚えて束に印(`Batch::retile`)を付けるだけで、configure の状態には触らない(束の最大化が取り消す大きさ変えの configure に途中の辺が乗らない)。`apply_batch` は束の `Effect::Tiled` を先に当てるので、同じ窓の `Place` や大きさの状態の configure に辺が乗る。印の付いた窓(`SetTiled` と、スナップを終えた `Place` と `SetState`)には `commit_batch` が `retile` して辺だけの configure を送り、待たない。`resize_to` は枠が同じでも次の configure の insets が見えている insets と違えば configure を送り、`Place` はそれを待つ。
 - kokeWM の装飾の状態 `SnappedLeft` などは、`ui::drive` の `window_states` がクライアントの状態から読むので、ポリシーの辺も映す。
 
 ## policy(C# のポリシーのプロセス。M2 の W3、W4、W5、W6、W7。M3 の H1–H3)

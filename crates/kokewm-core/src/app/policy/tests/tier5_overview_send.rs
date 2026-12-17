@@ -726,7 +726,10 @@ fn a_snapped_window_dropped_keeps_its_place() {
     let mut d = Desk::new(1, 5, &[spec(900.0, 100.0, 1)], vec![expo(false)]);
     let id = d.id(0);
     // As a move's drop into a zone leaves it (`app::interactive`).
-    d.fixture().state_mut().windows.set_snapped(id, true);
+    d.fixture()
+        .state_mut()
+        .windows
+        .set_snapped(id, Some(crate::wm::ops::TiledEdges::NONE));
     d.open();
     let held = d.on_tile(0, 932.0, 124.0);
     let to = d.on_tile(1, 300.0, 400.0);

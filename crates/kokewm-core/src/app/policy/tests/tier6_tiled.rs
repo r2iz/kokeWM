@@ -1,12 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The tiled edges a host says: a manage reply's go out with the initial configure, and
 //! `SetTiled` applies, in a session of the sixth stage alone; below it, kokeWM leaves the
-//! reply's out and refuses the command.
+//! reply's out and refuses the command. A decoration whose insets follow the edges sizes the
+//! client inside the insets of the edges it is told.
 
-use koke_policy::contract::{Command, ManageReply, Reply, RequestKind, Size, TiledEdges};
+use koke_policy::contract::ui::{
+    UiAtom, UiContent, UiDecoration, UiInsets, UiInsetsCase, UiMask, UiNode, UiNodeId, UiSlotKind,
+    UiStateAtom, UiStateSpace,
+};
+use koke_policy::contract::{
+    Command, DecorationMode, ManageReply, PolicyWindowId, Rect, Reply, RequestKind, Size,
+    TiledEdges, UiDeclare, UiSlotId,
+};
 
 use super::{Hosted, placed};
+use crate::app::policy::bridge::policy_window;
 use crate::app::policy::remote::RemoteLimits;
+use crate::app::ui::test_support::node;
+use crate::testkit::client::{
+    ClientToplevel, DecorationMode as ClientDecoration, ShmContents, TestClient,
+};
 use crate::testkit::fixture::Fixture;
 
 const LEFT_COLUMN: TiledEdges = TiledEdges {
@@ -61,15 +74,21 @@ fn the_initial_configure_tells_a_stage_six_manage_replys_edges() {
 }
 
 #[test]
-fn a_stage_five_manage_reply_has_no_edges() {
-    let (tiled, size, _) = initial_configure(5);
-    assert_eq!(tiled, [false; 4]);
-    assert_eq!(size, (640, 800), "the rest of the reply applies");
+fn a_manage_reply_below_the_sixth_stage_has_no_edges() {
+    for version in 2..=5 {
+        let (tiled, size, _) = initial_configure(version);
+        assert_eq!(tiled, [false; 4], "stage {version}");
+        assert_eq!(
+            size,
+            (640, 800),
+            "stage {version}: the rest of the reply applies"
+        );
+    }
 }
 
 #[test]
 fn set_tiled_applies_from_the_sixth_stage_alone() {
-    for version in [5, 6] {
+    for version in 2..=6 {
         let mut hosted = Hosted::speaking(
             Fixture::new().expect("a fixture"),
             RemoteLimits::default(),
@@ -91,8 +110,283 @@ fn set_tiled_applies_from_the_sixth_stage_alone() {
             assert_eq!(told, 1);
             assert_eq!(client.tiled(toplevel), [true; 4]);
         } else {
-            assert_eq!(told, 0, "refused below the sixth stage");
-            assert_eq!(client.tiled(toplevel), [false; 4]);
+            assert_eq!(told, 0, "stage {version}: refused below the sixth stage");
+            assert_eq!(client.tiled(toplevel), [false; 4], "stage {version}");
         }
     }
+}
+
+/// A frame 6 px wide at the left and right, none at an edge the window is tiled at.
+fn side_frame() -> UiDecoration {
+    let sides = |left: u32, right: u32| UiInsets {
+        top: 0,
+        right,
+        bottom: 0,
+        left,
+    };
+    UiDecoration {
+        window_match: None,
+        insets: Some(sides(6, 6)),
+        root: UiNode {
+            children: vec![node(2, UiContent::ClientArea)],
+            ..UiNode::new(UiNodeId(1))
+        },
+        space: Some(UiStateSpace {
+            atoms: vec![
+                UiAtom::State(UiStateAtom::SnappedLeft),
+                UiAtom::State(UiStateAtom::SnappedRight),
+            ],
+        }),
+        insets_cases: vec![
+            UiInsetsCase {
+                when: UiMask::of([1]),
+                insets: sides(0, 6),
+            },
+            UiInsetsCase {
+                when: UiMask::of([2]),
+                insets: sides(6, 0),
+            },
+            UiInsetsCase {
+                when: UiMask::of([3]),
+                insets: sides(0, 0),
+            },
+        ],
+        default_package: false,
+        rebuild_on: None,
+    }
+}
+
+/// A host of the sixth stage that declared [`side_frame`], and a toplevel of its client that
+/// asks for server-side decorations, its initial commit made and its placement asked for.
+fn decorated_toplevel() -> (Hosted, TestClient, ClientToplevel) {
+    let mut hosted = Hosted::speaking(
+        Fixture::new().expect("a fixture"),
+        RemoteLimits::default(),
+        6,
+    );
+    hosted.send(vec![Command::UiDeclare(Box::new(UiDeclare {
+        slot: UiSlotId(1),
+        kind: Some(UiSlotKind::Decoration(side_frame())),
+        revision: 1,
+    }))]);
+    let mut client = hosted.fixture.connect().expect("a client");
+    let toplevel = client.create_toplevel_without_commit().expect("a toplevel");
+    client
+        .decorate(toplevel, Some(ClientDecoration::Server))
+        .expect("a decoration");
+    client.commit(toplevel).expect("the initial commit");
+    hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
+    (hosted, client, toplevel)
+}
+
+/// [`decorated_toplevel`] placed at the origin, its frame 640x800, tiled at `tiled`.
+fn place_decorated(hosted: &mut Hosted, client: &mut TestClient, tiled: TiledEdges) {
+    place_decorated_at(
+        hosted,
+        client,
+        tiled,
+        Some(Size {
+            width: 640.0,
+            height: 800.0,
+        }),
+    );
+}
+
+/// [`place_decorated`] at `size` (`None`: the client chooses).
+fn place_decorated_at(
+    hosted: &mut Hosted,
+    client: &mut TestClient,
+    tiled: TiledEdges,
+    size: Option<Size>,
+) {
+    let request = hosted.request();
+    assert!(matches!(request.kind, RequestKind::Manage { .. }));
+    let Reply::Manage(reply) = placed(0.0, 0.0) else {
+        unreachable!("a manage reply")
+    };
+    hosted.answer(
+        &request,
+        Reply::Manage(ManageReply {
+            size,
+            decoration: DecorationMode::Server,
+            tiled,
+            ..reply
+        }),
+    );
+    hosted.fixture.roundtrip(client).expect("a roundtrip");
+}
+
+/// Lets `client` answer its latest configure at its size, and draw.
+fn take_latest(hosted: &mut Hosted, client: &mut TestClient, toplevel: ClientToplevel) {
+    let (serial, configure) = *client.configures(toplevel).last().expect("a configure");
+    let (width, height) = configure.size;
+    client.ack_configure(toplevel, serial).expect("acked");
+    client
+        .attach_shm(toplevel, ShmContents::SizedPattern { width, height })
+        .expect("committed");
+    hosted.fixture.settle(&mut [client]).expect("settled");
+}
+
+/// The initial configure asks for the frame inside the insets of the edges it tells.
+#[test]
+fn a_manage_replys_edges_size_the_initial_configure_inside_their_insets() {
+    for (tiled, width) in [
+        (TiledEdges::ALL, 640),
+        (LEFT_COLUMN, 634),
+        (TiledEdges::NONE, 628),
+    ] {
+        let (mut hosted, mut client, toplevel) = decorated_toplevel();
+        place_decorated(&mut hosted, &mut client, tiled);
+        let configures = client.configures(toplevel);
+        assert_eq!(configures.len(), 1, "{tiled:?}");
+        assert_eq!(configures[0].1.size, (width, 800), "{tiled:?}");
+    }
+}
+
+/// A mapped decorated window, its frame 640x800 at the origin, not tiled.
+fn mapped_decorated() -> (Hosted, TestClient, ClientToplevel, PolicyWindowId) {
+    let (mut hosted, mut client, toplevel) = decorated_toplevel();
+    place_decorated(&mut hosted, &mut client, TiledEdges::NONE);
+    take_latest(&mut hosted, &mut client, toplevel);
+    let (id, _) = hosted.corners()[0];
+    assert_eq!(
+        hosted
+            .fixture
+            .state()
+            .windows()
+            .rect(id)
+            .map(|r| r.size().w()),
+        Some(640.0)
+    );
+    (hosted, client, toplevel, policy_window(id))
+}
+
+/// `SetTiled` alone keeps the window's frame: the client is asked for it inside the insets
+/// of the new edges, in the configure that tells them.
+#[test]
+fn set_tiled_alone_asks_for_the_frame_inside_the_new_insets() {
+    let (mut hosted, mut client, toplevel, id) = mapped_decorated();
+    let before = client.configures(toplevel).len();
+
+    hosted.send(vec![Command::SetTiled {
+        id,
+        edges: TiledEdges::ALL,
+    }]);
+    hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
+    let configures = client.configures(toplevel);
+    assert_eq!(configures.len(), before + 1, "one configure");
+    assert_eq!(configures[before].1.size, (640, 800));
+    assert_eq!(client.tiled(toplevel), [true; 4]);
+    take_latest(&mut hosted, &mut client, toplevel);
+    let (window, _) = hosted.corners()[0];
+    assert_eq!(
+        hosted
+            .fixture
+            .state()
+            .windows()
+            .rect(window)
+            .map(|r| r.size().w()),
+        Some(640.0),
+        "the same frame"
+    );
+
+    hosted.send(vec![Command::SetTiled {
+        id,
+        edges: TiledEdges::NONE,
+    }]);
+    hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(
+        client.configures(toplevel).last().map(|c| c.1.size),
+        Some((628, 800))
+    );
+}
+
+/// `SetTiled` and a place of the frame the window has: one configure, of the size inside the
+/// new edges' insets, and the place waits for it.
+#[test]
+fn set_tiled_with_a_place_of_the_same_frame_asks_for_it_inside_the_new_insets() {
+    let (mut hosted, mut client, toplevel, id) = mapped_decorated();
+    let before = client.configures(toplevel).len();
+
+    hosted.send(vec![
+        Command::Place {
+            id,
+            rect: Rect {
+                x: 10.0,
+                y: 0.0,
+                width: 640.0,
+                height: 800.0,
+            },
+            transition: None,
+        },
+        Command::SetTiled {
+            id,
+            edges: TiledEdges::ALL,
+        },
+    ]);
+    hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
+    let configures = client.configures(toplevel);
+    assert_eq!(
+        configures.len(),
+        before + 1,
+        "one configure: {configures:?}"
+    );
+    assert_eq!(configures[before].1.size, (640, 800));
+    assert_eq!(client.tiled(toplevel), [true; 4]);
+
+    take_latest(&mut hosted, &mut client, toplevel);
+    let (window, corner) = hosted.corners()[0];
+    assert_eq!((corner.x(), corner.y()), (10.0, 0.0));
+    assert_eq!(
+        hosted
+            .fixture
+            .state()
+            .windows()
+            .rect(window)
+            .map(|r| r.size().w()),
+        Some(640.0)
+    );
+}
+
+/// A window whose client chose its size (628x800 in a 640x800 frame): `SetTiled` alone
+/// keeps the frame it has, asking for it inside the new insets.
+#[test]
+fn set_tiled_alone_keeps_the_frame_of_a_window_its_client_sized() {
+    let (mut hosted, mut client, toplevel) = decorated_toplevel();
+    place_decorated_at(&mut hosted, &mut client, TiledEdges::NONE, None);
+    let (serial, configure) = *client.configures(toplevel).last().expect("a configure");
+    assert_eq!(configure.size, (0, 0), "the client chooses");
+    client.ack_configure(toplevel, serial).expect("acked");
+    client
+        .attach_shm(
+            toplevel,
+            ShmContents::SizedPattern {
+                width: 628,
+                height: 800,
+            },
+        )
+        .expect("committed");
+    hosted.fixture.settle(&mut [&mut client]).expect("settled");
+    let (window, _) = hosted.corners()[0];
+    let width = |hosted: &Hosted| {
+        hosted
+            .fixture
+            .state()
+            .windows()
+            .rect(window)
+            .map(|r| r.size().w())
+    };
+    assert_eq!(width(&hosted), Some(640.0));
+    let before = client.configures(toplevel).len();
+
+    hosted.send(vec![Command::SetTiled {
+        id: policy_window(window),
+        edges: TiledEdges::ALL,
+    }]);
+    hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
+    let configures = client.configures(toplevel);
+    assert_eq!(configures.len(), before + 1, "one configure");
+    assert_eq!(configures[before].1.size, (640, 800), "the frame it has");
+    take_latest(&mut hosted, &mut client, toplevel);
+    assert_eq!(width(&hosted), Some(640.0));
 }

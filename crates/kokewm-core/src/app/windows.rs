@@ -522,9 +522,10 @@ impl State {
         if group.is_some() {
             let _known = self.windows.apply(WmOp::SetGroup(id, group));
         }
-        // Its initial configure tells them, with its mode (`app::arrange`).
         self.windows.set_tiled(id, tiled);
         self.choose_decoration(id, decoration);
+        // Its initial configure tells them, and its size is inside their decoration's insets.
+        self.retile(id, self.mode_taken(id, mode));
         self.show_on_outputs(id);
         let Some(record) = self.windows.get(id) else {
             return;
@@ -552,8 +553,15 @@ impl State {
     pub(super) fn batch_effect(&mut self, effect: Effect, batch: &mut Batch) {
         match effect {
             Effect::Wm(op) => {
-                if let WmOp::Place(id, _) | WmOp::SetMode(id, _) = op {
-                    self.forget_snapped(id);
+                if let WmOp::Place(id, _) | WmOp::SetMode(id, _) = op
+                    && self.forget_snapped(id)
+                {
+                    batch.retile(id);
+                }
+                if let WmOp::Place(id, _) = op {
+                    // The edges the batch noted go out with the place's configure, its size
+                    // inside their insets.
+                    self.retile(id, self.windows.mode(id).unwrap_or(WindowMode::Normal));
                 }
                 self.batch_op(op, batch);
             }
