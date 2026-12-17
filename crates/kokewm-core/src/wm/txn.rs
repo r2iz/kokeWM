@@ -116,6 +116,23 @@ impl<S: PartialOrd + Copy, O> Transactions<S, O> {
         }
     }
 
+    /// Holds `op` in the newest batch that holds an operation `with` picks, to apply with it
+    /// and after what it holds. Returns `op` if no batch holds one.
+    pub(crate) fn hold_with(&mut self, with: impl Fn(&O) -> bool, op: O) -> Option<O> {
+        match self
+            .batches
+            .iter_mut()
+            .rev()
+            .find(|batch| batch.ops.iter().any(&with))
+        {
+            Some(batch) => {
+                batch.ops.push(op);
+                None
+            }
+            None => Some(op),
+        }
+    }
+
     /// Every operation the batches hold, the oldest batch's first.
     pub(crate) fn held(&self) -> impl Iterator<Item = &O> {
         self.batches.iter().flat_map(|batch| batch.ops.iter())

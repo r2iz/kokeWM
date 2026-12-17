@@ -73,7 +73,7 @@ use smithay::wayland::compositor::with_states;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface};
 
 use super::State;
-use super::arrange::Batch;
+use super::arrange::{Batch, Held};
 use super::effects::Effect as HeavyEffect;
 use super::policy::bridge::{Change, Effect};
 use crate::decor::Insets;
@@ -484,9 +484,11 @@ impl State {
             let mut batch = Batch::default();
             let snapped = self.snap_dropped(&dragging, &mut batch);
             self.end_drag_snapped(dragging, snapped, batch);
+            // It gives the pointer to what is under it as well.
             self.tell_focus_change(focus);
+        } else {
+            self.refresh_pointer();
         }
-        self.refresh_pointer();
         self.poll_policy();
     }
 
@@ -650,7 +652,11 @@ impl State {
     fn end_drag_snapped(
         &mut self,
         Dragging {
-            window, drag, from, ..
+            window,
+            drag,
+            from,
+            stage,
+            ..
         }: Dragging,
         snapped: Option<Snapped>,
         mut batch: Batch,
@@ -659,8 +665,17 @@ impl State {
         self.interaction_ended();
         self.release_following_effect(window, drag);
         if drag.interaction() == Interaction::Move {
-            let on = snapped.map_or_else(|| self.windows.output_of(window), |s| Some(s.output));
-            self.join_dropped_group(window, on, from, &mut batch);
+            // A window dropped before it went back to its own size goes where that place puts
+            // it, once its client took the size.
+            let restoring = matches!(stage, Stage::Restoring(_))
+                .then(|| self.held_place(window))
+                .flatten();
+            let on = match (snapped, restoring) {
+                (Some(snapped), _) => Some(snapped.output),
+                (None, Some(rect)) => self.windows.output_at(rect),
+                (None, None) => self.windows.output_of(window),
+            };
+            self.join_dropped_group(window, on, from, restoring.is_some(), &mut batch);
         }
         self.windows.set_dragged(None);
         self.decoration_interactive(window, drag.interaction(), false);
@@ -754,15 +769,18 @@ impl State {
             .map_or(Scale120::ONE, |frame| frame.scale())
     }
 
-    /// Window `id`, which a move dropped on output `on` (where it is, or where `batch` puts
-    /// it), goes into the group `on` shows at the drop if it is another output than the one
-    /// it was on, `from` (m4-stage2-freeze 7.1): at once if it is there, else with `batch`'s
-    /// place, so that its group hides it on neither output.
+    /// Window `id`, which a move dropped on output `on` (where it is, where `batch` puts it,
+    /// or, `restoring`, where the place that takes it back to its own size puts it), goes into
+    /// the group `on` shows at the drop if it is another output than the one it was on, `from`
+    /// (m4-stage2-freeze 7.1): at once if it is there, else with the place that takes it there
+    /// (`batch`'s, or the one a batch already holds for its own size), so that its group hides
+    /// it on neither output.
     fn join_dropped_group(
         &mut self,
         id: WindowId,
         on: Option<OutputId>,
         from: Option<OutputId>,
+        restoring: bool,
         batch: &mut Batch,
     ) {
         let Some(on) = on.filter(|&on| Some(on) != from) else {
@@ -775,7 +793,18 @@ impl State {
         let join = WmOp::SetGroup(id, shown);
         if self.windows.output_of(id) == Some(on) {
             self.apply_effect(Effect::Wm(join));
+            return;
+        }
+        let join = if restoring {
+            let place = |held: &Held| matches!(held, Held::Op(WmOp::Place(w, _)) if *w == id);
+            match self.txns.hold_with(place, Held::Op(join)) {
+                Some(Held::Op(join)) => Some(join),
+                _ => None,
+            }
         } else {
+            Some(join)
+        };
+        if let Some(join) = join {
             batch.hold(join);
         }
     }

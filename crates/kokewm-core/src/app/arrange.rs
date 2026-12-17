@@ -32,8 +32,8 @@ use super::State;
 use super::policy::bridge::{Change, Effect};
 use super::transitions::TransitionTarget;
 use crate::input::OutputId;
-use crate::wm::WindowId;
 use crate::wm::ops::{WindowMode, WmOp};
+use crate::wm::{ArrivalTicket, WindowId};
 
 /// The window operations of one batch that wait for new sizes: the configures the windows
 /// are to commit first, and what applies then. Other code that changes a window's size and
@@ -52,6 +52,9 @@ pub(crate) struct Batch {
     stacking: Vec<WmOp>,
     /// What the policy is told once the batch's operations applied.
     told: Vec<Change>,
+    /// The drops whose windows arrive with the batch's operations
+    /// (`wm::Windows::drop_onto`): their arrivals end once those applied.
+    arrivals: Vec<ArrivalTicket>,
     /// Applied once, without waiting for client configures.
     warp: Option<Point<f64, GlobalLogical>>,
 }
@@ -63,6 +66,8 @@ pub(super) enum Held {
     Op(WmOp),
     /// The window goes to the middle of the area at the size it took then.
     Centered(WindowId, Rect<f64, GlobalLogical>),
+    /// A drop's window is where the drop puts it (`wm::Windows::arrived`).
+    Arrived(ArrivalTicket),
     Tell(Change),
 }
 
@@ -111,6 +116,12 @@ impl Batch {
     pub(crate) fn tell(&mut self, change: Change) {
         self.told.push(change);
     }
+
+    /// The window of the drop of `ticket` arrives with the batch's operations: its arrival
+    /// ends once they applied (`wm::Windows::arrived`).
+    pub(crate) fn arrive(&mut self, ticket: ArrivalTicket) {
+        self.arrivals.push(ticket);
+    }
 }
 
 impl State {
@@ -144,6 +155,7 @@ impl State {
             centered,
             stacking,
             told,
+            arrivals,
             warp,
         } = batch;
         let held = held
@@ -155,6 +167,7 @@ impl State {
                     .map(|(id, area)| Held::Centered(id, area)),
             )
             .chain(stacking.into_iter().map(Held::Op))
+            .chain(arrivals.into_iter().map(Held::Arrived))
             .chain(told.into_iter().map(Held::Tell))
             .collect();
         let now = self.clock.now();
@@ -662,6 +675,10 @@ impl State {
                     self.center_in(id, area);
                     applied = true;
                 }
+                Held::Arrived(ticket) => {
+                    self.arrived(ticket);
+                    applied = true;
+                }
                 Held::Tell(change) => told.push(change),
             }
         }
@@ -729,6 +746,19 @@ impl State {
             WmOp::Focus(_) | WmOp::SetMode(..) => {}
         }
         self.switchers_follow_windows();
+    }
+
+    /// A drop's batch applied: the window's arrival ends, and with it the group may hide the
+    /// window (its surfaces leave the outputs, the switchers follow).
+    fn arrived(&mut self, ticket: ArrivalTicket) {
+        let id = ticket.window();
+        let shown_before = self.windows.is_shown(id);
+        self.windows.arrived(ticket);
+        if self.windows.is_shown(id) != shown_before {
+            self.show_on_outputs(id);
+            self.redraw_scene();
+            self.switchers_follow_windows();
+        }
     }
 
     /// Places window `id` in the middle of `area` at the size its frame has now (its top

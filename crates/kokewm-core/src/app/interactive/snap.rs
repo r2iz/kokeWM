@@ -143,8 +143,9 @@ impl State {
     /// back to where it was at its own size before the move (a window that came out of a
     /// maximize with no such place: where it came out). Returns where it snapped. The drop
     /// lands the window on the preview's output before the snap's place is made
-    /// (`wm::Windows::drop_onto`), so that a place that applies at once (at the size the window
-    /// has) ends the landing as one that waits for the window's size does.
+    /// (`wm::Windows::drop_onto`), so that a place that applies at once (at the size the
+    /// window has) takes it from there as one that waits for the window's size does; the
+    /// window's arrival there ends with `batch` (`Batch::arrive`).
     pub(super) fn snap_dropped(
         &mut self,
         dragging: &Dragging,
@@ -162,13 +163,16 @@ impl State {
         );
         self.transitions
             .choose(TransitionTarget::Resize(id), choice);
-        self.windows.drop_onto(preview.output);
+        let arrival = self.windows.drop_onto(preview.output);
         match preview.to {
             SnapTo::Maximize => {
                 self.windows.remember_restore(id, restore);
                 self.maximize_on(id, preview.output, batch);
             }
             SnapTo::Part { .. } => self.snap_to(id, preview.area, usable, restore, batch),
+        }
+        if let Some(arrival) = arrival {
+            batch.arrive(arrival);
         }
         Some(Snapped {
             zone: preview.zone,

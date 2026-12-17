@@ -11,8 +11,9 @@
 //! group each output shows, and the outputs. A window is shown when it is mapped, neither
 //! minimized nor hidden by the policy, and its group does not hide it ([`Groups::hides`]);
 //! a window the user drags is never hidden by its group, so that it does not vanish on its
-//! way to another output, nor is one the user dropped until the drop's batch places it
-//! ([`Self::drop_onto`]): its focus stays with it through the drop.
+//! way to another output, nor is one a drop is bringing to an output ([`Arrivals`]) while
+//! it is still elsewhere and that output still shows the group it arrives in: its focus
+//! stays with it through the drop ([`Self::drop_onto`]).
 //!
 //! A window kokeWM moved off a monitor that went keeps where it was there ([`Home`]) until
 //! it is placed onto that monitor again or onto another output than the one it is on (the
@@ -31,6 +32,7 @@
 
 use koke_geom::{GlobalLogical, Point, Rect, Size};
 
+use super::arrivals::{Arrival, ArrivalTicket, Arrivals};
 use super::focus::Focus;
 use super::groups::{GroupId, GroupSpec, Groups, OutputSlot};
 use super::home::Home;
@@ -164,9 +166,10 @@ pub struct Windows<P> {
     /// The output the dragged window was on when the drag started.
     drag_from: Option<OutputId>,
     /// A window the user dropped where the drop's batch places it, with the output it lands
-    /// on ([`Self::drop_onto`]): the output that place takes it from. Its group does not hide
-    /// it until that place.
+    /// on ([`Self::drop_onto`]): the output that place takes it from.
     landing: Option<(WindowId, OutputId)>,
+    /// The windows drops are bringing to outputs ([`Self::drop_onto`]).
+    arrivals: Arrivals,
     /// Bumped on every mutation to windows, stack, focus, groups, or payloads.
     generation: u64,
     #[cfg(test)]
@@ -183,6 +186,7 @@ impl<P> Default for Windows<P> {
             dragged: None,
             drag_from: None,
             landing: None,
+            arrivals: Arrivals::default(),
             generation: 0,
             #[cfg(test)]
             hidden_by_own_size: None,
@@ -338,10 +342,8 @@ impl<P> Windows<P> {
         }
         managed.mapped = false;
         self.stack.remove(id, parent_in(&self.registry));
-        if self.landing.is_some_and(|(landed, _)| landed == id) {
-            self.landing = None;
-        }
-        let shows = shows_in(&self.registry, &self.groups, self.ungrouped());
+        self.arrivals.forget(id);
+        let shows = shows_in(&self.registry, &self.groups, self.dragged, &self.arrivals);
         self.focus.forget(id, shows);
         self.bump();
         Ok(())
@@ -445,7 +447,12 @@ impl<P> Windows<P> {
                 };
                 managed.mode = mode;
             }
-            WmOp::SetGroup(id, group) => self.managed_mut(id)?.group = group,
+            WmOp::SetGroup(id, group) => {
+                let managed = self.managed_mut(id)?;
+                if std::mem::replace(&mut managed.group, group) != group {
+                    self.arrivals.forget(id);
+                }
+            }
             WmOp::ShowGroup(output, group) => self.groups.show(output, group),
             WmOp::ShowGroupOf(id) => {
                 if self.hidden_by_group(id)
@@ -459,6 +466,10 @@ impl<P> Windows<P> {
                     }
                 }
             }
+        }
+        if matches!(op, WmOp::ShowGroup(..) | WmOp::ShowGroupOf(_)) {
+            let groups = &self.groups;
+            self.arrivals.end_switched(|output| groups.shown_on(output));
         }
         self.bump();
         Ok(())
@@ -483,9 +494,15 @@ impl<P> Windows<P> {
     /// places of the drag keep its home; the drop (none, or another window) settles the home
     /// of the window dragged until then, from the output it was on when the drag started to
     /// the one it lands on: where it is, or where the drop's batch puts it
-    /// ([`Self::drop_onto`]; see [`Self::apply`]).
+    /// ([`Self::drop_onto`]; see [`Self::apply`]). A drag of a window an earlier drop is still
+    /// bringing to an output ends that arrival.
     pub(crate) fn set_dragged(&mut self, id: Option<WindowId>) {
         let changed = id != self.dragged;
+        if let Some(id) = id
+            && self.arrivals.forget(id)
+        {
+            self.bump();
+        }
         if changed {
             if let Some(dropped) = self.dragged {
                 let on = match self.landing {
@@ -505,14 +522,30 @@ impl<P> Windows<P> {
 
     /// The drop of the window the user drags puts it on output `on` through the drop's batch
     /// (a snap zone's part of it, or a maximize at its top edge, wherever the window's body
-    /// was at the drop): the drop lands it there, and that place takes it from there. Until
-    /// that place its group does not hide it where it is (on an output whose group is not its
-    /// own), as while it was dragged.
-    pub(crate) fn drop_onto(&mut self, on: OutputId) {
-        self.landing = self
-            .dragged
-            .filter(|&id| self.is_mapped(id))
-            .map(|id| (id, on));
+    /// was at the drop): the drop lands it there, and that place takes it from there.
+    ///
+    /// The window (if mapped) arrives on `on` in the group `on` shows now ([`Arrivals`]):
+    /// until the drop's batch hands back the ticket returned here ([`Self::arrived`]), its
+    /// group does not hide it while it is still on another output, provided it is in that
+    /// group and `on` still shows it (a switch of `on`'s group, or the window put in another
+    /// group, hides it as usual; so does its group once it is on `on`).
+    pub(crate) fn drop_onto(&mut self, on: OutputId) -> Option<ArrivalTicket> {
+        self.landing = self.dragged.map(|id| (id, on));
+        let id = self.dragged.filter(|&id| self.is_mapped(id))?;
+        let arrival = Arrival {
+            output: on,
+            group: self.groups.shown_on(on),
+        };
+        self.bump();
+        Some(self.arrivals.expect(id, arrival))
+    }
+
+    /// The batch of the drop of `ticket` applied ([`Self::drop_onto`]): the window's arrival
+    /// ends, unless a later drop of it superseded that one. The caller settles the focus.
+    pub(crate) fn arrived(&mut self, ticket: ArrivalTicket) {
+        if self.arrivals.arrived(ticket) {
+            self.bump();
+        }
     }
 
     /// The output window `id` is on for its home: the one it overlaps more than any other.
@@ -617,16 +650,12 @@ impl<P> Windows<P> {
             .collect()
     }
 
-    /// Whether window `id`'s group hides it now (it is neither dragged nor landing from a
+    /// Whether window `id`'s group hides it now (it is neither dragged nor arriving from a
     /// drop: [`Self::drop_onto`]).
     pub(crate) fn hidden_by_group(&self, id: WindowId) -> bool {
-        !self.ungrouped().contains(&Some(id))
-            && self.managed(id).is_ok_and(|managed| {
-                managed
-                    .position
-                    .and_then(|at| Rect::new(at, managed.size).ok())
-                    .is_some_and(|rect| self.groups.hides(managed.group, rect))
-            })
+        self.managed(id).is_ok_and(|managed| {
+            group_hides(&self.groups, self.dragged, &self.arrivals, id, managed)
+        })
     }
 
     /// Gives window `id` the policy's `tag` (empty: none). Returns whether it changed.
@@ -1030,7 +1059,7 @@ impl<P> Windows<P> {
     /// If window `id` is minimized or hidden now, the focus leaves it.
     fn step_aside_if_not_shown(&mut self, id: WindowId) {
         if !self.is_shown(id) {
-            let shows = shows_in(&self.registry, &self.groups, self.ungrouped());
+            let shows = shows_in(&self.registry, &self.groups, self.dragged, &self.arrivals);
             self.focus.step_aside(id, shows);
             #[cfg(test)]
             self.forget_hidden_by_own_size(Some(id));
@@ -1053,36 +1082,45 @@ impl<P> Windows<P> {
 
     /// [`shows_in`] of the windows as they are.
     fn shows(&self) -> impl Fn(WindowId) -> bool + use<'_, P> {
-        shows_in(&self.registry, &self.groups, self.ungrouped())
-    }
-
-    /// The windows no group hides now: the one the user drags, and one the user dropped
-    /// until the drop's batch places it ([`Self::drop_onto`]).
-    fn ungrouped(&self) -> [Option<WindowId>; 2] {
-        [self.dragged, self.landing.map(|(id, _)| id)]
+        shows_in(&self.registry, &self.groups, self.dragged, &self.arrivals)
     }
 }
 
 /// Whether a window is shown: mapped, neither minimized nor hidden by the policy, and not
-/// hidden by its group unless it is one of the `ungrouped` ([`Windows::ungrouped`]).
+/// hidden by its group ([`group_hides`]).
 fn shows_in<'a, P>(
     registry: &'a WindowRegistry<Entry<P>>,
     groups: &'a Groups,
-    ungrouped: [Option<WindowId>; 2],
+    dragged: Option<WindowId>,
+    arrivals: &'a Arrivals,
 ) -> impl Fn(WindowId) -> bool + 'a {
     move |id| {
         registry.get(id).is_some_and(|entry| {
             let m = &entry.managed;
-            m.mapped
-                && !m.minimized
-                && !m.hidden
-                && (ungrouped.contains(&Some(id))
-                    || !m
-                        .position
-                        .and_then(|at| Rect::new(at, m.size).ok())
-                        .is_some_and(|rect| groups.hides(m.group, rect)))
+            m.mapped && !m.minimized && !m.hidden && !group_hides(groups, dragged, arrivals, id, m)
         })
     }
+}
+
+/// Whether window `id`'s group hides it where it is ([`Groups::hides`]): never while it is
+/// the one `dragged`, nor while a drop is bringing it to another output that still shows the
+/// group it is in and arrives in ([`Windows::drop_onto`]).
+fn group_hides(
+    groups: &Groups,
+    dragged: Option<WindowId>,
+    arrivals: &Arrivals,
+    id: WindowId,
+    m: &Managed,
+) -> bool {
+    let Some(rect) = m.position.and_then(|at| Rect::new(at, m.size).ok()) else {
+        return false;
+    };
+    let arriving = arrivals.get(id).is_some_and(|arrival| {
+        arrival.group == m.group
+            && groups.shown_on(arrival.output) == arrival.group
+            && groups.output_of(rect) != Some(arrival.output)
+    });
+    dragged != Some(id) && !arriving && groups.hides(m.group, rect)
 }
 
 /// The window each window's client named its parent.

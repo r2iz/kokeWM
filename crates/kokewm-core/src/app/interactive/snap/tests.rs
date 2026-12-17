@@ -6,8 +6,8 @@
 
 use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Scale120, Size, Transform};
 use koke_policy::contract::{
-    ChangeReason, Command, Event, FractionRect, GroupDecl, GroupId, HeadIdentity, PolicyWindowId,
-    SnapEdge, SnapResult, SnapTrigger, SnapZone, SnapZoneId, WindowState,
+    ChangeReason, Command, Event, FractionRect, GroupDecl, GroupId, HeadIdentity, PolicyOutputId,
+    PolicyWindowId, SnapEdge, SnapResult, SnapTrigger, SnapZone, SnapZoneId, WindowState,
 };
 
 use crate::app::policy::bridge::Effect;
@@ -749,6 +749,44 @@ fn a_maximized_window_dropped_before_it_has_its_size_comes_where_it_left() {
     assert_eq!(mode(&fixture), Some(WindowMode::Normal));
 }
 
+/// CX review of eb2faac9: a maximized window on the left output, dragged out of its maximize
+/// across onto the right one in its first motion and dropped before its client took its own
+/// size, goes into the right output's group with the place that takes it there (at the commit,
+/// or at the batch's deadline): shown there, with the focus and the keyboard.
+#[test]
+fn a_maximized_window_dropped_on_another_output_before_it_has_its_size_joins_its_group() {
+    for answers in [true, false] {
+        let fixture = Fixture::two_outputs().expect("a fixture");
+        let (mut fixture, mut client, toplevel) = window_at(fixture, false, (100.0, 100.0));
+        let [_, right] = fixture.output_ids()[..] else {
+            panic!("two outputs");
+        };
+        let id = only_window(&fixture);
+        group_per_output(&mut fixture, id);
+        maximize(&mut fixture, &mut client, toplevel);
+
+        mod_press(&mut fixture, BTN_LEFT, (1270.0, 400.0), &[(1400.0, 420.0)]);
+        let watch = FocusWatch::start(&mut fixture, &mut client, id);
+        fixture.button(BTN_LEFT, false);
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        watch.kept(&mut fixture, &mut client, toplevel);
+        place_the_snap(&mut fixture, &mut client, toplevel, answers);
+
+        assert_eq!(
+            fixture.state().window_output(id),
+            Some(right),
+            "{:?}",
+            window_rect(&fixture)
+        );
+        assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+        assert_eq!(
+            fixture.state().windows().group(id),
+            fixture.state().windows().shown_group(right)
+        );
+        watch.kept(&mut fixture, &mut client, toplevel);
+    }
+}
+
 /// Dragged out of its maximize and back against the top edge, a window is maximized again,
 /// and Mod+Down still takes it back to where it was before the first maximize.
 #[test]
@@ -1024,52 +1062,252 @@ fn a_move_cancelled_over_another_output_keeps_the_focus() {
     watch.kept(&mut fixture, &mut client, toplevel);
 }
 
+/// A window snapped back onto the output the move started on, still waiting for its size:
+/// held 5 px from its left edge, at the drop 8 px of it are on the left output, in whose right
+/// zone (the right half) the pointer is. The client has not taken the size yet.
+struct SnappedBack {
+    fixture: Fixture,
+    client: TestClient,
+    toplevel: ClientToplevel,
+    id: WindowId,
+    watch: FocusWatch,
+}
+
+impl SnappedBack {
+    fn new() -> Self {
+        let fixture = Fixture::two_outputs().expect("a fixture");
+        let (mut fixture, mut client, toplevel) = window_at(fixture, false, (1100.0, 300.0));
+        let [left, right] = fixture.output_ids()[..] else {
+            panic!("two outputs");
+        };
+        let id = only_window(&fixture);
+        let half_right = SnapResult::Rect(FractionRect {
+            x: 0.5,
+            y: 0.0,
+            width: 0.5,
+            height: 1.0,
+        });
+        declare_zones(&mut fixture, vec![zone(4, SnapEdge::Right, half_right)]);
+        group_per_output(&mut fixture, id);
+        mod_press(
+            &mut fixture,
+            BTN_LEFT,
+            (1105.0, 310.0),
+            &[(1200.0, 350.0), (1277.0, 400.0)],
+        );
+        assert_eq!(fixture.state().window_output(id), Some(right));
+        assert!(preview(&mut fixture, left).is_some());
+        let watch = FocusWatch::start(&mut fixture, &mut client, id);
+        fixture.button(BTN_LEFT, false);
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        Self {
+            fixture,
+            client,
+            toplevel,
+            id,
+            watch,
+        }
+    }
+
+    fn kept(&mut self) {
+        self.watch
+            .kept(&mut self.fixture, &mut self.client, self.toplevel);
+    }
+}
+
 /// A drop snapped onto the output the move started on, while most of the window is on the
 /// other output: the window stays shown where it is until the snap places it (its group
 /// would hide it on the other output), and keeps the focus.
 #[test]
 fn a_window_snapped_back_from_another_output_keeps_the_focus() {
-    let fixture = Fixture::two_outputs().expect("a fixture");
-    let (mut fixture, mut client, toplevel) = window_at(fixture, false, (1100.0, 300.0));
-    let [left, right] = fixture.output_ids()[..] else {
-        panic!("two outputs");
-    };
-    let id = only_window(&fixture);
-    let half_right = SnapResult::Rect(FractionRect {
-        x: 0.5,
-        y: 0.0,
-        width: 0.5,
-        height: 1.0,
-    });
-    declare_zones(&mut fixture, vec![zone(4, SnapEdge::Right, half_right)]);
-    group_per_output(&mut fixture, id);
-
-    // Held 5 px from its left edge: at the drop 8 px of it are on the left output, in whose
-    // right zone the pointer is.
-    mod_press(
-        &mut fixture,
-        BTN_LEFT,
-        (1105.0, 310.0),
-        &[(1200.0, 350.0), (1277.0, 400.0)],
-    );
-    assert_eq!(fixture.state().window_output(id), Some(right));
-    assert!(preview(&mut fixture, left).is_some());
-    let watch = FocusWatch::start(&mut fixture, &mut client, id);
-    fixture.button(BTN_LEFT, false);
-    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let mut s = SnappedBack::new();
     assert!(
-        fixture.state().windows().is_shown(id),
+        s.fixture.state().windows().is_shown(s.id),
         "shown where it was until it is placed"
     );
-    watch.kept(&mut fixture, &mut client, toplevel);
-    take_configure(&mut fixture, &mut client, toplevel);
+    s.kept();
+    take_configure(&mut s.fixture, &mut s.client, s.toplevel);
 
-    assert_eq!(window_rect(&fixture), rect(640.0, 0.0, 640.0, 800.0));
+    assert_eq!(window_rect(&s.fixture), rect(640.0, 0.0, 640.0, 800.0));
     assert_eq!(
-        fixture.state().windows().group(id),
+        s.fixture.state().windows().group(s.id),
         Some(crate::wm::groups::GroupId(1))
     );
-    watch.kept(&mut fixture, &mut client, toplevel);
+    s.kept();
+}
+
+/// CX review of eb2faac9: a place of the policy's (at the window's size, applied at once)
+/// while the snap back waits does not end the window's arrival: it keeps the focus until the
+/// snap's place, and after it.
+#[test]
+fn a_place_while_a_snap_back_waits_keeps_the_focus() {
+    let mut s = SnappedBack::new();
+    s.fixture
+        .state_mut()
+        .apply_batch(vec![Effect::Wm(WmOp::Place(
+            s.id,
+            rect(1300.0, 300.0, 64.0, 48.0),
+        ))]);
+    assert!(s.fixture.state().txn_deadline().is_some(), "the snap waits");
+    s.kept();
+    take_configure(&mut s.fixture, &mut s.client, s.toplevel);
+    assert_eq!(window_rect(&s.fixture), rect(640.0, 0.0, 640.0, 800.0));
+    s.kept();
+}
+
+/// CX review of eb2faac9 (its must-fix): the output a snap back waits to take the window to
+/// switches to another (empty) ワークスペース before the client took the size: the window is
+/// hidden at once, the keyboard leaves it and the policy is told the focus went; the snap's
+/// place, at the commit or at the deadline, gives neither back.
+#[test]
+fn a_switch_while_a_snap_back_waits_hides_the_window_at_once() {
+    for answers in [true, false] {
+        let mut s = SnappedBack::new();
+        let told = s.fixture.state().policy_events().len();
+        switch_left_to_the_empty_group(&mut s.fixture);
+        switched_away(&mut s.fixture, &mut s.client, s.toplevel, s.id, told, true);
+        place_the_snap(&mut s.fixture, &mut s.client, s.toplevel, answers);
+        switched_away(&mut s.fixture, &mut s.client, s.toplevel, s.id, told, false);
+    }
+}
+
+/// The same switch and a switch back before the client took the size: the switch ended the
+/// arrival, so the window, still on the right output, stays hidden and out of the keyboard's
+/// reach until the snap's place brings it back into its ワークスペース, which gives it no focus.
+#[test]
+fn a_switch_back_while_a_snap_back_waits_does_not_bring_the_window_back() {
+    for answers in [true, false] {
+        let mut s = SnappedBack::new();
+        let group = s.fixture.state().windows().group(s.id).expect("a group");
+        let told = s.fixture.state().policy_events().len();
+        switch_left_to_the_empty_group(&mut s.fixture);
+        switched_away(&mut s.fixture, &mut s.client, s.toplevel, s.id, told, true);
+        switch_left_to(&mut s.fixture, GroupId(group.0));
+        switched_away(&mut s.fixture, &mut s.client, s.toplevel, s.id, told, false);
+
+        place_the_snap(&mut s.fixture, &mut s.client, s.toplevel, answers);
+        s.fixture.roundtrip(&mut s.client).expect("a roundtrip");
+        assert!(
+            s.fixture.state().windows().is_shown(s.id),
+            "back in its group"
+        );
+        assert_eq!(s.fixture.state().window_focus(), None);
+        assert_eq!(s.client.keyboard_focus(), None);
+    }
+}
+
+/// CX review of eb2faac9 (its must-fix): a window snapped to another size on the output it
+/// is on, whose output switches to another (empty) ワークスペース before the client took the
+/// size, is hidden at once and loses the focus and the keyboard, at the commit and at the
+/// deadline as well.
+#[test]
+fn a_switch_while_a_snap_on_the_same_output_waits_hides_the_window_at_once() {
+    for answers in [true, false] {
+        let fixture = Fixture::two_outputs().expect("a fixture");
+        let (mut fixture, mut client, toplevel) = window_at(fixture, false, (300.0, 300.0));
+        let id = only_window(&fixture);
+        declare_zones(&mut fixture, vec![zone(4, SnapEdge::Left, half_left())]);
+        group_per_output(&mut fixture, id);
+        mod_press(
+            &mut fixture,
+            BTN_LEFT,
+            (310.0, 310.0),
+            &[(100.0, 300.0), (3.0, 400.0)],
+        );
+        let _watch = FocusWatch::start(&mut fixture, &mut client, id);
+        fixture.button(BTN_LEFT, false);
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        assert!(fixture.state().txn_deadline().is_some(), "the snap waits");
+        let told = fixture.state().policy_events().len();
+
+        switch_left_to_the_empty_group(&mut fixture);
+        switched_away(&mut fixture, &mut client, toplevel, id, told, true);
+        place_the_snap(&mut fixture, &mut client, toplevel, answers);
+        let placed = window_rect(&fixture);
+        assert_eq!(placed.origin(), rect(0.0, 0.0, 640.0, 800.0).origin());
+        if answers {
+            assert_eq!(placed.size(), rect(0.0, 0.0, 640.0, 800.0).size());
+        }
+        switched_away(&mut fixture, &mut client, toplevel, id, told, false);
+    }
+}
+
+/// The policy switches the left output to group 3, which no window is in.
+fn switch_left_to_the_empty_group(fixture: &mut Fixture) {
+    switch_left_to(fixture, GroupId(3));
+}
+
+/// The policy switches the left output to `group`.
+fn switch_left_to(fixture: &mut Fixture, group: GroupId) {
+    let [left, _] = fixture.output_ids()[..] else {
+        panic!("two outputs");
+    };
+    fixture.state_mut().apply_commands(
+        vec![Command::ActivateGroup {
+            output: PolicyOutputId(left.0),
+            group,
+            transition: None,
+        }],
+        2,
+    );
+}
+
+/// The waiting snap's place applies: the client takes the size (`answers`), or the batch's
+/// deadline passes.
+fn place_the_snap(
+    fixture: &mut Fixture,
+    client: &mut TestClient,
+    toplevel: ClientToplevel,
+    answers: bool,
+) {
+    if answers {
+        take_configure(fixture, client, toplevel);
+    } else {
+        let deadline = fixture.state().txn_deadline().expect("a batch waits");
+        fixture.state_mut().apply_due_batches(deadline);
+        fixture.roundtrip(client).expect("a roundtrip");
+    }
+}
+
+/// Window `id` (of `toplevel`) is hidden and has neither the focus nor the keyboard; the
+/// keyboard left it since the last check once if `left_now`, else not at all, and never came
+/// back; the policy was told, since event `told`, once that no window has the focus.
+fn switched_away(
+    fixture: &mut Fixture,
+    client: &mut TestClient,
+    toplevel: ClientToplevel,
+    id: WindowId,
+    told: usize,
+    left_now: bool,
+) {
+    fixture.roundtrip(client).expect("a roundtrip");
+    assert!(!fixture.state().windows().is_shown(id), "hidden");
+    assert_eq!(fixture.state().window_focus(), None);
+    assert_eq!(client.keyboard_focus(), None, "the keyboard left it");
+    let keyboard: Vec<SeatEvent> = client
+        .take_seat_events()
+        .into_iter()
+        .filter(|e| {
+            matches!(
+                e,
+                SeatEvent::KeyboardEnter { .. } | SeatEvent::KeyboardLeave { .. }
+            )
+        })
+        .collect();
+    let left = SeatEvent::KeyboardLeave {
+        surface: Some(toplevel),
+    };
+    assert_eq!(keyboard, if left_now { vec![left] } else { vec![] });
+    let focus_told: Vec<&Event> = fixture.state().policy_events()[told..]
+        .iter()
+        .filter(|e| matches!(e, Event::FocusChanged(_)))
+        .collect();
+    assert_eq!(focus_told, [&Event::FocusChanged(None)]);
+    fixture
+        .state()
+        .windows()
+        .verify_invariants()
+        .expect("the invariants hold");
 }
 
 /// A drop in a zone whose part is the size the window has places it at once: the landing
@@ -1253,8 +1491,8 @@ fn a_window_maximized_on_another_output_joins_its_group() {
     a_window_snapped_on_another_output_joins_its_group(None, false);
 }
 
-/// The policy (a host of version 2) declares group 1 on the left output and group 2 on the
-/// right one, and puts window `id` in group 1.
+/// The policy (a host of version 2) declares groups 1 and 3 (empty) on the left output and
+/// group 2 on the right one, and puts window `id` in group 1.
 fn group_per_output(fixture: &mut Fixture, id: WindowId) {
     let [left, right] = fixture.output_ids()[..] else {
         panic!("two outputs");
@@ -1272,7 +1510,11 @@ fn group_per_output(fixture: &mut Fixture, id: WindowId) {
     };
     fixture.state_mut().apply_commands(
         vec![
-            Command::DeclareGroups(vec![group(1, "fixture-1"), group(2, "fixture-2")]),
+            Command::DeclareGroups(vec![
+                group(1, "fixture-1"),
+                group(2, "fixture-2"),
+                group(3, "fixture-1"),
+            ]),
             Command::SetGroup {
                 id: policy_window(id),
                 group: Some(GroupId(1)),
