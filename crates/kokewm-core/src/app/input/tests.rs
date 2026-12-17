@@ -1551,3 +1551,67 @@ fn remote_keyboard_does_not_release_a_physical_key_or_replay_queued_presses() {
     f.roundtrip(&mut app).unwrap();
     assert_eq!(app.keys(), [(KEY_A, true), (KEY_A, false)]);
 }
+
+#[test]
+fn remote_held_trigger_cannot_block_a_physical_emergency() {
+    for waiting in [false, true] {
+        let (mut f, mut app, _, _) = two_windows();
+        let mut remote = f.connect().unwrap();
+        remote.start_virtual_keyboard().unwrap();
+        remote.virtual_key(KEY_F1, true).unwrap();
+        f.roundtrip(&mut remote).unwrap();
+
+        let awaited = waiting.then(|| f.state_mut().policy.pretend_awaiting());
+        f.key_combo(&[KEY_LEFTCTRL, KEY_LEFTALT, KEY_F1]);
+        assert_eq!(f.backend().vt_switches, [1], "immediate, waiting={waiting}");
+        if let Some(awaited) = awaited {
+            f.state_mut().policy.pretend_answered(awaited);
+            super::release_held(f.state_mut());
+        }
+        f.roundtrip(&mut app).unwrap();
+        assert_eq!(
+            app.keys()
+                .into_iter()
+                .filter(|(k, _)| *k == KEY_F1)
+                .collect::<Vec<_>>(),
+            [(KEY_F1, true)]
+        );
+        f.disconnect(remote).unwrap();
+        f.roundtrip(&mut app).unwrap();
+        let f1: Vec<_> = app
+            .keys()
+            .into_iter()
+            .filter(|(k, _)| *k == KEY_F1)
+            .collect();
+        assert_eq!(f1, [(KEY_F1, true), (KEY_F1, false)]);
+        assert_eq!(f.backend().vt_switches, [1], "no repeat on release");
+    }
+}
+
+#[test]
+fn remote_and_physical_keys_share_unlocked_binding_modifiers() {
+    for remote_modifier in [true, false] {
+        let (mut f, mut app, _, window) = two_windows();
+        let mut remote = f.connect().unwrap();
+        remote.start_virtual_keyboard().unwrap();
+        if remote_modifier {
+            remote.virtual_key(KEY_LEFTMETA, true).unwrap();
+            f.roundtrip(&mut remote).unwrap();
+            f.key_combo(&[KEY_Q]);
+            remote.virtual_key(KEY_LEFTMETA, false).unwrap();
+            f.roundtrip(&mut remote).unwrap();
+        } else {
+            f.key(KEY_LEFTMETA, true);
+            remote.virtual_key(KEY_Q, true).unwrap();
+            remote.virtual_key(KEY_Q, false).unwrap();
+            f.roundtrip(&mut remote).unwrap();
+            f.key(KEY_LEFTMETA, false);
+        }
+        f.roundtrip(&mut app).unwrap();
+        assert!(
+            app.close_requested(window),
+            "remote modifier={remote_modifier}"
+        );
+        assert!(!app.keys().iter().any(|(key, _)| *key == KEY_Q));
+    }
+}

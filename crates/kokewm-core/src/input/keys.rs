@@ -113,12 +113,22 @@ impl KeyRouter {
 
     /// Where `k` goes (see the module documentation).
     pub(crate) fn route(&mut self, k: &KeyInput<'_>, cx: &RouteContext) -> KeyRoute {
-        self.route_press_or_release(k, cx, true)
+        self.route_physical(k, cx, self.emergency(k.code, k.mods))
+    }
+
+    /// A physical key whose emergency was checked separately from the seat's modifiers.
+    pub(crate) fn route_physical(
+        &mut self,
+        k: &KeyInput<'_>,
+        cx: &RouteContext,
+        emergency: Option<EmergencyAction>,
+    ) -> KeyRoute {
+        self.route_press_or_release(k, cx, true, emergency)
     }
 
     /// Remote key presses have no emergency privileges and are lock input only while locked.
     pub(crate) fn route_remote(&mut self, k: &KeyInput<'_>, cx: &RouteContext) -> KeyRoute {
-        self.route_press_or_release(k, cx, false)
+        self.route_press_or_release(k, cx, false, None)
     }
 
     fn route_press_or_release(
@@ -126,6 +136,7 @@ impl KeyRouter {
         k: &KeyInput<'_>,
         cx: &RouteContext,
         physical: bool,
+        emergency: Option<EmergencyAction>,
     ) -> KeyRoute {
         if !k.pressed {
             self.repeat.released(k.code);
@@ -143,7 +154,7 @@ impl KeyRouter {
         if cx.locked && !physical {
             return KeyRoute::Client;
         }
-        let (release, route) = if physical && let Some(action) = self.emergency(k.code, k.mods) {
+        let (release, route) = if let Some(action) = emergency {
             (
                 Release::Swallow,
                 KeyRoute::Action(Action::Emergency(action)),

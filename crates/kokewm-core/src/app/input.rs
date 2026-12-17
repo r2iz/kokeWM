@@ -78,6 +78,8 @@ mod virtual_pointer;
 #[cfg(all(test, feature = "testkit"))]
 mod hover_tests;
 
+use std::collections::HashSet;
+
 use koke_time::{Clock, MonoTime};
 use smithay::backend::input::{InputTime, KeyState};
 use smithay::input::keyboard::{
@@ -112,7 +114,8 @@ pub(super) struct InputState {
     actions: Vec<Action>,
     /// The pointer's buttons that are down, in the order they went down.
     buttons: Vec<u32>,
-    button_sources: std::collections::HashSet<(Option<u64>, u32)>,
+    /// Button holds by virtual pointer ID (`None` for the backend) and button code.
+    button_sources: HashSet<(Option<u64>, u32)>,
     virtual_pointers: virtual_pointer::Pointers,
     /// The pointer is on an output (it moved there and did not leave).
     pointer_inside: bool,
@@ -478,30 +481,28 @@ fn dispatch(state: &mut State, event: InputEvent) {
 
 /// Hands key `code` to Smithay's keyboard, whose filter asks the router where it goes (and
 /// sends it to the input method's grab if it goes there), then carries out the binding it
-/// set off. The router takes the key as pressed with `route_mods` if given (an emergency
-/// combination's modifiers held while input waits), else with the keyboard's.
+/// set off. While input waits, `held_mods` includes physical modifiers in the queue.
 fn key(
     state: &mut State,
     source: KeyboardSource,
     code: Keycode,
     pressed: bool,
     time_us: u64,
-    route_mods: Option<Mods>,
+    held_mods: Option<Mods>,
 ) {
     let keyboard = state.seat.keyboard.clone();
     let physical = source == KeyboardSource::MAIN;
     // Virtual modifiers must neither authorize nor disable physical emergencies.
-    let route_mods = route_mods.or_else(|| {
-        if physical
-            && pressed
-            && keyboard.pressed_keys().len() > state.input.physical_keys().count()
-        {
-            let down: Vec<_> = state.input.physical_keys().collect();
-            Some(physical_mods(state, &down).unwrap_or_default())
-        } else {
-            None
-        }
-    });
+    let physical_override = if !physical || !pressed {
+        None
+    } else if held_mods.is_some() {
+        held_mods
+    } else if keyboard.pressed_keys().len() > state.input.physical_keys().count() {
+        let down: Vec<_> = state.input.physical_keys().collect();
+        Some(physical_mods(state, &down).unwrap_or_default())
+    } else {
+        None
+    };
     if pressed {
         if state.input.keys.contains(&(source, code)) {
             return;
@@ -523,6 +524,9 @@ fn key(
     let mut to_client = false;
     let mut to_mode = None;
     let mut opening = None;
+    // Smithay skips the filter for a key held by another source. Check the physical
+    // combination first and let the filter take it only if this is a new seat press.
+    let mut emergency = physical_override.and_then(|mods| state.input.router.emergency(code, mods));
     let action = keyboard.input_from_source(
         source,
         state,
@@ -536,15 +540,22 @@ fn key(
             let key = KeyInput {
                 code,
                 pressed,
-                mods: route_mods.unwrap_or_else(|| binding_mods(mods)),
+                mods: physical_override
+                    .filter(|_| cx.locked)
+                    .unwrap_or_else(|| binding_mods(mods)),
                 syms: &syms,
                 raw_syms: &raw_syms,
                 time,
             };
-            let route = if physical {
-                state.input.router.route(&key, &cx)
-            } else {
+            let route = if !physical {
                 state.input.router.route_remote(&key, &cx)
+            } else if physical_override.is_some() {
+                state
+                    .input
+                    .router
+                    .route_physical(&key, &cx, emergency.take())
+            } else {
+                state.input.router.route(&key, &cx)
             };
             if pressed {
                 state.activation_input_went_down();
@@ -602,6 +613,9 @@ fn key(
     }
     if let Some(Some(action)) = action {
         run_opening(state, action, opening);
+    } else if let Some(emergency) = emergency {
+        // The original seat press still owns the eventual merged release.
+        run(state, Action::Emergency(emergency));
     }
     if held_modifiers && !any_modifier(&keyboard.modifier_state()) {
         state.modifiers_released();
