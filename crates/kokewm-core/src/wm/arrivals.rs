@@ -3,9 +3,14 @@
 //! size: to an output (a snap zone's part of it, or its maximize), in the group that output
 //! showed at the drop, or, for a window dropped before it went back to its own size from a
 //! maximize, to wherever that size lands it. Each lasts until the drop's batch applies
-//! ([`Arrivals::arrived`]) or something else supersedes it ([`Arrivals::forget`],
-//! [`Arrivals::end_switched`]). A newer drop of a window supersedes the older one, whose batch
-//! then no longer ends the newer one's arrival (each drop has its own ticket).
+//! ([`Arrivals::arrived`]) or something else supersedes it ([`Arrivals::forget`], and, for one
+//! to wherever a window lands, a switch of groups: [`Arrivals::end_switched`]). A newer drop of
+//! a window supersedes the older one, whose batch then no longer ends the newer one's arrival
+//! (each drop has its own ticket).
+//!
+//! An arrival to an output also keeps its window shown meanwhile ([`Arrivals::showing`]), until
+//! that output switches to another group than the one it arrives in. That ends only the
+//! showing, for good: the arrival, and the group the window joins with it, go on.
 //!
 //! What an arrival means for whether the window shows, and for the group it joins, is
 //! `wm::Windows`' and the app's rule.
@@ -47,14 +52,27 @@ impl ArrivalTicket {
 #[derive(Debug, Default)]
 pub(crate) struct Arrivals {
     drops: u64,
-    by_window: BTreeMap<WindowId, (u64, Arrival)>,
+    by_window: BTreeMap<WindowId, Entry>,
+}
+
+#[derive(Debug)]
+struct Entry {
+    drop: u64,
+    arrival: Arrival,
+    /// Whether it keeps its window shown ([`Arrivals::showing`]).
+    shows: bool,
 }
 
 impl Arrivals {
     /// A drop brings `window` to `arrival`, superseding an earlier drop's arrival of it.
     pub(crate) fn expect(&mut self, window: WindowId, arrival: Arrival) -> ArrivalTicket {
         self.drops += 1;
-        self.by_window.insert(window, (self.drops, arrival));
+        let entry = Entry {
+            drop: self.drops,
+            arrival,
+            shows: matches!(arrival, Arrival::On { .. }),
+        };
+        self.by_window.insert(window, entry);
         ArrivalTicket {
             window,
             drop: self.drops,
@@ -75,20 +93,24 @@ impl Arrivals {
     /// drop of the window superseded it).
     pub(crate) fn of(&self, ticket: ArrivalTicket) -> Option<Arrival> {
         (self.by_window.get(&ticket.window))
-            .filter(|&&(drop, _)| drop == ticket.drop)
-            .map(|&(_, arrival)| arrival)
+            .filter(|entry| entry.drop == ticket.drop)
+            .map(|entry| entry.arrival)
     }
 
     /// Outputs switched their groups (`switched`: whether any did): the arrivals to an output
-    /// that no longer shows the group they arrive in end, and so do those to wherever a window
-    /// lands, if any output switched. A switch back does not bring them back.
+    /// that no longer shows the group they arrive in stop keeping their windows shown (a
+    /// switch back does not make them keep them shown again), and those to wherever a window
+    /// lands end, if any output switched.
     pub(crate) fn end_switched(
         &mut self,
         switched: bool,
         shown_on: impl Fn(OutputId) -> Option<GroupId>,
     ) {
-        self.by_window.retain(|_, (_, arrival)| match *arrival {
-            Arrival::On { output, group } => shown_on(output) == group,
+        self.by_window.retain(|_, entry| match entry.arrival {
+            Arrival::On { output, group } => {
+                entry.shows &= shown_on(output) == group;
+                true
+            }
             Arrival::Landing { .. } => !switched,
         });
     }
@@ -99,9 +121,12 @@ impl Arrivals {
         self.by_window.remove(&window).is_some()
     }
 
-    /// Where a drop is bringing `window`, if one is.
-    pub(crate) fn get(&self, window: WindowId) -> Option<Arrival> {
-        self.by_window.get(&window).map(|&(_, arrival)| arrival)
+    /// The arrival of `window` that keeps it shown, if one does: one to an output whose
+    /// group did not switch since the drop.
+    pub(crate) fn showing(&self, window: WindowId) -> Option<Arrival> {
+        (self.by_window.get(&window))
+            .filter(|entry| entry.shows)
+            .map(|entry| entry.arrival)
     }
 }
 
@@ -127,7 +152,7 @@ mod tests {
         let first = arrivals.expect(a, to(1, 1));
         let other = arrivals.expect(b, to(2, 2));
         assert_eq!(
-            arrivals.get(a),
+            arrivals.of(first),
             Some(to(1, 1)),
             "b's drop does not take a's place"
         );
@@ -137,7 +162,8 @@ mod tests {
         assert_eq!(arrivals.of(first), None, "superseded");
         assert_eq!(arrivals.of(again), Some(to(2, 2)));
         assert!(arrivals.arrived(again));
-        assert_eq!(arrivals.get(a), None);
+        assert_eq!(arrivals.of(again), None);
+        assert_eq!(arrivals.showing(a), None);
         assert!(!arrivals.arrived(again), "once");
 
         assert!(arrivals.forget(b));
@@ -146,7 +172,7 @@ mod tests {
     }
 
     #[test]
-    fn a_switch_ends_the_arrivals_it_concerns() {
+    fn a_switch_ends_the_showing_of_an_arrival_to_its_output_and_a_landing() {
         let mut registry = WindowRegistry::new();
         let (a, b, c) = (
             registry.insert(()),
@@ -157,27 +183,42 @@ mod tests {
         let landing = Arrival::Landing {
             from: Some(OutputId(2)),
         };
-        arrivals.expect(a, to(1, 1));
-        arrivals.expect(b, to(2, 2));
-        arrivals.expect(c, landing);
+        let tickets = [
+            arrivals.expect(a, to(1, 1)),
+            arrivals.expect(b, to(2, 2)),
+            arrivals.expect(c, landing),
+        ];
         let shown = |output: OutputId| Some(GroupId(output.0));
+        let of = |arrivals: &Arrivals| tickets.map(|ticket| arrivals.of(ticket));
+        let showing = |arrivals: &Arrivals| [a, b, c].map(|window| arrivals.showing(window));
+        assert_eq!(showing(&arrivals), [Some(to(1, 1)), Some(to(2, 2)), None]);
 
         arrivals.end_switched(false, shown);
         assert_eq!(
-            [arrivals.get(a), arrivals.get(b), arrivals.get(c)],
+            of(&arrivals),
             [Some(to(1, 1)), Some(to(2, 2)), Some(landing)],
             "nothing switched"
         );
+        assert_eq!(showing(&arrivals), [Some(to(1, 1)), Some(to(2, 2)), None]);
 
-        arrivals.end_switched(true, |output| {
+        let switched = |output: OutputId| {
             (output == OutputId(1))
                 .then_some(GroupId(3))
                 .or(shown(output))
-        });
+        };
+        arrivals.end_switched(true, switched);
         assert_eq!(
-            [arrivals.get(a), arrivals.get(b), arrivals.get(c)],
+            of(&arrivals),
+            [Some(to(1, 1)), Some(to(2, 2)), None],
+            "the arrival to output 1 goes on; the landing ended"
+        );
+        assert_eq!(showing(&arrivals), [None, Some(to(2, 2)), None]);
+
+        arrivals.end_switched(true, shown);
+        assert_eq!(
+            showing(&arrivals),
             [None, Some(to(2, 2)), None],
-            "output 1 switched"
+            "a switch back does not show it again"
         );
     }
 }

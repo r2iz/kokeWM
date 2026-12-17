@@ -799,25 +799,25 @@ impl State {
         self.switchers_follow_windows();
     }
 
-    /// The window of the drop of `ticket` joins the group the drop brings it into, where the
-    /// size its client took puts it (which the window manager may not have taken yet: a
-    /// commit's batches apply first; at a batch's deadline, the size it still has): the group
-    /// of the drop's output if it is there (`wm::Arrival::On`), else, back from a maximize, the
-    /// group the output it lands on shows, unless that is the output it left
+    /// The window of the drop of `ticket` joins the group the drop brings it into: a snap's,
+    /// the group its output showed at the drop (`wm::Arrival::On`; whatever that output shows
+    /// now, and wherever the size the window has puts it: the snap's place puts it there);
+    /// back from a maximize, the group the output it lands on shows, at the size its client
+    /// took (which the window manager may not have taken yet: a commit's batches apply first;
+    /// at a batch's deadline, the size it still has), unless that is the output it left
     /// (`wm::Arrival::Landing`). The arrival ends. A window put in another group, moved by the
-    /// user or unmapped since, or whose arrival a switch of groups ended, stays as it is.
+    /// user or unmapped since, or whose landing a switch of groups ended, stays as it is.
     fn join_arrival(&mut self, ticket: ArrivalTicket) {
         let id = ticket.window();
         let Some(arrival) = self.windows.arrival(ticket) else {
             return;
         };
-        let landed = (self.windows.position(id))
-            .zip(self.windows.get(id))
-            .and_then(|(at, record)| Rect::new(at, self.frame_size(record.window())).ok())
-            .and_then(|body| self.windows.output_at(body));
         let group = match arrival {
-            Arrival::On { output, group } => (landed == Some(output)).then_some(group),
-            Arrival::Landing { from } => landed
+            Arrival::On { group, .. } => Some(group),
+            Arrival::Landing { from } => (self.windows.position(id))
+                .zip(self.windows.get(id))
+                .and_then(|(at, record)| Rect::new(at, self.frame_size(record.window())).ok())
+                .and_then(|body| self.windows.output_at(body))
                 .filter(|&on| Some(on) != from)
                 .map(|on| self.windows.shown_group(on)),
         };

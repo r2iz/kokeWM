@@ -1455,6 +1455,114 @@ fn a_switch_while_a_snap_on_the_same_output_waits_hides_the_window_at_once() {
     }
 }
 
+/// CX review of 61c2d987: a window of the right output's group 2, snapped by zone onto the
+/// left output, whose group 1 it joins with the snap's place (ADR-022, CP-M4-3 Q2-4), while its
+/// body is still mostly on the right at the drop. The join is the drop's, whatever happens to
+/// the groups the outputs show meanwhile: a switch of the left output to group 3 before the
+/// client takes the size hides it there in group 1 (at the commit, at the deadline, or after
+/// a late commit), and it shows when the left output shows group 1 again; a switch and a
+/// switch back leave it shown there with the focus. At the deadline a wide window still
+/// mostly on the right joins group 1 all the same, and its late narrow commit shows it on the
+/// left (as before the branch, it lost the focus at the deadline).
+#[test]
+fn a_window_snapped_onto_another_output_joins_its_group_whatever_the_switches() {
+    for scenario in [
+        "control",
+        "switch",
+        "switch_back",
+        "switch_timeout",
+        "wide_timeout",
+    ] {
+        let fixture = Fixture::two_outputs().expect("a fixture");
+        let (mut fixture, mut client, toplevel) = window_at(fixture, false, (1400.0, 100.0));
+        let id = only_window(&fixture);
+        let wide = scenario == "wide_timeout";
+        if wide {
+            fixture.state_mut().apply_effect(Effect::Wm(WmOp::Place(
+                id,
+                rect(1400.0, 100.0, 900.0, 600.0),
+            )));
+            fixture.roundtrip(&mut client).expect("a roundtrip");
+            take_configure(&mut fixture, &mut client, toplevel);
+        }
+        let ratio = if wide { 0.25 } else { 0.5 };
+        let part = SnapResult::Rect(FractionRect {
+            x: 1.0 - ratio,
+            y: 0.0,
+            width: ratio,
+            height: 1.0,
+        });
+        declare_zones(&mut fixture, vec![zone(4, SnapEdge::Right, part)]);
+        group_per_output(&mut fixture, id);
+        let group = |n: u32| Some(crate::wm::groups::GroupId(n));
+        fixture.state_mut().apply_batch(vec![
+            Effect::Wm(WmOp::SetGroup(id, group(2))),
+            Effect::Wm(WmOp::Focus(Some(id))),
+        ]);
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        let [left, right] = fixture.output_ids()[..] else {
+            panic!("two outputs");
+        };
+        mod_press(
+            &mut fixture,
+            BTN_LEFT,
+            (1405.0, 110.0),
+            &[(1300.0, 350.0), (1277.0, 400.0)],
+        );
+        assert_eq!(fixture.state().window_output(id), Some(right), "{scenario}");
+        assert!(preview(&mut fixture, left).is_some(), "{scenario}");
+        fixture.button(BTN_LEFT, false);
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        assert!(
+            fixture.state().txn_deadline().is_some(),
+            "{scenario}: it waits"
+        );
+
+        if scenario.starts_with("switch") {
+            switch_left_to_the_empty_group(&mut fixture);
+        }
+        if scenario == "switch_back" {
+            switch_left_to(&mut fixture, GroupId(1));
+        }
+        assert_eq!(
+            fixture.state().window_focus(),
+            Some(id),
+            "{scenario}: on the right"
+        );
+        let answers = !scenario.ends_with("timeout");
+        place_the_snap(&mut fixture, &mut client, toplevel, answers);
+        assert_eq!(fixture.state().windows().group(id), group(1), "{scenario}");
+        assert_eq!(told_group(&fixture), Some(Some(GroupId(1))), "{scenario}");
+        if !answers {
+            take_configure(&mut fixture, &mut client, toplevel);
+        }
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        assert_eq!(fixture.state().window_output(id), Some(left), "{scenario}");
+        assert_eq!(fixture.state().windows().group(id), group(1), "{scenario}");
+        let switched_away = matches!(scenario, "switch" | "switch_timeout");
+        assert_eq!(
+            fixture.state().windows().is_shown(id),
+            !switched_away,
+            "{scenario}"
+        );
+        if matches!(scenario, "control" | "switch_back") {
+            assert_eq!(fixture.state().window_focus(), Some(id), "{scenario}");
+            assert_eq!(client.keyboard_focus(), Some(toplevel.into()), "{scenario}");
+        }
+        if switched_away {
+            assert_eq!(fixture.state().window_focus(), None, "{scenario}");
+            switch_left_to(&mut fixture, GroupId(1));
+            fixture.roundtrip(&mut client).expect("a roundtrip");
+            assert!(fixture.state().windows().is_shown(id), "{scenario}: back");
+        }
+        fixture
+            .state()
+            .windows()
+            .verify_invariants()
+            .expect("the invariants hold");
+    }
+}
+
 /// The policy switches the left output to group 3, which no window is in.
 fn switch_left_to_the_empty_group(fixture: &mut Fixture) {
     switch_left_to(fixture, GroupId(3));

@@ -534,8 +534,10 @@ impl<P> Windows<P> {
     /// The window (if mapped) arrives on `on` in the group `on` shows now ([`Arrivals`]):
     /// until the drop's batch hands back the ticket returned here ([`Self::arrived`]), its
     /// group does not hide it while it is still on another output, provided it is in that
-    /// group and `on` still shows it (a switch of `on`'s group, or the window put in another
-    /// group, hides it as usual; so does its group once it is on `on`).
+    /// group and `on` has shown it since the drop (a switch of `on`'s group, even back, or
+    /// the window put in another group, hides it as usual; so does its group once it is on
+    /// `on`). A switch does not end the arrival: the group the window joins with it is still
+    /// the one `on` showed at the drop.
     pub(crate) fn drop_onto(&mut self, on: OutputId) -> Option<ArrivalTicket> {
         let id = self.dragged.filter(|&id| self.is_mapped(id))?;
         self.landing = Some((id, on));
@@ -1146,7 +1148,7 @@ fn group_hides(
     let Some(rect) = m.position.and_then(|at| Rect::new(at, m.size).ok()) else {
         return false;
     };
-    let arriving = arrivals.get(id).is_some_and(|arrival| match arrival {
+    let arriving = arrivals.showing(id).is_some_and(|arrival| match arrival {
         Arrival::On { output, group } => {
             group == m.group
                 && groups.shown_on(output) == group
