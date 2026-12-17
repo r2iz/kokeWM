@@ -169,7 +169,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
         let output = h.id;
         if self.wishes.restoring_from(&id).is_some()
-            || (self.wishes.owns_hdr(&id) && h.hdr.desired() == h.hdr.colors().sdr())
+            || (self.wishes.owns_hdr(&id)
+                && *h.hdr.desired().color() == koke_color::OutputColor::Sdr)
         {
             self.follow_driven_colors();
         }

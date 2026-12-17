@@ -6,16 +6,12 @@
 //!
 //! The state is the surface's plan's description (none: untagged), its current
 //! color-representation metadata and the format of the buffer it shows; koke-color's
-//! `SurfaceColorPlan` judges it. Only 8-bit RGB with premultiplied electrical α, no
-//! representation metadata and an identity decode is eligible: what composition would show
-//! unchanged. Any value the client set counts as metadata, an alpha mode set to the
-//! default's too (J-2645: the gate errs on composition's side). A format koke-color does not decode (RGB565, packed YUV, ...) is not 8-bit
-//! RGB either. A state with no decode (primaries no matrix reaches, a representation that
-//! does not fit the format) is not eligible. Whether the output's encode passes code values
-//! through is the plane policy's own row (`Encode(Hdr)`, the cursor's `HdrOutput`).
+//! `SurfaceColorPlan` judges it against the output's actual color and depth. Explicit
+//! representation metadata, including the default alpha mode, blocks the bypass.
 
 use koke_color::{
-    DecodeError, ScanoutBlock, ScanoutEligibility, SurfaceColorPlan, SurfaceColorState,
+    DecodeError, ScanoutBlock, ScanoutEligibility, ScanoutTarget, SurfaceColorPlan,
+    SurfaceColorState,
 };
 use smithay::backend::allocator::Fourcc;
 use smithay::wayland::compositor::SurfaceData;
@@ -25,15 +21,35 @@ use crate::protocols::color_management::DescriptionRecord as _;
 use crate::protocols::color_representation::ColorRepresentation;
 
 /// Whether the buffer of the surface whose data is `states`, in `fourcc`, may bypass
-/// composition as it is. Takes the surface's data (not the surface) so that a walk of a
-/// surface tree, which holds it, can ask.
+/// composition on an 8-bit SDR output as it is. Takes the surface's data (not the surface)
+/// so that a walk of a surface tree, which holds it, can ask.
 pub(crate) fn scanout_eligibility(states: &SurfaceData, fourcc: Fourcc) -> ScanoutEligibility {
+    scanout_eligibility_for(states, fourcc, ScanoutTarget::Sdr8)
+}
+
+/// Whether the buffer of the surface whose data is `states`, in `fourcc`, may bypass
+/// composition on `target`, derived from the actual decode, adaptation, luminance scale,
+/// and encode transform for that output.
+pub(crate) fn scanout_eligibility_for(
+    states: &SurfaceData,
+    fourcc: Fourcc,
+    target: ScanoutTarget,
+) -> ScanoutEligibility {
     let Some(format) = buffer_format(fourcc) else {
         return ScanoutEligibility::Ineligible(ScanoutBlock::Format);
     };
     let representation = *states.cached_state.get::<ColorRepresentation>().current();
+    let plan = plan_in(states);
+    if let Some(current) = &plan
+        && current.representation == representation
+        && representation.is_unset()
+        && let Some(decode) = current.decode
+        && decode.format() == format
+    {
+        return decode.scanout_for(target);
+    }
     let state = SurfaceColorState {
-        description: plan_in(states)
+        description: plan
             .and_then(|plan| plan.description)
             .map(|record| *record.description()),
         representation: representation.decoded(),
@@ -42,10 +58,14 @@ pub(crate) fn scanout_eligibility(states: &SurfaceData, fourcc: Fourcc) -> Scano
     match SurfaceColorPlan::new(&state) {
         // An alpha mode set to the default's is metadata too (J-2645): koke-color's
         // representation cannot tell it from none.
-        Ok(plan) if plan.scanout().is_eligible() && !representation.is_unset() => {
-            ScanoutEligibility::Ineligible(ScanoutBlock::Representation)
+        Ok(plan) => {
+            let eligibility = plan.scanout_for(target);
+            if eligibility.is_eligible() && !representation.is_unset() {
+                ScanoutEligibility::Ineligible(ScanoutBlock::Representation)
+            } else {
+                eligibility
+            }
         }
-        Ok(plan) => plan.scanout(),
         Err(DecodeError::RepresentationMismatch) => {
             ScanoutEligibility::Ineligible(ScanoutBlock::Representation)
         }

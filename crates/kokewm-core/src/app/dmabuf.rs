@@ -217,14 +217,8 @@ impl DmabufHandler for State {
     }
 }
 
-/// The formats of an output's scanout tranche: the (fourcc, modifier) pairs its primary
-/// plane takes (`plane`, its IN_FORMATS) that the renderer also samples (`render`), so that a
-/// client that picks one can still be composited; not the implicit modifier (`INVALID`),
-/// for Smithay makes no framebuffer of a client dmabuf without an explicit one
-/// (`framebuffer_from_wayland_buffer`; cp-m5a-3-review E1-3); and only the 8-bit RGB
-/// formats, the only ones the plane policy scans out (RGB10, half floats and YUV are always
-/// composited in M5b, ADR-029 decisions 27 and 30).
-pub(crate) fn scanout_formats(plane: &FormatSet, render: &FormatSet) -> FormatSet {
+/// The overlay tranche offers only renderable RGB8 with explicit modifiers.
+fn scanout_formats(plane: &FormatSet, render: &FormatSet) -> FormatSet {
     plane
         .iter()
         .filter(|f| f.modifier != Modifier::Invalid && render.contains(f))
@@ -243,7 +237,7 @@ pub(crate) fn primary_takes(swapchain: Format, buffer: Format) -> bool {
 }
 
 /// The formats of an output's primary scanout tranche: the pairs its primary plane takes
-/// and the renderer samples (`shared`, [`scanout_formats`]) that the primary plane takes
+/// and the renderer samples (`shared`) that the primary plane takes
 /// from a client while its swapchain's buffers are in `swapchain` ([`primary_takes`]).
 pub(crate) fn primary_scanout_formats(shared: &FormatSet, swapchain: Format) -> FormatSet {
     shared
@@ -309,7 +303,7 @@ pub(crate) struct OutputFeedback {
     builder: Option<DmabufFeedbackBuilder>,
     /// The device of the primary plane.
     target: rustix::fs::Dev,
-    /// The pairs the primary plane takes and the renderer samples ([`scanout_formats`]).
+    /// The pairs the primary plane takes and the renderer samples, including opaque RGB10 aliases.
     shared: FormatSet,
     render: Option<DmabufFeedback>,
     /// The primary candidate's scanout feedback, of the swapchain's format of the latest
@@ -364,7 +358,15 @@ impl OutputFeedback {
             render: Some(builder.clone().build()?),
             builder: Some(builder),
             target,
-            shared,
+            shared: shared
+                .iter()
+                .copied()
+                .chain(render.iter().copied().filter(|f| {
+                    FormatClass::of(f.code as u32) == FormatClass::Rgb10
+                        && f.modifier != Modifier::Invalid
+                        && plane.contains(&primary_framebuffer_format(*f))
+                }))
+                .collect(),
             scanout: None,
             overlay,
             fed: Vec::new(),

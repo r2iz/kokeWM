@@ -908,6 +908,7 @@ fn overlays_cover_the_windows_and_the_cursor_covers_them() {
         cube: None,
         declared: None,
         scanout: None,
+        hdr_cursor: None,
         surface_colors: None,
         ghosts: Vec::new(),
         overlay_ghosts: Vec::new(),

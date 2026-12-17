@@ -1001,7 +1001,7 @@ pub struct SurfaceColor {
     /// Whether its buffer's values are decoded into the blend space (false: drawn as they
     /// are, untagged).
     pub decoded: bool,
-    /// Whether its buffer may bypass composition (ADR-029 decision 27): `eligible`,
+    /// Color eligibility for an 8-bit SDR target, independent of actual plane assignment: `eligible`,
     /// `composited:<why>` (`format`, `alpha`, `representation`, `color-managed`,
     /// `output-encode`), or `no-buffer`.
     pub scanout: String,

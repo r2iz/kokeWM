@@ -336,6 +336,9 @@ pub(crate) struct CursorConfig {
     /// `plane`: the cursor is offered to its output's cursor plane where the plane policy
     /// lets it (m5a-plan 3 の 4; on by default). Off, it is always composited.
     pub(crate) plane: bool,
+    /// `hdr_plane`: opt-in HDR10 hardware cursor plane with PQ/BT.2020 pre-encoded pixels
+    /// for binary-alpha cursors on a verified cursor plane (off by default).
+    pub(crate) hdr_plane: bool,
 }
 
 impl Default for CursorConfig {
@@ -344,6 +347,7 @@ impl Default for CursorConfig {
             theme: None,
             size: None,
             plane: true,
+            hdr_plane: false,
         }
     }
 }
@@ -382,6 +386,11 @@ pub(crate) struct ScanoutConfig {
     pub(crate) direct: bool,
     /// `overlay`: a window's video may be scanned out on an overlay plane (m5a-plan 12 の 8).
     pub(crate) overlay: bool,
+    /// `rgb10`: opt-in 10-bit SDR RGB direct scanout on 10-bit SDR outputs (off by default).
+    pub(crate) rgb10: bool,
+    /// `hdr10`: trust the client's MaxCLL or mastering peak for PQ/BT.2020 scanout.
+    /// Values above the declared peak bypass the compositor's clamp. Off by default.
+    pub(crate) hdr10: bool,
 }
 
 impl Default for ScanoutConfig {
@@ -389,6 +398,8 @@ impl Default for ScanoutConfig {
         Self {
             direct: true,
             overlay: true,
+            rgb10: false,
+            hdr10: false,
         }
     }
 }
@@ -845,12 +856,12 @@ impl CursorConfig {
     pub(crate) const SIZES: RangeInclusive<u32> = 8..=256;
 
     fn read(s: &mut Section<'_>) -> Self {
+        let d = Self::default();
         Self {
             theme: s.get("theme", |value| cursor_theme_name(read::text(value)?)),
             size: s.get("size", read::integer(Self::SIZES)),
-            plane: s
-                .get("plane", read::boolean)
-                .unwrap_or(Self::default().plane),
+            plane: s.get("plane", read::boolean).unwrap_or(d.plane),
+            hdr_plane: s.get("hdr_plane", read::boolean).unwrap_or(d.hdr_plane),
         }
     }
 }
@@ -861,6 +872,8 @@ impl ScanoutConfig {
         Self {
             direct: s.get("direct", read::boolean).unwrap_or(d.direct),
             overlay: s.get("overlay", read::boolean).unwrap_or(d.overlay),
+            rgb10: s.get("rgb10", read::boolean).unwrap_or(d.rgb10),
+            hdr10: s.get("hdr10", read::boolean).unwrap_or(d.hdr10),
         }
     }
 }

@@ -53,6 +53,8 @@ pub(crate) struct Mode {
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum DesiredColor {
     Sdr,
+    /// Opt-in 10-bit SDR RGB (default colorimetry, no HDR metadata, 10 bpc).
+    Sdr10,
     /// HDR10, with what the user sets over its defaults.
     Hdr(ColorOverrides),
 }

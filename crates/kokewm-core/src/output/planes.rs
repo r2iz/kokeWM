@@ -41,6 +41,10 @@ pub(crate) struct OutputFacts {
     pub(crate) locked: bool,
     /// The largest cursor image the output's cursor plane takes, or `None` without one.
     pub(crate) cursor_plane: Option<Size<i32, OutputPhysical>>,
+    /// Whether the output's cursor plane has verified `ARGB8888 + Linear` format support and
+    /// premultiplied (or default) pixel blend mode, required before submitting pre-encoded
+    /// HDR10 cursor pixels.
+    pub(crate) cursor_plane_hdr_verified: bool,
     /// The last point at which the cursor plane was not taken, while the output rests from
     /// wanting the plane after repeated refusals.
     pub(crate) cursor_rest: Option<NotTakenAt>,
@@ -50,7 +54,7 @@ pub(crate) struct OutputFacts {
     pub(crate) settings: PlaneSettings,
 }
 
-/// The two color properties of an output's encode that decide whether a plane, which
+/// The color properties of an output's encode that decide whether a plane, which
 /// bypasses the encode, shows what composition would (m5a-plan 3 の 3).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EncodeFacts {
@@ -58,6 +62,8 @@ pub(crate) struct EncodeFacts {
     pub(crate) code_values_pass_through: bool,
     /// [`EncodePlan::blends_in_code_space`].
     pub(crate) blends_in_code_space: bool,
+    /// Whether the output's encode is PQ/BT.2020 (`EncodePlan::pq().is_some()`).
+    pub(crate) pq: bool,
 }
 
 impl EncodeFacts {
@@ -66,6 +72,7 @@ impl EncodeFacts {
         Self {
             code_values_pass_through: plan.code_values_pass_through(),
             blends_in_code_space: plan.blends_in_code_space(),
+            pq: plan.pq().is_some(),
         }
     }
 }
@@ -87,12 +94,15 @@ pub(crate) enum Capture {
     Embedded,
 }
 
-/// The user's switches (`[scanout] direct`, `[scanout] overlay`, `[cursor] plane`).
+/// The user's switches (`[scanout]`, `[cursor]`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PlaneSettings {
     pub(crate) direct: bool,
     pub(crate) overlay: bool,
+    pub(crate) rgb10: bool,
+    pub(crate) hdr10: bool,
     pub(crate) cursor_plane: bool,
+    pub(crate) hdr_cursor_plane: bool,
 }
 
 /// What the plane policy reads of an output's next frame.
@@ -117,6 +127,10 @@ pub(crate) struct FrameFacts {
 }
 
 impl FrameFacts {
+    fn needs_cursor_composition(&self) -> bool {
+        self.framebuffer_effect || self.post_pass || self.cursor_decoration
+    }
+
     /// Whether a cursor of the policy's shows on the output, decorating the plain cursor or
     /// replacing it: drawn in the cursor tile, which composites the primary plane.
     fn shows_policy_cursor(&self) -> bool {
@@ -151,8 +165,6 @@ pub(crate) enum SourceBuffer {
 /// dmabuf feedback's scanout tranche offers.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FormatClass {
-    /// 8-bit RGB with an opaque or a premultiplied alpha channel: the only class a plane
-    /// shows as composition would on an SDR output.
     Rgb8,
     Rgb10,
     Yuv,
@@ -232,6 +244,8 @@ pub(crate) enum CursorFacts {
     /// A theme image made for the output.
     Theme {
         size: Size<i32, OutputPhysical>,
+        /// Whether every pixel's alpha is either `0` or `255` (required for HDR10 cursor plane).
+        binary_alpha: bool,
     },
     /// A client's cursor surface.
     Surface {
@@ -241,6 +255,8 @@ pub(crate) enum CursorFacts {
         /// Whether its buffer may bypass composition as it is (ADR-029 decision 27: the
         /// value a window's surface is judged by too). A theme image always may.
         color: ScanoutEligibility,
+        /// Whether every pixel's alpha is either `0` or `255` (required for HDR10 cursor plane).
+        binary_alpha: bool,
         /// The size of the buffer.
         buffer_size: Size<i32, OutputPhysical>,
         /// The size the surface shows at on the output.
@@ -295,6 +311,9 @@ pub(crate) enum ScanoutReason {
     /// A cursor of the policy's shows on the output, drawn in the cursor tile (m6-plan 4.8):
     /// the primary plane composites; the overlay planes stay as they are.
     CursorDecoration,
+    /// A composited (software) cursor is visible on an opt-in 10-bit SDR or HDR10 output,
+    /// so direct scanout is kept off to avoid plane/cursor blending or ordering errors.
+    SoftwareCursor,
     /// `[scanout] overlay = false`.
     OverlayDisabled,
     /// Allowed, with nothing to try: the primary plane's flag stays down, the overlay
@@ -370,10 +389,14 @@ pub(crate) enum CursorReason {
     /// `[cursor] plane = false`.
     Disabled,
     EmbeddedCapture,
+    Effect,
     /// A cursor of the policy's replaces the plain one on the output (m6-plan 4.8).
     Decorated,
     /// The output's encode does not blend in code space.
     HdrOutput,
+    /// The cursor plane's format (`ARGB8888 + Linear`) or blend mode (`Pre-multiplied` or
+    /// default) was not verified for HDR10 pre-encoded pixels.
+    HdrPlaneUnverified,
     Transform,
     NoPlane,
     /// The output rests from the plane after refusals.
@@ -393,6 +416,9 @@ pub(crate) enum CursorMisfit {
     /// cursor, a straight α, representation metadata): the plane would show its values
     /// undecoded.
     Ineligible(ScanoutBlock),
+    /// The cursor contains fractional alpha pixels (`1..=254`), which cannot be blended
+    /// accurately in PQ code space on an HDR10 cursor plane.
+    FractionalAlpha,
     /// The buffer shows at another size than its own.
     Scaled,
     TooLarge,
@@ -400,8 +426,19 @@ pub(crate) enum CursorMisfit {
 
 /// The planes to try for an output's next frame. Each table's first matching row decides.
 pub(crate) fn decide(output: &OutputFacts, frame: &FrameFacts) -> PlaneWish {
-    let (scanout, primary, overlay) = scanout(output, frame);
-    let cursor = cursor(output, &frame.cursor);
+    let effect = output.encode.pq && frame.needs_cursor_composition();
+    let mut cursor = if effect {
+        cursor_fit(output, &frame.cursor, false)
+    } else {
+        cursor(output, &frame.cursor)
+    };
+    if cursor.path == CursorPath::Plane && effect {
+        cursor = CursorWish {
+            path: CursorPath::Composited,
+            reason: CursorReason::Effect,
+        };
+    }
+    let (scanout, primary, overlay) = scanout(output, frame, cursor.path);
     let on_plane = cursor.path == CursorPath::Plane;
     PlaneWish {
         flags: PlaneFlags {
@@ -417,8 +454,17 @@ pub(crate) fn decide(output: &OutputFacts, frame: &FrameFacts) -> PlaneWish {
 
 /// m5a-tables 1.2 (with its row 7a, the policy's cursors) and 1.3, with whether the primary
 /// and the overlay planes are allowed.
-fn scanout(output: &OutputFacts, frame: &FrameFacts) -> (ScanoutWish, bool, bool) {
+fn scanout(
+    output: &OutputFacts,
+    frame: &FrameFacts,
+    cursor_path: CursorPath,
+) -> (ScanoutWish, bool, bool) {
     use ScanoutReason as R;
+    let hdr10_mode = !output.encode.code_values_pass_through
+        && output.encode.pq
+        && output.depth == Depth::Bits10;
+    let sdr10_mode = output.encode.code_values_pass_through && output.depth == Depth::Bits10;
+    let deep_mode = (hdr10_mode && output.settings.hdr10) || (sdr10_mode && output.settings.rgb10);
     // The rows that stop both planes, but the lock, in their order.
     let stop = if !output.settings.direct {
         Some(R::Disabled)
@@ -430,16 +476,31 @@ fn scanout(output: &OutputFacts, frame: &FrameFacts) -> (ScanoutWish, bool, bool
         None
     };
     let encode_stop = if !output.encode.code_values_pass_through {
-        Some(R::Encode(EncodeBlock::Hdr))
+        if hdr10_mode && output.settings.hdr10 {
+            None
+        } else {
+            Some(R::Encode(EncodeBlock::Hdr))
+        }
     } else if output.depth == Depth::Bits10 {
-        Some(R::Encode(EncodeBlock::Depth10))
-    } else if frame.framebuffer_effect {
-        Some(R::FramebufferEffect)
-    } else if frame.post_pass {
-        Some(R::PostPass)
+        if output.settings.rgb10 {
+            None
+        } else {
+            Some(R::Encode(EncodeBlock::Depth10))
+        }
     } else {
         None
-    };
+    }
+    .or_else(|| {
+        if frame.framebuffer_effect {
+            Some(R::FramebufferEffect)
+        } else if frame.post_pass {
+            Some(R::PostPass)
+        } else if deep_mode && cursor_path == CursorPath::Composited {
+            Some(R::SoftwareCursor)
+        } else {
+            None
+        }
+    });
     // The policy's cursor stops the primary plane only, after the rows that stop both.
     let decoration_stop = frame.shows_policy_cursor().then_some(R::CursorDecoration);
     // The lock stops the overlay planes at its row and narrows the primary plane to the
@@ -457,7 +518,7 @@ fn scanout(output: &OutputFacts, frame: &FrameFacts) -> (ScanoutWish, bool, bool
     let overlay = stop
         .or(output.locked.then_some(R::Locked))
         .or(encode_stop)
-        .unwrap_or(if !output.settings.overlay {
+        .unwrap_or(if !output.settings.overlay || deep_mode {
             R::OverlayDisabled
         } else if frame.overlay_candidates.is_empty() {
             R::NoCandidate
@@ -513,7 +574,18 @@ fn verdict(source: SourceFacts, locked: bool, plane_allowed: bool) -> Candidate 
 }
 
 /// m5a-tables 2.1 (with its row 3a, a cursor of the policy's that replaces the plain one).
-fn cursor(output: &OutputFacts, cursor: &CursorFacts) -> CursorWish {
+pub(crate) fn cursor(output: &OutputFacts, cursor: &CursorFacts) -> CursorWish {
+    cursor_fit(output, cursor, true)
+}
+
+/// Check plane capacity and surface geometry before copying any client pixels.
+pub(crate) fn can_prepare_hdr_cursor(output: &OutputFacts, frame: &FrameFacts) -> bool {
+    output.encode.pq
+        && !frame.needs_cursor_composition()
+        && cursor_fit(output, &frame.cursor, false).path == CursorPath::Plane
+}
+
+fn cursor_fit(output: &OutputFacts, cursor: &CursorFacts, check_alpha: bool) -> CursorWish {
     let composited = |reason| CursorWish {
         path: CursorPath::Composited,
         reason,
@@ -533,7 +605,10 @@ fn cursor(output: &OutputFacts, cursor: &CursorFacts) -> CursorWish {
     if *cursor == CursorFacts::Decorated {
         return composited(CursorReason::Decorated);
     }
-    if !output.encode.blends_in_code_space {
+    let hdr_cursor = !output.encode.blends_in_code_space;
+    if hdr_cursor
+        && !(output.encode.pq && output.depth == Depth::Bits10 && output.settings.hdr_cursor_plane)
+    {
         return composited(CursorReason::HdrOutput);
     }
     if output.transform != Transform::Normal {
@@ -542,10 +617,13 @@ fn cursor(output: &OutputFacts, cursor: &CursorFacts) -> CursorWish {
     let Some(plane) = output.cursor_plane else {
         return composited(CursorReason::NoPlane);
     };
+    if hdr_cursor && !output.cursor_plane_hdr_verified {
+        return composited(CursorReason::HdrPlaneUnverified);
+    }
     if let Some(at) = output.cursor_rest {
         return composited(CursorReason::Resting(at));
     }
-    if let Some(misfit) = misfit(cursor, plane) {
+    if let Some(misfit) = misfit(cursor, plane, hdr_cursor && check_alpha) {
         return composited(CursorReason::Misfit(misfit));
     }
     CursorWish {
@@ -555,15 +633,26 @@ fn cursor(output: &OutputFacts, cursor: &CursorFacts) -> CursorWish {
 }
 
 /// m5a-tables 2.2: why a shown cursor does not fit a cursor plane of `plane` at most.
-fn misfit(cursor: &CursorFacts, plane: Size<i32, OutputPhysical>) -> Option<CursorMisfit> {
+fn misfit(
+    cursor: &CursorFacts,
+    plane: Size<i32, OutputPhysical>,
+    require_binary_alpha: bool,
+) -> Option<CursorMisfit> {
     let larger = |size: Size<i32, OutputPhysical>| size.w() > plane.w() || size.h() > plane.h();
     match *cursor {
         CursorFacts::Hidden | CursorFacts::Decorated => None,
-        CursorFacts::Theme { size } => larger(size).then_some(CursorMisfit::TooLarge),
+        CursorFacts::Theme { size, binary_alpha } => {
+            if require_binary_alpha && !binary_alpha {
+                Some(CursorMisfit::FractionalAlpha)
+            } else {
+                larger(size).then_some(CursorMisfit::TooLarge)
+            }
+        }
         CursorFacts::Surface {
             tree,
             buffer,
             color,
+            binary_alpha,
             buffer_size,
             shown_size,
         } => {
@@ -575,6 +664,8 @@ fn misfit(cursor: &CursorFacts, plane: Size<i32, OutputPhysical>) -> Option<Curs
                 Some(CursorMisfit::Format)
             } else if let ScanoutEligibility::Ineligible(block) = color {
                 Some(CursorMisfit::Ineligible(block))
+            } else if require_binary_alpha && !binary_alpha {
+                Some(CursorMisfit::FractionalAlpha)
             } else if buffer_size != shown_size {
                 Some(CursorMisfit::Scaled)
             } else {

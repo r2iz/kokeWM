@@ -41,7 +41,7 @@ use smithay::backend::renderer::element::Id;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Physical, Rectangle};
 
-use super::color::scanout_eligibility;
+use super::color::scanout_eligibility_for;
 use super::content_rate::looks_like_video;
 use super::cursor::facts::scene_cursor_facts;
 use super::scanout_holds::{ScanoutHolds, ScanoutPlane};
@@ -63,17 +63,22 @@ use crate::output::{
 const DEFAULT_SETTINGS: PlaneSettings = PlaneSettings {
     direct: true,
     overlay: true,
+    rgb10: false,
+    hdr10: false,
     cursor_plane: true,
+    hdr_cursor_plane: false,
 };
 
-/// The switches of the planes `config` sets (`[scanout] direct`, `[scanout] overlay`,
-/// `[cursor] plane`; m5a-plan 3 の 4). The TTY's `drive_for` sets them on each frame's
-/// output facts.
+/// The switches of the planes `config` sets (`[scanout]`, `[cursor]`; m5a-plan 3 の 4).
+/// The TTY's `drive_for` sets them on each frame's output facts.
 pub(crate) fn plane_settings(config: &Config) -> PlaneSettings {
     PlaneSettings {
         direct: config.scanout.direct,
         overlay: config.scanout.overlay,
+        rgb10: config.scanout.rgb10,
+        hdr10: config.scanout.hdr10,
         cursor_plane: config.cursor.plane,
+        hdr_cursor_plane: config.cursor.hdr_plane,
     }
 }
 
@@ -105,6 +110,7 @@ pub(crate) fn output_facts(
         indicator: false,
         locked,
         cursor_plane,
+        cursor_plane_hdr_verified: false,
         cursor_rest,
         cursor_throttled: false,
         settings: DEFAULT_SETTINGS,
@@ -187,6 +193,7 @@ pub(crate) struct OutputPlanes {
     /// The last wish's cursor.
     cursor: Option<CursorWish>,
     plain_fullscreen: bool,
+    hdr_cursor: super::cursor::hdr::HdrCursor,
 }
 
 impl OutputPlanes {
@@ -198,6 +205,7 @@ impl OutputPlanes {
             considered: Vec::new(),
             cursor: None,
             plain_fullscreen: false,
+            hdr_cursor: Default::default(),
         }
     }
 
@@ -211,17 +219,60 @@ impl OutputPlanes {
     pub(crate) fn wish(
         &mut self,
         output: &OutputFacts,
+        color: &koke_color::OutputColor,
         scene: &mut SceneSnapshot,
         out: &OutputFrame,
         now: MonoTime,
     ) -> PlaneFlags {
+        use koke_color::{OutputColor, ScanoutTarget as Target};
+        let target = match (output.depth, *color) {
+            (Depth::Bits10, OutputColor::Sdr) if output.encode.code_values_pass_through => {
+                Target::Sdr10
+            }
+            (
+                Depth::Bits10,
+                OutputColor::Hdr10 {
+                    reference_white,
+                    display,
+                },
+            ) if output.encode.pq => Target::Hdr10 {
+                reference_white,
+                display,
+            },
+            _ => Target::Sdr8,
+        };
         let cursor = scene_cursor_facts(scene, out.scale());
-        let facts = scene.scanout_facts(
-            out,
-            cursor,
-            &|surface| looks_like_video(surface, now),
-            &scanout_eligibility,
-        );
+        let eligible = |states: &smithay::wayland::compositor::SurfaceData, format| {
+            if output.depth == Depth::Bits10 && target == Target::Sdr8 {
+                return koke_color::ScanoutEligibility::Ineligible(
+                    koke_color::ScanoutBlock::OutputEncode,
+                );
+            }
+            scanout_eligibility_for(states, format, target)
+        };
+        let mut facts = if output.depth == Depth::Bits10 {
+            scene.primary_scanout_facts(out, cursor, &eligible)
+        } else {
+            scene.scanout_facts(
+                out,
+                cursor,
+                &|surface| looks_like_video(surface, now),
+                &eligible,
+            )
+        };
+        scene.hdr_cursor = None;
+        if crate::output::planes::can_prepare_hdr_cursor(output, &facts.frame)
+            && let Some(image) = &scene.cursor
+            && let Some(memory) = self.hdr_cursor.prepare(image, &color.encode_plan())
+        {
+            use crate::output::planes::CursorFacts;
+            scene.hdr_cursor = Some(memory);
+            match &mut facts.frame.cursor {
+                CursorFacts::Theme { binary_alpha, .. }
+                | CursorFacts::Surface { binary_alpha, .. } => *binary_alpha = true,
+                _ => {}
+            }
+        }
         self.plain_fullscreen = !output.locked
             && !output.indicator
             && facts.frame.primary_candidate.is_some_and(|source| {
@@ -420,6 +471,7 @@ fn cursor_reason_name(reason: CursorReason) -> &'static str {
         CursorReason::EmbeddedCapture => "EmbeddedCapture",
         CursorReason::Decorated => "Decorated",
         CursorReason::HdrOutput => "HdrOutput",
+        CursorReason::HdrPlaneUnverified => "HdrPlaneUnverified",
         CursorReason::Transform => "Transform",
         CursorReason::NoPlane => "NoPlane",
         CursorReason::Resting(_) => "Resting",
@@ -428,9 +480,11 @@ fn cursor_reason_name(reason: CursorReason) -> &'static str {
             CursorMisfit::Dmabuf => "MisfitDmabuf",
             CursorMisfit::Format => "MisfitFormat",
             CursorMisfit::Ineligible(_) => "MisfitColor",
+            CursorMisfit::FractionalAlpha => "MisfitFractionalAlpha",
             CursorMisfit::Scaled => "MisfitScaled",
             CursorMisfit::TooLarge => "MisfitTooLarge",
         },
+        CursorReason::Effect => "Effect",
         CursorReason::Plane => "Plane",
     }
 }

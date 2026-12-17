@@ -211,7 +211,7 @@ mod tests {
             "[[output]]\nmatch = { connector = \"HDMI-A-2\" }\nenabled = false\n\n\
              [[output]]\nmatch = { connector = \"DP-2\" }\nscale = 1.5\nposition = [0, 0]\n\
              hdr = true\n\n\
-             [[output]]\nmatch = { connector = \"DP-4\" }\nposition = [2560, 360]\n",
+             [[output]]\nmatch = { connector = \"DP-4\" }\nposition = [2560, 360]\nsdr_10bit = true\n",
         )
         .unwrap();
 
@@ -222,6 +222,7 @@ mod tests {
         assert_eq!(dp2.scale, Scale120::from_f64_rounded(1.5).unwrap());
         assert_eq!(dp2.color, DesiredColor::Hdr(ColorOverrides::default()));
         let dp4 = desired.get(DP4).expect("DP-4");
+        assert_eq!(dp4.color, DesiredColor::Sdr10);
         assert_eq!((dp4.position.x(), dp4.position.y()), (2560, 360));
     }
 

@@ -43,6 +43,13 @@ impl ConnectorColorState {
         hdr_metadata: None,
         max_bpc: 8,
     };
+
+    /// Opt-in 10-bit SDR: default colorimetry, no HDR metadata, 10 bpc.
+    pub(crate) const SDR_10BPC: Self = Self {
+        colorspace: Colorspace::Default,
+        hdr_metadata: None,
+        max_bpc: 10,
+    };
 }
 
 /// Writes the driven connector's color state and keeps track of what it wrote.

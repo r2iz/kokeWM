@@ -27,6 +27,7 @@ use koke_timing::{ClockEvent, FrameClock as _};
 
 use super::TtyApp;
 use super::arbitration::Configuring;
+use super::hdr::HdrDriver;
 use super::outputs::configuration::OnRefusedTest;
 use super::power::HeadPower;
 use super::vrr::VrrAsks;
@@ -58,6 +59,30 @@ use crate::output::drm::ScanoutChain;
 /// head goes back to SDR in the mode SDR asks (m5b-plan H1a).
 pub(crate) const HDR_PLAN_UNDONE: &str =
     "the HDR color was refused after the head's modeset; the head goes back to SDR";
+
+/// Reconcile a settled switch even when the monitor has no identity for saved wishes.
+pub(super) fn color_after_switch(
+    driver: &HdrDriver,
+    shown: DesiredColor,
+    wishes: &OutputWishes,
+    identity: Option<&HeadIdentity>,
+) -> Option<DesiredColor> {
+    if driver.held() {
+        return None;
+    }
+    let restoring = identity.and_then(|id| wishes.restoring_from(id));
+    let actual = if *driver.desired().color() == koke_color::OutputColor::Sdr {
+        match driver.desired().depth() {
+            crate::output::drm::ScanoutDepth::Bits10 => DesiredColor::Sdr10,
+            crate::output::drm::ScanoutDepth::Bits8 => DesiredColor::Sdr,
+        }
+    } else {
+        driver
+            .hdr_to_keep()
+            .or_else(|| restoring.map(DesiredColor::Hdr))?
+    };
+    (restoring.is_some() || actual != shown).then_some(actual)
+}
 
 impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: VtSwitch + 'static>
     TtyApp<C, K, V>
@@ -311,20 +336,12 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// The settled color after a fallback or automatic restoration. Only a color switch
     /// can roll back asynchronously. A modeset makes a new head and settles in configure.
     fn color_to_keep(&self, head: HeadId) -> Option<DesiredColor> {
-        let h = self.heads.get(head)?;
-        if h.hdr.held() {
-            return None;
-        }
-        let sdr = h.hdr.desired() == h.hdr.colors().sdr();
-        if sdr && self.shown.get(head)?.color != DesiredColor::Sdr {
-            return Some(DesiredColor::Sdr);
-        }
-        let previous = self.wishes.restoring_from(&self.identity_of(head)?)?;
-        Some(if sdr {
-            DesiredColor::Sdr
-        } else {
-            DesiredColor::Hdr(previous)
-        })
+        color_after_switch(
+            &self.heads.get(head)?.hdr,
+            self.shown.get(head)?.color,
+            &self.wishes,
+            self.identity_of(head).as_ref(),
+        )
     }
 
     /// What the app would want and show once it took the colors the heads' HDR drivers show
@@ -347,9 +364,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             shown.color = color;
             driven.shown.set(head, shown);
             if let Some(identity) = self.identity_of(head) {
-                driven.wishes = driven
-                    .wishes
-                    .kept_color(&identity, matches!(color, DesiredColor::Hdr(_)));
+                driven.wishes = driven.wishes.kept_color(&identity, color);
                 kept = true;
             }
         }
@@ -499,10 +514,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                         });
                         self.wishes.kept_power(identity, shown.power, last_on)
                     }
-                    Step::Color(_) => {
-                        let hdr = matches!(shown.color, DesiredColor::Hdr(_));
-                        self.wishes.kept_color(identity, hdr)
-                    }
+                    Step::Color(_) => self.wishes.kept_color(identity, shown.color),
                 };
                 unwished = true;
             }
@@ -647,7 +659,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let Some(shown) = self.shown.get(head) else {
             return DesiredColor::Sdr;
         };
-        self.color_to_keep(head).unwrap_or(shown.color)
+        self.heads
+            .get(head)
+            .and_then(|h| h.hdr.hdr_to_keep())
+            .or_else(|| self.color_to_keep(head))
+            .unwrap_or(shown.color)
     }
 
     fn allow_gpu_lost(&self) -> bool {

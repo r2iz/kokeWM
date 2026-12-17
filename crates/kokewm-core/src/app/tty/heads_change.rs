@@ -281,7 +281,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                         refresh_mhz: asked.refresh_mhz,
                         max_mhz: rules.hdr_max_refresh_mhz,
                     }),
-                    DesiredColor::Sdr => HeadsChangeRefusal::Mode { head: head.id },
+                    DesiredColor::Sdr | DesiredColor::Sdr10 => {
+                        HeadsChangeRefusal::Mode { head: head.id }
+                    }
                 });
             }
             if settings.adaptive_sync == Some(true)

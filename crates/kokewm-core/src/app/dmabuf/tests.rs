@@ -98,11 +98,32 @@ fn the_scanout_tranche_is_what_the_plane_takes_and_the_renderer_samples() {
     );
 }
 
-/// D0: the 10-bit client formats the renderer samples are in the render tranche only: the
-/// plane policy always composites them (ADR-029 decision 27), so no scanout tranche offers
-/// them, though the plane takes them; nor YUV (decision 30), nor half floats (D4).
 #[test]
-fn the_scanout_tranche_has_only_8_bit_rgb() {
+fn deep_scanout_feedback_matches_the_actual_framebuffer_and_supports_composition() {
+    let opaque = format(Fourcc::Xrgb2101010, Modifier::Linear);
+    let alpha = format(Fourcc::Argb2101010, Modifier::Linear);
+    let tiled = format(Fourcc::Xrgb2101010, X_TILED);
+    let implicit = format(Fourcc::Xrgb2101010, Modifier::Invalid);
+    let other = format(Fourcc::Xbgr2101010, Modifier::Linear);
+    let yuv = format(Fourcc::P010, Modifier::Linear);
+    let fp16 = format(Fourcc::Xbgr16161616f, Modifier::Linear);
+    let render = FormatSet::from_iter([opaque, alpha, tiled, implicit, yuv, fp16]);
+    let plane = FormatSet::from_iter([opaque, implicit, other, yuv, fp16]);
+    let feedback = OutputFeedback::new(1, &render, 2, &plane).unwrap();
+    assert!(feedback.overlay.is_none());
+    assert_eq!(feedback.shared.iter().count(), 2);
+    assert!(feedback.shared.contains(&opaque));
+    assert!(feedback.shared.contains(&alpha));
+    assert_eq!(
+        primary_scanout_formats(&feedback.shared, tiled)
+            .iter()
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn the_overlay_tranche_has_only_8_bit_rgb() {
     let ten_bit = format(Fourcc::Xrgb2101010, Modifier::Linear);
     let nv12 = format(Fourcc::Nv12, Modifier::Linear);
     let half_float = format(Fourcc::Xbgr16161616f, Modifier::Linear);
@@ -1061,9 +1082,13 @@ impl ScanoutRig {
             None,
             None,
         );
-        let flags = self
-            .planes
-            .wish(&facts, &mut scene, &self.frame, MonotonicClock.now());
+        let flags = self.planes.wish(
+            &facts,
+            &OutputColor::Sdr,
+            &mut scene,
+            &self.frame,
+            MonotonicClock.now(),
+        );
         let FrameOutcome::Queued { frame, planes, .. } = self
             .render
             .present(&mut self.renderer, &scene, flags)

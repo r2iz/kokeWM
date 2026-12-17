@@ -76,6 +76,7 @@ fn the_facts_of_a_cursor_surface_tree() {
         tree: false,
         buffer: kind,
         color: ScanoutEligibility::Eligible,
+        binary_alpha: false,
         buffer_size: size(buffer.0, buffer.1),
         shown_size: size(shown.0, shown.1),
     };
@@ -100,6 +101,7 @@ fn the_facts_of_a_cursor_surface_tree() {
                 tree: true,
                 buffer: ShmArgb8888,
                 color: ScanoutEligibility::Eligible,
+                binary_alpha: false,
                 buffer_size: size(24, 24),
                 shown_size: size(24, 24),
             },
@@ -189,13 +191,19 @@ fn the_facts_of_the_pointers_cursor() {
     let (mut fixture, mut client) = on_window();
     assert_eq!(
         facts(&mut fixture),
-        CursorFacts::Theme { size: size(24, 24) }
+        CursorFacts::Theme {
+            size: size(24, 24),
+            binary_alpha: false,
+        }
     );
     fixture.change_output(output_frame(180));
     fixture.pointer_at(10.0, 20.0);
     assert_eq!(
         facts(&mut fixture),
-        CursorFacts::Theme { size: size(36, 36) },
+        CursorFacts::Theme {
+            size: size(36, 36),
+            binary_alpha: false,
+        },
         "made for 1.5"
     );
 
@@ -211,6 +219,7 @@ fn the_facts_of_the_pointers_cursor() {
             tree: false,
             buffer: CursorBuffer::ShmArgb8888,
             color: ScanoutEligibility::Eligible,
+            binary_alpha: false,
             buffer_size: size(16, 16),
             shown_size: size(16, 16),
         }
@@ -223,6 +232,7 @@ fn the_facts_of_the_pointers_cursor() {
             tree: false,
             buffer: CursorBuffer::ShmArgb8888,
             color: ScanoutEligibility::Eligible,
+            binary_alpha: false,
             buffer_size: size(16, 16),
             shown_size: size(24, 24),
         },
@@ -377,12 +387,16 @@ impl PlaneOutput {
             indicator: false,
             locked: false,
             cursor_plane: Some(size(PLANE, PLANE)),
+            cursor_plane_hdr_verified: false,
             cursor_rest: self.state.cursor_rest(),
             cursor_throttled: false,
             settings: PlaneSettings {
                 direct: true,
                 overlay: true,
+                rgb10: false,
+                hdr10: false,
                 cursor_plane: self.cursor_plane,
+                hdr_cursor_plane: false,
             },
         };
         let frame = FrameFacts {

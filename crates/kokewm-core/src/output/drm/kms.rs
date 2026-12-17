@@ -141,6 +141,7 @@ pub(crate) struct KmsScanout {
     /// The swapchain's format as the latest frame showed it
     /// ([`ScanoutChain::swapchain_format`]).
     swapchain_format: Option<Format>,
+    hdr_cursor: bool,
     /// The largest cursor image the CRTC's cursor plane shows; `None` without one.
     cursor_plane: Option<koke_geom::Size<i32, koke_geom::OutputPhysical>>,
 }
@@ -250,6 +251,9 @@ impl KmsScanout {
                 koke_geom::Size::new(side(planes.cursor_size.w)?, side(planes.cursor_size.h)?).ok()
             })
             .flatten();
+        let hdr_cursor = hdr_cursors(&surface_planes.cursor, |handle| {
+            pixel_blend_mode(&surface, handle)
+        });
         let crtc_planes = Planes {
             primary: surface_planes.primary.clone(),
             cursor: surface_planes.cursor.clone(),
@@ -310,6 +314,7 @@ impl KmsScanout {
             last_rendered: None,
             swapchain_format: None,
             cursor_plane,
+            hdr_cursor,
         })
     }
 
@@ -382,6 +387,22 @@ const PREMULTIPLIED: &str = "Pre-multiplied";
 /// the property, so a plane another DRM master left in `Coverage` or `None` keeps it.
 fn blends_premultiplied(mode: Option<&str>) -> bool {
     mode.is_none_or(|mode| mode == PREMULTIPLIED)
+}
+
+// Smithay can select any cursor plane and allocates linear ARGB8888 for it.
+fn hdr_cursors(
+    planes: &[PlaneInfo],
+    blend: impl Fn(control::plane::Handle) -> io::Result<Option<String>>,
+) -> bool {
+    let format = Format {
+        code: Fourcc::Argb8888,
+        modifier: Modifier::Linear,
+    };
+    !planes.is_empty()
+        && planes.iter().all(|p| {
+            p.formats.contains(&format)
+                && blend(p.handle).is_ok_and(|mode| blends_premultiplied(mode.as_deref()))
+        })
 }
 
 /// The pixel blend mode `plane` has now, by its name; `None` without the property.
@@ -704,7 +725,12 @@ impl ScanoutChain for KmsScanout {
     fn resume(&mut self) -> Result<(), ScanoutError> {
         self.compositor
             .reset_state()
-            .map_err(|e| drm_error(e, || is_master(self.compositor.surface())))
+            .map_err(|e| drm_error(e, || is_master(self.compositor.surface())))?;
+        let surface = self.compositor.surface();
+        self.hdr_cursor = hdr_cursors(&surface.planes().cursor, |handle| {
+            pixel_blend_mode(surface, handle)
+        });
+        Ok(())
     }
 
     fn turn_off(&mut self) -> Result<(), ScanoutError> {
@@ -745,6 +771,10 @@ impl ScanoutChain for KmsScanout {
 
     fn swapchain_format(&self) -> Option<Format> {
         self.swapchain_format
+    }
+
+    fn hdr_cursor_verified(&self) -> bool {
+        self.hdr_cursor
     }
 
     fn cursor_plane(&self) -> Option<koke_geom::Size<i32, koke_geom::OutputPhysical>> {
@@ -897,6 +927,26 @@ mod tests {
         assert!(blends_premultiplied(Some("Pre-multiplied")));
         assert!(!blends_premultiplied(Some("Coverage")));
         assert!(!blends_premultiplied(Some("None")));
+    }
+
+    #[test]
+    fn deep_scanout_cursor_checks_every_assignable_plane() {
+        use smithay::backend::allocator::{Format, Fourcc, Modifier};
+        let mut plane = overlay(31, Some(2));
+        let check = |planes: &[PlaneInfo]| super::hdr_cursors(planes, |_| Ok(None));
+        assert!(!check(&[]));
+        assert!(!check(std::slice::from_ref(&plane)));
+        plane.formats = FormatSet::from_iter([Format {
+            code: Fourcc::Argb8888,
+            modifier: Modifier::Linear,
+        }]);
+        let planes = std::slice::from_ref(&plane);
+        assert!(check(planes));
+        assert!(!super::hdr_cursors(planes, |_| Ok(Some("Coverage".into()))));
+        assert!(!super::hdr_cursors(planes, |_| Err(io::Error::other(
+            "unreadable"
+        ))));
+        assert!(!check(&[plane, overlay(32, Some(3))]));
     }
 
     /// An overlay plane of `zpos`, by its handle `id`.

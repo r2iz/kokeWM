@@ -188,11 +188,14 @@ pub fn rgb_to_rgb(from: &Primaries, to: &Primaries) -> Result<Mat3, ColorError> 
 
 /// BT.709 → BT.2020 and back, the conversion between the blend space and an HDR10 output.
 pub(crate) fn bt709_bt2020() -> (Mat3, Mat3) {
-    let shared_white = "BT.709 and BT.2020 share the D65 white";
-    (
-        rgb_to_rgb(&Primaries::BT709, &Primaries::BT2020).expect(shared_white),
-        rgb_to_rgb(&Primaries::BT2020, &Primaries::BT709).expect(shared_white),
-    )
+    static MATRICES: std::sync::LazyLock<(Mat3, Mat3)> = std::sync::LazyLock::new(|| {
+        let shared_white = "BT.709 and BT.2020 share the D65 white";
+        (
+            rgb_to_rgb(&Primaries::BT709, &Primaries::BT2020).expect(shared_white),
+            rgb_to_rgb(&Primaries::BT2020, &Primaries::BT709).expect(shared_white),
+        )
+    });
+    *MATRICES
 }
 
 /// The named primaries kokeWM advertises in color-management-v1

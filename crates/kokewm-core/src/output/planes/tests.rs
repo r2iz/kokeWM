@@ -13,6 +13,7 @@ use smithay::backend::allocator::Fourcc;
 use super::*;
 
 mod color;
+mod deep_scanout;
 
 fn px(w: i32, h: i32) -> Size<i32, OutputPhysical> {
     Size::new(w, h).unwrap()
@@ -50,12 +51,16 @@ fn output() -> OutputFacts {
         indicator: false,
         locked: false,
         cursor_plane: Some(px(PLANE, PLANE)),
+        cursor_plane_hdr_verified: false,
         cursor_rest: None,
         cursor_throttled: false,
         settings: PlaneSettings {
             direct: true,
             overlay: true,
+            rgb10: false,
+            hdr10: false,
             cursor_plane: true,
+            hdr_cursor_plane: false,
         },
     }
 }
@@ -83,7 +88,10 @@ fn lock_surface() -> SourceFacts {
 
 /// A 24-pixel theme cursor at scale 1.5.
 fn theme() -> CursorFacts {
-    CursorFacts::Theme { size: px(36, 36) }
+    CursorFacts::Theme {
+        size: px(36, 36),
+        binary_alpha: true,
+    }
 }
 
 fn client_cursor(buffer: (i32, i32), shown: (i32, i32)) -> CursorFacts {
@@ -91,6 +99,7 @@ fn client_cursor(buffer: (i32, i32), shown: (i32, i32)) -> CursorFacts {
         tree: false,
         buffer: CursorBuffer::ShmArgb8888,
         color: ELIGIBLE,
+        binary_alpha: true,
         buffer_size: px(buffer.0, buffer.1),
         shown_size: px(shown.0, shown.1),
     }
@@ -552,6 +561,7 @@ fn the_first_matching_row_of_the_cursor_table_wins() {
         // The fit (row 8) fails too.
         f.cursor = CursorFacts::Theme {
             size: px(PLANE + 1, 8),
+            binary_alpha: true,
         };
         for (_, set) in &CURSOR_ROWS[i..] {
             set(&mut o, &mut f);
@@ -635,6 +645,7 @@ fn each_row_of_the_cursor_fit_table() {
         tree,
         buffer,
         color: ELIGIBLE,
+        binary_alpha: true,
         buffer_size: px(size, size),
         shown_size: px(size, size),
     };
@@ -642,6 +653,7 @@ fn each_row_of_the_cursor_fit_table() {
         tree: false,
         buffer: CursorBuffer::ShmArgb8888,
         color: ScanoutEligibility::Ineligible(block),
+        binary_alpha: true,
         buffer_size: px(32, 32),
         shown_size: px(32, 32),
     };
@@ -650,6 +662,7 @@ fn each_row_of_the_cursor_fit_table() {
             "a theme image of the plane's size",
             CursorFacts::Theme {
                 size: px(PLANE, PLANE),
+                binary_alpha: true,
             },
             None,
         ),
@@ -657,6 +670,7 @@ fn each_row_of_the_cursor_fit_table() {
             "a theme image too wide",
             CursorFacts::Theme {
                 size: px(PLANE + 1, 8),
+                binary_alpha: true,
             },
             Some(TooLarge),
         ),
@@ -664,6 +678,7 @@ fn each_row_of_the_cursor_fit_table() {
             "a theme image too high",
             CursorFacts::Theme {
                 size: px(8, PLANE + 1),
+                binary_alpha: true,
             },
             Some(TooLarge),
         ),
@@ -787,6 +802,7 @@ fn the_first_matching_row_of_the_cursor_fit_table_wins() {
                 tree,
                 buffer,
                 color,
+                binary_alpha: true,
                 buffer_size: px(size.0, size.1),
                 shown_size: px(shown.0, shown.1),
             },

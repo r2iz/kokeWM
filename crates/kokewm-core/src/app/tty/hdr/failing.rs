@@ -134,6 +134,10 @@ impl<C: ScanoutChain> ScanoutChain for Failing<C> {
         self.inner.swapchain_format()
     }
 
+    fn hdr_cursor_verified(&self) -> bool {
+        self.inner.hdr_cursor_verified()
+    }
+
     fn cursor_plane(&self) -> Option<koke_geom::Size<i32, koke_geom::OutputPhysical>> {
         self.inner.cursor_plane()
     }

@@ -864,7 +864,8 @@ impl<C: ScanoutChain> DrivenHeads<C> {
         } else {
             HdrSchedule::starting_at(initial)
         };
-        ColorSchedule::new(schedule, sink, overrides)
+        Ok(ColorSchedule::new(schedule, sink, overrides)?
+            .with_sdr10(matches!(color, DesiredColor::Sdr10)))
     }
 
     /// SDR all along, for a head whose sink cannot show the colors wanted of it.
@@ -879,7 +880,7 @@ impl<C: ScanoutChain> DrivenHeads<C> {
 /// The HDR mode `color` starts in, and its overrides.
 fn initial(color: DesiredColor) -> (HdrMode, ColorOverrides) {
     match color {
-        DesiredColor::Sdr => (HdrMode::Off, ColorOverrides::default()),
+        DesiredColor::Sdr | DesiredColor::Sdr10 => (HdrMode::Off, ColorOverrides::default()),
         DesiredColor::Hdr(overrides) => (HdrMode::On, overrides),
     }
 }

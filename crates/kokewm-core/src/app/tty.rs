@@ -619,6 +619,19 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                             break;
                         }
                     };
+                    if matches!(e, ConfigureError::Refused { .. })
+                        && let Some(mut output) = desired.get(head).copied()
+                        && output.color == DesiredColor::Sdr10
+                    {
+                        tracing::warn!(connector = head.0, %e, "10-bit SDR refused, retrying with 8-bit SDR");
+                        output.color = DesiredColor::Sdr;
+                        desired.set(head, output);
+                        self.desired.set(head, output);
+                        if let Some(identity) = self.identity_of(head) {
+                            self.wishes = self.wishes.without_sdr10(&identity);
+                        }
+                        continue;
+                    }
                     if matches!(e, ConfigureError::OutOfFds { .. }) {
                         tracing::debug!(connector = head.0, %e, "the head cannot be lit for want of fds; it stays off for now");
                         out_of_fds.push(head);
@@ -1271,6 +1284,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         );
         // A cursor-only update waits for the content: a frame that would change only the
         // cursor plane is dropped (m5a-plan 3 の 16).
+        facts.cursor_plane_hdr_verified = h.output.presenter().hdr_cursor_verified();
         facts.cursor_throttled = h.clock.holds_cursor();
         // The capture indicator's badge and a pick's cover are drawn on the composited
         // scanout (m6-plan 4.12, 4.6).
@@ -1279,7 +1293,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         // read on each frame so that a reload takes from the next one.
         facts.settings = plane_settings(self.runtime.state().config());
         let frame = *h.output.frame();
-        let planes = h.planes.wish(&facts, &mut scene, &frame, now);
+        let planes = h
+            .planes
+            .wish(&facts, h.hdr.drawing_color(), &mut scene, &frame, now);
         h.prepare_immediate(self.runtime.state(), now, target.is_some());
         let mut on = (*self.kms).on(h.connector);
         // A switch's color commits go in the device's order (m5a-plan 4.11).
@@ -1336,6 +1352,13 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             let decision = h.clock.handle(ClockEvent::Release, now);
             self.apply(head, decision);
             self.vrr_after_color_switch(head);
+            if self
+                .heads
+                .get(head)
+                .is_some_and(|h| h.hdr.hdr_to_keep().is_some())
+            {
+                self.follow_driven_colors();
+            }
         }
         if driven.fatal {
             self.stop.stop(Stop::PresentFailed);

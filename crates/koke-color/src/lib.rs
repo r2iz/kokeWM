@@ -24,6 +24,7 @@ mod adapt;
 pub mod alpha;
 pub mod blend_models;
 mod blend_space;
+mod cursor;
 mod decode;
 mod description;
 mod error;
@@ -40,9 +41,10 @@ pub mod ycbcr;
 pub use adapt::{AdaptKind, AdaptStage, AdaptTarget, OutputAdapt, TargetGamut};
 pub use blend_models::BlendModel;
 pub use blend_space::BlendSpace;
+pub use cursor::HdrCursorEncoder;
 pub use decode::{
     AlphaMode, BufferFormat, DecodeError, Representation, ScanoutBlock, ScanoutEligibility,
-    SurfaceColorPlan, SurfaceColorState, SurfaceDecode, YcbcrDecode,
+    ScanoutTarget, SurfaceColorPlan, SurfaceColorState, SurfaceDecode, YcbcrDecode,
 };
 pub use description::{
     DescriptionError, DescriptionKey, DescriptionKind, ImageDescription, Luminances,

@@ -155,12 +155,12 @@ pub(crate) struct SurfaceColorReport {
     pub(crate) format: Option<BufferFormat>,
     /// Whether its plan decodes its buffer's values (false: drawn as they are).
     pub(crate) decoded: bool,
-    /// Whether its buffer may bypass composition; `None` without a buffer of a known format.
+    /// Color eligibility on 8-bit SDR, independent of the output's current mode.
     pub(crate) scanout: Option<ScanoutEligibility>,
 }
 
 /// The color of the surface of `states` now: its plan's, if it has one, with the buffer it
-/// shows and the scanout eligibility the plane policy reads.
+/// shows and its baseline 8-bit SDR color eligibility.
 pub(super) fn report_in(states: &SurfaceData) -> SurfaceColorReport {
     let plan = plan_in(states);
     let format = shown_format_in(states);

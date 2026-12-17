@@ -390,7 +390,7 @@ fn a_kept_color_is_wanted_until_asked_again_and_never_saved() {
     let hdr10 = DesiredColor::Hdr(ColorOverrides::default());
     assert_eq!(color_of(&asked, DP2), hdr10);
 
-    let kept = asked.kept_color(&dp2, false);
+    let kept = asked.kept_color(&dp2, DesiredColor::Sdr);
 
     assert_eq!(color_of(&kept, DP2), DesiredColor::Sdr);
     assert_eq!(color_of(&asked, DP2), hdr10, "the old wishes stay");
@@ -412,7 +412,7 @@ fn a_kept_color_is_wanted_until_asked_again_and_never_saved() {
     let from_the_file = OutputWishes::new(None, profiles, Overrides::default());
     assert_eq!(color_of(&from_the_file, DP2), hdr10);
     assert_eq!(
-        color_of(&from_the_file.kept_color(&dp2, false), DP2),
+        color_of(&from_the_file.kept_color(&dp2, DesiredColor::Sdr), DP2),
         DesiredColor::Sdr,
         "over the profile"
     );
@@ -537,7 +537,7 @@ fn a_monitor_without_a_serial_and_the_sessions_changes_stay_with_their_connector
     let mut session = Overrides::default();
     session.set(dp2.clone(), scaled(1.25));
     let wishes = OutputWishes::new(None, Profiles::default(), session)
-        .kept_color(&dp2, true)
+        .kept_color(&dp2, DesiredColor::Hdr(ColorOverrides::default()))
         .followed(&moved());
     assert_eq!(wanted(&wishes, &moved(), DP5).scale, Scale120::ONE);
     assert_eq!(wanted(&wishes, &moved(), DP5).color, DesiredColor::Sdr);
@@ -889,16 +889,19 @@ fn auto_hdr_is_transient_per_monitor_and_yields_to_manual_requests() {
             on
         );
     }
-    assert!(!active.kept_color(id, false).owns_hdr(id));
+    assert!(!active.kept_color(id, DesiredColor::Sdr).owns_hdr(id));
     assert_eq!(exiting.restoring_from(id), Some(overrides));
-    let rolled_back = exiting.kept_color(id, true);
+    let rolled_back = exiting.kept_color(id, DesiredColor::Hdr(ColorOverrides::default()));
     assert!(rolled_back.owns_hdr(id));
     assert_eq!(
         wanted(&rolled_back, &heads, DP2),
         wanted(&active, &heads, DP2)
     );
     assert_eq!(exiting.changed(id, hdr(true)).restoring_from(id), None);
-    assert_eq!(exiting.kept_color(id, false).restoring_from(id), None);
+    assert_eq!(
+        exiting.kept_color(id, DesiredColor::Sdr).restoring_from(id),
+        None
+    );
     assert!(!active.followed(&heads[1..]).owns_hdr(id));
     active.save(id, &heads).unwrap();
     let saved = load(dir.path()).unwrap().unwrap().for_head(id).unwrap();
@@ -952,4 +955,99 @@ fn tearing_is_opt_in_per_output_and_survives_reload_and_save() {
     assert!(!disabled.allows_tearing(id));
     wishes.save(id, &heads).unwrap();
     assert!(wishes.reloaded().unwrap().unwrap().allows_tearing(id));
+}
+
+#[test]
+fn deep_scanout_tearing_and_sdr10_survive_a_saved_hdr_round_trip() {
+    let dir = scratch();
+    let heads = heads();
+    let id = &heads[0].identity;
+    let wishes = started(dir.path()).changed(
+        id,
+        OutputSettings {
+            tearing: Some(true),
+            sdr_10bit: Some(true),
+            hdr: Some(true),
+            ..Default::default()
+        },
+    );
+    wishes.save(id, &heads).unwrap();
+    let reload = || {
+        OutputWishes::new(
+            None,
+            load(dir.path()).unwrap().unwrap(),
+            Overrides::default(),
+        )
+    };
+    let saved = reload();
+    assert!(saved.allows_tearing(id));
+    assert!(!saved.allows_tearing(&heads[1].identity));
+    assert!(matches!(color_of(&saved, DP2), DesiredColor::Hdr(_)));
+    let off = wishes.changed(id, hdr(false));
+    off.save(id, &heads).unwrap();
+    let saved = reload();
+    assert_eq!(color_of(&saved, DP2), DesiredColor::Sdr10);
+    assert!(saved.allows_tearing(id));
+}
+
+#[test]
+fn deep_scanout_profile_restores_sdr_depth_after_hdr() {
+    let id = &heads()[0].identity;
+    let wishes = OutputWishes::default().changed(
+        id,
+        OutputSettings {
+            sdr_10bit: Some(true),
+            ..Default::default()
+        },
+    );
+    assert_eq!(color_of(&wishes, DP2), DesiredColor::Sdr10);
+    let on = wishes.changed(id, hdr(true));
+    assert!(matches!(color_of(&on, DP2), DesiredColor::Hdr(_)));
+    assert_eq!(
+        color_of(&on.changed(id, hdr(false)), DP2),
+        DesiredColor::Sdr10
+    );
+    assert_eq!(
+        color_of(&on.kept_color(id, DesiredColor::Sdr10), DP2),
+        DesiredColor::Sdr10
+    );
+    assert_eq!(
+        color_of(&wishes.kept_color(id, DesiredColor::Sdr), DP2),
+        DesiredColor::Sdr
+    );
+}
+
+#[test]
+fn deep_scanout_refusing_sdr10_depth_preserves_auto_hdr_and_manual_overrides() {
+    let id = &heads()[0].identity;
+    let mut profiles = Profiles::default();
+    profiles.merge(
+        id,
+        OutputSettings {
+            auto_hdr: Some(true),
+            sdr_10bit: Some(true),
+            ..Default::default()
+        },
+        &heads(),
+    );
+    let wishes = OutputWishes::new(None, profiles, Overrides::default());
+    let fallback = wishes.without_sdr10(id);
+    assert_eq!(color_of(&fallback, DP2), DesiredColor::Sdr);
+    assert!(fallback.allows_auto_hdr(id));
+    assert!(fallback.request_auto_hdr(id).owns_hdr(id));
+    let refused_step = wishes.kept_color(id, DesiredColor::Sdr);
+    assert_eq!(color_of(&refused_step, DP2), DesiredColor::Sdr);
+    assert!(refused_step.allows_auto_hdr(id));
+    let old = ColorOverrides {
+        reference_white: Some(Nits::new(280.).unwrap()),
+        ..Default::default()
+    };
+    let manual = wishes
+        .changed(id, hdr(false))
+        .kept_color(id, DesiredColor::Hdr(old));
+    assert_eq!(color_of(&manual, DP2), DesiredColor::Hdr(old));
+    assert_eq!(
+        color_of(&manual.changed(id, hdr(false)), DP2),
+        DesiredColor::Sdr10
+    );
 }

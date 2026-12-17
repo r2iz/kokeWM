@@ -54,6 +54,7 @@ mod drawn;
 pub(super) mod facts;
 #[cfg(all(test, feature = "gpu-tests"))]
 mod gpu_tests;
+pub(super) mod hdr;
 pub(crate) mod live;
 #[cfg(all(test, feature = "testkit"))]
 mod live_frame_tests;

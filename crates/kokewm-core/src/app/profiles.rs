@@ -146,6 +146,8 @@ pub(crate) struct OutputSettings {
     pub(crate) scale: Option<Scale120>,
     pub(crate) transform: Option<Transform>,
     pub(crate) hdr: Option<bool>,
+    /// Opt-in 10-bit SDR output (ignored while `hdr = true`).
+    pub(crate) sdr_10bit: Option<bool>,
     pub(crate) auto_hdr: Option<bool>,
     pub(crate) blue_noise: Option<bool>,
     /// Opt-in permission for atomic async page flips (tearing) on this output.
@@ -173,6 +175,7 @@ impl OutputSettings {
             scale: self.scale.or(below.scale),
             transform: self.transform.or(below.transform),
             hdr: self.hdr.or(below.hdr),
+            sdr_10bit: self.sdr_10bit.or(below.sdr_10bit),
             auto_hdr: self.auto_hdr.or(below.auto_hdr),
             blue_noise: self.blue_noise.or(below.blue_noise),
             tearing: self.tearing.or(below.tearing),
@@ -359,6 +362,8 @@ pub(crate) fn resolve(heads: &[Head], saved: &Profiles, runtime: &Overrides) -> 
                 peak: settings.peak,
                 min: settings.min,
             })
+        } else if settings.sdr_10bit == Some(true) {
+            DesiredColor::Sdr10
         } else {
             DesiredColor::Sdr
         };

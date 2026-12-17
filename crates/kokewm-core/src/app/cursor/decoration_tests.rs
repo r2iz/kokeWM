@@ -131,12 +131,16 @@ fn wish(fixture: &mut Fixture, id: OutputId) -> (PlaneWish, SceneSnapshot) {
         capture: Capture::None,
         locked: false,
         cursor_plane: Some(Size::new(PLANE, PLANE).expect("a size")),
+        cursor_plane_hdr_verified: false,
         cursor_rest: None,
         cursor_throttled: false,
         settings: PlaneSettings {
             direct: true,
             overlay: true,
+            rgb10: false,
+            hdr10: false,
             cursor_plane: true,
+            hdr_cursor_plane: false,
         },
         indicator: scene.indicator.is_some(),
     };
