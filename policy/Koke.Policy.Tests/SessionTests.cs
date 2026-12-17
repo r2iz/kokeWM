@@ -197,7 +197,7 @@ public class SessionTests
 
     /// <summary>
     /// ADR-022 decision 4's table (k = 2): M6's host spoke [2, 3], M7's [2, 4] (J-6272), M8's
-    /// [2, 5] (m8-stage5-freeze 2, 6.1).
+    /// [2, 5] (m8-stage5-freeze 2, 6.1), and the host speaks [2, 6] as of stage 6.
     /// </summary>
     [Fact]
     public void TheHostSpeaksVersions2To6()

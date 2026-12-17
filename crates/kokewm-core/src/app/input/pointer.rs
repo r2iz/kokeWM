@@ -485,16 +485,23 @@ impl State {
             || self.hover_held()
             || self.drag.is_some()
             || self.seat.pointer.is_grabbed()
-            || self.pointer_constrained()
         {
             return;
         }
-        if let Some(at) = onto_desktop(target, &self.desktop())
-            && at != self.pointer_location()
-        {
-            let under = move_to(self, at, micros(self.clock.now()));
-            self.hover_looked(under);
+        let from = self.pointer_location();
+        let Some(at) = onto_desktop(target, &self.desktop()) else {
+            return;
+        };
+        if at == from {
+            return;
         }
+        // A window can lose the keyboard but stay under the pointer on another output.
+        self.settle_constraint(from);
+        if self.pointer_constrained() {
+            return;
+        }
+        let under = move_to(self, at, micros(self.clock.now()));
+        self.hover_looked(under);
     }
 
     /// What `at` on the desktop is on: the first layer of the scene's order with something

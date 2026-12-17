@@ -108,16 +108,24 @@ pub(super) fn map_popup(
 /// click there.
 fn grabbing_menu() -> (Fixture, TestClient, ClientToplevel, ClientPopup) {
     let (mut fixture, mut client, toplevel) = one_window();
+    let menu = open_grabbing_menu(&mut fixture, &mut client, toplevel);
+    (fixture, client, toplevel, menu)
+}
+
+fn open_grabbing_menu(
+    fixture: &mut Fixture,
+    client: &mut TestClient,
+    toplevel: ClientToplevel,
+) -> ClientPopup {
     fixture.click(10.0, 10.0);
-    fixture.roundtrip(&mut client).expect("a roundtrip");
-    let menu = map_popup(
-        &mut fixture,
-        &mut client,
+    fixture.roundtrip(client).expect("a roundtrip");
+    map_popup(
+        fixture,
+        client,
         PopupParent::Toplevel(toplevel),
         PopupSpec::at((10, 10), MENU),
         true,
-    );
-    (fixture, client, toplevel, menu)
+    )
 }
 
 fn configured(at: (i32, i32), size: (i32, i32)) -> Option<PopupConfigure> {
@@ -1125,4 +1133,49 @@ fn a_policy_warp_leaves_a_popup_grab_alone() {
         .apply_commands(vec![Command::WarpCursor(Point { x: 300.0, y: 200.0 })], 6);
     assert_eq!(fixture.state().pointer_location(), before);
     assert!(popup_owns_keyboard(&fixture));
+}
+
+#[test]
+fn switching_away_from_a_popup_releases_its_grab_before_the_policy_warp() {
+    use koke_policy::contract::{Command, GroupDecl, GroupId, Point, PolicyOutputId};
+
+    let (mut fixture, mut client, toplevel) = one_window();
+    let parent = crate::app::policy::bridge::policy_window(window(&fixture, 0));
+    let output = PolicyOutputId(fixture.output_id().0);
+    let show = |n| Command::ActivateGroup {
+        output,
+        group: GroupId(n),
+        transition: None,
+    };
+    let groups = (1..=2)
+        .map(|n| GroupDecl {
+            id: GroupId(n),
+            name: n.to_string(),
+            output: None,
+            cell: None,
+        })
+        .collect();
+    fixture.state_mut().apply_commands(
+        vec![
+            Command::DeclareGroups(groups),
+            show(1),
+            Command::SetGroup {
+                id: parent,
+                group: Some(GroupId(1)),
+            },
+        ],
+        6,
+    );
+    let menu = open_grabbing_menu(&mut fixture, &mut client, toplevel);
+    assert!(popup_owns_keyboard(&fixture));
+
+    fixture.state_mut().apply_commands(
+        vec![show(2), Command::WarpCursor(Point { x: 640.0, y: 400.0 })],
+        6,
+    );
+    fixture.roundtrip(&mut client).unwrap();
+    assert_eq!(client.popups_done(), [menu]);
+    assert!(!popup_owns_keyboard(&fixture));
+    let at = fixture.state().pointer_location();
+    assert_eq!((at.x(), at.y()), (640.0, 400.0));
 }

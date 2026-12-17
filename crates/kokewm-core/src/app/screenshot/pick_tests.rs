@@ -1661,3 +1661,19 @@ fn the_label_of_an_area_at_a_shorter_outputs_bottom_shows_on_it() {
         );
     }
 }
+
+#[test]
+fn a_policy_warp_leaves_the_pointer_with_the_screenshot_pick() {
+    use koke_policy::contract::Point;
+
+    let (mut fixture, _client, _, _dir) = desk(1);
+    fixture.pointer_at(10.0, 10.0);
+    let _reply = begin(&mut fixture, 1, PickKind::Screenshot);
+    assert!(fixture.state().screenshot_owns_input());
+    let before = fixture.state().pointer_location();
+    fixture
+        .state_mut()
+        .apply_commands(vec![Command::WarpCursor(Point { x: 640.0, y: 400.0 })], 6);
+    assert_eq!(fixture.state().pointer_location(), before);
+    assert!(fixture.state().screenshot_owns_input());
+}

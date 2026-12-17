@@ -172,8 +172,11 @@ fn commands_along_a_waiting_activation_apply_after_commands_sent_meanwhile() {
 
 /// Two groups on any output at cells (0, 0) and (1, 0).
 fn two_groups() -> Vec<GroupDecl> {
-    [1, 2]
-        .into_iter()
+    numbered_groups(2)
+}
+
+fn numbered_groups(count: u32) -> Vec<GroupDecl> {
+    (1..=count)
         .map(|n| GroupDecl {
             id: GroupId(n),
             name: format!("{n}"),
@@ -280,18 +283,7 @@ fn a_window_placed_on_another_output_as_its_group_goes_is_shown_there() {
         .into_iter()
         .map(|o| PolicyOutputId(o.0))
         .collect();
-    let groups: Vec<GroupDecl> = [1, 2, 3]
-        .into_iter()
-        .map(|n| GroupDecl {
-            id: GroupId(n),
-            name: format!("{n}"),
-            output: None,
-            cell: Some(GridCell {
-                column: n - 1,
-                row: 0,
-            }),
-        })
-        .collect();
+    let groups = numbered_groups(3);
     let show = |output: PolicyOutputId, group: u32| Command::ActivateGroup {
         output,
         group: GroupId(group),
@@ -1226,4 +1218,93 @@ fn a_stage_six_switch_can_warp_onto_the_new_group_in_the_same_batch() {
             koke_policy::contract::HoverCause::Scene
         )]
     );
+}
+
+#[test]
+fn a_switch_on_another_output_releases_the_unfocused_windows_constraint_before_warping() {
+    switch_and_warp(1);
+}
+
+#[test]
+fn a_switch_on_the_same_output_releases_the_hidden_windows_constraint_before_warping() {
+    switch_and_warp(0);
+}
+
+fn switch_and_warp(destination: usize) {
+    use crate::testkit::client::{ConstraintEvent, ConstraintLifetime};
+    use koke_policy::contract::Point;
+
+    for lock in [true, false] {
+        let mut hosted = Hosted::speaking(
+            super::Fixture::two_outputs().unwrap(),
+            super::RemoteLimits::default(),
+            6,
+        );
+        let mut client = hosted.fixture.connect().unwrap();
+        let game = hosted.map_placed(&mut client, 0.0, 0.0);
+        let center = Point {
+            x: [640.0, 1920.0][destination],
+            y: 400.0,
+        };
+        hosted.map_placed(&mut client, center.x - 10.0, center.y - 10.0);
+        let corners = hosted.corners();
+        let (old, new) = (corners[0].0, corners[1].0);
+        let outputs = hosted.fixture.output_ids();
+        let show = |i: usize, group| Command::ActivateGroup {
+            output: PolicyOutputId(outputs[i].0),
+            group: GroupId(group),
+            transition: None,
+        };
+        hosted.send(vec![
+            Command::DeclareGroups(numbered_groups(3)),
+            Command::SetGroup {
+                id: bridge::policy_window(old),
+                group: Some(GroupId(1)),
+            },
+            Command::SetGroup {
+                id: bridge::policy_window(new),
+                group: Some(GroupId(3)),
+            },
+            show(0, 1),
+            show(1, 2),
+        ]);
+        assert_eq!(shown(&hosted, &[old, new]), [true, false]);
+        assert_eq!(hosted.fixture.state().window_focus(), Some(old));
+
+        hosted.fixture.pointer_at(10.0, 10.0);
+        let lifetime = ConstraintLifetime::Persistent;
+        let (constraint, held, released) = if lock {
+            (
+                client.lock_pointer(game, None, lifetime).unwrap(),
+                ConstraintEvent::Locked,
+                ConstraintEvent::Unlocked,
+            )
+        } else {
+            (
+                client.confine_pointer(game, None, lifetime).unwrap(),
+                ConstraintEvent::Confined,
+                ConstraintEvent::Unconfined,
+            )
+        };
+        hosted.fixture.roundtrip(&mut client).unwrap();
+        hosted.fixture.pointer_at(11.0, 11.0);
+        hosted.fixture.roundtrip(&mut client).unwrap();
+        assert_eq!(client.constraint_events(constraint), [held]);
+
+        let mut commands = vec![show(destination, 3)];
+        if destination == 1 {
+            commands.push(Command::Focus {
+                id: bridge::policy_window(new),
+            });
+        }
+        commands.push(Command::WarpCursor(center));
+        hosted.send(commands);
+        hosted.fixture.roundtrip(&mut client).unwrap();
+
+        assert_eq!(shown(&hosted, &[old, new]), [destination == 1, true]);
+        assert_eq!(hosted.fixture.state().window_focus(), Some(new));
+        assert_eq!(client.constraint_events(constraint), [held, released]);
+        let at = hosted.fixture.state().pointer_location();
+        assert_eq!((at.x(), at.y()), (center.x, center.y));
+    }
 }
