@@ -159,6 +159,18 @@ pub struct PlaneConfig<'a> {
     pub fence: Option<BorrowedFd<'a>>,
 }
 
+/// The request accepted by KMS for one frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FrameSubmission {
+    /// A commit allowing a modeset.
+    Modeset,
+    /// An ordinary page flip, including fallback from an asynchronous request.
+    PageFlip,
+    /// An atomic flip accepted with PAGE_FLIP_ASYNC. Hardware can still synchronize
+    /// the first flip when switching to asynchronous operation.
+    AsyncPageFlip,
+}
+
 /// VRR support state
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum VrrSupport {
@@ -503,11 +515,23 @@ impl DrmSurface {
         planes: impl IntoIterator<Item = PlaneState<'a>>,
         event: bool,
     ) -> Result<(), Error> {
+        self.submit_page_flip(planes, event, None).map(drop)
+    }
+
+    /// Pass `Some` only for a compatible primary FB change. List only active planes
+    /// verified unchanged against the displayed frame, which the async request may omit.
+    pub(super) fn submit_page_flip<'a>(
+        &self,
+        planes: impl IntoIterator<Item = PlaneState<'a>>,
+        event: bool,
+        async_unchanged_planes: Option<&[plane::Handle]>,
+    ) -> Result<FrameSubmission, Error> {
         match &*self.internal {
-            DrmSurfaceInternal::Atomic(surf) => surf.page_flip(planes, event),
+            DrmSurfaceInternal::Atomic(surf) => surf.page_flip(planes, event, async_unchanged_planes),
             DrmSurfaceInternal::Legacy(surf) => {
                 let fb = ensure_legacy_planes(self, planes)?;
-                surf.page_flip(fb, event)
+                surf.page_flip(fb, event)?;
+                Ok(FrameSubmission::PageFlip)
             }
         }
     }

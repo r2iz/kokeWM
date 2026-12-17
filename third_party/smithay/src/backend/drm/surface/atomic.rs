@@ -5,6 +5,7 @@ use drm::control::property::ValueType;
 use drm::control::{
     AtomicCommitFlags, Mode, PlaneType, connector, crtc, dumbbuffer::DumbBuffer, framebuffer, plane, property,
 };
+use drm::{Device as _, DriverCapability};
 
 #[cfg(debug_assertions)]
 use std::collections::HashMap;
@@ -35,7 +36,7 @@ use crate::{
 
 use tracing::{debug, info, info_span, instrument, trace, warn};
 
-use super::{PlaneConfig, PlaneState, VrrSupport, VrrTry};
+use super::{FrameSubmission, PlaneConfig, PlaneState, VrrSupport, VrrTry};
 
 #[derive(Debug, Clone)]
 pub struct State {
@@ -252,6 +253,81 @@ fn carry_prepared_vrr<T>(
         settle_prepared_vrr(current, pending, result.is_ok());
     }
     result
+}
+
+fn async_supported(
+    current: &State,
+    pending: &State,
+    prepared: bool,
+    probe: impl FnOnce(DriverCapability) -> std::io::Result<u64>,
+) -> bool {
+    current.active
+        && !prepared
+        && current == pending
+        && matches!(probe(DriverCapability::AtomicASyncPageFlip), Ok(1))
+}
+
+fn primary_flip_request(
+    mapping: &PropMapping,
+    primary: plane::Handle,
+    planes: &[PlaneState<'_>],
+    unchanged: &[plane::Handle],
+) -> Option<AtomicModeReq> {
+    let mut config = None;
+    for plane in planes {
+        let active = plane.config.as_ref()?;
+        if plane.handle == primary && config.is_none() {
+            config = Some(active);
+        } else if plane.handle == primary || !unchanged.contains(&plane.handle) {
+            return None;
+        }
+    }
+    async_request(mapping, primary, config?).ok()
+}
+
+// Some drivers reject even unchanged CRTC and geometry properties on an async flip.
+fn async_request(
+    mapping: &PropMapping,
+    plane: plane::Handle,
+    config: &PlaneConfig<'_>,
+) -> Result<AtomicModeReq, Error> {
+    let mut req = AtomicModeReq::new();
+    req.add_property(
+        plane,
+        mapping.plane_prop_handle(plane, "FB_ID")?,
+        property::Value::Framebuffer(Some(config.fb)),
+    );
+    if let Some(fence) = config.fence {
+        req.add_property(
+            plane,
+            mapping.plane_prop_handle(plane, "IN_FENCE_FD")?,
+            property::Value::SignedRange(fence.as_raw_fd() as i64),
+        );
+    }
+    Ok(req)
+}
+
+fn submit_page_flip(
+    event: bool,
+    asynchronous: Option<AtomicModeReq>,
+    ordinary: impl FnOnce() -> Result<AtomicModeReq, Error>,
+    mut commit: impl FnMut(AtomicCommitFlags, AtomicModeReq) -> Result<(), Error>,
+) -> Result<FrameSubmission, Error> {
+    let mut flags = AtomicCommitFlags::NONBLOCK;
+    flags.set(AtomicCommitFlags::PAGE_FLIP_EVENT, event);
+    if let Some(req) = asynchronous {
+        match commit(flags | AtomicCommitFlags::PAGE_FLIP_ASYNC, req) {
+            Ok(()) => return Ok(FrameSubmission::AsyncPageFlip),
+            Err(Error::Access(access))
+                if matches!(
+                    access.source.raw_os_error(),
+                    Some(libc::EINVAL | libc::EOPNOTSUPP | libc::ENOSYS)
+                ) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    commit(flags, ordinary()?)?;
+    Ok(FrameSubmission::PageFlip)
 }
 
 #[derive(Debug)]
@@ -1012,11 +1088,12 @@ impl AtomicDrmSurface {
 
     #[instrument(level = "trace", parent = &self.span, skip(self, planes))]
     #[profiling::function]
-    pub fn page_flip<'a>(
+    pub(super) fn page_flip<'a>(
         &self,
         planes: impl IntoIterator<Item = PlaneState<'a>>,
         event: bool,
-    ) -> Result<(), Error> {
+        async_unchanged_planes: Option<&[plane::Handle]>,
+    ) -> Result<FrameSubmission, Error> {
         if !self.active.load(Ordering::SeqCst) {
             return Err(Error::DeviceInactive);
         }
@@ -1034,29 +1111,32 @@ impl AtomicDrmSurface {
         // The request is built and committed in one carry, which settles a VRR value prepared
         // without a modeset whichever step fails.
         let res = carry_prepared_vrr(&mut current, &mut pending, &mut prepared, |current, pending| {
-            let vrr = flip_vrr(current, pending, carries_prepared);
-            let req = AtomicRequest::build_request(&prop_mapping, self.crtc, None, vrr, [], [], &*planes)?;
-
-            // .. and without `AtomicCommitFlags::AllowModeset`.
-            // If we would set anything here, that would require a modeset, this would fail,
-            // indicating a problem in our assumptions.
-            trace!(?planes, "Queueing page flip: {:?}", req);
-            self.fd
-                .atomic_commit(
-                    if event {
-                        AtomicCommitFlags::PAGE_FLIP_EVENT | AtomicCommitFlags::NONBLOCK
-                    } else {
-                        AtomicCommitFlags::NONBLOCK
-                    },
-                    req.build()?,
-                )
-                .map_err(|source| {
-                    Error::Access(AccessError {
-                        errmsg: "Page flip commit failed",
-                        dev: self.fd.dev_path(),
-                        source,
+            let asynchronous = async_unchanged_planes
+                .filter(|_| {
+                    async_supported(current, pending, carries_prepared, |cap| {
+                        self.fd.get_driver_capability(cap)
                     })
                 })
+                .and_then(|unchanged| primary_flip_request(&prop_mapping, self.plane, &planes, unchanged));
+            submit_page_flip(
+                event,
+                asynchronous,
+                || {
+                    let vrr = flip_vrr(current, pending, carries_prepared);
+                    AtomicRequest::build_request(&prop_mapping, self.crtc, None, vrr, [], [], &*planes)?
+                        .build()
+                },
+                |flags, req| {
+                    trace!(?planes, ?flags, "Queueing page flip: {:?}", req);
+                    self.fd.atomic_commit(flags, req).map_err(|source| {
+                        Error::Access(AccessError {
+                            errmsg: "Page flip commit failed",
+                            dev: self.fd.dev_path(),
+                            source,
+                        })
+                    })
+                },
+            )
         });
         self.vrr_prepared.store(prepared, Ordering::SeqCst);
 
@@ -1284,6 +1364,223 @@ mod test {
         assert_eq!(125835674, fixed);
     }
 
+    mod async_flip {
+        use super::super::*;
+        use drm::control::from_u32;
+        use std::{io, os::fd::AsFd};
+
+        const NORMAL: AtomicCommitFlags =
+            AtomicCommitFlags::NONBLOCK.union(AtomicCommitFlags::PAGE_FLIP_EVENT);
+        const ASYNC: AtomicCommitFlags = NORMAL.union(AtomicCommitFlags::PAGE_FLIP_ASYNC);
+
+        fn failure(errno: i32) -> Error {
+            Error::Access(AccessError {
+                errmsg: "page flip refused",
+                dev: None,
+                source: io::Error::from_raw_os_error(errno),
+            })
+        }
+
+        #[test]
+        fn accepted_async_is_one_real_commit_with_an_event() {
+            let mut attempts = Vec::new();
+            let path = submit_page_flip(
+                true,
+                Some(AtomicModeReq::new()),
+                || unreachable!(),
+                |flags, _| {
+                    attempts.push(flags);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(attempts, [ASYNC]);
+            assert_eq!(path, FrameSubmission::AsyncPageFlip);
+        }
+
+        #[test]
+        fn unsupported_async_retries_once_and_reports_the_ordinary_result() {
+            for errno in [libc::EINVAL, libc::EOPNOTSUPP, libc::ENOSYS] {
+                for accepted in [true, false] {
+                    let mut attempts = Vec::new();
+                    let path = submit_page_flip(
+                        true,
+                        Some(AtomicModeReq::new()),
+                        || Ok(AtomicModeReq::new()),
+                        |flags, _| {
+                            attempts.push(flags);
+                            if flags == ASYNC {
+                                Err(failure(errno))
+                            } else if accepted {
+                                Ok(())
+                            } else {
+                                Err(failure(libc::EIO))
+                            }
+                        },
+                    );
+                    assert_eq!(attempts, [ASYNC, NORMAL]);
+                    if accepted {
+                        assert_eq!(path.unwrap(), FrameSubmission::PageFlip);
+                    } else {
+                        assert!(
+                            matches!(path, Err(Error::Access(e)) if e.source.raw_os_error() == Some(libc::EIO))
+                        );
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn no_retry_on_device_or_resource_failure() {
+            for errno in [libc::EACCES, libc::EPERM, libc::EBUSY, libc::EIO, libc::ENOMEM] {
+                let path = submit_page_flip(
+                    true,
+                    Some(AtomicModeReq::new()),
+                    || unreachable!(),
+                    |flags, _| {
+                        assert_eq!(flags, ASYNC);
+                        Err(failure(errno))
+                    },
+                );
+                assert!(matches!(path, Err(Error::Access(e)) if e.source.raw_os_error() == Some(errno)));
+            }
+        }
+
+        #[test]
+        fn ordinary_flip_preserves_event_selection() {
+            for event in [true, false] {
+                let mut attempts = Vec::new();
+                let path = submit_page_flip(
+                    event,
+                    None,
+                    || Ok(AtomicModeReq::new()),
+                    |flags, _| {
+                        attempts.push(flags);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                assert_eq!(path, FrameSubmission::PageFlip);
+                assert_eq!(
+                    attempts,
+                    [if event {
+                        NORMAL
+                    } else {
+                        AtomicCommitFlags::NONBLOCK
+                    }]
+                );
+            }
+        }
+
+        #[test]
+        fn only_confirmed_unchanged_secondary_planes_can_be_omitted() {
+            let primary = from_u32(11).unwrap();
+            let cursor = from_u32(12).unwrap();
+            let mut mapping = PropMapping::default();
+            mapping
+                .planes
+                .entry(primary)
+                .or_default()
+                .insert("FB_ID".into(), from_u32(7).unwrap());
+            let mut planes = [primary, cursor].map(|handle| PlaneState {
+                handle,
+                config: Some(PlaneConfig {
+                    fb: from_u32(17).unwrap(),
+                    fence: None,
+                    src: Rectangle::from_size((8.0, 8.0).into()),
+                    dst: Rectangle::from_size((8, 8).into()),
+                    transform: Transform::Normal,
+                    alpha: 1.0,
+                    damage_clips: None,
+                }),
+            });
+            let submit = |planes: &[PlaneState<'_>], unchanged: &[plane::Handle]| {
+                let mut attempts = vec![];
+                let req = primary_flip_request(&mapping, primary, planes, unchanged);
+                let path = submit_page_flip(
+                    true,
+                    req,
+                    || Ok(AtomicModeReq::new()),
+                    |flags, _| {
+                        attempts.push(flags);
+                        Ok(())
+                    },
+                )
+                .unwrap();
+                (path, attempts)
+            };
+            assert_eq!(submit(&planes, &[]), (FrameSubmission::PageFlip, vec![NORMAL]));
+            assert_eq!(
+                submit(&planes, &[cursor]),
+                (FrameSubmission::AsyncPageFlip, vec![ASYNC])
+            );
+            planes[1].config = None;
+            assert_eq!(
+                submit(&planes, &[cursor]),
+                (FrameSubmission::PageFlip, vec![NORMAL])
+            );
+            planes[1] = planes[0].clone();
+            assert_eq!(submit(&planes, &[]), (FrameSubmission::PageFlip, vec![NORMAL]));
+        }
+
+        #[test]
+        fn async_request_needs_only_the_primary_fb_and_its_live_fence() {
+            let plane = from_u32(11).unwrap();
+            let fb = from_u32(17).unwrap();
+            let fence = std::fs::File::open("/dev/null").unwrap();
+            let config = PlaneConfig {
+                fb,
+                fence: Some(fence.as_fd()),
+                src: Rectangle::from_size((8.0, 8.0).into()),
+                dst: Rectangle::from_size((8, 8).into()),
+                transform: Transform::Normal,
+                alpha: 1.0,
+                damage_clips: Some(property::Value::Blob(25)),
+            };
+            let mut mapping = PropMapping::default();
+            let props = mapping.planes.entry(plane).or_default();
+            props.insert("FB_ID".into(), from_u32(7).unwrap());
+            assert!(async_request(&mapping, plane, &config).is_err());
+            let planes = [PlaneState {
+                handle: plane,
+                config: Some(config.clone()),
+            }];
+            let mut attempts = Vec::new();
+            let path = submit_page_flip(
+                true,
+                primary_flip_request(&mapping, plane, &planes, &[]),
+                || Ok(AtomicModeReq::new()),
+                |flags, _| {
+                    attempts.push(flags);
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert_eq!(path, FrameSubmission::PageFlip);
+            assert_eq!(attempts, [NORMAL]);
+            assert!(fence.metadata().is_ok());
+            mapping
+                .planes
+                .get_mut(&plane)
+                .unwrap()
+                .insert("IN_FENCE_FD".into(), from_u32(8).unwrap());
+            let req = async_request(&mapping, plane, &config).unwrap();
+            let mut expected = AtomicModeReq::new();
+            expected.add_property(
+                plane,
+                from_u32(7).unwrap(),
+                property::Value::Framebuffer(Some(fb)),
+            );
+            expected.add_property(
+                plane,
+                from_u32(8).unwrap(),
+                property::Value::SignedRange(fence.as_raw_fd() as i64),
+            );
+            assert_eq!(format!("{req:?}"), format!("{expected:?}"));
+            assert!(fence.metadata().is_ok());
+        }
+    }
+
     mod vrr_without_modeset {
         use std::collections::HashSet;
         use std::io;
@@ -1331,6 +1628,26 @@ mod test {
                     })),
                 }
             }
+        }
+
+        #[test]
+        fn async_flip_requires_an_unchanged_active_crtc_and_the_atomic_capability() {
+            use super::super::async_supported;
+            let current = lit(false);
+            let mut pending = current.clone();
+            assert!(async_supported(&current, &pending, false, |cap| {
+                assert_eq!(cap, drm::DriverCapability::AtomicASyncPageFlip);
+                Ok(1)
+            }));
+            assert!(!async_supported(&current, &pending, false, |_| Ok(0)));
+            assert!(!async_supported(&current, &pending, false, |_| Err(
+                io::ErrorKind::Unsupported.into()
+            )));
+            pending.vrr = true;
+            assert!(!async_supported(&current, &pending, true, |_| unreachable!()));
+            assert!(!async_supported(&current, &pending, false, |_| unreachable!()));
+            pending.active = false;
+            assert!(!async_supported(&pending, &pending, false, |_| unreachable!()));
         }
 
         /// A lit CRTC's state with `vrr`.
