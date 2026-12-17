@@ -270,6 +270,9 @@ pub(crate) struct TtyHead<C: ScanoutChain> {
     pub(super) drawing: Option<FrameStart>,
     /// When the clock's timer is due.
     pub(super) timer: Option<MonoTime>,
+    /// Per-output scene damage waiting to be submitted, excluding cursor-only updates.
+    pub(super) scene_dirty: bool,
+    pub(super) idle_wakeups: u64,
     /// The connector's color: the desired choice, and its switches.
     pub(super) hdr: HdrDriver,
     /// The color the app wanted of the head when it was made, which KMS refused (it shows
@@ -671,6 +674,11 @@ impl<C: ScanoutChain> DrivenHeads<C> {
         self.vrr.get(&head)
     }
 
+    /// The VRR pacing state of `head`, if it has one.
+    pub(crate) fn pacing(&self, head: HeadId) -> Option<&HeadPacing> {
+        self.pacing.get(&head)
+    }
+
     /// What paces driven `head` by its VRR, the capability of its VRR, and the head
     /// (`tty::vrr_pacing`).
     pub(crate) fn pacing_of(
@@ -966,6 +974,7 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
             return;
         };
         // Its turn-off waits for a flip pending, whose event still comes.
+        self.heads.pacing.remove(&head);
         let flip_pending = gone.output.presenter_mut().flip_pending();
         if let Some(off) = gone.let_go(&self.heads.census) {
             self.heads.unproven_off.push(off);
@@ -1121,6 +1130,8 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
                 starts: RenderStarts::default(),
                 drawing: None,
                 timer: None,
+                scene_dirty: true,
+                idle_wakeups: 0,
                 hdr,
                 refused_color,
                 color_at_pause,

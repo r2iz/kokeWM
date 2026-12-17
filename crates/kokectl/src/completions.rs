@@ -151,6 +151,20 @@ fn values(value: Value, current: &str, names: &Asked<'_>) -> Vec<String> {
             let prefix = current.rfind(',').map_or("", |at| &current[..=at]);
             listed(prefix, EventKind::ALL.map(kind_name))
         }
+        Value::PacingSetting => listed(
+            "",
+            [
+                "limiter=on",
+                "limiter=off",
+                "max-fps=",
+                "headroom=",
+                "lfc=on",
+                "lfc=off",
+                "flicker=off",
+                "flicker=clamp",
+                "flicker=hold-fixed",
+            ],
+        ),
         Value::Topic => first_words().into_iter().map(Into::into).collect(),
         Value::File => Vec::new(),
     }

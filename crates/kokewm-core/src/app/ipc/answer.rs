@@ -14,10 +14,12 @@ use koke_color::{
     ScanoutEligibility, Tf,
 };
 use koke_geom::{Scale120, Transform};
-use koke_ipc::{ErrorCode, OutputSelector, PROTOCOL_VERSION, Request, Response, reply};
+use koke_ipc::{
+    ErrorCode, FlickerMitigationMode, OutputSelector, PROTOCOL_VERSION, Request, Response, reply,
+};
 use koke_render::FrameTimes;
 use koke_resource::census::CensusSnapshot;
-use koke_timing::{Early, Start};
+use koke_timing::{Early, FlickerPolicyMode, Start};
 
 use super::blur_status::{BlurStatus, output_blur};
 use super::decorations::{self, Mapped, ShowsDecorations};
@@ -113,6 +115,12 @@ pub(crate) trait IpcTarget: AppData {
         None
     }
 
+    /// Per-output dedicated VRR pacing diagnostics (`debug vrr`). Empty unless a backend
+    /// drives VRR (TTY).
+    fn vrr_diagnostics(&self) -> Vec<(OutputId, reply::OutputVrrDiagnostics)> {
+        Vec::new()
+    }
+
     /// TESTs the outputs as the app wants them with `changes` on the whole display, without
     /// applying anything (`output test`, m5a-plan X2): each output the configuration lights,
     /// or why it does not pass. Unsupported unless a backend overrides it.
@@ -154,6 +162,7 @@ pub(crate) fn answer(target: &mut impl IpcTarget, request: Request) -> Response 
         Request::DebugCensus => Response::ok(&census(&target.state_mut().census.snapshot())),
         Request::DebugGpuLost => inject_gpu_lost(target),
         Request::DebugFrames => Response::ok(&frames(target)),
+        Request::DebugVrr => Response::ok(&debug_vrr(target)),
         Request::DebugCapture => Response::ok(&captures(target.state_mut())),
         Request::DebugSurfaces => Response::ok(&surfaces(target.state_mut())),
         Request::DebugSchedulerPredictive { on } => {
@@ -226,6 +235,26 @@ pub(crate) fn answer(target: &mut impl IpcTarget, request: Request) -> Response 
         Request::OutputPower { output, on } => power(target, output, on),
         Request::OutputStatus => Response::ok(&output_status(target)),
         Request::OutputVrr { output, mode, save } => change_vrr(target, output, mode, save),
+        Request::OutputVrrPacing {
+            output,
+            limiter,
+            max_fps,
+            headroom_hz,
+            lfc_compensation,
+            flicker,
+            save,
+        } => change_vrr_pacing(
+            target,
+            output,
+            VrrPacingPatch {
+                limiter,
+                max_fps,
+                headroom_hz,
+                lfc_compensation,
+                flicker,
+                save,
+            },
+        ),
         Request::OutputTest { changes } => test_outputs(target, changes),
         Request::ImeRestart => restart(
             target,
@@ -1169,6 +1198,111 @@ fn change_vrr(
     target
         .change_output(&change)
         .map_or_else(output_error, |()| Response::ok(&()))
+}
+
+struct VrrPacingPatch {
+    limiter: Option<bool>,
+    max_fps: Option<f64>,
+    headroom_hz: Option<f64>,
+    lfc_compensation: Option<bool>,
+    flicker: Option<FlickerMitigationMode>,
+    save: bool,
+}
+
+/// `output NAME pacing ... [--save]`: updates opt-in VRR pacing controls on one output.
+/// Refused on backends that drive no VRR or when values are out of range.
+fn change_vrr_pacing(
+    target: &mut impl IpcTarget,
+    output: String,
+    patch: VrrPacingPatch,
+) -> Response {
+    let head = target
+        .state_mut()
+        .outputs
+        .iter()
+        .find(|(_, entry)| entry.identity.connector == output)
+        .map(|(_, entry)| entry.head);
+    if head.is_some_and(|head| target.vrr_status(head).is_none()) {
+        return Response::error(ErrorCode::Unsupported, "kokeWM drives VRR only on a TTY");
+    }
+    if patch.limiter.is_none()
+        && patch.max_fps.is_none()
+        && patch.headroom_hz.is_none()
+        && patch.lfc_compensation.is_none()
+        && patch.flicker.is_none()
+    {
+        return Response::error(ErrorCode::Refused, "missing pacing settings");
+    }
+    let parse_hz = |name: &str, value: f64, range: RangeInclusive<f64>| -> Result<u32, Response> {
+        if !value.is_finite() || !range.contains(&value) {
+            return Err(Response::error(
+                ErrorCode::Refused,
+                format!(
+                    "{name} {value} Hz is outside {}..={}",
+                    range.start(),
+                    range.end()
+                ),
+            ));
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "validated finite non-negative Hz within range"
+        )]
+        let mhz = (value * 1000.0).round() as u32;
+        Ok(mhz)
+    };
+    let vrr_max_fps_mhz = match patch.max_fps {
+        Some(hz) => match parse_hz("max-fps", hz, 1.0..=1000.0) {
+            Ok(mhz) => Some(mhz),
+            Err(resp) => return resp,
+        },
+        None => None,
+    };
+    let vrr_headroom_mhz = match patch.headroom_hz {
+        Some(hz) => match parse_hz("headroom", hz, 0.0..=60.0) {
+            Ok(mhz) => Some(mhz),
+            Err(resp) => return resp,
+        },
+        None => None,
+    };
+    let vrr_flicker = patch.flicker.map(|m| match m {
+        FlickerMitigationMode::Off => FlickerPolicyMode::Off,
+        FlickerMitigationMode::Clamp => FlickerPolicyMode::Clamp,
+        FlickerMitigationMode::HoldFixed => FlickerPolicyMode::HoldFixed,
+    });
+    let change = OutputChange {
+        output,
+        settings: OutputSettings {
+            vrr_limiter: patch.limiter,
+            vrr_max_fps_mhz,
+            vrr_headroom_mhz,
+            vrr_lfc_compensation: patch.lfc_compensation,
+            vrr_flicker,
+            ..OutputSettings::default()
+        },
+        save: patch.save,
+    };
+    target
+        .change_output(&change)
+        .map_or_else(output_error, |()| Response::ok(&()))
+}
+
+/// `debug vrr`: per-output dedicated VRR pacing diagnostics in the outputs table's order.
+fn debug_vrr(target: &mut impl IpcTarget) -> reply::VrrDiagnostics {
+    let entries = target.vrr_diagnostics();
+    let outputs = &target.state_mut().outputs;
+    reply::VrrDiagnostics {
+        outputs: outputs
+            .iter()
+            .filter_map(|(id, _)| {
+                entries
+                    .iter()
+                    .find(|(diag_id, _)| *diag_id == id)
+                    .map(|(_, diag)| diag.clone())
+            })
+            .collect(),
+    }
 }
 
 /// Why a change of the outputs did not happen, with its code: an output that is not there
@@ -3460,6 +3594,45 @@ mod tests {
                 save: true,
             }]
         );
+    }
+    #[test]
+    fn vrr_pacing_rejects_invalid_and_empty_patches() {
+        let mut target = Target::with_one_output();
+        let entry = target.state_mut().outputs.iter().next().unwrap().1;
+        let head = entry.head;
+        let name = entry.identity.connector.clone();
+        let request = |max_fps| Request::OutputVrrPacing {
+            output: name.clone(),
+            limiter: None,
+            max_fps,
+            headroom_hz: None,
+            lfc_compensation: None,
+            flicker: None,
+            save: false,
+        };
+        assert_eq!(
+            error(target.answer(request(Some(80.0)))).0,
+            ErrorCode::Unsupported
+        );
+        target.vrr.push((
+            head,
+            VrrReport {
+                mode: VrrMode::OnDemand,
+                unsupported: None,
+                range: None,
+                wanted: false,
+                applied: None,
+                engaged: None,
+                needs_modeset: false,
+            },
+        ));
+        for fps in [None, Some(0.0), Some(1001.0), Some(f64::NAN)] {
+            assert_eq!(error(target.answer(request(fps))).0, ErrorCode::Refused);
+        }
+        assert!(target.changes.is_empty());
+        assert_eq!(ok(target.answer(request(Some(119.88)))), Value::Null);
+        assert_eq!(target.changes[0].settings.vrr_max_fps_mhz, Some(119880));
+        assert_eq!(target.changes[0].settings.vrr_limiter, None);
     }
 }
 

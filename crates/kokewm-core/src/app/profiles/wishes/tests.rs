@@ -1051,3 +1051,69 @@ fn deep_scanout_refusing_sdr10_depth_preserves_auto_hdr_and_manual_overrides() {
         DesiredColor::Sdr10
     );
 }
+
+#[test]
+fn vrr_pacing_is_opt_in_per_monitor_and_preserves_other_settings() {
+    let dir = scratch();
+    let heads = heads();
+    let a = &heads[0].identity;
+    let b = &heads[1].identity;
+    fs::write(
+        dir.path().join("outputs.toml"),
+        r#"[[output]]
+match = { make = "IOC", model = "27M2V", serial = "S2" }
+tearing = true
+sdr_10bit = true
+vrr_limiter = true
+vrr_headroom_hz = 2.75
+vrr_max_fps = 118.75
+vrr_flicker = "clamp"
+"#,
+    )
+    .unwrap();
+    let reload = || {
+        OutputWishes::new(
+            Some(dir.path().to_owned()),
+            load(dir.path()).unwrap().unwrap(),
+            Overrides::default(),
+        )
+    };
+    let wishes = reload().changed(
+        a,
+        OutputSettings {
+            vrr_lfc_compensation: Some(true),
+            ..Default::default()
+        },
+    );
+    assert_eq!(wishes.vrr_pacing(b), Default::default());
+    assert!(wishes.allows_tearing(a));
+    assert!(!wishes.allows_tearing(b));
+    assert_eq!(color_of(&wishes, DP2), DesiredColor::Sdr10);
+    let pacing = wishes.followed(&moved()).vrr_pacing(&on_dp5().identity);
+    wishes.changed(a, hdr(true)).save(a, &heads).unwrap();
+    let on = reload();
+    assert!(matches!(color_of(&on, DP2), DesiredColor::Hdr(_)));
+    assert!(on.allows_tearing(a));
+    assert_eq!(on.vrr_pacing(a), pacing);
+    on.changed(a, hdr(false)).save(a, &heads).unwrap();
+    let saved = reload();
+    assert_eq!(color_of(&saved, DP2), DesiredColor::Sdr10);
+    assert_eq!(saved.vrr_pacing(a), pacing);
+    assert!(saved.allows_tearing(a));
+    assert_eq!(saved.vrr_pacing(b), Default::default());
+    assert!(!saved.allows_tearing(b));
+    assert_eq!(color_of(&saved, DP4), DesiredColor::Sdr);
+    let sync = saved.changed(
+        a,
+        OutputSettings {
+            tearing: Some(false),
+            ..Default::default()
+        },
+    );
+    assert!(!sync.allows_tearing(a));
+    assert_eq!(sync.vrr_pacing(a), pacing);
+    assert!(pacing.limiter && pacing.lfc_compensation);
+    assert_eq!(pacing.max_fps_mhz, Some(118_750));
+    assert_eq!(pacing.headroom_mhz, Some(2750));
+    assert_eq!(pacing.flicker, koke_timing::FlickerPolicyMode::Clamp);
+}

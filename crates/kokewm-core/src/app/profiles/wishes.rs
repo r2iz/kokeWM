@@ -24,6 +24,17 @@ use crate::output::configure::{
     ColorOverrides, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadIdentity, Power,
 };
 use crate::output::vrr::VrrMode;
+use koke_timing::FlickerPolicyMode;
+
+/// Resolved per-output opt-in VRR pacing controls (all off by default).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct OutputPacingSettings {
+    pub(crate) limiter: bool,
+    pub(crate) max_fps_mhz: Option<u32>,
+    pub(crate) headroom_mhz: Option<u32>,
+    pub(crate) lfc_compensation: bool,
+    pub(crate) flicker: FlickerPolicyMode,
+}
 
 /// The layers of what the app wants of the monitors, from the bottom: the saved profiles,
 /// the session's changes, the runtime changes; and why monitors are powered off.
@@ -92,6 +103,24 @@ impl OutputWishes {
             .find_map(|layer| layer.get(identity)?.vrr)
             .or_else(|| self.saved.for_head(identity)?.vrr)
             .unwrap_or_default()
+    }
+
+    /// Resolved per-output opt-in VRR pacing settings for `identity` (runtime > session >
+    /// saved > all off).
+    pub(crate) fn vrr_pacing(&self, identity: &HeadIdentity) -> OutputPacingSettings {
+        let settings = self
+            .runtime
+            .get(identity)
+            .unwrap_or_default()
+            .over(self.session.get(identity).unwrap_or_default())
+            .over(self.saved.for_head(identity).unwrap_or_default());
+        OutputPacingSettings {
+            limiter: settings.vrr_limiter.unwrap_or_default(),
+            max_fps_mhz: settings.vrr_max_fps_mhz,
+            headroom_mhz: settings.vrr_headroom_mhz,
+            lfc_compensation: settings.vrr_lfc_compensation.unwrap_or_default(),
+            flicker: settings.vrr_flicker.unwrap_or_default(),
+        }
     }
 
     /// These wishes with the runtime change of what `settings` sets of the monitor of

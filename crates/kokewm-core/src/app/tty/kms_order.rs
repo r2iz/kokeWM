@@ -184,6 +184,14 @@ impl KmsOrder {
         }
     }
 
+    /// Optional repeats yield to device-wide work and queued operations on their CRTC.
+    pub(crate) fn repeat_allowed(&self, crtc: u32) -> bool {
+        self.active
+            && !self.held()
+            && !self.flips.contains(&crtc)
+            && !self.waiting.iter().any(|op| op.crtc() == Some(crtc))
+    }
+
     /// A frame was queued on `crtc`: its flip is pending.
     pub(crate) fn flip_queued(&mut self, crtc: u32) {
         self.flips.insert(crtc);

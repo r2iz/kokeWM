@@ -249,6 +249,170 @@ pub struct VrrStatus {
     pub needs_modeset: bool,
 }
 
+/// The payload of [`Request::DebugVrr`](crate::Request::DebugVrr): per-output VRR tuning
+/// and diagnostics (limiter, LFC inferred vs observed state, flicker stability policy,
+/// async interplay, and separate fresh vs repeat counters). General frame latency lives in
+/// [`Frames`]; photon latency is intentionally omitted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VrrDiagnostics {
+    /// The driven outputs, in the order kokeWM added them.
+    pub outputs: Vec<OutputVrrDiagnostics>,
+}
+
+/// Dedicated VRR tuning and diagnostics for one driven output.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputVrrDiagnostics {
+    /// The connector name, such as `DP-2`.
+    pub name: String,
+    /// Whether VRR is currently applied on the CRTC.
+    pub vrr_applied: bool,
+    /// Effective VRR range `[min_mhz, max_mhz]` when VRR-capable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrr_range_mhz: Option<[u32; 2]>,
+    /// Whether the display can toggle VRR without a modeset (`None` if unknown/unsupported).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub toggle_without_modeset: Option<bool>,
+    /// Whether async/tearing presentation hint is currently active on this output.
+    pub async_active: bool,
+    /// VRR-aware FPS limiter diagnostics.
+    pub limiter: VrrLimiterDiagnostics,
+    /// LFC state diagnostics (inferred vs observed) and opt-in software compensation.
+    pub lfc: VrrLfcDiagnostics,
+    /// VRR flicker-mitigation stability policy diagnostics.
+    pub stability: VrrStabilityDiagnostics,
+    /// Explicitly labeled estimated cadence derived from recent fresh/flip intervals.
+    pub estimated_cadence: EstimatedVrrCadence,
+    /// Separate counters for fresh scene frames, direct scanout, repeats, and idle wakeups.
+    pub counters: VrrPacingCounters,
+}
+
+/// VRR-aware FPS limiter status and measured deadline-error metrics.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VrrLimiterDiagnostics {
+    /// Opt-in limiter enabled on this output.
+    pub enabled: bool,
+    /// Whether the limiter is actively holding recent frames.
+    pub active: bool,
+    /// Effective FPS cap in millihertz when enabled and valid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_cap_mhz: Option<u32>,
+    /// Configured refresh headroom below effective VRR max, in millihertz.
+    pub headroom_mhz: u32,
+    /// Why the limiter is inactive, if it is (`disabled`, `vrr_not_applied`, `no_range`,
+    /// `async_bypass`, `invalid_cap`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inactive_reason: Option<String>,
+    /// Total times a render was deferred to a per-output limiter deadline.
+    pub holds: u64,
+    /// Measured timer wakeup error (`actual - scheduled`) for limiter deadlines.
+    pub deadline_error: DeadlineErrorMetrics,
+}
+
+/// Measured limiter timer wakeup error (`actual - scheduled`) with origin, unit, and clock
+/// domain.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeadlineErrorMetrics {
+    /// Always `"measured"`.
+    pub kind: String,
+    /// Sample origin (`"limiter_deadline_error"`).
+    pub origin: String,
+    /// Unit (`"ns"`).
+    pub unit: String,
+    /// Clock domain (`"CLOCK_MONOTONIC"`).
+    pub clock_domain: String,
+    /// Total samples measured.
+    pub samples: u64,
+    /// Most recent signed error in nanoseconds (`> 0` late, `< 0` early).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_ns: Option<i64>,
+    /// Minimum signed error across the sliding window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_ns: Option<i64>,
+    /// Maximum signed error across the sliding window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ns: Option<i64>,
+    /// 95th percentile of absolute error across the sliding window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p95_abs_ns: Option<u64>,
+    /// Count of late wakeups (`> 0`).
+    pub late_samples: u64,
+    /// Count of early wakeups (`< 0`).
+    pub early_samples: u64,
+}
+
+/// LFC state diagnostics (distinguishing inferred vs observed) and opt-in software
+/// compensation status.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VrrLfcDiagnostics {
+    /// Whether opt-in software repeat compensation is enabled on this output.
+    pub compensation_enabled: bool,
+    /// Whether LFC is currently active.
+    pub active: bool,
+    /// `"none"`, `"inferred"`, or `"observed"`.
+    pub evidence: String,
+    /// Diagnostic reason (`vrr_off`, `no_range`, `idle`, `in_range`, `below_min_hz_inferred`,
+    /// `software_repeat_observed`,
+    /// `driver_duplication_guarded`, `async_suppressed`).
+    pub reason: String,
+    /// Estimated frame repetition multiplier (`1` when inactive).
+    pub multiplier: u8,
+    /// Whether the driver duplication guard is suppressing software repeats.
+    pub driver_guarded: bool,
+}
+
+/// VRR flicker-mitigation stability policy diagnostics.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VrrStabilityDiagnostics {
+    /// Configured mode: `off`, `clamp`, or `hold-fixed`.
+    pub mode: String,
+    /// Whether mitigation is currently engaged.
+    pub active: bool,
+    /// Diagnostic reason (`disabled`, `stable`, `interval_swing`, `boundary_oscillation`,
+    /// `modeset_blocked`).
+    pub reason: String,
+    /// Cumulative number of times mitigation engaged.
+    pub activations: u64,
+    /// Active slew-clamped minimum frame interval in nanoseconds (`clamp` mode only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clamped_interval_ns: Option<u64>,
+    /// Whether `hold-fixed` is currently requesting fixed refresh (never with a modeset).
+    pub suppress_vrr: bool,
+}
+
+/// Explicitly labeled estimated cadence derived from recent fresh scene and flip intervals.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EstimatedVrrCadence {
+    /// Always `"estimated"`.
+    pub kind: String,
+    /// Unit (`"mHz"`).
+    pub unit: String,
+    /// Estimated fresh scene cadence (composited + direct scanout; excludes software repeats).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh_scene_fps_mhz: Option<u32>,
+    /// Estimated flip completion cadence (includes software repeats).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flip_fps_mhz: Option<u32>,
+}
+
+/// Separate cumulative counters ensuring software repeats never inflate fresh-frame counts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VrrPacingCounters {
+    /// Actual new scene frames submitted (composited + direct scanout; never software repeats).
+    pub fresh_frames: u64,
+    /// Subset of `fresh_frames` scanned out directly on the primary plane.
+    pub direct_scanout_fresh_frames: u64,
+    /// Software repeat flips scheduled.
+    pub repeat_flips_scheduled: u64,
+    /// Software repeat flips completed.
+    pub repeat_flips_completed: u64,
+    /// Software repeat flips cancelled before completion.
+    pub repeat_flips_cancelled: u64,
+    /// Software repeat scheduling attempts suppressed by the driver duplication guard.
+    pub driver_guard_suppressions: u64,
+    /// Event-loop wakeups observed while this output was idle with no pending work.
+    pub idle_wakeups: u64,
+}
+
 /// The payload of [`Request::OutputTest`](crate::Request::OutputTest) when the configuration
 /// passes its TEST: each output it lights, in the order kokeWM would light them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2370,5 +2534,77 @@ mod timing_tests {
         let frame: FrameTime = decode(value.clone()).unwrap();
         assert_eq!(frame.timing.as_ref().unwrap().state, FlipState::Measured);
         assert_eq!(serde_json::to_value(frame).unwrap(), value);
+    }
+
+    #[test]
+    fn vrr_diagnostics_roundtrip_separates_measured_and_estimated_without_photon() {
+        let diag = super::VrrDiagnostics {
+            outputs: vec![super::OutputVrrDiagnostics {
+                name: "DP-2".into(),
+                vrr_applied: true,
+                vrr_range_mhz: Some([48_000, 144_000]),
+                toggle_without_modeset: Some(true),
+                async_active: false,
+                limiter: super::VrrLimiterDiagnostics {
+                    enabled: true,
+                    active: true,
+                    effective_cap_mhz: Some(141_000),
+                    headroom_mhz: 3_000,
+                    inactive_reason: None,
+                    holds: 5,
+                    deadline_error: super::DeadlineErrorMetrics {
+                        kind: "measured".into(),
+                        origin: "limiter_deadline_error".into(),
+                        unit: "ns".into(),
+                        clock_domain: "CLOCK_MONOTONIC".into(),
+                        samples: 5,
+                        last_ns: Some(120_000),
+                        min_ns: Some(-10_000),
+                        max_ns: Some(250_000),
+                        p95_abs_ns: Some(250_000),
+                        late_samples: 4,
+                        early_samples: 1,
+                    },
+                },
+                lfc: super::VrrLfcDiagnostics {
+                    compensation_enabled: true,
+                    active: true,
+                    evidence: "observed".into(),
+                    reason: "software_repeat_observed".into(),
+                    multiplier: 2,
+                    driver_guarded: false,
+                },
+                stability: super::VrrStabilityDiagnostics {
+                    mode: "clamp".into(),
+                    active: true,
+                    reason: "interval_swing".into(),
+                    activations: 2,
+                    clamped_interval_ns: Some(16_000_000),
+                    suppress_vrr: false,
+                },
+                estimated_cadence: super::EstimatedVrrCadence {
+                    kind: "estimated".into(),
+                    unit: "mHz".into(),
+                    fresh_scene_fps_mhz: Some(30_000),
+                    flip_fps_mhz: Some(60_000),
+                },
+                counters: super::VrrPacingCounters {
+                    fresh_frames: 100,
+                    direct_scanout_fresh_frames: 80,
+                    repeat_flips_scheduled: 12,
+                    repeat_flips_completed: 10,
+                    repeat_flips_cancelled: 2,
+                    driver_guard_suppressions: 0,
+                    idle_wakeups: 1,
+                },
+            }],
+        };
+        let encoded = serde_json::to_value(&diag).unwrap();
+        let text = encoded.to_string();
+        assert!(
+            !text.contains("photon"),
+            "no fabricated photon data: {text}"
+        );
+        assert_eq!(decode::<super::VrrDiagnostics>(encoded).unwrap(), diag);
     }
 }

@@ -130,13 +130,18 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             return;
         }
         let now = self.runtime.now();
-        for (head, h) in self.heads.iter_mut() {
+        for head in self.heads.ids() {
+            let Some((pacing, _, h)) = self.heads.pacing_of(head) else {
+                continue;
+            };
             h.recent.reset_timing(now);
             let flip_pending = h.output.presenter_mut().flip_pending();
             let refresh = refresh_interval(h.output.output());
             self.suspend
                 .heads
                 .insert(head, HeadWake::new(flip_pending, refresh, now));
+            let decision = pacing.woke(&mut h.clock, now);
+            self.apply(head, decision);
         }
         self.follow_wakes();
         // Monitors may have come or gone while the machine slept (O4's hotplug; while the
@@ -255,6 +260,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let Some(h) = self.heads.get_mut(head) else {
             return;
         };
+        let repeat = h.output.presenter().repeat_pending();
         let frame = match h.output.presenter_mut().abandon_flip() {
             Ok(Some(frame)) => frame,
             Ok(None) => return,
@@ -263,7 +269,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 return;
             }
         };
-        h.planes.flip_abandoned();
+        if !repeat {
+            h.planes.flip_abandoned();
+        }
         tracing::warn!(
             connector = %h.name,
             frame = frame.frame.id.0,
@@ -273,7 +281,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         // Also across a pause: the device's order keeps a flip pending until it is told.
         self.kms_order.flip_done(h.crtc);
         let id = h.id;
-        self.runtime.state_mut().frame_discarded(id, frame.frame.id);
+        if repeat {
+            self.vrr_present_failed(head);
+        } else {
+            self.runtime.state_mut().frame_discarded(id, frame.frame.id);
+        }
         let Some(h) = self.heads.get_mut(head) else {
             return;
         };

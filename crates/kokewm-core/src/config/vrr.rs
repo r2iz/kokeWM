@@ -6,6 +6,13 @@
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
+use koke_timing::{
+    DEFAULT_ACTIVE_WINDOW, DEFAULT_BOUNDARY_BAND_MHZ, DEFAULT_ENTER_HYSTERESIS_FRAMES,
+    DEFAULT_ENTER_UNSTABLE_FRAMES, DEFAULT_EXIT_MARGIN_MHZ, DEFAULT_EXIT_STABLE_FRAMES,
+    DEFAULT_HEADROOM_MHZ, DEFAULT_HYSTERESIS, DEFAULT_MAX_REPEATS_PER_FRAME, DEFAULT_MAX_SLEW,
+    DEFAULT_MIN_DWELL, DEFAULT_SWING_THRESHOLD,
+};
+
 use super::read::{self, Section};
 
 /// Policy for immediate (async) page flips while VRR is active on an output that
@@ -23,6 +30,58 @@ pub(crate) enum VrrImmediatePolicy {
     Never,
 }
 
+/// Global tuning defaults under `[vrr]` for opt-in per-output VRR pacing controls.
+/// Opt-in switches themselves live per output in `outputs.toml` (all off by default).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VrrPacingTuning {
+    /// Default headroom below effective VRR max refresh, in millihertz (3000 = 3 Hz).
+    pub(crate) limiter_headroom_mhz: u32,
+    /// Limiter boundary hysteresis.
+    pub(crate) limiter_hysteresis: Duration,
+    /// Maximum software LFC repeats per fresh frame (1..=4).
+    pub(crate) lfc_max_repeats: u8,
+    /// Active low-cadence window after a fresh frame during which repeats may occur.
+    pub(crate) lfc_active_window: Duration,
+    /// Consecutive below-`min_hz` fresh intervals before entering LFC state.
+    pub(crate) lfc_enter_frames: u8,
+    /// Exit margin above `min_hz` in millihertz.
+    pub(crate) lfc_exit_margin_mhz: u32,
+    /// Guard software repeats against driver-side LFC duplication.
+    pub(crate) lfc_driver_guard: bool,
+    /// Frame-to-frame interval swing threshold for flicker stability policy.
+    pub(crate) stability_swing_threshold: Duration,
+    /// Consecutive unstable intervals before engaging flicker mitigation.
+    pub(crate) stability_enter_frames: u8,
+    /// Consecutive stable intervals after `min_dwell` before releasing mitigation.
+    pub(crate) stability_exit_frames: u8,
+    /// Minimum dwell time once flicker mitigation engages.
+    pub(crate) stability_min_dwell: Duration,
+    /// Maximum downward interval slew step per frame in `clamp` mode.
+    pub(crate) stability_max_slew: Duration,
+    /// Frequency band around `min_hz` (in millihertz) counted as boundary oscillation.
+    pub(crate) stability_boundary_band_mhz: u32,
+}
+
+impl Default for VrrPacingTuning {
+    fn default() -> Self {
+        Self {
+            limiter_headroom_mhz: DEFAULT_HEADROOM_MHZ,
+            limiter_hysteresis: DEFAULT_HYSTERESIS,
+            lfc_max_repeats: DEFAULT_MAX_REPEATS_PER_FRAME,
+            lfc_active_window: DEFAULT_ACTIVE_WINDOW,
+            lfc_enter_frames: DEFAULT_ENTER_HYSTERESIS_FRAMES,
+            lfc_exit_margin_mhz: DEFAULT_EXIT_MARGIN_MHZ,
+            lfc_driver_guard: true,
+            stability_swing_threshold: DEFAULT_SWING_THRESHOLD,
+            stability_enter_frames: DEFAULT_ENTER_UNSTABLE_FRAMES,
+            stability_exit_frames: DEFAULT_EXIT_STABLE_FRAMES,
+            stability_min_dwell: DEFAULT_MIN_DWELL,
+            stability_max_slew: DEFAULT_MAX_SLEW,
+            stability_boundary_band_mhz: DEFAULT_BOUNDARY_BAND_MHZ,
+        }
+    }
+}
+
 /// `[vrr]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct VrrConfig {
@@ -34,6 +93,8 @@ pub(crate) struct VrrConfig {
     pub(crate) cursor_max_interval: Option<Duration>,
     /// `immediate`: `"above-ceiling"` (default), `"always"`, or `"never"`.
     pub(crate) immediate: VrrImmediatePolicy,
+    /// Global tuning defaults for opt-in per-output VRR pacing controls.
+    pub(crate) pacing: VrrPacingTuning,
 }
 
 /// What a `[[vrr.rule]]` asks of the VRR of a window's output while it has the focus.
@@ -108,6 +169,68 @@ impl VrrConfig {
     }
 
     pub(super) fn read(s: &mut Section<'_>) -> Self {
+        let d = VrrPacingTuning::default();
+        let hz_mhz = |range: RangeInclusive<f64>| {
+            move |value: &toml::Value| {
+                let hz = read::number(range.clone())(value)?;
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "validated finite non-negative Hz within 0..=60"
+                )]
+                let mhz = (hz * 1000.0).round() as u32;
+                Ok(mhz)
+            }
+        };
+        let pacing = VrrPacingTuning {
+            limiter_headroom_mhz: s
+                .get("limiter_headroom_hz", hz_mhz(0.0..=60.0))
+                .unwrap_or(d.limiter_headroom_mhz),
+            limiter_hysteresis: s
+                .get("limiter_hysteresis_us", read::integer(0..=50_000))
+                .map(Duration::from_micros)
+                .unwrap_or(d.limiter_hysteresis),
+            lfc_max_repeats: s
+                .get("lfc_max_repeats", read::integer::<u8>(1..=4))
+                .unwrap_or(d.lfc_max_repeats),
+            lfc_active_window: s
+                .get("lfc_active_window_ms", read::integer::<u64>(50..=1_000))
+                .map(Duration::from_millis)
+                .unwrap_or(d.lfc_active_window),
+            lfc_enter_frames: s
+                .get("lfc_enter_frames", read::integer::<u8>(1..=10))
+                .unwrap_or(d.lfc_enter_frames),
+            lfc_exit_margin_mhz: s
+                .get("lfc_exit_margin_hz", hz_mhz(0.0..=20.0))
+                .unwrap_or(d.lfc_exit_margin_mhz),
+            lfc_driver_guard: s
+                .get("lfc_driver_guard", read::boolean)
+                .unwrap_or(d.lfc_driver_guard),
+            stability_swing_threshold: s
+                .get(
+                    "stability_swing_threshold_us",
+                    read::integer::<u64>(500..=50_000),
+                )
+                .map(Duration::from_micros)
+                .unwrap_or(d.stability_swing_threshold),
+            stability_enter_frames: s
+                .get("stability_enter_frames", read::integer::<u8>(1..=20))
+                .unwrap_or(d.stability_enter_frames),
+            stability_exit_frames: s
+                .get("stability_exit_frames", read::integer::<u8>(1..=60))
+                .unwrap_or(d.stability_exit_frames),
+            stability_min_dwell: s
+                .get("stability_min_dwell_ms", read::integer::<u64>(50..=10_000))
+                .map(Duration::from_millis)
+                .unwrap_or(d.stability_min_dwell),
+            stability_max_slew: s
+                .get("stability_max_slew_us", read::integer::<u64>(100..=20_000))
+                .map(Duration::from_micros)
+                .unwrap_or(d.stability_max_slew),
+            stability_boundary_band_mhz: s
+                .get("stability_boundary_band_hz", hz_mhz(0.0..=20.0))
+                .unwrap_or(d.stability_boundary_band_mhz),
+        };
         Self {
             rules: s
                 .tables("rule", VrrRule::read)
@@ -130,6 +253,7 @@ impl VrrConfig {
                     ]),
                 )
                 .unwrap_or_default(),
+            pacing,
         }
     }
 }

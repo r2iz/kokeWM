@@ -78,6 +78,7 @@ fn the_example_of_the_plan_reads() {
                         peak: None,
                         min: None,
                         vrr: None,
+                        ..Default::default()
                     },
                 },
                 Profile {
@@ -157,6 +158,7 @@ fn every_field_reads() {
             peak: Some(Nits::new(600.0).expect("a luminance")),
             min: Some(Nits::new(0.0).expect("a luminance")),
             vrr: Some(VrrMode::Always),
+            ..Default::default()
         }
     );
 }
@@ -629,6 +631,7 @@ fn every_kind() -> Profiles {
                     peak: Some(Nits::new(1200.5).expect("a luminance")),
                     min: Some(Nits::new(0.0005).expect("a luminance")),
                     vrr: Some(VrrMode::OnDemand),
+                    ..Default::default()
                 },
             },
             Profile {

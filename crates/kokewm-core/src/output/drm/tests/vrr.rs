@@ -259,3 +259,48 @@ fn the_vrr_wanted_rides_on_the_modesets_made_anyway() {
         ]
     );
 }
+
+#[test]
+fn repeat_keeps_the_displayed_planes_and_does_not_draw_or_carry_vrr_changes() {
+    let mut rig = Rig::warm();
+    assert!(!rig.presenter.repeat_current().unwrap());
+    rig.presenter.try_vrr(true).unwrap();
+    rig.present().unwrap();
+    assert!(!rig.presenter.repeat_current().unwrap());
+    rig.flip();
+    rig.journal.take();
+    let last = rig.presenter.last_queued();
+    assert!(rig.presenter.repeat_current().unwrap());
+    assert!(rig.presenter.repeat_pending());
+    assert!(!rig.presenter.repeat_current().unwrap());
+    assert!(rig.presenter.flip_pending());
+    assert!(rig.present().is_err());
+    let repeat = rig.presenter.flipped().unwrap().unwrap();
+    assert_eq!(repeat.frame.gpu_work, None);
+    assert!(!repeat.armed_async && !repeat.requested_async && !repeat.async_flip);
+    assert_eq!(rig.presenter.last_queued(), last);
+    assert!(!rig.presenter.flip_pending());
+    assert!(!rig.presenter.repeat_pending());
+    assert_eq!(rig.journal.take(), [TtyEntry::Queue { modeset: false }]);
+    idle(&mut rig);
+    rig.presenter.try_vrr(false).unwrap();
+    assert!(!rig.presenter.repeat_current().unwrap());
+}
+
+#[test]
+fn vrr_repeat_refusal_and_abandon_leave_the_displayed_frame_in_place() {
+    let mut rig = Rig::warm();
+    rig.presenter.try_vrr(true).unwrap();
+    rig.present().unwrap();
+    rig.flip();
+    let last = rig.presenter.last_queued();
+    rig.chain().fail_next_queue(CommitFailure::Kms);
+    assert!(rig.presenter.repeat_current().is_err());
+    assert!(!rig.presenter.flip_pending());
+    assert!(rig.presenter.repeat_current().unwrap());
+    assert!(rig.presenter.abandon_flip().unwrap().is_some());
+    assert!(!rig.presenter.repeat_pending());
+    assert_eq!(rig.presenter.flipped().unwrap(), None);
+    assert_eq!(rig.presenter.last_queued(), last);
+    idle(&mut rig);
+}

@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use koke_color::Nits;
 use koke_geom::{GlobalLogical, Point, Scale120, ScaleError, Transform};
+use koke_timing::FlickerPolicyMode;
 use serde::Deserialize;
 
 use super::{HeadMatch, ModeSpec, OutputSettings, Profile, Profiles};
@@ -78,6 +79,12 @@ pub(crate) enum EntryProblem {
     Transform(String),
     #[error("vrr {0:?} is not off, on-demand or always")]
     Vrr(String),
+    #[error("vrr_max_fps {0} is outside 1..=1000 Hz")]
+    VrrMaxFps(f64),
+    #[error("vrr_headroom_hz {0} is outside 0..=60 Hz")]
+    VrrHeadroom(f64),
+    #[error("vrr_flicker {0:?} is not off, clamp or hold-fixed")]
+    VrrFlicker(String),
     #[error(
         "sdr_white {value} is outside {min}..={max} cd/m²",
         value = .0,
@@ -128,6 +135,11 @@ struct Entry {
     peak: Option<f64>,
     min: Option<f64>,
     vrr: Option<String>,
+    vrr_limiter: Option<bool>,
+    vrr_max_fps: Option<f64>,
+    vrr_headroom_hz: Option<f64>,
+    vrr_lfc_compensation: Option<bool>,
+    vrr_flicker: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -203,6 +215,22 @@ impl Entry {
                 .vrr
                 .map(|name| VrrMode::from_name(&name).ok_or(EntryProblem::Vrr(name)))
                 .transpose()?,
+            vrr_limiter: self.vrr_limiter,
+            vrr_max_fps_mhz: self
+                .vrr_max_fps
+                .map(|hz| hz_to_mhz(hz, 1.0..=1000.0).ok_or(EntryProblem::VrrMaxFps(hz)))
+                .transpose()?,
+            vrr_headroom_mhz: self
+                .vrr_headroom_hz
+                .map(|hz| hz_to_mhz(hz, 0.0..=60.0).ok_or(EntryProblem::VrrHeadroom(hz)))
+                .transpose()?,
+            vrr_lfc_compensation: self.vrr_lfc_compensation,
+            vrr_flicker: self
+                .vrr_flicker
+                .map(|name| {
+                    FlickerPolicyMode::from_name(&name).ok_or(EntryProblem::VrrFlicker(name))
+                })
+                .transpose()?,
         };
         Ok(Profile { matcher, settings })
     }
@@ -267,6 +295,20 @@ fn luminance(cd_per_m2: f64, range: &RangeInclusive<f64>) -> Option<Nits> {
         .contains(&cd_per_m2)
         .then(|| Nits::new(cd_per_m2).ok())
         .flatten()
+}
+
+/// Finite frequency in `range` converted to millihertz.
+fn hz_to_mhz(hz: f64, range: RangeInclusive<f64>) -> Option<u32> {
+    if !hz.is_finite() || !range.contains(&hz) {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "validated finite non-negative Hz within range"
+    )]
+    let mhz = (hz * 1000.0).round() as u32;
+    Some(mhz)
 }
 
 /// The profiles of `dir`'s `outputs.toml` (following a symlink), or `None` if there is no
@@ -435,6 +477,11 @@ fn running(heads: &[Head], desired: &DesiredOutputs) -> Profiles {
                 peak: overrides.peak,
                 min: overrides.min,
                 vrr: None,
+                vrr_limiter: None,
+                vrr_max_fps_mhz: None,
+                vrr_headroom_mhz: None,
+                vrr_lfc_compensation: None,
+                vrr_flicker: None,
             };
             Some(Profile {
                 matcher: HeadMatch::of(&head.identity),
@@ -516,6 +563,21 @@ fn render(profiles: &Profiles) -> String {
         }
         if let Some(vrr) = settings.vrr {
             text.push_str(&format!("vrr = \"{}\"\n", vrr.name()));
+        }
+        if let Some(limiter) = settings.vrr_limiter {
+            text.push_str(&format!("vrr_limiter = {limiter}\n"));
+        }
+        if let Some(max_fps_mhz) = settings.vrr_max_fps_mhz {
+            text.push_str(&format!("vrr_max_fps = {}\n", hertz(max_fps_mhz)));
+        }
+        if let Some(headroom_mhz) = settings.vrr_headroom_mhz {
+            text.push_str(&format!("vrr_headroom_hz = {}\n", hertz(headroom_mhz)));
+        }
+        if let Some(lfc) = settings.vrr_lfc_compensation {
+            text.push_str(&format!("vrr_lfc_compensation = {lfc}\n"));
+        }
+        if let Some(flicker) = settings.vrr_flicker {
+            text.push_str(&format!("vrr_flicker = \"{}\"\n", flicker.name()));
         }
     }
     text

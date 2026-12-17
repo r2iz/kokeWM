@@ -36,7 +36,7 @@ pub(crate) use load::{CONFIG_FILE, LoadError, load};
 use read::Section;
 #[cfg(test)]
 pub(crate) use vrr::{NamePattern, VrrRule};
-pub(crate) use vrr::{RuleVrr, VrrConfig, VrrImmediatePolicy};
+pub(crate) use vrr::{RuleVrr, VrrConfig, VrrImmediatePolicy, VrrPacingTuning};
 pub(crate) use watch::{ConfigWatcher, Debounce};
 
 /// A whole configuration (`config.toml`); [`Config::default`] is what kokeWM runs with

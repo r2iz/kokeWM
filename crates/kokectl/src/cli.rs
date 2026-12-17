@@ -6,7 +6,7 @@ use std::fmt;
 
 use koke_ipc::event::EventKind;
 use koke_ipc::reply::Mode;
-use koke_ipc::{OutputSelector, OutputTestChange, Request, VrrMode};
+use koke_ipc::{FlickerMitigationMode, OutputSelector, OutputTestChange, Request, VrrMode};
 
 use crate::completions::Shell;
 use crate::shot::ShotOutput;
@@ -103,6 +103,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
         },
         ["debug", "census"] => Request::DebugCensus,
         ["debug", "frames"] => Request::DebugFrames,
+        ["debug", "vrr"] => Request::DebugVrr,
         ["debug", "capture"] => Request::DebugCapture,
         ["debug", "surfaces"] => Request::DebugSurfaces,
         ["debug", "gpu-lost"] => Request::DebugGpuLost,
@@ -290,8 +291,20 @@ fn output(name: &str, rest: &[&str]) -> Result<Request, UsageError> {
                 save: flags.save,
             })
         }
+        ["pacing", flags @ ..] => {
+            let flags = PacingFlags::parse(flags)?;
+            Ok(Request::OutputVrrPacing {
+                output: one_output(name, "pacing")?,
+                limiter: flags.limiter,
+                max_fps: flags.max_fps,
+                headroom_hz: flags.headroom_hz,
+                lfc_compensation: flags.lfc_compensation,
+                flicker: flags.flicker,
+                save: flags.save,
+            })
+        }
         [] => Err(UsageError(format!(
-            "output {name} needs scale, hdr, color, power or vrr"
+            "output {name} needs scale, hdr, color, power, vrr or pacing"
         ))),
         _ => Err(UsageError(format!(
             "unknown output command {:?}",
@@ -457,6 +470,78 @@ fn vrr_mode(value: &str) -> Result<VrrMode, UsageError> {
     }
 }
 
+/// Flags after `output NAME pacing`.
+#[derive(Default)]
+struct PacingFlags {
+    limiter: Option<bool>,
+    max_fps: Option<f64>,
+    headroom_hz: Option<f64>,
+    lfc_compensation: Option<bool>,
+    flicker: Option<FlickerMitigationMode>,
+    save: bool,
+}
+
+impl PacingFlags {
+    fn parse(args: &[&str]) -> Result<Self, UsageError> {
+        let mut parsed = Self::default();
+        for &arg in args {
+            if arg == "--save" {
+                if parsed.save {
+                    return Err(UsageError("unexpected or repeated \"--save\"".into()));
+                }
+                parsed.save = true;
+                continue;
+            }
+            let Some((key, value)) = arg.split_once('=') else {
+                return Err(UsageError(format!(
+                    "pacing: {arg:?} is not KEY=VALUE (limiter, max-fps, headroom, lfc, flicker)"
+                )));
+            };
+            match key {
+                "limiter" if parsed.limiter.is_none() => {
+                    parsed.limiter = Some(on_off("limiter", value)?);
+                }
+                "max-fps" if parsed.max_fps.is_none() => {
+                    parsed.max_fps = Some(positive("max-fps", value)?);
+                }
+                "headroom" if parsed.headroom_hz.is_none() => {
+                    parsed.headroom_hz = Some(non_negative("headroom", value)?);
+                }
+                "lfc" if parsed.lfc_compensation.is_none() => {
+                    parsed.lfc_compensation = Some(on_off("lfc", value)?);
+                }
+                "flicker" if parsed.flicker.is_none() => {
+                    parsed.flicker = Some(flicker_mode(value)?);
+                }
+                _ => return Err(UsageError(format!("unexpected or repeated {arg:?}"))),
+            }
+        }
+        if parsed.limiter.is_none()
+            && parsed.max_fps.is_none()
+            && parsed.headroom_hz.is_none()
+            && parsed.lfc_compensation.is_none()
+            && parsed.flicker.is_none()
+        {
+            return Err(UsageError(
+                "pacing needs at least one of limiter, max-fps, headroom, lfc or flicker".into(),
+            ));
+        }
+        Ok(parsed)
+    }
+}
+
+/// `off`, `clamp` or `hold-fixed`.
+fn flicker_mode(value: &str) -> Result<FlickerMitigationMode, UsageError> {
+    match value {
+        "off" => Ok(FlickerMitigationMode::Off),
+        "clamp" => Ok(FlickerMitigationMode::Clamp),
+        "hold-fixed" => Ok(FlickerMitigationMode::HoldFixed),
+        _ => Err(UsageError(format!(
+            "--flicker: {value:?} is not off, clamp or hold-fixed"
+        ))),
+    }
+}
+
 /// `on` or `off`.
 fn on_off(what: &str, value: &str) -> Result<bool, UsageError> {
     match value {
@@ -472,7 +557,7 @@ mod tests {
     use std::os::unix::ffi::OsStringExt;
 
     use koke_ipc::reply::Mode;
-    use koke_ipc::{OutputSelector, OutputTestChange, Request, VrrMode};
+    use koke_ipc::{FlickerMitigationMode, OutputSelector, OutputTestChange, Request, VrrMode};
 
     use super::{Command, parse};
     use crate::table;
@@ -605,6 +690,19 @@ mod tests {
                     save: false,
                 },
             ),
+            (
+                "output DP-2 pacing limiter=on max-fps=141 headroom=3 lfc=on flicker=clamp --save",
+                Request::OutputVrrPacing {
+                    output: "DP-2".into(),
+                    limiter: Some(true),
+                    max_fps: Some(141.0),
+                    headroom_hz: Some(3.0),
+                    lfc_compensation: Some(true),
+                    flicker: Some(FlickerMitigationMode::Clamp),
+                    save: true,
+                },
+            ),
+            ("debug vrr", Request::DebugVrr),
             ("ime restart", Request::ImeRestart),
             ("policy restart", Request::PolicyRestart),
             ("config reload", Request::ConfigReload),
@@ -703,6 +801,7 @@ mod tests {
             Request::OutputPower { .. } => "output NAME|* power on|off",
             Request::OutputStatus => "output status",
             Request::OutputVrr { .. } => "output NAME vrr off|on-demand|always [--save]",
+            Request::OutputVrrPacing { .. } => "output NAME pacing [SETTING ...] [--save]",
             Request::OutputTest { .. } => "output test [NAME=SETTING[,SETTING...] ...]",
             Request::ImeRestart => "ime restart",
             Request::PolicyRestart => "policy restart",
@@ -710,6 +809,7 @@ mod tests {
             Request::DebugCensus => "debug census",
             Request::DebugGpuLost => "debug gpu-lost",
             Request::DebugFrames => "debug frames",
+            Request::DebugVrr => "debug vrr",
             Request::DebugCapture => "debug capture",
             Request::DebugSurfaces => "debug surfaces",
             Request::DebugSchedulerPredictive { .. } => "debug scheduler predictive on|off",

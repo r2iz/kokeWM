@@ -43,7 +43,9 @@ mod subscribers;
 
 pub use codec::{IpcError, LineCodec, MAX_LINE};
 pub use event_stream::{EventStream, Received, SNAPSHOT_RECEIVE_MAX, StreamError};
-pub use request::{OutputSelector, OutputTestChange, Request, TextPage, VrrMode};
+pub use request::{
+    FlickerMitigationMode, OutputSelector, OutputTestChange, Request, TextPage, VrrMode,
+};
 pub use response::{ErrorCode, Response, Value};
 pub use subscriber_queue::{QueueLimits, SubscriberQueue};
 pub use subscribers::{SubscribeError, SubscriberLimits, Subscribers};

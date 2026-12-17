@@ -67,6 +67,8 @@ pub(crate) enum VrrReason {
     ModeOff,
     /// Its mode is `always` (or its monitor switches VRR only with a modeset).
     Always,
+    /// Opt-in flicker stability policy temporarily holds fixed refresh without a modeset.
+    FlickerHold,
 }
 
 impl VrrReason {
@@ -85,6 +87,7 @@ impl VrrReason {
             Self::NoTrigger => "no-trigger",
             Self::ModeOff => "mode-off",
             Self::Always => "always",
+            Self::FlickerHold => "flicker-hold",
         }
     }
 
@@ -98,7 +101,8 @@ impl VrrReason {
             | Self::Locked
             | Self::ColorSwitch
             | Self::Overview
-            | Self::ModeOff => format!("forbidden:{}", self.name()),
+            | Self::ModeOff
+            | Self::FlickerHold => format!("forbidden:{}", self.name()),
             Self::RuleOff
             | Self::NoTrigger
             | Self::Fullscreen
@@ -298,6 +302,12 @@ impl State {
             front_fullscreen: !self.front_fullscreen(&area).is_empty(),
             focused: self.focused_for_vrr(id),
         }
+    }
+
+    pub(crate) fn pacing_focus(&self, id: OutputId) -> Option<WindowId> {
+        self.windows.focus().filter(|&window| {
+            self.windows.is_shown(window) && self.windows.output_of(window) == Some(id)
+        })
     }
 
     /// The focused window as the VRR policy reads it, if it is shown on output `id`.

@@ -89,9 +89,20 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// Steps `head`'s policy at `now` and logs the step; returns the value it wants and what
     /// drives the head's pacing, `None` for a head that is not driven.
     fn vrr_step(&mut self, head: HeadId, now: MonoTime) -> Option<(bool, VrrDrive)> {
-        let identity = self.identity_of(head)?;
-        let (ask, drive) = self.vrr_ask(head, self.wishes.vrr_mode(&identity))?;
-        let name = self.heads.get(head)?.name.clone();
+        let identity = &self
+            .configured
+            .heads()
+            .iter()
+            .find(|h| h.id == head)?
+            .identity;
+        let mode = self.wishes.vrr_mode(identity);
+        let settings = self.wishes.vrr_pacing(identity);
+        let h = self.heads.get(head)?;
+        let state = self.runtime.state();
+        let async_active = h.immediate_due(state, now);
+        self.configure_head_vrr_pacing(head, settings, state.config().vrr.pacing, async_active);
+        let (ask, drive) = self.vrr_ask(head, mode)?;
+        let name = &self.heads.get(head)?.name;
         let capable = self
             .heads
             .vrr(head)
@@ -100,7 +111,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let step = policy.follow(ask, now);
         let wanted = policy.wanted();
         if capable {
-            log_step(&name, step);
+            log_step(name, step);
         } else if step != VrrPolicyStep::Held {
             tracing::debug!(output = %name, ?step, "vrr step of a head that cannot vary its refresh");
         }
@@ -121,11 +132,25 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             .heads
             .vrr(head)
             .is_some_and(|v| v.toggle() == VrrToggle::NeedsModeset);
+        let can_toggle_without_modeset = self
+            .heads
+            .vrr(head)
+            .is_some_and(|v| v.toggle() == VrrToggle::WithoutModeset);
+        let flicker_hold = !pinned
+            && self.heads.pacing(head).is_some_and(|p| {
+                p.controller()
+                    .suppress_vrr(h.clock.grid(), can_toggle_without_modeset)
+            });
         let drive = VrrDrive {
-            content_requests: content_ask(&facts).0 == VrrAsk::Enter,
-            always: mode == VrrMode::Always || pinned,
+            content_requests: content_ask(&facts).0 == VrrAsk::Enter && !flicker_hold,
+            always: (mode == VrrMode::Always || pinned) && !flicker_hold,
         };
-        Some((mode_ask(mode, pinned, &facts), drive))
+        let ask = if flicker_hold {
+            (VrrAsk::Forbidden, VrrReason::FlickerHold)
+        } else {
+            mode_ask(mode, pinned, &facts)
+        };
+        Some((ask, drive))
     }
 
     /// What a configuration for `wishes` asks of the VRR of the driven heads whose monitors'

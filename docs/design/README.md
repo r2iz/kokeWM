@@ -10,6 +10,7 @@
 - [PipeWire の HDR モニター共有と SDR への切り替え](pipewire-hdr-capture.md)
 - [フレーム遅延と提示間隔](frame-latency.md) — VRR の適用状態と計測値の読み方。
 - [Wayland の tearing-control](tearing-control.md)、[全画面表示と VRR での非同期フリップの判定](tty-immediate-vrr.md)、[Atomic KMS への提出と再試行](atomic-async-page-flip.md)
+- [VRR の FPS 上限、低 FPS 時の反復と明滅対策](vrr-pacing.md) — 出力別の設定と `kokectl debug vrr` の診断項目。
 
 ## 検討中の変更
 

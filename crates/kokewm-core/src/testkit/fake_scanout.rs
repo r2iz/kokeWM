@@ -1474,6 +1474,17 @@ impl<A: Allocator<Buffer = Dmabuf>> ScanoutChain for FakeScanout<A> {
         Ok(queued)
     }
 
+    fn repeat_current(&mut self) -> Result<bool, ScanoutError> {
+        if self.current.is_none() || self.pending.is_some() || !self.device.crtc_lit(self.crtc) {
+            return Ok(false);
+        }
+        self.journal.record(TtyEntry::Queue { modeset: false });
+        if let Some(failure) = self.fail_next_queue.take() {
+            return Err(failure.error());
+        }
+        Ok(true)
+    }
+
     fn flipped(&mut self) -> Result<bool, ScanoutError> {
         let Some(frame) = self.pending.take() else {
             return Ok(false);

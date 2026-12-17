@@ -40,6 +40,9 @@ pub(crate) enum Value {
     /// A file to write, or `-` for the standard output. It completes to nothing: the shells'
     /// scripts hand every word to kokectl and fall back to no file names.
     File,
+    /// A setting of `output NAME pacing`: `limiter=on|off`, `max-fps=HZ`, `headroom=HZ`,
+    /// `lfc=on|off`, or `flicker=off|clamp|hold-fixed`.
+    PacingSetting,
     /// The first words of a command (for `help`).
     Topic,
 }
@@ -57,6 +60,7 @@ impl Value {
             Self::Effect => "EFFECT",
             Self::Kinds => "KIND[,KIND...]",
             Self::File => "FILE|-",
+            Self::PacingSetting => "SETTING",
             Self::Topic => "COMMAND",
         }
     }
@@ -188,6 +192,14 @@ pub(crate) const COMMANDS: &[Spec] = &[
         example: "output DP-2 vrr on-demand",
     },
     Spec {
+        words: &[L("output"), V(Value::Output), L("pacing")],
+        tail: Tail::Repeated(Value::PacingSetting),
+        flags: &[SAVE],
+        about: "configure opt-in VRR pacing on output NAME; SETTING: limiter=on|off, \
+                max-fps=HZ, headroom=HZ, lfc=on|off or flicker=off|clamp|hold-fixed",
+        example: "output DP-2 pacing limiter=on headroom=3 flicker=clamp",
+    },
+    Spec {
         words: &[L("output"), L("status")],
         tail: Tail::Nothing,
         flags: &[],
@@ -317,6 +329,15 @@ pub(crate) const COMMANDS: &[Spec] = &[
                 blur among them), how their starts were planned, and how often each output was \
                 asked to draw and what its attempts ended in",
         example: "debug frames",
+    },
+    Spec {
+        words: &[L("debug"), L("vrr")],
+        tail: Tail::Nothing,
+        flags: &[],
+        about: "per-output VRR pacing diagnostics: limiter state and measured deadline error, \
+                inferred vs observed LFC state, flicker stability policy, and fresh vs repeat \
+                counters",
+        example: "debug vrr",
     },
     Spec {
         words: &[L("debug"), L("capture")],

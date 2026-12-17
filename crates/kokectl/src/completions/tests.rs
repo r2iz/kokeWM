@@ -68,7 +68,7 @@ fn values_come_from_kokewm_and_words_from_the_table() {
     assert_eq!(complete("output D"), ["DP-2", "DP-4"]);
     assert_eq!(
         complete("output DP-2 "),
-        ["scale", "hdr", "color", "power", "vrr"]
+        ["scale", "hdr", "color", "power", "vrr", "pacing"]
     );
     assert_eq!(complete("output DP-2 hdr "), ["on", "off", "toggle"]);
     assert_eq!(
@@ -103,6 +103,7 @@ fn helps_topic_completes_the_next_word_of_its_commands() {
         [
             "census",
             "frames",
+            "vrr",
             "capture",
             "surfaces",
             "toplevels",
@@ -115,7 +116,7 @@ fn helps_topic_completes_the_next_word_of_its_commands() {
     assert_eq!(complete("help output "), ["status", "test"]);
     assert_eq!(
         complete("help output DP-2 "),
-        ["scale", "hdr", "color", "power", "vrr"]
+        ["scale", "hdr", "color", "power", "vrr", "pacing"]
     );
     assert_eq!(complete("help workspace a"), ["activate"]);
     assert_eq!(complete("help reboot "), Vec::<String>::new());

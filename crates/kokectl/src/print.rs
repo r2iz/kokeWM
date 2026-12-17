@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use koke_ipc::reply::{
     self, Captures, Census, Chromaticities, Effects, FrameStart, FrameTime, Frames, GpuTime,
     Output, OutputColor, OutputCounts, OutputStatuses, Outputs, Scheduler, SurfaceColor,
-    SurfaceDescription, Surfaces, TestedOutputs, Toplevels, Version, VrrStatus,
+    SurfaceDescription, Surfaces, TestedOutputs, Toplevels, Version, VrrDiagnostics, VrrStatus,
 };
 use koke_ipc::{IpcError, PROTOCOL_VERSION, Request, Value};
 
@@ -24,6 +24,7 @@ pub(crate) fn reply(request: &Request, payload: Value) -> Result<String, IpcErro
         Request::OutputTest { .. } => tested(&reply::decode(payload)?),
         Request::DebugCensus => census(&reply::decode(payload)?),
         Request::DebugFrames => frames(&reply::decode(payload)?),
+        Request::DebugVrr => vrr_diagnostics(&reply::decode(payload)?),
         Request::DebugSchedulerPredictive { .. } => scheduler(&reply::decode(payload)?),
         Request::DebugCapture => captures(&reply::decode(payload)?),
         Request::DebugSurfaces => surfaces(&reply::decode(payload)?),
@@ -246,6 +247,120 @@ fn vrr(v: &VrrStatus) -> String {
     text
 }
 
+/// Per-output VRR pacing diagnostics: limiter state and measured deadline error, inferred vs
+/// observed LFC state, flicker stability policy, explicitly labeled estimated cadence, and
+/// separate fresh vs repeat counters.
+fn vrr_diagnostics(d: &VrrDiagnostics) -> String {
+    let mut text = String::new();
+    for output in &d.outputs {
+        let range = output.vrr_range_mhz.map_or_else(
+            || "none".to_owned(),
+            |[min, max]| {
+                format!(
+                    "{:.3}-{:.3} Hz",
+                    f64::from(min) / 1000.0,
+                    f64::from(max) / 1000.0
+                )
+            },
+        );
+        let toggle = match output.toggle_without_modeset {
+            Some(true) => "without-modeset",
+            Some(false) => "needs-modeset",
+            None => "unknown",
+        };
+        let _ = writeln!(
+            text,
+            "{}: vrr={} range={range} toggle={toggle} async={}",
+            output.name,
+            if output.vrr_applied { "on" } else { "off" },
+            if output.async_active { "on" } else { "off" },
+        );
+        let lim = &output.limiter;
+        let cap = lim.effective_cap_mhz.map_or_else(
+            || "-".to_owned(),
+            |mhz| format!("{:.3} Hz", f64::from(mhz) / 1000.0),
+        );
+        let inactive = lim
+            .inactive_reason
+            .as_deref()
+            .map_or_else(String::new, |r| format!(" ({r})"));
+        let _ = writeln!(
+            text,
+            "  limiter: enabled={} active={} cap={cap} headroom={:.3} Hz holds={}{inactive}",
+            lim.enabled,
+            lim.active,
+            f64::from(lim.headroom_mhz) / 1000.0,
+            lim.holds,
+        );
+        let err = &lim.deadline_error;
+        if err.samples > 0 {
+            let last = err
+                .last_ns
+                .map_or_else(|| "-".to_owned(), |ns| format!("{ns:+} {}", err.unit));
+            let p95 = err
+                .p95_abs_ns
+                .map_or_else(|| "-".to_owned(), |ns| format!("{ns} {}", err.unit));
+            let _ = writeln!(
+                text,
+                "  deadline_error ({}, {}, {}): samples={} last={last} p95_abs={p95} late={} early={}",
+                err.kind,
+                err.origin,
+                err.clock_domain,
+                err.samples,
+                err.late_samples,
+                err.early_samples
+            );
+        }
+        let lfc = &output.lfc;
+        let _ = writeln!(
+            text,
+            "  lfc: active={} evidence={} reason={} multiplier={}x compensation={} driver_guarded={}",
+            lfc.active,
+            lfc.evidence,
+            lfc.reason,
+            lfc.multiplier,
+            lfc.compensation_enabled,
+            lfc.driver_guarded,
+        );
+        let stab = &output.stability;
+        let clamp = stab.clamped_interval_ns.map_or_else(String::new, |ns| {
+            format!(" clamp={:.3} ms", ns as f64 / 1e6)
+        });
+        let _ = writeln!(
+            text,
+            "  stability: mode={} active={} reason={} activations={} suppress_vrr={}{clamp}",
+            stab.mode, stab.active, stab.reason, stab.activations, stab.suppress_vrr,
+        );
+        let est = &output.estimated_cadence;
+        let fresh_hz = est.fresh_scene_fps_mhz.map_or_else(
+            || "-".to_owned(),
+            |mhz| format!("{:.2} Hz", f64::from(mhz) / 1000.0),
+        );
+        let flip_hz = est.flip_fps_mhz.map_or_else(
+            || "-".to_owned(),
+            |mhz| format!("{:.2} Hz", f64::from(mhz) / 1000.0),
+        );
+        let _ = writeln!(
+            text,
+            "  cadence ({}): fresh_scene={fresh_hz} flip={flip_hz} (present returns and flip completions, CLOCK_MONOTONIC)",
+            est.kind
+        );
+        let c = &output.counters;
+        let _ = writeln!(
+            text,
+            "  counters: fresh_frames={} direct_scanout={} repeats_completed={} repeats_scheduled={} repeats_cancelled={} driver_guard_suppressions={} idle_wakeups={}",
+            c.fresh_frames,
+            c.direct_scanout_fresh_frames,
+            c.repeat_flips_completed,
+            c.repeat_flips_scheduled,
+            c.repeat_flips_cancelled,
+            c.driver_guard_suppressions,
+            c.idle_wakeups,
+        );
+    }
+    text
+}
+
 /// That the configuration passed its TEST, then each output it lights a line:
 /// `NAME: MODE HDR|SDR FOURCC:MODIFIER` (the first buffer it would scan out).
 fn tested(t: &TestedOutputs) -> String {
@@ -370,8 +485,9 @@ fn frames(f: &Frames) -> String {
             );
         }
         let skip = output.frames.len().saturating_sub(LATEST);
-        if output.frames[skip..].iter().any(|f| f.timing.is_some()) {
-            text.push_str("  CLOCK_MONOTONIC: first applied client commit, render start, submit (present return), DRM flip timestamp (kernel estimate)\n");
+        if output.frames.iter().any(|f| f.timing.is_some()) {
+            text.push_str("  CLOCK_MONOTONIC: first applied client commit, render start, submit (present return), DRM flip event timestamp (kernel estimate)\n");
+            presentation_spread(&mut text, &output.frames);
         }
         for frame in &output.frames[skip..] {
             let _ = match Passes::of(&frame.gpu) {
@@ -421,6 +537,31 @@ fn frames(f: &Frames) -> String {
         );
     }
     text
+}
+
+fn presentation_spread(text: &mut String, frames: &[FrameTime]) {
+    let mut commit = Vec::new();
+    let mut flip = Vec::new();
+    let mut interval = Vec::new();
+    for sample in frames.iter().filter_map(|f| f.timing) {
+        commit.extend(sample.commit_to_submit_ns);
+        flip.extend(sample.submit_to_flip_ns);
+        interval.extend(sample.interval_ns);
+    }
+    if commit.is_empty() && flip.is_empty() && interval.is_empty() {
+        return;
+    }
+    text.push_str("  measured intervals         p50 ms    p99 ms    max ms\n");
+    for (label, values) in [
+        ("client commit to submit", commit),
+        ("submit to DRM event", flip),
+        ("flip interval", interval),
+    ] {
+        if !values.is_empty() {
+            let n = values.len();
+            spread(text, &format!("{label:<23}"), values, Some(n));
+        }
+    }
 }
 
 fn frame_timing(text: &mut String, timing: &reply::FrameTiming) {
@@ -2805,6 +2946,11 @@ mod timing_tests {
             "CLOCK_MONOTONIC",
             "present return",
             "DRM flip",
+            "measured intervals",
+            "client commit to submit",
+            "submit to DRM event",
+            "flip interval",
+            "(1 frames)",
             "commit→submit 2.000",
             "render→submit 1.000",
             "submit→flip 2.500",
@@ -2816,5 +2962,81 @@ mod timing_tests {
             assert!(text.contains(part), "{part} in {text}");
         }
         assert_eq!(text.matches("submit→flip ").count(), 1);
+    }
+
+    #[test]
+    fn debug_vrr_prints_measured_deadline_error_estimated_cadence_and_lfc_evidence() {
+        let payload = json!({"outputs": [{
+            "name": "DP-2",
+            "vrr_applied": true,
+            "vrr_range_mhz": [48000, 144000],
+            "toggle_without_modeset": true,
+            "async_active": false,
+            "limiter": {
+                "enabled": true,
+                "active": true,
+                "effective_cap_mhz": 141000,
+                "headroom_mhz": 3000,
+                "holds": 4,
+                "deadline_error": {
+                    "kind": "measured",
+                    "origin": "limiter_deadline_error",
+                    "unit": "ns",
+                    "clock_domain": "CLOCK_MONOTONIC",
+                    "samples": 4,
+                    "last_ns": 150000,
+                    "min_ns": 0,
+                    "max_ns": 200000,
+                    "p95_abs_ns": 200000,
+                    "late_samples": 3,
+                    "early_samples": 0
+                }
+            },
+            "lfc": {
+                "compensation_enabled": false,
+                "active": true,
+                "evidence": "inferred",
+                "reason": "below_min_hz_inferred",
+                "multiplier": 2,
+                "driver_guarded": false
+            },
+            "stability": {
+                "mode": "clamp",
+                "active": true,
+                "reason": "interval_swing",
+                "activations": 1,
+                "clamped_interval_ns": 15000000,
+                "suppress_vrr": false
+            },
+            "estimated_cadence": {
+                "kind": "estimated",
+                "unit": "mHz",
+                "fresh_scene_fps_mhz": 30000,
+                "flip_fps_mhz": 30000
+            },
+            "counters": {
+                "fresh_frames": 60,
+                "direct_scanout_fresh_frames": 50,
+                "repeat_flips_scheduled": 0,
+                "repeat_flips_completed": 0,
+                "repeat_flips_cancelled": 0,
+                "driver_guard_suppressions": 0,
+                "idle_wakeups": 0
+            }
+        }]});
+        let text = reply(&Request::DebugVrr, payload).unwrap();
+        for part in [
+            "DP-2: vrr=on",
+            "limiter: enabled=true active=true cap=141.000 Hz",
+            "deadline_error (measured, limiter_deadline_error, CLOCK_MONOTONIC)",
+            "lfc: active=true evidence=inferred reason=below_min_hz_inferred multiplier=2x",
+            "stability: mode=clamp active=true reason=interval_swing",
+            "cadence (estimated): fresh_scene=30.00 Hz flip=30.00 Hz",
+            "fresh_frames=60 direct_scanout=50 repeats_completed=0",
+            "repeats_scheduled=0",
+        ] {
+            assert!(text.contains(part), "missing {part:?} in:\n{text}");
+        }
+        assert!(!text.to_lowercase().contains("photon"), "{text}");
     }
 }

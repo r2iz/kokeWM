@@ -710,6 +710,18 @@ impl ScanoutChain for KmsScanout {
         KmsScanout::queue_with_async(self, request_async)
     }
 
+    fn repeat_current(&mut self) -> Result<bool, ScanoutError> {
+        let surface = self.compositor.surface();
+        if surface.commit_pending() || surface.vrr_change_pending() {
+            return Ok(false);
+        }
+        // Smithay includes the current ACTIVE and VRR_ENABLED even with no plane changes.
+        surface
+            .page_flip([], true)
+            .map_err(|e| drm_error(e, || is_master(surface)))?;
+        Ok(true)
+    }
+
     fn flipped(&mut self) -> Result<bool, ScanoutError> {
         let flipped = self
             .compositor

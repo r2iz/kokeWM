@@ -90,7 +90,7 @@ use koke_resource::retire::GpuPoint;
 use koke_time::MonoTime;
 use koke_timing::{
     ClockActions, ClockEvent, FlipAlarm, FlipLimits, FrameClock as _, GenerationChange, Grid,
-    PresentOutcome, draw_order,
+    LfcCancelReason, PresentOutcome, draw_order,
 };
 use smithay::backend::drm::{DrmDeviceNotifier, DrmError, DrmEvent, DrmEventMetadata, DrmNode};
 use smithay::backend::renderer::element::solid::SolidColorRenderElement;
@@ -680,23 +680,27 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let Some(h) = self.heads.get_mut(head) else {
             return;
         };
+        let is_repeat = h.output.presenter().repeat_pending();
         let frame = match h.output.presenter_mut().flipped() {
             Ok(Some(frame)) => frame,
             // A stale vblank (the presenter logs it).
             Ok(None) => return,
             Err(e) => {
                 h.recent.flip_failed();
+                self.vrr_present_failed(head);
                 tracing::warn!(%e, "cannot take a flip");
                 return;
             }
         };
         let received = self.runtime.now();
-        h.planes.flipped(frame.frame.id);
-        h.recent
-            .flipped(frame.frame.id, time.monotonic(), received, frame.vrr);
+        if !is_repeat {
+            h.planes.flipped(frame.frame.id);
+            h.recent
+                .flipped(frame.frame.id, time.monotonic(), received, frame.vrr);
+        }
         self.kms_order.flip_done(crtc);
         let (frame, output, async_flip) = (frame.frame, h.id, frame.async_flip);
-        if self.recovery.deadline().is_some() {
+        if !is_repeat && self.recovery.deadline().is_some() {
             self.recovery.flipped(output, frame);
             self.arm_recovery_timer();
         }
@@ -728,6 +732,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             );
         }
         let t = self.flip_time(time, now);
+        self.vrr_flip_completed(head, t, sequence, is_repeat);
         let desired_vrr = self.heads.vrr(head).is_some_and(vrr::HeadVrr::wanted);
         // The flip may have applied VRR, or let it go: the clock paces by it, and the frame
         // is told at its refresh.
@@ -735,58 +740,61 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let Some(h) = self.heads.get_mut(head) else {
             return;
         };
-        if std::mem::take(&mut h.locked_flip) {
-            self.runtime.state_mut().lock_frame_shown(h.id);
-        }
-        if let Some(epoch) = h.flip_epoch.take()
-            && let Some(shows) = h.color_shown(epoch)
-        {
-            self.runtime.state_mut().output_color_presented(h.id, shows);
-        }
-        let runtime = &self.runtime;
-        h.recent.settle(|point| runtime.frame_times(point));
-        // The flip tells the frame's GPU time, from its submission to the completion the
-        // loop saw: the estimate's sample (m5a-plan 4.7, J-2201).
-        h.starts.flipped(
-            t,
-            frame.gpu_work.map(|point| runtime.frame_times(point)),
-            frame.gpu_work.and_then(|point| runtime.seen_done(point)),
-        );
-        if let Some(stats) = &mut h.stats {
-            stats.gpu_times(|point| runtime.frame_times(point));
-            stats.gpu_done_seen(|point| runtime.seen_done(point));
-            let vrr = h.output.presenter().vrr();
-            stats.vrr_at_flip(VrrLine {
-                desired: desired_vrr,
-                prepared: vrr.prepared,
-                queued: vrr.queued.is_some_and(|(on, _)| on),
-                applied: vrr.applied == Some(true),
-            });
-            stats.vblank(t, sequence, h.clock.has_work(), gpu_done);
-        }
-        let shown = Shown::vblank(
-            t,
-            refresh_interval(h.output.output()),
-            sequence.map_or(0, u64::from),
-            matches!(time, VblankTime::Monotonic(_)),
-        );
-        let shown = match h.clock.grid() {
-            Grid::Variable { shortest, .. } => shown.at_variable_refresh(shortest),
-            Grid::Fixed { .. } => shown,
-        }
-        .with_async_flip(async_flip, received);
-        let settled = h.recent.take_settled();
-        let state = self.runtime.state_mut();
-        state.frame_shown(h.id, frame.id, shown);
-        state.effects_frames_settled(h.id, &settled);
-        let (seen, decision) = h
-            .callbacks
-            .completed(&mut h.clock, async_flip, shown.time, now);
+        let decision = if is_repeat {
+            h.clock.complete_flip(t, now)
+        } else {
+            if std::mem::take(&mut h.locked_flip) {
+                self.runtime.state_mut().lock_frame_shown(h.id);
+            }
+            if let Some(epoch) = h.flip_epoch.take()
+                && let Some(shows) = h.color_shown(epoch)
+            {
+                self.runtime.state_mut().output_color_presented(h.id, shows);
+            }
+            let runtime = &self.runtime;
+            h.recent.settle(|point| runtime.frame_times(point));
+            // The flip tells the frame's GPU time, from its submission to the completion the
+            // loop saw: the estimate's sample (m5a-plan 4.7, J-2201).
+            h.starts.flipped(
+                t,
+                frame.gpu_work.map(|point| runtime.frame_times(point)),
+                frame.gpu_work.and_then(|point| runtime.seen_done(point)),
+            );
+            if let Some(stats) = &mut h.stats {
+                stats.gpu_times(|point| runtime.frame_times(point));
+                stats.gpu_done_seen(|point| runtime.seen_done(point));
+                let vrr = h.output.presenter().vrr();
+                stats.vrr_at_flip(VrrLine {
+                    desired: desired_vrr,
+                    prepared: vrr.prepared,
+                    queued: vrr.queued.is_some_and(|(on, _)| on),
+                    applied: vrr.applied == Some(true),
+                });
+                stats.vblank(t, sequence, h.clock.has_work(), gpu_done);
+            }
+            let shown = Shown::vblank(
+                t,
+                refresh_interval(h.output.output()),
+                sequence.map_or(0, u64::from),
+                matches!(time, VblankTime::Monotonic(_)),
+            );
+            let shown = match h.clock.grid() {
+                Grid::Variable { shortest, .. } => shown.at_variable_refresh(shortest),
+                Grid::Fixed { .. } => shown,
+            }
+            .with_async_flip(async_flip, received);
+            let settled = h.recent.take_settled();
+            let state = self.runtime.state_mut();
+            state.frame_shown(h.id, frame.id, shown);
+            state.effects_frames_settled(h.id, &settled);
+            h.callbacks
+                .completed(&mut h.clock, async_flip, shown.time, now)
+        };
         let held = h.hdr.held();
         self.session.flipped(now);
         self.arm_session_timer();
-        self.apply(head, seen);
         self.apply(head, decision);
+        self.pace_vrr(head);
         if held {
             let driven = self.drive(head, |hdr, t| hdr.flipped(t));
             self.carry_out(head, driven);
@@ -879,6 +887,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         for head in self.heads.ids() {
             let driven = self.drive(head, |hdr, t| hdr.paused(t));
             let now = self.runtime.now();
+            self.vrr_transition(head, LfcCancelReason::PausedOrHeld);
             let Some(h) = self.heads.get_mut(head) else {
                 continue;
             };
@@ -994,6 +1003,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             self.runtime.state_mut().set_output_lit(id, true);
             let driven = self.drive(head, |hdr, t| hdr.resumed(t));
             let now = self.runtime.now();
+            self.vrr_transition(head, LfcCancelReason::PausedOrHeld);
             let Some(h) = self.heads.get_mut(head) else {
                 continue;
             };
@@ -1328,6 +1338,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             && !h.clock.is_held()
         {
             let decision = h.clock.handle(ClockEvent::Hold, now);
+            self.vrr_transition(head, LfcCancelReason::PausedOrHeld);
             self.apply(head, decision);
         }
         for frame in driven.frames {
@@ -1467,6 +1478,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let Some(h) = self.heads.get_mut(head) else {
             return;
         };
+        let deadline_err = h.clock.take_limiter_deadline_error();
+        let limiter_hold_entered = h.clock.take_limiter_hold_entered();
+        let last_fresh_anchor = h.clock.last_fresh_anchor();
+        let vrr_applied = h.output.presenter().vrr().applied == Some(true);
+
         // The render the clock asks for is planned now: the target it is planned for is the
         // next flip its answers tell (ADR-006's M5a addendum, 9).
         let next_flip = match d.render {
@@ -1488,7 +1504,26 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         };
         h.render_target = d.render;
         h.timer = d.timer;
+
         let late_dropped = h.late_dropped;
+        let check_limiter = limiter_hold_entered || (d.render.is_some() && h.scene_dirty);
+        if (deadline_err.is_some() || check_limiter)
+            && let Some((pacing, capability, _)) = self.heads.pacing_of(head)
+        {
+            if let Some(err_ns) = deadline_err {
+                pacing
+                    .controller_mut()
+                    .record_deadline_error_ns(err_ns, capability, vrr_applied);
+            }
+            if check_limiter {
+                let _ = pacing.controller_mut().evaluate_limiter(
+                    now,
+                    last_fresh_anchor,
+                    capability,
+                    vrr_applied,
+                );
+            }
+        }
         self.arm_pacing();
         self.arm_starts();
         match d.alarm {
@@ -1702,28 +1737,40 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             .with(DamageCause::Rebuilt, rebuilt)
             .with(DamageCause::DebugScene, self.debug.is_animated());
         for (_, h) in self.heads.iter_mut() {
-            h.counts.asked(IterationAsks::of(&redraw, own, h.id));
+            let asks = IterationAsks::of(&redraw, own, h.id);
+            h.counts.asked(asks);
+            if asks.damage.is_empty()
+                && !asks.animating
+                && !asks.callbacks
+                && h.render_target.is_none()
+                && !h.clock.repeat_due()
+                && !h.clock.has_work()
+                && h.timer.is_none()
+                && !h.output.presenter().flip_pending()
+            {
+                h.idle_wakeups = h.idle_wakeups.saturating_add(1);
+            }
         }
-        // The event and VRR's content rate are the iteration's, from all its damage; a head is
-        // asked to draw by the damage asked of it (`RedrawRequests::hand_out`). The pointer's
-        // cursor moving alone: a head that throttles its cursor lets it wait for its content
-        // (m5a-plan 3 の 16).
+        // The iteration's event can include damage routed only to other heads.
         let heads: Vec<(HeadId, OutputId)> =
             self.heads.iter().map(|(head, h)| (head, h.id)).collect();
         let hand_out = redraw.hand_out(heads.iter().map(|&(_, id)| id), moving_scene, now);
         if hand_out.vrr {
             for &(head, id) in &heads {
-                if hand_out.event == ClockEvent::Damage {
-                    self.content_changed(head, now);
-                }
-                self.pace_vrr(head);
                 let Some(since) = hand_out.since_of(id) else {
                     continue;
                 };
+                let scene_changed =
+                    moving_scene || redraw.damage_of(id).is_some_and(|d| !d.only_cursor());
+                if scene_changed {
+                    self.content_changed(head, now);
+                }
+                self.pace_vrr(head);
                 if let Some(h) = self.heads.get_mut(head) {
                     h.damage_since = Some(h.damage_since.map_or(since, |old| old.min(since)));
-                    h.starts.damaged(hand_out.event == ClockEvent::CursorMoved);
-                    let decision = h.clock.handle(hand_out.event, now);
+                    h.starts.damaged(!scene_changed);
+                    let decision =
+                        vrr_pacing::redraw(&mut h.clock, hand_out.event, scene_changed, now);
                     self.apply(head, decision);
                 }
             }
@@ -1733,7 +1780,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 continue;
             };
             if let Some(h) = self.heads.get_mut(head) {
-                let decision = h.clock.handle(ClockEvent::FrameRequested, now);
+                let decision = if h.scene_dirty && !redraw.independent_callbacks.contains(&id) {
+                    h.clock.request_scene_callback(now)
+                } else {
+                    h.clock.handle(ClockEvent::FrameRequested, now)
+                };
                 self.apply(head, decision);
             }
         }
@@ -1820,7 +1871,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let predictive = self.runtime.state().predictive();
         let state = self.runtime.state();
         let mut due = Vec::new();
+        let mut repeat_heads = Vec::new();
         for (head, h) in self.heads.iter_mut() {
+            if h.clock.repeat_due() {
+                repeat_heads.push(head);
+            }
             h.starts.watch(Watch {
                 animating: state.output_animating(h.id),
                 captured: state.capture_on_output(h.id) != PlaneCapture::None,
@@ -1840,7 +1895,64 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             }
             self.render(head);
         }
+        for head in repeat_heads {
+            if self.stop.is_stopping() {
+                break;
+            }
+            self.render_repeat(head);
+        }
         self.arm_starts_after(now);
+    }
+
+    /// Drop a missed opportunity. A repeat never gets deferred behind another KMS operation.
+    fn render_repeat(&mut self, head: HeadId) {
+        let now = self.runtime.now();
+        let Some((pacing, capability, h)) = self.heads.pacing_of(head) else {
+            return;
+        };
+        if !h.clock.take_repeat_due() {
+            return;
+        }
+        pacing
+            .controller_mut()
+            .set_async_active(h.immediate_due(self.runtime.state(), now));
+        let presenter = h.output.presenter_mut();
+        let allowed = !self.recovery.blocks_rendering()
+            && self.session.is_active()
+            && h.power == power::HeadPower::On
+            && !h.hdr.held()
+            && !h.hdr.switching()
+            && !h.scene_dirty
+            && !h.clock.has_redraw()
+            && h.render_target.is_none()
+            && self.kms_order.repeat_allowed(h.crtc)
+            && pacing
+                .controller_mut()
+                .next_repeat_deadline(
+                    now,
+                    capability,
+                    presenter.vrr().applied == Some(true),
+                    presenter.flip_pending(),
+                )
+                .is_some_and(|at| at <= now);
+        if !allowed {
+            pacing.controller_mut().on_fresh_damage();
+            let decision = h.clock.handle(ClockEvent::Poll, now);
+            self.apply(head, decision);
+            return;
+        }
+        let queued = match presenter.repeat_current() {
+            Ok(queued) => queued,
+            Err(error) => {
+                tracing::debug!(%error, connector=%h.name,"software repeat refused");
+                false
+            }
+        };
+        if queued {
+            self.kms_order.flip_queued(h.crtc);
+        }
+        let decision = pacing.repeat_presented(&mut h.clock, queued, self.runtime.now());
+        self.apply(head, decision);
     }
 
     /// Presents one frame of `head` if the clock asks for it, its planned start came
@@ -1932,6 +2044,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
         let now = self.runtime.now();
         // A fifo barrier the redraw latched clears at the output's next frame.
+        let mut scene_submit = None;
         let mut latched = false;
         // The present failed for want of fds (`app::present_failures`).
         let mut out_of_fds = false;
@@ -2026,6 +2139,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                     });
                     stats.planes(line);
                 }
+                if of == FrameOf::Scene && std::mem::take(&mut h.scene_dirty) {
+                    scene_submit = Some(t_submit);
+                    self.vrr_fresh_submitted(head, t_submit, line.primary_scanout);
+                }
                 PresentOutcome::Queued
             }
             Ok(outcome @ (FrameOutcome::Skipped | FrameOutcome::Captured { .. })) => {
@@ -2044,6 +2161,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                     return;
                 };
                 h.planes.not_queued();
+                h.scene_dirty = false;
                 let start = h.drawing.take();
                 // `debug frames` shows the captures' GPU time of a submission without a frame.
                 if let FrameOutcome::Captured { point } = outcome {
@@ -2093,8 +2211,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let Some(h) = self.heads.get_mut(head) else {
             return;
         };
-        let decision = h.clock.handle(ClockEvent::Presented(kind), now);
+        let decision = h.clock.handle_presentation(kind, scene_submit, now);
         if kind == PresentOutcome::Failed {
+            self.vrr_present_failed(head);
             self.present_failure_counted(head, out_of_fds, now);
         }
         self.apply(head, decision);

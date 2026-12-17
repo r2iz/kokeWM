@@ -18,12 +18,12 @@ impl Pacing {
         async_flip: bool,
         shown: MonoTime,
         now: MonoTime,
-    ) -> (ClockActions, ClockActions) {
+    ) -> ClockActions {
         self.last_async = async_flip;
-        let event = crate::app::immediate::completion(clock.grid(), async_flip, shown);
-        let seen = clock.handle(event, now);
-        let done = clock.handle(ClockEvent::FrameDone, now);
-        (seen, done)
+        match crate::app::immediate::completion(clock.grid(), async_flip, shown) {
+            ClockEvent::Shown { at, .. } => clock.complete_flip(at, now),
+            _ => clock.handle(ClockEvent::FrameDone, now),
+        }
     }
 
     pub(super) fn answer(
@@ -120,7 +120,13 @@ mod tests {
 
     #[test]
     fn vrr_async_target_cannot_release_a_commit_before_an_earlier_ordinary_scan() {
-        for (deadline, sync_at_eight) in [(12, false), (12, true), (7, false), (120, false)] {
+        for (deadline, sync_at_eight) in [
+            (12, false),
+            (12, true),
+            (7, false),
+            (29, false),
+            (120, false),
+        ] {
             let mut f = Fixture::new().unwrap();
             let id = f.output_id();
             let mut c = f.connect().unwrap();
@@ -144,7 +150,6 @@ mod tests {
                 assert!(
                     pacing
                         .completed(clock, asynchronous, now, now)
-                        .1
                         .send_client_frames
                 );
             };
@@ -173,6 +178,24 @@ mod tests {
                 Some(at(deadline)),
                 "idle until the actual deadline"
             );
+            if deadline == 29 {
+                let anchor = clock.last_fresh_anchor();
+                clock.handle_repeat_presented(PresentOutcome::Queued, at(15));
+                assert_eq!(
+                    clock.handle(ClockEvent::FrameRequested, at(16)).timer,
+                    Some(at(24))
+                );
+                let done = clock.complete_flip(at(24), at(24));
+                assert!(done.send_client_frames);
+                assert_eq!(clock.last_fresh_anchor(), anchor);
+                let retry = answer_at(&pacing, &mut f, &mut clock, at(24)).unwrap();
+                assert_eq!(retry.timer, Some(at(29)));
+                f.roundtrip(&mut c).unwrap();
+                assert!(
+                    !c.is_released(old),
+                    "a repeat must not clear the async timed guard"
+                );
+            }
             let release = if sync_at_eight {
                 complete(&mut pacing, &mut clock, at(8), false);
                 at(8)
@@ -219,7 +242,7 @@ mod tests {
             let now = at(ms);
             let actions = if let Some(asynchronous) = flip {
                 clock.handle(ClockEvent::Presented(PresentOutcome::Queued), now);
-                pacing.completed(&mut clock, asynchronous, now, now).1
+                pacing.completed(&mut clock, asynchronous, now, now)
             } else {
                 clock.handle(ClockEvent::Timer, now)
             };
@@ -253,6 +276,33 @@ mod tests {
             "timer is independent of the half-refresh callback limit"
         );
         assert_eq!(c.frames_done(top), 2);
+    }
+
+    #[test]
+    fn only_plain_frame_requests_can_wait_for_a_limited_scene() {
+        let mut f = Fixture::new().unwrap();
+        let id = f.output_id();
+        let mut c = f.connect().unwrap();
+        let top = f.map_toplevel(&mut c).unwrap();
+        c.create_commit_timer(top).unwrap();
+        f.roundtrip(&mut c).unwrap();
+        f.state_mut().take_redraw();
+        c.request_frame(top).unwrap();
+        f.roundtrip(&mut c).unwrap();
+        let plain = f.state_mut().take_redraw();
+        assert!(plain.frame_callbacks.contains(&id));
+        assert!(!plain.independent_callbacks.contains(&id));
+        let deadline = MonotonicClock
+            .now()
+            .checked_add(Duration::from_secs(1))
+            .unwrap();
+        c.set_commit_timestamp(top, deadline.since_origin())
+            .unwrap();
+        c.attach_shm(top, ShmContents::Zero).unwrap();
+        f.roundtrip(&mut c).unwrap();
+        let timed = f.state_mut().take_redraw();
+        assert!(timed.frame_callbacks.contains(&id));
+        assert!(timed.independent_callbacks.contains(&id));
     }
 
     #[test]
@@ -338,7 +388,6 @@ mod tests {
                 assert!(
                     pacing
                         .completed(clock, asynchronous, now, now)
-                        .1
                         .send_client_frames
                 );
                 pacing.answer(f.state_mut(), clock, id, now, pace(now))
