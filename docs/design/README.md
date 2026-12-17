@@ -1,6 +1,15 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # 設計メモと仕様表
 
+## 画面出力とキャプチャ
+
+設定ファイルと動作条件は利用ガイドの [VRR と HDR の設定](../daily-use.md#vrr-と-hdr-の設定) を参照。
+
+- [全画面表示に合わせた HDR の自動切替](automatic-hdr.md) と [合成出力のブルーノイズディザリング](blue-noise-output.md)
+- [PipeWire の HDR モニター共有と SDR への切り替え](pipewire-hdr-capture.md)
+- [フレーム遅延と提示間隔](frame-latency.md) — VRR の適用状態と計測値の読み方。
+- [Wayland の tearing-control](tearing-control.md) と [Atomic KMS の非同期ページフリップ](atomic-async-page-flip.md) — ヒントの受信と KMS の提出機能は実装済み。現在の描画経路は非同期フリップを要求しない。
+
 ## 検討中の変更
 
 - [エージェントの操作 API とリモート入力の検討経緯](remote-input-and-agent-plan.md) — wayvnc での操作は[実装済み](../daily-use.md#wayvnc-から操作する)。
