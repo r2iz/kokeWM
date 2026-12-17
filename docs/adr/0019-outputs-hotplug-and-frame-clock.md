@@ -77,10 +77,11 @@
    - head の `wl_output` の global は、その head の最初のフレームの後に作る。head が去ると global を無効にし、5 秒後に消す(`GLOBAL_LINGER`、`app/tty/hotplug.rs:46`)。去るのと競る bind が global を見つけられるようにするためである。
    - ID の対応(`OutputId` ↔ `HeadId` ↔ `HeadIdentity`)は、`app::outputs::Outputs` の 1 つの表だけが持つ。`OutputId` は使い回さない。L0 の部品は `K: Copy + Ord` で受け、app の ID を知らない。
 
-6. **コネクタの読みは probe しない**(`backend::tty::card::ConnectorReading`、`backend/tty/card.rs:88-192`。波 9)。
+6. **コネクタはまず probe せずに読む**(`backend::tty::card::ConnectorReading`。波 9)。
    - 全部のコネクタを読むところはどれもこれを通る: `card::connector_facts` と、M5a の構成の TEST の装置の写し(`device_test::read_snapshot` → `device_test::connector_state`。CP-M5a-3 の E3-1 で drm-rs の `get_connector` から移した。ADR-028 の X1 の追記)。
    - drm-ffi の GETCONNECTOR に mode 1 つ分の場所を渡して、カーネルが知っているとおりに読む。
-   - probe し直すのは、mode を 1 つも挙げず、カーネルが切断と言わないコネクタだけである(来たばかりで誰も probe していないモニタ、まだ検出されていないコネクタ)。カーネルの hotplug の検出(それのないコネクタは poll)が、状態、EDID、大きさを保つ。
+   - `KmsDevice::open` の起動時の読み(`ConnectorScan::Startup`。セッションと `--tty-check` の両方)では、接続済みのコネクタをすべて 1 回ずつ probe する。起動時には比較するモニタの記録がなく、今の EDID と古い mode の一覧を組にして `KnownMonitors` に覚えさせると、以後の読みでも違いが分からないためである。DRM マスターの fd で probe した結果から接続状態も mode の一覧も取り、読みが失敗すればそのエラーを返す。
+   - `connectors_now` の読み直し(`ConnectorScan::Rescan`)で probe するのは、mode を 1 つも挙げず、カーネルが切断と言わないコネクタだけである(別のモニタを見せる場合は下の B3-07)。起動時も状態が不明なコネクタは mode がないときだけ probe する。切断済みのコネクタはどちらでも probe しない。
    - これで ADR-016 の結果の「マスターの fd での GETCONNECTOR が、接続されていないポートを強制でプローブする」を閉じる。ioctl そのものは試験で走らない(`/dev/dri` に触らない)。読みの時間は、次の実機の実行で確かめる。
 
 7. **DPMS**
