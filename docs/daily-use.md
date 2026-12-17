@@ -161,6 +161,8 @@ TTY でモニターに直接出力する場合の設定です。出力ごとの�
 | SDR と HDR10 | 出力ごとに `hdr = false`（既定）で通常は SDR、`hdr = true` で自動切替より優先して常時 HDR10 を要求 | モニターが EDID で HDR 静的メタデータ type 1 と PQ への対応を示し、KMS がそのモードで BT.2020 RGB・10 bit の出力を受け付ける場合に HDR10 を使えます。 |
 | [HDR の自動切替](design/automatic-hdr.md) | 出力ごとに `auto_hdr = true`（既定は無効）。`hdr` は省略または `false` | フォーカス中の最前面の全画面ウィンドウで、ルートサーフェスが SDR 白を超える輝度を宣言していると、500 ms 後に HDR10 を要求します。通常は対象がなくなって 500 ms 後に SDR へ戻ります。 |
 | [ブルーノイズディザリング](design/blue-noise-output.md) | 出力ごとに `blue_noise = true`（既定は無効） | SDR・HDR の合成出力に適用します。直接スキャンアウトやキャプチャには適用しません。 |
+| [10 bit RGB の直接スキャンアウト](design/deep-scanout.md) | `config.toml` の `[scanout]` で SDR は `rgb10 = true`、HDR10 は `hdr10 = true`（既定は両方無効） | `direct = true` が必要です。SDR では対象の `[[output]]` に `sdr_10bit = true` も指定します。HDR10 では PQ・BT.2020 の出力と映像が一致し、色変換が不要な場合に試します。映像が申告した最大輝度を信頼するため、実際の画素が申告値を超えると共有開始・終了時などに明るさが変わることがあります。 |
+| [HDR ハードウェアカーソル](design/deep-scanout.md) | `config.toml` の `[cursor]` で `plane = true` と `hdr_plane = true`（`hdr_plane` の既定は無効） | 対応するプレーンと不透明・透明の画素だけのカーソルが必要です。半透明の輪郭などがある場合は合成します。 |
 | [PipeWire の HDR 共有](design/pipewire-hdr-capture.md) | `config.toml` の `[capture]` に `pipewire_hdr = true`（既定は無効） | HDR10 表示中のモニター共有で、10 bit の描画と読み戻しが可能なら PQ・BT.2020 の XR30 を提示します。受信側が非対応でも SDR を選べます。ウィンドウ共有は SDR のままです。 |
 
 ### 4K 144 Hz で SDR と HDR を切り替えながら VRR を使う

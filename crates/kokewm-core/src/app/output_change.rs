@@ -139,7 +139,9 @@ impl fmt::Display for RefusedSteps<'_> {
                 Step::Power(Power::On) => write!(f, "{output}'s power on")?,
                 Step::Power(Power::Off) => write!(f, "{output}'s power off")?,
                 Step::Color(DesiredColor::Hdr(_)) => write!(f, "{output}'s HDR")?,
-                Step::Color(DesiredColor::Sdr) => write!(f, "{output}'s SDR")?,
+                Step::Color(DesiredColor::Sdr | DesiredColor::Sdr10) => {
+                    write!(f, "{output}'s SDR")?
+                }
             }
             match &refused.error {
                 ControlError::Refused(why) => write!(f, ": {why}")?,

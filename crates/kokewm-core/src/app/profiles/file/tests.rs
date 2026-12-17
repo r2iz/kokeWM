@@ -73,6 +73,7 @@ fn the_example_of_the_plan_reads() {
                         scale: Some(scale(1.5)),
                         transform: None,
                         hdr: Some(false),
+                        sdr_10bit: None,
                         sdr_white: Some(Nits::new(203.0).expect("a luminance")),
                         peak: None,
                         min: None,
@@ -120,6 +121,7 @@ fn every_field_reads() {
         transform = "flipped-90"
         hdr = true
         tearing = true
+        sdr_10bit = true
         peak = 600
         min = 0
         vrr = "always"
@@ -150,6 +152,7 @@ fn every_field_reads() {
             scale: Some(scale(2.0)),
             transform: Some(Transform::Flipped90),
             hdr: Some(true),
+            sdr_10bit: Some(true),
             sdr_white: None,
             peak: Some(Nits::new(600.0).expect("a luminance")),
             min: Some(Nits::new(0.0).expect("a luminance")),
@@ -621,6 +624,7 @@ fn every_kind() -> Profiles {
                     scale: Some(Scale120::from_wire(160).expect("4/3")),
                     transform: Some(Transform::Normal),
                     hdr: Some(false),
+                    sdr_10bit: Some(true),
                     sdr_white: Some(Nits::new(250.5).expect("a luminance")),
                     peak: Some(Nits::new(1200.5).expect("a luminance")),
                     min: Some(Nits::new(0.0005).expect("a luminance")),

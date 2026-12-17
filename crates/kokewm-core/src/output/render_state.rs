@@ -596,6 +596,14 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
         if !scene.captures.is_empty() {
             view.ride(scene.captures.clone());
         }
+        self.presenter.resolve_async_owner(|owner| {
+            elements.iter().find_map(|element| match element {
+                OutputElement::ColorSurface(color) if color.surface_id() == owner => {
+                    Some(element.id().clone())
+                }
+                _ => None,
+            })
+        });
         let presented = self.presenter.present(&mut view, &elements, commit);
         let user_drawn = view.take_user_drawn();
         // The captures no frame carried: from the scene as it is (ADR-010 decision 3); after a
@@ -610,14 +618,21 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
             Ok(PresentOutcome::Queued(frame, mut planes)) => {
                 // A surface drawn in its color or in its window's layer is under another id:
                 // its plain element's id tells how it was shown too, to what follows a surface
-                // by it (its dmabuf feedback and its primary scan-out output). The element is
-                // not the surface's buffer: shown at all, the surface was composited.
+                // by it (its dmabuf feedback and its primary scan-out output). A color surface
+                // can expose its own buffer to KMS. A window layer is always composited.
                 for element in &elements {
                     let Some(&shown) = planes.elements.get(element.id()) else {
                         continue;
                     };
                     let shown = match shown {
                         ElementOutcome::Skipped => ElementOutcome::Skipped,
+                        _ if matches!(
+                            element,
+                            crate::elements::scene::OutputElement::ColorSurface(_)
+                        ) =>
+                        {
+                            shown
+                        }
                         _ => ElementOutcome::Rendering(None),
                     };
                     for surface in element.surfaces_shown_instead() {

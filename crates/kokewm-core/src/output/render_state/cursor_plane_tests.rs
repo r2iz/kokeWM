@@ -140,6 +140,7 @@ fn theme_facts(scene: &SceneSnapshot) -> CursorFacts {
         None => CursorFacts::Hidden,
         Some(SceneCursor::Image(image)) => CursorFacts::Theme {
             size: Size::new(image.size.w(), image.size.h()).expect("a valid size"),
+            binary_alpha: false,
         },
         Some(SceneCursor::Surface(_)) => panic!("a theme image"),
     }
@@ -221,12 +222,16 @@ impl Rig {
             indicator: false,
             locked: false,
             cursor_plane: Some(Size::new(PLANE.0, PLANE.1).expect("a valid size")),
+            cursor_plane_hdr_verified: false,
             cursor_rest: self.state.cursor_rest(),
             cursor_throttled: self.cursor_throttled,
             settings: PlaneSettings {
                 direct: true,
                 overlay: true,
+                rgb10: false,
+                hdr10: false,
                 cursor_plane: true,
+                hdr_cursor_plane: false,
             },
         };
         let frame = FrameFacts {

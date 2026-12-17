@@ -51,7 +51,7 @@ pub(crate) use descriptions::Limits;
 use descriptions::{Budgets, DescriptionRef, Descriptions};
 pub(crate) use hdr_content::HdrContent;
 use outputs::OutputColors;
-pub(crate) use scanout::scanout_eligibility;
+pub(crate) use scanout::{scanout_eligibility, scanout_eligibility_for};
 pub(crate) use surfaces::PlannedColors;
 #[cfg(test)]
 pub(crate) use surfaces::{SurfaceColorPlan, surface_color_plan};

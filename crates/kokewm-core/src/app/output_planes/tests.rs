@@ -93,6 +93,9 @@ fn sdr() -> EncodePlan {
 }
 
 fn pq() -> EncodePlan {
+    hdr_color().encode_plan()
+}
+fn hdr_color() -> OutputColor {
     let nits = |v| Nits::new(v).expect("a luminance");
     OutputColor::Hdr10 {
         reference_white: nits(203.0),
@@ -102,7 +105,6 @@ fn pq() -> EncodePlan {
             min: nits(0.1064),
         },
     }
-    .encode_plan()
 }
 
 /// A dmabuf plane whose implicit fence has signaled.
@@ -158,10 +160,16 @@ fn fake_render(planes: FakePlanes) -> Render {
             let mut chain = FakeScanout::new(
                 output,
                 MemfdAllocator::new(),
-                FormatSet::from_iter([Format {
-                    code: Fourcc::Xrgb8888,
-                    modifier: Modifier::Linear,
-                }]),
+                FormatSet::from_iter([
+                    Format {
+                        code: Fourcc::Xrgb2101010,
+                        modifier: Modifier::Linear,
+                    },
+                    Format {
+                        code: Fourcc::Xrgb8888,
+                        modifier: Modifier::Linear,
+                    },
+                ]),
                 TtyJournal::new(),
                 DeviceState::new(),
             );
@@ -189,6 +197,8 @@ struct Rig {
     frame: OutputFrame,
     /// Whether the frames show the pointer's cursor (else the scene drops it).
     show_cursor: bool,
+    deep: Option<OutputColor>,
+    immediate: Option<crate::app::immediate::Immediate>,
     /// The output's dmabuf feedback, once the client asked for its window's
     /// ([`Self::feed`]): it follows each queued frame as the TTY's heads make it.
     feedback: Option<OutputFeedback>,
@@ -214,12 +224,18 @@ impl Rig {
                 Fourcc::Xrgb8888,
                 Fourcc::Argb8888,
                 Fourcc::Xrgb2101010,
+                Fourcc::Argb2101010,
                 Fourcc::Nv12,
             ]
             .map(|code| Format {
                 code,
                 modifier: Modifier::Linear,
-            }),
+            })
+            .into_iter()
+            .chain([Format {
+                code: Fourcc::Xrgb2101010,
+                modifier: Modifier::I915_x_tiled,
+            }]),
         );
         fixture
             .state_mut()
@@ -250,6 +266,8 @@ impl Rig {
             census,
             frame,
             show_cursor: false,
+            deep: None,
+            immediate: None,
             feedback: None,
         }
     }
@@ -371,21 +389,29 @@ impl Rig {
     /// state's rest from it as the TTY's heads give them.
     fn facts(&mut self, capture: Capture, locked: bool) -> OutputFacts {
         let cursor_plane = self.render.presenter_mut().cursor_plane();
-        output_facts(
-            &sdr(),
-            ScanoutDepth::Bits8,
+        let mut facts = output_facts(
+            self.render.encode(),
+            self.render.presenter().depth(),
             Transform::Normal,
             capture,
             locked,
             cursor_plane,
             self.render.cursor_rest(),
-        )
+        );
+        if let Some(color) = self.deep {
+            facts.settings.rgb10 = color == OutputColor::Sdr;
+            facts.settings.hdr10 = color != OutputColor::Sdr;
+            facts.settings.hdr_cursor_plane = true;
+            facts.cursor_plane_hdr_verified = true;
+        }
+        facts
     }
 
     /// The plane policy's wish for `scene` on the SDR 8-bit output without a capture.
     fn wish(&mut self, scene: &mut SceneSnapshot) -> PlaneFlags {
         let facts = self.facts(Capture::None, scene.lock.is_some());
-        self.planes.wish(&facts, scene, &self.frame, now())
+        self.planes
+            .wish(&facts, &OutputColor::Sdr, scene, &self.frame, now())
     }
 
     /// The output's scene, without the pointer's cursor unless the frames show it (a
@@ -452,7 +478,26 @@ impl Rig {
         let mut scene = self.scene();
         edit(&mut scene);
         let facts = self.facts(capture, false);
-        let flags = self.planes.wish(&facts, &mut scene, &self.frame, now());
+        let flags = self.planes.wish(
+            &facts,
+            &self.deep.unwrap_or(OutputColor::Sdr),
+            &mut scene,
+            &self.frame,
+            now(),
+        );
+        if let Some(policy) = self.immediate.as_mut()
+            && let Some(request) = policy.observe(
+                self.planes.fullscreen_source(self.fixture.output_id()),
+                koke_timing::Grid::Fixed {
+                    shown: None,
+                    refresh: std::time::Duration::from_millis(16),
+                },
+                crate::config::VrrImmediatePolicy::Never,
+                now(),
+            )
+        {
+            self.render.presenter_mut().arm_async_next(request);
+        }
         let presented = match self.render.present(&mut self.renderer, &scene, flags) {
             Ok(presented) => presented,
             Err(failed) => {
@@ -640,7 +685,9 @@ fn the_output_decides_whether_the_candidate_is_offered() {
             None,
         );
 
-        let flags = rig.planes.wish(&facts, &mut scene, &rig.frame, now());
+        let flags = rig
+            .planes
+            .wish(&facts, &OutputColor::Sdr, &mut scene, &rig.frame, now());
 
         assert_eq!(scene.scanout.is_some(), offered, "{case}");
         assert_eq!(flags.primary, offered, "{case}");
@@ -658,7 +705,10 @@ fn the_configurations_switches_are_the_policys() {
     let on = PlaneSettings {
         direct: true,
         overlay: true,
+        rgb10: false,
+        hdr10: false,
         cursor_plane: true,
+        hdr_cursor_plane: false,
     };
     assert_eq!(settings(""), on);
     assert_eq!(
@@ -676,9 +726,18 @@ fn the_configurations_switches_are_the_policys() {
         }
     );
     assert_eq!(
-        settings("[cursor]\nplane = false\n"),
+        settings("[scanout]\nrgb10 = true\nhdr10 = true\n"),
+        PlaneSettings {
+            rgb10: true,
+            hdr10: true,
+            ..on
+        }
+    );
+    assert_eq!(
+        settings("[cursor]\nplane = false\nhdr_plane = true\n"),
         PlaneSettings {
             cursor_plane: false,
+            hdr_cursor_plane: true,
             ..on
         }
     );
@@ -697,14 +756,16 @@ fn the_configurations_switches_are_the_policys() {
     let mut scene = rig.scene();
     assert!(
         rig.planes
-            .wish(&facts, &mut scene, &rig.frame, now())
+            .wish(&facts, &OutputColor::Sdr, &mut scene, &rig.frame, now())
             .primary
     );
     assert!(scene.scanout.is_some());
 
     facts.settings = settings("[scanout]\ndirect = false\n");
     let mut scene = rig.scene();
-    let flags = rig.planes.wish(&facts, &mut scene, &rig.frame, now());
+    let flags = rig
+        .planes
+        .wish(&facts, &OutputColor::Sdr, &mut scene, &rig.frame, now());
     assert!(!flags.primary, "direct off");
     assert!(scene.scanout.is_none(), "nothing is offered");
 }
@@ -742,7 +803,8 @@ fn effects_layers_and_the_lock_keep_the_window_off_the_planes() {
         rotation: 0.0,
         shader: None,
     });
-    rig.planes.wish(&facts, &mut animated, &rig.frame, now());
+    rig.planes
+        .wish(&facts, &OutputColor::Sdr, &mut animated, &rig.frame, now());
     assert_eq!(animated.scanout, None, "an effect");
     assert!(
         rig.planes
@@ -767,8 +829,13 @@ fn effects_layers_and_the_lock_keep_the_window_off_the_planes() {
         None,
         None,
     );
-    rig.planes
-        .wish(&locked_facts, &mut locked, &rig.frame, now());
+    rig.planes.wish(
+        &locked_facts,
+        &OutputColor::Sdr,
+        &mut locked,
+        &rig.frame,
+        now(),
+    );
     assert!(
         rig.planes
             .fullscreen_source(rig.fixture.output_id())
@@ -777,7 +844,8 @@ fn effects_layers_and_the_lock_keep_the_window_off_the_planes() {
     assert_eq!(locked.scanout, None, "the lock hides the window");
 
     let mut at_rest = rig.scene();
-    rig.planes.wish(&facts, &mut at_rest, &rig.frame, now());
+    rig.planes
+        .wish(&facts, &OutputColor::Sdr, &mut at_rest, &rig.frame, now());
     assert!(at_rest.scanout.is_some(), "at rest");
 }
 
@@ -1860,7 +1928,9 @@ fn a_video_back_to_composition_is_released_after_the_gpu_reads_it() {
 
     let mut scene = rig.scene();
     let facts = rig.facts(Capture::NoCursor, false);
-    let flags = rig.planes.wish(&facts, &mut scene, &rig.frame, now());
+    let flags = rig
+        .planes
+        .wish(&facts, &OutputColor::Sdr, &mut scene, &rig.frame, now());
     let FrameOutcome::Queued {
         frame,
         client_buffers,
@@ -2391,7 +2461,13 @@ fn twenty_windows_cpu_time_of_the_decision_and_the_frame() {
     let started = now();
     for _ in 0..FRAMES {
         let mut scene = rig.scene();
-        std::hint::black_box(rig.planes.wish(&facts, &mut scene, &rig.frame, now()));
+        std::hint::black_box(rig.planes.wish(
+            &facts,
+            &OutputColor::Sdr,
+            &mut scene,
+            &rig.frame,
+            now(),
+        ));
     }
     let decision = now().saturating_duration_since(started) / FRAMES;
 
@@ -2629,7 +2705,9 @@ fn a_live_cursor_is_on_the_planes_as_a_still_one_on_hdr_and_turned_outputs() {
                     cursor_plane,
                     None,
                 );
-                let flags = rig.planes.wish(&facts, &mut scene, &rig.frame, now());
+                let flags =
+                    rig.planes
+                        .wish(&facts, &OutputColor::Sdr, &mut scene, &rig.frame, now());
                 (
                     (flags.primary, flags.cursor),
                     rig.planes.cursor,
@@ -2836,3 +2914,5 @@ fn immediate_prediction_survives_repeated_plane_vetoes_until_an_accepted_retry()
     rig.commit();
     submit(&mut rig, false, true);
 }
+
+mod deep_scanout;

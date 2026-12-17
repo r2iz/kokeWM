@@ -97,6 +97,7 @@ fn cursors() -> [(&'static str, CursorFacts); 4] {
         })
         .unwrap()
         .scanout(),
+        binary_alpha: true,
         buffer_size: px(32, 32),
         shown_size: px(32, 32),
     };

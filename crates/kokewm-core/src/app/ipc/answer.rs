@@ -935,7 +935,7 @@ fn toggle_hdr(
     let Some(head) = head else {
         return output_error(OutputChangeError::UnknownOutput(output));
     };
-    let on = target.output_color(head) == DesiredColor::Sdr;
+    let on = !matches!(target.output_color(head), DesiredColor::Hdr(_));
     change_hdr(target, output, on, luminance, save)
 }
 
@@ -1268,7 +1268,7 @@ fn outputs(target: &mut impl IpcTarget) -> reply::Outputs {
 
 fn output(entry: &OutputEntry, color: DesiredColor) -> reply::Output {
     let (hdr, sdr_white) = match color {
-        DesiredColor::Sdr => (false, None),
+        DesiredColor::Sdr | DesiredColor::Sdr10 => (false, None),
         DesiredColor::Hdr(overrides) => (
             true,
             Some(

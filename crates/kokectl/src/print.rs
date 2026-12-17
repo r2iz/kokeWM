@@ -179,7 +179,7 @@ fn surface_line(s: &SurfaceColor) -> String {
     let r = &s.representation;
     format!(
         "{} {app_id} {}: format {} modifier {modifier}; {}; alpha {} coefficients {} range {} \
-         chroma {}; {}; scanout {}",
+         chroma {}; {}; scanout {} (SDR8 color check)",
         s.toplevel,
         s.role,
         unset(&s.format),
@@ -2731,12 +2731,12 @@ mod tests {
              bt2020 luminance 0.005-10000 white 203 mastering R 0.708,0.292 G 0.17,0.797 B \
              0.131,0.046 W 0.3127,0.329 mastering_luminance 0.005-1000 max_cll 1000; alpha \
              premultiplied_electrical coefficients - range - chroma -; decoded; scanout \
-             composited:color-managed\n\
+             composited:color-managed (SDR8 color check)\n\
              9f3a01c2.6 - subsurface: format P010 modifier 0x1000000000000ff; untagged; alpha \
              premultiplied_electrical coefficients bt2020 range limited chroma type_2; decoded; \
-             scanout composited:format\n\
+             scanout composited:format (SDR8 color check)\n\
              9f3a01c2.7 foot toplevel: format - modifier -; untagged; alpha \
-             premultiplied_electrical coefficients - range - chroma -; as-is; scanout no-buffer\n"
+             premultiplied_electrical coefficients - range - chroma -; as-is; scanout no-buffer (SDR8 color check)\n"
         );
         let none = value(Response::ok(&Surfaces {
             surfaces: Vec::new(),

@@ -4,18 +4,34 @@
 //! output) and whether the buffer may bypass composition ([`ScanoutEligibility`]). The pair
 //! is the [`SurfaceColorPlan`] (ADR-029 decisions 9, 27 and 28).
 
+use crate::adapt::{AdaptKind, OutputAdapt};
 use crate::blend_space::BlendSpace;
 use crate::description::ImageDescription;
 use crate::error::ColorError;
-use crate::luminance::SignalLuminance;
+use crate::luminance::{DisplayLuminance, Nits, SignalLuminance};
 use crate::mat3::Mat3;
-use crate::output::EncodePlan;
+use crate::output::{EncodePlan, OutputColor};
 use crate::primaries::{Primaries, rgb_to_rgb_adapted};
 use crate::transfer::{Tf, sanitize};
 use crate::ycbcr::{ChromaLocation, CodeDepth, YcbcrCoefficients, YcbcrModel, YcbcrRange};
 
 /// How a matrix may differ from the identity and still count as it (m5b-plan 4.5).
 const IDENTITY_TOLERANCE: f64 = 1e-6;
+
+/// Relative tolerance on PQ reference-white span `(L_ref - L_B)` against the output's
+/// `reference_white`: admits both `L_B = 0` (the compositor's preferred description) and
+/// protocol-default PQ `L_B = 0.005` across `80..=480` cd/m² (< 0.02 10-bit LSB) while
+/// rejecting mismatched reference whites or elevated black levels.
+const PQ_REFERENCE_TOLERANCE: f64 = 1e-4;
+
+fn is_identity_matrix(matrix: Mat3) -> bool {
+    matrix
+        .0
+        .iter()
+        .flatten()
+        .zip(Mat3::IDENTITY.0.iter().flatten())
+        .all(|(m, i)| (m - i).abs() <= IDENTITY_TOLERANCE)
+}
 
 /// How the alpha channel weighs the color channels (color-representation-v1's
 /// `alpha_mode`). Unset, it is premultiplied electrical, Wayland's own.
@@ -157,8 +173,10 @@ pub struct SurfaceDecode {
     scale: f64,
     coefficients: [f64; 3],
     headroom: f64,
+    declared_peak: Option<Nits>,
     format: BufferFormat,
     untagged: bool,
+    has_representation_metadata: bool,
 }
 
 impl SurfaceDecode {
@@ -212,7 +230,13 @@ impl SurfaceDecode {
             scale,
             coefficients,
             headroom,
+            declared_peak: state.description.as_ref().and_then(|description| {
+                description
+                    .max_cll()
+                    .or_else(|| description.mastering_luminance().map(|m| m.max()))
+            }),
             format: state.format,
+            has_representation_metadata: representation.has_metadata(),
             untagged: state.description.is_none()
                 && representation == Representation::default()
                 && !state.format.is_ycbcr(),
@@ -270,13 +294,7 @@ impl SurfaceDecode {
     pub fn is_identity(&self) -> bool {
         matches!(self.tf, Tf::Gamma22 | Tf::Srgb)
             && self.luminance.unit() == self.luminance.reference_white()
-            && self
-                .matrix
-                .0
-                .iter()
-                .flatten()
-                .zip(Mat3::IDENTITY.0.iter().flatten())
-                .all(|(m, i)| (m - i).abs() <= IDENTITY_TOLERANCE)
+            && is_identity_matrix(self.matrix)
             && self.alpha == AlphaMode::PremultipliedElectrical
             && self.ycbcr.is_none()
             && self.format.is_unorm_rgb()
@@ -341,13 +359,13 @@ impl SurfaceDecode {
 /// Why a buffer may not bypass composition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ScanoutBlock {
-    /// Not 8-bit RGB: the only format a plane shows as composition would.
+    /// The format does not match the target's RGB depth.
     Format,
     /// α is not premultiplied electrical.
     Alpha,
     /// The representation sets coefficients, a range or a chroma location.
     Representation,
-    /// The decode is not the identity: color-managed content is always composited.
+    /// The color transform would change the image.
     ColorManaged,
     /// The output's encode changes code values (HDR): its planes would show the buffer's
     /// values unencoded.
@@ -365,21 +383,6 @@ pub enum ScanoutEligibility {
 }
 
 impl ScanoutEligibility {
-    fn of(state: &SurfaceColorState, decode: &SurfaceDecode) -> Self {
-        let block = if state.format != BufferFormat::Unorm8Rgb {
-            Some(ScanoutBlock::Format)
-        } else if state.representation.alpha != AlphaMode::PremultipliedElectrical {
-            Some(ScanoutBlock::Alpha)
-        } else if state.representation.has_metadata() {
-            Some(ScanoutBlock::Representation)
-        } else if !decode.is_identity() {
-            Some(ScanoutBlock::ColorManaged)
-        } else {
-            None
-        };
-        block.map_or(Self::Eligible, Self::Ineligible)
-    }
-
     /// The eligibility on an output with `encode`: none where the encode does not pass
     /// code values through ([`EncodePlan::code_values_pass_through`]; HDR outputs).
     pub fn on_output(self, encode: &EncodePlan) -> Self {
@@ -397,21 +400,34 @@ impl ScanoutEligibility {
     }
 }
 
+/// The output format and color mode a surface's buffer is checked against for direct scanout.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ScanoutTarget {
+    /// 8-bit SDR RGB output (`OutputColor::Sdr`, 8 bpc).
+    Sdr8,
+    /// 10-bit SDR RGB output (`OutputColor::Sdr`, 10 bpc).
+    Sdr10,
+    /// 10-bit HDR10 PQ/BT.2020. Trusts the client's MaxCLL or mastering peak as a pixel bound.
+    Hdr10 {
+        /// The output's configured SDR reference white (cd/m²).
+        reference_white: Nits,
+        /// The output display's luminance range.
+        display: DisplayLuminance,
+    },
+}
+
 /// What a surface's applied color state means (m5b-plan 3 の 23): the decode composition
 /// needs and whether the buffer may bypass it, found apart.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfaceColorPlan {
     composite: SurfaceDecode,
-    scanout: ScanoutEligibility,
 }
 
 impl SurfaceColorPlan {
     /// The plan of `state`. Fails as [`SurfaceDecode::from_state`] does.
     pub fn new(state: &SurfaceColorState) -> Result<Self, DecodeError> {
-        let composite = SurfaceDecode::from_state(state)?;
         Ok(Self {
-            scanout: ScanoutEligibility::of(state, &composite),
-            composite,
+            composite: SurfaceDecode::from_state(state)?,
         })
     }
 
@@ -420,9 +436,66 @@ impl SurfaceColorPlan {
         &self.composite
     }
 
-    /// Whether the buffer may bypass composition, before the output is known
-    /// ([`ScanoutEligibility::on_output`]).
+    /// Whether the buffer may bypass composition on an 8-bit SDR output, before the output
+    /// is known ([`ScanoutEligibility::on_output`]).
     pub fn scanout(&self) -> ScanoutEligibility {
-        self.scanout
+        self.scanout_for(ScanoutTarget::Sdr8)
+    }
+
+    /// Whether the buffer may bypass composition on `target`, derived from the actual decode,
+    /// adaptation, luminance scale, and encode transform for that output.
+    pub fn scanout_for(&self, target: ScanoutTarget) -> ScanoutEligibility {
+        self.composite.scanout_for(target)
+    }
+}
+
+impl SurfaceDecode {
+    /// Checks the committed decode against the output without rebuilding the color transform.
+    pub fn scanout_for(&self, target: ScanoutTarget) -> ScanoutEligibility {
+        use ScanoutEligibility::{Eligible, Ineligible};
+        let format = match target {
+            ScanoutTarget::Sdr8 => BufferFormat::Unorm8Rgb,
+            ScanoutTarget::Sdr10 | ScanoutTarget::Hdr10 { .. } => BufferFormat::Unorm10Rgb,
+        };
+        if self.format != format {
+            return Ineligible(ScanoutBlock::Format);
+        }
+        if self.alpha != AlphaMode::PremultipliedElectrical {
+            return Ineligible(ScanoutBlock::Alpha);
+        }
+        if self.has_representation_metadata {
+            return Ineligible(ScanoutBlock::Representation);
+        }
+        let identity = match target {
+            ScanoutTarget::Sdr8 | ScanoutTarget::Sdr10 => self.is_identity(),
+            ScanoutTarget::Hdr10 {
+                reference_white,
+                display,
+            } => {
+                let output = OutputColor::Hdr10 {
+                    reference_white,
+                    display,
+                };
+                let Ok(target) = output.adapt_target() else {
+                    return Ineligible(ScanoutBlock::OutputEncode);
+                };
+                let span = self.luminance.reference_white().get() - self.luminance.black().get();
+                let white = reference_white.get();
+                // Direct scanout cannot enforce ClampOnly on pixels above the declared peak.
+                self.tf == Tf::St2084Pq
+                    && self.declared_peak.is_some_and(|peak| {
+                        peak.get() > self.luminance.black().get()
+                            && peak.get() <= display.peak.get()
+                    })
+                    && ((span - white) / white).abs() <= PQ_REFERENCE_TOLERANCE
+                    && is_identity_matrix(crate::primaries::bt709_bt2020().0 * self.matrix)
+                    && OutputAdapt::for_window(target, [self]).kind() != AdaptKind::Curve
+            }
+        };
+        if identity {
+            Eligible
+        } else {
+            Ineligible(ScanoutBlock::ColorManaged)
+        }
     }
 }

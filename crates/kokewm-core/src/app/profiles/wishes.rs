@@ -21,7 +21,7 @@ use super::file::{self, ProfilesError};
 use super::{OutputSettings, Overrides, Profiles, left_behind, resolve};
 use crate::app::power::{PowerAsk, PowerHold};
 use crate::output::configure::{
-    ColorOverrides, DesiredOutput, DesiredOutputs, Head, HeadIdentity, Power,
+    ColorOverrides, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadIdentity, Power,
 };
 use crate::output::vrr::VrrMode;
 
@@ -184,12 +184,30 @@ impl OutputWishes {
         followed
     }
 
-    /// These wishes with the monitor of `identity` kept in the color it shows (HDR if
-    /// `hdr`), which the backend could not change (O8: KMS refused the other, or a switch
+    /// Retry an unsupported SDR depth without taking ownership of the HDR switch.
+    pub(crate) fn without_sdr10(&self, identity: &HeadIdentity) -> Self {
+        let mut kept = self.clone();
+        kept.session.change(
+            identity,
+            OutputSettings {
+                sdr_10bit: Some(false),
+                ..Default::default()
+            },
+        );
+        if let Some(mut asked) = kept.runtime.get(identity) {
+            asked.sdr_10bit = None;
+            kept.runtime.set(identity.clone(), asked);
+        }
+        kept
+    }
+
+    /// These wishes with the monitor of `identity` kept in the color it shows,
+    /// which the backend could not change (O8: KMS refused the other, or a switch
     /// to it rolled back). It is the session's (the start's own fallbacks): wanted over the
     /// profile until kokeWM ends, never saved, and the runtime change that asked for the
     /// other color is dropped, so that only asking for a color again wins over it.
-    pub(crate) fn kept_color(&self, identity: &HeadIdentity, hdr: bool) -> Self {
+    pub(crate) fn kept_color(&self, identity: &HeadIdentity, shown: DesiredColor) -> Self {
+        let hdr = matches!(shown, DesiredColor::Hdr(_));
         let mut kept = self.clone();
         if kept.automatic.remove(identity).is_some() {
             if hdr {
@@ -198,13 +216,31 @@ impl OutputWishes {
             }
             return kept;
         }
+        if shown == DesiredColor::Sdr && self.allows_auto_hdr(identity) {
+            return self.without_sdr10(identity);
+        }
+        let overrides = match shown {
+            DesiredColor::Hdr(overrides) => overrides,
+            _ => ColorOverrides::default(),
+        };
         let color = OutputSettings {
             hdr: Some(hdr),
+            sdr_white: overrides.reference_white,
+            peak: overrides.peak,
+            min: overrides.min,
+            sdr_10bit: (!hdr).then_some(shown == DesiredColor::Sdr10),
             ..OutputSettings::default()
         };
         kept.session.change(identity, color);
         if let Some(mut asked) = kept.runtime.get(identity) {
             asked.hdr = None;
+            if hdr {
+                asked.sdr_white = None;
+                asked.peak = None;
+                asked.min = None;
+            } else {
+                asked.sdr_10bit = None;
+            }
             kept.runtime.set(identity.clone(), asked);
         }
         kept

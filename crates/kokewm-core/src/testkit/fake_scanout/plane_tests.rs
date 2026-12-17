@@ -408,12 +408,16 @@ fn decide_keeps_the_primary_plane_off_without_a_tried_primary_candidate() {
         indicator: false,
         locked: false,
         cursor_plane: None,
+        cursor_plane_hdr_verified: false,
         cursor_rest: None,
         cursor_throttled: false,
         settings: PlaneSettings {
             direct: true,
             overlay: true,
+            rgb10: false,
+            hdr10: false,
             cursor_plane: true,
+            hdr_cursor_plane: false,
         },
     };
     let rgb8 = SourceFacts {

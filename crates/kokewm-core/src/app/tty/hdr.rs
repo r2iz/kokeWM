@@ -92,6 +92,13 @@ pub(crate) const PEAK_BELOW_SDR_WHITE: &str =
 pub(crate) const RESUME_FAILED: &str =
     "the SDR color cannot be shown after the resume; the output's color is unknown";
 
+/// A resolved choice and the HDR overrides that selected it, before EDID defaults.
+#[derive(Clone, Copy, Debug)]
+struct ColorRequest {
+    choice: OutputColorChoice,
+    hdr: Option<ColorOverrides>,
+}
+
 /// The color an output is asked to show over time: the HDR schedule, with both choices it
 /// may name made up front from the sink's EDID and the user's overrides, which it keeps for
 /// the choices of the configuration's color steps.
@@ -99,6 +106,10 @@ pub(crate) const RESUME_FAILED: &str =
 pub(crate) struct ColorSchedule {
     schedule: HdrSchedule,
     sdr: OutputColorChoice,
+    /// Opt-in 10-bit SDR choice (`ConnectorColorState::SDR_10BPC`, `ScanoutDepth::Bits10`).
+    sdr10: OutputColorChoice,
+    /// Start in 10-bit SDR while the schedule asks for SDR.
+    start_sdr10: bool,
     /// HDR10, made only if the schedule ever asks for it.
     hdr: Option<OutputColorChoice>,
     sink: Option<HdrSink>,
@@ -125,17 +136,26 @@ impl ColorSchedule {
         Ok(Self {
             schedule,
             sdr,
+            sdr10: OutputColorChoice::sdr10(),
+            start_sdr10: false,
             hdr,
             sink: sink.cloned(),
             overrides,
         })
     }
 
-    /// The choice of a color step: SDR, or HDR10 with the step's SDR white, or else the
-    /// user's. Fails for HDR if the sink cannot show it.
+    /// Configures whether the SDR baseline of this schedule starts in 10-bit SDR.
+    pub(crate) fn with_sdr10(mut self, sdr10: bool) -> Self {
+        self.start_sdr10 = sdr10;
+        self
+    }
+
+    /// The choice of a color step: SDR, 10-bit SDR, or HDR10 with the step's SDR white, or
+    /// else the user's. Fails for HDR if the sink cannot show it.
     fn choice(&self, color: DesiredColor) -> Result<OutputColorChoice, ColorChoiceError> {
         match color {
             DesiredColor::Sdr => Ok(self.sdr),
+            DesiredColor::Sdr10 => Ok(self.sdr10),
             DesiredColor::Hdr(overrides) => {
                 let hdr = choose(
                     HdrMode::On,
@@ -154,7 +174,16 @@ impl ColorSchedule {
         match (self.schedule.mode_at(since_start), &self.hdr) {
             (HdrMode::On, Some(hdr)) => hdr,
             // `new` made HDR if the schedule ever asks for it.
+            _ if self.start_sdr10 => &self.sdr10,
             _ => &self.sdr,
+        }
+    }
+
+    fn scheduled(&self, since_start: Duration) -> ColorRequest {
+        let choice = *self.at(since_start);
+        ColorRequest {
+            choice,
+            hdr: matches!(choice.color(), OutputColor::Hdr10 { .. }).then_some(self.overrides),
         }
     }
 
@@ -261,14 +290,16 @@ pub(crate) struct HdrDriver {
     /// plan) with the epoch of that drawing, and what its screen shows.
     states: OutputColorStates<OutputColorChoice>,
     /// The choice of the latest request, which the next switch goes to.
-    requested: OutputColorChoice,
-    /// A switch holds the output: from its `Hold` to its `Release` (a `Fatal` keeps it).
-    switching: bool,
+    requested: ColorRequest,
+    /// From Hold to Release, independent of later requests replacing the queued choice.
+    leg: Option<ColorRequest>,
+    /// The HDR overrides of the last completed switch, retained across rollback.
+    settled_hdr: Option<ColorOverrides>,
     /// A resume waits for a flip queued before the pause to set the desired depth and plan.
     resuming: bool,
     /// The latest request made while `resuming`: the activation wrote the desired choice
     /// already, so it is made once the resume is complete, or at the next pause.
-    after_resume: Option<OutputColorChoice>,
+    after_resume: Option<ColorRequest>,
     /// A step the switch asked for while a flip was pending, or a color commit the device's
     /// order kept: run after the flip, or once the order hands it back.
     deferred: Option<SwitchAction<OutputColorChoice>>,
@@ -426,13 +457,14 @@ impl HdrDriver {
         fail_first_frame: Option<NonZeroU32>,
         faults: Faults,
     ) -> Self {
-        let desired = *colors.at(Duration::ZERO);
+        let requested = colors.scheduled(Duration::ZERO);
         Self {
             colors,
             switch: ColorSwitch::new(),
-            states: OutputColorStates::new(desired),
-            requested: desired,
-            switching: false,
+            states: OutputColorStates::new(requested.choice),
+            requested,
+            leg: None,
+            settled_hdr: requested.hdr,
             resuming: false,
             after_resume: None,
             deferred: None,
@@ -448,9 +480,23 @@ impl HdrDriver {
         }
     }
 
+    /// Preserve the active profile during an HDR exit or after a refused change.
+    pub(super) fn hdr_to_keep(&self) -> Option<DesiredColor> {
+        let request = self.after_resume.unwrap_or(self.requested);
+        if request.hdr.is_some() && (self.held() || request.choice == *self.states.applied()) {
+            return None;
+        }
+        self.settled_hdr.map(DesiredColor::Hdr)
+    }
+
     /// The choices over time.
     pub(crate) fn colors(&self) -> &ColorSchedule {
         &self.colors
+    }
+
+    /// The applied color for the next scene, including the first frame after a switch.
+    pub(crate) fn drawing_color(&self) -> &OutputColor {
+        self.states.applied().color()
     }
 
     /// What the output is to show: the activations write its connector state.
@@ -494,12 +540,12 @@ impl HdrDriver {
     /// Whether the driver switches the output's color (from the switch's start to its end;
     /// the VRR policy's color switch, m5a-tables 4.2).
     pub(crate) fn switching(&self) -> bool {
-        self.switching
+        self.leg.is_some()
     }
 
     /// Whether the driver holds the output: nothing else is drawn on it.
     pub(crate) fn held(&self) -> bool {
-        self.switching || self.resuming
+        self.switching() || self.resuming
     }
 
     /// Whether a step of the switch failed for want of fds and waits to be made again
@@ -573,6 +619,9 @@ impl HdrDriver {
             output.presenter_mut().set_format(choice.depth())?;
         }
         let epoch = self.states.apply(*choice);
+        if matches!(choice.color(), OutputColor::Sdr) {
+            self.settled_hdr = None;
+        }
         let plan = choice.color().encode_plan();
         if *output.encode() != plan || output.color_epoch() != epoch {
             output.set_color(choice.color(), epoch);
@@ -605,8 +654,17 @@ impl HdrDriver {
         let plan = *t.output.encode();
         if self.agree(&written, depth, &plan) {
             self.disagreeing = false;
-            let (scene, planes) = (t.scene, t.planes);
-            return present_scene(t, scene, t.client_commit, planes, self.states.epoch());
+            let applied = self.states.applied();
+            let planes = if depth == ScanoutDepth::Bits10
+                && (applied.connector() != &written
+                    || applied.depth() != depth
+                    || applied.color().encode_plan() != plan)
+            {
+                PlaneFlags::COMPOSITE
+            } else {
+                t.planes
+            };
+            return present_scene(t, t.scene, t.client_commit, planes, self.states.epoch());
         }
         if !self.disagreeing {
             self.disagreeing = true;
@@ -638,7 +696,7 @@ impl HdrDriver {
         V: OutputViewSource<S>,
         K: ConnectorColor,
     {
-        let to = *self.colors.at(since_start);
+        let to = self.colors.scheduled(since_start);
         self.ask_for(to, t)
     }
 
@@ -656,16 +714,18 @@ impl HdrDriver {
         V: OutputViewSource<S>,
         K: ConnectorColor,
     {
-        let to = self.colors.choice(color)?;
+        let to = ColorRequest {
+            choice: self.colors.choice(color)?,
+            hdr: match color {
+                DesiredColor::Hdr(overrides) => Some(overrides),
+                DesiredColor::Sdr | DesiredColor::Sdr10 => None,
+            },
+        };
         Ok(self.ask_for(to, t))
     }
 
     /// Asks for `to` (once the resume is complete, while it waits for a flip).
-    fn ask_for<S, C, V, K>(
-        &mut self,
-        to: OutputColorChoice,
-        t: &mut Target<'_, S, C, V, K>,
-    ) -> Driven
+    fn ask_for<S, C, V, K>(&mut self, to: ColorRequest, t: &mut Target<'_, S, C, V, K>) -> Driven
     where
         S: OutputSceneOps,
         C: ScanoutChain,
@@ -867,7 +927,7 @@ impl HdrDriver {
     /// resume shows while the session is paused).
     fn request<S, C, V, K>(
         &mut self,
-        to: OutputColorChoice,
+        to: ColorRequest,
         t: &mut Target<'_, S, C, V, K>,
         driven: &mut Driven,
     ) where
@@ -878,7 +938,22 @@ impl HdrDriver {
     {
         self.requested = to;
         let from = *self.states.desired();
-        self.run(Event::Requested { from, to }, t, driven);
+        // Equivalent choices (e.g. implicit and explicit 203 nits) need no new flip.
+        if let Some(leg) = &mut self.leg {
+            if leg.choice == to.choice {
+                leg.hdr = to.hdr;
+            }
+        } else if from == to.choice {
+            self.settled_hdr = to.hdr;
+        }
+        self.run(
+            Event::Requested {
+                from,
+                to: to.choice,
+            },
+            t,
+            driven,
+        );
     }
 
     /// Feeds `event` to the switch and runs its actions, and the events they end with.
@@ -926,13 +1001,28 @@ impl HdrDriver {
             Action::PresentFull => self.present_first(false, t, driven),
             Action::ResetStateAndPresent => self.present_first(true, t, driven),
             Action::Release => {
-                self.switching = false;
+                if let Some(leg) = self.leg.take() {
+                    let applied = *self.states.applied();
+                    if applied == self.requested.choice {
+                        self.settled_hdr = self.requested.hdr;
+                    } else if applied == leg.choice {
+                        self.settled_hdr = leg.hdr;
+                    }
+                }
                 if let Some(record) = self.record.take() {
                     record.log_done(self.states.applied(), t.clock.now(), false);
                 }
                 None
             }
             Action::CompleteOnResume(goal) => {
+                self.leg = Some(if goal == self.requested.choice {
+                    self.requested
+                } else {
+                    ColorRequest {
+                        choice: goal,
+                        hdr: self.settled_hdr,
+                    }
+                });
                 self.states.desire(goal);
                 if let Some(record) = &mut self.record {
                     record.completed_on_resume = true;
@@ -957,11 +1047,11 @@ impl HdrDriver {
         S: OutputSceneOps,
         C: ScanoutChain,
     {
-        self.switching = true;
+        self.leg = Some(self.requested);
         self.awaiting = None;
         self.waiting = None;
         self.switches = self.switches.saturating_add(1);
-        let (from, to) = (*self.states.applied(), self.requested);
+        let (from, to) = (*self.states.applied(), self.requested.choice);
         tracing::info!(
             n = self.switches,
             from = name(&from),
@@ -1264,7 +1354,10 @@ where
 /// How a choice is logged.
 fn name(choice: &OutputColorChoice) -> &'static str {
     match choice.color() {
-        OutputColor::Sdr | OutputColor::SdrToneMapped { .. } => "sdr",
+        OutputColor::Sdr | OutputColor::SdrToneMapped { .. } => match choice.depth() {
+            ScanoutDepth::Bits10 => "sdr10",
+            ScanoutDepth::Bits8 => "sdr",
+        },
         OutputColor::Hdr10 { .. } => "hdr",
     }
 }

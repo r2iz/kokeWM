@@ -10,7 +10,7 @@
 //! their decodes and the output's target). A surface whose decode changes nothing and whose
 //! root needs no adaptation is Smithay's plain element (the identity is the plain element,
 //! which direct scanout needs); any other is a [`ColorSurfaceElement`]: drawn by the
-//! renderer's [`ColorRenderer::draw_surface_color`], never scanned out, under an id of its
+//! renderer's [`ColorRenderer::draw_surface_color`], or scanned out if eligible, under an id of its
 //! color revision and of its root's adaptation, so that a new color of the surface or of its
 //! root draws all of it again (m5b-plan 4.2's table of invalidations, rows 1 and 2).
 //!
@@ -465,7 +465,15 @@ impl<R: Renderer + ImportAll> Element for ColorSurfaceElement<R> {
     }
 
     fn kind(&self) -> Kind {
-        Kind::Unspecified
+        if self
+            .color
+            .adapt
+            .is_some_and(|adapt| adapt.kind() == AdaptKind::Curve)
+        {
+            Kind::Unspecified
+        } else {
+            self.surface.kind()
+        }
     }
 }
 
@@ -504,8 +512,11 @@ where
         }
     }
 
-    fn underlying_storage(&self, _renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
-        None
+    fn underlying_storage(&self, renderer: &mut R) -> Option<UnderlyingStorage<'_>> {
+        if self.kind() != Kind::ScanoutCandidate {
+            return None;
+        }
+        self.surface.underlying_storage(renderer)
     }
 }
 

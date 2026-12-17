@@ -87,6 +87,7 @@ pub(crate) struct CursorElement<R: Renderer> {
     pieces: Vec<CursorPiece<R>>,
     /// Offered to the cursor plane.
     plane: bool,
+    hdr: Option<MemoryBuffer>,
 }
 
 impl<R: EffectRenderer + ImportAll> CursorElement<R> {
@@ -185,6 +186,19 @@ where
         let [piece] = &self.pieces[..] else {
             return None;
         };
+        if let Some(memory) = &self.hdr {
+            if self.geometry.size != (memory.size().w, memory.size().h).into()
+                || piece.alpha() != 1.0
+                || !match piece {
+                    CursorPiece::Surface(s) => shows_its_buffer_as_is(s, self.scale),
+                    CursorPiece::Image(_) => true,
+                    _ => false,
+                }
+            {
+                return None;
+            }
+            return Some(UnderlyingStorage::Memory(memory));
+        }
         match piece {
             CursorPiece::Surface(surface)
                 if !shows_its_buffer_as_is(surface, self.scale)
@@ -239,6 +253,7 @@ pub(crate) struct CursorIdentity {
     plane: bool,
     /// The next element is offered to the cursor plane.
     offer: bool,
+    hdr: Option<MemoryBuffer>,
     /// The pixels of the theme image last asked for, in memory.
     memory: Option<(Rc<[u8]>, MemoryBuffer)>,
 }
@@ -263,6 +278,7 @@ impl Default for CursorIdentity {
             pieces: Vec::new(),
             plane: false,
             offer: false,
+            hdr: None,
             memory: None,
         }
     }
@@ -278,6 +294,14 @@ impl CursorIdentity {
     /// Offers the elements made from now on to the cursor plane, or stops.
     pub(crate) fn offer_plane(&mut self, offer: bool) {
         self.offer = offer;
+    }
+
+    pub(crate) fn hdr_pixels(&mut self, memory: Option<&MemoryBuffer>) {
+        let next = memory.filter(|_| self.offer);
+        if next.map(|m| m.as_ptr()) != self.hdr.as_ref().map(|m| m.as_ptr()) {
+            self.commit.increment();
+            self.hdr = next.cloned();
+        }
     }
 
     /// Whether the elements made from now on are offered to the cursor plane.
@@ -361,6 +385,7 @@ impl CursorIdentity {
             geometry,
             pieces,
             plane,
+            hdr: self.hdr.clone(),
         })
     }
 }

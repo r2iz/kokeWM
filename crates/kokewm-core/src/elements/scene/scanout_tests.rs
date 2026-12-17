@@ -456,6 +456,7 @@ fn backdrops_and_warps_are_frame_facts() {
     };
     let cursor = CursorFacts::Theme {
         size: koke_geom::Size::new(24, 24).expect("a size"),
+        binary_alpha: true,
     };
 
     let plain = SceneSnapshot::default()

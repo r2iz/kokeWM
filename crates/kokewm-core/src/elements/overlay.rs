@@ -285,11 +285,16 @@ where
     for layer in SceneLayer::FRONT_TO_BACK {
         let shown: Vec<OverlayRef<'_>> = match layer {
             SceneLayer::Cursor => {
+                cache.cursor.hdr_pixels(scene.hdr_cursor.as_ref());
                 let pieces = match &scene.cursor {
                     None => Vec::new(),
                     Some(SceneCursor::Image(image)) => match image_element(r, image, out, cache)? {
                         Ok(element) => {
-                            let memory = cache.cursor.memory(image);
+                            let memory = if scene.hdr_cursor.is_some() {
+                                None
+                            } else {
+                                cache.cursor.memory(image)
+                            };
                             vec![CursorPiece::Image(element.with_memory(memory))]
                         }
                         Err(e) => {
@@ -1122,6 +1127,7 @@ mod tests {
             cube: None,
             declared: None,
             scanout: None,
+            hdr_cursor: None,
             surface_colors: None,
             ghosts: Vec::new(),
             overlay_ghosts: Vec::new(),
@@ -1400,6 +1406,7 @@ mod tests {
             cube: None,
             declared: None,
             scanout: None,
+            hdr_cursor: None,
             surface_colors: None,
             ghosts: Vec::new(),
             overlay_ghosts: Vec::new(),
@@ -1788,6 +1795,7 @@ mod tests {
             cube: None,
             declared: None,
             scanout: None,
+            hdr_cursor: None,
             surface_colors: None,
             ghosts: Vec::new(),
             overlay_ghosts: Vec::new(),
@@ -1857,6 +1865,7 @@ mod tests {
             cube: None,
             declared: None,
             scanout: None,
+            hdr_cursor: None,
             surface_colors: None,
             ghosts: Vec::new(),
             overlay_ghosts: Vec::new(),

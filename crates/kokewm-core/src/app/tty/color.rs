@@ -53,11 +53,8 @@ impl HdrMode {
     }
 }
 
-/// How one output is driven: its connector's color state, its scanout depth and its color
-/// (which gives the encode). Only [`choose`] makes one, so the three always agree: SDR is
-/// the SDR connector state (default colorimetry, no metadata, 8 bpc), 8 bits and
-/// [`OutputColor::Sdr`]; HDR10 is BT2020_RGB with PQ metadata at 10 bpc, 10 bits and
-/// [`OutputColor::Hdr10`] with the same luminance as the metadata.
+/// An output's connector state, scanout depth and encode. SDR uses default colorimetry
+/// and no HDR metadata at 8 or 10 bpc. HDR10 uses BT2020_RGB and PQ metadata at 10 bpc.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct OutputColorChoice {
     connector: ConnectorColorState,
@@ -70,6 +67,14 @@ impl OutputColorChoice {
         Self {
             connector: ConnectorColorState::SDR,
             depth: ScanoutDepth::Bits8,
+            color: OutputColor::Sdr,
+        }
+    }
+
+    pub(crate) fn sdr10() -> Self {
+        Self {
+            connector: ConnectorColorState::SDR_10BPC,
+            depth: ScanoutDepth::Bits10,
             color: OutputColor::Sdr,
         }
     }

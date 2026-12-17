@@ -131,6 +131,8 @@ pub(crate) struct SceneSnapshot {
     /// The surfaces the planes may scan out, once the plane policy tried the frame's
     /// candidates ([`SceneSnapshot::scanout_facts`]); `None`: no surface is offered to a plane.
     pub(crate) scanout: Option<ScanoutTarget>,
+    /// Plane-only encoded pixels. The renderer still draws the original cursor on refusal.
+    pub(crate) hdr_cursor: Option<smithay::backend::renderer::element::memory::MemoryBuffer>,
     /// Where its surfaces' colors are found (`app::color`'s plans); `None`: every surface
     /// is untagged. The output's drawing color is who draws it's ([`SceneColor`]).
     pub(crate) surface_colors: Option<Rc<dyn SurfaceColors>>,
@@ -217,11 +219,21 @@ impl SceneSnapshot {
         video: &dyn Fn(&WlSurface) -> bool,
         color: &SourceColor<'_>,
     ) -> ScanoutFacts {
-        let (primary, candidate) = self.primary_candidate(out, color).unzip();
-        let (overlays, overlay_candidates) = self
-            .overlay_candidates(out, primary.as_ref(), video, color)
+        let mut facts = self.primary_scanout_facts(out, cursor, color);
+        (facts.overlays, facts.frame.overlay_candidates) = self
+            .overlay_candidates(out, facts.primary.as_ref(), video, color)
             .into_iter()
             .unzip();
+        facts
+    }
+
+    pub(crate) fn primary_scanout_facts(
+        &self,
+        out: &OutputFrame,
+        cursor: CursorFacts,
+        color: &SourceColor<'_>,
+    ) -> ScanoutFacts {
+        let (primary, candidate) = self.primary_candidate(out, color).unzip();
         ScanoutFacts {
             frame: FrameFacts {
                 framebuffer_effect: self
@@ -232,10 +244,10 @@ impl SceneSnapshot {
                 cursor,
                 cursor_decoration: self.cursor_decoration.as_ref().is_some_and(|d| !d.replaces),
                 primary_candidate: candidate,
-                overlay_candidates,
+                overlay_candidates: Vec::new(),
             },
             primary,
-            overlays,
+            overlays: Vec::new(),
         }
     }
 

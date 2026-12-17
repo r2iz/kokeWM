@@ -129,6 +129,11 @@ pub(crate) trait ScanoutChain {
     /// (`KmsScanout`) or already the new ones' (the fake); callers read it after a frame.
     fn swapchain_format(&self) -> Option<Format>;
 
+    /// Whether all assignable cursor planes accept pre-encoded HDR cursor pixels.
+    fn hdr_cursor_verified(&self) -> bool {
+        false
+    }
+
     /// The largest cursor image the CRTC's cursor plane shows, or `None` without a cursor
     /// plane (m5a-tables 1.1, `OutputFacts::cursor_plane`).
     fn cursor_plane(&self) -> Option<koke_geom::Size<i32, koke_geom::OutputPhysical>>;
@@ -510,6 +515,11 @@ impl<C: ScanoutChain> DrmPresenter<C> {
         self.chain.swapchain_format()
     }
 
+    /// Whether the chain can show a pre-encoded HDR cursor.
+    pub(crate) fn hdr_cursor_verified(&self) -> bool {
+        self.chain.hdr_cursor_verified()
+    }
+
     /// The largest cursor image the chain's cursor plane shows, if it has one.
     pub(crate) fn cursor_plane(&self) -> Option<koke_geom::Size<i32, koke_geom::OutputPhysical>> {
         self.chain.cursor_plane()
@@ -626,6 +636,14 @@ impl<C: ScanoutChain> DrmPresenter<C> {
             };
         }
         let (Queued { modeset }, async_flip) = queued.map_err(|e| {
+            if self.chain.depth() == ScanoutDepth::Bits10
+                && (matches!(
+                    frame.planes.primary,
+                    crate::output::PrimaryOutcome::Scanout(_)
+                ) || frame.planes.cursor == crate::output::CursorOutcome::OnPlane)
+            {
+                self.composite_due = true;
+            }
             self.chain.forget_contents();
             present_error(e)
         })?;
@@ -742,6 +760,14 @@ impl<C: ScanoutChain> DrmPresenter<C> {
 impl<C: ScanoutChain> OutputPresenter for DrmPresenter<C> {
     /// What the frame may show on planes of their own.
     type Commit = PlaneFlags;
+
+    fn resolve_async_owner(&mut self, resolve: impl FnOnce(&Id) -> Option<Id>) {
+        if let Some(request) = &mut self.async_next
+            && let Some(element) = resolve(&request.owner)
+        {
+            request.owner = element;
+        }
+    }
 
     /// Draws and queues one frame, its elements on the planes `flags` allow (none while a
     /// composited frame is owed). Refused before drawing while a flip is pending: the caller

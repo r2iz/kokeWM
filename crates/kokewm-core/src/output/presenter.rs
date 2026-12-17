@@ -7,7 +7,7 @@ use std::{fmt, io};
 
 use koke_resource::retire::GpuPoint;
 use smithay::backend::allocator::dmabuf::Dmabuf;
-use smithay::backend::renderer::element::RenderElement;
+use smithay::backend::renderer::element::{Id, RenderElement};
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{Bind, Renderer};
 use smithay::output::Output;
@@ -21,6 +21,9 @@ pub(crate) trait OutputPresenter {
     /// What the display target needs per present besides the frame (nested: `CommitPlan`,
     /// DRM: `()`).
     type Commit;
+
+    /// Resolve an armed surface to its color-managed element in this frame.
+    fn resolve_async_owner(&mut self, _resolve: impl FnOnce(&Id) -> Option<Id>) {}
 
     /// Draws `elements` with `r` and presents the result.
     ///

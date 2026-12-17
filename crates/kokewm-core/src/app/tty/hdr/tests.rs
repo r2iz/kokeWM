@@ -2097,3 +2097,396 @@ fn driven_frame_records_the_scene_commit_and_present_return() {
         Some(Duration::from_millis(1))
     );
 }
+
+#[test]
+fn deep_scanout_sdr10_start_and_hdr_round_trip() {
+    let mut rig = Rig::started_with(colors(HdrMode::Off, &[1, 2]).with_sdr10(true), None);
+    rig.assert_shows(&OutputColorChoice::sdr10());
+    rig.toggle(1);
+    rig.flip();
+    rig.flip();
+    rig.assert_shows(&hdr());
+    rig.toggle(2);
+    rig.flip();
+    rig.flip();
+    rig.assert_shows(&OutputColorChoice::sdr10());
+}
+
+#[test]
+fn deep_scanout_refused_sdr10_format_restores_sdr8() {
+    let mut rig = Rig::started(HdrMode::Off, &[]);
+    rig.ask(DesiredColor::Sdr10).unwrap();
+    rig.chain().fail_next_set_format(CommitFailure::Kms);
+    rig.flip();
+    rig.flip();
+    assert!(!rig.driver.held());
+    rig.assert_shows(&sdr());
+}
+
+#[test]
+fn deep_scanout_manual_hdr_exit_reports_rollback_and_retries_at_the_same_mode() {
+    let overrides = ColorOverrides {
+        reference_white: Some(Nits::new(280.).unwrap()),
+        ..Default::default()
+    };
+    let previous = DesiredColor::Hdr(overrides);
+    let mut rig = Rig::started(HdrMode::Off, &[]);
+    rig.ask(previous).unwrap();
+    rig.flip();
+    rig.flip();
+    let old = *rig.driver.desired();
+    for refuse in [true, false] {
+        rig.ask(DesiredColor::Sdr10).unwrap();
+        assert_eq!(rig.driver.hdr_to_keep(), Some(previous));
+        if refuse {
+            rig.d
+                .color
+                .borrow_mut()
+                .refuse_next(CommitMode::Test, Errno::INVAL);
+        }
+        rig.flip();
+        rig.flip();
+        assert!(!rig.driver.held());
+        assert_eq!(rig.driver.hdr_to_keep(), refuse.then_some(previous));
+        rig.assert_shows(&if refuse {
+            old
+        } else {
+            OutputColorChoice::sdr10()
+        });
+    }
+}
+
+#[test]
+fn deep_scanout_queued_hdr_exit_recovers_the_entered_profile_and_retries() {
+    let profile = DesiredColor::Hdr(ColorOverrides {
+        reference_white: Some(Nits::new(280.).unwrap()),
+        peak: Some(Nits::new(900.).unwrap()),
+        ..Default::default()
+    });
+    let sdr = DesiredColor::Sdr10;
+    for refuse_entry in [false, true] {
+        let mut rig = Rig::started_with(colors(HdrMode::Off, &[1]).with_sdr10(true), None);
+        let hdr = rig.driver.colors().choice(profile).unwrap();
+        rig.ask(profile).unwrap();
+        assert!(rig.last_frame_is_black());
+        assert!(rig.ask(sdr).unwrap().frames.is_empty());
+        assert_eq!(rig.driver.hdr_to_keep(), None, "still entering HDR");
+        if refuse_entry {
+            rig.d
+                .color
+                .borrow_mut()
+                .refuse_next(CommitMode::Test, Errno::INVAL);
+        }
+        rig.flip();
+        let next = rig.flip();
+        if refuse_entry {
+            assert!(!rig.driver.held());
+            rig.assert_shows(&OutputColorChoice::sdr10());
+            assert_eq!(rig.driver.hdr_to_keep(), None, "HDR never entered");
+            rig.toggle(1);
+            rig.flip();
+            rig.flip();
+            assert_eq!(rig.driver.hdr_to_keep(), None, "a fresh scheduled entry");
+            rig.ask(sdr).unwrap();
+            assert_eq!(
+                rig.driver.hdr_to_keep(),
+                Some(DesiredColor::Hdr(ColorOverrides::default()))
+            );
+            continue;
+        }
+        assert_eq!(next.frames.len(), 1, "the queued exit's black frame");
+        assert!(rig.last_frame_is_black());
+        rig.assert_shows(&hdr);
+        assert_eq!(rig.driver.shown(rig.driver.epoch()), Some(hdr));
+        assert_eq!(rig.driver.hdr_to_keep(), Some(profile));
+        rig.d
+            .color
+            .borrow_mut()
+            .refuse_next(CommitMode::Test, Errno::INVAL);
+        rig.flip();
+        rig.flip();
+        assert!(!rig.driver.held());
+        rig.assert_shows(&hdr);
+        let reported = rig.driver.hdr_to_keep().unwrap_or(sdr);
+        assert_eq!(reported, profile, "IPC and the next change must see HDR");
+        assert_eq!(rig.ask(sdr).unwrap().frames.len(), 1);
+        rig.flip();
+        assert_eq!(rig.driver.hdr_to_keep(), Some(profile), "SDR flip pending");
+        rig.flip();
+        assert!(!rig.driver.held());
+        rig.assert_shows(&OutputColorChoice::sdr10());
+        assert_eq!(rig.driver.hdr_to_keep(), None);
+    }
+}
+
+#[test]
+fn deep_scanout_superseded_hdr_wish_does_not_replace_the_rollback_profile() {
+    use crate::app::profiles::{OutputWishes, Overrides, Profiles};
+    use crate::app::tty::changes::color_after_switch;
+    use crate::output::configure::{self, DesiredOutput, DesiredOutputs, HeadId, Power, Rules};
+
+    let profile = |white| {
+        DesiredColor::Hdr(ColorOverrides {
+            reference_white: Some(Nits::new(white).unwrap()),
+            ..Default::default()
+        })
+    };
+    let entered = profile(203.);
+    let superseded = profile(280.);
+    let sdr = DesiredColor::Sdr10;
+    let mut rig = Rig::started_with(colors(HdrMode::Off, &[]).with_sdr10(true), None);
+    let entered_choice = rig.driver.colors().choice(entered).unwrap();
+    let retry_choice = rig.driver.colors().choice(superseded).unwrap();
+    assert_eq!(rig.ask(entered).unwrap().frames.len(), 1);
+    assert!(rig.ask(superseded).unwrap().frames.is_empty());
+    assert!(rig.ask(sdr).unwrap().frames.is_empty());
+    assert_eq!(rig.driver.hdr_to_keep(), None);
+    rig.flip();
+    assert_eq!(
+        rig.driver.hdr_to_keep(),
+        None,
+        "entry still awaits its first frame"
+    );
+    rig.flip();
+    rig.assert_shows(&entered_choice);
+    assert!(rig.last_frame_is_black(), "the queued exit started");
+    rig.d
+        .color
+        .borrow_mut()
+        .refuse_next(CommitMode::Test, Errno::INVAL);
+    rig.flip();
+    rig.flip();
+    assert!(!rig.driver.held());
+    rig.assert_shows(&entered_choice);
+    let wishes = OutputWishes::new(None, Profiles::default(), Overrides::default());
+    let reported = color_after_switch(&rig.driver, sdr, &wishes, None).unwrap();
+    assert_eq!(rig.driver.hdr_to_keep(), Some(reported));
+    assert_eq!(
+        color_after_switch(&rig.driver, reported, &wishes, None),
+        None
+    );
+    let head = HeadId(1);
+    let configuration = |color| {
+        let mut outputs = DesiredOutputs::default();
+        outputs.set(
+            head,
+            DesiredOutput {
+                enabled: true,
+                mode: configure::Mode {
+                    size: Size::new(W, H).unwrap(),
+                    refresh_mhz: 60_000,
+                },
+                position: Point::new(0, 0),
+                scale: Scale120::ONE,
+                transform: Transform::Normal,
+                color,
+                power: Power::On,
+            },
+        );
+        outputs
+    };
+    let retry = configure::plan(
+        &configuration(reported),
+        &configuration(superseded),
+        &Rules {
+            hdr_max_refresh_mhz: 60_000,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        retry.color.len(),
+        1,
+        "the 280-nit retry must reach the driver"
+    );
+    assert_eq!(
+        reported, entered,
+        "only the 203-nit profile reached the output"
+    );
+    assert_eq!(rig.ask(retry.color[0].color).unwrap().frames.len(), 1);
+    rig.flip();
+    rig.flip();
+    rig.assert_shows(&retry_choice);
+}
+
+#[test]
+fn deep_scanout_queued_exit_uses_the_hdr_change_that_actually_finished() {
+    let first = DesiredColor::Hdr(ColorOverrides::default());
+    let second = DesiredColor::Hdr(ColorOverrides {
+        reference_white: Some(Nits::new(280.).unwrap()),
+        peak: Some(Nits::new(900.).unwrap()),
+        min: Some(Nits::new(0.01).unwrap()),
+    });
+    for refuse_change in [true, false] {
+        let mut rig = Rig::started(HdrMode::On, &[]);
+        rig.ask(second).unwrap();
+        assert!(rig.ask(DesiredColor::Sdr10).unwrap().frames.is_empty());
+        if refuse_change {
+            rig.d
+                .color
+                .borrow_mut()
+                .refuse_next(CommitMode::Test, Errno::INVAL);
+        }
+        rig.flip();
+        rig.flip();
+        assert!(rig.last_frame_is_black());
+        let actual = if refuse_change { first } else { second };
+        assert_eq!(rig.driver.hdr_to_keep(), Some(actual));
+        rig.d
+            .color
+            .borrow_mut()
+            .refuse_next(CommitMode::Test, Errno::INVAL);
+        rig.flip();
+        rig.flip();
+        assert!(!rig.driver.held());
+        rig.assert_shows(&rig.driver.colors().choice(actual).unwrap());
+        assert_eq!(rig.driver.hdr_to_keep(), Some(actual));
+    }
+}
+
+#[test]
+fn deep_scanout_interrupted_switch_resumes_with_the_latest_profile_and_clears_it_on_exit() {
+    let latest = DesiredColor::Hdr(ColorOverrides {
+        reference_white: Some(Nits::new(280.).unwrap()),
+        ..Default::default()
+    });
+    let mut rig = Rig::started(HdrMode::Off, &[]);
+    rig.ask(DesiredColor::Hdr(ColorOverrides::default()))
+        .unwrap();
+    rig.ask(latest).unwrap();
+    rig.pause();
+    rig.resume();
+    rig.flip();
+    assert!(!rig.driver.held());
+    rig.assert_shows(&rig.driver.colors().choice(latest).unwrap());
+    rig.ask(DesiredColor::Sdr10).unwrap();
+    rig.pause();
+    assert_eq!(rig.driver.hdr_to_keep(), Some(latest));
+    rig.resume();
+    rig.flip();
+    assert!(!rig.driver.held());
+    rig.assert_shows(&OutputColorChoice::sdr10());
+    assert_eq!(rig.driver.hdr_to_keep(), None);
+}
+
+#[test]
+fn deep_scanout_refused_hdr_white_change_keeps_the_actual_profile_and_retries() {
+    use crate::app::profiles::OutputWishes;
+    use crate::app::tty::changes::color_after_switch;
+
+    let white = |cd| {
+        DesiredColor::Hdr(ColorOverrides {
+            reference_white: Some(Nits::new(cd).unwrap()),
+            ..Default::default()
+        })
+    };
+    let old = white(203.);
+    let wishes = OutputWishes::default();
+    for initial in [HdrMode::Off, HdrMode::On] {
+        let new = if initial == HdrMode::On {
+            DesiredColor::Hdr(ColorOverrides {
+                reference_white: Some(Nits::new(280.).unwrap()),
+                peak: Some(Nits::new(900.).unwrap()),
+                ..Default::default()
+            })
+        } else {
+            white(280.)
+        };
+        let mut rig = Rig::started(initial, &[]);
+        if initial == HdrMode::Off {
+            rig.ask(DesiredColor::Hdr(ColorOverrides::default()))
+                .unwrap();
+        }
+        assert!(
+            rig.ask(old).unwrap().frames.is_empty(),
+            "equivalent 203-nit choice"
+        );
+        if rig.driver.held() {
+            rig.flip();
+            rig.flip();
+        }
+        rig.assert_shows(&hdr());
+        assert_eq!(color_after_switch(&rig.driver, old, &wishes, None), None);
+        rig.ask(new).unwrap();
+        if initial == HdrMode::On {
+            rig.d
+                .color
+                .borrow_mut()
+                .refuse_next(CommitMode::Test, Errno::INVAL);
+        } else {
+            // White alone changes the encode plan, leaving the connector metadata intact.
+            rig.chain().fail_queues([CommitFailure::Kms; 2]);
+        }
+        rig.flip();
+        rig.flip();
+        rig.assert_shows(&hdr());
+        assert!(!rig.driver.held());
+        assert_eq!(
+            color_after_switch(&rig.driver, new, &wishes, None),
+            Some(old)
+        );
+        assert_eq!(rig.driver.hdr_to_keep(), Some(old));
+        assert_eq!(rig.ask(new).unwrap().frames.len(), 1);
+        rig.flip();
+        rig.flip();
+        rig.assert_shows(&rig.driver.colors().choice(new).unwrap());
+        assert_eq!(color_after_switch(&rig.driver, new, &wishes, None), None);
+        assert_eq!(rig.driver.hdr_to_keep(), None);
+    }
+}
+
+#[test]
+fn deep_scanout_repeated_sdr_requests_keep_the_active_hdr_profile_until_exit() {
+    let active = DesiredColor::Hdr(ColorOverrides::default());
+    for (next, attempts) in [(DesiredColor::Sdr10, 1), (DesiredColor::Sdr, 2)] {
+        let mut rig = Rig::started(HdrMode::On, &[]);
+        rig.ask(DesiredColor::Sdr10).unwrap();
+        assert!(rig.ask(next).unwrap().frames.is_empty());
+        for _ in 0..attempts {
+            assert!(rig.last_frame_is_black());
+            assert_eq!(rig.driver.hdr_to_keep(), Some(active));
+            rig.d
+                .color
+                .borrow_mut()
+                .refuse_next(CommitMode::Test, Errno::INVAL);
+            rig.flip();
+            rig.flip();
+        }
+        assert!(!rig.driver.held());
+        rig.assert_shows(&hdr());
+        assert_eq!(rig.driver.hdr_to_keep(), Some(active));
+        rig.ask(next).unwrap();
+        rig.flip();
+        rig.flip();
+        rig.assert_shows(&rig.driver.colors().choice(next).unwrap());
+        assert_eq!(rig.driver.hdr_to_keep(), None);
+    }
+}
+
+#[test]
+fn deep_scanout_sdr_fallback_updates_the_shown_color_without_a_monitor_identity() {
+    use crate::app::profiles::{OutputWishes, Overrides, Profiles};
+    use crate::app::tty::changes::color_after_switch;
+
+    let wishes = OutputWishes::new(None, Profiles::default(), Overrides::default());
+    for sdr10 in [false, true] {
+        let mut rig = Rig::started_with(colors(HdrMode::Off, &[]).with_sdr10(sdr10), None);
+        let requested = DesiredColor::Hdr(ColorOverrides::default());
+        rig.ask(requested).unwrap();
+        rig.d
+            .color
+            .borrow_mut()
+            .refuse_next(CommitMode::Test, Errno::INVAL);
+        rig.flip();
+        rig.flip();
+        let actual = if sdr10 {
+            DesiredColor::Sdr10
+        } else {
+            DesiredColor::Sdr
+        };
+        assert_eq!(
+            color_after_switch(&rig.driver, requested, &wishes, None),
+            Some(actual)
+        );
+        assert_eq!(color_after_switch(&rig.driver, actual, &wishes, None), None);
+    }
+}

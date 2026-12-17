@@ -120,6 +120,7 @@ struct Entry {
     position: Option<[i32; 2]>,
     transform: Option<String>,
     hdr: Option<bool>,
+    sdr_10bit: Option<bool>,
     auto_hdr: Option<bool>,
     blue_noise: Option<bool>,
     tearing: Option<bool>,
@@ -185,6 +186,7 @@ impl Entry {
                 .map_err(EntryProblem::Scale)?,
             transform: self.transform.map(transform).transpose()?,
             hdr: self.hdr,
+            sdr_10bit: self.sdr_10bit,
             auto_hdr: self.auto_hdr,
             blue_noise: self.blue_noise,
             tearing: self.tearing,
@@ -391,6 +393,7 @@ const HEADER: &str = "\
 #   scale      a multiple of 1/120 (1.5 is 180/120)
 #   position   [x, y] of the top-left corner, in logical pixels
 #   transform  normal, 90, 180, 270, flipped, flipped-90, flipped-180 or flipped-270
+#   sdr_10bit  true for 10-bit buffers in SDR mode (default false).
 #   hdr        true for HDR10; sdr_white is SDR white in it, 80 to 480 cd/m²; peak and
 #              min are the display's luminance in it over its EDID's, 80 to 10000 and 0
 #              to 5 cd/m²
@@ -407,9 +410,10 @@ fn running(heads: &[Head], desired: &DesiredOutputs) -> Profiles {
         .filter_map(|head| {
             let output = desired.get(head.id)?;
             let size = output.mode.size;
-            let (hdr, overrides) = match output.color {
-                DesiredColor::Sdr => (false, ColorOverrides::default()),
-                DesiredColor::Hdr(overrides) => (true, overrides),
+            let (hdr, sdr_10bit, overrides) = match output.color {
+                DesiredColor::Sdr => (false, None, ColorOverrides::default()),
+                DesiredColor::Sdr10 => (false, Some(true), ColorOverrides::default()),
+                DesiredColor::Hdr(overrides) => (true, None, overrides),
             };
             let settings = OutputSettings {
                 enabled: (!output.enabled).then_some(false),
@@ -423,6 +427,7 @@ fn running(heads: &[Head], desired: &DesiredOutputs) -> Profiles {
                 scale: Some(output.scale),
                 transform: (output.transform != Transform::Normal).then_some(output.transform),
                 hdr: Some(hdr),
+                sdr_10bit,
                 auto_hdr: None,
                 blue_noise: None,
                 tearing: None,
@@ -496,6 +501,9 @@ fn render(profiles: &Profiles) -> String {
         }
         if let Some(hdr) = settings.hdr {
             text.push_str(&format!("hdr = {hdr}\n"));
+        }
+        if let Some(sdr_10bit) = settings.sdr_10bit {
+            text.push_str(&format!("sdr_10bit = {sdr_10bit}\n"));
         }
         if let Some(white) = settings.sdr_white {
             text.push_str(&format!("sdr_white = {}\n", float(white.get())));

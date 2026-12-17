@@ -29,8 +29,14 @@ use crate::output::planes::{CursorBuffer, CursorFacts};
 pub(crate) fn cursor_facts(cursor: Option<&SceneCursor>, scale: Scale120) -> CursorFacts {
     match cursor {
         None => CursorFacts::Hidden,
-        Some(SceneCursor::Image(image)) => Size::new(image.size.w(), image.size.h())
-            .map_or(CursorFacts::Hidden, |size| CursorFacts::Theme { size }),
+        Some(SceneCursor::Image(image)) => {
+            Size::new(image.size.w(), image.size.h()).map_or(CursorFacts::Hidden, |size| {
+                CursorFacts::Theme {
+                    size,
+                    binary_alpha: false,
+                }
+            })
+        }
         Some(SceneCursor::Surface(tree)) => surface_facts(&CursorTree::read(&tree.surface), scale),
     }
 }
@@ -95,8 +101,10 @@ impl TreeBuffer {
             let buffer = state.buffer()?;
             let size = buffer_dimensions(buffer)?;
             let view = state.view()?;
+            let kind = buffer_kind(buffer);
+
             Some(Self {
-                kind: buffer_kind(buffer),
+                kind,
                 color: buffer_color(states, buffer),
                 size: Size::new(size.w, size.h).ok()?,
                 shown: (view.dst.w, view.dst.h),
@@ -150,6 +158,7 @@ pub(super) fn surface_facts(tree: &CursorTree, scale: Scale120) -> CursorFacts {
         tree: tree.mapped > 1,
         buffer: buffer.kind,
         color: buffer.color,
+        binary_alpha: false,
         buffer_size: buffer.size,
         shown_size,
     }
