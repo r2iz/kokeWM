@@ -598,3 +598,35 @@ fn a_scale_change_forgets_the_cursor_images_no_output_draws_at() {
         "and 48 once the left one draws it"
     );
 }
+
+/// Regression for M2: a short-lived `cursor_capture` at a non-output scale inserts that size into
+/// the theme cache; even if no capture session remains active by the next `scene_cursor()` call,
+/// `retain_cursor_sizes()` must not skip pruning the stale non-output size.
+#[test]
+fn cursor_capture_at_non_output_scale_is_pruned_on_next_scene_cursor() {
+    let mut fixture = fixture();
+    let id = fixture.output_id();
+    fixture.pointer_at(100.0, 100.0);
+
+    // Warm the scale-1 (24 px) theme image and populate `retain_cursor_sizes` cache.
+    assert!(fixture.state_mut().scene_cursor(id).is_some());
+    assert_eq!(kept_images(&fixture), 1);
+
+    // Simulate a short-lived capture asking for scale 2.0 (48 px) that finishes before the next
+    // output frame draws.
+    let scale2 = Scale120::from_wire(240).expect("scale 2.0");
+    assert!(fixture.state_mut().cursor_capture(scale2).is_some());
+    assert_eq!(
+        kept_images(&fixture),
+        2,
+        "capture inserted the 48 px theme image"
+    );
+
+    // Next output frame draws at scale 1.0 with no active capture sessions: 48 px must be pruned.
+    assert!(fixture.state_mut().scene_cursor(id).is_some());
+    assert_eq!(
+        kept_images(&fixture),
+        1,
+        "non-output 48 px cursor image pruned on next scene_cursor"
+    );
+}

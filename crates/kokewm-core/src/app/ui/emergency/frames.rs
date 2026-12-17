@@ -50,6 +50,11 @@ pub(crate) struct EmergencyFrames {
 }
 
 impl EmergencyFrames {
+    /// Whether any window currently holds an emergency frame.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
     /// The windows of `shown` show the emergency frame, as their facts say (no other does):
     /// the frames to lay out are laid out, their texts measured by `measure`. The windows
     /// whose revision is new, in `shown`'s order.

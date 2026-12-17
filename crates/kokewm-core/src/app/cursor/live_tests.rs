@@ -244,3 +244,74 @@ fn the_reset_the_leave_and_the_lock_cancel_its_press() {
     fixture.roundtrip(&mut locker).expect("a roundtrip");
     assert_eq!(live(&mut fixture), (false, false), "locked");
 }
+
+/// Regression for M1: during an interactive move drag (`Mod+Left`), a pointer jump outside the
+/// window's pre-motion rectangle moves the window under the pointer synchronously in
+/// `pointer.motion`; a `CursorForm::Decorate` live cursor scoped to that window must stay shown
+/// rather than reading the stale pre-motion hit.
+#[test]
+fn a_window_scoped_decorating_live_cursor_stays_shown_across_a_fast_move_drag() {
+    use koke_policy::contract::WindowMatch;
+
+    let mut fixture = Fixture::new().expect("a fixture");
+    fixture
+        .state_mut()
+        .use_cursor_images(Box::new(FakeCursorTheme::with(&["default"])), 24);
+    let (root, _) =
+        koke_policy::ui::check::cursor_tree(ring(), true).expect("the contract takes it");
+    let decl = CursorDecl {
+        look: CursorLook::Tree(Box::new(root)),
+        hotspot: PolicyPoint { x: 0.0, y: 0.0 },
+        scope: CursorScope::Windows(WindowMatch {
+            app_id: "drag-target".into(),
+            roles: Vec::new(),
+        }),
+        form: CursorForm::Decorate,
+        brightness: 1.0,
+        live: Some(CursorLive { buttons: 0 }),
+    };
+    let cursor = CursorDeclaration::of(CursorId(1), &decl).expect("a look");
+    fixture
+        .state_mut()
+        .declare_policy_cursor(cursor)
+        .expect("declared");
+
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = fixture
+        .map_toplevel(&mut client)
+        .expect("a mapped toplevel");
+    client
+        .set_app_id(toplevel, "drag-target")
+        .expect("set app_id");
+    client.commit(toplevel).expect("commit app_id");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    // Pointer on the window at (10, 30): scoped live cursor shows.
+    fixture.pointer_at(10.0, 30.0);
+    assert_eq!(live(&mut fixture), (true, false));
+
+    // Begin Mod+Left interactive move drag.
+    let window = fixture.state().windows.focus().expect("the window");
+    let before = fixture.state().windows.rect(window);
+    fixture.key(KEY_LEFTMETA, true);
+    fixture.button(BTN_LEFT, true);
+    fixture.key(KEY_LEFTMETA, false);
+    assert_eq!(live(&mut fixture), (true, true));
+
+    // Jump far outside the pre-drag window bounds (64x48): the drag moves the window so it is
+    // still under the pointer at (400, 300), and the window-scoped live cursor must stay shown.
+    fixture.pointer_at(400.0, 300.0);
+    assert_ne!(
+        fixture.state().windows.rect(window),
+        before,
+        "interactive move relocated the window"
+    );
+    assert_eq!(
+        live(&mut fixture),
+        (true, true),
+        "window-scoped decorating live cursor must remain shown mid-drag"
+    );
+
+    fixture.button(BTN_LEFT, false);
+    assert_eq!(live(&mut fixture), (true, false));
+}

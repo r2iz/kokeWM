@@ -810,6 +810,43 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
         measure: &dyn TextMeasure,
     ) -> Ran {
         let now = clock.now();
+        if !self.ended.is_empty() {
+            for key in std::mem::take(&mut self.ended) {
+                runner.cancel(&key);
+            }
+        }
+        if !self.ended_results.is_empty() {
+            for done in std::mem::take(&mut self.ended_results) {
+                runner.discard(done);
+            }
+        }
+        let mut polled = runner.poll();
+        self.rebuilds.due(now);
+        // Fast path when all decorations are at rest: avoid allocating `before` and
+        // `combinations` BTreeMaps on every event-loop iteration.
+        if polled.is_empty()
+            && self.installs.is_empty()
+            && self.dirty.is_empty()
+            && self.refused.is_empty()
+            && self.configures.is_empty()
+            && self.declaration.is_none()
+            && !self.windows.values().any(|w| {
+                w.entity.waits_for_configure()
+                    || w.hold.is_some()
+                    || w.stand_in.is_some()
+                    || w.entity.waits_bare()
+            })
+        {
+            self.layout_first = false;
+            return Ran {
+                published: Vec::new(),
+                configures: Vec::new(),
+                busy: self.notices_wait() || self.layouts_wait(),
+                declared: None,
+                settled: Vec::new(),
+                switched: Vec::new(),
+            };
+        }
         // What each window shows as the loop starts: the visible revision, which the last
         // loop published and the playback moves from.
         let before: BTreeMap<WindowId, ShownId> = self
@@ -830,13 +867,6 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
             .collect();
         let mut settled = Vec::new();
         let mut touched: BTreeSet<WindowId> = BTreeSet::new();
-        for key in std::mem::take(&mut self.ended) {
-            runner.cancel(&key);
-        }
-        for done in std::mem::take(&mut self.ended_results) {
-            runner.discard(done);
-        }
-        let mut polled = runner.poll();
         // At most MAX_ESTIMATED_RUNS of the results' estimated runs a loop (J-5878): the
         // rest go back to the worker, and the results after their shapes came estimate them
         // again.
@@ -958,7 +988,6 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
             self.touch(id);
             self.note_inputs(id);
         }
-        self.rebuilds.due(now);
         // A configure's revision that is ready is published before the windows are laid out
         // again: a change since its commit is then measured against the insets it was sized
         // with, not lost into the lane that waited for it.

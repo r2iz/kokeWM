@@ -102,17 +102,27 @@ impl UserFillPush {
         })
     }
 
+    /// Writes the block's bytes (std430, native order): 256.
+    pub(crate) fn write_to(&self, out: &mut crate::plan::PushBytes) {
+        for corner in &self.corners {
+            out.push_f32s(corner);
+        }
+        out.push_f32s(&self.drawn);
+        out.push_f32s(&self.size);
+        out.push_f32s(&self.tsx);
+        for &v in &self.state {
+            out.push_u32(v);
+        }
+        out.push_f32s(&self.p);
+        out.pad_to(256);
+    }
+
     /// The block's bytes (std430, native order): 256.
-    pub(crate) fn bytes(&self) -> Vec<u8> {
-        let floats = |v: &[f32]| v.iter().flat_map(|f| f.to_ne_bytes()).collect::<Vec<u8>>();
-        let mut bytes = floats(&self.corners.concat());
-        bytes.extend(floats(&self.drawn));
-        bytes.extend(floats(&self.size));
-        bytes.extend(floats(&self.tsx));
-        bytes.extend(self.state.iter().flat_map(|v| v.to_ne_bytes()));
-        bytes.extend(floats(&self.p));
-        bytes.resize(256, 0);
-        bytes
+    #[cfg(test)]
+    pub(crate) fn bytes(&self) -> crate::plan::PushBytes {
+        let mut out = crate::plan::PushBytes::new();
+        self.write_to(&mut out);
+        out
     }
 }
 

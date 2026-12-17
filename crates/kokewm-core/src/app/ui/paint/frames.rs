@@ -473,25 +473,43 @@ impl State {
     where
         S: UiTextureStore<Texture = VkTexture>,
     {
-        self.ui_paint.follow_outputs(
-            self.outputs
-                .iter()
-                .map(|(id, output)| (id, output.powered && output.lit)),
-        );
-        let windows: Vec<WindowId> = self.windows.iter().map(|(id, _)| id).collect();
-        // A closing window's glasses stay its own while its ghost blurs them (judgment-log 139).
-        let glassed: Vec<WindowId> = windows
-            .iter()
-            .copied()
-            .chain(self.closing_windows())
-            .collect();
-        self.effects.follow_windows(&glassed);
-        self.ui_paint.follow_windows(windows);
+        let outputs_gen = self.outputs.generation();
+        if self.ui_paint.needs_follow_outputs(outputs_gen) {
+            self.ui_paint.follow_outputs(
+                self.outputs
+                    .iter()
+                    .map(|(id, output)| (id, output.powered && output.lit)),
+            );
+            self.ui_paint.note_outputs_followed(outputs_gen);
+        }
+        let windows_gen = self.windows.generation();
+        let has_closing = self.closing_windows().next().is_some();
+        if self.ui_paint.needs_follow_windows(windows_gen, has_closing) {
+            let windows: Vec<WindowId> = self.windows.iter().map(|(id, _)| id).collect();
+            // A closing window's glasses stay its own while its ghost blurs them (judgment-log 139).
+            let glassed: Vec<WindowId> = if has_closing {
+                windows
+                    .iter()
+                    .copied()
+                    .chain(self.closing_windows())
+                    .collect()
+            } else {
+                windows.clone()
+            };
+            self.effects.follow_windows(&glassed);
+            self.ui_paint.follow_windows(windows);
+            self.ui_paint
+                .note_windows_followed(windows_gen, has_closing);
+        }
         // The texts' holders of the shares of windows' frames that ended go (judgment-log 144.7),
         // and those of the window screenshots that ended (judgment-log 149.5, 149.8).
         let shares = self.frame_shares();
-        self.ui_paint
-            .follow_frame_shares(&shares, &self.window_shot_viewers());
+        let shots = self.window_shot_viewers();
+        if !shares.is_empty() || !shots.is_empty() || self.ui_paint.had_share_or_shot_viewers() {
+            self.ui_paint.follow_frame_shares(&shares, &shots);
+            self.ui_paint
+                .note_share_or_shot_viewers(!shares.is_empty() || !shots.is_empty());
+        }
         let resolved = self.poll_window_icons();
         let mut ran = self.ui_paint.run(store, self.policy.images_mut());
         ran.drawn |= resolved;

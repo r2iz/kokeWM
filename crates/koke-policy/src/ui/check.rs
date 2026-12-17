@@ -414,14 +414,13 @@ impl<'a> Walk<'a> {
         let animations = animations_of(animations)?;
         let bindings = self.bindings(bindings)?;
         let mut holds_client = content == UiContent::ClientArea;
-        let children = children
-            .into_iter()
-            .map(|child| {
-                let (child, holds) = self.node(child, depth + 1)?;
-                holds_client |= holds;
-                Ok(child)
-            })
-            .collect::<Result<_, InvalidUi>>()?;
+        let mut checked_children = Vec::with_capacity(children.len());
+        for child in children {
+            let (child, holds) = self.node(child, depth + 1)?;
+            holds_client |= holds;
+            checked_children.push(child);
+        }
+        let children = checked_children;
         if holds_client && present.is_some() {
             return Err(InvalidUi::PresentOverClientArea(id));
         }

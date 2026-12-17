@@ -11,8 +11,7 @@ use koke_geom::{Buffer, Framebuffer, Rect, Size};
 
 use super::mesh::MeshPush;
 use super::{
-    Draw, PipelineKind, PlanePush, PlaneQuad, Push, Source, damage_scissors, floats, gpu_filter,
-    plane_uv,
+    Draw, PipelineKind, PlanePush, PlaneQuad, Push, Source, damage_scissors, gpu_filter, plane_uv,
 };
 use crate::backdrop::{BackdropKey, Drawable};
 use crate::ops::{DrawOp, Premultiplied, UserDraw, UserSecond, UserSurface};
@@ -35,8 +34,8 @@ pub(crate) enum UserPush {
 }
 
 impl UserPush {
-    /// The block's bytes (std430).
-    pub(super) fn bytes(&self) -> Vec<u8> {
+    /// Writes the block's bytes (std430).
+    pub(super) fn write_to(&self, out: &mut super::PushBytes) {
         match self {
             Self::Plane {
                 plane,
@@ -44,15 +43,15 @@ impl UserPush {
                 size,
                 p,
             } => {
-                let mut bytes = plane.bytes();
-                bytes.resize(160, 0);
-                bytes.extend(floats(&[tpsx.as_slice(), size, p].concat()));
-                bytes
+                plane.write_to(out);
+                out.pad_to(160);
+                out.push_f32s(tpsx);
+                out.push_f32s(size);
+                out.push_f32s(p);
             }
             Self::Mesh { mesh, p0 } => {
-                let mut bytes = mesh.bytes();
-                bytes.extend(floats(p0));
-                bytes
+                mesh.write_to(out);
+                out.push_f32s(p0);
             }
         }
     }

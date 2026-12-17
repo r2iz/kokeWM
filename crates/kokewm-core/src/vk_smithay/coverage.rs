@@ -90,44 +90,111 @@ pub(crate) fn check(
     contents: SceneContents,
 ) -> Result<EncodeDamage, IncompleteSceneRepair> {
     let scene = Rect::from_size(size);
-    let mut union: Vec<Rect<i32, Framebuffer>> = Vec::new();
-    for r in drawn.iter().filter_map(|r| r.intersection(&scene)) {
-        let mut new_parts = vec![r];
-        for old in &union {
-            new_parts = new_parts
-                .into_iter()
-                .flat_map(|part| subtract(part, old))
-                .collect();
+    let scene_area = i64::from(scene.width()) * i64::from(scene.height());
+    let mut clipped = Vec::with_capacity(drawn.len());
+    for r in drawn {
+        let Some(r) = r.intersection(&scene) else {
+            continue;
+        };
+        if r == scene {
+            return Ok(EncodeDamage::Full);
         }
-        union.extend(new_parts);
+        clipped.push(r);
     }
-    let area = |r: &Rect<i32, Framebuffer>| i64::from(r.width()) * i64::from(r.height());
-    let covered: i64 = union.iter().map(area).sum();
+    if clipped.is_empty() {
+        return match contents {
+            _ if scene_area == 0 => Ok(EncodeDamage::Full),
+            SceneContents::Known => Ok(EncodeDamage::Partial(Vec::new())),
+            SceneContents::Unknown => Err(IncompleteSceneRepair),
+        };
+    }
+    if clipped.len() == 1 {
+        return match contents {
+            SceneContents::Known => Ok(EncodeDamage::Partial(clipped)),
+            SceneContents::Unknown => Err(IncompleteSceneRepair),
+        };
+    }
+
+    // Horizontal-band sweep line with vertical coalescing (Pixman-style): produces a minimal
+    // set of pairwise-disjoint rectangles without quadratic fragmentation or per-pair heap
+    // allocations.
+    clipped.sort_unstable_by_key(Rect::top);
+    let mut ys = Vec::with_capacity(clipped.len() * 2);
+    for r in &clipped {
+        ys.push(r.top());
+        ys.push(r.bottom());
+    }
+    ys.sort_unstable();
+    ys.dedup();
+
+    let mut active: Vec<Rect<i32, Framebuffer>> = Vec::new();
+    let mut band_xs: Vec<(i32, i32)> = Vec::new();
+    let mut union: Vec<Rect<i32, Framebuffer>> = Vec::new();
+    let mut covered: i64 = 0;
+    let mut cursor = 0;
+    let mut prev_band_start = 0;
+    let mut prev_band_y1 = i32::MIN;
+
+    for band in ys.windows(2) {
+        let (y0, y1) = (band[0], band[1]);
+        active.retain(|r| r.bottom() > y0);
+        let before_len = active.len();
+        while cursor < clipped.len() && clipped[cursor].top() <= y0 {
+            if clipped[cursor].bottom() > y0 {
+                active.push(clipped[cursor]);
+            }
+            cursor += 1;
+        }
+        if active.is_empty() {
+            continue;
+        }
+        if active.len() != before_len {
+            active.sort_unstable_by_key(Rect::left);
+        }
+
+        band_xs.clear();
+        let mut cur_l = active[0].left();
+        let mut cur_r = active[0].right();
+        for r in &active[1..] {
+            if r.left() <= cur_r {
+                cur_r = cur_r.max(r.right());
+            } else {
+                band_xs.push((cur_l, cur_r));
+                cur_l = r.left();
+                cur_r = r.right();
+            }
+        }
+        band_xs.push((cur_l, cur_r));
+
+        let band_w: i64 = band_xs.iter().map(|&(l, r)| i64::from(r - l)).sum();
+        covered += i64::from(y1 - y0) * band_w;
+
+        let can_coalesce = prev_band_y1 == y0
+            && union.len() - prev_band_start == band_xs.len()
+            && union[prev_band_start..]
+                .iter()
+                .zip(&band_xs)
+                .all(|(r, &(l, rt))| r.left() == l && r.right() == rt);
+        if can_coalesce {
+            for r in &mut union[prev_band_start..] {
+                *r = Rect::from_edges(r.left(), r.top(), r.right(), y1)
+                    .expect("coalesced band keeps valid edges");
+            }
+        } else {
+            prev_band_start = union.len();
+            for &(l, rt) in &band_xs {
+                union
+                    .push(Rect::from_edges(l, y0, rt, y1).expect("sweep band has non-empty edges"));
+            }
+        }
+        prev_band_y1 = y1;
+    }
+
     match contents {
-        _ if covered == area(&scene) => Ok(EncodeDamage::Full),
+        _ if covered == scene_area => Ok(EncodeDamage::Full),
         SceneContents::Known => Ok(EncodeDamage::Partial(union)),
         SceneContents::Unknown => Err(IncompleteSceneRepair),
     }
-}
-
-/// The parts of `r` outside `cut`, as at most four disjoint rectangles.
-fn subtract(
-    r: Rect<i32, Framebuffer>,
-    cut: &Rect<i32, Framebuffer>,
-) -> Vec<Rect<i32, Framebuffer>> {
-    let Some(i) = r.intersection(cut) else {
-        return vec![r];
-    };
-    [
-        (r.left(), r.top(), r.right(), i.top()),
-        (r.left(), i.bottom(), r.right(), r.bottom()),
-        (r.left(), i.top(), i.left(), i.bottom()),
-        (i.right(), i.top(), r.right(), i.bottom()),
-    ]
-    .into_iter()
-    .filter_map(|(l, t, rt, b)| Rect::from_edges(l, t, rt, b).ok())
-    .filter(|part| !part.is_empty())
-    .collect()
 }
 
 #[cfg(test)]
@@ -214,6 +281,101 @@ mod tests {
         assert_eq!(
             check(&outside, scene(), SceneContents::Unknown),
             Err(IncompleteSceneRepair)
+        );
+    }
+
+    #[test]
+    fn overlapping_and_adjacent_rects_coalesce_into_minimal_disjoint_bands() {
+        // Horizontal and vertical touching rects forming one solid 12x6 rectangle must
+        // coalesce all the way down to 1 rectangle instead of fragmenting into slivers.
+        let tiled = [
+            rect(2, 1, 6, 4),
+            rect(6, 1, 10, 4),
+            rect(10, 1, 14, 4),
+            rect(2, 4, 8, 7),
+            rect(8, 4, 14, 7),
+            rect(4, 2, 12, 6),
+        ];
+        let encode = check(&tiled, scene(), SceneContents::Known).expect("known scene");
+        assert_eq!(encode, EncodeDamage::Partial(vec![rect(2, 1, 14, 7)]));
+
+        // Two separated columns stacked vertically coalesce into 2 rectangles, not 4.
+        let columns = [
+            rect(1, 1, 4, 5),
+            rect(10, 1, 15, 5),
+            rect(1, 5, 4, 9),
+            rect(10, 5, 15, 9),
+        ];
+        let encode = check(&columns, scene(), SceneContents::Known).expect("known scene");
+        assert_disjoint_union(encode.clone(), &columns);
+        let EncodeDamage::Partial(rects) = encode else {
+            unreachable!();
+        };
+        assert_eq!(rects.len(), 2, "identical bands coalesce vertically");
+    }
+
+    #[test]
+    fn many_overlapping_decoration_rects_stay_disjoint_and_bounded() {
+        // Simulates a busy frame with 200 overlapping decoration/shadow/text rects in 1920x1080:
+        // must produce pairwise-disjoint rects without quadratic sliver explosion.
+        let big = Size::new(1920, 1080).expect("valid 1080p size");
+        let mut drawn = Vec::with_capacity(200);
+        for i in 0..100 {
+            let x = 100 + i * 7;
+            let y = 80 + (i % 20) * 19;
+            drawn.push(rect(x, y, x + 220, y + 48));
+            drawn.push(rect(x + 12, y + 6, x + 180, y + 32));
+        }
+        let EncodeDamage::Partial(rects) =
+            check(&drawn, big, SceneContents::Known).expect("known scene")
+        else {
+            panic!("expected partial coverage");
+        };
+        assert!(!rects.is_empty());
+        // Verify pairwise disjointness and bounded output rect count.
+        for (i, a) in rects.iter().enumerate() {
+            assert!(!a.is_empty());
+            for b in &rects[i + 1..] {
+                assert!(
+                    a.intersection(b).is_none(),
+                    "output rects must be pairwise disjoint: {a:?} vs {b:?}"
+                );
+            }
+        }
+        assert!(
+            rects.len() <= drawn.len() * 2,
+            "coalesced band count should stay linear, got {}",
+            rects.len()
+        );
+
+        // Full-scene cover short-circuits immediately even with 200 extra overlapping rects.
+        drawn.push(rect(0, 0, 1920, 1080));
+        assert_eq!(
+            check(&drawn, big, SceneContents::Unknown),
+            Ok(EncodeDamage::Full)
+        );
+    }
+
+    #[test]
+    fn zero_area_scene_and_vertically_gapped_bands() {
+        // Zero-area scene has 0 pixels to repair and is always full.
+        let empty = Size::new(0, 0).expect("valid zero size");
+        for contents in [SceneContents::Known, SceneContents::Unknown] {
+            assert_eq!(check(&[], empty, contents), Ok(EncodeDamage::Full));
+            assert_eq!(
+                check(&[rect(0, 0, 10, 10)], empty, contents),
+                Ok(EncodeDamage::Full)
+            );
+        }
+
+        // Identical x-intervals separated by an empty vertical gap must NOT coalesce across the gap.
+        let gapped = [rect(2, 1, 10, 3), rect(2, 6, 10, 8)];
+        let encode = check(&gapped, scene(), SceneContents::Known).expect("known scene");
+        assert_disjoint_union(encode.clone(), &gapped);
+        assert_eq!(
+            encode,
+            EncodeDamage::Partial(vec![rect(2, 1, 10, 3), rect(2, 6, 10, 8)]),
+            "vertical coalescing must not bridge empty gaps"
         );
     }
 

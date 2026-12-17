@@ -48,6 +48,11 @@ impl CapturedToplevels {
         })
     }
 
+    /// Whether no toplevel is currently captured.
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.borrow().is_empty()
+    }
+
     /// Whether a capture of toplevel `id` lives.
     pub(super) fn captures(&self, id: ExportId) -> bool {
         self.0.borrow().contains_key(&id)

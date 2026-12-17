@@ -191,8 +191,13 @@ impl State {
     /// told (ADR-029 decision 19). Every loop iteration calls it before the clients are
     /// flushed (`State::refresh_published`).
     pub(super) fn tell_preferred_changes(&mut self) {
-        for info in std::mem::take(&mut self.color.told_information) {
-            end_information(&info);
+        if !self.color.told_information.is_empty() {
+            for info in std::mem::take(&mut self.color.told_information) {
+                end_information(&info);
+            }
+        }
+        if self.color.surfaces.is_empty() {
+            return;
         }
         for surface in self.color.surfaces.followed() {
             let preferred = self.preferred_of(&surface);

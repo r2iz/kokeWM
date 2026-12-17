@@ -163,6 +163,11 @@ impl<A> Default for Commits<A> {
 }
 
 impl<A> Commits<A> {
+    /// Whether any committed bundles are waiting to follow or settle.
+    pub(crate) fn has_bundles(&self) -> bool {
+        !self.bundles.is_empty()
+    }
+
     /// `by` asks to activate `workspace` at its next commit.
     pub(crate) fn activate(&mut self, by: impl Into<Committer>, workspace: GroupId) {
         self.activates.entry(by.into()).or_default().push(workspace);

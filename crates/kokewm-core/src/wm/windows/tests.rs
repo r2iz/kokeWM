@@ -1351,3 +1351,52 @@ fn a_window_placed_after_going_back_to_no_place_of_its_own_remembers_where_it_is
         Some(rect(300.0, 200.0, 100.0, 50.0))
     );
 }
+
+#[test]
+fn generation_bumps_on_window_and_group_mutations() {
+    let mut windows = Windows::default();
+    let g0 = windows.generation();
+    let a = mapped(&mut windows, "a", 10.0, 20.0);
+    let g1 = windows.generation();
+    assert_ne!(g0, g1);
+
+    // No-op fact or size update does not bump generation.
+    let facts = windows.facts(a).expect("facts").clone();
+    assert_eq!(windows.set_facts(a, facts), Ok(false));
+    assert_eq!(windows.generation(), g1);
+
+    // Title change bumps generation.
+    assert_eq!(
+        windows.set_facts(
+            a,
+            ClientFacts {
+                title: "updated".into(),
+                ..ClientFacts::default()
+            }
+        ),
+        Ok(true)
+    );
+    let g2 = windows.generation();
+    assert_ne!(g1, g2);
+
+    // Payload mutable access bumps generation (covers `entered` output updates).
+    assert!(windows.get_mut(a).is_some());
+    let g3 = windows.generation();
+    assert_ne!(g2, g3);
+
+    // Focus/apply and group declarations bump generation.
+    windows.apply(WmOp::Focus(Some(a))).expect("focus");
+    let g4 = windows.generation();
+    assert_ne!(g3, g4);
+
+    let (_, _) = grouped_desk(&mut windows);
+    let g5 = windows.generation();
+    assert_ne!(g4, g5);
+
+    // Unmap and remove bump generation.
+    windows.unmap(a).expect("unmap");
+    let g6 = windows.generation();
+    assert_ne!(g5, g6);
+    assert!(windows.remove(a).is_some());
+    assert_ne!(windows.generation(), g6);
+}

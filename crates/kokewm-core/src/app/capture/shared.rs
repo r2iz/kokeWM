@@ -36,6 +36,11 @@ pub(super) struct SharedWindows {
 }
 
 impl SharedWindows {
+    /// Whether no window is wearing or waiting to wear the Captured look.
+    pub(super) fn is_empty(&self) -> bool {
+        self.wearing.is_empty() && self.waiting.is_empty()
+    }
+
     /// Follows the shares live at `now` (each a window with its share's start): the windows
     /// whose look turns on (true) or off (false), in window order. Times that do not go
     /// forward are taken as they come.

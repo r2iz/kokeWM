@@ -447,6 +447,63 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     }
 }
 
+/// Builds a [`Snapshot`] from the TTY backend's configured heads, applied output settings,
+/// and per-head applied adaptive-sync state.
+fn build_heads_snapshot(
+    configured: &super::outputs::TtyHeads,
+    shown: &crate::output::configure::DesiredOutputs,
+    adaptive_sync: impl Fn(crate::output::configure::HeadId) -> bool,
+) -> Snapshot {
+    let heads = configured
+        .heads()
+        .iter()
+        .map(|head| HeadView {
+            id: head.id,
+            identity: head.identity.clone(),
+            physical_mm: configured.size_mm(head.id),
+            modes: head.modes.clone(),
+            preferred: configured.preferred(head.id).to_vec(),
+            shown: shown.get(head.id).filter(|o| o.enabled).map(|o| Shown {
+                mode: o.mode,
+                position: o.position,
+                scale: o.scale,
+                transform: o.transform,
+            }),
+            adaptive_sync: adaptive_sync(head.id),
+        })
+        .collect();
+    Snapshot::new(heads)
+}
+
+/// Allocation-free check whether [`build_heads_snapshot`] would equal `told`.
+fn heads_match(
+    configured: &super::outputs::TtyHeads,
+    shown: &crate::output::configure::DesiredOutputs,
+    adaptive_sync: impl Fn(crate::output::configure::HeadId) -> bool,
+    told: &Snapshot,
+) -> bool {
+    let configured_heads = configured.heads();
+    let prev = told.heads();
+    if configured_heads.len() != prev.len() {
+        return false;
+    }
+    configured_heads.iter().zip(prev).all(|(head, view)| {
+        let current_shown = shown.get(head.id).filter(|o| o.enabled).map(|o| Shown {
+            mode: o.mode,
+            position: o.position,
+            scale: o.scale,
+            transform: o.transform,
+        });
+        view.id == head.id
+            && view.identity == head.identity
+            && view.physical_mm == configured.size_mm(head.id)
+            && view.modes == head.modes
+            && view.preferred == configured.preferred(head.id)
+            && view.shown == current_shown
+            && view.adaptive_sync == adaptive_sync(head.id)
+    })
+}
+
 /// The heads as output-management clients are told them: each connected head with its
 /// facts and modes, as it is shown (enabled while driven; its mode, position, scale and
 /// transform as applied), its adaptive sync as its last flip applied it.
@@ -454,33 +511,233 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     ShowsHeads for TtyApp<C, K, V>
 {
     fn heads_snapshot(&mut self) -> Snapshot {
-        let heads = self
-            .configured
-            .heads()
-            .iter()
-            .map(|head| HeadView {
-                id: head.id,
-                identity: head.identity.clone(),
-                physical_mm: self.configured.size_mm(head.id),
-                modes: head.modes.clone(),
-                preferred: self.configured.preferred(head.id).to_vec(),
-                shown: self
-                    .shown
-                    .get(head.id)
-                    .filter(|o| o.enabled)
-                    .map(|o| Shown {
-                        mode: o.mode,
-                        position: o.position,
-                        scale: o.scale,
-                        transform: o.transform,
-                    }),
-                adaptive_sync: self
-                    .heads
-                    .get(head.id)
+        build_heads_snapshot(&self.configured, &self.shown, |id| {
+            self.heads
+                .get(id)
+                .and_then(|h| h.output.presenter().vrr().applied)
+                == Some(true)
+        })
+    }
+
+    fn heads_unchanged(&self, told: &Snapshot) -> bool {
+        heads_match(
+            &self.configured,
+            &self.shown,
+            |id| {
+                self.heads
+                    .get(id)
                     .and_then(|h| h.output.presenter().vrr().applied)
-                    == Some(true),
+                    == Some(true)
+            },
+            told,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use koke_geom::{Point, Scale120, Size, Transform};
+
+    use super::{build_heads_snapshot, heads_match};
+    use crate::app::shell::heads::{HeadView, Shown, Snapshot};
+    use crate::app::tty::outputs::{HeadFacts, TtyHeads};
+    use crate::backend::tty::output_choice::{ConnectorFacts, ModeFacts};
+    use crate::output::configure::{
+        DesiredColor, DesiredOutput, DesiredOutputs, HeadId, Mode, Power,
+    };
+
+    fn mode(w: i32, h: i32, refresh_mhz: u32) -> Mode {
+        Mode {
+            size: Size::new(w, h).expect("valid mode size"),
+            refresh_mhz,
+        }
+    }
+
+    fn sample_heads() -> (TtyHeads, DesiredOutputs, HeadId) {
+        let connector = ConnectorFacts {
+            id: 10,
+            name: "DP-1".into(),
+            connected: true,
+            modes: vec![
+                ModeFacts {
+                    width: 1920,
+                    height: 1080,
+                    refresh_mhz: 60_000,
+                    preferred: true,
+                },
+                ModeFacts {
+                    width: 1280,
+                    height: 720,
+                    refresh_mhz: 60_000,
+                    preferred: false,
+                },
+            ],
+            possible_crtcs: vec![1],
+            current_crtc: Some(1),
+            size_mm: (600, 340),
+        };
+        let facts = HeadFacts::read(connector, None);
+        let configured = TtyHeads::new(&[facts]);
+        let id = configured.heads()[0].id;
+        let mut shown = DesiredOutputs::default();
+        shown.set(
+            id,
+            DesiredOutput {
+                enabled: true,
+                mode: mode(1920, 1080, 60_000),
+                position: Point::new(0, 0),
+                scale: Scale120::ONE,
+                transform: Transform::Normal,
+                color: DesiredColor::Sdr,
+                power: Power::On,
+            },
+        );
+        (configured, shown, id)
+    }
+
+    #[test]
+    fn heads_match_detects_every_field_change() {
+        let (configured, shown, id) = sample_heads();
+        let baseline = build_heads_snapshot(&configured, &shown, |_| true);
+        assert!(heads_match(&configured, &shown, |_| true, &baseline));
+
+        // Length mismatch (empty snapshot or extra head).
+        assert!(!heads_match(
+            &configured,
+            &shown,
+            |_| true,
+            &Snapshot::default()
+        ));
+
+        fn mutated(baseline: &Snapshot, edit: impl FnOnce(&mut HeadView)) -> Snapshot {
+            let mut heads = baseline.heads().to_vec();
+            edit(&mut heads[0]);
+            Snapshot::new(heads)
+        }
+
+        // HeadId
+        assert!(!heads_match(
+            &configured,
+            &shown,
+            |_| true,
+            &mutated(&baseline, |v| v.id = HeadId(id.0 + 1))
+        ));
+        // HeadIdentity
+        assert!(!heads_match(
+            &configured,
+            &shown,
+            |_| true,
+            &mutated(&baseline, |v| v.identity.connector = "HDMI-A-1".into())
+        ));
+        // physical_mm
+        assert!(!heads_match(
+            &configured,
+            &shown,
+            |_| true,
+            &mutated(&baseline, |v| v.physical_mm = (500, 300))
+        ));
+        // modes
+        assert!(!heads_match(
+            &configured,
+            &shown,
+            |_| true,
+            &mutated(&baseline, |v| {
+                v.modes.pop();
             })
-            .collect();
-        Snapshot::new(heads)
+        ));
+        // preferred
+        assert!(!heads_match(
+            &configured,
+            &shown,
+            |_| true,
+            &mutated(&baseline, |v| v.preferred.clear())
+        ));
+        // shown: None vs Some
+        assert!(!heads_match(
+            &configured,
+            &shown,
+            |_| true,
+            &mutated(&baseline, |v| v.shown = None)
+        ));
+        // shown.mode
+        assert!(!heads_match(
+            &configured,
+            &shown,
+            |_| true,
+            &mutated(&baseline, |v| {
+                v.shown.as_mut().expect("shown").mode = mode(1280, 720, 60_000);
+            })
+        ));
+        // shown.position
+        assert!(!heads_match(
+            &configured,
+            &shown,
+            |_| true,
+            &mutated(&baseline, |v| {
+                v.shown.as_mut().expect("shown").position = Point::new(100, 0);
+            })
+        ));
+        // shown.scale
+        assert!(!heads_match(
+            &configured,
+            &shown,
+            |_| true,
+            &mutated(&baseline, |v| {
+                v.shown.as_mut().expect("shown").scale = Scale120::from_wire(180).expect("1.5");
+            })
+        ));
+        // shown.transform
+        assert!(!heads_match(
+            &configured,
+            &shown,
+            |_| true,
+            &mutated(&baseline, |v| {
+                v.shown.as_mut().expect("shown").transform = Transform::_90;
+            })
+        ));
+        // adaptive_sync
+        assert!(!heads_match(
+            &configured,
+            &shown,
+            |_| true,
+            &mutated(&baseline, |v| v.adaptive_sync = false)
+        ));
+        assert!(!heads_match(&configured, &shown, |_| false, &baseline));
+
+        // Disabled output compares against `shown: None`.
+        let mut disabled = shown;
+        disabled.set(
+            id,
+            DesiredOutput {
+                enabled: false,
+                mode: mode(1920, 1080, 60_000),
+                position: Point::new(0, 0),
+                scale: Scale120::ONE,
+                transform: Transform::Normal,
+                color: DesiredColor::Sdr,
+                power: Power::On,
+            },
+        );
+        assert!(!heads_match(&configured, &disabled, |_| true, &baseline));
+        let disabled_snap = Snapshot::new(vec![HeadView {
+            shown: None,
+            ..baseline.heads()[0].clone()
+        }]);
+        assert!(heads_match(
+            &configured,
+            &disabled,
+            |_| true,
+            &disabled_snap
+        ));
+        // Unused Shown import sanity check (also verifies Shown equality).
+        assert_eq!(
+            baseline.heads()[0].shown,
+            Some(Shown {
+                mode: mode(1920, 1080, 60_000),
+                position: Point::new(0, 0),
+                scale: Scale120::ONE,
+                transform: Transform::Normal,
+            })
+        );
     }
 }

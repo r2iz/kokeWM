@@ -117,6 +117,42 @@ impl WindowRecord {
     }
 }
 
+/// Up to two drawn rectangles of a window (its frame with shadow reach, and its surface tree
+/// bounds) stored inline to avoid per-window heap allocations on every loop iteration and frame.
+#[derive(Copy, Clone, Debug)]
+struct DrawnParts {
+    rects: [Rect<f64, GlobalLogical>; 2],
+    len: usize,
+}
+
+impl DrawnParts {
+    fn from_pair(
+        first: Option<Rect<f64, GlobalLogical>>,
+        second: Option<Rect<f64, GlobalLogical>>,
+    ) -> Self {
+        let zero = Rect::from_size(Size::new(0.0, 0.0).expect("a zero size is valid"));
+        let mut rects = [zero; 2];
+        let mut len = 0;
+        if let Some(r) = first {
+            rects[len] = r;
+            len += 1;
+        }
+        if let Some(r) = second {
+            rects[len] = r;
+            len += 1;
+        }
+        Self { rects, len }
+    }
+}
+
+impl std::ops::Deref for DrawnParts {
+    type Target = [Rect<f64, GlobalLogical>];
+
+    fn deref(&self) -> &[Rect<f64, GlobalLogical>] {
+        &self.rects[..self.len]
+    }
+}
+
 impl State {
     pub(super) fn register_toplevel(&mut self, toplevel: ToplevelSurface) {
         self.windows.insert(WindowRecord {
@@ -697,6 +733,9 @@ impl State {
     /// The fullscreen windows in front of every other window drawn in `area` (an output's),
     /// front to back: they are drawn above the top layer (m2-plan 3.16).
     pub(super) fn front_fullscreen(&self, area: &Rect<f64, GlobalLogical>) -> Vec<WindowId> {
+        if !self.any_shown_fullscreen() {
+            return Vec::new();
+        }
         self.windows
             .shown()
             .filter(|&(id, record, frame)| {
@@ -707,6 +746,29 @@ impl State {
             .take_while(|&(id, _, _)| self.windows.mode(id) == Some(WindowMode::Fullscreen))
             .map(|(id, _, _)| id)
             .collect()
+    }
+
+    /// Whether any fullscreen window is in front of every other window drawn in `area`.
+    pub(super) fn has_front_fullscreen(&self, area: &Rect<f64, GlobalLogical>) -> bool {
+        if !self.any_shown_fullscreen() {
+            return false;
+        }
+        self.windows
+            .shown()
+            .find(|&(id, record, frame)| {
+                self.drawn_at(id, &record.window, frame)
+                    .iter()
+                    .any(|r| r.intersects(area))
+            })
+            .is_some_and(|(id, _, _)| self.windows.mode(id) == Some(WindowMode::Fullscreen))
+    }
+
+    /// Fast O(W) check for whether any shown window is currently fullscreen, avoiding
+    /// `window.bbox_with_popups()` walks on every loop iteration and hit-test when none is.
+    pub(super) fn any_shown_fullscreen(&self) -> bool {
+        self.windows
+            .shown()
+            .any(|(id, _, _)| self.windows.mode(id) == Some(WindowMode::Fullscreen))
     }
 
     /// What `at` is on among the fullscreen windows in front on the output there (see
@@ -752,7 +814,7 @@ impl State {
         id: WindowId,
         window: &Window,
         frame: Point<f64, GlobalLogical>,
-    ) -> Vec<Rect<f64, GlobalLogical>> {
+    ) -> DrawnParts {
         let tree = surface_tree_origin(window, self.geometry_corner(window, frame));
         let bbox = window.bbox_with_popups();
         let surfaces = Size::new(f64::from(bbox.size.w), f64::from(bbox.size.h))
@@ -769,7 +831,7 @@ impl State {
             .windows
             .rect(id)
             .map(|rect| rect.grown(reach).unwrap_or(rect));
-        frame.into_iter().chain(surfaces).collect()
+        DrawnParts::from_pair(frame, surfaces)
     }
 
     /// Follows a change of the outputs (one added, removed, or with a new frame): every

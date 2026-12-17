@@ -724,6 +724,9 @@ impl State {
     /// look turns on (true) or off (false) now, each turn an INFO line by the window's id and
     /// the count alone.
     pub(super) fn follow_shared_windows(&mut self) -> Vec<(WindowId, bool)> {
+        if self.capture.captured.is_empty() && self.capture.shared.is_empty() {
+            return Vec::new();
+        }
         let shares = self.window_shares();
         let now = self.clock.now();
         let mut turned = self.capture.shared.follow(now, shares);
@@ -753,6 +756,9 @@ impl State {
     /// share's scale, once each, in order: each toplevel captured is looked at once at each
     /// scale its captures were fixed at (`captured`), not once a capture.
     pub(crate) fn frame_shares(&self) -> Vec<(WindowId, Scale120)> {
+        if self.capture.captured.is_empty() {
+            return Vec::new();
+        }
         let mut shares = BTreeSet::new();
         for (id, scale) in self.capture.captured.shares() {
             let key = SourceKey::Toplevel(id);
@@ -825,6 +831,9 @@ impl State {
     /// sampled now draw their next frame whatever changed (an image-copy session's next frame
     /// it asks for, a cast's next frame due); the other captures are not told.
     pub(super) fn follow_frame_motion(&mut self, now: MonoTime, moving: &[WindowId]) {
+        if moving.is_empty() && self.capture.motion.is_empty() {
+            return;
+        }
         let moving: Vec<(WindowId, Duration)> = (moving.iter())
             .map(|&window| {
                 let every = self.capture_interval(window);
@@ -854,6 +863,11 @@ impl State {
     /// its second afresh (judgment-log 144.5).
     pub(super) fn forget_shared_window(&mut self, id: WindowId) {
         self.capture.shared.forget(id);
+    }
+
+    /// Whether any cursor capture sessions currently exist.
+    pub(super) fn has_cursor_sessions(&self) -> bool {
+        !self.capture.cursor_sessions.is_empty()
     }
 
     /// The scales the cursor's own image is drawn at for the cursor sessions now (the

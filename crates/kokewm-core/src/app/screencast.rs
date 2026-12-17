@@ -665,6 +665,11 @@ impl State {
     /// The scales the casts that tell the cursor draw its image at (their own, else their
     /// sources'): the policy's pictures are kept at them too under `[capture] policy_cursor
     /// = "image"` (judgment-log 140).
+    /// Whether any active screen casts report cursor scales.
+    pub(super) fn has_cast_cursor_scales(&self) -> bool {
+        self.screencast.casts.iter().any(|c| c.sink.tells_cursor())
+    }
+
     pub(super) fn cast_cursor_scales(&self) -> Vec<Scale120> {
         self.screencast
             .casts

@@ -162,8 +162,9 @@ impl DecodePush {
         let mut out = [0u8; Self::SIZE];
         let words = self
             .rows
-            .concat()
-            .into_iter()
+            .iter()
+            .flatten()
+            .copied()
             .map(f32::to_bits)
             .chain([self.tf, self.alpha, self.yuv, self.flags].map(|v| v as u32))
             .chain(self.levels.map(f32::to_bits))

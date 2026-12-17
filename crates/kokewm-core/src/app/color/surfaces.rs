@@ -352,6 +352,11 @@ pub(crate) struct Surfaces {
 }
 
 impl Surfaces {
+    /// Whether any surface currently has feedback objects.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.followed.is_empty()
+    }
+
     /// `feedback` of `surface` was made while `preferred` is its preferred description.
     pub(crate) fn feedback_created(
         &mut self,

@@ -1000,14 +1000,17 @@ impl State {
             self.send_decoration_configure(id);
         }
         // An emergency frame the draw path let go of (its outputs went) goes to it again.
-        let unpainted: Vec<WindowId> = self
-            .windows
-            .iter()
-            .map(|(id, _)| id)
-            .filter(|id| {
-                self.ui.emergency.revision(*id).is_some() && self.ui_paint.insets(*id).is_none()
-            })
-            .collect();
+        let unpainted: Vec<WindowId> = if self.ui.emergency.is_empty() {
+            Vec::new()
+        } else {
+            self.windows
+                .iter()
+                .map(|(id, _)| id)
+                .filter(|id| {
+                    self.ui.emergency.revision(*id).is_some() && self.ui_paint.insets(*id).is_none()
+                })
+                .collect()
+        };
         let mut changed = published;
         for id in laid.into_iter().chain(unpainted) {
             if !changed.contains(&id) {
@@ -1267,19 +1270,38 @@ impl State {
         }
     }
 
-    /// The windows the decorations know, with their toplevels.
-    fn decorated_toplevels(&self) -> Vec<(WindowId, ToplevelSurface)> {
-        self.windows
-            .iter()
-            .filter(|(id, _)| self.ui.windows.shown(*id).is_some())
-            .filter_map(|(id, record)| Some((id, record.window().toplevel()?.clone())))
-            .collect()
-    }
-
     /// Tells the decorations of every window's configure sent since they were told last.
     fn follow_sent_configures(&mut self) {
-        for (id, toplevel) in self.decorated_toplevels() {
-            self.follow_sent_configure(id, &toplevel);
+        let mut changed = Vec::new();
+        for (id, record) in self.windows.iter() {
+            if self.ui.windows.shown(id).is_none() {
+                continue;
+            }
+            let Some(toplevel) = record.window().toplevel() else {
+                continue;
+            };
+            let Some(sent) = newest_configure(toplevel) else {
+                continue;
+            };
+            if self
+                .ui
+                .told
+                .get(&id)
+                .is_some_and(|told| told.serial >= sent.serial)
+            {
+                continue;
+            }
+            changed.push((id, sent));
+        }
+        for (id, sent) in changed {
+            let before = self.ui.told.insert(id, Told::of(&sent));
+            // A configure of the same states and mode (the focus's `activated`, a size alone)
+            // is no configure of the window's own states: the revision does not wait for it.
+            if before.is_some_and(|told| told.asks_as(&sent)) {
+                continue;
+            }
+            let now = self.clock.now();
+            self.ui.windows.configure(id, sent, now);
         }
     }
 
@@ -1304,18 +1326,22 @@ impl State {
 
     /// The moves and resizes going on, as the bindings read them.
     fn follow_interactions(&mut self, now: MonoTime) {
-        for id in self.ui.moving.clone() {
-            if let Some(rect) = self.windows.rect(id) {
-                self.ui
-                    .play
-                    .dragged(id, Some([rect.left(), rect.top()]), now);
+        if !self.ui.moving.is_empty() {
+            for id in self.ui.moving.clone() {
+                if let Some(rect) = self.windows.rect(id) {
+                    self.ui
+                        .play
+                        .dragged(id, Some([rect.left(), rect.top()]), now);
+                }
             }
         }
-        for id in self.ui.resizing.clone() {
-            if let Some(rect) = self.windows.rect(id) {
-                self.ui
-                    .play
-                    .resized(id, Some([rect.width(), rect.height()]), now);
+        if !self.ui.resizing.is_empty() {
+            for id in self.ui.resizing.clone() {
+                if let Some(rect) = self.windows.rect(id) {
+                    self.ui
+                        .play
+                        .resized(id, Some([rect.width(), rect.height()]), now);
+                }
             }
         }
     }
