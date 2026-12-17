@@ -400,6 +400,7 @@ fn the_encode_block_keeps_its_layout() {
             (0, "float"),
             (4, "uint"),
             (8, "float"),
+            (12, "uint"), // Dither maximum occupies the former padding word.
             (16, "vec4[3]"),
             (64, "ivec2"),
             (72, "uint"),

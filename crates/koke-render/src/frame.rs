@@ -128,6 +128,11 @@ impl FrameRecorder<'_> {
         self.warp = Some(warp);
     }
 
+    /// Dither RGB at final scanout quantization. Captures retain their own encode.
+    pub fn dither_scanout(&mut self, enabled: bool) {
+        self.list.blue_noise = enabled;
+    }
+
     /// Adds an operation to the frame.
     pub fn record(&mut self, op: DrawOp<Texture>) {
         self.list.record(op);

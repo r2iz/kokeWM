@@ -78,6 +78,8 @@ mod security_context;
 mod shortcuts;
 mod syncobj;
 mod taskbar;
+#[cfg(test)]
+mod tearing_control;
 mod text_input;
 mod timing;
 mod toplevel_list;
@@ -470,6 +472,8 @@ struct Events {
     timing: timing::Timing,
     /// What the surfaces say they show.
     content_types: content_type::ContentTypes,
+    #[cfg(test)]
+    tearing: Option<tearing_control::Manager>,
     /// What the surfaces multiply their alpha by.
     alpha_modifiers: alpha_modifier::AlphaModifiers,
     /// The color managers and image descriptions, and what they were told.
@@ -2302,6 +2306,10 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "wp_alpha_modifier_v1" => {
                 events.alpha_modifiers.manager = Some(registry.bind(name, 1, qh, ()));
+            }
+            #[cfg(test)]
+            "wp_tearing_control_manager_v1" => {
+                events.tearing = Some(registry.bind(name, 1, qh, ()))
             }
             "wp_content_type_manager_v1" => {
                 events.content_types.manager = Some(registry.bind(name, 1, qh, ()));

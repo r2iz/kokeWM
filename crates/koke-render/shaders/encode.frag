@@ -26,6 +26,7 @@ layout(push_constant) uniform Encode {
     float opaque;  // 1 for X-format targets, 0 otherwise
     uint pq;       // the encode: SDR, PQ or TONE_MAPPED
     float scale;   // PQ: reference white / 10000 cd/m²
+    uint max_code; // 0 disables dithering, otherwise the scanout RGB maximum
     vec4 rows[3];  // PQ: the rows of the matrix from linear BT.709 to the output primaries;
                    // TONE_MAPPED: the adaptation's block in the first (Lt, k, flags, 0)
     ivec2 origin;  // the target's pixel that the image's texel (0, 0) shows
@@ -64,6 +65,7 @@ vec2 warped(vec2 p) {
 layout(set = 0, binding = 0) uniform sampler2D image;
 
 #include "tonemap.glsl"
+#include "blue_noise.glsl"
 
 layout(location = 0) out vec4 o;
 
@@ -77,6 +79,18 @@ const float C3 = 2392.0 / 4096.0 * 32.0;
 vec3 pq_encode(vec3 linear) {
     vec3 ym = pow(clamp(linear, 0.0, 1.0), vec3(M1));
     return pow((C1 + C2 * ym) / (1.0 + C3 * ym), vec3(M2));
+}
+
+vec3 quantize_output(vec3 rgb) {
+    if (pc.max_code == 0u) {
+        return rgb;
+    }
+    uvec2 pixel = uvec2(gl_FragCoord.xy) & 15u;
+    uint word = blue_noise[pixel.y * 4u + pixel.x / 4u];
+    uint rank = (word >> ((pixel.x % 4u) * 8u)) & 255u;
+    float threshold = (float(rank) + 0.5) / 256.0;
+    float limit = float(pc.max_code);
+    return clamp(floor(rgb * limit + threshold), 0.0, limit) / limit;
 }
 
 void main() {
@@ -93,7 +107,7 @@ void main() {
     if (pc.pq == SDR) {
         c = mix(c, vec4(0.0), isnan(c));
         c = clamp(c, 0.0, 1.0);
-        o = vec4(c.rgb, mix(c.a, 1.0, pc.opaque));
+        o = vec4(quantize_output(c.rgb), mix(c.a, 1.0, pc.opaque));
         return;
     }
     if (pc.pq == TONE_MAPPED) {
@@ -109,5 +123,5 @@ void main() {
     vec3 out_linear = vec3(dot(pc.rows[0].xyz, linear), dot(pc.rows[1].xyz, linear),
                            dot(pc.rows[2].xyz, linear));
     float a = clamp(isnan(c.a) ? 0.0 : c.a, 0.0, 1.0);
-    o = vec4(pq_encode(out_linear * pc.scale), mix(a, 1.0, pc.opaque));
+    o = vec4(quantize_output(pq_encode(out_linear * pc.scale)), mix(a, 1.0, pc.opaque));
 }

@@ -308,6 +308,25 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
     }
 
+    /// The settled color after a fallback or automatic restoration. Only a color switch
+    /// can roll back asynchronously. A modeset makes a new head and settles in configure.
+    fn color_to_keep(&self, head: HeadId) -> Option<DesiredColor> {
+        let h = self.heads.get(head)?;
+        if h.hdr.held() {
+            return None;
+        }
+        let sdr = h.hdr.desired() == h.hdr.colors().sdr();
+        if sdr && self.shown.get(head)?.color != DesiredColor::Sdr {
+            return Some(DesiredColor::Sdr);
+        }
+        let previous = self.wishes.restoring_from(&self.identity_of(head)?)?;
+        Some(if sdr {
+            DesiredColor::Sdr
+        } else {
+            DesiredColor::Hdr(previous)
+        })
+    }
+
     /// What the app would want and show once it took the colors the heads' HDR drivers show
     /// ([`Self::follow_driven_colors`]), without taking them: `kokectl output test` tests
     /// from there, as a change would (cp-m5a-4-review G2-3).
@@ -318,20 +337,19 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             shown: self.shown.clone(),
         };
         let mut kept = false;
-        for (head, h) in self.heads.iter() {
+        for (head, _) in self.heads.iter() {
             let Some(mut shown) = driven.shown.get(head).copied() else {
                 continue;
             };
-            if shown.color == DesiredColor::Sdr
-                || h.hdr.held()
-                || h.hdr.desired() != h.hdr.colors().sdr()
-            {
+            let Some(color) = self.color_to_keep(head) else {
                 continue;
-            }
-            shown.color = DesiredColor::Sdr;
+            };
+            shown.color = color;
             driven.shown.set(head, shown);
             if let Some(identity) = self.identity_of(head) {
-                driven.wishes = driven.wishes.kept_color(&identity, false);
+                driven.wishes = driven
+                    .wishes
+                    .kept_color(&identity, matches!(color, DesiredColor::Hdr(_)));
                 kept = true;
             }
         }
@@ -374,6 +392,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// asks for what the heads cannot be driven as, leaves the outputs as they are (a WARN);
     /// while the session is paused, the activation configures the heads.
     pub(super) fn reload_outputs(&mut self) {
+        self.auto_hdr.reset_timers();
         let wishes = match self.wishes.reloaded() {
             Ok(Some(wishes)) => wishes,
             Ok(None) => return,
@@ -406,7 +425,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// VRR its head's policy would want then into the TEST and the head's first modeset, as an
     /// output-management change does (`vrr_asks_of`; J-4050). Returns the color and power
     /// steps the backend refused (see [`Self::unwish_refused`]).
-    fn want(
+    pub(super) fn want(
         &mut self,
         wishes: OutputWishes,
     ) -> Result<Vec<RefusedOutputStep>, ConfigureOutputsError> {
@@ -628,15 +647,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let Some(shown) = self.shown.get(head) else {
             return DesiredColor::Sdr;
         };
-        let fell_back = self
-            .heads
-            .get(head)
-            .is_some_and(|h| !h.hdr.held() && h.hdr.desired() == h.hdr.colors().sdr());
-        if fell_back {
-            DesiredColor::Sdr
-        } else {
-            shown.color
-        }
+        self.color_to_keep(head).unwrap_or(shown.color)
     }
 
     fn allow_gpu_lost(&self) -> bool {

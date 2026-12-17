@@ -120,6 +120,8 @@ struct Entry {
     position: Option<[i32; 2]>,
     transform: Option<String>,
     hdr: Option<bool>,
+    auto_hdr: Option<bool>,
+    blue_noise: Option<bool>,
     sdr_white: Option<f64>,
     peak: Option<f64>,
     min: Option<f64>,
@@ -182,6 +184,8 @@ impl Entry {
                 .map_err(EntryProblem::Scale)?,
             transform: self.transform.map(transform).transpose()?,
             hdr: self.hdr,
+            auto_hdr: self.auto_hdr,
+            blue_noise: self.blue_noise,
             sdr_white: self.sdr_white.map(sdr_white).transpose()?,
             peak: self
                 .peak
@@ -416,6 +420,8 @@ fn running(heads: &[Head], desired: &DesiredOutputs) -> Profiles {
                 scale: Some(output.scale),
                 transform: (output.transform != Transform::Normal).then_some(output.transform),
                 hdr: Some(hdr),
+                auto_hdr: None,
+                blue_noise: None,
                 sdr_white: overrides.reference_white,
                 peak: overrides.peak,
                 min: overrides.min,
@@ -474,6 +480,12 @@ fn render(profiles: &Profiles) -> String {
                 .find(|(_, known)| *known == transform)
                 .expect("every transform has a name");
             text.push_str(&format!("transform = \"{name}\"\n"));
+        }
+        if let Some(noise) = settings.blue_noise {
+            text.push_str(&format!("blue_noise = {noise}\n"));
+        }
+        if let Some(auto) = settings.auto_hdr {
+            text.push_str(&format!("auto_hdr = {auto}\n"));
         }
         if let Some(hdr) = settings.hdr {
             text.push_str(&format!("hdr = {hdr}\n"));

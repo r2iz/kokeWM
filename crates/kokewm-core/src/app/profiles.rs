@@ -146,6 +146,8 @@ pub(crate) struct OutputSettings {
     pub(crate) scale: Option<Scale120>,
     pub(crate) transform: Option<Transform>,
     pub(crate) hdr: Option<bool>,
+    pub(crate) auto_hdr: Option<bool>,
+    pub(crate) blue_noise: Option<bool>,
     /// SDR white in HDR; kept, and unused, while the output is SDR.
     pub(crate) sdr_white: Option<Nits>,
     /// The display's peak luminance in HDR, over its EDID's; kept, and unused, while the
@@ -169,6 +171,8 @@ impl OutputSettings {
             scale: self.scale.or(below.scale),
             transform: self.transform.or(below.transform),
             hdr: self.hdr.or(below.hdr),
+            auto_hdr: self.auto_hdr.or(below.auto_hdr),
+            blue_noise: self.blue_noise.or(below.blue_noise),
             sdr_white: self.sdr_white.or(below.sdr_white),
             peak: self.peak.or(below.peak),
             min: self.min.or(below.min),

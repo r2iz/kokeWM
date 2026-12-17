@@ -305,3 +305,28 @@ impl ColorManagementHandler for State {
         self.color.told_information.push(info);
     }
 }
+
+impl State {
+    /// The focused, frontmost fullscreen owner showing a committed HDR root buffer.
+    pub(crate) fn fullscreen_hdr_owner(&self, id: OutputId) -> Option<crate::wm::WindowId> {
+        let output = self.outputs.get(id)?;
+        let owner = self.windows.focus()?;
+        if !output.powered
+            || !output.lit
+            || self.session_locked()
+            || self
+                .overview_shown()
+                .is_some_and(|(_, output)| output == id)
+            || self.windows.output_of(owner) != Some(id)
+            || self
+                .front_fullscreen(&output.frame.logical_rect().to_f64())
+                .first()
+                != Some(&owner)
+        {
+            return None;
+        }
+        let root = self.windows.get(owner)?.window().toplevel()?.wl_surface();
+        let plan = smithay::wayland::compositor::with_states(root, surfaces::plan_in)?;
+        (plan.decode?.headroom() > 1.0).then_some(owner)
+    }
+}

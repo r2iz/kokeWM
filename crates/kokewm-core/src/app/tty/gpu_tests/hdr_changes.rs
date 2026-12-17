@@ -37,6 +37,7 @@ use crate::testkit::tty_journal::TtyEntry;
 
 const DP2: HeadId = HeadId(521);
 
+mod automatic;
 mod plans;
 
 /// `outputs.toml`: HDMI-A-2 off; DP-2 (by its EDID's make and model) at the origin with an

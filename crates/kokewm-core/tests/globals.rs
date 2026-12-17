@@ -25,6 +25,7 @@ fn globals_satisfy_foot_and_gtk4_requirements() -> TestResult {
         ("zwp_linux_dmabuf_v1", 4),
         ("wp_fractional_scale_manager_v1", 1),
         ("wp_viewporter", 1),
+        ("wp_tearing_control_manager_v1", 1),
     ] {
         let version = client
             .global_version(interface)
@@ -71,4 +72,29 @@ fn dmabuf_feedback_has_no_scanout_tranche_and_has_xrgb8888() -> TestResult {
         "{feedback:?}"
     );
     Ok(())
+}
+
+#[test]
+fn tearing_control_v1_request_inventory_matches_the_dispatchers() {
+    use smithay::reexports::wayland_server::Resource;
+    use wayland_protocols::wp::tearing_control::v1::server::{
+        wp_tearing_control_manager_v1::WpTearingControlManagerV1,
+        wp_tearing_control_v1::WpTearingControlV1,
+    };
+
+    for (interface, requests) in [
+        (
+            WpTearingControlManagerV1::interface(),
+            ["destroy", "get_tearing_control"],
+        ),
+        (
+            WpTearingControlV1::interface(),
+            ["set_presentation_hint", "destroy"],
+        ),
+    ] {
+        assert_eq!(interface.version, 1);
+        assert!(interface.events.is_empty());
+        let names: Vec<_> = interface.requests.iter().map(|r| r.name).collect();
+        assert_eq!(names, requests, "{}", interface.name);
+    }
 }

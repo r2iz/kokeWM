@@ -29,6 +29,7 @@ pub(crate) struct OutputScene {
     backdrops: Backdrops,
     history: SceneHistory,
     encode: EncodePlan,
+    blue_noise: bool,
     /// What each frame changed, for the captures (ADR-010 decision 9).
     changes: CaptureHistory,
     /// The captures the next frame carries (`CaptureView::ride`).
@@ -48,11 +49,20 @@ impl OutputScene {
             backdrops: Backdrops::new(),
             history: SceneHistory::new(),
             encode: OutputColor::Sdr.encode_plan(),
+            blue_noise: false,
             changes: CaptureHistory::new(),
             riding: Vec::new(),
             cursor: None,
             warp: None,
         }
+    }
+
+    pub(crate) fn blue_noise(&self) -> bool {
+        self.blue_noise
+    }
+
+    pub(crate) fn set_blue_noise(&mut self, enabled: bool) -> bool {
+        std::mem::replace(&mut self.blue_noise, enabled) != enabled
     }
 
     /// The next frame shows the scene through `warp` (`None`: as it is).

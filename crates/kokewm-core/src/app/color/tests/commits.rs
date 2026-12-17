@@ -324,3 +324,35 @@ fn each_plan_has_the_decode_of_its_pair() {
     let plan = surface_color_plan(&server).expect("a plan");
     assert!(plan.decode.is_none(), "no buffer: nothing to decode");
 }
+
+#[test]
+fn auto_hdr_requires_the_foreground_fullscreen_buffers_applied_decode() {
+    let (mut f, mut c, manager, top, surface) = colored();
+    let output = f.output_ids()[0];
+    let (hdr, _) = ready(&mut f, &mut c, manager, true);
+    c.set_fullscreen(top).unwrap();
+    f.roundtrip(&mut c).unwrap();
+    c.set_surface_description(surface, hdr, PERCEPTUAL).unwrap();
+    f.roundtrip(&mut c).unwrap();
+    assert_eq!(f.state().fullscreen_hdr_owner(output), None);
+    c.commit(top).unwrap();
+    f.roundtrip(&mut c).unwrap();
+    assert!(f.state().fullscreen_hdr_owner(output).is_some());
+    c.unset_surface_description(surface).unwrap();
+    f.roundtrip(&mut c).unwrap();
+    assert!(f.state().fullscreen_hdr_owner(output).is_some());
+    c.commit(top).unwrap();
+    f.roundtrip(&mut c).unwrap();
+    assert_eq!(f.state().fullscreen_hdr_owner(output), None);
+    c.set_surface_description(surface, hdr, PERCEPTUAL).unwrap();
+    c.commit(top).unwrap();
+    f.roundtrip(&mut c).unwrap();
+    assert!(f.state().fullscreen_hdr_owner(output).is_some());
+    let other = f.map_toplevel(&mut c).unwrap();
+    assert_eq!(f.state().fullscreen_hdr_owner(output), None);
+    c.destroy_toplevel(other).unwrap();
+    f.roundtrip(&mut c).unwrap();
+    c.unset_fullscreen(top).unwrap();
+    f.roundtrip(&mut c).unwrap();
+    assert_eq!(f.state().fullscreen_hdr_owner(output), None);
+}

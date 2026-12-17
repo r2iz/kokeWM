@@ -846,3 +846,81 @@ fn a_refused_wake_is_the_timeouts_again() {
         Power::On
     );
 }
+
+#[test]
+fn auto_hdr_is_transient_per_monitor_and_yields_to_manual_requests() {
+    let dir = scratch();
+    let mut heads = heads();
+    let mode = Mode {
+        refresh_mhz: 120_000,
+        ..heads[0].modes[0]
+    };
+    heads[0].modes.insert(0, mode);
+    let id = &heads[0].identity;
+    let wishes = started(dir.path());
+    assert!(!wishes.allows_auto_hdr(id));
+    fs::write(
+        dir.path().join("outputs.toml"),
+        OUTPUTS_TOML.replace(
+            "hdr = false",
+            "hdr = false\nauto_hdr = true\nhdr_mode = \"3840x2160@60\"",
+        ),
+    )
+    .unwrap();
+    let wishes = wishes.reloaded().unwrap().unwrap();
+    assert!(wishes.allows_auto_hdr(id));
+    assert!(!wishes.allows_auto_hdr(&heads[1].identity));
+    assert!(!wishes.changed(id, hdr(false)).allows_auto_hdr(id));
+    let active = wishes.request_auto_hdr(id);
+    assert!(active.owns_hdr(id));
+    let DesiredColor::Hdr(overrides) = wanted(&active, &heads, DP2).color else {
+        panic!("automatic HDR was asked");
+    };
+    assert_eq!(wanted(&active, &heads, DP2).mode.refresh_mhz, 60_000);
+    assert_eq!(wanted(&active, &heads, DP4).color, DesiredColor::Sdr);
+    let exiting = active.restore_sdr(id, overrides);
+    assert_eq!(wanted(&exiting, &heads, DP2).mode, mode);
+    for on in [true, false] {
+        let manual = active.changed(id, hdr(on));
+        assert!(!manual.owns_hdr(id));
+        assert!(!manual.allows_auto_hdr(id));
+        assert_eq!(
+            matches!(wanted(&manual, &heads, DP2).color, DesiredColor::Hdr(_)),
+            on
+        );
+    }
+    assert!(!active.kept_color(id, false).owns_hdr(id));
+    assert_eq!(exiting.restoring_from(id), Some(overrides));
+    let rolled_back = exiting.kept_color(id, true);
+    assert!(rolled_back.owns_hdr(id));
+    assert_eq!(
+        wanted(&rolled_back, &heads, DP2),
+        wanted(&active, &heads, DP2)
+    );
+    assert_eq!(exiting.changed(id, hdr(true)).restoring_from(id), None);
+    assert_eq!(exiting.kept_color(id, false).restoring_from(id), None);
+    assert!(!active.followed(&heads[1..]).owns_hdr(id));
+    active.save(id, &heads).unwrap();
+    let saved = load(dir.path()).unwrap().unwrap().for_head(id).unwrap();
+    assert_eq!(saved.hdr, Some(false));
+    assert_eq!(saved.auto_hdr, Some(true));
+}
+
+#[test]
+fn blue_noise_only_applies_to_opted_in_outputs() {
+    let dir = scratch();
+    let heads = heads();
+    let id = &heads[0].identity;
+    let wishes = started(dir.path());
+    assert!(!wishes.blue_noise(id));
+    fs::write(
+        dir.path().join("outputs.toml"),
+        OUTPUTS_TOML.replace("hdr = false", "hdr = false\nblue_noise = true"),
+    )
+    .unwrap();
+    let wishes = wishes.reloaded().unwrap().unwrap();
+    assert!(wishes.blue_noise(id));
+    assert!(!wishes.blue_noise(&heads[1].identity));
+    wishes.save(id, &heads).unwrap();
+    assert!(wishes.reloaded().unwrap().unwrap().blue_noise(id));
+}

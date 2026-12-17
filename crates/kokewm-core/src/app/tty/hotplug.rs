@@ -225,6 +225,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let mut gone = Vec::new();
         let mut came = Vec::new();
         for change in changes {
+            let (HeadChange::Removed(id) | HeadChange::Added(id, _) | HeadChange::Changed(id, _)) =
+                change;
+            self.auto_hdr.forget(*id);
             match change {
                 HeadChange::Removed(head) => {
                     tracing::info!(connector = head.0, "head disconnected");
@@ -250,6 +253,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                     gone.push(*head);
                     came.push(*head);
                 }
+            }
+        }
+        for &head in &gone {
+            if let Some(id) = self.identity_of(head) {
+                self.wishes.forget_auto_hdr(&id);
             }
         }
         self.turn_gone_heads_off(&gone);

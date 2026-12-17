@@ -59,6 +59,8 @@ fn the_example_of_the_plan_reads() {
                         connector: None,
                     },
                     settings: OutputSettings {
+                        auto_hdr: None,
+                        blue_noise: None,
                         enabled: None,
                         mode: Some(ModeSpec {
                             width: 3840,
@@ -128,6 +130,8 @@ fn every_field_reads() {
     assert_eq!(
         profile.settings,
         OutputSettings {
+            auto_hdr: None,
+            blue_noise: None,
             enabled: Some(false),
             mode: Some(ModeSpec {
                 width: 1920,
@@ -596,6 +600,8 @@ fn every_kind() -> Profiles {
                     connector: None,
                 },
                 settings: OutputSettings {
+                    auto_hdr: None,
+                    blue_noise: None,
                     enabled: Some(true),
                     mode: Some(ModeSpec {
                         width: 3840,
