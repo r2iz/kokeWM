@@ -95,6 +95,18 @@ impl Held {
         matches!(self, Self::Op(WmOp::Place(w, _)) if *w == id)
     }
 
+    /// What it is once a newer place of window `id` takes the place of where it puts the
+    /// window: nothing for a place of the window or one in the middle of an area; a drop's
+    /// join of the window's group only ends its arrival (the drop no longer puts it there:
+    /// `join_arrival`); else itself.
+    fn superseded_for(self, id: WindowId) -> Option<Self> {
+        match self {
+            Self::Op(WmOp::Place(w, _)) | Self::Centered(w, _) if w == id => None,
+            Self::Join(ticket) if ticket.window() == id => Some(Self::Arrived(ticket)),
+            held => Some(held),
+        }
+    }
+
     /// What it is once a place at `at` wins over where it puts window `id` once the window
     /// took its new size: a place of the window goes to `at` at the size it holds, and a place
     /// in the middle of an area goes; anything else stays as it is.
@@ -118,6 +130,19 @@ enum Goes {
 }
 
 impl Batch {
+    /// Whether the batch waits for window `id` to commit a configure.
+    fn waits_for(&self, id: WindowId) -> bool {
+        self.waiting.iter().any(|&(w, _)| w == id)
+    }
+
+    /// The batch no longer puts window `id` anywhere: a newer place of it takes the place of
+    /// its own.
+    fn forget_places(&mut self, id: WindowId) {
+        self.held
+            .retain(|op| !matches!(op, WmOp::Place(w, _) if *w == id));
+        self.centered.retain(|&(w, _)| w != id);
+    }
+
     /// The batch waits until window `id` has committed the configure of `serial` (or a
     /// newer one).
     pub(crate) fn wait(&mut self, id: WindowId, serial: Serial) {
@@ -272,16 +297,27 @@ impl State {
             }
             WmOp::Place(id, rect) => {
                 self.seed_crossfade(id);
+                self.supersede_places(id, batch);
                 match self.resize_to(id, rect.size()) {
                     Some(serial) => {
                         batch.wait(id, serial);
                         batch.hold(op);
                     }
+                    // The batch already waits for the size the window is asked for.
+                    None if batch.waits_for(id) => batch.hold(op),
                     None => self.apply_now(op),
                 }
             }
             op => self.apply_now(op),
         }
+    }
+
+    /// A newer place of window `id` (in `batch`) takes the place of where the batches that
+    /// wait, and `batch` itself, put it: an older batch that applies later, when another of
+    /// its windows commits or it times out, does not take the window back.
+    fn supersede_places(&mut self, id: WindowId, batch: &mut Batch) {
+        self.txns.rework(|held| held.superseded_for(id));
+        batch.forget_places(id);
     }
 
     /// Puts window `id` in size mode `mode` within `batch` (see the module documentation).
@@ -395,6 +431,9 @@ impl State {
                 sent => sent,
             })
             .flatten();
+        if place.is_some() {
+            self.supersede_places(id, batch);
+        }
         match (place, serial) {
             (Some(goes), Some(serial)) => {
                 batch.wait(id, serial);
@@ -482,6 +521,9 @@ impl State {
             .is_initial_configure_sent()
             .then(|| toplevel.send_pending_configure())
             .flatten();
+        if restore.is_some() {
+            self.supersede_places(id, batch);
+        }
         match (restore.map(|r| WmOp::Place(id, r)), serial) {
             (Some(place), Some(serial)) => {
                 batch.wait(id, serial);

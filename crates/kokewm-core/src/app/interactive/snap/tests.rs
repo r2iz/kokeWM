@@ -1421,23 +1421,34 @@ fn a_window_snapped_back_from_another_output_keeps_the_focus() {
     s.kept();
 }
 
-/// CX review of eb2faac9: a place of the policy's (at the window's size, applied at once)
-/// while the snap back waits does not end the window's arrival: it keeps the focus until the
-/// snap's place, and after it.
+/// CX review of eb2faac9: a place of the policy's (at the window's size) while the snap back
+/// waits does not end the window's arrival: it keeps the focus until the batches apply. The
+/// policy's place is the newer: it waits behind the snap's batch and takes the place of the
+/// snap's, which never applies after it (Codex's review of the tiled edges, J-12836; before,
+/// the snap's place applied last and took the window back). On the output the snap brings
+/// the window back to, it keeps the focus after; on the other output, whose group it is not
+/// in, it stays in its group (the superseded drop does not move it into the snap's group).
 #[test]
 fn a_place_while_a_snap_back_waits_keeps_the_focus() {
-    let mut s = SnappedBack::new();
-    s.fixture
-        .state_mut()
-        .apply_batch(vec![Effect::Wm(WmOp::Place(
-            s.id,
-            rect(1300.0, 300.0, 64.0, 48.0),
-        ))]);
-    assert!(s.fixture.state().txn_deadline().is_some(), "the snap waits");
-    s.kept();
-    take_configure(&mut s.fixture, &mut s.client, s.toplevel);
-    assert_eq!(window_rect(&s.fixture), rect(640.0, 0.0, 640.0, 800.0));
-    s.kept();
+    for (x, same_output) in [(300.0, true), (1300.0, false)] {
+        let mut s = SnappedBack::new();
+        let group = s.fixture.state().windows().group(s.id);
+        s.fixture
+            .state_mut()
+            .apply_batch(vec![Effect::Wm(WmOp::Place(
+                s.id,
+                rect(x, 300.0, 64.0, 48.0),
+            ))]);
+        assert!(s.fixture.state().txn_deadline().is_some(), "the snap waits");
+        s.kept();
+        take_configure(&mut s.fixture, &mut s.client, s.toplevel);
+        assert_eq!(window_rect(&s.fixture), rect(x, 300.0, 64.0, 48.0));
+        assert_eq!(s.fixture.state().txn_deadline(), None);
+        assert_eq!(s.fixture.state().windows().group(s.id), group, "x = {x}");
+        if same_output {
+            s.kept();
+        }
+    }
 }
 
 /// CX review of eb2faac9 (its must-fix): the output a snap back waits to take the window to

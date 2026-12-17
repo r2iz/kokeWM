@@ -403,9 +403,9 @@ enum Answer {
 }
 
 /// Two batches of a place of the frame the window has and `SetTiled`, at x = 10 and then
-/// x = 30, the client answering as `answer` says: the batches apply in order and the window
-/// ends where the later batch put it, whichever way; an older batch's place never takes it
-/// back from a newer one.
+/// x = 30, the client answering as `answer` says: the later batch's place takes the place of
+/// the older's, and the window ends where the later batch put it, whichever way; an older
+/// batch's place never takes it back from a newer one.
 fn two_places_of_the_same_frame(answer: Answer) {
     let (mut hosted, mut client, toplevel, id) = mapped_decorated();
     let batch = |x: f64| {
@@ -451,8 +451,8 @@ fn two_places_of_the_same_frame(answer: Answer) {
             hosted.fixture.settle(&mut [&mut client]).expect("settled");
             assert_eq!(
                 x(&hosted),
-                10.0,
-                "{answer:?}: the older batch first, in order"
+                0.0,
+                "{answer:?}: the older batch's place gave way to the newer"
             );
             assert!(
                 hosted.fixture.state().txn_deadline().is_some(),
@@ -479,4 +479,143 @@ fn an_older_batchs_place_never_takes_a_window_back_from_a_newer_one_of_its_frame
     for answer in [Answer::Late, Answer::AckedFirst, Answer::Never] {
         two_places_of_the_same_frame(answer);
     }
+}
+
+/// [`mapped_decorated`] (window A, 640x800 at the origin) and a window B of the same client,
+/// mapped at (700, 0): the host's ids of both and B's toplevel.
+fn two_mapped() -> (Hosted, TestClient, [ClientToplevel; 2], [PolicyWindowId; 2]) {
+    let (mut hosted, mut client, a_toplevel, a) = mapped_decorated();
+    let b_toplevel = hosted.map_placed(&mut client, 700.0, 0.0);
+    let b = hosted
+        .corners()
+        .into_iter()
+        .map(|(id, _)| policy_window(id))
+        .find(|&id| id != a)
+        .expect("window B");
+    (hosted, client, [a_toplevel, b_toplevel], [a, b])
+}
+
+/// A's place at `x`, of the frame it has, with `SetTiled(ALL)`.
+fn place_a(a: PolicyWindowId, x: f64) -> Vec<Command> {
+    vec![
+        Command::Place {
+            id: a,
+            rect: Rect {
+                x,
+                y: 0.0,
+                width: 640.0,
+                height: 800.0,
+            },
+            transition: None,
+        },
+        Command::SetTiled {
+            id: a,
+            edges: TiledEdges::ALL,
+        },
+    ]
+}
+
+/// B's place with a new size: the batch waits for B too.
+fn resize_b(b: PolicyWindowId) -> Command {
+    Command::Place {
+        id: b,
+        rect: Rect {
+            x: 700.0,
+            y: 0.0,
+            width: 500.0,
+            height: 400.0,
+        },
+        transition: None,
+    }
+}
+
+/// Where window `id`'s frame is now (its x).
+fn x_of(hosted: &Hosted, id: PolicyWindowId) -> f64 {
+    hosted
+        .corners()
+        .into_iter()
+        .find(|&(w, _)| policy_window(w) == id)
+        .map(|(_, at)| at.x())
+        .expect("mapped")
+}
+
+/// B, which an older batch waits for, ends it: by its commit, or the batch's timeout.
+fn end_b(hosted: &mut Hosted, client: &mut TestClient, b: ClientToplevel, commits: bool) {
+    if commits {
+        take_latest(hosted, client, b);
+    } else {
+        while let Some(deadline) = hosted.fixture.state().txn_deadline() {
+            hosted.fixture.state_mut().apply_due_batches(deadline);
+        }
+    }
+}
+
+/// An older batch that also waits for B holds A's place at x = 10; a newer batch places A at
+/// x = 30. A takes its newest configure before B answers: the newer batch applies, and the
+/// older one, when B commits or it times out, does not take A back.
+#[test]
+fn an_older_batch_another_window_holds_up_does_not_take_a_window_back() {
+    for b_commits in [true, false] {
+        let (mut hosted, mut client, [a_toplevel, b_toplevel], [a, b]) = two_mapped();
+        let mut first = place_a(a, 10.0);
+        first.push(resize_b(b));
+        hosted.send(first);
+        hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
+        hosted.send(place_a(a, 30.0));
+        hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
+
+        take_latest(&mut hosted, &mut client, a_toplevel);
+        assert_eq!(x_of(&hosted, a), 30.0, "B commits: {b_commits}");
+        end_b(&mut hosted, &mut client, b_toplevel, b_commits);
+        assert_eq!(x_of(&hosted, a), 30.0, "B commits: {b_commits}");
+        assert_eq!(x_of(&hosted, b), 700.0);
+        assert_eq!(hosted.fixture.state().txn_deadline(), None);
+    }
+}
+
+/// A takes the older batch's configure while it still waits for B; then a newer batch places
+/// A at x = 30 and applies; the older batch's place of A never applies after it.
+#[test]
+fn a_batch_after_a_window_took_an_older_one_still_waiting_for_another_wins() {
+    for b_commits in [true, false] {
+        let (mut hosted, mut client, [a_toplevel, b_toplevel], [a, b]) = two_mapped();
+        let mut first = place_a(a, 10.0);
+        first.push(resize_b(b));
+        hosted.send(first);
+        hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
+        take_latest(&mut hosted, &mut client, a_toplevel);
+        let taken = client.configures(a_toplevel).len();
+
+        hosted.send(place_a(a, 30.0));
+        hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
+        if client.configures(a_toplevel).len() > taken {
+            take_latest(&mut hosted, &mut client, a_toplevel);
+        }
+        assert_eq!(x_of(&hosted, a), 30.0, "B commits: {b_commits}");
+        end_b(&mut hosted, &mut client, b_toplevel, b_commits);
+        assert_eq!(x_of(&hosted, a), 30.0, "B commits: {b_commits}");
+        assert_eq!(hosted.fixture.state().txn_deadline(), None);
+    }
+}
+
+/// Two places of A in one batch: the later wins, in one configure, and nothing of the
+/// earlier applies.
+#[test]
+fn the_later_of_two_places_in_a_batch_wins() {
+    let (mut hosted, mut client, toplevel, a) = mapped_decorated();
+    let before = client.configures(toplevel).len();
+    let mut commands = place_a(a, 10.0);
+    commands.extend(place_a(a, 30.0));
+    hosted.send(commands);
+    hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(
+        client.configures(toplevel).len(),
+        before + 1,
+        "one configure"
+    );
+    assert_eq!(x_of(&hosted, a), 0.0, "the places wait for the size");
+
+    take_latest(&mut hosted, &mut client, toplevel);
+    assert_eq!(x_of(&hosted, a), 30.0);
+    assert_eq!(hosted.fixture.state().txn_deadline(), None);
 }
