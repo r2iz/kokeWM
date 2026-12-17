@@ -31,6 +31,7 @@ pub(crate) mod dmabuf;
 mod dnd;
 mod drawn_roots;
 pub(crate) mod effects;
+mod immediate;
 /// The default package for fx's own look tests on the declared path (J-6280).
 #[cfg(test)]
 pub(crate) use effects::declared::default_package;

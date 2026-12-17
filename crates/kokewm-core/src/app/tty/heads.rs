@@ -58,6 +58,7 @@ use crate::app::dmabuf::OutputFeedback;
 use crate::app::effects::OutputGlasses;
 use crate::app::frame_counts::FrameCounts;
 use crate::app::frame_times::RecentFrames;
+use crate::app::immediate::Immediate;
 use crate::app::output_planes::OutputPlanes;
 use crate::app::present_failures::FailureRun;
 use crate::app::render_starts::{FrameStart, RenderStarts};
@@ -256,6 +257,7 @@ pub(crate) struct TtyHead<C: ScanoutChain> {
     pub(super) name: String,
     pub(super) output: TtyOutput<C>,
     pub(super) clock: VblankClock,
+    pub(super) callbacks: super::callbacks::Pacing,
     /// The failures of the run of failed presents the clock counts (`app::present_failures`).
     pub(super) failures: FailureRun,
     /// The latest pacing decision asks for a render, of a frame expected to be seen then
@@ -309,6 +311,7 @@ pub(crate) struct TtyHead<C: ScanoutChain> {
     /// What the output's planes take and hold, and the path its frames took (declared after
     /// `output`: the chain dropped with the head turns the CRTC off before the holds go).
     pub(super) planes: OutputPlanes,
+    pub(super) immediate: Option<Immediate>,
     /// Where its frames showed the cursor last, as the log was told (m6-s11 2's s11-cursor).
     pub(super) cursor_path: CursorPathLog,
     /// The dmabuf feedback the output gives the surface its planes try.
@@ -378,6 +381,58 @@ struct RefusedColor {
 }
 
 impl<C: ScanoutChain> TtyHead<C> {
+    fn permits_immediate(&self, state: &State) -> bool {
+        if self.hdr.held()
+            || state.session_locked()
+            || state.output_animating(self.id)
+            || state
+                .overview_shown()
+                .is_some_and(|(_, output)| output == self.id)
+        {
+            return false;
+        }
+        let vrr = self.output.presenter().vrr();
+        vrr.applied == Some(vrr.prepared)
+            && vrr.prepared == matches!(self.clock.grid(), koke_timing::Grid::Variable { .. })
+    }
+
+    /// VRR already starts immediately and needs no advance cadence check.
+    pub(super) fn predict_start(&self, state: &State, now: MonoTime) -> bool {
+        crate::app::immediate::predict_start(
+            self.clock.grid(),
+            self.output.presenter().last_queued(),
+            || self.immediate_due(state, now),
+        )
+    }
+
+    /// Bypass predictive delay only for new content from the established source.
+    pub(super) fn immediate_due(&self, state: &State, now: MonoTime) -> bool {
+        self.immediate.as_ref().is_some_and(|policy| {
+            policy.due(self.clock.grid(), state.config().vrr.immediate, now)
+                && self.permits_immediate(state)
+                && !state.immediate_blocked(self.id, now)
+        })
+    }
+
+    /// Recheck the actual scene after scheduling. A color operation resets the source.
+    pub(super) fn prepare_immediate(&mut self, state: &State, now: MonoTime, scene_frame: bool) {
+        let Some(mut policy) = self.immediate.take() else {
+            return;
+        };
+        let source = if scene_frame && self.permits_immediate(state) {
+            self.planes.fullscreen_source(self.id)
+        } else {
+            None
+        };
+        if let Some(request) =
+            policy.observe(source, self.clock.grid(), state.config().vrr.immediate, now)
+            && !state.immediate_blocked(self.id, now)
+        {
+            self.output.presenter_mut().arm_async_next(request);
+        }
+        self.immediate = Some(policy);
+    }
+
     /// Why KMS refused `color` when the head was made in its mode (it shows SDR instead),
     /// if it did: the color step of the configuration that made it is refused with it, so
     /// that the head shows its new mode in SDR with the reason (m2-plan 3.24).
@@ -391,6 +446,7 @@ impl<C: ScanoutChain> TtyHead<C> {
     /// A commit turned the head's CRTC off (DPMS): what its planes held retires (H-E8), and
     /// the surface it gave its scanout feedback gets the render feedback back.
     pub(super) fn turned_off(&mut self) {
+        self.immediate = None;
         self.planes.disabled();
         self.feedback.output_gone(self.output.output());
     }
@@ -1058,6 +1114,7 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
                 name: facts.connector.name.clone(),
                 output: render,
                 clock: VblankClock::new(refresh, self.heads.limits),
+                callbacks: super::callbacks::Pacing::default(),
                 failures: FailureRun::default(),
                 render_target: None,
                 starts: RenderStarts::default(),
@@ -1079,6 +1136,7 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
                 adopted,
                 late_dropped: 0,
                 planes: OutputPlanes::new(&self.heads.census),
+                immediate: None,
                 cursor_path: CursorPathLog::default(),
                 feedback,
                 global,

@@ -52,6 +52,7 @@
 
 mod arbitration;
 mod auto_hdr;
+mod callbacks;
 mod changes;
 pub(crate) mod color;
 mod fd_retry;
@@ -676,15 +677,12 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 return;
             }
         };
+        let received = self.runtime.now();
         h.planes.flipped(frame.frame.id);
-        h.recent.flipped(
-            frame.frame.id,
-            time.monotonic(),
-            self.runtime.now(),
-            frame.vrr,
-        );
+        h.recent
+            .flipped(frame.frame.id, time.monotonic(), received, frame.vrr);
         self.kms_order.flip_done(crtc);
-        let (frame, output) = (frame.frame, h.id);
+        let (frame, output, async_flip) = (frame.frame, h.id, frame.async_flip);
         if self.recovery.deadline().is_some() {
             self.recovery.flipped(output, frame);
             self.arm_recovery_timer();
@@ -762,19 +760,15 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let shown = match h.clock.grid() {
             Grid::Variable { shortest, .. } => shown.at_variable_refresh(shortest),
             Grid::Fixed { .. } => shown,
-        };
+        }
+        .with_async_flip(async_flip, received);
         let settled = h.recent.take_settled();
         let state = self.runtime.state_mut();
         state.frame_shown(h.id, frame.id, shown);
         state.effects_frames_settled(h.id, &settled);
-        let seen = h.clock.handle(
-            ClockEvent::Shown {
-                at: t,
-                refresh: None,
-            },
-            now,
-        );
-        let decision = h.clock.handle(ClockEvent::FrameDone, now);
+        let (seen, decision) = h
+            .callbacks
+            .completed(&mut h.clock, async_flip, shown.time, now);
         let held = h.hdr.held();
         self.session.flipped(now);
         self.arm_session_timer();
@@ -1230,13 +1224,13 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             >,
         ) -> T,
     {
-        let now = self.runtime.now();
-        self.drive_for(head, now, f)
+        self.drive_for(head, None, f)
     }
 
     /// Like [`Self::drive`], with the output's scene for the frame of `target` (the target
-    /// presentation time its clock gave: ADR-006 decision 2).
-    fn drive_for<F, T>(&mut self, head: HeadId, target: MonoTime, f: F) -> Option<T>
+    /// presentation time its clock gave: ADR-006 decision 2). A color operation has no
+    /// clock target and always uses ordinary submission.
+    fn drive_for<F, T>(&mut self, head: HeadId, target: Option<MonoTime>, f: F) -> Option<T>
     where
         F: FnOnce(
             &mut HdrDriver,
@@ -1258,7 +1252,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         if let (Some(stats), Some(commit)) = (&mut self.heads.get_mut(head)?.stats, commit) {
             stats.shows_first(commit);
         }
-        let mut scene = self.scene(head, now, target)?;
+        let mut scene = self.scene(head, now, target.unwrap_or(now))?;
         let capture = either(
             self.runtime.state().capture_on_output(id),
             riding(&scene.captures),
@@ -1286,6 +1280,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         facts.settings = plane_settings(self.runtime.state().config());
         let frame = *h.output.frame();
         let planes = h.planes.wish(&facts, &mut scene, &frame, now);
+        h.prepare_immediate(self.runtime.state(), now, target.is_some());
         let mut on = (*self.kms).on(h.connector);
         // A switch's color commits go in the device's order (m5a-plan 4.11).
         let mut color = OrderedColor::new(&mut on, &mut self.kms_order, h.crtc);
@@ -1299,7 +1294,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             clock: &MonotonicClock,
             at_fd_limit,
         };
-        Some(f(&mut h.hdr, &mut target))
+        let result = f(&mut h.hdr, &mut target);
+        h.output.presenter_mut().disarm_async_next();
+        Some(result)
     }
 
     /// Carries out what `head`'s HDR driver did: its clock holds the output while the
@@ -1437,10 +1434,6 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// Carries out a pacing decision of `head`'s clock: its diagnostics, frame callbacks,
     /// the render wish, the timer and an overdue flip. Nothing is paced once the session is
     /// stopping.
-    ///
-    /// A vblank answers the surfaces the output paces at most once per half a refresh; those
-    /// left waiting are asked of the clock again, whose answer to that request is never at
-    /// once (the next flip's vblank, or a refresh later).
     fn apply(&mut self, head: HeadId, d: ClockActions) {
         clock_log::write(&d.diagnostics);
         if self.stop.is_stopping() {
@@ -1464,11 +1457,12 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             refresh: Some(refresh_interval(h.output.output())),
             next_flip: Some(next_flip),
         };
-        let waiting = d.send_client_frames
-            && self
-                .runtime
-                .state_mut()
-                .send_frame_callbacks(h.id, now, pace);
+        let retry = if d.send_client_frames {
+            h.callbacks
+                .answer(self.runtime.state_mut(), &mut h.clock, h.id, now, pace)
+        } else {
+            None
+        };
         h.render_target = d.render;
         h.timer = d.timer;
         let late_dropped = h.late_dropped;
@@ -1504,8 +1498,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             }
             None => {}
         }
-        if waiting && let Some(h) = self.heads.get_mut(head) {
-            let decision = h.clock.handle(ClockEvent::FrameRequested, now);
+        if let Some(decision) = retry {
             self.apply(head, decision);
         }
     }
@@ -1603,14 +1596,22 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.arm(|app| &mut app.recovery_timer, deadline);
     }
 
-    fn follow_output_dithering(&mut self) {
+    fn follow_output_settings(&mut self) {
         for (head, h) in self.heads.iter_mut() {
-            let enabled = self
+            let identity = self
                 .configured
                 .heads()
                 .iter()
                 .find(|candidate| candidate.id == head)
-                .is_some_and(|candidate| self.wishes.blue_noise(&candidate.identity));
+                .map(|candidate| &candidate.identity);
+            if identity.is_some_and(|id| self.wishes.allows_tearing(id))
+                && h.output.presenter().supports_async_page_flip()
+            {
+                h.immediate.get_or_insert_default();
+            } else {
+                h.immediate = None;
+            }
+            let enabled = identity.is_some_and(|id| self.wishes.blue_noise(id));
             if h.output.scene_mut().set_blue_noise(enabled) {
                 h.output
                     .invalidate_render_state(InvalidateReason::ColorChanged);
@@ -1648,7 +1649,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         crate::app::shell::heads::served::serve(self);
         self.follow_sdr_fallbacks();
         self.follow_auto_hdr();
-        self.follow_output_dithering();
+        self.follow_output_settings();
         self.follow_device_config();
         self.follow_keyboard_leds();
         // The decorations' loop: their configures, layouts, publications and notices
@@ -1804,6 +1805,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             let Some(target) = h.render_target else {
                 continue;
             };
+            let predictive = predictive && h.predict_start(state, now);
             h.starts.ask(target, now, h.clock.grid(), predictive);
             if let Some(planned) = h.starts.due(now) {
                 due.push((head, planned));
@@ -1842,6 +1844,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let Some(clock_target) = h.render_target else {
             return false;
         };
+        let predictive = predictive && h.predict_start(self.runtime.state(), now);
         h.starts.ask(clock_target, now, h.clock.grid(), predictive);
         h.starts.due(now).is_some()
     }
@@ -1863,7 +1866,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         };
         h.render_target = None;
         h.drawing = Some(started.start);
-        if let Some(frame) = self.drive_for(head, started.target, |hdr, t| hdr.present(t)) {
+        if let Some(frame) = self.drive_for(head, Some(started.target), |hdr, t| hdr.present(t)) {
             self.presented(head, frame, FrameOf::Scene);
         }
     }

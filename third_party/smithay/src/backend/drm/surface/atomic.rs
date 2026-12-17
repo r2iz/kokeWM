@@ -14,7 +14,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::os::unix::io::AsRawFd;
 use std::sync::{
-    Arc, Mutex, RwLock,
+    Arc, Mutex, OnceLock, RwLock,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -255,16 +255,15 @@ fn carry_prepared_vrr<T>(
     result
 }
 
-fn async_supported(
-    current: &State,
-    pending: &State,
-    prepared: bool,
+fn cached_async_capability(
+    cache: &OnceLock<bool>,
     probe: impl FnOnce(DriverCapability) -> std::io::Result<u64>,
 ) -> bool {
-    current.active
-        && !prepared
-        && current == pending
-        && matches!(probe(DriverCapability::AtomicASyncPageFlip), Ok(1))
+    *cache.get_or_init(|| matches!(probe(DriverCapability::AtomicASyncPageFlip), Ok(1)))
+}
+
+fn async_supported(current: &State, pending: &State, prepared: bool, capable: impl FnOnce() -> bool) -> bool {
+    current.active && !prepared && current == pending && capable()
 }
 
 fn primary_flip_request(
@@ -343,6 +342,8 @@ pub struct AtomicDrmSurface {
     /// Whether `pending.vrr` was prepared by `try_vrr_without_modeset` and no commit or page
     /// flip has carried it yet.
     vrr_prepared: AtomicBool,
+    /// Cached result of `DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP` so async flips do not probe every frame.
+    async_page_flip: OnceLock<bool>,
     pub(super) span: tracing::Span,
 }
 
@@ -391,6 +392,7 @@ impl AtomicDrmSurface {
             state: RwLock::new(state),
             pending: RwLock::new(pending),
             vrr_prepared: AtomicBool::new(false),
+            async_page_flip: OnceLock::new(),
             span,
         };
 
@@ -900,6 +902,10 @@ impl AtomicDrmSurface {
         )
     }
 
+    pub(super) fn supports_async_page_flip(&self) -> bool {
+        cached_async_capability(&self.async_page_flip, |cap| self.fd.get_driver_capability(cap))
+    }
+
     pub fn commit_pending(&self) -> bool {
         needs_commit(
             &self.state.read().unwrap(),
@@ -1113,8 +1119,8 @@ impl AtomicDrmSurface {
         let res = carry_prepared_vrr(&mut current, &mut pending, &mut prepared, |current, pending| {
             let asynchronous = async_unchanged_planes
                 .filter(|_| {
-                    async_supported(current, pending, carries_prepared, |cap| {
-                        self.fd.get_driver_capability(cap)
+                    async_supported(current, pending, carries_prepared, || {
+                        self.supports_async_page_flip()
                     })
                 })
                 .and_then(|unchanged| primary_flip_request(&prop_mapping, self.plane, &planes, unchanged));
@@ -1582,8 +1588,10 @@ mod test {
     }
 
     mod vrr_without_modeset {
+        use super::super::cached_async_capability;
         use std::collections::HashSet;
         use std::io;
+        use std::sync::OnceLock;
 
         use drm::control::{AtomicCommitFlags, property};
 
@@ -1635,19 +1643,32 @@ mod test {
             use super::super::async_supported;
             let current = lit(false);
             let mut pending = current.clone();
-            assert!(async_supported(&current, &pending, false, |cap| {
-                assert_eq!(cap, drm::DriverCapability::AtomicASyncPageFlip);
-                Ok(1)
-            }));
-            assert!(!async_supported(&current, &pending, false, |_| Ok(0)));
-            assert!(!async_supported(&current, &pending, false, |_| Err(
-                io::ErrorKind::Unsupported.into()
-            )));
+            assert!(async_supported(&current, &pending, false, || true));
+            assert!(!async_supported(&current, &pending, false, || false));
             pending.vrr = true;
-            assert!(!async_supported(&current, &pending, true, |_| unreachable!()));
-            assert!(!async_supported(&current, &pending, false, |_| unreachable!()));
+            assert!(!async_supported(&current, &pending, true, || unreachable!()));
+            assert!(!async_supported(&current, &pending, false, || unreachable!()));
             pending.active = false;
-            assert!(!async_supported(&pending, &pending, false, |_| unreachable!()));
+            assert!(!async_supported(&pending, &pending, false, || unreachable!()));
+        }
+
+        #[test]
+        fn async_capability_is_probed_once_and_cached() {
+            for (answer, expected) in [
+                (Ok(1), true),
+                (Ok(0), false),
+                (Err(io::ErrorKind::Unsupported), false),
+            ] {
+                let cache = OnceLock::new();
+                assert_eq!(
+                    cached_async_capability(&cache, |cap| {
+                        assert_eq!(cap, drm::DriverCapability::AtomicASyncPageFlip);
+                        answer.map_err(Into::into)
+                    }),
+                    expected
+                );
+                assert_eq!(cached_async_capability(&cache, |_| unreachable!()), expected);
+            }
         }
 
         /// A lit CRTC's state with `vrr`.

@@ -186,6 +186,7 @@ pub(crate) struct OutputPlanes {
     considered: Vec<Considered>,
     /// The last wish's cursor.
     cursor: Option<CursorWish>,
+    plain_fullscreen: bool,
 }
 
 impl OutputPlanes {
@@ -196,6 +197,7 @@ impl OutputPlanes {
             taken: TakenPath::default(),
             considered: Vec::new(),
             cursor: None,
+            plain_fullscreen: false,
         }
     }
 
@@ -220,6 +222,11 @@ impl OutputPlanes {
             &|surface| looks_like_video(surface, now),
             &scanout_eligibility,
         );
+        self.plain_fullscreen = !output.locked
+            && !output.indicator
+            && facts.frame.primary_candidate.is_some_and(|source| {
+                !source.lock_surface && source.visual_identity && !source.uses_layer
+            });
         let wish = decide(output, &facts.frame);
         let primary =
             facts
@@ -250,6 +257,15 @@ impl OutputPlanes {
                 .map(|c| c.surface.clone()),
         );
         wish.flags
+    }
+
+    /// The opaque surface covering the output, including when composited.
+    pub(super) fn fullscreen_source(&self, output: crate::input::OutputId) -> Option<&WlSurface> {
+        self.considered
+            .first()
+            .filter(|c| self.plain_fullscreen && c.plane == ScanoutPlane::Primary)
+            .map(|c| &c.surface)
+            .filter(|surface| super::State::primary_output(surface) == Some(output))
     }
 
     /// The candidates of the frame drawn last, judged for the planes of `planes`, its

@@ -14,14 +14,14 @@ use std::error::Error;
 use koke_resource::retire::GpuPoint;
 use smithay::backend::allocator::format::get_opaque;
 use smithay::backend::allocator::{Format, Fourcc};
-use smithay::backend::renderer::element::RenderElement;
+use smithay::backend::renderer::element::{Id, RenderElement};
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::output::Output;
 
 use crate::output::vrr::{ModesetVrr, VrrState, VrrTry};
 use crate::output::{
-    FrameIds, OutputPresenter, PlaneFlags, PlaneOutcome, PresentError, PresentOutcome,
-    PresentRenderer, PresentedFrame,
+    CursorOutcome, ElementOutcome, FrameIds, OutputPresenter, PlaneFlags, PlaneOutcome,
+    PresentError, PresentOutcome, PresentRenderer, PresentedFrame, PrimaryOutcome,
 };
 
 mod format;
@@ -63,6 +63,20 @@ pub(crate) trait ScanoutChain {
     /// drawing while one is. A chain need not check it (Smithay would hold the frame back
     /// until the flip and return `Ok`); a fake may panic.
     fn queue(&mut self) -> Result<Queued, ScanoutError>;
+
+    /// Whether the underlying DRM device advertises `DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP`.
+    /// Cached by the chain so callers do not probe every frame.
+    fn supports_async_page_flip(&self) -> bool {
+        false
+    }
+
+    /// Queues the frame drawn last, requesting `DRM_MODE_PAGE_FLIP_ASYNC` when
+    /// `request_async` is true. The second result is true only when KMS accepted an
+    /// asynchronous page flip (never the request flag).
+    fn queue_with_async(&mut self, request_async: bool) -> Result<(Queued, bool), ScanoutError> {
+        let _ = request_async;
+        self.queue().map(|queued| (queued, false))
+    }
 
     /// The queued flip happened; false for a vblank with no flip pending.
     fn flipped(&mut self) -> Result<bool, ScanoutError>;
@@ -304,6 +318,21 @@ pub(crate) enum Fencing {
     Unsupported,
 }
 
+/// Pre-draw authorization for requesting `DRM_MODE_PAGE_FLIP_ASYNC` on the next frame,
+/// naming the fullscreen owner surface element driving the update.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AsyncFlipRequest {
+    pub(crate) owner: Id,
+}
+
+/// Primary plane presentation path of the last queued frame, used to reject
+/// direct-scanout <-> composited transitions on async flips.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PrimaryPath {
+    Composited,
+    Scanout(Id),
+}
+
 /// A frame the presenter queued.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct QueuedFrame {
@@ -313,6 +342,12 @@ pub(crate) struct QueuedFrame {
     pub(crate) modeset: bool,
     /// The VRR_ENABLED its commit wrote.
     pub(crate) vrr: bool,
+    /// Whether TTY authorized this frame before the final plane checks.
+    pub(crate) armed_async: bool,
+    /// Whether the presenter passed the async request to Smithay.
+    pub(crate) requested_async: bool,
+    /// Whether KMS accepted `PAGE_FLIP_ASYNC` for this frame (never the request flag).
+    pub(crate) async_flip: bool,
 }
 
 /// Presents frames on one CRTC with IN_FENCE flips, one flip pending at most. Numbers the
@@ -334,6 +369,12 @@ pub(crate) struct DrmPresenter<C = KmsScanout> {
     applied_vrr: Option<bool>,
     /// The queues refused in a row while they carried a VRR value a try prepared.
     vrr_carry_refusals: u32,
+    /// One-shot async flip authorization armed for the next `present` call only.
+    async_next: Option<AsyncFlipRequest>,
+    /// Primary plane path established by the previous queued frame.
+    last_primary_path: Option<PrimaryPath>,
+    /// Cursor placement of the previous queued frame.
+    last_cursor_outcome: Option<CursorOutcome>,
 }
 
 impl<C: ScanoutChain> DrmPresenter<C> {
@@ -349,7 +390,31 @@ impl<C: ScanoutChain> DrmPresenter<C> {
             vrr_wanted: false,
             applied_vrr: None,
             vrr_carry_refusals: 0,
+            async_next: None,
+            last_primary_path: None,
+            last_cursor_outcome: None,
         }
+    }
+
+    /// Whether the underlying DRM device supports atomic async page flips (cached).
+    pub(crate) fn supports_async_page_flip(&self) -> bool {
+        self.chain.supports_async_page_flip()
+    }
+
+    /// Arms a one-shot async flip request for the next `present` call.
+    pub(crate) fn arm_async_next(&mut self, request: AsyncFlipRequest) {
+        self.async_next = Some(request);
+    }
+
+    /// Clears any armed one-shot async flip request.
+    pub(crate) fn disarm_async_next(&mut self) {
+        self.async_next = None;
+    }
+
+    fn clear_async_baseline(&mut self) {
+        self.async_next = None;
+        self.last_primary_path = None;
+        self.last_cursor_outcome = None;
     }
 
     /// `DrmEvent::VBlank` of the presenter's CRTC: the flipped frame, once; `None` for a
@@ -377,6 +442,7 @@ impl<C: ScanoutChain> DrmPresenter<C> {
     /// waited for, never retired here: its event may still come, and retiring it early would
     /// let that late event retire the next frame while its buffer is scanned out.
     pub(crate) fn resume(&mut self) -> Result<(), PresentError> {
+        self.clear_async_baseline();
         self.chain.resume().map_err(present_error)?;
         if let Some(queued) = self.pending {
             tracing::warn!(
@@ -394,12 +460,14 @@ impl<C: ScanoutChain> DrmPresenter<C> {
         if self.pending.is_some() {
             return Err(ScanoutError::FlipPending);
         }
+        self.clear_async_baseline();
         self.chain.turn_off()
     }
 
     /// Gives the pending flip up ([`ScanoutChain::abandon_flip`]): its frame, which the
     /// presenter no longer waits for; `None` without a pending flip, the chain untouched.
     pub(crate) fn abandon_flip(&mut self) -> Result<Option<QueuedFrame>, PresentError> {
+        self.clear_async_baseline();
         let Some(queued) = self.pending else {
             return Ok(None);
         };
@@ -459,6 +527,7 @@ impl<C: ScanoutChain> DrmPresenter<C> {
         if self.pending.is_some() {
             return Err(ScanoutError::FlipPending);
         }
+        self.clear_async_baseline();
         let result = self.chain.set_format(depth);
         self.chain.forget_contents();
         result
@@ -486,6 +555,32 @@ impl<C: ScanoutChain> DrmPresenter<C> {
         &mut self.chain
     }
 
+    /// Post-draw verification that `frame` is compatible with an atomic async primary flip
+    /// driven by `request.owner`: no overlays, no primary path transition, matching cursor
+    /// placement, and the primary plane is either scanning out `request.owner` directly or
+    /// was rendered by the GPU with `request.owner` presented.
+    fn async_planes_compatible(&self, frame: &DrawnFrame, request: &AsyncFlipRequest) -> bool {
+        if !frame.planes.overlays.is_empty() {
+            return false;
+        }
+        if self.last_cursor_outcome != Some(frame.planes.cursor) {
+            return false;
+        }
+        match (&self.last_primary_path, &frame.planes.primary) {
+            (Some(PrimaryPath::Scanout(previous)), PrimaryOutcome::Scanout(scanned)) => {
+                scanned.id == request.owner && previous == &scanned.id
+            }
+            (Some(PrimaryPath::Composited), PrimaryOutcome::Composited) => {
+                frame.rendered
+                    && matches!(
+                        frame.planes.elements.get(&request.owner),
+                        Some(ElementOutcome::Rendering(_))
+                    )
+            }
+            _ => false,
+        }
+    }
+
     /// Queues `frame`, drawn by the chain and changed, as the next [`PresentedFrame`]: with
     /// its GPU point if the renderer drew it, without one otherwise, and what its planes
     /// took. A frame that does not reach KMS leaves drawn contents the damage history counts
@@ -493,6 +588,8 @@ impl<C: ScanoutChain> DrmPresenter<C> {
     fn queue<R: PresentRenderer>(
         &mut self,
         frame: DrawnFrame,
+        async_request: Option<AsyncFlipRequest>,
+        forced_composite: bool,
     ) -> Result<PresentOutcome, PresentError> {
         if frame.needs_sync && !frame.sync.is_reached() {
             self.fencing = Fencing::Unsupported;
@@ -513,7 +610,14 @@ impl<C: ScanoutChain> DrmPresenter<C> {
         };
         let in_fence = InFence::at_queue(&frame.sync);
         let (vrr, carrying) = (self.chain.next_vrr(), self.chain.vrr_change_pending());
-        let queued = self.chain.queue();
+        let armed_async = async_request.is_some();
+        let request_async = async_request.is_some_and(|req| {
+            !forced_composite
+                && !carrying
+                && self.chain.supports_async_page_flip()
+                && self.async_planes_compatible(&frame, &req)
+        });
+        let queued = self.chain.queue_with_async(request_async);
         if carrying {
             self.vrr_carry_refusals = if queued.is_ok() {
                 0
@@ -521,7 +625,7 @@ impl<C: ScanoutChain> DrmPresenter<C> {
                 self.vrr_carry_refusals.saturating_add(1)
             };
         }
-        let Queued { modeset } = queued.map_err(|e| {
+        let (Queued { modeset }, async_flip) = queued.map_err(|e| {
             self.chain.forget_contents();
             present_error(e)
         })?;
@@ -541,6 +645,9 @@ impl<C: ScanoutChain> DrmPresenter<C> {
             ?in_fence,
             modeset,
             vrr,
+            armed_async,
+            requested_async = request_async,
+            async_flip,
             "queued"
         );
         let queued = QueuedFrame {
@@ -548,7 +655,20 @@ impl<C: ScanoutChain> DrmPresenter<C> {
             in_fence,
             modeset,
             vrr,
+            armed_async,
+            requested_async: request_async,
+            async_flip,
         };
+        self.last_primary_path =
+            frame
+                .planes
+                .overlays
+                .is_empty()
+                .then(|| match &frame.planes.primary {
+                    PrimaryOutcome::Composited => PrimaryPath::Composited,
+                    PrimaryOutcome::Scanout(scanned) => PrimaryPath::Scanout(scanned.id.clone()),
+                });
+        self.last_cursor_outcome = Some(frame.planes.cursor);
         self.pending = Some(queued);
         self.last = Some(queued);
         if gpu_work.is_some() {
@@ -638,12 +758,14 @@ impl<C: ScanoutChain> OutputPresenter for DrmPresenter<C> {
         R::Error: Send + Sync + 'static,
         E: RenderElement<R>,
     {
+        let async_request = self.async_next.take();
         if self.pending.is_some() {
             tracing::error!("present while a flip is pending");
             return Err(PresentError::Kms(Box::new(ScanoutError::FlipPending)));
         }
         self.carry_wanted_vrr_in_modeset();
-        let flags = if self.composite_due {
+        let mut forced_composite = self.composite_due;
+        let flags = if forced_composite {
             self.chain.forget_contents();
             PlaneFlags::COMPOSITE
         } else {
@@ -651,6 +773,7 @@ impl<C: ScanoutChain> OutputPresenter for DrmPresenter<C> {
         };
         let mut frame = self.chain.draw(r, elements, flags).map_err(present_error)?;
         if !frame.changed && self.chain.vrr_change_pending() {
+            forced_composite = true;
             // A prepared VRR value gives a frame of its own (Smithay's `crtc_change`); a
             // chain that gave none still gets one, composited in full.
             tracing::warn!("a VRR change gave no frame; compositing one to carry it");
@@ -663,7 +786,7 @@ impl<C: ScanoutChain> OutputPresenter for DrmPresenter<C> {
         if !frame.changed {
             return Ok(PresentOutcome::Skipped);
         }
-        self.queue::<R>(frame)
+        self.queue::<R>(frame, async_request, forced_composite)
     }
 
     fn reset_buffer_ages(&mut self) {
@@ -672,6 +795,7 @@ impl<C: ScanoutChain> OutputPresenter for DrmPresenter<C> {
 
     fn composite_next(&mut self) {
         self.composite_due = true;
+        self.clear_async_baseline();
     }
 
     fn follows(&self, output: &Output) -> bool {

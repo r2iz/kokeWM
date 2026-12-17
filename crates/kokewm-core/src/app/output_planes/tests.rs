@@ -744,6 +744,11 @@ fn effects_layers_and_the_lock_keep_the_window_off_the_planes() {
     });
     rig.planes.wish(&facts, &mut animated, &rig.frame, now());
     assert_eq!(animated.scanout, None, "an effect");
+    assert!(
+        rig.planes
+            .fullscreen_source(rig.fixture.output_id())
+            .is_none()
+    );
 
     let mut locked = rig.scene();
     locked.lock = Some(SceneLock {
@@ -764,6 +769,11 @@ fn effects_layers_and_the_lock_keep_the_window_off_the_planes() {
     );
     rig.planes
         .wish(&locked_facts, &mut locked, &rig.frame, now());
+    assert!(
+        rig.planes
+            .fullscreen_source(rig.fixture.output_id())
+            .is_none()
+    );
     assert_eq!(locked.scanout, None, "the lock hides the window");
 
     let mut at_rest = rig.scene();
@@ -2653,4 +2663,176 @@ fn a_live_cursor_is_on_the_planes_as_a_still_one_on_hdr_and_turned_outputs() {
             assert_eq!(flags.1, want.path == CursorPath::Plane, "{case}");
         }
     }
+}
+
+#[test]
+fn immediate_tracks_the_covering_surfaces_own_hint_and_new_buffers() {
+    use crate::app::immediate::Immediate;
+    use crate::config::VrrImmediatePolicy;
+    use koke_timing::Grid;
+    let mut rig = Rig::new();
+    let mut policy = Immediate::default();
+    let fixed = Grid::Fixed {
+        shown: None,
+        refresh: std::time::Duration::from_millis(16),
+    };
+    let observe = |rig: &mut Rig, policy: &mut Immediate| {
+        let mut scene = rig.scene();
+        rig.wish(&mut scene);
+        policy.observe(
+            rig.planes.fullscreen_source(rig.fixture.output_id()),
+            fixed,
+            VrrImmediatePolicy::Never,
+            now(),
+        )
+    };
+
+    assert_eq!(observe(&mut rig, &mut policy), None);
+    rig.commit();
+    assert_eq!(observe(&mut rig, &mut policy), None);
+    assert!(
+        rig.planes
+            .fullscreen_source(crate::input::OutputId(u32::MAX))
+            .is_none()
+    );
+    rig.commit();
+    rig.client.request_async(rig.toplevel);
+    rig.client.commit(rig.toplevel).unwrap();
+    rig.settle();
+    assert!(!policy.due(fixed, VrrImmediatePolicy::Never, now()));
+    assert_eq!(observe(&mut rig, &mut policy), None, "hint only");
+    rig.commit();
+    assert!(policy.due(fixed, VrrImmediatePolicy::Never, now()));
+    assert_eq!(observe(&mut rig, &mut policy).unwrap().owner, rig.root());
+    assert_eq!(observe(&mut rig, &mut policy), None, "same content");
+    let child = rig.subsurface((0, 0), Fourcc::Xrgb8888, (W, H));
+    assert_eq!(observe(&mut rig, &mut policy), None, "owner changed");
+    rig.commit();
+    assert_eq!(observe(&mut rig, &mut policy), None, "root is hidden");
+    let buffer = rig.dmabuf_of(Fourcc::Xrgb8888, (W, H));
+    rig.client.attach_subsurface_buffer(child, buffer).unwrap();
+    rig.settle();
+    assert_eq!(observe(&mut rig, &mut policy), None, "no inherited hint");
+    rig.client.request_async(child);
+    let buffer = rig.dmabuf_of(Fourcc::Xrgb8888, (W, H));
+    rig.client.attach_subsurface_buffer(child, buffer).unwrap();
+    rig.settle();
+    let request = observe(&mut rig, &mut policy).unwrap();
+    assert_eq!(
+        request.owner,
+        Id::from_wayland_resource(&subsurfaces_of(&rig)[0])
+    );
+    assert_eq!(
+        policy.observe(None, fixed, VrrImmediatePolicy::Always, now()),
+        None
+    );
+    rig.commit();
+    assert_eq!(
+        observe(&mut rig, &mut policy),
+        None,
+        "re-entering fullscreen"
+    );
+}
+
+#[test]
+fn immediate_and_fallback_both_retire_the_previous_buffer_once() {
+    use crate::app::immediate::Immediate;
+    use crate::config::VrrImmediatePolicy;
+    let mut rig = Rig::new();
+    let mut policy = Immediate::default();
+    let fixed = koke_timing::Grid::Fixed {
+        shown: None,
+        refresh: std::time::Duration::from_millis(16),
+    };
+    let request = |rig: &Rig, policy: &mut Immediate| {
+        policy.observe(
+            rig.planes.fullscreen_source(rig.fixture.output_id()),
+            fixed,
+            VrrImmediatePolicy::default(),
+            now(),
+        )
+    };
+    rig.client.request_async(rig.toplevel);
+    rig.commit();
+    let (_, first, _, _) = rig.frame(Capture::None).unwrap();
+    assert!(request(&rig, &mut policy).is_none());
+    rig.flip(first);
+    let mut fallback = false;
+    for accepted in [true, false, false, true, true] {
+        let shown = rig.buffer;
+        rig.commit();
+        let due = || policy.due(fixed, VrrImmediatePolicy::Never, now());
+        assert!(due(), "fallback must not disable submission eligibility");
+        assert_eq!(
+            crate::app::immediate::predict_start(fixed, rig.render.presenter().last_queued(), due),
+            fallback,
+            "use prediction after rejection until a retry succeeds",
+        );
+        fallback = !accepted;
+        let mut scene = rig.scene();
+        rig.wish(&mut scene);
+        let permit = request(&rig, &mut policy).unwrap();
+        let presenter = rig.render.presenter_mut();
+        presenter.chain_mut().set_async_capable(true);
+        if !accepted {
+            presenter.chain_mut().reject_next_async();
+        }
+        presenter.arm_async_next(permit);
+        let (_, id, _, _) = rig.frame(Capture::None).unwrap();
+        let queued = rig.render.presenter().last_queued().unwrap();
+        assert!(queued.requested_async);
+        assert_eq!(queued.async_flip, accepted);
+        assert!(!rig.released(shown));
+        rig.flip(id);
+        assert!(rig.render.presenter_mut().flipped().unwrap().is_none());
+        rig.settle();
+        assert_eq!(rig.client.dmabuf_releases(shown), 1);
+        assert!(!rig.released(rig.buffer));
+    }
+}
+
+#[test]
+fn immediate_prediction_survives_repeated_plane_vetoes_until_an_accepted_retry() {
+    use crate::app::immediate::predict_start;
+    use crate::output::drm::AsyncFlipRequest;
+    let mut rig = Rig::with_planes(FakePlanes {
+        primary: true,
+        overlays: 1,
+        cursor: false,
+    });
+    let video = opaque_video_on_its_overlay(&mut rig);
+    rig.render
+        .presenter_mut()
+        .chain_mut()
+        .set_async_capable(true);
+    let fixed = koke_timing::Grid::Fixed {
+        shown: None,
+        refresh: std::time::Duration::from_millis(16),
+    };
+    let owner = rig.root();
+    let submit = |rig: &mut Rig, overlay: bool, accepted: bool| {
+        rig.render.presenter_mut().arm_async_next(AsyncFlipRequest {
+            owner: owner.clone(),
+        });
+        let (_, id, planes, _) = rig.frame(Capture::None).unwrap();
+        assert_eq!(!planes.overlays.is_empty(), overlay);
+        let queued = rig.render.presenter().last_queued().unwrap();
+        assert!(queued.armed_async);
+        assert_eq!(
+            queued.requested_async, accepted,
+            "only compatible requests reach Smithay"
+        );
+        assert_eq!(queued.async_flip, accepted);
+        rig.flip(id);
+        assert_eq!(predict_start(fixed, Some(queued), || true), !accepted);
+    };
+    for _ in 0..2 {
+        next_video_frame(&mut rig, video);
+        submit(&mut rig, true, false);
+    }
+    rig.client.unmap_subsurface(video).unwrap();
+    rig.commit();
+    submit(&mut rig, false, false); // Establish the primary scanout path.
+    rig.commit();
+    submit(&mut rig, false, true);
 }

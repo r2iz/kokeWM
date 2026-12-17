@@ -924,3 +924,32 @@ fn blue_noise_only_applies_to_opted_in_outputs() {
     wishes.save(id, &heads).unwrap();
     assert!(wishes.reloaded().unwrap().unwrap().blue_noise(id));
 }
+
+#[test]
+fn tearing_is_opt_in_per_output_and_survives_reload_and_save() {
+    let dir = scratch();
+    let heads = heads();
+    let id = &heads[0].identity;
+    let wishes = started(dir.path());
+    assert!(!wishes.allows_tearing(id));
+    assert!(!wishes.allows_tearing(&heads[1].identity));
+    fs::write(
+        dir.path().join("outputs.toml"),
+        OUTPUTS_TOML.replace("hdr = false", "hdr = false\ntearing = true"),
+    )
+    .unwrap();
+    let wishes = wishes.reloaded().unwrap().unwrap();
+    assert!(wishes.allows_tearing(id));
+    assert!(!wishes.allows_tearing(&heads[1].identity));
+
+    let disabled = wishes.changed(
+        id,
+        OutputSettings {
+            tearing: Some(false),
+            ..OutputSettings::default()
+        },
+    );
+    assert!(!disabled.allows_tearing(id));
+    wishes.save(id, &heads).unwrap();
+    assert!(wishes.reloaded().unwrap().unwrap().allows_tearing(id));
+}

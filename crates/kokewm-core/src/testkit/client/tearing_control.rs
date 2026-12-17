@@ -14,6 +14,14 @@ use wayland_protocols::wp::tearing_control::v1::client::{
 delegate_noop!(Events: ignore Manager);
 delegate_noop!(Events: ignore WpTearingControlV1);
 
+impl TestClient {
+    pub(crate) fn request_async(&self, surface: impl Into<ClientSurface>) -> WpTearingControlV1 {
+        let obj = control(self, surface);
+        obj.set_presentation_hint(PresentationHint::Async);
+        obj
+    }
+}
+
 fn mapped() -> (Fixture, TestClient, ClientToplevel, WlSurface) {
     let mut f = Fixture::new().unwrap();
     let mut c = f.connect().unwrap();
@@ -74,10 +82,11 @@ fn duplicate_ends_client_with_manager_error() {
 
 #[test]
 fn recreation_can_replace_the_staged_reset() {
+    use crate::protocols::tearing_control::buffer_wants_async;
     let (mut f, mut c, top, s) = mapped();
     let obj = control(&c, top);
     obj.set_presentation_hint(PresentationHint::Async);
-    c.commit(top).unwrap();
+    c.attach_shm(top, super::ShmContents::Zero).unwrap();
     obj.destroy();
     let next = control(&c, top);
     f.roundtrip(&mut c).unwrap();
@@ -86,6 +95,7 @@ fn recreation_can_replace_the_staged_reset() {
     c.commit(top).unwrap();
     f.roundtrip(&mut c).unwrap();
     assert!(wants_async(&s));
+    assert!(buffer_wants_async(&s), "no revocation was applied");
     next.destroy();
     control(&c, top);
     c.commit(top).unwrap();
@@ -139,4 +149,55 @@ fn disconnect_releases_surface_and_control() {
     f.roundtrip(&mut c).unwrap();
     f.disconnect(c).unwrap();
     assert!(!s.is_alive());
+}
+
+#[test]
+fn only_a_new_buffer_can_enable_and_hint_only_commits_can_revoke() {
+    use crate::protocols::tearing_control::buffer_wants_async;
+    let (mut f, mut c, top, s) = mapped();
+    let obj = control(&c, top);
+    c.attach_shm(top, super::ShmContents::Zero).unwrap();
+    obj.set_presentation_hint(PresentationHint::Async);
+    c.commit(top).unwrap();
+    f.roundtrip(&mut c).unwrap();
+    assert!(wants_async(&s));
+    assert!(!buffer_wants_async(&s));
+    c.attach_shm(top, super::ShmContents::Zero).unwrap();
+    obj.set_presentation_hint(PresentationHint::Vsync);
+    f.roundtrip(&mut c).unwrap();
+    assert!(buffer_wants_async(&s), "the revocation is still pending");
+    c.commit(top).unwrap();
+    obj.set_presentation_hint(PresentationHint::Async);
+    c.commit(top).unwrap();
+    f.roundtrip(&mut c).unwrap();
+    assert!(wants_async(&s));
+    assert!(!buffer_wants_async(&s), "a revoked buffer stays revoked");
+}
+
+#[test]
+fn merged_child_commits_keep_the_hint_of_the_buffer_commit() {
+    use crate::protocols::tearing_control::buffer_wants_async;
+    let (mut f, mut c, top, s) = mapped();
+    let child = c.create_subsurface(top, (0, 0)).unwrap();
+    c.set_subsurface_sync(child, true).unwrap();
+    let obj = control(&c, child);
+    c.attach_subsurface_shm(child, super::ShmContents::Zero)
+        .unwrap();
+    obj.set_presentation_hint(PresentationHint::Async);
+    c.commit_subsurface(child).unwrap();
+    c.commit(top).unwrap();
+    f.roundtrip(&mut c).unwrap();
+    let child_surface = &get_children(&s)[0];
+    assert!(wants_async(child_surface));
+    assert!(!buffer_wants_async(child_surface));
+    c.attach_subsurface_shm(child, super::ShmContents::Zero)
+        .unwrap();
+    f.roundtrip(&mut c).unwrap();
+    assert!(
+        !buffer_wants_async(child_surface),
+        "parent has not committed"
+    );
+    c.commit(top).unwrap();
+    f.roundtrip(&mut c).unwrap();
+    assert!(buffer_wants_async(child_surface));
 }

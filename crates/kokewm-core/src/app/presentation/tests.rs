@@ -839,3 +839,48 @@ fn zero_copy_marks_only_the_surfaces_the_planes_scanned_out() {
         "composited in the later frame"
     );
 }
+
+#[test]
+fn only_accepted_immediate_flips_omit_vsync_and_refresh() {
+    let mut fixture = Fixture::new().unwrap();
+    let id = fixture.output_id();
+    let mut client = fixture.connect().unwrap();
+    let top = fixture.map_toplevel(&mut client).unwrap();
+    client.bind_presentation(2).unwrap();
+    let base = now();
+    for (seq, accepted) in [(1, false), (2, true), (3, true), (4, false)] {
+        let feedback = commit_with_feedback(&mut fixture, &mut client, top);
+        redraw(
+            &mut fixture,
+            &mut client,
+            id,
+            Redraw::Submitted(FrameId(seq)),
+        );
+        let received = after(base, FRAME_60 * seq as u32);
+        // Two async flips can carry the same vblank stamp, older than the first presentation.
+        let stamp = if accepted {
+            base
+        } else {
+            after(base, FRAME_60 * seq as u32 - FRAME_60 / 2)
+        };
+        let shown = Shown::vblank(stamp, FRAME_60, seq, true)
+            .at_variable_refresh(FRAME_60)
+            .with_async_flip(accepted, received);
+        show(&mut fixture, &mut client, id, seq, shown);
+        let Some(FeedbackEvent::Presented(event)) = client.feedback_event(feedback) else {
+            panic!("missing feedback")
+        };
+        assert_eq!(
+            event.refresh,
+            if accepted { Duration::ZERO } else { FRAME_60 }
+        );
+        assert_eq!(
+            event.time,
+            if accepted { received } else { stamp }.since_origin()
+        );
+        let mut flags = Kind::HwCompletion;
+        flags.set(Kind::HwClock, !accepted);
+        flags.set(Kind::Vsync, !accepted);
+        assert_eq!(event.flags, flags.bits());
+    }
+}

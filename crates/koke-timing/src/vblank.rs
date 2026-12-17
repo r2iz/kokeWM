@@ -161,6 +161,18 @@ impl VblankClock {
         true
     }
 
+    /// Wake at a known callback or commit deadline while idle. A new callback or
+    /// queued flip can still answer sooner, without polling each refresh.
+    pub fn request_frame_by(&mut self, now: MonoTime, deadline: MonoTime) -> ClockActions {
+        if !self.paused && self.flip_pending_since.is_none() && deadline > now {
+            self.callbacks_waiting = true;
+            self.callback_at = Some(self.callback_at.map_or(deadline, |at| at.min(deadline)));
+            self.handle(ClockEvent::Poll, now)
+        } else {
+            self.handle(ClockEvent::FrameRequested, now)
+        }
+    }
+
     /// When the output's frames can be seen: from the last frame seen, at the mode's refresh,
     /// or, while VRR is applied, no closer than its shortest interval.
     pub fn grid(&self) -> Grid {
@@ -418,7 +430,15 @@ impl FrameClock for VblankClock {
         match ev {
             ClockEvent::Pause => return self.pause(),
             // Before the catch-up: the app's answer to callbacks that are due reaches this one.
-            ClockEvent::FrameRequested => self.callbacks_waiting = true,
+            ClockEvent::FrameRequested => {
+                self.callbacks_waiting = true;
+                // A new request need not wait for a distant commit deadline.
+                if let Some(at) = &mut self.callback_at
+                    && let Some(normal) = now.checked_add(self.refresh)
+                {
+                    *at = (*at).min(normal);
+                }
+            }
             _ => {}
         }
         let (mut answered, alarm) = self.catch_up(ev, now);

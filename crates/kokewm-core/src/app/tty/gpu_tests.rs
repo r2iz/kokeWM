@@ -2492,6 +2492,14 @@ impl<C: ScanoutChain> ScanoutChain for DropWatch<C> {
         self.chain.queue()
     }
 
+    fn supports_async_page_flip(&self) -> bool {
+        self.chain.supports_async_page_flip()
+    }
+
+    fn queue_with_async(&mut self, request_async: bool) -> Result<(Queued, bool), ScanoutError> {
+        self.chain.queue_with_async(request_async)
+    }
+
     fn flipped(&mut self) -> Result<bool, ScanoutError> {
         self.chain.flipped()
     }

@@ -518,6 +518,15 @@ impl DrmSurface {
         self.submit_page_flip(planes, event, None).map(drop)
     }
 
+    /// Whether the underlying atomic DRM device advertises `DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP`.
+    /// Always false for legacy surfaces. The probe result is cached per surface.
+    pub fn supports_atomic_async_page_flip(&self) -> bool {
+        match &*self.internal {
+            DrmSurfaceInternal::Atomic(surf) => surf.supports_async_page_flip(),
+            DrmSurfaceInternal::Legacy(_) => false,
+        }
+    }
+
     /// Pass `Some` only for a compatible primary FB change. List only active planes
     /// verified unchanged against the displayed frame, which the async request may omit.
     pub(super) fn submit_page_flip<'a>(

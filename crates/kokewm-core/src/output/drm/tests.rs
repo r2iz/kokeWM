@@ -38,6 +38,7 @@ use crate::testkit::recording::{FenceKind, RecordingFramebuffer, RecordingRender
 use crate::testkit::scanout_elements::{ClientBuffers, PlaneElement};
 use crate::testkit::tty_journal::{DeviceState, TtyEntry, TtyJournal};
 
+mod async_flip;
 mod cursor_plane;
 mod vrr;
 
@@ -372,6 +373,9 @@ fn a_changed_frame_is_queued_with_its_point() {
             in_fence: InFence::Signaled,
             modeset: false,
             vrr: false,
+            armed_async: false,
+            requested_async: false,
+            async_flip: false,
         })
     );
     assert!(rig.presenter.flip_pending());
@@ -1377,6 +1381,9 @@ fn an_unrendered_frame_is_queued_without_gpu_work() {
             in_fence: InFence::Signaled,
             modeset: false,
             vrr: false,
+            armed_async: false,
+            requested_async: false,
+            async_flip: false,
         })
     );
     assert_eq!(presenter.chain().queued, 1);
@@ -1421,6 +1428,9 @@ fn a_hundred_frames_without_gpu_work(planes: OnPlanes) {
                 in_fence: InFence::Signaled,
                 modeset: false,
                 vrr: false,
+                armed_async: false,
+                requested_async: false,
+                async_flip: false,
             })
         );
         assert_eq!(rig.flip().frame, frame, "frame {n} flips");

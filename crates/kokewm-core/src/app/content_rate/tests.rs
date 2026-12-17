@@ -58,3 +58,50 @@ fn a_fast_surface_keeps_one_second_of_commits() {
     assert_eq!(rate.per_second(at(2999)), 1000);
     assert!(rate.commits.len() <= 1001, "{}", rate.commits.len());
 }
+
+#[test]
+fn buffer_generation_increments_on_each_committed_buffer() {
+    let mut rate = ContentRate::default();
+    assert_eq!(rate.generation(), 0);
+    rate.committed(at(10));
+    assert_eq!(rate.generation(), 1);
+    rate.committed(at(20));
+    assert_eq!(rate.generation(), 2);
+}
+
+#[test]
+fn producer_interval_tracks_recent_cadence_and_ignores_single_spike_or_idle() {
+    let mut rate = ContentRate::default();
+    assert_eq!(rate.producer_interval(at(0)), None);
+    for step in 0..3 {
+        rate.committed(at(step * 4));
+    }
+    // Only 2 intervals so far: not enough samples yet.
+    assert_eq!(rate.producer_interval(at(8)), None);
+
+    // 4th commit gives 3 intervals of 4 ms (250 Hz).
+    rate.committed(at(12));
+    assert_eq!(
+        rate.producer_interval(at(12)),
+        Some(Duration::from_millis(4))
+    );
+
+    // A single 20 ms jitter spike does not perturb this four-interval sample.
+    rate.committed(at(32));
+    assert_eq!(
+        rate.producer_interval(at(32)),
+        Some(Duration::from_millis(4))
+    );
+
+    // Sustained drop to 10 ms (100 Hz) transitions the median within a few frames.
+    for i in 1..=4 {
+        rate.committed(at(32 + i * 10));
+    }
+    assert_eq!(
+        rate.producer_interval(at(72)),
+        Some(Duration::from_millis(10))
+    );
+
+    // Stalled / idle producer returns None once stale.
+    assert_eq!(rate.producer_interval(at(500)), None);
+}
