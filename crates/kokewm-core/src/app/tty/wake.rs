@@ -131,6 +131,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
         let now = self.runtime.now();
         for (head, h) in self.heads.iter_mut() {
+            h.recent.reset_timing(now);
             let flip_pending = h.output.presenter_mut().flip_pending();
             let refresh = refresh_interval(h.output.output());
             self.suspend

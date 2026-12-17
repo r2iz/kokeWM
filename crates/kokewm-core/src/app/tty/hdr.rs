@@ -199,6 +199,7 @@ pub(crate) struct Target<'a, S, C, V, K> {
     pub(crate) renderer: &'a mut V,
     pub(crate) kms: &'a mut K,
     pub(crate) scene: &'a SceneSnapshot,
+    pub(crate) client_commit: Option<MonoTime>,
     /// The planes a frame of `scene` may use; the black frames use none.
     pub(crate) planes: PlaneFlags,
     pub(crate) clock: &'a dyn Clock,
@@ -213,6 +214,8 @@ pub(crate) struct Target<'a, S, C, V, K> {
 #[derive(Debug)]
 pub(crate) struct DrivenFrame {
     pub(crate) t_render: MonoTime,
+    pub(crate) t_submit: MonoTime,
+    pub(crate) client_commit: Option<MonoTime>,
     pub(crate) result: Result<FrameOutcome, FrameError>,
     /// The color epoch it was drawn at: once it is shown, the app tells the driver
     /// ([`HdrDriver::shown`]).
@@ -603,7 +606,7 @@ impl HdrDriver {
         if self.agree(&written, depth, &plan) {
             self.disagreeing = false;
             let (scene, planes) = (t.scene, t.planes);
-            return present_scene(t, scene, planes, self.states.epoch());
+            return present_scene(t, scene, t.client_commit, planes, self.states.epoch());
         }
         if !self.disagreeing {
             self.disagreeing = true;
@@ -617,6 +620,7 @@ impl HdrDriver {
         present_scene(
             t,
             &SceneSnapshot::default(),
+            None,
             PlaneFlags::COMPOSITE,
             self.states.epoch(),
         )
@@ -984,6 +988,7 @@ impl HdrDriver {
         let frame = present_scene(
             t,
             &SceneSnapshot::default(),
+            None,
             PlaneFlags::COMPOSITE,
             self.states.epoch(),
         );
@@ -1236,6 +1241,7 @@ impl HdrDriver {
 fn present_scene<S, C, V, K>(
     t: &mut Target<'_, S, C, V, K>,
     scene: &SceneSnapshot,
+    client_commit: Option<MonoTime>,
     planes: PlaneFlags,
     epoch: OutputColorEpoch,
 ) -> DrivenFrame
@@ -1248,6 +1254,8 @@ where
     let result = t.output.present(t.renderer, scene, planes);
     DrivenFrame {
         t_render,
+        t_submit: t.clock.now(),
+        client_commit,
         result,
         epoch,
     }

@@ -994,29 +994,21 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
         // As late as it can be: a late event of the chain before that comes after it is taken
         // for this chain's (`TtyHead::adopted`).
         let adopted = self.runtime.now();
-        let DrivenFrame {
-            t_render,
-            result,
-            epoch,
-        } = hdr.present(&mut Target {
+        let first = hdr.present(&mut Target {
             output: &mut render,
             renderer: self.runtime.renderer_mut(),
             kms: &mut kms.kms.on(head.0),
             scene: &scene,
+            client_commit: None,
             planes: PlaneFlags::COMPOSITE,
             clock: &MonotonicClock,
             at_fd_limit: super::at_fd_limit,
         });
-        let first = match result {
-            Ok(outcome) => {
+        match first.result {
+            Ok(_) => {
                 self.runtime.state_mut().publish_output(id);
                 // Its modeset set the CRTC anew.
                 self.heads.crtc_set(Some(drive.crtc));
-                DrivenFrame {
-                    t_render,
-                    result: Ok(outcome),
-                    epoch,
-                }
             }
             Err(e) => {
                 self.runtime.state_mut().discard_staged_output(id);

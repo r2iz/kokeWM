@@ -402,6 +402,63 @@ pub struct FrameTime {
     /// planned (captures without a frame, a backend that plans none, a kokeWM before M5a).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<FrameStart>,
+    /// TTY presentation timing, absent for captures, other backends and older compositors.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<FrameTiming>,
+}
+
+/// One queued frame. Times are CLOCK_MONOTONIC nanoseconds, intervals are nanoseconds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameTiming {
+    /// Whether the DRM event supplied a usable timestamp.
+    pub state: FlipState,
+    /// Earliest applied client commit taken for this output's scene, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_client_commit_ns: Option<u64>,
+    /// When the compositor's successful present call returned.
+    pub t_submit_ns: u64,
+    /// Applied client commit to present return.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_to_submit_ns: Option<u64>,
+    /// Present call duration, including rendering and queueing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_to_submit_ns: Option<u64>,
+    /// Monotonic DRM flip timestamp, which may estimate the end of vblank.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_flip_ns: Option<u64>,
+    /// Present return to DRM flip. Absent when the flip stamp precedes present return.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub submit_to_flip_ns: Option<u64>,
+    /// Time since the preceding valid flip on the same output and pacing mode, including idle time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_ns: Option<u64>,
+    /// Flip minus the estimated presentation target, only with fixed pacing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_deviation_ns: Option<i64>,
+    /// Whether VRR was active at the flip, absent until a flip is taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vrr: Option<bool>,
+}
+
+/// Quality and availability of a queued frame's presentation sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlipState {
+    /// Waiting for the flip.
+    Pending,
+    /// A valid monotonic DRM timestamp was received.
+    Measured,
+    /// No comparable monotonic DRM timestamp.
+    NoTimestamp,
+    /// Inconsistent or out-of-order timestamps.
+    InvalidOrder,
+    /// The flip could not be taken.
+    Failed,
+    /// The output's timing was reset before the flip.
+    Reset,
+    /// A state sent by a newer compositor that this client does not recognize.
+    #[serde(other)]
+    Unknown,
 }
 
 /// How a frame's start was planned (m5a-plan 4.7): for its target, from an estimate of its
@@ -1071,6 +1128,7 @@ mod tests {
                         frame: Some(7),
                         point: Some(41),
                         t_render_ns: 1000,
+                        timing: None,
                         start: None,
                         gpu: super::GpuTime::Measured {
                             upload_ns: 1,
@@ -1089,6 +1147,7 @@ mod tests {
                         frame: Some(8),
                         point: Some(42),
                         t_render_ns: 2000,
+                        timing: None,
                         start: None,
                         gpu: super::GpuTime::Unknown,
                     },
@@ -1096,6 +1155,7 @@ mod tests {
                         frame: Some(9),
                         point: None,
                         t_render_ns: 3000,
+                        timing: None,
                         start: None,
                         gpu: super::GpuTime::NoWork,
                     },
@@ -1103,6 +1163,7 @@ mod tests {
                         frame: None,
                         point: Some(43),
                         t_render_ns: 4000,
+                        timing: None,
                         start: None,
                         gpu: super::GpuTime::Pending,
                     },
@@ -1262,6 +1323,7 @@ mod tests {
             frame: Some(7),
             point: Some(41),
             t_render_ns: 1000,
+            timing: None,
             gpu: super::GpuTime::Unknown,
             start: Some(super::FrameStart {
                 target_ns: 7000,
@@ -1355,6 +1417,7 @@ mod tests {
                 frame: None,
                 point: Some(41),
                 t_render_ns: 1000,
+                timing: None,
                 start: None,
                 gpu: super::GpuTime::Unknown,
             }
@@ -2277,5 +2340,35 @@ mod tests {
             decode::<Census>(json!(null)),
             Err(IpcError::Malformed(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::{FlipState, FrameTime, decode};
+    use serde_json::json;
+
+    #[test]
+    fn newer_flip_states_preserve_the_rest_of_the_sample() {
+        let value = json!({"frame":3, "t_render_ns":11, "gpu":{"state":"no_work"},
+            "timing":{"state":"newer_state", "t_submit_ns":13, "render_to_submit_ns":2}});
+        let timing = decode::<FrameTime>(value).unwrap().timing.unwrap();
+        assert_eq!(timing.render_to_submit_ns, Some(2));
+        assert_eq!(serde_json::to_value(timing.state).unwrap(), "unknown");
+    }
+
+    #[test]
+    fn timing_is_optional_and_retains_signed_deviation() {
+        let mut value = json!({"frame": 3, "t_render_ns": 11, "gpu": {"state":"no_work"}});
+        assert!(decode::<FrameTime>(value.clone()).unwrap().timing.is_none());
+        value["timing"] = json!({
+            "state":"measured", "t_client_commit_ns":10, "t_submit_ns":13,
+            "commit_to_submit_ns":3, "render_to_submit_ns":2,
+            "t_flip_ns":17, "submit_to_flip_ns":4, "interval_ns":9,
+            "target_deviation_ns":-2, "vrr":false
+        });
+        let frame: FrameTime = decode(value.clone()).unwrap();
+        assert_eq!(frame.timing.as_ref().unwrap().state, FlipState::Measured);
+        assert_eq!(serde_json::to_value(frame).unwrap(), value);
     }
 }
