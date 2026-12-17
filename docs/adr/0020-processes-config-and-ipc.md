@@ -90,7 +90,7 @@
    - きっかけは 3 つ: `config.toml` の見張り、`reload-config` のバインド(既定ではどのキーにも結ばない)、`kokectl config reload`。
    - 見張り(`config::watch::ConfigWatcher`)は rustix の inotify で、`config.toml` のディレクトリと、symlink ならその先のディレクトリ(変わるたびに追い直す)を見る。エディタの rename の保存、dotfile のリンクとその付け替えを拾う。続く変更は 50 ms 静かになってから 1 回の再読込にする(`CONFIG_QUIET`)。notify の crate は入れない。読む前に見張り始める(その間の保存も読み直す)。見張れないディレクトリは、ログに出して見張りなしで動く。
    - 使えない設定や消えたファイルは WARN を出し、今の設定のまま。
-   - 再読込が変えるもの(`State::config_applied`): バインドの表(ポリシーの宣言を上に重ね直す)、`[cursor]`(違えばテーマと大きさ)、`[decoration] preferred`(これから決める窓と、KDE の装飾の既定の広告)、`[power]`(DPMS の時間。変わったときだけ数え直す)、`[input.keyboard]`(違うときだけ keymap とリピート。全クライアントに届くため)、TTY の `[input.pointer]` と `[input.touchpad]`(全装置に当て直す)、`[outputs]` の規則(次の出力の構成から)。
+   - 再読込が変えるもの(`State::config_applied`): バインドの表(ポリシーの宣言を上に重ね直す)、`[cursor]`(違えばテーマと大きさ)、`[decoration] preferred` と `force`(KDE の装飾の既定の広告。違えば全部の窓を交渉し直す。2026-12-17 の注: 前は、これから決める窓と広告だけだった)、`[power]`(DPMS の時間。変わったときだけ数え直す)、`[input.keyboard]`(違うときだけ keymap とリピート。全クライアントに届くため)、TTY の `[input.pointer]` と `[input.touchpad]`(全装置に当て直す)、`[outputs]` の規則(次の出力の構成から)。
    - 再読込が変えないもの(起動のときに 1 回決める): `[policy] host`、`[[startup]]`、`[ime]`、`[xwayland]`、`[session] import_environment`、`[selection] primary`(違えば INFO「the primary selection changes when kokeWM starts again」)、子の環境(決定 5)。
    - 設定のディレクトリがあれば、どの再読込も `outputs.toml` を読み直す(`State::take_outputs_reload`。TTY だけ)。実行中の変更は上書きしない(ADR-019 決定 4)。見張りは `config.toml` だけを見るので、`outputs.toml` だけを書き換えても読み直さない。来た head(hotplug)のときも読み直す。
    - 起動時に keymap が作れなければ既定の keymap、再読込の失敗は前の keymap のまま(ADR-017)。

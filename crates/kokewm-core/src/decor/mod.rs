@@ -12,7 +12,7 @@ mod part;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use negotiation::{Mode, negotiate};
+pub(crate) use negotiation::{Mode, Preference, negotiate};
 pub(crate) use part::{DecorationButton, Edge, Part};
 
 /// How far a window's frame reaches past its geometry on each side, in logical pixels.

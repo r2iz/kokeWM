@@ -172,6 +172,7 @@ fn the_defaults_are_those_of_appendix_b() {
     assert_eq!(c.cursor.theme, None, "kokeWM's XCURSOR_THEME, else default");
     assert_eq!(c.cursor.size, None, "kokeWM's XCURSOR_SIZE, else 24");
     assert_eq!(c.decoration.preferred, DecorationMode::Client);
+    assert!(!c.decoration.force);
     assert!(c.xwayland.enabled);
     assert_eq!(c.xwayland.command, strings(&["xwayland-satellite"]));
     assert!(c.ime.enabled);
@@ -383,6 +384,7 @@ fn every_section_is_read() {
         size = 48
         [decoration]
         preferred = "server"
+        force = true
         [xwayland]
         enabled = false
         command = ["/opt/satellite", "--verbose"]
@@ -463,6 +465,7 @@ fn every_section_is_read() {
         (Some("Adwaita"), Some(48))
     );
     assert_eq!(c.decoration.preferred, DecorationMode::Server);
+    assert!(c.decoration.force);
     assert!(!c.xwayland.enabled);
     assert_eq!(
         c.xwayland.command,
@@ -739,6 +742,7 @@ fn each_problem_is_reported_at_its_key_path() {
         ("[scanout]\noverlay = 0", "scanout.overlay"),
         ("[scanout]\nprimary = false", "scanout.primary"),
         ("[decoration]\npreferred = \"none\"", "decoration.preferred"),
+        ("[decoration]\nforce = \"server\"", "decoration.force"),
         (
             "[xwayland]\ncommand = \"xwayland-satellite\"",
             "xwayland.command",

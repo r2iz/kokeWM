@@ -394,8 +394,12 @@ impl Default for ScanoutConfig {
 /// `[decoration]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DecorationConfig {
-    /// Who decorates a window whose client states no preference (decision 5).
+    /// Who decorates a window whose client states no preference and whose policy chose
+    /// nothing (decision 5).
     pub(crate) preferred: DecorationMode,
+    /// `force`: `preferred` wins over the client's wish and the policy's choice, for the
+    /// clients that speak a decoration protocol (xdg-decoration or KDE's).
+    pub(crate) force: bool,
 }
 
 /// Who draws a window's decorations.
@@ -663,6 +667,7 @@ impl Config {
                         ]),
                     )
                     .unwrap_or_default(),
+                force: s.get("force", read::boolean).unwrap_or_default(),
             }),
             xwayland: s.section("xwayland", |s| {
                 let d = XwaylandConfig::default();

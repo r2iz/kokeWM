@@ -292,7 +292,8 @@ impl State {
     /// The configuration changed from `previous` (at the start, from the defaults): the
     /// one place where what follows the configuration takes it up. The key router gets the
     /// configuration's bindings with the policy's declared again on top; when `cursor`
-    /// differs from `previous`'s, the cursor's theme and size follow it; the first
+    /// differs from `previous`'s, the cursor's theme and size follow it; when `[decoration]`
+    /// differs, every window is negotiated again (`decoration_configured`); the first
     /// configuration chooses the primary selection (`selection_configured`); when `[ui]`
     /// differs, the decorations' fonts follow it; `[power]` sets
     /// the DPMS timeout (`configure_dpms`, which counts it down again only when it changed);
@@ -315,7 +316,7 @@ impl State {
         if self.config().cursor != previous.cursor {
             self.cursor_config_changed();
         }
-        self.decoration_configured();
+        self.decoration_configured(&previous.decoration);
         self.declared_config_applied();
         if self.config().ui != previous.ui {
             self.fonts_configured();

@@ -955,6 +955,24 @@ GPU の仕事が止まり(hang)、ドライバがデバイスロストを知ら�
   - カーネルの行は、その時刻のあたりの `GPU HANG`、`reset`、`wedged`。おかしければ、両方を下の「報告するもの」に添える。
 - **前の振る舞いに戻す**: 普段のセッションには選ぶ口がない(起動役が kokewm の引数を組む)。戻すなら `scripts/install-session.sh --rollback` で前の版へ。
 
+## デコレーションを kokeWM に描かせる(`[decoration]`)(2026-12-17)
+
+窓の題の帯と縁を、アプリ(CSD)と kokeWM(SSD)のどちらが描くかは、`~/.config/kokewm/config.toml` の `[decoration]` で決める。
+
+```toml
+[decoration]
+preferred = "server"   # "client"(既定)か "server"
+force = true           # 既定は false
+```
+
+- **`preferred`**: アプリもポリシーも何も言わないときの描き手。**`force` がなければ、これはほぼ効かない**: 決める順は「アプリの希望 → ポリシーの選び → `preferred`」で、既定のポリシー(C# の `WindowRules` も、ポリシーが答えないときの kokeWM 組み込みの FloatingPolicy も)は、規則が決めない窓に必ず「アプリ」(`DecorationMode.Client`)を答えるから。`preferred = "server"` だけでは、KDE の server decoration の既定の広告と、その object を作った直後に送る mode(ポリシーが答えるまで)が変わるだけ。窓ごとに kokeWM に描かせるなら、ポリシーの `WindowRule.Decoration(DecorationMode.Server)`(希望を言わないアプリにだけ効く)。
+- **`force = true`**: `preferred` が、アプリの希望にもポリシーの選びにも勝つ。上の例(`preferred = "server"` と `force = true`)で、デコレーションのプロトコルを話すアプリには kokeWM がデコレーションを描く。
+  - xdg-decoration のアプリ(自分で描くと希望したものも): ServerSide を送る(プロトコルが許す: 「The compositor can decide not to use the client's mode and enforce a different mode instead」)。
+  - KDE の server decoration のアプリ: 求めた mode を同じ mode で返す KDE の慣例から外れ、窓を描く側の mode を伝える。KDE のプロトコルでは、言われた mode に対してアプリが別の mode を求め直してよく、行き来を防ぐのはサーバの務め(GTK 3 は、求めていない mode を言われると求め直す)なので、伝えた mode と同じ側の求めには何も返さない。たとえば `preferred = "server"` の強制では、伝えるのは object を作ったときと、伝えるべき mode が変わったとき(読み直しなど)だけで、Client や None をまた求められても送り直さない。`preferred = "client"` の強制では、None の求めは None のまま扱う(どちらもアプリ側)。強制された mode に従わないアプリは自分の題の帯を描き続けることがあり、帯が二重に見えうる。
+  - `force` を書かない(既定の)ときの KDE への伝え方は前の版のまま: アプリが mode を求めた後は、求めた mode を返すだけで、ほかには何も送らない。強制をやめる読み直しのときだけ、各窓に最後に求めた mode(描く側と同じ側なら。違えば描く側の mode)を伝え直す。
+  - **その窓に xdg-decoration の object も KDE の server decoration の object もないアプリ**(libadwaita のアプリなど。xdg のデコレーションを壊した窓も、KDE の object がなければ同じ)には、強制しても枠を描かない。アプリに自分の帯を描くのをやめさせる手段がなく、帯が二重になるから。全画面の窓も今までどおり枠なし。
+- **読み直し**: 保存したら `~/.local/opt/kokewm/current/bin/kokewm --check-config` で `ok` を見る(前の版は `decoration.force: unknown key` と断るので、前の版に戻す前にこの行を消す)。読み直しで `[decoration]` が変われば、開いている窓もその場で決め直す(アプリがその configure を ack して commit したときに枠が付く、外れる。最大化の窓とスナップした窓は、その枠(最大化の領域、スナップの矩形)から新しいデコレーションを引いた大きさを同じ configure で求め、枠からはみ出さない)。`force` をやめると、各窓はアプリの希望(KDE は最後に求めた mode。None も求めたまま)とポリシーの選びに戻る。
+
 ## 更新と戻し
 
 ```sh
