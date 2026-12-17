@@ -1,178 +1,180 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-# 遠隔入力(wayvnc)と Agent の Computer Use の計画(M9 の候補)
+# wayvnc とエージェントのリモート入力
 
-- 状態: 計画の候補(2026-12-10)。まだ何も決めていない。ユーザーの頼み(judgment-log 150 章の J-12543)を、読むだけの調べ(`target/m8/answers-1210/scope.md`。`main` = `m8` = 1601fa82 を読んだ。ビルド、試験、kokeWM の実行、ネットは使っていない)から書いた(J-12561)。4 章の問いの答えの後に、段の計画と ADR にする。2026-12-12 に誤りを直した(judgment-log 151 章の CP3 の段 N、Codex の見直しの U1210#11): headless の入力と出力の変え(1 章と 2.1 節の表)、P1-3 の Smithay の patch の番号、RemoteDesktop の置き場(6 章)。決めないことは変えない。
-- 略: `KC` = `crates/kokewm-core/src`、`SU` = `third_party/smithay`。規模はどれも推論。
+> これは実装前の計画です。wayvnc からの操作には現在、物理デバイスと同じ seat を使えます。設定と制限は[利用ガイド](../daily-use.md#wayvnc-から操作する)を参照してください。
 
-## 0. 目的
+M9 の設計候補。実装方式と権限モデルは未決。4 章の Q1〜Q11 に回答がそろってから実装計画と ADR に反映する。作業規模は概算。
 
-ユーザーの頼み(2026-12-10):
+- **P1** — wayvnc でデスクトップを閲覧・操作できるようにする。
+- **P2** — エージェントがウィンドウを列挙し、個別に画像を取得して、仮想ポインタやキーボードで操作できる API を用意する。
 
-- 「wayvncに向けたVirtual Pointer protocolなどの実装」
-- 「AgentによるComputer Useが可能になるような、キャプチャ、操作API(仮想マウスはウィンドウごとに何個でも増やせるべき)」
+**1 つのウィンドウに仮想ポインタをいくつでも作成できることが必須。** 各ポインタは独立した位置とボタンの状態を持つ。複数のポインタからの操作を同時に届けるか、順番に処理するかは Q2 で決める。
 
-2 つ目の括弧の中は求め(決まり)で、問いではない: 1 つの窓に仮想マウスをいくつでも作れること。それらがどう動き合うか(同時か順か)だけを 4 章の Q2 で問う。
+## 1. 現在の実装
 
-2 つの目標に分ける。
+| 機能 | 対応状況 |
+|---|---|
+| [入力デバイス](../../crates/kokewm-core/src/app/seat.rs) | `wl_seat` は `seat0` の 1 つ。ポインタとキーボードを持つ。 |
+| [仮想キーボード](../../crates/kokewm-core/src/protocols/virtual_keyboard.rs) | `zwp_virtual_keyboard_manager_v1` v1 を独自実装し、`ORDINARY` の全クライアントに公開している。この公開範囲の承認は保留中。 |
+| 仮想ポインタ | kokeWM は `zwlr_virtual_pointer_manager_v1` を公開していない。同梱の [Smithay](../../third_party/smithay/src/wayland/virtual_pointer/) に v2 の実装がある。 |
+| 一時的な seat | `ext_transient_seat_manager_v1` は kokeWM、Smithay とも未対応。wayland-protocols の staging に XML とバインディングがある。 |
+| [画面キャプチャ](../../crates/kokewm-core/src/app/capture.rs) | `CAPTURE` 権限で ext-image-copy-capture を利用できる。モニター、toplevel、カーソルの各セッションに対応。上限はクライアントごとに 64、全体で 1024。`zwlr_screencopy_manager_v1` は未対応。 |
+| [シェル関連のプロトコル](../adr/0030-shell-protocols.md) | ext-foreign-toplevel-list、wlr-foreign-toplevel、wlr-output-management、output-power、wlr と ext の data-control に対応。 |
+| [IPC](../../crates/koke-ipc/src/request.rs) | `SO_PEERCRED` で同じ UID に限定。ウィンドウ一覧、アクティブ化、終了要求、ワークスペース操作、イベント購読、`kokectl screenshot window` に対応。ID は ext-foreign-toplevel の identifier と共通で、タイトルは返さない。入力を送る API はない。 |
+| [RemoteDesktop](../../crates/koke-dbus/src/mutter/screen_cast.rs) と libei | RemoteDesktop のセッション ID を指定すると `NotSupported` を返す。Smithay の libei バックエンドは無効。 |
 
-- **P1**: wayvnc と同じことができる(遠隔のデスクトップを見て、操作する)。
-- **P2**: Agent(プログラム)が、窓の一覧を取り、窓ごとの画像を見て、窓ごとの仮想マウスとキーで操作できる API。
+[`ClientCaps`](../../crates/kokewm-core/src/app/client/caps.rs) は `u16` のうち 13 ビットを使用し、残りは 3 ビット。security-context 経由で接続するサンドボックス内のクライアントには権限を付与しない。
 
-## 1. 今あるもの
+### Headless の制約
 
-| もの | 今 | 根拠 |
+[`--backend headless`](../../crates/kokewm-core/src/app/headless.rs) には物理入力デバイスも仮想ポインタもない。仮想キーボードは他のバックエンドと同じ入力処理を通るが、キーバインドは発動しない。
+
+出力 `HEADLESS-n` の構成は起動時の `--outputs` で固定する。[出力設定と電源操作](../../crates/kokewm-core/src/app/headless/ipc.rs) に対する応答は次のとおり。
+
+- `kokectl` の出力変更と電源操作、output-management の `test` と `apply` は `Unsupported` を返す。
+- [output-power](../../crates/kokewm-core/src/app/power.rs) は `failed` を返す。
+- [カスタムモード](../../crates/kokewm-core/src/app/output_change.rs) は全バックエンドで拒否する。
+
+## 2. P1 — wayvnc でデスクトップを操作する
+
+### 必要なプロトコル
+
+wayvnc のバイナリと man ページから整理した要件。実際の接続は未検証。
+
+| 用途 | wayvnc の要件 | kokeWM で必要な対応 |
 |---|---|---|
-| `wl_seat` | `seat0` の 1 つだけ(pointer と keyboard) | `KC/app/seat.rs`、`crates/kokewm-core/tests/globals.rs` |
-| `zwp_virtual_keyboard_manager_v1` v1 | 自前の実装。`ORDINARY` の全クライアントに出す(承認待ちの J-339) | `KC/protocols/virtual_keyboard.rs`、`KC/app/ime.rs`、`KC/app/client/caps.rs` |
-| `zwlr_virtual_pointer_manager_v1` | **ない**(J-1101、ADR-002 の追記の「virtual pointer の global は出していない」)。実装は Smithay の写しにある(v2) | `SU/src/wayland/virtual_pointer/` |
-| `ext_transient_seat_manager_v1` | **ない**。Smithay にもない(wayland-protocols の staging に XML とバインディングがある) | — |
-| ext-image-copy-capture(出力、toplevel、カーソルのセッション) | ある(`CAPTURE`)。セッションはクライアントごとに 64、全体で 1024(J-11391) | `KC/app/capture.rs`、ADR-010 |
-| `zwlr_screencopy_manager_v1` | ない(ADR-010 決定 19: 要るなら M7+) | ADR-010 |
-| ext-foreign-toplevel-list、wlr-foreign-toplevel、wlr-output-management、output-power、data-control(wlr と ext) | ある | ADR-030 |
-| IPC(koke-ipc、kokectl) | 同じ uid だけ(`SO_PEERCRED`)。窓の一覧(id は ext-foreign-toplevel の identifier と同じ。題は渡さない)、活性、閉じる、ワークスペース、購読、窓の撮り(`kokectl screenshot window`)。**入力を入れる要求はない** | ADR-020、`crates/koke-ipc/src/request.rs` |
-| RemoteDesktop、libei | ない。RemoteDesktop のセッションの id には NotSupported。Smithay に libei の backend はあるが有効にしていない | ADR-024、`crates/koke-dbus/src/mutter/screen_cast.rs` |
-| testkit の injector | `zwlr_virtual_pointer_v1` と仮想キーボードのクライアントの側(e2e で headless の sway に入れるため、守りの `connect` を通す) | `testkit/host_input/injector.rs`、ADR-013 |
-| headless(`--backend headless`) | ある。出力の名は `HEADLESS-n`。物理の入力の装置はない。仮想キーボードのキーは、ほかの形と同じ 1 つの入力の道を通る(バインドは取らない: 2.2 節の 2)。仮想ポインタはない(J-1101)。出力は `--outputs` が作ったままで、構成も power も変えない(kokectl の出力の変えと power、output-management の `test` と `apply` は `Unsupported`。output-power の求めは `failed`: `KC/app/power.rs`)。(2026-12-12 に直した、U1210#11: 前は「入力の道はない」と書いていた) | `KC/app/cli.rs`、`KC/app/headless.rs`、`KC/app/headless/ipc.rs` |
+| 画面の取得 | ext-image-copy-capture と出力ソース、または `zwlr_screencopy_manager_v1` | 既存の ext 実装だけで `wayvnc -d` が動くか確認する。 |
+| ポインタ入力 | `zwlr_virtual_pointer_manager_v1` v2 の `create_virtual_pointer_with_output` | 新規対応が必要。入力を無効にする `-d` では不要。 |
+| キー入力 | `zwp_virtual_keyboard_manager_v1` | 既存実装のキーマップと修飾キーの扱いを確認する。`-d` では不要。 |
+| クライアント別の seat | `-t` 使用時に `ext_transient_seat_manager_v1` | 一時的な seat を追加・削除できるようにする。 |
+| その他のオプション | `-T` の toplevel ソース、カーソルセッション、output-power、output-management、data-control | 各プロトコルは実装済み。Headless での解像度変更には 1 章の制約がある。 |
 
-`ClientCaps` は u16 で 13 ビットを使い、残りは 3 ビット(`KC/app/client/caps.rs`)。sandbox(security-context)のクライアントは何も持たない。
+### 入力処理で検討する点
 
-## 2. P1: wayvnc と同じことができるようにする
+- **キーマップ** — [仮想キーボードのキーマップ](../../crates/kokewm-core/src/app/ime/virtual_keyboard.rs) が seat 側と文字列で一致しない場合、最初のレイアウトの第 1 レベルの keysym でキーを変換し、修飾状態の指定を無視する。Shift が必要な記号がずれる可能性がある。まず `wayvnc -k <配列>` で seat と同じ配列を指定して検証する。
+- **ショートカットと IME** — [仮想キー入力](../../crates/kokewm-core/src/app/input.rs) はキーバインドや IME のグラブを経由しない。現状では VNC から Super キーの組み合わせや Alt+Tab、fcitx5 の変換は使えない。緊急操作は引き続き物理キーに限定する。
+- **ボタン** — Smithay は仮想ポインタごとに押下状態を記録し、ポインタの破棄時にボタンを解放する。kokeWM は [単一の `Vec`](../../crates/kokewm-core/src/app/input/pointer.rs) で管理している。物理マウスと VNC が互いのボタンを解放しないよう、入力元ごとに押下を数える。
+- **アイドル判定** — [仮想キー入力は操作としてカウントしない](../../crates/kokewm-core/src/app/idle.rs)。ポインタイベントは入力元を区別できず、すべてカウントする。VNC でキーだけを使っていると、DPMS で画面が消えて wayvnc のキャプチャも止まる可能性がある。
+- **絶対座標** — Smithay は座標を `0..1` に正規化する。kokeWM の `PointerMotionAbsolute` には `OutputId` が必要。出力指定がない場合は全出力の配置を基準に変換する。
+- **公開範囲** — 仮想ポインタを `ORDINARY` に含めると、サンドボックス外のクライアントに入力の注入を許可することになる。キャプチャと同じ権限モデルを入力にも適用するにはユーザーの承認が必要。別案は fcitx5 と同様、kokeWM が `Socket(caps)` で起動するサービスに絞ること。
+- **キャプチャ中の表示** — インジケーターはスキャンアウト時だけ描画するため、VNC の映像には映らない。
 
-### 2.1 wayvnc が要るもの
+### 実装順の案
 
-wayvnc の binary の文字列と man ページから読んだ(版は調べの記録)。
+| 作業 | 規模 | 内容 |
+|---|---|---|
+| P1-0 | 小 | ネストした kokeWM で `wayvnc -d -L debug` を 1 回実行し、ext と screencopy のどちらを使うか確認する。ユーザーのセッションでは実行しない。 |
+| P1-1 | 中 | `VIRTUAL_POINTER` 権限と Smithay の仮想ポインタ用グローバルを追加する。`InputEvent` への変換、入力元別のボタン管理、全出力にまたがる座標変換、テストクライアントを実装する。 |
+| P1-2 | 小〜中 | Q11 の回答をもとにキーバインドとアイドル判定を実装する。キーマップの扱いを決め、[利用ガイド](../daily-use.md) に wayvnc の手順を追加する。 |
+| P1-3 | 大 | 複数の seat に対応し、`ext-transient-seat-v1` の `ext_transient_seat_manager_v1` を独自実装する。ロック中はすべての VNC 用 seat の入力先をロック画面に限定する。Smithay の変更条件は 3 章を参照。 |
+| P1-4 | 任意 | P1-0 で必要と判明した場合に限り wlr-screencopy を実装する。 |
 
-| interface | 使い道 | 必須か | kokeWM |
-|---|---|---|---|
-| `zwlr_virtual_pointer_manager_v1`(v2 の `create_virtual_pointer_with_output`) | 入力 | 必須。`-d`(入力なし)なら要らない | **ない** |
-| `zwp_virtual_keyboard_manager_v1` | 入力 | 必須。`-d` なら要らない | ある |
-| ext-image-copy-capture と出力の source | 画面 | screencopy とどちらか一方が必須 | ある |
-| `zwlr_screencopy_manager_v1` | 画面 | 上と同じ。ext があれば要らない見込み(**未確認**) | ない |
-| toplevel の source(`-T`)、カーソルのセッション、output-power、output-management(`HEADLESS-*` の大きさ)、data-control | 任意 | 任意 | ある。ただし `HEADLESS-*` の大きさは変えられない: headless は output-management の `test` と `apply` を `Unsupported` で断り(`KC/app/headless/ipc.rs`)、どの形でも custom mode は断る(`KC/app/output_change.rs` の `HeadMode::Custom`)。変えるにはその実装が要る(2026-12-12 に直した、U1210#11: 前は「custom mode は未確認」と書いていた) |
-| `ext_transient_seat_manager_v1`(`-t`: VNC のクライアントごとに seat) | 任意 | 任意 | **ない** |
+RemoteDesktop ポータルと libei は別途検討する。この計画では [ADR-024](../adr/0024-portal-and-dbus-faces.md) の `NotSupported` を維持する。
 
-閲覧だけなら、今でも `wayvnc -d` で動く見込み(推論。1 回走らせて確かめる)。
+## 3. P2 — エージェント向けの操作 API
 
-### 2.2 global のほかに埋める穴
+### 入力の届け方
 
-1. **keymap**: 仮想キーボードの keymap が seat のものと文字列で違うと、kokeWM は 1 段目の keysym だけで seat のキーへ読み替え、修飾子の要求は捨てる(`KC/app/ime/virtual_keyboard.rs`、`KC/input/own_keymap.rs`)。wayvnc の keymap が seat の配列と違うと、Shift の要る記号がずれうる(推論。wayvnc の側の動きは未確認)。第 1 案は、wayvnc に seat と同じ配列を渡す(`wayvnc -k <配列>`)と文書に書くこと。
-2. **バインドと IME**: 仮想キーボードのキーはバインドを取らず、IM の grab にも行かない(`KC/app/input.rs`)。VNC の向こうでは Super の組や Alt+Tab が効かず、fcitx5 の変換もない。非常用の組は物理のキーだけのまま残す(ADR-017)。
-3. **ボタン**: Smithay は仮想ポインタごとに押したボタンを覚え、壊れたときに離す。kokeWM のボタンの台帳は 1 本の `Vec` なので(`KC/app/input/pointer.rs`)、VNC の release がユーザーの押したままのボタンを終わらせ、逆も起きる。源ごとに数える(TTY の B4-04 と同じ形。ADR-017)。
-4. **アイドル**: 仮想キーボードのキーは活動に数えない(`KC/app/idle.rs`)。ポインタの事象には源の欄がなく、全部数える(`KC/input/mod.rs`)。VNC で打つだけだと DPMS が切れ、wayvnc も取り込みを止める。
-5. **出力を指定しない絶対座標の動き**: Smithay は座標を 0..1 に揃える。kokeWM の `PointerMotionAbsolute` は `OutputId` を要るので、全出力のレイアウトへ写す道が要る。
-6. **信頼の境**: 仮想ポインタを `ORDINARY` に入れるのは、仮想キーボード(J-339。承認待ち)と同じ問いで、J-064(キャプチャの信頼の境は sandbox。ユーザーの決め)を入力の注入へ広げる。別の案は、kokeWM が `Socket(caps)` で起こしたサービスにだけ渡すこと(ADR-020。fcitx5 と同じ形)。
-7. **キャプチャ中の印**: scanout にだけ出る(J-405)。VNC の画面には映らない。
+| 案 | 仕組み | 制約 |
+|---|---|---|
+| A. ポインタごとに専用の seat を作る | Smithay の `Seat` にポインタとキーボードを持たせる。フォーカス、ポップアップのグラブ、クリップボード、キーマップを seat ごとに管理する。 | クライアント側で複数の seat に対応する必要がある。kokeWM と Smithay の改修範囲も広い。 |
+| B. `seat0` を一時的に使う | 物理ポインタが対象クライアント上にない間に、enter、移動、ボタン操作、leave をまとめて送る。 | 同じクライアントへの操作は順番に処理する。物理ポインタと競合した場合は待機または拒否する。 |
+| C. 専用の Headless セッションを使う | `--backend headless` で `seat0`、仮想ポインタ、仮想キーボード、ext キャプチャを使う。 | ユーザーのセッションから分離できる。既存のユーザーウィンドウは操作できない。 |
 
-### 2.3 段
+推奨案は P1-1 だけで試せる C から始め、通常は A を使い、複数の seat に対応しないアプリ向けに B を用意する構成。採用する方式は Q1 で決める。
 
-- **P1-0(小)**: 入れ子の kokeWM に対して `wayvnc -d -L debug` を 1 回走らせ、ext と screencopy のどちらを使うかを確かめる(ユーザーのセッションでは走らせない)。
-- **P1-1(中)**: `VIRTUAL_POINTER` の cap と Smithay の global(`zwlr_virtual_pointer_manager_v1`)を足す。合わせて、`InputEvent` への訳し、ボタンを源ごとに数える台帳、レイアウト全体への絶対座標、testkit の試験のクライアント(injector を元にできる見込み)。
-- **P1-2(小〜中)**: 遠隔の仮想キーボードのバインド、活動、keymap を決め(Q11)、`docs/daily-use.md` に wayvnc の使い方を書く。
-- **P1-3(大)**: seat を複数持てる土台(3.4 節の直しと Smithay の新しい patch。番号は 24 から(22 と 23 は judgment-log 151 章の直しの波が使った)で、入れるときにユーザーの承認が要る: ADR-002 決定 4、6 章)と、自前の `ext_transient_seat_manager_v1`(`ext-transient-seat-v1`)。ロックでは全部の seat をロックの surface へ向ける。
-- **P1-4(任意)**: wlr-screencopy(P1-0 で要ると分かったときだけ)。RemoteDesktop の portal と libei は別の話。
+### API とモジュール
 
-## 3. P2: Agent の Computer Use の API
+まず [`koke-ipc`](../../crates/koke-ipc/src/request.rs) に次の要求を追加し、`kokectl agent …` と MCP から呼び出す案を想定している。
 
-### 3.1 目標
+| 操作 | IPC リクエスト案 |
+|---|---|
+| ポインタの作成・破棄 | `AgentPointerCreate{window}` `AgentPointerDestroy` |
+| ポインタの移動・クリック・スクロール | `AgentPointerMove` `AgentPointerButton` `AgentPointerAxis` |
+| キーと文字の入力 | `AgentKey` `AgentType{text}` |
 
-- 窓の一覧
-- 窓ごとの画像
-- 窓ごとに仮想ポインタを**いくつでも**(位置と押したボタンを持つ)と、キーと文字の入力
-- 実のポインタを動かさない、フォーカスを奪わない、窓を上げない(頼みの言葉にはないので Q3 で問う)
-- 安全の仕組み
+kokeWM 独自の Wayland プロトコルを作る場合は新規設計になる。現在の [`proto/`](../../proto/) にあるのはポリシー用の Protobuf 定義のみ。
 
-### 3.2 届け方の案
+- `input::agent` は `AgentPointerId`、ウィンドウ内の位置、ボタンの押下状態、ポインタの寿命、A と B の選択と競合処理を管理する。Wayland に依存しない L0 のロジックとしてテストする。
+- `app::agent` は seat を管理し、対象ウィンドウのサブサーフェスとポップアップだけをヒットテストする。結果を `PointerHandle` の `motion` `button` `axis` `frame` に渡す。モジュールの境界はトレイトで定義する。
+- 既存の `pointer::button` は最初の押下時に `focus_and_raise` を呼ぶ。装飾、オーバービュー、対象選択、移動やリサイズ、xdg-activation のシリアルにも影響するため、エージェント用の処理を分ける。
 
-**A. 仮想ポインタ 1 つに Agent の seat を 1 つ**(合成器が作る Smithay の `Seat`。pointer と keyboard を持つ)
+座標はウィンドウのジオメトリを基準に論理 px で指定する。画像にはスケールと画像内のジオメトリ原点を添える。A 案では `PointerHandle::motion` に対象サーフェスと位置を渡せるため、非表示のウィンドウにも入力できる可能性がある。実際の挙動は未検証。
 
-- Smithay の `PointerHandle::motion` は、フォーカスの surface と位置を呼び手が渡す。窓の木(subsurface と popup)の中だけを当たり判定し、窓の幾何に対する座標で届けられる。隠れた窓や、ほかのワークスペースの窓にも届けられる(推論)。
-- seat ごとにフォーカス、popup の grab、クリップボード、keymap が分かれる。
-- 欠点: クライアントが複数の seat に対応している必要がある(未確認)。kokeWM の改修が大きい(3.4 節)。
+### 複数の seat に対応するための変更
 
-**B. seat0 を借りる**
+Smithay の `wl_seat` グローバルには `can_view` フィルターがなく、エージェント用の seat が全クライアントに公開される。`Seat::global()` と `remove_global` で公開は止められるが、`SeatState.seats` から取り除く API はない。
 
-- seat が 1 つにしか対応しないクライアント向けの道。そのクライアントに実のポインタが乗っていない間だけ、enter、動き、ボタン、leave を一続きの取引として送る。
-- 同じクライアントの中で同時に複数のポインタは使えず、順に並べる。ユーザーの実のポインタと当たったら、待つか断る。
+公開範囲の制御と削除には Smithay のローカルパッチが必要になる。番号は 24 からとし、適用には [ADR-002 の決定 4](../adr/0002-smithay-tracking.md) に従ってユーザーの承認を得る。upstream には提出しない。
 
-**C. Agent 専用の headless の kokeWM**
+| 変更箇所 | 対応内容 |
+|---|---|
+| 入力とフォーカス | `SeatHandler` が対象の seat を確認してからテキスト入力のフォーカスとカーソルを更新するようにする。`focus::effective` もキーボードの所有者を 1 つしか想定していない。 |
+| Wayland オブジェクト | `wl_pointer` `wl_keyboard` `wl_data_device`、text-input、cursor-shape、pointer-constraints を seat ごとに管理する。image-copy のカーソルセッションでも現在無視している `wl_pointer` を識別する。 |
+| プロトコル | text-input-v3、input-method-v2、virtual-keyboard の単一 seat 前提を見直す。`xdg_popup.grab(seat, serial)` とクライアントごとの入力シリアルを seat 別に扱う。 |
+| 参照箇所 | テストを除き `seat.pointer` と `seat.keyboard` への参照は 18 ファイルに 64 か所ある。 |
 
-- `--backend headless` の中で、seat0 と仮想ポインタ、仮想キーボード、ext のキャプチャを使う。seat を増やす必要がなく、隔離が強い。
-- ただし、ユーザーの窓は操作できない。
+GTK、Qt、Chromium、Electron、xwayland-satellite で複数の seat を扱えるかは未確認。特に Chromium と Electron では 1 つしか使えない可能性がある。グローバル削除時に異常終了するクライアントがあれば、seat の再利用を検討する。
 
-勧め(Q1): 安い入口として C を先に用意し(P1-1 だけで成り立つ)、A を本体、B を逃げ道にする。
+seat ごとに `wl_keyboard` がキーマップのファイルディスクリプターを送る。[`app::fd_limit`](../../crates/kokewm-core/src/app/fd_limit.rs) と [`app::fd_pressure`](../../crates/kokewm-core/src/app/fd_pressure.rs) への影響を確認する。リソース保護のためにポインタ数を制限する場合は、通常の用途を妨げない上限を検討し、事前にユーザーに確認する。
 
-### 3.3 kokeWM の中の形(単一の責務、境は trait)
+### フォーカスと文字入力
 
-- **`input::agent`(純粋)**: `AgentPointerId`、窓に対する位置と押したボタン、寿命、A と B のどちらの道で届けるかの模型と仲裁。L0 で試す。
-- **`app::agent`**: seat の台帳、窓の木の中の当たり判定、`PointerHandle` の `motion`、`button`、`axis`、`frame` への受け渡し。キーボードは seat ごとの `KeyboardHandle` と Agent 自身の keymap で、Unicode の keysym を打つ(seat0 の keymap を差し替える `inject_text_keysyms` を使わない)。
-- **既存の `pointer::button` は通さない**: 最初の押しで `focus_and_raise` を呼び、デコレーション、概観、pick、移動とリサイズ、xdg-activation の serial にも触れるため。
-- **面は IPC を先にする**: koke-ipc に `AgentPointerCreate{window}`、`AgentPointerMove`、`AgentPointerButton`、`AgentPointerAxis`、`AgentKey`、`AgentType{text}`、`AgentPointerDestroy` を足し、kokectl に `agent …` を足す。MCP はこれを包む。kokeWM 独自の Wayland プロトコルは今ない(`proto/` はポリシーの protobuf だけ)。作るなら初めての前例になる。
-- **座標は 1 つの空間**: 窓の幾何の論理 px。キャプチャの答えは、スケールと、画像の中の幾何の原点を返す。
-- (推論。調べ `scope.md` にはない、この文書の書き手の考えで、決めていない)窓ごとのポインタの数に上限を置くなら、正当な使い方を断らない大きさの、資源を守るための上限にする(fd の圧の前歴: 5 章)。置くかどうかはユーザーに聞く。いくつでも作れることは求めのまま。
+A 案ではエージェント用 seat のフォーカスを `wm::Focus` から分離する。物理ポインタを動かさず、ユーザーのフォーカスやウィンドウの重なり順も変えない方針を推奨する。エージェントが開いたウィンドウの xdg-activation でフォーカスが移らないようにする必要がある。
 
-### 3.4 Wayland のクライアントからの見え方と、seat の制限
+この場合、対象ウィンドウには xdg の `activated` 状態が付かない。キー入力を受け付けるかはアプリごとに検証する。
 
-- **seat ごとに分かれるもの**: `wl_pointer` と `wl_keyboard`、`xdg_popup.grab(seat, serial)`、`wl_data_device`(クリップボード)、text-input、cursor-shape と pointer-constraints の device、image-copy のカーソルのセッション(今は `wl_pointer` を捨てている)。
-- **Smithay の制限**: `wl_seat` の global に can_view の絞りがなく、Agent の seat が全クライアントに見える。`SeatState.seats` を外す API がない。global は `Seat::global()` と `remove_global` で消せる。そのため Smithay の patch が要る(ADR-002 決定 4 の承認。upstream には出さない: 6 章)。
-- **kokeWM の「seat は 1 つ」の前提**: `SeatHandler` は seat を見ずに text input のフォーカスとカーソルを変える(2 つ目の seat の前に直す)。自前の 3 つのプロトコル(text-input-v3、input-method-v2、virtual-keyboard)に「kokeWM has one seat」とある。キーボードの持ち主は `focus::effective` の 1 つ(ADR-017)。popup の grab の扱い、クライアントごとの user serial の台帳(seat ごとにする)。`seat.pointer` と `seat.keyboard` への参照は試験を除いて 18 ファイルに 64 か所。
-- **未確認**: GTK と Qt の複数の seat への対応、Chromium と Electron(seat を 1 つしか使わないと思われる)、xwayland-satellite の振る舞い。
+IME は seat ごとに 1 つ。エージェント用 seat では fcitx5 を経由せず、専用の `KeyboardHandle` とキーマップで日本語を含む Unicode の keysym を送る案がある。`seat0` のキーマップを差し替える `inject_text_keysyms` は使わない。text-input-v3 の commit を使う案は Q8 で比較する。
 
-### 3.5 フォーカスと IME
+### キャプチャ
 
-- Agent の seat のフォーカスは、ポリシーの `wm::Focus` とは別にする。窓は xdg の activated にならない。activated でない窓がキーをどう扱うかはアプリによる(未確認)。
-- Agent の操作から開いた窓の xdg-activation を、フォーカスに通さない規則が要る。
-- IM は seat に 1 つ(ADR-017)で、text-input も seat が 1 つの前提。Agent の seat は fcitx5 を通らず、日本語は Unicode の keysym で打つ。text-input-v3 の commit で入れる道は後回し(Q8)。
+ext の toplevel キャプチャはオフスクリーンで描画するため、非表示でも取得間隔に合わせて更新できる。カーソルは映らず、ジオメトリの外に出たポップアップは切れる。たとえばメニューの一部が画像に入らない。
 
-### 3.6 キャプチャ
+[`kokectl screenshot window`](../../crates/kokewm-core/src/app/screenshot/window.rs) は装飾と影を含めて撮影するが、非表示のウィンドウは撮影できない。エージェント向けに返す画像の範囲と、非表示のウィンドウを扱うかは Q6、Q7 で決める。
 
-- 今: ext の toplevel のキャプチャはオフスクリーンで描き、見えていない窓でもキャプチャの間隔で進む。カーソルは映らない。窓の幾何の外へはみ出した popup は切る(メニューが欠ける)。`kokectl screenshot window` は枠と影を含み、見えていない窓は断る。
-- Agent に要るもの: popup を含める、座標のメタデータ、隠れた窓、題を出すかどうか(Q5、Q6、Q7)。
+### 操作権限と停止手段の案
 
-### 3.7 安全
+- デフォルトでは無効にし、設定で明示的に有効化する。同じ UID の IPC クライアントに許可するか、ウィンドウ単位で許可を求めるかは Q4 で決める。
+- ロック中はエージェントの操作を拒否する。VNC 用 seat からはロック画面だけを操作できるようにする。
+- ポータルのダイアログ `PORTAL_DIALOG`、polkit、kokeWM 自身の UI は操作対象から除外する。
+- 共有中のウィンドウを示す `Captured` と同様に、操作中のウィンドウに印を付ける。仮想カーソルの描画は既存のカーソル処理と調整する。
+- 物理キーでのみ実行できる緊急停止操作を用意する。操作状況を INFO ログと `kokectl debug` で確認できるようにする。
 
-- 今の境: IPC は同じ uid(ADR-020)、Wayland は `ORDINARY`、sandbox は何も持たない、J-064。
-- 案: 設定で明示して有効にする(既定は無効)。ロック中は断る。portal のダイアログ(`PORTAL_DIALOG`)、polkit、kokeWM 自身の UI は操作の外に置く。操作中の窓に印を付ける(共有中の窓の Captured の見た目に倣う)。仮想ポインタの影のカーソルも描く。物理のキーだけで効く取り消しを用意する(非常用の組の道。ADR-017)。INFO の行と `kokectl debug` で見えるようにする。
+エージェントの状態を `World` に追加するには、凍結済みのポリシー契約を変更する必要がある。コンポジタがインジケーターを描画すれば契約を変更せずに済む。
 
-### 3.8 段
+### 実装順の案
 
-- **P2-0(小)**: headless の Agent のデスクトップ(C 案)。P1-1 だけで成り立つ。
-- **P2-1(大)**: Agent の seat、IPC、kokectl の `agent`、キャプチャの拡張、安全の仕組み。P1-3 の上に作る。
-- **P2-2(中)**: seat が 1 つにしか対応しないクライアント向けの B の道(seat0 を借りる)。
-- **P2-3(小)**: MCP の包みと文書。要れば独自のプロトコル。
+| 作業 | 規模 | 内容 |
+|---|---|---|
+| P2-0 | 小 | P1-1 を使い、C 案の専用 Headless セッションを用意する。 |
+| P2-1 | 大 | P1-3 を前提に A 案の seat、IPC、`kokectl agent`、キャプチャ拡張と安全対策を実装する。 |
+| P2-2 | 中 | 複数の seat に対応しないクライアント向けに B 案を実装する。 |
+| P2-3 | 小 | MCP アダプターとドキュメントを用意する。必要に応じて独自プロトコルを検討する。 |
 
-## 4. 開いた問い(ユーザーに聞くもの。どれも決めていない)
+## 4. 未決事項
 
-- **Q1 届け方**: A(seat を増やす)、B(seat0 を借りる)、C(headless)のどれにするか。勧め: C を先に用意し、A を本体、B を逃げ道にする。
-- **Q2 同じ窓の複数のポインタがどう動き合うか**(いくつでも作れることは求め): 同時に動かす(複数の seat に対応したクライアントだけ)か、順に並べるか。
-- **Q3 フォーカス**: Agent のクリックで窓にフォーカスを渡したり上げたりするか。勧め: しない。
-- **Q4 誰が使えるか**: 同じ uid の IPC に設定の有効化を足すか、窓ごとの許しにするか。
-- **Q5 題**: Agent に窓の題を渡すか(今の IPC は渡さない)。
-- **Q6 Agent 用の画像**: 幾何だけにするか。popup を含めるか。スケールを 1 に固定するか。
-- **Q7 隠れた窓**: 最小化した窓や、ほかのワークスペースの窓も操作できるようにするか。
-- **Q8 文字の入力**: keysym で打つか、text-input-v3 の commit で入れるか。
-- **Q9 Agent のクリップボード**: ユーザーのものから分けるか。
-- **Q10 VNC の仮想ポインタを誰に見せるか**: `ORDINARY` に入れるか(J-339 と一緒に決める)、kokeWM が起こしたサービスだけにするか。
-- **Q11 VNC の仮想キーボード**: バインドを効かせるか。活動に数えるか。
+| 項目 | 決めること |
+|---|---|
+| Q1 方式 | A、B、C のどれを採用するか。推奨は C から始め、A を標準、B を互換性確保の手段にする構成。 |
+| Q2 同時操作 | 複数の seat に対応するクライアントでは、同じウィンドウへの操作を同時に届けるか。常に順番に処理するか。 |
+| Q3 フォーカス | エージェントのクリックで対象にフォーカスを移すか、前面に出すか。推奨はどちらもしない。 |
+| Q4 権限 | 設定で有効にすれば同じ UID から利用できるようにするか。ウィンドウごとに許可を求めるか。 |
+| Q5 タイトル | 現在の IPC では返さないウィンドウタイトルをエージェントに渡すか。 |
+| Q6 画像 | ジオメトリ内だけを返すか、ポップアップまで含めるか。スケールを 1 に固定するか。 |
+| Q7 非表示のウィンドウ | 最小化したウィンドウや別のワークスペースにあるウィンドウも操作対象にするか。 |
+| Q8 文字入力 | keysym を送るか、text-input-v3 の commit を使うか。 |
+| Q9 クリップボード | エージェントとユーザーのクリップボードを分離するか。 |
+| Q10 VNC の仮想ポインタ | 仮想キーボードと合わせて `ORDINARY` への公開を認めるか、kokeWM が起動したサービスだけに限定するか。 |
+| Q11 VNC の仮想キーボード | キーバインドを有効にするか。キー入力をアイドル判定で操作としてカウントするか。 |
 
-## 5. 危ういところ
+## 5. 検証環境と変更対象の ADR
 
-- **Smithay**: seat に絞りがなく、外す API もない。seat の global が消えたときに落ちるクライアントの恐れがあり、seat を使い回して和らげる。
-- **クライアントの複数の seat への対応**: 未確認。
-- **activated でない窓のキーの扱い**: アプリによって違う。
-- **IME**: Agent の seat も VNC の仮想キーボードも fcitx5 を通らない。
-- **popup の grab の seat ごとの扱い**。
-- **fd の圧**: seat ごとの `wl_keyboard` が keymap の fd を送る(`app::fd_limit`、`app::fd_pressure` があるほどの前歴がある所。judgment-log の 145 章と 150 章の J-12542)。
-- **ロック**: VNC の seat は通し、Agent の seat は断る。
-- **影のカーソルの描画**: M8 のカーソルの道と重なる。
-- **ポリシーの契約**: Agent の状態を World に足すなら段の凍結に当たる。kokeWM 自身が描く印にすれば契約を変えずに済む。
+[`scripts/check-forbidden.sh`](../../scripts/check-forbidden.sh) に従い、テストやスクリプトからユーザーのセッションに入力を送らない。E2E テストで入力を送る先はハーネスが起動した Headless のホストに限る。
 
-## 6. ほかの決めとの関わり
+既存の [testkit の injector](../../crates/kokewm-core/src/testkit/host_input/injector.rs) は `connect` で接続先をチェックし、Headless の sway に `zwlr_virtual_pointer_v1` と仮想キーボードから入力を送る。P1-1 のテストクライアントに流用できるか確認する。
 
-- **J-339**(`VIRTUAL_KEYBOARD` を `ORDINARY` に。承認待ち)と **J-064**(キャプチャの信頼の境は sandbox。ユーザーの決め): Q10 は同じ問い。仮想ポインタを `ORDINARY` に入れるなら、入力の注入へ境を広げるユーザーの決めが要る。
-- **ADR-017**(入力とキーの持ち主): seat を増やすなら、キーボードの持ち主、IM、非常用の組、ボタンの台帳の決めに追記が要る。
-- **ADR-020**(プロセス、設定、IPC): 同じ uid の IPC に入力の要求を足すのは、今の「入力を入れる要求はない」を変える。`Socket(caps)` で起こすサービスの形。
-- **ADR-010**(キャプチャ): popup を含める撮り、隠れた窓、座標のメタデータの追記。
-- **ADR-002 決定 4**: seat の絞りと外しの Smithay の新しい patch はユーザーの承認が要る。upstream には出さないので(2026-12-10 のユーザーの答え: judgment-log 150 章の J-12538、ADR-002 の追記「upstream へは出さない」)、ローカルの patch のまま残る。
-- **`scripts/check-forbidden.sh` の決まり**: 試験が入力を入れるのは e2e のハーネスの headless の host だけ(testkit の守り)。Wayland の仮想ポインタを合成器が出すのはこの決まりの外の製品の働きだが、試験とスクリプトはユーザーのセッションへ入力を入れない(P1-0 も入れ子の kokeWM で回す)。
-- **ADR-024**(portal と D-Bus の面): RemoteDesktop は NotSupported のまま。決めるならこの計画の段の外の別の決め(P1-4 は wlr-screencopy で、本文のとおり RemoteDesktop の portal と libei は別の話)。(2026-12-12 に直した、U1210#11: 前は「P1-4 で別に決める」と書いていた)
-- **置き場**: M9 の候補(`docs/design/m8-plan.md` の 9 章、`docs/design/architecture-proposal.md` の 8 章の M7+ の行から指す)。今の計画に M9 の文書はない。
+| 設計判断 | 実装時に見直す内容 |
+|---|---|
+| [ADR-010](../adr/0010-capture-scheduling.md) | ポップアップを含む画像、非表示ウィンドウ、座標メタデータ |
+| [ADR-017](../adr/0017-input-and-key-ownership.md) | キーボードの所有者、IME、緊急操作、入力元別のボタン管理 |
+| [ADR-020](../adr/0020-processes-config-and-ipc.md) | IPC への入力要求の追加、専用ソケットで起動するサービスの権限 |

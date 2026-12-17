@@ -86,18 +86,18 @@ yay -S kokewm-git
 
 ## ドキュメント
 
-- [docs/daily-use.md](docs/daily-use.md) — 普段使いの運用、開発版のインストール、トラブルシューティング、他 GPU 環境での利用、詳細機能
-- [docs/writing-shaders.md](docs/writing-shaders.md) — ポリシー用カスタムシェーダの書き方
-- [docs/examples/waybar-capture-indicator.md](docs/examples/waybar-capture-indicator.md) — Waybar 連携の例
-- [docs/architecture.md](docs/architecture.md) — 実装アーキテクチャ
-- [docs/adr/](docs/adr/) — アーキテクチャ決定記録 / ADR
-- [docs/design/](docs/design/) — 各マイルストーンの計画・設計ログ
+- [ドキュメント一覧](docs/README.md)
+- [起動・設定・トラブルシューティング](docs/daily-use.md)
+- [カスタムシェーダの書き方](docs/writing-shaders.md)
+- [Waybar にキャプチャ状態を表示する](docs/examples/waybar-capture-indicator.md)
+- [アーキテクチャ](docs/architecture.md)と[設計判断の記録](docs/adr/README.md)
+- [設計メモと仕様表](docs/design/README.md)
 
 ドキュメントに関する補足:
 
 - ドキュメント内で参照している `target/` 配下のログや `handoff.md` はローカル作業用のため、このリポジトリには含まれません。
 - リポジトリの Git 履歴は公開時点から始まっているため、ドキュメント内に記載されたそれ以前のコミットハッシュはこのリポジトリ上には存在しません。
-- 開発には Claude Code や Codex といった AI コーディングエージェントを利用しており、`docs/design/` にはそれらのレビューや作業ログも含まれます。
+- 開発には Claude Code や Codex といった AI コーディングエージェントを利用しています。
 
 ## ライセンス
 
