@@ -334,8 +334,8 @@ fn lock_json(packages: &[NugetPackage]) -> String {
         items.join(",\n")
     };
     format!(
-        "{{\n  \"version\": 2,\n  \"dependencies\": {{\n    \"net10.0\": {{\n{}\n    }},\n    \
-         \"net10.0/linux-x64\": {{\n{}\n    }}\n  }}\n}}\n",
+        "{{\n  \"version\": 2,\n  \"dependencies\": {{\n    \"net11.0\": {{\n{}\n    }},\n    \
+         \"net11.0/linux-x64\": {{\n{}\n    }}\n  }}\n}}\n",
         entries("      "),
         entries("      ")
     )

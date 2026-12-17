@@ -190,8 +190,8 @@ if $run_e2e; then
     KOKEWM_E2E_WSI_CLIENT="$wsi_client"
     KOKEWM_E2E_SHELL_CLIENT="$shell_client"
     KOKEWM_E2E_KOKECTL="$PWD/target/e2e-subject/debug/kokectl"
-    KOKEWM_E2E_POLICY_HOST="$PWD/policy/Koke.Policy.Default/bin/Debug/net10.0/Koke.Policy.Default.dll"
-    KOKEWM_E2E_POLICY_LAUNCHER="$PWD/policy/Koke.Policy.Launcher/bin/Debug/net10.0/Koke.Policy.Launcher.dll"
+    KOKEWM_E2E_POLICY_HOST="$PWD/policy/Koke.Policy.Default/bin/Debug/net11.0/Koke.Policy.Default.dll"
+    KOKEWM_E2E_POLICY_LAUNCHER="$PWD/policy/Koke.Policy.Launcher/bin/Debug/net11.0/Koke.Policy.Launcher.dll"
     cargo nextest run --offline -p kokewm --features e2e)
   case $tier in
     smoke) "${e2e[@]}" -E "$(filterset "${E2E_SMOKE[@]}")" "${nextest_args[@]}" || status=$? ;;

@@ -86,14 +86,14 @@ dotnet build "$solution" --no-restore --disable-build-servers -p:UseSharedCompil
 dotnet test "$solution" --no-build --no-restore --disable-build-servers
 
 # 4) kokeWM with the default host.
-default_host="$PWD/policy/Koke.Policy.Default/bin/Debug/net10.0/Koke.Policy.Default.dll"
+default_host="$PWD/policy/Koke.Policy.Default/bin/Debug/net11.0/Koke.Policy.Default.dll"
 KOKE_TEST_POLICY_HOST="$default_host" \
   cargo test --offline -p kokewm-core --lib -- --ignored --exact \
   app::policy::remote::tests::the_csharp_default_host_serves_a_session \
   app::policy::remote::tests::the_csharp_default_host_switches_workspaces \
   app::policy::tests::homes_csharp::the_csharp_default_host_brings_every_window_home_but_the_one_moved_by_hand \
   app::policy::tests::homes_csharp::the_csharp_default_host_brings_a_window_sent_in_the_expo_home
-KOKE_TEST_POLICY_HOST="$PWD/policy/Koke.Policy.Launcher/bin/Debug/net10.0/Koke.Policy.Launcher.dll" \
+KOKE_TEST_POLICY_HOST="$PWD/policy/Koke.Policy.Launcher/bin/Debug/net11.0/Koke.Policy.Launcher.dll" \
   cargo test --offline -p kokewm-core --lib -- --ignored --exact \
   app::policy::remote::tests::the_csharp_default_host_serves_a_session \
   app::services::tests::csharp::a_source_that_hangs_is_caught_and_put_aside \
@@ -140,7 +140,7 @@ done
 probe="$work/ide-probe"
 rm -rf "$probe"
 cp -R "$stage/usr/share/kokewm/skel/policy" "$probe"
-printf '%s\n' '#if DEBUG || TRACE || RELEASE || NET || NETCOREAPP || NET10_0 || NET10_0_OR_GREATER' \
+printf '%s\n' '#if DEBUG || TRACE || RELEASE || NET || NETCOREAPP || NET11_0 || NET11_0_OR_GREATER' \
   '#error the IDE project defines a symbol kokeWM does not' '#endif' >"$probe/Probe.cs"
 XDG_CACHE_HOME="$work/ide-probe-cache" dotnet build "$probe/Policy.csproj" \
   --source "$work/empty-feed" --disable-build-servers -warnaserror \

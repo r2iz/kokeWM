@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: MIT -->
 <!-- The translator (m7-plan 4.3, S2): a source generator that runs a WindowSimulation's entries
      symbolically and writes their raw KIR1 for the SDK to replay. It runs inside Roslyn, the SDK's
-     csc (5.0.0-dev) in an IDE build and the host's (5.9.0) in kokeWM's, so it is built against the
-     oldest of them (J-5413, J-5686: 5.0.0 from the local NuGet cache) and takes none of it along. -->
+     csc in an IDE build and the host's (5.9.0) in kokeWM's. It keeps the Roslyn 5.0.0 API
+     baseline (J-5413, J-5686) and takes none of Roslyn along. -->
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
