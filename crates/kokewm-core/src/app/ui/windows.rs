@@ -988,7 +988,6 @@ impl<S: PartialOrd + Copy> UiWindows<S> {
             self.touch(id);
             self.note_inputs(id);
         }
-        self.rebuilds.due(now);
         // A configure's revision that is ready is published before the windows are laid out
         // again: a change since its commit is then measured against the insets it was sized
         // with, not lost into the lane that waited for it.

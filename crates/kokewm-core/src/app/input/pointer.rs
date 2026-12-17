@@ -206,6 +206,10 @@ fn move_to(state: &mut State, at: Point<f64, GlobalLogical>, time_us: u64) -> Op
         serial: SERIAL_COUNTER.next_serial(),
         time: InputTime::from_micros(time_us),
     };
+    let windows_gen = state.windows.generation();
+    let outputs_gen = state.outputs.generation();
+    let mode_owns = state.mode_owns_pointer();
+    let locked = state.session_locked();
     pointer.motion(state, focus, &event);
     pointer.frame(state);
     state.decoration_pointer_moved(match hit {
@@ -214,7 +218,15 @@ fn move_to(state: &mut State, at: Point<f64, GlobalLogical>, time_us: u64) -> Op
     });
     state.overview_pointer_moved(at);
     state.screenshot_pointer_moved(at);
-    state.cursor_moved_with_hit(hit.as_ref());
+    if state.windows.generation() == windows_gen
+        && state.outputs.generation() == outputs_gen
+        && state.mode_owns_pointer() == mode_owns
+        && state.session_locked() == locked
+    {
+        state.cursor_moved_with_hit(hit.as_ref());
+    } else {
+        state.cursor_moved();
+    }
     state.drag_pointer_moved();
     state.finish_interactive();
     state.finish_effect_drag();

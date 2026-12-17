@@ -355,6 +355,10 @@ impl State {
         scale: Scale120,
         side: u32,
     ) -> Option<(CursorCapture, Scale120)> {
+        // Captures may insert non-output cursor sizes or policy-cursor scales into the caches,
+        // so ensure the next `retain_cursor_sizes()` pass prunes them even if the capture ends
+        // before the next output frame draws.
+        self.cursor.last_retained = None;
         if self.config().capture.policy_cursor == PolicyCursorCapture::Image
             && let Some(policy) = self.policy_cursor_capture(scale, side)
         {
@@ -902,7 +906,6 @@ impl State {
     /// The pointer moved, or left the outputs: the cursor (and the drag's icon) is on the
     /// outputs it touches now, and drawn again; the live cursor that shows follows it, and the
     /// live cursors follow which cursor shows there.
-    #[cfg(test)]
     pub(super) fn cursor_moved(&mut self) {
         self.cursor_moved_inner(None);
     }
@@ -966,6 +969,7 @@ impl State {
         if settings != self.cursor.settings {
             self.cursor.images = theme_images(&settings, &self.cursor.census);
             self.cursor.settings = settings;
+            self.cursor.last_retained = None;
             self.redraw_scene();
         }
     }
@@ -976,6 +980,7 @@ impl State {
     pub(crate) fn use_cursor_images(&mut self, images: Box<dyn CursorImages>, size: u32) {
         self.cursor.images = CursorCache::new(images, &self.cursor.census);
         self.cursor.settings.size = size;
+        self.cursor.last_retained = None;
     }
 }
 

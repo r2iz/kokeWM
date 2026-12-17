@@ -786,6 +786,9 @@ impl<T: Clone> UiPaint<T> {
     where
         S: UiTextureStore<Texture = T>,
     {
+        if !matches!(viewer, TextViewer::Output(_)) {
+            self.had_share_or_shot_viewers = true;
+        }
         let shows = self.shown.get(&window)?;
         let revision = shows.revision();
         let sampled = motion.map(|motion| revision.scene_with(motion));

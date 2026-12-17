@@ -356,6 +356,29 @@ mod tests {
         );
     }
 
+    #[test]
+    fn zero_area_scene_and_vertically_gapped_bands() {
+        // Zero-area scene has 0 pixels to repair and is always full.
+        let empty = Size::new(0, 0).expect("valid zero size");
+        for contents in [SceneContents::Known, SceneContents::Unknown] {
+            assert_eq!(check(&[], empty, contents), Ok(EncodeDamage::Full));
+            assert_eq!(
+                check(&[rect(0, 0, 10, 10)], empty, contents),
+                Ok(EncodeDamage::Full)
+            );
+        }
+
+        // Identical x-intervals separated by an empty vertical gap must NOT coalesce across the gap.
+        let gapped = [rect(2, 1, 10, 3), rect(2, 6, 10, 8)];
+        let encode = check(&gapped, scene(), SceneContents::Known).expect("known scene");
+        assert_disjoint_union(encode.clone(), &gapped);
+        assert_eq!(
+            encode,
+            EncodeDamage::Partial(vec![rect(2, 1, 10, 3), rect(2, 6, 10, 8)]),
+            "vertical coalescing must not bridge empty gaps"
+        );
+    }
+
     mod scene_frame {
         use koke_geom::{Framebuffer, Rect, Size};
         use koke_render::EncodeDamage;
