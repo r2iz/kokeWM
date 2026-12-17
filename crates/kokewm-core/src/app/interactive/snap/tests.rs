@@ -749,41 +749,264 @@ fn a_maximized_window_dropped_before_it_has_its_size_comes_where_it_left() {
     assert_eq!(mode(&fixture), Some(WindowMode::Normal));
 }
 
-/// CX review of eb2faac9: a maximized window on the left output, dragged out of its maximize
-/// across onto the right one in its first motion and dropped before its client took its own
-/// size, goes into the right output's group with the place that takes it there (at the commit,
-/// or at the batch's deadline): shown there, with the focus and the keyboard.
+/// CX review of eb2faac9 and of c960a093: a maximized window dragged out of its maximize
+/// across onto the other output in its first motion and dropped before its client took its own
+/// size, goes into the group of the output that size lands it on, as the batch applies at the
+/// commit: shown there, with the focus and the keyboard. At the batch's deadline it goes into
+/// the group of the output the size it still has puts it on (from the right, its maximized
+/// frame is still mostly there); the size its client takes later is the client's own resize,
+/// which hides it from the left output's group but leaves it the focus and the keyboard
+/// (J-12670). Either way the policy hears once that the move ended, in the group the window
+/// is in then.
 #[test]
 fn a_maximized_window_dropped_on_another_output_before_it_has_its_size_joins_its_group() {
+    for from_left in [true, false] {
+        for answers in [true, false] {
+            let case = format!("from left {from_left}, answers {answers}");
+            let mut r = RestoredAcross::dropped(from_left, None);
+            r.watch.kept(&mut r.fixture, &mut r.client, r.toplevel);
+            place_the_snap(&mut r.fixture, &mut r.client, r.toplevel, answers);
+            r.watch.kept(&mut r.fixture, &mut r.client, r.toplevel);
+            assert_eq!(mode(&r.fixture), Some(WindowMode::Normal), "{case}");
+            if answers {
+                r.arrived(&case);
+                continue;
+            }
+            r.in_the_group_of_its_output(&case);
+            take_configure(&mut r.fixture, &mut r.client, r.toplevel);
+            r.fixture.roundtrip(&mut r.client).expect("a roundtrip");
+            let state = r.fixture.state();
+            assert_eq!(state.window_output(r.id), Some(r.to), "{case}");
+            assert_eq!(state.window_focus(), Some(r.id), "{case}");
+            assert_eq!(r.client.keyboard_focus(), Some(r.toplevel.into()), "{case}");
+            assert_eq!(state.windows().is_shown(r.id), from_left, "{case}");
+            assert_eq!(r.told_ends(), 1, "{case}: told once");
+        }
+    }
+}
+
+/// CX review of b17373e2: dropped as above from the right with a size of its own wider than
+/// the room the pointer leaves on the left output (the place for it is still mostly on the
+/// right one), the window's client takes a narrower size than it was asked for, which lands it
+/// on the left output: it goes into that output's group with the batch, keeping the focus.
+#[test]
+fn a_restored_window_joins_the_group_where_the_size_its_client_took_lands_it() {
+    let mut r = RestoredAcross::dropped(false, Some(600.0));
+    r.watch.kept(&mut r.fixture, &mut r.client, r.toplevel);
+    let (serial, configure) = last_configure(&r.client, r.toplevel);
+    assert_eq!(
+        configure.size,
+        (600, 48),
+        "the premise: asked for its own size"
+    );
+    r.client.ack_configure(r.toplevel, serial).expect("acked");
+    r.client
+        .attach_shm(
+            r.toplevel,
+            ShmContents::SizedPattern {
+                width: 64,
+                height: 48,
+            },
+        )
+        .expect("committed");
+    r.fixture.roundtrip(&mut r.client).expect("a roundtrip");
+    r.watch.kept(&mut r.fixture, &mut r.client, r.toplevel);
+    r.arrived("narrower");
+}
+
+/// The policy hears that the move ended before it hears the size the window took for it
+/// (`GeometryTaken`), as for any batch that waits for a size (CX review of b17373e2).
+#[test]
+fn the_end_of_a_move_is_told_before_the_size_it_waited_for() {
+    let mut r = RestoredAcross::dropped(false, None);
+    take_configure(&mut r.fixture, &mut r.client, r.toplevel);
+    let window = policy_window(r.id);
+    let told: Vec<&str> = r.fixture.state().policy_events()[r.watch.told_before..]
+        .iter()
+        .filter_map(|event| match event {
+            Event::WindowChanged {
+                info,
+                reason: ChangeReason::Interactive,
+                ..
+            } if info.id == window => Some("ended"),
+            Event::GeometryTaken { id, .. } if *id == window => Some("size"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, ["ended", "size"]);
+}
+
+/// A new move of a window whose last one still waits for its size, back from a maximize: the
+/// policy hears that the last one ended before it hears that the new one started, and only
+/// once (CX review of b17373e2).
+#[test]
+fn a_move_that_waits_for_its_size_ends_before_the_next_starts() {
+    let mut r = RestoredAcross::dropped(true, None);
+    assert!(
+        r.fixture.state().txn_deadline().is_some(),
+        "the premise: it waits"
+    );
+    let window = policy_window(r.id);
+    mod_press(&mut r.fixture, BTN_LEFT, (600.0, 400.0), &[(620.0, 420.0)]);
+    r.fixture.button(BTN_LEFT, false);
+    place_the_snap(&mut r.fixture, &mut r.client, r.toplevel, false);
+    let told: Vec<&str> = r.fixture.state().policy_events()[r.watch.told_before..]
+        .iter()
+        .filter_map(|event| match event {
+            Event::WindowChanged {
+                info,
+                reason: ChangeReason::Interactive,
+                ..
+            } if info.id == window => Some("ended"),
+            Event::InteractiveStarted { id, .. } if *id == window => Some("started"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told, ["ended", "started", "ended"]);
+}
+
+/// CX review of c960a093: the same drop from the left, then the window is put into group 3
+/// before its client took its size: the drop's join into the right output's group does not
+/// take it out of group 3 again, at the commit, at the deadline, or at a late commit.
+#[test]
+fn a_group_given_while_a_dropped_restore_waits_stays() {
     for answers in [true, false] {
+        let mut r = RestoredAcross::dropped(true, None);
+        r.watch.kept(&mut r.fixture, &mut r.client, r.toplevel);
+        r.fixture
+            .state_mut()
+            .apply_batch(vec![Effect::Wm(WmOp::SetGroup(
+                r.id,
+                Some(crate::wm::groups::GroupId(3)),
+            ))]);
+        let in_group_3 = |r: &mut RestoredAcross| {
+            r.fixture.roundtrip(&mut r.client).expect("a roundtrip");
+            assert_eq!(
+                r.fixture.state().windows().group(r.id),
+                Some(crate::wm::groups::GroupId(3)),
+                "answers {answers}"
+            );
+            assert!(
+                !r.fixture.state().windows().is_shown(r.id),
+                "answers {answers}"
+            );
+            assert_eq!(r.fixture.state().window_focus(), None, "answers {answers}");
+        };
+        in_group_3(&mut r);
+        place_the_snap(&mut r.fixture, &mut r.client, r.toplevel, answers);
+        in_group_3(&mut r);
+        if !answers {
+            take_configure(&mut r.fixture, &mut r.client, r.toplevel);
+            in_group_3(&mut r);
+        }
+    }
+}
+
+/// A window (64x48, or `width` wide) maximized on one output (the left one if `from_left`, in
+/// group 1; else the right one, in group 2), dragged out of its maximize onto the other output
+/// in the first motion and dropped there before its client took its own size.
+struct RestoredAcross {
+    fixture: Fixture,
+    client: TestClient,
+    toplevel: ClientToplevel,
+    id: WindowId,
+    to: OutputId,
+    watch: FocusWatch,
+}
+
+impl RestoredAcross {
+    fn dropped(from_left: bool, width: Option<f64>) -> Self {
         let fixture = Fixture::two_outputs().expect("a fixture");
-        let (mut fixture, mut client, toplevel) = window_at(fixture, false, (100.0, 100.0));
-        let [_, right] = fixture.output_ids()[..] else {
+        let at = if from_left { 100.0 } else { 1500.0 };
+        let (mut fixture, mut client, toplevel) = window_at(fixture, false, (at, 100.0));
+        let [left, right] = fixture.output_ids()[..] else {
             panic!("two outputs");
         };
         let id = only_window(&fixture);
+        if let Some(width) = width {
+            fixture
+                .state_mut()
+                .apply_effect(Effect::Wm(WmOp::Place(id, rect(at, 100.0, width, 48.0))));
+            fixture.roundtrip(&mut client).expect("a roundtrip");
+            take_configure(&mut fixture, &mut client, toplevel);
+            assert_eq!(window_rect(&fixture), rect(at, 100.0, width, 48.0));
+        }
         group_per_output(&mut fixture, id);
+        if !from_left {
+            fixture.state_mut().apply_batch(vec![
+                Effect::Wm(WmOp::SetGroup(id, Some(crate::wm::groups::GroupId(2)))),
+                Effect::Wm(WmOp::Focus(Some(id))),
+            ]);
+            fixture.roundtrip(&mut client).expect("a roundtrip");
+        }
         maximize(&mut fixture, &mut client, toplevel);
-
-        mod_press(&mut fixture, BTN_LEFT, (1270.0, 400.0), &[(1400.0, 420.0)]);
+        let (press, to) = if from_left {
+            ((1270.0, 400.0), (1400.0, 420.0))
+        } else {
+            assert_eq!(window_rect(&fixture), rect(1280.0, 0.0, 1280.0, 800.0));
+            ((1290.0, 400.0), (1180.0, 420.0))
+        };
+        mod_press(&mut fixture, BTN_LEFT, press, &[to]);
         let watch = FocusWatch::start(&mut fixture, &mut client, id);
         fixture.button(BTN_LEFT, false);
         fixture.roundtrip(&mut client).expect("a roundtrip");
-        watch.kept(&mut fixture, &mut client, toplevel);
-        place_the_snap(&mut fixture, &mut client, toplevel, answers);
+        Self {
+            fixture,
+            client,
+            toplevel,
+            id,
+            to: if from_left { right } else { left },
+            watch,
+        }
+    }
 
+    /// The window is on the output it was dropped on, at its own size, in the group that
+    /// output shows, and the policy heard the move end there.
+    fn arrived(&self, case: &str) {
+        let state = self.fixture.state();
+        assert_eq!(state.window_output(self.id), Some(self.to), "{case}");
         assert_eq!(
-            fixture.state().window_output(id),
-            Some(right),
-            "{:?}",
-            window_rect(&fixture)
+            window_rect(&self.fixture).size(),
+            rect(0.0, 0.0, 64.0, 48.0).size()
         );
-        assert_eq!(mode(&fixture), Some(WindowMode::Normal));
+        let group = state.windows().shown_group(self.to);
+        assert_eq!(state.windows().group(self.id), group, "{case}");
         assert_eq!(
-            fixture.state().windows().group(id),
-            fixture.state().windows().shown_group(right)
+            told_group(&self.fixture),
+            Some(group.map(|g| GroupId(g.0))),
+            "{case}"
         );
-        watch.kept(&mut fixture, &mut client, toplevel);
+        assert_eq!(self.told_ends(), 1, "{case}");
+    }
+
+    /// How often the policy heard, since the drop, that a move of the window ended.
+    fn told_ends(&self) -> usize {
+        let window = policy_window(self.id);
+        self.fixture.state().policy_events()[self.watch.told_before..]
+            .iter()
+            .filter(|event| {
+                matches!(event, Event::WindowChanged {
+                    info,
+                    reason: ChangeReason::Interactive,
+                    ..
+                } if info.id == window)
+            })
+            .count()
+    }
+
+    /// The window, at the size it still has, is in the group of the output it is on, and the
+    /// policy heard once that the move ended there.
+    fn in_the_group_of_its_output(&self, case: &str) {
+        let state = self.fixture.state();
+        let on = state.window_output(self.id).expect("on an output");
+        let group = state.windows().shown_group(on);
+        assert_eq!(state.windows().group(self.id), group, "{case}");
+        assert_eq!(
+            told_group(&self.fixture),
+            Some(group.map(|g| GroupId(g.0))),
+            "{case}"
+        );
+        assert_eq!(self.told_ends(), 1, "{case}");
     }
 }
 
@@ -1352,6 +1575,49 @@ fn a_snap_at_the_size_the_window_has_ends_its_landing() {
     )));
     assert!(fixture.state().windows().hidden_by_group(id), "landed");
     assert_eq!(fixture.state().window_focus(), None);
+}
+
+/// Codex's review of eb2faac9 (its #2): a wide window snapped to a narrow part at the right
+/// edge of the output it is on. The snap's place applies as its client takes the narrow size;
+/// at the window's old width that place would hang mostly over the other output, whose group
+/// would hide it. It keeps the focus: the commit's batch is settled once the window manager
+/// took that size (since the review of c960a093). At the batch's deadline (no commit), the
+/// place puts it there at its old width and it still loses the focus: open, as before.
+#[test]
+fn a_wide_window_snapped_to_a_narrow_part_keeps_the_focus() {
+    let fixture = Fixture::two_outputs().expect("a fixture");
+    let (mut fixture, mut client, toplevel) = window_at(fixture, false, (100.0, 0.0));
+    let id = only_window(&fixture);
+    fixture
+        .state_mut()
+        .apply_effect(Effect::Wm(WmOp::Place(id, rect(100.0, 0.0, 900.0, 600.0))));
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    take_configure(&mut fixture, &mut client, toplevel);
+    assert_eq!(window_rect(&fixture), rect(100.0, 0.0, 900.0, 600.0));
+    let quarter_right = SnapResult::Rect(FractionRect {
+        x: 0.75,
+        y: 0.0,
+        width: 0.25,
+        height: 1.0,
+    });
+    declare_zones(&mut fixture, vec![zone(4, SnapEdge::Right, quarter_right)]);
+    group_per_output(&mut fixture, id);
+
+    // Held 10 px from its right edge: at the drop all of it is on the left output.
+    mod_press(
+        &mut fixture,
+        BTN_LEFT,
+        (990.0, 300.0),
+        &[(1100.0, 350.0), (1275.0, 400.0)],
+    );
+    let watch = FocusWatch::start(&mut fixture, &mut client, id);
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    watch.kept(&mut fixture, &mut client, toplevel);
+    take_configure(&mut fixture, &mut client, toplevel);
+
+    assert_eq!(window_rect(&fixture), rect(960.0, 0.0, 320.0, 800.0));
+    watch.kept(&mut fixture, &mut client, toplevel);
 }
 
 /// What tells whether a window keeps the focus from a point on: the window manager's focus,

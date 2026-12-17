@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The windows a user's drop is bringing to an output (a snap zone's part of it, or its
-//! maximize) whose place waits for the window's new size: each with the output and the group
-//! it arrives in, until the drop's batch applies ([`Arrivals::arrived`]) or something else
-//! supersedes it ([`Arrivals::forget`]). A newer drop of a window supersedes the older one,
-//! whose batch then no longer ends the newer one's arrival (each drop has its own ticket).
+//! The windows a user's drop is bringing somewhere whose place waits for the window's new
+//! size: to an output (a snap zone's part of it, or its maximize), in the group that output
+//! showed at the drop, or, for a window dropped before it went back to its own size from a
+//! maximize, to wherever that size lands it. Each lasts until the drop's batch applies
+//! ([`Arrivals::arrived`]) or something else supersedes it ([`Arrivals::forget`],
+//! [`Arrivals::end_switched`]). A newer drop of a window supersedes the older one, whose batch
+//! then no longer ends the newer one's arrival (each drop has its own ticket).
 //!
-//! What an arrival means for whether the window shows is `wm::Windows`' rule.
+//! What an arrival means for whether the window shows, and for the group it joins, is
+//! `wm::Windows`' and the app's rule.
 
 use std::collections::BTreeMap;
 
@@ -15,11 +18,15 @@ use crate::input::OutputId;
 
 /// Where a drop is bringing a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Arrival {
-    /// The output the drop's place puts it on.
-    pub(crate) output: OutputId,
-    /// The group it is in when it gets there: the one that output showed at the drop.
-    pub(crate) group: Option<GroupId>,
+pub(crate) enum Arrival {
+    /// To `output`, in `group`: the one that output showed at the drop.
+    On {
+        output: OutputId,
+        group: Option<GroupId>,
+    },
+    /// Wherever the place that takes it back to its own size lands it, at the size its
+    /// client takes; it left output `from`.
+    Landing { from: Option<OutputId> },
 }
 
 /// One drop's claim on its window's arrival: the drop's batch hands it back once it applied.
@@ -57,21 +64,33 @@ impl Arrivals {
     /// The drop of `ticket` applied its batch: its arrival ends, unless a later drop of the
     /// window superseded it. Returns whether an arrival ended.
     pub(crate) fn arrived(&mut self, ticket: ArrivalTicket) -> bool {
-        let ours = self
-            .by_window
-            .get(&ticket.window)
-            .is_some_and(|&(drop, _)| drop == ticket.drop);
+        let ours = self.of(ticket).is_some();
         if ours {
             self.by_window.remove(&ticket.window);
         }
         ours
     }
 
-    /// The arrivals whose output switched to another group than the one they arrive in end:
-    /// a switch back does not bring them back.
-    pub(crate) fn end_switched(&mut self, shown_on: impl Fn(OutputId) -> Option<GroupId>) {
-        self.by_window
-            .retain(|_, (_, arrival)| shown_on(arrival.output) == arrival.group);
+    /// Where the drop of `ticket` is bringing its window, unless its arrival ended (or a later
+    /// drop of the window superseded it).
+    pub(crate) fn of(&self, ticket: ArrivalTicket) -> Option<Arrival> {
+        (self.by_window.get(&ticket.window))
+            .filter(|&&(drop, _)| drop == ticket.drop)
+            .map(|&(_, arrival)| arrival)
+    }
+
+    /// Outputs switched their groups (`switched`: whether any did): the arrivals to an output
+    /// that no longer shows the group they arrive in end, and so do those to wherever a window
+    /// lands, if any output switched. A switch back does not bring them back.
+    pub(crate) fn end_switched(
+        &mut self,
+        switched: bool,
+        shown_on: impl Fn(OutputId) -> Option<GroupId>,
+    ) {
+        self.by_window.retain(|_, (_, arrival)| match *arrival {
+            Arrival::On { output, group } => shown_on(output) == group,
+            Arrival::Landing { .. } => !switched,
+        });
     }
 
     /// Window `window`'s arrival ends without its drop's batch (it unmapped, was dragged
@@ -94,7 +113,7 @@ mod tests {
     use crate::wm::groups::GroupId;
 
     fn to(output: u32, group: u32) -> Arrival {
-        Arrival {
+        Arrival::On {
             output: OutputId(output),
             group: Some(GroupId(group)),
         }
@@ -115,7 +134,8 @@ mod tests {
 
         let again = arrivals.expect(a, to(2, 2));
         assert!(!arrivals.arrived(first), "superseded");
-        assert_eq!(arrivals.get(a), Some(to(2, 2)));
+        assert_eq!(arrivals.of(first), None, "superseded");
+        assert_eq!(arrivals.of(again), Some(to(2, 2)));
         assert!(arrivals.arrived(again));
         assert_eq!(arrivals.get(a), None);
         assert!(!arrivals.arrived(again), "once");
@@ -123,5 +143,41 @@ mod tests {
         assert!(arrivals.forget(b));
         assert!(!arrivals.arrived(other));
         assert!(!arrivals.forget(b));
+    }
+
+    #[test]
+    fn a_switch_ends_the_arrivals_it_concerns() {
+        let mut registry = WindowRegistry::new();
+        let (a, b, c) = (
+            registry.insert(()),
+            registry.insert(()),
+            registry.insert(()),
+        );
+        let mut arrivals = Arrivals::default();
+        let landing = Arrival::Landing {
+            from: Some(OutputId(2)),
+        };
+        arrivals.expect(a, to(1, 1));
+        arrivals.expect(b, to(2, 2));
+        arrivals.expect(c, landing);
+        let shown = |output: OutputId| Some(GroupId(output.0));
+
+        arrivals.end_switched(false, shown);
+        assert_eq!(
+            [arrivals.get(a), arrivals.get(b), arrivals.get(c)],
+            [Some(to(1, 1)), Some(to(2, 2)), Some(landing)],
+            "nothing switched"
+        );
+
+        arrivals.end_switched(true, |output| {
+            (output == OutputId(1))
+                .then_some(GroupId(3))
+                .or(shown(output))
+        });
+        assert_eq!(
+            [arrivals.get(a), arrivals.get(b), arrivals.get(c)],
+            [None, Some(to(2, 2)), None],
+            "output 1 switched"
+        );
     }
 }

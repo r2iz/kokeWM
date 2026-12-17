@@ -453,7 +453,7 @@ impl<P> Windows<P> {
                     self.arrivals.forget(id);
                 }
             }
-            WmOp::ShowGroup(output, group) => self.groups.show(output, group),
+            WmOp::ShowGroup(output, group) => self.show_group(output, group),
             WmOp::ShowGroupOf(id) => {
                 if self.hidden_by_group(id)
                     && let Some(output) = self.output_of(id)
@@ -461,18 +461,25 @@ impl<P> Windows<P> {
                     let group = self.managed(id)?.group;
                     if group.is_some_and(|group| !self.groups.may_show(output, group)) {
                         self.managed_mut(id)?.group = self.groups.shown_on(output);
+                        self.arrivals.forget(id);
                     } else {
-                        self.groups.show(output, group);
+                        self.show_group(output, group);
                     }
                 }
             }
         }
-        if matches!(op, WmOp::ShowGroup(..) | WmOp::ShowGroupOf(_)) {
-            let groups = &self.groups;
-            self.arrivals.end_switched(|output| groups.shown_on(output));
-        }
         self.bump();
         Ok(())
+    }
+
+    /// Output `output` shows `group`: the arrivals the switch concerns end
+    /// ([`Arrivals::end_switched`]).
+    fn show_group(&mut self, output: OutputId, group: Option<GroupId>) {
+        let switched = self.groups.shown_on(output) != group;
+        self.groups.show(output, group);
+        let groups = &self.groups;
+        self.arrivals
+            .end_switched(switched, |output| groups.shown_on(output));
     }
 
     /// The policy declared `groups` instead of the ones before: the windows and outputs keep
@@ -530,14 +537,38 @@ impl<P> Windows<P> {
     /// group and `on` still shows it (a switch of `on`'s group, or the window put in another
     /// group, hides it as usual; so does its group once it is on `on`).
     pub(crate) fn drop_onto(&mut self, on: OutputId) -> Option<ArrivalTicket> {
-        self.landing = self.dragged.map(|id| (id, on));
         let id = self.dragged.filter(|&id| self.is_mapped(id))?;
-        let arrival = Arrival {
+        self.landing = Some((id, on));
+        let arrival = Arrival::On {
             output: on,
             group: self.groups.shown_on(on),
         };
+        self.expect(id, arrival)
+    }
+
+    /// The user dropped mapped window `id`, which left output `from`, before it went back to
+    /// its own size from a maximize: it arrives wherever the place that takes it back to that
+    /// size lands it, at the size its client takes ([`Arrival::Landing`]). Its group does not
+    /// change how it shows meanwhile; a switch of any output's group ends the arrival.
+    pub(crate) fn expect_landing(
+        &mut self,
+        id: WindowId,
+        from: Option<OutputId>,
+    ) -> Option<ArrivalTicket> {
+        self.expect(id, Arrival::Landing { from })
+    }
+
+    fn expect(&mut self, id: WindowId, arrival: Arrival) -> Option<ArrivalTicket> {
+        if !self.is_mapped(id) {
+            return None;
+        }
         self.bump();
         Some(self.arrivals.expect(id, arrival))
+    }
+
+    /// Where the drop of `ticket` brings its window, while its arrival goes on.
+    pub(crate) fn arrival(&self, ticket: ArrivalTicket) -> Option<Arrival> {
+        self.arrivals.of(ticket)
     }
 
     /// The batch of the drop of `ticket` applied ([`Self::drop_onto`]): the window's arrival
@@ -1115,10 +1146,13 @@ fn group_hides(
     let Some(rect) = m.position.and_then(|at| Rect::new(at, m.size).ok()) else {
         return false;
     };
-    let arriving = arrivals.get(id).is_some_and(|arrival| {
-        arrival.group == m.group
-            && groups.shown_on(arrival.output) == arrival.group
-            && groups.output_of(rect) != Some(arrival.output)
+    let arriving = arrivals.get(id).is_some_and(|arrival| match arrival {
+        Arrival::On { output, group } => {
+            group == m.group
+                && groups.shown_on(output) == group
+                && groups.output_of(rect) != Some(output)
+        }
+        Arrival::Landing { .. } => false,
     });
     dragged != Some(id) && !arriving && groups.hides(m.group, rect)
 }

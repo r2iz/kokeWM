@@ -59,7 +59,7 @@ use smithay::wayland::compositor::{get_parent, is_sync_subsurface, with_states};
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData};
 
 use super::State;
-use super::arrange::Batch;
+use super::arrange::{Applied, Batch};
 use super::census_keys::TOPLEVELS;
 use super::client::ClientCaps;
 use super::drawn_roots::DrawnWindows;
@@ -253,9 +253,9 @@ impl State {
                 self.send_initial_configure(id);
             }
         }
-        self.follow_configure(id, &toplevel);
+        let applied = self.follow_configure(id, &toplevel);
         self.decoration_follows_commit(id, &toplevel);
-        self.follow_mapping(id, former);
+        self.follow_mapping(id, former, applied);
         if self.windows.is_mapped(id)
             && let Some(insets) = self.windows.get(id).map(|r| self.shown_insets(r.window()))
             && let Some(record) = self.windows.get_mut(id)
@@ -281,8 +281,17 @@ impl State {
 
     /// Maps, unmaps or resizes window `id` in the window manager as its committed buffer
     /// and geometry say, and tells the policy. The dialogs of a window that unmaps become
-    /// dialogs of `former`, the parent it had while it was mapped.
-    fn follow_mapping(&mut self, id: WindowId, former: Option<WindowId>) {
+    /// dialogs of `former`, the parent it had while it was mapped. What the batches the commit
+    /// applied left to do (`applied`) ends after a mapped window's new size is taken, before
+    /// the policy hears of it, and before a mapping or unmapping.
+    fn follow_mapping(&mut self, id: WindowId, former: Option<WindowId>, applied: Applied) {
+        let resizes = self.windows.is_mapped(id) && self.windows.get(id).is_some_and(has_buffer);
+        let applied = if resizes {
+            Some(applied)
+        } else {
+            self.end_applied(applied);
+            None
+        };
         let Some(record) = self.windows.get(id) else {
             return;
         };
@@ -332,7 +341,11 @@ impl State {
                 self.tell_policy(Change::Unmapped(id));
             }
             (true, true) => {
-                if self.windows.resize(id, size) == Ok(true) {
+                let resized = self.windows.resize(id, size) == Ok(true);
+                if let Some(applied) = applied {
+                    self.end_applied(applied);
+                }
+                if resized {
                     // The size may have moved it onto an output whose group hides it. The focus
                     // stays until it is next settled (a batch's end, the user's release): the
                     // policy, told `GeometryTaken`, may take it into the group shown there

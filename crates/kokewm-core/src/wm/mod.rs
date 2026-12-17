@@ -19,7 +19,7 @@ mod stack;
 pub(crate) mod txn;
 mod windows;
 
-pub(crate) use arrivals::ArrivalTicket;
+pub(crate) use arrivals::{Arrival, ArrivalTicket};
 pub(crate) use home::Home;
 pub use registry::{WindowId, WindowRegistry};
 pub use windows::Windows;

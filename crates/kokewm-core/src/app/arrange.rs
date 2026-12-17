@@ -33,7 +33,7 @@ use super::policy::bridge::{Change, Effect};
 use super::transitions::TransitionTarget;
 use crate::input::OutputId;
 use crate::wm::ops::{WindowMode, WmOp};
-use crate::wm::{ArrivalTicket, WindowId};
+use crate::wm::{Arrival, ArrivalTicket, WindowId};
 
 /// The window operations of one batch that wait for new sizes: the configures the windows
 /// are to commit first, and what applies then. Other code that changes a window's size and
@@ -52,6 +52,9 @@ pub(crate) struct Batch {
     stacking: Vec<WmOp>,
     /// What the policy is told once the batch's operations applied.
     told: Vec<Change>,
+    /// The drops whose windows join the groups they bring them into once the batch's
+    /// operations put them there ([`State::join_arrival`]).
+    joins: Vec<ArrivalTicket>,
     /// The drops whose windows arrive with the batch's operations
     /// (`wm::Windows::drop_onto`): their arrivals end once those applied.
     arrivals: Vec<ArrivalTicket>,
@@ -68,10 +71,17 @@ pub(super) enum Held {
     Centered(WindowId, Rect<f64, GlobalLogical>),
     /// A drop's window is where the drop puts it (`wm::Windows::arrived`).
     Arrived(ArrivalTicket),
+    /// A drop's window joins the group the drop brings it into ([`State::join_arrival`]).
+    Join(ArrivalTicket),
     Tell(Change),
 }
 
 impl Held {
+    /// Whether it places window `id`.
+    pub(super) fn places(&self, id: WindowId) -> bool {
+        matches!(self, Self::Op(WmOp::Place(w, _)) if *w == id)
+    }
+
     /// What it is once a place at `at` wins over where it puts window `id` once the window
     /// took its new size: a place of the window goes to `at` at the size it holds, and a place
     /// in the middle of an area goes; anything else stays as it is.
@@ -122,6 +132,22 @@ impl Batch {
     pub(crate) fn arrive(&mut self, ticket: ArrivalTicket) {
         self.arrivals.push(ticket);
     }
+
+    /// The window of the drop of `ticket` joins the group the drop brings it into once the
+    /// batch's operations put it there ([`State::join_arrival`]), which ends its arrival
+    /// instead of the batch.
+    pub(crate) fn join(&mut self, ticket: ArrivalTicket) {
+        self.arrivals.retain(|&arriving| arriving != ticket);
+        self.joins.push(ticket);
+    }
+}
+
+/// What the batches applied leave to do once the window whose commit applied them took its
+/// new size ([`State::follow_configure`]): the focus is settled, and the policy told.
+#[must_use]
+pub(super) struct Applied {
+    any: bool,
+    told: Vec<Change>,
 }
 
 impl State {
@@ -155,6 +181,7 @@ impl State {
             centered,
             stacking,
             told,
+            joins,
             arrivals,
             warp,
         } = batch;
@@ -167,6 +194,7 @@ impl State {
                     .map(|(id, area)| Held::Centered(id, area)),
             )
             .chain(stacking.into_iter().map(Held::Op))
+            .chain(joins.into_iter().map(Held::Join))
             .chain(arrivals.into_iter().map(Held::Arrived))
             .chain(told.into_iter().map(Held::Tell))
             .collect();
@@ -561,12 +589,17 @@ impl State {
     /// its new size: where the edges a resize keeps put it, what the batches that waited
     /// for its size hold, and under the pointer for a window the user drags out of its
     /// maximize (`app::interactive`).
-    pub(super) fn follow_configure(&mut self, id: WindowId, toplevel: &ToplevelSurface) {
+    ///
+    /// What the batches leave to do waits until the window manager took the window's new
+    /// size ([`Self::end_applied`], from `follow_mapping`): the focus is settled with the
+    /// size the commit gives the window, not the size it had.
+    pub(super) fn follow_configure(&mut self, id: WindowId, toplevel: &ToplevelSurface) -> Applied {
         let acked = toplevel.with_cached_state(|state| state.last_acked.as_ref().map(|c| c.serial));
         self.anchor_resized(id, acked);
         let ready = self.txns.committed(id, acked);
-        self.apply_held(ready);
+        let applied = self.apply_held_ops(ready);
         self.follow_held_size(id);
+        applied
     }
 
     /// Applies `ops` at once and in their order as one reassignment no transition animates (an
@@ -663,6 +696,13 @@ impl State {
     /// shot whose window it left hidden fails (`app::screenshot`). Then tells the policy what
     /// the batches had for it.
     fn apply_held(&mut self, held: Vec<Held>) {
+        let applied = self.apply_held_ops(held);
+        self.end_applied(applied);
+    }
+
+    /// Applies the operations batches held; what is left to do is the caller's
+    /// ([`Self::end_applied`]).
+    fn apply_held_ops(&mut self, held: Vec<Held>) -> Applied {
         let mut told = Vec::new();
         let mut applied = false;
         for held in held {
@@ -679,9 +719,20 @@ impl State {
                     self.arrived(ticket);
                     applied = true;
                 }
+                Held::Join(ticket) => {
+                    self.join_arrival(ticket);
+                    applied = true;
+                }
                 Held::Tell(change) => told.push(change),
             }
         }
+        Applied { any: applied, told }
+    }
+
+    /// Ends what applied batches left to do: if they applied anything, the focus is settled
+    /// and the pointer given to what is under it now; a shot whose window they left hidden
+    /// fails (`app::screenshot`), and the policy is told what the batches had for it.
+    pub(super) fn end_applied(&mut self, Applied { any: applied, told }: Applied) {
         if applied {
             self.windows.settle_focus();
             self.refresh_pointer();
@@ -746,6 +797,36 @@ impl State {
             WmOp::Focus(_) | WmOp::SetMode(..) => {}
         }
         self.switchers_follow_windows();
+    }
+
+    /// The window of the drop of `ticket` joins the group the drop brings it into, where the
+    /// size its client took puts it (which the window manager may not have taken yet: a
+    /// commit's batches apply first; at a batch's deadline, the size it still has): the group
+    /// of the drop's output if it is there (`wm::Arrival::On`), else, back from a maximize, the
+    /// group the output it lands on shows, unless that is the output it left
+    /// (`wm::Arrival::Landing`). The arrival ends. A window put in another group, moved by the
+    /// user or unmapped since, or whose arrival a switch of groups ended, stays as it is.
+    fn join_arrival(&mut self, ticket: ArrivalTicket) {
+        let id = ticket.window();
+        let Some(arrival) = self.windows.arrival(ticket) else {
+            return;
+        };
+        let landed = (self.windows.position(id))
+            .zip(self.windows.get(id))
+            .and_then(|(at, record)| Rect::new(at, self.frame_size(record.window())).ok())
+            .and_then(|body| self.windows.output_at(body));
+        let group = match arrival {
+            Arrival::On { output, group } => (landed == Some(output)).then_some(group),
+            Arrival::Landing { from } => landed
+                .filter(|&on| Some(on) != from)
+                .map(|on| self.windows.shown_group(on)),
+        };
+        if let Some(group) = group
+            && self.windows.group(id) != group
+        {
+            self.apply_now(WmOp::SetGroup(id, group));
+        }
+        self.windows.arrived(ticket);
     }
 
     /// A drop's batch applied: the window's arrival ends, and with it the group may hide the

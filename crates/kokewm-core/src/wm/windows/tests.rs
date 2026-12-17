@@ -1135,6 +1135,66 @@ fn an_arrival_does_not_outlast_a_switch_or_a_group_or_the_output_it_is_on() {
     );
 }
 
+/// A window back from a maximize, dropped before it took its size, arrives wherever that size
+/// lands it (CX review of c960a093): its group hides it meanwhile as it would any window, a
+/// switch to the group an output already shows leaves the arrival, and any other switch ends
+/// it. So does the window's put into the group its output shows by `ShowGroupOf`.
+#[test]
+fn a_landing_ends_with_a_switch_of_any_output() {
+    let mut windows = Windows::default();
+    let (a, _) = focused_at_the_edge(&mut windows);
+    let ticket = windows
+        .expect_landing(a, Some(OutputId(1)))
+        .expect("a mapped window");
+    windows.apply(place(a, 1500.0, 20.0)).expect("on DP-2");
+    assert!(
+        !windows.is_shown(a),
+        "group 1 is hidden on DP-2 all the same"
+    );
+    windows
+        .apply(WmOp::ShowGroup(OutputId(2), Some(GroupId(2))))
+        .expect("the group DP-2 shows");
+    assert!(windows.arrival(ticket).is_some(), "nothing switched");
+    windows
+        .apply(WmOp::ShowGroup(OutputId(2), Some(GroupId(3))))
+        .expect("switched");
+    assert!(windows.arrival(ticket).is_none(), "a switch ended it");
+
+    let mut windows = Windows::default();
+    let (a, _) = focused_at_the_edge(&mut windows);
+    let on = |connector: &str| {
+        Some(HeadIdentity {
+            make: String::new(),
+            model: String::new(),
+            serial: String::new(),
+            connector: connector.into(),
+        })
+    };
+    let mut groups = windows.declared_groups().to_vec();
+    for group in &mut groups {
+        group.head = on(if group.id == GroupId(1) {
+            "DP-1"
+        } else {
+            "DP-2"
+        });
+    }
+    windows.declare_groups(groups);
+    windows.apply(place(a, 1500.0, 20.0)).expect("on DP-2");
+    let ticket = windows.expect_landing(a, None).expect("a mapped window");
+    windows.apply(WmOp::ShowGroupOf(a)).expect("shown");
+    assert_eq!(
+        windows.group(a),
+        Some(GroupId(2)),
+        "the premise: DP-2 may not show DP-1's group 1"
+    );
+    assert_eq!(
+        windows.shown_group(OutputId(2)),
+        Some(GroupId(2)),
+        "no switch"
+    );
+    assert!(windows.arrival(ticket).is_none(), "put in DP-2's group");
+}
+
 /// Each window arrives by its own latest drop: a second window's drop does not end the
 /// first's arrival, a later drop of a window supersedes its earlier one (whose batch then ends
 /// nothing), a new drag of it ends it, and so does its unmap.

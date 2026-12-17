@@ -82,10 +82,10 @@ use crate::fx::cpu_watch::Declaration;
 use crate::geom_bridge::global_point_f64_from_smithay;
 use crate::input::OutputId;
 use crate::input::binding::ModKey;
-use crate::wm::WindowId;
 use crate::wm::interactive::{Drag, Interaction, ResizeEdges, SizeLimits};
 use crate::wm::ops::{WindowMode, WmOp};
 use crate::wm::snap::{Grip, far_enough};
+use crate::wm::{ArrivalTicket, WindowId};
 use snap::{SnapPreview, Snapped};
 pub(crate) use velocity::Following;
 
@@ -301,6 +301,7 @@ impl State {
         // A popup's grab ends: this grab took the pointer from it.
         self.follow_focus();
         self.override_cursor(self.interactive.cursor());
+        self.tell_held_move_end(id);
         self.tell_policy(Change::InteractiveStarted(id, interaction));
         self.poll_policy();
         true
@@ -664,18 +665,21 @@ impl State {
         self.interactive.picked = None;
         self.interaction_ended();
         self.release_following_effect(window, drag);
-        if drag.interaction() == Interaction::Move {
-            // A window dropped before it went back to its own size goes where that place puts
-            // it, once its client took the size.
-            let restoring = matches!(stage, Stage::Restoring(_))
-                .then(|| self.held_place(window))
-                .flatten();
-            let on = match (snapped, restoring) {
-                (Some(snapped), _) => Some(snapped.output),
-                (None, Some(rect)) => self.windows.output_at(rect),
-                (None, None) => self.windows.output_of(window),
+        // A window dropped (and not snapped) before it went back to its own size goes where
+        // that place puts it, once its client took the size: the move ends with that place.
+        let restoring = drag.interaction() == Interaction::Move
+            && snapped.is_none()
+            && matches!(stage, Stage::Restoring(_))
+            && self.held_place(window).is_some();
+        if restoring {
+            self.join_where_restored(window, from);
+        } else if drag.interaction() == Interaction::Move {
+            let on = match snapped {
+                Some(snapped) => Some(snapped.output),
+                None => self.windows.output_of(window),
             };
-            self.join_dropped_group(window, on, from, restoring.is_some(), &mut batch);
+            let arrival = snapped.and_then(|snapped| snapped.arrival);
+            self.join_dropped_group(window, on, from, arrival, &mut batch);
         }
         self.windows.set_dragged(None);
         self.decoration_interactive(window, drag.interaction(), false);
@@ -700,7 +704,15 @@ impl State {
         self.interactive.preview = None;
         self.override_cursor(None);
         self.redraw_scene();
-        batch.tell(Change::Interactive(window, snapped.map(|s| s.zone)));
+        let ended = Held::Tell(Change::Interactive(window, snapped.map(|s| s.zone)));
+        let ended = if restoring {
+            self.txns.hold_with(|held| held.places(window), ended)
+        } else {
+            Some(ended)
+        };
+        if let Some(Held::Tell(change)) = ended {
+            batch.tell(change);
+        }
         self.commit_batch(batch);
     }
 
@@ -769,18 +781,19 @@ impl State {
             .map_or(Scale120::ONE, |frame| frame.scale())
     }
 
-    /// Window `id`, which a move dropped on output `on` (where it is, where `batch` puts it,
-    /// or, `restoring`, where the place that takes it back to its own size puts it), goes into
-    /// the group `on` shows at the drop if it is another output than the one it was on, `from`
-    /// (m4-stage2-freeze 7.1): at once if it is there, else with the place that takes it there
-    /// (`batch`'s, or the one a batch already holds for its own size), so that its group hides
-    /// it on neither output.
+    /// Window `id`, which a move dropped on output `on` (where it is, or where `batch`'s snap
+    /// puts it), goes into the group `on` shows at the drop if it is another output than the
+    /// one it was on, `from` (m4-stage2-freeze 7.1): at once if it is there, else once the
+    /// snap's place took it there, at the size its client took, so that its group hides it on
+    /// neither output. That join is the snap's arrival's (`arrival`): it is not made if the
+    /// arrival ended before (the window put in another group, moved again or unmapped, `on`
+    /// switched to another group: `wm::Windows::arrival`).
     fn join_dropped_group(
         &mut self,
         id: WindowId,
         on: Option<OutputId>,
         from: Option<OutputId>,
-        restoring: bool,
+        arrival: Option<ArrivalTicket>,
         batch: &mut Batch,
     ) {
         let Some(on) = on.filter(|&on| Some(on) != from) else {
@@ -790,22 +803,46 @@ impl State {
         if self.windows.group(id) == shown {
             return;
         }
-        let join = WmOp::SetGroup(id, shown);
         if self.windows.output_of(id) == Some(on) {
-            self.apply_effect(Effect::Wm(join));
+            self.apply_effect(Effect::Wm(WmOp::SetGroup(id, shown)));
             return;
         }
-        let join = if restoring {
-            let place = |held: &Held| matches!(held, Held::Op(WmOp::Place(w, _)) if *w == id);
-            match self.txns.hold_with(place, Held::Op(join)) {
-                Some(Held::Op(join)) => Some(join),
-                _ => None,
-            }
-        } else {
-            Some(join)
+        if let Some(ticket) = arrival {
+            batch.join(ticket);
+        }
+    }
+
+    /// Window `id`, which left output `from`, was dropped before it went back to its own size
+    /// from a maximize: once the place a batch holds for that size applied, it goes into the
+    /// group the output that size lands it on shows, if that is another output than `from`
+    /// (`wm::Windows::expect_landing`; a switch of groups meanwhile, another group given to
+    /// it, a new move or its unmap, and it stays in its group).
+    fn join_where_restored(&mut self, id: WindowId, from: Option<OutputId>) {
+        let Some(ticket) = self.windows.expect_landing(id, from) else {
+            return;
         };
-        if let Some(join) = join {
-            batch.hold(join);
+        if let Some(Held::Join(ticket)) = self
+            .txns
+            .hold_with(|held| held.places(id), Held::Join(ticket))
+        {
+            self.windows.arrived(ticket);
+        }
+    }
+
+    /// Tells the policy now how window `id`'s last move ended, if a batch still holds that (a
+    /// window back from a maximize that waits for its size): before a new move or resize of
+    /// it starts.
+    fn tell_held_move_end(&mut self, id: WindowId) {
+        let mut ended = Vec::new();
+        self.txns.rework(|held| match held {
+            Held::Tell(Change::Interactive(w, zone)) if w == id => {
+                ended.push(Change::Interactive(w, zone));
+                None
+            }
+            held => Some(held),
+        });
+        for change in ended {
+            self.tell_policy(change);
         }
     }
 }
