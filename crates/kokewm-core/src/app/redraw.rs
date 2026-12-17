@@ -51,6 +51,8 @@ pub(crate) struct RedrawRequests {
     /// The outputs whose frames have frame callbacks to answer (`app::frame_callbacks`;
     /// the fallback timer takes what no output paces itself).
     pub(crate) frame_callbacks: BTreeSet<OutputId>,
+    /// A timer, barrier, or change of pacer needs progress independently of a capped scene.
+    pub(super) independent_callbacks: BTreeSet<OutputId>,
     /// The outputs whose last frame drew a window in motion: each draws its next frame at
     /// its clock's next chance (ADR-027 decision 7). Not the clients' damage.
     pub(crate) animating: BTreeSet<OutputId>,
@@ -413,6 +415,7 @@ impl State {
             everywhere: _,
             routed: _,
             frame_callbacks,
+            independent_callbacks: _,
             animating,
         } = &self.redraw;
         all.is_some() || !frame_callbacks.is_empty() || !animating.is_empty()
@@ -421,6 +424,7 @@ impl State {
     /// Asks the clock of output `id` to answer the frame callbacks of the surfaces it paces.
     pub(super) fn redraw_frame_callbacks(&mut self, id: OutputId) {
         self.redraw.frame_callbacks.insert(id);
+        self.redraw.independent_callbacks.insert(id);
     }
 
     /// Asks output `id` for its next frame: its last one drew a window in motion.

@@ -600,6 +600,9 @@ impl State {
             return;
         }
         match pacer {
+            Pacer::Output(id) if asks.callbacks && !asks.timed && !asks.latched => {
+                self.redraw.frame_callbacks.insert(id);
+            }
             Pacer::Output(id) => self.redraw_frame_callbacks(id),
             Pacer::Capture(window) => {
                 self.tick_capture(window, ClockEvent::FrameRequested, self.clock.now());

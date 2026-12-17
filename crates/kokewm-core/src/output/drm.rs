@@ -78,6 +78,12 @@ pub(crate) trait ScanoutChain {
         self.queue().map(|queued| (queued, false))
     }
 
+    /// Request a CRTC-only event with every plane left in place. No new swapchain frame
+    /// is queued, so the presenter consumes its completion directly.
+    fn repeat_current(&mut self) -> Result<bool, ScanoutError> {
+        Ok(false)
+    }
+
     /// The queued flip happened; false for a vblank with no flip pending.
     fn flipped(&mut self) -> Result<bool, ScanoutError>;
 
@@ -364,6 +370,7 @@ pub(crate) struct DrmPresenter<C = KmsScanout> {
     ids: FrameIds,
     /// The queued frame whose flip has not happened yet.
     pending: Option<QueuedFrame>,
+    repeat_pending: bool,
     last: Option<QueuedFrame>,
     /// A frame composited by the GPU is owed ([`OutputPresenter::composite_next`]) until
     /// one is queued: each present draws in full with [`PlaneFlags::COMPOSITE`] until then.
@@ -390,6 +397,7 @@ impl<C: ScanoutChain> DrmPresenter<C> {
             fencing: Fencing::Unknown,
             ids: FrameIds::default(),
             pending: None,
+            repeat_pending: false,
             last: None,
             composite_due: false,
             vrr_wanted: false,
@@ -422,10 +430,44 @@ impl<C: ScanoutChain> DrmPresenter<C> {
         self.last_cursor_outcome = None;
     }
 
+    pub(crate) fn repeat_pending(&self) -> bool {
+        self.repeat_pending
+    }
+
+    /// Repeat the displayed frame without drawing, advancing buffer ages or replacing
+    /// the current plane holds. A transition or an unsupported chain skips this opportunity.
+    pub(crate) fn repeat_current(&mut self) -> Result<bool, ScanoutError> {
+        if self.pending.is_some()
+            || self.composite_due
+            || self.applied_vrr != Some(true)
+            || self.chain.vrr_change_pending()
+            || !self.chain.next_vrr()
+            || !self.chain.repeat_current()?
+        {
+            return Ok(false);
+        }
+        self.pending = Some(QueuedFrame {
+            frame: PresentedFrame {
+                id: self.ids.next(),
+                gpu_work: None,
+            },
+            in_fence: InFence::Signaled,
+            modeset: false,
+            vrr: true,
+            armed_async: false,
+            requested_async: false,
+            async_flip: false,
+        });
+        self.repeat_pending = true;
+        Ok(true)
+    }
+
     /// `DrmEvent::VBlank` of the presenter's CRTC: the flipped frame, once; `None` for a
     /// stale vblank.
     pub(crate) fn flipped(&mut self) -> Result<Option<QueuedFrame>, PresentError> {
-        let flipped = if self.chain.flipped().map_err(present_error)? {
+        let flipped = if std::mem::take(&mut self.repeat_pending)
+            || self.chain.flipped().map_err(present_error)?
+        {
             self.pending.take()
         } else {
             None
@@ -476,7 +518,9 @@ impl<C: ScanoutChain> DrmPresenter<C> {
         let Some(queued) = self.pending else {
             return Ok(None);
         };
-        self.chain.abandon_flip().map_err(present_error)?;
+        if !std::mem::take(&mut self.repeat_pending) {
+            self.chain.abandon_flip().map_err(present_error)?;
+        }
         self.pending = None;
         tracing::trace!(frame = queued.frame.id.0, "flip abandoned");
         Ok(Some(queued))

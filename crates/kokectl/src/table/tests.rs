@@ -166,7 +166,7 @@ fn a_topic_is_the_commands_that_start_with_its_words() {
     assert_eq!(synopses("").len(), COMMANDS.len());
     assert_eq!(synopses("debug ui"), ["debug ui [WINDOW]"]);
     let output = synopses("output");
-    assert_eq!(output.len(), 7, "{output:#?}");
+    assert_eq!(output.len(), 8, "{output:#?}");
     assert!(
         output.iter().all(|s| s.starts_with("output ")),
         "{output:#?}"

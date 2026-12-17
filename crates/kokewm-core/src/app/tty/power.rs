@@ -231,6 +231,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
         state.set_output_lit(id, false);
         state.set_output_paced(id, false);
+        self.vrr_transition(head, koke_timing::LfcCancelReason::PausedOrHeld);
         let now = self.runtime.now();
         if let Some(h) = self.heads.get_mut(head) {
             h.recent.reset_timing(now);

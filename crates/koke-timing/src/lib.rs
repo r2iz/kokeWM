@@ -27,10 +27,13 @@ mod clock;
 mod estimate;
 mod fallback;
 mod host;
+mod lfc;
 mod sim;
+mod stability;
 mod start;
 mod target;
 mod vblank;
+mod vrr_limiter;
 
 pub use clock::{
     BufferlessCommit, ClockActions, ClockEvent, Diagnostic, FrameClock, PresentOutcome,
@@ -41,12 +44,26 @@ pub use estimate::{
 };
 pub use fallback::{FALLBACK_INTERVAL, FallbackTimer, callback_due};
 pub use host::HostFrameClock;
+pub use lfc::{
+    DEFAULT_ACTIVE_WINDOW, DEFAULT_ENTER_HYSTERESIS_FRAMES, DEFAULT_EXIT_MARGIN_MHZ,
+    DEFAULT_MAX_REPEATS_PER_FRAME, LfcCancelReason, LfcConfig, LfcController, LfcCounters,
+    LfcDiagnostic, LfcEvidence, LfcReason,
+};
 pub use sim::{MAX_SIM_ADVANCE, SimAdvance, SimClock};
+pub use stability::{
+    DEFAULT_BOUNDARY_BAND_MHZ, DEFAULT_ENTER_UNSTABLE_FRAMES, DEFAULT_EXIT_STABLE_FRAMES,
+    DEFAULT_MAX_SLEW, DEFAULT_MIN_DWELL, DEFAULT_SWING_THRESHOLD, FlickerPolicyMode,
+    StabilityConfig, StabilityController, StabilityReason, StabilityStatus,
+};
 pub use start::{
     Early, Generation, GenerationChange, Grid, HEADROOM, NowReason, PlanEvent, Planned, Replan,
     Start, StartFacts, StartPlan, draw_order,
 };
 pub use vblank::{FlipAlarm, FlipLimits, VariableRefresh, VblankClock};
+pub use vrr_limiter::{
+    DEFAULT_HEADROOM_MHZ, DEFAULT_HYSTERESIS, DeadlineErrorSummary, LimiterDecision,
+    LimiterInactiveReason, VrrLimiter, VrrLimiterConfig, VrrRangeHz,
+};
 
 /// The delay before retrying after the first of consecutive failed presents.
 const FIRST_RETRY: Duration = Duration::from_millis(16);

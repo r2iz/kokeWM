@@ -1316,3 +1316,25 @@ fn the_ui_fonts_name_the_generic_families() {
     }
     assert!(parse(&format!("[ui]\nfont_sans = \"{}\"\n", "x".repeat(64))).is_ok());
 }
+
+#[test]
+fn vrr_tuning_has_units_and_bounded_values() {
+    let config=parse("[vrr]\nimmediate=\"never\"\nlimiter_headroom_hz=2.5\nlimiter_hysteresis_us=130\nlfc_max_repeats=4\nstability_min_dwell_ms=300").unwrap();
+    assert_eq!(config.vrr.immediate, super::VrrImmediatePolicy::Never);
+    let p = config.vrr.pacing;
+    assert_eq!(p.limiter_headroom_mhz, 2500);
+    assert_eq!(p.limiter_hysteresis.as_micros(), 130);
+    assert_eq!(p.lfc_max_repeats, 4);
+    assert_eq!(p.stability_min_dwell.as_millis(), 300);
+    for (key, value) in [
+        ("lfc_max_repeats", "5"),
+        ("lfc_enter_frames", "0"),
+        ("limiter_headroom_hz", "nan"),
+        ("stability_min_dwell_ms", "0"),
+    ] {
+        assert_eq!(
+            problem_paths(&format!("[vrr]\n{key}={value}")),
+            BTreeSet::from([format!("vrr.{key}")])
+        );
+    }
+}

@@ -44,6 +44,7 @@ use crate::FIRST_RETRY;
 use crate::clock::{ClockActions, ClockEvent, FrameClock, PresentOutcome};
 use crate::start::Grid;
 use crate::target::{Pace, Targets};
+use crate::vrr_limiter::signed_diff_ns;
 
 /// The longest delay before retrying a failed present.
 const MAX_RETRY: Duration = Duration::from_secs(1);
@@ -83,6 +84,12 @@ pub struct VariableRefresh {
     pub cursor_wait: Option<Duration>,
 }
 
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+enum Damage {
+    Cursor,
+    Scene,
+}
+
 /// The vblank frame clock of one output.
 #[derive(Debug)]
 pub struct VblankClock {
@@ -90,7 +97,7 @@ pub struct VblankClock {
     limits: FlipLimits,
     /// When the pending flip was queued.
     flip_pending_since: Option<MonoTime>,
-    damage: bool,
+    damage: Option<Damage>,
     /// Clients await frame callbacks.
     callbacks_waiting: bool,
     paused: bool,
@@ -113,6 +120,24 @@ pub struct VblankClock {
     /// A cursor-only update waits for the content's next frame, since this time; only while
     /// the cursor is throttled.
     cursor_since: Option<MonoTime>,
+    /// Optional minimum interval between fresh renders while VRR is applied (opt-in VRR
+    /// limiter or stability clamp).
+    min_frame_interval: Option<Duration>,
+    /// Timestamp of the latest fresh frame submitted (never overwritten by software repeats).
+    last_fresh_anchor: Option<MonoTime>,
+    /// Scheduled deadline while a fresh render is held by `min_frame_interval`.
+    limiter_hold_at: Option<MonoTime>,
+    /// Set once when a fresh render enters a new limiter hold deadline.
+    limiter_hold_entered: bool,
+    /// Measured wakeup error (`actual - scheduled`, in ns) captured when a held render
+    /// releases.
+    limiter_deadline_error_ns: Option<i64>,
+    /// Scheduled deadline for an opt-in software LFC repeat flip while idle of fresh damage.
+    repeat_at: Option<MonoTime>,
+    /// Set once when `repeat_at` fires cleanly with no fresh work or pending flip.
+    repeat_due: bool,
+    /// Whether the currently pending flip is a software LFC repeat rather than a fresh frame.
+    pending_is_repeat: bool,
 }
 
 impl VblankClock {
@@ -123,7 +148,7 @@ impl VblankClock {
             refresh: refresh.max(MIN_REFRESH),
             limits,
             flip_pending_since: None,
-            damage: true,
+            damage: Some(Damage::Scene),
             callbacks_waiting: false,
             paused: false,
             held: false,
@@ -135,13 +160,21 @@ impl VblankClock {
             targets: Targets::default(),
             variable: None,
             cursor_since: None,
+            min_frame_interval: None,
+            last_fresh_anchor: None,
+            limiter_hold_at: None,
+            limiter_hold_entered: false,
+            limiter_deadline_error_ns: None,
+            repeat_at: None,
+            repeat_due: false,
+            pending_is_repeat: false,
         }
     }
 
     /// VRR is applied to the output, at `variable` (its shortest interval at least
     /// [`MIN_REFRESH`]), or not (`None`): the targets from now on follow it. True if a
-    /// cursor-only update waits, whose wait this changed: the caller has the clock decide
-    /// again ([`ClockEvent::Poll`]). A cursor no longer throttled is damage then.
+    /// waiting cursor, limiter hold, or software repeat changed: the caller has the clock
+    /// decide again ([`ClockEvent::Poll`]). A cursor no longer throttled is damage then.
     pub fn set_variable(&mut self, variable: Option<VariableRefresh>) -> bool {
         let variable = variable.map(|v| VariableRefresh {
             shortest: v.shortest.max(MIN_REFRESH),
@@ -150,27 +183,205 @@ impl VblankClock {
         if variable == self.variable {
             return false;
         }
+        let was_variable = self.variable.is_some();
         self.variable = variable;
-        if self.cursor_since.is_none() {
+        let mut changed = false;
+        if self.variable.is_none() && was_variable {
+            self.last_fresh_anchor = None;
+            if self.limiter_hold_at.take().is_some() {
+                changed = true;
+            }
+            if self.repeat_at.take().is_some() || std::mem::take(&mut self.repeat_due) {
+                changed = true;
+            }
+        }
+        if self.cursor_since.is_some() {
+            if self.cursor_wait().is_none() {
+                self.cursor_since = None;
+                self.damage.get_or_insert(Damage::Cursor);
+            }
+            changed = true;
+        }
+        changed
+    }
+
+    /// Sets the opt-in minimum interval between fresh renders while VRR is applied (from a
+    /// VRR-aware FPS limiter or flicker-mitigation clamp). `None` disables holding. Returns
+    /// `true` if a held render's deadline changed and the caller should poll.
+    pub fn set_min_frame_interval(&mut self, interval: Option<Duration>) -> bool {
+        let interval = interval.filter(|d| !d.is_zero());
+        if self.min_frame_interval == interval {
             return false;
         }
-        if self.cursor_wait().is_none() {
-            self.cursor_since = None;
-            self.damage = true;
+        self.min_frame_interval = interval;
+        let held = self.limiter_hold_at.take().is_some();
+        if interval.is_none() {
+            return held;
         }
+        self.damage == Some(Damage::Scene) && self.variable.is_some()
+    }
+
+    /// Arms or cancels the deadline for an opt-in software LFC repeat flip. Ignored while
+    /// VRR is not applied, fresh damage is pending, paused, held, or retrying. Returns `true`
+    /// if the armed deadline changed.
+    pub fn set_repeat_deadline(&mut self, deadline: Option<MonoTime>) -> bool {
+        let effective = if self.variable.is_none()
+            || self.has_redraw()
+            || self.paused
+            || self.held
+            || self.retry_at.is_some()
+        {
+            None
+        } else {
+            deadline
+        };
+        if self.repeat_due && effective.is_some() {
+            return false;
+        }
+        if effective.is_none() {
+            self.repeat_due = false;
+        }
+        if self.repeat_at == effective {
+            return false;
+        }
+        self.repeat_at = effective;
         true
+    }
+
+    /// Let the capped scene's flip answer an ordinary callback. If submission fails
+    /// or the frame is unchanged, the fallback still wakes one refresh after release.
+    pub fn request_scene_callback(&mut self, now: MonoTime) -> ClockActions {
+        if let Some(at) = self
+            .limiter_hold_at
+            .and_then(|at| at.checked_add(self.refresh))
+        {
+            self.request_frame_by(now, at)
+        } else {
+            self.handle(ClockEvent::FrameRequested, now)
+        }
     }
 
     /// Wake at a known callback or commit deadline while idle. A new callback or
     /// queued flip can still answer sooner, without polling each refresh.
     pub fn request_frame_by(&mut self, now: MonoTime, deadline: MonoTime) -> ClockActions {
-        if !self.paused && self.flip_pending_since.is_none() && deadline > now {
+        if !self.paused
+            && (self.flip_pending_since.is_none() || self.pending_is_repeat)
+            && deadline > now
+        {
             self.callbacks_waiting = true;
             self.callback_at = Some(self.callback_at.map_or(deadline, |at| at.min(deadline)));
             self.handle(ClockEvent::Poll, now)
         } else {
             self.handle(ClockEvent::FrameRequested, now)
         }
+    }
+
+    /// Whether the current VRR policy limits fresh scenes on this output.
+    pub fn limits_scene(&self) -> bool {
+        self.variable.is_some() && self.min_frame_interval.is_some()
+    }
+
+    /// Request an unthrottled cursor redraw without turning it into scene damage.
+    pub fn redraw_cursor_now(&mut self, now: MonoTime) -> ClockActions {
+        self.damage.get_or_insert(Damage::Cursor);
+        self.cursor_since = None;
+        self.handle(ClockEvent::Poll, now)
+    }
+
+    /// Whether a fresh render is currently deferred to a limiter deadline.
+    pub fn is_limiter_holding(&self) -> bool {
+        self.limiter_hold_at.is_some()
+    }
+
+    /// Timestamp of the latest fresh frame submitted (never overwritten by software repeats).
+    pub fn last_fresh_anchor(&self) -> Option<MonoTime> {
+        self.last_fresh_anchor
+    }
+
+    /// Whether a repeat can be consumed on the current turn.
+    pub fn repeat_due(&self) -> bool {
+        self.repeat_due
+    }
+
+    /// Forget timing constraints tied to the previous scene.
+    pub fn reset_scene(&mut self) -> bool {
+        self.last_fresh_anchor = None;
+        let changed = self.set_repeat_deadline(None);
+        self.limiter_hold_at.take().is_some() || changed
+    }
+
+    /// Returns `true` once when a scheduled software LFC repeat deadline fired with no fresh
+    /// work pending.
+    pub fn take_repeat_due(&mut self) -> bool {
+        std::mem::take(&mut self.repeat_due)
+    }
+
+    /// Returns `true` once when a fresh render enters a new limiter hold deadline.
+    pub fn take_limiter_hold_entered(&mut self) -> bool {
+        std::mem::take(&mut self.limiter_hold_entered)
+    }
+
+    /// Returns the measured limiter deadline error (`actual - scheduled`, in nanoseconds)
+    /// once after a held render releases.
+    pub fn take_limiter_deadline_error(&mut self) -> Option<i64> {
+        self.limiter_deadline_error_ns.take()
+    }
+
+    /// Settle a render. Only a queued scene with a present-return timestamp advances
+    /// the fresh cadence. Cursor and modeset-only frames carry no scene timestamp.
+    pub fn handle_presentation(
+        &mut self,
+        outcome: PresentOutcome,
+        scene_submit: Option<MonoTime>,
+        now: MonoTime,
+    ) -> ClockActions {
+        let (answered, alarm) = self.catch_up(ClockEvent::Presented(outcome), now);
+        self.presented(outcome, now);
+        if outcome == PresentOutcome::Queued
+            && let Some(submit) = scene_submit
+        {
+            self.last_fresh_anchor = Some(submit);
+        }
+        self.decide(now, answered, alarm)
+    }
+
+    /// Reports the outcome of presenting a software LFC repeat flip at `now`.
+    /// A queued repeat flip is watched by the flip alarm without clearing fresh damage or
+    /// claiming client frame callbacks. A refusal never counts as a failed scene present.
+    pub fn handle_repeat_presented(
+        &mut self,
+        outcome: PresentOutcome,
+        now: MonoTime,
+    ) -> ClockActions {
+        let (answered, alarm) = self.catch_up(ClockEvent::Poll, now);
+        self.repeat_at = None;
+        self.repeat_due = false;
+        if outcome == PresentOutcome::Queued {
+            debug_assert!(
+                self.flip_pending_since.is_none(),
+                "a repeat frame was queued while a flip is pending"
+            );
+            let callback_at = self.callback_at;
+            self.pending_is_repeat = true;
+            self.watch_flip(now);
+            self.callback_at = callback_at;
+        }
+        self.decide(now, answered, alarm)
+    }
+
+    /// Record a known presentation time and complete its flip in one pacing decision.
+    /// A due callback or watchdog alarm must be delivered with the final timer.
+    pub fn complete_flip(&mut self, at: MonoTime, now: MonoTime) -> ClockActions {
+        self.targets.shown(at);
+        self.handle(ClockEvent::FrameDone, now)
+    }
+
+    /// Completes a pending software LFC repeat flip at `now`.
+    /// Unlike [`ClockEvent::FrameDone`], this never duplicates client frame callbacks and
+    /// never advances [`Self::last_fresh_anchor`]; any fresh damage that arrived meanwhile
+    /// renders immediately (subject to limiter policy).
+    pub fn handle_repeat_frame_done(&mut self, now: MonoTime) -> ClockActions {
+        self.handle(ClockEvent::FrameDone, now)
     }
 
     /// When the output's frames can be seen: from the last frame seen, at the mode's refresh,
@@ -213,9 +424,14 @@ impl VblankClock {
         self.retry_at.is_some()
     }
 
+    /// Pending redraw, including a throttled cursor. Callbacks alone need no draw.
+    pub fn has_redraw(&self) -> bool {
+        self.damage.is_some() || self.cursor_since.is_some()
+    }
+
     /// Whether there is anything left to render or answer.
     pub fn has_work(&self) -> bool {
-        self.damage || self.callbacks_waiting || self.cursor_since.is_some()
+        self.has_redraw() || self.callbacks_waiting
     }
 
     /// How frames are seen: at the mode's refresh, or at VRR's.
@@ -237,7 +453,7 @@ impl VblankClock {
         if self.cursor_wait().is_some() {
             self.cursor_since.get_or_insert(now);
         } else {
-            self.damage = true;
+            self.damage.get_or_insert(Damage::Cursor);
         }
     }
 
@@ -254,7 +470,7 @@ impl VblankClock {
     fn release_cursor(&mut self, now: MonoTime) {
         if self.cursor_due().is_some_and(|due| now >= due) {
             self.cursor_since = None;
-            self.damage = true;
+            self.damage.get_or_insert(Damage::Cursor);
         }
     }
 
@@ -266,6 +482,8 @@ impl VblankClock {
 
     /// A render ended as `outcome`.
     fn presented(&mut self, outcome: PresentOutcome, now: MonoTime) {
+        self.repeat_at = None;
+        self.repeat_due = false;
         match outcome {
             PresentOutcome::Queued => {
                 debug_assert!(
@@ -273,6 +491,7 @@ impl VblankClock {
                     "a frame was queued while a flip is pending"
                 );
                 self.succeeded();
+                self.pending_is_repeat = false;
                 self.watch_flip(now);
                 // The frame shows the cursor where it is now.
                 self.cursor_since = None;
@@ -281,12 +500,17 @@ impl VblankClock {
             // With one flip pending at most a buffer is always free (the TTY ends the
             // session if none is); a report of none backs off as a failure would.
             PresentOutcome::Failed | PresentOutcome::Exhausted => {
-                self.failures = self.failures.saturating_add(1);
-                let doublings = self.failures.saturating_sub(1).min(16);
-                let delay = FIRST_RETRY.saturating_mul(1 << doublings).min(MAX_RETRY);
-                self.retry_at = now.checked_add(delay);
+                self.record_failure(now);
             }
         }
+    }
+
+    fn record_failure(&mut self, now: MonoTime) {
+        self.limiter_hold_at = None;
+        self.failures = self.failures.saturating_add(1);
+        let doublings = self.failures.saturating_sub(1).min(16);
+        let delay = FIRST_RETRY.saturating_mul(1 << doublings).min(MAX_RETRY);
+        self.retry_at = now.checked_add(delay);
     }
 
     /// The session was paused. A pending flip stays watched: the timer is its next deadline,
@@ -297,6 +521,9 @@ impl VblankClock {
         self.callback_at = None;
         // The resume redraws in full.
         self.cursor_since = None;
+        self.limiter_hold_at = None;
+        self.repeat_at = None;
+        self.repeat_due = false;
         ClockActions {
             timer: self.flip_deadline(),
             ..ClockActions::default()
@@ -308,10 +535,15 @@ impl VblankClock {
     fn resume(&mut self, flip_pending: bool, now: MonoTime) {
         self.paused = false;
         self.targets.forget_phase();
+        self.last_fresh_anchor = None;
+        self.limiter_hold_at = None;
+        self.repeat_at = None;
+        self.repeat_due = false;
         self.forget_failures();
-        self.damage = true;
+        self.damage = Some(Damage::Scene);
         if !flip_pending {
             self.flip_pending_since = None;
+            self.pending_is_repeat = false;
         } else if self.flip_pending_since.is_none() {
             self.watch_flip(now);
         }
@@ -363,7 +595,7 @@ impl VblankClock {
     }
 
     fn succeeded(&mut self) {
-        self.damage = false;
+        self.damage = None;
         self.forget_failures();
     }
 
@@ -385,6 +617,17 @@ impl VblankClock {
         since.checked_add(limit)
     }
 
+    /// Earliest time the next fresh render may start under the opt-in VRR limiter/clamp.
+    fn limiter_release_at(&self) -> Option<MonoTime> {
+        if self.damage != Some(Damage::Scene) {
+            return None;
+        }
+        self.variable?;
+        let interval = self.min_frame_interval?;
+        let anchor = self.last_fresh_anchor?;
+        anchor.checked_add(interval)
+    }
+
     fn decide(
         &mut self,
         now: MonoTime,
@@ -392,21 +635,65 @@ impl VblankClock {
         alarm: Option<FlipAlarm>,
     ) -> ClockActions {
         let flip_pending = self.flip_pending_since.is_some();
-        if self.callbacks_waiting && !flip_pending && !self.paused && self.callback_at.is_none() {
+        if self.callbacks_waiting
+            && (!flip_pending || self.pending_is_repeat)
+            && !self.paused
+            && self.callback_at.is_none()
+        {
             self.callback_at = now.checked_add(self.refresh);
         }
         self.release_cursor(now);
-        // `catch_up` forgot the retry delays and answered the callbacks due by `now` (a held
-        // output keeps a passed delay as its timer until the timer fires); a failed present
-        // leaves its damage, so a retry always has work.
-        let render =
-            (self.damage && !flip_pending && !self.paused && !self.held && self.retry_at.is_none())
-                .then(|| self.targets.next(now, self.pace()));
+        let eligible = self.damage.is_some()
+            && !flip_pending
+            && !self.paused
+            && !self.held
+            && self.retry_at.is_none();
+        let render = if eligible {
+            match self.limiter_release_at() {
+                Some(release) if now < release => {
+                    if self.limiter_hold_at != Some(release) {
+                        self.limiter_hold_at = Some(release);
+                        self.limiter_hold_entered = true;
+                    }
+                    None
+                }
+                _ => {
+                    if let Some(scheduled) = self.limiter_hold_at.take() {
+                        self.limiter_deadline_error_ns = Some(signed_diff_ns(now, scheduled));
+                    }
+                    Some(self.targets.next(now, self.pace()))
+                }
+            }
+        } else {
+            if self.damage.is_none() || self.paused || self.held || self.variable.is_none() {
+                self.limiter_hold_at = None;
+            }
+            None
+        };
+
+        // Software LFC repeat deadline only runs while VRR is applied, idle of fresh damage,
+        // and no flip/pause/hold/retry blocks presentation.
+        if self.has_redraw()
+            || self.paused
+            || self.held
+            || self.retry_at.is_some()
+            || self.variable.is_none()
+        {
+            self.repeat_at = None;
+            self.repeat_due = false;
+        } else if !flip_pending && self.repeat_at.is_some_and(|at| now >= at) {
+            self.repeat_at = None;
+            self.repeat_due = true;
+        }
+
+        let repeat_timer = (!flip_pending).then_some(self.repeat_at).flatten();
         let timer = [
             self.flip_deadline(),
             self.retry_at,
             self.callback_at,
             self.cursor_due(),
+            self.limiter_hold_at,
+            repeat_timer,
         ]
         .into_iter()
         .flatten()
@@ -429,6 +716,9 @@ impl FrameClock for VblankClock {
     fn handle(&mut self, ev: ClockEvent, now: MonoTime) -> ClockActions {
         match ev {
             ClockEvent::Pause => return self.pause(),
+            ClockEvent::Presented(outcome) => {
+                return self.handle_presentation(outcome, Some(now), now);
+            }
             // Before the catch-up: the app's answer to callbacks that are due reaches this one.
             ClockEvent::FrameRequested => {
                 self.callbacks_waiting = true;
@@ -443,20 +733,35 @@ impl FrameClock for VblankClock {
         }
         let (mut answered, alarm) = self.catch_up(ev, now);
         match ev {
-            ClockEvent::Damage => self.damage = true,
+            ClockEvent::Damage => {
+                self.damage = Some(Damage::Scene);
+                self.repeat_at = None;
+                self.repeat_due = false;
+            }
             ClockEvent::CursorMoved => self.cursor_moved(now),
-            ClockEvent::Presented(outcome) => self.presented(outcome, now),
+            ClockEvent::Presented(_) => unreachable!(),
             ClockEvent::FrameDone => {
                 self.flip_pending_since = None;
-                answered = !self.paused;
-                if answered {
-                    self.answer_callbacks();
+                let was_repeat = std::mem::take(&mut self.pending_is_repeat);
+                if !was_repeat {
+                    answered = !self.paused;
+                    if answered {
+                        self.answer_callbacks();
+                    }
                 }
             }
             ClockEvent::Resume { flip_pending } => self.resume(flip_pending, now),
-            ClockEvent::Hold => self.held = true,
+            ClockEvent::Hold => {
+                self.last_fresh_anchor = None;
+                self.held = true;
+                self.limiter_hold_at = None;
+                self.repeat_at = None;
+                self.repeat_due = false;
+            }
             ClockEvent::Release => self.held = false,
-            ClockEvent::Shown { at, .. } => self.targets.shown(at),
+            ClockEvent::Shown { at, .. } => {
+                self.targets.shown(at);
+            }
             ClockEvent::FrameRequested
             | ClockEvent::Timer
             | ClockEvent::Poll

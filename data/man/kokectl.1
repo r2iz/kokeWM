@@ -36,6 +36,9 @@ power output NAME, or all of them (*)
 \fBoutput\fR \fINAME\fR \fBvrr\fR \fBoff\fR|\fBon\-demand\fR|\fBalways\fR [\fB\-\-save\fR]
 run output NAME's VRR never, while its content asks for it, or always
 .TP
+\fBoutput\fR \fINAME\fR \fBpacing\fR [\fISETTING\fR ...] [\fB\-\-save\fR]
+configure opt\-in VRR pacing on output NAME; SETTING: limiter=on|off, max\-fps=HZ, headroom=HZ, lfc=on|off or flicker=off|clamp|hold\-fixed
+.TP
 \fBoutput\fR \fBstatus\fR
 each output's VRR: its mode, range, and whether it runs and why
 .TP
@@ -77,6 +80,9 @@ kokeWM's resource counts
 .TP
 \fBdebug\fR \fBframes\fR
 the GPU time of each pass of every output's latest frames (the decorations' blur among them), how their starts were planned, and how often each output was asked to draw and what its attempts ended in
+.TP
+\fBdebug\fR \fBvrr\fR
+per\-output VRR pacing diagnostics: limiter state and measured deadline error, inferred vs observed LFC state, flicker stability policy, and fresh vs repeat counters
 .TP
 \fBdebug\fR \fBcapture\fR
 the capture sessions: who captures what (pid and executable, no titles) and their counts

@@ -760,6 +760,74 @@ fn a_timed_commit_waits_for_the_clocks_next_flip() {
     );
 }
 
+#[test]
+fn last_vrr_repeat_keeps_a_future_commit_ticking_without_more_damage() {
+    use koke_timing::{
+        ClockEvent, FlipLimits, FrameClock as _, PresentOutcome, VariableRefresh, VblankClock,
+    };
+
+    let (mut fixture, mut client, toplevel) = timed_toplevel(false);
+    let id = fixture.output_id();
+    let start = now();
+    let tick = after(start, FRAME_60);
+    let future = after(tick, FRAME_60 * 2);
+    let mut clock = VblankClock::new(
+        FRAME_60,
+        FlipLimits {
+            late: Duration::from_secs(1),
+            lost: Duration::from_secs(10),
+        },
+    );
+    clock.set_variable(Some(VariableRefresh {
+        shortest: FRAME_60,
+        cursor_wait: None,
+    }));
+    clock.handle(ClockEvent::Presented(PresentOutcome::Queued), start);
+    clock.handle(ClockEvent::FrameDone, start);
+    fixture.state_mut().take_redraw();
+    client
+        .set_commit_timestamp(toplevel, future.since_origin())
+        .unwrap();
+    let timed = commit(&mut fixture, &mut client, toplevel, false, false);
+    assert!(
+        fixture
+            .state_mut()
+            .take_redraw()
+            .frame_callbacks
+            .contains(&id)
+    );
+    assert_eq!(
+        clock.handle(ClockEvent::FrameRequested, start).timer,
+        Some(tick)
+    );
+    clock.handle_repeat_presented(PresentOutcome::Queued, after(start, FRAME_60 / 2));
+
+    let pace = |next_flip| FramePace {
+        refresh: Some(FRAME_60),
+        next_flip: Some(next_flip),
+    };
+    let d = clock.complete_flip(tick, tick);
+    assert!(d.send_client_frames);
+    assert!(
+        fixture
+            .state_mut()
+            .send_frame_callbacks(id, tick, pace(clock.next_target(tick)))
+    );
+    let timer = clock.handle(ClockEvent::FrameRequested, tick).timer;
+    assert!(!applied(&mut fixture, &mut client, timed));
+    let next = timer.expect("a timed commit still needs a frame after the last repeat");
+    assert_eq!(next, after(tick, FRAME_60));
+    let d = clock.handle(ClockEvent::Timer, next);
+    assert!(d.send_client_frames);
+    assert!(
+        !fixture
+            .state_mut()
+            .send_frame_callbacks(id, next, pace(clock.next_target(next)))
+    );
+    assert!(applied(&mut fixture, &mut client, timed));
+    assert_eq!(d.timer, None);
+}
+
 /// What no output shows has its timed commits let go by the fallback once their time came.
 #[test]
 fn the_fallback_lets_go_of_the_timed_commits_of_what_no_output_shows() {

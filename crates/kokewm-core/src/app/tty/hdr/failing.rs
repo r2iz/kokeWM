@@ -102,6 +102,10 @@ impl<C: ScanoutChain> ScanoutChain for Failing<C> {
         self.inner.queue_with_async(request_async)
     }
 
+    fn repeat_current(&mut self) -> Result<bool, ScanoutError> {
+        self.inner.repeat_current()
+    }
+
     fn flipped(&mut self) -> Result<bool, ScanoutError> {
         self.inner.flipped()
     }

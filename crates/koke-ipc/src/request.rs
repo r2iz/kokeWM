@@ -91,6 +91,31 @@ pub enum Request {
         #[serde(default)]
         save: bool,
     },
+    /// Configures opt-in VRR pacing controls on `output` (VRR-aware FPS limiter, refresh
+    /// headroom, low-FPS software LFC compensation, flicker mitigation stability policy);
+    /// `save` also keeps them in `outputs.toml`. Refused where kokeWM drives no VRR.
+    OutputVrrPacing {
+        /// The output's connector name.
+        output: String,
+        /// Enable or disable the VRR-aware FPS limiter.
+        #[serde(default)]
+        limiter: Option<bool>,
+        /// Optional explicit FPS cap in Hz (clamped to effective max minus headroom).
+        #[serde(default)]
+        max_fps: Option<f64>,
+        /// Refresh headroom below effective VRR maximum, in Hz.
+        #[serde(default)]
+        headroom_hz: Option<f64>,
+        /// Enable or disable opt-in low-FPS software LFC compensation.
+        #[serde(default)]
+        lfc_compensation: Option<bool>,
+        /// Flicker-mitigation stability policy (`off`, `clamp`, `hold-fixed`).
+        #[serde(default)]
+        flicker: Option<FlickerMitigationMode>,
+        /// Also keep the changes in `outputs.toml`.
+        #[serde(default)]
+        save: bool,
+    },
     /// TESTs the outputs as kokeWM wants them now, with `changes`, on the whole display
     /// without applying anything: every output it enables lit anew in its mode
     /// ([`reply::TestedOutputs`](crate::reply::TestedOutputs)). Refused when the rules or
@@ -115,6 +140,10 @@ pub enum Request {
     /// The GPU time of each pass of every output's latest frames
     /// ([`reply::Frames`](crate::reply::Frames); m3-plan Z3).
     DebugFrames,
+    /// Per-output VRR pacing diagnostics: limiter state and measured deadline error, LFC
+    /// inferred/observed state and bounded repeat counters, flicker stability policy, and
+    /// async interplay ([`reply::VrrDiagnostics`](crate::reply::VrrDiagnostics)).
+    DebugVrr,
     /// The capture sessions now, with who captures what and their counts, never a title
     /// ([`reply::Captures`](crate::reply::Captures); m3-plan C4).
     DebugCapture,
@@ -278,6 +307,18 @@ pub enum VrrMode {
     Always,
 }
 
+/// Flicker-mitigation stability policy for one VRR output (`off`, `clamp`, `hold-fixed`).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FlickerMitigationMode {
+    /// Disabled (default).
+    Off,
+    /// Bounded slew-rate clamp on rapid frame-interval drops while keeping VRR active.
+    Clamp,
+    /// Temporarily request fixed refresh when instability persists (only without a modeset).
+    HoldFixed,
+}
+
 /// The outputs a request acts on: one by its connector name, or all of them. In JSON a
 /// string: the name, or `*` for all.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -315,7 +356,9 @@ impl From<OutputSelector> for String {
 mod tests {
     use serde_json::json;
 
-    use super::{OutputSelector, OutputTestChange, Request, TextPage, VrrMode};
+    use super::{
+        FlickerMitigationMode, OutputSelector, OutputTestChange, Request, TextPage, VrrMode,
+    };
     use crate::event::EventKind;
     use crate::reply::Mode;
 
@@ -394,6 +437,20 @@ mod tests {
                        "save": false}),
             ),
             (
+                Request::OutputVrrPacing {
+                    output: "DP-2".into(),
+                    limiter: Some(true),
+                    max_fps: Some(141.0),
+                    headroom_hz: Some(3.0),
+                    lfc_compensation: Some(true),
+                    flicker: Some(FlickerMitigationMode::Clamp),
+                    save: true,
+                },
+                json!({"request": "output_vrr_pacing", "output": "DP-2", "limiter": true,
+                       "max_fps": 141.0, "headroom_hz": 3.0, "lfc_compensation": true,
+                       "flicker": "clamp", "save": true}),
+            ),
+            (
                 Request::OutputTest {
                     changes: vec![
                         OutputTestChange {
@@ -431,6 +488,7 @@ mod tests {
             (Request::DebugCensus, json!({"request": "debug_census"})),
             (Request::DebugGpuLost, json!({"request": "debug_gpu_lost"})),
             (Request::DebugFrames, json!({"request": "debug_frames"})),
+            (Request::DebugVrr, json!({"request": "debug_vrr"})),
             (Request::DebugCapture, json!({"request": "debug_capture"})),
             (Request::DebugSurfaces, json!({"request": "debug_surfaces"})),
             (

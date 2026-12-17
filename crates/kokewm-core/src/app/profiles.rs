@@ -10,7 +10,7 @@ pub(crate) mod file;
 mod tests;
 mod wishes;
 
-pub(crate) use wishes::OutputWishes;
+pub(crate) use wishes::{OutputPacingSettings, OutputWishes};
 
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -19,6 +19,7 @@ use koke_color::Nits;
 use koke_geom::{
     GlobalLogical, OutputFrame, OutputPlacement, Point, Rect, Scale120, Size, Transform, repack,
 };
+use koke_timing::FlickerPolicyMode;
 use tracing::warn;
 
 use crate::output::configure::{
@@ -162,6 +163,16 @@ pub(crate) struct OutputSettings {
     /// How its VRR runs (m5a-tables 4.1): not part of what the heads are configured as
     /// ([`resolve`] leaves it), read by the VRR policy ([`OutputWishes::vrr_mode`]).
     pub(crate) vrr: Option<VrrMode>,
+    /// Opt-in VRR-aware FPS limiter for this output (off by default).
+    pub(crate) vrr_limiter: Option<bool>,
+    /// Optional explicit FPS cap for the VRR-aware limiter, in millihertz.
+    pub(crate) vrr_max_fps_mhz: Option<u32>,
+    /// Refresh headroom below effective VRR maximum, in millihertz.
+    pub(crate) vrr_headroom_mhz: Option<u32>,
+    /// Opt-in low-FPS software LFC compensation with bounded repeats (off by default).
+    pub(crate) vrr_lfc_compensation: Option<bool>,
+    /// Opt-in VRR flicker-mitigation stability policy (`off`, `clamp`, `hold-fixed`).
+    pub(crate) vrr_flicker: Option<FlickerPolicyMode>,
 }
 
 impl OutputSettings {
@@ -183,6 +194,11 @@ impl OutputSettings {
             peak: self.peak.or(below.peak),
             min: self.min.or(below.min),
             vrr: self.vrr.or(below.vrr),
+            vrr_limiter: self.vrr_limiter.or(below.vrr_limiter),
+            vrr_max_fps_mhz: self.vrr_max_fps_mhz.or(below.vrr_max_fps_mhz),
+            vrr_headroom_mhz: self.vrr_headroom_mhz.or(below.vrr_headroom_mhz),
+            vrr_lfc_compensation: self.vrr_lfc_compensation.or(below.vrr_lfc_compensation),
+            vrr_flicker: self.vrr_flicker.or(below.vrr_flicker),
         }
     }
 }

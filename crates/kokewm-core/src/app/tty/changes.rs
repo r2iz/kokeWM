@@ -683,6 +683,15 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.vrr_report(head)
     }
 
+    fn vrr_diagnostics(
+        &self,
+    ) -> Vec<(
+        crate::input::OutputId,
+        koke_ipc::reply::OutputVrrDiagnostics,
+    )> {
+        self.vrr_diagnostics()
+    }
+
     fn test_outputs(
         &mut self,
         changes: &[OutputChange],

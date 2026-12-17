@@ -165,6 +165,12 @@ TTY でモニターに直接出力する場合の設定です。出力ごとの�
 | [HDR ハードウェアカーソル](design/deep-scanout.md) | `config.toml` の `[cursor]` で `plane = true` と `hdr_plane = true`（`hdr_plane` の既定は無効） | 対応するプレーンと不透明・透明の画素だけのカーソルが必要です。半透明の輪郭などがある場合は合成します。 |
 | [PipeWire の HDR 共有](design/pipewire-hdr-capture.md) | `config.toml` の `[capture]` に `pipewire_hdr = true`（既定は無効） | HDR10 表示中のモニター共有で、10 bit の描画と読み戻しが可能なら PQ・BT.2020 の XR30 を提示します。受信側が非対応でも SDR を選べます。ウィンドウ共有は SDR のままです。 |
 
+### VRR の FPS 上限と明滅対策
+
+`kokectl debug vrr` で各出力の VRR 範囲と適用状態を確認できます。FPS 上限、低 FPS 時のソフトウェア反復（LFC）、明滅対策はすべて既定で無効です。例えば VRR の上限が 144 Hz の出力で 3 Hz 分の余裕を取るには、対象の `[[output]]` に `vrr_limiter = true` と `vrr_headroom_hz = 3.0` を設定します。別途 FPS 上限を設定していなければ、VRR 適用中の目安は 141 FPS です。
+
+LFC の判定には推定が含まれます。ドライバーがすでに反復している可能性があるため、動作が不明な場合はソフトウェア反復を無効のままにしてください。[出力別の設定と診断](design/vrr-pacing.md) に、明滅対策の選択肢と一時的に設定を変更するコマンドをまとめています。
+
 ### 4K 144 Hz で SDR と HDR を切り替えながら VRR を使う
 
 普段は SDR、全画面の HDR ゲームでは HDR10 を使う例です。次の 2 ファイルを合わせて設定します。既存の節や項目は重複させず、値を更新してください。

@@ -415,3 +415,38 @@ fn a_color_commit_goes_in_the_devices_order() {
     assert!(paused, "the commit says the device is inactive itself");
     assert_eq!(written.0, [ConnectorColorState::SDR]);
 }
+
+#[test]
+fn vrr_repeat_on_an_idle_head_yields_to_a_device_configuration_waiting_for_another() {
+    let mut order = KmsOrder::new();
+    order.flip_queued(A);
+    assert_eq!(order.request(configure(&order)), Admission::Deferred);
+    assert!(!order.repeat_allowed(B));
+    order.flip_done(A);
+    assert!(!order.repeat_allowed(B));
+    assert!(matches!(
+        order.next_ready(),
+        Some(Ready::Run(KmsOp::Configure { .. }))
+    ));
+    order.configured(false);
+    assert!(order.repeat_allowed(B));
+}
+
+#[test]
+fn vrr_repeat_yields_without_deferring_an_extra_present() {
+    let mut order = KmsOrder::new();
+    assert!(order.repeat_allowed(A));
+    order.flip_queued(A);
+    assert!(!order.repeat_allowed(A));
+    assert!(order.repeat_allowed(B));
+    assert_eq!(order.request(color(A)), Admission::Deferred);
+    order.flip_done(A);
+    assert!(!order.repeat_allowed(A));
+    assert_eq!(drained(&mut order), [Ready::Run(color(A))]);
+    assert_eq!(order.request(configure(&order)), Admission::Run);
+    assert!(!order.repeat_allowed(B));
+    order.configured(false);
+    assert!(order.repeat_allowed(B));
+    order.paused();
+    assert!(!order.repeat_allowed(A));
+}
