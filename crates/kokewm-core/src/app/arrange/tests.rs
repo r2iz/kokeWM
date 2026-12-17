@@ -1371,3 +1371,30 @@ fn a_window_still_hidden_by_the_users_resize_loses_the_focus_at_the_release() {
         .verify_invariants()
         .expect("the invariants hold");
 }
+
+/// A place back at the size a window has, while an older batch still waits for the window to
+/// take another: it waits on a configure of its own (asking for that size again), so the
+/// older batch's place applies first and cannot take the window back from it.
+#[test]
+fn a_place_at_the_shown_size_waits_behind_an_older_resize() {
+    let (mut fixture, mut client, [_, toplevel], [_, id]) = two_windows();
+    fixture
+        .state_mut()
+        .apply_effect(Effect::Wm(WmOp::Place(id, rect(0.0, 0.0, 640.0, 400.0))));
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    fixture
+        .state_mut()
+        .apply_effect(Effect::Wm(WmOp::Place(id, rect(5.0, 5.0, 64.0, 48.0))));
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(
+        last_configure(&client, toplevel).1.size,
+        (64, 48),
+        "asked for its size again"
+    );
+    assert_eq!(rect_of(&fixture, id), rect(32.0, 32.0, 64.0, 48.0));
+
+    take_configured_size(&mut client, toplevel);
+    fixture.dispatch_requests(&client).expect("dispatched");
+    assert_eq!(rect_of(&fixture, id), rect(5.0, 5.0, 64.0, 48.0));
+    assert_eq!(fixture.state().txn_deadline(), None);
+}

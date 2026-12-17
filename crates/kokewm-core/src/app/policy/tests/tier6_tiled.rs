@@ -390,3 +390,93 @@ fn set_tiled_alone_keeps_the_frame_of_a_window_its_client_sized() {
     take_latest(&mut hosted, &mut client, toplevel);
     assert_eq!(width(&hosted), Some(640.0));
 }
+
+/// How the client of [`two_places_of_the_same_frame`] takes the first batch's configure.
+#[derive(Clone, Copy, Debug)]
+enum Answer {
+    /// Not at all: it answers the latest configure after both batches.
+    Late,
+    /// It acks it before the second batch, and commits after.
+    AckedFirst,
+    /// Never: the batches time out.
+    Never,
+}
+
+/// Two batches of a place of the frame the window has and `SetTiled`, at x = 10 and then
+/// x = 30, the client answering as `answer` says: the batches apply in order and the window
+/// ends where the later batch put it, whichever way; an older batch's place never takes it
+/// back from a newer one.
+fn two_places_of_the_same_frame(answer: Answer) {
+    let (mut hosted, mut client, toplevel, id) = mapped_decorated();
+    let batch = |x: f64| {
+        vec![
+            Command::Place {
+                id,
+                rect: Rect {
+                    x,
+                    y: 0.0,
+                    width: 640.0,
+                    height: 800.0,
+                },
+                transition: None,
+            },
+            Command::SetTiled {
+                id,
+                edges: TiledEdges::ALL,
+            },
+        ]
+    };
+    hosted.send(batch(10.0));
+    hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
+    if let Answer::AckedFirst = answer {
+        let (serial, _) = *client.configures(toplevel).last().expect("a configure");
+        client.ack_configure(toplevel, serial).expect("acked");
+        hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
+    }
+    hosted.send(batch(30.0));
+    hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
+    let x = |hosted: &Hosted| hosted.corners()[0].1.x();
+    match answer {
+        Answer::Late => take_latest(&mut hosted, &mut client, toplevel),
+        Answer::AckedFirst => {
+            client
+                .attach_shm(
+                    toplevel,
+                    ShmContents::SizedPattern {
+                        width: 640,
+                        height: 800,
+                    },
+                )
+                .expect("committed");
+            hosted.fixture.settle(&mut [&mut client]).expect("settled");
+            assert_eq!(
+                x(&hosted),
+                10.0,
+                "{answer:?}: the older batch first, in order"
+            );
+            assert!(
+                hosted.fixture.state().txn_deadline().is_some(),
+                "{answer:?}: the newer batch waits for its configure"
+            );
+            take_latest(&mut hosted, &mut client, toplevel);
+        }
+        Answer::Never => {
+            while let Some(deadline) = hosted.fixture.state().txn_deadline() {
+                hosted.fixture.state_mut().apply_due_batches(deadline);
+            }
+        }
+    }
+    assert_eq!(x(&hosted), 30.0, "{answer:?}");
+    assert_eq!(
+        hosted.fixture.state().txn_deadline(),
+        None,
+        "{answer:?}: nothing waits"
+    );
+}
+
+#[test]
+fn an_older_batchs_place_never_takes_a_window_back_from_a_newer_one_of_its_frame() {
+    for answer in [Answer::Late, Answer::AckedFirst, Answer::Never] {
+        two_places_of_the_same_frame(answer);
+    }
+}

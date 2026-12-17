@@ -19295,6 +19295,7 @@ Sway のようなタイルのポリシーのため、窓のクライアントに
 | J-12832 | 2026-12-17 | R(Codex の見直しの S1) | null の buffer の unmap と map をまたぐスナップの辺 | 失う / 覚えて載せ直す | `wm::Windows` がスナップの辺を覚え(`snapped: Option<TiledEdges>`)、`retile` が載せ直す | Smithay は unmap で保留の状態を戻すが、窓はスナップしたまま | `wm/windows.rs`、`tiled_tests.rs` の `a_remapped_snapped_window_is_told_its_snaps_edges_again` | — |
 | J-12833 | 2026-12-17 | R(Codex の見直しの S2) | 束の `SetTiled` の辺をいつ configure の状態に載せるか | すぐ載せる / configure を送る所で載せる | 送る所で載せる(`Place`、大きさの状態、束の終わり)。J-12828 の「先に当てる」は覚えることに改めた | 大きさ変えの最中の `[SetTiled, SetState(Maximized)]` で、取り消しの configure が途中の辺を伝えていた | `app/arrange.rs` の `set_tiled`、`tiled_tests.rs` の `a_maximize_that_cancels_a_resize_tells_no_passing_edges` | — |
 | J-12834 | 2026-12-17 | R(Codex の見直しの N1、N2) | 辺の変わりで `wm::Windows` の `generation` を進めるか。段 2–4 も試すか | 進めない / 変わったときだけ進める | 辺とスナップの辺が変わったときだけ進める(`set_tag` と同じ)。段 2–5 の答えと命令も `tier6_tiled.rs` で試す | `generation` は窓の変わり全部を数える約束 | `wm/windows.rs`、`tier6_tiled.rs` | — |
+| J-12835 | 2026-12-17 | R(Codex の 2 回目の見直しの M1) | 前の束がまだ待つ窓への、見えている枠と同じ大きさの `Place` | すぐ当てる / 自分の configure を待つ | 自分の configure を待つ(送る状態が前と同じでも新しい serial を送る。`set_mode_on` の CXM2-1 と同じ規則)。束は古い順に当たるので、前の束の置き場が後の `Place` を上書きしない | 辺の insets の大きさ変えを待つ間に同じ枠の `Place` が来ると、すぐ当たった後に前の束の置き場で戻っていた(x が 0 → 30 → 10)。辺のない、大きさを戻す `Place` も同じ | `app/arrange.rs` の `resize_to`、`tier6_tiled.rs` の `an_older_batchs_place_never_takes_a_window_back_from_a_newer_one_of_its_frame`、`arrange/tests.rs` の `a_place_at_the_shown_size_waits_behind_an_older_resize` | — |
 
 ## 付録 A: まだ決めていないもの(参考)
 
@@ -20632,3 +20633,4 @@ Sway のようなタイルのポリシーのため、窓のクライアントに
 - 2026-12-17 153 章のカーソル移動の判断を J-12820–J-12823 に整理し、窓の大きさの変更を待つ束での順を記した。b80b9206 の見直しによる。
 - 2026-12-17 154 章(新しい。J-12824–J-12829): 足した。ADR-022(新しい追記「段 6 のタイルの辺」と段 6 の追記の試験の名)、`docs/architecture.md`(新しい節)、`docs/daily-use.md`(Sway のような例)、`proto/kokewm/policy/v1/frozen/README.md`(段 6 の行と注)。理由: 指揮の依頼(Sway のようなタイルの Step 1)
 - 2026-12-17 154 章の Codex の見直しの直し(新しい J-12830–J-12834)、J-12828(採ったもの): 足した、改めた。ADR-022 の追記「段 6 のタイルの辺」(スナップの辺の unmap、束の印、辺と装飾の内側)、`docs/architecture.md` の節、`docs/daily-use.md`(装飾の縁)。理由: Codex の見直しの M1、M2、S1、S2、N1、N2(装飾の insets が辺で変わるときの大きさ、スナップを終える束の辺、unmap で失うスナップの辺、取り消す大きさ変えの途中の辺、`generation`、段 2–4 の試験)。origin/main(07e63fff)の上に載せ直した。
+- 2026-12-17 154 章の Codex の 2 回目の見直しの直し(新しい J-12835): 足した。ADR-022 の追記「段 6 のタイルの辺」(前の束が待つ窓の `Place`)、`docs/architecture.md` の節。理由: Codex の 2 回目の見直しの M1(前の束の置き場が、同じ枠の新しい `Place` を上書きした)。

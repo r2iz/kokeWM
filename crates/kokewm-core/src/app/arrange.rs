@@ -926,22 +926,30 @@ impl State {
     }
 
     /// Asks the client of window `id` for the size inside a frame of `size` if its frame has
-    /// another, or its next configure's decoration insets are others than those it shows (new
-    /// tiled edges). Returns the serial of the configure that asks, if one went out (none
-    /// before the initial configure).
+    /// another, its next configure's decoration insets are others than those it shows (new
+    /// tiled edges), or a batch still waits for it. Returns the serial of the configure that
+    /// asks, if one went out (none before the initial configure).
     fn resize_to(&mut self, id: WindowId, size: Size<f64, GlobalLogical>) -> Option<Serial> {
         let record = self.windows.get(id)?;
         let toplevel = record.window().toplevel()?;
         let window = record.window();
+        // A place an older batch holds applies once the window commits its configure: this
+        // one waits on a configure of its own though the state asked for is the one sent last
+        // (batches apply oldest first), so the older place cannot come after it (CXM2-1).
+        let behind = self.txns.waits_for(id);
         if !toplevel.is_initial_configure_sent()
             || (self.frame_size(window) == size
-                && self.configured_insets(window) == self.shown_insets(window))
+                && self.configured_insets(window) == self.shown_insets(window)
+                && !behind)
         {
             return None;
         }
         let inside = self.client_size(record.window(), size);
         toplevel.with_pending_state(|state| state.size = Some(inside));
-        toplevel.send_pending_configure()
+        match toplevel.send_pending_configure() {
+            None if behind => Some(toplevel.send_configure()),
+            sent => sent,
+        }
     }
 
     /// The usable part of `output`, else of window `id`'s output.
