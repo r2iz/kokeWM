@@ -1281,6 +1281,7 @@ impl From<Command> for pb::Command {
             Command::DeclareOverview(overview) => {
                 command::Kind::DeclareOverview((*overview).into())
             }
+            Command::WarpCursor(at) => command::Kind::WarpCursor(at.into()),
             Command::Overview(answer) => command::Kind::Overview(answer.into()),
         };
         Self { kind: Some(kind) }
@@ -1374,6 +1375,7 @@ impl TryFrom<pb::Command> for Command {
             command::Kind::DeclareOverview(overview) => {
                 Self::DeclareOverview(Box::new(overview.try_into()?))
             }
+            command::Kind::WarpCursor(at) => Self::WarpCursor(at.into()),
             command::Kind::Overview(answer) => Self::Overview(answer.try_into()?),
         })
     }

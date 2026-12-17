@@ -705,6 +705,7 @@ pub fn command() -> BoxedStrategy<Command> {
             rect,
             transition
         }),
+        point().prop_map(Command::WarpCursor),
         window_id().prop_map(|id| Command::Focus { id }),
         window_id().prop_map(|id| Command::Raise { id }),
         window_id().prop_map(|id| Command::Lower { id }),

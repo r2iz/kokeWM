@@ -691,7 +691,7 @@ fn test_output() -> OutputInfo {
     }
 }
 
-/// The default C# host says hello over its channel, speaks the contract's stage 5, opens with
+/// The default C# host says hello over its channel, speaks the contract's stage 6, opens with
 /// kokeWM's declarations reset and its own in one batch (its key bindings, FloatingPolicy's among
 /// them but Mod+Up and Mod+Down, which are its grid's, its snap zones, its groups), places a new window at the top left of the first output's
 /// usable area, answers a binding it did not declare with nothing, keeps answering pings, and
@@ -708,7 +708,7 @@ fn the_csharp_default_host_serves_a_session() {
         r.poll(at(now), &mut decided);
         opening(&decided).is_some()
     });
-    assert_eq!(decided[0], Decision::Welcomed { version: 5 });
+    assert_eq!(decided[0], Decision::Welcomed { version: 6 });
     let opening = opening(&decided).expect("an opening");
     assert_eq!(opening[0], Command::ResetDeclarations);
     let declared = bindings(&opening);
@@ -835,13 +835,13 @@ fn bindings(commands: &[Command]) -> Vec<BindingDecl> {
         .expect("the host declares its bindings")
 }
 
-/// `world` as kokeWM leaves it after `commands`, one batch of a host of stage 5 (the stage
-/// `start_csharp_host`'s session chooses since M8's step K; its opening declares the default
+/// `world` as kokeWM leaves it after `commands`, one batch of a host of stage 6 (the stage
+/// `start_csharp_host`'s session chooses; its opening declares the default
 /// package since M7's E4): kokeWM's check takes every command, and the groups,
 /// the windows' groups and tags, the outputs' groups and the focus are as the batch leaves them
 /// (and the groups kokeWM moves).
 fn applied(mut world: World, commands: Vec<Command>) -> World {
-    let bundle = koke_policy::bundle::check(commands, &world, 5);
+    let bundle = koke_policy::bundle::check(commands, &world, 6);
     assert_eq!(bundle.refused, [], "kokeWM takes every command");
     assert_eq!(
         bundle.declarations_refused(),

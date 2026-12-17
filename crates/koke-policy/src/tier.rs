@@ -2,10 +2,10 @@
 //! What a session of each version of the contract is sent (ADR-022 decisions 2, 5, 7, 10;
 //! m4-stage2-freeze 5; m6-stage3-freeze 2; m7-stage4-freeze 2; m8-stage5-freeze 2): kokeWM
 //! makes every message in the shape of its latest version, and [`outgoing`] leaves out what the
-//! session's version does not have. kokeWM speaks versions 2 to 5 (k = 2, J-273: version 1's
-//! sessions are refused at the handshake), so a session is of one of those four.
+//! session's version does not have. kokeWM speaks versions 2 to 6 (k = 2, J-273: version 1's
+//! sessions are refused at the handshake), and stage 6 adds only a command from the policy.
 //!
-//! | What | Version 2 | Version 3 | Version 4 | Version 5 |
+//! | What | Version 2 | Version 3 | Version 4 | Versions 5 and 6 |
 //! |---|---|---|---|---|
 //! | `World.pointer` (deprecated) | left out | left out | left out | left out |
 //! | `Activate`'s token | only a client's | only a client's | only a client's | only a client's |
@@ -24,7 +24,7 @@ use crate::contract::{
 };
 use crate::groups;
 
-/// `msg` as a session of `version` (2 to 5) is sent it; `None` when that version has no such
+/// `msg` as a session of `version` (2 to 6) is sent it; `None` when that version has no such
 /// message.
 pub fn outgoing(msg: ToPolicy, version: u32) -> Option<ToPolicy> {
     let msg = match msg {

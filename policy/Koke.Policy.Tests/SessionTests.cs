@@ -13,7 +13,7 @@ public class SessionTests
 
     // A welcome of the first stage unless the test says (the second's waits for the whole world).
     // The session's code is of every version: these tests speak [1, 3] (FirstToThird), the shapes
-    // of the first stage among them, though the host speaks [2, 5] (k = 2: PolicySession.Speaks).
+    // of the first stage among them, though the host speaks [2, 6] (k = 2: PolicySession.Speaks).
     static readonly ProtocolVersions FirstToThird = new(1, 3);
 
     static ToPolicy Welcome(uint version = 1) =>
@@ -197,18 +197,18 @@ public class SessionTests
 
     /// <summary>
     /// ADR-022 decision 4's table (k = 2): M6's host spoke [2, 3], M7's [2, 4] (J-6272), M8's
-    /// [2, 5] (m8-stage5-freeze 2, 6.1).
+    /// [2, 5] (m8-stage5-freeze 2, 6.1), and the host speaks [2, 6] as of stage 6.
     /// </summary>
     [Fact]
-    public void TheHostSpeaksVersions2To5()
+    public void TheHostSpeaksVersions2To6()
     {
-        Assert.Equal(new ProtocolVersions(2, 5), PolicySession.Speaks);
+        Assert.Equal(new ProtocolVersions(2, 6), PolicySession.Speaks);
     }
 
     /// <summary>
-    /// m8-stage5-freeze 6.1: the shipped host's Hello (5, 2) meets each kokeWM at the highest
+    /// m8-stage5-freeze 6.1: the shipped host's Hello (6, 2) meets each kokeWM at the highest
     /// stage they share (M6's 3, M7's 4, M8's 5, and 2 for one of M4 and M5b), and its policy
-    /// starts at it; a Welcome of a stage it does not speak (1, 6) ends the session after Hello.
+    /// starts at it; a Welcome of a stage it does not speak (1, 7) ends the session after Hello.
     /// </summary>
     [Theory]
     [InlineData(2u, true)]
@@ -216,11 +216,12 @@ public class SessionTests
     [InlineData(4u, true)]
     [InlineData(5u, true)]
     [InlineData(1u, false)]
-    [InlineData(6u, false)]
+    [InlineData(6u, true)]
+    [InlineData(7u, false)]
     public async Task TheShippedHostMeetsEachKokeWmAtTheStageItWelcomes(uint chosen, bool speaks)
     {
         var (output, error, stage) = await RunSpeaking(PolicySession.Speaks, Welcome(chosen), WorldAt(1), Ping(4));
-        Assert.Equal(new FromPolicy { Hello = new Hello { ProtocolVersion = 5, MinVersion = 2, HostName = Name } }, output[0]);
+        Assert.Equal(new FromPolicy { Hello = new Hello { ProtocolVersion = 6, MinVersion = 2, HostName = Name } }, output[0]);
         if (!speaks)
         {
             Assert.IsType<SessionException>(error);

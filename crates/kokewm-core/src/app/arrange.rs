@@ -52,6 +52,8 @@ pub(crate) struct Batch {
     stacking: Vec<WmOp>,
     /// What the policy is told once the batch's operations applied.
     told: Vec<Change>,
+    /// Applied once, without waiting for client configures.
+    warp: Option<Point<f64, GlobalLogical>>,
 }
 
 /// What a batch holds while it waits (`wm::txn`): its operations, then what the policy is
@@ -99,6 +101,11 @@ impl Batch {
         self.held.push(op);
     }
 
+    /// Only the last warp applies, after immediate window changes and before the hover look.
+    pub(super) fn warp_cursor(&mut self, at: Point<f64, GlobalLogical>) {
+        self.warp = Some(at);
+    }
+
     /// The policy is told `change` once the batch's operations applied (so that it sees
     /// the windows where they went).
     pub(crate) fn tell(&mut self, change: Change) {
@@ -137,6 +144,7 @@ impl State {
             centered,
             stacking,
             told,
+            warp,
         } = batch;
         let held = held
             .into_iter()
@@ -153,6 +161,9 @@ impl State {
         let ready = self.txns.begin(held, waiting, now);
         self.apply_held(ready);
         self.windows.settle_focus();
+        if let Some(at) = warp {
+            self.warp_cursor(at);
+        }
     }
 
     /// When the batch that waits longest applies without its windows' sizes: the loop's

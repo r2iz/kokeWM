@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The window under the pointer as the policy hears of it (judgment-log 147): which
 //! observations of that window are told, and why. Pure: the app hands over each observation
-//! (the window under the pointer after a motion, or after a look under a still pointer),
+//! (the window under the pointer after device motion, a scene change or a policy warp),
 //! whether the pointer is held then (a button down, a move or resize, a popup grab), and for
 //! a motion the window that has the focus; it tells the policy what [`HoverEdge`] returns.
 //!
 //! - A motion onto another window than the last one told (or off every window) is told as
 //!   [`HoverCause::Motion`].
-//! - A look that finds another window under a still pointer (the scene changed under it) is
+//! - A look that finds another window after a scene change or policy warp is
 //!   told as [`HoverCause::Scene`], and so is the first observation after a hold that finds
 //!   another window, and each retell (a welcome, a hand-back), even of the same window.
 //! - After a change of the focus or a [`HoverCause::Scene`] notice, the first motion within
@@ -22,7 +22,7 @@ pub(crate) enum HoverCause {
     /// The pointer moved onto another window than the last one told, or off every window.
     Motion,
     /// Another window is under the pointer without a motion onto it (the scene changed under
-    /// a still pointer, or a hold ended over it), or it is told again.
+    /// a still pointer, a warp moved it, or a hold ended over it), or it is told again.
     Scene,
     /// The pointer moved within the window last told, which does not have the focus, for the
     /// first time since the focus changed or a [`HoverCause::Scene`] notice.

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The text shadow sample on a nested kokewm (m8-plan 3.1's e2e row; the smoke, J-8453): the
 //! C# sample `policy/samples/ui-text-shadow` as a user's `[policy] source`, which the launcher
-//! builds against the SDK and the default package and runs on the contract's stage 5.
+//! builds against the SDK and the default package and runs on the contract's stage 6.
 //!
 //! - A window that asks for server-side decorations gets the sample's dark bar, whose title
 //!   glows blue on the host's screen (sway's output shows kokewm's composed frame), and
@@ -109,9 +109,9 @@ fn nested_text_shadow_sample() {
     };
     let (mut p, _state) = policy_source::start_logging(artifacts, &setup, UI_DRIVE_LOG);
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=5")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=6")),
         1,
-        "kokeWM chose stage 5"
+        "kokeWM chose stage 6"
     );
     let window = p.c.map_with(WINDOW, |c, t| {
         c.decorate(t, Some(DecorationMode::Server))

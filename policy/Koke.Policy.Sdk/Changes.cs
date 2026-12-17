@@ -6,7 +6,7 @@ namespace Koke.Policy.Sdk;
 /// changes that world as the earlier ones left it (a window that has the focus is not focused
 /// again, a window in front is not raised again, and so on), so that kokeWM gets the least to do.
 /// A command kokeWM would refuse is not sent either: one on a window that is not in the world,
-/// or the focus to a window that is minimized or hidden. Close, CancelInteractive and Spawn ask
+/// or the focus to a window that is minimized or hidden. Close, CancelInteractive, Spawn and a finite WarpCursor ask
 /// for something to happen and are always sent.
 /// </summary>
 /// <remarks>
@@ -213,6 +213,13 @@ public sealed class Changes
             World = World with { WindowFocus = null };
         return Add(new Command.ActivateGroup(output, group) { Transition = transition });
     }
+
+    /// <summary>
+    /// Requests a <see cref="Command.WarpCursor"/> for a finite global logical point.
+    /// The observed pointer in <see cref="World"/> stays as reported by kokeWM.
+    /// </summary>
+    public Changes WarpCursor(Point position) =>
+        double.IsFinite(position.X) && double.IsFinite(position.Y) ? Add(new Command.WarpCursor(position)) : this;
 
     Changes SetVisible(WindowId id, bool visible)
     {

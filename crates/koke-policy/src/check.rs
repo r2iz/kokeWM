@@ -8,6 +8,7 @@
 //! | a command on a window | the window is not in the world (not mapped, or gone) | |
 //! | `Place` | as above; its rectangle is not finite, or not wider and taller than 0 | its size is at most [`MAX_EXTENT`]; it is moved to keep [`REACH`] on an output |
 //! | a manage reply | its position or size is not finite, or the size not above 0 | as `Place`; without a size, it keeps [`REACH`] × [`REACH`] at its corner on an output |
+//! | `WarpCursor` | either coordinate is not finite | the compositor clamps to the desktop when applying the batch |
 //! | `Spawn` | no program, an empty program, or a NUL byte in an argument | |
 //! | `SetBindings` | a binding without keys, or two bindings of the same keys | |
 //! | `SetTag` | as a command on a window; a tag over [`MAX_TAG`] bytes | |
@@ -339,6 +340,12 @@ pub fn command(command: Command, world: &World) -> Result<Checked<Command>, Reje
         Command::DeclareOverview(_) => command,
         // The app matches it to an open mode's Custom action (or drops it).
         Command::Overview(_) => command,
+        Command::WarpCursor(at) => {
+            if !at.x.is_finite() || !at.y.is_finite() {
+                return Err(Rejected::NotFinite);
+            }
+            command
+        }
         Command::SetAnimationRules(rules) => {
             Command::SetAnimationRules(declarations::rules(rules, &mut refused))
         }
@@ -659,6 +666,30 @@ mod tests {
             decoration: DecorationMode::Client,
             open: None,
             group: None,
+        }
+    }
+
+    #[test]
+    fn warp_cursor_requires_stage_six_and_finite_global_coordinates() {
+        let warp = |x, y| Command::WarpCursor(crate::contract::Point { x, y });
+        let valid = warp(-123.25, 45.5);
+        assert_eq!(valid.name(), "WarpCursor");
+        assert_eq!(
+            super::version(&valid, 5),
+            Err(Rejected::NotInVersion {
+                needs: 6,
+                chosen: 5
+            })
+        );
+        assert_eq!(super::version(&valid, 6), Ok(()));
+        assert_eq!(
+            command(valid.clone(), &world()).unwrap().into_inner(),
+            valid
+        );
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            for c in [warp(bad, 0.0), warp(0.0, bad)] {
+                assert_eq!(command(c, &world()), Err(Rejected::NotFinite));
+            }
         }
     }
 

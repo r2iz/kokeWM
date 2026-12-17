@@ -21,6 +21,15 @@ public abstract record Command
         public Transition? Transition { get; init; }
     }
 
+    /// <summary>
+    /// Moves the pointer to a finite position in global logical pixels (stage 6).
+    /// kokeWM clamps the last valid target in a batch to the nearest output. It skips
+    /// warps while locked, grabbed, constrained, outside the desktop or in a pointer mode.
+    /// The warp runs before any pending client resize completes.
+    /// A change of window under the pointer is reported as <see cref="HoverCause.Scene"/>.
+    /// </summary>
+    public sealed record WarpCursor(Point Position) : Command;
+
     /// <summary>Gives window <paramref name="Id"/> the focus.</summary>
     public sealed record Focus(WindowId Id) : Command;
 

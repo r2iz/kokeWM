@@ -990,3 +990,17 @@ fn a_token_says_whether_it_was_made_with_a_click() {
         [activate(true, false)]
     );
 }
+
+#[test]
+fn the_stage_six_warp_matches_the_sdk_frame() {
+    let bytes = include_bytes!("../../../proto/kokewm/policy/v1/testdata/tier6/warp-cursor.frames");
+    let msg = FromPolicy::Commands(vec![Command::WarpCursor(koke_policy::contract::Point {
+        x: -123.25,
+        y: 45.5,
+    })]);
+    assert_eq!(
+        decode_all::<FromPolicy>(bytes).unwrap(),
+        std::slice::from_ref(&msg)
+    );
+    assert_eq!(frame(msg), bytes);
+}

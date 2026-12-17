@@ -99,9 +99,9 @@ fn nested_cursor_live() {
         Launch::default(),
     );
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=5")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=6")),
         1,
-        "the launcher speaks the fifth stage"
+        "the launcher speaks the sixth stage"
     );
 
     pointer_to(&mut p, BACKGROUND_AT);

@@ -58,6 +58,10 @@
     <None Include="../../proto/kokewm/policy/v1/testdata/tier5/*.json;../../proto/kokewm/policy/v1/testdata/tier5/*.frames" LinkBase="tier5" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The version 6 cursor warp frame is shared with koke-policy's wire tests. -->
+    <None Include="../../proto/kokewm/policy/v1/testdata/tier6/*.frames" LinkBase="tier6" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- koke-ir's shared data (the E0/E1 join): KIR1's op table, its typed semantics' cases, the grid
          of the sample effects (Effects/Kir1OpTableTests, Kir1SemanticsTests, EffectGridTests) and the
          translated simulation sample (Simulations/SimulationGoldenTests, TranslatorSemanticsTests). -->

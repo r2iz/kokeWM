@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 using Koke.Policy.Sdk;
 
-[assembly: KokeSdkApi(5)]
+[assembly: KokeSdkApi(6)]
 
 namespace Koke.Policy.Sdk;
 

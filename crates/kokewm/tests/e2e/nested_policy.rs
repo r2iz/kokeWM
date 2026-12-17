@@ -706,7 +706,7 @@ const SKEL_WORKSPACES: &str = "switchWith: \"Ctrl+Mod\"";
 /// ADR-022 decision 15, m4-plan V8 (`nested_policy_reset_bundle`): a hot reload of the
 /// source's policy starts a generation of the host's in the same connection, which opens with
 /// `ResetDeclarations` and its declarations in one batch. The default policy (welcomed in the
-/// fifth stage since M8: kokeWM and the shipped host both speak [2, 5]) has a window on each
+/// sixth stage: kokeWM and the shipped host both speak [2, 6]) has a window on each
 /// of its first two groups, the second shown; edited to switch its workspaces with Alt+Super
 /// instead of Ctrl+Super, its new generation declares its bindings again (one
 /// more declaration, as many bindings, none refused). Kokewm kept the groups through the
@@ -744,7 +744,7 @@ fn nested_policy_reset_bundle() {
         l.contains(ON_TRIAL)
     });
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=5")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=6")),
         1
     );
     let a = p.c.map(WINDOW);
@@ -947,9 +947,9 @@ fn ui_sample_session(name: &str, sample: &str, colour: &str, edited: &str) {
         "the skel's policy is not copied over the sample"
     );
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=5")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=6")),
         1,
-        "kokeWM chose stage 5"
+        "kokeWM chose stage 6"
     );
     p.wait_for_host_line("the nodes of a slot Welcome announced", 1, |l| {
         l.contains(UI_CAPS)
@@ -1016,9 +1016,9 @@ fn nested_policy_ui_default_package() {
         |_| {},
     );
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=5")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=6")),
         1,
-        "kokeWM chose stage 5"
+        "kokeWM chose stage 6"
     );
     p.wait_for("the default package's decoration declared", 1, |l| {
         l.contains(UI_CHANGED)

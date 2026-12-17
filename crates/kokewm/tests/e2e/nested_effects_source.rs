@@ -471,9 +471,9 @@ fn nested_last_good_restart() {
     let state = artifacts.path("state");
     let mut p = default_host(artifacts, &state, None);
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=5")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=6")),
         1,
-        "the default host speaks the fourth stage"
+        "the default host speaks the sixth stage"
     );
     let opened = opening(&p.s, &mut p.c);
     assert!(written(&state.join(DECLARED_COPY)), "the declared copy");
@@ -650,7 +650,7 @@ fn nested_m7_m6_m7_round_trip() {
     let state = artifacts.path("state");
     let mut p = default_host(artifacts, &state, None);
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=5")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=6")),
         1
     );
     let opened = opening(&p.s, &mut p.c);
@@ -906,7 +906,7 @@ fn nested_m6_m7_first_move() {
 
     let mut p = default_host(Artifacts::new("nested_m6_m7_first_move.host"), &state, None);
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=5")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=6")),
         1
     );
     assert_eq!(
@@ -1008,7 +1008,7 @@ fn nested_tier4_host_without_default_package() {
     };
     let (mut p, state) = policy_source::start_logging(artifacts, &setup, SOURCE_LOG);
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=5")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=6")),
         1
     );
     assert_eq!(started_with(&p.s).as_deref(), Some("emergency"));
@@ -1074,7 +1074,7 @@ fn nested_m6_skel_policy_on_sdk4() {
     };
     let (mut p, state) = policy_source::start_logging(artifacts, &setup, SOURCE_LOG);
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=5")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=6")),
         1
     );
     p.wait_for("the skel's batch after the launcher's own", 1, |l| {
@@ -1237,7 +1237,7 @@ fn nested_m7_m6_m7_round_trip_with_the_users_policy() {
 
     let (mut p, _) = policy_source::start_logging(artifacts, &setup, SOURCE_LOG);
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=5")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=6")),
         1
     );
     p.wait_for("the skel's batch after the launcher's own", 1, |l| {
@@ -1341,7 +1341,7 @@ fn nested_m7_m6_m7_round_trip_with_the_users_policy() {
         "M7 starts on its declared copy"
     );
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=5")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=6")),
         1
     );
     assert_eq!(
@@ -1442,7 +1442,7 @@ fn nested_m6_m7_first_move_with_the_users_policy() {
         "M6's state directory holds no declared copy"
     );
     assert_eq!(
-        p.count(|l| l.contains(HELLO) && l.contains(" version=5")),
+        p.count(|l| l.contains(HELLO) && l.contains(" version=6")),
         1
     );
     expect_trusted(&p, "M6's");

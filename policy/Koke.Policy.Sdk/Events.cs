@@ -23,8 +23,8 @@ public enum HoverCause
     Motion = 1,
     /// <summary>
     /// The window under a still pointer is another than the one last told (a window was raised,
-    /// lowered, hidden, shown, moved, mapped or closed, a workspace switched), or a hold of the
-    /// pointer ended over another; and after each start of a session and each time the user gives
+    /// lowered, hidden, shown, moved, mapped or closed, a workspace switched), or a hold or policy warp
+    /// ended over another; and after each start of a session and each time the user gives
     /// the policy back, the window under the pointer, even the same one or none.
     /// </summary>
     Scene = 2,

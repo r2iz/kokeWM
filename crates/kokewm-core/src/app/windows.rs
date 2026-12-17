@@ -495,7 +495,7 @@ impl State {
     }
 
     /// Does what the policy asked for (a checked command) within `batch`: a window
-    /// operation as `app::arrange` batches it, the rest at once.
+    /// operation or cursor warp as `app::arrange` batches it, the rest at once.
     pub(super) fn batch_effect(&mut self, effect: Effect, batch: &mut Batch) {
         match effect {
             Effect::Wm(op) => {
@@ -523,6 +523,7 @@ impl State {
                 self.transitions
                     .choose(TransitionTarget::Resize(id), choice);
             }
+            Effect::WarpCursor(at) => batch.warp_cursor(at),
             Effect::OverviewAnswer(answer) => self.overview_answer(answer),
         }
     }

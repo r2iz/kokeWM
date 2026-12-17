@@ -151,3 +151,100 @@ fn with_no_output_the_hover_names_no_window() {
             .is_empty()
     );
 }
+
+fn warp(x: f64, y: f64) -> Command {
+    Command::WarpCursor(koke_policy::contract::Point { x, y })
+}
+
+#[test]
+fn a_policy_warp_enters_the_final_surface_and_reports_one_scene_edge() {
+    use crate::testkit::client::SeatEvent;
+    let (mut hosted, _) = opened(6);
+    let mut client = hosted.fixture.connect().unwrap();
+    client.create_relative_pointer().unwrap();
+    let first = hosted.map_placed(&mut client, 10.0, 10.0);
+    let second = hosted.map_placed(&mut client, 400.0, 10.0);
+    hosted.fixture.pointer_at(300.0, 200.0);
+    hosted.fixture.roundtrip(&mut client).unwrap();
+    let before = client.seat_events().len();
+    let focused = hosted.fixture.state().windows.focus();
+    hosted.host.pending();
+    hosted.send(vec![warp(20.0, 20.0), warp(420.5, 20.25)]);
+    hosted.fixture.roundtrip(&mut client).unwrap();
+    assert_eq!(hosted.fixture.state().windows.focus(), focused);
+    assert!(client.relative_motions().is_empty());
+    let events = &client.seat_events()[before..];
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, SeatEvent::PointerEnter {surface: Some(id), ..} if *id == first))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, SeatEvent::PointerEnter {surface: Some(id), ..} if *id == second))
+    );
+    let told = hosted.host.pending();
+    assert_eq!(hovers(&told), [(Some(ids(&hosted)[1]), HoverCause::Scene)]);
+    assert!(told.iter().any(|e| matches!(e, ToPolicy::Event(Event::PointerHover {pointer, ..}) if (pointer.x,pointer.y) == (420.5,20.25))));
+    hosted.send(vec![warp(420.5, 20.25)]);
+    assert!(hovers(&hosted.host.pending()).is_empty());
+}
+
+#[test]
+fn a_policy_warp_stays_on_current_logical_outputs_and_respects_button_grabs() {
+    use crate::testkit::input_codes::BTN_LEFT;
+    let mut hosted = Hosted::speaking(Fixture::two_outputs().unwrap(), RemoteLimits::default(), 6);
+    let location = |h: &Hosted| {
+        let p = h.fixture.state().pointer_location();
+        (p.x(), p.y())
+    };
+    hosted.fixture.pointer_at(20.0, 20.0);
+    hosted.fixture.button(BTN_LEFT, true);
+    hosted.send(vec![warp(1920.0, 400.0)]);
+    hosted.fixture.button(BTN_LEFT, false);
+    assert_eq!(location(&hosted), (20.0, 20.0));
+    hosted.send(vec![warp(1920.0, 400.0), warp(f64::NAN, 0.0)]);
+    assert_eq!(location(&hosted), (1920.0, 400.0));
+    let outputs = hosted.fixture.output_ids();
+    assert!(
+        hosted
+            .fixture
+            .state_mut()
+            .scene_cursor(outputs[0])
+            .is_none()
+    );
+    assert!(
+        hosted
+            .fixture
+            .state_mut()
+            .scene_cursor(outputs[1])
+            .is_some()
+    );
+    hosted.fixture.remove_output(outputs[1]);
+    hosted.send(vec![warp(1920.0, -1.0)]);
+    assert_eq!(location(&hosted), (1280.0 - 1.0 / 256.0, 0.0));
+    assert!(hosted.fixture.state_mut().remove_output(outputs[0]));
+    let before = location(&hosted);
+    hosted.send(vec![warp(50.0, 30.0)]);
+    assert_eq!(location(&hosted), before);
+}
+
+#[test]
+fn a_stage_five_session_cannot_warp() {
+    let (mut hosted, _) = opened(5);
+    hosted.fixture.pointer_at(10.0, 10.0);
+    hosted.send(vec![warp(20.0, 20.0)]);
+    assert_eq!(hosted.fixture.state().pointer_location().x(), 10.0);
+}
+
+#[test]
+fn a_policy_warp_does_not_restore_a_pointer_that_left_the_nested_session() {
+    let (mut hosted, _) = opened(6);
+    hosted.fixture.pointer_at(20.0, 20.0);
+    hosted.fixture.inject(crate::input::InputEvent::PointerLeft);
+    hosted.send(vec![warp(320.0, 120.0)]);
+    let output = hosted.fixture.output_id();
+    assert_eq!(hosted.fixture.state().pointer_location().x(), 20.0);
+    assert!(hosted.fixture.state_mut().scene_cursor(output).is_none());
+}
