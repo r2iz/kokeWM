@@ -192,7 +192,7 @@ pub(crate) struct OutputPlanes {
     considered: Vec<Considered>,
     /// The last wish's cursor.
     cursor: Option<CursorWish>,
-    plain_fullscreen: bool,
+    fullscreen_block: Option<&'static str>,
     hdr_cursor: super::cursor::hdr::HdrCursor,
 }
 
@@ -204,7 +204,7 @@ impl OutputPlanes {
             taken: TakenPath::default(),
             considered: Vec::new(),
             cursor: None,
-            plain_fullscreen: false,
+            fullscreen_block: Some("no_fullscreen"),
             hdr_cursor: Default::default(),
         }
     }
@@ -273,11 +273,15 @@ impl OutputPlanes {
                 _ => {}
             }
         }
-        self.plain_fullscreen = !output.locked
-            && !output.indicator
-            && facts.frame.primary_candidate.is_some_and(|source| {
-                !source.lock_surface && source.visual_identity && !source.uses_layer
-            });
+        self.fullscreen_block = match facts.frame.primary_candidate {
+            _ if output.locked => Some("session_locked"),
+            _ if output.indicator => Some("indicator"),
+            None => facts.primary_block,
+            Some(source) if source.lock_surface => Some("session_locked"),
+            Some(source) if !source.visual_identity => Some("window_effect"),
+            Some(source) if source.uses_layer => Some("window_layer"),
+            Some(_) => None,
+        };
         let wish = decide(output, &facts.frame);
         let primary =
             facts
@@ -311,12 +315,23 @@ impl OutputPlanes {
     }
 
     /// The opaque surface covering the output, including when composited.
-    pub(super) fn fullscreen_source(&self, output: crate::input::OutputId) -> Option<&WlSurface> {
-        self.considered
+    pub(super) fn fullscreen_source(
+        &self,
+        output: crate::input::OutputId,
+    ) -> Result<&WlSurface, &'static str> {
+        if let Some(reason) = self.fullscreen_block {
+            return Err(reason);
+        }
+        let candidate = self
+            .considered
             .first()
-            .filter(|c| self.plain_fullscreen && c.plane == ScanoutPlane::Primary)
-            .map(|c| &c.surface)
-            .filter(|surface| super::State::primary_output(surface) == Some(output))
+            .filter(|c| c.plane == ScanoutPlane::Primary)
+            .ok_or("missing_surface")?;
+        match super::State::primary_output(&candidate.surface) {
+            None => Err("no_primary_output"),
+            Some(id) if id != output => Err("wrong_output"),
+            Some(_) => Ok(&candidate.surface),
+        }
     }
 
     /// The candidates of the frame drawn last, judged for the planes of `planes`, its

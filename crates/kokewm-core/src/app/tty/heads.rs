@@ -314,7 +314,7 @@ pub(crate) struct TtyHead<C: ScanoutChain> {
     /// What the output's planes take and hold, and the path its frames took (declared after
     /// `output`: the chain dropped with the head turns the CRTC off before the holds go).
     pub(super) planes: OutputPlanes,
-    pub(super) immediate: Option<Immediate>,
+    pub(super) immediate: Result<Immediate, &'static str>,
     /// Where its frames showed the cursor last, as the log was told (m6-s11 2's s11-cursor).
     pub(super) cursor_path: CursorPathLog,
     /// The dmabuf feedback the output gives the surface its planes try.
@@ -384,19 +384,29 @@ struct RefusedColor {
 }
 
 impl<C: ScanoutChain> TtyHead<C> {
-    fn permits_immediate(&self, state: &State) -> bool {
-        if self.hdr.held()
-            || state.session_locked()
-            || state.output_animating(self.id)
-            || state
-                .overview_shown()
-                .is_some_and(|(_, output)| output == self.id)
+    fn permits_immediate(&self, state: &State) -> Result<(), &'static str> {
+        if self.hdr.held() {
+            return Err("color_transition");
+        }
+        if state.session_locked() {
+            return Err("session_locked");
+        }
+        if state.output_animating(self.id) {
+            return Err("output_animation");
+        }
+        if state
+            .overview_shown()
+            .is_some_and(|(_, output)| output == self.id)
         {
-            return false;
+            return Err("overview");
         }
         let vrr = self.output.presenter().vrr();
-        vrr.applied == Some(vrr.prepared)
-            && vrr.prepared == matches!(self.clock.grid(), koke_timing::Grid::Variable { .. })
+        if vrr.applied != Some(vrr.prepared)
+            || vrr.prepared != matches!(self.clock.grid(), koke_timing::Grid::Variable { .. })
+        {
+            return Err("vrr_unsettled");
+        }
+        Ok(())
     }
 
     /// VRR already starts immediately and needs no advance cadence check.
@@ -415,38 +425,46 @@ impl<C: ScanoutChain> TtyHead<C> {
         {
             return false;
         }
-        self.immediate.as_ref().is_some_and(|policy| {
+        self.immediate.as_ref().is_ok_and(|policy| {
             policy.due(
                 self.clock.grid(),
                 state.config().vrr.immediate,
                 now,
                 |surface| state.forces_tearing(surface),
-            ) && self.permits_immediate(state)
+            ) && self.permits_immediate(state).is_ok()
                 && !state.immediate_blocked(self.id, now)
         })
     }
 
     /// Recheck the actual scene after scheduling. A color operation resets the source.
     pub(super) fn prepare_immediate(&mut self, state: &State, now: MonoTime, scene_frame: bool) {
-        let Some(mut policy) = self.immediate.take() else {
+        if let Err(reason) = self.immediate {
+            self.output.presenter_mut().decide_async_next(Err(reason));
             return;
-        };
-        let source = if scene_frame && self.permits_immediate(state) {
-            self.planes.fullscreen_source(self.id)
-        } else {
-            None
-        };
-        if let Some(request) = policy.observe(
-            source,
-            self.clock.grid(),
-            state.config().vrr.immediate,
-            now,
-            |surface| state.forces_tearing(surface),
-        ) && !state.immediate_blocked(self.id, now)
-        {
-            self.output.presenter_mut().arm_async_next(request);
         }
-        self.immediate = Some(policy);
+        let source = if scene_frame {
+            self.permits_immediate(state)
+                .and_then(|()| self.planes.fullscreen_source(self.id))
+        } else {
+            Err("color_operation")
+        };
+        let policy = self.immediate.as_mut().expect("checked above");
+        let decision = policy
+            .observe(
+                source,
+                self.clock.grid(),
+                state.config().vrr.immediate,
+                now,
+                |surface| state.forces_tearing(surface),
+            )
+            .and_then(|request| {
+                if state.immediate_blocked(self.id, now) {
+                    Err("timed_commit")
+                } else {
+                    Ok(request)
+                }
+            });
+        self.output.presenter_mut().decide_async_next(decision);
     }
 
     /// Why KMS refused `color` when the head was made in its mode (it shows SDR instead),
@@ -462,7 +480,7 @@ impl<C: ScanoutChain> TtyHead<C> {
     /// A commit turned the head's CRTC off (DPMS): what its planes held retires (H-E8), and
     /// the surface it gave its scanout feedback gets the render feedback back.
     pub(super) fn turned_off(&mut self) {
-        self.immediate = None;
+        self.immediate = Err("output_off");
         self.planes.disabled();
         self.feedback.output_gone(self.output.output());
     }
@@ -1161,7 +1179,7 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
                 adopted,
                 late_dropped: 0,
                 planes: OutputPlanes::new(&self.heads.census),
-                immediate: None,
+                immediate: Err("output_pending"),
                 cursor_path: CursorPathLog::default(),
                 feedback,
                 global,

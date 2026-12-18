@@ -399,8 +399,8 @@ pub(crate) struct DrmPresenter<C = KmsScanout> {
     applied_vrr: Option<bool>,
     /// The queues refused in a row while they carried a VRR value a try prepared.
     vrr_carry_refusals: u32,
-    /// One-shot async flip authorization armed for the next `present` call only.
-    async_next: Option<AsyncFlipRequest>,
+    /// Authorization or reason for declining async on the next `present` call only.
+    async_next: Option<Result<AsyncFlipRequest, &'static str>>,
     /// Primary plane path established by the previous queued frame.
     last_primary_path: Option<PrimaryPath>,
     /// Cursor placement of the previous queued frame.
@@ -433,18 +433,24 @@ impl<C: ScanoutChain> DrmPresenter<C> {
         self.chain.supports_async_page_flip()
     }
 
-    /// Arms a one-shot async flip request for the next `present` call.
-    pub(crate) fn arm_async_next(&mut self, request: AsyncFlipRequest) {
-        self.async_next = Some(request);
+    /// Replaces the next present's async request or the reason it was declined.
+    pub(crate) fn decide_async_next(&mut self, decision: Result<AsyncFlipRequest, &'static str>) {
+        self.async_next = Some(decision);
     }
 
-    /// Clears any armed one-shot async flip request.
+    /// Arms a one-shot async flip request for the next `present` call.
+    #[cfg(all(test, feature = "testkit"))]
+    pub(crate) fn arm_async_next(&mut self, request: AsyncFlipRequest) {
+        self.decide_async_next(Ok(request));
+    }
+
+    /// Clears any unconsumed async decision.
     pub(crate) fn disarm_async_next(&mut self) {
         self.async_next = None;
     }
 
     fn clear_async_baseline(&mut self) {
-        self.async_next = None;
+        self.disarm_async_next();
         self.last_primary_path = None;
         self.last_cursor_outcome = None;
     }
@@ -679,7 +685,7 @@ impl<C: ScanoutChain> DrmPresenter<C> {
     fn queue<R: PresentRenderer>(
         &mut self,
         frame: DrawnFrame,
-        async_request: Option<AsyncFlipRequest>,
+        async_decision: Result<AsyncFlipRequest, &'static str>,
         forced_composite: bool,
     ) -> Result<PresentOutcome, PresentError> {
         if frame.needs_sync && !frame.sync.is_reached() {
@@ -701,17 +707,15 @@ impl<C: ScanoutChain> DrmPresenter<C> {
         };
         let in_fence = InFence::at_queue(&frame.sync);
         let (vrr, carrying) = (self.chain.next_vrr(), self.chain.vrr_change_pending());
-        let armed_async = async_request.is_some();
-        let blocked = match async_request {
-            None => Some("not_armed"),
-            Some(_) if forced_composite => Some("forced_composite"),
-            Some(_) if carrying => Some("vrr_transition"),
-            Some(_) if !self.chain.supports_async_page_flip() => Some("unsupported_device"),
-            Some(_) if !self.chain.primary_allows_async() => Some("unsupported_modifier"),
-            Some(ref request) if !self.async_planes_compatible(&frame, request) => {
-                Some("plane_change")
-            }
-            Some(_) => None,
+        let armed_async = async_decision.is_ok();
+        let blocked = match async_decision {
+            Err(reason) => Some(reason),
+            Ok(_) if forced_composite => Some("forced_composite"),
+            Ok(_) if carrying => Some("vrr_transition"),
+            Ok(_) if !self.chain.supports_async_page_flip() => Some("unsupported_device"),
+            Ok(_) if !self.chain.primary_allows_async() => Some("unsupported_modifier"),
+            Ok(request) if !self.async_planes_compatible(&frame, &request) => Some("plane_change"),
+            Ok(_) => None,
         };
         let request_async = blocked.is_none();
         let queued = self.chain.queue_with_async(request_async);
@@ -862,7 +866,7 @@ impl<C: ScanoutChain> OutputPresenter for DrmPresenter<C> {
     type Commit = PlaneFlags;
 
     fn resolve_async_owner(&mut self, resolve: impl FnOnce(&Id) -> Option<Id>) {
-        if let Some(request) = &mut self.async_next
+        if let Some(Ok(request)) = &mut self.async_next
             && let Some(element) = resolve(&request.owner)
         {
             request.owner = element;
@@ -884,7 +888,7 @@ impl<C: ScanoutChain> OutputPresenter for DrmPresenter<C> {
         R::Error: Send + Sync + 'static,
         E: RenderElement<R>,
     {
-        let async_request = self.async_next.take();
+        let async_decision = self.async_next.take().unwrap_or(Err("not_armed"));
         if self.pending.is_some() {
             tracing::error!("present while a flip is pending");
             return Err(PresentError::Kms(Box::new(ScanoutError::FlipPending)));
@@ -912,7 +916,7 @@ impl<C: ScanoutChain> OutputPresenter for DrmPresenter<C> {
         if !frame.changed {
             return Ok(PresentOutcome::Skipped);
         }
-        self.queue::<R>(frame, async_request, forced_composite)
+        self.queue::<R>(frame, async_decision, forced_composite)
     }
 
     fn reset_buffer_ages(&mut self) {

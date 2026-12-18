@@ -1662,13 +1662,21 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 .iter()
                 .find(|candidate| candidate.id == head)
                 .map(|candidate| &candidate.identity);
-            let tearing = identity.is_some_and(|id| self.wishes.allows_tearing(id))
-                && h.output.presenter().supports_async_page_flip();
-            h.output.presenter_mut().prefer_async_formats(tearing);
-            if tearing {
-                h.immediate.get_or_insert_default();
-            } else {
-                h.immediate = None;
+            let permission = match identity {
+                None => Err("unknown_output"),
+                Some(id) if !self.wishes.allows_tearing(id) => Err("tearing_disabled"),
+                Some(_) if !h.output.presenter().supports_async_page_flip() => {
+                    Err("unsupported_device")
+                }
+                Some(_) => Ok(()),
+            };
+            h.output
+                .presenter_mut()
+                .prefer_async_formats(permission.is_ok());
+            match permission {
+                Err(reason) => h.immediate = Err(reason),
+                Ok(()) if h.immediate.is_err() => h.immediate = Ok(Default::default()),
+                Ok(()) => {}
             }
             let enabled = identity.is_some_and(|id| self.wishes.blue_noise(id));
             if h.output.scene_mut().set_blue_noise(enabled) {
