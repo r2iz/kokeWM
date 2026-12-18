@@ -37,7 +37,7 @@
 # (scripts/tty-run.sh --build-id).
 #
 # kokewm reaches the desktop through WAYLAND_DISPLAY as an absolute path, and runs with a
-# runtime directory (its kokewm-N socket) and a session bus of its own (no service
+# runtime directory (its wayland-N socket) and a session bus of its own (no service
 # directories), so that its clients start no portal or gvfs in the user's real session.
 #
 # Each run writes target/nested-runs/<YYYYmmdd-HHMMSS>-<modifiers>/ (U3:
@@ -90,8 +90,8 @@ readonly SESSION_FILES=(config/config.toml:session_config ff/user.js:firefox_pre
 # Run by sh -c: writes its pid, which the exec keeps, to the file $0, then runs the command.
 # shellcheck disable=SC2016
 readonly WRITE_PID_AND_EXEC='echo "$$" >"$0" && exec "$@"'
-# sun_path is 108 bytes with its NUL; the runtime directory holds the bus, the kokewm-N
-# socket and kokewm's IPC socket, kokewm-kokewm-N.sock (N < 32).
+# sun_path is 108 bytes with its NUL; the runtime directory holds the bus, the wayland-N
+# socket and kokewm's IPC socket, kokewm-wayland-N.sock (1 <= N <= 32).
 readonly MAX_RUNTIME_DIR_LEN=84
 # How many times, about once a second, the run looks in kokewm's log for the Mod it chose.
 readonly MOD_LOOKS=30

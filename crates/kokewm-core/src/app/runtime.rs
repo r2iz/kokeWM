@@ -345,7 +345,7 @@ impl Runtime {
         Ok(())
     }
 
-    /// Listens on `name` (in `XDG_RUNTIME_DIR`), or on the first free `kokewm-N`, and adds
+    /// Listens on `name` (in `XDG_RUNTIME_DIR`), or on the first free `wayland-N`, and adds
     /// the clients that connect, and on the IPC socket of that name, whose requests the loop
     /// data answers ([`ipc::answer`]): [`ClientSockets::listen`]. Returns the socket name.
     /// The sources hold a clone of `handle` until the exit removes them.
