@@ -170,9 +170,57 @@ IPC では時刻と差分を CLOCK_MONOTONIC の ns 単位で表す。この履�
 
 フレーム 42 では描画前に非同期フリップを許可し、Smithay に要求したが、最終的に同期フリップで送信した。`async_totals` は Smithay への要求回数 `requested` と KMS の受理回数 `accepted` を示す。Smithay が事前に同期を選んだ場合も、KMS が非同期要求を拒否して同期で再送した場合も、`requested` だけが増える。
 
+#### 描画前に非同期フリップを見送った理由
+
+`armed_async=false` のときは、どの条件で非同期フリップを見送ったかを `reason` で確認できる。複数の条件に該当しても、表示するのは最初に該当した理由だけだ。`queued` トレースの `async_reason` にも同じ値を記録する。
+
+```text
+  last_non_repeat: frame=43 armed_async=false requested_async=false async_flip=false reason=nonopaque
+  async_totals: requested=10 accepted=9
+```
+
+この例では、最前面のサーフェスが出力全体を覆っているが、不透明な領域が足りない。`force_tearing_for` にアプリを追加しても、この条件は変わらない。アプリ別の設定で省略できるのは `no_async_hint` と `buffer_not_permitted` の判定だけだ。
+
+| `reason` | 出力と表示状態 |
+| --- | --- |
+| `unknown_output` | 出力設定と照合するモニターを特定できなかった |
+| `tearing_disabled` | この出力に `tearing = true` が適用されていない |
+| `unsupported_device` | デバイスが Atomic Async Page Flip に対応していることを確認できなかった |
+| `output_pending` / `output_off` | 出力の初期設定前、または出力をオフにしてから設定を再適用するまでの間 |
+| `color_operation` / `color_transition` | 色設定の処理で送るフレーム、または色の切り替え中 |
+| `session_locked` | セッションのロック中 |
+| `output_animation` / `overview` | 出力のアニメーション中、またはオーバービューを表示中 |
+| `vrr_unsettled` | VRR の状態が未確定か、次に適用する設定やフレームクロックと食い違っている |
+
+| `reason` | 全画面表示の判定 |
+| --- | --- |
+| `indicator` | キャプチャーのインジケーターや選択範囲を表示中 |
+| `obscured` | パネルやデバッグ表示など、全画面ウィンドウより手前に描くものがある |
+| `no_fullscreen` | 全画面ウィンドウがない |
+| `rounded_corners` / `popup` | ウィンドウに角丸を適用中、またはポップアップがある |
+| `missing_surface` / `invalid_origin` | 対象のサーフェスや描画位置を特定できなかった |
+| `no_visible_buffer` | 出力に重なるバッファがない |
+| `geometry` | 位置やサイズの都合で最前面のサーフェスが出力全体を覆っていない |
+| `nonopaque` | 最前面のサーフェスの不透明領域が出力全体を覆っていない |
+| `window_effect` / `window_layer` | ウィンドウに効果やクロスフェードを適用中、またはレイヤーを使っている |
+| `no_primary_output` / `wrong_output` | サーフェスの主出力が未確定、または描画先と異なる |
+
+| `reason` | バッファと表示タイミング |
+| --- | --- |
+| `first_buffer` / `source_changed` | 初回や全画面への復帰直後、または表示するサーフェスを切り替えた直後 |
+| `no_new_buffer` | 前回の判定から対象サーフェスのバッファが更新されていない |
+| `no_async_hint` | 現在のサーフェスに非同期ヒントがなく、アプリ別の許可もない |
+| `buffer_not_permitted` | 現在のヒントは非同期だが、今回のバッファには適用されない。たとえばバッファのコミット後にヒントだけを非同期に変更した場合 |
+| `vrr_never` | VRR 適用中に `immediate = "never"` を指定している |
+| `cadence_unknown` | `above-ceiling` で判定に必要な更新間隔を得られなかった |
+| `below_or_at_ceiling` | `above-ceiling` でバッファの更新頻度が VRR 上限以下だった |
+| `timed_commit` | この出力でコミットに指定された表示時刻を待っている |
+| `not_armed` | 描画前の判定結果がないか、送信前にリセットされた。細分化前のバージョンでは描画前の見送り理由を区別せずにこの値を表示する |
+
+#### 描画後の送信結果
+
 | `reason` | 送信時の判定 |
 | --- | --- |
-| `not_armed` | 全画面表示やアプリのヒントなど、描画前の条件が揃わなかった |
 | `forced_composite` | 合成が必要だった |
 | `vrr_transition` | VRR の設定を変更するフレームだった |
 | `unsupported_device` | デバイスが Atomic Async Page Flip に対応していなかった |

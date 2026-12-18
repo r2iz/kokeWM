@@ -101,6 +101,8 @@ VRR 適用中は走査の途中でも非同期フリップが完了する。た�
 - `requested_async` は Smithay に非同期フリップを要求したか
 - `async_flip` は KMS が非同期要求を受理したか
 
+`armed_async=false` の場合は、`last_non_repeat` の [`reason`](vrr-pacing.md#描画前に非同期フリップを見送った理由) を確認する。たとえば `no_async_hint` ならアプリ ID とヒントを、`geometry` なら最前面のサーフェスの位置とサイズを調べる。
+
 `requested_async=true` でも、Smithay がプレーンのチェックで同期フリップを選ぶと非同期の ioctl は発行しない。`async_flip=true` でも、フリップが完了したか、画面にティアリングが生じたかは分からない。
 
 [フレーム遅延の記録](frame-latency.md)にある `kokectl debug frames` で、出力とフレーム番号が同じ記録の `submit→flip` と `interval` を比較する。この記録には表示時刻の近似値を使わない。DRM の時刻が古く、イベントの順序が不正なら計測値は得られない。
