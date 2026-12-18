@@ -1,0 +1,274 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Keep test builds small without changing assertions or the session profile.
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_PROFILE_DEV_DEBUG: '0'
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  static-checks:
+    name: Static checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup pinned CI tools
+        uses: ./.github/actions/setup-ci-tools
+        with:
+          shellcheck: 'true'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          components: rustfmt
+
+      - name: Check forbidden patterns and SPDX headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/check-forbidden.sh
+          scripts/check-spdx.sh
+
+      - name: Check Rust formatting
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt --all --check
+
+      - name: Check shell script syntax and ShellCheck
+        shell: bash
+        run: |
+          set -euo pipefail
+          for script in scripts/*.sh; do
+            bash -n "$script"
+          done
+          shellcheck -x -S warning scripts/*.sh
+
+      - name: Check vendored patches and pinned revisions
+        shell: bash
+        run: |
+          set -euo pipefail
+          patch --dry-run --reverse --force --silent -p1 -d third_party/smithay <third_party/smithay/kokewm.patch
+          smithay_rev=$(sed -n 's/^smithay = {.* rev = "\([0-9a-f]\{40\}\)".*/\1/p' Cargo.toml)
+          if ! grep -qF "of Smithay ${smithay_rev:?} " < <(head -n 1 third_party/smithay/kokewm.patch) ||
+            ! grep -qF "rev \`$smithay_rev\`" third_party/smithay/README.md; then
+            echo "third_party/smithay is not of the pinned Smithay rev $smithay_rev" >&2
+            exit 1
+          fi
+          patch --dry-run --reverse --force --silent -p1 -d third_party/drm-ffi <third_party/drm-ffi/kokewm.patch
+          patch --dry-run --reverse --force --silent -p1 -d third_party/wayland-backend \
+            <third_party/wayland-backend/kokewm.patch
+
+  rust-gate:
+    name: Rust gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - &native-dependencies
+        name: Install native build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config clang libclang-dev gawk jq \
+            libgbm-dev libwayland-dev libseat-dev libudev-dev libinput-dev \
+            libxkbcommon-dev libpipewire-0.3-dev libspa-0.2-dev
+
+      - name: Install Rust test dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan-dev pipewire-bin dbus-daemon patch zsh fakeroot desktop-file-utils
+
+      - name: Setup pinned CI tools
+        uses: ./.github/actions/setup-ci-tools
+        with:
+          protoc: 'true'
+          shellcheck: 'true'
+          vulkan-tools: 'true'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: rust-gate
+
+      - &fetch-cargo
+        name: Fetch Cargo dependencies and verify vendored wayland-backend
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fetch --locked
+          cargo metadata --frozen --all-features --format-version 1 |
+            jq -e --arg manifest "$PWD/third_party/wayland-backend/Cargo.toml" '
+              [.packages[] | select(.name == "wayland-backend")]
+              | length == 1 and .[0].manifest_path == $manifest
+            '
+
+      - name: Cache NuGet packages for launcher
+        id: nuget-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-launcher-${{ runner.os }}-${{ hashFiles('global.json', 'policy/Koke.Policy.Launcher/packages.lock.json') }}
+
+      - name: Setup .NET toolchain
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Populate NuGet cache for launcher
+        if: steps.nuget-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          source scripts/stage.sh
+          stage_restore
+          find policy -maxdepth 2 -name obj -exec rm -rf {} +
+
+      - name: Run Rust non-GPU quality gate
+        shell: bash
+        env:
+          KOKEWM_CAPPED: none
+          # Process and signal tests share a test binary and have short deadlines.
+          RUST_TEST_THREADS: '1'
+        run: |
+          set -euo pipefail
+          env --default-signal=HUP scripts/check.sh
+
+  csharp-gate:
+    name: C# gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - *native-dependencies
+
+      - name: Setup .NET toolchain
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Verify .NET 11 installation on PATH
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet_version=$(env -u DOTNET_ROOT dotnet --version)
+          echo "dotnet --version (without DOTNET_ROOT): $dotnet_version"
+          if [[ "$dotnet_version" != 11.* ]]; then
+            echo "error: expected .NET 11.x SDK without DOTNET_ROOT, got $dotnet_version" >&2
+            exit 1
+          fi
+          dotnet --info
+
+      - name: Setup pinned CI tools
+        uses: ./.github/actions/setup-ci-tools
+        with:
+          protoc: 'true'
+          vulkan-tools: 'true'
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: csharp-gate
+
+      - *fetch-cargo
+
+      - name: Cache NuGet packages for solution
+        id: nuget-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.nuget/packages
+          key: nuget-solution-${{ runner.os }}-${{ hashFiles('global.json', 'policy/**/packages.lock.json') }}
+
+      - name: Populate NuGet cache for solution
+        if: steps.nuget-cache.outputs.cache-hit != 'true'
+        shell: bash
+        env:
+          DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+          DOTNET_NOLOGO: '1'
+          DOTNET_CLI_WORKLOAD_UPDATE_NOTIFY_DISABLE: '1'
+          MSBUILDDISABLENODEREUSE: '1'
+          DOTNET_CLI_USE_MSBUILD_SERVER: '0'
+        run: |
+          set -euo pipefail
+          source scripts/policy-host.sh
+          policy_host_drop_nuget_feeds
+          dotnet restore policy/Koke.Policy.slnx \
+            --configfile policy/nuget.config \
+            --locked-mode --disable-build-servers \
+            -p:NuGetAudit=false
+          find policy -maxdepth 2 -name obj -exec rm -rf {} +
+
+      - name: Run C# policy quality gate
+        shell: bash
+        env:
+          # Concurrent policy compilations share the tests' wall-clock budget.
+          DOTNET_PROCESSOR_COUNT: '2'
+          RUST_TEST_THREADS: '2'
+          KOKEWM_CAPPED: none
+        run: |
+          set -euo pipefail
+          env --default-signal=HUP scripts/check-cs.sh
+
+  session-build:
+    name: Session build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - *native-dependencies
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@1.98.1
+
+      - name: Cache Rust artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: session-build
+
+      - *fetch-cargo
+
+      - name: Build session binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --offline --profile session -p kokewm -p kokectl
+
+      - name: Smoke check built binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./target/session/kokewm --version
+          ./target/session/kokectl --help >/dev/null

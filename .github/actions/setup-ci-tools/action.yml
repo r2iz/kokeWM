@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Installs and caches pinned Linux x86_64 CI tools (protoc, shellcheck, and
+# LunarG Vulkan SDK shader tools) for kokeWM's non-GPU workflows on ubuntu-24.04.
+
+name: Setup CI Tools
+description: Install and cache pinned protoc, shellcheck, and Vulkan shader tools on Linux x86_64.
+
+inputs:
+  protoc:
+    description: Install pinned protoc 36.2 (bin/protoc and include/).
+    required: false
+    default: 'false'
+  shellcheck:
+    description: Install pinned shellcheck 0.12.0.
+    required: false
+    default: 'false'
+  vulkan-tools:
+    description: Install pinned LunarG Vulkan SDK 1.4.363.0 shader tools (glslc and SPIRV-Tools).
+    required: false
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Cache protoc 36.2
+      if: inputs.protoc == 'true'
+      id: cache-protoc
+      uses: actions/cache@v6
+      with:
+        path: ~/.local/koke-ci-tools/protoc-36.2
+        key: koke-protoc-linux-x64-36.2-${{ hashFiles('.github/actions/setup-ci-tools/action.yml') }}
+
+    - name: Install protoc 36.2
+      if: inputs.protoc == 'true' && steps.cache-protoc.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+
+        archive="$tmp/protoc-36.2-linux-x86_64.zip"
+        url='https://github.com/protocolbuffers/protobuf/releases/download/v36.2/protoc-36.2-linux-x86_64.zip'
+        sha='121f6c7afe1d4d0e3ea6aab9432038599250134cbf4474cb1167d2c7decd4278'
+        install_dir="${HOME}/.local/koke-ci-tools/protoc-36.2"
+
+        curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "$archive" "$url"
+        printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -
+
+        mkdir -p "$tmp/extract"
+        unzip -q -o "$archive" 'bin/protoc' 'include/*' -d "$tmp/extract"
+        chmod +x "$tmp/extract/bin/protoc"
+
+        rm -rf "$install_dir"
+        mkdir -p "$(dirname "$install_dir")"
+        mv "$tmp/extract" "$install_dir"
+
+    - name: Add protoc 36.2 to PATH and verify
+      if: inputs.protoc == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        bin_dir="${HOME}/.local/koke-ci-tools/protoc-36.2/bin"
+        printf '%s\n' "$bin_dir" >> "$GITHUB_PATH"
+        "$bin_dir/protoc" --version
+
+    - name: Cache shellcheck 0.12.0
+      if: inputs.shellcheck == 'true'
+      id: cache-shellcheck
+      uses: actions/cache@v6
+      with:
+        path: ~/.local/koke-ci-tools/shellcheck-0.12.0
+        key: koke-shellcheck-linux-x64-0.12.0-${{ hashFiles('.github/actions/setup-ci-tools/action.yml') }}
+
+    - name: Install shellcheck 0.12.0
+      if: inputs.shellcheck == 'true' && steps.cache-shellcheck.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+
+        archive="$tmp/shellcheck-v0.12.0.linux.x86_64.tar.xz"
+        url='https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz'
+        sha='28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754'
+        install_dir="${HOME}/.local/koke-ci-tools/shellcheck-0.12.0"
+
+        curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "$archive" "$url"
+        printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -
+
+        mkdir -p "$tmp/extract/bin"
+        tar -xJf "$archive" -C "$tmp/extract/bin" --strip-components=1 'shellcheck-v0.12.0/shellcheck'
+        chmod +x "$tmp/extract/bin/shellcheck"
+
+        rm -rf "$install_dir"
+        mkdir -p "$(dirname "$install_dir")"
+        mv "$tmp/extract" "$install_dir"
+
+    - name: Add shellcheck 0.12.0 to PATH and verify
+      if: inputs.shellcheck == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        bin_dir="${HOME}/.local/koke-ci-tools/shellcheck-0.12.0/bin"
+        printf '%s\n' "$bin_dir" >> "$GITHUB_PATH"
+        "$bin_dir/shellcheck" --version
+
+    - name: Cache Vulkan shader tools 1.4.363.0
+      if: inputs.vulkan-tools == 'true'
+      id: cache-vulkan-tools
+      uses: actions/cache@v6
+      with:
+        path: ~/.local/koke-ci-tools/vulkan-tools-1.4.363.0
+        key: koke-vulkan-tools-linux-x64-1.4.363.0-${{ hashFiles('.github/actions/setup-ci-tools/action.yml') }}
+
+    - name: Install Vulkan shader tools 1.4.363.0
+      if: inputs.vulkan-tools == 'true' && steps.cache-vulkan-tools.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        tmp="$(mktemp -d)"
+        trap 'rm -rf "$tmp"' EXIT
+
+        archive="$tmp/vulkansdk-linux-x86_64-1.4.363.0.tar.xz"
+        url='https://sdk.lunarg.com/sdk/download/1.4.363.0/linux/vulkansdk-linux-x86_64-1.4.363.0.tar.xz'
+        sha='197962f5cbf80baf2775a03336a01cee7c8745686c65aaa70d3f751ade4d7e43'
+        install_dir="${HOME}/.local/koke-ci-tools/vulkan-tools-1.4.363.0"
+
+        curl -fsSL --retry 3 --retry-delay 2 --retry-all-errors -o "$archive" "$url"
+        printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -
+
+        mkdir -p "$tmp/extract/bin"
+        tar -xJf "$archive" -C "$tmp/extract/bin" --strip-components=3 \
+          '1.4.363.0/x86_64/bin/glslc' \
+          '1.4.363.0/x86_64/bin/spirv-val' \
+          '1.4.363.0/x86_64/bin/spirv-opt' \
+          '1.4.363.0/x86_64/bin/spirv-as' \
+          '1.4.363.0/x86_64/bin/spirv-dis'
+        chmod +x \
+          "$tmp/extract/bin/glslc" \
+          "$tmp/extract/bin/spirv-val" \
+          "$tmp/extract/bin/spirv-opt" \
+          "$tmp/extract/bin/spirv-as" \
+          "$tmp/extract/bin/spirv-dis"
+
+        rm -rf "$install_dir"
+        mkdir -p "$(dirname "$install_dir")"
+        mv "$tmp/extract" "$install_dir"
+
+    - name: Add Vulkan shader tools 1.4.363.0 to PATH and verify
+      if: inputs.vulkan-tools == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        bin_dir="${HOME}/.local/koke-ci-tools/vulkan-tools-1.4.363.0/bin"
+        printf '%s\n' "$bin_dir" >> "$GITHUB_PATH"
+        for tool in glslc spirv-val spirv-opt spirv-as spirv-dis; do
+          "$bin_dir/$tool" --version
+        done

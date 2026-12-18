@@ -68,4 +68,19 @@ Desktop portal ─── D-Bus ───────┤
 
 ## テスト
 
-バックエンドやポリシーとのやりとりは [`testkit`](../crates/kokewm-core/src/testkit/mod.rs) で再現できる。実際のクライアントを接続するテストは [`kokewm/tests/e2e`](../crates/kokewm/tests/e2e/) にある。GPU を使わないチェックは [`scripts/check.sh`](../scripts/check.sh)、GPU テストと E2E は [`scripts/check-gpu.sh`](../scripts/check-gpu.sh) で実行する。
+バックエンドやポリシーとのやりとりは [`testkit`](../crates/kokewm-core/src/testkit/mod.rs) で再現できる。実際のクライアントを接続するテストは [`kokewm/tests/e2e`](../crates/kokewm/tests/e2e/) にある。
+
+文字描画のテストでは[同梱フォント](../crates/koke-text/tests/fonts/README.md)を使う。同じ太さの候補が複数あるときにファイルシステムの列挙順で字形が変わらないよう、`FontLibrary::from_dirs` は指定されたディレクトリの順に、各ディレクトリ内ではファイルパス順にフォントを登録する。通常のセッションでのシステムフォントの読み込みは fontconfig の設定に従う。
+
+[GitHub Actions の CI](../.github/workflows/ci.yml) はプルリクエスト、`main` への push、手動実行で起動する。Ubuntu 24.04 上で次の 4 ジョブを並列に実行する。
+
+| ジョブ | 検証内容 |
+|---|---|
+| Static checks | ライセンス表示、禁止パターン、Rust の書式、シェルスクリプト、同梱パッチ |
+| Rust gate | [`scripts/check.sh`](../scripts/check.sh) でワークスペースのテスト、E2E ハーネスの単体テスト、Clippy、依存関係の検査などを実行 |
+| C# gate | [`scripts/check-cs.sh`](../scripts/check-cs.sh) で生成コードの照合、ポリシーのビルドとテスト、Rust との結合テスト、インストール先を再現した環境での動作確認 |
+| Session build | `session` プロファイルでビルドし、ディスプレイを使わずに `kokewm --version` と `kokectl --help` を実行 |
+
+各ジョブは必要な依存パッケージをロックファイルに従って事前に取得し、既存のチェックをオフラインで実行する。Rust 側のライセンス検査にも C# ランチャーの NuGet パッケージが必要になる。生成コードとシェーダーのバイト列を再現するため、[`setup-ci-tools`](../.github/actions/setup-ci-tools/action.yml) で `protoc` と Vulkan SDK のバージョンを固定している。
+
+GPU を使うテストと実際のセッションを起動する E2E は、GPU のある環境で [`scripts/check-gpu.sh`](../scripts/check-gpu.sh) を別途実行する。

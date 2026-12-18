@@ -79,7 +79,7 @@ impl FontLibrary {
         Self::new(Sources::System, locale)
     }
 
-    /// The fonts of `dirs` only, with the default families, for `locale`.
+    /// The fonts of `dirs` only, in directory order then file path order, for `locale`.
     pub fn from_dirs(dirs: impl IntoIterator<Item = PathBuf>, locale: &str) -> Self {
         Self::new(Sources::Dirs(dirs.into_iter().collect()), locale)
     }
@@ -124,7 +124,26 @@ impl FontLibrary {
         let mut db = fontdb::Database::new();
         match &self.sources {
             Sources::System => db.load_system_fonts(),
-            Sources::Dirs(dirs) => dirs.iter().for_each(|dir| db.load_fonts_dir(dir)),
+            Sources::Dirs(dirs) => {
+                for dir in dirs {
+                    // Equally close fallback faces are tried in registration order.
+                    let mut scanned = fontdb::Database::new();
+                    scanned.load_fonts_dir(dir);
+                    let mut faces: Vec<_> = scanned.faces().collect();
+                    faces.sort_by_key(|&face| {
+                        let path = match &face.source {
+                            fontdb::Source::File(path) | fontdb::Source::SharedFile(path, _) => {
+                                Some(path)
+                            }
+                            fontdb::Source::Binary(_) => None,
+                        };
+                        (path, face.index)
+                    });
+                    for face in faces {
+                        db.push_face_info(face.clone());
+                    }
+                }
+            }
         }
         db.set_sans_serif_family(self.families.sans_serif.clone());
         db.set_serif_family(self.families.serif.clone());
@@ -197,6 +216,19 @@ impl Fallback for KokeFallback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_fonts_break_fallback_ties_in_file_order() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fonts");
+        let fonts = FontLibrary::from_dirs([dir], "ja-JP").load();
+        let faces: Vec<_> = fonts
+            .db()
+            .faces()
+            .filter(|face| face.post_script_name.starts_with("NotoSansCJK"))
+            .map(|face| face.post_script_name.as_str())
+            .collect();
+        assert_eq!(faces, ["NotoSansCJKjp-Regular", "NotoSansCJKsc-Regular"]);
+    }
 
     #[test]
     fn posix_locales_become_bcp47_tags() {
