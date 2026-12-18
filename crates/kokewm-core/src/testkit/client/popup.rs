@@ -514,8 +514,7 @@ impl Events {
         }
     }
 
-    /// The toplevel, popup, lock, layer or input method's popup surface whose surface
-    /// `surface` is.
+    /// The client surface that received an event, including a subsurface.
     pub(super) fn surface_of(&self, surface: &WlSurface) -> Option<ClientSurface> {
         self.toplevel_of(surface)
             .map(ClientSurface::Toplevel)
@@ -527,6 +526,12 @@ impl Events {
             })
             .or_else(|| self.lock.surface_of(surface).map(ClientSurface::Lock))
             .or_else(|| self.layers.surface_of(surface).map(ClientSurface::Layer))
+            .or_else(|| {
+                self.subsurfaces
+                    .iter()
+                    .position(|sub| sub.surface == *surface)
+                    .map(|i| ClientSurface::Subsurface(super::ClientSubsurface(i)))
+            })
             .or_else(|| {
                 self.input_methods
                     .popup_of(surface)
