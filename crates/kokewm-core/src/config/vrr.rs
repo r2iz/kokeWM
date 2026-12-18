@@ -3,9 +3,9 @@
 //! an output's on-demand VRR on or off (`[[vrr.rule]]`), and the longest a moving cursor waits
 //! for a flip while VRR runs.
 
-use std::ops::RangeInclusive;
 use std::time::Duration;
 
+use garde::Validate;
 use koke_timing::{
     DEFAULT_ACTIVE_WINDOW, DEFAULT_BOUNDARY_BAND_MHZ, DEFAULT_ENTER_HYSTERESIS_FRAMES,
     DEFAULT_ENTER_UNSTABLE_FRAMES, DEFAULT_EXIT_MARGIN_MHZ, DEFAULT_EXIT_STABLE_FRAMES,
@@ -13,11 +13,15 @@ use koke_timing::{
     DEFAULT_MIN_DWELL, DEFAULT_SWING_THRESHOLD,
 };
 
-use super::read::{self, Section};
+use serde::Deserialize;
+
+use super::{Problem, validate_section};
 
 /// Policy for immediate (async) page flips while VRR is active on an output that
 /// opts into tearing.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(field_identifier, rename_all = "kebab-case")]
 pub(crate) enum VrrImmediatePolicy {
     /// Preserve synchronized presentation inside the VRR range and allow immediate
     /// flips only when measured producer cadence exceeds the VRR ceiling.
@@ -98,7 +102,9 @@ pub(crate) struct VrrConfig {
 }
 
 /// What a `[[vrr.rule]]` asks of the VRR of a window's output while it has the focus.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(field_identifier, rename_all = "lowercase")]
 pub(crate) enum RuleVrr {
     /// `vrr = "on"`: VRR while it is shown there.
     On,
@@ -157,9 +163,6 @@ impl VrrRule {
 }
 
 impl VrrConfig {
-    /// The cursor's longest waits `cursor_max_interval_ms` takes, in milliseconds.
-    const CURSOR_INTERVAL_MS: RangeInclusive<u64> = 1..=1000;
-
     /// What the first rule for a window of `app_id` and `title` asks, if one is.
     pub(crate) fn rule_for(&self, app_id: &str, title: &str) -> Option<RuleVrr> {
         self.rules
@@ -167,123 +170,254 @@ impl VrrConfig {
             .find(|rule| rule.matches(app_id, title))
             .map(|rule| rule.vrr)
     }
+}
 
-    pub(super) fn read(s: &mut Section<'_>) -> Self {
+/// Variable refresh rate policy and pacing defaults for outputs that opt in.
+#[derive(Default, Deserialize, Validate)]
+#[cfg_attr(test, derive(schemars::JsonSchema), schemars(rename = "VrrSettings"))]
+#[serde(deny_unknown_fields)]
+pub(super) struct Settings {
+    /// Focus rules, in order. The first matching rule wins.
+    #[serde(default)]
+    #[garde(dive)]
+    #[serde(deserialize_with = "super::wire::tables")]
+    rule: Vec<VrrRuleSettings>,
+    /// Maximum wait for a cursor-only flip in milliseconds. Defaults to the VRR range limit.
+    #[garde(range(min = 1, max = 1000))]
+    cursor_max_interval_ms: Option<u64>,
+    /// When to allow immediate flips on outputs that permit tearing.
+    #[serde(default)]
+    #[garde(skip)]
+    #[cfg_attr(test, schemars(extend("default" = "above-ceiling")))]
+    immediate: VrrImmediatePolicy,
+    /// Limiter headroom below the maximum refresh rate in Hz.
+    #[garde(range(min = 0.0, max = 60.0), custom(reject_nan))]
+    limiter_headroom_hz: Option<f64>,
+    /// Limiter boundary hysteresis in microseconds.
+    #[garde(range(max = 50_000))]
+    limiter_hysteresis_us: Option<u64>,
+    /// Maximum software low-framerate compensation repeats per fresh frame.
+    #[garde(range(min = 1, max = 4))]
+    lfc_max_repeats: Option<u8>,
+    /// How long a fresh frame may be repeated in milliseconds.
+    #[garde(range(min = 50, max = 1000))]
+    lfc_active_window_ms: Option<u64>,
+    /// Consecutive intervals below the minimum refresh rate before starting repeats.
+    #[garde(range(min = 1, max = 10))]
+    lfc_enter_frames: Option<u8>,
+    /// Margin above the minimum refresh rate to stop repeats in Hz.
+    #[garde(range(min = 0.0, max = 20.0), custom(reject_nan))]
+    lfc_exit_margin_hz: Option<f64>,
+    /// Guard against duplicating repeats performed by the driver.
+    #[garde(skip)]
+    lfc_driver_guard: Option<bool>,
+    /// Frame interval swing that counts as unstable in microseconds.
+    #[garde(range(min = 500, max = 50_000))]
+    stability_swing_threshold_us: Option<u64>,
+    /// Consecutive unstable intervals before engaging flicker mitigation.
+    #[garde(range(min = 1, max = 20))]
+    stability_enter_frames: Option<u8>,
+    /// Consecutive stable intervals after the minimum dwell before releasing mitigation.
+    #[garde(range(min = 1, max = 60))]
+    stability_exit_frames: Option<u8>,
+    /// Minimum dwell in flicker mitigation in milliseconds.
+    #[garde(range(min = 50, max = 10_000))]
+    stability_min_dwell_ms: Option<u64>,
+    /// Maximum reduction in frame interval per frame in clamp mode, in microseconds.
+    #[garde(range(min = 100, max = 20_000))]
+    stability_max_slew_us: Option<u64>,
+    /// Band around the minimum refresh rate that counts as boundary oscillation in Hz.
+    #[garde(range(min = 0.0, max = 20.0), custom(reject_nan))]
+    stability_boundary_band_hz: Option<f64>,
+}
+
+#[derive(Deserialize, Validate)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+// Forbid the absence of both matchers so diagnostics point to the rule itself.
+#[cfg_attr(test, schemars(extend("not" = {"properties": {"app_id": false, "title": false}})))]
+#[serde(deny_unknown_fields)]
+#[garde(custom(VrrRuleSettings::require_pattern))]
+struct VrrRuleSettings {
+    /// Match the entire app ID. An asterisk matches any sequence of characters.
+    #[garde(length(min = 1), custom(reject_nul))]
+    #[cfg_attr(test, schemars(extend("pattern" = r"^[^\u0000]+$")))]
+    app_id: Option<String>,
+    /// Match the entire window title. An asterisk matches any sequence of characters.
+    #[garde(length(min = 1), custom(reject_nul))]
+    #[cfg_attr(test, schemars(extend("pattern" = r"^[^\u0000]+$")))]
+    title: Option<String>,
+    /// Enable or disable VRR while a matching window has focus.
+    #[garde(skip)]
+    vrr: RuleVrr,
+}
+
+impl VrrRuleSettings {
+    fn require_pattern(&self, _: &()) -> garde::Result {
+        if self.app_id.is_none() && self.title.is_none() {
+            return Err(garde::Error::new(
+                "a rule needs app_id or title (it would be for every window)",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn reject_nul(pattern: &Option<String>, _: &()) -> garde::Result {
+    if pattern.as_ref().is_some_and(|s| s.contains('\0')) {
+        return Err(garde::Error::new("a NUL character cannot be used"));
+    }
+    Ok(())
+}
+
+// NaN compares neither above nor below garde's range bounds.
+fn reject_nan(value: &Option<f64>, _: &()) -> garde::Result {
+    if value.is_some_and(f64::is_nan) {
+        return Err(garde::Error::new("expected a finite number"));
+    }
+    Ok(())
+}
+
+fn millihertz(hz: f64) -> u32 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "validated finite non-negative Hz within 0..=60"
+    )]
+    let mhz = (hz * 1000.0).round() as u32;
+    mhz
+}
+
+impl Settings {
+    pub(super) fn into_config(self, problems: &mut Vec<Problem>) -> VrrConfig {
+        if !validate_section("vrr", &self, problems) {
+            return VrrConfig::default();
+        }
         let d = VrrPacingTuning::default();
-        let hz_mhz = |range: RangeInclusive<f64>| {
-            move |value: &toml::Value| {
-                let hz = read::number(range.clone())(value)?;
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "validated finite non-negative Hz within 0..=60"
-                )]
-                let mhz = (hz * 1000.0).round() as u32;
-                Ok(mhz)
-            }
-        };
         let pacing = VrrPacingTuning {
-            limiter_headroom_mhz: s
-                .get("limiter_headroom_hz", hz_mhz(0.0..=60.0))
-                .unwrap_or(d.limiter_headroom_mhz),
-            limiter_hysteresis: s
-                .get("limiter_hysteresis_us", read::integer(0..=50_000))
-                .map(Duration::from_micros)
-                .unwrap_or(d.limiter_hysteresis),
-            lfc_max_repeats: s
-                .get("lfc_max_repeats", read::integer::<u8>(1..=4))
-                .unwrap_or(d.lfc_max_repeats),
-            lfc_active_window: s
-                .get("lfc_active_window_ms", read::integer::<u64>(50..=1_000))
-                .map(Duration::from_millis)
-                .unwrap_or(d.lfc_active_window),
-            lfc_enter_frames: s
-                .get("lfc_enter_frames", read::integer::<u8>(1..=10))
-                .unwrap_or(d.lfc_enter_frames),
-            lfc_exit_margin_mhz: s
-                .get("lfc_exit_margin_hz", hz_mhz(0.0..=20.0))
-                .unwrap_or(d.lfc_exit_margin_mhz),
-            lfc_driver_guard: s
-                .get("lfc_driver_guard", read::boolean)
-                .unwrap_or(d.lfc_driver_guard),
-            stability_swing_threshold: s
-                .get(
-                    "stability_swing_threshold_us",
-                    read::integer::<u64>(500..=50_000),
-                )
-                .map(Duration::from_micros)
-                .unwrap_or(d.stability_swing_threshold),
-            stability_enter_frames: s
-                .get("stability_enter_frames", read::integer::<u8>(1..=20))
+            limiter_headroom_mhz: self
+                .limiter_headroom_hz
+                .map_or(d.limiter_headroom_mhz, millihertz),
+            limiter_hysteresis: self
+                .limiter_hysteresis_us
+                .map_or(d.limiter_hysteresis, Duration::from_micros),
+            lfc_max_repeats: self.lfc_max_repeats.unwrap_or(d.lfc_max_repeats),
+            lfc_active_window: self
+                .lfc_active_window_ms
+                .map_or(d.lfc_active_window, Duration::from_millis),
+            lfc_enter_frames: self.lfc_enter_frames.unwrap_or(d.lfc_enter_frames),
+            lfc_exit_margin_mhz: self
+                .lfc_exit_margin_hz
+                .map_or(d.lfc_exit_margin_mhz, millihertz),
+            lfc_driver_guard: self.lfc_driver_guard.unwrap_or(d.lfc_driver_guard),
+            stability_swing_threshold: self
+                .stability_swing_threshold_us
+                .map_or(d.stability_swing_threshold, Duration::from_micros),
+            stability_enter_frames: self
+                .stability_enter_frames
                 .unwrap_or(d.stability_enter_frames),
-            stability_exit_frames: s
-                .get("stability_exit_frames", read::integer::<u8>(1..=60))
+            stability_exit_frames: self
+                .stability_exit_frames
                 .unwrap_or(d.stability_exit_frames),
-            stability_min_dwell: s
-                .get("stability_min_dwell_ms", read::integer::<u64>(50..=10_000))
-                .map(Duration::from_millis)
-                .unwrap_or(d.stability_min_dwell),
-            stability_max_slew: s
-                .get("stability_max_slew_us", read::integer::<u64>(100..=20_000))
-                .map(Duration::from_micros)
-                .unwrap_or(d.stability_max_slew),
-            stability_boundary_band_mhz: s
-                .get("stability_boundary_band_hz", hz_mhz(0.0..=20.0))
-                .unwrap_or(d.stability_boundary_band_mhz),
+            stability_min_dwell: self
+                .stability_min_dwell_ms
+                .map_or(d.stability_min_dwell, Duration::from_millis),
+            stability_max_slew: self
+                .stability_max_slew_us
+                .map_or(d.stability_max_slew, Duration::from_micros),
+            stability_boundary_band_mhz: self
+                .stability_boundary_band_hz
+                .map_or(d.stability_boundary_band_mhz, millihertz),
         };
-        Self {
-            rules: s
-                .tables("rule", VrrRule::read)
+        VrrConfig {
+            rules: self
+                .rule
                 .into_iter()
-                .flatten()
+                .map(|rule| VrrRule {
+                    app_id: rule.app_id.map(NamePattern::new),
+                    title: rule.title.map(NamePattern::new),
+                    vrr: rule.vrr,
+                })
                 .collect(),
-            cursor_max_interval: s
-                .get(
-                    "cursor_max_interval_ms",
-                    read::integer(Self::CURSOR_INTERVAL_MS),
-                )
-                .map(Duration::from_millis),
-            immediate: s
-                .get(
-                    "immediate",
-                    read::word(&[
-                        ("above-ceiling", VrrImmediatePolicy::AboveCeiling),
-                        ("always", VrrImmediatePolicy::Always),
-                        ("never", VrrImmediatePolicy::Never),
-                    ]),
-                )
-                .unwrap_or_default(),
+            cursor_max_interval: self.cursor_max_interval_ms.map(Duration::from_millis),
+            immediate: self.immediate,
             pacing,
         }
     }
 }
 
-impl VrrRule {
-    /// One `[[vrr.rule]]`; `None` without a usable `vrr`, or without `app_id` and `title`.
-    fn read(s: &mut Section<'_>) -> Option<Self> {
-        let pattern = |value: &toml::Value| {
-            let text = read::text(value)?;
-            if text.is_empty() {
-                Err("the pattern is empty".to_owned())
-            } else {
-                Ok(NamePattern::new(text))
-            }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_rule_matcher_stays_a_single_problem_alongside_serde_errors() {
+        use super::super::{ConfigError, parse};
+
+        let Err(ConfigError::Invalid(problems)) = parse(
+            r#"
+            [[vrr.rule]]
+            vrr = "on"
+            [[vrr.rule]]
+            app_id = "mpv"
+            vrr = "invalid"
+            "#,
+        ) else {
+            panic!("expected invalid VRR rules");
         };
-        let app_id = s.get("app_id", pattern);
-        let title = s.get("title", pattern);
-        if !s.has("app_id") && !s.has("title") {
-            s.problem("a rule needs app_id or title (it would be for every window)");
-        }
-        if !s.has("vrr") {
-            s.problem_at("vrr", "missing");
-        }
-        let vrr = s.get(
-            "vrr",
-            read::word(&[("on", RuleVrr::On), ("off", RuleVrr::Off)]),
-        )?;
-        if app_id.is_none() && title.is_none() {
-            return None;
-        }
-        Some(Self { app_id, title, vrr })
+        assert_eq!(
+            problems.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(),
+            ["vrr.rule[0]", "vrr.rule[1].vrr"]
+        );
+    }
+
+    #[test]
+    fn rule_and_pacing_problems_keep_their_paths() {
+        let settings: Settings = toml::from_str(
+            r#"
+            limiter_headroom_hz = nan
+            stability_boundary_band_hz = -inf
+            lfc_max_repeats = 5
+            [[rule]]
+            title = "a\u0000b"
+            app_id = ""
+            vrr = "off"
+            [[rule]]
+            vrr = "on"
+            "#,
+        )
+        .unwrap();
+        let mut problems = Vec::new();
+        assert_eq!(settings.into_config(&mut problems), VrrConfig::default());
+        let mut paths: Vec<_> = problems.iter().map(|p| p.path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                "vrr.lfc_max_repeats",
+                "vrr.limiter_headroom_hz",
+                "vrr.rule[0].app_id",
+                "vrr.rule[0].title",
+                "vrr.rule[1]",
+                "vrr.stability_boundary_band_hz",
+            ]
+        );
+    }
+
+    #[test]
+    fn pacing_converts_units_and_keeps_unspecified_defaults() {
+        let settings: Settings = toml::from_str(
+            "lfc_exit_margin_hz = 1.2346\nstability_boundary_band_hz = 20\nstability_max_slew_us = 100",
+        ).unwrap();
+        let mut problems = Vec::new();
+        assert_eq!(
+            settings.into_config(&mut problems).pacing,
+            VrrPacingTuning {
+                lfc_exit_margin_mhz: 1235,
+                stability_boundary_band_mhz: 20_000,
+                stability_max_slew: Duration::from_micros(100),
+                ..VrrPacingTuning::default()
+            }
+        );
+        assert!(problems.is_empty());
     }
 }

@@ -3,6 +3,8 @@
 //! (m3-plan 3 の 35, K2), before it reads and watches the configuration: an installed
 //! kokeWM's skel (`<data>/skel`), recorded in the state directory's `defaults/`.
 
+mod schemas;
+
 use super::dirs::Dirs;
 use crate::config::CONFIG_FILE;
 use crate::defaults::{Manifest, Outcome, Skel, materialize};
@@ -58,19 +60,26 @@ pub(crate) fn copy_defaults(dirs: &Dirs, modules: &[&str]) {
             Err(error) => tracing::warn!(module, %error, "a default is not copied"),
         }
     }
+    if modules.contains(&CONFIG_FILE) {
+        schemas::install(config);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
 
     use tracing::Level;
 
     use super::{AT_START, copy_defaults};
+    use crate::app::config::ConfigCheck;
     use crate::app::dirs::{Dirs, InstallLayout};
     use crate::app::policy_host::SOURCE_DIR;
+    use crate::app::profiles::{Profiles, file};
     use crate::config::{CONFIG_FILE, Config, load};
+    use crate::output::configure::DesiredOutputs;
     use crate::testkit::log_capture::capture;
 
     /// The repository's `data/`, laid out as an installed kokeWM's data directory.
@@ -128,6 +137,108 @@ mod tests {
             "{log:?}"
         );
         assert!(!config.join(CONFIG_FILE).exists());
+    }
+
+    fn assert_local_schema(config: &Path, name: &str) {
+        let relative = format!("./schemas/{name}.schema.json");
+        let toml = fs::read_to_string(config.join(format!("{name}.toml"))).unwrap();
+        assert!(toml.starts_with(&format!("#:schema {relative}\n\n")));
+        assert_eq!(
+            fs::read(config.join(&relative)).unwrap(),
+            fs::read(repository_data().join(relative)).unwrap()
+        );
+    }
+
+    #[test]
+    fn the_first_configuration_and_saved_outputs_use_local_schemas() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path(), Some(repository_data()), true);
+        let config = dirs.config.as_ref().unwrap();
+        copy_defaults(&dirs, AT_START);
+        assert_local_schema(config, "config");
+
+        assert!(file::write_first(config, &[], &DesiredOutputs::default()).unwrap());
+        assert_local_schema(config, "outputs");
+        file::save(config, &Profiles::default()).unwrap();
+        assert_local_schema(config, "outputs");
+    }
+
+    #[test]
+    fn only_session_start_adds_schemas_beside_existing_configuration() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path(), Some(repository_data()), true);
+        let config = dirs.config.as_ref().unwrap();
+        fs::create_dir_all(config).unwrap();
+        for name in [CONFIG_FILE, file::FILE_NAME] {
+            fs::write(config.join(name), "# mine\n").unwrap();
+        }
+        let check = ConfigCheck::new(Some(config.clone()));
+        assert_eq!(check.run(&mut Vec::new(), &mut Vec::new()), 0);
+        assert!(!config.join("schemas").exists());
+        assert!(!dirs.state.as_ref().unwrap().exists());
+
+        copy_defaults(&dirs, AT_START);
+        for name in ["config", "outputs"] {
+            assert_eq!(
+                fs::read_to_string(config.join(format!("{name}.toml"))).unwrap(),
+                "# mine\n"
+            );
+            let path = format!("schemas/{name}.schema.json");
+            assert_eq!(
+                fs::read(config.join(&path)).unwrap(),
+                fs::read(repository_data().join(path)).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn schemas_follow_the_config_directory_and_its_ancestors() {
+        let root = tempfile::tempdir().unwrap();
+        let home = root.path().join("home");
+        let actual = root.path().join("var/home");
+        let dotfiles = root.path().join("dotfiles");
+        fs::create_dir_all(actual.join("config")).unwrap();
+        fs::create_dir(&dotfiles).unwrap();
+        symlink(&actual, &home).unwrap();
+        symlink(&dotfiles, actual.join("config/kokewm")).unwrap();
+
+        let dirs = dirs(&home, Some(repository_data()), true);
+        copy_defaults(&dirs, AT_START);
+        assert_local_schema(&dotfiles, "config");
+        assert!(dotfiles.join("schemas/outputs.schema.json").is_file());
+    }
+
+    #[test]
+    fn schema_delivery_preserves_user_files_and_links_under_config() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = dirs(root.path(), Some(repository_data()), true);
+        let config = dirs.config.as_ref().unwrap();
+        let schemas = config.join("schemas");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(config).unwrap();
+        fs::create_dir(&outside).unwrap();
+        symlink(&outside, &schemas).unwrap();
+        let ((), log) = capture(|| copy_defaults(&dirs, AT_START));
+        assert!(log.at_or_above(Level::WARN).is_empty(), "{log:?}");
+        assert!(schemas.is_symlink());
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+
+        fs::remove_file(&schemas).unwrap();
+        fs::create_dir(&schemas).unwrap();
+        let link = schemas.join("config.schema.json");
+        let outputs = schemas.join("outputs.schema.json");
+        symlink(outside.join("missing"), &link).unwrap();
+        copy_defaults(&dirs, AT_START);
+        assert!(link.is_symlink());
+        assert!(!outside.join("missing").exists());
+        assert!(outputs.is_file());
+
+        fs::remove_file(&link).unwrap();
+        fs::remove_file(&outputs).unwrap();
+        fs::write(&outputs, "mine").unwrap();
+        copy_defaults(&dirs, AT_START);
+        assert_local_schema(config, "config");
+        assert_eq!(fs::read_to_string(outputs).unwrap(), "mine");
     }
 
     /// H5: a session whose policy host builds the source copies the skel's `policy/` (the

@@ -14,6 +14,7 @@ use std::io::{self, Write};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 
+use garde::Validate;
 use koke_color::Nits;
 use koke_geom::{GlobalLogical, Point, Scale120, ScaleError, Transform};
 use koke_timing::FlickerPolicyMode;
@@ -32,6 +33,14 @@ const LINK_LIMIT: usize = 40;
 
 /// How far from the origin a position may be, in logical pixels.
 const POSITION_LIMIT: i32 = 1_000_000;
+
+const FPS_RANGE: RangeInclusive<f64> = 1.0..=1000.0;
+const HEADROOM_RANGE: RangeInclusive<f64> = 0.0..=60.0;
+
+/// The editor checks the shape of a mode. Only `mode` checks the numeric limits.
+#[cfg(test)]
+const MODE_PATTERN: &str =
+    r"^\+?0*[1-9][0-9]*x\+?0*[1-9][0-9]*(@\+?([0-9]+(\.[0-9]*)?|\.[0-9]+)([eE][+-]?[0-9]+)?)?$";
 
 /// The names of the transforms, as sway and kanshi spell them.
 const TRANSFORMS: [(&str, Transform); 8] = [
@@ -53,6 +62,15 @@ pub(crate) enum ProfilesError {
     /// Not TOML, an unknown key, a value of the wrong type or a missing `match`.
     #[error("outputs.toml: {0}")]
     Syntax(#[from] toml::de::Error),
+    /// The original TOML error followed by all affected paths in the schema.
+    #[error("outputs.toml: {source}\n{details}")]
+    SyntaxWithDetails {
+        source: toml::de::Error,
+        details: String,
+    },
+    /// Invalid settings in file order, each with its one-based output number.
+    #[error("{}", .0.join("\n"))]
+    Validation(Vec<String>),
     /// The `[[output]]` at `index` (from 0) has a value out of its range.
     #[error("outputs.toml, [[output]] {}: {problem}", .index + 1)]
     Entry { index: usize, problem: EntryProblem },
@@ -68,6 +86,8 @@ pub(crate) enum EntryProblem {
     EmptyMatch,
     #[error("mode {0:?} is not WIDTHxHEIGHT or WIDTHxHEIGHT@HZ")]
     Mode(String),
+    #[error("hdr_mode {0:?} is not WIDTHxHEIGHT or WIDTHxHEIGHT@HZ")]
+    HdrMode(String),
     #[error(transparent)]
     Scale(ScaleError),
     #[error("position {0:?} is more than {POSITION_LIMIT} pixels from the origin")]
@@ -108,53 +128,169 @@ pub(crate) enum EntryProblem {
     Min(f64),
 }
 
+/// Monitor profiles for kokeWM.
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
-struct Document {
+pub(crate) struct Document {
+    /// One profile per monitor.
     #[serde(default)]
     output: Vec<Entry>,
 }
 
-#[derive(Deserialize)]
+/// Settings for outputs matching the given monitor identity.
+#[derive(Deserialize, Validate)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
+#[garde(allow_unvalidated)]
 struct Entry {
-    #[serde(rename = "match")]
-    matcher: Match,
+    /// Match every specified field. At least one field is required.
+    #[serde(rename = "match", with = "Match")]
+    #[garde(rename("match"), custom(nonempty_match))]
+    matcher: HeadMatch,
+    /// Set to false to turn the output off.
     enabled: Option<bool>,
+    /// WIDTHxHEIGHT or WIDTHxHEIGHT@HZ. Each side is 1–65535 pixels.
+    /// Omit the refresh rate to use the fastest available, or specify up to 1000 Hz.
+    #[garde(inner(custom(valid_mode)))]
+    #[cfg_attr(test, schemars(pattern(MODE_PATTERN)))]
     mode: Option<String>,
+    /// Override the mode while HDR is active, using WIDTHxHEIGHT or WIDTHxHEIGHT@HZ.
+    #[garde(inner(custom(valid_mode)))]
+    #[cfg_attr(test, schemars(pattern(MODE_PATTERN)))]
     hdr_mode: Option<String>,
+    /// Output scale, rounded to the nearest 1/120 step from 1/120 through 16.
+    #[garde(inner(custom(valid_scale)))]
+    #[cfg_attr(test, schemars(extend(
+        "minimum" = 0.5 / 120.0,
+        "exclusiveMaximum" = (f64::from(Scale120::MAX_WIRE) + 0.5) / 120.0
+    )))]
     scale: Option<f64>,
+    /// Top-left corner [x, y] in logical pixels.
+    #[garde(custom(valid_position))]
+    #[cfg_attr(test, schemars(inner(range(min = -POSITION_LIMIT, max = POSITION_LIMIT))))]
     position: Option<[i32; 2]>,
+    /// Rotate or mirror the image.
+    #[garde(inner(custom(known_name(TRANSFORMS, EntryProblem::Transform))))]
+    #[cfg_attr(test, schemars(extend("enum" = TRANSFORMS.map(|(name, _)| name))))]
     transform: Option<String>,
+    /// Enable HDR10 output.
     hdr: Option<bool>,
+    /// Use 10-bit buffers in SDR mode.
     sdr_10bit: Option<bool>,
+    /// Allow automatic switching to HDR when content requests it.
     auto_hdr: Option<bool>,
+    /// Enable blue-noise dithering.
     blue_noise: Option<bool>,
+    /// Allow tearing for eligible fullscreen surfaces.
     tearing: Option<bool>,
+    /// SDR white level in HDR, in cd/m².
+    #[garde(range(min = *REFERENCE_WHITE_RANGE.start(), max = *REFERENCE_WHITE_RANGE.end()), custom(check_nan))]
     sdr_white: Option<f64>,
+    /// Override the display's peak HDR luminance in cd/m².
+    #[garde(range(min = *PEAK_RANGE.start(), max = *PEAK_RANGE.end()), custom(check_nan))]
     peak: Option<f64>,
+    /// Override the display's minimum HDR luminance in cd/m².
+    #[garde(range(min = *MIN_RANGE.start(), max = *MIN_RANGE.end()), custom(check_nan))]
     min: Option<f64>,
+    /// Variable refresh rate policy. The default is on-demand.
+    #[garde(inner(custom(known_name(VrrMode::NAMED, EntryProblem::Vrr))))]
+    #[cfg_attr(test, schemars(extend("enum" = VrrMode::NAMED.map(|(name, _)| name))))]
     vrr: Option<String>,
+    /// Enable the VRR-aware frame rate limiter.
     vrr_limiter: Option<bool>,
+    /// Maximum frame rate for the VRR limiter, in frames per second.
+    #[garde(range(min = *FPS_RANGE.start(), max = *FPS_RANGE.end()), custom(check_nan))]
     vrr_max_fps: Option<f64>,
+    /// Margin below the maximum refresh rate, in Hz.
+    #[garde(range(min = *HEADROOM_RANGE.start(), max = *HEADROOM_RANGE.end()), custom(check_nan))]
     vrr_headroom_hz: Option<f64>,
+    /// Enable low frame rate compensation.
     vrr_lfc_compensation: Option<bool>,
+    /// Mitigate VRR flicker by clamping changes or temporarily holding a fixed refresh.
+    #[garde(inner(custom(known_name(FlickerPolicyMode::NAMED, EntryProblem::VrrFlicker))))]
+    #[cfg_attr(test, schemars(extend("enum" = FlickerPolicyMode::NAMED.map(|(name, _)| name))))]
     vrr_flicker: Option<String>,
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[cfg_attr(test, schemars(extend("minProperties" = 1)))]
+#[serde(remote = "HeadMatch", deny_unknown_fields)]
 struct Match {
+    /// Manufacturer reported by the display's EDID.
     make: Option<String>,
+    /// Model reported by the display's EDID.
     model: Option<String>,
+    /// Serial number reported by the display's EDID.
     serial: Option<String>,
+    /// Connector name, such as DP-1 or HDMI-A-2.
     connector: Option<String>,
+}
+
+fn nonempty_match(matcher: &HeadMatch, _: &()) -> garde::Result {
+    if matcher.is_empty() {
+        return Err(garde::Error::new(EntryProblem::EmptyMatch));
+    }
+    Ok(())
+}
+
+fn valid_mode(value: &str, _: &()) -> garde::Result {
+    mode(value).map(|_| ()).map_err(garde::Error::new)
+}
+
+fn valid_scale(value: &f64, _: &()) -> garde::Result {
+    Scale120::from_f64_rounded(*value)
+        .map(|_| ())
+        .map_err(garde::Error::new)
+}
+
+fn valid_position(value: &Option<[i32; 2]>, _: &()) -> garde::Result {
+    value
+        .map(position)
+        .transpose()
+        .map(|_| ())
+        .map_err(garde::Error::new)
+}
+
+fn known_name<T, const N: usize>(
+    names: [(&'static str, T); N],
+    problem: fn(String) -> EntryProblem,
+) -> impl FnOnce(&str, &()) -> garde::Result {
+    move |value, _| {
+        if names.iter().any(|(name, _)| *name == value) {
+            return Ok(());
+        }
+        Err(garde::Error::new(problem(value.to_owned())))
+    }
+}
+
+// Garde's range rule compares with < and >, both false for NaN.
+fn check_nan(value: &Option<f64>, _: &()) -> garde::Result {
+    if value.is_some_and(f64::is_nan) {
+        return Err(garde::Error::new("expected a finite number"));
+    }
+    Ok(())
 }
 
 impl Profiles {
     /// Reads the text of an `outputs.toml`, refusing unknown keys and values out of range.
     pub(crate) fn parse(text: &str) -> Result<Self, ProfilesError> {
-        let document: Document = toml::from_str(text)?;
+        let document: Document = toml::from_str(text).map_err(|source| {
+            let diagnostics = crate::config::diagnose_outputs(text);
+            if diagnostics.len() > 1 {
+                ProfilesError::SyntaxWithDetails {
+                    source,
+                    details: diagnostics.join("\n"),
+                }
+            } else {
+                ProfilesError::Syntax(source)
+            }
+        })?;
+        let mut problems = Vec::new();
+        for (index, entry) in document.output.iter().enumerate() {
+            entry.diagnose(index, &mut problems);
+        }
         let outputs = document
             .output
             .into_iter()
@@ -164,25 +300,39 @@ impl Profiles {
                     .profile()
                     .map_err(|problem| ProfilesError::Entry { index, problem })
             })
-            .collect::<Result<_, _>>()?;
-        Ok(Self { outputs })
+            .collect::<Result<_, _>>();
+        match (outputs, problems.len()) {
+            (Ok(outputs), 0) => Ok(Self { outputs }),
+            // A single conversion error carries the original typed problem.
+            (Err(error), 0 | 1) => Err(error),
+            _ => Err(ProfilesError::Validation(problems)),
+        }
     }
 }
 
 impl Entry {
-    fn profile(self) -> Result<Profile, EntryProblem> {
-        let Match {
-            make,
-            model,
-            serial,
-            connector,
-        } = self.matcher;
-        let matcher = HeadMatch {
-            make,
-            model,
-            serial,
-            connector,
+    /// Use the same units, limits and rejected values as a single entry error.
+    fn diagnose(&self, index: usize, problems: &mut Vec<String>) {
+        let Err(report) = self.validate() else {
+            return;
         };
+        for (path, error) in report.into_inner() {
+            let problem = match path.to_string().as_str() {
+                "hdr_mode" => self.hdr_mode.clone().map(EntryProblem::HdrMode),
+                "sdr_white" => self.sdr_white.map(EntryProblem::SdrWhite),
+                "peak" => self.peak.map(EntryProblem::Peak),
+                "min" => self.min.map(EntryProblem::Min),
+                "vrr_max_fps" => self.vrr_max_fps.map(EntryProblem::VrrMaxFps),
+                "vrr_headroom_hz" => self.vrr_headroom_hz.map(EntryProblem::VrrHeadroom),
+                _ => None,
+            };
+            let message = problem.map_or_else(|| error.to_string(), |problem| problem.to_string());
+            problems.push(format!("outputs.toml, [[output]] {}: {message}", index + 1));
+        }
+    }
+
+    fn profile(self) -> Result<Profile, EntryProblem> {
+        let matcher = self.matcher;
         if matcher.is_empty() {
             return Err(EntryProblem::EmptyMatch);
         }
@@ -218,11 +368,11 @@ impl Entry {
             vrr_limiter: self.vrr_limiter,
             vrr_max_fps_mhz: self
                 .vrr_max_fps
-                .map(|hz| hz_to_mhz(hz, 1.0..=1000.0).ok_or(EntryProblem::VrrMaxFps(hz)))
+                .map(|hz| hz_to_mhz(hz, FPS_RANGE).ok_or(EntryProblem::VrrMaxFps(hz)))
                 .transpose()?,
             vrr_headroom_mhz: self
                 .vrr_headroom_hz
-                .map(|hz| hz_to_mhz(hz, 0.0..=60.0).ok_or(EntryProblem::VrrHeadroom(hz)))
+                .map(|hz| hz_to_mhz(hz, HEADROOM_RANGE).ok_or(EntryProblem::VrrHeadroom(hz)))
                 .transpose()?,
             vrr_lfc_compensation: self.vrr_lfc_compensation,
             vrr_flicker: self
@@ -422,6 +572,8 @@ fn make_dir(dir: &Path) -> Result<(), ProfilesError> {
 }
 
 const HEADER: &str = "\
+#:schema ./schemas/outputs.schema.json
+
 # kokeWM's outputs: one [[output]] per monitor. kokeWM wrote this file for the monitors it
 # found when it started without one, and writes a monitor's settings into it when asked to
 # save them (kokectl output ... --save); edit it freely (a save keeps the settings, not the

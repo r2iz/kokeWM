@@ -6,7 +6,9 @@
 use super::DeviceInfo;
 
 /// How pointer motion is accelerated.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(field_identifier, rename_all = "kebab-case")]
 pub(crate) enum AccelProfile {
     #[default]
     Adaptive,

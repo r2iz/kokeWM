@@ -24,6 +24,8 @@ version = 1
 # Translate's).
 [[annotations]]
 path = [
+  "data/schemas/config.schema.json",
+  "data/schemas/outputs.schema.json",
   "global.json",
   "policy/global.json",
   "policy/Koke.Policy.Compiler/packages.lock.json",

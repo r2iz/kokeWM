@@ -39,6 +39,8 @@ fn the_skel_template_is_comments_whose_settings_are_the_defaults() {
     assert!(uncommented.is_empty(), "{uncommented:?}");
     assert_eq!(parse(SKEL_CONFIG).expect("the template"), Config::default());
     let settings: String = SKEL_CONFIG
+        .strip_prefix("#:schema ./schemas/config.schema.json\n\n")
+        .expect("the local schema directive")
         .lines()
         .filter_map(|l| l.strip_prefix('#'))
         .filter(|l| !l.is_empty() && !l.starts_with(['#', ' ']))
@@ -53,6 +55,7 @@ fn the_skel_template_is_comments_whose_settings_are_the_defaults() {
         assert!(settings.contains(section), "{section} in {settings}");
     }
     assert_eq!(parse(&settings).expect("its settings"), Config::default());
+    super::schema_tests::check_example(&settings);
 }
 
 /// The template's examples (blocks of `##   ` lines) are read as they are; the block of
@@ -78,9 +81,11 @@ fn the_skel_template_examples_are_read() {
     for block in blocks {
         if block.starts_with('[') {
             parse(&block).unwrap_or_else(|e| panic!("{block}: {e}"));
+            super::schema_tests::check_example(&block);
             continue;
         }
         bindings += 1;
+        super::schema_tests::check_example(&format!("[bindings]\n{block}"));
         let config = parse(&format!("[bindings]\n{block}")).unwrap_or_else(|e| panic!("{e}"));
         let mut listed = config.bindings.entries;
         let mut defaults = super::bindings::defaults();
