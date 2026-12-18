@@ -281,6 +281,7 @@ pub(super) struct Expo {
     shown: Cell,
     selected: Cell,
     zoom: Anim<f64>,
+    pad_zoom: Option<f64>,
     focus: Anim<Point<f64, GlobalLogical>>,
     /// When the zoom (out or in) is over.
     zoom_end: Option<MonoTime>,
@@ -331,6 +332,7 @@ impl Expo {
             shown,
             selected: shown,
             zoom: Anim::new(0.0, 1.0, now, ZOOM, Curve::wf_circle()),
+            pad_zoom: None,
             focus: Anim::new(middle, middle, now, ZOOM, Curve::wf_circle()),
             zoom_end: now.checked_add(ZOOM),
             lights,
@@ -378,15 +380,24 @@ impl Expo {
 
     /// Closes at `now` into the tile of `cell`: it zooms in there.
     pub(super) fn close_into(&mut self, cell: Cell, now: MonoTime) {
-        self.zoom.retarget(0.0, now);
+        self.zoom_to(0.0, now);
         self.focus.retarget(self.layout.middle(cell), now);
+    }
+
+    fn zoom_to(&mut self, target: f64, now: MonoTime) {
+        if let Some(progress) = self.pad_zoom.take() {
+            self.zoom = Anim::new(progress, target, now, ZOOM, Curve::wf_circle());
+        } else {
+            self.zoom.retarget(target, now);
+        }
         self.zoom_end = now.checked_add(ZOOM);
     }
 
     /// What it looks like at `t`.
     pub(super) fn look(&self, t: MonoTime) -> ExpoLook {
+        let zoom = self.pad_zoom.unwrap_or_else(|| self.zoom.sample(t));
         ExpoLook {
-            view: self.layout.view(self.zoom.sample(t), self.focus.sample(t)),
+            view: self.layout.view(zoom, self.focus.sample(t)),
             lights: self
                 .lights
                 .iter()
@@ -397,17 +408,18 @@ impl Expo {
 
     /// Whether its zoom (in or out) is over at `t`.
     pub(super) fn zoomed(&self, t: MonoTime) -> bool {
-        self.zoom.is_done(t) && self.focus.is_done(t)
+        self.pad_zoom.is_none() && self.zoom.is_done(t) && self.focus.is_done(t)
     }
 
-    /// When its zoom is over (`None` past the end of time).
+    /// When its zoom is over (`None` while held or past the end of time).
     pub(super) fn zoom_end(&self) -> Option<MonoTime> {
-        self.zoom_end
+        self.zoom_end.filter(|_| self.pad_zoom.is_none())
     }
 
     /// Whether anything of it moves at `t`.
     pub(super) fn moving(&self, t: MonoTime) -> bool {
-        !self.zoomed(t) || self.lights.values().any(|light| !light.is_done(t))
+        self.pad_zoom.is_none()
+            && (!self.zoomed(t) || self.lights.values().any(|light| !light.is_done(t)))
     }
 
     /// The cell whose tile is at `p` on the output at `t`, if one is.
@@ -423,6 +435,72 @@ impl Expo {
 }
 
 impl State {
+    /// Opens the policy's expo at zero zoom without toggling an existing mode.
+    pub(crate) fn begin_pad_expo(&mut self) -> bool {
+        if self.session_locked()
+            || self.mode_owns_pointer()
+            || !self.input.buttons().is_empty()
+            || self.seat.pointer.is_grabbed()
+        {
+            return false;
+        }
+        if !self.open_declared_by_action("expo", super::open::Opening::default())
+            && self.built_in_mode_opens("expo")
+        {
+            self.open_expo();
+        }
+        self.hold_pad_expo_at(0.0);
+        self.pad_expo_held()
+    }
+
+    pub(super) fn pad_expo_held(&self) -> bool {
+        self.overview
+            .declared
+            .as_ref()
+            .is_some_and(|open| open.open_held())
+            || self
+                .overview
+                .expo
+                .as_ref()
+                .is_some_and(|expo| expo.pad_zoom.is_some())
+    }
+
+    fn hold_pad_expo_at(&mut self, progress: f64) {
+        if let Some(open) = &mut self.overview.declared {
+            open.hold_open_at(progress);
+        } else if let Some(expo) = &mut self.overview.expo {
+            expo.pad_zoom = Some(progress);
+        }
+    }
+
+    /// Tracks absolute progress until the gesture releases this opening.
+    pub(crate) fn update_pad_expo(&mut self, progress: f64) {
+        if !self.pad_expo_held() || !progress.is_finite() {
+            return;
+        }
+        self.hold_pad_expo_at(progress.clamp(0.0, 1.0));
+        self.redraw_moved();
+    }
+
+    /// Finishes opening for normal interaction or closes without choosing a group.
+    pub(crate) fn end_pad_expo(&mut self, commit: bool) {
+        if !self.pad_expo_held() {
+            return;
+        }
+        if !commit {
+            self.cancel_overview();
+            return;
+        }
+        let now = self.clock.now();
+        if let Some(open) = &mut self.overview.declared {
+            open.open_heads_for(1.0, now);
+            self.declared_step(now);
+        } else if let Some(expo) = &mut self.overview.expo {
+            expo.zoom_to(1.0, now);
+        }
+        self.redraw_moved();
+    }
+
     /// Wayfire's expo binding (Mod+E) was pressed: the expo opens on the output under the
     /// pointer (else the focused window's), from the group it shows, unless the output's
     /// groups have no cells on a grid (no policy declared them so) or do not fit on it.

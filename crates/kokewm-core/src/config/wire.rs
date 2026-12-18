@@ -99,6 +99,8 @@ pub(super) struct Settings {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 struct Input {
+    #[serde(deserialize_with = "table")]
+    gestures: gestures::Gestures,
     #[serde(deserialize_with = "optional_table")]
     keyboard: Option<Keyboard>,
     #[serde(deserialize_with = "table")]
@@ -325,7 +327,9 @@ impl From<Power> for PowerConfig {
 
 impl Input {
     fn into_config(self, problems: &mut Vec<Problem>) -> InputConfig {
+        self.gestures.validate(problems);
         InputConfig {
+            gestures: self.gestures,
             pointer: self.pointer,
             touchpad: self.touchpad,
             keyboard: self

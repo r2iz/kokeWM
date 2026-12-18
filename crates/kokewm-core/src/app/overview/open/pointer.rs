@@ -122,6 +122,31 @@ pub(crate) struct Dragging {
 }
 
 impl State {
+    /// The gesture supplies absolute axes in the cube frame's units.
+    pub(in crate::app::overview) fn update_declared_pad_cube(
+        &mut self,
+        spin: f64,
+        tilt: f64,
+        zoom: f64,
+    ) {
+        let Some(open) = &mut self.overview.declared else {
+            return;
+        };
+        open.drag_x = super::DragAxis::new(spin, None);
+        let edge = open.mode.drag.as_ref().and_then(|drag| drag.edge_y);
+        open.drag_y = super::DragAxis::new(0.0, edge);
+        open.drag_y.moved(-tilt, 1.0);
+        if let Some(wheel) = &open.mode.wheel {
+            open.wheel = zoom.clamp(wheel.min, wheel.max);
+        }
+    }
+
+    /// The gesture already accounted for inertia when it chose the destination.
+    pub(in crate::app::overview) fn snap_declared_pad_cube(&mut self, spin: f64) {
+        self.declared_items_now();
+        self.declared_snap(spin, 0.0);
+    }
+
     /// The drag of the open mode holds from where the pointer is.
     pub(super) fn declared_drag_starts(&mut self) {
         let at = self.pointer_location();
@@ -377,21 +402,30 @@ impl State {
             self.redraw_moved();
             return;
         }
-        let Some(drag) = open.mode.drag.clone() else {
-            return;
-        };
-        let x = open.drag_x.value();
-        let snapped = snap_from(x, drag.snap, open.at_open.len(), open.page_origin);
         let velocity = if now.saturating_duration_since(dragging.when) <= STILL_AFTER {
             dragging.velocity
         } else {
             0.0
         };
+        let x = open.drag_x.value();
+        self.declared_snap(x, velocity);
+    }
+
+    /// Snap from the last drawn displacement to the page picked by the input.
+    fn declared_snap(&mut self, target: f64, velocity: f64) {
+        let now = self.clock.now();
+        let Some(open) = &mut self.overview.declared else {
+            return;
+        };
+        let Some(drag) = open.mode.drag.clone() else {
+            return;
+        };
+        let snapped = snap_from(target, drag.snap, open.at_open.len(), open.page_origin);
         if !matches!(drag.snap, SnapTo::Nowhere) {
             let animation = open.scene.settings().snap_animation.clone();
             open.snap = Some(snap_motion(
                 &animation,
-                x,
+                open.drag_x.value(),
                 velocity,
                 snapped.to,
                 now,

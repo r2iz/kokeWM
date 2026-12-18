@@ -68,6 +68,7 @@
 //! The policy hears of the window under the pointer when it changes (`hover`).
 
 mod constraint;
+mod gestures;
 mod hover;
 mod pointer;
 mod shortcuts;
@@ -105,6 +106,7 @@ use crate::input::{InputEvent, KeyInput, KeySource};
 /// exit binding's first press, what the loop carries out next, the pointer's held
 /// buttons, and what the policy was told of the window under the pointer.
 pub(super) struct InputState {
+    gesture: Option<gestures::Stream>,
     router: KeyRouter,
     /// Dispatched holds, excluding IME handback. Smithay merges equal keys across sources.
     keys: Vec<(KeyboardSource, Keycode)>,
@@ -142,6 +144,7 @@ impl Default for InputState {
     /// Without bindings, Mod being Super.
     fn default() -> Self {
         Self {
+            gesture: None,
             router: KeyRouter::new(ModKey::Super),
             keys: Vec::new(),
             held: HoldQueue::default(),
@@ -349,6 +352,7 @@ impl State {
     /// the input after it (`InputEvent::KeyboardReset`, `InputEvent::PointerReset`).
     pub(crate) fn session_pausing(&mut self) {
         let_held_go(self);
+        gestures::cancel(self);
         self.end_overview(End::VtLeft);
         self.end_pick(Abort::VtLeft);
     }
@@ -396,7 +400,14 @@ fn physical_mods(state: &mut State, down: &[Keycode]) -> Option<Mods> {
     })
 }
 
+pub(super) fn cancel_gesture(state: &mut State) {
+    gestures::cancel(state);
+}
+
 fn dispatch(state: &mut State, event: InputEvent) {
+    if matches!(event, InputEvent::PointerReset | InputEvent::PointerLeft) {
+        gestures::cancel(state);
+    }
     match event {
         InputEvent::Key {
             code,
@@ -451,7 +462,8 @@ fn dispatch(state: &mut State, event: InputEvent) {
             at,
             time_us,
         } => pointer::motion_absolute(state, output, at, time_us),
-        InputEvent::Gesture(event) => pointer::gesture(state, event),
+        InputEvent::Gesture(event) => gestures::handle(state, None, event),
+        InputEvent::DeviceGesture(device, event) => gestures::handle(state, Some(device), event),
         InputEvent::PointerButton {
             button,
             pressed,
@@ -463,7 +475,13 @@ fn dispatch(state: &mut State, event: InputEvent) {
             pressed,
             time_us,
         } => pointer::button(state, Some(pointer), button, pressed, time_us),
-        InputEvent::PointerAxis(frame) => pointer::axis(state, frame),
+        InputEvent::PointerAxis(mut frame) => {
+            if frame.source == crate::input::AxisSource::Finger {
+                let factor = state.config().input.gestures.scroll_factor;
+                frame.value = frame.value.map(|v| v * factor);
+            }
+            pointer::axis(state, frame);
+        }
         InputEvent::PointerLeft => pointer::left(state),
         InputEvent::PointerReset => pointer::reset(state),
         // The backend sets its devices up; the app only logs them.
@@ -475,7 +493,17 @@ fn dispatch(state: &mut State, event: InputEvent) {
             touchpad = info.touchpad,
             "input device added"
         ),
-        InputEvent::DeviceRemoved(id) => tracing::info!(id = id.0, "input device removed"),
+        InputEvent::DeviceRemoved(id) => {
+            if state
+                .input
+                .gesture
+                .as_ref()
+                .is_some_and(|stream| stream.source == Some(id))
+            {
+                gestures::cancel(state);
+            }
+            tracing::info!(id = id.0, "input device removed");
+        }
     }
 }
 

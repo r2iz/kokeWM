@@ -168,6 +168,8 @@ pub(crate) struct OpenDeclared {
     host_revision: u32,
     /// OPEN: 0 closed .. 1 open.
     open: Transition<f64>,
+    /// The trackpad controls OPEN until release or an independent close.
+    open_held: bool,
     /// The chosen item, and the one at the open (a refusal's and a cancel's).
     choice: usize,
     initial: usize,
@@ -292,10 +294,20 @@ impl OpenDeclared {
         self.items = items;
     }
 
+    pub(super) fn hold_open_at(&mut self, progress: f64) {
+        self.open = Transition::still(progress);
+        self.open_held = true;
+    }
+
+    pub(super) fn open_held(&self) -> bool {
+        self.open_held
+    }
+
     /// OPEN heads for `to` (0 closed, 1 open) from where it is at `t`: a timed motion starts
     /// still along its curve (today's cube's closing; today's expo's circle starts vertical,
     /// which is the same), a spring at its velocity (the snap's rule).
-    fn open_heads_for(&mut self, to: f64, t: MonoTime) {
+    pub(super) fn open_heads_for(&mut self, to: f64, t: MonoTime) {
+        self.open_held = false;
         let animation = self.scene.settings().open_animation.clone();
         let (value, velocity) = (self.open.sample(t), self.open.velocity(t));
         self.open = snap_motion(&animation, value, velocity, to, t, Precision::Fraction);
@@ -475,6 +487,7 @@ impl State {
                 now,
                 Precision::Fraction,
             ),
+            open_held: false,
             choice: initial,
             initial,
             choice_motion: Transition::still(index_of(&places, initial)),
@@ -673,7 +686,7 @@ impl State {
                 "the policy did not answer a Custom action in time"
             );
         }
-        let done = open.open.is_done(t);
+        let done = !open.open_held && open.open.is_done(t);
         let snapped = open.snap.as_ref().is_none_or(|s| s.is_done(t));
         let waits_answer = open.mode.properties.closing == Closing::AfterMotionAndAnswer
             && self.overview.asked.is_some();
@@ -1222,8 +1235,9 @@ impl State {
     pub(super) fn declared_deadline(&self) -> Option<MonoTime> {
         let open = self.overview.declared.as_ref()?;
         let now = self.clock.now();
-        let phase = self.overview_phase();
-        let moving = (open.moving(now) || matches!(phase, Phase::Opening | Phase::Closing(_)))
+        let stepping =
+            !open.open_held && matches!(self.overview_phase(), Phase::Opening | Phase::Closing(_));
+        let moving = (open.moving(now) || stepping)
             .then_some(open.late)
             .flatten();
         [moving, open.customs.deadline()]

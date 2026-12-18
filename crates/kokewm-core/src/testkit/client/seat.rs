@@ -84,6 +84,10 @@ pub enum SeatEvent {
     AxisSource(wl_pointer::AxisSource),
     /// Whole wheel steps.
     AxisDiscrete(wl_pointer::Axis, i32),
+    /// High-resolution wheel steps, in units of 1/120 of a detent.
+    AxisValue120(wl_pointer::Axis, i32),
+    /// Physical direction relative to this axis's reported motion.
+    AxisRelativeDirection(wl_pointer::Axis, wl_pointer::AxisRelativeDirection),
     /// End of a continuous scroll.
     AxisStop(wl_pointer::Axis),
     /// A scroll of `value` on the vertical (or the horizontal) axis.
@@ -482,6 +486,14 @@ impl Dispatch<WlPointer, ()> for Events {
                 axis: WEnum::Value(axis),
                 discrete,
             } => SeatEvent::AxisDiscrete(axis, discrete),
+            wl_pointer::Event::AxisValue120 {
+                axis: WEnum::Value(axis),
+                value120,
+            } => SeatEvent::AxisValue120(axis, value120),
+            wl_pointer::Event::AxisRelativeDirection {
+                axis: WEnum::Value(axis),
+                direction: WEnum::Value(direction),
+            } => SeatEvent::AxisRelativeDirection(axis, direction),
             wl_pointer::Event::AxisStop {
                 axis: WEnum::Value(axis),
                 ..

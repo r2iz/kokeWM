@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The host seat's input as kokeWM's own [`InputEvent`]s (m2-plan 3.1, 4.10). Pure: the
-//! protocol layer (`host.rs`) decodes the host's `wl_keyboard` and `wl_pointer` events and
+//! protocol layer (`host.rs`) decodes the host's keyboard, pointer and gesture events and
 //! hands them over here.
 //!
 //! - Keys keep their evdev codes (as xkb keycodes, + 8); kokeWM reads them with its own xkb
@@ -15,11 +15,12 @@
 //!   the device moved, the position coming with the motion. Mapped like positions, without
 //!   the offset.
 
-use koke_geom::{OutputLogical, Point, Scale120};
+use koke_geom::{GlobalLogical, OutputLogical, Point, Scale120};
+use smithay::backend::input::AxisRelativeDirection;
 use smithay::input::keyboard::Keycode;
 
 use super::geometry::HostGeometry;
-use crate::input::{AxisFrame, AxisSource, InputEvent, KeySource, OutputId};
+use crate::input::{AxisFrame, AxisSource, GestureEvent, InputEvent, KeySource, OutputId};
 
 /// The difference between an evdev code and an xkb keycode.
 const XKB_KEYCODE_OFFSET: u32 = 8;
@@ -54,6 +55,19 @@ impl PointerSpace {
         let axis = |v: f64, i: usize| v * self.buffer_px[i] / self.window_px[i];
         Point::new(axis(x, 0), axis(y, 1))
     }
+
+    fn delta(&self, dx: f64, dy: f64) -> Point<f64, GlobalLogical> {
+        let delta = self.map(dx, dy);
+        Point::new(delta.x(), delta.y())
+    }
+}
+
+/// The host protocol permits just one gesture at a time on a pointer.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(super) enum HostGesture {
+    Swipe,
+    Pinch,
+    Hold,
 }
 
 /// A scroll axis, as the host names it.
@@ -77,6 +91,7 @@ impl ScrollAxis {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct PendingScroll {
     source: Option<AxisSource>,
+    relative_direction: [Option<AxisRelativeDirection>; 2],
     value: [f64; 2],
     v120: [i32; 2],
     stop: [bool; 2],
@@ -93,6 +108,9 @@ impl PendingScroll {
             } else {
                 AxisSource::Continuous
             }),
+            relative_direction: self
+                .relative_direction
+                .map(|d| d.unwrap_or(AxisRelativeDirection::Identical)),
             value: self.value,
             v120: self.v120,
             stop: self.stop,
@@ -108,6 +126,7 @@ pub(crate) struct HostInput {
     space: Option<PointerSpace>,
     keyboard_focused: bool,
     pointer_focused: bool,
+    gesture: Option<HostGesture>,
     scroll: Option<PendingScroll>,
     /// The host's latest event time, for the events that come without one (`enter`).
     last_time_us: u64,
@@ -169,6 +188,7 @@ impl HostInput {
     /// The pointer left the window, or went away while it was there.
     pub(crate) fn pointer_left(&mut self) {
         self.scroll = None;
+        self.finish_gesture(true, self.last_time_us);
         if std::mem::take(&mut self.pointer_focused) {
             self.events.push(InputEvent::PointerLeft);
         }
@@ -188,15 +208,74 @@ impl HostInput {
         let Some(space) = self.space.filter(|_| self.pointer_focused) else {
             return;
         };
-        let on_desktop = |x: f64, y: f64| {
-            let delta = space.map(x, y);
-            Point::new(delta.x(), delta.y())
-        };
         self.events.push(InputEvent::PointerRelative {
-            delta: on_desktop(dx, dy),
-            unaccel: on_desktop(dx_unaccel, dy_unaccel),
+            delta: space.delta(dx, dy),
+            unaccel: space.delta(dx_unaccel, dy_unaccel),
             time_us,
         });
+    }
+
+    pub(super) fn gesture_begin(&mut self, kind: HostGesture, time_ms: u32, fingers: u32) {
+        if !self.pointer_focused || self.space.is_none() {
+            return;
+        }
+        let time_us = self.time(time_ms);
+        self.finish_gesture(true, time_us);
+        self.gesture = Some(kind);
+        self.events.push(InputEvent::Gesture(match kind {
+            HostGesture::Swipe => GestureEvent::SwipeBegin { fingers, time_us },
+            HostGesture::Pinch => GestureEvent::PinchBegin { fingers, time_us },
+            HostGesture::Hold => GestureEvent::HoldBegin { fingers, time_us },
+        }));
+    }
+
+    pub(super) fn swipe_update(&mut self, time_ms: u32, dx: f64, dy: f64) {
+        if let (Some(HostGesture::Swipe), Some(space)) = (self.gesture, self.space) {
+            let time_us = self.time(time_ms);
+            self.events
+                .push(InputEvent::Gesture(GestureEvent::SwipeUpdate {
+                    delta: space.delta(dx, dy),
+                    time_us,
+                }));
+        }
+    }
+
+    pub(super) fn pinch_update(
+        &mut self,
+        time_ms: u32,
+        dx: f64,
+        dy: f64,
+        scale: f64,
+        rotation: f64,
+    ) {
+        if let (Some(HostGesture::Pinch), Some(space)) = (self.gesture, self.space) {
+            let time_us = self.time(time_ms);
+            self.events
+                .push(InputEvent::Gesture(GestureEvent::PinchUpdate {
+                    delta: space.delta(dx, dy),
+                    scale,
+                    rotation,
+                    time_us,
+                }));
+        }
+    }
+
+    pub(super) fn gesture_end(&mut self, kind: HostGesture, time_ms: u32, cancelled: bool) {
+        if self.gesture == Some(kind) {
+            let time_us = self.time(time_ms);
+            self.finish_gesture(cancelled, time_us);
+        }
+    }
+
+    fn finish_gesture(&mut self, cancelled: bool, time_us: u64) {
+        let Some(kind) = self.gesture.take() else {
+            return;
+        };
+        self.events.push(InputEvent::Gesture(match kind {
+            HostGesture::Swipe => GestureEvent::SwipeEnd { cancelled, time_us },
+            HostGesture::Pinch => GestureEvent::PinchEnd { cancelled, time_us },
+            HostGesture::Hold => GestureEvent::HoldEnd { cancelled, time_us },
+        }));
     }
 
     /// The pointer moved to the surface-local (`x`, `y`).
@@ -223,6 +302,13 @@ impl HostInput {
     pub(crate) fn axis_source(&mut self, source: AxisSource) {
         if let Some(scroll) = self.scroll_mut() {
             scroll.source = Some(source);
+        }
+    }
+
+    /// Physical motion relative to the next scroll on this axis.
+    pub(crate) fn axis_direction(&mut self, axis: ScrollAxis, direction: AxisRelativeDirection) {
+        if let Some(scroll) = self.scroll_mut() {
+            scroll.relative_direction[axis.index()] = Some(direction);
         }
     }
 
@@ -405,6 +491,7 @@ mod tests {
             input.drain().collect::<Vec<_>>(),
             [InputEvent::PointerAxis(AxisFrame {
                 source: AxisSource::Finger,
+                relative_direction: [super::AxisRelativeDirection::Identical; 2],
                 value: [0.0, 0.0],
                 v120: [0, 0],
                 stop: [false, true],

@@ -134,6 +134,8 @@ pub(super) struct Overview {
     switcher: Option<Switcher>,
     /// The cube, while it shows.
     cube: Option<cube::Cube>,
+    /// The gesture that owns this cube, through the end of its snap.
+    pad_cube: Option<cube::PadCube>,
     /// The choice asked of the policy, until it answers or the mode is inactive.
     asked: Option<Choice>,
     /// The ids of the windows' thumbnails' elements while a mode shows them.
@@ -171,6 +173,7 @@ impl Default for Overview {
             expo: None,
             switcher: None,
             cube: None,
+            pad_cube: None,
             asked: None,
             ids: HashMap::new(),
             backdrop: Id::new(),
@@ -407,6 +410,12 @@ impl State {
         if !self.overview_owns_keyboard() {
             return;
         }
+        if self.overview.pad_cube.is_some() || self.pad_expo_held() {
+            if key.pressed && key.syms.contains(&Keysym::Escape) {
+                self.cancel_overview();
+            }
+            return;
+        }
         if self.overview.declared.is_some() {
             self.declared_key(key);
             return;
@@ -440,6 +449,9 @@ impl State {
     /// The pointer moved to `at` while a mode owns it: the expo selects under it, the cube
     /// turns with it while its button is down.
     pub(crate) fn overview_pointer_moved(&mut self, at: Point<f64, GlobalLogical>) {
+        if self.overview.pad_cube.is_some() || self.pad_expo_held() {
+            return;
+        }
         if self.overview.declared.is_some() {
             if self.overview_owns_pointer() && !self.session_locked() {
                 self.declared_pointer_moved(at);
@@ -457,6 +469,9 @@ impl State {
 
     /// A button went down at `at` while a mode owns the pointer.
     pub(super) fn overview_pressed(&mut self, at: Point<f64, GlobalLogical>) {
+        if self.overview.pad_cube.is_some() || self.pad_expo_held() {
+            return;
+        }
         if self.overview_owns_pointer()
             && !self.session_locked()
             && self.overview.declared.is_some()
@@ -732,6 +747,7 @@ impl State {
                     self.overview.expo = None;
                     self.overview.switcher = None;
                     self.overview.cube = None;
+                    self.overview.pad_cube = None;
                     self.overview.ids.clear();
                     self.overview.moving = false;
                     self.overview.thumbnails_pending = false;

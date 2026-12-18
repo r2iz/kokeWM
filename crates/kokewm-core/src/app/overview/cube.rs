@@ -10,6 +10,8 @@
 //!   J-1170), through its trial ([`Effects::admit`](crate::app::effects::Effects::admit));
 //!   a press it does not let open is swallowed. It moves back from where the face shown
 //!   fills the output over its opening; it then owns the input as every overview mode does.
+//!   A trackpad gesture opens the declared cube without a press, using this cube only
+//!   where built-ins stand in. It drives the turn in faces and names its own snap target.
 //! - **Turns** while the button is down: a logical pixel of the pointer across turns it by
 //!   `speed_spin_horiz` radians about its vertical axis (to the right: the face shown goes
 //!   right), down tilts it by `speed_spin_vert` (within ±45°); the wheel moves it back (down)
@@ -56,6 +58,13 @@ const BTN_LEFT: u32 = 0x110;
 const LATE: Duration = Duration::from_millis(50);
 /// The logical pixels of a wheel's notch, for a scroll that tells none.
 pub(super) const NOTCH_PX: f64 = 15.0;
+
+/// One gesture's signed turn per face and the built-in cube's initial zoom.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct PadCube {
+    step: f64,
+    zoom: f64,
+}
 
 /// The cube while it shows (from its opening to the end of its closing).
 #[derive(Debug)]
@@ -169,6 +178,19 @@ impl State {
         if button != BTN_LEFT || !(mods.alt && mods.ctrl) || mods.logo || mods.shift {
             return false;
         }
+        self.open_cube(Some(button))
+    }
+
+    /// Opens a cube for a gesture, without taking a button from another interaction.
+    pub(crate) fn begin_pad_cube(&mut self) -> bool {
+        if !self.input.buttons().is_empty() || self.seat.pointer.is_grabbed() {
+            return false;
+        }
+        self.open_cube(None)
+    }
+
+    /// A button owns even a refused press. A gesture owns only a cube that opened.
+    fn open_cube(&mut self, button: Option<u32>) -> bool {
         if self.session_locked() || self.mode_owns_pointer() {
             return false;
         }
@@ -181,11 +203,33 @@ impl State {
         if groups.len() < 2 {
             return false;
         }
+        let zoom = self.config().effects.cube.zoom;
+        if button.is_none() {
+            if let Some((id, paging)) = self.declared_pad_cube() {
+                if !self.open_declared_mode(id, output, super::open::Opening::default()) {
+                    return false;
+                }
+                let count = groups.len().min(super::declared::check::MAX_ITEMS);
+                let width = paging.period / count as f64;
+                self.overview.pad_cube = Some(PadCube {
+                    step: if paging.reversed { -width } else { width },
+                    zoom,
+                });
+                return true;
+            }
+            if !self.built_in_modes_stand_in() {
+                return false;
+            }
+        }
         let now = self.clock.now();
         if !self.admit_heavy(Effect::Cube, now) {
-            self.swallow_press(button);
-            return true;
+            if let Some(button) = button {
+                self.swallow_press(button);
+                return true;
+            }
+            return false;
         }
+        let step = -std::f64::consts::TAU / groups.len() as f64;
         self.overview.cube = Some(Cube {
             output,
             fills: groups.iter().map(|_| Id::new()).collect(),
@@ -193,10 +237,10 @@ impl State {
             shown,
             spin: 0.0,
             tilt: 0.0,
-            zoom: self.config().effects.cube.zoom,
+            zoom,
             opened: now,
             pointer: self.pointer_location(),
-            held: true,
+            held: button.is_some(),
             closing: None,
             background: Id::new(),
             drawn: None,
@@ -204,9 +248,57 @@ impl State {
         self.open_overview(Mode::Cube, output, None);
         if self.overview_shown() != Some((Mode::Cube, output)) {
             self.overview.cube = None;
+            return button.is_some();
+        }
+        if button.is_none() {
+            self.overview.pad_cube = Some(PadCube { step, zoom });
         }
         self.redraw_moved();
         true
+    }
+
+    /// Absolute displacement from Begin. Positive faces bring the next group forward.
+    pub(crate) fn update_pad_cube(&mut self, faces: f64, tilt: f64, zoom: f64) {
+        let Some(pad) = self.overview.pad_cube else {
+            return;
+        };
+        let spin = faces * pad.step;
+        if !matches!(self.overview_phase(), Phase::Opening | Phase::Active)
+            || !spin.is_finite()
+            || !tilt.is_finite()
+            || !zoom.is_finite()
+        {
+            return;
+        }
+        let tilt = tilt.clamp(-MAX_TILT, MAX_TILT);
+        if let Some(cube) = &mut self.overview.cube {
+            cube.spin = spin;
+            cube.tilt = tilt;
+            cube.zoom = (pad.zoom + zoom).clamp(-OPEN_BACK, 10.0);
+        } else {
+            self.update_declared_pad_cube(spin, tilt, zoom);
+        }
+        self.redraw_moved();
+    }
+
+    /// Snaps to the signed page counted from Begin, or goes back without a choice.
+    pub(crate) fn end_pad_cube(&mut self, target: Option<i32>) {
+        let Some(pad) = self.overview.pad_cube else {
+            return;
+        };
+        if !matches!(self.overview_phase(), Phase::Opening | Phase::Active) {
+            return;
+        }
+        let Some(target) = target else {
+            self.cancel_overview();
+            return;
+        };
+        let spin = f64::from(target) * pad.step;
+        if self.overview.declared.is_some() {
+            self.snap_declared_pad_cube(spin);
+        } else {
+            self.snap_cube(spin);
+        }
     }
 
     /// The pointer went to `at` while a mode owns it: the cube turns with it while its
@@ -229,6 +321,9 @@ impl State {
     /// Every button went up while a mode owns the pointer: the cube turns to the face nearest
     /// the front and asks for its group (see the module documentation).
     pub(crate) fn overview_released(&mut self) {
+        if self.overview.pad_cube.is_some() {
+            return;
+        }
         if self.overview.declared.is_some() {
             self.declared_released();
             return;
@@ -239,7 +334,11 @@ impl State {
         if !std::mem::take(&mut cube.held) || cube.closing.is_some() {
             return;
         }
-        let output = cube.output;
+        let spin = cube.spin;
+        self.snap_cube(spin);
+    }
+
+    fn snap_cube(&mut self, spin: f64) {
         let Some(prism) = self.cube_prism() else {
             self.cancel_cube();
             return;
@@ -250,7 +349,8 @@ impl State {
             return;
         };
         let from = cube.pose(now, &motion);
-        let (face, to_spin) = prism.nearest(from.spin);
+        let output = cube.output;
+        let (face, to_spin) = prism.nearest(spin);
         let group = cube.groups[(cube.shown + face) % cube.groups.len()];
         let asked = (self.windows.shown_group(output) != Some(group)).then_some(group);
         cube.closing = Some(Closing {
@@ -277,6 +377,9 @@ impl State {
     pub(crate) fn overview_wheel(&mut self, frame: &AxisFrame) -> bool {
         if !self.overview_owns_pointer() {
             return false;
+        }
+        if self.overview.pad_cube.is_some() || self.pad_expo_held() {
+            return true;
         }
         if self.overview.declared.is_some() {
             self.declared_wheel(frame);

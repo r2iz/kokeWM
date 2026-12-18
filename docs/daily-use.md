@@ -168,6 +168,43 @@ kokeWM はデフォルトで fcitx5 を入力メソッド用の権限付きで�
 - スナップしていたウィンドウは同じ位置とサイズの通常ウィンドウに戻ります。画面構成が変わった場合は画面内に収まるように調整します。
 - シリアル番号がないモニターは接続端子で識別します。端子や AV アンプが返す情報が変わると別のモニターと判定することがあります。
 
+## トラックパッドとジェスチャー
+
+設定を追加するまでは、アプリがスワイプ、ピンチ、ホールドを受け取ります。次の例を `~/.config/kokewm/config.toml` に追加すると、3 本指で左右にスワイプして隣のグループへ移動でき、上にスワイプすると Expo が開きます。4 本指の左右スワイプでは Cube を続けて回せます。2 本指のピンチはアプリでそのまま使えます。
+
+```toml
+[input.touchpad]
+tap = true
+natural_scroll = true
+disable_while_typing = true
+
+[input.gestures]
+scroll_factor = 1.0
+distance = 240
+inertia_ms = 90
+bindings = [
+  { fingers = 3, gesture = "swipe-left", action = "next-group" },
+  { fingers = 3, gesture = "swipe-right", action = "previous-group" },
+  { fingers = 3, gesture = "swipe-up", action = "expo" },
+  { fingers = 4, gesture = "swipe-left", action = "cube" },
+  { fingers = 4, gesture = "swipe-right", action = "cube" },
+]
+```
+
+指を動かすと表示が追従します。半分を越えて離すと操作が確定し、手前に戻して静止してから離すと取り消せます。素早く離すと短い距離でも進みます。Expo が開いたら通常どおりグループを選ぶか `Escape` で戻ります。グループの切替と Cube には同じ行に複数のグループと利用可能な Cube モードが必要です。
+
+| 項目 | 指定できる値 |
+|---|---|
+| `gesture` | `swipe-left`・`swipe-right`・`swipe-up`・`swipe-down` は 3 本以上、`pinch-in`・`pinch-out` は 2 本以上、`hold` は 3 本以上。上限は 10 本で、機器の対応範囲に限ります。 |
+| `action` | `previous-group`、`next-group`、`expo`、`cube`。ホールドは指を置いている間にプレビューし、離すと確定します。ホールドに `cube` は割り当てられません。 |
+| `scroll_factor` | 指スクロールの倍率。0.1〜10、既定は 1。ホイールには影響しません。 |
+| `distance` | スワイプで 1 面分を動かす距離。40〜2000 論理ピクセル、既定は 240。ピンチは倍率が 2 倍または半分で 1 面分です。 |
+| `inertia_ms` | 離したときの速度から移動先を予測する時間。0〜300 ミリ秒、既定は 90。0 で慣性を無効にできます。 |
+
+同じ指の本数とジェスチャーの組には 1 つの操作だけを指定します。例えば 4 本指のピンチで Expo を開くには `{ fingers = 4, gesture = "pinch-in", action = "expo" }` を配列に追加します。
+
+`[input.touchpad]` は TTY の機器に共通の設定です。タップ、ドラッグ、クリック方法、外付けマウス接続時の無効化は[機器設定の一覧](design/touchpad-settings.md)を参照してください。Nested モードではホスト側で機器を設定します。ホストが転送するジェスチャーだけが kokeWM に届きます。
+
 ## VRR と HDR の設定
 
 TTY でモニターに直接出力する場合の設定です。デフォルトでは SDR で表示し、対応するモニターでは必要に応じて VRR を要求します。

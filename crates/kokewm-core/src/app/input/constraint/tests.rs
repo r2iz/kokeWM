@@ -378,3 +378,132 @@ fn a_policy_warp_does_not_disturb_a_lock_or_confinement() {
         assert!(client.relative_motions().is_empty());
     }
 }
+
+#[test]
+fn scroll_factor_only_scales_finger_values() {
+    use crate::input::{AxisFrame, AxisSource};
+    use smithay::backend::input::AxisRelativeDirection::Identical;
+    let (mut fixture, mut client, _) = one_window();
+    fixture
+        .state_mut()
+        .use_config(crate::config::parse("[input.gestures]\nscroll_factor=1.5").unwrap());
+    fixture.pointer_at(10., 10.);
+    for source in [AxisSource::Finger, AxisSource::Wheel] {
+        fixture.inject(InputEvent::PointerAxis(AxisFrame {
+            source,
+            value: [0., 4.],
+            v120: [0; 2],
+            relative_direction: [Identical; 2],
+            stop: [false; 2],
+            time_us: 1000,
+        }));
+    }
+    fixture.roundtrip(&mut client).unwrap();
+    let values: Vec<_> = client
+        .seat_events()
+        .iter()
+        .filter_map(|e| match e {
+            SeatEvent::Axis {
+                horizontal: false,
+                value,
+            } => Some(*value),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(values, [6., 4.]);
+}
+
+#[test]
+fn a_button_does_not_cancel_a_client_gesture() {
+    use crate::testkit::input_codes::BTN_LEFT;
+    let (mut fixture, mut client, _) = one_window();
+    client.create_gestures().unwrap();
+    fixture.pointer_at(10.0, 10.0);
+    fixture.roundtrip(&mut client).unwrap();
+    fixture.inject(InputEvent::Gesture(GestureEvent::SwipeBegin {
+        fingers: 3,
+        time_us: 1000,
+    }));
+    fixture.button(BTN_LEFT, true);
+    fixture.button(BTN_LEFT, false);
+    fixture.inject(InputEvent::Gesture(GestureEvent::SwipeEnd {
+        cancelled: false,
+        time_us: 3000,
+    }));
+    fixture.roundtrip(&mut client).unwrap();
+    assert_eq!(
+        client.gestures(),
+        [
+            ReceivedGesture::SwipeBegin { fingers: 3 },
+            ReceivedGesture::SwipeEnd { cancelled: false },
+        ]
+    );
+}
+
+#[test]
+fn unbound_direction_replays_the_begin_and_reset_cancels_exactly_once() {
+    use crate::input::GestureEvent::*;
+    let (mut fixture, mut client, _) = one_window();
+    let config = crate::config::parse(
+        "[[input.gestures.bindings]]\nfingers=3\ngesture='swipe-left'\naction='next-group'",
+    )
+    .unwrap();
+    fixture.state_mut().use_config(config);
+    client.create_gestures().unwrap();
+    fixture.pointer_at(10.0, 10.0);
+    fixture.roundtrip(&mut client).unwrap();
+    for event in [
+        SwipeBegin {
+            fingers: 3,
+            time_us: 0,
+        },
+        SwipeUpdate {
+            delta: koke_geom::Point::new(1., 0.),
+            time_us: 1000,
+        },
+        SwipeUpdate {
+            delta: koke_geom::Point::new(8., 0.),
+            time_us: 2000,
+        },
+    ] {
+        fixture.inject(InputEvent::Gesture(event));
+    }
+    fixture.inject(InputEvent::PointerReset);
+    fixture.inject(InputEvent::Gesture(SwipeEnd {
+        cancelled: false,
+        time_us: 4000,
+    }));
+    fixture.roundtrip(&mut client).unwrap();
+    assert_eq!(
+        client.gestures(),
+        [
+            ReceivedGesture::SwipeBegin { fingers: 3 },
+            ReceivedGesture::SwipeUpdate { dx: 1., dy: 0. },
+            ReceivedGesture::SwipeUpdate { dx: 8., dy: 0. },
+            ReceivedGesture::SwipeEnd { cancelled: true },
+        ]
+    );
+}
+
+#[test]
+fn unavailable_hold_binding_forwards_begin_before_release() {
+    use crate::input::GestureEvent::*;
+    let (mut fixture, mut client, _) = one_window();
+    let config = crate::config::parse(
+        "[[input.gestures.bindings]]\nfingers=4\ngesture='hold'\naction='next-group'",
+    )
+    .unwrap();
+    fixture.state_mut().use_config(config);
+    client.create_gestures().unwrap();
+    fixture.pointer_at(10.0, 10.0);
+    fixture.roundtrip(&mut client).unwrap();
+    fixture.inject(InputEvent::Gesture(HoldBegin {
+        fingers: 4,
+        time_us: 1000,
+    }));
+    fixture.roundtrip(&mut client).unwrap();
+    assert_eq!(
+        client.gestures(),
+        [ReceivedGesture::HoldBegin { fingers: 4 }]
+    );
+}

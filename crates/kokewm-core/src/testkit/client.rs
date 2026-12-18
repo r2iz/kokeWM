@@ -424,6 +424,7 @@ struct Events {
     #[cfg(test)]
     single_pixel: Option<WpSinglePixelBufferManagerV1>,
     seat: Option<WlSeat>,
+    seat_version: u32,
     seat_capabilities: Option<u32>,
     /// The seat's keyboard and pointer and what they received, and the clipboard.
     seat_devices: seat::SeatDevices,
@@ -677,13 +678,23 @@ impl TestClient {
     }
 
     pub(crate) fn new(stream: UnixStream) -> Result<Self, ClientError> {
+        Self::new_with_seat_version(stream, 5)
+    }
+
+    pub(super) fn new_with_seat_version(
+        stream: UnixStream,
+        seat_version: u32,
+    ) -> Result<Self, ClientError> {
         let connection = Connection::from_socket(stream)?;
         let queue = connection.new_event_queue();
         let display = connection.display();
         display.get_registry(&queue.handle(), ());
         Ok(Self {
             queue,
-            events: Events::default(),
+            events: Events {
+                seat_version,
+                ..Events::default()
+            },
             display,
         })
     }
@@ -2244,7 +2255,9 @@ impl Dispatch<WlRegistry, ()> for Events {
             "xdg_toplevel_icon_manager_v1" => {
                 events.icon_manager = Some(registry.bind(name, 1, qh, ()));
             }
-            "wl_seat" => events.seat = Some(registry.bind(name, version.min(5), qh, ())),
+            "wl_seat" => {
+                events.seat = Some(registry.bind(name, version.min(events.seat_version), qh, ()))
+            }
             "wl_data_device_manager" => {
                 events.data_device_manager = Some(registry.bind(name, version.min(3), qh, ()));
             }

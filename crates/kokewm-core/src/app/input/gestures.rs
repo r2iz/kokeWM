@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Decide ownership once a direction emerges. A client gets the complete buffered prefix
+//! or none of it. Never send a delayed begin to a different surface.
+
+use super::{State, pointer};
+use crate::config::gestures::{Action, Binding, Gesture};
+use crate::input::{DeviceId, GestureEvent as Event, OutputId, gesture::Travel};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Swipe,
+    Pinch,
+    Hold,
+}
+
+impl Kind {
+    fn of(gesture: Gesture) -> Self {
+        match gesture {
+            Gesture::Hold => Self::Hold,
+            Gesture::PinchIn | Gesture::PinchOut => Self::Pinch,
+            _ => Self::Swipe,
+        }
+    }
+
+    fn cancel(self, time_us: u64) -> Event {
+        match self {
+            Self::Swipe => Event::SwipeEnd {
+                cancelled: true,
+                time_us,
+            },
+            Self::Pinch => Event::PinchEnd {
+                cancelled: true,
+                time_us,
+            },
+            Self::Hold => Event::HoldEnd {
+                cancelled: true,
+                time_us,
+            },
+        }
+    }
+}
+
+#[derive(Default)]
+struct Motion {
+    x: f64,
+    y: f64,
+    spread: f64,
+}
+
+impl Motion {
+    fn add(&mut self, event: &Event, distance: f64) {
+        match event {
+            Event::SwipeUpdate { delta, .. } | Event::PinchUpdate { delta, .. } => {
+                self.x += delta.x() / distance;
+                self.y += delta.y() / distance;
+            }
+            _ => {}
+        }
+        if let Event::PinchUpdate { scale, .. } = event {
+            self.spread = scale.clamp(0.01, 100.).log2();
+        }
+    }
+
+    fn direction(&self, kind: Kind) -> Option<Gesture> {
+        match kind {
+            Kind::Swipe if self.x.abs().max(self.y.abs()) < 0.025 => None,
+            Kind::Swipe if self.x.abs() > self.y.abs() => Some(if self.x < 0. {
+                Gesture::SwipeLeft
+            } else {
+                Gesture::SwipeRight
+            }),
+            Kind::Swipe => Some(if self.y < 0. {
+                Gesture::SwipeUp
+            } else {
+                Gesture::SwipeDown
+            }),
+            Kind::Pinch if self.spread.abs() < 0.025 => None,
+            Kind::Pinch => Some(if self.spread < 0. {
+                Gesture::PinchIn
+            } else {
+                Gesture::PinchOut
+            }),
+            Kind::Hold => None,
+        }
+    }
+
+    fn progress(&self, gesture: Gesture) -> f64 {
+        match gesture {
+            Gesture::SwipeLeft => -self.x,
+            Gesture::SwipeRight => self.x,
+            Gesture::SwipeUp => -self.y,
+            Gesture::SwipeDown => self.y,
+            Gesture::PinchIn => -self.spread,
+            Gesture::PinchOut => self.spread,
+            Gesture::Hold => 1.,
+        }
+    }
+}
+
+struct Drive {
+    binding: Binding,
+    travel: Travel,
+}
+
+impl Drive {
+    fn start(state: &mut State, binding: Binding, start_us: u64, inertia_ms: u16) -> Option<Self> {
+        let opened = match binding.action {
+            Action::Expo => state.begin_pad_expo(),
+            _ => state.begin_pad_cube(),
+        };
+        opened.then(|| Self {
+            binding,
+            travel: Travel::new(start_us, inertia_ms),
+        })
+    }
+
+    fn update(&mut self, state: &mut State, motion: &Motion, time_us: u64) {
+        let mut progress = motion.progress(self.binding.gesture).clamp(-32., 32.);
+        if self.binding.action == Action::Cube
+            && matches!(
+                self.binding.gesture,
+                Gesture::SwipeRight | Gesture::SwipeDown | Gesture::PinchIn
+            )
+        {
+            progress = -progress;
+        }
+        if self.binding.action == Action::Cube {
+            self.travel.update(progress, time_us);
+        } else {
+            progress = self.travel.one_way(progress, time_us);
+        }
+        match self.binding.action {
+            Action::Expo => state.update_pad_expo(progress),
+            Action::Cube => state.update_pad_cube(
+                progress,
+                -motion.y.clamp(-1., 1.) * 0.4,
+                -motion.spread.clamp(-1., 1.),
+            ),
+            action => {
+                let sign = if action == Action::NextGroup { 1. } else { -1. };
+                state.update_pad_cube(sign * progress, 0., 0.);
+            }
+        }
+    }
+
+    fn finish(self, state: &mut State, cancelled: bool, time_us: u64) {
+        let target = self
+            .travel
+            .target(time_us, cancelled, self.binding.action == Action::Cube);
+        match self.binding.action {
+            Action::Expo => state.end_pad_expo(target.is_some()),
+            Action::PreviousGroup => state.end_pad_cube(target.map(|step| -step)),
+            _ => state.end_pad_cube(target),
+        }
+    }
+}
+
+struct Candidate {
+    bindings: Vec<Binding>,
+    focus: Option<WlSurface>,
+    output: OutputId,
+    distance: f64,
+    inertia_ms: u16,
+    start_us: u64,
+    prefix: Vec<Event>,
+}
+
+enum Owner {
+    Client,
+    Pending(Candidate),
+    Desktop(Drive, f64),
+}
+
+pub(super) struct Stream {
+    pub(super) source: Option<DeviceId>,
+    kind: Kind,
+    motion: Motion,
+    last_us: u64,
+    owner: Owner,
+}
+
+fn can_start(state: &State) -> bool {
+    !state.session_locked()
+        && !state.mode_owns_pointer()
+        && !state.shortcuts_inhibited()
+        && state.input.buttons.is_empty()
+        && !state.seat.pointer.is_grabbed()
+        && !state.pointer_constrained()
+}
+
+fn candidate(state: &State, kind: Kind, fingers: u32, start_us: u64) -> Option<Candidate> {
+    let config = &state.config().input.gestures;
+    let bindings: Vec<_> = config
+        .bindings
+        .iter()
+        .copied()
+        .filter(|b| b.fingers == fingers && Kind::of(b.gesture) == kind)
+        .collect();
+    if bindings.is_empty() || !can_start(state) {
+        return None;
+    }
+    Some(Candidate {
+        bindings,
+        start_us,
+        distance: f64::from(config.distance),
+        inertia_ms: config.inertia_ms,
+        focus: state.seat.pointer.current_focus(),
+        output: state.pointer_output()?,
+        prefix: Vec::new(),
+    })
+}
+
+pub(super) fn interrupt_desktop(state: &mut State) {
+    if let Some(stream) = &state.input.gesture
+        && !matches!(stream.owner, Owner::Client)
+    {
+        cancel(state);
+    }
+}
+
+pub(super) fn cancel(state: &mut State) {
+    if let Some(stream) = state.input.gesture.take() {
+        match stream.owner {
+            Owner::Desktop(drive, _) => drive.finish(state, true, stream.last_us),
+            Owner::Client => pointer::gesture(state, stream.kind.cancel(stream.last_us)),
+            Owner::Pending(_) => {}
+        }
+    }
+}
+
+pub(super) fn handle(state: &mut State, source: Option<DeviceId>, event: Event) {
+    use Event::*;
+    let (kind, time_us, begin, end) = match event {
+        SwipeBegin { fingers, time_us } => (Kind::Swipe, time_us, Some(fingers), None),
+        SwipeUpdate { time_us, .. } => (Kind::Swipe, time_us, None, None),
+        SwipeEnd { cancelled, time_us } => (Kind::Swipe, time_us, None, Some(cancelled)),
+        PinchBegin { fingers, time_us } => (Kind::Pinch, time_us, Some(fingers), None),
+        PinchUpdate { time_us, .. } => (Kind::Pinch, time_us, None, None),
+        PinchEnd { cancelled, time_us } => (Kind::Pinch, time_us, None, Some(cancelled)),
+        HoldBegin { fingers, time_us } => (Kind::Hold, time_us, Some(fingers), None),
+        HoldEnd { cancelled, time_us } => (Kind::Hold, time_us, None, Some(cancelled)),
+    };
+    if let Some(fingers) = begin {
+        cancel(state);
+        let owner = match candidate(state, kind, fingers, time_us) {
+            Some(mut pending) if kind != Kind::Hold => {
+                pending.prefix.push(event);
+                Owner::Pending(pending)
+            }
+            // Holds have no updates. Decide now so a client can react while fingers are down.
+            Some(pending)
+                if let Some(mut drive) =
+                    Drive::start(state, pending.bindings[0], time_us, pending.inertia_ms) =>
+            {
+                drive.update(state, &Motion::default(), time_us);
+                Owner::Desktop(drive, pending.distance)
+            }
+            _ => {
+                pointer::gesture(state, event);
+                Owner::Client
+            }
+        };
+        state.input.gesture = Some(Stream {
+            source,
+            kind,
+            last_us: time_us,
+            motion: Motion::default(),
+            owner,
+        });
+        return;
+    }
+    let Some(mut stream) = state.input.gesture.take() else {
+        return;
+    };
+    if stream.source != source || stream.kind != kind {
+        state.input.gesture = Some(stream);
+        return;
+    }
+    stream.last_us = time_us;
+    match stream.owner {
+        Owner::Client => pointer::gesture(state, event),
+        Owner::Pending(mut pending) => {
+            if pending.focus != state.seat.pointer.current_focus()
+                || state.pointer_output() != Some(pending.output)
+            {
+                return;
+            }
+            stream.motion.add(&event, pending.distance);
+            pending.prefix.push(event);
+            let direction = stream.motion.direction(kind);
+            if direction.is_none()
+                && end.is_none()
+                && pending.prefix.len() < 16
+                && time_us.saturating_sub(pending.start_us) < 80_000
+            {
+                stream.owner = Owner::Pending(pending);
+            } else if end.is_none()
+                && can_start(state)
+                && let Some(binding) = pending
+                    .bindings
+                    .iter()
+                    .find(|b| Some(b.gesture) == direction)
+                && let Some(mut drive) =
+                    Drive::start(state, *binding, pending.start_us, pending.inertia_ms)
+            {
+                drive.update(state, &stream.motion, time_us);
+                stream.owner = Owner::Desktop(drive, pending.distance);
+            } else {
+                for step in pending.prefix {
+                    pointer::gesture(state, step);
+                }
+                stream.owner = Owner::Client;
+            }
+        }
+        Owner::Desktop(mut drive, distance) => {
+            if state.session_locked()
+                || state.seat.pointer.is_grabbed()
+                || state.shortcuts_inhibited()
+            {
+                drive.finish(state, true, time_us);
+                return;
+            }
+            if let Some(cancelled) = end {
+                drive.finish(state, cancelled, time_us);
+                return;
+            }
+            stream.motion.add(&event, distance);
+            drive.update(state, &stream.motion, time_us);
+            stream.owner = Owner::Desktop(drive, distance);
+        }
+    }
+    if end.is_none() {
+        state.input.gesture = Some(stream);
+    }
+}

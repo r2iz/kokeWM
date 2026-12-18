@@ -48,6 +48,10 @@ fn desk() -> (Fixture, TestClient, [WindowId; 3]) {
     let mut fixture = Fixture::new().expect("a fixture");
     fixture.bypass_trial_markers();
     product(&mut fixture);
+    populate(fixture)
+}
+
+fn populate(mut fixture: Fixture) -> (Fixture, TestClient, [WindowId; 3]) {
     let mut client = fixture.connect().expect("a client");
     for _ in 0..3 {
         fixture.map_toplevel(&mut client).expect("a toplevel");
@@ -122,6 +126,156 @@ fn layout() -> Layout {
     )
     .expect("a rect");
     Layout::new(area, 4, 3, OFFSET).expect("a layout")
+}
+
+#[test]
+fn pad_expo_follows_the_fingers_then_stays_open_for_a_choice() {
+    use crate::app::clock::pinned::Pin;
+
+    let (mut fixture, _client, [a, _, _]) = desk();
+    let output = fixture.output_id();
+    let now = MonotonicClock.now();
+    let pin = Pin::at(now);
+    assert!(fixture.state_mut().begin_pad_expo());
+    assert_eq!(fixture.state().overview_shown(), Some((EXPO, output)));
+    assert!(!fixture.state_mut().begin_pad_expo());
+    fixture.key_combo(&[KEY_RIGHT]);
+    fixture.key_combo(&[KEY_ENTER]);
+    assert_eq!(fixture.state().overview_phase(), Phase::Opening);
+    assert_eq!(
+        fixture.state().windows().shown_group(output),
+        Some(GroupId(1))
+    );
+    let shrink = layout().tile((0, 0)).width() / W;
+    let held = after(now, ZOOM * 3);
+    pin.set(held);
+    for (progress, expected) in [(-0.1, 0.0), (1.2, 1.0), (0.5, 0.5), (f64::NAN, 0.5)] {
+        fixture.state_mut().update_pad_expo(progress);
+        let frame = scene(&mut fixture, held);
+        let scale = miniature(&fixture, &frame, a).scale();
+        let expected_scale = shrink / (shrink + (1.0 - shrink) * expected);
+        assert!((scale - expected_scale).abs() < 1e-6, "{progress}: {scale}");
+        assert_eq!(fixture.state().overview_phase(), Phase::Opening);
+        assert_eq!(fixture.state().overview_deadline(), None);
+        assert!(!fixture.state().overview_needs_frame(output));
+    }
+    let before = scene(&mut fixture, held);
+    fixture.state_mut().end_pad_expo(true);
+    fixture.state_mut().update_pad_expo(0.0);
+    fixture.state_mut().end_pad_expo(false);
+    let first = scene(&mut fixture, held);
+    let middle = scene(&mut fixture, after(held, ZOOM / 2));
+    let before = miniature(&fixture, &before, a).scale();
+    let middle = miniature(&fixture, &middle, a).scale();
+    assert_eq!(miniature(&fixture, &first, a).scale(), before);
+    assert!(shrink < middle && middle < before);
+    pin.set(after(held, ZOOM));
+    scene(&mut fixture, MonotonicClock.now());
+    assert_eq!(fixture.state().overview_phase(), Phase::Active);
+    fixture.key_combo(&[KEY_RIGHT]);
+    fixture.key_combo(&[KEY_ENTER]);
+    assert_eq!(
+        fixture.state().windows().shown_group(output),
+        Some(GroupId(2))
+    );
+}
+
+#[test]
+fn pad_expo_cancel_returns_from_the_current_zoom_on_both_paths() {
+    use crate::app::clock::pinned::Pin;
+
+    for declared in [true, false] {
+        let mut fixture = Fixture::new().expect("a fixture");
+        fixture.bypass_trial_markers();
+        if declared {
+            product(&mut fixture);
+        }
+        let (mut fixture, _client, [a, _, _]) = populate(fixture);
+        let output = fixture.output_id();
+        let now = MonotonicClock.now();
+        let pin = Pin::at(now);
+        assert!(fixture.state_mut().begin_pad_expo());
+        let first = scene(&mut fixture, now);
+        assert!((miniature(&fixture, &first, a).scale() - 1.0).abs() < 1e-6);
+        assert!(!fixture.state().overview_needs_frame(output));
+        fixture.state_mut().update_pad_expo(0.4);
+        let held = after(now, ZOOM * 3);
+        pin.set(held);
+        let frame = scene(&mut fixture, held);
+        let scale = miniature(&fixture, &frame, a).scale();
+        assert_eq!(fixture.state().overview_phase(), Phase::Opening);
+        assert_eq!(fixture.state().overview_deadline(), None);
+        fixture.state_mut().end_pad_expo(false);
+        assert_eq!(
+            fixture.state().overview_phase(),
+            Phase::Closing(super::Closing::Cancelled)
+        );
+        let first = scene(&mut fixture, held);
+        assert_eq!(miniature(&fixture, &first, a).scale(), scale);
+        let middle = scene(&mut fixture, after(held, ZOOM / 2));
+        let middle = miniature(&fixture, &middle, a).scale();
+        assert!(scale < middle && middle < 1.0);
+        fixture.state_mut().overview_due(after(held, ZOOM));
+        assert_eq!(fixture.state().overview_phase(), Phase::Inactive);
+        assert_eq!(
+            fixture.state().windows().shown_group(output),
+            Some(GroupId(1))
+        );
+        assert!(!fixture.state().overview_owns_pointer());
+    }
+}
+
+#[test]
+fn pad_expo_interrupted_by_escape_or_withdrawal_ignores_late_events() {
+    let (mut fixture, _client, _) = desk();
+    assert!(fixture.state_mut().begin_pad_expo());
+    fixture.state_mut().update_pad_expo(0.7);
+    fixture.key_combo(&[KEY_ESC]);
+    fixture.state_mut().update_pad_expo(1.0);
+    fixture.state_mut().end_pad_expo(true);
+    scene(&mut fixture, after(MonotonicClock.now(), ZOOM));
+    assert_eq!(fixture.state().overview_phase(), Phase::Inactive);
+
+    assert!(fixture.state_mut().begin_pad_expo());
+    fixture
+        .state_mut()
+        .overview_effects_withdrawn(&[super::HeavyEffect::Expo]);
+    assert_eq!(fixture.state().overview_phase(), Phase::Inactive);
+    let start = open(&mut fixture);
+    assert!(!fixture.state_mut().begin_pad_expo());
+    fixture.state_mut().update_pad_expo(0.2);
+    fixture.state_mut().end_pad_expo(false);
+    scene(&mut fixture, after(start, ZOOM));
+    assert_eq!(fixture.state().overview_phase(), Phase::Active);
+}
+
+#[test]
+fn pad_expo_respects_the_trial_gate_and_absent_policy() {
+    use crate::app::declared_copy::source::BuiltIns;
+
+    for declared in [true, false] {
+        let mut fixture = Fixture::new().expect("a fixture");
+        if declared {
+            product(&mut fixture);
+        } else {
+            fixture.bypass_trial_markers();
+            fixture.state_mut().set_built_ins(BuiltIns::Retired);
+        }
+        let (mut fixture, _client, _) = populate(fixture);
+        assert!(!fixture.state_mut().begin_pad_expo());
+        assert_eq!(fixture.state().overview_phase(), Phase::Inactive);
+        assert!(!fixture.state().overview_owns_keyboard());
+    }
+}
+
+#[test]
+fn pad_expo_leaves_an_existing_pointer_grab_alone() {
+    let (mut fixture, _client, _) = desk();
+    fixture.button(BTN_LEFT, true);
+    assert!(!fixture.state_mut().begin_pad_expo());
+    assert_eq!(fixture.state().overview_phase(), Phase::Inactive);
+    fixture.button(BTN_LEFT, false);
+    assert!(fixture.state_mut().begin_pad_expo());
 }
 
 /// m4-plan E9: Mod+E opens the expo on the output's grid, from the tile of the group shown

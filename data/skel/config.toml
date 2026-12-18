@@ -34,6 +34,27 @@
 ##   [input.touchpad]
 ##   tap = true
 ##   natural_scroll = true
+##   tap_drag = true
+##   drag_lock = false
+##   tap_button_map = "lrm"
+##   click_method = "clickfinger"
+##   scroll_method = "two-finger"
+##   disable_while_typing = true
+##   send_events = "enabled"
+
+## Finger scrolling and desktop gestures. By default every gesture goes to the
+## application. Swipe and hold use at least three fingers. Pinch uses at least two.
+##   [input.gestures]
+##   scroll_factor = 1.0
+##   distance = 240
+##   inertia_ms = 90
+##   bindings = [
+##     { fingers = 3, gesture = "swipe-left", action = "next-group" },
+##     { fingers = 3, gesture = "swipe-right", action = "previous-group" },
+##     { fingers = 3, gesture = "swipe-up", action = "expo" },
+##     { fingers = 4, gesture = "swipe-left", action = "cube" },
+##     { fingers = 4, gesture = "swipe-right", action = "cube" },
+##   ]
 
 ## Key bindings. Mod is Super on the TTY; nested in another compositor, "auto" is Super
 ## when the host can be asked to pass its shortcuts, else Alt. A binding is an action's

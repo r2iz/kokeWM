@@ -95,6 +95,7 @@ mod l2_tests {
         for _ in 0..clicks.abs() {
             fixture.inject(InputEvent::PointerAxis(AxisFrame {
                 source: AxisSource::Wheel,
+                relative_direction: [smithay::backend::input::AxisRelativeDirection::Identical; 2],
                 value: [0.0, 15.0 * f64::from(clicks.signum())],
                 v120: [0, 120 * clicks.signum()],
                 stop: [false, false],

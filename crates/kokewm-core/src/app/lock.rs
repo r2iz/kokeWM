@@ -303,6 +303,7 @@ impl State {
     /// move's snap is no drop), the keyboard and the pointer leave the desktop for the lock,
     /// and the cursor a client set is the default shape again.
     fn lock_began(&mut self) {
+        input::cancel_gesture(self);
         tracing::info!("session locking");
         self.end_overview(End::Lock);
         self.end_pick(Abort::Lock);
@@ -330,6 +331,7 @@ impl State {
     /// The session was unlocked: the keyboard goes to what the policy focused meanwhile,
     /// the pointer to what is under it, and the activations that waited go on.
     fn lock_ended(&mut self) {
+        input::cancel_gesture(self);
         tracing::info!("session unlocked");
         self.lock.surfaces.clear();
         self.tell_policy(Change::Session(SessionEvent::Unlocked));

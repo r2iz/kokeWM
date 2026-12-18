@@ -319,6 +319,8 @@ impl Side {
             Step::Wheel { value, v120 } => {
                 self.fixture.inject(InputEvent::PointerAxis(AxisFrame {
                     source: AxisSource::Wheel,
+                    relative_direction: [smithay::backend::input::AxisRelativeDirection::Identical;
+                        2],
                     value: [0.0, *value],
                     v120: [0, *v120],
                     stop: [false, false],

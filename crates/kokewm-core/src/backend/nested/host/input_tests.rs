@@ -3,6 +3,7 @@
 //! `InputEvent`s, and the shortcuts inhibitor that decides the Mod key.
 
 use koke_geom::{OutputLogical, Point, Scale120, Size};
+use smithay::backend::input::AxisRelativeDirection::{Identical, Inverted};
 use smithay::input::keyboard::Keycode;
 
 use super::{HostConnection, WaylandHostWindow};
@@ -10,7 +11,8 @@ use crate::backend::nested::NestedWindowConfig;
 use crate::backend::nested::geometry::HostGeometry;
 use crate::backend::nested::host_input::PointerSpace;
 use crate::input::binding::ModKey;
-use crate::input::{AxisFrame, AxisSource, InputEvent, KeySource, OutputId};
+use crate::input::{AxisFrame, AxisSource, GestureEvent, InputEvent, KeySource, OutputId};
+use crate::testkit::client::ReceivedGesture as Step;
 use crate::testkit::fake_wl_host::{
     FakeHostConfig, FakeWaylandHost, HostCursorRequest, HostScript,
 };
@@ -340,6 +342,7 @@ fn wheel(seat_version: u32) -> Vec<InputEvent> {
 
 const WHEEL_FRAME: AxisFrame = AxisFrame {
     source: AxisSource::Wheel,
+    relative_direction: [Identical; 2],
     value: [-15.0, 30.0],
     v120: [-120, 240],
     stop: [false, false],
@@ -347,11 +350,44 @@ const WHEEL_FRAME: AxisFrame = AxisFrame {
 };
 
 #[test]
-fn the_seat_is_bound_at_v8_and_a_wheel_comes_with_value120() {
+fn the_seat_is_bound_at_v9_and_a_wheel_comes_with_value120() {
     let s = Seat::start();
-    assert_eq!(s.host.seat_version(), Some(8), "the fake seat offers v9");
+    assert_eq!(s.host.seat_version(), Some(9));
 
     assert_eq!(wheel(9), [InputEvent::PointerAxis(WHEEL_FRAME)]);
+    assert_eq!(wheel(8), [InputEvent::PointerAxis(WHEEL_FRAME)]);
+}
+
+#[test]
+fn scroll_direction_is_per_axis_and_lasts_one_frame() {
+    let mut s = Seat::start();
+    s.play([HostScript::PointerEnter { x: 1.0, y: 2.0 }]);
+    let events = s.play([
+        HostScript::FingerScroll {
+            time: 7,
+            value: [1.5, -2.0],
+            inverted: [true, false],
+        },
+        HostScript::Wheel {
+            time: 9,
+            horizontal: -1,
+            vertical: 2,
+        },
+    ]);
+    assert_eq!(
+        events,
+        [
+            InputEvent::PointerAxis(AxisFrame {
+                source: AxisSource::Finger,
+                relative_direction: [Inverted, Identical],
+                value: [1.5, -2.0],
+                v120: [0; 2],
+                stop: [false; 2],
+                time_us: 7_000,
+            }),
+            InputEvent::PointerAxis(WHEEL_FRAME),
+        ]
+    );
 }
 
 #[test]
@@ -364,6 +400,7 @@ fn before_v8_a_wheel_comes_with_discrete_steps() {
 fn before_v5_each_axis_is_a_continuous_scroll() {
     let continuous = |value: [f64; 2]| AxisFrame {
         source: AxisSource::Continuous,
+        relative_direction: [Identical; 2],
         value,
         v120: [0, 0],
         stop: [false, false],
@@ -374,6 +411,208 @@ fn before_v5_each_axis_is_a_continuous_scroll() {
         [
             InputEvent::PointerAxis(continuous([-15.0, 0.0])),
             InputEvent::PointerAxis(continuous([0.0, 30.0])),
+        ]
+    );
+}
+
+#[test]
+fn gestures_keep_their_times_and_scale_only_the_surface_deltas() {
+    let mut s = Seat::start();
+    s.play([HostScript::PointerEnter { x: 1.0, y: 2.0 }]);
+    let events = s.play([
+        gesture(1, Step::SwipeBegin { fingers: 3 }),
+        gesture(2, Step::SwipeUpdate { dx: -2.0, dy: 4.0 }),
+        gesture(3, Step::SwipeEnd { cancelled: false }),
+        gesture(4, Step::PinchBegin { fingers: 2 }),
+        gesture(
+            5,
+            Step::PinchUpdate {
+                dx: 8.0,
+                dy: -1.0,
+                scale: 1.25,
+                rotation: -3.0,
+            },
+        ),
+        gesture(6, Step::PinchEnd { cancelled: true }),
+        gesture(7, Step::HoldBegin { fingers: 1 }),
+        gesture(8, Step::HoldEnd { cancelled: false }),
+    ]);
+    assert_eq!(
+        events,
+        [
+            GestureEvent::SwipeBegin {
+                fingers: 3,
+                time_us: 1_000
+            },
+            GestureEvent::SwipeUpdate {
+                delta: Point::new(-3.0, 6.0),
+                time_us: 2_000
+            },
+            GestureEvent::SwipeEnd {
+                cancelled: false,
+                time_us: 3_000
+            },
+            GestureEvent::PinchBegin {
+                fingers: 2,
+                time_us: 4_000
+            },
+            GestureEvent::PinchUpdate {
+                delta: Point::new(12.0, -1.5),
+                scale: 1.25,
+                rotation: -3.0,
+                time_us: 5_000
+            },
+            GestureEvent::PinchEnd {
+                cancelled: true,
+                time_us: 6_000
+            },
+            GestureEvent::HoldBegin {
+                fingers: 1,
+                time_us: 7_000
+            },
+            GestureEvent::HoldEnd {
+                cancelled: false,
+                time_us: 8_000
+            },
+        ]
+        .map(InputEvent::Gesture)
+    );
+}
+
+fn gesture(time: u32, step: Step) -> HostScript {
+    HostScript::Gesture { time, step }
+}
+
+#[test]
+fn only_supported_gesture_objects_are_requested() {
+    for version in [None, Some(1), Some(2), Some(3)] {
+        let s = Seat::start_with(FakeHostConfig {
+            gestures_version: version,
+            ..FakeHostConfig::default()
+        });
+        for kind in ["swipe", "pinch", "hold"] {
+            let supported = version >= Some(if kind == "hold" { 3 } else { 1 });
+            assert_eq!(
+                s.count(&format!("zwp_pointer_gestures_v1.get_{kind}_gesture")),
+                usize::from(supported),
+                "{version:?} {kind}"
+            );
+        }
+    }
+}
+
+#[test]
+fn leaving_cancels_once_and_drops_unmatched_steps_after_reentry() {
+    let mut s = Seat::start();
+    let enter = HostScript::PointerEnter { x: 1.0, y: 2.0 };
+    assert!(
+        s.play([gesture(1, Step::SwipeBegin { fingers: 3 })])
+            .is_empty()
+    );
+    s.play([enter.clone(), gesture(2, Step::SwipeBegin { fingers: 3 })]);
+    assert_eq!(
+        s.play([HostScript::PointerLeave]),
+        [
+            InputEvent::Gesture(GestureEvent::SwipeEnd {
+                cancelled: true,
+                time_us: 2_000
+            }),
+            InputEvent::PointerLeft,
+        ]
+    );
+    s.play([enter]);
+    assert!(
+        s.play([
+            gesture(3, Step::SwipeUpdate { dx: 1.0, dy: 2.0 }),
+            gesture(4, Step::SwipeEnd { cancelled: false }),
+        ])
+        .is_empty()
+    );
+}
+
+#[test]
+fn a_new_begin_cancels_the_old_gesture_and_ignores_its_late_end() {
+    let mut s = Seat::start();
+    s.play([HostScript::PointerEnter { x: 1.0, y: 2.0 }]);
+    let events = s.play([
+        gesture(1, Step::PinchBegin { fingers: 2 }),
+        gesture(2, Step::HoldBegin { fingers: 1 }),
+        gesture(3, Step::PinchEnd { cancelled: false }),
+        gesture(4, Step::HoldEnd { cancelled: false }),
+    ]);
+    assert_eq!(
+        events,
+        [
+            GestureEvent::PinchBegin {
+                fingers: 2,
+                time_us: 1_000
+            },
+            GestureEvent::PinchEnd {
+                cancelled: true,
+                time_us: 2_000
+            },
+            GestureEvent::HoldBegin {
+                fingers: 1,
+                time_us: 2_000
+            },
+            GestureEvent::HoldEnd {
+                cancelled: false,
+                time_us: 4_000
+            },
+        ]
+        .map(InputEvent::Gesture)
+    );
+}
+
+#[test]
+fn gesture_objects_follow_pointer_capabilities_and_cancel_on_removal() {
+    let mut s = Seat::start();
+    s.play([
+        HostScript::PointerEnter { x: 1.0, y: 2.0 },
+        gesture(1, Step::HoldBegin { fingers: 2 }),
+    ]);
+    assert_eq!(
+        s.play([HostScript::SeatCapabilities {
+            pointer: false,
+            keyboard: true
+        }]),
+        [
+            InputEvent::Gesture(GestureEvent::HoldEnd {
+                cancelled: true,
+                time_us: 1_000
+            }),
+            InputEvent::PointerLeft,
+        ]
+    );
+    s.play([HostScript::SeatCapabilities {
+        pointer: true,
+        keyboard: true,
+    }]);
+    for kind in ["swipe", "pinch", "hold"] {
+        assert_eq!(
+            s.count(&format!("zwp_pointer_gesture_{kind}_v1.destroy")),
+            1
+        );
+        assert_eq!(
+            s.count(&format!("zwp_pointer_gestures_v1.get_{kind}_gesture")),
+            2
+        );
+    }
+    assert_eq!(
+        s.play([
+            gesture(2, Step::PinchBegin { fingers: 2 }),
+            HostScript::RemoveSeat
+        ]),
+        [
+            InputEvent::Gesture(GestureEvent::PinchBegin {
+                fingers: 2,
+                time_us: 2_000
+            }),
+            InputEvent::Gesture(GestureEvent::PinchEnd {
+                cancelled: true,
+                time_us: 2_000
+            }),
+            InputEvent::PointerLeft,
         ]
     );
 }

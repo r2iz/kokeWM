@@ -683,9 +683,17 @@ impl Fixture {
 
     /// Connects a new client and waits until it has bound the globals it needs.
     pub fn connect(&mut self) -> Result<TestClient, FixtureError> {
+        self.connect_with_seat_version(5)
+    }
+
+    /// Connects a client that binds the seat up to the requested version.
+    pub(crate) fn connect_with_seat_version(
+        &mut self,
+        version: u32,
+    ) -> Result<TestClient, FixtureError> {
         let (server_end, client_end) = UnixStream::pair()?;
         self.data.state.insert_client(server_end)?;
-        let mut client = TestClient::new(client_end)?;
+        let mut client = TestClient::new_with_seat_version(client_end, version)?;
         // The first round trip delivers the globals, the second the binds they trigger.
         self.roundtrip(&mut client)?;
         self.roundtrip(&mut client)?;

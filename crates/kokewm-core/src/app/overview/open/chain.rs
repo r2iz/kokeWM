@@ -15,7 +15,8 @@
 
 use koke_policy::contract::{OverviewEntry, OverviewModeId, OverviewOpener};
 
-use super::super::declared::facts::draw_paths;
+use super::super::declared::facts::{DrawPath, draw_paths};
+use super::super::declared::mode::{Action, GroupCause, Paging, SnapTo};
 use super::{Opening, State};
 use crate::input::binding::{BindingSpec, Mods};
 
@@ -54,6 +55,30 @@ impl State {
     /// The declared mode config action `action` opens, if one (the module's table).
     pub(crate) fn declared_for_action(&self, action: &str) -> Option<OverviewModeId> {
         named(&self.declared_entries(), action)
+    }
+
+    /// A pointer cube that pages through groups, in the entry chain's priority order.
+    pub(in crate::app::overview) fn declared_pad_cube(
+        &mut self,
+    ) -> Option<(OverviewModeId, Paging)> {
+        self.follow_declared_overviews();
+        self.declared_entries()
+            .into_iter()
+            .filter_map(|(id, entry, default)| {
+                let mode = self.declared_overviews.held(id)?;
+                let drag = mode.drag.as_ref()?;
+                let SnapTo::Pages(paging) = drag.snap else {
+                    return None;
+                };
+                (matches!(entry.kind, OverviewOpener::Pointer(_))
+                    && mode.properties.group_cause == GroupCause::Cube
+                    && drag.on_release == Some(Action::ShowGroup)
+                    && draw_paths(mode.properties.source, &mode.templates)
+                        .contains(&DrawPath::Cube))
+                .then_some((default, id, paging))
+            })
+            .min_by_key(|&(default, id, _)| (default, id))
+            .map(|(_, id, paging)| (id, paging))
     }
 
     /// Config action `action` was set off (by `opening`'s key): the declared mode it names

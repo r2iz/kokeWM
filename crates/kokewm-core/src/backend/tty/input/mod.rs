@@ -60,7 +60,7 @@ impl LibinputSeat {
     ) -> Option<InputEvent> {
         let event = self.translator.translate(event, absolute)?;
         if let InputEvent::DeviceAdded(info) = &event
-            && let Some(device) = self.translator.device_mut(info.id)
+            && let Some((device, _)) = self.translator.device_mut(info.id)
         {
             self.leds.added(info, device);
         }
@@ -69,7 +69,12 @@ impl LibinputSeat {
 
     /// The keyboards show `leds` from now on (each one, if they changed).
     pub(crate) fn show_leds(&mut self, leds: Leds) {
-        self.leds.show(leds, self.translator.devices_mut());
+        self.leds.show(
+            leds,
+            self.translator
+                .devices_mut()
+                .map(|(info, device, _)| (info, device)),
+        );
     }
 
     /// Sets device `id` as `settings` say; returns what it did not take.
@@ -80,7 +85,7 @@ impl LibinputSeat {
     ) -> Vec<(Setting, SettingError)> {
         self.translator
             .device_mut(id)
-            .map(|device| configure(device, settings))
+            .map(|(device, defaults)| configure(device, settings, defaults))
             .unwrap_or_default()
     }
 
@@ -91,7 +96,9 @@ impl LibinputSeat {
     ) -> Vec<(DeviceInfo, Vec<(Setting, SettingError)>)> {
         self.translator
             .devices_mut()
-            .map(|(info, device)| (info.clone(), configure(device, &settings(info))))
+            .map(|(info, device, defaults)| {
+                (info.clone(), configure(device, &settings(info), defaults))
+            })
             .collect()
     }
 
