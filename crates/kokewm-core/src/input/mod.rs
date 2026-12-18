@@ -18,6 +18,7 @@ pub(crate) mod constraint;
 pub(crate) mod device;
 pub(crate) mod emergency;
 pub(crate) mod exit;
+pub(crate) mod gesture;
 pub(crate) mod hold;
 pub(crate) mod hover;
 pub(crate) mod keys;
@@ -27,6 +28,7 @@ pub(crate) mod table;
 
 use koke_geom::{GlobalLogical, OutputLogical, Point};
 use koke_time::MonoTime;
+use smithay::backend::input::AxisRelativeDirection;
 use smithay::input::keyboard::{Keycode, Keysym};
 
 use binding::Mods;
@@ -68,6 +70,8 @@ pub(crate) enum AxisSource {
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct AxisFrame {
     pub(crate) source: AxisSource,
+    /// Physical movement relative to the reported scroll on each axis.
+    pub(crate) relative_direction: [AxisRelativeDirection; 2],
     /// In logical pixels.
     pub(crate) value: [f64; 2],
     /// Wheel clicks times 120 (0 without clicks).
@@ -174,8 +178,10 @@ pub(crate) enum InputEvent {
         time_us: u64,
     },
     PointerAxis(AxisFrame),
-    /// A step of a touchpad gesture, for the surface the pointer is on.
+    /// A seat-wide gesture, as received from a nested host.
     Gesture(GestureEvent),
+    /// A physical touchpad's gesture. Two devices can overlap on the same seat.
+    DeviceGesture(DeviceId, GestureEvent),
     /// The keyboard's pressed keys are now exactly `held` (the nested host's keyboard
     /// entered with them, or left with none).
     KeyboardReset {

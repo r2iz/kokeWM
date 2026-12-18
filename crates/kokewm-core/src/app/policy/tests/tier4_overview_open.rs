@@ -827,6 +827,7 @@ fn the_wheel_steps_by_notches() {
     let wheel = |o: &mut Open, v120: i32, value: f64| {
         o.fixture().inject(InputEvent::PointerAxis(AxisFrame {
             source: AxisSource::Wheel,
+            relative_direction: [smithay::backend::input::AxisRelativeDirection::Identical; 2],
             value: [0.0, value],
             v120: [0, v120],
             stop: [false, false],

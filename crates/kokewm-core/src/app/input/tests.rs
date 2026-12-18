@@ -1277,8 +1277,10 @@ fn the_pointer_leaving_lets_its_buttons_go() {
 
 #[test]
 fn a_scroll_reaches_the_surface_under_the_pointer() {
+    use smithay::backend::input::AxisRelativeDirection::{Identical, Inverted};
+    use wayland_client::protocol::wl_pointer::{Axis, AxisRelativeDirection};
     let mut fixture = Fixture::new().expect("a fixture");
-    let mut client = fixture.connect().expect("a client");
+    let mut client = fixture.connect_with_seat_version(9).expect("a client");
     fixture
         .map_toplevel(&mut client)
         .expect("a mapped toplevel");
@@ -1286,21 +1288,46 @@ fn a_scroll_reaches_the_surface_under_the_pointer() {
 
     fixture.inject(InputEvent::PointerAxis(AxisFrame {
         source: AxisSource::Wheel,
-        value: [0.0, 15.0],
-        v120: [0, 120],
+        relative_direction: [Identical, Inverted],
+        value: [-7.5, 15.0],
+        v120: [-60, 120],
         stop: [false, false],
         time_us: 5_000,
     }));
     fixture.roundtrip(&mut client).expect("a roundtrip");
 
-    assert!(
-        client.seat_events().contains(&SeatEvent::Axis {
-            horizontal: false,
-            value: 15.0
-        }),
-        "{:?}",
-        client.seat_events()
-    );
+    for (axis, direction, value, v120) in [
+        (
+            Axis::HorizontalScroll,
+            AxisRelativeDirection::Identical,
+            -7.5,
+            -60,
+        ),
+        (
+            Axis::VerticalScroll,
+            AxisRelativeDirection::Inverted,
+            15.0,
+            120,
+        ),
+    ] {
+        assert!(
+            client
+                .seat_events()
+                .contains(&SeatEvent::AxisValue120(axis, v120))
+        );
+        assert!(
+            client.seat_events().windows(2).any(|pair| pair
+                == [
+                    SeatEvent::AxisRelativeDirection(axis, direction),
+                    SeatEvent::Axis {
+                        horizontal: axis == Axis::HorizontalScroll,
+                        value
+                    },
+                ]),
+            "{:?}",
+            client.seat_events()
+        );
+    }
 }
 
 #[test]

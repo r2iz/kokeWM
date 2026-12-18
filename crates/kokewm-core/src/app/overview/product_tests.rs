@@ -341,3 +341,235 @@ fn on_the_emergency_path_no_overview_mode_opens_and_each_key_warns_once() {
         "a press is the window's, not warned of"
     );
 }
+
+#[test]
+fn pad_swipe_opens_the_declared_expo_and_cancel_returns_to_the_desktop() {
+    use crate::input::{GestureEvent::*, InputEvent::Gesture};
+    for cancelled in [false, true] {
+        let (mut fixture, _client, _) = desk(true);
+        let config = crate::config::parse(
+            "[[input.gestures.bindings]]\nfingers=3\ngesture='swipe-up'\naction='expo'",
+        )
+        .unwrap();
+        fixture.state_mut().use_config(config);
+        fixture.inject(Gesture(SwipeBegin {
+            fingers: 3,
+            time_us: 0,
+        }));
+        fixture.inject(Gesture(SwipeUpdate {
+            delta: Point::new(0., -180.),
+            time_us: 60_000,
+        }));
+        let shown = Some((EXPO, fixture.output_id()));
+        assert_eq!(fixture.state().overview_shown(), shown);
+        fixture.inject(Gesture(SwipeEnd {
+            cancelled,
+            time_us: 70_000,
+        }));
+        let now = crate::app::clock::MonotonicClock;
+        use koke_time::Clock;
+        let later = now
+            .now()
+            .checked_add(std::time::Duration::from_secs(2))
+            .unwrap();
+        let output = fixture.output_id();
+        let _ = fixture.state_mut().scene_at(output, later);
+        assert_eq!(
+            fixture.state().overview_shown(),
+            if cancelled { None } else { shown }
+        );
+    }
+}
+
+#[test]
+fn pad_pinch_and_hold_are_independently_bindable() {
+    use crate::input::{GestureEvent::*, InputEvent::Gesture};
+    for (kind, events) in [
+        (
+            "pinch-out",
+            vec![
+                PinchBegin {
+                    fingers: 4,
+                    time_us: 0,
+                },
+                PinchUpdate {
+                    delta: Point::new(0., 0.),
+                    scale: 1.6,
+                    rotation: 0.,
+                    time_us: 45_000,
+                },
+                PinchEnd {
+                    cancelled: false,
+                    time_us: 50_000,
+                },
+            ],
+        ),
+        (
+            "hold",
+            vec![
+                HoldBegin {
+                    fingers: 4,
+                    time_us: 0,
+                },
+                HoldEnd {
+                    cancelled: false,
+                    time_us: 50_000,
+                },
+            ],
+        ),
+    ] {
+        let (mut fixture, _client, _) = desk(true);
+        let config = crate::config::parse(&format!(
+            "[[input.gestures.bindings]]\nfingers=4\ngesture='{kind}'\naction='expo'"
+        ))
+        .unwrap();
+        fixture.state_mut().use_config(config);
+        for event in events {
+            fixture.inject(Gesture(event));
+        }
+        assert_eq!(
+            fixture.state().overview_shown(),
+            Some((EXPO, fixture.output_id()))
+        );
+    }
+}
+
+#[test]
+fn pad_group_gesture_starts_cube_and_reset_aborts() {
+    use crate::input::{GestureEvent::*, InputEvent};
+    let (mut fixture, _client, _) = desk(true);
+    let config = crate::config::parse(
+        "[[input.gestures.bindings]]\nfingers=3\ngesture='swipe-left'\naction='next-group'",
+    )
+    .unwrap();
+    fixture.state_mut().use_config(config);
+    fixture.inject(InputEvent::Gesture(SwipeBegin {
+        fingers: 3,
+        time_us: 0,
+    }));
+    fixture.inject(InputEvent::Gesture(SwipeUpdate {
+        delta: Point::new(-200., 0.),
+        time_us: 100_000,
+    }));
+    assert_eq!(
+        fixture.state().overview_shown(),
+        Some((CUBE, fixture.output_id()))
+    );
+    fixture.inject(InputEvent::PointerReset);
+    fixture.inject(InputEvent::Gesture(SwipeEnd {
+        cancelled: false,
+        time_us: 110_000,
+    }));
+    assert_eq!(
+        fixture.state().windows().shown_group(fixture.output_id()),
+        Some(crate::wm::groups::GroupId(1))
+    );
+}
+
+#[test]
+fn pad_group_choice_uses_the_begin_config_and_rejects_late_events_after_lock() {
+    use crate::input::{GestureEvent::*, InputEvent::Gesture};
+    use crate::wm::groups::GroupId;
+    for lock in [true, false] {
+        let (mut fixture, _client, _) = desk(true);
+        let mut locker = fixture.connect().unwrap();
+        let config = crate::config::parse(
+            "[[input.gestures.bindings]]\nfingers=3\ngesture='swipe-left'\naction='next-group'",
+        )
+        .unwrap();
+        fixture.state_mut().use_config(config);
+        fixture.inject(Gesture(SwipeBegin {
+            fingers: 3,
+            time_us: 0,
+        }));
+        fixture
+            .state_mut()
+            .use_config(crate::config::Config::default());
+        fixture.inject(Gesture(SwipeUpdate {
+            delta: Point::new(-72., 0.),
+            time_us: 40_000,
+        }));
+        let output = fixture.output_id();
+        assert_eq!(fixture.state().overview_shown(), Some((CUBE, output)));
+        if lock {
+            locker.lock_session().unwrap();
+            fixture.roundtrip(&mut locker).unwrap();
+            assert!(fixture.state().session_locked());
+            assert_eq!(fixture.state().overview_shown(), None);
+        }
+        fixture.inject(Gesture(SwipeEnd {
+            cancelled: false,
+            time_us: 45_000,
+        }));
+        assert_eq!(
+            fixture.state().windows().shown_group(output),
+            Some(GroupId(if lock { 1 } else { 2 }))
+        );
+    }
+}
+
+#[test]
+fn pad_gesture_ignores_another_devices_updates_and_end() {
+    use crate::input::{DeviceId, GestureEvent::*, InputEvent};
+    use crate::wm::groups::GroupId;
+    for unplug in [false, true] {
+        let (mut fixture, _client, _) = desk(true);
+        let config = crate::config::parse(
+            "[[input.gestures.bindings]]\nfingers=3\ngesture='swipe-left'\naction='next-group'",
+        )
+        .unwrap();
+        fixture.state_mut().use_config(config);
+        let output = fixture.output_id();
+        let (a, b) = (DeviceId(1), DeviceId(2));
+        for pad in [a, b] {
+            fixture.inject(InputEvent::DeviceGesture(
+                pad,
+                SwipeBegin {
+                    fingers: 3,
+                    time_us: 0,
+                },
+            ));
+        }
+        fixture.inject(InputEvent::DeviceGesture(
+            a,
+            SwipeUpdate {
+                delta: Point::new(300., 0.),
+                time_us: 50_000,
+            },
+        ));
+        fixture.inject(InputEvent::DeviceGesture(
+            b,
+            SwipeUpdate {
+                delta: Point::new(-200., 0.),
+                time_us: 100_000,
+            },
+        ));
+        fixture.inject(InputEvent::DeviceGesture(
+            a,
+            SwipeEnd {
+                cancelled: false,
+                time_us: 110_000,
+            },
+        ));
+        fixture.inject(InputEvent::DeviceRemoved(a));
+        assert_eq!(fixture.state().overview_shown(), Some((CUBE, output)));
+        assert_eq!(
+            fixture.state().windows().shown_group(output),
+            Some(GroupId(1))
+        );
+        if unplug {
+            fixture.inject(InputEvent::DeviceRemoved(b));
+        }
+        fixture.inject(InputEvent::DeviceGesture(
+            b,
+            SwipeEnd {
+                cancelled: false,
+                time_us: 120_000,
+            },
+        ));
+        assert_eq!(
+            fixture.state().windows().shown_group(output),
+            Some(GroupId(if unplug { 1 } else { 2 }))
+        );
+    }
+}

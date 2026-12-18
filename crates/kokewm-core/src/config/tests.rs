@@ -9,7 +9,10 @@ use super::{
     AccelProfile, Config, ConfigError, DecorationMode, PolicySource, StartupRestart, parse,
 };
 use crate::input::binding::BindingFlags;
-use crate::input::device::{DeviceConfig, PointerSettings, TouchpadSettings};
+use crate::input::device::{
+    ClickMethod, DeviceConfig, PointerSettings, ScrollMethod, SendEvents, TapButtonMap,
+    TouchpadOptions, TouchpadSettings,
+};
 use crate::input::repeat::RepeatInfo;
 
 /// The key paths of the problems `parse` finds in `text`.
@@ -536,7 +539,10 @@ fn integers_may_be_given_for_the_pointer_speed() {
 fn the_device_settings_are_the_pointer_and_touchpad_sections() {
     let c = parse(
         "[input.pointer]\naccel_profile = \"flat\"\naccel_speed = 0.5\nnatural_scroll = true\n\
-         [input.touchpad]\ntap = true\nnatural_scroll = false\n",
+         [input.touchpad]\ntap = true\nnatural_scroll = false\n\
+         tap_drag = false\ndrag_lock = true\ntap_button_map = 'lmr'\n\
+         click_method = 'clickfinger'\nscroll_method = 'two-finger'\n\
+         disable_while_typing = false\nsend_events = 'disabled-on-external-mouse'\n",
     )
     .expect("a valid configuration");
     assert_eq!(
@@ -551,11 +557,56 @@ fn the_device_settings_are_the_pointer_and_touchpad_sections() {
                 accel_profile: None,
                 accel_speed: None,
                 natural_scroll: Some(false),
-                tap: Some(true),
+                options: TouchpadOptions {
+                    tap: Some(true),
+                    tap_drag: Some(false),
+                    drag_lock: Some(true),
+                    tap_button_map: Some(TapButtonMap::Lmr),
+                    click_method: Some(ClickMethod::Clickfinger),
+                    scroll_method: Some(ScrollMethod::TwoFinger),
+                    disable_while_typing: Some(false),
+                    send_events: Some(SendEvents::DisabledOnExternalMouse),
+                },
             },
         }
     );
     assert_eq!(Config::default().input.devices(), DeviceConfig::default());
+}
+
+#[test]
+fn touchpad_options_accept_only_the_documented_values() {
+    for (key, values) in [
+        ("tap_button_map", &["lrm", "lmr"][..]),
+        ("click_method", &["button-areas", "clickfinger"]),
+        (
+            "scroll_method",
+            &["two-finger", "edge", "no-scroll", "on-button-down"],
+        ),
+        (
+            "send_events",
+            &["enabled", "disabled", "disabled-on-external-mouse"],
+        ),
+    ] {
+        for value in values {
+            let text = format!("[input.touchpad]\n{key} = '{value}'");
+            parse(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        }
+    }
+    for key in [
+        "tap_drag",
+        "drag_lock",
+        "tap_button_map",
+        "click_method",
+        "scroll_method",
+        "disable_while_typing",
+        "send_events",
+    ] {
+        let text = format!("[input.touchpad]\n{key} = 'invalid'");
+        assert_eq!(
+            problem_paths(&text),
+            BTreeSet::from([format!("input.touchpad.{key}")])
+        );
+    }
 }
 
 /// One invalid value per configuration, and the key path it is reported at.
@@ -1382,4 +1433,19 @@ fn vrr_tuning_has_units_and_bounded_values() {
             BTreeSet::from([format!("vrr.{key}")])
         );
     }
+}
+
+#[test]
+fn gesture_bindings_are_opt_in_and_unambiguous() {
+    let key =
+        "[[input.gestures.bindings]]\nfingers = 3\ngesture = 'swipe-left'\naction = 'next-group'\n";
+    assert!(parse(key).is_ok());
+    assert!(parse(&key.repeat(2)).is_err());
+    assert!(parse(&key.replace("3", "2")).is_err());
+    assert!(parse(&key.replace("swipe-left", "diagonal")).is_err());
+    assert!(parse(&key.replace("swipe-left", "pinch-out")).is_ok());
+    assert!(parse(&key.replace("swipe-left", "hold").replace("3", "2")).is_err());
+    assert!(parse("[input.gestures]\nscroll_factor = nan").is_err());
+    assert!(parse("[input.gestures]\ndistance = 0").is_err());
+    assert!(parse("[input.gestures]\ninertia_ms = 1000").is_err());
 }

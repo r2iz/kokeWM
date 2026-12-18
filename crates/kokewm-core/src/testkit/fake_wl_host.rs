@@ -87,6 +87,10 @@ use wayland_protocols::xdg::shell::server::xdg_surface::{self, XdgSurface};
 use wayland_protocols::xdg::shell::server::xdg_toplevel::{self, XdgToplevel};
 use wayland_protocols::xdg::shell::server::xdg_wm_base::{self, XdgWmBase};
 
+mod gestures;
+use super::client::ReceivedGesture;
+use gestures::GestureObjects;
+
 /// The main device the fake host reports in its dmabuf feedback: 226:128
 /// (`/dev/dri/renderD128`) as a Linux `dev_t`.
 pub const FAKE_MAIN_DEVICE: u64 = (226 << 8) | 128;
@@ -133,6 +137,8 @@ pub struct FakeHostConfig {
     pub shortcuts_inhibit: bool,
     /// Advertise `zwp_relative_pointer_manager_v1`.
     pub relative_pointer: bool,
+    /// The version of `zwp_pointer_gestures_v1` to advertise, if any.
+    pub gestures_version: Option<u32>,
     /// Advertise `wp_presentation` with this `clock_id` (1 is CLOCK_MONOTONIC, wlroots').
     pub presentation_clock: Option<u32>,
 }
@@ -141,7 +147,7 @@ impl Default for FakeHostConfig {
     /// Every global (`wp_presentation` in CLOCK_MONOTONIC), and the XR24 / AR24 modifiers of
     /// this machine's Wayfire (LINEAR, X_TILED, 4_TILED, RC_CCS, MC_CCS, RC_CCS_CC) plus
     /// INVALID for the main device; AB24 LINEAR only for the other device. The seat is v9
-    /// (newer than the client binds) with a pointer and a keyboard.
+    /// with a pointer and a keyboard.
     fn default() -> Self {
         let modifiers = [
             DRM_FORMAT_MOD_LINEAR,
@@ -167,6 +173,7 @@ impl Default for FakeHostConfig {
             seat_keyboard: true,
             shortcuts_inhibit: true,
             relative_pointer: true,
+            gestures_version: Some(3),
             presentation_clock: Some(1),
         }
     }
@@ -255,6 +262,22 @@ pub enum HostScript {
     /// Takes the pointer focus away: `leave` and `frame` to each `wl_pointer`, whether the
     /// window had the focus or not.
     PointerLeave,
+    /// A step of a pointer gesture on the window.
+    Gesture {
+        /// Host time in milliseconds.
+        time: u32,
+        /// The step in surface coordinates.
+        step: ReceivedGesture,
+    },
+    /// One finger scroll frame, horizontal axis first.
+    FingerScroll {
+        /// Host time in milliseconds.
+        time: u32,
+        /// Logical pixels.
+        value: [f64; 2],
+        /// Physical motion opposes the reported motion.
+        inverted: [bool; 2],
+    },
     /// Sends `motion` and `frame` to each `wl_pointer`.
     Motion {
         /// The time in milliseconds.
@@ -574,6 +597,7 @@ struct FakeSeat {
     seats: Vec<WlSeat>,
     pointers: Vec<WlPointer>,
     relative_pointers: Vec<ZwpRelativePointerV1>,
+    gestures: GestureObjects,
     keyboards: Vec<WlKeyboard>,
     /// The keys held while the window has the keyboard focus.
     keyboard_focus: Option<Vec<u32>>,
@@ -687,6 +711,9 @@ impl Host {
         }
         if self.config.relative_pointer {
             dh.create_global::<Self, ZwpRelativePointerManagerV1, ()>(1, ());
+        }
+        if let Some(version) = self.config.gestures_version {
+            gestures::advertise(&dh, version);
         }
         self.add_output(0);
     }
@@ -822,6 +849,38 @@ impl Host {
                 let keyboards: Vec<WlKeyboard> = self.seat.keyboards().cloned().collect();
                 for keyboard in &keyboards {
                     keyboard.key(self.serial(), time, key, state);
+                }
+            }
+            HostScript::Gesture { time, step } => {
+                let serial = self.serial();
+                if let Some(surface) = &self.window.surface {
+                    self.seat.gestures.send(surface, serial, time, step);
+                }
+            }
+            HostScript::FingerScroll {
+                time,
+                value,
+                inverted,
+            } => {
+                use wl_pointer::Axis::{HorizontalScroll, VerticalScroll};
+                use wl_pointer::AxisRelativeDirection::{Identical, Inverted};
+                for pointer in self.seat.pointers() {
+                    if pointer.version() >= 5 {
+                        pointer.axis_source(wl_pointer::AxisSource::Finger);
+                    }
+                    for (i, axis) in [HorizontalScroll, VerticalScroll].into_iter().enumerate() {
+                        if value[i] == 0.0 {
+                            continue;
+                        }
+                        if pointer.version() >= 9 {
+                            pointer.axis_relative_direction(
+                                axis,
+                                if inverted[i] { Inverted } else { Identical },
+                            );
+                        }
+                        pointer.axis(time, axis, value[i]);
+                    }
+                    pointer_frame(pointer);
                 }
             }
             HostScript::PointerEnter { x, y } => {

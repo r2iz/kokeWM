@@ -22,6 +22,8 @@ impl AxisFrame {
         let stops = matches!(source, AxisSource::Finger | AxisSource::Continuous);
         let mut frame = AxisFrame {
             source,
+            relative_direction: [Axis::Horizontal, Axis::Vertical]
+                .map(|axis| event.relative_direction(axis)),
             value: [0.0; 2],
             v120: [0; 2],
             stop: [false; 2],

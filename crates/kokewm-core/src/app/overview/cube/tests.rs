@@ -69,6 +69,10 @@ impl Cubed {
 
     fn grouped(mut fixture: Fixture, groups: bool) -> Self {
         product(&mut fixture);
+        Self::with_row(fixture, groups)
+    }
+
+    fn with_row(mut fixture: Fixture, groups: bool) -> Self {
         let mut client = fixture.connect().expect("a client");
         fixture.map_toplevel(&mut client).expect("a toplevel");
         fixture.map_toplevel(&mut client).expect("a toplevel");
@@ -176,6 +180,133 @@ impl Cubed {
         state.output_redrawn(self.output, Redraw::Submitted(frame));
         state.take_redraw().animating.contains(&self.output)
     }
+}
+
+#[test]
+fn pad_cube_follows_absolute_motion_and_snaps_to_the_requested_page() {
+    use crate::app::clock::pinned::Pin;
+    use std::f64::consts::{FRAC_PI_2, FRAC_PI_8};
+
+    let mut c = Cubed::new();
+    c.fixture.pointer_at(400.0, 300.0);
+    let pin = Pin::at(MonotonicClock.now());
+    assert!(c.fixture.state_mut().begin_pad_cube());
+    assert_eq!(c.fixture.state().overview_shown(), Some((CUBE, c.output)));
+    assert!(!c.fixture.state_mut().begin_pad_cube());
+    c.fixture.state_mut().update_pad_cube(-0.5, 0.3, 0.5);
+    c.fixture.state_mut().update_pad_cube(1.0, 0.0, 0.0);
+    pin.set(later(400));
+    let front = c.scene(later(0));
+    assert_eq!(c.faces(&front), [vec![c.b]]);
+    assert_eq!(c.shown_group(), Some(GroupId(1)));
+
+    c.fixture.state_mut().update_pad_cube(0.25, 0.2, 0.4);
+    c.fixture.pointer_by(-60.0, 40.0);
+    wheel(&mut c.fixture, 1);
+    c.fixture.button(BTN_LEFT, true);
+    c.fixture.button(BTN_LEFT, false);
+    let state = c.fixture.state();
+    let pose = state
+        .open_declared(c.output)
+        .expect("cube")
+        .state_at(later(400));
+    assert_eq!(pose.drag_x, -FRAC_PI_8);
+    assert_eq!(pose.drag_y, -0.2);
+    assert_eq!(pose.wheel, 0.4);
+    assert_eq!(c.shown_group(), Some(GroupId(1)));
+
+    c.fixture.state_mut().end_pad_cube(Some(1));
+    c.fixture.state_mut().end_pad_cube(Some(-1));
+    assert_eq!(c.shown_group(), Some(GroupId(2)));
+    let open = c.fixture.state().open_declared(c.output).expect("snapping");
+    assert_eq!(open.state_at(later(0)).drag_x, pose.drag_x);
+    let middle = open.state_at(later(150)).drag_x;
+    assert!(-FRAC_PI_2 < middle && middle < pose.drag_x);
+    assert_eq!(open.state_at(later(400)).drag_x, -FRAC_PI_2);
+    assert!(c.asks_for_more(later(100)));
+    let closing = c.scene(later(150));
+    assert!(shows_a_mode(&closing));
+    assert!(closing.windows.iter().all(|w| w.visual.is_none()));
+    assert!(!shows_a_mode(&c.scene(later(900))));
+    assert!(!c.fixture.state().overview_owns_pointer());
+}
+
+#[test]
+fn pad_cube_wraps_in_both_directions_from_the_group_at_begin() {
+    let mut c = Cubed::new();
+    c.fixture.pointer_at(400.0, 300.0);
+    for (target, group) in [(-1, 4), (2, 2), (-5, 1), (0, 1)] {
+        assert!(c.fixture.state_mut().begin_pad_cube());
+        c.fixture
+            .state_mut()
+            .update_pad_cube(f64::from(target), 0.0, 0.0);
+        c.fixture.state_mut().end_pad_cube(Some(target));
+        assert_eq!(c.shown_group(), Some(GroupId(group)));
+        assert!(!shows_a_mode(&c.scene(later(900))));
+    }
+}
+
+#[test]
+fn pad_cube_cancel_escape_and_interruption_ignore_late_events() {
+    let mut c = Cubed::new();
+    c.fixture.pointer_at(400.0, 300.0);
+    for escape in [false, true] {
+        assert!(c.fixture.state_mut().begin_pad_cube());
+        c.fixture.state_mut().update_pad_cube(-1.0, 0.1, -0.2);
+        if escape {
+            c.fixture.key_combo(&[KEY_ESC]);
+        } else {
+            c.fixture.state_mut().end_pad_cube(None);
+        }
+        c.fixture.state_mut().update_pad_cube(1.0, 0.0, 0.0);
+        c.fixture.state_mut().end_pad_cube(Some(1));
+        assert!(!shows_a_mode(&c.scene(later(900))));
+        assert_eq!(c.shown_group(), Some(GroupId(1)));
+    }
+    assert!(c.fixture.state_mut().begin_pad_cube());
+    c.fixture.state_mut().effects_device_lost();
+    assert_eq!(c.fixture.state().overview_shown(), None);
+    c.press();
+    c.fixture.state_mut().update_pad_cube(1.0, 0.0, 0.0);
+    c.fixture.state_mut().end_pad_cube(Some(1));
+    assert_eq!(c.shown_group(), Some(GroupId(1)));
+    c.fixture.pointer_by(-60.0, 0.0);
+    c.release();
+    assert_eq!(c.shown_group(), Some(GroupId(2)));
+}
+
+#[test]
+fn pad_cube_requires_a_row_and_an_admitted_mode() {
+    let mut c = Cubed::grouped(Fixture::new().expect("a fixture"), true);
+    c.fixture.pointer_at(400.0, 300.0);
+    assert!(!c.fixture.state_mut().begin_pad_cube(), "no trial");
+    assert_eq!(c.fixture.state().overview_shown(), None);
+
+    let mut fixture = Fixture::new().expect("a fixture");
+    fixture.bypass_trial_markers();
+    let mut c = Cubed::grouped(fixture, false);
+    c.fixture.pointer_at(400.0, 300.0);
+    assert!(!c.fixture.state_mut().begin_pad_cube(), "no row");
+    assert_eq!(c.fixture.state().overview_shown(), None);
+}
+
+#[test]
+fn pad_cube_uses_the_rust_cube_only_when_built_ins_stand_in() {
+    use crate::app::declared_copy::source::BuiltIns;
+
+    let mut fixture = Fixture::new().expect("a fixture");
+    fixture.bypass_trial_markers();
+    let mut c = Cubed::with_row(fixture, true);
+    c.fixture.pointer_at(400.0, 300.0);
+    assert!(c.fixture.state_mut().begin_pad_cube());
+    c.fixture.state_mut().update_pad_cube(1.0, 0.0, 0.0);
+    let front = c.scene(later(400));
+    assert_eq!(c.faces(&front), [vec![c.b]]);
+    c.fixture.state_mut().end_pad_cube(Some(-1));
+    assert_eq!(c.shown_group(), Some(GroupId(4)));
+    assert!(!shows_a_mode(&c.scene(later(900))));
+    c.fixture.state_mut().set_built_ins(BuiltIns::Retired);
+    assert!(!c.fixture.state_mut().begin_pad_cube());
 }
 
 /// m4-plan E12: Alt, Ctrl and the left button over an output open the cube there: it owns
@@ -295,6 +426,7 @@ fn wheel(fixture: &mut Fixture, clicks: i32) {
     for _ in 0..clicks.abs() {
         fixture.inject(InputEvent::PointerAxis(AxisFrame {
             source: AxisSource::Wheel,
+            relative_direction: [smithay::backend::input::AxisRelativeDirection::Identical; 2],
             value: [0.0, 15.0 * f64::from(clicks.signum())],
             v120: [0, 120 * clicks.signum()],
             stop: [false, false],

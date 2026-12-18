@@ -18,8 +18,8 @@
 //!
 //! The host seat's input goes its own way: `wl_pointer` and `wl_keyboard` events go to
 //! [`HostInput`], which queues them as kokeWM's `InputEvent`s for the app
-//! ([`HostState::drain_input`]). The pointer (with its relative pointer, when the host has
-//! zwp_relative_pointer_manager_v1) and the keyboard follow the seat's capabilities,
+//! ([`HostState::drain_input`]). The pointer (including optional relative pointer and
+//! gesture objects) and the keyboard follow the seat's capabilities,
 //! kokeWM's window asks the host not to take its shortcuts, and the host's cursor is hidden
 //! over the window at each pointer `enter` (kokeWM draws its own). A seat whose global the
 //! host removes is released, its devices first, as when it loses them; no other seat is
@@ -32,6 +32,8 @@
 //!
 //! The host's facts are logged: at debug what arrives a few times a second at most
 //! (configures, scales, output changes, stale frame dones), at trace what arrives every frame.
+
+mod gestures;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -49,6 +51,7 @@ use calloop::{
 };
 use calloop_wayland_source::WaylandSource;
 use koke_geom::Scale120;
+use smithay::backend::input::AxisRelativeDirection;
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
 use rustix::time::{
@@ -86,6 +89,7 @@ use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_feedback_
     self, ZwpLinuxDmabufFeedbackV1,
 };
 use wayland_protocols::wp::linux_dmabuf::zv1::client::zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1;
+use wayland_protocols::wp::pointer_gestures::zv1::client::zwp_pointer_gestures_v1::ZwpPointerGesturesV1;
 use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1;
 use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::{
     self, ZwpRelativePointerV1,
@@ -116,9 +120,8 @@ use crate::input::{AxisSource, InputEvent};
 
 /// The highest `wl_output` version bound (v4 adds the output name; nothing newer is used).
 const WL_OUTPUT_VERSION: u32 = 4;
-/// The highest `wl_seat` version bound: v8 scrolls with `axis_value120`, older ones with
-/// `axis_discrete`; nothing newer is used.
-const WL_SEAT_VERSION: u32 = 8;
+/// v9 adds `axis_relative_direction` to the high-resolution scroll events of v8.
+const WL_SEAT_VERSION: u32 = 9;
 /// The size of each probe buffer.
 const PROBE_EDGE: u32 = 64;
 /// Roundtrips allowed for the default dmabuf feedback to reach `done`.
@@ -179,6 +182,7 @@ struct HostGlobals {
     shortcuts: Option<ZwpKeyboardShortcutsInhibitManagerV1>,
     /// Gives the seat's pointer a relative pointer (`HostState::follow_capabilities`).
     relative_pointer: Option<ZwpRelativePointerManagerV1>,
+    gestures: Option<ZwpPointerGesturesV1>,
     presentation: Option<WpPresentation>,
 }
 
@@ -218,6 +222,8 @@ impl HostGlobals {
             .map(|(name, version)| registry.bind(name, version, qh, ()));
         let relative_pointer = find("zwp_relative_pointer_manager_v1", 1, 1)
             .map(|(name, version)| registry.bind(name, version, qh, ()));
+        let gestures = find("zwp_pointer_gestures_v1", 1, 3)
+            .map(|(name, version)| registry.bind(name, version, qh, ()));
         let presentation = find("wp_presentation", 1, 1)
             .map(|(name, version)| registry.bind(name, version, qh, ()));
         Ok(Self {
@@ -230,6 +236,7 @@ impl HostGlobals {
             seat,
             shortcuts,
             relative_pointer,
+            gestures,
             presentation,
         })
     }
@@ -261,6 +268,7 @@ impl HostConnection {
         roundtrip_within(&conn, &mut queue, &mut state, &deadline)?;
         let globals = HostGlobals::bind(&state.advertised, &registry, &qh)?;
         state.relative_manager = globals.relative_pointer.clone();
+        state.gesture_manager = globals.gestures.clone();
         state.seat = globals.seat.clone();
         if state.outputs.is_empty() {
             return Err(HostError::MissingGlobal("wl_output"));
@@ -629,6 +637,8 @@ pub(crate) struct HostState {
     /// pointer.
     relative_manager: Option<ZwpRelativePointerManagerV1>,
     relative_pointer: Option<ZwpRelativePointerV1>,
+    gesture_manager: Option<ZwpPointerGesturesV1>,
+    gestures: Option<gestures::PointerGestures>,
     input: HostInput,
     /// The `clock_id` of the host's `wp_presentation`.
     presentation_clock: Option<u32>,
@@ -702,12 +712,19 @@ impl HostState {
                     .relative_manager
                     .as_ref()
                     .map(|manager| manager.get_relative_pointer(&pointer, qh, ()));
+                self.gestures = self
+                    .gesture_manager
+                    .as_ref()
+                    .map(|manager| gestures::PointerGestures::new(manager, &pointer, qh));
                 self.pointer = Some(pointer);
             }
             (Some(pointer), false) => {
                 tracing::debug!("the host seat lost its pointer");
                 if let Some(relative) = self.relative_pointer.take() {
                     relative.destroy();
+                }
+                if let Some(gestures) = self.gestures.take() {
+                    gestures.destroy();
                 }
                 if pointer.version() >= 3 {
                     pointer.release();
@@ -1720,6 +1737,21 @@ impl Dispatch<WlPointer, ()> for HostState {
                 };
                 input.axis_source(source);
             }
+            wl_pointer::Event::AxisRelativeDirection {
+                axis,
+                direction: WEnum::Value(direction),
+            } => {
+                let direction = match direction {
+                    wl_pointer::AxisRelativeDirection::Identical => {
+                        AxisRelativeDirection::Identical
+                    }
+                    wl_pointer::AxisRelativeDirection::Inverted => AxisRelativeDirection::Inverted,
+                    _ => return,
+                };
+                if let Some(axis) = scroll_axis(axis) {
+                    input.axis_direction(axis, direction);
+                }
+            }
             wl_pointer::Event::AxisStop { time, axis } => {
                 if let Some(axis) = scroll_axis(axis) {
                     input.axis_stop(time, axis);
@@ -1840,6 +1872,7 @@ impl Dispatch<ZwpKeyboardShortcutsInhibitorV1, ()> for HostState {
 delegate_noop!(HostState: ignore WlCompositor);
 delegate_noop!(HostState: ignore ZwpKeyboardShortcutsInhibitManagerV1);
 delegate_noop!(HostState: ignore ZwpRelativePointerManagerV1);
+delegate_noop!(HostState: ignore ZwpPointerGesturesV1);
 delegate_noop!(HostState: ignore ZwpLinuxDmabufV1);
 delegate_noop!(HostState: ignore WpFractionalScaleManagerV1);
 delegate_noop!(HostState: ignore WpViewporter);

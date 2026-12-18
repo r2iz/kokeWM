@@ -305,7 +305,8 @@ fn is_activity(event: &InputEvent) -> bool {
         | InputEvent::VirtualButton { .. }
         | InputEvent::PointerButton { .. }
         | InputEvent::PointerAxis(_)
-        | InputEvent::Gesture(_) => true,
+        | InputEvent::Gesture(_)
+        | InputEvent::DeviceGesture(..) => true,
         InputEvent::KeyboardReset { .. }
         | InputEvent::PointerReset
         | InputEvent::PointerLeft

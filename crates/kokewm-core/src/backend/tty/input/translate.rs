@@ -22,6 +22,7 @@ use smithay::backend::input::{
     InputEvent as BackendEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent, PointerMotionEvent,
 };
 
+use super::configure::{TouchpadDefaults, TouchpadDevice};
 use crate::input::{
     AxisFrame, DeviceId, DeviceInfo, GestureEvent, InputEvent, KeySource, OutputId,
 };
@@ -46,11 +47,12 @@ pub(crate) trait SeatButtonCount {
 struct Plugged<D> {
     device: D,
     info: DeviceInfo,
+    defaults: Option<TouchpadDefaults>,
 }
 
 /// Translates a backend's input events, and knows its devices by the ids it gave them.
 #[derive(Debug)]
-pub(crate) struct Translator<D> {
+pub(super) struct Translator<D> {
     devices: Vec<Plugged<D>>,
     /// The id the next device gets.
     next: u64,
@@ -65,7 +67,7 @@ impl<D> Default for Translator<D> {
     }
 }
 
-impl<D: Device> Translator<D> {
+impl<D: Device + TouchpadDevice> Translator<D> {
     /// `event` as kokeWM's event, if kokeWM takes it; absolute positions span `absolute`.
     pub(crate) fn translate<B: InputBackend<Device = D>>(
         &mut self,
@@ -126,54 +128,64 @@ impl<D: Device> Translator<D> {
             BackendEvent::PointerAxis { event } => {
                 InputEvent::PointerAxis(AxisFrame::from_event(&event, event.time().micros()))
             }
-            BackendEvent::GestureSwipeBegin { event } => {
-                InputEvent::Gesture(GestureEvent::SwipeBegin {
+            BackendEvent::GestureSwipeBegin { event } => InputEvent::DeviceGesture(
+                self.device_id(&event.device())?,
+                GestureEvent::SwipeBegin {
                     fingers: event.fingers(),
                     time_us: event.time().micros(),
-                })
-            }
-            BackendEvent::GestureSwipeUpdate { event } => {
-                InputEvent::Gesture(GestureEvent::SwipeUpdate {
+                },
+            ),
+            BackendEvent::GestureSwipeUpdate { event } => InputEvent::DeviceGesture(
+                self.device_id(&event.device())?,
+                GestureEvent::SwipeUpdate {
                     delta: Point::new(event.delta_x(), event.delta_y()),
                     time_us: event.time().micros(),
-                })
-            }
-            BackendEvent::GestureSwipeEnd { event } => {
-                InputEvent::Gesture(GestureEvent::SwipeEnd {
+                },
+            ),
+            BackendEvent::GestureSwipeEnd { event } => InputEvent::DeviceGesture(
+                self.device_id(&event.device())?,
+                GestureEvent::SwipeEnd {
                     cancelled: event.cancelled(),
                     time_us: event.time().micros(),
-                })
-            }
-            BackendEvent::GesturePinchBegin { event } => {
-                InputEvent::Gesture(GestureEvent::PinchBegin {
+                },
+            ),
+            BackendEvent::GesturePinchBegin { event } => InputEvent::DeviceGesture(
+                self.device_id(&event.device())?,
+                GestureEvent::PinchBegin {
                     fingers: event.fingers(),
                     time_us: event.time().micros(),
-                })
-            }
-            BackendEvent::GesturePinchUpdate { event } => {
-                InputEvent::Gesture(GestureEvent::PinchUpdate {
+                },
+            ),
+            BackendEvent::GesturePinchUpdate { event } => InputEvent::DeviceGesture(
+                self.device_id(&event.device())?,
+                GestureEvent::PinchUpdate {
                     delta: Point::new(event.delta_x(), event.delta_y()),
                     scale: event.scale(),
                     rotation: event.rotation(),
                     time_us: event.time().micros(),
-                })
-            }
-            BackendEvent::GesturePinchEnd { event } => {
-                InputEvent::Gesture(GestureEvent::PinchEnd {
+                },
+            ),
+            BackendEvent::GesturePinchEnd { event } => InputEvent::DeviceGesture(
+                self.device_id(&event.device())?,
+                GestureEvent::PinchEnd {
                     cancelled: event.cancelled(),
                     time_us: event.time().micros(),
-                })
-            }
-            BackendEvent::GestureHoldBegin { event } => {
-                InputEvent::Gesture(GestureEvent::HoldBegin {
+                },
+            ),
+            BackendEvent::GestureHoldBegin { event } => InputEvent::DeviceGesture(
+                self.device_id(&event.device())?,
+                GestureEvent::HoldBegin {
                     fingers: event.fingers(),
                     time_us: event.time().micros(),
-                })
-            }
-            BackendEvent::GestureHoldEnd { event } => InputEvent::Gesture(GestureEvent::HoldEnd {
-                cancelled: event.cancelled(),
-                time_us: event.time().micros(),
-            }),
+                },
+            ),
+            BackendEvent::GestureHoldEnd { event } => InputEvent::DeviceGesture(
+                self.device_id(&event.device())?,
+                GestureEvent::HoldEnd {
+                    cancelled: event.cancelled(),
+                    time_us: event.time().micros(),
+                },
+            ),
             BackendEvent::TouchDown { .. }
             | BackendEvent::TouchMotion { .. }
             | BackendEvent::TouchUp { .. }
@@ -188,6 +200,13 @@ impl<D: Device> Translator<D> {
         })
     }
 
+    fn device_id(&self, device: &D) -> Option<DeviceId> {
+        self.devices
+            .iter()
+            .find(|plugged| &plugged.device == device)
+            .map(|plugged| plugged.info.id)
+    }
+
     /// Gives `device` the next id, and keeps it with what it can do.
     fn added(&mut self, device: D) -> DeviceInfo {
         let id = DeviceId(self.next);
@@ -198,10 +217,11 @@ impl<D: Device> Translator<D> {
             name: device.name(),
             keyboard: device.has_capability(DeviceCapability::Keyboard),
             pointer,
-            // libinput gives touchpads, and only them, the gesture capability.
-            touchpad: pointer && device.has_capability(DeviceCapability::Gesture),
+            touchpad: pointer
+                && (device.has_capability(DeviceCapability::Gesture) || device.supports_tapping()),
         };
         self.devices.push(Plugged {
+            defaults: info.touchpad.then(|| device.touchpad_defaults()),
             device,
             info: info.clone(),
         });
@@ -218,18 +238,27 @@ impl<D: Device> Translator<D> {
     }
 
     /// Device `id`, while it is plugged in.
-    pub(crate) fn device_mut(&mut self, id: DeviceId) -> Option<&mut D> {
+    pub(super) fn device_mut(
+        &mut self,
+        id: DeviceId,
+    ) -> Option<(&mut D, Option<&TouchpadDefaults>)> {
         self.devices
             .iter_mut()
             .find(|plugged| plugged.info.id == id)
-            .map(|plugged| &mut plugged.device)
+            .map(|plugged| (&mut plugged.device, plugged.defaults.as_ref()))
     }
 
     /// The devices plugged in, with what each can do, in the order they were added.
-    pub(crate) fn devices_mut(&mut self) -> impl Iterator<Item = (&DeviceInfo, &mut D)> {
-        self.devices
-            .iter_mut()
-            .map(|plugged| (&plugged.info, &mut plugged.device))
+    pub(super) fn devices_mut(
+        &mut self,
+    ) -> impl Iterator<Item = (&DeviceInfo, &mut D, Option<&TouchpadDefaults>)> {
+        self.devices.iter_mut().map(|plugged| {
+            (
+                &plugged.info,
+                &mut plugged.device,
+                plugged.defaults.as_ref(),
+            )
+        })
     }
 }
 
@@ -266,6 +295,17 @@ mod tests {
         Keyboard,
         Pointer,
         Gesture,
+        Tap,
+    }
+
+    impl super::TouchpadDevice for FakeDevice {
+        fn supports_tapping(&self) -> bool {
+            self.capabilities.contains(&FakeCapability::Tap)
+        }
+
+        fn touchpad_defaults(&self) -> super::TouchpadDefaults {
+            crate::backend::tty::input::configure::TEST_DEFAULTS
+        }
     }
 
     impl Device for FakeDevice {
@@ -464,8 +504,11 @@ mod tests {
             self.source
         }
 
-        fn relative_direction(&self, _axis: Axis) -> AxisRelativeDirection {
-            AxisRelativeDirection::Identical
+        fn relative_direction(&self, axis: Axis) -> AxisRelativeDirection {
+            match axis {
+                Axis::Horizontal => AxisRelativeDirection::Identical,
+                Axis::Vertical => AxisRelativeDirection::Inverted,
+            }
         }
     }
 
@@ -598,6 +641,10 @@ mod tests {
     ) -> Option<InputEvent> {
         Some(InputEvent::PointerAxis(AxisFrame {
             source,
+            relative_direction: [
+                AxisRelativeDirection::Identical,
+                AxisRelativeDirection::Inverted,
+            ],
             value,
             v120,
             stop,
@@ -887,8 +934,26 @@ mod tests {
                 },
             ),
         ];
+        let mut translator = Translator::<FakeDevice>::default();
+        translator.added(mouse());
+        let id = translator.added(keyboard()).id;
         for (event, gesture) in cases {
-            assert_eq!(translated(event), Some(InputEvent::Gesture(gesture)));
+            assert_eq!(
+                translator.translate(event, Some(space())),
+                Some(InputEvent::DeviceGesture(id, gesture))
+            );
+        }
+    }
+
+    #[test]
+    fn touchpad_detection_accepts_tapping_without_gestures_only_on_pointers() {
+        for (mut device, expected) in [(mouse(), true), (keyboard(), false)] {
+            device.capabilities.push(FakeCapability::Tap);
+            let mut translator = Translator::default();
+            let info = translator.added(device);
+            assert_eq!(info.touchpad, expected);
+            let (_, _, defaults) = translator.devices_mut().next().unwrap();
+            assert_eq!(defaults.is_some(), expected);
         }
     }
 
@@ -930,7 +995,7 @@ mod tests {
             }))
         );
         assert_eq!(
-            translator.device_mut(DeviceId(1)).map(|d| d.name),
+            translator.device_mut(DeviceId(1)).map(|(d, _)| d.name),
             Some("a mouse")
         );
 
@@ -944,7 +1009,10 @@ mod tests {
             None,
             "removed already"
         );
-        let ids: Vec<DeviceId> = translator.devices_mut().map(|(info, _)| info.id).collect();
+        let ids: Vec<DeviceId> = translator
+            .devices_mut()
+            .map(|(info, _, _)| info.id)
+            .collect();
         assert_eq!(ids, [DeviceId(0), DeviceId(2)]);
 
         assert_eq!(

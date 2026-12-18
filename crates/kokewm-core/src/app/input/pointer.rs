@@ -252,6 +252,7 @@ pub(super) fn button(
         if !sources.insert((source, button)) || state.input.buttons.contains(&button) {
             return;
         }
+        super::gestures::interrupt_desktop(state);
     } else if !sources.remove(&(source, button)) || sources.iter().any(|&(_, held)| held == button)
     {
         return;
@@ -368,6 +369,7 @@ pub(super) fn axis(state: &mut State, frame: AxisFrame) {
     }
     let AxisFrame {
         source,
+        relative_direction,
         value,
         v120,
         stop,
@@ -381,7 +383,9 @@ pub(super) fn axis(state: &mut State, frame: AxisFrame) {
     });
     for (axis, i) in [(Axis::Horizontal, 0), (Axis::Vertical, 1)] {
         if value[i] != 0.0 {
-            details = details.value(axis, value[i]);
+            details = details
+                .relative_direction(axis, relative_direction[i])
+                .value(axis, value[i]);
         }
         if v120[i] != 0 {
             details = details.v120(axis, v120[i]);
