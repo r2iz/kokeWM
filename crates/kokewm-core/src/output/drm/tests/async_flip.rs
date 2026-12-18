@@ -16,6 +16,121 @@ use crate::testkit::fake_scanout::{CommitFailure, FakePlanes};
 use crate::testkit::scanout_elements::PlaneElement;
 
 #[test]
+fn async_totals_count_only_successfully_queued_non_repeat_frames() {
+    let mut rig = Rig::warm();
+    rig.chain().set_async_capable(true);
+    rig.presenter.try_vrr(true).unwrap();
+    rig.present().unwrap();
+    rig.flip();
+    assert_eq!(rig.presenter.async_totals().requested, 0);
+    assert_eq!(rig.presenter.async_totals().accepted, 0);
+
+    let request = AsyncFlipRequest {
+        owner: rig.part.id.clone(),
+    };
+    rig.chain().reject_next_async();
+    rig.part.recolor();
+    rig.presenter.arm_async_next(request.clone());
+    rig.present().unwrap();
+    assert_eq!(rig.presenter.async_totals().requested, 1);
+    assert_eq!(rig.presenter.async_totals().accepted, 0);
+    assert!(!rig.flip().async_flip);
+
+    rig.part.recolor();
+    rig.presenter.arm_async_next(request.clone());
+    rig.present().unwrap();
+    let totals = rig.presenter.async_totals();
+    assert_eq!((totals.requested, totals.accepted), (2, 1));
+    let accepted = rig.flip();
+    assert!(accepted.async_flip);
+    assert!(rig.presenter.repeat_current().unwrap());
+    assert!(!rig.flip().async_flip);
+    assert_eq!(rig.presenter.last_queued(), Some(accepted));
+    assert_eq!(rig.presenter.async_totals(), totals);
+
+    rig.part.recolor();
+    rig.presenter.arm_async_next(request);
+    rig.chain().reject_next_async();
+    rig.chain().fail_next_queue(CommitFailure::Errno(Errno::IO));
+    assert!(rig.present().is_err());
+    assert_eq!(rig.presenter.last_queued(), Some(accepted));
+    assert_eq!(rig.presenter.async_totals(), totals);
+    rig.present().unwrap();
+    let retry = rig.flip();
+    assert!(!retry.requested_async && !retry.async_flip);
+    assert_eq!(rig.presenter.async_totals(), totals);
+}
+
+#[test]
+fn unsupported_modifier_keeps_sync_on_both_paths_and_recovery_requires_acceptance() {
+    for direct in [false, true] {
+        let mut rig = if direct {
+            Rig::on_planes(OnPlanes::Scanout)
+        } else {
+            Rig::warm()
+        };
+        rig.chain().set_async_capable(true);
+        let current = rig.presenter.swapchain_format().unwrap();
+        let owner = if direct {
+            rig.window.as_ref().unwrap().id().clone()
+        } else {
+            rig.part.id.clone()
+        };
+        rig.chain().set_async_formats(Default::default());
+        for n in 0..4 {
+            if n == 2 {
+                rig.chain()
+                    .set_async_formats([current].into_iter().collect());
+                rig.chain().reject_next_async();
+            }
+            if direct {
+                rig.change_on_plane(OnPlanes::Scanout);
+            } else {
+                rig.part.recolor();
+            }
+            rig.presenter.arm_async_next(AsyncFlipRequest {
+                owner: owner.clone(),
+            });
+            let PresentOutcome::Queued(_, planes) = rig.present().unwrap() else {
+                panic!()
+            };
+            assert_eq!(matches!(planes.primary, PrimaryOutcome::Scanout(_)), direct);
+            let frame = rig.flip();
+            assert_eq!(frame.requested_async, n >= 2);
+            assert_eq!(frame.async_flip, n == 3);
+            assert_eq!(rig.presenter.async_pacing_ready(), n == 3);
+            assert_eq!(
+                frame.async_reason,
+                [
+                    "unsupported_modifier",
+                    "unsupported_modifier",
+                    "sync_fallback",
+                    "accepted"
+                ][n]
+            );
+        }
+    }
+}
+
+#[test]
+fn known_synchronous_frames_keep_the_vrr_limiter_after_async_acceptance() {
+    let mut rig = Rig::warm();
+    rig.chain().set_async_capable(true);
+    rig.part.recolor();
+    rig.presenter.arm_async_next(AsyncFlipRequest {
+        owner: rig.part.id.clone(),
+    });
+    rig.present().unwrap();
+    assert!(rig.flip().async_flip);
+    assert!(rig.presenter.async_pacing_ready());
+    rig.presenter.composite_due = true;
+    assert!(!rig.presenter.async_pacing_ready());
+    rig.presenter.composite_due = false;
+    rig.presenter.try_vrr(true).unwrap();
+    assert!(!rig.presenter.async_pacing_ready());
+}
+
+#[test]
 fn unsupported_capability_never_requests_async() {
     let mut rig = Rig::on_planes(OnPlanes::Scanout);
     assert!(!rig.presenter.supports_async_page_flip());
@@ -54,6 +169,9 @@ fn compatible_direct_scanout_requests_and_accepts_async_with_single_completion()
     assert!(queued.requested_async);
     assert!(queued.async_flip);
     assert!(!queued.modeset);
+    assert!(!queued.vrr);
+    let totals = rig.presenter.async_totals();
+    assert_eq!((totals.requested, totals.accepted), (1, 1));
 
     let flipped = rig
         .presenter
@@ -263,6 +381,7 @@ fn forced_composition_rejects_async() {
     let queued = rig.presenter.last_queued().expect("queued");
     assert!(queued.armed_async);
     assert!(!queued.requested_async);
+    assert_eq!(rig.presenter.async_totals().requested, 0);
     assert!(!queued.async_flip);
     rig.flip();
 }

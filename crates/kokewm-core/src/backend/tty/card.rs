@@ -261,31 +261,45 @@ pub(crate) fn primary_plane_formats(dev: &impl ControlDevice, crtc: u32) -> io::
         .collect())
 }
 
-/// The (fourcc, modifier) pairs an IN_FORMATS blob (`drm_format_modifier_blob`,
+/// The (fourcc, modifier) pairs an IN_FORMATS or IN_FORMATS_ASYNC blob (`drm_format_modifier_blob`,
 /// include/uapi/drm/drm_mode.h) lists: each modifier with each format of its 64-format
 /// window its mask names. `None` if the blob is malformed.
-fn in_formats(blob: &[u8]) -> Option<Vec<(u32, u64)>> {
+pub(crate) fn in_formats(blob: &[u8]) -> Option<Vec<(u32, u64)>> {
     let bytes = |at: usize, n: usize| blob.get(at..at.checked_add(n)?);
     let u32_at = |at| Some(u32::from_ne_bytes(bytes(at, 4)?.try_into().ok()?));
     let u64_at = |at| Some(u64::from_ne_bytes(bytes(at, 8)?.try_into().ok()?));
     let index_at = |at| usize::try_from(u32_at(at)?).ok();
+    if u32_at(0)? != 1 || u32_at(4)? != 0 {
+        return None;
+    }
     let (count_formats, formats_offset) = (index_at(8)?, index_at(12)?);
     let (count_modifiers, modifiers_offset) = (index_at(16)?, index_at(20)?);
-    let formats = (0..count_formats)
-        .map(|i| u32_at(formats_offset.checked_add(i.checked_mul(4)?)?))
-        .collect::<Option<Vec<u32>>>()?;
+    let formats_end = formats_offset.checked_add(count_formats.checked_mul(4)?)?;
+    let modifiers_end = modifiers_offset.checked_add(count_modifiers.checked_mul(24)?)?;
+    if formats_offset < 24
+        || !formats_offset.is_multiple_of(4)
+        || modifiers_offset < 24
+        || !modifiers_offset.is_multiple_of(8)
+        || formats_end > blob.len()
+        || modifiers_end > blob.len()
+        || (formats_end > modifiers_offset && modifiers_end > formats_offset)
+    {
+        return None;
+    }
+    let formats = blob[formats_offset..formats_end].as_chunks::<4>().0;
     let mut pairs = Vec::new();
-    for i in 0..count_modifiers {
+    for at in (modifiers_offset..modifiers_end).step_by(24) {
         // struct drm_format_modifier { u64 formats; u32 offset; u32 pad; u64 modifier; }
-        let at = modifiers_offset.checked_add(i.checked_mul(24)?)?;
-        let (mask, offset, modifier) = (u64_at(at)?, index_at(at + 8)?, u64_at(at + 16)?);
-        for (index, &format) in formats.iter().enumerate() {
-            if index
-                .checked_sub(offset)
-                .is_some_and(|bit| bit < 64 && mask & (1 << bit) != 0)
-            {
-                pairs.push((format, modifier));
-            }
+        let mut mask = u64_at(at)?;
+        let offset = index_at(at + 8)?;
+        if offset > count_formats || u32_at(at + 12)? != 0 {
+            return None;
+        }
+        let modifier = u64_at(at + 16)?;
+        while mask != 0 {
+            let index = offset.checked_add(mask.trailing_zeros() as usize)?;
+            pairs.push((u32::from_ne_bytes(*formats.get(index)?), modifier));
+            mask &= mask - 1;
         }
     }
     Some(pairs)
@@ -341,6 +355,9 @@ impl Properties {
 }
 
 #[cfg(test)]
+pub(crate) use tests::in_formats_blob;
+
+#[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
     use std::fs::{self, File};
@@ -356,42 +373,24 @@ mod tests {
 
     /// The modifiers that `in_formats` (an IN_FORMATS blob, `drm_format_modifier_blob` in
     /// include/uapi/drm/drm_mode.h) lists for `format`; `None` if the blob is malformed.
-    fn in_formats_modifiers(in_formats: &[u8], format: u32) -> Option<Vec<u64>> {
-        let bytes = |at: usize, n: usize| in_formats.get(at..at.checked_add(n)?);
-        let u32_at = |at| Some(u32::from_ne_bytes(bytes(at, 4)?.try_into().ok()?));
-        let u64_at = |at| Some(u64::from_ne_bytes(bytes(at, 8)?.try_into().ok()?));
-        let index_at = |at| usize::try_from(u32_at(at)?).ok();
-        let (count_formats, formats_offset) = (index_at(8)?, index_at(12)?);
-        let (count_modifiers, modifiers_offset) = (index_at(16)?, index_at(20)?);
-        let formats = (0..count_formats)
-            .map(|i| u32_at(formats_offset.checked_add(i.checked_mul(4)?)?))
-            .collect::<Option<Vec<u32>>>()?;
-        let mut modifiers = Vec::new();
-        for i in 0..count_modifiers {
-            // struct drm_format_modifier { u64 formats; u32 offset; u32 pad; u64 modifier; }
-            let at = modifiers_offset.checked_add(i.checked_mul(24)?)?;
-            let (mask, offset, modifier) = (u64_at(at)?, index_at(at + 8)?, u64_at(at + 16)?);
-            let listed = formats.iter().enumerate().any(|(index, &f)| {
-                f == format
-                    && index
-                        .checked_sub(offset)
-                        .is_some_and(|bit| bit < 64 && mask & (1 << bit) != 0)
-            });
-            if listed {
-                modifiers.push(modifier);
-            }
-        }
-        Some(modifiers)
+    fn in_formats_modifiers(blob: &[u8], format: u32) -> Option<Vec<u64>> {
+        Some(
+            in_formats(blob)?
+                .into_iter()
+                .filter_map(|(code, modifier)| (code == format).then_some(modifier))
+                .collect(),
+        )
     }
 
     /// A `drm_format_modifier_blob` (include/uapi/drm/drm_mode.h) with `formats` and, for
     /// each modifier, the formats (indices) it applies to, all within one 64-format window
     /// that starts at `offset`.
-    fn in_formats_blob(formats: &[u32], modifiers: &[(u64, u32, &[u32])]) -> Vec<u8> {
+    pub(crate) fn in_formats_blob(formats: &[u32], modifiers: &[(u64, u32, &[u32])]) -> Vec<u8> {
         const HEADER: u32 = 24;
         const MODIFIER: u32 = 24;
         let formats_offset = HEADER;
-        let modifiers_offset = formats_offset + 4 * u32::try_from(formats.len()).unwrap();
+        let modifiers_offset =
+            (formats_offset + 4 * u32::try_from(formats.len()).unwrap()).next_multiple_of(8);
         let mut blob = Vec::new();
         for field in [
             1,
@@ -406,6 +405,7 @@ mod tests {
         for format in formats {
             blob.extend(format.to_ne_bytes());
         }
+        blob.resize(modifiers_offset as usize, 0);
         for &(modifier, offset, indices) in modifiers {
             let mask = indices.iter().fold(0u64, |m, &i| m | 1 << (i - offset));
             blob.extend(mask.to_ne_bytes());
@@ -440,6 +440,42 @@ mod tests {
         assert_eq!(in_formats(&windowed), Some(vec![(AR24, 9)]));
         assert_eq!(in_formats(&blob[..blob.len() - 1]), None);
         assert_eq!(in_formats(&[]), None);
+    }
+
+    #[test]
+    fn in_formats_rejects_invalid_headers_tables_and_windows() {
+        let blob = in_formats_blob(&[XR24, AR24], &[(0, 0, &[0]), (9, 0, &[1])]);
+        for (at, value) in [
+            (0, 2u32),      // unknown version
+            (4, 1),         // unknown flags
+            (8, u32::MAX),  // format count
+            (12, 20),       // formats in the header
+            (12, 25),       // misaligned formats
+            (16, u32::MAX), // modifier count
+            (20, 24),       // overlapping tables
+            (20, 36),       // misaligned modifiers
+            (20, u32::MAX), // out of bounds
+            (56, 4),        // bit beyond the last format
+            (64, u32::MAX), // second window offset
+            (68, 1),        // reserved padding
+        ] {
+            let mut bad = blob.clone();
+            bad.extend([0; 8]);
+            bad[at..at + 4].copy_from_slice(&value.to_ne_bytes());
+            assert_eq!(in_formats(&bad), None, "field at {at}, value {value}");
+        }
+        for len in 0..blob.len() {
+            assert_eq!(in_formats(&blob[..len]), None, "length {len}");
+        }
+    }
+
+    #[test]
+    fn in_formats_reads_high_bits_and_later_windows_after_padding() {
+        let mut formats = [NV12; 67];
+        formats[63] = XR24;
+        formats[66] = AR24;
+        let blob = in_formats_blob(&formats, &[(0, 0, &[63]), (9, 64, &[66])]);
+        assert_eq!(in_formats(&blob), Some(vec![(XR24, 0), (AR24, 9)]));
     }
 
     #[test]

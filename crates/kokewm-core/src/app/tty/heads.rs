@@ -410,9 +410,18 @@ impl<C: ScanoutChain> TtyHead<C> {
 
     /// Bypass predictive delay only for new content from the established source.
     pub(super) fn immediate_due(&self, state: &State, now: MonoTime) -> bool {
+        if matches!(self.clock.grid(), koke_timing::Grid::Variable { .. })
+            && !self.output.presenter().async_pacing_ready()
+        {
+            return false;
+        }
         self.immediate.as_ref().is_some_and(|policy| {
-            policy.due(self.clock.grid(), state.config().vrr.immediate, now)
-                && self.permits_immediate(state)
+            policy.due(
+                self.clock.grid(),
+                state.config().vrr.immediate,
+                now,
+                |surface| state.forces_tearing(surface),
+            ) && self.permits_immediate(state)
                 && !state.immediate_blocked(self.id, now)
         })
     }
@@ -427,9 +436,13 @@ impl<C: ScanoutChain> TtyHead<C> {
         } else {
             None
         };
-        if let Some(request) =
-            policy.observe(source, self.clock.grid(), state.config().vrr.immediate, now)
-            && !state.immediate_blocked(self.id, now)
+        if let Some(request) = policy.observe(
+            source,
+            self.clock.grid(),
+            state.config().vrr.immediate,
+            now,
+            |surface| state.forces_tearing(surface),
+        ) && !state.immediate_blocked(self.id, now)
         {
             self.output.presenter_mut().arm_async_next(request);
         }

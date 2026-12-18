@@ -61,11 +61,17 @@ pub(super) struct Immediate {
 
 impl Immediate {
     /// A scheduling prediction only. The upcoming scene must still show this source.
-    pub(super) fn due(&self, grid: Grid, policy: VrrImmediatePolicy, now: MonoTime) -> bool {
+    pub(super) fn due(
+        &self,
+        grid: Grid,
+        policy: VrrImmediatePolicy,
+        now: MonoTime,
+        force: impl FnOnce(&WlSurface) -> bool,
+    ) -> bool {
         self.last.as_ref().is_some_and(|(surface, generation)| {
             surface.is_alive()
                 && buffer_generation(surface) != *generation
-                && permitted(surface, grid, policy, now)
+                && permitted(surface, grid, policy, now, force)
         })
     }
 
@@ -76,23 +82,28 @@ impl Immediate {
         grid: Grid,
         policy: VrrImmediatePolicy,
         now: MonoTime,
+        force: impl FnOnce(&WlSurface) -> bool,
     ) -> Option<AsyncFlipRequest> {
         let previous = self.last.take();
         let surface = source?;
         let generation = buffer_generation(surface);
         self.last = Some((surface.clone(), generation));
         let (old, before) = previous?;
-        (surface == &old && generation != before && permitted(surface, grid, policy, now)).then(
-            || AsyncFlipRequest {
+        (surface == &old && generation != before && permitted(surface, grid, policy, now, force))
+            .then(|| AsyncFlipRequest {
                 owner: Id::from_wayland_resource(surface),
-            },
-        )
+            })
     }
 }
 
-fn permitted(surface: &WlSurface, grid: Grid, policy: VrrImmediatePolicy, now: MonoTime) -> bool {
-    wants_async(surface)
-        && buffer_wants_async(surface)
+fn permitted(
+    surface: &WlSurface,
+    grid: Grid,
+    policy: VrrImmediatePolicy,
+    now: MonoTime,
+    force: impl FnOnce(&WlSurface) -> bool,
+) -> bool {
+    ((wants_async(surface) && buffer_wants_async(surface)) || force(surface))
         && allows(grid, policy, || producer_interval(surface, now))
 }
 

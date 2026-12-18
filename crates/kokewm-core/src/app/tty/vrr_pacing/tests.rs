@@ -74,7 +74,7 @@ fn active_head() -> (HeadPacing, VblankClock) {
         let t = s(1.0 + f64::from(i) * 0.033);
         pacing
             .controller_mut()
-            .on_fresh_submitted(t, true, DP2, VARIABLE, true);
+            .on_fresh_submitted(t, true, DP2, VARIABLE, true, false);
         pacing
             .controller_mut()
             .on_flip_completed(t, Some(i), false, DP2, true);
@@ -132,13 +132,13 @@ fn only_a_new_eligible_buffer_bypasses_the_vrr_limiter() {
             if i < 8
                 && let Some(source) = &mut source
             {
-                source.observe(Some(&surface), clock.grid(), policy, at);
+                source.observe(Some(&surface), clock.grid(), policy, at, |_| false);
             }
         }
         let now = s(1.067);
         let due = source
             .as_ref()
-            .is_some_and(|p| p.due(clock.grid(), policy, now));
+            .is_some_and(|p| p.due(clock.grid(), policy, now, |_| false));
         assert_eq!(due, bypass, "{enabled} {policy:?} {interval_ms}");
         pacing.controller_mut().set_async_active(due);
         clock.set_min_frame_interval(pacing.controller().min_frame_interval(DP2, true));
@@ -148,11 +148,11 @@ fn only_a_new_eligible_buffer_bypasses_the_vrr_limiter() {
         if let Some(source) = &mut source {
             assert_eq!(
                 source
-                    .observe(Some(&surface), clock.grid(), policy, now)
+                    .observe(Some(&surface), clock.grid(), policy, now, |_| false)
                     .is_some(),
                 bypass
             );
-            assert!(!source.due(clock.grid(), policy, now));
+            assert!(!source.due(clock.grid(), policy, now, |_| false));
         }
     }
 }
@@ -244,7 +244,7 @@ fn pending_fixed_hold(tuning: crate::config::VrrPacingTuning) -> super::HeadVrrP
         tuning,
     );
     for at in [1.0, 1.008, 1.024, 1.032, 1.048] {
-        controller.on_fresh_submitted(s(at), true, DP2, VARIABLE, true);
+        controller.on_fresh_submitted(s(at), true, DP2, VARIABLE, true, false);
     }
     assert!(controller.suppress_vrr(VARIABLE, true));
     controller.set_async_active(true);
@@ -266,7 +266,7 @@ fn held_fixed(tuning: crate::config::VrrPacingTuning) -> super::HeadVrrPacing {
 #[test]
 fn a_hitch_before_the_first_fixed_flip_preserves_the_pending_hold() {
     let mut controller = pending_fixed_hold(Default::default());
-    controller.on_fresh_submitted(s(1.308), true, DP2, VARIABLE, true);
+    controller.on_fresh_submitted(s(1.308), true, DP2, VARIABLE, true, false);
     assert!(controller.suppress_vrr(VARIABLE, true));
     controller.on_transition(koke_timing::LfcCancelReason::VrrTransition);
     assert!(controller.suppress_vrr(FIXED, true));
@@ -282,20 +282,20 @@ fn a_hitch_after_vrr_returns_preserves_only_recent_hold_backoff() {
             ..Default::default()
         });
         for at in (1068..=1548).step_by(20) {
-            controller.on_fresh_submitted(ms(at), true, DP2, FIXED, true);
+            controller.on_fresh_submitted(ms(at), true, DP2, FIXED, true, false);
         }
         assert!(!controller.suppress_vrr(FIXED, true));
         controller.on_transition(LfcCancelReason::VrrTransition);
-        controller.on_fresh_submitted(ms(1564), true, DP2, VARIABLE, true);
+        controller.on_fresh_submitted(ms(1564), true, DP2, VARIABLE, true, false);
         let resumed = 1564 + gap;
         for offset in [0, 8, 24, 32, 48] {
-            controller.on_fresh_submitted(ms(resumed + offset), true, DP2, VARIABLE, true);
+            controller.on_fresh_submitted(ms(resumed + offset), true, DP2, VARIABLE, true, false);
         }
         assert!(controller.suppress_vrr(VARIABLE, true));
         controller.on_transition(LfcCancelReason::VrrTransition);
         for elapsed in (20..=expected_dwell).step_by(20) {
             let now = ms(resumed + 48 + elapsed);
-            controller.on_fresh_submitted(now, true, DP2, FIXED, true);
+            controller.on_fresh_submitted(now, true, DP2, FIXED, true, false);
             assert_eq!(
                 controller.suppress_vrr(FIXED, true),
                 elapsed < expected_dwell,
@@ -311,17 +311,17 @@ fn fixed_hold_survives_a_hitch_but_restarts_the_stable_streak() {
         stability_exit_frames: 3,
         ..Default::default()
     });
-    controller.on_fresh_submitted(s(1.064), true, DP2, FIXED, true);
+    controller.on_fresh_submitted(s(1.064), true, DP2, FIXED, true, false);
     // A 260 ms gap before the 500 ms dwell ends, then two stable intervals after it.
     for i in 0..=15 {
         let now = s(1.324 + f64::from(i) * 0.016);
-        controller.on_fresh_submitted(now, true, DP2, FIXED, true);
+        controller.on_fresh_submitted(now, true, DP2, FIXED, true, false);
         assert!(controller.suppress_vrr(FIXED, true), "frame {i}");
     }
     // A second hitch breaks that streak. The first submission is only a new baseline.
     for i in 0..=3 {
         let now = s(1.824 + f64::from(i) * 0.016);
-        controller.on_fresh_submitted(now, true, DP2, FIXED, true);
+        controller.on_fresh_submitted(now, true, DP2, FIXED, true, false);
         assert_eq!(controller.suppress_vrr(FIXED, true), i < 3);
     }
 }
@@ -347,11 +347,11 @@ fn scene_transitions_clear_a_fixed_hold_and_idle_clears_clamp() {
         Default::default(),
     );
     for at in [1.0, 1.008, 1.024, 1.032, 1.048] {
-        controller.on_fresh_submitted(s(at), true, DP2, VARIABLE, true);
+        controller.on_fresh_submitted(s(at), true, DP2, VARIABLE, true, false);
     }
     assert!(controller.min_frame_interval(DP2, true).is_some());
     let now = s(1.308);
-    controller.on_fresh_submitted(now, true, DP2, VARIABLE, true);
+    controller.on_fresh_submitted(now, true, DP2, VARIABLE, true, false);
     assert_eq!(controller.min_frame_interval(DP2, true), None);
     assert_eq!(controller.next_repeat_deadline(now, DP2, true, false), None);
 }
@@ -363,7 +363,7 @@ fn fixed_refresh_recovers_from_a_quantized_sixty_fps_stream_after_dwell() {
     for i in 0..48 {
         let us = [13_890, 13_890, 20_830, 13_890, 13_890, 20_840][i % 6];
         now = now.checked_add(Duration::from_micros(us)).unwrap();
-        controller.on_fresh_submitted(now, true, DP2, FIXED, true);
+        controller.on_fresh_submitted(now, true, DP2, FIXED, true, false);
         if i < 32 {
             assert!(
                 controller.suppress_vrr(FIXED, true),
@@ -409,7 +409,7 @@ fn fixed_async_buffers_preserve_the_hold_across_cooldowns_and_count_toward_relea
                 return;
             }
             if fresh {
-                controller.on_fresh_submitted(now, true, DP2, FIXED, true);
+                controller.on_fresh_submitted(now, true, DP2, FIXED, true, true);
                 if now >= release_after {
                     stable += 1;
                 }
@@ -419,6 +419,23 @@ fn fixed_async_buffers_preserve_the_hold_across_cooldowns_and_count_toward_relea
         }
     }
     panic!("stable fixed-grid submissions never released the hold");
+}
+
+#[test]
+fn an_accepted_capped_async_probe_cannot_schedule_a_repeat() {
+    let (mut pacing, _) = active_head();
+    let c = pacing.controller_mut();
+    let t = s(1.099);
+    assert!(c.min_frame_interval(DP2, true).is_some());
+    c.on_fresh_damage();
+    c.on_fresh_submitted(t, true, DP2, VARIABLE, true, true);
+    c.set_async_active(false);
+    c.on_flip_completed(t, Some(3), false, DP2, true);
+    assert_eq!(c.next_repeat_deadline(t, DP2, true, false), None);
+    let t = s(1.132);
+    c.on_fresh_submitted(t, true, DP2, VARIABLE, true, false);
+    c.on_flip_completed(t, Some(4), false, DP2, true);
+    assert!(c.next_repeat_deadline(t, DP2, true, false).is_some());
 }
 
 #[test]
@@ -437,7 +454,7 @@ fn a_per_frame_async_gate_cancels_only_the_current_scene_and_keeps_cadence() {
     for i in 3..7 {
         let t = s(1.0 + f64::from(i) * 0.033);
         c.set_async_active(i % 2 == 1);
-        c.on_fresh_submitted(t, true, DP2, VARIABLE, true);
+        c.on_fresh_submitted(t, true, DP2, VARIABLE, true, i % 2 == 1);
         c.set_async_active(false);
         c.on_flip_completed(t, Some(i), false, DP2, true);
         assert_eq!(
@@ -463,7 +480,7 @@ fn lfc_sequence_gaps_are_inferred_and_an_explicit_override_can_repeat() {
         );
         for i in 0..3 {
             let t = s(1.0 + f64::from(i) * 0.050);
-            c.on_fresh_submitted(t, true, DP2, VARIABLE, true);
+            c.on_fresh_submitted(t, true, DP2, VARIABLE, true, false);
             c.on_flip_completed(t, Some(10 + i * 3), false, DP2, true);
         }
         let now = s(1.101);
@@ -716,7 +733,7 @@ fn pacing_cancels_on_focus_failure_and_async_without_crossing_heads() {
     assert_eq!(b.min_frame_interval(DP2, true), None);
     for i in 0..3 {
         let t = s(1.0 + f64::from(i) * 0.033);
-        a.on_fresh_submitted(t, true, DP2, VARIABLE, true);
+        a.on_fresh_submitted(t, true, DP2, VARIABLE, true, false);
         a.on_flip_completed(t, Some(i), false, DP2, true);
     }
     let now = s(1.067);

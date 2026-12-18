@@ -70,6 +70,15 @@ pub(crate) trait ScanoutChain {
         false
     }
 
+    /// Select a compatible swapchain at the next safe draw boundary.
+    fn prefer_async_formats(&mut self, _enabled: bool) {}
+
+    /// Whether the actual primary framebuffer is eligible. Older drivers can only
+    /// answer by attempting the commit.
+    fn primary_allows_async(&self) -> bool {
+        true
+    }
+
     /// Queues the frame drawn last, requesting `DRM_MODE_PAGE_FLIP_ASYNC` when
     /// `request_async` is true. The second result is true only when KMS accepted an
     /// asynchronous page flip (never the request flag).
@@ -359,6 +368,14 @@ pub(crate) struct QueuedFrame {
     pub(crate) requested_async: bool,
     /// Whether KMS accepted `PAGE_FLIP_ASYNC` for this frame (never the request flag).
     pub(crate) async_flip: bool,
+    pub(crate) async_reason: &'static str,
+}
+
+/// Async requests and KMS acceptances among successful non-repeat queues.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AsyncFlipTotals {
+    pub(crate) requested: u64,
+    pub(crate) accepted: u64,
 }
 
 /// Presents frames on one CRTC with IN_FENCE flips, one flip pending at most. Numbers the
@@ -372,6 +389,7 @@ pub(crate) struct DrmPresenter<C = KmsScanout> {
     pending: Option<QueuedFrame>,
     repeat_pending: bool,
     last: Option<QueuedFrame>,
+    async_totals: AsyncFlipTotals,
     /// A frame composited by the GPU is owed ([`OutputPresenter::composite_next`]) until
     /// one is queued: each present draws in full with [`PlaneFlags::COMPOSITE`] until then.
     composite_due: bool,
@@ -399,6 +417,7 @@ impl<C: ScanoutChain> DrmPresenter<C> {
             pending: None,
             repeat_pending: false,
             last: None,
+            async_totals: AsyncFlipTotals::default(),
             composite_due: false,
             vrr_wanted: false,
             applied_vrr: None,
@@ -457,6 +476,7 @@ impl<C: ScanoutChain> DrmPresenter<C> {
             armed_async: false,
             requested_async: false,
             async_flip: false,
+            async_reason: "repeat",
         });
         self.repeat_pending = true;
         Ok(true)
@@ -540,6 +560,23 @@ impl<C: ScanoutChain> DrmPresenter<C> {
     /// The frame queued last.
     pub(crate) fn last_queued(&self) -> Option<QueuedFrame> {
         self.last
+    }
+
+    pub(crate) fn async_totals(&self) -> AsyncFlipTotals {
+        self.async_totals
+    }
+
+    /// Only bypass the VRR limiter once a compatible submission has succeeded.
+    /// A capped frame may still probe or recover from an ordinary fallback.
+    pub(crate) fn async_pacing_ready(&self) -> bool {
+        !self.composite_due
+            && !self.chain.vrr_change_pending()
+            && self.last_primary_path.is_some()
+            && self.last.is_some_and(|q| q.async_flip)
+    }
+
+    pub(crate) fn prefer_async_formats(&mut self, enabled: bool) {
+        self.chain.prefer_async_formats(enabled);
     }
 
     /// Whether a queued flip has not happened yet.
@@ -665,12 +702,18 @@ impl<C: ScanoutChain> DrmPresenter<C> {
         let in_fence = InFence::at_queue(&frame.sync);
         let (vrr, carrying) = (self.chain.next_vrr(), self.chain.vrr_change_pending());
         let armed_async = async_request.is_some();
-        let request_async = async_request.is_some_and(|req| {
-            !forced_composite
-                && !carrying
-                && self.chain.supports_async_page_flip()
-                && self.async_planes_compatible(&frame, &req)
-        });
+        let blocked = match async_request {
+            None => Some("not_armed"),
+            Some(_) if forced_composite => Some("forced_composite"),
+            Some(_) if carrying => Some("vrr_transition"),
+            Some(_) if !self.chain.supports_async_page_flip() => Some("unsupported_device"),
+            Some(_) if !self.chain.primary_allows_async() => Some("unsupported_modifier"),
+            Some(ref request) if !self.async_planes_compatible(&frame, request) => {
+                Some("plane_change")
+            }
+            Some(_) => None,
+        };
+        let request_async = blocked.is_none();
         let queued = self.chain.queue_with_async(request_async);
         if carrying {
             self.vrr_carry_refusals = if queued.is_ok() {
@@ -701,6 +744,11 @@ impl<C: ScanoutChain> DrmPresenter<C> {
                 "IN_FENCE_FD is -1; the display waits for the frame's implicit write fence"
             );
         }
+        let async_reason = blocked.unwrap_or(if async_flip {
+            "accepted"
+        } else {
+            "sync_fallback"
+        });
         tracing::trace!(
             frame = presented.id.0,
             point = gpu_work.map(GpuPoint::get),
@@ -710,6 +758,7 @@ impl<C: ScanoutChain> DrmPresenter<C> {
             armed_async,
             requested_async = request_async,
             async_flip,
+            async_reason,
             "queued"
         );
         let queued = QueuedFrame {
@@ -720,6 +769,7 @@ impl<C: ScanoutChain> DrmPresenter<C> {
             armed_async,
             requested_async: request_async,
             async_flip,
+            async_reason,
         };
         self.last_primary_path =
             frame
@@ -733,6 +783,12 @@ impl<C: ScanoutChain> DrmPresenter<C> {
         self.last_cursor_outcome = Some(frame.planes.cursor);
         self.pending = Some(queued);
         self.last = Some(queued);
+        if queued.requested_async {
+            self.async_totals.requested = self.async_totals.requested.saturating_add(1);
+        }
+        if queued.async_flip {
+            self.async_totals.accepted = self.async_totals.accepted.saturating_add(1);
+        }
         if gpu_work.is_some() {
             self.composite_due = false;
             if self.fencing == Fencing::Unknown && !frame.needs_sync {

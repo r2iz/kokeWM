@@ -70,6 +70,8 @@
 //!   only when nothing waits for a commit) and keeps it pending for the modeset; a refused
 //!   test (`TestFailed`, while the fd is the DRM master) changes nothing.
 
+mod async_formats;
+
 use std::io;
 use std::os::fd::AsFd;
 
@@ -127,6 +129,10 @@ pub(crate) struct KmsScanout {
     gbm: GbmDevice<DrmDeviceFd>,
     /// The formats the renderer draws, for the swapchain of the next `set_format`.
     render_formats: FormatSet,
+    async_formats: Option<FormatSet>,
+    prefer_async: bool,
+    reselect_format: bool,
+    trial: FormatTrial,
     /// The output whose mode, scale and transform the chain follows; none for a chain made
     /// with [`for_surface`](Self::for_surface) until it [`follow`](Self::follow)s one.
     mode_source: Option<WeakOutput>,
@@ -144,6 +150,33 @@ pub(crate) struct KmsScanout {
     hdr_cursor: bool,
     /// The largest cursor image the CRTC's cursor plane shows; `None` without one.
     cursor_plane: Option<koke_geom::Size<i32, koke_geom::OutputPhysical>>,
+}
+
+/// Smithay tests a new swapchain with ALLOW_MODESET. Keep the working choice
+/// until the first real flip confirms the change can also be made in place.
+#[derive(Debug, Default)]
+struct FormatTrial {
+    previous: Option<ScanoutFormat>,
+    probed: bool,
+}
+
+impl FormatTrial {
+    fn begin(&mut self, previous: ScanoutFormat) {
+        self.previous.get_or_insert(previous);
+        self.probed = false;
+    }
+
+    fn finish<T>(&mut self, result: &Result<T, ScanoutError>) -> Option<ScanoutFormat> {
+        if !self.probed {
+            return None;
+        }
+        match result {
+            Ok(_) => self.previous = None,
+            Err(ScanoutError::Kms(_) | ScanoutError::Render(_)) => return self.previous.take(),
+            Err(_) => {}
+        }
+        None
+    }
 }
 
 impl KmsScanout {
@@ -244,6 +277,7 @@ impl KmsScanout {
         first: Option<GbmBuffer>,
     ) -> Result<Self, ScanoutError> {
         let device = surface.device_fd().clone();
+        let async_formats = async_formats::read(&surface);
         let surface_planes = surface.planes();
         let cursor_plane = (!surface_planes.cursor.is_empty())
             .then(|| {
@@ -308,6 +342,10 @@ impl KmsScanout {
             compositor,
             gbm: gbm.clone(),
             render_formats,
+            async_formats,
+            prefer_async: false,
+            reselect_format: false,
+            trial: FormatTrial::default(),
             mode_source: None,
             logged_buffer: false,
             first,
@@ -321,7 +359,7 @@ impl KmsScanout {
     /// Queue the drawn frame. The second result is true only if KMS accepted
     /// PAGE_FLIP_ASYNC. Keep it with this frame until its normal flip event.
     ///
-    /// The caller must check output policy, the fullscreen owner, its applied hint
+    /// The caller must check output policy, the fullscreen owner, its hint or override
     /// and the buffer driving the update before requesting async. Smithay checks
     /// KMS compatibility and falls back on the same frame. With `request_async`,
     /// a busy chain returns [`ScanoutError::FlipPending`] without queueing anything.
@@ -330,6 +368,21 @@ impl KmsScanout {
         &mut self,
         request_async: bool,
     ) -> Result<(Queued, bool), ScanoutError> {
+        let result = self.submit(request_async);
+        self.finish_trial(&result);
+        result
+    }
+
+    fn finish_trial<T>(&mut self, result: &Result<T, ScanoutError>) {
+        if let Some(previous) = self.trial.finish(result) {
+            tracing::warn!("restoring previous scanout modifiers after a failed frame");
+            if let Err(e) = self.replace_swapchain(&previous) {
+                tracing::warn!(%e, "could not restore previous scanout modifiers");
+            }
+        }
+    }
+
+    fn submit(&mut self, request_async: bool) -> Result<(Queued, bool), ScanoutError> {
         if !request_async {
             let modeset = self.compositor.surface().commit_pending();
             self.compositor
@@ -342,6 +395,75 @@ impl KmsScanout {
             .submit_frame((), true)
             .map_err(|e| frame_error(e, || is_master(self.compositor.surface())))?;
         accepted_submission(submitted)
+    }
+
+    fn replace_swapchain(&mut self, format: &ScanoutFormat) -> Result<(), ScanoutError> {
+        let allocator = PreparedFirst::new(GbmAllocator::new(self.gbm.clone(), SCANOUT_BUFFERS));
+        self.compositor
+            .set_format(
+                allocator,
+                format.fourcc(),
+                format.modifiers().iter().copied(),
+            )
+            .map_err(|e| frame_error(e, || is_master(self.compositor.surface())))?;
+        self.logged_buffer = false;
+        self.reselect_format = false;
+        if let Some(first) = &self.first {
+            first.let_go();
+        }
+        Ok(())
+    }
+
+    /// Revisit the ordinary swapchain once per opt-in change, after any first buffer
+    /// promised by a device-wide TEST has been used. A failed TEST keeps the old chain.
+    fn apply_format_preference(&mut self) {
+        if !self.reselect_format || self.first.is_some() || self.vrr_change_pending() {
+            return;
+        }
+        self.reselect_format = false;
+        let Ok(all) = ScanoutFormat::for_code(self.compositor.format(), &self.render_formats)
+        else {
+            return;
+        };
+        let candidate = if self.prefer_async {
+            let code = ScanoutFormat::framebuffer_code(
+                all.fourcc(),
+                &self.compositor.surface().plane_info().formats,
+            );
+            let Some(choice) = self
+                .async_formats
+                .as_ref()
+                .and_then(|set| all.for_async(set, code))
+            else {
+                return;
+            };
+            choice
+        } else {
+            all
+        };
+        let previous =
+            ScanoutFormat::current(self.compositor.format(), self.compositor.modifiers());
+        let mut replaced = false;
+        let result = candidate.request(|format| {
+            if format.matches_swapchain(
+                &self.compositor.surface().plane_info().formats,
+                self.compositor.modifiers(),
+            ) {
+                return Ok(());
+            }
+            self.replace_swapchain(format)?;
+            replaced = true;
+            Ok(())
+        });
+        match result {
+            Ok(()) if replaced => self.trial.begin(previous),
+            Ok(()) => {}
+            Err(e) => {
+                self.reselect_format =
+                    matches!(e, ScanoutError::Inactive | ScanoutError::NotMaster);
+                tracing::info!(%e, "keeping existing scanout modifiers");
+            }
+        }
     }
 
     /// The scanout format and the candidate modifiers (for the log and `--tty-check`).
@@ -658,6 +780,7 @@ impl ScanoutChain for KmsScanout {
         R::Error: Send + Sync + 'static,
         E: RenderElement<R>,
     {
+        self.apply_format_preference();
         let frame = self
             .compositor
             .render_frame(r, elements, CLEAR, frame_flags(flags))
@@ -666,8 +789,18 @@ impl ScanoutChain for KmsScanout {
                     frame_error(e, || is_master(self.compositor.surface()))
                 }
                 RenderFrameError::RenderFrame(e) => ScanoutError::Render(Box::new(e)),
-            })?;
+            });
+        let frame = match frame {
+            Ok(frame) => frame,
+            Err(error) => {
+                let failure = Err(error);
+                self.trial.probed = true;
+                self.finish_trial(&failure);
+                return failure;
+            }
+        };
         let planes = plane_outcome(r, &frame, elements, flags)?;
+        self.trial.probed = false;
         let (rendered, sync) = match &frame.primary_element {
             PrimaryPlaneElement::Swapchain(primary) => {
                 let format = primary.buffer().format();
@@ -677,15 +810,17 @@ impl ScanoutChain for KmsScanout {
                 let rendered = point.is_some() && point > self.last_rendered;
                 if rendered {
                     self.last_rendered = point;
+                    self.trial.probed = true;
                 }
                 (rendered, primary.sync.clone())
             }
             PrimaryPlaneElement::Element(_) => {
-                if let PrimaryOutcome::Scanout(scanned) = &planes.primary
-                    && let Ok(dmabuf) = get_dmabuf(&scanned.buffer)
-                {
-                    self.swapchain_format = Some(primary_framebuffer_format(dmabuf.format()));
-                }
+                self.swapchain_format = match &planes.primary {
+                    PrimaryOutcome::Scanout(scanned) => get_dmabuf(&scanned.buffer)
+                        .ok()
+                        .map(|dmabuf| primary_framebuffer_format(dmabuf.format())),
+                    _ => None,
+                };
                 (false, SyncPoint::signaled())
             }
         };
@@ -704,6 +839,25 @@ impl ScanoutChain for KmsScanout {
 
     fn supports_async_page_flip(&self) -> bool {
         self.compositor.surface().supports_atomic_async_page_flip()
+    }
+
+    fn prefer_async_formats(&mut self, enabled: bool) {
+        if enabled != self.prefer_async {
+            self.prefer_async = enabled;
+            self.reselect_format = self.async_formats.is_some();
+        }
+    }
+
+    fn primary_allows_async(&self) -> bool {
+        self.async_formats.as_ref().is_none_or(|formats| {
+            self.swapchain_format.is_some_and(|format| {
+                let code = ScanoutFormat::framebuffer_code(
+                    format.code,
+                    &self.compositor.surface().plane_info().formats,
+                );
+                formats.contains(&Format { code, ..format })
+            })
+        })
     }
 
     fn queue_with_async(&mut self, request_async: bool) -> Result<(Queued, bool), ScanoutError> {
@@ -759,21 +913,10 @@ impl ScanoutChain for KmsScanout {
     }
 
     fn set_format(&mut self, depth: ScanoutDepth) -> Result<(), ScanoutError> {
-        ScanoutFormat::of(depth, &self.render_formats)?.request(|format| {
-            let allocator =
-                PreparedFirst::new(GbmAllocator::new(self.gbm.clone(), SCANOUT_BUFFERS));
-            self.compositor
-                .set_format(
-                    allocator,
-                    format.fourcc(),
-                    format.modifiers().iter().copied(),
-                )
-                .map_err(|e| frame_error(e, || is_master(self.compositor.surface())))
-        })?;
-        self.logged_buffer = false;
-        if let Some(first) = &self.first {
-            first.let_go();
-        }
+        let preferred = self.async_formats.clone().filter(|_| self.prefer_async);
+        ScanoutFormat::of(depth, &self.render_formats)?
+            .request_preferred(preferred.as_ref(), |format| self.replace_swapchain(format))?;
+        self.trial = FormatTrial::default();
         Ok(())
     }
 
@@ -909,6 +1052,39 @@ mod tests {
     use crate::output::{CursorOutcome, ElementOutcome, NotTakenAt, PlaneFlags, RenderingFallback};
 
     type Error = FrameError<io::Error, io::Error, io::Error>;
+
+    #[test]
+    fn live_format_trial_rolls_back_on_first_real_refusal_only() {
+        use super::FormatTrial;
+        use crate::output::drm::{ScanoutDepth, ScanoutFormat};
+        use smithay::backend::allocator::{Format, Fourcc, Modifier};
+        let formats = [Format {
+            code: Fourcc::Xrgb2101010,
+            modifier: Modifier::Linear,
+        }]
+        .into_iter()
+        .collect();
+        let prior = ScanoutFormat::of(ScanoutDepth::Bits10, &formats).unwrap();
+        let mut trial = FormatTrial::default();
+        trial.begin(prior.clone());
+        let failure = Err::<(), _>(ScanoutError::Kms("refusal".into()));
+        // A direct scanout never exercises the replacement swapchain.
+        trial.probed = false;
+        assert_eq!(trial.finish(&Ok(())), None);
+        assert_eq!(trial.finish(&failure), None);
+        trial.probed = true;
+        assert!(
+            trial
+                .finish(&Err::<(), _>(ScanoutError::Inactive))
+                .is_none()
+        );
+        assert_eq!(trial.finish(&failure), Some(prior.clone()));
+        assert_eq!(trial.finish(&failure), None);
+        trial.begin(prior);
+        trial.probed = true;
+        assert_eq!(trial.finish(&Ok(())), None);
+        assert_eq!(trial.finish(&failure), None);
+    }
 
     #[test]
     fn queue_reports_only_the_accepted_submission() {

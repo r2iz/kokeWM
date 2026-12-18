@@ -82,7 +82,7 @@ kokeWM's resource counts
 the GPU time of each pass of every output's latest frames (the decorations' blur among them), how their starts were planned, and how often each output was asked to draw and what its attempts ended in
 .TP
 \fBdebug\fR \fBvrr\fR
-per\-output VRR pacing diagnostics: limiter state and measured deadline error, inferred vs observed LFC state, flicker stability policy, and fresh vs repeat counters
+per\-output VRR pacing diagnostics: async flip requests and KMS acceptance, the last_non_repeat reason when available (e.g. accepted or unsupported_modifier), limiter state and measured deadline error, inferred vs observed LFC state, flicker stability policy, and fresh vs repeat counters
 .TP
 \fBdebug\fR \fBcapture\fR
 the capture sessions: who captures what (pid and executable, no titles) and their counts

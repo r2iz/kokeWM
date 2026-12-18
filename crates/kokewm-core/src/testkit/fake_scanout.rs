@@ -382,6 +382,7 @@ pub(crate) struct FakeScanout<A: Allocator<Buffer = Dmabuf>> {
     /// Every draw fails so, after `fail_next_draw`'s ([`FakeScanout::fail_draws`]).
     fail_draws: Option<DrawFailure>,
     async_capable: bool,
+    async_formats: Option<FormatSet>,
     reject_async: bool,
     fail_next_queue: Option<CommitFailure>,
     /// The `queue`s after `fail_next_queue`'s fail so, one each ([`FakeScanout::fail_queues`]).
@@ -434,6 +435,10 @@ impl<A: Allocator<Buffer = Dmabuf>> FakeScanout<A> {
     #[cfg(test)]
     pub(crate) fn set_async_capable(&mut self, capable: bool) {
         self.async_capable = capable;
+    }
+
+    pub(crate) fn set_async_formats(&mut self, formats: FormatSet) {
+        self.async_formats = Some(formats);
     }
 
     #[cfg(test)]
@@ -525,6 +530,7 @@ impl<A: Allocator<Buffer = Dmabuf>> FakeScanout<A> {
             fail_next_draw: None,
             fail_draws: None,
             async_capable: false,
+            async_formats: None,
             reject_async: false,
             fail_next_queue: None,
             fail_queues: VecDeque::new(),
@@ -1411,6 +1417,12 @@ impl<A: Allocator<Buffer = Dmabuf>> ScanoutChain for FakeScanout<A> {
 
     fn supports_async_page_flip(&self) -> bool {
         self.async_capable
+    }
+
+    fn primary_allows_async(&self) -> bool {
+        self.async_formats
+            .as_ref()
+            .is_none_or(|set| self.slot_format.is_some_and(|format| set.contains(&format)))
     }
 
     fn queue_with_async(&mut self, request_async: bool) -> Result<(Queued, bool), ScanoutError> {

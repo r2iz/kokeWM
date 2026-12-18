@@ -1057,6 +1057,46 @@ fn vrr_immediate_policy_reads_all_modes_and_rejects_unknown() {
     );
 }
 
+#[test]
+fn tearing_overrides_are_disabled_by_default_and_for_an_empty_list() {
+    for text in ["", "[vrr]", "[vrr]\nforce_tearing_for = []"] {
+        let vrr = parse(text).unwrap().vrr;
+        assert!(!vrr.has_tearing_overrides());
+        assert!(!vrr.forces_tearing("osu!"));
+    }
+}
+
+#[test]
+fn tearing_overrides_match_any_whole_case_sensitive_app_id_pattern() {
+    let vrr = parse("[vrr]\nforce_tearing_for = [\"osu!\", \"steam_app_*\"]")
+        .unwrap()
+        .vrr;
+    assert!(vrr.has_tearing_overrides());
+    assert!(vrr.forces_tearing("osu!"));
+    assert!(vrr.forces_tearing("steam_app_42"));
+    assert!(!vrr.forces_tearing("OSU!"));
+    assert!(!vrr.forces_tearing("osu!lazer"));
+    assert!(!vrr.forces_tearing("other_steam_app_42"));
+}
+
+#[test]
+fn a_tearing_wildcard_requires_a_nonempty_app_id() {
+    let vrr = parse("[vrr]\nforce_tearing_for = [\"*\"]").unwrap().vrr;
+    assert!(vrr.forces_tearing("osu!"));
+    assert!(!vrr.forces_tearing(""));
+}
+
+#[test]
+fn invalid_tearing_patterns_are_reported_at_their_indices() {
+    assert_eq!(
+        problem_paths("[vrr]\nforce_tearing_for = [\"osu!\", \"\", \"a\\u0000b\"]"),
+        BTreeSet::from([
+            "vrr.force_tearing_for[1]".to_owned(),
+            "vrr.force_tearing_for[2]".to_owned(),
+        ])
+    );
+}
+
 /// A pattern matches a whole name; `*` any run of characters.
 #[test]
 fn a_name_pattern_matches_whole_names() {

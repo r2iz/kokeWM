@@ -20,10 +20,75 @@ pub(crate) struct ScanoutFormat {
 }
 
 impl ScanoutFormat {
+    pub(super) fn current(fourcc: Fourcc, modifiers: &[Modifier]) -> Self {
+        Self {
+            fourcc,
+            modifiers: modifiers.to_vec(),
+        }
+    }
+
+    /// Smithay intersects the requested modifiers with the plane's in plane order.
+    pub(super) fn matches_swapchain(&self, plane: &FormatSet, current: &[Modifier]) -> bool {
+        let opaque = get_opaque(self.fourcc).unwrap_or(self.fourcc);
+        let mut supported = self.modifiers.iter().filter(|&&modifier| {
+            plane.iter().any(|format| {
+                format.modifier == modifier && (format.code == self.fourcc || format.code == opaque)
+            })
+        });
+        supported.clone().count() == current.len() && supported.all(|m| current.contains(m))
+    }
+
+    /// Smithay exports an opaque framebuffer only if the plane lacks the allocator's code.
+    pub(super) fn framebuffer_code(code: Fourcc, plane: &FormatSet) -> Fourcc {
+        match get_opaque(code) {
+            Some(opaque) if !plane.iter().any(|format| format.code == code) => opaque,
+            _ => code,
+        }
+    }
+
+    /// GBM may pick any supplied modifier, including one with no asynchronous formats.
+    pub(super) fn for_async(&self, formats: &FormatSet, code: Fourcc) -> Option<Self> {
+        let modifiers: Vec<_> = self
+            .modifiers
+            .iter()
+            .copied()
+            .filter(|&modifier| {
+                modifier != Modifier::Invalid
+                    && formats.contains(&smithay::backend::allocator::Format { code, modifier })
+            })
+            .collect();
+        (!modifiers.is_empty()).then_some(Self {
+            fourcc: self.fourcc,
+            modifiers,
+        })
+    }
+
+    pub(super) fn request_preferred(
+        &self,
+        formats: Option<&FormatSet>,
+        mut ask: impl FnMut(&Self) -> Result<(), ScanoutError>,
+    ) -> Result<(), ScanoutError> {
+        if let Some(preferred) = formats.and_then(|set| self.for_async(set, self.fourcc))
+            && &preferred != self
+        {
+            match ask(&preferred) {
+                Err(ScanoutError::Kms(e)) => {
+                    tracing::info!(%e, "retrying with ordinary scanout modifiers")
+                }
+                result => return result,
+            }
+        }
+        self.request(ask)
+    }
+
     /// The buffers of `depth`, with `render`'s modifiers for the depth's opaque fourcc in
     /// `render`'s order. [`ScanoutError::NoRenderFormat`] when `render` has none.
     pub(crate) fn of(depth: ScanoutDepth, render: &FormatSet) -> Result<Self, ScanoutError> {
         let [fourcc, _] = depth.fourccs();
+        Self::for_code(fourcc, render)
+    }
+
+    pub(super) fn for_code(fourcc: Fourcc, render: &FormatSet) -> Result<Self, ScanoutError> {
         let modifiers: Vec<Modifier> = render
             .iter()
             .filter(|f| f.code == fourcc)
@@ -165,6 +230,73 @@ mod tests {
             (Fourcc::Xrgb2101010, I915_4_TILED_DG2_RC_CCS_CC),
         ]);
         ScanoutFormat::of(ScanoutDepth::Bits10, &render).expect("XR30")
+    }
+
+    #[test]
+    fn alpha_swapchain_uses_opaque_async_pairs_only_when_smithay_exports_opaque() {
+        let alpha = Fourcc::Argb8888;
+        let opaque = Fourcc::Xrgb8888;
+        let plane = formats(&[(opaque, Modifier::Linear)]);
+        let both = formats(&[(alpha, Modifier::Linear), (opaque, Modifier::Linear)]);
+        let request = ScanoutFormat::current(alpha, &[Modifier::Linear]);
+        let exported = ScanoutFormat::framebuffer_code(alpha, &plane);
+        assert_eq!(exported, opaque);
+        assert_eq!(request.for_async(&plane, exported).as_ref(), Some(&request));
+        let exported = ScanoutFormat::framebuffer_code(alpha, &both);
+        assert_eq!(exported, alpha);
+        assert_eq!(request.for_async(&plane, exported), None);
+    }
+
+    #[test]
+    fn live_reselection_compares_the_planes_intersection_regardless_of_order() {
+        let all = a770_xr30();
+        let plane = formats(&[
+            (Fourcc::Xrgb2101010, I915_4_TILED_DG2_RC_CCS),
+            (Fourcc::Xrgb2101010, I915_4_TILED),
+            (Fourcc::Xrgb8888, I915_4_TILED_DG2_RC_CCS_CC),
+        ]);
+        let both = [I915_4_TILED, I915_4_TILED_DG2_RC_CCS];
+        assert!(all.matches_swapchain(&plane, &both));
+        assert!(!all.matches_swapchain(&plane, &both[..1]));
+        assert!(!all.matches_swapchain(&plane, all.modifiers()));
+    }
+
+    #[test]
+    fn async_preference_is_an_explicit_intersection_and_retries_the_ordinary_set() {
+        let mut all = a770_xr30();
+        all.modifiers.push(Modifier::Invalid);
+        let async_formats = formats(&[
+            (Fourcc::Xrgb8888, I915_4_TILED_DG2_RC_CCS_CC),
+            (Fourcc::Xrgb2101010, I915_4_TILED_DG2_RC_CCS),
+            (Fourcc::Xrgb2101010, I915_4_TILED),
+            (Fourcc::Xrgb2101010, Modifier::Invalid),
+        ]);
+        let preferred = all.for_async(&async_formats, all.fourcc()).unwrap();
+        assert_eq!(
+            preferred.modifiers(),
+            &[I915_4_TILED, I915_4_TILED_DG2_RC_CCS]
+        );
+        assert_eq!(all.for_async(&FormatSet::default(), all.fourcc()), None);
+        let mut calls = Vec::new();
+        all.request_preferred(Some(&async_formats), |choice| {
+            calls.push(choice.clone());
+            if choice == &all {
+                Ok(())
+            } else {
+                Err(kms_refusal())
+            }
+        })
+        .unwrap();
+        assert_eq!(calls, [preferred.clone(), all.clone()]);
+        calls.clear();
+        assert!(matches!(
+            all.request_preferred(Some(&async_formats), |choice| {
+                calls.push(choice.clone());
+                Err(ScanoutError::Inactive)
+            }),
+            Err(ScanoutError::Inactive)
+        ));
+        assert_eq!(calls, [preferred]);
     }
 
     fn kms_refusal() -> ScanoutError {

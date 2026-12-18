@@ -494,6 +494,7 @@ impl Rig {
                 },
                 crate::config::VrrImmediatePolicy::Never,
                 now(),
+                |surface| self.fixture.state().forces_tearing(surface),
             )
         {
             self.render.presenter_mut().arm_async_next(request);
@@ -2744,6 +2745,69 @@ fn a_live_cursor_is_on_the_planes_as_a_still_one_on_hdr_and_turned_outputs() {
 }
 
 #[test]
+fn force_tearing_uses_the_covering_windows_app_id_and_still_requires_a_fresh_buffer() {
+    use crate::app::immediate::Immediate;
+    use crate::config::VrrImmediatePolicy::{Always, Never};
+    let mut rig = Rig::new();
+    rig.client.set_app_id(rig.toplevel, "osu!").unwrap();
+    rig.commit();
+    let mut policy = Immediate::default();
+    let grid = koke_timing::Grid::Variable {
+        shown: None,
+        shortest: std::time::Duration::from_millis(7),
+    };
+    let check = |rig: &mut Rig, policy: &mut Immediate, mode, expected| {
+        let mut scene = rig.scene();
+        rig.wish(&mut scene);
+        let source = rig
+            .planes
+            .fullscreen_source(rig.fixture.output_id())
+            .unwrap();
+        let force = |s: &_| rig.fixture.state().forces_tearing(s);
+        assert_eq!(policy.due(grid, mode, now(), force), expected);
+        assert_eq!(
+            policy
+                .observe(Some(source), grid, mode, now(), force)
+                .is_some(),
+            expected
+        );
+    };
+    check(&mut rig, &mut policy, Always, false);
+    rig.commit();
+    check(&mut rig, &mut policy, Always, false);
+    let config = crate::config::parse("[vrr]\nforce_tearing_for = [\"osu!\"]").unwrap();
+    rig.fixture.state_mut().use_config(config);
+    check(&mut rig, &mut policy, Always, false);
+    rig.commit();
+    check(&mut rig, &mut policy, Never, false);
+    rig.commit();
+    check(&mut rig, &mut policy, Always, true);
+    check(&mut rig, &mut policy, Always, false);
+    use wayland_protocols::wp::tearing_control::v1::client::wp_tearing_control_v1::PresentationHint;
+    let control = rig.client.request_async(rig.toplevel);
+    control.set_presentation_hint(PresentationHint::Vsync);
+    rig.commit();
+    check(&mut rig, &mut policy, Always, true);
+    rig.client.set_app_id(rig.toplevel, "other").unwrap();
+    rig.commit();
+    check(&mut rig, &mut policy, Always, false);
+    rig.client.set_app_id(rig.toplevel, "osu!").unwrap();
+    rig.commit();
+    check(&mut rig, &mut policy, Always, true);
+    let child = rig.subsurface((0, 0), Fourcc::Xrgb8888, (W, H));
+    check(&mut rig, &mut policy, Always, false);
+    let buffer = rig.dmabuf_of(Fourcc::Xrgb8888, (W, H));
+    rig.client.attach_subsurface_buffer(child, buffer).unwrap();
+    rig.settle();
+    check(&mut rig, &mut policy, Always, true);
+    rig.fixture.state_mut().use_config(Default::default());
+    let buffer = rig.dmabuf_of(Fourcc::Xrgb8888, (W, H));
+    rig.client.attach_subsurface_buffer(child, buffer).unwrap();
+    rig.settle();
+    check(&mut rig, &mut policy, Always, false);
+}
+
+#[test]
 fn immediate_tracks_the_covering_surfaces_own_hint_and_new_buffers() {
     use crate::app::immediate::Immediate;
     use crate::config::VrrImmediatePolicy;
@@ -2762,6 +2826,7 @@ fn immediate_tracks_the_covering_surfaces_own_hint_and_new_buffers() {
             fixed,
             VrrImmediatePolicy::Never,
             now(),
+            |_| false,
         )
     };
 
@@ -2777,10 +2842,10 @@ fn immediate_tracks_the_covering_surfaces_own_hint_and_new_buffers() {
     rig.client.request_async(rig.toplevel);
     rig.client.commit(rig.toplevel).unwrap();
     rig.settle();
-    assert!(!policy.due(fixed, VrrImmediatePolicy::Never, now()));
+    assert!(!policy.due(fixed, VrrImmediatePolicy::Never, now(), |_| false));
     assert_eq!(observe(&mut rig, &mut policy), None, "hint only");
     rig.commit();
-    assert!(policy.due(fixed, VrrImmediatePolicy::Never, now()));
+    assert!(policy.due(fixed, VrrImmediatePolicy::Never, now(), |_| false));
     assert_eq!(observe(&mut rig, &mut policy).unwrap().owner, rig.root());
     assert_eq!(observe(&mut rig, &mut policy), None, "same content");
     let child = rig.subsurface((0, 0), Fourcc::Xrgb8888, (W, H));
@@ -2801,7 +2866,7 @@ fn immediate_tracks_the_covering_surfaces_own_hint_and_new_buffers() {
         Id::from_wayland_resource(&subsurfaces_of(&rig)[0])
     );
     assert_eq!(
-        policy.observe(None, fixed, VrrImmediatePolicy::Always, now()),
+        policy.observe(None, fixed, VrrImmediatePolicy::Always, now(), |_| false),
         None
     );
     rig.commit();
@@ -2828,6 +2893,7 @@ fn immediate_and_fallback_both_retire_the_previous_buffer_once() {
             fixed,
             VrrImmediatePolicy::default(),
             now(),
+            |_| false,
         )
     };
     rig.client.request_async(rig.toplevel);
@@ -2839,7 +2905,7 @@ fn immediate_and_fallback_both_retire_the_previous_buffer_once() {
     for accepted in [true, false, false, true, true] {
         let shown = rig.buffer;
         rig.commit();
-        let due = || policy.due(fixed, VrrImmediatePolicy::Never, now());
+        let due = || policy.due(fixed, VrrImmediatePolicy::Never, now(), |_| false);
         assert!(due(), "fallback must not disable submission eligibility");
         assert_eq!(
             crate::app::immediate::predict_start(fixed, rig.render.presenter().last_queued(), due),
