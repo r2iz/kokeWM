@@ -25,7 +25,7 @@ concurrency:
 jobs:
   static-checks:
     name: Static checks
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
@@ -79,7 +79,7 @@ jobs:
 
   rust-gate:
     name: Rust gate
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -114,10 +114,11 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Cache Rust artifacts
+      - &rust-cache
+        name: Cache Rust artifacts
         uses: Swatinem/rust-cache@v2
         with:
-          key: rust-gate
+          key: ubuntu-26.04-${{ github.job }}
 
       - &fetch-cargo
         name: Fetch Cargo dependencies and verify vendored wayland-backend
@@ -164,7 +165,7 @@ jobs:
 
   csharp-gate:
     name: C# gate
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
@@ -197,10 +198,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.1
 
-      - name: Cache Rust artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: csharp-gate
+      - *rust-cache
 
       - *fetch-cargo
 
@@ -235,6 +233,8 @@ jobs:
         env:
           # Concurrent policy compilations share the tests' wall-clock budget.
           DOTNET_PROCESSOR_COUNT: '2'
+          # DeepStruct exercises the compiler's stack guard with an 8 MiB stack (hex bytes).
+          DOTNET_Thread_DefaultStackSize: '800000'
           RUST_TEST_THREADS: '2'
           KOKEWM_CAPPED: none
         run: |
@@ -243,7 +243,7 @@ jobs:
 
   session-build:
     name: Session build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -253,10 +253,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.1
 
-      - name: Cache Rust artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: session-build
+      - *rust-cache
 
       - *fetch-cargo
 
@@ -264,7 +261,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --offline --profile session -p kokewm -p kokectl
+          cargo build --frozen --profile session -p kokewm -p kokectl
 
       - name: Smoke check built binaries
         shell: bash

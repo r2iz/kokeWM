@@ -72,7 +72,7 @@ Desktop portal ─── D-Bus ───────┤
 
 文字描画のテストでは[同梱フォント](../crates/koke-text/tests/fonts/README.md)を使う。同じ太さの候補が複数あるときにファイルシステムの列挙順で字形が変わらないよう、`FontLibrary::from_dirs` は指定されたディレクトリの順に、各ディレクトリ内ではファイルパス順にフォントを登録する。通常のセッションでのシステムフォントの読み込みは fontconfig の設定に従う。
 
-[GitHub Actions の CI](../.github/workflows/ci.yml) はプルリクエスト、`main` への push、手動実行で起動する。Ubuntu 24.04 上で次の 4 ジョブを並列に実行する。
+[GitHub Actions の CI](../.github/workflows/ci.yml) はプルリクエスト、`main` への push、手動実行で起動する。HDR キャプチャのビルドに必要な PQ と HLG の定数を含む PipeWire の SPA ヘッダーを使えるよう、Ubuntu 26.04 上で次の 4 ジョブを並列に実行する。
 
 | ジョブ | 検証内容 |
 |---|---|
@@ -82,5 +82,7 @@ Desktop portal ─── D-Bus ───────┤
 | Session build | `session` プロファイルでビルドし、ディスプレイを使わずに `kokewm --version` と `kokectl --help` を実行 |
 
 各ジョブは必要な依存パッケージをロックファイルに従って事前に取得し、既存のチェックをオフラインで実行する。Rust 側のライセンス検査にも C# ランチャーの NuGet パッケージが必要になる。生成コードとシェーダーのバイト列を再現するため、[`setup-ci-tools`](../.github/actions/setup-ci-tools/action.yml) で `protoc` と Vulkan SDK のバージョンを固定している。
+
+C# の `DeepStruct` テストは、6,000 段の構造体をコンパイラのスタック保護機構が拒否することを確認する。拒否される深さはスタック容量に依存するため、C# ジョブでは .NET のスレッドスタックを 8 MiB に固定する。手元では `DOTNET_Thread_DefaultStackSize=800000 scripts/check-cs.sh` で同じ条件にできる。値はバイト数の 16 進表記である。
 
 GPU を使うテストと実際のセッションを起動する E2E は、GPU のある環境で [`scripts/check-gpu.sh`](../scripts/check-gpu.sh) を別途実行する。

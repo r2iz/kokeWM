@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Installs and caches pinned Linux x86_64 CI tools (protoc, shellcheck, and
-# LunarG Vulkan SDK shader tools) for kokeWM's non-GPU workflows on ubuntu-24.04.
+# LunarG Vulkan SDK shader tools) for kokeWM's non-GPU workflows on ubuntu-26.04.
 
 name: Setup CI Tools
 description: Install and cache pinned protoc, shellcheck, and Vulkan shader tools on Linux x86_64.
