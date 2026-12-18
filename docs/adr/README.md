@@ -41,6 +41,7 @@
 | [ADR-030](0030-shell-protocols.md) | シェル関連の Wayland プロトコル | 承認済み |
 | [ADR-031](0031-ui-tree-and-text.md) | UI ツリーとテキスト描画 | 承認済み |
 | [ADR-032](0032-csharp-effects-and-shaders.md) | C# で定義するエフェクト、物理シミュレーション、オーバービュー、シェーダ | 承認済み |
+| [ADR-033](0033-wayland-socket.md) | Wayland ソケット名の自動選択 | 承認済み |
 
 ## 書き方
 

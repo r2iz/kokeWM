@@ -83,6 +83,12 @@ sudo install -D -m 644 ~/.local/opt/kokewm/share/wayland-sessions/kokewm-dev.des
 - 起動役は `--print` で、どの版のどの kokewm を何の引数と Vulkan のドライバで起動するかとログの場所を出す(セッションは起動せず、何も書かない): `~/.local/opt/kokewm/current/bin/kokewm-session --print`(パッケージは `/usr/bin/kokewm-session --print`)。
 - 起動役は、使う版の `bin/` が `PATH` にないときだけ先頭に足す。AUR 版の `/usr/bin` はふつうすでにある。`command -v kokectl` でどの版のコマンドを使うか確かめられる。
 
+### Wayland の接続先
+
+kokeWM は起動時に `wayland-1` から `wayland-32` まで順に空き番号を探します。セッション内のターミナルで `echo "$WAYLAND_DISPLAY"` を実行すると、選ばれた名前を確認できます。
+
+スクリプトで `WAYLAND_DISPLAY=kokewm-0` を指定している場合は、その指定を外してセッションの環境変数を引き継いでください。ソケット名を固定する必要がある場合は、`kokewm` の起動引数に `--socket NAME` を指定できます。
+
 ### 応答がないとき
 
 1. `Ctrl+Alt+F3` などで空いている VT に切り替え、ログインします。切り替わらない場合は `Alt+SysRq+R` の後にもう一度試します。
