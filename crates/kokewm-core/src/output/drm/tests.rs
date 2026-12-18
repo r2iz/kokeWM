@@ -376,6 +376,7 @@ fn a_changed_frame_is_queued_with_its_point() {
             armed_async: false,
             requested_async: false,
             async_flip: false,
+            async_reason: "not_armed",
         })
     );
     assert!(rig.presenter.flip_pending());
@@ -1384,6 +1385,7 @@ fn an_unrendered_frame_is_queued_without_gpu_work() {
             armed_async: false,
             requested_async: false,
             async_flip: false,
+            async_reason: "not_armed",
         })
     );
     assert_eq!(presenter.chain().queued, 1);
@@ -1431,6 +1433,7 @@ fn a_hundred_frames_without_gpu_work(planes: OnPlanes) {
                 armed_async: false,
                 requested_async: false,
                 async_flip: false,
+                async_reason: "not_armed",
             })
         );
         assert_eq!(rig.flip().frame, frame, "frame {n} flips");

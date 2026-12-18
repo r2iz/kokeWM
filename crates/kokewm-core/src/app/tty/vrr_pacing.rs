@@ -17,7 +17,7 @@
 
 use std::time::Duration;
 
-use koke_ipc::reply::OutputVrrDiagnostics;
+use koke_ipc::reply::{AsyncSubmission, OutputVrrDiagnostics};
 use koke_time::MonoTime;
 use koke_timing::{
     ClockActions, ClockEvent, FrameClock as _, GenerationChange, Grid, LfcCancelReason,
@@ -273,6 +273,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 capability,
                 h.clock.grid(),
                 can_toggle,
+                h.output
+                    .presenter()
+                    .last_queued()
+                    .is_some_and(|q| q.async_flip),
             );
         }
     }
@@ -326,7 +330,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                     VrrToggle::NeedsModeset => Some(false),
                     VrrToggle::Unknown => None,
                 });
-                let vrr_applied = h.output.presenter().vrr().applied == Some(true);
+                let presenter = h.output.presenter();
+                let vrr_applied = presenter.vrr().applied == Some(true);
                 let diag = |controller: &HeadVrrPacing| {
                     controller.diagnostics(
                         h.name.clone(),
@@ -337,12 +342,23 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                         h.idle_wakeups,
                     )
                 };
-                (
-                    h.id,
-                    self.heads
-                        .pacing(head)
-                        .map_or_else(|| diag(&HeadVrrPacing::default()), |p| diag(p.controller())),
-                )
+                let mut output = self
+                    .heads
+                    .pacing(head)
+                    .map_or_else(|| diag(&HeadVrrPacing::default()), |p| diag(p.controller()));
+                output.async_submission = presenter.last_queued().map(|last| {
+                    let totals = presenter.async_totals();
+                    AsyncSubmission {
+                        frame: last.frame.id.0,
+                        armed_async: last.armed_async,
+                        requested_async: last.requested_async,
+                        async_flip: last.async_flip,
+                        reason: Some(last.async_reason.to_owned()),
+                        requested: totals.requested,
+                        accepted: totals.accepted,
+                    }
+                });
+                (h.id, output)
             })
             .collect()
     }

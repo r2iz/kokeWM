@@ -247,9 +247,7 @@ fn vrr(v: &VrrStatus) -> String {
     text
 }
 
-/// Per-output VRR pacing diagnostics: limiter state and measured deadline error, inferred vs
-/// observed LFC state, flicker stability policy, explicitly labeled estimated cadence, and
-/// separate fresh vs repeat counters.
+/// Per-output VRR pacing diagnostics, including the last non-repeat async flip decision.
 fn vrr_diagnostics(d: &VrrDiagnostics) -> String {
     let mut text = String::new();
     for output in &d.outputs {
@@ -275,6 +273,24 @@ fn vrr_diagnostics(d: &VrrDiagnostics) -> String {
             if output.vrr_applied { "on" } else { "off" },
             if output.async_active { "on" } else { "off" },
         );
+        if let Some(last) = &output.async_submission {
+            let _ = write!(
+                text,
+                "  last_non_repeat: frame={} armed_async={} requested_async={} async_flip={}",
+                last.frame, last.armed_async, last.requested_async, last.async_flip,
+            );
+            if let Some(reason) = &last.reason {
+                let _ = write!(text, " reason={reason}");
+            }
+            text.push('\n');
+            let _ = writeln!(
+                text,
+                "  async_totals: requested={} accepted={}",
+                last.requested, last.accepted,
+            );
+        } else {
+            text.push_str("  last_non_repeat: async_flip=unknown\n");
+        }
         let lim = &output.limiter;
         let cap = lim.effective_cap_mhz.map_or_else(
             || "-".to_owned(),
@@ -3024,9 +3040,20 @@ mod timing_tests {
                 "idle_wakeups": 0
             }
         }]});
-        let text = reply(&Request::DebugVrr, payload).unwrap();
+        let text = reply(&Request::DebugVrr, payload.clone()).unwrap();
+        assert!(text.contains("last_non_repeat: async_flip=unknown"));
+        assert!(!text.contains("async_totals:"));
+        let mut payload = payload;
+        payload["outputs"][0]["async_submission"] = json!({
+            "frame": 42, "armed_async": true, "requested_async": true,
+            "async_flip": false, "requested": 10, "accepted": 9
+        });
+        let text = reply(&Request::DebugVrr, payload.clone()).unwrap();
         for part in [
             "DP-2: vrr=on",
+            "async=off",
+            "last_non_repeat: frame=42 armed_async=true requested_async=true async_flip=false\n",
+            "async_totals: requested=10 accepted=9",
             "limiter: enabled=true active=true cap=141.000 Hz",
             "deadline_error (measured, limiter_deadline_error, CLOCK_MONOTONIC)",
             "lfc: active=true evidence=inferred reason=below_min_hz_inferred multiplier=2x",
@@ -3038,5 +3065,23 @@ mod timing_tests {
             assert!(text.contains(part), "missing {part:?} in:\n{text}");
         }
         assert!(!text.to_lowercase().contains("photon"), "{text}");
+        payload["outputs"][0]["async_submission"] = json!({
+            "frame": 43, "armed_async": true, "requested_async": false,
+            "async_flip": false, "reason": "unsupported_modifier", "requested": 10, "accepted": 9
+        });
+        let text = reply(&Request::DebugVrr, payload.clone()).unwrap();
+        assert!(text.contains(
+            "last_non_repeat: frame=43 armed_async=true requested_async=false async_flip=false reason=unsupported_modifier\n"
+        ));
+
+        payload["outputs"][0]["async_submission"] = json!({
+            "frame": 44, "armed_async": true, "requested_async": true,
+            "async_flip": true, "reason": "accepted", "requested": 11, "accepted": 10
+        });
+        let text = reply(&Request::DebugVrr, payload).unwrap();
+        assert!(text.contains("async=off"));
+        assert!(text.contains(
+            "last_non_repeat: frame=44 armed_async=true requested_async=true async_flip=true reason=accepted\n"
+        ));
     }
 }

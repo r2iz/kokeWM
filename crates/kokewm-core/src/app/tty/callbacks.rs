@@ -94,9 +94,11 @@ mod tests {
         let grid = VblankClock::new(REFRESH, super::super::FLIP_LIMITS).grid();
         let now = MonotonicClock.now();
         let mut check = |expected| {
-            assert_eq!(immediate.due(grid, Never, now), expected);
+            assert_eq!(immediate.due(grid, Never, now, |_| false), expected);
             assert_eq!(
-                immediate.observe(Some(&source), grid, Never, now).is_some(),
+                immediate
+                    .observe(Some(&source), grid, Never, now, |_| false)
+                    .is_some(),
                 expected
             );
         };

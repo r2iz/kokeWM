@@ -1662,9 +1662,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 .iter()
                 .find(|candidate| candidate.id == head)
                 .map(|candidate| &candidate.identity);
-            if identity.is_some_and(|id| self.wishes.allows_tearing(id))
-                && h.output.presenter().supports_async_page_flip()
-            {
+            let tearing = identity.is_some_and(|id| self.wishes.allows_tearing(id))
+                && h.output.presenter().supports_async_page_flip();
+            h.output.presenter_mut().prefer_async_formats(tearing);
+            if tearing {
                 h.immediate.get_or_insert_default();
             } else {
                 h.immediate = None;

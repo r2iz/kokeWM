@@ -97,6 +97,8 @@ pub(crate) struct VrrConfig {
     pub(crate) cursor_max_interval: Option<Duration>,
     /// `immediate`: `"above-ceiling"` (default), `"always"`, or `"never"`.
     pub(crate) immediate: VrrImmediatePolicy,
+    /// App ID patterns that request tearing on behalf of matching clients.
+    pub(crate) force_tearing_for: Vec<NamePattern>,
     /// Global tuning defaults for opt-in per-output VRR pacing controls.
     pub(crate) pacing: VrrPacingTuning,
 }
@@ -163,6 +165,20 @@ impl VrrRule {
 }
 
 impl VrrConfig {
+    /// Whether any app ID patterns can request tearing.
+    pub(crate) fn has_tearing_overrides(&self) -> bool {
+        !self.force_tearing_for.is_empty()
+    }
+
+    /// Whether a nonempty app ID matches a tearing override.
+    pub(crate) fn forces_tearing(&self, app_id: &str) -> bool {
+        !app_id.is_empty()
+            && self
+                .force_tearing_for
+                .iter()
+                .any(|pattern| pattern.matches(app_id))
+    }
+
     /// What the first rule for a window of `app_id` and `title` asks, if one is.
     pub(crate) fn rule_for(&self, app_id: &str, title: &str) -> Option<RuleVrr> {
         self.rules
@@ -190,6 +206,12 @@ pub(super) struct Settings {
     #[garde(skip)]
     #[cfg_attr(test, schemars(extend("default" = "above-ceiling")))]
     immediate: VrrImmediatePolicy,
+    /// Request tearing for matching app IDs. Patterns match the whole ID case-sensitively.
+    /// An asterisk matches any sequence of characters. Empty app IDs never match.
+    #[serde(default)]
+    #[garde(inner(length(min = 1), custom(reject_nul)))]
+    #[cfg_attr(test, schemars(inner(pattern(r"^[^\u0000]+$"))))]
+    force_tearing_for: Vec<String>,
     /// Limiter headroom below the maximum refresh rate in Hz.
     #[garde(range(min = 0.0, max = 60.0), custom(reject_nan))]
     limiter_headroom_hz: Option<f64>,
@@ -239,11 +261,11 @@ pub(super) struct Settings {
 #[garde(custom(VrrRuleSettings::require_pattern))]
 struct VrrRuleSettings {
     /// Match the entire app ID. An asterisk matches any sequence of characters.
-    #[garde(length(min = 1), custom(reject_nul))]
+    #[garde(length(min = 1), inner(custom(reject_nul)))]
     #[cfg_attr(test, schemars(extend("pattern" = r"^[^\u0000]+$")))]
     app_id: Option<String>,
     /// Match the entire window title. An asterisk matches any sequence of characters.
-    #[garde(length(min = 1), custom(reject_nul))]
+    #[garde(length(min = 1), inner(custom(reject_nul)))]
     #[cfg_attr(test, schemars(extend("pattern" = r"^[^\u0000]+$")))]
     title: Option<String>,
     /// Enable or disable VRR while a matching window has focus.
@@ -262,8 +284,8 @@ impl VrrRuleSettings {
     }
 }
 
-fn reject_nul(pattern: &Option<String>, _: &()) -> garde::Result {
-    if pattern.as_ref().is_some_and(|s| s.contains('\0')) {
+fn reject_nul(pattern: &str, _: &()) -> garde::Result {
+    if pattern.contains('\0') {
         return Err(garde::Error::new("a NUL character cannot be used"));
     }
     Ok(())
@@ -340,6 +362,11 @@ impl Settings {
                 .collect(),
             cursor_max_interval: self.cursor_max_interval_ms.map(Duration::from_millis),
             immediate: self.immediate,
+            force_tearing_for: self
+                .force_tearing_for
+                .into_iter()
+                .map(NamePattern::new)
+                .collect(),
             pacing,
         }
     }

@@ -272,8 +272,11 @@ pub struct OutputVrrDiagnostics {
     /// Whether the display can toggle VRR without a modeset (`None` if unknown/unsupported).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub toggle_without_modeset: Option<bool>,
-    /// Whether async/tearing presentation hint is currently active on this output.
+    /// Whether pacing predicts an immediate presentation for this output.
     pub async_active: bool,
+    /// Last successful non-repeat queue and totals, absent before the first or on older servers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub async_submission: Option<AsyncSubmission>,
     /// VRR-aware FPS limiter diagnostics.
     pub limiter: VrrLimiterDiagnostics,
     /// LFC state diagnostics (inferred vs observed) and opt-in software compensation.
@@ -284,6 +287,27 @@ pub struct OutputVrrDiagnostics {
     pub estimated_cadence: EstimatedVrrCadence,
     /// Separate counters for fresh scene frames, direct scanout, repeats, and idle wakeups.
     pub counters: VrrPacingCounters,
+}
+
+/// Async decisions for the last queued frame and totals over this output presenter's lifetime.
+/// Only successful, non-repeat submissions count, at both fixed and variable refresh.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsyncSubmission {
+    /// Output-local frame number, as in `debug frames`.
+    pub frame: u64,
+    /// Whether the pre-draw policy allowed an immediate flip.
+    pub armed_async: bool,
+    /// Whether the presenter requested an async flip from Smithay.
+    pub requested_async: bool,
+    /// Whether KMS accepted PAGE_FLIP_ASYNC. This does not imply visible tearing.
+    pub async_flip: bool,
+    /// Why the last flip was synchronous, or `accepted` for an async flip. New values may appear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Total requests to Smithay, including synchronous fallbacks.
+    pub requested: u64,
+    /// Total async flips accepted by KMS.
+    pub accepted: u64,
 }
 
 /// VRR-aware FPS limiter status and measured deadline-error metrics.
@@ -2537,6 +2561,22 @@ mod timing_tests {
     }
 
     #[test]
+    fn async_submission_roundtrips_missing_and_unfamiliar_reasons() {
+        let mut payload = json!({
+            "frame": 42, "armed_async": true, "requested_async": false,
+            "async_flip": false, "requested": 10, "accepted": 9
+        });
+        let old = decode::<super::AsyncSubmission>(payload.clone()).unwrap();
+        assert_eq!(serde_json::to_value(old).unwrap(), payload);
+
+        for reason in ["unsupported_modifier", "future_reason"] {
+            payload["reason"] = json!(reason);
+            let submission = decode::<super::AsyncSubmission>(payload.clone()).unwrap();
+            assert_eq!(serde_json::to_value(submission).unwrap(), payload);
+        }
+    }
+
+    #[test]
     fn vrr_diagnostics_roundtrip_separates_measured_and_estimated_without_photon() {
         let diag = super::VrrDiagnostics {
             outputs: vec![super::OutputVrrDiagnostics {
@@ -2545,6 +2585,15 @@ mod timing_tests {
                 vrr_range_mhz: Some([48_000, 144_000]),
                 toggle_without_modeset: Some(true),
                 async_active: false,
+                async_submission: Some(super::AsyncSubmission {
+                    frame: 42,
+                    armed_async: true,
+                    requested_async: true,
+                    async_flip: false,
+                    reason: Some("sync_fallback".into()),
+                    requested: 10,
+                    accepted: 9,
+                }),
                 limiter: super::VrrLimiterDiagnostics {
                     enabled: true,
                     active: true,
@@ -2605,6 +2654,17 @@ mod timing_tests {
             !text.contains("photon"),
             "no fabricated photon data: {text}"
         );
-        assert_eq!(decode::<super::VrrDiagnostics>(encoded).unwrap(), diag);
+        assert_eq!(
+            decode::<super::VrrDiagnostics>(encoded.clone()).unwrap(),
+            diag
+        );
+        let mut legacy = encoded;
+        legacy["outputs"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("async_submission");
+        let old = decode::<super::VrrDiagnostics>(legacy.clone()).unwrap();
+        assert!(old.outputs[0].async_submission.is_none());
+        assert_eq!(serde_json::to_value(old).unwrap(), legacy);
     }
 }

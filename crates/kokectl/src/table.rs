@@ -334,9 +334,10 @@ pub(crate) const COMMANDS: &[Spec] = &[
         words: &[L("debug"), L("vrr")],
         tail: Tail::Nothing,
         flags: &[],
-        about: "per-output VRR pacing diagnostics: limiter state and measured deadline error, \
-                inferred vs observed LFC state, flicker stability policy, and fresh vs repeat \
-                counters",
+        about: "per-output VRR pacing diagnostics: async flip requests and KMS acceptance, \
+                the last_non_repeat reason when available (e.g. accepted or unsupported_modifier), \
+                limiter state and measured deadline error, inferred vs observed LFC state, \
+                flicker stability policy, and fresh vs repeat counters",
         example: "debug vrr",
     },
     Spec {

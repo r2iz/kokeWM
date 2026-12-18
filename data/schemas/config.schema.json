@@ -1102,6 +1102,16 @@
           "maximum": 1000,
           "minimum": 1
         },
+        "force_tearing_for": {
+          "description": "Request tearing for matching app IDs. Patterns match the whole ID case-sensitively.\nAn asterisk matches any sequence of characters. Empty app IDs never match.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^[^\\u0000]+$"
+          }
+        },
         "immediate": {
           "description": "When to allow immediate flips on outputs that permit tearing.",
           "allOf": [

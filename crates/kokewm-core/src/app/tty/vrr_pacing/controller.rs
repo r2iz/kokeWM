@@ -180,9 +180,10 @@ impl HeadVrrPacing {
         capability: VrrCapability,
         grid: Grid,
         can_toggle_without_modeset: bool,
+        async_flip: bool,
     ) {
         let range = range_of(capability);
-        self.repeat_blocked = self.async_active;
+        self.repeat_blocked = async_flip;
         let vrr_applied = matches!(grid, Grid::Variable { .. });
         self.lfc
             .record_fresh_scene(at, direct_scanout, range, vrr_applied);
@@ -194,7 +195,7 @@ impl HeadVrrPacing {
             self.stability.refresh_changed();
             self.last_fresh_submit = None;
         }
-        if self.follows_stability(vrr_applied)
+        if (!async_flip || !vrr_applied)
             && let Some(prev) = self.last_fresh_submit
             && let Some(interval) = at.checked_duration_since(prev)
             && !interval.is_zero()
@@ -312,6 +313,7 @@ impl HeadVrrPacing {
             vrr_range_mhz: range.map(|r| [r.min_mhz(), r.max_mhz]),
             toggle_without_modeset,
             async_active: self.async_active,
+            async_submission: None,
             limiter: VrrLimiterDiagnostics {
                 enabled: self.limiter.config().enabled,
                 active: inactive_reason.is_none()

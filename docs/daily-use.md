@@ -245,9 +245,11 @@ hdr_max_refresh_hz = 144
 
 ティアリングはデフォルトで無効です。VRR を有効にしても、自動では許可されません。
 
-許可するには `outputs.toml` で対象モニターの `[[output]]` に `tearing = true` を追加します。全画面を覆うサーフェスが [Wayland の tearing-control](design/tearing-control.md) でティアリングを許可した更新に限り、対応する KMS で[非同期ページフリップ](design/atomic-async-page-flip.md)を試みます。
+許可するには `outputs.toml` で対象モニターの `[[output]]` に `tearing = true` を追加します。通常は、全画面を覆うサーフェスが [Wayland の tearing-control](design/tearing-control.md) でティアリングを許可した更新に限り、対応する KMS で[非同期ページフリップ](design/atomic-async-page-flip.md)を試みます。
 
-VRR 適用中の動作は `config.toml` の `[vrr]` で指定します。
+アプリが要求しなくてもティアリングを許可したい場合は、`kokectl debug toplevels` でアプリ ID を確認します。たとえば ID が `osu!` なら、`config.toml` の `[vrr]` に `force_tearing_for = ["osu!"]` を追加します。この設定はアプリが明示的に同期を指定した場合にも適用されます。
+
+VRR 適用中は `config.toml` の `[vrr]` で指定した `immediate` の条件も満たす必要があります。
 
 | 設定 | VRR 適用中の動作 |
 |---|---|

@@ -304,6 +304,15 @@ impl State {
         }
     }
 
+    pub(super) fn forces_tearing(&self, surface: &WlSurface) -> bool {
+        let config = &self.config().vrr;
+        config.has_tearing_overrides()
+            && self
+                .window_of(&super::windows::root_surface(surface))
+                .and_then(|window| self.windows.facts(window))
+                .is_some_and(|facts| config.forces_tearing(&facts.app_id))
+    }
+
     pub(crate) fn pacing_focus(&self, id: OutputId) -> Option<WindowId> {
         self.windows.focus().filter(|&window| {
             self.windows.is_shown(window) && self.windows.output_of(window) == Some(id)

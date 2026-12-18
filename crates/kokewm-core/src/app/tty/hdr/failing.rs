@@ -93,6 +93,14 @@ impl<C: ScanoutChain> ScanoutChain for Failing<C> {
         self.inner.supports_async_page_flip()
     }
 
+    fn prefer_async_formats(&mut self, enabled: bool) {
+        self.inner.prefer_async_formats(enabled);
+    }
+
+    fn primary_allows_async(&self) -> bool {
+        self.inner.primary_allows_async()
+    }
+
     fn queue_with_async(&mut self, request_async: bool) -> Result<(Queued, bool), ScanoutError> {
         if self.faults.spend() {
             return Err(ScanoutError::Kms(
