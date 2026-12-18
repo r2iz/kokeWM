@@ -79,6 +79,7 @@ yay -S kokewm-git
 - **設定ディレクトリ**: `$XDG_CONFIG_HOME/kokewm/` デフォルトは `~/.config/kokewm/` です
   - `config.toml`: 入力、キーバインド、自動起動、アニメーション、VRR、キャプチャなどの設定 保存時に自動リロードされます。構文チェックは `kokewm --check-config` で行えます。
   - `outputs.toml`: モニタの解像度・リフレッシュレート・スケール・配置・HDR・VRR `kokectl output ... --save` で保存できます。
+  - [TOML エディタでの補完と検証](docs/daily-use.md#toml-エディタでの補完と検証)には、同梱の JSON Schema をオフラインで使えます。
   - `policy/`: ユーザー定義の C# ポリシー `.cs` を保存すると自動で再コンパイル・ホットリロードされます。
 - **CLI**: セッション内では同一ビルドの `kokectl` に `PATH` が通っています。使い方は `kokectl help` や [data/man/kokectl.1](data/man/kokectl.1) を参照してください。シェル補完は [data/completions/](data/completions/) にあります。
 - **ログ**: `~/.local/state/kokewm/logs/latest.log` 直近 10 セッションを保持します。

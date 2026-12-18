@@ -8,7 +8,7 @@ use std::path::Path;
 use koke_color::Nits;
 use koke_geom::{Framebuffer, Point, Scale120, ScaleError, Size, Transform};
 
-use super::{EntryProblem, ProfilesError, load, save, write_first};
+use super::{Document, EntryProblem, ProfilesError, load, save, write_first};
 use crate::app::profiles::{
     HeadMatch, ModeSpec, OutputSettings, Overrides, Profile, Profiles, resolve,
 };
@@ -236,6 +236,182 @@ fn an_output_without_a_match_is_refused() {
 }
 
 #[test]
+fn malformed_toml_keeps_the_original_parser_error() {
+    let text = "[[output]\n";
+    let error = parse(text).expect_err("unfinished table");
+    assert!(matches!(error, ProfilesError::Syntax(_)));
+    let original = toml::from_str::<Document>(text)
+        .err()
+        .expect("invalid TOML");
+    assert_eq!(error.to_string(), format!("outputs.toml: {original}"));
+}
+
+#[test]
+fn wrong_types_report_all_bad_fields_alongside_the_parser_error() {
+    let text = "[[output]]\nmatch = { connector = 'DP-1' }\nenabled = 'yes'\nhdr = 1\n";
+    let error = parse(text).expect_err("two type errors").to_string();
+    let original = toml::from_str::<Document>(text).err().expect("wrong types");
+    let details = error
+        .strip_prefix(&format!("outputs.toml: {original}"))
+        .expect("original parser error first");
+    let paths: Vec<_> = details
+        .trim()
+        .lines()
+        .map(|line| line.split_once(": ").expect("path and explanation").0)
+        .collect();
+    assert_eq!(paths, ["output[0].enabled", "output[0].hdr"], "{error}");
+}
+
+#[test]
+fn invalid_values_are_reported_together_across_outputs() {
+    let text = r#"
+        [[output]]
+        match = {}
+        position = [1000001, 0]
+        transform = "inverted"
+        [[output]]
+        match = { connector = "DP-2" }
+        peak = 1
+        min = nan
+        vrr_max_fps = 1001
+        vrr_headroom_hz = inf
+        vrr_flicker = "unknown"
+    "#;
+    let error = parse(text).expect_err("bad output settings");
+    assert!(matches!(error, ProfilesError::Validation(_)));
+    let message = error.to_string();
+    let lines: Vec<_> = message.lines().collect();
+    let problems = [
+        (0, EntryProblem::EmptyMatch),
+        (0, EntryProblem::Position([1_000_001, 0])),
+        (0, EntryProblem::Transform("inverted".into())),
+        (1, EntryProblem::Peak(1.0)),
+        (1, EntryProblem::Min(f64::NAN)),
+        (1, EntryProblem::VrrMaxFps(1001.0)),
+        (1, EntryProblem::VrrHeadroom(f64::INFINITY)),
+        (1, EntryProblem::VrrFlicker("unknown".into())),
+    ];
+    assert_eq!(lines.len(), problems.len(), "{message}");
+    for (index, problem) in problems {
+        let expected = ProfilesError::Entry { index, problem }.to_string();
+        assert!(
+            lines.contains(&expected.as_str()),
+            "{expected} in {message}"
+        );
+    }
+}
+
+#[test]
+fn errors_in_separate_outputs_keep_their_file_order() {
+    let text = r#"
+        [[output]]
+        match = { connector = "DP-1" }
+        vrr = "no"
+        [[output]]
+        match = { connector = "DP-2" }
+        [[output]]
+        match = { connector = "DP-3" }
+        sdr_white = nan
+    "#;
+    let message = parse(text).expect_err("two invalid outputs").to_string();
+    assert_eq!(
+        message,
+        format!(
+            "outputs.toml, [[output]] 1: {}\noutputs.toml, [[output]] 3: {}",
+            EntryProblem::Vrr("no".into()),
+            EntryProblem::SdrWhite(f64::NAN)
+        )
+    );
+}
+
+#[test]
+fn invalid_sdr_and_hdr_modes_can_be_told_apart() {
+    let text = "[[output]]\nmatch = { connector = 'DP-1' }\nmode = 'big'\nhdr_mode = 'big'\n";
+    let message = parse(text).expect_err("two invalid modes").to_string();
+    assert!(message.contains("[[output]] 1: mode \"big\""), "{message}");
+    assert!(
+        message.contains("[[output]] 1: hdr_mode \"big\""),
+        "{message}"
+    );
+}
+
+fn bundled_schema() -> jsonschema::Validator {
+    let schema = serde_json::from_str(include_str!(
+        "../../../../../../data/schemas/outputs.schema.json"
+    ))
+    .expect("bundled outputs schema");
+    jsonschema::validator_for(&schema).expect("valid schema")
+}
+
+fn assert_editor_accepts_generated_file(text: &str) {
+    assert!(
+        text.starts_with("#:schema ./schemas/outputs.schema.json\n\n# kokeWM's outputs"),
+        "{text}"
+    );
+    let data = toml::from_str::<serde_json::Value>(text).expect("generated TOML");
+    bundled_schema()
+        .validate(&data)
+        .expect("generated file matches bundled schema");
+}
+
+#[test]
+fn the_editor_checks_mode_syntax_and_the_runtime_checks_numeric_limits() {
+    let validator = bundled_schema();
+    for mode in ["70000x1080", "1920x1080@0", "1920x1080@1001"] {
+        let text = format!("[[output]]\nmatch = {{ connector = 'DP-1' }}\nmode = '{mode}'");
+        let data = toml::from_str::<serde_json::Value>(&text).expect("TOML");
+        assert!(validator.is_valid(&data), "{mode}");
+        assert!(
+            matches!(
+                parse(&text),
+                Err(ProfilesError::Entry {
+                    problem: EntryProblem::Mode(_),
+                    ..
+                })
+            ),
+            "{mode}"
+        );
+    }
+}
+
+#[test]
+fn bundled_schema_checks_profile_names_ranges_and_matching() {
+    let validator = bundled_schema();
+    for (line, valid) in [
+        ("match = {}", false),
+        ("match = { serial = '' }", true),
+        ("transform = 'flipped-270'", true),
+        ("transform = 'mirror'", false),
+        ("vrr = 'on-demand'", true),
+        ("vrr = 'on'", false),
+        ("vrr_flicker = 'hold-fixed'", true),
+        ("vrr_flicker = 'always'", false),
+        ("mode = '1920x1080@59.94'", true),
+        ("hdr_mode = 'bad'", false),
+        ("position = [-1000000, 1000000]", true),
+        ("position = [0, -1000001]", false),
+        ("scale = 16.001", true),
+        ("scale = 0", false),
+        ("scale = 16.01", false),
+        ("sdr_white = 481", false),
+        ("peak = 10001", false),
+        ("min = -0.01", false),
+        ("vrr_headroom_hz = 61", false),
+        ("vrr_max_fps = 0", false),
+    ] {
+        let matcher = if line.starts_with("match") {
+            ""
+        } else {
+            "match = { connector = 'DP-1' }"
+        };
+        let text = format!("[[output]]\n{matcher}\n{line}\n");
+        let data = toml::from_str::<serde_json::Value>(&text).expect("TOML");
+        assert_eq!(validator.is_valid(&data), valid, "schema: {line}");
+        assert_eq!(parse(&text).is_ok(), valid, "runtime: {line}");
+    }
+}
+
+#[test]
 fn values_out_of_their_range_are_refused_with_their_output() {
     let entry = |line: &str| format!("[[output]]\nmatch = {{ connector = \"DP-1\" }}\n{line}\n");
     let cases = [
@@ -257,6 +433,10 @@ fn values_out_of_their_range_are_refused_with_their_output() {
         ),
         (
             entry("mode = \"1920x1080@fast\""),
+            EntryProblem::Mode("1920x1080@fast".into()),
+        ),
+        (
+            entry("hdr_mode = \"1920x1080@fast\""),
             EntryProblem::Mode("1920x1080@fast".into()),
         ),
         (
@@ -282,6 +462,15 @@ fn values_out_of_their_range_are_refused_with_their_output() {
         (entry("min = -0.01"), EntryProblem::Min(-0.01)),
         (entry("min = 5.5"), EntryProblem::Min(5.5)),
         (entry("vrr = \"on\""), EntryProblem::Vrr("on".into())),
+        (entry("vrr_max_fps = 0"), EntryProblem::VrrMaxFps(0.0)),
+        (
+            entry("vrr_headroom_hz = 61"),
+            EntryProblem::VrrHeadroom(61.0),
+        ),
+        (
+            entry("vrr_flicker = \"on\""),
+            EntryProblem::VrrFlicker("on".into()),
+        ),
     ];
     for (body, problem) in cases {
         let text = format!("[[output]]\nmatch = {{ connector = \"DP-9\" }}\n{body}");
@@ -450,6 +639,8 @@ fn the_first_file_reads_back_as_what_was_running() {
     let dir = scratch();
 
     assert!(write_first(dir.path(), &heads(), &running()).expect("written"));
+    let text = fs::read_to_string(dir.path().join("outputs.toml")).expect("the file");
+    assert_editor_accepts_generated_file(&text);
 
     let profiles = load(dir.path()).expect("reads").expect("a file");
     let desired = resolve(&heads(), &profiles, &Overrides::default());
@@ -676,7 +867,7 @@ fn a_saved_file_reads_back_as_its_profiles() {
 
     assert_eq!(load(&config).expect("reads"), Some(every_kind()));
     let text = fs::read_to_string(config.join("outputs.toml")).expect("the file");
-    assert!(text.starts_with("# kokeWM's outputs"), "{text}");
+    assert_editor_accepts_generated_file(&text);
     save(&config, &Profiles::default()).expect("saved again");
     assert_eq!(load(&config).expect("reads"), Some(Profiles::default()));
 }

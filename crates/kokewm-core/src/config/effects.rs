@@ -29,20 +29,15 @@
 //!   the color behind it (`background`); Wayfire's values of the same names, `zoom` read as
 //!   our distance (J-1188).
 
-use std::ops::RangeInclusive;
+use std::time::Duration;
 
+use garde::Validate;
 #[cfg(test)]
 use koke_anim::WobblyParams;
-use toml::Value;
+use serde::Deserialize;
 
-use super::animations::{Easing, Timing, timing};
-use super::read::{Section, boolean, expected, integer, number};
-
-/// The widest border of a snap preview, in logical pixels.
-const MAX_BORDER_WIDTH: f64 = 64.0;
-
-/// The narrowest and widest line of annotate, in logical pixels.
-const LINE_WIDTHS: std::ops::RangeInclusive<f64> = 0.5..=64.0;
+use super::animations::{Easing, Timing, TimingSettings};
+use super::{Problem, validate_section};
 
 /// `[effects]`.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -222,105 +217,251 @@ impl Rgba8 {
     }
 }
 
-impl EffectsConfig {
-    pub(super) fn read(s: &mut Section<'_>) -> Self {
-        Self {
-            wobbly: s.section("wobbly", |s| {
-                let d = WobblyConfig::default();
-                WobblyConfig {
-                    enabled: s.get("enabled", boolean).unwrap_or(d.enabled),
-                    friction: s.get("friction", number(SPRINGS)).unwrap_or(d.friction),
-                    spring_k: s.get("spring_k", number(SPRINGS)).unwrap_or(d.spring_k),
-                }
-            }),
-            snap_preview: s.section("snap_preview", |s| {
-                let d = SnapPreviewConfig::default();
-                SnapPreviewConfig {
-                    color: s.get("color", color).unwrap_or(d.color),
-                    border: s.get("border", color).unwrap_or(d.border),
-                    border_width: s
-                        .get("border_width", number(0.0..=MAX_BORDER_WIDTH))
-                        .unwrap_or(d.border_width),
-                }
-            }),
-            zoom: s.section("zoom", |s| {
-                let d = ZoomConfig::default();
-                ZoomConfig {
-                    speed: s.get("speed", number(0.001..=1.0)).unwrap_or(d.speed),
-                    smoothing: s
-                        .get("smoothing_ms", integer(0..=10_000u64))
-                        .map_or(d.smoothing, std::time::Duration::from_millis),
-                    nearest: s.get("nearest", boolean).unwrap_or(d.nearest),
-                }
-            }),
-            fisheye: s.section("fisheye", |s| {
-                let d = FisheyeConfig::default();
-                FisheyeConfig {
-                    radius: s.get("radius", number(1.0..=10_000.0)).unwrap_or(d.radius),
-                    zoom: s.get("zoom", number(1.0..=50.0)).unwrap_or(d.zoom),
-                }
-            }),
-            cube: s.section("cube", |s| {
-                let d = CubeConfig::default();
-                let speed = || number(0.0001..=1.0);
-                CubeConfig {
-                    zoom: s.get("zoom", number(-1.5..=10.0)).unwrap_or(d.zoom),
-                    light: s.get("light", boolean).unwrap_or(d.light),
-                    opening: s
-                        .get("opening", Ok::<&Value, String>)
-                        .and_then(|value| match value {
-                            Value::Table(table) => s.table_at("opening", table, timing),
-                            other => {
-                                s.problem_at("opening", expected("a table", other));
-                                None
-                            }
-                        })
-                        .unwrap_or(d.opening),
-                    speed_spin_horiz: s
-                        .get("speed_spin_horiz", speed())
-                        .unwrap_or(d.speed_spin_horiz),
-                    speed_spin_vert: s
-                        .get("speed_spin_vert", speed())
-                        .unwrap_or(d.speed_spin_vert),
-                    speed_zoom: s
-                        .get("speed_zoom", number(0.001..=1.0))
-                        .unwrap_or(d.speed_zoom),
-                    background: s.get("background", color).unwrap_or(d.background),
-                }
-            }),
-            annotate: s.section("annotate", |s| {
-                let d = AnnotateConfig::default();
-                AnnotateConfig {
-                    color: s.get("color", color).unwrap_or(d.color),
-                    line_width: s
-                        .get("line_width", number(LINE_WIDTHS))
-                        .unwrap_or(d.line_width),
-                }
-            }),
+/// Persistent visual effects.
+#[derive(Default, Deserialize, Validate)]
+#[cfg_attr(
+    test,
+    derive(schemars::JsonSchema),
+    schemars(rename = "EffectsSettings")
+)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Settings {
+    /// Preview of a window's snap target during a move.
+    #[garde(dive)]
+    #[serde(deserialize_with = "super::wire::table")]
+    snap_preview: SnapPreviewSettings,
+    /// Spring motion while dragging windows.
+    #[garde(dive)]
+    #[serde(deserialize_with = "super::wire::table")]
+    wobbly: WobblySettings,
+    /// Freehand annotation strokes.
+    #[garde(dive)]
+    #[serde(deserialize_with = "super::wire::table")]
+    annotate: AnnotateSettings,
+    /// Screen magnification.
+    #[garde(dive)]
+    #[serde(deserialize_with = "super::wire::table")]
+    zoom: ZoomSettings,
+    /// Fisheye magnifier.
+    #[garde(dive)]
+    #[serde(deserialize_with = "super::wire::table")]
+    fisheye: FisheyeSettings,
+    /// Appearance and movement of the workspace cube.
+    #[garde(dive)]
+    #[serde(deserialize_with = "super::wire::table")]
+    cube: CubeSettings,
+}
+
+#[cfg(test)]
+const COLOR_PATTERN: &str = "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$";
+
+#[derive(Default, Deserialize, Validate)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+struct SnapPreviewSettings {
+    /// Fill color in #RRGGBB or #RRGGBBAA.
+    #[cfg_attr(test, schemars(pattern(COLOR_PATTERN)))]
+    #[garde(skip)]
+    color: Option<String>,
+    /// Border color in #RRGGBB or #RRGGBBAA.
+    #[cfg_attr(test, schemars(pattern(COLOR_PATTERN)))]
+    #[garde(skip)]
+    border: Option<String>,
+    /// Border width in logical pixels. Zero hides the border.
+    #[garde(range(min = 0.0, max = 64.0), custom(reject_nan))]
+    border_width: Option<f64>,
+}
+
+#[derive(Default, Deserialize, Validate)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+struct WobblySettings {
+    /// Enable wobbling while moving windows.
+    #[garde(skip)]
+    enabled: Option<bool>,
+    /// Damping of the window's springs.
+    #[garde(range(min = f64::MIN_POSITIVE, max = 50.0), custom(reject_nan))]
+    friction: Option<f64>,
+    /// Stiffness of the window's springs.
+    #[garde(range(min = f64::MIN_POSITIVE, max = 50.0), custom(reject_nan))]
+    spring_k: Option<f64>,
+}
+
+#[derive(Default, Deserialize, Validate)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+struct AnnotateSettings {
+    /// Stroke color in #RRGGBB or #RRGGBBAA.
+    #[cfg_attr(test, schemars(pattern(COLOR_PATTERN)))]
+    #[garde(skip)]
+    color: Option<String>,
+    /// Stroke width in logical pixels.
+    #[garde(range(min = 0.5, max = 64.0), custom(reject_nan))]
+    line_width: Option<f64>,
+}
+
+#[derive(Default, Deserialize, Validate)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+struct ZoomSettings {
+    /// Magnification per logical pixel of scroll.
+    #[garde(range(min = 0.001, max = 1.0), custom(reject_nan))]
+    speed: Option<f64>,
+    /// Easing duration in milliseconds.
+    #[garde(range(max = 10_000))]
+    smoothing_ms: Option<u64>,
+    /// Sample the nearest pixel instead of interpolating.
+    #[garde(skip)]
+    nearest: Option<bool>,
+}
+
+#[derive(Default, Deserialize, Validate)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+struct FisheyeSettings {
+    /// Lens radius in logical pixels.
+    #[garde(range(min = 1.0, max = 10_000.0), custom(reject_nan))]
+    radius: Option<f64>,
+    /// Magnification at the center of the lens.
+    #[garde(range(min = 1.0, max = 50.0), custom(reject_nan))]
+    zoom: Option<f64>,
+}
+
+#[derive(Default, Deserialize, Validate)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+struct CubeSettings {
+    /// Additional distance from the cube in half-heights of the output.
+    #[garde(range(min = -1.5, max = 10.0), custom(reject_nan))]
+    zoom: Option<f64>,
+    /// Darken faces as they turn away.
+    #[garde(skip)]
+    light: Option<bool>,
+    /// Timing for opening and closing the cube.
+    #[garde(dive)]
+    #[serde(default, deserialize_with = "super::wire::optional_table")]
+    opening: Option<TimingSettings>,
+    /// Horizontal rotation in radians per logical pixel.
+    #[garde(range(min = 0.0001, max = 1.0), custom(reject_nan))]
+    speed_spin_horiz: Option<f64>,
+    /// Vertical rotation in radians per logical pixel.
+    #[garde(range(min = 0.0001, max = 1.0), custom(reject_nan))]
+    speed_spin_vert: Option<f64>,
+    /// Change in distance per wheel notch.
+    #[garde(range(min = 0.001, max = 1.0), custom(reject_nan))]
+    speed_zoom: Option<f64>,
+    /// Background color in #RRGGBB or #RRGGBBAA.
+    #[cfg_attr(test, schemars(pattern(COLOR_PATTERN)))]
+    #[garde(skip)]
+    background: Option<String>,
+}
+
+// NaN compares neither above nor below garde's range bounds.
+fn reject_nan(value: &Option<f64>, _: &()) -> garde::Result {
+    if value.is_some_and(f64::is_nan) {
+        return Err(garde::Error::new("expected a finite number"));
+    }
+    Ok(())
+}
+
+impl Rgba8 {
+    fn from_hex(text: &str) -> Option<Self> {
+        let hex = text.strip_prefix('#')?;
+        if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
         }
+        let mut channels = [0xff; 4];
+        let (pairs, _) = hex.as_bytes().as_chunks::<2>();
+        for (channel, pair) in channels.iter_mut().zip(pairs) {
+            *channel = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
+        }
+        Some(Self(channels))
     }
 }
 
-/// The springs' parameters the integration is stable with: (0, 50] (koke-anim's
-/// `WobblyParams`).
-const SPRINGS: RangeInclusive<f64> = f64::MIN_POSITIVE..=50.0;
+impl Settings {
+    pub(super) fn into_config(self, problems: &mut Vec<Problem>) -> EffectsConfig {
+        let before = problems.len();
+        validate_section("effects", &self, problems);
+        let mut color = |path: &str, value: Option<String>, default| {
+            let Some(text) = value else { return default };
+            Rgba8::from_hex(&text).unwrap_or_else(|| {
+                problems.push(Problem {
+                    path: path.to_owned(),
+                    message: format!("{text:?} is not a color \"#RRGGBB\" or \"#RRGGBBAA\""),
+                });
+                default
+            })
+        };
+        let d = EffectsConfig::default();
+        let snap_color = color(
+            "effects.snap_preview.color",
+            self.snap_preview.color,
+            d.snap_preview.color,
+        );
+        let border = color(
+            "effects.snap_preview.border",
+            self.snap_preview.border,
+            d.snap_preview.border,
+        );
+        let line_color = color(
+            "effects.annotate.color",
+            self.annotate.color,
+            d.annotate.color,
+        );
+        let background = color(
+            "effects.cube.background",
+            self.cube.background,
+            d.cube.background,
+        );
+        if problems.len() != before {
+            return d;
+        }
 
-/// A color: `"#RRGGBB"` or `"#RRGGBBAA"`.
-fn color(value: &Value) -> Result<Rgba8, String> {
-    let s = value
-        .as_str()
-        .ok_or_else(|| expected("a color \"#RRGGBB\" or \"#RRGGBBAA\"", value))?;
-    let refused = || format!("{s:?} is not a color \"#RRGGBB\" or \"#RRGGBBAA\"");
-    let hex = s.strip_prefix('#').ok_or_else(refused)?;
-    if !matches!(hex.len(), 6 | 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(refused());
+        EffectsConfig {
+            snap_preview: SnapPreviewConfig {
+                color: snap_color,
+                border,
+                border_width: self
+                    .snap_preview
+                    .border_width
+                    .unwrap_or(d.snap_preview.border_width),
+            },
+            wobbly: WobblyConfig {
+                enabled: self.wobbly.enabled.unwrap_or(d.wobbly.enabled),
+                friction: self.wobbly.friction.unwrap_or(d.wobbly.friction),
+                spring_k: self.wobbly.spring_k.unwrap_or(d.wobbly.spring_k),
+            },
+            annotate: AnnotateConfig {
+                color: line_color,
+                line_width: self.annotate.line_width.unwrap_or(d.annotate.line_width),
+            },
+            zoom: ZoomConfig {
+                speed: self.zoom.speed.unwrap_or(d.zoom.speed),
+                smoothing: self
+                    .zoom
+                    .smoothing_ms
+                    .map_or(d.zoom.smoothing, Duration::from_millis),
+                nearest: self.zoom.nearest.unwrap_or(d.zoom.nearest),
+            },
+            fisheye: FisheyeConfig {
+                radius: self.fisheye.radius.unwrap_or(d.fisheye.radius),
+                zoom: self.fisheye.zoom.unwrap_or(d.fisheye.zoom),
+            },
+            cube: CubeConfig {
+                zoom: self.cube.zoom.unwrap_or(d.cube.zoom),
+                light: self.cube.light.unwrap_or(d.cube.light),
+                opening: self.cube.opening.map_or(d.cube.opening, Timing::from),
+                speed_spin_horiz: self
+                    .cube
+                    .speed_spin_horiz
+                    .unwrap_or(d.cube.speed_spin_horiz),
+                speed_spin_vert: self.cube.speed_spin_vert.unwrap_or(d.cube.speed_spin_vert),
+                speed_zoom: self.cube.speed_zoom.unwrap_or(d.cube.speed_zoom),
+                background,
+            },
+        }
     }
-    let channel = |i: usize| {
-        hex.get(2 * i..2 * i + 2)
-            .and_then(|c| u8::from_str_radix(c, 16).ok())
-            .unwrap_or(0xFF)
-    };
-    Ok(Rgba8([0, 1, 2, 3].map(channel)))
 }
 
 #[cfg(test)]
@@ -335,6 +476,44 @@ mod tests {
             Err(ConfigError::Invalid(problems)) => problems.into_iter().map(|p| p.path).collect(),
             other => panic!("{text:?} gave {other:?}"),
         }
+    }
+
+    #[test]
+    fn invalid_effects_collect_color_range_and_timing_problems_together() {
+        let settings: Settings = toml::from_str(
+            r##"
+            [snap_preview]
+            color = "blue"
+            border = "#12\u0000345"
+            [wobbly]
+            friction = nan
+            [fisheye]
+            radius = inf
+            [cube]
+            opening = { duration_ms = 10001, curve = "linear" }
+            background = "invalid"
+            "##,
+        )
+        .unwrap();
+        let mut problems = Vec::new();
+        assert_eq!(
+            settings.into_config(&mut problems),
+            EffectsConfig::default()
+        );
+        assert_eq!(
+            problems
+                .iter()
+                .map(|p| p.path.as_str())
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([
+                "effects.snap_preview.color",
+                "effects.snap_preview.border",
+                "effects.wobbly.friction",
+                "effects.fisheye.radius",
+                "effects.cube.opening.duration_ms",
+                "effects.cube.background",
+            ])
+        );
     }
 
     #[test]

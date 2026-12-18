@@ -1,0 +1,1426 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "KokeConfig",
+  "description": "kokeWM config.toml",
+  "type": "object",
+  "properties": {
+    "animations": {
+      "$ref": "#/definitions/AnimationsSettings"
+    },
+    "bindings": {
+      "$ref": "#/definitions/BindingSettings"
+    },
+    "capture": {
+      "$ref": "#/definitions/CaptureConfig"
+    },
+    "cursor": {
+      "$ref": "#/definitions/CursorConfig"
+    },
+    "decoration": {
+      "$ref": "#/definitions/DecorationConfig"
+    },
+    "effects": {
+      "$ref": "#/definitions/EffectsSettings"
+    },
+    "icons": {
+      "$ref": "#/definitions/IconsConfig"
+    },
+    "ime": {
+      "$ref": "#/definitions/ImeConfig"
+    },
+    "input": {
+      "$ref": "#/definitions/Input"
+    },
+    "outputs": {
+      "$ref": "#/definitions/OutputsConfig"
+    },
+    "policy": {
+      "$ref": "#/definitions/PolicyConfig"
+    },
+    "portal": {
+      "$ref": "#/definitions/PortalConfig"
+    },
+    "power": {
+      "$ref": "#/definitions/Power"
+    },
+    "scanout": {
+      "$ref": "#/definitions/ScanoutConfig"
+    },
+    "scheduler": {
+      "$ref": "#/definitions/SchedulerConfig"
+    },
+    "selection": {
+      "$ref": "#/definitions/SelectionConfig"
+    },
+    "session": {
+      "$ref": "#/definitions/SessionConfig"
+    },
+    "startup": {
+      "description": "`[[startup]]`: the commands started once the session serves, in this order.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/StartupCommand"
+      }
+    },
+    "ui": {
+      "$ref": "#/definitions/UiConfig"
+    },
+    "vrr": {
+      "$ref": "#/definitions/VrrSettings"
+    },
+    "xwayland": {
+      "$ref": "#/definitions/XwaylandConfig"
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "AccelProfile": {
+      "description": "How pointer motion is accelerated.",
+      "type": "string",
+      "enum": [
+        "adaptive",
+        "flat"
+      ]
+    },
+    "Animation": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/DisabledAnimation"
+        },
+        {
+          "$ref": "#/definitions/WindowSettings"
+        }
+      ]
+    },
+    "Animation2": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/DisabledAnimation"
+        },
+        {
+          "$ref": "#/definitions/WindowSettings2"
+        }
+      ]
+    },
+    "Animation3": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/DisabledAnimation"
+        },
+        {
+          "$ref": "#/definitions/WindowSettings3"
+        }
+      ]
+    },
+    "Animation4": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/DisabledAnimation"
+        },
+        {
+          "$ref": "#/definitions/WindowSettings4"
+        }
+      ]
+    },
+    "Animation5": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/DisabledAnimation"
+        },
+        {
+          "$ref": "#/definitions/TimingSettings"
+        }
+      ]
+    },
+    "AnimationsSettings": {
+      "description": "Animation overrides. Set an entry to \"none\" for an immediate change.",
+      "type": "object",
+      "properties": {
+        "close": {
+          "description": "Window closing animation.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Animation2"
+            }
+          ]
+        },
+        "group_switch": {
+          "description": "Animation when an output switches groups.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Animation4"
+            }
+          ]
+        },
+        "layer_fade": {
+          "description": "Fade when a layer-shell overlay appears or disappears.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Animation5"
+            }
+          ]
+        },
+        "minimize": {
+          "description": "Window minimization and restoration animation.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Animation3"
+            }
+          ]
+        },
+        "open": {
+          "description": "Window opening animation.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Animation"
+            }
+          ]
+        },
+        "startup": {
+          "description": "Fade from black on startup.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Animation5"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "AnnotateSettings": {
+      "type": "object",
+      "properties": {
+        "color": {
+          "description": "Stroke color in #RRGGBB or #RRGGBBAA.",
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"
+        },
+        "line_width": {
+          "description": "Stroke width in logical pixels.",
+          "type": "number",
+          "format": "double",
+          "maximum": 64.0,
+          "minimum": 0.5
+        }
+      },
+      "additionalProperties": false
+    },
+    "BindingSettings": {
+      "description": "A modifier setting and bindings keyed by shortcuts such as `Mod+Return`.",
+      "type": "object",
+      "properties": {
+        "mod": {
+          "description": "The modifier behind `Mod`. Automatic selection uses Super on a TTY and the host's choice when nested.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ModSetting"
+            }
+          ],
+          "default": "auto"
+        }
+      },
+      "additionalProperties": {
+        "$ref": "#/definitions/BindingValue"
+      }
+    },
+    "BindingValue": {
+      "description": "An action name, \"none\" to remove a default, or a table with one action and optional flags.",
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "none"
+          ]
+        },
+        {
+          "$ref": "#/definitions/NamedAction"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "action": {
+              "description": "Built-in action to invoke.",
+              "allOf": [
+                {
+                  "$ref": "#/definitions/NamedAction"
+                }
+              ]
+            },
+            "ime_key": {
+              "description": "Explicitly claim a key normally reserved for the input method.",
+              "type": "boolean",
+              "default": false
+            },
+            "repeat": {
+              "description": "Repeat while the key is held. Exit requires two distinct presses.",
+              "type": "boolean",
+              "default": false
+            },
+            "spawn": {
+              "description": "Program and arguments to start, without a shell.",
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            },
+            "vt": {
+              "description": "Virtual terminal to switch to.",
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 63,
+              "minimum": 1
+            },
+            "when_inhibited": {
+              "description": "Allow this shortcut while a client inhibits shortcuts.",
+              "type": "boolean",
+              "default": false
+            },
+            "when_locked": {
+              "description": "Allow this shortcut while the screen is locked. Exit is always disabled then.",
+              "type": "boolean",
+              "default": false
+            }
+          },
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "required": [
+                "spawn"
+              ]
+            },
+            {
+              "required": [
+                "vt"
+              ]
+            },
+            {
+              "required": [
+                "action"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "CaptureConfig": {
+      "description": "`[capture]`: what the outputs show while anything captures (m6-plan 4.6 and 3 の 41), what\na capture gets while a cursor of the policy's shows (judgment-log 140), and what a share of\na window shows around it (judgment-log 144).",
+      "type": "object",
+      "properties": {
+        "indicator": {
+          "description": "`indicator`: `\"badge\"` (the default) or `\"none\"`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/IndicatorStyle"
+            }
+          ]
+        },
+        "pipewire_hdr": {
+          "description": "Offer PQ monitor streams to compatible PipeWire consumers.",
+          "type": "boolean",
+          "default": false
+        },
+        "policy_cursor": {
+          "description": "`policy_cursor`: `\"theme\"` (the default), `\"embed\"` or `\"image\"`.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PolicyCursorCapture"
+            }
+          ]
+        },
+        "window_decoration": {
+          "description": "`window_decoration`: `\"frame\"` (the default) or `\"none\"`: what a share of a window\nshows around it.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/WindowDecorationCapture"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "CloseEffect": {
+      "type": "string",
+      "enum": [
+        "fade",
+        "zoom",
+        "zap"
+      ]
+    },
+    "CubeSettings": {
+      "type": "object",
+      "properties": {
+        "background": {
+          "description": "Background color in #RRGGBB or #RRGGBBAA.",
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"
+        },
+        "light": {
+          "description": "Darken faces as they turn away.",
+          "type": "boolean"
+        },
+        "opening": {
+          "description": "Timing for opening and closing the cube.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/TimingSettings"
+            }
+          ]
+        },
+        "speed_spin_horiz": {
+          "description": "Horizontal rotation in radians per logical pixel.",
+          "type": "number",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0001
+        },
+        "speed_spin_vert": {
+          "description": "Vertical rotation in radians per logical pixel.",
+          "type": "number",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0001
+        },
+        "speed_zoom": {
+          "description": "Change in distance per wheel notch.",
+          "type": "number",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.001
+        },
+        "zoom": {
+          "description": "Additional distance from the cube in half-heights of the output.",
+          "type": "number",
+          "format": "double",
+          "maximum": 10.0,
+          "minimum": -1.5
+        }
+      },
+      "additionalProperties": false
+    },
+    "CursorConfig": {
+      "description": "`[cursor]`: the xcursor theme and size, also given to the clients, and whether the\ncursor may show on a cursor plane. What it does not give of the theme and size comes from\nkokeWM's environment (`app::cursor`: `XCURSOR_THEME` and `XCURSOR_SIZE`, else `default`\nand 24).",
+      "type": "object",
+      "properties": {
+        "hdr_plane": {
+          "description": "`hdr_plane`: opt-in HDR10 hardware cursor plane with PQ/BT.2020 pre-encoded pixels\nfor binary-alpha cursors on a verified cursor plane (off by default).",
+          "type": "boolean",
+          "default": false
+        },
+        "plane": {
+          "description": "`plane`: the cursor is offered to its output's cursor plane where the plane policy\nlets it (m5a-plan 3 の 4; on by default). Off, it is always composited.",
+          "type": "boolean",
+          "default": true
+        },
+        "size": {
+          "description": "[`CursorConfig::SIZES`] logical pixels.",
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 256,
+          "minimum": 8
+        },
+        "theme": {
+          "description": "A theme name (not a path).",
+          "type": "string",
+          "pattern": "^[^/\\u0000]+$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DecorationConfig": {
+      "description": "`[decoration]`.",
+      "type": "object",
+      "properties": {
+        "force": {
+          "description": "`force`: `preferred` wins over the client's wish and the policy's choice, for the\nclients that speak a decoration protocol (xdg-decoration or KDE's).",
+          "type": "boolean",
+          "default": false
+        },
+        "preferred": {
+          "description": "Who decorates a window whose client states no preference and whose policy chose\nnothing (decision 5).",
+          "allOf": [
+            {
+              "$ref": "#/definitions/DecorationMode"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "DecorationMode": {
+      "description": "Who draws a window's decorations.",
+      "type": "string",
+      "enum": [
+        "client",
+        "server"
+      ]
+    },
+    "DisabledAnimation": {
+      "type": "string",
+      "enum": [
+        "none"
+      ]
+    },
+    "Easing": {
+      "description": "Wayfire's easings.",
+      "type": "string",
+      "enum": [
+        "linear",
+        "circle",
+        "sigmoid"
+      ]
+    },
+    "EffectsSettings": {
+      "description": "Persistent visual effects.",
+      "type": "object",
+      "properties": {
+        "annotate": {
+          "description": "Freehand annotation strokes.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/AnnotateSettings"
+            }
+          ]
+        },
+        "cube": {
+          "description": "Appearance and movement of the workspace cube.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/CubeSettings"
+            }
+          ]
+        },
+        "fisheye": {
+          "description": "Fisheye magnifier.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/FisheyeSettings"
+            }
+          ]
+        },
+        "snap_preview": {
+          "description": "Preview of a window's snap target during a move.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/SnapPreviewSettings"
+            }
+          ]
+        },
+        "wobbly": {
+          "description": "Spring motion while dragging windows.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/WobblySettings"
+            }
+          ]
+        },
+        "zoom": {
+          "description": "Screen magnification.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ZoomSettings"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "FisheyeSettings": {
+      "type": "object",
+      "properties": {
+        "radius": {
+          "description": "Lens radius in logical pixels.",
+          "type": "number",
+          "format": "double",
+          "maximum": 10000.0,
+          "minimum": 1.0
+        },
+        "zoom": {
+          "description": "Magnification at the center of the lens.",
+          "type": "number",
+          "format": "double",
+          "maximum": 50.0,
+          "minimum": 1.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "GroupSwitchEffect": {
+      "type": "string",
+      "enum": [
+        "fade",
+        "slide"
+      ]
+    },
+    "IconsConfig": {
+      "description": "`[icons]`: the application icon theme, with hicolor as the fallback.",
+      "type": "object",
+      "properties": {
+        "theme": {
+          "description": "The Freedesktop theme's directory name. Unset starts the search at hicolor.",
+          "type": "string",
+          "maxLength": 255,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "ImeConfig": {
+      "description": "`[ime]`: the input method kokeWM starts with its privileges.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "array",
+          "default": [
+            "fcitx5"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "IndicatorStyle": {
+      "description": "How the outputs show that something captures (`[capture] indicator`).",
+      "type": "string",
+      "enum": [
+        "badge",
+        "none"
+      ]
+    },
+    "Input": {
+      "type": "object",
+      "properties": {
+        "keyboard": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/Keyboard"
+            }
+          ]
+        },
+        "pointer": {
+          "$ref": "#/definitions/PointerConfig"
+        },
+        "touchpad": {
+          "$ref": "#/definitions/TouchpadConfig"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Keyboard": {
+      "type": "object",
+      "properties": {
+        "layout": {
+          "type": "string",
+          "default": ""
+        },
+        "model": {
+          "type": "string",
+          "default": ""
+        },
+        "options": {
+          "type": "string",
+          "default": ""
+        },
+        "repeat": {
+          "$ref": "#/definitions/Repeat"
+        },
+        "rules": {
+          "type": "string",
+          "default": ""
+        },
+        "variant": {
+          "type": "string",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "MinimizeEffect": {
+      "type": "string",
+      "enum": [
+        "fade",
+        "zoom",
+        "squeezimize"
+      ]
+    },
+    "ModSetting": {
+      "description": "`[bindings] mod`.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "super",
+            "alt"
+          ]
+        },
+        {
+          "description": "As the backend says (see [`ModContext`]).",
+          "type": "string",
+          "const": "auto"
+        }
+      ]
+    },
+    "NamedAction": {
+      "description": "Built-in actions available in both the short and table forms of a binding.",
+      "type": "string",
+      "enum": [
+        "exit",
+        "reload-config",
+        "fast-switcher",
+        "fast-switcher-backward",
+        "expo",
+        "switcher",
+        "switcher-backward",
+        "wrot-reset",
+        "wrot-reset-one",
+        "annotate-clear",
+        "fisheye-toggle"
+      ]
+    },
+    "OpenEffect": {
+      "type": "string",
+      "enum": [
+        "fade",
+        "zoom"
+      ]
+    },
+    "OutputsConfig": {
+      "description": "`[outputs]`: the rules every configuration of the outputs keeps (m2-plan 3.24), whatever\nKMS would take. What each monitor is driven as is `outputs.toml`'s.",
+      "type": "object",
+      "properties": {
+        "hdr_max_refresh_hz": {
+          "description": "`hdr_max_refresh_hz` (1 to 1000): the fastest refresh HDR is driven at. i915 drives\nDP-2's HDR above 60 Hz at a lower depth, which its TEST_ONLY lets through (DSC, M5).",
+          "type": "number",
+          "format": "double",
+          "default": 60.0,
+          "maximum": 1000.0,
+          "minimum": 1.0
+        }
+      },
+      "additionalProperties": false
+    },
+    "PointerConfig": {
+      "description": "`[input.pointer]`: the pointing devices' settings; what is not given is what libinput\nsets most devices to by default (set on every pointing device all the same).",
+      "type": "object",
+      "properties": {
+        "accel_profile": {
+          "$ref": "#/definitions/AccelProfile"
+        },
+        "accel_speed": {
+          "description": "-1 to 1.",
+          "type": "number",
+          "format": "double",
+          "default": 0.0,
+          "maximum": 1.0,
+          "minimum": -1.0
+        },
+        "natural_scroll": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "PolicyConfig": {
+      "description": "`[policy]` (m3-plan 4.5, H5): which policy the session runs, and how its source is built.",
+      "type": "object",
+      "properties": {
+        "host": {
+          "description": "`host`: the policy process to start instead of an installed kokeWM's (a development\nbuild), told the same places.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "notify": {
+          "description": "`notify`: each problem of the source is a desktop notification too (decision 9: off by\ndefault).",
+          "type": "boolean",
+          "default": false
+        },
+        "source": {
+          "description": "`source`; unset, the build decides (`app::policy_host`): an installed kokeWM's, or a\n`host`'s, is [`PolicySource::Directory`], else [`PolicySource::Off`].",
+          "allOf": [
+            {
+              "$ref": "#/definitions/PolicySource"
+            }
+          ]
+        },
+        "watch": {
+          "description": "`watch`: the source is built again at each save (by default).",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "PolicyCursorCapture": {
+      "description": "What a capture whose consumer draws the cursor itself (a screen cast's cursor\nmetadata) gets while a cursor of the policy's shows (`[capture] policy_cursor`).",
+      "type": "string",
+      "enum": [
+        "theme",
+        "embed",
+        "image"
+      ]
+    },
+    "PolicySource": {
+      "description": "`[policy] source`: what policy the session runs.",
+      "type": "string",
+      "enum": [
+        "policy",
+        "builtin",
+        "none"
+      ]
+    },
+    "PortalConfig": {
+      "description": "`[portal]`: the D-Bus faces for the desktop portal (m3-plan 3 の 17, 4.4).",
+      "type": "object",
+      "properties": {
+        "mutter": {
+          "description": "`mutter`: publish koke-dbus's faces: the Mutter-compatible ones that\nxdg-desktop-portal-gnome uses, and those programs hold the idleness back through\n(`org.freedesktop.ScreenSaver`, `org.freedesktop.PowerManagement`); `None` leaves it to\nthe session (`app::portal`: on in a TTY session, off nested).",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "Power": {
+      "type": "object",
+      "properties": {
+        "disable_on_fullscreen": {
+          "type": "boolean",
+          "default": true
+        },
+        "dpms_timeout": {
+          "description": "Seconds until the outputs turn off. Zero disables idle power-off.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 2700,
+          "maximum": 86400,
+          "minimum": 0
+        },
+        "logind": {
+          "type": "boolean"
+        },
+        "wake_on_input": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "Repeat": {
+      "type": "object",
+      "properties": {
+        "delay_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 600,
+          "maximum": 10000,
+          "minimum": 1
+        },
+        "rate_hz": {
+          "description": "Repeats per second. Zero disables repeat.",
+          "type": "integer",
+          "format": "uint32",
+          "default": 25,
+          "maximum": 1000,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuleVrr": {
+      "description": "What a `[[vrr.rule]]` asks of the VRR of a window's output while it has the focus.",
+      "type": "string",
+      "enum": [
+        "on",
+        "off"
+      ]
+    },
+    "ScanoutConfig": {
+      "description": "`[scanout]`: whether client buffers may be scanned out directly (m5a-plan 3 の 4; both on\nby default).",
+      "type": "object",
+      "properties": {
+        "direct": {
+          "description": "`direct`: a client buffer may be scanned out on any plane; off, every frame is\ncomposited (its cursor aside).",
+          "type": "boolean",
+          "default": true
+        },
+        "hdr10": {
+          "description": "`hdr10`: trust the client's MaxCLL or mastering peak for PQ/BT.2020 scanout.\nValues above the declared peak bypass the compositor's clamp. Off by default.",
+          "type": "boolean",
+          "default": false
+        },
+        "overlay": {
+          "description": "`overlay`: a window's video may be scanned out on an overlay plane (m5a-plan 12 の 8).",
+          "type": "boolean",
+          "default": true
+        },
+        "rgb10": {
+          "description": "`rgb10`: opt-in 10-bit SDR RGB direct scanout on 10-bit SDR outputs (off by default).",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "SchedulerConfig": {
+      "description": "`[scheduler]`: how the outputs' renders start (m5a-plan T2; ADR-006 decision 9).",
+      "type": "object",
+      "properties": {
+        "predictive": {
+          "description": "`predictive` (default true): a render starts as late as the estimate of its cost\nlets it make its vblank, rather than at once (`kokectl debug scheduler predictive`\nswitches it until this changes).",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "SelectionConfig": {
+      "description": "`[selection]`.",
+      "type": "object",
+      "properties": {
+        "primary": {
+          "description": "Offer the primary selection (decision 4: off).",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "SessionConfig": {
+      "description": "`[session]`.",
+      "type": "object",
+      "properties": {
+        "import_environment": {
+          "description": "Import the session's environment into systemd and D-Bus and bring up\n`graphical-session.target` (m2-plan 3.37, fix 4); `None` leaves it to the session\n(`app::runtime`: on in a TTY session, off nested and headless). Only the start's\nvalue counts.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "SnapPreviewSettings": {
+      "type": "object",
+      "properties": {
+        "border": {
+          "description": "Border color in #RRGGBB or #RRGGBBAA.",
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"
+        },
+        "border_width": {
+          "description": "Border width in logical pixels. Zero hides the border.",
+          "type": "number",
+          "format": "double",
+          "maximum": 64.0,
+          "minimum": 0.0
+        },
+        "color": {
+          "description": "Fill color in #RRGGBB or #RRGGBBAA.",
+          "type": "string",
+          "pattern": "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"
+        }
+      },
+      "additionalProperties": false
+    },
+    "StartupCommand": {
+      "description": "One `[[startup]]` command.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "The argument vector (not a shell line).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "restart": {
+          "$ref": "#/definitions/StartupRestart"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "command"
+      ]
+    },
+    "StartupRestart": {
+      "description": "`restart` of a `[[startup]]` command.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "never"
+          ]
+        },
+        {
+          "description": "When it exits unsuccessfully (by the supervisor's limits).",
+          "type": "string",
+          "const": "on-failure"
+        }
+      ]
+    },
+    "TimingSettings": {
+      "type": "object",
+      "properties": {
+        "curve": {
+          "description": "Easing curve.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Easing"
+            }
+          ]
+        },
+        "duration_ms": {
+          "description": "Duration in milliseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 10000,
+          "minimum": 0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "duration_ms",
+        "curve"
+      ]
+    },
+    "TouchpadConfig": {
+      "description": "`[input.touchpad]`: the touchpads' settings; what is not given is `[input.pointer]`'s,\nand the tap libinput's default for the touchpad.",
+      "type": "object",
+      "properties": {
+        "accel_profile": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/AccelProfile"
+            }
+          ]
+        },
+        "accel_speed": {
+          "description": "-1 to 1.",
+          "type": "number",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": -1.0
+        },
+        "natural_scroll": {
+          "type": "boolean"
+        },
+        "tap": {
+          "description": "Tapping clicks.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "UiConfig": {
+      "description": "`[ui]`: the decorations' fonts (m6-plan 3 の 37): the names the generic families map to\n(`font_sans`, `font_serif`, `font_mono`), each 1 to 64 bytes.",
+      "type": "object",
+      "properties": {
+        "font_mono": {
+          "description": "`font_mono` (default `\"Noto Sans Mono\"`): `monospace`.",
+          "type": "string",
+          "default": "Noto Sans Mono",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "font_sans": {
+          "description": "`font_sans` (default `\"Noto Sans\"`): `sans-serif`.",
+          "type": "string",
+          "default": "Noto Sans",
+          "maxLength": 64,
+          "minLength": 1
+        },
+        "font_serif": {
+          "description": "`font_serif` (default `\"Noto Serif\"`): `serif`.",
+          "type": "string",
+          "default": "Noto Serif",
+          "maxLength": 64,
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "VrrImmediatePolicy": {
+      "description": "Policy for immediate (async) page flips while VRR is active on an output that\nopts into tearing.",
+      "type": "string",
+      "enum": [
+        "above-ceiling",
+        "always",
+        "never"
+      ]
+    },
+    "VrrRuleSettings": {
+      "type": "object",
+      "properties": {
+        "app_id": {
+          "description": "Match the entire app ID. An asterisk matches any sequence of characters.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "title": {
+          "description": "Match the entire window title. An asterisk matches any sequence of characters.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "vrr": {
+          "description": "Enable or disable VRR while a matching window has focus.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/RuleVrr"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "not": {
+        "properties": {
+          "app_id": false,
+          "title": false
+        }
+      },
+      "required": [
+        "vrr"
+      ]
+    },
+    "VrrSettings": {
+      "description": "Variable refresh rate policy and pacing defaults for outputs that opt in.",
+      "type": "object",
+      "properties": {
+        "cursor_max_interval_ms": {
+          "description": "Maximum wait for a cursor-only flip in milliseconds. Defaults to the VRR range limit.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 1000,
+          "minimum": 1
+        },
+        "immediate": {
+          "description": "When to allow immediate flips on outputs that permit tearing.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/VrrImmediatePolicy"
+            }
+          ],
+          "default": "above-ceiling"
+        },
+        "lfc_active_window_ms": {
+          "description": "How long a fresh frame may be repeated in milliseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 1000,
+          "minimum": 50
+        },
+        "lfc_driver_guard": {
+          "description": "Guard against duplicating repeats performed by the driver.",
+          "type": "boolean"
+        },
+        "lfc_enter_frames": {
+          "description": "Consecutive intervals below the minimum refresh rate before starting repeats.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 10,
+          "minimum": 1
+        },
+        "lfc_exit_margin_hz": {
+          "description": "Margin above the minimum refresh rate to stop repeats in Hz.",
+          "type": "number",
+          "format": "double",
+          "maximum": 20.0,
+          "minimum": 0.0
+        },
+        "lfc_max_repeats": {
+          "description": "Maximum software low-framerate compensation repeats per fresh frame.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 4,
+          "minimum": 1
+        },
+        "limiter_headroom_hz": {
+          "description": "Limiter headroom below the maximum refresh rate in Hz.",
+          "type": "number",
+          "format": "double",
+          "maximum": 60.0,
+          "minimum": 0.0
+        },
+        "limiter_hysteresis_us": {
+          "description": "Limiter boundary hysteresis in microseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 50000,
+          "minimum": 0
+        },
+        "rule": {
+          "description": "Focus rules, in order. The first matching rule wins.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/VrrRuleSettings"
+          }
+        },
+        "stability_boundary_band_hz": {
+          "description": "Band around the minimum refresh rate that counts as boundary oscillation in Hz.",
+          "type": "number",
+          "format": "double",
+          "maximum": 20.0,
+          "minimum": 0.0
+        },
+        "stability_enter_frames": {
+          "description": "Consecutive unstable intervals before engaging flicker mitigation.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 20,
+          "minimum": 1
+        },
+        "stability_exit_frames": {
+          "description": "Consecutive stable intervals after the minimum dwell before releasing mitigation.",
+          "type": "integer",
+          "format": "uint8",
+          "maximum": 60,
+          "minimum": 1
+        },
+        "stability_max_slew_us": {
+          "description": "Maximum reduction in frame interval per frame in clamp mode, in microseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 20000,
+          "minimum": 100
+        },
+        "stability_min_dwell_ms": {
+          "description": "Minimum dwell in flicker mitigation in milliseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 10000,
+          "minimum": 50
+        },
+        "stability_swing_threshold_us": {
+          "description": "Frame interval swing that counts as unstable in microseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 50000,
+          "minimum": 500
+        }
+      },
+      "additionalProperties": false
+    },
+    "WindowDecorationCapture": {
+      "description": "What a share of a window (an ext-image-copy toplevel capture, a window's screen cast)\nshows around the window (`[capture] window_decoration`; judgment-log 144).",
+      "type": "string",
+      "enum": [
+        "frame",
+        "none"
+      ]
+    },
+    "WindowSettings": {
+      "type": "object",
+      "properties": {
+        "curve": {
+          "description": "Easing curve.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Easing"
+            }
+          ]
+        },
+        "duration_ms": {
+          "description": "Duration in milliseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 10000,
+          "minimum": 0
+        },
+        "effect": {
+          "description": "Visual effect for this change.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/OpenEffect"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "effect",
+        "duration_ms",
+        "curve"
+      ]
+    },
+    "WindowSettings2": {
+      "type": "object",
+      "properties": {
+        "curve": {
+          "description": "Easing curve.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Easing"
+            }
+          ]
+        },
+        "duration_ms": {
+          "description": "Duration in milliseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 10000,
+          "minimum": 0
+        },
+        "effect": {
+          "description": "Visual effect for this change.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/CloseEffect"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "effect",
+        "duration_ms",
+        "curve"
+      ]
+    },
+    "WindowSettings3": {
+      "type": "object",
+      "properties": {
+        "curve": {
+          "description": "Easing curve.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Easing"
+            }
+          ]
+        },
+        "duration_ms": {
+          "description": "Duration in milliseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 10000,
+          "minimum": 0
+        },
+        "effect": {
+          "description": "Visual effect for this change.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/MinimizeEffect"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "effect",
+        "duration_ms",
+        "curve"
+      ]
+    },
+    "WindowSettings4": {
+      "type": "object",
+      "properties": {
+        "curve": {
+          "description": "Easing curve.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Easing"
+            }
+          ]
+        },
+        "duration_ms": {
+          "description": "Duration in milliseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 10000,
+          "minimum": 0
+        },
+        "effect": {
+          "description": "Visual effect for this change.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/GroupSwitchEffect"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "effect",
+        "duration_ms",
+        "curve"
+      ]
+    },
+    "WobblySettings": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Enable wobbling while moving windows.",
+          "type": "boolean"
+        },
+        "friction": {
+          "description": "Damping of the window's springs.",
+          "type": "number",
+          "format": "double",
+          "maximum": 50.0,
+          "minimum": 2.2250738585072014e-308
+        },
+        "spring_k": {
+          "description": "Stiffness of the window's springs.",
+          "type": "number",
+          "format": "double",
+          "maximum": 50.0,
+          "minimum": 2.2250738585072014e-308
+        }
+      },
+      "additionalProperties": false
+    },
+    "XwaylandConfig": {
+      "description": "`[xwayland]`: X11 clients through xwayland-satellite.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "type": "array",
+          "default": [
+            "xwayland-satellite"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
+    "ZoomSettings": {
+      "type": "object",
+      "properties": {
+        "nearest": {
+          "description": "Sample the nearest pixel instead of interpolating.",
+          "type": "boolean"
+        },
+        "smoothing_ms": {
+          "description": "Easing duration in milliseconds.",
+          "type": "integer",
+          "format": "uint64",
+          "maximum": 10000,
+          "minimum": 0
+        },
+        "speed": {
+          "description": "Magnification per logical pixel of scroll.",
+          "type": "number",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.001
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

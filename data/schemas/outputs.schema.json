@@ -1,0 +1,187 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Document",
+  "description": "Monitor profiles for kokeWM.",
+  "type": "object",
+  "properties": {
+    "output": {
+      "description": "One profile per monitor.",
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/Entry"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "definitions": {
+    "Entry": {
+      "description": "Settings for outputs matching the given monitor identity.",
+      "type": "object",
+      "properties": {
+        "auto_hdr": {
+          "description": "Allow automatic switching to HDR when content requests it.",
+          "type": "boolean"
+        },
+        "blue_noise": {
+          "description": "Enable blue-noise dithering.",
+          "type": "boolean"
+        },
+        "enabled": {
+          "description": "Set to false to turn the output off.",
+          "type": "boolean"
+        },
+        "hdr": {
+          "description": "Enable HDR10 output.",
+          "type": "boolean"
+        },
+        "hdr_mode": {
+          "description": "Override the mode while HDR is active, using WIDTHxHEIGHT or WIDTHxHEIGHT@HZ.",
+          "type": "string",
+          "pattern": "^\\+?0*[1-9][0-9]*x\\+?0*[1-9][0-9]*(@\\+?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?)?$"
+        },
+        "match": {
+          "description": "Match every specified field. At least one field is required.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/HeadMatch"
+            }
+          ]
+        },
+        "min": {
+          "description": "Override the display's minimum HDR luminance in cd/m².",
+          "type": "number",
+          "format": "double",
+          "maximum": 5.0,
+          "minimum": 0.0
+        },
+        "mode": {
+          "description": "WIDTHxHEIGHT or WIDTHxHEIGHT@HZ. Each side is 1–65535 pixels.\nOmit the refresh rate to use the fastest available, or specify up to 1000 Hz.",
+          "type": "string",
+          "pattern": "^\\+?0*[1-9][0-9]*x\\+?0*[1-9][0-9]*(@\\+?([0-9]+(\\.[0-9]*)?|\\.[0-9]+)([eE][+-]?[0-9]+)?)?$"
+        },
+        "peak": {
+          "description": "Override the display's peak HDR luminance in cd/m².",
+          "type": "number",
+          "format": "double",
+          "maximum": 10000.0,
+          "minimum": 80.0
+        },
+        "position": {
+          "description": "Top-left corner [x, y] in logical pixels.",
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "int32",
+            "maximum": 1000000,
+            "minimum": -1000000
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "scale": {
+          "description": "Output scale, rounded to the nearest 1/120 step from 1/120 through 16.",
+          "type": "number",
+          "format": "double",
+          "exclusiveMaximum": 16.004166666666666,
+          "minimum": 0.004166666666666667
+        },
+        "sdr_10bit": {
+          "description": "Use 10-bit buffers in SDR mode.",
+          "type": "boolean"
+        },
+        "sdr_white": {
+          "description": "SDR white level in HDR, in cd/m².",
+          "type": "number",
+          "format": "double",
+          "maximum": 480.0,
+          "minimum": 80.0
+        },
+        "tearing": {
+          "description": "Allow tearing for eligible fullscreen surfaces.",
+          "type": "boolean"
+        },
+        "transform": {
+          "description": "Rotate or mirror the image.",
+          "type": "string",
+          "enum": [
+            "normal",
+            "90",
+            "180",
+            "270",
+            "flipped",
+            "flipped-90",
+            "flipped-180",
+            "flipped-270"
+          ]
+        },
+        "vrr": {
+          "description": "Variable refresh rate policy. The default is on-demand.",
+          "type": "string",
+          "enum": [
+            "off",
+            "on-demand",
+            "always"
+          ]
+        },
+        "vrr_flicker": {
+          "description": "Mitigate VRR flicker by clamping changes or temporarily holding a fixed refresh.",
+          "type": "string",
+          "enum": [
+            "off",
+            "clamp",
+            "hold-fixed"
+          ]
+        },
+        "vrr_headroom_hz": {
+          "description": "Margin below the maximum refresh rate, in Hz.",
+          "type": "number",
+          "format": "double",
+          "maximum": 60.0,
+          "minimum": 0.0
+        },
+        "vrr_lfc_compensation": {
+          "description": "Enable low frame rate compensation.",
+          "type": "boolean"
+        },
+        "vrr_limiter": {
+          "description": "Enable the VRR-aware frame rate limiter.",
+          "type": "boolean"
+        },
+        "vrr_max_fps": {
+          "description": "Maximum frame rate for the VRR limiter, in frames per second.",
+          "type": "number",
+          "format": "double",
+          "maximum": 1000.0,
+          "minimum": 1.0
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "match"
+      ]
+    },
+    "HeadMatch": {
+      "type": "object",
+      "properties": {
+        "connector": {
+          "description": "Connector name, such as DP-1 or HDMI-A-2.",
+          "type": "string"
+        },
+        "make": {
+          "description": "Manufacturer reported by the display's EDID.",
+          "type": "string"
+        },
+        "model": {
+          "description": "Model reported by the display's EDID.",
+          "type": "string"
+        },
+        "serial": {
+          "description": "Serial number reported by the display's EDID.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    }
+  }
+}

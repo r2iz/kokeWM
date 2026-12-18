@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+use super::*;
+
+#[test]
+fn recovery_reaches_siblings_and_explains_nonfinite_floats() {
+    let text = r#"
+        scanout = 5
+        [input.keyboard.repeat]
+        delay_ms = 600.0
+        rate_hz = 25.0
+        [input.pointer]
+        accel_speed = nan
+        [ime]
+        command = [""]
+        typo = true
+    "#;
+    let Err(ConfigError::Invalid(problems)) = parse(text) else {
+        panic!()
+    };
+    assert_eq!(
+        problems.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(),
+        [
+            "ime.command",
+            "ime.typo",
+            "input.keyboard.repeat.delay_ms",
+            "input.keyboard.repeat.rate_hz",
+            "input.pointer.accel_speed",
+            "scanout"
+        ],
+        "{problems:?}"
+    );
+    assert_eq!(problems[4].message, "expected a finite number");
+    assert_eq!(problems[5].message, "expected a table, found an integer");
+}
+
+#[test]
+fn fallback_errors_are_single_lines_and_use_toml_type_names() {
+    let text = "scanout = 2020-10-10\n[cursor]\ntheme = 2020-10-10\n[power]\ndpms_timeout = 3.0";
+    let Err(error @ ConfigError::Invalid(_)) = parse(text) else {
+        panic!()
+    };
+    let lines = error.lines();
+    assert_eq!(lines.len(), 3);
+    assert!(lines.iter().all(|line| !line.contains('\n')), "{lines:?}");
+    assert_eq!(
+        lines[0],
+        "cursor.theme: expected a string, found a datetime"
+    );
+    assert!(lines[1].starts_with("power.dpms_timeout: "));
+    assert_eq!(lines[2], "scanout: expected a table, found a datetime");
+}
+
+#[test]
+fn independent_errors_at_the_same_depth_survive_recovery() {
+    for (text, paths) in [
+        (
+            "[input.keyboard.repeat]\ndelay_ms = 600.0\nrate_hz = 5000",
+            vec![
+                "input.keyboard.repeat.delay_ms",
+                "input.keyboard.repeat.rate_hz",
+            ],
+        ),
+        (
+            "[cursor]\nsize = 'big'\ntheme = 'a/b'",
+            vec!["cursor.size", "cursor.theme"],
+        ),
+        (
+            "[animations]\nopen = { effect = 'slide', duration_ms = 125, curve = 'linar' }",
+            vec!["animations.open.curve", "animations.open.effect"],
+        ),
+    ] {
+        let Err(ConfigError::Invalid(problems)) = parse(text) else {
+            panic!("{text}")
+        };
+        assert_eq!(
+            problems.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(),
+            paths,
+            "{text}: {problems:?}"
+        );
+    }
+}
+
+#[test]
+fn all_numeric_options_reject_nonfinite_values() {
+    for (section, key) in [
+        ("input.pointer", "accel_speed"),
+        ("input.touchpad", "accel_speed"),
+        ("outputs", "hdr_max_refresh_hz"),
+        ("effects.zoom", "speed"),
+        ("vrr", "limiter_headroom_hz"),
+    ] {
+        for number in ["nan", "inf", "-inf"] {
+            let text = format!("[{section}]\n{key} = {number}");
+            assert!(
+                matches!(parse(&text), Err(ConfigError::Invalid(_))),
+                "{text}"
+            );
+        }
+    }
+}
+
+pub(super) fn check_example(text: &str) {
+    let schema =
+        serde_json::from_str(include_str!("../../../../data/schemas/config.schema.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let example = serde_json::to_value(text.parse::<toml::Table>().unwrap()).unwrap();
+    if let Err(issue) = validator.validate(&example) {
+        panic!("{}: {issue}", issue.instance_path());
+    }
+}
+
+#[test]
+fn editor_suggests_only_toml_values_and_local_references() {
+    for schema in [
+        include_str!("../../../../data/schemas/config.schema.json"),
+        include_str!("../../../../data/schemas/outputs.schema.json"),
+    ] {
+        assert!(!schema.contains("\"null\"") && !schema.contains(": null"));
+        assert!(
+            schema
+                .lines()
+                .filter(|line| line.contains("\"$ref\""))
+                .all(|line| line.contains("\"#/definitions/"))
+        );
+    }
+}
+
+#[test]
+fn a_table_cannot_be_given_as_an_ordered_list_or_a_word_as_a_table() {
+    let bad = [
+        "scanout = [false, false, true, true]",
+        "input = { pointer = [] }",
+        "startup = [[['foot'], 'never']]",
+        "[policy]\nsource = { none = {} }",
+        "[bindings]\nmod = 0",
+        "[vrr]\nrule = [['a','b','on']]",
+        "[effects]\nzoom = []",
+    ];
+    let accepted: Vec<_> = bad.into_iter().filter(|text| parse(text).is_ok()).collect();
+    assert!(accepted.is_empty(), "{accepted:?}");
+}
+
+#[test]
+fn mixed_errors_keep_integral_float_and_semantic_problems() {
+    let Err(ConfigError::Invalid(issues)) =
+        parse("[power]\ndpms_timeout = 3.0\n[cursor]\ntheme = '/a'\n[scanout]\nfoo = false")
+    else {
+        panic!()
+    };
+    assert_eq!(
+        issues.into_iter().map(|p| p.path).collect::<Vec<_>>(),
+        ["cursor.theme", "power.dpms_timeout", "scanout.foo"]
+    );
+}
+
+// Omission is the only spelling of None in TOML. Present string alternatives as
+// one enum so the same choices appear in completion and diagnostics.
+fn toml_schema(schema: &mut schemars::Schema) {
+    use serde_json::Value;
+    if let Some(Value::Array(types)) = schema.get_mut("type") {
+        types.retain(|kind| kind != "null");
+        if types.len() == 1 {
+            let ty = types.remove(0);
+            schema.insert("type".into(), ty);
+        }
+    }
+    if let Some(Value::Array(options)) = schema.get_mut("anyOf") {
+        options.retain(|choice| choice["type"] != "null");
+        if options.len() == 1 {
+            let single = options.remove(0);
+            schema.remove("anyOf");
+            schema.insert("allOf".into(), Value::Array(vec![single]));
+        }
+    }
+    if let Some(Value::Array(options)) = schema.get("oneOf")
+        && options.iter().all(|opt| opt["const"].is_string())
+    {
+        let words = options.iter().map(|opt| opt["const"].clone()).collect();
+        schema.remove("oneOf");
+        schema.insert("type".into(), "string".into());
+        schema.insert("enum".into(), Value::Array(words));
+    }
+    match schema.get_mut("default") {
+        Some(Value::Null) => {
+            schema.remove("default");
+        }
+        Some(Value::Object(defaults)) => defaults.retain(|_, value| !value.is_null()),
+        _ => {}
+    }
+}
+
+fn check_schema<T: schemars::JsonSchema>(file: &str) {
+    let schema = schemars::generate::SchemaSettings::draft07()
+        .with_transform(schemars::transform::RecursiveTransform(toml_schema))
+        .into_generator()
+        .into_root_schema_for::<T>();
+    jsonschema::validator_for(schema.as_value()).expect("valid schema");
+    let generated = serde_json::to_string_pretty(&schema).unwrap() + "\n";
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../data/schemas")
+        .join(file);
+    if std::env::var("KOKE_UPDATE_SCHEMAS").as_deref() == Ok("1") {
+        std::fs::write(&path, &generated).unwrap();
+    }
+    assert!(
+        std::fs::read_to_string(&path).unwrap() == generated,
+        "update {file} with KOKE_UPDATE_SCHEMAS=1 cargo test -p kokewm-core --lib config::schema_tests::bundled_schemas"
+    );
+}
+
+#[test]
+fn bundled_schemas() {
+    check_schema::<wire::Settings>("config.schema.json");
+    check_schema::<crate::app::OutputDocument>("outputs.schema.json");
+}
+
+#[test]
+fn typed_acceptance_never_uses_schema_diagnostics() {
+    let before = diagnostics::uses();
+    assert!(parse("[scanout]\nrelay = true").is_err());
+    assert!(diagnostics::uses() > before);
+    let after = diagnostics::uses();
+    assert!(parse("[scanout]\noverlay = true").unwrap().scanout.overlay);
+    assert!(parse("[power]\ndpms_timeout = 86401").is_err());
+    assert!(parse("[scanout").is_err());
+    assert_eq!(diagnostics::uses(), after);
+}
+
+#[test]
+fn schema_diagnostics_preserve_nested_paths_and_literal_keys() {
+    let Err(ConfigError::Invalid(issues)) = parse(
+        r#"["x.y"]
+a = 1
+[scanout]
+"foo/bar~" = true
+direct = "yes"
+[cursor]
+size = 7
+"#,
+    ) else {
+        panic!("invalid configuration")
+    };
+    assert_eq!(
+        issues
+            .iter()
+            .map(|issue| issue.path.as_str())
+            .collect::<Vec<_>>(),
+        [
+            r#""x.y""#,
+            "cursor.size",
+            r#"scanout."foo/bar~""#,
+            "scanout.direct"
+        ]
+    );
+}

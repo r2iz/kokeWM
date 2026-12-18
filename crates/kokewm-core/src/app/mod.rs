@@ -85,6 +85,8 @@ mod preferred_scale;
 mod present_failures;
 mod presentation;
 mod profiles;
+#[cfg(test)]
+pub(crate) use profiles::file::Document as OutputDocument;
 mod rebuild_host;
 mod recovery;
 mod redraw;

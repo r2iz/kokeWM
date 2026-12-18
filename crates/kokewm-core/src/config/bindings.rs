@@ -7,9 +7,12 @@
 //! host can be asked to pass its shortcuts, Alt when it cannot, and then the host keeps
 //! Alt+Tab, Alt+Escape, Alt+F4 and Ctrl+Alt+BackSpace, which are refused here.
 
-use toml::Value;
+use std::collections::BTreeMap;
 
-use super::read::{Section, boolean, command, expected, integer, word};
+use garde::Validate;
+use serde::Deserialize;
+
+use super::{Problem, validate_section};
 use crate::input::binding::{Action, BindingFlags, BindingSpec, EmergencyAction, ModKey, Tier};
 use crate::input::table::{BindingRefused, BindingTable};
 
@@ -21,7 +24,9 @@ const MAX_VT: u32 = 63;
 const HOST_KEYS: [&str; 4] = ["Alt+Tab", "Alt+Escape", "Alt+F4", "Ctrl+Alt+BackSpace"];
 
 /// `[bindings] mod`.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(field_identifier, rename_all = "lowercase")]
 pub(crate) enum ModSetting {
     Super,
     Alt,
@@ -198,32 +203,40 @@ impl BindingsConfig {
             refused: declaring.refused,
         }
     }
+}
 
-    /// Reads `[bindings]`; a binding that the table refuses with the TTY's Mod (unreadable
-    /// keys, the emergency combinations, the input method's keys, keys bound twice) is a
-    /// problem.
-    pub(super) fn read(s: &mut Section<'_>) -> Self {
-        let mod_setting = s
-            .get(
-                "mod",
-                word(&[
-                    ("super", ModSetting::Super),
-                    ("alt", ModSetting::Alt),
-                    ("auto", ModSetting::Auto),
-                ]),
-            )
-            .unwrap_or_default();
-        let entries = s
-            .rest()
+/// A modifier setting and bindings keyed by shortcuts such as `Mod+Return`.
+#[derive(Default, Deserialize)]
+#[cfg_attr(
+    test,
+    derive(schemars::JsonSchema),
+    schemars(rename = "BindingSettings")
+)]
+pub(super) struct Settings {
+    /// The modifier behind `Mod`. Automatic selection uses Super on a TTY and the host's choice when nested.
+    #[serde(default, rename = "mod")]
+    #[cfg_attr(test, schemars(extend("default" = "auto")))]
+    mod_setting: ModSetting,
+    #[serde(flatten)]
+    entries: BTreeMap<String, BindingValue>,
+}
+
+impl Settings {
+    pub(super) fn into_config(self, problems: &mut Vec<Problem>) -> BindingsConfig {
+        let entries = self
+            .entries
             .into_iter()
-            .filter_map(|(keys, value)| read_entry(s, keys, value))
+            .filter_map(|(keys, value)| value.into_entry(keys, problems))
             .collect();
-        let config = Self {
-            mod_setting,
+        let config = BindingsConfig {
+            mod_setting: self.mod_setting,
             entries,
         };
         for refused in config.table(ModContext::Tty).refused {
-            s.problem_at(&refused.keys, refused.reason);
+            problems.push(Problem {
+                path: binding_path(&refused.keys),
+                message: refused.reason,
+            });
         }
         config
     }
@@ -292,114 +305,255 @@ impl Declaring {
     }
 }
 
-/// One binding: an action's name (`"exit"`, `"reload-config"`, or `"none"` to remove the
-/// default of its keys), or a table of one of `spawn`, `vt` and `action` with the flags.
-fn read_entry<'a>(s: &mut Section<'a>, keys: &'a str, value: &'a Value) -> Option<BindingEntry> {
-    let entry = |action| BindingEntry {
-        keys: keys.to_owned(),
-        action,
-        flags: BindingFlags::default(),
-    };
-    match value {
-        Value::String(name) => match name.as_str() {
-            "exit" => Some(entry(Some(BindingAction::Exit))),
-            "reload-config" => Some(entry(Some(BindingAction::ReloadConfig))),
-            "fast-switcher" => Some(entry(Some(BindingAction::FastSwitcher { backward: false }))),
-            "fast-switcher-backward" => {
-                Some(entry(Some(BindingAction::FastSwitcher { backward: true })))
-            }
-            "expo" => Some(entry(Some(BindingAction::Expo))),
-            "switcher" => Some(entry(Some(BindingAction::Switcher { backward: false }))),
-            "switcher-backward" => Some(entry(Some(BindingAction::Switcher { backward: true }))),
-            "wrot-reset" => Some(entry(Some(BindingAction::Straighten { all: true }))),
-            "wrot-reset-one" => Some(entry(Some(BindingAction::Straighten { all: false }))),
-            "annotate-clear" => Some(entry(Some(BindingAction::ClearAnnotations))),
-            "fisheye-toggle" => Some(entry(Some(BindingAction::ToggleFisheye))),
-            "none" => Some(entry(None)),
-            other => {
-                s.problem_at(
-                    keys,
-                    format!(
-                        "{other:?} is no action: \"exit\", \"reload-config\", \
-                         \"fast-switcher\", \"fast-switcher-backward\", \"expo\", \
-                         \"switcher\", \"switcher-backward\", \"wrot-reset\", \
-                         \"wrot-reset-one\", \"annotate-clear\", \"fisheye-toggle\", \"none\", \
-                         or a table of spawn, vt or action"
-                    ),
-                );
-                None
-            }
-        },
-        Value::Table(table) => s.table_at(keys, table, |b| {
-            let spawn = b.get("spawn", command).map(BindingAction::Spawn);
-            let vt = b
-                .get("vt", integer(1..=MAX_VT))
-                .map(BindingAction::SwitchVt);
-            let named = b.get(
-                "action",
-                word(&[
-                    ("exit", BindingAction::Exit),
-                    ("reload-config", BindingAction::ReloadConfig),
-                    (
-                        "fast-switcher",
-                        BindingAction::FastSwitcher { backward: false },
-                    ),
-                    (
-                        "fast-switcher-backward",
-                        BindingAction::FastSwitcher { backward: true },
-                    ),
-                    ("expo", BindingAction::Expo),
-                    ("switcher", BindingAction::Switcher { backward: false }),
-                    (
-                        "switcher-backward",
-                        BindingAction::Switcher { backward: true },
-                    ),
-                    ("wrot-reset", BindingAction::Straighten { all: true }),
-                    ("wrot-reset-one", BindingAction::Straighten { all: false }),
-                    ("annotate-clear", BindingAction::ClearAnnotations),
-                    ("fisheye-toggle", BindingAction::ToggleFisheye),
-                ]),
-            );
-            let flags = BindingFlags {
-                repeat: b.get("repeat", boolean).unwrap_or_default(),
-                when_locked: b.get("when_locked", boolean).unwrap_or_default(),
-                when_inhibited: b.get("when_inhibited", boolean).unwrap_or_default(),
-                ime_key: b.get("ime_key", boolean).unwrap_or_default(),
-            };
-            let given = ["spawn", "vt", "action"]
-                .into_iter()
-                .filter(|key| b.has(key))
-                .count();
-            if given != 1 {
-                b.problem("a binding takes exactly one of spawn, vt and action");
-                return None;
-            }
-            let action = spawn.or(vt).or(named)?;
-            if action == BindingAction::Exit && flags.when_locked {
-                b.problem_at(
-                    "when_locked",
-                    "exit never applies while the screen is locked",
-                );
-                return None;
-            }
-            if action == BindingAction::Exit && flags.repeat {
-                b.problem_at(
-                    "repeat",
-                    "exit never repeats: it asks for two presses within 2 s",
-                );
-                return None;
-            }
-            Some(BindingEntry {
-                keys: keys.to_owned(),
-                action: Some(action),
-                flags,
-            })
-        }),
-        other => {
-            s.problem_at(keys, expected("an action name or a table", other));
-            None
+/// An action name, "none" to remove a default, or a table with one action and optional flags.
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+#[garde(allow_unvalidated)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+enum BindingValue {
+    #[serde(rename = "none")]
+    Unbind,
+    #[serde(untagged)]
+    Named(NamedAction),
+    #[serde(untagged)]
+    #[cfg_attr(test, schemars(extend("oneOf" = [
+        {"required": ["spawn"]}, {"required": ["vt"]}, {"required": ["action"]}
+    ])))]
+    Table {
+        /// Program and arguments to start, without a shell.
+        #[garde(inner(custom(valid_command)))]
+        #[cfg_attr(test, schemars(length(min = 1)))]
+        spawn: Option<Vec<String>>,
+        /// Virtual terminal to switch to.
+        #[garde(range(min = 1, max = MAX_VT))]
+        vt: Option<u32>,
+        /// Built-in action to invoke.
+        action: Option<NamedAction>,
+        /// Repeat while the key is held. Exit requires two distinct presses.
+        #[serde(default)]
+        repeat: bool,
+        /// Allow this shortcut while the screen is locked. Exit is always disabled then.
+        #[serde(default)]
+        when_locked: bool,
+        /// Allow this shortcut while a client inhibits shortcuts.
+        #[serde(default)]
+        when_inhibited: bool,
+        /// Explicitly claim a key normally reserved for the input method.
+        #[serde(default)]
+        ime_key: bool,
+    },
+}
+
+/// Built-in actions available in both the short and table forms of a binding.
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(field_identifier, rename_all = "kebab-case")]
+enum NamedAction {
+    Exit,
+    ReloadConfig,
+    FastSwitcher,
+    FastSwitcherBackward,
+    Expo,
+    Switcher,
+    SwitcherBackward,
+    WrotReset,
+    WrotResetOne,
+    AnnotateClear,
+    FisheyeToggle,
+}
+
+impl From<NamedAction> for BindingAction {
+    fn from(action: NamedAction) -> Self {
+        match action {
+            NamedAction::Exit => Self::Exit,
+            NamedAction::ReloadConfig => Self::ReloadConfig,
+            NamedAction::FastSwitcher => Self::FastSwitcher { backward: false },
+            NamedAction::FastSwitcherBackward => Self::FastSwitcher { backward: true },
+            NamedAction::Expo => Self::Expo,
+            NamedAction::Switcher => Self::Switcher { backward: false },
+            NamedAction::SwitcherBackward => Self::Switcher { backward: true },
+            NamedAction::WrotReset => Self::Straighten { all: true },
+            NamedAction::WrotResetOne => Self::Straighten { all: false },
+            NamedAction::AnnotateClear => Self::ClearAnnotations,
+            NamedAction::FisheyeToggle => Self::ToggleFisheye,
         }
     }
+}
+
+fn valid_command(argv: &[String], _: &()) -> garde::Result {
+    match argv.first() {
+        None => Err(garde::Error::new("the command is empty")),
+        Some(program) if program.is_empty() => {
+            Err(garde::Error::new("the program is an empty string"))
+        }
+        Some(_) if argv.iter().any(|arg| arg.contains('\0')) => Err(garde::Error::new(
+            "an argument: a NUL character cannot be used",
+        )),
+        Some(_) => Ok(()),
+    }
+}
+
+const ONE_ACTION: &str = "a binding takes exactly one of spawn, vt and action";
+
+impl BindingValue {
+    fn into_entry(self, keys: String, problems: &mut Vec<Problem>) -> Option<BindingEntry> {
+        let before = problems.len();
+        validate_section(&binding_path(&keys), &self, problems);
+        let (action, flags) = match self {
+            Self::Unbind => (None, BindingFlags::default()),
+            Self::Named(name) => (Some(name.into()), BindingFlags::default()),
+            Self::Table {
+                spawn,
+                vt,
+                action,
+                repeat,
+                when_locked,
+                when_inhibited,
+                ime_key,
+            } => {
+                let action = match (spawn, vt, action) {
+                    (Some(argv), None, None) => BindingAction::Spawn(argv),
+                    (None, Some(vt), None) => BindingAction::SwitchVt(vt),
+                    (None, None, Some(name)) => name.into(),
+                    _ => {
+                        problems.push(Problem {
+                            path: binding_path(&keys),
+                            message: ONE_ACTION.into(),
+                        });
+                        return None;
+                    }
+                };
+                if action == BindingAction::Exit && when_locked {
+                    problems.push(Problem {
+                        path: format!("{}.when_locked", binding_path(&keys)),
+                        message: "exit never applies while the screen is locked".into(),
+                    });
+                }
+                if action == BindingAction::Exit && repeat {
+                    problems.push(Problem {
+                        path: format!("{}.repeat", binding_path(&keys)),
+                        message: "exit never repeats: it asks for two presses within 2 s".into(),
+                    });
+                }
+                (
+                    Some(action),
+                    BindingFlags {
+                        repeat,
+                        when_locked,
+                        when_inhibited,
+                        ime_key,
+                    },
+                )
+            }
+        };
+        (problems.len() == before).then_some(BindingEntry {
+            keys,
+            action,
+            flags,
+        })
+    }
+}
+
+fn key_segment(key: &str) -> String {
+    if !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+    {
+        key.to_owned()
+    } else {
+        format!("{key:?}")
+    }
+}
+
+fn binding_path(keys: &str) -> String {
+    format!("bindings.{}", key_segment(keys))
+}
+
+/// Recover independent entries after a decode error so the table still checks their keys together.
+pub(super) fn diagnose(table: &toml::Table, problems: &mut Vec<Problem>) {
+    let mut settings = Settings::default();
+    for (keys, value) in table {
+        if keys == "mod" {
+            match value.clone().try_into() {
+                Ok(setting) => settings.mod_setting = setting,
+                Err(error) => problems.push(Problem {
+                    path: "bindings.mod".into(),
+                    message: error.message().into(),
+                }),
+            }
+            continue;
+        }
+        let binding = match value.clone().try_into::<BindingValue>() {
+            Ok(binding) => binding,
+            Err(_) => {
+                let Some(fields) = value.as_table() else {
+                    problems.push(Problem {
+                        path: binding_path(keys),
+                        message: "expected an action name, \"none\" or a binding table".into(),
+                    });
+                    continue;
+                };
+                let Some(binding) = recover_table(keys, fields, problems) else {
+                    continue;
+                };
+                binding
+            }
+        };
+        settings.entries.insert(keys.clone(), binding);
+    }
+    settings.into_config(problems);
+}
+
+/// Untagged alternatives report one error for the whole binding. Decode its fields separately
+/// to identify each bad field and keep checking the others together.
+fn recover_table(
+    keys: &str,
+    fields: &toml::Table,
+    problems: &mut Vec<Problem>,
+) -> Option<BindingValue> {
+    let path = binding_path(keys);
+    let mut usable = toml::Table::new();
+    for (field, value) in fields {
+        let single = toml::Table::from_iter([(field.clone(), value.clone())]);
+        if single.try_into::<BindingValue>().is_ok() {
+            usable.insert(field.clone(), value.clone());
+        } else {
+            let field_path = format!("{path}.{}", key_segment(field));
+            // The command is reported as a unit even if the schema singles out an argument.
+            if field == "spawn" {
+                let argument = format!("{field_path}[");
+                for problem in problems
+                    .iter_mut()
+                    .filter(|p| p.path.starts_with(&argument))
+                {
+                    problem.path.truncate(field_path.len());
+                }
+            }
+            problems.push(Problem {
+                path: field_path,
+                message: "unknown binding field or invalid value".into(),
+            });
+        }
+    }
+    let actions = ["spawn", "vt", "action"];
+    let given = actions
+        .iter()
+        .filter(|field| fields.contains_key(**field))
+        .count();
+    if given == 1 && !actions.iter().any(|field| usable.contains_key(*field)) {
+        return None;
+    }
+    let binding = usable.try_into::<BindingValue>().ok()?;
+    if given != 1 {
+        validate_section(&path, &binding, problems);
+        problems.push(Problem {
+            path,
+            message: ONE_ACTION.into(),
+        });
+        return None;
+    }
+    Some(binding)
 }
 
 /// The default bindings of the Config tier (appendix A, as Wayfire has them): exit,
@@ -509,6 +663,79 @@ mod tests {
     use crate::input::KeyInput;
     use crate::input::binding::{Action, BindingFlags, EmergencyAction, ModKey, Mods, Tier};
     use crate::input::table::BindingTable;
+
+    #[test]
+    fn the_binding_schema_distinguishes_mod_and_dynamic_keys() {
+        use serde_json::json;
+
+        let schema = schemars::schema_for!(super::Settings);
+        let validator = jsonschema::validator_for(&schema.to_value()).unwrap();
+        assert!(validator.is_valid(&json!({
+            "mod": "alt", "Mod+Return": {"spawn": ["foot"]}, "Mod+F": "none",
+            "Mod+code:49": "expo", "Henkan": {"action": "switcher", "ime_key": true}
+        })));
+        for invalid in [
+            json!({"mod": "exit"}),
+            json!({"Mod+Return": "alt"}),
+            json!({"Mod+Return": {"action": "none"}}),
+            json!({"Mod+Return": {"spawn": ["foot"], "sticky": true}}),
+            json!({"Mod+Return": {"spawn": [], "vt": 1}}),
+            json!({"Mod+Return": {"repeat": true}}),
+            json!({"Mod+Return": {"vt": 64}}),
+        ] {
+            assert!(!validator.is_valid(&invalid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn a_modifier_is_a_string_and_a_binding_is_never_an_array() {
+        for text in [r#"mod = { alt = {} }"#, r#""Mod+F" = [["foot"]]"#] {
+            assert!(toml::from_str::<super::Settings>(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn bindings_report_each_bad_field_even_when_other_entries_cannot_decode() {
+        let Err(super::super::ConfigError::Invalid(problems)) = super::super::parse(
+            r#"[bindings]
+            mod = "alt"
+            "Alt+Q" = "none"
+            "Mod+q" = "exit"
+            "Mod+A" = { action = "none" }
+            "Mod+B" = { action = "exit", when_locked = true, repeat = true }
+            "Mod+C" = { spawn = ["foot", "a\u0000b"], "bad.key" = 1 }
+            "Mod+D" = { vt = 0, repeat = 1 }
+            "Mod+E" = { spawn = ["foot", 1] }
+            "Mod+F" = [["foot"]]
+            "Mod+G" = { action = "lock", vt = 100 }
+            "Mod+H" = { spawn = [] }
+            "#,
+        ) else {
+            panic!("invalid bindings");
+        };
+        let mut paths: Vec<_> = problems.iter().map(|p| p.path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                r#"bindings."Mod+A".action"#,
+                r#"bindings."Mod+B".repeat"#,
+                r#"bindings."Mod+B".when_locked"#,
+                r#"bindings."Mod+C"."bad.key""#,
+                r#"bindings."Mod+C".spawn"#,
+                r#"bindings."Mod+D".repeat"#,
+                r#"bindings."Mod+D".vt"#,
+                r#"bindings."Mod+E".spawn"#,
+                r#"bindings."Mod+F""#,
+                r#"bindings."Mod+G""#,
+                r#"bindings."Mod+G".action"#,
+                r#"bindings."Mod+G".vt"#,
+                r#"bindings."Mod+H".spawn"#,
+                r#"bindings."Mod+q""#,
+            ],
+            "{problems:?}"
+        );
+    }
 
     const CONTEXTS: [ModContext; 3] = [
         ModContext::Tty,

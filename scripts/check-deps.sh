@@ -252,7 +252,7 @@ declare -A external=(
   [koke-pipewire]="pipewire libspa thiserror tracing"
   [koke-ui]="taffy thiserror"
   [koke-text]="cosmic-text swash unicode-script sha2 thiserror tracing"
-  [kokewm-core]="smithay wayland-client wayland-protocols calloop calloop-wayland-source rustix nix drm-ffi thiserror tracing xcursor toml serde png resvg sha2"
+  [kokewm-core]="smithay wayland-client wayland-protocols calloop calloop-wayland-source rustix nix drm-ffi thiserror tracing xcursor toml serde serde_json serde_path_to_error garde jsonschema png resvg sha2"
   [kokewm]="anyhow tracing tracing-subscriber"
   [kokectl]="anyhow"
 )
@@ -363,9 +363,11 @@ import json, re, subprocess, tomllib
 # `parse` (cssparser, dtoa-short) stays off (m3-plan 3 の 44).
 allowed = {
     "MIT", "Apache-2.0", "Apache-2.0 WITH LLVM-exception", "BSD-2-Clause", "BSD-3-Clause",
-    "0BSD", "ISC", "Zlib", "Unicode-3.0", "Unicode-DFS-2016", "CC0-1.0", "Unlicense",
+    "0BSD", "MIT-0", "ISC", "Zlib", "Unicode-3.0", "Unicode-DFS-2016", "CC0-1.0", "Unlicense",
 }
 chosen = {
+    # Apache-2.0 OR BSL-1.0 (garde via compact_str).
+    "ryu": "Apache-2.0",
     # Apache-2.0 OR GPL-2.0-only; GPL-2.0-only does not combine with GPL-3.0 (M6's
     # cosmic-text brings it in).
     "self_cell": "Apache-2.0",

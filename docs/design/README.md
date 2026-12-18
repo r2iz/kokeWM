@@ -1,6 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # 設計メモと仕様表
 
+## 設定
+
+- [TOML の読み込み、エラー診断、補完用スキーマの更新](config-schema.md)
+
 ## 画面出力とキャプチャ
 
 設定方法と動作条件は利用ガイドの [VRR と HDR の設定](../daily-use.md#vrr-と-hdr-の設定) を参照。

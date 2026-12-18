@@ -8,9 +8,10 @@
 
 use std::time::Duration;
 
-use toml::Value;
+use garde::Validate;
+use serde::Deserialize;
 
-use super::read::{Section, expected, integer, word};
+use super::{Problem, validate_section};
 
 /// The longest animation the configuration takes.
 const MAX_DURATION_MS: u64 = 10_000;
@@ -69,19 +70,6 @@ impl AnimationsConfig {
         layer_fade: None,
         startup: None,
     };
-
-    pub(super) fn read(s: &mut Section<'_>) -> Self {
-        use AnimationEffect::{Fade, Slide, Squeezimize, Zap, Zoom};
-        let d = Self::default();
-        Self {
-            open: window(s, "open", &[Fade, Zoom]).unwrap_or(d.open),
-            close: window(s, "close", &[Fade, Zoom, Zap]).unwrap_or(d.close),
-            minimize: window(s, "minimize", &[Fade, Zoom, Squeezimize]).unwrap_or(d.minimize),
-            group_switch: window(s, "group_switch", &[Fade, Slide]).unwrap_or(d.group_switch),
-            layer_fade: fade(s, "layer_fade").unwrap_or(d.layer_fade),
-            startup: fade(s, "startup").unwrap_or(d.startup),
-        }
-    }
 }
 
 /// How a window's change animates.
@@ -108,109 +96,279 @@ pub(crate) enum AnimationEffect {
     Slide,
 }
 
-impl AnimationEffect {
-    const NAMES: [(&'static str, Self); 5] = [
-        ("fade", Self::Fade),
-        ("zoom", Self::Zoom),
-        ("zap", Self::Zap),
-        ("squeezimize", Self::Squeezimize),
-        ("slide", Self::Slide),
-    ];
-
-    fn name(self) -> &'static str {
-        Self::NAMES
-            .iter()
-            .find(|(_, effect)| *effect == self)
-            .map_or("", |(name, _)| name)
-    }
-}
-
 /// Wayfire's easings.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(field_identifier, rename_all = "lowercase")]
 pub(crate) enum Easing {
     Linear,
     Circle,
     Sigmoid,
 }
 
-/// The value of window change `key`, whose effect is one of `allowed`: `None` if absent or
-/// unusable (a problem then), `Some(None)` for `"none"`.
-fn window(
-    s: &mut Section<'_>,
-    key: &str,
-    allowed: &[AnimationEffect],
-) -> Option<Option<WindowAnimation>> {
-    either(s, key, |t| {
-        let effect = required(t, "effect", |value| {
-            let effect = word(&AnimationEffect::NAMES)(value)?;
-            if allowed.contains(&effect) {
-                Ok(effect)
-            } else {
-                let names: Vec<String> =
-                    allowed.iter().map(|e| format!("{:?}", e.name())).collect();
-                Err(format!(
-                    "{:?} is not one of {}",
-                    effect.name(),
-                    names.join(", ")
-                ))
+/// Animation overrides. Set an entry to "none" for an immediate change.
+#[derive(Default, Deserialize)]
+#[cfg_attr(
+    test,
+    derive(schemars::JsonSchema),
+    schemars(rename = "AnimationsSettings")
+)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Settings {
+    /// Window opening animation.
+    open: Animation<WindowSettings<OpenEffect>>,
+    /// Window closing animation.
+    close: Animation<WindowSettings<CloseEffect>>,
+    /// Window minimization and restoration animation.
+    minimize: Animation<WindowSettings<MinimizeEffect>>,
+    /// Animation when an output switches groups.
+    group_switch: Animation<WindowSettings<GroupSwitchEffect>>,
+    /// Fade when a layer-shell overlay appears or disappears.
+    layer_fade: Animation<TimingSettings>,
+    /// Fade from black on startup.
+    startup: Animation<TimingSettings>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(field_identifier, rename_all = "lowercase")]
+enum DisabledAnimation {
+    None,
+}
+
+#[derive(Default, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(untagged)]
+enum Animation<T> {
+    #[default]
+    #[serde(skip)]
+    Inherit,
+    Disabled(DisabledAnimation),
+    Enabled(
+        #[serde(
+            deserialize_with = "super::wire::table",
+            bound(deserialize = "T: Deserialize<'de>")
+        )]
+        T,
+    ),
+}
+
+impl<T: Validate<Context = ()>> Animation<T> {
+    fn resolve<U>(
+        self,
+        path: &str,
+        default: Option<U>,
+        problems: &mut Vec<Problem>,
+        convert: impl FnOnce(T) -> U,
+    ) -> Option<U> {
+        match self {
+            Self::Inherit => default,
+            Self::Disabled(_) => None,
+            Self::Enabled(value) if validate_section(path, &value, problems) => {
+                Some(convert(value))
             }
-        });
-        let timing = timing(t);
-        Some(WindowAnimation {
-            effect: effect?,
-            timing: timing?,
-        })
-    })
-}
-
-/// The value of fade `key` (no effect: it fades): as [`window`] reads one.
-fn fade(s: &mut Section<'_>, key: &str) -> Option<Option<Timing>> {
-    either(s, key, timing)
-}
-
-/// `"none"`, or a table read by `read`.
-fn either<'a, T>(
-    s: &mut Section<'a>,
-    key: &str,
-    read: impl FnOnce(&mut Section<'a>) -> Option<T>,
-) -> Option<Option<T>> {
-    match s.get(key, Ok::<&'a Value, String>)? {
-        Value::String(none) if none == "none" => Some(None),
-        Value::Table(table) => s.table_at(key, table, read).map(Some),
-        other => {
-            s.problem_at(key, expected("\"none\" or a table", other));
-            None
+            Self::Enabled(_) => default,
         }
     }
 }
 
-/// `duration_ms` and `curve`, both required.
-pub(super) fn timing(t: &mut Section<'_>) -> Option<Timing> {
-    let duration = required(t, "duration_ms", integer(0..=MAX_DURATION_MS));
-    let curve = required(
-        t,
-        "curve",
-        word(&[
-            ("linear", Easing::Linear),
-            ("circle", Easing::Circle),
-            ("sigmoid", Easing::Sigmoid),
-        ]),
-    );
-    Some(Timing {
-        duration: Duration::from_millis(duration?),
-        curve: curve?,
-    })
+#[derive(Deserialize, Validate)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+struct WindowSettings<E> {
+    /// Visual effect for this change.
+    #[garde(skip)]
+    effect: E,
+    /// Duration in milliseconds.
+    #[garde(range(max = MAX_DURATION_MS))]
+    duration_ms: u64,
+    /// Easing curve.
+    #[garde(skip)]
+    curve: Easing,
 }
 
-/// The value of `key` read by `read`, a problem if it is missing.
-fn required<'a, T>(
-    t: &mut Section<'a>,
-    key: &str,
-    read: impl FnOnce(&'a Value) -> Result<T, String>,
-) -> Option<T> {
-    if !t.has(key) {
-        t.problem_at(key, "missing");
-        return None;
+impl<E> WindowSettings<E> {
+    fn window(self, effect: impl FnOnce(E) -> AnimationEffect) -> WindowAnimation {
+        WindowAnimation {
+            effect: effect(self.effect),
+            timing: Timing {
+                duration: Duration::from_millis(self.duration_ms),
+                curve: self.curve,
+            },
+        }
     }
-    t.get(key, read)
+}
+
+#[derive(Deserialize, Validate)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(super) struct TimingSettings {
+    /// Duration in milliseconds.
+    #[garde(range(max = MAX_DURATION_MS))]
+    duration_ms: u64,
+    /// Easing curve.
+    #[garde(skip)]
+    curve: Easing,
+}
+
+impl From<TimingSettings> for Timing {
+    fn from(value: TimingSettings) -> Self {
+        Self {
+            duration: Duration::from_millis(value.duration_ms),
+            curve: value.curve,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(field_identifier, rename_all = "lowercase")]
+enum OpenEffect {
+    Fade,
+    Zoom,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(field_identifier, rename_all = "lowercase")]
+enum CloseEffect {
+    Fade,
+    Zoom,
+    Zap,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(field_identifier, rename_all = "lowercase")]
+enum MinimizeEffect {
+    Fade,
+    Zoom,
+    Squeezimize,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(field_identifier, rename_all = "lowercase")]
+enum GroupSwitchEffect {
+    Fade,
+    Slide,
+}
+
+impl Settings {
+    pub(super) fn into_config(self, problems: &mut Vec<Problem>) -> AnimationsConfig {
+        let d = AnimationsConfig::default();
+        AnimationsConfig {
+            open: self
+                .open
+                .resolve("animations.open", d.open, problems, |entry| {
+                    entry.window(|e| match e {
+                        OpenEffect::Fade => AnimationEffect::Fade,
+                        OpenEffect::Zoom => AnimationEffect::Zoom,
+                    })
+                }),
+            close: self
+                .close
+                .resolve("animations.close", d.close, problems, |entry| {
+                    entry.window(|e| match e {
+                        CloseEffect::Fade => AnimationEffect::Fade,
+                        CloseEffect::Zoom => AnimationEffect::Zoom,
+                        CloseEffect::Zap => AnimationEffect::Zap,
+                    })
+                }),
+            minimize: self
+                .minimize
+                .resolve("animations.minimize", d.minimize, problems, |entry| {
+                    entry.window(|e| match e {
+                        MinimizeEffect::Fade => AnimationEffect::Fade,
+                        MinimizeEffect::Zoom => AnimationEffect::Zoom,
+                        MinimizeEffect::Squeezimize => AnimationEffect::Squeezimize,
+                    })
+                }),
+            group_switch: self.group_switch.resolve(
+                "animations.group_switch",
+                d.group_switch,
+                problems,
+                |entry| {
+                    entry.window(|e| match e {
+                        GroupSwitchEffect::Fade => AnimationEffect::Fade,
+                        GroupSwitchEffect::Slide => AnimationEffect::Slide,
+                    })
+                },
+            ),
+            layer_fade: self.layer_fade.resolve(
+                "animations.layer_fade",
+                d.layer_fade,
+                problems,
+                Timing::from,
+            ),
+            startup: self
+                .startup
+                .resolve("animations.startup", d.startup, problems, Timing::from),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_and_configured_animations_leave_other_defaults_intact() {
+        let settings: Settings = toml::from_str(
+            r#"
+            minimize = "none"
+            startup = { duration_ms = 10000, curve = "sigmoid" }
+            [group_switch]
+            effect = "slide"
+            duration_ms = 0
+            curve = "circle"
+            "#,
+        )
+        .unwrap();
+        let mut problems = Vec::new();
+        assert_eq!(
+            settings.into_config(&mut problems),
+            AnimationsConfig {
+                minimize: None,
+                startup: Some(Timing {
+                    duration: Duration::from_secs(10),
+                    curve: Easing::Sigmoid
+                }),
+                group_switch: Some(WindowAnimation {
+                    effect: AnimationEffect::Slide,
+                    timing: Timing {
+                        duration: Duration::ZERO,
+                        curve: Easing::Circle
+                    },
+                }),
+                ..AnimationsConfig::default()
+            }
+        );
+        assert!(problems.is_empty());
+    }
+
+    #[test]
+    fn durations_are_checked_at_their_table_paths() {
+        let settings: Settings = toml::from_str(
+            r#"
+            open = { effect = "zoom", duration_ms = 10001, curve = "linear" }
+            layer_fade = { duration_ms = 10002, curve = "circle" }
+            "#,
+        )
+        .unwrap();
+        let mut problems = Vec::new();
+        assert_eq!(
+            settings.into_config(&mut problems),
+            AnimationsConfig::default()
+        );
+        let mut paths: Vec<_> = problems.iter().map(|p| p.path.as_str()).collect();
+        paths.sort_unstable();
+        assert_eq!(
+            paths,
+            [
+                "animations.layer_fade.duration_ms",
+                "animations.open.duration_ms"
+            ]
+        );
+    }
 }
