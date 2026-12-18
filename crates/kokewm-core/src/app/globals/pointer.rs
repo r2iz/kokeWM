@@ -11,6 +11,7 @@ use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
 use smithay::wayland::pointer_constraints::PointerConstraintsState;
 use smithay::wayland::pointer_gestures::PointerGesturesState;
+use smithay::wayland::pointer_warp::PointerWarpManager;
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
 
 use crate::app::State;
@@ -21,6 +22,7 @@ pub(crate) struct PointerGlobals {
     _virtual_pointer: VirtualPointerManagerState,
     _cursor_shape: CursorShapeManagerState,
     _constraints: PointerConstraintsState,
+    _warp: PointerWarpManager,
     _relative: RelativePointerManagerState,
     _gestures: PointerGesturesState,
 }
@@ -34,6 +36,7 @@ impl PointerGlobals {
             ),
             _cursor_shape: CursorShapeManagerState::new::<State>(display),
             _constraints: PointerConstraintsState::new::<State>(display),
+            _warp: PointerWarpManager::new::<State>(display),
             _relative: RelativePointerManagerState::new::<State>(display),
             _gestures: PointerGesturesState::new::<State>(display),
         }

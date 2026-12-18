@@ -2283,6 +2283,8 @@ impl Dispatch<WlRegistry, ()> for Events {
             "zwp_pointer_constraints_v1" => {
                 events.constraints.manager = Some(registry.bind(name, 1, qh, ()));
             }
+            #[cfg(test)]
+            "wp_pointer_warp_v1" => events.constraints.warp = Some(registry.bind(name, 1, qh, ())),
             "zwp_relative_pointer_manager_v1" => {
                 events.constraints.relative_manager = Some(registry.bind(name, 1, qh, ()));
             }

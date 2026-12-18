@@ -20,6 +20,10 @@
 - [Atomic KMS へのフリップ要求と再試行](atomic-async-page-flip.md)
 - [VRR の FPS 上限、低 FPS 時のフレーム反復、ちらつき対策](vrr-pacing.md) — 出力ごとの設定と `kokectl debug vrr` の診断項目
 
+## 入力
+
+- [Wayland クライアントからのポインター移動](pointer-warp.md)
+
 ## 検討中の変更
 
 - [エージェントの操作 API とリモート入力の検討経緯](remote-input-and-agent-plan.md) — wayvnc での操作は[実装済み](../daily-use.md#wayvnc-から操作する)。

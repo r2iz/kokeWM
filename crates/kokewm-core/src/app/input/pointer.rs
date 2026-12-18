@@ -40,6 +40,10 @@ use crate::input::{AxisFrame, AxisSource, GestureEvent, OutputId};
 use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
 
+mod warp;
+#[cfg(all(test, feature = "testkit"))]
+mod warp_tests;
+
 /// The pointer is at `at` on `output`.
 pub(super) fn motion_absolute(
     state: &mut State,
@@ -193,6 +197,15 @@ pub(super) fn gesture(state: &mut State, event: GestureEvent) {
 /// them changes the window under an unheld motion; a change there must look again.
 fn move_to(state: &mut State, at: Point<f64, GlobalLogical>, time_us: u64) -> Option<WindowId> {
     let hit = state.hit(at);
+    dispatch_motion(state, at, time_us, hit)
+}
+
+fn dispatch_motion(
+    state: &mut State,
+    at: Point<f64, GlobalLogical>,
+    time_us: u64,
+    hit: Option<Hit<WlSurface>>,
+) -> Option<WindowId> {
     let under = hit.clone().and_then(window_of);
     let focus = hit.as_ref().and_then(|hit| {
         hit.pointer_focus()

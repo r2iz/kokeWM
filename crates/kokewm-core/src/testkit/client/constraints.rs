@@ -20,6 +20,35 @@ use wayland_protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v
 
 use super::{ClientError, ClientToplevel, Events, TestClient};
 
+#[cfg(test)]
+use wayland_protocols::wp::pointer_warp::v1::client::wp_pointer_warp_v1::WpPointerWarpV1;
+#[cfg(test)]
+delegate_noop!(Events: ignore WpPointerWarpV1);
+
+#[cfg(test)]
+impl TestClient {
+    pub(crate) fn warp_pointer(
+        &self,
+        surface: impl Into<super::ClientSurface>,
+        x: f64,
+        y: f64,
+        serial: u32,
+    ) {
+        self.events
+            .constraints
+            .warp
+            .as_ref()
+            .expect("wp_pointer_warp_v1")
+            .warp_pointer(
+                self.events.wl_surface(surface.into()).unwrap(),
+                self.events.seat_devices.pointer().unwrap(),
+                x,
+                y,
+                serial,
+            );
+    }
+}
+
 /// A pointer constraint a [`TestClient`] asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClientConstraint(usize);
@@ -62,6 +91,8 @@ pub struct RelativeMotion {
 /// The client's constraints and relative pointer, and what they received.
 #[derive(Default)]
 pub(super) struct ClientConstraints {
+    #[cfg(test)]
+    pub(super) warp: Option<WpPointerWarpV1>,
     pub(super) manager: Option<ZwpPointerConstraintsV1>,
     pub(super) relative_manager: Option<ZwpRelativePointerManagerV1>,
     relative: Option<ZwpRelativePointerV1>,
