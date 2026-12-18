@@ -34,7 +34,7 @@
 
 ユーザーが個別に提出を決めた場合を除き、パッチの提出や不具合の報告は行わない。Smithay、drm-ffi、wayland-backend のほか、wlroots や Firefox も対象とする。J-12538、J-12559 に対応する。
 
-[Smithay の README](../../third_party/smithay/README.md) に各パッチの実装、残る制限、外し方を記載する。現在の承認範囲は次のとおり。新しい番号は 25 から使う。
+[Smithay の README](../../third_party/smithay/README.md) に各パッチの実装、制約、削除手順を記載する。以下は承認済みのパッチ一覧。次のパッチ番号は 25 とする。
 
 | パッチ | 対象 | 承認日と記録 |
 |---|---|---|
@@ -51,4 +51,4 @@
 | 21 | 未知のトークンを使った要求をハンドラーに通知 | 2026-12-07、J-12336 |
 | 22 | ポップアップの座標を 64 ビットで計算し、i32 の範囲外は `invalid_positioner` で拒否 | 2026-12-10、J-12572 |
 | 23 | クライアント由来のサイズや座標によるパニックを防ぐ。プロトコル違反はエラーにし、有効な要求は安全な範囲で処理する。 | 2026-12-11、J-12577、J-12580、J-12581 |
-| 24 | [Atomic Async Page Flip の要求と受理結果](../design/atomic-async-page-flip.md)を扱う。通常のフリップへの再試行も同じフレームに対して行う。 | 2026-12-18、Atomic Async Page Flip の実装・マージ依頼 |
+| 24 | [Atomic Async Page Flip の要求と受理結果](../design/atomic-async-page-flip.md)を扱う。通常のフリップで再試行するときも同じフレームを使う。 | 2026-12-18、Atomic Async Page Flip の実装・マージ依頼 |
