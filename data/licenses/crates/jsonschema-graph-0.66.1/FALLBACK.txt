@@ -1,0 +1,8 @@
+jsonschema-graph 0.66.1: license texts from the upstream repository.
+
+License: MIT
+
+Why: the published crate declares this license but omits the license files.
+
+Source: repository root at the revision in the crate’s .cargo_vcs_info.json.
+https://github.com/Stranger6667/jsonschema/blob/0399b89fe0145d6be90492f513d6319b44d479bf/LICENSE

@@ -45,6 +45,8 @@ Desktop portal ─── D-Bus ───────┤
 
 専用の接続を持つサービスを再起動するときは、プロセスの終了と接続の切断を両方確認する。古い接続が残っていると、再起動した IME などが二重起動と判定されることがある。再起動の条件と待ち時間は [`app::supervisor`](../crates/kokewm-core/src/app/supervisor.rs) で管理する。
 
+X11 のディスプレイ番号を確保するときは、[ソケットの管理処理](../crates/kokewm-core/src/app/xwayland/sockets.rs) が作成したロックファイルや、終了したプロセスのロックファイルを削除の判定まで開いたままにする。同じパスに作り直されたファイルに元の inode 番号が再利用されるのを防ぎ、削除前にデバイス番号と inode 番号を照合する。
+
 ## crate と責務
 
 [`kokewm-core`](../crates/kokewm-core/src/lib.rs) が Smithay と各ライブラリを統合する。アプリケーション固有の設定やバックエンドの選択は [`app`](../crates/kokewm-core/src/app/mod.rs) に集約する。
@@ -68,4 +70,21 @@ Desktop portal ─── D-Bus ───────┤
 
 ## テスト
 
-バックエンドやポリシーとのやりとりは [`testkit`](../crates/kokewm-core/src/testkit/mod.rs) で再現できる。実際のクライアントを接続するテストは [`kokewm/tests/e2e`](../crates/kokewm/tests/e2e/) にある。GPU を使わないチェックは [`scripts/check.sh`](../scripts/check.sh)、GPU テストと E2E は [`scripts/check-gpu.sh`](../scripts/check-gpu.sh) で実行する。
+バックエンドやポリシーとのやりとりは [`testkit`](../crates/kokewm-core/src/testkit/mod.rs) で再現できる。実際のクライアントを接続するテストは [`kokewm/tests/e2e`](../crates/kokewm/tests/e2e/) にある。
+
+文字描画のテストでは[同梱フォント](../crates/koke-text/tests/fonts/README.md)を使う。同じ太さの候補が複数あるときにファイルシステムの列挙順で字形が変わらないよう、`FontLibrary::from_dirs` は指定されたディレクトリの順に、各ディレクトリ内ではファイルパス順にフォントを登録する。通常のセッションでのシステムフォントの読み込みは fontconfig の設定に従う。
+
+[GitHub Actions の CI](../.github/workflows/ci.yml) はプルリクエスト、`main` への push、手動実行で起動する。HDR キャプチャのビルドに必要な PQ と HLG の定数を含む PipeWire の SPA ヘッダーを使えるよう、Ubuntu 26.04 上で次の 4 ジョブを並列に実行する。
+
+| ジョブ | 検証内容 |
+|---|---|
+| Static checks | ライセンス表示、禁止パターン、Rust の書式、シェルスクリプト、同梱パッチ |
+| Rust gate | [`scripts/check.sh`](../scripts/check.sh) でワークスペースのテスト、E2E ハーネスの単体テスト、Clippy、依存関係の検査などを実行 |
+| C# gate | [`scripts/check-cs.sh`](../scripts/check-cs.sh) で生成コードの照合、ポリシーのビルドとテスト、Rust との結合テスト、インストール先を再現した環境での動作確認 |
+| Session build | `session` プロファイルでビルドし、ディスプレイを使わずに `kokewm --version` と `kokectl --help` を実行 |
+
+各ジョブは必要な依存パッケージをロックファイルに従って事前に取得し、既存のチェックをオフラインで実行する。Rust 側のライセンス検査にも C# ランチャーの NuGet パッケージが必要になる。生成コードとシェーダーのバイト列を再現するため、[`setup-ci-tools`](../.github/actions/setup-ci-tools/action.yml) で `protoc` と Vulkan SDK のバージョンを固定している。
+
+C# の `DeepStruct` テストは、6,000 段の構造体をコンパイラのスタック保護機構が拒否することを確認する。拒否される深さはスタック容量に依存するため、C# ジョブでは .NET のスレッドスタックを 8 MiB に固定する。手元では `DOTNET_Thread_DefaultStackSize=800000 scripts/check-cs.sh` で同じ条件にできる。値はバイト数の 16 進表記である。
+
+GPU を使うテストと実際のセッションを起動する E2E は、GPU のある環境で [`scripts/check-gpu.sh`](../scripts/check-gpu.sh) を別途実行する。

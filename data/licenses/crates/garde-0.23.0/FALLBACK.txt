@@ -1,0 +1,9 @@
+garde 0.23.0: license texts from the upstream repository.
+
+License: MIT OR Apache-2.0
+
+Why: the published crate declares this license but omits the license files.
+
+Source: repository root at the revision in the crate’s .cargo_vcs_info.json.
+https://github.com/jprochazk/garde/blob/64dc05aa9cabb58219c0779acc9b95d8b0a4906a/LICENSE-MIT
+https://github.com/jprochazk/garde/blob/64dc05aa9cabb58219c0779acc9b95d8b0a4906a/LICENSE-APACHE

@@ -273,6 +273,30 @@ fn leaves_a_file_that_is_no_socket() {
     assert!(!t.lock_path(90).exists());
 }
 
+/// A filesystem can recycle an unlinked lock's inode as soon as its last fd is closed.
+#[test]
+fn locks_keep_their_inode_until_cleanup() {
+    let t = TestPlace::new(90, 90);
+    let path = t.lock_path(90);
+    for stale in [false, true] {
+        let lock = if stale {
+            fs::write(&path, lock_text(dead_pid())).unwrap();
+            super::stale_lock(&path).unwrap()
+        } else {
+            super::create_lock(&path).unwrap()
+        };
+        let original = fs::metadata(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        let pinned = fs::read_dir("/proc/self/fd").unwrap().flatten().any(|fd| {
+            fs::metadata(fd.path()).is_ok_and(|m| {
+                m.dev() == original.dev() && m.ino() == original.ino() && m.nlink() == 0
+            })
+        });
+        assert!(pinned, "lock inode released before cleanup (stale={stale})");
+        drop(lock);
+    }
+}
+
 /// Drop removes only the files it created: a lock file or socket file put in their place
 /// since stays.
 #[test]

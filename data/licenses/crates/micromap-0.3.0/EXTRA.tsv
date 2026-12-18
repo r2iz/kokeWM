@@ -1,0 +1,2 @@
+skip	.github/workflows/copyrights.yml	-	The upstream CI workflow checks copyright headers. It contains no license text.
+take	LICENSES/MIT.txt	MIT	The MIT license of micromap.

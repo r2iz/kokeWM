@@ -278,6 +278,30 @@ SPDX-FileCopyrightText = "Daniel Franklin <daniel@danielzfranklin.org>"
 SPDX-License-Identifier = "MIT"
 
 [[annotations]]
+path = ["data/licenses/crates/garde-0.23.0/LICENSE-MIT", "data/licenses/crates/garde_derive-0.23.0/LICENSE-MIT"]
+SPDX-FileCopyrightText = "2022 Jan Procházka"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["data/licenses/crates/garde-0.23.0/LICENSE-APACHE", "data/licenses/crates/garde_derive-0.23.0/LICENSE-APACHE"]
+SPDX-FileCopyrightText = "2021 Jan Procházka"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = [
+  "data/licenses/crates/jsonschema-graph-0.66.1/LICENSE",
+  "data/licenses/crates/jsonschema-regex-0.66.1/LICENSE",
+  "data/licenses/crates/jsonschema-value-0.66.1/LICENSE",
+]
+SPDX-FileCopyrightText = "2020-2026 Dmitry Dygalo"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
+path = ["data/licenses/crates/uuid-simd-0.8.0/LICENSE", "data/licenses/crates/vsimd-0.8.0/LICENSE"]
+SPDX-FileCopyrightText = "2021 Nugine"
+SPDX-License-Identifier = "MIT"
+
+[[annotations]]
 path = "data/licenses/crates/gbm-sys-0.4.0/LICENSE"
 SPDX-FileCopyrightText = "2017 Victor Brekenfeld"
 SPDX-License-Identifier = "MIT"
