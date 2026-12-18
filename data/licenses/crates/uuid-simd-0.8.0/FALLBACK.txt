@@ -1,0 +1,8 @@
+uuid-simd 0.8.0: license texts from the upstream repository.
+
+License: MIT
+
+Why: the published crate declares this license but omits the license files.
+
+Source: repository root at the revision in the crate’s .cargo_vcs_info.json.
+https://github.com/Nugine/simd/blob/d74c030d9dc4f3cae02146d1f497ff62726ef09a/LICENSE

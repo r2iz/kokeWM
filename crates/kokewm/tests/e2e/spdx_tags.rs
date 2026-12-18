@@ -1537,7 +1537,27 @@ fn reuse_toml_gives_each_file_its_holders() {
             vec!["HarfBuzz developers", "2020 Yevhenii Reizner"],
         ),
         (
-            "data/licenses/crates/regex-syntax-0.8.11/EXTRA.tsv".into(),
+            "data/licenses/crates/garde-0.23.0/LICENSE-MIT".into(),
+            "MIT",
+            vec!["2022 Jan Procházka"],
+        ),
+        (
+            "data/licenses/crates/garde_derive-0.23.0/LICENSE-APACHE".into(),
+            "Apache-2.0",
+            vec!["2021 Jan Procházka"],
+        ),
+        (
+            "data/licenses/crates/jsonschema-graph-0.66.1/LICENSE".into(),
+            "MIT",
+            vec!["2020-2026 Dmitry Dygalo"],
+        ),
+        (
+            "data/licenses/crates/uuid-simd-0.8.0/LICENSE".into(),
+            "MIT",
+            vec!["2021 Nugine"],
+        ),
+        (
+            "data/licenses/crates/regex-syntax-0.8.12/EXTRA.tsv".into(),
             "GPL-3.0-or-later",
             vec![KOKEWM],
         ),

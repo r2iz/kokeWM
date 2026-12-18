@@ -29,7 +29,9 @@ bundle が失敗するのは、環境が、libspa-sys のビルドが pkg-config
 ## crates/ と nuget/（代わりの表示）
 
 ライセンスファイルを持たない crate（`LICEN[CS]E*`、`COPYING*`、`UNLICENSE*`、manifest の `license_file` のどれもないもの）と、自分のライセンスの本文を持たない NuGet パッケージ（根の `LICEN[CS]E*`、`COPYING*`、`UNLICENSE*` も、`<license type="file">` が名指すファイルもないもの。`NOTICE*` や `ThirdPartyNotices*` だけでは足りません。それらも写します）で、下の記録（`NOTICES.tsv`）もないものは、ここに名前と版ごとのディレクトリ（`crates/<name>-<version>/`、`nuget/<id>-<version>/`）があれば、その中身を bundle の同じ名前のディレクトリに足します。ライセンスの式が `AND` で部分をつなぐ crate（括弧の外の `AND`）は、部分ごとに、名前がその部分の識別子の語（`-` の前を小文字で。`Unicode-3.0` なら `unicode`、`Apache-2.0` なら `apache`）を含むライセンスファイルが要り、足りない部分があれば同じように代わりを足します（名前で見るだけの近似です）。
-ディレクトリには `FALLBACK.txt`（どのパッケージの、なぜ代わりが要るか、本文がどこから来たか）と、本文が少なくとも 1 つ要ります。どれもファイルか、ファイルへの symlink（bundle には指す先のファイルを写します）で、ほかのもの（行き先のない symlink、ディレクトリへの symlink など）があると bundle は失敗します。`FALLBACK.txt` は本文のライセンスを `License: <式>` の 1 行で言い、bundle はそれを `license-expressions.txt` に `<種類>/<名>-<版> (fallback)` として載せます（PKGBUILD の `license=()` の見直しに、HarfBuzz の `MIT-Modern-Variant` なども出るように）。本文は手元のディスクにあるものだけから作り、上流のリポジトリとは突き合わせていません（bundle はネットワークなしで組みます）。
+ディレクトリには `FALLBACK.txt`（どのパッケージの、なぜ代わりが要るか、本文がどこから来たか）と、本文が少なくとも 1 つ要ります。どれもファイルか、ファイルへの symlink（bundle には指す先のファイルを写します）で、ほかのもの（行き先のない symlink、ディレクトリへの symlink など）があると bundle は失敗します。`FALLBACK.txt` は本文のライセンスを `License: <式>` の 1 行で言い、bundle はそれを `license-expressions.txt` に `<種類>/<名>-<版> (fallback)` として載せます（PKGBUILD の `license=()` の見直しに、HarfBuzz の `MIT-Modern-Variant` なども出るように）。bundle の生成時にネットワークは使いません。
+
+- `garde` と `garde_derive`、`jsonschema-graph`、`jsonschema-regex`、`jsonschema-value`、`uuid-simd` と `vsimd` は、公開された crate の `.cargo_vcs_info.json` が示すリビジョンから、上流リポジトリ直下のライセンスファイルをそのまま写しました。各 `FALLBACK.txt` に取得元の URL を記録しています。
 
 - MIT の crate（cookie-factory、drm-fourcc、libseat、libseat-sys、taffy）と、profiling と profiling-procmacros の MIT: `LICENSES/MIT.txt` の許諾文に、crate の Cargo.toml の `authors` ごとの著作権の行（年なし）を付けたものです。どれも頭に、crate のファイルでなく kokeWM が書いたこと（`Not a file of the crate: kokeWM wrote it ...`）の段落を置きます。
 - profiling と profiling-procmacros の Apache-2.0: Arch の licenses パッケージの `/usr/share/licenses/spdx/Apache-2.0.txt` のままです。profiling-procmacros は profiling の proc-macro の crate（同じ作者、同じリポジトリ。README も同じファイル）で、2 つの代わりは同じバイトです。bundle の crate の集合が proc-macro と build の依存も含むようになって入りました（2026-12-12 のコードの見直しの直し）。
@@ -43,7 +45,8 @@ bundle が失敗するのは、環境が、libspa-sys のビルドが pkg-config
 
 crate が根より下に持つライセンスファイル（根と同じ名前の型のもの、または名前が `LICENSE` か `LICENCE` で始まるディレクトリ（`LICENSES/` など）の中のもの。`third_party/` のようなディレクトリの中のソースは見ません。manifest の `license_file` は除く）は、crate の見直し `EXTRA.tsv` が 1 つずつ取るか(`take`)外すか(`skip`)を決めます。どちらでもないものがあると bundle は失敗します。1 行がタブで区切った 4 つの欄（`take` か `skip`、crate の中のパス、ライセンスの式（`skip` は `-`）、なぜ）で、`#` で始まる行は注釈です。取ったファイルは bundle の crate のディレクトリの同じパスに写し、ライセンスを `license-expressions.txt` に `crates/<name>-<version>/<パス>` として載せ、`README.txt` の crate の行の下に挙げます。`EXTRA.tsv` は bundle に写しません。crate にないファイルを名指す行、形の違う行、bundle にない crate の `EXTRA.tsv` は失敗にします（版を上げたら見直して新しい版に移します）。
 
-- `regex-syntax-0.8.11`: `src/unicode_tables/LICENSE-UNICODE`（Unicode-DFS-2016。Unicode の表のデータの表示）を取ります。表は crate の unicode-* の feature のときだけ組まれ、製品の木では入りません（2026-12-12 の `cargo tree` で regex-syntax は std だけ）。ただ、bundle の集合に入った build の依存の bindgen が regex を unicode-perl で求めるので、ビルドのホストの側の regex-syntax には Perl の文字クラスの表が組まれます。製品の側でも、regex を既定の feature で求める crate が 1 つ増えれば入り、`skip` の行では表示を黙って落とします。
+- `regex-syntax-0.8.12` は `src/unicode_tables/LICENSE-UNICODE`（Unicode-DFS-2016）を取ります。製品が依存する `fancy-regex` とビルド時に使う `bindgen` が Unicode の表を使います。
+- `micromap-0.3.0` は `LICENSES/MIT.txt` を取ります。`.github/workflows/copyrights.yml` は著作権表示を検査する上流のワークフローなので外します。
 - `wayland-protocols-0.32.13`: `protocols/COPYING`（MIT。crate がコードを作るプロトコルの XML の表示）を取ります。XML のそれぞれが持つ `<copyright>` の塊（権利者の行）は、見直しでなく bundle が `PROTOCOL-COPYRIGHT.txt` に集めます（下）。
 - `fontdb-0.23.0`: `tests/fonts/LICENSE.txt`（試験のフォント。組み込まない）を外します。
 - `tracing-core-0.1.36`: `src/spin/LICENSE`（std の feature がないときだけ組む spin の写し。kokewm の木は std で組む）を外します。
