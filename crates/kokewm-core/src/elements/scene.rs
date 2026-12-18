@@ -192,6 +192,8 @@ pub(crate) struct ScanoutFacts {
     pub(crate) frame: FrameFacts,
     /// The surface of [`FrameFacts::primary_candidate`].
     pub(crate) primary: Option<WlSurface>,
+    /// The first scene check that ruled out a primary candidate, or `None` if one exists.
+    pub(crate) primary_block: Option<&'static str>,
     /// The surfaces of [`FrameFacts::overlay_candidates`], in their order.
     pub(crate) overlays: Vec<OverlayCandidate>,
 }
@@ -233,7 +235,10 @@ impl SceneSnapshot {
         cursor: CursorFacts,
         color: &SourceColor<'_>,
     ) -> ScanoutFacts {
-        let (primary, candidate) = self.primary_candidate(out, color).unzip();
+        let (primary, candidate, primary_block) = match self.primary_candidate(out, color) {
+            Ok((surface, facts)) => (Some(surface), Some(facts), None),
+            Err(reason) => (None, None, Some(reason)),
+        };
         ScanoutFacts {
             frame: FrameFacts {
                 framebuffer_effect: self
@@ -247,6 +252,7 @@ impl SceneSnapshot {
                 overlay_candidates: Vec::new(),
             },
             primary,
+            primary_block,
             overlays: Vec::new(),
         }
     }
@@ -324,14 +330,14 @@ impl SceneSnapshot {
         &self,
         out: &OutputFrame,
         color: &SourceColor<'_>,
-    ) -> Option<(WlSurface, SourceFacts)> {
+    ) -> Result<(WlSurface, SourceFacts), &'static str> {
         let (root, origin, mut facts) = match &self.lock {
             Some(lock) => {
                 if self.drawn_in_front(SceneLayer::Lock) {
-                    return None;
+                    return Err("obscured");
                 }
-                let tree = lock.surface.as_ref()?;
-                let origin = point_to_smithay(out.snap(tree.loc).ok()?);
+                let tree = lock.surface.as_ref().ok_or("missing_surface")?;
+                let origin = point_to_smithay(out.snap(tree.loc).map_err(|_| "invalid_origin")?);
                 let facts = SourceFacts {
                     buffer: SourceBuffer::NotDmabuf,
                     visual_identity: true,
@@ -342,21 +348,22 @@ impl SceneSnapshot {
             }
             None => {
                 if self.drawn_in_front(SceneLayer::Fullscreen) {
-                    return None;
+                    return Err("obscured");
                 }
                 let w = self
                     .windows
-                    .get(..self.fullscreen.min(self.windows.len()))?
-                    .first()?;
+                    .first()
+                    .filter(|_| self.fullscreen > 0)
+                    .ok_or("no_fullscreen")?;
                 if w.client_radii() != Radii::SQUARE {
-                    return None;
+                    return Err("rounded_corners");
                 }
-                let toplevel = w.window.toplevel()?;
+                let toplevel = w.window.toplevel().ok_or("missing_surface")?;
                 if PopupManager::popups_for_surface(toplevel.wl_surface())
                     .next()
                     .is_some()
                 {
-                    return None;
+                    return Err("popup");
                 }
                 let facts = SourceFacts {
                     buffer: SourceBuffer::NotDmabuf,
@@ -366,7 +373,7 @@ impl SceneSnapshot {
                 };
                 (
                     toplevel.wl_surface().clone(),
-                    w.tree_origin(out).ok()?,
+                    w.tree_origin(out).map_err(|_| "invalid_origin")?,
                     facts,
                 )
             }
@@ -378,9 +385,13 @@ impl SceneSnapshot {
                 .into_iter()
                 .filter(|placed| placed.geometry.overlaps(output))
                 .collect();
-        let (front, behind) = shown.split_first()?;
+        let (front, behind) = shown.split_first().ok_or("no_visible_buffer")?;
         if !front.covers(output) {
-            return None;
+            return Err(if front.geometry.contains_rect(output) {
+                "nonopaque"
+            } else {
+                "geometry"
+            });
         }
         facts.buffer = match front.buffer {
             SourceBuffer::Dmabuf(ScanoutEligibility::Eligible) => behind
@@ -395,7 +406,7 @@ impl SceneSnapshot {
                 .unwrap_or(front.buffer),
             buffer => buffer,
         };
-        Some((front.surface.clone(), facts))
+        Ok((front.surface.clone(), facts))
     }
 
     /// Whether the scene draws anything but the cursor in front of `layer` (the fullscreen

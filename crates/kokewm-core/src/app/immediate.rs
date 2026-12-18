@@ -39,16 +39,18 @@ fn allows(
     grid: Grid,
     policy: VrrImmediatePolicy,
     cadence: impl FnOnce() -> Option<Duration>,
-) -> bool {
+) -> Result<(), &'static str> {
     let Grid::Variable { shortest, .. } = grid else {
-        return true;
+        return Ok(());
     };
     match policy {
-        VrrImmediatePolicy::Always => true,
-        VrrImmediatePolicy::Never => false,
-        VrrImmediatePolicy::AboveCeiling => {
-            cadence().is_some_and(|interval| !interval.is_zero() && interval < shortest)
-        }
+        VrrImmediatePolicy::Always => Ok(()),
+        VrrImmediatePolicy::Never => Err("vrr_never"),
+        VrrImmediatePolicy::AboveCeiling => match cadence() {
+            None | Some(Duration::ZERO) => Err("cadence_unknown"),
+            Some(interval) if interval >= shortest => Err("below_or_at_ceiling"),
+            Some(_) => Ok(()),
+        },
     }
 }
 
@@ -71,28 +73,34 @@ impl Immediate {
         self.last.as_ref().is_some_and(|(surface, generation)| {
             surface.is_alive()
                 && buffer_generation(surface) != *generation
-                && permitted(surface, grid, policy, now, force)
+                && permitted(surface, grid, policy, now, force).is_ok()
         })
     }
 
     /// Consume each applied buffer update once, even on a skipped or failed draw.
     pub(super) fn observe(
         &mut self,
-        source: Option<&WlSurface>,
+        source: Result<&WlSurface, &'static str>,
         grid: Grid,
         policy: VrrImmediatePolicy,
         now: MonoTime,
         force: impl FnOnce(&WlSurface) -> bool,
-    ) -> Option<AsyncFlipRequest> {
+    ) -> Result<AsyncFlipRequest, &'static str> {
         let previous = self.last.take();
         let surface = source?;
         let generation = buffer_generation(surface);
         self.last = Some((surface.clone(), generation));
-        let (old, before) = previous?;
-        (surface == &old && generation != before && permitted(surface, grid, policy, now, force))
-            .then(|| AsyncFlipRequest {
-                owner: Id::from_wayland_resource(surface),
-            })
+        let (old, before) = previous.ok_or("first_buffer")?;
+        if surface != &old {
+            return Err("source_changed");
+        }
+        if generation == before {
+            return Err("no_new_buffer");
+        }
+        permitted(surface, grid, policy, now, force)?;
+        Ok(AsyncFlipRequest {
+            owner: Id::from_wayland_resource(surface),
+        })
     }
 }
 
@@ -102,9 +110,16 @@ fn permitted(
     policy: VrrImmediatePolicy,
     now: MonoTime,
     force: impl FnOnce(&WlSurface) -> bool,
-) -> bool {
-    ((wants_async(surface) && buffer_wants_async(surface)) || force(surface))
-        && allows(grid, policy, || producer_interval(surface, now))
+) -> Result<(), &'static str> {
+    let hint = wants_async(surface);
+    if !(hint && buffer_wants_async(surface) || force(surface)) {
+        return Err(if hint {
+            "buffer_not_permitted"
+        } else {
+            "no_async_hint"
+        });
+    }
+    allows(grid, policy, || producer_interval(surface, now))
 }
 
 #[cfg(test)]
@@ -166,7 +181,7 @@ mod tests {
                 t = t.checked_add(pattern[n % 2]).unwrap();
                 rate.committed(t);
                 assert_eq!(
-                    allows(grid, AboveCeiling, || rate.producer_interval(t)),
+                    allows(grid, AboveCeiling, || rate.producer_interval(t)).is_ok(),
                     eligible && n >= 2,
                     "sample {n} of {pattern:?}"
                 );
@@ -186,18 +201,25 @@ mod tests {
             shortest,
         };
         for policy in [AboveCeiling, Always, Never] {
-            assert!(allows(fixed, policy, || unreachable!()));
+            assert_eq!(allows(fixed, policy, || unreachable!()), Ok(()));
         }
-        assert!(allows(variable, Always, || unreachable!()));
-        assert!(!allows(variable, Never, || unreachable!()));
-        for interval in [
-            None,
-            Some(Duration::ZERO),
-            Some(shortest),
-            Some(shortest * 2),
-        ] {
-            assert!(!allows(variable, AboveCeiling, || interval));
+        assert_eq!(allows(variable, Always, || unreachable!()), Ok(()));
+        assert_eq!(allows(variable, Never, || unreachable!()), Err("vrr_never"));
+        for interval in [None, Some(Duration::ZERO)] {
+            assert_eq!(
+                allows(variable, AboveCeiling, || interval),
+                Err("cadence_unknown")
+            );
         }
-        assert!(allows(variable, AboveCeiling, || Some(shortest / 2)));
+        for interval in [shortest, shortest * 2] {
+            assert_eq!(
+                allows(variable, AboveCeiling, || Some(interval)),
+                Err("below_or_at_ceiling")
+            );
+        }
+        assert_eq!(
+            allows(variable, AboveCeiling, || Some(shortest / 2)),
+            Ok(())
+        );
     }
 }

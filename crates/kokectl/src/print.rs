@@ -3066,6 +3066,14 @@ mod timing_tests {
         }
         assert!(!text.to_lowercase().contains("photon"), "{text}");
         payload["outputs"][0]["async_submission"] = json!({
+            "frame": 42, "armed_async": false, "requested_async": false,
+            "async_flip": false, "reason": "no_async_hint", "requested": 10, "accepted": 9
+        });
+        let text = reply(&Request::DebugVrr, payload.clone()).unwrap();
+        assert!(text.contains(
+            "last_non_repeat: frame=42 armed_async=false requested_async=false async_flip=false reason=no_async_hint\n"
+        ));
+        payload["outputs"][0]["async_submission"] = json!({
             "frame": 43, "armed_async": true, "requested_async": false,
             "async_flip": false, "reason": "unsupported_modifier", "requested": 10, "accepted": 9
         });

@@ -6,14 +6,130 @@ use rustix::io::Errno;
 use smithay::backend::renderer::element::{Element as _, Id, Kind};
 use smithay::utils::Rectangle;
 
-use super::{BLUE, H, OnPlanes, Rig, W};
+use super::{BLUE, H, OnPlanes, Rig, ScanoutDepth, W};
 use crate::output::drm::AsyncFlipRequest;
 use crate::output::vrr::VrrTry;
 use crate::output::{
     OutputPresenter as _, PlaneFlags, PresentError, PresentOutcome, PrimaryOutcome,
 };
-use crate::testkit::fake_scanout::{CommitFailure, FakePlanes};
+use crate::testkit::fake_scanout::{CommitFailure, DrawFailure, FakePlanes};
+use crate::testkit::log_capture::capture;
 use crate::testkit::scanout_elements::PlaneElement;
+
+#[test]
+fn a_decline_replaces_an_arm_and_reports_its_reason_for_one_frame() {
+    let mut rig = Rig::warm();
+    rig.chain().set_async_capable(true);
+    let totals = rig.presenter.async_totals();
+    rig.part.recolor();
+    rig.presenter.arm_async_next(AsyncFlipRequest {
+        owner: rig.part.id.clone(),
+    });
+    rig.presenter.decide_async_next(Err("no_new_buffer"));
+    rig.presenter
+        .resolve_async_owner(|_| panic!("no owner to map"));
+    let (_, log) = capture(|| rig.present().unwrap());
+    let frame = rig.flip();
+    assert_eq!(rig.presenter.last_queued(), Some(frame));
+    assert_eq!(frame.async_reason, "no_new_buffer");
+    assert_eq!(
+        log.lines("queued")[0].field("async_reason"),
+        Some(frame.async_reason)
+    );
+    assert!(!frame.armed_async && !frame.requested_async && !frame.async_flip);
+    assert_eq!(rig.presenter.async_totals(), totals);
+
+    rig.part.recolor();
+    rig.present().unwrap();
+    assert_eq!(rig.flip().async_reason, "not_armed");
+}
+
+#[test]
+fn a_new_authorization_replaces_a_decline_and_maps_the_owner() {
+    let mut rig = Rig::warm();
+    rig.chain().set_async_capable(true);
+    rig.part.recolor();
+    rig.presenter.decide_async_next(Err("source_baseline"));
+    rig.presenter
+        .decide_async_next(Ok(AsyncFlipRequest { owner: Id::new() }));
+    rig.presenter
+        .resolve_async_owner(|_| Some(rig.part.id.clone()));
+    rig.present().unwrap();
+    let frame = rig.flip();
+    assert!(frame.armed_async && frame.requested_async && frame.async_flip);
+    assert_eq!(frame.async_reason, "accepted");
+}
+
+#[test]
+fn a_skip_or_pending_flip_consumes_the_decline() {
+    let mut rig = Rig::warm();
+    let last = rig.presenter.last_queued();
+    rig.presenter.decide_async_next(Err("no_new_buffer"));
+    assert_eq!(rig.present().unwrap(), PresentOutcome::Skipped);
+    assert_eq!(rig.presenter.last_queued(), last);
+    rig.part.recolor();
+    rig.present().unwrap();
+    rig.presenter.decide_async_next(Err("no_new_buffer"));
+    assert!(matches!(rig.present(), Err(PresentError::Kms(_))));
+    assert_eq!(rig.flip().async_reason, "not_armed");
+
+    rig.part.recolor();
+    rig.present().unwrap();
+    assert_eq!(rig.flip().async_reason, "not_armed");
+}
+
+#[test]
+fn a_draw_or_queue_error_consumes_the_decline() {
+    let mut rig = Rig::warm();
+    rig.part.recolor();
+    rig.chain().fail_next_draw(DrawFailure::Exhausted);
+    rig.presenter.decide_async_next(Err("no_new_buffer"));
+    assert!(matches!(
+        rig.present(),
+        Err(PresentError::SwapchainExhausted)
+    ));
+    rig.present().unwrap();
+    assert_eq!(rig.flip().async_reason, "not_armed");
+
+    let last = rig.presenter.last_queued();
+    rig.part.recolor();
+    rig.chain().fail_next_queue(CommitFailure::Errno(Errno::IO));
+    rig.presenter.decide_async_next(Err("no_new_buffer"));
+    assert!(matches!(rig.present(), Err(PresentError::Kms(_))));
+    assert_eq!(rig.presenter.last_queued(), last);
+    rig.present().unwrap();
+    assert_eq!(rig.flip().async_reason, "not_armed");
+}
+
+#[test]
+fn disarming_or_resetting_the_baseline_clears_either_decision() {
+    let resets: [fn(&mut Rig); 4] = [
+        |rig| rig.presenter.disarm_async_next(),
+        |rig| rig.presenter.composite_next(),
+        |rig| rig.presenter.resume().unwrap(),
+        |rig| rig.presenter.set_format(ScanoutDepth::Bits10).unwrap(),
+    ];
+    for reset in resets {
+        for armed in [false, true] {
+            let mut rig = Rig::warm();
+            rig.chain().set_async_capable(true);
+            let decision = if armed {
+                Ok(AsyncFlipRequest {
+                    owner: rig.part.id.clone(),
+                })
+            } else {
+                Err("no_new_buffer")
+            };
+            rig.presenter.decide_async_next(decision);
+            reset(&mut rig);
+            rig.part.recolor();
+            rig.present().unwrap();
+            let frame = rig.flip();
+            assert_eq!(frame.async_reason, "not_armed");
+            assert!(!frame.armed_async && !frame.requested_async && !frame.async_flip);
+        }
+    }
+}
 
 #[test]
 fn async_totals_count_only_successfully_queued_non_repeat_frames() {
@@ -380,6 +496,7 @@ fn forced_composition_rejects_async() {
     assert!(matches!(rig.present(), Ok(PresentOutcome::Queued(..))));
     let queued = rig.presenter.last_queued().expect("queued");
     assert!(queued.armed_async);
+    assert_eq!(queued.async_reason, "forced_composite");
     assert!(!queued.requested_async);
     assert_eq!(rig.presenter.async_totals().requested, 0);
     assert!(!queued.async_flip);

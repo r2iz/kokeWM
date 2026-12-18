@@ -132,7 +132,7 @@ fn only_a_new_eligible_buffer_bypasses_the_vrr_limiter() {
             if i < 8
                 && let Some(source) = &mut source
             {
-                source.observe(Some(&surface), clock.grid(), policy, at, |_| false);
+                let _ = source.observe(Ok(&surface), clock.grid(), policy, at, |_| false);
             }
         }
         let now = s(1.067);
@@ -148,8 +148,8 @@ fn only_a_new_eligible_buffer_bypasses_the_vrr_limiter() {
         if let Some(source) = &mut source {
             assert_eq!(
                 source
-                    .observe(Some(&surface), clock.grid(), policy, now, |_| false)
-                    .is_some(),
+                    .observe(Ok(&surface), clock.grid(), policy, now, |_| false)
+                    .is_ok(),
                 bypass
             );
             assert!(!source.due(clock.grid(), policy, now, |_| false));

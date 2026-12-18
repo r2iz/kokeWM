@@ -207,6 +207,7 @@ fn the_front_most_fullscreen_window_is_the_primary_candidate() {
             .wl_surface()
             .clone();
         assert_eq!(facts.primary, Some(root), "{fourcc}");
+        assert_eq!(facts.primary_block, None, "{fourcc}");
         assert_eq!(facts.frame.overlay_candidates, []);
     }
 
@@ -221,6 +222,75 @@ fn the_front_most_fullscreen_window_is_the_primary_candidate() {
     );
     assert_eq!(facts.frame.primary_candidate, None, "not fullscreen");
     assert_eq!(facts.primary, None);
+    assert_eq!(facts.primary_block, Some("no_fullscreen"));
+}
+
+#[test]
+fn a_fullscreen_buffers_placement_explains_why_it_cannot_cover_the_output() {
+    let mut fixture = fixture();
+    let mut client = fixture.connect().expect("a client");
+    map_dmabuf(&mut fixture, &mut client, Fourcc::Xrgb8888, true);
+    let mut scene = scene(&mut fixture);
+    for (x, reason) in [
+        (f64::NAN, "invalid_origin"),
+        (64.0, "no_visible_buffer"),
+        (1.0, "geometry"),
+    ] {
+        scene.windows[0].loc = Point::new(x, 0.0);
+        let facts =
+            scene.primary_scanout_facts(&window_frame(), CursorFacts::Hidden, &scanout_eligibility);
+        assert_eq!(facts.primary, None, "{x}");
+        assert_eq!(facts.frame.primary_candidate, None, "{x}");
+        assert_eq!(facts.primary_block, Some(reason), "{x}");
+    }
+}
+
+#[test]
+fn a_lock_without_a_surface_reports_the_missing_surface() {
+    use super::{SceneCover, SceneLock};
+    use smithay::backend::renderer::Color32F;
+    use smithay::backend::renderer::element::Id;
+
+    let scene = SceneSnapshot {
+        lock: Some(SceneLock {
+            surface: None,
+            cover: SceneCover {
+                id: Id::new(),
+                color: Color32F::new(0.0, 0.0, 0.0, 1.0),
+            },
+        }),
+        ..SceneSnapshot::default()
+    };
+    let facts =
+        scene.primary_scanout_facts(&window_frame(), CursorFacts::Hidden, &scanout_eligibility);
+    assert_eq!(facts.primary, None);
+    assert_eq!(facts.primary_block, Some("missing_surface"));
+}
+
+#[test]
+fn a_fullscreen_windows_popup_blocks_the_primary_candidate() {
+    use crate::testkit::client::{PopupParent, PopupSpec, ShmContents};
+
+    let mut fixture = fixture();
+    let mut client = fixture.connect().expect("a client");
+    let top = map_dmabuf(&mut fixture, &mut client, Fourcc::Xrgb8888, true);
+    let popup = client
+        .create_popup(PopupParent::Toplevel(top), PopupSpec::at((1, 1), (64, 48)))
+        .expect("a popup");
+    client.commit_popup(popup).expect("the initial commit");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    client
+        .ack_popup_and_attach(popup, ShmContents::Pattern)
+        .expect("mapped");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+
+    let facts = scene(&mut fixture).primary_scanout_facts(
+        &window_frame(),
+        CursorFacts::Hidden,
+        &scanout_eligibility,
+    );
+    assert_eq!(facts.primary, None);
+    assert_eq!(facts.primary_block, Some("popup"));
 }
 
 #[test]
@@ -251,6 +321,7 @@ fn a_rounded_client_tree_is_excluded_from_both_scanout_planes() {
     scene.windows[0].decoration = Some(SceneDecoration { ui });
     let rounded = facts(&scene);
     assert!(rounded.primary.is_none());
+    assert_eq!(rounded.primary_block, Some("rounded_corners"));
     assert!(rounded.overlays.is_empty());
 }
 
@@ -464,12 +535,9 @@ fn backdrops_and_warps_are_frame_facts() {
         .frame;
     assert!(!plain.framebuffer_effect && !plain.post_pass);
     assert_eq!(plain.cursor, cursor);
-    assert!(
-        backdrop
-            .scanout_facts(&window_frame(), cursor, &|_| false, &scanout_eligibility)
-            .frame
-            .framebuffer_effect
-    );
+    let covered = backdrop.scanout_facts(&window_frame(), cursor, &|_| false, &scanout_eligibility);
+    assert!(covered.frame.framebuffer_effect);
+    assert_eq!(covered.primary_block, Some("obscured"));
     assert!(
         !ended
             .scanout_facts(&window_frame(), cursor, &|_| false, &scanout_eligibility)
@@ -697,6 +765,7 @@ fn a_faded_surface_is_no_plane_candidate() {
         &scanout_eligibility,
     );
     assert_eq!(facts.primary, None, "it covers nothing");
+    assert_eq!(facts.primary_block, Some("nonopaque"));
     assert_eq!(facts.frame.overlay_candidates, [], "no overlay either");
     fade(&mut fixture, &mut client, u32::MAX);
     let whole = scene(&mut fixture);
@@ -707,4 +776,5 @@ fn a_faded_surface_is_no_plane_candidate() {
         &scanout_eligibility,
     );
     assert!(facts.primary.is_some(), "whole again, it is the candidate");
+    assert_eq!(facts.primary_block, None);
 }

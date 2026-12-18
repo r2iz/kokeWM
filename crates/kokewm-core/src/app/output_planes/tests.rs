@@ -485,8 +485,8 @@ impl Rig {
             &self.frame,
             now(),
         );
-        if let Some(policy) = self.immediate.as_mut()
-            && let Some(request) = policy.observe(
+        if let Some(policy) = self.immediate.as_mut() {
+            let decision = policy.observe(
                 self.planes.fullscreen_source(self.fixture.output_id()),
                 koke_timing::Grid::Fixed {
                     shown: None,
@@ -495,9 +495,8 @@ impl Rig {
                 crate::config::VrrImmediatePolicy::Never,
                 now(),
                 |surface| self.fixture.state().forces_tearing(surface),
-            )
-        {
-            self.render.presenter_mut().arm_async_next(request);
+            );
+            self.render.presenter_mut().decide_async_next(decision);
         }
         let presented = match self.render.present(&mut self.renderer, &scene, flags) {
             Ok(presented) => presented,
@@ -807,10 +806,11 @@ fn effects_layers_and_the_lock_keep_the_window_off_the_planes() {
     rig.planes
         .wish(&facts, &OutputColor::Sdr, &mut animated, &rig.frame, now());
     assert_eq!(animated.scanout, None, "an effect");
-    assert!(
+    assert_eq!(
         rig.planes
             .fullscreen_source(rig.fixture.output_id())
-            .is_none()
+            .unwrap_err(),
+        "window_effect"
     );
 
     let mut locked = rig.scene();
@@ -837,10 +837,11 @@ fn effects_layers_and_the_lock_keep_the_window_off_the_planes() {
         &rig.frame,
         now(),
     );
-    assert!(
+    assert_eq!(
         rig.planes
             .fullscreen_source(rig.fixture.output_id())
-            .is_none()
+            .unwrap_err(),
+        "session_locked"
     );
     assert_eq!(locked.scanout, None, "the lock hides the window");
 
@@ -1060,12 +1061,24 @@ fn a_candidate_that_does_not_cover_the_output_opaquely_is_not_offered() {
     rig.show(Fourcc::Argb8888, (W, H));
     let (flags, frame, planes, _) = rig.frame(Capture::None).expect("a frame");
     assert!(!flags.primary, "alpha without an opaque region: {flags:?}");
+    assert_eq!(
+        rig.planes
+            .fullscreen_source(rig.fixture.output_id())
+            .unwrap_err(),
+        "nonopaque"
+    );
     assert_eq!(planes.primary, PrimaryOutcome::Composited);
     rig.flip(frame);
 
     rig.show(Fourcc::Xrgb8888, (W / 2, H));
     let mut scene = rig.scene();
     assert!(!rig.wish(&mut scene).primary, "half the output");
+    assert_eq!(
+        rig.planes
+            .fullscreen_source(rig.fixture.output_id())
+            .unwrap_err(),
+        "geometry"
+    );
 
     rig.client
         .set_opaque_region(rig.toplevel, [0, 0, W, H], &[])
@@ -2766,9 +2779,7 @@ fn force_tearing_uses_the_covering_windows_app_id_and_still_requires_a_fresh_buf
         let force = |s: &_| rig.fixture.state().forces_tearing(s);
         assert_eq!(policy.due(grid, mode, now(), force), expected);
         assert_eq!(
-            policy
-                .observe(Some(source), grid, mode, now(), force)
-                .is_some(),
+            policy.observe(Ok(source), grid, mode, now(), force).is_ok(),
             expected
         );
     };
@@ -2808,6 +2819,33 @@ fn force_tearing_uses_the_covering_windows_app_id_and_still_requires_a_fresh_buf
 }
 
 #[test]
+fn unarmed_reason_follows_the_submitted_surface_and_override() {
+    let mut rig = Rig::new();
+    rig.immediate = Some(Default::default());
+    rig.render
+        .presenter_mut()
+        .chain_mut()
+        .set_async_capable(true);
+    rig.client.set_app_id(rig.toplevel, "osu!").unwrap();
+    let check = |rig: &mut Rig, expected: &str| {
+        rig.commit();
+        let (_, id, _, _) = rig.frame(Capture::None).unwrap();
+        let queued = rig.render.presenter().last_queued().unwrap();
+        assert_eq!(queued.async_reason, expected);
+        assert_eq!(queued.armed_async, expected == "accepted");
+        rig.flip(id);
+    };
+    check(&mut rig, "first_buffer");
+    check(&mut rig, "no_async_hint");
+    rig.fixture
+        .state_mut()
+        .use_config(crate::config::parse("[vrr]\nforce_tearing_for = [\"osu!\"]").unwrap());
+    check(&mut rig, "accepted");
+    rig.fixture.state_mut().use_config(Default::default());
+    check(&mut rig, "no_async_hint");
+}
+
+#[test]
 fn immediate_tracks_the_covering_surfaces_own_hint_and_new_buffers() {
     use crate::app::immediate::Immediate;
     use crate::config::VrrImmediatePolicy;
@@ -2830,32 +2868,53 @@ fn immediate_tracks_the_covering_surfaces_own_hint_and_new_buffers() {
         )
     };
 
-    assert_eq!(observe(&mut rig, &mut policy), None);
+    assert_eq!(observe(&mut rig, &mut policy), Err("first_buffer"));
     rig.commit();
-    assert_eq!(observe(&mut rig, &mut policy), None);
-    assert!(
+    assert_eq!(observe(&mut rig, &mut policy), Err("no_async_hint"));
+    assert_eq!(
         rig.planes
             .fullscreen_source(crate::input::OutputId(u32::MAX))
-            .is_none()
+            .unwrap_err(),
+        "wrong_output"
     );
     rig.commit();
     rig.client.request_async(rig.toplevel);
     rig.client.commit(rig.toplevel).unwrap();
     rig.settle();
     assert!(!policy.due(fixed, VrrImmediatePolicy::Never, now(), |_| false));
-    assert_eq!(observe(&mut rig, &mut policy), None, "hint only");
+    assert_eq!(
+        observe(&mut rig, &mut policy),
+        Err("buffer_not_permitted"),
+        "hint only"
+    );
     rig.commit();
     assert!(policy.due(fixed, VrrImmediatePolicy::Never, now(), |_| false));
     assert_eq!(observe(&mut rig, &mut policy).unwrap().owner, rig.root());
-    assert_eq!(observe(&mut rig, &mut policy), None, "same content");
+    assert_eq!(
+        observe(&mut rig, &mut policy),
+        Err("no_new_buffer"),
+        "same content"
+    );
     let child = rig.subsurface((0, 0), Fourcc::Xrgb8888, (W, H));
-    assert_eq!(observe(&mut rig, &mut policy), None, "owner changed");
+    assert_eq!(
+        observe(&mut rig, &mut policy),
+        Err("source_changed"),
+        "owner changed"
+    );
     rig.commit();
-    assert_eq!(observe(&mut rig, &mut policy), None, "root is hidden");
+    assert_eq!(
+        observe(&mut rig, &mut policy),
+        Err("no_new_buffer"),
+        "root is hidden"
+    );
     let buffer = rig.dmabuf_of(Fourcc::Xrgb8888, (W, H));
     rig.client.attach_subsurface_buffer(child, buffer).unwrap();
     rig.settle();
-    assert_eq!(observe(&mut rig, &mut policy), None, "no inherited hint");
+    assert_eq!(
+        observe(&mut rig, &mut policy),
+        Err("no_async_hint"),
+        "no inherited hint"
+    );
     rig.client.request_async(child);
     let buffer = rig.dmabuf_of(Fourcc::Xrgb8888, (W, H));
     rig.client.attach_subsurface_buffer(child, buffer).unwrap();
@@ -2866,13 +2925,19 @@ fn immediate_tracks_the_covering_surfaces_own_hint_and_new_buffers() {
         Id::from_wayland_resource(&subsurfaces_of(&rig)[0])
     );
     assert_eq!(
-        policy.observe(None, fixed, VrrImmediatePolicy::Always, now(), |_| false),
-        None
+        policy.observe(
+            Err("no_fullscreen"),
+            fixed,
+            VrrImmediatePolicy::Always,
+            now(),
+            |_| false
+        ),
+        Err("no_fullscreen")
     );
     rig.commit();
     assert_eq!(
         observe(&mut rig, &mut policy),
-        None,
+        Err("first_buffer"),
         "re-entering fullscreen"
     );
 }
@@ -2899,7 +2964,7 @@ fn immediate_and_fallback_both_retire_the_previous_buffer_once() {
     rig.client.request_async(rig.toplevel);
     rig.commit();
     let (_, first, _, _) = rig.frame(Capture::None).unwrap();
-    assert!(request(&rig, &mut policy).is_none());
+    assert_eq!(request(&rig, &mut policy), Err("first_buffer"));
     rig.flip(first);
     let mut fallback = false;
     for accepted in [true, false, false, true, true] {

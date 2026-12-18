@@ -97,8 +97,8 @@ mod tests {
             assert_eq!(immediate.due(grid, Never, now, |_| false), expected);
             assert_eq!(
                 immediate
-                    .observe(Some(&source), grid, Never, now, |_| false)
-                    .is_some(),
+                    .observe(Ok(&source), grid, Never, now, |_| false)
+                    .is_ok(),
                 expected
             );
         };
