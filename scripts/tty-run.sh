@@ -503,8 +503,8 @@ readonly PROBE_KILL_AFTER=10
 # Run by sh -c: writes its pid, which the exec keeps, to the file $0, then runs the command.
 # shellcheck disable=SC2016
 readonly WRITE_PID_AND_EXEC='echo "$$" >"$0" && exec "$@"'
-# sun_path is 108 bytes with its NUL; the runtime directory holds the bus, the kokewm-N
-# socket and kokewm's IPC socket, kokewm-kokewm-N.sock (N < 32).
+# sun_path is 108 bytes with its NUL; the runtime directory holds the bus, the wayland-N
+# socket and kokewm's IPC socket, kokewm-wayland-N.sock (1 <= N <= 32).
 readonly MAX_RUNTIME_DIR_LEN=84
 # After the run, the display state is snapshotted every STATE_SETTLE_STEP s until it is
 # back as before the run, for STATE_SETTLE_LIMIT s at most.

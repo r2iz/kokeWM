@@ -30,9 +30,35 @@ use crate::app::ipc::IpcServer;
 /// How long accepting clients pauses after it failed (e.g. out of fds), instead of spinning
 /// on the still-readable socket.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
-/// Socket names tried when none is given: `kokewm-0` to `kokewm-31`.
-const AUTO_SOCKET_PREFIX: &str = "kokewm";
-const AUTO_SOCKETS: usize = 32;
+/// As in Smithay, leave wayland-0 to clients' implicit fallback.
+fn bind_auto_display() -> Result<ListeningSocket, BindError> {
+    let runtime = std::env::var_os(koke_ipc::address::RUNTIME_DIR_ENV)
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or(BindError::RuntimeDirNotSet)?;
+    for n in 1..=32 {
+        let name = format!("wayland-{n}");
+        let path = runtime.join(&name);
+        // wayland-server can truncate a pre-existing lock file and unlink an
+        // unlocked socket. Neither belongs to us in a shared runtime directory.
+        if occupied(&path)? || occupied(&path.with_extension("lock"))? {
+            continue;
+        }
+        match ListeningSocket::bind(&name) {
+            Err(BindError::AlreadyInUse) => continue,
+            result => return result,
+        }
+    }
+    Err(BindError::AlreadyInUse)
+}
+
+fn occupied(path: &Path) -> Result<bool, BindError> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(BindError::Io(e)),
+    }
+}
 
 /// The Wayland display's listening socket and the IPC socket of its name, listening in one
 /// loop.
@@ -53,7 +79,7 @@ struct Accepting {
 }
 
 impl ClientSockets {
-    /// Listens on `name` (in `XDG_RUNTIME_DIR`), or on the first free `kokewm-N`, giving
+    /// Listens on `name` (in `XDG_RUNTIME_DIR`), or on the first free `wayland-N`, giving
     /// `admit` each client that connects, [`super::clients::ACCEPTS_PER_WAKE`] (32) at most a
     /// wake (the next wake admits the next ones); a failed accept pauses accepting for
     /// [`ACCEPT_BACKOFF`]. Then listens on the IPC socket of that name, whose requests
@@ -66,7 +92,7 @@ impl ClientSockets {
     ) -> Result<Self, LaunchError> {
         let socket = match name {
             Some(name) => ListeningSocket::bind(name),
-            None => ListeningSocket::bind_auto(AUTO_SOCKET_PREFIX, 0..AUTO_SOCKETS),
+            None => bind_auto_display(),
         }
         .map_err(bind_error)?;
         let name = socket
@@ -206,10 +232,11 @@ mod tests {
 
     fn listen(
         handle: &calloop::LoopHandle<'static, Undispatched>,
+        name: Option<&str>,
     ) -> Result<ClientSockets, crate::app::entry::LaunchError> {
         ClientSockets::listen(
             handle,
-            Some(NAME),
+            name,
             |_: &mut Undispatched, _| unreachable!("the loop is never dispatched"),
             |_: &mut Undispatched, _: Request| -> Response {
                 unreachable!("the loop is never dispatched")
@@ -221,6 +248,65 @@ mod tests {
     fn runtime_dir() -> PathBuf {
         assert!(alone_now(), "only a test run alone has its own directories");
         PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").expect("the test's runtime directory"))
+    }
+
+    #[test]
+    fn automatic_displays_use_free_wayland_names_and_matching_ipc_sockets() {
+        let (_dir, vars) = own_dirs();
+        let vars: Vec<(&str, &OsStr)> = vars.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
+        run_alone_with(
+            module_path!(),
+            "automatic_displays_use_free_wayland_names_and_matching_ipc_sockets",
+            &vars,
+            || {
+                let run = runtime_dir();
+                let event_loop = EventLoop::try_new().expect("an event loop");
+                let handle = event_loop.handle();
+                let first = listen(&handle, None).unwrap();
+                assert_eq!(first.name(), "wayland-1");
+                let second = listen(&handle, None).unwrap();
+                assert_eq!(second.name(), "wayland-2");
+                assert_eq!(second.ipc_path(), run.join("kokewm-wayland-2.sock"));
+                for name in ["wayland-1", "wayland-2", "kokewm-wayland-2.sock"] {
+                    std::os::unix::net::UnixStream::connect(run.join(name)).unwrap();
+                }
+                second.close(&handle);
+                first.close(&handle);
+                let custom = listen(&handle, Some("kokewm-0")).unwrap();
+                assert_eq!(custom.name(), "kokewm-0");
+                custom.close(&handle);
+            },
+        );
+    }
+
+    #[test]
+    fn automatic_displays_leave_existing_paths_without_wayland_locks_alone() {
+        let (_dir, vars) = own_dirs();
+        let vars: Vec<(&str, &OsStr)> = vars.iter().map(|(k, v)| (*k, v.as_os_str())).collect();
+        run_alone_with(
+            module_path!(),
+            "automatic_displays_leave_existing_paths_without_wayland_locks_alone",
+            &vars,
+            || {
+                let run = runtime_dir();
+                let host = std::os::unix::net::UnixListener::bind(run.join("wayland-1")).unwrap();
+                std::fs::write(run.join("wayland-2.lock"), b"reserved").unwrap();
+                let event_loop = EventLoop::try_new().expect("an event loop");
+                let handle = event_loop.handle();
+                let sockets = listen(&handle, None).unwrap();
+                assert_eq!(sockets.name(), "wayland-3");
+                sockets.close(&handle);
+                assert_eq!(
+                    std::fs::read(run.join("wayland-2.lock")).unwrap(),
+                    b"reserved"
+                );
+                host.set_nonblocking(true).unwrap();
+                let _client =
+                    std::os::unix::net::UnixStream::connect(run.join("wayland-1")).unwrap();
+                host.accept()
+                    .expect("the original socket is still reachable");
+            },
+        );
     }
 
     /// W11#1 (J-12162): the Wayland socket listens and the IPC socket of its name cannot (a
@@ -256,7 +342,7 @@ mod tests {
                 )
                 .expect("the signal source");
 
-                let failed = listen(&handle);
+                let failed = listen(&handle, Some(NAME));
 
                 let e = failed.expect_err("the IPC socket cannot listen over a file");
                 assert!(blocking.exists(), "the premise: the file stays ({e})");
@@ -347,7 +433,7 @@ mod tests {
                 let event_loop: EventLoop<'static, Undispatched> =
                     EventLoop::try_new().expect("an event loop");
                 let handle = event_loop.handle();
-                let sockets = listen(&handle).expect("both sockets listen");
+                let sockets = listen(&handle, Some(NAME)).expect("both sockets listen");
                 sockets.pause_accepting(&handle);
 
                 sockets.close(&handle);
