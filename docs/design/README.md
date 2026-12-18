@@ -3,14 +3,17 @@
 
 ## 画面出力とキャプチャ
 
-設定ファイルと動作条件は利用ガイドの [VRR と HDR の設定](../daily-use.md#vrr-と-hdr-の設定) を参照。
+設定方法と動作条件は利用ガイドの [VRR と HDR の設定](../daily-use.md#vrr-と-hdr-の設定) を参照。
 
-- [全画面表示に合わせた HDR の自動切替](automatic-hdr.md) と [合成出力のブルーノイズディザリング](blue-noise-output.md)
+- [全画面表示に合わせた HDR の自動切替](automatic-hdr.md)
+- [合成後の出力に適用するブルーノイズディザリング](blue-noise-output.md)
 - [10 ビット SDR・HDR10 の直接スキャンアウトと HDR ハードウェアカーソル](deep-scanout.md)
-- [PipeWire の HDR モニター共有と SDR への切り替え](pipewire-hdr-capture.md)
-- [フレーム遅延と提示間隔](frame-latency.md) — VRR の適用状態と計測値の読み方。
-- [Wayland の tearing-control](tearing-control.md)、[全画面表示と VRR での非同期フリップの判定](tty-immediate-vrr.md)、[Atomic KMS への提出と再試行](atomic-async-page-flip.md)
-- [VRR の FPS 上限、低 FPS 時の反復と明滅対策](vrr-pacing.md) — 出力別の設定と `kokectl debug vrr` の診断項目。
+- [PipeWire での HDR モニター共有と SDR への切り替え](pipewire-hdr-capture.md)
+- [フレームの遅延と表示間隔](frame-latency.md) — VRR の適用状態と計測値の読み方
+- [Wayland の tearing-control](tearing-control.md)
+- [全画面表示で非同期フリップを使う条件と VRR の関係](tty-immediate-vrr.md)
+- [Atomic KMS へのフリップ要求と再試行](atomic-async-page-flip.md)
+- [VRR の FPS 上限、低 FPS 時のフレーム反復、ちらつき対策](vrr-pacing.md) — 出力ごとの設定と `kokectl debug vrr` の診断項目
 
 ## 検討中の変更
 
