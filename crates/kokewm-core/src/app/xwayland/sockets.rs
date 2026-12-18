@@ -210,9 +210,19 @@ struct KnownFile {
     path: PathBuf,
     dev: u64,
     ino: u64,
+    // Keep the inode from being reused after unlink. The listener pins its own socket.
+    _lock: Option<File>,
 }
 
 impl KnownFile {
+    fn lock(path: &Path, file: File) -> io::Result<Self> {
+        let meta = file.metadata()?;
+        Ok(Self {
+            _lock: Some(file),
+            ..Self::of(path, &meta)
+        })
+    }
+
     /// The file now at `path`.
     fn at(path: &Path) -> io::Result<Self> {
         Ok(Self::of(path, &fs::symlink_metadata(path)?))
@@ -224,6 +234,7 @@ impl KnownFile {
             path: path.to_owned(),
             dev: meta.dev(),
             ino: meta.ino(),
+            _lock: None,
         }
     }
 
@@ -303,25 +314,26 @@ fn create_lock(path: &Path) -> io::Result<KnownFile> {
         .open(path)?;
     let pid = std::process::id();
     let written = file.write_all(format!("{pid:>10}\n").as_bytes());
-    let created = written.and_then(|()| KnownFile::at(path));
-    if created.is_err() {
-        drop(file);
-        let _ = fs::remove_file(path);
+    let created = KnownFile::lock(path, file)?;
+    if let Err(error) = written {
+        created.remove();
+        return Err(error);
     }
-    created
+    Ok(created)
 }
 
 /// The lock file `path`, known by the fd it was read through, if it names a process that
 /// does not exist.
 fn stale_lock(path: &Path) -> Option<KnownFile> {
     let mut file = File::open(path).ok()?;
-    let meta = file.metadata().ok()?;
     let mut text = [0; LOCK_LEN];
     file.read_exact(&mut text).ok()?;
     let pid = std::str::from_utf8(&text).ok()?.trim().parse().ok()?;
     let pid = rustix::process::Pid::from_raw(pid)?;
-    (rustix::process::test_kill_process(pid) == Err(Errno::SRCH))
-        .then(|| KnownFile::of(path, &meta))
+    if rustix::process::test_kill_process(pid) != Err(Errno::SRCH) {
+        return None;
+    }
+    KnownFile::lock(path, file).ok()
 }
 
 /// Listens on the socket file `path`. A socket file nothing listens on (`connect()` is

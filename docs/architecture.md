@@ -45,6 +45,8 @@ Desktop portal ─── D-Bus ───────┤
 
 専用の接続を持つサービスを再起動するときは、プロセスの終了と接続の切断を両方確認する。古い接続が残っていると、再起動した IME などが二重起動と判定されることがある。再起動の条件と待ち時間は [`app::supervisor`](../crates/kokewm-core/src/app/supervisor.rs) で管理する。
 
+X11 のディスプレイ番号を確保するときは、[ソケットの管理処理](../crates/kokewm-core/src/app/xwayland/sockets.rs) が作成したロックファイルや、終了したプロセスのロックファイルを削除の判定まで開いたままにする。同じパスに作り直されたファイルに元の inode 番号が再利用されるのを防ぎ、削除前にデバイス番号と inode 番号を照合する。
+
 ## crate と責務
 
 [`kokewm-core`](../crates/kokewm-core/src/lib.rs) が Smithay と各ライブラリを統合する。アプリケーション固有の設定やバックエンドの選択は [`app`](../crates/kokewm-core/src/app/mod.rs) に集約する。
