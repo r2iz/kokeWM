@@ -169,7 +169,8 @@ const TEST_TRAMPOLINE_ARGS: &str = "KOKEWM_TEST_TRAMPOLINE_ARGS";
 /// `tests::test_trampoline` (kokeWM's trampoline, [`exec_with_open_files`]) on its arguments.
 /// It writes them to a file in `dir` (named by [`TEST_TRAMPOLINE_ARGS`], which the started
 /// program inherits), after the number of the fd where it keeps its standard output (63, or
-/// 62 if that is the status's) while the test binary's report goes to /dev/null.
+/// 62 if that is the status's) while the test binary's report goes to /dev/null. The
+/// two-digit redirection needs Bash: dash treats the digits as another argument.
 #[cfg(test)]
 pub(crate) fn record_test_trampoline(dir: &Path, soft: u64) {
     use std::os::unix::fs::PermissionsExt as _;
@@ -178,7 +179,7 @@ pub(crate) fn record_test_trampoline(dir: &Path, soft: u64) {
     std::fs::write(
         &script,
         format!(
-            "#!/bin/sh\n\
+            "#!/bin/bash\n\
              args='{dir}/trampoline-args.'$$\n\
              kept=63\n\
              [ \"$3\" = 63 ] && kept=62\n\

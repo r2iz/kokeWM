@@ -100,7 +100,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends \
-            libvulkan-dev pipewire-bin dbus-daemon patch zsh fakeroot desktop-file-utils
+            libvulkan-dev pipewire-bin dbus-daemon dbus-tests patch zsh fakeroot desktop-file-utils
 
       - name: Setup pinned CI tools
         uses: ./.github/actions/setup-ci-tools

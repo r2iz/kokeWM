@@ -167,8 +167,14 @@ fn a_stopped_checker_holds_up_no_call_and_answers_only_the_connection_that_decla
     let (a, b, c, d, e) = (shader(31), shader(32), shader(33), shader(34), shader(35));
 
     // The first connection: two children stop on A and B, C waits in the queue.
+    let start = MonotonicClock.now();
     for sent in [&a, &b, &c] {
         prompt("a declaration", || declare(&mut hosted, sent.clone()));
+    }
+    // Checking begins when queued, before the children have necessarily run kill -STOP.
+    while stopped_children().len() < 2 {
+        assert!(since(start) < DEADLINE, "both checking children stopped");
+        std::thread::sleep(Duration::from_millis(5));
     }
     for sent in [&a, &b, &c] {
         let known = hosted.fixture.state().policy_shaders().state(&key_of(sent));
