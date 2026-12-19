@@ -68,7 +68,7 @@ impl<R: Renderer> std::fmt::Debug for PlaneElement<R> {
 
 impl<R: Renderer> PlaneElement<R> {
     /// `texture`'s `src` (its contents turned by `src_transform`) drawn as `effect` says.
-    /// `None` if the plane is not drawn: it does not project, shows its back, or is empty.
+    /// `None` if the plane does not project or is empty.
     pub(crate) fn new(
         id: Id,
         commit: CommitCounter,

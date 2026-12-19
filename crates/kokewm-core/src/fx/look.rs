@@ -2,8 +2,9 @@
 //! The look of one window on one output's frame ([`VisualState`]), and the values a
 //! transition moves through ([`Look`]).
 
+use crate::wm::turn::{Tilt, WindowTurn};
 use koke_anim::{VectorSpace, WobblyMesh};
-use koke_geom::{Affine2, GlobalLogical, Point, Rect, Size};
+use koke_geom::{Affine2, GlobalLogical, Homography, Point, Rect, Size};
 
 use super::declared::LookChannel;
 use super::transition::{EffectKind, EffectParams, TransitionSpec};
@@ -39,6 +40,7 @@ pub(crate) struct VisualState {
     /// How far the frame is turned about the middle of `drawn`, in radians, clockwise on the
     /// screen (wrot's: m4-plan E16); in (−π, π].
     pub(crate) rotation: f64,
+    pub(crate) tilt: Tilt,
     /// The user's shader a declared effect draws the window with, while it does (m7-plan
     /// 4.7); `None`: the built-in draws.
     pub(crate) shader: Option<ShaderLook>,
@@ -105,6 +107,7 @@ impl VisualState {
             squeeze: None,
             crossfade: None,
             rotation: 0.0,
+            tilt: Tilt::default(),
             shader: None,
         }
     }
@@ -118,14 +121,32 @@ impl VisualState {
             && self.squeeze.is_none()
             && self.crossfade.is_none()
             && self.rotation == 0.0
+            && self.tilt.is_flat()
             && self.shader.is_none()
     }
 
     /// Where the frame is drawn, as a map of the plane from where it rests: scaled about its
     /// middle to `drawn`'s size, moved to `drawn`'s middle, and turned by `rotation` about
-    /// it. Everything fx draws of the window goes under it, its mesh and squeeze too: each
-    /// effect is a coordinate of its own (J-1207).
+    /// it. Meshes use this affine placement alone.
     pub(crate) fn placement(&self) -> Affine2<GlobalLogical> {
+        self.placed(self.rotation)
+    }
+
+    /// The plane shared by the client, decoration and damage bounds.
+    pub(crate) fn projection(&self) -> Homography<GlobalLogical, GlobalLogical> {
+        if self.tilt.is_flat() {
+            return self.placement().homography();
+        }
+        let turn = WindowTurn {
+            rotation: self.rotation,
+            tilt: self.tilt,
+        };
+        self.placed(0.0)
+            .homography()
+            .then(&turn.projection(self.drawn))
+    }
+
+    fn placed(&self, rotation: f64) -> Affine2<GlobalLogical> {
         let middle = |r: Rect<f64, GlobalLogical>| {
             Point::<f64, GlobalLogical>::new(r.left() + r.width() / 2.0, r.top() + r.height() / 2.0)
         };
@@ -138,7 +159,7 @@ impl VisualState {
         )
         .about(from)
         .then(&Affine2::translation(to.x() - from.x(), to.y() - from.y()))
-        .then(&Affine2::rotation(self.rotation).about(to))
+        .then(&Affine2::rotation(rotation).about(to))
     }
 }
 
@@ -263,6 +284,7 @@ impl Look {
             squeeze,
             crossfade: None,
             rotation: 0.0,
+            tilt: Tilt::default(),
             shader: None,
         }
     }

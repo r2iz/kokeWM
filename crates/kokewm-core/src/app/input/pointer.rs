@@ -18,9 +18,10 @@ use koke_geom::{GlobalLogical, OutputLogical, Point};
 use koke_time::Clock;
 use smithay::backend::input::{Axis, AxisSource as SmithayAxisSource, ButtonState, InputTime};
 use smithay::input::pointer::{
-    AxisFrame as SmithayAxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent,
-    GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent, GestureSwipeBeginEvent,
-    GestureSwipeEndEvent, GestureSwipeUpdateEvent, MotionEvent, RelativeMotionEvent,
+    AxisFrame as SmithayAxisFrame, ButtonEvent, ClickGrab, GestureHoldBeginEvent,
+    GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
+    GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, MotionEvent,
+    RelativeMotionEvent,
 };
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -32,6 +33,7 @@ use crate::app::decoration::part_cursor;
 use crate::app::focus::{FocusTarget, Hit};
 use crate::app::policy::bridge::Effect;
 use crate::app::ui::pointer::HitPoint;
+use crate::app::windows::root_surface;
 use crate::decor::Part;
 use crate::elements::scene::SceneLayer;
 use crate::geom_bridge::global_point_f64_to_smithay;
@@ -207,9 +209,20 @@ fn dispatch_motion(
     hit: Option<Hit<WlSurface>>,
 ) -> Option<WindowId> {
     let under = hit.clone().and_then(window_of);
-    let focus = hit.as_ref().and_then(|hit| {
-        hit.pointer_focus()
-            .map(|(surface, origin)| (surface.clone(), global_point_f64_to_smithay(origin)))
+    let held = state.turned_click_target(hit.as_ref());
+    if held.is_some() {
+        state.mark_pointer_stale();
+    }
+    let target = held.as_ref().or(hit.as_ref());
+    let turned = state.turned_motion_origin(target, at);
+    state.input.turned_origin = turned;
+    let focus = target.and_then(|hit| {
+        hit.pointer_focus().map(|(surface, origin)| {
+            (
+                surface.clone(),
+                global_point_f64_to_smithay(turned.unwrap_or(origin)),
+            )
+        })
     });
     state.input.pointer_given = focus.as_ref().map(|(surface, _)| surface.clone());
     state.input.decoration_given = decoration_given(state, hit.as_ref(), at);
@@ -445,6 +458,7 @@ pub(super) fn left(state: &mut State) {
         time,
     };
     state.input.pointer_given = None;
+    state.input.turned_origin = None;
     pointer.motion(state, None, &event);
     pointer.frame(state);
     state.decoration_pointer_moved(None);
@@ -518,6 +532,79 @@ pub(super) fn window_of(hit: Hit<WlSurface>) -> Option<WindowId> {
 }
 
 impl State {
+    // Smithay subtracts the supplied origin from the global pointer position.
+    // Keep that position intact while delivering the inverse-turned local point.
+    fn turned_motion_origin(
+        &self,
+        hit: Option<&Hit<WlSurface>>,
+        at: Point<f64, GlobalLogical>,
+    ) -> Option<Point<f64, GlobalLogical>> {
+        let Hit::Surface {
+            target: FocusTarget::Window(id),
+            surface,
+            origin,
+        } = hit?
+        else {
+            return None;
+        };
+        let plane = self.window_projection(*id)?;
+        if self.windows.get(*id)?.window().toplevel()?.wl_surface() != &root_surface(surface) {
+            return None;
+        }
+        let point = plane.inverse().and_then(|inverse| inverse.map(at).ok());
+        // A click grab can cross the vanishing line. Keep its last local point
+        // until it returns to the plane and fits in Wayland's signed 24.8 range.
+        let Some(point) = point.filter(|p| {
+            (p.x() - origin.x()).abs() < 8_388_608.0 && (p.y() - origin.y()).abs() < 8_388_608.0
+        }) else {
+            let previous = self.input.turned_origin?;
+            let from = self.pointer_location();
+            return Some(Point::new(
+                previous.x() + (at.x() - from.x()),
+                previous.y() + (at.y() - from.y()),
+            ));
+        };
+        Some(Point::new(
+            origin.x() + (at.x() - point.x()),
+            origin.y() + (at.y() - point.y()),
+        ))
+    }
+
+    // ClickGrab only updates its origin when motion names the pressed surface.
+    // Keep updating that origin even after the pointer has crossed another surface.
+    fn turned_click_target(&self, hit: Option<&Hit<WlSurface>>) -> Option<Hit<WlSurface>> {
+        self.input.turned_origin?;
+        if self.input.buttons.is_empty() {
+            return None;
+        }
+        let surface = self
+            .seat
+            .pointer
+            .with_grab(|_, grab| {
+                if !grab.is::<ClickGrab<State>>() {
+                    return None;
+                }
+                grab.start_data()
+                    .focus
+                    .as_ref()
+                    .map(|(surface, _)| surface.clone())
+            })
+            .flatten()?;
+        if hit
+            .and_then(Hit::pointer_focus)
+            .is_some_and(|(under, _)| *under == surface)
+            || !surface.is_alive()
+        {
+            return None;
+        }
+        let (root, origin) = self.surface_frame(&surface)?;
+        Some(Hit::Surface {
+            target: FocusTarget::Window(self.window_of(&root)?),
+            surface,
+            origin,
+        })
+    }
+
     /// Warp the seat without device activity or relative motion. The batch's final
     /// refresh reports a scene change, so focus-follows-mouse can wait for real motion.
     pub(in crate::app) fn warp_cursor(&mut self, target: Point<f64, GlobalLogical>) {
@@ -609,10 +696,19 @@ impl State {
                 .current_focus()
                 .is_some_and(|surface| surface.is_alive());
         self.input.pointer_stale = grabbed;
-        if !self.input.pointer_inside || grabbed || self.interactive.is_active() {
+        if !self.input.pointer_inside || self.interactive.is_active() {
             return;
         }
         let at = self.pointer_location();
+        if grabbed {
+            // A reset can change the pressed surface's coordinates before release.
+            if let Some(pressed) = self.turned_click_target(None)
+                && self.turned_motion_origin(Some(&pressed), at) != self.input.turned_origin
+            {
+                move_to(self, at, micros(self.clock.now()));
+            }
+            return;
+        }
         let hit = self.hit(at);
         let under = hit
             .as_ref()
@@ -623,7 +719,7 @@ impl State {
         } else {
             self.seat.pointer.current_focus()
         };
-        if on != under {
+        if on != under || self.input.turned_origin != self.turned_motion_origin(hit.as_ref(), at) {
             let window = move_to(self, at, micros(self.clock.now()));
             self.hover_looked(window);
             return;

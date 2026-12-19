@@ -251,6 +251,7 @@ impl State {
             start,
             pointer,
             size_limits(&toplevel, self.shown_insets(&window)),
+            self.fx.window_turn(id),
         );
         self.interactive.drag = Some(Dragging {
             window: id,
@@ -321,7 +322,7 @@ impl State {
                 let rect = self.windows.rect(id)?;
                 Some(Interaction::Resize(ResizeEdges::nearest_corner(
                     rect,
-                    self.pointer_location(),
+                    self.window_input_point(id, self.pointer_location())?,
                 )))
             }
             _ => None,
@@ -537,6 +538,25 @@ impl State {
             .is_some_and(|d| d.window == id && d.drag.interaction() != Interaction::Move)
     }
 
+    /// Keep the active resize and its pending commits on the same axes after a reset.
+    pub(super) fn straighten_resize(&mut self) {
+        let Some(dragging) = &mut self.interactive.drag else {
+            return;
+        };
+        let id = dragging.window;
+        if let Some(frame) = self.windows.rect(id)
+            && let Some(drag) =
+                dragging
+                    .drag
+                    .reoriented_resize(frame, dragging.pointer, self.fx.window_turn(id))
+        {
+            dragging.drag = drag;
+            if let Some(anchor) = self.interactive.anchors.get_mut(&id) {
+                anchor.drag = drag;
+            }
+        }
+    }
+
     /// Places window `id`, which a resize may still place, as its client took the size of
     /// its latest commit (whose acked configure is `acked`).
     pub(super) fn anchor_resized(&mut self, id: WindowId, acked: Option<Serial>) {
@@ -603,7 +623,9 @@ impl State {
             }
             Stage::Leaving(_) | Stage::Restoring(_) => return,
         }
-        let rect = drag.rect_at(at);
+        let Some(rect) = drag.rect_at(at) else {
+            return;
+        };
         match drag.interaction() {
             Interaction::Move => {
                 let output_before = self.windows.output_of(window);

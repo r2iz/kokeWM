@@ -1256,6 +1256,7 @@ impl State {
         at: koke_geom::Point<f64, koke_geom::GlobalLogical>,
     ) -> Option<UiPoint> {
         let frame = self.windows.shown_at(id)?;
+        let at = self.window_input_point(id, at)?;
         Some(UiPoint::new(at.x() - frame.x(), at.y() - frame.y()))
     }
 

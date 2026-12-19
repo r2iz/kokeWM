@@ -2650,7 +2650,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plane_that_shows_its_back_or_does_not_project_draws_nothing() {
+    fn a_plane_draws_on_both_sides_but_must_project() {
         use koke_geom::{Affine2, Homography};
         let s = space(Transform::Normal);
         let whole = Rectangle::from_size((100, 60).into());
@@ -2670,7 +2670,13 @@ mod tests {
             .about(koke_geom::Point::new(30.0, 25.0))
             .homography();
         let behind = Homography::from_rows([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-0.05, 0.0, 1.0]]);
-        for transform in [mirrored, behind] {
+        let back = effect(mirrored);
+        assert_eq!(back.reach(), Some(phys(9, 9, 42, 32)));
+        assert!(
+            !s.plane(source(), &back, whole, &[whole], TextureFilters::default())
+                .is_empty()
+        );
+        for transform in [Affine2::scaling(0.0, 1.0).homography(), behind] {
             let e = effect(transform);
             assert_eq!(e.reach(), None);
             let ops = s.plane(source(), &e, whole, &[whole], TextureFilters::default());
