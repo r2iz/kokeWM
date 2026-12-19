@@ -62,9 +62,9 @@
 ## window while the keys' modifier is held, the others dimmed; let go, it takes the focus),
 ## "switcher" and "switcher-backward" (likewise, the output's windows small on a row, the
 ## hidden ones too; they come before the policy's Alt+Tab), "expo" (the output's groups
-## side by side: arrows, 1-9, Return or a click choose one), "wrot-reset" and
-## "wrot-reset-one" (every window, or the focused one, straight again after Ctrl+Super and
-## the right button turned it), "annotate-clear" (the output under the pointer shows no
+## side by side: arrows, 1-9, Return or a click choose one), "wrot-reset-one" (reset rotation
+## and tilt on the focused window), "wrot-reset" (reset both on all windows),
+## "annotate-clear" (the output under the pointer shows no
 ## line Alt+Super and the left button drew), "fisheye-toggle" (a fisheye lens about the
 ## pointer, on or off), or "none" to remove the default of its keys) or a table
 ## of one of spawn (a command's arguments, not a shell line), vt (a VT to switch to) and
@@ -86,9 +86,10 @@
 ##   "Alt+Shift+Tab" = "switcher-backward"
 ##   "Alt+Escape" = "fast-switcher"
 ##   "Alt+Shift+Escape" = "fast-switcher-backward"
-##   "Ctrl+Super+R" = "wrot-reset"
+##   "Ctrl+Super+R" = "wrot-reset-one"
 ##   "Alt+Super+C" = "annotate-clear"
 ##   "Ctrl+Super+F" = "fisheye-toggle"
+## Right-drag with Ctrl+Super to rotate a window or Shift+Super to tilt it.
 ## Super and the wheel zoom the output under the pointer (see [effects.zoom]); Alt+Ctrl and
 ## the left button open the cube (see [effects.cube]).
 ## The policy (policy/ beside this file) declares the window management's own bindings.

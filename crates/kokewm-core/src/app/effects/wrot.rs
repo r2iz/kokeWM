@@ -4,9 +4,8 @@
 //! Shift+Super and the right button tilt it by the pointer's horizontal and vertical travel.
 //! The press chooses the mode for the whole drag.
 //!
-//! Ctrl+Super+R clears both rotations for every window. `"wrot-reset-one"` clears both for
-//! the focused window and has no default keys (J-1167). Pointer hits follow both turns
-//! (ADR-027 decision 5).
+//! Ctrl+Super+R (`"wrot-reset-one"`) clears both rotations for the focused window.
+//! `"wrot-reset"` clears them for every window. Pointer hits follow both turns (ADR-027 decision 5).
 
 use koke_geom::{GlobalLogical, Point, Rect};
 
@@ -104,7 +103,7 @@ impl State {
                 let delta =
                     delta.unwrap_or_else(|| Point::new(at.x() - from.x(), at.y() - from.y()));
                 let yaw = delta.x() * TILT_DEGREES_PER_PIXEL;
-                let pitch = delta.y() * TILT_DEGREES_PER_PIXEL;
+                let pitch = -delta.y() * TILT_DEGREES_PER_PIXEL;
                 let tilt = before.rotated(yaw.to_radians(), pitch.to_radians());
                 if tilt == before {
                     return true;
@@ -420,7 +419,7 @@ mod l2_tests {
         fixture.key(KEY_LEFTSHIFT, true);
         fixture.button(BTN_RIGHT, true);
         fixture.pointer_at(200.0, 150.0);
-        let first = Tilt::default().rotated(20f64.to_radians(), (-10f64).to_radians());
+        let first = Tilt::default().rotated(20f64.to_radians(), 10f64.to_radians());
         assert_eq!(
             tilt(&mut fixture, id),
             first,
@@ -431,7 +430,7 @@ mod l2_tests {
         fixture.pointer_by(25.0, 10.0);
         fixture.button(BTN_RIGHT, false);
         fixture.pointer_at(260.0, 150.0);
-        let expected = first.rotated(10f64.to_radians(), 4f64.to_radians());
+        let expected = first.rotated(10f64.to_radians(), (-4f64).to_radians());
         assert_eq!(tilt(&mut fixture, id), expected);
         assert_eq!(rotation(&mut fixture, id), 0.0);
         let output = fixture.output_id();
@@ -460,6 +459,35 @@ mod l2_tests {
         assert_eq!(scene_rotation(&mut fixture), None);
         fixture.key(KEY_LEFTCTRL, false);
         fixture.key(KEY_LEFTMETA, false);
+    }
+
+    #[test]
+    fn dragging_up_tilts_the_top_edge_away_without_taking_focus() {
+        let mut fixture = Fixture::new().unwrap();
+        let mut client = fixture.connect().unwrap();
+        let behind = window_at_100(&mut fixture, &mut client);
+        let focused = window_at_100(&mut fixture, &mut client);
+        fixture.state_mut().apply_effect(Effect::Wm(WmOp::Place(
+            focused,
+            rect(400.0, 100.0, 200.0, 100.0),
+        )));
+
+        fixture.pointer_at(200.0, 175.0);
+        fixture.key(KEY_LEFTMETA, true);
+        fixture.key(KEY_LEFTSHIFT, true);
+        fixture.button(BTN_RIGHT, true);
+        fixture.pointer_by(0.0, -50.0);
+        fixture.button(BTN_RIGHT, false);
+        fixture.key(KEY_LEFTSHIFT, false);
+        fixture.key(KEY_LEFTMETA, false);
+
+        assert_eq!(fixture.state().windows().focus(), Some(focused));
+        let frame = fixture.state().windows().rect(behind).unwrap();
+        let turn = fixture.state_mut().fx_mut().window_turn(behind);
+        let plane = turn.projection(frame);
+        let top_right = plane.map(Point::new(300.0, 100.0)).unwrap();
+        let bottom_right = plane.map(Point::new(300.0, 200.0)).unwrap();
+        assert!(top_right.x() < 300.0 && bottom_right.x() > 300.0);
     }
 
     #[test]
@@ -572,17 +600,18 @@ mod l2_tests {
         fixture.key(KEY_LEFTCTRL, false);
     }
 
-    /// m4-plan E16: `"wrot-reset-one"` straightens the focused window only. By default
-    /// Super+R is the launcher's (Mod+R with Mod as Super) and straightens nothing; bound to
-    /// it (with Mod as Alt), it straightens (J-1167).
     #[test]
-    fn wrots_reset_one_straightens_the_focused_window() {
-        for (mod_key, straightens) in [(ModKey::Alt, true), (ModKey::Super, false)] {
+    fn rotation_reset_shortcuts_respect_focus_and_explicit_bindings() {
+        for (mod_key, custom) in [(ModKey::Super, false), (ModKey::Alt, true)] {
             let dir = tempfile::tempdir().expect("a directory");
-            if straightens {
+            if custom {
                 std::fs::write(
                     dir.path().join("config.toml"),
-                    "[bindings]\nmod = \"alt\"\n\"Super+R\" = \"wrot-reset-one\"\n",
+                    r#"[bindings]
+mod = "alt"
+"Super+R" = "wrot-reset-one"
+"Ctrl+Super+R" = "wrot-reset"
+"#,
                 )
                 .expect("a configuration");
             }
@@ -601,16 +630,27 @@ mod l2_tests {
                 fixture.state_mut().fx_mut().set_tilt(id, tilted);
             }
 
-            fixture.key(KEY_LEFTMETA, true);
-            fixture.key(KEY_R, true);
-            fixture.key(KEY_R, false);
-            fixture.key(KEY_LEFTMETA, false);
-            let expected = if straightens { 0.0 } else { 1.0 };
+            fixture.key_combo(&[KEY_LEFTMETA, KEY_R]);
+            let expected = if custom { 0.0 } else { 1.0 };
             assert_eq!(rotation(&mut fixture, focused), expected, "{mod_key:?}");
             assert_eq!(rotation(&mut fixture, behind), 1.0, "{mod_key:?}");
-            let expected = if straightens { Tilt::default() } else { tilted };
+            let expected = if custom { Tilt::default() } else { tilted };
             assert_eq!(tilt(&mut fixture, focused), expected, "{mod_key:?}");
             assert_eq!(tilt(&mut fixture, behind), tilted, "{mod_key:?}");
+
+            fixture.state_mut().fx_mut().set_rotation(focused, 1.0);
+            fixture.state_mut().fx_mut().set_tilt(focused, tilted);
+            fixture.key_combo(&[KEY_LEFTCTRL, KEY_LEFTMETA, KEY_R]);
+            assert_eq!(rotation(&mut fixture, focused), 0.0);
+            assert_eq!(tilt(&mut fixture, focused), Tilt::default());
+            assert_eq!(
+                rotation(&mut fixture, behind),
+                if custom { 0.0 } else { 1.0 }
+            );
+            assert_eq!(
+                tilt(&mut fixture, behind),
+                if custom { Tilt::default() } else { tilted }
+            );
         }
     }
 }
