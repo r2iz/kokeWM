@@ -13,7 +13,7 @@
 use std::fmt;
 use std::marker::PhantomData;
 
-use glam::{DAffine2, DMat3, DMat4, DVec2, DVec3};
+use glam::{DAffine2, DMat3, DMat4, DQuat, DVec2, DVec3};
 
 use crate::point::Point;
 use crate::rect::Rect;
@@ -88,6 +88,15 @@ impl<S> Affine2<S> {
     /// A rotation by `radians` about the origin; positive turns `+x` towards `+y` (clockwise
     /// on a screen whose `y` grows downwards).
     pub fn rotation(radians: f64) -> Self {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        // Tiny residuals at right angles can move an edge into the preceding pixel.
+        if radians.abs() == FRAC_PI_2 {
+            let s = radians.signum();
+            return Self::from_rows([[0.0, -s, 0.0], [s, 0.0, 0.0]]);
+        }
+        if radians.abs() == PI {
+            return Self::scaling(-1.0, -1.0);
+        }
         Self::of(DAffine2::from_angle(radians))
     }
 
@@ -331,6 +340,37 @@ impl<S> ProjectedQuad<S> {
     }
 }
 
+/// A finite spatial orientation, initially aligned with the coordinate axes.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Orientation(DQuat);
+
+// Only finite unit quaternions are stored.
+impl Eq for Orientation {}
+
+impl Orientation {
+    /// Rotate about a fixed axis whose vector length gives the angle in radians.
+    /// Zero and non-finite rotations leave the orientation unchanged.
+    pub fn rotated(self, x: f64, y: f64, z: f64) -> Self {
+        let axis = DVec3::new(x, y, z);
+        let angle = axis.length();
+        if !angle.is_finite() || angle == 0.0 {
+            return self;
+        }
+        let q = (DQuat::from_axis_angle(axis / angle, angle) * self.0).normalize();
+        // Whole turns can accumulate rounding error and both signs represent identity.
+        if q.xyz().length_squared() < 1e-24 {
+            Self::default()
+        } else {
+            Self(q)
+        }
+    }
+
+    /// The rotation about the origin, before any translation or perspective.
+    pub fn rotation<S>(self) -> Projective<S, S> {
+        Projective::of(DMat4::from_quat(self.0))
+    }
+}
+
 /// A projective map of space, from space `From` to space `To`: the map of homogeneous
 /// points `(x, y, z, 1)` by a 4×4 matrix. kokeWM draws only planes with it: the window
 /// plane `z = 0` ([`Projective::plane`]), whose image the output shows as `(x, y)` with the
@@ -534,6 +574,20 @@ mod tests {
             [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]]
         );
         assert!(Affine2::<P>::identity().is_identity());
+    }
+
+    #[test]
+    fn quarter_turns_preserve_exact_pixel_edges() {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        for (angle, edge) in [
+            (FRAC_PI_2, pt(0.0, 100.0)),
+            (-FRAC_PI_2, pt(0.0, -100.0)),
+            (PI, pt(-100.0, 0.0)),
+        ] {
+            let turn = Affine2::rotation(angle);
+            assert_eq!(turn.map(pt(100.0, 0.0)), edge);
+            assert_eq!(turn.inverse().unwrap().map(edge), pt(100.0, 0.0));
+        }
     }
 
     #[test]

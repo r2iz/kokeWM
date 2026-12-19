@@ -44,7 +44,7 @@ mod visual;
 
 use std::collections::BTreeSet;
 
-use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, ScaleSelector, Size};
+use koke_geom::{GlobalLogical, Homography, OutputFrame, Point, Rect, ScaleSelector, Size};
 use koke_policy::contract::AnimationTrigger;
 use koke_resource::census::Tracked;
 use koke_time::MonoTime;
@@ -762,31 +762,34 @@ impl State {
         if !self.any_shown_fullscreen() {
             return Vec::new();
         }
-        self.windows
-            .shown()
-            .filter(|&(id, record, frame)| {
-                self.drawn_at(id, &record.window, frame)
-                    .iter()
-                    .any(|r| r.intersects(area))
-            })
-            .take_while(|&(id, _, _)| self.windows.mode(id) == Some(WindowMode::Fullscreen))
-            .map(|(id, _, _)| id)
-            .collect()
+        self.front_fullscreen_iter(area).collect()
     }
 
     /// Whether any fullscreen window is in front of every other window drawn in `area`.
     pub(super) fn has_front_fullscreen(&self, area: &Rect<f64, GlobalLogical>) -> bool {
-        if !self.any_shown_fullscreen() {
-            return false;
-        }
+        self.any_shown_fullscreen() && self.front_fullscreen_iter(area).next().is_some()
+    }
+
+    /// Pick the output by each window's bounds after its persistent turn, including
+    /// windows that can cover a fullscreen window in the stack.
+    fn front_fullscreen_iter(
+        &self,
+        area: &Rect<f64, GlobalLogical>,
+    ) -> impl Iterator<Item = WindowId> {
         self.windows
             .shown()
-            .find(|&(id, record, frame)| {
-                self.drawn_at(id, &record.window, frame)
-                    .iter()
-                    .any(|r| r.intersects(area))
+            .filter(move |&(id, record, frame)| {
+                let parts = self.drawn_at(id, &record.window, frame);
+                let Some(map) = self.window_projection(id) else {
+                    return parts.iter().any(|r| r.intersects(area));
+                };
+                parts.iter().any(|r| {
+                    map.project(*r)
+                        .is_ok_and(|quad| quad.bounds().intersects(area))
+                })
             })
-            .is_some_and(|(id, _, _)| self.windows.mode(id) == Some(WindowMode::Fullscreen))
+            .take_while(move |&(id, _, _)| self.windows.mode(id) == Some(WindowMode::Fullscreen))
+            .map(|(id, _, _)| id)
     }
 
     /// Fast O(W) check for whether any shown window is currently fullscreen, avoiding
@@ -1022,6 +1025,29 @@ impl State {
             .or_else(|| self.outputs.iter().next().map(|(output, _)| output))
     }
 
+    /// The persistent turn, independent of transient animation.
+    pub(super) fn window_projection(
+        &self,
+        id: WindowId,
+    ) -> Option<Homography<GlobalLogical, GlobalLogical>> {
+        let turn = self.fx.window_turn(id);
+        if turn == Default::default() {
+            return None;
+        }
+        Some(turn.projection(self.windows.rect(id)?))
+    }
+
+    pub(super) fn window_input_point(
+        &self,
+        id: WindowId,
+        at: Point<f64, GlobalLogical>,
+    ) -> Option<Point<f64, GlobalLogical>> {
+        match self.window_projection(id) {
+            None => Some(at),
+            Some(plane) => plane.inverse()?.map(at).ok(),
+        }
+    }
+
     /// The surface of shown window `id` under `at` on the desktop (by the surfaces' input
     /// regions), and where that surface's (0, 0) is.
     pub(super) fn surface_under(
@@ -1032,14 +1058,45 @@ impl State {
         let record = self.windows.get(id)?;
         let geometry = self.geometry_corner(&record.window, self.windows.shown_at(id)?);
         let tree = surface_tree_origin(&record.window, geometry);
-        let surface_types = if self.client_cutout_at(id, &record.window, at) {
-            WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE
-        } else {
-            WindowSurfaceType::ALL
-        };
+        // Popups are drawn above the turned plane, in desktop coordinates.
         let (surface, offset) = record
             .window
-            .surface_under((at.x() - tree.x(), at.y() - tree.y()), surface_types)?;
+            .surface_under(
+                (at.x() - tree.x(), at.y() - tree.y()),
+                WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE,
+            )
+            .or_else(|| {
+                if self.client_cutout_at(id, &record.window, at) {
+                    return None;
+                }
+                let point = self.window_input_point(id, at)?;
+                let local = (point.x() - tree.x(), point.y() - tree.y());
+                if !self.fx.tilt(id).is_flat()
+                    && let Some(plane) = self.window_projection(id)
+                    && let Some(out) = self
+                        .outputs
+                        .lit()
+                        .map(|(_, entry)| &entry.frame)
+                        .find(|out| out.logical_rect().to_f64().contains_point(at))
+                    && !projects(&plane, out, tree, record.window.bbox())
+                    && self.input_clip_at(id, &record.window, at).is_none()
+                {
+                    let window = &record.window;
+                    let color = super::color::planned_colors().window(window);
+                    if !super::window_layers::needs_tilted_client_layer(window, &color) {
+                        let root = window.toplevel()?.wl_surface();
+                        return projected_surface_under(root, local.into(), tree, out, &plane);
+                    }
+                    // A composited layer is cropped to the client before projection.
+                    if !window.geometry().to_f64().contains(local) {
+                        return None;
+                    }
+                }
+                record.window.surface_under(
+                    local,
+                    WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE,
+                )
+            })?;
         let offset = global_point_from_smithay(offset).to_f64();
         Some((
             surface,
@@ -1207,6 +1264,70 @@ fn surface_tree_origin(
 ) -> Point<f64, GlobalLogical> {
     let geometry = global_point_from_smithay(window.geometry().loc).to_f64();
     Point::new(loc.x() - geometry.x(), loc.y() - geometry.y())
+}
+
+fn projects(
+    plane: &Homography<GlobalLogical, GlobalLogical>,
+    out: &OutputFrame,
+    tree: Point<f64, GlobalLogical>,
+    bounds: Rectangle<i32, Logical>,
+) -> bool {
+    use crate::geom_bridge::{point_from_smithay, point_to_smithay, render_scale_to_smithay};
+
+    // Smithay snaps both edges relative to the same physical tree origin.
+    let Ok(base) = out.snap(tree) else {
+        return false;
+    };
+    let scale = render_scale_to_smithay(out.scale());
+    let start = point_to_smithay(base).to_f64() + bounds.loc.to_f64().to_physical(scale);
+    let end = start + bounds.size.to_f64().to_physical(scale).to_point();
+    let a = out.physical_to_global(point_from_smithay(start.to_i32_round()));
+    let b = out.physical_to_global(point_from_smithay(end.to_i32_round()));
+    Rect::from_edges(a.x(), a.y(), b.x(), b.y()).is_ok_and(|rect| plane.project(rect).is_ok())
+}
+
+/// If a tree crosses the near plane, the renderer skips individual surfaces whose
+/// corners cannot project. Ask Smithay about the remaining input regions in paint order.
+fn projected_surface_under(
+    root: &WlSurface,
+    point: smithay::utils::Point<f64, Logical>,
+    tree: Point<f64, GlobalLogical>,
+    out: &OutputFrame,
+    plane: &Homography<GlobalLogical, GlobalLogical>,
+) -> Option<(WlSurface, smithay::utils::Point<i32, Logical>)> {
+    use smithay::backend::renderer::utils::RendererSurfaceStateUserData;
+    use smithay::desktop::utils::under_from_surface_tree;
+    use smithay::wayland::compositor::{SurfaceData, TraversalAction, with_surface_tree_downward};
+
+    let view = |states: &SurfaceData| {
+        states
+            .data_map
+            .get::<RendererSurfaceStateUserData>()?
+            .lock()
+            .ok()?
+            .view()
+    };
+    let mut candidates = Vec::new();
+    with_surface_tree_downward(
+        root,
+        smithay::utils::Point::<i32, Logical>::default(),
+        |_, states, &parent| match view(states) {
+            Some(view) => TraversalAction::DoChildren(parent + view.offset),
+            None => TraversalAction::SkipChildren,
+        },
+        |surface, states, &parent| {
+            if let Some(view) = view(states) {
+                let bounds = Rectangle::new(parent + view.offset, view.dst);
+                if bounds.to_f64().contains(point) && projects(plane, out, tree, bounds) {
+                    candidates.push((surface.clone(), parent));
+                }
+            }
+        },
+        |_, _, _| true,
+    );
+    candidates.into_iter().find_map(|(surface, parent)| {
+        under_from_surface_tree(&surface, point, parent, WindowSurfaceType::TOPLEVEL)
+    })
 }
 
 /// The surface at the root of `surface`'s subsurface tree.
@@ -1889,6 +2010,101 @@ mod tests {
 
         assert_eq!(shown_at(&fixture), [Point::new(1280.0, 0.0)]);
         assert_eq!(client.entered_output_names(toplevel), [RIGHT]);
+    }
+
+    #[test]
+    fn an_unprojectable_child_does_not_hide_the_surface_under_it_from_clicks() {
+        let mut fixture = Fixture::two_outputs().unwrap();
+        let mut client = fixture.connect().unwrap();
+        let top = fixture.map_toplevel(&mut client).unwrap();
+        client.set_window_geometry(top, [0, 0, 64, 48]).unwrap();
+        let child = client.create_subsurface(top, (-561, 0)).unwrap();
+        client
+            .attach_subsurface_shm(
+                child,
+                ShmContents::White {
+                    width: 650,
+                    height: 48,
+                },
+            )
+            .unwrap();
+        client.commit(top).unwrap();
+        fixture.roundtrip(&mut client).unwrap();
+        fixture.pointer_at(32.0, 24.0);
+        fixture.roundtrip(&mut client).unwrap();
+        assert_eq!(client.pointer_focus(), Some(child.into()));
+
+        let id = only_window(&fixture);
+        // At scale 1.5 the left edge snaps to -561 1/3, past the near plane at -561.2.
+        let tilt = crate::fx::Tilt::default().rotated((512.0_f64 / 593.2).asin(), 0.0);
+        fixture.state_mut().fx_mut().set_tilt(id, tilt);
+        fixture.click(32.0, 24.0);
+        fixture.roundtrip(&mut client).unwrap();
+        assert_eq!(client.pointer_focus(), Some(top.into()));
+    }
+
+    #[test]
+    fn a_turned_fullscreen_window_takes_input_above_the_next_outputs_panel() {
+        use crate::app::focus::{FocusTarget, Hit};
+        use crate::testkit::client::LayerSpec;
+        use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+
+        let mut fixture = Fixture::two_outputs().unwrap();
+        let right = fixture.output_ids()[1];
+        let area = fixture
+            .state()
+            .output_frame(right)
+            .unwrap()
+            .logical_rect()
+            .to_f64();
+        let mut shell = fixture.connect().unwrap();
+        let panel = shell
+            .create_layer_surface(&LayerSpec::top_panel(Layer::Top, 100).on(RIGHT))
+            .unwrap();
+        fixture.roundtrip(&mut shell).unwrap();
+        shell.ack_layer_and_attach(panel).unwrap();
+        fixture.roundtrip(&mut shell).unwrap();
+        let mut client = fixture.connect().unwrap();
+        let video = fixture.map_toplevel(&mut client).unwrap();
+        client.set_fullscreen_on(video, LEFT).unwrap();
+        fixture.roundtrip(&mut client).unwrap();
+        client
+            .ack_configure_and_attach_shm(
+                video,
+                ShmContents::White {
+                    width: 1280,
+                    height: 800,
+                },
+            )
+            .unwrap();
+        fixture.roundtrip(&mut client).unwrap();
+        let id = only_window(&fixture);
+        let state = fixture.state_mut();
+        let covered = Point::new(1290.0, 90.0);
+        assert!(!state.has_front_fullscreen(&area));
+        assert!(matches!(
+            state.hit(covered),
+            Some(Hit::Surface {
+                target: FocusTarget::Layer(_),
+                ..
+            })
+        ));
+
+        state.fx_mut().set_rotation(id, 0.1);
+        assert_eq!(state.scene_for(right).fullscreen, 1);
+        assert_eq!(state.front_fullscreen(&area), [id]);
+        assert!(state.has_front_fullscreen(&area));
+        assert!(matches!(
+            state.hit(covered),
+            Some(Hit::Surface { target: FocusTarget::Window(w), .. }) if w == id
+        ));
+        assert!(matches!(
+            state.hit(Point::new(1290.0, 10.0)),
+            Some(Hit::Surface {
+                target: FocusTarget::Layer(_),
+                ..
+            })
+        ));
     }
 
     /// A fullscreen window follows the changes of its own output.

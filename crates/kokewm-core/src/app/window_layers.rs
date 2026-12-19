@@ -786,7 +786,8 @@ pub(crate) fn wanted_layers(
                 Some(v) if v.mesh.is_some() || v.squeeze.is_some() => {
                     has_several_surfaces(&w.window) || !root.is_plain()
                 }
-                // On planes the layer stands for the surface tree only while there is no popup
+                Some(v) if !v.tilt.is_flat() => needs_tilted_client_layer(&w.window, &root),
+                // On flat planes the layer stands for the surface tree only while there is no popup
                 // (`elements::scene::effect_window_elements`, J-3037).
                 Some(_) => curved && tree_surfaces(&w.window) > 1 && !has_popups(&w.window),
                 None => curved && has_several_surfaces(&w.window),
@@ -894,7 +895,12 @@ impl Slot {
         let w = self.window(scene)?;
         let window = w.window.clone();
         let radii = w.client_radii();
-        let root = if radii == Radii::SQUARE {
+        let root = if matches!(self, Self::Window(_))
+            && radii == Radii::SQUARE
+            && w.visual.as_ref().is_some_and(|v| !v.tilt.is_flat())
+        {
+            LayerRoot::Client(window)
+        } else if radii == Radii::SQUARE {
             LayerRoot::Window(window)
         } else if !matches!(self, Self::Window(_)) {
             LayerRoot::FaceClient(window)
@@ -962,6 +968,10 @@ fn has_popups(window: &Window) -> bool {
             .next()
             .is_some()
     })
+}
+
+pub(super) fn needs_tilted_client_layer(window: &Window, root: &RootColor) -> bool {
+    root.needs_layer_on_planes(tree_surfaces(window))
 }
 
 /// How many surfaces `window`'s surface tree has (0 without a toplevel).

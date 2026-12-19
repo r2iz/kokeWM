@@ -127,6 +127,8 @@ pub(super) struct InputState {
     /// The surface the pointer was last given (a drag's grab takes it as the drag's target,
     /// and the pointer itself has none then).
     pointer_given: Option<WlSurface>,
+    /// The origin sent for a turned surface, which can change under a still pointer.
+    turned_origin: Option<koke_geom::Point<f64, koke_geom::GlobalLogical>>,
     /// The decoration and part the pointer was last on, and its point in the window's
     /// decoration as the seat hits it (`pointer::refresh_pointer` tells the decorations when
     /// any of them changes under a still pointer, and sets kokeWM's shape again: J-4838,
@@ -156,6 +158,7 @@ impl Default for InputState {
             pointer_inside: false,
             pointer_stale: false,
             pointer_given: None,
+            turned_origin: None,
             decoration_given: None,
             hover: hover::Hover::default(),
         }

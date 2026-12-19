@@ -70,20 +70,39 @@ impl State {
         surface: &WlSurface,
         pos: LocalPoint<f64, Logical>,
     ) -> Option<Point<f64, GlobalLogical>> {
-        let mut root = surface.clone();
-        let mut offset = pos;
-        while let Some(parent) = get_parent(&root) {
-            let view = with_renderer_surface_state(&root, |s| s.view())??;
-            offset += view.offset.to_f64();
-            root = parent;
-        }
-        let origin = self.surface_origin(&root)?;
-        let at = Point::new(origin.x() + offset.x, origin.y() + offset.y);
+        let (root, origin) = self.surface_frame(surface)?;
+        let point = Point::new(origin.x() + pos.x, origin.y() + pos.y);
+        let at = match self
+            .window_of(&root)
+            .and_then(|id| self.window_projection(id))
+        {
+            Some(plane) => plane.map(point).ok()?,
+            None => point,
+        };
         (at != self.pointer_location()
             && self
                 .outputs
                 .iter()
                 .any(|(_, output)| output.frame.logical_rect().to_f64().contains_point(at)))
         .then_some(at)
+    }
+
+    /// The tree root and the surface's origin before the window's turn.
+    pub(super) fn surface_frame(
+        &self,
+        surface: &WlSurface,
+    ) -> Option<(WlSurface, Point<f64, GlobalLogical>)> {
+        let mut root = surface.clone();
+        let mut offset = LocalPoint::<f64, Logical>::default();
+        while let Some(parent) = get_parent(&root) {
+            let view = with_renderer_surface_state(&root, |s| s.view())??;
+            offset += view.offset.to_f64();
+            root = parent;
+        }
+        let origin = self.surface_origin(&root)?;
+        Some((
+            root,
+            Point::new(origin.x() + offset.x, origin.y() + offset.y),
+        ))
     }
 }

@@ -465,6 +465,10 @@ impl State {
         let Some((clip, out)) = self.input_clip_at(id, window, at) else {
             return false;
         };
+        // The screen point selects the output, but its clip is in the unturned frame.
+        let Some(at) = self.window_input_point(id, at) else {
+            return true;
+        };
         let origin = out.origin().to_f64();
         let k = out.scale().as_f64();
         let point =
@@ -515,7 +519,7 @@ impl State {
     /// The clip of shown window `id`'s client tree that input takes at `at`, and the output
     /// there (whose pixels it is in): [`Self::input_clip_on`] that output; `None` for a tree
     /// no clip cuts there.
-    fn input_clip_at(
+    pub(super) fn input_clip_at(
         &self,
         id: WindowId,
         window: &Window,

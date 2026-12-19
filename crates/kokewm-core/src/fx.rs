@@ -60,6 +60,8 @@ use koke_time::MonoTime;
 use koke_timing::{MAX_SIM_ADVANCE, SimAdvance, SimClock};
 use koke_ui::animate::Precision;
 
+pub(crate) use crate::wm::turn::Tilt;
+use crate::wm::turn::WindowTurn;
 pub(crate) use crossfade::CrossfadeId;
 pub(crate) use ghost::{GhostId, GhostPlace};
 pub(crate) use look::{ShaderDrawn, ShaderLook, ShaderSecond, Squeeze, VisualState};
@@ -111,6 +113,7 @@ pub(crate) struct Fx<G = ()> {
     opacity: BTreeMap<WindowId, f64>,
     /// The windows' own rotations other than 0, in radians.
     rotation: BTreeMap<WindowId, f64>,
+    tilt: BTreeMap<WindowId, Tilt>,
     /// The windows an open overview mode draws in place at alphas of their own.
     in_place: Option<InPlace>,
     /// The fades of the surfaces that are no windows.
@@ -533,6 +536,7 @@ impl<G> Fx<G> {
             slides: slide::Slides::default(),
             opacity: BTreeMap::new(),
             rotation: BTreeMap::new(),
+            tilt: BTreeMap::new(),
             in_place: None,
             fades: BTreeMap::new(),
             startup: Startup::Pending(None),
@@ -843,9 +847,35 @@ impl<G> Fx<G> {
         self.rotation.get(&id).copied().unwrap_or(0.0)
     }
 
+    pub(crate) fn tilt(&self, id: WindowId) -> Tilt {
+        self.tilt.get(&id).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn window_turn(&self, id: WindowId) -> WindowTurn {
+        WindowTurn {
+            rotation: self.rotation(id),
+            tilt: self.tilt(id),
+        }
+    }
+
+    pub(crate) fn set_tilt(&mut self, id: WindowId, tilt: Tilt) {
+        if tilt.is_flat() {
+            self.tilt.remove(&id);
+        } else {
+            self.meshes.forget(id);
+            self.tilt.insert(id, tilt);
+        }
+    }
+
+    pub(crate) fn straighten(&mut self, id: WindowId) {
+        self.rotation.remove(&id);
+        self.tilt.remove(&id);
+    }
+
     /// Every window is straight again (wrot's reset).
     pub(crate) fn straighten_all(&mut self) {
         self.rotation.clear();
+        self.tilt.clear();
     }
 
     /// The windows an open overview mode draws in place at alphas of their own, if it does.
@@ -1000,7 +1030,7 @@ impl<G> Fx<G> {
         self.slides.forget(id);
         self.opacity.remove(&id);
         self.crossfades.forget(id);
-        self.rotation.remove(&id);
+        self.straighten(id);
     }
 
     /// Window `id` moves without wobbling: a mesh it still has from the move before (dropped,
@@ -1024,7 +1054,7 @@ impl<G> Fx<G> {
         now: MonoTime,
     ) {
         let now = self.change(now);
-        if !choice.wobbles() {
+        if !choice.wobbles() || !self.tilt(id).is_flat() {
             self.meshes.forget(id);
             return;
         }
@@ -1224,7 +1254,13 @@ impl<G> Fx<G> {
     ) -> Option<Rect<f64, GlobalLogical>> {
         self.meshes.get(id)?;
         let (visual, _) = self.look_with(id, rest, target, false);
-        bounds_under(&visual.placement(), visual.mesh.as_ref()?.bounds())
+        Some(
+            visual
+                .projection()
+                .project(visual.mesh.as_ref()?.bounds())
+                .ok()?
+                .bounds(),
+        )
     }
 
     /// Whether fx holds nothing for window `id` but a static opacity at `at`: no transition
@@ -1238,11 +1274,12 @@ impl<G> Fx<G> {
             && !self.crossfades.holds(id)
             && self.slides.offset(id, at).is_none()
             && !self.rotation.contains_key(&id)
+            && !self.tilt.contains_key(&id)
     }
 
     /// Where window `id`, whose frame rests at `rest`, is drawn at `target`, for an output to
     /// pick the windows it draws: the bounds of `parts` (where its frame, shadow and surfaces
-    /// are at rest) and of its wobbly mesh, under its [`VisualState::placement`] (turned,
+    /// are at rest) and of its wobbly mesh, under its [`VisualState::projection`] (turned,
     /// scaled, on a crossfade's way: J-1222), but not slid with its group: a slide is its
     /// output's view of the group, drawn on that output alone.
     pub(crate) fn drawn_bounds(
@@ -1253,13 +1290,13 @@ impl<G> Fx<G> {
         target: MonoTime,
     ) -> Vec<Rect<f64, GlobalLogical>> {
         let (visual, _) = self.look_with(id, rest, target, false);
-        let placement = visual.placement();
+        let placement = visual.projection();
         let mesh = visual.mesh.as_ref().map(WobblyMesh::bounds);
         parts
             .iter()
             .copied()
             .chain(mesh)
-            .filter_map(|part| bounds_under(&placement, part))
+            .filter_map(|part| placement.project(part).ok().map(|quad| quad.bounds()))
             .collect()
     }
 
@@ -1549,6 +1586,13 @@ impl<G> Fx<G> {
         visual.alpha *= self.opacity(id) * in_place;
         visual.in_place = in_place;
         visual.rotation = turned(visual.rotation, self.rotation(id));
+        visual.tilt = self.tilt(id);
+        // The mesh renderer is affine. Keep the tilted plane intact as it minimizes.
+        if !visual.tilt.is_flat()
+            && let Some(squeeze) = visual.squeeze.take()
+        {
+            visual.drawn = crossfade::between(visual.drawn, squeeze.into, squeeze.t);
+        }
         (visual, moving)
     }
 
@@ -2062,26 +2106,6 @@ fn turned(effect: f64, own: f64) -> f64 {
     }
     let kept = sum - (sum / tau).round() * tau;
     if kept <= -pi { kept + tau } else { kept }
-}
-
-/// The bounds of `rect` under `placement` (the rectangle through its four corners); `None`
-/// if a value is not finite.
-fn bounds_under(
-    placement: &koke_geom::Affine2<GlobalLogical>,
-    rect: Rect<f64, GlobalLogical>,
-) -> Option<Rect<f64, GlobalLogical>> {
-    let corners = [
-        (rect.left(), rect.top()),
-        (rect.right(), rect.top()),
-        (rect.left(), rect.bottom()),
-        (rect.right(), rect.bottom()),
-    ]
-    .map(|(x, y)| placement.map(Point::new(x, y)));
-    let (mut l, mut t, mut r, mut b) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-    for p in corners {
-        (l, t, r, b) = (l.min(p.x()), t.min(p.y()), r.max(p.x()), b.max(p.y()));
-    }
-    Rect::from_edges(l, t, r, b).ok()
 }
 
 /// The mesh `wobbly` draws its window on at `target`, the window's frame resting at `rest`:

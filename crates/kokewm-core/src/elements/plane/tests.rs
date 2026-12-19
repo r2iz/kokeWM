@@ -182,9 +182,8 @@ fn a_planes_geometry_holds_its_projected_corners_and_a_pixel() {
     );
 }
 
-/// G2: a plane that shows its back, or does not project, has no element.
 #[test]
-fn a_plane_that_shows_its_back_has_no_element() {
+fn a_plane_draws_on_both_sides_but_must_project() {
     let h = Harness::new();
     let mirrored = Affine2::scaling(-1.0, 1.0)
         .about(Point::new(40.0, 35.0))
@@ -204,7 +203,8 @@ fn a_plane_that_shows_its_back_has_no_element() {
             },
         )
     };
-    assert!(make(mirrored).is_none());
+    assert!(make(mirrored).is_some());
+    assert!(make(Affine2::scaling(0.0, 1.0).homography()).is_none());
     let behind = Homography::from_rows([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-0.05, 0.0, 1.0]]);
     assert!(make(behind).is_none());
     assert!(make(Homography::identity()).is_some());
