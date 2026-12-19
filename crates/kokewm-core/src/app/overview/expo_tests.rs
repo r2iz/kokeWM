@@ -406,6 +406,38 @@ fn a_digit_chooses_the_groups_cell() {
     assert!(fixture.state().windows().is_shown(c));
 }
 
+#[test]
+fn expo_picks_the_turned_frame_instead_of_its_old_rectangle() {
+    use crate::app::policy::bridge::Effect;
+    use crate::wm::ops::WmOp;
+    use koke_geom::{Point, Rect};
+
+    let (mut fixture, _client, [_, _, c]) = desk();
+    let size = fixture.state().windows().rect(c).unwrap().size();
+    let rest = Rect::new(Point::new(200.0, 200.0), size).unwrap();
+    fixture
+        .state_mut()
+        .apply_effect(Effect::Wm(WmOp::Place(c, rest)));
+    fixture
+        .state_mut()
+        .fx_mut()
+        .set_rotation(c, std::f64::consts::FRAC_PI_2);
+    let start = open(&mut fixture);
+    scene(&mut fixture, after(start, ZOOM));
+    let tile = layout().tile((1, 1));
+    let scale = tile.width() / W;
+    let pick = |x, y| {
+        let at = Point::new(tile.left() + x * scale, tile.top() + y * scale);
+        fixture.state().declared_clicked(at).unwrap().2
+    };
+    let x = rest.left() + rest.width() / 2.0;
+    let y = rest.top() + rest.height() / 2.0;
+    let offset = (rest.width() + rest.height()) / 4.0;
+    assert!(rest.width() > rest.height());
+    assert_eq!(pick(x, y - offset), Some(c));
+    assert_eq!(pick(x - offset, y), None);
+}
+
 /// A click on a window in its tile asks the policy to activate it from the overview
 /// (FloatingPolicy allows it): it takes the focus and its group shows. The pointer over a
 /// tile selects it.

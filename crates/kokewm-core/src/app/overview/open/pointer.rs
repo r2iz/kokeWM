@@ -30,13 +30,13 @@
 //! end on a change of their groups before that (today's rules), so only the window sources
 //! meet it.
 
-use koke_geom::{GlobalLogical, OutputPhysical, Point, Rect, Size};
+use koke_geom::{GlobalLogical, Point, Rect, Size};
 use koke_time::{Clock as _, MonoTime};
 use koke_ui::animate::Precision;
 
 use super::super::declared::mode::{Action, ItemId, On, SendWindow, SnapTo};
 use super::super::declared::rules::{
-    Shows, hover, notches, snap_from, snap_motion, under_pointer, wheel,
+    GroupWindow, Shows, hover, notches, snap_from, snap_motion, under_pointer, wheel,
 };
 use super::super::declared::scene::Hit;
 use super::super::machine::Phase;
@@ -290,18 +290,12 @@ impl State {
         let window = match hit.item {
             Some((_, ItemId::Group(group))) => {
                 let windows = self.group_windows_on(output, group);
-                match under_pointer(&hit, windows.iter().copied()) {
+                match under_pointer(&hit, windows) {
                     Shows::Window(w) => {
-                        (windows.iter()).find(|(id, _)| *id == w).map(|(_, rect)| {
-                            let k = frame.scale().as_f64();
-                            (
-                                w,
-                                (
-                                    (hit.at.x() - rect.left()) / k,
-                                    (hit.at.y() - rect.top()) / k,
-                                ),
-                            )
-                        })
+                        // The lift translates the already turned picture in the group's space.
+                        self.output_point(output, hit.at)
+                            .zip(self.windows.rect(w))
+                            .map(|(at, rect)| (w, (at.x() - rect.left(), at.y() - rect.top())))
                     }
                     Shows::Item => None,
                 }
@@ -358,7 +352,7 @@ impl State {
         &self,
         output: crate::input::OutputId,
         group: crate::wm::groups::GroupId,
-    ) -> Vec<(WindowId, Rect<f64, OutputPhysical>)> {
+    ) -> Vec<GroupWindow<WindowId>> {
         let Some(frame) = self.output_frame(output) else {
             return Vec::new();
         };
@@ -374,7 +368,13 @@ impl State {
                     (r.top() - origin.top()) * scale,
                 );
                 let size = Size::new(r.width() * scale, r.height() * scale).ok()?;
-                Some((id, Rect::new(at, size).ok()?))
+                Some(GroupWindow {
+                    id,
+                    rect: Rect::new(at, size).ok()?,
+                    projection: self
+                        .window_projection(id)
+                        .map(|map| crate::elements::scene::physical_projection(&frame, &map)),
+                })
             })
             .collect()
     }

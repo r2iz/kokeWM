@@ -423,7 +423,7 @@ impl State {
     }
 
     /// Output `output`'s physical point `at` (from its top left) as a global logical point.
-    fn output_point(
+    pub(super) fn output_point(
         &self,
         output: OutputId,
         at: Point<f64, OutputPhysical>,

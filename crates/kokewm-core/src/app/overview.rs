@@ -716,6 +716,11 @@ impl State {
         let element = self.overview_id(id);
         Some(SceneMiniature {
             loc: self.geometry_corner(&window, frame),
+            projection: if self.overview.expo.is_some() {
+                self.window_projection(id)
+            } else {
+                None
+            },
             decoration: self.scene_decoration(id, &window),
             window,
             id: element,

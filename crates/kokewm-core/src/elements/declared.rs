@@ -12,8 +12,8 @@
 //! place, K6) and named in the node's own namespace of the overview's
 //! ([`EffectNamespace::overview`]). The windows in place are fx's (`fx::InPlace`), not the
 //! scene's. A decorated window's thumbnail carries its decoration (its
-//! card's pieces, `app::ui::paint::cards`; judgment-log 142); a face's live windows draw none
-//! (m6-plan U6).
+//! card's pieces, `app::ui::paint::cards`; judgment-log 142). A face uses the same pieces
+//! in a full-resolution window layer.
 //!
 //! A WINDOW node's card drawn large shows its window's own layer (raw, or decorated with its
 //! card's pieces) instead of the half-size thumbnail copied from it (K4', judgment-log
@@ -33,7 +33,7 @@ use super::color::{SceneColor, adapt_key};
 use super::commit::commit_of;
 use super::cube::{Face, face_elements};
 use super::effect::{EffectRenderer, ShapePlace};
-use super::overview::{Pictured, Placed, backdrop_element, picture_plane};
+use super::overview::{Pictured, Placed, backdrop_element, picture_map, picture_plane};
 use super::scene::{
     EffectNamespace, OutputElement, SceneCover, SceneDecoration, SceneElements, SceneSnapshot,
     SceneThumbnail, SceneWindow,
@@ -107,6 +107,8 @@ pub(crate) struct SceneNodeWindow {
     pub(crate) id: Id,
     /// Where the top-left corner of its geometry rests (as [`SceneWindow::loc`]).
     pub(crate) loc: Point<f64, GlobalLogical>,
+    /// The window's desktop turn on the group's path, before the node's map.
+    pub(crate) projection: Option<Homography<GlobalLogical, GlobalLogical>>,
     /// The decoration kokeWM draws around its geometry, if it decorates the window: its
     /// thumbnail shows it (`app::ui::paint::cards`; judgment-log 142).
     pub(crate) decoration: Option<SceneDecoration>,
@@ -261,13 +263,14 @@ where
     // At its alpha in place too (K6, D7: a window a step lifts off or puts back under a still
     // veil changes nothing else).
     let tint = node.tint.map(|channel| channel * w.alpha);
+    let transform = picture_map(out, w.projection.as_ref(), node.map);
     // Where it rests too: cut at the clip, a move may change what it samples alone; and
     // which picture it is (D10 (b)).
     let commit = commit_of(&(
         kind,
         revision,
         rest,
-        node.map,
+        transform,
         node.clip,
         tint,
         adapt.as_ref().map(adapt_key),
@@ -279,9 +282,16 @@ where
         decodes,
     };
     let placed = Placed {
-        transform: node.map,
-        clip: Some(node.clip),
+        transform,
+        clip: w.projection.is_none().then_some(node.clip),
         tint,
     };
-    picture_plane(&pictured, &placed, ns.id(&w.id), commit, out, color).map(OutputElement::Picture)
+    let mut plane = picture_plane(&pictured, &placed, ns.id(&w.id), commit, out, color)?;
+    if w.projection.is_some() {
+        plane.clip_to(ShapePlace {
+            map: node.map,
+            clip: Some(node.clip),
+        });
+    }
+    Some(OutputElement::Picture(plane))
 }

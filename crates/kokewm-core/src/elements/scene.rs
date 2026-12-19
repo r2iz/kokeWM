@@ -573,7 +573,7 @@ pub(crate) struct SceneFace {
     pub(crate) brightness: f32,
     /// The element of its black keeps this id.
     pub(crate) fill: Id,
-    /// Front to back, as they rest ([`SceneWindow::visual`] is `None`).
+    /// Front to back, with their persistent turns but no transient animations.
     pub(crate) windows: Vec<SceneWindow>,
 }
 
@@ -726,6 +726,7 @@ impl SceneOverview {
 #[derive(Debug, Clone)]
 pub(crate) struct SceneMiniature {
     pub(crate) window: Window,
+    pub(crate) projection: Option<Homography<GlobalLogical, GlobalLogical>>,
     /// Names its thumbnail's element across frames (in the overview's namespace `part`).
     pub(crate) id: Id,
     /// The overview's namespace its elements are named in: a window the mode shows more
@@ -2993,17 +2994,25 @@ fn effect_map(out: &OutputFrame, visual: &VisualState) -> Affine2<OutputPhysical
 }
 
 /// The window's plane, including its tilt, in the output's physical pixels.
-fn plane_map(
+pub(super) fn plane_map(
     out: &OutputFrame,
     visual: &VisualState,
 ) -> Homography<OutputPhysical, OutputPhysical> {
     if visual.tilt.is_flat() {
         return effect_map(out, visual).homography();
     }
+    physical_projection(out, &visual.projection())
+}
+
+/// Express a desktop projection in pixels relative to this output's origin.
+pub(crate) fn physical_projection(
+    out: &OutputFrame,
+    projection: &Homography<GlobalLogical, GlobalLogical>,
+) -> Homography<OutputPhysical, OutputPhysical> {
     let (to_logical, to_physical) = effect_coordinates(out);
     to_logical
         .homography()
-        .then(&visual.projection())
+        .then(projection)
         .then(&to_physical.homography())
         .relabel()
 }
@@ -3422,6 +3431,10 @@ impl<R: Renderer + ImportAll> DirectSurface<R> {
 }
 
 impl<R: Renderer> SurfacePlane<R> {
+    pub(super) fn clip_to(&mut self, place: ShapePlace) {
+        self.plane.clip_to(place);
+    }
+
     /// `plane`, which samples the client buffer `buffer`.
     pub(super) fn new(plane: PlaneElement<R>, buffer: Buffer) -> Self {
         Self {
