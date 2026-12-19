@@ -219,7 +219,7 @@ fn red(image: &Image8, x: f64, y: f64) -> u8 {
     image.rgba(x as u32, y as u32)[0]
 }
 
-/// m4-plan E12's L3 (6.2: the cube at 30°) on the default package's cube: a decorated white
+/// m4-plan E12's L3 (6.2: the cube at 30°) on the default package's cube: a white
 /// 64x48 window of group 1 and a plain one of group 2, the cube opened by Alt+Ctrl and the
 /// left button and turned 30° to the right (26.18 logical px at 0.02), at the scales 1 and
 /// 1.5: the CPU reference's pixels (each face in perspective, cut off at its edges, darkened by
@@ -229,9 +229,21 @@ fn red(image: &Image8, x: f64, y: f64) -> u8 {
 /// rebuild ends it, as today's.
 #[test]
 fn the_default_cube_turned_30_degrees_on_the_gpu() {
-    let mut gpu = GpuFixture::new("the_default_cube_turned_30_degrees_on_the_gpu");
+    cube_at_30_degrees("the_default_cube_turned_30_degrees_on_the_gpu", false);
+}
+
+#[test]
+fn the_default_cube_keeps_server_decorations_on_both_paths() {
+    cube_at_30_degrees(
+        "the_default_cube_keeps_server_decorations_on_both_paths",
+        true,
+    );
+}
+
+fn cube_at_30_degrees(name: &str, decorated: bool) {
+    let mut gpu = GpuFixture::new(name);
     let mut client = gpu.fixture().connect().expect("a client");
-    let a = white_at(&mut gpu, &mut client, (64, 48), true, (150.0, 90.0));
+    let a = white_at(&mut gpu, &mut client, (64, 48), decorated, (150.0, 90.0));
     let b = white_at(&mut gpu, &mut client, (64, 48), false, (60.0, 40.0));
 
     for wire in [120, 180] {
@@ -257,6 +269,14 @@ fn the_default_cube_turned_30_degrees_on_the_gpu() {
             .map
             .map(Point::new(182.0 * k, 125.0 * k))
             .expect("maps");
+        let title = cube.faces[0]
+            .map
+            .map(Point::new(160.0 * k, 104.0 * k))
+            .expect("maps");
+        let above = cube.faces[0]
+            .map
+            .map(Point::new(160.0 * k, 60.0 * k))
+            .expect("maps");
         let left = cube.faces[1]
             .map
             .map(Point::new(300.0 * k, 120.0 * k))
@@ -274,9 +294,20 @@ fn the_default_cube_turned_30_degrees_on_the_gpu() {
         let target = after(MonotonicClock.now(), 400);
         assert!(gpu.present_at(target), "{wire}: the default package's cube");
         let declared = gpu.read_output();
-        let expected = reference(&mut gpu, target);
         let what = format!("default-cube-30-{wire}");
-        assert_matches(&mut gpu, &what, &expected, &declared, Tolerance::FILTERED);
+        if decorated {
+            for image in [&today, &declared] {
+                let bar = red(image, title.x(), title.y());
+                let face = red(image, above.x(), above.y());
+                assert!(
+                    bar > face.saturating_add(8) && bar < red(image, lit.x(), lit.y()),
+                    "{what}: title bar {bar} over face {face}"
+                );
+            }
+        } else {
+            let expected = reference(&mut gpu, target);
+            assert_matches(&mut gpu, &what, &expected, &declared, Tolerance::FILTERED);
+        }
         assert_matches(
             &mut gpu,
             &format!("{what}-against-today"),

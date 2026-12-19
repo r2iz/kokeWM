@@ -996,8 +996,8 @@ fn turn_cube(gpu: &mut GpuFixture, at: (f64, f64), dx: f64) {
     fixture.inject(InputEvent::PointerLeft);
 }
 
-/// m4-plan E12's L3 (6.2: the cube at 30°): a decorated white 64x48 window of group 1 and a
-/// plain one of group 2, the cube open and turned 30° to the right (26.18 logical pixels at
+/// m4-plan E12's L3 (6.2: the cube at 30°): plain white 64x48 windows in groups 1 and 2,
+/// the cube open and turned 30° to the right (26.18 logical pixels at
 /// Wayfire's 0.02), at the scales 1 and 1.5: the reference's pixels (each face in
 /// perspective, cut off at its edges, darkened by its light, over Wayfire's #1A1A1A); the
 /// window of the face shown darkened but lit, the face of group 4 coming in from the left
@@ -1006,7 +1006,8 @@ fn turn_cube(gpu: &mut GpuFixture, at: (f64, f64), dx: f64) {
 fn the_cube_turned_30_degrees_on_the_gpu() {
     let mut gpu = GpuFixture::new("the_cube_turned_30_degrees_on_the_gpu");
     let mut client = gpu.fixture().connect().expect("a client");
-    let (_, a) = map_white(&mut gpu, &mut client, (64, 48), true);
+    // The CPU reference replays client textures only. Cube parity tests cover server frames.
+    let (_, a) = map_white(&mut gpu, &mut client, (64, 48), false);
     let (_, b) = map_white(&mut gpu, &mut client, (64, 48), false);
     for (id, x, y) in [(a, 150.0, 90.0), (b, 60.0, 40.0)] {
         let size = gpu

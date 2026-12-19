@@ -369,6 +369,47 @@ fn alt_ctrl_and_the_left_button_open_the_cube_with_the_groups_on_its_faces() {
     );
 }
 
+#[test]
+fn moving_faces_project_each_windows_own_turn_before_the_face() {
+    let mut c = Cubed::new();
+    c.fixture.state_mut().fx_mut().set_rotation(c.a, 0.45);
+    let tilt = crate::fx::Tilt::default().rotated(2.25, -0.3);
+    c.fixture.state_mut().fx_mut().set_tilt(c.a, tilt);
+    c.press();
+    c.scene(later(400));
+    c.fixture.pointer_by(-30.0, 0.0);
+    let scene = c.scene(later(450));
+    let state = c.fixture.state();
+    let faces = faces(state, &scene);
+    assert_eq!(faces.len(), 2);
+    let frame = state.output_frame(c.output).unwrap();
+    let placed = output_elements(
+        &mut RecordingRenderer::new(),
+        &scene,
+        &frame,
+        &mut OverlayCache::new(),
+    )
+    .unwrap();
+    let planes: Vec<_> = placed
+        .elements
+        .iter()
+        .filter_map(|e| match e {
+            OutputElement::Plane(p) => Some(p.effect().transform),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(planes.len(), 2);
+    let point = Point::new(112.0, 121.0);
+    let turned = state.window_projection(c.a).unwrap().map(point).unwrap();
+    let expected = faces[0]
+        .map
+        .map(Point::new(turned.x(), turned.y()))
+        .unwrap();
+    let drawn = planes[0].map(Point::new(point.x(), point.y())).unwrap();
+    assert!((drawn.x() - expected.x()).hypot(drawn.y() - expected.y()) < 1e-6);
+    assert_eq!(planes[1], faces[1].map);
+}
+
 /// m4-plan E12: let go, the cube turns to the face nearest the front (a drag of 60 pixels
 /// left is 1.2 radians: group 2's) and comes forward over 350 ms; the policy (FloatingPolicy
 /// here) is asked to show that group with the cause CUBE, and allows it: the output shows

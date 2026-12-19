@@ -943,7 +943,8 @@ impl Runtime {
         );
         if let Some(frame) = self.state.output_frame(id) {
             self.layers.attach_bent(&mut self.vk, &mut scene, &frame);
-            self.layers.attach(&mut self.vk, &mut scene, frame.scale());
+            self.layers
+                .attach(&mut self.vk, &mut scene, frame.scale(), &cards);
             self.state.scene_layers_attached(id, &scene);
         }
         prepare_overview(
