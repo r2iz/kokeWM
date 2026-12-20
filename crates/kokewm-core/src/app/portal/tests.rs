@@ -468,7 +468,8 @@ fn a_portal_dialog_stays_in_front_of_the_other_windows() {
 }
 
 /// The globals a cap of `ClientCaps` gates.
-const PRIVILEGED: [&str; 10] = [
+const PRIVILEGED: [&str; 11] = [
+    "zwlr_screencopy_manager_v1",
     "ext_image_copy_capture_manager_v1",
     "ext_output_image_capture_source_manager_v1",
     "ext_foreign_toplevel_image_capture_source_manager_v1",

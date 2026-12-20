@@ -73,6 +73,8 @@ mod output_power;
 mod popup;
 mod primary;
 mod scale;
+#[cfg(test)]
+mod screencopy;
 mod seat;
 mod security_context;
 mod shortcuts;
@@ -451,6 +453,8 @@ struct Events {
     workspaces: workspace::Workspaces,
     /// The capture sources, sessions and frames.
     capture: capture::CaptureObjects,
+    #[cfg(test)]
+    screencopy: screencopy::Screencopy,
     /// The decoration managers and the toplevels' decorations.
     decorations: decoration::Decorations,
     /// The pointer's constraints and relative pointer.
@@ -2126,6 +2130,20 @@ impl ShmBuffer {
         contents: ShmContents,
         id: ShmBufferId,
     ) -> Result<Self, ClientError> {
+        let format = match contents {
+            ShmContents::PatternIn(format) => format,
+            _ => wl_shm::Format::Argb8888,
+        };
+        Self::with_format(shm, qh, contents, id, format)
+    }
+
+    fn with_format(
+        shm: &WlShm,
+        qh: &QueueHandle<Events>,
+        contents: ShmContents,
+        id: ShmBufferId,
+        format: wl_shm::Format,
+    ) -> Result<Self, ClientError> {
         let too_large = || {
             ClientError::Buffer(io::Error::new(
                 ErrorKind::InvalidInput,
@@ -2184,18 +2202,7 @@ impl ShmBuffer {
             file.write_all_at(&bytes, 0).map_err(ClientError::Buffer)?;
         }
         let pool = shm.create_pool(file.as_fd(), size, qh, ());
-        let buffer = pool.create_buffer(
-            offset,
-            width,
-            height,
-            stride,
-            match contents {
-                ShmContents::PatternIn(format) => format,
-                _ => wl_shm::Format::Argb8888,
-            },
-            qh,
-            id,
-        );
+        let buffer = pool.create_buffer(offset, width, height, stride, format, qh, id);
         Ok(Self {
             id,
             pool,
@@ -2387,6 +2394,10 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "ext_image_copy_capture_manager_v1" => {
                 events.capture.manager = Some(registry.bind(name, 1, qh, ()));
+            }
+            #[cfg(test)]
+            "zwlr_screencopy_manager_v1" => {
+                events.screencopy.global = Some((registry.clone(), name));
             }
             "zwp_linux_dmabuf_v1" if version >= 4 => {
                 events.dmabuf = Some(registry.bind(name, 4, qh, ()));

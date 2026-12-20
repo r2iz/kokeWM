@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The capture indicator (m6-plan 4.6 and 3 の 41, X5; ADR-010's M6 addendum): while
 //! anything captures — a session of ext-image-copy-capture (a cursor session among them), a
-//! screen cast of the ScreenCast face, or a window shot of `kokectl screenshot window` from its
-//! request until it is written or failed (judgment-log 149.8) — every output shows a red badge
+//! submitted screencopy frame, a screen cast of the ScreenCast face, or a window shot of
+//! `kokectl screenshot window` from its request until it is written or failed
+//! (judgment-log 149.8) — every output shows a red badge
 //! at its top-right corner, on its scanout alone (`elements::scanout`: no capture shows it),
 //! unless `[capture] indicator = "none"` (the count still includes them). `kokectl debug
 //! capture` lists the sessions alone: a window shot is not one.
@@ -66,11 +67,12 @@ pub(crate) fn badge_circle(area: &Rect<f64, GlobalLogical>) -> (Point<f64, Globa
 
 impl State {
     /// How many captures run: the capture sessions kokeWM holds (ext-image-copy-capture's,
-    /// the cursor's included), the screen casts of the ScreenCast face and the window shots
+    /// the cursor's included), submitted screencopies, screen casts and window shots
     /// under way.
     pub(crate) fn captures_running(&self) -> usize {
         self.capture.sessions.len()
             + self.capture.cursor_sessions.len()
+            + self.capture.screencopy.running()
             + self.casts_running()
             + self.window_shots_under_way()
     }
