@@ -30,7 +30,7 @@ yay -S kokewm-git
 
 インストール後はログアウトし、DM のセッションメニューから **kokeWM** を選んでログインします。ようこそ kokeWM へ。
 
-初回起動時に `~/.config/kokewm/config.toml` `~/.config/kokewm/policy/` `~/.config/kokewm/outputs.toml` が自動作成されます。
+デフォルトでは初回起動時に `~/.config/kokewm/config.toml` `~/.config/kokewm/policy/` `~/.config/kokewm/outputs.toml` が自動作成されます。
 
 ## 必要な環境
 
@@ -92,7 +92,7 @@ Cubeでワークスペースを回している間も、Expoで一覧を表示し
   - `config.toml`: 入力、キーバインド、自動起動、アニメーション、VRR、キャプチャなどの設定 保存時に自動リロードされます。構文チェックは `kokewm --check-config` で行えます。
   - `outputs.toml`: モニタの解像度・リフレッシュレート・スケール・配置・HDR・VRR `kokectl output ... --save` で保存できます。
   - [TOML エディタでの補完と検証](docs/daily-use.md#toml-エディタでの補完と検証)には、同梱の JSON Schema をオフラインで使えます。
-  - `policy/`: ユーザー定義の C# ポリシー `.cs` を保存すると自動で再コンパイル・ホットリロードされます。
+  - `policy/` は C# ポリシーの既定のディレクトリです。`.cs` を保存すると自動で再コンパイル・ホットリロードされます。[別のディレクトリを使う場合](docs/daily-use.md#ポリシーのソースディレクトリ)は `config.toml` の `[policy]` に `path` を指定して再ログインします。
 - **CLI**: セッション内では同一ビルドの `kokectl` に `PATH` が通っています。使い方は `kokectl help` や [data/man/kokectl.1](data/man/kokectl.1) を参照してください。シェル補完は [data/completions/](data/completions/) にあります。
 - **ログ**: `~/.local/state/kokewm/logs/latest.log` 直近 10 セッションを保持します。
 - **状態・キャッシュ**: `~/.local/state/kokewm/` `~/.cache/kokewm/`

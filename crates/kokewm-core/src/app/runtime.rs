@@ -72,7 +72,7 @@ use super::windows::crossfade::sample_crossfade_layers;
 use super::xwayland::{self, X11Sockets, XSocketPlace};
 use super::{InsertClientError, State};
 use crate::app::effects::OutputGlasses;
-use crate::config::{ModContext, PolicySource};
+use crate::config::{ModContext, PolicyConfig, PolicySource};
 use crate::elements::scene::SceneSnapshot;
 use crate::input::OutputId;
 use crate::vk_smithay::VkRenderer;
@@ -692,7 +692,8 @@ impl Runtime {
                 tracing::warn!(%e, "cannot add a startup entry");
             }
         }
-        if let Some(spec) = self.policy_host_service(socket)
+        if let Some(spec) =
+            Self::policy_host_service(&self.state.config().policy, &self.dirs, socket)
             && let Err(e) = services.add(self, ServiceId::PolicyHost, spec)
         {
             tracing::warn!(%e, "cannot add the policy host");
@@ -719,21 +720,25 @@ impl Runtime {
     /// The policy host of `[policy]` (`app::policy_host`) as a service of the session of the
     /// socket `socket`, with its channel as `KOKE_POLICY_FD` and its places in its
     /// environment; none when the session runs no policy process (said when `[policy]` asks
-    /// for one it cannot run). A host that builds the source gets the default one copied into
-    /// `policy/` first, unless the user has theirs there or removed it (K2's defaults).
-    fn policy_host_service(&self, socket: &str) -> Option<ServiceSpec> {
-        let host = match policy_host(&self.state.config().policy, &self.dirs, socket.as_ref()) {
+    /// for one it cannot run). Only a source build without an explicit `[policy] path` gets
+    /// the default source copied into `policy/` first (K2's defaults).
+    fn policy_host_service(
+        config: &PolicyConfig,
+        dirs: &Dirs,
+        socket: &str,
+    ) -> Option<ServiceSpec> {
+        let host = match policy_host(config, dirs, socket.as_ref()) {
             Ok(host) => host?,
             Err(e) => {
                 tracing::warn!(%e, "no policy process runs; FloatingPolicy decides");
                 return None;
             }
         };
-        if host.builds_source {
-            defaults::copy_defaults(&self.dirs, &[SOURCE_DIR]);
-        } else if host.source == PolicySource::Directory {
+        if host.builds_source && config.path.is_none() {
+            defaults::copy_defaults(dirs, &[SOURCE_DIR]);
+        } else if !host.builds_source && host.source == PolicySource::Directory {
             tracing::info!(
-                "the policy host builds no source: the session has no state or cache \
+                "the policy host builds no source: the session lacks a configuration, state or cache \
                  directory (--config-dir alone); it runs its built-in policy"
             );
         }
@@ -1815,5 +1820,44 @@ pub(crate) fn prepare_overview(
         }
         _ if !state.overview_modes_show() => thumbnails.clear(),
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{Dirs, Runtime};
+    use crate::app::dirs::InstallLayout;
+    use crate::config;
+    use crate::testkit::log_capture::capture;
+
+    #[test]
+    fn only_an_omitted_policy_path_copies_the_default_source() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("config");
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data");
+        let dirs = Dirs {
+            config: Some(dir.clone()),
+            state: Some(root.path().join("state")),
+            cache: Some(root.path().join("cache")),
+            layout: InstallLayout::new(Some(data), Some(root.path().join("lib"))),
+            ..Dirs::default()
+        };
+        let external = root.path().join("external");
+        for path in [external.to_str().unwrap(), "custom", "policy"] {
+            let config =
+                config::parse(&format!("[policy]\nsource = 'policy'\npath = '{path}'")).unwrap();
+            let (service, log) =
+                capture(|| Runtime::policy_host_service(&config.policy, &dirs, "wayland-1"));
+            assert!(service.is_some());
+            assert!(log.at_or_above(tracing::Level::INFO).is_empty(), "{log:?}");
+            assert!(!dir.exists());
+            assert!(!external.exists());
+        }
+
+        let config = config::parse("[policy]").unwrap();
+        assert!(Runtime::policy_host_service(&config.policy, &dirs, "wayland-1").is_some());
+        assert!(dir.join("policy/Default.cs").is_file());
     }
 }

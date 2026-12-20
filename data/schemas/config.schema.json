@@ -830,6 +830,11 @@
           "type": "boolean",
           "default": false
         },
+        "path": {
+          "description": "Source directory for `source = \"policy\"`, absolute or relative to the configuration\ndirectory. No shell expansion. Omit to use `policy/` and allow automatic setup.",
+          "type": "string",
+          "pattern": "^[\\s\\u0085]*([^\\s\\u0085\\u0000]|\\uFEFF)[^\\u0000]*$"
+        },
         "source": {
           "description": "`source`; unset, the build decides (`app::policy_host`): an installed kokeWM's, or a\n`host`'s, is [`PolicySource::Directory`], else [`PolicySource::Off`].",
           "allOf": [
