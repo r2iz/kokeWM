@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use super::{PolicyHost, PolicyHostError, policy_host};
 use crate::app::dirs::{Dirs, InstallLayout};
-use crate::config::{PolicyConfig, PolicySource};
+use crate::config::{self, PolicyConfig, PolicySource};
 
 fn some(path: &str) -> Option<PathBuf> {
     Some(PathBuf::from(path))
@@ -87,6 +87,68 @@ fn an_installed_kokewm_builds_the_policy_source() {
         ..PolicyConfig::default()
     };
     assert_eq!(host(&explicit, &installed()), Ok(Some(expected)));
+}
+
+#[test]
+fn a_policy_path_changes_only_the_source_directory() {
+    for (path, expected) in [
+        ("/src/my policy", "/src/my policy"),
+        ("profiles/work", "/home/u/.config/kokewm/profiles/work"),
+        ("~/$HOME", "/home/u/.config/kokewm/~/$HOME"),
+        (" mine ", "/home/u/.config/kokewm/ mine "),
+    ] {
+        let config = config::parse(&format!(
+            "[policy]\npath = '{path}'\nwatch = false\nnotify = true"
+        ))
+        .unwrap();
+        let host = host(&config.policy, &installed()).unwrap().unwrap();
+        assert!(host.builds_source);
+        assert_eq!(
+            host.vars,
+            vars(&[
+                STATUS,
+                ("KOKE_POLICY_SOURCE", expected),
+                ("KOKE_POLICY_STATE", "/home/u/.local/state/kokewm/policy"),
+                ("KOKE_POLICY_CACHE", "/home/u/.cache/kokewm/policy"),
+                ("KOKE_POLICY_WATCH", "0"),
+                ("KOKE_POLICY_NOTIFY", "1"),
+            ])
+        );
+    }
+}
+
+#[test]
+fn a_policy_path_does_not_enable_a_source_build() {
+    for source in ["builtin", "none"] {
+        let text = format!("[policy]\nsource = '{source}'");
+        let original = config::parse(&text).unwrap();
+        let custom = config::parse(&format!("{text}\npath = '/src'")).unwrap();
+        assert_eq!(
+            host(&custom.policy, &installed()),
+            host(&original.policy, &installed())
+        );
+    }
+
+    let config = config::parse("[policy]\npath = '/src'").unwrap();
+    assert_eq!(host(&config.policy, &config_dir_alone()), Ok(None));
+    for dirs in [
+        Dirs {
+            config: None,
+            ..installed()
+        },
+        Dirs {
+            state: None,
+            ..installed()
+        },
+        Dirs {
+            cache: None,
+            ..installed()
+        },
+    ] {
+        let host = host(&config.policy, &dirs).unwrap().unwrap();
+        assert!(!host.builds_source);
+        assert_eq!(host.vars, vars(&[STATUS]));
+    }
 }
 
 /// `watch = false` and `notify = true` reach the host.

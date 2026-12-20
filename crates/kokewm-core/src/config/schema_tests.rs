@@ -110,6 +110,30 @@ pub(super) fn check_example(text: &str) {
 }
 
 #[test]
+fn policy_path_matches_the_editor_schema() {
+    let schema =
+        serde_json::from_str(include_str!("../../../../data/schemas/config.schema.json")).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    for (path, valid) in [
+        ("../my policy", true),
+        (" /srv/policy ", true),
+        ("\u{feff}", true),
+        ("", false),
+        (" \t\u{3000}", false),
+        ("\u{85}", false),
+        ("a\0b", false),
+    ] {
+        let config = serde_json::json!({ "policy": { "path": path } });
+        assert_eq!(validator.is_valid(&config), valid, "{path:?}");
+        assert_eq!(
+            parse(&toml::to_string(&config).unwrap()).is_ok(),
+            valid,
+            "{path:?}"
+        );
+    }
+}
+
+#[test]
 fn editor_suggests_only_toml_values_and_local_references() {
     for schema in [
         include_str!("../../../../data/schemas/config.schema.json"),

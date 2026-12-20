@@ -2,11 +2,11 @@
 //! The policy process a session runs (m3-plan 3.32, 4.5, H5), from `[policy]` and the
 //! session's directories: what it is (an installed kokeWM's launcher, or `[policy] host`) and
 //! what kokeWM tells it in its environment. The host looks for no place itself (3.32): the
-//! source in the configuration directory's `policy/`, its markers and its compile cache in the
-//! state and cache directories, and its status file in the display's runtime directory
-//! (`kokewm-<display>/`, so that a nested session or a second one does not write over
-//! another's, A12). A session without a state or a cache directory (`--config-dir` alone: the
-//! tests, the sessions of their own) tells it no source, and it runs its built-in policy.
+//! source at `[policy] path` (default `policy/` under the configuration directory), its markers
+//! and compile cache in the state and cache directories, and its status file in the display's
+//! runtime directory (`kokewm-<display>/`, so that a nested session or a second one does not
+//! write over another's, A12). Without a configuration, state or cache directory (for example,
+//! with `--config-dir` alone), the host gets no source and runs its built-in policy.
 
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -48,8 +48,7 @@ pub(crate) struct PolicyHost {
     pub(crate) vars: Vec<(OsString, OsString)>,
     /// The policy it runs (`[policy] source`, or the build's when it is not set).
     pub(crate) source: PolicySource,
-    /// It builds the source in the configuration directory's [`SOURCE_DIR`]: the session
-    /// copies the default one there first, unless the user has their own or removed it.
+    /// Whether the host builds the session's policy source.
     pub(crate) builds_source: bool,
 }
 
@@ -98,8 +97,11 @@ pub(crate) fn policy_host(
         vars.push((STATUS_ENV.into(), status.into_os_string()));
     }
     let places = match (source, &dirs.config, &dirs.state, &dirs.cache) {
-        (PolicySource::Directory, Some(config), Some(state), Some(cache)) => Some([
-            (SOURCE_ENV, config.join(SOURCE_DIR)),
+        (PolicySource::Directory, Some(config_dir), Some(state), Some(cache)) => Some([
+            (
+                SOURCE_ENV,
+                config_dir.join(config.path.as_deref().unwrap_or(SOURCE_DIR)),
+            ),
             (STATE_ENV, state.join(HOST_DIR)),
             (CACHE_ENV, cache.join(HOST_DIR)),
         ]),

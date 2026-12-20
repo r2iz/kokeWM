@@ -92,7 +92,7 @@
 ## Right-drag with Ctrl+Super to rotate a window or Shift+Super to tilt it.
 ## Super and the wheel zoom the output under the pointer (see [effects.zoom]); Alt+Ctrl and
 ## the left button open the cube (see [effects.cube]).
-## The policy (policy/ beside this file) declares the window management's own bindings.
+## The policy declares the window management's own bindings.
 #[bindings]
 #mod = "auto"
 
@@ -139,13 +139,18 @@
 #enabled = true
 #command = ["fcitx5"]
 
-## The window management's policy: its C# source in policy/ beside this file, which kokeWM
-## copied there once as its default policy. The policy host builds it again at each save
-## (watch), and says how it fares in its log, in policy-status.json of the session's runtime
-## directory (kokewm-<display>/), and in a desktop notification of each problem (notify).
-## source is "policy" (that source; an installed kokeWM's default), "builtin" (the default
-## policy built into the host) or "none" (no policy process: kokeWM's floating windows);
-## host runs another policy process, a build of your own, told the same places:
+## source selects "policy" (C# files, the installed default), "builtin" (the host's
+## built-in policy) or "none" (no policy process, floating windows).
+## With source = "policy", omit path to get the default files in policy/ beside
+## this file on first use. Any explicit path, even path = "policy", skips that copy.
+## To use your own .cs files, give the directory as an absolute path or a path
+## relative to this file. There is no expansion of ~ or environment variables.
+## Log in again after changing path.
+##   [policy]
+##   path = "my-policy"
+## The host rebuilds on save (watch) and reports problems in the log and in
+## kokewm-<display>/policy-status.json under the runtime directory. Set notify to
+## true for desktop notifications. Use host to run your own build of the host:
 ##   [policy]
 ##   source = "builtin"
 ##   host = ["dotnet", "/home/me/kokeWM/build/Koke.Policy.Launcher.dll"]
