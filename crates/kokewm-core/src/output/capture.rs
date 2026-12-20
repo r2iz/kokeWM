@@ -129,6 +129,8 @@ pub(crate) enum CaptureDest {
     Shm {
         buffer: WlBuffer,
         image: CaptureImageKey,
+        /// The nonempty scene rectangle filling the buffer, or the whole scene if absent.
+        crop: Option<Rect<i32, Framebuffer>>,
     },
     /// The compositor's own memory (a screenshot, `app::screenshot`): the encode writes the
     /// capture's own image (kept under `image`) in `format`, which is read back whole into
