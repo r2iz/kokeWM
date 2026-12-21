@@ -2,7 +2,7 @@
 
 use super::layout::{GOLD, TEAL};
 use super::*;
-use crate::app::agent::Grant;
+use crate::app::agent::{Access, Grant};
 use crate::wm::WindowId;
 use koke_geom::{Scale120, Size, Transform};
 use smithay::backend::renderer::element::Element;
@@ -85,10 +85,12 @@ fn output() -> OutputFrame {
 
 fn grant(peer: u64, scope: Scope) -> Grant {
     Grant {
+        id: 10 + peer,
         peer,
         scope,
+        access: Access::Input(crate::app::agent::SeatMode::Separate),
         epoch: 1,
-        seat: crate::app::agent::SeatMode::Separate,
+        sole: false,
         label: format!("Agent #{peer} · PID 142"),
     }
 }
@@ -142,8 +144,8 @@ fn pending_and_hidden_windows_share_the_displayed_hit_rectangles() {
     for decision in [
         Decision::Allow,
         Decision::Deny,
-        Decision::Take(2),
-        Decision::Take(3),
+        Decision::Take(12),
+        Decision::Take(13),
         Decision::TakeAll,
     ] {
         let button = panel
@@ -179,6 +181,48 @@ fn desktop_has_a_gold_frame_and_only_a_global_take_back() {
             .iter()
             .any(|(r, c)| *r == view.frame.logical_rect().to_f64() && *c == GOLD)
     );
+}
+
+#[test]
+fn a_view_asks_for_the_screen_and_leaves_the_window_to_its_controller() {
+    let mut view = view();
+    let window = Scope::Window(WindowId::from_parts(7, 3));
+    view.windows.get_mut(&WindowId::from_parts(7, 3)).unwrap().1 =
+        Some(Rect::from_edges(-1000., 700., -600., 920.).unwrap());
+    let screen = |peer, scope| Grant {
+        access: Access::Screen,
+        ..grant(peer, scope)
+    };
+    let allow = |view: &View| {
+        let layout = Layout::new(view).unwrap();
+        let buttons = &layout.cards[0].buttons;
+        let allow = buttons.iter().find(|b| b.decision == Decision::Allow);
+        allow.unwrap().text
+    };
+    view.panel.active = vec![grant(2, window)];
+    view.panel.pending = Some(grant(1, Scope::Window(WindowId::from_parts(2, 0))));
+    view.windows
+        .insert(WindowId::from_parts(2, 0), ("Other".into(), None));
+    assert_eq!(allow(&view), "Allow control");
+    view.panel.pending = Some(screen(1, window));
+    assert_eq!(allow(&view), "Allow screen access");
+    let layout = Layout::new(&view).unwrap();
+    let labels: Vec<_> = layout.cards[0].labels.iter().map(|l| &l.text).collect();
+    assert!(labels.iter().any(|l| l.contains("viewing")), "{labels:?}");
+    assert!(!labels.iter().any(|l| l.contains("Ends")), "{labels:?}");
+
+    view.panel.pending = None;
+    view.panel.active = vec![screen(1, window), screen(2, Scope::Desktop)];
+    let layout = Layout::new(&view).unwrap();
+    assert!(layout.borders.is_empty() && layout.edges.is_empty());
+    assert_eq!(
+        layout.cards.len(),
+        1,
+        "no banner on a window nobody controls"
+    );
+    let decisions: Vec<_> = layout.cards[0].buttons.iter().map(|b| b.decision).collect();
+    let rows = [Decision::Take(11), Decision::Take(12)];
+    assert_eq!(decisions, [[Decision::TakeAll].as_slice(), &rows].concat());
 }
 
 #[test]
@@ -224,7 +268,7 @@ fn the_visible_window_has_its_own_button_and_teal_frame() {
     let button = &layout.cards[1].buttons[0];
     assert_eq!(
         layout.decision(button.rect.origin(), true),
-        Some(Decision::Take(2))
+        Some(Decision::Take(12))
     );
 }
 
@@ -270,10 +314,14 @@ fn a_moving_window_changes_hits_only_when_the_new_frame_is_shown() {
     let new = panel(-550.);
     let at = old.cards[1].buttons[0].rect.origin();
     let next = new.cards[1].buttons[0].rect.origin();
-    frames.submit(FrameId(1), old);
+    let submitted = |layout| Submitted {
+        layout,
+        confirms: true,
+    };
+    frames.submit(FrameId(1), submitted(old));
     assert!(frames.show(FrameId(1)));
-    frames.submit(FrameId(2), new.clone());
-    frames.submit(FrameId(3), new);
+    frames.submit(FrameId(2), submitted(new.clone()));
+    frames.submit(FrameId(3), submitted(new));
     assert!(frames.screen.as_ref().unwrap().contains(at));
     assert!(!frames.screen.as_ref().unwrap().contains(next));
     assert!(frames.show(FrameId(3)));
@@ -298,4 +346,53 @@ fn idle_client_needs_no_panel_lookup_before_or_after_a_prompt() {
     s.scene_for(ids[0]);
     assert!(!s.agent_ui.has_regions());
     assert!(!s.agent_panel_at(Point::new(20., 20.)));
+}
+
+#[test]
+fn a_frame_the_panel_outgrew_moves_the_hits_but_confirms_nothing() {
+    use crate::testkit::fixture::Fixture;
+
+    // The app renames itself before, or after, the frame naming it is submitted.
+    for submitted_first in [false, true] {
+        let mut f = Fixture::new().unwrap();
+        let output = f.output_id();
+        let mut client = f.connect().unwrap();
+        let top = f.map_toplevel(&mut client).unwrap();
+        let s = f.state_mut();
+        s.publish_toplevels();
+        let window = s.windows.world().stack[0];
+        let (first, next) = (s.agent_connect(1).unwrap(), s.agent_connect(2).unwrap());
+        s.agent_propose(first, Scope::Window(window)).unwrap();
+        s.agent_propose(next, Scope::Desktop).unwrap();
+        assert!(!s.agent_panels(output).is_empty());
+        let drawn = s.agent_ui.outputs[&output].layout.clone();
+        if submitted_first {
+            s.agent_submitted(output, FrameId(1));
+        }
+        client.set_app_id(top, "Renamed").unwrap();
+        client.commit(top).unwrap();
+        f.roundtrip(&mut client).unwrap();
+        let s = f.state_mut();
+        s.publish_toplevels();
+        if !submitted_first {
+            s.agent_submitted(output, FrameId(1));
+        }
+        s.agent_tick();
+        s.agent_shown(output, FrameId(1));
+        let screen = |s: &State| s.agent_ui.frames.get(&output)?.screen.clone();
+        assert!(Rc::ptr_eq(&screen(s).expect("the shown layout"), &drawn));
+        assert!(!s.agent_visible(output) && !s.agent_allow_armed());
+        assert_eq!(s.agent_panel().pending.unwrap().peer, next);
+
+        // Late feedback for an older frame changes neither the hits nor the confirmation.
+        s.agent_submitted(output, FrameId(2));
+        assert!(!s.agent_panels(output).is_empty());
+        let current = s.agent_ui.outputs[&output].layout.clone();
+        s.agent_submitted(output, FrameId(3));
+        s.agent_shown(output, FrameId(3));
+        assert!(s.agent_visible(output));
+        s.agent_shown(output, FrameId(2));
+        assert!(Rc::ptr_eq(&screen(s).unwrap(), &current));
+        assert!(s.agent_visible(output));
+    }
 }

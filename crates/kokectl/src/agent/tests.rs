@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::ffi::OsString;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -14,6 +14,10 @@ fn only_canonical_agent_operations_cross_the_relay() {
         r#"{"op":"offer","peer":1,"desktop":true}"#,
         r#"{"op":"list"}"#,
         r#"{"op":"allow"}"#,
+        r#"{"op":"launch","argv":["sh"]}"#,
+        r#"{"op":"create"}"#,
+        r#"{"op":"attach"}"#,
+        r#"{"op":"close"}"#,
         r#"{"op":"status","o\u0070":"offer"}"#,
         r#"{"op":"status"} {"op":"list"}"#,
         r#"{"op":"Status"}"#,
@@ -56,11 +60,84 @@ fn requests_preserve_the_seat_choice_or_its_absence() {
 }
 
 #[test]
+fn version_2_requests_cross_the_relay() {
+    for op in [
+        "hello",
+        "observe",
+        "image_read",
+        "click",
+        "scroll_at",
+        "chord",
+        "wait",
+    ] {
+        let line = format!("{{\"id\":7,\"op\":\"{op}\"}}\n");
+        let mut sent = Vec::new();
+        forward_requests(line.as_bytes(), &mut sent).unwrap();
+        assert_eq!(sent, line.as_bytes());
+    }
+}
+
+#[test]
+fn only_dotnet_adds_its_runtime_and_the_sandboxes_own_proc() {
+    let argv = [OsString::from("dotnet"), OsString::from("--info")];
+    let args = |dotnet| -> Vec<OsString> {
+        let command = sandbox(&argv, dotnet);
+        command.get_args().map(Into::into).collect()
+    };
+    let (plain, dotnet) = (args(false), args(true));
+    let shared = plain.len() - argv.len() - 1;
+    assert_eq!(dotnet[..shared], plain[..shared]);
+    assert_eq!(dotnet[dotnet.len() - 3..], plain[shared..]);
+    let added: Vec<_> = dotnet[shared..dotnet.len() - 3]
+        .iter()
+        .map(|a| a.to_str().unwrap())
+        .collect();
+    assert_eq!(
+        added
+            .iter()
+            .filter(|a| a.starts_with("--"))
+            .collect::<Vec<_>>(),
+        [
+            &"--proc",
+            &"--ro-bind",
+            &"--setenv",
+            &"--setenv",
+            &"--setenv"
+        ]
+    );
+    assert_eq!(
+        added[2..5],
+        ["--ro-bind", "/usr/share/dotnet", "/usr/share/dotnet"]
+    );
+}
+
+/// A piece of an observation is longer than any request may be; a reply past 64 KiB ends the
+/// agent.
+#[test]
+fn replies_have_a_larger_limit_than_requests() {
+    for (length, passes) in [(60_000, true), (70_000, false)] {
+        let (socket, server) = UnixStream::pair().unwrap();
+        let child = Command::new("/bin/sh")
+            .args(["-c", "read -r reply && test ${#reply} -gt 60000"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let writing = std::thread::spawn(move || {
+            let _ = writeln!(&server, r#"{{"data":"{}"}}"#, "A".repeat(length));
+            let _ = (&server).read(&mut [0]);
+        });
+        assert_eq!(mediate(child, socket, None).is_ok(), passes, "{length}");
+        writing.join().unwrap();
+    }
+}
+
+#[test]
 fn sandbox_options_end_before_agent_arguments_and_only_runtime_paths_are_shared() {
     let argv: Vec<_> = ["sh", "-c", "true", "--share-net", "--bind", "/", "/"]
         .map(OsString::from)
         .into();
-    let command = sandbox(&argv);
+    let command = sandbox(&argv, false);
     assert_eq!(command.get_program(), "/usr/bin/bwrap");
     let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
     let (options, child) = args.split_at(args.iter().position(|&s| s == "--").unwrap());
@@ -109,7 +186,7 @@ fn stdio_exchanges_lines_both_ways_and_closes_the_socket_on_exit() {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let task = std::thread::spawn(move || mediate(child, socket));
+    let task = std::thread::spawn(move || mediate(child, socket, None));
     let mut bytes = [0; 16];
     server.read_exact(&mut bytes).unwrap();
     assert_eq!(&bytes, b"{\"op\":\"status\"}\n");
@@ -130,5 +207,48 @@ fn a_lost_server_ends_a_waiting_agent() {
         .spawn()
         .unwrap();
     drop(server);
-    assert!(mediate(child, socket).is_err());
+    assert!(mediate(child, socket, None).is_err());
+}
+
+/// `agent run --session` checks the connection the agent uses, not another one before it.
+#[test]
+fn a_dedicated_session_is_checked_on_the_agents_own_connection() {
+    let script = r#"
+echo '{"id":1,"op":"hello","version":2}'
+echo '{"id":2,"op":"status"}'
+read -r hello && read -r status"#;
+    let start = |script: &str| {
+        Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    for (environment, passes) in [("dedicated", true), ("host", false)] {
+        let (socket, server) = UnixStream::pair().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let child = start(script);
+        let task = std::thread::spawn(move || mediate(child, socket, Some("dedicated")));
+        let mut server = BufReader::new(server);
+        let mut line = String::new();
+        server.read_line(&mut line).unwrap();
+        assert_eq!(line, "{\"id\":1,\"op\":\"hello\",\"version\":2}\n");
+        let hello = format!("{{\"environment\":\"{environment}\",\"id\":1,\"ok\":true}}\n");
+        server.get_mut().write_all(hello.as_bytes()).unwrap();
+        line.clear();
+        let more = server.read_line(&mut line).unwrap();
+        assert_eq!(more > 0, passes, "{environment}: {line}");
+        if passes {
+            let _ = server.get_mut().write_all(b"{\"id\":2,\"ok\":true}\n");
+        }
+        assert_eq!(task.join().unwrap().is_ok(), passes, "{environment}");
+    }
+
+    let (socket, mut server) = UnixStream::pair().unwrap();
+    let child = start("echo '{\"op\":\"status\"}'; read -r reply");
+    assert!(mediate(child, socket, Some("dedicated")).is_err());
+    assert_eq!(server.read(&mut [0]).unwrap(), 0, "nothing without hello");
 }

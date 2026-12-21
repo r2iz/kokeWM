@@ -40,7 +40,8 @@ impl State {
         let data = client.get_data::<ClientState>()?;
         if data.is_gone()
             || !(data.caps() == ClientCaps::ORDINARY
-                || data.caps() == ClientCaps::SANDBOXED && data.sandbox().is_some())
+                || data.caps() == ClientCaps::SANDBOXED
+                    && (data.sandbox().is_some() || self.agent_dedicated()))
         {
             return None;
         }
@@ -107,7 +108,15 @@ impl State {
     }
 }
 
-fn protected(name: &str) -> bool {
+/// Whether an app of this name asks for secrets or consent. The window of a nested kokeWM
+/// does: through it an agent could see that desktop and press its Allow.
+pub(in crate::app) fn protected(name: &str) -> bool {
+    // An executable replaced by an update has this mark in /proc. Whole names only: many
+    // titles mention kokeWM.
+    let program = name.strip_suffix(" (deleted)").unwrap_or(name);
+    if program == "kokewm" || program == crate::app::nested::WINDOW_APP_ID {
+        return true;
+    }
     let name = name.to_ascii_lowercase();
     [
         "polkit",
@@ -141,7 +150,11 @@ impl Devices {
                 || valid(self.keyboard_window, self.keyboard.current_focus()))
     }
 
-    pub(super) fn pointer_target(&self, state: &State) -> Result<Target, &'static str> {
+    pub(super) fn pointer_target(
+        &self,
+        state: &State,
+        position: Option<Position>,
+    ) -> Result<Target, &'static str> {
         let held = if !self.buttons.is_empty() {
             let id = self.pointer_window.ok_or("lost pointer window")?;
             let (surface, _) = self
@@ -153,7 +166,7 @@ impl Devices {
         } else {
             None
         };
-        state.agent_pointer_target(self.scope, self.position, held)
+        state.agent_pointer_target(self.scope, position, held)
     }
 }
 

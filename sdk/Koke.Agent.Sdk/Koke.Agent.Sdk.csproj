@@ -1,0 +1,11 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- The Computer Use client for agents. It depends on the framework alone, so that a REPL loads
+     one dll, and shares nothing with the policy SDK (policy/). -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Koke.Agent</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Koke.Agent.Sdk.Tests" />
+  </ItemGroup>
+</Project>

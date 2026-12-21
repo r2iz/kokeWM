@@ -48,6 +48,13 @@ pub(crate) enum Value {
     Topic,
     Program,
     Argument,
+    /// What only the user knows, named by its placeholder. It completes to nothing.
+    Text(&'static str),
+    /// One of these, named by its placeholder.
+    Choice {
+        name: &'static str,
+        of: &'static [&'static str],
+    },
 }
 
 impl Value {
@@ -67,6 +74,7 @@ impl Value {
             Self::PacingSetting => "SETTING",
             Self::Topic | Self::Program => "COMMAND",
             Self::Argument => "ARG",
+            Self::Text(name) | Self::Choice { name, .. } => name,
         }
     }
 }
@@ -129,6 +137,44 @@ use Word::{Literal as L, OneOf, Value as V};
 const SAVE: Flag = flag("--save");
 pub(crate) const SEATS: [&str; 2] = ["existing", "separate"];
 const SEAT: Flag = flag_of("--seat", Value::Seat);
+pub(crate) const ACCESSES: [&str; 2] = ["input", "screen"];
+pub(crate) const BUTTONS: [&str; 3] = ["left", "right", "middle"];
+pub(crate) const WAITS: [&str; 3] = ["active", "change", "quiet"];
+const ACCESS: Flag = flag_of(
+    "--access",
+    Value::Choice {
+        name: "ACCESS",
+        of: &ACCESSES,
+    },
+);
+const BUTTON: Flag = flag_of(
+    "--button",
+    Value::Choice {
+        name: "BUTTON",
+        of: &BUTTONS,
+    },
+);
+const OBSERVATION: Flag = flag_of("--observation", Value::Text("ID"));
+const JSON: Flag = flag("--json");
+const OPEN: &[Flag] = &[
+    flag("--screen"),
+    flag("--input"),
+    flag_of(
+        "--seat",
+        Value::Choice {
+            name: "SEAT",
+            of: &SEATS,
+        },
+    ),
+    flag_of("--session", Value::Text("ID")),
+];
+const SESSION: &[Flag] = &[
+    flag_of("--size", Value::Text("WxH")),
+    flag_of("--scale", Value::Number("N")),
+    flag("--owned"),
+    JSON,
+];
+const HANDLE: Word = V(Value::Text("HANDLE"));
 const ON_OFF: Word = OneOf(&["on", "off"]);
 
 /// Every command, in the order of the synopsis.
@@ -430,8 +476,8 @@ pub(crate) const COMMANDS: &[Spec] = &[
             V(Value::Window),
         ],
         tail: Tail::Nothing,
-        flags: &[SEAT],
-        about: "propose window control for PEER, subject to physical approval (default seat: separate)",
+        flags: &[SEAT, ACCESS],
+        about: "propose window control for PEER, or seeing the window with --access screen, subject to physical approval (default seat: separate)",
         example: "agent offer 1 --window 00000001.1 --seat existing",
     },
     Spec {
@@ -442,9 +488,139 @@ pub(crate) const COMMANDS: &[Spec] = &[
             L("--desktop"),
         ],
         tail: Tail::Nothing,
-        flags: &[SEAT],
-        about: "propose desktop control for PEER, subject to physical approval (default seat: existing)",
+        flags: &[SEAT, ACCESS],
+        about: "propose desktop control for PEER, or seeing the desktop with --access screen, subject to physical approval (default seat: existing)",
         example: "agent offer 1 --desktop --seat separate",
+    },
+    Spec {
+        words: &[L("agent"), L("open"), L("--window"), V(Value::Window)],
+        tail: Tail::Nothing,
+        flags: OPEN,
+        about: "ask to see (--screen), to control (--input), or both, one window, and print a handle for the commands below; each needs its own physical approval, and --input is asked for once --screen was approved. The handle keeps the approved access until agent close, 5 minutes after its approval at most",
+        example: "agent open --window 00000001.1 --screen --input",
+    },
+    Spec {
+        words: &[L("agent"), L("open"), L("--desktop")],
+        tail: Tail::Nothing,
+        flags: OPEN,
+        about: "the same for the entire desktop",
+        example: "agent open --desktop --screen",
+    },
+    Spec {
+        words: &[L("agent"), L("status"), HANDLE],
+        tail: Tail::Nothing,
+        flags: &[JSON],
+        about: "the state of the grants of HANDLE",
+        example: "agent status 0123456789abcdef0123456789abcdef --json",
+    },
+    Spec {
+        words: &[L("agent"), L("observe"), HANDLE, L("-o"), V(Value::File)],
+        tail: Tail::Nothing,
+        flags: &[JSON],
+        about: "write a picture of what HANDLE may see to FILE, and print the observation ID (--json: also its size, mapping and windows)",
+        example: "agent observe 0123456789abcdef0123456789abcdef -o window.png",
+    },
+    Spec {
+        words: &[
+            L("agent"),
+            L("click"),
+            HANDLE,
+            V(Value::Number("X")),
+            V(Value::Number("Y")),
+        ],
+        tail: Tail::Nothing,
+        flags: &[OBSERVATION, BUTTON, flag_of("--count", Value::Number("N"))],
+        about: "click BUTTON (left, right or middle) N times at the logical point X Y, or at the pixel X Y of the picture of --observation, unless what is there has changed since",
+        example: "agent click 0123456789abcdef0123456789abcdef 420 180 --observation o-1",
+    },
+    Spec {
+        words: &[
+            L("agent"),
+            L("move"),
+            HANDLE,
+            V(Value::Number("X")),
+            V(Value::Number("Y")),
+        ],
+        tail: Tail::Nothing,
+        flags: &[OBSERVATION],
+        about: "move the pointer",
+        example: "agent move 0123456789abcdef0123456789abcdef 420 180",
+    },
+    Spec {
+        words: &[
+            L("agent"),
+            L("scroll"),
+            HANDLE,
+            V(Value::Number("X")),
+            V(Value::Number("Y")),
+            V(Value::Number("DX")),
+            V(Value::Number("DY")),
+        ],
+        tail: Tail::Nothing,
+        flags: &[OBSERVATION],
+        about: "scroll by DX DY at X Y",
+        example: "agent scroll 0123456789abcdef0123456789abcdef 420 180 0 -30",
+    },
+    Spec {
+        words: &[
+            L("agent"),
+            L("drag"),
+            HANDLE,
+            V(Value::Number("X1")),
+            V(Value::Number("Y1")),
+            V(Value::Number("X2")),
+            V(Value::Number("Y2")),
+        ],
+        tail: Tail::Nothing,
+        flags: &[OBSERVATION, BUTTON],
+        about: "drag from X1 Y1 to X2 Y2; if that fails midway nothing is dropped and the input grant is returned",
+        example: "agent drag 0123456789abcdef0123456789abcdef 10 10 80 40",
+    },
+    Spec {
+        words: &[
+            L("agent"),
+            L("chord"),
+            HANDLE,
+            V(Value::Text("KEY[+KEY...]")),
+        ],
+        tail: Tail::Nothing,
+        flags: &[],
+        about: "press the keys together, named by their place on a US keyboard (ctrl, shift, alt, super, enter, esc, tab, f1, a, 1, left ...) or as code:N, a Linux key code",
+        example: "agent chord 0123456789abcdef0123456789abcdef ctrl+l",
+    },
+    Spec {
+        words: &[L("agent"), L("type"), HANDLE, V(Value::Text("TEXT"))],
+        tail: Tail::Nothing,
+        flags: &[],
+        about: "type TEXT (247 characters at most)",
+        example: "agent type 0123456789abcdef0123456789abcdef hello",
+    },
+    Spec {
+        words: &[
+            L("agent"),
+            L("wait"),
+            HANDLE,
+            L("--for"),
+            V(Value::Choice {
+                name: "EVENT",
+                of: &WAITS,
+            }),
+        ],
+        tail: Tail::Nothing,
+        flags: &[
+            flag_of("--since", Value::Number("N")),
+            flag_of("--quiet-ms", Value::Number("N")),
+            flag_of("--timeout-ms", Value::Number("N")),
+        ],
+        about: "wait until every grant asked for is active (active), something changed since the last observation or the revision --since (change), or nothing changed for --quiet-ms (quiet); exits 1 if that did not happen in time",
+        example: "agent wait 0123456789abcdef0123456789abcdef --for active",
+    },
+    Spec {
+        words: &[L("agent"), L("close"), HANDLE],
+        tail: Tail::Nothing,
+        flags: &[],
+        about: "return the access of HANDLE, interrupting a command that waits",
+        example: "agent close 0123456789abcdef0123456789abcdef",
     },
     Spec {
         words: &[L("agent"), L("run"), L("--"), V(Value::Program)],
@@ -452,6 +628,82 @@ pub(crate) const COMMANDS: &[Spec] = &[
         flags: &[],
         about: "run COMMAND in a bubblewrap sandbox with agent JSON requests on stdout and replies on stdin",
         example: "agent run -- sh -c true",
+    },
+    Spec {
+        words: &[
+            L("agent"),
+            L("run"),
+            L("--dotnet"),
+            L("--"),
+            V(Value::Program),
+        ],
+        tail: Tail::Repeated(Value::Argument),
+        flags: &[],
+        about: "the same with the .NET runtime of /usr/share/dotnet",
+        example: "agent run --dotnet -- dotnet --info",
+    },
+    Spec {
+        words: &[
+            L("agent"),
+            L("run"),
+            L("--session"),
+            V(Value::Text("ID")),
+            L("--"),
+            V(Value::Program),
+        ],
+        tail: Tail::Repeated(Value::Argument),
+        flags: &[],
+        about: "the same with the agent connection of a dedicated session (--dotnet may follow ID)",
+        example: "agent run --session 0123456789abcdef0123456789abcdef -- sh -c true",
+    },
+    Spec {
+        words: &[L("agent"), L("session"), L("create"), L("--headless")],
+        tail: Tail::Nothing,
+        flags: SESSION,
+        about: "start a kokeWM apart from the desktop, without a display, and print its ID; it ends after 30 minutes without a connection, or with --owned when the standard input closes",
+        example: "agent session create --headless --size 1280x800",
+    },
+    Spec {
+        words: &[L("agent"), L("session"), L("create"), L("--nested")],
+        tail: Tail::Nothing,
+        flags: SESSION,
+        about: "the same in a window of the current Wayland session",
+        example: "agent session create --nested --size 1280x800",
+    },
+    Spec {
+        words: &[L("agent"), L("session"), L("list")],
+        tail: Tail::Nothing,
+        flags: &[JSON],
+        about: "list the dedicated sessions",
+        example: "agent session list",
+    },
+    Spec {
+        words: &[L("agent"), L("session"), L("attach"), V(Value::Text("ID"))],
+        tail: Tail::Nothing,
+        flags: &[JSON],
+        about: "check that a dedicated session answers, and print the path of its agent socket",
+        example: "agent session attach 0123456789abcdef0123456789abcdef",
+    },
+    Spec {
+        words: &[
+            L("agent"),
+            L("session"),
+            L("launch"),
+            V(Value::Text("ID")),
+            L("--"),
+            V(Value::Program),
+        ],
+        tail: Tail::Repeated(Value::Argument),
+        flags: &[],
+        about: "run COMMAND in a dedicated session, without the network, the GPU or the files of the user, and print its process ID (--json may follow ID)",
+        example: "agent session launch 0123456789abcdef0123456789abcdef -- foot",
+    },
+    Spec {
+        words: &[L("agent"), L("session"), L("close"), V(Value::Text("ID"))],
+        tail: Tail::Nothing,
+        flags: &[JSON],
+        about: "end a dedicated session and its programs",
+        example: "agent session close 0123456789abcdef0123456789abcdef",
     },
     Spec {
         words: &[L("version")],

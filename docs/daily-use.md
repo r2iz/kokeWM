@@ -488,6 +488,34 @@ kokectl agent offer 5 --window 00000001.1 --seat existing
 
 ウィンドウを指定した場合は、許可後 5 秒以内に表示と両デバイスの準備が整わなければ委任を解除する。Xwayland は対象外。画面共有は別に設定する。対応条件と入力の送り方は[操作権の仕様](design/agent-control.md)と `man kokectl` を参照。
 
+### コマンドで 1 操作ずつ任せる
+
+画面の閲覧と操作は別々の許可になる。`--screen` と `--input` の両方を指定すると、先に閲覧、許可後に操作の申請が表示される。閲覧を拒否すると、操作は申請しない。
+
+```sh
+h=$(kokectl agent open --window 00000001.1 --screen --input)
+kokectl agent wait "$h" --for active
+seen=$(kokectl agent observe "$h" -o window.png)
+kokectl agent click "$h" 420 180 --observation "$seen"
+kokectl agent type "$h" 'hello'
+kokectl agent close "$h"
+```
+
+`--observation` を付けると、座標は画像のピクセルになる。撮影後にクリック位置のウィンドウが閉じたり別のウィンドウに隠れたりした場合は、入力を送らずに失敗する。もう一度 `observe` で確認してから操作する。
+
+`open` は接続を保持するプロセスを残す。パネルに表示される PID はこのプロセスのもの。`close`、`Take back`、期限切れですべての許可がなくなると終了し、自動では再申請しない。ハンドルを知っている同じユーザーのプログラムは、許可が続く間そのハンドルで操作できる。
+
+デスクトップと分けて動かす場合は、専用の kokeWM を起動して `--session` で指定する。
+
+```sh
+s=$(kokectl agent session create --headless --size 1280x800)
+kokectl agent session launch "$s" -- foot
+h=$(kokectl agent open --session "$s" --desktop --screen --input)
+kokectl agent session close "$s"
+```
+
+`--headless` では起動した側が所有者になるため、画面での許可は不要。`--nested` は開いたウィンドウの中で許可する。指定したセッションに接続できなければ失敗し、普段のデスクトップには接続しない。
+
 ## 画面共有
 
 ### 共有する画面を選べないとき

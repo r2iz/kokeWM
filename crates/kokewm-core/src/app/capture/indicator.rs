@@ -66,13 +66,14 @@ pub(crate) fn badge_circle(area: &Rect<f64, GlobalLogical>) -> (Point<f64, Globa
 
 impl State {
     /// How many captures run: the capture sessions kokeWM holds (ext-image-copy-capture's,
-    /// the cursor's included), the screen casts of the ScreenCast face and the window shots
-    /// under way.
+    /// the cursor's included), the screen casts of the ScreenCast face, the window shots
+    /// under way and the desktop pictures an agent asked for.
     pub(crate) fn captures_running(&self) -> usize {
         self.capture.sessions.len()
             + self.capture.cursor_sessions.len()
             + self.casts_running()
             + self.window_shots_under_way()
+            + self.desktop_pictures_under_way()
     }
 
     /// Whether the badge is wanted now: something captures and the configuration shows it.

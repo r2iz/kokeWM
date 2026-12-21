@@ -1,57 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Physical consent and presentation are separate gates, both owned by the event loop.
 use super::State;
+use super::agent_observe::Viewer;
 use crate::{input::OutputId, output::FrameId, wm::WindowId};
-use koke_time::{Clock, MonoTime};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    time::Duration,
-};
+use calloop::ping::Ping;
+use koke_time::Clock;
+#[cfg(test)]
+use koke_time::MonoTime;
+use serde_json::Value;
+use std::time::Duration;
 
+mod ledger;
+mod refusal;
 #[cfg(test)]
 mod tests;
+mod views;
+mod waits;
 mod wire;
 
-const REQUEST_TTL: Duration = Duration::from_secs(30);
-const LEASE_TTL: Duration = Duration::from_secs(300);
-const SHOW_TTL: Duration = Duration::from_secs(5);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Scope {
-    Desktop,
-    Window(WindowId),
-}
-
-impl Scope {
-    fn overlaps(self, other: Self) -> bool {
-        self == other || self == Self::Desktop || other == Self::Desktop
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum SeatMode {
-    Existing,
-    Separate,
-}
-
-impl Scope {
-    fn default_seat(self) -> SeatMode {
-        match self {
-            Self::Desktop => SeatMode::Existing,
-            Self::Window(_) => SeatMode::Separate,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Grant {
-    pub(crate) peer: u64,
-    pub(crate) label: String,
-    pub(crate) scope: Scope,
-    pub(crate) seat: SeatMode,
-    pub(crate) epoch: u64,
-}
+pub(crate) use ledger::{Access, Authority, Control, Grant, Scope, SeatMode};
+use ledger::{AccessKind, Bid, LEASE_TTL, REQUEST_TTL, deadline};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Panel {
@@ -65,177 +33,53 @@ pub(crate) struct Panel {
 pub(crate) enum Decision {
     Allow,
     Deny,
+    /// End the grant of this number.
     Take(u64),
     TakeAll,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Action {
-    Move { x: f64, y: f64 },
-    Button { button: u32, pressed: bool },
-    Scroll { x: f64, y: f64 },
-    Key { code: u32, pressed: bool },
+    Move {
+        x: f64,
+        y: f64,
+    },
+    Button {
+        button: u32,
+        pressed: bool,
+    },
+    Scroll {
+        x: f64,
+        y: f64,
+    },
+    Key {
+        code: u32,
+        pressed: bool,
+    },
     Text(String),
+    /// Move there, then press and release `count` times.
+    Click {
+        x: f64,
+        y: f64,
+        button: u32,
+        count: u32,
+    },
+    ScrollAt {
+        x: f64,
+        y: f64,
+        dx: f64,
+        dy: f64,
+    },
+    /// Press the keys in order and release them in reverse.
+    Chord(Vec<u32>),
 }
 
-#[derive(Debug)]
-struct Lease {
-    grant: Grant,
-    expires: MonoTime,
-    awaiting: Option<MonoTime>,
-}
-
-#[derive(Debug, Default)]
-pub(crate) struct Control {
-    no_presentation: bool,
-    allow_from: Option<MonoTime>,
-    quiet_until: Option<MonoTime>,
-    next_peer: u64,
-    peers: BTreeMap<u64, u32>,
-    revision: u64,
-    pending: Option<(Grant, MonoTime)>,
-    active: BTreeMap<u64, Lease>,
-    notice: Option<(String, MonoTime)>,
-    outputs: u64,
-    visible: BTreeSet<OutputId>,
-    retired: Vec<u64>,
-}
-
-fn deadline(now: MonoTime, ttl: Duration) -> MonoTime {
-    now.checked_add(ttl).unwrap_or(now)
-}
-
-impl Control {
-    fn connect(&mut self, pid: u32) -> Option<u64> {
-        if self.peers.len() >= 16 {
-            return None;
+impl Grant {
+    fn viewer(&self) -> Viewer {
+        Viewer {
+            grant: self.id,
+            scope: self.scope,
         }
-        self.next_peer = self.next_peer.checked_add(1)?;
-        self.peers.insert(self.next_peer, pid);
-        Some(self.next_peer)
-    }
-
-    fn changed(&mut self) {
-        self.revision += 1;
-        self.visible.clear();
-        self.allow_from = None;
-    }
-
-    fn request(
-        &mut self,
-        peer: u64,
-        scope: Scope,
-        seat: SeatMode,
-        now: MonoTime,
-    ) -> Result<u64, &'static str> {
-        let pid = *self.peers.get(&peer).ok_or("unknown peer")?;
-        if self.quiet_until.is_some_and(|until| now < until)
-            || self.pending.is_some()
-            || self.active.values().any(|l| l.awaiting.is_some())
-        {
-            return Err("busy");
-        }
-        // A client can queue commands before consent. Keep the epoch unpredictable
-        // until the new panel has been presented and exact in JSON numbers.
-        let mut bytes = [0; 8];
-        if rustix::rand::getrandom(&mut bytes, rustix::rand::GetRandomFlags::empty())
-            != Ok(bytes.len())
-        {
-            return Err("cannot create grant");
-        }
-        let epoch = u64::from_ne_bytes(bytes) >> 11;
-        self.changed();
-        let device = match seat {
-            SeatMode::Existing => "existing seat",
-            SeatMode::Separate => "separate seat",
-        };
-        let grant = Grant {
-            peer,
-            seat,
-            label: format!("Agent #{peer} · PID {pid} · {device}"),
-            scope,
-            epoch,
-        };
-        self.pending = Some((grant, deadline(now, REQUEST_TTL)));
-        self.notice = None;
-        Ok(epoch)
-    }
-
-    fn approve(&mut self, now: MonoTime) {
-        let Some((grant, _)) = self.pending.take() else {
-            return;
-        };
-        self.active.retain(|&peer, lease| {
-            let replace = peer == grant.peer || lease.grant.scope.overlaps(grant.scope);
-            if replace {
-                self.retired.push(peer);
-            }
-            !replace
-        });
-        self.active.insert(
-            grant.peer,
-            Lease {
-                grant,
-                expires: deadline(now, LEASE_TTL),
-                awaiting: Some(deadline(now, SHOW_TTL)),
-            },
-        );
-        self.changed();
-    }
-
-    fn take(&mut self, only: Option<u64>, reason: &str, now: MonoTime) {
-        if let Some(peer) = only {
-            if self.active.remove(&peer).is_none() {
-                return;
-            }
-            self.retired.push(peer);
-        } else {
-            self.retired.extend(self.active.keys().copied());
-            self.active.clear();
-        }
-        // Revocation invalidates any outstanding confirmation of the old owner set.
-        self.pending = None;
-        self.notice = Some((reason.to_owned(), deadline(now, Duration::from_secs(3))));
-        self.changed();
-    }
-
-    fn expire(&mut self, now: MonoTime) {
-        if self
-            .pending
-            .as_ref()
-            .is_some_and(|(_, until)| now >= *until)
-        {
-            self.pending = None;
-            self.changed();
-        }
-        if self.notice.as_ref().is_some_and(|(_, until)| now >= *until) {
-            self.notice = None;
-            self.changed();
-        }
-        while let Some(peer) = self.active.iter().find_map(|(&peer, l)| {
-            (now >= l.expires || l.awaiting.is_some_and(|until| now >= until)).then_some(peer)
-        }) {
-            self.take(Some(peer), "Control expired", now);
-        }
-    }
-
-    fn activate(&mut self, outputs: impl IntoIterator<Item = OutputId>) {
-        let mut outputs = outputs.into_iter().peekable();
-        if outputs.peek().is_some() && outputs.all(|id| self.visible(id)) {
-            for lease in self.active.values_mut() {
-                lease.awaiting = None;
-            }
-        }
-    }
-
-    fn visible(&self, id: OutputId) -> bool {
-        self.visible.contains(&id)
-    }
-
-    fn authorized(&self, peer: u64, epoch: u64) -> bool {
-        self.active
-            .get(&peer)
-            .is_some_and(|lease| lease.grant.epoch == epoch && lease.awaiting.is_none())
     }
 }
 
@@ -274,7 +118,10 @@ impl State {
     }
 
     pub(crate) fn agent_controls(&self) -> bool {
-        !self.agent.active.is_empty() || self.agent.pending.is_some() || self.agent.notice.is_some()
+        !self.agent.active.is_empty()
+            || self.agent.pending.is_some()
+            || !self.agent.queue.is_empty()
+            || self.agent.notice.is_some()
     }
 
     pub(crate) fn agent_revision(&self) -> u64 {
@@ -288,7 +135,7 @@ impl State {
         self.agent
             .active
             .values()
-            .any(|l| l.grant.scope == Scope::Desktop)
+            .any(|l| l.grant.controls() && l.grant.scope == Scope::Desktop)
     }
 
     pub(crate) fn agent_blocked(&self, window: WindowId) -> bool {
@@ -298,7 +145,7 @@ impl State {
         self.agent
             .active
             .values()
-            .any(|l| l.grant.scope.overlaps(Scope::Window(window)))
+            .any(|l| l.grant.controls() && l.grant.scope.overlaps(Scope::Window(window)))
     }
 
     pub(crate) fn agent_visible(&self, id: OutputId) -> bool {
@@ -309,11 +156,43 @@ impl State {
         if !self.agent_controls() {
             return;
         }
-        if self.agent.outputs != self.outputs.generation() || !self.agent_ui_ready(id) {
+        if self.agent.outputs != self.outputs.generation() {
             self.agent_display_failed();
-        } else {
-            self.agent_ui.submitted(id, frame);
+            return;
         }
+        self.agent_follow_names();
+        if self.agent_ui_ready(id) {
+            self.agent_ui.submitted(id, frame, true);
+        } else if self.agent_ui_outdated(id) {
+            // The frame has controls, but confirms nothing of the current ones.
+            self.agent_ui.submitted(id, frame, false);
+            self.redraw_scene();
+        } else {
+            self.agent_display_failed();
+        }
+    }
+
+    /// An app can rename itself while the current panel names it. A prompt for it ends, so
+    /// that a confirmation of the drawn name never passes to the new one; a prompt that names
+    /// it beside its own target is confirmed anew. No grant ends. A name changed before the
+    /// current revision was drawn, or in the queue, needs nothing: consent is to the window
+    /// as the panel then names it, and arms only once that panel is presented.
+    pub(super) fn agent_follow_names(&mut self) {
+        let renamed = self.agent_ui_renamed();
+        if renamed.is_empty() {
+            return;
+        }
+        let rev = self.agent_revision();
+        if let Some((prompt, _)) = &self.agent.pending {
+            let (id, scope) = (prompt.id, prompt.scope);
+            if renamed.iter().any(|&window| scope == Scope::Window(window)) {
+                self.agent.drop_requests(|g| g.id == id);
+            } else {
+                self.agent.changed();
+            }
+        }
+        self.agent_sync(rev);
+        self.redraw_scene();
     }
 
     pub(super) fn agent_shown(&mut self, id: OutputId, frame: FrameId) {
@@ -346,49 +225,21 @@ impl State {
 
     pub(crate) fn agent_disconnect(&mut self, peer: u64) {
         self.agent.peers.remove(&peer);
-        self.agent_end_peer(peer, "Agent disconnected");
+        self.agent_end("Agent disconnected", |g| g.peer == peer);
+        self.agent.waits.forget(peer);
     }
 
-    fn agent_end_peer(&mut self, peer: u64, reason: &str) {
+    /// End each grant and request that `gone` selects.
+    fn agent_end(&mut self, reason: &str, gone: impl Fn(&Grant) -> bool) {
         let rev = self.agent_revision();
-        if self.agent.active.contains_key(&peer) {
-            self.agent.take(Some(peer), reason, self.clock.now());
-        } else if self
-            .agent
-            .pending
-            .as_ref()
-            .is_some_and(|(g, _)| g.peer == peer)
-        {
-            self.agent.pending = None;
-            self.agent.changed();
-        }
+        self.agent.end_where(reason, self.clock.now(), gone);
         self.agent_sync(rev);
     }
 
     pub(super) fn agent_window_gone(&mut self, window: WindowId) {
-        if !self.agent_controls() {
-            return;
+        if self.agent_controls() {
+            self.agent_end("Window closed", |g| g.scope == Scope::Window(window));
         }
-        let rev = self.agent_revision();
-        let target = Scope::Window(window);
-        if let Some(peer) = self
-            .agent
-            .active
-            .iter()
-            .find_map(|(&id, l)| (l.grant.scope == target).then_some(id))
-        {
-            self.agent
-                .take(Some(peer), "Window closed", self.clock.now());
-        } else if self
-            .agent
-            .pending
-            .as_ref()
-            .is_some_and(|(g, _)| g.scope == target)
-        {
-            self.agent.pending = None;
-            self.agent.changed();
-        }
-        self.agent_sync(rev);
     }
 
     pub(super) fn agent_no_presentation(&mut self) {
@@ -413,8 +264,11 @@ impl State {
         }
         self.agent_ui.revision_changed();
         let changed = !self.agent.retired.is_empty();
-        for peer in std::mem::take(&mut self.agent.retired) {
-            self.agent_release(peer);
+        for grant in std::mem::take(&mut self.agent.retired) {
+            match grant.access {
+                Access::Input(_) => self.agent_release(grant.id),
+                Access::Screen => self.agent_view_end(grant.id),
+            }
         }
         if changed {
             self.agent_input_changed();
@@ -422,7 +276,13 @@ impl State {
         self.redraw_scene();
     }
 
+    /// Follows the clock: requests, grants and waits run out, and views settle.
     pub(crate) fn agent_tick(&mut self) {
+        self.agent_follow_grants();
+        self.agent_follow_waits();
+    }
+
+    fn agent_follow_grants(&mut self) {
         if !self.agent_controls() {
             return;
         }
@@ -430,41 +290,42 @@ impl State {
             self.agent_display_failed();
             return;
         }
+        self.agent_follow_names();
         let rev = self.agent_revision();
         self.agent.expire(self.clock.now());
         // Only one approval can be in flight. A client may bind the new seat
         // after the last presentation, with no further damage to wake us.
         if let Some(lease) = self.agent.active.values().find(|l| l.awaiting.is_some())
-            && match lease.grant.scope {
-                Scope::Desktop => true,
-                Scope::Window(id) => self.agent_devices_ready(lease.grant.peer, id),
+            && match (lease.grant.access, lease.grant.scope) {
+                (Access::Input(_), Scope::Window(id)) => {
+                    self.agent_devices_ready(lease.grant.id, id)
+                }
+                _ => true,
             }
         {
             self.agent.activate(self.outputs.iter().map(|(id, _)| id));
         }
         self.agent_sync(rev);
+        self.agent_approve_owned();
     }
 
     pub(crate) fn agent_decide(&mut self, revision: u64, decision: Decision) {
         self.agent_tick();
-        if !self.agent_controls()
-            || (revision != self.agent_revision() && decision != Decision::TakeAll)
-        {
+        // Consent answers one panel. A take-back names a grant whose ID is never reused, so
+        // an app that renames itself in between cannot void it.
+        let answers = matches!(decision, Decision::Allow | Decision::Deny);
+        if !self.agent_controls() || (answers && revision != self.agent_revision()) {
             return;
         }
         let now = self.clock.now();
         let rev = self.agent_revision();
-        if matches!(decision, Decision::Deny | Decision::TakeAll) {
-            self.agent.quiet_until = Some(deadline(now, Duration::from_secs(3)));
-        }
         match decision {
-            Decision::TakeAll => self.agent.take(None, "Control returned", now),
-            Decision::Take(peer) => self.agent.take(Some(peer), "Control returned", now),
-            Decision::Deny => {
-                if self.agent.pending.take().is_some() {
-                    self.agent.changed();
-                }
+            Decision::TakeAll => {
+                self.agent.refuse(now);
+                self.agent.take(None, "Control returned", now);
             }
+            Decision::Take(id) => self.agent.take(Some(id), "Control returned", now),
+            Decision::Deny => self.agent.refuse(now),
             Decision::Allow => {
                 let Some((grant, _)) = self.agent.pending.clone() else {
                     return;
@@ -475,33 +336,90 @@ impl State {
                 {
                     return;
                 }
-                if !self.agent.peers.contains_key(&grant.peer)
-                    || !self.agent_scope_available(grant.scope)
-                {
-                    self.agent_display_failed();
-                    return;
-                }
-                self.agent.approve(now);
-                self.agent_sync(rev);
-                let prepared = match grant.seat {
-                    SeatMode::Separate => self.agent_prepare(grant.peer, grant.scope),
-                    SeatMode::Existing => self.agent_prepare_existing(grant.peer, grant.scope),
-                };
-                if prepared.is_err() {
-                    self.agent_end_peer(grant.peer, "Agent seat unavailable");
-                } else {
-                    self.agent_input_changed();
-                }
+                self.agent_approve(grant);
                 return;
             }
         }
         self.agent_sync(rev);
     }
 
-    fn agent_scope_available(&self, scope: Scope) -> bool {
+    /// The pending request, `grant`, has its consent.
+    fn agent_approve(&mut self, grant: Grant) {
+        if !self.agent_displayable() {
+            self.agent_display_failed();
+            return;
+        }
+        // Both may have changed while the request waited; the other grants go on.
+        let refused = if !self.agent_scope_available(grant.scope) {
+            Some("Target unavailable")
+        } else if grant.access == Access::Input(SeatMode::Existing)
+            && (self.agent_existing_available(grant.scope, self.agent.ends(grant.bid()))).is_err()
+        {
+            Some("Agent seat unavailable")
+        } else {
+            None
+        };
+        if let Some(reason) = refused {
+            self.agent_end(reason, |g| g.id == grant.id);
+            return;
+        }
+        let rev = self.agent_revision();
+        self.agent.approve(self.clock.now());
+        self.agent_sync(rev);
+        let prepared = match grant.access {
+            Access::Input(SeatMode::Separate) => self.agent_prepare(grant.id, grant.scope),
+            Access::Input(SeatMode::Existing) => self.agent_prepare_existing(grant.id, grant.scope),
+            Access::Screen => {
+                self.agent_view_begin(grant.viewer());
+                Ok(())
+            }
+        };
+        if prepared.is_err() {
+            self.agent_end("Agent seat unavailable", |g| g.id == grant.id);
+        } else {
+            self.agent_input_changed();
+        }
+    }
+
+    /// In a session its owner answers for, the request shown next needs no click. Its grant
+    /// still waits for the panel's frames and the seat like any other.
+    fn agent_approve_owned(&mut self) {
+        if self.agent.authority() == Authority::Owner
+            && let Some((grant, _)) = self.agent.pending.clone()
+        {
+            self.agent_approve(grant);
+        }
+    }
+
+    /// Marks the session as one made for agents, whose requests `authority` consents to.
+    /// Called once at the start, before any connection; nothing else changes it.
+    pub(crate) fn agent_dedicate(&mut self, authority: Authority) {
+        self.agent.dedicated = Some(authority);
+    }
+
+    /// Whether the session was made for agents. Its apps hold no privilege, sandboxed or not.
+    pub(super) fn agent_dedicated(&self) -> bool {
+        self.agent.dedicated.is_some()
+    }
+
+    /// `wake` tells the transport that [`Self::agent_replies`] has some.
+    pub(crate) fn agent_wake_with(&mut self, wake: Ping) {
+        self.agent.waits.wake_with(wake);
+    }
+
+    /// The replies that follow their commands later, each with its connection.
+    pub(crate) fn agent_replies(&mut self) -> Vec<(u64, Value)> {
+        self.agent.waits.take_replies()
+    }
+
+    fn agent_displayable(&self) -> bool {
         !self.session_locked()
             && self.outputs.first().is_some()
             && self.outputs.iter().all(|(_, o)| o.lit)
+    }
+
+    fn agent_scope_available(&self, scope: Scope) -> bool {
+        self.agent_displayable()
             && match scope {
                 Scope::Desktop => true,
                 Scope::Window(id) => self.windows.is_mapped(id) && self.agent_eligible(id),

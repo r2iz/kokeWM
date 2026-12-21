@@ -33,6 +33,8 @@ path = [
   "policy/Koke.Policy.Host/packages.lock.json",
   "policy/Koke.Policy.Launcher/packages.lock.json",
   "policy/Koke.Policy.Tests/packages.lock.json",
+  "sdk/Koke.Agent.Sdk/packages.lock.json",
+  "sdk/Koke.Agent.Sdk.Tests/packages.lock.json",
 ]
 SPDX-License-Identifier = "GPL-3.0-or-later"
 

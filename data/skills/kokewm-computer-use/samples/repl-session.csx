@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// C# REPL に 1 ブロックずつ入力する。変数が権限を保持するので、途中で作り直さない。
+#r "/usr/lib/kokewm/agent-sdk/Koke.Agent.Sdk.dll"
+using System;
+using System.IO;
+using Koke.Agent;
+
+// 1. 接続して、閲覧を申請する。ウィンドウの識別子は `kokectl debug toplevels` で調べる。
+var agent = await KokeAgent.ConnectAsync(AgentEndpoint.Host());
+var target = AgentTarget.Window("00000001.1");
+var screen = await agent.RequestScreenAsync(target);
+
+// 2. 観測して、保存した画像を見る。
+var seen = await screen.ObserveAsync();
+await File.WriteAllBytesAsync("window.png", seen.Png);
+Console.WriteLine($"{seen.Id}: {seen.Width}x{seen.Height}");
+
+// 3. 操作が必要なら、ここで申請する。
+var input = await agent.RequestInputAsync(target);
+
+// 4. 画像で決めた位置に 1 つだけ操作を送り、結果を観測する。
+await input.ClickAsync(seen.At(420, 180));
+await screen.WaitForQuietAsync(TimeSpan.FromMilliseconds(400));
+seen = await screen.ObserveAsync();
+await File.WriteAllBytesAsync("window.png", seen.Png);
+
+// 5. 終わったら返却する。
+await input.DisposeAsync();
+await screen.DisposeAsync();
+await agent.DisposeAsync();

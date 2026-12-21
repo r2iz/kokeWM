@@ -32,34 +32,35 @@ impl State {
         }
     }
 
-    pub(in crate::app) fn agent_existing_available(&self, peer: u64, scope: Scope) -> Delivery {
+    /// Whether the devices of `scope`'s client are free once the grants `ends` names are gone.
+    pub(in crate::app) fn agent_existing_available(
+        &self,
+        scope: Scope,
+        ends: impl Fn(u64) -> bool,
+    ) -> Delivery {
         if let Some(client) = self.existing_client(scope)?
-            && self.agent_seats.existing.iter().any(|(&other, route)| {
-                peer != other && route.scope != scope && route.client.as_ref() == Some(&client)
-            })
+            && (self.agent_seats.existing.iter())
+                .any(|(&grant, route)| !ends(grant) && route.client.as_ref() == Some(&client))
         {
             return Err("existing seat already delegated for this client");
         }
         Ok(())
     }
 
-    pub(in crate::app) fn agent_prepare_existing(&mut self, peer: u64, scope: Scope) -> Delivery {
+    pub(in crate::app) fn agent_prepare_existing(&mut self, grant: u64, scope: Scope) -> Delivery {
         if self.session_locked() {
             return Err("locked");
         }
-        self.agent_existing_available(peer, scope)?;
+        self.agent_existing_available(scope, |other| other == grant)?;
         let client = self.existing_client(scope)?;
-        if self
-            .agent_seats
-            .existing
-            .iter()
-            .any(|(&other, route)| other != peer && client.as_ref().is_none_or(|id| route.owns(id)))
-        {
+        if self.agent_seats.existing.iter().any(|(&other, route)| {
+            other != grant && client.as_ref().is_none_or(|id| route.owns(id))
+        }) {
             return Err("existing seat already delegated");
         }
-        self.agent_release(peer);
+        self.agent_release(grant);
         self.agent_seats.existing.insert(
-            peer,
+            grant,
             Existing {
                 scope,
                 client,
@@ -99,6 +100,24 @@ impl State {
 impl Existing {
     fn owns(&self, client: &ClientId) -> bool {
         self.client.as_ref().is_none_or(|id| id == client)
+    }
+
+    pub(super) fn scope(&self) -> Scope {
+        self.scope
+    }
+
+    pub(super) fn holds_buttons(&self) -> bool {
+        self.pointer.held().is_some()
+    }
+
+    pub(super) fn holds_keys(&self) -> bool {
+        self.keyboard.held().is_some()
+    }
+
+    pub(super) fn can_point(&mut self, state: &State, position: Position) -> Delivery {
+        let held = self.pointer.held();
+        let hit = state.agent_pointer_target(self.scope, Some(position), held)?;
+        self.check(state, &hit.surface)
     }
 
     pub(super) fn keymap_changed(&mut self, state: &mut State) {
@@ -162,7 +181,10 @@ impl Existing {
         Ok(hit)
     }
 
-    fn keyboard_target(&mut self, state: &State) -> Result<(WindowId, WlSurface), &'static str> {
+    pub(super) fn keyboard_target(
+        &mut self,
+        state: &State,
+    ) -> Result<(WindowId, WlSurface), &'static str> {
         let (id, surface) = if let Some(held) = self.keyboard.held() {
             held
         } else {
@@ -188,10 +210,7 @@ impl Existing {
         Ok((id, surface))
     }
 
-    pub(super) fn deliver(&mut self, state: &mut State, scope: Scope, action: Action) -> Delivery {
-        if self.scope != scope {
-            return Err("wrong scope");
-        }
+    pub(super) fn deliver(&mut self, state: &mut State, action: Action) -> Delivery {
         for (id, surface) in [self.pointer.held(), self.keyboard.held()]
             .into_iter()
             .flatten()
@@ -261,6 +280,9 @@ impl Existing {
             Action::Text(text) => {
                 let (id, surface) = self.keyboard_target(state)?;
                 self.keyboard.text(state, id, &surface, text)
+            }
+            Action::Click { .. } | Action::ScrollAt { .. } | Action::Chord(_) => {
+                Err("not a single event")
             }
         }
     }

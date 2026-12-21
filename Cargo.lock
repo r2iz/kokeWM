@@ -1345,6 +1345,7 @@ name = "kokectl"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "koke-ipc",
  "rustix 1.1.5",
  "serde_json",
@@ -1382,6 +1383,7 @@ name = "kokewm-core"
 version = "0.1.0"
 dependencies = [
  "ash",
+ "base64",
  "calloop",
  "calloop-wayland-source",
  "drm-ffi",

@@ -52,6 +52,9 @@ impl Runtime {
 
     /// How `job`'s shot looks now: dressed in its own pieces, or undressed and why.
     fn shot_look(&mut self, job: &ShotJob) -> (ShotLook, Option<CardPieces<VkTexture>>) {
+        if job.raw {
+            return (ShotLook::Raw, None);
+        }
         let made = self
             .state
             .shot_dress(job.id, job.scale)
@@ -115,7 +118,10 @@ impl Runtime {
             return false;
         };
         match (self.layers).shot_layer(&mut self.vk, &job.window, kind, job.scale, job.n) {
-            Ok(Some(drawn)) => *layer = Some(drawn),
+            Ok(Some(drawn)) => {
+                (self.state).window_shot_drawn(job.n, drawn.rect, drawn.geometry);
+                *layer = Some(drawn);
+            }
             Ok(None) => {
                 self.state.window_shot_failed(job.n, NOTHING);
                 return false;

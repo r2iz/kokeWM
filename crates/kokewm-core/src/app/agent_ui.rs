@@ -8,7 +8,7 @@ mod paint;
 mod tests;
 
 use crate::output::FrameId;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use koke_geom::{GlobalLogical, OutputFrame, Point, Rect};
@@ -69,27 +69,36 @@ struct Prepared {
     elements: Vec<ScanoutShapeElement>,
 }
 
+#[derive(Debug)]
+struct Submitted {
+    layout: Rc<Layout>,
+    /// Whether presenting it confirms the current revision. An outdated frame still
+    /// decides where the controls on screen are.
+    confirms: bool,
+}
+
 /// Keep the hit regions of the actual scanout across window moves and late feedback.
 #[derive(Default, Debug)]
 struct PanelFrames {
-    pending: BTreeMap<FrameId, Rc<Layout>>,
+    pending: BTreeMap<FrameId, Submitted>,
     screen: Option<Rc<Layout>>,
 }
 
 impl PanelFrames {
-    fn submit(&mut self, frame: FrameId, layout: Rc<Layout>) {
-        self.pending.insert(frame, layout);
+    fn submit(&mut self, frame: FrameId, submitted: Submitted) {
+        self.pending.insert(frame, submitted);
         if self.pending.len() > 64 {
             self.pending.pop_first();
         }
     }
+    /// Whether the frame, now on screen, confirms the current revision.
     fn show(&mut self, frame: FrameId) -> bool {
-        let Some(layout) = self.pending.remove(&frame) else {
+        let Some(shown) = self.pending.remove(&frame) else {
             return false;
         };
         self.pending.retain(|&id, _| id > frame);
-        self.screen = Some(layout);
-        true
+        self.screen = Some(shown.layout);
+        shown.confirms
     }
 }
 
@@ -107,16 +116,19 @@ impl AgentUi {
 
     pub(super) fn revision_changed(&mut self) {
         for frames in self.frames.values_mut() {
-            frames.pending.clear();
+            for submitted in frames.pending.values_mut() {
+                submitted.confirms = false;
+            }
         }
     }
 
-    pub(super) fn submitted(&mut self, id: OutputId, frame: FrameId) {
+    pub(super) fn submitted(&mut self, id: OutputId, frame: FrameId, confirms: bool) {
         if let Some(prepared) = self.outputs.get(&id) {
+            let layout = prepared.layout.clone();
             self.frames
                 .entry(id)
                 .or_default()
-                .submit(frame, prepared.layout.clone());
+                .submit(frame, Submitted { layout, confirms });
         }
     }
 
@@ -189,6 +201,8 @@ impl State {
     }
 
     pub(super) fn agent_panels(&mut self, id: OutputId) -> Vec<ScanoutShapeElement> {
+        // First, since it can end the last request and with it the panel.
+        self.agent_follow_names();
         if !self.agent_controls() || self.session_locked() {
             self.agent_ui.outputs.clear();
             self.agent_ui.frames.clear();
@@ -241,6 +255,27 @@ impl State {
                         *label == self.agent_target_label(Scope::Window(window))
                     })
             })
+    }
+
+    /// Whether the frame assembled for this output carries the controls as they were, before
+    /// a change that another frame is to show.
+    pub(super) fn agent_ui_outdated(&self, id: OutputId) -> bool {
+        !self.session_locked()
+            && !self.outputs.is_staged(id)
+            && (self.agent_ui.outputs.get(&id))
+                .is_some_and(|prepared| Some(prepared.view.frame) == self.output_frame(id))
+    }
+
+    /// The windows whose app goes by another name than the current panel says.
+    pub(super) fn agent_ui_renamed(&self) -> BTreeSet<WindowId> {
+        (self.agent_ui.outputs.values())
+            .filter(|prepared| prepared.view.panel.revision == self.agent_revision())
+            .flat_map(|prepared| &prepared.view.windows)
+            .filter(|&(&window, (label, _))| {
+                *label != self.agent_target_label(Scope::Window(window))
+            })
+            .map(|(&window, _)| window)
+            .collect()
     }
 
     fn agent_controls_at(&self, at: Location) -> Option<(OutputId, &Layout)> {

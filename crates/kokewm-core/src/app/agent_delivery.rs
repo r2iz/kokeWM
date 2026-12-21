@@ -2,8 +2,8 @@
 //! Each grant owns its input state. Separate seats recycle only idle globals.
 //! Existing-seat routes never install a second focus on the physical handles.
 
+mod compound;
 mod existing;
-
 mod target;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
@@ -16,6 +16,7 @@ use smithay::backend::input::{Axis, AxisSource, ButtonState, InputTime, KeyState
 use smithay::input::keyboard::{FilterResult, KeyboardHandle, KeyboardSource, Keycode, Keysym};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
 use smithay::input::{Seat, SeatHandler};
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Resource};
 use smithay::utils::SERIAL_COUNTER;
 
@@ -23,6 +24,8 @@ use super::State;
 use super::agent::{Action, Scope};
 use crate::geom_bridge::global_point_f64_to_smithay;
 use crate::wm::WindowId;
+
+pub(super) use target::protected;
 
 type Position = Point<f64, GlobalLogical>;
 type Delivery = Result<(), &'static str>;
@@ -74,11 +77,11 @@ impl State {
     }
 
     /// Advertise devices before the first event to allow clients time to bind.
-    pub(crate) fn agent_prepare(&mut self, peer: u64, scope: Scope) -> Delivery {
+    pub(crate) fn agent_prepare(&mut self, grant: u64, scope: Scope) -> Delivery {
         if self.session_locked() || matches!(scope, Scope::Window(id) if !self.agent_eligible(id)) {
             return Err("ineligible target");
         }
-        self.agent_release(peer);
+        self.agent_release(grant);
         let mut seat = self.agent_seats.idle.pop().unwrap_or_else(|| {
             let display = self.display.clone();
             let name = format!("koke-agent-{}", self.agent_seats.live.len() + 1);
@@ -90,7 +93,7 @@ impl State {
         };
         let pointer = seat.add_pointer();
         self.agent_seats.live.insert(
-            peer,
+            grant,
             Devices {
                 seat,
                 scope,
@@ -107,11 +110,11 @@ impl State {
     }
 
     /// A seat binding alone is insufficient. Both devices must be live for this client.
-    pub(crate) fn agent_devices_ready(&self, peer: u64, window: WindowId) -> bool {
-        if let Some(route) = self.agent_seats.existing.get(&peer) {
+    pub(crate) fn agent_devices_ready(&self, grant: u64, window: WindowId) -> bool {
+        if let Some(route) = self.agent_seats.existing.get(&grant) {
             return route.ready(self, window);
         }
-        let Some(devices) = self.agent_seats.live.get(&peer) else {
+        let Some(devices) = self.agent_seats.live.get(&grant) else {
             return false;
         };
         if matches!(devices.scope, Scope::Window(id) if id != window) {
@@ -123,31 +126,39 @@ impl State {
         devices.bound_by(&client)
     }
 
-    pub(crate) fn agent_deliver(&mut self, peer: u64, scope: Scope, action: Action) -> Delivery {
+    pub(crate) fn agent_deliver(&mut self, grant: u64, scope: Scope, action: Action) -> Delivery {
         if self.session_locked() || self.mode_owns_keyboard() || self.mode_owns_pointer() {
             self.agent_pause_input();
             return Err("protected input");
         }
-        if let Some(mut route) = self.agent_seats.existing.remove(&peer) {
-            let result = route.deliver(self, scope, action);
-            self.agent_seats.existing.insert(peer, route);
+        if let Some(mut route) = self.agent_seats.existing.remove(&grant) {
+            let result = if route.scope() == scope {
+                compound::deliver(&mut route, self, action)
+            } else {
+                Err("wrong scope")
+            };
+            self.agent_seats.existing.insert(grant, route);
             return result;
         }
-        let mut devices = self.agent_seats.live.remove(&peer).ok_or("no agent seat")?;
+        let mut devices = self
+            .agent_seats
+            .live
+            .remove(&grant)
+            .ok_or("no agent seat")?;
         let result = if devices.scope == scope {
-            devices.deliver(self, action)
+            compound::deliver(&mut devices, self, action)
         } else {
             Err("wrong scope")
         };
-        self.agent_seats.live.insert(peer, devices);
+        self.agent_seats.live.insert(grant, devices);
         result
     }
 
-    pub(crate) fn agent_release(&mut self, peer: u64) {
-        if let Some(mut route) = self.agent_seats.existing.remove(&peer) {
+    pub(crate) fn agent_release(&mut self, grant: u64) {
+        if let Some(mut route) = self.agent_seats.existing.remove(&grant) {
             route.clear();
         }
-        if let Some(mut devices) = self.agent_seats.live.remove(&peer) {
+        if let Some(mut devices) = self.agent_seats.live.remove(&grant) {
             devices.clear(self);
             devices.seat.remove_pointer();
             devices.seat.remove_keyboard();
@@ -195,11 +206,11 @@ impl Devices {
                 if text.chars().nth(MAX_TEXT_CHARS).is_some() {
                     return Err("text too long");
                 }
-                if !self.keyboard.pressed_keys().is_empty()
-                    || text.is_empty()
-                    || text.contains('\0')
-                {
-                    return Err("invalid text or keys held");
+                if !self.keyboard.pressed_keys().is_empty() {
+                    return Err("keys held");
+                }
+                if text.is_empty() || text.contains('\0') {
+                    return Err("invalid text");
                 }
                 let symbols: Vec<_> = text.chars().map(Keysym::from_char).collect();
                 if symbols.iter().any(|s| s.raw() == 0) {
@@ -244,12 +255,23 @@ impl Devices {
                 self.pointer.axis(state, axis);
                 self.pointer.frame(state);
             }
+            Action::Click { .. } | Action::ScrollAt { .. } | Action::Chord(_) => {
+                return Err("not a single event");
+            }
         }
         Ok(())
     }
 
-    fn focus_keyboard(&mut self, state: &mut State) -> Delivery {
-        let (id, surface) = if !self.keyboard.pressed_keys().is_empty() {
+    fn can_reach(&self, surface: &WlSurface) -> Delivery {
+        let client = surface.client().ok_or("target gone")?;
+        if !self.bound_by(&client) {
+            return Err("agent devices not bound");
+        }
+        Ok(())
+    }
+
+    fn keyboard_target(&self, state: &State) -> Result<(WindowId, WlSurface), &'static str> {
+        Ok(if !self.keyboard.pressed_keys().is_empty() {
             let focus = self.keyboard.current_focus().ok_or("lost keyboard focus")?;
             (self.keyboard_window.ok_or("lost keyboard target")?, focus)
         } else {
@@ -259,15 +281,16 @@ impl Devices {
                     (id, state.agent_root(id).ok_or("ineligible target")?)
                 }
                 Scope::Desktop => {
-                    let hit = self.pointer_target(state)?;
+                    let hit = self.pointer_target(state, self.position)?;
                     (hit.id, super::windows::root_surface(&hit.surface))
                 }
             }
-        };
-        let client = surface.client().ok_or("target gone")?;
-        if !self.bound_by(&client) {
-            return Err("agent devices not bound");
-        }
+        })
+    }
+
+    fn focus_keyboard(&mut self, state: &mut State) -> Delivery {
+        let (id, surface) = self.keyboard_target(state)?;
+        self.can_reach(&surface)?;
         self.keyboard_window = Some(id);
         if self.keyboard.current_focus().as_ref() != Some(&surface) {
             self.keyboard
@@ -277,11 +300,8 @@ impl Devices {
     }
 
     fn focus_pointer(&mut self, state: &mut State, moving: bool) -> Delivery {
-        let hit = self.pointer_target(state)?;
-        let client = hit.surface.client().ok_or("target gone")?;
-        if !self.bound_by(&client) {
-            return Err("agent devices not bound");
-        }
+        let hit = self.pointer_target(state, self.position)?;
+        self.can_reach(&hit.surface)?;
         self.pointer_window = Some(hit.id);
         if moving
             || self.pointer_origin != Some(hit.origin)

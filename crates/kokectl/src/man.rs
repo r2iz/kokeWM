@@ -36,7 +36,13 @@ instead streams kokeWM's events as JSON lines, without a timeout, until it is in
 or kokeWM ends the stream.
 .B agent run
 uses a separate socket and keeps it open for the isolated command.
-No command tells the titles of windows.
+.B agent open
+leaves a process that keeps one, for the commands that take its handle.
+Only
+.B agent observe
+tells what a window shows; with
+.B \-\-json
+also the titles of the windows seen.
 .SH COMMANDS
 "#;
 
@@ -94,6 +100,11 @@ import json
 print(json.dumps({"op":"status"}), flush=True)
 raise SystemExit(0 if json.loads(input())["ok"] else 1)'
 .EE
+.PP
+Add
+.B \-\-dotnet
+to share /usr/share/dotnet read\-only and give the sandbox a /proc of its own
+processes, which the .NET runtime needs.
 .PP
 The compositor identifies the connecting process (kokectl) by its PID.
 Other programs running as the same user can connect directly.
@@ -158,6 +169,58 @@ relative to the window or global for the desktop, the operations are
 {"op":"text","epoch":1,"text":"hello"}
 {"op":"release","epoch":1}
 .EE
+Control does not include seeing.
+A request with "access" "screen" asks for that alone, and needs a physical approval of its own.
+Start a connection with
+{"op":"hello","version":2,"id":1}
+to use it, and give every request an "id" of its own; replies then have up to 65536 bytes.
+Besides the operations above, "observe", "image_read", "click", "scroll_at", "chord" and
+"wait" are available.
+.SS One command at a time
+.B kokectl agent open
+prints a handle, and leaves a process that holds the connection to kokeWM.
+Later commands act through it, one after another.
+kokeWM shows the PID of that process, not of the program that runs the commands.
+.EX
+h=$(kokectl agent open \-\-window 00000001.1 \-\-screen \-\-input)
+kokectl agent wait "$h" \-\-for active
+seen=$(kokectl agent observe "$h" \-o window.png)
+kokectl agent click "$h" 420 180 \-\-observation "$seen"
+kokectl agent type "$h" 'hello'
+kokectl agent wait "$h" \-\-for quiet
+kokectl agent close "$h"
+.EE
+The window needs two approvals here: first to see it, then to control it.
+If the first is denied, the second is not asked for.
+With
+.BR \-\-observation ,
+coordinates are pixels of that picture, and nothing is sent if what is at the point has
+moved or changed since; observe again then.
+Without it they are logical, as in JSON requests.
+Success means that the input was delivered, not that the application acted on it.
+The handle ends with its grants, 5 minutes after their approval at the latest.
+Nothing asks for them again: open a new one.
+Any program of the same user can use a handle; it is no proof of who runs a command.
+.SS Dedicated sessions
+.B kokectl agent session create
+starts a kokeWM that is not the user's desktop.
+Name it with
+.B \-\-session ID
+in
+.B agent open
+and
+.BR "agent run" ,
+which never connect to the desktop instead.
+In a headless one the program that made it owns the grants, so no physical approval is
+needed; in a nested one the user approves in its window.
+Its programs run in bubblewrap without the network, the GPU and the user's files.
+The session's kokeWM itself is an ordinary process of the user.
+.EX
+s=$(kokectl agent session create \-\-headless \-\-size 1280x800)
+kokectl agent session launch "$s" \-\- foot
+h=$(kokectl agent open \-\-session "$s" \-\-desktop \-\-screen \-\-input)
+kokectl agent session close "$s"
+.EE
 .SH ENVIRONMENT
 .TP
 .B KOKEWM_SOCKET
@@ -168,6 +231,8 @@ Without
 .BR KOKEWM_SOCKET ,
 kokectl finds kokeWM at
 .IR $XDG_RUNTIME_DIR/kokewm\-$WAYLAND_DISPLAY.sock .
+The sockets of handles are in
+.IR $XDG_RUNTIME_DIR/kokewm\-agents .
 .SH EXIT STATUS
 .TP
 .B 0
@@ -176,7 +241,9 @@ Done.
 .B 1
 kokeWM refused the request (or the subscription) and said why,
 or a window screenshot failed or could not be written.
-Also returned if the sandbox, relay or isolated command fails.
+Also returned if the sandbox, relay or isolated command fails, a handle is not open, or
+.B agent wait
+ended for another reason than the one waited for.
 .TP
 .B 2
 The arguments are no command.

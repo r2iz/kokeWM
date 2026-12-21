@@ -1,0 +1,133 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+# Computer Use の CLI と C# SDK
+
+エージェントから kokeWM の画面を観測・操作するための利用ガイド。許可パネルと通信仕様は[ユーザーとエージェントの操作権](agent-control.md)を参照。
+
+## 配置場所
+
+| 内容 | インストール先 | ソース |
+|---|---|---|
+| SDK | `/usr/lib/kokewm/agent-sdk/Koke.Agent.Sdk.dll` | [sdk/Koke.Agent.Sdk](../../sdk/Koke.Agent.Sdk/) |
+| API の説明 | `/usr/lib/kokewm/agent-sdk/Koke.Agent.Sdk.xml` | 各 `.cs` のドキュメントコメント |
+| スキルとサンプル | `/usr/share/kokewm/skills/kokewm-computer-use/` | [data/skills/kokewm-computer-use](../../data/skills/kokewm-computer-use/SKILL.md) |
+
+SDK には .NET 11 が必要。ポリシー用の SDK とは独立している。
+
+ユーザーのデスクトップを操作するには、kokeWM を `KOKEWM_AGENT_CONTROL=1` で起動しておく。専用セッションには不要。
+
+### スキルを有効にする
+
+インストールしただけでは、エージェントはスキルを読み込まない。使う場合は、エージェントのスキル用ディレクトリに自分でリンクを張る。Claude Code の例:
+
+```sh
+mkdir -p ~/.claude/skills
+ln -s /usr/share/kokewm/skills/kokewm-computer-use ~/.claude/skills/
+```
+
+無効にするときはリンクを削除する。リンクの有無は、画面の閲覧や操作の許可には影響しない。
+
+## 使い方の選択
+
+| 作業 | 推奨 |
+|---|---|
+| 数回の操作 | [CLI](../../data/skills/kokewm-computer-use/references/cli.md) |
+| 観測と操作の繰り返し | C# REPL と [SDK](../../data/skills/kokewm-computer-use/references/sdk.md) |
+| ユーザーの画面を使わないテスト | headless の専用セッション |
+
+まずウィンドウ 1 つの `screen` だけを申請し、操作が必要になってから `input` を申請する。seat は指定せず、入力が届かないアプリに限って `existing` を試す。
+
+## REPL
+
+REPL は kokeWM に含まれない。`#r` と top-level の `await` に対応したものを用意し、[repl-session.csx](../../data/skills/kokewm-computer-use/samples/repl-session.csx) を 1 ブロックずつ実行する。
+
+```csharp
+#r "/usr/lib/kokewm/agent-sdk/Koke.Agent.Sdk.dll"
+using System.IO;
+using Koke.Agent;
+
+var agent = await KokeAgent.ConnectAsync(AgentEndpoint.Host());
+var target = AgentTarget.Window("00000001.1");
+var screen = await agent.RequestScreenAsync(target);
+var seen = await screen.ObserveAsync();
+await File.WriteAllBytesAsync("window.png", seen.Png);
+
+var input = await agent.RequestInputAsync(target);
+await input.ClickAsync(seen.At(420, 180));
+```
+
+`agent` を保持している間は、許可から 5 分の期限まで同じ権限を使える。終わったら `await agent.DisposeAsync()` ですべて返却する。
+
+REPL がなければ [window-task](../../data/skills/kokewm-computer-use/samples/window-task/Program.cs) を書き込めるディレクトリにコピーして `dotnet run` する。[desktop-task](../../data/skills/kokewm-computer-use/samples/desktop-task/Program.cs) は専用セッションでアプリを起動する例。
+
+## 接続先
+
+| 指定 | 接続先 |
+|---|---|
+| `AgentEndpoint.Host()` | ユーザーのデスクトップ。`$KOKEWM_SOCKET`、なければ `$XDG_RUNTIME_DIR` と `$WAYLAND_DISPLAY` から決まる |
+| `AgentEndpoint.Session(id)` | 指定した専用セッション |
+| `AgentEndpoint.Stdio()` | `kokectl agent run` が中継する接続。専用セッションにつなぐ場合は `AgentEnvironment.Dedicated` を渡す |
+
+接続に失敗しても別の接続先は試さない。接続先の種類が指定と違えば、申請を送る前に切断する。
+
+headless の専用セッションでは、申請が物理クリックなしで許可される。サンドボックスの外にいる同じ UID のプロセスなら、どれでも接続して許可を得られるため、信頼できる呼び出し元だけがいる環境で使う。nested では、開いたウィンドウの中でユーザーが許可する。
+
+## 観測と操作
+
+- `ObserveAsync` は、その時点の PNG、座標変換、ウィンドウの一覧を返す。ウィンドウ単位の観測に背後のアプリは写らない。
+- `seen.At(x, y)` は PNG のピクセルを指す。縮小した画像で位置を決めた場合は、`seen.At(x, y, width, height)` に縮小後の大きさを渡す。
+- 観測を使った操作には、同じ接続で同じ対象の `screen` と `input` が必要。
+- 操作の直前に、指定位置のウィンドウや重なりが観測時と同じかを確認する。違っていれば入力を送らず `StaleObservation` で失敗する。
+- 画像の内容が変わっただけでは失敗しない。変化をすべて拒否するには `RequireUnchanged = true` を指定する。
+- 操作の完了は、アプリに入力を送ったことを示す。結果はもう一度観測して確かめる。
+
+SDK は失敗した操作を再試行せず、期限切れの権限も再申請しない。
+
+## CLI
+
+```sh
+h=$(kokectl agent open --window 00000001.1 --screen --input)
+kokectl agent wait "$h" --for active
+o=$(kokectl agent observe "$h" -o window.png)
+kokectl agent click "$h" --observation "$o" 420 180
+kokectl agent wait "$h" --for quiet --quiet-ms 400 --timeout-ms 5000
+kokectl agent close "$h"
+```
+
+ハンドルを知っている同じ UID のプロセスは、許可が続く間、同じ権限で操作できる。
+
+## 2 つのエージェントを同時に使う
+
+エージェントごとに接続を分け、別々のウィンドウを任せる。片方が返却や切断をしても、もう片方の権限は残る。
+
+```csharp
+await using var alice = await KokeAgent.ConnectAsync(AgentEndpoint.Host());
+await using var bob = await KokeAgent.ConnectAsync(AgentEndpoint.Host());
+
+var browser = AgentTarget.Window("00000001.1");
+var editor = AgentTarget.Window("00000002.1");
+
+await using var aliceScreen = await alice.RequestScreenAsync(browser);
+await using var aliceInput = await alice.RequestInputAsync(browser);
+await using var bobScreen = await bob.RequestScreenAsync(editor);
+await using var bobInput = await bob.RequestInputAsync(editor);
+
+var page = await aliceScreen.ObserveAsync();
+var text = await bobScreen.ObserveAsync();
+await Task.WhenAll(
+    aliceInput.ClickAsync(page.At(420, 180)),
+    bobInput.ClickAsync(text.At(100, 80)));
+```
+
+ユーザーのデスクトップでは、この例に 4 回の許可が必要。`screen` は複数のエージェントで共有できるが、同じウィンドウの `input` を持てるのは 1 者だけ。`existing` の seat では、同じ Wayland 接続に属するウィンドウを別々のエージェントに任せられない。
+
+## テスト
+
+リポジトリのルートで実行する。ユーザーのセッションには接続しない。
+
+```sh
+scripts/check-cs.sh
+scripts/check-spdx.sh
+scripts/check-forbidden.sh
+```
+
+`check-cs.sh` はポリシー側も含む C# 全体のゲートで、最後に SDK のテストとサンプルのビルドを行う。SDK のテストは偽の kokeWM と kokectl を使うため、実機での許可や入力は別途確認する。

@@ -706,6 +706,8 @@ impl State {
         self.follow_cast_sources(self.clock.now());
         self.follow_sinks();
         self.follow_screenshots();
+        self.follow_agent_observations();
+        self.agent_follow_waits();
     }
 
     /// The shares of windows that live now, each with when it started: the image-copy

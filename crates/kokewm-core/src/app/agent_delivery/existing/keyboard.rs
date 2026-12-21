@@ -143,8 +143,11 @@ impl Keyboard {
         if text.chars().nth(MAX_TEXT_CHARS).is_some() {
             return Err("text too long");
         }
-        if self.held().is_some() || text.is_empty() || text.contains('\0') {
-            return Err("invalid text or keys held");
+        if self.held().is_some() {
+            return Err("keys held");
+        }
+        if text.is_empty() || text.contains('\0') {
+            return Err("invalid text");
         }
         let symbols: Vec<_> = text.chars().map(Keysym::from_char).collect();
         if symbols.iter().any(|s| s.raw() == 0) {

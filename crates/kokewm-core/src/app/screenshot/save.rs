@@ -111,6 +111,42 @@ pub(crate) fn encode_into(file: File, picture: &Picture) -> Result<(), SaveError
     file.sync_all().map_err(SaveError::Sync)
 }
 
+/// `picture` as a PNG of at most `most` bytes; none if it takes more.
+pub(super) fn encode_within(picture: &Picture, most: usize) -> Result<Option<Vec<u8>>, SaveError> {
+    let mut out = Within {
+        bytes: Vec::new(),
+        most,
+        past: false,
+    };
+    match encode(picture, &mut out) {
+        _ if out.past => Ok(None),
+        Ok(()) => Ok(Some(out.bytes)),
+        Err(e) => Err(e),
+    }
+}
+
+/// Bytes kept in memory, refused past `most`.
+struct Within {
+    bytes: Vec<u8>,
+    most: usize,
+    past: bool,
+}
+
+impl Write for Within {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > self.most - self.bytes.len() {
+            self.past = true;
+            return Err(io::Error::other("past the most bytes"));
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// A new file at `path` for the user only: `O_CREAT | O_EXCL | O_NOFOLLOW`, so that an
 /// existing file or a symlink (dangling too) there is `AlreadyExists`.
 fn create_new(path: &Path) -> io::Result<File> {
@@ -218,6 +254,18 @@ mod tests {
         let file = File::create(&path).unwrap();
         encode_into(file, &picture()).unwrap();
         assert_eq!(decoded(&path), (3, 2, (0..24).collect()));
+    }
+
+    #[test]
+    fn a_picture_in_memory_is_the_files_or_none_past_its_most() {
+        let whole = encode_within(&picture(), 1 << 20).unwrap().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("same.png");
+        fs::write(&path, &whole).unwrap();
+        assert_eq!(decoded(&path), (3, 2, (0..24).collect()));
+        let exact = encode_within(&picture(), whole.len()).unwrap();
+        assert_eq!(exact.as_ref(), Some(&whole));
+        assert_eq!(encode_within(&picture(), whole.len() - 1).unwrap(), None);
     }
 
     #[test]

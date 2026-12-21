@@ -24,6 +24,8 @@
 
 - [Wayland クライアントからのポインター移動](pointer-warp.md)
 - [ユーザーとエージェントの操作権](agent-control.md) — デスクトップ全体とウィンドウ単位の委任、操作中の表示、ユーザーが取り戻す手順。
+- [Computer Use の CLI と C# SDK](agent-sdk.md) — REPL での使い方、接続先、観測と操作、スキルの有効化。
+- [エージェント専用セッション](agent-sessions.md) — headless とネストの起動、接続の受け渡し、アプリの隔離と限界。
 
 ## 検討中の変更
 

@@ -36,6 +36,7 @@ kokeWM を AUR のパッケージとして `/usr` に入れられるようにす
 - 新しい関数 `stage_restore`(`stage_tree` の隣。`STAGE_HOST_PROJECT` = Launcher を使う。既定のプロジェクト `Koke.Policy.Default` のロックは Google.Protobuf だけで、Compiler の Roslyn が抜ける): subshell の中で(`policy_host_publish` と同じ dotnet の環境変数。呼び手の変数は変えない)呼び手の NuGet のフィードの変数を落とし(`policy_host_drop_nuget_feeds`、J-12031)、`dotnet restore <Launcher> --configfile policy/nuget.config --locked-mode --disable-build-servers -p:NuGetAudit=false`(ネットあり、nuget.org だけ。`--disable-build-servers` は他の restore と同じ)。
 - `NuGetAudit=false` は、`TreatWarningsAsErrors`(`Directory.Build.props`)が脆弱性の知らせ(NU1901–1904)を誤りにして、出した後のタグのビルドが落ちるのを避けるため。後の `publish` の空のフィードからの restore は、グローバルのパッケージのフォルダを先に見るので、同じ `NUGET_PACKAGES` なら全部見つかる(`install-session.sh` と `check-cs.sh` と同じ形)。
 - `install-session.sh` の取得(`ensure_dotnet_packages`)は変えない。
+- `stage_tree` は、エージェント用のスキルと C# SDK もステージツリーに入れる(2026-12-22)。`data/skills` は `bin` と `obj` を除いて `share/kokewm/skills` へコピーする。SDK は `stage_agent_sdk` が発行し、`Koke.Agent.Sdk.dll` と `Koke.Agent.Sdk.xml` だけを `lib/kokewm/agent-sdk` へ置く。SDK は外部の NuGet パッケージに依存しないので、`stage_restore` での取得は増えない。`policy/BUILD` は今までどおり最後に書く。
 
 ### 2.3 新しいスクリプト `scripts/system-install.sh`
 
@@ -59,7 +60,7 @@ kokeWM を AUR のパッケージとして `/usr` に入れられるようにす
   - 段の木と bundle は、先に `find … -print0 | LC_ALL=C sort -z` の一覧を `mapfile` で受け、`wait $!` で一覧の終わり方を確かめてから写す(落ちれば「cannot list」で exit 1。前は `done < <(find …)` で、落ちた `find` の部分の一覧を全部と取りえた。プロセス置換を `wait` で待つのは bash 5.1 から。Arch は 5.3)。
   - `DESTDIR/usr` の下にだけ、明示したモードで書く(ディレクトリ 755、ファイル 644、実行ファイル 755。umask によらない: `umask 022` の上で各々に `install -m`。段の木のファイルは 644、実行できるものは 755):
     - `usr/bin/kokewm`、`usr/bin/kokectl`、`usr/bin/kokewm-session`(`scripts/kokewm-session.sh`)。
-    - `usr/share/kokewm/skel`、`usr/lib/kokewm/policy`(段の木から)。
+    - `usr/share/kokewm/skel`、`usr/lib/kokewm/policy`、`usr/share/kokewm/skills`、`usr/lib/kokewm/agent-sdk`(段の木から)。スキルと SDK も、書く前のチェックと symlink の拒否の対象になる。
     - `usr/share/wayland-sessions/kokewm.desktop`(テンプレートから。Exec `/usr/bin/kokewm-session`、Name `kokeWM`)。
     - `usr/share/xdg-desktop-portal/kokewm-portals.conf`。
     - `usr/share/man/man1/kokectl.1`、`usr/share/bash-completion/completions/kokectl`、`usr/share/zsh/site-functions/_kokectl`、`usr/share/fish/vendor_completions.d/kokectl.fish`。
@@ -134,7 +135,7 @@ kokeWM を AUR のパッケージとして `/usr` に入れられるようにす
   - `fetch`: `cargo fetch --locked` と、Launcher の csproj、`--locked-mode`、`nuget.config`、`NuGetAudit=false` の restore。`fetch` と `build` の dotnet が同じ `NUGET_PACKAGES` を見る。
   - `install`: 上の配置とモード(umask 077 の下でも。写しの skel に実行できるファイルを 1 つ置き、755 で入ることも)。`DESTDIR` の外(リポジトリ、HOME、XDG のディレクトリ)に何も書かず、cargo と dotnet を呼ばない。`DESTDIR` のなし、相対、`/` になるもの(`//`、`/.`、`/tmp/..`、`/` への symlink)を断る。`build` の前と、段の ID が合わないときに断る。`usr` のある `DESTDIR`(どこかへの symlink、行き先のない symlink、前のインストール)を何も書かずに 2 で断る。段の skel と policy の symlink を断る。落ちる `find` と `sed` の代わり(本物を回し、その出力の後で、引数か `PWD` に印があれば 1 で終わる。`chmod 000` は root で回すと何も試さない)で、検査の `find`、3 つの木の一覧、エントリの `sed` の失敗がそれぞれ 1 になる(検査とエントリは何も書く前)。エントリはパッケージの値で埋めたテンプレートと同じで、`@` が残らず、home のパスを含まず、`desktop-file-validate` を通る(あれば)。ライセンスの名前の引数。
   - 入れた木の `usr/bin/kokewm-session --print`(偽の kokewm)が、版の行に ID を、`--data-dir DESTDIR/usr/share/kokewm` と `--lib-dir DESTDIR/usr/lib/kokewm` を出し、`DESTDIR/usr/bin` が `PATH` の中ほどにあるとき `PATH=` を足さない。
-- `stage_script.rs`: `stage_restore` の引数。`restore_feeds.rs`: `stage_restore` が呼び手のフィードの変数を落とす。
+- `stage_script.rs`: `stage_restore` の引数。スキルと SDK の配置、スキルの `bin` と `obj` の除外、SDK の発行に失敗したときの終了コード。`restore_feeds.rs`: `stage_restore` が呼び手のフィードの変数を落とす。
 - `install_session_script.rs`: エントリの名前と場所、Name、`install -D` の sudo の行、`old_dev_entry` の 5 つの場合(開発版の Exec、env で包んだもの、パッケージの Exec、別の prefix、ファイルなし。source して。後ろが同じ長い prefix も)、rm の行が install の行の前(`gdm_step OLD NEW` を source して、前の 4 つとパッケージが持つ 3 つの場合。インストーラの試験の `PATH` の先頭に、呼びを記録し、既定では持ち主なしを答える代わりの `pacman` を置く(機械のパッケージに左右されない)。dry run と install は `old_dev_entry` を差し替えて source した `main` で、代わりの `pacman` に `OLD_SYSTEM_ENTRY` を問う)。`expected_entry` は 3 つの置き換えを埋める。テンプレートの鍵の試験を新しい形に(各印は 1 回だけ)。
 - `kokewm_session_script.rs`: 試験の配置(`Installed::new`)に `lib/kokewm/policy/BUILD` を書き、1 つの試験では `ROOT/BUILD` と違う値にして、どちらを読むかを確かめる(`ROOT/BUILD` がないとき、ポリシーホストの `BUILD` がないときの `unknown` も)。`PATH` にすでにある `bin` は足さない(中ほど、末尾の `/`、先頭、最後。似た名前の要素は別のもの。走らせたセッションの `PATH` は呼び手のまま)。
 - ポータルの 9 か所: `KOKEWM_PORTAL_OWN_DIRS` を試験の場所に向け、飛ばしをなくす。

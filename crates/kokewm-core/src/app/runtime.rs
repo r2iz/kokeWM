@@ -32,6 +32,7 @@ use smithay::backend::renderer::utils::Buffer;
 use smithay::reexports::wayland_server::Display;
 use smithay::reexports::wayland_server::backend::{ClientId, DisconnectReason};
 
+use super::agent::Authority;
 use super::capture::Offscreens;
 use super::census_curve::{CensusCurve, ProcessUsage};
 use super::census_keys::CLIENTS;
@@ -39,6 +40,7 @@ use super::client::{ClientCaps, ClientSandbox};
 use super::clock::MonotonicClock;
 use super::completion::{CompletionWatch, GpuLost, SettleError};
 use super::config::{ConfigChanged, ConfigSource};
+use super::control::BackendControl;
 use super::defaults;
 use super::deferred::{AppData, clean_up_ended, process_deferred};
 use super::dirs::Dirs;
@@ -79,12 +81,14 @@ use crate::vk_smithay::VkRenderer;
 use crate::vk_smithay::renderer::snapshots::Snapshot;
 use crate::vk_smithay::texture::VkTexture;
 
+mod agent_session;
 mod clients;
 mod shots;
 mod sockets;
 
+pub(crate) use self::agent_session::AgentChannel;
 use self::clients::TrackedClients;
-use self::sockets::ClientSockets;
+use self::sockets::{AgentEntrance, ClientSockets};
 
 /// How often the idle maintenance runs: cache sweeps, and retiring when no completion fence
 /// could be watched.
@@ -140,6 +144,8 @@ pub(crate) struct Runtime {
     /// The session's environment imported into the user's service managers, with the
     /// graphical session it brought up, undone at the exit.
     imported: Option<Imported<UserManagers>>,
+    /// The channel of an agent's own session, until the session listens.
+    agent_channel: Option<AgentChannel>,
     /// The Wayland and IPC sockets, closed at exit.
     sockets: Option<ClientSockets>,
     /// The D-Bus faces, while they are published (`app::portal`); the exit drops them,
@@ -232,6 +238,7 @@ impl Runtime {
             dirs: Dirs::default(),
             x_sockets: None,
             imported: None,
+            agent_channel: None,
             sockets: None,
             portal: None,
             waiting_services: None,
@@ -345,11 +352,18 @@ impl Runtime {
         Ok(())
     }
 
+    /// Makes the session an agent's own, before it listens: agents connect over `channel`
+    /// alone, `authority` consents to what they ask, and clients hold no privilege.
+    pub(crate) fn dedicate_to_agents(&mut self, channel: AgentChannel, authority: Authority) {
+        self.state.agent_dedicate(authority);
+        self.agent_channel = Some(channel);
+    }
+
     /// Listens on `name` (in `XDG_RUNTIME_DIR`), or on the first free `wayland-N`, and adds
     /// the clients that connect, and on the IPC socket of that name, whose requests the loop
     /// data answers ([`ipc::answer`]): [`ClientSockets::listen`]. Returns the socket name.
     /// The sources hold a clone of `handle` until the exit removes them.
-    pub(crate) fn listen<D: IpcTarget + 'static>(
+    pub(crate) fn listen<D: IpcTarget + BackendControl + 'static>(
         &mut self,
         handle: &LoopHandle<'static, D>,
         name: Option<&str>,
@@ -364,6 +378,10 @@ impl Runtime {
                 }
             },
             |data: &mut D, request| ipc::answer(data, request),
+            match self.agent_channel.take() {
+                Some(channel) => AgentEntrance::Channel(channel, D::request_exit),
+                None => AgentEntrance::ByEnvironment,
+            },
         )?;
         // Its target is the runtime's: the scripts and their tests read the line.
         tracing::info!(path = %sockets.ipc_path().display(), "IPC listening");
@@ -384,8 +402,11 @@ impl Runtime {
         &mut self,
         stream: UnixStream,
     ) -> Result<ClientId, InsertClientError> {
-        let caps =
-            ClientCaps::listening(self.service_of_peer(&stream) == Some(ServiceId::Satellite));
+        let caps = if self.sockets.as_ref().is_some_and(ClientSockets::dedicated) {
+            ClientCaps::NONE
+        } else {
+            ClientCaps::listening(self.service_of_peer(&stream) == Some(ServiceId::Satellite))
+        };
         if caps.contains(ClientCaps::XWAYLAND) {
             tracing::info!("xwayland-satellite connected");
         }

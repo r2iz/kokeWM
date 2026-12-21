@@ -48,18 +48,27 @@ fn accent(scope: Scope) -> Color {
     }
 }
 
-fn ends(grant: &Grant, pending: &Grant) -> bool {
-    grant.peer == pending.peer
-        || grant.scope == pending.scope
-        || grant.scope == Scope::Desktop
-        || pending.scope == Scope::Desktop
+/// What the panel's header counts: windows (or the desktop) controlled, and views.
+fn summary(active: &[Grant]) -> String {
+    let controls = active.iter().filter(|g| g.controls()).count();
+    let views = active.len() - controls;
+    let unit = |n| if n == 1 { "window" } else { "windows" };
+    match (controls, views) {
+        (_, 0) => format!("{controls} {} under agent control", unit(controls)),
+        (0, _) => format!(
+            "{views} {} shown to agents",
+            if views == 1 { "view" } else { "views" }
+        ),
+        _ => format!("{controls} controlled · {views} viewed"),
+    }
 }
 
 impl Layout {
     pub(super) fn new(view: &View) -> Option<Self> {
         let area = view.frame.logical_rect().to_f64();
         let panel = &view.panel;
-        let desktop = panel.active.iter().any(|g| g.scope == Scope::Desktop);
+        // One grant over everything needs no list: its button returns all.
+        let desktop = matches!(&panel.active[..], [g] if g.controls() && g.scope == Scope::Desktop);
         let target = panel
             .pending
             .as_ref()
@@ -93,34 +102,30 @@ impl Layout {
             + ((area.width() - WIDTH * scale) / 2.).min(area.width() - 44. - WIDTH * scale);
         let y = area.top() + 8.;
         let rect = Area::from_edges(x, y, x + WIDTH * scale, y + height * scale).ok()?;
-        let whole = desktop
-            || panel
-                .pending
-                .as_ref()
-                .is_some_and(|g| g.scope == Scope::Desktop);
+        let whole = panel
+            .active
+            .iter()
+            .chain(&panel.pending)
+            .any(|g| g.scope == Scope::Desktop);
         let mut card = Card::new(rect, scale, if whole { GOLD } else { TEAL });
         let mut top = 6.;
         if !panel.active.is_empty() && !desktop {
-            let count = panel.active.len();
-            let unit = if count == 1 { "window" } else { "windows" };
-            card.label(
-                40.,
-                top + 10.,
-                330.,
-                format!("{count} {unit} under agent control"),
-                TEAL,
-            );
+            card.label(40., top + 10., 330., summary(&panel.active), TEAL);
             card.button(386., top + 2., 144., "Take all back", Decision::TakeAll);
             top += 36.;
         }
         for grant in &panel.active {
-            let conflict = panel.pending.as_ref().is_some_and(|p| ends(grant, p));
+            let conflict = panel
+                .pending
+                .as_ref()
+                .is_some_and(|p| grant.ended_by(p.bid()));
             let prefix = if conflict { "Ends · " } else { "" };
+            let kind = if grant.controls() { "" } else { "View · " };
             card.label(
                 40.,
                 top + 4.,
                 357.,
-                format!("{prefix}{}", grant.label),
+                format!("{prefix}{kind}{}", grant.label),
                 if conflict { GOLD } else { WHITE },
             );
             card.label(
@@ -138,13 +143,13 @@ impl Layout {
                 if desktop {
                     Decision::TakeAll
                 } else {
-                    Decision::Take(grant.peer)
+                    Decision::Take(grant.id)
                 },
             );
             top += ROW;
         }
         if let Some(request) = &panel.pending {
-            let change = panel.active.iter().any(|g| ends(g, request));
+            let change = panel.active.iter().any(|g| g.ended_by(request.bid()));
             let color = accent(request.scope);
             card.label(40., top + 5., 490., request.label.clone(), WHITE);
             for (line, text) in target.chunks(49).enumerate() {
@@ -157,13 +162,12 @@ impl Layout {
                 );
             }
             top += extra;
-            card.label(
-                40.,
-                top + 45.,
-                490.,
-                "30s to decide · Allow input control for 300s?".into(),
-                WHITE,
-            );
+            let question = if request.controls() {
+                "30s to decide · Allow input control for 300s?"
+            } else {
+                "30s to decide · Allow viewing it for 300s?"
+            };
+            card.label(40., top + 45., 490., question.into(), WHITE);
             card.button(40., top + 67., 148., "Deny", Decision::Deny);
             card.button(
                 204.,
@@ -171,8 +175,10 @@ impl Layout {
                 326.,
                 if change {
                     "End marked grants and switch"
+                } else if request.controls() {
+                    "Allow control"
                 } else {
-                    "Allow"
+                    "Allow screen access"
                 },
                 Decision::Allow,
             );
@@ -187,7 +193,7 @@ impl Layout {
             borders: Vec::new(),
             edges: Vec::new(),
         };
-        for grant in &panel.active {
+        for grant in panel.active.iter().filter(|g| g.controls()) {
             match grant.scope {
                 Scope::Desktop => layout.borders.push((area, GOLD)),
                 Scope::Window(id) => {
@@ -221,7 +227,7 @@ impl Layout {
                     }
                     let mut title = Card::new(banner, 1., TEAL);
                     title.label(38., 11., 154., format!("Agent #{}", grant.peer), WHITE);
-                    title.button(194., 2., 112., "Take back", Decision::Take(grant.peer));
+                    title.button(194., 2., 112., "Take back", Decision::Take(grant.id));
                     layout.cards.push(title);
                 }
             }

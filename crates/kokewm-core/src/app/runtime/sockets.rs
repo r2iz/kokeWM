@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The sockets clients connect to (W11#1): the Wayland display's listening socket, with the
 //! timer that resumes accepting after a failed accept, and kokeWM's IPC socket of the same
-//! name. With KOKEWM_AGENT_CONTROL=1 a separate listener serves agent connections.
+//! name. With KOKEWM_AGENT_CONTROL=1 a separate listener serves agent connections; an
+//! agent's own session takes them from its channel instead ([`AgentEntrance`]).
 //!
 //! - They listen together or not at all ([`ClientSockets::listen`]).
 //! - [`ClientSockets::close`] removes every source they put in the loop. Their callbacks hold
@@ -22,6 +23,7 @@ use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use koke_ipc::{Request, Response};
 use smithay::reexports::wayland_server::{BindError, ListeningSocket};
 
+use super::agent_session::{AgentChannel, AgentSession};
 use super::clients::admit_waiting;
 use crate::app::agent_transport::AgentServer;
 use crate::app::deferred::AppData;
@@ -61,6 +63,22 @@ fn occupied(path: &Path) -> Result<bool, BindError> {
     }
 }
 
+/// How agents connect.
+pub(super) enum AgentEntrance<D> {
+    /// On a socket beside the IPC's, if `KOKEWM_AGENT_CONTROL=1`.
+    ByEnvironment,
+    /// Over the channel of an agent's own session alone; the function ends the session when
+    /// the channel closes.
+    Channel(AgentChannel, fn(&mut D)),
+}
+
+#[derive(Debug)]
+enum Agents {
+    Off,
+    Public(AgentServer),
+    Dedicated(AgentSession),
+}
+
 /// The Wayland display's listening socket and the IPC socket of its name, listening in one
 /// loop.
 #[derive(Debug)]
@@ -68,7 +86,7 @@ pub(crate) struct ClientSockets {
     name: String,
     accepting: Rc<Accepting>,
     ipc: IpcServer,
-    agents: Option<AgentServer>,
+    agents: Agents,
 }
 
 /// The loop's registrations of the listening socket's source and of the timer that resumes
@@ -85,12 +103,13 @@ impl ClientSockets {
     /// `admit` each client that connects, [`super::clients::ACCEPTS_PER_WAKE`] (32) at most a
     /// wake (the next wake admits the next ones); a failed accept pauses accepting for
     /// [`ACCEPT_BACKOFF`]. Then listens on the IPC socket of that name, whose requests
-    /// `answer` answers.
+    /// `answer` answers. Agents connect as `entrance` says.
     pub(crate) fn listen<D: AppData + 'static>(
         handle: &LoopHandle<'static, D>,
         name: Option<&str>,
         mut admit: impl FnMut(&mut D, UnixStream) + 'static,
         answer: impl Fn(&mut D, Request) -> Response + Copy + 'static,
+        entrance: AgentEntrance<D>,
     ) -> Result<Self, LaunchError> {
         let socket = match name {
             Some(name) => ListeningSocket::bind(name),
@@ -131,18 +150,24 @@ impl ClientSockets {
             handle.remove(listener);
             LaunchErrorKind::Ipc(e)
         })?;
-        let agents = if std::env::var_os("KOKEWM_AGENT_CONTROL").as_deref() == Some(OsStr::new("1"))
-        {
-            match AgentServer::listen(handle, ipc.path()) {
-                Ok(server) => Some(server),
-                Err(e) => {
-                    ipc.close(handle);
-                    handle.remove(listener);
-                    return Err(LaunchErrorKind::Ipc(e).into());
-                }
+        let agents = match entrance {
+            AgentEntrance::Channel(channel, end) => {
+                AgentSession::open(handle, channel, end).map(Agents::Dedicated)
             }
-        } else {
-            None
+            AgentEntrance::ByEnvironment
+                if std::env::var_os("KOKEWM_AGENT_CONTROL").as_deref() == Some(OsStr::new("1")) =>
+            {
+                AgentServer::listen(handle, ipc.path()).map(Agents::Public)
+            }
+            AgentEntrance::ByEnvironment => Ok(Agents::Off),
+        };
+        let agents = match agents {
+            Ok(agents) => agents,
+            Err(e) => {
+                ipc.close(handle);
+                handle.remove(listener);
+                return Err(LaunchErrorKind::Ipc(e).into());
+            }
         };
         Ok(Self {
             name,
@@ -150,6 +175,11 @@ impl ClientSockets {
             ipc,
             agents,
         })
+    }
+
+    /// Whether the session is an agent's own.
+    pub(super) fn dedicated(&self) -> bool {
+        matches!(self.agents, Agents::Dedicated(_))
     }
 
     /// The Wayland display's name.
@@ -166,8 +196,10 @@ impl ClientSockets {
     /// holds the Wayland socket's lock (`<name>.lock`): until the IPC socket is removed, the
     /// lock keeps another kokeWM of the same name from binding at its path.
     pub(crate) fn close<D>(self, handle: &LoopHandle<'static, D>) {
-        if let Some(agents) = self.agents {
-            agents.close(handle);
+        match self.agents {
+            Agents::Off => {}
+            Agents::Public(server) => server.close(handle),
+            Agents::Dedicated(session) => session.close(handle),
         }
         self.ipc.close(handle);
         if let Some(token) = self.accepting.listener.take() {
@@ -226,7 +258,7 @@ mod tests {
     use nix::sys::signal::{Signal, raise};
     use tracing::Level;
 
-    use super::ClientSockets;
+    use super::{AgentEntrance, ClientSockets};
     use crate::app::State;
     use crate::app::deferred::AppData;
     use crate::app::stop::{SIGNALS, SessionSignals, SessionStop};
@@ -260,6 +292,7 @@ mod tests {
             |_: &mut Undispatched, _: Request| -> Response {
                 unreachable!("the loop is never dispatched")
             },
+            AgentEntrance::ByEnvironment,
         )
     }
 
@@ -446,6 +479,7 @@ mod tests {
                     |_: &mut Admitting, _: Request| -> Response {
                         unreachable!("no IPC connection")
                     },
+                    AgentEntrance::ByEnvironment,
                 )
                 .expect("both sockets listen");
                 let _client = std::os::unix::net::UnixStream::connect(run.join(NAME))
