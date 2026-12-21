@@ -25,9 +25,10 @@ public sealed class SessionTests : IDisposable
     public async Task ACreatedSessionLivesUntilItIsDisposed()
     {
         // As the supervisor does, a child left behind outlives `create` and sees its input close.
+        // An asynchronous list may start with /dev/null as fd 0, so the input is kept as fd 3.
         var kokectl = Script($$"""
             case "$3" in
-              create) (cat >/dev/null; echo owner-gone >>'{{Log}}') <&0 >/dev/null 2>&1 & echo '{{One}}';;
+              create) exec 3<&0; (cat <&3 >/dev/null; echo owner-gone >>'{{Log}}') >/dev/null 2>&1 & echo '{{One}}';;
               close) echo '{"ok":true}';;
             esac
             """);
