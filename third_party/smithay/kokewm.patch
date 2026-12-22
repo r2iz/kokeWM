@@ -42,6 +42,8 @@ surface before the buffer transform, and map none for a surface shown
 at no size; output: make the zxdg_output_v1 of a gone output's
 wl_output inert; drm compositor: compute an element's plane
 destination on a turned output in 64 bits.
+cursor_shape: make the shape device of a pointer that is gone, inert,
+instead of leaving the new object without data, which panics.
 
 1. An imported timeline (`DrmTimeline`) never destroyed its syncobj
    handle on the import device: the handle stayed until the device was
@@ -404,6 +406,13 @@ destination on a turned output in 64 bits.
     Fall back on assembly failure or unsupported requests as an
     ordinary flip with the same frame and fence. The existing
     queue_frame API continues to request ordinary submission.
+
+25. `wp_cursor_shape_manager_v1.get_pointer` returned without giving
+    the new wp_cursor_shape_device_v1 its data when the wl_pointer's
+    seat had lost that pointer. A client asks so before it hears of the
+    lost capability, and wayland-backend panics on an object left
+    without data. The device is now always made; one of such a pointer
+    is inert, as the protocol has it once the capability goes.
 
 --- a/src/wayland/drm_syncobj/sync_point.rs
 +++ b/src/wayland/drm_syncobj/sync_point.rs
@@ -4860,3 +4869,61 @@ destination on a turned output in 64 bits.
 +        }
      }
  }
+--- a/src/wayland/cursor_shape.rs
++++ b/src/wayland/cursor_shape.rs
+@@ -195,27 +195,18 @@
+                 cursor_shape_device,
+                 pointer,
+             } => {
+-                let handle = match PointerHandle::from_resource(&pointer) {
+-                    Some(handle) => handle,
+-                    None => return,
+-                };
+-
+-                let Some(seat) = state
+-                    .seat_state()
+-                    .seats
+-                    .iter()
+-                    .find(|seat| seat.get_pointer().map(|h| h == handle).unwrap_or(false))
+-                    .cloned()
+-                else {
+-                    return;
+-                };
+-
+-                data_init.init(
+-                    cursor_shape_device,
+-                    CursorShapeDeviceUserData(CursorShapeDeviceUserDataInner::Pointer {
++                // A client can ask before it hears that the pointer is gone.
++                let seat = PointerHandle::from_resource(&pointer).and_then(|handle| {
++                    let mut seats = state.seat_state().seats.iter();
++                    seats.find(|seat| seat.get_pointer().is_some_and(|h| h == handle))
++                });
++                let inner = match seat {
++                    Some(seat) => CursorShapeDeviceUserDataInner::Pointer {
+                         seat: seat.downgrade(),
+-                    }),
+-                );
++                    },
++                    None => CursorShapeDeviceUserDataInner::Inert,
++                };
++                data_init.init(cursor_shape_device, CursorShapeDeviceUserData(inner));
+             }
+             ManagerRequest::GetTabletToolV2 {
+                 cursor_shape_device,
+@@ -244,6 +235,8 @@
+     Pointer { seat: WeakSeat<D> },
+     /// The device was created for the tablet tool.
+     Tablet(Weak<ZwpTabletToolV2>),
++    /// The device was created for a pointer no seat has any more.
++    Inert,
+ }
+ 
+ impl<D> Dispatch2<CursorShapeDevice, D> for CursorShapeDeviceUserData<D>
+@@ -308,6 +301,7 @@
+                         state
+                             .tablet_tool_image(&handle.arc.descriptor, CursorImageStatus::Named(cursor_icon));
+                     }
++                    CursorShapeDeviceUserDataInner::Inert => {}
+                 }
+             }
+             ShapeRequest::SetShape { .. } => {
