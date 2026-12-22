@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Generated from crates/kokewm-core/panel/Koke.AgentPanel by scripts/agent-panel.sh regen.
 // Do not edit.
-// source-sha256: 26bb5d577ed4647cbd26e0e49ea733963ded3d44c0c072fe253818dcafcaa6ab
-// body-sha256: 704cbfe87e3d13f6275cd5e67de8cd6c481b11a95bb568a61a5d1501f86d7165
+// source-sha256: 263a9c11c6974dea59bf39b9481bef8d873c3f886e325cbf5546afe022769f8a
+// body-sha256: 94eaa342e1918853536eb9de247f41715570cebd7c4afc12bf498a3cdc39b570
 pub(super) const PANEL: PanelDefinition = PanelDefinition {
     accents: Palette { view: Color(0x64AEFFFF), control: Color(0x08D4B3FF), desktop: Color(0xFFA317FF) },
     motion: ButtonMotion {
@@ -702,9 +702,19 @@ pub(super) const PANEL: PanelDefinition = PanelDefinition {
                                     when: &[(Fact::Controls, true), (Fact::SeparateSeat, true), (Fact::Desktop, false)],
                                     children: &[
                                         Part::Label {
+                                            text: Say::Words { ja: "エージェント専用のポインターとキーボードを使います", en: "It uses a pointer and keyboard of its own." },
+                                            font: Type::Body,
+                                            width: Extent { full: true, px: -48.0 },
+                                            room: None,
+                                            ink: Tone::Fixed(Color(0xACB8C9FF)),
+                                            align: TextAlign::Start,
+                                            fit: Fit::Whole,
+                                            wrap: true,
+                                        },
+                                        Part::Label {
                                             text: Say::Words {
-                                                ja: "エージェント専用のポインターとキーボードを使います。アプリが対応していない場合は、あなた自身の入力と同じように届きます",
-                                                en: "It uses a pointer and keyboard of its own. In an app that cannot take them, its input looks like your own.",
+                                                ja: "アプリが対応していない場合は、あなた自身の入力と同じように届きます",
+                                                en: "In an app that cannot take them, its input looks like yours.",
                                             },
                                             font: Type::Body,
                                             width: Extent { full: true, px: -48.0 },

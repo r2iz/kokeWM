@@ -33,13 +33,13 @@ const LOSE_DESKTOP: Words = (
     "許可中は、あなたはアプリを操作できません",
     "You cannot use your apps meanwhile.",
 );
-const TRIES_SEPARATE: Words = (
-    "エージェント専用のポインターとキーボードを使います。アプリが対応していない場合は、あなた自身の入力と同じように届きます",
-    "It uses a pointer and keyboard of its own. In an app that cannot take them, its input looks like your own.",
-);
 const SEPARATE: Words = (
     "エージェント専用のポインターとキーボードを使います",
     "It uses a pointer and keyboard of its own.",
+);
+const OR_EXISTING: Words = (
+    "アプリが対応していない場合は、あなた自身の入力と同じように届きます",
+    "In an app that cannot take them, its input looks like yours.",
 );
 const EXISTING: Words = (
     "アプリには、あなた自身の入力と同じように届きます",
@@ -92,8 +92,8 @@ const FACTS: [Words; 17] = [
     INPUT_DESKTOP,
     LOSE_WINDOW,
     LOSE_DESKTOP,
-    TRIES_SEPARATE,
     SEPARATE,
+    OR_EXISTING,
     EXISTING,
     SEE_WINDOW,
     SEE_DESKTOP,
@@ -123,7 +123,7 @@ fn expected(request: &Grant, active: &[Grant]) -> Vec<Words> {
         (Access::Screen, false) => words.extend([SEE_DESKTOP, KEEP]),
     }
     match request.access {
-        Access::Input(SeatMode::Separate) if window => words.push(TRIES_SEPARATE),
+        Access::Input(SeatMode::Separate) if window => words.extend([SEPARATE, OR_EXISTING]),
         Access::Input(SeatMode::Separate) => words.push(SEPARATE),
         Access::Input(SeatMode::Existing) => words.push(EXISTING),
         Access::Screen => {}

@@ -249,12 +249,14 @@ fn control_and_viewing_are_told_apart() {
 #[test]
 fn the_seat_is_said_as_it_was_asked_for() {
     let mut sample = sample("control-window", Language::English);
-    let own = "It uses a pointer and keyboard of its own. In an app that cannot take them, \
-               its input looks like your own.";
-    assert!(said(&rich(&sample)).concat().contains(own));
+    let own = "It uses a pointer and keyboard of its own.";
+    let or_yours = "In an app that cannot take them, its input looks like yours.";
+    let separate = rich(&sample);
+    assert!(said(&separate).contains(&own));
+    assert!(said(&separate).contains(&or_yours));
     sample.view.panel.pending.as_mut().unwrap().access = Access::Input(SeatMode::Existing);
     let shared = rich(&sample);
-    assert!(!said(&shared).concat().contains(own));
+    assert!(!said(&shared).contains(&own));
     assert!(said(&shared).contains(&"To apps, its input looks like your own."));
 }
 
@@ -320,7 +322,8 @@ fn the_number_and_the_pid_are_whole_in_the_question_and_the_list() {
             let whole = |wanted: &str| {
                 (texts.iter()).any(|t| t.fit == Fit::Whole && t.phrase.native == wanted)
             };
-            assert!(said(&rich).contains(&"Agent #7 · PID 41207 · existing seat"));
+            let request = sample.view.panel.pending.as_ref().unwrap();
+            assert!(said(&rich).contains(&request.label.as_str()));
             for (peer, pid) in [(2, "PID 41202"), (1234, "PID 4194304")] {
                 let number = format!("#{peer}");
                 let agent = format!("Agent #{peer} · {pid}");
@@ -458,6 +461,12 @@ fn every_width_between_the_narrowest_and_the_full_one_shows_all_of_it() {
                 assert!(near(allow.left() - deny.right(), 12.), "{name} {logical}");
                 assert!(near(card.right() - allow.right(), 24.), "{name} {logical}");
                 assert!(allow.width() > deny.width(), "{name} {logical}");
+                let stray = |line: &&str| line.starts_with(['、', '。']);
+                assert_eq!(
+                    said(&rich).into_iter().find(stray),
+                    None,
+                    "{name} {logical}"
+                );
             }
         }
     }

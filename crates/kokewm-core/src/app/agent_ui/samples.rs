@@ -210,8 +210,8 @@ pub(super) fn samples(scale: Scale120) -> Vec<Sample> {
     let mut views: Vec<_> = views.map(|(name, view)| (name.to_owned(), view)).into();
     for (kind, name) in NAMES {
         // The question, the list and the window's own badge at once.
-        let all = |frame: OutputFrame, width| {
-            let pending = Some(ask(EDITOR, SHARED));
+        let all = |frame: OutputFrame, width, access| {
+            let pending = Some(ask(EDITOR, access));
             let active = vec![
                 grant(1, 2, window(EDITOR), SHARED),
                 grant(2, 1234, window(BROWSER), Access::Screen),
@@ -222,9 +222,10 @@ pub(super) fn samples(scale: Scale120) -> Vec<Sample> {
         };
         views.push((
             format!("named-{kind}"),
-            all(frame(scale, 1280., 860.), 700.),
+            all(frame(scale, 1280., 860.), 700., SHARED),
         ));
-        let narrow = all(frame(scale, 492., 960.), 400.);
+        // With the longest of what a request says.
+        let narrow = all(frame(scale, 492., 960.), 400., OWN);
         views.push((format!("named-{kind}-narrow"), narrow));
     }
     let mut samples = Vec::new();
