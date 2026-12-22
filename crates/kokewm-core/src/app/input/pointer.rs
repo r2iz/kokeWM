@@ -18,9 +18,10 @@ use koke_geom::{GlobalLogical, OutputLogical, Point, Rect};
 use koke_time::Clock;
 use smithay::backend::input::{Axis, AxisSource as SmithayAxisSource, ButtonState, InputTime};
 use smithay::input::pointer::{
-    AxisFrame as SmithayAxisFrame, ButtonEvent, GestureHoldBeginEvent, GestureHoldEndEvent,
-    GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent, GestureSwipeBeginEvent,
-    GestureSwipeEndEvent, GestureSwipeUpdateEvent, MotionEvent, RelativeMotionEvent,
+    AxisFrame as SmithayAxisFrame, ButtonEvent, CursorIcon, GestureHoldBeginEvent,
+    GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
+    GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, MotionEvent,
+    RelativeMotionEvent,
 };
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -247,6 +248,8 @@ fn dispatch_motion(
     time_us: u64,
     hit: Option<Hit<WlSurface>>,
 ) -> Option<WindowId> {
+    // A window crossing a sibling must not displace that client's agent seat.
+    let hit = hit.filter(|_| state.input.control.moving.is_none());
     let under = hit.clone().and_then(window_of);
     let focus = hit.as_ref().and_then(|hit| {
         hit.pointer_focus()
@@ -317,7 +320,12 @@ pub(super) fn button(
         return;
     }
     let held_before = state.input.buttons.clone();
-    let hit = state.hit(state.pointer_location());
+    let moving = state.input.control.moving.is_some();
+    let hit = if moving {
+        None
+    } else {
+        state.hit(state.pointer_location())
+    };
     let decoration = match hit {
         Some(Hit::Decoration(id, part)) => Some((id, part)),
         _ => None,
@@ -332,7 +340,7 @@ pub(super) fn button(
     // closes within it lets no client have that press or its release (M8 R2 F1-4).
     let mut mode_press = false;
     if pressed {
-        let first = state.input.buttons.is_empty();
+        let first = !moving && state.input.buttons.is_empty();
         state.input.buttons.push(button);
         if first {
             state.layers_pressed(hit.as_ref());
@@ -388,7 +396,7 @@ pub(super) fn button(
     if pick_release {
         state.screenshot_released();
     }
-    if pressed {
+    if pressed && !moving {
         let focus = pointer.current_focus();
         if let Some(focus) = &focus {
             client::note_user_action(focus, UserAction::ButtonPress, event.serial);
@@ -402,6 +410,9 @@ pub(super) fn button(
     }
     state.follow_popup_grab();
     state.decoration_button(decoration, button, pressed);
+    if moving && !pressed {
+        state.input.control.moving = None;
+    }
     state.finish_interactive();
     state.finish_effect_drag();
     show_compositor_cursor(state, hit.as_ref());
@@ -505,6 +516,7 @@ pub(super) fn left(state: &mut State) {
 /// the surface that has the pointer sees them go up, and a decoration's button they pressed
 /// does nothing (as when it is released off the button), nor does a move's snap.
 fn release_buttons(state: &mut State) {
+    state.input.control.moving = None;
     state.input.button_sources.clear();
     let pointer = state.seat.pointer.clone();
     let time = InputTime::from_micros(micros(state.clock.now()));
@@ -528,6 +540,9 @@ fn release_buttons(state: &mut State) {
 fn show_compositor_cursor(state: &mut State, hit: Option<&Hit<WlSurface>>) {
     let shape = state.interactive.cursor().or_else(|| match hit {
         Some(Hit::Decoration(_, part)) => Some(part_cursor(*part)),
+        Some(Hit::Cover) if state.agent_controls() && state.delegated_handle().is_some() => {
+            Some(CursorIcon::Grab)
+        }
         _ => None,
     });
     state.override_cursor(shape);
@@ -737,6 +752,11 @@ impl State {
     /// the buttons still down go up for no client. [`Self::repoint`] then gives the pointer
     /// to what is under it.
     pub(crate) fn end_pointer_grab(&mut self) {
+        if self.input.control.moving.is_some() {
+            // Clear the press through its own grab before a lock or pick takes focus.
+            reset(self);
+            return;
+        }
         let pointer = self.seat.pointer.clone();
         if !pointer.is_grabbed() {
             return;

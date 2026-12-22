@@ -1742,6 +1742,230 @@ fn agent_request(f: &mut Fixture, scope: crate::app::agent::Scope) {
 }
 
 #[test]
+fn agent_move_repeated_physical_drags_preserve_the_grant_and_hide_input() {
+    use crate::app::agent::{Decision, Scope};
+    let (mut f, mut app, _, _) = two_windows();
+    let id = front(&f);
+    agent_request(&mut f, Scope::Window(id));
+    let rev = f.state().agent_revision();
+    f.state_mut().agent_decide(rev, Decision::Allow);
+    show_controls(&mut f);
+    f.pointer_at(60., 66.);
+    f.roundtrip(&mut app).unwrap();
+    app.take_seat_events();
+    for n in [1., 2.] {
+        f.key(KEY_LEFTMETA, true);
+        f.button(BTN_LEFT, true);
+        assert!(f.state().interactive.is_active());
+        f.key(KEY_LEFTMETA, false);
+        f.pointer_by(150., 100.);
+        f.button(BTN_LEFT, false);
+        assert_eq!(
+            f.state().windows.rect(id).unwrap().origin(),
+            Point::new(32. + n * 150., 32. + n * 100.)
+        );
+        assert!(f.state().agent_blocked(id));
+        assert!(!f.state().agent_input_busy());
+        assert!(f.state().seat.keyboard.current_focus().is_none());
+    }
+    f.button(BTN_LEFT, true);
+    f.pointer_by(4., 2.);
+    f.button(BTN_LEFT, false);
+    assert_eq!(
+        f.state().windows.rect(id).unwrap().origin(),
+        Point::new(332., 232.)
+    );
+    f.roundtrip(&mut app).unwrap();
+    assert!(pointer(app.seat_events()).is_empty());
+    assert!(app.keys().is_empty());
+}
+
+#[test]
+fn agent_move_ignores_virtual_modifiers_buttons_and_motion() {
+    use crate::app::agent::{Decision, Scope};
+    use wayland_client::protocol::wl_pointer::ButtonState::{Pressed, Released};
+    let (mut f, _app, _, _) = two_windows();
+    let id = front(&f);
+    agent_request(&mut f, Scope::Window(id));
+    let rev = f.state().agent_revision();
+    f.state_mut().agent_decide(rev, Decision::Allow);
+    show_controls(&mut f);
+    f.pointer_at(60., 66.);
+    let mut remote = f.connect().unwrap();
+    remote.start_virtual_keyboard().unwrap();
+    let p = remote.virtual_pointer(None).unwrap();
+    remote.virtual_key(KEY_LEFTMETA, true).unwrap();
+    f.roundtrip(&mut remote).unwrap();
+    f.button(BTN_LEFT, true);
+    assert!(!f.state().interactive.is_active());
+    f.button(BTN_LEFT, false);
+    remote.virtual_key(KEY_LEFTMETA, false).unwrap();
+    f.roundtrip(&mut remote).unwrap();
+    f.key(KEY_LEFTMETA, true);
+    p.button(0, BTN_LEFT, Pressed);
+    f.roundtrip(&mut remote).unwrap();
+    assert!(!f.state().interactive.is_active());
+    f.button(BTN_RIGHT, true);
+    assert!(!f.state().interactive.is_active());
+    f.button(BTN_RIGHT, false);
+    f.button(BTN_LEFT, true);
+    assert!(f.state().interactive.is_active());
+    p.motion(0, 80., 20.);
+    p.button(0, BTN_LEFT, Released);
+    p.button(0, BTN_LEFT, Pressed);
+    f.roundtrip(&mut remote).unwrap();
+    assert_eq!(f.state().pointer_location(), Point::new(60., 66.));
+    f.pointer_by(100., 80.);
+    f.button(BTN_LEFT, false);
+    assert!(!f.state().interactive.is_active());
+    p.button(0, BTN_LEFT, Released);
+    f.roundtrip(&mut remote).unwrap();
+    f.key(KEY_LEFTMETA, false);
+    assert!(!f.state().agent_input_busy());
+    assert_eq!(
+        f.state().windows.rect(id).unwrap().origin(),
+        Point::new(132., 112.)
+    );
+}
+
+#[test]
+fn agent_move_lock_cancels_the_physical_press_before_repointing() {
+    use crate::app::agent::{Decision, Scope};
+    let (mut f, _app, _, _) = two_windows();
+    let id = front(&f);
+    agent_request(&mut f, Scope::Window(id));
+    let rev = f.state().agent_revision();
+    f.state_mut().agent_decide(rev, Decision::Allow);
+    f.pointer_at(60., 66.);
+    f.key(KEY_LEFTMETA, true);
+    f.button(BTN_LEFT, true);
+    f.key(KEY_LEFTMETA, false);
+    assert!(f.state().interactive.is_active());
+    let mut locker = f.connect().unwrap();
+    locker.lock_session().unwrap();
+    f.roundtrip(&mut locker).unwrap();
+    assert!(f.state().session_locked());
+    assert!(!f.state().agent_input_busy());
+    assert!(!f.state().agent_blocked(id));
+    f.button(BTN_LEFT, false);
+    assert!(!f.state().agent_input_busy());
+}
+
+#[test]
+fn agent_move_queued_release_preserves_the_next_click_on_another_window() {
+    use crate::app::agent::{Decision, Scope};
+    let (mut f, mut app, _, _) = two_windows();
+    let id = front(&f);
+    agent_request(&mut f, Scope::Window(id));
+    let rev = f.state().agent_revision();
+    f.state_mut().agent_decide(rev, Decision::Allow);
+    f.pointer_at(60., 66.);
+    f.key(KEY_LEFTMETA, true);
+    f.button(BTN_LEFT, true);
+    f.key(KEY_LEFTMETA, false);
+    assert!(f.state().interactive.is_active());
+    let awaited = f.state_mut().policy.pretend_awaiting();
+    f.button(BTN_LEFT, false);
+    f.click(10., 10.);
+    f.state_mut().policy.pretend_answered(awaited);
+    super::release_held(f.state_mut());
+    f.roundtrip(&mut app).unwrap();
+    assert!(pointer(app.seat_events()).contains(&button(true)));
+    assert!(pointer(app.seat_events()).contains(&button(false)));
+    assert!(f.state().agent_blocked(id));
+    assert!(!f.state().agent_input_busy());
+}
+
+#[test]
+fn agent_move_badge_body_drags_but_the_take_button_reclaims() {
+    use crate::app::agent::{Decision, Scope};
+    use crate::testkit::client::ShmContents;
+    use smithay::input::pointer::{CursorIcon, CursorImageStatus};
+    let (mut f, mut app, _, top) = two_windows();
+    app.attach_shm(
+        top,
+        ShmContents::SizedPattern {
+            width: 480,
+            height: 320,
+        },
+    )
+    .unwrap();
+    f.roundtrip(&mut app).unwrap();
+    let id = front(&f);
+    let start = f.state().windows.rect(id).unwrap().origin();
+    agent_request(&mut f, Scope::Window(id));
+    let rev = f.state().agent_revision();
+    f.state_mut().agent_decide(rev, Decision::Allow);
+    show_controls(&mut f);
+    let take = Decision::Take(f.state().agent_panel().active[0].id);
+    let badge = Point::new(start.x() + 40., start.y() + 24.);
+    assert!(f.state().agent_panel_at(badge));
+    assert!(f.state().agent_button_at(badge).is_none());
+    f.pointer_at(badge.x(), badge.y());
+    assert!(matches!(
+        f.state().cursor_shown(),
+        CursorImageStatus::Named(CursorIcon::Grab)
+    ));
+    f.button(BTN_LEFT, true);
+    assert!(f.state().interactive.is_active());
+    assert!(matches!(
+        f.state().cursor_shown(),
+        CursorImageStatus::Named(CursorIcon::Grabbing)
+    ));
+    f.pointer_by(100., 80.);
+    f.inject(InputEvent::PointerReset);
+    assert!(!f.state().agent_input_busy());
+    assert_eq!(
+        f.state().windows.rect(id).unwrap().origin(),
+        Point::new(start.x() + 100., start.y() + 80.)
+    );
+    assert!(f.state().agent_blocked(id));
+    show_controls(&mut f);
+    let origin = f.state().windows.rect(id).unwrap().origin();
+    let button = (0..460)
+        .map(|x| Point::new(origin.x() + f64::from(x), origin.y() + 24.))
+        .find(|&at| {
+            f.state()
+                .agent_button_at(at)
+                .is_some_and(|(_, d)| d == take)
+        })
+        .expect("the badge has a take button");
+    f.pointer_at(button.x(), button.y());
+    assert!(!matches!(
+        f.state().cursor_shown(),
+        CursorImageStatus::Named(CursorIcon::Grab)
+    ));
+    f.button(BTN_LEFT, true);
+    assert!(!f.state().interactive.is_active());
+    assert!(!f.state().agent_blocked(id));
+    f.button(BTN_LEFT, false);
+    assert!(!f.state().agent_input_busy());
+}
+
+#[test]
+fn agent_move_cannot_override_desktop_control() {
+    use crate::app::agent::{Decision, Scope};
+    let (mut f, _app, _, _) = two_windows();
+    let id = front(&f);
+    agent_request(&mut f, Scope::Desktop);
+    let rev = f.state().agent_revision();
+    f.state_mut().agent_decide(rev, Decision::Allow);
+    assert!(f.state().agent_desktop());
+    f.pointer_at(60., 66.);
+    f.key(KEY_LEFTMETA, true);
+    f.button(BTN_LEFT, true);
+    assert!(!f.state().interactive.is_active());
+    f.pointer_by(100., 80.);
+    f.button(BTN_LEFT, false);
+    f.key(KEY_LEFTMETA, false);
+    assert_eq!(
+        f.state().windows.rect(id).unwrap().origin(),
+        Point::new(32., 32.)
+    );
+    assert!(f.state().agent_desktop());
+}
+
+#[test]
 fn agent_window_input_is_covered_without_clickthrough_or_changing_the_stack() {
     let (mut f, mut app, _, _) = two_windows();
     let top = front(&f);

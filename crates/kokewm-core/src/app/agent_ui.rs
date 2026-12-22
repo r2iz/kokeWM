@@ -121,6 +121,23 @@ enum Face {
 }
 
 impl Controls {
+    fn badge_at(&self, at: Location) -> Option<WindowId> {
+        if self.decision(at).is_some() {
+            return None;
+        }
+        match &self.face {
+            Face::Nothing => None,
+            Face::Bitmap(layout) => {
+                layout
+                    .cards
+                    .iter()
+                    .find(|c| c.rect.contains_point(at))?
+                    .badge
+            }
+            Face::Rich(rich) => rich.badge_at(at),
+        }
+    }
+
     fn contains(&self, at: Location) -> bool {
         match &self.face {
             Face::Nothing => false,
@@ -759,6 +776,14 @@ impl State {
                     .outputs
                     .values()
                     .any(|p| p.layout.contains(at)))
+    }
+
+    pub(super) fn agent_badge_at(&self, at: Location) -> Option<WindowId> {
+        let (output, controls) = self.agent_controls_at(at)?;
+        if controls.revision != self.agent_revision() || !self.agent_visible(output) {
+            return None;
+        }
+        controls.badge_at(at)
     }
 
     /// The control at `at` of the frame on screen, with the revision that frame shows. An

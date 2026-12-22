@@ -599,6 +599,23 @@ mod in_fonts {
     }
 
     #[test]
+    fn agent_move_uses_only_the_badge_body_in_both_fonts() {
+        let mut ui = ui();
+        let mut v = asked();
+        let id = WindowId::from_parts(7, 3);
+        v.windows.get_mut(&id).unwrap().1 = Some(Rect::from_edges(10., 500., 620., 830.).unwrap());
+        let fallback = Prepared::bitmap(v.clone()).unwrap();
+        until(&mut ui, &v, Prepared::is_rich);
+        for panel in [&fallback, &ui.outputs[&ID]] {
+            let controls = &panel.layout;
+            assert_eq!(controls.badge_at(Location::new(50., 524.)), Some(id));
+            for (_, button) in controls.buttons() {
+                assert_eq!(controls.badge_at(button.origin()), None);
+            }
+        }
+    }
+
+    #[test]
     fn a_panel_starts_in_the_built_in_font_and_is_upgraded_when_nothing_is_pressed() {
         let mut ui = ui();
         let mut v = asked();

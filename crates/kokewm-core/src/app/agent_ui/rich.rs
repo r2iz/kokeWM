@@ -29,6 +29,7 @@ use super::words::Language;
 use super::{Area, Location, View};
 use crate::app::agent::{Decision, Grant, Scope};
 use crate::elements::scanout::ScanoutItem;
+use crate::wm::WindowId;
 
 /// Between the cards and the output's edge.
 const MARGIN: f64 = 16.;
@@ -38,6 +39,7 @@ const CORNER: f64 = 44.;
 /// One tree placed on an output.
 #[derive(Debug)]
 struct Surface {
+    badge: Option<WindowId>,
     origin: Location,
     /// Where it takes the pointer.
     cards: Vec<Area>,
@@ -114,8 +116,9 @@ impl Rich {
             let grant = view.panel.active.iter().find(|g| g.id == spot.grant)?;
             if !covered {
                 let (form, root) = refused(badge_form(panel, facts, grant, &mut lines))?;
-                let badge = Surface::new(form, root, place)?;
+                let mut badge = Surface::new(form, root, place)?;
                 refused(check::badge(&badge, grant.id))?;
+                badge.badge = Some(spot.id);
                 surfaces.push(badge);
             }
         }
@@ -167,9 +170,26 @@ impl Rich {
             .any(|card| card.contains_point(at))
     }
 
+    fn surface_at(&self, at: Location) -> Option<&Surface> {
+        self.surfaces
+            .iter()
+            .find(|s| s.cards.iter().any(|card| card.contains_point(at)))
+    }
+
+    pub(super) fn badge_at(&self, at: Location) -> Option<WindowId> {
+        let surface = self.surface_at(at)?;
+        if surface
+            .decisions
+            .values()
+            .any(|(_, rect)| rect.contains_point(at))
+        {
+            return None;
+        }
+        surface.badge
+    }
+
     pub(super) fn decision(&self, at: Location) -> Option<Decision> {
-        let surface =
-            (self.surfaces.iter()).find(|s| s.cards.iter().any(|card| card.contains_point(at)))?;
+        let surface = self.surface_at(at)?;
         let at = UiPoint::new(at.x() - surface.origin.x(), at.y() - surface.origin.y());
         match surface.hits.at(at)? {
             Hit::Decoration {
@@ -238,6 +258,7 @@ impl Surface {
             .map(|(&id, button)| Some((id, (button.key.decision, area(id)?))))
             .collect::<Option<_>>()?;
         Some(Self {
+            badge: None,
             origin,
             cards,
             hits: built.hits,
