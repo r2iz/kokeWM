@@ -33,10 +33,13 @@ public enum GrantState
 /// <summary>The devices input arrives from.</summary>
 public enum SeatMode
 {
-    /// <summary>The grant's own keyboard and pointer. The default for a window.</summary>
+    /// <summary>A keyboard and a pointer apart from the user's, with which both can work in the same
+    /// app at once. Many apps take no second seat; control of a window then falls back to
+    /// <see cref="Existing"/>.</summary>
     Separate,
 
-    /// <summary>The user's seat, for apps that know no other. The default for the desktop.</summary>
+    /// <summary>The user's seat, which every app knows. The default. Input is refused as
+    /// <see cref="AgentErrorCode.Busy"/> while the user works in a window of the same app.</summary>
     Existing,
 }
 
@@ -45,11 +48,15 @@ public enum SeatMode
 /// <param name="Access">What it allows.</param>
 /// <param name="State">Where it stands.</param>
 /// <param name="Target">What it covers.</param>
-/// <param name="Seat">The devices, for input.</param>
+/// <param name="Seat">The devices, for input: those asked for, and once it is active those in use.</param>
 /// <param name="ExpiresIn">The time left when the status was made.</param>
 public sealed record GrantInfo(
     ulong Number, AgentAccess Access, GrantState State, AgentTarget Target, SeatMode? Seat, TimeSpan? ExpiresIn)
 {
+    /// <summary>Whether input goes through the user's seat since the window could not have the
+    /// separate one that was asked for.</summary>
+    public bool SeatFallback { get; init; }
+
     internal static GrantInfo Of(Wire.Grant grant) => new(
         grant.Number,
         grant.Access switch
@@ -67,14 +74,21 @@ public sealed record GrantInfo(
             _ => GrantState.Unknown,
         },
         grant.Target.ToPublic(),
-        grant.Seat switch { "separate" => SeatMode.Separate, "existing" => SeatMode.Existing, _ => null },
-        grant.ExpiresMs is { } ms ? TimeSpan.FromMilliseconds(ms) : null);
+        grant.SeatMode,
+        grant.ExpiresMs is { } ms ? TimeSpan.FromMilliseconds(ms) : null)
+    {
+        SeatFallback = grant.SeatFallback,
+    };
 }
 
 /// <summary>The grants of this connection at one moment.</summary>
 /// <param name="Revision">Grows with every change of them.</param>
 /// <param name="Grants">Those that have not ended.</param>
-public sealed record AgentStatus(ulong Revision, IReadOnlyList<GrantInfo> Grants);
+public sealed record AgentStatus(ulong Revision, IReadOnlyList<GrantInfo> Grants)
+{
+    /// <summary>The last ones that ended, and why. Empty if this kokeWM does not tell.</summary>
+    public IReadOnlyList<EndedGrant> Ended { get; init; } = [];
+}
 
 /// <summary>Why a wait returned.</summary>
 public enum WaitReason
@@ -88,7 +102,7 @@ public enum WaitReason
     /// <summary>The time was up first.</summary>
     Timeout,
 
-    /// <summary>The grant ended.</summary>
+    /// <summary>The grant ended: <see cref="AgentStatus.Ended"/> tells why.</summary>
     Ended,
 }
 

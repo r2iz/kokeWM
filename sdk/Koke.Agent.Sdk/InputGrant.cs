@@ -27,7 +27,19 @@ public sealed class InputGrant : AgentGrant
     private readonly AgentConnection _connection;
 
     internal InputGrant(AgentConnection connection, Wire.Grant grant)
-        : base(connection, grant) => _connection = connection;
+        : base(connection, grant)
+    {
+        _connection = connection;
+        Seat = grant.SeatMode;
+        SeatFallback = grant.SeatFallback;
+    }
+
+    /// <summary>The devices input arrives from, or null if kokeWM tells none this SDK knows.</summary>
+    public SeatMode? Seat { get; }
+
+    /// <summary>Whether input goes through the user's seat since the window could not have the
+    /// separate one that was asked for.</summary>
+    public bool SeatFallback { get; }
 
     /// <summary>Moves the pointer. On the desktop this chooses the app that input goes to.</summary>
     public Task MoveAsync(InputPoint to, CancellationToken ct = default) => ActAsync(RequestAt("move", to), ct);
@@ -59,7 +71,8 @@ public sealed class InputGrant : AgentGrant
         }
     }
 
-    /// <summary>Scrolls where the pointer is, in logical pixels: right and down are positive.</summary>
+    /// <summary>Scrolls where the pointer is, in logical pixels: right and down are positive. How
+    /// far that takes the content is up to the app.</summary>
     public Task ScrollAsync(double dx, double dy, CancellationToken ct = default)
     {
         var request = Request("scroll");
@@ -74,6 +87,27 @@ public sealed class InputGrant : AgentGrant
         var request = RequestAt("scroll_at", at);
         request["dx"] = dx;
         request["dy"] = dy;
+        return ActAsync(request, ct);
+    }
+
+    /// <summary>Turns the wheel where the pointer is, by whole notches as a mouse does: right and
+    /// down are positive, 64 at most each way.</summary>
+    public Task ScrollNotchesAsync(int x, int y, CancellationToken ct = default)
+    {
+        var request = Request("scroll");
+        request["x"] = x;
+        request["y"] = y;
+        request["unit"] = "notch";
+        return ActAsync(request, ct);
+    }
+
+    /// <summary>Moves to a point and turns the wheel there, as <see cref="ScrollNotchesAsync"/>.</summary>
+    public Task ScrollNotchesAtAsync(InputPoint at, int x, int y, CancellationToken ct = default)
+    {
+        var request = RequestAt("scroll_at", at);
+        request["dx"] = x;
+        request["dy"] = y;
+        request["unit"] = "notch";
         return ActAsync(request, ct);
     }
 
@@ -135,5 +169,6 @@ public sealed class InputGrant : AgentGrant
         return request;
     }
 
-    private Task ActAsync(JsonObject request, CancellationToken ct) => _connection.CallAsync(request, ct, acts: true);
+    private Task ActAsync(JsonObject request, CancellationToken ct) =>
+        OutcomeAsync(_connection.CallAsync(request, ct, acts: true), ct);
 }

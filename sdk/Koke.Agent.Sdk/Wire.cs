@@ -44,11 +44,26 @@ internal static class Wire
         Target Target,
         ulong? Epoch = null,
         string? Seat = null,
-        long? ExpiresMs = null);
+        bool SeatFallback = false,
+        long? ExpiresMs = null)
+    {
+        public SeatMode? SeatMode => Seat switch
+        {
+            "separate" => Agent.SeatMode.Separate,
+            "existing" => Agent.SeatMode.Existing,
+            _ => null,
+        };
+    }
 
-    internal sealed record Status(ulong Revision, IReadOnlyList<Grant> Grants);
+    internal sealed record Ended(ulong Grant, string Reason);
 
-    internal sealed record Requested(ulong Grant, ulong Revision, IReadOnlyList<Grant> Grants);
+    internal sealed record Status(ulong Revision, IReadOnlyList<Grant> Grants, IReadOnlyList<Ended>? Ended = null)
+    {
+        /// <summary>How the grant of this number ended, if kokeWM tells.</summary>
+        public EndedGrant? EndOf(ulong grant) => Ended?.FirstOrDefault(e => e.Grant == grant) is { } ended ? EndedGrant.Of(ended) : null;
+    }
+
+    internal sealed record Requested(ulong Grant, ulong Revision, IReadOnlyList<Grant> Grants, IReadOnlyList<Ended>? Ended = null);
 
     internal sealed record Wait(string Reason, ulong? Revision = null);
 

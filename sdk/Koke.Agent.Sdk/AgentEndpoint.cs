@@ -47,7 +47,7 @@ public sealed class AgentEndpoint
     public static AgentEndpoint Socket(string path, AgentEnvironment environment)
     {
         ArgumentException.ThrowIfNullOrEmpty(path);
-        return new(environment, ct => OpenSocketAsync(path, ct));
+        return new(environment, ct => OpenSocketAsync(path, environment, ct));
     }
 
     /// <summary>The standard streams, for an agent that <c>kokectl agent run</c> started. They
@@ -112,7 +112,7 @@ public sealed class AgentEndpoint
     private static FileStream Pipe(int descriptor, FileAccess access) =>
         new(new SafeFileHandle(descriptor, ownsHandle: false), access, bufferSize: 0);
 
-    private static async Task<AgentConnection> OpenSocketAsync(string path, CancellationToken ct)
+    private static async Task<AgentConnection> OpenSocketAsync(string path, AgentEnvironment environment, CancellationToken ct)
     {
         var socket = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
         try
@@ -124,7 +124,10 @@ public sealed class AgentEndpoint
             socket.Dispose();
             if (e is SocketException or ArgumentOutOfRangeException)
             {
-                throw Unreachable($"{path}: {e.Message}", e);
+                var hint = environment == AgentEnvironment.Host
+                    ? "; agent control is off unless its config.toml has `[agent] control = true`"
+                    : "";
+                throw Unreachable($"{path}: {e.Message}{hint}", e);
             }
 
             throw;

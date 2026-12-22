@@ -50,12 +50,45 @@ public abstract class AgentGrant : IAsyncDisposable
         }
     }
 
+    /// <summary>The outcome of an operation under this grant. If it was refused since the grant is
+    /// over, the failure tells why.</summary>
+    private protected async Task<T> OutcomeAsync<T>(Task<T> operation, CancellationToken ct)
+    {
+        try
+        {
+            return await operation.ConfigureAwait(false);
+        }
+        catch (AgentException e) when (e is { Code: AgentErrorCode.InactiveGrant, EndReason: null })
+        {
+            if (await EndAsync(ct).ConfigureAwait(false) is not { } ended)
+            {
+                throw;
+            }
+
+            throw new AgentException(
+                e.Code, $"the grant is over: {ended.ServerReason} ({e.ServerCode})", e, e.ServerCode, ended.Reason);
+        }
+    }
+
+    private async Task<EndedGrant?> EndAsync(CancellationToken ct)
+    {
+        try
+        {
+            return (await _connection.StatusAsync(ct).ConfigureAwait(false)).EndOf(Number);
+        }
+        catch (Exception e) when (e is AgentException or OperationCanceledException)
+        {
+            // The refusal itself is the news.
+            return null;
+        }
+    }
+
     /// <summary>A request made with the grant's authority.</summary>
     private protected JsonObject Request(string op)
     {
         if (Volatile.Read(ref _returned) != 0)
         {
-            throw new AgentException(AgentErrorCode.InactiveGrant, "the grant was returned");
+            throw new AgentException(AgentErrorCode.InactiveGrant, "the grant was returned", endReason: GrantEndReason.Returned);
         }
 
         return new JsonObject { ["op"] = op, ["epoch"] = _epoch };
