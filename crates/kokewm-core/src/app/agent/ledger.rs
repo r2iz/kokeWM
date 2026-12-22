@@ -234,6 +234,11 @@ impl Control {
         self.requested(peer).is_some() || self.active.values().any(|l| l.grant.peer == peer)
     }
 
+    /// Whether anyone holds a grant or asked for one.
+    pub(super) fn holds_any(&self) -> bool {
+        !self.active.is_empty() || self.pending.is_some() || !self.queue.is_empty()
+    }
+
     pub(super) fn authority(&self) -> Authority {
         self.dedicated.unwrap_or_default()
     }

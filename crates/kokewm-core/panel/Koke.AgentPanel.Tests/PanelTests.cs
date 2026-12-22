@@ -182,8 +182,8 @@ public sealed class PanelTests
     {
         var known = Assert.IsType<Say.Known>(Assert.Single(new Shown(Defined.Notice, []).Says));
         Assert.Equal(Data.Notice, known.Data);
-        Assert.Equal(8, known.Table.Select(t => t.En).Distinct().Count());
-        Assert.Equal(8, known.Table.Count);
+        Assert.Equal(9, known.Table.Select(t => t.En).Distinct().Count());
+        Assert.Equal(9, known.Table.Count);
         Assert.Contains(new Known("Control returned", "許可を取り消しました"), known.Table);
     }
 

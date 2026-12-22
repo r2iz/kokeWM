@@ -62,7 +62,10 @@ fn clicks_once(client: impl FnOnce(&Path, &str) -> Command) {
     let window = list.identifier(list.list()[0].id).to_owned();
 
     let mut events: EventLoop<'static, Fixture> = EventLoop::try_new().unwrap();
-    let server = AgentServer::listen(&events.handle(), &dir.path().join("k.sock")).unwrap();
+    let mut server = AgentServer::private();
+    server
+        .open(&events.handle(), &dir.path().join("k.sock"))
+        .unwrap();
     let mut child = client(dir.path(), &window)
         .env("KOKEWM_SOCKET", dir.path().join("k.sock"))
         .env("XDG_RUNTIME_DIR", dir.path())

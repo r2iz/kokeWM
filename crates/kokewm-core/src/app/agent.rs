@@ -142,10 +142,7 @@ impl State {
     }
 
     pub(crate) fn agent_controls(&self) -> bool {
-        !self.agent.active.is_empty()
-            || self.agent.pending.is_some()
-            || !self.agent.queue.is_empty()
-            || self.agent.notice.is_some()
+        self.agent.holds_any() || self.agent.notice.is_some()
     }
 
     pub(crate) fn agent_revision(&self) -> u64 {
@@ -282,6 +279,21 @@ impl State {
         self.agent.peers.remove(&peer);
         self.agent_end("Agent disconnected", |g| g.peer == peer);
         self.agent.waits.forget(peer);
+    }
+
+    /// Agent control was turned off: every request and grant ends, then every connection, whose
+    /// stream the transport closes.
+    pub(crate) fn agent_turned_off(&mut self) {
+        let rev = self.agent_revision();
+        if self.agent.holds_any() {
+            self.agent
+                .take(None, "Agent control turned off", self.clock.now());
+        }
+        self.agent_sync(rev);
+        let peers: Vec<u64> = self.agent.peers.keys().copied().collect();
+        for peer in peers {
+            self.agent_disconnect(peer);
+        }
     }
 
     /// End each grant and request that `gone` selects.

@@ -65,6 +65,7 @@ internal static class Words
         new("Display unavailable", "ディスプレイを使用できません"),
         new("Target unavailable", "対象を使用できません"),
         new("Agent seat unavailable", "エージェントの入力を準備できません"),
+        new("Agent control turned off", "エージェントの操作を無効にしました"),
     ]);
 
     private static Say Say(string ja, string en) => new Say.Words(ja, en);

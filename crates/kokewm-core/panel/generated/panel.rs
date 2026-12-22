@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Generated from crates/kokewm-core/panel/Koke.AgentPanel by scripts/agent-panel.sh regen.
 // Do not edit.
-// source-sha256: ebba77e4239c005210070964a3e7bedf60680c1eeabdd8f2ed836e6d5c5671fd
-// body-sha256: 5234ac9ae731aa668c73c25e39fccdba7f04f59404dd2e3ae297181553d77241
+// source-sha256: e9a14caca5213e3b18f7f6f868c4f609249dabd0dbec30c2c6a0efb6ab4abbc0
+// body-sha256: a31572331a1a7ee578f85ce08e599012125869b50280a5d463b81961fd4740a1
 pub(super) const PANEL: PanelDefinition = PanelDefinition {
     accents: Palette { view: Color(0x64AEFFFF), control: Color(0x08D4B3FF), desktop: Color(0xFFA317FF) },
     motion: ButtonMotion {
@@ -2103,6 +2103,7 @@ pub(super) const PANEL: PanelDefinition = PanelDefinition {
                             ("Display unavailable", "ディスプレイを使用できません"),
                             ("Target unavailable", "対象を使用できません"),
                             ("Agent seat unavailable", "エージェントの入力を準備できません"),
+                            ("Agent control turned off", "エージェントの操作を無効にしました"),
                         ]),
                         font: Type::Body,
                         width: Extent { full: false, px: 300.0 },

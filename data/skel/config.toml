@@ -212,6 +212,13 @@
 #policy_cursor = "theme"
 #window_decoration = "frame"
 
+## Agents: programs that see and operate windows for you (kokectl agent, the C# SDK).
+## control = true lets them connect to this session. Each still asks for the window or the
+## desktop it wants, and you answer on the screen. Set to false, it ends at once what they
+## were allowed. KOKEWM_AGENT_CONTROL=1 or 0 in kokeWM's environment decides instead.
+#[agent]
+#control = false
+
 ## The decorations' fonts: the families the generic names sans-serif, serif and monospace
 ## map to (1 to 64 bytes each), among fontconfig's fonts (kokewm --font-dir DIR reads DIR's
 ## alone). CJK text falls back by the locale (LC_ALL, LC_CTYPE or LANG).

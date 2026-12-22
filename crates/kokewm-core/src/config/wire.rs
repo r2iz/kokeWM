@@ -93,6 +93,8 @@ pub(super) struct Settings {
     capture: CaptureConfig,
     #[serde(deserialize_with = "table")]
     ui: UiConfig,
+    #[serde(deserialize_with = "table")]
+    agent: AgentConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -309,6 +311,7 @@ impl Settings {
             scheduler: self.scheduler,
             capture: self.capture,
             ui: self.ui,
+            agent: self.agent,
         }
     }
 }

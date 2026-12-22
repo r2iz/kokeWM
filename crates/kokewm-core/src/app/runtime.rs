@@ -88,7 +88,7 @@ mod sockets;
 
 pub(crate) use self::agent_session::AgentChannel;
 use self::clients::TrackedClients;
-use self::sockets::{AgentEntrance, ClientSockets};
+use self::sockets::{AgentEntrance, ClientSockets, agent_control_forced};
 
 /// How often the idle maintenance runs: cache sweeps, and retiring when no completion fence
 /// could be watched.
@@ -146,6 +146,8 @@ pub(crate) struct Runtime {
     imported: Option<Imported<UserManagers>>,
     /// The channel of an agent's own session, until the session listens.
     agent_channel: Option<AgentChannel>,
+    /// What the environment says in place of `[agent] control`, as of the listen.
+    agent_control_forced: Option<bool>,
     /// The Wayland and IPC sockets, closed at exit.
     sockets: Option<ClientSockets>,
     /// The D-Bus faces, while they are published (`app::portal`); the exit drops them,
@@ -239,6 +241,7 @@ impl Runtime {
             x_sockets: None,
             imported: None,
             agent_channel: None,
+            agent_control_forced: None,
             sockets: None,
             portal: None,
             waiting_services: None,
@@ -369,6 +372,14 @@ impl Runtime {
         name: Option<&str>,
         runtime: RuntimeOf<D>,
     ) -> Result<String, LaunchError> {
+        let entrance = match self.agent_channel.take() {
+            Some(channel) => AgentEntrance::Channel(channel, D::request_exit),
+            None => {
+                let forced = std::env::var_os("KOKEWM_AGENT_CONTROL");
+                self.agent_control_forced = agent_control_forced(forced.as_deref());
+                AgentEntrance::Public(self.agent_control())
+            }
+        };
         let sockets = ClientSockets::listen(
             handle,
             name,
@@ -378,10 +389,7 @@ impl Runtime {
                 }
             },
             |data: &mut D, request| ipc::answer(data, request),
-            match self.agent_channel.take() {
-                Some(channel) => AgentEntrance::Channel(channel, D::request_exit),
-                None => AgentEntrance::ByEnvironment,
-            },
+            entrance,
         )?;
         // Its target is the runtime's: the scripts and their tests read the line.
         tracing::info!(path = %sockets.ipc_path().display(), "IPC listening");
@@ -394,6 +402,12 @@ impl Runtime {
         let name = sockets.name().to_owned();
         self.sockets = Some(sockets);
         Ok(name)
+    }
+
+    /// Whether agents may connect.
+    fn agent_control(&self) -> bool {
+        self.agent_control_forced
+            .unwrap_or(self.state.config().agent.control)
     }
 
     /// Adds a client connected over `stream`; the exit ends it. A client of a service
@@ -864,8 +878,9 @@ impl Runtime {
             .is_ok_and(|credentials| services.serves(Pid::from_raw(credentials.pid)))
     }
 
-    /// Handles what dispatch deferred: tries the dmabuf imports with the renderer,
-    /// registers the fence waits (and lets go at once of a client ended as one of its waits
+    /// Handles what dispatch deferred: lets agents connect, or no longer, as `[agent] control`
+    /// now says ([`ClientSockets::follow_agent_control`]), tries the dmabuf imports with the
+    /// renderer, registers the fence waits (and lets go at once of a client ended as one of its waits
     /// cannot be registered: G1c-sync-7), and serves the sandboxes' listening sockets made
     /// (`app::security_context`); then the decorations' texts and images go up
     /// (`State::run_ui_paint`). Call after every loop iteration. `DeviceLost` if an import
@@ -876,6 +891,10 @@ impl Runtime {
         handle: &LoopHandle<'static, D>,
         runtime: RuntimeOf<D>,
     ) -> Result<(), GpuError> {
+        let control = self.agent_control();
+        if let Some(sockets) = &mut self.sockets {
+            sockets.follow_agent_control(handle, control, &mut self.state);
+        }
         let deferred = self.state.take_deferred();
         let processed = process_deferred(deferred, &mut self.vk, &self.display.handle(), handle);
         clean_up_ended(&mut self.display, &mut self.state, processed.ended);

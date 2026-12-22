@@ -4,6 +4,9 @@
   "description": "kokeWM config.toml",
   "type": "object",
   "properties": {
+    "agent": {
+      "$ref": "#/definitions/AgentConfig"
+    },
     "animations": {
       "$ref": "#/definitions/AnimationsSettings"
     },
@@ -90,6 +93,18 @@
         "expo",
         "cube"
       ]
+    },
+    "AgentConfig": {
+      "description": "`[agent]`: the programs that ask to see and operate windows for the user (kokectl agent).",
+      "type": "object",
+      "properties": {
+        "control": {
+          "description": "Let agents connect. Each still asks for the window or desktop it wants, and the user\nanswers on the screen.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
     },
     "Animation": {
       "anyOf": [
