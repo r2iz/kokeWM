@@ -456,6 +456,10 @@ impl State {
             return;
         };
         let (id, scope) = (lease.grant.id, lease.grant.scope);
+        if !self.agent_target_available(scope) {
+            self.agent.take(Some(id), Ending::TargetUnavailable, now);
+            return;
+        }
         let has_devices = match (lease.grant.access, scope) {
             (Access::Input(_), Scope::Window(window)) => self.agent_devices_ready(id, window),
             _ => true,
@@ -525,7 +529,7 @@ impl State {
             return;
         }
         // Both may have changed while the request waited; the other grants go on.
-        let access = if self.agent_scope_available(grant.scope) {
+        let access = if self.agent_target_available(grant.scope) {
             self.agent_access_for(grant.bid())
                 .map_err(|_| Ending::SeatUnavailable)
         } else {
@@ -597,10 +601,13 @@ impl State {
     }
 
     fn agent_scope_available(&self, scope: Scope) -> bool {
-        self.agent_displayable()
-            && match scope {
-                Scope::Desktop => true,
-                Scope::Window(id) => self.windows.is_mapped(id) && self.agent_eligible(id),
-            }
+        self.agent_displayable() && self.agent_target_available(scope)
+    }
+
+    fn agent_target_available(&self, scope: Scope) -> bool {
+        match scope {
+            Scope::Desktop => true,
+            Scope::Window(id) => self.windows.is_mapped(id) && self.agent_eligible(id),
+        }
     }
 }

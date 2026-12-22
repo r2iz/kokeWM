@@ -610,3 +610,33 @@ fn a_fallback_takes_the_focus_off_the_apps_other_window_in_a_session_of_its_own(
     s.release(peer, grant);
     assert!(s.rig.state().seat.keyboard.current_focus().is_some());
 }
+
+#[test]
+fn a_target_that_becomes_protected_after_its_approval_is_unavailable_not_unsupported() {
+    for seat in ["separate", "existing"] {
+        for title in ["Customer portal", "Customer list"] {
+            let mut s = Seats::new();
+            let (mut client, toplevel, _, name) = s.rig.window();
+            let peer = s.rig.agent();
+            let request = json!({"op":"request","window":name,"seat":seat});
+            let grant = s.ask(peer, request);
+            s.allow();
+            client.set_title(toplevel, title).unwrap();
+            client.commit(toplevel).unwrap();
+            s.rig.f.roundtrip(&mut client).unwrap();
+            s.pass(200);
+            if title == "Customer list" {
+                assert_eq!(s.ended(peer), [], "{seat}");
+                assert_eq!(s.grant(peer, grant)["state"], "presenting");
+                s.pass(300);
+                s.rig.show();
+                assert_eq!(s.grant(peer, grant)["state"], "active", "{seat}");
+                continue;
+            }
+            let ended = (grant, "target_unavailable".to_owned());
+            assert_eq!(s.ended(peer), [ended], "{seat}");
+            let notice = s.rig.state().agent_panel().notice;
+            assert_eq!(notice.as_deref(), Some("Target unavailable"));
+        }
+    }
+}
