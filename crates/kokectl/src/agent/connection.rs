@@ -48,20 +48,40 @@ impl From<CallError> for anyhow::Error {
 pub(crate) struct Connection {
     reader: BufReader<UnixStream>,
     last_id: u32,
+    unnamed: Option<String>,
 }
 
 impl Connection {
-    /// Agrees on version 2 over `stream`, which must lead to `environment`.
-    pub(crate) fn open(stream: UnixStream, environment: &str) -> Result<Self, CallError> {
+    /// Agrees on version 2 over `stream`, which must lead to `environment`, as an agent that
+    /// calls itself `name`.
+    pub(crate) fn open(
+        stream: UnixStream,
+        environment: &str,
+        name: Option<&str>,
+    ) -> Result<Self, CallError> {
         stream
             .set_write_timeout(Some(crate::TIMEOUT))
             .context("cannot set up the agent connection")?;
         let mut connection = Self {
             reader: BufReader::new(stream),
             last_id: 0,
+            unnamed: None,
         };
         let hello = object([("op", "hello".into()), ("version", 2.into())]);
-        let reply = connection.call(hello, crate::TIMEOUT)?;
+        let mut named = hello.clone();
+        if let Some(name) = name {
+            named["name"] = name.into();
+        }
+        let reply = match connection.call(named, crate::TIMEOUT) {
+            // The name is no good, or this kokeWM is one that knows no names.
+            Err(CallError::Refused { code, message })
+                if name.is_some() && code == "invalid_request" =>
+            {
+                connection.unnamed = Some(message);
+                connection.call(hello, crate::TIMEOUT)?
+            }
+            reply => reply?,
+        };
         if reply["version"] != 2 {
             return Err(CallError::refused(
                 "unsupported",
@@ -78,6 +98,11 @@ impl Connection {
             });
         }
         Ok(connection)
+    }
+
+    /// Why kokeWM did not take the name, if it did not.
+    pub(crate) fn unnamed(&self) -> Option<&str> {
+        self.unnamed.as_deref()
     }
 
     /// Another handle on the connection, to end it from elsewhere.

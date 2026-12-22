@@ -5,7 +5,8 @@
 //! Closing the handle overtakes everything: it cuts the connection at once.
 //!
 //! The broker ends, and its socket goes, when the handle is closed, when no grant is left or
-//! when kokeWM's connection ends. It never asks for a grant again that ended.
+//! when kokeWM's connection ends. It never asks for a grant again that ended. Why no grant is
+//! left it writes down for the commands that come later (see [`last_words`]).
 
 use std::collections::VecDeque;
 use std::fs::Permissions;
@@ -23,7 +24,9 @@ use base64::prelude::{BASE64_STANDARD, Engine as _};
 use koke_ipc::{LineCodec, Value};
 
 use super::connection::{CallError, Connection, MAX_REPLY, MAX_REQUEST, object, read_message};
+use super::end_reason;
 use super::endpoint::Endpoint;
+use super::last_words;
 use super::private_dir::PrivateDir;
 use crate::now;
 
@@ -120,22 +123,40 @@ impl From<Value> for Answer {
     }
 }
 
-/// Connects to `endpoint`, asks for the first of `wanted`, and tells `ready` the handle once
-/// commands can come; then serves them until the end. The connection is made here, so that
-/// the process kokeWM shows to the user is this one.
+/// What is known once commands can come.
+pub(crate) struct Opened<'a> {
+    pub(crate) handle: &'a str,
+    /// Why kokeWM did not take the agent's name, if it did not.
+    pub(crate) unnamed: Option<&'a str>,
+    /// Whether input goes through the user's seat though a separate one was asked for.
+    pub(crate) seat_fallback: bool,
+}
+
+/// Connects to `endpoint` as an agent that calls itself `name`, asks for the first of
+/// `wanted`, and tells `ready` the handle once commands can come; then serves them until the
+/// end. The connection is made here, so that the process kokeWM shows to the user is this one.
 pub(crate) fn run(
     endpoint: &Endpoint,
+    name: Option<&str>,
     wanted: Vec<Wanted>,
-    ready: impl FnOnce(&str) -> anyhow::Result<()>,
+    ready: impl FnOnce(&Opened<'_>) -> anyhow::Result<()>,
 ) -> Result<(), Failure> {
     let stream = endpoint.connect().map_err(Failure::Unreachable)?;
-    let connection =
-        Connection::open(stream, endpoint.environment()).map_err(|e| Failure::Refused(e.into()))?;
+    let connection = Connection::open(stream, endpoint.environment(), name)
+        .map_err(|e| Failure::Refused(e.into()))?;
     let mut grants = Grants::new(connection, wanted);
     grants.ask_next().map_err(|e| Failure::Refused(e.into()))?;
     let (socket, commands) = Socket::listen(&grants.connection).map_err(Failure::Refused)?;
-    ready(&socket.handle).map_err(Failure::Refused)?;
-    grants.serve(&commands);
+    ready(&Opened {
+        handle: &socket.handle,
+        unnamed: grants.connection.unnamed(),
+        seat_fallback: grants.seat_fallback(),
+    })
+    .map_err(Failure::Refused)?;
+    if let Some(why) = grants.serve(&commands) {
+        // Before the socket goes, so that a command that finds none finds this.
+        last_words::leave(&socket.dir, &socket.handle, &why);
+    }
     Ok(())
 }
 
@@ -167,6 +188,7 @@ struct Socket {
 impl Socket {
     fn listen(connection: &Connection) -> anyhow::Result<(Self, Receiver<Job>)> {
         let dir = Arc::new(PrivateDir::create(&directory()?)?);
+        last_words::forget_old(&dir);
         let mut random = [0; 16];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
         let handle = format!("{:032x}", u128::from_ne_bytes(random));
@@ -279,15 +301,23 @@ fn gone(client: &UnixStream) -> bool {
 /// A refusal's code and message.
 type Refusal = (String, String);
 
+/// A grant that was asked for.
+struct Asked {
+    access: &'static str,
+    /// Its number, by which kokeWM tells why it ended.
+    grant: Value,
+}
+
 /// The connection and the grants it holds.
 struct Grants {
     connection: Connection,
     /// What was not asked for yet. The next is asked for once all before it are active: the
     /// user sees one request at a time, and a denial ends the rest.
     wanted: VecDeque<Wanted>,
-    asked: Vec<&'static str>,
-    /// The grants that have not ended, as kokeWM last told them.
+    asked: Vec<Asked>,
+    /// The grants that have not ended, and why others have, as kokeWM last told them.
     live: Vec<Value>,
+    ended: Vec<Value>,
     /// Why not everything wanted can be active anymore.
     failed: Option<Refusal>,
     busy_since: Option<Instant>,
@@ -303,6 +333,7 @@ impl Grants {
             wanted: wanted.into(),
             asked: Vec::new(),
             live: Vec::new(),
+            ended: Vec::new(),
             failed: None,
             busy_since: None,
             observed: None,
@@ -310,12 +341,17 @@ impl Grants {
         }
     }
 
-    fn serve(mut self, commands: &Receiver<Job>) {
+    /// Carries out `commands` until the end. If that is the end of the grants, tells why they
+    /// ended, as far as kokeWM did.
+    fn serve(mut self, commands: &Receiver<Job>) -> Option<String> {
         let mut due = now();
         loop {
             if now() >= due {
-                if self.refresh().is_err() || self.settle_waiters().is_err() || self.ended() {
-                    return;
+                if self.refresh().is_err() || self.settle_waiters().is_err() {
+                    return None;
+                }
+                if self.ended() {
+                    return self.last_words();
                 }
                 let pause = if self.waiters.is_empty() {
                     POLL
@@ -328,7 +364,7 @@ impl Grants {
                 Ok(job) if gone(&job.client) => continue,
                 Ok(job) => job,
                 Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Disconnected) => return None,
             };
             let done = if job.request["op"] == "wait" {
                 match self.event(&job.request) {
@@ -354,7 +390,7 @@ impl Grants {
                 Err(CallError::Lost(e)) => {
                     let message = format!("{e:#}; whether the command took effect is unknown");
                     answer(job.client, &refused("connection_lost", &message).into());
-                    return;
+                    return None;
                 }
             }
         }
@@ -372,13 +408,24 @@ impl Grants {
         };
         let consent = match &self.failed {
             Some((code, message)) => Some(refused(code, message)),
-            None if self.wanted.is_empty() && self.all_asked_are_active() => Some(done()),
+            None if self.wanted.is_empty() && self.all_asked_are_active() => {
+                let mut done = done();
+                done["seat_fallback"] = self.seat_fallback().into();
+                Some(done)
+            }
             None => None,
         };
         let now = now();
         for mut waiter in std::mem::take(&mut self.waiters) {
             let (over, late) = if watched(&waiter) {
-                (waiter.event.over(revision, now), ended("timeout"))
+                let mut over = waiter.event.over(revision, now);
+                if revision.is_none()
+                    && self.has_ended("screen")
+                    && let Some(over) = &mut over
+                {
+                    over["error"] = self.why_ended("screen").into();
+                }
+                (over, ended("timeout"))
             } else {
                 let late = refused("timeout", "not every grant is active");
                 (consent.clone(), late)
@@ -402,7 +449,7 @@ impl Grants {
                 ("since", 0.into()),
                 ("timeout_ms", 0.into()),
             ]);
-            self.connection.call(request, crate::TIMEOUT)
+            self.act("screen", request, crate::TIMEOUT)
         });
         match told {
             Ok(told) => Ok(told["revision"].as_u64()),
@@ -422,16 +469,69 @@ impl Grants {
     fn all_asked_are_active(&self) -> bool {
         self.asked
             .iter()
-            .all(|access| self.state(access).is_some_and(|g| g["state"] == "active"))
+            .all(|a| self.state(a.access).is_some_and(|g| g["state"] == "active"))
+    }
+
+    /// See [`Opened::seat_fallback`]. kokeWM knows it once the user has approved.
+    fn seat_fallback(&self) -> bool {
+        self.live.iter().any(|g| g["seat_fallback"] == true)
     }
 
     fn ask_next(&mut self) -> Result<(), CallError> {
-        if let Some(next) = self.wanted.front() {
-            self.connection.call(next.request.clone(), crate::TIMEOUT)?;
-            self.asked.push(next.access);
+        if let Some(Wanted { access, request }) = self.wanted.front().cloned() {
+            let reply = self.connection.call(request, crate::TIMEOUT)?;
+            self.learn(&reply);
+            let grant = reply["grant"].clone();
+            self.asked.push(Asked { access, grant });
             self.wanted.pop_front();
         }
         Ok(())
+    }
+
+    /// Takes over the grants kokeWM tells of.
+    fn learn(&mut self, status: &Value) {
+        let list = |name: &str| status[name].as_array().cloned().unwrap_or_default();
+        self.live = list("grants");
+        self.live.retain(|g| g["state"] != "ended");
+        self.ended = list("ended");
+    }
+
+    /// Whether the grant for `access` was asked for and is over.
+    fn has_ended(&self, access: &str) -> bool {
+        self.asked.iter().any(|a| a.access == access) && self.state(access).is_none()
+    }
+
+    /// Why there is no grant for `access` anymore, for people.
+    fn why_ended(&self, access: &str) -> String {
+        self.asked
+            .iter()
+            .filter(|asked| asked.access == access)
+            .find_map(|asked| self.told_end(asked))
+            .unwrap_or_else(|| {
+                format!("the {access} grant was denied, taken back, returned or expired")
+            })
+    }
+
+    /// Why the grant `asked` for ended, if kokeWM tells.
+    fn told_end(&self, asked: &Asked) -> Option<String> {
+        let ended = self
+            .ended
+            .iter()
+            .find(|e| asked.grant.is_u64() && e["grant"] == asked.grant)?;
+        let reason = end_reason::describe(ended["reason"].as_str()?);
+        Some(format!("the {} grant ended: {reason}", asked.access))
+    }
+
+    /// All that is known of why no grant is left.
+    fn last_words(&self) -> Option<String> {
+        let refusal = self
+            .failed
+            .iter()
+            .filter(|(code, _)| code != "inactive_grant")
+            .map(|(code, message)| format!("{code}: {message}"));
+        let ends = self.asked.iter().filter_map(|asked| self.told_end(asked));
+        let words: Vec<_> = refusal.chain(ends).collect();
+        (!words.is_empty()).then(|| words.join("; "))
     }
 
     fn fail(&mut self, code: String, message: String) {
@@ -453,10 +553,9 @@ impl Grants {
                 return Ok(Value::Null);
             }
         };
-        self.live = status["grants"].as_array().cloned().unwrap_or_default();
-        self.live.retain(|g| g["state"] != "ended");
-        if let Some(access) = self.asked.iter().find(|a| self.state(a).is_none()) {
-            let why = format!("the {access} grant was denied, taken back, returned or expired");
+        self.learn(&status);
+        if let Some(over) = self.asked.iter().find(|a| self.state(a.access).is_none()) {
+            let why = self.why_ended(over.access);
             self.fail("inactive_grant".into(), why);
         } else if self.all_asked_are_active() {
             self.ask_in_turn()?;
@@ -494,8 +593,33 @@ impl Grants {
         self.refresh()?;
         active(self).ok_or_else(|| {
             let message = format!("there is no active {access} grant");
-            CallError::refused("access_not_granted", &message)
+            self.explain(access, CallError::refused("access_not_granted", &message))
         })
+    }
+
+    /// `refusal`, or why the grant for `access` ended if it did.
+    fn explain(&self, access: &str, refusal: CallError) -> CallError {
+        if self.has_ended(access) {
+            CallError::refused("inactive_grant", &self.why_ended(access))
+        } else {
+            refusal
+        }
+    }
+
+    /// Sends `request`, which needs the grant for `access`. If that ended since the broker
+    /// last looked, the refusal says why.
+    fn act(
+        &mut self,
+        access: &str,
+        request: Value,
+        patience: Duration,
+    ) -> Result<Value, CallError> {
+        let answer = self.connection.call(request, patience);
+        if !matches!(&answer, Err(CallError::Refused { code, .. }) if code == "inactive_grant") {
+            return answer;
+        }
+        self.refresh()?;
+        answer.map_err(|refusal| self.explain(access, refusal))
     }
 
     fn carry_out(&mut self, mut request: Value) -> Result<Answer, CallError> {
@@ -504,7 +628,7 @@ impl Grants {
             Some("observe") => self.observe(),
             Some("click" | "move" | "scroll_at" | "chord" | "text") => {
                 request["epoch"] = self.epoch("input")?;
-                self.connection.call(request, crate::TIMEOUT)?;
+                self.act("input", request, crate::TIMEOUT)?;
                 Ok(done().into())
             }
             Some("drag") => {
@@ -545,7 +669,7 @@ impl Grants {
     fn observe(&mut self) -> Result<Answer, CallError> {
         let epoch = self.epoch("screen")?;
         let request = object([("op", "observe".into()), ("epoch", epoch.clone())]);
-        let seen = self.connection.call(request, OBSERVE_TIMEOUT)?;
+        let seen = self.act("screen", request, OBSERVE_TIMEOUT)?;
         let picture = self.picture(&epoch, &seen)?;
         self.observed = seen["revision"].as_u64();
         Ok(Answer {
@@ -570,7 +694,7 @@ impl Grants {
                 ("observation", seen["observation"].clone()),
                 ("offset", picture.len().into()),
             ]);
-            let piece = self.connection.call(request, crate::TIMEOUT)?;
+            let piece = self.act("screen", request, crate::TIMEOUT)?;
             let data = piece["data"]
                 .as_str()
                 .and_then(|data| BASE64_STANDARD.decode(data).ok())
@@ -589,10 +713,10 @@ impl Grants {
         let [Some(x), Some(y), Some(to_x), Some(to_y)] = ends else {
             return Err(CallError::refused("invalid_request", "a drag has two ends"));
         };
-        let act = |op: &str| object([("op", op.into()), ("epoch", epoch.clone())]);
+        let of = |op: &str| object([("op", op.into()), ("epoch", epoch.clone())]);
         let to = |step: u32| {
             let part = f64::from(step) / f64::from(DRAG_STEPS);
-            let mut to = act("move");
+            let mut to = of("move");
             to["x"] = (x + (to_x - x) * part).into();
             to["y"] = (y + (to_y - y) * part).into();
             if !request["observation"].is_null() {
@@ -601,30 +725,26 @@ impl Grants {
             to
         };
         let button = |pressed: bool| {
-            let mut button = act("button");
+            let mut button = of("button");
             button["button"] = request["button"].clone();
             button["pressed"] = pressed.into();
             button
         };
-        self.connection.call(to(0), crate::TIMEOUT)?;
-        self.connection.call(button(true), crate::TIMEOUT)?;
+        self.act("input", to(0), crate::TIMEOUT)?;
+        self.act("input", button(true), crate::TIMEOUT)?;
         let mut dropped = Ok(());
         for step in 1..=DRAG_STEPS {
             thread::sleep(DRAG_PACE);
-            dropped = self.connection.call(to(step), crate::TIMEOUT).map(drop);
+            dropped = self.act("input", to(step), crate::TIMEOUT).map(drop);
             if dropped.is_err() {
                 break;
             }
         }
-        dropped = dropped.and_then(|()| {
-            self.connection
-                .call(button(false), crate::TIMEOUT)
-                .map(drop)
-        });
+        dropped = dropped.and_then(|()| self.act("input", button(false), crate::TIMEOUT).map(drop));
         if let Err(CallError::Refused { code, message }) = dropped {
             // Refused only if the grant has ended already, which has the same effect.
             if let Err(lost @ CallError::Lost(_)) =
-                self.connection.call(act("release"), crate::TIMEOUT)
+                self.connection.call(of("release"), crate::TIMEOUT)
             {
                 return Err(lost);
             }

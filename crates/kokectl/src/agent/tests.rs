@@ -252,3 +252,46 @@ read -r hello && read -r status"#;
     assert!(mediate(child, socket, Some("dedicated")).is_err());
     assert_eq!(server.read(&mut [0]).unwrap(), 0, "nothing without hello");
 }
+
+/// An older kokeWM refuses a hello with a field it does not know, and the agent says it again.
+#[test]
+fn an_agent_may_greet_again_after_a_refusal_but_do_nothing_else() {
+    let start = |then: &str| {
+        let script = format!(
+            r#"
+echo '{{"id":1,"name":"a","op":"hello","version":2}}'
+read -r refused
+case "$refused" in *invalid_request*) ;; *) exit 1;; esac
+echo '{{"id":2,"op":"{then}","version":2}}'
+read -r reply"#
+        );
+        Command::new("/bin/sh")
+            .args(["-c", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    for (then, passes) in [("hello", true), ("status", false)] {
+        let (socket, server) = UnixStream::pair().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let child = start(then);
+        let task = std::thread::spawn(move || mediate(child, socket, Some("dedicated")));
+        let mut server = BufReader::new(server);
+        let mut line = String::new();
+        server.read_line(&mut line).unwrap();
+        let refusal = b"{\"code\":\"invalid_request\",\"id\":1,\"ok\":false}\n";
+        server.get_mut().write_all(refusal).unwrap();
+        line.clear();
+        let more = server.read_line(&mut line).unwrap();
+        assert_eq!(more > 0, passes, "{line}");
+        if passes {
+            assert_eq!(line, "{\"id\":2,\"op\":\"hello\",\"version\":2}\n");
+            let hello = b"{\"environment\":\"dedicated\",\"id\":2,\"ok\":true}\n";
+            server.get_mut().write_all(hello).unwrap();
+        }
+        assert_eq!(task.join().unwrap().is_ok(), passes, "{then}");
+    }
+}
