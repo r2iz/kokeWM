@@ -73,6 +73,14 @@ impl Fourcc {
 pub struct Modifier(pub u64);
 
 impl Modifier {
+    /// NVIDIA BLOCK_LINEAR_2D, with no compression or reserved bits.
+    pub fn is_nvidia_block_linear_uncompressed(self) -> bool {
+        self.0 >> 56 == 3
+            && self.0 & 0x10 != 0
+            && self.0 & 0x00ff_ffff_f380_0fe0 == 0
+            && self.0 & 15 <= 5
+    }
+
     /// `DRM_FORMAT_MOD_LINEAR`.
     pub const LINEAR: Self = Self(0);
     /// `DRM_FORMAT_MOD_INVALID`: the modifier is implicit.

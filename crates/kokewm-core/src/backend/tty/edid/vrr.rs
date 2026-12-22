@@ -8,6 +8,7 @@
 //!   extensions' detailed timing area count. These are the kernel's conditions
 //!   (`drm_get_monitor_range` and `get_monitor_range`, drm_edid.c, read in Linux 6.17.9), and
 //!   i915 drives VRR in that range and in no other (`intel_vrr_is_capable`).
+//! - [`VrrRangeSource::HdmiForum`]: explicit VRR limits in a CTA HDMI Forum VSDB.
 //! - [`VrrRangeSource::DisplayIdAdaptiveSync`]: the native panel range of an Adaptive-Sync
 //!   data block (tag 0x2B, VESA DisplayID 2.1) in a DisplayID 1.3 or 2.x extension. The
 //!   kernel reads none (amdgpu reads DisplayID's dynamic video timing range block, which
@@ -30,6 +31,8 @@ pub(crate) enum VrrRangeSource {
     Edid14Range,
     /// A DisplayID Adaptive-Sync data block's native panel range.
     DisplayIdAdaptiveSync,
+    /// HDMI Forum vendor-specific data block.
+    HdmiForum,
 }
 
 /// The refresh rates, in whole hertz as the EDID states them, between which a sink can
@@ -85,6 +88,12 @@ pub(crate) fn vrr_range(edid: &[u8]) -> Result<Option<VrrRange>, VrrRangeError> 
     }
     let extensions = (1..blocks).map(|i| (i, &edid[BLOCK * i..BLOCK * (i + 1)]));
     let mut ranges = edid14_ranges(base, extensions.clone());
+    for (_, ext) in extensions
+        .clone()
+        .filter(|(_, ext)| ext[0] == CTA_EXTENSION)
+    {
+        ranges.extend(hdmi_forum_ranges(ext));
+    }
     for (i, ext) in extensions.filter(|(_, ext)| ext[0] == DISPLAYID_EXTENSION) {
         ranges.extend(
             displayid_ranges(ext).map_err(|()| VrrRangeError::BrokenDisplayId { block: i })?,
@@ -106,6 +115,36 @@ pub(crate) fn vrr_range(edid: &[u8]) -> Result<Option<VrrRange>, VrrRangeError> 
         Some(&second) => Err(VrrRangeError::Conflict { first, second }),
         None => Ok(Some(first)),
     }
+}
+
+/// Walk only the CTA data block collection, never timing descriptors or the checksum.
+/// A missing VRR field (both limits zero) does not claim a range.
+fn hdmi_forum_ranges(ext: &[u8]) -> Vec<VrrRange> {
+    let end = usize::from(ext[2]);
+    if ext[1] < 3 || !(4..=127).contains(&end) {
+        return Vec::new();
+    }
+    let mut data = &ext[4..end];
+    let mut ranges = Vec::new();
+    while let Some((&header, rest)) = data.split_first() {
+        let Some((payload, next)) = rest.split_at_checked(usize::from(header & 31)) else {
+            return Vec::new();
+        };
+        data = next;
+        if header >> 5 != 3 || payload.len() < 10 || !payload.starts_with(&[0xd8, 0x5d, 0xc4, 1]) {
+            continue;
+        }
+        let min_hz = u16::from(payload[8] & 0x3f);
+        let max_hz = (u16::from(payload[8] >> 6) << 8) | u16::from(payload[9]);
+        if min_hz != 0 || max_hz != 0 {
+            ranges.push(VrrRange {
+                min_hz,
+                max_hz,
+                source: VrrRangeSource::HdmiForum,
+            });
+        }
+    }
+    ranges
 }
 
 const BLOCK: usize = 128;
@@ -229,6 +268,7 @@ impl fmt::Display for VrrRange {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let source = match self.source {
             VrrRangeSource::Edid14Range => "edid-1.4",
+            VrrRangeSource::HdmiForum => "hdmi-forum",
             VrrRangeSource::DisplayIdAdaptiveSync => "displayid",
         };
         write!(f, "{}-{} Hz from {source}", self.min_hz, self.max_hz)

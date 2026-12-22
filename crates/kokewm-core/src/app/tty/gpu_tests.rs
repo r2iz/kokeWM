@@ -2099,7 +2099,10 @@ fn the_tty_backend_sets_its_heads_color_through_the_hdr_driver() {
         "{elsewhere:?}"
     );
     assert_eq!(*s.app.kms.written(), hdr());
-    assert_eq!(s.screen_format(), Fourcc::Xrgb2101010);
+    assert!(matches!(
+        s.screen_format(),
+        Fourcc::Xrgb2101010 | Fourcc::Argb2101010
+    ));
     s.app
         .set_color(HeadId(dp2::CONNECTOR), DesiredColor::Sdr)
         .expect("SDR");
@@ -3252,7 +3255,10 @@ fn an_hdr_session_writes_its_color_first_and_scans_out_10_bits() {
             TtyEntry::Flip,
         ]
     );
-    assert_eq!(s.screen_format(), Fourcc::Xrgb2101010);
+    assert!(matches!(
+        s.screen_format(),
+        Fourcc::Xrgb2101010 | Fourcc::Argb2101010
+    ));
     s.app.stop.stop(Stop::Requested);
     let (status, log) = capture(|| s.exit(true, ValidationMode::Fatal));
     assert_eq!(
@@ -3305,7 +3311,12 @@ fn toggles_switch_the_color_and_a_refused_first_frame_rolls_back() {
         .iter()
         .map(|e| (e.message.as_str(), e.field("step")))
         .collect();
-    assert_eq!(warned, [(STEP_FAILED, Some("first_frame"))]);
+    assert_eq!(
+        warned,
+        [(STEP_FAILED, Some("first_frame"))],
+        "{:?}",
+        log.at_or_above(Level::WARN)
+    );
     assert_eq!(one_line(&log, FIRST_FRAME_RETRY).level, Level::INFO);
     assert_eq!(done[0].field("shows"), Some("hdr"));
     assert_eq!(done[0].field("first_frame"), Some("flip"));
@@ -3316,7 +3327,10 @@ fn toggles_switch_the_color_and_a_refused_first_frame_rolls_back() {
     assert_eq!(one_line(&log, INJECTED_FIRST_FRAME).field("n"), Some("2"));
     assert!(!s.head().hdr.held());
     assert_eq!(*s.app.kms.written(), hdr());
-    assert_eq!(s.screen_format(), Fourcc::Xrgb2101010);
+    assert!(matches!(
+        s.screen_format(),
+        Fourcc::Xrgb2101010 | Fourcc::Argb2101010
+    ));
     s.app.stop.stop(Stop::Requested);
     let (status, log) = capture(|| s.exit(true, ValidationMode::Fatal));
     assert_eq!(
@@ -3388,7 +3402,10 @@ fn an_apply_without_the_master_completes_on_resume_with_hdr_applied_once() {
     let census = one_line(&log, "census after resume");
     assert_eq!(census.field("changes"), Some("[]"));
     assert_eq!(census.field("color_changed"), Some("true"));
-    assert_eq!(s.screen_format(), Fourcc::Xrgb2101010);
+    assert!(matches!(
+        s.screen_format(),
+        Fourcc::Xrgb2101010 | Fourcc::Argb2101010
+    ));
     s.app.stop.stop(Stop::Requested);
     let (status, log) = capture(|| s.exit(true, ValidationMode::Fatal));
     assert_eq!(
@@ -3448,7 +3465,10 @@ fn a_switchs_first_frame_failing_for_want_of_fds_is_retried_until_it_shows() {
     assert_eq!(done.field("rolled_back"), Some("false"));
     assert_eq!(*s.app.kms.written(), hdr());
     assert_eq!(hdr_commits(&color), 1, "HDR is applied once");
-    assert_eq!(s.screen_format(), Fourcc::Xrgb2101010);
+    assert!(matches!(
+        s.screen_format(),
+        Fourcc::Xrgb2101010 | Fourcc::Argb2101010
+    ));
     s.app.stop.stop(Stop::Requested);
     let (status, log) = capture(|| s.exit(true, ValidationMode::Fatal));
     assert_eq!(

@@ -323,14 +323,21 @@ fn dmabuf_created(
 ) -> ClientBuffer {
     use smithay::backend::allocator::Buffer as _;
     let mut allocator = host_allocator_on(node).expect("an allocator");
-    let dmabuf = allocator
-        .create_buffer(
+    let mut allocate = |code| {
+        allocator.create_buffer(
             u32::try_from(w).expect("a width"),
             u32::try_from(h).expect("a height"),
-            fourcc,
+            code,
             &[modifier],
         )
-        .expect("a dmabuf");
+    };
+    // NVIDIA GBM may require AR30 storage. Keep the requested XR30
+    // interpretation for the client, which ignores the two alpha bits.
+    let dmabuf = match allocate(fourcc) {
+        Err(_) if fourcc == Fourcc::Xrgb2101010 => allocate(Fourcc::Argb2101010),
+        result => result,
+    }
+    .expect("a dmabuf");
     let chosen = dmabuf.format().modifier;
     let fd = dmabuf
         .handles()

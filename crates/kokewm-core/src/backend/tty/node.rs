@@ -33,7 +33,7 @@ pub(crate) fn render_nodes(names: impl IntoIterator<Item = OsString>) -> Vec<OsS
 /// Selects the display GPU render node under `dri`, using `sys_drm` (`/sys/class/drm`) to:
 /// - Resolve `KOKE_GPU_NODE` (`requested`) from an exact path, symlink, basename, or primary
 ///   `card*` node (returning an explicit `NotFound` error naming `requested` when invalid).
-/// - When `requested` is `None` and multiple render nodes exist, prefer the lowest-minor
+/// - When `requested` is `None` and multiple render nodes exist, prefer an enabled connected output, then the lowest-minor
 ///   render node whose sibling `card*` has at least one connected connector; fall back to the
 ///   lowest-minor render node otherwise.
 pub(crate) fn select_display_render_node(
@@ -61,7 +61,7 @@ pub(crate) fn select_display_render_node(
     if renders.len() > 1
         && let Some(connected) = renders
             .iter()
-            .find(|node| render_node_has_connected_connector(sys_drm, node))
+            .min_by_key(|node| std::cmp::Reverse(output_rank(sys_drm, node)))
     {
         return Ok(Some(connected.clone()));
     }
@@ -114,12 +114,12 @@ fn is_card_node(name: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn render_node_has_connected_connector(sys_drm: &Path, render_name: &OsString) -> bool {
+fn output_rank(sys_drm: &Path, render_name: &OsString) -> u8 {
     let Ok(render_dev) = std::fs::canonicalize(sys_drm.join(render_name).join("device")) else {
-        return false;
+        return 0;
     };
     let Ok(entries) = std::fs::read_dir(sys_drm) else {
-        return false;
+        return 0;
     };
     let mut cards = Vec::new();
     let mut dir_names = Vec::new();
@@ -135,16 +135,24 @@ fn render_node_has_connected_connector(sys_drm: &Path, render_name: &OsString) -
             dir_names.push(s.to_owned());
         }
     }
-    cards.iter().any(|card| {
+    let mut rank = 0;
+    for card in cards {
         let prefix = format!("{card}-");
-        dir_names
-            .iter()
-            .filter(|name| name.starts_with(&prefix))
-            .any(|connector| {
-                std::fs::read_to_string(sys_drm.join(connector).join("status"))
-                    .is_ok_and(|status| status.trim() == "connected")
-            })
-    })
+        for name in dir_names.iter().filter(|name| name.starts_with(&prefix)) {
+            let connector = sys_drm.join(name);
+            if std::fs::read_to_string(connector.join("status"))
+                .is_ok_and(|s| s.trim() == "connected")
+            {
+                if std::fs::read_to_string(connector.join("enabled"))
+                    .is_ok_and(|s| s.trim() == "enabled")
+                {
+                    return 2;
+                }
+                rank = 1;
+            }
+        }
+    }
+    rank
 }
 
 pub(crate) fn session_render_node() -> io::Result<Option<DrmNodeId>> {

@@ -92,6 +92,18 @@ fn yuv_imports_have_their_plane_views_all_modifiers() {
                     .import_dmabuf(&buffer.desc(&planes), ForeignUsage::Sampled)
                     .unwrap_or_else(|e| panic!("{case}: {e}"));
                 assert_eq!(image.size(), extent, "{case}");
+                if modifier.is_nvidia_block_linear_uncompressed() && extent == (16, 16) {
+                    let mut wrong = buffer.planes();
+                    wrong[1].stride += 64;
+                    assert!(
+                        matches!(
+                            env.device()
+                                .import_dmabuf(&buffer.desc(&wrong), ForeignUsage::Sampled),
+                            Err(ImportError::PlaneLayout | ImportError::BufferTooSmall { .. })
+                        ),
+                        "{case}: never reinterpret a different chroma pitch"
+                    );
+                }
                 assert_eq!(
                     env.census()
                         .snapshot()
@@ -498,14 +510,6 @@ fn yuv_planes_sample_their_filled_codes_all_candidates() {
                 .import_dmabuf(&buffer.desc(&planes), ForeignUsage::Sampled)
                 .unwrap_or_else(|e| panic!("{case}: {e}"));
             for (plane, size) in [(0, extent), (1, (extent.0 / 2, extent.1 / 2))] {
-                // On NVIDIA driver 620.85.02, sampling PLANE_1 (R8G8/R16G16_UNORM without
-                // VkSamplerYcbcrConversion) on a block-linear DRM_FORMAT_MODIFIER_EXT image
-                // ignores plane 1's offset and reads plane 0 (luma bytes). Plane 0 matches
-                // exactly, and LINEAR matches on both planes; koke-render's startup
-                // check_ycbcr_formats dynamically rejects block-linear pairs as InvalidResult.
-                if plane == 1 && nvidia(device) && modifier != Modifier::LINEAR {
-                    continue;
-                }
                 let target = device
                     .create_image(&image_desc(
                         size,

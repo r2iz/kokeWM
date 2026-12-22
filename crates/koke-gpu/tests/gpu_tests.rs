@@ -1055,6 +1055,47 @@ fn import_rejects_fds_that_are_not_dmabufs() {
     env.finish();
 }
 
+/// Optional two-GPU transfer. The producer must render LINEAR and the peer
+/// must support sampling and transfer from that allocation.
+#[test]
+#[ignore = "requires KOKE_GPU_PEER pointing at a second physical GPU"]
+fn cross_gpu_linear_preserves_pixels_and_fences() {
+    let path = std::env::var_os("KOKE_GPU_PEER").expect("KOKE_GPU_PEER");
+    let env = GpuTestEnv::new("cross_gpu_linear_preserves_pixels_and_fences");
+    {
+        let peer = env.peer_device(DrmNodeId::from_path(path.as_ref()).expect("peer node"));
+        let local = env.second_device();
+        let mut frames = Frames::new(&env, &local);
+        let buffer = env.buffers().allocate(
+            64,
+            64,
+            Fourcc::ARGB8888,
+            Modifier::LINEAR,
+            GbmUsage::Rendering,
+        );
+        let planes = buffer.planes();
+        let desc = buffer.desc(&planes);
+        let target = env
+            .device()
+            .import_dmabuf(&desc, ForeignUsage::RenderTarget)
+            .expect("LINEAR render target");
+        for frame in [1, 2] {
+            let fence = if frame == 1 {
+                frames.frame1(env.device(), &target)
+            } else {
+                frames.frame2(env.device(), &target)
+            };
+            let bytes = peer.read_back(&desc);
+            assert!(fence.is_signaled());
+            compare(&env, "cross-gpu", &bytes, Frames::SIZE, false, |x, y| {
+                Frames::expected(frame, x, y)
+            })
+            .unwrap();
+        }
+    }
+    env.finish();
+}
+
 /// Frame 1, B reads it, frame 2 (damage only), B reads it, on every modifier, format and
 /// GBM usage. B is an independent instance and device; LINEAR is also read by the CPU.
 #[test]
@@ -1852,6 +1893,7 @@ fn staged_upload_is_recorded_by_a_later_submission() {
 
     let mut s = device.begin_submission().expect("a slot");
     s.record_upload(staged).expect("recorded before any pass");
+    assert_eq!(s.transfer_bytes(), (128, 0));
     let readback = s
         .copy_to_host(Input::Image(&image), full(size))
         .expect("a copy");
@@ -1867,6 +1909,11 @@ fn staged_upload_is_recorded_by_a_later_submission() {
         contract(s.record_upload(late)),
         ContractError::UploadAfterPass
     ));
+    assert_eq!(
+        s.transfer_bytes(),
+        (128, 128),
+        "no padding or rejected upload"
+    );
     let fence = s.submit().expect("submit");
     wait(&fence);
     assert_eq!(readback.bytes().expect("complete"), expected.as_slice());

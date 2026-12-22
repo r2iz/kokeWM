@@ -316,6 +316,8 @@ mod tests {
         fs::write(sys_drm.join("card2-HDMI-A-2/status"), "connected\n").unwrap();
         host.arc_manifests();
 
+        fs::write(sys_drm.join("card1-HDMI-A-1/status"), "connected\n").unwrap();
+        fs::write(sys_drm.join("card2-HDMI-A-2/enabled"), "enabled\n").unwrap();
         let driver = host.find();
         assert_eq!(
             driver,

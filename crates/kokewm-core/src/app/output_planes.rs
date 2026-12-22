@@ -283,6 +283,13 @@ impl OutputPlanes {
             Some(_) => None,
         };
         let wish = decide(output, &facts.frame);
+        tracing::trace!(target: "kokewm_core::planes",
+            primary = ?wish.scanout.primary,
+            candidate = ?wish.scanout.primary_candidate,
+            fullscreen_block = ?self.fullscreen_block,
+            overlay = ?wish.scanout.overlay,
+            cursor = ?wish.cursor.reason,
+            "plane selection");
         let primary =
             facts
                 .primary
@@ -428,6 +435,9 @@ impl OutputPlanes {
         self.holds
             .drawn(primary.into_iter().chain(overlays).collect());
         self.holds.queued(frame);
+        tracing::trace!(target: "kokewm_core::planes",
+            ?frame, primary_scanout = matches!(planes.primary, PrimaryOutcome::Scanout(_)),
+            overlays = planes.overlays.len(), "queued planes");
         let taken = self.path_of(planes);
         let changed = taken != self.taken;
         self.taken = taken;

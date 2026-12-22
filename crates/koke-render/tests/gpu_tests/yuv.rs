@@ -51,6 +51,12 @@ fn supported_yuv_modifiers(
     YUV_MODIFIERS
         .into_iter()
         .filter(|&(_, m)| sample.iter().any(|info| info.modifier == m))
+        .chain(
+            sample
+                .iter()
+                .filter(|m| m.modifier.is_nvidia_block_linear_uncompressed())
+                .map(|m| ("NVIDIA", m.modifier)),
+        )
         .collect()
 }
 
@@ -739,7 +745,14 @@ fn ycbcr_check_supports_the_yuv_candidates_and_times_out() {
     let mut candidates: Vec<(Fourcc, Modifier)> = Vec::new();
     for format in [Fourcc::NV12, Fourcc::P010] {
         candidates.extend(YUV_MODIFIERS.map(|(_, m)| (format, m)));
+        candidates.extend(
+            supported_yuv_modifiers(env.device(), format)
+                .into_iter()
+                .filter(|(_, m)| m.is_nvidia_block_linear_uncompressed())
+                .map(|(_, m)| (format, m)),
+        );
     }
+    let yuv_count = candidates.len();
     let rc_ccs = Modifier(0x0100_0000_0000_000a);
     candidates.push((Fourcc::NV12, rc_ccs));
     candidates.push((Fourcc::ARGB2101010, Modifier::LINEAR));
@@ -760,9 +773,13 @@ fn ycbcr_check_supports_the_yuv_candidates_and_times_out() {
     let drawn = renderer.check_ycbcr_formats(&imported, deadline);
     assert!(drawn.same_capabilities(&warm));
     eprintln!("{:#?}", drawn.entries());
-    let sample_nv12 = env.device().formats().sample_modifiers(Fourcc::NV12);
-    for &(format, modifier) in &candidates[..6] {
-        let supported = sample_nv12.iter().any(|m| m.modifier == modifier);
+    for &(format, modifier) in &candidates[..yuv_count] {
+        let supported = env
+            .device()
+            .formats()
+            .sample_modifiers(format)
+            .iter()
+            .any(|m| m.modifier == modifier);
         let expected = if supported {
             CheckOutcome::Supported
         } else {

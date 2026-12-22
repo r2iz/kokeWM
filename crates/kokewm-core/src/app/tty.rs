@@ -1426,6 +1426,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         retire(self);
         self.runtime.renderer_mut().sweep_caches();
         retire(self);
+        // Observe the release categories at the same point in every snapshot.
+        // Otherwise a periodic sweep between two recoveries looks like a leak.
+        let now = self.runtime.now();
+        self.runtime.state_mut().sweep_dmabuf_buffers(now);
         self.runtime.state().census().snapshot()
     }
 

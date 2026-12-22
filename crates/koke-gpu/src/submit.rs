@@ -205,6 +205,9 @@ pub type Textures = [Option<(usize, Filter)>; SAMPLER_BINDINGS];
 /// nothing and leaves every resource's state unchanged.
 #[derive(Debug)]
 pub struct Submission<'d> {
+    /// Logical copy payloads, excluding staging padding and shader traffic.
+    upload_bytes: u64,
+    readback_bytes: u64,
     device: &'d GpuDevice,
     /// `None` once submitted.
     slot: Option<Slot>,
@@ -287,6 +290,8 @@ pub(crate) fn begin(device: &GpuDevice, slot: Slot) -> Result<Submission<'_>, Gp
         _ => None,
     };
     Ok(Submission {
+        upload_bytes: 0,
+        readback_bytes: 0,
         device,
         slot: Some(slot),
         pending: PendingState::default(),
@@ -303,6 +308,12 @@ pub(crate) fn begin(device: &GpuDevice, slot: Slot) -> Result<Submission<'_>, Gp
 }
 
 impl<'d> Submission<'d> {
+    /// Bytes recorded for uploads and readbacks, excluding row padding.
+    #[cfg(feature = "testing")]
+    pub fn transfer_bytes(&self) -> (u64, u64) {
+        (self.upload_bytes, self.readback_bytes)
+    }
+
     fn shared(&self) -> &'d DeviceShared {
         &self.device.0
     }
@@ -434,6 +445,12 @@ impl<'d> Submission<'d> {
                 &regions,
             );
         }
+        for region in &regions {
+            let size = region.image_extent;
+            self.upload_bytes += u64::from(size.width)
+                * u64::from(size.height)
+                * u64::from(dst.format().pixel_bytes());
+        }
         self.pending.touch(buffer.state());
         self.keep.buffers.push(buffer);
         self.order = self.order.after(Step::Upload);
@@ -526,6 +543,7 @@ impl<'d> Submission<'d> {
                 &regions,
             );
         }
+        self.upload_bytes += total as u64;
         self.pending.touch(buffer.state());
         self.keep.buffers.push(buffer);
         self.order = self.order.after(Step::Upload);
@@ -587,6 +605,7 @@ impl<'d> Submission<'d> {
                 &[region],
             );
         }
+        self.upload_bytes += needed;
         self.pending.touch(buffer.state());
         self.keep.buffers.push(buffer);
         self.order = self.order.after(Step::Upload);
@@ -981,6 +1000,7 @@ impl<'d> Submission<'d> {
         self.barriers(&[], &[host]);
         self.pending.touch(buffer.state());
         self.keep.buffers.push(buffer.clone());
+        self.readback_bytes += len as u64;
         Ok(HostReadback { buffer, stride })
     }
 
@@ -1058,6 +1078,10 @@ impl<'d> Submission<'d> {
         .map_err(|e| submit_error(shared.submit2_error(e)))?;
         self.slot = None;
         desc.succeeded();
+        tracing::trace!(target: "koke_gpu::transfers",
+            point = point.get(), upload_bytes = self.upload_bytes,
+            readback_bytes = self.readback_bytes, foreign_images = self.foreign.len(),
+            binary_waits = self.waits.len(), "GPU submission");
         if let (Some(marks), Some(timestamps)) = (self.marks.take(), shared.timestamps()) {
             timestamps.submitted(point, marks);
         }

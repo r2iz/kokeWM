@@ -406,7 +406,7 @@ fn the_pattern_after_a_switch_to_hdr_keeps_the_brightness_limits() {
         !s.head().hdr.held()
             && *s.app.kms.written() == hdr()
             && !s.flip_pending()
-            && s.screen_format() == Fourcc::Xrgb2101010
+            && matches!(s.screen_format(), Fourcc::Xrgb2101010 | Fourcc::Argb2101010)
     });
 
     let shown = Shown::on_screen(&mut s, &second);

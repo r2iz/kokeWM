@@ -109,6 +109,16 @@ impl GpuTestEnv {
         SecondDevice::open(self.node)
     }
 
+    /// Opens an independent DMA-BUF consumer on another physical render node.
+    ///
+    /// # Panics
+    /// If the peer is the current render node or cannot be opened.
+    pub fn peer_device(&self, node: DrmNodeId) -> SecondDevice {
+        assert_ne!(node, self.device().info().render_node);
+        assert_ne!(Some(node), self.device().info().primary_node);
+        SecondDevice::open(node)
+    }
+
     /// Waits for the latest fence and maintains until nothing waits for retirement.
     ///
     /// # Panics
