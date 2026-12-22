@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Generated from crates/kokewm-core/panel/Koke.AgentPanel by scripts/agent-panel.sh regen.
 // Do not edit.
-// source-sha256: 263a9c11c6974dea59bf39b9481bef8d873c3f886e325cbf5546afe022769f8a
-// body-sha256: 94eaa342e1918853536eb9de247f41715570cebd7c4afc12bf498a3cdc39b570
+// source-sha256: 843458fc1f595f35dc9ef8923dc139042fcf708fa8f801c8a347024006212579
+// body-sha256: 7ff60bab778fb053d820a597a1b3f74c2c6146632c15fea5940e09035c02272c
 pub(super) const PANEL: PanelDefinition = PanelDefinition {
     accents: Palette { view: Color(0x64AEFFFF), control: Color(0x08D4B3FF), desktop: Color(0xFFA317FF) },
     motion: ButtonMotion {
@@ -714,7 +714,7 @@ pub(super) const PANEL: PanelDefinition = PanelDefinition {
                                         Part::Label {
                                             text: Say::Words {
                                                 ja: "アプリが対応していない場合は、あなた自身の入力と同じように届きます",
-                                                en: "In an app that cannot take them, its input looks like yours.",
+                                                en: "If an app cannot use them, its input looks like your own.",
                                             },
                                             font: Type::Body,
                                             width: Extent { full: true, px: -48.0 },
@@ -2873,7 +2873,7 @@ pub(super) const PANEL: PanelDefinition = PanelDefinition {
                                     room: None,
                                     ink: Tone::Fixed(Color(0xACB8C9FF)),
                                     align: TextAlign::End,
-                                    fit: Fit::Whole,
+                                    fit: Fit::Ellipsis,
                                     wrap: false,
                                 },
                                 Part::Button {
@@ -2998,7 +2998,7 @@ pub(super) const PANEL: PanelDefinition = PanelDefinition {
                                     room: None,
                                     ink: Tone::Fixed(Color(0xACB8C9FF)),
                                     align: TextAlign::End,
-                                    fit: Fit::Whole,
+                                    fit: Fit::Ellipsis,
                                     wrap: false,
                                 },
                                 Part::Button {

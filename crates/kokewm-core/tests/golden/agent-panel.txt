@@ -1023,7 +1023,7 @@ layer
 == ja-named-short
 text Caption Whole 72 | #2 | #2
 text Caption Ellipsis 168 | Claude | Claude
-text Caption Whole 38 | 操作中 | in control
+text Caption Ellipsis 38 | 操作中 | in control
 text Button Whole 92 | 取り戻す | Take back
 text Caption Ellipsis 116 | Claude | Claude
 text Title Whole 428 | ウィンドウの操作を許可しますか？ | Allow window control?
@@ -1168,7 +1168,7 @@ layer
 == ja-named-short-narrow
 text Caption Whole 72 | #2 | #2
 text Caption Ellipsis 168 | Claude | Claude
-text Caption Whole 38 | 操作中 | in control
+text Caption Ellipsis 38 | 操作中 | in control
 text Button Whole 92 | 取り戻す | Take back
 text Caption Ellipsis 116 | Claude | Claude
 text Name Whole 304 | ウィンドウの操作を許可しますか？ | Allow window control?
@@ -1431,7 +1431,7 @@ text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3
 text Body Whole 492 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 492 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
 text Body Whole 492 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
-text Body Whole 492 | In an app that cannot take them, its input looks like yours. | In an app that cannot take them, its input looks like yours.
+text Body Whole 492 | If an app cannot use them, its input looks like your own. | If an app cannot use them, its input looks like your own.
 text Body Whole 492 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 382 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
 text Caption Whole 48 | s left | s left
@@ -1459,7 +1459,7 @@ layer
   24 172 492 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 193.5 492 17.5 Start ACB8C9FF You cannot use this window meanwhile.
   24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 236.5 492 17.5 Start ACB8C9FF In an app that cannot take them, its input looks like yours.
+  24 236.5 492 17.5 Start ACB8C9FF If an app cannot use them, its input looks like your own.
   24 258 492 17.5 Start ACB8C9FF Viewing the screen is not included.
   24 305.5 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
 layer
@@ -1540,7 +1540,7 @@ text Caption Whole 410 | WonderfullyWideMultimediaWorkstation.Main1 | Wonderfull
 text Body Whole 492 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 492 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
 text Body Whole 492 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
-text Body Whole 492 | In an app that cannot take them, its input looks like yours. | In an app that cannot take them, its input looks like yours.
+text Body Whole 492 | If an app cannot use them, its input looks like your own. | If an app cannot use them, its input looks like your own.
 text Body Whole 492 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 382 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
 text Caption Whole 48 | s left | s left
@@ -1569,7 +1569,7 @@ layer
   24 187.25 492 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 208.75 492 17.5 Start ACB8C9FF You cannot use this window meanwhile.
   24 230.25 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 251.75 492 17.5 Start ACB8C9FF In an app that cannot take them, its input looks like yours.
+  24 251.75 492 17.5 Start ACB8C9FF If an app cannot use them, its input looks like your own.
   24 273.25 492 17.5 Start ACB8C9FF Viewing the screen is not included.
   24 320.75 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
 layer
@@ -1598,7 +1598,7 @@ text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3
 text Body Whole 492 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 492 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
 text Body Whole 492 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
-text Body Whole 492 | In an app that cannot take them, its input looks like yours. | In an app that cannot take them, its input looks like yours.
+text Body Whole 492 | If an app cannot use them, its input looks like your own. | If an app cannot use them, its input looks like your own.
 text Body Whole 492 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 468 | Allowing this ends the grants marked "Ends". | Allowing this ends the grants marked "Ends".
 text Caption Whole 382 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
@@ -1639,7 +1639,7 @@ layer
   24 172 492 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 193.5 492 17.5 Start ACB8C9FF You cannot use this window meanwhile.
   24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 236.5 492 17.5 Start ACB8C9FF In an app that cannot take them, its input looks like yours.
+  24 236.5 492 17.5 Start ACB8C9FF If an app cannot use them, its input looks like your own.
   24 258 492 17.5 Start ACB8C9FF Viewing the screen is not included.
   24 293.5 492 33 fill 292723FF r14
   24 293.5 492 33 border 1 584220FF r14
@@ -1780,7 +1780,7 @@ text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3
 text Body Whole 492 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 492 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
 text Body Whole 492 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
-text Body Whole 492 | In an app that cannot take them, its input looks like yours. | In an app that cannot take them, its input looks like yours.
+text Body Whole 492 | If an app cannot use them, its input looks like your own. | If an app cannot use them, its input looks like your own.
 text Body Whole 492 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 382 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
 text Caption Whole 48 | s left | s left
@@ -1808,7 +1808,7 @@ layer
   24 172 492 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 193.5 492 17.5 Start ACB8C9FF You cannot use this window meanwhile.
   24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 236.5 492 17.5 Start ACB8C9FF In an app that cannot take them, its input looks like yours.
+  24 236.5 492 17.5 Start ACB8C9FF If an app cannot use them, its input looks like your own.
   24 258 492 17.5 Start ACB8C9FF Viewing the screen is not included.
   24 305.5 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
 layer
@@ -1835,7 +1835,7 @@ text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3
 text Body Whole 492 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 492 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
 text Body Whole 492 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
-text Body Whole 492 | In an app that cannot take them, its input looks like yours. | In an app that cannot take them, its input looks like yours.
+text Body Whole 492 | If an app cannot use them, its input looks like your own. | If an app cannot use them, its input looks like your own.
 text Body Whole 492 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 382 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
 text Caption Whole 48 | s left | s left
@@ -1863,7 +1863,7 @@ layer
   24 172 492 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 193.5 492 17.5 Start ACB8C9FF You cannot use this window meanwhile.
   24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 236.5 492 17.5 Start ACB8C9FF In an app that cannot take them, its input looks like yours.
+  24 236.5 492 17.5 Start ACB8C9FF If an app cannot use them, its input looks like your own.
   24 258 492 17.5 Start ACB8C9FF Viewing the screen is not included.
   24 305.5 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
 layer
@@ -1890,7 +1890,7 @@ text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3
 text Body Whole 492 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 492 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
 text Body Whole 492 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
-text Body Whole 492 | In an app that cannot take them, its input looks like yours. | In an app that cannot take them, its input looks like yours.
+text Body Whole 492 | If an app cannot use them, its input looks like your own. | If an app cannot use them, its input looks like your own.
 text Body Whole 492 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 382 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
 text Caption Whole 48 | s left | s left
@@ -1918,7 +1918,7 @@ layer
   24 172 492 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 193.5 492 17.5 Start ACB8C9FF You cannot use this window meanwhile.
   24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 236.5 492 17.5 Start ACB8C9FF In an app that cannot take them, its input looks like yours.
+  24 236.5 492 17.5 Start ACB8C9FF If an app cannot use them, its input looks like your own.
   24 258 492 17.5 Start ACB8C9FF Viewing the screen is not included.
   24 305.5 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
 layer
@@ -1945,7 +1945,7 @@ text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3
 text Body Whole 492 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 492 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
 text Body Whole 492 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
-text Body Whole 492 | In an app that cannot take them, its input looks like yours. | In an app that cannot take them, its input looks like yours.
+text Body Whole 492 | If an app cannot use them, its input looks like your own. | If an app cannot use them, its input looks like your own.
 text Body Whole 492 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 382 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
 text Caption Whole 48 | s left | s left
@@ -1973,7 +1973,7 @@ layer
   24 172 492 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 193.5 492 17.5 Start ACB8C9FF You cannot use this window meanwhile.
   24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 236.5 492 17.5 Start ACB8C9FF In an app that cannot take them, its input looks like yours.
+  24 236.5 492 17.5 Start ACB8C9FF If an app cannot use them, its input looks like your own.
   24 258 492 17.5 Start ACB8C9FF Viewing the screen is not included.
   24 305.5 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
 layer
@@ -2178,8 +2178,8 @@ text Caption Whole 334 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3
 text Body Whole 416 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 416 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
 text Body Whole 416 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
-text Body Whole 416 | In an app that cannot take them, its input looks  | In an app that cannot take them, its input looks
-text Body Whole 416 | like yours. | like yours.
+text Body Whole 416 | If an app cannot use them, its input looks like  | If an app cannot use them, its input looks like
+text Body Whole 416 | your own. | your own.
 text Body Whole 416 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 306 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
 text Caption Whole 48 | s left | s left
@@ -2207,8 +2207,8 @@ layer
   24 172 416 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 193.5 416 17.5 Start ACB8C9FF You cannot use this window meanwhile.
   24 215 416 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 236.5 416 17.5 Start ACB8C9FF In an app that cannot take them, its input looks 
-  24 258 416 17.5 Start ACB8C9FF like yours.
+  24 236.5 416 17.5 Start ACB8C9FF If an app cannot use them, its input looks like 
+  24 258 416 17.5 Start ACB8C9FF your own.
   24 279.5 416 17.5 Start ACB8C9FF Viewing the screen is not included.
   24 327 306 15 Start ACB8C9FF Lasts 5 minutes once allowed
 layer
@@ -2313,7 +2313,7 @@ layer
 == en-named-short
 text Caption Whole 72 | #2 | #2
 text Caption Ellipsis 144 | Claude | Claude
-text Caption Whole 62 | in control | in control
+text Caption Ellipsis 62 | in control | in control
 text Button Whole 92 | Take back | Take back
 text Caption Ellipsis 116 | Claude | Claude
 text Title Whole 428 | Allow window control? | Allow window control?
@@ -2456,7 +2456,7 @@ layer
 == en-named-short-narrow
 text Caption Whole 72 | #2 | #2
 text Caption Ellipsis 144 | Claude | Claude
-text Caption Whole 62 | in control | in control
+text Caption Ellipsis 62 | in control | in control
 text Button Whole 92 | Take back | Take back
 text Caption Ellipsis 116 | Claude | Claude
 text Name Whole 304 | Allow window control? | Allow window control?
@@ -2469,8 +2469,8 @@ text Caption Whole 286 | TextEditor | TextEditor
 text Body Whole 368 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 368 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
 text Body Whole 368 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
-text Body Whole 368 | In an app that cannot take them, its input  | In an app that cannot take them, its input
-text Body Whole 368 | looks like yours. | looks like yours.
+text Body Whole 368 | If an app cannot use them, its input looks  | If an app cannot use them, its input looks
+text Body Whole 368 | like your own. | like your own.
 text Body Whole 368 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 344 | Allowing this ends the grants marked "Ends". | Allowing this ends the grants marked "Ends".
 text Caption Whole 258 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
@@ -2520,8 +2520,8 @@ layer
   24 207.5 368 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 229 368 17.5 Start ACB8C9FF You cannot use this window meanwhile.
   24 250.5 368 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 272 368 17.5 Start ACB8C9FF In an app that cannot take them, its input 
-  24 293.5 368 17.5 Start ACB8C9FF looks like yours.
+  24 272 368 17.5 Start ACB8C9FF If an app cannot use them, its input looks 
+  24 293.5 368 17.5 Start ACB8C9FF like your own.
   24 315 368 17.5 Start ACB8C9FF Viewing the screen is not included.
   24 350.5 368 33 fill 292723FF r14
   24 350.5 368 33 border 1 584220FF r14

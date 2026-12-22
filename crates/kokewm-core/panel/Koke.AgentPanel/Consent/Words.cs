@@ -20,7 +20,7 @@ internal static class Words
     public static readonly Say WindowIsTaken = Say("許可中は、あなたはこのウィンドウを操作できません", "You cannot use this window meanwhile.");
     public static readonly Say AppsAreTaken = Say("許可中は、あなたはアプリを操作できません", "You cannot use your apps meanwhile.");
     public static readonly Say OwnSeat = Say("エージェント専用のポインターとキーボードを使います", "It uses a pointer and keyboard of its own.");
-    public static readonly Say OrYourSeat = Say("アプリが対応していない場合は、あなた自身の入力と同じように届きます", "In an app that cannot take them, its input looks like yours.");
+    public static readonly Say OrYourSeat = Say("アプリが対応していない場合は、あなた自身の入力と同じように届きます", "If an app cannot use them, its input looks like your own.");
     public static readonly Say YourSeat = Say("アプリには、あなた自身の入力と同じように届きます", "To apps, its input looks like your own.");
     public static readonly Say ImagesOfWindow = Say("このウィンドウの表示内容を画像で取得できます", "It can take images of this window.");
     public static readonly Say ImagesOfDisplays = Say("すべてのディスプレイの表示内容を画像で取得できます", "It can take images of all displays.");

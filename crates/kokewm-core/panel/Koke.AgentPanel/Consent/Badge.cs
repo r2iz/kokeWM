@@ -30,7 +30,7 @@ internal static class Badge
             ? Around(NamedStart,
                 Controls.Number,
                 Controls.Name(Type.Caption, rest + width + Gap),
-                new Label(Words.InControlNow, Type.Caption, Extent.Of(width)) { Ink = Theme.Quiet, Align = UiTextAlign.End },
+                new Label(Words.InControlNow, Type.Caption, Extent.Of(width)) { Ink = Theme.Quiet, Align = UiTextAlign.End, Fit = Fit.Ellipsis },
                 TakeBack)
             : Around(NamedStart, Controls.Number, Controls.Name(Type.Caption, rest), TakeBack);
     }

@@ -39,7 +39,7 @@ const SEPARATE: Words = (
 );
 const OR_EXISTING: Words = (
     "アプリが対応していない場合は、あなた自身の入力と同じように届きます",
-    "In an app that cannot take them, its input looks like yours.",
+    "If an app cannot use them, its input looks like your own.",
 );
 const EXISTING: Words = (
     "アプリには、あなた自身の入力と同じように届きます",

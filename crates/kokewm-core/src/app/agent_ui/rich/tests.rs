@@ -204,6 +204,25 @@ fn no_japanese_text_is_wider_than_its_room() {
     }
 }
 
+/// One text to be read whole that is cut takes the fonts from all the others.
+#[test]
+fn english_to_be_read_whole_has_its_room_in_a_monospaced_font() {
+    // On the narrowest cards alone, where another line would hold a single word of it.
+    let tight = ("It can click, scroll and type in this window.", 368.);
+    let mut cut = Vec::new();
+    for sample in samples(Scale120::ONE) {
+        for line in &rich(&sample).set.lines {
+            let text = line.phrase.native.as_str();
+            let width = 0.6 * text.chars().count() as f64 * line.role.size();
+            let whole = sample.language == Language::English && line.fit == Fit::Whole;
+            if whole && width > line.room && (text, line.room) != tight {
+                cut.push(format!("{}: {text}: {width} > {}", sample.name, line.room));
+            }
+        }
+    }
+    assert!(cut.is_empty(), "{cut:#?}");
+}
+
 #[test]
 fn a_narrow_panel_leaves_no_word_alone_on_a_line() {
     let shown = rich(&sample("narrowest", Language::English));
@@ -250,7 +269,7 @@ fn control_and_viewing_are_told_apart() {
 fn the_seat_is_said_as_it_was_asked_for() {
     let mut sample = sample("control-window", Language::English);
     let own = "It uses a pointer and keyboard of its own.";
-    let or_yours = "In an app that cannot take them, its input looks like yours.";
+    let or_yours = "If an app cannot use them, its input looks like your own.";
     let separate = rich(&sample);
     assert!(said(&separate).contains(&own));
     assert!(said(&separate).contains(&or_yours));
