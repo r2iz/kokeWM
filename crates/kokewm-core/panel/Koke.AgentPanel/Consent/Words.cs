@@ -55,6 +55,13 @@ internal static class Words
     public static readonly Say SomeOfBoth = Say("操作中 {Controls} 件 · 閲覧中 {Views} 件", "{Controls} controlled, {Views} viewed");
     public static readonly Say InControl = Say("操作中 · Agent #{Peer}", "Agent #{Peer} in control");
 
+    public static readonly Say Number = Say("#{Peer}", "#{Peer}");
+    public static readonly Say Pid = Say("PID {Pid}", "PID {Pid}");
+    /// <summary>Of an agent without a name. Not one text, so that the built-in font has its hyphen.</summary>
+    public static readonly Say NumberAndPid = new Say.Join(Say("Agent #{Peer}", "Agent #{Peer}"), Pid);
+    /// <summary>Beside the name.</summary>
+    public static readonly Say InControlNow = Say("操作中", "in control");
+
     /// <summary>The notices are the protocol's English reasons.</summary>
     public static readonly Say Notice = new Say.Known(Data.Notice,
     [

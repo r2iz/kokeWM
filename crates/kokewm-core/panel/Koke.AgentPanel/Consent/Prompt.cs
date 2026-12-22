@@ -28,7 +28,8 @@ internal static class Prompt
         get
         {
             const float tile = 48, gap = 16;
-            var beside = Extent.FullLess(Inner + tile + gap);
+            const float less = Inner + tile + gap;
+            var beside = Extent.FullLess(less);
             return Controls.Row(gap,
                 Controls.AccessTile(tile),
                 Controls.Column(3,
@@ -36,6 +37,7 @@ internal static class Prompt
                     new Choose(
                         new Case(Given.Narrow, Title(Type.Name)),
                         new Case(When.Always, Title(Type.Title))),
+                    new Choose(new Case(Given.Named, Controls.Agent(Type.Button, less))),
                     // It has its room: the ellipsis only lets a font without the dots say it otherwise.
                     new Label(new Say.Of(Data.Requester), Type.Caption, beside) { Ink = Theme.Quiet, Fit = Fit.Ellipsis, Wrap = true }));
 

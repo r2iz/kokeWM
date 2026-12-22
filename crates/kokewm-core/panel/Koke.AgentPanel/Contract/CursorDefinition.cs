@@ -15,6 +15,9 @@ public sealed record CursorDefinition
     /// <summary>The agent's number.</summary>
     public required CursorBadge Badge { get; init; }
 
+    /// <summary>The name the agent gave itself, if any, after its number.</summary>
+    public required CursorName Name { get; init; }
+
     /// <summary>What shows that it holds a button.</summary>
     public required CursorRing Ring { get; init; }
 }
@@ -50,6 +53,37 @@ public sealed record CursorBadge
     public required CursorInk Edge { get; init; }
 
     /// <summary>The number's color.</summary>
+    public required CursorInk Ink { get; init; }
+}
+
+/// <summary>
+/// A box behind the number's that also has the agent's name. It comes when the name is there
+/// in its font; until then, and without a name, the number is alone.
+/// </summary>
+public sealed record CursorName
+{
+    /// <summary>The name's font.</summary>
+    public required Type Type { get; init; }
+
+    /// <summary>How far the box reaches out from under the number's, on every side.</summary>
+    public required double Margin { get; init; }
+
+    /// <summary>Between the number's box and the name.</summary>
+    public required double Gap { get; init; }
+
+    /// <summary>After the name.</summary>
+    public required double End { get; init; }
+
+    /// <summary>At most half the box's height.</summary>
+    public required double CornerRadius { get; init; }
+
+    /// <summary>The width a name is cut at.</summary>
+    public required double Most { get; init; }
+
+    /// <summary>Under the name.</summary>
+    public required CursorInk Fill { get; init; }
+
+    /// <summary>The name's color.</summary>
     public required CursorInk Ink { get; init; }
 }
 

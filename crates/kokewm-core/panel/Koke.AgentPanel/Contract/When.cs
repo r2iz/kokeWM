@@ -26,10 +26,15 @@ public enum Fact
     AnyControls,
     /// <summary>A grant in effect is of viewing.</summary>
     AnyViews,
-    /// <summary>The surface is narrower than <see cref="PanelDefinition.MaxWidth"/>.</summary>
+    /// <summary>
+    /// The surface is narrower than <see cref="PanelDefinition.MaxWidth"/>, or a badge with a
+    /// name than <see cref="PanelDefinition.NamedBadgeWidth"/>.
+    /// </summary>
     Narrow,
     /// <summary>The texts are in Japanese.</summary>
     Japanese,
+    /// <summary>The agent gave itself a name.</summary>
+    Named,
 }
 
 /// <summary>That <paramref name="Fact"/> is so, or is not.</summary>
@@ -92,6 +97,9 @@ public static class Given
 
     /// <inheritdoc cref="Fact.Japanese"/>
     public static When Japanese { get; } = Of(Fact.Japanese);
+
+    /// <inheritdoc cref="Fact.Named"/>
+    public static When Named { get; } = Of(Fact.Named);
 
     private static When Of(Fact fact) => new([new Term(fact, true)]);
 }

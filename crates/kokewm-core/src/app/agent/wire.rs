@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! JSON requests on a single persistent agent connection. Consent is not a wire operation.
 //! A connection speaks version 1 (a single input grant) unless it starts with `hello`.
+use super::AgentName;
 use super::refusal::Refusal;
 use super::{Access, AccessKind, Action, Grant, LEASE_TTL, REQUEST_TTL, Scope, SeatMode, State};
 use super::{Authority, Bid, Ending, Scroll, ScrollUnit, views::Subject};
@@ -61,6 +62,7 @@ enum Command {
 enum CommandV2 {
     Hello {
         version: u32,
+        name: Option<String>,
     },
     Status {},
     List {},
@@ -284,7 +286,10 @@ impl State {
             .peers
             .iter()
             .filter(|&(&id, _)| id != peer)
-            .map(|(&id, p)| json!({"peer":id,"pid":p.pid,"state":self.agent_state(id).0}))
+            .map(|(&id, p)| {
+                json!({"peer":id,"pid":p.pid,"name":p.name.as_ref().map(AgentName::as_str),
+                       "state":self.agent_state(id).0})
+            })
             .collect();
         json!({"ok":true,"peers":peers})
     }
@@ -472,11 +477,15 @@ impl State {
         self.agent_admits(peer)?;
         let cmd = serde_json::from_value::<CommandV2>(value).map_err(|_| "invalid command")?;
         match cmd {
-            CommandV2::Hello { version } => {
+            CommandV2::Hello { version, name } => {
                 if version != VERSION {
                     return Err("unsupported version".into());
                 }
+                let name = name.as_deref().map(AgentName::parse).transpose()?;
                 self.agent.upgrade(peer)?;
+                if let Some(peer) = self.agent.peers.get_mut(&peer) {
+                    peer.name = name;
+                }
                 let environment = if self.agent_dedicated() {
                     "dedicated"
                 } else {

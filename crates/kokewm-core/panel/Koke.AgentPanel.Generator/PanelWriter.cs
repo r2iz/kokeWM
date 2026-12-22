@@ -14,7 +14,7 @@ internal static partial class PanelWriter
 {
     private static readonly TimeSpan LongestMotion = TimeSpan.FromMilliseconds(200);
 
-    private static readonly HashSet<string> Holes = ["{Controls}", "{Views}", "{Peer}"];
+    private static readonly HashSet<string> Holes = ["{Controls}", "{Views}", "{Peer}", "{Pid}"];
 
     /// <summary>Where a part is, as far as it matters to what it may be.</summary>
     private readonly record struct Place(bool MayRepeat = false, bool InCard = false);
@@ -23,6 +23,7 @@ internal static partial class PanelWriter
     internal static string Write(PanelDefinition panel)
     {
         Require(panel.MinWidth <= panel.MaxWidth, "the least width is over the greatest");
+        Require(panel.BadgeWidth <= panel.NamedBadgeWidth, "a badge is narrower with a name");
         var rust = Rust.Struct(
             "PanelDefinition",
             ("accents", Accents(panel.Accents)),
@@ -36,6 +37,7 @@ internal static partial class PanelWriter
             ("min_width", Size(panel.MinWidth)),
             ("gap", Size(panel.Gap)),
             ("badge_width", Size(panel.BadgeWidth)),
+            ("named_badge_width", Size(panel.NamedBadgeWidth)),
             ("badge_height", Size(panel.BadgeHeight)),
             ("cursor", CursorWriter.Write(panel.Cursor)),
             ("pointer", CursorWriter.Write(panel.Pointer)),
@@ -314,7 +316,7 @@ internal static partial class PanelWriter
     private static string Color(UiColor color) => $"Color(0x{color.Rgba.ToString("X8", CultureInfo.InvariantCulture)})";
 
     /// <summary>A value of an enum that Rust has by the same name, or as <paramref name="rust"/>.</summary>
-    private static string Name<T>(T value, string? rust = null)
+    internal static string Name<T>(T value, string? rust = null)
         where T : struct, Enum
     {
         Require(Enum.IsDefined(value), $"no {typeof(T).Name} is {value}");

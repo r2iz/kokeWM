@@ -240,6 +240,8 @@ pub(super) struct Lease {
 #[derive(Debug)]
 pub(super) struct Peer {
     pub(super) pid: u32,
+    /// Of version 2 only, and set before the first request.
+    pub(super) name: Option<super::AgentName>,
     pub(super) v2: bool,
     /// Counts the changes of this connection's own requests and grants.
     pub(super) revision: u64,
@@ -294,6 +296,7 @@ impl Control {
             self.next_peer,
             Peer {
                 pid,
+                name: None,
                 v2: false,
                 revision: 0,
                 ended: VecDeque::new(),

@@ -20,6 +20,7 @@ public static class Panel
         MinWidth = 416,
         Gap = 10,
         BadgeWidth = Badge.Width,
+        NamedBadgeWidth = Badge.NamedWidth,
         BadgeHeight = Badge.Height,
         Cursor = Cursor.Agent,
         Pointer = Cursor.User,

@@ -3,13 +3,31 @@
 use std::path::Path;
 
 use koke_geom::{Framebuffer, Point, Rect, Scale120, Size, Transform};
+use koke_text::FontLibrary;
 use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::element::Element;
 
 use super::*;
+use crate::app::agent_ui::preview;
 use crate::app::agent_ui::ring::WHOLE;
-use crate::elements::scanout::ScanoutItem;
+use crate::app::agent_ui::samples::NAMES;
+use crate::app::agent_ui::typography::Typography;
+use crate::elements::scanout::ScanoutTexture;
+use crate::testkit::scanout_elements::text_raster;
 use crate::vk_smithay::scanout_picture::ScanoutPicture;
+
+/// The pointer of an agent without a name.
+fn shapes(
+    frame: OutputFrame,
+    at: Location,
+    peer: u64,
+    desktop: bool,
+    ring: u8,
+) -> Option<Vec<SdfShape>> {
+    let (shapes, name) = items(frame, at, peer, desktop, ring, None)?;
+    assert!(name.is_none());
+    Some(shapes)
+}
 
 const GRAY: [f32; 4] = [0.5, 0.5, 0.5, 1.];
 const SCALES: [u32; 4] = [120, 150, 180, 240];
@@ -20,14 +38,22 @@ const BODY: [[f64; 2]; 4] = [[3.71, 3.71], [7.21, 19.71], [10.01, 10.01], [19.71
 
 /// An output of 400 by 240 logical px.
 fn frame(scale: u32, origin: (i32, i32)) -> OutputFrame {
+    wide_frame(400, scale, origin)
+}
+
+fn wide_frame(width: u32, scale: u32, origin: (i32, i32)) -> OutputFrame {
     let px = |v: u32| (v * scale / 120) as i32;
     OutputFrame::new(
         Point::new(origin.0, origin.1),
-        Size::new(px(400), px(240)).unwrap(),
+        Size::new(px(width), px(240)).unwrap(),
         Scale120::from_wire(scale).unwrap(),
         Transform::Normal,
     )
     .unwrap()
+}
+
+fn layer(shapes: &[SdfShape]) -> Vec<ScanoutItem> {
+    shapes.iter().copied().map(ScanoutItem::Shape).collect()
 }
 
 struct Canvas {
@@ -37,20 +63,18 @@ struct Canvas {
 
 impl Canvas {
     fn new(frame: OutputFrame, cursors: &[Vec<SdfShape>], backdrop: [f32; 4]) -> Self {
-        Self::over(frame, cursors, backdrop, &[])
+        let layers: Vec<_> = cursors.iter().map(|shapes| layer(shapes)).collect();
+        Self::over(frame, &layers, backdrop, &[])
     }
 
     fn over(
         frame: OutputFrame,
-        cursors: &[Vec<SdfShape>],
+        layers: &[Vec<ScanoutItem>],
         backdrop: [f32; 4],
         areas: &[(Rect<i32, Framebuffer>, [f32; 4])],
     ) -> Self {
         let mode = frame.mode_size();
-        let layers: Vec<Vec<_>> = (cursors.iter())
-            .map(|shapes| shapes.iter().copied().map(ScanoutItem::Shape).collect())
-            .collect();
-        let picture = ScanoutPicture::new((mode.w() as u32, mode.h() as u32), &layers).unwrap();
+        let picture = ScanoutPicture::new((mode.w() as u32, mode.h() as u32), layers).unwrap();
         Self {
             size: picture.size(),
             bytes: picture.paint_over(backdrop, areas),
@@ -219,11 +243,11 @@ fn the_badge_tells_agents_apart() {
     assert_eq!(of(3), of(3));
     assert_ne!(of(3), of(4));
     let width = |peer| {
-        let cursor = paint(frame, Location::new(120., 80.), peer, false, 0).unwrap();
-        cursor.geometry(1.0.into()).size.w
+        let cursor = paint(frame, Location::new(120., 80.), peer, false, 0, None).unwrap();
+        cursor.pointer.geometry(1.0.into()).size.w
     };
     assert_eq!(width(12), width(3) + 6);
-    assert!(paint(frame, Location::new(120., 80.), u64::MAX, true, WHOLE).is_some());
+    assert!(paint(frame, Location::new(120., 80.), u64::MAX, true, WHOLE, None).is_some());
 }
 
 #[test]
@@ -278,18 +302,134 @@ fn it_is_placed_from_the_outputs_origin() {
 #[test]
 fn only_the_output_under_the_hotspot_shows_it() {
     let frame = frame(120, (-400, 0));
-    let shown = |x, y| paint(frame, Location::new(x, y), 7, false, 0).is_some();
+    let shown = |x, y| paint(frame, Location::new(x, y), 7, false, 0, None).is_some();
     assert!(shown(-400., 0.) && shown(-0.5, 239.5));
     assert!(!shown(0., 10.) && !shown(-401., 10.) && !shown(-10., 240.));
     assert!(!shown(f64::NAN, 10.) && !shown(f64::INFINITY, 10.));
 }
 
-/// Run by hand; it writes `target/agent-cursor-preview/*.png`.
+/// A name as wide as `width`.
+fn name(width: f64) -> SetLine {
+    SetLine {
+        texture: ScanoutTexture::new(text_raster("Name")),
+        width,
+        height: 15.,
+    }
+}
+
+/// The boxes of the number and of the name, and where the name's texture is.
+fn boxes(shapes: &[SdfShape], behind: &[ScanoutItem]) -> (Physical, Physical, (i32, i32)) {
+    let number = shapes.iter().find_map(|shape| match shape {
+        SdfShape::Fill { area, .. } => Some(area.rect),
+        _ => None,
+    });
+    let [
+        ScanoutItem::Shape(SdfShape::Fill { area, .. }),
+        ScanoutItem::Texture { at, .. },
+    ] = behind
+    else {
+        panic!("{behind:?}");
+    };
+    (number.unwrap(), area.rect, (at.x, at.y))
+}
+
+type Physical = Rect<f64, koke_geom::OutputPhysical>;
+
 #[test]
-#[ignore = "writes pictures to look at"]
+fn a_name_follows_the_whole_number_and_changes_nothing_else() {
+    for scale in SCALES {
+        let frame = frame(scale, (0, 0));
+        let k = f64::from(scale) / 120.;
+        let line = name(80.);
+        for ring in [0, WHOLE] {
+            let at = Location::new(120., 80.);
+            let (named, behind) = items(frame, at, 12, false, ring, Some(&line)).unwrap();
+            assert_eq!(
+                named,
+                shapes(frame, at, 12, false, ring).unwrap(),
+                "the same pointer"
+            );
+            let (number, around, text) = boxes(&named, &behind.unwrap());
+            assert_eq!(around.intersection(&number), Some(number));
+            assert!(f64::from(text.0) > number.right());
+            assert!(f64::from(text.0) + 80. * k < around.right());
+            assert!(f64::from(text.1) >= around.top().floor());
+        }
+    }
+}
+
+#[test]
+fn a_named_pointer_turns_inward_whole_with_its_number_first() {
+    let line = name(120.);
+    for scale in SCALES {
+        let frame = frame(scale, (-400, 100));
+        let output = Rect::from_edges(0., 0., 400., 240.).unwrap();
+        for x in (0..400).step_by(7) {
+            for y in [2., 120., 238.] {
+                let at = Location::new(f64::from(x) - 400., 100. + y);
+                let (named, behind) = items(frame, at, 1234, true, 0, Some(&line)).unwrap();
+                let (number, around, text) = boxes(&named, &behind.expect("there is room"));
+                let k = 120. / f64::from(scale);
+                let around: Rect<f64, koke_geom::GlobalLogical> = Rect::from_edges(
+                    around.left() * k,
+                    around.top() * k,
+                    around.right() * k,
+                    around.bottom() * k,
+                )
+                .unwrap();
+                assert_eq!(around.intersection(&output), Some(around), "{x} {y}");
+                assert!(number.right() < f64::from(text.0));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_without_room_on_either_side_leaves_the_number_as_it_was() {
+    let frame = OutputFrame::new(
+        Point::new(0, 0),
+        Size::new(300, 240).unwrap(),
+        Scale120::ONE,
+        Transform::Normal,
+    )
+    .unwrap();
+    let line = name(PANEL.cursor.name.most);
+    let of = |x| {
+        let at = Location::new(x, 80.);
+        let (named, behind) = items(frame, at, 7, false, 0, Some(&line)).unwrap();
+        if behind.is_none() {
+            assert_eq!(named, shapes(frame, at, 7, false, 0).unwrap());
+        }
+        behind.is_some()
+    };
+    assert!(of(20.) && of(280.));
+    assert!(!of(150.));
+}
+
+#[test]
+fn a_name_is_asked_for_as_someone_elses_text_in_a_line_of_its_own() {
+    let name = AgentName::parse("調査 {Peer}").unwrap();
+    let text = name_text(frame(150, (0, 0)), &name);
+    let [line] = &text.lines[..] else {
+        panic!("{text:?}");
+    };
+    assert_eq!(line.phrase, Phrase::outside("調査 {Peer}"));
+    assert_eq!(
+        (line.fit, line.room),
+        (Fit::Ellipsis, PANEL.cursor.name.most)
+    );
+    assert_eq!(text.scale.as_f64(), 1.25);
+}
+
+/// Run by hand; it writes `target/agent-cursor-preview/*.png`: pointers of agents without a
+/// name, and in `named-*.png` with each of the panel's sample names.
+#[test]
+#[ignore = "writes pictures in the system's fonts to look at"]
 fn preview() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/agent-cursor-preview");
     std::fs::create_dir_all(&dir).unwrap();
+    let mut text = Typography::default();
+    text.set_fonts(FontLibrary::system("ja_JP.UTF-8"));
     let backdrops = [
         [0.02, 0.03, 0.05, 1.],
         GRAY,
@@ -322,13 +462,41 @@ fn preview() {
         for (x, y) in [(398., 2.), (2., 238.), (398., 238.)] {
             cursors.push(shapes(frame, Location::new(x, y), 8, false, 0).unwrap());
         }
-        let canvas = Canvas::over(frame, &cursors, GRAY, &areas);
-        let file = std::fs::File::create(dir.join(format!("{name}.png"))).unwrap();
-        let mut encoder = png::Encoder::new(file, canvas.size.0, canvas.size.1);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().unwrap();
-        writer.write_image_data(&canvas.bytes).unwrap();
-        writer.finish().unwrap();
+        let cursors: Vec<_> = cursors.iter().map(|shapes| layer(shapes)).collect();
+        write(
+            &dir.join(format!("{name}.png")),
+            &Canvas::over(frame, &cursors, GRAY, &areas),
+        );
+
+        // The columns are pointers in the open, then at the right edge.
+        let frame = wide_frame(480, scale, (0, 0));
+        let (mut pointers, mut behind) = (Vec::new(), Vec::new());
+        let all = NAMES.iter().zip([1, 23, 345, 6789]).zip(0..);
+        for (((_, name), peer), row) in all {
+            let set = name_text(frame, &AgentName::parse(name).unwrap());
+            let line = preview::set(&mut text, &set).unwrap().remove(0);
+            let y = 12. + 56. * f64::from(row);
+            for (x, desktop, ring) in [(12., false, 0), (478., true, WHOLE)] {
+                let at = Location::new(x, y);
+                let painted = items(frame, at, peer, desktop, ring, Some(&line)).unwrap();
+                pointers.push(layer(&painted.0));
+                behind.extend(painted.1);
+            }
+        }
+        behind.extend(pointers);
+        write(
+            &dir.join(format!("named-{name}.png")),
+            &Canvas::over(frame, &behind, GRAY, &areas),
+        );
     }
+}
+
+fn write(path: &Path, canvas: &Canvas) {
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(file, canvas.size.0, canvas.size.1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&canvas.bytes).unwrap();
+    writer.finish().unwrap();
 }

@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 mod ledger;
+mod name;
 mod refusal;
 #[cfg(test)]
 mod tests;
@@ -22,7 +23,8 @@ mod waits;
 mod wire;
 
 pub(crate) use ledger::{Access, Authority, Control, Grant, Remaining, Scope, SeatMode};
-use ledger::{AccessKind, Bid, Ending, LEASE_TTL, REQUEST_TTL, deadline};
+use ledger::{AccessKind, Bid, Ending, LEASE_TTL, Peer, REQUEST_TTL, deadline};
+pub(crate) use name::AgentName;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Panel {
@@ -30,10 +32,19 @@ pub(crate) struct Panel {
     pub(crate) pending: Option<Grant>,
     pub(crate) active: Vec<Grant>,
     pub(crate) notice: Option<String>,
+    /// Those of `pending` and `active`, by [`Grant::peer`].
+    pub(crate) agents: BTreeMap<u64, Agent>,
     /// The time left of the prompt and of each grant, by [`Grant::id`].
     pub(crate) left: BTreeMap<u64, Remaining>,
     /// Whether Allow takes a click yet.
     pub(crate) armed: bool,
+}
+
+/// Who a connection's grants are for. The name is the agent's own word for itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Agent {
+    pub(crate) pid: u32,
+    pub(crate) name: Option<AgentName>,
 }
 
 /// The control the physical pointer is on. It changes only how the control looks: where the
@@ -122,15 +133,20 @@ impl Grant {
 
 impl State {
     pub(crate) fn agent_panel(&self) -> Panel {
+        let pending = self.agent.pending.as_ref().map(|(g, _)| g.clone());
+        let active: Vec<_> = (self.agent.active.values())
+            .map(|l| l.grant.clone())
+            .collect();
+        let agent = |g: &Grant| {
+            let Peer { pid, name, .. } = self.agent.peers.get(&g.peer)?;
+            let name = name.clone();
+            Some((g.peer, Agent { pid: *pid, name }))
+        };
         Panel {
             revision: self.agent.revision,
-            pending: self.agent.pending.as_ref().map(|(g, _)| g.clone()),
-            active: self
-                .agent
-                .active
-                .values()
-                .map(|l| l.grant.clone())
-                .collect(),
+            agents: active.iter().chain(&pending).filter_map(agent).collect(),
+            pending,
+            active,
             notice: self.agent.notice.as_ref().map(|(s, _)| s.clone()),
             left: self.agent.left(self.clock.now()),
             armed: self.agent_allow_armed(),
@@ -199,6 +215,9 @@ impl State {
         if self.agent.outputs != self.outputs.generation() {
             self.agent_display_failed();
             return;
+        }
+        if self.agent_ui.pointer_lacks_name(id) {
+            self.redraw_scanout();
         }
         self.agent_follow_names();
         if self.agent_ui_ready(id) {

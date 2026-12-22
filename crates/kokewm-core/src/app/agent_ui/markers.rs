@@ -1,10 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Pointers are independent of the panel revision, layout and consent hit regions.
 
+use std::rc::Rc;
+
 use koke_time::MonoTime;
 use smithay::backend::renderer::element::Element;
 
-use super::{Location, OutputFrame, OutputId, ScanoutShapeElement, Scope, State, cursor};
+use super::cursor::{self, Painted};
+use super::typography::{Reader, SetLine, Typeset};
+use super::{Location, OutputFrame, OutputId, Scope, State};
 use crate::elements::scene::SceneSnapshot;
 use crate::fx::VisualState;
 
@@ -31,7 +35,25 @@ pub(super) struct Marker {
     frame: OutputFrame,
     at: Location,
     ring: u8,
-    element: ScanoutShapeElement,
+    name: Option<Rc<SetLine>>,
+    painted: Painted,
+}
+
+impl Marker {
+    pub(super) fn lacks_name(&self) -> bool {
+        (self.name.as_ref()).is_some_and(|line| line.texture.upload_failed())
+    }
+
+    fn is_of(
+        &self,
+        frame: OutputFrame,
+        at: Location,
+        ring: u8,
+        name: Option<&Rc<SetLine>>,
+    ) -> bool {
+        (self.frame, self.at, self.ring) == (frame, at, ring)
+            && self.name.as_ref().map(Rc::as_ptr) == name.map(Rc::as_ptr)
+    }
 }
 
 impl State {
@@ -57,7 +79,13 @@ impl State {
         let track_user = self.input.pointer_inside()
             && (scene.cursor.is_some() || scene.cursor_decoration.is_some())
             && !panel.layout.contains(user);
+        let active = &panel.view.panel.active;
+        self.agent_ui.typography.retain(|reader| match reader {
+            Reader::Pointer(output, grant) => output != id || active.iter().any(|g| g.id == grant),
+            Reader::Controls(_) => true,
+        });
         let mut covered = false;
+        let mut names = Vec::new();
         for grant in panel.view.panel.active.iter().filter(|g| g.controls()) {
             let Some((at, held)) = self.agent_cursor(grant) else {
                 continue;
@@ -74,12 +102,28 @@ impl State {
             // A grant id fixes the peer and scope for its lifetime.
             let key = (id, grant.id);
             let ring = self.agent_ui.rings.draw(id, grant.id, held, target);
+            let agent = panel.view.panel.agents.get(&grant.peer);
+            let name = agent
+                .and_then(|agent| agent.name.as_ref())
+                .filter(|_| panel.is_rich())
+                .and_then(|name| {
+                    let text = cursor::name_text(frame, name);
+                    let reader = Reader::Pointer(id, grant.id);
+                    match self.agent_ui.typography.typeset(reader, &text) {
+                        Typeset::Fonts(lines) => lines.into_iter().next(),
+                        Typeset::Bitmap(_) => None,
+                    }
+                })
+                // Not tried again.
+                .filter(|line| !line.texture.upload_failed());
             let cache = &mut self.agent_ui.markers;
-            let element = match cache.get(&key) {
-                Some(m) if (m.frame, m.at, m.ring) == (frame, at, ring) => m.element.clone(),
+            let painted = match cache.get(&key) {
+                Some(m) if m.is_of(frame, at, ring, name.as_ref()) => m.painted.clone(),
                 _ => {
                     let desktop = grant.scope == Scope::Desktop;
-                    let Some(element) = cursor::paint(frame, at, grant.peer, desktop, ring) else {
+                    let line = name.as_deref();
+                    let Some(painted) = cursor::paint(frame, at, grant.peer, desktop, ring, line)
+                    else {
                         continue;
                     };
                     cache.insert(
@@ -88,18 +132,24 @@ impl State {
                             frame,
                             at,
                             ring,
-                            element: element.clone(),
+                            name,
+                            painted: painted.clone(),
                         },
                     );
-                    element
+                    painted
                 }
             };
             if track_user && let Ok(p) = frame.snap(user) {
-                covered |= element.geometry(1.0.into()).contains((p.x(), p.y()));
+                covered |= std::iter::once(&painted.pointer)
+                    .chain(&painted.name)
+                    .any(|e| e.geometry(1.0.into()).contains((p.x(), p.y())));
             }
             // Front to back: a pointer can never obscure consent or reclaim.
-            scene.scanout_panels.push(element);
+            scene.scanout_panels.push(painted.pointer);
+            names.extend(painted.name);
         }
+        // Nor a name another agent's number.
+        scene.scanout_panels.extend(names);
         if covered && let Some(dot) = self.agent_ui.user_pointer(id, frame, user) {
             scene.scanout_panels.insert(0, dot);
         }

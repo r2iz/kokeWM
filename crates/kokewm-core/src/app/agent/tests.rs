@@ -187,7 +187,7 @@ fn user_offers_are_pending_and_do_not_delegate_to_the_cli() {
     let listed = s.agent_answer(cli, json!({"op":"list"}));
     assert_eq!(
         listed["peers"],
-        json!([{"peer":peer, "pid":81, "state":"idle"}])
+        json!([{"peer":peer, "pid":81, "name":null, "state":"idle"}])
     );
     let offer = json!({"op":"offer","peer":peer,"desktop":true});
     s.agent_no_presentation();

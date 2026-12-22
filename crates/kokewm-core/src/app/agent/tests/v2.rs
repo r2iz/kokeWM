@@ -246,6 +246,72 @@ fn version_2_starts_with_hello_and_numbers_every_reply() {
 }
 
 #[test]
+fn hello_names_the_agent_for_the_list_and_the_panel_alone() {
+    let mut rig = Rig::new();
+    let peer = rig.state().agent_connect(41).unwrap();
+    // A refused name leaves the connection as it was: it can say hello without one.
+    for name in [
+        "",
+        " ",
+        "#",
+        "a\nb",
+        "\u{202E}a",
+        "abcdefghijklmnopqrstuvwxy",
+    ] {
+        let hello = json!({"op":"hello","version":2,"name":name});
+        assert_eq!(rig.code(peer, hello), "invalid_request", "{name:?}");
+    }
+    let hello = json!({"op":"hello","version":2,"name":"  調査   担当 "});
+    let reply = rig.ask(peer, hello);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let unnamed = rig.agent();
+    let silent = rig.state().agent_connect(43).unwrap();
+    rig.done(silent, json!({"op":"hello","version":2,"name":null}));
+
+    let cli = rig.state().agent_connect(44).unwrap();
+    let listed = rig.state().agent_answer(cli, json!({"op":"list"}));
+    assert_eq!(
+        listed["peers"],
+        json!([{"peer":peer, "pid":41, "name":"調査 担当", "state":"idle"},
+               {"peer":unnamed, "pid":70, "name":null, "state":"idle"},
+               {"peer":silent, "pid":43, "name":null, "state":"idle"}])
+    );
+    let listed = rig.ask(unnamed, json!({"op":"list"}));
+    assert_eq!(listed["peers"][0]["name"], "調査 担当");
+
+    assert!(
+        rig.state().agent_panel().agents.is_empty(),
+        "nothing to show"
+    );
+    rig.done(peer, json!({"op":"request","desktop":true}));
+    let panel = rig.state().agent_panel();
+    let agent = &panel.agents[&peer];
+    assert_eq!(
+        (agent.pid, agent.name.as_ref().unwrap().as_str()),
+        (41, "調査 担当")
+    );
+    assert_eq!(panel.agents.len(), 1);
+    // Of the simple display, which shows the number alone.
+    let label = panel.pending.unwrap().label;
+    assert_eq!(label, format!("Agent #{peer} · PID 41 · existing seat"));
+    // A name on the panel stays: it is said once, before any request.
+    let again = json!({"op":"hello","version":2,"name":"Other"});
+    assert_eq!(rig.code(peer, again), "invalid_request");
+    assert_eq!(rig.state().agent_panel().agents, panel.agents);
+}
+
+#[test]
+fn a_name_once_a_request_was_made_is_refused() {
+    let mut rig = Rig::new();
+    let peer = rig.state().agent_connect(1).unwrap();
+    let request = json!({"op":"request","desktop":true});
+    rig.state().agent_answer(peer, request);
+    let hello = json!({"op":"hello","version":2,"name":"Claude"});
+    assert_eq!(rig.code(peer, hello), "invalid_request");
+    assert_eq!(rig.state().agent_panel().agents[&peer].name, None);
+}
+
+#[test]
 fn a_connection_that_asked_in_version_1_stays_in_it() {
     let mut rig = Rig::new();
     let peer = rig.state().agent_connect(1).unwrap();
