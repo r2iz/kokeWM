@@ -224,6 +224,8 @@ impl State {
         if !self.agent_controls() {
             return;
         }
+        let badge = |state: &Self| state.agent_badge_at(state.pointer_location());
+        let pointed = badge(self);
         let before = self.agent_ui.consent_rects(id);
         let confirms = self.agent_ui.shown(id, frame);
         if before != self.agent_ui.consent_rects(id) {
@@ -237,6 +239,10 @@ impl State {
             self.agent.arm(self.clock.now());
         }
         self.agent_tick();
+        // A badge follows its window a frame later, under a pointer that may rest by then.
+        if badge(self) != pointed {
+            self.refresh_pointer();
+        }
     }
 
     pub(super) fn agent_allow_armed(&self) -> bool {
