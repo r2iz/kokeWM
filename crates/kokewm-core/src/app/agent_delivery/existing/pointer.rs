@@ -17,7 +17,8 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
 use smithay::wayland::compositor::CompositorHandler;
 
-use crate::app::agent_delivery::{Delivery, State, WindowId, target::Target, valid_delta};
+use crate::app::agent::{Scroll, ScrollUnit};
+use crate::app::agent_delivery::{Delivery, State, WindowId, target::Target};
 
 #[derive(Default)]
 pub(super) struct Pointer {
@@ -29,6 +30,8 @@ struct Focus {
     id: WindowId,
     surface: WlSurface,
     position: (f64, f64),
+    /// How many units of the client's coordinates a logical pixel is.
+    scale: f64,
     pointers: HashMap<ObjectId, WlPointer>,
 }
 
@@ -36,6 +39,10 @@ impl Pointer {
     pub(super) fn held(&self) -> Option<(WindowId, WlSurface)> {
         let focus = self.focus.as_ref()?;
         (!self.buttons.is_empty()).then(|| (focus.id, focus.surface.clone()))
+    }
+
+    pub(super) fn window(&self) -> Option<WindowId> {
+        self.focus.as_ref().map(|focus| focus.id)
     }
 
     pub(super) fn clear(&mut self) {
@@ -71,11 +78,9 @@ impl Pointer {
         self.deliver(state, target, Event::Button(button, direction))
     }
 
-    pub(super) fn scroll(&mut self, state: &State, target: &Target, x: f64, y: f64) -> Delivery {
-        if !valid_delta(x, y) || (x == 0. && y == 0.) {
-            return Err("invalid scroll");
-        }
-        self.deliver(state, target, Event::Scroll(x, y))
+    pub(super) fn scroll(&mut self, state: &State, target: &Target, by: Scroll) -> Delivery {
+        by.check()?;
+        self.deliver(state, target, Event::Scroll(by))
     }
 
     fn deliver(&mut self, state: &State, target: &Target, event: Event) -> Delivery {
@@ -90,16 +95,11 @@ impl Pointer {
         } else {
             return Err("invalid coordinates");
         };
-        let event = match event {
-            Event::Scroll(dx, dy) => {
-                let (dx, dy) = (dx * scale, dy * scale);
-                if !fits_fixed(dx, dy) {
-                    return Err("invalid scroll");
-                }
-                Event::Scroll(dx, dy)
-            }
-            other => other,
-        };
+        if let Event::Scroll(by) = event
+            && !fits_fixed(by.x * scale, by.y * scale)
+        {
+            return Err("invalid scroll");
+        }
         let pointers: HashMap<_, _> = state
             .seat
             .pointer
@@ -123,6 +123,7 @@ impl Pointer {
             id: target.id,
             surface: target.surface.clone(),
             position: (x, y),
+            scale,
             pointers,
         };
         if let Event::Button(code, ButtonState::Pressed) = event {
@@ -174,40 +175,60 @@ impl Focus {
                         continue;
                     }
                 }
-                Event::Scroll(dx, dy) => scroll(pointer, time, dx, dy),
+                Event::Scroll(by) => {
+                    scroll(pointer, time, by, self.scale);
+                    continue;
+                }
             }
             frame(pointer);
         }
     }
 }
 
-fn scroll(pointer: &WlPointer, time: u32, x: f64, y: f64) {
-    let axes = [(Axis::HorizontalScroll, x), (Axis::VerticalScroll, y)]
-        .into_iter()
-        .filter(|(_, value)| *value != 0.);
-    if pointer.version() >= 5 {
-        pointer.axis_source(AxisSource::Continuous);
-    }
-    for (axis, value) in axes.clone() {
-        if pointer.version() >= 9 {
-            pointer.axis_relative_direction(axis, AxisRelativeDirection::Identical);
+/// Sends the frames of a scroll. The first one also closes what `pointer` was sent just before.
+fn scroll(pointer: &WlPointer, time: u32, by: Scroll, scale: f64) {
+    const AXES: [Axis; 2] = [Axis::HorizontalScroll, Axis::VerticalScroll];
+    let version = pointer.version();
+    for step in by.steps() {
+        if version >= 5 {
+            pointer.axis_source(match by.unit {
+                ScrollUnit::Pixel => AxisSource::Continuous,
+                ScrollUnit::Notch => AxisSource::Wheel,
+            });
         }
-        pointer.axis(time, axis, value);
+        for ((axis, value), notches) in AXES.into_iter().zip(step.value).zip(step.notches) {
+            if notches != 0 && version >= 8 {
+                pointer.axis_value120(axis, notches * 120);
+            } else if notches != 0 && version >= 5 {
+                pointer.axis_discrete(axis, notches);
+            }
+            if value != 0. {
+                if version >= 9 {
+                    pointer.axis_relative_direction(axis, AxisRelativeDirection::Identical);
+                }
+                pointer.axis(time, axis, value * scale);
+            }
+        }
+        frame(pointer);
     }
-    if pointer.version() >= 5 {
-        // Each scroll action ends its own sequence in a separate frame.
-        pointer.frame();
+    // Each continuous scroll ends its own sequence, in a separate frame.
+    if by.unit == ScrollUnit::Pixel && version >= 5 {
         pointer.axis_source(AxisSource::Continuous);
-        for (axis, _) in axes {
+        for (axis, _) in AXES
+            .into_iter()
+            .zip([by.x, by.y])
+            .filter(|(_, by)| *by != 0.)
+        {
             pointer.axis_stop(time, axis);
         }
+        frame(pointer);
     }
 }
 
 enum Event {
     Motion,
     Button(u32, ButtonState),
-    Scroll(f64, f64),
+    Scroll(Scroll),
 }
 
 fn frame(pointer: &WlPointer) {

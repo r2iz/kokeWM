@@ -9,6 +9,7 @@ use smithay::backend::input::{
     AbsolutePositionEvent, ButtonState, Event, InputEvent as BackendEvent, PointerButtonEvent,
     PointerMotionEvent,
 };
+use smithay::reexports::wayland_server::Resource as _;
 use smithay::wayland::virtual_pointer::{
     VirtualPointerBackend, VirtualPointerDevice, VirtualPointerHandler,
 };
@@ -94,10 +95,9 @@ impl VirtualPointerHandler for State {
             BackendEvent::DeviceAdded { device } => {
                 // The wl_seat resource may already be gone at disconnect. Keep the
                 // admitted devices until Smithay sends their final releases.
-                if device
-                    .wl_seat()
-                    .is_some_and(|seat| !self.seat.seat.owns(seat))
-                {
+                if device.wl_seat().is_some_and(|seat| {
+                    !(seat.client()).is_some_and(|client| self.takes_virtual_devices(seat, &client))
+                }) {
                     return;
                 }
                 let target = Target::new(self, &device);

@@ -62,9 +62,9 @@
 ## window while the keys' modifier is held, the others dimmed; let go, it takes the focus),
 ## "switcher" and "switcher-backward" (likewise, the output's windows small on a row, the
 ## hidden ones too; they come before the policy's Alt+Tab), "expo" (the output's groups
-## side by side: arrows, 1-9, Return or a click choose one), "wrot-reset" and
-## "wrot-reset-one" (every window, or the focused one, straight again after Ctrl+Super and
-## the right button turned it), "annotate-clear" (the output under the pointer shows no
+## side by side: arrows, 1-9, Return or a click choose one), "wrot-reset-one" (reset rotation
+## and tilt on the focused window), "wrot-reset" (reset both on all windows),
+## "annotate-clear" (the output under the pointer shows no
 ## line Alt+Super and the left button drew), "fisheye-toggle" (a fisheye lens about the
 ## pointer, on or off), or "none" to remove the default of its keys) or a table
 ## of one of spawn (a command's arguments, not a shell line), vt (a VT to switch to) and
@@ -86,12 +86,13 @@
 ##   "Alt+Shift+Tab" = "switcher-backward"
 ##   "Alt+Escape" = "fast-switcher"
 ##   "Alt+Shift+Escape" = "fast-switcher-backward"
-##   "Ctrl+Super+R" = "wrot-reset"
+##   "Ctrl+Super+R" = "wrot-reset-one"
 ##   "Alt+Super+C" = "annotate-clear"
 ##   "Ctrl+Super+F" = "fisheye-toggle"
+## Right-drag with Ctrl+Super to rotate a window or Shift+Super to tilt it.
 ## Super and the wheel zoom the output under the pointer (see [effects.zoom]); Alt+Ctrl and
 ## the left button open the cube (see [effects.cube]).
-## The policy (policy/ beside this file) declares the window management's own bindings.
+## The policy declares the window management's own bindings.
 #[bindings]
 #mod = "auto"
 
@@ -138,13 +139,18 @@
 #enabled = true
 #command = ["fcitx5"]
 
-## The window management's policy: its C# source in policy/ beside this file, which kokeWM
-## copied there once as its default policy. The policy host builds it again at each save
-## (watch), and says how it fares in its log, in policy-status.json of the session's runtime
-## directory (kokewm-<display>/), and in a desktop notification of each problem (notify).
-## source is "policy" (that source; an installed kokeWM's default), "builtin" (the default
-## policy built into the host) or "none" (no policy process: kokeWM's floating windows);
-## host runs another policy process, a build of your own, told the same places:
+## source selects "policy" (C# files, the installed default), "builtin" (the host's
+## built-in policy) or "none" (no policy process, floating windows).
+## With source = "policy", omit path to get the default files in policy/ beside
+## this file on first use. Any explicit path, even path = "policy", skips that copy.
+## To use your own .cs files, give the directory as an absolute path or a path
+## relative to this file. There is no expansion of ~ or environment variables.
+## Log in again after changing path.
+##   [policy]
+##   path = "my-policy"
+## The host rebuilds on save (watch) and reports problems in the log and in
+## kokewm-<display>/policy-status.json under the runtime directory. Set notify to
+## true for desktop notifications. Use host to run your own build of the host:
 ##   [policy]
 ##   source = "builtin"
 ##   host = ["dotnet", "/home/me/kokeWM/build/Koke.Policy.Launcher.dll"]
@@ -211,6 +217,13 @@
 #indicator = "badge"
 #policy_cursor = "theme"
 #window_decoration = "frame"
+
+## Agents: programs that see and operate windows for you (kokectl agent, the C# SDK).
+## control = true lets them connect to this session. Each still asks for the window or the
+## desktop it wants, and you answer on the screen. Set to false, it ends at once what they
+## were allowed. KOKEWM_AGENT_CONTROL=1 or 0 in kokeWM's environment decides instead.
+#[agent]
+#control = false
 
 ## The decorations' fonts: the families the generic names sans-serif, serif and monospace
 ## map to (1 to 64 bytes each), among fontconfig's fonts (kokewm --font-dir DIR reads DIR's

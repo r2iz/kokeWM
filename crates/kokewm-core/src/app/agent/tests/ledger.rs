@@ -129,7 +129,7 @@ fn ending_one_grant_leaves_unrelated_grants_and_requests() {
     let asked = c.request(3, window(3), INPUT, NOW).unwrap();
     c.visible.insert(A);
     c.allow_from = Some(NOW);
-    c.take(Some(a.id), "Returned", NOW);
+    c.take(Some(a.id), Ending::Returned, NOW);
     assert!(c.lease(1, a.epoch, AccessKind::Input).is_err());
     assert!(c.lease(2, b.epoch, AccessKind::Input).is_ok());
     assert_eq!(c.pending.as_ref().unwrap().0.id, asked.id);
@@ -137,7 +137,7 @@ fn ending_one_grant_leaves_unrelated_grants_and_requests() {
         c.allow_from.is_none() && c.visible.is_empty(),
         "confirm anew"
     );
-    c.take(None, "Returned", NOW);
+    c.take(None, Ending::Returned, NOW);
     assert!(c.active.is_empty() && c.pending.is_none() && c.queue.is_empty());
 }
 
@@ -149,7 +149,7 @@ fn only_the_owner_sees_its_revision_move() {
     assert!(c.peers[&1].revision > before.0);
     assert_eq!(c.peers[&2].revision, before.1);
     let held = c.peers[&1].revision;
-    c.take(Some(grant.id), "Returned", NOW);
+    c.take(Some(grant.id), Ending::Returned, NOW);
     assert!(c.peers[&1].revision > held);
 }
 
@@ -187,7 +187,7 @@ fn no_sequence_gives_a_window_two_controllers() {
                 _ => {
                     let id = c.active.keys().next().copied();
                     if id.is_some() {
-                        c.take(id, "Returned", NOW);
+                        c.take(id, Ending::Returned, NOW);
                     }
                 }
             }
@@ -216,4 +216,37 @@ fn requests_reserve_their_place_among_the_active_grants() {
     assert!(c.request(3, window(1), Access::Screen, NOW).is_err());
     give(&mut c, 4, window(1), Access::Screen);
     assert_eq!(c.active.len(), 16);
+}
+
+#[test]
+fn time_left_is_rounded_up_in_steps_and_never_reads_zero() {
+    let left = |span: u64, ms: u64| {
+        let until = deadline(NOW, Duration::from_millis(ms));
+        Remaining::new(NOW, until, Duration::from_secs(span)).secs
+    };
+    for (ms, secs) in [
+        (30_000, 30),
+        (29_001, 30),
+        (29_000, 29),
+        (1_000, 1),
+        (1, 1),
+        (0, 1),
+    ] {
+        assert_eq!(left(30, ms), secs, "{ms} ms of a request");
+    }
+    for (ms, secs) in [
+        (300_000, 300),
+        (290_001, 300),
+        (290_000, 290),
+        (60_001, 70),
+        (60_000, 60),
+        (59_000, 59),
+    ] {
+        assert_eq!(left(300, ms), secs, "{ms} ms of a grant");
+    }
+    let half = Remaining {
+        secs: 15,
+        total: 30,
+    };
+    assert_eq!(half.fraction(), 0.5);
 }

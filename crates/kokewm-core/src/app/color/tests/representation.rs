@@ -657,6 +657,79 @@ fn a_ycbcr_surfaces_element_draws_through_its_decode() {
     assert_eq!(dst.size, (W as i32, H as i32).into());
 }
 
+#[test]
+fn a_tilted_video_hits_the_child_cropped_into_its_client_layer() {
+    let (mut fixture, mut client, top, _) = represented();
+    let buffer = nv12(&mut fixture, &mut client);
+    client.set_window_geometry(top, [0, 0, 64, 48]).unwrap();
+    let child = client.create_subsurface(top, (-600, 0)).unwrap();
+    client
+        .attach_subsurface_shm(
+            child,
+            ShmContents::White {
+                width: 650,
+                height: 48,
+            },
+        )
+        .unwrap();
+    client.attach_buffer(top, buffer).unwrap();
+    fixture.roundtrip(&mut client).unwrap();
+    let id = fixture.state().windows().focus().unwrap();
+    let tilt = crate::fx::Tilt::default().rotated(std::f64::consts::PI / 3.0, 0.0);
+    fixture.state_mut().fx_mut().set_tilt(id, tilt);
+    fixture.click(32.0, 24.0);
+    fixture.roundtrip(&mut client).unwrap();
+    assert_eq!(client.pointer_focus(), Some(child.into()));
+}
+
+#[test]
+fn a_tilted_ycbcr_window_projects_its_decoded_client_layer() {
+    use crate::app::window_layers::{Slot, wanted_layers};
+    use crate::elements::effect::SnapshotKey;
+    use crate::elements::scene::SceneWindowLayer;
+    use crate::fx::Tilt;
+
+    let (mut fixture, mut client, toplevel, _) = represented();
+    let buffer = nv12(&mut fixture, &mut client);
+    client.attach_buffer(toplevel, buffer).expect("an attach");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let output = fixture.output_id();
+    let id = fixture.state().windows().focus().expect("mapped");
+    fixture
+        .state_mut()
+        .fx_mut()
+        .set_tilt(id, Tilt::default().rotated(2.3, 0.1));
+    let mut scene = fixture.state_mut().scene_for(output);
+    scene.windows[0].decoration = None;
+    assert_eq!(
+        wanted_layers(&scene, &planned_colors(), Scale120::ONE),
+        [Slot::Window(0)]
+    );
+
+    let mut renderer = RecordingRenderer::new();
+    let size = (W as i32, H as i32);
+    scene.windows[0].layer = Some(SceneWindowLayer {
+        id: smithay::backend::renderer::element::Id::new(),
+        texture: std::rc::Rc::new(renderer.add_snapshot(SnapshotKey(12), size.into())),
+        rect: smithay::utils::Rectangle::from_size(size.into()),
+        scale: Scale120::ONE,
+        revision: 1,
+    });
+    let out = OutputFrame::new(
+        Point::new(0, 0),
+        Size::new(1280, 800).unwrap(),
+        Scale120::ONE,
+        GeomTransform::Normal,
+    )
+    .unwrap();
+    let placed = surface_elements(&mut renderer, &scene, &out, &planned_colors());
+    let [OutputElement::Picture(plane)] = &placed.elements[..] else {
+        panic!("expected the decoded layer: {:?}", placed.elements);
+    };
+    assert!(!plane.effect().transform.is_affine());
+    assert!(plane.effect().color.decode.is_none());
+}
+
 /// J-2972: a YCbCr window on a cube's face, which no plane samples, is its raw layer (its
 /// surface decoded) on one plane in the window's adaptation, when the scene carries the
 /// layer; no plane of the surface is drawn then.

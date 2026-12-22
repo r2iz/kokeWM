@@ -104,7 +104,8 @@ fn a_connection_ended_here_is_over_though_its_sender_keeps_a_copy() {
     served.close(&handle);
 }
 
-/// Run alone: its own runtime directory, and the variable that opens the public socket.
+/// Neither the variable nor the setting makes it a public session. Run alone: its own runtime
+/// directory, and the variable.
 #[test]
 fn agents_come_over_the_channel_alone_until_it_closes() {
     let (_dir, vars) = own_dirs();
@@ -125,7 +126,7 @@ fn agents_come_over_the_channel_alone_until_it_closes() {
             };
             session.state_mut().agent_dedicate(Authority::Owner);
             let (owner, theirs) = pair(SocketType::SEQPACKET);
-            let sockets = ClientSockets::listen(
+            let mut sockets = ClientSockets::listen(
                 &handle,
                 Some("kokewm-test-session"),
                 |_: &mut Session, _| unreachable!("no client connects"),
@@ -159,10 +160,19 @@ fn agents_come_over_the_channel_alone_until_it_closes() {
                 }
             };
             turn(&mut session);
+            for on in [true, false] {
+                sockets.follow_agent_control(&handle, on, session.fixture.state_mut());
+                assert!(!public.exists(), "no agent finds a socket after a reload");
+            }
             let mut line = String::new();
             BufReader::new(&agent).read_line(&mut line).unwrap();
             let hello: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(hello["environment"], "dedicated", "{hello}");
+            line.clear();
+            agent.write_all(b"{\"id\":2,\"op\":\"status\"}\n").unwrap();
+            turn(&mut session);
+            BufReader::new(&agent).read_line(&mut line).unwrap();
+            assert!(line.contains("\"ok\":true"), "still served: {line}");
             assert_eq!(session.ended, 0);
 
             drop(owner);

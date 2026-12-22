@@ -36,10 +36,23 @@ internal sealed class AgentConnection : IDisposable
 
     private sealed record Call(bool Acts, TaskCompletionSource<JsonElement> Reply);
 
-    public async Task<Wire.Hello> GreetAsync(CancellationToken ct)
+    /// <summary>Agrees on the protocol, for an agent that calls itself <paramref name="name"/>.</summary>
+    /// <returns>kokeWM's greeting, and the name if it took it.</returns>
+    public async Task<(Wire.Hello Hello, string? Name)> GreetAsync(string? name, CancellationToken ct)
     {
-        var hello = Wire.Read<Wire.Hello>(
-            await CallAsync(new JsonObject { ["op"] = "hello", ["version"] = 2 }, ct).ConfigureAwait(false));
+        JsonElement reply;
+        try
+        {
+            reply = await CallAsync(Greeting(name), ct).ConfigureAwait(false);
+        }
+        catch (AgentException e) when (name is not null && e.Code == AgentErrorCode.InvalidRequest)
+        {
+            // The name is no good, or this kokeWM is one that knows no names.
+            name = null;
+            reply = await CallAsync(Greeting(null), ct).ConfigureAwait(false);
+        }
+
+        var hello = Wire.Read<Wire.Hello>(reply);
         if (hello.Version != 2)
         {
             throw new AgentException(AgentErrorCode.Unsupported, $"kokeWM answers with agent protocol {hello.Version}");
@@ -48,8 +61,12 @@ internal sealed class AgentConnection : IDisposable
         _greeted = true;
         _maxRequest = hello.MaxRequest;
         _maxReply = Math.Clamp(hello.MaxReply, DefaultMaxLine, MaxReplyBound);
-        return hello;
+        return (hello, name);
     }
+
+    /// <summary>The grants of the connection now.</summary>
+    public async Task<Wire.Status> StatusAsync(CancellationToken ct) =>
+        Wire.Read<Wire.Status>(await CallAsync(new JsonObject { ["op"] = "status" }, ct).ConfigureAwait(false));
 
     /// <summary>Sends a request and waits for its reply. Cancelled once sent, the request still
     /// runs its course, and its reply is dropped.</summary>
@@ -109,6 +126,17 @@ internal sealed class AgentConnection : IDisposable
 
     public void Dispose() =>
         Lose(new AgentException(AgentErrorCode.ConnectionClosed, "the connection was closed by its owner"));
+
+    private static JsonObject Greeting(string? name)
+    {
+        var hello = new JsonObject { ["op"] = "hello", ["version"] = 2 };
+        if (name is not null)
+        {
+            hello["name"] = name;
+        }
+
+        return hello;
+    }
 
     private async Task ReceiveAsync()
     {

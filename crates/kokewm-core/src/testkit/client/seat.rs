@@ -99,9 +99,36 @@ pub enum SeatEvent {
     },
 }
 
+/// What the pointer said up to one `wl_pointer.frame`, which a client takes as one event.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PointerFrame {
+    /// Its events, in order.
+    pub events: Vec<SeatEvent>,
+    /// The time of each scroll and stop among them, in milliseconds.
+    pub axis_times: Vec<u32>,
+}
+
+/// Which of the wl_seats a [`TestClient`] takes, and whose devices, as toolkits differ in it.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum SeatChoice {
+    /// The first one alone (Chromium; GTK with a seat announced after its start).
+    #[default]
+    First,
+    /// Every one, each with its own keyboard and pointer (foot, Qt 6).
+    Each,
+    /// Every one, with one keyboard and one pointer for all, which it lets go when any seat
+    /// has none. Its requests name the newest (Firefox, SDL 2).
+    Shared,
+    /// The newest alone (wtype).
+    Newest,
+}
+
 /// What a client holds of the seat.
 #[derive(Default)]
 pub(super) struct SeatDevices {
+    choice: SeatChoice,
+    /// The devices of the seats after the first ([`SeatChoice::Each`]).
+    later: Vec<(WlSeat, Option<WlKeyboard>, Option<WlPointer>)>,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
     /// The wl_touch of [`TestClient::get_touch_regardless`].
@@ -120,6 +147,9 @@ pub(super) struct SeatDevices {
     /// with.
     pub(super) button_serial: Option<u32>,
     events: Vec<SeatEvent>,
+    /// The pointer's events again, by their frames, and those no frame closed yet.
+    frames: Vec<PointerFrame>,
+    unframed: PointerFrame,
     /// How many keys (`wl_keyboard.key`) came in all, whatever was taken of `events`.
     pub(super) keys_received: usize,
     /// The text of every keymap received, in order.
@@ -137,6 +167,11 @@ pub(super) struct SeatDevices {
 }
 
 impl TestClient {
+    /// Takes the seats by `choice`. To be called before the globals are announced.
+    pub fn choose_seats(&mut self, choice: SeatChoice) {
+        self.events.seat_devices.choice = choice;
+    }
+
     /// Asks the seat for a wl_touch whatever its capabilities say, as no well-behaved
     /// client does (they follow the capabilities, like this client's keyboard and pointer).
     pub fn get_touch_regardless(&mut self) -> Result<(), ClientError> {
@@ -157,6 +192,12 @@ impl TestClient {
     /// Takes the events of [`Self::seat_events`], leaving none.
     pub fn take_seat_events(&mut self) -> Vec<SeatEvent> {
         std::mem::take(&mut self.events.seat_devices.events)
+    }
+
+    /// Takes the frames of the pointer's events received so far, in order. A wl_pointer before
+    /// version 5 has none.
+    pub fn take_pointer_frames(&mut self) -> Vec<PointerFrame> {
+        std::mem::take(&mut self.events.seat_devices.frames)
     }
 
     /// The keys (evdev codes) pressed and released on this client's surfaces, in order.
@@ -294,24 +335,56 @@ impl SeatDevices {
 }
 
 impl Events {
+    /// Whether the client takes a wl_seat announced now.
+    pub(super) fn takes_seat(&self) -> bool {
+        self.seat.is_none() || self.seat_devices.choice != SeatChoice::First
+    }
+
+    pub(super) fn seat_bound(&mut self, seat: WlSeat) {
+        let devices = &mut self.seat_devices;
+        match devices.choice {
+            SeatChoice::Each if self.seat.is_some() => {
+                devices.later.push((seat, None, None));
+                return;
+            }
+            SeatChoice::Newest => {
+                if let Some(keyboard) = devices.keyboard.take() {
+                    keyboard.release();
+                }
+                if let Some(pointer) = devices.pointer.take() {
+                    pointer.release();
+                }
+            }
+            _ => {}
+        }
+        self.seat = Some(seat);
+    }
+
     /// Gets the keyboard and the pointer once the seat has them, and lets them go when it
     /// loses them.
     fn follow_capabilities(&mut self, seat: &WlSeat, capabilities: u32, qh: &QueueHandle<Self>) {
         let devices = &mut self.seat_devices;
+        if devices.choice == SeatChoice::Newest && self.seat.as_ref() != Some(seat) {
+            return;
+        }
+        let (keyboard, pointer) = match devices.later.iter_mut().find(|(s, ..)| s == seat) {
+            Some((_, keyboard, pointer)) => (keyboard, pointer),
+            None => (&mut devices.keyboard, &mut devices.pointer),
+        };
         let has = |capability: wl_seat::Capability| capabilities & capability.bits() != 0;
-        match (has(wl_seat::Capability::Keyboard), &devices.keyboard) {
-            (true, None) => devices.keyboard = Some(seat.get_keyboard(qh, ())),
-            (false, Some(keyboard)) => {
-                keyboard.release();
-                devices.keyboard = None;
+        match (has(wl_seat::Capability::Keyboard), &*keyboard) {
+            (true, None) => *keyboard = Some(seat.get_keyboard(qh, ())),
+            (false, Some(held)) => {
+                held.release();
+                *keyboard = None;
             }
             _ => {}
         }
-        match (has(wl_seat::Capability::Pointer), &devices.pointer) {
-            (true, None) => devices.pointer = Some(seat.get_pointer(qh, ())),
-            (false, Some(pointer)) => {
-                pointer.release();
-                devices.pointer = None;
+        match (has(wl_seat::Capability::Pointer), &*pointer) {
+            (true, None) => *pointer = Some(seat.get_pointer(qh, ())),
+            (false, Some(held)) => {
+                held.release();
+                *pointer = None;
             }
             _ => {}
         }
@@ -435,6 +508,18 @@ impl Dispatch<WlPointer, ()> for Events {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        let unframed = &mut events.seat_devices.unframed;
+        match event {
+            wl_pointer::Event::Frame => {
+                let frame = std::mem::take(unframed);
+                events.seat_devices.frames.push(frame);
+                return;
+            }
+            wl_pointer::Event::Axis { time, .. } | wl_pointer::Event::AxisStop { time, .. } => {
+                unframed.axis_times.push(time);
+            }
+            _ => {}
+        }
         let event = match event {
             wl_pointer::Event::Enter {
                 serial,
@@ -504,6 +589,7 @@ impl Dispatch<WlPointer, ()> for Events {
             },
             _ => return,
         };
+        events.seat_devices.unframed.events.push(event.clone());
         events.seat_devices.events.push(event);
     }
 }

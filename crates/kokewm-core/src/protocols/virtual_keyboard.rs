@@ -23,6 +23,7 @@ use smithay::reexports::wayland_protocols_misc::zwp_virtual_keyboard_v1::server:
 };
 use smithay::reexports::wayland_server::backend::{ClientId, GlobalId};
 use smithay::reexports::wayland_server::protocol::wl_keyboard::KeymapFormat;
+use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
 };
@@ -49,7 +50,11 @@ impl VirtualKeyboardId {
 }
 
 /// What the compositor does with the virtual keyboards clients create.
-pub(crate) trait VirtualKeyboardHandler: super::UserSeat {
+pub(crate) trait VirtualKeyboardHandler {
+    /// Whether the keys of a virtual keyboard `client` creates on `seat` are typed; without,
+    /// it does nothing.
+    fn virtual_keyboard_acts(&self, seat: &WlSeat, client: &Client) -> bool;
+
     /// `client` created virtual keyboard `id` on the seat.
     fn new_virtual_keyboard(&mut self, id: VirtualKeyboardId, client: &Client);
 
@@ -143,7 +148,7 @@ where
     ) {
         match request {
             zwp_virtual_keyboard_manager_v1::Request::CreateVirtualKeyboard { id, seat } => {
-                let active = state.user_seat(&seat);
+                let active = state.virtual_keyboard_acts(&seat, client);
                 let key = VirtualKeyboardId(self.next.fetch_add(1, Ordering::Relaxed));
                 data_init.init(
                     id,

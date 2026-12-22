@@ -5,12 +5,14 @@
 //! frame without them encodes their place, and written in the target's encoding on a PQ
 //! output.
 
-use koke_geom::{Framebuffer, Homography, Rect};
+use koke_geom::{Framebuffer, Homography, Rect, Size, Transform};
 use koke_gpu::testing::{GbmUsage, GpuTestEnv, TestBuffer};
 use koke_gpu::{Fourcc, Modifier};
-use koke_render::ops::{CornerRadii, DrawOp, Premultiplied, RoundedRect, SdfShape};
+use koke_render::ops::{CornerRadii, DrawOp, Premultiplied, RoundedRect, ScanoutOp, SdfShape};
 use koke_render::reference::Image8;
-use koke_render::{Backdrops, EncodeDamage, EncodeDest, EncodeTarget, Renderer, Texture};
+use koke_render::{
+    Backdrops, EncodeDamage, EncodeDest, EncodeTarget, Renderer, ShmFormat, Texture,
+};
 
 use super::support::{
     CLEAR_8BIT, frame_size, full, hdr10, sdr, target_image, target_image10, wait,
@@ -26,8 +28,8 @@ fn badge_at() -> Rect<i32, Framebuffer> {
 }
 
 /// The badge, opaque red in the blend space, its damage `damage`.
-fn badge(damage: Vec<Rect<i32, Framebuffer>>) -> DrawOp<Texture> {
-    DrawOp::Sdf {
+fn badge(damage: Vec<Rect<i32, Framebuffer>>) -> ScanoutOp<Texture> {
+    ScanoutOp::Shape {
         shape: SdfShape::Fill {
             shape: RoundedRect {
                 rect: badge_at().to_f64(),
@@ -236,7 +238,7 @@ fn overlapping_encode_rectangles_draw_the_scanout_shapes_once() {
     let scanout = import_target(&renderer, &buffer);
     let mut scene = renderer.create_scene(frame_size(W, H)).expect("a scene");
     let mut backdrops = Backdrops::new();
-    let dim = DrawOp::Sdf {
+    let dim = ScanoutOp::Shape {
         shape: SdfShape::Fill {
             shape: RoundedRect {
                 rect: full(W, H).to_f64(),
@@ -298,5 +300,207 @@ fn overlapping_encode_rectangles_draw_the_scanout_shapes_once() {
         );
     }
     drop((scanout, scene, backdrops, renderer, second));
+    env.finish();
+}
+
+/// A raster of a text: white, premultiplied; its left half opaque, its right half at α
+/// 128/255, its last row transparent.
+fn raster(renderer: &mut Renderer, w: i32, h: i32) -> Texture {
+    let pixels: Vec<u8> = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .flat_map(|(x, y)| match (x, y) {
+            (_, y) if y == h - 1 => [0; 4],
+            (x, _) if x < w / 2 => [255; 4],
+            _ => [128; 4],
+        })
+        .collect();
+    renderer
+        .texture_from_pixels(
+            ShmFormat::Abgr8888,
+            Size::new(w, h).expect("a size"),
+            w as u32 * 4,
+            &pixels,
+        )
+        .expect("the raster")
+}
+
+fn text_op(tex: Texture, at: Rect<i32, Framebuffer>, tint: Premultiplied) -> ScanoutOp<Texture> {
+    ScanoutOp::Texture {
+        tex,
+        dst: at,
+        uv_transform: Transform::Normal,
+        tint,
+        damage: vec![full(W, H)],
+    }
+}
+
+fn fill_op(at: Rect<i32, Framebuffer>, color: Premultiplied) -> ScanoutOp<Texture> {
+    ScanoutOp::Shape {
+        shape: SdfShape::Fill {
+            shape: RoundedRect {
+                rect: at.to_f64(),
+                radii: CornerRadii::uniform(0.0),
+            },
+            color,
+        },
+        map: Homography::identity(),
+        clip: None,
+        damage: vec![full(W, H)],
+    }
+}
+
+/// L3: a white raster times a tint shows the pixels that shapes of that color show, opaque
+/// and at a part of its alpha, on an SDR and on a PQ target; its transparent texels leave the
+/// scene. Uploaded in the same submission.
+#[test]
+fn a_tinted_raster_shows_the_color_of_a_shape() {
+    let env = GpuTestEnv::new("a_tinted_raster_shows_the_color_of_a_shape");
+    let second = env.second_device();
+    let mut renderer = Renderer::new(env.device()).expect("a renderer");
+    let mut scene = renderer.create_scene(frame_size(W, H)).expect("a scene");
+    let mut backdrops = Backdrops::new();
+    let tint = Premultiplied([0.17, 0.83, 0.75, 1.0]);
+    let part = Premultiplied(tint.0.map(|v| v * 128.0 / 255.0));
+    let (text, shape) = (rect(4, 4, 20, 13), rect(4, 24, 20, 32));
+    for (format, plan) in [(Fourcc::XRGB8888, sdr()), (Fourcc::XRGB2101010, hdr10())] {
+        let buffer = allocate(&env, format);
+        let scanout = import_target(&renderer, &buffer);
+        let tex = raster(&mut renderer, 16, 9);
+        let mut frame = renderer.frame(&mut scene, &mut backdrops, &scanout);
+        // One color under both: the parts blend with the same codes.
+        frame.record(DrawOp::Clear {
+            color: CLEAR_8BIT,
+            at: vec![full(W, H)],
+        });
+        frame.draw_on_scanout(text_op(tex, text, tint));
+        frame.draw_on_scanout(fill_op(rect(4, 24, 12, 32), tint));
+        frame.draw_on_scanout(fill_op(rect(12, 24, 20, 32), part));
+        wait(&frame.finish(EncodeDamage::Full, &plan).expect("the frame"));
+        let ten = (format == Fourcc::XRGB2101010).then(|| target_image10(&second, &buffer));
+        let eight = ten.is_none().then(|| target_image(&second, &buffer));
+        let at = |x: i32, y: i32| -> [i32; 3] {
+            match (&ten, &eight) {
+                (Some(img), _) => {
+                    let [r, g, b, _] = img.rgba(x as u32, y as u32).map(i32::from);
+                    [r, g, b]
+                }
+                (_, Some(img)) => bgr(img, x, y).map(i32::from),
+                _ => unreachable!(),
+            }
+        };
+        for y in 0..8 {
+            for x in 0..16 {
+                let a = at(text.left() + x, text.top() + y);
+                let b = at(shape.left() + x, shape.top() + y);
+                assert!(
+                    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1),
+                    "{format:?} ({x}, {y}): {a:?}, the shape {b:?}"
+                );
+            }
+        }
+        assert_ne!(at(5, 5), at(40, 5), "{format:?}: the raster shows");
+        assert_eq!(at(5, 12), at(40, 5), "{format:?}: a transparent texel");
+        drop(scanout);
+    }
+    drop((scene, backdrops, renderer, second));
+    env.finish();
+}
+
+/// L3: a raster is shown texel for pixel, turned with the output, over a shape and under the
+/// next; a riding capture has none of it; and a frame that encodes elsewhere, or by
+/// overlapping rectangles, blends no pixel of it twice.
+#[test]
+fn a_scanout_raster_turns_and_blends_once_and_no_capture_has_it() {
+    let env = GpuTestEnv::new("a_scanout_raster_turns_and_blends_once_and_no_capture_has_it");
+    let second = env.second_device();
+    let mut renderer = Renderer::new(env.device()).expect("a renderer");
+    let buffer = allocate(&env, Fourcc::XRGB8888);
+    let scanout = import_target(&renderer, &buffer);
+    let image = renderer
+        .create_capture_image(frame_size(W, H), Fourcc::XRGB8888)
+        .expect("a capture image");
+    let mut scene = renderer.create_scene(frame_size(W, H)).expect("a scene");
+    let mut backdrops = Backdrops::new();
+    let tex = raster(&mut renderer, 16, 9);
+    let half = Premultiplied([0.5; 4]);
+    let black = Premultiplied([0.0, 0.0, 0.0, 1.0]);
+    let ops = || {
+        [
+            fill_op(rect(4, 4, 20, 13), black),
+            text_op(tex.clone(), rect(4, 4, 20, 13), half),
+            fill_op(rect(4, 4, 6, 6), black),
+            // Half a turn: the opaque half on the right, the transparent row on top.
+            ScanoutOp::Texture {
+                tex: tex.clone(),
+                dst: rect(4, 20, 20, 29),
+                uv_transform: Transform::_180,
+                tint: Premultiplied([1.0; 4]),
+                damage: vec![full(W, H)],
+            },
+        ]
+    };
+    let mut frame = renderer.frame(&mut scene, &mut backdrops, &scanout);
+    for op in scene_ops() {
+        frame.record(op);
+    }
+    ops().into_iter().for_each(|op| frame.draw_on_scanout(op));
+    let captures = [EncodeTarget {
+        dest: EncodeDest::Image(&image),
+        damage: EncodeDamage::Full,
+        color: sdr(),
+        cursor: None,
+        readback: Some(full(W, H)),
+    }];
+    let encoded = frame
+        .finish_with(EncodeDamage::Full, &sdr(), &captures)
+        .expect("the frame");
+    wait(&encoded.fence);
+    let readback = encoded.readbacks[0].as_ref().expect("the readback");
+    let captured = Image8 {
+        width: W as u32,
+        height: H as u32,
+        stride: readback.stride(),
+        format: Fourcc::XRGB8888,
+        bytes: readback.bytes().expect("completed").to_vec(),
+    };
+    let shown = target_image(&second, &buffer);
+    let clear = bgr(&shown, 1, 1);
+    for y in 0..H {
+        for x in 0..29 {
+            assert_eq!(bgr(&captured, x, y), clear, "the capture at ({x}, {y})");
+        }
+    }
+    let close = |got: [u8; 3], want: u8, what: &str| {
+        assert!(got.iter().all(|v| v.abs_diff(want) <= 1), "{what}: {got:?}");
+    };
+    close(bgr(&shown, 4, 4), 0, "the shape in front");
+    close(bgr(&shown, 11, 8), 128, "the opaque half at half the tint");
+    close(bgr(&shown, 12, 8), 64, "the other half");
+    close(bgr(&shown, 8, 12), 0, "the shape behind");
+    assert_eq!(bgr(&shown, 19, 20), clear, "turned: the transparent row");
+    close(bgr(&shown, 12, 21), 255, "turned: the opaque half");
+    assert_ne!(bgr(&shown, 11, 21), [255; 3], "turned: the other half");
+    drop(encoded);
+    drop(captures);
+
+    for rects in [
+        vec![rect(0, 40, 8, 48)],
+        vec![rect(0, 0, 14, 30), rect(8, 2, 24, 30)],
+    ] {
+        let mut frame = renderer.frame(&mut scene, &mut backdrops, &scanout);
+        ops().into_iter().for_each(|op| frame.draw_on_scanout(op));
+        wait(
+            &frame
+                .finish(EncodeDamage::Partial(rects.clone()), &sdr())
+                .expect("the partial frame"),
+        );
+        let again = target_image(&second, &buffer);
+        for y in 0..H {
+            for x in 0..W {
+                assert_eq!(bgr(&again, x, y), bgr(&shown, x, y), "{rects:?} ({x}, {y})");
+            }
+        }
+    }
+    drop((tex, image, scanout, scene, backdrops, renderer, second));
     env.finish();
 }

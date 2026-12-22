@@ -45,6 +45,7 @@ pub(crate) struct EffectDrags {
 /// kokeWM's grab of the pointer for an effect's drag.
 struct EffectGrab {
     start: GrabStartData<State>,
+    delta: Option<Point<f64, GlobalLogical>>,
 }
 
 impl State {
@@ -81,6 +82,7 @@ impl State {
     fn grab_pointer(&mut self, button: u32) {
         let pointer = self.seat.pointer.clone();
         let grab = EffectGrab {
+            delta: None,
             start: GrabStartData {
                 focus: None,
                 button,
@@ -102,12 +104,16 @@ impl State {
     }
 
     /// The pointer went to `at` while the effect's grab lasts (inside the pointer).
-    fn effect_drag_to(&mut self, at: Point<f64, GlobalLogical>) {
+    fn effect_drag_to(
+        &mut self,
+        at: Point<f64, GlobalLogical>,
+        delta: Option<Point<f64, GlobalLogical>>,
+    ) {
         let Some(mut drag) = self.effect_drags.going else {
             return;
         };
         let goes_on = match &mut drag {
-            EffectDrag::Turn(turn) => self.turn_to(turn, at),
+            EffectDrag::Turn(turn) => self.turn_to(turn, at, delta),
             EffectDrag::Stroke(stroke) => self.stroke_to(stroke, at),
         };
         self.effect_drags.going = goes_on.then_some(drag);
@@ -126,7 +132,10 @@ impl PointerGrab<State> for EffectGrab {
         event: &MotionEvent,
     ) {
         handle.motion(data, None, event);
-        data.effect_drag_to(global_point_f64_from_smithay(event.location));
+        data.effect_drag_to(
+            global_point_f64_from_smithay(event.location),
+            self.delta.take(),
+        );
     }
 
     fn relative_motion(
@@ -139,6 +148,8 @@ impl PointerGrab<State> for EffectGrab {
         )>,
         event: &RelativeMotionEvent,
     ) {
+        // A device motion precedes its desktop-clamped position within the same frame.
+        self.delta = Some(global_point_f64_from_smithay(event.delta));
         handle.relative_motion(data, None, event);
     }
 
@@ -162,6 +173,7 @@ impl PointerGrab<State> for EffectGrab {
     }
 
     fn frame(&mut self, data: &mut State, handle: &mut PointerInnerHandle<'_, State>) {
+        self.delta = None;
         handle.frame(data);
     }
 

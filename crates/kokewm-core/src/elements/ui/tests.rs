@@ -659,7 +659,7 @@ fn an_opaque_square_fill_is_opaque_where_it_lies() {
     }
 
     let pieces = pieces_of(&opaque, &mut UiOps::per_frame());
-    let map = koke_geom::Affine2::translation(3.0, 0.0);
+    let map = koke_geom::Affine2::translation(3.0, 0.0).homography();
     let under = UiUnder {
         map: &map,
         alpha: 1.0,
@@ -768,7 +768,7 @@ fn pieces_moved_as_far_as_the_coordinates_go_are_moved_without_overflow() {
 fn under_an_effect_the_pieces_move_and_fade_with_their_window() {
     let pieces = pieces_of(&Parts::default(), &mut UiOps::per_frame());
     let plain = ui_elements::<RecordingRenderer>(&pieces, None);
-    let map = koke_geom::Affine2::translation(10.0, 5.0);
+    let map = koke_geom::Affine2::translation(10.0, 5.0).homography();
     let under = UiUnder {
         map: &map,
         alpha: 0.5,
@@ -801,6 +801,45 @@ fn under_an_effect_the_pieces_move_and_fade_with_their_window() {
                 assert_eq!(m.effect().tint, p.effect().tint.map(|c| c * 0.5));
             }
             (p, m) => panic!("the same kinds: {p:?} {m:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_tilt_projects_the_decoration_and_shadow_after_their_own_maps() {
+    let pieces = pieces_of(
+        &Parts {
+            rotation: 0.2,
+            ..Parts::default()
+        },
+        &mut UiOps::per_frame(),
+    );
+    assert!(pieces.iter().any(UiPiece::is_shadow));
+    for yaw in [0.4, std::f64::consts::FRAC_PI_2, 2.4] {
+        let map = koke_geom::Projective::rotation_y(yaw)
+            .then(&koke_geom::Projective::perspective(800.0))
+            .plane();
+        let under = UiUnder {
+            map: &map,
+            alpha: 1.0,
+            effects: EffectNamespace::default(),
+        };
+        let drawn = ui_elements::<RecordingRenderer>(&pieces, Some(under));
+        if yaw == std::f64::consts::FRAC_PI_2 {
+            assert!(drawn.is_empty(), "edge-on: {drawn:?}");
+            continue;
+        }
+        assert_eq!(pieces.len(), drawn.len());
+        for (piece, element) in pieces.iter().zip(&drawn) {
+            match (piece, element) {
+                (UiPiece::Shape { map: own, .. }, UiElement::Shape(shape)) => {
+                    assert_eq!(shape.place().map, own.homography().then(&map));
+                }
+                (UiPiece::Plane { effect, .. }, UiElement::Plane(plane)) => {
+                    assert_eq!(plane.effect().transform, effect.transform.then(&map));
+                }
+                _ => panic!("unexpected projected piece: {element:?}"),
+            }
         }
     }
 }

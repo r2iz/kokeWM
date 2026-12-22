@@ -27,6 +27,7 @@ use koke_resource::census::Tracked;
 use koke_time::Clock;
 use smithay::input::keyboard::{Keycode, Keysym};
 use smithay::reexports::wayland_server::Client;
+use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 
 use super::super::State;
 use super::super::census_keys::IME_VIRTUAL_KEYBOARDS;
@@ -132,6 +133,10 @@ impl State {
 }
 
 impl VirtualKeyboardHandler for State {
+    fn virtual_keyboard_acts(&self, seat: &WlSeat, client: &Client) -> bool {
+        self.takes_virtual_devices(seat, client)
+    }
+
     fn new_virtual_keyboard(&mut self, id: VirtualKeyboardId, client: &Client) {
         let keyboard = LiveKeyboard {
             input_method: ClientCaps::of(client).contains(ClientCaps::INPUT_METHOD),

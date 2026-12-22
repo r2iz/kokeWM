@@ -81,6 +81,8 @@ struct Pipelines {
     /// ([`FrameRecorder::draw_on_scanout`](crate::FrameRecorder::draw_on_scanout)), in the
     /// order of [`EncodeFormat::ALL`].
     scanout_sdf: [Pipeline; 4],
+    /// As `scanout_sdf`, the pipeline of the frame's scanout textures.
+    scanout_texture: [Pipeline; 4],
 }
 
 impl Renderer {
@@ -132,6 +134,11 @@ impl Renderer {
             scanout_sdf: {
                 let [a, b, c, d] =
                     EncodeFormat::ALL.map(|f| create(PipelineKind::Sdf, f.image_format()));
+                [a?, b?, c?, d?]
+            },
+            scanout_texture: {
+                let [a, b, c, d] = EncodeFormat::ALL
+                    .map(|f| create(PipelineKind::ScanoutTexture, f.image_format()));
                 [a?, b?, c?, d?]
             },
             blended: BlendBase::ALL
@@ -913,6 +920,11 @@ impl Pipelines {
                     &p.scanout_sdf[i.expect("every encode format")]
                 }
             },
+            PipelineKind::ScanoutTexture => {
+                let format = encode.expect("a scanout texture draws on a target");
+                let i = EncodeFormat::ALL.iter().position(|&f| f == format);
+                &p.scanout_texture[i.expect("every encode format")]
+            }
             PipelineKind::Mesh => &p.mesh,
             PipelineKind::TextureColorReplace => &p.texture_color_replace,
             PipelineKind::TextureColorOver => &p.texture_color_over,

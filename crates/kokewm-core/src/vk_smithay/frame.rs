@@ -15,7 +15,7 @@ use koke_render::{BackdropKey, FrameRecorder};
 use koke_resource::census::Census;
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::{Color32F, ContextId, Frame};
-use smithay::utils::{Buffer, Physical, Rectangle, Size, Transform};
+use smithay::utils::{Buffer, Physical, Point, Rectangle, Size, Transform};
 
 use super::coverage::SceneFrame;
 use super::error::VkSmithayError;
@@ -656,11 +656,12 @@ impl EffectOps for &mut VkFrame<'_, '_> {
     }
 }
 
-/// What only the scanout shows: recorded into the frame's scanout shapes (koke-render's
+/// What only the scanout shows: recorded into the frame's scanout operations (koke-render's
 /// `FrameRecorder::draw_on_scanout`), drawn on the output's buffer after its encode, not
 /// into the scene nor its repair.
 impl ScanoutOps for &mut VkFrame<'_, '_> {
     type Error = VkSmithayError;
+    type Texture = VkTexture;
 
     fn draw_on_scanout(
         &mut self,
@@ -668,7 +669,25 @@ impl ScanoutOps for &mut VkFrame<'_, '_> {
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), VkSmithayError> {
-        for op in self.space.sdf(shape, &ShapePlace::identity(), dst, damage) {
+        if let Some(op) = self.space.shape_on_scanout(shape, dst, damage) {
+            self.recorder.draw_on_scanout(op);
+        }
+        Ok(())
+    }
+
+    /// A texture of another renderer is `StaleTexture` and draws nothing.
+    fn draw_texture_on_scanout(
+        &mut self,
+        texture: &VkTexture,
+        at: Point<i32, Physical>,
+        tint: Color32F,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), VkSmithayError> {
+        let tex = self.textures.resolve(texture)?.clone();
+        let size = texture.info().size;
+        let place = Rectangle::new(at, (size.w, size.h).into());
+        if let Some(op) = (self.space).texture_on_scanout(tex, place, tint, dst, damage) {
             self.recorder.draw_on_scanout(op);
         }
         Ok(())

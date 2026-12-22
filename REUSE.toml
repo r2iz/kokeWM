@@ -24,6 +24,9 @@ version = 1
 # Translate's).
 [[annotations]]
 path = [
+  "crates/kokewm-core/panel/Koke.AgentPanel/packages.lock.json",
+  "crates/kokewm-core/panel/Koke.AgentPanel.Generator/packages.lock.json",
+  "crates/kokewm-core/panel/Koke.AgentPanel.Tests/packages.lock.json",
   "data/schemas/config.schema.json",
   "data/schemas/outputs.schema.json",
   "global.json",

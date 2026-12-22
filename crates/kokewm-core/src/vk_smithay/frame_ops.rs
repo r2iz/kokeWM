@@ -25,8 +25,8 @@ use koke_geom::{
 };
 use koke_render::ops::{
     BackdropEffect as RenderEffect, CornerRadii, CrossfadeDraw, DrawOp, Filter, MeshDraw,
-    PlaneDraw, PlanePlace, Premultiplied, RoundedRect, Sampling, SdfShape as RenderShape,
-    TextureColor, TextureDraw,
+    PlaneDraw, PlanePlace, Premultiplied, RoundedRect, Sampling, ScanoutOp,
+    SdfShape as RenderShape, TextureColor, TextureDraw,
 };
 use smithay::backend::allocator::Fourcc as DrmFourcc;
 use smithay::backend::renderer::{Color32F, TextureFilter};
@@ -826,6 +826,54 @@ impl FrameSpace {
         }
     }
 
+    /// `ScanoutOps::draw_on_scanout`: as [`FrameSpace::sdf`], where the shape lies.
+    pub(crate) fn shape_on_scanout<T>(
+        &self,
+        shape: &SdfShape,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Option<ScanoutOp<T>> {
+        let ops = self.sdf::<()>(shape, &ShapePlace::identity(), dst, damage);
+        debug_assert!(ops.len() <= 1, "a shape is one operation");
+        ops.into_iter().find_map(|op| match op {
+            DrawOp::Sdf {
+                shape,
+                map,
+                clip,
+                damage,
+            } => Some(ScanoutOp::Shape {
+                shape,
+                map,
+                clip,
+                damage,
+            }),
+            _ => None,
+        })
+    }
+
+    /// `ScanoutOps::draw_texture_on_scanout`: `tex` upright on the output at `place` (its
+    /// size), within the damage of the element at `dst`.
+    pub(crate) fn texture_on_scanout<T>(
+        &self,
+        tex: T,
+        place: Rectangle<i32, Physical>,
+        tint: Color32F,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Option<ScanoutOp<T>> {
+        let damage = self.damage_on_dst(dst, damage);
+        if damage.is_empty() {
+            return None;
+        }
+        Some(ScanoutOp::Texture {
+            tex,
+            dst: self.onto_framebuffer(rect_from_smithay(place).ok()?)?,
+            uv_transform: uv_transform(self.output_transform(), Transform::Normal),
+            tint: Premultiplied(tint.components()),
+            damage,
+        })
+    }
+
     /// Damage relative to `dst`, made absolute and clipped to `dst` and the output, on the
     /// framebuffer; empty if `dst` cannot be represented.
     fn damage_on_dst(
@@ -1065,6 +1113,57 @@ mod tests {
     ];
 
     const RED: Color32F = Color32F::new(0.5, 0.0, 0.0, 0.5);
+
+    /// A panel's text keeps upright and texel for pixel on an output of each of the eight
+    /// transforms: a texel of its corner goes where the output shows that corner.
+    #[test]
+    fn a_scanout_texture_lands_where_the_output_shows_it() {
+        let place = Rectangle::<i32, Physical>::new((10, 5).into(), (20, 8).into());
+        let panel = Rectangle::<i32, Physical>::new((4, 2).into(), (40, 30).into());
+        let whole = [Rectangle::from_size(panel.size)];
+        for t in TRANSFORMS {
+            let s = space(t);
+            let Some(ScanoutOp::Texture {
+                dst,
+                uv_transform,
+                damage,
+                tint,
+                ..
+            }) = s.texture_on_scanout(7u32, place, RED, panel, &whole)
+            else {
+                panic!("{t:?}: a texture");
+            };
+            assert_eq!(tint.0, RED.components());
+            let expected = s.onto_framebuffer(rect_from_smithay(place).unwrap());
+            assert_eq!(Some(dst), expected, "{t:?}");
+            assert_eq!(damage, s.damage_on_dst(panel, &whole), "{t:?}");
+            let turned = matches!(
+                t,
+                Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270
+            );
+            let size = if turned { (8, 20) } else { (20, 8) };
+            assert_eq!((dst.width(), dst.height()), size, "{t:?}: texel for pixel");
+            let as_surface = texture(
+                &s,
+                7u32,
+                TextureInfo::new((20, 8).into(), None, false),
+                Rectangle::from_size((20., 8.).into()),
+                place,
+                &[Rectangle::from_size(place.size)],
+                &[],
+                Transform::Normal,
+                1.,
+                TextureFilter::Nearest,
+                TextureColor::BLEND_SPACE,
+            );
+            let [DrawOp::Texture { draw, .. }] = &as_surface[..] else {
+                panic!("{as_surface:?}");
+            };
+            assert_eq!((draw.dst, draw.uv_transform), (dst, uv_transform), "{t:?}");
+            let none: Option<ScanoutOp<u32>> = s.texture_on_scanout(7, place, RED, panel, &[]);
+            assert!(none.is_none());
+        }
+    }
 
     /// m4-plan E3, E5: a mesh is drawn on the framebuffer where the output shows it, under
     /// each of the eight transforms: its surface's points are the output's map of the
@@ -2650,7 +2749,7 @@ mod tests {
     }
 
     #[test]
-    fn a_plane_that_shows_its_back_or_does_not_project_draws_nothing() {
+    fn a_plane_draws_on_both_sides_but_must_project() {
         use koke_geom::{Affine2, Homography};
         let s = space(Transform::Normal);
         let whole = Rectangle::from_size((100, 60).into());
@@ -2670,7 +2769,13 @@ mod tests {
             .about(koke_geom::Point::new(30.0, 25.0))
             .homography();
         let behind = Homography::from_rows([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-0.05, 0.0, 1.0]]);
-        for transform in [mirrored, behind] {
+        let back = effect(mirrored);
+        assert_eq!(back.reach(), Some(phys(9, 9, 42, 32)));
+        assert!(
+            !s.plane(source(), &back, whole, &[whole], TextureFilters::default())
+                .is_empty()
+        );
+        for transform in [Affine2::scaling(0.0, 1.0).homography(), behind] {
             let e = effect(transform);
             assert_eq!(e.reach(), None);
             let ops = s.plane(source(), &e, whole, &[whole], TextureFilters::default());

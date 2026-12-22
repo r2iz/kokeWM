@@ -345,14 +345,26 @@ pub(crate) fn loop_wake<D: 'static>(
 /// for the locale of `LC_ALL`, `LC_CTYPE` or `LANG`; in this crate's tests the bundled test
 /// fonts only.
 pub(crate) fn session_fonts(families: Families, dir: Option<&Path>) -> FontLibrary {
-    let locale = session_locale(|name| std::env::var(name).ok());
+    session_fonts_in(
+        &session_locale(|name| std::env::var(name).ok()),
+        families,
+        dir,
+    )
+}
+
+/// [`session_fonts`] for `locale` in place of the environment's.
+pub(crate) fn session_fonts_in(
+    locale: &str,
+    families: Families,
+    dir: Option<&Path>,
+) -> FontLibrary {
     let library = match dir {
-        Some(dir) => FontLibrary::from_dirs([dir.to_path_buf()], &locale),
+        Some(dir) => FontLibrary::from_dirs([dir.to_path_buf()], locale),
         None if cfg!(test) => {
             let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../koke-text/tests/fonts");
-            FontLibrary::from_dirs([bundled], &locale)
+            FontLibrary::from_dirs([bundled], locale)
         }
-        None => FontLibrary::system(&locale),
+        None => FontLibrary::system(locale),
     };
     library.with_families(families)
 }
@@ -361,7 +373,7 @@ pub(crate) fn session_fonts(families: Families, dir: Option<&Path>) -> FontLibra
 /// environment's `var`: the character classification's, as fontconfig takes it (the first
 /// set of `LC_ALL`, `LC_CTYPE` and `LANG`; not the messages' `LC_MESSAGES`), else
 /// `en_US.UTF-8`.
-fn session_locale(var: impl Fn(&str) -> Option<String>) -> String {
+pub(crate) fn session_locale(var: impl Fn(&str) -> Option<String>) -> String {
     ["LC_ALL", "LC_CTYPE", "LANG"]
         .into_iter()
         .filter_map(var)

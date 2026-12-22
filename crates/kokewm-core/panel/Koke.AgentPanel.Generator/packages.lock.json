@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net11.0": {
+      "koke.agentpanel": {
+        "type": "Project",
+        "dependencies": {
+          "Koke.Policy.Sdk": "[1.0.0, )"
+        }
+      },
+      "koke.policy.sdk": {
+        "type": "Project"
+      }
+    }
+  }
+}

@@ -62,23 +62,25 @@ public sealed class ScreenGrant : AgentGrant
         {
             var reply = await _connection.SendAsync(request, ct).ConfigureAwait(false);
             last = reply;
-            return await reply.WaitAsync(ct).ConfigureAwait(false);
+            return await OutcomeAsync(reply.WaitAsync(ct), ct).ConfigureAwait(false);
         }
     }
 
     /// <summary>Waits until the target may have changed since a revision
     /// (<see cref="Observation.Revision"/>, <see cref="WaitResult.Revision"/>).</summary>
     public Task<WaitResult> WaitForChangeAsync(ulong since, TimeSpan timeout, CancellationToken ct = default) =>
-        _waits.WaitAsync(
-            () =>
-            {
-                var request = Request("wait");
-                request["for"] = "change";
-                request["since"] = since;
-                return request;
-            },
-            timeout,
-            AgentWaits.Turn,
+        OutcomeAsync(
+            _waits.WaitAsync(
+                () =>
+                {
+                    var request = Request("wait");
+                    request["for"] = "change";
+                    request["since"] = since;
+                    return request;
+                },
+                timeout,
+                AgentWaits.Turn,
+                ct),
             ct);
 
     /// <summary>Waits until the target has not changed for <paramref name="quiet"/> (200 ms to 5 s).
@@ -90,16 +92,18 @@ public sealed class ScreenGrant : AgentGrant
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(quiet, TimeSpan.FromMilliseconds(200));
         ArgumentOutOfRangeException.ThrowIfGreaterThan(quiet, TimeSpan.FromSeconds(5));
-        return await _waits.WaitAsync(
-            () =>
-            {
-                var request = Request("wait");
-                request["for"] = "quiet";
-                request["quiet_ms"] = (int)quiet.TotalMilliseconds;
-                return request;
-            },
-            timeout ?? TimeSpan.FromSeconds(10),
-            quiet + AgentWaits.Turn,
+        return await OutcomeAsync(
+            _waits.WaitAsync(
+                () =>
+                {
+                    var request = Request("wait");
+                    request["for"] = "quiet";
+                    request["quiet_ms"] = (int)quiet.TotalMilliseconds;
+                    return request;
+                },
+                timeout ?? TimeSpan.FromSeconds(10),
+                quiet + AgentWaits.Turn,
+                ct),
             ct).ConfigureAwait(false);
     }
 }

@@ -38,7 +38,7 @@ pub(crate) trait EffectRenderer: ColorRenderer {
     /// The effect, cursor and scanout operations of one in-progress frame.
     type Ops<'a, 'f, 'b>: EffectOps<Error = Self::Error, Backdrop = Self::Backdrop, Texture = Self::TextureId>
         + CursorOps<Error = Self::Error>
-        + ScanoutOps<Error = Self::Error>
+        + ScanoutOps<Error = Self::Error, Texture = Self::TextureId>
     where
         Self: 'f,
         'b: 'f,
@@ -179,10 +179,6 @@ pub enum Unprojected {
     /// plane is seen edge-on.
     #[error("the plane does not project: {0}")]
     Projection(ProjectionError),
-    /// The plane shows its back (its corners turn the other way round): back faces are
-    /// dropped (m4-plan 3 の 12).
-    #[error("the plane shows its back")]
-    BackFace,
     /// The plane's rectangle is empty.
     #[error("the plane is empty")]
     Empty,
@@ -206,9 +202,7 @@ impl PlaneEffect {
             .transform
             .project(self.area.rect)
             .map_err(Unprojected::Projection)?;
-        if !quad.faces_front() {
-            return Err(Unprojected::BackFace);
-        }
+        // Window planes are two-sided. Cube and overview cull their own back faces.
         Ok(quad.bounds())
     }
 

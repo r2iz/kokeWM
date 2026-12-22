@@ -46,9 +46,10 @@ internal sealed class FakeKokewm : IAsyncDisposable
         _writer = new StreamWriter(stream) { AutoFlush = true, NewLine = "\n" };
     }
 
-    public async Task HelloAsync(string environment = "host")
+    public async Task HelloAsync(string environment = "host", string? name = null)
     {
         var hello = await ExpectAsync("hello");
+        Assert.Equal(name, hello.TryGetProperty("name", out var told) ? told.GetString() : null);
         Assert.Equal(2, hello.GetProperty("version").GetInt32());
         await ReplyAsync(hello, $$"""
             "version":2,"peer":5,"environment":"{{environment}}","max_request":16384,"max_reply":65536,"capabilities":["observe","wait","compound_input"]
@@ -97,8 +98,17 @@ internal sealed class FakeKokewm : IAsyncDisposable
     public static string Status(ulong revision, params string[] grants) =>
         $"\"revision\":{revision},\"grants\":[{string.Join(",", grants)}]";
 
-    public static string Grant(ulong grant, string access, string state, ulong? epoch = null) =>
-        $$"""{"grant":{{grant}},"access":"{{access}}","state":"{{state}}","epoch":{{epoch?.ToString() ?? "null"}},"target":{"window":"00000001.1"},"expires_ms":287000}""";
+    /// <summary>A status with the grant that ended for this reason.</summary>
+    public static string Ended(ulong revision, ulong grant, string reason, params string[] grants) =>
+        $$"""{{Status(revision, grants)}},"ended":[{"grant":3,"reason":"expired"},{"grant":{{grant}},"reason":"{{reason}}"}]""";
+
+    /// <param name="grant">Its number.</param>
+    /// <param name="access">What it allows.</param>
+    /// <param name="state">Where it stands.</param>
+    /// <param name="epoch">What authorizes requests, once it is active.</param>
+    /// <param name="more">More fields, each after a comma.</param>
+    public static string Grant(ulong grant, string access, string state, ulong? epoch = null, string more = "") =>
+        $$"""{"grant":{{grant}},"access":"{{access}}","state":"{{state}}","epoch":{{epoch?.ToString() ?? "null"}},"target":{"window":"00000001.1"},"expires_ms":287000{{more}}}""";
 
     public void Hangup() => _writer!.BaseStream.Dispose();
 
