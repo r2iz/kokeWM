@@ -129,7 +129,7 @@ fn ending_one_grant_leaves_unrelated_grants_and_requests() {
     let asked = c.request(3, window(3), INPUT, NOW).unwrap();
     c.visible.insert(A);
     c.allow_from = Some(NOW);
-    c.take(Some(a.id), "Returned", NOW);
+    c.take(Some(a.id), Ending::Returned, NOW);
     assert!(c.lease(1, a.epoch, AccessKind::Input).is_err());
     assert!(c.lease(2, b.epoch, AccessKind::Input).is_ok());
     assert_eq!(c.pending.as_ref().unwrap().0.id, asked.id);
@@ -137,7 +137,7 @@ fn ending_one_grant_leaves_unrelated_grants_and_requests() {
         c.allow_from.is_none() && c.visible.is_empty(),
         "confirm anew"
     );
-    c.take(None, "Returned", NOW);
+    c.take(None, Ending::Returned, NOW);
     assert!(c.active.is_empty() && c.pending.is_none() && c.queue.is_empty());
 }
 
@@ -149,7 +149,7 @@ fn only_the_owner_sees_its_revision_move() {
     assert!(c.peers[&1].revision > before.0);
     assert_eq!(c.peers[&2].revision, before.1);
     let held = c.peers[&1].revision;
-    c.take(Some(grant.id), "Returned", NOW);
+    c.take(Some(grant.id), Ending::Returned, NOW);
     assert!(c.peers[&1].revision > held);
 }
 
@@ -187,7 +187,7 @@ fn no_sequence_gives_a_window_two_controllers() {
                 _ => {
                     let id = c.active.keys().next().copied();
                     if id.is_some() {
-                        c.take(id, "Returned", NOW);
+                        c.take(id, Ending::Returned, NOW);
                     }
                 }
             }

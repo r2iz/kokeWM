@@ -11,7 +11,9 @@ if (args is not ([_] or [_, "--session", _]))
 
 const string Picture = "window.png";
 var target = AgentTarget.Window(args[0]);
-await using var agent = await KokeAgent.ConnectAsync(args.Length == 3 ? AgentEndpoint.Session(args[2]) : AgentEndpoint.Host());
+// name は、許可を求める画面に出る。自分の名前に置き換える。
+await using var agent = await KokeAgent.ConnectAsync(
+    args.Length == 3 ? AgentEndpoint.Session(args[2]) : AgentEndpoint.Host(), name: "window-task");
 Console.WriteLine($"connection {agent.PeerId}: waiting for the user to allow screen access");
 await using var screen = await agent.RequestScreenAsync(target);
 InputGrant? input = null;

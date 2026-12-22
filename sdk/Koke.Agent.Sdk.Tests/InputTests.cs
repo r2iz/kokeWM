@@ -43,6 +43,8 @@ public sealed class InputTests
             """ "op":"click","x":420,"y":180,"observation":"o-6f","require_revision":true,"button":273,"count":2 """);
         await SentAsync(kokewm, input.ScrollAsync(0, 15), """ "op":"scroll","x":0,"y":15 """);
         await SentAsync(kokewm, input.ScrollAtAsync(seen, 0, 15), """ "op":"scroll_at","x":420,"y":180,"observation":"o-6f","dx":0,"dy":15 """);
+        await SentAsync(kokewm, input.ScrollNotchesAsync(0, -3), """ "op":"scroll","x":0,"y":-3,"unit":"notch" """);
+        await SentAsync(kokewm, input.ScrollNotchesAtAsync(seen, 1, 2), """ "op":"scroll_at","x":420,"y":180,"observation":"o-6f","dx":1,"dy":2,"unit":"notch" """);
         await SentAsync(kokewm, input.ButtonAsync(MouseButton.Left, true), """ "op":"button","button":272,"pressed":true """);
         await SentAsync(kokewm, input.KeyAsync(Key.Enter, false), """ "op":"key","code":28,"pressed":false """);
         await SentAsync(kokewm, input.ChordAsync([Key.LeftCtrl, Key.L]), """ "op":"chord","codes":[29,38] """);
@@ -60,6 +62,39 @@ public sealed class InputTests
         await Expect.FailureAsync(AgentErrorCode.StaleObservation, clicking);
         await agent.DisposeAsync();
         Assert.Null(await kokewm.ReadAsync());
+    }
+
+    [Theory]
+    [InlineData("taken_back", GrantEndReason.TakenBack)]
+    [InlineData("brand_new", GrantEndReason.Unknown)]
+    public async Task AnActionAfterTheGrantEndedTellsWhy(string told, GrantEndReason expected)
+    {
+        var (kokewm, agent, input) = await StartAsync();
+        await using var _ = kokewm;
+        await using var __ = agent;
+        var clicking = input.ClickAsync(new LogicalPoint(1, 1));
+        await kokewm.RefuseAsync(await kokewm.ExpectAsync("click"), "inactive_grant");
+        await kokewm.ReplyAsync(await kokewm.ExpectAsync("status"), FakeKokewm.Ended(10, 12, told));
+        var e = await Expect.FailureAsync(AgentErrorCode.InactiveGrant, clicking);
+        Assert.Equal((expected, "inactive_grant"), (e.EndReason, e.ServerCode));
+        Assert.Contains(told, e.Message);
+    }
+
+    [Fact]
+    public async Task ARefusalStandsWhenNothingTellsWhyTheGrantEnded()
+    {
+        var (kokewm, agent, input) = await StartAsync();
+        await using var _ = kokewm;
+        await using var __ = agent;
+        var clicking = input.ClickAsync(new LogicalPoint(1, 1));
+        await kokewm.RefuseAsync(await kokewm.ExpectAsync("click"), "inactive_grant");
+        await kokewm.ReplyAsync(await kokewm.ExpectAsync("status"), FakeKokewm.Status(10));
+        Assert.Null((await Expect.FailureAsync(AgentErrorCode.InactiveGrant, clicking)).EndReason);
+        clicking = input.ClickAsync(new LogicalPoint(1, 1));
+        await kokewm.RefuseAsync(await kokewm.ExpectAsync("click"), "inactive_grant");
+        await kokewm.ExpectAsync("status");
+        kokewm.Hangup();
+        Assert.Null((await Expect.FailureAsync(AgentErrorCode.InactiveGrant, clicking)).EndReason);
     }
 
     [Fact]

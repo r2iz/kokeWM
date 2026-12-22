@@ -25,6 +25,41 @@ fn map(fixture: &mut Fixture, client: &mut TestClient) -> (ClientToplevel, Targe
     )
 }
 
+fn pixels(x: f64, y: f64) -> Scroll {
+    let unit = ScrollUnit::Pixel;
+    Scroll { x, y, unit }
+}
+
+/// The steps are of the desktop's pixels, whatever the client counts in.
+#[test]
+fn a_scaled_client_gets_as_many_steps_and_notches() {
+    let mut fixture = Fixture::new().unwrap();
+    let mut client = fixture.connect_with_seat_version(9).unwrap();
+    let (_, target) = map(&mut fixture, &mut client);
+    let state = fixture.state();
+    state
+        .client_compositor_state(&target.surface.client().unwrap())
+        .set_client_scale(2.);
+    let mut pointer = Pointer::default();
+    let notches = Scroll {
+        unit: ScrollUnit::Notch,
+        ..pixels(0., 2.)
+    };
+    for (by, steps, far) in [(pixels(0., -40.), 3, -80.), (notches, 2, 60.)] {
+        pointer.scroll(fixture.state(), &target, by).unwrap();
+        fixture.roundtrip(&mut client).unwrap();
+        let moved = client
+            .take_seat_events()
+            .into_iter()
+            .filter_map(|e| match e {
+                SeatEvent::Axis { value, .. } => Some(value),
+                _ => None,
+            });
+        let moved: Vec<f64> = moved.collect();
+        assert_eq!((moved.len(), moved.iter().sum()), (steps, far), "{moved:?}");
+    }
+}
+
 #[test]
 fn changes_surface_before_scrolling_and_preserves_the_user_pointer() {
     let mut fixture = Fixture::new().unwrap();
@@ -39,7 +74,7 @@ fn changes_surface_before_scrolling_and_preserves_the_user_pointer() {
         .set_client_scale(2.);
     let mut pointer = Pointer::default();
     pointer.motion(state, &first).unwrap();
-    pointer.scroll(state, &second, 0., -1.25).unwrap();
+    pointer.scroll(state, &second, pixels(0., -1.25)).unwrap();
     pointer.clear();
     assert_eq!((user.current_location(), user.current_focus()), before);
     fixture.roundtrip(&mut client).unwrap();
@@ -101,7 +136,9 @@ fn a_rebound_legacy_pointer_gets_an_enter_before_its_first_axis() {
         fixture.roundtrip(&mut client).unwrap();
     }
     client.take_seat_events();
-    pointer.scroll(fixture.state(), &target, 2., 0.).unwrap();
+    pointer
+        .scroll(fixture.state(), &target, pixels(2., 0.))
+        .unwrap();
     fixture.roundtrip(&mut client).unwrap();
     assert_eq!(
         client.seat_events(),
@@ -196,9 +233,17 @@ fn rejects_bad_input_before_enter_and_cancels_a_chord_without_releasing_it() {
     let state = fixture.state();
     assert!(pointer.button(state, &target, BTN_LEFT, false).is_err());
     assert!(pointer.button(state, &target, 0x120, true).is_err());
-    assert!(pointer.scroll(state, &target, 0., 0.).is_err());
-    assert!(pointer.scroll(state, &target, f64::NAN, 0.).is_err());
-    assert!(pointer.scroll(state, &target, 0., 4_194_304.).is_err());
+    assert!(pointer.scroll(state, &target, pixels(0., 0.)).is_err());
+    assert!(
+        pointer
+            .scroll(state, &target, pixels(f64::NAN, 0.))
+            .is_err()
+    );
+    assert!(
+        pointer
+            .scroll(state, &target, pixels(0., 4_194_304.))
+            .is_err()
+    );
     target.origin = Point::new(f64::INFINITY, 0.);
     assert!(pointer.motion(state, &target).is_err());
     assert!(pointer.held().is_none());

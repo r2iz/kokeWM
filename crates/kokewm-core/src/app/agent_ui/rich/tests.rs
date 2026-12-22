@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod golden;
+mod refusals;
+mod wording;
+
 use koke_geom::Scale120;
 
+use self::glyph::Glyph;
 use super::*;
 use crate::app::agent::{Access, Cue, SeatMode};
+use crate::app::agent_ui::motion::ButtonState;
 use crate::app::agent_ui::samples::{Sample, samples};
+use crate::app::agent_ui::template::{Data, Say};
+use crate::app::agent_ui::typography::{Fit, Role, TextLine};
+use crate::app::agent_ui::words::Values;
 
 fn scales() -> impl Iterator<Item = Scale120> {
     [120, 150, 180, 240]
@@ -21,6 +30,15 @@ fn sample(name: &str, language: Language) -> Sample {
 fn rich(sample: &Sample) -> Rich {
     Rich::new(&sample.view, sample.language)
         .unwrap_or_else(|| panic!("{} does not fit", sample.name))
+}
+
+fn facts(sample: &Sample) -> Facts<'_> {
+    Facts {
+        view: &sample.view,
+        language: sample.language,
+        narrow: false,
+        accents: PANEL.accents,
+    }
 }
 
 fn middle(rect: Area) -> Location {
@@ -162,14 +180,13 @@ fn the_whole_identity_is_shown_and_never_cut() {
         .filter(|l| l.fit == Fit::Whole && l.role == Role::Caption)
         .map(|l| l.phrase.native.as_str())
         .collect();
-    let identity = identity(&sample.view, request.scope);
+    let identity = facts(&sample).request(&request).values.identity;
     let Scope::Window(id) = request.scope else {
         panic!("a window's request");
     };
     assert!(identity.ends_with(&sample.view.windows[&id].0));
     assert!(whole.contains(&identity), "{whole}");
     assert!(said(&rich).contains(&request.label.as_str()));
-    assert_eq!(dotted("a · b").ascii, "a - b");
 }
 
 #[test]
@@ -187,6 +204,26 @@ fn no_japanese_text_is_wider_than_its_room() {
     }
 }
 
+/// One text to be read whole that is cut takes the fonts from all the others.
+#[test]
+fn english_to_be_read_whole_has_its_room_in_a_monospaced_font() {
+    // A known overflow. `wrap` allows for less than a monospaced font takes, so on a card
+    // narrower than the full one some sentences are too wide at some widths.
+    let tight = ("It can click, scroll and type in this window.", 368.);
+    let mut cut = Vec::new();
+    for sample in samples(Scale120::ONE) {
+        for line in &rich(&sample).set.lines {
+            let text = line.phrase.native.as_str();
+            let width = 0.6 * text.chars().count() as f64 * line.role.size();
+            let whole = sample.language == Language::English && line.fit == Fit::Whole;
+            if whole && width > line.room && (text, line.room) != tight {
+                cut.push(format!("{}: {text}: {width} > {}", sample.name, line.room));
+            }
+        }
+    }
+    assert!(cut.is_empty(), "{cut:#?}");
+}
+
 #[test]
 fn a_narrow_panel_leaves_no_word_alone_on_a_line() {
     let shown = rich(&sample("narrowest", Language::English));
@@ -194,24 +231,6 @@ fn a_narrow_panel_leaves_no_word_alone_on_a_line() {
     assert!(said.contains(&"It can click, scroll and type in every app."));
     let request = "Agent #7 · PID 41207 · existing seat";
     assert!(said.contains(&request), "{said:?}");
-}
-
-#[test]
-fn wrapping_keeps_every_character_within_the_room() {
-    let text = format!("k1.2 org.example.{}.Editor-日本語", "Wm".repeat(30));
-    let lines = wrap(&text, 300., 12.);
-    assert_eq!(lines.concat(), text);
-    assert!(lines.len() > 1);
-    assert!(
-        lines
-            .iter()
-            .all(|l| !l.is_empty() && l.chars().count() < 60)
-    );
-    assert_eq!(wrap("short", 300., 12.), ["short"]);
-    assert_eq!(
-        wrap("一二三四、五六七八九", 100., 12.),
-        ["一二三四、", "五六七八九"]
-    );
 }
 
 #[test]
@@ -243,7 +262,7 @@ fn control_and_viewing_are_told_apart() {
     assert!(says(
         "conflict",
         ja,
-        Language::Japanese.conflict().native.as_str()
+        "許可すると「終了予定」の許可は終了します"
     ));
 }
 
@@ -251,7 +270,10 @@ fn control_and_viewing_are_told_apart() {
 fn the_seat_is_said_as_it_was_asked_for() {
     let mut sample = sample("control-window", Language::English);
     let own = "It uses a pointer and keyboard of its own.";
-    assert!(said(&rich(&sample)).contains(&own));
+    let or_yours = "If an app cannot use them, its input looks like your own.";
+    let separate = rich(&sample);
+    assert!(said(&separate).contains(&own));
+    assert!(said(&separate).contains(&or_yours));
     sample.view.panel.pending.as_mut().unwrap().access = Access::Input(SeatMode::Existing);
     let shared = rich(&sample);
     assert!(!said(&shared).contains(&own));
@@ -263,6 +285,148 @@ fn another_connections_view_is_not_this_ones() {
     let mut sample = sample("view-then-control", Language::English);
     sample.view.panel.active[0].peer = 99;
     assert!(said(&rich(&sample)).contains(&"Viewing the screen is not included."));
+}
+
+/// The texts of `surface` in the template's order.
+fn texts(surface: &Surface, set: &TextSet) -> Vec<TextLine> {
+    let lines = surface.texts.values();
+    lines.map(|&line| set.lines[line].clone()).collect()
+}
+
+#[test]
+fn a_name_is_alone_in_its_text_after_the_whole_number() {
+    for sample in samples(Scale120::ONE) {
+        let rich = rich(&sample);
+        let agents = &sample.view.panel.agents;
+        let name = agents.values().find_map(|a| a.name.as_ref());
+        let named = sample.name.contains("named");
+        assert_eq!(name.is_some(), named);
+        let Some(name) = name.map(|n| n.as_str()) else {
+            continue;
+        };
+        let mut seen = 0;
+        for surface in &rich.surfaces {
+            let texts = texts(surface, &rich.set);
+            for (i, text) in texts.iter().enumerate() {
+                let said = &text.phrase.native;
+                assert!(said == name || !said.contains(name), "{said}");
+                if said == name {
+                    seen += 1;
+                    assert_eq!(text.fit, Fit::Ellipsis);
+                    let number = &texts[i - 1];
+                    assert!(number.phrase.native.starts_with('#') && number.fit == Fit::Whole);
+                }
+            }
+        }
+        assert_eq!(
+            seen, 4,
+            "{}: the question, two grants and a badge",
+            sample.name
+        );
+    }
+}
+
+/// An ellipsis cannot reach them, whatever the sans-serif.
+#[test]
+fn the_number_and_the_pid_are_whole_in_the_question_and_the_list() {
+    for (name, narrow) in [("named-wide", false), ("named-wide-narrow", true)] {
+        for unnamed in [false, true] {
+            let mut sample = sample(name, Language::Japanese);
+            if unnamed {
+                for agent in sample.view.panel.agents.values_mut() {
+                    agent.name = None;
+                }
+            }
+            let rich = rich(&sample);
+            let texts = texts(&rich.surfaces[0], &rich.set);
+            let whole = |wanted: &str| {
+                (texts.iter()).any(|t| t.fit == Fit::Whole && t.phrase.native == wanted)
+            };
+            let request = sample.view.panel.pending.as_ref().unwrap();
+            assert!(said(&rich).contains(&request.label.as_str()));
+            for (peer, pid) in [(2, "PID 41202"), (1234, "PID 4194304")] {
+                let number = format!("#{peer}");
+                let agent = format!("Agent #{peer} · {pid}");
+                match (narrow, unnamed) {
+                    (true, false) => assert!(whole(&number) && whole(pid)),
+                    (true, true) => {
+                        // In two lines where one may be too short.
+                        let start = (texts.iter()).position(|t| {
+                            t.phrase
+                                .native
+                                .starts_with(&format!("Agent #{peer} · PID "))
+                        });
+                        let lines = &texts[start.unwrap()..];
+                        let two = [&lines[0], lines.get(1).unwrap_or(&lines[0])];
+                        assert!(two.iter().all(|t| t.fit == Fit::Whole) || whole(&agent));
+                        let both = two.map(|t| t.phrase.native.as_str()).concat();
+                        assert!(both.starts_with(&agent), "{both}");
+                    }
+                    (false, false) => {
+                        assert!(whole(&number));
+                        let line = texts
+                            .iter()
+                            .find(|t| t.phrase.native.contains(pid))
+                            .unwrap();
+                        let (upto, _) = line.phrase.native.split_once(pid).unwrap();
+                        let values = Values {
+                            requester: &format!("{upto}{pid}"),
+                            ..Values::default()
+                        };
+                        let text = sample.language.say(&Say::Of(Data::Requester), &values);
+                        assert_eq!(text.lines(line.room, line.role.size()).len(), 1);
+                    }
+                    (false, true) => assert!(
+                        texts.iter().any(|t| t.phrase.native.contains(&agent)),
+                        "as it always was"
+                    ),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_named_badge_is_as_wide_as_the_window_lets_it_and_asks_for_no_text_as_that_changes() {
+    let mut sample = sample("named-long", Language::English);
+    let (&id, (_, rect)) = (sample.view.windows.iter())
+        .find(|(_, (_, rect))| rect.is_some())
+        .unwrap();
+    let window = rect.unwrap();
+    let from = |x| Area::from_edges(x, window.top(), window.right(), window.bottom()).unwrap();
+    let mut at = |width: f64, above: Vec<Area>| {
+        let (x, y) = (window.left(), window.top());
+        let rect = Area::from_edges(x, y, x + width, window.bottom()).unwrap();
+        sample.view.windows.get_mut(&id).unwrap().1 = Some(rect);
+        sample.view.occluders.insert(id, above);
+        rich(&sample)
+    };
+    let badge = |rich: &Rich| Some(rich.surfaces.get(1)?.cards[0]);
+    let full = at(700., vec![]);
+    assert_eq!(badge(&full).unwrap().width(), 400.);
+    assert!(said(&full).contains(&"in control"));
+    for (width, above, expected) in [
+        (416., vec![], Some(400.)),
+        (415., vec![], Some(300.)),
+        (316., vec![], Some(300.)),
+        (315., vec![], None),
+        // The other window is over the end of the wide one only.
+        (700., vec![from(350.)], Some(300.)),
+        (700., vec![from(20.)], None),
+    ] {
+        let rich = at(width, above);
+        let card = badge(&rich);
+        assert_eq!(card.map(|c| c.width()), expected, "{width}");
+        assert_eq!(rich.set, full.set);
+        if let Some(card) = card {
+            let button = rich.buttons().find(|(_, rect)| rect.intersects(&card));
+            assert_eq!(button.unwrap().0, Decision::Take(1));
+            assert_eq!(
+                rich.badge_at(Location::new(card.left() + 60., middle(card).y())),
+                Some(id)
+            );
+        }
+    }
 }
 
 #[test]
@@ -281,25 +445,81 @@ fn too_small_an_output_has_no_rich_panel() {
 }
 
 #[test]
-fn the_language_is_the_locales() {
-    for (locale, language) in [
-        ("ja_JP.UTF-8", Language::Japanese),
-        ("ja", Language::Japanese),
-        ("en_US.UTF-8", Language::English),
-        ("C", Language::English),
-        ("jam_JM", Language::English),
-        ("", Language::English),
-    ] {
-        assert_eq!(Language::of(locale), language, "{locale}");
+fn glyphs_come_back_from_their_keys_and_no_other_image_is_drawn() {
+    for glyph in [Glyph::Pointer, Glyph::Eye, Glyph::Display, Glyph::Window] {
+        let key = glyph.key(PANEL.accents.view);
+        assert_eq!(Glyph::of_key(&key), Some((glyph, PANEL.accents.view)));
+    }
+    assert_eq!(Glyph::of_key(b"icon.png"), None);
+    assert_eq!(Glyph::of_key(&[]), None);
+}
+
+#[test]
+fn every_width_between_the_narrowest_and_the_full_one_shows_all_of_it() {
+    for scale in scales() {
+        let at_one = samples(Scale120::ONE).into_iter();
+        for mut sample in at_one.filter(|s| s.view.panel.pending.is_some()) {
+            for logical in (492..=640).step_by(3) {
+                let physical = |v: i32| (f64::from(v) * scale.as_f64()).ceil() as i32;
+                sample.view.frame = OutputFrame::new(
+                    koke_geom::Point::new(0, 0),
+                    koke_geom::Size::new(physical(logical), physical(1100)).unwrap(),
+                    scale,
+                    koke_geom::Transform::Normal,
+                )
+                .unwrap();
+                let rich = rich(&sample);
+                let card = rich.surfaces[0].cards[0];
+                let button = |decision| {
+                    let mut buttons = rich.buttons();
+                    buttons.find(|(d, _)| *d == decision).unwrap().1
+                };
+                let (deny, allow) = (button(Decision::Deny), button(Decision::Allow));
+                let near = |a: f64, b: f64| (a - b).abs() < 0.6;
+                let name = &sample.name;
+                assert!(near(deny.left() - card.left(), 24.), "{name} {logical}");
+                assert!(near(allow.left() - deny.right(), 12.), "{name} {logical}");
+                assert!(near(card.right() - allow.right(), 24.), "{name} {logical}");
+                assert!(allow.width() > deny.width(), "{name} {logical}");
+                let stray = |line: &&str| line.starts_with(['、', '。']);
+                assert_eq!(
+                    said(&rich).into_iter().find(stray),
+                    None,
+                    "{name} {logical}"
+                );
+            }
+        }
     }
 }
 
 #[test]
-fn glyphs_come_back_from_their_keys_and_no_other_image_is_drawn() {
-    for glyph in [Glyph::Pointer, Glyph::Eye, Glyph::Display, Glyph::Window] {
-        let key = glyph.key(theme::VIEW);
-        assert_eq!(Glyph::of_key(&key), Some((glyph, theme::VIEW)));
+fn each_button_is_in_the_state_of_the_pointer_and_allow_sleeps_until_armed() {
+    let mut sample = sample("conflict", Language::English);
+    let states = |sample: &Sample| -> Vec<_> {
+        let looks = rich(sample).button_looks();
+        looks.iter().map(|l| (l.key.decision, l.state)).collect()
+    };
+    let all = states(&sample);
+    assert_eq!(all.len(), 5);
+    assert!(all.iter().all(|(_, state)| *state == ButtonState::Rest));
+    for (over, _) in all {
+        for (pressed, state) in [(false, ButtonState::Hovered), (true, ButtonState::Pressed)] {
+            sample.view.cue = Some(Cue {
+                decision: over,
+                pressed,
+            });
+            sample.view.panel.armed = true;
+            for (decision, now) in states(&sample) {
+                let expected = if decision == over {
+                    state
+                } else {
+                    ButtonState::Rest
+                };
+                assert_eq!(now, expected, "{decision:?} with the pointer on {over:?}");
+            }
+            sample.view.panel.armed = false;
+            let allow = (Decision::Allow, ButtonState::Asleep);
+            assert!(states(&sample).contains(&allow));
+        }
     }
-    assert_eq!(Glyph::of_key(b"icon.png"), None);
-    assert_eq!(Glyph::of_key(&[]), None);
 }

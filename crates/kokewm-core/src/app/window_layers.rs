@@ -39,6 +39,7 @@ use smithay::wayland::compositor::{TraversalAction, with_surface_tree_downward};
 
 use crate::app::color::planned_colors;
 use crate::app::color::revision::WindowColors;
+use crate::app::ui::paint::cards::CardDecorations;
 use crate::elements::color::{ColorRenderer, RootColor, SceneColor};
 use crate::elements::commit::commit_of;
 use crate::elements::declared::NodeContent;
@@ -53,6 +54,7 @@ use crate::geom_bridge::{rect_from_smithay, render_scale_to_smithay};
 use crate::vk_smithay::layer_store::{ChangeCounter, LayerRevision, LayerStore};
 use crate::vk_smithay::renderer::generation::{OffscreenImage, layer_class_bytes};
 use crate::vk_smithay::renderer::layers::LayerTarget;
+use crate::vk_smithay::texture::VkTexture;
 use crate::vk_smithay::{VkRenderer, VkSmithayError};
 
 /// What a raw layer shows: a window's surfaces (its popups and its surface tree), or a
@@ -534,20 +536,45 @@ impl WindowLayers {
     /// wallpaper). A rounded window a user's shader draws gets its client through its corners
     /// without its popups instead of its raw client ([`LayerRoot::ShadedClient`]: UB4-2). The
     /// windows of the curve go first (J-2353: the adaptation's layer is not left to the
-    /// budget). A layer that cannot be had leaves its window's surfaces to be drawn one by one
-    /// (warned of once).
+    /// budget). Cube faces use their decorated layers when possible, falling back to the
+    /// same client layers or individual surfaces they would draw without a decoration.
     pub(crate) fn attach(
         &mut self,
         vk: &mut VkRenderer,
         scene: &mut SceneSnapshot,
         scale: Scale120,
+        cards: &CardDecorations<VkTexture>,
     ) {
         let colors = planned_colors();
-        for slot in wanted_layers(scene, &colors, scale) {
+        for (priority, slot, frame) in layer_requests(scene, &colors, scale, cards) {
             // A window bent with its decoration has its surfaces in its bent layer
             // (`WindowLayers::attach_bent`).
             if slot.is_bent_with_decoration(scene) {
                 continue;
+            }
+            if let Some(frame) = frame
+                && let Some(w) = slot.window(scene)
+            {
+                let window = &w.window;
+                match self.decorated_layer(vk, window, frame, scale) {
+                    Ok(Some(layer)) => {
+                        let root = LayerRoot::Decorated(window.clone());
+                        if let Some(attached) = slot.layer_mut(scene) {
+                            *attached = Some(self.scene_layer(root, layer, scale));
+                        }
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        static TOLD: Once = Once::new();
+                        TOLD.call_once(|| {
+                            tracing::warn!(%e, "a cube face could not draw its window's decoration (told once)");
+                        });
+                    }
+                }
+                if priority == LayerPriority::DecorationOnly {
+                    continue;
+                }
             }
             let Some((root, radii)) = slot.root(scene) else {
                 continue;
@@ -763,14 +790,36 @@ fn kept_image<K: PartialEq, I: Clone, D: PartialEq>(
         .then_some((stored, shows))
 }
 
-/// The windows and panels of `scene` that want their raw layers, their surfaces in `colors`,
-/// in the order they get them (see [`WindowLayers::attach`]): those of the curve first.
+/// The layers needed without any decoration pieces, in allocation order.
+#[cfg(test)]
 pub(crate) fn wanted_layers(
     scene: &SceneSnapshot,
     colors: &SceneColor,
     scale: Scale120,
 ) -> Vec<Slot> {
-    let mut wanted: Vec<(bool, Slot)> = Vec::new();
+    layer_requests(scene, colors, scale, &CardDecorations::default())
+        .into_iter()
+        .map(|(_, slot, _)| slot)
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LayerPriority {
+    Curve,
+    Required,
+    DecorationOnly,
+}
+
+/// Optional decorations draw after the layers needed for color and clipping.
+fn layer_requests<'a>(
+    scene: &SceneSnapshot,
+    colors: &SceneColor,
+    scale: Scale120,
+    cards: &'a CardDecorations<VkTexture>,
+) -> Vec<(LayerPriority, Slot, Option<decorated::LayerDecoration<'a>>)> {
+    use LayerPriority::{Curve, DecorationOnly, Required};
+
+    let mut wanted = Vec::new();
     for (at, w) in scene.windows.iter().enumerate() {
         let root = colors.window(&w.window);
         let curved = root.adapt().is_some_and(|a| a.kind() == AdaptKind::Curve);
@@ -786,29 +835,51 @@ pub(crate) fn wanted_layers(
                 Some(v) if v.mesh.is_some() || v.squeeze.is_some() => {
                     has_several_surfaces(&w.window) || !root.is_plain()
                 }
-                // On planes the layer stands for the surface tree only while there is no popup
+                Some(v) if !v.tilt.is_flat() => needs_tilted_client_layer(&w.window, &root),
+                // On flat planes the layer stands for the surface tree only while there is no popup
                 // (`elements::scene::effect_window_elements`, J-3037).
                 Some(_) => curved && tree_surfaces(&w.window) > 1 && !has_popups(&w.window),
                 None => curved && has_several_surfaces(&w.window),
             }
         };
         if wants {
-            wanted.push((!curved, Slot::Window(at)));
+            wanted.push((
+                if curved { Curve } else { Required },
+                Slot::Window(at),
+                None,
+            ));
         }
     }
+    let mut face_window = |slot, w: &SceneWindow| {
+        let root = colors.window(&w.window);
+        let frame = w
+            .decoration
+            .as_ref()
+            .filter(|_| root.is_plain())
+            .and_then(|d| cards.of(d.ui.window))
+            .filter(|card| card.draw_in_an_image())
+            .map(|card| card.layer_decoration());
+        let required = w.client_radii() != Radii::SQUARE
+            || root.needs_layer_on_planes(tree_surfaces(&w.window));
+        let priority = if !required {
+            if frame.is_none() {
+                return;
+            }
+            DecorationOnly
+        } else if root.adapt().is_some_and(|a| a.kind() == AdaptKind::Curve) {
+            Curve
+        } else {
+            Required
+        };
+        wanted.push((priority, slot, frame));
+    };
     let faces = scene
         .cube
         .iter()
         .flat_map(|cube| cube.faces.iter().enumerate());
     for (face, f) in faces {
         for (at, w) in f.windows.iter().enumerate() {
-            let root = colors.window(&w.window);
-            if w.client_radii() != Radii::SQUARE
-                || root.needs_layer_on_planes(tree_surfaces(&w.window))
-            {
-                let curved = root.adapt().is_some_and(|a| a.kind() == AdaptKind::Curve);
-                wanted.push((!curved, Slot::Face(face, at)));
-            }
+            face_window(Slot::Face(face, at), w);
         }
     }
     // A declared mode's faces (O2: `elements::declared`), as the cube's.
@@ -818,13 +889,7 @@ pub(crate) fn wanted_layers(
             continue;
         };
         for (at, w) in windows.iter().enumerate() {
-            let root = colors.window(&w.window);
-            if w.client_radii() != Radii::SQUARE
-                || root.needs_layer_on_planes(tree_surfaces(&w.window))
-            {
-                let curved = root.adapt().is_some_and(|a| a.kind() == AdaptKind::Curve);
-                wanted.push((!curved, Slot::DeclaredFace(node, at)));
-            }
+            face_window(Slot::DeclaredFace(node, at), w);
         }
     }
     // The faces show the bottom and background panels (`elements::cube`), and so do a
@@ -844,12 +909,12 @@ pub(crate) fn wanted_layers(
             shown.surface.with_surfaces(|_, _| surfaces += 1);
             if root.needs_layer_on_planes(surfaces) {
                 let curved = root.adapt().is_some_and(|a| a.kind() == AdaptKind::Curve);
-                wanted.push((!curved, Slot::Panel(at)));
+                wanted.push((if curved { Curve } else { Required }, Slot::Panel(at), None));
             }
         }
     }
-    wanted.sort();
-    wanted.into_iter().map(|(_, slot)| slot).collect()
+    wanted.sort_by_key(|&(priority, slot, _)| (priority, slot));
+    wanted
 }
 
 fn wants_client_composite(w: &SceneWindow, root: &RootColor) -> bool {
@@ -894,7 +959,12 @@ impl Slot {
         let w = self.window(scene)?;
         let window = w.window.clone();
         let radii = w.client_radii();
-        let root = if radii == Radii::SQUARE {
+        let root = if matches!(self, Self::Window(_))
+            && radii == Radii::SQUARE
+            && w.visual.as_ref().is_some_and(|v| !v.tilt.is_flat())
+        {
+            LayerRoot::Client(window)
+        } else if radii == Radii::SQUARE {
             LayerRoot::Window(window)
         } else if !matches!(self, Self::Window(_)) {
             LayerRoot::FaceClient(window)
@@ -962,6 +1032,10 @@ fn has_popups(window: &Window) -> bool {
             .next()
             .is_some()
     })
+}
+
+pub(super) fn needs_tilted_client_layer(window: &Window, root: &RootColor) -> bool {
+    root.needs_layer_on_planes(tree_surfaces(window))
 }
 
 /// How many surfaces `window`'s surface tree has (0 without a toplevel).

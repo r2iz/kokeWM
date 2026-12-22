@@ -17,6 +17,9 @@ use crate::testkit::fake_capture::FakeCaptureDrawer;
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::{BTN_LEFT, KEY_A};
 
+mod scroll;
+mod seats;
+
 struct Rig {
     f: Fixture,
     frame: u64,
@@ -243,6 +246,72 @@ fn version_2_starts_with_hello_and_numbers_every_reply() {
 }
 
 #[test]
+fn hello_names_the_agent_for_the_list_and_the_panel_alone() {
+    let mut rig = Rig::new();
+    let peer = rig.state().agent_connect(41).unwrap();
+    // A refused name leaves the connection as it was: it can say hello without one.
+    for name in [
+        "",
+        " ",
+        "#",
+        "a\nb",
+        "\u{202E}a",
+        "abcdefghijklmnopqrstuvwxy",
+    ] {
+        let hello = json!({"op":"hello","version":2,"name":name});
+        assert_eq!(rig.code(peer, hello), "invalid_request", "{name:?}");
+    }
+    let hello = json!({"op":"hello","version":2,"name":"  調査   担当 "});
+    let reply = rig.ask(peer, hello);
+    assert_eq!(reply["ok"], true, "{reply}");
+    let unnamed = rig.agent();
+    let silent = rig.state().agent_connect(43).unwrap();
+    rig.done(silent, json!({"op":"hello","version":2,"name":null}));
+
+    let cli = rig.state().agent_connect(44).unwrap();
+    let listed = rig.state().agent_answer(cli, json!({"op":"list"}));
+    assert_eq!(
+        listed["peers"],
+        json!([{"peer":peer, "pid":41, "name":"調査 担当", "state":"idle"},
+               {"peer":unnamed, "pid":70, "name":null, "state":"idle"},
+               {"peer":silent, "pid":43, "name":null, "state":"idle"}])
+    );
+    let listed = rig.ask(unnamed, json!({"op":"list"}));
+    assert_eq!(listed["peers"][0]["name"], "調査 担当");
+
+    assert!(
+        rig.state().agent_panel().agents.is_empty(),
+        "nothing to show"
+    );
+    rig.done(peer, json!({"op":"request","desktop":true}));
+    let panel = rig.state().agent_panel();
+    let agent = &panel.agents[&peer];
+    assert_eq!(
+        (agent.pid, agent.name.as_ref().unwrap().as_str()),
+        (41, "調査 担当")
+    );
+    assert_eq!(panel.agents.len(), 1);
+    // Of the simple display, which shows the number alone.
+    let label = panel.pending.unwrap().label;
+    assert_eq!(label, format!("Agent #{peer} · PID 41 · existing seat"));
+    // A name on the panel stays: it is said once, before any request.
+    let again = json!({"op":"hello","version":2,"name":"Other"});
+    assert_eq!(rig.code(peer, again), "invalid_request");
+    assert_eq!(rig.state().agent_panel().agents, panel.agents);
+}
+
+#[test]
+fn a_name_once_a_request_was_made_is_refused() {
+    let mut rig = Rig::new();
+    let peer = rig.state().agent_connect(1).unwrap();
+    let request = json!({"op":"request","desktop":true});
+    rig.state().agent_answer(peer, request);
+    let hello = json!({"op":"hello","version":2,"name":"Claude"});
+    assert_eq!(rig.code(peer, hello), "invalid_request");
+    assert_eq!(rig.state().agent_panel().agents[&peer].name, None);
+}
+
+#[test]
 fn a_connection_that_asked_in_version_1_stays_in_it() {
     let mut rig = Rig::new();
     let peer = rig.state().agent_connect(1).unwrap();
@@ -319,6 +388,159 @@ fn a_connection_withdraws_its_own_request_only() {
     rig.done(first, json!({"op":"release","grant":shown}));
     let status = rig.ask(second, json!({"op":"status"}));
     assert_eq!(status["grants"][0]["state"], "pending");
+}
+
+#[test]
+fn agent_cursor_is_an_independent_scanout_element_on_either_seat() {
+    use crate::app::policy::bridge::Effect;
+    use crate::app::redraw::{DamageCause, DamageCauses};
+    use crate::wm::ops::WmOp;
+    use koke_geom::{Point, Rect};
+    use smithay::backend::renderer::element::Element;
+
+    for seat in ["existing", "separate"] {
+        let mut rig = Rig::new();
+        if seat == "separate" {
+            let s = rig.state();
+            s.display
+                .disable_global::<State>(s.seat.seat.global().unwrap());
+        }
+        let (mut client, _, window, name) = rig.window();
+        let size = rig.state().windows.rect(window).unwrap().size();
+        let place = Rect::new(Point::new(480., 410.), size).unwrap();
+        rig.state()
+            .apply_effect(Effect::Wm(WmOp::Place(window, place)));
+        let peer = rig.agent();
+        let request = json!({"op":"request","window":name,"seat":seat});
+        let grant = rig.ask(peer, request)["grant"].as_u64().unwrap();
+        rig.allow();
+        for _ in 0..3 {
+            rig.events(&mut client);
+        }
+        let epoch = rig.epoch(peer, grant).expect(seat);
+        let output = rig.f.output_id();
+        let s = rig.state();
+        let revision = s.agent_revision();
+        let user = s.pointer_location();
+        let controls = s.scene_for(output).scanout_panels;
+        s.take_redraw();
+        let point = |x| json!({"op":"move","epoch":epoch,"x":x,"y":25});
+        rig.done(peer, point(18));
+        let s = rig.state();
+        assert_eq!(
+            s.take_redraw().causes(),
+            DamageCauses::from([DamageCause::Scanout])
+        );
+        assert_eq!(s.pointer_location(), user);
+        let drawn = s.scene_for(output).scanout_panels;
+        assert_eq!(drawn.len(), controls.len() + 1, "{seat}");
+        let marker = drawn.last().unwrap();
+        let same = s.scene_for(output).scanout_panels;
+        assert_eq!(same.last().unwrap().id(), marker.id());
+        assert!(s.agent_ui_ready(output));
+        assert_eq!(s.agent_revision(), revision);
+
+        rig.done(peer, point(36));
+        let moved = rig.state().scene_for(output).scanout_panels;
+        let next = moved.last().unwrap();
+        assert_ne!(marker.id(), next.id());
+        assert_eq!(
+            next.geometry(1.0.into()).loc.x - marker.geometry(1.0.into()).loc.x,
+            18
+        );
+        assert_eq!(rig.state().agent_revision(), revision);
+        assert!(rig.state().agent_visible(output));
+        if seat == "separate" {
+            rig.f.pointer_at(place.left() + 40., place.top() + 29.);
+            let scene = rig.state().scene_for(output);
+            assert_eq!(scene.scanout_panels.len(), moved.len() + 1);
+            assert_eq!(scene.scanout_panels.last().unwrap().id(), next.id());
+            assert!(
+                scene.scanout_panels[0]
+                    .geometry(1.0.into())
+                    .contains((520, 439))
+            );
+        }
+        rig.done(peer, json!({"op":"release","epoch":epoch}));
+        assert!(
+            rig.state()
+                .scene_for(output)
+                .scanout_panels
+                .iter()
+                .all(|e| e.id() != next.id())
+        );
+    }
+}
+
+#[test]
+fn an_accepted_click_fades_out_even_where_the_last_one_was() {
+    use crate::app::policy::bridge::Effect;
+    use crate::app::redraw::DamageCause;
+    use crate::wm::ops::WmOp;
+    use koke_geom::{Point, Rect};
+    use smithay::backend::renderer::element::Element;
+
+    let mut rig = Rig::new();
+    let start = rig.state().clock.now();
+    let pin = Pin::at(start);
+    let at = |ms: u64| start.checked_add(Duration::from_millis(ms)).unwrap();
+    let (mut client, _, window, name) = rig.window();
+    let size = rig.state().windows.rect(window).unwrap().size();
+    let place = Rect::new(Point::new(480., 410.), size).unwrap();
+    rig.state()
+        .apply_effect(Effect::Wm(WmOp::Place(window, place)));
+    let peer = rig.agent();
+    let epoch = rig.granted(
+        peer,
+        json!({"op":"request","window":name,"seat":"existing"}),
+    );
+    for _ in 0..3 {
+        rig.events(&mut client);
+    }
+    let output = rig.f.output_id();
+    let click = |x: i32| {
+        json!({"op":"click","epoch":epoch,"x":x,"y":25,
+            "button":BTN_LEFT,"count":1})
+    };
+    // Draws the frame of `ms` and tells whether it asks for another.
+    let moves = |rig: &mut Rig, ms: u64| {
+        pin.set(at(ms));
+        let s = rig.state();
+        s.scene_at(output, at(ms));
+        s.agent_ui_moves(output, at(ms))
+    };
+
+    rig.state().agent_ui.set_animated(true);
+    let revision = rig.state().agent_revision();
+    let user = rig.state().pointer_location();
+    assert!(!moves(&mut rig, 0), "nothing else moves");
+
+    // Press and release come in one command: no frame ever shows the button down.
+    for clicked in [1000, 2000] {
+        assert!(!moves(&mut rig, clicked), "at rest before {clicked}");
+        rig.state().take_redraw();
+        rig.done(peer, click(18));
+        let asked = rig.state().take_redraw().causes();
+        assert!(asked.contains(DamageCause::Scanout), "{clicked}");
+        assert!(moves(&mut rig, clicked), "{clicked}");
+        assert!(moves(&mut rig, clicked + 60), "{clicked}");
+        assert!(!moves(&mut rig, clicked + 300), "{clicked}");
+        assert_eq!(rig.state().pointer_location(), user);
+        assert_eq!(rig.state().agent_revision(), revision);
+    }
+
+    assert_eq!(rig.code(peer, click(5000)), "outside_target");
+    assert!(!moves(&mut rig, 2400), "a refused click shows nothing");
+
+    rig.state().agent_ui.set_animated(false);
+    assert!(!moves(&mut rig, 3000));
+    rig.done(peer, click(18));
+    let [first, later] = [3000, 3060].map(|ms| {
+        assert!(!moves(&mut rig, ms), "without motion");
+        let drawn = rig.state().scene_at(output, at(ms)).scanout_panels;
+        drawn.last().unwrap().id().clone()
+    });
+    assert_eq!(first, later);
 }
 
 #[test]

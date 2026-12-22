@@ -17,6 +17,7 @@ impl From<&'static str> for Refusal {
             "locked" => "locked",
             "unknown peer" | "inactive grant" => "inactive_grant",
             "access not granted" => "access_not_granted",
+            "application takes no seat" => "seat_unsupported",
             "busy"
             | "protected input"
             | "user is operating this client"

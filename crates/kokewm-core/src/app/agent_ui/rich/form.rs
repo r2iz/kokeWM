@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Builds a surface's tree: which node says which text, answers which decision and is
-//! repainted with which others. Every text has a slot of a fixed size, so that where the
-//! controls are does not depend on the fonts, the time left or the pointer.
+//! Expands the template for what is shown: which node says which text, answers which decision
+//! and is repainted with which others. Every text has a slot of a fixed size, so that where
+//! the controls are does not depend on the fonts, the time left or the pointer.
 
 use std::collections::BTreeMap;
 
@@ -10,17 +10,21 @@ use koke_ui::{
     Sides, Style, Text, TextAlign,
 };
 
-use super::glyph::Glyph;
-use super::theme;
-use crate::app::agent::{Cue, Decision, Remaining};
+use crate::app::agent::{Cue, Decision};
+use crate::app::agent_ui::facts::{Facts, Subject};
+use crate::app::agent_ui::motion::{ButtonKey, ButtonLook, ButtonPaint, ButtonState, SurfaceKey};
+use crate::app::agent_ui::template::{BoxStyle, Clock, Data, Extent, Look, Part, Say, Tone};
 use crate::app::agent_ui::typography::{Fit, Phrase, Role, TextLine};
+
+/// Between a button's text and each of its ends.
+const TEXT_INSET: f64 = 6.;
 
 /// The texts of one output, each once.
 #[derive(Debug, Default)]
 pub(super) struct Lines(pub(super) Vec<TextLine>);
 
 impl Lines {
-    pub(super) fn add(&mut self, line: TextLine) -> usize {
+    fn add(&mut self, line: TextLine) -> usize {
         self.0.iter().position(|l| *l == line).unwrap_or_else(|| {
             self.0.push(line);
             self.0.len() - 1
@@ -46,79 +50,300 @@ impl Lines {
     }
 }
 
-/// How a control looks now.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Looks {
-    pub(super) cue: Option<Cue>,
-    pub(super) armed: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Rank {
-    /// Filled with the accent.
-    Main(Color),
-    Plain,
-}
-
-pub(super) struct Slot {
-    pub(super) role: Role,
-    pub(super) fit: Fit,
-    pub(super) width: f64,
-    pub(super) align: TextAlign,
-    pub(super) color: Color,
-}
-
-impl Slot {
-    pub(super) fn new(role: Role, width: f64, color: Color) -> Self {
-        Self {
-            role,
-            fit: Fit::Whole,
-            width,
-            align: TextAlign::Start,
-            color,
-        }
-    }
-
-    pub(super) fn ellipsis(self) -> Self {
-        Self {
-            fit: Fit::Ellipsis,
-            ..self
-        }
-    }
-
-    pub(super) fn aligned(self, align: TextAlign) -> Self {
-        Self { align, ..self }
-    }
+struct Slot {
+    role: Role,
+    width: f64,
+    align: TextAlign,
+    color: Color,
 }
 
 pub(super) struct Form<'a> {
-    pub(super) lines: &'a mut Lines,
-    looks: Looks,
+    lines: &'a mut Lines,
+    facts: Facts<'a>,
+    surface: SurfaceKey,
+    /// The surface's.
+    width: f64,
     next: u32,
     layer: usize,
     last_layer: usize,
     pub(super) texts: BTreeMap<NodeId, usize>,
-    pub(super) decisions: BTreeMap<NodeId, Decision>,
+    pub(super) buttons: BTreeMap<NodeId, ButtonLook>,
     pub(super) layers: BTreeMap<NodeId, usize>,
     pub(super) cards: Vec<NodeId>,
+    /// What the prompt shows, none of it cut but an app's name (its identity has it whole).
+    pub(super) read: Vec<Data>,
 }
 
-pub(super) fn px(v: f64) -> Option<Length> {
+fn px(v: f64) -> Option<Length> {
     Some(Length::Px(v as f32))
 }
 
+fn mix(a: Color, b: Color, part: f32) -> Color {
+    let (a, b) = (a.rgba(), b.rgba());
+    let channel = |i: usize| {
+        let (a, b) = (f32::from(a[i]), f32::from(b[i]));
+        (a + (b - a) * part).round() as u8
+    };
+    Color(u32::from_be_bytes([
+        channel(0),
+        channel(1),
+        channel(2),
+        0xFF,
+    ]))
+}
+
+fn color(tone: &Tone, accent: Color) -> Color {
+    match *tone {
+        Tone::Fixed(color) => color,
+        Tone::Accent => accent,
+        Tone::Mix(a, b, part) => mix(color(a, accent), color(b, accent), part),
+    }
+}
+
+fn names(say: &Say, found: &mut Vec<Data>) {
+    match say {
+        Say::Words { .. } => {}
+        Say::Of(data) | Say::Known(data, _) => found.push(*data),
+        Say::Join(parts) => parts.iter().for_each(|part| names(part, found)),
+    }
+}
+
 impl<'a> Form<'a> {
-    pub(super) fn new(lines: &'a mut Lines, looks: Looks) -> Self {
+    pub(super) fn new(
+        lines: &'a mut Lines,
+        facts: Facts<'a>,
+        surface: SurfaceKey,
+        width: f64,
+    ) -> Self {
         Self {
             lines,
-            looks,
+            facts,
+            surface,
+            width,
             next: 0,
             layer: 0,
             last_layer: 0,
             texts: BTreeMap::new(),
-            decisions: BTreeMap::new(),
+            buttons: BTreeMap::new(),
             layers: BTreeMap::new(),
             cards: Vec::new(),
+            read: Vec::new(),
+        }
+    }
+
+    /// `part` of `subject`, added to `out`. An error if it asks for what has no meaning there.
+    pub(super) fn expand(
+        &mut self,
+        part: &Part,
+        subject: &Subject<'a>,
+        out: &mut Vec<Node>,
+    ) -> Result<(), &'static str> {
+        let accent = subject.accent;
+        match part {
+            Part::Box {
+                style,
+                width,
+                height,
+                fill,
+                edge,
+                layer,
+                card,
+                children,
+            } => {
+                let style = Style {
+                    width: width.and_then(|w| px(self.extent(w))),
+                    height: height.map(Length::Px),
+                    fill: (fill.as_ref()).map(|fill| Fill::Solid(color(fill, accent))),
+                    border_width: edge.map(|_| style.border),
+                    border_color: edge.as_ref().map(|edge| color(edge, accent)),
+                    ..boxed(style)
+                };
+                let node = if *layer {
+                    self.apart(|f| f.parent(style, children, subject))?
+                } else {
+                    self.parent(style, children, subject)?
+                };
+                if *card {
+                    self.cards.push(node.id);
+                }
+                out.push(node);
+            }
+            Part::Label {
+                text,
+                font,
+                width,
+                room,
+                ink,
+                align,
+                fit,
+                wrap,
+            } => {
+                let slot = |f: &Self| Slot {
+                    role: *font,
+                    width: f.extent(*width),
+                    align: *align,
+                    color: color(ink, accent),
+                };
+                let room = room.map_or_else(|| self.extent(*width), f64::from);
+                if subject.is_request() {
+                    // A text that takes more than its slot may run under what is beside it.
+                    let inside = room <= self.extent(*width);
+                    let whole = |data: &Data| match data {
+                        Data::AppName => true,
+                        // Wrapped to its room by estimate: enough for our own words around a
+                        // number, not for a name someone else chose.
+                        Data::Requester => inside && (*wrap || *fit == Fit::Whole),
+                        _ => inside && *fit == Fit::Whole,
+                    };
+                    let mut named = Vec::new();
+                    names(text, &mut named);
+                    self.read.extend(named.into_iter().filter(whole));
+                }
+                let text = self.facts.language.say(text, &subject.values);
+                let phrases = if *wrap {
+                    text.lines(room, font.size())
+                } else {
+                    vec![text.phrase()]
+                };
+                for phrase in phrases {
+                    let slot = slot(self);
+                    out.push(self.text(phrase, slot, room, *fit));
+                }
+            }
+            Part::Picture { glyph, side, ink } => {
+                let style = Style {
+                    width: Some(Length::Px(*side)),
+                    height: Some(Length::Px(*side)),
+                    ..Style::default()
+                };
+                let key = glyph.key(color(ink, accent));
+                out.push(self.node(Content::Image(key), style, Vec::new()));
+            }
+            Part::Meter {
+                width,
+                height,
+                fill,
+                track,
+            } => {
+                let bar = |width, color| Style {
+                    width: px(width),
+                    height: Some(Length::Px(*height)),
+                    corner_radius: Some(height / 2.),
+                    fill: Some(Fill::Solid(color)),
+                    ..Style::default()
+                };
+                let width = self.extent(*width);
+                let left = subject.left.map_or(0., |left| left.fraction());
+                let filled = (width * left.clamp(0., 1.)).max(f64::from(*height));
+                let node = self.apart(|f| {
+                    let left = bar(filled, color(fill, accent));
+                    let left = f.node(Content::Box, left, Vec::new());
+                    f.node(Content::Box, bar(width, color(track, accent)), vec![left])
+                });
+                out.push(node);
+            }
+            Part::Figures {
+                clock,
+                cell,
+                colon,
+                ink,
+            } => {
+                let figures = match (clock, subject.left) {
+                    (Clock::Seconds, Some(left)) => format!("{:>2}", left.secs.min(99)),
+                    (Clock::Minutes, Some(left)) => {
+                        format!("{}:{:02}", (left.secs / 60).min(9), left.secs % 60)
+                    }
+                    (Clock::Seconds, None) => "  ".to_owned(),
+                    (Clock::Minutes, None) => "   ".to_owned(),
+                };
+                for c in figures.chars() {
+                    let slot = Slot {
+                        role: Role::Caption,
+                        width: f64::from(if c == ':' { *colon } else { *cell }),
+                        align: TextAlign::Center,
+                        color: color(ink, accent),
+                    };
+                    out.push(if c == ' ' {
+                        self.space(&slot)
+                    } else {
+                        let line = self.lines.figure(c);
+                        self.line(c.to_string(), line, slot)
+                    });
+                }
+            }
+            Part::Button {
+                act,
+                text,
+                width,
+                height,
+                radius,
+                rest,
+                hover,
+                pressed,
+                asleep,
+            } => {
+                let decision = subject
+                    .decision(*act)
+                    .ok_or("a button that decides nothing")?;
+                let phrase = self.facts.language.say(text, &subject.values).phrase();
+                if phrase.native.is_empty() {
+                    return Err("a button that says nothing");
+                }
+                let state = self.state(decision);
+                let look = match state {
+                    ButtonState::Rest => rest,
+                    ButtonState::Hovered => hover,
+                    ButtonState::Pressed => pressed,
+                    ButtonState::Asleep => asleep,
+                };
+                let size = (self.extent(*width), *height);
+                let node =
+                    self.apart(|f| f.button(phrase, decision, state, look, accent, size, *radius));
+                out.push(node);
+            }
+            Part::Choose(cases) => {
+                if let Some(case) = cases.iter().find(|case| subject.holds(case.when)) {
+                    for child in case.children {
+                        self.expand(child, subject, out)?;
+                    }
+                }
+            }
+            Part::Each(child) => {
+                if !subject.is_active() {
+                    return Err("each grant of what is not their list");
+                }
+                let facts = self.facts;
+                for grant in &facts.view.panel.active {
+                    self.expand(child, &facts.entry(grant), out)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The cards one below the other.
+    pub(super) fn column(&mut self, gap: f32, align: Align, children: Vec<Node>) -> Node {
+        let style = Style {
+            direction: Some(Direction::Column),
+            align_items: Some(align),
+            gap: Some(gap),
+            ..Style::default()
+        };
+        self.node(Content::Box, style, children)
+    }
+
+    fn extent(&self, extent: Extent) -> f64 {
+        let px = f64::from(extent.px);
+        if extent.full { self.width + px } else { px }
+    }
+
+    fn state(&self, decision: Decision) -> ButtonState {
+        let view = self.facts.view;
+        match view.cue.filter(|cue| cue.decision == decision) {
+            _ if decision == Decision::Allow && !view.panel.armed => ButtonState::Asleep,
+            Some(Cue { pressed: true, .. }) => ButtonState::Pressed,
+            Some(_) => ButtonState::Hovered,
+            None => ButtonState::Rest,
         }
     }
 
@@ -136,120 +361,39 @@ impl<'a> Form<'a> {
         }
     }
 
+    fn parent(
+        &mut self,
+        style: Style,
+        children: &[Part],
+        subject: &Subject<'a>,
+    ) -> Result<Node, &'static str> {
+        let mut nodes = Vec::new();
+        for child in children {
+            self.expand(child, subject, &mut nodes)?;
+        }
+        Ok(self.node(Content::Box, style, nodes))
+    }
+
     /// What `make` makes is repainted apart from the rest.
-    fn apart(&mut self, make: impl FnOnce(&mut Self) -> Node) -> Node {
+    fn apart<T>(&mut self, make: impl FnOnce(&mut Self) -> T) -> T {
         let outer = self.layer;
         self.last_layer += 1;
         self.layer = self.last_layer;
-        let node = make(self);
+        let made = make(self);
         self.layer = outer;
-        node
+        made
     }
 
-    pub(super) fn column(&mut self, gap: f64, children: Vec<Node>) -> Node {
-        self.styled(Direction::Column, gap, Style::default(), children)
-    }
-
-    pub(super) fn row(&mut self, gap: f64, children: Vec<Node>) -> Node {
-        let style = Style {
-            align_items: Some(Align::Center),
-            ..Style::default()
-        };
-        self.styled(Direction::Row, gap, style, children)
-    }
-
-    /// Its first children at one end, its last at the other.
-    pub(super) fn spread(&mut self, children: Vec<Node>) -> Node {
-        let style = Style {
-            align_items: Some(Align::Center),
-            justify_content: Some(Justify::SpaceBetween),
-            ..Style::default()
-        };
-        self.styled(Direction::Row, 0., style, children)
-    }
-
-    pub(super) fn styled(
-        &mut self,
-        direction: Direction,
-        gap: f64,
-        style: Style,
-        children: Vec<Node>,
-    ) -> Node {
-        let style = Style {
-            direction: Some(direction),
-            gap: Some(gap as f32),
-            ..style
-        };
-        self.node(Content::Box, style, children)
-    }
-
-    /// An opaque card, which takes the pointer from what is under it.
-    pub(super) fn card(
-        &mut self,
-        width: f64,
-        height: Option<f64>,
-        padding: Sides,
-        radius: f32,
-        edge: Color,
-        content: Node,
-    ) -> Node {
-        let shadow = |color, radius, offset_y| Shadow {
-            color,
-            radius,
-            offset_x: 0.,
-            offset_y,
-            spread: 0.,
-            blend: None,
-        };
-        let style = Style {
-            justify_content: Some(Justify::Center),
-            width: px(width),
-            height: height.and_then(px),
-            padding: Some(padding),
-            corner_radius: Some(radius),
-            fill: Some(Fill::Solid(theme::SURFACE)),
-            border_width: Some(1.),
-            border_color: Some(edge),
-            shadows: Some(vec![
-                shadow(Color(0x0000_0066), 44., 16.),
-                shadow(Color(0x0000_004D), 9., 2.),
-            ]),
-            ..Style::default()
-        };
-        let node = self.styled(Direction::Column, 0., style, vec![content]);
-        self.cards.push(node.id);
-        node
-    }
-
-    /// A box in the card, tinted.
-    pub(super) fn inset(
-        &mut self,
-        fill: Color,
-        edge: Color,
-        padding: Sides,
-        content: Node,
-    ) -> Node {
-        let style = Style {
-            padding: Some(padding),
-            corner_radius: Some(14.),
-            fill: Some(Fill::Solid(fill)),
-            border_width: Some(1.),
-            border_color: Some(edge),
-            ..Style::default()
-        };
-        self.styled(Direction::Column, 0., style, vec![content])
-    }
-
-    pub(super) fn text(&mut self, phrase: Phrase, slot: Slot) -> Node {
+    fn text(&mut self, phrase: Phrase, slot: Slot, room: f64, fit: Fit) -> Node {
         if phrase.native.is_empty() {
-            return self.space(slot.width, slot.role.line_height());
+            return self.space(&slot);
         }
         let native = phrase.native.clone();
         let line = self.lines.add(TextLine {
             phrase,
             role: slot.role,
-            room: slot.width,
-            fit: slot.fit,
+            room,
+            fit,
         });
         self.line(native, line, slot)
     }
@@ -268,155 +412,87 @@ impl<'a> Form<'a> {
         node
     }
 
-    pub(super) fn space(&mut self, width: f64, height: f64) -> Node {
+    /// `slot` with nothing in it.
+    fn space(&mut self, slot: &Slot) -> Node {
         let style = Style {
-            width: px(width),
-            height: px(height),
+            width: px(slot.width),
+            height: px(slot.role.line_height()),
             ..Style::default()
         };
         self.node(Content::Box, style, Vec::new())
     }
 
-    fn figures(&mut self, figures: &str, color: Color) -> Vec<Node> {
-        let cell = |c| if c == ':' { 4. } else { theme::FIGURE };
-        figures
-            .chars()
-            .map(|c| {
-                if c == ' ' {
-                    return self.space(theme::FIGURE, Role::Caption.line_height());
-                }
-                let line = self.lines.figure(c);
-                let slot = Slot::new(Role::Caption, cell(c), color).aligned(TextAlign::Center);
-                self.line(c.to_string(), line, slot)
-            })
-            .collect()
-    }
-
-    /// The seconds left to decide, between two texts.
-    pub(super) fn seconds(&mut self, (before, after): (Phrase, Phrase), left: Remaining) -> Node {
-        self.apart(|f| {
-            let slot = |width| Slot::new(Role::Caption, width, theme::TEXT);
-            let mut cells = vec![f.text(before, slot(28.).aligned(TextAlign::End))];
-            let figures = f.figures(&format!("{:>2}", left.secs.min(99)), theme::TEXT);
-            cells.push(f.row(0., figures));
-            // It ends where the bar does. A wider font reaches into the gap before it.
-            let width = if after.native.is_ascii() { 26. } else { 12. };
-            let native = after.native.clone();
-            let line = f.lines.add(TextLine {
-                phrase: after,
-                role: Role::Caption,
-                room: 48.,
-                fit: Fit::Whole,
-            });
-            cells.push(f.line(native, line, slot(width).aligned(TextAlign::End)));
-            f.row(3., cells)
-        })
-    }
-
-    /// The minutes and seconds left of a grant.
-    pub(super) fn clock(&mut self, left: Option<Remaining>) -> Node {
-        self.apart(|f| {
-            let figures = left.map_or_else(
-                || "   ".to_owned(),
-                |left| format!("{}:{:02}", (left.secs / 60).min(9), left.secs % 60),
-            );
-            let cells = f.figures(&figures, theme::QUIET);
-            let style = Style {
-                width: px(3. * theme::FIGURE + 4.),
-                align_items: Some(Align::Center),
-                ..Style::default()
-            };
-            f.styled(Direction::Row, 0., style, cells)
-        })
-    }
-
-    pub(super) fn bar(&mut self, width: f64, fraction: f64, color: Color) -> Node {
-        self.apart(|f| {
-            let style = |width, fill| Style {
-                width: px(width),
-                height: px(4.),
-                corner_radius: Some(2.),
-                fill: Some(Fill::Solid(fill)),
-                ..Style::default()
-            };
-            let filled = (width * fraction.clamp(0., 1.)).max(4.);
-            let done = f.styled(Direction::Row, 0., style(filled, color), Vec::new());
-            f.styled(Direction::Row, 0., style(width, theme::TRACK), vec![done])
-        })
-    }
-
-    /// A glyph on a tile of its color.
-    pub(super) fn tile(&mut self, glyph: Glyph, side: f64, color: Color) -> Node {
-        let picture = self.node(
-            Content::Image(glyph.key(color)),
-            Style {
-                width: px((side * 0.58).round()),
-                height: px((side * 0.58).round()),
-                ..Style::default()
-            },
-            Vec::new(),
-        );
-        let style = Style {
-            width: px(side),
-            height: px(side),
-            align_items: Some(Align::Center),
-            justify_content: Some(Justify::Center),
-            corner_radius: Some((side * 0.28) as f32),
-            fill: Some(Fill::Solid(theme::mix(theme::SURFACE, color, 0.17))),
-            ..Style::default()
-        };
-        self.styled(Direction::Row, 0., style, vec![picture])
-    }
-
-    pub(super) fn dot(&mut self, color: Color) -> Node {
-        let style = Style {
-            width: px(8.),
-            height: px(8.),
-            corner_radius: Some(4.),
-            fill: Some(Fill::Solid(color)),
-            ..Style::default()
-        };
-        self.styled(Direction::Row, 0., style, Vec::new())
-    }
-
-    pub(super) fn button(
+    #[allow(clippy::too_many_arguments)]
+    fn button(
         &mut self,
         phrase: Phrase,
         decision: Decision,
-        rank: Rank,
-        (width, height): (f64, f64),
+        state: ButtonState,
+        look: &Look,
+        accent: Color,
+        (width, height): (f64, f32),
+        radius: f32,
     ) -> Node {
-        let cue = self.looks.cue.filter(|c| c.decision == decision);
-        let asleep = decision == Decision::Allow && !self.looks.armed;
-        let (rest, ink) = match rank {
-            Rank::Main(accent) => (accent, theme::INK),
-            Rank::Plain => (theme::RAISED, theme::TEXT),
+        let room = width - 2. * TEXT_INSET;
+        let slot = Slot {
+            role: Role::Button,
+            width: room,
+            align: TextAlign::Center,
+            color: color(&look.ink, accent),
         };
-        let (fill, ink) = match cue {
-            _ if asleep => (theme::mix(theme::SURFACE, rest, 0.3), theme::QUIET),
-            Some(cue) if cue.pressed => (theme::mix(rest, Color(0x0000_00FF), 0.22), ink),
-            Some(_) => (theme::mix(rest, Color::WHITE, 0.16), ink),
-            None => (rest, ink),
+        let label = self.text(phrase, slot, room, Fit::Whole);
+        let paint = ButtonPaint {
+            fill: color(&look.fill, accent),
+            edge: color(&look.edge, accent),
         };
-        self.apart(|f| {
-            let slot = Slot::new(Role::Button, width - 12., ink).aligned(TextAlign::Center);
-            let label = f.text(phrase, slot);
-            let style = Style {
-                width: px(width),
-                height: px(height),
-                align_items: Some(Align::Center),
-                justify_content: Some(Justify::Center),
-                corner_radius: Some(if height > 36. { 12. } else { 9. }),
-                fill: Some(Fill::Solid(fill)),
-                border_width: Some(1.),
-                border_color: Some(theme::mix(fill, Color::WHITE, 0.12)),
-                ..Style::default()
-            };
-            let node = f
-                .styled(Direction::Row, 0., style, vec![label])
-                .with_role(Act::Custom);
-            f.decisions.insert(node.id, decision);
-            node
-        })
+        let style = Style {
+            direction: Some(Direction::Row),
+            align_items: Some(Align::Center),
+            justify_content: Some(Justify::Center),
+            width: px(width),
+            height: Some(Length::Px(height)),
+            corner_radius: Some(radius),
+            fill: Some(Fill::Solid(paint.fill)),
+            border_width: Some(1.),
+            border_color: Some(paint.edge),
+            ..Style::default()
+        };
+        let node = self
+            .node(Content::Box, style, vec![label])
+            .with_role(Act::Custom);
+        let key = ButtonKey {
+            surface: self.surface,
+            decision,
+        };
+        self.buttons
+            .insert(node.id, ButtonLook { key, state, paint });
+        node
+    }
+}
+
+fn boxed(style: &BoxStyle) -> Style {
+    let [top, right, bottom, left] = style.padding;
+    let shadow = |shade: &crate::app::agent_ui::template::Shade| Shadow {
+        color: shade.color,
+        radius: shade.radius,
+        offset_x: shade.x,
+        offset_y: shade.y,
+        spread: 0.,
+        blend: None,
+    };
+    Style {
+        direction: Some(style.direction),
+        align_items: Some(style.align),
+        justify_content: Some(style.justify),
+        gap: Some(style.gap),
+        padding: Some(Sides {
+            top,
+            right,
+            bottom,
+            left,
+        }),
+        corner_radius: Some(style.radius),
+        shadows: (!style.shadows.is_empty()).then(|| style.shadows.iter().map(shadow).collect()),
+        ..Style::default()
     }
 }

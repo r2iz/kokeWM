@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The consent controls' texts, set in real fonts by a text worker of their own, so that no
-//! amount of a policy's text delays them. An output's texts come all in fonts or not at all:
-//! until every line is there (or when one cannot be), the caller draws the built-in bitmap
-//! font, which needs neither fonts nor the worker.
+//! The texts of the consent controls and the names beside the agents' pointers, set in real
+//! fonts by a text worker of their own, so that no amount of a policy's text delays them. A
+//! reader's texts come all in fonts or not at all: until every line is there (or when one
+//! cannot be), the caller draws the built-in bitmap font, which needs neither fonts nor the
+//! worker, or leaves a pointer's name out.
 //!
 //! The worker starts with the first use and then stays: ending it would wait for the fonts
 //! it may be loading.
@@ -18,6 +19,7 @@ use koke_text::{
     TextRequest, TextResult, TextStyle, TextWorker, Wake, WorkerLimits,
 };
 
+use super::template::PANEL;
 use crate::app::ui::text_cache::worker::{session_fonts_in, session_locale};
 use crate::elements::scanout::ScanoutTexture;
 use crate::input::OutputId;
@@ -103,13 +105,15 @@ pub(super) enum Role {
 
 impl Role {
     fn look(self) -> (f32, u16) {
-        match self {
-            Role::Title => (24., 700),
-            Role::Name => (17., 700),
-            Role::Body => (14., 400),
-            Role::Caption => (12., 500),
-            Role::Button => (14., 700),
-        }
+        let types = &PANEL.types;
+        let look = match self {
+            Role::Title => types.title,
+            Role::Name => types.name,
+            Role::Body => types.body,
+            Role::Caption => types.caption,
+            Role::Button => types.button,
+        };
+        (look.size, look.weight)
     }
 
     fn style(self) -> TextStyle {
@@ -146,7 +150,7 @@ pub(super) struct TextLine {
     pub(super) fit: Fit,
 }
 
-/// Every text an output's controls may show until they change (all of a countdown's digits,
+/// Every text a [`Reader`] may show until they change (all of a countdown's digits,
 /// say: another set starts from the bitmap font again).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct TextSet {
@@ -180,9 +184,34 @@ pub(super) struct SetLine {
     pub(super) height: f64,
 }
 
+/// Who shows a set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Reader {
+    /// An output's controls.
+    Controls(OutputId),
+    /// The pointer of the grant on the output. It shares no texture with the controls, whose
+    /// frame counts only with all their texts uploaded: one of its own that cannot be is no
+    /// matter of theirs.
+    Pointer(OutputId, u64),
+}
+
+impl Reader {
+    pub(super) fn output(self) -> OutputId {
+        match self {
+            Self::Controls(output) | Self::Pointer(output, _) => output,
+        }
+    }
+
+    fn is_pointer(self) -> bool {
+        matches!(self, Self::Pointer(..))
+    }
+}
+
 /// What one shape and raster are of.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct LineKey {
+    /// For [`Reader::Pointer`]s.
+    pointer: bool,
     text: String,
     style: TextStyle,
     room: u32,
@@ -190,8 +219,9 @@ struct LineKey {
 }
 
 impl LineKey {
-    fn new(text: &str, line: &TextLine, scale: Scale120) -> Self {
+    fn new(reader: Reader, text: &str, line: &TextLine, scale: Scale120) -> Self {
         Self {
+            pointer: reader.is_pointer(),
             text: visible(text),
             style: line.role.style(),
             room: (line.room.max(0.) as f32).to_bits(),
@@ -241,12 +271,12 @@ pub(crate) struct Typography {
     worker: Option<TextWorker>,
     /// Why no line can be set, whatever it says.
     refused: Option<BitmapReason>,
-    /// The worker's end changed what an output shows, and no poll told of it yet.
+    /// The worker's end changed what a reader shows, and no poll told of it yet.
     ended: bool,
     loaded: bool,
     next_run: u32,
     lines: HashMap<LineKey, Line>,
-    outputs: BTreeMap<OutputId, Shown>,
+    readers: BTreeMap<Reader, Shown>,
 }
 
 impl std::fmt::Debug for Typography {
@@ -297,7 +327,7 @@ impl Typography {
         if self.refused == Some(BitmapReason::NoFonts) {
             self.refused = None;
         }
-        for id in self.outputs.keys().copied().collect::<Vec<_>>() {
+        for id in self.readers.keys().copied().collect::<Vec<_>>() {
             let typeset = self.resolve(id);
             self.tell(id, typeset);
         }
@@ -319,11 +349,11 @@ impl Typography {
         }
     }
 
-    /// `set` as `output` can show it now; what is missing is asked for. Never waits.
-    pub(super) fn typeset(&mut self, output: OutputId, set: &TextSet) -> Typeset {
+    /// `set` as `reader` can show it now; what is missing is asked for. Never waits.
+    pub(super) fn typeset(&mut self, reader: Reader, set: &TextSet) -> Typeset {
         self.prewarm();
         self.look_at_worker();
-        if let Some(shown) = self.outputs.get(&output)
+        if let Some(shown) = self.readers.get(&reader)
             && shown.set == *set
         {
             return shown.typeset.clone();
@@ -332,22 +362,24 @@ impl Typography {
             set: set.clone(),
             typeset: Typeset::Bitmap(BitmapReason::Loading),
         };
-        self.outputs.insert(output, shown);
-        let typeset = self.resolve(output);
-        self.tell(output, typeset.clone());
+        self.readers.insert(reader, shown);
+        let typeset = self.resolve(reader);
+        self.tell(reader, typeset.clone());
         self.forget_unused();
         typeset
     }
 
-    /// Whether the fonts are there and only a set's lines are being made: a matter of ms.
+    /// Whether the fonts are there and only the lines of some controls are being made: a
+    /// matter of ms.
     pub(super) fn settling(&self) -> bool {
         self.loaded
             && self.refused.is_none()
-            && (self.outputs.values())
-                .any(|s| matches!(s.typeset, Typeset::Bitmap(BitmapReason::Loading)))
+            && (self.readers.iter())
+                .filter(|(reader, _)| !reader.is_pointer())
+                .any(|(_, s)| matches!(s.typeset, Typeset::Bitmap(BitmapReason::Loading)))
     }
 
-    /// Takes what the worker made, once a loop. Whether an output's texts changed how they
+    /// Takes what the worker made, once a loop. Whether a reader's texts changed how they
     /// are to be drawn.
     pub(crate) fn poll(&mut self) -> bool {
         let Some(worker) = &mut self.worker else {
@@ -380,11 +412,11 @@ impl Typography {
         std::mem::take(&mut self.ended) || changed
     }
 
-    /// Lets go of the texts of the outputs that are not `live`.
-    pub(crate) fn retain(&mut self, live: impl Fn(OutputId) -> bool) {
-        let before = self.outputs.len();
-        self.outputs.retain(|&id, _| live(id));
-        if self.outputs.len() != before {
+    /// Lets go of the texts of the readers that are not `live`.
+    pub(super) fn retain(&mut self, live: impl Fn(Reader) -> bool) {
+        let before = self.readers.len();
+        self.readers.retain(|&reader, _| live(reader));
+        if self.readers.len() != before {
             self.forget_unused();
         }
     }
@@ -407,18 +439,18 @@ impl Typography {
         }
     }
 
-    /// Looks at every output's set again; whether one is to be drawn otherwise.
+    /// Looks at every reader's set again; whether one is to be drawn otherwise.
     fn settle(&mut self) -> bool {
         let mut changed = false;
-        for id in self.outputs.keys().copied().collect::<Vec<_>>() {
+        for id in self.readers.keys().copied().collect::<Vec<_>>() {
             let typeset = self.resolve(id);
             changed |= self.tell(id, typeset);
         }
         changed
     }
 
-    fn tell(&mut self, id: OutputId, typeset: Typeset) -> bool {
-        let Some(shown) = self.outputs.get_mut(&id) else {
+    fn tell(&mut self, id: Reader, typeset: Typeset) -> bool {
+        let Some(shown) = self.readers.get_mut(&id) else {
             return false;
         };
         let same = match (&shown.typeset, &typeset) {
@@ -454,11 +486,11 @@ impl Typography {
     }
 
     /// The set of `id` from the lines there are, asking for the others.
-    fn resolve(&mut self, id: OutputId) -> Typeset {
+    fn resolve(&mut self, id: Reader) -> Typeset {
         if let Some(reason) = self.refused {
             return Typeset::Bitmap(reason);
         }
-        let Some(shown) = self.outputs.get(&id) else {
+        let Some(shown) = self.readers.get(&id) else {
             return Typeset::Bitmap(BitmapReason::Loading);
         };
         let Some(worker) = &mut self.worker else {
@@ -467,7 +499,7 @@ impl Typography {
         let mut set = Vec::with_capacity(shown.set.lines.len());
         let mut refused = None;
         for wanted in &shown.set.lines {
-            for key in forms(wanted, shown.set.scale) {
+            for key in forms(id, wanted, shown.set.scale) {
                 let line = self.lines.entry(key.clone()).or_insert_with(|| {
                     let run = self.next_run;
                     self.next_run = run.wrapping_add(1);
@@ -500,19 +532,19 @@ impl Typography {
     }
 
     /// Whether no line of `id`'s set is still asked for.
-    fn all_answered(&self, id: OutputId) -> bool {
-        self.outputs.get(&id).is_some_and(|shown| {
+    fn all_answered(&self, id: Reader) -> bool {
+        self.readers.get(&id).is_some_and(|shown| {
             (shown.set.lines.iter())
-                .flat_map(|line| forms(line, shown.set.scale))
+                .flat_map(|line| forms(id, line, shown.set.scale))
                 .all(|key| !matches!(self.lines.get(&key), Some(Line::Asked(_))))
         })
     }
 
-    /// Drops the lines no output's set names, and what was asked for them.
+    /// Drops the lines no reader's set names, and what was asked for them.
     fn forget_unused(&mut self) {
-        let used: HashSet<LineKey> = (self.outputs.values())
-            .flat_map(|s| s.set.lines.iter().map(|line| (line, s.set.scale)))
-            .flat_map(|(line, scale)| forms(line, scale))
+        let used: HashSet<LineKey> = (self.readers.iter())
+            .flat_map(|(&id, s)| s.set.lines.iter().map(move |line| (id, line, s.set.scale)))
+            .flat_map(|(id, line, scale)| forms(id, line, scale))
             .collect();
         let worker = &mut self.worker;
         self.lines.retain(|key, line| {
@@ -525,11 +557,11 @@ impl Typography {
     }
 }
 
-/// What `line` may be set as, the preferred first.
-fn forms(line: &TextLine, scale: Scale120) -> impl Iterator<Item = LineKey> {
-    let native = LineKey::new(&line.phrase.native, line, scale);
+/// What `line` may be set as for `reader`, the preferred first.
+fn forms(reader: Reader, line: &TextLine, scale: Scale120) -> impl Iterator<Item = LineKey> {
+    let native = LineKey::new(reader, &line.phrase.native, line, scale);
     let ascii = (line.fit == Fit::Ellipsis)
-        .then(|| LineKey::new(&line.phrase.ascii, line, scale))
+        .then(|| LineKey::new(reader, &line.phrase.ascii, line, scale))
         .filter(|ascii| *ascii != native);
     std::iter::once(native).chain(ascii)
 }

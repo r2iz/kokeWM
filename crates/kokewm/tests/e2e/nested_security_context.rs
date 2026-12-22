@@ -17,7 +17,8 @@ use crate::sway::HostRenderer;
 
 /// The privileged globals (`ClientCaps`; the shell protocols' from M6's W2), and the
 /// security-context manager.
-const PRIVILEGED: [&str; 14] = [
+const PRIVILEGED: [&str; 15] = [
+    "zwlr_screencopy_manager_v1",
     "ext_image_copy_capture_manager_v1",
     "ext_output_image_capture_source_manager_v1",
     "ext_foreign_toplevel_image_capture_source_manager_v1",
@@ -69,6 +70,10 @@ fn nested_security_context() {
     }
     // The launcher, an ordinary client, sees what the sandboxed one does not (the input
     // method's and the session lock's are not ordinary).
+    assert_eq!(
+        launcher.global_version("zwlr_screencopy_manager_v1"),
+        Some(3)
+    );
     for interface in [
         "ext_image_copy_capture_manager_v1",
         "ext_foreign_toplevel_list_v1",

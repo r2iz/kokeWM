@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace Koke.Agent;
 
@@ -95,8 +96,14 @@ public sealed class AgentSession : IAsyncDisposable
         ListAsync(Kokectl.Installed, ct);
 
     /// <summary>Connects an agent, which then asks for access as on the user's desktop.</summary>
-    public Task<KokeAgent> ConnectAsync(CancellationToken ct = default) =>
-        KokeAgent.ConnectAsync(AgentEndpoint.Session(Id), ct);
+    // Before the overload with a name, as KokeAgent's.
+    [OverloadResolutionPriority(1)]
+    public Task<KokeAgent> ConnectAsync(CancellationToken ct = default) => ConnectAsync(null, ct);
+
+    /// <summary>Connects an agent that tells the user what it is, as
+    /// <see cref="KokeAgent.ConnectAsync(AgentEndpoint, string?, CancellationToken)"/>.</summary>
+    public Task<KokeAgent> ConnectAsync(string? name, CancellationToken ct = default) =>
+        KokeAgent.ConnectAsync(AgentEndpoint.Session(Id), name, ct);
 
     /// <summary>Starts an app, without a shell. Its window may come later, or never: look for it.</summary>
     /// <exception cref="AgentException"><see cref="AgentErrorCode.OutcomeUnknown"/> when it is not

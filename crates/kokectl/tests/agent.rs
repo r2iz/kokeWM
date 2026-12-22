@@ -39,6 +39,13 @@ struct Seen {
     broker: Option<i32>,
     requests: Vec<Value>,
     grants: Vec<Value>,
+    /// What the user ended or denied, as kokeWM tells it.
+    ended: Vec<Value>,
+    /// The application takes no seat but the user's, which kokeWM learns once a separate one
+    /// was approved.
+    no_separate_seat: bool,
+    /// Whatever is asked for is approved at once, as in a session of the agent's own.
+    unattended: bool,
     streams: Vec<UnixStream>,
     /// Refuse this operation with this code, this many times.
     refuse: Option<(&'static str, &'static str, usize)>,
@@ -62,15 +69,30 @@ impl Seen {
             *times -= 1;
             return json!({"ok":false,"code":*code,"error":"the fake refuses"});
         }
+        // Whatever acts by a grant needs it to be active.
+        if let Some(epoch) = request["epoch"].as_u64()
+            && !self.grants.iter().any(|g| g["epoch"] == epoch)
+        {
+            return json!({"ok":false,"code":"inactive_grant","error":"inactive grant"});
+        }
         match op {
             "hello" => json!({"ok":true,"version":2,"peer":5,"environment":environment,
                 "max_request":16384,"max_reply":65536,"capabilities":[]}),
             "request" => {
-                let number = self.grants.len() + 12;
-                self.grants
-                    .push(json!({"grant":number,"access":request["access"],
-                    "state":"pending","epoch":null,"target":{"window":request["window"]}}));
-                self.status()
+                let number = self.grants.len() + self.ended.len() + 12;
+                let mut grant = json!({"grant":number,"access":request["access"],
+                    "state":"pending","epoch":null,"target":{"window":request["window"]}});
+                if request["access"] == "input" {
+                    grant["seat"] = request["seat"].clone();
+                    grant["seat_fallback"] = false.into();
+                }
+                self.grants.push(grant);
+                if self.unattended {
+                    self.approve(request["access"].as_str().unwrap());
+                }
+                let mut reply = self.status();
+                reply["grant"] = number.into();
+                reply
             }
             "status" => self.status(),
             "observe" => json!({"ok":true,"observation":"o-1","revision":REVISION,
@@ -98,8 +120,19 @@ impl Seen {
         }
     }
 
+    fn approve(&mut self, access: &str) {
+        for grant in self.grants.iter_mut().filter(|g| g["access"] == access) {
+            grant["state"] = "active".into();
+            grant["epoch"] = if access == "screen" { 123 } else { 456 }.into();
+            if self.no_separate_seat && grant["seat"] == "separate" {
+                grant["seat"] = "existing".into();
+                grant["seat_fallback"] = true.into();
+            }
+        }
+    }
+
     fn status(&self) -> Value {
-        json!({"ok":true,"revision":9,"grants":self.grants})
+        json!({"ok":true,"revision":9,"grants":self.grants,"ended":self.ended})
     }
 }
 
@@ -204,18 +237,23 @@ impl Fake {
     /// The user approves the grant for `access`, once it was asked for.
     fn approve(&self, access: &str) {
         self.until(access, |s| s.grants.iter().any(|g| g["access"] == access));
-        self.change(|s| {
-            for grant in s.grants.iter_mut().filter(|g| g["access"] == access) {
-                grant["state"] = "active".into();
-                grant["epoch"] = if access == "screen" { 123 } else { 456 }.into();
-            }
-        });
+        self.change(|s| s.approve(access));
     }
 
     /// The user takes back, or denies, the grant for `access`.
     fn end(&self, access: &str) {
         self.until(access, |s| s.grants.iter().any(|g| g["access"] == access));
         self.change(|s| s.grants.retain(|g| g["access"] != access));
+    }
+
+    /// The same, and kokeWM tells `reason` for it.
+    fn end_because(&self, access: &str, reason: &str) {
+        self.until(access, |s| s.grants.iter().any(|g| g["access"] == access));
+        self.change(|s| {
+            let ended = s.grants.extract_if(.., |g| g["access"] == access);
+            let ended = ended.map(|g| json!({"grant":g["grant"],"reason":reason}));
+            s.ended.extend(ended.collect::<Vec<_>>());
+        });
     }
 
     /// A handle whose grants are both active.
@@ -244,7 +282,8 @@ impl Fake {
         self.until("the connection closes", |s| s.open == 0);
         let agents = self.dir.path().join("kokewm-agents");
         let end = now() + PATIENCE;
-        while fs::read_dir(&agents).is_ok_and(|mut left| left.next().is_some()) {
+        let is_socket = |file: fs::DirEntry| file.path().extension().is_some_and(|e| e == "sock");
+        while fs::read_dir(&agents).is_ok_and(|left| left.flatten().any(is_socket)) {
             assert!(now() < end, "the handle's socket stays");
             thread::sleep(Duration::from_millis(10));
         }
@@ -721,16 +760,261 @@ fn another_environment_or_protocol_is_refused_before_anything_is_requested() {
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(3), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        error.contains("none.agent") && error.contains("[agent] control = true"),
+        "{error}"
+    );
+}
+
+#[test]
+fn an_agents_name_is_told_in_the_greeting_of_its_broker() {
+    let fake = Fake::new();
+    let output = fake.run(&[
+        "agent",
+        "open",
+        "--window",
+        "1.1",
+        "--screen",
+        "--name",
+        "Claude Code",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    assert_eq!(
+        fake.requests("hello"),
+        [json!({"op":"hello","version":2,"name":"Claude Code"})]
+    );
+}
+
+#[test]
+fn a_kokewm_that_refuses_the_name_is_greeted_again_without_it() {
+    let open = ["agent", "open", "--desktop", "--screen", "--name", "Claude"];
+    let fake = Fake::new();
+    fake.change(|s| s.refuse = Some(("hello", "invalid_request", 1)));
+    let output = fake.run(&open);
+    assert!(output.status.success(), "{output:?}");
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(said.lines().count(), 1, "{said}");
+    assert!(
+        said.contains("name") && said.contains("the fake refuses"),
+        "{said}"
+    );
+    assert_eq!(
+        fake.requests("hello"),
+        [
+            json!({"op":"hello","version":2,"name":"Claude"}),
+            json!({"op":"hello","version":2}),
+        ]
+    );
+    assert_eq!(fake.seen.0.lock().unwrap().connections, 1);
+
+    // Only the name can be at fault, and only once.
+    for (code, times, hellos) in [("invalid_request", 2, 2), ("locked", 1, 1)] {
+        let fake = Fake::new();
+        fake.change(|s| s.refuse = Some(("hello", code, times)));
+        assert!(fake.fails(&open, 1).contains(code));
+        assert_eq!(fake.requests("hello").len(), hellos, "{code}");
+        assert!(fake.requests("request").is_empty());
+    }
+}
+
+/// What a command that succeeds says besides its output, which must be `lines` lines.
+fn says(fake: &Fake, args: &[&str], lines: usize) -> (String, String) {
+    let output = fake.run(args);
+    assert!(output.status.success(), "{output:?}");
+    let said = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(said.lines().count(), lines, "{args:?}: {said}");
+    (String::from_utf8(output.stdout).unwrap(), said)
+}
+
+#[test]
+fn input_is_asked_for_through_the_users_seat_unless_a_separate_one_is_named() {
+    for (options, target, seat) in [
+        (
+            &["--window", "1.1"][..],
+            json!({"window":"1.1"}),
+            "existing",
+        ),
+        (&["--desktop"], json!({"desktop":true}), "existing"),
+        (
+            &["--window", "1.1", "--seat", "separate"],
+            json!({"window":"1.1"}),
+            "separate",
+        ),
+    ] {
+        let fake = Fake::new();
+        fake.done(&[&["agent", "open", "--input"], options].concat());
+        let mut expected = json!({"op":"request","access":"input","seat":seat});
+        for (field, value) in target.as_object().unwrap() {
+            expected[field] = value.clone();
+        }
+        assert_eq!(fake.requests("request"), [expected]);
+    }
+}
+
+#[test]
+fn a_separate_seat_that_falls_back_to_the_users_is_said_as_soon_as_it_is_known() {
+    let open = [
+        "agent", "open", "--window", "1.1", "--input", "--seat", "separate",
+    ];
+    let wait = |fake: &Fake, handle: &str, lines| {
+        says(fake, &["agent", "wait", handle, "--for", "active"], lines).1
+    };
+    let fake = Fake::new();
+    fake.change(|s| s.no_separate_seat = true);
+    let (handle, _) = says(&fake, &open, 0);
+    let handle = handle.trim_end();
+    fake.approve("input");
+    assert!(wait(&fake, handle, 1).contains("existing"));
+    let status = fake.done(&["agent", "status", handle, "--json"]);
+    let status: Value = serde_json::from_str(&status).unwrap();
+    let input = &status["grants"][0];
+    assert_eq!(
+        (&input["seat"], &input["seat_fallback"]),
+        (&json!("existing"), &json!(true))
+    );
+
+    let fake = Fake::new();
+    fake.change(|s| (s.no_separate_seat, s.unattended) = (true, true));
+    let (handle, said) = says(&fake, &open, 1);
+    assert!(said.contains("existing"), "{said}");
+    assert_eq!(
+        handle.trim_end().len(),
+        32,
+        "the output is the handle alone"
+    );
+
+    // One that can be had is nothing to speak of.
+    let fake = Fake::new();
+    let (handle, _) = says(&fake, &open, 0);
+    fake.approve("input");
+    wait(&fake, handle.trim_end(), 0);
+}
+
+#[test]
+fn a_command_whose_grant_ended_says_why() {
+    let fake = Fake::new();
+    let handle = fake.opened();
+    fake.end_because("input", "taken_back");
+    // Before the broker has looked again, and after.
+    for _ in 0..2 {
+        for action in [
+            &["agent", "click", &handle, "1", "2"][..],
+            &["agent", "drag", &handle, "1", "2", "3", "4"],
+        ] {
+            let error = fake.fails(action, 1);
+            assert!(
+                error.contains("inactive_grant") && error.contains("taken_back"),
+                "{error}"
+            );
+        }
+        thread::sleep(Duration::from_millis(600));
+    }
+    let status = fake.done(&["agent", "status", &handle, "--json"]);
+    let status: Value = serde_json::from_str(&status).unwrap();
+    assert_eq!(status["ended"], json!([{"grant":13,"reason":"taken_back"}]));
+    let status = fake.done(&["agent", "status", &handle]);
+    assert!(
+        status.contains("13") && status.contains("taken_back"),
+        "{status}"
+    );
+
+    let waiting = long_wait(&fake, &handle);
+    fake.end_because("screen", "a_new_reason");
+    let output = waiting.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("a_new_reason"), "{error}");
+}
+
+#[test]
+fn a_wait_for_consent_says_why_there_will_be_none() {
+    for reason in ["denied", "seat_unsupported"] {
+        let fake = Fake::new();
+        let handle = fake.done(&[
+            "agent", "open", "--window", "1.1", "--screen", "--input", "--seat", "separate",
+        ]);
+        fake.approve("screen");
+        let waiting = fake.start(&["agent", "wait", &handle, "--for", "active"]);
+        fake.end_because("input", reason);
+        let output = waiting.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let error = String::from_utf8(output.stderr).unwrap();
+        assert!(
+            error.contains(&format!("the input grant ended: {reason} (")),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_handle_that_ended_with_its_grants_still_says_why() {
+    let fake = Fake::new();
+    let open = ["agent", "open", "--window", "1.1", "--input"];
+    let handle = fake.done(&open);
+    fake.approve("input");
+    fake.done(&["agent", "wait", &handle, "--for", "active"]);
+    fake.end_because("input", "taken_back");
+    fake.gone();
+    for command in [
+        &["agent", "click", &handle, "1", "2"][..],
+        &["agent", "status", &handle],
+        &["agent", "wait", &handle, "--for", "active"],
+    ] {
+        let error = fake.fails(command, 1);
+        assert!(
+            error.contains("the input grant ended: taken_back ("),
+            "{error}"
+        );
+        assert_eq!(error.lines().count(), 1, "{error}");
+    }
+
+    let fake = Fake::new();
+    let handle = fake.opened();
+    fake.end_because("input", "expired");
+    fake.end_because("screen", "taken_back");
+    fake.gone();
+    let error = fake.fails(&["agent", "status", &handle], 1);
+    assert!(
+        error.contains("expired") && error.contains("taken_back"),
+        "{error}"
+    );
+
+    // Neither what kokeWM does not tell nor what the agent closed is given a reason.
+    let fake = Fake::new();
+    let handle = fake.done(&open);
+    fake.end("input");
+    fake.gone();
+    let error = fake.fails(&["agent", "status", &handle], 1);
+    assert!(error.contains("may have ended"), "{error}");
+    let handle = fake.done(&open);
+    fake.done(&["agent", "close", &handle]);
+    fake.gone();
+    let error = fake.fails(&["agent", "status", &handle], 1);
+    assert!(error.contains("may have ended"), "{error}");
+}
+
+#[test]
+fn a_scroll_by_notches_names_its_unit() {
+    let fake = Fake::new();
+    let handle = fake.opened();
+    fake.done(&["agent", "scroll", &handle, "5", "6", "0", "-3", "--notches"]);
+    assert_eq!(
+        fake.requests("scroll_at"),
+        [json!({"op":"scroll_at","epoch":456,"x":5.0,"y":6.0,"dx":0,"dy":-3,"unit":"notch"})]
+    );
 }
 
 #[test]
 fn a_missing_session_never_falls_back_to_the_host() {
     let fake = Fake::new();
     let id = "0123456789abcdef0123456789abcdef";
-    fake.fails(
+    let error = fake.fails(
         &["agent", "open", "--desktop", "--screen", "--session", id],
         3,
     );
+    assert!(!error.contains("config.toml"), "{error}");
     fake.fails(&["agent", "run", "--session", id, "--", "true"], 3);
     fake.fails(&["agent", "run", "--session", "../x", "--", "true"], 2);
     assert_eq!(fake.seen.0.lock().unwrap().connections, 0);
@@ -739,12 +1023,17 @@ fn a_missing_session_never_falls_back_to_the_host() {
 #[test]
 fn an_offer_names_its_access_only_on_a_version_2_connection() {
     let fake = Fake::new();
-    fake.done(&[
-        "agent", "offer", "5", "--window", "1.1", "--access", "screen",
-    ]);
-    assert_eq!(fake.requests("hello"), [json!({"op":"hello","version":2})]);
+    for access in ["screen", "input"] {
+        fake.done(&["agent", "offer", "5", "--window", "1.1", "--access", access]);
+    }
+    let hello = json!({"op":"hello","version":2});
+    assert_eq!(fake.requests("hello"), [hello.clone(), hello]);
     assert_eq!(
         fake.requests("offer"),
-        [json!({"op":"offer","peer":5,"window":"1.1","access":"screen"})]
+        [
+            // Seeing takes no seat.
+            json!({"op":"offer","peer":5,"window":"1.1","access":"screen"}),
+            json!({"op":"offer","peer":5,"window":"1.1","access":"input","seat":"existing"}),
+        ]
     );
 }

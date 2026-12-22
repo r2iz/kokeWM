@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use koke_geom::{OutputFrame, OutputPhysical, Point, Rect};
-use koke_ui::{Blend, Fill, Item, Paint, TextAlign, UiRect};
+use koke_ui::{Blend, Fill, Item, Paint, TextAlign, UiRect, UiScene};
 
 use super::Surface;
 use super::glyph::Glyph;
@@ -18,9 +18,10 @@ use crate::elements::scanout::ScanoutItem;
 type Physical = Rect<f64, OutputPhysical>;
 
 impl Surface {
-    /// Its layers, back to front; the items in each back to front.
+    /// The layers of `scene`, which is its own, back to front; the items in each back to front.
     pub(super) fn items(
         &self,
+        scene: &UiScene,
         frame: OutputFrame,
         lines: &[Rc<SetLine>],
     ) -> Option<Vec<Vec<ScanoutItem>>> {
@@ -29,7 +30,7 @@ impl Surface {
             origin: self.origin,
         };
         let mut layers = vec![Vec::new(); self.layers.values().max()? + 1];
-        for item in self.scene.items() {
+        for item in scene.items() {
             let layer = &mut layers[*self.layers.get(&item.node)?];
             if let Paint::Text(text) = &item.paint {
                 let line = lines.get(*self.texts.get(&item.node)?)?;

@@ -60,6 +60,20 @@ impl Default for AnimationsConfig {
 }
 
 impl AnimationsConfig {
+    /// Whether every change is at once: the user wants no animation.
+    pub(crate) fn is_at_once(&self) -> bool {
+        let Self {
+            open,
+            close,
+            minimize,
+            group_switch,
+            layer_fade,
+            startup,
+        } = self;
+        let windows = [open, close, minimize, group_switch];
+        windows.iter().all(|w| w.is_none()) && layer_fade.is_none() && startup.is_none()
+    }
+
     /// Every change at once.
     #[cfg(test)]
     pub(crate) const AT_ONCE: Self = Self {
@@ -345,6 +359,17 @@ mod tests {
             }
         );
         assert!(problems.is_empty());
+    }
+
+    #[test]
+    fn only_a_configuration_with_every_key_none_animates_nothing() {
+        assert!(AnimationsConfig::AT_ONCE.is_at_once());
+        assert!(!AnimationsConfig::default().is_at_once());
+        let layers_only = AnimationsConfig {
+            layer_fade: AnimationsConfig::default().layer_fade,
+            ..AnimationsConfig::AT_ONCE
+        };
+        assert!(!layers_only.is_at_once());
     }
 
     #[test]

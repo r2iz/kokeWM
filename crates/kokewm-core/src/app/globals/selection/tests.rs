@@ -6,11 +6,13 @@ use std::fs;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 
+use crate::app::agent::Scope;
 use crate::app::client::ClientCaps;
 use crate::assert_census_eq;
 use crate::config::{CONFIG_FILE, ModContext};
 use crate::testkit::client::{ControlledSelection, TestClient};
 use crate::testkit::fixture::Fixture;
+use crate::testkit::input_codes::KEY_A;
 use crate::testkit::log_capture::capture;
 use koke_resource::census::CensusSnapshot;
 
@@ -316,4 +318,31 @@ fn a_reload_keeps_the_primary_selection_kokewm_started_with() {
         fixture.connect().expect("a client").global_version(PRIMARY),
         None
     );
+}
+
+/// Clients that use one seat take the first they are told of (Chromium). An agent's seat, made
+/// long after the start, comes after the user's whatever the configuration removed.
+#[test]
+fn no_seat_comes_before_the_users_whatever_the_primary_selection_is() {
+    for primary in [false, true] {
+        let (mut fixture, _dir) = configured(&format!("[selection]\nprimary = {primary}\n"));
+        let mut target = fixture.connect().expect("a client");
+        fixture
+            .map_toplevel(&mut target)
+            .expect("a mapped toplevel");
+        for grant in 1..=3 {
+            let state = fixture.state_mut();
+            let window = state.windows.world().stack[0];
+            state
+                .agent_prepare(grant, Scope::Window(window))
+                .expect("a seat of its own");
+        }
+        let mut late = fixture.connect().expect("a client");
+        assert_eq!(late.announced_globals("wl_seat"), 4);
+        fixture.map_toplevel(&mut late).expect("a mapped toplevel");
+        fixture.key(KEY_A, true);
+        fixture.key(KEY_A, false);
+        fixture.roundtrip(&mut late).expect("a roundtrip");
+        assert_eq!(late.keys(), [(KEY_A, true), (KEY_A, false)], "{primary}");
+    }
 }

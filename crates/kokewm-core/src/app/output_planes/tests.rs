@@ -867,15 +867,8 @@ fn effects_layers_and_the_lock_keep_the_window_off_the_planes() {
 
     let mut animated = rig.scene();
     animated.windows[0].visual = Some(VisualState {
-        rest,
-        drawn: rest,
         alpha: 0.5,
-        in_place: 1.0,
-        mesh: None,
-        squeeze: None,
-        crossfade: None,
-        rotation: 0.0,
-        shader: None,
+        ..VisualState::identity(rest)
     });
     rig.planes
         .wish(&facts, &OutputColor::Sdr, &mut animated, &rig.frame, now());

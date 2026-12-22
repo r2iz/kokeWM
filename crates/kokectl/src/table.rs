@@ -167,6 +167,7 @@ const OPEN: &[Flag] = &[
         },
     ),
     flag_of("--session", Value::Text("ID")),
+    flag_of("--name", Value::Text("NAME")),
 ];
 const SESSION: &[Flag] = &[
     flag_of("--size", Value::Text("WxH")),
@@ -464,7 +465,7 @@ pub(crate) const COMMANDS: &[Spec] = &[
         words: &[L("agent"), L("list")],
         tail: Tail::Nothing,
         flags: &[],
-        about: "list connected agents by peer number, process ID and state",
+        about: "list connected agents by peer number, process ID, state and the name each gave itself (- without one)",
         example: "agent list",
     },
     Spec {
@@ -477,7 +478,7 @@ pub(crate) const COMMANDS: &[Spec] = &[
         ],
         tail: Tail::Nothing,
         flags: &[SEAT, ACCESS],
-        about: "propose window control for PEER, or seeing the window with --access screen, subject to physical approval (default seat: separate)",
+        about: "propose window control for PEER, or seeing the window with --access screen, subject to physical approval (default seat: existing)",
         example: "agent offer 1 --window 00000001.1 --seat existing",
     },
     Spec {
@@ -496,7 +497,7 @@ pub(crate) const COMMANDS: &[Spec] = &[
         words: &[L("agent"), L("open"), L("--window"), V(Value::Window)],
         tail: Tail::Nothing,
         flags: OPEN,
-        about: "ask to see (--screen), to control (--input), or both, one window, and print a handle for the commands below; each needs its own physical approval, and --input is asked for once --screen was approved. The handle keeps the approved access until agent close, 5 minutes after its approval at most",
+        about: "ask to see (--screen), to control (--input), or both, one window, and print a handle for the commands below; each needs its own physical approval, and --input is asked for once --screen was approved. The handle keeps the approved access until agent close, 5 minutes after its approval at most. Input goes through the user's seat (existing), or with --seat separate through one of its own, unless the window cannot have that, which is then said. kokeWM shows NAME, 24 characters at most, beside the agent's number",
         example: "agent open --window 00000001.1 --screen --input",
     },
     Spec {
@@ -557,8 +558,8 @@ pub(crate) const COMMANDS: &[Spec] = &[
             V(Value::Number("DY")),
         ],
         tail: Tail::Nothing,
-        flags: &[OBSERVATION],
-        about: "scroll by DX DY at X Y",
+        flags: &[OBSERVATION, flag("--notches")],
+        about: "scroll by DX DY logical pixels at X Y, or with --notches by as many whole notches of a mouse wheel (64 at most); right and down are positive",
         example: "agent scroll 0123456789abcdef0123456789abcdef 420 180 0 -30",
     },
     Spec {
@@ -730,7 +731,13 @@ pub(crate) const COMMANDS: &[Spec] = &[
 
 impl Spec {
     /// Its synopsis: `output NAME hdr on|off|toggle [--sdr-white N] … [--save]`.
+    #[cfg(test)]
     pub(crate) fn synopsis(&self) -> String {
+        self.synopsis_parts().join(" ")
+    }
+
+    /// The parts of its synopsis, each a word or something in brackets.
+    fn synopsis_parts(&self) -> Vec<String> {
         let mut parts: Vec<String> = self.words.iter().map(|w| word_text(*w)).collect();
         match self.tail {
             Tail::Nothing => {}
@@ -745,7 +752,7 @@ impl Spec {
             let repeats = if flag.repeats { "..." } else { "" };
             parts.push(format!("[{}{value}]{repeats}", flag.name));
         }
-        parts.join(" ")
+        parts
     }
 
     #[cfg(test)]
@@ -949,10 +956,14 @@ pub(crate) fn first_words() -> Vec<&'static str> {
 pub(crate) fn usage(specs: &[&Spec]) -> String {
     const COLUMN: usize = 47;
     const WIDTH: usize = 80;
+    /// Of the lines on which a long synopsis goes on.
+    const INDENT: usize = 6;
     let mut text = String::from("usage: kokectl COMMAND\ncommands:\n");
     for spec in specs {
-        let synopsis = format!("  {}", spec.synopsis());
-        let mut lines = wrap(spec.about, WIDTH - COLUMN).into_iter();
+        let parts = spec.synopsis_parts();
+        let parts = wrap(parts.iter().map(String::as_str), WIDTH - INDENT);
+        let synopsis = format!("  {}", parts.join(&format!("\n{:INDENT$}", "")));
+        let mut lines = wrap(spec.about.split_whitespace(), WIDTH - COLUMN).into_iter();
         if synopsis.len() < COLUMN {
             let first = lines.next().unwrap_or_default();
             text += &format!("{synopsis:<COLUMN$}{first}\n");
@@ -972,11 +983,11 @@ pub(crate) fn usage(specs: &[&Spec]) -> String {
     text
 }
 
-/// `text` in lines of at most `width` characters, broken at spaces (a longer word alone).
-fn wrap(text: &str, width: usize) -> Vec<String> {
+/// `words` in lines of at most `width` characters (a longer word alone).
+fn wrap<'a>(words: impl Iterator<Item = &'a str>, width: usize) -> Vec<String> {
     let mut lines: Vec<String> = Vec::new();
     let mut line = String::new();
-    for word in text.split_whitespace() {
+    for word in words {
         if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > width {
             lines.push(std::mem::take(&mut line));
         }

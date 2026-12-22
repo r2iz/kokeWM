@@ -47,8 +47,8 @@ impl ClientCaps {
     pub(crate) const SESSION_LOCK: Self = Self(1 << 2);
     /// The wlr and ext data-control managers.
     pub(crate) const DATA_CONTROL: Self = Self(1 << 3);
-    /// `ext_image_copy_capture_manager_v1` and the output and toplevel image capture source
-    /// managers.
+    /// `zwlr_screencopy_manager_v1`, `ext_image_copy_capture_manager_v1` and the output
+    /// and toplevel image capture source managers.
     pub(crate) const CAPTURE: Self = Self(1 << 4);
     /// `ext_foreign_toplevel_list_v1`.
     pub(crate) const TOPLEVEL_LIST: Self = Self(1 << 5);
@@ -299,10 +299,11 @@ mod tests {
     /// listed to exactly the clients that hold their cap, the listening socket's among them.
     #[test]
     fn the_capture_globals_and_the_toplevel_list_follow_their_caps() {
-        const CAPTURE: [&str; 3] = [
-            "ext_image_copy_capture_manager_v1",
-            "ext_output_image_capture_source_manager_v1",
-            "ext_foreign_toplevel_image_capture_source_manager_v1",
+        const CAPTURE: [(&str, u32); 4] = [
+            ("ext_image_copy_capture_manager_v1", 1),
+            ("ext_output_image_capture_source_manager_v1", 1),
+            ("ext_foreign_toplevel_image_capture_source_manager_v1", 1),
+            ("zwlr_screencopy_manager_v1", 3),
         ];
         const LIST: &str = "ext_foreign_toplevel_list_v1";
         let holders = [
@@ -315,10 +316,10 @@ mod tests {
         let mut fixture = Fixture::new().unwrap();
         for holder in holders {
             let client = connect_holding(&mut fixture, holder);
-            for interface in CAPTURE {
+            for (interface, version) in CAPTURE {
                 assert_eq!(
                     client.global_version(interface),
-                    holder.contains(ClientCaps::CAPTURE).then_some(1),
+                    holder.contains(ClientCaps::CAPTURE).then_some(version),
                     "{interface} listed to {holder:?}"
                 );
             }
@@ -329,8 +330,12 @@ mod tests {
             );
         }
         let ordinary = fixture.connect().unwrap();
-        for interface in CAPTURE.into_iter().chain([LIST]) {
-            assert_eq!(ordinary.global_version(interface), Some(1), "{interface}");
+        for (interface, version) in CAPTURE.into_iter().chain([(LIST, 1)]) {
+            assert_eq!(
+                ordinary.global_version(interface),
+                Some(version),
+                "{interface}"
+            );
         }
     }
 

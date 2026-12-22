@@ -716,10 +716,11 @@ fn post_marker(post: &ScenePost, out: &OutputFrame) -> SolidColorRenderElement {
     )
 }
 
-/// The elements of `panels` with their textures in `r`: all, or none if one cannot be
-/// imported. A consent dialog without a text must not be answered, and its failure must not
-/// fail the output's frames: it is noted on the texture, for the app to see before it takes
-/// the frame for one that shows the panels ([`ScanoutShapeElement::upload_failed`]).
+/// The elements of `panels` with their textures in `r`: all, or none if one that is not
+/// dispensable cannot be imported. A consent dialog without a text must not be answered, and
+/// its failure must not fail the output's frames: it is noted on the texture, for the app to
+/// see before it takes the frame for one that shows the panels
+/// ([`ScanoutShapeElement::upload_failed`]).
 fn panel_elements<R>(
     r: &mut R,
     panels: &[ScanoutShapeElement],
@@ -742,17 +743,27 @@ where
                 false,
             )
         });
-        imported.map_err(|e| {
-            if texture.note_failed() {
-                tracing::warn!(error = %e, "a panel's text cannot be uploaded: no panel is shown");
-            }
-        })
+        // To be told once.
+        imported.map_err(|e| texture.note_failed().then_some(e))
     };
-    panels
-        .iter()
-        .map(|panel| ScanoutElement::new(panel.clone(), &mut import))
-        .collect::<Result<_, ()>>()
-        .unwrap_or_default()
+    let mut elements = Vec::with_capacity(panels.len());
+    for panel in panels {
+        match ScanoutElement::new(panel.clone(), &mut import) {
+            Ok(element) => elements.push(element),
+            Err(failed) if panel.is_dispensable() => {
+                if let Some(error) = failed {
+                    tracing::warn!(%error, "a text beside the panels cannot be uploaded: it is not shown");
+                }
+            }
+            Err(failed) => {
+                if let Some(error) = failed {
+                    tracing::warn!(%error, "a panel's text cannot be uploaded: no panel is shown");
+                }
+                return Vec::new();
+            }
+        }
+    }
+    elements
 }
 
 /// The capture indicator's badge on `out` (m6-plan 4.6): its circle over the output's

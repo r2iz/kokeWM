@@ -35,7 +35,7 @@ use smithay::output::{Output, PhysicalProperties, Subpixel};
 use smithay::reexports::wayland_server::Display;
 use smithay::reexports::wayland_server::backend::{GlobalId, InitError};
 
-use super::client::{ClientError, ClientToplevel, ShmContents, TestClient};
+use super::client::{ClientError, ClientToplevel, SeatChoice, ShmContents, TestClient};
 #[cfg(test)]
 use super::input_codes::BTN_LEFT;
 #[cfg(test)]
@@ -686,14 +686,32 @@ impl Fixture {
         self.connect_with_seat_version(5)
     }
 
+    /// Connects a client that takes the seats by `choice`, now and later.
+    #[cfg(test)]
+    pub(crate) fn connect_choosing(
+        &mut self,
+        choice: SeatChoice,
+    ) -> Result<TestClient, FixtureError> {
+        self.connect_with(5, choice)
+    }
+
     /// Connects a client that binds the seat up to the requested version.
     pub(crate) fn connect_with_seat_version(
         &mut self,
         version: u32,
     ) -> Result<TestClient, FixtureError> {
+        self.connect_with(version, SeatChoice::First)
+    }
+
+    fn connect_with(
+        &mut self,
+        seat_version: u32,
+        choice: SeatChoice,
+    ) -> Result<TestClient, FixtureError> {
         let (server_end, client_end) = UnixStream::pair()?;
         self.data.state.insert_client(server_end)?;
-        let mut client = TestClient::new_with_seat_version(client_end, version)?;
+        let mut client = TestClient::new_with_seat_version(client_end, seat_version)?;
+        client.choose_seats(choice);
         // The first round trip delivers the globals, the second the binds they trigger.
         self.roundtrip(&mut client)?;
         self.roundtrip(&mut client)?;

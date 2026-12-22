@@ -80,7 +80,7 @@ X11 のディスプレイ番号を確保するときは、[ソケットの管理
 |---|---|
 | Static checks | ライセンス表示、禁止パターン、Rust の書式、シェルスクリプト、同梱パッチ |
 | Rust gate | [`scripts/check.sh`](../scripts/check.sh) でワークスペースのテスト、E2E ハーネスの単体テスト、Clippy、依存関係の検査などを実行 |
-| C# gate | [`scripts/check-cs.sh`](../scripts/check-cs.sh) で生成コードの照合、ポリシーのビルドとテスト、Rust との結合テスト、インストール先を再現した環境での動作確認 |
+| C# gate | [`scripts/check-cs.sh`](../scripts/check-cs.sh) で生成コードの照合、ポリシーのビルドとテスト、Rust との結合テスト、インストール先を再現した環境での動作確認、操作権パネルのテストと生成コードの照合 |
 | Session build | `session` プロファイルでビルドし、ディスプレイを使わずに `kokewm --version` と `kokectl --help` を実行 |
 
 各ジョブは必要な依存パッケージをロックファイルに従って事前に取得し、既存のチェックをオフラインで実行する。Rust 側のライセンス検査にも C# ランチャーの NuGet パッケージが必要になる。生成コードとシェーダーのバイト列を再現するため、[`setup-ci-tools`](../.github/actions/setup-ci-tools/action.yml) で `protoc` と Vulkan SDK のバージョンを固定している。

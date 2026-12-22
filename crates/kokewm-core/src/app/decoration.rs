@@ -465,11 +465,22 @@ impl State {
         let Some((clip, out)) = self.input_clip_at(id, window, at) else {
             return false;
         };
-        let origin = out.origin().to_f64();
-        let k = out.scale().as_f64();
-        let point =
-            Point::<f64, OutputPhysical>::new((at.x() - origin.x()) * k, (at.y() - origin.y()) * k);
-        clip.excludes(point)
+        // The screen point selects the output, but its clip is in the unturned frame.
+        let Some(at) = self.window_input_point(id, at) else {
+            return true;
+        };
+        excludes(&clip, out, at)
+    }
+
+    /// The same for `at` on the window as it rests, before its turn.
+    pub(super) fn client_cutout_at_rest(
+        &self,
+        id: WindowId,
+        window: &Window,
+        at: Point<f64, GlobalLogical>,
+    ) -> bool {
+        self.input_clip_at(id, window, at)
+            .is_some_and(|(clip, out)| excludes(&clip, out, at))
     }
 
     /// Where shown window `id`'s client tree takes input on the desktop, on each lit output
@@ -515,7 +526,7 @@ impl State {
     /// The clip of shown window `id`'s client tree that input takes at `at`, and the output
     /// there (whose pixels it is in): [`Self::input_clip_on`] that output; `None` for a tree
     /// no clip cuts there.
-    fn input_clip_at(
+    pub(super) fn input_clip_at(
         &self,
         id: WindowId,
         window: &Window,
@@ -755,4 +766,14 @@ fn kde_mode(mode: Mode) -> KdeMode {
         Mode::Client => KdeMode::Client,
         Mode::Server => KdeMode::Server,
     }
+}
+
+/// Whether `clip`, in the pixels of `out`, cuts off `at` of the unturned desktop.
+fn excludes(clip: &ClientClip, out: &OutputFrame, at: Point<f64, GlobalLogical>) -> bool {
+    let origin = out.origin().to_f64();
+    let k = out.scale().as_f64();
+    clip.excludes(Point::<f64, OutputPhysical>::new(
+        (at.x() - origin.x()) * k,
+        (at.y() - origin.y()) * k,
+    ))
 }

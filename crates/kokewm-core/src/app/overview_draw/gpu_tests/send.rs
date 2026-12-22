@@ -141,6 +141,35 @@ fn a_lifted_window_s_frame_on_the_gpu() {
     gpu.finish();
 }
 
+#[test]
+fn expo_lifts_a_turned_window_by_its_visible_edge() {
+    let mut gpu = GpuFixture::new("expo_lifts_a_turned_window_by_its_visible_edge");
+    let (client, a) = expo_over(&mut gpu);
+    gpu.fixture()
+        .state_mut()
+        .fx_mut()
+        .set_rotation(a, std::f64::consts::FRAC_PI_2);
+    assert!(gpu.present(), "turned");
+    // The quarter turn extends the window down to y=300 and moves its left edge to x=100.
+    let held = on_tile(&mut gpu, 1, 200.0, 276.0);
+    let inside = on_tile(&mut gpu, 1, 160.0, 268.0);
+    let outside = on_tile(&mut gpu, 1, 64.0, 140.0);
+    let image = gpu.read_output();
+    assert!(red(&image, inside).abs_diff(white_in_tile(&mut gpu, 1)) <= 1);
+    assert_eq!(red(&image, outside), BACKGROUND);
+    lift(&mut gpu, held, (120.0, 60.0));
+    assert!(gpu.present_at(after(MonotonicClock.now(), 3000)), "lifted");
+    let image = gpu.read_output();
+    let moved = Point::new(inside.x() + 120.0, inside.y() + 60.0);
+    assert!(red(&image, moved).abs_diff(white_in_tile(&mut gpu, 1)) <= 1);
+    assert_eq!(red(&image, inside), BACKGROUND);
+    gpu.fixture().button(BTN_LEFT, false);
+    drop(client);
+    gpu.fixture().settle(&mut []).expect("settled");
+    gpu.settle();
+    gpu.finish();
+}
+
 /// m8-plan 3.3's end of a flight: the window dropped at the third tile's bottom right (where
 /// it is kept inside the output, 10 px up and to the left of where it was let go) flies to its
 /// place there; once it landed the output asks for no frame, the window shows in the third tile

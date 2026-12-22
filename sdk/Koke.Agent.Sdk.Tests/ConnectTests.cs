@@ -40,6 +40,55 @@ public sealed class ConnectTests
     }
 
     [Fact]
+    public async Task ANameIsToldInTheGreeting()
+    {
+        await using var kokewm = new FakeKokewm();
+        var connecting = KokeAgent.ConnectAsync(kokewm.Endpoint, name: "Claude");
+        await kokewm.AcceptAsync();
+        await kokewm.HelloAsync(name: "Claude");
+        await using var agent = await connecting.WaitAsync(FakeKokewm.Patience);
+        Assert.Equal("Claude", agent.Name);
+    }
+
+    [Fact]
+    public async Task AKokewmThatRefusesTheNameIsGreetedAgainWithoutIt()
+    {
+        await using var kokewm = new FakeKokewm();
+        var connecting = KokeAgent.ConnectAsync(kokewm.Endpoint, "Claude");
+        await kokewm.AcceptAsync();
+        await kokewm.RefuseAsync(await kokewm.ExpectAsync("hello"), "invalid_request");
+        await kokewm.HelloAsync(name: null);
+        await using var agent = await connecting.WaitAsync(FakeKokewm.Patience);
+        Assert.Null(agent.Name);
+        Assert.Equal(5ul, agent.PeerId);
+    }
+
+    [Theory]
+    [InlineData(null, "invalid_request", AgentErrorCode.InvalidRequest)]
+    [InlineData("Claude", "locked", AgentErrorCode.Locked)]
+    public async Task ARefusalThatIsNotOfTheNameIsFinal(string? name, string code, AgentErrorCode expected)
+    {
+        await using var kokewm = new FakeKokewm();
+        var connecting = KokeAgent.ConnectAsync(kokewm.Endpoint, name);
+        await kokewm.AcceptAsync();
+        await kokewm.RefuseAsync(await kokewm.ExpectAsync("hello"), code);
+        await Expect.FailureAsync(expected, connecting);
+        Assert.Null(await kokewm.ReadAsync());
+    }
+
+    /// <summary>What compiled before there were names still means the same.</summary>
+    [Fact]
+    public async Task ADefaultTokenIsNotAName()
+    {
+        await using var kokewm = new FakeKokewm();
+        var connecting = KokeAgent.ConnectAsync(kokewm.Endpoint, default);
+        await kokewm.AcceptAsync();
+        await kokewm.HelloAsync();
+        await using var agent = await connecting.WaitAsync(FakeKokewm.Patience);
+        Assert.Null(agent.Name);
+    }
+
+    [Fact]
     public async Task ACancelledConnectClosesTheConnection()
     {
         await using var kokewm = new FakeKokewm();
@@ -55,10 +104,14 @@ public sealed class ConnectTests
     [Fact]
     public async Task AMissingSocketFailsWithItsPath()
     {
-        var e = await Expect.FailureAsync(
-            AgentErrorCode.ConnectionFailed,
-            KokeAgent.ConnectAsync(AgentEndpoint.Socket("/nonexistent/agent.sock", AgentEnvironment.Host)));
-        Assert.Contains("/nonexistent/agent.sock", e.Message);
+        foreach (var environment in Enum.GetValues<AgentEnvironment>())
+        {
+            var e = await Expect.FailureAsync(
+                AgentErrorCode.ConnectionFailed,
+                KokeAgent.ConnectAsync(AgentEndpoint.Socket("/nonexistent/agent.sock", environment)));
+            Assert.Contains("/nonexistent/agent.sock", e.Message);
+            Assert.Equal(environment == AgentEnvironment.Host, e.Message.Contains("[agent] control = true"));
+        }
     }
 
     [Theory]
