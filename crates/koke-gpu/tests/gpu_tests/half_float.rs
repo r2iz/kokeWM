@@ -9,7 +9,7 @@ use koke_gpu::{
     CheckOutcome, Filter, ForeignUsage, Fourcc, ImageFormat, Input, Load, PxRect, Target,
 };
 
-use super::support::{DG2_MODIFIERS, Pipelines, full, image_desc, quad, wait};
+use super::support::{Pipelines, full, image_desc, quad, rgb_modifiers, wait};
 use super::{half_to_f32, usage};
 
 const HALF_FLOAT: [Fourcc; 2] = [Fourcc::ABGR16161616F, Fourcc::XBGR16161616F];
@@ -39,7 +39,7 @@ fn stimulus(x: u32, y: u32, w: u32) -> [f32; 4] {
     STIMULI[((y / 2) * blocks_per_row + x / 2) as usize % STIMULI.len()]
 }
 
-/// Both formats render and sample with every DG2 modifier of the RGB formats (ANV also lists
+/// Both formats render and sample with every tested modifier of the RGB formats (ANV also lists
 /// X_TILED for both, Mesa 26.2.4); the lists are printed for the record.
 #[test]
 fn format_table_lists_half_float_modifiers() {
@@ -51,7 +51,7 @@ fn format_table_lists_half_float_modifiers() {
             table.render_modifiers(format),
             table.sample_modifiers(format)
         );
-        for (name, modifier, planes) in DG2_MODIFIERS {
+        for &(name, modifier, planes) in rgb_modifiers(env.device()) {
             for list in [
                 table.render_modifiers(format),
                 table.sample_modifiers(format),
@@ -71,7 +71,7 @@ fn format_table_lists_half_float_modifiers() {
 /// D4's L3: a client's half-float buffer, written as another client would (through a render
 /// target import) with scRGB values outside [0, 1], imported as a client buffer is and drawn
 /// 1:1 over transparent black into the FP16 scene format, reads back with every value as
-/// written (the X format's alpha as 1), on every DG2 modifier.
+/// written (the X format's alpha as 1), on every tested modifier.
 #[test]
 fn half_float_client_buffers_keep_scrgb_values_all_modifiers() {
     let env = GpuTestEnv::new("half_float_client_buffers_keep_scrgb_values_all_modifiers");
@@ -81,7 +81,7 @@ fn half_float_client_buffers_keep_scrgb_values_all_modifiers() {
     let mut failures = Vec::new();
     for format in HALF_FLOAT {
         let opaque = koke_gpu::FormatTable::is_opaque(format);
-        for (name, modifier, _) in DG2_MODIFIERS {
+        for &(name, modifier, _) in rgb_modifiers(env.device()) {
             let case = format!("{format:?} {name}");
             let buffer =
                 env.buffers()
@@ -196,9 +196,15 @@ fn client_format_check_supports_half_float() {
         .check_client_formats(&candidates, std::time::Duration::from_secs(2));
     eprintln!("{:#?}", table.entries());
     for &(format, modifier) in &candidates {
+        let render = env.device().formats().render_modifiers(format);
+        let expected = if render.iter().any(|m| m.modifier == modifier) {
+            CheckOutcome::Supported
+        } else {
+            CheckOutcome::Unsupported
+        };
         assert_eq!(
             table.outcome(format, modifier),
-            Some(CheckOutcome::Supported),
+            Some(expected),
             "{format:?} {modifier:?}"
         );
     }
