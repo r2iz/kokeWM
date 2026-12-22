@@ -38,18 +38,13 @@ struct Layout {
 
 impl Layout {
     fn current(state: &mut State) -> Result<Self, &'static str> {
-        let mut cached = state.agent_seats.keymap.take();
-        let layout = state.seat.keyboard.clone().with_xkb_state(state, |ctx| {
-            let xkb = ctx.xkb().lock().map_err(|_| "keyboard unavailable")?;
-            Ok::<_, &'static str>(Self {
-                source: cached
-                    .get_or_insert_with(|| xkb.keymap_as_string().into())
-                    .clone(),
-                group: xkb.active_layout().0,
-            })
-        })?;
-        state.agent_seats.keymap = cached;
-        Ok(layout)
+        let source = state.agent_user_keymap()?;
+        let keyboard = state.seat.keyboard.clone();
+        let group = keyboard.with_xkb_state(state, |ctx| {
+            ctx.xkb().lock().ok().map(|xkb| xkb.active_layout().0)
+        });
+        let group = group.ok_or("keyboard unavailable")?;
+        Ok(Self { source, group })
     }
 
     fn for_keys(&self, pressed: &[u32]) -> Result<xkb::State, &'static str> {

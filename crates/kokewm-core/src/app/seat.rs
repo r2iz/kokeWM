@@ -84,16 +84,15 @@ impl State {
     /// A layout that does not compile leaves the keymap as it is (the default one at the
     /// start, the last good one on a reload; m2-plan 3.8), with a WARN. Every client with
     /// the keyboard is sent the repeat, and the keymap if it differs; the xkb state (the
-    /// locked modifiers) starts again. So is the input method's keyboard grab (`app::ime`).
+    /// locked modifiers) starts again. So is the input method's keyboard grab (`app::ime`),
+    /// and so are the agents' keyboards (`app::agent_delivery`).
     pub(crate) fn set_xkb(&mut self, settings: &KeyboardConfig) -> Result<(), KeymapError> {
         let keyboard = self.seat.keyboard.clone();
         let (delay, rate) = repeat_args(settings.repeat);
         keyboard.change_repeat_info(rate, delay);
         self.input.set_repeat(settings.repeat);
         let applied = keyboard.set_xkb_config(self, settings.xkb());
-        if applied.is_ok() {
-            self.agent_keymap_changed();
-        }
+        self.agent_keyboard_configured(settings.repeat, applied.is_ok());
         self.grab_keyboard_configured(settings, applied.is_ok());
         applied.map_err(|e| {
             tracing::warn!(

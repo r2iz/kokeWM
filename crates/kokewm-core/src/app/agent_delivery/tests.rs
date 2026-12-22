@@ -278,6 +278,86 @@ fn a_locked_key_does_not_reach_the_next_grant() {
     assert_eq!(client.keymaps().len(), keymaps, "the keymap is the same");
 }
 
+/// swaylock and others keep one keymap and one repeat for all seats: the last they were told.
+#[test]
+fn an_agent_seat_has_the_keymap_and_the_repeat_of_the_users_seat() {
+    use crate::config::KeyboardConfig;
+    use crate::input::repeat::RepeatInfo;
+    use smithay::input::keyboard::xkb;
+
+    let configured = |layout: &str, rate_hz| KeyboardConfig {
+        layout: layout.into(),
+        repeat: RepeatInfo {
+            delay: std::time::Duration::from_millis(400),
+            rate_hz,
+        },
+        ..KeyboardConfig::default()
+    };
+    let told = |client: &TestClient| {
+        let keymap = client.keymaps().last().unwrap().clone();
+        (keymap, *client.repeat_infos().last().unwrap())
+    };
+    // What a client that comes now has of the user's seat, and of the last of all.
+    let late = |fixture: &mut Fixture| {
+        let mut user = fixture.connect().unwrap();
+        let mut all = fixture.connect_choosing(SeatChoice::Each).unwrap();
+        for client in [&mut user, &mut all] {
+            fixture.roundtrip(client).unwrap();
+        }
+        assert_eq!(user.keymaps().len(), 1);
+        assert_eq!(all.keymaps().len(), 2);
+        (told(&user), told(&all))
+    };
+    let types = |keymap: &str, code: u32| {
+        let keymap = super::text::compile(keymap.to_owned()).unwrap();
+        xkb::State::new(&keymap).key_get_utf8(Keycode::new(code + 8))
+    };
+
+    let mut fixture = Fixture::new().unwrap();
+    let state = fixture.state_mut();
+    state.set_xkb(&configured("jp", 40)).unwrap();
+    let mut client = fixture.connect_choosing(SeatChoice::Each).unwrap();
+    fixture.map_toplevel(&mut client).unwrap();
+    let scope = Scope::Window(fixture.state().windows.world().stack[0]);
+    bind(&mut fixture, &mut client, scope);
+    let (user, all) = late(&mut fixture);
+    assert!(
+        all == user,
+        "while the grant is live: {:?} {:?}",
+        all.1,
+        user.1
+    );
+    assert_eq!(user.1, (40, 400));
+    // Right of P.
+    assert_eq!(types(&all.0, 26), "@");
+    fixture.state_mut().agent_release(1);
+    let (user, all) = late(&mut fixture);
+    assert!(all == user, "after the grant");
+
+    // A change of the configuration reaches the seats that are there, used or not.
+    for (grant, layout, code, text) in [(None, "de", 26, "ü"), (Some(2), "fr", 16, "a")] {
+        let state = fixture.state_mut();
+        if let Some(grant) = grant {
+            state.agent_prepare(grant, scope).unwrap();
+        }
+        state.set_xkb(&configured(layout, 30)).unwrap();
+        fixture.roundtrip(&mut client).unwrap();
+        let (user, all) = late(&mut fixture);
+        assert!(all == user, "{layout}");
+        assert!(told(&client) == user, "{layout}");
+        assert_eq!(types(&user.0, code), text);
+    }
+    fixture.state_mut().agent_release(2);
+
+    // A layout that does not compile changes the repeat alone, on every seat.
+    let broken = configured("no-such-layout", 20);
+    assert!(fixture.state_mut().set_xkb(&broken).is_err());
+    let (user, all) = late(&mut fixture);
+    assert!(all == user);
+    assert_eq!(user.1, (20, 400));
+    assert_eq!(types(&user.0, 16), "a", "still the French one");
+}
+
 #[test]
 fn a_fifth_agent_seat_is_never_made() {
     let mut fixture = Fixture::new().unwrap();

@@ -12,6 +12,7 @@ mod tests;
 mod text;
 
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 
 use koke_geom::{GlobalLogical, Point};
 use koke_time::Clock as _;
@@ -28,7 +29,9 @@ use smithay::utils::SERIAL_COUNTER;
 use super::State;
 use super::agent::{Action, Scope, ScrollUnit};
 use super::client::ClientCaps;
+use super::seat::{repeat_args, us_layout};
 use crate::geom_bridge::global_point_f64_to_smithay;
+use crate::input::repeat::RepeatInfo;
 use crate::wm::WindowId;
 
 use scroll::Step;
@@ -48,7 +51,10 @@ pub(crate) struct AgentSeats {
     /// seat loses its own.
     made: Vec<AgentSeat>,
     live: HashMap<u64, Devices>,
-    keymap: Option<std::rc::Rc<str>>,
+    /// The user's keymap as text, once something needed it.
+    keymap: Option<Rc<str>>,
+    /// The repeat of the user's keyboard.
+    repeat: RepeatInfo,
     existing: HashMap<u64, existing::Existing>,
 }
 
@@ -82,13 +88,53 @@ struct Devices {
 }
 
 impl State {
-    pub(super) fn agent_keymap_changed(&mut self) {
+    /// The user's keyboard repeats as `repeat` says from now on, and has another keymap if
+    /// `keymap_changed`. So do the agents' keyboards.
+    pub(super) fn agent_keyboard_configured(&mut self, repeat: RepeatInfo, keymap_changed: bool) {
+        self.agent_seats.repeat = repeat;
+        let (delay, rate) = repeat_args(repeat);
+        let keyboards = self.agent_seats.made.iter().map(|made| &made.keyboard);
+        let keyboards: Vec<_> = keyboards.cloned().collect();
+        for keyboard in &keyboards {
+            keyboard.change_repeat_info(rate, delay);
+        }
+        if !keymap_changed {
+            return;
+        }
         self.agent_seats.keymap = None;
+        for keyboard in &keyboards {
+            let _ = self.agent_reset_keymap(keyboard);
+        }
         let mut routes = std::mem::take(&mut self.agent_seats.existing);
         for route in routes.values_mut() {
             route.keymap_changed(self);
         }
         self.agent_seats.existing = routes;
+    }
+
+    /// The keymap of the user's keyboard as text.
+    fn agent_user_keymap(&mut self) -> Result<Rc<str>, &'static str> {
+        if let Some(keymap) = &self.agent_seats.keymap {
+            return Ok(keymap.clone());
+        }
+        let keyboard = self.seat.keyboard.clone();
+        let keymap = keyboard.with_xkb_state(self, |ctx| {
+            let xkb = ctx.xkb().lock().ok()?;
+            Some(Rc::<str>::from(xkb.keymap_as_string()))
+        });
+        self.agent_seats.keymap.clone_from(&keymap);
+        keymap.ok_or("keyboard unavailable")
+    }
+
+    /// Gives `keyboard`, an agent's, the user's keymap with nothing locked. Another keymap
+    /// would reach the user too: some clients (swaylock) read the keys of every seat with the
+    /// last keymap they were sent.
+    fn agent_reset_keymap(&mut self, keyboard: &KeyboardHandle<Self>) -> Delivery {
+        let keymap = self.agent_user_keymap()?;
+        keyboard
+            .set_keymap_from_string(self, keymap.to_string())
+            .map_err(|_| "cannot compile keymap")
+            .inspect_err(|error| tracing::warn!(error, "an agent's seat keeps another keymap"))
     }
 
     // A mode may keep the next key-up from reaching us. Cancel on entry,
@@ -166,7 +212,10 @@ impl State {
         let display = self.display.clone();
         let name = format!("koke-agent-{n}");
         let mut seat = self.seat_state().new_wl_seat(&display, name);
-        let Ok(keyboard) = seat.add_keyboard(super::seat::us_layout(), 0, 0) else {
+        let (delay, rate) = repeat_args(self.agent_seats.repeat);
+        let keyboard = (seat.add_keyboard(us_layout(), delay, rate).ok())
+            .filter(|keyboard| self.agent_reset_keymap(keyboard).is_ok());
+        let Some(keyboard) = keyboard else {
             if let Some(global) = seat.global() {
                 display.remove_global::<Self>(global);
             }
@@ -290,8 +339,8 @@ impl State {
         }
         if let Some(mut devices) = self.agent_seats.live.remove(&grant) {
             devices.clear(self);
-            // Nor does a locked modifier outlive the grant. The layout compiled before.
-            let _ = (devices.keyboard).set_xkb_config(self, super::seat::us_layout());
+            // Nor does a locked modifier outlive the grant.
+            let _ = self.agent_reset_keymap(&devices.keyboard);
         }
     }
 }
