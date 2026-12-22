@@ -14,7 +14,7 @@ use crate::testkit::client::{
     ClientToplevel, ResizeEdge, SeatEvent, ShmContents, TestClient, ToplevelConfigure,
 };
 use crate::testkit::fixture::Fixture;
-use crate::testkit::input_codes::{BTN_LEFT, BTN_RIGHT, KEY_LEFTMETA};
+use crate::testkit::input_codes::{BTN_LEFT, BTN_RIGHT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_R};
 use crate::wm::WindowId;
 use crate::wm::ops::{WindowMode, WmOp};
 
@@ -278,6 +278,79 @@ fn mod_right_drag_resizes_from_the_corner_nearest_the_pointer() {
     fixture.roundtrip(&mut client).expect("a roundtrip");
     assert!(!client.is_resizing(toplevel), "the last configure ends it");
     assert_eq!(buttons(client.seat_events()), 0);
+}
+
+#[test]
+fn mod_right_resizes_the_visually_nearest_corner_of_a_turned_window() {
+    let (mut fixture, mut client, toplevel) = one_window_at(100.0, 100.0);
+    let id = only_window(&fixture);
+    fixture
+        .state_mut()
+        .fx_mut()
+        .set_rotation(id, std::f64::consts::FRAC_PI_2);
+
+    // The frame's top left is now at the screen's top right.
+    mod_press(&mut fixture, BTN_RIGHT, (148.0, 108.0), &[(158.0, 88.0)]);
+    fixture.button(BTN_RIGHT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let (serial, configure) = last_configure(&client, toplevel);
+    assert_eq!(configure.size, (84, 58));
+    take_size(&mut fixture, &mut client, toplevel, serial, configure.size);
+    assert_eq!(window_rect(&fixture), rect(95.0, 85.0, 84.0, 58.0));
+}
+
+#[test]
+fn resizing_the_back_of_a_window_tracks_the_mirrored_corner_until_reset() {
+    let (mut fixture, mut client, toplevel) = one_window_at(100.0, 100.0);
+    let id = only_window(&fixture);
+    let tilt = crate::wm::turn::Tilt::default().rotated(std::f64::consts::PI, 0.0);
+    fixture.state_mut().fx_mut().set_tilt(id, tilt);
+    mod_press(&mut fixture, BTN_RIGHT, (150.0, 108.0), &[(170.0, 98.0)]);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let (serial, configure) = last_configure(&client, toplevel);
+    assert_eq!(configure.size, (84, 58));
+    take_size(&mut fixture, &mut client, toplevel, serial, configure.size);
+    assert_eq!(window_rect(&fixture), rect(100.0, 90.0, 84.0, 58.0));
+
+    fixture.key_combo(&[KEY_LEFTCTRL, KEY_LEFTMETA, KEY_R]);
+    fixture.pointer_at(160.0, 94.0);
+    fixture.button(BTN_RIGHT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let (serial, configure) = last_configure(&client, toplevel);
+    assert_eq!(configure.size, (94, 62));
+    take_size(&mut fixture, &mut client, toplevel, serial, configure.size);
+    assert_eq!(window_rect(&fixture), rect(90.0, 86.0, 94.0, 62.0));
+}
+
+#[test]
+fn straightening_mid_resize_rebases_the_drag_and_anchor_only_once() {
+    let (mut fixture, mut client, toplevel) = one_window_at(100.0, 100.0);
+    let id = only_window(&fixture);
+    fixture
+        .state_mut()
+        .fx_mut()
+        .set_rotation(id, std::f64::consts::FRAC_PI_2);
+    mod_press(&mut fixture, BTN_RIGHT, (148.0, 108.0), &[(158.0, 88.0)]);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let (serial, configure) = last_configure(&client, toplevel);
+    take_size(&mut fixture, &mut client, toplevel, serial, configure.size);
+    assert_eq!(window_rect(&fixture), rect(95.0, 85.0, 84.0, 58.0));
+
+    // The next size is still pending when the axes change.
+    fixture.pointer_at(162.0, 82.0);
+    fixture.key_combo(&[KEY_LEFTCTRL, KEY_LEFTMETA, KEY_R]);
+    fixture.pointer_at(155.0, 79.0);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(last_configure(&client, toplevel).1.size, (91, 61));
+
+    fixture.key_combo(&[KEY_LEFTCTRL, KEY_LEFTMETA, KEY_R]);
+    fixture.pointer_at(152.0, 76.0);
+    fixture.button(BTN_RIGHT, false);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let (serial, configure) = last_configure(&client, toplevel);
+    assert_eq!(configure.size, (94, 64));
+    take_size(&mut fixture, &mut client, toplevel, serial, configure.size);
+    assert_eq!(window_rect(&fixture), rect(85.0, 79.0, 94.0, 64.0));
 }
 
 #[test]

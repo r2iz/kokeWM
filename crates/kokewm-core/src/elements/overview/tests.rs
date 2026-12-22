@@ -3,17 +3,17 @@
 //! apart exactly what the old text commit did.
 
 use koke_color::OutputAdapt;
-use koke_geom::{Affine2, OutputPhysical};
+use koke_geom::{Homography, OutputPhysical};
 use smithay::backend::renderer::utils::CommitCounter;
 
 use super::plane_commit;
 use crate::elements::color::adapt_key;
 use crate::elements::commit::oracle::{Moved, assert_commits_like, neighbourhood};
 
-/// [`plane_commit`] before judgment-log 146.1.
+/// The text hash from before judgment-log 146.1, using the full projective map.
 fn old_plane_commit(
     revision: u64,
-    map: &Affine2<OutputPhysical>,
+    map: &Homography<OutputPhysical, OutputPhysical>,
     tint: [f32; 4],
     adapt: Option<OutputAdapt>,
 ) -> CommitCounter {
@@ -29,7 +29,7 @@ fn a_thumbnails_plane_commits_apart_what_the_text_told_apart() {
     for adapt in [None, Some(OutputAdapt::sample())] {
         let inputs = neighbourhood(&(
             17u64,
-            Affine2::<OutputPhysical>::sample(),
+            Homography::<OutputPhysical, OutputPhysical>::sample(),
             [0.5f32, 0.25, 0.75, 1.0],
             adapt,
         ));

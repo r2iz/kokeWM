@@ -68,7 +68,7 @@ sudo install -D -m 644 ~/.local/opt/kokewm/share/wayland-sessions/kokewm-dev.des
    - 手で起こしていた回避(kokewm の pid を `tail --pid` で待つ一時の unit `kokewm-graphical-session.service`)は要らない。それを起こす自分のスクリプトや unit のファイルがあれば消してよい。残っていても名が違うので、ぶつからない。
    - 確かめ: `grep graphical-session ~/.local/state/kokewm/logs/latest.log` に INFO `the unit that holds graphical-session.target runs until kokeWM ends unit=kokewm-graphical-session-<pid>.service` が出る(WARN `cannot bring up graphical-session.target` が出れば、その行を報告する。理由が行の中にある)。この INFO は unit が走り出したことで、target そのものは次で確かめる: `systemctl --user is-active graphical-session.target` は `active`。Firefox などで画面の共有を始めると、画面を選ぶダイアログが出る。
    - 終わった後(2026-11-21。judgment-log 125.7 の J-8354): 画面の共有かスクリーンショットを使ったセッションの後は、`systemctl --user --failed` に `xdg-desktop-portal-gnome.service` が failed と出ることがある。GNOME の portal は GTK の Wayland のクライアントで、kokeWM との接続を失うと 0 でない終了コードで終わるため(この机では見ていない。前の `tail --pid` の形でも同じ)。そのあと target も止まり、動くものは残らないので害はない。次のセッションでは、求めがあれば普通に起動する。記録を消すなら `systemctl --user reset-failed xdg-desktop-portal-gnome.service`。
-2. `[policy]` に `host = ...` があれば消すかコメントにする(U4 のときの `target/tty-subject/policy/Koke.Policy.Default.dll` など)。`host` は入れた版のポリシーのホストより優先され、別の木のホストは契約が違いうる。なければ、入れた版の `lib/kokewm/policy/` のホストが `~/.config/kokewm/policy/` の C# のソースを組んで動かす。ソースがなければ、最初のセッションが既定のものをそこに写す(`config.toml` も、ないときだけ写す)。組んだものは `~/.cache/kokewm/policy/`、目印は `~/.local/state/kokewm/policy/` に置かれる。
+2. `[policy]` に開発用の `host` が残っていれば、削除するかコメントアウトする。インストール先の `lib/kokewm/policy/` のホストより優先され、通信仕様が合わないことがある。既定では初回起動時に `~/.config/kokewm/policy/` に C# のソースをコピーする。[別のディレクトリを使う場合](#ポリシーのソースディレクトリ)は `path` を指定する。
 3. 入力メソッド: `[ime]` は既定で `fcitx5` を kokeWM 自身が起動する(入力メソッドの権限つきの接続で)。何も書かなくてよい。ほかの道(systemd のユーザーのユニット、自分のスクリプト)で fcitx5 を起動しないこと: 先に動いている fcitx5 がいると kokeWM は自分のものを起動せず、その fcitx5 には入力メソッドの権限がない。fcitx5 自身の設定(`~/.config/fcitx5/`)は Wayfire と同じものをそのまま使う。入力メソッドが効かないときは、`latest.log` に `org.fcitx.Fcitx5 is owned by pid <PID>` の行がないかを見る。あれば別の fcitx5(Wayfire のセッションから残ったものや、D-Bus が起動したもの)が動いているので、`kill <PID>` の後に `kokectl ime restart`。
 4. portal の設定: AUR 版は `/usr/share/xdg-desktop-portal/kokewm-portals.conf` を含む。開発版のインストーラは、xdg-desktop-portal が設定を読む dir(`~/.config/xdg-desktop-portal/`、`/etc/xdg/xdg-desktop-portal/`、`/etc/xdg-desktop-portal/`、`~/.local/share/xdg-desktop-portal/`、`/usr/local/share/xdg-desktop-portal/`、`/usr/share/xdg-desktop-portal/`。`XDG_CONFIG_HOME`、`XDG_CONFIG_DIRS`、`XDG_DATA_HOME`、`XDG_DATA_DIRS` があればそれに従う)のどれにも `kokewm-portals.conf` がないときだけ、版の写しを `$XDG_CONFIG_HOME/xdg-desktop-portal/kokewm-portals.conf`(`XDG_CONFIG_HOME` が絶対パスのとき。ないか相対パスなら `~/.config/xdg-desktop-portal/kokewm-portals.conf`。2026-12-12 に正した、151 章の CP3 の段 N、W9#11: 前は `~/.config` の方だけを書いていた)に入れ、`installed:` の行を出す。あるファイルは上書きしない(W8 から: その path に何かあれば、壊れたリンクでもそのまま。書く間に現れたファイルも残し、`kept:` の行を出す)。消すと、次の install がまた入れる。パッケージ(下の「パッケージと並べる」)の `/usr/share/xdg-desktop-portal/kokewm-portals.conf` も探す dir の中にあるので、それがあればインストーラは入れず、起動役も下の注を書かない(2026-12-08 から)。探す dir はセッションの XDG の変数で決まるもので、xdg-desktop-portal の開発用の上書き `XDG_DESKTOP_PORTAL_DIR` は追わない。設定の dir に書けないとき(親が普通のファイル、権限、満ち)は、版を入れたまま WARN `install-session: could not write …; the version is installed: copy … there by hand` を出して GDM の行へ進む(W8 から。前は終了コード 1 で、初めての install では GDM の行も出なかった)。手で入れるなら `install -D -m 644 data/kokewm-portals.conf ~/.config/xdg-desktop-portal/kokewm-portals.conf`(`install -D` は親の dir も作る。入れた版の `~/.local/opt/kokewm/current/share/xdg-desktop-portal/kokewm-portals.conf` も同じもの)。`XDG_CURRENT_DESKTOP` は `kokeWM` で、xdg-desktop-portal はそれを小文字にした名前のファイルを読む。画面のキャプチャは xdg-desktop-portal-gnome が kokeWM の Mutter 互換の D-Bus の面を通して行い、Inhibit(プログラムが画面を点けておく頼み)は 2026-12-10 から xdg-desktop-portal-gtk に送り(入れておく)、ほかの portal は KDE のもの。前に入れたファイルは上書きされないので、Inhibit の行は自分で足す(下の「動画の間に画面が消える件と idle の抑え」の「portal の選び」)。
 5. `outputs.toml`(モニタのモード、スケール、位置)は、なければ kokeWM が既定から書く。`kokectl output ... --save` が書き直す。
@@ -131,7 +131,7 @@ AUR 版は `/usr/bin/` に `kokewm`、`kokectl`、`kokewm-session` を入れる�
 |---|---|
 | `config.toml` | キーバインド、入力、自動起動、キャプチャなど。保存時に再読み込み |
 | `outputs.toml` | モニターの解像度、配置、スケールなど。`kokectl output ... --save` で保存 |
-| `policy/` | C# ポリシー。デフォルトでは `.cs` を保存すると再コンパイル |
+| `policy/` | C# ポリシーの既定のディレクトリ。`[policy]` の `path` で変更可能 |
 
 `config.toml` を変更したら `~/.local/opt/kokewm/current/bin/kokewm --check-config` で `ok` を確認します。起動時にエラーがあると設定全体がデフォルトになります。既存のセクションに項目を追加するときは、セクション名を重複させないでください。
 
@@ -328,7 +328,20 @@ ls -l /proc/$k/fd | grep -c dmabuf                                             #
 
 ## ポリシーと装飾
 
-`[policy]` に開発用の `host` が残っていると、インストール先のホストより優先されます。通常はこの指定を外します。サンプルの `[PolicyEntry]` と自分のエントリポイントが重複しないようにしてください。
+### ポリシーのソースディレクトリ
+
+インストール版は既定で `config.toml` と同じ場所にある `policy/` を使います。別の場所にある C# ポリシーを使うには、`config.toml` の `[policy]` にソースのディレクトリを指定して再ログインします。`config.toml` の再読み込みや `kokectl policy restart` では切り替わりません。
+
+```toml
+[policy]
+path = "my-policy"
+```
+
+- 相対パスは `config.toml` のあるディレクトリが基準です。上の例では通常 `~/.config/kokewm/my-policy/` を使います。絶対パスも指定できます。`~` や環境変数は展開されません。
+- `path` を指定すると、`path = "policy"` でも既定のソースの自動コピーは行いません。ログイン前にディレクトリと `.cs` を用意し、配下の `[PolicyEntry]` は 1 つにしてください。
+- `path` は `source = "policy"`（インストール版の既定）のときだけ使います。`"builtin"` と `"none"` では使いません。`watch = true`（既定）なら、指定先の `.cs` を保存すると再コンパイルします。
+
+状態（`~/.local/state/kokewm/policy/`）とキャッシュ（`~/.cache/kokewm/policy/`）は変更前と共通です。指定先に読み込める `.cs` がない場合やビルドに失敗した場合は、変更前に正常に動作したポリシーか組み込みのポリシーが使われます。
 
 ### デコレーションを kokeWM に描かせる(`[decoration]`)(2026-12-17)
 
@@ -353,7 +366,7 @@ force = true           # 既定は false
 起動に失敗したソースを隔離すると、前回正常に動作したバージョンか組み込みのポリシーに切り替わります。
 
 1. `grep 'was put aside' ~/.local/state/kokewm/logs/latest.log` と前のセッションの `koke-policy:` の行で原因を確認します。
-2. `cat "$XDG_RUNTIME_DIR"/kokewm-*/policy-status.json` で `problem.policy` と実行中の `policy` を確認します。
+2. `cat "$XDG_RUNTIME_DIR"/kokewm-*/policy-status.json` で読み込み先の `source`、実行中の `policy`、問題のある `problem.policy` を確認します。
 3. 読み込み対象の `.cs` を修正して保存します。`[policy] watch` が無効なら再ログインします。元の内容に戻すと同じハッシュで再び隔離されます。`~/.local/state/kokewm/policy/state` は手で編集しないでください。
 
 ### タイトルに影を付ける

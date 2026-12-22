@@ -1,14 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Wayfire's wrot in 2D (m4-plan E16): Ctrl+Super and the right button on a window turn it
-//! about its middle as the pointer goes around that middle; the pointer within
-//! `reset_radius` (25 logical pixels) of the middle straightens it. Ctrl+Super+R straightens
-//! every window; `"wrot-reset-one"` the focused one, on no keys by default: Wayfire's Super+R
-//! is the launcher's Mod+R here (J-1167; bindings of `config::bindings`). A straight window
-//! is drawn as it is again (ADR-027 decision 2); a turned one is still hit where its frame
-//! rests (decision 5).
+//! Wayfire's wrot (m4-plan E16, E16b). Ctrl+Super and the right button turn a window about
+//! its middle. Moving within 25 logical pixels of the middle resets only the 2D angle.
+//! Shift+Super and the right button tilt it by the pointer's horizontal and vertical travel.
+//! The press chooses the mode for the whole drag.
 //!
-//! Wayfire's `sensitivity` (24) is the 3D mode's (Shift+Super, E16b): the 2D turn follows
-//! the pointer's angle as it is (推論 from its behaviour; J-1166).
+//! Ctrl+Super+R (`"wrot-reset-one"`) clears both rotations for the focused window.
+//! `"wrot-reset"` clears them for every window. Pointer hits follow both turns (ADR-027 decision 5).
 
 use koke_geom::{GlobalLogical, Point, Rect};
 
@@ -16,18 +13,26 @@ use crate::app::State;
 use crate::app::focus::{FocusTarget, Hit};
 use crate::wm::WindowId;
 
-/// The right button (linux/input-event-codes.h): with Ctrl and Super, it turns a window.
+/// The right button (linux/input-event-codes.h).
 const BTN_RIGHT: u32 = 0x111;
 
-/// Wayfire's `reset_radius`: within it of a turned window's middle, the pointer straightens
-/// the window.
+const TILT_DEGREES_PER_PIXEL: f64 = 0.4;
+
+/// Wayfire's `reset_radius` for the 2D angle, in logical pixels.
 pub(super) const RESET_RADIUS: f64 = 25.0;
 
-/// One drag of wrot: the window it turns and where the pointer was.
+#[derive(Copy, Clone, Debug, PartialEq)]
+enum TurnMode {
+    Rotate,
+    Tilt,
+}
+
+/// One drag of wrot.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct Turn {
-    pub(crate) window: WindowId,
-    pub(crate) last: Point<f64, GlobalLogical>,
+    window: WindowId,
+    mode: TurnMode,
+    last: Point<f64, GlobalLogical>,
 }
 
 /// The rotation of a window whose frame rests at `rest` and is turned by `rotation`, after
@@ -55,30 +60,58 @@ pub(super) fn turned(
 }
 
 impl State {
-    /// The press of `button`: the right one with Ctrl and Super held (and neither Alt nor
-    /// Shift) on a window starts turning it; anything else is no turn.
+    /// Super and exactly one of Ctrl and Shift select the right button's turn.
     pub(super) fn begin_turn(&mut self, button: u32) -> Option<Turn> {
         let mods = self.seat.keyboard.modifier_state();
-        if button != BTN_RIGHT || !(mods.ctrl && mods.logo) || mods.alt || mods.shift {
+        if button != BTN_RIGHT || !mods.logo || mods.alt {
             return None;
         }
+        let mode = match (mods.ctrl, mods.shift) {
+            (true, false) => TurnMode::Rotate,
+            (false, true) => TurnMode::Tilt,
+            _ => return None,
+        };
         Some(Turn {
             window: self.window_under_pointer()?,
+            mode,
             last: self.pointer_location(),
         })
     }
 
     /// The pointer of `turn` went to `at`: the window turns on. Whether it still exists.
-    pub(super) fn turn_to(&mut self, turn: &mut Turn, at: Point<f64, GlobalLogical>) -> bool {
+    pub(super) fn turn_to(
+        &mut self,
+        turn: &mut Turn,
+        at: Point<f64, GlobalLogical>,
+        delta: Option<Point<f64, GlobalLogical>>,
+    ) -> bool {
         let Some(rest) = self.windows.rect(turn.window) else {
             return false;
         };
-        let rotation = turned(self.fx.rotation(turn.window), rest, turn.last, at);
-        turn.last = at;
-        if rotation != self.fx.rotation(turn.window) {
-            self.fx.set_rotation(turn.window, rotation);
-            self.redraw_moved();
+        let from = std::mem::replace(&mut turn.last, at);
+        match turn.mode {
+            TurnMode::Rotate => {
+                let before = self.fx.rotation(turn.window);
+                let rotation = turned(before, rest, from, at);
+                if rotation == before {
+                    return true;
+                }
+                self.fx.set_rotation(turn.window, rotation);
+            }
+            TurnMode::Tilt => {
+                let before = self.fx.tilt(turn.window);
+                let delta =
+                    delta.unwrap_or_else(|| Point::new(at.x() - from.x(), at.y() - from.y()));
+                let yaw = delta.x() * TILT_DEGREES_PER_PIXEL;
+                let pitch = -delta.y() * TILT_DEGREES_PER_PIXEL;
+                let tilt = before.rotated(yaw.to_radians(), pitch.to_radians());
+                if tilt == before {
+                    return true;
+                }
+                self.fx.set_tilt(turn.window, tilt);
+            }
         }
+        self.redraw_moved();
         true
     }
 
@@ -87,8 +120,10 @@ impl State {
         if all {
             self.fx.straighten_all();
         } else if let Some(id) = self.windows.focus() {
-            self.fx.set_rotation(id, 0.0);
+            self.fx.straighten(id);
         }
+        self.straighten_resize();
+        self.refresh_pointer();
         self.redraw_moved();
     }
 
@@ -160,10 +195,13 @@ mod l2_tests {
 
     use crate::app::policy::bridge::Effect;
     use crate::config::ModContext;
+    use crate::fx::Tilt;
     use crate::input::binding::ModKey;
     use crate::testkit::client::{SeatEvent, ShmContents, TestClient};
     use crate::testkit::fixture::Fixture;
-    use crate::testkit::input_codes::{BTN_RIGHT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_R};
+    use crate::testkit::input_codes::{
+        BTN_LEFT, BTN_RIGHT, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_R,
+    };
     use crate::wm::WindowId;
     use crate::wm::ops::WmOp;
     use koke_geom::{GlobalLogical, Point, Rect, Size};
@@ -198,6 +236,10 @@ mod l2_tests {
         fixture.state_mut().fx_mut().rotation(id)
     }
 
+    fn tilt(fixture: &mut Fixture, id: WindowId) -> Tilt {
+        fixture.state_mut().fx_mut().tilt(id)
+    }
+
     fn scene_rotation(fixture: &mut Fixture) -> Option<f64> {
         let output = fixture.output_id();
         let scene = fixture.state_mut().scene_for(output);
@@ -210,6 +252,275 @@ mod l2_tests {
             .iter()
             .filter(|e| matches!(e, SeatEvent::Button { .. }))
             .count()
+    }
+
+    #[test]
+    fn a_tilted_window_delivers_perspective_correct_clicks_and_drags() {
+        let mut fixture = Fixture::new().unwrap();
+        let mut client = fixture.connect().unwrap();
+        let id = window_at_100(&mut fixture, &mut client);
+        let tilt = Tilt::default().rotated(PI / 3.0, 0.0);
+        fixture.state_mut().fx_mut().set_tilt(id, tilt);
+        let output = fixture.output_id();
+        let scene = fixture.state_mut().scene_for(output);
+        let plane = scene.windows[0].visual.as_ref().unwrap().projection();
+        let at = plane.map(Point::new(120.0, 106.0)).unwrap();
+        assert!(at.y() < 100.0, "the near edge extends past the old frame");
+        fixture.pointer_at(at.x(), at.y());
+        fixture.button(BTN_LEFT, true);
+        fixture.roundtrip(&mut client).unwrap();
+        assert_eq!(buttons(&client), 1);
+        assert_local(&client, 20.0, 6.0);
+
+        let out = plane.map(Point::new(320.0, 145.0)).unwrap();
+        fixture.pointer_at(out.x(), out.y());
+        fixture.roundtrip(&mut client).unwrap();
+        assert_local(&client, 220.0, 45.0);
+        // Past the vanishing line there is no point on the forward plane.
+        fixture.pointer_at(620.0, 150.0);
+        fixture.roundtrip(&mut client).unwrap();
+        assert_local(&client, 220.0, 45.0);
+        fixture.pointer_at(200.0, 150.0);
+        fixture.button(BTN_LEFT, false);
+        fixture.roundtrip(&mut client).unwrap();
+        assert_local(&client, 100.0, 50.0);
+        assert_eq!(buttons(&client), 2);
+    }
+
+    fn assert_local(client: &TestClient, x: f64, y: f64) {
+        let (_, (u, v)) = client.pointer_position().expect("a pointer on the client");
+        // Wayland coordinates have eight fractional bits.
+        assert!(
+            (x - u).abs() <= 1.0 / 256.0 && (y - v).abs() <= 1.0 / 256.0,
+            "{u}, {v}"
+        );
+    }
+
+    #[test]
+    fn the_back_of_a_window_is_clickable_after_a_combined_turn() {
+        let mut fixture = Fixture::new().unwrap();
+        let mut client = fixture.connect().unwrap();
+        let id = window_at_100(&mut fixture, &mut client);
+        fixture.state_mut().fx_mut().set_rotation(id, FRAC_PI_2);
+        fixture
+            .state_mut()
+            .fx_mut()
+            .set_tilt(id, Tilt::default().rotated(PI, 0.0));
+        fixture.click(190.0, 210.0);
+        fixture.roundtrip(&mut client).unwrap();
+        assert_local(&client, 40.0, 60.0);
+        assert_eq!(buttons(&client), 2);
+    }
+
+    #[test]
+    fn a_tilt_exposes_the_window_behind_it_even_at_the_edge_on_center() {
+        let mut fixture = Fixture::new().unwrap();
+        let mut back = fixture.connect().unwrap();
+        let mut front = fixture.connect().unwrap();
+        window_at_100(&mut fixture, &mut back);
+        let id = window_at_100(&mut fixture, &mut front);
+        fixture
+            .state_mut()
+            .fx_mut()
+            .set_tilt(id, Tilt::default().rotated(PI / 3.0, 0.0));
+        fixture.pointer_at(280.0, 150.0);
+        fixture.roundtrip(&mut back).unwrap();
+        assert_local(&back, 180.0, 50.0);
+        fixture
+            .state_mut()
+            .fx_mut()
+            .set_tilt(id, Tilt::default().rotated(FRAC_PI_2, 0.0));
+        fixture.pointer_at(200.0, 150.0);
+        fixture.roundtrip(&mut back).unwrap();
+        assert_local(&back, 100.0, 50.0);
+        fixture.state_mut().straighten(true);
+        fixture.roundtrip(&mut front).unwrap();
+        assert_local(&front, 100.0, 50.0);
+    }
+
+    #[test]
+    fn a_turned_window_gets_local_motion_and_clicks_only_where_drawn() {
+        let mut fixture = Fixture::new().unwrap();
+        let mut back = fixture.connect().unwrap();
+        let mut front = fixture.connect().unwrap();
+        window_at_100(&mut fixture, &mut back);
+        let id = window_at_100(&mut fixture, &mut front);
+        fixture.state_mut().fx_mut().set_rotation(id, FRAC_PI_2);
+
+        fixture.pointer_at(200.0, 210.0);
+        fixture.button(BTN_LEFT, true);
+        fixture.roundtrip(&mut front).unwrap();
+        assert_eq!(front.pointer_position().unwrap().1, (160.0, 50.0));
+        assert_eq!(buttons(&front), 1);
+
+        fixture.pointer_at(215.5, 205.25);
+        fixture.roundtrip(&mut front).unwrap();
+        assert_eq!(front.pointer_position().unwrap().1, (155.25, 34.5));
+        assert_eq!(
+            fixture.state().pointer_location(),
+            Point::new(215.5, 205.25)
+        );
+
+        fixture.pointer_at(120.0, 150.0);
+        fixture.roundtrip(&mut front).unwrap();
+        assert_eq!(front.pointer_position().unwrap().1, (100.0, 130.0));
+        fixture.button(BTN_LEFT, false);
+        fixture.roundtrip(&mut front).unwrap();
+        fixture.roundtrip(&mut back).unwrap();
+        assert_eq!(buttons(&front), 2);
+        assert_eq!(front.pointer_focus(), None);
+        assert_eq!(back.pointer_position().unwrap().1, (20.0, 50.0));
+    }
+
+    #[test]
+    fn resetting_a_held_window_updates_the_client_before_release() {
+        let mut fixture = Fixture::new().unwrap();
+        let mut client = fixture.connect().unwrap();
+        let id = window_at_100(&mut fixture, &mut client);
+        fixture.state_mut().fx_mut().set_rotation(id, FRAC_PI_2);
+        fixture.pointer_at(200.0, 210.0);
+        fixture.button(BTN_LEFT, true);
+        fixture.roundtrip(&mut client).unwrap();
+        client.take_seat_events();
+        fixture.state_mut().straighten(true);
+        fixture.button(BTN_LEFT, false);
+        fixture.roundtrip(&mut client).unwrap();
+        let events = client.seat_events();
+        let release = events
+            .iter()
+            .position(|event| matches!(event, SeatEvent::Button { pressed: false, .. }))
+            .unwrap();
+        assert!(events[..release].contains(&SeatEvent::Motion { x: 100.0, y: 110.0 }));
+        assert_eq!(client.pointer_focus(), None);
+    }
+
+    #[test]
+    fn clearing_a_turn_updates_the_point_under_a_still_pointer() {
+        let mut fixture = Fixture::new().unwrap();
+        let mut client = fixture.connect().unwrap();
+        let id = window_at_100(&mut fixture, &mut client);
+        fixture.state_mut().fx_mut().set_rotation(id, FRAC_PI_2);
+        fixture.pointer_at(210.0, 170.0);
+        fixture.roundtrip(&mut client).unwrap();
+        assert_eq!(client.pointer_position().unwrap().1, (120.0, 40.0));
+        fixture.state_mut().straighten(false);
+        fixture.roundtrip(&mut client).unwrap();
+        assert_eq!(client.pointer_position().unwrap().1, (110.0, 70.0));
+    }
+
+    #[test]
+    fn shift_super_tilts_by_pointer_delta_and_keeps_the_mode_until_release() {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let mut client = fixture.connect().expect("a client");
+        let id = window_at_100(&mut fixture, &mut client);
+
+        fixture.pointer_at(150.0, 175.0);
+        fixture.key(KEY_LEFTMETA, true);
+        fixture.key(KEY_LEFTSHIFT, true);
+        fixture.button(BTN_RIGHT, true);
+        fixture.pointer_at(200.0, 150.0);
+        let first = Tilt::default().rotated(20f64.to_radians(), 10f64.to_radians());
+        assert_eq!(
+            tilt(&mut fixture, id),
+            first,
+            "the middle does not reset tilt"
+        );
+        fixture.key(KEY_LEFTSHIFT, false);
+        fixture.key(KEY_LEFTCTRL, true);
+        fixture.pointer_by(25.0, 10.0);
+        fixture.button(BTN_RIGHT, false);
+        fixture.pointer_at(260.0, 150.0);
+        let expected = first.rotated(10f64.to_radians(), (-4f64).to_radians());
+        assert_eq!(tilt(&mut fixture, id), expected);
+        assert_eq!(rotation(&mut fixture, id), 0.0);
+        let output = fixture.output_id();
+        let scene = fixture.state_mut().scene_for(output);
+        assert_eq!(
+            scene.windows[0].visual.as_ref().expect("tilted").tilt,
+            expected
+        );
+        assert_eq!(
+            fixture.state().windows().rect(id),
+            Some(rect(100.0, 100.0, 200.0, 100.0))
+        );
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        assert_eq!(buttons(&client), 0);
+
+        fixture.button(BTN_RIGHT, true);
+        fixture.pointer_at(200.0, 190.0);
+        fixture.button(BTN_RIGHT, false);
+        assert!((rotation(&mut fixture, id) - FRAC_PI_2).abs() < 1e-9);
+        assert_eq!(tilt(&mut fixture, id), expected);
+
+        fixture.key(KEY_R, true);
+        fixture.key(KEY_R, false);
+        assert_eq!(rotation(&mut fixture, id), 0.0);
+        assert_eq!(tilt(&mut fixture, id), Tilt::default());
+        assert_eq!(scene_rotation(&mut fixture), None);
+        fixture.key(KEY_LEFTCTRL, false);
+        fixture.key(KEY_LEFTMETA, false);
+    }
+
+    #[test]
+    fn dragging_up_tilts_the_top_edge_away_without_taking_focus() {
+        let mut fixture = Fixture::new().unwrap();
+        let mut client = fixture.connect().unwrap();
+        let behind = window_at_100(&mut fixture, &mut client);
+        let focused = window_at_100(&mut fixture, &mut client);
+        fixture.state_mut().apply_effect(Effect::Wm(WmOp::Place(
+            focused,
+            rect(400.0, 100.0, 200.0, 100.0),
+        )));
+
+        fixture.pointer_at(200.0, 175.0);
+        fixture.key(KEY_LEFTMETA, true);
+        fixture.key(KEY_LEFTSHIFT, true);
+        fixture.button(BTN_RIGHT, true);
+        fixture.pointer_by(0.0, -50.0);
+        fixture.button(BTN_RIGHT, false);
+        fixture.key(KEY_LEFTSHIFT, false);
+        fixture.key(KEY_LEFTMETA, false);
+
+        assert_eq!(fixture.state().windows().focus(), Some(focused));
+        let frame = fixture.state().windows().rect(behind).unwrap();
+        let turn = fixture.state_mut().fx_mut().window_turn(behind);
+        let plane = turn.projection(frame);
+        let top_right = plane.map(Point::new(300.0, 100.0)).unwrap();
+        let bottom_right = plane.map(Point::new(300.0, 200.0)).unwrap();
+        assert!(top_right.x() < 300.0 && bottom_right.x() > 300.0);
+    }
+
+    #[test]
+    fn relative_motion_keeps_tilting_past_the_desktop_edge() {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let mut client = fixture.connect().expect("a client");
+        let id = window_at_100(&mut fixture, &mut client);
+        fixture.pointer_at(150.0, 150.0);
+        fixture.key(KEY_LEFTMETA, true);
+        fixture.key(KEY_LEFTSHIFT, true);
+        fixture.button(BTN_RIGHT, true);
+        fixture.pointer_by(-450.0, 0.0);
+        assert_eq!(tilt(&mut fixture, id), Tilt::default().rotated(-PI, 0.0));
+        fixture.pointer_by(-450.0, 0.0);
+        assert!(tilt(&mut fixture, id).is_flat());
+        fixture.button(BTN_RIGHT, false);
+    }
+
+    #[test]
+    fn shift_super_with_ctrl_or_alt_starts_neither_turn() {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let mut client = fixture.connect().expect("a client");
+        window_at_100(&mut fixture, &mut client);
+        fixture.pointer_at(150.0, 150.0);
+        fixture.key(KEY_LEFTMETA, true);
+        fixture.key(KEY_LEFTSHIFT, true);
+        for extra in [KEY_LEFTCTRL, KEY_LEFTALT] {
+            fixture.key(extra, true);
+            assert!(fixture.state_mut().begin_turn(BTN_RIGHT).is_none());
+            fixture.key(extra, false);
+        }
+        fixture.key(KEY_LEFTSHIFT, false);
+        fixture.key(KEY_LEFTMETA, false);
     }
 
     /// m4-plan E16: Ctrl+Super and the right button on a window turn it about its middle as
@@ -289,17 +600,18 @@ mod l2_tests {
         fixture.key(KEY_LEFTCTRL, false);
     }
 
-    /// m4-plan E16: `"wrot-reset-one"` straightens the focused window only. By default
-    /// Super+R is the launcher's (Mod+R with Mod as Super) and straightens nothing; bound to
-    /// it (with Mod as Alt), it straightens (J-1167).
     #[test]
-    fn wrots_reset_one_straightens_the_focused_window() {
-        for (mod_key, straightens) in [(ModKey::Alt, true), (ModKey::Super, false)] {
+    fn rotation_reset_shortcuts_respect_focus_and_explicit_bindings() {
+        for (mod_key, custom) in [(ModKey::Super, false), (ModKey::Alt, true)] {
             let dir = tempfile::tempdir().expect("a directory");
-            if straightens {
+            if custom {
                 std::fs::write(
                     dir.path().join("config.toml"),
-                    "[bindings]\nmod = \"alt\"\n\"Super+R\" = \"wrot-reset-one\"\n",
+                    r#"[bindings]
+mod = "alt"
+"Super+R" = "wrot-reset-one"
+"Ctrl+Super+R" = "wrot-reset"
+"#,
                 )
                 .expect("a configuration");
             }
@@ -312,17 +624,33 @@ mod l2_tests {
             let behind = window_at_100(&mut fixture, &mut client);
             let focused = window_at_100(&mut fixture, &mut client);
             assert_eq!(fixture.state().windows().focus(), Some(focused));
+            let tilted = Tilt::default().rotated(0.5, -0.25);
             for id in [behind, focused] {
                 fixture.state_mut().fx_mut().set_rotation(id, 1.0);
+                fixture.state_mut().fx_mut().set_tilt(id, tilted);
             }
 
-            fixture.key(KEY_LEFTMETA, true);
-            fixture.key(KEY_R, true);
-            fixture.key(KEY_R, false);
-            fixture.key(KEY_LEFTMETA, false);
-            let expected = if straightens { 0.0 } else { 1.0 };
+            fixture.key_combo(&[KEY_LEFTMETA, KEY_R]);
+            let expected = if custom { 0.0 } else { 1.0 };
             assert_eq!(rotation(&mut fixture, focused), expected, "{mod_key:?}");
             assert_eq!(rotation(&mut fixture, behind), 1.0, "{mod_key:?}");
+            let expected = if custom { Tilt::default() } else { tilted };
+            assert_eq!(tilt(&mut fixture, focused), expected, "{mod_key:?}");
+            assert_eq!(tilt(&mut fixture, behind), tilted, "{mod_key:?}");
+
+            fixture.state_mut().fx_mut().set_rotation(focused, 1.0);
+            fixture.state_mut().fx_mut().set_tilt(focused, tilted);
+            fixture.key_combo(&[KEY_LEFTCTRL, KEY_LEFTMETA, KEY_R]);
+            assert_eq!(rotation(&mut fixture, focused), 0.0);
+            assert_eq!(tilt(&mut fixture, focused), Tilt::default());
+            assert_eq!(
+                rotation(&mut fixture, behind),
+                if custom { 0.0 } else { 1.0 }
+            );
+            assert_eq!(
+                tilt(&mut fixture, behind),
+                if custom { Tilt::default() } else { tilted }
+            );
         }
     }
 }

@@ -1330,6 +1330,101 @@ fn a_frame_before_the_grabs_kick_shows_asks_for_the_next() {
 }
 }
 
+#[test]
+fn tilt_continues_through_the_back_and_returns_to_flat_after_a_full_turn() {
+    use std::f64::consts::{PI, TAU};
+    let flat = super::Tilt::default();
+    for (yaw, pitch) in [(PI, 0.0), (0.0, -PI)] {
+        let tilt = flat.rotated(yaw, pitch);
+        let visual = VisualState {
+            tilt,
+            ..VisualState::identity(rest())
+        };
+        let quad = visual.projection().project(rest()).expect("visible back");
+        assert!(!quad.faces_front());
+        assert!(tilt.rotated(yaw, pitch).is_flat());
+        assert_eq!(tilt.rotated(f64::NAN, 1.0), tilt);
+    }
+    assert!(
+        flat.rotated(2.0 * TAU, 0.0)
+            .rotated(0.0, -3.0 * TAU)
+            .is_flat()
+    );
+    let mut tilt = flat;
+    for _ in 0..900 {
+        tilt = tilt.rotated(0.4_f64.to_radians(), 0.0);
+    }
+    assert!(tilt.is_flat());
+}
+
+#[test]
+fn a_horizontal_drag_still_turns_about_the_screen_axis_after_a_vertical_flip() {
+    let flat = super::Tilt::default();
+    let projected_right = |tilt| {
+        let visual = VisualState {
+            tilt,
+            ..VisualState::identity(rest())
+        };
+        visual.projection().map(Point::new(500.0, 200.0)).unwrap()
+    };
+    let front = projected_right(flat.rotated(0.7, 0.0));
+    let back = projected_right(flat.rotated(0.0, std::f64::consts::PI).rotated(0.7, 0.0));
+    assert!((front.x() - back.x()).abs() < 1e-9);
+}
+
+on_both_paths! {
+#[test]
+fn tilted_windows_stay_planar_during_a_drag_and_shrink_towards_the_minimize_target() {
+    let mut fx = quiet_desktop();
+    let id = window(1);
+    let now = at_ms(10_000);
+    fx.set_tilt(id, crate::fx::Tilt::default().rotated(-1.0, 0.5));
+    fx.grab(id, &crate::fx::SimulationChoice::BuiltIn(WobblyParams::WAYFIRE), rest(), Scale120::ONE, Point::new(110.0, 60.0), now);
+    assert!(frame(&mut fx, LEFT, id, after(now, 10)).mesh.is_none());
+    fx.release(id, after(now, 20));
+    let start = after(now, 500);
+    fx.hide(id, &squeezimize(500), start);
+    let visual = frame(&mut fx, LEFT, id, after(start, 250));
+    assert!(visual.squeeze.is_none());
+    assert!(visual.drawn.left() > rest().left());
+    assert!(visual.drawn.width() < rest().width());
+    assert!(!visual.projection().is_affine());
+}
+
+#[test]
+fn tilt_projects_the_window_and_its_damage_about_the_middle() {
+    let mut fx = quiet_desktop();
+    let id = window(1);
+    let now = at_ms(10_000);
+    let tilt = crate::fx::Tilt::default().rotated(0.8, 0.0);
+    fx.set_tilt(id, tilt);
+    let visual = frame(&mut fx, LEFT, id, now);
+    assert!(!visual.is_identity());
+    assert!(!fx.rests(id, now));
+    assert!(!fx.needs_frame(LEFT));
+    let map = visual.projection();
+    let center = map.map(Point::new(300.0, 200.0)).expect("center");
+    assert!((center.x() - 300.0).abs() < 1e-9 && (center.y() - 200.0).abs() < 1e-9);
+    let quad = map.project(rest()).expect("visible");
+    assert!(quad.faces_front());
+    assert_ne!(quad.w()[0], quad.w()[1]);
+    assert_eq!(fx.drawn_bounds(id, rest(), &[rest()], now), [quad.bounds()]);
+    assert!(quad.bounds().height() > rest().height());
+
+    fx.set_rotation(id, std::f64::consts::FRAC_PI_2);
+    let turned = frame(&mut fx, LEFT, id, now).projection();
+    let combined = turned.project(rest()).expect("visible").bounds();
+    assert!((combined.width() - quad.bounds().height()).abs() < 1e-9);
+    fx.set_tilt(window(2), tilt);
+    fx.straighten(id);
+    assert!(frame(&mut fx, LEFT, id, now).is_identity());
+    assert!(fx.rests(id, now));
+    assert_eq!(fx.tilt(window(2)), tilt);
+    fx.forget(window(2));
+    assert!(fx.tilt(window(2)).is_flat());
+}
+}
+
 /// P4-05 (judgment-log 146.5): a window rests while fx holds nothing for it but a static
 /// opacity; a rotation, a transition, a wobble and a crossfade waiting for its transaction
 /// each keep it from resting. Judged by what fx holds, without evaluating a look.

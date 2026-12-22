@@ -335,6 +335,34 @@ fn a_repositioned_popup_is_configured_again_with_its_token() {
     );
 }
 
+#[test]
+fn a_popup_of_a_turned_window_keeps_its_screen_position() {
+    let (mut fixture, mut client, toplevel) = one_window();
+    let popup = map_popup(
+        &mut fixture,
+        &mut client,
+        PopupParent::Toplevel(toplevel),
+        PopupSpec::at((40, 30), MENU),
+        false,
+    );
+    let id = window(&fixture, 0);
+    fixture
+        .state_mut()
+        .fx_mut()
+        .set_rotation(id, std::f64::consts::FRAC_PI_2);
+    fixture.pointer_at(50.0, 40.0);
+    fixture.roundtrip(&mut client).unwrap();
+    assert_eq!(client.pointer_focus(), Some(ClientSurface::Popup(popup)));
+    assert_eq!(client.pointer_position().unwrap().1, (10.0, 10.0));
+    fixture.pointer_at(20.0, 40.0);
+    fixture.roundtrip(&mut client).unwrap();
+    assert_eq!(
+        client.pointer_focus(),
+        Some(ClientSurface::Toplevel(toplevel))
+    );
+    assert_eq!(client.pointer_position().unwrap().1, (48.0, 36.0));
+}
+
 /// A popup is drawn in front of its window, and the pointer is on it there, also where it
 /// reaches past the window.
 #[test]

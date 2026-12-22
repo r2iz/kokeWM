@@ -338,6 +338,7 @@ fn with_cards(fixture: &Fixture, mut scene: SceneSnapshot, windows: &[WindowId])
             let frame = state.windows.position(wid).expect("placed");
             SceneNodeWindow {
                 loc: state.geometry_corner(&window, frame),
+                projection: None,
                 decoration: state.scene_decoration(wid, &window),
                 window,
                 id: smithay::backend::renderer::element::Id::new(),
@@ -524,6 +525,65 @@ fn an_overviews_card_windows_get_their_decorations_pieces() {
         Rc::ptr_eq(card.pieces(), latest.pieces()),
         "the frame's own at 0"
     );
+}
+
+#[test]
+fn a_window_shown_only_on_a_cube_face_gets_its_decoration_pieces() {
+    use crate::elements::scene::{SceneCover, SceneCube, SceneFace};
+    use smithay::backend::renderer::Color32F;
+    use smithay::backend::renderer::element::Id;
+
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let (_, window) = ssd(&mut fixture, &mut client, SIZE);
+    let id = fixture.output_id();
+    let out = fixture.state().output_frame(id).expect("the output");
+    let mut draw = Draw::new();
+    draw.publish(window, &framed(None, Style::default()));
+
+    for declared in [true, false] {
+        let mut scene = fixture.state_mut().scene_for(id);
+        let windows = std::mem::take(&mut scene.windows);
+        let tree = windows[0].tree_origin(&out).expect("a place");
+        if declared {
+            scene = with_cards(&fixture, scene, &[]);
+            scene.declared.as_mut().unwrap().nodes[0].content = NodeContent::Face {
+                windows,
+                panels: true,
+                fill: Id::new(),
+            };
+        } else {
+            scene.cube = Some(SceneCube {
+                background: SceneCover {
+                    id: Id::new(),
+                    color: Color32F::BLACK,
+                },
+                faces: vec![SceneFace {
+                    part: 0,
+                    map: Homography::identity(),
+                    brightness: 1.0,
+                    fill: Id::new(),
+                    windows,
+                }],
+            });
+        }
+        let cards = attach(
+            &mut draw.paint,
+            &mut draw.images,
+            &draw.store,
+            id,
+            &out,
+            &mut scene,
+            &AtRest,
+            None,
+        );
+        let card = cards.of(window).expect("the face window's decoration");
+        assert_eq!(card.tree(), tree);
+        assert!(
+            kinds(card.pieces()).contains(&"shape"),
+            "declared={declared}"
+        );
+    }
 }
 
 /// T3.3's fills (review finding 7 of judgment-log 142): a card made where its window rests

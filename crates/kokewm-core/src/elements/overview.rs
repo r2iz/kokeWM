@@ -11,9 +11,9 @@
 //! mode. A window whose thumbnail the renderer does not have (not resolved yet, another
 //! generation's) shows nothing.
 //!
-//! A thumbnail is drawn by [`picture_plane`]: today's modes map it by a uniform scale and a
-//! move, a declared mode's node (O2; `elements::declared`) by any homography, cut at its clip;
-//! a declared mode's large card draws its window's own layer the same way (K4').
+//! [`picture_plane`] draws a thumbnail with the window's turn in Expo, then the mode's map:
+//! a uniform scale and a move for today's modes, any homography for a declared mode's node
+//! (O2; `elements::declared`). A large card draws its window's own layer the same way (K4').
 
 use koke_color::{OutputAdapt, SurfaceDecode};
 use koke_geom::{Affine2, GlobalLogical, Homography, OutputFrame, OutputPhysical, Rect};
@@ -26,10 +26,11 @@ use smithay::utils::{Rectangle, Transform};
 
 use super::color::{SceneColor, adapt_key};
 use super::commit::commit_of;
-use super::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea};
+use super::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea, ShapePlace};
 use super::plane::PlaneElement;
 use super::scene::{
     EffectNamespace, OutputElement, SceneCover, SceneElements, SceneMiniature, SceneOverview,
+    physical_projection,
 };
 use crate::geom_bridge::rect_to_smithay;
 
@@ -51,7 +52,13 @@ where
     for miniature in &overview.windows {
         let effects = effects.overview(miniature.part);
         let map = physical_map(out, miniature);
-        if let Some(plane) = thumbnail_element(r, miniature, &map, out, effects, color) {
+        if let Some(mut plane) = thumbnail_element(r, miniature, &map, out, effects, color) {
+            if miniature.projection.is_some() {
+                plane.clip_to(ShapePlace {
+                    map: tile_map(out, miniature),
+                    clip: Some(Rect::from_size(out.physical_size()).to_f64()),
+                });
+            }
             elements.push(OutputElement::Picture(plane));
         }
     }
@@ -64,21 +71,40 @@ where
     }
 }
 
-/// The map of `miniature` in `out`'s physical pixels: a point `q` there is drawn at
+/// The map of `miniature` in `out`'s physical pixels: a point `q` after the window's turn is drawn at
 /// `q · scale + (o · (scale − 1) + offset) · k`, with `o` the output's origin and `k` its
 /// scale.
 pub(crate) fn physical_map(
     out: &OutputFrame,
     miniature: &SceneMiniature,
-) -> Affine2<OutputPhysical> {
+) -> Homography<OutputPhysical, OutputPhysical> {
+    picture_map(out, miniature.projection.as_ref(), tile_map(out, miniature))
+}
+
+fn tile_map(
+    out: &OutputFrame,
+    miniature: &SceneMiniature,
+) -> Homography<OutputPhysical, OutputPhysical> {
     let k = out.scale().as_f64();
     let origin = out.origin();
     let a = miniature.scale;
     let shift = |o: i32, t: f64| (f64::from(o) * (a - 1.0) + t) * k;
-    Affine2::scaling(a, a).then(&Affine2::translation(
+    let map = Affine2::scaling(a, a).then(&Affine2::translation(
         shift(origin.x(), miniature.offset.x()),
         shift(origin.y(), miniature.offset.y()),
-    ))
+    ));
+    map.homography()
+}
+
+/// Apply the window's desktop projection before placing its picture in the overview.
+pub(crate) fn picture_map(
+    out: &OutputFrame,
+    projection: Option<&Homography<GlobalLogical, GlobalLogical>>,
+    placement: Homography<OutputPhysical, OutputPhysical>,
+) -> Homography<OutputPhysical, OutputPhysical> {
+    projection.map_or(placement, |turn| {
+        physical_projection(out, turn).then(&placement)
+    })
 }
 
 /// The plane that draws `miniature`'s thumbnail mapped by `map`, if the renderer has it,
@@ -87,7 +113,7 @@ pub(crate) fn physical_map(
 fn thumbnail_element<R>(
     r: &mut R,
     miniature: &SceneMiniature,
-    map: &Affine2<OutputPhysical>,
+    map: &Homography<OutputPhysical, OutputPhysical>,
     out: &OutputFrame,
     effects: EffectNamespace,
     color: &SceneColor,
@@ -109,7 +135,7 @@ where
         decodes: &thumbnail.decodes,
     };
     let placed = Placed {
-        transform: map.homography(),
+        transform: *map,
         clip: None,
         tint: miniature.tint,
     };
@@ -212,7 +238,7 @@ where
 /// and its adaptation.
 fn plane_commit(
     revision: u64,
-    map: &Affine2<OutputPhysical>,
+    map: &Homography<OutputPhysical, OutputPhysical>,
     tint: [f32; 4],
     adapt: Option<OutputAdapt>,
 ) -> CommitCounter {

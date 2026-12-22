@@ -28,7 +28,7 @@ pub use layout::{LayoutError, validate_layout};
 pub use output::{NonIntegralLogicalSize, OutputFrame};
 pub use point::Point;
 pub use projective::{
-    Affine2, Homography, MIN_AREA, MIN_W, ProjectedQuad, ProjectionError, Projective,
+    Affine2, Homography, MIN_AREA, MIN_W, Orientation, ProjectedQuad, ProjectionError, Projective,
 };
 pub use rect::Rect;
 pub use repack::{OutputPlacement, RepackError, repack};

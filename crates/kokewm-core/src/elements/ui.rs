@@ -45,7 +45,7 @@ pub(crate) mod ids;
 pub(crate) mod ops;
 pub(crate) mod place;
 
-use koke_geom::{Affine2, OutputPhysical, Point, Rect, Scale120, Size};
+use koke_geom::{Affine2, Homography, OutputPhysical, Point, Rect, Scale120, Size};
 use koke_render::ops::TextureColor;
 use koke_ui::{Color, Fill, Item, NodeId, Paint, Part, TextPaint, TextShadow, UiScene};
 use smithay::backend::renderer::element::{Element, Id, RenderElement};
@@ -282,7 +282,7 @@ impl<T> UiPiece<T> {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct UiUnder<'a> {
     /// Where the window's frame is drawn, from where it rests.
-    pub(crate) map: &'a Affine2<OutputPhysical>,
+    pub(crate) map: &'a Homography<OutputPhysical, OutputPhysical>,
     /// The window's alpha, in `[0, 1]`.
     pub(crate) alpha: f32,
     /// The output's effect namespace.
@@ -397,6 +397,10 @@ where
 {
     let drawn = match under {
         None => Drawn::Lying,
+        // A tilted plane seen edge-on can still have a nonempty bounding box for its SDF.
+        Some(under) if !under.map.is_affine() && under.map.inverse().is_none() => {
+            return Vec::new();
+        }
         Some(under) => Drawn::Under(under),
     };
     pieces
@@ -455,10 +459,15 @@ where
             opaque,
         } => {
             let (id, map, shape, clip) = match drawn {
-                Drawn::Lying => (id.clone(), *map, *shape, clip.as_deref().copied()),
+                Drawn::Lying => (
+                    id.clone(),
+                    map.homography(),
+                    *shape,
+                    clip.as_deref().copied(),
+                ),
                 Drawn::Under(under) => (
                     under.effects.id(id),
-                    map.then(under.map),
+                    map.homography().then(under.map),
                     faded(*shape, under.alpha),
                     None,
                 ),
@@ -468,7 +477,8 @@ where
                     id.clone(),
                     Affine2::translation(-f64::from(by.0), -f64::from(by.1))
                         .then(map)
-                        .then(&moved(by)),
+                        .then(&moved(by))
+                        .homography(),
                     moved_shape(*shape, by)?,
                     match clip.as_deref() {
                         Some(c) => Some(moved_rect(c, by)?),
@@ -476,14 +486,7 @@ where
                     },
                 ),
             };
-            let place = ShapePlace {
-                clip,
-                ..if map.is_identity() {
-                    ShapePlace::identity()
-                } else {
-                    ShapePlace::affine(&map)
-                }
-            };
+            let place = ShapePlace { map, clip };
             let commit = commit_of(&(&shape, &place));
             let element = ShapeElement::projected(id, commit, shape, place)?;
             let covered = (*opaque && matches!(drawn, Drawn::Lying))
@@ -506,7 +509,7 @@ where
                 Drawn::Under(under) => (
                     under.effects.id(id),
                     PlaneEffect {
-                        transform: effect.transform.then(&under.map.homography()),
+                        transform: effect.transform.then(under.map),
                         tint: effect.tint.map(|c| c * under.alpha),
                         ..**effect
                     },
@@ -528,7 +531,9 @@ where
         UiPiece::Glass(glass) => {
             let glass = match drawn {
                 Drawn::Lying => glass.made_under().is_none().then(|| (**glass).clone()),
-                Drawn::Under(under) => (glass.made_under() == Some(under.map))
+                Drawn::Under(under) => glass
+                    .made_under()
+                    .is_some_and(|map| map.homography() == *under.map)
                     .then(|| glass.named(under.effects.id(glass.id()))),
                 Drawn::Moved(_) => None,
             };

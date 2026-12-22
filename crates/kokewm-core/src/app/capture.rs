@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Capture over ext-image-copy-capture (m3-plan C1–C4; ADR-010), for the clients that hold
-//! the capture cap: the sources of outputs and of the toplevel list's toplevels
-//! (ext-image-capture-source), the capture sessions and cursor sessions made of them, the
-//! buffers each session is told to take, and the frames drawn into those buffers. Smithay
-//! serves the protocols; this module answers its handlers and runs the capture engine
-//! (`crate::capture`) for them.
+//! Capture for clients that hold the capture cap. Smithay serves ext-image-capture-source
+//! and ext-image-copy-capture (m3-plan C1–C4, ADR-010). This module answers its handlers
+//! and serves wlr-screencopy (`screencopy`). Both use the same capture engine (`crate::capture`).
 //!
+//! - A screencopy frame reserves a session slot until it ends. It offers one XRGB8888 shm
+//!   buffer for an output or a region and rides the output's frame once the client asks
+//!   to copy. Damage requests follow the manager's last successful copy of that output.
 //! - A source is keyed when it is made ([`SourceKey`]): an output that shows windows by its
 //!   `OutputId`, a toplevel by its `ExportId`. A source without a key (an output of no
 //!   table, a toplevel already gone) makes a stopped session.
@@ -77,6 +77,7 @@ mod dest_wait;
 mod indicator;
 mod motion;
 mod offscreen;
+mod screencopy;
 mod session_log;
 mod shared;
 #[cfg(all(test, feature = "testkit"))]
@@ -124,6 +125,7 @@ use self::dest_wait::{DestWaitHandle, DestWaits};
 use self::indicator::CaptureIndicator;
 use self::motion::FrameMotion;
 pub(crate) use self::offscreen::{CaptureFrame, OffscreenCapture, OffscreenKey, Offscreens};
+use self::screencopy::Screencopy;
 use self::session_log::LoggedSession;
 use self::shared::SharedWindows;
 pub(crate) use self::tone::CaptureColor;
@@ -167,13 +169,13 @@ const DMABUF_FORMATS: [Fourcc; 4] = [
 /// ADR-010 decision 6).
 const DEFAULT_CAPTURE_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 
-/// How many image-copy capture sessions (cursor sessions included) kokeWM holds for one
+/// How many image-copy sessions (including cursors) and screencopy frames kokeWM holds for one
 /// client (G1c-rt-a-1; an A choice, as C7-1 caps a caller's idle holds at 64).
 pub(crate) const SESSIONS_PER_CLIENT: usize = 64;
 /// How many it holds for all clients.
 pub(crate) const SESSIONS: usize = 1024;
 
-/// How many image-copy capture sessions kokeWM holds, for one client and for all: the main
+/// How many sessions and screencopy frames kokeWM holds, for one client and for all: the main
 /// loop walks them all several times an iteration. Past either, a new session is stopped
 /// at once (who may capture is ADR-010 decision 15's, unchanged).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -257,6 +259,7 @@ pub(crate) struct Capture {
     output_sources: OutputCaptureSourceState,
     toplevel_sources: ToplevelCaptureSourceState,
     copy: ImageCopyCaptureState,
+    screencopy: Screencopy,
     sessions: Vec<Held<Session>>,
     cursor_sessions: Vec<Held<CursorSession>>,
     /// The toplevels the sessions (not the cursor's) and the casts capture (`captured`).
@@ -308,6 +311,7 @@ impl Capture {
                 capture.clone(),
             ),
             copy: ImageCopyCaptureState::new_with_filter::<State, _>(display, capture),
+            screencopy: Screencopy::new(display),
             sessions: Vec::new(),
             cursor_sessions: Vec::new(),
             captured: CapturedToplevels::default(),
@@ -337,16 +341,20 @@ impl Capture {
     /// Whether kokeWM may hold one more session of `client` ([`SessionCaps`]).
     fn room_for(&self, client: Option<&ClientId>) -> Result<(), OverSessionCap> {
         let caps = self.session_caps;
-        let all = self.sessions.len() + self.cursor_sessions.len();
+        let all = self.sessions.len() + self.cursor_sessions.len() + self.screencopy.held();
         if all >= caps.total {
             return Err(OverSessionCap::All {
                 held: all,
                 limit: caps.total,
             });
         }
-        let clients = (self.sessions.iter().map(|held| &held.client))
-            .chain(self.cursor_sessions.iter().map(|held| &held.client));
-        let own = clients.filter(|of| of.as_ref() == client).count();
+        let clients = self
+            .sessions
+            .iter()
+            .map(|held| held.client.as_ref())
+            .chain(self.cursor_sessions.iter().map(|held| held.client.as_ref()))
+            .chain(self.screencopy.clients().map(Some));
+        let own = clients.filter(|of| *of == client).count();
         if own >= caps.per_client {
             return Err(OverSessionCap::Client {
                 held: own,
@@ -924,14 +932,15 @@ impl State {
             );
         }
         again |= self.follow_casts(now);
+        again |= self.capture.screencopy.follow(&self.outputs);
         if again {
             self.redraw_capture();
         }
     }
 
     /// How the captures that ride on output `id`'s frames stop its planes (ADR-028 decision
-    /// 9, m5a-plan 3 の 10): its image-copy sessions and screen casts, by how they show the
-    /// cursor (one that embeds it reads the cursor tile; a metadata cast whose last frame had
+    /// 9, m5a-plan 3 の 10): its image-copy sessions, screencopies and screen casts, by how
+    /// they show the cursor (one that embeds it reads the cursor tile; a metadata cast whose last frame had
     /// the policy's cursor drawn in embeds it until a frame does not: judgment-log 140). A
     /// window's capture is drawn from the window's layer and does not ride; a screenshot rides
     /// only the frame that takes it (the frame's captures, `output_planes::riding`).
@@ -943,6 +952,7 @@ impl State {
             .filter(|held| held.key == key)
             .map(|held| held.sink.cursor())
             .chain(self.screencast.cursor_modes(key))
+            .chain(self.capture.screencopy.cursor_modes(id))
             .map(|mode| match mode {
                 CursorMode::Embedded => PlaneCapture::Embedded,
                 CursorMode::Hidden | CursorMode::Metadata => PlaneCapture::NoCursor,
@@ -951,7 +961,7 @@ impl State {
     }
 
     /// The captures of output `id` that its next frame carries (ADR-010 decision 2): the
-    /// frames of its sessions that are due and wait to ride, and the screenshots' parts
+    /// frames of its sessions that are due and wait to ride, screencopies and screenshots' parts
     /// (`app::screenshot`), each encoded as the output's `scene` asks ([`CaptureColor`]). A
     /// frame that carries none still follows the tone the output's captures hold (J-2951's
     /// R-1). Under `[capture] policy_cursor = "embed"`, a frame whose scene shows a cursor of
@@ -967,7 +977,8 @@ impl State {
         // (a frame that shows nothing new is answered `Unchanged`).
         self.capture.scheduler.source_changed(key);
         let due = self.capture.scheduler.due(key, now);
-        if due.is_empty() && !self.screenshots_wait_on(id) {
+        if due.is_empty() && !self.screenshots_wait_on(id) && !self.capture.screencopy.waits_on(id)
+        {
             if self.capture.tones.holds(ToneSource::Output(id)) {
                 self.output_capture_color(id, scene, now);
             }
@@ -995,6 +1006,11 @@ impl State {
             plan.extend(held.sink.ride(now, due == Due::Always, color));
         }
         plan.extend(self.screenshot_plan(id, color.tone));
+        plan.extend(
+            self.capture
+                .screencopy
+                .plan(id, &self.outputs, color.tone, now),
+        );
         plan
     }
 
@@ -1123,8 +1139,8 @@ impl State {
         jobs
     }
 
-    /// The device was lost (ADR-010 decision 14): the frames drawn on it fail; those that
-    /// wait are drawn again on the new device (an offscreen's whole: its scene is new).
+    /// The device was lost (ADR-010 decision 14): submitted screencopies and session frames
+    /// drawn on it fail. Waiting session frames ride the new device (its scenes are new).
     /// Called before the lost device is dropped, so that no capture keeps what it drew
     /// with.
     pub(crate) fn capture_device_lost(&mut self) {
@@ -1138,6 +1154,7 @@ impl State {
             held.seen = None;
         }
         failed += self.casts_device_lost();
+        failed += self.capture.screencopy.device_lost();
         if failed > 0 {
             tracing::info!(
                 failed,
@@ -1788,6 +1805,7 @@ fn wait<S>(
         _ => CaptureDest::Shm {
             buffer,
             image: held.sink.image_key(),
+            crop: None,
         },
     };
     let tracked = census.track(CAPTURE_FRAMES);
