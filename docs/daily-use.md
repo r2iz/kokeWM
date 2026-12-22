@@ -509,11 +509,15 @@ kokeWM のセッション内で wayvnc を起動すると、通常の Wayland �
 
 ## ほかの機械で使う
 
-継続的にテストしている GPU は Intel Arc A770 です。AMD RX 7900 XTX と Intel UHD 620 向けの修正もありますが、両機種での日常利用は未検証です。マルチ GPU、GLES、NVIDIA は対象外です。
+継続的にテストしている GPU は Intel Arc A770 です。AMD RX 7900 XTX と Intel UHD 620 向けの修正もありますが、両機種での日常利用は未検証です。NVIDIA 公式ドライバへの対応は実験段階です。複数の GPU にまたがる描画・出力と GLES は対象外です。
 
-ランチャーは番号が最も小さい render node のカーネルドライバを確認します。i915 と xe なら `intel_icd.json`、amdgpu なら `radeon_icd.json` を選びます。対応するマニフェストが見つからない場合やその他の GPU では Vulkan ローダーに任せます。
+TTY とヘッドレスでは、既定で番号が最も小さい render node を使います。`KOKE_GPU_NODE` に `/dev/dri/renderD129` のような絶対パスを指定すると、その GPU を使います。指定したノードが見つからない場合は起動に失敗します。TTY では選んだ GPU にモニターを接続してください。
+
+ランチャーは選んだノードのカーネルドライバを確認し、i915 と xe なら `intel_icd.json`、amdgpu なら `radeon_icd.json`、nvidia なら `nvidia_icd.json` を選びます。対応するマニフェストが見つからない場合やその他の GPU では Vulkan ローダーに任せます。
 
 - `VK_DRIVER_FILES` または `VK_ICD_FILENAMES` に空でない値があれば、その指定を優先します。`VK_ERROR_INCOMPATIBLE_DRIVER` が出たら `kokewm-session: vulkan driver:` の行を確認してください。
+- NVIDIA では RTX 5070 Ti で確認した非圧縮のブロックリニア形式を RGB に使えます。`--modifiers linear` ではこの形式を使えません。NV12 と P010 では色差の読み取りに問題があるため、NVIDIA 向けの候補は LINEAR のみです。
+- GPU テストの `scripts/check-gpu.sh` は Intel のドライバを強制しません。対象ノードに合わせて、例えば `KOKE_GPU_NODE=/dev/dri/renderD129 scripts/check-gpu.sh -p koke-gpu --test gpu_tests` で実行します。
 - AMD では LINEAR バッファを使います。`a vblank without a timestamp; it is timed by now` は時刻のないイベントを受け取ったという情報ログです。
 - `rendering a frame failed` が続く場合は、切り分けのために `config.toml` でオーバーレイを無効にできます。
 

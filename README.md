@@ -16,7 +16,7 @@ Rust と [Smithay](https://github.com/Smithay/smithay)、独自の Vulkan レン
 ## 対応環境
 
 - **主な対象**: シングル GPU の Intel Arc A770 + Vulkan 環境です。
-- **それ以外の環境**: AMD RADV や Intel UHD 620 向けの起動・動作修正も含まれていますが、自動テストは行っていません。マルチ GPU、GLES、NVIDIA は対象外です。他環境での注意点やドライバ選択は [docs/daily-use.md](docs/daily-use.md) の「ほかの機械で使う」を参照してください。
+- **それ以外の環境**: AMD RADV や Intel UHD 620 向けの起動・動作修正も含まれていますが、自動テストは行っていません。NVIDIA 公式ドライバへの対応は実験段階です。複数の GPU にまたがる描画・出力と GLES は対象外です。他環境での注意点やドライバ選択は [docs/daily-use.md](docs/daily-use.md) の「ほかの機械で使う」を参照してください。
 
 ## クイックスタート
 
