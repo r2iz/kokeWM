@@ -43,7 +43,8 @@ at no size; output: make the zxdg_output_v1 of a gone output's
 wl_output inert; drm compositor: compute an element's plane
 destination on a turned output in 64 bits.
 cursor_shape: make the shape device of a pointer that is gone, inert,
-instead of leaving the new object without data, which panics.
+instead of leaving the new object without data, which panics. seat: a
+seat global that only some clients see.
 
 1. An imported timeline (`DrmTimeline`) never destroyed its syncobj
    handle on the import device: the handle stayed until the device was
@@ -413,6 +414,12 @@ instead of leaving the new object without data, which panics.
     lost capability, and wayland-backend panics on an object left
     without data. The device is now always made; one of such a pointer
     is inert, as the protocol has it once the capability goes.
+
+26. `SeatState::new_wl_seat_with_filter` makes a wl_seat global that
+    only the clients its filter accepts hear of and can bind, as other
+    globals here can be. `new_wl_seat` is the same with no client left
+    out. A client that follows the newest seat, as xwayland-satellite
+    does for the clipboard, can then be kept to the user's seat.
 
 --- a/src/wayland/drm_syncobj/sync_point.rs
 +++ b/src/wayland/drm_syncobj/sync_point.rs
@@ -4927,3 +4934,54 @@ instead of leaving the new object without data, which panics.
                  }
              }
              ShapeRequest::SetShape { .. } => {
+--- a/src/wayland/seat/mod.rs
++++ b/src/wayland/seat/mod.rs
+@@ -159,6 +159,7 @@
+ /// Global data of WlSeat
+ pub struct SeatGlobalData<D: SeatHandler> {
+     arc: Arc<SeatRc<D>>,
++    filter: Box<dyn Fn(&Client) -> bool + Send + Sync>,
+ }
+ 
+ impl<D: SeatHandler> fmt::Debug for SeatGlobalData<D> {
+@@ -183,9 +184,28 @@
+         <D as SeatHandler>::KeyboardFocus: WaylandFocus,
+         N: Into<String>,
+     {
++        self.new_wl_seat_with_filter(display, name, |_| true)
++    }
++
++    /// Create a new seat global that only some clients see
++    ///
++    /// The same as [`SeatState::new_wl_seat`], for the clients `filter` returns `true` for:
++    /// the others neither hear of the global nor can bind it.
++    pub fn new_wl_seat_with_filter<N, F>(&mut self, display: &DisplayHandle, name: N, filter: F) -> Seat<D>
++    where
++        D: GlobalDispatch<WlSeat, SeatGlobalData<D>> + SeatHandler + 'static,
++        <D as SeatHandler>::PointerFocus: WaylandFocus,
++        <D as SeatHandler>::KeyboardFocus: WaylandFocus,
++        N: Into<String>,
++        F: Fn(&Client) -> bool + Send + Sync + 'static,
++    {
+         let Seat { arc } = self.new_seat(name);
+ 
+-        let global_id = display.create_global::<D, _, _>(9, SeatGlobalData { arc: arc.clone() });
++        let data = SeatGlobalData {
++            arc: arc.clone(),
++            filter: Box::new(filter),
++        };
++        let global_id = display.create_global::<D, _, _>(9, data);
+         arc.inner.lock().unwrap().global = Some(global_id);
+ 
+         Seat { arc }
+@@ -383,6 +403,10 @@
+     D: SeatHandler,
+     D: 'static,
+ {
++    fn can_view(&self, client: &Client) -> bool {
++        (self.filter)(client)
++    }
++
+     fn bind(
+         &self,
+         _state: &mut D,

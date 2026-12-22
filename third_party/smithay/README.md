@@ -9,7 +9,7 @@
 
 ユーザーの決定(2026-10-05「Smithay に Drop を足す」、m2-plan 15.6 の F4)。3 は S5 の指摘の直し(ユーザーの決定、2026-10-07「入れる」。m2-plan 15.9)。4 は S6a の s6-media の直し(ユーザーの決定、2026-10-07「入れる」。m2-plan 15.10)。5 は M2 の Codex の見直しの B6-05 の直し(ユーザーの決定、2026-10-08「推奨のまま」。B6 の仕分けの UD1 の (a) と (i): patch を足して直し、仕様どおり破棄の次の commit でサーバ側の装飾を外す)。5 の破棄で装飾の configure の印も戻すのは、その見直しの R(波 2 の後の見直し)の R-02 の直し(2026-10-08)。6 と 7 は、同じ見直しの B2-02 と B6-06 の直し(ユーザーの決定、2026-10-08: M3-0 の Z1(rev の上げ)で Smithay の patch として直す。m3-plan 5 章)。8 は M3-0 の Z2 の作り直しの波(デバイスロストからの復帰。ADR-021)の計画の 4.7(Codex の計画の見直しの R4 の直し。ユーザーの決定、2026-10-09 の Q5「全部おすすめで」。計画は git の外の `target/m3-0/z2-rebuild/plan.md`)。9 は M3 の波 2 の T1 と C1 の見直しの直し(2026-10-10。ユーザーの承認待ち)。10 と 11 は CP-M3-1a の Codex の見直しの D2-1 と D2-2 の直し(2026-10-10。ユーザーが指示した CP-M3-1a の直しの中で、エージェントが採った。ADR-002 の追記 CP-M3-1a、`docs/design/judgment-log.md`)。12 は CP-M3-1b の見直しの E2-1 の直し(2026-10-10。CP-M3-1b の直しの波の指示の中で、エージェントが採った。ADR-002 の追記 CP-M3-1b の patch 12。**ユーザーの承認待ち**、9–11 と一緒に聞く)。9–12 は M6 まで進める goal の下で採った(m3-plan の追記 CP-M3-1b と CP-M3-2 の直し)。 13 は M5a の P2(2026-10-15)の非 modeset だけの VRR の切り替えで、m5a-plan 12 の 17 の推奨 (a) を、M6 まで進めるユーザーの goal の下で採った(出どころ A。ADR-002 決定 4 の承認は 9–12 と一緒に聞く)。 **9–13 は 2026-11-20 にユーザーが承認した**(M7 のマージの問いの Q5 の (a)。`docs/design/judgment-log.md` の J-8263、ADR-002 の各追記の注)。この段落と下の「ユーザーの承認待ち」はそれまでの状態。 14 は M8 の普段使いの Firefox が落ちた件(`docs/design/judgment-log.md` 135 章の W2、2026-11-24)で、出どころ A で採った(**ユーザーの承認待ち**。ADR-002 決定 4。この件の後の段の patch と一緒に聞く)。15 と 16 は同じ件の W3(135 章の 135.5、2026-11-24)で、出どころ A で採った(**ユーザーの承認待ち**。14 と一緒に聞く)。 **14–16 は 2026-11-26 にユーザーが承認した**(17 と wayland-backend の patch と一緒に「全部承認」。`docs/design/judgment-log.md` 143 章の J-11001。ADR-002 の追記の注)。17 は M8 の普段使いの、他の機械とユーザーの Arc で Firefox などがセッションを止めた件(`docs/design/judgment-log.md` 143 章の H3、2026-11-26)で、出どころ A で採り、ユーザーが承認した(2026-11-26「全部承認」、143 章の J-11001。ADR-002 決定 4)。 18 は m8-cpu の Codex の再見直しの RC-08(2026-11-28。`docs/design/judgment-log.md` 146 章の J-11906)の直しで、ユーザーが Smithay の patch 18 として直すと決めた(2026-11-28。出どころ U。上流には報告しない。`docs/design/judgment-log.md` 145 章の 145.1 の J-11269。ADR-002 決定 4)。 19 は M8 の窓のアプリのアイコン(`xdg_toplevel_icon_v1`)のための変更で、ユーザーの枝 `sim1222/fix-kokewm-core-review` のユーザーの署名のあるコミット(2026-12-01、8eb56e68)が書いた(出どころ U。ユーザー自身の変更なので、ADR-002 決定 4 の承認はそれで足りる。`docs/design/judgment-log.md` 145 章の 145.7 の J-11365)。 20 は M8 の普段使いの、mako の通知のクリックで窓にフォーカスが当たらない件の KM1(`docs/design/judgment-log.md` 148 章、2026-12-06)で、ユーザーの答え「KM1+KM2+KM5 (Recommended)」が決めた(出どころ U。ADR-002 決定 4)。 21 は同じ件の KM5(活性が何もしないことを INFO の行で知らせる)のための口で、出どころ A で採った(**ユーザーの承認待ち**。ADR-002 決定 4。答えの「KM1+KM2+KM5 (Recommended)」の KM5 の文は断りと打鍵で止めた活性の INFO の行を言い、知らないトークンの活性のための Smithay の口はこの波の計画が足した。断られれば 21 だけを外せるように、20 と別の番号にした)。 22 は M8 の Codex の見直し(W8..SHOT)の直しの波(`docs/design/judgment-log.md` 151 章)の SHOT-A#1(critical)の直しで、ユーザーの答え「承認する (Recommended)」(2026-12-10。推奨の (b) の形)が決めた(出どころ U。ADR-002 決定 4。上流には出さない: 150 章の J-12538)。 23 は同じ波の CP1 の見直しの A1(22 の外の `set_parent_size` の負の大きさの panic。151 章の J-12577)と、それに続く掃除(クライアントの数が Smithay の assert、overflow、`unwrap` に届く所。`target/m8/cx151/p23-inventory/inventory.md`)の直しで、ユーザーの答え「patch 23 で断る+掃除 (Recommended)」と「全部入れる (Recommended)」(どちらも 2026-12-11)が決めた(出どころ U。ADR-002 決定 4。上流には出さない)。
 
-次のパッチ番号は 26。
+次のパッチ番号は 27。
 
 1–5 は 928d4a9 に当てたもので、Z1 で cf43a02 に当て直した。upstream の 928d4a9..cf43a02(21 コミット)は 1–4 のファイルに触れておらず、5 の `decoration.rs` は upstream の 0decc2b(xdg-decoration の invalid_mode)が同じ `request` の SetMode の腕を変えたので、hunk が 2 行ずれて当たった。upstream が同じ直しを入れたものはないので、外したものはない(ADR-002 の追記 M3-0 の Z1)。
 
@@ -101,7 +101,16 @@ M5a の始め(2026-10-15)に、1–12 を 8a27023 に当て直した。upstream 
     `src/wayland/cursor_shape.rs` で必ず初期化するようにした。ポインターが見つからなければ `Inert` とし、`set_shape` を無視する。capability が消えた後の device は inert になるというプロトコルの規定と同じ扱い。`get_tablet_tool_v2` は常に初期化しているので変えていない。
 
     - テストは kokeWM の `app::cursor::tests` にある `a_shape_device_of_a_pointer_no_seat_has_any_more_is_inert` と `a_shape_device_of_a_pointer_that_is_gone_is_inert`(GPU なし)。修正前はどちらも `Callback creating object wp_cursor_shape_device_v1@… did not provide any object data.` で panic した。
-    - パッチを外すには `cursor_shape.rs` の差分とこの 2 本のテストを削除する。次のパッチ番号は 26。
+    - パッチを外すには `cursor_shape.rs` の差分とこの 2 本のテストを削除する。
+
+26. **一部のクライアントにだけ見せる `wl_seat` を作れるようにする** — [ADR-002](../../docs/adr/0002-smithay-tracking.md) 決定 3・4、2026-12-22
+
+    `xwayland-satellite` は最後に現れた seat のクリップボードを使う。エージェント専用の seat が見えると、X11 アプリと Wayland アプリの間でコピーと貼り付けができなくなり、`xwayland-satellite` を再起動しても直らない。
+
+    `src/wayland/seat/mod.rs` に `SeatState::new_wl_seat_with_filter` を追加した。フィルターが `false` を返すクライアントには global を知らせず、bind もさせない。`new_wl_seat` は全クライアントに見せるフィルターでこれを呼ぶので、動作は変わらない。
+
+    - テストは kokeWM の `app::agent_delivery::tests::xwayland_never_hears_of_an_agent_seat`(GPU なし)。
+    - パッチを外すには `agent_delivery.rs` の呼び出しを `new_wl_seat` に戻し、`seat/mod.rs` の差分とこのテストを削除する。次のパッチ番号は 27。
 
 残した端(直していない):
 
