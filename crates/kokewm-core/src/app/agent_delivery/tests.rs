@@ -373,6 +373,32 @@ fn a_fifth_agent_seat_is_never_made() {
     assert_eq!(client.announced_globals("wl_seat"), 5);
 }
 
+/// xwayland-satellite takes the newest seat's clipboard for X11's, and it would be an agent's
+/// from then on, however often it is started again.
+#[test]
+fn xwayland_never_hears_of_an_agent_seat() {
+    let mut fixture = Fixture::new().unwrap();
+    let xwayland = |fixture: &mut Fixture| {
+        let (server, socket) = UnixStream::pair().unwrap();
+        let caps = ClientCaps::ORDINARY | ClientCaps::XWAYLAND;
+        let state = fixture.state_mut();
+        state.insert_client_with(server, caps).unwrap();
+        TestClient::new(socket).unwrap()
+    };
+    let mut early = xwayland(&mut fixture);
+    let mut other = fixture.connect().unwrap();
+    fixture.state_mut().agent_make_seat().unwrap();
+    let mut late = xwayland(&mut fixture);
+    for client in [&mut early, &mut late, &mut other] {
+        for _ in 0..3 {
+            fixture.roundtrip(client).unwrap();
+        }
+    }
+    assert_eq!(early.announced_globals("wl_seat"), 1, "the user's seat");
+    assert_eq!(late.announced_globals("wl_seat"), 1, "the user's seat");
+    assert_eq!(other.announced_globals("wl_seat"), 2);
+}
+
 fn mapped() -> (Fixture, TestClient, WindowId) {
     let mut fixture = Fixture::new().unwrap();
     // TestClient binds devices from the first seat only. Expose the agent's seat

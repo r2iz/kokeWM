@@ -211,7 +211,10 @@ impl State {
         }
         let display = self.display.clone();
         let name = format!("koke-agent-{n}");
-        let mut seat = self.seat_state().new_wl_seat(&display, name);
+        // xwayland-satellite takes the newest seat's clipboard for X11's.
+        let mut seat = (self.seat_state()).new_wl_seat_with_filter(&display, name, |client| {
+            !ClientCaps::of(client).contains(ClientCaps::XWAYLAND)
+        });
         let (delay, rate) = repeat_args(self.agent_seats.repeat);
         let keyboard = (seat.add_keyboard(us_layout(), delay, rate).ok())
             .filter(|keyboard| self.agent_reset_keymap(keyboard).is_ok());

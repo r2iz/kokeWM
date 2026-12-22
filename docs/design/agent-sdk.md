@@ -105,7 +105,7 @@ Console.WriteLine($"{input.Seat}, fallback: {input.SeatFallback}");
 
 アプリが追加の seat に対応していなければ、`Separate` で申請しても既存の seat で入力する。`SeatFallback` が `true` ならその状態。CLI では `--seat separate` を付け、切り替わったときは `open` か `wait --for active` が標準エラーに出す。デスクトップ全体では切り替えない。
 
-専用の seat は全クライアントに見え、委任が終わってもセッションが終わるまで残る。その間、X11 アプリと Wayland アプリの間でコピーと貼り付けができない。ほかのアプリの入力に影響する可能性もある([詳しい影響](agent-control.md#専用の-seat-を作った後の影響))。必要なときだけ使う。GTK アプリは、専用の seat ができた後に起動したものだけが対応する。
+専用の seat は Xwayland を除く全クライアントに見え、委任が終わってもセッションが終わるまで残る。ほかのアプリの入力やクリップボードに影響する可能性がある([詳しい影響](agent-control.md#専用の-seat-を作った後の影響))。必要なときだけ使う。GTK アプリは、専用の seat ができた後に起動したものだけが対応する。
 
 ## CLI
 

@@ -298,12 +298,10 @@ use, its input goes through the user's seat after all, without asking again: the
 beforehand that this may happen.
 If it cannot, the grant ends for the reason "seat_unsupported".
 Control of the desktop never changes its seat.
-Every application sees a separate seat, from the first approval that needs one until the
-session ends.
+Every application but those of X11 sees a separate seat, from the first approval that needs
+one until the session ends.
 Those that act on the newest seat only may stop taking the user's input, and GTK takes no seat
 added after an application has started.
-Until the session ends, copying and pasting between X11 and Wayland applications does not work
-either.
 .PP
 Write one JSON request per line to stdout, flush, and read one reply from stdin.
 Keep each line within 16384 bytes including the newline.
