@@ -9,7 +9,7 @@ use smithay::input::keyboard::Keycode;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::{InputState, Origin, State, physical_mods, run};
-use crate::app::agent::Decision;
+use crate::app::agent::{Cue, Decision};
 use crate::app::focus::Hit;
 use crate::input::binding::Action;
 use crate::input::{InputEvent, KeyInput, KeySource, OutputId, emergency};
@@ -138,14 +138,36 @@ impl State {
             return None;
         }
         let output = self.pointer_output()?;
-        if !self.agent_visible(output) || !self.agent_ui_ready(output) {
-            return None;
-        }
         let (revision, decision) = self.agent_button_at(self.pointer_location())?;
-        if decision == Decision::Allow && !self.agent_allow_armed() {
-            return None;
-        }
-        (revision == self.agent_revision()).then_some((output, revision, decision))
+        let answers = || {
+            revision == self.agent_revision()
+                && self.agent_visible(output)
+                && self.agent_ui_ready(output)
+        };
+        let live = match decision {
+            // A grant's number is never reused: an older frame can still end it.
+            Decision::Take(_) | Decision::TakeAll => true,
+            Decision::Deny => answers(),
+            Decision::Allow => answers() && self.agent_allow_armed(),
+        };
+        live.then_some((output, revision, decision))
+    }
+
+    /// The control the physical pointer is on, and its output.
+    pub(in crate::app) fn agent_cued(&self) -> Option<(OutputId, Cue)> {
+        let button = self.control_button()?;
+        let (output, _, decision) = button;
+        let pressed = self.input.control.confirm == Some(button);
+        Some((output, Cue { decision, pressed }))
+    }
+
+    pub(crate) fn agent_cue(&self, output: OutputId) -> Option<Cue> {
+        let (on, cue) = self.agent_cued()?;
+        (on == output).then_some(cue)
+    }
+
+    pub(in crate::app) fn agent_forget_press(&mut self) {
+        self.input.control.confirm = None;
     }
 
     pub(super) fn agent_pointer_checks(&self) -> bool {

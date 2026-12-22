@@ -719,6 +719,45 @@ pub enum DrawOp<T> {
     },
 }
 
+/// What a frame draws on its own target alone, after the target's encode
+/// ([`FrameRecorder::draw_on_scanout`](crate::FrameRecorder::draw_on_scanout)), in the
+/// scene's coordinates. Its colors are premultiplied blend-space values, written in the
+/// target's encoding: the straight color encoded, times its alpha.
+#[derive(Clone, Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "a frame holds few of them, as long as it is recorded"
+)]
+pub enum ScanoutOp<T> {
+    /// A shape, as [`DrawOp::Sdf`].
+    Shape {
+        /// The shape, in its own units.
+        shape: SdfShape,
+        /// The map of the shape's units onto the scene.
+        map: Homography<Framebuffer, Framebuffer>,
+        /// Where in its own units it is drawn at all; `None`: anywhere.
+        clip: Option<Rect<f64, Framebuffer>>,
+        /// The drawn parts of the scene.
+        damage: Vec<Rect<i32, Framebuffer>>,
+    },
+    /// A whole RGB texture (a text's raster), sampled at the nearest texel: `dst` is its size,
+    /// turned by `uv_transform`, to draw it texel for pixel. A YCbCr texture draws nothing.
+    Texture {
+        /// The texture.
+        tex: T,
+        /// The drawn rectangle.
+        dst: Rect<i32, Framebuffer>,
+        /// How the texture is turned before it is stretched over `dst`
+        /// ([`TextureDraw::uv_transform`]).
+        uv_transform: Transform,
+        /// Multiplies the texture channel by channel: a premultiplied color for a white mask,
+        /// an opacity in every channel for a picture.
+        tint: Premultiplied,
+        /// The drawn parts of `dst`.
+        damage: Vec<Rect<i32, Framebuffer>>,
+    },
+}
+
 impl<T> DrawOp<T> {
     /// The textures the operation samples: one for a texture (of one or two planes), plane or
     /// mesh, a mesh glass's mask, the old and the new one for a crossfade, none otherwise.

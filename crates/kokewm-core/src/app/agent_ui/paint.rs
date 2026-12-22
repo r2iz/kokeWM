@@ -7,7 +7,7 @@ mod font;
 use koke_geom::{OutputFrame, OutputPhysical, Point, Rect};
 use smithay::backend::renderer::Color32F as Color;
 
-use super::layout::{Card, Layout, TEAL};
+use super::layout::{Card, Layout, Look, Marks, TEAL};
 use super::{Area, Decision, Location};
 use crate::elements::effect::{Radii, RoundedArea, SdfShape};
 use crate::elements::scanout::ScanoutShapeElement;
@@ -24,22 +24,32 @@ impl Layout {
             paint.card(card)?;
             elements.push(ScanoutShapeElement::group(paint.shapes)?);
         }
+        for group in self.marks.shapes(frame)? {
+            elements.push(ScanoutShapeElement::group(group)?);
+        }
+        Some(elements)
+    }
+}
+
+impl Marks {
+    /// The frames' shapes, in groups that are repainted apart.
+    pub(super) fn shapes(&self, frame: OutputFrame) -> Option<Vec<Vec<SdfShape>>> {
+        let mut groups = Vec::new();
         for &(rect, color) in &self.borders {
-            let paint = Paint::new(frame);
-            elements.push(ScanoutShapeElement::group(vec![SdfShape::Border {
-                area: paint.area(rect, 0.)?,
+            groups.push(vec![SdfShape::Border {
+                area: Paint::new(frame).area(rect, 0.)?,
                 width: 4. * frame.scale().as_f64(),
                 color,
-            }])?);
+            }]);
         }
         if !self.edges.is_empty() {
             let mut paint = Paint::new(frame);
             for &rect in &self.edges {
                 paint.fill(rect, 0., TEAL)?;
             }
-            elements.push(ScanoutShapeElement::group(paint.shapes)?);
+            groups.push(paint.shapes);
         }
-        Some(elements)
+        Some(groups)
     }
 }
 
@@ -50,6 +60,12 @@ pub(super) fn pointer(frame: OutputFrame, at: Location) -> Option<ScanoutShapeEl
         paint.fill(rect, r, color)?;
     }
     ScanoutShapeElement::group(paint.shapes)
+}
+
+/// `color`, opaque, moved by `part` toward `gray`.
+fn toward(color: Color, gray: f32, part: f32) -> Color {
+    let mix = |v: f32| v + (gray - v) * part;
+    Color::new(mix(color.r()), mix(color.g()), mix(color.b()), 1.)
 }
 
 struct Paint {
@@ -112,10 +128,15 @@ impl Paint {
             self.text(label.at, s, &label.text, label.color)?;
         }
         for button in &card.buttons {
-            let (bg, fg) = if button.decision == Decision::Deny {
+            let (bg, fg) = if button.decision == Decision::Deny || button.look == Look::Asleep {
                 (SLATE, WHITE)
             } else {
                 (card.accent, INK)
+            };
+            let bg = match button.look {
+                Look::Rest | Look::Asleep => bg,
+                Look::Hover => toward(bg, 1., 0.2),
+                Look::Pressed => toward(bg, 0., 0.3),
             };
             self.fill(button.rect, 0., bg)?;
             let x = button.rect.left()

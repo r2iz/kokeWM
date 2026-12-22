@@ -56,7 +56,7 @@ use super::layer::{ClientClip, layer_geometry};
 use super::plane::{
     MeshElement, PlaneElement, Sampled, ShapeElement, cropped_src, rounded_coverage, surely_opaque,
 };
-use super::scanout::ScanoutShapeElement;
+use super::scanout::{ScanoutElement, ScanoutShapeElement};
 use super::ui::aero::GlassMap;
 use super::ui::{UiElement, UiPiece, UiUnder, ui_elements};
 use crate::fx::{ShaderSecond, Squeeze, VisualState};
@@ -1599,8 +1599,9 @@ render_elements! {
     Picture = PlaneElement<R>,
     /// An element of a window's UI decoration (m6-plan U4).
     Ui = UiElement<R>,
-    /// A shape on the output's scanout alone: the capture indicator (m6-plan 4.6).
-    Scanout = ScanoutShapeElement,
+    /// Shapes and texts on the output's scanout alone: the capture indicator (m6-plan 4.6),
+    /// the agents' controls.
+    Scanout = ScanoutElement<<R as RendererSuper>::TextureId>,
 }
 
 impl<R: EffectRenderer + ImportAll> OutputElement<R> {

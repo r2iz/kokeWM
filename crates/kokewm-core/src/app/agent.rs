@@ -8,6 +8,8 @@ use koke_time::Clock;
 #[cfg(test)]
 use koke_time::MonoTime;
 use serde_json::Value;
+use std::collections::BTreeMap;
+#[cfg(test)]
 use std::time::Duration;
 
 mod ledger;
@@ -18,7 +20,7 @@ mod views;
 mod waits;
 mod wire;
 
-pub(crate) use ledger::{Access, Authority, Control, Grant, Scope, SeatMode};
+pub(crate) use ledger::{Access, Authority, Control, Grant, Remaining, Scope, SeatMode};
 use ledger::{AccessKind, Bid, LEASE_TTL, REQUEST_TTL, deadline};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -27,6 +29,26 @@ pub(crate) struct Panel {
     pub(crate) pending: Option<Grant>,
     pub(crate) active: Vec<Grant>,
     pub(crate) notice: Option<String>,
+    /// The time left of the prompt and of each grant, by [`Grant::id`].
+    pub(crate) left: BTreeMap<u64, Remaining>,
+    /// Whether Allow takes a click yet.
+    pub(crate) armed: bool,
+}
+
+/// The control the physical pointer is on. It changes only how the control looks: where the
+/// controls are must not depend on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Cue {
+    pub(crate) decision: Decision,
+    pub(crate) pressed: bool,
+}
+
+/// What changes the looks of the panel without a new revision.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Face {
+    left: BTreeMap<u64, Remaining>,
+    armed: bool,
+    cue: Option<(OutputId, Cue)>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,6 +117,8 @@ impl State {
                 .map(|l| l.grant.clone())
                 .collect(),
             notice: self.agent.notice.as_ref().map(|(s, _)| s.clone()),
+            left: self.agent.left(self.clock.now()),
+            armed: self.agent_allow_armed(),
         }
     }
 
@@ -199,28 +223,59 @@ impl State {
         if !self.agent_controls() {
             return;
         }
-        if self.agent_ui.shown(id, frame)
+        let before = self.agent_ui.consent_rects(id);
+        let confirms = self.agent_ui.shown(id, frame);
+        if before != self.agent_ui.consent_rects(id) {
+            self.agent_consent_moved();
+        }
+        if confirms
             && self.agent.visible.insert(id)
             && self.agent.pending.is_some()
             && self.outputs.iter().all(|(id, _)| self.agent.visible(id))
         {
-            // A double-click already in progress must not accept a new prompt.
-            self.agent.allow_from = Some(deadline(self.clock.now(), Duration::from_millis(500)));
+            self.agent.arm(self.clock.now());
         }
         self.agent_tick();
     }
 
     pub(super) fn agent_allow_armed(&self) -> bool {
-        self.agent
-            .allow_from
-            .is_some_and(|at| self.clock.now() >= at)
+        self.agent.armed(self.clock.now())
+    }
+
+    /// Allow and Deny are now elsewhere on screen: a press begun before answers nothing, and
+    /// Allow waits as if the prompt were new.
+    pub(super) fn agent_consent_moved(&mut self) {
+        self.agent_forget_press();
+        if self.agent.allow_from.is_some() {
+            self.agent.arm(self.clock.now());
+        }
+    }
+
+    /// Asks for one redraw when the time left, Allow or the control under the pointer looks
+    /// different. Called once per loop iteration, before the frames. No capture shows the
+    /// panel, so none is told.
+    pub(super) fn agent_follow_face(&mut self) {
+        if !self.agent_controls() {
+            return;
+        }
+        let face = Face {
+            left: self.agent.left(self.clock.now()),
+            armed: self.agent_allow_armed(),
+            cue: self.agent_cued(),
+        };
+        if face != self.agent.face {
+            self.agent.face = face;
+            self.redraw_scanout();
+        }
     }
 
     pub(crate) fn agent_connect(&mut self, pid: u32) -> Option<u64> {
         if self.session_locked() {
             return None;
         }
-        self.agent.connect(pid)
+        let peer = self.agent.connect(pid)?;
+        self.agent_ui.typography.prewarm();
+        Some(peer)
     }
 
     pub(crate) fn agent_disconnect(&mut self, peer: u64) {

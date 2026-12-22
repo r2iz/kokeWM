@@ -14,8 +14,55 @@ const ROW: f64 = 42.;
 #[derive(Debug)]
 pub(super) struct Layout {
     pub(super) cards: Vec<Card>,
+    pub(super) marks: Marks,
+}
+
+/// The frames around what agents control, whatever font the cards are in.
+#[derive(Debug, Default)]
+pub(super) struct Marks {
     pub(super) borders: Vec<(Area, Color)>,
     pub(super) edges: Vec<Area>,
+    /// The controlled windows on the output, each with room for a banner of its own.
+    pub(super) spots: Vec<Spot>,
+}
+
+#[derive(Debug)]
+pub(super) struct Spot {
+    pub(super) grant: u64,
+    peer: u64,
+    /// The window's part on the output.
+    pub(super) window: Area,
+    /// What covers it.
+    pub(super) above: Vec<Area>,
+}
+
+impl Marks {
+    pub(super) fn new(view: &View) -> Self {
+        let area = view.frame.logical_rect().to_f64();
+        let mut marks = Self::default();
+        for grant in view.panel.active.iter().filter(|g| g.controls()) {
+            let Scope::Window(id) = grant.scope else {
+                marks.borders.push((area, GOLD));
+                continue;
+            };
+            let Some(window) = view.windows[&id].1.and_then(|r| r.intersection(&area)) else {
+                continue;
+            };
+            let above = view.occluders.get(&id).cloned().unwrap_or_default();
+            if above.is_empty() {
+                marks.borders.push((window, TEAL));
+            } else {
+                marks.edges.extend(visible_edges(window, &above));
+            }
+            marks.spots.push(Spot {
+                grant: grant.id,
+                peer: grant.peer,
+                window,
+                above,
+            });
+        }
+        marks
+    }
 }
 
 #[derive(Debug)]
@@ -39,6 +86,27 @@ pub(super) struct Button {
     pub(super) rect: Area,
     pub(super) decision: Decision,
     pub(super) text: &'static str,
+    pub(super) look: Look,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Look {
+    Rest,
+    Hover,
+    Pressed,
+    /// Allow while it takes no click yet.
+    Asleep,
+}
+
+impl Look {
+    fn of(view: &View, decision: Decision) -> Self {
+        match view.cue.filter(|c| c.decision == decision) {
+            _ if decision == Decision::Allow && !view.panel.armed => Self::Asleep,
+            Some(cue) if cue.pressed => Self::Pressed,
+            Some(_) => Self::Hover,
+            None => Self::Rest,
+        }
+    }
 }
 
 fn accent(scope: Scope) -> Color {
@@ -162,12 +230,14 @@ impl Layout {
                 );
             }
             top += extra;
-            let question = if request.controls() {
-                "30s to decide · Allow input control for 300s?"
+            let left = panel.left.get(&request.id).map_or(30, |left| left.secs);
+            let what = if request.controls() {
+                "input control"
             } else {
-                "30s to decide · Allow viewing it for 300s?"
+                "viewing it"
             };
-            card.label(40., top + 45., 490., question.into(), WHITE);
+            let question = format!("{left}s to decide · Allow {what} for 300s?");
+            card.label(40., top + 45., 490., question, WHITE);
             card.button(40., top + 67., 148., "Deny", Decision::Deny);
             card.button(
                 204.,
@@ -190,47 +260,32 @@ impl Layout {
 
         let mut layout = Self {
             cards: vec![card],
-            borders: Vec::new(),
-            edges: Vec::new(),
+            marks: Marks::new(view),
         };
-        for grant in panel.active.iter().filter(|g| g.controls()) {
-            match grant.scope {
-                Scope::Desktop => layout.borders.push((area, GOLD)),
-                Scope::Window(id) => {
-                    let Some(window) = view.windows[&id].1.and_then(|r| r.intersection(&area))
-                    else {
-                        continue;
-                    };
-                    let above = view
-                        .occluders
-                        .get(&id)
-                        .map(Vec::as_slice)
-                        .unwrap_or_default();
-                    if above.is_empty() {
-                        layout.borders.push((window, TEAL));
-                    } else {
-                        layout.edges.extend(visible_edges(window, above));
-                    }
-                    if window.width() < 316. || window.height() < 40. {
-                        continue;
-                    }
-                    let x = window.left() + 3.;
-                    let y = window.top() + 3.;
-                    let banner = Area::from_edges(x, y, x + 310., y + 34.).ok()?;
-                    if above.iter().any(|r| r.intersects(&banner))
-                        || layout
-                            .cards
-                            .iter()
-                            .any(|card| card.rect.intersects(&banner))
-                    {
-                        continue;
-                    }
-                    let mut title = Card::new(banner, 1., TEAL);
-                    title.label(38., 11., 154., format!("Agent #{}", grant.peer), WHITE);
-                    title.button(194., 2., 112., "Take back", Decision::Take(grant.id));
-                    layout.cards.push(title);
-                }
+        for spot in &layout.marks.spots {
+            let window = spot.window;
+            if window.width() < 316. || window.height() < 40. {
+                continue;
             }
+            let x = window.left() + 3.;
+            let y = window.top() + 3.;
+            let banner = Area::from_edges(x, y, x + 310., y + 34.).ok()?;
+            let cards = layout.cards.iter().map(|card| &card.rect);
+            if spot
+                .above
+                .iter()
+                .chain(cards)
+                .any(|r| r.intersects(&banner))
+            {
+                continue;
+            }
+            let mut title = Card::new(banner, 1., TEAL);
+            title.label(38., 11., 154., format!("Agent #{}", spot.peer), WHITE);
+            title.button(194., 2., 112., "Take back", Decision::Take(spot.grant));
+            layout.cards.push(title);
+        }
+        for button in layout.cards.iter_mut().flat_map(|c| &mut c.buttons) {
+            button.look = Look::of(view, button.decision);
         }
         Some(layout)
     }
@@ -239,10 +294,10 @@ impl Layout {
         self.cards.iter().any(|card| card.rect.contains_point(at))
     }
 
-    pub(super) fn decision(&self, at: Location, visible: bool) -> Option<Decision> {
+    pub(super) fn decision(&self, at: Location) -> Option<Decision> {
         let card = self.cards.iter().find(|c| c.rect.contains_point(at))?;
         let button = card.buttons.iter().find(|b| b.rect.contains_point(at))?;
-        visible.then_some(button.decision)
+        Some(button.decision)
     }
 }
 
@@ -311,6 +366,7 @@ impl Card {
             rect,
             text,
             decision,
+            look: Look::Rest,
         });
     }
 }

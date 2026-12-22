@@ -10,6 +10,9 @@ use crate::{input::OutputId, wm::WindowId};
 pub(super) const REQUEST_TTL: Duration = Duration::from_secs(30);
 pub(super) const LEASE_TTL: Duration = Duration::from_secs(300);
 pub(super) const SHOW_TTL: Duration = Duration::from_secs(5);
+/// How long a prompt is on screen before Allow takes a click, so that a double-click already
+/// in progress cannot accept it.
+const ALLOW_GUARD: Duration = Duration::from_millis(500);
 const QUEUE_TTL: Duration = Duration::from_secs(120);
 const REFUSAL_PAUSE: Duration = Duration::from_secs(3);
 const MAX_PER_ACCESS: usize = 8;
@@ -119,6 +122,33 @@ impl Grant {
     }
 }
 
+/// The time left of a request or grant as the panel shows it, rounded up. It only changes in
+/// steps, so that a panel that shows it is not drawn anew at each tick.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Remaining {
+    pub(crate) secs: u32,
+    pub(crate) total: u32,
+}
+
+impl Remaining {
+    pub(super) fn new(now: MonoTime, until: MonoTime, span: Duration) -> Self {
+        let left = until.saturating_duration_since(now);
+        let secs = left.as_secs() + u64::from(left.subsec_nanos() > 0);
+        let step = if secs > 60 { 10 } else { 1 };
+        let total = span.as_secs();
+        let secs = secs.next_multiple_of(step).clamp(1, total.max(1));
+        Self {
+            secs: secs as u32,
+            total: total as u32,
+        }
+    }
+
+    /// The part of the whole time that is left, 0 to 1.
+    pub(crate) fn fraction(self) -> f64 {
+        f64::from(self.secs) / f64::from(self.total.max(1))
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Lease {
     pub(super) grant: Grant,
@@ -163,6 +193,8 @@ pub(crate) struct Control {
     pub(super) visible: BTreeSet<OutputId>,
     pub(super) retired: Vec<Grant>,
     pub(super) waits: super::waits::Waits,
+    /// The looks a redraw was last asked for.
+    pub(super) face: super::Face,
 }
 
 pub(super) fn deadline(now: MonoTime, ttl: Duration) -> MonoTime {
@@ -232,6 +264,25 @@ impl Control {
         self.revision += 1;
         self.visible.clear();
         self.allow_from = None;
+    }
+
+    /// Allow takes a click once the prompt, on screen since `now`, was there for a while.
+    pub(super) fn arm(&mut self, now: MonoTime) {
+        self.allow_from = Some(deadline(now, ALLOW_GUARD));
+    }
+
+    pub(super) fn armed(&self, now: MonoTime) -> bool {
+        self.allow_from.is_some_and(|at| now >= at)
+    }
+
+    /// The time left of the prompt and of each grant, by the grant's number.
+    pub(super) fn left(&self, now: MonoTime) -> BTreeMap<u64, Remaining> {
+        let prompt = (self.pending.iter())
+            .map(|(grant, until)| (grant.id, Remaining::new(now, *until, REQUEST_TTL)));
+        (self.active.iter())
+            .map(|(&id, lease)| (id, Remaining::new(now, lease.expires, LEASE_TTL)))
+            .chain(prompt)
+            .collect()
     }
 
     fn touch(&mut self, peer: u64) {

@@ -5,20 +5,34 @@
 mod layout;
 mod paint;
 #[cfg(test)]
+mod preview;
+mod rich;
+#[cfg(test)]
+mod samples;
+#[cfg(test)]
 mod tests;
+pub(super) mod typography;
+mod words;
 
 use crate::output::FrameId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use koke_geom::{GlobalLogical, OutputFrame, Point, Rect};
 
 use super::State;
-use super::agent::{Decision, Panel, Scope};
-use crate::elements::scanout::ScanoutShapeElement;
+use super::agent::{Cue, Decision, Panel, Scope};
+use crate::elements::scanout::{ScanoutItem, ScanoutShapeElement};
 use crate::input::OutputId;
 use crate::wm::WindowId;
 use layout::Layout;
+use rich::Rich;
+use typography::{SetLine, TextSet, Typeset, Typography};
+use words::Language;
+
+/// How many frames may keep an earlier panel while the texts of the next are made.
+const HELD_FRAMES: u32 = 12;
 
 type Area = Rect<f64, GlobalLogical>;
 type Location = Point<f64, GlobalLogical>;
@@ -29,6 +43,10 @@ struct View {
     panel: Panel,
     windows: BTreeMap<WindowId, (String, Option<Area>)>,
     occluders: BTreeMap<WindowId, Vec<Area>>,
+    /// The control under the physical pointer.
+    cue: Option<Cue>,
+    /// Whether an answer is held down, on any output.
+    pressed: bool,
 }
 
 impl View {
@@ -51,7 +69,14 @@ impl View {
             panel,
             windows,
             occluders: BTreeMap::new(),
+            cue: None,
+            pressed: false,
         }
+    }
+
+    fn is_empty(&self) -> bool {
+        let panel = &self.panel;
+        panel.pending.is_none() && panel.active.is_empty() && panel.notice.is_none()
     }
 
     fn target(&self, scope: Scope) -> String {
@@ -62,16 +87,182 @@ impl View {
     }
 }
 
+/// The controls of one frame, as they are hit.
+#[derive(Debug)]
+struct Controls {
+    /// The panel's revision they are of.
+    revision: u64,
+    face: Face,
+}
+
+#[derive(Debug)]
+enum Face {
+    /// Nothing was drawn, so nothing is hit.
+    Nothing,
+    /// In the built-in font.
+    Bitmap(Layout),
+    Rich(Rich),
+}
+
+impl Controls {
+    fn contains(&self, at: Location) -> bool {
+        match &self.face {
+            Face::Nothing => false,
+            Face::Bitmap(layout) => layout.contains(at),
+            Face::Rich(rich) => rich.contains(at),
+        }
+    }
+
+    fn decision(&self, at: Location) -> Option<Decision> {
+        match &self.face {
+            Face::Nothing => None,
+            Face::Bitmap(layout) => layout.decision(at),
+            Face::Rich(rich) => rich.decision(at),
+        }
+    }
+
+    fn buttons(&self) -> Vec<(Decision, Area)> {
+        match &self.face {
+            Face::Nothing => Vec::new(),
+            Face::Bitmap(layout) => (layout.cards.iter())
+                .flat_map(|card| &card.buttons)
+                .map(|button| (button.decision, button.rect))
+                .collect(),
+            Face::Rich(rich) => rich.buttons().collect(),
+        }
+    }
+
+    fn is_nothing(&self) -> bool {
+        matches!(self.face, Face::Nothing)
+    }
+}
+
+/// The texts a rich panel was painted with.
+#[derive(Debug)]
+struct Texts {
+    set: TextSet,
+    lines: Vec<Rc<SetLine>>,
+}
+
+/// One element and what it paints, to keep it while that stays.
+#[derive(Debug)]
+struct Layer {
+    items: Vec<ScanoutItem>,
+    element: ScanoutShapeElement,
+}
+
 #[derive(Debug)]
 struct Prepared {
     view: View,
-    layout: Rc<Layout>,
+    layout: Rc<Controls>,
+    /// Front to back.
     elements: Vec<ScanoutShapeElement>,
+    /// Of a rich panel, back to front.
+    layers: Vec<Layer>,
+    texts: Option<Texts>,
+    /// A later view was refused, so its frame does not draw these controls.
+    stale: bool,
+    /// It stands in for a panel whose texts are being made: it confirms nothing.
+    interim: bool,
+}
+
+impl Prepared {
+    fn new(view: View, face: Face) -> Self {
+        Self {
+            layout: Rc::new(Controls {
+                revision: view.panel.revision,
+                face,
+            }),
+            view,
+            elements: Vec::new(),
+            layers: Vec::new(),
+            texts: None,
+            stale: false,
+            interim: false,
+        }
+    }
+
+    fn bitmap(view: View) -> Option<Self> {
+        if view.is_empty() {
+            return Some(Self::new(view, Face::Nothing));
+        }
+        let layout = Layout::new(&view)?;
+        let elements = layout.paint(view.frame)?;
+        Some(Self {
+            elements,
+            ..Self::new(view, Face::Bitmap(layout))
+        })
+    }
+
+    /// `rich` painted with `lines`; what `previous` painted alike keeps its elements.
+    fn rich(
+        view: View,
+        rich: Rich,
+        lines: Vec<Rc<SetLine>>,
+        previous: Option<&Self>,
+    ) -> Option<Self> {
+        let kept = previous.map(|p| &p.layers[..]).unwrap_or_default();
+        let layers = (rich.items(view.frame, &lines)?.into_iter())
+            .enumerate()
+            .map(|(i, items)| {
+                let same = kept
+                    .get(i)
+                    .filter(|layer| paints_alike(&layer.items, &items));
+                let element = match same {
+                    Some(layer) => layer.element.clone(),
+                    None => ScanoutShapeElement::mixed(items.clone())?,
+                };
+                Some(Layer { items, element })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            elements: layers.iter().rev().map(|l| l.element.clone()).collect(),
+            layers,
+            texts: Some(Texts {
+                set: rich.set().clone(),
+                lines,
+            }),
+            ..Self::new(view, Face::Rich(rich))
+        })
+    }
+
+    /// Whether the frame shows these controls and nothing of them is missing.
+    fn is_drawn(&self) -> bool {
+        !self.stale && !self.upload_failed()
+    }
+
+    fn upload_failed(&self) -> bool {
+        self.elements.iter().any(ScanoutShapeElement::upload_failed)
+    }
+
+    fn is_rich(&self) -> bool {
+        matches!(self.layout.face, Face::Rich(_))
+    }
+}
+
+fn paints_alike(a: &[ScanoutItem], b: &[ScanoutItem]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|items| match items {
+            (ScanoutItem::Shape(a), ScanoutItem::Shape(b)) => a == b,
+            (
+                ScanoutItem::Texture { texture, at, tint },
+                ScanoutItem::Texture {
+                    texture: other,
+                    at: other_at,
+                    tint: other_tint,
+                },
+            ) => {
+                Arc::ptr_eq(texture.raster(), other.raster())
+                    && at == other_at
+                    && tint == other_tint
+            }
+            _ => false,
+        })
 }
 
 #[derive(Debug)]
 struct Submitted {
-    layout: Rc<Layout>,
+    layout: Rc<Controls>,
     /// Whether presenting it confirms the current revision. An outdated frame still
     /// decides where the controls on screen are.
     confirms: bool,
@@ -81,7 +272,7 @@ struct Submitted {
 #[derive(Default, Debug)]
 struct PanelFrames {
     pending: BTreeMap<FrameId, Submitted>,
-    screen: Option<Rc<Layout>>,
+    screen: Option<Rc<Controls>>,
 }
 
 impl PanelFrames {
@@ -107,6 +298,13 @@ pub(crate) struct AgentUi {
     frames: BTreeMap<OutputId, PanelFrames>,
     outputs: BTreeMap<OutputId, Prepared>,
     pointer: Option<(OutputId, Location, OutputFrame, ScanoutShapeElement)>,
+    pub(super) typography: Typography,
+    /// Set once, with the first panel.
+    language: Option<Language>,
+    /// A text could not be uploaded: this session's panels stay in the built-in font.
+    plain: bool,
+    /// The frames in a row that waited for texts.
+    held: BTreeMap<OutputId, u32>,
 }
 
 impl AgentUi {
@@ -132,41 +330,132 @@ impl AgentUi {
         }
     }
 
+    /// Where Deny and Allow are on screen; `None` without a prompt.
+    pub(super) fn consent_rects(&self, id: OutputId) -> Option<[Area; 2]> {
+        let buttons = self.frames.get(&id)?.screen.as_ref()?.buttons();
+        let rect = |decision| Some(buttons.iter().find(|(d, _)| *d == decision)?.1);
+        Some([rect(Decision::Deny)?, rect(Decision::Allow)?])
+    }
+
+    /// Forgets every panel, with the controls gone.
+    fn clear(&mut self) {
+        self.note_failures();
+        self.outputs.clear();
+        self.frames.clear();
+        self.held.clear();
+        self.typography.retain(|_| false);
+    }
+
+    fn retain(&mut self, live: impl Fn(OutputId) -> bool) {
+        self.outputs.retain(|&id, _| live(id));
+        self.frames.retain(|&id, _| live(id));
+        self.held.retain(|&id, _| live(id));
+        self.typography.retain(live);
+    }
+
+    /// A panel with a text missing must not come back in the same way.
+    fn note_failures(&mut self) {
+        self.plain |= self.outputs.values().any(Prepared::upload_failed);
+    }
+
     pub(super) fn shown(&mut self, id: OutputId, frame: FrameId) -> bool {
         self.frames.get_mut(&id).is_some_and(|f| f.show(frame))
     }
 
     fn prepare(&mut self, id: OutputId, view: View) -> Option<&Prepared> {
-        let previous = self.outputs.get(&id);
+        self.note_failures();
+        let mut previous = self.outputs.remove(&id);
         // An app can change its own ID without changing the grant revision.
         // A pending confirmation must never silently inherit the new identity.
-        if let Some(previous) = previous
-            && previous.view.panel.revision == view.panel.revision
-            && view.panel.pending.is_some()
-            && view.windows.iter().any(|(window, (label, _))| {
-                previous
-                    .view
-                    .windows
-                    .get(window)
-                    .is_some_and(|(old, _)| old != label)
-            })
+        if let Some(previous) = &mut previous {
+            // What stands in for a panel named nothing yet.
+            previous.stale = !previous.interim
+                && previous.view.panel.revision == view.panel.revision
+                && view.panel.pending.is_some()
+                && view.windows.iter().any(|(window, (label, _))| {
+                    (previous.view.windows.get(window)).is_some_and(|(old, _)| old != label)
+                });
+        }
+        let next = match previous {
+            Some(stale) if stale.stale => Some(stale),
+            previous => self.next(id, view, previous),
+        };
+        self.outputs.insert(id, next?);
+        self.outputs.get(&id).filter(|prepared| !prepared.stale)
+    }
+
+    fn next(&mut self, id: OutputId, view: View, previous: Option<Prepared>) -> Option<Prepared> {
+        // A failed upload is not tried again.
+        let previous = previous.filter(|p| !p.upload_failed());
+        let known = previous
+            .as_ref()
+            .filter(|p| p.view == view && !p.interim)
+            .and_then(|p| p.texts.as_ref());
+        if let Some(texts) = known
+            && let Typeset::Fonts(lines) = self.typography.typeset(id, &texts.set)
+            && lines.len() == texts.lines.len()
+            && lines
+                .iter()
+                .zip(&texts.lines)
+                .all(|(a, b)| Rc::ptr_eq(a, b))
         {
-            return None;
+            self.held.remove(&id);
+            return previous;
         }
-        if previous.is_none_or(|p| p.view != view) {
-            self.outputs.remove(&id);
-            let layout = Layout::new(&view)?;
-            let elements = layout.paint(view.frame)?;
-            self.outputs.insert(
-                id,
-                Prepared {
-                    view,
-                    layout: Rc::new(layout),
-                    elements,
-                },
-            );
+        let rich = if self.plain || view.is_empty() {
+            None
+        } else {
+            let language =
+                *(self.language).get_or_insert_with(|| Language::of(&typography::ui_locale()));
+            Rich::new(&view, language)
+        };
+        let typeset = rich.map(|rich| {
+            let typeset = self.typography.typeset(id, rich.set());
+            (rich, typeset)
+        });
+        let ready = matches!(typeset, Some((_, Typeset::Fonts(_))));
+        // The controls do not move under a press, on its output or another: a move anywhere
+        // would end it. The release asks for the next frame.
+        if view.pressed
+            && let Some(p) = &previous
+            && p.view.panel.revision == view.panel.revision
+            && p.view.frame == view.frame
+            && !p.interim
+            && p.is_rich() != ready
+        {
+            return previous;
         }
-        self.outputs.get(&id)
+        if typeset.is_some() && !ready && self.typography.settling() {
+            let held = self.held.entry(id).or_default();
+            *held += 1;
+            let waits = *held <= HELD_FRAMES;
+            let active = !view.panel.active.is_empty();
+            if waits
+                && let Some(p) = &previous
+                && p.view.frame == view.frame
+                && !(active && p.layout.is_nothing())
+            {
+                return previous;
+            }
+            // Nothing to take back: a frame or two later the panel comes at once in its fonts.
+            if waits && previous.is_none() && !active {
+                return Some(Prepared {
+                    interim: true,
+                    ..Prepared::new(view, Face::Nothing)
+                });
+            }
+        } else {
+            self.held.remove(&id);
+        }
+        if let Some((rich, Typeset::Fonts(lines))) = typeset
+            && let Some(prepared) = Prepared::rich(view.clone(), rich, lines, previous.as_ref())
+        {
+            return Some(prepared);
+        }
+        match previous {
+            Some(p) if p.view == view && !p.is_rich() && !p.interim => Some(p),
+            _ => Prepared::bitmap(view),
+        }
     }
 
     fn elements(
@@ -204,8 +493,7 @@ impl State {
         // First, since it can end the last request and with it the panel.
         self.agent_follow_names();
         if !self.agent_controls() || self.session_locked() {
-            self.agent_ui.outputs.clear();
-            self.agent_ui.frames.clear();
+            self.agent_ui.clear();
             return Vec::new();
         }
         let Some(frame) = self.output_frame(id) else {
@@ -233,13 +521,10 @@ impl State {
                 .collect();
             view.occluders.insert(window, above);
         }
+        view.cue = self.agent_cue(id);
+        view.pressed = self.agent_cued().is_some_and(|(_, cue)| cue.pressed);
         let at = self.input.pointer_inside().then(|| self.pointer_location());
-        self.agent_ui
-            .outputs
-            .retain(|id, _| self.outputs.get(*id).is_some());
-        self.agent_ui
-            .frames
-            .retain(|id, _| self.outputs.get(*id).is_some());
+        self.agent_ui.retain(|id| self.outputs.get(id).is_some());
         self.agent_ui.elements(id, view, at)
     }
 
@@ -249,7 +534,9 @@ impl State {
         !self.session_locked()
             && !self.outputs.is_staged(id)
             && self.agent_ui.outputs.get(&id).is_some_and(|prepared| {
-                prepared.view.panel.revision == self.agent_revision()
+                prepared.is_drawn()
+                    && !prepared.interim
+                    && prepared.view.panel.revision == self.agent_revision()
                     && Some(prepared.view.frame) == self.output_frame(id)
                     && prepared.view.windows.iter().all(|(&window, (label, _))| {
                         *label == self.agent_target_label(Scope::Window(window))
@@ -262,14 +549,20 @@ impl State {
     pub(super) fn agent_ui_outdated(&self, id: OutputId) -> bool {
         !self.session_locked()
             && !self.outputs.is_staged(id)
-            && (self.agent_ui.outputs.get(&id))
-                .is_some_and(|prepared| Some(prepared.view.frame) == self.output_frame(id))
+            && (self.agent_ui.outputs.get(&id)).is_some_and(|prepared| {
+                prepared.is_drawn()
+                    // A frame with no controls is never enough while a grant lives.
+                    && !(prepared.layout.is_nothing() && !self.agent_panel().active.is_empty())
+                    && Some(prepared.view.frame) == self.output_frame(id)
+            })
     }
 
     /// The windows whose app goes by another name than the current panel says.
     pub(super) fn agent_ui_renamed(&self) -> BTreeSet<WindowId> {
         (self.agent_ui.outputs.values())
-            .filter(|prepared| prepared.view.panel.revision == self.agent_revision())
+            .filter(|prepared| {
+                !prepared.interim && prepared.view.panel.revision == self.agent_revision()
+            })
             .flat_map(|prepared| &prepared.view.windows)
             .filter(|&(&window, (label, _))| {
                 *label != self.agent_target_label(Scope::Window(window))
@@ -278,7 +571,7 @@ impl State {
             .collect()
     }
 
-    fn agent_controls_at(&self, at: Location) -> Option<(OutputId, &Layout)> {
+    fn agent_controls_at(&self, at: Location) -> Option<(OutputId, &Controls)> {
         if self.session_locked() {
             return None;
         }
@@ -302,9 +595,15 @@ impl State {
                     .any(|p| p.layout.contains(at)))
     }
 
+    /// The control at `at` of the frame on screen, with the revision that frame shows. An
+    /// answer counts only on the current panel; a way back does on any.
     pub(crate) fn agent_button_at(&self, at: Location) -> Option<(u64, Decision)> {
         let (id, layout) = self.agent_controls_at(at)?;
-        let visible = self.agent_visible(id) && self.agent_ui_ready(id);
-        Some((self.agent_revision(), layout.decision(at, visible)?))
+        let decision = layout.decision(at)?;
+        let live = match decision {
+            Decision::Take(_) | Decision::TakeAll => true,
+            Decision::Allow | Decision::Deny => self.agent_visible(id) && self.agent_ui_ready(id),
+        };
+        live.then_some((layout.revision, decision))
     }
 }

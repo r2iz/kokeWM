@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::layout::{GOLD, TEAL};
+use super::layout::{GOLD, Look, TEAL};
 use super::*;
 use crate::app::agent::{Access, Grant};
 use crate::wm::WindowId;
@@ -24,7 +24,7 @@ fn controls_are_drawn_on_each_output_and_confirmation_waits_for_its_own_presenta
         assert!(!scene.scanout_panels.is_empty());
         assert!(scene.indicator.is_none() && scene.scanout_shapes.is_empty());
         assert!(state.agent_ui_ready(id));
-        let card = &state.agent_ui.outputs[&id].layout.cards[0];
+        let card = &state.agent_ui.outputs[&id].layout.bitmap().cards[0];
         let allow = card
             .buttons
             .iter()
@@ -48,7 +48,7 @@ fn controls_are_drawn_on_each_output_and_confirmation_waits_for_its_own_presenta
         let state = fixture.state_mut();
         assert!(!state.agent_ui_ready(id));
         assert!(state.scene_for(id).scanout_panels.len() >= 2);
-        let point = state.agent_ui.outputs[&id].layout.cards[0].buttons[0]
+        let point = state.agent_ui.outputs[&id].layout.bitmap().cards[0].buttons[0]
             .rect
             .origin();
         assert_eq!(state.agent_button_at(point), None);
@@ -71,6 +71,15 @@ fn changing_the_pending_app_label_cannot_reuse_a_presented_confirmation() {
     ui.prepare(id, view.clone()).unwrap();
     view.windows.get_mut(&WindowId::from_parts(7, 3)).unwrap().0 = "NewTarget".into();
     assert!(ui.prepare(id, view).is_none());
+}
+
+impl Controls {
+    fn bitmap(&self) -> &Layout {
+        match &self.face {
+            Face::Bitmap(layout) => layout,
+            other => panic!("not in the built-in font: {other:?}"),
+        }
+    }
 }
 
 fn output() -> OutputFrame {
@@ -104,7 +113,7 @@ fn view() -> View {
             grant(2, window),
             grant(3, Scope::Window(WindowId::from_parts(2, 0))),
         ],
-        notice: None,
+        ..Panel::default()
     };
     View::new(output(), panel, |_| "org.example.Editor".into(), |_| None)
 }
@@ -155,15 +164,14 @@ fn pending_and_hidden_windows_share_the_displayed_hit_rectangles() {
             .unwrap();
         let p = button.rect.origin();
         assert!(view.frame.logical_rect().to_f64().contains_point(p));
-        assert_eq!(layout.decision(p, true), Some(decision));
+        assert_eq!(layout.decision(p), Some(decision));
         assert_ne!(
-            layout.decision(Point::new(button.rect.right(), p.y()), true),
+            layout.decision(Point::new(button.rect.right(), p.y())),
             Some(decision)
         );
-        assert_eq!(layout.decision(p, false), None);
     }
     assert!(layout.contains(panel.rect.origin()));
-    assert_eq!(layout.decision(panel.rect.origin(), true), None);
+    assert_eq!(layout.decision(panel.rect.origin()), None);
 }
 
 #[test]
@@ -177,6 +185,7 @@ fn desktop_has_a_gold_frame_and_only_a_global_take_back() {
     assert_eq!(layout.cards[0].buttons[0].decision, Decision::TakeAll);
     assert!(
         layout
+            .marks
             .borders
             .iter()
             .any(|(r, c)| *r == view.frame.logical_rect().to_f64() && *c == GOLD)
@@ -214,7 +223,7 @@ fn a_view_asks_for_the_screen_and_leaves_the_window_to_its_controller() {
     view.panel.pending = None;
     view.panel.active = vec![screen(1, window), screen(2, Scope::Desktop)];
     let layout = Layout::new(&view).unwrap();
-    assert!(layout.borders.is_empty() && layout.edges.is_empty());
+    assert!(layout.marks.borders.is_empty() && layout.marks.edges.is_empty());
     assert_eq!(
         layout.cards.len(),
         1,
@@ -248,7 +257,7 @@ fn a_covered_window_never_places_a_button_above_another_app() {
     view.occluders.insert(id, vec![rect]);
     let layout = Layout::new(&view).unwrap();
     assert_eq!(layout.cards.len(), 1);
-    assert!(layout.borders.is_empty());
+    assert!(layout.marks.borders.is_empty());
     assert!(!layout.contains(Location::new(-730., 520.)));
 }
 
@@ -263,11 +272,11 @@ fn the_visible_window_has_its_own_button_and_teal_frame() {
         |w| (w.parts().0 == 7).then_some(rect),
     );
     let layout = Layout::new(&view).unwrap();
-    assert!(layout.borders.contains(&(rect, TEAL)));
+    assert!(layout.marks.borders.contains(&(rect, TEAL)));
     assert_eq!(layout.cards.len(), 2);
     let button = &layout.cards[1].buttons[0];
     assert_eq!(
-        layout.decision(button.rect.origin(), true),
+        layout.decision(button.rect.origin()),
         Some(Decision::Take(12))
     );
 }
@@ -308,12 +317,15 @@ fn a_moving_window_changes_hits_only_when_the_new_frame_is_shown() {
         let mut v = view();
         let rect = Rect::from_edges(left, 500., left + 400., 720.).unwrap();
         v.windows.get_mut(&WindowId::from_parts(7, 3)).unwrap().1 = Some(rect);
-        Rc::new(Layout::new(&v).unwrap())
+        Rc::new(Controls {
+            revision: v.panel.revision,
+            face: Face::Bitmap(Layout::new(&v).unwrap()),
+        })
     };
     let old = panel(-1000.);
     let new = panel(-550.);
-    let at = old.cards[1].buttons[0].rect.origin();
-    let next = new.cards[1].buttons[0].rect.origin();
+    let at = old.bitmap().cards[1].buttons[0].rect.origin();
+    let next = new.bitmap().cards[1].buttons[0].rect.origin();
     let submitted = |layout| Submitted {
         layout,
         confirms: true,
@@ -394,5 +406,357 @@ fn a_frame_the_panel_outgrew_moves_the_hits_but_confirms_nothing() {
         s.agent_shown(output, FrameId(2));
         assert!(Rc::ptr_eq(&screen(s).unwrap(), &current));
         assert!(s.agent_visible(output));
+    }
+}
+
+#[test]
+fn a_refused_view_marks_the_old_controls_as_not_drawn() {
+    let mut ui = AgentUi::default();
+    let id = OutputId(1);
+    let mut v = view();
+    assert!(ui.prepare(id, v.clone()).unwrap().is_drawn());
+    let old = v.windows[&WindowId::from_parts(7, 3)].0.clone();
+    let name = |v: &mut View, name: &str| {
+        v.windows.get_mut(&WindowId::from_parts(7, 3)).unwrap().0 = name.into();
+    };
+    name(&mut v, "Other");
+    assert!(ui.prepare(id, v.clone()).is_none());
+    assert!(!ui.outputs[&id].is_drawn());
+    // Confirmed anew, the new name is shown.
+    v.panel.revision += 1;
+    assert!(ui.prepare(id, v.clone()).unwrap().is_drawn());
+    name(&mut v, &old);
+    assert!(ui.prepare(id, v).is_none());
+}
+
+#[test]
+fn a_panel_with_nothing_to_show_leaves_no_controls_behind() {
+    let mut ui = AgentUi::default();
+    let id = OutputId(1);
+    let mut v = view();
+    ui.prepare(id, v.clone()).unwrap();
+    ui.submitted(id, FrameId(1), true);
+    assert!(ui.shown(id, FrameId(1)));
+    let rects = ui.consent_rects(id).unwrap();
+    assert!(!rects[0].intersects(&rects[1]));
+    let screen = |ui: &AgentUi| ui.frames[&id].screen.clone().unwrap();
+    let deny = rects[0].origin();
+    assert_eq!(screen(&ui).decision(deny), Some(Decision::Deny));
+
+    v.panel = Panel {
+        revision: 6,
+        ..Panel::default()
+    };
+    assert!(ui.prepare(id, v).unwrap().elements.is_empty());
+    ui.submitted(id, FrameId(2), true);
+    assert!(ui.shown(id, FrameId(2)));
+    assert!(!screen(&ui).contains(deny));
+    assert_eq!(ui.consent_rects(id), None);
+}
+
+#[test]
+fn the_time_left_the_pointer_and_arming_move_no_control() {
+    use crate::app::agent::Remaining;
+
+    let mut v = view();
+    let rects = |v: &View| -> Vec<_> {
+        let layout = Layout::new(v).unwrap();
+        let buttons = layout.cards.iter().flat_map(|c| &c.buttons);
+        buttons.map(|b| (b.decision, b.rect)).collect()
+    };
+    let look = |v: &View, decision| {
+        let layout = Layout::new(v).unwrap();
+        let mut buttons = layout.cards.iter().flat_map(|c| &c.buttons);
+        buttons.find(|b| b.decision == decision).unwrap().look
+    };
+    let before = rects(&v);
+    assert_eq!(look(&v, Decision::Allow), Look::Asleep);
+    v.panel.armed = true;
+    v.panel.left.insert(11, Remaining { secs: 7, total: 30 });
+    for (pressed, seen) in [(false, Look::Hover), (true, Look::Pressed)] {
+        let decision = Decision::Allow;
+        v.cue = Some(Cue { decision, pressed });
+        assert_eq!(look(&v, decision), seen);
+        assert_eq!(look(&v, Decision::Deny), Look::Rest);
+        assert_eq!(rects(&v), before);
+    }
+    let layout = Layout::new(&v).unwrap();
+    let mut labels = layout.cards[0].labels.iter();
+    assert!(labels.any(|l| l.text.contains("7s to decide")));
+}
+
+#[test]
+fn a_way_back_works_on_an_older_frame_and_an_answer_does_not() {
+    use crate::testkit::fixture::Fixture;
+
+    let mut f = Fixture::new().unwrap();
+    let id = f.output_id();
+    let s = f.state_mut();
+    let peers = [s.agent_connect(1).unwrap(), s.agent_connect(2).unwrap()];
+    let show = |s: &mut State, frame| {
+        s.agent_panels(id);
+        s.agent_submitted(id, FrameId(frame));
+        s.agent_shown(id, FrameId(frame));
+    };
+    s.agent_propose(peers[0], Scope::Desktop).unwrap();
+    show(s, 1);
+    s.agent_decide(s.agent_revision(), Decision::Allow);
+    show(s, 2);
+    s.agent_propose(peers[1], Scope::Desktop).unwrap();
+    show(s, 3);
+    let on_screen = s.agent_ui.frames[&id].screen.clone().unwrap();
+    let at = |decision| {
+        let buttons = on_screen.buttons();
+        let (_, rect) = *buttons.iter().find(|(d, _)| *d == decision).unwrap();
+        Location::new(rect.left() + 9., rect.top() + 9.)
+    };
+    let shown = s.agent_revision();
+    let answer = Some((shown, Decision::Allow));
+    assert_eq!(s.agent_button_at(at(Decision::Allow)), answer);
+
+    // The prompt ends before another frame.
+    s.agent_decide(shown, Decision::Deny);
+    assert_ne!(s.agent_revision(), shown);
+    assert_eq!(s.agent_button_at(at(Decision::Allow)), None);
+    assert_eq!(s.agent_button_at(at(Decision::Deny)), None);
+    let back = Some((shown, Decision::TakeAll));
+    assert_eq!(s.agent_button_at(at(Decision::TakeAll)), back);
+}
+
+/// The rich panel, in the bundled fonts.
+mod in_fonts {
+    use super::*;
+    use std::time::Duration;
+
+    const ID: OutputId = OutputId(1);
+
+    fn ui() -> AgentUi {
+        AgentUi {
+            language: Some(Language::English),
+            ..AgentUi::default()
+        }
+    }
+
+    /// Asks again until `done`, while the worker answers.
+    fn soon(mut done: impl FnMut() -> bool) {
+        for _ in 0..10_000 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("the worker did not answer");
+    }
+
+    /// Prepares `view` until `done`, as frames would.
+    fn until(ui: &mut AgentUi, view: &View, done: impl Fn(&Prepared) -> bool) {
+        soon(|| {
+            ui.typography.poll();
+            ui.prepare(ID, view.clone()).is_some_and(&done)
+        });
+    }
+
+    fn asked() -> View {
+        let mut v = view();
+        v.frame = OutputFrame::new(
+            Point::new(0, 0),
+            Size::new(1920, 1080).unwrap(),
+            Scale120::ONE,
+            Transform::Normal,
+        )
+        .unwrap();
+        v.panel.armed = true;
+        v
+    }
+
+    #[test]
+    fn a_panel_starts_in_the_built_in_font_and_is_upgraded_when_nothing_is_pressed() {
+        let mut ui = ui();
+        let mut v = asked();
+        assert!(!ui.prepare(ID, v.clone()).unwrap().is_rich());
+        v.cue = Some(Cue {
+            decision: Decision::Allow,
+            pressed: true,
+        });
+        v.pressed = true;
+        soon(|| ui.typography.poll() && !ui.typography.settling());
+        assert!(!ui.prepare(ID, v.clone()).unwrap().is_rich());
+        // The other outputs wait for the release too.
+        let other = OutputId(2);
+        let mut beside = v.clone();
+        (beside.cue, beside.pressed) = (None, false);
+        let bitmap = Prepared::bitmap(beside.clone()).unwrap();
+        ui.outputs.insert(other, bitmap);
+        beside.pressed = true;
+        assert!(!ui.prepare(other, beside.clone()).unwrap().is_rich());
+        beside.pressed = false;
+        assert!(ui.prepare(other, beside).unwrap().is_rich());
+        (v.cue, v.pressed) = (None, false);
+        until(&mut ui, &v, Prepared::is_rich);
+        // Its hits are of the panel that was drawn.
+        for (decision, rect) in ui.outputs[&ID].layout.buttons() {
+            let middle = Location::new(
+                (rect.left() + rect.right()) / 2.,
+                (rect.top() + rect.bottom()) / 2.,
+            );
+            assert_eq!(ui.outputs[&ID].layout.decision(middle), Some(decision));
+        }
+    }
+
+    #[test]
+    fn a_second_less_and_a_hover_stay_in_fonts_and_repaint_only_themselves() {
+        use crate::app::agent::Remaining;
+
+        let mut ui = ui();
+        let mut v = asked();
+        v.panel.left.insert(
+            11,
+            Remaining {
+                secs: 30,
+                total: 30,
+            },
+        );
+        until(&mut ui, &v, Prepared::is_rich);
+        let ids = |ui: &AgentUi| -> Vec<_> {
+            let elements = ui.outputs[&ID].elements.iter();
+            elements.map(|e| e.id().clone()).collect()
+        };
+        let changed = |a: &[_], b: &[_]| a.iter().zip(b).filter(|(a, b)| a != b).count();
+        let first = ids(&ui);
+        assert!(ui.prepare(ID, v.clone()).unwrap().is_rich());
+        assert_eq!(ids(&ui), first);
+
+        v.panel.left.insert(11, Remaining { secs: 9, total: 30 });
+        assert!(ui.prepare(ID, v.clone()).unwrap().is_rich());
+        let second = ids(&ui);
+        assert_eq!(second.len(), first.len());
+        assert_eq!(changed(&first, &second), 2, "the bar and the seconds");
+
+        v.cue = Some(Cue {
+            decision: Decision::Deny,
+            pressed: false,
+        });
+        assert!(ui.prepare(ID, v).unwrap().is_rich());
+        assert_eq!(changed(&second, &ids(&ui)), 1, "the button");
+    }
+
+    #[test]
+    fn with_the_fonts_there_the_next_panel_never_shows_the_built_in_font() {
+        let mut ui = ui();
+        let mut v = asked();
+        until(&mut ui, &v, Prepared::is_rich);
+        v.panel.revision += 1;
+        v.panel.pending.as_mut().unwrap().label = "Agent #9 PID 77".into();
+        let revision = v.panel.revision;
+        // Until its texts are there the panel before stays, and says it is of before.
+        let kept = ui.prepare(ID, v.clone()).unwrap();
+        assert!(kept.is_rich() && kept.view.panel.revision < revision);
+        until(&mut ui, &v, |p| {
+            assert!(p.is_rich());
+            p.view.panel.revision == revision
+        });
+
+        // The first panel after a pause: nothing, then the panel.
+        ui.clear();
+        v.panel.active.clear();
+        v.panel.pending.as_mut().unwrap().label = "Agent #10 PID 78".into();
+        let waiting = ui.prepare(ID, v.clone()).unwrap();
+        assert!(waiting.interim && waiting.elements.is_empty());
+        until(&mut ui, &v, |p| {
+            assert!(p.is_rich() || p.interim);
+            p.is_rich()
+        });
+    }
+
+    #[test]
+    fn a_name_that_comes_while_the_first_texts_are_made_ends_nothing() {
+        let mut ui = ui();
+        let mut v = asked();
+        until(&mut ui, &v, Prepared::is_rich);
+        ui.clear();
+        v.panel.active.clear();
+        v.panel.pending.as_mut().unwrap().label = "Agent #10 PID 78".into();
+        assert!(ui.prepare(ID, v.clone()).unwrap().interim);
+        let window = WindowId::from_parts(7, 3);
+        v.windows.get_mut(&window).unwrap().0 = "First.Name".into();
+        assert!(
+            ui.prepare(ID, v.clone()).is_some(),
+            "nobody saw the old one"
+        );
+        until(&mut ui, &v, Prepared::is_rich);
+        v.windows.get_mut(&window).unwrap().0 = "Second.Name".into();
+        assert!(ui.prepare(ID, v).is_none());
+    }
+
+    #[test]
+    fn an_empty_panel_is_not_kept_once_a_grant_lives() {
+        let mut ui = ui();
+        let mut v = asked();
+        until(&mut ui, &v, Prepared::is_rich);
+        ui.clear();
+        let active = std::mem::take(&mut v.panel.active);
+        v.panel.pending.as_mut().unwrap().label = "Agent #10 PID 78".into();
+        assert!(ui.prepare(ID, v.clone()).unwrap().interim);
+        v.panel.revision += 1;
+        v.panel.pending = None;
+        v.panel.active = active;
+        v.panel.active[0].label = "Agent #11 PID 79".into();
+        let next = ui.prepare(ID, v).unwrap();
+        assert!(!next.interim && !next.elements.is_empty());
+    }
+
+    /// Shows the panel of `id` in fonts, then fails to upload its texts.
+    fn fail_uploads(s: &mut State, id: OutputId) {
+        use crate::elements::overlay::{OverlayCache, output_elements};
+        use crate::testkit::recording::RecordingRenderer;
+
+        let mut scene = None;
+        soon(|| {
+            s.agent_ui.typography.poll();
+            scene = Some(s.scene_for(id));
+            s.agent_ui.outputs[&id].is_rich()
+        });
+        let scene = scene.unwrap();
+        assert!(s.agent_ui.outputs[&id].is_drawn());
+        let mut renderer = RecordingRenderer::new();
+        renderer.fail_imports(true);
+        let frame = s.output_frame(id).unwrap();
+        let mut cache = OverlayCache::new();
+        output_elements(&mut renderer, &scene, &frame, &mut cache).unwrap();
+    }
+
+    #[test]
+    fn a_frame_with_a_failed_upload_ends_every_request_and_grant() {
+        use crate::testkit::fixture::Fixture;
+
+        // On the current panel, and on one that a refusal has outdated.
+        for outdated in [false, true] {
+            let mut f = Fixture::new().unwrap();
+            let id = f.output_id();
+            let s = f.state_mut();
+            s.agent_ui.language = Some(Language::English);
+            let peers = [s.agent_connect(1).unwrap(), s.agent_connect(2).unwrap()];
+            s.agent_propose(peers[0], Scope::Desktop).unwrap();
+            s.agent_panels(id);
+            s.agent_submitted(id, FrameId(1));
+            s.agent_shown(id, FrameId(1));
+            s.agent_decide(s.agent_revision(), Decision::Allow);
+            s.agent_panels(id);
+            s.agent_submitted(id, FrameId(2));
+            s.agent_shown(id, FrameId(2));
+            s.agent_propose(peers[1], Scope::Desktop).unwrap();
+            fail_uploads(s, id);
+            if outdated {
+                s.agent_decide(s.agent_revision(), Decision::Deny);
+            }
+            assert!(!s.agent_ui_ready(id) && !s.agent_ui_outdated(id));
+            assert!(s.agent_controls());
+            s.agent_submitted(id, FrameId(3));
+            assert!(!s.agent_controls());
+
+            // The next panel does not try again.
+            s.scene_for(id);
+            assert!(s.agent_ui.plain && s.agent_ui.outputs.is_empty());
+        }
     }
 }

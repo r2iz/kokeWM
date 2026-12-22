@@ -217,3 +217,36 @@ fn requests_reserve_their_place_among_the_active_grants() {
     give(&mut c, 4, window(1), Access::Screen);
     assert_eq!(c.active.len(), 16);
 }
+
+#[test]
+fn time_left_is_rounded_up_in_steps_and_never_reads_zero() {
+    let left = |span: u64, ms: u64| {
+        let until = deadline(NOW, Duration::from_millis(ms));
+        Remaining::new(NOW, until, Duration::from_secs(span)).secs
+    };
+    for (ms, secs) in [
+        (30_000, 30),
+        (29_001, 30),
+        (29_000, 29),
+        (1_000, 1),
+        (1, 1),
+        (0, 1),
+    ] {
+        assert_eq!(left(30, ms), secs, "{ms} ms of a request");
+    }
+    for (ms, secs) in [
+        (300_000, 300),
+        (290_001, 300),
+        (290_000, 290),
+        (60_001, 70),
+        (60_000, 60),
+        (59_000, 59),
+    ] {
+        assert_eq!(left(300, ms), secs, "{ms} ms of a grant");
+    }
+    let half = Remaining {
+        secs: 15,
+        total: 30,
+    };
+    assert_eq!(half.fraction(), 0.5);
+}
