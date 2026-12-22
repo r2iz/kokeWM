@@ -6,7 +6,7 @@
 ## 申請と返却
 
 ```sh
-h=$(kokectl agent open --window 00000001.1 --screen --input)
+h=$(kokectl agent open --window 00000001.1 --screen --input --name '自分の名前')
 kokectl agent wait "$h" --for active
 kokectl agent status "$h" --json
 kokectl agent close "$h"
@@ -14,9 +14,21 @@ kokectl agent close "$h"
 
 - `--screen` と `--input` は少なくとも一方が必要。両方を指定すると、`screen` が許可された後に `input` を申請する。
 - デスクトップ全体を対象にするには `--window ID` の代わりに `--desktop` を指定する。
-- 入力が届かないアプリには `--seat existing` を試す。方式を変えるには申請し直す。
+- `--name` は、許可を求める画面とカーソルの番号の後ろに表示される。1–24 文字で、文字か数字を含める。kokeWM が受け付けなければ標準エラーに理由が出て、名前なしで続く。
+- `kokectl agent list` の NAME は各接続の名前。自己申告なので、本人の確認には使えない。
 - パネルに表示される PID は、ハンドルを保持するプロセスのもの。
-- ハンドルが無効になっても、新しい接続は作られない。
+- ハンドルが無効になっても、新しい接続は作られない。以後のコマンドは[終わった理由](../SKILL.md#権限が終わった理由)を表示して失敗する。
+- `status` には、ほかの権限が残っている間、終わった権限の理由も出る。
+
+### 専用の seat
+
+省略するとユーザーと同じ seat を使い、入力はユーザーのものと同じようにアプリに届く。ユーザーが同じアプリの別ウィンドウを使っている間は、エージェントの入力が止まる。
+
+`--seat separate` を付けると、専用のキーボードとポインターを使う。同じアプリをユーザーと同時に使う場合に限って指定する。
+
+- 対応していないアプリでは、許可の後にユーザーと同じ seat に切り替わる。切り替わると `open` か `wait --for active` が標準エラーに出す。`--desktop` では切り替わらず、対応していないアプリには入力が届かない。
+- 専用の seat は全アプリに見え、返却してもユーザーがログアウトするまで残る。アプリによってはユーザーの入力や X11 アプリとのコピーに影響する可能性があるので、使う前にユーザーに伝える。
+- GTK アプリは、専用の seat ができた後に起動したものだけが対応する。ユーザーのアプリを勝手に再起動しない。
 
 ## 観測
 
@@ -34,6 +46,7 @@ kokectl agent click "$h" --observation "$o" 420 180
 kokectl agent click "$h" --observation "$o" --button right 420 180
 kokectl agent click "$h" --observation "$o" --count 2 420 180
 kokectl agent scroll "$h" --observation "$o" 420 180 0 120
+kokectl agent scroll "$h" --observation "$o" --notches 420 180 0 3
 kokectl agent drag "$h" --observation "$o" 100 100 300 100
 kokectl agent chord "$h" ctrl+l
 kokectl agent type "$h" 'hello'
@@ -41,6 +54,7 @@ kokectl agent type "$h" 'hello'
 
 - `--observation` を付けると、座標は画像のピクセルになる。省略すると論理ピクセルになり、観測との照合もしない。
 - 縮小した画像を見て位置を決めた場合は、元の画像のピクセルに換算する。
+- `scroll` の量は、右と下が正。通常は論理ピクセル、`--notches` を付けるとマウスホイールの目盛り数になる。目盛り数は整数で、各方向 64 まで。どれだけ動くかはアプリが決めるので、少し動かして観測し、量を調整する。
 - `type` は 1 回に 247 文字まで。キーボードレイアウトの影響は受けない。
 - `chord` のキー名は US 配列での位置を表す。一覧にないキーは `code:N` で Linux のキーコードを指定する。
 - `drag` が途中で失敗すると、ドロップせずに `input` を返却する。続けるには申請し直す。
