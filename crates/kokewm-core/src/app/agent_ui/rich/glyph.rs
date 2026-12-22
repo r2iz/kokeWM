@@ -7,7 +7,7 @@ use smithay::backend::renderer::Color32F;
 use crate::elements::effect::{Radii, RoundedArea, SdfShape};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Glyph {
+pub(in crate::app::agent_ui) enum Glyph {
     Pointer,
     Eye,
     Display,

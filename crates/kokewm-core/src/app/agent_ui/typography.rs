@@ -18,6 +18,7 @@ use koke_text::{
     TextRequest, TextResult, TextStyle, TextWorker, Wake, WorkerLimits,
 };
 
+use super::template::PANEL;
 use crate::app::ui::text_cache::worker::{session_fonts_in, session_locale};
 use crate::elements::scanout::ScanoutTexture;
 use crate::input::OutputId;
@@ -103,13 +104,15 @@ pub(super) enum Role {
 
 impl Role {
     fn look(self) -> (f32, u16) {
-        match self {
-            Role::Title => (24., 700),
-            Role::Name => (17., 700),
-            Role::Body => (14., 400),
-            Role::Caption => (12., 500),
-            Role::Button => (14., 700),
-        }
+        let types = &PANEL.types;
+        let look = match self {
+            Role::Title => types.title,
+            Role::Name => types.name,
+            Role::Body => types.body,
+            Role::Caption => types.caption,
+            Role::Button => types.button,
+        };
+        (look.size, look.weight)
     }
 
     fn style(self) -> TextStyle {

@@ -32,6 +32,8 @@
 #      leaving its build in the skel.
 #   8) the agent SDK (sdk/), on its own: its locked, offline restore, its build and its tests,
 #      and the samples of the skill in data/skills built against it, the REPL's too.
+#   9) the agent consent panel's C# (crates/kokewm-core/panel): its tests, and the committed
+#      Rust data is what it generates (scripts/agent-panel.sh check).
 # No MSBuild node or compiler server outlives the run (or the memory cap).
 #   scripts/check-cs.sh
 set -euo pipefail
@@ -186,3 +188,6 @@ done
 for build in "${sample_builds[@]}"; do
   wait "$build"
 done
+
+# 9) The agent consent panel's generated Rust data.
+scripts/agent-panel.sh check

@@ -130,4 +130,4 @@ scripts/check-spdx.sh
 scripts/check-forbidden.sh
 ```
 
-`check-cs.sh` はポリシー側も含む C# 全体のゲートで、最後に SDK のテストとサンプルのビルドを行う。SDK のテストは偽の kokeWM と kokectl を使うため、実機での許可や入力は別途確認する。
+`check-cs.sh` はポリシー側も含む C# 全体のゲートで、SDK のテストとサンプルのビルドも行う。SDK のテストは偽の kokeWM と kokectl を使うため、実機での許可や入力は別途確認する。

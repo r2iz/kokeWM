@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the rich controls look like and say, as data. It is written in C# (`panel/`) and
+//! compiled into `panel/generated/panel.rs`; nothing of it is read or run at run time.
+//!
+//! It names facts, data and acts, and holds none: which grant a button ends, whether it may be
+//! pressed and whether the result is fit to ask with are decided in [`super::rich`].
+
+pub(super) use koke_ui::{Align, Color, Direction, Justify, TextAlign};
+
+pub(super) use super::motion::{ButtonMotion, Ease};
+pub(super) use super::rich::glyph::Glyph;
+pub(super) use super::typography::{Fit, Role as Type};
+
+mod generated {
+    use super::*;
+
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/panel/generated/panel.rs"
+    ));
+}
+
+pub(super) static PANEL: &PanelDefinition = &generated::PANEL;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PanelDefinition {
+    pub(super) accents: Palette,
+    pub(super) motion: ButtonMotion,
+    pub(super) types: TypeScale,
+    pub(super) prompt: Part,
+    pub(super) active: Part,
+    pub(super) notice: Part,
+    pub(super) badge: Part,
+    pub(super) max_width: f32,
+    /// On a narrower output the bitmap controls show.
+    pub(super) min_width: f32,
+    /// Between the cards.
+    pub(super) gap: f32,
+    pub(super) badge_width: f32,
+    pub(super) badge_height: f32,
+}
+
+/// The accent of each kind of grant.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Palette {
+    pub(super) view: Color,
+    pub(super) control: Color,
+    pub(super) desktop: Color,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TypeScale {
+    pub(super) title: TypeStyle,
+    pub(super) name: TypeStyle,
+    pub(super) body: TypeStyle,
+    pub(super) caption: TypeStyle,
+    pub(super) button: TypeStyle,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TypeStyle {
+    pub(super) size: f32,
+    pub(super) weight: u16,
+}
+
+#[derive(Debug, Clone, Copy)]
+#[allow(clippy::large_enum_variant, reason = "static data, never moved")]
+pub(super) enum Part {
+    Box {
+        style: BoxStyle,
+        width: Option<Extent>,
+        height: Option<f32>,
+        fill: Option<Tone>,
+        /// Its border's color.
+        edge: Option<Tone>,
+        /// It is repainted apart from the rest.
+        layer: bool,
+        /// It takes the pointer from what is under it, and has to fit the output whole.
+        card: bool,
+        children: &'static [Part],
+    },
+    /// A line of text or, wrapped, as many as it takes, each a child of the box around it.
+    Label {
+        text: Say,
+        font: Type,
+        width: Extent,
+        /// What the text may take, if more than `width`: a wider font reaches out of the box.
+        room: Option<f32>,
+        ink: Tone,
+        align: TextAlign,
+        fit: Fit,
+        wrap: bool,
+    },
+    Picture {
+        glyph: Glyph,
+        side: f32,
+        ink: Tone,
+    },
+    /// The part of the time that is left, a layer of its own.
+    Meter {
+        width: Extent,
+        height: f32,
+        fill: Tone,
+        track: Tone,
+    },
+    /// The time left in figures, each in a cell that is a child of the box around it.
+    Figures {
+        clock: Clock,
+        cell: f32,
+        /// The colon's cell.
+        colon: f32,
+        ink: Tone,
+    },
+    /// A layer of its own.
+    Button {
+        act: Act,
+        text: Say,
+        width: Extent,
+        height: f32,
+        radius: f32,
+        rest: Look,
+        hover: Look,
+        pressed: Look,
+        asleep: Look,
+    },
+    /// The first case that holds, or nothing.
+    Choose(&'static [Case]),
+    /// Its child for every active grant, in order.
+    Each(&'static Part),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Case {
+    /// All of them as given.
+    pub(super) when: &'static [(Fact, bool)],
+    pub(super) children: &'static [Part],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BoxStyle {
+    pub(super) direction: Direction,
+    pub(super) align: Align,
+    pub(super) justify: Justify,
+    pub(super) gap: f32,
+    /// Top, right, bottom, left.
+    pub(super) padding: [f32; 4],
+    pub(super) radius: f32,
+    /// The border's width.
+    pub(super) border: f32,
+    pub(super) shadows: &'static [Shade],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Shade {
+    pub(super) color: Color,
+    pub(super) radius: f32,
+    pub(super) x: f32,
+    pub(super) y: f32,
+}
+
+/// `px`, or with `full` the surface's width and `px` (0 or less).
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Extent {
+    pub(super) full: bool,
+    pub(super) px: f32,
+}
+
+/// A button's colors in one state.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Look {
+    pub(super) fill: Tone,
+    pub(super) edge: Tone,
+    pub(super) ink: Tone,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Tone {
+    Fixed(Color),
+    /// The grant's, from [`Palette`].
+    Accent,
+    /// This part of the second in the first, opaque.
+    Mix(&'static Tone, &'static Tone, f32),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Say {
+    /// Our own words; `{Controls}`, `{Views}` and `{Peer}` are numbers in them.
+    Words {
+        ja: &'static str,
+        en: &'static str,
+    },
+    Of(Data),
+    /// What is not empty of them, with ` · ` between.
+    Join(&'static [Say]),
+    /// Data of ours in English, with its Japanese; any other text shows as it is.
+    Known(Data, &'static [(&'static str, &'static str)]),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Act {
+    Deny,
+    Allow,
+    Take,
+    TakeAll,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Clock {
+    /// Two figures.
+    Seconds,
+    /// `m:ss`, blank if not known.
+    Minutes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Data {
+    AppName,
+    /// Which window it is, all of it.
+    Identity,
+    /// Empty for the desktop.
+    WindowNumber,
+    Requester,
+    Notice,
+}
+
+/// Outside `Each`, the active grants have no fact of a single grant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Fact {
+    /// The grant is for control, not for viewing.
+    Controls,
+    Desktop,
+    SeparateSeat,
+    /// Allowing the request ends another grant.
+    Conflict,
+    /// The connection has the other kind of access to all of the request's target.
+    OtherWhole,
+    /// To some windows of the requested desktop only.
+    OtherPart,
+    /// Allowing the pending request ends this grant.
+    Ends,
+    /// More than one grant is active.
+    Many,
+    AnyControls,
+    AnyViews,
+    /// The panel is narrower than its full width.
+    Narrow,
+    Japanese,
+}

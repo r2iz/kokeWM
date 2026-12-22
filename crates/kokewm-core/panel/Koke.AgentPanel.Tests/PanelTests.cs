@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+using Koke.Policy.Sdk;
+
+namespace Koke.AgentPanel.Tests;
+
+public sealed class PanelTests
+{
+    private static readonly PanelDefinition Defined = Panel.Define();
+
+    private static readonly Fact[] Asked =
+        [Fact.Controls, Fact.Desktop, Fact.SeparateSeat, Fact.Conflict, Fact.OtherWhole, Fact.OtherPart, Fact.Narrow, Fact.Japanese];
+
+    private static readonly Fact[] Listed = [Fact.Controls, Fact.Desktop, Fact.Ends, Fact.Many, Fact.AnyControls, Fact.AnyViews];
+
+    private static IEnumerable<Part> Roots => [Defined.Prompt, Defined.Active, Defined.Notice, Defined.Badge];
+
+    private static IEnumerable<Part> Everything => Roots.SelectMany(Shown.All);
+
+    private static UiColor[] Accents => [Defined.Accents.View, Defined.Accents.Control, Defined.Accents.Desktop];
+
+    private static Shown Prompt(params Fact[] facts) => new(Defined.Prompt, facts);
+
+    [Fact]
+    public void ItIsTheSameEachTime() => Assert.Equal(Defined, Panel.Define());
+
+    [Fact]
+    public void APromptAlwaysHasOneDenyThenOneAllow()
+    {
+        foreach (var facts in Shown.Sets(Asked))
+        {
+            Assert.Equal([Act.Deny, Act.Allow], Prompt(facts).Buttons.Select(b => b.Act));
+        }
+    }
+
+    [Fact]
+    public void APromptAlwaysTellsWhoAsksAndForWhat()
+    {
+        foreach (var facts in Shown.Sets(Asked))
+        {
+            var shown = Prompt(facts);
+            var data = shown.Labels.Where(l => l.Text is Say.Of).ToDictionary(l => ((Say.Of)l.Text).Data);
+            Assert.True(data[Data.Requester].Wrap);
+            Assert.Equal(!facts.Contains(Fact.Desktop), data.ContainsKey(Data.AppName));
+            if (!facts.Contains(Fact.Desktop))
+            {
+                Assert.True(data[Data.Identity] is { Wrap: true, Fit: Fit.Whole });
+            }
+
+            Assert.Equal(facts.Contains(Fact.Conflict), shown.English.Contains("Allowing this ends the grants marked \"Ends\"."));
+            // The app's and the requester's names are cut at worst; what we say never is.
+            Assert.All(shown.Labels.Where(l => l.Text is Say.Words), l => Assert.Equal(Fit.Whole, l.Fit));
+        }
+    }
+
+    [Theory]
+    [InlineData("Allow window control?", "Allow control", Fact.Controls)]
+    [InlineData("Allow desktop control?", "Allow control", Fact.Controls, Fact.Desktop)]
+    [InlineData("Allow window viewing?", "Allow viewing")]
+    [InlineData("Allow desktop viewing?", "Allow viewing", Fact.Desktop)]
+    [InlineData("Allow window control?", "Switch and allow", Fact.Controls, Fact.Conflict)]
+    public void TheTitleAndTheAnswerNameTheSameAccess(string title, string allow, params Fact[] facts)
+    {
+        var shown = Prompt(facts);
+        Assert.Equal(title, shown.English.First());
+        Assert.Equal([new Say.Words("拒否", "Deny").En, allow], shown.Buttons.Select(b => ((Say.Words)b.Text).En));
+    }
+
+    [Theory]
+    [InlineData("It can click, scroll and type in this window.|You cannot use this window meanwhile.|To apps, its input looks like your own.|Viewing the screen is not included.", Fact.Controls)]
+    [InlineData("It can click, scroll and type in every app.|You cannot use your apps meanwhile.|It uses a pointer and keyboard of its own.|Viewing the screen is not included.", Fact.Controls, Fact.Desktop, Fact.SeparateSeat)]
+    [InlineData("It can click, scroll and type in every app.|You cannot use your apps meanwhile.|To apps, its input looks like your own.|It can already view some of the windows.", Fact.Controls, Fact.Desktop, Fact.OtherPart)]
+    [InlineData("It can click, scroll and type in every app.|You cannot use your apps meanwhile.|To apps, its input looks like your own.|It can already view this, and could then do both.", Fact.Controls, Fact.Desktop, Fact.OtherPart, Fact.OtherWhole)]
+    [InlineData("It can take images of this window.|You can keep working as usual.|Control is not included.")]
+    [InlineData("It can take images of all displays.|You can keep working as usual.|It can already control some of the windows.", Fact.Desktop, Fact.OtherPart)]
+    [InlineData("It can take images of this window.|You can keep working as usual.|It can already control this, and could then do both.", Fact.OtherWhole)]
+    public void APromptSaysWhatAllowingMeans(string expected, params Fact[] facts)
+    {
+        var body = Prompt(facts).Labels.Where(l => l.Type == Type.Body).ToArray();
+        Assert.Equal(expected.Split('|'), body.Select(l => ((Say.Words)l.Text).En));
+        Assert.All(body, l => Assert.True(l.Wrap));
+    }
+
+    [Fact]
+    public void EveryGrantAlwaysHasItsWayBack()
+    {
+        foreach (var facts in Shown.Sets(Listed))
+        {
+            var shown = new Shown(Defined.Active, facts);
+            Act[] expected = facts.Contains(Fact.Many) ? [Act.TakeAll, Act.Take] : [Act.Take];
+            Assert.Equal(expected, shown.Buttons.Select(b => b.Act));
+            Assert.Equal(facts.Contains(Fact.Controls) ? "Take back" : "Stop viewing", shown.English.Last());
+        }
+
+        Assert.Equal([Act.Take], new Shown(Defined.Badge, [Fact.Controls]).Buttons.Select(b => b.Act));
+        Assert.Empty(new Shown(Defined.Notice, []).Buttons);
+    }
+
+    [Theory]
+    [InlineData("Control", Fact.Controls)]
+    [InlineData("View")]
+    [InlineData("Ends", Fact.Controls, Fact.Ends)]
+    [InlineData("Ends", Fact.Ends)]
+    public void AnEntryTellsWhatItsAgentDoes(string doing, params Fact[] facts)
+    {
+        var join = Assert.Single(new Shown(Defined.Active, facts).Says.OfType<Say.Join>());
+        Assert.Equal(doing, Assert.IsType<Say.Words>(join.Parts[0]).En);
+        Assert.Equal([new Say.Of(Data.WindowNumber), new Say.Of(Data.Requester)], join.Parts.Skip(1));
+    }
+
+    [Theory]
+    [InlineData("{Controls} under agent control", Fact.AnyControls)]
+    [InlineData("{Views} viewed by agents", Fact.AnyViews)]
+    [InlineData("{Controls} controlled, {Views} viewed", Fact.AnyControls, Fact.AnyViews)]
+    public void SeveralGrantsAreCounted(string expected, params Fact[] facts) =>
+        Assert.Equal(expected, new Shown(Defined.Active, [.. facts, Fact.Many]).English.First());
+
+    [Fact]
+    public void TheButtonsOfAPromptFillItsWidth()
+    {
+        Assert.Equal((135f, 540f - 416f), (Deny(Fact.Narrow), Defined.MaxWidth - Defined.MinWidth));
+        Assert.Equal(182f, Deny());
+
+        float Deny(params Fact[] facts)
+        {
+            var buttons = Prompt(facts).Buttons.ToArray();
+            Assert.False(buttons[0].Width.Full);
+            Assert.Equal(Extent.FullLess(48 + 12 + buttons[0].Width.Px), buttons[1].Width);
+            return buttons[0].Width.Px;
+        }
+    }
+
+    [Theory]
+    [InlineData(6 * 0.6f)] // "s left" in a monospaced font
+    [InlineData(1, Fact.Japanese)]
+    public void AWideFontKeepsTheUnitOffTheSecondsAndOnTheCard(float ems, params Fact[] facts)
+    {
+        var shown = Prompt(facts);
+        var card = Assert.Single(shown.Parts.OfType<Box>(), b => b.Card);
+        var unit = Assert.Single(shown.Labels, l => l.Text == new Say.Words("秒", "s left"));
+        Assert.Equal(UiTextAlign.Start, unit.Align);
+        var room = Assert.NotNull(unit.Room);
+        Assert.InRange(room, ems * Defined.Types.Caption.Size, unit.Width.Px + card.Style.Padding!.Value.Right);
+    }
+
+    [Fact]
+    public void NothingIsWiderThanTheNarrowestSurface()
+    {
+        foreach (var part in Everything)
+        {
+            Extent? width = part switch
+            {
+                Box box => box.Width,
+                Label label => label.Width,
+                Button button => button.Width,
+                Meter meter => meter.Width,
+                _ => null,
+            };
+            if (width is { } w)
+            {
+                Assert.InRange(w.Full ? Defined.MinWidth + w.Px : w.Px, 1, Defined.MinWidth);
+            }
+        }
+    }
+
+    [Fact]
+    public void EnglishIsAsciiAndBothLanguagesHaveTheSameHoles()
+    {
+        var says = Everything.Select(p => p is Label label ? label.Text : (p as Button)?.Text).OfType<Say>()
+            .SelectMany(s => s is Say.Join join ? join.Parts : [s]).OfType<Say.Words>();
+        Assert.All(says, words =>
+        {
+            Assert.True(System.Text.Ascii.IsValid(words.En));
+            Assert.Equal(Holes(words.Ja), Holes(words.En));
+        });
+
+        static IEnumerable<string> Holes(string text) =>
+            System.Text.RegularExpressions.Regex.Matches(text, @"\{\w*\}").Select(m => m.Value).Order();
+    }
+
+    [Fact]
+    public void ANoticeIsKnownOnceAndSaidInJapanese()
+    {
+        var known = Assert.IsType<Say.Known>(Assert.Single(new Shown(Defined.Notice, []).Says));
+        Assert.Equal(Data.Notice, known.Data);
+        Assert.Equal(8, known.Table.Select(t => t.En).Distinct().Count());
+        Assert.Equal(8, known.Table.Count);
+        Assert.Contains(new Known("Control returned", "許可を取り消しました"), known.Table);
+    }
+
+    [Fact]
+    public void ButtonsAreReadableInEveryState()
+    {
+        foreach (var button in Everything.OfType<Button>())
+        {
+            Assert.Equal(button.Rest.Ink, button.Hover.Ink);
+            Assert.Equal(button.Rest.Ink, button.Pressed.Ink);
+            foreach (var accent in Accents)
+            {
+                foreach (var look in (Look[])[button.Rest, button.Hover, button.Pressed, button.Asleep])
+                {
+                    Assert.InRange(Shown.Contrast(Shown.Rgba(look.Ink, accent), Shown.Rgba(look.Fill, accent)), 4.5, 21);
+                }
+
+                Assert.NotEqual(Shown.Rgba(button.Rest.Fill, accent), Shown.Rgba(button.Hover.Fill, accent));
+                Assert.NotEqual(Shown.Rgba(button.Rest.Fill, accent), Shown.Rgba(button.Pressed.Fill, accent));
+            }
+        }
+    }
+
+    [Fact]
+    public void ColorsAreOpaqueAndOneCardHoldsEachSurface()
+    {
+        Assert.All(Everything.OfType<Box>().SelectMany(b => new[] { b.Fill, b.Edge }).OfType<Tone>(), tone =>
+            Assert.All(Accents, accent => Assert.Equal(0xFFu, Shown.Rgba(tone, accent) & 0xFF)));
+        foreach (var root in Roots)
+        {
+            foreach (var facts in Shown.Sets([.. Asked, Fact.Many]))
+            {
+                var cards = new Shown(root, facts).Parts.OfType<Box>().Where(b => b.Card).ToArray();
+                Assert.NotNull(Assert.Single(cards).Fill);
+            }
+        }
+    }
+
+    [Fact]
+    public void MotionIsShortAndNeverOvershoots()
+    {
+        var motion = Defined.Motion;
+        foreach (var timed in (UiAnimation.Timed[])[motion.Enter, motion.Leave, motion.Press, motion.Release])
+        {
+            Assert.InRange(timed.Duration.TotalMilliseconds, 1, 200);
+            var curve = Assert.IsType<Curve.Bezier>(timed.Curve);
+            Assert.All((double[])[curve.X1, curve.Y1, curve.X2, curve.Y2], v => Assert.InRange(v, 0, 1));
+        }
+    }
+}

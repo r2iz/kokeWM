@@ -7,6 +7,11 @@ use crate::wm::WindowId;
 use koke_geom::{Scale120, Size, Transform};
 use smithay::backend::renderer::element::Element;
 
+const NOW: FrameTime = FrameTime {
+    now: MonoTime::ORIGIN,
+    target: MonoTime::ORIGIN,
+};
+
 #[test]
 fn controls_are_drawn_on_each_output_and_confirmation_waits_for_its_own_presentation() {
     use crate::output::FrameId;
@@ -68,9 +73,9 @@ fn changing_the_pending_app_label_cannot_reuse_a_presented_confirmation() {
     let mut ui = AgentUi::default();
     let id = OutputId(1);
     let mut view = view();
-    ui.prepare(id, view.clone()).unwrap();
+    ui.prepare(id, view.clone(), NOW).unwrap();
     view.windows.get_mut(&WindowId::from_parts(7, 3)).unwrap().0 = "NewTarget".into();
-    assert!(ui.prepare(id, view).is_none());
+    assert!(ui.prepare(id, view, NOW).is_none());
 }
 
 impl Controls {
@@ -299,15 +304,15 @@ fn only_a_new_view_replaces_the_damage_identity_even_if_the_text_is_identical() 
     let mut ui = AgentUi::default();
     let id = OutputId(1);
     let mut view = view();
-    let first = ui.prepare(id, view.clone()).unwrap().elements[0]
+    let first = ui.prepare(id, view.clone(), NOW).unwrap().elements[0]
         .id()
         .clone();
     assert_eq!(
-        ui.prepare(id, view.clone()).unwrap().elements[0].id(),
+        ui.prepare(id, view.clone(), NOW).unwrap().elements[0].id(),
         &first
     );
     view.panel.revision += 1;
-    assert_ne!(ui.prepare(id, view).unwrap().elements[0].id(), &first);
+    assert_ne!(ui.prepare(id, view, NOW).unwrap().elements[0].id(), &first);
 }
 
 #[test]
@@ -414,19 +419,19 @@ fn a_refused_view_marks_the_old_controls_as_not_drawn() {
     let mut ui = AgentUi::default();
     let id = OutputId(1);
     let mut v = view();
-    assert!(ui.prepare(id, v.clone()).unwrap().is_drawn());
+    assert!(ui.prepare(id, v.clone(), NOW).unwrap().is_drawn());
     let old = v.windows[&WindowId::from_parts(7, 3)].0.clone();
     let name = |v: &mut View, name: &str| {
         v.windows.get_mut(&WindowId::from_parts(7, 3)).unwrap().0 = name.into();
     };
     name(&mut v, "Other");
-    assert!(ui.prepare(id, v.clone()).is_none());
+    assert!(ui.prepare(id, v.clone(), NOW).is_none());
     assert!(!ui.outputs[&id].is_drawn());
     // Confirmed anew, the new name is shown.
     v.panel.revision += 1;
-    assert!(ui.prepare(id, v.clone()).unwrap().is_drawn());
+    assert!(ui.prepare(id, v.clone(), NOW).unwrap().is_drawn());
     name(&mut v, &old);
-    assert!(ui.prepare(id, v).is_none());
+    assert!(ui.prepare(id, v, NOW).is_none());
 }
 
 #[test]
@@ -434,7 +439,7 @@ fn a_panel_with_nothing_to_show_leaves_no_controls_behind() {
     let mut ui = AgentUi::default();
     let id = OutputId(1);
     let mut v = view();
-    ui.prepare(id, v.clone()).unwrap();
+    ui.prepare(id, v.clone(), NOW).unwrap();
     ui.submitted(id, FrameId(1), true);
     assert!(ui.shown(id, FrameId(1)));
     let rects = ui.consent_rects(id).unwrap();
@@ -447,7 +452,7 @@ fn a_panel_with_nothing_to_show_leaves_no_controls_behind() {
         revision: 6,
         ..Panel::default()
     };
-    assert!(ui.prepare(id, v).unwrap().elements.is_empty());
+    assert!(ui.prepare(id, v, NOW).unwrap().elements.is_empty());
     ui.submitted(id, FrameId(2), true);
     assert!(ui.shown(id, FrameId(2)));
     assert!(!screen(&ui).contains(deny));
@@ -552,7 +557,7 @@ mod in_fonts {
     fn until(ui: &mut AgentUi, view: &View, done: impl Fn(&Prepared) -> bool) {
         soon(|| {
             ui.typography.poll();
-            ui.prepare(ID, view.clone()).is_some_and(&done)
+            ui.prepare(ID, view.clone(), NOW).is_some_and(&done)
         });
     }
 
@@ -573,14 +578,14 @@ mod in_fonts {
     fn a_panel_starts_in_the_built_in_font_and_is_upgraded_when_nothing_is_pressed() {
         let mut ui = ui();
         let mut v = asked();
-        assert!(!ui.prepare(ID, v.clone()).unwrap().is_rich());
+        assert!(!ui.prepare(ID, v.clone(), NOW).unwrap().is_rich());
         v.cue = Some(Cue {
             decision: Decision::Allow,
             pressed: true,
         });
         v.pressed = true;
         soon(|| ui.typography.poll() && !ui.typography.settling());
-        assert!(!ui.prepare(ID, v.clone()).unwrap().is_rich());
+        assert!(!ui.prepare(ID, v.clone(), NOW).unwrap().is_rich());
         // The other outputs wait for the release too.
         let other = OutputId(2);
         let mut beside = v.clone();
@@ -588,9 +593,9 @@ mod in_fonts {
         let bitmap = Prepared::bitmap(beside.clone()).unwrap();
         ui.outputs.insert(other, bitmap);
         beside.pressed = true;
-        assert!(!ui.prepare(other, beside.clone()).unwrap().is_rich());
+        assert!(!ui.prepare(other, beside.clone(), NOW).unwrap().is_rich());
         beside.pressed = false;
-        assert!(ui.prepare(other, beside).unwrap().is_rich());
+        assert!(ui.prepare(other, beside, NOW).unwrap().is_rich());
         (v.cue, v.pressed) = (None, false);
         until(&mut ui, &v, Prepared::is_rich);
         // Its hits are of the panel that was drawn.
@@ -623,11 +628,11 @@ mod in_fonts {
         };
         let changed = |a: &[_], b: &[_]| a.iter().zip(b).filter(|(a, b)| a != b).count();
         let first = ids(&ui);
-        assert!(ui.prepare(ID, v.clone()).unwrap().is_rich());
+        assert!(ui.prepare(ID, v.clone(), NOW).unwrap().is_rich());
         assert_eq!(ids(&ui), first);
 
         v.panel.left.insert(11, Remaining { secs: 9, total: 30 });
-        assert!(ui.prepare(ID, v.clone()).unwrap().is_rich());
+        assert!(ui.prepare(ID, v.clone(), NOW).unwrap().is_rich());
         let second = ids(&ui);
         assert_eq!(second.len(), first.len());
         assert_eq!(changed(&first, &second), 2, "the bar and the seconds");
@@ -636,7 +641,7 @@ mod in_fonts {
             decision: Decision::Deny,
             pressed: false,
         });
-        assert!(ui.prepare(ID, v).unwrap().is_rich());
+        assert!(ui.prepare(ID, v, NOW).unwrap().is_rich());
         assert_eq!(changed(&second, &ids(&ui)), 1, "the button");
     }
 
@@ -649,7 +654,7 @@ mod in_fonts {
         v.panel.pending.as_mut().unwrap().label = "Agent #9 PID 77".into();
         let revision = v.panel.revision;
         // Until its texts are there the panel before stays, and says it is of before.
-        let kept = ui.prepare(ID, v.clone()).unwrap();
+        let kept = ui.prepare(ID, v.clone(), NOW).unwrap();
         assert!(kept.is_rich() && kept.view.panel.revision < revision);
         until(&mut ui, &v, |p| {
             assert!(p.is_rich());
@@ -660,7 +665,7 @@ mod in_fonts {
         ui.clear();
         v.panel.active.clear();
         v.panel.pending.as_mut().unwrap().label = "Agent #10 PID 78".into();
-        let waiting = ui.prepare(ID, v.clone()).unwrap();
+        let waiting = ui.prepare(ID, v.clone(), NOW).unwrap();
         assert!(waiting.interim && waiting.elements.is_empty());
         until(&mut ui, &v, |p| {
             assert!(p.is_rich() || p.interim);
@@ -676,16 +681,16 @@ mod in_fonts {
         ui.clear();
         v.panel.active.clear();
         v.panel.pending.as_mut().unwrap().label = "Agent #10 PID 78".into();
-        assert!(ui.prepare(ID, v.clone()).unwrap().interim);
+        assert!(ui.prepare(ID, v.clone(), NOW).unwrap().interim);
         let window = WindowId::from_parts(7, 3);
         v.windows.get_mut(&window).unwrap().0 = "First.Name".into();
         assert!(
-            ui.prepare(ID, v.clone()).is_some(),
+            ui.prepare(ID, v.clone(), NOW).is_some(),
             "nobody saw the old one"
         );
         until(&mut ui, &v, Prepared::is_rich);
         v.windows.get_mut(&window).unwrap().0 = "Second.Name".into();
-        assert!(ui.prepare(ID, v).is_none());
+        assert!(ui.prepare(ID, v, NOW).is_none());
     }
 
     #[test]
@@ -696,12 +701,12 @@ mod in_fonts {
         ui.clear();
         let active = std::mem::take(&mut v.panel.active);
         v.panel.pending.as_mut().unwrap().label = "Agent #10 PID 78".into();
-        assert!(ui.prepare(ID, v.clone()).unwrap().interim);
+        assert!(ui.prepare(ID, v.clone(), NOW).unwrap().interim);
         v.panel.revision += 1;
         v.panel.pending = None;
         v.panel.active = active;
         v.panel.active[0].label = "Agent #11 PID 79".into();
-        let next = ui.prepare(ID, v).unwrap();
+        let next = ui.prepare(ID, v, NOW).unwrap();
         assert!(!next.interim && !next.elements.is_empty());
     }
 
@@ -758,5 +763,240 @@ mod in_fonts {
             s.scene_for(id);
             assert!(s.agent_ui.plain && s.agent_ui.outputs.is_empty());
         }
+    }
+
+    fn ms(t: u64) -> MonoTime {
+        MonoTime::from_since_origin(Duration::from_millis(t))
+    }
+
+    /// A frame made at `now` ms that shows 8 ms later.
+    fn frame(now: u64) -> FrameTime {
+        FrameTime {
+            now: ms(now),
+            target: ms(now + 8),
+        }
+    }
+
+    fn cue(decision: Decision) -> Option<Cue> {
+        Some(Cue {
+            decision,
+            pressed: false,
+        })
+    }
+
+    #[test]
+    fn a_hover_moves_one_button_of_the_same_view_and_then_draws_nothing_new() {
+        let mut ui = ui();
+        ui.animated = true;
+        let mut v = asked();
+        until(&mut ui, &v, Prepared::is_rich);
+        v.cue = cue(Decision::Deny);
+        ui.prepare(ID, v.clone(), frame(1000)).unwrap();
+        assert!(ui.moves(ID, frame(1000).target));
+
+        let mut before = ui.outputs.remove(&ID).unwrap();
+        let kept = |p: &Prepared| (p.layout.clone(), p.texts.as_ref().unwrap().lines.clone());
+        let ids = |p: &Prepared| -> Vec<_> { p.elements.iter().map(|e| e.id().clone()).collect() };
+        let (layout, lines) = kept(&before);
+        let buttons = layout.buttons();
+        for now in [1016, 1032, 1048, 1092] {
+            let drawn = ids(&before);
+            ui.outputs.insert(ID, before);
+            ui.prepare(ID, v.clone(), frame(now)).unwrap();
+            before = ui.outputs.remove(&ID).unwrap();
+            let next = ids(&before);
+            assert_eq!(next.len(), drawn.len());
+            let changed = next.iter().zip(&drawn).filter(|(a, b)| a != b).count();
+            assert_eq!(changed, 1, "the button alone at {now}");
+            let (same_layout, same_lines) = kept(&before);
+            assert!(Rc::ptr_eq(&same_layout, &layout));
+            assert!((same_lines.iter().zip(&lines)).all(|(a, b)| Rc::ptr_eq(a, b)));
+            assert_eq!(same_layout.buttons(), buttons);
+        }
+        assert!(!ui.moves(ID, frame(1092).target), "its last frame");
+        assert_eq!(before.paints, ButtonPaints::default());
+
+        let settled = ids(&before);
+        ui.outputs.insert(ID, before);
+        ui.prepare(ID, v.clone(), frame(5000)).unwrap();
+        assert_eq!(ids(&ui.outputs[&ID]), settled);
+        assert!(!ui.moves(ID, frame(5000).target));
+    }
+
+    #[test]
+    fn nothing_moves_without_animations_in_the_built_in_font_or_once_the_panel_is_gone() {
+        let mut v = asked();
+        let mut still = ui();
+        until(&mut still, &v, Prepared::is_rich);
+        v.cue = cue(Decision::Deny);
+        still.prepare(ID, v.clone(), frame(1000)).unwrap();
+        assert!(!still.moves(ID, ms(1000)));
+
+        let mut ui = ui();
+        ui.animated = true;
+        v.cue = None;
+        until(&mut ui, &v, Prepared::is_rich);
+        v.cue = cue(Decision::Deny);
+        ui.prepare(ID, v.clone(), frame(1000)).unwrap();
+        assert!(ui.moves(ID, ms(1010)));
+        ui.plain = true;
+        v.cue = cue(Decision::Allow);
+        assert!(!ui.prepare(ID, v.clone(), frame(1010)).unwrap().is_rich());
+        assert!(!ui.moves(ID, ms(1010)));
+
+        ui.plain = false;
+        until(&mut ui, &v, Prepared::is_rich);
+        v.cue = cue(Decision::Deny);
+        ui.prepare(ID, v, frame(2000)).unwrap();
+        assert!(ui.moves(ID, ms(2010)));
+        ui.clear();
+        assert!(!ui.moves(ID, ms(2010)));
+    }
+
+    #[test]
+    fn a_panel_kept_or_refused_midway_rests_in_its_declared_colors() {
+        /// A panel in fonts whose Deny is on its way to the hovered color.
+        fn midway() -> (AgentUi, View) {
+            let mut ui = ui();
+            ui.animated = true;
+            let mut v = asked();
+            until(&mut ui, &v, Prepared::is_rich);
+            v.cue = cue(Decision::Deny);
+            ui.prepare(ID, v.clone(), frame(1000)).unwrap();
+            assert!(ui.moves(ID, ms(1026)));
+            assert_ne!(ui.outputs[&ID].paints, ButtonPaints::default());
+            (ui, v)
+        }
+        let rests = |ui: &AgentUi| {
+            assert!(!ui.moves(ID, ms(1026)), "asks for no frame");
+            let kept = &ui.outputs[&ID];
+            assert_eq!(kept.paints, ButtonPaints::default());
+            let Face::Rich(rich) = &kept.layout.face else {
+                panic!("kept in fonts");
+            };
+            let lines = &kept.texts.as_ref().unwrap().lines;
+            let still = rich.items(kept.view.frame, lines, &ButtonPaints::default());
+            for (layer, still) in kept.layers.iter().zip(&still.unwrap()) {
+                assert!(paints_alike(&layer.items, still));
+            }
+        };
+
+        // Another panel, whose texts are being made.
+        let (mut ui, mut v) = midway();
+        v.panel.revision += 1;
+        v.panel.pending.as_mut().unwrap().label = "Agent #9 PID 77".into();
+        let kept = ui.prepare(ID, v.clone(), frame(1018)).unwrap();
+        assert!(kept.view.panel.revision < v.panel.revision);
+        rests(&ui);
+        let revision = v.panel.revision;
+        until(&mut ui, &v, |p| p.view.panel.revision == revision);
+        assert!(!ui.moves(ID, NOW.target), "a new panel is there at once");
+
+        // Texts that change under a press.
+        let (mut ui, mut v) = midway();
+        v.cue.as_mut().unwrap().pressed = true;
+        v.pressed = true;
+        v.panel.pending.as_mut().unwrap().label = "Agent #9 PID 77".into();
+        let kept = ui.prepare(ID, v, frame(1018)).unwrap();
+        assert!(!kept.view.pressed);
+        rests(&ui);
+
+        // An app that goes by another name: nothing of the panel is drawn.
+        let (mut ui, mut v) = midway();
+        let window = WindowId::from_parts(7, 3);
+        v.windows.get_mut(&window).unwrap().0 = "Second.Name".into();
+        assert!(ui.prepare(ID, v, frame(1018)).is_none());
+        assert!(!ui.moves(ID, ms(1026)));
+    }
+
+    #[test]
+    fn a_hover_asks_for_frames_until_it_settles_and_an_answer_counts_meanwhile() {
+        use crate::app::clock::pinned::Pin;
+        use crate::app::presentation::Redraw;
+        use crate::app::redraw::DamageCauses;
+        use crate::output::FrameId;
+        use crate::testkit::fixture::Fixture;
+
+        /// Whether the frame made at `now` asks for another, and that no capture is told.
+        fn asks(f: &mut Fixture, pin: &Pin, id: OutputId, now: u64, redraw: Redraw) -> bool {
+            pin.set(ms(now));
+            let s = f.state_mut();
+            let _ = s.scene_at(id, frame(now).target);
+            let _ = s.take_redraw();
+            s.animation_frame_drawn(id, redraw);
+            if redraw == Redraw::Unchanged {
+                let asked = s.take_redraw();
+                assert!(asked.animating.is_empty(), "not again for the same refresh");
+                assert_eq!(
+                    asked.frame_callbacks.contains(&id),
+                    s.agent_ui_moves(id, frame(now).target)
+                );
+                s.animation_tick(id);
+            }
+            let asked = s.take_redraw();
+            assert_eq!(asked.causes(), DamageCauses::default());
+            asked.animating.contains(&id)
+        }
+
+        const DRAWN: Redraw = Redraw::Submitted(FrameId(2));
+        let pin = Pin::at(ms(0));
+        let mut f = Fixture::new().unwrap();
+        let id = f.output_id();
+        let s = f.state_mut();
+        s.agent_ui.animated = true;
+        let peer = s.agent_connect(142).unwrap();
+        s.agent_propose(peer, Scope::Desktop).unwrap();
+        soon(|| {
+            s.agent_ui.typography.poll();
+            let _ = s.scene_for(id);
+            s.agent_ui.outputs[&id].is_rich()
+        });
+        s.agent_submitted(id, FrameId(1));
+        s.agent_shown(id, FrameId(1));
+        let [deny, _] = s.agent_ui.consent_rects(id).unwrap();
+        let (x, y) = (
+            (deny.left() + deny.right()) / 2.,
+            (deny.top() + deny.bottom()) / 2.,
+        );
+        assert!(!asks(&mut f, &pin, id, 1000, DRAWN), "at rest");
+
+        f.pointer_at(x, y);
+        for now in [1100, 1116, 1150, 1191] {
+            assert!(asks(&mut f, &pin, id, now, DRAWN), "{now}");
+            assert!(f.state().agent_visible(id) && f.state().agent_ui_ready(id));
+        }
+        assert!(!asks(&mut f, &pin, id, 1192, DRAWN), "the last frame of it");
+        assert!(!asks(&mut f, &pin, id, 1300, DRAWN));
+
+        // The color of a frame can round to that of the one before.
+        f.pointer_at(1., 700.);
+        assert!(asks(&mut f, &pin, id, 1310, DRAWN));
+        for now in [1326, 1342, 1441] {
+            assert!(asks(&mut f, &pin, id, now, Redraw::Unchanged), "{now}");
+        }
+        assert!(!asks(&mut f, &pin, id, 1442, Redraw::Unchanged));
+        let shown = &f.state().agent_ui.outputs[&id];
+        assert_eq!(shown.paints, ButtonPaints::default(), "the last color");
+
+        f.pointer_at(x, y);
+        assert!(asks(&mut f, &pin, id, 1500, DRAWN));
+        f.click(x, y);
+        assert!(f.state().agent_panel().pending.is_none(), "denied midway");
+    }
+
+    #[test]
+    fn a_configuration_without_animations_stills_the_buttons() {
+        use crate::config::{AnimationsConfig, Config};
+        use crate::testkit::fixture::Fixture;
+
+        let mut f = Fixture::new().unwrap();
+        let s = f.state_mut();
+        s.animate_as_configured();
+        assert!(s.agent_ui.animated);
+        s.use_config(Config {
+            animations: AnimationsConfig::AT_ONCE,
+            ..Config::default()
+        });
+        assert!(!s.agent_ui.animated);
     }
 }

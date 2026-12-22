@@ -95,6 +95,10 @@ serde_json.workspace = true
 serde_path_to_error = "0.1.20"
 
 
+[build-dependencies]
+# The digests of the agent panel's sources (build.rs).
+sha2.workspace = true
+
 [dev-dependencies]
 kokewm-core = { path = ".", features = ["testkit"] }
 # The UI's copy read as a build of a frozen stage reads it: its descriptor

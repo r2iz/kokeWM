@@ -9,20 +9,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use koke_geom::{Framebuffer, OutputFrame, Rect, Scale120};
-use koke_gpu::Fourcc;
-use koke_render::EncodeDamage;
-use koke_render::ops::{DrawOp, Filter, Premultiplied, ScanoutOp, TextureColor, TextureDraw};
-use koke_render::reference::{Image8, RefFrame, RefTexture};
 use koke_text::FontLibrary;
-use smithay::utils::{Physical, Rectangle, Transform};
 
 use super::View;
+use super::motion::ButtonPaints;
 use super::rich::Rich;
 use super::samples::samples;
 use super::typography::{BitmapReason, SetLine, TextSet, Typeset, Typography};
-use crate::elements::scanout::ScanoutItem;
 use crate::input::OutputId;
-use crate::vk_smithay::frame_ops::FrameSpace;
+use crate::vk_smithay::scanout_picture::ScanoutPicture;
 
 const BACKDROP: [f32; 4] = [0.42, 0.45, 0.50, 1.];
 const WINDOW: [f32; 4] = [0.74, 0.76, 0.79, 1.];
@@ -30,9 +25,8 @@ const WINDOW: [f32; 4] = [0.74, 0.76, 0.79, 1.];
 /// A picture to paint on any thread.
 struct Picture {
     path: PathBuf,
-    size: (u32, u32),
     windows: Vec<Rect<i32, Framebuffer>>,
-    ops: Vec<ScanoutOp<RefTexture>>,
+    panel: ScanoutPicture,
 }
 
 #[test]
@@ -58,12 +52,13 @@ fn preview() {
                 }
             };
             let frame = sample.view.frame;
-            match (rich.items(frame, &lines)).and_then(|layers| scanout_ops(frame, &layers)) {
-                Some(ops) => pictures.push(Picture {
+            match (rich.items(frame, &lines, &ButtonPaints::default()))
+                .and_then(|layers| ScanoutPicture::new(size(frame), &layers))
+            {
+                Some(panel) => pictures.push(Picture {
                     path: dir.join(format!("{name}.png")),
-                    size: size(frame),
                     windows: windows(&sample.view),
-                    ops,
+                    panel,
                 }),
                 None => problems.push(format!("{name}: cannot be painted")),
             }
@@ -140,111 +135,18 @@ fn windows(view: &View) -> Vec<Rect<i32, Framebuffer>> {
         .collect()
 }
 
-/// What the scanout is asked to draw for `layers` on an upright output; `None` if an item
-/// draws nothing.
-fn scanout_ops(
-    frame: OutputFrame,
-    layers: &[Vec<ScanoutItem>],
-) -> Option<Vec<ScanoutOp<RefTexture>>> {
-    let (w, h) = size(frame);
-    let output = Rectangle::<i32, Physical>::from_size((w as i32, h as i32).into());
-    let space = FrameSpace {
-        output_size: output.size,
-        render_transform: Transform::Normal,
-    };
-    let op = |item: &ScanoutItem| match item {
-        ScanoutItem::Shape(shape) => space.shape_on_scanout(shape, output, &[output]),
-        ScanoutItem::Texture { texture, at, tint } => {
-            let raster = texture.raster();
-            let (width, height) = raster.size_px();
-            let place = Rectangle::new(*at, (width as i32, height as i32).into());
-            let image = Image8 {
-                width,
-                height,
-                stride: width * 4,
-                format: Fourcc::ABGR8888,
-                bytes: raster.pixels().to_vec(),
-            };
-            space.texture_on_scanout(RefTexture { image }, place, *tint, output, &[output])
-        }
-    };
-    layers.iter().flatten().map(op).collect()
-}
-
 impl Picture {
     fn write(&self) {
-        let (width, height) = self.size;
-        let whole = Rect::from_edges(0, 0, width as i32, height as i32).unwrap();
-        let mut frame = RefFrame::new(width, height, Fourcc::ABGR8888);
-        frame.record(DrawOp::Clear {
-            color: Premultiplied(BACKDROP),
-            at: vec![whole],
-        });
-        for &dst in &self.windows {
-            frame.record(DrawOp::Solid {
-                dst,
-                damage: vec![whole],
-                color: Premultiplied(WINDOW),
-            });
-        }
-        for op in &self.ops {
-            frame.record(on_scene(op.clone()));
-        }
-        let image = frame.finish(&EncodeDamage::Full, None);
+        let windows: Vec<_> = self.windows.iter().map(|&w| (w, WINDOW)).collect();
+        let pixels = self.panel.paint_over(BACKDROP, &windows);
+        let (width, height) = self.panel.size();
         let file = std::fs::File::create(&self.path).unwrap();
         let mut encoder = png::Encoder::new(file, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Fast);
         let mut writer = encoder.write_header().unwrap();
-        writer.write_image_data(&image.bytes).unwrap();
+        writer.write_image_data(&pixels).unwrap();
         writer.finish().unwrap();
-    }
-}
-
-/// `op` as the same draw on the scene, which an SDR encode leaves alone.
-fn on_scene(op: ScanoutOp<RefTexture>) -> DrawOp<RefTexture> {
-    match op {
-        ScanoutOp::Shape {
-            shape,
-            map,
-            clip,
-            damage,
-        } => DrawOp::Sdf {
-            shape,
-            map,
-            clip,
-            damage,
-        },
-        ScanoutOp::Texture {
-            mut tex,
-            dst,
-            uv_transform,
-            tint,
-            damage,
-        } => {
-            // The scene's texture draw has an opacity only.
-            for pixel in tex.image.bytes.as_chunks_mut::<4>().0 {
-                for (value, tint) in pixel.iter_mut().zip(tint.0) {
-                    *value = (f32::from(*value) * tint).round() as u8;
-                }
-            }
-            let (w, h) = (tex.image.width.into(), tex.image.height.into());
-            DrawOp::Texture {
-                draw: TextureDraw {
-                    src: Rect::from_edges(0., 0., w, h).unwrap(),
-                    dst,
-                    uv_transform,
-                    y_invert: false,
-                    added_rows: 0,
-                    alpha: 1.,
-                    filter: Filter::Nearest,
-                    color: TextureColor::BLEND_SPACE,
-                },
-                tex,
-                damage,
-                blend: true,
-            }
-        }
     }
 }

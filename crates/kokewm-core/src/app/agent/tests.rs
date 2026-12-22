@@ -12,6 +12,12 @@ const NOW: MonoTime = MonoTime::ORIGIN;
 const A: OutputId = OutputId(1);
 const B: OutputId = OutputId(2);
 
+#[test]
+fn a_grant_lasts_as_long_as_the_prompt_says() {
+    // `Words.Lasts` in panel/Koke.AgentPanel/Consent/Words.cs: change both together.
+    assert_eq!(LEASE_TTL, Duration::from_secs(5 * 60));
+}
+
 fn window(slot: u32) -> Scope {
     Scope::Window(WindowId::from_parts(slot, 1))
 }

@@ -710,7 +710,7 @@ impl State {
         snapshot.declared = declared;
         snapshot.cursor = self.scene_cursor(id);
         snapshot.indicator = self.scene_indicator(id);
-        snapshot.scanout_panels = self.agent_panels(id);
+        snapshot.scanout_panels = self.agent_panels_at(id, target);
         snapshot.scanout_shapes = self.screenshot_cover(id);
         snapshot.cursor_decoration = self.scene_cursor_decoration_at(id, target);
         snapshot.captures = self.capture_plan(id, &snapshot);

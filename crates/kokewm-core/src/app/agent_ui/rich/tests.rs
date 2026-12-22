@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+mod golden;
+mod refusals;
+mod wording;
+
 use koke_geom::Scale120;
 
+use self::glyph::Glyph;
 use super::*;
 use crate::app::agent::{Access, Cue, SeatMode};
+use crate::app::agent_ui::motion::ButtonState;
 use crate::app::agent_ui::samples::{Sample, samples};
+use crate::app::agent_ui::typography::{Fit, Role, TextLine};
 
 fn scales() -> impl Iterator<Item = Scale120> {
     [120, 150, 180, 240]
@@ -21,6 +28,15 @@ fn sample(name: &str, language: Language) -> Sample {
 fn rich(sample: &Sample) -> Rich {
     Rich::new(&sample.view, sample.language)
         .unwrap_or_else(|| panic!("{} does not fit", sample.name))
+}
+
+fn facts(sample: &Sample) -> Facts<'_> {
+    Facts {
+        view: &sample.view,
+        language: sample.language,
+        narrow: false,
+        accents: PANEL.accents,
+    }
 }
 
 fn middle(rect: Area) -> Location {
@@ -162,14 +178,13 @@ fn the_whole_identity_is_shown_and_never_cut() {
         .filter(|l| l.fit == Fit::Whole && l.role == Role::Caption)
         .map(|l| l.phrase.native.as_str())
         .collect();
-    let identity = identity(&sample.view, request.scope);
+    let identity = facts(&sample).request(&request).values.identity;
     let Scope::Window(id) = request.scope else {
         panic!("a window's request");
     };
     assert!(identity.ends_with(&sample.view.windows[&id].0));
     assert!(whole.contains(&identity), "{whole}");
     assert!(said(&rich).contains(&request.label.as_str()));
-    assert_eq!(dotted("a · b").ascii, "a - b");
 }
 
 #[test]
@@ -194,24 +209,6 @@ fn a_narrow_panel_leaves_no_word_alone_on_a_line() {
     assert!(said.contains(&"It can click, scroll and type in every app."));
     let request = "Agent #7 · PID 41207 · existing seat";
     assert!(said.contains(&request), "{said:?}");
-}
-
-#[test]
-fn wrapping_keeps_every_character_within_the_room() {
-    let text = format!("k1.2 org.example.{}.Editor-日本語", "Wm".repeat(30));
-    let lines = wrap(&text, 300., 12.);
-    assert_eq!(lines.concat(), text);
-    assert!(lines.len() > 1);
-    assert!(
-        lines
-            .iter()
-            .all(|l| !l.is_empty() && l.chars().count() < 60)
-    );
-    assert_eq!(wrap("short", 300., 12.), ["short"]);
-    assert_eq!(
-        wrap("一二三四、五六七八九", 100., 12.),
-        ["一二三四、", "五六七八九"]
-    );
 }
 
 #[test]
@@ -243,7 +240,7 @@ fn control_and_viewing_are_told_apart() {
     assert!(says(
         "conflict",
         ja,
-        Language::Japanese.conflict().native.as_str()
+        "許可すると「終了予定」の許可は終了します"
     ));
 }
 
@@ -281,25 +278,75 @@ fn too_small_an_output_has_no_rich_panel() {
 }
 
 #[test]
-fn the_language_is_the_locales() {
-    for (locale, language) in [
-        ("ja_JP.UTF-8", Language::Japanese),
-        ("ja", Language::Japanese),
-        ("en_US.UTF-8", Language::English),
-        ("C", Language::English),
-        ("jam_JM", Language::English),
-        ("", Language::English),
-    ] {
-        assert_eq!(Language::of(locale), language, "{locale}");
+fn glyphs_come_back_from_their_keys_and_no_other_image_is_drawn() {
+    for glyph in [Glyph::Pointer, Glyph::Eye, Glyph::Display, Glyph::Window] {
+        let key = glyph.key(PANEL.accents.view);
+        assert_eq!(Glyph::of_key(&key), Some((glyph, PANEL.accents.view)));
+    }
+    assert_eq!(Glyph::of_key(b"icon.png"), None);
+    assert_eq!(Glyph::of_key(&[]), None);
+}
+
+#[test]
+fn every_width_between_the_narrowest_and_the_full_one_shows_all_of_it() {
+    for scale in scales() {
+        let at_one = samples(Scale120::ONE).into_iter();
+        for mut sample in at_one.filter(|s| s.view.panel.pending.is_some()) {
+            for logical in (492..=640).step_by(3) {
+                let physical = |v: i32| (f64::from(v) * scale.as_f64()).ceil() as i32;
+                sample.view.frame = OutputFrame::new(
+                    koke_geom::Point::new(0, 0),
+                    koke_geom::Size::new(physical(logical), physical(1100)).unwrap(),
+                    scale,
+                    koke_geom::Transform::Normal,
+                )
+                .unwrap();
+                let rich = rich(&sample);
+                let card = rich.surfaces[0].cards[0];
+                let button = |decision| {
+                    let mut buttons = rich.buttons();
+                    buttons.find(|(d, _)| *d == decision).unwrap().1
+                };
+                let (deny, allow) = (button(Decision::Deny), button(Decision::Allow));
+                let near = |a: f64, b: f64| (a - b).abs() < 0.6;
+                let name = &sample.name;
+                assert!(near(deny.left() - card.left(), 24.), "{name} {logical}");
+                assert!(near(allow.left() - deny.right(), 12.), "{name} {logical}");
+                assert!(near(card.right() - allow.right(), 24.), "{name} {logical}");
+                assert!(allow.width() > deny.width(), "{name} {logical}");
+            }
+        }
     }
 }
 
 #[test]
-fn glyphs_come_back_from_their_keys_and_no_other_image_is_drawn() {
-    for glyph in [Glyph::Pointer, Glyph::Eye, Glyph::Display, Glyph::Window] {
-        let key = glyph.key(theme::VIEW);
-        assert_eq!(Glyph::of_key(&key), Some((glyph, theme::VIEW)));
+fn each_button_is_in_the_state_of_the_pointer_and_allow_sleeps_until_armed() {
+    let mut sample = sample("conflict", Language::English);
+    let states = |sample: &Sample| -> Vec<_> {
+        let looks = rich(sample).button_looks();
+        looks.iter().map(|l| (l.key.decision, l.state)).collect()
+    };
+    let all = states(&sample);
+    assert_eq!(all.len(), 5);
+    assert!(all.iter().all(|(_, state)| *state == ButtonState::Rest));
+    for (over, _) in all {
+        for (pressed, state) in [(false, ButtonState::Hovered), (true, ButtonState::Pressed)] {
+            sample.view.cue = Some(Cue {
+                decision: over,
+                pressed,
+            });
+            sample.view.panel.armed = true;
+            for (decision, now) in states(&sample) {
+                let expected = if decision == over {
+                    state
+                } else {
+                    ButtonState::Rest
+                };
+                assert_eq!(now, expected, "{decision:?} with the pointer on {over:?}");
+            }
+            sample.view.panel.armed = false;
+            let allow = (Decision::Allow, ButtonState::Asleep);
+            assert!(states(&sample).contains(&allow));
+        }
     }
-    assert_eq!(Glyph::of_key(b"icon.png"), None);
-    assert_eq!(Glyph::of_key(&[]), None);
 }

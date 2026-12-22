@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace Koke.AgentPanel.Consent;
+
+/// <summary>
+/// What the controls say. Control never implies viewing nor the other way around: a text
+/// about one says so about the other.
+/// </summary>
+internal static class Words
+{
+    public static readonly Say AskWindowControl = Say("ウィンドウの操作を許可しますか？", "Allow window control?");
+    public static readonly Say AskDesktopControl = Say("デスクトップの操作を許可しますか？", "Allow desktop control?");
+    public static readonly Say AskWindowView = Say("ウィンドウの閲覧を許可しますか？", "Allow window viewing?");
+    public static readonly Say AskDesktopView = Say("デスクトップの閲覧を許可しますか？", "Allow desktop viewing?");
+
+    public static readonly Say WholeDesktop = Say("デスクトップ全体", "Entire desktop");
+    public static readonly Say AllDisplays = Say("すべてのディスプレイ", "All displays");
+
+    public static readonly Say InputToWindow = Say("このウィンドウでクリック、スクロール、キー入力ができます", "It can click, scroll and type in this window.");
+    public static readonly Say InputToApps = Say("すべてのアプリでクリック、スクロール、キー入力ができます", "It can click, scroll and type in every app.");
+    public static readonly Say WindowIsTaken = Say("許可中は、あなたはこのウィンドウを操作できません", "You cannot use this window meanwhile.");
+    public static readonly Say AppsAreTaken = Say("許可中は、あなたはアプリを操作できません", "You cannot use your apps meanwhile.");
+    public static readonly Say OwnSeat = Say("エージェント専用のポインターとキーボードを使います", "It uses a pointer and keyboard of its own.");
+    public static readonly Say YourSeat = Say("アプリには、あなた自身の入力と同じように届きます", "To apps, its input looks like your own.");
+    public static readonly Say ImagesOfWindow = Say("このウィンドウの表示内容を画像で取得できます", "It can take images of this window.");
+    public static readonly Say ImagesOfDisplays = Say("すべてのディスプレイの表示内容を画像で取得できます", "It can take images of all displays.");
+    public static readonly Say NothingIsTaken = Say("あなたの操作はそのまま続けられます", "You can keep working as usual.");
+
+    public static readonly Say AlreadyViews = Say("閲覧は許可済みです。許可すると閲覧と操作の両方ができます", "It can already view this, and could then do both.");
+    public static readonly Say AlreadyViewsSome = Say("一部のウィンドウの閲覧は許可済みです", "It can already view some of the windows.");
+    public static readonly Say WithoutViewing = Say("画面の閲覧は含みません", "Viewing the screen is not included.");
+    public static readonly Say AlreadyControls = Say("操作は許可済みです。許可すると閲覧と操作の両方ができます", "It can already control this, and could then do both.");
+    public static readonly Say AlreadyControlsSome = Say("一部のウィンドウの操作は許可済みです", "It can already control some of the windows.");
+    public static readonly Say WithoutControl = Say("操作は含みません", "Control is not included.");
+
+    public static readonly Say Conflict = Say("許可すると「終了予定」の許可は終了します", "Allowing this ends the grants marked \"Ends\".");
+    public static readonly Say Lasts = Say("許可すると 5 分間有効", "Lasts 5 minutes once allowed");
+    public static readonly Say BeforeSeconds = Say("残り", "");
+    public static readonly Say AfterSeconds = Say("秒", "s left");
+
+    public static readonly Say Deny = Say("拒否", "Deny");
+    public static readonly Say SwitchAndAllow = Say("切り替えて許可", "Switch and allow");
+    public static readonly Say AllowControl = Say("操作を許可", "Allow control");
+    public static readonly Say AllowViewing = Say("閲覧を許可", "Allow viewing");
+
+    public static readonly Say Controlled = Say("操作中", "Control");
+    public static readonly Say Viewed = Say("閲覧中", "View");
+    public static readonly Say Ends = Say("終了予定", "Ends");
+    public static readonly Say TakeBack = Say("取り戻す", "Take back");
+    public static readonly Say StopViewing = Say("閲覧を終了", "Stop viewing");
+    public static readonly Say StopAll = Say("すべて終了", "Stop all");
+
+    public static readonly Say SomeControlled = Say("エージェントが {Controls} 件を操作中", "{Controls} under agent control");
+    public static readonly Say SomeViewed = Say("エージェントが {Views} 件を閲覧中", "{Views} viewed by agents");
+    public static readonly Say SomeOfBoth = Say("操作中 {Controls} 件 · 閲覧中 {Views} 件", "{Controls} controlled, {Views} viewed");
+    public static readonly Say InControl = Say("操作中 · Agent #{Peer}", "Agent #{Peer} in control");
+
+    /// <summary>The notices are the protocol's English reasons.</summary>
+    public static readonly Say Notice = new Say.Known(Data.Notice,
+    [
+        new("Control returned", "許可を取り消しました"),
+        new("Agent returned control", "エージェントが許可を返却しました"),
+        new("Access expired", "許可の期限が切れました"),
+        new("Agent disconnected", "エージェントが切断しました"),
+        new("Window closed", "ウィンドウが閉じられました"),
+        new("Display unavailable", "ディスプレイを使用できません"),
+        new("Target unavailable", "対象を使用できません"),
+        new("Agent seat unavailable", "エージェントの入力を準備できません"),
+    ]);
+
+    private static Say Say(string ja, string en) => new Say.Words(ja, en);
+}
