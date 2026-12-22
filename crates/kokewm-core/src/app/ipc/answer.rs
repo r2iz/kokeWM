@@ -631,8 +631,10 @@ fn surfaces(state: &mut State) -> reply::Surfaces {
                 }
                 .into(),
                 format: color.format.map(|f| f.fourcc.to_string()),
-                modifier: modifier.map(|(value, _)| value),
-                modifier_name: modifier.and_then(|(_, name)| name).map(Into::into),
+                modifier: modifier.as_ref().map(|(value, _)| *value),
+                modifier_name: modifier
+                    .and_then(|(_, name)| name)
+                    .map(std::borrow::Cow::into_owned),
                 description: color.description.as_ref().map(surface_description),
                 representation: representation(&color.representation),
                 decoded: color.decoded,

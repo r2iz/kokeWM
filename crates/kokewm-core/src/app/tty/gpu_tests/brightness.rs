@@ -77,7 +77,11 @@ impl Shown {
     fn on_screen(s: &mut Session, second: &SecondDevice) -> Self {
         // Not kept: a buffer the test holds would outlive the exit.
         let buffer = s.chain().on_screen().expect("a frame on the screen");
-        assert_eq!(buffer.format().code, Fourcc::Xrgb2101010, "a 10-bit frame");
+        let code = buffer.format().code;
+        assert!(
+            matches!(code, Fourcc::Xrgb2101010 | Fourcc::Argb2101010),
+            "a 10-bit frame: {code}"
+        );
         let size = buffer.size();
         let width = u32::try_from(size.w).expect("a positive width");
         let height = u32::try_from(size.h).expect("a positive height");
@@ -85,7 +89,7 @@ impl Shown {
             width,
             height,
             stride: width * 4,
-            format: fourcc_to_gpu(Fourcc::Xrgb2101010),
+            format: fourcc_to_gpu(code),
             bytes: read_back(second, &buffer),
         };
         let codes = (0..height)

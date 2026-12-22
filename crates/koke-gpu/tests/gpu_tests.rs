@@ -43,32 +43,30 @@ mod support {
         ("RC_CCS_CC", Modifier(0x0100_0000_0000_000c), 2),
     ];
 
-    type RgbModifier = (&'static str, Modifier, u32);
-
     pub fn nvidia(device: &GpuDevice) -> bool {
         device.cache_identity().vendor_id == 0x10de
     }
 
-    pub fn rgb_modifiers(device: &GpuDevice) -> &'static [RgbModifier] {
+    pub fn rgb_modifiers(device: &GpuDevice) -> Vec<(String, Modifier, u32)> {
+        let render = device.formats().render_modifiers(Fourcc::ARGB8888);
         if nvidia(device) {
-            &[
-                ("BLOCK_LINEAR_0", Modifier(0x0300_0000_0060_6010), 1),
-                ("BLOCK_LINEAR_1", Modifier(0x0300_0000_0060_6011), 1),
-                ("BLOCK_LINEAR_2", Modifier(0x0300_0000_0060_6012), 1),
-                ("BLOCK_LINEAR_3", Modifier(0x0300_0000_0060_6013), 1),
-                ("BLOCK_LINEAR_4", Modifier(0x0300_0000_0060_6014), 1),
-                ("BLOCK_LINEAR_5", Modifier(0x0300_0000_0060_6015), 1),
-            ]
+            render
+                .iter()
+                .map(|m| (format!("{:#x}", m.modifier.0), m.modifier, m.planes))
+                .collect()
         } else {
-            let render = device.formats().render_modifiers(Fourcc::ARGB8888);
             let has = |i: usize| render.iter().any(|m| m.modifier == DG2_MODIFIERS[i].1);
-            if has(2) || has(3) {
-                &DG2_MODIFIERS
+            let slice = if has(2) || has(3) {
+                &DG2_MODIFIERS[..]
             } else if has(1) {
                 &DG2_MODIFIERS[..2]
             } else {
                 &DG2_MODIFIERS[..1]
-            }
+            };
+            slice
+                .iter()
+                .map(|&(name, modifier, planes)| (name.to_owned(), modifier, planes))
+                .collect()
         }
     }
 
@@ -204,9 +202,10 @@ mod support {
         }
     }
 
-    /// A 64x64 heavy pass of about 20 ms (see `SecondDevice`), to keep work in flight.
+    /// A 64x64 heavy pass to keep work in flight across GPU speeds.
     pub struct Heavy {
         target: koke_gpu::Image,
+        iterations: u32,
     }
 
     impl Heavy {
@@ -217,10 +216,18 @@ mod support {
                 render_target: true,
                 ..ImageUsage::default()
             };
+            // Faster discrete GPUs (e.g. RTX 5070 Ti) finish 350k iterations in ~2 ms,
+            // racing ahead of subsequent CPU submission checks.
+            let iterations = if nvidia(device) {
+                2_000_000
+            } else {
+                Self::ITERATIONS
+            };
             Self {
                 target: device
                     .create_image(&image_desc((64, 64), ImageFormat::Rgba8Unorm, usage))
                     .expect("the heavy target"),
+                iterations,
             }
         }
 
@@ -236,7 +243,7 @@ mod support {
                         &[],
                     )
                     .expect("the heavy pass");
-                pass.draw(&pipelines.heavy, &Self::ITERATIONS.to_ne_bytes(), None)
+                pass.draw(&pipelines.heavy, &self.iterations.to_ne_bytes(), None)
                     .expect("the heavy draw");
             }
             s.submit().expect("the heavy submission")
@@ -704,7 +711,7 @@ fn format_table_lists_render_modifiers() {
         Fourcc::ABGR2101010,
         Fourcc::XBGR2101010,
     ] {
-        for &(name, modifier, planes) in rgb_modifiers(env.device()) {
+        for (name, modifier, planes) in rgb_modifiers(env.device()) {
             for list in [
                 table.render_modifiers(format),
                 table.sample_modifiers(format),
@@ -903,7 +910,7 @@ fn wait_semaphores_retire_with_their_submission() {
 #[test]
 fn import_gbm_dmabuf_all_modifiers_as_target_and_sampled() {
     let env = GpuTestEnv::new("import_gbm_dmabuf_all_modifiers_as_target_and_sampled");
-    for &(name, modifier, _) in rgb_modifiers(env.device()) {
+    for (name, modifier, _) in rgb_modifiers(env.device()) {
         for format in [
             Fourcc::ARGB8888,
             Fourcc::XRGB8888,
@@ -1056,7 +1063,7 @@ fn independent_consumer_sees_encoded_frame_all_modifiers() {
     let second = env.second_device();
     let mut frames = Frames::new(&env, &second);
     let mut failures = Vec::new();
-    for &(name, modifier, _) in rgb_modifiers(env.device()) {
+    for (name, modifier, _) in rgb_modifiers(env.device()) {
         for format in [Fourcc::ARGB8888, Fourcc::XRGB8888] {
             for gbm_usage in [GbmUsage::Rendering, GbmUsage::ScanoutRendering] {
                 let case = format!("{name}/{format:?}/{gbm_usage:?}");
@@ -1131,7 +1138,7 @@ fn ten_bit_targets_render_known_codes_all_modifiers() {
         (Fourcc::XBGR2101010, ImageFormat::A2b10g10r10Unorm),
     ] {
         let pipelines = Pipelines::new(env.device(), image_format);
-        for &(name, modifier, _) in rgb_modifiers(env.device()) {
+        for (name, modifier, _) in rgb_modifiers(env.device()) {
             for gbm_usage in [GbmUsage::Rendering, GbmUsage::ScanoutRendering] {
                 let case = format!("{name}/{format:?}/{gbm_usage:?}");
                 let size = Frames10::SIZE;
@@ -1190,7 +1197,7 @@ fn pending_foreign_reader_is_waited_before_rerender() {
     let second = env.second_device();
     let mut frames = Frames::new(&env, &second);
     let mut failures = Vec::new();
-    for &(name, modifier, _) in rgb_modifiers(env.device()) {
+    for (name, modifier, _) in rgb_modifiers(env.device()) {
         let buffer =
             env.buffers()
                 .allocate(64, 64, Fourcc::ARGB8888, modifier, GbmUsage::Rendering);

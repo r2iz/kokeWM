@@ -78,7 +78,7 @@ fn client_texels(
     assert_eq!(texels.len() as u32, w * h, "whole rows");
     let buffer = env
         .buffers()
-        .allocate(w, h, format, modifier, GbmUsage::Rendering);
+        .allocate_with_fallback(w, h, format, modifier, GbmUsage::Rendering);
     let writer = with_desc(&buffer, |d| {
         env.device().import_dmabuf(d, ForeignUsage::RenderTarget)
     })
@@ -141,10 +141,32 @@ fn half_float_textures_reach_the_scene_with_their_scrgb_values() {
     let (pq, sd) = (hdr10(), sdr());
     let mut failures = Vec::new();
     for format in HALF_FLOAT {
-        for (name, modifier) in [
+        let fp_mods: Vec<(String, Modifier)> = [
             ("LINEAR", Modifier::LINEAR),
             ("4_TILED", Modifier(0x0100_0000_0000_0009)),
-        ] {
+        ]
+        .into_iter()
+        .filter(|&(_, m)| {
+            env.device()
+                .formats()
+                .render_modifiers(format)
+                .iter()
+                .any(|r| r.modifier == m)
+        })
+        .map(|(n, m)| (n.to_owned(), m))
+        .collect();
+        let fp_mods = if fp_mods.is_empty() {
+            env.device()
+                .formats()
+                .render_modifiers(format)
+                .iter()
+                .take(1)
+                .map(|r| (format!("{:#x}", r.modifier.0), r.modifier))
+                .collect()
+        } else {
+            fp_mods
+        };
+        for (name, modifier) in fp_mods {
             let case = format!("{format:?} {name}");
             let client = client_buffer(&env, format, modifier);
             let texture = with_desc(&client, |d| renderer.import_texture(d))
@@ -153,11 +175,11 @@ fn half_float_textures_reach_the_scene_with_their_scrgb_values() {
                 (Fourcc::XRGB2101010, &pq, 1023.0),
                 (Fourcc::XRGB8888, &sd, 255.0),
             ] {
-                let buffer = env.buffers().allocate(
+                let buffer = env.buffers().allocate_default(
+                    env.device(),
                     W,
                     H,
                     target_format,
-                    Modifier::LINEAR,
                     GbmUsage::Rendering,
                 );
                 let target = import_target(&renderer, &buffer);
@@ -449,13 +471,8 @@ fn non_finite_half_floats_draw_as_0_on_every_path() {
     let untagged = half_float_decode(None, AlphaMode::PremultipliedElectrical);
     let mut sides = Vec::new();
     for (name, texels) in [("non-finite", &texels), ("sanitized", &clean)] {
-        let buffer = client_texels(
-            &env,
-            Fourcc::ABGR16161616F,
-            Modifier::LINEAR,
-            NON_FINITE_W,
-            texels,
-        );
+        let fp_mod = koke_gpu::testing::render_modifier(env.device(), Fourcc::ABGR16161616F);
+        let buffer = client_texels(&env, Fourcc::ABGR16161616F, fp_mod, NON_FINITE_W, texels);
         let texture = with_desc(&buffer, |d| renderer.import_texture(d))
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         let layer = renderer
@@ -640,13 +657,8 @@ fn half_floats_outside_the_range_decode_as_the_reference_directly_and_through_a_
     let second = env.second_device();
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
     let w = DECODE_STIMULI.len() as u32;
-    let buffer = client_texels(
-        &env,
-        Fourcc::ABGR16161616F,
-        Modifier::LINEAR,
-        w,
-        &DECODE_STIMULI,
-    );
+    let fp_mod = koke_gpu::testing::render_modifier(env.device(), Fourcc::ABGR16161616F);
+    let buffer = client_texels(&env, Fourcc::ABGR16161616F, fp_mod, w, &DECODE_STIMULI);
     let texture = with_desc(&buffer, |d| renderer.import_texture(d)).expect("a texture");
     let decodes = half_float_decodes();
     let mut layers = Vec::new();

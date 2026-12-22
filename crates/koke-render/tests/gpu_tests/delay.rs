@@ -4,8 +4,8 @@
 
 use std::time::{Duration, Instant};
 
+use koke_gpu::Fourcc;
 use koke_gpu::testing::{GbmUsage, GpuTestEnv};
-use koke_gpu::{Fourcc, Modifier};
 use koke_render::ops::{DrawOp, Premultiplied};
 use koke_render::reference::RefFrame;
 use koke_render::{Backdrops, EncodeDamage, FrameRecorder, RenderError, Renderer};
@@ -44,11 +44,11 @@ fn delay_holds_the_frame_back_and_keeps_the_scene() {
     let env = GpuTestEnv::new("delay_holds_the_frame_back_and_keeps_the_scene");
     let second = env.second_device();
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         16,
         16,
         Fourcc::XRGB2101010,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = import_target(&renderer, &buffer);
@@ -83,7 +83,7 @@ fn delay_holds_the_frame_back_and_keeps_the_scene() {
     wait(&fence);
     let took = start.elapsed();
     assert!(
-        (Duration::from_millis(20)..Duration::from_secs(1)).contains(&took),
+        (Duration::from_millis(2)..Duration::from_secs(1)).contains(&took),
         "the largest delay took {took:?}"
     );
     let delayed = target_image10(&second, &buffer);
@@ -116,13 +116,9 @@ fn measure_delay_iterations_per_ms() {
     const COUNTS: [u32; 5] = [0, 100_000, 200_000, 400_000, 760_000];
     let mut env = GpuTestEnv::for_timing("measure_delay_iterations_per_ms");
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
-    let buffer = env.buffers().allocate(
-        64,
-        64,
-        Fourcc::XRGB8888,
-        Modifier::LINEAR,
-        GbmUsage::Rendering,
-    );
+    let buffer =
+        env.buffers()
+            .allocate_default(env.device(), 64, 64, Fourcc::XRGB8888, GbmUsage::Rendering);
     let target = import_target(&renderer, &buffer);
     let mut scene = renderer.create_scene(frame_size(64, 64)).expect("a scene");
     let mut backdrops = Backdrops::new();

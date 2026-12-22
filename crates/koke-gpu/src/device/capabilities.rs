@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use super::GpuDevice;
 use super::export::{self, ExportError};
-use crate::dmabuf::{ForeignImage, ForeignUsage};
+use crate::dmabuf::{self, ForeignImage, ForeignUsage};
 use crate::error::{GpuError, ImportError, SubmitError};
 use crate::format::{self, FormatTable, Fourcc, Modifier, SamplePath};
 use crate::submit::{HostReadback, Input, Load, PxRect, Target};
@@ -200,6 +200,12 @@ impl Packing {
         block_codes(bx, by, self.bits, self.alpha_bits)
     }
 
+    /// Packs `codes` for block `(bx, by)` into little-endian pixel bytes.
+    fn pack(self, bx: u32, by: u32) -> [u8; 4] {
+        let codes = self.codes(bx, by);
+        let word = (0..4).fold(0u32, |word, i| word | codes[i] << self.shifts[i]);
+        word.to_le_bytes()
+    }
     /// The clear color of block `(bx, by)`: its codes normalized.
     fn clear(self, bx: u32, by: u32) -> [f32; 4] {
         let maxima = [self.bits, self.bits, self.bits, self.alpha_bits].map(|b| (1u32 << b) - 1);
@@ -245,6 +251,20 @@ fn half_value(bx: u32, by: u32, c: usize) -> f32 {
     }
 }
 
+/// Encodes a normal or zero binary32 `v` (such as [`half_value`]) as exact IEEE-754 binary16.
+fn f32_to_half_bits(v: f32) -> u16 {
+    if v == 0.0 {
+        return 0;
+    }
+    let bits = v.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exponent = ((bits >> 23) & 0xff) as i32 - 127 + 15;
+    let mantissa = bits & 0x7f_ffff;
+    debug_assert!((1..31).contains(&exponent), "{v} is a normal FP16 value");
+    debug_assert_eq!(mantissa & 0x1fff, 0, "{v} has 11 significant bits");
+    sign | (exponent as u16) << 10 | (mantissa >> 13) as u16
+}
+
 /// The value of the little-endian binary16 `bits`.
 fn half_to_f32(bits: u16) -> f32 {
     let sign = if bits & 0x8000 == 0 { 1.0 } else { -1.0 };
@@ -284,6 +304,34 @@ impl Pattern {
         }
     }
 
+    /// Encodes the full [`CHECK_EXTENT`] pattern tightly packed for `fill_image`.
+    fn encode_image(self) -> Vec<u8> {
+        let (w, h) = CHECK_EXTENT;
+        let bpp = match self {
+            Self::Packed(_) => 4,
+            Self::Half => 8,
+        };
+        let mut pixels = vec![0u8; (w * h * bpp) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let at = ((y * w + x) * bpp) as usize;
+                let (bx, by) = (x / BLOCK, y / BLOCK);
+                match self {
+                    Self::Packed(packing) => {
+                        pixels[at..at + 4].copy_from_slice(&packing.pack(bx, by));
+                    }
+                    Self::Half => {
+                        for c in 0..4 {
+                            let bits = f32_to_half_bits(half_value(bx, by, c));
+                            pixels[at + 2 * c..at + 2 * c + 2].copy_from_slice(&bits.to_le_bytes());
+                        }
+                    }
+                }
+            }
+        }
+        pixels
+    }
+
     /// True if `pixels` (rows of `stride` bytes of an image of [`CHECK_EXTENT`]) hold the
     /// pattern.
     fn matches(self, pixels: &[u8], stride: u32) -> bool {
@@ -306,11 +354,19 @@ impl Pattern {
     }
 }
 
+/// How the check writes the pattern into an RGB dmabuf.
+enum ProbeWrite {
+    /// Drawn with render-pass clears (renderable modifiers).
+    RenderTarget(ForeignImage),
+    /// Copied via `TRANSFER_DST` (sample-only modifiers such as `LINEAR` on NVIDIA).
+    CopyDst(ForeignImage),
+}
+
 /// An RGB format being checked: the imports of its dmabuf and what was read back.
 struct RgbProbe {
     index: usize,
     pattern: Pattern,
-    target: ForeignImage,
+    writer: ProbeWrite,
     sampled: ForeignImage,
     readback: Option<HostReadback>,
 }
@@ -336,10 +392,10 @@ pub(crate) fn check(
     let mut probes = Vec::new();
     for (index, (client, outcome)) in outcomes.iter_mut().enumerate() {
         match prepare(device, *client) {
-            Ok(Some((pattern, target, sampled))) => probes.push(RgbProbe {
+            Ok(Some((pattern, writer, sampled))) => probes.push(RgbProbe {
                 index,
                 pattern,
-                target,
+                writer,
                 sampled,
                 readback: None,
             }),
@@ -374,12 +430,13 @@ pub(crate) fn check(
     table
 }
 
-/// Exports and imports a dmabuf of `client`: for RGB, its pattern, a render target import
-/// and a sampled import; for YCbCr, `None` once the sampled import has its plane views.
+/// Exports and imports a dmabuf of `client`: for RGB, its pattern, a writer import (render
+/// target when renderable, `TRANSFER_DST` fill import when sample-only) and a sampled import;
+/// for YCbCr, `None` once the sampled import has its plane views.
 fn prepare(
     device: &GpuDevice,
     client: ClientFormat,
-) -> Result<Option<(Pattern, ForeignImage, ForeignImage)>, CheckOutcome> {
+) -> Result<Option<(Pattern, ProbeWrite, ForeignImage)>, CheckOutcome> {
     let shared = &device.0;
     let path = client.path.ok_or(CheckOutcome::Unsupported)?;
     let info = shared
@@ -391,14 +448,13 @@ fn prepare(
         .ok_or(CheckOutcome::Unsupported)?;
     let rgb = match path {
         SamplePath::Rgb => {
-            // The pattern is written through a render target import of the same modifier.
-            let writable = shared
+            let renderable = shared
                 .formats
                 .render_modifiers(client.fourcc)
                 .iter()
                 .any(|m| m.modifier == client.modifier);
-            let pattern = Pattern::of(client.fourcc).filter(|_| writable);
-            Some(pattern.ok_or(CheckOutcome::Unsupported)?)
+            let pattern = Pattern::of(client.fourcc).ok_or(CheckOutcome::Unsupported)?;
+            Some((pattern, renderable))
         }
         SamplePath::Planes(_) => None,
     };
@@ -415,7 +471,7 @@ fn prepare(
     let sampled = device
         .import_dmabuf(&desc, ForeignUsage::Sampled)
         .map_err(|e| CheckOutcome::of_import(&e))?;
-    let Some(pattern) = rgb else {
+    let Some((pattern, renderable)) = rgb else {
         let views = sampled.plane_views().len();
         return if views == format::color_planes(client.fourcc).len() {
             Ok(None)
@@ -423,14 +479,23 @@ fn prepare(
             Err(CheckOutcome::InvalidResult)
         };
     };
-    let target = device
-        .import_dmabuf(&desc, ForeignUsage::RenderTarget)
-        .map_err(|e| CheckOutcome::of_import(&e))?;
-    Ok(Some((pattern, target, sampled)))
+    let writer = if renderable {
+        ProbeWrite::RenderTarget(
+            device
+                .import_dmabuf(&desc, ForeignUsage::RenderTarget)
+                .map_err(|e| CheckOutcome::of_import(&e))?,
+        )
+    } else {
+        ProbeWrite::CopyDst(
+            dmabuf::import_rgb_for_fill(shared, &desc).map_err(|e| CheckOutcome::of_import(&e))?,
+        )
+    };
+    Ok(Some((pattern, writer, sampled)))
 }
 
-/// Writes the pattern of every probe through its render target import in one submission,
-/// copies it out of its sampled import in a second one, and waits for that up to `wait`.
+/// Writes the pattern of every probe through its writer import (all `TRANSFER_DST` fills
+/// first, then render target clears, matching submission step ordering), copies it out of its
+/// sampled import in a second submission, and waits for that up to `wait`.
 fn write_and_read(
     device: &GpuDevice,
     probes: &mut [RgbProbe],
@@ -441,6 +506,17 @@ fn write_and_read(
         .begin_submission()
         .map_err(|e| CheckOutcome::of_gpu(&e))?;
     for probe in probes.iter() {
+        if let ProbeWrite::CopyDst(dst) = &probe.writer {
+            let pixels = probe.pattern.encode_image();
+            write
+                .fill_image(dst, &pixels)
+                .map_err(|e| CheckOutcome::of_gpu(&e))?;
+        }
+    }
+    for probe in probes.iter() {
+        let ProbeWrite::RenderTarget(target) = &probe.writer else {
+            continue;
+        };
         for by in 0..h / BLOCK {
             for bx in 0..w / BLOCK {
                 let block = PxRect {
@@ -452,7 +528,7 @@ fn write_and_read(
                 let clear = Load::Clear(probe.pattern.clear(bx, by));
                 drop(
                     write
-                        .render(Target::Foreign(&probe.target), clear, block, &[])
+                        .render(Target::Foreign(target), clear, block, &[])
                         .map_err(|e| CheckOutcome::of_gpu(&e))?,
                 );
             }
@@ -692,6 +768,28 @@ mod tests {
             Some(Pattern::Packed(_))
         ));
         assert!(Pattern::of(Fourcc::NV12).is_none());
+    }
+
+    #[test]
+    fn encode_image_round_trips_through_matches() {
+        for fourcc in [
+            Fourcc::ARGB2101010,
+            Fourcc::XRGB2101010,
+            Fourcc::ABGR2101010,
+            Fourcc::XBGR2101010,
+            Fourcc::ARGB8888,
+            Fourcc::ABGR8888,
+            Fourcc::ABGR16161616F,
+            Fourcc::XBGR16161616F,
+        ] {
+            let pattern = Pattern::of(fourcc).expect("RGB pattern");
+            let bytes = pattern.encode_image();
+            let stride = match pattern {
+                Pattern::Packed(_) => CHECK_EXTENT.0 * 4,
+                Pattern::Half => CHECK_EXTENT.0 * 8,
+            };
+            assert!(pattern.matches(&bytes, stride), "{fourcc:?}");
+        }
     }
 
     /// The clear colors are the codes normalized, so a UNORM write of them is the code.

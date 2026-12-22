@@ -244,7 +244,8 @@ impl GlassScene {
     ) -> Image10 {
         let id = self.gpu.fixture().output_id();
         let scene = self.gpu.fixture().state_mut().scene_for(id);
-        self.reference_frame(scene, front, DrmFourcc::Xrgb2101010)
+        let format = self.gpu.output_format().unwrap_or(DrmFourcc::Xrgb2101010);
+        self.reference_frame(scene, front, format)
             .finish_10bit(plan, &EncodeDamage::Full, None)
     }
 

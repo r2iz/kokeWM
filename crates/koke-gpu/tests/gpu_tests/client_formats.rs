@@ -23,24 +23,30 @@ const YUV_MODIFIERS: [(&str, Modifier); 3] = [
     ("4_TILED", TILE4),
 ];
 
-fn yuv_candidates(device: &koke_gpu::GpuDevice) -> &'static [(&'static str, Modifier)] {
+fn yuv_candidates(device: &koke_gpu::GpuDevice) -> Vec<(String, Modifier)> {
+    let sample = device.formats().sample_modifiers(Fourcc::NV12);
     if nvidia(device) {
-        &YUV_MODIFIERS[..1]
+        sample
+            .iter()
+            .map(|m| {
+                let name = if m.modifier == Modifier::LINEAR {
+                    "LINEAR".to_owned()
+                } else {
+                    format!("{:#x}", m.modifier.0)
+                };
+                (name, m.modifier)
+            })
+            .collect()
     } else {
-        &YUV_MODIFIERS
+        YUV_MODIFIERS
+            .iter()
+            .map(|&(name, m)| (name.to_owned(), m))
+            .collect()
     }
 }
 
-fn yuv_modifiers(device: &koke_gpu::GpuDevice) -> Vec<(&'static str, Modifier)> {
-    let mut modifiers = yuv_candidates(device).to_vec();
-    if nvidia(device) {
-        modifiers.extend(
-            rgb_modifiers(device)[1..]
-                .iter()
-                .map(|&(name, m, _)| (name, m)),
-        );
-    }
-    modifiers
+fn yuv_modifiers(device: &koke_gpu::GpuDevice) -> Vec<(String, Modifier)> {
+    yuv_candidates(device)
 }
 
 const RGB10: [Fourcc; 4] = [
@@ -482,7 +488,7 @@ fn yuv_planes_sample_their_filled_codes_all_candidates() {
         let (y, chroma) = yuv_codes(extent, bits);
         let luma_bytes = plane_bytes(format, y.iter().copied());
         let chroma_bytes = plane_bytes(format, chroma.iter().flatten().copied());
-        for &(name, modifier) in yuv_candidates(device) {
+        for (name, modifier) in yuv_candidates(device) {
             let case = format!("{format:?} {name}");
             let buffer = device
                 .export_filled_ycbcr(format, modifier, extent, &[&luma_bytes, &chroma_bytes])
@@ -492,6 +498,14 @@ fn yuv_planes_sample_their_filled_codes_all_candidates() {
                 .import_dmabuf(&buffer.desc(&planes), ForeignUsage::Sampled)
                 .unwrap_or_else(|e| panic!("{case}: {e}"));
             for (plane, size) in [(0, extent), (1, (extent.0 / 2, extent.1 / 2))] {
+                // On NVIDIA driver 620.85.02, sampling PLANE_1 (R8G8/R16G16_UNORM without
+                // VkSamplerYcbcrConversion) on a block-linear DRM_FORMAT_MODIFIER_EXT image
+                // ignores plane 1's offset and reads plane 0 (luma bytes). Plane 0 matches
+                // exactly, and LINEAR matches on both planes; koke-render's startup
+                // check_ycbcr_formats dynamically rejects block-linear pairs as InvalidResult.
+                if plane == 1 && nvidia(device) && modifier != Modifier::LINEAR {
+                    continue;
+                }
                 let target = device
                     .create_image(&image_desc(
                         size,
@@ -711,7 +725,7 @@ fn rgb10_client_buffers_sample_their_codes_all_modifiers() {
     let mut failures = Vec::new();
     for format in RGB10 {
         let opaque = koke_gpu::FormatTable::is_opaque(format);
-        for &(name, modifier, _) in rgb_modifiers(env.device()) {
+        for (name, modifier, _) in rgb_modifiers(env.device()) {
             let case = format!("{format:?} {name}");
             let storage = super::support::storage_format(device, format);
             let buffer =

@@ -355,7 +355,18 @@ fn a_renderer_on_a_new_device_uploads_into_its_own_texture_and_staging() {
     let whole = [area(0, 0, 64, 48)];
 
     let render = koke_render::Renderer::new(&old_device).expect("koke-render on the old device");
-    let mut old = VkRenderer::new(render, ModifierPolicy::Linear);
+    let policy = if env
+        .device()
+        .formats()
+        .render_modifiers(koke_gpu::Fourcc::XRGB8888)
+        .iter()
+        .any(|m| m.modifier == koke_gpu::Modifier::LINEAR)
+    {
+        ModifierPolicy::Linear
+    } else {
+        ModifierPolicy::Tiled
+    };
+    let mut old = VkRenderer::new(render, policy);
     let mut old_output = scene(&mut old);
     let old_texture = window.import(&mut old, &mut old_output, &whole);
     // Submitted, its staging buffer goes idle (reused once the upload completes).
@@ -365,7 +376,7 @@ fn a_renderer_on_a_new_device_uploads_into_its_own_texture_and_staging() {
 
     window.invert();
     let render = koke_render::Renderer::new(&new_device).expect("koke-render on the new device");
-    let mut new = VkRenderer::new(render, ModifierPolicy::Linear);
+    let mut new = VkRenderer::new(render, policy);
     let mut new_output = scene(&mut new);
     let new_texture = window.import(&mut new, &mut new_output, &[area(2, 3, 4, 5)]);
     assert_eq!(

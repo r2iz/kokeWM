@@ -33,7 +33,7 @@ use smithay::wayland::compositor::with_states;
 
 use super::cache::{DMABUF_CACHE, SURFACE_TEXTURES, TARGET_CACHE};
 use super::coverage::check;
-use super::formats::{fourcc_to_gpu, modifier_to_gpu};
+use super::formats::{fourcc_to_gpu, modifier_from_gpu, modifier_to_gpu};
 use super::frame_ops::{TextureFilters, drawn_rects, replay};
 use super::testing::read_back;
 use super::{ModifierPolicy, OutputScene, VkRenderer, VkSmithayError};
@@ -75,9 +75,15 @@ fn buffer_with(
     )
 }
 
-/// A LINEAR GBM buffer of `format` on the test device.
+/// A GBM buffer of `format` on the test device (preferring LINEAR when renderable).
 fn buffer(env: &GpuTestEnv, w: u32, h: u32, format: DrmFourcc) -> TestBuffer {
-    buffer_with(env, w, h, format, DrmModifier::Linear)
+    env.buffers().allocate_default(
+        env.device(),
+        w,
+        h,
+        fourcc_to_gpu(format),
+        GbmUsage::Rendering,
+    )
 }
 
 /// `b` as a Smithay dmabuf, as a client or an allocator hands it over (its own fds).
@@ -91,12 +97,23 @@ fn dmabuf(b: &TestBuffer, w: i32, h: i32, format: DrmFourcc, modifier: DrmModifi
 }
 
 fn linear_dmabuf(b: &TestBuffer, w: i32, h: i32, format: DrmFourcc) -> Dmabuf {
-    dmabuf(b, w, h, format, DrmModifier::Linear)
+    dmabuf(b, w, h, format, modifier_from_gpu(b.modifier()))
 }
 
 fn renderer(env: &GpuTestEnv) -> VkRenderer {
     let render = koke_render::Renderer::new(env.device()).expect("koke-render on the test device");
-    VkRenderer::new(render, ModifierPolicy::Linear)
+    let has_linear = env
+        .device()
+        .formats()
+        .render_modifiers(koke_gpu::Fourcc::XRGB8888)
+        .iter()
+        .any(|m| m.modifier == koke_gpu::Modifier::LINEAR);
+    let policy = if has_linear {
+        ModifierPolicy::Linear
+    } else {
+        ModifierPolicy::Tiled
+    };
+    VkRenderer::new(render, policy)
 }
 
 fn scene_of(renderer: &mut VkRenderer, w: i32, h: i32) -> OutputScene {
@@ -510,13 +527,31 @@ fn formats_follow_the_device_and_the_policy() {
         node.st_rdev,
         "the test device's render node"
     );
-    assert!(vk.render_formats().contains(&linear(DrmFourcc::Xrgb8888)));
-    assert!(vk.dmabuf_formats().contains(&linear(DrmFourcc::Argb8888)));
+    let xrgb_mod = modifier_from_gpu(koke_gpu::testing::render_modifier(
+        env.device(),
+        koke_gpu::Fourcc::XRGB8888,
+    ));
+    let argb_mod = modifier_from_gpu(koke_gpu::testing::render_modifier(
+        env.device(),
+        koke_gpu::Fourcc::ARGB8888,
+    ));
+    let xr30_mod = modifier_from_gpu(koke_gpu::testing::render_modifier(
+        env.device(),
+        koke_gpu::Fourcc::XRGB2101010,
+    ));
+    assert!(vk.render_formats().contains(&Format {
+        code: DrmFourcc::Xrgb8888,
+        modifier: xrgb_mod,
+    }));
+    assert!(vk.dmabuf_formats().contains(&Format {
+        code: DrmFourcc::Argb8888,
+        modifier: argb_mod,
+    }));
     // M1b: the HDR scanout renders to 10-bit buffers; clients are offered 8-bit only.
-    assert!(
-        vk.render_formats()
-            .contains(&linear(DrmFourcc::Xrgb2101010))
-    );
+    assert!(vk.render_formats().contains(&Format {
+        code: DrmFourcc::Xrgb2101010,
+        modifier: xr30_mod,
+    }));
     let ten_bit = [
         DrmFourcc::Argb2101010,
         DrmFourcc::Xrgb2101010,
@@ -530,23 +565,35 @@ fn formats_follow_the_device_and_the_policy() {
         "{:?}",
         vk.dmabuf_formats()
     );
-    assert!(
-        vk.render_formats()
-            .iter()
-            .chain(vk.dmabuf_formats().iter())
-            .all(|f| f.modifier == DrmModifier::Linear),
-        "the LINEAR policy allows nothing else"
-    );
+    if xrgb_mod == DrmModifier::Linear {
+        assert!(
+            vk.render_formats()
+                .iter()
+                .chain(vk.dmabuf_formats().iter())
+                .all(|f| f.modifier == DrmModifier::Linear),
+            "the LINEAR policy allows nothing else"
+        );
+    }
     let (w, h) = env.device().max_render_size();
-    let edge = vk.max_target_edge(DrmFourcc::Xrgb8888, &[DrmModifier::Linear]);
+    let edge = vk.max_target_edge(DrmFourcc::Xrgb8888, &[xrgb_mod]);
     assert!(edge > 0 && edge <= w.min(h), "{edge} within {w}x{h}");
 
-    let tiled_bo = buffer_with(&env, 16, 16, DrmFourcc::Xrgb8888, I915_4_TILED);
-    let tiled = dmabuf(&tiled_bo, 16, 16, DrmFourcc::Xrgb8888, I915_4_TILED);
-    assert!(matches!(
-        vk.import_dmabuf(&tiled),
-        Err(VkSmithayError::UnsupportedFormat { .. })
-    ));
+    if xrgb_mod == DrmModifier::Linear {
+        let tiled_bo = buffer_with(&env, 16, 16, DrmFourcc::Xrgb8888, I915_4_TILED);
+        let tiled = dmabuf(&tiled_bo, 16, 16, DrmFourcc::Xrgb8888, I915_4_TILED);
+        assert!(matches!(
+            vk.import_dmabuf(&tiled),
+            Err(VkSmithayError::UnsupportedFormat { .. })
+        ));
+    } else {
+        let linear_only = VkRenderer::new(
+            koke_render::Renderer::new(env.device()).expect("koke-render on the test device"),
+            ModifierPolicy::Linear,
+        );
+        assert!(linear_only.render_formats().iter().next().is_none());
+        drop(linear_only);
+    }
+    let _ = linear;
     assert_eq!(cache_counts(&env), [0, 0, 0]);
     drop(vk);
     env.finish();
@@ -567,13 +614,16 @@ fn half_float_client_buffers_are_offered_once_checked() {
     let mut vk = VkRenderer::with_client_formats(render, policy, client);
     let half_float = [DrmFourcc::Abgr16161616f, DrmFourcc::Xbgr16161616f];
     for code in half_float {
-        for modifier in [
-            DrmModifier::Linear,
-            DrmModifier::I915_x_tiled,
-            I915_4_TILED,
-            I915_4_TILED_DG2_RC_CCS,
-            I915_4_TILED_DG2_RC_CCS_CC,
-        ] {
+        let supported_mods: Vec<DrmModifier> = env
+            .device()
+            .formats()
+            .sample_modifiers(fourcc_to_gpu(code))
+            .iter()
+            .map(|m| modifier_from_gpu(m.modifier))
+            .filter(|&m| policy.allows(m, super::formats::FormatUse::Sample))
+            .collect();
+        assert!(!supported_mods.is_empty(), "{code}: no sample modifiers");
+        for modifier in supported_mods {
             assert!(
                 vk.dmabuf_formats().contains(&Format { code, modifier }),
                 "{code} {modifier:?}: {:?}",
@@ -588,8 +638,12 @@ fn half_float_client_buffers_are_offered_once_checked() {
         "{:?}",
         vk.render_formats()
     );
-    let tiled_bo = buffer_with(&env, 16, 16, DrmFourcc::Abgr16161616f, I915_4_TILED);
-    let tiled = dmabuf(&tiled_bo, 16, 16, DrmFourcc::Abgr16161616f, I915_4_TILED);
+    let fp_mod = modifier_from_gpu(koke_gpu::testing::render_modifier(
+        env.device(),
+        koke_gpu::Fourcc::ABGR16161616F,
+    ));
+    let tiled_bo = buffer_with(&env, 16, 16, DrmFourcc::Abgr16161616f, fp_mod);
+    let tiled = dmabuf(&tiled_bo, 16, 16, DrmFourcc::Abgr16161616f, fp_mod);
     vk.import_dmabuf(&tiled)
         .expect("a checked half-float import");
     assert_eq!(cache_counts(&env), [1, 0, 0]);
@@ -656,23 +710,43 @@ fn yuv_client_buffers_are_offered_once_checked() {
     let client = render.check_ycbcr_formats(&imported, deadline);
     let mut vk = VkRenderer::with_client_formats(render, policy, client);
     let yuv = [DrmFourcc::Nv12, DrmFourcc::P010];
-    let modifiers = [DrmModifier::Linear, DrmModifier::I915_x_tiled, I915_4_TILED];
     let offered: Vec<Format> = vk
         .dmabuf_formats()
         .into_iter()
         .filter(|f| yuv.contains(&f.code))
         .collect();
-    let expected: Vec<Format> = yuv
-        .into_iter()
-        .flat_map(|code| modifiers.map(|modifier| Format { code, modifier }))
+    let expected: Vec<Format> = vk
+        .client_formats()
+        .entries()
+        .iter()
+        .filter(|(f, o)| {
+            *o == koke_gpu::CheckOutcome::Supported
+                && yuv.iter().any(|&code| fourcc_to_gpu(code) == f.fourcc)
+        })
+        .map(|(f, _)| Format {
+            code: super::formats::fourcc_from_gpu(f.fourcc).expect("YUV"),
+            modifier: modifier_from_gpu(f.modifier),
+        })
         .collect();
     assert_eq!(offered, expected, "{:?}", vk.client_formats().entries());
+    assert!(offered.contains(&Format {
+        code: DrmFourcc::Nv12,
+        modifier: DrmModifier::Linear,
+    }));
+    assert!(offered.contains(&Format {
+        code: DrmFourcc::P010,
+        modifier: DrmModifier::Linear,
+    }));
     assert!(
         vk.render_formats().iter().all(|f| !yuv.contains(&f.code)),
         "{:?}",
         vk.render_formats()
     );
-    let nv12 = ycbcr_dmabuf(&env, DrmFourcc::Nv12, I915_4_TILED);
+    let nv12_mod = offered
+        .iter()
+        .find(|f| f.code == DrmFourcc::Nv12 && f.modifier == I915_4_TILED)
+        .map_or(DrmModifier::Linear, |f| f.modifier);
+    let nv12 = ycbcr_dmabuf(&env, DrmFourcc::Nv12, nv12_mod);
     let p010 = ycbcr_dmabuf(&env, DrmFourcc::P010, DrmModifier::Linear);
     vk.import_dmabuf(&nv12).expect("a checked NV12 import");
     vk.import_dmabuf(&p010).expect("a checked P010 import");
@@ -1292,11 +1366,21 @@ fn read_back_shows_what_another_device_wrote() {
         .device()
         .formats()
         .render_modifiers(koke_gpu::Fourcc::XRGB8888);
-    let modifiers: Vec<DrmModifier> = DG2_MODIFIERS
-        .into_iter()
-        .filter(|&m| renderable.iter().any(|i| i.modifier == modifier_to_gpu(m)))
-        .collect();
-    assert!(modifiers.contains(&DrmModifier::Linear), "{modifiers:?}");
+    let modifiers: Vec<DrmModifier> = if renderable
+        .iter()
+        .any(|i| i.modifier == modifier_to_gpu(DrmModifier::Linear))
+    {
+        DG2_MODIFIERS
+            .into_iter()
+            .filter(|&m| renderable.iter().any(|i| i.modifier == modifier_to_gpu(m)))
+            .collect()
+    } else {
+        renderable
+            .iter()
+            .map(|i| modifier_from_gpu(i.modifier))
+            .collect()
+    };
+    assert!(!modifiers.is_empty(), "{modifiers:?}");
 
     for modifier in modifiers {
         let bo = buffer_with(&env, w as u32, h as u32, DrmFourcc::Xrgb8888, modifier);
@@ -1342,16 +1426,28 @@ fn read_back_shows_what_the_adapter_drew() {
         )
     };
     let expected = rect_on_background((w as u32, h as u32), rect, inside, background);
-    let modifiers: Vec<DrmModifier> = DG2_MODIFIERS
-        .into_iter()
-        .filter(|&modifier| {
-            vk.render_formats().contains(&Format {
-                code: DrmFourcc::Xrgb8888,
-                modifier,
+    let render_mods = vk.render_formats();
+    let modifiers: Vec<DrmModifier> = if render_mods.contains(&Format {
+        code: DrmFourcc::Xrgb8888,
+        modifier: DrmModifier::Linear,
+    }) {
+        DG2_MODIFIERS
+            .into_iter()
+            .filter(|&modifier| {
+                render_mods.contains(&Format {
+                    code: DrmFourcc::Xrgb8888,
+                    modifier,
+                })
             })
-        })
-        .collect();
-    assert!(modifiers.contains(&DrmModifier::Linear), "{modifiers:?}");
+            .collect()
+    } else {
+        render_mods
+            .iter()
+            .filter(|f| f.code == DrmFourcc::Xrgb8888)
+            .map(|f| f.modifier)
+            .collect()
+    };
+    assert!(!modifiers.is_empty(), "{modifiers:?}");
 
     for modifier in modifiers {
         let bo = buffer_with(&env, w as u32, h as u32, DrmFourcc::Xrgb8888, modifier);
@@ -1397,16 +1493,28 @@ fn churn_imports_binds_and_drops_back_to_baseline() {
     let mut vk = VkRenderer::new(render, ModifierPolicy::CcsCc);
     let mut output = scene_of(&mut vk, CHURN_SIZE.0, CHURN_SIZE.1);
     let mut fixture = Fixture::new().expect("the headless compositor");
-    let modifiers: Vec<DrmModifier> = DG2_MODIFIERS
-        .into_iter()
-        .filter(|&modifier| {
-            vk.render_formats().contains(&Format {
-                code: DrmFourcc::Xrgb8888,
-                modifier,
+    let render_mods = vk.render_formats();
+    let modifiers: Vec<DrmModifier> = if render_mods.contains(&Format {
+        code: DrmFourcc::Xrgb8888,
+        modifier: DrmModifier::Linear,
+    }) {
+        DG2_MODIFIERS
+            .into_iter()
+            .filter(|&modifier| {
+                render_mods.contains(&Format {
+                    code: DrmFourcc::Xrgb8888,
+                    modifier,
+                })
             })
-        })
-        .collect();
-    assert!(modifiers.contains(&DrmModifier::Linear), "{modifiers:?}");
+            .collect()
+    } else {
+        render_mods
+            .iter()
+            .filter(|f| f.code == DrmFourcc::Xrgb8888)
+            .map(|f| f.modifier)
+            .collect()
+    };
+    assert!(!modifiers.is_empty(), "{modifiers:?}");
 
     for drop_in_flight in [false, true] {
         let target = modifiers[0];

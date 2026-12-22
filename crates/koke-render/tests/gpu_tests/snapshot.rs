@@ -96,11 +96,11 @@ fn copy_then_update(copy: Copy) -> (Image8, Image8, FrameTimes) {
         )
         .expect("B staged into the same texture");
 
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         2 * W as u32,
         H as u32,
         koke_gpu::Fourcc::ARGB8888,
-        koke_gpu::Modifier::LINEAR,
         koke_gpu::testing::GbmUsage::Rendering,
     );
     let target = import_target(&renderer, &buffer);

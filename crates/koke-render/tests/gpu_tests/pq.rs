@@ -20,8 +20,8 @@ use koke_render::{Backdrops, EncodeDamage, Renderer};
 
 use super::support::{check10, fp16_color, target_image10};
 use super::{
-    DG2_MODIFIERS, FrameFixture, assert_matches, frame_size, full, hdr10, import_target, rect, sdr,
-    wait,
+    FrameFixture, assert_matches, device_modifiers, frame_size, full, hdr10, import_target, rect,
+    sdr, wait,
 };
 
 /// The SDR white of [`hdr10`].
@@ -144,7 +144,7 @@ fn encode_10bit(
 ) -> Image10 {
     let buffer = env
         .buffers()
-        .allocate(w, h, format, modifier, GbmUsage::Rendering);
+        .allocate_with_fallback(w, h, format, modifier, GbmUsage::Rendering);
     let target = import_target(renderer, &buffer);
     let mut scene = renderer
         .create_scene(frame_size(w as i32, h as i32))
@@ -172,18 +172,19 @@ fn reference10(
     r.finish_10bit(plan, &EncodeDamage::Full, None)
 }
 
-/// The 10-bit formats on LINEAR, and XR30 on every DG2 modifier.
-fn ten_bit_targets() -> Vec<(String, Fourcc, Modifier)> {
-    let mut targets: Vec<_> = DG2_MODIFIERS
-        .iter()
-        .map(|&(name, m)| (format!("XRGB2101010/{name}"), Fourcc::XRGB2101010, m))
+/// The 10-bit formats on the default render modifier, and XR30 on every device modifier.
+fn ten_bit_targets(device: &koke_gpu::GpuDevice) -> Vec<(String, Fourcc, Modifier)> {
+    let mut targets: Vec<_> = device_modifiers(device, Fourcc::XRGB2101010)
+        .into_iter()
+        .map(|(name, m)| (format!("XRGB2101010/{name}"), Fourcc::XRGB2101010, m))
         .collect();
     for format in [
         Fourcc::XBGR2101010,
         Fourcc::ARGB2101010,
         Fourcc::ABGR2101010,
     ] {
-        targets.push((format!("{format:?}/LINEAR"), format, Modifier::LINEAR));
+        let modifier = koke_gpu::testing::render_modifier(device, format);
+        targets.push((format!("{format:?}/default"), format, modifier));
     }
     targets
 }
@@ -241,7 +242,7 @@ fn pq_encode_matches_the_encode_plan_within_one_code() {
     println!("{record}");
 
     let mut failures = Vec::new();
-    for (case, format, modifier) in ten_bit_targets() {
+    for (case, format, modifier) in ten_bit_targets(env.device()) {
         let actual = encode_10bit(
             &env,
             &second,
@@ -305,12 +306,13 @@ fn pq_encode_sweep_within_one_code() {
     }
     const W: u32 = 64;
     let size = (W, 32);
+    let modifier = koke_gpu::testing::render_modifier(env.device(), Fourcc::XRGB2101010);
     let actual = encode_10bit(
         &env,
         &second,
         &mut renderer,
         size,
-        (Fourcc::XRGB2101010, Modifier::LINEAR),
+        (Fourcc::XRGB2101010, modifier),
         &plan,
         grid(W, &opaque(&values)),
     );
@@ -330,9 +332,9 @@ fn sdr_encode_into_10_bit_targets_matches_the_reference() {
     let mut fx = FrameFixture::new(&env, &second);
     let mut failures = Vec::new();
     for format in [Fourcc::XRGB2101010, Fourcc::XBGR2101010] {
-        let buffer = env
-            .buffers()
-            .allocate(64, 64, format, Modifier::LINEAR, GbmUsage::Rendering);
+        let buffer =
+            env.buffers()
+                .allocate_default(env.device(), 64, 64, format, GbmUsage::Rendering);
         let target = import_target(&fx.renderer, &buffer);
         let mut scene = fx
             .renderer
@@ -437,12 +439,13 @@ fn comparison_strip_round_trips_within_one_code() {
     }
     const W: u32 = 8;
     let size = (W, targets.len().div_ceil(W as usize) as u32);
+    let modifier = koke_gpu::testing::render_modifier(env.device(), Fourcc::XRGB2101010);
     let actual = encode_10bit(
         &env,
         &second,
         &mut renderer,
         size,
-        (Fourcc::XRGB2101010, Modifier::LINEAR),
+        (Fourcc::XRGB2101010, modifier),
         &plan,
         solids(&values),
     );

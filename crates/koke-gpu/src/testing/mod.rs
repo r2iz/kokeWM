@@ -30,6 +30,21 @@ pub use timestamps::write_timestamps;
 use crate::device::export;
 use crate::{ExportedDmabuf, FormatTable, Fourcc, GpuDevice, Modifier, ModifierInfo};
 
+/// Picks a renderable modifier for `fourcc` on `device`: `LINEAR` when renderable, else the
+/// first modifier in `device.formats().render_modifiers(fourcc)`.
+///
+/// # Panics
+/// If the device cannot render into `fourcc` with any modifier.
+pub fn render_modifier(device: &GpuDevice, fourcc: Fourcc) -> Modifier {
+    let mods = device.formats().render_modifiers(fourcc);
+    if mods.iter().any(|m| m.modifier == Modifier::LINEAR) {
+        return Modifier::LINEAR;
+    }
+    mods.first()
+        .unwrap_or_else(|| panic!("no renderable modifier for {fourcc:?}"))
+        .modifier
+}
+
 /// Adds `info` to the sampled modifiers of `format` in `table`, the format table of a fake
 /// device.
 pub fn add_sample(table: &mut FormatTable, format: Fourcc, info: ModifierInfo) {

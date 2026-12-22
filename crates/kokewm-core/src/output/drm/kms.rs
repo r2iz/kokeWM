@@ -492,7 +492,7 @@ impl KmsScanout {
         tracing::info!(
             fourcc = %format.code,
             modifier = format_args!("{:#x}", u64::from(format.modifier)),
-            modifier_name = drm_modifiers::name(format.modifier),
+            modifier_name = drm_modifiers::name(format.modifier).as_deref(),
             candidates = ?candidates,
             "scanout buffer"
         );
@@ -914,8 +914,27 @@ impl ScanoutChain for KmsScanout {
 
     fn set_format(&mut self, depth: ScanoutDepth) -> Result<(), ScanoutError> {
         let preferred = self.async_formats.clone().filter(|_| self.prefer_async);
-        ScanoutFormat::of(depth, &self.render_formats)?
-            .request_preferred(preferred.as_ref(), |format| self.replace_swapchain(format))?;
+        let first = ScanoutFormat::of(depth, &self.render_formats).and_then(|format| {
+            format.request_preferred(preferred.as_ref(), |choice| self.replace_swapchain(choice))
+        });
+        let result = match first {
+            Err(e @ (ScanoutError::Kms(_) | ScanoutError::NoRenderFormat(_))) => {
+                if let Some(alpha) = ScanoutFormat::alpha_fallback(depth, &self.render_formats) {
+                    tracing::info!(
+                        fourcc = %alpha.fourcc(),
+                        error = %e,
+                        "retrying scanout depth with alpha fourcc"
+                    );
+                    alpha.request_preferred(preferred.as_ref(), |choice| {
+                        self.replace_swapchain(choice)
+                    })
+                } else {
+                    Err(e)
+                }
+            }
+            other => other,
+        };
+        result?;
         self.trial = FormatTrial::default();
         Ok(())
     }

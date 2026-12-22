@@ -154,11 +154,11 @@ fn drawn(
 ) -> (Encoded, Encoded) {
     let plan = output.encode_plan();
     let format = format_of(output);
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         W as u32,
         H as u32,
         format,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = import_target(renderer, &buffer);

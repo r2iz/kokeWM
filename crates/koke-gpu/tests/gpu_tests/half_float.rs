@@ -51,7 +51,7 @@ fn format_table_lists_half_float_modifiers() {
             table.render_modifiers(format),
             table.sample_modifiers(format)
         );
-        for &(name, modifier, planes) in rgb_modifiers(env.device()) {
+        for (name, modifier, planes) in rgb_modifiers(env.device()) {
             for list in [
                 table.render_modifiers(format),
                 table.sample_modifiers(format),
@@ -81,7 +81,7 @@ fn half_float_client_buffers_keep_scrgb_values_all_modifiers() {
     let mut failures = Vec::new();
     for format in HALF_FLOAT {
         let opaque = koke_gpu::FormatTable::is_opaque(format);
-        for &(name, modifier, _) in rgb_modifiers(env.device()) {
+        for (name, modifier, _) in rgb_modifiers(env.device()) {
             let case = format!("{format:?} {name}");
             let buffer =
                 env.buffers()
@@ -196,15 +196,9 @@ fn client_format_check_supports_half_float() {
         .check_client_formats(&candidates, std::time::Duration::from_secs(2));
     eprintln!("{:#?}", table.entries());
     for &(format, modifier) in &candidates {
-        let render = env.device().formats().render_modifiers(format);
-        let expected = if render.iter().any(|m| m.modifier == modifier) {
-            CheckOutcome::Supported
-        } else {
-            CheckOutcome::Unsupported
-        };
         assert_eq!(
             table.outcome(format, modifier),
-            Some(expected),
+            Some(CheckOutcome::Supported),
             "{format:?} {modifier:?}"
         );
     }

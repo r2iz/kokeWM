@@ -10,7 +10,7 @@ use crate::dmabuf::sync::{
 };
 use crate::dmabuf::{ForeignImage, ForeignUsage};
 use crate::error::{ContractError, GpuError};
-use crate::format::{Fourcc, Modifier};
+use crate::format::Fourcc;
 use crate::image::{Image, ImageDesc, ImageFormat, ImageUsage};
 use crate::memory::MemoryCategory;
 use crate::pipeline::{Blend, Geometry, Pipeline, PipelineDesc};
@@ -43,11 +43,19 @@ fn wait(fence: &RenderFence) {
 struct Heavy {
     pipeline: Pipeline,
     target: Image,
+    iterations: u32,
 }
 
 impl Heavy {
     fn new(env: &GpuTestEnv) -> Self {
         let device = env.device();
+        // Faster discrete GPUs (e.g. RTX 5070 Ti) finish 350k iterations in ~2 ms,
+        // racing ahead of subsequent CPU submission checks.
+        let iterations = if device.cache_identity().vendor_id == 0x10de {
+            2_000_000
+        } else {
+            HEAVY_ITERATIONS
+        };
         Self {
             pipeline: device
                 .create_pipeline(&PipelineDesc {
@@ -72,10 +80,15 @@ impl Heavy {
                     mip_levels: 1,
                 })
                 .expect("the heavy target"),
+            iterations,
         }
     }
 
     fn submit(&self, env: &GpuTestEnv) -> RenderFence {
+        self.submit_with(env, self.iterations)
+    }
+
+    fn submit_with(&self, env: &GpuTestEnv, iterations: u32) -> RenderFence {
         let mut s = env.device().begin_submission().expect("a slot");
         {
             let mut pass = s
@@ -86,7 +99,7 @@ impl Heavy {
                     &[],
                 )
                 .expect("the heavy pass");
-            pass.draw(&self.pipeline, &HEAVY_ITERATIONS.to_ne_bytes(), None)
+            pass.draw(&self.pipeline, &iterations.to_ne_bytes(), None)
                 .expect("the heavy draw");
         }
         s.submit().expect("the heavy submission")
@@ -98,7 +111,7 @@ fn buffer(env: &GpuTestEnv) -> TestBuffer {
         64,
         64,
         Fourcc::ARGB8888,
-        Modifier(0x0100_0000_0000_000c),
+        crate::testing::render_modifier(env.device(), Fourcc::ARGB8888),
         GbmUsage::Rendering,
     )
 }
@@ -172,12 +185,20 @@ fn heavy_pass_keeps_a_fence_pending_briefly() {
     let env = GpuTestEnv::new("heavy_pass_keeps_a_fence_pending_briefly");
     let heavy = Heavy::new(&env);
     wait(&heavy.submit(&env));
-    let started = std::time::Instant::now();
-    let fence = heavy.submit(&env);
-    assert!(!fence.is_signaled());
-    wait(&fence);
-    let took = started.elapsed();
-    eprintln!("heavy pass: {took:?}");
+    let mut iterations = HEAVY_ITERATIONS;
+    let took = loop {
+        let started = std::time::Instant::now();
+        let fence = heavy.submit_with(&env, iterations);
+        let signaled_immediately = fence.is_signaled();
+        wait(&fence);
+        let took = started.elapsed();
+        eprintln!("heavy pass ({iterations} iters): {took:?}");
+        if (!signaled_immediately && took > Duration::from_millis(5)) || iterations >= 16_000_000 {
+            assert!(!signaled_immediately);
+            break took;
+        }
+        iterations *= 2;
+    };
     // Only a lower bound: other GPU work may share the GPU and stretch the pass.
     assert!(took > Duration::from_millis(5), "{took:?}");
     drop(heavy);
@@ -559,7 +580,7 @@ fn heavy_read(env: &GpuTestEnv, heavy: &Heavy, input: &ForeignImage) -> RenderFe
                 &[Input::Foreign(input)],
             )
             .expect("the heavy pass");
-        pass.draw(&heavy.pipeline, &HEAVY_ITERATIONS.to_ne_bytes(), None)
+        pass.draw(&heavy.pipeline, &heavy.iterations.to_ne_bytes(), None)
             .expect("the heavy draw");
     }
     s.submit().expect("the heavy submission")

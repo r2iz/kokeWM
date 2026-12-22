@@ -6,8 +6,8 @@
 //! output.
 
 use koke_geom::{Framebuffer, Homography, Rect};
+use koke_gpu::Fourcc;
 use koke_gpu::testing::{GbmUsage, GpuTestEnv, TestBuffer};
-use koke_gpu::{Fourcc, Modifier};
 use koke_render::ops::{CornerRadii, DrawOp, Premultiplied, RoundedRect, SdfShape};
 use koke_render::reference::Image8;
 use koke_render::{Backdrops, EncodeDamage, EncodeDest, EncodeTarget, Renderer, Texture};
@@ -62,11 +62,11 @@ fn scene_ops() -> Vec<DrawOp<Texture>> {
 }
 
 fn allocate(env: &GpuTestEnv, format: Fourcc) -> TestBuffer {
-    env.buffers().allocate(
+    env.buffers().allocate_default(
+        env.device(),
         W as u32,
         H as u32,
         format,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     )
 }

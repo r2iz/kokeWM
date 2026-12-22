@@ -532,6 +532,67 @@ impl<'d> Submission<'d> {
         Ok(())
     }
 
+    /// Records the copy of tightly packed RGB `pixels` into `dst`, an import created to fill
+    /// a sample-only RGB dmabuf (`dmabuf::import_rgb_for_fill`). Follows the same ordering and
+    /// barrier discipline as [`Submission::fill_planes`].
+    pub(crate) fn fill_image(&mut self, dst: &ForeignImage, pixels: &[u8]) -> Result<(), GpuError> {
+        if !dst.belongs_to(self.shared()) {
+            return Err(cross_device(dst.device_epoch(), self.shared().epoch));
+        }
+        self.order.admits(Step::Upload)?;
+        if !dst.fillable() {
+            return Err(missing("upload_dst"));
+        }
+        let Some(bpp) = crate::format::pixel_bytes(dst.format()) else {
+            return Err(ContractError::FormatMismatch.into());
+        };
+        let (w, h) = dst.size();
+        let needed = u64::from(w) * u64::from(h) * u64::from(bpp);
+        if pixels.len() as u64 != needed {
+            return Err(ContractError::OutOfBounds {
+                what: "the contents of the RGB image",
+            }
+            .into());
+        }
+        self.check_aliases(&[(dst, true)])?;
+        let mut buffer = HostBuffer::new(&self.device.0, pixels.len(), HostAccess::OneShot)?;
+        buffer.write()[..pixels.len()].copy_from_slice(pixels);
+        buffer.flush()?;
+        self.wait_for_implicit_fences(dst, Access::Write)?;
+        self.end_pass();
+        let barrier = self.use_foreign(dst, ImageUse::CopyDst, Contents::Discard, true);
+        self.barriers(&barrier.into_iter().collect::<Vec<_>>(), &[]);
+        let region = vk::BufferImageCopy::default()
+            .buffer_offset(0)
+            .image_subresource(
+                vk::ImageSubresourceLayers::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .mip_level(0)
+                    .base_array_layer(0)
+                    .layer_count(1),
+            )
+            .image_extent(vk::Extent3D {
+                width: w,
+                height: h,
+                depth: 1,
+            });
+        // SAFETY: the command buffer is outside a render pass; the staging buffer holds the
+        // whole image (`needed` bytes); `dst` is in TRANSFER_DST_OPTIMAL and has TRANSFER_DST.
+        unsafe {
+            self.shared().device.cmd_copy_buffer_to_image(
+                self.cb(),
+                buffer.handle(),
+                dst.handle(),
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[region],
+            );
+        }
+        self.pending.touch(buffer.state());
+        self.keep.buffers.push(buffer);
+        self.order = self.order.after(Step::Upload);
+        Ok(())
+    }
+
     /// Starts a render pass marked before uploads: like [`Submission::render`], for a pass
     /// that must read textures before the submission's uploads overwrite them (a snapshot of
     /// a window's surfaces; ADR-014 addendum M4, 4). The passes marked so come first in a

@@ -18,7 +18,7 @@ use koke_render::reference::{Image8, RefFrame, RefTexture};
 use koke_render::{Backdrops, EncodeDamage, Renderer, Texture, Warp};
 
 use super::support::{check10, fp16_color, target_image, target_image10, tone_mapped};
-use super::{DG2_MODIFIERS, assert_matches, frame_size, full, import_target, rect, sdr, wait};
+use super::{assert_matches, device_modifiers, frame_size, full, import_target, rect, sdr, wait};
 
 /// The SDR white of the HDR output whose capture is tone mapped.
 const REFERENCE_WHITE: f64 = 203.0;
@@ -155,7 +155,7 @@ fn encode(
 ) -> TestBuffer {
     let buffer = env
         .buffers()
-        .allocate(w, h, format, modifier, GbmUsage::Rendering);
+        .allocate_with_fallback(w, h, format, modifier, GbmUsage::Rendering);
     let target = import_target(renderer, &buffer);
     let mut scene = renderer
         .create_scene(frame_size(w as i32, h as i32))
@@ -294,12 +294,14 @@ fn the_tone_mapped_encode_matches_the_encode_plan_within_one_code() {
         );
     }
 
-    let mut targets: Vec<(String, Fourcc, Modifier)> = DG2_MODIFIERS
-        .iter()
-        .map(|&(name, m)| (format!("XRGB8888/{name}"), Fourcc::XRGB8888, m))
-        .collect();
+    let mut targets: Vec<(String, Fourcc, Modifier)> =
+        device_modifiers(env.device(), Fourcc::XRGB8888)
+            .into_iter()
+            .map(|(name, m)| (format!("XRGB8888/{name}"), Fourcc::XRGB8888, m))
+            .collect();
     for format in [Fourcc::ARGB8888, Fourcc::ABGR8888, Fourcc::XBGR8888] {
-        targets.push((format!("{format:?}/LINEAR"), format, Modifier::LINEAR));
+        let modifier = koke_gpu::testing::render_modifier(env.device(), format);
+        targets.push((format!("{format:?}/default"), format, modifier));
     }
     let mut failures = Vec::new();
     for (case, format, modifier) in targets {
@@ -325,11 +327,12 @@ fn the_tone_mapped_encode_matches_the_encode_plan_within_one_code() {
         filter: Filter::Nearest,
     });
     let format = Fourcc::ARGB8888;
+    let modifier = koke_gpu::testing::render_modifier(env.device(), format);
     let buffer = encode(
         &env,
         &mut renderer,
         size,
-        (format, Modifier::LINEAR),
+        (format, modifier),
         (&plan, zoom),
         grid(W, &colors),
     );
@@ -346,11 +349,12 @@ fn the_tone_mapped_encode_matches_the_encode_plan_within_one_code() {
         .err(),
     );
     for format in [Fourcc::XRGB2101010, Fourcc::ARGB2101010] {
+        let modifier = koke_gpu::testing::render_modifier(env.device(), format);
         let buffer = encode(
             &env,
             &mut renderer,
             size,
-            (format, Modifier::LINEAR),
+            (format, modifier),
             (&plan, None),
             grid(W, &colors),
         );
@@ -413,11 +417,12 @@ fn the_gamut_mapped_encode_matches_the_encode_plan_within_one_code() {
     }
     let mut failures = Vec::new();
     for format in [Fourcc::XRGB8888, Fourcc::ARGB8888] {
+        let modifier = koke_gpu::testing::render_modifier(env.device(), format);
         let buffer = encode(
             &env,
             &mut renderer,
             size,
-            (format, Modifier::LINEAR),
+            (format, modifier),
             (&plan, None),
             grid(W, &colors),
         );

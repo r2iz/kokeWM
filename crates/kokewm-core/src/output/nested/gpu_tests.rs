@@ -72,16 +72,25 @@ fn allocator() -> GbmDmabufAllocator {
     DmabufAllocator(GbmAllocator::new(gbm, GbmBufferFlags::RENDERING))
 }
 
-fn host() -> FakeHostSurface {
+fn host_modifier(env: &GpuTestEnv) -> Modifier {
+    Modifier::from(koke_gpu::testing::render_modifier(env.device(), koke_gpu::Fourcc::XRGB8888).0)
+}
+
+fn host(modifier: Modifier) -> FakeHostSurface {
     FakeHostSurface::new(FormatSet::from_iter([Format {
         code: Fourcc::Xrgb8888,
-        modifier: Modifier::Linear,
+        modifier,
     }]))
 }
 
 fn renderer(env: &GpuTestEnv) -> VkRenderer {
     let render = koke_render::Renderer::new(env.device()).expect("koke-render on the test device");
-    VkRenderer::new(render, ModifierPolicy::Linear)
+    let policy = if host_modifier(env) == Modifier::Linear {
+        ModifierPolicy::Linear
+    } else {
+        ModifierPolicy::Tiled
+    };
+    VkRenderer::new(render, policy)
 }
 
 fn output_scene(vk: &mut VkRenderer, w: i32, h: i32) -> OutputScene {
@@ -117,10 +126,11 @@ fn set_mode(output: &Output, w: i32, h: i32) {
 }
 
 fn host_presenter(env: &GpuTestEnv, output: &Output) -> Presenter {
+    let modifier = host_modifier(env);
     NestedPresenter::new(
-        host(),
+        host(modifier),
         allocator(),
-        (Fourcc::Xrgb8888, vec![Modifier::Linear]),
+        (Fourcc::Xrgb8888, vec![modifier]),
         output,
         env.census().clone(),
     )
@@ -676,11 +686,14 @@ fn nested_presenter_real_gpu_fake_host() {
     // A clone of a host buffer keeps its render-target cache entry alive.
     drop(shown);
     release(&mut presenter, again);
+    let expected_mod = host_modifier(&env);
     let registrations = presenter
         .host()
         .requests()
         .iter()
-        .filter(|r| matches!(r, HostRequest::Register { modifier, .. } if *modifier == Modifier::Linear))
+        .filter(
+            |r| matches!(r, HostRequest::Register { modifier, .. } if *modifier == expected_mod),
+        )
         .count();
     assert_eq!(
         registrations, 3,

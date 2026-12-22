@@ -293,15 +293,23 @@ pub(super) struct LossSeen {
     pub(super) second_first_after: Option<QueuedPlanes>,
 }
 
-/// A LINEAR dmabuf of `fourcc` and `(w, h)` from the render node `node`, created by
+/// A dmabuf of `fourcc` and `(w, h)` from the render node `node` with `modifier`, created by
 /// `client`.
 fn dmabuf_of(
     client: &mut TestClient,
     node: koke_gpu::DrmNodeId,
     fourcc: Fourcc,
+    modifier: Modifier,
     size: (i32, i32),
 ) -> ClientBuffer {
-    dmabuf_created(client, node, fourcc, size, DmabufCreate::Immediate)
+    dmabuf_created(
+        client,
+        node,
+        fourcc,
+        modifier,
+        size,
+        DmabufCreate::Immediate,
+    )
 }
 
 /// [`dmabuf_of`], created `how`.
@@ -309,18 +317,21 @@ fn dmabuf_created(
     client: &mut TestClient,
     node: koke_gpu::DrmNodeId,
     fourcc: Fourcc,
+    modifier: Modifier,
     (w, h): (i32, i32),
     how: DmabufCreate,
 ) -> ClientBuffer {
+    use smithay::backend::allocator::Buffer as _;
     let mut allocator = host_allocator_on(node).expect("an allocator");
     let dmabuf = allocator
         .create_buffer(
             u32::try_from(w).expect("a width"),
             u32::try_from(h).expect("a height"),
             fourcc,
-            &[Modifier::Linear],
+            &[modifier],
         )
         .expect("a dmabuf");
+    let chosen = dmabuf.format().modifier;
     let fd = dmabuf
         .handles()
         .next()
@@ -331,7 +342,7 @@ fn dmabuf_created(
         width: w,
         height: h,
         fourcc: fourcc as u32,
-        modifier: u64::from(Modifier::Linear),
+        modifier: u64::from(chosen),
         planes: vec![DmabufSpecPlane {
             fd,
             offset: dmabuf.offsets().next().expect("an offset"),
@@ -543,8 +554,16 @@ impl Run {
     /// A LINEAR dmabuf of `fourcc` and `(w, h)` from the GPU's render node, of the window's
     /// client.
     fn dmabuf(&mut self, fourcc: Fourcc, size: (i32, i32)) -> ClientBuffer {
-        let node = self.s.app.runtime.renderer_mut().gpu().info().render_node;
-        dmabuf_of(&mut self.window, node, fourcc, size)
+        let gpu = self.s.app.runtime.renderer_mut().gpu();
+        let node = gpu.info().render_node;
+        let modifier = Modifier::from(
+            koke_gpu::testing::render_modifier(
+                gpu,
+                crate::vk_smithay::formats::fourcc_to_gpu(fourcc),
+            )
+            .0,
+        );
+        dmabuf_of(&mut self.window, node, fourcc, modifier, size)
     }
 
     /// The window's configured size.
@@ -1089,10 +1108,25 @@ impl Run {
     /// import with `zwp_linux_buffer_params_v1.create`: the error kokeWM ends that client
     /// with, `None` if it imports it.
     pub(super) fn ask_dmabuf(&mut self, fourcc: Fourcc) -> Option<String> {
-        let node = self.s.app.runtime.renderer_mut().gpu().info().render_node;
+        let gpu = self.s.app.runtime.renderer_mut().gpu();
+        let node = gpu.info().render_node;
+        let modifier = Modifier::from(
+            koke_gpu::testing::render_modifier(
+                gpu,
+                crate::vk_smithay::formats::fourcc_to_gpu(fourcc),
+            )
+            .0,
+        );
         let size = self.window_size();
         let mut asker = self.s.connect();
-        let buffer = dmabuf_created(&mut asker, node, fourcc, size, DmabufCreate::Async);
+        let buffer = dmabuf_created(
+            &mut asker,
+            node,
+            fourcc,
+            modifier,
+            size,
+            DmabufCreate::Async,
+        );
         for _ in 0..100 {
             if let Err(e) = asker.flush() {
                 return Some(format!("{e:?}"));
@@ -1525,7 +1559,15 @@ impl Run {
             i32::try_from(w).expect("a width"),
             i32::try_from(h).expect("a height"),
         );
-        let buffer = dmabuf_of(locker, node, Fourcc::Xrgb8888, size);
+        let gpu = self.s.app.runtime.renderer_mut().gpu();
+        let modifier = Modifier::from(
+            koke_gpu::testing::render_modifier(
+                gpu,
+                crate::vk_smithay::formats::fourcc_to_gpu(Fourcc::Xrgb8888),
+            )
+            .0,
+        );
+        let buffer = dmabuf_of(locker, node, Fourcc::Xrgb8888, modifier, size);
         locker
             .attach_lock_surface_buffer(*surface, buffer)
             .expect("the lock surface's buffer");

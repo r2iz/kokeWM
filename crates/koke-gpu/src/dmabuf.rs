@@ -160,13 +160,25 @@ impl ImportShape {
 
     /// The shape of the import that fills a YCbCr dmabuf the device exported
     /// ([`import_for_fill`]): the sampled shape that can also be copied to (every YCbCr
-    /// modifier of ANV has `TRANSFER_DST`, m5b Y0a). `None` for RGB, which koke-gpu writes
-    /// through a render target import.
+    /// modifier of ANV has `TRANSFER_DST`, m5b Y0a). `None` for RGB, which uses
+    /// [`fill_rgb_of`](Self::fill_rgb_of) when sample-only.
     pub(crate) fn fill_of(f: Fourcc) -> Option<Self> {
         let mut shape = Self::of(f, ForeignUsage::Sampled)?;
         if shape.view_formats.is_empty() {
             return None;
         }
+        shape.usage |= vk::ImageUsageFlags::TRANSFER_DST;
+        Some(shape)
+    }
+
+    /// The shape of the import that fills a sample-only RGB dmabuf the device exported
+    /// ([`import_rgb_for_fill`]): the sampled shape with `TRANSFER_DST`, used when the
+    /// driver does not support `COLOR_ATTACHMENT` for the modifier (e.g. `LINEAR` on NVIDIA).
+    pub(crate) fn fill_rgb_of(f: Fourcc) -> Option<Self> {
+        if !matches!(FormatTable::sample_path(f), Some(SamplePath::Rgb)) {
+            return None;
+        }
+        let mut shape = Self::of(f, ForeignUsage::Sampled)?;
         shape.usage |= vk::ImageUsageFlags::TRANSFER_DST;
         Some(shape)
     }
@@ -416,6 +428,25 @@ pub(crate) fn import_for_fill(
     check_plane_count(d, &info)?;
     let bo = plane_bo(d)?;
     let shape = ImportShape::fill_of(d.format).ok_or_else(unsupported)?;
+    import_extent(&shared.instance, shared.physical, &shape, d.modifier).ok_or_else(unsupported)?;
+    import_shaped(shared, d, bo, ForeignUsage::Sampled, false, info, shape)
+}
+
+/// Imports a sample-only RGB dmabuf `d`, which the device exported itself, so that the
+/// start-up format check can fill it via `Submission::fill_image`.
+pub(crate) fn import_rgb_for_fill(
+    shared: &Rc<DeviceShared>,
+    d: &DmabufDesc<'_>,
+) -> Result<ForeignImage, ImportError> {
+    let unsupported = || ImportError::UnsupportedModifier {
+        format: d.format,
+        modifier: d.modifier,
+    };
+    d.check_fds()?;
+    let info = supported(&shared.formats, d, ForeignUsage::Sampled)?;
+    check_plane_count(d, &info)?;
+    let bo = plane_bo(d)?;
+    let shape = ImportShape::fill_rgb_of(d.format).ok_or_else(unsupported)?;
     import_extent(&shared.instance, shared.physical, &shape, d.modifier).ok_or_else(unsupported)?;
     import_shaped(shared, d, bo, ForeignUsage::Sampled, false, info, shape)
 }

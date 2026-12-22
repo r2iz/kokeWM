@@ -96,9 +96,9 @@ impl GpuFixture {
         })
     }
 
-    /// As [`Self::new`], its host buffers XRGB2101010 (LINEAR): the app's frames encoded for
-    /// an HDR output (PQ needs 10 bits; [`Self::next_output_color`]), read back with
-    /// [`Self::read_output_10bit`].
+    /// As [`Self::new`], its host buffers XRGB2101010 (or ARGB2101010 when GBM refuses
+    /// XRGB2101010, as on NVIDIA): the app's frames encoded for an HDR output (PQ needs 10
+    /// bits; [`Self::next_output_color`]), read back with [`Self::read_output_10bit`].
     ///
     /// # Panics
     /// If a part cannot be created.
@@ -143,12 +143,43 @@ impl GpuFixture {
             .advertise_dmabuf(main_device, &formats)
             .expect("the renderer's dmabuf formats");
         let census = env.census().clone();
-        let allocator = host_allocator(env.device()).expect("GBM on the test device's node");
+        let mut allocator = host_allocator(env.device()).expect("GBM on the test device's node");
+        let modifiers_of = |code: Fourcc| -> Vec<Modifier> {
+            let mods: Vec<Modifier> = vk
+                .borrow()
+                .render_formats()
+                .iter()
+                .filter(|f| f.code == code)
+                .map(|f| f.modifier)
+                .collect();
+            if mods.contains(&Modifier::Linear) {
+                vec![Modifier::Linear]
+            } else {
+                mods
+            }
+        };
+        let (host_format, host_modifiers) = {
+            let mods = modifiers_of(format);
+            if format == Fourcc::Xrgb2101010 {
+                // NVIDIA GBM refuses XR30; probe once and fall back to AR30 if needed.
+                let ok = {
+                    use smithay::backend::allocator::Allocator as _;
+                    allocator.create_buffer(16, 16, format, &mods).is_ok()
+                };
+                if ok {
+                    (format, mods)
+                } else {
+                    (Fourcc::Argb2101010, modifiers_of(Fourcc::Argb2101010))
+                }
+            } else {
+                (format, mods)
+            }
+        };
         let output = OutputRenderState::new(fixture.output().clone(), frame, scene, |output| {
             NestedPresenter::new(
-                host(format),
+                host(host_format, &host_modifiers),
                 allocator,
-                (format, vec![Modifier::Linear]),
+                (host_format, host_modifiers),
                 output,
                 census,
             )
@@ -558,6 +589,15 @@ impl GpuFixture {
         image
     }
 
+    /// The fourcc of the host's last committed buffer, if any.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn output_format(&self) -> Option<Fourcc> {
+        self.output.presenter().host().last_committed().map(|b| {
+            use smithay::backend::allocator::Buffer as _;
+            b.format().code
+        })
+    }
+
     /// [`Self::read_output`] of a [`Self::ten_bit`] fixture: its XRGB2101010 rows.
     ///
     /// # Panics
@@ -634,9 +674,11 @@ fn output_frame(w: i32, h: i32, scale: Scale120) -> OutputFrame {
     .expect("a valid output frame")
 }
 
-fn host(format: Fourcc) -> FakeHostSurface {
-    FakeHostSurface::new(FormatSet::from_iter([Format {
-        code: format,
-        modifier: Modifier::Linear,
-    }]))
+fn host(format: Fourcc, modifiers: &[Modifier]) -> FakeHostSurface {
+    FakeHostSurface::new(FormatSet::from_iter(modifiers.iter().map(|&modifier| {
+        Format {
+            code: format,
+            modifier,
+        }
+    })))
 }

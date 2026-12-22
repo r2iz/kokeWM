@@ -469,11 +469,33 @@ fn probe_e1_advertised_matrix() {
     gpu.finish();
 }
 
-/// A carrier BO of at least `bytes` (GBM XRGB8888 LINEAR, 16 KiB rows): memory a layout
+/// A carrier BO of at least `bytes` (GBM XRGB8888, 16 KiB rows): memory a layout
 /// probe describes as it likes.
 fn carrier(gbm: &gbm::Device<File>, bytes: u64) -> ClientBo {
     let rows = u32::try_from(bytes.div_ceil(16384) + 1).expect("a small carrier");
-    gbm_bo(gbm, (4096, rows), Fourcc::Xrgb8888, Modifier::Linear, false).expect("a carrier")
+    gbm_bo(gbm, (4096, rows), Fourcc::Xrgb8888, Modifier::Linear, false)
+        .or_else(|_| {
+            let bo = gbm
+                .create_buffer_object::<()>(
+                    4096,
+                    rows,
+                    Fourcc::Xrgb8888,
+                    gbm::BufferObjectFlags::RENDERING,
+                )
+                .map_err(|e| format!("gbm alloc: {e}"))?;
+            let fd = bo.fd().map_err(|e| format!("gbm fd: {e}"))?;
+            let planes = (0..bo.plane_count() as i32)
+                .map(|p| (bo.offset(p), bo.stride_for_plane(p)))
+                .collect();
+            let size = bo_size(&fd);
+            Ok::<_, String>(ClientBo {
+                fd,
+                planes,
+                size,
+                producer: "gbm",
+            })
+        })
+        .expect("a carrier")
 }
 
 /// Who refused an import: kokeWM's own rules (koke-gpu's checks before Vulkan) or the driver
@@ -1023,16 +1045,33 @@ fn end_victim(name: &str, device: GpuDevice, vk: RefCell<VkRenderer>) {
 fn probe_e4_classification() {
     let env = GpuTestEnv::new("probe_e4_classification");
     let gbm = gbm_device();
-    let rgb =
-        gbm_bo(&gbm, (64, 48), Fourcc::Xrgb8888, Modifier::Linear, true).expect("an RGB buffer");
+    let rgb_mod = {
+        let m = koke_gpu::testing::render_modifier(env.device(), koke_gpu::Fourcc::XRGB8888);
+        Modifier::from(m.0)
+    };
+    let nv12_mod = {
+        let sample = env
+            .device()
+            .formats()
+            .sample_modifiers(koke_gpu::Fourcc::NV12);
+        if sample
+            .iter()
+            .any(|i| Modifier::from(i.modifier.0) == I915_4_TILED)
+        {
+            I915_4_TILED
+        } else {
+            Modifier::Linear
+        }
+    };
+    let rgb = gbm_bo(&gbm, (64, 48), Fourcc::Xrgb8888, rgb_mod, true).expect("an RGB buffer");
     let rgb_dmabuf = || {
         let planes: Vec<_> = rgb.planes.iter().map(|&(o, s)| (&rgb.fd, o, s)).collect();
-        smithay_dmabuf((64, 48), Fourcc::Xrgb8888, Modifier::Linear, &planes)
+        smithay_dmabuf((64, 48), Fourcc::Xrgb8888, rgb_mod, &planes)
     };
-    let nv12 = vk_bo(env.device(), (64, 48), Fourcc::Nv12, I915_4_TILED, 1).expect("NV12");
+    let nv12 = vk_bo(env.device(), (64, 48), Fourcc::Nv12, nv12_mod, 1).expect("NV12");
     let nv12_dmabuf = || {
         let planes: Vec<_> = nv12.planes.iter().map(|&(o, s)| (&nv12.fd, o, s)).collect();
-        smithay_dmabuf((64, 48), Fourcc::Nv12, I915_4_TILED, &planes)
+        smithay_dmabuf((64, 48), Fourcc::Nv12, nv12_mod, &planes)
     };
     let other = carrier(&gbm, 1 << 20);
     let rejected: Vec<(&str, Dmabuf)> = vec![
@@ -1049,13 +1088,13 @@ fn probe_e4_classification() {
             smithay_dmabuf(
                 (64, 48),
                 Fourcc::Nv12,
-                I915_4_TILED,
+                nv12_mod,
                 &[(&nv12.fd, y.0, y.1), (&other.fd, 0, uv.1)],
             )
         }),
         ("NV12 odd extent 64x47", {
             let planes: Vec<_> = nv12.planes.iter().map(|&(o, s)| (&nv12.fd, o, s)).collect();
-            smithay_dmabuf((64, 47), Fourcc::Nv12, I915_4_TILED, &planes)
+            smithay_dmabuf((64, 47), Fourcc::Nv12, nv12_mod, &planes)
         }),
     ];
 
@@ -1123,10 +1162,30 @@ fn a_dmabuf_whose_client_closed_its_fds_after_create_immed_passes_the_check() {
     gpu.fixture().roundtrip(&mut client).expect("a roundtrip");
     let gbm = gbm_device();
     let mut made = Vec::new();
-    for (fourcc, modifier) in [
-        (Fourcc::Xrgb8888, Modifier::Linear),
-        (Fourcc::Argb8888, I915_4_TILED),
-    ] {
+    let pairs: Vec<(Fourcc, Modifier)> = [Fourcc::Xrgb8888, Fourcc::Argb8888]
+        .into_iter()
+        .map(|fourcc| {
+            let gpu_fourcc = crate::vk_smithay::formats::fourcc_to_gpu(fourcc);
+            let render = gpu.env().device().formats().render_modifiers(gpu_fourcc);
+            let m = if fourcc == Fourcc::Xrgb8888
+                && render
+                    .iter()
+                    .any(|i| i.modifier == koke_gpu::Modifier::LINEAR)
+            {
+                Modifier::Linear
+            } else if fourcc == Fourcc::Argb8888
+                && render
+                    .iter()
+                    .any(|i| Modifier::from(i.modifier.0) == I915_4_TILED)
+            {
+                I915_4_TILED
+            } else {
+                Modifier::from(render[0].modifier.0)
+            };
+            (fourcc, m)
+        })
+        .collect();
+    for (fourcc, modifier) in pairs {
         let bo = gbm_bo(&gbm, (64, 48), fourcc, modifier, true).expect("a GBM buffer");
         let spec = DmabufSpec {
             width: 64,

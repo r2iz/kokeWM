@@ -14,9 +14,9 @@ use smithay::backend::allocator::Modifier as DrmModifier;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::{Buffer as _, Fourcc as DrmFourcc};
 
-#[cfg(test)]
-use super::formats::modifier_to_gpu;
 use super::formats::{fourcc_to_gpu, with_dmabuf_desc};
+#[cfg(test)]
+use super::formats::{modifier_from_gpu, modifier_to_gpu};
 
 /// The pixels of `d` as the independent device `second` reads them once the dmabuf's
 /// implicit write fence has signaled: tightly packed rows of 4 bytes per pixel, in the
@@ -119,20 +119,70 @@ pub(crate) fn render_buffer(
     )
 }
 
-/// A LINEAR XRGB8888 GBM buffer of `width` x `height` on the test device whose pixels are
-/// `rgb(x, y)` (the RGB counterpart of [`export_ycbcr`]: known contents a client shows),
-/// written through GBM before this returns.
+/// A XRGB8888 GBM buffer of `width` x `height` on the test device whose pixels are `rgb(x, y)`
+/// (the RGB counterpart of [`export_ycbcr`]: known contents a client shows). Uses `LINEAR`
+/// CPU writes when renderable; otherwise renders horizontal spans on `env.device()`.
 #[cfg(test)]
 pub(crate) fn painted_buffer(
     env: &GpuTestEnv,
     (width, height): (u32, u32),
     rgb: impl Fn(u32, u32) -> [u8; 3],
 ) -> TestBuffer {
-    let mut buffer = render_buffer(env, width, height, DrmFourcc::Xrgb8888, DrmModifier::Linear);
-    buffer.cpu_write(|x, y| {
-        let [r, g, b] = rgb(x, y);
-        [b, g, r, 0xff]
-    });
+    let modifier = modifier_from_gpu(koke_gpu::testing::render_modifier(
+        env.device(),
+        koke_gpu::Fourcc::XRGB8888,
+    ));
+    let mut buffer = render_buffer(env, width, height, DrmFourcc::Xrgb8888, modifier);
+    if modifier == DrmModifier::Linear {
+        buffer.cpu_write(|x, y| {
+            let [r, g, b] = rgb(x, y);
+            [b, g, r, 0xff]
+        });
+        return buffer;
+    }
+    let planes = buffer.planes();
+    let target = env
+        .device()
+        .import_dmabuf(&buffer.desc(&planes), koke_gpu::ForeignUsage::RenderTarget)
+        .expect("painted_buffer render target");
+    let mut s = env.device().begin_submission().expect("a slot");
+    for y in 0..height {
+        let mut x = 0;
+        while x < width {
+            let c = rgb(x, y);
+            let start = x;
+            while x < width && rgb(x, y) == c {
+                x += 1;
+            }
+            let color = [
+                f32::from(c[0]) / 255.0,
+                f32::from(c[1]) / 255.0,
+                f32::from(c[2]) / 255.0,
+                1.0,
+            ];
+            let area = koke_gpu::PxRect {
+                x: start as i32,
+                y: y as i32,
+                width: x - start,
+                height: 1,
+            };
+            drop(
+                s.render(
+                    koke_gpu::Target::Foreign(&target),
+                    koke_gpu::Load::Clear(color),
+                    area,
+                    &[],
+                )
+                .expect("painted_buffer clear"),
+            );
+        }
+    }
+    let fence = s.submit().expect("painted_buffer submit");
+    assert_eq!(
+        fence.wait_blocking(koke_gpu::testing::FENCE_WAIT).ok(),
+        Some(true)
+    );
+    drop((target, planes));
     buffer
 }
 

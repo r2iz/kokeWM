@@ -7,7 +7,7 @@
 use koke_color::EncodePlan;
 use koke_geom::{Framebuffer, Rect};
 use koke_gpu::testing::{GbmUsage, GpuTestEnv};
-use koke_gpu::{Fourcc, MemoryCategory, Modifier};
+use koke_gpu::{Fourcc, MemoryCategory};
 use koke_render::ops::DrawOp;
 use koke_render::reference::{Image8, Image10, RefFrame, RefTexture};
 use koke_render::{Backdrops, EncodeDamage, Renderer, ShmFormat};
@@ -149,11 +149,11 @@ fn gpu_frames<I>(
             &image.bytes,
         )
         .expect("the cursor's texture");
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         W as u32,
         H as u32,
         format,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = import_target(renderer, &buffer);
@@ -298,11 +298,11 @@ fn the_cost_of_the_cursor_tile_is_measured() {
             &image.bytes,
         )
         .expect("the cursor's texture");
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         w as u32,
         h as u32,
         Fourcc::XRGB2101010,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = import_target(&renderer, &buffer);

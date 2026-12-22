@@ -84,15 +84,17 @@ pub enum ExportError {
 }
 
 /// How an exported image of `format` is created: with the union of the usages of its
-/// imports (RGB: render target and sampled; YCbCr: sampled and the fill's copy), so that
-/// the driver lays it out for them.
-fn export_shape(format: Fourcc) -> Option<ImportShape> {
+/// imports (RGB: render target and sampled, or sampled and transfer-dst when the modifier
+/// is sample-only; YCbCr: sampled and the fill's copy), so that the driver lays it out for
+/// them.
+fn export_shape(format: Fourcc, render_target: bool) -> Option<ImportShape> {
     match FormatTable::sample_path(format)? {
-        SamplePath::Rgb => {
+        SamplePath::Rgb if render_target => {
             let mut shape = ImportShape::of(format, ForeignUsage::Sampled)?;
             shape.usage |= ImportShape::of(format, ForeignUsage::RenderTarget)?.usage;
             Some(shape)
         }
+        SamplePath::Rgb => ImportShape::fill_rgb_of(format),
         SamplePath::Planes(_) => ImportShape::fill_of(format),
     }
 }
@@ -145,7 +147,12 @@ pub(crate) fn export(
     planes: u32,
     extent: (u32, u32),
 ) -> Result<ExportedDmabuf, ExportError> {
-    let shape = export_shape(format).ok_or(ExportError::Unsupported)?;
+    let render_target = shared
+        .formats
+        .render_modifiers(format)
+        .iter()
+        .any(|m| m.modifier == modifier);
+    let shape = export_shape(format, render_target).ok_or(ExportError::Unsupported)?;
     // VUID-VkImageCreateInfo-extent-00944, -00945.
     if extent.0 == 0 || extent.1 == 0 {
         return Err(ExportError::Unsupported);

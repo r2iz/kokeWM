@@ -338,10 +338,11 @@ fn foreign_target(
     env: &GpuTestEnv,
     device: &GpuDevice,
 ) -> (crate::ExportedDmabuf, crate::ForeignImage) {
+    let modifier = crate::testing::render_modifier(env.device(), crate::Fourcc::XRGB8888);
     let buffer = crate::testing::export_dmabuf(
         env.device(),
         crate::Fourcc::XRGB8888,
-        crate::Modifier::LINEAR,
+        modifier,
         1,
         (SIZE, SIZE),
     );
