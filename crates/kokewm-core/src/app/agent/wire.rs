@@ -496,7 +496,7 @@ impl State {
                     "max_request":crate::app::agent_transport::REQUEST_LIMIT,
                     "max_reply":crate::app::agent_transport::REPLY_LIMIT,
                     "capabilities":["observe","wait","compound_input","seat_fallback",
-                                    "end_reasons","scroll_notches"]})));
+                                    "end_reasons","scroll_notches","agent_names"]})));
             }
             CommandV2::Status {} => return Ok(Some(self.agent_status_v2(peer))),
             CommandV2::List {} => return Ok(Some(self.agent_list(peer))),

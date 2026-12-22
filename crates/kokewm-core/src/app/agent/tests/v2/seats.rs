@@ -552,7 +552,7 @@ fn a_renamed_app_and_a_long_queue_name_their_ends() {
 }
 
 #[test]
-fn hello_names_what_the_status_tells() {
+fn hello_tells_what_this_version_has() {
     let mut rig = Rig::new();
     let peer = rig.state().agent_connect(1).unwrap();
     let hello = rig.ask(peer, json!({"op":"hello","version":2}));
@@ -564,6 +564,7 @@ fn hello_names_what_the_status_tells() {
         "seat_fallback",
         "end_reasons",
         "scroll_notches",
+        "agent_names",
     ] {
         assert!(capabilities.contains(&json!(named)), "{named}");
     }
