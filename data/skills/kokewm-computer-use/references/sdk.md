@@ -71,7 +71,7 @@ var settled = await screen.WaitForQuietAsync(TimeSpan.FromMilliseconds(400));
 | `seen.Windows` | 観測に含まれるウィンドウ |
 
 - `ClickAsync` `ScrollAtAsync` `ChordAsync` は一度に送られ、押したままの状態を残さない。`ButtonAsync` と `KeyAsync` は押下と解放を自分で対応させる。
-- `ScrollAsync` と `ScrollAtAsync` の量は論理ピクセル。`ScrollNotchesAsync` と `ScrollNotchesAtAsync` はマウスホイールの目盛り数で、整数、各方向 64 まで。どちらも右と下が正。どれだけ動くかはアプリが決めるので、少し動かして観測し、量を調整する。
+- `ScrollAsync` と `ScrollAtAsync` の量は論理ピクセル。`ScrollNotchesAsync` と `ScrollNotchesAtAsync` はマウスホイールの目盛り数で、整数、各方向 64 まで。どちらも右と下が正。どれだけ動くかはアプリが決めるので、少し動かして観測し、量を調整する。目盛り数を一度に多く送ると、1 画面分ほどで止まるアプリがある。
 - `DragAsync` は途中で失敗すると、ドロップせずに `input` を返却する。
 - `TypeAsync` は 247 文字ごとに分けて送る。途中で失敗すると、前半だけ入力されていることがある。
 - `WaitForQuietAsync` と `WaitForChangeAsync` は時間切れでも例外にならない。戻り値の `Reason` を見る。
