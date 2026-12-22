@@ -247,11 +247,12 @@ fn control_and_viewing_are_told_apart() {
 #[test]
 fn the_seat_is_said_as_it_was_asked_for() {
     let mut sample = sample("control-window", Language::English);
-    let own = "It uses a pointer and keyboard of its own.";
-    assert!(said(&rich(&sample)).contains(&own));
+    let own = "It uses a pointer and keyboard of its own. In an app that cannot take them, \
+               its input looks like your own.";
+    assert!(said(&rich(&sample)).concat().contains(own));
     sample.view.panel.pending.as_mut().unwrap().access = Access::Input(SeatMode::Existing);
     let shared = rich(&sample);
-    assert!(!said(&shared).contains(&own));
+    assert!(!said(&shared).concat().contains(own));
     assert!(said(&shared).contains(&"To apps, its input looks like your own."));
 }
 

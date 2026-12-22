@@ -67,6 +67,7 @@ public sealed class PanelTests
 
     [Theory]
     [InlineData("It can click, scroll and type in this window.|You cannot use this window meanwhile.|To apps, its input looks like your own.|Viewing the screen is not included.", Fact.Controls)]
+    [InlineData("It can click, scroll and type in this window.|You cannot use this window meanwhile.|It uses a pointer and keyboard of its own. In an app that cannot take them, its input looks like your own.|Viewing the screen is not included.", Fact.Controls, Fact.SeparateSeat)]
     [InlineData("It can click, scroll and type in every app.|You cannot use your apps meanwhile.|It uses a pointer and keyboard of its own.|Viewing the screen is not included.", Fact.Controls, Fact.Desktop, Fact.SeparateSeat)]
     [InlineData("It can click, scroll and type in every app.|You cannot use your apps meanwhile.|To apps, its input looks like your own.|It can already view some of the windows.", Fact.Controls, Fact.Desktop, Fact.OtherPart)]
     [InlineData("It can click, scroll and type in every app.|You cannot use your apps meanwhile.|To apps, its input looks like your own.|It can already view this, and could then do both.", Fact.Controls, Fact.Desktop, Fact.OtherPart, Fact.OtherWhole)]

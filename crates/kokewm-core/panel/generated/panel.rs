@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Generated from crates/kokewm-core/panel/Koke.AgentPanel by scripts/agent-panel.sh regen.
 // Do not edit.
-// source-sha256: e9a14caca5213e3b18f7f6f868c4f609249dabd0dbec30c2c6a0efb6ab4abbc0
-// body-sha256: a31572331a1a7ee578f85ce08e599012125869b50280a5d463b81961fd4740a1
+// source-sha256: c9d68b3ad9c2753d44f7affa4d6ebed658fef6493a5c29003ffad8311ec1a180
+// body-sha256: e1519ef52526bed34148eb9c5bdd27ee0ba42aee4217b49c64b82a95b9d5fe97
 pub(super) const PANEL: PanelDefinition = PanelDefinition {
     accents: Palette { view: Color(0x64AEFFFF), control: Color(0x08D4B3FF), desktop: Color(0xFFA317FF) },
     motion: ButtonMotion {
@@ -631,6 +631,24 @@ pub(super) const PANEL: PanelDefinition = PanelDefinition {
                                 },
                             ]),
                             Part::Choose(&[
+                                Case {
+                                    when: &[(Fact::Controls, true), (Fact::SeparateSeat, true), (Fact::Desktop, false)],
+                                    children: &[
+                                        Part::Label {
+                                            text: Say::Words {
+                                                ja: "エージェント専用のポインターとキーボードを使います。アプリが対応していない場合は、あなた自身の入力と同じように届きます",
+                                                en: "It uses a pointer and keyboard of its own. In an app that cannot take them, its input looks like your own.",
+                                            },
+                                            font: Type::Body,
+                                            width: Extent { full: true, px: -48.0 },
+                                            room: None,
+                                            ink: Tone::Fixed(Color(0xACB8C9FF)),
+                                            align: TextAlign::Start,
+                                            fit: Fit::Whole,
+                                            wrap: true,
+                                        },
+                                    ],
+                                },
                                 Case {
                                     when: &[(Fact::Controls, true), (Fact::SeparateSeat, true)],
                                     children: &[

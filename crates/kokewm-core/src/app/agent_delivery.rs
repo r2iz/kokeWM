@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Each grant owns its input state. Separate seats recycle only idle globals.
+//! Each grant owns its input state. Separate seats are made as grants need them and stay.
 //! Existing-seat routes never install a second focus on the physical handles.
 
 mod compound;
@@ -18,12 +18,15 @@ use smithay::backend::input::{Axis, AxisSource, ButtonState, InputTime, KeyState
 use smithay::input::keyboard::{FilterResult, KeyboardHandle, KeyboardSource, Keycode, Keysym};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
 use smithay::input::{Seat, SeatHandler};
+use smithay::reexports::wayland_server::backend::ClientId;
+use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{Client, Resource};
 use smithay::utils::SERIAL_COUNTER;
 
 use super::State;
 use super::agent::{Action, Scope};
+use super::client::ClientCaps;
 use crate::geom_bridge::global_point_f64_to_smithay;
 use crate::wm::WindowId;
 
@@ -34,13 +37,34 @@ type Delivery = Result<(), &'static str>;
 
 const KEY_MAX: u32 = 0x2ff;
 const MAX_TEXT_CHARS: usize = 247;
+const MAX_SEATS: usize = 4;
 
 #[derive(Default)]
 pub(crate) struct AgentSeats {
+    /// Every one so far, in the order of their names. They and their devices stay: some
+    /// clients have one keyboard and pointer for all seats, and let go of the user's when any
+    /// seat loses its own.
+    made: Vec<AgentSeat>,
     live: HashMap<u64, Devices>,
     keymap: Option<std::rc::Rc<str>>,
     existing: HashMap<u64, existing::Existing>,
-    idle: Vec<Seat<State>>,
+}
+
+#[derive(Clone)]
+struct AgentSeat {
+    seat: Seat<State>,
+    pointer: PointerHandle<State>,
+    keyboard: KeyboardHandle<State>,
+}
+
+impl AgentSeats {
+    /// The seats no grant uses once those that `ends` selects are gone.
+    fn free(&self, ends: impl Fn(u64) -> bool) -> impl Iterator<Item = &AgentSeat> {
+        let used = move |seat: &AgentSeat| {
+            (self.live.iter()).any(|(&grant, devices)| !ends(grant) && devices.seat == seat.seat)
+        };
+        self.made.iter().filter(move |seat| !used(seat))
+    }
 }
 
 struct Devices {
@@ -84,22 +108,95 @@ impl State {
         }
     }
 
+    /// Whether a grant on `scope` could have a separate seat once the grants `ends` selects are
+    /// gone: a free one its app has the devices of, or one still to be made.
+    pub(super) fn agent_seat_possible(&self, scope: Scope, ends: impl Fn(u64) -> bool) -> bool {
+        let mut free = self.agent_seats.free(ends).peekable();
+        match (free.peek(), self.agent_target_client(scope)) {
+            (None, _) => self.agent_seats.made.len() < MAX_SEATS,
+            (Some(_), None) => true,
+            (Some(_), Some(client)) => free.any(|seat| seat.bound_by(&client)),
+        }
+    }
+
+    /// Whether `client`'s virtual keyboard or pointer on `seat` acts as on the user's. Some
+    /// clients name the newest seat they saw, so one on an agent seat does. The input method
+    /// serves the user's seat alone.
+    pub(super) fn takes_virtual_devices(&self, seat: &WlSeat, client: &Client) -> bool {
+        self.seat.seat.owns(seat)
+            || (self.is_agent_seat(seat)
+                && !ClientCaps::of(client).contains(ClientCaps::INPUT_METHOD))
+    }
+
+    pub(super) fn is_agent_seat(&self, seat: &WlSeat) -> bool {
+        self.agent_seats
+            .made
+            .iter()
+            .any(|made| made.seat.owns(seat))
+    }
+
+    /// Whether an agent with a seat of its own is on a surface of `client`.
+    pub(super) fn agent_seat_on(&self, client: &ClientId) -> bool {
+        self.agent_seats.live.values().any(|devices| {
+            [
+                devices.keyboard.current_focus(),
+                devices.pointer.current_focus(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|surface| surface.client().is_some_and(|c| c.id() == *client))
+        })
+    }
+
+    /// The one client a grant on `scope` drives, if it is there.
+    fn agent_target_client(&self, scope: Scope) -> Option<Client> {
+        match scope {
+            Scope::Desktop => None,
+            Scope::Window(id) => self.agent_root(id)?.client(),
+        }
+    }
+
+    fn agent_make_seat(&mut self) -> Result<AgentSeat, &'static str> {
+        let n = self.agent_seats.made.len() + 1;
+        if n > MAX_SEATS {
+            return Err("no agent seat");
+        }
+        let display = self.display.clone();
+        let name = format!("koke-agent-{n}");
+        let mut seat = self.seat_state().new_wl_seat(&display, name);
+        let Ok(keyboard) = seat.add_keyboard(super::seat::us_layout(), 0, 0) else {
+            if let Some(global) = seat.global() {
+                display.remove_global::<Self>(global);
+            }
+            return Err("agent keyboard unavailable");
+        };
+        let pointer = seat.add_pointer();
+        let made = AgentSeat {
+            seat,
+            pointer,
+            keyboard,
+        };
+        self.agent_seats.made.push(made.clone());
+        Ok(made)
+    }
+
     /// Advertise devices before the first event to allow clients time to bind.
     pub(crate) fn agent_prepare(&mut self, grant: u64, scope: Scope) -> Delivery {
         if self.session_locked() || matches!(scope, Scope::Window(id) if !self.agent_eligible(id)) {
             return Err("ineligible target");
         }
         self.agent_release(grant);
-        let mut seat = self.agent_seats.idle.pop().unwrap_or_else(|| {
-            let display = self.display.clone();
-            let name = format!("koke-agent-{}", self.agent_seats.live.len() + 1);
-            self.seat_state().new_wl_seat(&display, name)
-        });
-        let Ok(keyboard) = seat.add_keyboard(super::seat::us_layout(), 0, 0) else {
-            self.agent_seats.idle.push(seat);
-            return Err("agent keyboard unavailable");
+        let client = self.agent_target_client(scope);
+        let free = || self.agent_seats.free(|_| false);
+        let bound = client.and_then(|client| free().find(|seat| seat.bound_by(&client)));
+        let AgentSeat {
+            seat,
+            pointer,
+            keyboard,
+        } = match bound.or_else(|| free().next()).cloned() {
+            Some(free) => free,
+            None => self.agent_make_seat()?,
         };
-        let pointer = seat.add_pointer();
         self.agent_seats.live.insert(
             grant,
             Devices {
@@ -191,10 +288,15 @@ impl State {
         }
         if let Some(mut devices) = self.agent_seats.live.remove(&grant) {
             devices.clear(self);
-            devices.seat.remove_pointer();
-            devices.seat.remove_keyboard();
-            self.agent_seats.idle.push(devices.seat);
+            // Nor does a locked modifier outlive the grant. The layout compiled before.
+            let _ = (devices.keyboard).set_xkb_config(self, super::seat::us_layout());
         }
+    }
+}
+
+impl AgentSeat {
+    fn bound_by(&self, client: &Client) -> bool {
+        bound_by(&self.pointer, &self.keyboard, client)
     }
 }
 
@@ -214,8 +316,7 @@ impl Devices {
     }
 
     fn bound_by(&self, client: &Client) -> bool {
-        self.pointer.client_pointers(client).next().is_some()
-            && self.keyboard.client_keyboards(client).next().is_some()
+        bound_by(&self.pointer, &self.keyboard, client)
     }
 
     fn deliver(&mut self, state: &mut State, action: Action) -> Delivery {
@@ -415,6 +516,16 @@ impl Devices {
         self.pointer_origin = None;
         self.keyboard_window = None;
     }
+}
+
+/// Whether `client` has both devices of a seat.
+fn bound_by(
+    pointer: &PointerHandle<State>,
+    keyboard: &KeyboardHandle<State>,
+    client: &Client,
+) -> bool {
+    pointer.client_pointers(client).next().is_some()
+        && keyboard.client_keyboards(client).next().is_some()
 }
 
 // wl_fixed has 24 signed integer bits. Leave room for a surface offset.

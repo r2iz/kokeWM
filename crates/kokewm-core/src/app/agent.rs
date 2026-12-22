@@ -21,7 +21,7 @@ mod waits;
 mod wire;
 
 pub(crate) use ledger::{Access, Authority, Control, Grant, Remaining, Scope, SeatMode};
-use ledger::{AccessKind, Bid, LEASE_TTL, REQUEST_TTL, deadline};
+use ledger::{AccessKind, Bid, Ending, LEASE_TTL, REQUEST_TTL, deadline};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Panel {
@@ -159,6 +159,9 @@ impl State {
             .any(|l| l.grant.controls() && l.grant.scope == Scope::Desktop)
     }
 
+    /// Whether the user's keyboard and pointer stay off `window`: an agent controls it, or, in
+    /// a session without a user, borrows the devices of its app. There nobody could take them
+    /// away from another window of the app, which the agent has to wait for.
     pub(crate) fn agent_blocked(&self, window: WindowId) -> bool {
         if self.agent.active.is_empty() {
             return false;
@@ -167,6 +170,7 @@ impl State {
             .active
             .values()
             .any(|l| l.grant.controls() && l.grant.scope.overlaps(Scope::Window(window)))
+            || (self.agent.authority() == Authority::Owner && self.agent_borrows_from(window))
     }
 
     pub(crate) fn agent_visible(&self, id: OutputId) -> bool {
@@ -207,7 +211,7 @@ impl State {
         if let Some((prompt, _)) = &self.agent.pending {
             let (id, scope) = (prompt.id, prompt.scope);
             if renamed.iter().any(|&window| scope == Scope::Window(window)) {
-                self.agent.drop_requests(|g| g.id == id);
+                (self.agent).drop_requests(Ending::PromptOutdated, |g| g.id == id);
             } else {
                 self.agent.changed();
             }
@@ -277,7 +281,7 @@ impl State {
 
     pub(crate) fn agent_disconnect(&mut self, peer: u64) {
         self.agent.peers.remove(&peer);
-        self.agent_end("Agent disconnected", |g| g.peer == peer);
+        self.agent_end(Ending::Disconnected, |g| g.peer == peer);
         self.agent.waits.forget(peer);
     }
 
@@ -286,8 +290,7 @@ impl State {
     pub(crate) fn agent_turned_off(&mut self) {
         let rev = self.agent_revision();
         if self.agent.holds_any() {
-            self.agent
-                .take(None, "Agent control turned off", self.clock.now());
+            self.agent.take(None, Ending::TurnedOff, self.clock.now());
         }
         self.agent_sync(rev);
         let peers: Vec<u64> = self.agent.peers.keys().copied().collect();
@@ -297,15 +300,15 @@ impl State {
     }
 
     /// End each grant and request that `gone` selects.
-    fn agent_end(&mut self, reason: &str, gone: impl Fn(&Grant) -> bool) {
+    fn agent_end(&mut self, ending: Ending, gone: impl Fn(&Grant) -> bool) {
         let rev = self.agent_revision();
-        self.agent.end_where(reason, self.clock.now(), gone);
+        self.agent.end_where(ending, self.clock.now(), gone);
         self.agent_sync(rev);
     }
 
     pub(super) fn agent_window_gone(&mut self, window: WindowId) {
         if self.agent_controls() {
-            self.agent_end("Window closed", |g| g.scope == Scope::Window(window));
+            self.agent_end(Ending::WindowClosed, |g| g.scope == Scope::Window(window));
         }
     }
 
@@ -320,7 +323,7 @@ impl State {
         }
         let rev = self.agent_revision();
         self.agent
-            .take(None, "Display unavailable", self.clock.now());
+            .take(None, Ending::DisplayUnavailable, self.clock.now());
         self.agent.notice = None;
         self.agent_sync(rev);
     }
@@ -329,7 +332,6 @@ impl State {
         if rev == self.agent_revision() {
             return;
         }
-        self.agent_ui.revision_changed();
         let changed = !self.agent.retired.is_empty();
         for grant in std::mem::take(&mut self.agent.retired) {
             match grant.access {
@@ -337,10 +339,50 @@ impl State {
                 Access::Screen => self.agent_view_end(grant.id),
             }
         }
+        self.agent_foresee_seat();
+        self.agent_ui.revision_changed();
         if changed {
             self.agent_input_changed();
         }
         self.redraw_scene();
+    }
+
+    /// The access an allowed `bid` would have: with the user's seat where its app takes none
+    /// of the agents' seats that are free by then. One that left those alone would leave alone
+    /// a new one too, which every other client would see.
+    fn agent_access_for(&self, bid: Bid) -> Result<Access, &'static str> {
+        let ends = self.agent.ends(bid);
+        match bid.access {
+            Access::Input(SeatMode::Separate) if self.agent_seat_possible(bid.scope, &ends) => {
+                Ok(bid.access)
+            }
+            Access::Input(SeatMode::Separate) => {
+                self.agent_can_fall_back(bid.scope, ends)?;
+                Ok(Access::Input(SeatMode::Existing))
+            }
+            Access::Input(SeatMode::Existing) => {
+                self.agent_existing_available(bid.scope, ends)?;
+                Ok(bid.access)
+            }
+            Access::Screen => Ok(bid.access),
+        }
+    }
+
+    /// A prompt for a separate seat asks for the user's instead once that is what an approval
+    /// would give, and ends if it would give none.
+    fn agent_foresee_seat(&mut self) {
+        let Some((grant, _)) = &self.agent.pending else {
+            return;
+        };
+        if !grant.may_fall_back() {
+            return;
+        }
+        let (id, asked) = (grant.id, grant.access);
+        match self.agent_access_for(grant.bid()) {
+            Ok(access) if access == asked => {}
+            Ok(_) => self.agent.fall_back(id),
+            Err(_) => (self.agent).drop_requests(Ending::SeatUnavailable, |g| g.id == id),
+        }
     }
 
     /// Follows the clock: requests, grants and waits run out, and views settle.
@@ -360,20 +402,44 @@ impl State {
         self.agent_follow_names();
         let rev = self.agent_revision();
         self.agent.expire(self.clock.now());
-        // Only one approval can be in flight. A client may bind the new seat
-        // after the last presentation, with no further damage to wake us.
-        if let Some(lease) = self.agent.active.values().find(|l| l.awaiting.is_some())
-            && match (lease.grant.access, lease.grant.scope) {
-                (Access::Input(_), Scope::Window(id)) => {
-                    self.agent_devices_ready(lease.grant.id, id)
-                }
-                _ => true,
-            }
-        {
-            self.agent.activate(self.outputs.iter().map(|(id, _)| id));
-        }
+        self.agent_follow_approval();
         self.agent_sync(rev);
         self.agent_approve_owned();
+    }
+
+    /// The last approval becomes active once every output shows it and its app has the
+    /// devices, which it may bind after the last presentation, with no damage to wake us. An
+    /// app that does not take a separate seat in time gets the user's.
+    fn agent_follow_approval(&mut self) {
+        let now = self.clock.now();
+        let Some(lease) = self.agent.awaited() else {
+            return;
+        };
+        let (id, scope) = (lease.grant.id, lease.grant.scope);
+        let has_devices = match (lease.grant.access, scope) {
+            (Access::Input(_), Scope::Window(window)) => self.agent_devices_ready(id, window),
+            _ => true,
+        };
+        let shown = self.outputs.iter().all(|(id, _)| self.agent.visible(id));
+        let ending = if has_devices && shown {
+            self.agent.activate(self.outputs.iter().map(|(id, _)| id));
+            return;
+        } else if !has_devices && lease.grant.may_fall_back() && now >= lease.seat_until {
+            let fallen = (self.agent_can_fall_back(scope, |other| other == id))
+                .and_then(|()| self.agent_prepare_existing(id, scope));
+            if fallen.is_ok() {
+                self.agent.fall_back(id);
+                return;
+            }
+            Ending::SeatUnsupported
+        } else if lease.awaiting.is_none_or(|until| now < until) {
+            return;
+        } else if shown {
+            Ending::SeatUnsupported
+        } else {
+            Ending::DisplayUnavailable
+        };
+        self.agent.take(Some(id), ending, now);
     }
 
     pub(crate) fn agent_decide(&mut self, revision: u64, decision: Decision) {
@@ -389,9 +455,9 @@ impl State {
         match decision {
             Decision::TakeAll => {
                 self.agent.refuse(now);
-                self.agent.take(None, "Control returned", now);
+                self.agent.take(None, Ending::TakenBack, now);
             }
-            Decision::Take(id) => self.agent.take(Some(id), "Control returned", now),
+            Decision::Take(id) => self.agent.take(Some(id), Ending::TakenBack, now),
             Decision::Deny => self.agent.refuse(now),
             Decision::Allow => {
                 let Some((grant, _)) = self.agent.pending.clone() else {
@@ -417,23 +483,26 @@ impl State {
             return;
         }
         // Both may have changed while the request waited; the other grants go on.
-        let refused = if !self.agent_scope_available(grant.scope) {
-            Some("Target unavailable")
-        } else if grant.access == Access::Input(SeatMode::Existing)
-            && (self.agent_existing_available(grant.scope, self.agent.ends(grant.bid()))).is_err()
-        {
-            Some("Agent seat unavailable")
+        let access = if self.agent_scope_available(grant.scope) {
+            self.agent_access_for(grant.bid())
+                .map_err(|_| Ending::SeatUnavailable)
         } else {
-            None
+            Err(Ending::TargetUnavailable)
         };
-        if let Some(reason) = refused {
-            self.agent_end(reason, |g| g.id == grant.id);
-            return;
-        }
+        let access = match access {
+            Ok(access) => access,
+            Err(ending) => {
+                self.agent_end(ending, |g| g.id == grant.id);
+                return;
+            }
+        };
         let rev = self.agent_revision();
+        if access != grant.access {
+            self.agent.fall_back(grant.id);
+        }
         self.agent.approve(self.clock.now());
         self.agent_sync(rev);
-        let prepared = match grant.access {
+        let prepared = match access {
             Access::Input(SeatMode::Separate) => self.agent_prepare(grant.id, grant.scope),
             Access::Input(SeatMode::Existing) => self.agent_prepare_existing(grant.id, grant.scope),
             Access::Screen => {
@@ -442,7 +511,7 @@ impl State {
             }
         };
         if prepared.is_err() {
-            self.agent_end("Agent seat unavailable", |g| g.id == grant.id);
+            self.agent_end(Ending::SeatUnavailable, |g| g.id == grant.id);
         } else {
             self.agent_input_changed();
         }

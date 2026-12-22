@@ -3,7 +3,7 @@
 //! A connection speaks version 1 (a single input grant) unless it starts with `hello`.
 use super::refusal::Refusal;
 use super::{Access, AccessKind, Action, Grant, LEASE_TTL, REQUEST_TTL, Scope, SeatMode, State};
-use super::{Authority, Bid, views::Subject};
+use super::{Authority, Bid, Ending, views::Subject};
 use koke_time::Clock;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -260,12 +260,18 @@ impl State {
                     "target":self.agent_target(g.scope),"expires_ms":left});
                 if let Some(seat) = g.access.seat() {
                     grant["seat"] = json!(seat);
+                    grant["seat_fallback"] = g.fallback.into();
                 }
                 grant
             })
             .collect();
-        let revision = self.agent.peers.get(&peer).map(|p| p.revision);
-        json!({"revision":revision,"grants":grants})
+        let own = self.agent.peers.get(&peer);
+        let ended: Vec<_> = own
+            .iter()
+            .flat_map(|p| &p.ended)
+            .map(|(grant, ending)| json!({"grant":grant,"reason":ending.reason()}))
+            .collect();
+        json!({"revision":own.map(|p| p.revision),"grants":grants,"ended":ended})
     }
 
     fn agent_list(&self, peer: u64) -> Value {
@@ -316,9 +322,7 @@ impl State {
         seat: Option<SeatMode>,
     ) -> Result<u64, Refusal> {
         let access = match (access, seat) {
-            (AccessKind::Input, seat) => {
-                Access::Input(seat.unwrap_or_else(|| scope.default_seat()))
-            }
+            (AccessKind::Input, seat) => Access::Input(seat.unwrap_or_default()),
             (AccessKind::Screen, None) => Access::Screen,
             (AccessKind::Screen, Some(_)) => return Err("a view has no seat".into()),
         };
@@ -328,16 +332,12 @@ impl State {
         if !self.agent_scope_available(scope) {
             return Err("unavailable target".into());
         }
-        if access == Access::Input(SeatMode::Existing) {
-            let sole = self.agent.peers.get(&peer).is_some_and(|p| !p.v2);
-            let bid = Bid {
-                peer,
-                scope,
-                access,
-                sole,
-            };
-            self.agent_existing_available(scope, self.agent.ends(bid))?;
-        }
+        self.agent_access_for(Bid {
+            peer,
+            scope,
+            access,
+            sole: self.agent.peers.get(&peer).is_some_and(|p| !p.v2),
+        })?;
         // Nobody is asked before an owner's grant, so it must not end another.
         if self.agent.authority() == Authority::Owner
             && access.kind() == AccessKind::Input
@@ -391,7 +391,7 @@ impl State {
         if self.agent_scope_available(grant.scope) {
             return Ok(());
         }
-        self.agent_end("Target unavailable", |g| g.id == grant.id);
+        self.agent_end(Ending::TargetUnavailable, |g| g.id == grant.id);
         Err("unavailable target".into())
     }
 
@@ -435,7 +435,7 @@ impl State {
             }
             Command::Release { epoch } => {
                 let id = self.agent.lease(peer, epoch, AccessKind::Input)?.id;
-                self.agent_end("Agent returned control", |g| g.id == id);
+                self.agent_end(Ending::Returned, |g| g.id == id);
                 return Ok(self.agent_status(peer));
             }
             Command::Move { epoch, x, y } => (epoch, Action::Move { x, y }),
@@ -479,7 +479,8 @@ impl State {
                     "environment":environment,
                     "max_request":crate::app::agent_transport::REQUEST_LIMIT,
                     "max_reply":crate::app::agent_transport::REPLY_LIMIT,
-                    "capabilities":["observe","wait","compound_input"]})));
+                    "capabilities":["observe","wait","compound_input","seat_fallback",
+                                    "end_reasons"]})));
             }
             CommandV2::Status {} => return Ok(Some(self.agent_status_v2(peer))),
             CommandV2::List {} => return Ok(Some(self.agent_list(peer))),

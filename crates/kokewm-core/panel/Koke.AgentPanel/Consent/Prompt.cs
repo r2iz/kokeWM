@@ -87,6 +87,7 @@ internal static class Prompt
                 First(Words.ImagesOfDisplays),
                 Then(Words.NothingIsTaken))),
         new Choose(
+            new Case(Given.Controls & Given.SeparateSeat & !Given.Desktop, Then(Words.OwnSeatOrYours)),
             new Case(Given.Controls & Given.SeparateSeat, Then(Words.OwnSeat)),
             new Case(Given.Controls, Then(Words.YourSeat))),
         new Choose(

@@ -103,6 +103,7 @@ fn grant(peer: u64, scope: Scope) -> Grant {
         peer,
         scope,
         access: Access::Input(crate::app::agent::SeatMode::Separate),
+        fallback: false,
         epoch: 1,
         sole: false,
         label: format!("Agent #{peer} · PID 142"),

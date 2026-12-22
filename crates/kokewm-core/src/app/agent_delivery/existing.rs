@@ -5,7 +5,7 @@ mod keyboard;
 mod pointer;
 
 use super::{
-    Action, Delivery, Position, Scope, State, WindowId, cursor::Pointed, target::Target,
+    Action, Delivery, Position, Scope, State, WindowId, bound_by, cursor::Pointed, target::Target,
     valid_delta,
 };
 use keyboard::Keyboard;
@@ -46,6 +46,21 @@ impl State {
                 .any(|(&grant, route)| !ends(grant) && route.client.as_ref() == Some(&client))
         {
             return Err("existing seat already delegated for this client");
+        }
+        Ok(())
+    }
+
+    /// Whether a window's grant could use the user's devices in place of a separate seat, once
+    /// the grants `ends` names are gone.
+    pub(in crate::app) fn agent_can_fall_back(
+        &self,
+        scope: Scope,
+        ends: impl Fn(u64) -> bool,
+    ) -> Delivery {
+        self.agent_existing_available(scope, ends)?;
+        let client = self.agent_target_client(scope).ok_or("target gone")?;
+        if !bound_by(&self.seat.pointer, &self.seat.keyboard, &client) {
+            return Err("application takes no seat");
         }
         Ok(())
     }
@@ -95,6 +110,13 @@ impl State {
         if pointed {
             self.redraw_scanout();
         }
+    }
+
+    /// Whether a grant uses the devices of `window`'s app.
+    pub(in crate::app) fn agent_borrows_from(&self, window: WindowId) -> bool {
+        let client = (self.windows.get(window))
+            .and_then(|record| record.window().toplevel()?.wl_surface().client());
+        client.is_some_and(|client| self.agent_uses_client(&client.id()))
     }
 
     pub(in crate::app) fn agent_uses_client(&self, client: &ClientId) -> bool {
@@ -163,14 +185,7 @@ impl Existing {
         let Some(client) = surface.client() else {
             return false;
         };
-        self.owns(&client.id())
-            && state
-                .seat
-                .keyboard
-                .client_keyboards(&client)
-                .next()
-                .is_some()
-            && state.seat.pointer.client_pointers(&client).next().is_some()
+        self.owns(&client.id()) && bound_by(&state.seat.pointer, &state.seat.keyboard, &client)
     }
 
     fn check(&mut self, state: &State, surface: &WlSurface) -> Delivery {

@@ -116,7 +116,8 @@ text Name Ellipsis 410 | org.gnome.TextEditor | org.gnome.TextEditor
 text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
 text Body Whole 492 | このウィンドウでクリック、スクロール、キー入力ができます | このウィンドウでクリック、スクロール、キー入力ができます
 text Body Whole 492 | 許可中は、あなたはこのウィンドウを操作できません | 許可中は、あなたはこのウィンドウを操作できません
-text Body Whole 492 | エージェント専用のポインターとキーボードを使います | エージェント専用のポインターとキーボードを使います
+text Body Whole 492 | エージェント専用のポインターとキーボードを使います。 | エージェント専用のポインターとキーボードを使います。
+text Body Whole 492 | アプリが対応していない場合は、あなた自身の入力と同じように届きます | アプリが対応していない場合は、あなた自身の入力と同じように届きます
 text Body Whole 492 | 画面の閲覧は含みません | 画面の閲覧は含みません
 text Caption Whole 382 | 許可すると 5 分間有効 | Lasts 5 minutes once allowed
 text Caption Whole 28 | 残り |
@@ -124,14 +125,14 @@ text Caption Whole 34 | 秒 | s left
 text Button Whole 170 | 拒否 | Deny
 text Button Whole 286 | 操作を許可 | Allow control
 surface Point(370.0, 16.0)
-card 370 16 540 387
-button Deny 394 333 182 46
-button Allow 588 333 298 46
+card 370 16 540 408.5
+button Deny 394 354.5 182 46
+button Allow 588 354.5 298 46
 layer
-  0 0 540 387 shadow 00000066 44 16
-  0 0 540 387 shadow 0000004D 9 2
-  0 0 540 387 fill 111924FF r22
-  0 0 540 387 border 1 237475FF r22
+  0 0 540 408.5 shadow 00000066 44 16
+  0 0 540 408.5 shadow 0000004D 9 2
+  0 0 540 408.5 fill 111924FF r22
+  0 0 540 408.5 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 24 428 30 Start F3F6FBFF ウィンドウの操作を許可しますか？
@@ -144,25 +145,26 @@ layer
   92 126.125 410 15 Start ACB8C9FF Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
   24 172 492 17.5 Start F3F6FBFF このウィンドウでクリック、スクロール、キー入力ができます
   24 193.5 492 17.5 Start ACB8C9FF 許可中は、あなたはこのウィンドウを操作できません
-  24 215 492 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います
-  24 236.5 492 17.5 Start ACB8C9FF 画面の閲覧は含みません
-  24 284 382 15 Start ACB8C9FF 許可すると 5 分間有効
+  24 215 492 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います。
+  24 236.5 492 17.5 Start ACB8C9FF アプリが対応していない場合は、あなた自身の入力と同じように届きます
+  24 258 492 17.5 Start ACB8C9FF 画面の閲覧は含みません
+  24 305.5 382 15 Start ACB8C9FF 許可すると 5 分間有効
 layer
-  24 272 492 4 fill 2B384AFF r2
-  24 272 393.6000061035156 4 fill 08D4B3FF r2
+  24 293.5 492 4 fill 2B384AFF r2
+  24 293.5 393.6000061035156 4 fill 08D4B3FF r2
 layer
-  455 284 28 15 End F3F6FBFF 残り
-  486 284 7.5 15 Center F3F6FBFF 2
-  493.5 284 7.5 15 Center F3F6FBFF 4
-  504 284 12 15 Start F3F6FBFF 秒
+  455 305.5 28 15 End F3F6FBFF 残り
+  486 305.5 7.5 15 Center F3F6FBFF 2
+  493.5 305.5 7.5 15 Center F3F6FBFF 4
+  504 305.5 12 15 Start F3F6FBFF 秒
 layer
-  24 317 182 46 fill 243041FF r12
-  24 317 182 46 border 1 3E4958FF r12
-  30 331.25 170 17.5 Center F3F6FBFF 拒否
+  24 338.5 182 46 fill 243041FF r12
+  24 338.5 182 46 border 1 3E4958FF r12
+  30 352.75 170 17.5 Center F3F6FBFF 拒否
 layer
-  218 317 298 46 fill 08D4B3FF r12
-  218 317 298 46 border 1 26D9BCFF r12
-  224 331.25 286 17.5 Center 07161CFF 操作を許可
+  218 338.5 298 46 fill 08D4B3FF r12
+  218 338.5 298 46 border 1 26D9BCFF r12
+  224 352.75 286 17.5 Center 07161CFF 操作を許可
 
 == ja-control-desktop
 text Title Whole 428 | デスクトップの操作を許可しますか？ | Allow desktop control?
@@ -227,7 +229,8 @@ text Caption Whole 410 | Window 8.1, k3f9a27c1.12 com.example.workspace. | Windo
 text Caption Whole 410 | WonderfullyWideMultimediaWorkstation.Main1 | WonderfullyWideMultimediaWorkstation.Main1
 text Body Whole 492 | このウィンドウでクリック、スクロール、キー入力ができます | このウィンドウでクリック、スクロール、キー入力ができます
 text Body Whole 492 | 許可中は、あなたはこのウィンドウを操作できません | 許可中は、あなたはこのウィンドウを操作できません
-text Body Whole 492 | エージェント専用のポインターとキーボードを使います | エージェント専用のポインターとキーボードを使います
+text Body Whole 492 | エージェント専用のポインターとキーボードを使います。 | エージェント専用のポインターとキーボードを使います。
+text Body Whole 492 | アプリが対応していない場合は、あなた自身の入力と同じように届きます | アプリが対応していない場合は、あなた自身の入力と同じように届きます
 text Body Whole 492 | 画面の閲覧は含みません | 画面の閲覧は含みません
 text Caption Whole 382 | 許可すると 5 分間有効 | Lasts 5 minutes once allowed
 text Caption Whole 28 | 残り |
@@ -235,14 +238,14 @@ text Caption Whole 34 | 秒 | s left
 text Button Whole 170 | 拒否 | Deny
 text Button Whole 286 | 操作を許可 | Allow control
 surface Point(370.0, 16.0)
-card 370 16 540 402.25
-button Deny 394 348.25 182 46
-button Allow 588 348.25 298 46
+card 370 16 540 423.75
+button Deny 394 369.75 182 46
+button Allow 588 369.75 298 46
 layer
-  0 0 540 402.25 shadow 00000066 44 16
-  0 0 540 402.25 shadow 0000004D 9 2
-  0 0 540 402.25 fill 111924FF r22
-  0 0 540 402.25 border 1 237475FF r22
+  0 0 540 423.75 shadow 00000066 44 16
+  0 0 540 423.75 shadow 0000004D 9 2
+  0 0 540 423.75 fill 111924FF r22
+  0 0 540 423.75 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 24 428 30 Start F3F6FBFF ウィンドウの操作を許可しますか？
@@ -256,25 +259,26 @@ layer
   92 142.25 410 15 Start ACB8C9FF WonderfullyWideMultimediaWorkstation.Main1
   24 187.25 492 17.5 Start F3F6FBFF このウィンドウでクリック、スクロール、キー入力ができます
   24 208.75 492 17.5 Start ACB8C9FF 許可中は、あなたはこのウィンドウを操作できません
-  24 230.25 492 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います
-  24 251.75 492 17.5 Start ACB8C9FF 画面の閲覧は含みません
-  24 299.25 382 15 Start ACB8C9FF 許可すると 5 分間有効
+  24 230.25 492 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います。
+  24 251.75 492 17.5 Start ACB8C9FF アプリが対応していない場合は、あなた自身の入力と同じように届きます
+  24 273.25 492 17.5 Start ACB8C9FF 画面の閲覧は含みません
+  24 320.75 382 15 Start ACB8C9FF 許可すると 5 分間有効
 layer
-  24 287.25 492 4 fill 2B384AFF r2
-  24 287.25 393.6000061035156 4 fill 08D4B3FF r2
+  24 308.75 492 4 fill 2B384AFF r2
+  24 308.75 393.6000061035156 4 fill 08D4B3FF r2
 layer
-  455 299.25 28 15 End F3F6FBFF 残り
-  486 299.25 7.5 15 Center F3F6FBFF 2
-  493.5 299.25 7.5 15 Center F3F6FBFF 4
-  504 299.25 12 15 Start F3F6FBFF 秒
+  455 320.75 28 15 End F3F6FBFF 残り
+  486 320.75 7.5 15 Center F3F6FBFF 2
+  493.5 320.75 7.5 15 Center F3F6FBFF 4
+  504 320.75 12 15 Start F3F6FBFF 秒
 layer
-  24 332.25 182 46 fill 243041FF r12
-  24 332.25 182 46 border 1 3E4958FF r12
-  30 346.5 170 17.5 Center F3F6FBFF 拒否
+  24 353.75 182 46 fill 243041FF r12
+  24 353.75 182 46 border 1 3E4958FF r12
+  30 368 170 17.5 Center F3F6FBFF 拒否
 layer
-  218 332.25 298 46 fill 08D4B3FF r12
-  218 332.25 298 46 border 1 26D9BCFF r12
-  224 346.5 286 17.5 Center 07161CFF 操作を許可
+  218 353.75 298 46 fill 08D4B3FF r12
+  218 353.75 298 46 border 1 26D9BCFF r12
+  224 368 286 17.5 Center 07161CFF 操作を許可
 
 == ja-conflict
 text Caption Ellipsis 148 | 操作中 · Agent #2 | Agent #2 in control
@@ -285,7 +289,8 @@ text Name Ellipsis 410 | org.gnome.TextEditor | org.gnome.TextEditor
 text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
 text Body Whole 492 | このウィンドウでクリック、スクロール、キー入力ができます | このウィンドウでクリック、スクロール、キー入力ができます
 text Body Whole 492 | 許可中は、あなたはこのウィンドウを操作できません | 許可中は、あなたはこのウィンドウを操作できません
-text Body Whole 492 | エージェント専用のポインターとキーボードを使います | エージェント専用のポインターとキーボードを使います
+text Body Whole 492 | エージェント専用のポインターとキーボードを使います。 | エージェント専用のポインターとキーボードを使います。
+text Body Whole 492 | アプリが対応していない場合は、あなた自身の入力と同じように届きます | アプリが対応していない場合は、あなた自身の入力と同じように届きます
 text Body Whole 492 | 画面の閲覧は含みません | 画面の閲覧は含みません
 text Caption Whole 468 | 許可すると「終了予定」の許可は終了します | Allowing this ends the grants marked "Ends".
 text Caption Whole 382 | 許可すると 5 分間有効 | Lasts 5 minutes once allowed
@@ -302,18 +307,18 @@ text Button Ellipsis 295.5 | org.mozilla.firefox | org.mozilla.firefox
 text Caption Ellipsis 295.5 | 閲覧中 · 5.1 · Agent #3 · PID 41203 · view screen | View - 5.1 - Agent #3 - PID 41203 - view screen
 text Button Whole 104 | 閲覧を終了 | Stop viewing
 surface Point(370.0, 16.0)
-card 370 16 540 438
-card 370 464 540 144
-button Deny 394 384 182 46
-button Allow 588 384 298 46
-button TakeAll 774 476 120 32
-button Take(1) 778 519 116 32
-button Take(2) 778 563 116 32
+card 370 16 540 459.5
+card 370 485.5 540 144
+button Deny 394 405.5 182 46
+button Allow 588 405.5 298 46
+button TakeAll 774 497.5 120 32
+button Take(1) 778 540.5 116 32
+button Take(2) 778 584.5 116 32
 layer
-  0 0 540 438 shadow 00000066 44 16
-  0 0 540 438 shadow 0000004D 9 2
-  0 0 540 438 fill 111924FF r22
-  0 0 540 438 border 1 237475FF r22
+  0 0 540 459.5 shadow 00000066 44 16
+  0 0 540 459.5 shadow 0000004D 9 2
+  0 0 540 459.5 fill 111924FF r22
+  0 0 540 459.5 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 24 428 30 Start F3F6FBFF ウィンドウの操作を許可しますか？
@@ -326,64 +331,65 @@ layer
   92 126.125 410 15 Start ACB8C9FF Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
   24 172 492 17.5 Start F3F6FBFF このウィンドウでクリック、スクロール、キー入力ができます
   24 193.5 492 17.5 Start ACB8C9FF 許可中は、あなたはこのウィンドウを操作できません
-  24 215 492 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います
-  24 236.5 492 17.5 Start ACB8C9FF 画面の閲覧は含みません
-  24 272 492 33 fill 292723FF r14
-  24 272 492 33 border 1 584220FF r14
-  36 281 468 15 Start FFA317FF 許可すると「終了予定」の許可は終了します
-  24 335 382 15 Start ACB8C9FF 許可すると 5 分間有効
-  0 448 540 144 shadow 00000066 44 16
-  0 448 540 144 shadow 0000004D 9 2
-  0 448 540 144 fill 111924FF r20
-  0 448 540 144 border 1 324053FF r20
-  16 472 8 8 fill 08D4B3FF r4
-  36 467.25 356 17.5 Start F3F6FBFF 操作中 1 件 · 閲覧中 1 件
-  16 502 34 34 fill 0F393CFF r9.52
-  23 509 20 20 Pointer 08D4B3FF
-  62 502.25 295.5 17.5 Start F3F6FBFF org.gnome.TextEditor
-  62 520.75 295.5 15 Start FFA317FF 終了予定 · 3.1 · Agent #2 · PID 41202 · existing seat
-  16 546 34 34 fill 1F3249FF r9.52
-  23 553 20 20 Eye 64AEFFFF
-  62 546.25 295.5 17.5 Start F3F6FBFF org.mozilla.firefox
-  62 564.75 295.5 15 Start 64AEFFFF 閲覧中 · 5.1 · Agent #3 · PID 41203 · view screen
+  24 215 492 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います。
+  24 236.5 492 17.5 Start ACB8C9FF アプリが対応していない場合は、あなた自身の入力と同じように届きます
+  24 258 492 17.5 Start ACB8C9FF 画面の閲覧は含みません
+  24 293.5 492 33 fill 292723FF r14
+  24 293.5 492 33 border 1 584220FF r14
+  36 302.5 468 15 Start FFA317FF 許可すると「終了予定」の許可は終了します
+  24 356.5 382 15 Start ACB8C9FF 許可すると 5 分間有効
+  0 469.5 540 144 shadow 00000066 44 16
+  0 469.5 540 144 shadow 0000004D 9 2
+  0 469.5 540 144 fill 111924FF r20
+  0 469.5 540 144 border 1 324053FF r20
+  16 493.5 8 8 fill 08D4B3FF r4
+  36 488.75 356 17.5 Start F3F6FBFF 操作中 1 件 · 閲覧中 1 件
+  16 523.5 34 34 fill 0F393CFF r9.52
+  23 530.5 20 20 Pointer 08D4B3FF
+  62 523.75 295.5 17.5 Start F3F6FBFF org.gnome.TextEditor
+  62 542.25 295.5 15 Start FFA317FF 終了予定 · 3.1 · Agent #2 · PID 41202 · existing seat
+  16 567.5 34 34 fill 1F3249FF r9.52
+  23 574.5 20 20 Eye 64AEFFFF
+  62 567.75 295.5 17.5 Start F3F6FBFF org.mozilla.firefox
+  62 586.25 295.5 15 Start 64AEFFFF 閲覧中 · 5.1 · Agent #3 · PID 41203 · view screen
 layer
-  24 323 492 4 fill 2B384AFF r2
-  24 323 393.6000061035156 4 fill 08D4B3FF r2
+  24 344.5 492 4 fill 2B384AFF r2
+  24 344.5 393.6000061035156 4 fill 08D4B3FF r2
 layer
-  455 335 28 15 End F3F6FBFF 残り
-  486 335 7.5 15 Center F3F6FBFF 2
-  493.5 335 7.5 15 Center F3F6FBFF 4
-  504 335 12 15 Start F3F6FBFF 秒
+  455 356.5 28 15 End F3F6FBFF 残り
+  486 356.5 7.5 15 Center F3F6FBFF 2
+  493.5 356.5 7.5 15 Center F3F6FBFF 4
+  504 356.5 12 15 Start F3F6FBFF 秒
 layer
-  24 368 182 46 fill 243041FF r12
-  24 368 182 46 border 1 3E4958FF r12
-  30 382.25 170 17.5 Center F3F6FBFF 拒否
+  24 389.5 182 46 fill 243041FF r12
+  24 389.5 182 46 border 1 3E4958FF r12
+  30 403.75 170 17.5 Center F3F6FBFF 拒否
 layer
-  218 368 298 46 fill 08D4B3FF r12
-  218 368 298 46 border 1 26D9BCFF r12
-  224 382.25 286 17.5 Center 07161CFF 切り替えて許可
+  218 389.5 298 46 fill 08D4B3FF r12
+  218 389.5 298 46 border 1 26D9BCFF r12
+  224 403.75 286 17.5 Center 07161CFF 切り替えて許可
 layer
-  404 460 120 32 fill 243041FF r9
-  404 460 120 32 border 1 3E4958FF r9
-  410 467.25 108 17.5 Center F3F6FBFF すべて終了
+  404 481.5 120 32 fill 243041FF r9
+  404 481.5 120 32 border 1 3E4958FF r9
+  410 488.75 108 17.5 Center F3F6FBFF すべて終了
 layer
-  369.5 511.5 7.5 15 Center ACB8C9FF 4
-  377 511.5 4 15 Center ACB8C9FF :
-  381 511.5 7.5 15 Center ACB8C9FF 0
-  388.5 511.5 7.5 15 Center ACB8C9FF 5
+  369.5 533 7.5 15 Center ACB8C9FF 4
+  377 533 4 15 Center ACB8C9FF :
+  381 533 7.5 15 Center ACB8C9FF 0
+  388.5 533 7.5 15 Center ACB8C9FF 5
 layer
-  408 503 116 32 fill 243041FF r9
-  408 503 116 32 border 1 3E4958FF r9
-  414 510.25 104 17.5 Center F3F6FBFF 取り戻す
+  408 524.5 116 32 fill 243041FF r9
+  408 524.5 116 32 border 1 3E4958FF r9
+  414 531.75 104 17.5 Center F3F6FBFF 取り戻す
 layer
-  369.5 555.5 7.5 15 Center ACB8C9FF 3
-  377 555.5 4 15 Center ACB8C9FF :
-  381 555.5 7.5 15 Center ACB8C9FF 2
-  388.5 555.5 7.5 15 Center ACB8C9FF 0
+  369.5 577 7.5 15 Center ACB8C9FF 3
+  377 577 4 15 Center ACB8C9FF :
+  381 577 7.5 15 Center ACB8C9FF 2
+  388.5 577 7.5 15 Center ACB8C9FF 0
 layer
-  408 547 116 32 fill 243041FF r9
-  408 547 116 32 border 1 3E4958FF r9
-  414 554.25 104 17.5 Center F3F6FBFF 閲覧を終了
+  408 568.5 116 32 fill 243041FF r9
+  408 568.5 116 32 border 1 3E4958FF r9
+  414 575.75 104 17.5 Center F3F6FBFF 閲覧を終了
 
 == ja-view-then-control
 text Title Whole 428 | ウィンドウの操作を許可しますか？ | Allow window control?
@@ -469,7 +475,8 @@ text Name Ellipsis 410 | org.gnome.TextEditor | org.gnome.TextEditor
 text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
 text Body Whole 492 | このウィンドウでクリック、スクロール、キー入力ができます | このウィンドウでクリック、スクロール、キー入力ができます
 text Body Whole 492 | 許可中は、あなたはこのウィンドウを操作できません | 許可中は、あなたはこのウィンドウを操作できません
-text Body Whole 492 | エージェント専用のポインターとキーボードを使います | エージェント専用のポインターとキーボードを使います
+text Body Whole 492 | エージェント専用のポインターとキーボードを使います。 | エージェント専用のポインターとキーボードを使います。
+text Body Whole 492 | アプリが対応していない場合は、あなた自身の入力と同じように届きます | アプリが対応していない場合は、あなた自身の入力と同じように届きます
 text Body Whole 492 | 画面の閲覧は含みません | 画面の閲覧は含みません
 text Caption Whole 382 | 許可すると 5 分間有効 | Lasts 5 minutes once allowed
 text Caption Whole 28 | 残り |
@@ -477,14 +484,14 @@ text Caption Whole 34 | 秒 | s left
 text Button Whole 170 | 拒否 | Deny
 text Button Whole 286 | 操作を許可 | Allow control
 surface Point(370.0, 16.0)
-card 370 16 540 387
-button Deny 394 333 182 46
-button Allow 588 333 298 46
+card 370 16 540 408.5
+button Deny 394 354.5 182 46
+button Allow 588 354.5 298 46
 layer
-  0 0 540 387 shadow 00000066 44 16
-  0 0 540 387 shadow 0000004D 9 2
-  0 0 540 387 fill 111924FF r22
-  0 0 540 387 border 1 237475FF r22
+  0 0 540 408.5 shadow 00000066 44 16
+  0 0 540 408.5 shadow 0000004D 9 2
+  0 0 540 408.5 fill 111924FF r22
+  0 0 540 408.5 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 24 428 30 Start F3F6FBFF ウィンドウの操作を許可しますか？
@@ -497,25 +504,26 @@ layer
   92 126.125 410 15 Start ACB8C9FF Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
   24 172 492 17.5 Start F3F6FBFF このウィンドウでクリック、スクロール、キー入力ができます
   24 193.5 492 17.5 Start ACB8C9FF 許可中は、あなたはこのウィンドウを操作できません
-  24 215 492 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います
-  24 236.5 492 17.5 Start ACB8C9FF 画面の閲覧は含みません
-  24 284 382 15 Start ACB8C9FF 許可すると 5 分間有効
+  24 215 492 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います。
+  24 236.5 492 17.5 Start ACB8C9FF アプリが対応していない場合は、あなた自身の入力と同じように届きます
+  24 258 492 17.5 Start ACB8C9FF 画面の閲覧は含みません
+  24 305.5 382 15 Start ACB8C9FF 許可すると 5 分間有効
 layer
-  24 272 492 4 fill 2B384AFF r2
-  24 272 393.6000061035156 4 fill 08D4B3FF r2
+  24 293.5 492 4 fill 2B384AFF r2
+  24 293.5 393.6000061035156 4 fill 08D4B3FF r2
 layer
-  455 284 28 15 End F3F6FBFF 残り
-  486 284 7.5 15 Center F3F6FBFF 2
-  493.5 284 7.5 15 Center F3F6FBFF 4
-  504 284 12 15 Start F3F6FBFF 秒
+  455 305.5 28 15 End F3F6FBFF 残り
+  486 305.5 7.5 15 Center F3F6FBFF 2
+  493.5 305.5 7.5 15 Center F3F6FBFF 4
+  504 305.5 12 15 Start F3F6FBFF 秒
 layer
-  24 317 182 46 fill 243041FF r12
-  24 317 182 46 border 1 3E4958FF r12
-  30 331.25 170 17.5 Center F3F6FBFF 拒否
+  24 338.5 182 46 fill 243041FF r12
+  24 338.5 182 46 border 1 3E4958FF r12
+  30 352.75 170 17.5 Center F3F6FBFF 拒否
 layer
-  218 317 298 46 fill 0E514FFF r12
-  218 317 298 46 border 1 2B6664FF r12
-  224 331.25 286 17.5 Center ACB8C9FF 操作を許可
+  218 338.5 298 46 fill 0E514FFF r12
+  218 338.5 298 46 border 1 2B6664FF r12
+  224 352.75 286 17.5 Center ACB8C9FF 操作を許可
 
 == ja-hover
 text Title Whole 428 | ウィンドウの操作を許可しますか？ | Allow window control?
@@ -524,7 +532,8 @@ text Name Ellipsis 410 | org.gnome.TextEditor | org.gnome.TextEditor
 text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
 text Body Whole 492 | このウィンドウでクリック、スクロール、キー入力ができます | このウィンドウでクリック、スクロール、キー入力ができます
 text Body Whole 492 | 許可中は、あなたはこのウィンドウを操作できません | 許可中は、あなたはこのウィンドウを操作できません
-text Body Whole 492 | エージェント専用のポインターとキーボードを使います | エージェント専用のポインターとキーボードを使います
+text Body Whole 492 | エージェント専用のポインターとキーボードを使います。 | エージェント専用のポインターとキーボードを使います。
+text Body Whole 492 | アプリが対応していない場合は、あなた自身の入力と同じように届きます | アプリが対応していない場合は、あなた自身の入力と同じように届きます
 text Body Whole 492 | 画面の閲覧は含みません | 画面の閲覧は含みません
 text Caption Whole 382 | 許可すると 5 分間有効 | Lasts 5 minutes once allowed
 text Caption Whole 28 | 残り |
@@ -532,14 +541,14 @@ text Caption Whole 34 | 秒 | s left
 text Button Whole 170 | 拒否 | Deny
 text Button Whole 286 | 操作を許可 | Allow control
 surface Point(370.0, 16.0)
-card 370 16 540 387
-button Deny 394 333 182 46
-button Allow 588 333 298 46
+card 370 16 540 408.5
+button Deny 394 354.5 182 46
+button Allow 588 354.5 298 46
 layer
-  0 0 540 387 shadow 00000066 44 16
-  0 0 540 387 shadow 0000004D 9 2
-  0 0 540 387 fill 111924FF r22
-  0 0 540 387 border 1 237475FF r22
+  0 0 540 408.5 shadow 00000066 44 16
+  0 0 540 408.5 shadow 0000004D 9 2
+  0 0 540 408.5 fill 111924FF r22
+  0 0 540 408.5 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 24 428 30 Start F3F6FBFF ウィンドウの操作を許可しますか？
@@ -552,25 +561,26 @@ layer
   92 126.125 410 15 Start ACB8C9FF Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
   24 172 492 17.5 Start F3F6FBFF このウィンドウでクリック、スクロール、キー入力ができます
   24 193.5 492 17.5 Start ACB8C9FF 許可中は、あなたはこのウィンドウを操作できません
-  24 215 492 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います
-  24 236.5 492 17.5 Start ACB8C9FF 画面の閲覧は含みません
-  24 284 382 15 Start ACB8C9FF 許可すると 5 分間有効
+  24 215 492 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います。
+  24 236.5 492 17.5 Start ACB8C9FF アプリが対応していない場合は、あなた自身の入力と同じように届きます
+  24 258 492 17.5 Start ACB8C9FF 画面の閲覧は含みません
+  24 305.5 382 15 Start ACB8C9FF 許可すると 5 分間有効
 layer
-  24 272 492 4 fill 2B384AFF r2
-  24 272 393.6000061035156 4 fill 08D4B3FF r2
+  24 293.5 492 4 fill 2B384AFF r2
+  24 293.5 393.6000061035156 4 fill 08D4B3FF r2
 layer
-  455 284 28 15 End F3F6FBFF 残り
-  486 284 7.5 15 Center F3F6FBFF 2
-  493.5 284 7.5 15 Center F3F6FBFF 4
-  504 284 12 15 Start F3F6FBFF 秒
+  455 305.5 28 15 End F3F6FBFF 残り
+  486 305.5 7.5 15 Center F3F6FBFF 2
+  493.5 305.5 7.5 15 Center F3F6FBFF 4
+  504 305.5 12 15 Start F3F6FBFF 秒
 layer
-  24 317 182 46 fill 243041FF r12
-  24 317 182 46 border 1 3E4958FF r12
-  30 331.25 170 17.5 Center F3F6FBFF 拒否
+  24 338.5 182 46 fill 243041FF r12
+  24 338.5 182 46 border 1 3E4958FF r12
+  30 352.75 170 17.5 Center F3F6FBFF 拒否
 layer
-  218 317 298 46 fill 30DBBFFF r12
-  218 317 298 46 border 1 49DFC7FF r12
-  224 331.25 286 17.5 Center 07161CFF 操作を許可
+  218 338.5 298 46 fill 30DBBFFF r12
+  218 338.5 298 46 border 1 49DFC7FF r12
+  224 352.75 286 17.5 Center 07161CFF 操作を許可
 
 == ja-pressed
 text Title Whole 428 | ウィンドウの操作を許可しますか？ | Allow window control?
@@ -579,7 +589,8 @@ text Name Ellipsis 410 | org.gnome.TextEditor | org.gnome.TextEditor
 text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
 text Body Whole 492 | このウィンドウでクリック、スクロール、キー入力ができます | このウィンドウでクリック、スクロール、キー入力ができます
 text Body Whole 492 | 許可中は、あなたはこのウィンドウを操作できません | 許可中は、あなたはこのウィンドウを操作できません
-text Body Whole 492 | エージェント専用のポインターとキーボードを使います | エージェント専用のポインターとキーボードを使います
+text Body Whole 492 | エージェント専用のポインターとキーボードを使います。 | エージェント専用のポインターとキーボードを使います。
+text Body Whole 492 | アプリが対応していない場合は、あなた自身の入力と同じように届きます | アプリが対応していない場合は、あなた自身の入力と同じように届きます
 text Body Whole 492 | 画面の閲覧は含みません | 画面の閲覧は含みません
 text Caption Whole 382 | 許可すると 5 分間有効 | Lasts 5 minutes once allowed
 text Caption Whole 28 | 残り |
@@ -587,14 +598,14 @@ text Caption Whole 34 | 秒 | s left
 text Button Whole 170 | 拒否 | Deny
 text Button Whole 286 | 操作を許可 | Allow control
 surface Point(370.0, 16.0)
-card 370 16 540 387
-button Deny 394 333 182 46
-button Allow 588 333 298 46
+card 370 16 540 408.5
+button Deny 394 354.5 182 46
+button Allow 588 354.5 298 46
 layer
-  0 0 540 387 shadow 00000066 44 16
-  0 0 540 387 shadow 0000004D 9 2
-  0 0 540 387 fill 111924FF r22
-  0 0 540 387 border 1 237475FF r22
+  0 0 540 408.5 shadow 00000066 44 16
+  0 0 540 408.5 shadow 0000004D 9 2
+  0 0 540 408.5 fill 111924FF r22
+  0 0 540 408.5 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 24 428 30 Start F3F6FBFF ウィンドウの操作を許可しますか？
@@ -607,25 +618,26 @@ layer
   92 126.125 410 15 Start ACB8C9FF Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
   24 172 492 17.5 Start F3F6FBFF このウィンドウでクリック、スクロール、キー入力ができます
   24 193.5 492 17.5 Start ACB8C9FF 許可中は、あなたはこのウィンドウを操作できません
-  24 215 492 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います
-  24 236.5 492 17.5 Start ACB8C9FF 画面の閲覧は含みません
-  24 284 382 15 Start ACB8C9FF 許可すると 5 分間有効
+  24 215 492 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います。
+  24 236.5 492 17.5 Start ACB8C9FF アプリが対応していない場合は、あなた自身の入力と同じように届きます
+  24 258 492 17.5 Start ACB8C9FF 画面の閲覧は含みません
+  24 305.5 382 15 Start ACB8C9FF 許可すると 5 分間有効
 layer
-  24 272 492 4 fill 2B384AFF r2
-  24 272 393.6000061035156 4 fill 08D4B3FF r2
+  24 293.5 492 4 fill 2B384AFF r2
+  24 293.5 393.6000061035156 4 fill 08D4B3FF r2
 layer
-  455 284 28 15 End F3F6FBFF 残り
-  486 284 7.5 15 Center F3F6FBFF 2
-  493.5 284 7.5 15 Center F3F6FBFF 4
-  504 284 12 15 Start F3F6FBFF 秒
+  455 305.5 28 15 End F3F6FBFF 残り
+  486 305.5 7.5 15 Center F3F6FBFF 2
+  493.5 305.5 7.5 15 Center F3F6FBFF 4
+  504 305.5 12 15 Start F3F6FBFF 秒
 layer
-  24 317 182 46 fill 243041FF r12
-  24 317 182 46 border 1 3E4958FF r12
-  30 331.25 170 17.5 Center F3F6FBFF 拒否
+  24 338.5 182 46 fill 243041FF r12
+  24 338.5 182 46 border 1 3E4958FF r12
+  30 352.75 170 17.5 Center F3F6FBFF 拒否
 layer
-  218 317 298 46 fill 06A58CFF r12
-  218 317 298 46 border 1 24B09AFF r12
-  224 331.25 286 17.5 Center 07161CFF 操作を許可
+  218 338.5 298 46 fill 06A58CFF r12
+  218 338.5 298 46 border 1 24B09AFF r12
+  224 352.75 286 17.5 Center 07161CFF 操作を許可
 
 == ja-hover-deny
 text Title Whole 428 | ウィンドウの操作を許可しますか？ | Allow window control?
@@ -634,7 +646,8 @@ text Name Ellipsis 410 | org.gnome.TextEditor | org.gnome.TextEditor
 text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
 text Body Whole 492 | このウィンドウでクリック、スクロール、キー入力ができます | このウィンドウでクリック、スクロール、キー入力ができます
 text Body Whole 492 | 許可中は、あなたはこのウィンドウを操作できません | 許可中は、あなたはこのウィンドウを操作できません
-text Body Whole 492 | エージェント専用のポインターとキーボードを使います | エージェント専用のポインターとキーボードを使います
+text Body Whole 492 | エージェント専用のポインターとキーボードを使います。 | エージェント専用のポインターとキーボードを使います。
+text Body Whole 492 | アプリが対応していない場合は、あなた自身の入力と同じように届きます | アプリが対応していない場合は、あなた自身の入力と同じように届きます
 text Body Whole 492 | 画面の閲覧は含みません | 画面の閲覧は含みません
 text Caption Whole 382 | 許可すると 5 分間有効 | Lasts 5 minutes once allowed
 text Caption Whole 28 | 残り |
@@ -642,14 +655,14 @@ text Caption Whole 34 | 秒 | s left
 text Button Whole 170 | 拒否 | Deny
 text Button Whole 286 | 操作を許可 | Allow control
 surface Point(370.0, 16.0)
-card 370 16 540 387
-button Deny 394 333 182 46
-button Allow 588 333 298 46
+card 370 16 540 408.5
+button Deny 394 354.5 182 46
+button Allow 588 354.5 298 46
 layer
-  0 0 540 387 shadow 00000066 44 16
-  0 0 540 387 shadow 0000004D 9 2
-  0 0 540 387 fill 111924FF r22
-  0 0 540 387 border 1 237475FF r22
+  0 0 540 408.5 shadow 00000066 44 16
+  0 0 540 408.5 shadow 0000004D 9 2
+  0 0 540 408.5 fill 111924FF r22
+  0 0 540 408.5 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 24 428 30 Start F3F6FBFF ウィンドウの操作を許可しますか？
@@ -662,25 +675,26 @@ layer
   92 126.125 410 15 Start ACB8C9FF Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
   24 172 492 17.5 Start F3F6FBFF このウィンドウでクリック、スクロール、キー入力ができます
   24 193.5 492 17.5 Start ACB8C9FF 許可中は、あなたはこのウィンドウを操作できません
-  24 215 492 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います
-  24 236.5 492 17.5 Start ACB8C9FF 画面の閲覧は含みません
-  24 284 382 15 Start ACB8C9FF 許可すると 5 分間有効
+  24 215 492 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います。
+  24 236.5 492 17.5 Start ACB8C9FF アプリが対応していない場合は、あなた自身の入力と同じように届きます
+  24 258 492 17.5 Start ACB8C9FF 画面の閲覧は含みません
+  24 305.5 382 15 Start ACB8C9FF 許可すると 5 分間有効
 layer
-  24 272 492 4 fill 2B384AFF r2
-  24 272 393.6000061035156 4 fill 08D4B3FF r2
+  24 293.5 492 4 fill 2B384AFF r2
+  24 293.5 393.6000061035156 4 fill 08D4B3FF r2
 layer
-  455 284 28 15 End F3F6FBFF 残り
-  486 284 7.5 15 Center F3F6FBFF 2
-  493.5 284 7.5 15 Center F3F6FBFF 4
-  504 284 12 15 Start F3F6FBFF 秒
+  455 305.5 28 15 End F3F6FBFF 残り
+  486 305.5 7.5 15 Center F3F6FBFF 2
+  493.5 305.5 7.5 15 Center F3F6FBFF 4
+  504 305.5 12 15 Start F3F6FBFF 秒
 layer
-  24 317 182 46 fill 47515FFF r12
-  24 317 182 46 border 1 5D6672FF r12
-  30 331.25 170 17.5 Center F3F6FBFF 拒否
+  24 338.5 182 46 fill 47515FFF r12
+  24 338.5 182 46 border 1 5D6672FF r12
+  30 352.75 170 17.5 Center F3F6FBFF 拒否
 layer
-  218 317 298 46 fill 08D4B3FF r12
-  218 317 298 46 border 1 26D9BCFF r12
-  224 331.25 286 17.5 Center 07161CFF 操作を許可
+  218 338.5 298 46 fill 08D4B3FF r12
+  218 338.5 298 46 border 1 26D9BCFF r12
+  224 352.75 286 17.5 Center 07161CFF 操作を許可
 
 == ja-badge
 text Caption Ellipsis 148 | 操作中 · Agent #2 | Agent #2 in control
@@ -867,7 +881,9 @@ text Name Ellipsis 334 | org.gnome.TextEditor | org.gnome.TextEditor
 text Caption Whole 334 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
 text Body Whole 416 | このウィンドウでクリック、スクロール、キー入力ができます | このウィンドウでクリック、スクロール、キー入力ができます
 text Body Whole 416 | 許可中は、あなたはこのウィンドウを操作できません | 許可中は、あなたはこのウィンドウを操作できません
-text Body Whole 416 | エージェント専用のポインターとキーボードを使います | エージェント専用のポインターとキーボードを使います
+text Body Whole 416 | エージェント専用のポインターとキーボードを使います。 | エージェント専用のポインターとキーボードを使います。
+text Body Whole 416 | アプリが対応していない場合は、 | アプリが対応していない場合は、
+text Body Whole 416 | あなた自身の入力と同じように届きます | あなた自身の入力と同じように届きます
 text Body Whole 416 | 画面の閲覧は含みません | 画面の閲覧は含みません
 text Caption Whole 306 | 許可すると 5 分間有効 | Lasts 5 minutes once allowed
 text Caption Whole 28 | 残り |
@@ -875,14 +891,14 @@ text Caption Whole 34 | 秒 | s left
 text Button Whole 123 | 拒否 | Deny
 text Button Whole 257 | 操作を許可 | Allow control
 surface Point(16.0, 16.0)
-card 16 16 464 387
-button Deny 40 333 135 46
-button Allow 187 333 269 46
+card 16 16 464 430
+button Deny 40 376 135 46
+button Allow 187 376 269 46
 layer
-  0 0 464 387 shadow 00000066 44 16
-  0 0 464 387 shadow 0000004D 9 2
-  0 0 464 387 fill 111924FF r22
-  0 0 464 387 border 1 237475FF r22
+  0 0 464 430 shadow 00000066 44 16
+  0 0 464 430 shadow 0000004D 9 2
+  0 0 464 430 fill 111924FF r22
+  0 0 464 430 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 28.375 352 21.25 Start F3F6FBFF ウィンドウの操作を許可しますか？
@@ -895,25 +911,27 @@ layer
   92 126.125 334 15 Start ACB8C9FF Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
   24 172 416 17.5 Start F3F6FBFF このウィンドウでクリック、スクロール、キー入力ができます
   24 193.5 416 17.5 Start ACB8C9FF 許可中は、あなたはこのウィンドウを操作できません
-  24 215 416 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います
-  24 236.5 416 17.5 Start ACB8C9FF 画面の閲覧は含みません
-  24 284 306 15 Start ACB8C9FF 許可すると 5 分間有効
+  24 215 416 17.5 Start ACB8C9FF エージェント専用のポインターとキーボードを使います。
+  24 236.5 416 17.5 Start ACB8C9FF アプリが対応していない場合は、
+  24 258 416 17.5 Start ACB8C9FF あなた自身の入力と同じように届きます
+  24 279.5 416 17.5 Start ACB8C9FF 画面の閲覧は含みません
+  24 327 306 15 Start ACB8C9FF 許可すると 5 分間有効
 layer
-  24 272 416 4 fill 2B384AFF r2
-  24 272 332.79998779296875 4 fill 08D4B3FF r2
+  24 315 416 4 fill 2B384AFF r2
+  24 315 332.79998779296875 4 fill 08D4B3FF r2
 layer
-  379 284 28 15 End F3F6FBFF 残り
-  410 284 7.5 15 Center F3F6FBFF 2
-  417.5 284 7.5 15 Center F3F6FBFF 4
-  428 284 12 15 Start F3F6FBFF 秒
+  379 327 28 15 End F3F6FBFF 残り
+  410 327 7.5 15 Center F3F6FBFF 2
+  417.5 327 7.5 15 Center F3F6FBFF 4
+  428 327 12 15 Start F3F6FBFF 秒
 layer
-  24 317 135 46 fill 243041FF r12
-  24 317 135 46 border 1 3E4958FF r12
-  30 331.25 123 17.5 Center F3F6FBFF 拒否
+  24 360 135 46 fill 243041FF r12
+  24 360 135 46 border 1 3E4958FF r12
+  30 374.25 123 17.5 Center F3F6FBFF 拒否
 layer
-  171 317 269 46 fill 08D4B3FF r12
-  171 317 269 46 border 1 26D9BCFF r12
-  177 331.25 257 17.5 Center 07161CFF 操作を許可
+  171 360 269 46 fill 08D4B3FF r12
+  171 360 269 46 border 1 26D9BCFF r12
+  177 374.25 257 17.5 Center 07161CFF 操作を許可
 
 == ja-narrowest
 text Caption Ellipsis 148 | 操作中 · Agent #2 | Agent #2 in control
@@ -1109,21 +1127,22 @@ text Name Ellipsis 410 | org.gnome.TextEditor | org.gnome.TextEditor
 text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
 text Body Whole 492 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 492 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
-text Body Whole 492 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
+text Body Whole 492 | It uses a pointer and keyboard of its own. In an app that  | It uses a pointer and keyboard of its own. In an app that
+text Body Whole 492 | cannot take them, its input looks like your own. | cannot take them, its input looks like your own.
 text Body Whole 492 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 382 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
 text Caption Whole 48 | s left | s left
 text Button Whole 170 | Deny | Deny
 text Button Whole 286 | Allow control | Allow control
 surface Point(370.0, 16.0)
-card 370 16 540 387
-button Deny 394 333 182 46
-button Allow 588 333 298 46
+card 370 16 540 408.5
+button Deny 394 354.5 182 46
+button Allow 588 354.5 298 46
 layer
-  0 0 540 387 shadow 00000066 44 16
-  0 0 540 387 shadow 0000004D 9 2
-  0 0 540 387 fill 111924FF r22
-  0 0 540 387 border 1 237475FF r22
+  0 0 540 408.5 shadow 00000066 44 16
+  0 0 540 408.5 shadow 0000004D 9 2
+  0 0 540 408.5 fill 111924FF r22
+  0 0 540 408.5 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 24 428 30 Start F3F6FBFF Allow window control?
@@ -1136,24 +1155,25 @@ layer
   92 126.125 410 15 Start ACB8C9FF Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
   24 172 492 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 193.5 492 17.5 Start ACB8C9FF You cannot use this window meanwhile.
-  24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 236.5 492 17.5 Start ACB8C9FF Viewing the screen is not included.
-  24 284 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
+  24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own. In an app that 
+  24 236.5 492 17.5 Start ACB8C9FF cannot take them, its input looks like your own.
+  24 258 492 17.5 Start ACB8C9FF Viewing the screen is not included.
+  24 305.5 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
 layer
-  24 272 492 4 fill 2B384AFF r2
-  24 272 393.6000061035156 4 fill 08D4B3FF r2
+  24 293.5 492 4 fill 2B384AFF r2
+  24 293.5 393.6000061035156 4 fill 08D4B3FF r2
 layer
-  472 284 7.5 15 Center F3F6FBFF 2
-  479.5 284 7.5 15 Center F3F6FBFF 4
-  490 284 26 15 Start F3F6FBFF s left
+  472 305.5 7.5 15 Center F3F6FBFF 2
+  479.5 305.5 7.5 15 Center F3F6FBFF 4
+  490 305.5 26 15 Start F3F6FBFF s left
 layer
-  24 317 182 46 fill 243041FF r12
-  24 317 182 46 border 1 3E4958FF r12
-  30 331.25 170 17.5 Center F3F6FBFF Deny
+  24 338.5 182 46 fill 243041FF r12
+  24 338.5 182 46 border 1 3E4958FF r12
+  30 352.75 170 17.5 Center F3F6FBFF Deny
 layer
-  218 317 298 46 fill 08D4B3FF r12
-  218 317 298 46 border 1 26D9BCFF r12
-  224 331.25 286 17.5 Center 07161CFF Allow control
+  218 338.5 298 46 fill 08D4B3FF r12
+  218 338.5 298 46 border 1 26D9BCFF r12
+  224 352.75 286 17.5 Center 07161CFF Allow control
 
 == en-control-desktop
 text Title Whole 428 | Allow desktop control? | Allow desktop control?
@@ -1216,21 +1236,22 @@ text Caption Whole 410 | Window 8.1, k3f9a27c1.12 com.example.workspace. | Windo
 text Caption Whole 410 | WonderfullyWideMultimediaWorkstation.Main1 | WonderfullyWideMultimediaWorkstation.Main1
 text Body Whole 492 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 492 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
-text Body Whole 492 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
+text Body Whole 492 | It uses a pointer and keyboard of its own. In an app that  | It uses a pointer and keyboard of its own. In an app that
+text Body Whole 492 | cannot take them, its input looks like your own. | cannot take them, its input looks like your own.
 text Body Whole 492 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 382 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
 text Caption Whole 48 | s left | s left
 text Button Whole 170 | Deny | Deny
 text Button Whole 286 | Allow control | Allow control
 surface Point(370.0, 16.0)
-card 370 16 540 402.25
-button Deny 394 348.25 182 46
-button Allow 588 348.25 298 46
+card 370 16 540 423.75
+button Deny 394 369.75 182 46
+button Allow 588 369.75 298 46
 layer
-  0 0 540 402.25 shadow 00000066 44 16
-  0 0 540 402.25 shadow 0000004D 9 2
-  0 0 540 402.25 fill 111924FF r22
-  0 0 540 402.25 border 1 237475FF r22
+  0 0 540 423.75 shadow 00000066 44 16
+  0 0 540 423.75 shadow 0000004D 9 2
+  0 0 540 423.75 fill 111924FF r22
+  0 0 540 423.75 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 24 428 30 Start F3F6FBFF Allow window control?
@@ -1244,24 +1265,25 @@ layer
   92 142.25 410 15 Start ACB8C9FF WonderfullyWideMultimediaWorkstation.Main1
   24 187.25 492 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 208.75 492 17.5 Start ACB8C9FF You cannot use this window meanwhile.
-  24 230.25 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 251.75 492 17.5 Start ACB8C9FF Viewing the screen is not included.
-  24 299.25 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
+  24 230.25 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own. In an app that 
+  24 251.75 492 17.5 Start ACB8C9FF cannot take them, its input looks like your own.
+  24 273.25 492 17.5 Start ACB8C9FF Viewing the screen is not included.
+  24 320.75 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
 layer
-  24 287.25 492 4 fill 2B384AFF r2
-  24 287.25 393.6000061035156 4 fill 08D4B3FF r2
+  24 308.75 492 4 fill 2B384AFF r2
+  24 308.75 393.6000061035156 4 fill 08D4B3FF r2
 layer
-  472 299.25 7.5 15 Center F3F6FBFF 2
-  479.5 299.25 7.5 15 Center F3F6FBFF 4
-  490 299.25 26 15 Start F3F6FBFF s left
+  472 320.75 7.5 15 Center F3F6FBFF 2
+  479.5 320.75 7.5 15 Center F3F6FBFF 4
+  490 320.75 26 15 Start F3F6FBFF s left
 layer
-  24 332.25 182 46 fill 243041FF r12
-  24 332.25 182 46 border 1 3E4958FF r12
-  30 346.5 170 17.5 Center F3F6FBFF Deny
+  24 353.75 182 46 fill 243041FF r12
+  24 353.75 182 46 border 1 3E4958FF r12
+  30 368 170 17.5 Center F3F6FBFF Deny
 layer
-  218 332.25 298 46 fill 08D4B3FF r12
-  218 332.25 298 46 border 1 26D9BCFF r12
-  224 346.5 286 17.5 Center 07161CFF Allow control
+  218 353.75 298 46 fill 08D4B3FF r12
+  218 353.75 298 46 border 1 26D9BCFF r12
+  224 368 286 17.5 Center 07161CFF Allow control
 
 == en-conflict
 text Caption Ellipsis 148 | Agent #2 in control | Agent #2 in control
@@ -1272,7 +1294,8 @@ text Name Ellipsis 410 | org.gnome.TextEditor | org.gnome.TextEditor
 text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
 text Body Whole 492 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 492 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
-text Body Whole 492 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
+text Body Whole 492 | It uses a pointer and keyboard of its own. In an app that  | It uses a pointer and keyboard of its own. In an app that
+text Body Whole 492 | cannot take them, its input looks like your own. | cannot take them, its input looks like your own.
 text Body Whole 492 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 468 | Allowing this ends the grants marked "Ends". | Allowing this ends the grants marked "Ends".
 text Caption Whole 382 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
@@ -1288,18 +1311,18 @@ text Button Ellipsis 295.5 | org.mozilla.firefox | org.mozilla.firefox
 text Caption Ellipsis 295.5 | View · 5.1 · Agent #3 · PID 41203 · view screen | View - 5.1 - Agent #3 - PID 41203 - view screen
 text Button Whole 104 | Stop viewing | Stop viewing
 surface Point(370.0, 16.0)
-card 370 16 540 438
-card 370 464 540 144
-button Deny 394 384 182 46
-button Allow 588 384 298 46
-button TakeAll 774 476 120 32
-button Take(1) 778 519 116 32
-button Take(2) 778 563 116 32
+card 370 16 540 459.5
+card 370 485.5 540 144
+button Deny 394 405.5 182 46
+button Allow 588 405.5 298 46
+button TakeAll 774 497.5 120 32
+button Take(1) 778 540.5 116 32
+button Take(2) 778 584.5 116 32
 layer
-  0 0 540 438 shadow 00000066 44 16
-  0 0 540 438 shadow 0000004D 9 2
-  0 0 540 438 fill 111924FF r22
-  0 0 540 438 border 1 237475FF r22
+  0 0 540 459.5 shadow 00000066 44 16
+  0 0 540 459.5 shadow 0000004D 9 2
+  0 0 540 459.5 fill 111924FF r22
+  0 0 540 459.5 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 24 428 30 Start F3F6FBFF Allow window control?
@@ -1312,63 +1335,64 @@ layer
   92 126.125 410 15 Start ACB8C9FF Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
   24 172 492 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 193.5 492 17.5 Start ACB8C9FF You cannot use this window meanwhile.
-  24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 236.5 492 17.5 Start ACB8C9FF Viewing the screen is not included.
-  24 272 492 33 fill 292723FF r14
-  24 272 492 33 border 1 584220FF r14
-  36 281 468 15 Start FFA317FF Allowing this ends the grants marked "Ends".
-  24 335 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
-  0 448 540 144 shadow 00000066 44 16
-  0 448 540 144 shadow 0000004D 9 2
-  0 448 540 144 fill 111924FF r20
-  0 448 540 144 border 1 324053FF r20
-  16 472 8 8 fill 08D4B3FF r4
-  36 467.25 356 17.5 Start F3F6FBFF 1 controlled, 1 viewed
-  16 502 34 34 fill 0F393CFF r9.52
-  23 509 20 20 Pointer 08D4B3FF
-  62 502.25 295.5 17.5 Start F3F6FBFF org.gnome.TextEditor
-  62 520.75 295.5 15 Start FFA317FF Ends · 3.1 · Agent #2 · PID 41202 · existing seat
-  16 546 34 34 fill 1F3249FF r9.52
-  23 553 20 20 Eye 64AEFFFF
-  62 546.25 295.5 17.5 Start F3F6FBFF org.mozilla.firefox
-  62 564.75 295.5 15 Start 64AEFFFF View · 5.1 · Agent #3 · PID 41203 · view screen
+  24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own. In an app that 
+  24 236.5 492 17.5 Start ACB8C9FF cannot take them, its input looks like your own.
+  24 258 492 17.5 Start ACB8C9FF Viewing the screen is not included.
+  24 293.5 492 33 fill 292723FF r14
+  24 293.5 492 33 border 1 584220FF r14
+  36 302.5 468 15 Start FFA317FF Allowing this ends the grants marked "Ends".
+  24 356.5 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
+  0 469.5 540 144 shadow 00000066 44 16
+  0 469.5 540 144 shadow 0000004D 9 2
+  0 469.5 540 144 fill 111924FF r20
+  0 469.5 540 144 border 1 324053FF r20
+  16 493.5 8 8 fill 08D4B3FF r4
+  36 488.75 356 17.5 Start F3F6FBFF 1 controlled, 1 viewed
+  16 523.5 34 34 fill 0F393CFF r9.52
+  23 530.5 20 20 Pointer 08D4B3FF
+  62 523.75 295.5 17.5 Start F3F6FBFF org.gnome.TextEditor
+  62 542.25 295.5 15 Start FFA317FF Ends · 3.1 · Agent #2 · PID 41202 · existing seat
+  16 567.5 34 34 fill 1F3249FF r9.52
+  23 574.5 20 20 Eye 64AEFFFF
+  62 567.75 295.5 17.5 Start F3F6FBFF org.mozilla.firefox
+  62 586.25 295.5 15 Start 64AEFFFF View · 5.1 · Agent #3 · PID 41203 · view screen
 layer
-  24 323 492 4 fill 2B384AFF r2
-  24 323 393.6000061035156 4 fill 08D4B3FF r2
+  24 344.5 492 4 fill 2B384AFF r2
+  24 344.5 393.6000061035156 4 fill 08D4B3FF r2
 layer
-  472 335 7.5 15 Center F3F6FBFF 2
-  479.5 335 7.5 15 Center F3F6FBFF 4
-  490 335 26 15 Start F3F6FBFF s left
+  472 356.5 7.5 15 Center F3F6FBFF 2
+  479.5 356.5 7.5 15 Center F3F6FBFF 4
+  490 356.5 26 15 Start F3F6FBFF s left
 layer
-  24 368 182 46 fill 243041FF r12
-  24 368 182 46 border 1 3E4958FF r12
-  30 382.25 170 17.5 Center F3F6FBFF Deny
+  24 389.5 182 46 fill 243041FF r12
+  24 389.5 182 46 border 1 3E4958FF r12
+  30 403.75 170 17.5 Center F3F6FBFF Deny
 layer
-  218 368 298 46 fill 08D4B3FF r12
-  218 368 298 46 border 1 26D9BCFF r12
-  224 382.25 286 17.5 Center 07161CFF Switch and allow
+  218 389.5 298 46 fill 08D4B3FF r12
+  218 389.5 298 46 border 1 26D9BCFF r12
+  224 403.75 286 17.5 Center 07161CFF Switch and allow
 layer
-  404 460 120 32 fill 243041FF r9
-  404 460 120 32 border 1 3E4958FF r9
-  410 467.25 108 17.5 Center F3F6FBFF Stop all
+  404 481.5 120 32 fill 243041FF r9
+  404 481.5 120 32 border 1 3E4958FF r9
+  410 488.75 108 17.5 Center F3F6FBFF Stop all
 layer
-  369.5 511.5 7.5 15 Center ACB8C9FF 4
-  377 511.5 4 15 Center ACB8C9FF :
-  381 511.5 7.5 15 Center ACB8C9FF 0
-  388.5 511.5 7.5 15 Center ACB8C9FF 5
+  369.5 533 7.5 15 Center ACB8C9FF 4
+  377 533 4 15 Center ACB8C9FF :
+  381 533 7.5 15 Center ACB8C9FF 0
+  388.5 533 7.5 15 Center ACB8C9FF 5
 layer
-  408 503 116 32 fill 243041FF r9
-  408 503 116 32 border 1 3E4958FF r9
-  414 510.25 104 17.5 Center F3F6FBFF Take back
+  408 524.5 116 32 fill 243041FF r9
+  408 524.5 116 32 border 1 3E4958FF r9
+  414 531.75 104 17.5 Center F3F6FBFF Take back
 layer
-  369.5 555.5 7.5 15 Center ACB8C9FF 3
-  377 555.5 4 15 Center ACB8C9FF :
-  381 555.5 7.5 15 Center ACB8C9FF 2
-  388.5 555.5 7.5 15 Center ACB8C9FF 0
+  369.5 577 7.5 15 Center ACB8C9FF 3
+  377 577 4 15 Center ACB8C9FF :
+  381 577 7.5 15 Center ACB8C9FF 2
+  388.5 577 7.5 15 Center ACB8C9FF 0
 layer
-  408 547 116 32 fill 243041FF r9
-  408 547 116 32 border 1 3E4958FF r9
-  414 554.25 104 17.5 Center F3F6FBFF Stop viewing
+  408 568.5 116 32 fill 243041FF r9
+  408 568.5 116 32 border 1 3E4958FF r9
+  414 575.75 104 17.5 Center F3F6FBFF Stop viewing
 
 == en-view-then-control
 text Title Whole 428 | Allow window control? | Allow window control?
@@ -1452,21 +1476,22 @@ text Name Ellipsis 410 | org.gnome.TextEditor | org.gnome.TextEditor
 text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
 text Body Whole 492 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 492 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
-text Body Whole 492 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
+text Body Whole 492 | It uses a pointer and keyboard of its own. In an app that  | It uses a pointer and keyboard of its own. In an app that
+text Body Whole 492 | cannot take them, its input looks like your own. | cannot take them, its input looks like your own.
 text Body Whole 492 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 382 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
 text Caption Whole 48 | s left | s left
 text Button Whole 170 | Deny | Deny
 text Button Whole 286 | Allow control | Allow control
 surface Point(370.0, 16.0)
-card 370 16 540 387
-button Deny 394 333 182 46
-button Allow 588 333 298 46
+card 370 16 540 408.5
+button Deny 394 354.5 182 46
+button Allow 588 354.5 298 46
 layer
-  0 0 540 387 shadow 00000066 44 16
-  0 0 540 387 shadow 0000004D 9 2
-  0 0 540 387 fill 111924FF r22
-  0 0 540 387 border 1 237475FF r22
+  0 0 540 408.5 shadow 00000066 44 16
+  0 0 540 408.5 shadow 0000004D 9 2
+  0 0 540 408.5 fill 111924FF r22
+  0 0 540 408.5 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 24 428 30 Start F3F6FBFF Allow window control?
@@ -1479,24 +1504,25 @@ layer
   92 126.125 410 15 Start ACB8C9FF Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
   24 172 492 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 193.5 492 17.5 Start ACB8C9FF You cannot use this window meanwhile.
-  24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 236.5 492 17.5 Start ACB8C9FF Viewing the screen is not included.
-  24 284 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
+  24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own. In an app that 
+  24 236.5 492 17.5 Start ACB8C9FF cannot take them, its input looks like your own.
+  24 258 492 17.5 Start ACB8C9FF Viewing the screen is not included.
+  24 305.5 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
 layer
-  24 272 492 4 fill 2B384AFF r2
-  24 272 393.6000061035156 4 fill 08D4B3FF r2
+  24 293.5 492 4 fill 2B384AFF r2
+  24 293.5 393.6000061035156 4 fill 08D4B3FF r2
 layer
-  472 284 7.5 15 Center F3F6FBFF 2
-  479.5 284 7.5 15 Center F3F6FBFF 4
-  490 284 26 15 Start F3F6FBFF s left
+  472 305.5 7.5 15 Center F3F6FBFF 2
+  479.5 305.5 7.5 15 Center F3F6FBFF 4
+  490 305.5 26 15 Start F3F6FBFF s left
 layer
-  24 317 182 46 fill 243041FF r12
-  24 317 182 46 border 1 3E4958FF r12
-  30 331.25 170 17.5 Center F3F6FBFF Deny
+  24 338.5 182 46 fill 243041FF r12
+  24 338.5 182 46 border 1 3E4958FF r12
+  30 352.75 170 17.5 Center F3F6FBFF Deny
 layer
-  218 317 298 46 fill 0E514FFF r12
-  218 317 298 46 border 1 2B6664FF r12
-  224 331.25 286 17.5 Center ACB8C9FF Allow control
+  218 338.5 298 46 fill 0E514FFF r12
+  218 338.5 298 46 border 1 2B6664FF r12
+  224 352.75 286 17.5 Center ACB8C9FF Allow control
 
 == en-hover
 text Title Whole 428 | Allow window control? | Allow window control?
@@ -1505,21 +1531,22 @@ text Name Ellipsis 410 | org.gnome.TextEditor | org.gnome.TextEditor
 text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
 text Body Whole 492 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 492 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
-text Body Whole 492 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
+text Body Whole 492 | It uses a pointer and keyboard of its own. In an app that  | It uses a pointer and keyboard of its own. In an app that
+text Body Whole 492 | cannot take them, its input looks like your own. | cannot take them, its input looks like your own.
 text Body Whole 492 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 382 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
 text Caption Whole 48 | s left | s left
 text Button Whole 170 | Deny | Deny
 text Button Whole 286 | Allow control | Allow control
 surface Point(370.0, 16.0)
-card 370 16 540 387
-button Deny 394 333 182 46
-button Allow 588 333 298 46
+card 370 16 540 408.5
+button Deny 394 354.5 182 46
+button Allow 588 354.5 298 46
 layer
-  0 0 540 387 shadow 00000066 44 16
-  0 0 540 387 shadow 0000004D 9 2
-  0 0 540 387 fill 111924FF r22
-  0 0 540 387 border 1 237475FF r22
+  0 0 540 408.5 shadow 00000066 44 16
+  0 0 540 408.5 shadow 0000004D 9 2
+  0 0 540 408.5 fill 111924FF r22
+  0 0 540 408.5 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 24 428 30 Start F3F6FBFF Allow window control?
@@ -1532,24 +1559,25 @@ layer
   92 126.125 410 15 Start ACB8C9FF Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
   24 172 492 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 193.5 492 17.5 Start ACB8C9FF You cannot use this window meanwhile.
-  24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 236.5 492 17.5 Start ACB8C9FF Viewing the screen is not included.
-  24 284 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
+  24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own. In an app that 
+  24 236.5 492 17.5 Start ACB8C9FF cannot take them, its input looks like your own.
+  24 258 492 17.5 Start ACB8C9FF Viewing the screen is not included.
+  24 305.5 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
 layer
-  24 272 492 4 fill 2B384AFF r2
-  24 272 393.6000061035156 4 fill 08D4B3FF r2
+  24 293.5 492 4 fill 2B384AFF r2
+  24 293.5 393.6000061035156 4 fill 08D4B3FF r2
 layer
-  472 284 7.5 15 Center F3F6FBFF 2
-  479.5 284 7.5 15 Center F3F6FBFF 4
-  490 284 26 15 Start F3F6FBFF s left
+  472 305.5 7.5 15 Center F3F6FBFF 2
+  479.5 305.5 7.5 15 Center F3F6FBFF 4
+  490 305.5 26 15 Start F3F6FBFF s left
 layer
-  24 317 182 46 fill 243041FF r12
-  24 317 182 46 border 1 3E4958FF r12
-  30 331.25 170 17.5 Center F3F6FBFF Deny
+  24 338.5 182 46 fill 243041FF r12
+  24 338.5 182 46 border 1 3E4958FF r12
+  30 352.75 170 17.5 Center F3F6FBFF Deny
 layer
-  218 317 298 46 fill 30DBBFFF r12
-  218 317 298 46 border 1 49DFC7FF r12
-  224 331.25 286 17.5 Center 07161CFF Allow control
+  218 338.5 298 46 fill 30DBBFFF r12
+  218 338.5 298 46 border 1 49DFC7FF r12
+  224 352.75 286 17.5 Center 07161CFF Allow control
 
 == en-pressed
 text Title Whole 428 | Allow window control? | Allow window control?
@@ -1558,21 +1586,22 @@ text Name Ellipsis 410 | org.gnome.TextEditor | org.gnome.TextEditor
 text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
 text Body Whole 492 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 492 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
-text Body Whole 492 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
+text Body Whole 492 | It uses a pointer and keyboard of its own. In an app that  | It uses a pointer and keyboard of its own. In an app that
+text Body Whole 492 | cannot take them, its input looks like your own. | cannot take them, its input looks like your own.
 text Body Whole 492 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 382 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
 text Caption Whole 48 | s left | s left
 text Button Whole 170 | Deny | Deny
 text Button Whole 286 | Allow control | Allow control
 surface Point(370.0, 16.0)
-card 370 16 540 387
-button Deny 394 333 182 46
-button Allow 588 333 298 46
+card 370 16 540 408.5
+button Deny 394 354.5 182 46
+button Allow 588 354.5 298 46
 layer
-  0 0 540 387 shadow 00000066 44 16
-  0 0 540 387 shadow 0000004D 9 2
-  0 0 540 387 fill 111924FF r22
-  0 0 540 387 border 1 237475FF r22
+  0 0 540 408.5 shadow 00000066 44 16
+  0 0 540 408.5 shadow 0000004D 9 2
+  0 0 540 408.5 fill 111924FF r22
+  0 0 540 408.5 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 24 428 30 Start F3F6FBFF Allow window control?
@@ -1585,24 +1614,25 @@ layer
   92 126.125 410 15 Start ACB8C9FF Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
   24 172 492 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 193.5 492 17.5 Start ACB8C9FF You cannot use this window meanwhile.
-  24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 236.5 492 17.5 Start ACB8C9FF Viewing the screen is not included.
-  24 284 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
+  24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own. In an app that 
+  24 236.5 492 17.5 Start ACB8C9FF cannot take them, its input looks like your own.
+  24 258 492 17.5 Start ACB8C9FF Viewing the screen is not included.
+  24 305.5 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
 layer
-  24 272 492 4 fill 2B384AFF r2
-  24 272 393.6000061035156 4 fill 08D4B3FF r2
+  24 293.5 492 4 fill 2B384AFF r2
+  24 293.5 393.6000061035156 4 fill 08D4B3FF r2
 layer
-  472 284 7.5 15 Center F3F6FBFF 2
-  479.5 284 7.5 15 Center F3F6FBFF 4
-  490 284 26 15 Start F3F6FBFF s left
+  472 305.5 7.5 15 Center F3F6FBFF 2
+  479.5 305.5 7.5 15 Center F3F6FBFF 4
+  490 305.5 26 15 Start F3F6FBFF s left
 layer
-  24 317 182 46 fill 243041FF r12
-  24 317 182 46 border 1 3E4958FF r12
-  30 331.25 170 17.5 Center F3F6FBFF Deny
+  24 338.5 182 46 fill 243041FF r12
+  24 338.5 182 46 border 1 3E4958FF r12
+  30 352.75 170 17.5 Center F3F6FBFF Deny
 layer
-  218 317 298 46 fill 06A58CFF r12
-  218 317 298 46 border 1 24B09AFF r12
-  224 331.25 286 17.5 Center 07161CFF Allow control
+  218 338.5 298 46 fill 06A58CFF r12
+  218 338.5 298 46 border 1 24B09AFF r12
+  224 352.75 286 17.5 Center 07161CFF Allow control
 
 == en-hover-deny
 text Title Whole 428 | Allow window control? | Allow window control?
@@ -1611,21 +1641,22 @@ text Name Ellipsis 410 | org.gnome.TextEditor | org.gnome.TextEditor
 text Caption Whole 410 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
 text Body Whole 492 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 492 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
-text Body Whole 492 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
+text Body Whole 492 | It uses a pointer and keyboard of its own. In an app that  | It uses a pointer and keyboard of its own. In an app that
+text Body Whole 492 | cannot take them, its input looks like your own. | cannot take them, its input looks like your own.
 text Body Whole 492 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 382 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
 text Caption Whole 48 | s left | s left
 text Button Whole 170 | Deny | Deny
 text Button Whole 286 | Allow control | Allow control
 surface Point(370.0, 16.0)
-card 370 16 540 387
-button Deny 394 333 182 46
-button Allow 588 333 298 46
+card 370 16 540 408.5
+button Deny 394 354.5 182 46
+button Allow 588 354.5 298 46
 layer
-  0 0 540 387 shadow 00000066 44 16
-  0 0 540 387 shadow 0000004D 9 2
-  0 0 540 387 fill 111924FF r22
-  0 0 540 387 border 1 237475FF r22
+  0 0 540 408.5 shadow 00000066 44 16
+  0 0 540 408.5 shadow 0000004D 9 2
+  0 0 540 408.5 fill 111924FF r22
+  0 0 540 408.5 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 24 428 30 Start F3F6FBFF Allow window control?
@@ -1638,24 +1669,25 @@ layer
   92 126.125 410 15 Start ACB8C9FF Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
   24 172 492 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 193.5 492 17.5 Start ACB8C9FF You cannot use this window meanwhile.
-  24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 236.5 492 17.5 Start ACB8C9FF Viewing the screen is not included.
-  24 284 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
+  24 215 492 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own. In an app that 
+  24 236.5 492 17.5 Start ACB8C9FF cannot take them, its input looks like your own.
+  24 258 492 17.5 Start ACB8C9FF Viewing the screen is not included.
+  24 305.5 382 15 Start ACB8C9FF Lasts 5 minutes once allowed
 layer
-  24 272 492 4 fill 2B384AFF r2
-  24 272 393.6000061035156 4 fill 08D4B3FF r2
+  24 293.5 492 4 fill 2B384AFF r2
+  24 293.5 393.6000061035156 4 fill 08D4B3FF r2
 layer
-  472 284 7.5 15 Center F3F6FBFF 2
-  479.5 284 7.5 15 Center F3F6FBFF 4
-  490 284 26 15 Start F3F6FBFF s left
+  472 305.5 7.5 15 Center F3F6FBFF 2
+  479.5 305.5 7.5 15 Center F3F6FBFF 4
+  490 305.5 26 15 Start F3F6FBFF s left
 layer
-  24 317 182 46 fill 47515FFF r12
-  24 317 182 46 border 1 5D6672FF r12
-  30 331.25 170 17.5 Center F3F6FBFF Deny
+  24 338.5 182 46 fill 47515FFF r12
+  24 338.5 182 46 border 1 5D6672FF r12
+  30 352.75 170 17.5 Center F3F6FBFF Deny
 layer
-  218 317 298 46 fill 08D4B3FF r12
-  218 317 298 46 border 1 26D9BCFF r12
-  224 331.25 286 17.5 Center 07161CFF Allow control
+  218 338.5 298 46 fill 08D4B3FF r12
+  218 338.5 298 46 border 1 26D9BCFF r12
+  224 352.75 286 17.5 Center 07161CFF Allow control
 
 == en-badge
 text Caption Ellipsis 148 | Agent #2 in control | Agent #2 in control
@@ -1842,21 +1874,23 @@ text Name Ellipsis 334 | org.gnome.TextEditor | org.gnome.TextEditor
 text Caption Whole 334 | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor | Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
 text Body Whole 416 | It can click, scroll and type in this window. | It can click, scroll and type in this window.
 text Body Whole 416 | You cannot use this window meanwhile. | You cannot use this window meanwhile.
-text Body Whole 416 | It uses a pointer and keyboard of its own. | It uses a pointer and keyboard of its own.
+text Body Whole 416 | It uses a pointer and keyboard of its own. In an  | It uses a pointer and keyboard of its own. In an
+text Body Whole 416 | app that cannot take them, its input looks like  | app that cannot take them, its input looks like
+text Body Whole 416 | your own. | your own.
 text Body Whole 416 | Viewing the screen is not included. | Viewing the screen is not included.
 text Caption Whole 306 | Lasts 5 minutes once allowed | Lasts 5 minutes once allowed
 text Caption Whole 48 | s left | s left
 text Button Whole 123 | Deny | Deny
 text Button Whole 257 | Allow control | Allow control
 surface Point(16.0, 16.0)
-card 16 16 464 387
-button Deny 40 333 135 46
-button Allow 187 333 269 46
+card 16 16 464 430
+button Deny 40 376 135 46
+button Allow 187 376 269 46
 layer
-  0 0 464 387 shadow 00000066 44 16
-  0 0 464 387 shadow 0000004D 9 2
-  0 0 464 387 fill 111924FF r22
-  0 0 464 387 border 1 237475FF r22
+  0 0 464 430 shadow 00000066 44 16
+  0 0 464 430 shadow 0000004D 9 2
+  0 0 464 430 fill 111924FF r22
+  0 0 464 430 border 1 237475FF r22
   24 24 48 48 fill 0F393CFF r13.44
   34 34 28 28 Pointer 08D4B3FF
   88 28.375 352 21.25 Start F3F6FBFF Allow window control?
@@ -1869,24 +1903,26 @@ layer
   92 126.125 334 15 Start ACB8C9FF Window 3.1, k3f9a27c1.4 org.gnome.TextEditor
   24 172 416 17.5 Start F3F6FBFF It can click, scroll and type in this window.
   24 193.5 416 17.5 Start ACB8C9FF You cannot use this window meanwhile.
-  24 215 416 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own.
-  24 236.5 416 17.5 Start ACB8C9FF Viewing the screen is not included.
-  24 284 306 15 Start ACB8C9FF Lasts 5 minutes once allowed
+  24 215 416 17.5 Start ACB8C9FF It uses a pointer and keyboard of its own. In an 
+  24 236.5 416 17.5 Start ACB8C9FF app that cannot take them, its input looks like 
+  24 258 416 17.5 Start ACB8C9FF your own.
+  24 279.5 416 17.5 Start ACB8C9FF Viewing the screen is not included.
+  24 327 306 15 Start ACB8C9FF Lasts 5 minutes once allowed
 layer
-  24 272 416 4 fill 2B384AFF r2
-  24 272 332.79998779296875 4 fill 08D4B3FF r2
+  24 315 416 4 fill 2B384AFF r2
+  24 315 332.79998779296875 4 fill 08D4B3FF r2
 layer
-  396 284 7.5 15 Center F3F6FBFF 2
-  403.5 284 7.5 15 Center F3F6FBFF 4
-  414 284 26 15 Start F3F6FBFF s left
+  396 327 7.5 15 Center F3F6FBFF 2
+  403.5 327 7.5 15 Center F3F6FBFF 4
+  414 327 26 15 Start F3F6FBFF s left
 layer
-  24 317 135 46 fill 243041FF r12
-  24 317 135 46 border 1 3E4958FF r12
-  30 331.25 123 17.5 Center F3F6FBFF Deny
+  24 360 135 46 fill 243041FF r12
+  24 360 135 46 border 1 3E4958FF r12
+  30 374.25 123 17.5 Center F3F6FBFF Deny
 layer
-  171 317 269 46 fill 08D4B3FF r12
-  171 317 269 46 border 1 26D9BCFF r12
-  177 331.25 257 17.5 Center 07161CFF Allow control
+  171 360 269 46 fill 08D4B3FF r12
+  171 360 269 46 border 1 26D9BCFF r12
+  177 374.25 257 17.5 Center 07161CFF Allow control
 
 == en-narrowest
 text Caption Ellipsis 148 | Agent #2 in control | Agent #2 in control

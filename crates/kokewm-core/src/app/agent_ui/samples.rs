@@ -38,6 +38,7 @@ fn grant(id: u64, peer: u64, scope: Scope, access: Access) -> Grant {
         label: format!("Agent #{peer} · PID {} · {seat}", 41_200 + peer),
         scope,
         access,
+        fallback: false,
         epoch: 1,
         sole: false,
     }

@@ -42,7 +42,7 @@ fn grant_of(c: &Control, peer: u64) -> &Grant {
 }
 
 fn allow(c: &mut Control, peer: u64, scope: Scope) -> u64 {
-    let epoch = ask(c, peer, scope, scope.default_seat()).unwrap().epoch;
+    let epoch = ask(c, peer, scope, SeatMode::Existing).unwrap().epoch;
     c.approve(NOW);
     c.visible.insert(A);
     c.activate([A]);
@@ -91,7 +91,7 @@ fn independent_grants_do_not_revive_after_a_desktop_switch() {
     assert_ne!(first, replacement);
     assert_eq!(c.active.len(), 1);
     let id = grant_of(&c, 1).id;
-    c.take(Some(id), "Returned", NOW);
+    c.take(Some(id), Ending::Returned, NOW);
     assert!(c.active.is_empty());
     assert!(c.pending.is_none());
 }
@@ -103,7 +103,7 @@ fn a_changed_conflict_invalidates_the_confirmation() {
     ask(&mut c, 2, window(1), SeatMode::Separate).unwrap();
     let revision = c.revision;
     let id = grant_of(&c, 1).id;
-    c.take(Some(id), "Disconnected", NOW);
+    c.take(Some(id), Ending::Disconnected, NOW);
     assert!(c.pending.is_none());
     assert_ne!(c.revision, revision);
     assert!(!c.authorized(1, first));
@@ -118,8 +118,9 @@ fn approval_and_presentation_have_separate_deadlines() {
     assert!(c.pending.is_none());
     ask(&mut c, 1, window(1), SeatMode::Separate).unwrap();
     c.approve(NOW);
-    c.expire(NOW.checked_add(SHOW_TTL).unwrap());
-    assert!(c.active.is_empty());
+    let shown = NOW.checked_add(SHOW_TTL).unwrap();
+    assert_eq!(c.awaited().unwrap().awaiting, Some(shown));
+    c.take(None, Ending::DisplayUnavailable, NOW);
     let epoch = allow(&mut c, 2, Scope::Desktop);
     c.visible.insert(A);
     c.activate([A]);
@@ -251,7 +252,8 @@ fn offered_window_gets_only_post_presentation_input_until_reclaimed() {
     let window = list.identifier(list.list()[0].id);
     let peer = s.agent_connect(71).unwrap();
     let cli = s.agent_connect(72).unwrap();
-    let offer = s.agent_answer(cli, json!({"op":"offer","peer":peer,"window":window}));
+    let offer = json!({"op":"offer","peer":peer,"window":window,"seat":"separate"});
+    let offer = s.agent_answer(cli, offer);
     assert_eq!(offer["ok"], true, "{offer}");
     s.agent_disconnect(cli);
     let show = |s: &mut State, n| {
