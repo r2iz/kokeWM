@@ -43,13 +43,13 @@ pub(super) fn deliver(route: &mut impl Route, state: &mut State, action: Action)
             }
             steps
         }
-        Action::ScrollAt { x, y, dx, dy } => {
-            let fits = |v: f64| v.abs() <= MAX_SCROLL;
-            if !fits(dx) || !fits(dy) || (dx == 0. && dy == 0.) {
+        Action::ScrollAt { x, y, by } => {
+            by.check()?;
+            if by.x.abs().max(by.y.abs()) > MAX_SCROLL {
                 return Err("invalid scroll");
             }
             point(route, state, x, y)?;
-            vec![Action::Move { x, y }, Action::Scroll { x: dx, y: dy }]
+            vec![Action::Move { x, y }, Action::Scroll(by)]
         }
         Action::Chord(codes) => {
             let repeated = |(i, code)| codes[..i].contains(code);

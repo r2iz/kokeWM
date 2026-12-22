@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use super::*;
 
-const LEFT: OutputId = OutputId(1);
-const RIGHT: OutputId = OutputId(2);
+const LEFT: Reader = Reader::Controls(OutputId(1));
+const RIGHT: Reader = Reader::Controls(OutputId(2));
 
 fn typography() -> Typography {
     let mut t = Typography::default();
@@ -51,7 +51,7 @@ fn until(t: &mut Typography, mut done: impl FnMut(&mut Typography) -> bool) {
 }
 
 /// `set` once nothing of it is being made.
-fn settled(t: &mut Typography, id: OutputId, set: &TextSet) -> Typeset {
+fn settled(t: &mut Typography, id: Reader, set: &TextSet) -> Typeset {
     loop {
         match t.typeset(id, set) {
             Typeset::Bitmap(BitmapReason::Loading) => wait(t),
@@ -206,6 +206,29 @@ fn lines_are_shared_by_outputs_and_go_with_the_last_one() {
     assert!(weak.upgrade().is_none());
 }
 
+/// So that one whose upload fails takes nothing of the controls with it.
+#[test]
+fn a_pointers_name_shares_no_texture_with_the_controls_and_holds_up_no_panel() {
+    let mut t = typography();
+    let s = set(vec![line("Claude", "Claude", 200., Fit::Ellipsis)]);
+    let controls = fonts(settled(&mut t, LEFT, &s));
+    let pointer = |grant| Reader::Pointer(OutputId(1), grant);
+    assert_eq!(reason(t.typeset(pointer(5), &s)), BitmapReason::Loading);
+    assert!(!t.settling(), "only the panels wait for texts");
+    wait(&mut t);
+    let name = fonts(t.typeset(pointer(5), &s));
+    assert!(!Rc::ptr_eq(&name[0], &controls[0]));
+    let raster = |line: &Rc<SetLine>| line.texture.raster().clone();
+    assert!(!Arc::ptr_eq(&raster(&name[0]), &raster(&controls[0])));
+    let same = fonts(t.typeset(pointer(6), &s));
+    assert!(Rc::ptr_eq(&name[0], &same[0]), "pointers of one name do");
+
+    t.retain(|r| r != pointer(5));
+    assert_eq!(t.lines.len(), 2);
+    t.retain(|r| r == LEFT);
+    assert_eq!(t.lines.len(), 1);
+}
+
 #[test]
 fn a_replaced_sets_late_answers_change_nothing() {
     let mut t = typography();
@@ -248,7 +271,7 @@ fn both_shown_then_ended() -> (Typography, TextSet) {
     fonts(settled(&mut t, RIGHT, &s));
     doomed.store(true, Ordering::SeqCst);
     let last = set(vec![line("last", "last", 200., Fit::Whole)]);
-    t.typeset(OutputId(3), &last);
+    t.typeset(Reader::Controls(OutputId(3)), &last);
     until(&mut t, |t| !t.worker.as_ref().unwrap().is_alive());
     (t, s)
 }

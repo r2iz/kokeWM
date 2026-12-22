@@ -10,10 +10,13 @@ fn values() -> Values<'static> {
         identity: "Window 3.1, k1 org.example.Editor".into(),
         window_number: "3.1".into(),
         requester: "Agent #7 · PID 9",
+        agent_name: "Claude",
+        seat: "existing seat",
         notice: "Window closed",
         controls: 2,
         views: 1,
         peer: 7,
+        pid: 9,
     }
 }
 
@@ -43,13 +46,13 @@ fn the_language_is_the_locales() {
 #[test]
 fn our_words_have_their_numbers_and_always_their_english() {
     let say = Say::Words {
-        ja: "操作中 {Controls} 件 · 閲覧中 {Views} 件 · #{Peer}",
-        en: "{Controls} controlled, {Views} viewed, #{Peer}",
+        ja: "操作中 {Controls} 件 · 閲覧中 {Views} 件 · #{Peer} {Pid}",
+        en: "{Controls} controlled, {Views} viewed, #{Peer} {Pid}",
     };
-    let english = "2 controlled, 1 viewed, #7";
+    let english = "2 controlled, 1 viewed, #7 9";
     assert_eq!(
         says(Language::Japanese, &say, &values()),
-        pair("操作中 2 件 · 閲覧中 1 件 · #7", english)
+        pair("操作中 2 件 · 閲覧中 1 件 · #7 9", english)
     );
     assert_eq!(
         says(Language::English, &say, &values()),
@@ -86,6 +89,11 @@ fn a_number_in_someone_elses_text_is_not_filled_in_and_nothing_in_it_hides() {
     assert_eq!(
         says(Language::English, &Say::Of(Data::AppName), &values),
         pair("{Peer}?日", "{Peer}??")
+    );
+    values.agent_name = "#{Peer} {Pid} 端";
+    assert_eq!(
+        says(Language::Japanese, &Say::Of(Data::AgentName), &values),
+        pair("#{Peer} {Pid} 端", "#{Peer} {Pid} ?")
     );
     let joined = Say::Join(&[Say::Of(Data::AppName)]);
     assert_eq!(says(Language::English, &joined, &values).0, "{Peer}?日");

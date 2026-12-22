@@ -9,7 +9,7 @@ if (args is not [var picture, var program, .. var arguments])
 }
 
 await using var session = await AgentSession.CreateAsync(new() { Backend = SessionBackend.Headless });
-await using var agent = await session.ConnectAsync();
+await using var agent = await session.ConnectAsync(name: "desktop-task");
 await using var screen = await agent.RequestScreenAsync(AgentTarget.Desktop);
 
 await session.LaunchAsync(program, arguments);

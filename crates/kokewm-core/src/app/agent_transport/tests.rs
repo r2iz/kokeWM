@@ -75,7 +75,10 @@ impl Harness {
         let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
         let dir = tempfile::tempdir_in(base.canonicalize().unwrap()).unwrap();
         let events = EventLoop::try_new().unwrap();
-        let server = AgentServer::listen(&events.handle(), &dir.path().join("k.sock")).unwrap();
+        let mut server = AgentServer::private();
+        server
+            .open(&events.handle(), &dir.path().join("k.sock"))
+            .unwrap();
         Self {
             session: Session::default(),
             events,

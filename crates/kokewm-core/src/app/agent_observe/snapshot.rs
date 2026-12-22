@@ -22,6 +22,7 @@ use crate::app::State;
 use crate::wm::WindowId;
 use crate::wm::export::ExportId;
 use crate::wm::ops::WindowMode;
+use crate::wm::turn::WindowTurn;
 
 type Position = Point<f64, GlobalLogical>;
 
@@ -41,8 +42,11 @@ enum Ground {
         geometry: [i32; 4],
         scale: Scale120,
     },
-    /// The desktop, at a generation of the outputs.
-    Desktop { outputs: u64 },
+    /// The desktop, at a generation of the outputs, and the turned windows on it.
+    Desktop {
+        outputs: u64,
+        turns: Vec<(Option<ExportId>, WindowTurn)>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,6 +179,10 @@ impl State {
         let mut snapshot = Snapshot {
             ground: Ground::Desktop {
                 outputs: self.outputs.generation(),
+                turns: (self.windows.shown())
+                    .map(|(id, ..)| (self.toplevel_list().id_of(id), self.fx.window_turn(id)))
+                    .filter(|(_, turn)| *turn != WindowTurn::default())
+                    .collect(),
             },
             shown: Vec::new(),
         };

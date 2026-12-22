@@ -636,7 +636,11 @@ impl State {
                 .shown_with(output, group)
                 .into_iter()
                 .map(|(id, _)| id)
-                .find(|&id| self.windows.rect(id).is_some_and(|r| r.contains_point(p)))
+                .find(|&id| {
+                    self.window_input_point(id, p).is_some_and(|at| {
+                        self.windows.rect(id).is_some_and(|r| r.contains_point(at))
+                    })
+                })
         });
         Some((cell, Some(group), window))
     }

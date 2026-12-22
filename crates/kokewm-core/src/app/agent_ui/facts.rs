@@ -4,7 +4,7 @@
 use super::View;
 use super::template::{Act, Color, Fact, Palette};
 use super::words::{Language, Values};
-use crate::app::agent::{Access, Decision, Grant, Remaining, Scope, SeatMode};
+use crate::app::agent::{Access, Agent, Decision, Grant, Remaining, Scope, SeatMode};
 
 /// Shown while a prompt's time is not known.
 const FULL: Remaining = Remaining {
@@ -141,6 +141,18 @@ impl<'a> Facts<'a> {
         subject.left = self.view.panel.left.get(&grant.id).copied();
         subject.values.requester = &grant.label;
         subject.values.peer = grant.peer;
+        subject.values.seat = match grant.access {
+            Access::Input(SeatMode::Separate) => "separate seat",
+            Access::Input(SeatMode::Existing) => "existing seat",
+            Access::Screen => "",
+        };
+        if let Some(Agent { pid, name }) = self.view.panel.agents.get(&grant.peer) {
+            subject.values.pid = *pid;
+            if let Some(name) = name {
+                subject.values.agent_name = name.as_str();
+                subject.facts.push(Fact::Named);
+            }
+        }
         if let Scope::Window(id) = grant.scope {
             let label = &self.view.windows[&id].0;
             let unnamed = *label == format!("Window {id}");

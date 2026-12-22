@@ -6,7 +6,7 @@ use std::fs;
 use std::os::fd::OwnedFd;
 use std::path::Path;
 
-use koke_geom::{GlobalLogical, Point};
+use koke_geom::{GlobalLogical, Point, Rect};
 use smithay::input::keyboard::Keycode;
 use tracing::Level;
 use wayland_client::backend::WaylandError;
@@ -26,6 +26,7 @@ use crate::testkit::input_codes::{
 };
 use crate::testkit::log_capture::capture;
 use crate::wm::WindowId;
+use crate::wm::ops::WmOp;
 
 const MIME: &str = "text/plain;charset=utf-8";
 
@@ -1940,6 +1941,55 @@ fn agent_move_badge_body_drags_but_the_take_button_reclaims() {
     assert!(!f.state().agent_blocked(id));
     f.button(BTN_LEFT, false);
     assert!(!f.state().agent_input_busy());
+}
+
+/// The badge is under the pointer where a drag by it ends, and shows its open hand as soon as
+/// the frame on screen has it there, though the pointer rests.
+#[test]
+fn agent_move_by_the_badge_ends_in_the_open_hand() {
+    use crate::app::agent::{Decision, Scope};
+    use crate::testkit::client::ShmContents;
+    use smithay::input::pointer::{CursorIcon, CursorImageStatus};
+    for drawn_before_the_release in [true, false] {
+        let (mut f, mut app, _, top) = two_windows();
+        let contents = ShmContents::SizedPattern {
+            width: 480,
+            height: 320,
+        };
+        app.attach_shm(top, contents).unwrap();
+        f.roundtrip(&mut app).unwrap();
+        let id = front(&f);
+        let start = f.state().windows.rect(id).unwrap().origin();
+        agent_request(&mut f, Scope::Window(id));
+        let rev = f.state().agent_revision();
+        f.state_mut().agent_decide(rev, Decision::Allow);
+        show_controls(&mut f);
+        let shows = |f: &Fixture, icon: CursorIcon| matches!(f.state().cursor_shown(), CursorImageStatus::Named(shown) if shown == icon);
+        f.pointer_at(start.x() + 40., start.y() + 24.);
+        assert!(shows(&f, CursorIcon::Grab));
+        f.button(BTN_LEFT, true);
+        // Past the badge as it was before the drag.
+        f.pointer_by(30., 200.);
+        if drawn_before_the_release {
+            show_controls(&mut f);
+        }
+        assert!(shows(&f, CursorIcon::Grabbing));
+        f.button(BTN_LEFT, false);
+        assert!(!f.state().interactive.is_active());
+        if !drawn_before_the_release {
+            assert!(!shows(&f, CursorIcon::Grab), "nothing to hold there yet");
+            show_controls(&mut f);
+        }
+        assert!(
+            shows(&f, CursorIcon::Grab),
+            "drawn before: {drawn_before_the_release}"
+        );
+        let away = Rect::from_edges(700., 32., 1180., 352.).unwrap();
+        (f.state_mut()).apply_effect(Effect::Wm(WmOp::Place(id, away)));
+        assert!(shows(&f, CursorIcon::Grab), "the badge is still on screen");
+        show_controls(&mut f);
+        assert!(!shows(&f, CursorIcon::Grab));
+    }
 }
 
 #[test]

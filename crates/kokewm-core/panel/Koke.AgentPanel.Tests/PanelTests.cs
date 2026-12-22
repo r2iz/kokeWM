@@ -8,9 +8,14 @@ public sealed class PanelTests
     private static readonly PanelDefinition Defined = Panel.Define();
 
     private static readonly Fact[] Asked =
-        [Fact.Controls, Fact.Desktop, Fact.SeparateSeat, Fact.Conflict, Fact.OtherWhole, Fact.OtherPart, Fact.Narrow, Fact.Japanese];
+        [Fact.Controls, Fact.Desktop, Fact.SeparateSeat, Fact.Conflict, Fact.OtherWhole, Fact.OtherPart, Fact.Narrow, Fact.Japanese, Fact.Named];
 
-    private static readonly Fact[] Listed = [Fact.Controls, Fact.Desktop, Fact.Ends, Fact.Many, Fact.AnyControls, Fact.AnyViews];
+    private static readonly Fact[] Listed =
+        [Fact.Controls, Fact.Desktop, Fact.Ends, Fact.Many, Fact.AnyControls, Fact.AnyViews, Fact.Narrow, Fact.Named];
+
+    private static readonly Say Number = new Say.Words("#{Peer}", "#{Peer}");
+    private static readonly Say Pid = new Say.Words("PID {Pid}", "PID {Pid}");
+    private static readonly Say AgentName = new Say.Of(Data.AgentName);
 
     private static IEnumerable<Part> Roots => [Defined.Prompt, Defined.Active, Defined.Notice, Defined.Badge];
 
@@ -67,6 +72,7 @@ public sealed class PanelTests
 
     [Theory]
     [InlineData("It can click, scroll and type in this window.|You cannot use this window meanwhile.|To apps, its input looks like your own.|Viewing the screen is not included.", Fact.Controls)]
+    [InlineData("It can click, scroll and type in this window.|You cannot use this window meanwhile.|It uses a pointer and keyboard of its own.|If an app cannot use them, its input looks like your own.|Viewing the screen is not included.", Fact.Controls, Fact.SeparateSeat)]
     [InlineData("It can click, scroll and type in every app.|You cannot use your apps meanwhile.|It uses a pointer and keyboard of its own.|Viewing the screen is not included.", Fact.Controls, Fact.Desktop, Fact.SeparateSeat)]
     [InlineData("It can click, scroll and type in every app.|You cannot use your apps meanwhile.|To apps, its input looks like your own.|It can already view some of the windows.", Fact.Controls, Fact.Desktop, Fact.OtherPart)]
     [InlineData("It can click, scroll and type in every app.|You cannot use your apps meanwhile.|To apps, its input looks like your own.|It can already view this, and could then do both.", Fact.Controls, Fact.Desktop, Fact.OtherPart, Fact.OtherWhole)]
@@ -91,7 +97,11 @@ public sealed class PanelTests
             Assert.Equal(facts.Contains(Fact.Controls) ? "Take back" : "Stop viewing", shown.English.Last());
         }
 
-        Assert.Equal([Act.Take], new Shown(Defined.Badge, [Fact.Controls]).Buttons.Select(b => b.Act));
+        foreach (var facts in Shown.Sets(Fact.Named, Fact.Narrow, Fact.Japanese))
+        {
+            Assert.Equal([Act.Take], new Shown(Defined.Badge, facts).Buttons.Select(b => b.Act));
+        }
+
         Assert.Empty(new Shown(Defined.Notice, []).Buttons);
     }
 
@@ -102,9 +112,95 @@ public sealed class PanelTests
     [InlineData("Ends", Fact.Ends)]
     public void AnEntryTellsWhatItsAgentDoes(string doing, params Fact[] facts)
     {
-        var join = Assert.Single(new Shown(Defined.Active, facts).Says.OfType<Say.Join>());
-        Assert.Equal(doing, Assert.IsType<Say.Words>(join.Parts[0]).En);
-        Assert.Equal([new Say.Of(Data.WindowNumber), new Say.Of(Data.Requester)], join.Parts.Skip(1));
+        Say window = new Say.Of(Data.WindowNumber), seat = new Say.Of(Data.Seat);
+        var agent = new Say.Join(new Say.Words("Agent #{Peer}", "Agent #{Peer}"), Pid);
+        // The number, the PID and the name of an agent, and what is not cut of them.
+        (Fact[] More, Say[] Doing, Say[] Whole)[] entries =
+        [
+            ([], [window, new Say.Of(Data.Requester)], []),
+            ([Fact.Named], [window, Pid, seat], [Number]),
+            ([Fact.Narrow], [window, seat], [agent]),
+            ([Fact.Narrow, Fact.Named], [window, seat], [Number, Pid]),
+        ];
+        foreach (var (more, rest, whole) in entries)
+        {
+            var labels = new Shown(Defined.Active, [.. facts, .. more]).Labels.ToArray();
+            var join = Assert.IsType<Say.Join>(Assert.Single(labels, l => l.Text is Say.Join { Parts: [Say.Words(_, var en), ..] } && en == doing).Text);
+            Assert.Equal(rest, join.Parts.Skip(1));
+            Assert.All(whole, say => Assert.Equal(Fit.Whole, Assert.Single(labels, l => l.Text == say).Fit));
+            Assert.Equal(more.Contains(Fact.Named), labels.Any(l => l.Text == AgentName));
+        }
+    }
+
+    /// <summary>
+    /// Nobody checks a name: it is cut where it has no room, alone in its label, and after the
+    /// number, which is whole.
+    /// </summary>
+    [Fact]
+    public void ANameFollowsItsNumberAndCutsNothingButItself()
+    {
+        foreach (var root in Roots)
+        {
+            foreach (var facts in Shown.Sets(Asked))
+            {
+                var labels = new Shown(root, facts).Labels.ToArray();
+                var name = Array.FindIndex(labels, l => l.Text == AgentName);
+                Assert.Equal(facts.Contains(Fact.Named) && root != Defined.Notice, name >= 0);
+                if (name >= 0)
+                {
+                    Assert.True(labels[name] is { Fit: Fit.Ellipsis, Wrap: false, Align: UiTextAlign.Start, Room: null });
+                    var number = labels[name - 1];
+                    Assert.True(number.Text == Number && number.Fit == Fit.Whole);
+                    // Six digits in a wide bold font.
+                    Assert.InRange(Assert.NotNull(number.Room), 7 * 0.75f * Defined.Types.Caption.Size, 100);
+                }
+            }
+        }
+
+        Assert.All(Everything.OfType<Label>(), l => Assert.True(l.Text == AgentName || !(l.Text is Say.Join join && join.Parts.Contains(AgentName))));
+    }
+
+    [Theory]
+    [InlineData("in control", Fact.Named)]
+    [InlineData("操作中", Fact.Named, Fact.Japanese)]
+    [InlineData(null, Fact.Named, Fact.Narrow)]
+    [InlineData(null, Fact.Named, Fact.Narrow, Fact.Japanese)]
+    public void ANamedBadgeHasRoomForTheNameAndSaysWhatItIsDoingIfItCan(string? doing, params Fact[] facts)
+    {
+        var width = facts.Contains(Fact.Narrow) ? Defined.BadgeWidth : Defined.NamedBadgeWidth;
+        var shown = new Shown(Defined.Badge, facts);
+        var name = Assert.Single(shown.Labels, l => l.Text == AgentName).Width;
+        Assert.InRange(width + name.Px, 100, width);
+        var words = shown.Labels.Select(l => l.Text).OfType<Say.Words>().Where(w => w != Number);
+        Assert.Equal(doing is null ? [] : [doing], words.Select(w => facts.Contains(Fact.Japanese) ? w.Ja : w.En));
+    }
+
+    [Theory]
+    [InlineData]
+    [InlineData(Fact.Named)]
+    [InlineData(Fact.Named, Fact.Narrow)]
+    [InlineData(Fact.Named, Fact.Japanese)]
+    [InlineData(Fact.Named, Fact.Narrow, Fact.Japanese)]
+    public void ABadgeFillsItsWidth(params Fact[] facts)
+    {
+        var width = facts.Contains(Fact.Named) && !facts.Contains(Fact.Narrow) ? Defined.NamedBadgeWidth : Defined.BadgeWidth;
+        var card = Assert.Single(new Shown(Defined.Badge, facts).Parts.OfType<Box>(), b => b.Card);
+        var row = Assert.IsType<Box>(Assert.Single(card.Children));
+        var parts = row.Children.SelectMany(p => p is Choose choose ? choose.Cases.First(c => c.When.Holds(facts)).Children : [p]);
+        var used = parts.Sum(Width) + (row.Style.Gap * (row.Children.Count - 1)) + card.Style.Padding!.Value.Left + card.Style.Padding.Value.Right;
+        Assert.Equal(width, used);
+
+        float Width(Part part)
+        {
+            var extent = part switch
+            {
+                Box box => box.Width!.Value,
+                Label label => label.Width,
+                Button button => button.Width,
+                _ => throw new InvalidOperationException($"{part}"),
+            };
+            return extent.Full ? width + extent.Px : extent.Px;
+        }
     }
 
     [Theory]
@@ -182,8 +278,8 @@ public sealed class PanelTests
     {
         var known = Assert.IsType<Say.Known>(Assert.Single(new Shown(Defined.Notice, []).Says));
         Assert.Equal(Data.Notice, known.Data);
-        Assert.Equal(8, known.Table.Select(t => t.En).Distinct().Count());
-        Assert.Equal(8, known.Table.Count);
+        Assert.Equal(9, known.Table.Select(t => t.En).Distinct().Count());
+        Assert.Equal(9, known.Table.Count);
         Assert.Contains(new Known("Control returned", "許可を取り消しました"), known.Table);
     }
 
@@ -247,6 +343,7 @@ public sealed class PanelTests
         Assert.Equal(
             new CursorBadge { At = new(13.5, 13.5), Padding = new(5, 4), CornerRadius = 7.5, Border = 1.5, Dot = 1, Fill = dark, Edge = accent, Ink = white },
             Defined.Cursor.Badge);
+        Assert.Equal((Type.Caption, dark, white), (Defined.Cursor.Name.Type, Defined.Cursor.Name.Fill, Defined.Cursor.Name.Ink));
         Assert.Equal([new RingBand(11, 4, dark), new RingBand(10, 2, accent)], Defined.Cursor.Ring.Bands);
         Assert.Equal(new UiAnimation.Timed(TimeSpan.FromMilliseconds(120), new Curve.Bezier(0, 0, 1, 1)), Defined.Cursor.Ring.Release);
     }

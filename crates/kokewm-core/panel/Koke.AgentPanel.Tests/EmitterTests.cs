@@ -38,6 +38,17 @@ public sealed class EmitterTests
             Edge = new CursorInk.Accent(),
             Ink = new CursorInk.Fixed(new(1, 1, 1)),
         },
+        Name = new()
+        {
+            Type = Type.Caption,
+            Margin = 2,
+            Gap = 5,
+            End = 8,
+            CornerRadius = 9.5,
+            Most = 160,
+            Fill = Dark,
+            Ink = new CursorInk.Accent(),
+        },
         Ring = new([new(11, 4, Dark)], Timed),
     };
 
@@ -58,6 +69,7 @@ public sealed class EmitterTests
         MinWidth = 416,
         Gap = 12,
         BadgeWidth = 300,
+        NamedBadgeWidth = 400,
         BadgeHeight = 40,
         Cursor = Arrow,
         Pointer = [new(5, new(0.009f, 0.018f, 0.034f)), new(3, new(1, 1, 1))],
@@ -80,12 +92,14 @@ public sealed class EmitterTests
             + "{view: Color(0x64AEFFFF), control: Color(0x08D4B3FF), desktop: Color(0xFFA317FF)},", rust);
         Assert.Contains("caption: TypeStyle {size: 12.5, weight: 400}", rust);
         Assert.Contains("motion: ButtonMotion {enter: Ease {ms: 100, bezier: [0.2, 0.0, 0.0, 1.0]}, leave: ", rust);
-        Assert.EndsWith("max_width: 540.0, min_width: 416.0, gap: 12.0, badge_width: 300.0, badge_height: 40.0, "
+        Assert.EndsWith("max_width: 540.0, min_width: 416.0, gap: 12.0, badge_width: 300.0, named_badge_width: 400.0, badge_height: 40.0, "
             + "cursor: CursorDefinition {strokes: &["
             + "CursorStroke {from: [3.71, 3.71], to: [7.21, 19.71], width: 10.5, ink: CursorInk::Fixed([0.009, 0.018, 0.034])}, "
             + "CursorStroke {from: [3.71, 3.71], to: [7.21, 19.71], width: 5.5, ink: CursorInk::Accent}], "
             + "badge: CursorBadge {at: [13.5, 14.5], padding: [5.0, 4.0], radius: 7.5, border: 1.5, dot: 1.0, "
             + "fill: CursorInk::Fixed([0.009, 0.018, 0.034]), edge: CursorInk::Accent, ink: CursorInk::Fixed([1.0, 1.0, 1.0])}, "
+            + "name: CursorName {font: Type::Caption, margin: 2.0, gap: 5.0, end: 8.0, radius: 9.5, most: 160.0, "
+            + "fill: CursorInk::Fixed([0.009, 0.018, 0.034]), ink: CursorInk::Accent}, "
             + "ring: CursorRing {bands: &[RingBand {radius: 11.0, width: 4.0, ink: CursorInk::Fixed([0.009, 0.018, 0.034])}], "
             + "release: Ease {ms: 100, bezier: [0.2, 0.0, 0.0, 1.0]}}}, "
             + "pointer: &[PointerDisc {radius: 5.0, color: [0.009, 0.018, 0.034]}, PointerDisc {radius: 3.0, color: [1.0, 1.0, 1.0]}], "
@@ -249,6 +263,7 @@ public sealed class EmitterTests
     public void TheMeasuresOfThePanelAreChecked()
     {
         Assert.Throws<PanelRefused>(() => PanelWriter.Write(Define() with { MinWidth = 541 }));
+        Assert.Throws<PanelRefused>(() => PanelWriter.Write(Define() with { NamedBadgeWidth = 299 }));
         Assert.Throws<PanelRefused>(() => PanelWriter.Write(Define() with { Gap = -1 }));
         Assert.Throws<PanelRefused>(() => PanelWriter.Write(Define() with { Accents = new(new(1), new(0xFF), new(0xFF)) }));
         Assert.Throws<PanelRefused>(() => PanelWriter.Write(Define() with { Types = Define().Types with { Body = new(0, 400) } }));
@@ -275,6 +290,12 @@ public sealed class EmitterTests
         { "size", Arrow with { Badge = Arrow.Badge with { Border = -1 } } },
         { "corner", Arrow with { Badge = Arrow.Badge with { CornerRadius = 7.6 } } },
         { "border", Arrow with { Badge = Arrow.Badge with { Border = 7.6 } } },
+        { "size", Arrow with { Name = Arrow.Name with { Margin = -1 } } },
+        { "size", Arrow with { Name = Arrow.Name with { Gap = double.NaN } } },
+        { "size", Arrow with { Name = Arrow.Name with { End = 65 } } },
+        { "size", Arrow with { Name = Arrow.Name with { Most = 257 } } },
+        { "corner", Arrow with { Name = Arrow.Name with { CornerRadius = 9.6 } } },
+        { "Type", Arrow with { Name = Arrow.Name with { Type = (Type)9 } } },
         { "bands", Arrow with { Ring = Arrow.Ring with { Bands = [] } } },
         { "bands", Arrow with { Ring = Arrow.Ring with { Bands = [.. Enumerable.Repeat(new RingBand(11, 4, Dark), 9)] } } },
         { "size", Arrow with { Ring = Arrow.Ring with { Bands = [new(65, 4, Dark)] } } },

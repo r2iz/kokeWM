@@ -29,6 +29,7 @@ use smithay::reexports::wayland_protocols_wlr::foreign_toplevel::v1::server::zwl
 };
 use smithay::reexports::wayland_server::backend::{ClientId, GlobalId};
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
+use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{
     Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
@@ -115,7 +116,10 @@ pub(crate) enum ToplevelRequest {
 }
 
 /// What the compositor does with wlr-foreign-toplevel's managers and handles.
-pub(crate) trait ForeignToplevelHandler: super::UserSeat {
+pub(crate) trait ForeignToplevelHandler {
+    /// Whether a toplevel may be activated on `seat`.
+    fn toplevel_activates_on(&self, seat: &WlSeat) -> bool;
+
     /// A client bound `manager`: it is to be told every toplevel.
     fn toplevel_manager_bound(&mut self, manager: ToplevelManager);
 
@@ -368,7 +372,7 @@ where
         }
         let request = match request {
             R::Destroy => return,
-            R::Activate { seat } if !state.user_seat(&seat) => return,
+            R::Activate { seat } if !state.toplevel_activates_on(&seat) => return,
             R::Activate { .. } => ToplevelRequest::Activate,
             R::Close => ToplevelRequest::Close,
             R::SetMinimized => ToplevelRequest::SetMinimized(true),

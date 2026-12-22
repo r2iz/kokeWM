@@ -110,13 +110,24 @@ pub(super) struct AgentServer {
 }
 
 impl AgentServer {
-    pub(super) fn listen<D: Endpoint + 'static>(
+    /// A server nobody can find: whoever holds a connection hands it to [`Self::adopt`],
+    /// until [`Self::open`].
+    pub(super) fn private() -> Self {
+        Self {
+            listener: None,
+            peers: Rc::default(),
+        }
+    }
+
+    /// Takes the connections to a socket beside the IPC's from now on.
+    pub(super) fn open<D: Endpoint + 'static>(
+        &mut self,
         handle: &LoopHandle<'static, D>,
         ipc_path: &Path,
-    ) -> Result<Self, IpcSetupError> {
+    ) -> Result<(), IpcSetupError> {
+        self.stop_listening(handle);
         let socket = ipc::bind(&ipc_path.with_added_extension("agent"))?;
-        let peers = Rc::new(RefCell::new(Peers::default()));
-        let connections = peers.clone();
+        let connections = self.peers.clone();
         let weak = handle.downgrade();
         let listener = handle
             .insert_source(
@@ -146,17 +157,26 @@ impl AgentServer {
                 },
             )
             .map_err(|e| IpcSetupError::EventLoop(e.error))?;
-        Ok(Self {
-            listener: Some(listener),
-            peers,
-        })
+        self.listener = Some(listener);
+        Ok(())
     }
 
-    /// A server nobody can find: whoever holds a connection hands it to [`Self::adopt`].
-    pub(super) fn private() -> Self {
-        Self {
-            listener: None,
-            peers: Rc::default(),
+    /// Takes no more connections by itself; those it has go on.
+    pub(super) fn stop_listening<D>(&mut self, handle: &LoopHandle<'static, D>) {
+        if let Some(listener) = self.listener.take() {
+            handle.remove(listener);
+        }
+    }
+
+    /// Ends every connection. The endpoint is not told: it let go of them itself. Its notices
+    /// still get their ticks.
+    pub(super) fn hang_up<D>(&self, handle: &LoopHandle<'static, D>) {
+        let mut peers = self.peers.borrow_mut();
+        for (_, connected) in peers.sources.drain() {
+            handle.remove(connected.token);
+        }
+        if let Some(wake) = peers.wake.take() {
+            handle.remove(wake);
         }
     }
 
@@ -171,14 +191,11 @@ impl AgentServer {
     }
 
     /// Remove all registrations when the compositor exits.
-    pub(super) fn close<D>(self, handle: &LoopHandle<'static, D>) {
-        let mut peers = self.peers.borrow_mut();
-        let shared = [self.listener, peers.timer.take(), peers.wake.take()];
-        for token in shared.into_iter().flatten() {
-            handle.remove(token);
-        }
-        for (_, connected) in peers.sources.drain() {
-            handle.remove(connected.token);
+    pub(super) fn close<D>(mut self, handle: &LoopHandle<'static, D>) {
+        self.stop_listening(handle);
+        self.hang_up(handle);
+        if let Some(timer) = self.peers.borrow_mut().timer.take() {
+            handle.remove(timer);
         }
     }
 }

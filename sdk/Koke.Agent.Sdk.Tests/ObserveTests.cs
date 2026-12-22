@@ -92,6 +92,27 @@ public sealed class ObserveTests
         Assert.Equal("o-2", (await next.WaitAsync(FakeKokewm.Patience)).Id);
     }
 
+    [Fact]
+    public async Task AnObservationAndAWaitAfterTheGrantEndedTellWhy()
+    {
+        var (kokewm, agent, screen) = await StartAsync();
+        await using var _ = kokewm;
+        await using var __ = agent;
+        foreach (var (op, asking) in new (string, Func<Task>)[]
+        {
+            ("observe", () => screen.ObserveAsync()),
+            ("wait", () => screen.WaitForChangeAsync(41, TimeSpan.FromSeconds(1))),
+            ("wait", () => screen.WaitForQuietAsync(TimeSpan.FromMilliseconds(400))),
+        })
+        {
+            var failing = asking();
+            await kokewm.RefuseAsync(await kokewm.ExpectAsync(op), "inactive_grant");
+            await kokewm.ReplyAsync(await kokewm.ExpectAsync("status"), FakeKokewm.Ended(10, 12, "expired"));
+            var e = await Expect.FailureAsync(AgentErrorCode.InactiveGrant, failing);
+            Assert.Equal(GrantEndReason.Expired, e.EndReason);
+        }
+    }
+
     [Theory]
     [InlineData("\"data\":\"\",\"next\":null")]
     [InlineData("\"data\":\"AAAAAAAAAAAAAAAAAAAA\",\"next\":null")]

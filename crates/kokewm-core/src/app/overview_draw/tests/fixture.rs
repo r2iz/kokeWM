@@ -293,6 +293,101 @@ fn a_declared_frame_becomes_the_outputs_scene_nearest_first() {
     drop(client);
 }
 
+fn check_expo_projection(rotation: f64, tilt: crate::fx::Tilt) {
+    let mut fixture = Fixture::two_outputs().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let id = placed_window(&mut fixture, &mut client, logical(200.0, 100.0, 64.0, 48.0));
+    two_groups(&mut fixture, &[id]);
+    fixture.state_mut().fx_mut().set_rotation(id, rotation);
+    fixture.state_mut().fx_mut().set_tilt(id, tilt);
+    let desktop = fixture
+        .state()
+        .window_projection(id)
+        .expect("a turned window");
+    let frame = fixture
+        .state()
+        .output_frame(fixture.output_id())
+        .expect("the output");
+    let (w, h) = size(&fixture);
+    let nodes = two_tiles(&fixture, unit_onto(rect(0.0, 0.0, w / 2.0, h / 2.0)));
+    let mut scene = draw(&mut fixture, Source::GroupGrid, nodes);
+    let declared = scene.declared.as_mut().expect("the declared mode's scene");
+    let NodeContent::Thumbnails { windows, .. } = &mut declared.nodes[0].content else {
+        panic!("group 1 from thumbnails");
+    };
+    // The frame sets the pivot even when the picture extends past its left edge.
+    let rest = logical(192.0, 100.0, 72.0, 48.0);
+    let key = ThumbnailKey(9302);
+    let mut renderer = RecordingRenderer::new();
+    renderer.add_thumbnail(key, (36, 24).into());
+    windows[0].picture = Some(NodePicture::Thumbnail(SceneThumbnail {
+        key,
+        rest,
+        revision: 1,
+        decodes: Vec::new(),
+    }));
+    let placed = output_elements(&mut renderer, &scene, &frame, &mut OverlayCache::new())
+        .expect("the elements");
+    let effect = placed
+        .elements
+        .iter()
+        .find_map(|e| match e {
+            OutputElement::Picture(plane) => Some(plane.effect()),
+            _ => None,
+        })
+        .expect("the thumbnail");
+    let shown = effect
+        .transform
+        .project(effect.area.rect)
+        .expect("the tile projection");
+    let turned = desktop.project(rest).expect("the desktop projection");
+    let scale = frame.scale().as_f64() / 2.0;
+    for (actual, corner) in shown.corners().into_iter().zip(turned.corners()) {
+        assert!(
+            (actual.x() - corner.x() * scale).abs() < 1e-6
+                && (actual.y() - corner.y() * scale).abs() < 1e-6,
+            "tile corner {actual:?}, desktop corner {corner:?} at scale {scale}"
+        );
+    }
+}
+
+#[test]
+fn expo_preserves_a_windows_2d_rotation() {
+    check_expo_projection(std::f64::consts::FRAC_PI_2, crate::fx::Tilt::default());
+}
+
+#[test]
+fn expo_preserves_a_windows_combined_2d_and_3d_rotation() {
+    check_expo_projection(0.3, crate::fx::Tilt::default().rotated(0.7, -0.4));
+}
+
+#[test]
+fn a_turn_applies_to_the_group_but_not_the_same_windows_switcher_card() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let id = placed_window(&mut fixture, &mut client, logical(200.0, 100.0, 64.0, 48.0));
+    fixture.state_mut().fx_mut().set_rotation(id, 0.3);
+    let nodes = lifting(&fixture, &[(id, rect(200.0, 100.0, 64.0, 48.0))], vec![1.0]);
+    let scene = draw(&mut fixture, Source::ShownOutputWindows, nodes);
+    let declared = scene.declared.expect("the mode");
+    let projection = |card| {
+        declared
+            .nodes
+            .iter()
+            .find_map(|node| match &node.content {
+                NodeContent::Thumbnails {
+                    windows,
+                    card: is_card,
+                    ..
+                } if *is_card == card => Some(windows[0].projection),
+                _ => None,
+            })
+            .expect("the window")
+    };
+    assert_eq!(projection(true), None);
+    assert_eq!(projection(false), fixture.state().window_projection(id));
+}
+
 /// The hit list is the frame drawn, with its open's instance: its nodes' hits, the pointer
 /// mapped from the global space onto the output; the next frame drawn replaces it; gone with
 /// the mode (that a frame evaluated but not drawn changes nothing is

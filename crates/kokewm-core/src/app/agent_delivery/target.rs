@@ -184,16 +184,11 @@ impl State {
             let origin = self
                 .agent_surface(id, &surface)
                 .ok_or("lost pointer target")?;
-            return Ok(Target {
-                id,
-                at,
-                surface,
-                origin,
-            });
+            return self.agent_aim(scope, id, at, surface, origin);
         }
         let (id, surface, origin) = match scope {
             Scope::Window(id) => {
-                let (surface, origin) = self.surface_under(id, at).ok_or("outside window")?;
+                let (surface, origin) = self.surface_at_rest(id, at).ok_or("outside window")?;
                 (id, surface, origin)
             }
             Scope::Desktop => {
@@ -218,6 +213,36 @@ impl State {
         };
         self.agent_surface(id, &surface)
             .ok_or("ineligible target")?;
+        self.agent_aim(scope, id, at, surface, origin)
+    }
+
+    /// `surface` with the origin that gives the client the point of its window shown at `at`:
+    /// a point of the desktop goes back through the window's turn. Popups have none, and a
+    /// point of the window itself is on its unturned plane already.
+    fn agent_aim(
+        &self,
+        scope: Scope,
+        id: WindowId,
+        at: Position,
+        surface: WlSurface,
+        origin: Position,
+    ) -> Result<Target, &'static str> {
+        let turned = matches!(scope, Scope::Desktop)
+            && self.window_projection(id).is_some()
+            && self.agent_root(id).as_ref() == Some(&root_surface(&surface));
+        let origin = if turned {
+            // Near the vanishing line a point can be past what wl_fixed holds.
+            let fits = |p: &Position| {
+                (p.x() - origin.x()).abs() < 8_388_608.0 && (p.y() - origin.y()).abs() < 8_388_608.0
+            };
+            let point = (self.window_input_point(id, at).filter(fits)).ok_or("outside window")?;
+            Point::new(
+                origin.x() + (at.x() - point.x()),
+                origin.y() + (at.y() - point.y()),
+            )
+        } else {
+            origin
+        };
         Ok(Target {
             id,
             at,

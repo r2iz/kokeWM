@@ -77,7 +77,8 @@ impl ScanoutTexture {
     }
 
     /// Whether an output could not upload it (it or a clone): the frame then showed none of
-    /// the scene's panels. It stays so, also if another output could.
+    /// the scene's panels, or only not a [`ScanoutShapeElement::dispensable`] one. It stays so,
+    /// also if another output could.
     pub(crate) fn upload_failed(&self) -> bool {
         self.failed.get()
     }
@@ -128,6 +129,7 @@ pub(crate) struct ScanoutShapeElement {
     commit: CommitCounter,
     draw: Draw,
     reach: Rectangle<i32, Physical>,
+    dispensable: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -145,6 +147,7 @@ impl ScanoutShapeElement {
             commit,
             reach: shape.reach()?,
             draw: Draw::Shape(shape),
+            dispensable: false,
         })
     }
 
@@ -160,6 +163,7 @@ impl ScanoutShapeElement {
             commit: CommitCounter::default(),
             reach,
             draw: Draw::Group(shapes.into()),
+            dispensable: false,
         })
     }
 
@@ -174,7 +178,21 @@ impl ScanoutShapeElement {
             commit: CommitCounter::default(),
             reach,
             draw: Draw::Mixed(items.into()),
+            dispensable: false,
         })
+    }
+
+    /// It may be missing from a frame: if a texture of its own cannot be uploaded, the scene's
+    /// other panels are still shown.
+    pub(crate) fn dispensable(self) -> Self {
+        Self {
+            dispensable: true,
+            ..self
+        }
+    }
+
+    pub(super) fn is_dispensable(&self) -> bool {
+        self.dispensable
     }
 
     /// The textures it is painted with, in order.

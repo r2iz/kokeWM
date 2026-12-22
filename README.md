@@ -30,7 +30,7 @@ yay -S kokewm-git
 
 インストール後はログアウトし、DM のセッションメニューから **kokeWM** を選んでログインします。ようこそ kokeWM へ。
 
-初回起動時に `~/.config/kokewm/config.toml` `~/.config/kokewm/policy/` `~/.config/kokewm/outputs.toml` が自動作成されます。
+デフォルトでは初回起動時に `~/.config/kokewm/config.toml` `~/.config/kokewm/policy/` `~/.config/kokewm/outputs.toml` が自動作成されます。
 
 ## 必要な環境
 
@@ -72,7 +72,19 @@ yay -S kokewm-git
 | Cube — ワークスペース回転 | `Alt+Ctrl+左ドラッグ` |
 | 画面ズーム | `Super+マウスホイール` |
 | 魚眼ズーム | `Ctrl+Super+F` |
-| ウィンドウ回転リセット | `Ctrl+Super+R` |
+| ウィンドウを中心の周りに回す（2D） | `Ctrl+Super+右ドラッグ` |
+| ウィンドウを奥行き方向に傾ける（3D） | `Shift+Super+右ドラッグ` |
+| フォーカス中のウィンドウの2D・3D回転をリセット | `Ctrl+Super+R` |
+
+2Dでは、回転した位置でウィンドウの中身やタイトルバーのボタンを操作でき、枠をドラッグしてサイズも変えられます。回転操作中にポインターをウィンドウの中心に近づけると、2Dの回転だけが戻ります。
+
+3Dでは、正面を向いた窓を上にドラッグすると上辺が奥に、下にドラッグすると下辺が奥に傾きます。縦横ともに何回転でもでき、2Dと組み合わせられます。遠近感で縮んだ部分や左右・上下が反転した裏側でも、見えている位置をクリックしたりドラッグしたりできます。
+
+回転の対象はポインターの下のウィンドウです。回転操作だけではフォーカスは移りません。真横を向いてクリックできなくなった窓は、`Alt+Tab` などで選んでから `Ctrl+Super+R` で戻せます。
+
+Cubeでワークスペースを回している間も、Expoで一覧を表示している間も、窓ごとの2D・3D回転が保たれます。Expoでは回転した窓の見えている位置から選択やドラッグができます。
+
+`config.toml` の `[bindings]` では、`"wrot-reset-one"` がフォーカス中の1枚、`"wrot-reset"` が全ウィンドウの回転を戻します。
 
 ## 設定と運用
 
@@ -80,7 +92,7 @@ yay -S kokewm-git
   - `config.toml`: 入力、キーバインド、自動起動、アニメーション、VRR、キャプチャなどの設定 保存時に自動リロードされます。構文チェックは `kokewm --check-config` で行えます。
   - `outputs.toml`: モニタの解像度・リフレッシュレート・スケール・配置・HDR・VRR `kokectl output ... --save` で保存できます。
   - [TOML エディタでの補完と検証](docs/daily-use.md#toml-エディタでの補完と検証)には、同梱の JSON Schema をオフラインで使えます。
-  - `policy/`: ユーザー定義の C# ポリシー `.cs` を保存すると自動で再コンパイル・ホットリロードされます。
+  - `policy/` は C# ポリシーの既定のディレクトリです。`.cs` を保存すると自動で再コンパイル・ホットリロードされます。[別のディレクトリを使う場合](docs/daily-use.md#ポリシーのソースディレクトリ)は `config.toml` の `[policy]` に `path` を指定して再ログインします。
 - **CLI**: セッション内では同一ビルドの `kokectl` に `PATH` が通っています。使い方は `kokectl help` や [data/man/kokectl.1](data/man/kokectl.1) を参照してください。シェル補完は [data/completions/](data/completions/) にあります。
 - **ログ**: `~/.local/state/kokewm/logs/latest.log` 直近 10 セッションを保持します。
 - **状態・キャッシュ**: `~/.local/state/kokewm/` `~/.cache/kokewm/`

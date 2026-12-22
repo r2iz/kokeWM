@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The decorations of an overview's cards (judgment-log 142, K3): the pieces each window an
-//! overview shows from its thumbnail (a declared mode's thumbnail nodes, the built-in modes'
-//! miniatures) is drawn with on an output's frame, which its decorated thumbnail copies with
-//! its surfaces (`app::thumbnails`, `app::window_layers::decorated`).
+//! overview shows on a card or a cube face is drawn with on an output's frame. The decorated
+//! layer holds them with its surfaces (`app::thumbnails`, `app::window_layers::decorated`).
 //!
 //! | A card's window | Its pieces |
 //! |---|---|
@@ -28,7 +27,7 @@ use crate::app::policy::images::ImageStore;
 use crate::app::ui::text_cache::{TextViewer, UiTextureStore};
 use crate::elements::declared::NodeContent;
 use crate::elements::effect::Radii;
-use crate::elements::scene::{SceneSnapshot, tree_origin_at, ui_origin_at};
+use crate::elements::scene::{SceneDecoration, SceneSnapshot, tree_origin_at, ui_origin_at};
 use crate::elements::ui::{UiOps, UiPiece, UiPlace};
 use crate::input::OutputId;
 use crate::wm::WindowId;
@@ -124,29 +123,37 @@ impl<T> CardDecorations<T> {
     }
 }
 
-/// The windows `scene`'s overview shows from their thumbnails that kokeWM decorates, each once
-/// (where it shows first: a declared mode's nodes nearest first, each node's windows front to
-/// back; the built-in modes' miniatures front to back): its id, the window and where its
-/// geometry's corner rests.
+/// Decorated windows on cards and cube faces, once each, in front-to-back order.
 fn card_windows(scene: &SceneSnapshot) -> Vec<(WindowId, &Window, Point<f64, GlobalLogical>)> {
-    let declared = (scene.declared.iter().flat_map(|d| d.nodes.iter())).flat_map(|node| {
-        match &node.content {
-            NodeContent::Thumbnails { windows, .. } => windows.as_slice(),
-            NodeContent::Face { .. } => &[],
-        }
-        .iter()
-        .map(|w| (w.decoration.as_ref(), &w.window, w.loc))
-    });
-    let miniatures = (scene.overview.iter().flat_map(|o| o.windows.iter()))
-        .map(|m| (m.decoration.as_ref(), &m.window, m.loc));
     let mut cards: Vec<(WindowId, &Window, Point<f64, GlobalLogical>)> = Vec::new();
-    for (decoration, window, loc) in declared.chain(miniatures) {
-        let Some(id) = decoration.map(|d| d.ui.window) else {
-            continue;
-        };
-        if !cards.iter().any(|(seen, _, _)| *seen == id) {
+    let mut add = |decoration: Option<&SceneDecoration>, window, loc| {
+        if let Some(id) = decoration.map(|d| d.ui.window)
+            && !cards.iter().any(|(seen, _, _)| *seen == id)
+        {
             cards.push((id, window, loc));
         }
+    };
+    for node in scene.declared.iter().flat_map(|d| &d.nodes) {
+        match &node.content {
+            NodeContent::Thumbnails { windows, .. } => {
+                for w in windows {
+                    add(w.decoration.as_ref(), &w.window, w.loc);
+                }
+            }
+            NodeContent::Face { windows, .. } => {
+                for w in windows {
+                    add(w.decoration.as_ref(), &w.window, w.loc);
+                }
+            }
+        }
+    }
+    for face in scene.cube.iter().flat_map(|cube| &cube.faces) {
+        for w in &face.windows {
+            add(w.decoration.as_ref(), &w.window, w.loc);
+        }
+    }
+    for w in scene.overview.iter().flat_map(|o| &o.windows) {
+        add(w.decoration.as_ref(), &w.window, w.loc);
     }
     cards
 }

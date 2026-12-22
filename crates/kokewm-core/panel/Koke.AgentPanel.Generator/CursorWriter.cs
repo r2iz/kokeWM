@@ -10,6 +10,7 @@ internal static class CursorWriter
     private const double Reach = 64;
     private const double WidestDot = 4;
     private const double WidestFrame = 16;
+    private const double WidestName = 256;
     private const int MostStrokes = 64;
     private const int MostRounds = 8;
 
@@ -26,6 +27,7 @@ internal static class CursorWriter
                 "CursorDefinition",
                 ("strokes", Rust.Slice(cursor.Strokes.Select(Write))),
                 ("badge", Write(cursor.Badge)),
+                ("name", Write(cursor.Name, cursor.Badge)),
                 ("ring", Write(cursor.Ring)));
         }
         catch (PanelRefused refused)
@@ -71,6 +73,23 @@ internal static class CursorWriter
         var half = Math.Min((DigitWidth * badge.Dot / 2) + badge.Padding.X, (DigitHeight * badge.Dot / 2) + badge.Padding.Y);
         Require(badge.CornerRadius <= half, $"the badge's corner {badge.CornerRadius} is over half its side, {half}");
         Require(badge.Border <= half, $"the badge's border {badge.Border} is over half its side, {half}");
+        return rust;
+    }
+
+    private static string Write(CursorName name, CursorBadge badge)
+    {
+        var rust = Rust.Struct(
+            "CursorName",
+            ("font", PanelWriter.Name(name.Type)),
+            ("margin", Size(name.Margin, Reach)),
+            ("gap", Size(name.Gap, Reach)),
+            ("end", Size(name.End, Reach)),
+            ("radius", Size(name.CornerRadius, Reach)),
+            ("most", Size(name.Most, WidestName)),
+            ("fill", Write(name.Fill)),
+            ("ink", Write(name.Ink)));
+        var half = (DigitHeight * badge.Dot / 2) + badge.Padding.Y + name.Margin;
+        Require(name.CornerRadius <= half, $"the name's corner {name.CornerRadius} is over half its height, {half}");
         return rust;
     }
 

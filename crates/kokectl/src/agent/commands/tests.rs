@@ -31,6 +31,41 @@ fn options_come_anywhere_and_with_or_without_an_equals_sign() {
 }
 
 #[test]
+fn notches_are_whole_and_pixels_need_not_be() {
+    assert_eq!(
+        act("scroll h 1 2 0 -10.5").0,
+        serde_json::json!({"op":"scroll_at","x":1.0,"y":2.0,"dx":0.0,"dy":-10.5})
+    );
+    assert_eq!(
+        act("scroll h --notches 1.5 2 64 -64 --observation o").0,
+        serde_json::json!({"op":"scroll_at","x":1.5,"y":2.0,"dx":64,"dy":-64,"unit":"notch",
+            "observation":"o"})
+    );
+}
+
+#[test]
+fn a_name_reaches_the_broker_as_it_was_given() {
+    let words = [
+        "open",
+        "--input",
+        "--window",
+        "1.1",
+        "--name",
+        "日本 語",
+        "--seat",
+        "existing",
+    ];
+    let Ok(AgentCommand::Open(open)) = parse(&words) else {
+        panic!("not a command to open");
+    };
+    let mut broker = vec![super::BROKER];
+    broker.extend(open.arguments());
+    assert!(broker.contains(&"日本 語"));
+    let parsed = parse(&broker);
+    assert_eq!(parsed, Ok(AgentCommand::Broker(open)));
+}
+
+#[test]
 fn a_wait_has_the_limits_of_what_it_is_for() {
     assert_eq!(
         act("wait h --for quiet").0,
@@ -76,6 +111,13 @@ fn wrong_arguments_are_no_command() {
         "click h 1 2 --observation a --observation b",
         "click h 1 2 --json",
         "scroll h 1 2 3",
+        "scroll h 1 2 0 1.5 --notches",
+        "scroll h 1 2 0 65 --notches",
+        "scroll h 1 2 -65 0 --notches",
+        "click h 1 2 --notches",
+        "open --screen --desktop --name",
+        "open --screen --desktop --name --input",
+        "status h --name a",
         "drag h 1 2 3",
         "chord h",
         "chord h ctrl+nokey",

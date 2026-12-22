@@ -4,6 +4,9 @@
   "description": "kokeWM config.toml",
   "type": "object",
   "properties": {
+    "agent": {
+      "$ref": "#/definitions/AgentConfig"
+    },
     "animations": {
       "$ref": "#/definitions/AnimationsSettings"
     },
@@ -90,6 +93,18 @@
         "expo",
         "cube"
       ]
+    },
+    "AgentConfig": {
+      "description": "`[agent]`: the programs that ask to see and operate windows for the user (kokectl agent).",
+      "type": "object",
+      "properties": {
+        "control": {
+          "description": "Let agents connect. Each still asks for the window or desktop it wants, and the user\nanswers on the screen.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
     },
     "Animation": {
       "anyOf": [
@@ -829,6 +844,11 @@
           "description": "`notify`: each problem of the source is a desktop notification too (decision 9: off by\ndefault).",
           "type": "boolean",
           "default": false
+        },
+        "path": {
+          "description": "Source directory for `source = \"policy\"`, absolute or relative to the configuration\ndirectory. No shell expansion. Omit to use `policy/` and allow automatic setup.",
+          "type": "string",
+          "pattern": "^[\\s\\u0085]*([^\\s\\u0085\\u0000]|\\uFEFF)[^\\u0000]*$"
         },
         "source": {
           "description": "`source`; unset, the build decides (`app::policy_host`): an installed kokeWM's, or a\n`host`'s, is [`PolicySource::Directory`], else [`PolicySource::Off`].",
