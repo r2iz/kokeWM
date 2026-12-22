@@ -47,7 +47,7 @@ use super::machine::Phase;
 use crate::app::State;
 use crate::app::effects::Effect;
 use crate::config::Easing;
-use crate::elements::scene::{SceneCover, SceneCube, SceneFace, SceneWindow};
+use crate::elements::scene::{SceneCover, SceneCube, SceneFace};
 use crate::input::{AxisFrame, OutputId};
 use crate::wm::groups::GroupId;
 
@@ -520,28 +520,12 @@ impl State {
             .into_iter()
             .map(|face| {
                 let group = cube.groups[(cube.shown + face.index) % n];
-                let windows = self
-                    .windows
-                    .shown_if(id, group)
-                    .into_iter()
-                    .map(|(wid, record, frame)| {
-                        let window = record.window();
-                        SceneWindow {
-                            window: window.clone(),
-                            loc: self.geometry_corner(window, frame),
-                            decoration: self.scene_decoration(wid, window),
-                            visual: None,
-                            layer: None,
-                            crossfade: None,
-                        }
-                    })
-                    .collect();
                 SceneFace {
                     part: face.index,
                     map: face.map,
                     brightness: face.brightness as f32,
                     fill: cube.fills[face.index].clone(),
-                    windows,
+                    windows: self.face_windows(id, Some(group)),
                 }
             })
             .collect();

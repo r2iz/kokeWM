@@ -63,6 +63,8 @@ wayland-protocols = { version = "0.32.13", features = ["client", "server", "stag
 glam = "0.33.11"
 
 anyhow = "1.0.104"
+# kokectl: the pieces of an agent's observation. usvg already brings the same version.
+base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
 thiserror = "2.0.21"
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "ansi", "env-filter"] }

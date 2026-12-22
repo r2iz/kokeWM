@@ -6,9 +6,10 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use calloop::EventLoop;
+use calloop::ping::Ping;
 use serde_json::{Value, json};
 
-use super::{AgentServer, Endpoint, LINE_LIMIT, MAX_PEERS};
+use super::{AgentServer, Endpoint, MAX_PEERS, REPLY_LIMIT, REQUEST_LIMIT};
 
 #[derive(Default)]
 struct Session {
@@ -17,17 +18,24 @@ struct Session {
     disconnected: Vec<u64>,
     ticks: usize,
     notice: bool,
+    wake: Option<Ping>,
+    later: Vec<(u64, Value)>,
+    refuse: bool,
 }
 
 impl Endpoint for Session {
     fn connect(&mut self, pid: u32) -> Option<u64> {
+        if self.refuse {
+            return None;
+        }
         self.pids.push(pid);
         Some(self.pids.len() as u64)
     }
 
-    fn command(&mut self, peer: u64, request: Value) -> Value {
+    fn command(&mut self, peer: u64, request: Value) -> Option<Value> {
+        let later = request["op"] == "later";
         self.commands.push((peer, request));
-        json!({"peer":peer})
+        (!later).then(|| json!({"peer":peer}))
     }
 
     fn disconnect(&mut self, peer: u64) {
@@ -37,6 +45,21 @@ impl Endpoint for Session {
     fn tick(&mut self) -> bool {
         self.ticks += 1;
         self.notice
+    }
+
+    fn wake_with(&mut self, wake: Ping) {
+        self.wake = Some(wake);
+    }
+
+    fn replies(&mut self) -> Vec<(u64, Value)> {
+        std::mem::take(&mut self.later)
+    }
+}
+
+impl Session {
+    fn reply_later(&mut self, peer: u64, reply: Value) {
+        self.later.push((peer, reply));
+        self.wake.as_ref().unwrap().ping();
     }
 }
 
@@ -52,7 +75,10 @@ impl Harness {
         let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
         let dir = tempfile::tempdir_in(base.canonicalize().unwrap()).unwrap();
         let events = EventLoop::try_new().unwrap();
-        let server = AgentServer::listen(&events.handle(), &dir.path().join("k.sock")).unwrap();
+        let mut server = AgentServer::private();
+        server
+            .open(&events.handle(), &dir.path().join("k.sock"))
+            .unwrap();
         Self {
             session: Session::default(),
             events,
@@ -113,7 +139,7 @@ fn half_close_discards_queued_requests_and_bad_input_disconnects_immediately() {
     gone.write_all(b"{\"op\":\"request\"}\n").unwrap();
     gone.shutdown(Shutdown::Write).unwrap();
     broken.write_all(b"not json\n").unwrap();
-    huge.write_all(&vec![b'x'; LINE_LIMIT]).unwrap();
+    huge.write_all(&vec![b'x'; REQUEST_LIMIT]).unwrap();
     for _ in 0..10 {
         h.dispatch();
     }
@@ -153,5 +179,107 @@ fn timer_runs_through_the_final_notice_then_stops() {
             .unwrap();
         assert_eq!(h.session.ticks, before + 1);
         assert_eq!(h.server.peers.borrow().timer.is_some(), notice);
+    }
+}
+
+fn line(stream: &mut UnixStream) -> Value {
+    let mut line = Vec::new();
+    let mut byte = [0];
+    while byte != *b"\n" {
+        stream.read_exact(&mut byte).unwrap();
+        line.push(byte[0]);
+    }
+    serde_json::from_slice(&line).unwrap()
+}
+
+#[test]
+fn a_later_reply_wakes_the_loop_and_other_commands_go_on_meanwhile() {
+    let mut h = Harness::start();
+    let mut first = h.connect();
+    let mut second = h.connect();
+    h.dispatch();
+    first.write_all(b"{\"op\":\"later\"}\n{}\n").unwrap();
+    h.dispatch();
+    assert_eq!(line(&mut first), json!({"peer":1}));
+    let large = json!({"later":"x".repeat(REPLY_LIMIT - 20)});
+    h.session.reply_later(1, large.clone());
+    h.session.reply_later(9, json!("nobody"));
+    h.dispatch();
+    assert_eq!(line(&mut first), large);
+    second.write_all(b"{}\n").unwrap();
+    h.dispatch();
+    assert_eq!(line(&mut second), json!({"peer":2}));
+    assert!(h.session.disconnected.is_empty());
+}
+
+#[test]
+fn a_client_that_does_not_read_its_later_replies_is_cut_off() {
+    let mut h = Harness::start();
+    let _slow = h.connect();
+    let mut other = h.connect();
+    h.dispatch();
+    for _ in 0..64 {
+        h.session
+            .reply_later(1, json!("x".repeat(REPLY_LIMIT - 20)));
+        h.dispatch();
+    }
+    h.dispatch();
+    assert_eq!(h.session.disconnected, [1]);
+    other.write_all(b"{}\n").unwrap();
+    h.dispatch();
+    assert_eq!(line(&mut other), json!({"peer":2}));
+}
+
+#[test]
+fn a_private_server_serves_only_what_it_adopts_with_the_same_checks() {
+    let mut events: EventLoop<'static, Session> = EventLoop::try_new().unwrap();
+    let mut session = Session::default();
+    let server = AgentServer::private();
+    let mut clients = Vec::new();
+    for _ in 0..=MAX_PEERS {
+        let (client, served) = UnixStream::pair().unwrap();
+        server.adopt(&events.handle(), served, &mut session);
+        clients.push(client);
+    }
+    assert_eq!(session.pids, [std::process::id(); MAX_PEERS]);
+    let mut refused = clients.pop().unwrap();
+    assert_eq!(refused.read(&mut [0]).unwrap(), 0);
+    clients[0].write_all(b"{}\n").unwrap();
+    events.dispatch(Some(Duration::ZERO), &mut session).unwrap();
+    assert_eq!(line(&mut clients[0]), json!({"peer":1}));
+    server.close(&events.handle());
+    assert_eq!(clients[1].read(&mut [0]).unwrap(), 0);
+}
+
+/// Whoever accepted a connection for a private server may keep a copy of its fd.
+#[test]
+fn a_copy_of_the_fd_elsewhere_keeps_no_ended_connection_open() {
+    let mut events: EventLoop<'static, Session> = EventLoop::try_new().unwrap();
+    let handle = events.handle();
+    let mut session = Session::default();
+    let server = AgentServer::private();
+    let mut copies = Vec::new();
+    let mut connect = |session: &mut Session| {
+        let (client, served) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        copies.push(served.try_clone().unwrap());
+        server.adopt(&handle, served, session);
+        client
+    };
+    let mut clients: Vec<_> = (0..MAX_PEERS).map(|_| connect(&mut session)).collect();
+    let mut over = connect(&mut session);
+    assert_eq!(over.read(&mut [0]).unwrap(), 0, "past the limit");
+    let mut broken = clients.remove(0);
+    broken.write_all(b"not json\n").unwrap();
+    events.dispatch(Some(Duration::ZERO), &mut session).unwrap();
+    assert_eq!(broken.read(&mut [0]).unwrap(), 0, "malformed");
+    session.refuse = true;
+    let mut refused = connect(&mut session);
+    assert_eq!(refused.read(&mut [0]).unwrap(), 0, "refused");
+    server.close(&handle);
+    for client in &mut clients {
+        assert_eq!(client.read(&mut [0]).unwrap(), 0, "the server closed");
     }
 }

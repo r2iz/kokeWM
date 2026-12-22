@@ -152,9 +152,12 @@ fn the_synopsis_of_help_fits_80_columns_and_tells_every_command() {
     for line in text.lines() {
         assert!(line.chars().count() <= 80, "{line:?}");
     }
+    // A long synopsis goes on in the next line, between two of its parts.
+    let unwrapped = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for spec in COMMANDS {
-        assert!(text.contains(&spec.synopsis()), "{}", spec.synopsis());
+        assert!(unwrapped.contains(&spec.synopsis()), "{}", spec.synopsis());
     }
+    assert!(text.contains("\n      [--name NAME]\n"), "{text}");
     assert!(text.ends_with("3 cannot reach kokeWM"), "{text}");
     assert!(text.contains(", 1 refused or failed, "), "{text}");
 }

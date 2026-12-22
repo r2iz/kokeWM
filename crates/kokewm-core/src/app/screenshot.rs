@@ -41,6 +41,7 @@
 //! | [`limits`] | the picture's size and the bytes the shots under way hold, within their limits |
 //! | [`color`] | the color pick's readbacks of the pixels under the pointer, its magnifier and its answer |
 //! | [`layer_picture`] | a window's layer read back with its alpha, and its pixels as a PNG's picture: straight alpha, cut to what shows |
+//! | [`memory`] | a picture of a window or the desktop given back in memory, for kokeWM itself |
 //! | [`tickets`] | the window shots' tickets: issued, looked at, fetched, expired |
 //! | [`spool`] | the directory a window shot's file waits in until kokectl takes it |
 //! | [`window`] | a window's picture drawn from its own layers, with its decoration and its shadow, on a transparent background, for kokectl |
@@ -53,6 +54,7 @@ mod cover;
 mod label;
 mod layer_picture;
 mod limits;
+pub(crate) mod memory;
 mod op;
 mod pick;
 #[cfg(all(test, feature = "testkit"))]
@@ -80,6 +82,7 @@ use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Size};
 
 use self::compose::{OutputPicture, compose};
 use self::limits::{Held, InFlight, PictureSize, readback_bytes};
+use self::memory::{Drawn, PictureReply, Witness};
 use self::op::{PictureAnswer, PictureFacts, ScreenshotOp};
 use super::State;
 use super::windows::geometry_size;
@@ -150,6 +153,8 @@ enum ShotTo {
     Caller(Answer<ShotResult>),
     /// The pick whose picture it is.
     Pick(PictureAnswer),
+    /// Whoever holds the receipt: no file is written.
+    Memory(PictureReply),
 }
 
 impl ShotTo {
@@ -158,6 +163,7 @@ impl ShotTo {
         match self {
             Self::Caller(answer) => answer.is_abandoned(),
             Self::Pick(answer) => answer.is_unwanted(),
+            Self::Memory(reply) => reply.is_abandoned(),
         }
     }
 
@@ -168,6 +174,11 @@ impl ShotTo {
                 answer.send(result);
             }
             Self::Pick(answer) => answer.deliver(result, None),
+            Self::Memory(reply) => {
+                if let Err(ShotError(why)) = result {
+                    reply.fail(why);
+                }
+            }
         }
     }
 
@@ -179,6 +190,7 @@ impl ShotTo {
                 answer.send(Ok(path));
             }
             Self::Pick(answer) => answer.deliver(Ok(path), Some(facts)),
+            Self::Memory(reply) => reply.fail("its picture went to a file"),
         }
     }
 }
@@ -203,6 +215,8 @@ struct Shot {
     /// The outputs under its area: their connectors' names and their scales.
     outputs: Vec<(String, f64)>,
     parts: Vec<Part>,
+    /// Told as each output draws its part.
+    witness: Option<Witness>,
 }
 
 /// What one output draws of a shot.
@@ -320,6 +334,7 @@ impl State {
             window,
             outputs,
             parts,
+            witness: None,
         });
         self.redraw_moved();
         Ok(())
@@ -418,6 +433,7 @@ impl State {
     ) -> Vec<CaptureEncode> {
         let now = self.output_frame(id);
         let mut plan = Vec::new();
+        let mut witnesses = Vec::new();
         let windows = &self.windows;
         // A shot of a window hidden since its click rides no frame (the loop's look fails it).
         for shot in self
@@ -425,6 +441,7 @@ impl State {
             .pending
             .iter_mut()
             .filter(|shot| shot.window.is_none_or(|w| windows.is_shown(w)))
+            .filter(|shot| !shot.answer.is_abandoned())
         {
             for part in shot.parts.iter_mut().filter(|p| {
                 p.output == id && matches!(p.stage, Stage::Waiting) && Some(p.frame) == now
@@ -445,7 +462,11 @@ impl State {
                     tone,
                     ticket,
                 });
+                witnesses.extend(shot.witness.clone());
             }
+        }
+        for witness in witnesses {
+            witness.saw(self, Drawn::Output(id));
         }
         plan.extend(self.color_pick_plan(id, tone));
         plan
@@ -597,6 +618,19 @@ impl State {
         let written = std::thread::Builder::new()
             .name("koke-screenshot".into())
             .spawn(move || {
+                if let ShotTo::Memory(reply) = answer {
+                    let picture = compose(area, scale, size, &pictures);
+                    drop(pictures);
+                    let outcome = memory::encoded(&picture);
+                    drop((picture, held));
+                    #[cfg(test)]
+                    if let Some(gate) = gate {
+                        gate.pass();
+                    }
+                    reply.settle(outcome);
+                    wake.wake();
+                    return;
+                }
                 let result = shots_dir(dir).and_then(|dir| {
                     let picture = compose(area, scale, size, &pictures);
                     drop(pictures);

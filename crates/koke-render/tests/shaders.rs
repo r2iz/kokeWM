@@ -410,3 +410,18 @@ fn the_encode_block_keeps_its_layout() {
         ]
     );
 }
+
+/// scanout_texture.frag reads the quad as texture.frag does, then the encode's block (as
+/// encode.frag's up to its matrix) from byte 64.
+#[test]
+fn the_scanout_texture_block_is_the_quad_then_the_encode() {
+    let block = push_block("scanout_texture.frag");
+    let quad = push_block("texture.frag");
+    assert_eq!(block[..quad.len()], quad[..]);
+    let encode: Vec<(u32, String)> = push_block("encode.frag")
+        .into_iter()
+        .take_while(|(at, _)| *at < 64)
+        .map(|(at, ty)| (at + 64, ty))
+        .collect();
+    assert_eq!(block[quad.len()..], encode[..]);
+}

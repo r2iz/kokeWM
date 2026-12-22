@@ -1,0 +1,5 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<Solution>
+  <Project Path="Koke.Agent.Sdk/Koke.Agent.Sdk.csproj" />
+  <Project Path="Koke.Agent.Sdk.Tests/Koke.Agent.Sdk.Tests.csproj" />
+</Solution>

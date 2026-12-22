@@ -16,8 +16,8 @@ use super::super::super::cube::prism::{MAX_TILT, OPEN_BACK, Prism};
 use super::super::super::expo::{Layout, OFFSET};
 use super::super::mode::{Input, Paging, SnapTo, Source, Symbol, View};
 use super::super::rules::{
-    DragAxis, Shows, Snapped, hover, notches, page_of, snap, snap_from, snap_motion, under_pointer,
-    wheel,
+    DragAxis, GroupWindow, Shows, Snapped, hover, notches, page_of, snap, snap_from, snap_motion,
+    under_pointer, wheel,
 };
 use super::super::scene::{Frame, Scene};
 use super::{Config, Out, Ticking, at, checked, group, parts, program, rect, state, template};
@@ -258,6 +258,13 @@ fn a_click_under_the_pointer_is_expo_s_click() {
         ("back", rect(0.0, 0.0, 600.0, 300.0)),
     ];
     let tile = layout.onto_tile((1, 1)).then(&view);
+    let flat = || {
+        windows.map(|(id, rect)| GroupWindow {
+            id,
+            rect,
+            projection: None,
+        })
+    };
     for (x, y, expected) in [
         (250.0, 150.0, Shows::Window("front")),
         (50.0, 50.0, Shows::Window("back")),
@@ -273,13 +280,13 @@ fn a_click_under_the_pointer_is_expo_s_click() {
             .iter()
             .find(|(_, r)| logical(r.left(), r.top(), r.width(), r.height()).contains_point(back))
             .map_or(Shows::Item, |(w, _)| Shows::Window(*w));
-        assert_eq!(under_pointer(&hit, windows), expected);
+        assert_eq!(under_pointer(&hit, flat()), expected);
         assert_eq!(expected, expo);
     }
     // A WINDOW node's click is its own item.
     let mut hit = frame.hit(Point::new(400.0, 200.0)).expect("a node");
     hit.view = View::Window;
-    assert_eq!(under_pointer(&hit, windows), Shows::Item);
+    assert_eq!(under_pointer(&hit, flat()), Shows::Item);
     // Between the tiles nothing is hit: expo's click does nothing either.
     assert!(frame.hit(Point::new(5.0, 5.0)).is_none());
     assert_eq!(layout.cell_at(Point::new(5.0, 5.0)), None);

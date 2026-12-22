@@ -210,7 +210,7 @@ fn output_copy(
     if let Some(overview) = &scene.overview {
         copy.background = overview.backdrop.as_ref().map(color);
         for m in &overview.windows {
-            let map = crate::elements::overview::physical_map(out, m).homography();
+            let map = crate::elements::overview::physical_map(out, m);
             let rest = window_rect(state, names, &m.window, out);
             copy.parts.push(Part {
                 shows: Shows::Thumbnail(name_of_window(state, names, &m.window)),
@@ -247,11 +247,16 @@ fn output_copy(
                 } => {
                     for w in windows {
                         let rest = window_rect(state, names, &w.window, out);
+                        let map = crate::elements::overview::picture_map(
+                            out,
+                            w.projection.as_ref(),
+                            node.map,
+                        );
                         copy.parts.push(Part {
                             shows: Shows::Thumbnail(name_of_window(state, names, &w.window)),
-                            map: normalized(&node.map),
+                            map: normalized(&map),
                             tint,
-                            bounds: rest.and_then(|r| bounds(&node.map, r)),
+                            bounds: rest.and_then(|r| bounds(&map, r)),
                         });
                     }
                     if *panels {

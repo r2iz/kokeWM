@@ -68,7 +68,7 @@ sudo install -D -m 644 ~/.local/opt/kokewm/share/wayland-sessions/kokewm-dev.des
    - 手で起こしていた回避(kokewm の pid を `tail --pid` で待つ一時の unit `kokewm-graphical-session.service`)は要らない。それを起こす自分のスクリプトや unit のファイルがあれば消してよい。残っていても名が違うので、ぶつからない。
    - 確かめ: `grep graphical-session ~/.local/state/kokewm/logs/latest.log` に INFO `the unit that holds graphical-session.target runs until kokeWM ends unit=kokewm-graphical-session-<pid>.service` が出る(WARN `cannot bring up graphical-session.target` が出れば、その行を報告する。理由が行の中にある)。この INFO は unit が走り出したことで、target そのものは次で確かめる: `systemctl --user is-active graphical-session.target` は `active`。Firefox などで画面の共有を始めると、画面を選ぶダイアログが出る。
    - 終わった後(2026-11-21。judgment-log 125.7 の J-8354): 画面の共有かスクリーンショットを使ったセッションの後は、`systemctl --user --failed` に `xdg-desktop-portal-gnome.service` が failed と出ることがある。GNOME の portal は GTK の Wayland のクライアントで、kokeWM との接続を失うと 0 でない終了コードで終わるため(この机では見ていない。前の `tail --pid` の形でも同じ)。そのあと target も止まり、動くものは残らないので害はない。次のセッションでは、求めがあれば普通に起動する。記録を消すなら `systemctl --user reset-failed xdg-desktop-portal-gnome.service`。
-2. `[policy]` に `host = ...` があれば消すかコメントにする(U4 のときの `target/tty-subject/policy/Koke.Policy.Default.dll` など)。`host` は入れた版のポリシーのホストより優先され、別の木のホストは契約が違いうる。なければ、入れた版の `lib/kokewm/policy/` のホストが `~/.config/kokewm/policy/` の C# のソースを組んで動かす。ソースがなければ、最初のセッションが既定のものをそこに写す(`config.toml` も、ないときだけ写す)。組んだものは `~/.cache/kokewm/policy/`、目印は `~/.local/state/kokewm/policy/` に置かれる。
+2. `[policy]` に開発用の `host` が残っていれば、削除するかコメントアウトする。インストール先の `lib/kokewm/policy/` のホストより優先され、通信仕様が合わないことがある。既定では初回起動時に `~/.config/kokewm/policy/` に C# のソースをコピーする。[別のディレクトリを使う場合](#ポリシーのソースディレクトリ)は `path` を指定する。
 3. 入力メソッド: `[ime]` は既定で `fcitx5` を kokeWM 自身が起動する(入力メソッドの権限つきの接続で)。何も書かなくてよい。ほかの道(systemd のユーザーのユニット、自分のスクリプト)で fcitx5 を起動しないこと: 先に動いている fcitx5 がいると kokeWM は自分のものを起動せず、その fcitx5 には入力メソッドの権限がない。fcitx5 自身の設定(`~/.config/fcitx5/`)は Wayfire と同じものをそのまま使う。入力メソッドが効かないときは、`latest.log` に `org.fcitx.Fcitx5 is owned by pid <PID>` の行がないかを見る。あれば別の fcitx5(Wayfire のセッションから残ったものや、D-Bus が起動したもの)が動いているので、`kill <PID>` の後に `kokectl ime restart`。
 4. portal の設定: AUR 版は `/usr/share/xdg-desktop-portal/kokewm-portals.conf` を含む。開発版のインストーラは、xdg-desktop-portal が設定を読む dir(`~/.config/xdg-desktop-portal/`、`/etc/xdg/xdg-desktop-portal/`、`/etc/xdg-desktop-portal/`、`~/.local/share/xdg-desktop-portal/`、`/usr/local/share/xdg-desktop-portal/`、`/usr/share/xdg-desktop-portal/`。`XDG_CONFIG_HOME`、`XDG_CONFIG_DIRS`、`XDG_DATA_HOME`、`XDG_DATA_DIRS` があればそれに従う)のどれにも `kokewm-portals.conf` がないときだけ、版の写しを `$XDG_CONFIG_HOME/xdg-desktop-portal/kokewm-portals.conf`(`XDG_CONFIG_HOME` が絶対パスのとき。ないか相対パスなら `~/.config/xdg-desktop-portal/kokewm-portals.conf`。2026-12-12 に正した、151 章の CP3 の段 N、W9#11: 前は `~/.config` の方だけを書いていた)に入れ、`installed:` の行を出す。あるファイルは上書きしない(W8 から: その path に何かあれば、壊れたリンクでもそのまま。書く間に現れたファイルも残し、`kept:` の行を出す)。消すと、次の install がまた入れる。パッケージ(下の「パッケージと並べる」)の `/usr/share/xdg-desktop-portal/kokewm-portals.conf` も探す dir の中にあるので、それがあればインストーラは入れず、起動役も下の注を書かない(2026-12-08 から)。探す dir はセッションの XDG の変数で決まるもので、xdg-desktop-portal の開発用の上書き `XDG_DESKTOP_PORTAL_DIR` は追わない。設定の dir に書けないとき(親が普通のファイル、権限、満ち)は、版を入れたまま WARN `install-session: could not write …; the version is installed: copy … there by hand` を出して GDM の行へ進む(W8 から。前は終了コード 1 で、初めての install では GDM の行も出なかった)。手で入れるなら `install -D -m 644 data/kokewm-portals.conf ~/.config/xdg-desktop-portal/kokewm-portals.conf`(`install -D` は親の dir も作る。入れた版の `~/.local/opt/kokewm/current/share/xdg-desktop-portal/kokewm-portals.conf` も同じもの)。`XDG_CURRENT_DESKTOP` は `kokeWM` で、xdg-desktop-portal はそれを小文字にした名前のファイルを読む。画面のキャプチャは xdg-desktop-portal-gnome が kokeWM の Mutter 互換の D-Bus の面を通して行い、Inhibit(プログラムが画面を点けておく頼み)は 2026-12-10 から xdg-desktop-portal-gtk に送り(入れておく)、ほかの portal は KDE のもの。前に入れたファイルは上書きされないので、Inhibit の行は自分で足す(下の「動画の間に画面が消える件と idle の抑え」の「portal の選び」)。
 5. `outputs.toml`(モニタのモード、スケール、位置)は、なければ kokeWM が既定から書く。`kokectl output ... --save` が書き直す。
@@ -131,7 +131,7 @@ AUR 版は `/usr/bin/` に `kokewm`、`kokectl`、`kokewm-session` を入れる�
 |---|---|
 | `config.toml` | キーバインド、入力、自動起動、キャプチャなど。保存時に再読み込み |
 | `outputs.toml` | モニターの解像度、配置、スケールなど。`kokectl output ... --save` で保存 |
-| `policy/` | C# ポリシー。デフォルトでは `.cs` を保存すると再コンパイル |
+| `policy/` | C# ポリシーの既定のディレクトリ。`[policy]` の `path` で変更可能 |
 
 `config.toml` を変更したら `~/.local/opt/kokewm/current/bin/kokewm --check-config` で `ok` を確認します。起動時にエラーがあると設定全体がデフォルトになります。既存のセクションに項目を追加するときは、セクション名を重複させないでください。
 
@@ -328,7 +328,20 @@ ls -l /proc/$k/fd | grep -c dmabuf                                             #
 
 ## ポリシーと装飾
 
-`[policy]` に開発用の `host` が残っていると、インストール先のホストより優先されます。通常はこの指定を外します。サンプルの `[PolicyEntry]` と自分のエントリポイントが重複しないようにしてください。
+### ポリシーのソースディレクトリ
+
+インストール版は既定で `config.toml` と同じ場所にある `policy/` を使います。別の場所にある C# ポリシーを使うには、`config.toml` の `[policy]` にソースのディレクトリを指定して再ログインします。`config.toml` の再読み込みや `kokectl policy restart` では切り替わりません。
+
+```toml
+[policy]
+path = "my-policy"
+```
+
+- 相対パスは `config.toml` のあるディレクトリが基準です。上の例では通常 `~/.config/kokewm/my-policy/` を使います。絶対パスも指定できます。`~` や環境変数は展開されません。
+- `path` を指定すると、`path = "policy"` でも既定のソースの自動コピーは行いません。ログイン前にディレクトリと `.cs` を用意し、配下の `[PolicyEntry]` は 1 つにしてください。
+- `path` は `source = "policy"`（インストール版の既定）のときだけ使います。`"builtin"` と `"none"` では使いません。`watch = true`（既定）なら、指定先の `.cs` を保存すると再コンパイルします。
+
+状態（`~/.local/state/kokewm/policy/`）とキャッシュ（`~/.cache/kokewm/policy/`）は変更前と共通です。指定先に読み込める `.cs` がない場合やビルドに失敗した場合は、変更前に正常に動作したポリシーか組み込みのポリシーが使われます。
 
 ### デコレーションを kokeWM に描かせる(`[decoration]`)(2026-12-17)
 
@@ -353,7 +366,7 @@ force = true           # 既定は false
 起動に失敗したソースを隔離すると、前回正常に動作したバージョンか組み込みのポリシーに切り替わります。
 
 1. `grep 'was put aside' ~/.local/state/kokewm/logs/latest.log` と前のセッションの `koke-policy:` の行で原因を確認します。
-2. `cat "$XDG_RUNTIME_DIR"/kokewm-*/policy-status.json` で `problem.policy` と実行中の `policy` を確認します。
+2. `cat "$XDG_RUNTIME_DIR"/kokewm-*/policy-status.json` で読み込み先の `source`、実行中の `policy`、問題のある `problem.policy` を確認します。
 3. 読み込み対象の `.cs` を修正して保存します。`[policy] watch` が無効なら再ログインします。元の内容に戻すと同じハッシュで再び隔離されます。`~/.local/state/kokewm/policy/state` は手で編集しないでください。
 
 ### タイトルに影を付ける
@@ -458,9 +471,18 @@ kokeWM のセッション内で wayvnc を起動すると、通常の Wayland �
 
 ## エージェントに操作を任せる
 
-**操作を取り戻すには、画面上部の `Take back` を押す。全件を取り戻すには物理キーボードで `Mod+Shift+F12` を押す。** 通常のクリックでは操作権は移らない。wayvnc からは許可も取り戻しもできないので、手元で操作できる環境で使う。
+**操作を取り戻すには、画面上部の「取り戻す」を押す。全件を取り戻すには物理キーボードで `Mod+Shift+F12` を押す。** 通常のクリックでは操作権は移らない。wayvnc からは許可も取り戻しもできないので、手元で操作できる環境で使う。
 
-既定では無効。kokeWM の起動時に環境変数 `KOKEWM_AGENT_CONTROL=1` を設定する。操作を任せると、対象アプリでのファイル操作やコマンド実行もできる。信頼できるエージェントを選び、まずはウィンドウを 1 つだけ指定する。
+デフォルトでは無効。使うには `config.toml` に次のように書いて保存する。ログインし直す必要はない。`false` に戻すと、許可中の操作と閲覧もその場で終わる。
+
+```toml
+[agent]
+control = true
+```
+
+kokeWM の起動時に環境変数 `KOKEWM_AGENT_CONTROL` が `1` か `0` なら、設定ファイルより優先する。
+
+操作を任せると、対象アプリでのファイル操作やコマンド実行もできる。信頼できるエージェントを選び、まずはウィンドウを 1 つだけ指定する。
 
 次の例は入力を送らず、60 秒間だけ接続を維持する。動作確認には `/usr/bin/bwrap` と名前空間を作る権限が必要。
 
@@ -468,7 +490,7 @@ kokeWM のセッション内で wayvnc を起動すると、通常の Wayland �
 kokectl agent run -- sh -c 'sleep 60'
 ```
 
-別の端末で接続番号とウィンドウ ID を調べる。例の `5` と `00000001.1` は手元の値に置き換える。
+別のターミナルで接続番号とウィンドウ ID を調べる。例の `5` と `00000001.1` は実際の値に置き換える。
 
 ```sh
 kokectl agent list
@@ -476,17 +498,61 @@ kokectl debug toplevels
 kokectl agent offer 5 --window 00000001.1
 ```
 
-全モニターを任せる場合は最後の行を `kokectl agent offer 5 --desktop` に替える。画面上部で接続番号、PID、対象、入力に使う seat、終了する委任を確認する。許可は `Allow`、切り替えは `End marked grants and switch`、拒否は `Deny`。申請は 30 秒、許可は最長 5 分で切れる。接続を閉じても操作権が戻る。
+全モニターを任せる場合は最後の行を `kokectl agent offer 5 --desktop` に替える。
 
-ウィンドウを 1 つだけ任せると、通常は専用のキーボードとポインターを使う。追加の Wayland seat を認識しないアプリには、次のように既存の seat を指定する。
+画面上部に申請が出たら、接続番号、PID、対象、入力に使う seat、許可する内容を確認し、「操作を許可」か「拒否」を押す。ほかの許可が終わる場合は、一覧の該当する行に「終了予定」が付き、ボタンは「切り替えて許可」になる。表示直後の 0.5 秒間は許可を受け付けない。申請は 30 秒、許可は最長 5 分で切れる。接続を閉じても操作権が戻る。
+
+パネルの言語はロケールに従い、日本語以外では英語になる。フォントの準備中や、フォントが見つからない場合は、英語の簡易表示に変わる。ボタンは `Allow control` `Deny` `Take back` などになるが、同じように操作できる。ラベルの対応は[操作権の仕様](design/agent-control.md#ボタンのラベル)を参照。
+
+エージェントの操作位置には、パネルと同じ番号の付いた[矢印](design/agent-control.md#エージェントのカーソル)が出る。青緑はウィンドウ、オレンジはデスクトップ全体の操作を表す。ボタンを押すと矢印の先に輪が付く。ユーザーのポインターは別に動かせる。
+
+エージェントが接続時に名前を付けると、パネルと矢印の番号の後ろに表示する。名前は自己申告なので、見分けるには番号と PID を使う。
+
+操作を任せたままウィンドウを動かすには、ウィンドウ上部の「操作中」の表示にポインターを合わせ、手の形に変わったら左ドラッグする。隣の「取り戻す」を押すと操作権が戻る。表示がないときも、`Mod`（既定は `Super`）を押しながらウィンドウ内を左ドラッグできる。デスクトップ全体を任せている場合は、先に操作権を取り戻す。
+
+エージェントの入力は、ユーザーの入力と同じようにアプリに届く。そのため、同じアプリの別ウィンドウをユーザーが操作すると、エージェントの入力は止まる。ポインターとキーボードのフォーカスをそのアプリから外すと再開できる。
+
+同じアプリを同時に使いたい場合は `--seat separate` を付け、エージェント専用のキーボードとポインターで入力する。
 
 ```sh
-kokectl agent offer 5 --window 00000001.1 --seat existing
+kokectl agent offer 5 --window 00000001.1 --seat separate
 ```
 
-同じ Wayland 接続の別の窓をユーザーが操作すると、既存の seat を使うエージェントの入力は止まる。再開するには、ポインターとキーボードのフォーカスをその接続から外す。デスクトップ全体を任せる場合は既存の seat が既定で、専用の seat を使うには `--seat separate` を付ける。
+- アプリが対応していなければ、許可した後に通常の方法に切り替わる。入力に使う seat は、画面上部の一覧で `existing seat` か `separate seat` かを確認できる。
+- デスクトップ全体を任せる場合は切り替わらない。対応していないアプリには入力が届かない。
+- GTK アプリと Firefox は、専用のキーボードとポインターができた後に起動したものだけが対応する。初めて `--seat separate` を許可した後に、アプリを起動し直す。
+
+**`--seat separate` を一度許可すると、専用のキーボードとポインターはログアウトするまで残り、X11 アプリ以外のすべてのアプリから見える。** 最後に追加されたものだけを使うアプリでは、自分の入力が届かなくなったり、コピーや日本語入力ができなくなったりする可能性がある。`xwayland-satellite` を自分で起動している場合は、X11 アプリと Wayland アプリの間でコピーと貼り付けもできなくなる。どちらもログインし直すと元に戻る。[詳しい影響](design/agent-control.md#専用の-seat-を作った後の影響)も参照。
 
 ウィンドウを指定した場合は、許可後 5 秒以内に表示と両デバイスの準備が整わなければ委任を解除する。Xwayland は対象外。画面共有は別に設定する。対応条件と入力の送り方は[操作権の仕様](design/agent-control.md)と `man kokectl` を参照。
+
+### コマンドで 1 操作ずつ任せる
+
+画面の閲覧と操作は別々の許可になる。閲覧の申請では、許可ボタンが「閲覧を許可」、許可後のボタンが「閲覧を終了」になる。`--screen` と `--input` の両方を指定すると、先に閲覧、許可後に操作の申請が表示される。閲覧を拒否すると、操作は申請しない。
+
+```sh
+h=$(kokectl agent open --window 00000001.1 --screen --input --name 'My agent')
+kokectl agent wait "$h" --for active
+seen=$(kokectl agent observe "$h" -o window.png)
+kokectl agent click "$h" 420 180 --observation "$seen"
+kokectl agent type "$h" 'hello'
+kokectl agent close "$h"
+```
+
+`--observation` を付けると、座標は画像のピクセルになる。撮影後にクリック位置のウィンドウが閉じたり別のウィンドウに隠れたりした場合は、入力を送らずに失敗する。もう一度 `observe` で確認してから操作する。
+
+`open` は接続を保持するプロセスを残し、パネルにはその PID が表示される。`close`、パネルでの取り戻し、期限切れのいずれかですべての許可がなくなると終了し、自動では再申請しない。ハンドルを知っている同じユーザーのプログラムは、許可が続く間そのハンドルで操作できる。終了後のコマンドは失敗し、拒否、取り戻し、期限切れなどの[理由](design/agent-control.md#委任が終わった理由)を表示する。
+
+デスクトップと分けて動かす場合は、専用の kokeWM を起動して `--session` で指定する。
+
+```sh
+s=$(kokectl agent session create --headless --size 1280x800)
+kokectl agent session launch "$s" -- foot
+h=$(kokectl agent open --session "$s" --desktop --screen --input)
+kokectl agent session close "$s"
+```
+
+`--headless` では起動した側が所有者になるため、画面での許可は不要。`--nested` は開いたウィンドウの中で許可する。指定したセッションに接続できなければ失敗し、普段のデスクトップには接続しない。
 
 ## 画面共有
 
@@ -754,7 +820,7 @@ Waybar の `wlr/taskbar` では `on-click` に `minimize-raise` を指定でき�
 - `yay` なら `yay -S --rebuild kokewm-git`、`paru` なら `paru -S --rebuild=yes kokewm-git` で再ビルドして入れ直す。
 - 手で更新するなら [初回と同じ手順](../README.md#クイックスタート) で AUR のリポジトリを新しいディレクトリにクローンし、`PKGBUILD` を確認して `makepkg -si` を実行する。
 
-更新後はログインし直す。前の版に戻すには、手元に保存した信頼できる旧版のパッケージファイルを 1 つ選び、`sudo pacman -U` にそのパスを渡す。依存関係を確認してから入れ直し、再びログインする。`scripts/install-session.sh --rollback` は開発版専用。
+更新後はログインし直す。前の版に戻すには、手元に保存した信頼できる旧版のパッケージファイルを 1 つ選び、`sudo pacman -U` にそのパスを渡す。依存関係を確認してから入れ直し、再びログインする。`scripts/install-session.sh --rollback` は開発版専用。`config.toml` に `[agent]` を書いている場合は、[開発版の注意](#開発版の更新)に従って先に消す。
 
 ### 開発版の更新
 
@@ -770,6 +836,7 @@ scripts/install-session.sh --rollback --dry-run
 変更が反映されるのは次のログインからです。`current` は次回起動するバージョン、`previous` はその前のバージョンを指します。最新 3 件に加え、両リンクの参照先と実行中のバージョンを保持します。
 
 - ロールバック前に、戻す先で未対応の設定キーや C# API を使っていないか確認します。設定やポリシーのソースは自動では戻りません。
+- `config.toml` の `[agent]` に対応していない版に戻す場合は、先に `[agent]` を消します。古い版は知らないセクションをエラーとして扱い、起動時にエラーがあると `config.toml` 全体を無視してデフォルトの設定で動きます。
 - 切り替え中に中断すると `.switch` に記録が残ります。次のインストールかロールバック時に切り替えを完了します。ロールバックの中断後に再び `--rollback` を実行しても、さらに前のバージョンには戻りません。
 
 ### 使わなくなった版を外す

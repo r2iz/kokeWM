@@ -48,7 +48,8 @@
 #       the install (1). It writes nothing outside a fresh DESTDIR, builds
 #       nothing, and gives each directory 755, each file 644 and each program 755 whatever
 #       the umask: bin/kokewm, bin/kokectl, bin/kokewm-session (scripts/kokewm-session.sh),
-#       share/kokewm/skel, lib/kokewm/policy, GDM's entry share/wayland-sessions/kokewm.desktop
+#       share/kokewm/skel, share/kokewm/skills, lib/kokewm/agent-sdk, lib/kokewm/policy,
+#       GDM's entry share/wayland-sessions/kokewm.desktop
 #       (data/session/kokewm.desktop.in, named kokeWM, its Exec /usr/bin/kokewm-session; a
 #       development install's is kokewm-dev.desktop in /usr/local/share/wayland-sessions/),
 #       share/xdg-desktop-portal/kokewm-portals.conf, the
@@ -257,6 +258,8 @@ system_install() {
   )
   local trees=(
     "$SYSTEM_STAGE/usr/share/kokewm/skel" usr/share/kokewm/skel
+    "$SYSTEM_STAGE/usr/share/kokewm/skills" usr/share/kokewm/skills
+    "$SYSTEM_STAGE/usr/lib/kokewm/agent-sdk" usr/lib/kokewm/agent-sdk
     "$SYSTEM_STAGE/usr/lib/kokewm/policy" usr/lib/kokewm/policy
   )
   local i special entry scanned=("$SYSTEM_LICENSES/bundle")

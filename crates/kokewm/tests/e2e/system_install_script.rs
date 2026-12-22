@@ -56,6 +56,17 @@ const SKEL: [(&str, &str, u32); 3] = [
     ("policy/Default.cs", "class Default {}\n", 0o644),
     ("bin/hook.sh", "#!/bin/sh\n", 0o755),
 ];
+/// The skill of the test's repository, as `data/skills`: a sample's build must stay out.
+const SKILLS: [(&str, &str, u32); 2] = [
+    (
+        "kokewm-computer-use/SKILL.md",
+        "---\nname: kokewm-computer-use\n---\n",
+        0o644,
+    ),
+    ("kokewm-computer-use/references/cli.md", "# CLI\n", 0o644),
+];
+/// What the package holds of the agent SDK.
+const AGENT_SDK_FILES: [&str; 2] = ["Koke.Agent.Sdk.dll", "Koke.Agent.Sdk.xml"];
 /// A build ID as a PKGBUILD gives it (`$pkgver-$pkgrel`).
 const ID: &str = "0.1.0.r1234.abcdef012345-1";
 /// The triple `build` compiles for: the notices bundle's (`cargo tree --target`).
@@ -223,6 +234,9 @@ impl Tree {
         for (file, text, mode) in SKEL {
             write(&root.join("data/skel").join(file), text, mode);
         }
+        for (file, text, mode) in SKILLS {
+            write(&root.join("data/skills").join(file), text, mode);
+        }
         let bin = artifacts.path("bin");
         let answers = one_of_each(&artifacts, &root, &bin);
         let tree = Self {
@@ -315,7 +329,17 @@ impl Tree {
                  |feeds=$feeds\" >>'{calls}'\n\
                  [[ -e '{fails}' ]] && exit 1\n\
                  [[ $1 == restore ]] && mkdir -p \"$NUGET_PACKAGES\" && cp -R '{nuget}/.' \"$NUGET_PACKAGES/\"\n\
-                 while (($#)); do [[ $1 == --output ]] && : >\"$2/Koke.Policy.Launcher.dll\"; shift; done\n\
+                 project=$2\n\
+                 while (($#)); do\n\
+                   if [[ $1 == --output ]]; then\n\
+                     if [[ $project == sdk/* ]]; then\n\
+                       touch \"$2/Koke.Agent.Sdk.\"{{dll,xml,pdb,deps.json}}\n\
+                     else\n\
+                       : >\"$2/Koke.Policy.Launcher.dll\"\n\
+                     fi\n\
+                   fi\n\
+                   shift\n\
+                 done\n\
                  exit 0\n",
                 calls = self.artifacts.path("dotnet-calls").display(),
                 fails = self.artifacts.path("dotnet-fails").display(),
@@ -565,15 +589,21 @@ fn the_build_compiles_the_session_profile_with_the_install_paths_offline() {
         "the build's triple is not the bundle's"
     );
     let calls = tree.dotnet_calls();
-    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    for (call, verb) in calls[..2].iter().zip(["restore", "publish"]) {
+        assert!(
+            call.starts_with(&format!("{verb} sdk/Koke.Agent.Sdk/Koke.Agent.Sdk.csproj ")),
+            "{call}"
+        );
+    }
     assert!(
-        calls[0].starts_with(&format!(
+        calls[2].starts_with(&format!(
             "restore {LAUNCHER_PROJECT} --source target/policy-host/empty-feed "
         )),
         "{calls:?}"
     );
     assert!(
-        calls[1].starts_with(&format!("publish {LAUNCHER_PROJECT} ")),
+        calls[3].starts_with(&format!("publish {LAUNCHER_PROJECT} ")),
         "{calls:?}"
     );
     for call in &calls {
@@ -885,7 +915,7 @@ fn fetch_restores_the_launchers_packages_into_the_cache_build_reads() {
 
     tree.build();
     let calls = tree.dotnet_calls();
-    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(calls.len(), 5, "{calls:?}");
     assert!(calls.iter().all(|c| c.contains(&places)), "{calls:?}");
 
     let cache = tree.artifacts.path("callers-nuget");
@@ -909,7 +939,7 @@ fn fetch_restores_the_launchers_packages_into_the_cache_build_reads() {
         cache.display(),
         home.display()
     );
-    assert_eq!(calls.len(), 3, "{calls:?}");
+    assert_eq!(calls.len(), 5, "{calls:?}");
     assert!(calls.iter().all(|c| c.contains(&callers)), "{calls:?}");
 }
 
@@ -943,6 +973,16 @@ fn package_layout(tree: &Tree, license: &str) -> (Vec<(String, u32)>, BTreeSet<S
         POLICY_FILES
             .iter()
             .map(|file| (format!("usr/lib/kokewm/policy/{file}"), 0o644)),
+    );
+    files.extend(
+        SKILLS
+            .iter()
+            .map(|(file, _, mode)| (format!("usr/share/kokewm/skills/{file}"), *mode)),
+    );
+    files.extend(
+        AGENT_SDK_FILES
+            .iter()
+            .map(|file| (format!("usr/lib/kokewm/agent-sdk/{file}"), 0o644)),
     );
     files.sort();
     let mut dirs = BTreeSet::new();
@@ -1019,6 +1059,12 @@ fn package_mismatches(tree: &Tree, dest: &Path, license: &str) -> Vec<String> {
         let path = format!("usr/share/kokewm/skel/{file}");
         if fs::read_to_string(dest.join(&path)).ok().as_deref() != Some(text) {
             wrong.push(format!("{path} is not the skel's"));
+        }
+    }
+    for (file, text, _) in SKILLS {
+        let path = format!("usr/share/kokewm/skills/{file}");
+        if fs::read_to_string(dest.join(&path)).ok().as_deref() != Some(text) {
+            wrong.push(format!("{path} is not the skill's"));
         }
     }
     let build = fs::read_to_string(dest.join("usr/lib/kokewm/policy/BUILD")).unwrap_or_default();
@@ -1250,6 +1296,16 @@ fn the_install_refuses_a_tree_that_is_not_built_or_not_of_its_build() {
             "policy",
             tree.system("stage/usr/lib/kokewm/policy"),
             "BUILD",
+        ),
+        (
+            "skills",
+            tree.system("stage/usr/share/kokewm/skills/kokewm-computer-use"),
+            "SKILL.md",
+        ),
+        (
+            "agent-sdk",
+            tree.system("stage/usr/lib/kokewm/agent-sdk"),
+            "Koke.Agent.Sdk.dll",
         ),
     ] {
         let link = dir.join("a-link");

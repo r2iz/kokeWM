@@ -7,6 +7,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use koke_color::{AdaptTarget, TargetGamut};
 use koke_geom::{
@@ -31,7 +32,7 @@ use super::effect::{BackdropEffect, EffectRenderer, PlaneEffect, Radii, RoundedA
 use super::image::ImageElement;
 use super::overview::overview_elements;
 use super::plane::{PlaneElement, ShapeElement};
-use super::scanout::ScanoutShapeElement;
+use super::scanout::{ScanoutElement, ScanoutShapeElement, ScanoutTexture};
 use super::scene::{
     CaptureContent, EffectNamespace, OutputElement, OverlayKey, ScanoutShape, SceneAnnotations,
     SceneBackdrop, SceneCover, SceneCursor, SceneCursorDecoration, SceneElements, SceneFade,
@@ -55,6 +56,15 @@ pub(crate) struct OverlayCache {
     policy_cursor: CursorIdentity,
     /// Which of the two cursors the last elements showed: the plain one, the policy's.
     cursors_shown: (bool, bool),
+    /// The textures of the panels the last elements showed.
+    panel_textures: Vec<PanelTexture>,
+}
+
+/// A panel's texture, and the renderer's (its `TextureId`, which the cache does not name).
+#[derive(Debug)]
+struct PanelTexture {
+    of: ScanoutTexture,
+    texture: Box<dyn Any>,
 }
 
 /// The element of one overlay: its identity, and what it was made from.
@@ -98,6 +108,7 @@ impl OverlayCache {
     pub(crate) fn forget_images(&mut self) {
         self.entries
             .retain(|_, entry| !matches!(entry.contents, Contents::Image { .. }));
+        self.panel_textures.clear();
     }
 
     /// Offers the cursor to the cursor plane from the next frame on, or stops (m5a-plan
@@ -178,6 +189,34 @@ impl OverlayCache {
         let found = (entry.id.clone(), entry.commit, texture);
         self.entries.insert(image.key, entry);
         Ok(found)
+    }
+
+    /// The renderer's texture of `wanted`: imported with `import` unless it is kept.
+    fn panel_texture<T: Clone + 'static, E>(
+        &mut self,
+        wanted: &ScanoutTexture,
+        import: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let kept = (self.panel_textures.iter())
+            .find(|kept| Arc::ptr_eq(kept.of.raster(), wanted.raster()))
+            .and_then(|kept| kept.texture.downcast_ref::<T>());
+        if let Some(texture) = kept {
+            return Ok(texture.clone());
+        }
+        let texture = import()?;
+        self.panel_textures.push(PanelTexture {
+            of: wanted.clone(),
+            texture: Box::new(texture.clone()),
+        });
+        Ok(texture)
+    }
+
+    /// Forgets the textures that none of `panels` shows.
+    fn retain_panel_textures(&mut self, panels: &[ScanoutShapeElement]) {
+        self.panel_textures.retain(|kept| {
+            (panels.iter().flat_map(ScanoutShapeElement::textures))
+                .any(|shown| Arc::ptr_eq(kept.of.raster(), shown.raster()))
+        });
     }
 
     /// The entry of `key`, made anew with `make` unless its contents are `same` kind.
@@ -270,13 +309,15 @@ where
     let mut elements = Vec::new();
     let mut unplaced = Vec::new();
     if let Some(indicator) = &scene.indicator {
-        elements.extend(indicator_element(indicator, out).map(OutputElement::Scanout));
+        elements.extend(
+            indicator_element(indicator, out)
+                .map(ScanoutElement::shapes)
+                .map(OutputElement::Scanout),
+        );
     }
     elements.extend(
-        scene
-            .scanout_panels
-            .iter()
-            .cloned()
+        panel_elements(r, &scene.scanout_panels, cache)
+            .into_iter()
             .map(OutputElement::Scanout),
     );
     elements.extend(
@@ -284,6 +325,7 @@ where
             .scanout_shapes
             .iter()
             .filter_map(|shape| scanout_shape_element(shape, out))
+            .map(ScanoutElement::shapes)
             .map(OutputElement::Scanout),
     );
     if let Some(post) = &scene.post {
@@ -672,6 +714,56 @@ fn post_marker(post: &ScenePost, out: &OutputFrame) -> SolidColorRenderElement {
         Color32F::TRANSPARENT,
         Kind::Unspecified,
     )
+}
+
+/// The elements of `panels` with their textures in `r`: all, or none if one that is not
+/// dispensable cannot be imported. A consent dialog without a text must not be answered, and
+/// its failure must not fail the output's frames: it is noted on the texture, for the app to
+/// see before it takes the frame for one that shows the panels
+/// ([`ScanoutShapeElement::upload_failed`]).
+fn panel_elements<R>(
+    r: &mut R,
+    panels: &[ScanoutShapeElement],
+    cache: &mut OverlayCache,
+) -> Vec<ScanoutElement<R::TextureId>>
+where
+    R: EffectRenderer + ImportMem,
+    R::TextureId: Clone + 'static,
+{
+    cache.retain_panel_textures(panels);
+    let mut import = |texture: &ScanoutTexture| {
+        let imported = cache.panel_texture(texture, || {
+            let raster = texture.raster();
+            let (w, h) = raster.size_px();
+            // DRM's ABGR8888 is little-endian: R, G, B, A in memory.
+            r.import_memory(
+                raster.pixels(),
+                Fourcc::Abgr8888,
+                (w as i32, h as i32).into(),
+                false,
+            )
+        });
+        // To be told once.
+        imported.map_err(|e| texture.note_failed().then_some(e))
+    };
+    let mut elements = Vec::with_capacity(panels.len());
+    for panel in panels {
+        match ScanoutElement::new(panel.clone(), &mut import) {
+            Ok(element) => elements.push(element),
+            Err(failed) if panel.is_dispensable() => {
+                if let Some(error) = failed {
+                    tracing::warn!(%error, "a text beside the panels cannot be uploaded: it is not shown");
+                }
+            }
+            Err(failed) => {
+                if let Some(error) = failed {
+                    tracing::warn!(%error, "a panel's text cannot be uploaded: no panel is shown");
+                }
+                return Vec::new();
+            }
+        }
+    }
+    elements
 }
 
 /// The capture indicator's badge on `out` (m6-plan 4.6): its circle over the output's

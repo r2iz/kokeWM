@@ -196,3 +196,25 @@ impl<R: Renderer> RenderElement<R> for PlaneElement {
         self.buffer.as_ref().map(UnderlyingStorage::Wayland)
     }
 }
+
+/// The raster of `text` in the bundled test fonts, white, at scale 1.
+///
+/// # Panics
+/// If it cannot be rasterized.
+pub(crate) fn text_raster(text: &str) -> Arc<koke_text::TextRaster> {
+    use koke_text::{
+        FontFamily, FontLibrary, Overflow, RasterPaint, RasterSpec, TextStyle, Typesetter,
+        TypesetterLimits,
+    };
+    let fonts = concat!(env!("CARGO_MANIFEST_DIR"), "/../koke-text/tests/fonts");
+    let fonts = FontLibrary::from_dirs([fonts.into()], "ja_JP.UTF-8");
+    let mut typesetter = Typesetter::load(&fonts, TypesetterLimits::default());
+    let style = TextStyle::new(FontFamily::SansSerif, 14.0, 400, Overflow::Ellipsis);
+    let shape = typesetter.shape(text, &style, f32::INFINITY);
+    let spec = RasterSpec {
+        scale: koke_geom::Scale120::ONE,
+        paint: RasterPaint::Color([255; 4]),
+        subpixel_x: 0,
+    };
+    Arc::new(typesetter.raster(shape.id, spec).expect("a raster"))
+}

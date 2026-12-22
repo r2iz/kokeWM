@@ -2,9 +2,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # The tree an installed kokeWM reads, staged in the repository (m3-plan K2, 3 の 38, 6.2,
 # 7.0): DIR/usr/share/kokewm, the data directory, with skel/ (data/skel: the defaults kokeWM
-# copies into a user's directories), and DIR/usr/lib/kokewm, the library directory, with
-# policy/ (the C# policy host Koke.Policy.Launcher, published as scripts/policy-host.sh
-# publishes, offline and framework-dependent, with the source tree's build ID in
+# copies into a user's directories) and skills/ (data/skills: what an agent reads to use
+# kokeWM, without its samples' builds), and DIR/usr/lib/kokewm, the library directory, with
+# agent-sdk/ (Koke.Agent.Sdk's assembly and its documentation) and policy/ (the C# policy
+# host Koke.Policy.Launcher, published as scripts/policy-host.sh publishes, offline and framework-dependent, with the source tree's build ID in
 # policy/BUILD). The e2e tests and the S7 session run kokewm with
 #   --data-dir DIR/usr/share/kokewm --lib-dir DIR/usr/lib/kokewm
 # Usage:
@@ -20,11 +21,13 @@ source "$(dirname "${BASH_SOURCE[0]}")/policy-host.sh"
 STAGE_DIR=target/stage
 STAGE_HOST_PROJECT=policy/Koke.Policy.Launcher/Koke.Policy.Launcher.csproj
 STAGE_HOST_DLL=Koke.Policy.Launcher.dll
+STAGE_SDK_PROJECT=sdk/Koke.Agent.Sdk/Koke.Agent.Sdk.csproj
+STAGE_SDK_OUT=target/agent-sdk-publish
 
 # Stages the tree into the directory $1 with the build ID $2, from the repository root. $1
 # must resolve (links and `..` followed) to a directory inside target/; anything else is
-# refused (exit 2) before anything is emptied. The skel is copied first, then the host
-# published (which writes its BUILD last).
+# refused (exit 2) before anything is emptied. The skel and the skills are copied first, then
+# the agent SDK and the host published (which writes its BUILD last).
 stage_tree() {
   local dir=$1 id=$2 target share lib
   [[ -n $dir && -n $id ]] || return 2
@@ -37,8 +40,23 @@ stage_tree() {
   lib=$dir/usr/lib/kokewm
   rm -rf -- "$dir" && mkdir -p -- "$share" "$lib" || return 1
   cp -R -- data/skel "$share/skel" || return 1
+  cp -R -- data/skills "$share/skills" || return 1
+  find "$share/skills" -type d \( -name bin -o -name obj \) -prune -exec rm -rf -- {} + ||
+    return 1
+  stage_agent_sdk "$lib/agent-sdk" "$id" || return 1
   POLICY_HOST_PROJECT=$STAGE_HOST_PROJECT POLICY_HOST_DLL=$STAGE_HOST_DLL \
     policy_host_publish "$lib/policy" "$id"
+}
+
+# Stages the agent SDK of the build $2 into the directory $1: the assembly a program
+# references and its documentation, not the rest of what dotnet publishes. It has no package
+# reference, so stage_restore has nothing to fetch for it.
+stage_agent_sdk() {
+  local dir=$1 id=$2
+  POLICY_HOST_PROJECT=$STAGE_SDK_PROJECT POLICY_HOST_DLL=Koke.Agent.Sdk.dll \
+    policy_host_publish "$STAGE_SDK_OUT" "$id" || return 1
+  mkdir -p -- "$dir" &&
+    cp -- "$STAGE_SDK_OUT"/Koke.Agent.Sdk.{dll,xml} "$dir/"
 }
 
 # Restores the packages of the host stage_tree publishes (Koke.Policy.Launcher's, whose lock

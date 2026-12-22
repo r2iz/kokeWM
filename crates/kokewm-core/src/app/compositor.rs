@@ -75,6 +75,7 @@ impl CompositorHandler for State {
         self.layer_committed(surface);
         self.activation_committed(surface);
         self.popup_committed(surface);
+        self.agent_view_committed(surface);
         self.input_popup_committed(surface);
         self.drag_icon_committed(surface);
         self.redraw_committed(surface);

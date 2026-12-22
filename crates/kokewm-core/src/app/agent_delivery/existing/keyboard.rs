@@ -38,18 +38,13 @@ struct Layout {
 
 impl Layout {
     fn current(state: &mut State) -> Result<Self, &'static str> {
-        let mut cached = state.agent_seats.keymap.take();
-        let layout = state.seat.keyboard.clone().with_xkb_state(state, |ctx| {
-            let xkb = ctx.xkb().lock().map_err(|_| "keyboard unavailable")?;
-            Ok::<_, &'static str>(Self {
-                source: cached
-                    .get_or_insert_with(|| xkb.keymap_as_string().into())
-                    .clone(),
-                group: xkb.active_layout().0,
-            })
-        })?;
-        state.agent_seats.keymap = cached;
-        Ok(layout)
+        let source = state.agent_user_keymap()?;
+        let keyboard = state.seat.keyboard.clone();
+        let group = keyboard.with_xkb_state(state, |ctx| {
+            ctx.xkb().lock().ok().map(|xkb| xkb.active_layout().0)
+        });
+        let group = group.ok_or("keyboard unavailable")?;
+        Ok(Self { source, group })
     }
 
     fn for_keys(&self, pressed: &[u32]) -> Result<xkb::State, &'static str> {
@@ -143,8 +138,11 @@ impl Keyboard {
         if text.chars().nth(MAX_TEXT_CHARS).is_some() {
             return Err("text too long");
         }
-        if self.held().is_some() || text.is_empty() || text.contains('\0') {
-            return Err("invalid text or keys held");
+        if self.held().is_some() {
+            return Err("keys held");
+        }
+        if text.is_empty() || text.contains('\0') {
+            return Err("invalid text");
         }
         let symbols: Vec<_> = text.chars().map(Keysym::from_char).collect();
         if symbols.iter().any(|s| s.raw() == 0) {

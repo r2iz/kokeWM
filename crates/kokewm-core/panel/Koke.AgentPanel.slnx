@@ -1,0 +1,6 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<Solution>
+  <Project Path="Koke.AgentPanel/Koke.AgentPanel.csproj" />
+  <Project Path="Koke.AgentPanel.Generator/Koke.AgentPanel.Generator.csproj" />
+  <Project Path="Koke.AgentPanel.Tests/Koke.AgentPanel.Tests.csproj" />
+</Solution>

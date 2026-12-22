@@ -58,6 +58,8 @@ impl State {
         let defaults = crate::app::effects::animations::transition_defaults(animations);
         let layer_fade = crate::app::effects::animations::layer_fade(animations);
         let startup = crate::app::effects::animations::startup(animations);
+        let animated = !animations.is_at_once();
+        self.agent_ui.set_animated(animated);
         self.transition_defaults = defaults;
         self.layer_fade = layer_fade;
         self.fx.set_startup(startup);
@@ -265,7 +267,7 @@ impl State {
     /// Whether output `id`'s latest frame drew something in motion that asks for its next
     /// frame: a window or a ghost (fx), the overview or the cube, a decoration (moving now: a
     /// backend watches what starts), a live cursor, a stale glass past the blur area that
-    /// waits to blur again (judgment-log 134).
+    /// waits to blur again (judgment-log 134), a button of the agent controls.
     pub(crate) fn output_animating(&self, id: OutputId) -> bool {
         self.output_animating_at(id, self.clock.now())
     }
@@ -279,6 +281,7 @@ impl State {
             || self.decorations_animating_at(id, target)
             || self.cursor_animating(id)
             || self.kept_glasses_need_frame(id)
+            || self.agent_ui_moves(id, target)
     }
 
     /// Output `id`'s frame for `target` begins (its scene is made): when it is told drawn

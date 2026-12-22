@@ -1,0 +1,15 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copy the directory to a writable place, then `dotnet run`. KokeAgentSdkDir (a property or an
+     environment variable) names another place of the SDK. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <KokeAgentSdkDir Condition="'$(KokeAgentSdkDir)' == ''">/usr/lib/kokewm/agent-sdk</KokeAgentSdkDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Koke.Agent.Sdk" HintPath="$(KokeAgentSdkDir)/Koke.Agent.Sdk.dll" />
+  </ItemGroup>
+</Project>

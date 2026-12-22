@@ -36,7 +36,13 @@ instead streams kokeWM's events as JSON lines, without a timeout, until it is in
 or kokeWM ends the stream.
 .B agent run
 uses a separate socket and keeps it open for the isolated command.
-No command tells the titles of windows.
+.B agent open
+leaves a process that keeps one, for the commands that take its handle.
+Only
+.B agent observe
+tells what a window shows; with
+.B \-\-json
+also the titles of the windows seen.
 .SH COMMANDS
 "#;
 
@@ -72,11 +78,23 @@ line with the
 of its last chunk.
 kokeWM may add fields and events; a reader ignores those it does not know.
 .SH AGENT CONTROL
-Start kokeWM with
-.B KOKEWM_AGENT_CONTROL=1
-to enable a dedicated socket at the IPC path with
+kokeWM lets agents connect to a dedicated socket, at the IPC path with
 .B .agent
-appended.
+appended, if its
+.I config.toml
+has
+.EX
+[agent]
+control = true
+.EE
+Without it there is no such socket.
+.B KOKEWM_AGENT_CONTROL
+in kokeWM's environment, if set to
+.B 1
+or
+.BR 0 ,
+decides instead.
+.PP
 .B kokectl agent run \-\- COMMAND
 requires
 .I /usr/bin/bwrap
@@ -95,12 +113,18 @@ print(json.dumps({"op":"status"}), flush=True)
 raise SystemExit(0 if json.loads(input())["ok"] else 1)'
 .EE
 .PP
+Add
+.B \-\-dotnet
+to share /usr/share/dotnet read\-only and give the sandbox a /proc of its own
+processes, which the .NET runtime needs.
+.PP
 The compositor identifies the connecting process (kokectl) by its PID.
 Other programs running as the same user can connect directly.
 A PID does not prove sandbox isolation.
 .PP
 .B kokectl agent list
-shows the peer numbers, process IDs and states of other connections.
+shows the peer numbers, process IDs and states of other connections, and their names.
+A name is what a program calls itself, and proves nothing.
 .B kokectl agent offer
 proposes control for an existing peer.
 An offer still requires physical approval.
@@ -111,14 +135,23 @@ kokectl agent offer 5 \-\-window 00000001.1
 kokectl agent offer 5 \-\-desktop \-\-seat separate
 .EE
 .PP
-Use
-.B \-\-seat existing
-to share the user's input seat or
+Input goes through the user's seat, as with
+.BR "\-\-seat existing" ,
+unless
 .B \-\-seat separate
-to use a separate seat.
-For both offers and JSON requests, kokeWM defaults to the existing seat
-for the desktop and a separate seat for a window.
-It never switches to the other seat automatically.
+asks for a pointer and keyboard apart from the user's, with which the user and the agent can
+work in the same application at once.
+JSON requests choose alike by their "seat".
+Some applications take no second seat.
+If that of a window takes none within half a second of the approval, or all such seats are in
+use, its input goes through the user's seat after all, without asking again: the prompt says
+beforehand that this may happen.
+If it cannot, the grant ends for the reason "seat_unsupported".
+Control of the desktop never changes its seat.
+Every application but those of X11 sees a separate seat, from the first approval that needs
+one until the session ends.
+Those that act on the newest seat only may stop taking the user's input, and GTK takes no seat
+added after an application has started.
 .PP
 Write one JSON request per line to stdout, flush, and read one reply from stdin.
 Keep each line within 16384 bytes including the newline.
@@ -158,6 +191,94 @@ relative to the window or global for the desktop, the operations are
 {"op":"text","epoch":1,"text":"hello"}
 {"op":"release","epoch":1}
 .EE
+Control does not include seeing.
+A request with "access" "screen" asks for that alone, and needs a physical approval of its own.
+Start a connection with
+{"op":"hello","version":2,"id":1}
+to use it, and give every request an "id" of its own; replies then have up to 65536 bytes.
+Besides the operations above, "observe", "image_read", "click", "scroll_at", "chord" and
+"wait" are available.
+"hello" takes an optional "name" of 1 to 24 characters, which kokeWM shows beside the
+number of the connection.
+"scroll" and "scroll_at" take "unit" "notch" to turn a mouse wheel by whole notches, 64 each
+way at most, instead of scrolling by logical pixels.
+Pixels arrive in steps of 15 or fewer, of which there are 64 at most: a longer way takes longer
+steps.
+Each grant of input tells its "seat", which is the one in use once it is active, and by
+"seat_fallback" whether that took the place of a separate one.
+The reply to "status" lists the connection's last grants and requests that ended, with their
+"reason", in "ended".
+.SS One command at a time
+.B kokectl agent open
+prints a handle, and leaves a process that holds the connection to kokeWM.
+Later commands act through it, one after another.
+kokeWM shows the PID of that process, not of the program that runs the commands.
+.EX
+h=$(kokectl agent open \-\-window 00000001.1 \-\-screen \-\-input \-\-name 'My agent')
+kokectl agent wait "$h" \-\-for active
+seen=$(kokectl agent observe "$h" \-o window.png)
+kokectl agent click "$h" 420 180 \-\-observation "$seen"
+kokectl agent type "$h" 'hello'
+kokectl agent wait "$h" \-\-for quiet
+kokectl agent close "$h"
+.EE
+The window needs two approvals here: first to see it, then to control it.
+If the first is denied, the second is not asked for.
+If input goes through the user's seat though a separate one was asked for,
+.B agent open
+or
+.B agent wait \-\-for active
+says so on the standard error, as soon as it is known.
+With
+.BR \-\-observation ,
+coordinates are pixels of that picture, and nothing is sent if what is at the point has
+moved or changed since; observe again then.
+Without it they are logical, as in JSON requests.
+Success means that the input was delivered, not that the application acted on it.
+How far an application scrolls for an amount is up to it, too.
+A command whose grant has ended says why:
+.BR denied ,
+.B unanswered
+(in time),
+.BR taken_back ,
+.BR returned ,
+.B expired
+(after 5 minutes),
+.B replaced
+(by a request the user allowed instead),
+.B prompt_outdated
+(what the user was asked had changed),
+.BR target_unavailable ,
+.BR seat_unavailable ,
+.B seat_unsupported
+or
+.BR display_unavailable .
+.B agent status
+lists the same for as long as another grant of the handle is left.
+The handle ends with its grants, 5 minutes after their approval at the latest.
+Its commands then fail with what ended them, for an hour at least.
+Nothing asks for them again: open a new one.
+Any program of the same user can use a handle; it is no proof of who runs a command.
+.SS Dedicated sessions
+.B kokectl agent session create
+starts a kokeWM that is not the user's desktop.
+Name it with
+.B \-\-session ID
+in
+.B agent open
+and
+.BR "agent run" ,
+which never connect to the desktop instead.
+In a headless one the program that made it owns the grants, so no physical approval is
+needed; in a nested one the user approves in its window.
+Its programs run in bubblewrap without the network, the GPU and the user's files.
+The session's kokeWM itself is an ordinary process of the user.
+.EX
+s=$(kokectl agent session create \-\-headless \-\-size 1280x800)
+kokectl agent session launch "$s" \-\- foot
+h=$(kokectl agent open \-\-session "$s" \-\-desktop \-\-screen \-\-input)
+kokectl agent session close "$s"
+.EE
 .SH ENVIRONMENT
 .TP
 .B KOKEWM_SOCKET
@@ -168,6 +289,8 @@ Without
 .BR KOKEWM_SOCKET ,
 kokectl finds kokeWM at
 .IR $XDG_RUNTIME_DIR/kokewm\-$WAYLAND_DISPLAY.sock .
+The sockets of handles are in
+.IR $XDG_RUNTIME_DIR/kokewm\-agents .
 .SH EXIT STATUS
 .TP
 .B 0
@@ -176,7 +299,9 @@ Done.
 .B 1
 kokeWM refused the request (or the subscription) and said why,
 or a window screenshot failed or could not be written.
-Also returned if the sandbox, relay or isolated command fails.
+Also returned if the sandbox, relay or isolated command fails, a handle is not open, or
+.B agent wait
+ended for another reason than the one waited for.
 .TP
 .B 2
 The arguments are no command.

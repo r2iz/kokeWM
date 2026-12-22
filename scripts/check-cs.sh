@@ -30,6 +30,12 @@
 #   7) the tree of an installed kokeWM (scripts/stage.sh, m3-plan K2): its published launcher
 #      serves a session, and the skel's IDE project builds against the staged SDK without
 #      leaving its build in the skel.
+#   8) the agent SDK (sdk/), on its own: its locked, offline restore, its build and its tests,
+#      and the samples of the skill in data/skills built against it, the REPL's too. Then
+#      programs of it, and kokectl, with kokeWM's end of the agent socket (kokewm-core's
+#      app::agent::tests::interop, ignored elsewhere).
+#   9) the agent consent panel's C# (crates/kokewm-core/panel): its tests, and the committed
+#      Rust data is what it generates (scripts/agent-panel.sh check).
 # No MSBuild node or compiler server outlives the run (or the memory cap).
 #   scripts/check-cs.sh
 set -euo pipefail
@@ -159,3 +165,37 @@ for property in BaseOutputPath BaseIntermediateOutputPath; do
     exit 1
   fi
 done
+
+# 8) The agent SDK, which shares nothing with the policy solution, and the skill's samples
+#    (copied, so that no build is left in data/skills). The REPL's sample is built as a
+#    program: its reference is the project's, and the rest is C# as it stands.
+agent_solution=sdk/Koke.Agent.slnx
+dotnet restore "$agent_solution" --source "$work/empty-feed" --configfile sdk/nuget.config \
+  --locked-mode --disable-build-servers
+dotnet build "$agent_solution" --no-restore --disable-build-servers -p:UseSharedCompilation=false
+dotnet test "$agent_solution" --no-build --no-restore --disable-build-servers
+samples="$work/agent-samples"
+rm -rf "$samples"
+cp -R data/skills/kokewm-computer-use/samples "$samples"
+mkdir "$samples/repl-session"
+cp "$samples/window-task/window-task.csproj" "$samples/repl-session/repl-session.csproj"
+grep -v '^#r ' "$samples/repl-session.csx" >"$samples/repl-session/Program.cs"
+sample_builds=()
+for sample in window-task desktop-task repl-session; do
+  dotnet build "$samples/$sample/$sample.csproj" --source "$work/empty-feed" \
+    --disable-build-servers -warnaserror -p:UseSharedCompilation=false \
+    -p:KokeAgentSdkDir="$PWD/sdk/Koke.Agent.Sdk/bin/Debug/net11.0" &
+  sample_builds+=($!)
+done
+for build in "${sample_builds[@]}"; do
+  wait "$build"
+done
+cargo build --offline -p kokectl
+cargo test --offline -p kokewm-core --lib -- --ignored --exact \
+  app::agent::tests::interop::the_sdk_uses_a_window_once_allowed \
+  app::agent::tests::interop::the_sdk_tells_its_name_its_seat_and_why_its_grant_ended \
+  app::agent::tests::interop::kokectl_uses_a_window_through_a_handle_once_allowed \
+  app::agent::tests::interop::kokectl_tells_its_name_its_seat_and_why_its_grant_ended
+
+# 9) The agent consent panel's generated Rust data.
+scripts/agent-panel.sh check
