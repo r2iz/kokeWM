@@ -148,6 +148,10 @@ use, its input goes through the user's seat after all, without asking again: the
 beforehand that this may happen.
 If it cannot, the grant ends for the reason "seat_unsupported".
 Control of the desktop never changes its seat.
+Every application sees a separate seat, from the first approval that needs one until the
+session ends.
+Those that act on the newest seat only may stop taking the user's input, and GTK takes no seat
+added after an application has started.
 .PP
 Write one JSON request per line to stdout, flush, and read one reply from stdin.
 Keep each line within 16384 bytes including the newline.
@@ -196,8 +200,10 @@ Besides the operations above, "observe", "image_read", "click", "scroll_at", "ch
 "wait" are available.
 "hello" takes an optional "name" of 1 to 24 characters, which kokeWM shows beside the
 number of the connection.
-"scroll" and "scroll_at" take "unit" "notch" to turn a mouse wheel by whole notches instead
-of scrolling by logical pixels.
+"scroll" and "scroll_at" take "unit" "notch" to turn a mouse wheel by whole notches, 64 each
+way at most, instead of scrolling by logical pixels.
+Pixels arrive in steps of 15 or fewer, of which there are 64 at most: a longer way takes longer
+steps.
 Each grant of input tells its "seat", which is the one in use once it is active, and by
 "seat_fallback" whether that took the place of a separate one.
 The reply to "status" lists the connection's last grants and requests that ended, with their
