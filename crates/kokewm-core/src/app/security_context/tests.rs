@@ -23,7 +23,8 @@ use crate::testkit::fixture::{Fixture, FixtureError};
 use crate::testkit::input_codes::{KEY_ESC, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_Q};
 
 /// The privileged globals (`ClientCaps`), and the security-context manager.
-const PRIVILEGED: [&str; 11] = [
+const PRIVILEGED: [&str; 12] = [
+    "zwlr_screencopy_manager_v1",
     "ext_image_copy_capture_manager_v1",
     "ext_output_image_capture_source_manager_v1",
     "ext_foreign_toplevel_image_capture_source_manager_v1",
@@ -111,6 +112,7 @@ fn a_sandboxed_client_sees_no_privileged_global() {
         assert!(client.global_version(interface).is_some(), "{interface}");
     }
     for interface in [
+        "zwlr_screencopy_manager_v1",
         "ext_image_copy_capture_manager_v1",
         "ext_foreign_toplevel_list_v1",
         "wp_security_context_manager_v1",

@@ -10,6 +10,8 @@ use crate::{input::OutputId, wm::WindowId};
 pub(super) const REQUEST_TTL: Duration = Duration::from_secs(30);
 pub(super) const LEASE_TTL: Duration = Duration::from_secs(300);
 pub(super) const SHOW_TTL: Duration = Duration::from_secs(5);
+/// How long an app has to take the devices of a seat it may not know yet.
+const SEAT_WAIT: Duration = Duration::from_millis(500);
 /// How long a prompt is on screen before Allow takes a click, so that a double-click already
 /// in progress cannot accept it.
 const ALLOW_GUARD: Duration = Duration::from_millis(500);
@@ -18,6 +20,7 @@ const REFUSAL_PAUSE: Duration = Duration::from_secs(3);
 const MAX_PER_ACCESS: usize = 8;
 /// The panel has to show a row for each on every output.
 const MAX_ACTIVE: usize = 16;
+const MAX_ENDED: usize = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -29,18 +32,14 @@ impl Scope {
     pub(super) fn overlaps(self, other: Self) -> bool {
         self == other || self == Self::Desktop || other == Self::Desktop
     }
-
-    pub(super) fn default_seat(self) -> SeatMode {
-        match self {
-            Self::Desktop => SeatMode::Existing,
-            Self::Window(_) => SeatMode::Separate,
-        }
-    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+/// Whose devices input comes from. A seat of the agents' own is seen by every client from then
+/// on, so it is made only when asked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum SeatMode {
+    #[default]
     Existing,
     Separate,
 }
@@ -83,6 +82,8 @@ pub(crate) struct Grant {
     pub(crate) label: String,
     pub(crate) scope: Scope,
     pub(crate) access: Access,
+    /// It was asked for with a separate seat and has the user's.
+    pub(crate) fallback: bool,
     pub(crate) epoch: u64,
     /// As in [`Bid`].
     pub(crate) sole: bool,
@@ -120,6 +121,83 @@ impl Grant {
     pub(crate) fn controls(&self) -> bool {
         self.access.kind() == AccessKind::Input
     }
+
+    /// Whether it falls back to the user's seat if its app does not take a separate one.
+    pub(super) fn may_fall_back(&self) -> bool {
+        self.access == Access::Input(SeatMode::Separate) && matches!(self.scope, Scope::Window(_))
+    }
+
+    fn set_access(&mut self, access: Access, pid: u32) {
+        let device = match access {
+            Access::Input(SeatMode::Existing) => "existing seat",
+            Access::Input(SeatMode::Separate) => "separate seat",
+            Access::Screen => "view screen",
+        };
+        self.access = access;
+        self.label = format!("Agent #{} · PID {pid} · {device}", self.peer);
+    }
+}
+
+/// Why a request or grant ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ending {
+    Denied,
+    TakenBack,
+    Returned,
+    Expired,
+    Unanswered,
+    /// Another grant for the same target was allowed.
+    Replaced,
+    /// The prompt no longer said what its approval would do.
+    PromptOutdated,
+    TargetUnavailable,
+    WindowClosed,
+    SeatUnavailable,
+    /// The app has the devices of no seat it could be given.
+    SeatUnsupported,
+    DisplayUnavailable,
+    Disconnected,
+    TurnedOff,
+}
+
+impl Ending {
+    /// The word its connection reads.
+    pub(super) fn reason(self) -> &'static str {
+        match self {
+            Self::Denied => "denied",
+            Self::TakenBack | Self::TurnedOff => "taken_back",
+            Self::Returned | Self::Disconnected => "returned",
+            Self::Expired => "expired",
+            Self::Unanswered => "unanswered",
+            Self::Replaced => "replaced",
+            Self::PromptOutdated => "prompt_outdated",
+            Self::TargetUnavailable | Self::WindowClosed => "target_unavailable",
+            Self::SeatUnavailable => "seat_unavailable",
+            Self::SeatUnsupported => "seat_unsupported",
+            Self::DisplayUnavailable => "display_unavailable",
+        }
+    }
+
+    /// What the panel tells the user once a grant ended so: `Words.Notice` in
+    /// panel/Koke.AgentPanel/Consent/Words.cs has each in Japanese.
+    fn notice(self) -> &'static str {
+        match self {
+            // The other four end requests, or a grant as another starts, and tell nothing.
+            Self::TakenBack
+            | Self::Denied
+            | Self::Unanswered
+            | Self::Replaced
+            | Self::PromptOutdated => "Control returned",
+            Self::Returned => "Agent returned control",
+            Self::Expired => "Access expired",
+            Self::TargetUnavailable => "Target unavailable",
+            Self::WindowClosed => "Window closed",
+            Self::SeatUnavailable | Self::SeatUnsupported => "Agent seat unavailable",
+            Self::DisplayUnavailable => "Display unavailable",
+            Self::Disconnected => "Agent disconnected",
+            Self::TurnedOff => "Agent control turned off",
+        }
+    }
 }
 
 /// The time left of a request or grant as the panel shows it, rounded up. It only changes in
@@ -153,15 +231,22 @@ impl Remaining {
 pub(super) struct Lease {
     pub(super) grant: Grant,
     pub(super) expires: MonoTime,
+    /// Until when it may take to be on screen and have its devices; `None` once it has.
     pub(super) awaiting: Option<MonoTime>,
+    /// Until when its app may take the devices of a separate seat.
+    pub(super) seat_until: MonoTime,
 }
 
 #[derive(Debug)]
 pub(super) struct Peer {
     pub(super) pid: u32,
+    /// Of version 2 only, and set before the first request.
+    pub(super) name: Option<super::AgentName>,
     pub(super) v2: bool,
     /// Counts the changes of this connection's own requests and grants.
     pub(super) revision: u64,
+    /// The last of them that ended, the oldest first.
+    pub(super) ended: VecDeque<(u64, Ending)>,
 }
 
 /// Who consents to a request.
@@ -211,8 +296,10 @@ impl Control {
             self.next_peer,
             Peer {
                 pid,
+                name: None,
                 v2: false,
                 revision: 0,
+                ended: VecDeque::new(),
             },
         );
         Some(self.next_peer)
@@ -232,6 +319,11 @@ impl Control {
 
     pub(super) fn has_grant(&self, peer: u64) -> bool {
         self.requested(peer).is_some() || self.active.values().any(|l| l.grant.peer == peer)
+    }
+
+    /// Whether anyone holds a grant or asked for one.
+    pub(super) fn holds_any(&self) -> bool {
+        !self.active.is_empty() || self.pending.is_some() || !self.queue.is_empty()
     }
 
     pub(super) fn authority(&self) -> Authority {
@@ -291,6 +383,33 @@ impl Control {
         }
     }
 
+    /// Tells the connection of `grant`, a request or grant that ended.
+    fn ended(&mut self, grant: &Grant, ending: Ending) {
+        self.touch(grant.peer);
+        if let Some(peer) = self.peers.get_mut(&grant.peer) {
+            if peer.ended.len() == MAX_ENDED {
+                peer.ended.pop_front();
+            }
+            peer.ended.push_back((grant.id, ending));
+        }
+    }
+
+    /// The request shown, or the grant not yet active, uses the user's seat instead of the
+    /// separate one it was asked for with. Its time goes on.
+    pub(super) fn fall_back(&mut self, id: u64) {
+        let pending = self.pending.iter_mut().map(|(grant, _)| grant);
+        let active = self.active.values_mut().map(|lease| &mut lease.grant);
+        let Some(grant) = pending.chain(active).find(|g| g.id == id) else {
+            return;
+        };
+        let peer = grant.peer;
+        let pid = self.peers.get(&peer).map_or(0, |p| p.pid);
+        grant.set_access(Access::Input(SeatMode::Existing), pid);
+        grant.fallback = true;
+        self.touch(peer);
+        self.changed();
+    }
+
     pub(super) fn request(
         &mut self,
         peer: u64,
@@ -310,20 +429,17 @@ impl Control {
         {
             return Err("cannot create grant");
         }
-        let device = match access {
-            Access::Input(SeatMode::Existing) => "existing seat",
-            Access::Input(SeatMode::Separate) => "separate seat",
-            Access::Screen => "view screen",
-        };
-        let grant = Grant {
+        let mut grant = Grant {
             id: self.next_grant + 1,
             peer,
-            label: format!("Agent #{peer} · PID {pid} · {device}"),
+            label: String::new(),
             scope,
             access,
+            fallback: false,
             epoch: u64::from_ne_bytes(bytes) >> 11,
             sole: !v2,
         };
+        grant.set_access(access, pid);
         let mut own = 0;
         let mut all = 0;
         for lease in self
@@ -375,7 +491,7 @@ impl Control {
             .filter_map(|(&id, l)| l.grant.ended_by(grant.bid()).then_some(id))
             .collect();
         for id in ended {
-            self.retire(id);
+            self.retire(id, Ending::Replaced);
         }
         self.touch(grant.peer);
         self.active.insert(
@@ -384,6 +500,7 @@ impl Control {
                 grant,
                 expires: deadline(now, LEASE_TTL),
                 awaiting: Some(deadline(now, SHOW_TTL)),
+                seat_until: deadline(now, SEAT_WAIT),
             },
         );
         self.changed();
@@ -391,27 +508,27 @@ impl Control {
 
     pub(super) fn refuse(&mut self, now: MonoTime) {
         self.quiet_until = Some(deadline(now, REFUSAL_PAUSE));
-        self.drop_pending();
+        self.drop_pending(Ending::Denied);
     }
 
-    fn drop_pending(&mut self) {
+    fn drop_pending(&mut self, ending: Ending) {
         if let Some((grant, _)) = self.pending.take() {
-            self.touch(grant.peer);
+            self.ended(&grant, ending);
             self.changed();
         }
     }
 
-    fn retire(&mut self, id: u64) -> Option<Grant> {
+    fn retire(&mut self, id: u64, ending: Ending) -> Option<Grant> {
         let grant = self.active.remove(&id)?.grant;
-        self.touch(grant.peer);
+        self.ended(&grant, ending);
         self.retired.push(grant.clone());
         Some(grant)
     }
 
     /// End one grant, or every grant and request.
-    pub(super) fn take(&mut self, only: Option<u64>, reason: &str, now: MonoTime) {
+    pub(super) fn take(&mut self, only: Option<u64>, ending: Ending, now: MonoTime) {
         if let Some(id) = only {
-            let Some(ended) = self.retire(id) else {
+            let Some(ended) = self.retire(id, ending) else {
                 return;
             };
             // The prompt named the old owner set. Unrelated prompts are only confirmed anew.
@@ -420,58 +537,65 @@ impl Control {
                 .as_ref()
                 .is_some_and(|(next, _)| ended.ended_by(next.bid()))
             {
-                self.drop_pending();
+                self.drop_pending(Ending::PromptOutdated);
             }
         } else {
             for id in self.active.keys().copied().collect::<Vec<_>>() {
-                self.retire(id);
+                self.retire(id, ending);
             }
-            self.drop_pending();
-            for (grant, _) in std::mem::take(&mut self.queue) {
-                self.touch(grant.peer);
-            }
+            let asked = match ending {
+                Ending::TakenBack => Ending::Denied,
+                other => other,
+            };
+            self.drop_requests(asked, |_| true);
         }
-        self.notice = Some((reason.to_owned(), deadline(now, Duration::from_secs(3))));
+        let until = deadline(now, Duration::from_secs(3));
+        self.notice = Some((ending.notice().to_owned(), until));
         self.changed();
     }
 
     /// Drop the requests, shown or queued, that `gone` selects.
-    pub(super) fn drop_requests(&mut self, gone: impl Fn(&Grant) -> bool) {
+    pub(super) fn drop_requests(&mut self, ending: Ending, gone: impl Fn(&Grant) -> bool) {
         if self.pending.as_ref().is_some_and(|(g, _)| gone(g)) {
-            self.drop_pending();
+            self.drop_pending(ending);
         }
         let queue = std::mem::take(&mut self.queue);
         let (ended, kept): (VecDeque<_>, _) = queue.into_iter().partition(|(g, _)| gone(g));
         self.queue = kept;
         for (grant, _) in ended {
-            self.touch(grant.peer);
+            self.ended(&grant, ending);
         }
     }
 
     /// End a request or grant of `peer`'s own; whether it had one of that number.
     pub(super) fn withdraw(&mut self, peer: u64, id: u64, now: MonoTime) -> bool {
         if self.requested(peer).is_some_and(|g| g.id == id) {
-            self.drop_requests(|g| g.id == id);
+            self.drop_requests(Ending::Returned, |g| g.id == id);
             return true;
         }
         let own = self.active.get(&id).is_some_and(|l| l.grant.peer == peer);
         if own {
-            self.take(Some(id), "Agent returned control", now);
+            self.take(Some(id), Ending::Returned, now);
         }
         own
     }
 
     /// End everything `gone` selects, one grant at a time.
-    pub(super) fn end_where(&mut self, reason: &str, now: MonoTime, gone: impl Fn(&Grant) -> bool) {
+    pub(super) fn end_where(
+        &mut self,
+        ending: Ending,
+        now: MonoTime,
+        gone: impl Fn(&Grant) -> bool,
+    ) {
         let ended: Vec<u64> = self
             .active
             .iter()
             .filter_map(|(&id, l)| gone(&l.grant).then_some(id))
             .collect();
         for id in ended {
-            self.take(Some(id), reason, now);
+            self.take(Some(id), ending, now);
         }
-        self.drop_requests(gone);
+        self.drop_requests(ending, gone);
     }
 
     pub(super) fn expire(&mut self, now: MonoTime) {
@@ -480,21 +604,25 @@ impl Control {
             .as_ref()
             .is_some_and(|(_, until)| now >= *until)
         {
-            self.drop_pending();
+            self.drop_pending(Ending::Unanswered);
         }
         while let Some((grant, _)) = self.queue.pop_front_if(|(_, until)| now >= *until) {
-            self.touch(grant.peer);
+            self.ended(&grant, Ending::Unanswered);
         }
         if self.notice.as_ref().is_some_and(|(_, until)| now >= *until) {
             self.notice = None;
             self.changed();
         }
-        while let Some(id) = self.active.iter().find_map(|(&id, l)| {
-            (now >= l.expires || l.awaiting.is_some_and(|until| now >= until)).then_some(id)
-        }) {
-            self.take(Some(id), "Access expired", now);
+        let out = |(&id, l): (&u64, &Lease)| (now >= l.expires).then_some(id);
+        while let Some(id) = self.active.iter().find_map(out) {
+            self.take(Some(id), Ending::Expired, now);
         }
         self.promote(now);
+    }
+
+    /// The one grant that was allowed but is not active yet: the next prompt waits for it.
+    pub(super) fn awaited(&self) -> Option<&Lease> {
+        self.active.values().find(|l| l.awaiting.is_some())
     }
 
     pub(super) fn activate(&mut self, outputs: impl IntoIterator<Item = OutputId>) {
@@ -502,7 +630,6 @@ impl Control {
         if outputs.peek().is_none() || !outputs.all(|id| self.visible(id)) {
             return;
         }
-        // The next prompt waits for the last approval, so at most one lease awaits.
         let shown = self.active.values_mut().find(|l| l.awaiting.is_some());
         if let Some(lease) = shown {
             lease.awaiting = None;

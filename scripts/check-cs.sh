@@ -31,7 +31,9 @@
 #      serves a session, and the skel's IDE project builds against the staged SDK without
 #      leaving its build in the skel.
 #   8) the agent SDK (sdk/), on its own: its locked, offline restore, its build and its tests,
-#      and the samples of the skill in data/skills built against it, the REPL's too.
+#      and the samples of the skill in data/skills built against it, the REPL's too. Then
+#      programs of it, and kokectl, with kokeWM's end of the agent socket (kokewm-core's
+#      app::agent::tests::interop, ignored elsewhere).
 #   9) the agent consent panel's C# (crates/kokewm-core/panel): its tests, and the committed
 #      Rust data is what it generates (scripts/agent-panel.sh check).
 # No MSBuild node or compiler server outlives the run (or the memory cap).
@@ -188,6 +190,12 @@ done
 for build in "${sample_builds[@]}"; do
   wait "$build"
 done
+cargo build --offline -p kokectl
+cargo test --offline -p kokewm-core --lib -- --ignored --exact \
+  app::agent::tests::interop::the_sdk_uses_a_window_once_allowed \
+  app::agent::tests::interop::the_sdk_tells_its_name_its_seat_and_why_its_grant_ended \
+  app::agent::tests::interop::kokectl_uses_a_window_through_a_handle_once_allowed \
+  app::agent::tests::interop::kokectl_tells_its_name_its_seat_and_why_its_grant_ended
 
 # 9) The agent consent panel's generated Rust data.
 scripts/agent-panel.sh check

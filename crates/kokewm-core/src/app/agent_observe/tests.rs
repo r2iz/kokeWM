@@ -420,6 +420,22 @@ fn the_desktops_image_is_every_output_and_maps_onto_the_desktop() {
 }
 
 #[test]
+fn a_window_turned_since_makes_the_desktops_points_stale() {
+    let mut rig = Rig::new(ONE);
+    let (_client, _, id) = rig.window((100.0, 300.0));
+    let viewer = rig.view(1, Scope::Desktop);
+    let seen = rig.observe(viewer).unwrap();
+    let corner = seen.windows[0].rect.origin();
+    let at = (corner.x() + 40.0, corner.y() + 20.0);
+    assert_eq!(rig.point(viewer, &seen, at), Ok(at));
+    rig.state().fx_mut().set_rotation(id, 0.1);
+    assert_eq!(
+        rig.point(viewer, &seen, at),
+        Err(ObserveError::StaleObservation)
+    );
+}
+
+#[test]
 fn a_window_or_panel_put_over_a_point_of_the_desktop_makes_it_stale() {
     let mut rig = Rig::new(ONE);
     let _low = rig.window((100.0, 300.0));

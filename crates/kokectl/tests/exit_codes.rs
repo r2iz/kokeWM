@@ -109,18 +109,29 @@ fn agent_list_and_offer_use_only_the_dedicated_socket() {
         (
             &["agent", "list"][..],
             json!({"op":"list"}),
-            r#"{"ok":true,"peers":[{"peer":5,"pid":42,"state":"idle","seat":null},{"peer":6,"pid":43,"state":"active","seat":"separate"}]}"#,
-            "PEER\tPID\tSTATE\n5\t42\tidle\n6\t43\tactive\n",
+            // The second tells a name no terminal may be given, the last none.
+            concat!(
+                r#"{"ok":true,"peers":[{"peer":5,"pid":42,"state":"idle","name":"日本語 Bob's"},"#,
+                r#"{"peer":6,"pid":43,"state":"active","name":"a\u001b[2J\n\t\u202eb"},"#,
+                r#"{"peer":7,"pid":44,"state":"idle","name":null},{"peer":8,"pid":45,"state":"idle"}]}"#
+            ),
+            concat!(
+                "PEER\tPID\tSTATE\tNAME\n",
+                "5\t42\tidle\t日本語 Bob's\n",
+                "6\t43\tactive\ta\\u{1b}[2J\\n\\t\\u{202e}b\n",
+                "7\t44\tidle\t-\n",
+                "8\t45\tidle\t-\n",
+            ),
         ),
         (
             &["agent", "offer", "5", "--window", "00000001.1"],
-            json!({"op":"offer","peer":5,"window":"00000001.1"}),
+            json!({"op":"offer","peer":5,"window":"00000001.1","seat":"existing"}),
             r#"{"ok":true}"#,
             "approval",
         ),
         (
             &["agent", "offer", "5", "--desktop"],
-            json!({"op":"offer","peer":5,"desktop":true}),
+            json!({"op":"offer","peer":5,"desktop":true,"seat":"existing"}),
             r#"{"ok":true}"#,
             "approval",
         ),
@@ -132,9 +143,9 @@ fn agent_list_and_offer_use_only_the_dedicated_socket() {
                 "--window",
                 "00000001.1",
                 "--seat",
-                "existing",
+                "separate",
             ],
-            json!({"op":"offer","peer":5,"window":"00000001.1","seat":"existing"}),
+            json!({"op":"offer","peer":5,"window":"00000001.1","seat":"separate"}),
             r#"{"ok":true}"#,
             "approval",
         ),
@@ -241,6 +252,7 @@ fn agent_run_never_uses_regular_ipc_or_runs_the_command_without_a_transport() {
     );
     assert_eq!(output.status.code(), Some(3), "{output:?}");
     assert!(stderr(&output).contains("k.sock.agent"));
+    assert!(stderr(&output).contains("[agent] control = true"));
     assert_eq!(ipc.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
 }
 

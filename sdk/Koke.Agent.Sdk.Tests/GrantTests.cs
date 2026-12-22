@@ -39,7 +39,7 @@ public sealed class GrantTests
     }
 
     [Fact]
-    public async Task TheDesktopAndTheDefaultSeatAreAskedForAsTheyAre()
+    public async Task TheDesktopIsAskedForAsSuch()
     {
         var (kokewm, agent) = await FakeKokewm.StartAsync();
         await using var _ = kokewm;
@@ -48,9 +48,113 @@ public sealed class GrantTests
         var request = await kokewm.ExpectAsync("request");
         Assert.True(request.GetProperty("desktop").GetBoolean());
         Assert.False(request.TryGetProperty("window", out JsonElement _));
-        Assert.False(request.TryGetProperty("seat", out JsonElement _));
         await kokewm.RefuseAsync(request, "busy");
         await Expect.FailureAsync(AgentErrorCode.Busy, requesting);
+    }
+
+    /// <summary>An older kokeWM takes control of a window without a seat as one of a separate seat.</summary>
+    [Fact]
+    public async Task ControlAlwaysNamesItsSeatAndSightNone()
+    {
+        var (kokewm, agent) = await FakeKokewm.StartAsync();
+        await using var _ = kokewm;
+        await using var __ = agent;
+        foreach (var (asking, seat) in new (Func<Task>, string?)[]
+        {
+            (() => agent.RequestInputAsync(Window), "existing"),
+            (() => agent.RequestInputAsync(AgentTarget.Desktop), "existing"),
+            (() => agent.RequestInputAsync(Window, SeatMode.Existing), "existing"),
+            (() => agent.RequestInputAsync(Window, SeatMode.Separate), "separate"),
+            (() => agent.RequestScreenAsync(Window), null),
+        })
+        {
+            var requesting = asking();
+            var request = await kokewm.ExpectAsync("request");
+            Assert.Equal(seat, request.TryGetProperty("seat", out var told) ? told.GetString() : null);
+            await kokewm.RefuseAsync(request, "busy");
+            await Expect.FailureAsync(AgentErrorCode.Busy, requesting);
+        }
+    }
+
+    [Theory]
+    [InlineData(""","seat":"separate","seat_fallback":false""", SeatMode.Separate, false)]
+    [InlineData(""","seat":"existing","seat_fallback":true""", SeatMode.Existing, true)]
+    [InlineData(""","seat":"existing" """, SeatMode.Existing, false)]
+    [InlineData("", null, false)]
+    public async Task ControlTellsTheSeatItGot(string told, SeatMode? seat, bool fallback)
+    {
+        var (kokewm, agent) = await FakeKokewm.StartAsync();
+        await using var _ = kokewm;
+        await using var __ = agent;
+        var requesting = agent.RequestInputAsync(Window, SeatMode.Separate);
+        var status = FakeKokewm.Status(9, FakeKokewm.Grant(13, "input", "active", 77, told));
+        await kokewm.ReplyAsync(await kokewm.ExpectAsync("request"), $"\"grant\":13,{status}");
+        var input = await requesting.WaitAsync(FakeKokewm.Patience);
+        Assert.Equal((seat, fallback), (input.Seat, input.SeatFallback));
+        var asking = agent.GetStatusAsync();
+        await kokewm.ReplyAsync(await kokewm.ExpectAsync("status"), status);
+        var info = Assert.Single((await asking.WaitAsync(FakeKokewm.Patience)).Grants);
+        Assert.Equal((seat, fallback), (info.Seat, info.SeatFallback));
+    }
+
+    [Fact]
+    public async Task ASeatThatFellBackAfterTheApprovalIsTheOneTold()
+    {
+        var (kokewm, agent) = await FakeKokewm.StartAsync();
+        await using var _ = kokewm;
+        await using var __ = agent;
+        var requesting = agent.RequestInputAsync(Window, SeatMode.Separate);
+        var asked = FakeKokewm.Grant(13, "input", "pending", more: ""","seat":"separate","seat_fallback":false""");
+        await kokewm.ReplyAsync(await kokewm.ExpectAsync("request"), $"\"grant\":13,{FakeKokewm.Status(4, asked)}");
+        await kokewm.ReplyAsync(await kokewm.ExpectAsync("wait"), "\"reason\":\"changed\",\"revision\":5");
+        var active = FakeKokewm.Grant(13, "input", "active", 77, ""","seat":"existing","seat_fallback":true""");
+        await kokewm.ReplyAsync(await kokewm.ExpectAsync("status"), FakeKokewm.Status(5, active));
+        var input = await requesting.WaitAsync(FakeKokewm.Patience);
+        Assert.Equal((SeatMode.Existing, true), (input.Seat, input.SeatFallback));
+    }
+
+    [Fact]
+    public async Task AStatusTellsWhyGrantsEnded()
+    {
+        var (kokewm, agent) = await FakeKokewm.StartAsync();
+        await using var _ = kokewm;
+        await using var __ = agent;
+        var asking = agent.GetStatusAsync();
+        await kokewm.ReplyAsync(await kokewm.ExpectAsync("status"), FakeKokewm.Ended(9, 12, "brand_new"));
+        Assert.Equal(
+            [new EndedGrant(3, GrantEndReason.Expired, "expired"), new EndedGrant(12, GrantEndReason.Unknown, "brand_new")],
+            (await asking).Ended);
+        asking = agent.GetStatusAsync();
+        await kokewm.ReplyAsync(await kokewm.ExpectAsync("status"), FakeKokewm.Status(9));
+        Assert.Empty((await asking).Ended);
+    }
+
+    [Theory]
+    [InlineData("denied", GrantEndReason.Denied)]
+    [InlineData("taken_back", GrantEndReason.TakenBack)]
+    [InlineData("returned", GrantEndReason.Returned)]
+    [InlineData("expired", GrantEndReason.Expired)]
+    [InlineData("unanswered", GrantEndReason.Unanswered)]
+    [InlineData("replaced", GrantEndReason.Replaced)]
+    [InlineData("prompt_outdated", GrantEndReason.PromptOutdated)]
+    [InlineData("target_unavailable", GrantEndReason.TargetUnavailable)]
+    [InlineData("seat_unavailable", GrantEndReason.SeatUnavailable)]
+    [InlineData("seat_unsupported", GrantEndReason.SeatUnsupported)]
+    [InlineData("display_unavailable", GrantEndReason.DisplayUnavailable)]
+    [InlineData("brand_new", GrantEndReason.Unknown)]
+    public async Task ARequestThatEndsTellsWhy(string told, GrantEndReason expected)
+    {
+        var (kokewm, agent) = await FakeKokewm.StartAsync();
+        await using var _ = kokewm;
+        await using var __ = agent;
+        var requesting = agent.RequestInputAsync(Window);
+        var request = await kokewm.ExpectAsync("request");
+        await kokewm.ReplyAsync(request, $"\"grant\":12,{FakeKokewm.Status(4, FakeKokewm.Grant(12, "input", "pending"))}");
+        await kokewm.ReplyAsync(await kokewm.ExpectAsync("wait"), "\"reason\":\"changed\",\"revision\":5");
+        await kokewm.ReplyAsync(await kokewm.ExpectAsync("status"), FakeKokewm.Ended(5, 12, told));
+        var e = await Expect.FailureAsync(AgentErrorCode.RequestEnded, requesting);
+        Assert.Equal(expected, e.EndReason);
+        Assert.Contains(told, e.Message);
     }
 
     [Fact]
@@ -64,7 +168,7 @@ public sealed class GrantTests
         await kokewm.ReplyAsync(request, $"\"grant\":12,{FakeKokewm.Status(4, FakeKokewm.Grant(12, "screen", "pending"))}");
         await kokewm.ReplyAsync(await kokewm.ExpectAsync("wait"), "\"reason\":\"changed\",\"revision\":5");
         await kokewm.ReplyAsync(await kokewm.ExpectAsync("status"), FakeKokewm.Status(5));
-        await Expect.FailureAsync(AgentErrorCode.RequestEnded, requesting);
+        Assert.Null((await Expect.FailureAsync(AgentErrorCode.RequestEnded, requesting)).EndReason);
         await agent.DisposeAsync();
         Assert.Null(await kokewm.ReadAsync());
     }
@@ -118,7 +222,8 @@ public sealed class GrantTests
         await kokewm.RefuseAsync(release, "inactive_grant");
         await disposing.WaitAsync(FakeKokewm.Patience);
         await input.DisposeAsync();
-        await Expect.FailureAsync(AgentErrorCode.InactiveGrant, input.TypeAsync("x"));
+        var e = await Expect.FailureAsync(AgentErrorCode.InactiveGrant, input.TypeAsync("x"));
+        Assert.Equal(GrantEndReason.Returned, e.EndReason);
         await agent.DisposeAsync();
         Assert.Null(await kokewm.ReadAsync());
     }

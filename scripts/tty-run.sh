@@ -1099,7 +1099,7 @@ spec_s8() {
       limit=900
       programs+=(mpv)
       args=(--run "$typing" --run "$notes" --run "$ssd" --run "$ssd" --run 'GTK_A11Y=none gtk4-demo' --run "$pattern")
-      what="the effects of tier 2: the cube (Alt+Ctrl and the left button, drag; the wheel moves it back), the switcher (Alt+Tab, Alt+Shift+Tab, while Alt is held), and wrot (Ctrl+Super and the right button turn a window; Ctrl+Super+R puts every window straight). Judge each, and note whether you need it to switch. End with Mod+Shift+E pressed twice within 2 s" ;;
+      what="the effects of tier 2: the cube (Alt+Ctrl and the left button, drag; the wheel moves it back), the switcher (Alt+Tab, Alt+Shift+Tab, while Alt is held), and wrot (Ctrl+Super and the right button turn a window; Ctrl+Super+R resets only the focused window). Judge each, and note whether you need it to switch. End with Mod+Shift+E pressed twice within 2 s" ;;
     s8-load)
       limit=600 load_ab=true
       files+=(load.sh:load_script)

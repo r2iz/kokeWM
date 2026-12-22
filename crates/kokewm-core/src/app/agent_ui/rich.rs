@@ -29,6 +29,7 @@ use super::words::Language;
 use super::{Area, Location, View};
 use crate::app::agent::{Decision, Grant, Scope};
 use crate::elements::scanout::ScanoutItem;
+use crate::wm::WindowId;
 
 /// Between the cards and the output's edge.
 const MARGIN: f64 = 16.;
@@ -38,6 +39,7 @@ const CORNER: f64 = 44.;
 /// One tree placed on an output.
 #[derive(Debug)]
 struct Surface {
+    badge: Option<WindowId>,
     origin: Location,
     /// Where it takes the pointer.
     cards: Vec<Area>,
@@ -94,28 +96,38 @@ impl Rich {
             narrow: false,
             accents: panel.accents,
         };
-        // A badge comes and goes with the windows over it: its texts stay in the set.
+        // A badge comes and goes with the windows over it, and has less room on a small one: all
+        // its texts stay in the set.
         for grant in view.panel.active.iter().filter(|g| g.controls()) {
-            refused(badge_form(panel, facts, grant, &mut lines))?;
+            for size in badge_sizes(panel, view, grant) {
+                refused(badge_form(panel, facts, grant, size, &mut lines))?;
+            }
         }
         let main = main(panel, facts, area, &mut lines)?;
         let mut surfaces = vec![main];
-        let (width, height) = (f64::from(panel.badge_width), f64::from(panel.badge_height));
+        let height = f64::from(panel.badge_height);
         for spot in &marks.spots {
             let window = spot.window;
-            if window.width() < width + 16. || window.height() < height + 16. {
-                continue;
-            }
-            let (x, y) = (window.left() + 8., window.top() + 8.);
-            let place = Area::from_edges(x, y, x + width, y + height).ok()?;
-            let covered = (spot.above.iter())
-                .chain(surfaces.iter().flat_map(|s| &s.cards))
-                .any(|r| r.intersects(&place));
             let grant = view.panel.active.iter().find(|g| g.id == spot.grant)?;
-            if !covered {
-                let (form, root) = refused(badge_form(panel, facts, grant, &mut lines))?;
-                let badge = Surface::new(form, root, place)?;
+            let place = badge_sizes(panel, view, grant)
+                .into_iter()
+                .find_map(|size| {
+                    let width = size.width;
+                    if window.width() < width + 16. || window.height() < height + 16. {
+                        return None;
+                    }
+                    let (x, y) = (window.left() + 8., window.top() + 8.);
+                    let place = Area::from_edges(x, y, x + width, y + height).ok()?;
+                    let covered = (spot.above.iter())
+                        .chain(surfaces.iter().flat_map(|s| &s.cards))
+                        .any(|r| r.intersects(&place));
+                    (!covered).then_some((size, place))
+                });
+            if let Some((size, place)) = place {
+                let (form, root) = refused(badge_form(panel, facts, grant, size, &mut lines))?;
+                let mut badge = Surface::new(form, root, place)?;
                 refused(check::badge(&badge, grant.id))?;
+                badge.badge = Some(spot.id);
                 surfaces.push(badge);
             }
         }
@@ -167,9 +179,26 @@ impl Rich {
             .any(|card| card.contains_point(at))
     }
 
+    fn surface_at(&self, at: Location) -> Option<&Surface> {
+        self.surfaces
+            .iter()
+            .find(|s| s.cards.iter().any(|card| card.contains_point(at)))
+    }
+
+    pub(super) fn badge_at(&self, at: Location) -> Option<WindowId> {
+        let surface = self.surface_at(at)?;
+        if surface
+            .decisions
+            .values()
+            .any(|(_, rect)| rect.contains_point(at))
+        {
+            return None;
+        }
+        surface.badge
+    }
+
     pub(super) fn decision(&self, at: Location) -> Option<Decision> {
-        let surface =
-            (self.surfaces.iter()).find(|s| s.cards.iter().any(|card| card.contains_point(at)))?;
+        let surface = self.surface_at(at)?;
         let at = UiPoint::new(at.x() - surface.origin.x(), at.y() - surface.origin.y());
         match surface.hits.at(at)? {
             Hit::Decoration {
@@ -238,6 +267,7 @@ impl Surface {
             .map(|(&id, button)| Some((id, (button.key.decision, area(id)?))))
             .collect::<Option<_>>()?;
         Some(Self {
+            badge: None,
             origin,
             cards,
             hits: built.hits,
@@ -329,19 +359,46 @@ fn main(
     Some(surface)
 }
 
+#[derive(Debug, Clone, Copy)]
+struct BadgeSize {
+    width: f64,
+    /// It is less than the badge would take.
+    narrow: bool,
+}
+
+/// The sizes the badge of `grant` can have, the preferred first.
+fn badge_sizes(panel: &PanelDefinition, view: &View, grant: &Grant) -> Vec<BadgeSize> {
+    let named = (view.panel.agents.get(&grant.peer)).is_some_and(|agent| agent.name.is_some());
+    let size = |width: f32, narrow| BadgeSize {
+        width: width.into(),
+        narrow,
+    };
+    if named {
+        let full = size(panel.named_badge_width, false);
+        vec![full, size(panel.badge_width, true)]
+    } else {
+        vec![size(panel.badge_width, false)]
+    }
+}
+
 /// The way back on the controlled window itself.
 fn badge_form<'a>(
     panel: &PanelDefinition,
     facts: Facts<'a>,
     grant: &'a Grant,
+    size: BadgeSize,
     lines: &'a mut Lines,
 ) -> Result<(Form<'a>, Node), &'static str> {
+    let facts = Facts {
+        narrow: size.narrow,
+        ..facts
+    };
     let key = match grant.scope {
         Scope::Window(id) => SurfaceKey::Badge(id),
         // It has none, but its texts are in the set all the same.
         Scope::Desktop => SurfaceKey::Main,
     };
-    let mut form = Form::new(lines, facts, key, panel.badge_width.into());
+    let mut form = Form::new(lines, facts, key, size.width);
     let mut cards = Vec::new();
     form.expand(&panel.badge, &facts.badge(grant), &mut cards)?;
     let root = form.column(0., Align::Stretch, cards);

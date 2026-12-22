@@ -37,7 +37,7 @@ use layout::Layout;
 use motion::{ButtonMotions, ButtonPaints};
 use rich::Rich;
 use ring::Rings;
-use typography::{SetLine, TextSet, Typeset, Typography};
+use typography::{Reader, SetLine, TextSet, Typeset, Typography};
 use words::Language;
 
 /// How many frames may keep an earlier panel while the texts of the next are made.
@@ -121,6 +121,23 @@ enum Face {
 }
 
 impl Controls {
+    fn badge_at(&self, at: Location) -> Option<WindowId> {
+        if self.decision(at).is_some() {
+            return None;
+        }
+        match &self.face {
+            Face::Nothing => None,
+            Face::Bitmap(layout) => {
+                layout
+                    .cards
+                    .iter()
+                    .find(|c| c.rect.contains_point(at))?
+                    .badge
+            }
+            Face::Rich(rich) => rich.badge_at(at),
+        }
+    }
+
     fn contains(&self, at: Location) -> bool {
         match &self.face {
             Face::Nothing => false,
@@ -414,12 +431,18 @@ impl AgentUi {
         self.frames.retain(|&id, _| live(id));
         self.held.retain(|&id, _| live(id));
         self.motions.retain(|&id, _| live(id));
-        self.typography.retain(live);
+        self.typography.retain(|reader| live(reader.output()));
     }
 
     /// A panel with a text missing must not come back in the same way.
     fn note_failures(&mut self) {
         self.plain |= self.outputs.values().any(Prepared::upload_failed);
+    }
+
+    /// Whether the last frame of `id` has a pointer painted for a name that could not be
+    /// uploaded: near an edge the number then has a gap to the arrowhead. The next has not.
+    pub(super) fn pointer_lacks_name(&self, id: OutputId) -> bool {
+        (self.markers.iter()).any(|(&(output, _), marker)| output == id && marker.lacks_name())
     }
 
     /// Whether the user wants anything to animate.
@@ -508,7 +531,7 @@ impl AgentUi {
             .filter(|p| p.view == view && !p.interim)
             .and_then(|p| p.texts.as_ref());
         if let Some(texts) = known
-            && let Typeset::Fonts(lines) = self.typography.typeset(id, &texts.set)
+            && let Typeset::Fonts(lines) = self.typography.typeset(Reader::Controls(id), &texts.set)
             && lines.len() == texts.lines.len()
             && lines
                 .iter()
@@ -532,7 +555,7 @@ impl AgentUi {
             Rich::new(&view, language)
         };
         let typeset = rich.map(|rich| {
-            let typeset = self.typography.typeset(id, rich.set());
+            let typeset = self.typography.typeset(Reader::Controls(id), rich.set());
             (rich, typeset)
         });
         let ready = matches!(typeset, Some((_, Typeset::Fonts(_))));
@@ -759,6 +782,14 @@ impl State {
                     .outputs
                     .values()
                     .any(|p| p.layout.contains(at)))
+    }
+
+    pub(super) fn agent_badge_at(&self, at: Location) -> Option<WindowId> {
+        let (output, controls) = self.agent_controls_at(at)?;
+        if controls.revision != self.agent_revision() || !self.agent_visible(output) {
+            return None;
+        }
+        controls.badge_at(at)
     }
 
     /// The control at `at` of the frame on screen, with the revision that frame shows. An

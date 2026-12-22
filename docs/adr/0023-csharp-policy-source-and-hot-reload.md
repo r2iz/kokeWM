@@ -147,6 +147,12 @@ Tier 2 以降では `ResetDeclarations` で宣言をリセットし、グルー�
 
 ### 12. 設定とエラーの通知
 
+セッション起動時に [`app::policy_host`](../../crates/kokewm-core/src/app/policy_host.rs) が `[policy]` の `source` を決める。省略時はインストール版または `host` 指定時に `"policy"`、それ以外は `"none"` になる。`path` はこの選択に影響しない。
+
+`source = "policy"` で設定・状態・キャッシュのディレクトリが揃う場合に限り、`path` を `KOKE_POLICY_SOURCE` に使う。`--config-dir` を指定した場合は `--state-dir` と `--cache-dir` も必要になる。絶対パスはそのまま、相対パスは設定ディレクトリを基準に解決する。空文字列、空白のみの文字列、NUL を含む文字列は設定エラーとする。前後の空白は保持し、`~` や環境変数は展開しない。
+
+`path` 省略時だけ設定ディレクトリの `policy/` に既定のソースを初回コピーする。`path = "policy"` と明記した場合もコピーしない。状態とキャッシュはソースの場所にかかわらず共通で、変更前の `last-good` も復元対象になる。ホストの再起動にはセッション起動時の環境を再利用するため、[読み込み先の変更](../daily-use.md#ポリシーのソースディレクトリ)は次のセッションから反映される。
+
 パスは kokeWM から受け取る。`KOKE_POLICY_SOURCE` `KOKE_POLICY_STATE` `KOKE_POLICY_CACHE` がすべて絶対パスで、状態とキャッシュのディレクトリが利用できる場合にソースをビルドする。それ以外は理由を 1 回ログに出して組み込みで動作する。`KOKE_POLICY_WATCH=0` は起動時のみビルドする。`data/skel/policy/Policy.csproj` は IDE 用であり、ホストは読み込まない。
 
 `KOKE_POLICY_STATUS` に絶対パスを指定すると、組み込みでも `host` `pid` `source` `generation` `policy` `on_trial` `problem` を JSON で出力する。`problem` は null または `{ policy, what, details[] }`。新しい試用開始時に消し、復帰時は理由を残す。非公開ディレクトリに一時ファイルを作成して rename し、書き込めなければ 1 回だけログに出して以降の更新を止める。

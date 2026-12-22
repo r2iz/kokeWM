@@ -4,6 +4,7 @@
 use super::template::PANEL;
 use super::{Area, Decision, Location, Scope, View};
 use crate::app::agent::Grant;
+use crate::wm::WindowId;
 use smithay::backend::renderer::Color32F as Color;
 
 const GOLD: Color = Color::new(1., 0.64, 0.09, 1.);
@@ -30,6 +31,7 @@ pub(super) struct Marks {
 
 #[derive(Debug)]
 pub(super) struct Spot {
+    pub(super) id: WindowId,
     pub(super) grant: u64,
     peer: u64,
     /// The window's part on the output.
@@ -57,6 +59,7 @@ impl Marks {
                 marks.edges.extend(visible_edges(window, &above));
             }
             marks.spots.push(Spot {
+                id,
                 grant: grant.id,
                 peer: grant.peer,
                 window,
@@ -69,6 +72,7 @@ impl Marks {
 
 #[derive(Debug)]
 pub(super) struct Card {
+    pub(super) badge: Option<WindowId>,
     pub(super) rect: Area,
     pub(super) accent: Color,
     pub(super) labels: Vec<Label>,
@@ -282,6 +286,7 @@ impl Layout {
                 continue;
             }
             let mut title = Card::new(banner, 1., TEAL);
+            title.badge = Some(spot.id);
             title.label(38., 11., 154., format!("Agent #{}", spot.peer), WHITE);
             title.button(194., 2., 112., "Take back", Decision::Take(spot.grant));
             layout.cards.push(title);
@@ -328,6 +333,7 @@ fn visible_edges(window: Area, above: &[Area]) -> Vec<Area> {
 impl Card {
     fn new(rect: Area, scale: f64, accent: Color) -> Self {
         Self {
+            badge: None,
             rect,
             scale,
             accent,

@@ -20,6 +20,7 @@ internal static class Words
     public static readonly Say WindowIsTaken = Say("許可中は、あなたはこのウィンドウを操作できません", "You cannot use this window meanwhile.");
     public static readonly Say AppsAreTaken = Say("許可中は、あなたはアプリを操作できません", "You cannot use your apps meanwhile.");
     public static readonly Say OwnSeat = Say("エージェント専用のポインターとキーボードを使います", "It uses a pointer and keyboard of its own.");
+    public static readonly Say OrYourSeat = Say("アプリが対応していない場合は、あなた自身の入力と同じように届きます", "If an app cannot use them, its input looks like your own.");
     public static readonly Say YourSeat = Say("アプリには、あなた自身の入力と同じように届きます", "To apps, its input looks like your own.");
     public static readonly Say ImagesOfWindow = Say("このウィンドウの表示内容を画像で取得できます", "It can take images of this window.");
     public static readonly Say ImagesOfDisplays = Say("すべてのディスプレイの表示内容を画像で取得できます", "It can take images of all displays.");
@@ -54,6 +55,13 @@ internal static class Words
     public static readonly Say SomeOfBoth = Say("操作中 {Controls} 件 · 閲覧中 {Views} 件", "{Controls} controlled, {Views} viewed");
     public static readonly Say InControl = Say("操作中 · Agent #{Peer}", "Agent #{Peer} in control");
 
+    public static readonly Say Number = Say("#{Peer}", "#{Peer}");
+    public static readonly Say Pid = Say("PID {Pid}", "PID {Pid}");
+    /// <summary>Of an agent without a name. Not one text, so that the built-in font has its hyphen.</summary>
+    public static readonly Say NumberAndPid = new Say.Join(Say("Agent #{Peer}", "Agent #{Peer}"), Pid);
+    /// <summary>Beside the name.</summary>
+    public static readonly Say InControlNow = Say("操作中", "in control");
+
     /// <summary>The notices are the protocol's English reasons.</summary>
     public static readonly Say Notice = new Say.Known(Data.Notice,
     [
@@ -65,6 +73,7 @@ internal static class Words
         new("Display unavailable", "ディスプレイを使用できません"),
         new("Target unavailable", "対象を使用できません"),
         new("Agent seat unavailable", "エージェントの入力を準備できません"),
+        new("Agent control turned off", "エージェントの操作を無効にしました"),
     ]);
 
     private static Say Say(string ja, string en) => new Say.Words(ja, en);

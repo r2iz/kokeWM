@@ -2588,7 +2588,7 @@ fn drawn_elements(
         Some(m) => ui_elements::<RecordingRenderer>(
             pieces,
             Some(UiUnder {
-                map: &m.map,
+                map: &m.map.homography(),
                 alpha: m.alpha,
                 effects: rig_effects(),
             }),

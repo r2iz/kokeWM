@@ -103,6 +103,7 @@ fn grant(peer: u64, scope: Scope) -> Grant {
         peer,
         scope,
         access: Access::Input(crate::app::agent::SeatMode::Separate),
+        fallback: false,
         epoch: 1,
         sole: false,
         label: format!("Agent #{peer} · PID 142"),
@@ -599,6 +600,23 @@ mod in_fonts {
     }
 
     #[test]
+    fn agent_move_uses_only_the_badge_body_in_both_fonts() {
+        let mut ui = ui();
+        let mut v = asked();
+        let id = WindowId::from_parts(7, 3);
+        v.windows.get_mut(&id).unwrap().1 = Some(Rect::from_edges(10., 500., 620., 830.).unwrap());
+        let fallback = Prepared::bitmap(v.clone()).unwrap();
+        until(&mut ui, &v, Prepared::is_rich);
+        for panel in [&fallback, &ui.outputs[&ID]] {
+            let controls = &panel.layout;
+            assert_eq!(controls.badge_at(Location::new(50., 524.)), Some(id));
+            for (_, button) in controls.buttons() {
+                assert_eq!(controls.badge_at(button.origin()), None);
+            }
+        }
+    }
+
+    #[test]
     fn a_panel_starts_in_the_built_in_font_and_is_upgraded_when_nothing_is_pressed() {
         let mut ui = ui();
         let mut v = asked();
@@ -789,6 +807,103 @@ mod in_fonts {
         }
     }
 
+    #[test]
+    fn a_pointers_name_comes_when_it_is_ready_and_a_failed_upload_of_it_costs_nothing_else() {
+        use crate::app::redraw::{DamageCause, DamageCauses};
+        use crate::elements::overlay::{OverlayCache, output_elements};
+        use crate::elements::scene::SceneSnapshot;
+        use crate::testkit::fixture::Fixture;
+        use crate::testkit::recording::RecordingRenderer;
+        use serde_json::{Value, json};
+
+        fn tell(s: &mut State, peer: u64, mut command: Value) {
+            command["id"] = 1.into();
+            let reply = s.agent_command(peer, command).expect("a reply at once");
+            assert_eq!(reply["ok"], true, "{reply}");
+        }
+
+        let mut f = Fixture::new().unwrap();
+        let mut client = f.connect().unwrap();
+        f.map_toplevel(&mut client).unwrap();
+        let id = f.output_id();
+        let s = f.state_mut();
+        s.agent_ui.language = Some(Language::English);
+        let peer = s.agent_connect(142).unwrap();
+        tell(s, peer, json!({"op":"hello","version":2,"name":"Claude"}));
+        s.agent_propose(peer, Scope::Desktop).unwrap();
+        s.agent_panels(id);
+        s.agent_submitted(id, FrameId(1));
+        s.agent_shown(id, FrameId(1));
+        s.agent_decide(s.agent_revision(), Decision::Allow);
+        soon(|| {
+            s.agent_ui.typography.poll();
+            s.scene_for(id);
+            s.agent_ui.outputs[&id].is_rich()
+        });
+        s.agent_submitted(id, FrameId(2));
+        s.agent_shown(id, FrameId(2));
+        let panels = s.scene_for(id).scanout_panels.len();
+        let epoch = s.agent_panel().active[0].epoch;
+        let window = s.windows.world().stack[0];
+        let window = s.windows.rect(window).unwrap();
+        let point = |dx: f64| {
+            let (x, y) = (window.left() + 10. + dx, window.top() + 10.);
+            json!({"op":"move","epoch":epoch,"x":x,"y":y})
+        };
+
+        tell(s, peer, point(0.));
+        let number = s.scene_for(id);
+        assert_eq!(number.scanout_panels.len(), panels + 1, "until it is ready");
+        assert!(s.agent_ui_ready(id) && !s.agent_ui.typography.settling());
+        soon(|| s.agent_ui.typography.poll());
+        let named = s.scene_for(id);
+        assert_eq!(named.scanout_panels.len(), panels + 2);
+        let ids = |scene: &SceneSnapshot| -> Vec<_> {
+            scene
+                .scanout_panels
+                .iter()
+                .map(|e| e.id().clone())
+                .collect()
+        };
+        assert_eq!(ids(&named)[..panels], ids(&number)[..panels]);
+        assert_eq!(
+            ids(&s.scene_for(id)),
+            ids(&named),
+            "nothing is painted again"
+        );
+
+        // The panel's texts are uploaded, then the name comes and cannot be.
+        let frame = s.output_frame(id).unwrap();
+        let (mut renderer, mut cache) = (RecordingRenderer::new(), OverlayCache::new());
+        let mut drawn = |scene: &SceneSnapshot, fail| {
+            renderer.fail_imports(fail);
+            let placed = output_elements(&mut renderer, scene, &frame, &mut cache);
+            placed.unwrap().elements.len()
+        };
+        let before = drawn(&number, false);
+        assert_eq!(drawn(&named, true), before);
+        assert!(s.agent_ui_ready(id));
+        // The pointer was painted for its name: one more frame has it as without.
+        s.take_redraw();
+        s.agent_submitted(id, FrameId(3));
+        let asked = s.take_redraw().causes();
+        assert_eq!(asked, DamageCauses::from([DamageCause::Scanout]));
+        for dx in [0., 5.] {
+            tell(s, peer, point(dx));
+            assert_eq!(
+                s.scene_for(id).scanout_panels.len(),
+                panels + 1,
+                "not again"
+            );
+        }
+        assert!(s.agent_ui_ready(id) && !s.agent_ui.plain);
+        assert!(s.agent_ui.outputs[&id].is_rich());
+        s.take_redraw();
+        s.agent_submitted(id, FrameId(4));
+        assert_eq!(s.take_redraw().causes(), DamageCauses::default());
+        assert!(s.agent_desktop(), "the grant lives");
+    }
+
     fn ms(t: u64) -> MonoTime {
         MonoTime::from_since_origin(Duration::from_millis(t))
     }
@@ -968,6 +1083,7 @@ mod in_fonts {
         let id = f.output_id();
         let s = f.state_mut();
         s.agent_ui.animated = true;
+        s.agent_ui.language = Some(Language::English);
         let peer = s.agent_connect(142).unwrap();
         s.agent_propose(peer, Scope::Desktop).unwrap();
         soon(|| {

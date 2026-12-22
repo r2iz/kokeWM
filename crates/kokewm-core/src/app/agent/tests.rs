@@ -42,7 +42,7 @@ fn grant_of(c: &Control, peer: u64) -> &Grant {
 }
 
 fn allow(c: &mut Control, peer: u64, scope: Scope) -> u64 {
-    let epoch = ask(c, peer, scope, scope.default_seat()).unwrap().epoch;
+    let epoch = ask(c, peer, scope, SeatMode::Existing).unwrap().epoch;
     c.approve(NOW);
     c.visible.insert(A);
     c.activate([A]);
@@ -91,7 +91,7 @@ fn independent_grants_do_not_revive_after_a_desktop_switch() {
     assert_ne!(first, replacement);
     assert_eq!(c.active.len(), 1);
     let id = grant_of(&c, 1).id;
-    c.take(Some(id), "Returned", NOW);
+    c.take(Some(id), Ending::Returned, NOW);
     assert!(c.active.is_empty());
     assert!(c.pending.is_none());
 }
@@ -103,7 +103,7 @@ fn a_changed_conflict_invalidates_the_confirmation() {
     ask(&mut c, 2, window(1), SeatMode::Separate).unwrap();
     let revision = c.revision;
     let id = grant_of(&c, 1).id;
-    c.take(Some(id), "Disconnected", NOW);
+    c.take(Some(id), Ending::Disconnected, NOW);
     assert!(c.pending.is_none());
     assert_ne!(c.revision, revision);
     assert!(!c.authorized(1, first));
@@ -118,8 +118,9 @@ fn approval_and_presentation_have_separate_deadlines() {
     assert!(c.pending.is_none());
     ask(&mut c, 1, window(1), SeatMode::Separate).unwrap();
     c.approve(NOW);
-    c.expire(NOW.checked_add(SHOW_TTL).unwrap());
-    assert!(c.active.is_empty());
+    let shown = NOW.checked_add(SHOW_TTL).unwrap();
+    assert_eq!(c.awaited().unwrap().awaiting, Some(shown));
+    c.take(None, Ending::DisplayUnavailable, NOW);
     let epoch = allow(&mut c, 2, Scope::Desktop);
     c.visible.insert(A);
     c.activate([A]);
@@ -186,7 +187,7 @@ fn user_offers_are_pending_and_do_not_delegate_to_the_cli() {
     let listed = s.agent_answer(cli, json!({"op":"list"}));
     assert_eq!(
         listed["peers"],
-        json!([{"peer":peer, "pid":81, "state":"idle"}])
+        json!([{"peer":peer, "pid":81, "name":null, "state":"idle"}])
     );
     let offer = json!({"op":"offer","peer":peer,"desktop":true});
     s.agent_no_presentation();
@@ -251,7 +252,8 @@ fn offered_window_gets_only_post_presentation_input_until_reclaimed() {
     let window = list.identifier(list.list()[0].id);
     let peer = s.agent_connect(71).unwrap();
     let cli = s.agent_connect(72).unwrap();
-    let offer = s.agent_answer(cli, json!({"op":"offer","peer":peer,"window":window}));
+    let offer = json!({"op":"offer","peer":peer,"window":window,"seat":"separate"});
+    let offer = s.agent_answer(cli, offer);
     assert_eq!(offer["ok"], true, "{offer}");
     s.agent_disconnect(cli);
     let show = |s: &mut State, n| {
@@ -409,6 +411,56 @@ mod existing {
         f.roundtrip(&mut second).unwrap();
         assert_eq!(first.keys(), [(KEY_A, true), (KEY_A, false)]);
         assert_eq!(second.keys(), [(KEY_A, true)]);
+    }
+
+    #[test]
+    fn agent_move_keeps_an_existing_seat_drag_over_a_sibling() {
+        use crate::testkit::input_codes::KEY_LEFTMETA;
+        let mut f = Fixture::new().unwrap();
+        let mut c = f.connect().unwrap();
+        f.map_toplevel(&mut c).unwrap();
+        f.map_toplevel(&mut c).unwrap();
+        let s = f.state_mut();
+        let id = s.windows.world().stack[0];
+        s.publish_toplevels();
+        let list = s.toplevel_list();
+        let name = list.identifier(list.id_of(id).unwrap());
+        let peer = s.agent_connect(20).unwrap();
+        let request = json!({"op":"request","window":name,"seat":"existing"});
+        assert_eq!(s.agent_answer(peer, request)["ok"], true);
+        let epoch = consent(&mut f, peer);
+        let motion = |x| json!({"op":"move","epoch":epoch,"x":x,"y":20});
+        let button =
+            |pressed| json!({"op":"button","epoch":epoch,"button":BTN_LEFT,"pressed":pressed});
+        f.roundtrip(&mut c).unwrap();
+        c.take_seat_events();
+        for msg in [motion(10), button(true)] {
+            let reply = f.state_mut().agent_answer(peer, msg);
+            assert_eq!(reply["ok"], true, "{reply}");
+        }
+        f.pointer_at(42., 42.);
+        f.key(KEY_LEFTMETA, true);
+        f.button(BTN_LEFT, true);
+        f.pointer_at(25., 25.);
+        assert!(f.state().interactive.is_active());
+        for msg in [motion(20), button(false)] {
+            let reply = f.state_mut().agent_answer(peer, msg);
+            assert_eq!(reply["ok"], true, "{reply}");
+        }
+        f.button(BTN_LEFT, false);
+        f.key(KEY_LEFTMETA, false);
+        f.roundtrip(&mut c).unwrap();
+        let buttons: Vec<_> = c
+            .seat_events()
+            .iter()
+            .filter_map(|event| match event {
+                SeatEvent::Button { pressed, .. } => Some(*pressed),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(buttons, [true, false]);
+        assert!(c.keys().is_empty());
+        assert!(f.state().agent_blocked(id));
     }
 
     #[test]

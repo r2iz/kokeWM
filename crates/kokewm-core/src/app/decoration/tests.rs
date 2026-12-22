@@ -678,6 +678,71 @@ fn each_part_of_the_decoration_is_hit() {
     assert_eq!(origin, Point::new(3.0, 28.0));
 }
 
+#[test]
+fn a_quarter_turn_moves_the_title_resize_band_and_close_button_with_the_frame() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let top = map_decorated(&mut fixture, &mut client, Some(DecorationMode::Server));
+    let id = only_window(&fixture);
+    fixture
+        .state_mut()
+        .fx_mut()
+        .set_rotation(id, std::f64::consts::FRAC_PI_2);
+
+    // The 70 by 79 frame turns clockwise about (35, 39.5).
+    for (x, y, part) in [
+        (64.5, 12.5, Part::TitleBar),
+        (73.5, 40.5, Part::Edge(Edge::Top)),
+        (58.5, 60.5, Part::Button(DecorationButton::Close)),
+    ] {
+        assert_eq!(
+            fixture.state().hit(Point::new(x, y)),
+            Some(Hit::Decoration(id, part))
+        );
+    }
+    fixture.drag((58.5, 60.5), (56.0, 16.0));
+    fixture.roundtrip(&mut client).unwrap();
+    assert!(!client.close_requested(top), "released at the old button");
+    fixture.click(58.5, 60.5);
+    fixture.roundtrip(&mut client).unwrap();
+    assert!(client.close_requested(top));
+}
+
+#[test]
+fn the_close_button_works_on_the_back_of_a_tilted_frame_but_not_edge_on() {
+    use crate::fx::{Tilt, VisualState};
+
+    let mut fixture = Fixture::new().unwrap();
+    let mut client = fixture.connect().unwrap();
+    let top = map_decorated(&mut fixture, &mut client, Some(DecorationMode::Server));
+    let id = only_window(&fixture);
+    let visual = VisualState {
+        tilt: Tilt::default().rotated(2.4, 0.25),
+        ..VisualState::identity(decorated_frame())
+    };
+    let close = Point::new(56.0, 16.0);
+    let shown = visual.projection().map(close).unwrap();
+    fixture.state_mut().fx_mut().set_tilt(id, visual.tilt);
+    assert_eq!(
+        fixture.state().hit(shown),
+        Some(Hit::Decoration(id, Part::Button(DecorationButton::Close)))
+    );
+    fixture.pointer_at(shown.x(), shown.y());
+    fixture.button(BTN_LEFT, true);
+    let edge = Tilt::default().rotated(std::f64::consts::FRAC_PI_2, 0.0);
+    fixture.state_mut().fx_mut().set_tilt(id, edge);
+    assert!(fixture.state().hit(close).is_none());
+    assert!(fixture.state().hit(shown).is_none());
+    fixture.button(BTN_LEFT, false);
+    fixture.roundtrip(&mut client).unwrap();
+    assert!(!client.close_requested(top));
+
+    fixture.state_mut().fx_mut().set_tilt(id, visual.tilt);
+    fixture.click(shown.x(), shown.y());
+    fixture.roundtrip(&mut client).unwrap();
+    assert!(client.close_requested(top));
+}
+
 /// No client gets the pointer on the decoration; on the window, its client gets it at its
 /// own coordinates.
 #[test]

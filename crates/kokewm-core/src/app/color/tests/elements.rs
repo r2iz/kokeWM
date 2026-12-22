@@ -1006,6 +1006,7 @@ fn a_thumbnail_is_adapted_from_the_decodes_it_copied() {
                 id: Id::new(),
                 part: 0,
                 loc,
+                projection: None,
                 scale: 0.5,
                 offset: koke_geom::Point::new(0.0, 0.0),
                 tint: [1.0; 4],

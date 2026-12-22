@@ -2,10 +2,21 @@
 use std::os::unix::net::UnixStream;
 
 use super::*;
+use crate::app::agent::Scroll;
 use crate::app::client::ClientCaps;
-use crate::testkit::client::{SeatEvent, TestClient};
+use crate::testkit::client::{SeatChoice, SeatEvent, TestClient};
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::{BTN_LEFT, KEY_A};
+
+impl State {
+    pub(in crate::app) fn agent_seat_of(&self, grant: u64) -> &Seat<State> {
+        &self.agent_seats.live[&grant].seat
+    }
+
+    pub(in crate::app) fn client_of(&self, window: WindowId) -> Client {
+        self.agent_root(window).unwrap().client().unwrap()
+    }
+}
 
 #[test]
 fn only_the_target_can_decode_text_and_no_code_is_physical() {
@@ -70,34 +81,322 @@ fn serials_on_agent_seats_cannot_authorize_activation() {
     use crate::testkit::client::TokenSpec;
     use smithay::wayland::xdg_activation::XdgActivationHandler;
 
-    let (mut fixture, mut client, id) = mapped();
-    bind(&mut fixture, &mut client, Scope::Window(id));
-    fixture
-        .state_mut()
-        .agent_deliver(1, Scope::Window(id), key(true))
-        .unwrap();
-    fixture.roundtrip(&mut client).unwrap();
-    client
-        .request_activation_token(TokenSpec {
-            surface: None,
-            serial: true,
-        })
-        .unwrap();
-    fixture.roundtrip(&mut client).unwrap();
-    assert_eq!(fixture.state_mut().activation_state().tokens().count(), 0);
+    for input in [vec![key(true)], vec![at(12., 12.), button(true)]] {
+        let (mut fixture, mut client, id) = mapped();
+        bind(&mut fixture, &mut client, Scope::Window(id));
+        for action in input {
+            let state = fixture.state_mut();
+            state.agent_deliver(1, Scope::Window(id), action).unwrap();
+        }
+        fixture.roundtrip(&mut client).unwrap();
+        client
+            .request_activation_token(TokenSpec {
+                surface: None,
+                serial: true,
+            })
+            .unwrap();
+        fixture.roundtrip(&mut client).unwrap();
+        assert_eq!(fixture.state_mut().activation_state().tokens().count(), 0);
+    }
 }
 
+/// Some clients name the newest seat they saw, whoever's it is.
 #[test]
-fn agent_devices_cannot_drive_the_user_ime_or_virtual_keyboard() {
+fn virtual_devices_on_an_agent_seat_act_for_the_user_but_a_text_input_does_not() {
     let (mut fixture, mut client, id) = mapped();
     bind(&mut fixture, &mut client, Scope::Window(id));
     client.text_input().unwrap();
     client.create_virtual_keyboard().unwrap();
-    client.virtual_keyboard_keymap("invalid").unwrap();
+    let keymap = client.keymaps()[0].clone();
+    client.virtual_keyboard_keymap(&keymap).unwrap();
     client.virtual_key(KEY_A, true).unwrap();
+    let pointer = client.virtual_pointer(None).unwrap();
+    pointer.motion_absolute(0, 1, 1, 2, 2);
+    pointer.frame();
+    let before = fixture.state().pointer_location();
     fixture.roundtrip(&mut client).unwrap();
-    assert_eq!(fixture.state().text_inputs_known(), 0);
+    let state = fixture.state();
+    assert_eq!(state.text_inputs_known(), 0);
+    assert_eq!(state.seat.keyboard.pressed_keys().len(), 1);
+    assert!(
+        state.agent_seats.live[&1]
+            .keyboard
+            .pressed_keys()
+            .is_empty()
+    );
+    assert_ne!(state.pointer_location(), before);
+}
+
+#[test]
+fn the_input_method_has_no_virtual_keyboard_on_an_agent_seat() {
+    let (mut fixture, mut client, id) = mapped();
+    bind(&mut fixture, &mut client, Scope::Window(id));
+    let (server, socket) = UnixStream::pair().unwrap();
+    let caps = ClientCaps::ORDINARY | ClientCaps::INPUT_METHOD | ClientCaps::VIRTUAL_KEYBOARD;
+    fixture
+        .state_mut()
+        .insert_client_with(server, caps)
+        .unwrap();
+    let mut method = TestClient::new(socket).unwrap();
+    for _ in 0..3 {
+        fixture.roundtrip(&mut method).unwrap();
+    }
+    method.create_virtual_keyboard().unwrap();
+    let keymap = client.keymaps()[0].clone();
+    method.virtual_keyboard_keymap(&keymap).unwrap();
+    method.virtual_key(KEY_A, true).unwrap();
+    fixture.roundtrip(&mut method).unwrap();
     assert!(fixture.state().seat.keyboard.pressed_keys().is_empty());
+}
+
+/// Firefox names the newest seat in its tokens, with the serial of the user's own press.
+#[test]
+fn a_token_naming_an_idle_agent_seat_counts_as_one_without_a_serial() {
+    use crate::testkit::client::TokenSpec;
+    use smithay::wayland::xdg_activation::XdgActivationHandler;
+
+    let mut fixture = Fixture::new().unwrap();
+    let mut client = fixture.connect_choosing(SeatChoice::Shared).unwrap();
+    fixture.map_toplevel(&mut client).unwrap();
+    let id = fixture.state().windows.world().stack[0];
+    bind(&mut fixture, &mut client, Scope::Window(id));
+    fixture.state_mut().agent_release(1);
+    fixture.key(KEY_A, true);
+    fixture.key(KEY_A, false);
+    fixture.roundtrip(&mut client).unwrap();
+    let ask = |fixture: &mut Fixture, client: &mut TestClient| {
+        client
+            .request_activation_token(TokenSpec {
+                surface: None,
+                serial: true,
+            })
+            .unwrap();
+        fixture.roundtrip(client).unwrap();
+        fixture.state_mut().activation_state().tokens().count()
+    };
+    assert_eq!(ask(&mut fixture, &mut client), 1);
+
+    // While an agent uses the client's own devices, only a serial of the user's own will do.
+    let state = fixture.state_mut();
+    state
+        .agent_prepare_existing(2, Scope::Window(id))
+        .expect("the client is free");
+    assert_eq!(ask(&mut fixture, &mut client), 1);
+}
+
+#[test]
+fn a_taskbar_activates_a_window_with_whichever_seat_it_saw_last() {
+    use crate::testkit::client::TaskbarRequest;
+
+    let (mut fixture, mut client, id) = mapped();
+    fixture.map_toplevel(&mut client).unwrap();
+    bind(&mut fixture, &mut client, Scope::Window(id));
+    let front = fixture.state().windows.world().stack[0];
+    assert_ne!(front, id);
+    let bar = client.bind_taskbar(3).unwrap();
+    for _ in 0..3 {
+        fixture.roundtrip(&mut client).unwrap();
+    }
+    client
+        .taskbar_request(bar, 0, TaskbarRequest::Activate)
+        .unwrap();
+    for _ in 0..3 {
+        fixture.roundtrip(&mut client).unwrap();
+    }
+    assert_eq!(fixture.state().windows.world().stack[0], id);
+}
+
+/// SDL 2 and Firefox drop the user's devices when any seat loses its own.
+#[test]
+fn an_agent_seat_keeps_its_devices_between_grants() {
+    let mut fixture = Fixture::new().unwrap();
+    let mut client = fixture.connect_choosing(SeatChoice::Shared).unwrap();
+    fixture.map_toplevel(&mut client).unwrap();
+    let id = fixture.state().windows.world().stack[0];
+    for grant in 1..=2 {
+        let state = fixture.state_mut();
+        state.agent_prepare(grant, Scope::Window(id)).unwrap();
+        for _ in 0..3 {
+            fixture.roundtrip(&mut client).unwrap();
+        }
+        fixture.state_mut().agent_release(grant);
+        for _ in 0..3 {
+            fixture.roundtrip(&mut client).unwrap();
+        }
+        fixture.key(KEY_A, true);
+        fixture.key(KEY_A, false);
+        fixture.roundtrip(&mut client).unwrap();
+        let keys = client.keys_received();
+        assert_eq!(keys, 2 * grant as usize, "the user still types");
+    }
+    assert_eq!(client.announced_globals("wl_seat"), 2);
+}
+
+#[test]
+fn a_cursor_shape_of_an_agent_pointer_can_come_after_its_grant() {
+    use crate::testkit::client::CursorShape;
+
+    let (mut fixture, mut client, id) = mapped();
+    let scope = Scope::Window(id);
+    bind(&mut fixture, &mut client, scope);
+    let state = fixture.state_mut();
+    state.agent_deliver(1, scope, at(12., 12.)).unwrap();
+    fixture.roundtrip(&mut client).unwrap();
+    fixture.state_mut().agent_release(1);
+    client.set_cursor_shape(CursorShape::Text).unwrap();
+    fixture.roundtrip(&mut client).unwrap();
+    fixture.roundtrip(&mut client).expect("still connected");
+}
+
+#[test]
+fn a_locked_key_does_not_reach_the_next_grant() {
+    use crate::testkit::input_codes::KEY_CAPSLOCK;
+
+    let (mut fixture, mut client, id) = mapped();
+    let scope = Scope::Window(id);
+    let locked = |fixture: &Fixture, grant| {
+        let keyboard = &fixture.state().agent_seats.live[&grant].keyboard;
+        keyboard.modifier_state().caps_lock
+    };
+    bind(&mut fixture, &mut client, scope);
+    for pressed in [true, false] {
+        let action = Action::Key {
+            code: KEY_CAPSLOCK,
+            pressed,
+        };
+        fixture.state_mut().agent_deliver(1, scope, action).unwrap();
+    }
+    assert!(locked(&fixture, 1));
+    fixture.roundtrip(&mut client).unwrap();
+    let keymaps = client.keymaps().len();
+    fixture.state_mut().agent_release(1);
+    fixture.state_mut().agent_prepare(2, scope).unwrap();
+    assert!(!locked(&fixture, 2));
+    let state = fixture.state_mut();
+    state.agent_deliver(2, scope, key(true)).unwrap();
+    fixture.roundtrip(&mut client).unwrap();
+    assert_eq!(client.keymaps().len(), keymaps, "the keymap is the same");
+}
+
+/// swaylock and others keep one keymap and one repeat for all seats: the last they were told.
+#[test]
+fn an_agent_seat_has_the_keymap_and_the_repeat_of_the_users_seat() {
+    use crate::config::KeyboardConfig;
+    use crate::input::repeat::RepeatInfo;
+    use smithay::input::keyboard::xkb;
+
+    let configured = |layout: &str, rate_hz| KeyboardConfig {
+        layout: layout.into(),
+        repeat: RepeatInfo {
+            delay: std::time::Duration::from_millis(400),
+            rate_hz,
+        },
+        ..KeyboardConfig::default()
+    };
+    let told = |client: &TestClient| {
+        let keymap = client.keymaps().last().unwrap().clone();
+        (keymap, *client.repeat_infos().last().unwrap())
+    };
+    // What a client that comes now has of the user's seat, and of the last of all.
+    let late = |fixture: &mut Fixture| {
+        let mut user = fixture.connect().unwrap();
+        let mut all = fixture.connect_choosing(SeatChoice::Each).unwrap();
+        for client in [&mut user, &mut all] {
+            fixture.roundtrip(client).unwrap();
+        }
+        assert_eq!(user.keymaps().len(), 1);
+        assert_eq!(all.keymaps().len(), 2);
+        (told(&user), told(&all))
+    };
+    let types = |keymap: &str, code: u32| {
+        let keymap = super::text::compile(keymap.to_owned()).unwrap();
+        xkb::State::new(&keymap).key_get_utf8(Keycode::new(code + 8))
+    };
+
+    let mut fixture = Fixture::new().unwrap();
+    let state = fixture.state_mut();
+    state.set_xkb(&configured("jp", 40)).unwrap();
+    let mut client = fixture.connect_choosing(SeatChoice::Each).unwrap();
+    fixture.map_toplevel(&mut client).unwrap();
+    let scope = Scope::Window(fixture.state().windows.world().stack[0]);
+    bind(&mut fixture, &mut client, scope);
+    let (user, all) = late(&mut fixture);
+    assert!(
+        all == user,
+        "while the grant is live: {:?} {:?}",
+        all.1,
+        user.1
+    );
+    assert_eq!(user.1, (40, 400));
+    // Right of P.
+    assert_eq!(types(&all.0, 26), "@");
+    fixture.state_mut().agent_release(1);
+    let (user, all) = late(&mut fixture);
+    assert!(all == user, "after the grant");
+
+    // A change of the configuration reaches the seats that are there, used or not.
+    for (grant, layout, code, text) in [(None, "de", 26, "ü"), (Some(2), "fr", 16, "a")] {
+        let state = fixture.state_mut();
+        if let Some(grant) = grant {
+            state.agent_prepare(grant, scope).unwrap();
+        }
+        state.set_xkb(&configured(layout, 30)).unwrap();
+        fixture.roundtrip(&mut client).unwrap();
+        let (user, all) = late(&mut fixture);
+        assert!(all == user, "{layout}");
+        assert!(told(&client) == user, "{layout}");
+        assert_eq!(types(&user.0, code), text);
+    }
+    fixture.state_mut().agent_release(2);
+
+    // A layout that does not compile changes the repeat alone, on every seat.
+    let broken = configured("no-such-layout", 20);
+    assert!(fixture.state_mut().set_xkb(&broken).is_err());
+    let (user, all) = late(&mut fixture);
+    assert!(all == user);
+    assert_eq!(user.1, (20, 400));
+    assert_eq!(types(&user.0, 16), "a", "still the French one");
+}
+
+#[test]
+fn a_fifth_agent_seat_is_never_made() {
+    let mut fixture = Fixture::new().unwrap();
+    let mut client = fixture.connect_choosing(SeatChoice::Each).unwrap();
+    for grant in 1..=5 {
+        fixture.map_toplevel(&mut client).unwrap();
+        let state = fixture.state_mut();
+        let id = state.windows.world().stack[0];
+        let prepared = state.agent_prepare(grant, Scope::Window(id));
+        assert_eq!(prepared.is_ok(), grant <= 4);
+    }
+    fixture.roundtrip(&mut client).unwrap();
+    assert_eq!(client.announced_globals("wl_seat"), 5);
+}
+
+/// xwayland-satellite takes the newest seat's clipboard for X11's, and it would be an agent's
+/// from then on, however often it is started again.
+#[test]
+fn xwayland_never_hears_of_an_agent_seat() {
+    let mut fixture = Fixture::new().unwrap();
+    let xwayland = |fixture: &mut Fixture| {
+        let (server, socket) = UnixStream::pair().unwrap();
+        let caps = ClientCaps::ORDINARY | ClientCaps::XWAYLAND;
+        let state = fixture.state_mut();
+        state.insert_client_with(server, caps).unwrap();
+        TestClient::new(socket).unwrap()
+    };
+    let mut early = xwayland(&mut fixture);
+    let mut other = fixture.connect().unwrap();
+    fixture.state_mut().agent_make_seat().unwrap();
+    let mut late = xwayland(&mut fixture);
+    for client in [&mut early, &mut late, &mut other] {
+        for _ in 0..3 {
+            fixture.roundtrip(client).unwrap();
+        }
+    }
+    assert_eq!(early.announced_globals("wl_seat"), 1, "the user's seat");
+    assert_eq!(late.announced_globals("wl_seat"), 1, "the user's seat");
+    assert_eq!(other.announced_globals("wl_seat"), 2);
 }
 
 fn mapped() -> (Fixture, TestClient, WindowId) {
@@ -173,7 +472,11 @@ fn delivery_and_revoke_stay_on_the_bound_seat_and_the_original_window() {
     assert!(state.agent_deliver(1, scope, button(false)).is_err());
     for action in [
         at(12., 12.),
-        Action::Scroll { x: 2., y: 0. },
+        Action::Scroll(Scroll {
+            x: 2.,
+            y: 0.,
+            unit: ScrollUnit::Pixel,
+        }),
         button(true),
         at(72., 72.),
         Action::Text("文".into()),

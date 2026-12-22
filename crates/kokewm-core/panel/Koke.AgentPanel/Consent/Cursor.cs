@@ -35,6 +35,17 @@ internal static class Cursor
             Edge = Accent,
             Ink = Light,
         },
+        Name = new()
+        {
+            Type = Type.Caption,
+            Margin = 2,
+            Gap = 5,
+            End = 8,
+            CornerRadius = 9.5,
+            Most = 160,
+            Fill = Edge,
+            Ink = Light,
+        },
         Ring = new([new(11, 4, Edge), new(10, 2, Accent)], Theme.Fade),
     };
 

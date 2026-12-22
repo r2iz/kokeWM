@@ -104,7 +104,7 @@ pub(crate) fn thumbnails(state: &State, scene: &SceneSnapshot, output: OutputId)
         for m in &overview.windows {
             drawn.push(Thumbnail {
                 window: id_of(state, &m.window),
-                map: crate::elements::overview::physical_map(&out, m).homography(),
+                map: crate::elements::overview::physical_map(&out, m),
                 tint: m.tint,
                 thumbnail: m.thumbnail.clone(),
             });
@@ -115,7 +115,11 @@ pub(crate) fn thumbnails(state: &State, scene: &SceneSnapshot, output: OutputId)
             for w in windows {
                 drawn.push(Thumbnail {
                     window: id_of(state, &w.window),
-                    map: node.map,
+                    map: crate::elements::overview::picture_map(
+                        &out,
+                        w.projection.as_ref(),
+                        node.map,
+                    ),
                     tint: node.tint,
                     thumbnail: (w.picture.as_ref()).and_then(|p| p.thumbnail()).cloned(),
                 });
