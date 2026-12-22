@@ -587,3 +587,26 @@ fn another_window_of_the_app_does_not_stop_an_agent_in_its_own_session() {
     s.release(peer, grant);
     assert!(s.rig.state().seat.keyboard.current_focus().is_some());
 }
+
+/// The other window had the focus before the grant borrowed the user's seat.
+#[test]
+fn a_fallback_takes_the_focus_off_the_apps_other_window_in_a_session_of_its_own() {
+    let mut s = Seats::new();
+    s.rig.state().agent_dedicate(Authority::Owner);
+    let mut app = s.app(SeatChoice::First);
+    let (sibling, _) = s.map(&mut app.client);
+    let over = s.rig.state().windows.rect(sibling).unwrap();
+    s.rig.f.pointer_at(over.left() + 9., over.top() + 9.);
+    let peer = s.rig.agent();
+    let grant = s.separate(peer, &app.name);
+    s.rig.show();
+    s.settle(&mut app);
+    s.pass(500);
+    s.rig.show();
+    assert_eq!(s.seat(peer, grant), read("active", "existing", true));
+    s.keys(&mut app);
+    s.press(peer, grant);
+    assert_eq!(s.keys(&mut app), PRESSED);
+    s.release(peer, grant);
+    assert!(s.rig.state().seat.keyboard.current_focus().is_some());
+}

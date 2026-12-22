@@ -469,6 +469,8 @@ impl State {
                 .and_then(|()| self.agent_prepare_existing(id, scope));
             if fallen.is_ok() {
                 self.agent.fall_back(id);
+                // It borrows the devices of the app's other windows from now on.
+                self.agent_input_changed();
                 return;
             }
             Ending::SeatUnsupported
