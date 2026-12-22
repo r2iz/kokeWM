@@ -145,6 +145,7 @@ fn values(value: Value, current: &str, names: &Asked<'_>) -> Vec<String> {
             _ => names.outputs().iter().map(|n| format!("{n}=")).collect(),
         },
         Value::Window => names.windows().to_vec(),
+        Value::Seat => listed("", table::SEATS),
         Value::Effect => names.effects().to_vec(),
         Value::Workspace => names.workspaces().to_vec(),
         Value::Kinds => {
@@ -166,7 +167,8 @@ fn values(value: Value, current: &str, names: &Asked<'_>) -> Vec<String> {
             ],
         ),
         Value::Topic => first_words().into_iter().map(Into::into).collect(),
-        Value::File | Value::Program | Value::Argument => Vec::new(),
+        Value::Choice { of, .. } => of.iter().map(|&one| one.to_owned()).collect(),
+        Value::File | Value::Program | Value::Argument | Value::Text(_) => Vec::new(),
     }
 }
 

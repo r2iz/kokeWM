@@ -10,6 +10,9 @@
 //! edges' coverage included, because the persistent scene redraws no pixel outside an
 //! element's geometry (decision 2); and its opaque regions never cover a rounded corner.
 
+mod clip;
+
+use clip::ProjectedClip;
 use koke_geom::{Homography, OutputPhysical, Rect};
 use koke_render::ops::TextureColor;
 use smithay::{
@@ -46,6 +49,7 @@ pub(crate) struct PlaneElement<R: Renderer> {
     /// A crossfade's old texture, and how far it has faded towards `texture`.
     old: Option<(Sampled<R::TextureId>, f32)>,
     effect: PlaneEffect,
+    clip: Option<Box<ProjectedClip>>,
     reach: Rectangle<i32, Physical>,
     /// Relative to `reach`.
     opaque: Vec<Rectangle<i32, Physical>>,
@@ -68,7 +72,7 @@ impl<R: Renderer> std::fmt::Debug for PlaneElement<R> {
 
 impl<R: Renderer> PlaneElement<R> {
     /// `texture`'s `src` (its contents turned by `src_transform`) drawn as `effect` says.
-    /// `None` if the plane is not drawn: it does not project, shows its back, or is empty.
+    /// `None` if the plane does not project or is empty.
     pub(crate) fn new(
         id: Id,
         commit: CommitCounter,
@@ -90,6 +94,7 @@ impl<R: Renderer> PlaneElement<R> {
             src_transform,
             old: None,
             reach: effect.reach()?,
+            clip: None,
             effect,
             opaque: Vec::new(),
             surface_ids: Vec::new(),
@@ -258,6 +263,14 @@ impl<R: Renderer> PlaneElement<R> {
             surface.transform(),
             effect,
         )
+    }
+
+    pub(super) fn clip_to(&mut self, place: ShapePlace) {
+        self.clip = ProjectedClip::for_reach(place, self.reach);
+        if self.clip.is_some() {
+            self.commit = commit_of(&(self.commit, place));
+            self.opaque.clear();
+        }
     }
 
     /// How it draws.
@@ -451,6 +464,8 @@ impl<R: EffectRenderer> RenderElement<R> for PlaneElement<R> {
         _opaque_regions: &[Rectangle<i32, Physical>],
         _cache: Option<&UserDataMap>,
     ) -> Result<(), R::Error> {
+        let clipped = self.clip.as_ref().map(|clip| clip.damage(dst, damage));
+        let damage = clipped.as_deref().unwrap_or(damage);
         let texture = PlaneTexture {
             texture: &self.texture,
             src: self.src,
@@ -610,6 +625,7 @@ pub(crate) struct ShapeElement {
     shape: SdfShape,
     place: ShapePlace,
     reach: Rectangle<i32, Physical>,
+    clip: Option<Box<ProjectedClip>>,
 }
 
 impl ShapeElement {
@@ -631,9 +647,17 @@ impl ShapeElement {
             id,
             commit,
             reach: shape.reach_on(&place)?,
+            clip: None,
             shape,
             place,
         })
+    }
+
+    pub(super) fn clip_to(&mut self, place: ShapePlace) {
+        self.clip = ProjectedClip::for_reach(place, self.reach);
+        if self.clip.is_some() {
+            self.commit = commit_of(&(self.commit, place));
+        }
     }
 
     /// The shape it draws.
@@ -677,7 +701,13 @@ impl<R: EffectRenderer> RenderElement<R> for ShapeElement {
         _opaque_regions: &[Rectangle<i32, Physical>],
         _cache: Option<&UserDataMap>,
     ) -> Result<(), R::Error> {
-        R::effects(frame).draw_sdf(&self.shape, &self.place, dst, damage)
+        let clipped = self.clip.as_ref().map(|clip| clip.damage(dst, damage));
+        R::effects(frame).draw_sdf(
+            &self.shape,
+            &self.place,
+            dst,
+            clipped.as_deref().unwrap_or(damage),
+        )
     }
 }
 

@@ -8,12 +8,14 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
 use std::net::Shutdown;
+use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::Duration;
 
 use calloop::generic::Generic;
+use calloop::ping::{Ping, make_ping};
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use koke_ipc::LineCodec;
@@ -24,16 +26,22 @@ use super::deferred::AppData;
 use super::ipc::{self, IpcSetupError};
 
 const MAX_PEERS: usize = 16;
-const LINE_LIMIT: usize = 16 * 1024;
+/// The longest line each way, its newline included.
+pub(super) const REQUEST_LIMIT: usize = 16 * 1024;
+pub(super) const REPLY_LIMIT: usize = 64 * 1024;
 const COMMANDS_PER_WAKE: usize = 16;
 const TICK: Duration = Duration::from_millis(200);
 
 pub(super) trait Endpoint {
     fn connect(&mut self, pid: u32) -> Option<u64>;
-    fn command(&mut self, peer: u64, request: Value) -> Value;
+    /// The reply, or `None` if it comes later through [`Self::replies`].
+    fn command(&mut self, peer: u64, request: Value) -> Option<Value>;
     fn disconnect(&mut self, peer: u64);
     /// Whether notices still need ticking even if the last peer has gone.
     fn tick(&mut self) -> bool;
+    /// `wake` is to be pinged whenever [`Self::replies`] has some.
+    fn wake_with(&mut self, wake: Ping);
+    fn replies(&mut self) -> Vec<(u64, Value)>;
 }
 
 impl<D: AppData> Endpoint for D {
@@ -41,7 +49,7 @@ impl<D: AppData> Endpoint for D {
         self.state_mut().agent_connect(pid)
     }
 
-    fn command(&mut self, peer: u64, request: Value) -> Value {
+    fn command(&mut self, peer: u64, request: Value) -> Option<Value> {
         self.state_mut().agent_command(peer, request)
     }
 
@@ -54,28 +62,72 @@ impl<D: AppData> Endpoint for D {
         state.agent_tick();
         state.agent_controls()
     }
+
+    fn wake_with(&mut self, wake: Ping) {
+        self.state_mut().agent_wake_with(wake);
+    }
+
+    fn replies(&mut self) -> Vec<(u64, Value)> {
+        self.state_mut().agent_replies()
+    }
 }
 
 #[derive(Debug, Default)]
 struct Peers {
-    sources: HashMap<u64, RegistrationToken>,
+    sources: HashMap<u64, Connected>,
     timer: Option<RegistrationToken>,
+    wake: Option<RegistrationToken>,
+}
+
+#[derive(Debug)]
+struct Connected {
+    token: RegistrationToken,
+    stream: Rc<PeerStream>,
+}
+
+/// A connection that ends for its client when it ends here, even while whoever accepted it
+/// still holds a copy of the fd ([`AgentServer::adopt`]).
+#[derive(Debug)]
+struct PeerStream(UnixStream);
+
+impl AsFd for PeerStream {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.0.as_fd()
+    }
+}
+
+impl Drop for PeerStream {
+    fn drop(&mut self) {
+        let _ = self.0.shutdown(Shutdown::Both);
+    }
 }
 
 #[derive(Debug)]
 pub(super) struct AgentServer {
-    listener: RegistrationToken,
+    /// None if connections only come through [`AgentServer::adopt`].
+    listener: Option<RegistrationToken>,
     peers: Rc<RefCell<Peers>>,
 }
 
 impl AgentServer {
-    pub(super) fn listen<D: Endpoint + 'static>(
+    /// A server nobody can find: whoever holds a connection hands it to [`Self::adopt`],
+    /// until [`Self::open`].
+    pub(super) fn private() -> Self {
+        Self {
+            listener: None,
+            peers: Rc::default(),
+        }
+    }
+
+    /// Takes the connections to a socket beside the IPC's from now on.
+    pub(super) fn open<D: Endpoint + 'static>(
+        &mut self,
         handle: &LoopHandle<'static, D>,
         ipc_path: &Path,
-    ) -> Result<Self, IpcSetupError> {
+    ) -> Result<(), IpcSetupError> {
+        self.stop_listening(handle);
         let socket = ipc::bind(&ipc_path.with_added_extension("agent"))?;
-        let peers = Rc::new(RefCell::new(Peers::default()));
-        let connections = peers.clone();
+        let connections = self.peers.clone();
         let weak = handle.downgrade();
         let listener = handle
             .insert_source(
@@ -105,18 +157,45 @@ impl AgentServer {
                 },
             )
             .map_err(|e| IpcSetupError::EventLoop(e.error))?;
-        Ok(Self { listener, peers })
+        self.listener = Some(listener);
+        Ok(())
+    }
+
+    /// Takes no more connections by itself; those it has go on.
+    pub(super) fn stop_listening<D>(&mut self, handle: &LoopHandle<'static, D>) {
+        if let Some(listener) = self.listener.take() {
+            handle.remove(listener);
+        }
+    }
+
+    /// Ends every connection. The endpoint is not told: it let go of them itself. Its notices
+    /// still get their ticks.
+    pub(super) fn hang_up<D>(&self, handle: &LoopHandle<'static, D>) {
+        let mut peers = self.peers.borrow_mut();
+        for (_, connected) in peers.sources.drain() {
+            handle.remove(connected.token);
+        }
+        if let Some(wake) = peers.wake.take() {
+            handle.remove(wake);
+        }
+    }
+
+    /// Takes a connection accepted elsewhere, with the checks of one accepted here.
+    pub(super) fn adopt<D: Endpoint + 'static>(
+        &self,
+        handle: &LoopHandle<'static, D>,
+        stream: UnixStream,
+        data: &mut D,
+    ) {
+        admit(stream, handle, &self.peers, data);
     }
 
     /// Remove all registrations when the compositor exits.
-    pub(super) fn close<D>(self, handle: &LoopHandle<'static, D>) {
-        handle.remove(self.listener);
-        let mut peers = self.peers.borrow_mut();
-        if let Some(timer) = peers.timer.take() {
+    pub(super) fn close<D>(mut self, handle: &LoopHandle<'static, D>) {
+        self.stop_listening(handle);
+        self.hang_up(handle);
+        if let Some(timer) = self.peers.borrow_mut().timer.take() {
             handle.remove(timer);
-        }
-        for (_, token) in peers.sources.drain() {
-            handle.remove(token);
         }
     }
 }
@@ -143,39 +222,83 @@ fn ensure_timer<D: Endpoint + 'static>(
     Ok(())
 }
 
+/// Lets the endpoint wake the loop for replies that follow their command later.
+fn ensure_wake<D: Endpoint + 'static>(
+    handle: &LoopHandle<'static, D>,
+    peers: &Rc<RefCell<Peers>>,
+    data: &mut D,
+) -> std::io::Result<()> {
+    if peers.borrow().wake.is_some() {
+        return Ok(());
+    }
+    let (wake, source) = make_ping()?;
+    let connected = peers.clone();
+    let token = handle
+        .insert_source(source, move |(), _, data| {
+            send_later(&connected.borrow().sources, data.replies());
+        })
+        .map_err(|e| std::io::Error::other(e.error))?;
+    peers.borrow_mut().wake = Some(token);
+    data.wake_with(wake);
+    Ok(())
+}
+
+/// A client that cannot take its reply loses the connection, as in [`exchange`]; the
+/// shutdown wakes its source, which ends its grants.
+fn send_later(sources: &HashMap<u64, Connected>, replies: Vec<(u64, Value)>) {
+    for (peer, reply) in replies {
+        if let Some(Connected { stream, .. }) = sources.get(&peer)
+            && send(&stream.0, &reply).is_none()
+        {
+            let _ = stream.0.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+fn send(mut stream: &UnixStream, reply: &Value) -> Option<()> {
+    let line = LineCodec::new(REPLY_LIMIT - 1).encode(reply).ok()?;
+    stream.write_all(&line).ok()
+}
+
 fn admit<D: Endpoint + 'static>(
     stream: UnixStream,
     handle: &LoopHandle<'static, D>,
     peers: &Rc<RefCell<Peers>>,
     data: &mut D,
 ) {
+    let stream = PeerStream(stream);
     if peers.borrow().sources.len() >= MAX_PEERS {
         return;
     }
-    let Ok(cred) = rustix::net::sockopt::socket_peercred(&stream) else {
+    let Ok(cred) = rustix::net::sockopt::socket_peercred(&stream.0) else {
         return;
     };
-    if cred.uid != rustix::process::getuid() || stream.set_nonblocking(true).is_err() {
+    if cred.uid != rustix::process::getuid() || stream.0.set_nonblocking(true).is_err() {
         return;
     }
     if let Err(e) = ensure_timer(handle, peers) {
         tracing::warn!(%e, "cannot start agent expiry timer");
         return;
     }
+    if let Err(e) = ensure_wake(handle, peers, data) {
+        tracing::warn!(%e, "cannot send agent replies later");
+        return;
+    }
     let Some(peer) = data.connect(cred.pid.as_raw_pid() as u32) else {
         return;
     };
     let connected = peers.clone();
-    let mut lines = LineCodec::new(LINE_LIMIT - 1);
+    let mut lines = LineCodec::new(REQUEST_LIMIT - 1);
+    let stream = Rc::new(stream);
     let source = handle.insert_source(
-        Generic::new(stream, Interest::BOTH, Mode::Edge),
+        Generic::new(stream.clone(), Interest::BOTH, Mode::Edge),
         move |_, stream, data| {
             if let Some(action) =
-                exchange(stream, &mut lines, |request| data.command(peer, request))
+                exchange(&stream.0, &mut lines, |request| data.command(peer, request))
             {
                 return Ok(action);
             }
-            let _ = stream.shutdown(Shutdown::Both);
+            let _ = stream.0.shutdown(Shutdown::Both);
             connected.borrow_mut().sources.remove(&peer);
             data.disconnect(peer);
             Ok(PostAction::Remove)
@@ -183,7 +306,8 @@ fn admit<D: Endpoint + 'static>(
     );
     match source {
         Ok(token) => {
-            peers.borrow_mut().sources.insert(peer, token);
+            let connected = Connected { token, stream };
+            peers.borrow_mut().sources.insert(peer, connected);
         }
         Err(e) => {
             data.disconnect(peer);
@@ -197,10 +321,10 @@ fn admit<D: Endpoint + 'static>(
 fn exchange(
     mut stream: &UnixStream,
     lines: &mut LineCodec,
-    mut command: impl FnMut(Value) -> Value,
+    mut command: impl FnMut(Value) -> Option<Value>,
 ) -> Option<PostAction> {
     let mut remaining = COMMANDS_PER_WAKE;
-    let mut budget = LINE_LIMIT;
+    let mut budget = REQUEST_LIMIT;
     let mut buf = [0; 4096];
     loop {
         while remaining > 0 {
@@ -211,8 +335,9 @@ fn exchange(
             if rustix::event::poll(&mut poll, Some(&Timespec::default())).ok()? != 0 {
                 return None;
             }
-            let reply = lines.encode(&command(request)).ok()?;
-            stream.write_all(&reply).ok()?;
+            if let Some(reply) = command(request) {
+                send(stream, &reply)?;
+            }
             remaining -= 1;
         }
         if remaining == 0 || budget == 0 {

@@ -33,6 +33,7 @@ use crate::testkit::log_capture::capture;
 use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
 
+mod screencopy;
 mod shared;
 mod tone;
 

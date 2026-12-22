@@ -66,7 +66,7 @@ calloop-wayland-source.workspace = true
 # pidfds that watch the supervised services, and the reaper's subreaper, pidfds and waits
 # (`reap`). thread: the reaper's process name. rand: the handles of xdg-foreign's exports
 # (`protocols::xdg_foreign`).
-rustix = { workspace = true, features = ["time", "fs", "pipe", "event", "net", "process", "thread", "rand"] }
+rustix = { workspace = true, features = ["time", "fs", "pipe", "event", "net", "process", "thread", "rand", "stdio"] }
 nix.workspace = true
 # AUTH_MAGIC(0) in output::drm::kms (whether a refused modeset lost the DRM master); tests
 # also build drm::control::Mode values with it, which drm-rs has no constructor for.
@@ -89,9 +89,17 @@ wayland-protocols-wlr = { workspace = true, optional = true }
 wayland-protocols-misc = { workspace = true, optional = true }
 garde = { version = "0.23", features = ["derive"] }
 jsonschema = { version = "0.66", default-features = false }
+# The image pieces of an agent's observation, in JSON lines (app::agent).
+base64.workspace = true
 serde_json.workspace = true
 serde_path_to_error = "0.1.20"
+# What an agent's name may have in it (app::agent::name). jsonschema has it in the build already.
+unicode-general-category = "1.1.0"
 
+
+[build-dependencies]
+# The digests of the agent panel's sources (build.rs).
+sha2.workspace = true
 
 [dev-dependencies]
 kokewm-core = { path = ".", features = ["testkit"] }

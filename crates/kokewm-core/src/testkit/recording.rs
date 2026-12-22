@@ -37,7 +37,7 @@ use smithay::{
         },
     },
     reexports::wayland_server::protocol::{wl_buffer::WlBuffer, wl_shm},
-    utils::{Buffer, Physical, Rectangle, Size, Transform},
+    utils::{Buffer, Physical, Point, Rectangle, Size, Transform},
     wayland::{
         compositor::SurfaceData,
         shm::{BufferAccessError, shm_format_to_fourcc, with_buffer_contents},
@@ -215,6 +215,19 @@ pub enum RecordedOp {
     Scanout {
         /// The shape.
         shape: SdfShape,
+        /// The element's geometry, in output Physical coordinates.
+        dst: Rectangle<i32, Physical>,
+        /// The damaged parts of `dst`, relative to `dst`.
+        damage: Vec<Rectangle<i32, Physical>>,
+    },
+    /// `ScanoutOps::draw_texture_on_scanout`.
+    ScanoutTexture {
+        /// The texture.
+        texture: RecordingTexture,
+        /// Where its top-left corner goes, in output Physical coordinates.
+        at: Point<i32, Physical>,
+        /// What multiplies it.
+        tint: Color32F,
         /// The element's geometry, in output Physical coordinates.
         dst: Rectangle<i32, Physical>,
         /// The damaged parts of `dst`, relative to `dst`.
@@ -458,6 +471,8 @@ pub struct RecordingRenderer {
     next_texture: u64,
     backdrops: Backdrops,
     fail_next_finish: bool,
+    /// Whether `ImportMem::import_memory` fails.
+    fail_imports: bool,
     fence_kind: FenceKind,
     /// The write ends of the pipes of the pending fences issued so far.
     unsignaled: Vec<OwnedFd>,
@@ -489,6 +504,7 @@ impl RecordingRenderer {
             next_texture: 0,
             backdrops: Backdrops::default(),
             fail_next_finish: false,
+            fail_imports: false,
             fence_kind: FenceKind::default(),
             unsignaled: Vec::new(),
             snapshots: Vec::new(),
@@ -522,6 +538,12 @@ impl RecordingRenderer {
     /// The frame still records its operations; frames after it finish normally.
     pub fn fail_next_finish(&mut self) {
         self.fail_next_finish = true;
+    }
+
+    /// Whether the imports of pixels in memory fail from now on, with
+    /// [`RecordingError::Injected`].
+    pub fn fail_imports(&mut self, fail: bool) {
+        self.fail_imports = fail;
     }
 
     /// The fences of the frames finished from now on are of `kind`.
@@ -1008,6 +1030,9 @@ impl ImportMem for RecordingRenderer {
         size: Size<i32, Buffer>,
         flipped: bool,
     ) -> Result<RecordingTexture, RecordingError> {
+        if self.fail_imports {
+            return Err(RecordingError::Injected);
+        }
         self.resource_ops.push(RecordedOp::ImportMemory {
             size,
             format,
@@ -1363,6 +1388,25 @@ impl EffectOps for RecordingEffects<'_, '_> {
 
 impl ScanoutOps for RecordingEffects<'_, '_> {
     type Error = RecordingError;
+    type Texture = RecordingTexture;
+
+    fn draw_texture_on_scanout(
+        &mut self,
+        texture: &RecordingTexture,
+        at: Point<i32, Physical>,
+        tint: Color32F,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), RecordingError> {
+        self.frame.frame.ops.push(RecordedOp::ScanoutTexture {
+            texture: texture.clone(),
+            at,
+            tint,
+            dst,
+            damage: damage.to_vec(),
+        });
+        Ok(())
+    }
 
     fn draw_on_scanout(
         &mut self,

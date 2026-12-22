@@ -574,3 +574,24 @@ fn the_raster_cache_counts_the_shadows_masks_apart() {
         }
     );
 }
+
+/// A run with a character no font has says so: whoever must not show a box in its place (a
+/// consent dialog) can tell.
+#[test]
+fn a_shape_tells_the_characters_no_font_has() {
+    let mut t = typesetter();
+    let mut missing = |text: &str| t.shape(text, &title(), f32::INFINITY).missing_glyphs;
+    assert!(!missing("kokeWM 端末…"));
+    assert!(!missing(""));
+    assert!(missing("kokeWM \u{E000}"));
+    assert!(missing("許可"), "not in the bundled subset");
+}
+
+/// Without any font every character is missing (an empty run has none).
+#[test]
+fn without_fonts_every_character_is_missing() {
+    let none = koke_text::FontLibrary::from_dirs([], "en_US.UTF-8");
+    let mut t = Typesetter::load(&none, TypesetterLimits::default());
+    assert!(t.shape("a", &title(), f32::INFINITY).missing_glyphs);
+    assert!(!t.shape("", &title(), f32::INFINITY).missing_glyphs);
+}

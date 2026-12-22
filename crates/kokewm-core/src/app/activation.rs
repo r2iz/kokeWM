@@ -87,6 +87,7 @@ use smithay::input::Seat;
 use smithay::input::keyboard::Keycode;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::backend::ClientId;
+use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::Serial;
 use smithay::wayland::xdg_activation::{
@@ -720,13 +721,35 @@ impl XdgActivationHandler for State {
 
     /// Notes when `token` was made, whether its client holds the keyboard and whether its
     /// serial names a press of its client that is still the seat's latest press or key.
-    /// Only the user seat can supply an activation serial.
-    fn token_created(&mut self, token: XdgActivationToken, data: XdgActivationTokenData) -> bool {
+    /// Only the user seat can supply an activation serial. One of an agent's seat is refused
+    /// while an agent there is on the client, whose input it may be; else it only names the
+    /// newest seat the client saw, and the token counts as one without a serial.
+    fn token_created(
+        &mut self,
+        token: XdgActivationToken,
+        mut data: XdgActivationTokenData,
+    ) -> bool {
+        let of_the_user = |(_, seat): &(Serial, WlSeat)| self.seat.seat.owns(seat);
         if data
             .serial
             .as_ref()
-            .is_some_and(|(_, seat)| !self.seat.seat.owns(seat))
+            .is_some_and(|serial| !of_the_user(serial))
         {
+            if data
+                .client_id
+                .as_ref()
+                .is_none_or(|id| self.agent_seat_on(id))
+            {
+                return false;
+            }
+            data.serial = None;
+        }
+        if data.client_id.as_ref().is_some_and(|id| {
+            self.agent_uses_client(id)
+                && data.serial.as_ref().is_none_or(|(serial, _)| {
+                    !super::client::user_serial(id, &self.display, *serial)
+                })
+        }) {
             return false;
         }
         let now = self.activation_now();

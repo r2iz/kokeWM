@@ -93,6 +93,8 @@ pub(super) struct Settings {
     capture: CaptureConfig,
     #[serde(deserialize_with = "table")]
     ui: UiConfig,
+    #[serde(deserialize_with = "table")]
+    agent: AgentConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -287,6 +289,14 @@ impl Settings {
         if let Some(command) = &self.policy.host {
             check_command("policy.host".into(), command, problems);
         }
+        if let Some(path) = &self.policy.path
+            && (path.trim().is_empty() || path.contains('\0'))
+        {
+            problems.push(Problem {
+                path: "policy.path".into(),
+                message: "expected a nonblank directory path without NUL characters".into(),
+            });
+        }
         Config {
             input: self.input.into_config(problems),
             bindings: self.bindings.into_config(problems),
@@ -309,6 +319,7 @@ impl Settings {
             scheduler: self.scheduler,
             capture: self.capture,
             ui: self.ui,
+            agent: self.agent,
         }
     }
 }

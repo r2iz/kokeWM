@@ -13,7 +13,7 @@
 //! | wheel: `v120 / 120` notches when the frame carries v120, else `value / 15` logical px; a part of a notch steps a part; clamped to `min..=max`; a step that is not finite is dropped | the cube's wheel (`NOTCH_PX`) |
 //! | drag: a logical px of the pointer moves an axis by its scale; a clamped axis is clamped as it moves, a rubber one gives past its ends | the cube's spin and tilt |
 
-use koke_geom::{OutputPhysical, Rect};
+use koke_geom::{Homography, OutputPhysical, Rect};
 use koke_time::MonoTime;
 use koke_ui::animate::{Precision, Transition};
 use koke_ui::{Animation, Stage};
@@ -146,20 +146,34 @@ pub(crate) enum Shows<W> {
     Item,
 }
 
-/// What a click on `hit` shows: on a GROUP node, the first of `windows` (that group's shown
-/// windows on the output, front to back, with their rectangles on the output's physical
-/// space) holding the point the click maps back to; else the item.
+/// A window in the group's physical space before the group is projected.
+pub(crate) struct GroupWindow<W> {
+    pub(crate) id: W,
+    pub(crate) rect: Rect<f64, OutputPhysical>,
+    pub(crate) projection: Option<Homography<OutputPhysical, OutputPhysical>>,
+}
+
+/// Pick front to back, undoing each window's own turn after the group's map.
 pub(crate) fn under_pointer<W>(
     hit: &Hit,
-    windows: impl IntoIterator<Item = (W, Rect<f64, OutputPhysical>)>,
+    windows: impl IntoIterator<Item = GroupWindow<W>>,
 ) -> Shows<W> {
     if hit.view != View::Group {
         return Shows::Item;
     }
     windows
         .into_iter()
-        .find(|(_, rect)| rect.contains_point(hit.at))
-        .map_or(Shows::Item, |(w, _)| Shows::Window(w))
+        .find_map(|window| {
+            let at = match window.projection {
+                Some(map) => map.inverse()?.map(hit.at).ok()?,
+                None => hit.at,
+            };
+            window
+                .rect
+                .contains_point(at)
+                .then_some(Shows::Window(window.id))
+        })
+        .unwrap_or(Shows::Item)
 }
 
 /// The notches of a wheel's axis frame: `v120 / 120` when it carries v120 (not 0), else its

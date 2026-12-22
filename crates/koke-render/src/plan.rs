@@ -17,7 +17,7 @@
 //!   decision 8): encodes the scene 1:1 into the target, then, if the target shows the
 //!   cursor ([`TileRead`]), the cursor tile over the cursor's region;
 //! - after the encode of the frame's own target, the scanout pass, if the frame draws
-//!   shapes on its scanout ([`DisplayList::draw_on_scanout`]; m6-plan 4.6, the capture
+//!   shapes or textures on its scanout ([`DisplayList::draw_on_scanout`]; m6-plan 4.6, the capture
 //!   indicator): it draws them on the target where its encode wrote, in the target's
 //!   encoding, so that no capture's encode shows them.
 //!
@@ -40,7 +40,8 @@ use crate::cursor::CursorTile;
 use crate::frame::EncodeDamage;
 use crate::ops::{
     BackdropEffect, CornerRadii, DrawOp, Filter, Glass, Paint, PlaneDraw, PlanePlace,
-    Premultiplied, RoundedRect, Sampling, SdfShape, TextureDraw, UserSurface,
+    Premultiplied, RoundedRect, Sampling, ScanoutOp, SdfShape, TextureColor, TextureDraw,
+    UserSurface,
 };
 use crate::post::Warp;
 use crate::renderer::RenderError;
@@ -93,7 +94,7 @@ pub(crate) struct DisplayList<T> {
     pub(crate) cursor: Option<CursorList<T>>,
     /// What the frame draws on its own target after the target's encode, in order
     /// ([`DisplayList::draw_on_scanout`]).
-    pub(crate) scanout: Vec<DrawOp<T>>,
+    pub(crate) scanout: Vec<ScanoutOp<T>>,
     /// The point of the open batch of glasses ([`DisplayList::glass`]): the number of
     /// operations its captures see.
     batch: Option<usize>,
@@ -288,10 +289,9 @@ impl<T> DisplayList<T> {
 
     /// Draws `op` on the frame's own target after its encode (the spec that is the
     /// scanout's: [`EncodeSpec::scanout`]), over what the encode wrote there and nowhere
-    /// else: no capture's encode shows it. Only a shape ([`DrawOp::Sdf`]) draws there, its
-    /// premultiplied blend-space color written in the target's encoding (a light, α = 0,
-    /// draws nothing); any other operation draws nothing.
-    pub(crate) fn draw_on_scanout(&mut self, op: DrawOp<T>) {
+    /// else: no capture's encode shows it. Its premultiplied blend-space colors are written
+    /// in the target's encoding (a light, α = 0, draws nothing).
+    pub(crate) fn draw_on_scanout(&mut self, op: ScanoutOp<T>) {
         self.scanout.push(op);
     }
 
@@ -595,6 +595,9 @@ pub(crate) enum PipelineKind {
     /// Blends an image within a shape (`plane.vert` + `image_fill.frag`, premultiplied
     /// over).
     ImageFill,
+    /// Blends a texture over an encoded target in the target's code values (`quad.vert` +
+    /// `scanout_texture.frag`, premultiplied over).
+    ScanoutTexture,
     /// A blending pipeline's shaders with another blend mode's blending.
     Blended {
         /// Whose shaders.
@@ -651,6 +654,14 @@ pub(crate) enum Push {
         quad: QuadPush,
         /// The decode and the adaptation.
         decode: DecodePush,
+    },
+    /// The push constant block `Quad` of `scanout_texture.frag`: the quad's, and from byte 64
+    /// the encode's up to its matrix (128 bytes).
+    ScanoutTexture {
+        /// The quad.
+        quad: QuadPush,
+        /// The target's encode.
+        color: EncodePush,
     },
     /// The push constant block `Plane` of `plane_color.frag`: the plane's, and from byte 160
     /// the decode (256 bytes).
@@ -907,6 +918,7 @@ impl PipelineKind {
             Self::Blended { pass, .. } => pass.blend(),
             Self::Solid
             | Self::TextureOver
+            | Self::ScanoutTexture
             | Self::Delay
             | Self::Plane
             | Self::Crossfade
@@ -939,6 +951,7 @@ impl PipelineKind {
             | Self::Solid
             | Self::TextureReplace
             | Self::TextureOver
+            | Self::ScanoutTexture
             | Self::Invert
             | Self::Plane
             | Self::Crossfade
@@ -970,6 +983,7 @@ impl PipelineKind {
             | Self::Solid
             | Self::TextureReplace
             | Self::TextureOver
+            | Self::ScanoutTexture
             | Self::Invert
             | Self::TextureColorReplace
             | Self::TextureColorOver => &committed::QUAD_VERT,
@@ -991,6 +1005,7 @@ impl PipelineKind {
             Self::ImageFill => &committed::IMAGE_FILL_FRAG,
             Self::Clear | Self::Solid => &committed::SOLID_FRAG,
             Self::TextureReplace | Self::TextureOver => &committed::TEXTURE_FRAG,
+            Self::ScanoutTexture => &committed::SCANOUT_TEXTURE_FRAG,
             Self::Encode => &committed::ENCODE_FRAG,
             Self::Invert => &committed::INVERT_FRAG,
             Self::Delay => &committed::DELAY_FRAG,
@@ -1037,6 +1052,10 @@ mod committed {
     module!(SOLID_FRAG, "../shaders/spv/solid.frag.spv");
     module!(TEXTURE_FRAG, "../shaders/spv/texture.frag.spv");
     module!(ENCODE_FRAG, "../shaders/spv/encode.frag.spv");
+    module!(
+        SCANOUT_TEXTURE_FRAG,
+        "../shaders/spv/scanout_texture.frag.spv"
+    );
     module!(INVERT_FRAG, "../shaders/spv/invert.frag.spv");
     module!(DELAY_FRAG, "../shaders/spv/delay.frag.spv");
     module!(PLANE_VERT, "../shaders/spv/plane.vert.spv");
@@ -1226,6 +1245,11 @@ impl Push {
                 quad.write_to(&mut out);
                 out.pad_to(64);
                 out.push_bytes(&decode.bytes());
+            }
+            Push::ScanoutTexture { quad, color } => {
+                quad.write_to(&mut out);
+                out.pad_to(64);
+                color.write_to(&mut out);
             }
             Push::PlaneColor { plane, decode } => {
                 plane.write_to(&mut out);
@@ -1606,7 +1630,7 @@ pub(crate) fn plan<T>(
             .extend(DrawPass::new(load, encode_draws).map(|pass| Pass::Encode { target, pass }));
         if encode.scanout {
             encode_passes.extend(
-                scanout_pass(&list.scanout, encode.color, &rects, scene)
+                scanout_pass(&list.scanout, encode.color, &rects, scene, &texture_size)?
                     .map(|pass| Pass::Scanout { target, pass }),
             );
         }
@@ -1619,17 +1643,19 @@ pub(crate) fn plan<T>(
 }
 
 /// The scanout pass of a scene of `scene` size whose encode with `color` wrote `encoded`:
-/// the shapes of `ops` (the frame's scanout operations; the others draw nothing) within
-/// their damage and `encoded`, their colors encoded by `color` (the target's code values,
-/// which the pass writes as they are); `None` if they draw nothing there. A shape blends
-/// over each pixel once however the rectangles overlap (CP-M6-4 H2-2): its scissors are
-/// made disjoint, each less the ones before it.
+/// `ops` (the frame's scanout operations) in order within their damage and `encoded`, their
+/// colors encoded by `color` (the target's code values, which the pass writes as they are): a
+/// shape's here, a texture's by its shader; `None` if they draw nothing there. An operation
+/// blends over each pixel once however the rectangles overlap (CP-M6-4 H2-2): its scissors
+/// are made disjoint, each less the ones before it. The index of a [`Source::OpTexture`] is
+/// the operation's in `ops`.
 fn scanout_pass<T>(
-    ops: &[DrawOp<T>],
+    ops: &[ScanoutOp<T>],
     color: &EncodePlan,
     encoded: &[Rect<i32, Framebuffer>],
     scene: Size<i32, Framebuffer>,
-) -> Option<DrawPass> {
+    texture_size: impl Fn(&T) -> Size<i32, Buffer>,
+) -> Result<Option<DrawPass>, ContractError> {
     let within = |damage: &[Rect<i32, Framebuffer>]| -> Vec<Rect<i32, Framebuffer>> {
         let mut disjoint: Vec<Rect<i32, Framebuffer>> = Vec::new();
         let mut parts: Vec<Rect<i32, Framebuffer>> = Vec::new();
@@ -1655,25 +1681,8 @@ fn scanout_pass<T>(
         }
         disjoint
     };
-    let shapes: Vec<DrawOp<()>> = ops
-        .iter()
-        .filter_map(|op| match op {
-            DrawOp::Sdf {
-                shape,
-                map,
-                clip,
-                damage,
-            } => Some(DrawOp::Sdf {
-                shape: encoded_shape(shape, color),
-                map: *map,
-                clip: *clip,
-                damage: within(damage),
-            }),
-            _ => None,
-        })
-        .collect();
     let full = Rect::from_size(scene);
-    let draws = SceneDraws {
+    let shapes = SceneDraws {
         target: Ndc::new(scene),
         full,
         drawable: |_: &BackdropKey| None,
@@ -1681,7 +1690,70 @@ fn scanout_pass<T>(
         opaque: true,
         users: false,
     };
-    DrawPass::new(Load::Preserve, draws.of(&shapes, 0))
+    let mut draws = Vec::new();
+    for (index, op) in ops.iter().enumerate() {
+        match op {
+            ScanoutOp::Shape {
+                shape,
+                map,
+                clip,
+                damage,
+            } => {
+                let shape: DrawOp<()> = DrawOp::Sdf {
+                    shape: encoded_shape(shape, color),
+                    map: *map,
+                    clip: *clip,
+                    damage: within(damage),
+                };
+                shapes.op(index, &shape, &mut draws);
+            }
+            ScanoutOp::Texture {
+                tex,
+                dst,
+                uv_transform,
+                tint,
+                damage,
+            } => {
+                let size = texture_size(tex);
+                let whole = TextureDraw {
+                    src: Rect::from_size(size).to_f64(),
+                    dst: *dst,
+                    uv_transform: *uv_transform,
+                    y_invert: false,
+                    added_rows: 0,
+                    alpha: 1.0,
+                    filter: Filter::Nearest,
+                    color: TextureColor::BLEND_SPACE,
+                };
+                let Some(uv) = TextureMap::new(&whole, size) else {
+                    continue;
+                };
+                let push = Push::ScanoutTexture {
+                    quad: QuadPush {
+                        dst: shapes.target.rect(*dst),
+                        color: tint.0,
+                        uv_origin: uv.origin,
+                        uv_s: uv.s,
+                        uv_t: uv.t,
+                    },
+                    color: EncodePush::new(color, false)?,
+                };
+                draws.extend(
+                    damage_scissors(&within(damage), *dst, full).map(|scissor| Draw {
+                        pipeline: PipelineKind::ScanoutTexture,
+                        scissor,
+                        push,
+                        source: Some(Source::OpTexture {
+                            op: index,
+                            filter: GpuFilter::Nearest,
+                        }),
+                        second: None,
+                    }),
+                );
+            }
+        }
+    }
+    Ok(DrawPass::new(Load::Preserve, draws))
 }
 
 /// `shape` with its color in the code values `plan` encodes it to: the straight color
@@ -2864,19 +2936,164 @@ mod tests {
 
     /// A badge of the capture indicator's shape (m6-plan 4.6): an opaque red circle of 24 px
     /// at the scene's top-right, its damage `damage`.
-    fn badge(damage: Vec<Rect<i32, Framebuffer>>) -> DrawOp<u32> {
-        DrawOp::Sdf {
+    fn badge(damage: Vec<Rect<i32, Framebuffer>>) -> ScanoutOp<u32> {
+        fill_on_scanout(
+            Rect::from_edges(164.0, 12.0, 188.0, 36.0).unwrap(),
+            12.0,
+            Premultiplied([1.0, 0.0, 0.0, 1.0]),
+            damage,
+        )
+    }
+
+    fn fill_on_scanout(
+        rect: Rect<f64, Framebuffer>,
+        radius: f64,
+        color: Premultiplied,
+        damage: Vec<Rect<i32, Framebuffer>>,
+    ) -> ScanoutOp<u32> {
+        ScanoutOp::Shape {
             shape: SdfShape::Fill {
                 shape: RoundedRect {
-                    rect: Rect::from_edges(164.0, 12.0, 188.0, 36.0).unwrap(),
-                    radii: CornerRadii::uniform(12.0),
+                    rect,
+                    radii: CornerRadii::uniform(radius),
                 },
-                color: Premultiplied([1.0, 0.0, 0.0, 1.0]),
+                color,
             },
             map: Homography::identity(),
             clip: None,
             damage,
         }
+    }
+
+    /// The 20x10 texture `tex` at (40, 20), tinted.
+    fn raster(
+        tex: u32,
+        tint: Premultiplied,
+        damage: Vec<Rect<i32, Framebuffer>>,
+    ) -> ScanoutOp<u32> {
+        ScanoutOp::Texture {
+            tex,
+            dst: rect(40, 20, 60, 30),
+            uv_transform: Transform::Normal,
+            tint,
+            damage,
+        }
+    }
+
+    /// A panel's textures draw between its shapes in the order recorded, each sampling its
+    /// own operation 1:1, once over each pixel of its damage that the encode wrote, with the
+    /// target's encode in its push constants; no capture's encode shows them.
+    #[test]
+    fn scanout_textures_keep_their_order_and_draw_each_pixel_once() {
+        let tint = Premultiplied([0.1, 0.2, 0.3, 0.5]);
+        let mut frame = list(&[solid(full(), vec![full()])]);
+        frame.draw_on_scanout(raster(7, tint, vec![rect(40, 20, 50, 30)]));
+        frame.draw_on_scanout(badge(vec![full()]));
+        frame.draw_on_scanout(raster(8, tint, vec![full(), rect(45, 20, 60, 30)]));
+        let encoded = EncodeDamage::Partial(vec![rect(30, 0, 200, 25), rect(30, 22, 200, 40)]);
+        let (pq, sdr) = (hdr10(), sdr());
+        let spec = |color, format, scanout| EncodeSpec {
+            damage: &encoded,
+            color,
+            format,
+            opaque: true,
+            cursor: TileRead::None,
+            warp: None,
+            scanout,
+        };
+        let specs = [
+            spec(&pq, EncodeFormat::A2r10g10b10, true),
+            spec(&sdr, EncodeFormat::Bgra8, false),
+        ];
+        let p = plan(&frame, scene(), &specs, |_| None, tex_size).unwrap();
+        let [(0, pass)] = scanout_passes(&p)[..] else {
+            panic!("one scanout pass: {p:?}");
+        };
+        let mut order: Vec<_> = pass.draws.iter().map(|d| (d.pipeline, d.source)).collect();
+        order.dedup();
+        let texture = |op| {
+            let filter = GpuFilter::Nearest;
+            (
+                PipelineKind::ScanoutTexture,
+                Some(Source::OpTexture { op, filter }),
+            )
+        };
+        assert_eq!(order, [texture(0), (PipelineKind::Sdf, None), texture(2)]);
+        for (op, covered) in [(0, 10 * 10), (2, 20 * 10)] {
+            let draws: Vec<_> = (pass.draws.iter())
+                .filter(|d| (d.pipeline, d.source) == texture(op))
+                .collect();
+            let area: i32 = (draws.iter())
+                .map(|d| d.scissor.width() * d.scissor.height())
+                .sum();
+            assert_eq!(area, covered, "{draws:?}");
+            for (i, a) in draws.iter().enumerate() {
+                for b in &draws[i + 1..] {
+                    let shared = a.scissor.intersection(&b.scissor);
+                    assert!(shared.is_none_or(|r| r.is_empty()), "{a:?} {b:?}");
+                }
+                let Push::ScanoutTexture { quad, color } = a.push else {
+                    panic!("a scanout texture's push: {a:?}");
+                };
+                assert_eq!(quad.dst, ndc(rect(40, 20, 60, 30)));
+                assert_eq!(quad.color, tint.0, "the shader encodes, not the plan");
+                assert_close(uv_corners(&quad), [(0., 0.), (1., 0.), (0., 1.)], "whole");
+                assert_eq!(color, EncodePush::new(&pq, false).unwrap());
+            }
+        }
+    }
+
+    /// The turned output's texture is turned with it.
+    #[test]
+    fn a_scanout_texture_turns_with_the_output() {
+        let mut frame = list(&[]);
+        frame.draw_on_scanout(ScanoutOp::Texture {
+            tex: 1,
+            dst: rect(40, 20, 50, 40),
+            uv_transform: Transform::_90,
+            tint: Premultiplied([1.0; 4]),
+            damage: vec![full()],
+        });
+        let sdr = sdr();
+        let specs = [EncodeSpec {
+            damage: &EncodeDamage::Full,
+            color: &sdr,
+            format: EncodeFormat::Bgra8,
+            opaque: true,
+            cursor: TileRead::None,
+            warp: None,
+            scanout: true,
+        }];
+        let p = plan(&frame, scene(), &specs, |_| None, tex_size).unwrap();
+        let [(0, pass)] = scanout_passes(&p)[..] else {
+            panic!("one scanout pass: {p:?}");
+        };
+        let Push::ScanoutTexture { quad, .. } = pass.draws[0].push else {
+            panic!("{pass:?}");
+        };
+        assert_close(uv_corners(&quad), [(0., 1.), (0., 0.), (1., 1.)], "90");
+    }
+
+    /// The block `Quad` of scanout_texture.frag: the quad, then the encode from byte 64.
+    #[test]
+    fn a_scanout_textures_push_puts_the_encode_after_the_quad() {
+        let quad = QuadPush {
+            dst: [1.0, 2.0, 3.0, 4.0],
+            color: [0.5; 4],
+            uv_origin: [0.0; 2],
+            uv_s: [1.0, 0.0],
+            uv_t: [0.0, 1.0],
+        };
+        for (plan, len) in [(sdr(), 72), (hdr10(), 128)] {
+            let color = EncodePush::new(&plan, false).unwrap();
+            let bytes = Push::ScanoutTexture { quad, color }.bytes();
+            assert_eq!(bytes.len(), len);
+            assert_eq!(bytes[..56], Push::Quad(quad).bytes()[..]);
+            assert_eq!(bytes[64..], Push::Encode(color).bytes()[..]);
+        }
+        let kind = PipelineKind::ScanoutTexture;
+        assert_eq!(kind.blend(), Blend::PremultipliedOver);
+        assert_eq!(kind.geometry(), Geometry::Quad);
     }
 
     /// The scanout passes of `p`, with their targets.
@@ -2894,12 +3111,11 @@ mod tests {
     /// whose spec is the scanout's alone, right after its encode, where that encode wrote in
     /// this frame (their damage within the encode's: a shape drawn again over itself would
     /// blend twice), with their colors in the target's encoding; a capture's encode never
-    /// shows them, and an operation that is no shape draws nothing there.
+    /// shows them.
     #[test]
     fn scanout_shapes_draw_on_the_scanout_after_its_encode_only() {
         let mut frame = list(&[solid(full(), vec![full()])]);
         frame.draw_on_scanout(badge(vec![rect(150, 0, 200, 50)]));
-        frame.draw_on_scanout(solid(rect(0, 0, 20, 20), vec![rect(0, 0, 20, 20)]));
         let (sdr, pq) = (sdr(), hdr10());
         let scanout_damage = EncodeDamage::Partial(vec![rect(170, 0, 200, 20), rect(0, 0, 20, 20)]);
         let spec = |damage, color, format, scanout| EncodeSpec {
@@ -2991,30 +3207,18 @@ mod tests {
     /// magnifier's squares as well as the badge.
     #[test]
     fn overlapping_encode_rectangles_draw_the_scanout_shapes_once() {
-        let dim = DrawOp::Sdf {
-            shape: SdfShape::Fill {
-                shape: RoundedRect {
-                    rect: Rect::from_edges(0.0, 0.0, 200.0, 100.0).unwrap(),
-                    radii: CornerRadii::uniform(0.0),
-                },
-                color: Premultiplied([0.0, 0.0, 0.0, 0.4]),
-            },
-            map: Homography::identity(),
-            clip: None,
-            damage: vec![full()],
-        };
-        let square = DrawOp::Sdf {
-            shape: SdfShape::Fill {
-                shape: RoundedRect {
-                    rect: Rect::from_edges(40.0, 40.0, 52.0, 52.0).unwrap(),
-                    radii: CornerRadii::uniform(0.0),
-                },
-                color: Premultiplied([0.2, 0.3, 0.4, 1.0]),
-            },
-            map: Homography::identity(),
-            clip: None,
-            damage: vec![rect(40, 40, 52, 52)],
-        };
+        let dim = fill_on_scanout(
+            full().to_f64(),
+            0.0,
+            Premultiplied([0.0, 0.0, 0.0, 0.4]),
+            vec![full()],
+        );
+        let square = fill_on_scanout(
+            Rect::from_edges(40.0, 40.0, 52.0, 52.0).unwrap(),
+            0.0,
+            Premultiplied([0.2, 0.3, 0.4, 1.0]),
+            vec![rect(40, 40, 52, 52)],
+        );
         let mut frame = list(&[solid(full(), vec![full()])]);
         frame.draw_on_scanout(dim);
         frame.draw_on_scanout(square);
@@ -4190,6 +4394,7 @@ mod tests {
             MeshGlass,
             GradientFill,
             ImageFill,
+            ScanoutTexture,
         ];
         for base in BlendBase::ALL {
             for pass in BlendPass::ALL {
@@ -4221,6 +4426,7 @@ mod tests {
                 | MeshGlass
                 | GradientFill
                 | ImageFill
+                | ScanoutTexture
                 | Blended { .. } => {}
                 // A user pipeline is the frame's lookup's, not the renderer's.
                 User(_) => {}

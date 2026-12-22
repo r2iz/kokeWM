@@ -9,12 +9,14 @@ publish.workspace = true
 [dependencies]
 koke-ipc.workspace = true
 anyhow.workspace = true
+base64.workspace = true
+# For the agent broker's and the dedicated sessions' processes and sockets (and, in the tests,
+# a listener with a full backlog).
+rustix = { workspace = true, features = ["event", "fs", "net", "process", "rand"] }
 
 [dev-dependencies]
 # The tests' lines of the event stream, and the names of its kinds.
 serde_json.workspace = true
-# net: the tests' kokeWM that takes no connections (a listener with a full backlog).
-rustix = { workspace = true, features = ["net"] }
 tempfile.workspace = true
 
 [lints]

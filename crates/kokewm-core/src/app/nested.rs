@@ -48,6 +48,7 @@ use smithay::reexports::wayland_server::Display;
 
 use super::State;
 use super::actions::{self, Launcher};
+use super::agent::Authority;
 use super::cli::{BackendConfig, LaunchConfig, ValidationMode};
 use super::clock_log;
 use super::control::{BackendControl, ConfigureMode, ControlError};
@@ -66,7 +67,7 @@ use super::rebuild_host::OutputsRebuild;
 use super::recovery::{LostCause, Recovery, RecoveryStep, RenderDeviceFactory};
 use super::redraw::{DamageCause, DamageCauses};
 use super::render_device::VkRenderDeviceFactory;
-use super::runtime::Runtime;
+use super::runtime::{AgentChannel, Runtime};
 use super::selfcheck::ExitStatus;
 use super::stats::{FrameLog, FrameReport, FramesInFlight, StatsOutcome, StatsWriter};
 use super::stop::{SessionSignals, SessionStop, Stop};
@@ -93,7 +94,7 @@ use scale::{NestedOutputState, NestedScalePolicy};
 /// The title of the host window.
 const WINDOW_TITLE: &str = "kokeWM nested";
 /// The app_id of the host window.
-const WINDOW_APP_ID: &str = "kokewm-nested";
+pub(super) const WINDOW_APP_ID: &str = "kokewm-nested";
 /// The name of kokeWM's output.
 const OUTPUT_NAME: &str = "nested-1";
 /// The one head of the nested mode: the host window.
@@ -1182,7 +1183,11 @@ pub(crate) fn host_allocator_on(node: DrmNodeId) -> Result<HostAllocator, Launch
 
 /// Runs the nested mode with the signal source created first by `app::run`. Once the
 /// socket listens, every way out goes through the exit sequence.
-pub(crate) fn run(cfg: LaunchConfig, signals: SessionSignals) -> Result<ExitStatus, LaunchError> {
+pub(crate) fn run(
+    cfg: LaunchConfig,
+    signals: SessionSignals,
+    agents: Option<AgentChannel>,
+) -> Result<ExitStatus, LaunchError> {
     let host = HostConnection::connect_to_env().map_err(LaunchErrorKind::Host)?;
     let mut event_loop: EventLoop<'static, NestedApp> =
         EventLoop::try_new().map_err(LaunchErrorKind::EventLoop)?;
@@ -1194,6 +1199,10 @@ pub(crate) fn run(cfg: LaunchConfig, signals: SessionSignals) -> Result<ExitStat
         |app| &mut app.stop,
         |app| app.runtime.reap_clients(),
     )?;
+    // The user sees this session's window, and answers for its agents as anywhere.
+    if let Some(channel) = agents {
+        app.runtime.dedicate_to_agents(channel, Authority::Physical);
+    }
     let socket = app
         .runtime
         .listen(&app.handle, cfg.socket.as_deref(), |app| &mut app.runtime)?;

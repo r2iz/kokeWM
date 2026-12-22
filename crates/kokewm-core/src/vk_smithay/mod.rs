@@ -15,6 +15,8 @@ pub(crate) mod frame;
 pub(crate) mod frame_ops;
 pub(crate) mod layer_store;
 pub(crate) mod renderer;
+#[cfg(test)]
+pub(crate) mod scanout_picture;
 pub(crate) mod scene;
 #[cfg(feature = "gpu-tests")]
 pub(crate) mod testing;

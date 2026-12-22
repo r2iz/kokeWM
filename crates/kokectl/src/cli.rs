@@ -49,13 +49,11 @@ impl fmt::Display for UsageError {
 
 /// The command of `args` (without the program name).
 pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
-    if let [agent, run, separator, command, ..] = args
+    if let [agent, rest @ ..] = args
         && agent == "agent"
-        && run == "run"
-        && separator == "--"
-        && !command.is_empty()
+        && let Some(command) = AgentCommand::parse_program(rest)
     {
-        return Ok(Command::Agent(AgentCommand::Run(args[3..].to_vec())));
+        return command.map(Command::Agent).map_err(UsageError);
     }
     let words = args
         .iter()
@@ -77,25 +75,10 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
             }
             return Ok(Command::Help(own(topic)));
         }
-        ["agent", "list"] => return Ok(Command::Agent(AgentCommand::List)),
-        ["agent", "offer", peer, target @ ..] => {
-            let peer = peer
-                .parse::<u64>()
-                .ok()
-                .filter(|&n| n != 0)
-                .ok_or_else(|| UsageError("agent offer needs a positive peer number".into()))?;
-            let window = match target {
-                ["--desktop"] => None,
-                ["--window", id] if !id.is_empty() && !id.starts_with('-') => {
-                    Some((*id).to_owned())
-                }
-                _ => {
-                    return Err(UsageError(
-                        "agent offer needs --window WINDOW or --desktop".into(),
-                    ));
-                }
-            };
-            return Ok(Command::Agent(AgentCommand::Offer { peer, window }));
+        ["agent", rest @ ..] => {
+            return AgentCommand::parse(rest)
+                .map(Command::Agent)
+                .map_err(UsageError);
         }
         ["events", flags @ ..] => return Ok(Command::Events(event_kinds(flags)?)),
         ["screenshot", "window", flags @ ..] => return screenshot_window(flags),

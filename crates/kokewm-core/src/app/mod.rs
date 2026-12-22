@@ -5,6 +5,7 @@ pub(crate) mod actions;
 mod activation;
 mod agent;
 mod agent_delivery;
+mod agent_observe;
 mod agent_transport;
 mod agent_ui;
 mod arrange;
@@ -206,6 +207,7 @@ pub struct State {
     seat: AppSeat,
     agent: agent::Control,
     agent_seats: agent_delivery::AgentSeats,
+    agent_observe: agent_observe::Observations,
     agent_ui: agent_ui::AgentUi,
     /// The pointer's cursor (`app::cursor`).
     cursor: cursor::PointerCursor,
@@ -383,6 +385,7 @@ impl State {
             seat,
             agent: agent::Control::default(),
             agent_seats: agent_delivery::AgentSeats::default(),
+            agent_observe: agent_observe::Observations::default(),
             agent_ui: agent_ui::AgentUi::default(),
             cursor,
             drag: None,

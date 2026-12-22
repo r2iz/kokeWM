@@ -186,6 +186,7 @@ fn the_defaults_are_those_of_appendix_b() {
     assert!(c.ime.enabled);
     assert_eq!(c.ime.command, strings(&["fcitx5"]));
     assert_eq!(c.policy.host, None);
+    assert_eq!(c.policy.path, None);
     assert_eq!(
         c.policy.source, None,
         "the build's: an installed kokeWM's policy/"
@@ -809,6 +810,10 @@ fn each_problem_is_reported_at_its_key_path() {
         ("[policy]\nhost = []", "policy.host"),
         ("[policy]\nsource = \"elsewhere\"", "policy.source"),
         ("[policy]\nsource = \"/home/u/policy\"", "policy.source"),
+        ("[policy]\npath = ''", "policy.path"),
+        ("[policy]\npath = \" \\t\\u3000\"", "policy.path"),
+        ("[policy]\npath = \"a\\u0000b\"", "policy.path"),
+        ("[policy]\npath = 123", "policy.path"),
         ("[policy]\nwatch = 1", "policy.watch"),
         ("[policy]\nnotify = \"yes\"", "policy.notify"),
         ("[selection]\nclipboard = true", "selection.clipboard"),
@@ -842,6 +847,16 @@ fn the_policy_source_is_one_of_three() {
     ] {
         let c = parse(&format!("[policy]\nsource = \"{word}\"")).expect(word);
         assert_eq!(c.policy.source, Some(source), "{word}");
+    }
+}
+
+#[test]
+fn policy_path_preserves_literal_directory_names() {
+    for path in ["policy", "../my policy", "/srv/policy", " ~/$HOME "] {
+        let text = format!("[policy]\npath = '{path}'");
+        let config = parse(&text).expect("valid policy path");
+        assert_eq!(config.policy.path.as_deref(), Some(path));
+        assert_eq!(config.policy.source, None);
     }
 }
 

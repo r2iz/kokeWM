@@ -1,11 +1,35 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The agent gets two pipes. Only kokectl holds the compositor connection.
+//! `kokectl agent`: what reaches kokeWM's agent socket.
+//!
+//! | Module | One sentence |
+//! |---|---|
+//! | `commands` | the arguments of the agent commands, and what each prints |
+//! | `broker` | the process that keeps a handle's connection, and carries out commands on it |
+//! | `connection` | one version 2 connection to an agent socket |
+//! | `endpoint` | the kokeWM a command names: the user's, or a dedicated session's |
+//! | `end_reason` | what kokeWM's word for why a grant ended means |
+//! | `last_words` | why a handle ended, for the commands that come after |
+//! | `private_dir` | a directory only the user can enter |
+//! | `keys` | the names of keys |
+//! | `session` | kokeWMs of an agent's own |
+//!
+//! `agent run` is here: the isolated agent gets two pipes, and only kokectl holds the
+//! compositor connection.
 
+mod broker;
+mod commands;
+mod connection;
+mod end_reason;
+mod endpoint;
+mod keys;
+mod last_words;
+mod private_dir;
+mod session;
 #[cfg(test)]
 mod tests;
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
@@ -15,63 +39,43 @@ use std::thread;
 use anyhow::{Context, bail};
 use koke_ipc::{LineCodec, Value};
 
-const MAX_LINE: usize = 16 * 1024;
+pub(crate) use commands::AgentCommand;
+use connection::{MAX_REPLY, MAX_REQUEST, read_message};
 
-#[derive(Debug, PartialEq)]
-pub(crate) enum AgentCommand {
-    Run(Vec<OsString>),
-    List,
-    Offer { peer: u64, window: Option<String> },
+/// Runs `argv` isolated, with `stream` as its agent connection. If an `environment` is given,
+/// the agent must start with `hello`, and gets no further unless that is where it leads.
+fn run_isolated(
+    argv: &[OsString],
+    dotnet: bool,
+    stream: UnixStream,
+    environment: Option<&'static str>,
+) -> anyhow::Result<()> {
+    let child = sandbox(argv, dotnet)
+        .spawn()
+        .context("cannot start the isolated agent with /usr/bin/bwrap")?;
+    mediate(child, stream, environment)
 }
 
-impl AgentCommand {
-    pub(crate) fn execute(self, mut stream: UnixStream) -> anyhow::Result<()> {
-        let mut request = Value::Null;
-        match self {
-            Self::Run(argv) => {
-                let child = sandbox(&argv)
-                    .spawn()
-                    .context("cannot start the isolated agent with /usr/bin/bwrap")?;
-                return mediate(child, stream);
-            }
-            Self::List => request["op"] = "list".into(),
-            Self::Offer { peer, window } => {
-                request["op"] = "offer".into();
-                request["peer"] = peer.into();
-                if let Some(window) = window {
-                    request["window"] = window.into();
-                } else {
-                    request["desktop"] = true.into();
-                }
-            }
-        }
-        stream.set_write_timeout(Some(crate::TIMEOUT))?;
-        stream.set_read_timeout(Some(crate::TIMEOUT))?;
-        stream.write_all(&LineCodec::new(MAX_LINE - 1).encode(&request)?)?;
-        let reply = read_message(&mut BufReader::new(stream))?.context("agent socket closed")?;
-        if reply["ok"] != true {
-            bail!(
-                "agent request failed: {}",
-                reply["error"].as_str().unwrap_or("bad reply")
-            );
-        }
-        if request["op"] == "list" {
-            let peers = reply["peers"].as_array().context("missing peer list")?;
-            println!("PEER\tPID\tSTATE");
-            for peer in peers {
-                let id = peer["peer"].as_u64().context("missing peer number")?;
-                let pid = peer["pid"].as_u64().context("missing process ID")?;
-                let state = peer["state"].as_str().context("missing state")?;
-                println!("{id}\t{pid}\t{state}");
-            }
-        } else {
-            println!("Control proposed. Waiting for physical approval.");
-        }
-        Ok(())
-    }
-}
+const DOTNET: [&str; 14] = [
+    "--proc",
+    "/proc",
+    "--ro-bind",
+    "/usr/share/dotnet",
+    "/usr/share/dotnet",
+    "--setenv",
+    "HOME",
+    "/tmp",
+    "--setenv",
+    "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT",
+    "1",
+    "--setenv",
+    "DOTNET_CLI_TELEMETRY_OPTOUT",
+    "1",
+];
 
-fn sandbox(argv: &[OsString]) -> Command {
+/// The command that runs `argv` in its sandbox. `dotnet` adds the .NET runtime, and the /proc
+/// of the sandbox's own processes, which it needs.
+fn sandbox(argv: &[OsString], dotnet: bool) -> Command {
     let mut command = Command::new("/usr/bin/bwrap");
     command
         .env_clear()
@@ -116,8 +120,9 @@ fn sandbox(argv: &[OsString]) -> Command {
             "/tmp",
             "--chdir",
             "/tmp",
-            "--",
         ])
+        .args(dotnet.then_some(DOTNET).into_iter().flatten())
+        .arg("--")
         .args(argv)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -125,8 +130,12 @@ fn sandbox(argv: &[OsString]) -> Command {
     command
 }
 
-fn mediate(mut child: Child, stream: UnixStream) -> anyhow::Result<()> {
-    let result = relay(&mut child, &stream);
+fn mediate(
+    mut child: Child,
+    stream: UnixStream,
+    environment: Option<&'static str>,
+) -> anyhow::Result<()> {
+    let result = relay(&mut child, &stream, environment);
     let _ = stream.shutdown(Shutdown::Both);
     if result.is_err() {
         let _ = child.kill();
@@ -141,22 +150,53 @@ fn mediate(mut child: Child, stream: UnixStream) -> anyhow::Result<()> {
 
 /// End on the first EOF in either direction. Even if the other pipe is blocked, closing
 /// the connection immediately revokes any outstanding request or grant.
-fn relay(child: &mut Child, stream: &UnixStream) -> anyhow::Result<()> {
-    let requests = child.stdout.take().context("no agent stdout")?;
+fn relay(
+    child: &mut Child,
+    stream: &UnixStream,
+    environment: Option<&'static str>,
+) -> anyhow::Result<()> {
+    let mut requests = BufReader::new(child.stdout.take().context("no agent stdout")?);
     let mut replies = child.stdin.take().context("no agent stdin")?;
     let mut writer = stream.try_clone()?;
     let mut reader = BufReader::new(stream.try_clone()?);
     writer.set_write_timeout(Some(crate::TIMEOUT))?;
     let (ended, first) = mpsc::channel();
     let agent = ended.clone();
+    let (greeted, greeting) = mpsc::channel();
     thread::Builder::new().spawn(move || {
-        let result = forward_requests(requests, &mut writer);
+        let result = (|| {
+            // Nothing but hello is sent before a reply told where the connection leads.
+            while environment.is_some() {
+                let hello = read_message(&mut requests, MAX_REQUEST)?.context("no hello")?;
+                if hello["op"] != "hello" {
+                    bail!("an agent of a dedicated session starts with hello");
+                }
+                forward(&hello, &mut writer)?;
+                if greeting.recv()? {
+                    break;
+                }
+            }
+            forward_requests(requests, &mut writer)
+        })();
         let _ = agent.send(result);
     })?;
     thread::Builder::new().spawn(move || {
         let result = (|| {
-            while let Some(reply) = read_message(&mut reader)? {
-                replies.write_all(&LineCodec::new(MAX_LINE - 1).encode(&reply)?)?;
+            while let Some(environment) = environment {
+                let hello = read_message(&mut reader, MAX_REPLY)?.context("no reply to hello")?;
+                // A refused hello led nowhere, and the agent may say it another way.
+                let refused = hello["ok"] == false;
+                if !refused && (hello["ok"] != true || hello["environment"] != environment) {
+                    bail!("the connection does not lead to a {environment} kokeWM");
+                }
+                replies.write_all(&LineCodec::new(MAX_REPLY - 1).encode(&hello)?)?;
+                greeted.send(!refused)?;
+                if !refused {
+                    break;
+                }
+            }
+            while let Some(reply) = read_message(&mut reader, MAX_REPLY)? {
+                replies.write_all(&LineCodec::new(MAX_REPLY - 1).encode(&reply)?)?;
             }
             bail!("agent connection closed")
         })();
@@ -165,31 +205,25 @@ fn relay(child: &mut Child, stream: &UnixStream) -> anyhow::Result<()> {
     first.recv()?.context("agent relay failed")
 }
 
-/// Only re-encode the parsed value. Never pass the original, potentially ambiguous
-/// spelling of an operation across the sandbox boundary.
+/// Sends on every request the agent may make, until the end of `input`.
 fn forward_requests(input: impl Read, output: &mut impl Write) -> anyhow::Result<()> {
     let mut input = BufReader::new(input);
-    while let Some(request) = read_message(&mut input)? {
-        match request["op"].as_str() {
-            Some(
-                "request" | "status" | "release" | "move" | "button" | "scroll" | "key" | "text",
-            ) => {}
-            _ => bail!("operation unavailable to isolated agents"),
-        }
-        output.write_all(&LineCodec::new(MAX_LINE - 1).encode(&request)?)?;
+    while let Some(request) = read_message(&mut input, MAX_REQUEST)? {
+        forward(&request, output)?;
     }
     Ok(())
 }
 
-fn read_message(input: &mut impl BufRead) -> anyhow::Result<Option<Value>> {
-    let mut line = Vec::new();
-    if input.take(MAX_LINE as u64).read_until(b'\n', &mut line)? == 0 {
-        return Ok(None);
+/// Only re-encode the parsed value. Never pass the original, potentially ambiguous
+/// spelling of an operation across the sandbox boundary.
+fn forward(request: &Value, output: &mut impl Write) -> anyhow::Result<()> {
+    match request["op"].as_str() {
+        Some(
+            "hello" | "request" | "status" | "release" | "observe" | "image_read" | "wait" | "move"
+            | "button" | "scroll" | "key" | "text" | "click" | "scroll_at" | "chord",
+        ) => {}
+        _ => bail!("operation unavailable to isolated agents"),
     }
-    if !line.ends_with(b"\n") {
-        bail!("oversized or incomplete agent message");
-    }
-    let mut codec = LineCodec::new(MAX_LINE - 1);
-    codec.push(&line);
-    Ok(Some(codec.next_value()?.context("empty agent message")?))
+    output.write_all(&LineCodec::new(MAX_REQUEST - 1).encode(request)?)?;
+    Ok(())
 }

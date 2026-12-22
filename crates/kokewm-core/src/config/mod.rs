@@ -80,6 +80,18 @@ pub(crate) struct Config {
     pub(crate) capture: CaptureConfig,
     /// `[ui]`.
     pub(crate) ui: UiConfig,
+    /// `[agent]`.
+    pub(crate) agent: AgentConfig,
+}
+
+/// `[agent]`: the programs that ask to see and operate windows for the user (kokectl agent).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct AgentConfig {
+    /// Let agents connect. Each still asks for the window or desktop it wants, and the user
+    /// answers on the screen.
+    pub(crate) control: bool,
 }
 
 /// `[ui]`: the decorations' fonts (m6-plan 3 の 37): the names the generic families map to
@@ -502,6 +514,11 @@ pub(crate) struct PolicyConfig {
     /// `source`; unset, the build decides (`app::policy_host`): an installed kokeWM's, or a
     /// `host`'s, is [`PolicySource::Directory`], else [`PolicySource::Off`].
     pub(crate) source: Option<PolicySource>,
+    /// Source directory for `source = "policy"`, absolute or relative to the configuration
+    /// directory. No shell expansion. Omit to use `policy/` and allow automatic setup.
+    // Match Rust's trim(): ECMAScript \s excludes U+0085 and includes U+FEFF.
+    #[cfg_attr(test, schemars(extend("pattern" = r"^[\s\u0085]*([^\s\u0085\u0000]|\uFEFF)[^\u0000]*$")))]
+    pub(crate) path: Option<String>,
     /// `watch`: the source is built again at each save (by default).
     pub(crate) watch: bool,
     /// `notify`: each problem of the source is a desktop notification too (decision 9: off by
@@ -514,6 +531,7 @@ impl Default for PolicyConfig {
         Self {
             host: None,
             source: None,
+            path: None,
             watch: true,
             notify: false,
         }
@@ -525,8 +543,7 @@ impl Default for PolicyConfig {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(field_identifier, rename_all = "kebab-case")]
 pub(crate) enum PolicySource {
-    /// `"policy"`: the C# source in `policy/` of the configuration directory, built by the
-    /// policy host.
+    /// `"policy"`: the policy host builds the C# source in the configured directory.
     #[serde(rename = "policy")]
     Directory,
     /// `"builtin"`: the default policy built into the host, without building any source.

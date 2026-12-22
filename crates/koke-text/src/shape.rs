@@ -104,6 +104,9 @@ pub struct ShapeMetrics {
     pub baseline: f32,
     /// Whether the run ends with the ellipsis.
     pub ellipsized: bool,
+    /// Whether a character it shows has no glyph in any font (a box is drawn in its place, or
+    /// nothing without any font).
+    pub missing_glyphs: bool,
 }
 
 /// The face that sets a part of a run (`kokectl debug ui`, the fallback's tests).
@@ -237,6 +240,11 @@ impl Typesetter {
             Some(room) => natural.min(room),
             None => natural,
         };
+        let missing_glyphs = if self.fonts.db().is_empty() {
+            !text.is_empty()
+        } else {
+            (buffer.layout_runs()).any(|run| run.glyphs.iter().any(|g| g.glyph_id == 0))
+        };
         let id = ShapeId(self.next_id);
         self.next_id += 1;
         let metrics = ShapeMetrics {
@@ -246,6 +254,7 @@ impl Typesetter {
             height: style.line_height(),
             baseline,
             ellipsized,
+            missing_glyphs,
         };
         let glyphs: usize = buffer.layout_runs().map(|run| run.glyphs.len()).sum();
         let bytes = text.len() + glyphs * GLYPH_BYTES + SHAPE_BYTES;

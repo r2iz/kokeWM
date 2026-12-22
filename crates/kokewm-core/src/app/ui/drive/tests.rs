@@ -261,6 +261,80 @@ fn cutout_client_corners_hit_resize_edges_and_leave_popups_hittable() {
 }
 
 #[test]
+fn a_turned_client_corner_uses_the_output_under_the_pointer_and_the_bar_hovers() {
+    use crate::app::focus::Hit;
+    use crate::decor::{Edge, Part};
+
+    let mut decoration = bar(30);
+    decoration.root.role = Some(UiRole::ResizeEdge);
+    decoration.root.style.as_mut().unwrap().corner_radius = Some(7.0);
+    let mut hosted = Hosted::new();
+    hosted.send(vec![declare(1, 1, decoration)]);
+    let mut client = hosted.fixture.connect().unwrap();
+    let (_, id) = hosted.map_ssd_at(&mut client, "t", (1250.0, 100.0));
+    let fixture = &mut hosted.fixture;
+    let state = fixture.state_mut();
+    state.fx_mut().set_rotation(id, std::f64::consts::PI);
+    let window = state.windows().get(id).unwrap().window();
+
+    // The bottom-right corner at rest is past the output's right edge (1280).
+    let corner = Point::new(1250.5, 100.5);
+    let inside = Point::new(1259.0, 100.5);
+    assert!(state.client_cutout_at(id, window, corner));
+    assert!(!state.client_cutout_at(id, window, inside));
+    assert_eq!(
+        state.hit(corner),
+        Some(Hit::Decoration(id, Part::Edge(Edge::BottomRight)))
+    );
+    assert!(matches!(state.hit(inside), Some(Hit::Surface { .. })));
+
+    fixture.pointer_at(1270.0, 168.0);
+    fixture.settle(&mut [&mut client]).unwrap();
+    assert!(
+        fixture
+            .state()
+            .decoration_hovered(id)
+            .contains(&koke_ui::NodeId(2))
+    );
+    fixture.pointer_at(1270.0, 110.0);
+    fixture.settle(&mut [&mut client]).unwrap();
+    assert!(fixture.state().decoration_hovered(id).is_empty());
+}
+
+#[test]
+fn a_tilted_client_keeps_its_rounded_cutout_and_loses_input_edge_on() {
+    use crate::app::focus::Hit;
+    use crate::decor::{Edge, Part};
+    use crate::fx::{Tilt, VisualState};
+
+    let mut decoration = bar(30);
+    decoration.root.role = Some(UiRole::ResizeEdge);
+    decoration.root.style.as_mut().unwrap().corner_radius = Some(7.0);
+    let (mut hosted, _client, _top, id) = hosted_window(decoration);
+    let visual = VisualState {
+        tilt: Tilt::default().rotated(0.95, 0.0),
+        ..VisualState::identity(frame(&hosted.fixture, id))
+    };
+    let state = hosted.fixture.state_mut();
+    state.fx_mut().set_tilt(id, visual.tilt);
+    let map = visual.projection();
+    let corner = map.map(Point::new(0.5, 77.5)).unwrap();
+    let inside = map.map(Point::new(9.0, 77.5)).unwrap();
+    assert_eq!(
+        state.hit(corner),
+        Some(Hit::Decoration(id, Part::Edge(Edge::BottomLeft)))
+    );
+    assert!(matches!(state.hit(inside), Some(Hit::Surface { .. })));
+
+    let edge = Tilt::default().rotated(0.0, std::f64::consts::FRAC_PI_2);
+    state.fx_mut().set_tilt(id, edge);
+    let window = state.windows().get(id).unwrap().window();
+    let center = Point::new(32.0, 39.0);
+    assert!(state.client_cutout_at(id, window, center));
+    assert!(state.hit(center).is_none());
+}
+
+#[test]
 fn input_uses_the_client_radius_from_the_displayed_maximize_sample() {
     use crate::app::ui::paint::decorations::LatestPieces;
     use crate::elements::effect::Radii;

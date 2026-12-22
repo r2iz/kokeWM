@@ -1,0 +1,8 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- The agent consent panel's looks, wording and motion. It runs only while the panel is
+     generated: kokeWM embeds the result and has no C# of it at run time. -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../../../policy/Koke.Policy.Sdk/Koke.Policy.Sdk.csproj" />
+  </ItemGroup>
+</Project>

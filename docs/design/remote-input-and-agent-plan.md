@@ -18,7 +18,7 @@ M9 の設計候補。実装方式と権限モデルは未決。4 章の Q1〜Q11
 | [仮想キーボード](../../crates/kokewm-core/src/protocols/virtual_keyboard.rs) | `zwp_virtual_keyboard_manager_v1` v1 を独自実装し、`ORDINARY` の全クライアントに公開している。この公開範囲の承認は保留中。 |
 | 仮想ポインタ | kokeWM は `zwlr_virtual_pointer_manager_v1` を公開していない。同梱の [Smithay](../../third_party/smithay/src/wayland/virtual_pointer/) に v2 の実装がある。 |
 | 一時的な seat | `ext_transient_seat_manager_v1` は kokeWM、Smithay とも未対応。wayland-protocols の staging に XML とバインディングがある。 |
-| [画面キャプチャ](../../crates/kokewm-core/src/app/capture.rs) | `CAPTURE` 権限で ext-image-copy-capture を利用できる。モニター、toplevel、カーソルの各セッションに対応。上限はクライアントごとに 64、全体で 1024。`zwlr_screencopy_manager_v1` は未対応。 |
+| [画面キャプチャ](../../crates/kokewm-core/src/app/capture.rs) | `CAPTURE` 権限で ext-image-copy-capture と wlr-screencopy v3 を利用できる。ext はモニター、toplevel、カーソルの各セッションに、wlr は出力全体と出力内の指定領域に対応する。上限はクライアントごとに 64、全体で 1024。 |
 | [シェル関連のプロトコル](../adr/0030-shell-protocols.md) | ext-foreign-toplevel-list、wlr-foreign-toplevel、wlr-output-management、output-power、wlr と ext の data-control に対応。 |
 | [IPC](../../crates/koke-ipc/src/request.rs) | `SO_PEERCRED` で同じ UID に限定。ウィンドウ一覧、アクティブ化、終了要求、ワークスペース操作、イベント購読、`kokectl screenshot window` に対応。ID は ext-foreign-toplevel の identifier と共通で、タイトルは返さない。入力を送る API はない。 |
 | [RemoteDesktop](../../crates/koke-dbus/src/mutter/screen_cast.rs) と libei | RemoteDesktop のセッション ID を指定すると `NotSupported` を返す。Smithay の libei バックエンドは無効。 |
@@ -67,7 +67,7 @@ wayvnc のバイナリと man ページから整理した要件。実際の接�
 | P1-1 | 中 | `VIRTUAL_POINTER` 権限と Smithay の仮想ポインタ用グローバルを追加する。`InputEvent` への変換、入力元別のボタン管理、全出力にまたがる座標変換、テストクライアントを実装する。 |
 | P1-2 | 小〜中 | Q11 の回答をもとにキーバインドとアイドル判定を実装する。キーマップの扱いを決め、[利用ガイド](../daily-use.md) に wayvnc の手順を追加する。 |
 | P1-3 | 大 | 複数の seat に対応し、`ext-transient-seat-v1` の `ext_transient_seat_manager_v1` を独自実装する。ロック中はすべての VNC 用 seat の入力先をロック画面に限定する。Smithay の変更条件は 3 章を参照。 |
-| P1-4 | 任意 | P1-0 で必要と判明した場合に限り wlr-screencopy を実装する。 |
+| P1-4 | 完了 | [#32](https://github.com/sim1222/kokeWM/issues/32) の wayfreeze 対応で [wlr-screencopy v3](../adr/0010-capture-scheduling.md#wlr-screencopy-v3) を追加した。 |
 
 RemoteDesktop ポータルと libei は別途検討する。この計画では [ADR-024](../adr/0024-portal-and-dbus-faces.md) の `NotSupported` を維持する。
 

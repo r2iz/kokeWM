@@ -4,9 +4,8 @@
 //! mapped by the face's map and cut off at its edges), then the cube's background over the
 //! whole output.
 //!
-//! A face shows, front to back: its group's windows where they rest on the output (their
-//! surface trees, no popups; kokeWM's decorations are UI trees, which the cube does not draw:
-//! m6-plan U6), the output's bottom and
+//! A face shows, front to back: its group's windows with their persistent turns and
+//! decorations, the output's bottom and
 //! background panels, and black. Every part is darkened by the face's light (its colors, not
 //! their alpha) and named in the face's own namespace of the overview's
 //! ([`EffectNamespace::overview`]), apart from the plain elements of the same surfaces.
@@ -35,7 +34,7 @@ use super::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea, SdfShape, S
 use super::plane::{PlaneElement, ShapeElement, cropped_src};
 use super::scene::{
     EffectNamespace, OutputElement, SceneCube, SceneElements, SceneLayer, SceneSnapshot,
-    SceneWindow, SceneWindowLayer, SurfaceElement, SurfacePlane, popup_elements,
+    SceneWindow, SceneWindowLayer, SurfaceElement, SurfacePlane, plane_map, popup_elements,
 };
 use crate::geom_bridge::{
     global_point_from_smithay, point_to_smithay, rect_from_smithay, rect_to_smithay,
@@ -134,7 +133,19 @@ where
     for w in face.windows {
         let root = color.window(&w.window);
         match window_elements(r, w, place, tint, out, ns, &root) {
-            Ok(parts) => elements.extend(parts),
+            Ok(mut parts) => {
+                if w.visual.is_some() {
+                    for part in &mut parts {
+                        match part {
+                            OutputElement::Picture(p) => p.clip_to(*place),
+                            OutputElement::Plane(p) => p.clip_to(*place),
+                            OutputElement::Shape(p) => p.clip_to(*place),
+                            _ => {}
+                        }
+                    }
+                }
+                elements.extend(parts);
+            }
             Err(e) => unplaced.push(e),
         }
     }
@@ -189,8 +200,7 @@ where
     SceneElements { elements, unplaced }
 }
 
-/// The elements of window `w` on a face (at `place`, tinted by `tint`, in namespace `ns`):
-/// its surface tree where it rests on `out`, in its colors (`root`).
+/// A window's decorated layer or live surfaces, turned before the face's projection.
 /// A window whose surfaces a plane cannot draw as they are (a YCbCr surface, which no plane
 /// samples; two or more surfaces under the curve, adapted after their composite: D-2) is its
 /// raw layer on one plane when the scene carries it (J-2930, J-2972; its popups, which the
@@ -212,6 +222,18 @@ where
     let geometry = global_point_from_smithay(w.window.geometry().loc).to_f64();
     let origin = koke_geom::Point::new(w.loc.x() - geometry.x(), w.loc.y() - geometry.y());
     let loc: SmithayPoint<i32, Physical> = point_to_smithay(out.snap(origin)?);
+    let mut placed = *place;
+    if let Some(visual) = &w.visual {
+        placed.map = plane_map(out, visual).then(&place.map);
+        // The face boundary is in the space after the window's own turn.
+        placed.clip = None;
+    }
+    let place = &placed;
+    if let Some(layer) = w.layer.as_ref()
+        && let Some(plane) = layer_on_face(layer, loc, out, place, tint, ns, root)
+    {
+        return Ok(vec![OutputElement::Picture(plane)]);
+    }
     let scale = render_scale_to_smithay(out.scale());
     let surfaces: Vec<WaylandSurfaceRenderElement<R>> = match w.window.toplevel() {
         Some(toplevel) => render_elements_from_surface_tree(
@@ -224,12 +246,6 @@ where
         ),
         None => w.window.render_elements(r, loc, scale, 1.0),
     };
-    let layered = (w.client_radii() != Radii::SQUARE || root.needs_layer_on_planes(surfaces.len()))
-        .then(|| layer_on_face(w.layer.as_ref()?, loc, out, place, tint, ns, root))
-        .flatten();
-    if let Some(layer) = layered {
-        return Ok(vec![OutputElement::Picture(layer)]);
-    }
     let mut elements = Vec::new();
     let mut client = *place;
     if w.client_radii() != Radii::SQUARE {
@@ -238,12 +254,14 @@ where
                 .into_iter()
                 .filter_map(|e| surface_element(e.0, scale, place, tint, ns, root)),
         );
-        client.clip = w.client_geometry(loc, out.scale()).and_then(|clip| {
-            rect_from_smithay(clip)
-                .ok()?
-                .to_f64()
-                .intersection(&place.clip?)
-        });
+        let Some(geometry) = w.client_geometry(loc, out.scale()) else {
+            return Ok(elements);
+        };
+        let rect = rect_from_smithay(geometry)?.to_f64();
+        client.clip = rect.intersection(&place.clip.unwrap_or(rect));
+        if client.clip.is_none() {
+            return Ok(elements);
+        }
     }
     elements.extend(
         surfaces
@@ -275,7 +293,7 @@ where
     let texture = layer.texture.downcast_ref::<R::TextureId>()?;
     let geometry = Rectangle::new(loc + layer.rect.loc, layer.rect.size);
     let rect = rect_from_smithay(geometry).ok()?.to_f64();
-    let part = rect.intersection(&place.clip?)?;
+    let part = rect.intersection(&place.clip.unwrap_or(rect))?;
     let whole =
         Rectangle::from_size((f64::from(layer.rect.size.w), f64::from(layer.rect.size.h)).into());
     let src = if part == rect {
@@ -326,7 +344,10 @@ where
     R::TextureId: Clone + 'static,
 {
     let id = ns.id(e.id());
-    let clip = place.clip?;
+    let clip = match place.clip {
+        Some(clip) => clip,
+        None => rect_from_smithay(e.geometry(scale)).ok()?.to_f64(),
+    };
     if let WaylandSurfaceTexture::SolidColor(color) = e.texture() {
         let rect = rect_from_smithay(e.geometry(scale)).ok()?.to_f64();
         let [r, g, b, a] = color.components();

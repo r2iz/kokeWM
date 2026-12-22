@@ -47,7 +47,8 @@ use super::color::{
 use super::commit::{DrawnBits, commit_of};
 use super::cursor::CursorElement;
 use super::effect::{
-    BackdropEffect, EffectRenderer, PlaneEffect, RoundedArea, SnapshotKey, ThumbnailKey,
+    BackdropEffect, EffectRenderer, PlaneEffect, RoundedArea, SdfShape, ShapePlace, SnapshotKey,
+    ThumbnailKey,
 };
 use super::effect::{MeshEffect, MeshPart, MeshShape, Radii, UserBinding, UserShade};
 use super::ghost::{GhostElement, GhostGlass};
@@ -56,7 +57,7 @@ use super::layer::{ClientClip, layer_geometry};
 use super::plane::{
     MeshElement, PlaneElement, Sampled, ShapeElement, cropped_src, rounded_coverage, surely_opaque,
 };
-use super::scanout::ScanoutShapeElement;
+use super::scanout::{ScanoutElement, ScanoutShapeElement};
 use super::ui::aero::GlassMap;
 use super::ui::{UiElement, UiPiece, UiUnder, ui_elements};
 use crate::fx::{ShaderSecond, Squeeze, VisualState};
@@ -574,7 +575,7 @@ pub(crate) struct SceneFace {
     pub(crate) brightness: f32,
     /// The element of its black keeps this id.
     pub(crate) fill: Id,
-    /// Front to back, as they rest ([`SceneWindow::visual`] is `None`).
+    /// Front to back, with their persistent turns but no transient animations.
     pub(crate) windows: Vec<SceneWindow>,
 }
 
@@ -727,6 +728,7 @@ impl SceneOverview {
 #[derive(Debug, Clone)]
 pub(crate) struct SceneMiniature {
     pub(crate) window: Window,
+    pub(crate) projection: Option<Homography<GlobalLogical, GlobalLogical>>,
     /// Names its thumbnail's element across frames (in the overview's namespace `part`).
     pub(crate) id: Id,
     /// The overview's namespace its elements are named in: a window the mode shows more
@@ -1137,6 +1139,7 @@ impl SceneWindow {
             v.mesh.is_none()
                 && v.squeeze.is_none()
                 && v.rotation == 0.0
+                && v.tilt.is_flat()
                 && !shader_draws(v, koke_render::UserVertex::Plane)
         })
     }
@@ -1599,8 +1602,9 @@ render_elements! {
     Picture = PlaneElement<R>,
     /// An element of a window's UI decoration (m6-plan U4).
     Ui = UiElement<R>,
-    /// A shape on the output's scanout alone: the capture indicator (m6-plan 4.6).
-    Scanout = ScanoutShapeElement,
+    /// Shapes and texts on the output's scanout alone: the capture indicator (m6-plan 4.6),
+    /// the agents' controls.
+    Scanout = ScanoutElement<<R as RendererSuper>::TextureId>,
 }
 
 impl<R: EffectRenderer + ImportAll> OutputElement<R> {
@@ -1766,7 +1770,7 @@ where
             .and_then(|p| p.downcast_ref::<Vec<UiPiece<R::TextureId>>>());
         if let (Some(map), Some(pieces)) = (ghost.glass.map, pieces) {
             let under = UiUnder {
-                map: &map.map,
+                map: &map.map.homography(),
                 alpha: map.alpha,
                 effects,
             };
@@ -2167,8 +2171,8 @@ fn layer_element<T: Clone + 'static>(
 /// decoration and shadow mapped likewise. Nothing but the popups at alpha 0.
 ///
 /// A surface of a single color (a single-pixel buffer: no texture to put on a plane) is
-/// Smithay's element scaled in whole pixels instead. A window on a mesh (wobbling, squeezing)
-/// is drawn by [`mesh_window_elements`].
+/// Smithay's element scaled in whole pixels, or a projected fill while tilted.
+/// A window on a mesh (wobbling, squeezing) is drawn by [`mesh_window_elements`].
 ///
 /// Each surface's plane draws it in its color (`root`): its decode and the window's
 /// adaptation. Under the curve, a window that shows two or more surfaces and no popup is its
@@ -2192,11 +2196,15 @@ where
         return mesh_window_elements(r, w, visual, loc, out, effects, root);
     }
     let scale = render_scale_to_smithay(out.scale());
-    let fallback = EffectMap::new(
-        out.rect_to_physical(visual.rest)?,
-        out.rect_to_physical(visual.drawn)?,
-    );
-    let map = effect_map(out, visual);
+    let fallback = if visual.tilt.is_flat() {
+        Some(EffectMap::new(
+            out.rect_to_physical(visual.rest)?,
+            out.rect_to_physical(visual.drawn)?,
+        ))
+    } else {
+        None
+    };
+    let map = plane_map(out, visual);
     let popups = popup_elements(r, &w.window, loc, scale, visual.in_place as f32);
     let alpha = visual.alpha as f32;
     let radii = w.client_radii();
@@ -2216,6 +2224,7 @@ where
     let layered = match root.adapt() {
         Some(adapt)
             if radii == Radii::SQUARE
+                && visual.tilt.is_flat()
                 && alpha > 0.0
                 && popups.is_empty()
                 && root.stage(surfaces.len()) == AdaptStage::AfterComposite =>
@@ -2243,8 +2252,7 @@ where
             unplaced: Vec::new(),
         });
     }
-    let transform = map.homography();
-    let rounded = (radii != Radii::SQUARE)
+    let rounded = (radii != Radii::SQUARE || (!visual.tilt.is_flat() && w.layer.is_some()))
         .then(|| {
             rounded_client_element(
                 w,
@@ -2252,7 +2260,7 @@ where
                 out.scale(),
                 &mut surfaces,
                 root,
-                transform,
+                map,
                 alpha,
                 Some(effects),
                 shade,
@@ -2274,18 +2282,44 @@ where
         };
         let color = root.surface_draw(e.id());
         // A YCbCr buffer shows only through its decode, which a plane does not sample: the
-        // surface is moved and scaled as a surface, in its color, under its color's id.
+        // surface can only fall back to a flat draw when the window is flat.
         if let Some((color_id, color)) = color.as_ref().filter(|(_, c)| c.ycbcr().is_some()) {
-            elements.push(OutputElement::Effect(EffectElement {
-                id: effects.id(color_id),
-                surface: SurfaceElement(e),
-                map: fallback,
-                color: Some(*color),
-                crop,
-            }));
+            if let Some(map) = fallback {
+                elements.push(OutputElement::Effect(EffectElement {
+                    id: effects.id(color_id),
+                    surface: SurfaceElement(e),
+                    map,
+                    color: Some(*color),
+                    crop,
+                }));
+            }
             continue;
         }
         let id = effects.id(e.id());
+        if !visual.tilt.is_flat()
+            && let WaylandSurfaceTexture::SolidColor(fill) = e.texture()
+        {
+            let rect = match crop {
+                Some(crop) => crop.place,
+                None => rect_from_smithay(e.geometry(scale))?,
+            };
+            let area = RoundedArea {
+                rect: rect.to_f64(),
+                radii: Radii::SQUARE,
+            };
+            let shape = SdfShape::Fill {
+                area,
+                color: *fill * e.alpha(),
+            };
+            let place = ShapePlace { map, clip: None };
+            let commit = commit_of(&(0u8, e.current_commit(), &shape, &place));
+            if map.project(area.rect).is_ok()
+                && let Some(fill) = ShapeElement::projected(id, commit, shape, place)
+            {
+                elements.push(OutputElement::Shape(fill));
+            }
+            continue;
+        }
         // fx's alpha times the surface's wp_alpha_modifier_v1 multiplier (F3-4): the element
         // was made at fx's alpha.
         let commit = plane_commit(
@@ -2301,22 +2335,16 @@ where
                 scale,
                 id.clone(),
                 commit_of(&(commit, crop.src, crop.place)),
-                transform,
+                map,
                 tint,
                 crop.place.to_f64(),
             ),
-            None => PlaneElement::of_surface(
-                &e,
-                scale,
-                id.clone(),
-                commit,
-                transform,
-                tint,
-                Radii::SQUARE,
-            ),
+            None => {
+                PlaneElement::of_surface(&e, scale, id.clone(), commit, map, tint, Radii::SQUARE)
+            }
         };
-        match plane {
-            Some(plane) => elements.push(OutputElement::Plane(SurfacePlane {
+        match (plane, fallback) {
+            (Some(plane), _) => elements.push(OutputElement::Plane(SurfacePlane {
                 plane: shaded(match color {
                     Some((_, color)) => plane.with_color(color),
                     None => plane,
@@ -2325,13 +2353,14 @@ where
                 surface_id: None,
                 direct: None,
             })),
-            None => elements.push(OutputElement::Effect(EffectElement {
+            (None, Some(map)) => elements.push(OutputElement::Effect(EffectElement {
                 id,
                 surface: SurfaceElement(e),
-                map: fallback,
+                map,
                 color: None,
                 crop,
             })),
+            (None, None) => {}
         }
     }
     let mut unplaced = Vec::new();
@@ -2600,7 +2629,7 @@ where
     }
     let mut unplaced = Vec::new();
     let under = UiUnder {
-        map: &boxed,
+        map: &boxed.homography(),
         alpha,
         effects,
     };
@@ -2880,7 +2909,7 @@ where
             .into_iter()
             .map(|e| colored_element(e.0, &root))
             .collect();
-    let map = effect_map(out, visual);
+    let map = plane_map(out, visual);
     let alpha = visual.alpha as f32;
     let k = out.scale().as_f64();
     let origin = out.origin();
@@ -2918,7 +2947,7 @@ where
             rect: geometry,
             radii: w.client_radii(),
         },
-        transform: map.homography(),
+        transform: map,
         tint: [alpha; 4],
         color: TextureColor {
             decode: None,
@@ -2962,14 +2991,43 @@ where
 /// [`VisualState::placement`] (its frame's rest scaled about its middle, moved to where it is
 /// drawn, and turned about the middle there).
 fn effect_map(out: &OutputFrame, visual: &VisualState) -> Affine2<OutputPhysical> {
+    let (to_logical, to_physical) = effect_coordinates(out);
+    let map = to_logical.then(&visual.placement()).then(&to_physical);
+    Affine2::from_rows(map.rows())
+}
+
+/// The window's plane, including its tilt, in the output's physical pixels.
+pub(super) fn plane_map(
+    out: &OutputFrame,
+    visual: &VisualState,
+) -> Homography<OutputPhysical, OutputPhysical> {
+    if visual.tilt.is_flat() {
+        return effect_map(out, visual).homography();
+    }
+    physical_projection(out, &visual.projection())
+}
+
+/// Express a desktop projection in pixels relative to this output's origin.
+pub(crate) fn physical_projection(
+    out: &OutputFrame,
+    projection: &Homography<GlobalLogical, GlobalLogical>,
+) -> Homography<OutputPhysical, OutputPhysical> {
+    let (to_logical, to_physical) = effect_coordinates(out);
+    to_logical
+        .homography()
+        .then(projection)
+        .then(&to_physical.homography())
+        .relabel()
+}
+
+fn effect_coordinates(out: &OutputFrame) -> (Affine2<GlobalLogical>, Affine2<GlobalLogical>) {
     let k = out.scale().as_f64();
     let origin = out.origin();
     let (x, y) = (f64::from(origin.x()), f64::from(origin.y()));
     let to_logical =
         Affine2::<GlobalLogical>::scaling(1.0 / k, 1.0 / k).then(&Affine2::translation(x, y));
     let to_physical = Affine2::translation(-x, -y).then(&Affine2::scaling(k, k));
-    let map = to_logical.then(&visual.placement()).then(&to_physical);
-    Affine2::from_rows(map.rows())
+    (to_logical, to_physical)
 }
 
 /// Whether a user's shader draws the window of `visual` on a surface of `vertex`'s kind this
@@ -3028,7 +3086,7 @@ fn user_shade(
 /// the new image's revision and the adaptation of their mix.
 fn crossfade_commit(
     t: f32,
-    map: &Affine2<OutputPhysical>,
+    map: &Homography<OutputPhysical, OutputPhysical>,
     alpha: f32,
     revision: u64,
     adapt: Option<&OutputAdapt>,
@@ -3040,13 +3098,14 @@ fn crossfade_commit(
 /// of the color it is drawn in (another color draws it whole).
 fn plane_commit(
     surface: CommitCounter,
-    map: &Affine2<OutputPhysical>,
+    map: &Homography<OutputPhysical, OutputPhysical>,
     alpha: f32,
     color: Option<&Id>,
 ) -> CommitCounter {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    (surface, map, alpha).feed(&mut hasher);
+    // A single-pixel fill under this same id starts with tag 0.
+    (1u8, surface, map, alpha).feed(&mut hasher);
     // The color's id by its `Hash`, as before the commits took bits (judgment-log 146.1:
     // its allocation's address, which a later id may take; 付録 A).
     color.hash(&mut hasher);
@@ -3057,7 +3116,7 @@ fn plane_commit(
 /// its adaptation.
 fn layer_plane_commit(
     revision: u64,
-    map: &Affine2<OutputPhysical>,
+    map: &Homography<OutputPhysical, OutputPhysical>,
     alpha: f32,
     adapt: &OutputAdapt,
 ) -> CommitCounter {
@@ -3071,7 +3130,7 @@ fn layer_plane<R>(
     w: &SceneWindow,
     loc: SmithayPoint<i32, Physical>,
     out: &OutputFrame,
-    map: &Affine2<OutputPhysical>,
+    map: &Homography<OutputPhysical, OutputPhysical>,
     alpha: f32,
     adapt: OutputAdapt,
     effects: EffectNamespace,
@@ -3091,7 +3150,7 @@ where
             rect: place.to_f64(),
             radii: Radii::SQUARE,
         },
-        transform: map.homography(),
+        transform: *map,
         tint: [alpha; 4],
         color: TextureColor::adapted(adapt),
     };
@@ -3375,6 +3434,10 @@ impl<R: Renderer + ImportAll> DirectSurface<R> {
 }
 
 impl<R: Renderer> SurfacePlane<R> {
+    pub(super) fn clip_to(&mut self, place: ShapePlace) {
+        self.plane.clip_to(place);
+    }
+
     /// `plane`, which samples the client buffer `buffer`.
     pub(super) fn new(plane: PlaneElement<R>, buffer: Buffer) -> Self {
         Self {
@@ -4225,6 +4288,48 @@ mod tests {
         assert!(window.needs_client_layer(Scale120::ONE, &color.window(&window.window)));
     }
 
+    #[test]
+    fn a_single_pixel_surface_shows_its_back_as_a_projected_fill() {
+        use crate::fx::{Tilt, VisualState};
+        use koke_geom::Rect;
+
+        let mut fixture = Fixture::new().unwrap();
+        fixture.offer_single_pixel_buffers();
+        let mut client = fixture.connect().unwrap();
+        let top = fixture.map_toplevel(&mut client).unwrap();
+        client.set_window_geometry(top, [0, 0, 1, 1]).unwrap();
+        let _pixel = client.attach_white_pixel(top).unwrap();
+        fixture.roundtrip(&mut client).unwrap();
+        let (_, record) = fixture.state().windows().iter().next().unwrap();
+        let rest = Rect::from_edges(10.0, 10.0, 11.0, 11.0).unwrap();
+        let scene = SceneSnapshot {
+            windows: vec![SceneWindow {
+                window: record.window().clone(),
+                loc: rest.origin(),
+                decoration: None,
+                visual: Some(VisualState {
+                    tilt: Tilt::default().rotated(2.4, 0.2),
+                    ..VisualState::identity(rest)
+                }),
+                layer: None,
+                crossfade: None,
+            }],
+            ..SceneSnapshot::default()
+        };
+        let elements = expect_placed(surface_elements(
+            &mut RecordingRenderer::new(),
+            &scene,
+            &frame(120),
+            &crate::elements::color::SceneColor::default(),
+        ));
+        let [OutputElement::Shape(fill)] = elements.as_slice() else {
+            panic!("expected a projected fill: {elements:?}");
+        };
+        let rect = Rect::from_edges(10.0, 10.0, 11.0, 11.0).unwrap();
+        let quad = fill.place().map.project(rect).unwrap();
+        assert!(!quad.faces_front());
+    }
+
     /// Maps `count` toplevels on one client and returns their windows.
     fn mapped_windows(count: usize) -> (Fixture, TestClient, Vec<Window>) {
         let mut fixture = Fixture::new().expect("a fixture");
@@ -4251,6 +4356,204 @@ mod tests {
             Transform::Normal,
         )
         .expect("a valid output frame")
+    }
+
+    #[test]
+    fn a_tilted_client_its_layer_and_crossfade_share_one_output_plane() {
+        use super::{SceneCrossfade, SceneSample, SceneWindowLayer};
+        use crate::elements::commit::oracle::Moved;
+        use crate::elements::effect::SnapshotKey;
+        use crate::fx::{Tilt, VisualState};
+        use koke_color::OutputAdapt;
+        use koke_geom::Rect;
+        use smithay::backend::renderer::element::Id;
+        use std::rc::Rc;
+
+        let (_fixture, _client, windows) = mapped_windows(1);
+        let out = OutputFrame::new(
+            Point::new(-200, 30),
+            Size::new(640, 480).unwrap(),
+            Scale120::from_wire(180).unwrap(),
+            Transform::Normal,
+        )
+        .unwrap();
+        let rest = Rect::from_edges(-140.0, 70.0, -76.0, 118.0).unwrap();
+        let visual = VisualState {
+            rotation: 0.2,
+            tilt: Tilt::default().rotated(0.4, -0.25),
+            ..VisualState::identity(rest)
+        };
+        let mut scene = SceneSnapshot {
+            windows: vec![SceneWindow {
+                window: windows[0].clone(),
+                loc: rest.origin(),
+                decoration: None,
+                visual: Some(visual.clone()),
+                layer: None,
+                crossfade: None,
+            }],
+            ..SceneSnapshot::default()
+        };
+        let mut renderer = RecordingRenderer::new();
+        let color = crate::elements::color::SceneColor::default();
+        let client = expect_placed(surface_elements(&mut renderer, &scene, &out, &color));
+        let [OutputElement::Plane(plane)] = client.as_slice() else {
+            panic!("expected a projected client: {client:?}");
+        };
+        let map = plane.effect().transform;
+        assert!(!map.is_affine());
+        for corner in [(90, 60), (186, 60), (186, 132), (90, 132)] {
+            let p = Point::new(corner.0, corner.1);
+            let projected = visual.projection().map(out.physical_to_global(p)).unwrap();
+            let drawn = map
+                .map(Point::new(f64::from(p.x()), f64::from(p.y())))
+                .unwrap();
+            assert!((drawn.x() - (projected.x() + 200.0) * 1.5).abs() < 1e-9);
+            assert!((drawn.y() - (projected.y() - 30.0) * 1.5).abs() < 1e-9);
+        }
+
+        let texture = renderer.add_snapshot(SnapshotKey(9400), (96, 72).into());
+        scene.windows[0].layer = Some(SceneWindowLayer {
+            id: Id::new(),
+            texture: Rc::new(texture),
+            rect: Rectangle::from_size((96, 72).into()),
+            scale: out.scale(),
+            revision: 1,
+        });
+        let layer = super::layer_plane::<RecordingRenderer>(
+            &scene.windows[0],
+            (90, 60).into(),
+            &out,
+            &map,
+            1.0,
+            OutputAdapt::sample(),
+            scene.effects,
+        )
+        .expect("a projected layer");
+        assert_eq!(layer.effect().transform, map);
+
+        let mut sample = |key| {
+            renderer.add_snapshot(key, BUFFER.into());
+            SceneSample {
+                key,
+                src: Rectangle::from_size((64.0, 48.0).into()),
+                revision: 1,
+                decodes: Vec::new(),
+            }
+        };
+        scene.windows[0].crossfade = Some(SceneCrossfade {
+            old: sample(SnapshotKey(9401)),
+            new: Some(sample(SnapshotKey(9402))),
+            id: Id::new(),
+            t: 0.5,
+            old_clip: None,
+        });
+        let faded = expect_placed(surface_elements(&mut renderer, &scene, &out, &color));
+        let [OutputElement::Picture(picture)] = faded.as_slice() else {
+            panic!("expected a projected crossfade: {faded:?}");
+        };
+        assert_eq!(picture.effect().transform, map);
+
+        for yaw in [std::f64::consts::FRAC_PI_2, 2.4] {
+            scene.windows[0].visual.as_mut().unwrap().tilt = Tilt::default().rotated(yaw, 0.0);
+            let drawn = expect_placed(surface_elements(&mut renderer, &scene, &out, &color));
+            if yaw == std::f64::consts::FRAC_PI_2 {
+                assert!(drawn.is_empty(), "edge-on crossfade: {drawn:?}");
+            } else {
+                let [OutputElement::Picture(back)] = drawn.as_slice() else {
+                    panic!("expected the back of the crossfade: {drawn:?}");
+                };
+                let effect = back.effect();
+                assert!(
+                    !effect
+                        .transform
+                        .project(effect.area.rect)
+                        .unwrap()
+                        .faces_front()
+                );
+                assert_ne!(back.current_commit(), picture.current_commit());
+            }
+        }
+    }
+
+    #[test]
+    fn a_decorated_window_disappears_edge_on_and_reappears_mirrored() {
+        use super::{SceneDecoration, SceneUi, UiElement, UiPiece};
+        use crate::elements::effect::{Radii, RoundedArea, SdfShape};
+        use crate::fx::{Tilt, VisualState};
+        use crate::testkit::recording::RecordingTexture;
+        use koke_geom::{Affine2, Rect};
+        use smithay::backend::renderer::Color32F;
+        use smithay::backend::renderer::element::Id;
+        use std::f64::consts::{FRAC_PI_2, PI};
+        use std::rc::Rc;
+
+        let (fixture, _client, windows) = mapped_windows(1);
+        let (id, _) = fixture.state().windows().iter().next().unwrap();
+        let mut ui = SceneUi::of(id);
+        ui.pieces = Some(Rc::new(vec![UiPiece::<RecordingTexture>::Shape {
+            id: Id::new(),
+            shape: SdfShape::Shadow {
+                area: RoundedArea {
+                    rect: Rect::from_edges(0.0, 0.0, 64.0, 48.0).unwrap(),
+                    radii: Radii::SQUARE,
+                },
+                sigma: 4.0,
+                color: Color32F::BLACK,
+                cutout: None,
+            },
+            map: Affine2::identity(),
+            clip: None,
+            opaque: false,
+        }]));
+        let rest = Rect::from_edges(0.0, 0.0, 64.0, 48.0).unwrap();
+        let mut scene = SceneSnapshot {
+            windows: vec![SceneWindow {
+                window: windows[0].clone(),
+                loc: rest.origin(),
+                decoration: Some(SceneDecoration { ui }),
+                visual: None,
+                layer: None,
+                crossfade: None,
+            }],
+            ..SceneSnapshot::default()
+        };
+        let mut renderer = RecordingRenderer::new();
+        let color = crate::elements::color::SceneColor::default();
+        for (yaw, pitch, edge) in [
+            (FRAC_PI_2, 0.0, true),
+            (PI, 0.0, false),
+            (0.0, -FRAC_PI_2, true),
+            (0.0, -PI, false),
+        ] {
+            scene.windows[0].visual = Some(VisualState {
+                tilt: Tilt::default().rotated(yaw, pitch),
+                rotation: 0.3,
+                ..VisualState::identity(rest)
+            });
+            let elements =
+                expect_placed(surface_elements(&mut renderer, &scene, &frame(120), &color));
+            if edge {
+                assert!(elements.is_empty(), "edge-on: {elements:?}");
+                continue;
+            }
+            let [
+                OutputElement::Plane(client),
+                OutputElement::Ui(UiElement::Shape(shadow)),
+            ] = elements.as_slice()
+            else {
+                panic!("expected a mirrored client and shadow: {elements:?}");
+            };
+            let effect = client.effect();
+            assert!(
+                !effect
+                    .transform
+                    .project(effect.area.rect)
+                    .unwrap()
+                    .faces_front()
+            );
+            assert_eq!(shadow.place().map, effect.transform);
+        }
     }
 
     #[test]
@@ -4987,6 +5290,15 @@ mod tests {
                 "turned",
                 Some(VisualState {
                     rotation: 0.3,
+                    ..at_rest.clone()
+                }),
+                false,
+                false,
+            ),
+            (
+                "tilted",
+                Some(VisualState {
+                    tilt: crate::fx::Tilt::default().rotated(0.4, 0.1),
                     ..at_rest.clone()
                 }),
                 false,

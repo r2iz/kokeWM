@@ -1575,6 +1575,7 @@ pub(crate) mod tests {
             height: 25.0,
             baseline: 20.0,
             ellipsized: false,
+            missing_glyphs: false,
         };
         let key = |n: usize| ShapeKey::new(&format!("run {n}"), &style(), 400.0, epoch);
         let mut main = LearnedMeasures::default();
@@ -1625,6 +1626,7 @@ pub(crate) mod tests {
             height: 25.0,
             baseline: 20.0,
             ellipsized: false,
+            missing_glyphs: false,
         };
         let key = ShapeKey::new("run", &style(), 400.0, epoch);
         let mut main = LearnedMeasures::default();

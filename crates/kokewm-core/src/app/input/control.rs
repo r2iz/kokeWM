@@ -6,20 +6,31 @@ use std::collections::HashSet;
 use koke_geom::{GlobalLogical, Point};
 use koke_time::Clock;
 use smithay::input::keyboard::Keycode;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::{InputState, Origin, State, physical_mods, run};
-use crate::app::agent::Decision;
+use crate::app::agent::{Cue, Decision};
 use crate::app::focus::Hit;
-use crate::input::binding::Action;
+use crate::input::binding::{Action, ModKey, Mods};
 use crate::input::{InputEvent, KeyInput, KeySource, OutputId, emergency};
+use crate::wm::WindowId;
+use crate::wm::ops::WindowMode;
 
 const LEFT: u32 = 0x110;
 type Button = (OutputId, u64, Decision);
 
 #[derive(Default)]
 pub(super) struct Control {
+    #[cfg(test)]
+    pub(super) interceptions: usize,
+    #[cfg(test)]
+    pub(super) bypass_motion_hooks: bool,
+    #[cfg(test)]
+    pub(super) panel_queries: std::cell::Cell<usize>,
     pub(super) physical: Option<Point<f64, GlobalLogical>>,
     pub(super) synthetic: bool,
+    /// The physical press belongs to the compositor through release, even after reclaim.
+    pub(super) moving: Option<WindowId>,
     confirm: Option<Button>,
     buttons: HashSet<(Option<u64>, u32)>,
     keys: HashSet<(KeySource, Keycode)>,
@@ -74,6 +85,14 @@ impl InputState {
 }
 
 impl State {
+    // Smithay can enter this surface on the last button-up without another motion.
+    pub(in crate::app) fn agent_pending_pointer(&self) -> Option<WlSurface> {
+        self.input
+            .pointer_given
+            .clone()
+            .filter(|_| self.seat.pointer.is_grabbed())
+    }
+
     pub(crate) fn agent_input_busy(&self) -> bool {
         let input = &self.input;
         !input.held.is_empty()
@@ -96,12 +115,18 @@ impl State {
 
     pub(crate) fn agent_input_changed(&mut self) {
         self.input.control.confirm = None;
+        if let Some(window) = self.input.control.moving
+            && self.agent_desktop()
+        {
+            self.cancel_interactive(window);
+        }
         self.follow_focus();
         self.refresh_pointer();
     }
 
     pub(in crate::app) fn agent_keys_blocked(&self) -> bool {
-        !self.session_locked()
+        self.agent_controls()
+            && !self.session_locked()
             && (self.agent_desktop()
                 || (self
                     .windows
@@ -122,27 +147,128 @@ impl State {
             return None;
         }
         let output = self.pointer_output()?;
-        if !self.agent_visible(output) || !self.agent_ui_ready(output) {
-            return None;
-        }
         let (revision, decision) = self.agent_button_at(self.pointer_location())?;
-        if decision == Decision::Allow && !self.agent_allow_armed() {
-            return None;
+        let answers = || {
+            revision == self.agent_revision()
+                && self.agent_visible(output)
+                && self.agent_ui_ready(output)
+        };
+        let live = match decision {
+            // A grant's number is never reused: an older frame can still end it.
+            Decision::Take(_) | Decision::TakeAll => true,
+            Decision::Deny => answers(),
+            Decision::Allow => answers() && self.agent_allow_armed(),
+        };
+        live.then_some((output, revision, decision))
+    }
+
+    /// The control the physical pointer is on, and its output.
+    pub(in crate::app) fn agent_cued(&self) -> Option<(OutputId, Cue)> {
+        let button = self.control_button()?;
+        let (output, _, decision) = button;
+        let pressed = self.input.control.confirm == Some(button);
+        Some((output, Cue { decision, pressed }))
+    }
+
+    pub(crate) fn agent_cue(&self, output: OutputId) -> Option<Cue> {
+        let (on, cue) = self.agent_cued()?;
+        (on == output).then_some(cue)
+    }
+
+    pub(in crate::app) fn agent_forget_press(&mut self) {
+        self.input.control.confirm = None;
+    }
+
+    pub(super) fn agent_pointer_checks(&self) -> bool {
+        #[cfg(test)]
+        if self.input.control.bypass_motion_hooks {
+            return false;
         }
-        (revision == self.agent_revision()).then_some((output, revision, decision))
+        // A previously presented panel can still shield a client after revocation.
+        self.input.control.moving.is_some() || self.agent_controls() || self.agent_ui_present()
+    }
+
+    pub(super) fn pointer_over_panel(&self, at: Point<f64, GlobalLogical>) -> bool {
+        #[cfg(test)]
+        {
+            let queries = &self.input.control.panel_queries;
+            queries.set(queries.get() + 1);
+        }
+        self.agent_panel_at(at)
     }
 
     pub(super) fn pointer_blocked(&self) -> bool {
-        if self.session_locked() {
+        if self.input.control.moving.is_some() {
+            return true;
+        }
+        if !self.agent_pointer_checks() || self.session_locked() {
             return false;
         }
         if !self.agent_controls() {
-            return self.agent_panel_at(self.pointer_location());
+            return self.pointer_over_panel(self.pointer_location());
         }
         let at = self.pointer_location();
         self.agent_desktop()
-            || self.agent_panel_at(at)
+            || self.pointer_over_panel(at)
             || (!self.mode_owns_pointer() && matches!(self.hit(at), Some(Hit::Cover)))
+    }
+
+    fn movable_delegated_window(&self) -> Option<WindowId> {
+        if !self.physical_pointer_here()
+            || self.agent_desktop()
+            || self.session_locked()
+            || self.mode_owns_pointer()
+            || self.seat.pointer.is_grabbed()
+            || self.pointer_constrained()
+            || self.input.gesture.is_some()
+            || self.drag.is_some()
+            || self.interactive.is_active()
+            || !self.input.buttons.is_empty()
+            || !self.input.button_sources.is_empty()
+            || self
+                .input
+                .control
+                .buttons
+                .iter()
+                .any(|(source, _)| source.is_none())
+            || self.input_waits()
+            || !self.input.held.is_empty()
+        {
+            return None;
+        }
+        let id = super::pointer::window_of(self.scene_hit(self.pointer_location())?)?;
+        (self.agent_blocked(id)
+            && matches!(
+                self.windows.mode(id),
+                Some(WindowMode::Normal | WindowMode::Maximized)
+            ))
+        .then_some(id)
+    }
+
+    pub(super) fn delegated_handle(&self) -> Option<WindowId> {
+        let badge = self.agent_badge_at(self.pointer_location())?;
+        self.movable_delegated_window().filter(|&id| id == badge)
+    }
+
+    fn delegated_move_target(&mut self) -> Option<WindowId> {
+        let at = self.pointer_location();
+        if self.pointer_over_panel(at) {
+            return self.delegated_handle();
+        }
+        let id = self.movable_delegated_window()?;
+        // A focused delegated window withholds even Mod from the shared keyboard.
+        let down: Vec<_> = self
+            .input
+            .physical_keys()
+            .chain(self.input.control.physical_keys())
+            .collect();
+        let key = self.config_bindings().table.mod_key();
+        let expected = Mods {
+            logo: key == ModKey::Super,
+            alt: key == ModKey::Alt,
+            ..Mods::default()
+        };
+        (physical_mods(self, &down)? == expected).then_some(id)
     }
 }
 
@@ -159,6 +285,22 @@ pub(super) fn intercept(
     origin: Origin,
     stage: Stage,
 ) -> bool {
+    let control = &state.input.control;
+    #[cfg(test)]
+    if control.bypass_motion_hooks {
+        return false;
+    }
+    if !state.agent_pointer_checks()
+        && control.keys.is_empty()
+        && control.buttons.is_empty()
+        && !matches!(event, InputEvent::PointerReset | InputEvent::PointerLeft)
+    {
+        return false;
+    }
+    #[cfg(test)]
+    {
+        state.input.control.interceptions += 1;
+    }
     match *event {
         InputEvent::Key {
             code,
@@ -196,7 +338,9 @@ pub(super) fn intercept(
             true
         }
         InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. } => {
-            origin == Origin::VirtualPointer && state.agent_desktop() && !state.session_locked()
+            origin == Origin::VirtualPointer
+                && (state.input.control.moving.is_some()
+                    || (state.agent_desktop() && !state.session_locked()))
         }
         _ => false,
     }
@@ -206,7 +350,10 @@ fn button(state: &mut State, source: Option<u64>, code: u32, pressed: bool, stag
     let id = (source, code);
     let capture = &mut state.input.control.buttons;
     // Until an earlier motion is dispatched the current hit may be a different button.
-    if stage == Stage::Arrival && state.input.held.pointer_motion_pending() {
+    if stage == Stage::Arrival
+        && (state.input.held.pointer_motion_pending()
+            || (state.input.control.moving.is_some() && !state.input.held.is_empty()))
+    {
         if source.is_none() && code == LEFT {
             state.input.control.confirm = None;
         }
@@ -217,11 +364,30 @@ fn button(state: &mut State, source: Option<u64>, code: u32, pressed: bool, stag
         };
     }
     if pressed {
+        if state.input.control.moving.is_some() {
+            if !state.input.button_sources.contains(&id) {
+                capture.insert(id);
+            }
+            return true;
+        }
         if capture.contains(&id) {
             return true;
         }
         if state.input.button_sources.contains(&id) || !state.pointer_blocked() {
             return false;
+        }
+        if source.is_none()
+            && code == LEFT
+            && let Some(window) = state.delegated_move_target()
+        {
+            state.input.control.confirm = None;
+            if stage == Stage::Arrival {
+                return false;
+            }
+            if state.begin_delegated_move(window) {
+                state.input.control.moving = Some(window);
+                return false;
+            }
         }
         state.input.control.buttons.insert(id);
     } else if !capture.remove(&id) {

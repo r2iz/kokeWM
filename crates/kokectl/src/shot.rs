@@ -148,7 +148,7 @@ fn open_regular(path: &Path) -> anyhow::Result<File> {
 
 /// Puts what `picture` holds in place of `file`, whole or not at all: into a new temporary
 /// file beside it, synced, then renamed onto it.
-fn replace(file: &Path, picture: &mut File) -> anyhow::Result<()> {
+pub(crate) fn replace(file: &Path, picture: &mut impl io::Read) -> anyhow::Result<()> {
     let name = file
         .file_name()
         .and_then(OsStr::to_str)

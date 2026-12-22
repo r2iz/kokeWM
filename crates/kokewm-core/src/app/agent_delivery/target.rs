@@ -40,7 +40,8 @@ impl State {
         let data = client.get_data::<ClientState>()?;
         if data.is_gone()
             || !(data.caps() == ClientCaps::ORDINARY
-                || data.caps() == ClientCaps::SANDBOXED && data.sandbox().is_some())
+                || data.caps() == ClientCaps::SANDBOXED
+                    && (data.sandbox().is_some() || self.agent_dedicated()))
         {
             return None;
         }
@@ -58,7 +59,7 @@ impl State {
         Some(surface.clone())
     }
 
-    fn agent_at(&self, scope: Scope, position: Position) -> Option<Position> {
+    pub(super) fn agent_at(&self, scope: Scope, position: Position) -> Option<Position> {
         match scope {
             Scope::Desktop => Some(position),
             Scope::Window(id) => {
@@ -72,7 +73,11 @@ impl State {
         }
     }
 
-    fn agent_surface(&self, expected: WindowId, surface: &WlSurface) -> Option<Position> {
+    pub(super) fn agent_surface(
+        &self,
+        expected: WindowId,
+        surface: &WlSurface,
+    ) -> Option<Position> {
         if !surface.is_alive() {
             return None;
         }
@@ -103,7 +108,15 @@ impl State {
     }
 }
 
-fn protected(name: &str) -> bool {
+/// Whether an app of this name asks for secrets or consent. The window of a nested kokeWM
+/// does: through it an agent could see that desktop and press its Allow.
+pub(in crate::app) fn protected(name: &str) -> bool {
+    // An executable replaced by an update has this mark in /proc. Whole names only: many
+    // titles mention kokeWM.
+    let program = name.strip_suffix(" (deleted)").unwrap_or(name);
+    if program == "kokewm" || program == crate::app::nested::WINDOW_APP_ID {
+        return true;
+    }
     let name = name.to_ascii_lowercase();
     [
         "polkit",
@@ -137,38 +150,53 @@ impl Devices {
                 || valid(self.keyboard_window, self.keyboard.current_focus()))
     }
 
-    pub(super) fn pointer_target(&self, state: &State) -> Result<Target, &'static str> {
-        let at = state
-            .agent_at(self.scope, self.position.ok_or("move required")?)
-            .ok_or("window not shown")?;
-        if !self.buttons.is_empty() {
+    pub(super) fn pointer_target(
+        &self,
+        state: &State,
+        position: Option<Position>,
+    ) -> Result<Target, &'static str> {
+        let held = if !self.buttons.is_empty() {
             let id = self.pointer_window.ok_or("lost pointer window")?;
             let (surface, _) = self
                 .pointer
                 .grab_start_data()
                 .and_then(|grab| grab.focus)
                 .ok_or("lost pointer grab")?;
-            let origin = state
+            Some((id, surface))
+        } else {
+            None
+        };
+        state.agent_pointer_target(self.scope, position, held)
+    }
+}
+
+impl State {
+    pub(super) fn agent_pointer_target(
+        &self,
+        scope: Scope,
+        position: Option<Position>,
+        held: Option<(WindowId, WlSurface)>,
+    ) -> Result<Target, &'static str> {
+        let at = self
+            .agent_at(scope, position.ok_or("move required")?)
+            .ok_or("window not shown")?;
+        if let Some((id, surface)) = held {
+            let origin = self
                 .agent_surface(id, &surface)
                 .ok_or("lost pointer target")?;
-            return Ok(Target {
-                id,
-                at,
-                surface,
-                origin,
-            });
+            return self.agent_aim(scope, id, at, surface, origin);
         }
-        let (id, surface, origin) = match self.scope {
+        let (id, surface, origin) = match scope {
             Scope::Window(id) => {
-                let (surface, origin) = state.surface_under(id, at).ok_or("outside window")?;
+                let (surface, origin) = self.surface_at_rest(id, at).ok_or("outside window")?;
                 (id, surface, origin)
             }
             Scope::Desktop => {
-                if !state
+                if !self
                     .outputs
                     .iter()
                     .any(|(_, output)| output.frame.logical_rect().to_f64().contains_point(at))
-                    || state.agent_panel_at(at)
+                    || self.agent_panel_at(at)
                 {
                     return Err("outside application");
                 }
@@ -176,16 +204,45 @@ impl Devices {
                     target: FocusTarget::Window(id),
                     surface,
                     origin,
-                }) = state.scene_hit(at)
+                }) = self.scene_hit(at)
                 else {
                     return Err("outside application");
                 };
                 (id, surface, origin)
             }
         };
-        state
-            .agent_surface(id, &surface)
+        self.agent_surface(id, &surface)
             .ok_or("ineligible target")?;
+        self.agent_aim(scope, id, at, surface, origin)
+    }
+
+    /// `surface` with the origin that gives the client the point of its window shown at `at`:
+    /// a point of the desktop goes back through the window's turn. Popups have none, and a
+    /// point of the window itself is on its unturned plane already.
+    fn agent_aim(
+        &self,
+        scope: Scope,
+        id: WindowId,
+        at: Position,
+        surface: WlSurface,
+        origin: Position,
+    ) -> Result<Target, &'static str> {
+        let turned = matches!(scope, Scope::Desktop)
+            && self.window_projection(id).is_some()
+            && self.agent_root(id).as_ref() == Some(&root_surface(&surface));
+        let origin = if turned {
+            // Near the vanishing line a point can be past what wl_fixed holds.
+            let fits = |p: &Position| {
+                (p.x() - origin.x()).abs() < 8_388_608.0 && (p.y() - origin.y()).abs() < 8_388_608.0
+            };
+            let point = (self.window_input_point(id, at).filter(fits)).ok_or("outside window")?;
+            Point::new(
+                origin.x() + (at.x() - point.x()),
+                origin.y() + (at.y() - point.y()),
+            )
+        } else {
+            origin
+        };
         Ok(Target {
             id,
             at,

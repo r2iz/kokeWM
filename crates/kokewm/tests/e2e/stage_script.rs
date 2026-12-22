@@ -21,6 +21,9 @@ const SKEL: [(&str, &str); 3] = [
     ("policy/Default.cs", "class Default {}\n"),
 ];
 
+/// The skill of the test's repository, as `data/skills`.
+const SKILL: &str = "kokewm-computer-use/SKILL.md";
+
 fn script() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
@@ -46,6 +49,17 @@ impl StageRepo {
             fs::create_dir_all(path.parent().expect("a parent")).expect("the skel");
             fs::write(path, text).expect("a file of the skel");
         }
+        for (file, text) in [
+            (SKILL, "[cli](references/cli.md)\n"),
+            ("kokewm-computer-use/references/cli.md", "# CLI\n"),
+            ("kokewm-computer-use/samples/task/Program.cs", "\n"),
+            ("kokewm-computer-use/samples/task/bin/old.dll", "\n"),
+            ("kokewm-computer-use/samples/task/obj/old.json", "\n"),
+        ] {
+            let path = repo.join("data/skills").join(file);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("the skill");
+            fs::write(path, text).expect("a file of the skill");
+        }
         fs::create_dir_all(repo.join("target/stage/usr/share/kokewm")).expect("an earlier stage");
         fs::write(repo.join("target/stage/usr/share/kokewm/stale"), b"").expect("a stale file");
         fs::create_dir(dir.join("outside")).expect("the directory beside it");
@@ -59,9 +73,12 @@ impl StageRepo {
             &dotnet,
             format!(
                 "#!/bin/bash\nprintf '%s\\n' \"$*\" >>'{}'\n\
-                 while (($#)); do [[ $1 == --output ]] && : >\"$2/Koke.Policy.Launcher.dll\"; \
-                 shift; done\n",
-                dir.join("calls").display()
+                 [[ $* == *Koke.Agent.Sdk* && -e '{}' ]] && exit 1\n\
+                 project=$2\nwhile (($#)); do if [[ $1 == --output ]]; then\n\
+                 if [[ $project == sdk/* ]]; then touch \"$2/Koke.Agent.Sdk.\"{{dll,xml,pdb,deps.json}}\n\
+                 else : >\"$2/Koke.Policy.Launcher.dll\"; fi; fi; shift; done\n",
+                dir.join("calls").display(),
+                dir.join("sdk-fails").display()
             ),
         )
         .expect("the stand-in dotnet");
@@ -159,6 +176,45 @@ fn staging_copies_the_skel_and_publishes_the_launcher() {
             assert!(fixture.dir.join(kept).exists(), "{dir}: {kept} is gone");
         }
     }
+}
+
+/// The skill keeps its relative references also through a link to it, without what a
+/// sample's build left; of the published agent SDK only the assembly and its documentation
+/// are staged. A failed publish fails the stage.
+#[test]
+fn staging_adds_the_skill_and_the_agent_sdk() {
+    let artifacts = Artifacts::new("stage_tree_agent");
+    let fixture = StageRepo::new(artifacts.path("fixture"));
+
+    assert_eq!(fixture.stage("target/stage"), 0, "{}", fixture.calls());
+
+    let usr = fixture.repo.join("target/stage/usr");
+    let skill = usr.join("share/kokewm/skills/kokewm-computer-use");
+    let link = fixture.dir.join("linked-skill");
+    std::os::unix::fs::symlink(&skill, &link).expect("the user's link");
+    assert!(link.join("SKILL.md").is_file());
+    assert!(link.join("references/cli.md").is_file());
+    assert!(link.join("samples/task/Program.cs").is_file());
+    for left in ["bin", "obj"] {
+        assert!(!skill.join("samples/task").join(left).exists(), "{left}");
+        assert!(
+            fixture
+                .repo
+                .join("data/skills/kokewm-computer-use/samples/task")
+                .join(left)
+                .exists(),
+            "the source's {left} was removed"
+        );
+    }
+    let mut sdk: Vec<_> = fs::read_dir(usr.join("lib/kokewm/agent-sdk"))
+        .expect("the SDK")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    sdk.sort();
+    assert_eq!(sdk, ["Koke.Agent.Sdk.dll", "Koke.Agent.Sdk.xml"]);
+
+    fs::write(fixture.dir.join("sdk-fails"), b"").expect("the mark");
+    assert_ne!(fixture.stage("target/stage"), 0);
 }
 
 /// A mistyped DIR (the repository, its data, `target/` itself, a path out of it) is
