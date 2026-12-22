@@ -17,6 +17,7 @@ use crate::testkit::fake_capture::FakeCaptureDrawer;
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::{BTN_LEFT, KEY_A};
 
+mod scroll;
 mod seats;
 
 struct Rig {

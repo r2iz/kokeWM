@@ -99,6 +99,15 @@ pub enum SeatEvent {
     },
 }
 
+/// What the pointer said up to one `wl_pointer.frame`, which a client takes as one event.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PointerFrame {
+    /// Its events, in order.
+    pub events: Vec<SeatEvent>,
+    /// The time of each scroll and stop among them, in milliseconds.
+    pub axis_times: Vec<u32>,
+}
+
 /// Which of the wl_seats a [`TestClient`] takes, and whose devices, as toolkits differ in it.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum SeatChoice {
@@ -138,6 +147,9 @@ pub(super) struct SeatDevices {
     /// with.
     pub(super) button_serial: Option<u32>,
     events: Vec<SeatEvent>,
+    /// The pointer's events again, by their frames, and those no frame closed yet.
+    frames: Vec<PointerFrame>,
+    unframed: PointerFrame,
     /// How many keys (`wl_keyboard.key`) came in all, whatever was taken of `events`.
     pub(super) keys_received: usize,
     /// The text of every keymap received, in order.
@@ -180,6 +192,12 @@ impl TestClient {
     /// Takes the events of [`Self::seat_events`], leaving none.
     pub fn take_seat_events(&mut self) -> Vec<SeatEvent> {
         std::mem::take(&mut self.events.seat_devices.events)
+    }
+
+    /// Takes the frames of the pointer's events received so far, in order. A wl_pointer before
+    /// version 5 has none.
+    pub fn take_pointer_frames(&mut self) -> Vec<PointerFrame> {
+        std::mem::take(&mut self.events.seat_devices.frames)
     }
 
     /// The keys (evdev codes) pressed and released on this client's surfaces, in order.
@@ -490,6 +508,18 @@ impl Dispatch<WlPointer, ()> for Events {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        let unframed = &mut events.seat_devices.unframed;
+        match event {
+            wl_pointer::Event::Frame => {
+                let frame = std::mem::take(unframed);
+                events.seat_devices.frames.push(frame);
+                return;
+            }
+            wl_pointer::Event::Axis { time, .. } | wl_pointer::Event::AxisStop { time, .. } => {
+                unframed.axis_times.push(time);
+            }
+            _ => {}
+        }
         let event = match event {
             wl_pointer::Event::Enter {
                 serial,
@@ -559,6 +589,7 @@ impl Dispatch<WlPointer, ()> for Events {
             },
             _ => return,
         };
+        events.seat_devices.unframed.events.push(event.clone());
         events.seat_devices.events.push(event);
     }
 }

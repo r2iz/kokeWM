@@ -3,7 +3,7 @@
 //! A connection speaks version 1 (a single input grant) unless it starts with `hello`.
 use super::refusal::Refusal;
 use super::{Access, AccessKind, Action, Grant, LEASE_TTL, REQUEST_TTL, Scope, SeatMode, State};
-use super::{Authority, Bid, Ending, views::Subject};
+use super::{Authority, Bid, Ending, Scroll, ScrollUnit, views::Subject};
 use koke_time::Clock;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -121,6 +121,8 @@ enum CommandV2 {
         y: f64,
         dx: f64,
         dy: f64,
+        #[serde(default)]
+        unit: ScrollUnit,
         observation: Option<String>,
         #[serde(default)]
         require_revision: bool,
@@ -138,6 +140,8 @@ enum CommandV2 {
         epoch: u64,
         x: f64,
         y: f64,
+        #[serde(default)]
+        unit: ScrollUnit,
     },
     Key {
         epoch: u64,
@@ -444,7 +448,10 @@ impl State {
                 button,
                 pressed,
             } => (epoch, Action::Button { button, pressed }),
-            Command::Scroll { epoch, x, y } => (epoch, Action::Scroll { x, y }),
+            Command::Scroll { epoch, x, y } => {
+                let unit = ScrollUnit::Pixel;
+                (epoch, Action::Scroll(Scroll { x, y, unit }))
+            }
             Command::Key {
                 epoch,
                 code,
@@ -480,7 +487,7 @@ impl State {
                     "max_request":crate::app::agent_transport::REQUEST_LIMIT,
                     "max_reply":crate::app::agent_transport::REPLY_LIMIT,
                     "capabilities":["observe","wait","compound_input","seat_fallback",
-                                    "end_reasons"]})));
+                                    "end_reasons","scroll_notches"]})));
             }
             CommandV2::Status {} => return Ok(Some(self.agent_status_v2(peer))),
             CommandV2::List {} => return Ok(Some(self.agent_list(peer))),
@@ -590,6 +597,7 @@ impl State {
                 y,
                 dx,
                 dy,
+                unit,
                 observation,
                 require_revision,
             } => {
@@ -598,7 +606,8 @@ impl State {
                     observation,
                     require_revision,
                 };
-                self.agent_act_at(peer, epoch, aim, |x, y| Action::ScrollAt { x, y, dx, dy })?;
+                let by = Scroll { x: dx, y: dy, unit };
+                self.agent_act_at(peer, epoch, aim, |x, y| Action::ScrollAt { x, y, by })?;
             }
             CommandV2::Chord { epoch, codes } => {
                 self.agent_act(peer, epoch, Action::Chord(codes))?;
@@ -608,8 +617,8 @@ impl State {
                 button,
                 pressed,
             } => self.agent_act(peer, epoch, Action::Button { button, pressed })?,
-            CommandV2::Scroll { epoch, x, y } => {
-                self.agent_act(peer, epoch, Action::Scroll { x, y })?;
+            CommandV2::Scroll { epoch, x, y, unit } => {
+                self.agent_act(peer, epoch, Action::Scroll(Scroll { x, y, unit }))?;
             }
             CommandV2::Key {
                 epoch,

@@ -290,12 +290,10 @@ impl Existing {
                 }
                 Ok(())
             }
-            Action::Scroll { x, y } => {
-                if !valid_delta(x, y) || (x == 0. && y == 0.) {
-                    return Err("invalid scroll");
-                }
+            Action::Scroll(by) => {
+                by.check()?;
                 let hit = self.target(state)?;
-                self.pointer.scroll(state, &hit, x, y)
+                self.pointer.scroll(state, &hit, by)
             }
             Action::Key { code, pressed } => {
                 let (id, surface) = self.keyboard_target(state)?;

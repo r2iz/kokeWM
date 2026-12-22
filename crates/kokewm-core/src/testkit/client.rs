@@ -121,7 +121,7 @@ pub use output_management::{
 pub use output_power::{ClientOutputPower, OutputPowerEvent, POWER_OFF, POWER_ON};
 pub use popup::{ClientPopup, ClientSurface, PopupConfigure, PopupParent, PopupSpec};
 pub use scale::PreferredScales;
-pub use seat::{DragEvent, SeatChoice, SeatEvent, SourceEvent};
+pub use seat::{DragEvent, PointerFrame, SeatChoice, SeatEvent, SourceEvent};
 pub use security_context::SandboxSpec;
 pub use shortcuts::ClientShortcutsInhibitor;
 pub use syncobj::{ClientTimeline, TimelinePoint};

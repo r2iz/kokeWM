@@ -563,6 +563,7 @@ fn hello_names_what_the_status_tells() {
         "compound_input",
         "seat_fallback",
         "end_reasons",
+        "scroll_notches",
     ] {
         assert!(capabilities.contains(&json!(named)), "{named}");
     }

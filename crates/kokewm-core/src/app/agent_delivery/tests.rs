@@ -2,6 +2,7 @@
 use std::os::unix::net::UnixStream;
 
 use super::*;
+use crate::app::agent::Scroll;
 use crate::app::client::ClientCaps;
 use crate::testkit::client::{SeatChoice, SeatEvent, TestClient};
 use crate::testkit::fixture::Fixture;
@@ -365,7 +366,11 @@ fn delivery_and_revoke_stay_on_the_bound_seat_and_the_original_window() {
     assert!(state.agent_deliver(1, scope, button(false)).is_err());
     for action in [
         at(12., 12.),
-        Action::Scroll { x: 2., y: 0. },
+        Action::Scroll(Scroll {
+            x: 2.,
+            y: 0.,
+            unit: ScrollUnit::Pixel,
+        }),
         button(true),
         at(72., 72.),
         Action::Text("文".into()),

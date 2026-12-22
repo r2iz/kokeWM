@@ -5,6 +5,7 @@
 mod compound;
 mod cursor;
 mod existing;
+mod scroll;
 mod target;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
@@ -25,11 +26,12 @@ use smithay::reexports::wayland_server::{Client, Resource};
 use smithay::utils::SERIAL_COUNTER;
 
 use super::State;
-use super::agent::{Action, Scope};
+use super::agent::{Action, Scope, ScrollUnit};
 use super::client::ClientCaps;
 use crate::geom_bridge::global_point_f64_to_smithay;
 use crate::wm::WindowId;
 
+use scroll::Step;
 pub(super) use target::protected;
 
 type Position = Point<f64, GlobalLogical>;
@@ -390,17 +392,27 @@ impl Devices {
                 self.button(state, button, pressed);
                 self.pointer.frame(state);
             }
-            Action::Scroll { x, y } => {
-                if !valid_delta(x, y) || (x == 0. && y == 0.) {
-                    return Err("invalid scroll");
-                }
+            Action::Scroll(by) => {
+                by.check()?;
                 self.focus_pointer(state, false)?;
-                let axis = AxisFrame::new(InputTime::now())
-                    .source(AxisSource::Continuous)
-                    .value(Axis::Horizontal, x)
-                    .value(Axis::Vertical, y);
-                self.pointer.axis(state, axis);
-                self.pointer.frame(state);
+                let source = match by.unit {
+                    ScrollUnit::Pixel => AxisSource::Continuous,
+                    ScrollUnit::Notch => AxisSource::Wheel,
+                };
+                let time = InputTime::now();
+                for Step { value, notches } in by.steps() {
+                    let mut axis = AxisFrame::new(time)
+                        .source(source)
+                        .value(Axis::Horizontal, value[0])
+                        .value(Axis::Vertical, value[1]);
+                    if notches != [0; 2] {
+                        axis = axis
+                            .v120(Axis::Horizontal, notches[0] * 120)
+                            .v120(Axis::Vertical, notches[1] * 120);
+                    }
+                    self.pointer.axis(state, axis);
+                    self.pointer.frame(state);
+                }
             }
             Action::Click { .. } | Action::ScrollAt { .. } | Action::Chord(_) => {
                 return Err("not a single event");

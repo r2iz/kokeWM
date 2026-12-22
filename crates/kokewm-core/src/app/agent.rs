@@ -7,6 +7,7 @@ use calloop::ping::Ping;
 use koke_time::Clock;
 #[cfg(test)]
 use koke_time::MonoTime;
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
 #[cfg(test)]
@@ -70,10 +71,7 @@ pub(crate) enum Action {
         button: u32,
         pressed: bool,
     },
-    Scroll {
-        x: f64,
-        y: f64,
-    },
+    Scroll(Scroll),
     Key {
         code: u32,
         pressed: bool,
@@ -89,11 +87,28 @@ pub(crate) enum Action {
     ScrollAt {
         x: f64,
         y: f64,
-        dx: f64,
-        dy: f64,
+        by: Scroll,
     },
     /// Press the keys in order and release them in reverse.
     Chord(Vec<u32>),
+}
+
+/// How far to scroll, right and down.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Scroll {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) unit: ScrollUnit,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ScrollUnit {
+    /// A logical pixel.
+    #[default]
+    Pixel,
+    /// A whole notch of a mouse wheel.
+    Notch,
 }
 
 impl Grant {

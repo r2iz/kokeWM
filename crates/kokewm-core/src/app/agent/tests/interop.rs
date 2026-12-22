@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The C# SDK and kokectl, as built, against the State behind its real agent socket: a grant
-//! asked for, approved and presented, a click and its return. A fixture stands for the
+//! asked for, approved and presented, a click, a turn of the wheel and its return. A fixture stands for the
 //! outputs, so nothing here needs a GPU, a desktop or this process's environment.
 //!
 //! Ignored because both clients are built outside of this crate. From the repository's root:
@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use calloop::EventLoop;
+use wayland_client::protocol::wl_pointer::Axis;
 
 use super::*;
 use crate::app::agent_transport::AgentServer;
@@ -50,8 +51,9 @@ fn present_and_allow(f: &mut Fixture, frame: &mut u64) {
 }
 
 /// Runs the client `client` makes of a private directory and a window's identifier. It must
-/// succeed, having clicked that window once and left neither a grant nor a connection.
-fn clicks_once(client: impl FnOnce(&Path, &str) -> Command) {
+/// succeed, having clicked that window once, turned the wheel by two notches there and left
+/// neither a grant nor a connection.
+fn clicks_and_scrolls_once(client: impl FnOnce(&Path, &str) -> Command) {
     let dir = tempfile::tempdir_in(repository().join("target")).unwrap();
     let mut f = Fixture::new().unwrap();
     let mut app = f.connect().unwrap();
@@ -101,22 +103,26 @@ fn clicks_once(client: impl FnOnce(&Path, &str) -> Command) {
         })
         .collect();
     assert_eq!(buttons, [(BTN_LEFT, true), (BTN_LEFT, false)]);
+    let notch = SeatEvent::AxisDiscrete(Axis::VerticalScroll, 1);
+    assert_eq!(seen.iter().filter(|e| **e == notch).count(), 2, "{seen:?}");
 }
 
 #[test]
 #[ignore = "builds and runs the C# SDK"]
-fn the_sdk_clicks_a_window_once_allowed() {
+fn the_sdk_uses_a_window_once_allowed() {
     const PROGRAM: &str = r#"
 using Koke.Agent;
 await using var agent = await KokeAgent.ConnectAsync(AgentEndpoint.Host());
 await using (var input = await agent.RequestInputAsync(AgentTarget.Window(args[0]), SeatMode.Existing))
 {
     await input.ClickAsync(new LogicalPoint(5, 5));
+    await input.ScrollNotchesAsync(0, 1);
+    await input.ScrollNotchesAtAsync(new LogicalPoint(6, 6), 0, 1);
     if ((await agent.GetStatusAsync()).Grants.Count != 1) return 3;
 }
 return (await agent.GetStatusAsync()).Grants.Count == 0 ? 0 : 4;
 "#;
-    clicks_once(|dir, window| {
+    clicks_and_scrolls_once(|dir, window| {
         let sdk = repository().join("sdk/Koke.Agent.Sdk/Koke.Agent.Sdk.csproj");
         let project = format!(
             r#"<Project Sdk="Microsoft.NET.Sdk">
@@ -142,13 +148,14 @@ return (await agent.GetStatusAsync()).Grants.Count == 0 ? 0 : 4;
 
 #[test]
 #[ignore = "runs kokectl, which another package builds"]
-fn kokectl_clicks_a_window_through_a_handle_once_allowed() {
+fn kokectl_uses_a_window_through_a_handle_once_allowed() {
     const SCRIPT: &str = r#"
 set -eu
 h=$("$1" agent open --window "$2" --input --seat existing)
 "$1" agent wait "$h" --for active
 "$1" agent status "$h" | grep -q active
 "$1" agent click "$h" 5 5
+"$1" agent scroll "$h" 6 6 0 2 --notches
 "$1" agent close "$h"
 ! "$1" agent status "$h"
 "#;
@@ -156,7 +163,7 @@ h=$("$1" agent open --window "$2" --input --seat existing)
     let test = std::env::current_exe().unwrap();
     let kokectl = test.ancestors().nth(2).unwrap().join("kokectl");
     assert!(kokectl.exists(), "cargo build -p kokectl comes first");
-    clicks_once(|_, window| {
+    clicks_and_scrolls_once(|_, window| {
         let mut run = Command::new("sh");
         run.args(["-c", SCRIPT, "sh"]).arg(&kokectl).arg(window);
         run
