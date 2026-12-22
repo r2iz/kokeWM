@@ -53,6 +53,9 @@ impl ModifierPolicy {
         let first_stage = match m {
             DrmModifier::Linear => Self::Linear,
             DrmModifier::I915_x_tiled if usage == FormatUse::Sample => Self::Tiled,
+            m if (0x0300_0000_0060_6010..=0x0300_0000_0060_6015).contains(&u64::from(m)) => {
+                Self::Tiled
+            }
             m if m == I915_4_TILED => Self::Tiled,
             m if m == I915_4_TILED_DG2_RC_CCS => Self::Ccs,
             m if m == I915_4_TILED_DG2_RC_CCS_CC => Self::CcsCc,

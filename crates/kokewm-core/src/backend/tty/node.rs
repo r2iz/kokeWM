@@ -4,7 +4,7 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use koke_gpu::DrmNodeId;
 use smithay::backend::drm::DrmNode;
@@ -28,6 +28,25 @@ pub(crate) fn render_nodes(names: impl IntoIterator<Item = OsString>) -> Vec<OsS
         .collect();
     nodes.sort_by_key(|&(minor, _)| minor);
     nodes.into_iter().map(|(_, name)| name).collect()
+}
+
+pub(crate) fn select_render_node(
+    dri: &Path,
+    requested: Option<&Path>,
+) -> io::Result<Option<OsString>> {
+    let names =
+        std::fs::read_dir(dri)?.filter_map(|entry| entry.ok().map(|entry| entry.file_name()));
+    Ok(render_nodes(names)
+        .into_iter()
+        .find(|name| requested.is_none_or(|path| path == dri.join(name))))
+}
+
+pub(crate) fn session_render_node() -> io::Result<Option<DrmNodeId>> {
+    let dri = Path::new("/dev/dri");
+    let requested = std::env::var_os("KOKE_GPU_NODE").map(PathBuf::from);
+    select_render_node(dri, requested.as_deref())?
+        .map(|name| DrmNodeId::from_path(&dri.join(name)))
+        .transpose()
 }
 
 /// The device path of `node` (`DrmNode::from_dev_id(..).dev_path()`, as `app::nested`

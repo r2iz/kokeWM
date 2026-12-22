@@ -4,7 +4,7 @@
 //! M2 B4, m2-plan 3.21-3.24).
 //!
 //! Start-up (after the signal source, which `app::run` creates first): wait until the seat
-//! is active, open the GPU of the first render node and its renderer, and open the KMS
+//! is active, open the GPU of the selected render node and its renderer, and open the KMS
 //! device of that GPU's primary node through the seat (every output turned off, or nothing
 //! changed for `--tty-check`). `--tty-check` then checks one output's scanout and ends
 //! ([`check_scanout`]). A session reads each connected connector's facts and EDID (its
@@ -78,7 +78,6 @@ mod gpu_tests;
 
 use std::io::{self, Write as _};
 use std::ops::{Deref, DerefMut};
-use std::path::Path;
 use std::time::Duration;
 
 use calloop::{EventLoop, LoopHandle, LoopSignal};
@@ -139,7 +138,7 @@ use crate::backend::tty::color::{
 use crate::backend::tty::error::TtyError;
 use crate::backend::tty::input::LibinputSeat;
 use crate::backend::tty::kms::{HeadState, KmsDevice, KmsSession, StartState};
-use crate::backend::tty::node::{node_path, render_nodes};
+use crate::backend::tty::node::{node_path, session_render_node};
 use crate::backend::tty::output_choice::{ConnectorFacts, ModeFacts, OutputChoice, choose_output};
 use crate::backend::tty::seat::{VtSwitch, open_seat};
 use crate::backend::tty::udev::{ConnectorWatch, ConnectorsChanged};
@@ -184,8 +183,6 @@ const FLIP_LIMITS: FlipLimits = FlipLimits {
     late: Duration::from_secs(1),
     lost: Duration::from_secs(12),
 };
-/// Where the GPU nodes are.
-const DRI_DIR: &str = "/dev/dri";
 /// The refresh interval of an output mode without a refresh: 60 Hz.
 const DEFAULT_REFRESH_INTERVAL: Duration = Duration::from_nanos(16_666_667);
 
@@ -2603,7 +2600,7 @@ fn at_fd_limit() -> bool {
     FdSample::of_self().is_some_and(FdSample::at_the_limit)
 }
 
-/// Start-up steps 2 to 7 of a session: the renderer on the first render node; the KMS
+/// Start-up steps 2 to 7 of a session: the renderer on the selected render node; the KMS
 /// device of its GPU's primary node, opened through `seat` with every output off; and each
 /// connector's facts with its EDID's (logged). Returns the parts of the TTY mode, whose
 /// chains are made on the device with the renderer's formats and whose connectors are read
@@ -2810,7 +2807,7 @@ fn pattern_color(colors: &ColorSchedule) -> PatternColor {
     }
 }
 
-/// The factory of the renderers on the GPU of the first render node (counted in `census`,
+/// The factory of the renderers on the GPU of the selected render node (counted in `census`,
 /// with `--validation`), its first renderer, and that GPU's primary (display) node if it has
 /// one.
 fn open_renderer(
@@ -2818,14 +2815,9 @@ fn open_renderer(
     cfg: &LaunchConfig,
 ) -> Result<(VkRenderDeviceFactory, VkRenderer, Option<DrmNodeId>), LaunchError> {
     let io_error = |e| LaunchError::from(LaunchErrorKind::Io(e));
-    let names = std::fs::read_dir(DRI_DIR)
+    let node = session_render_node()
         .map_err(io_error)?
-        .filter_map(|entry| entry.ok().map(|entry| entry.file_name()));
-    let first = render_nodes(names)
-        .into_iter()
-        .next()
         .ok_or(LaunchErrorKind::Tty(TtyError::NoDisplayGpu))?;
-    let node = DrmNodeId::from_path(&Path::new(DRI_DIR).join(first)).map_err(io_error)?;
     let mut devices = VkRenderDeviceFactory::new(node, census, cfg);
     let vk = devices.open_first()?;
     let info = vk.gpu().info();

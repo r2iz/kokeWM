@@ -4,7 +4,7 @@
 //! (`backend::headless`), with no KMS, seat or host compositor.
 //!
 //! Start-up (after the signal source, which `app::run` creates first): open the GPU of the
-//! first render node and its renderer, create the display, then each output of `--outputs`
+//! selected render node and its renderer, create the display, then each output of `--outputs`
 //! (`HEADLESS-1`, `HEADLESS-2`, … left to right in that order, top edges at 0) with its
 //! global, scene and offscreen presenter (`output::headless`); then listen for clients, start
 //! the `--run` ones and the services.
@@ -35,7 +35,6 @@ mod gpu_tests;
 mod tests;
 
 use std::io::Write as _;
-use std::path::Path;
 use std::time::Duration;
 
 use calloop::{EventLoop, LoopHandle, LoopSignal};
@@ -83,7 +82,7 @@ use super::stats::{FrameLog, FrameReport, FramesInFlight, StatsOutcome, StatsWri
 use super::stop::{SessionSignals, SessionStop, Stop};
 use super::supervisor::ServiceId;
 use crate::backend::headless::{Flip, SyntheticVblanks};
-use crate::backend::tty::node::render_nodes;
+use crate::backend::tty::node::session_render_node;
 use crate::config::ModContext;
 use crate::input::OutputId;
 use crate::output::configure::{DesiredColor, HeadId, KmsStep, Mode, Power};
@@ -107,8 +106,6 @@ const FLIP_LIMITS: FlipLimits = FlipLimits {
 pub(crate) const MIN_REFRESH_MHZ: u32 = 2_000;
 /// Presents that may fail in a row before the session ends (PresentFailed).
 const MAX_CONSECUTIVE_FAILURES: u32 = 8;
-/// Where the GPU nodes are.
-const DRI_DIR: &str = "/dev/dri";
 /// The fourcc of the offscreen buffers: the scanout format of an SDR output on the TTY.
 const FOURCC: Fourcc = Fourcc::Xrgb8888;
 
@@ -1310,25 +1307,21 @@ fn offscreen_format(render: &FormatSet) -> Result<(Fourcc, Vec<Modifier>), Launc
     Ok((FOURCC, modifiers))
 }
 
-/// The first render node under /dev/dri, the GPU the session renders on.
-fn first_render_node() -> Result<DrmNodeId, LaunchError> {
+/// The selected render node under /dev/dri, the GPU the session renders on.
+fn selected_render_node() -> Result<DrmNodeId, LaunchError> {
     let io_error = |e| LaunchError::from(LaunchErrorKind::Io(e));
-    let names = std::fs::read_dir(DRI_DIR)
-        .map_err(io_error)?
-        .filter_map(|entry| entry.ok().map(|entry| entry.file_name()));
-    let first = render_nodes(names).into_iter().next().ok_or_else(|| {
+    session_render_node().map_err(io_error)?.ok_or_else(|| {
         io_error(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "no render node under /dev/dri",
         ))
-    })?;
-    DrmNodeId::from_path(&Path::new(DRI_DIR).join(first)).map_err(io_error)
+    })
 }
 
 /// Runs the headless mode with the signal source created first by `app::run`. Once the
 /// socket listens, every way out goes through the exit sequence.
 pub(crate) fn run(cfg: LaunchConfig, signals: SessionSignals) -> Result<ExitStatus, LaunchError> {
-    let node = first_render_node()?;
+    let node = selected_render_node()?;
     let mut event_loop: EventLoop<'static, HeadlessApp> =
         EventLoop::try_new().map_err(LaunchErrorKind::EventLoop)?;
     let mut app = HeadlessApp::start(&cfg, node, event_loop.handle(), event_loop.get_signal())?;
