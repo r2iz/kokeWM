@@ -85,6 +85,53 @@ fn an_enter_authorizes_a_visible_child_but_not_the_covered_parent() {
 }
 
 #[test]
+fn a_tilted_surface_warps_to_the_displayed_point() {
+    let (mut f, mut c, top, _) = entered();
+    let id = f.state().windows().focus().unwrap();
+    let tilt = crate::fx::Tilt::default().rotated(0.8, -0.3);
+    f.state_mut().fx_mut().set_tilt(id, tilt);
+    f.pointer_at(32.0, 24.0);
+    f.roundtrip(&mut c).unwrap();
+    let serial = c.pointer_enter_serial().unwrap();
+    let output = f.output_id();
+    let scene = f.state_mut().scene_for(output);
+    let plane = scene.windows[0].visual.as_ref().unwrap().projection();
+    let expected = plane.map(koke_geom::Point::new(12.5, 14.0)).unwrap();
+    c.warp_pointer(top, 12.5, 14.0, serial);
+    f.roundtrip(&mut c).unwrap();
+    assert_eq!(location(&f), (expected.x(), expected.y()));
+    let (_, (x, y)) = c.pointer_position().unwrap();
+    assert!((x - 12.5).abs() <= 1.0 / 256.0 && (y - 14.0).abs() <= 1.0 / 256.0);
+}
+
+#[test]
+fn a_warp_to_a_turned_child_round_trips_through_the_frame_center() {
+    let (mut f, mut c, top, serial) = entered();
+    let id = f.state().windows().focus().unwrap();
+    f.state_mut()
+        .fx_mut()
+        .set_rotation(id, std::f64::consts::FRAC_PI_2);
+    let child = c.create_subsurface(top, (20, 16)).unwrap();
+    // Keep the child inside the frame so its commit does not change the pivot.
+    c.attach_subsurface_shm(
+        child,
+        ShmContents::White {
+            width: 16,
+            height: 16,
+        },
+    )
+    .unwrap();
+    c.commit(top).unwrap();
+    f.roundtrip(&mut c).unwrap();
+    assert_eq!(c.pointer_enter_serial().unwrap(), serial);
+    c.warp_pointer(child, 4.5, 6.0, serial);
+    f.roundtrip(&mut c).unwrap();
+    assert_eq!(location(&f), (34.0, 16.5));
+    assert_eq!(c.pointer_focus(), Some(child.into()));
+    assert_eq!(c.pointer_position(), Some((None, (4.5, 6.0))));
+}
+
+#[test]
 fn a_click_grab_can_return_from_outside_only_to_its_own_surface() {
     let (mut f, mut c, top, _) = entered();
     let second = f.map_toplevel(&mut c).unwrap();

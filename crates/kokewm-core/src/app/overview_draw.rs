@@ -317,6 +317,11 @@ impl State {
                         let window = self.windows.get(wid)?.window().clone();
                         Some(SceneNodeWindow {
                             loc: self.geometry_corner(&window, frame),
+                            projection: if planned.path == DrawPath::Expo {
+                                self.window_projection(wid)
+                            } else {
+                                None
+                            },
                             decoration: self.scene_decoration(wid, &window),
                             window,
                             id: ids.thumbnail(key, wid),
@@ -405,7 +410,7 @@ impl State {
 
     /// The live windows of a face of output `id` showing `group` (none: the group it shows),
     /// front to back, as the cube's faces have them.
-    fn face_windows(
+    pub(super) fn face_windows(
         &self,
         id: OutputId,
         group: Option<crate::wm::groups::GroupId>,
@@ -413,11 +418,21 @@ impl State {
         (self.node_windows(id, Shows::Group(group)).into_iter())
             .filter_map(|(wid, frame)| {
                 let window = self.windows.get(wid)?.window().clone();
+                let turn = self.fx.window_turn(wid);
+                let visual = if turn == Default::default() {
+                    None
+                } else {
+                    Some(crate::fx::VisualState {
+                        rotation: turn.rotation,
+                        tilt: turn.tilt,
+                        ..crate::fx::VisualState::identity(self.windows.rect(wid)?)
+                    })
+                };
                 Some(SceneWindow {
                     loc: self.geometry_corner(&window, frame),
                     decoration: self.scene_decoration(wid, &window),
                     window,
-                    visual: None,
+                    visual,
                     layer: None,
                     crossfade: None,
                 })

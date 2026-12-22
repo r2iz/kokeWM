@@ -19,7 +19,7 @@ public enum AgentErrorCode
     /// <summary>The session is locked.</summary>
     Locked,
 
-    /// <summary>The grant is over: returned, taken back, expired, or its target is gone.</summary>
+    /// <summary>The grant is over: see <see cref="AgentException.EndReason"/>.</summary>
     InactiveGrant,
 
     /// <summary>No active grant allows this. Screen access and control are separate grants.</summary>
@@ -61,7 +61,8 @@ public enum AgentErrorCode
     /// <summary>The connection reached another environment than the endpoint names.</summary>
     EnvironmentMismatch,
 
-    /// <summary>The request was denied, expired or was withdrawn. Do not simply ask again.</summary>
+    /// <summary>The request ended before it was granted: see <see cref="AgentException.EndReason"/>.
+    /// Do not simply ask again.</summary>
     RequestEnded,
 
     /// <summary>The connection was lost before the reply: the action may have been done.</summary>
@@ -78,16 +79,22 @@ public enum AgentErrorCode
 
     /// <summary>The app could not be started in the dedicated session.</summary>
     LaunchFailed,
+
+    /// <summary>The app cannot use the separate seat that was asked for, nor was the user's to be had
+    /// in its place.</summary>
+    SeatUnsupported,
 }
 
 /// <summary>A failed operation. The SDK never repeats one by itself.</summary>
 public sealed class AgentException : Exception
 {
-    internal AgentException(AgentErrorCode code, string message, Exception? inner = null, string? serverCode = null)
+    internal AgentException(
+        AgentErrorCode code, string message, Exception? inner = null, string? serverCode = null, GrantEndReason? endReason = null)
         : base(message, inner)
     {
         Code = code;
         ServerCode = serverCode;
+        EndReason = endReason;
     }
 
     /// <summary>What to decide by; the message is for people.</summary>
@@ -95,6 +102,9 @@ public sealed class AgentException : Exception
 
     /// <summary>The code as kokeWM or kokectl sent it, if the failure is theirs.</summary>
     public string? ServerCode { get; }
+
+    /// <summary>Why the grant or the request ended, if that is the failure and kokeWM tells it.</summary>
+    public GrantEndReason? EndReason { get; }
 
     internal static AgentErrorCode CodeOf(string? code) => code switch
     {
@@ -116,6 +126,7 @@ public sealed class AgentException : Exception
         "not_found" => AgentErrorCode.NotFound,
         "start_failed" => AgentErrorCode.StartFailed,
         "launch_failed" => AgentErrorCode.LaunchFailed,
+        "seat_unsupported" => AgentErrorCode.SeatUnsupported,
         _ => AgentErrorCode.Unknown,
     };
 

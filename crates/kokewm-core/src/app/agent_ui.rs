@@ -2,13 +2,16 @@
 //! Trusted controls on the final scanout. Hit testing reads the same layout that
 //! produced the submitted elements, including their output origin and scale.
 
+mod cursor;
 mod facts;
 mod layout;
+mod markers;
 mod motion;
 mod paint;
 #[cfg(test)]
 mod preview;
 mod rich;
+mod ring;
 #[cfg(test)]
 mod samples;
 mod template;
@@ -33,7 +36,8 @@ use crate::wm::WindowId;
 use layout::Layout;
 use motion::{ButtonMotions, ButtonPaints};
 use rich::Rich;
-use typography::{SetLine, TextSet, Typeset, Typography};
+use ring::Rings;
+use typography::{Reader, SetLine, TextSet, Typeset, Typography};
 use words::Language;
 
 /// How many frames may keep an earlier panel while the texts of the next are made.
@@ -117,6 +121,23 @@ enum Face {
 }
 
 impl Controls {
+    fn badge_at(&self, at: Location) -> Option<WindowId> {
+        if self.decision(at).is_some() {
+            return None;
+        }
+        match &self.face {
+            Face::Nothing => None,
+            Face::Bitmap(layout) => {
+                layout
+                    .cards
+                    .iter()
+                    .find(|c| c.rect.contains_point(at))?
+                    .badge
+            }
+            Face::Rich(rich) => rich.badge_at(at),
+        }
+    }
+
     fn contains(&self, at: Location) -> bool {
         match &self.face {
             Face::Nothing => false,
@@ -345,6 +366,8 @@ pub(crate) struct AgentUi {
     frames: BTreeMap<OutputId, PanelFrames>,
     outputs: BTreeMap<OutputId, Prepared>,
     pointer: Option<(OutputId, Location, OutputFrame, ScanoutShapeElement)>,
+    markers: BTreeMap<(OutputId, u64), markers::Marker>,
+    rings: Rings,
     pub(super) typography: Typography,
     /// Set once, with the first panel.
     language: Option<Language>,
@@ -353,7 +376,7 @@ pub(crate) struct AgentUi {
     /// The frames in a row that waited for texts.
     held: BTreeMap<OutputId, u32>,
     motions: BTreeMap<OutputId, ButtonMotions>,
-    /// Whether the buttons' colors move; at once otherwise.
+    /// Whether the buttons' colors move and the agents' rings fade; at once otherwise.
     animated: bool,
 }
 
@@ -363,6 +386,8 @@ impl AgentUi {
     }
 
     pub(super) fn revision_changed(&mut self) {
+        self.markers.clear();
+        self.rings.interrupt_all();
         for frames in self.frames.values_mut() {
             for submitted in frames.pending.values_mut() {
                 submitted.confirms = false;
@@ -391,6 +416,8 @@ impl AgentUi {
     fn clear(&mut self) {
         self.note_failures();
         self.outputs.clear();
+        self.markers.clear();
+        self.rings.clear();
         self.frames.clear();
         self.held.clear();
         self.motions.clear();
@@ -399,10 +426,12 @@ impl AgentUi {
 
     fn retain(&mut self, live: impl Fn(OutputId) -> bool) {
         self.outputs.retain(|&id, _| live(id));
+        self.markers.retain(|&(id, _), _| live(id));
+        self.rings.retain(&live);
         self.frames.retain(|&id, _| live(id));
         self.held.retain(|&id, _| live(id));
         self.motions.retain(|&id, _| live(id));
-        self.typography.retain(live);
+        self.typography.retain(|reader| live(reader.output()));
     }
 
     /// A panel with a text missing must not come back in the same way.
@@ -410,14 +439,36 @@ impl AgentUi {
         self.plain |= self.outputs.values().any(Prepared::upload_failed);
     }
 
+    /// Whether the last frame of `id` has a pointer painted for a name that could not be
+    /// uploaded: near an edge the number then has a gap to the arrowhead. The next has not.
+    pub(super) fn pointer_lacks_name(&self, id: OutputId) -> bool {
+        (self.markers.iter()).any(|(&(output, _), marker)| output == id && marker.lacks_name())
+    }
+
     /// Whether the user wants anything to animate.
     pub(super) fn set_animated(&mut self, animated: bool) {
         self.animated = animated;
+        if !animated {
+            self.rings.interrupt_all();
+        }
+    }
+
+    /// The agent of `grant` let its button go where its pointer is. Whether that shows.
+    pub(super) fn agent_released(&mut self, grant: u64, now: MonoTime) -> bool {
+        if self.animated {
+            (self.rings).release(grant, &template::PANEL.cursor.ring.release, now);
+        }
+        self.animated
+    }
+
+    /// The agent's pointer went on or away, or presses again.
+    pub(super) fn agent_went_on(&mut self, grant: u64) {
+        self.rings.interrupt(grant);
     }
 
     /// Whether output `id` needs a frame after the one shown at `t`.
     fn moves(&self, id: OutputId, t: MonoTime) -> bool {
-        self.motions.get(&id).is_some_and(|m| m.moves(t))
+        self.motions.get(&id).is_some_and(|m| m.moves(t)) || self.rings.moves(id, t)
     }
 
     /// The colors of `rich`'s buttons in the frame of `time`.
@@ -480,7 +531,7 @@ impl AgentUi {
             .filter(|p| p.view == view && !p.interim)
             .and_then(|p| p.texts.as_ref());
         if let Some(texts) = known
-            && let Typeset::Fonts(lines) = self.typography.typeset(id, &texts.set)
+            && let Typeset::Fonts(lines) = self.typography.typeset(Reader::Controls(id), &texts.set)
             && lines.len() == texts.lines.len()
             && lines
                 .iter()
@@ -504,7 +555,7 @@ impl AgentUi {
             Rich::new(&view, language)
         };
         let typeset = rich.map(|rich| {
-            let typeset = self.typography.typeset(id, rich.set());
+            let typeset = self.typography.typeset(Reader::Controls(id), rich.set());
             (rich, typeset)
         });
         let ready = matches!(typeset, Some((_, Typeset::Fonts(_))));
@@ -576,16 +627,27 @@ impl AgentUi {
         let mut elements = prepared.elements.clone();
         // The software cursor is below the scanout pass. Keep its hotspot visible
         // over the opaque controls even when the client supplies a hidden cursor.
-        if let Some(at) = at.filter(|at| prepared.layout.contains(*at)) {
-            if !matches!(&self.pointer, Some((output, pos, f, _)) if (*output, *pos, *f) == (id, at, frame))
-            {
-                self.pointer = paint::pointer(frame, at).map(|e| (id, at, frame, e));
-            }
-            if let Some((_, _, _, pointer)) = &self.pointer {
-                elements.insert(0, pointer.clone());
-            }
+        if let Some(at) = at.filter(|at| prepared.layout.contains(*at))
+            && let Some(pointer) = self.user_pointer(id, frame, at)
+        {
+            elements.insert(0, pointer);
         }
         elements
+    }
+
+    fn user_pointer(
+        &mut self,
+        id: OutputId,
+        frame: OutputFrame,
+        at: Location,
+    ) -> Option<ScanoutShapeElement> {
+        if !matches!(&self.pointer, Some((output, pos, f, _)) if (*output, *pos, *f) == (id, at, frame))
+        {
+            self.pointer = paint::pointer(frame, at).map(|e| (id, at, frame, e));
+        }
+        self.pointer
+            .as_ref()
+            .map(|(_, _, _, pointer)| pointer.clone())
     }
 }
 
@@ -601,7 +663,7 @@ impl State {
     }
 
     /// Whether output `id`'s panel, drawn for `t`, needs another frame: a button's colors
-    /// are not yet the declared ones.
+    /// are not yet the declared ones, or an agent's ring still fades.
     pub(super) fn agent_ui_moves(&self, id: OutputId, t: MonoTime) -> bool {
         !self.session_locked() && self.agent_ui.moves(id, t)
     }
@@ -612,6 +674,7 @@ impl State {
         id: OutputId,
         target: MonoTime,
     ) -> Vec<ScanoutShapeElement> {
+        self.agent_ui.rings.begin(id);
         // First, since it can end the last request and with it the panel.
         self.agent_follow_names();
         if !self.agent_controls() || self.session_locked() {
@@ -719,6 +782,14 @@ impl State {
                     .outputs
                     .values()
                     .any(|p| p.layout.contains(at)))
+    }
+
+    pub(super) fn agent_badge_at(&self, at: Location) -> Option<WindowId> {
+        let (output, controls) = self.agent_controls_at(at)?;
+        if controls.revision != self.agent_revision() || !self.agent_visible(output) {
+            return None;
+        }
+        controls.badge_at(at)
     }
 
     /// The control at `at` of the frame on screen, with the revision that frame shows. An

@@ -11,9 +11,16 @@
 | API の説明 | `/usr/lib/kokewm/agent-sdk/Koke.Agent.Sdk.xml` | 各 `.cs` のドキュメントコメント |
 | スキルとサンプル | `/usr/share/kokewm/skills/kokewm-computer-use/` | [data/skills/kokewm-computer-use](../../data/skills/kokewm-computer-use/SKILL.md) |
 
+表は AUR 版のパス。開発版を `scripts/install-session.sh` で入れた場合は、`/usr` を `~/.local/opt/kokewm/current` に読み替える。SDK は `~/.local/opt/kokewm/current/lib/kokewm/agent-sdk/` にある。
+
 SDK には .NET 11 が必要。ポリシー用の SDK とは独立している。
 
-ユーザーのデスクトップを操作するには、kokeWM を `KOKEWM_AGENT_CONTROL=1` で起動しておく。専用セッションには不要。
+ユーザーのデスクトップを操作するには、`config.toml` に次のように書く。[保存するとすぐに有効になる](agent-control.md#有効化と無効化)。専用セッションには不要。
+
+```toml
+[agent]
+control = true
+```
 
 ### スキルを有効にする
 
@@ -21,7 +28,7 @@ SDK には .NET 11 が必要。ポリシー用の SDK とは独立している�
 
 ```sh
 mkdir -p ~/.claude/skills
-ln -s /usr/share/kokewm/skills/kokewm-computer-use ~/.claude/skills/
+ln -s /usr/share/kokewm/skills/kokewm-computer-use ~/.claude/skills/   # AUR 版
 ```
 
 無効にするときはリンクを削除する。リンクの有無は、画面の閲覧や操作の許可には影響しない。
@@ -34,7 +41,7 @@ ln -s /usr/share/kokewm/skills/kokewm-computer-use ~/.claude/skills/
 | 観測と操作の繰り返し | C# REPL と [SDK](../../data/skills/kokewm-computer-use/references/sdk.md) |
 | ユーザーの画面を使わないテスト | headless の専用セッション |
 
-まずウィンドウ 1 つの `screen` だけを申請し、操作が必要になってから `input` を申請する。seat は指定せず、入力が届かないアプリに限って `existing` を試す。
+まずウィンドウ 1 つの `screen` だけを申請し、操作が必要になってから `input` を申請する。seat は通常は指定しない。専用の seat が役立つ場面は [seat の選択](#seat-の選択)を参照。
 
 ## REPL
 
@@ -45,7 +52,7 @@ REPL は kokeWM に含まれない。`#r` と top-level の `await` に対応し
 using System.IO;
 using Koke.Agent;
 
-var agent = await KokeAgent.ConnectAsync(AgentEndpoint.Host());
+var agent = await KokeAgent.ConnectAsync(AgentEndpoint.Host(), name: "Claude");
 var target = AgentTarget.Window("00000001.1");
 var screen = await agent.RequestScreenAsync(target);
 var seen = await screen.ObserveAsync();
@@ -56,6 +63,8 @@ await input.ClickAsync(seen.At(420, 180));
 ```
 
 `agent` を保持している間は、許可から 5 分の期限まで同じ権限を使える。終わったら `await agent.DisposeAsync()` ですべて返却する。
+
+`#r` には絶対パスを書く。`~` は展開されない。開発版では `/home/ユーザー名/.local/opt/kokewm/current/lib/kokewm/agent-sdk/Koke.Agent.Sdk.dll` を指定する。サンプルのプロジェクトは `/usr/lib/kokewm/agent-sdk` を参照するので、開発版では環境変数 `KokeAgentSdkDir` に SDK のディレクトリを設定する。
 
 REPL がなければ [window-task](../../data/skills/kokewm-computer-use/samples/window-task/Program.cs) を書き込めるディレクトリにコピーして `dotnet run` する。[desktop-task](../../data/skills/kokewm-computer-use/samples/desktop-task/Program.cs) は専用セッションでアプリを起動する例。
 
@@ -69,6 +78,8 @@ REPL がなければ [window-task](../../data/skills/kokewm-computer-use/samples
 
 接続に失敗しても別の接続先は試さない。接続先の種類が指定と違えば、申請を送る前に切断する。
 
+`name` には、ユーザーが見て分かる名前を渡す。CLI では `--name`。パネルとカーソルの番号の後ろに表示される。[使えない名前](agent-control.md#エージェントの名前)や、名前に対応していない古い kokeWM では、名前なしで接続する。採用されたかどうかは `agent.Name` で分かる。
+
 headless の専用セッションでは、申請が物理クリックなしで許可される。サンドボックスの外にいる同じ UID のプロセスなら、どれでも接続して許可を得られるため、信頼できる呼び出し元だけがいる環境で使う。nested では、開いたウィンドウの中でユーザーが許可する。
 
 ## 観測と操作
@@ -79,13 +90,27 @@ headless の専用セッションでは、申請が物理クリックなしで�
 - 操作の直前に、指定位置のウィンドウや重なりが観測時と同じかを確認する。違っていれば入力を送らず `StaleObservation` で失敗する。
 - 画像の内容が変わっただけでは失敗しない。変化をすべて拒否するには `RequireUnchanged = true` を指定する。
 - 操作の完了は、アプリに入力を送ったことを示す。結果はもう一度観測して確かめる。
+- `ScrollAtAsync` は論理ピクセル、`ScrollNotchesAtAsync` はマウスホイールの目盛り数で指定する。画面が[どれだけ動くか](agent-control.md#スクロールの量)はアプリによって違うため、少し動かして観測する。
 
-SDK は失敗した操作を再試行せず、期限切れの権限も再申請しない。
+SDK は失敗した操作を再試行せず、期限切れの権限も再申請しない。権限が終わると `AgentException.EndReason` に理由が入る。`GetStatusAsync` の `Ended` では、最近終わった権限と申請をまとめて確認できる。
+
+### seat の選択
+
+省略するとユーザーと同じ seat を使う。ユーザーが同じアプリの別ウィンドウを使いながら任せたい場合や、同じアプリの 2 つのウィンドウを同時に操作したい場合は、専用の seat を申請する。
+
+```csharp
+var input = await agent.RequestInputAsync(target, SeatMode.Separate);
+Console.WriteLine($"{input.Seat}, fallback: {input.SeatFallback}");
+```
+
+アプリが追加の seat に対応していなければ、`Separate` で申請しても既存の seat で入力する。`SeatFallback` が `true` ならその状態。CLI では `--seat separate` を付け、切り替わったときは `open` か `wait --for active` が標準エラーに出す。デスクトップ全体では切り替えない。
+
+専用の seat は Xwayland を除く全クライアントに見え、委任が終わってもセッションが終わるまで残る。ほかのアプリの入力やクリップボードに影響する可能性がある([詳しい影響](agent-control.md#専用の-seat-を作った後の影響))。必要なときだけ使う。GTK アプリは、専用の seat ができた後に起動したものだけが対応する。
 
 ## CLI
 
 ```sh
-h=$(kokectl agent open --window 00000001.1 --screen --input)
+h=$(kokectl agent open --window 00000001.1 --screen --input --name Claude)
 kokectl agent wait "$h" --for active
 o=$(kokectl agent observe "$h" -o window.png)
 kokectl agent click "$h" --observation "$o" 420 180
@@ -100,8 +125,8 @@ kokectl agent close "$h"
 エージェントごとに接続を分け、別々のウィンドウを任せる。片方が返却や切断をしても、もう片方の権限は残る。
 
 ```csharp
-await using var alice = await KokeAgent.ConnectAsync(AgentEndpoint.Host());
-await using var bob = await KokeAgent.ConnectAsync(AgentEndpoint.Host());
+await using var alice = await KokeAgent.ConnectAsync(AgentEndpoint.Host(), name: "Alice");
+await using var bob = await KokeAgent.ConnectAsync(AgentEndpoint.Host(), name: "Bob");
 
 var browser = AgentTarget.Window("00000001.1");
 var editor = AgentTarget.Window("00000002.1");
@@ -118,7 +143,7 @@ await Task.WhenAll(
     bobInput.ClickAsync(text.At(100, 80)));
 ```
 
-ユーザーのデスクトップでは、この例に 4 回の許可が必要。`screen` は複数のエージェントで共有できるが、同じウィンドウの `input` を持てるのは 1 者だけ。`existing` の seat では、同じ Wayland 接続に属するウィンドウを別々のエージェントに任せられない。
+ユーザーのデスクトップでは、この例に 4 回の許可が必要。`screen` は複数のエージェントで共有できるが、同じウィンドウの `input` を持てるのは 1 者だけ。既存の seat では、同じ Wayland 接続に属するウィンドウは 1 つしか任せられず、2 つ目の申請は `Busy` になる。同じアプリのウィンドウを 2 つ任せるには、2 つ目に `SeatMode.Separate` を指定する。アプリが専用の seat に対応していなければ、2 つ目は任せられない。
 
 ## テスト
 
@@ -130,4 +155,4 @@ scripts/check-spdx.sh
 scripts/check-forbidden.sh
 ```
 
-`check-cs.sh` はポリシー側も含む C# 全体のゲートで、SDK のテストとサンプルのビルドも行う。SDK のテストは偽の kokeWM と kokectl を使うため、実機での許可や入力は別途確認する。
+`check-cs.sh` はポリシー側も含む C# 全体のゲートで、SDK のテストとサンプルのビルドも行う。SDK のテストには偽の kokeWM と kokectl を使う。続けて、SDK と kokectl を kokewm-core の実際のエージェント用ソケットに接続し、名前、seat の切り替え、取り戻しの理由が伝わることを確かめる。GPU は使わない。実機での許可や、実際のアプリへの入力は別途確認する。

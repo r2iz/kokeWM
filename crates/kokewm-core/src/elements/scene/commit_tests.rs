@@ -3,7 +3,7 @@
 //! 146.1): each tells apart exactly what its old text commit did.
 
 use koke_color::OutputAdapt;
-use koke_geom::{Affine2, OutputPhysical};
+use koke_geom::{Homography, OutputPhysical};
 use smithay::backend::renderer::element::Id;
 use smithay::backend::renderer::utils::CommitCounter;
 
@@ -12,7 +12,7 @@ use crate::elements::color::adapt_key;
 use crate::elements::commit::oracle::{Moved, assert_commits_like, neighbourhood};
 use crate::elements::effect::MeshEffect;
 
-type Map = Affine2<OutputPhysical>;
+type Map = Homography<OutputPhysical, OutputPhysical>;
 
 /// A commit of the hash of `text`, then of `tail` (the old formulas' shape).
 fn old_commit(text: String, tail: impl std::hash::Hash) -> CommitCounter {

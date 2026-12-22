@@ -73,8 +73,11 @@ impl SelectionGlobals {
         if primary {
             let state = PrimarySelectionState::new::<State>(display);
             let (wlr, ext) = data_control(display, Some(&state));
-            display.remove_global::<State>(self.wlr_data_control.global());
-            display.remove_global::<State>(self.ext_data_control.global());
+            // Nobody is told of a disabled global, but it keeps its place in the registry. A
+            // seat made for an agent would take a free one and be announced before the
+            // user's, to clients that use the first seat alone.
+            display.disable_global::<State>(self.wlr_data_control.global());
+            display.disable_global::<State>(self.ext_data_control.global());
             self.wlr_data_control = wlr;
             self.ext_data_control = ext;
             self.primary = Some(state);

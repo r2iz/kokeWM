@@ -5,7 +5,9 @@ use koke_geom::{OutputFrame, Point, Rect, Scale120, Size, Transform};
 
 use super::words::Language;
 use super::{Area, View};
-use crate::app::agent::{Access, Cue, Decision, Grant, Panel, Remaining, Scope, SeatMode};
+use crate::app::agent::{
+    Access, Agent, AgentName, Cue, Decision, Grant, Panel, Remaining, Scope, SeatMode,
+};
 use crate::wm::WindowId;
 
 pub(super) struct Sample {
@@ -22,6 +24,14 @@ const LONG: (u32, &str) = (
     "k3f9a27c1.12 com.example.workspace.WonderfullyWideMultimediaWorkstation.Main1",
 );
 
+/// Names agents may give themselves: what they are of, and the longest in each.
+pub(super) const NAMES: [(&str, &str); 4] = [
+    ("short", "Claude"),
+    ("long", "Release notes researcher"),
+    ("wide", "長い名前を付けた調査エージェントの動作確認用の例"),
+    ("rtl", "مساعد البحث والكتابة"),
+];
+
 fn window((index, _): (u32, &str)) -> Scope {
     Scope::Window(WindowId::from_parts(index, 1))
 }
@@ -35,11 +45,21 @@ fn grant(id: u64, peer: u64, scope: Scope, access: Access) -> Grant {
     Grant {
         id,
         peer,
-        label: format!("Agent #{peer} · PID {} · {seat}", 41_200 + peer),
+        label: format!("Agent #{peer} · PID {} · {seat}", pid(peer)),
         scope,
         access,
+        fallback: false,
         epoch: 1,
         sole: false,
+    }
+}
+
+/// As large as one can be for the agents of large numbers.
+fn pid(peer: u64) -> u32 {
+    if peer < 1000 {
+        41_200 + peer as u32
+    } else {
+        4_194_304
     }
 }
 
@@ -63,8 +83,13 @@ fn view(frame: OutputFrame, pending: Option<Grant>, active: Vec<Grant>) -> View 
     let left = (pending.iter().map(|g| time(g, 24, 30)))
         .chain(active.iter().map(|g| time(g, 290 - 45 * g.id as u32, 300)))
         .collect();
+    let agent = |g: &Grant| {
+        let (pid, name) = (pid(g.peer), None);
+        (g.peer, Agent { pid, name })
+    };
     let panel = Panel {
         revision: 4,
+        agents: active.iter().chain(&pending).map(agent).collect(),
         pending,
         active,
         notice: None,
@@ -86,6 +111,14 @@ fn at(mut view: View, app: (u32, &str), rect: Area) -> View {
         unreachable!("a window's scope");
     };
     view.windows.get_mut(&id).expect("a shown target").1 = Some(rect);
+    view
+}
+
+/// `view` with every agent called `name`.
+fn named(mut view: View, name: &str) -> View {
+    for agent in view.panel.agents.values_mut() {
+        agent.name = Some(AgentName::parse(name).unwrap());
+    }
     view
 }
 
@@ -174,6 +207,27 @@ pub(super) fn samples(scale: Scale120) -> Vec<Sample> {
         ),
         ("narrowest", narrowest),
     ];
+    let mut views: Vec<_> = views.map(|(name, view)| (name.to_owned(), view)).into();
+    for (kind, name) in NAMES {
+        // The question, the list and the window's own badge at once.
+        let all = |frame: OutputFrame, width, access| {
+            let pending = Some(ask(EDITOR, access));
+            let active = vec![
+                grant(1, 2, window(EDITOR), SHARED),
+                grant(2, 1234, window(BROWSER), Access::Screen),
+            ];
+            let bottom = frame.logical_rect().to_f64().bottom() - 20.;
+            let below = Rect::from_edges(20., bottom - 100., 20. + width, bottom).unwrap();
+            named(at(view(frame, pending, active), EDITOR, below), name)
+        };
+        views.push((
+            format!("named-{kind}"),
+            all(frame(scale, 1280., 860.), 700., SHARED),
+        ));
+        // With the longest of what a request says.
+        let narrow = all(frame(scale, 492., 960.), 400., OWN);
+        views.push((format!("named-{kind}-narrow"), narrow));
+    }
     let mut samples = Vec::new();
     for (prefix, language) in [("ja", Language::Japanese), ("en", Language::English)] {
         samples.extend(views.iter().map(|(name, view)| Sample {

@@ -11,15 +11,17 @@ use std::os::unix::net::UnixStream;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use anyhow::{Context as _, bail, ensure};
+use anyhow::{Context as _, anyhow, bail, ensure};
 use koke_ipc::{LineCodec, Value};
 
 use super::broker::{self, Failure, Wanted};
 use super::connection::{
     CallError, Connection, MAX_REPLY, MAX_REQUEST, object, read_message, refusal,
 };
+use super::end_reason;
 use super::endpoint::{Endpoint, is_token};
 use super::keys;
+use super::last_words;
 use super::private_dir::PrivateDir;
 use super::session::{self, SessionCommand};
 use crate::Outcome;
@@ -33,6 +35,11 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// The longest wait kokeWM takes, and the longest for the user's consent.
 const MAX_WAIT: u64 = 30_000;
 const MAX_CONSENT_WAIT: u64 = 120_000;
+/// The seat of input when none is named. It is always told: an older kokeWM takes input to a
+/// window without one as input through a separate seat.
+const DEFAULT_SEAT: &str = "existing";
+/// The most notches of a wheel in one scroll, each way.
+const MAX_NOTCHES: i64 = 64;
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum AgentCommand {
@@ -65,6 +72,7 @@ pub(crate) struct Open {
     screen: bool,
     input: bool,
     seat: Option<&'static str>,
+    name: Option<String>,
 }
 
 /// What an answered command prints.
@@ -148,11 +156,12 @@ fn parse_offer(rest: &[&str]) -> Result<AgentCommand, String> {
         .ok_or("agent offer needs a positive peer number")?;
     let mut request = object([("op", "offer".into()), ("peer", peer.into())]);
     target(&mut request, given.window("agent offer")?.as_deref());
-    for (flag, field, all) in [
-        ("--seat", "seat", table::SEATS),
-        ("--access", "access", table::ACCESSES),
-    ] {
-        if let Some(value) = given.one_of(flag, &all)? {
+    let access = given.one_of("--access", &table::ACCESSES)?;
+    let seat = given
+        .one_of("--seat", &table::SEATS)?
+        .or((access != Some("screen")).then_some(DEFAULT_SEAT));
+    for (field, value) in [("seat", seat), ("access", access)] {
+        if let Some(value) = value {
             request[field] = value.into();
         }
     }
@@ -162,7 +171,7 @@ fn parse_offer(rest: &[&str]) -> Result<AgentCommand, String> {
 fn parse_open(rest: &[&str]) -> Result<Open, String> {
     let given = Arguments::split(
         rest,
-        &["--window", "--seat", "--session"],
+        &["--window", "--seat", "--session", "--name"],
         &["--desktop", "--screen", "--input"],
     )?;
     given.values::<0>("agent open", "options only")?;
@@ -172,6 +181,7 @@ fn parse_open(rest: &[&str]) -> Result<Open, String> {
         screen: given.has("--screen"),
         input: given.has("--input"),
         seat: given.one_of("--seat", &table::SEATS)?,
+        name: given.get("--name").map(Into::into),
     };
     if !open.screen && !open.input {
         return Err("agent open needs --screen, --input or both".into());
@@ -244,9 +254,22 @@ fn parse_act(op: &str, rest: &[&str]) -> Result<(Value, Show), String> {
             request
         }
         "scroll" => {
-            let given = Arguments::split(rest, &["--observation"], &[])?;
-            let by = given.values::<4>(&name, "a handle, X, Y, DX and DY")?;
-            point(&given, "scroll_at", &["x", "y", "dx", "dy"], &by)?
+            let given = Arguments::split(rest, &["--observation"], &["--notches"])?;
+            let [x, y, dx, dy] = given.values(&name, "a handle, X, Y, DX and DY")?;
+            if given.has("--notches") {
+                let mut request = point(&given, "scroll_at", &["x", "y"], &[x, y])?;
+                request["dx"] = notches(dx)?.into();
+                request["dy"] = notches(dy)?.into();
+                request["unit"] = "notch".into();
+                request
+            } else {
+                point(
+                    &given,
+                    "scroll_at",
+                    &["x", "y", "dx", "dy"],
+                    &[x, y, dx, dy],
+                )?
+            }
         }
         "drag" => {
             let given = Arguments::split(rest, &["--observation", "--button"], &[])?;
@@ -303,6 +326,15 @@ fn number(text: &str) -> Result<f64, String> {
         .ok()
         .filter(|n| n.is_finite())
         .ok_or_else(|| format!("{text:?} is not a number"))
+}
+
+fn notches(text: &str) -> Result<i64, String> {
+    text.parse::<i64>()
+        .ok()
+        .filter(|n| (-MAX_NOTCHES..=MAX_NOTCHES).contains(n))
+        .ok_or_else(|| {
+            format!("{text:?} is not a whole number of notches, {MAX_NOTCHES} at most each way")
+        })
 }
 
 fn target(request: &mut Value, window: Option<&str>) {
@@ -505,12 +537,15 @@ fn ask_plain(mut stream: UnixStream, request: &Value) -> anyhow::Result<Value> {
 fn list(stream: UnixStream) -> anyhow::Result<()> {
     let reply = ask_plain(stream, &object([("op", "list".into())]))?;
     let peers = reply["peers"].as_array().context("missing peer list")?;
-    println!("PEER\tPID\tSTATE");
+    println!("PEER\tPID\tSTATE\tNAME");
     for peer in peers {
         let id = peer["peer"].as_u64().context("missing peer number")?;
         let pid = peer["pid"].as_u64().context("missing process ID")?;
         let state = peer["state"].as_str().context("missing state")?;
-        println!("{id}\t{pid}\t{state}");
+        // A name is the agent's own word: nothing in it may reach the terminal as a command.
+        let name = peer["name"].as_str().unwrap_or("-").escape_debug();
+        let name = name.to_string().replace("\\'", "'");
+        println!("{id}\t{pid}\t{state}\t{name}");
     }
     Ok(())
 }
@@ -519,7 +554,7 @@ fn offer(stream: UnixStream, request: &Value) -> anyhow::Result<()> {
     if request["access"].is_null() {
         ask_plain(stream, request)?;
     } else {
-        Connection::open(stream, Endpoint::Host.environment())?
+        Connection::open(stream, Endpoint::Host.environment(), None)?
             .call(request.clone(), crate::TIMEOUT)?;
     }
     println!("Control proposed. Waiting for physical approval.");
@@ -532,8 +567,8 @@ impl Open {
         let wanted = |access: &'static str| {
             let mut request = object([("op", "request".into()), ("access", access.into())]);
             target(&mut request, self.window.as_deref());
-            if let Some(seat) = self.seat.filter(|_| access == "input") {
-                request["seat"] = seat.into();
+            if access == "input" {
+                request["seat"] = self.seat.unwrap_or(DEFAULT_SEAT).into();
             }
             Wanted { access, request }
         };
@@ -558,6 +593,9 @@ impl Open {
         if let Endpoint::Session(id) = &self.endpoint {
             arguments.extend(["--session", id]);
         }
+        if let Some(name) = &self.name {
+            arguments.extend(["--name", name]);
+        }
         arguments
     }
 }
@@ -578,6 +616,10 @@ fn start(open: &Open) -> Outcome {
     match report {
         Ok(report) if report["ok"] == true => {
             println!("{}", report["handle"].as_str().unwrap_or_default());
+            if let Some(why) = report["unnamed"].as_str() {
+                eprintln!("kokectl: kokeWM shows the agent's number alone, not its name: {why}");
+            }
+            tell_seat_fallback(&report);
             Outcome::Done
         }
         Ok(report) => {
@@ -598,6 +640,15 @@ fn start(open: &Open) -> Outcome {
     }
 }
 
+fn tell_seat_fallback(answer: &Value) {
+    if answer["seat_fallback"] == true {
+        eprintln!(
+            "kokectl: this window could not have a separate seat; input goes through the user's \
+             (existing) one"
+        );
+    }
+}
+
 /// The broker itself: reports one line, then serves until its grants or connection end.
 fn serve(open: &Open) -> Outcome {
     // Apart from the terminal and its signals; a failure leaves it where it is.
@@ -607,11 +658,21 @@ fn serve(open: &Open) -> Outcome {
         out.write_all(&LineCodec::new(MAX_REQUEST - 1).encode(line)?)?;
         Ok(out.flush()?)
     };
-    let ended = broker::run(&open.endpoint, open.wanted(), |handle| {
-        // It holds on to no directory of the caller's.
-        std::env::set_current_dir("/")?;
-        report(&object([("ok", true.into()), ("handle", handle.into())]))
-    });
+    let ended = broker::run(
+        &open.endpoint,
+        open.name.as_deref(),
+        open.wanted(),
+        |opened| {
+            // It holds on to no directory of the caller's.
+            std::env::set_current_dir("/")?;
+            report(&object([
+                ("ok", true.into()),
+                ("handle", opened.handle.into()),
+                ("unnamed", opened.unnamed.into()),
+                ("seat_fallback", opened.seat_fallback.into()),
+            ]))
+        },
+    );
     let Err(failure) = ended else {
         return Outcome::Done;
     };
@@ -634,8 +695,16 @@ fn act(handle: &str, request: &Value, show: &Show) -> anyhow::Result<()> {
     ensure!(is_token(handle), "{handle:?} is not a handle of agent open");
     let ended = || format!("the handle {handle} is not open (its grants may have ended)");
     let dir = PrivateDir::open(&broker::directory()?).with_context(ended)?;
-    let mut stream =
-        UnixStream::connect(dir.entry(&broker::file_name(handle))).with_context(ended)?;
+    let stream = UnixStream::connect(dir.entry(&broker::file_name(handle)));
+    let mut stream = match stream {
+        Ok(stream) => stream,
+        Err(e) => {
+            return Err(match last_words::of(&dir, handle) {
+                Some(why) => anyhow!("the handle {handle} is not open anymore: {why}"),
+                None => anyhow::Error::new(e).context(ended()),
+            });
+        }
+    };
     let wait = Duration::from_millis(request["timeout_ms"].as_u64().unwrap_or(0));
     stream.set_read_timeout(Some(PATIENCE + wait))?;
     stream.set_write_timeout(Some(crate::TIMEOUT))?;
@@ -655,12 +724,18 @@ fn act(handle: &str, request: &Value, show: &Show) -> anyhow::Result<()> {
     match show {
         Show::Nothing => Ok(()),
         Show::Wait => match answer["reason"].as_str() {
-            None => Ok(()),
+            None => {
+                tell_seat_fallback(&answer);
+                Ok(())
+            }
             Some("changed" | "quiet") => {
                 println!("{}", answer["revision"]);
                 Ok(())
             }
-            Some(reason) => bail!("the wait ended: {reason}"),
+            Some(reason) => bail!(
+                "the wait ended: {}",
+                answer["error"].as_str().unwrap_or(reason)
+            ),
         },
         Show::Status { json: true } => {
             println!("{answer}");
@@ -708,6 +783,14 @@ fn print_status(answer: &Value) {
             grant["access"].as_str().unwrap_or("-"),
             grant["state"].as_str().unwrap_or("-"),
             grant["target"]["window"].as_str().unwrap_or("desktop"),
+        );
+    }
+    for ended in answer["ended"].as_array().into_iter().flatten() {
+        let reason = ended["reason"].as_str().unwrap_or("-");
+        println!(
+            "grant {} ended: {}",
+            ended["grant"],
+            end_reason::describe(reason)
         );
     }
 }

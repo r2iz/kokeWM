@@ -1423,6 +1423,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "unicode-general-category",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-misc",

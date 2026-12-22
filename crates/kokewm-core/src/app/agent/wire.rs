@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! JSON requests on a single persistent agent connection. Consent is not a wire operation.
 //! A connection speaks version 1 (a single input grant) unless it starts with `hello`.
+use super::AgentName;
 use super::refusal::Refusal;
 use super::{Access, AccessKind, Action, Grant, LEASE_TTL, REQUEST_TTL, Scope, SeatMode, State};
-use super::{Authority, Bid, views::Subject};
+use super::{Authority, Bid, Ending, Scroll, ScrollUnit, views::Subject};
 use koke_time::Clock;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -61,6 +62,7 @@ enum Command {
 enum CommandV2 {
     Hello {
         version: u32,
+        name: Option<String>,
     },
     Status {},
     List {},
@@ -121,6 +123,8 @@ enum CommandV2 {
         y: f64,
         dx: f64,
         dy: f64,
+        #[serde(default)]
+        unit: ScrollUnit,
         observation: Option<String>,
         #[serde(default)]
         require_revision: bool,
@@ -138,6 +142,8 @@ enum CommandV2 {
         epoch: u64,
         x: f64,
         y: f64,
+        #[serde(default)]
+        unit: ScrollUnit,
     },
     Key {
         epoch: u64,
@@ -260,12 +266,18 @@ impl State {
                     "target":self.agent_target(g.scope),"expires_ms":left});
                 if let Some(seat) = g.access.seat() {
                     grant["seat"] = json!(seat);
+                    grant["seat_fallback"] = g.fallback.into();
                 }
                 grant
             })
             .collect();
-        let revision = self.agent.peers.get(&peer).map(|p| p.revision);
-        json!({"revision":revision,"grants":grants})
+        let own = self.agent.peers.get(&peer);
+        let ended: Vec<_> = own
+            .iter()
+            .flat_map(|p| &p.ended)
+            .map(|(grant, ending)| json!({"grant":grant,"reason":ending.reason()}))
+            .collect();
+        json!({"revision":own.map(|p| p.revision),"grants":grants,"ended":ended})
     }
 
     fn agent_list(&self, peer: u64) -> Value {
@@ -274,7 +286,10 @@ impl State {
             .peers
             .iter()
             .filter(|&(&id, _)| id != peer)
-            .map(|(&id, p)| json!({"peer":id,"pid":p.pid,"state":self.agent_state(id).0}))
+            .map(|(&id, p)| {
+                json!({"peer":id,"pid":p.pid,"name":p.name.as_ref().map(AgentName::as_str),
+                       "state":self.agent_state(id).0})
+            })
             .collect();
         json!({"ok":true,"peers":peers})
     }
@@ -316,9 +331,7 @@ impl State {
         seat: Option<SeatMode>,
     ) -> Result<u64, Refusal> {
         let access = match (access, seat) {
-            (AccessKind::Input, seat) => {
-                Access::Input(seat.unwrap_or_else(|| scope.default_seat()))
-            }
+            (AccessKind::Input, seat) => Access::Input(seat.unwrap_or_default()),
             (AccessKind::Screen, None) => Access::Screen,
             (AccessKind::Screen, Some(_)) => return Err("a view has no seat".into()),
         };
@@ -328,16 +341,12 @@ impl State {
         if !self.agent_scope_available(scope) {
             return Err("unavailable target".into());
         }
-        if access == Access::Input(SeatMode::Existing) {
-            let sole = self.agent.peers.get(&peer).is_some_and(|p| !p.v2);
-            let bid = Bid {
-                peer,
-                scope,
-                access,
-                sole,
-            };
-            self.agent_existing_available(scope, self.agent.ends(bid))?;
-        }
+        self.agent_access_for(Bid {
+            peer,
+            scope,
+            access,
+            sole: self.agent.peers.get(&peer).is_some_and(|p| !p.v2),
+        })?;
         // Nobody is asked before an owner's grant, so it must not end another.
         if self.agent.authority() == Authority::Owner
             && access.kind() == AccessKind::Input
@@ -391,7 +400,7 @@ impl State {
         if self.agent_scope_available(grant.scope) {
             return Ok(());
         }
-        self.agent_end("Target unavailable", |g| g.id == grant.id);
+        self.agent_end(Ending::TargetUnavailable, |g| g.id == grant.id);
         Err("unavailable target".into())
     }
 
@@ -435,7 +444,7 @@ impl State {
             }
             Command::Release { epoch } => {
                 let id = self.agent.lease(peer, epoch, AccessKind::Input)?.id;
-                self.agent_end("Agent returned control", |g| g.id == id);
+                self.agent_end(Ending::Returned, |g| g.id == id);
                 return Ok(self.agent_status(peer));
             }
             Command::Move { epoch, x, y } => (epoch, Action::Move { x, y }),
@@ -444,7 +453,10 @@ impl State {
                 button,
                 pressed,
             } => (epoch, Action::Button { button, pressed }),
-            Command::Scroll { epoch, x, y } => (epoch, Action::Scroll { x, y }),
+            Command::Scroll { epoch, x, y } => {
+                let unit = ScrollUnit::Pixel;
+                (epoch, Action::Scroll(Scroll { x, y, unit }))
+            }
             Command::Key {
                 epoch,
                 code,
@@ -465,11 +477,15 @@ impl State {
         self.agent_admits(peer)?;
         let cmd = serde_json::from_value::<CommandV2>(value).map_err(|_| "invalid command")?;
         match cmd {
-            CommandV2::Hello { version } => {
+            CommandV2::Hello { version, name } => {
                 if version != VERSION {
                     return Err("unsupported version".into());
                 }
+                let name = name.as_deref().map(AgentName::parse).transpose()?;
                 self.agent.upgrade(peer)?;
+                if let Some(peer) = self.agent.peers.get_mut(&peer) {
+                    peer.name = name;
+                }
                 let environment = if self.agent_dedicated() {
                     "dedicated"
                 } else {
@@ -479,7 +495,8 @@ impl State {
                     "environment":environment,
                     "max_request":crate::app::agent_transport::REQUEST_LIMIT,
                     "max_reply":crate::app::agent_transport::REPLY_LIMIT,
-                    "capabilities":["observe","wait","compound_input"]})));
+                    "capabilities":["observe","wait","compound_input","seat_fallback",
+                                    "end_reasons","scroll_notches","agent_names"]})));
             }
             CommandV2::Status {} => return Ok(Some(self.agent_status_v2(peer))),
             CommandV2::List {} => return Ok(Some(self.agent_list(peer))),
@@ -589,6 +606,7 @@ impl State {
                 y,
                 dx,
                 dy,
+                unit,
                 observation,
                 require_revision,
             } => {
@@ -597,7 +615,8 @@ impl State {
                     observation,
                     require_revision,
                 };
-                self.agent_act_at(peer, epoch, aim, |x, y| Action::ScrollAt { x, y, dx, dy })?;
+                let by = Scroll { x: dx, y: dy, unit };
+                self.agent_act_at(peer, epoch, aim, |x, y| Action::ScrollAt { x, y, by })?;
             }
             CommandV2::Chord { epoch, codes } => {
                 self.agent_act(peer, epoch, Action::Chord(codes))?;
@@ -607,8 +626,8 @@ impl State {
                 button,
                 pressed,
             } => self.agent_act(peer, epoch, Action::Button { button, pressed })?,
-            CommandV2::Scroll { epoch, x, y } => {
-                self.agent_act(peer, epoch, Action::Scroll { x, y })?;
+            CommandV2::Scroll { epoch, x, y, unit } => {
+                self.agent_act(peer, epoch, Action::Scroll(Scroll { x, y, unit }))?;
             }
             CommandV2::Key {
                 epoch,

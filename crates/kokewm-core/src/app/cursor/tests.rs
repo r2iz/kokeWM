@@ -205,6 +205,35 @@ fn a_shape_request_shows_that_shape_of_the_theme() {
     assert_eq!(at, (15 - 9, 30 - 12));
 }
 
+/// A client may ask for a pointer's shapes after the pointer went, which it has not heard of
+/// yet: the object it gets does nothing (Smithay left it uninitialised, and its backend
+/// panics on that: third_party/smithay/README.md, 25). `gone` takes the pointer from seat0.
+fn a_shape_asked_of_a_pointer_that_went(gone: impl FnOnce(&mut Fixture)) {
+    let (mut fixture, mut client) = on_window((10.0, 20.0));
+    gone(&mut fixture);
+    client
+        .set_cursor_shape(CursorShape::Text)
+        .expect("the first request for a shape device");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    fixture.roundtrip(&mut client).expect("still connected");
+}
+
+#[test]
+fn a_shape_device_of_a_pointer_no_seat_has_any_more_is_inert() {
+    a_shape_asked_of_a_pointer_that_went(|fixture| {
+        // The State keeps its handle: the pointer lives, on no seat.
+        fixture.state_mut().seat.seat.remove_pointer();
+    });
+}
+
+#[test]
+fn a_shape_device_of_a_pointer_that_is_gone_is_inert() {
+    a_shape_asked_of_a_pointer_that_went(|fixture| {
+        let seat = &mut fixture.state_mut().seat;
+        seat.pointer = seat.seat.add_pointer();
+    });
+}
+
 fn image_of(fixture: &mut Fixture) -> SceneImage {
     drawn_image(fixture).0
 }

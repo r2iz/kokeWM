@@ -12,8 +12,8 @@ public abstract record Say
 
     /// <summary>
     /// Ours, in Japanese and in English; the English, all ASCII, is also what the built-in
-    /// font shows. {Controls} and {Views} are the numbers of grants in effect and {Peer} the
-    /// agent's. An empty text takes its room.
+    /// font shows. {Controls} and {Views} are the numbers of grants in effect, {Peer} is the
+    /// agent's and {Pid} its process's. An empty text takes its room.
     /// </summary>
     public sealed record Words(string Ja, string En) : Say;
 
@@ -41,6 +41,10 @@ public enum Data
     WindowNumber,
     /// <summary>The agent and how it is connected.</summary>
     Requester,
+    /// <summary>What the agent calls itself, which nobody checks; empty without a name.</summary>
+    AgentName,
+    /// <summary>Whose pointer and keyboard it has; empty for viewing.</summary>
+    Seat,
     /// <summary>What just happened.</summary>
     Notice,
 }

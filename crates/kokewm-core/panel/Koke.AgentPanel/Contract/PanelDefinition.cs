@@ -27,7 +27,10 @@ public sealed record PanelDefinition
     /// <summary>The card that tells what happened.</summary>
     public required Part Notice { get; init; }
 
-    /// <summary>The badge, <see cref="BadgeWidth"/> by <see cref="BadgeHeight"/>.</summary>
+    /// <summary>
+    /// The badge, <see cref="BadgeWidth"/> by <see cref="BadgeHeight"/>. With a name it is
+    /// <see cref="NamedBadgeWidth"/> wide, or <see cref="Fact.Narrow"/> where that has no room.
+    /// </summary>
     public required Part Badge { get; init; }
 
     /// <summary>The width of the cards' column where the output has the room.</summary>
@@ -42,8 +45,20 @@ public sealed record PanelDefinition
     /// <summary>The badge's width.</summary>
     public required float BadgeWidth { get; init; }
 
+    /// <summary>The badge's width on a window whose agent has a name, if the window has the room.</summary>
+    public required float NamedBadgeWidth { get; init; }
+
     /// <summary>The badge's height.</summary>
     public required float BadgeHeight { get; init; }
+
+    /// <summary>The pointer of each agent in control.</summary>
+    public required CursorDefinition Cursor { get; init; }
+
+    /// <summary>The user's own pointer over the controls, back to front around its hotspot.</summary>
+    public required UiList<PointerDisc> Pointer { get; init; }
+
+    /// <summary>The width of the frames around what agents control.</summary>
+    public required double FrameWidth { get; init; }
 }
 
 /// <summary>The accents of viewing, of controlling a window and of controlling the desktop.</summary>

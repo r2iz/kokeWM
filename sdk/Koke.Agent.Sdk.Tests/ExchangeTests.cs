@@ -128,6 +128,7 @@ public sealed class ExchangeTests
     [InlineData("limit", AgentErrorCode.Limit)]
     [InlineData("capture_failed", AgentErrorCode.CaptureFailed)]
     [InlineData("presentation_unavailable", AgentErrorCode.PresentationUnavailable)]
+    [InlineData("seat_unsupported", AgentErrorCode.SeatUnsupported)]
     public void EveryCodeOfTheContractIsKnown(string code, AgentErrorCode expected) =>
         Assert.Equal(expected, AgentException.CodeOf(code));
 }

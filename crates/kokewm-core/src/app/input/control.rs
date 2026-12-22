@@ -11,8 +11,10 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use super::{InputState, Origin, State, physical_mods, run};
 use crate::app::agent::{Cue, Decision};
 use crate::app::focus::Hit;
-use crate::input::binding::Action;
+use crate::input::binding::{Action, ModKey, Mods};
 use crate::input::{InputEvent, KeyInput, KeySource, OutputId, emergency};
+use crate::wm::WindowId;
+use crate::wm::ops::WindowMode;
 
 const LEFT: u32 = 0x110;
 type Button = (OutputId, u64, Decision);
@@ -27,6 +29,8 @@ pub(super) struct Control {
     pub(super) panel_queries: std::cell::Cell<usize>,
     pub(super) physical: Option<Point<f64, GlobalLogical>>,
     pub(super) synthetic: bool,
+    /// The physical press belongs to the compositor through release, even after reclaim.
+    pub(super) moving: Option<WindowId>,
     confirm: Option<Button>,
     buttons: HashSet<(Option<u64>, u32)>,
     keys: HashSet<(KeySource, Keycode)>,
@@ -111,6 +115,11 @@ impl State {
 
     pub(crate) fn agent_input_changed(&mut self) {
         self.input.control.confirm = None;
+        if let Some(window) = self.input.control.moving
+            && self.agent_desktop()
+        {
+            self.cancel_interactive(window);
+        }
         self.follow_focus();
         self.refresh_pointer();
     }
@@ -176,7 +185,7 @@ impl State {
             return false;
         }
         // A previously presented panel can still shield a client after revocation.
-        self.agent_controls() || self.agent_ui_present()
+        self.input.control.moving.is_some() || self.agent_controls() || self.agent_ui_present()
     }
 
     pub(super) fn pointer_over_panel(&self, at: Point<f64, GlobalLogical>) -> bool {
@@ -189,6 +198,9 @@ impl State {
     }
 
     pub(super) fn pointer_blocked(&self) -> bool {
+        if self.input.control.moving.is_some() {
+            return true;
+        }
         if !self.agent_pointer_checks() || self.session_locked() {
             return false;
         }
@@ -199,6 +211,64 @@ impl State {
         self.agent_desktop()
             || self.pointer_over_panel(at)
             || (!self.mode_owns_pointer() && matches!(self.hit(at), Some(Hit::Cover)))
+    }
+
+    fn movable_delegated_window(&self) -> Option<WindowId> {
+        if !self.physical_pointer_here()
+            || self.agent_desktop()
+            || self.session_locked()
+            || self.mode_owns_pointer()
+            || self.seat.pointer.is_grabbed()
+            || self.pointer_constrained()
+            || self.input.gesture.is_some()
+            || self.drag.is_some()
+            || self.interactive.is_active()
+            || !self.input.buttons.is_empty()
+            || !self.input.button_sources.is_empty()
+            || self
+                .input
+                .control
+                .buttons
+                .iter()
+                .any(|(source, _)| source.is_none())
+            || self.input_waits()
+            || !self.input.held.is_empty()
+        {
+            return None;
+        }
+        let id = super::pointer::window_of(self.scene_hit(self.pointer_location())?)?;
+        (self.agent_blocked(id)
+            && matches!(
+                self.windows.mode(id),
+                Some(WindowMode::Normal | WindowMode::Maximized)
+            ))
+        .then_some(id)
+    }
+
+    pub(super) fn delegated_handle(&self) -> Option<WindowId> {
+        let badge = self.agent_badge_at(self.pointer_location())?;
+        self.movable_delegated_window().filter(|&id| id == badge)
+    }
+
+    fn delegated_move_target(&mut self) -> Option<WindowId> {
+        let at = self.pointer_location();
+        if self.pointer_over_panel(at) {
+            return self.delegated_handle();
+        }
+        let id = self.movable_delegated_window()?;
+        // A focused delegated window withholds even Mod from the shared keyboard.
+        let down: Vec<_> = self
+            .input
+            .physical_keys()
+            .chain(self.input.control.physical_keys())
+            .collect();
+        let key = self.config_bindings().table.mod_key();
+        let expected = Mods {
+            logo: key == ModKey::Super,
+            alt: key == ModKey::Alt,
+            ..Mods::default()
+        };
+        (physical_mods(self, &down)? == expected).then_some(id)
     }
 }
 
@@ -268,7 +338,9 @@ pub(super) fn intercept(
             true
         }
         InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. } => {
-            origin == Origin::VirtualPointer && state.agent_desktop() && !state.session_locked()
+            origin == Origin::VirtualPointer
+                && (state.input.control.moving.is_some()
+                    || (state.agent_desktop() && !state.session_locked()))
         }
         _ => false,
     }
@@ -278,7 +350,10 @@ fn button(state: &mut State, source: Option<u64>, code: u32, pressed: bool, stag
     let id = (source, code);
     let capture = &mut state.input.control.buttons;
     // Until an earlier motion is dispatched the current hit may be a different button.
-    if stage == Stage::Arrival && state.input.held.pointer_motion_pending() {
+    if stage == Stage::Arrival
+        && (state.input.held.pointer_motion_pending()
+            || (state.input.control.moving.is_some() && !state.input.held.is_empty()))
+    {
         if source.is_none() && code == LEFT {
             state.input.control.confirm = None;
         }
@@ -289,11 +364,30 @@ fn button(state: &mut State, source: Option<u64>, code: u32, pressed: bool, stag
         };
     }
     if pressed {
+        if state.input.control.moving.is_some() {
+            if !state.input.button_sources.contains(&id) {
+                capture.insert(id);
+            }
+            return true;
+        }
         if capture.contains(&id) {
             return true;
         }
         if state.input.button_sources.contains(&id) || !state.pointer_blocked() {
             return false;
+        }
+        if source.is_none()
+            && code == LEFT
+            && let Some(window) = state.delegated_move_target()
+        {
+            state.input.control.confirm = None;
+            if stage == Stage::Arrival {
+                return false;
+            }
+            if state.begin_delegated_move(window) {
+                state.input.control.moving = Some(window);
+                return false;
+            }
         }
         state.input.control.buttons.insert(id);
     } else if !capture.remove(&id) {

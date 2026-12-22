@@ -164,6 +164,35 @@ fn a_plane_is_redrawn_when_its_alpha_or_map_changes_and_not_otherwise() {
     );
 }
 
+#[test]
+fn a_turned_planes_damage_stays_inside_its_projected_face() {
+    let mut h = Harness::new();
+    let mut plane = h.plane(0, turned(), [1.0; 4]);
+    let face = ShapePlace {
+        map: Affine2::rotation(0.3)
+            .about(Point::new(40.0, 35.0))
+            .homography(),
+        clip: Some(Rect::from_edges(0.0, 0.0, 40.0, 80.0).unwrap()),
+    };
+    plane.clip_to(face);
+    let drawn = h.render(plane);
+    let [RecordedOp::Plane { dst, damage, .. }] = drawn.as_slice() else {
+        panic!("a clipped plane");
+    };
+    let inverse = face.map.inverse().unwrap();
+    for y in 25..45 {
+        for x in 25..55 {
+            let p = Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+            let inside = face.clip.unwrap().contains_point(inverse.map(p).unwrap());
+            let covered = damage
+                .iter()
+                .filter(|d| d.contains((x - dst.loc.x, y - dst.loc.y)))
+                .count();
+            assert_eq!(covered, usize::from(inside), "at ({x}, {y})");
+        }
+    }
+}
+
 /// G2: the element's geometry is the plane's reach: its projected corners and a pixel.
 #[test]
 fn a_planes_geometry_holds_its_projected_corners_and_a_pixel() {
@@ -182,9 +211,8 @@ fn a_planes_geometry_holds_its_projected_corners_and_a_pixel() {
     );
 }
 
-/// G2: a plane that shows its back, or does not project, has no element.
 #[test]
-fn a_plane_that_shows_its_back_has_no_element() {
+fn a_plane_draws_on_both_sides_but_must_project() {
     let h = Harness::new();
     let mirrored = Affine2::scaling(-1.0, 1.0)
         .about(Point::new(40.0, 35.0))
@@ -204,7 +232,8 @@ fn a_plane_that_shows_its_back_has_no_element() {
             },
         )
     };
-    assert!(make(mirrored).is_none());
+    assert!(make(mirrored).is_some());
+    assert!(make(Affine2::scaling(0.0, 1.0).homography()).is_none());
     let behind = Homography::from_rows([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-0.05, 0.0, 1.0]]);
     assert!(make(behind).is_none());
     assert!(make(Homography::identity()).is_some());

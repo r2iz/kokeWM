@@ -85,7 +85,18 @@ fn planes_and_shapes_through_the_adapter_match_the_reference() {
     let physical: Size<i32, Physical> = (48, 32).into();
     let image = texture_image();
     let mut failures = Vec::new();
-    for render in [Transform::Normal, Transform::_90, Transform::Flipped180] {
+    let mut back = plane();
+    back.transform = koke_geom::Projective::translation(-21.5, -14.0, 0.0)
+        .then(&koke_geom::Projective::rotation_y(2.5))
+        .then(&koke_geom::Projective::perspective(48.0))
+        .then(&koke_geom::Projective::translation(21.5, 14.0, 0.0))
+        .plane();
+    for (render, effect) in [
+        (Transform::Normal, plane()),
+        (Transform::_90, plane()),
+        (Transform::Flipped180, plane()),
+        (Transform::Normal, back),
+    ] {
         let mode = render.transform_size(physical);
         let mut output = scene_of(&mut vk, mode.w, mode.h);
         let target_bo = buffer(&env, mode.w as u32, mode.h as u32, DrmFourcc::Argb8888);
@@ -101,7 +112,6 @@ fn planes_and_shapes_through_the_adapter_match_the_reference() {
             frame.clear(BACKGROUND, &[whole]).expect("clear");
             {
                 let mut ops = &mut frame;
-                let effect = plane();
                 let reach = effect.reach().expect("the plane draws");
                 let source = PlaneTexture {
                     texture: &texture,
@@ -131,7 +141,6 @@ fn planes_and_shapes_through_the_adapter_match_the_reference() {
         };
         let mut reference = RefFrame::new(mode.w as u32, mode.h as u32, image.format);
         let mut ops = clear(&space, BACKGROUND, &[whole]);
-        let effect = plane();
         let reach = effect.reach().expect("the plane draws");
         let source = PlaneSource {
             tex: RefTexture {

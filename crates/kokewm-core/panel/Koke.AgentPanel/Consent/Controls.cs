@@ -73,6 +73,36 @@ internal static class Controls
         new Case(Given.Desktop, Tile(Glyph.Display, side, Theme.Accent)),
         new Case(When.Always, Tile(Glyph.Pointer, side, Theme.Accent)));
 
+    /// <summary>
+    /// An agent that has a name: its number, looking as it does beside its pointer, and then the
+    /// name in what the surface's width without <paramref name="less"/> leaves.
+    /// </summary>
+    public static Part Agent(Type type, float less)
+    {
+        const float gap = 8;
+        return new Box(Number, Name(type, less + NumberWidth + gap))
+        {
+            Style = new() { Direction = UiDirection.Row, Gap = gap, AlignItems = UiAlign.Center, Padding = Sides(3, 0) },
+        };
+    }
+
+    public const float NumberWidth = 44;
+
+    /// <summary>Past five figures a number reaches out of the box: it is never cut.</summary>
+    public static Part Number => new Box(
+        new Label(Words.Number, Type.Caption, Extent.Of(NumberWidth)) { Ink = Theme.Text, Align = UiTextAlign.Center, Room = 72 })
+    {
+        Width = Extent.Of(NumberWidth),
+        Height = 20,
+        Fill = Theme.Well,
+        Edge = Theme.Accent,
+        Style = Middle(7.5f) with { BorderWidth = 1 },
+    };
+
+    /// <summary>The agent's own word for itself: cut before anything else is.</summary>
+    public static Part Name(Type type, float less) =>
+        new Label(new Say.Of(Data.AgentName), type, Extent.FullLess(less)) { Ink = Theme.Text, Fit = Fit.Ellipsis };
+
     public static Part Dot(Tone color) => new Box
     {
         Width = Extent.Of(8),

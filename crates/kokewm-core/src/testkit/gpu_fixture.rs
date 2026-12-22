@@ -299,7 +299,7 @@ impl GpuFixture {
         self.layers
             .attach_bent(&mut self.vk.borrow_mut(), &mut snapshot, &self.frame);
         self.layers
-            .attach(&mut self.vk.borrow_mut(), &mut snapshot, scale);
+            .attach(&mut self.vk.borrow_mut(), &mut snapshot, scale, &cards);
         let id = self.fixture.output_id();
         self.fixture
             .state_mut()

@@ -404,6 +404,44 @@ fn shows_its_frame_at(scale: Scale120, wire: u32) {
     gpu.finish();
 }
 
+#[test]
+fn a_cube_face_shows_the_turned_windows_frame_on_the_gpu() {
+    let mut gpu = desk(
+        "a_cube_face_shows_the_turned_windows_frame_on_the_gpu",
+        Scale120::ONE,
+    );
+    let mut client = gpu.fixture().connect().expect("a client");
+    let (top, id) = map(&mut gpu, &mut client, Some(red_framed()));
+    grouped(&mut gpu, 1, 1, &[(id, 1)]);
+    gpu.fixture().roundtrip(&mut client).expect("a roundtrip");
+    assert!(gpu.present(), "the desktop");
+    gpu.read_output();
+
+    let frame = frame_of(&mut gpu, id);
+    let fx = gpu.fixture().state_mut().fx_mut();
+    fx.set_rotation(id, std::f64::consts::PI);
+    fx.set_tilt(id, crate::fx::Tilt::default().rotated(1.0, 0.0));
+    let face = rect(128.0, 0.0, 128.0, 80.0);
+    let cube = mode(
+        Source::GroupRow,
+        vec![template(View::Group, true, 0)],
+        &[Look::once(unit_onto(face))],
+    );
+    let (_, image) = shown(&mut gpu, cube);
+    let pixel = |x, y| px(&image, face.left() + x / 2.0, y / 2.0);
+    let x = frame.left() + frame.width() / 2.0;
+    let y = frame.bottom() - 14.0;
+    assert!(red(pixel(x, y)), "the half-turn moved the title bar down");
+    assert!(white(pixel(x, frame.top() + 14.0)), "the client above it");
+    assert_eq!(
+        pixel(x + 27.0, y),
+        [0, 0, 0, 255],
+        "the tilt narrowed the bar"
+    );
+    closed(&mut gpu);
+    finish(gpu, client, vec![(top, id)]);
+}
+
 /// A window of T3.6.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Content {

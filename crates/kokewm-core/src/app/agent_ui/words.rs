@@ -17,10 +17,14 @@ pub(super) struct Values<'a> {
     pub(super) identity: String,
     pub(super) window_number: String,
     pub(super) requester: &'a str,
+    /// Someone else's text, like the app's name: never one of our words' holes.
+    pub(super) agent_name: &'a str,
+    pub(super) seat: &'static str,
     pub(super) notice: &'a str,
     pub(super) controls: usize,
     pub(super) views: usize,
     pub(super) peer: u64,
+    pub(super) pid: u32,
 }
 
 impl Values<'_> {
@@ -30,6 +34,8 @@ impl Values<'_> {
             Data::Identity => &self.identity,
             Data::WindowNumber => &self.window_number,
             Data::Requester => self.requester,
+            Data::AgentName => self.agent_name,
+            Data::Seat => self.seat,
             Data::Notice => self.notice,
         }
     }
@@ -40,6 +46,7 @@ impl Values<'_> {
             .replace("{Controls}", &self.controls.to_string())
             .replace("{Views}", &self.views.to_string())
             .replace("{Peer}", &self.peer.to_string())
+            .replace("{Pid}", &self.pid.to_string())
     }
 }
 

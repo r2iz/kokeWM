@@ -37,7 +37,98 @@ pub(super) struct PanelDefinition {
     /// Between the cards.
     pub(super) gap: f32,
     pub(super) badge_width: f32,
+    /// Of an agent with a name, on a window that has the room.
+    pub(super) named_badge_width: f32,
     pub(super) badge_height: f32,
+    pub(super) cursor: CursorDefinition,
+    /// The user's own pointer over the controls, back to front around the hotspot.
+    pub(super) pointer: &'static [PointerDisc],
+    /// Of the frames around what agents control, in logical px.
+    pub(super) frame_width: f64,
+}
+
+/// An agent's pointer, in logical px from its hotspot to the right and down.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CursorDefinition {
+    /// Back to front.
+    pub(super) strokes: &'static [CursorStroke],
+    pub(super) badge: CursorBadge,
+    pub(super) name: CursorName,
+    pub(super) ring: CursorRing,
+}
+
+/// A line with round ends.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CursorStroke {
+    pub(super) from: [f64; 2],
+    pub(super) to: [f64; 2],
+    pub(super) width: f64,
+    pub(super) ink: CursorInk,
+}
+
+/// The agent's number in the bitmap font, in a box as large as it and the padding.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CursorBadge {
+    /// The corner next to the hotspot.
+    pub(super) at: [f64; 2],
+    /// On the left and right, and on the top and bottom.
+    pub(super) padding: [f64; 2],
+    pub(super) radius: f64,
+    /// The width of the border, inside the box.
+    pub(super) border: f64,
+    /// The side of a dot of the font.
+    pub(super) dot: f64,
+    pub(super) fill: CursorInk,
+    pub(super) edge: CursorInk,
+    pub(super) ink: CursorInk,
+}
+
+/// A box behind the number's, which it reaches out from by `margin`, with the agent's name
+/// after the number.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CursorName {
+    pub(super) font: Type,
+    pub(super) margin: f64,
+    /// Between the number's box and the name.
+    pub(super) gap: f64,
+    /// After the name.
+    pub(super) end: f64,
+    pub(super) radius: f64,
+    /// The width a name is cut at.
+    pub(super) most: f64,
+    pub(super) fill: CursorInk,
+    pub(super) ink: CursorInk,
+}
+
+/// Around the hotspot: whole while a button is held, then it fades.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CursorRing {
+    /// Back to front.
+    pub(super) bands: &'static [RingBand],
+    pub(super) release: Ease,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct RingBand {
+    /// To its outer edge.
+    pub(super) radius: f64,
+    pub(super) width: f64,
+    pub(super) ink: CursorInk,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PointerDisc {
+    pub(super) radius: f64,
+    /// As [`CursorInk::Fixed`].
+    pub(super) color: [f32; 3],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum CursorInk {
+    /// Opaque red, green and blue, 0 to 1, as the shapes take them.
+    Fixed([f32; 3]),
+    /// The grant's, from [`Palette`].
+    Accent,
 }
 
 /// The accent of each kind of grant.
@@ -184,7 +275,7 @@ pub(super) enum Tone {
 
 #[derive(Debug, Clone, Copy)]
 pub(super) enum Say {
-    /// Our own words; `{Controls}`, `{Views}` and `{Peer}` are numbers in them.
+    /// Our own words; `{Controls}`, `{Views}`, `{Peer}` and `{Pid}` are numbers in them.
     Words {
         ja: &'static str,
         en: &'static str,
@@ -220,6 +311,10 @@ pub(super) enum Data {
     /// Empty for the desktop.
     WindowNumber,
     Requester,
+    /// What the agent calls itself; empty without a name.
+    AgentName,
+    /// Empty for viewing.
+    Seat,
     Notice,
 }
 
@@ -242,7 +337,9 @@ pub(super) enum Fact {
     Many,
     AnyControls,
     AnyViews,
-    /// The panel is narrower than its full width.
+    /// The surface is narrower than its full width.
     Narrow,
     Japanese,
+    /// The agent gave itself a name.
+    Named,
 }

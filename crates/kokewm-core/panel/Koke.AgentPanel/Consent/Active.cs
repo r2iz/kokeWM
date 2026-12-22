@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using Koke.Policy.Sdk;
+
 namespace Koke.AgentPanel.Consent;
 
 /// <summary>What agents may do now, each with its way back.</summary>
@@ -38,17 +40,23 @@ internal static class Active
         get
         {
             const float tile = 34, button = 116;
-            var room = Extent.FullLess(Inner + tile + Controls.ClockWidth + button + (3 * Gap));
+            const float less = Inner + tile + Controls.ClockWidth + button + (3 * Gap);
+            var room = Extent.FullLess(less);
             return Controls.Row(Gap,
                 Controls.AccessTile(tile),
                 Controls.Column(1,
                     new Choose(
                         new Case(Given.Desktop, Name(Words.WholeDesktop)),
                         new Case(When.Always, Name(new Say.Of(Data.AppName)))),
+                    new Choose(new Case(Given.Named, Controls.Agent(Type.Caption, less))),
                     new Choose(
                         new Case(Given.Ends, About(Words.Ends, Theme.Warning)),
                         new Case(Given.Controls, About(Words.Controlled, Theme.Accent)),
-                        new Case(When.Always, About(Words.Viewed, Theme.Accent)))),
+                        new Case(When.Always, About(Words.Viewed, Theme.Accent))),
+                    // Without the room for all of it in a line, the number and the PID have their own.
+                    new Choose(
+                        new Case(Given.Narrow & Given.Named, Whole(Words.Pid)),
+                        new Case(Given.Narrow, Whole(Words.NumberAndPid)))),
                 Controls.Minutes(),
                 new Choose(
                     new Case(Given.Controls, Take(Words.TakeBack)),
@@ -56,12 +64,19 @@ internal static class Active
 
             Part Name(Say name) => new Label(name, Type.Button, room) { Ink = Theme.Text, Fit = Fit.Ellipsis };
 
-            Part About(Say doing, Tone ink) =>
-                new Label(new Say.Join(doing, new Say.Of(Data.WindowNumber), new Say.Of(Data.Requester)), Type.Caption, room)
-                {
-                    Ink = ink,
-                    Fit = Fit.Ellipsis,
-                };
+            // What may be cut comes last: the seat.
+            Part About(Say doing, Tone ink)
+            {
+                Say window = new Say.Of(Data.WindowNumber), seat = new Say.Of(Data.Seat);
+                return new Choose(
+                    new Case(Given.Narrow, Line(doing, window, seat)),
+                    new Case(Given.Named, Line(doing, window, Words.Pid, seat)),
+                    new Case(When.Always, Line(doing, window, new Say.Of(Data.Requester))));
+
+                Part Line(params UiList<Say> said) => new Label(new Say.Join(said), Type.Caption, room) { Ink = ink, Fit = Fit.Ellipsis };
+            }
+
+            Part Whole(Say identity) => new Label(identity, Type.Caption, room) { Ink = Theme.Quiet, Wrap = true };
 
             static Part Take(Say text) => Controls.Plain(Act.Take, text, Extent.Of(button), 32);
         }

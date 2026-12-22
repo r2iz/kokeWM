@@ -15,7 +15,7 @@ use super::View;
 use super::motion::ButtonPaints;
 use super::rich::Rich;
 use super::samples::samples;
-use super::typography::{BitmapReason, SetLine, TextSet, Typeset, Typography};
+use super::typography::{BitmapReason, Reader, SetLine, TextSet, Typeset, Typography};
 use crate::input::OutputId;
 use crate::vk_smithay::scanout_picture::ScanoutPicture;
 
@@ -81,7 +81,7 @@ fn preview() {
 }
 
 /// `set` in fonts, or why not and for which of its lines.
-fn set(text: &mut Typography, set: &TextSet) -> Result<Vec<Rc<SetLine>>, String> {
+pub(super) fn set(text: &mut Typography, set: &TextSet) -> Result<Vec<Rc<SetLine>>, String> {
     let reason = match settled(text, set) {
         Typeset::Fonts(lines) => return Ok(lines),
         Typeset::Bitmap(reason) => reason,
@@ -99,10 +99,10 @@ fn set(text: &mut Typography, set: &TextSet) -> Result<Vec<Rc<SetLine>>, String>
 }
 
 fn settled(text: &mut Typography, set: &TextSet) -> Typeset {
-    let mut typeset = text.typeset(OutputId(0), set);
+    let mut typeset = text.typeset(Reader::Controls(OutputId(0)), set);
     for _ in 0..10_000 {
         if text.poll() {
-            typeset = text.typeset(OutputId(0), set);
+            typeset = text.typeset(Reader::Controls(OutputId(0)), set);
         }
         if !matches!(typeset, Typeset::Bitmap(BitmapReason::Loading)) {
             break;

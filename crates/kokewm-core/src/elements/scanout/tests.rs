@@ -131,3 +131,23 @@ fn a_failed_upload_shows_no_panel_and_is_told() {
     let again = panel(vec![text(&ScanoutTexture::new(text_raster("Allow")), 0, 0)]);
     assert!(!again.upload_failed(), "a new texture starts anew");
 }
+
+#[test]
+fn a_failed_upload_of_a_dispensable_panel_hides_that_one_alone() {
+    let mut renderer = RecordingRenderer::new();
+    let mut cache = OverlayCache::new();
+    let written = panel(vec![text(&ScanoutTexture::new(text_raster("Allow")), 0, 0)]);
+    let plain = panel(vec![fill(2., 2., 10., 10.)]);
+    let name = panel(vec![text(&ScanoutTexture::new(text_raster("Name")), 0, 40)]).dispensable();
+    assert_eq!(shown(&mut renderer, &mut cache, &[&written]), 1);
+    renderer.fail_imports(true);
+    let all = [&written, &name, &plain];
+    assert_eq!(shown(&mut renderer, &mut cache, &all), 2);
+    assert!(name.upload_failed() && !written.upload_failed());
+    renderer.fail_imports(false);
+    assert_eq!(shown(&mut renderer, &mut cache, &all), 3);
+    // It saves no other: a panel that must be whole still takes them all.
+    renderer.fail_imports(true);
+    let next = panel(vec![text(&ScanoutTexture::new(text_raster("Deny")), 0, 0)]);
+    assert_eq!(shown(&mut renderer, &mut cache, &[&name, &next]), 0);
+}

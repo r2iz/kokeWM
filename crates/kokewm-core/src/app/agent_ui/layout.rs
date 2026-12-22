@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Control geometry, in global logical coordinates. A card owns its entire hit region.
 
+use super::template::PANEL;
 use super::{Area, Decision, Location, Scope, View};
 use crate::app::agent::Grant;
+use crate::wm::WindowId;
 use smithay::backend::renderer::Color32F as Color;
 
-pub(super) const GOLD: Color = Color::new(1., 0.64, 0.09, 1.);
-pub(super) const TEAL: Color = Color::new(0.03, 0.83, 0.70, 1.);
+const GOLD: Color = Color::new(1., 0.64, 0.09, 1.);
+const TEAL: Color = Color::new(0.03, 0.83, 0.70, 1.);
 const WHITE: Color = Color::new(0.94, 0.97, 1., 1.);
 const WIDTH: f64 = 540.;
 const ROW: f64 = 42.;
@@ -20,7 +22,8 @@ pub(super) struct Layout {
 /// The frames around what agents control, whatever font the cards are in.
 #[derive(Debug, Default)]
 pub(super) struct Marks {
-    pub(super) borders: Vec<(Area, Color)>,
+    /// Each with whether it is around the whole desktop.
+    pub(super) borders: Vec<(Area, bool)>,
     pub(super) edges: Vec<Area>,
     /// The controlled windows on the output, each with room for a banner of its own.
     pub(super) spots: Vec<Spot>,
@@ -28,6 +31,7 @@ pub(super) struct Marks {
 
 #[derive(Debug)]
 pub(super) struct Spot {
+    pub(super) id: WindowId,
     pub(super) grant: u64,
     peer: u64,
     /// The window's part on the output.
@@ -42,7 +46,7 @@ impl Marks {
         let mut marks = Self::default();
         for grant in view.panel.active.iter().filter(|g| g.controls()) {
             let Scope::Window(id) = grant.scope else {
-                marks.borders.push((area, GOLD));
+                marks.borders.push((area, true));
                 continue;
             };
             let Some(window) = view.windows[&id].1.and_then(|r| r.intersection(&area)) else {
@@ -50,11 +54,12 @@ impl Marks {
             };
             let above = view.occluders.get(&id).cloned().unwrap_or_default();
             if above.is_empty() {
-                marks.borders.push((window, TEAL));
+                marks.borders.push((window, false));
             } else {
                 marks.edges.extend(visible_edges(window, &above));
             }
             marks.spots.push(Spot {
+                id,
                 grant: grant.id,
                 peer: grant.peer,
                 window,
@@ -67,6 +72,7 @@ impl Marks {
 
 #[derive(Debug)]
 pub(super) struct Card {
+    pub(super) badge: Option<WindowId>,
     pub(super) rect: Area,
     pub(super) accent: Color,
     pub(super) labels: Vec<Label>,
@@ -280,6 +286,7 @@ impl Layout {
                 continue;
             }
             let mut title = Card::new(banner, 1., TEAL);
+            title.badge = Some(spot.id);
             title.label(38., 11., 154., format!("Agent #{}", spot.peer), WHITE);
             title.button(194., 2., 112., "Take back", Decision::Take(spot.grant));
             layout.cards.push(title);
@@ -307,7 +314,7 @@ fn visible_edges(window: Area, above: &[Area]) -> Vec<Area> {
     let Some(outer) = window.round_in() else {
         return Vec::new();
     };
-    let mut pieces = match window.grown(-4.).and_then(|r| r.round_out()) {
+    let mut pieces = match window.grown(-PANEL.frame_width).and_then(|r| r.round_out()) {
         Ok(inner) => outer.subtract(&inner),
         Err(_) => vec![outer],
     };
@@ -326,6 +333,7 @@ fn visible_edges(window: Area, above: &[Area]) -> Vec<Area> {
 impl Card {
     fn new(rect: Area, scale: f64, accent: Color) -> Self {
         Self {
+            badge: None,
             rect,
             scale,
             accent,

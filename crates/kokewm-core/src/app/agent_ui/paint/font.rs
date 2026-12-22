@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Five bits per row, most significant pixel first.
 
-pub(super) fn glyph(c: char) -> [u16; 7] {
+pub(super) const COLUMNS: u32 = 5;
+pub(super) const ROWS: usize = 7;
+/// From a character to the next, in dots.
+pub(super) const ADVANCE: f64 = 6.;
+
+pub(super) fn glyph(c: char) -> [u16; ROWS] {
     match c {
         'A' => [14, 17, 17, 31, 17, 17, 17],
         'B' => [30, 17, 17, 30, 17, 17, 30],

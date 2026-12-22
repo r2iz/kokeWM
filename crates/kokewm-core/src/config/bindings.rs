@@ -606,7 +606,7 @@ pub(crate) fn defaults() -> Vec<BindingEntry> {
         },
         BindingEntry {
             keys: "Ctrl+Super+R".into(),
-            action: Some(BindingAction::Straighten { all: true }),
+            action: Some(BindingAction::Straighten { all: false }),
             flags: BindingFlags::default(),
         },
         BindingEntry {
@@ -925,9 +925,8 @@ mod tests {
         );
     }
 
-    /// m4-plan E16: Ctrl+Super+R straightens every window (wrot's reset); Super+R stays
-    /// the launcher's (Mod+R) and wrot's reset of the focused window has no default keys
-    /// (J-1167); bound, it straightens.
+    /// Ctrl+Super+R straightens only the focused window regardless of Mod.
+    /// Super+R launches when Mod is Super and can be bound separately when Mod is Alt.
     #[test]
     fn wrots_reset_is_bound_and_super_r_stays_the_launchers() {
         let r = |t: &BindingTable, ctrl| {
@@ -935,7 +934,7 @@ mod tests {
         };
         let tty = config(ModSetting::Auto, Vec::new()).table(ModContext::Tty);
         assert!(tty.refused.is_empty(), "{:?}", tty.refused);
-        assert_eq!(r(&tty.table, true), Some(Action::Straighten { all: true }));
+        assert_eq!(r(&tty.table, true), Some(Action::Straighten { all: false }));
         assert_eq!(
             r(&tty.table, false),
             Some(spawn(&["wofi", "--show", "drun"]))
@@ -949,7 +948,7 @@ mod tests {
         )
         .table(ModContext::Tty);
         assert!(alt.refused.is_empty(), "{:?}", alt.refused);
-        assert_eq!(r(&alt.table, true), Some(Action::Straighten { all: true }));
+        assert_eq!(r(&alt.table, true), Some(Action::Straighten { all: false }));
         assert_eq!(
             r(&alt.table, false),
             Some(Action::Straighten { all: false })

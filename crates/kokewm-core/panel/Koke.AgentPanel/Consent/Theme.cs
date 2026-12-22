@@ -33,6 +33,9 @@ internal static class Theme
 
     public static ButtonMotion Motion => new(Enter: Ease(100), Leave: Ease(140), Press: Ease(60), Release: Ease(120));
 
+    /// <summary>Of a pointer's ring once the button is let go.</summary>
+    public static UiAnimation.Timed Fade => new(TimeSpan.FromMilliseconds(120), new Curve.Bezier(0, 0, 1, 1));
+
     public static Tone Mix(Tone a, Tone b, float part) => new Tone.Mix(a, b, part);
 
     private static Tone Color(uint rgba) => new Tone.Fixed(new(rgba));
