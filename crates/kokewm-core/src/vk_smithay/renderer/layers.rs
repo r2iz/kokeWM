@@ -679,6 +679,18 @@ impl EffectOps for &mut LayerFrame<'_> {
 /// A layer is no output's buffer: what only the scanout shows draws nothing there.
 impl ScanoutOps for &mut LayerFrame<'_> {
     type Error = VkSmithayError;
+    type Texture = VkTexture;
+
+    fn draw_texture_on_scanout(
+        &mut self,
+        _texture: &VkTexture,
+        _at: Point<i32, Physical>,
+        _tint: Color32F,
+        _dst: Rectangle<i32, Physical>,
+        _damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), VkSmithayError> {
+        Ok(())
+    }
 
     fn draw_on_scanout(
         &mut self,

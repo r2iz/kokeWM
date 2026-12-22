@@ -32,6 +32,7 @@ use smithay::backend::renderer::utils::Buffer;
 use smithay::reexports::wayland_server::Display;
 use smithay::reexports::wayland_server::backend::{ClientId, DisconnectReason};
 
+use super::agent::Authority;
 use super::capture::Offscreens;
 use super::census_curve::{CensusCurve, ProcessUsage};
 use super::census_keys::CLIENTS;
@@ -39,6 +40,7 @@ use super::client::{ClientCaps, ClientSandbox};
 use super::clock::MonotonicClock;
 use super::completion::{CompletionWatch, GpuLost, SettleError};
 use super::config::{ConfigChanged, ConfigSource};
+use super::control::BackendControl;
 use super::defaults;
 use super::deferred::{AppData, clean_up_ended, process_deferred};
 use super::dirs::Dirs;
@@ -79,12 +81,14 @@ use crate::vk_smithay::VkRenderer;
 use crate::vk_smithay::renderer::snapshots::Snapshot;
 use crate::vk_smithay::texture::VkTexture;
 
+mod agent_session;
 mod clients;
 mod shots;
 mod sockets;
 
+pub(crate) use self::agent_session::AgentChannel;
 use self::clients::TrackedClients;
-use self::sockets::ClientSockets;
+use self::sockets::{AgentEntrance, ClientSockets, agent_control_forced};
 
 /// How often the idle maintenance runs: cache sweeps, and retiring when no completion fence
 /// could be watched.
@@ -140,6 +144,10 @@ pub(crate) struct Runtime {
     /// The session's environment imported into the user's service managers, with the
     /// graphical session it brought up, undone at the exit.
     imported: Option<Imported<UserManagers>>,
+    /// The channel of an agent's own session, until the session listens.
+    agent_channel: Option<AgentChannel>,
+    /// What the environment says in place of `[agent] control`, as of the listen.
+    agent_control_forced: Option<bool>,
     /// The Wayland and IPC sockets, closed at exit.
     sockets: Option<ClientSockets>,
     /// The D-Bus faces, while they are published (`app::portal`); the exit drops them,
@@ -232,6 +240,8 @@ impl Runtime {
             dirs: Dirs::default(),
             x_sockets: None,
             imported: None,
+            agent_channel: None,
+            agent_control_forced: None,
             sockets: None,
             portal: None,
             waiting_services: None,
@@ -345,16 +355,31 @@ impl Runtime {
         Ok(())
     }
 
+    /// Makes the session an agent's own, before it listens: agents connect over `channel`
+    /// alone, `authority` consents to what they ask, and clients hold no privilege.
+    pub(crate) fn dedicate_to_agents(&mut self, channel: AgentChannel, authority: Authority) {
+        self.state.agent_dedicate(authority);
+        self.agent_channel = Some(channel);
+    }
+
     /// Listens on `name` (in `XDG_RUNTIME_DIR`), or on the first free `wayland-N`, and adds
     /// the clients that connect, and on the IPC socket of that name, whose requests the loop
     /// data answers ([`ipc::answer`]): [`ClientSockets::listen`]. Returns the socket name.
     /// The sources hold a clone of `handle` until the exit removes them.
-    pub(crate) fn listen<D: IpcTarget + 'static>(
+    pub(crate) fn listen<D: IpcTarget + BackendControl + 'static>(
         &mut self,
         handle: &LoopHandle<'static, D>,
         name: Option<&str>,
         runtime: RuntimeOf<D>,
     ) -> Result<String, LaunchError> {
+        let entrance = match self.agent_channel.take() {
+            Some(channel) => AgentEntrance::Channel(channel, D::request_exit),
+            None => {
+                let forced = std::env::var_os("KOKEWM_AGENT_CONTROL");
+                self.agent_control_forced = agent_control_forced(forced.as_deref());
+                AgentEntrance::Public(self.agent_control())
+            }
+        };
         let sockets = ClientSockets::listen(
             handle,
             name,
@@ -364,6 +389,7 @@ impl Runtime {
                 }
             },
             |data: &mut D, request| ipc::answer(data, request),
+            entrance,
         )?;
         // Its target is the runtime's: the scripts and their tests read the line.
         tracing::info!(path = %sockets.ipc_path().display(), "IPC listening");
@@ -378,14 +404,23 @@ impl Runtime {
         Ok(name)
     }
 
+    /// Whether agents may connect.
+    fn agent_control(&self) -> bool {
+        self.agent_control_forced
+            .unwrap_or(self.state.config().agent.control)
+    }
+
     /// Adds a client connected over `stream`; the exit ends it. A client of a service
     /// (kokeWM's helper) does not count as one for `--exit-when-clients-exit`.
     pub(crate) fn insert_client(
         &mut self,
         stream: UnixStream,
     ) -> Result<ClientId, InsertClientError> {
-        let caps =
-            ClientCaps::listening(self.service_of_peer(&stream) == Some(ServiceId::Satellite));
+        let caps = if self.sockets.as_ref().is_some_and(ClientSockets::dedicated) {
+            ClientCaps::NONE
+        } else {
+            ClientCaps::listening(self.service_of_peer(&stream) == Some(ServiceId::Satellite))
+        };
         if caps.contains(ClientCaps::XWAYLAND) {
             tracing::info!("xwayland-satellite connected");
         }
@@ -848,8 +883,9 @@ impl Runtime {
             .is_ok_and(|credentials| services.serves(Pid::from_raw(credentials.pid)))
     }
 
-    /// Handles what dispatch deferred: tries the dmabuf imports with the renderer,
-    /// registers the fence waits (and lets go at once of a client ended as one of its waits
+    /// Handles what dispatch deferred: lets agents connect, or no longer, as `[agent] control`
+    /// now says ([`ClientSockets::follow_agent_control`]), tries the dmabuf imports with the
+    /// renderer, registers the fence waits (and lets go at once of a client ended as one of its waits
     /// cannot be registered: G1c-sync-7), and serves the sandboxes' listening sockets made
     /// (`app::security_context`); then the decorations' texts and images go up
     /// (`State::run_ui_paint`). Call after every loop iteration. `DeviceLost` if an import
@@ -860,6 +896,10 @@ impl Runtime {
         handle: &LoopHandle<'static, D>,
         runtime: RuntimeOf<D>,
     ) -> Result<(), GpuError> {
+        let control = self.agent_control();
+        if let Some(sockets) = &mut self.sockets {
+            sockets.follow_agent_control(handle, control, &mut self.state);
+        }
         let deferred = self.state.take_deferred();
         let processed = process_deferred(deferred, &mut self.vk, &self.display.handle(), handle);
         clean_up_ended(&mut self.display, &mut self.state, processed.ended);
@@ -877,6 +917,10 @@ impl Runtime {
         }
         // The decorations' texts and images, once a loop before the frames (m6-plan 4.2).
         self.state.run_ui_paint(&mut self.vk);
+        if self.state.agent_ui.typography.poll() {
+            self.state.redraw_scanout();
+        }
+        self.state.agent_follow_face();
         Ok(())
     }
 
@@ -1377,6 +1421,7 @@ impl Runtime {
     ) -> Result<(), LaunchError> {
         let wake = crate::app::ui::text_cache::worker::loop_wake(handle)
             .map_err(LaunchErrorKind::EventLoop)?;
+        self.state.agent_ui.typography.set_wake(wake.clone());
         self.state.ui_paint.set_wake(wake);
         let (ping, source) = calloop::ping::make_ping()
             .map_err(|e| LaunchErrorKind::EventLoop(calloop::Error::IoError(e)))?;

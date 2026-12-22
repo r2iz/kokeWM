@@ -1221,8 +1221,9 @@ fn a_windows_rotation_turns_its_look_until_it_is_straight_again() {
     fx.set_rotation(window(2), -1.0);
     fx.set_rotation(window(3), f64::NAN);
     assert_eq!(fx.rotation(window(3)), 0.0, "no angle is straight");
-    fx.straighten_all();
+    assert_eq!(fx.turned(), [window(1), window(2)].into());
     for id in [window(1), window(2)] {
+        fx.straighten(id);
         assert_eq!(fx.rotation(id), 0.0);
         assert!(frame(&mut fx, LEFT, id, now).is_identity());
     }

@@ -38,7 +38,7 @@ pub(crate) trait EffectRenderer: ColorRenderer {
     /// The effect, cursor and scanout operations of one in-progress frame.
     type Ops<'a, 'f, 'b>: EffectOps<Error = Self::Error, Backdrop = Self::Backdrop, Texture = Self::TextureId>
         + CursorOps<Error = Self::Error>
-        + ScanoutOps<Error = Self::Error>
+        + ScanoutOps<Error = Self::Error, Texture = Self::TextureId>
     where
         Self: 'f,
         'b: 'f,

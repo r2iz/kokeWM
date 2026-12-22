@@ -872,10 +872,9 @@ impl<G> Fx<G> {
         self.tilt.remove(&id);
     }
 
-    /// Every window is straight again (wrot's reset).
-    pub(crate) fn straighten_all(&mut self) {
-        self.rotation.clear();
-        self.tilt.clear();
+    /// The windows that are turned.
+    pub(crate) fn turned(&self) -> BTreeSet<WindowId> {
+        (self.rotation.keys().chain(self.tilt.keys()).copied()).collect()
     }
 
     /// The windows an open overview mode draws in place at alphas of their own, if it does.

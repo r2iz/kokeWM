@@ -27,6 +27,7 @@ use koke_resource::census::Tracked;
 use koke_time::Clock;
 use smithay::input::keyboard::{Keycode, Keysym};
 use smithay::reexports::wayland_server::Client;
+use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 
 use super::super::State;
 use super::super::census_keys::IME_VIRTUAL_KEYBOARDS;
@@ -63,6 +64,14 @@ enum Read {
 }
 
 impl State {
+    pub(in crate::app) fn remote_keys_down(&self) -> bool {
+        self.ime
+            .virtual_keyboards
+            .0
+            .values()
+            .any(|keyboard| !keyboard.read.is_empty())
+    }
+
     pub(in crate::app) fn forget_remote_presses(&mut self) {
         for keyboard in self
             .ime
@@ -101,7 +110,9 @@ impl State {
             Some(code) => Read::Seat(code),
             None => {
                 self.user_activity();
-                keyboard.inject_text_keysyms(self, &[keysym]);
+                if !self.agent_keys_blocked() {
+                    keyboard.inject_text_keysyms(self, &[keysym]);
+                }
                 Read::Typed
             }
         }
@@ -122,6 +133,10 @@ impl State {
 }
 
 impl VirtualKeyboardHandler for State {
+    fn virtual_keyboard_acts(&self, seat: &WlSeat, client: &Client) -> bool {
+        self.takes_virtual_devices(seat, client)
+    }
+
     fn new_virtual_keyboard(&mut self, id: VirtualKeyboardId, client: &Client) {
         let keyboard = LiveKeyboard {
             input_method: ClientCaps::of(client).contains(ClientCaps::INPUT_METHOD),
@@ -194,6 +209,7 @@ impl VirtualKeyboardHandler for State {
 
     fn virtual_keyboard_gone(&mut self, id: VirtualKeyboardId) {
         if let Some(keyboard) = self.ime.virtual_keyboards.0.remove(&id) {
+            self.input.control_keyboard_gone(id.raw());
             if keyboard.input_method {
                 input::release_virtual_keys(self, id.raw());
             } else {

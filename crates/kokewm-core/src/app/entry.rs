@@ -7,6 +7,7 @@ use calloop::signals::Signals;
 
 use super::cli::{BackendConfig, LaunchConfig};
 use super::ipc::IpcSetupError;
+use super::runtime::AgentChannel;
 use super::selfcheck::ExitStatus;
 use super::stop::SessionSignals;
 use super::tty::color::ColorChoiceError;
@@ -58,6 +59,9 @@ pub(crate) enum LaunchErrorKind {
     /// The IPC socket cannot be set up (no runtime directory, say).
     #[error(transparent)]
     Ipc(IpcSetupError),
+    /// `--agent-session` without the socket of whoever makes such sessions.
+    #[error("--agent-session needs its channel as standard input: {0}")]
+    AgentChannel(io::Error),
     #[error(transparent)]
     Io(io::Error),
 }
@@ -97,6 +101,12 @@ impl From<LaunchErrorKind> for LaunchError {
 /// writes its queued log lines after `run` returns.
 pub fn run(mut cfg: LaunchConfig, after_setup: impl FnOnce()) -> Result<ExitStatus, LaunchError> {
     let signals = prepare_process(after_setup)?;
+    // Before any process is started, which would inherit it.
+    let agents = cfg
+        .agent_session
+        .then(AgentChannel::take_stdin)
+        .transpose()
+        .map_err(LaunchErrorKind::AgentChannel)?;
     cfg.dirs = cfg.dirs.resolve(|name| env::var_os(name));
     let dirs = &cfg.dirs;
     tracing::info!(
@@ -111,8 +121,8 @@ pub fn run(mut cfg: LaunchConfig, after_setup: impl FnOnce()) -> Result<ExitStat
     // Before the backend reads and watches the configuration (m3-plan 3 の 35).
     defaults::copy_defaults(dirs, defaults::AT_START);
     match cfg.backend {
-        BackendConfig::Nested { .. } => nested::run(cfg, signals),
-        BackendConfig::Headless { .. } => headless::run(cfg, signals),
+        BackendConfig::Nested { .. } => nested::run(cfg, signals, agents),
+        BackendConfig::Headless { .. } => headless::run(cfg, signals, agents),
         BackendConfig::Tty { .. } => tty::run(cfg, signals),
     }
 }

@@ -123,7 +123,7 @@ pub use output_management::{
 pub use output_power::{ClientOutputPower, OutputPowerEvent, POWER_OFF, POWER_ON};
 pub use popup::{ClientPopup, ClientSurface, PopupConfigure, PopupParent, PopupSpec};
 pub use scale::PreferredScales;
-pub use seat::{DragEvent, SeatEvent, SourceEvent};
+pub use seat::{DragEvent, PointerFrame, SeatChoice, SeatEvent, SourceEvent};
 pub use security_context::SandboxSpec;
 pub use shortcuts::ClientShortcutsInhibitor;
 pub use syncobj::{ClientTimeline, TimelinePoint};
@@ -2262,8 +2262,9 @@ impl Dispatch<WlRegistry, ()> for Events {
             "xdg_toplevel_icon_manager_v1" => {
                 events.icon_manager = Some(registry.bind(name, 1, qh, ()));
             }
-            "wl_seat" => {
-                events.seat = Some(registry.bind(name, version.min(events.seat_version), qh, ()))
+            "wl_seat" if events.takes_seat() => {
+                let seat = registry.bind(name, version.min(events.seat_version), qh, ());
+                events.seat_bound(seat);
             }
             "wl_data_device_manager" => {
                 events.data_device_manager = Some(registry.bind(name, version.min(3), qh, ()));

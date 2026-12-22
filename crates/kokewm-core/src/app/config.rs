@@ -139,14 +139,19 @@ impl State {
         self.fonts_configured();
     }
 
-    /// The decorations' fonts follow `[ui]` and `--font-dir` (a worker that runs loads them
-    /// at a new epoch: `TextService::set_fonts`).
+    /// The decorations' and the agent controls' fonts follow `[ui]` and `--font-dir` (a
+    /// worker that runs loads them at a new epoch: `TextService::set_fonts`).
     fn fonts_configured(&mut self) {
         let fonts = super::ui::text_cache::worker::session_fonts(
             self.config().ui.families(),
             self.config.font_dir.as_deref(),
         );
         self.ui_paint.set_fonts(fonts);
+        let consent = super::agent_ui::typography::consent_fonts(
+            self.config().ui.families(),
+            self.config.font_dir.as_deref(),
+        );
+        self.agent_ui.typography.set_fonts(consent);
     }
 
     /// Starts with the configuration in `dir`, whose Mod is read as `mods` says: the

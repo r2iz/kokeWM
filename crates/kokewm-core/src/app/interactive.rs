@@ -217,6 +217,16 @@ impl State {
         interaction: Interaction,
         button: u32,
     ) -> bool {
+        !self.agent_blocked(id) && self.start_interactive(id, interaction, button)
+    }
+
+    pub(super) fn begin_delegated_move(&mut self, id: WindowId) -> bool {
+        !self.agent_desktop()
+            && self.agent_blocked(id)
+            && self.start_interactive(id, Interaction::Move, BTN_LEFT)
+    }
+
+    fn start_interactive(&mut self, id: WindowId, interaction: Interaction, button: u32) -> bool {
         if self.interactive.drag.is_some() {
             return false;
         }

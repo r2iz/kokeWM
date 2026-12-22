@@ -10,7 +10,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::Duration;
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use koke_ipc::{LineCodec, Request, Response};
 
 /// Sends `request` to the kokeWM listening at `path` and reads its answer, giving up once the
@@ -82,6 +82,22 @@ pub(crate) fn subscribe(
             Ok(stream)
         },
         path,
+    )
+}
+
+/// Connects to the dedicated agent socket, bounded even with a full listen backlog.
+pub(crate) fn agent(path: &Path, timeout: Duration) -> anyhow::Result<UnixStream> {
+    within(
+        timeout,
+        |path| {
+            connect(&path).map_err(|e| {
+                anyhow!(
+                    "{e:#}; agent control is off unless config.toml has `[agent] control = true` \
+                     (or kokeWM was started with KOKEWM_AGENT_CONTROL=1)"
+                )
+            })
+        },
+        &path.with_added_extension("agent"),
     )
 }
 

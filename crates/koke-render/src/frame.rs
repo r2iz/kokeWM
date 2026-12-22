@@ -12,7 +12,7 @@ use koke_gpu::{
 use crate::backdrop::{BackdropKey, Backdrops};
 use crate::encode::{CursorDraw, EncodeDest, EncodeTarget, Encoded};
 use crate::offscreen::Phase;
-use crate::ops::{BackdropEffect, ColorPaths, DrawOp, Glass, UserSecond};
+use crate::ops::{BackdropEffect, ColorPaths, DrawOp, Glass, ScanoutOp, UserSecond};
 use crate::pass_times::{Pass, timed_runs};
 use crate::plan::{self, DisplayList, DrawPass, EncodeSpec, PipelineKind, Source, TileRead};
 use crate::post::Warp;
@@ -258,15 +258,19 @@ impl FrameRecorder<'_> {
     /// there in this frame and nowhere else (m6-plan 4.6: the capture indicator, ADR-010's
     /// M6 addendum): none of the frame's captures shows it, whether it rides on the frame
     /// ([`FrameRecorder::finish_with`]) or not, nor does an encode without a frame
-    /// ([`Renderer::encode_scene`]); an offscreen frame draws it nowhere. Only a shape
-    /// ([`DrawOp::Sdf`], in the scene's coordinates) draws there, its premultiplied
-    /// blend-space color written in the target's encoding (the edge's coverage blends with
-    /// the target's code values); any other operation draws nothing. A shape drawn only
-    /// where the encode wrote is never blended over itself: a caller that keeps showing it
-    /// draws it again in each frame, and one that stops encodes its place again (its
-    /// damage). The pass is timed with the target's encode.
-    pub fn draw_on_scanout(&mut self, op: DrawOp<Texture>) {
-        self.list.draw_on_scanout(op);
+    /// ([`Renderer::encode_scene`]); an offscreen frame draws it nowhere. Its premultiplied
+    /// blend-space colors are written in the target's encoding (an edge's coverage and a
+    /// texture's alpha blend with the target's code values). An operation drawn only where
+    /// the encode wrote is never blended over itself: a caller that keeps showing it draws it
+    /// again in each frame, and one that stops encodes its place again (its damage). A
+    /// texture whose upload is pending shows its new pixels. The pass is timed with the
+    /// target's encode.
+    pub fn draw_on_scanout(&mut self, op: ScanoutOp<Texture>) {
+        let undrawable = matches!(&op, ScanoutOp::Texture { tex, .. } if tex.is_ycbcr());
+        debug_assert!(!undrawable, "a scanout texture is RGB");
+        if !undrawable {
+            self.list.draw_on_scanout(op);
+        }
     }
 
     /// Keeps the GPU busy for `iterations` of the delay pipeline before the frame draws (a
@@ -965,13 +969,19 @@ fn submit(
             plan::Pass::Scanout { target, pass } => {
                 let encode = &encodes[*target];
                 let dest = encode.target.dest;
+                let textures = scanout_textures(&list.scanout, pass);
+                let inputs: Vec<Input<'_>> = textures.iter().map(|t| t.input(None)).collect();
                 record_pass(
                     &mut s,
                     dest.target(),
                     pass,
-                    &[],
+                    &inputs,
                     |kind| pipeline(kind, Some(dest.encode_format())),
-                    |_| None,
+                    |source| {
+                        let (tex, filter) = scanout_source(&list.scanout, source)?;
+                        let index = textures.iter().position(|t| t.same(tex));
+                        Some((index.expect("every sampled texture is an input"), filter))
+                    },
                 )?;
                 s.mark_time(encode.pass.tag());
             }
@@ -1334,6 +1344,32 @@ fn pass_textures<'o>(ops: &'o [DrawOp<Texture>], pass: &DrawPass) -> Vec<PassTex
             {
                 textures.push(tex);
             }
+        }
+    }
+    textures
+}
+
+/// The texture that a draw of the scanout pass samples, one of the frame's scanout
+/// operations' `ops`, and its filter.
+fn scanout_source(ops: &[ScanoutOp<Texture>], source: Source) -> Option<(&Texture, Filter)> {
+    match source {
+        Source::OpTexture { op, filter } => match &ops[op] {
+            ScanoutOp::Texture { tex, .. } => Some((tex, filter)),
+            ScanoutOp::Shape { .. } => None,
+        },
+        _ => None,
+    }
+}
+
+/// The distinct textures that the draws of the scanout pass `pass` sample, in order of first
+/// use.
+fn scanout_textures<'o>(ops: &'o [ScanoutOp<Texture>], pass: &DrawPass) -> Vec<&'o Texture> {
+    let mut textures: Vec<&Texture> = Vec::new();
+    for source in pass.draws.iter().filter_map(|d| d.source) {
+        if let Some((tex, _)) = scanout_source(ops, source)
+            && !textures.iter().any(|t| t.same(tex))
+        {
+            textures.push(tex);
         }
     }
     textures

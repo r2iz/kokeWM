@@ -1,0 +1,11 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Writes generated/panel.rs from Koke.AgentPanel (scripts/agent-panel.sh). -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Koke.AgentPanel/Koke.AgentPanel.csproj" />
+    <InternalsVisibleTo Include="Koke.AgentPanel.Tests" />
+  </ItemGroup>
+</Project>

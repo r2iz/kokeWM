@@ -107,8 +107,12 @@ const DEBUG_EXIT_ON_REAL_LOSS: &str = "--debug-exit-on-real-loss";
 /// tests' way past the markers, which a missing state directory never is. Hidden: the
 /// usage does not name it.
 const DEBUG_NO_TRIAL_MARKERS: &str = "--debug-no-trial-markers";
+/// The session is an agent's own, made by `kokectl agent session`, which hands it its agent
+/// connections over the socket that is its standard input (`runtime::agent_session`).
+/// Hidden: it is of no use to a user, and the user's own session (the TTY) refuses it.
+const AGENT_SESSION: &str = "--agent-session";
 /// Flags without a value that the usage does not name.
-const HIDDEN_SWITCHES: [&str; 1] = [DEBUG_NO_TRIAL_MARKERS];
+const HIDDEN_SWITCHES: [&str; 2] = [DEBUG_NO_TRIAL_MARKERS, AGENT_SESSION];
 /// Flags without a value.
 const SWITCHES: [&str; 8] = [
     CHECK_CONFIG,
@@ -198,6 +202,8 @@ pub struct LaunchConfig {
     pub(crate) font_dir: Option<PathBuf>,
     /// `--debug-no-trial-markers`: the heavy effects run without their trial markers.
     pub(crate) no_trial_markers: bool,
+    /// `--agent-session`: standard input is the channel of an agent's own session.
+    pub(crate) agent_session: bool,
     /// The build's ID as it was built (`KOKEWM_BUILD_ID`; [`trial::UNKNOWN`] for a cargo
     /// build): the trial markers keep their proofs per build ([`Self::set_build_id`]).
     pub(crate) build_id: String,
@@ -391,6 +397,7 @@ SCALE is a multiple of 1/120 such as 1, 1.25 or 1.5
                     .unwrap_or(NestedScalePolicy::FollowHost),
             },
             Some(v) if v == "tty" => {
+                flags.refuse(&[AGENT_SESSION], "--backend tty")?;
                 let check = flags.switch("--tty-check");
                 if check {
                     flags.refuse(&SESSION_FLAGS, "--tty-check")?;
@@ -480,6 +487,7 @@ SCALE is a multiple of 1/120 such as 1, 1.25 or 1.5
             x_sockets: x_sockets(&mut flags)?,
             font_dir: take_dir(&mut flags, FONT_DIR)?,
             no_trial_markers: flags.switch(DEBUG_NO_TRIAL_MARKERS),
+            agent_session: flags.switch(AGENT_SESSION),
             build_id: trial::UNKNOWN.into(),
             backend,
         };
@@ -1090,6 +1098,19 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn an_agents_own_session_is_never_the_users() {
+        for backend in ["headless", "nested"] {
+            let plain = parse(&["--backend", backend]).unwrap();
+            assert!(!plain.agent_session);
+            let asked = parse(&["--backend", backend, "--agent-session"]).unwrap();
+            assert!(asked.agent_session);
+        }
+        rejects(&["--backend", "tty", "--agent-session"]);
+        rejects(&["--backend", "tty", "--tty-check", "--agent-session"]);
+        assert!(!LaunchConfig::USAGE.contains("--agent-session"));
     }
 
     #[test]

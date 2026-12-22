@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The sockets clients connect to (W11#1): the Wayland display's listening socket, with the
 //! timer that resumes accepting after a failed accept, and kokeWM's IPC socket of the same
-//! name.
+//! name. While agent control is on, a separate listener serves agent connections; an agent's
+//! own session takes them from its channel instead ([`AgentEntrance`]).
 //!
-//! - They listen together or not at all ([`ClientSockets::listen`]).
+//! - They listen together or not at all ([`ClientSockets::listen`]), but for the agents'
+//!   listener, which the session does without.
 //! - [`ClientSockets::close`] removes every source they put in the loop. Their callbacks hold
 //!   the loop's handle, so a source left behind would keep the loop, and every source in it
 //!   (the session's signal source too), alive after its owner dropped it.
@@ -11,6 +13,7 @@
 use std::cell::Cell;
 use std::ffi::OsStr;
 use std::io;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::rc::Rc;
@@ -22,7 +25,10 @@ use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use koke_ipc::{Request, Response};
 use smithay::reexports::wayland_server::{BindError, ListeningSocket};
 
+use super::agent_session::{AgentChannel, AgentSession};
 use super::clients::admit_waiting;
+use crate::app::State;
+use crate::app::agent_transport::AgentServer;
 use crate::app::deferred::AppData;
 use crate::app::entry::{LaunchError, LaunchErrorKind};
 use crate::app::ipc::IpcServer;
@@ -60,6 +66,39 @@ fn occupied(path: &Path) -> Result<bool, BindError> {
     }
 }
 
+/// What `value`, that of `KOKEWM_AGENT_CONTROL`, says in place of `[agent] control`: `1` on,
+/// `0` off; anything else, nothing.
+pub(super) fn agent_control_forced(value: Option<&OsStr>) -> Option<bool> {
+    match value?.as_bytes() {
+        b"1" => Some(true),
+        b"0" => Some(false),
+        _ => {
+            tracing::warn!(?value, "KOKEWM_AGENT_CONTROL is neither 1 nor 0; ignored");
+            None
+        }
+    }
+}
+
+/// How agents connect.
+pub(super) enum AgentEntrance<D> {
+    /// On a socket beside the IPC's, while agent control is on: whether it is now
+    /// ([`ClientSockets::follow_agent_control`] changes it).
+    Public(bool),
+    /// Over the channel of an agent's own session alone; the function ends the session when
+    /// the channel closes.
+    Channel(AgentChannel, fn(&mut D)),
+}
+
+#[derive(Debug)]
+enum Agents {
+    /// The server lives on while agent control is off, for the notice that says so.
+    Public {
+        server: AgentServer,
+        on: bool,
+    },
+    Dedicated(AgentSession),
+}
+
 /// The Wayland display's listening socket and the IPC socket of its name, listening in one
 /// loop.
 #[derive(Debug)]
@@ -67,6 +106,7 @@ pub(crate) struct ClientSockets {
     name: String,
     accepting: Rc<Accepting>,
     ipc: IpcServer,
+    agents: Agents,
 }
 
 /// The loop's registrations of the listening socket's source and of the timer that resumes
@@ -83,12 +123,14 @@ impl ClientSockets {
     /// `admit` each client that connects, [`super::clients::ACCEPTS_PER_WAKE`] (32) at most a
     /// wake (the next wake admits the next ones); a failed accept pauses accepting for
     /// [`ACCEPT_BACKOFF`]. Then listens on the IPC socket of that name, whose requests
-    /// `answer` answers.
+    /// `answer` answers. Agents connect as `entrance` says; without their public socket, if it
+    /// cannot listen, the session runs all the same.
     pub(crate) fn listen<D: AppData + 'static>(
         handle: &LoopHandle<'static, D>,
         name: Option<&str>,
         mut admit: impl FnMut(&mut D, UnixStream) + 'static,
         answer: impl Fn(&mut D, Request) -> Response + Copy + 'static,
+        entrance: AgentEntrance<D>,
     ) -> Result<Self, LaunchError> {
         let socket = match name {
             Some(name) => ListeningSocket::bind(name),
@@ -129,11 +171,61 @@ impl ClientSockets {
             handle.remove(listener);
             LaunchErrorKind::Ipc(e)
         })?;
+        let agents = match entrance {
+            AgentEntrance::Public(on) => {
+                let mut server = AgentServer::private();
+                if on {
+                    listen_to_agents(&mut server, handle, ipc.path());
+                }
+                Agents::Public { server, on }
+            }
+            AgentEntrance::Channel(channel, end) => {
+                match AgentSession::open(handle, channel, end) {
+                    Ok(session) => Agents::Dedicated(session),
+                    Err(e) => {
+                        ipc.close(handle);
+                        handle.remove(listener);
+                        return Err(LaunchErrorKind::Ipc(e).into());
+                    }
+                }
+            }
+        };
         Ok(Self {
             name,
             accepting,
             ipc,
+            agents,
         })
+    }
+
+    /// Whether the session is an agent's own.
+    pub(super) fn dedicated(&self) -> bool {
+        matches!(self.agents, Agents::Dedicated(_))
+    }
+
+    /// Opens or closes the agents' public socket once agent control is no longer what it was
+    /// at the last call. Turned off, it ends what the agents hold and asked for, then their
+    /// connections. An agent's own session ignores it.
+    pub(super) fn follow_agent_control<D: AppData + 'static>(
+        &mut self,
+        handle: &LoopHandle<'static, D>,
+        control: bool,
+        state: &mut State,
+    ) {
+        let Agents::Public { server, on } = &mut self.agents else {
+            return;
+        };
+        if std::mem::replace(on, control) == control {
+            return;
+        }
+        tracing::info!(on = control, "agent control");
+        if control {
+            listen_to_agents(server, handle, self.ipc.path());
+        } else {
+            server.stop_listening(handle);
+            state.agent_turned_off();
+            server.hang_up(handle);
+        }
     }
 
     /// The Wayland display's name.
@@ -150,6 +242,10 @@ impl ClientSockets {
     /// holds the Wayland socket's lock (`<name>.lock`): until the IPC socket is removed, the
     /// lock keeps another kokeWM of the same name from binding at its path.
     pub(crate) fn close<D>(self, handle: &LoopHandle<'static, D>) {
+        match self.agents {
+            Agents::Public { server, .. } => server.close(handle),
+            Agents::Dedicated(session) => session.close(handle),
+        }
         self.ipc.close(handle);
         if let Some(token) = self.accepting.listener.take() {
             handle.remove(token);
@@ -192,10 +288,22 @@ impl Accepting {
     }
 }
 
+fn listen_to_agents<D: AppData + 'static>(
+    server: &mut AgentServer,
+    handle: &LoopHandle<'static, D>,
+    ipc_path: &Path,
+) {
+    if let Err(e) = server.open(handle, ipc_path) {
+        tracing::warn!(%e, "agents cannot connect");
+    }
+}
+
 fn bind_error(e: BindError) -> LaunchError {
     LaunchErrorKind::Io(io::Error::other(e)).into()
 }
 
+#[cfg(test)]
+mod agent_control_tests;
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
@@ -207,7 +315,7 @@ mod tests {
     use nix::sys::signal::{Signal, raise};
     use tracing::Level;
 
-    use super::ClientSockets;
+    use super::{AgentEntrance, ClientSockets};
     use crate::app::State;
     use crate::app::deferred::AppData;
     use crate::app::stop::{SIGNALS, SessionSignals, SessionStop};
@@ -241,6 +349,7 @@ mod tests {
             |_: &mut Undispatched, _: Request| -> Response {
                 unreachable!("the loop is never dispatched")
             },
+            AgentEntrance::Public(false),
         )
     }
 
@@ -397,6 +506,7 @@ mod tests {
                     |_: &mut Admitting, _: Request| -> Response {
                         unreachable!("no IPC connection")
                     },
+                    AgentEntrance::Public(false),
                 )
                 .expect("both sockets listen");
                 let _client = std::os::unix::net::UnixStream::connect(run.join(NAME))

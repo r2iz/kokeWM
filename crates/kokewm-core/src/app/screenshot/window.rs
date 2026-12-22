@@ -37,10 +37,11 @@ use koke_geom::Scale120;
 use koke_render::OffscreenUse;
 use koke_time::{Clock as _, MonoTime};
 use smithay::desktop::Window;
-use smithay::utils::{Physical, Size};
+use smithay::utils::{Physical, Rectangle, Size};
 
-use super::layer_picture::{LayerPixels, layer_readback, picture_of};
+use super::layer_picture::{LayerPixels, layer_readback, picture_of, uncut_picture_of};
 use super::limits::{Held, InFlight, PictureSize, WINDOW_IN_FLIGHT};
+use super::memory::{self, Drawn, PictureFailure, PictureReply, Witness};
 use super::save;
 use super::spool::{Spool, SpoolDir};
 use super::tickets::{Fetched, IssueError, Ticket, Tickets};
@@ -114,6 +115,8 @@ pub(crate) enum ShotLook {
     Bare { unready: usize },
     /// Not dressed, and why.
     Undressed(Undressed),
+    /// Its surfaces alone, as asked.
+    Raw,
 }
 
 impl ShotLook {
@@ -151,6 +154,8 @@ pub(crate) struct ShotJob {
     pub(crate) window: Window,
     pub(crate) scale: Scale120,
     pub(crate) viewer: ShotViewer,
+    /// It shows the window's surfaces alone ([`State::picture_window`]).
+    pub(crate) raw: bool,
 }
 
 /// A shot admitted to lease its layer ([`State::window_shot_admit`]): what
@@ -215,11 +220,33 @@ impl Default for WindowShots {
     }
 }
 
+/// Who a window shot is for.
+#[derive(Clone, Debug)]
+enum Taker {
+    /// The ticket's holder: a file in the spool, dressed and cut to what shows.
+    Spool(Ticket),
+    /// kokeWM itself: the raw layer uncut, in memory.
+    Memory(PictureReply, Witness),
+}
+
+impl Taker {
+    fn ticket(&self) -> Option<&Ticket> {
+        match self {
+            Self::Spool(ticket) => Some(ticket),
+            Self::Memory(..) => None,
+        }
+    }
+
+    fn is_abandoned(&self) -> bool {
+        matches!(self, Self::Memory(reply, _) if reply.is_abandoned())
+    }
+}
+
 /// One shot under way.
 #[derive(Debug)]
 struct WindowShot {
     n: u64,
-    ticket: Ticket,
+    taker: Taker,
     id: WindowId,
     toplevel: ExportId,
     scale: Scale120,
@@ -338,18 +365,41 @@ fn write_shot(
     Ok((picture.width, picture.height, bytes))
 }
 
-/// Runs `write` (a writer thread's [`write_shot`] of `ticket` in `dir`), a panic of it (a
-/// fault of kokeWM's) answered as a failure, the ticket's file removed if it was made: the
-/// loop always gets an answer, so that the shot ends and the next one is written.
-fn guarded(
-    dir: &SpoolDir,
-    ticket: &Ticket,
-    write: impl FnOnce() -> Result<(u32, u32, u64), String>,
-) -> Result<(u32, u32, u64), String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(write)).unwrap_or_else(|_| {
-        let _ = dir.remove(ticket);
-        Err("its writer stopped (a fault of kokeWM's)".into())
-    })
+/// Where a writer thread puts a shot's picture.
+enum WriteTo {
+    Spool(SpoolDir, Ticket),
+    Memory(PictureReply),
+}
+
+impl WriteTo {
+    /// Its picture's size, and its file's bytes (none in memory).
+    fn write(&self, image: &HostImage) -> Result<(u32, u32, u64), String> {
+        match self {
+            Self::Spool(dir, ticket) => write_shot(dir, ticket, image),
+            Self::Memory(reply) => {
+                let outcome = uncut_picture_of(image)
+                    .map_err(|e| PictureFailure::Failed(e.to_string()))
+                    .and_then(|picture| memory::encoded(&picture));
+                reply.settle(outcome);
+                Ok((0, 0, 0))
+            }
+        }
+    }
+
+    /// Runs `write` (a writer thread's [`Self::write`]), a panic of it (a fault of kokeWM's)
+    /// answered as a failure, the ticket's file removed if it was made: the loop always gets
+    /// an answer, so that the shot ends and the next one is written.
+    fn guarded(
+        &self,
+        write: impl FnOnce() -> Result<(u32, u32, u64), String>,
+    ) -> Result<(u32, u32, u64), String> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(write)).unwrap_or_else(|_| {
+            if let Self::Spool(dir, ticket) = self {
+                let _ = dir.remove(ticket);
+            }
+            Err("its writer stopped (a fault of kokeWM's)".into())
+        })
+    }
 }
 
 impl State {
@@ -381,7 +431,9 @@ impl State {
         if self.session_locked() {
             return Err(refused("the session is locked".into()));
         }
-        let coming = self.screenshots.window.shots.len();
+        let coming = (self.screenshots.window.shots.iter())
+            .filter(|shot| shot.taker.ticket().is_some())
+            .count();
         match &mut self.screenshots.window.spool {
             None => return Err(refused("kokeWM has no spool for window shots".into())),
             Some(Err(why)) => return Err(refused(why.clone())),
@@ -389,35 +441,11 @@ impl State {
         }
         self.refresh_published();
         let (toplevel, id) = self.shot_target(target)?;
-        let scale = self
-            .source_scale(SourceKey::Toplevel(toplevel))
-            .ok_or_else(|| refused("no output shows the window".into()))?;
-        let window = self
-            .windows
-            .get(id)
-            .ok_or_else(|| ShotRefusal::NotFound("the window went".into()))?
-            .window()
-            .clone();
-        let frame = self.frame_size(&window);
-        PictureSize::of_window_frame(frame.w(), frame.h(), scale.as_f64())
-            .map_err(|e| refused(e.to_string()))?;
+        let scale = self.window_shot_scale(toplevel, id)?;
         let named = self.toplevel_list().identifier(toplevel);
         let now = self.clock.now();
         let ticket = self.issue_window_shot_ticket(now)?;
-        let shots = &mut self.screenshots.window;
-        shots.last += 1;
-        shots.shots.push(WindowShot {
-            n: shots.last,
-            ticket: ticket.clone(),
-            id,
-            toplevel,
-            scale,
-            shadows: shadow,
-            asked: now,
-            drawn: None,
-            held: Vec::new(),
-            stage: Stage::Waiting,
-        });
+        self.queue_window_shot(Taker::Spool(ticket.clone()), (toplevel, id), scale, shadow);
         tracing::info!(
             %ticket,
             window = %named,
@@ -426,6 +454,63 @@ impl State {
             "a window screenshot is asked"
         );
         Ok(ticket)
+    }
+
+    /// Takes a picture of window `id`'s surfaces and popups alone, uncut, into memory. Refused
+    /// as a shot is, but for the spool and the tickets, which it does not use.
+    pub(crate) fn picture_window(
+        &mut self,
+        id: WindowId,
+        reply: PictureReply,
+        witness: Witness,
+    ) -> Result<(), ShotRefusal> {
+        if self.session_locked() {
+            return Err(ShotRefusal::Refused("the session is locked".into()));
+        }
+        let toplevel = (self.toplevel_list().id_of(id))
+            .ok_or_else(|| ShotRefusal::NotFound("the window is not listed".into()))?;
+        let scale = self.window_shot_scale(toplevel, id)?;
+        self.queue_window_shot(Taker::Memory(reply, witness), (toplevel, id), scale, false);
+        Ok(())
+    }
+
+    /// The scale a shot of window `id` is taken at now: its output's, if its frame is within
+    /// the limits at it.
+    fn window_shot_scale(&self, toplevel: ExportId, id: WindowId) -> Result<Scale120, ShotRefusal> {
+        let refused = |why: String| ShotRefusal::Refused(why);
+        let scale = self
+            .source_scale(SourceKey::Toplevel(toplevel))
+            .ok_or_else(|| refused("no output shows the window".into()))?;
+        let record = (self.windows.get(id))
+            .ok_or_else(|| ShotRefusal::NotFound("the window went".into()))?;
+        let frame = self.frame_size(record.window());
+        PictureSize::of_window_frame(frame.w(), frame.h(), scale.as_f64())
+            .map_err(|e| refused(e.to_string()))?;
+        Ok(scale)
+    }
+
+    fn queue_window_shot(
+        &mut self,
+        taker: Taker,
+        (toplevel, id): (ExportId, WindowId),
+        scale: Scale120,
+        shadows: bool,
+    ) {
+        let asked = self.clock.now();
+        let shots = &mut self.screenshots.window;
+        shots.last += 1;
+        shots.shots.push(WindowShot {
+            n: shots.last,
+            taker,
+            id,
+            toplevel,
+            scale,
+            shadows,
+            asked,
+            drawn: None,
+            held: Vec::new(),
+            stage: Stage::Waiting,
+        });
     }
 
     /// The toplevel `target` names (by its identifier, or the focused one), and its window.
@@ -497,7 +582,7 @@ impl State {
     /// The waiting shots, oldest first.
     pub(crate) fn window_shot_jobs(&self) -> Vec<ShotJob> {
         (self.screenshots.window.shots.iter())
-            .filter(|shot| matches!(shot.stage, Stage::Waiting))
+            .filter(|shot| matches!(shot.stage, Stage::Waiting) && !shot.taker.is_abandoned())
             .filter_map(|shot| {
                 Some(ShotJob {
                     n: shot.n,
@@ -508,9 +593,34 @@ impl State {
                         shot: shot.n,
                         shadows: shot.shadows,
                     },
+                    raw: shot.taker.ticket().is_none(),
                 })
             })
             .collect()
+    }
+
+    /// Shot `n`'s layer was drawn, covering `rect` with the window's geometry at `geometry`:
+    /// whoever takes it in memory notes what it shows, before anything else is dispatched.
+    pub(crate) fn window_shot_drawn(
+        &self,
+        n: u64,
+        rect: Rectangle<i32, Physical>,
+        geometry: Rectangle<i32, Physical>,
+    ) {
+        let Some(shot) = self.screenshots.window.shots.iter().find(|s| s.n == n) else {
+            return;
+        };
+        if let Taker::Memory(_, witness) = &shot.taker {
+            let scale = shot.scale;
+            witness.saw(
+                self,
+                Drawn::Window {
+                    rect,
+                    geometry,
+                    scale,
+                },
+            );
+        }
     }
 
     /// Whether `job`'s shot, looking as `look` now (`now`), draws in this loop's step: the
@@ -552,7 +662,7 @@ impl State {
         let shot = &mut shots.shots[at];
         shot.drawn = Some(Look {
             undressed: match look {
-                ShotLook::Dressed { .. } => None,
+                ShotLook::Dressed { .. } | ShotLook::Raw => None,
                 ShotLook::Bare { .. } => Some(Undressed::NothingDrawn),
                 ShotLook::Undressed(reason) => Some(reason),
             },
@@ -673,24 +783,30 @@ impl State {
     /// Ends `shot` with `outcome`: its ticket tells it (if it still lives), its bytes held are
     /// given back, and its texts' holders go.
     fn end_window_shot(&mut self, shot: WindowShot, outcome: Result<WrittenShot, String>) {
-        match &outcome {
-            Ok(written) => tracing::info!(
-                ticket = %shot.ticket,
-                width = written.width,
-                height = written.height,
-                scale = written.scale,
-                "a window screenshot is written"
-            ),
-            Err(why) => tracing::warn!(ticket = %shot.ticket, why, "a window screenshot failed"),
-        }
         self.ui_paint.forget_shot_texts(ShotViewer {
             shot: shot.n,
             shadows: shot.shadows,
         });
-        self.screenshots
-            .window
-            .tickets
-            .settle(&shot.ticket, outcome);
+        match shot.taker {
+            Taker::Spool(ticket) => {
+                match &outcome {
+                    Ok(written) => tracing::info!(
+                        %ticket,
+                        width = written.width,
+                        height = written.height,
+                        scale = written.scale,
+                        "a window screenshot is written"
+                    ),
+                    Err(why) => tracing::warn!(%ticket, why, "a window screenshot failed"),
+                }
+                self.screenshots.window.tickets.settle(&ticket, outcome);
+            }
+            Taker::Memory(reply, _) => {
+                if let Err(why) = outcome {
+                    reply.fail(why);
+                }
+            }
+        }
     }
 
     /// The index of shot `n` if it waits.
@@ -709,6 +825,8 @@ impl State {
         while let Ok(written) = self.screenshots.window.done.1.try_recv() {
             self.window_shot_written(written, now);
         }
+        let unwanted = |s: &WindowShot| !s.stage.read_back() && s.taker.is_abandoned();
+        self.fail_window_shots_of(unwanted, "nobody waits for it any more");
         let shots = std::mem::take(&mut self.screenshots.window.shots);
         let mut kept = Vec::with_capacity(shots.len());
         let mut ended = Vec::new();
@@ -732,8 +850,10 @@ impl State {
         let shots = &mut self.screenshots.window;
         if shots.tickets.deadline().is_some_and(|due| due <= now) {
             let gone = shots.tickets.expire(now);
-            let expired =
-                |s: &WindowShot| !matches!(s.stage, Stage::Writing) && gone.contains(&s.ticket);
+            let expired = |s: &WindowShot| {
+                !matches!(s.stage, Stage::Writing)
+                    && s.taker.ticket().is_some_and(|t| gone.contains(t))
+            };
             self.fail_window_shots_of(expired, "its ticket expired");
         }
         let shots = &mut self.screenshots.window;
@@ -753,19 +873,21 @@ impl State {
             return;
         };
         let shot = shots.shots.remove(at);
+        let Taker::Spool(ticket) = &shot.taker else {
+            // Its writer answered the receipt.
+            let why = written.outcome.err().unwrap_or_default();
+            self.end_window_shot(shot, Err(why));
+            return;
+        };
         let outcome = match (written.outcome, &mut shots.spool) {
             (Ok((width, height, bytes)), Some(Ok(spool))) => {
-                spool.written(shot.ticket.clone(), bytes, now);
+                spool.written(ticket.clone(), bytes, now);
                 let look = shot.drawn.clone().unwrap_or(Look {
                     undressed: None,
                     ready: true,
                 });
                 Ok(WrittenShot {
-                    path: spool
-                        .dir()
-                        .path_of(&shot.ticket)
-                        .to_string_lossy()
-                        .into_owned(),
+                    path: spool.dir().path_of(ticket).to_string_lossy().into_owned(),
                     width,
                     height,
                     scale: shot.scale.as_f64(),
@@ -785,7 +907,7 @@ impl State {
     /// begun (no spool, or its files hold [`super::spool::SPOOL_MAX`] bytes: [`Spool::has_room`])
     /// fails, and the next one is looked at.
     fn write_next_window_shot(&mut self) {
-        let (at, dir) = loop {
+        let (at, to) = loop {
             let shots = &mut self.screenshots.window;
             if shots.writing {
                 return;
@@ -794,14 +916,15 @@ impl State {
             else {
                 return;
             };
-            let room = match &mut shots.spool {
-                Some(Ok(spool)) => (spool.has_room())
-                    .map(|()| spool.dir().clone())
+            let room = match (&shots.shots[at].taker, &mut shots.spool) {
+                (Taker::Memory(reply, _), _) => Ok(WriteTo::Memory(reply.clone())),
+                (Taker::Spool(ticket), Some(Ok(spool))) => (spool.has_room())
+                    .map(|()| WriteTo::Spool(spool.dir().clone(), ticket.clone()))
                     .map_err(|e| format!("its file cannot be begun: {e}")),
                 _ => Err("kokeWM has no spool for window shots".into()),
             };
             match room {
-                Ok(dir) => break (at, dir),
+                Ok(to) => break (at, to),
                 Err(why) => {
                     let shot = shots.shots.remove(at);
                     self.end_window_shot(shot, Err(why));
@@ -813,7 +936,7 @@ impl State {
         let Stage::Queued(image) = std::mem::replace(&mut shot.stage, Stage::Writing) else {
             unreachable!("the shot was found queued");
         };
-        let (n, ticket, held) = (shot.n, shot.ticket.clone(), std::mem::take(&mut shot.held));
+        let (n, held) = (shot.n, std::mem::take(&mut shot.held));
         let send = shots.done.0.clone();
         #[cfg(test)]
         let panics = std::mem::take(&mut shots.panics);
@@ -823,12 +946,12 @@ impl State {
         let spawned = std::thread::Builder::new()
             .name("koke-screenshot".into())
             .spawn(move || {
-                let outcome = guarded(&dir, &ticket, || {
+                let outcome = to.guarded(|| {
                     #[cfg(test)]
                     if panics {
                         panic!("a window shot's writer stops (tests)");
                     }
-                    write_shot(&dir, &ticket, &image)
+                    to.write(&image)
                 });
                 drop(image);
                 drop(held);

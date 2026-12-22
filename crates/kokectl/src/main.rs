@@ -7,6 +7,7 @@
 //! | `table` | every command's words, values, flags and what it does: the synopsis, the man page and the completions are made from it |
 //! | `cli` | the arguments as a command |
 //! | `client` | one exchange with kokeWM within a timeout, a conversation of them on one connection, or a subscription's connection |
+//! | `agent` | an agent's grants, observations and actions, and the isolated command's filtered exchange |
 //! | `print` | kokeWM's answers for people |
 //! | `events` | the event stream relayed as JSON lines, a snapshot's chunks joined |
 //! | `ui_pages` | `debug ui WINDOW`'s text form asked for page by page and joined |
@@ -14,10 +15,11 @@
 //! | `completions` | the shells' scripts, and what completes the word being typed |
 //! | `man` (tests) | the man page, `data/man/kokectl.1` |
 //!
-//! Exit codes: 0 done, 1 kokeWM refused, or a screenshot failed or could not be written, 2
+//! Exit codes: 0 done, 1 kokeWM refused or the screenshot or agent command failed, 2
 //! usage error, 3 kokeWM cannot be reached (no socket, no answer, an answer kokectl does not
 //! understand, or the end of an event stream).
 
+mod agent;
 mod cli;
 mod client;
 mod completions;
@@ -31,7 +33,7 @@ mod ui_pages;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cli::Command;
 use events::Ended;
@@ -41,6 +43,12 @@ use koke_ipc::{ErrorCode, Request, Response, address, reply};
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a completion waits for kokeWM's names (a shell waits on it).
 const COMPLETION_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// The time now: kokectl's one reading of the clock.
+#[expect(clippy::disallowed_methods, reason = "a short-lived tool's own clock")]
+fn now() -> Instant {
+    Instant::now()
+}
 
 /// How kokectl ended.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -80,6 +88,7 @@ fn main() -> ExitCode {
 /// answer, or relays its events, or copies a window's screenshot.
 fn run(command: Command) -> Outcome {
     let request = match command {
+        Command::Agent(command) => return command.execute(),
         Command::Help(topic) => {
             let topic: Vec<&str> = topic.iter().map(String::as_str).collect();
             println!("{}", table::usage(&table::topic(&topic)));
@@ -219,6 +228,14 @@ fn screenshot_window(request: &Request, to: &shot::ShotOutput) -> Outcome {
 
 /// Where kokeWM listens, or (said on the standard error) that it cannot be found.
 fn socket() -> Result<PathBuf, Outcome> {
+    socket_path().map_err(|e| {
+        eprintln!("kokectl: {e:#}");
+        Outcome::Unreachable
+    })
+}
+
+/// Where kokeWM listens, from kokectl's environment.
+fn socket_path() -> anyhow::Result<PathBuf> {
     let var = std::env::var_os;
     address::client_socket_path(
         var(address::SOCKET_ENV).as_deref(),
@@ -226,11 +243,10 @@ fn socket() -> Result<PathBuf, Outcome> {
         var(address::DISPLAY_ENV).as_deref(),
     )
     .map_err(|e| {
-        eprintln!(
-            "kokectl: cannot find kokeWM: {e} (kokectl looks at $KOKEWM_SOCKET, or at \
+        anyhow::anyhow!(
+            "cannot find kokeWM: {e} (kokectl looks at $KOKEWM_SOCKET, or at \
              $XDG_RUNTIME_DIR/kokewm-$WAYLAND_DISPLAY.sock)"
-        );
-        Outcome::Unreachable
+        )
     })
 }
 

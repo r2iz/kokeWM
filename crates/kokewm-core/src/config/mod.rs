@@ -80,6 +80,18 @@ pub(crate) struct Config {
     pub(crate) capture: CaptureConfig,
     /// `[ui]`.
     pub(crate) ui: UiConfig,
+    /// `[agent]`.
+    pub(crate) agent: AgentConfig,
+}
+
+/// `[agent]`: the programs that ask to see and operate windows for the user (kokectl agent).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct AgentConfig {
+    /// Let agents connect. Each still asks for the window or desktop it wants, and the user
+    /// answers on the screen.
+    pub(crate) control: bool,
 }
 
 /// `[ui]`: the decorations' fonts (m6-plan 3 の 37): the names the generic families map to

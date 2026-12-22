@@ -56,6 +56,7 @@ use smithay::reexports::wayland_server::Display;
 
 use super::State;
 use super::actions::{self, Launcher};
+use super::agent::Authority;
 use super::cli::{BackendConfig, LaunchConfig, ValidationMode};
 use super::clock::MonotonicClock;
 use super::clock_log;
@@ -77,7 +78,7 @@ use super::recovery::{LostCause, Recovery, RecoveryStep, RenderDeviceFactory};
 use super::redraw::{DamageCause, DamageCauses};
 use super::render_device::VkRenderDeviceFactory;
 use super::render_starts::{FrameStart, RenderStarts, Watch, class_of};
-use super::runtime::Runtime;
+use super::runtime::{AgentChannel, Runtime};
 use super::selfcheck::ExitStatus;
 use super::stats::{FrameLog, FrameReport, FramesInFlight, StatsOutcome, StatsWriter};
 use super::stop::{SessionSignals, SessionStop, Stop};
@@ -1327,7 +1328,11 @@ fn first_render_node() -> Result<DrmNodeId, LaunchError> {
 
 /// Runs the headless mode with the signal source created first by `app::run`. Once the
 /// socket listens, every way out goes through the exit sequence.
-pub(crate) fn run(cfg: LaunchConfig, signals: SessionSignals) -> Result<ExitStatus, LaunchError> {
+pub(crate) fn run(
+    cfg: LaunchConfig,
+    signals: SessionSignals,
+    agents: Option<AgentChannel>,
+) -> Result<ExitStatus, LaunchError> {
     let node = first_render_node()?;
     let mut event_loop: EventLoop<'static, HeadlessApp> =
         EventLoop::try_new().map_err(LaunchErrorKind::EventLoop)?;
@@ -1339,6 +1344,10 @@ pub(crate) fn run(cfg: LaunchConfig, signals: SessionSignals) -> Result<ExitStat
         |app| &mut app.stop,
         |app| app.runtime.reap_clients(),
     )?;
+    // Nobody sits at a headless session: whoever made it answers for its agents.
+    if let Some(channel) = agents {
+        app.runtime.dedicate_to_agents(channel, Authority::Owner);
+    }
     let socket = app
         .runtime
         .listen(&app.handle, cfg.socket.as_deref(), |app| &mut app.runtime)?;

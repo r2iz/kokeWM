@@ -14,11 +14,11 @@
 //! window under the pointer after a motion goes to the policy's hover notices
 //! (`app::input::hover`).
 
-use koke_geom::{GlobalLogical, OutputLogical, Point};
+use koke_geom::{GlobalLogical, OutputLogical, Point, Rect};
 use koke_time::Clock;
 use smithay::backend::input::{Axis, AxisSource as SmithayAxisSource, ButtonState, InputTime};
 use smithay::input::pointer::{
-    AxisFrame as SmithayAxisFrame, ButtonEvent, ClickGrab, GestureHoldBeginEvent,
+    AxisFrame as SmithayAxisFrame, ButtonEvent, ClickGrab, CursorIcon, GestureHoldBeginEvent,
     GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent, GesturePinchUpdateEvent,
     GestureSwipeBeginEvent, GestureSwipeEndEvent, GestureSwipeUpdateEvent, MotionEvent,
     RelativeMotionEvent,
@@ -27,7 +27,7 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
 
-use super::{State, micros};
+use super::{Origin, State, micros};
 use crate::app::client::{self, UserAction};
 use crate::app::decoration::part_cursor;
 use crate::app::focus::{FocusTarget, Hit};
@@ -37,7 +37,7 @@ use crate::app::windows::root_surface;
 use crate::decor::Part;
 use crate::elements::scene::SceneLayer;
 use crate::geom_bridge::global_point_f64_to_smithay;
-use crate::input::constraint::{ConstraintGate, Motion, RelativeMotion, onto_desktop};
+use crate::input::constraint::{ConstraintGate, Gated, Motion, RelativeMotion, onto_desktop};
 use crate::input::{AxisFrame, AxisSource, GestureEvent, OutputId};
 use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
@@ -48,6 +48,7 @@ mod warp_tests;
 
 /// The pointer is at `at` on `output`.
 pub(super) fn motion_absolute(
+    source: Origin,
     state: &mut State,
     output: OutputId,
     at: Point<f64, OutputLogical>,
@@ -59,11 +60,11 @@ pub(super) fn motion_absolute(
     };
     let origin = frame.origin().to_f64();
     let to = Point::new(origin.x() + at.x(), origin.y() + at.y());
-    motion(state, Motion::To(to), time_us);
+    motion(source, state, Motion::To(to), time_us);
 }
 
 /// The pointer moved (see the module documentation).
-pub(super) fn motion(state: &mut State, motion: Motion, time_us: u64) {
+pub(super) fn motion(source: Origin, state: &mut State, motion: Motion, time_us: u64) {
     let at = state.pointer_location();
     let held = state.settle_constraint(at);
     let desktop = state.desktop();
@@ -71,13 +72,16 @@ pub(super) fn motion(state: &mut State, motion: Motion, time_us: u64) {
         constraint: held.as_ref().map(|held| &held.constraint),
         desktop: &desktop,
     };
-    let gated = gate.pass(at, motion);
+    let mut gated = gate.pass(at, motion);
+    track_motion(state, source, at, motion, &desktop, &mut gated);
     if gated.activate
         && let Some(held) = &held
     {
         state.activate_constraint(&held.surface);
     }
-    if let Some(relative) = gated.relative {
+    if let Some(relative) = gated.relative
+        && !state.pointer_blocked()
+    {
         relative_motion(state, at, relative, time_us);
     }
     match gated.to {
@@ -91,6 +95,43 @@ pub(super) fn motion(state: &mut State, motion: Motion, time_us: u64) {
             pointer.frame(state);
         }
         None => {}
+    }
+}
+
+pub(super) fn track_motion(
+    state: &mut State,
+    source: Origin,
+    at: Point<f64, GlobalLogical>,
+    motion: Motion,
+    desktop: &[Rect<f64, GlobalLogical>],
+    gated: &mut Gated,
+) {
+    #[cfg(test)]
+    if state.input.control.bypass_motion_hooks {
+        return;
+    }
+    if source == Origin::VirtualPointer {
+        state.input.control.synthetic_motion();
+    } else if let Some(to) = gated.to {
+        let control = &state.input.control;
+        // A physical delta resumes at the physical cursor, never at a remote warp.
+        let physical = match motion {
+            Motion::By(relative)
+                if control.synthetic || control.physical.is_some_and(|p| p != at) =>
+            {
+                let base = control.physical.unwrap_or(Point::new(0., 0.));
+                onto_desktop(
+                    Point::new(base.x() + relative.delta.x(), base.y() + relative.delta.y()),
+                    desktop,
+                )
+            }
+            _ => Some(to),
+        };
+        if state.agent_controls() && !state.session_locked() {
+            gated.to = physical;
+        }
+        state.input.control.physical = physical;
+        state.input.control.synthetic = false;
     }
 }
 
@@ -208,6 +249,8 @@ fn dispatch_motion(
     time_us: u64,
     hit: Option<Hit<WlSurface>>,
 ) -> Option<WindowId> {
+    // A window crossing a sibling must not displace that client's agent seat.
+    let hit = hit.filter(|_| state.input.control.moving.is_none());
     let under = hit.clone().and_then(window_of);
     let held = state.turned_click_target(hit.as_ref());
     if held.is_some() {
@@ -224,6 +267,11 @@ fn dispatch_motion(
             )
         })
     });
+    if let Some((surface, _)) = &focus
+        && state.input.pointer_given.as_ref() != Some(surface)
+    {
+        state.agent_before_user_enter(surface);
+    }
     state.input.pointer_given = focus.as_ref().map(|(surface, _)| surface.clone());
     state.input.decoration_given = decoration_given(state, hit.as_ref(), at);
     let pointer = state.seat.pointer.clone();
@@ -284,7 +332,12 @@ pub(super) fn button(
         return;
     }
     let held_before = state.input.buttons.clone();
-    let hit = state.hit(state.pointer_location());
+    let moving = state.input.control.moving.is_some();
+    let hit = if moving {
+        None
+    } else {
+        state.hit(state.pointer_location())
+    };
     let decoration = match hit {
         Some(Hit::Decoration(id, part)) => Some((id, part)),
         _ => None,
@@ -299,7 +352,7 @@ pub(super) fn button(
     // closes within it lets no client have that press or its release (M8 R2 F1-4).
     let mut mode_press = false;
     if pressed {
-        let first = state.input.buttons.is_empty();
+        let first = !moving && state.input.buttons.is_empty();
         state.input.buttons.push(button);
         if first {
             state.layers_pressed(hit.as_ref());
@@ -355,7 +408,7 @@ pub(super) fn button(
     if pick_release {
         state.screenshot_released();
     }
-    if pressed {
+    if pressed && !moving {
         let focus = pointer.current_focus();
         if let Some(focus) = &focus {
             client::note_user_action(focus, UserAction::ButtonPress, event.serial);
@@ -369,6 +422,9 @@ pub(super) fn button(
     }
     state.follow_popup_grab();
     state.decoration_button(decoration, button, pressed);
+    if moving && !pressed {
+        state.input.control.moving = None;
+    }
     state.finish_interactive();
     state.finish_effect_drag();
     show_compositor_cursor(state, hit.as_ref());
@@ -473,6 +529,7 @@ pub(super) fn left(state: &mut State) {
 /// the surface that has the pointer sees them go up, and a decoration's button they pressed
 /// does nothing (as when it is released off the button), nor does a move's snap.
 fn release_buttons(state: &mut State) {
+    state.input.control.moving = None;
     state.input.button_sources.clear();
     let pointer = state.seat.pointer.clone();
     let time = InputTime::from_micros(micros(state.clock.now()));
@@ -496,6 +553,9 @@ fn release_buttons(state: &mut State) {
 fn show_compositor_cursor(state: &mut State, hit: Option<&Hit<WlSurface>>) {
     let shape = state.interactive.cursor().or_else(|| match hit {
         Some(Hit::Decoration(_, part)) => Some(part_cursor(*part)),
+        Some(Hit::Cover) if state.agent_controls() && state.delegated_handle().is_some() => {
+            Some(CursorIcon::Grab)
+        }
         _ => None,
     });
     state.override_cursor(shape);
@@ -629,6 +689,12 @@ impl State {
         if self.pointer_constrained() {
             return;
         }
+        if self.agent_desktop()
+            || (self.agent_controls() && matches!(self.hit(at), Some(Hit::Cover)))
+        {
+            return;
+        }
+        self.input.control.synthetic_motion();
         let under = move_to(self, at, micros(self.clock.now()));
         self.hover_looked(under);
     }
@@ -636,6 +702,24 @@ impl State {
     /// What `at` on the desktop is on: the first layer of the scene's order with something
     /// there.
     pub(crate) fn hit(&self, at: Point<f64, GlobalLogical>) -> Option<Hit<WlSurface>> {
+        if !self.agent_pointer_checks() {
+            return self.scene_hit(at);
+        }
+        if !self.session_locked() && (self.agent_desktop() || self.pointer_over_panel(at)) {
+            return Some(Hit::Cover);
+        }
+        let hit = self.scene_hit(at)?;
+        if matches!(&hit, Hit::Decoration(id, _) | Hit::Surface{target:FocusTarget::Window(id),..} if self.agent_blocked(*id))
+        {
+            return Some(Hit::Cover);
+        }
+        Some(hit)
+    }
+
+    pub(in crate::app) fn scene_hit(
+        &self,
+        at: Point<f64, GlobalLogical>,
+    ) -> Option<Hit<WlSurface>> {
         // An overview mode or a pick owns the pointer (`app::overview`, `app::screenshot`);
         // the lock goes first.
         if self.mode_owns_pointer() && !self.session_locked() {
@@ -763,6 +847,11 @@ impl State {
     /// the buttons still down go up for no client. [`Self::repoint`] then gives the pointer
     /// to what is under it.
     pub(crate) fn end_pointer_grab(&mut self) {
+        if self.input.control.moving.is_some() {
+            // Clear the press through its own grab before a lock or pick takes focus.
+            reset(self);
+            return;
+        }
         let pointer = self.seat.pointer.clone();
         if !pointer.is_grabbed() {
             return;

@@ -160,6 +160,11 @@ impl Repo {
         for (file, text) in SKEL {
             write(&root.join("data/skel").join(file), text, 0o644);
         }
+        write(
+            &root.join("data/skills/kokewm-computer-use/SKILL.md"),
+            "# Skill\n",
+            0o644,
+        );
         let repo = Self {
             bin: artifacts.path("bin"),
             home: artifacts.path("home"),
@@ -221,7 +226,8 @@ impl Repo {
         );
         write(
             &self.bin.join("dotnet"),
-            "#!/bin/bash\nwhile (($#)); do [[ $1 == --output ]] && : >\"$2/Koke.Policy.Launcher.dll\"; \
+            "#!/bin/bash\nwhile (($#)); do [[ $1 == --output ]] && touch \"$2/Koke.Policy.Launcher.dll\" \
+             \"$2/Koke.Agent.Sdk.dll\" \"$2/Koke.Agent.Sdk.xml\"; \
              shift; done\n",
             0o755,
         );
@@ -286,7 +292,8 @@ impl Repo {
                    : >'{restored}'\n\
                    exit 0\n\
                  fi\n\
-                 while (($#)); do [[ $1 == --output ]] && : >\"$2/Koke.Policy.Launcher.dll\"; shift; done\n",
+                 while (($#)); do [[ $1 == --output ]] && touch \"$2/Koke.Policy.Launcher.dll\" \
+                 \"$2/Koke.Agent.Sdk.dll\" \"$2/Koke.Agent.Sdk.xml\"; shift; done\n",
                 lock = self.root.join("target/locks/build.lock").display(),
                 calls = self.artifacts.path("dotnet-calls").display(),
                 restored = self.artifacts.path("dotnet-restored").display(),
@@ -2122,7 +2129,8 @@ fn the_restores_see_no_feeds_of_the_callers() {
         .into_iter()
         .filter(|l| l.starts_with("restore "))
         .collect();
-    assert_eq!(restores.len(), 3, "{restores:?}");
+    // The launcher's from the empty feed and then the network's, the SDK's, and the publish's.
+    assert_eq!(restores.len(), 4, "{restores:?}");
     for call in &restores {
         assert!(
             call.ends_with("|feeds="),

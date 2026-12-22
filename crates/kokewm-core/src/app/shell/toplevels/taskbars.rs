@@ -20,6 +20,7 @@ use koke_geom::{GlobalLogical, Point, Rect};
 use koke_resource::census::{Census, Tracked};
 use smithay::output::Output;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
+use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource, Weak};
 
@@ -330,6 +331,11 @@ impl State {
 }
 
 impl ForeignToplevelHandler for State {
+    // Some taskbars name the newest seat they saw; a window is activated on the user's.
+    fn toplevel_activates_on(&self, seat: &WlSeat) -> bool {
+        self.seat.seat.owns(seat) || self.is_agent_seat(seat)
+    }
+
     fn toplevel_manager_bound(&mut self, manager: ToplevelManager) {
         let bar = manager.id();
         let version = manager.version();

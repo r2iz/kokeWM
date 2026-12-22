@@ -70,17 +70,38 @@ impl LayerPixels {
     }
 }
 
-/// The PNG picture of a window layer's read-back pixels (its [`HostFormat::Alpha`] rows).
-pub(crate) fn picture_of(image: &HostImage) -> Result<Picture, PictureError> {
+/// The rows of `image`, without their padding.
+fn rows_of(image: &HostImage) -> Result<Vec<&[u8]>, PictureError> {
     let width = image.size.w().unsigned_abs() as usize;
     let height = image.size.h().unsigned_abs() as usize;
     if image.stride < width * 4 {
         return Err(PictureError::Short);
     }
-    let rows: Vec<&[u8]> = (0..height)
+    (0..height)
         .map(|y| image.bytes.get(y * image.stride..)?.get(..width * 4))
         .collect::<Option<_>>()
-        .ok_or(PictureError::Short)?;
+        .ok_or(PictureError::Short)
+}
+
+/// [`picture_of`] without the cut: every pixel of `image` stays where it is, even if none of
+/// them shows anything.
+pub(super) fn uncut_picture_of(image: &HostImage) -> Result<Picture, PictureError> {
+    let rows = rows_of(image)?;
+    let mut rgba = Vec::with_capacity(rows.iter().map(|row| row.len()).sum());
+    for row in &rows {
+        rgba.extend(row.as_chunks::<4>().0.iter().flat_map(|p| straight(*p)));
+    }
+    Ok(Picture {
+        width: image.size.w().unsigned_abs(),
+        height: image.size.h().unsigned_abs(),
+        rgba,
+    })
+}
+
+/// The PNG picture of a window layer's read-back pixels (its [`HostFormat::Alpha`] rows).
+pub(crate) fn picture_of(image: &HostImage) -> Result<Picture, PictureError> {
+    let width = image.size.w().unsigned_abs() as usize;
+    let rows = rows_of(image)?;
     let shows = |row: &[u8], x: usize| row[x * 4 + 3] > 0;
     let row_shows = |row: &&[u8]| (0..width).any(|x| shows(row, x));
     let top = rows
@@ -233,6 +254,23 @@ mod tests {
                 ]
             ))
         );
+    }
+
+    #[test]
+    fn an_uncut_picture_keeps_every_pixel_in_its_place() {
+        let padding = [7, 7, 7, 255];
+        let bytes = [[0; 4], [0; 4], padding, [0; 4], [64, 32, 0, 128], padding];
+        assert_eq!(
+            uncut_picture_of(&image(2, 2, 12, bytes.as_flattened())),
+            Ok(picture(2, 2, &[[0; 4], [0; 4], [0; 4], [128, 64, 0, 128]]))
+        );
+        assert_eq!(
+            uncut_picture_of(&rows(2, 1, &[[0; 4], [9, 9, 9, 0]])),
+            Ok(picture(2, 1, &[[0; 4]; 2])),
+            "transparent alone keeps its size"
+        );
+        let short = image(2, 2, 8, &[255; 12]);
+        assert_eq!(uncut_picture_of(&short), Err(PictureError::Short));
     }
 
     #[test]

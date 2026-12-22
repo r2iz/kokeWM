@@ -901,6 +901,7 @@ fn overlays_cover_the_windows_and_the_cursor_covers_them() {
     let pixels: Rc<[u8]> = vec![255; 4 * 4 * 4].into();
     let snapshot = SceneSnapshot {
         indicator: None,
+        scanout_panels: Vec::new(),
         scanout_shapes: Vec::new(),
         annotations: None,
         cursor_decoration: None,
@@ -1200,6 +1201,76 @@ fn the_capture_indicator_is_drawn_on_the_scanout_and_comes_and_goes_as_damage() 
         "the scene is drawn again under where it was: {:?}",
         frame.ops
     );
+}
+
+/// A panel's shapes and texts are drawn on the scanout alone, in their order, as one damaged
+/// rectangle. A text that cannot be uploaded takes the panel away, and the output goes on.
+#[test]
+fn a_panel_with_texts_is_drawn_in_order_on_the_scanout_alone() {
+    use crate::elements::effect::{Radii, RoundedArea, SdfShape};
+    use crate::elements::scanout::{ScanoutItem, ScanoutShapeElement, ScanoutTexture};
+    use crate::testkit::scanout_elements::text_raster;
+    let tint = Color32F::new(0.9, 0.8, 0.7, 1.0);
+    let fill = |l: f64, r: f64| {
+        ScanoutItem::Shape(SdfShape::Fill {
+            area: RoundedArea {
+                rect: Rect::from_edges(l, 0.0, r, 4.0).unwrap(),
+                radii: Radii::SQUARE,
+            },
+            color: tint,
+        })
+    };
+    let panel = |texture: ScanoutTexture| {
+        let at = (2, 1).into();
+        let text = ScanoutItem::Texture { texture, at, tint };
+        ScanoutShapeElement::mixed(vec![fill(0.0, 8.0), text, fill(4.0, 6.0)]).unwrap()
+    };
+    let with = |panel: &ScanoutShapeElement| SceneSnapshot {
+        scanout_panels: vec![panel.clone()],
+        ..SceneSnapshot::default()
+    };
+    let mut state = state();
+    let mut renderer = RecordingRenderer::new();
+    steady(&mut state, &mut renderer);
+
+    let first = panel(ScanoutTexture::new(text_raster("i")));
+    let (id, _) = present(&mut state, &mut renderer, &with(&first)).expect("the panel");
+    let ops: Vec<_> = (renderer.frames().last().unwrap().ops.iter())
+        .filter(|op| !matches!(op, RecordedOp::Clear { .. }))
+        .collect();
+    let [
+        RecordedOp::Scanout { dst, .. },
+        RecordedOp::ScanoutTexture {
+            at,
+            tint: drawn,
+            dst: under,
+            damage,
+            ..
+        },
+        RecordedOp::Scanout { .. },
+    ] = ops[..]
+    else {
+        panic!("a shape, the text, a shape: {ops:?}");
+    };
+    assert_eq!((*at, *drawn), ((2, 1).into(), tint));
+    assert_eq!(dst, under, "one element");
+    assert!(!damage.is_empty());
+    release(&mut state, id);
+    assert_eq!(present(&mut state, &mut renderer, &with(&first)), None);
+
+    renderer.fail_imports(true);
+    let broken = panel(ScanoutTexture::new(text_raster("l")));
+    let (id, _) = present(&mut state, &mut renderer, &with(&broken)).expect("the old one goes");
+    let ops = &renderer.frames().last().unwrap().ops;
+    let on_scanout = |op: &RecordedOp| {
+        matches!(
+            op,
+            RecordedOp::Scanout { .. } | RecordedOp::ScanoutTexture { .. }
+        )
+    };
+    assert!(!ops.iter().any(on_scanout), "{ops:?}");
+    assert!(broken.upload_failed() && !first.upload_failed());
+    release(&mut state, id);
 }
 
 /// J-5335, J-5350: the render state tells its scene's glass table at its render epoch, so a

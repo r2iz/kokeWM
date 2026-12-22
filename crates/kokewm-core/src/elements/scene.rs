@@ -57,7 +57,7 @@ use super::layer::{ClientClip, layer_geometry};
 use super::plane::{
     MeshElement, PlaneElement, Sampled, ShapeElement, cropped_src, rounded_coverage, surely_opaque,
 };
-use super::scanout::ScanoutShapeElement;
+use super::scanout::{ScanoutElement, ScanoutShapeElement};
 use super::ui::aero::GlassMap;
 use super::ui::{UiElement, UiPiece, UiUnder, ui_elements};
 use crate::fx::{ShaderSecond, Squeeze, VisualState};
@@ -97,6 +97,8 @@ pub(crate) struct SceneSnapshot {
     /// While anything captures: the capture indicator's badge, in front of the cursor and
     /// everything else, on the output's scanout alone (m6-plan 4.6).
     pub(crate) indicator: Option<SceneIndicator>,
+    /// Trusted controls on this output's scanout, front to back, under the capture badge.
+    pub(crate) scanout_panels: Vec<ScanoutShapeElement>,
     /// While a pick is open (m6-plan 4.6): its cover's shapes, front to back, under the
     /// capture indicator's badge and in front of everything else, on the output's scanout
     /// alone (no capture shows them: CP-M6-4's J-4586).
@@ -1600,8 +1602,9 @@ render_elements! {
     Picture = PlaneElement<R>,
     /// An element of a window's UI decoration (m6-plan U4).
     Ui = UiElement<R>,
-    /// A shape on the output's scanout alone: the capture indicator (m6-plan 4.6).
-    Scanout = ScanoutShapeElement,
+    /// Shapes and texts on the output's scanout alone: the capture indicator (m6-plan 4.6),
+    /// the agents' controls.
+    Scanout = ScanoutElement<<R as RendererSuper>::TextureId>,
 }
 
 impl<R: EffectRenderer + ImportAll> OutputElement<R> {

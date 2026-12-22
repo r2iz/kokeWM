@@ -179,6 +179,7 @@ impl State {
             self.close_animated(id);
         }
         self.dismiss_popups(surface);
+        self.agent_window_gone(id);
         self.hand_dialogs_up(id, self.windows.parent(id).filter(|_| mapped));
         if let Some(record) = self.windows.remove(id) {
             for (_, entry) in self.outputs.iter() {
@@ -328,6 +329,7 @@ impl State {
                     self.forget_shared_window(id);
                     self.decoration_mapped(id, &toplevel);
                 }
+                self.agent_window_gone(id);
                 let _known = self.windows.unmap(id);
                 // A pick of it that awaits the policy's answer is as refused, as when it goes (a
                 // client's activation of it still waits for its next mapping).
@@ -708,13 +710,17 @@ impl State {
         snapshot.declared = declared;
         snapshot.cursor = self.scene_cursor(id);
         snapshot.indicator = self.scene_indicator(id);
+        snapshot.scanout_panels = self.agent_panels_at(id, target);
         snapshot.scanout_shapes = self.screenshot_cover(id);
         snapshot.cursor_decoration = self.scene_cursor_decoration_at(id, target);
-        snapshot.captures = self.capture_plan(id, &snapshot);
         // What the scene drew of the windows (`app::drawn_roots`): a mode, the cube or a
         // declared mode draws windows away from where they rest.
         let away =
             snapshot.overview.is_some() || snapshot.cube.is_some() || snapshot.declared.is_some();
+        if !away && !snapshot.scanout_panels.is_empty() {
+            self.add_agent_cursors(id, target, &mut snapshot);
+        }
+        snapshot.captures = self.capture_plan(id, &snapshot);
         self.drawn_roots.built(
             id,
             if away {
@@ -1097,6 +1103,30 @@ impl State {
                     WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE,
                 )
             })?;
+        let offset = global_point_from_smithay(offset).to_f64();
+        Some((
+            surface,
+            Point::new(tree.x() + offset.x(), tree.y() + offset.y()),
+        ))
+    }
+
+    /// As [`Self::surface_under`], with the window as it rests: `at` is a point of its own
+    /// plane, whatever turn it is shown with.
+    pub(super) fn surface_at_rest(
+        &self,
+        id: WindowId,
+        at: Point<f64, GlobalLogical>,
+    ) -> Option<(WlSurface, Point<f64, GlobalLogical>)> {
+        let record = self.windows.get(id)?;
+        let geometry = self.geometry_corner(&record.window, self.windows.shown_at(id)?);
+        let tree = surface_tree_origin(&record.window, geometry);
+        let types = if self.client_cutout_at_rest(id, &record.window, at) {
+            WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE
+        } else {
+            WindowSurfaceType::ALL
+        };
+        let (surface, offset) =
+            (record.window).surface_under((at.x() - tree.x(), at.y() - tree.y()), types)?;
         let offset = global_point_from_smithay(offset).to_f64();
         Some((
             surface,
