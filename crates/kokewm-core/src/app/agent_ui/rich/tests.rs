@@ -207,7 +207,8 @@ fn no_japanese_text_is_wider_than_its_room() {
 /// One text to be read whole that is cut takes the fonts from all the others.
 #[test]
 fn english_to_be_read_whole_has_its_room_in_a_monospaced_font() {
-    // On the narrowest cards alone, where another line would hold a single word of it.
+    // A known overflow. `wrap` allows for less than a monospaced font takes, so on a card
+    // narrower than the full one some sentences are too wide at some widths.
     let tight = ("It can click, scroll and type in this window.", 368.);
     let mut cut = Vec::new();
     for sample in samples(Scale120::ONE) {
