@@ -4,7 +4,10 @@
 mod keyboard;
 mod pointer;
 
-use super::{Action, Delivery, Position, Scope, State, WindowId, target::Target, valid_delta};
+use super::{
+    Action, Delivery, Position, Scope, State, WindowId, cursor::Pointed, target::Target,
+    valid_delta,
+};
 use keyboard::Keyboard;
 use pointer::Pointer;
 use smithay::reexports::wayland_server::{
@@ -82,10 +85,15 @@ impl State {
         let Some(client) = surface.client() else {
             return;
         };
+        let mut pointed = false;
         for route in self.agent_seats.existing.values_mut() {
             if route.owns(&client.id()) {
+                pointed |= route.pointed().is_some();
                 route.clear();
             }
+        }
+        if pointed {
+            self.redraw_scanout();
         }
     }
 
@@ -104,6 +112,15 @@ impl Existing {
 
     pub(super) fn scope(&self) -> Scope {
         self.scope
+    }
+
+    pub(super) fn pointed(&self) -> Option<Pointed> {
+        Some(Pointed {
+            scope: self.scope,
+            position: self.position?,
+            window: self.pointer.window()?,
+            held: self.pointer.held().map(|(_, surface)| surface),
+        })
     }
 
     pub(super) fn holds_buttons(&self) -> bool {

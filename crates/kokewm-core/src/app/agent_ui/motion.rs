@@ -18,7 +18,7 @@ pub(super) struct Ease {
 }
 
 impl Ease {
-    fn animation(&self) -> Animation {
+    pub(super) fn animation(&self) -> Animation {
         let [x1, y1, x2, y2] = self.bezier;
         match CubicBezier::new(x1, y1, x2, y2) {
             Ok(curve) => Animation::Timed {

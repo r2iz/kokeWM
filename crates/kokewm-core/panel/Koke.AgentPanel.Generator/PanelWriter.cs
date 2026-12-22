@@ -36,7 +36,10 @@ internal static partial class PanelWriter
             ("min_width", Size(panel.MinWidth)),
             ("gap", Size(panel.Gap)),
             ("badge_width", Size(panel.BadgeWidth)),
-            ("badge_height", Size(panel.BadgeHeight)));
+            ("badge_height", Size(panel.BadgeHeight)),
+            ("cursor", CursorWriter.Write(panel.Cursor)),
+            ("pointer", CursorWriter.Write(panel.Pointer)),
+            ("frame_width", CursorWriter.FrameWidth(panel.FrameWidth)));
         return $"pub(super) const PANEL: PanelDefinition = {rust};\n";
     }
 
@@ -71,22 +74,22 @@ internal static partial class PanelWriter
             ("leave", Ease(motion.Leave)),
             ("press", Ease(motion.Press)),
             ("release", Ease(motion.Release)));
+    }
 
-        static string Ease(UiAnimation.Timed timed)
+    internal static string Ease(UiAnimation.Timed timed)
+    {
+        var ms = timed.Duration.TotalMilliseconds;
+        Require(
+            timed.Duration > TimeSpan.Zero && timed.Duration <= LongestMotion && ms == Math.Truncate(ms),
+            $"a motion takes {ms} ms, not a whole number up to {LongestMotion.TotalMilliseconds}");
+        if (timed.Curve is not Curve.Bezier(var x1, var y1, var x2, var y2))
         {
-            var ms = timed.Duration.TotalMilliseconds;
-            Require(
-                timed.Duration > TimeSpan.Zero && timed.Duration <= LongestMotion && ms == Math.Truncate(ms),
-                $"a motion takes {ms} ms, not a whole number up to {LongestMotion.TotalMilliseconds}");
-            if (timed.Curve is not Curve.Bezier(var x1, var y1, var x2, var y2))
-            {
-                throw new PanelRefused("a motion's curve is not a Bezier");
-            }
-
-            double[] points = [x1, y1, x2, y2];
-            Require(points.All(v => v is >= 0 and <= 1), "a motion's curve leaves 0 to 1");
-            return Rust.Struct("Ease", ("ms", Rust.Int((int)ms)), ("bezier", Rust.Array([.. points.Select(Rust.Float)])));
+            throw new PanelRefused("a motion's curve is not a Bezier");
         }
+
+        double[] points = [x1, y1, x2, y2];
+        Require(points.All(v => v is >= 0 and <= 1), "a motion's curve leaves 0 to 1");
+        return Rust.Struct("Ease", ("ms", Rust.Int((int)ms)), ("bezier", Rust.Array([.. points.Select(Rust.Float)])));
     }
 
     private static string Root(string name, Part part, Place place)

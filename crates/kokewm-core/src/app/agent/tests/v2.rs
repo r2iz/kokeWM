@@ -322,6 +322,159 @@ fn a_connection_withdraws_its_own_request_only() {
 }
 
 #[test]
+fn agent_cursor_is_an_independent_scanout_element_on_either_seat() {
+    use crate::app::policy::bridge::Effect;
+    use crate::app::redraw::{DamageCause, DamageCauses};
+    use crate::wm::ops::WmOp;
+    use koke_geom::{Point, Rect};
+    use smithay::backend::renderer::element::Element;
+
+    for seat in ["existing", "separate"] {
+        let mut rig = Rig::new();
+        if seat == "separate" {
+            let s = rig.state();
+            s.display
+                .disable_global::<State>(s.seat.seat.global().unwrap());
+        }
+        let (mut client, _, window, name) = rig.window();
+        let size = rig.state().windows.rect(window).unwrap().size();
+        let place = Rect::new(Point::new(480., 410.), size).unwrap();
+        rig.state()
+            .apply_effect(Effect::Wm(WmOp::Place(window, place)));
+        let peer = rig.agent();
+        let request = json!({"op":"request","window":name,"seat":seat});
+        let grant = rig.ask(peer, request)["grant"].as_u64().unwrap();
+        rig.allow();
+        for _ in 0..3 {
+            rig.events(&mut client);
+        }
+        let epoch = rig.epoch(peer, grant).expect(seat);
+        let output = rig.f.output_id();
+        let s = rig.state();
+        let revision = s.agent_revision();
+        let user = s.pointer_location();
+        let controls = s.scene_for(output).scanout_panels;
+        s.take_redraw();
+        let point = |x| json!({"op":"move","epoch":epoch,"x":x,"y":25});
+        rig.done(peer, point(18));
+        let s = rig.state();
+        assert_eq!(
+            s.take_redraw().causes(),
+            DamageCauses::from([DamageCause::Scanout])
+        );
+        assert_eq!(s.pointer_location(), user);
+        let drawn = s.scene_for(output).scanout_panels;
+        assert_eq!(drawn.len(), controls.len() + 1, "{seat}");
+        let marker = drawn.last().unwrap();
+        let same = s.scene_for(output).scanout_panels;
+        assert_eq!(same.last().unwrap().id(), marker.id());
+        assert!(s.agent_ui_ready(output));
+        assert_eq!(s.agent_revision(), revision);
+
+        rig.done(peer, point(36));
+        let moved = rig.state().scene_for(output).scanout_panels;
+        let next = moved.last().unwrap();
+        assert_ne!(marker.id(), next.id());
+        assert_eq!(
+            next.geometry(1.0.into()).loc.x - marker.geometry(1.0.into()).loc.x,
+            18
+        );
+        assert_eq!(rig.state().agent_revision(), revision);
+        assert!(rig.state().agent_visible(output));
+        if seat == "separate" {
+            rig.f.pointer_at(place.left() + 40., place.top() + 29.);
+            let scene = rig.state().scene_for(output);
+            assert_eq!(scene.scanout_panels.len(), moved.len() + 1);
+            assert_eq!(scene.scanout_panels.last().unwrap().id(), next.id());
+            assert!(
+                scene.scanout_panels[0]
+                    .geometry(1.0.into())
+                    .contains((520, 439))
+            );
+        }
+        rig.done(peer, json!({"op":"release","epoch":epoch}));
+        assert!(
+            rig.state()
+                .scene_for(output)
+                .scanout_panels
+                .iter()
+                .all(|e| e.id() != next.id())
+        );
+    }
+}
+
+#[test]
+fn an_accepted_click_fades_out_even_where_the_last_one_was() {
+    use crate::app::policy::bridge::Effect;
+    use crate::app::redraw::DamageCause;
+    use crate::wm::ops::WmOp;
+    use koke_geom::{Point, Rect};
+    use smithay::backend::renderer::element::Element;
+
+    let mut rig = Rig::new();
+    let start = rig.state().clock.now();
+    let pin = Pin::at(start);
+    let at = |ms: u64| start.checked_add(Duration::from_millis(ms)).unwrap();
+    let (mut client, _, window, name) = rig.window();
+    let size = rig.state().windows.rect(window).unwrap().size();
+    let place = Rect::new(Point::new(480., 410.), size).unwrap();
+    rig.state()
+        .apply_effect(Effect::Wm(WmOp::Place(window, place)));
+    let peer = rig.agent();
+    let epoch = rig.granted(
+        peer,
+        json!({"op":"request","window":name,"seat":"existing"}),
+    );
+    for _ in 0..3 {
+        rig.events(&mut client);
+    }
+    let output = rig.f.output_id();
+    let click = |x: i32| {
+        json!({"op":"click","epoch":epoch,"x":x,"y":25,
+            "button":BTN_LEFT,"count":1})
+    };
+    // Draws the frame of `ms` and tells whether it asks for another.
+    let moves = |rig: &mut Rig, ms: u64| {
+        pin.set(at(ms));
+        let s = rig.state();
+        s.scene_at(output, at(ms));
+        s.agent_ui_moves(output, at(ms))
+    };
+
+    rig.state().agent_ui.set_animated(true);
+    let revision = rig.state().agent_revision();
+    let user = rig.state().pointer_location();
+    assert!(!moves(&mut rig, 0), "nothing else moves");
+
+    // Press and release come in one command: no frame ever shows the button down.
+    for clicked in [1000, 2000] {
+        assert!(!moves(&mut rig, clicked), "at rest before {clicked}");
+        rig.state().take_redraw();
+        rig.done(peer, click(18));
+        let asked = rig.state().take_redraw().causes();
+        assert!(asked.contains(DamageCause::Scanout), "{clicked}");
+        assert!(moves(&mut rig, clicked), "{clicked}");
+        assert!(moves(&mut rig, clicked + 60), "{clicked}");
+        assert!(!moves(&mut rig, clicked + 300), "{clicked}");
+        assert_eq!(rig.state().pointer_location(), user);
+        assert_eq!(rig.state().agent_revision(), revision);
+    }
+
+    assert_eq!(rig.code(peer, click(5000)), "outside_target");
+    assert!(!moves(&mut rig, 2400), "a refused click shows nothing");
+
+    rig.state().agent_ui.set_animated(false);
+    assert!(!moves(&mut rig, 3000));
+    rig.done(peer, click(18));
+    let [first, later] = [3000, 3060].map(|ms| {
+        assert!(!moves(&mut rig, ms), "without motion");
+        let drawn = rig.state().scene_at(output, at(ms)).scanout_panels;
+        drawn.last().unwrap().id().clone()
+    });
+    assert_eq!(first, later);
+}
+
+#[test]
 fn a_click_or_a_chord_arrives_whole_or_not_at_all_on_either_seat() {
     for seat in ["existing", "separate"] {
         let mut rig = Rig::new();

@@ -21,5 +21,8 @@ public static class Panel
         Gap = 10,
         BadgeWidth = Badge.Width,
         BadgeHeight = Badge.Height,
+        Cursor = Cursor.Agent,
+        Pointer = Cursor.User,
+        FrameWidth = Cursor.FrameWidth,
     };
 }

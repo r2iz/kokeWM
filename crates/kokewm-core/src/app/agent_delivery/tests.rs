@@ -384,3 +384,45 @@ fn protected_connections_cannot_opt_in_with_an_ordinary_app_id() {
         assert!(state.agent_prepare(1, Scope::Window(id)).is_err());
     }
 }
+
+#[test]
+fn a_motion_refused_mid_drag_keeps_the_place_to_release_at() {
+    use smithay::reexports::wayland_server::protocol::wl_seat::Capability;
+
+    let (mut fixture, mut client, id) = mapped();
+    let scope = Scope::Window(id);
+    bind(&mut fixture, &mut client, scope);
+    let state = fixture.state_mut();
+    state.agent_deliver(1, scope, at(12., 12.)).unwrap();
+    state.agent_deliver(1, scope, button(true)).unwrap();
+    let owner = state.agent_root(id).unwrap().client().unwrap();
+    let seat = (state.agent_seats.live[&1].seat.client_seats(&owner))
+        .pop()
+        .unwrap();
+    seat.capabilities(Capability::Pointer);
+    for _ in 0..2 {
+        fixture.roundtrip(&mut client).unwrap();
+    }
+    assert_eq!(
+        fixture.state_mut().agent_deliver(1, scope, at(20., 20.)),
+        Err("agent devices not bound")
+    );
+    seat.capabilities(Capability::Pointer | Capability::Keyboard);
+    for _ in 0..3 {
+        fixture.roundtrip(&mut client).unwrap();
+    }
+    client.take_seat_events();
+    fixture
+        .state_mut()
+        .agent_deliver(1, scope, button(false))
+        .unwrap();
+    fixture.roundtrip(&mut client).unwrap();
+    assert!(client.take_seat_events().contains(&SeatEvent::Button {
+        button: BTN_LEFT,
+        pressed: false,
+    }));
+    assert_eq!(
+        fixture.state().agent_seats.live[&1].position,
+        Some(Point::new(12., 12.))
+    );
+}

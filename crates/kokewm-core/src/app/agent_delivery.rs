@@ -3,6 +3,7 @@
 //! Existing-seat routes never install a second focus on the physical handles.
 
 mod compound;
+mod cursor;
 mod existing;
 mod target;
 #[cfg(all(test, feature = "testkit"))]
@@ -12,6 +13,7 @@ mod text;
 use std::collections::{BTreeSet, HashMap};
 
 use koke_geom::{GlobalLogical, Point};
+use koke_time::Clock as _;
 use smithay::backend::input::{Axis, AxisSource, ButtonState, InputTime, KeyState};
 use smithay::input::keyboard::{FilterResult, KeyboardHandle, KeyboardSource, Keycode, Keysym};
 use smithay::input::pointer::{AxisFrame, ButtonEvent, MotionEvent, PointerHandle};
@@ -66,14 +68,20 @@ impl State {
     // A mode may keep the next key-up from reaching us. Cancel on entry,
     // even when no further commands arrive on the agent connection.
     pub(super) fn agent_pause_input(&mut self) {
+        let mut pointed = false;
         for route in self.agent_seats.existing.values_mut() {
+            pointed |= route.pointed().is_some();
             route.clear();
         }
         let mut live = std::mem::take(&mut self.agent_seats.live);
         for devices in live.values_mut() {
+            pointed |= devices.pointed().is_some();
             devices.clear(self);
         }
         self.agent_seats.live = live;
+        if pointed {
+            self.redraw_scanout();
+        }
     }
 
     /// Advertise devices before the first event to allow clients time to bind.
@@ -127,6 +135,26 @@ impl State {
     }
 
     pub(crate) fn agent_deliver(&mut self, grant: u64, scope: Scope, action: Action) -> Delivery {
+        let before = self.agent_pointed(grant);
+        let clicks = matches!(action, Action::Click { .. });
+        let result = self.route_agent_action(grant, scope, action);
+        let after = self.agent_pointed(grant);
+        // A refused action can also have ended the pointer's place.
+        let changed = after != before;
+        let let_go = result.is_ok()
+            && (clicks || before.is_some_and(|p| p.held.is_some()))
+            && after.is_some_and(|p| p.held.is_none());
+        let fades = let_go && self.agent_ui.agent_released(grant, self.clock.now());
+        if changed && !let_go {
+            self.agent_ui.agent_went_on(grant);
+        }
+        if changed || fades {
+            self.redraw_scanout();
+        }
+        result
+    }
+
+    fn route_agent_action(&mut self, grant: u64, scope: Scope, action: Action) -> Delivery {
         if self.session_locked() || self.mode_owns_keyboard() || self.mode_owns_pointer() {
             self.agent_pause_input();
             return Err("protected input");
@@ -155,6 +183,9 @@ impl State {
     }
 
     pub(crate) fn agent_release(&mut self, grant: u64) {
+        if self.agent_pointed(grant).is_some() {
+            self.redraw_scanout();
+        }
         if let Some(mut route) = self.agent_seats.existing.remove(&grant) {
             route.clear();
         }
@@ -168,6 +199,20 @@ impl State {
 }
 
 impl Devices {
+    fn pointed(&self) -> Option<cursor::Pointed> {
+        let held = if self.buttons.is_empty() {
+            None
+        } else {
+            Some(self.pointer.grab_start_data()?.focus?.0)
+        };
+        Some(cursor::Pointed {
+            scope: self.scope,
+            position: self.position?,
+            window: self.pointer_window?,
+            held,
+        })
+    }
+
     fn bound_by(&self, client: &Client) -> bool {
         self.pointer.client_pointers(client).next().is_some()
             && self.keyboard.client_keyboards(client).next().is_some()
@@ -223,9 +268,10 @@ impl Devices {
                 if !valid_delta(x, y) {
                     return Err("invalid coordinates");
                 }
-                self.position = Some(Point::new(x, y));
+                let previous = self.position.replace(Point::new(x, y));
                 if let Err(error) = self.focus_pointer(state, true) {
-                    self.position = None;
+                    // A drag still needs a place to be released at.
+                    self.position = previous.filter(|_| !self.buttons.is_empty());
                     return Err(error);
                 }
                 self.pointer.frame(state);

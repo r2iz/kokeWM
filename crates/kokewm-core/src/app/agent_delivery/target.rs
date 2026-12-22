@@ -59,7 +59,7 @@ impl State {
         Some(surface.clone())
     }
 
-    fn agent_at(&self, scope: Scope, position: Position) -> Option<Position> {
+    pub(super) fn agent_at(&self, scope: Scope, position: Position) -> Option<Position> {
         match scope {
             Scope::Desktop => Some(position),
             Scope::Window(id) => {

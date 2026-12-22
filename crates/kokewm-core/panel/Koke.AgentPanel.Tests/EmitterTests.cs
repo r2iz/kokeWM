@@ -20,6 +20,27 @@ public sealed class EmitterTests
         Asleep = new(Ink, Ink, new Tone.Accent()),
     };
 
+    private static readonly CursorInk Dark = new CursorInk.Fixed(new(0.009f, 0.018f, 0.034f));
+
+    private static readonly CursorStroke Line = new(new(3.71, 3.71), new(7.21, 19.71), 10.5, Dark);
+
+    private static readonly CursorDefinition Arrow = new()
+    {
+        Strokes = [Line, Line with { Width = 5.5, Ink = new CursorInk.Accent() }],
+        Badge = new()
+        {
+            At = new(13.5, 14.5),
+            Padding = new(5, 4),
+            CornerRadius = 7.5,
+            Border = 1.5,
+            Dot = 1,
+            Fill = Dark,
+            Edge = new CursorInk.Accent(),
+            Ink = new CursorInk.Fixed(new(1, 1, 1)),
+        },
+        Ring = new([new(11, 4, Dark)], Timed),
+    };
+
     private static Box Around(params UiList<Part> children) => new(children) { Style = new() };
 
     private static Box Card(params UiList<Part> children) => Around(children) with { Card = true };
@@ -38,6 +59,9 @@ public sealed class EmitterTests
         Gap = 12,
         BadgeWidth = 300,
         BadgeHeight = 40,
+        Cursor = Arrow,
+        Pointer = [new(5, new(0.009f, 0.018f, 0.034f)), new(3, new(1, 1, 1))],
+        FrameWidth = 4,
     };
 
     private static string Written(Part prompt) => OneLine(PanelWriter.Write(Define() with { Prompt = prompt }));
@@ -56,7 +80,16 @@ public sealed class EmitterTests
             + "{view: Color(0x64AEFFFF), control: Color(0x08D4B3FF), desktop: Color(0xFFA317FF)},", rust);
         Assert.Contains("caption: TypeStyle {size: 12.5, weight: 400}", rust);
         Assert.Contains("motion: ButtonMotion {enter: Ease {ms: 100, bezier: [0.2, 0.0, 0.0, 1.0]}, leave: ", rust);
-        Assert.EndsWith("max_width: 540.0, min_width: 416.0, gap: 12.0, badge_width: 300.0, badge_height: 40.0};", rust);
+        Assert.EndsWith("max_width: 540.0, min_width: 416.0, gap: 12.0, badge_width: 300.0, badge_height: 40.0, "
+            + "cursor: CursorDefinition {strokes: &["
+            + "CursorStroke {from: [3.71, 3.71], to: [7.21, 19.71], width: 10.5, ink: CursorInk::Fixed([0.009, 0.018, 0.034])}, "
+            + "CursorStroke {from: [3.71, 3.71], to: [7.21, 19.71], width: 5.5, ink: CursorInk::Accent}], "
+            + "badge: CursorBadge {at: [13.5, 14.5], padding: [5.0, 4.0], radius: 7.5, border: 1.5, dot: 1.0, "
+            + "fill: CursorInk::Fixed([0.009, 0.018, 0.034]), edge: CursorInk::Accent, ink: CursorInk::Fixed([1.0, 1.0, 1.0])}, "
+            + "ring: CursorRing {bands: &[RingBand {radius: 11.0, width: 4.0, ink: CursorInk::Fixed([0.009, 0.018, 0.034])}], "
+            + "release: Ease {ms: 100, bezier: [0.2, 0.0, 0.0, 1.0]}}}, "
+            + "pointer: &[PointerDisc {radius: 5.0, color: [0.009, 0.018, 0.034]}, PointerDisc {radius: 3.0, color: [1.0, 1.0, 1.0]}], "
+            + "frame_width: 4.0};", rust);
     }
 
     [Fact]
@@ -219,5 +252,60 @@ public sealed class EmitterTests
         Assert.Throws<PanelRefused>(() => PanelWriter.Write(Define() with { Gap = -1 }));
         Assert.Throws<PanelRefused>(() => PanelWriter.Write(Define() with { Accents = new(new(1), new(0xFF), new(0xFF)) }));
         Assert.Throws<PanelRefused>(() => PanelWriter.Write(Define() with { Types = Define().Types with { Body = new(0, 400) } }));
+    }
+
+    public static TheoryData<string, CursorDefinition> RefusedCursors => new()
+    {
+        { "strokes", Arrow with { Strokes = [] } },
+        { "strokes", Arrow with { Strokes = [.. Enumerable.Repeat(Line, 65)] } },
+        { "place", Arrow with { Strokes = [Line with { From = new(double.NaN, 0) }] } },
+        { "place", Arrow with { Strokes = [Line with { To = new(0, -1) }] } },
+        { "place", Arrow with { Strokes = [Line with { To = new(64.5, 0) }] } },
+        { "length", Arrow with { Strokes = [Line with { To = Line.From }] } },
+        { "size", Arrow with { Strokes = [Line with { Width = 0 }] } },
+        { "size", Arrow with { Strokes = [Line with { Width = double.PositiveInfinity }] } },
+        { "size", Arrow with { Strokes = [Line with { Width = 65 }] } },
+        { "color", Arrow with { Strokes = [Line with { Ink = new CursorInk.Fixed(new(1.1f, 0, 0)) }] } },
+        { "color", Arrow with { Strokes = [Line with { Ink = new CursorInk.Fixed(new(0, float.NaN, 0)) }] } },
+        { "color", Arrow with { Strokes = [Line with { Ink = new CursorInk.Fixed(new(0, 0, -0.1f)) }] } },
+        { "place", Arrow with { Badge = Arrow.Badge with { At = new(0, double.NaN) } } },
+        { "place", Arrow with { Badge = Arrow.Badge with { Padding = new(-1, 4) } } },
+        { "size", Arrow with { Badge = Arrow.Badge with { Dot = 0 } } },
+        { "size", Arrow with { Badge = Arrow.Badge with { Dot = 5 } } },
+        { "size", Arrow with { Badge = Arrow.Badge with { Border = -1 } } },
+        { "corner", Arrow with { Badge = Arrow.Badge with { CornerRadius = 7.6 } } },
+        { "border", Arrow with { Badge = Arrow.Badge with { Border = 7.6 } } },
+        { "bands", Arrow with { Ring = Arrow.Ring with { Bands = [] } } },
+        { "bands", Arrow with { Ring = Arrow.Ring with { Bands = [.. Enumerable.Repeat(new RingBand(11, 4, Dark), 9)] } } },
+        { "size", Arrow with { Ring = Arrow.Ring with { Bands = [new(65, 4, Dark)] } } },
+        { "wider", Arrow with { Ring = Arrow.Ring with { Bands = [new(3, 4, Dark)] } } },
+        { "motion", Arrow with { Ring = Arrow.Ring with { Release = new(TimeSpan.FromMilliseconds(201), Timed.Curve) } } },
+        { "motion", Arrow with { Ring = Arrow.Ring with { Release = new(Timed.Duration, new Curve.Bezier(0.2, 0, 0, 1.1)) } } },
+    };
+
+    [Theory]
+    [MemberData(nameof(RefusedCursors), DisableDiscoveryEnumeration = true)]
+    public void ACursorThatCannotBeDrawnIsRefused(string why, CursorDefinition cursor)
+    {
+        var refused = Assert.Throws<PanelRefused>(() => PanelWriter.Write(Define() with { Cursor = cursor }));
+        Assert.StartsWith("Cursor: ", refused.Message);
+        Assert.Contains(why, refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ThePointerAndTheFrameAreChecked()
+    {
+        PanelDefinition[] refused =
+        [
+            Define() with { Pointer = [] },
+            Define() with { Pointer = [.. Enumerable.Repeat(new PointerDisc(5, new(1, 1, 1)), 9)] },
+            Define() with { Pointer = [new(0, new(1, 1, 1))] },
+            Define() with { Pointer = [new(double.NaN, new(1, 1, 1))] },
+            Define() with { Pointer = [new(5, new(1, 2, 1))] },
+            Define() with { FrameWidth = 0 },
+            Define() with { FrameWidth = 17 },
+            Define() with { FrameWidth = double.NaN },
+        ];
+        Assert.All(refused, panel => Assert.Throws<PanelRefused>(() => PanelWriter.Write(panel)));
     }
 }

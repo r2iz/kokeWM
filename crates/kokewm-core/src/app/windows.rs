@@ -713,11 +713,14 @@ impl State {
         snapshot.scanout_panels = self.agent_panels_at(id, target);
         snapshot.scanout_shapes = self.screenshot_cover(id);
         snapshot.cursor_decoration = self.scene_cursor_decoration_at(id, target);
-        snapshot.captures = self.capture_plan(id, &snapshot);
         // What the scene drew of the windows (`app::drawn_roots`): a mode, the cube or a
         // declared mode draws windows away from where they rest.
         let away =
             snapshot.overview.is_some() || snapshot.cube.is_some() || snapshot.declared.is_some();
+        if !away && !snapshot.scanout_panels.is_empty() {
+            self.add_agent_cursors(id, target, &mut snapshot);
+        }
+        snapshot.captures = self.capture_plan(id, &snapshot);
         self.drawn_roots.built(
             id,
             if away {

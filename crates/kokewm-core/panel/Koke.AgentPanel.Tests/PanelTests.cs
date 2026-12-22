@@ -233,4 +233,28 @@ public sealed class PanelTests
             Assert.All((double[])[curve.X1, curve.Y1, curve.X2, curve.Y2], v => Assert.InRange(v, 0, 1));
         }
     }
+
+    [Fact]
+    public void TheCursorIsADarkThenALightEdgeAroundTheAccent()
+    {
+        CursorInk dark = new CursorInk.Fixed(new(0.009f, 0.018f, 0.034f)), white = new CursorInk.Fixed(new(1, 1, 1)), accent = new CursorInk.Accent();
+        CursorPoint tip = new(3.71, 3.71), wing = new(7.21, 19.71), notch = new(10.01, 10.01), other = new(19.71, 7.21);
+        (CursorPoint, CursorPoint)[] lines = [(tip, wing), (wing, notch), (notch, other), (other, tip), (tip, notch)];
+        (double, CursorInk)[] layers = [(10.5, dark), (8.5, white), (5.5, accent)];
+        Assert.Equal(
+            layers.SelectMany(layer => lines.Select(line => new CursorStroke(line.Item1, line.Item2, layer.Item1, layer.Item2))),
+            Defined.Cursor.Strokes);
+        Assert.Equal(
+            new CursorBadge { At = new(13.5, 13.5), Padding = new(5, 4), CornerRadius = 7.5, Border = 1.5, Dot = 1, Fill = dark, Edge = accent, Ink = white },
+            Defined.Cursor.Badge);
+        Assert.Equal([new RingBand(11, 4, dark), new RingBand(10, 2, accent)], Defined.Cursor.Ring.Bands);
+        Assert.Equal(new UiAnimation.Timed(TimeSpan.FromMilliseconds(120), new Curve.Bezier(0, 0, 1, 1)), Defined.Cursor.Ring.Release);
+    }
+
+    [Fact]
+    public void TheUsersPointerAndTheFrameKeepTheirSizes()
+    {
+        Assert.Equal([new PointerDisc(5, new(0.009f, 0.018f, 0.034f)), new PointerDisc(3, new(1, 1, 1))], Defined.Pointer);
+        Assert.Equal(4, Defined.FrameWidth);
+    }
 }

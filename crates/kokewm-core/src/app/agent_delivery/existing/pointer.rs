@@ -38,6 +38,10 @@ impl Pointer {
         (!self.buttons.is_empty()).then(|| (focus.id, focus.surface.clone()))
     }
 
+    pub(super) fn window(&self) -> Option<WindowId> {
+        self.focus.as_ref().map(|focus| focus.id)
+    }
+
     pub(super) fn clear(&mut self) {
         self.buttons.clear();
         if let Some(focus) = self.focus.take().filter(|f| f.surface.is_alive()) {

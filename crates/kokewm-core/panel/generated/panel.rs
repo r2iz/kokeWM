@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Generated from crates/kokewm-core/panel/Koke.AgentPanel by scripts/agent-panel.sh regen.
 // Do not edit.
-// source-sha256: dc855e363a4f6e4c060af6865b9ea0bfa346d8ab99393698c6179ae65ab22ae7
-// body-sha256: d1739b650ac7240a8daaff5be903875b838ba9819eee212741e6919438f5bc30
+// source-sha256: ebba77e4239c005210070964a3e7bedf60680c1eeabdd8f2ed836e6d5c5671fd
+// body-sha256: 5234ac9ae731aa668c73c25e39fccdba7f04f59404dd2e3ae297181553d77241
 pub(super) const PANEL: PanelDefinition = PanelDefinition {
     accents: Palette { view: Color(0x64AEFFFF), control: Color(0x08D4B3FF), desktop: Color(0xFFA317FF) },
     motion: ButtonMotion {
@@ -2220,4 +2220,95 @@ pub(super) const PANEL: PanelDefinition = PanelDefinition {
     gap: 10.0,
     badge_width: 300.0,
     badge_height: 40.0,
+    cursor: CursorDefinition {
+        strokes: &[
+            CursorStroke {
+                from: [3.71, 3.71],
+                to: [7.21, 19.71],
+                width: 10.5,
+                ink: CursorInk::Fixed([0.009, 0.018, 0.034]),
+            },
+            CursorStroke {
+                from: [7.21, 19.71],
+                to: [10.01, 10.01],
+                width: 10.5,
+                ink: CursorInk::Fixed([0.009, 0.018, 0.034]),
+            },
+            CursorStroke {
+                from: [10.01, 10.01],
+                to: [19.71, 7.21],
+                width: 10.5,
+                ink: CursorInk::Fixed([0.009, 0.018, 0.034]),
+            },
+            CursorStroke {
+                from: [19.71, 7.21],
+                to: [3.71, 3.71],
+                width: 10.5,
+                ink: CursorInk::Fixed([0.009, 0.018, 0.034]),
+            },
+            CursorStroke {
+                from: [3.71, 3.71],
+                to: [10.01, 10.01],
+                width: 10.5,
+                ink: CursorInk::Fixed([0.009, 0.018, 0.034]),
+            },
+            CursorStroke {
+                from: [3.71, 3.71],
+                to: [7.21, 19.71],
+                width: 8.5,
+                ink: CursorInk::Fixed([1.0, 1.0, 1.0]),
+            },
+            CursorStroke {
+                from: [7.21, 19.71],
+                to: [10.01, 10.01],
+                width: 8.5,
+                ink: CursorInk::Fixed([1.0, 1.0, 1.0]),
+            },
+            CursorStroke {
+                from: [10.01, 10.01],
+                to: [19.71, 7.21],
+                width: 8.5,
+                ink: CursorInk::Fixed([1.0, 1.0, 1.0]),
+            },
+            CursorStroke {
+                from: [19.71, 7.21],
+                to: [3.71, 3.71],
+                width: 8.5,
+                ink: CursorInk::Fixed([1.0, 1.0, 1.0]),
+            },
+            CursorStroke {
+                from: [3.71, 3.71],
+                to: [10.01, 10.01],
+                width: 8.5,
+                ink: CursorInk::Fixed([1.0, 1.0, 1.0]),
+            },
+            CursorStroke { from: [3.71, 3.71], to: [7.21, 19.71], width: 5.5, ink: CursorInk::Accent },
+            CursorStroke { from: [7.21, 19.71], to: [10.01, 10.01], width: 5.5, ink: CursorInk::Accent },
+            CursorStroke { from: [10.01, 10.01], to: [19.71, 7.21], width: 5.5, ink: CursorInk::Accent },
+            CursorStroke { from: [19.71, 7.21], to: [3.71, 3.71], width: 5.5, ink: CursorInk::Accent },
+            CursorStroke { from: [3.71, 3.71], to: [10.01, 10.01], width: 5.5, ink: CursorInk::Accent },
+        ],
+        badge: CursorBadge {
+            at: [13.5, 13.5],
+            padding: [5.0, 4.0],
+            radius: 7.5,
+            border: 1.5,
+            dot: 1.0,
+            fill: CursorInk::Fixed([0.009, 0.018, 0.034]),
+            edge: CursorInk::Accent,
+            ink: CursorInk::Fixed([1.0, 1.0, 1.0]),
+        },
+        ring: CursorRing {
+            bands: &[
+                RingBand { radius: 11.0, width: 4.0, ink: CursorInk::Fixed([0.009, 0.018, 0.034]) },
+                RingBand { radius: 10.0, width: 2.0, ink: CursorInk::Accent },
+            ],
+            release: Ease { ms: 120, bezier: [0.0, 0.0, 1.0, 1.0] },
+        },
+    },
+    pointer: &[
+        PointerDisc { radius: 5.0, color: [0.009, 0.018, 0.034] },
+        PointerDisc { radius: 3.0, color: [1.0, 1.0, 1.0] },
+    ],
+    frame_width: 4.0,
 };

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use super::layout::{GOLD, Look, TEAL};
+use super::layout::Look;
 use super::*;
 use crate::app::agent::{Access, Grant};
 use crate::wm::WindowId;
@@ -193,7 +193,7 @@ fn desktop_has_a_gold_frame_and_only_a_global_take_back() {
             .marks
             .borders
             .iter()
-            .any(|(r, c)| *r == view.frame.logical_rect().to_f64() && *c == GOLD)
+            .any(|(r, c)| *r == view.frame.logical_rect().to_f64() && *c)
     );
 }
 
@@ -277,12 +277,36 @@ fn the_visible_window_has_its_own_button_and_teal_frame() {
         |w| (w.parts().0 == 7).then_some(rect),
     );
     let layout = Layout::new(&view).unwrap();
-    assert!(layout.marks.borders.contains(&(rect, TEAL)));
+    assert!(layout.marks.borders.contains(&(rect, false)));
     assert_eq!(layout.cards.len(), 2);
     let button = &layout.cards[1].buttons[0];
     assert_eq!(
         layout.decision(button.rect.origin()),
         Some(Decision::Take(12))
+    );
+}
+
+#[test]
+fn whole_and_clipped_frames_have_the_declared_accents() {
+    use crate::elements::effect::SdfShape;
+
+    let rect = Rect::from_edges(-1000., 500., -600., 720.).unwrap();
+    let marks = layout::Marks {
+        borders: vec![(rect, false), (rect, true)],
+        edges: vec![rect],
+        spots: vec![],
+    };
+    let accents = &template::PANEL.accents;
+    let shapes = marks.shapes(view().frame).unwrap().concat();
+    let colors = shapes.iter().map(|shape| match shape {
+        SdfShape::Border { color, .. } | SdfShape::Fill { color, .. } => {
+            color.components().map(|v| (v * 255.).round() as u8)
+        }
+        other => panic!("{other:?}"),
+    });
+    assert_eq!(
+        colors.collect::<Vec<_>>(),
+        [accents.control, accents.desktop, accents.control].map(|c| c.rgba())
     );
 }
 
