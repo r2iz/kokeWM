@@ -115,12 +115,18 @@ impl State {
         true
     }
 
-    /// wrot's reset: every window (`all`) or the focused one is straight again.
+    /// wrot's reset: every window (`all`) or the focused one is straight again, but for those
+    /// an agent has.
     pub(crate) fn straighten(&mut self, all: bool) {
-        if all {
-            self.fx.straighten_all();
-        } else if let Some(id) = self.windows.focus() {
-            self.fx.straighten(id);
+        let ids = if all {
+            self.fx.turned()
+        } else {
+            self.windows.focus().into_iter().collect()
+        };
+        for id in ids {
+            if !self.agent_blocked(id) {
+                self.fx.straighten(id);
+            }
         }
         self.straighten_resize();
         self.refresh_pointer();
@@ -193,6 +199,8 @@ mod tests {
 mod l2_tests {
     use std::f64::consts::{FRAC_PI_2, PI};
 
+    use crate::app::State;
+    use crate::app::agent::{Action, Decision, Scope};
     use crate::app::policy::bridge::Effect;
     use crate::config::ModContext;
     use crate::fx::Tilt;
@@ -370,6 +378,82 @@ mod l2_tests {
         assert_eq!(buttons(&front), 2);
         assert_eq!(front.pointer_focus(), None);
         assert_eq!(back.pointer_position().unwrap().1, (20.0, 50.0));
+    }
+
+    /// 200 x 100 at (100, 100), a quarter turned, with an agent's seat for its input.
+    fn turned_for_an_agent(scope: impl Fn(WindowId) -> Scope) -> (Fixture, TestClient, Scope) {
+        let mut fixture = Fixture::new().unwrap();
+        let state = fixture.state();
+        (state.display).disable_global::<State>(state.seat.seat.global().unwrap());
+        let mut client = fixture.connect().unwrap();
+        let id = window_at_100(&mut fixture, &mut client);
+        fixture.state_mut().fx_mut().set_rotation(id, FRAC_PI_2);
+        let scope = scope(id);
+        fixture.state_mut().agent_prepare(1, scope).unwrap();
+        for _ in 0..3 {
+            fixture.roundtrip(&mut client).unwrap();
+        }
+        (fixture, client, scope)
+    }
+
+    #[test]
+    fn an_agents_desktop_point_lands_where_a_turned_window_shows_it() {
+        let (mut fixture, mut client, scope) = turned_for_an_agent(|_| Scope::Desktop);
+        let mut act = |action| {
+            let done = fixture.state_mut().agent_deliver(1, scope, action);
+            fixture.roundtrip(&mut client).unwrap();
+            done.map(|_| client.pointer_position().unwrap().1)
+        };
+        let pressed = |pressed| Action::Button {
+            button: BTN_LEFT,
+            pressed,
+        };
+        assert_eq!(act(Action::Move { x: 200., y: 210. }), Ok((160., 50.)));
+        act(pressed(true)).unwrap();
+        let held = act(Action::Move {
+            x: 215.5,
+            y: 205.25,
+        });
+        assert_eq!(held, Ok((155.25, 34.5)));
+        act(pressed(false)).unwrap();
+        // Inside the window at rest, outside of it as it is drawn.
+        assert!(act(Action::Move { x: 120., y: 150. }).is_err());
+    }
+
+    #[test]
+    fn an_agents_window_point_is_the_windows_own_whatever_its_turn() {
+        let (mut fixture, mut client, scope) = turned_for_an_agent(Scope::Window);
+        for (x, y) in [(160., 50.), (10., 10.), (190., 90.)] {
+            let action = Action::Move { x, y };
+            (fixture.state_mut().agent_deliver(1, scope, action)).unwrap();
+            fixture.roundtrip(&mut client).unwrap();
+            assert_eq!(client.pointer_position().unwrap().1, (x, y));
+        }
+    }
+
+    #[test]
+    fn a_reset_leaves_a_delegated_window_turned() {
+        let mut fixture = Fixture::new().unwrap();
+        let mut client = fixture.connect().unwrap();
+        let lent = window_at_100(&mut fixture, &mut client);
+        let own = window_at_100(&mut fixture, &mut client);
+        let state = fixture.state_mut();
+        for id in [lent, own] {
+            state.fx_mut().set_rotation(id, FRAC_PI_2);
+        }
+        let output = fixture.output_id();
+        let state = fixture.state_mut();
+        let peer = state.agent_connect(80).unwrap();
+        state.agent_propose(peer, Scope::Window(lent)).unwrap();
+        assert!(!state.agent_panels(output).is_empty());
+        let frame = crate::output::FrameId(1);
+        state.agent_submitted(output, frame);
+        state.agent_shown(output, frame);
+        state.agent_decide(state.agent_revision(), Decision::Allow);
+        assert!(state.agent_blocked(lent));
+        state.straighten(true);
+        assert_eq!(state.fx_mut().rotation(own), 0.);
+        assert_eq!(state.fx_mut().rotation(lent), FRAC_PI_2);
     }
 
     #[test]

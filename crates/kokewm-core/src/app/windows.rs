@@ -1110,6 +1110,30 @@ impl State {
         ))
     }
 
+    /// As [`Self::surface_under`], with the window as it rests: `at` is a point of its own
+    /// plane, whatever turn it is shown with.
+    pub(super) fn surface_at_rest(
+        &self,
+        id: WindowId,
+        at: Point<f64, GlobalLogical>,
+    ) -> Option<(WlSurface, Point<f64, GlobalLogical>)> {
+        let record = self.windows.get(id)?;
+        let geometry = self.geometry_corner(&record.window, self.windows.shown_at(id)?);
+        let tree = surface_tree_origin(&record.window, geometry);
+        let types = if self.client_cutout_at_rest(id, &record.window, at) {
+            WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE
+        } else {
+            WindowSurfaceType::ALL
+        };
+        let (surface, offset) =
+            (record.window).surface_under((at.x() - tree.x(), at.y() - tree.y()), types)?;
+        let offset = global_point_from_smithay(offset).to_f64();
+        Some((
+            surface,
+            Point::new(tree.x() + offset.x(), tree.y() + offset.y()),
+        ))
+    }
+
     /// Where `surface`'s (0, 0) is on the desktop, if it is the toplevel surface or a popup
     /// surface of a shown window, or a layer surface or one of its popups' surface.
     pub(super) fn surface_origin(&self, surface: &WlSurface) -> Option<Point<f64, GlobalLogical>> {

@@ -16,6 +16,7 @@ fn displaces(v: &VisualState, at: Location) -> bool {
     // Meshes and rotation can extend beyond both rectangles.
     v.mesh.is_some()
         || v.rotation != 0.
+        || !v.tilt.is_flat()
         || ((v.rest != v.drawn || v.squeeze.is_some())
             && (v.rest.contains_point(at) || v.drawn.contains_point(at)))
 }
@@ -27,6 +28,9 @@ fn a_rotated_corner_reaches_outside_the_windows_resting_rectangle() {
     let at = Location::new(110., 50.);
     assert!(!displaces(&visual, at));
     visual.rotation = std::f64::consts::FRAC_PI_4;
+    assert!(displaces(&visual, at));
+    visual.rotation = 0.;
+    visual.tilt = visual.tilt.rotated(0.5, 0.);
     assert!(displaces(&visual, at));
 }
 
