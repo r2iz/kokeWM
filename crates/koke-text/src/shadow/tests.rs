@@ -51,13 +51,13 @@ fn shadow(wire: u32, radius: f32, spread: f32) -> RasterSpec {
     }
 }
 
+/// Each pixel's alpha: a mask's only byte, the last of the glyphs' four.
 fn alpha(raster: &TextRaster) -> Vec<u8> {
+    let pixel = raster.row_bytes() / raster.size_px().0 as usize;
     raster
         .pixels()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|p| p[3])
+        .chunks_exact(pixel)
+        .map(|p| p[pixel - 1])
         .collect()
 }
 
@@ -137,8 +137,8 @@ fn a_dot_s_spread_is_a_disc_of_its_area() {
     }
 }
 
-/// m8-plan 3.1: no spread and no radius is the coverage's alpha as the glyphs' raster has it
-/// (white premultiplied), in the room of one px.
+/// m8-plan 3.1: no spread and no radius is the coverage's alpha as the glyphs' raster has it,
+/// in the room of one px, one byte a pixel.
 #[test]
 fn spread_and_radius_zero_are_the_coverage_s_alpha() {
     let mut t = typesetter();
@@ -176,14 +176,9 @@ fn spread_and_radius_zero_are_the_coverage_s_alpha() {
                     assert_eq!(m, want, "{wire} +{subpixel_x}/4 at {x},{y}");
                 }
             }
-            assert!(
-                mask.pixels()
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .all(|p| p == &[p[3]; 4]),
-                "white, premultiplied"
-            );
+            assert_eq!(mask.row_bytes(), w as usize + 2);
+            assert_eq!(mask.bytes(), mask.row_bytes() * (h as usize + 2));
+            assert_eq!(text.row_bytes(), w as usize * 4);
         }
     }
 }
@@ -340,7 +335,7 @@ fn the_room_and_the_size_follow_the_radius_the_spread_and_the_scale() {
     let (w, h) = text.size_px();
     assert_eq!(mask.pad_px(), 16);
     assert_eq!(mask.size_px(), (w + 32, h + 32));
-    assert_eq!(mask.bytes(), ((w + 32) * (h + 32) * 4) as usize);
+    assert_eq!(mask.bytes(), ((w + 32) * (h + 32)) as usize);
     assert_eq!(mask.baseline_px(), text.baseline_px() + 16);
     assert_eq!(text.pad_px(), 0);
     assert_eq!(ShadowSpec::new(8.005, 2.0), ShadowSpec::new(8.0, 2.0));

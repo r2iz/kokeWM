@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A shape rasterized at a scale: premultiplied RGBA8 of the run's box (ADR-031 decision 3:
-//! `TextRaster { size_px, premultiplied RGBA8, baseline }`) or of a shadow's mask of it
-//! ([`crate::ShadowSpec`]), and its rows in bands for an upload of bounded bytes (m6-plan
-//! 4.11; M6 P0 8.3).
+//! `TextRaster { size_px, premultiplied RGBA8, baseline }`) or a shadow's mask of it, one
+//! byte a pixel ([`crate::ShadowSpec`]), and its rows in bands for an upload of bounded bytes
+//! (m6-plan 4.11; M6 P0 8.3).
 
 use cosmic_text::{Buffer, FontSystem, SwashContent, SwashImage};
 use koke_geom::Scale120;
@@ -14,8 +14,12 @@ use crate::shape::{ShapeId, ShapeMetrics};
 
 /// The largest side of one raster in physical px (m6-plan 4.11).
 pub const MAX_RASTER_SIDE: u32 = 8192;
-/// The most pixels of one raster (4 M: 16 MiB; m6-plan 4.11).
+/// The most pixels of one raster (4 M: 16 MiB, or 4 MiB of a shadow's mask; m6-plan 4.11).
 pub const MAX_RASTER_PIXELS: u32 = 4 << 20;
+/// The bytes of a pixel of the glyphs' raster: premultiplied RGBA8.
+const GLYPH_PIXEL_BYTES: usize = 4;
+/// The bytes of a pixel of a shadow's mask: its alpha.
+const MASK_PIXEL_BYTES: usize = 1;
 
 /// How a shape is rasterized: the scale, the paint, and the box's offset right of the
 /// physical pixel grid.
@@ -39,10 +43,21 @@ pub enum RasterPaint {
     /// and takes the alpha only.
     Color([u8; 4]),
     /// A shadow's mask of the glyphs (m8-plan 3.1): their coverage (a color glyph's alpha),
-    /// cut at the box as the glyphs are, grown by the spread and blurred, white and
-    /// premultiplied, [`TextRaster::pad_px`] around the box. The shadow's color, offsets and
-    /// blend are the drawer's: no key holds them, so that one mask serves them all.
+    /// cut at the box as the glyphs are, grown by the spread and blurred,
+    /// [`TextRaster::pad_px`] around the box. Each pixel is one byte, the alpha of a white
+    /// premultiplied pixel. The shadow's color, offsets and blend are the drawer's: no key
+    /// holds them, so that one mask serves them all.
     Shadow(ShadowSpec),
+}
+
+impl RasterPaint {
+    /// The bytes of a pixel of its raster.
+    fn pixel_bytes(self) -> usize {
+        match self {
+            RasterPaint::Color(_) => GLYPH_PIXEL_BYTES,
+            RasterPaint::Shadow(_) => MASK_PIXEL_BYTES,
+        }
+    }
 }
 
 /// Why [`Typesetter::raster`](crate::Typesetter::raster) made no raster.
@@ -73,13 +88,15 @@ pub struct RasterKey {
     pub spec: RasterSpec,
 }
 
-/// A run's box at a scale: premultiplied RGBA8, row-major, `width × 4` bytes a row, the
-/// top-left at the box's top-left (plus the spec's subpixel offset) less [`Self::pad_px`] on
-/// each side. Ink outside the box is cut.
+/// A run's box at a scale: premultiplied RGBA8, or a shadow's mask of one byte a pixel
+/// ([`RasterPaint`]), row-major, [`Self::row_bytes`] a row, the top-left at the box's top-left
+/// (plus the spec's subpixel offset) less [`Self::pad_px`] on each side. Ink outside the box
+/// is cut.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextRaster {
     width: u32,
     height: u32,
+    pixel_bytes: usize,
     baseline_px: u32,
     pad: u32,
     pixels: Vec<u8>,
@@ -119,6 +136,11 @@ impl TextRaster {
         &self.pixels
     }
 
+    /// The bytes of one row.
+    pub fn row_bytes(&self) -> usize {
+        self.width as usize * self.pixel_bytes
+    }
+
     /// The pixels' bytes.
     pub fn bytes(&self) -> usize {
         self.pixels.len()
@@ -127,7 +149,7 @@ impl TextRaster {
     /// The rows in bands of at most `max_bytes` (at least one row a band), top to bottom:
     /// an upload in chunks that span loops.
     pub fn row_bands(&self, max_bytes: usize) -> impl Iterator<Item = RowBand<'_>> {
-        let row = self.width as usize * 4;
+        let row = self.row_bytes();
         let rows = (max_bytes / row).max(1);
         self.pixels
             .chunks(rows * row)
@@ -177,7 +199,7 @@ pub(crate) fn reserved_bytes(metrics: &ShapeMetrics, spec: RasterSpec) -> usize 
             crate::shadow::mask_size(boxed, shadow.pad_px(spec.scale)).unwrap_or_default()
         }
     };
-    width as usize * height as usize * 4
+    width as usize * height as usize * spec.paint.pixel_bytes()
 }
 
 /// Whether a raster of `(width, height)` physical px is within one raster's bounds.
@@ -202,8 +224,8 @@ pub(crate) fn baseline_px(metrics: &ShapeMetrics, scale: Scale120) -> u32 {
     (f64::from(metrics.baseline) * scale.as_f64()).round() as u32
 }
 
-/// Rasterizes `buffer` (one line, laid out as `metrics` says) into a raster of `size` in
-/// `color`.
+/// Rasterizes the glyphs of `buffer` (one line, laid out as `metrics` says) into a raster of
+/// `size` in `color`.
 pub(crate) fn rasterize(
     fonts: &mut FontSystem,
     images: &mut GlyphImages,
@@ -216,9 +238,10 @@ pub(crate) fn rasterize(
     let mut raster = TextRaster {
         width,
         height,
+        pixel_bytes: GLYPH_PIXEL_BYTES,
         baseline_px: baseline_px(metrics, spec.scale),
         pad: 0,
-        pixels: vec![0u8; width as usize * height as usize * 4],
+        pixels: vec![0u8; width as usize * height as usize * GLYPH_PIXEL_BYTES],
     };
     draw_glyphs(fonts, images, buffer, metrics, spec, color, &mut raster);
     raster
@@ -300,24 +323,21 @@ impl Canvas for TextRaster {
 }
 
 impl TextRaster {
-    /// A raster of white premultiplied `alpha` (row-major, `width × height`), `pad` px around
-    /// a run's box whose baseline is `baseline_px` below the raster's top: a shadow's mask.
+    /// A shadow's mask: `alpha` (row-major, `width × height`), `pad` px around a run's box
+    /// whose baseline is `baseline_px` below the raster's top.
     pub(crate) fn of_alpha(
         (width, height): (u32, u32),
         baseline_px: u32,
         pad: u32,
         alpha: &[u8],
     ) -> Self {
-        let mut pixels = vec![0u8; alpha.len() * 4];
-        for (pixel, &a) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(alpha) {
-            *pixel = [a; 4];
-        }
         Self {
             width,
             height,
+            pixel_bytes: MASK_PIXEL_BYTES,
             baseline_px,
             pad,
-            pixels,
+            pixels: alpha.to_vec(),
         }
     }
 }

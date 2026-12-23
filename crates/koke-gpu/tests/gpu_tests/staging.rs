@@ -5,12 +5,12 @@
 
 use koke_gpu::testing::GpuTestEnv;
 use koke_gpu::{
-    ContractError, GpuDevice, Image, ImageFormat, Input, Load, PxRect, QuiesceOutcome, StagingRow,
-    SubmitError, Target, census_keys,
+    ContractError, Filter, GpuDevice, Image, ImageFormat, Input, Load, PxRect, QuiesceOutcome,
+    StagingRow, SubmitError, Target, census_keys,
 };
 use koke_resource::census::Census;
 
-use super::support::{Heavy, Pipelines, full, image_desc, wait};
+use super::support::{Heavy, Pipelines, full, image_desc, quad, wait};
 use super::{contract, generation_options, usage};
 
 fn rect(x: i32, y: i32, width: u32, height: u32) -> PxRect {
@@ -95,6 +95,63 @@ fn rows_filled_in_staging_memory_reach_the_image() {
         "the image holds what the rows were filled with"
     );
     drop((readback, image));
+    env.finish();
+}
+
+/// An `R8Unorm` image holds one byte a pixel, at any width, and draws sample each as white
+/// premultiplied by it.
+#[test]
+fn a_coverage_is_sampled_as_white_premultiplied_by_it() {
+    let env = GpuTestEnv::new("a_coverage_is_sampled_as_white_premultiplied_by_it");
+    let device = env.device();
+    let size = (13, 5);
+    let coverage = device
+        .create_image(&image_desc(
+            size,
+            ImageFormat::R8Unorm,
+            usage(true, false, true, true),
+        ))
+        .expect("a coverage");
+    let target = device
+        .create_image(&image_desc(
+            size,
+            ImageFormat::Rgba8Unorm,
+            usage(false, true, false, true),
+        ))
+        .expect("a target");
+    let pipelines = Pipelines::new(device, ImageFormat::Rgba8Unorm);
+    let bytes: Vec<u8> = (0..size.0 * size.1).map(|i| (i * 37) as u8).collect();
+    let mut s = device.begin_submission().expect("a slot");
+    s.upload(&coverage, &[full(size)], &bytes, size.0)
+        .expect("an upload");
+    {
+        let mut pass = s
+            .render(
+                Target::Image(&target),
+                Load::Clear([0.0; 4]),
+                full(size),
+                &[Input::Image(&coverage)],
+            )
+            .expect("a pass");
+        pass.draw(
+            &pipelines.texture,
+            &quad(full(size), size, [0.0, 0.0, 1.0, 1.0], [1.0; 4]),
+            Some((0, Filter::Nearest)),
+        )
+        .expect("the draw");
+    }
+    let held = s
+        .copy_to_host(Input::Image(&coverage), full(size))
+        .expect("a copy");
+    let drawn = s
+        .copy_to_host(Input::Image(&target), full(size))
+        .expect("a copy");
+    wait(&s.submit().expect("submit"));
+    assert_eq!(held.stride(), size.0);
+    assert_eq!(held.bytes().expect("complete"), bytes);
+    let expected: Vec<u8> = bytes.iter().flat_map(|&b| [b; 4]).collect();
+    assert_eq!(drawn.bytes().expect("complete"), expected);
+    drop((held, drawn, coverage, target, pipelines));
     env.finish();
 }
 

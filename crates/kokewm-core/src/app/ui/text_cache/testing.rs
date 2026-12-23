@@ -55,6 +55,26 @@ impl FakeGeneration {
     pub(crate) fn take_uploads(&self) -> Vec<usize> {
         std::mem::take(&mut self.uploads.borrow_mut())
     }
+
+    fn take(
+        &self,
+        width: u32,
+        height: u32,
+        bytes: &[u8],
+        counted: Tracked,
+    ) -> Result<FakeTexture, &'static str> {
+        if self.fail.get() {
+            return Err("the device is lost");
+        }
+        self.uploads.borrow_mut().push(bytes.len());
+        let alive = Rc::new(counted);
+        self.made.borrow_mut().push(Rc::downgrade(&alive));
+        Ok(FakeTexture {
+            owner: Rc::downgrade(&self.identity),
+            size: (width, height),
+            _alive: alive,
+        })
+    }
 }
 
 impl UiTextureStore for FakeGeneration {
@@ -68,18 +88,19 @@ impl UiTextureStore for FakeGeneration {
         pixels: &[u8],
         counted: Tracked,
     ) -> Result<FakeTexture, Self::Error> {
-        if self.fail.get() {
-            return Err("the device is lost");
-        }
         assert_eq!(pixels.len(), width as usize * height as usize * 4);
-        self.uploads.borrow_mut().push(pixels.len());
-        let alive = Rc::new(counted);
-        self.made.borrow_mut().push(Rc::downgrade(&alive));
-        Ok(FakeTexture {
-            owner: Rc::downgrade(&self.identity),
-            size: (width, height),
-            _alive: alive,
-        })
+        self.take(width, height, pixels, counted)
+    }
+
+    fn upload_mask(
+        &mut self,
+        width: u32,
+        height: u32,
+        coverage: &[u8],
+        counted: Tracked,
+    ) -> Result<FakeTexture, Self::Error> {
+        assert_eq!(coverage.len(), width as usize * height as usize);
+        self.take(width, height, coverage, counted)
     }
 
     fn holds(&self, texture: &FakeTexture) -> bool {

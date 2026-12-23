@@ -391,23 +391,30 @@ fn a_huge_run_is_cut_to_the_raster_bounds() {
 fn row_bands_cover_the_raster_within_the_bytes() {
     let mut t = typesetter();
     let shape = t.shape("kokeWM", &title(), 200.0);
-    let r = t.raster(shape.id, spec(240)).expect("cached");
-    let (w, h) = r.size_px();
-    let row = (w * 4) as usize;
-    for max in [1, row, row * 3 + 1, r.bytes(), usize::MAX] {
-        let bands: Vec<_> = r.row_bands(max).collect();
-        let mut y = 0;
-        let mut joined = Vec::new();
-        for band in &bands {
-            assert_eq!(band.y, y);
-            assert!(band.rows >= 1);
-            assert!(band.pixels.len() <= max.max(row));
-            assert_eq!(band.pixels.len(), band.rows as usize * row);
-            joined.extend_from_slice(band.pixels);
-            y += band.rows;
+    let shadow = RasterSpec {
+        paint: RasterPaint::Shadow(koke_text::ShadowSpec::new(4.0, 1.0)),
+        ..spec(240)
+    };
+    for (spec, pixel) in [(spec(240), 4), (shadow, 1)] {
+        let r = t.raster(shape.id, spec).expect("cached");
+        let (w, h) = r.size_px();
+        let row = w as usize * pixel;
+        assert_eq!(r.row_bytes(), row);
+        for max in [1, row, row * 3 + 1, r.bytes(), usize::MAX] {
+            let bands: Vec<_> = r.row_bands(max).collect();
+            let mut y = 0;
+            let mut joined = Vec::new();
+            for band in &bands {
+                assert_eq!(band.y, y);
+                assert!(band.rows >= 1);
+                assert!(band.pixels.len() <= max.max(row));
+                assert_eq!(band.pixels.len(), band.rows as usize * row);
+                joined.extend_from_slice(band.pixels);
+                y += band.rows;
+            }
+            assert_eq!(y, h, "{max}");
+            assert_eq!(joined, r.pixels(), "{max}");
         }
-        assert_eq!(y, h, "{max}");
-        assert_eq!(joined, r.pixels(), "{max}");
     }
 }
 
@@ -551,7 +558,7 @@ fn the_raster_cache_counts_the_shadows_masks_apart() {
     let mask = t.raster(shape.id, shadow.spec).expect("a mask");
     let (glyph_bytes, mask_bytes) = (glyphs.bytes(), mask.bytes());
     let mut cache = RasterCache::new(RasterCacheLimits {
-        lru_bytes: mask_bytes,
+        lru_bytes: glyph_bytes.max(mask_bytes),
         in_use_bytes: 64 << 20,
     });
     cache.insert(kg, glyphs);

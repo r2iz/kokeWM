@@ -8,7 +8,7 @@
 //! | room | [`ShadowSpec::pad_px`] on each side of the box; a mask past one raster's bounds is not made ([`RasterError::PastBounds`]) |
 //! | spread | each pixel `max(coverage, clamp(spread × s + 0.5 − d, 0, 1))`, `d` the exact Euclidean distance to the nearest pixel of at least half coverage, found only where it can change a pixel (Meijster's first phase as two integer scans of the rows; the second the lower envelope of the parabolas of the columns within reach alone, a row with none skipped; J-8462) |
 //! | blur | σ = radius × s / 3 (the box shadow's reading of a radius): three box blurs for σ ≥ [`SMALL_SIGMA`] physical px, a sampled Gaussian of `ceil(3σ)` taps a side in 16-bit weights below it (J-8464); radius 0: none, a hard edge |
-//! | mask | white premultiplied RGBA8 of the result ([`TextRaster::pad_px`]: the room) |
+//! | mask | the result, one byte a pixel: the alpha of white premultiplied pixels ([`TextRaster::pad_px`]: the room) |
 //! | work area | [`ShadowWork`]: the mask's planes (4 bytes a pixel) and a row's lines, reused from mask to mask, kept between masks up to [`KEEP_BYTES`] (J-8466), let go of whole when the worker idles ([`crate::WorkerLimits::shadow_work_idle`]) |
 
 use koke_geom::Scale120;

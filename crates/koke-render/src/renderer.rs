@@ -615,7 +615,9 @@ impl Renderer {
         stride: u32,
         bytes: &[u8],
     ) -> Result<Texture, RenderError> {
-        self.upload_texture(f, size, stride, bytes, MemoryCategory::ShmTexture)
+        let category = MemoryCategory::ShmTexture;
+        let image = self.upload_image(f.image_format(), f.is_opaque(), size, category)?;
+        self.upload_texture(Texture::uploaded(image, f, size), stride, bytes)
     }
 
     /// Creates a texture from the compositor's own pixels (a cursor or an overlay; census
@@ -627,7 +629,25 @@ impl Renderer {
         stride: u32,
         bytes: &[u8],
     ) -> Result<Texture, RenderError> {
-        self.upload_texture(f, size, stride, bytes, MemoryCategory::CompositorTexture)
+        let category = MemoryCategory::CompositorTexture;
+        let image = self.upload_image(f.image_format(), f.is_opaque(), size, category)?;
+        self.upload_texture(Texture::uploaded(image, f, size), stride, bytes)
+    }
+
+    /// Creates a texture from a coverage of the compositor's own (a text shadow's mask), one
+    /// byte a pixel, `stride` bytes a row: draws sample each as white premultiplied by it.
+    /// Otherwise like [`Renderer::compositor_texture`], of a quarter of its memory.
+    pub fn compositor_mask(
+        &mut self,
+        size: Size<i32, Buffer>,
+        stride: u32,
+        coverage: &[u8],
+    ) -> Result<Texture, RenderError> {
+        let category = MemoryCategory::CompositorTexture;
+        let image = self.upload_image(ImageFormat::R8Unorm, false, size, category)?;
+        // The format of the pixels that draws sample.
+        let texture = Texture::uploaded(image, ShmFormat::Abgr8888, size);
+        self.upload_texture(texture, stride, coverage)
     }
 
     /// Creates a texture of a client (census category ShmTexture) whose pixels `fill` copies
@@ -640,8 +660,9 @@ impl Renderer {
         size: Size<i32, Buffer>,
         fill: impl FnOnce(&mut UploadStaging) -> Result<(), E>,
     ) -> Result<Texture, E> {
+        let category = MemoryCategory::ShmTexture;
         let image = self
-            .upload_image(f, size, MemoryCategory::ShmTexture)
+            .upload_image(f.image_format(), f.is_opaque(), size, category)
             .map_err(|e| E::from(e.into()))?;
         let texture = Texture::uploaded(image, f, size);
         self.uploads.stage_filled(
@@ -653,45 +674,42 @@ impl Renderer {
         Ok(texture)
     }
 
-    /// A sampled texture of `category` whose pixels are staged for the next submission.
+    /// The new `texture` with all of its pixels staged for the next submission.
     fn upload_texture(
         &mut self,
-        f: ShmFormat,
-        size: Size<i32, Buffer>,
+        texture: Texture,
         stride: u32,
         bytes: &[u8],
-        category: MemoryCategory,
     ) -> Result<Texture, RenderError> {
-        let image = self.upload_image(f, size, category)?;
-        let texture = Texture::uploaded(image, f, size);
         self.uploads.stage(
             &self.gpu,
             upload_dst(&texture)?,
-            &[Rect::from_size(size)],
+            &[Rect::from_size(texture.size())],
             stride,
             bytes,
         )?;
         Ok(texture)
     }
 
-    /// An image for a texture of `f` and `size` that uploads fill.
+    /// An image for a texture of `size` that uploads fill; its alpha is ignored if `opaque`.
     fn upload_image(
         &self,
-        f: ShmFormat,
+        format: ImageFormat,
+        opaque: bool,
         size: Size<i32, Buffer>,
         category: MemoryCategory,
     ) -> Result<Image, GpuError> {
         self.gpu.create_image(&ImageDesc {
             width: size.w().unsigned_abs(),
             height: size.h().unsigned_abs(),
-            format: f.image_format(),
+            format,
             usage: ImageUsage {
                 sampled: true,
                 render_target: false,
                 upload_dst: true,
                 copy_src: false,
             },
-            opaque: f.is_opaque(),
+            opaque,
             category,
             mip_levels: 1,
         })

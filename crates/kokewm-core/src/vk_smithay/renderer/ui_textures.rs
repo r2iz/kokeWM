@@ -43,6 +43,29 @@ impl VkRenderer {
         Ok(texture)
     }
 
+    /// As [`Self::upload_ui_texture`], a mask of one byte a pixel (rows tightly packed): it
+    /// draws as white premultiplied by its bytes.
+    pub(crate) fn upload_ui_mask(
+        &mut self,
+        width: u32,
+        height: u32,
+        coverage: &[u8],
+        counted: Tracked,
+    ) -> Result<VkTexture, VkSmithayError> {
+        let size = i32::try_from(width)
+            .ok()
+            .zip(i32::try_from(height).ok())
+            .and_then(|(w, h)| koke_geom::Size::new(w, h).ok())
+            .ok_or(VkSmithayError::InvalidSize)?;
+        if coverage.len() != width as usize * height as usize {
+            return Err(VkSmithayError::InvalidSize);
+        }
+        let texture = self.renderer.compositor_mask(size, width, coverage)?;
+        let texture = self.keep(texture, DrmFourcc::Abgr8888, false);
+        self.textures.count_also(&texture, counted)?;
+        Ok(texture)
+    }
+
     /// Whether `texture` is of this renderer (it draws here); one of an earlier generation,
     /// or of another renderer, is not.
     pub(crate) fn holds_ui_texture(&self, texture: &VkTexture) -> bool {

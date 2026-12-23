@@ -30,7 +30,7 @@ use crate::barrier::Levels;
 use crate::device::{DeviceShared, Garbage};
 use crate::error::{ContractError, GpuError, ImportError};
 use crate::format::{self, FormatTable, Fourcc, Modifier, ModifierInfo, SamplePath};
-use crate::image::create_view;
+use crate::image::{create_view, opaque_alpha};
 use crate::memory::{MemoryCategory, census_keys};
 use crate::submit_plan::ResourceState;
 use layout::PlaneSpan;
@@ -550,8 +550,13 @@ fn import_shaped(
             // Render targets need the identity swizzle
             // (VUID-VkRenderingInfo-colorAttachmentCount-09479); sampled X formats read
             // alpha as one.
-            let opaque_alpha = usage == ForeignUsage::Sampled && FormatTable::is_opaque(d.format);
-            let view = create_view(device, image, shape.format, opaque_alpha, Levels::all(1))
+            let identity = vk::ComponentMapping::default();
+            let components = if usage == ForeignUsage::Sampled && FormatTable::is_opaque(d.format) {
+                opaque_alpha(identity)
+            } else {
+                identity
+            };
+            let view = create_view(device, image, shape.format, components, Levels::all(1))
                 .map_err(|e| shared.allocation_error("vkCreateImageView(dmabuf)", e, category))?;
             partial.views.push(view);
         }

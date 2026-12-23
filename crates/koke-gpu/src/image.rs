@@ -27,16 +27,20 @@ pub enum ImageFormat {
     A2r10g10b10Unorm,
     /// `A2B10G10R10_UNORM_PACK32`, the layout of `ABGR2101010` and `XBGR2101010`.
     A2b10g10r10Unorm,
+    /// `R8_UNORM`: a coverage. Draws sample each pixel as white premultiplied by it (every
+    /// channel reads its one byte).
+    R8Unorm,
 }
 
 impl ImageFormat {
     /// Every format.
-    pub(crate) const ALL: [ImageFormat; 5] = [
+    pub(crate) const ALL: [ImageFormat; 6] = [
         ImageFormat::Rgba16Float,
         ImageFormat::Bgra8Unorm,
         ImageFormat::Rgba8Unorm,
         ImageFormat::A2r10g10b10Unorm,
         ImageFormat::A2b10g10r10Unorm,
+        ImageFormat::R8Unorm,
     ];
 
     /// The bytes of one pixel.
@@ -47,8 +51,28 @@ impl ImageFormat {
             | ImageFormat::Rgba8Unorm
             | ImageFormat::A2r10g10b10Unorm
             | ImageFormat::A2b10g10r10Unorm => 4,
+            ImageFormat::R8Unorm => 1,
         }
     }
+
+    /// What the channels of a sampled view read; alpha one if `opaque`.
+    fn sampled_components(self, opaque: bool) -> vk::ComponentMapping {
+        let color = match self {
+            ImageFormat::R8Unorm => vk::ComponentMapping {
+                r: vk::ComponentSwizzle::R,
+                g: vk::ComponentSwizzle::R,
+                b: vk::ComponentSwizzle::R,
+                a: vk::ComponentSwizzle::R,
+            },
+            _ => vk::ComponentMapping::default(),
+        };
+        if opaque { opaque_alpha(color) } else { color }
+    }
+}
+
+/// `components` with alpha read as one.
+pub(crate) fn opaque_alpha(components: vk::ComponentMapping) -> vk::ComponentMapping {
+    components.a(vk::ComponentSwizzle::ONE)
 }
 
 /// What an image may be used for. Ordered only so that it can key maps (a pool's).
@@ -115,7 +139,7 @@ struct ImageInner {
     image: vk::Image,
     /// Identity view for rendering; null without `render_target`.
     attachment_view: vk::ImageView,
-    /// View for sampling (alpha one if opaque); null without `sampled`.
+    /// View for sampling ([`ImageFormat::sampled_components`]); null without `sampled`.
     sampled_view: vk::ImageView,
     desc: ImageDesc,
     /// A `RefCell` only for [`Image::count_as`], which moves its census entry.
@@ -337,12 +361,13 @@ pub(crate) fn create(shared: &Rc<DeviceShared>, d: &ImageDesc) -> Result<Image, 
         .map_err(|e| shared.allocation_error("vkBindImageMemory", e, d.category))?;
     // Render passes draw to level 0; sampling reads every level.
     let attachment_view = if d.usage.render_target {
-        partial.view(format, false, Levels::all(1))?
+        partial.view(format, vk::ComponentMapping::default(), Levels::all(1))?
     } else {
         vk::ImageView::null()
     };
     let sampled_view = if d.usage.sampled {
-        partial.view(format, d.opaque, Levels::all(d.mip_levels))?
+        let components = d.format.sampled_components(d.opaque);
+        partial.view(format, components, Levels::all(d.mip_levels))?
     } else {
         vk::ImageView::null()
     };
@@ -368,21 +393,15 @@ struct PartialImage<'s> {
 }
 
 impl PartialImage<'_> {
-    /// A 2D color view of `levels`; `opaque_alpha` reads alpha as one.
+    /// A 2D color view of `levels` whose channels read `components`.
     fn view(
         &mut self,
         format: vk::Format,
-        opaque_alpha: bool,
+        components: vk::ComponentMapping,
         levels: Levels,
     ) -> Result<vk::ImageView, GpuError> {
-        let view = create_view(
-            &self.shared.device,
-            self.image,
-            format,
-            opaque_alpha,
-            levels,
-        )
-        .map_err(|e| self.shared.error("vkCreateImageView", e))?;
+        let view = create_view(&self.shared.device, self.image, format, components, levels)
+            .map_err(|e| self.shared.error("vkCreateImageView", e))?;
         self.views.push(view);
         Ok(view)
     }
@@ -409,19 +428,14 @@ impl Drop for PartialImage<'_> {
     }
 }
 
-/// A 2D color view of `levels` of an image; `opaque_alpha` swizzles alpha to one.
+/// A 2D color view of `levels` of an image whose channels read `components`.
 pub(crate) fn create_view(
     device: &ash::Device,
     image: vk::Image,
     format: vk::Format,
-    opaque_alpha: bool,
+    components: vk::ComponentMapping,
     levels: Levels,
 ) -> Result<vk::ImageView, vk::Result> {
-    let components = if opaque_alpha {
-        vk::ComponentMapping::default().a(vk::ComponentSwizzle::ONE)
-    } else {
-        vk::ComponentMapping::default()
-    };
     // SAFETY: the image is bound to memory; the create info lives on this frame.
     unsafe {
         device.create_image_view(
@@ -433,5 +447,29 @@ pub(crate) fn create_view(
                 .subresource_range(levels.vk()),
             None,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ash::vk::ComponentSwizzle as Swizzle;
+
+    use super::ImageFormat;
+
+    /// A coverage is sampled as white premultiplied by it; every other format as it is.
+    #[test]
+    fn a_coverage_reads_its_byte_in_every_channel() {
+        for format in ImageFormat::ALL {
+            let read = if format == ImageFormat::R8Unorm {
+                [Swizzle::R; 4]
+            } else {
+                [Swizzle::IDENTITY; 4]
+            };
+            let c = format.sampled_components(false);
+            assert_eq!([c.r, c.g, c.b, c.a], read, "{format:?}");
+            let c = format.sampled_components(true);
+            assert_eq!([c.r, c.g, c.b], read[..3], "{format:?}, opaque");
+            assert_eq!(c.a, Swizzle::ONE, "{format:?}, opaque");
+        }
     }
 }
