@@ -160,13 +160,25 @@ impl ImportShape {
 
     /// The shape of the import that fills a YCbCr dmabuf the device exported
     /// ([`import_for_fill`]): the sampled shape that can also be copied to (every YCbCr
-    /// modifier of ANV has `TRANSFER_DST`, m5b Y0a). `None` for RGB, which koke-gpu writes
-    /// through a render target import.
+    /// modifier of ANV has `TRANSFER_DST`, m5b Y0a). `None` for RGB, which uses
+    /// [`fill_rgb_of`](Self::fill_rgb_of) when sample-only.
     pub(crate) fn fill_of(f: Fourcc) -> Option<Self> {
         let mut shape = Self::of(f, ForeignUsage::Sampled)?;
         if shape.view_formats.is_empty() {
             return None;
         }
+        shape.usage |= vk::ImageUsageFlags::TRANSFER_DST;
+        Some(shape)
+    }
+
+    /// The shape of the import that fills a sample-only RGB dmabuf the device exported
+    /// ([`import_rgb_for_fill`]): the sampled shape with `TRANSFER_DST`, used when the
+    /// driver does not support `COLOR_ATTACHMENT` for the modifier (e.g. `LINEAR` on NVIDIA).
+    pub(crate) fn fill_rgb_of(f: Fourcc) -> Option<Self> {
+        if !matches!(FormatTable::sample_path(f), Some(SamplePath::Rgb)) {
+            return None;
+        }
+        let mut shape = Self::of(f, ForeignUsage::Sampled)?;
         shape.usage |= vk::ImageUsageFlags::TRANSFER_DST;
         Some(shape)
     }
@@ -420,6 +432,25 @@ pub(crate) fn import_for_fill(
     import_shaped(shared, d, bo, ForeignUsage::Sampled, false, info, shape)
 }
 
+/// Imports a sample-only RGB dmabuf `d`, which the device exported itself, so that the
+/// start-up format check can fill it via `Submission::fill_image`.
+pub(crate) fn import_rgb_for_fill(
+    shared: &Rc<DeviceShared>,
+    d: &DmabufDesc<'_>,
+) -> Result<ForeignImage, ImportError> {
+    let unsupported = || ImportError::UnsupportedModifier {
+        format: d.format,
+        modifier: d.modifier,
+    };
+    d.check_fds()?;
+    let info = supported(&shared.formats, d, ForeignUsage::Sampled)?;
+    check_plane_count(d, &info)?;
+    let bo = plane_bo(d)?;
+    let shape = ImportShape::fill_rgb_of(d.format).ok_or_else(unsupported)?;
+    import_extent(&shared.instance, shared.physical, &shape, d.modifier).ok_or_else(unsupported)?;
+    import_shaped(shared, d, bo, ForeignUsage::Sampled, false, info, shape)
+}
+
 /// [`import`] of `d`, whose planes lie in `bo`, with the modifier `info` of the format table,
 /// as `shape`.
 fn import_shaped(
@@ -477,6 +508,14 @@ fn import_shaped(
         .handle_types(vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT);
     let mut view_formats =
         vk::ImageFormatListCreateInfo::default().view_formats(&shape.view_formats);
+    let modifiers = [d.modifier.0];
+    let mut list =
+        vk::ImageDrmFormatModifierListCreateInfoEXT::default().drm_format_modifiers(&modifiers);
+    // On NVIDIA 620.85.02 explicit modifier layouts corrupt chroma on both
+    // upload and sampling. Ask for exactly one modifier and verify the driver's
+    // layout before binding the external allocation. Never reinterpret padding.
+    let native = d.modifier.is_nvidia_block_linear_uncompressed()
+        && matches!(d.format, Fourcc::NV12 | Fourcc::P010);
     let mut create_info = vk::ImageCreateInfo::default()
         .flags(shape.flags)
         .image_type(vk::ImageType::TYPE_2D)
@@ -493,8 +532,12 @@ fn import_shaped(
         .usage(shape.usage)
         .sharing_mode(vk::SharingMode::EXCLUSIVE)
         .initial_layout(vk::ImageLayout::UNDEFINED)
-        .push_next(&mut external)
-        .push_next(&mut explicit);
+        .push_next(&mut external);
+    create_info = if native {
+        create_info.push_next(&mut list)
+    } else {
+        create_info.push_next(&mut explicit)
+    };
     if !shape.view_formats.is_empty() {
         create_info = create_info.push_next(&mut view_formats);
     }
@@ -511,6 +554,30 @@ fn import_shaped(
         memory: vk::DeviceMemory::null(),
         views: Vec::new(),
     };
+    if native {
+        if layouts.len() != 2 {
+            return Err(ImportError::PlaneLayout);
+        }
+        for (layout, aspect_mask) in layouts.iter().zip([
+            vk::ImageAspectFlags::MEMORY_PLANE_0_EXT,
+            vk::ImageAspectFlags::MEMORY_PLANE_1_EXT,
+        ]) {
+            // SAFETY: the two memory planes of the selected DRM modifier.
+            let actual = unsafe {
+                device.get_image_subresource_layout(
+                    image,
+                    vk::ImageSubresource {
+                        aspect_mask,
+                        mip_level: 0,
+                        array_layer: 0,
+                    },
+                )
+            };
+            if actual.offset != layout.offset || actual.row_pitch != layout.row_pitch {
+                return Err(ImportError::PlaneLayout);
+            }
+        }
+    }
     let (memory, bytes) = import_memory(shared, image, &dmabuf, bo.size, category)?;
     partial.memory = memory;
     // SAFETY: the memory is a new dedicated import for this image and is bound once.

@@ -11,8 +11,8 @@
 use std::time::Duration;
 
 use koke_geom::{Affine2, Framebuffer, Homography, Point, Projective, Rect, Size, Transform};
+use koke_gpu::Fourcc;
 use koke_gpu::testing::{GbmUsage, GpuTestEnv, SecondDevice};
-use koke_gpu::{Fourcc, Modifier};
 use koke_render::ops::{
     CornerRadii, CrossfadeDraw, DrawOp, Filter, MeshDraw, MeshSurface, PlaneDraw, PlanePlace,
     Premultiplied, RoundedRect, Sampling, SdfShape, TextureDraw,
@@ -100,11 +100,11 @@ impl Fixture {
         (w, h): (i32, i32),
         ops: Vec<DrawOp<Texture>>,
     ) -> Image8 {
-        let buffer = env.buffers().allocate(
+        let buffer = env.buffers().allocate_default(
+            env.device(),
             w.unsigned_abs(),
             h.unsigned_abs(),
             Fourcc::ARGB8888,
-            Modifier::LINEAR,
             GbmUsage::Rendering,
         );
         let target = import_target(&self.renderer, &buffer);
@@ -1122,11 +1122,11 @@ fn post_processed_frames_match_the_reference() {
             },
         ),
     ] {
-        let buffer = env.buffers().allocate(
+        let buffer = env.buffers().allocate_default(
+            env.device(),
             w.unsigned_abs(),
             h.unsigned_abs(),
             Fourcc::ARGB8888,
-            Modifier::LINEAR,
             GbmUsage::Rendering,
         );
         let target = import_target(&fx.renderer, &buffer);

@@ -17,7 +17,7 @@ use koke_color::{
 };
 use koke_geom::{Affine2, Framebuffer, Homography, Point, Rect, Size, Transform};
 use koke_gpu::testing::{GbmUsage, GpuTestEnv, SecondDevice, inject_loss_at_submission};
-use koke_gpu::{DeviceEpoch, DeviceOptions, Fourcc, GpuDevice, Modifier, Validation};
+use koke_gpu::{DeviceEpoch, DeviceOptions, Fourcc, GpuDevice, Validation};
 use koke_render::ops::{
     BackdropEffect, BlendMode, BlurFilter, CornerRadii, DrawOp, Filter, Glass, GlassId, Gradient,
     GradientShape, GradientStop, ImageAnchor, ImageFit, ImagePaint, Paint, PlaneDraw, PlanePlace,
@@ -166,11 +166,11 @@ fn draw_both(
     } else {
         Fourcc::ARGB8888
     };
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         W as u32,
         H as u32,
         format,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = import_target(renderer, &buffer);
@@ -594,11 +594,11 @@ fn blends_in_a_layer_match_the_cpu_reference() {
         ops
     }
     renderer.draw_layer(&layer, ops()).expect("queued");
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         W as u32,
         H as u32,
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = import_target(&renderer, &buffer);
@@ -1159,11 +1159,11 @@ fn glass_frame(
     backdrops: &mut Backdrops,
     glass: &Glass,
 ) -> Result<Image8, RenderError> {
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         W as u32,
         H as u32,
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = import_target(renderer, &buffer);
@@ -1321,11 +1321,11 @@ fn kept_glass_frame(
     changed: bool,
     ask: Ask,
 ) -> Option<(Image8, Image8)> {
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         W as u32,
         H as u32,
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = import_target(renderer, &buffer);

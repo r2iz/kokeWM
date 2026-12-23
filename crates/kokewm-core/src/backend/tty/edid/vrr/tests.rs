@@ -467,3 +467,31 @@ fn larger_descriptors_and_maxima_past_255_are_read() {
 
     assert_eq!(vrr_range(&edid), Ok(Some(range(48, 500, DISPLAYID))));
 }
+
+#[test]
+fn hdmi_forum_vrr_limits() {
+    let block = |lo, hi, end| {
+        let mut bytes = vec![0; 128];
+        bytes[..16].copy_from_slice(&[
+            2, 3, end, 0, 0x20, 0x6a, 0xd8, 0x5d, 0xc4, 1, 120, 128, 0, 0, lo, hi,
+        ]);
+        sealed(bytes)
+    };
+    let read = |lo, hi, end| vrr_range(&[base(3, 0, &[], 1), block(lo, hi, end)].concat());
+    assert_eq!(
+        read(48, 144, 16),
+        Ok(Some(VrrRange {
+            min_hz: 48,
+            max_hz: 144,
+            source: VrrRangeSource::HdmiForum
+        }))
+    );
+    assert_eq!(read(48 | 64, 104, 16).unwrap().unwrap().max_hz, 360);
+    assert_eq!(read(48, 144, 15), Ok(None));
+    assert_eq!(read(0, 0, 16), Ok(None));
+    assert!(matches!(read(48, 40, 16), Err(VrrRangeError::Inverted(_))));
+    assert!(matches!(
+        vrr_range(&[edid14(48, 120, 1), block(48, 144, 16)].concat()),
+        Err(VrrRangeError::Conflict { .. })
+    ));
+}

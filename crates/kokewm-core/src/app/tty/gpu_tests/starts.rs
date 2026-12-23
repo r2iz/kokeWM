@@ -46,11 +46,28 @@ fn commit_and_flip(s: &mut Session, client: &mut TestClient, toplevel: ClientTop
 /// estimate is warm, and their stats lines tell it with the client's commit and the planes.
 #[test]
 fn a_warm_head_starts_its_frames_as_planned_and_its_stats_tell_it() {
+    check_warm_head(60_000);
+}
+
+/// Exercise the compositor's scheduler with real GPU work and simulated KMS
+/// events at the two high refresh modes of the HDMI test output.
+#[test]
+fn high_refresh_heads_plan_composited_frames() {
+    for refresh in [119_998, 143_969] {
+        check_warm_head(refresh);
+    }
+}
+
+fn check_warm_head(refresh: u32) {
     let _slot = GpuSlot::acquire();
     let dir = tempfile::tempdir().expect("a directory");
     let stats = dir.path().join("stats.log");
     let stats_arg = stats.to_str().expect("a UTF-8 path").to_owned();
-    let mut s = Session::start(&["--stats", &stats_arg]);
+    let mut s = Session::start_heads(
+        &["--stats", &stats_arg],
+        LIMITS,
+        vec![super::test_head_at(MODE, refresh)],
+    );
     s.first_frame();
     let mut client = s.connect();
     let toplevel = s.map_window(&mut client);

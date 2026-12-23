@@ -59,7 +59,18 @@ fn a_texture_kept_by_a_surface_map_does_not_keep_the_device() {
     let client_bo = buffer(&env, 16, 16, DrmFourcc::Argb8888);
     let client_dmabuf = linear_dmabuf(&client_bo, 16, 16, DrmFourcc::Argb8888);
     let render = koke_render::Renderer::new(&device).expect("koke-render on the device");
-    let mut vk = VkRenderer::new(render, ModifierPolicy::Linear);
+    let policy = if env
+        .device()
+        .formats()
+        .render_modifiers(koke_gpu::Fourcc::XRGB8888)
+        .iter()
+        .any(|m| m.modifier == koke_gpu::Modifier::LINEAR)
+    {
+        ModifierPolicy::Linear
+    } else {
+        ModifierPolicy::Tiled
+    };
+    let mut vk = VkRenderer::new(render, policy);
     let mut output = scene(&mut vk);
 
     let (context, kept) = {

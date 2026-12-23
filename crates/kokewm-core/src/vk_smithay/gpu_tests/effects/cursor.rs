@@ -116,7 +116,10 @@ fn the_cursor_shows_as_m2_drew_it_in_hdr() {
     for (x, what) in [(4.0, "the cursor at (4, 2)"), (20.0, "the cursor moved")] {
         rig.show(&snapshot(&pixels, x), what);
         let shown = rig.on_screen();
-        assert_eq!(shown.format().code, DrmFourcc::Xrgb2101010);
+        assert!(matches!(
+            shown.format().code,
+            DrmFourcc::Xrgb2101010 | DrmFourcc::Argb2101010
+        ));
         let colors = rig.expected_by(color_at((x as i32, 2)));
         let (w, h) = (super::MODE.0 as u32, super::MODE.1 as u32);
         let expected = Image10::from_fn(w, h, koke_gpu::Fourcc::XRGB2101010, |x, y| {

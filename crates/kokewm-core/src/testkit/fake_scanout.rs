@@ -1567,11 +1567,31 @@ impl<A: Allocator<Buffer = Dmabuf>> ScanoutChain for FakeScanout<A> {
             format.fourcc(),
             format.modifiers().to_vec(),
         );
-        let first = swapchain
-            .acquire()
-            .map_err(|e| ScanoutError::Kms(format!("allocating a scanout buffer: {e:?}").into()))?
-            .ok_or(ScanoutError::Exhausted)?
-            .format();
+        let first = match swapchain.acquire() {
+            Ok(Some(buf)) => buf.format(),
+            Ok(None) => return Err(ScanoutError::Exhausted),
+            Err(e) => {
+                let Some(alpha) = ScanoutFormat::alpha_fallback(depth, &self.render_formats) else {
+                    return Err(ScanoutError::Kms(
+                        format!("allocating a scanout buffer: {e:?}").into(),
+                    ));
+                };
+                swapchain = Swapchain::new(
+                    Rc::clone(&self.allocator),
+                    edge(mode.w),
+                    edge(mode.h),
+                    alpha.fourcc(),
+                    alpha.modifiers().to_vec(),
+                );
+                swapchain
+                    .acquire()
+                    .map_err(|e| {
+                        ScanoutError::Kms(format!("allocating a scanout buffer: {e:?}").into())
+                    })?
+                    .ok_or(ScanoutError::Exhausted)?
+                    .format()
+            }
+        };
         if !self.device.is_active() {
             return Err(ScanoutError::Inactive);
         }

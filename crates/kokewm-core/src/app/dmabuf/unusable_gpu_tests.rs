@@ -176,16 +176,30 @@ fn an_nv12_frame_of_odd_webrtc_size_is_a_buffer_not_a_protocol_error() {
     );
     let mut client = gpu.fixture().connect().expect("a client");
     gpu.fixture().roundtrip(&mut client).expect("a roundtrip");
+    let nv12_mod =
+        if gpu
+            .renderer()
+            .borrow()
+            .dmabuf_formats()
+            .contains(&smithay::backend::allocator::Format {
+                code: Fourcc::Nv12,
+                modifier: I915_4_TILED,
+            })
+        {
+            I915_4_TILED
+        } else {
+            Modifier::Linear
+        };
     let export = export_planes(
         gpu.renderer().borrow().gpu(),
         Fourcc::Nv12,
-        I915_4_TILED,
+        nv12_mod,
         2,
         (854, 480),
     );
     let buffer = client
         .create_dmabuf_with(
-            spec(&export, (853, 480), Fourcc::Nv12, I915_4_TILED, &[]),
+            spec(&export, (853, 480), Fourcc::Nv12, nv12_mod, &[]),
             DmabufCreate::Immediate,
         )
         .expect("a client dmabuf");

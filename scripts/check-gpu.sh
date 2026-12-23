@@ -66,7 +66,7 @@ if [[ -e $lock_dir/no-gpu ]]; then
 fi
 mkdir -p "$lock_dir" target/tmp
 common=(env -u WAYLAND_DISPLAY -u DISPLAY -u WAYLAND_SOCKET
-  VK_LOADER_LAYERS_DISABLE='~implicit~' VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.json
+  VK_LOADER_LAYERS_DISABLE='~implicit~'
   TMPDIR="$PWD/target/tmp" KOKEWM_LOCK_DIR="$lock_dir")
 
 packages=()

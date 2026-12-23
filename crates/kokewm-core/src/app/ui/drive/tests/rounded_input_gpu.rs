@@ -182,6 +182,9 @@ fn a_corner_that_rounds_under_a_still_pointer_takes_it_once_after_the_frame_that
             "step {step}: a frame only prepared changes nothing"
         );
         assert!(gpu.present_at(target), "step {step}: a frame");
+        // The fake host has consumed this frame. The next animation step
+        // must not depend on the number of slots in the host swapchain.
+        gpu.release_host_buffers();
         gpu.fixture().roundtrip(&mut client).expect("a roundtrip");
         let leaves = client
             .seat_events()

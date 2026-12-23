@@ -126,10 +126,13 @@ session_bus() {
 # cmd. kokewm writes its pid to kokewm.pid. It runs in the foreground: a Ctrl+C reaches it.
 command_of() {
   local dir=$1
+  local vk_driver=${VK_DRIVER_FILES:-}
+  [[ -n $vk_driver ]] || vk_driver=$("$subject" --vulkan-driver 2>/dev/null | sed -n '2p' || true)
   run_env=(-u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u DISPLAY RUST_BACKTRACE=1 NO_COLOR=1
     DBUS_SESSION_BUS_ADDRESS="$bus"
-    VK_LOADER_LAYERS_DISABLE='~implicit~' VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.json
+    VK_LOADER_LAYERS_DISABLE='~implicit~'
     KOKEWM_LOG="$LOG_FILTER")
+  [[ -z $vk_driver ]] || run_env+=(VK_DRIVER_FILES="$vk_driver")
   cmd=(env "${run_env[@]}"
     sh -c "$WRITE_PID_AND_EXEC" "$dir/kokewm.pid"
     "$subject" --backend tty --config-dir "$config_dir" --state-dir "$(state_dir_of)"

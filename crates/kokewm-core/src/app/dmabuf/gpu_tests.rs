@@ -59,13 +59,16 @@ fn client_dmabuf(
     client: &mut TestClient,
 ) -> (ClientBuffer, koke_gpu::testing::TestBuffer) {
     let (w, h) = (CLIENT.0 as u32, CLIENT.1 as u32);
-    let bo = testing::render_buffer(gpu.env(), w, h, DrmFourcc::Xrgb8888, DrmModifier::Linear);
+    let modifier = DrmModifier::from(
+        koke_gpu::testing::render_modifier(gpu.env().device(), koke_gpu::Fourcc::XRGB8888).0,
+    );
+    let bo = testing::render_buffer(gpu.env(), w, h, DrmFourcc::Xrgb8888, modifier);
     let planes = bo.planes();
     let spec = DmabufSpec {
         width: CLIENT.0,
         height: CLIENT.1,
         fourcc: DrmFourcc::Xrgb8888 as u32,
-        modifier: u64::from(DrmModifier::Linear),
+        modifier: bo.modifier().0,
         planes: planes
             .iter()
             .map(|p| DmabufSpecPlane {
@@ -288,7 +291,7 @@ fn painted_dmabuf(
         width: CLIENT.0,
         height: CLIENT.1,
         fourcc: DrmFourcc::Xrgb8888 as u32,
-        modifier: u64::from(DrmModifier::Linear),
+        modifier: bo.modifier().0,
         planes: planes
             .iter()
             .map(|p| DmabufSpecPlane {

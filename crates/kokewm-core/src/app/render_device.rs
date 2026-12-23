@@ -632,7 +632,33 @@ mod gpu_tests {
             Fourcc::Abgr2101010,
             Fourcc::Xbgr2101010,
         ] {
-            for modifier in [Modifier::Linear, tile4] {
+            let gpu_code = formats::fourcc_to_gpu(code);
+            let render_mods: Vec<Modifier> = env
+                .device()
+                .formats()
+                .render_modifiers(gpu_code)
+                .iter()
+                .map(|m| formats::modifier_from_gpu(m.modifier))
+                .collect();
+            let expected: Vec<Modifier> =
+                if render_mods.contains(&Modifier::Linear) && render_mods.contains(&tile4) {
+                    vec![Modifier::Linear, tile4]
+                } else {
+                    let mut mods = render_mods;
+                    if !mods.contains(&Modifier::Linear)
+                        && env
+                            .device()
+                            .formats()
+                            .sample_modifiers(gpu_code)
+                            .iter()
+                            .any(|m| m.modifier == koke_gpu::Modifier::LINEAR)
+                    {
+                        mods.push(Modifier::Linear);
+                    }
+                    mods
+                };
+            assert!(!expected.is_empty(), "{code}: no expected modifiers");
+            for modifier in expected {
                 assert!(
                     sampled.contains(&Format { code, modifier }),
                     "{code} {modifier:?}: {:?}",
@@ -645,15 +671,7 @@ mod gpu_tests {
             .filter(|f| matches!(f.code, Fourcc::Nv12 | Fourcc::P010))
             .copied()
             .collect();
-        let every_yuv: Vec<Format> = [Fourcc::Nv12, Fourcc::P010]
-            .into_iter()
-            .flat_map(|code| {
-                [Modifier::Linear, Modifier::I915_x_tiled, tile4]
-                    .map(|modifier| Format { code, modifier })
-            })
-            .collect();
-        assert_eq!(sampled_yuv, every_yuv);
-        let yuv: Vec<_> = first
+        let yuv_entries: Vec<_> = first
             .client_formats()
             .entries()
             .iter()
@@ -664,11 +682,24 @@ mod gpu_tests {
                 )
             })
             .collect();
-        assert_eq!(yuv.len(), 6, "{yuv:?}");
+        let expected_yuv: Vec<Format> = yuv_entries
+            .iter()
+            .filter(|(_, o)| *o == koke_gpu::CheckOutcome::Supported)
+            .map(|(f, _)| Format {
+                code: formats::fourcc_from_gpu(f.fourcc).expect("YUV"),
+                modifier: formats::modifier_from_gpu(f.modifier),
+            })
+            .collect();
+        assert_eq!(sampled_yuv, expected_yuv);
         assert!(
-            yuv.iter()
-                .all(|(_, o)| *o == koke_gpu::CheckOutcome::Supported),
-            "{yuv:?}"
+            sampled_yuv.contains(&Format {
+                code: Fourcc::Nv12,
+                modifier: Modifier::Linear,
+            }) && sampled_yuv.contains(&Format {
+                code: Fourcc::P010,
+                modifier: Modifier::Linear,
+            }),
+            "{yuv_entries:?}"
         );
 
         let next = factory

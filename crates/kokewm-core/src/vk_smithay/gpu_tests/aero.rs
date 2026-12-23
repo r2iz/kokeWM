@@ -1150,9 +1150,19 @@ fn aero_glasses_are_built_again_after_a_device_rebuild() {
     let mut device = own_device(&env, &census);
     let mut failures = Vec::new();
     for rebuild in 0..3 {
+        let policy = if device
+            .formats()
+            .render_modifiers(koke_gpu::Fourcc::XRGB8888)
+            .iter()
+            .any(|m| m.modifier == koke_gpu::Modifier::LINEAR)
+        {
+            crate::vk_smithay::ModifierPolicy::Linear
+        } else {
+            crate::vk_smithay::ModifierPolicy::Tiled
+        };
         let vk = VkRenderer::new(
             koke_render::Renderer::new(&device).expect("koke-render"),
-            crate::vk_smithay::ModifierPolicy::Linear,
+            policy,
         );
         let mut g = Gpu::new(&env, vk);
         for step in 0..2 {

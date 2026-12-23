@@ -902,7 +902,10 @@ fn set_color_redraws_in_full_with_the_new_plan() {
             .contains(&TtyEntry::Draw { full: true })
     );
     let shown = rig.on_screen();
-    assert_eq!(shown.format().code, DrmFourcc::Xrgb2101010);
+    assert!(matches!(
+        shown.format().code,
+        DrmFourcc::Xrgb2101010 | DrmFourcc::Argb2101010
+    ));
     let (w, h) = (MODE.0 as u32, MODE.1 as u32);
     let colors = rig.expected(&scene);
     let plan = pq();

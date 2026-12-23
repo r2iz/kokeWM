@@ -557,19 +557,30 @@ fn frames(f: &Frames) -> String {
 
 fn presentation_spread(text: &mut String, frames: &[FrameTime]) {
     let mut commit = Vec::new();
+    let mut render = Vec::new();
+    let mut deviation = Vec::new();
     let mut flip = Vec::new();
     let mut interval = Vec::new();
     for sample in frames.iter().filter_map(|f| f.timing) {
         commit.extend(sample.commit_to_submit_ns);
+        render.extend(sample.render_to_submit_ns);
+        deviation.extend(sample.target_deviation_ns.map(i64::unsigned_abs));
         flip.extend(sample.submit_to_flip_ns);
         interval.extend(sample.interval_ns);
     }
-    if commit.is_empty() && flip.is_empty() && interval.is_empty() {
+    if commit.is_empty()
+        && flip.is_empty()
+        && interval.is_empty()
+        && render.is_empty()
+        && deviation.is_empty()
+    {
         return;
     }
     text.push_str("  measured intervals         p50 ms    p99 ms    max ms\n");
     for (label, values) in [
         ("client commit to submit", commit),
+        ("render to submit", render),
+        ("abs flip target error", deviation),
         ("submit to DRM event", flip),
         ("flip interval", interval),
     ] {
@@ -690,6 +701,13 @@ fn starts(text: &mut String, frames: &[FrameTime]) {
     let at_once: usize = reasons.iter().map(|(_, n)| n).sum();
     let reasons: Vec<String> = reasons.iter().map(|(r, n)| format!("{r} {n}")).collect();
     let count = |f: fn(&FrameStart) -> bool| starts.iter().filter(|s| f(s)).count();
+    let scanout = count(|s| s.class == "scanout");
+    let composite = count(|s| s.class == "composite");
+    let cursor = count(|s| s.class == "cursor-only");
+    let _ = writeln!(
+        text,
+        "  cost classes: {scanout} scanout, {composite} composite, {cursor} cursor-only"
+    );
     let late = count(|s| s.replan.as_deref() == Some("late"));
     let early = count(|s| s.replan.as_deref().is_some_and(|r| r.starts_with("early")));
     let overloads = count(|s| s.overload);
@@ -1758,6 +1776,7 @@ mod tests {
         assert_eq!(
             text,
             "DP-2: 5 frames, GPU times of 0, 5 without GPU work\n\
+             \x20 cost classes: 0 scanout, 3 composite, 1 cursor-only\n\
              \x20 starts: 2 planned, 2 at once (cold 1, no-headroom 1), 1 late timers, \
              1 drawn early, 1 overloads\n\
              \x20 frame 1: no GPU work\n\
@@ -2963,6 +2982,8 @@ mod timing_tests {
             "present return",
             "DRM flip",
             "measured intervals",
+            "render to submit",
+            "abs flip target error",
             "client commit to submit",
             "submit to DRM event",
             "flip interval",

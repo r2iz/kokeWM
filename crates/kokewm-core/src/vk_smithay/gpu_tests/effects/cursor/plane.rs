@@ -161,7 +161,10 @@ fn a_composited_cursor_on_a_10_bit_sdr_output_quantizes_as_the_plane_shows_it() 
     let outcome = rig.show_with(&snapshot(&pixels, 8.0), CURSOR_PLANE, "refused");
     assert_eq!(outcome, CursorOutcome::NotTaken(NotTakenAt::Copy));
     let shown = rig.on_screen();
-    assert_eq!(shown.format().code, DrmFourcc::Xrgb2101010);
+    assert!(matches!(
+        shown.format().code,
+        DrmFourcc::Xrgb2101010 | DrmFourcc::Argb2101010
+    ));
     let colors = rig.expected_by(color_at((8, 2)));
     let expected = Image10::from_fn(w, h, koke_gpu::Fourcc::XRGB2101010, |x, y| {
         let [r, g, b] = plan

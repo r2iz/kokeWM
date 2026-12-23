@@ -203,7 +203,10 @@ fn a_policy_cursor_shows_at_its_brightness_in_hdr() {
         let what = format!("brightness {gain}");
         rig.show(&decorated(&pixels, x, (x - 2.0, 1.0), false, gain), &what);
         let on_screen = rig.on_screen();
-        assert_eq!(on_screen.format().code, DrmFourcc::Xrgb2101010);
+        assert!(matches!(
+            on_screen.format().code,
+            DrmFourcc::Xrgb2101010 | DrmFourcc::Argb2101010
+        ));
         let colors = rig.expected_by(shown(Some(((x as i32 - 2, 1), gain)), Some((x as i32, 2))));
         let (w, h) = (MODE.0 as u32, MODE.1 as u32);
         let expected = Image10::from_fn(w, h, koke_gpu::Fourcc::XRGB2101010, |x, y| {
