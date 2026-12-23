@@ -1575,7 +1575,9 @@ pub(crate) fn plan<T>(
                 (Load::Discard, clip(&full).into_iter().collect())
             }
             (EncodeDamage::Partial(rects), None) => {
-                (Load::Preserve, rects.iter().filter_map(clip).collect())
+                let mut clipped = Vec::with_capacity(rects.len());
+                clipped.extend(rects.iter().filter_map(clip));
+                (Load::Preserve, clipped)
             }
         };
         let (push, source) = match &encode.warp {
@@ -1590,41 +1592,35 @@ pub(crate) fn plan<T>(
                 },
             ),
         };
-        let mut encode_draws: Vec<Draw> = rects
-            .iter()
-            .map(|&scissor| Draw {
-                pipeline: PipelineKind::Encode,
-                scissor,
-                push,
-                source: Some(source),
-                second: None,
-            })
-            .collect();
         let tile = match encode.cursor {
             TileRead::None => None,
             TileRead::Frame => frame_cursor.map(|(region, _)| region),
             TileRead::Held(region) => clip(&region),
         };
+        let mut encode_draws: Vec<Draw> =
+            Vec::with_capacity(rects.len() * if tile.is_some() { 2 } else { 1 });
+        encode_draws.extend(rects.iter().map(|&scissor| Draw {
+            pipeline: PipelineKind::Encode,
+            scissor,
+            push,
+            source: Some(source),
+            second: None,
+        }));
         if let Some(region) = tile {
-            let tile_rects: Vec<_> = rects
-                .iter()
-                .filter_map(|r| r.intersection(&region))
-                .filter(|r| !r.is_empty())
-                .collect();
-            if !tile_rects.is_empty() {
-                cursor_pass_needed |= encode.cursor == TileRead::Frame;
-                let push = Push::EncodeTile {
-                    color,
-                    origin: [region.left(), region.top()],
-                };
-                encode_draws.extend(tile_rects.into_iter().map(|scissor| Draw {
-                    pipeline: PipelineKind::Encode,
-                    scissor,
-                    push,
-                    source: Some(Source::CursorTile),
-                    second: None,
-                }));
-            }
+            let push = Push::EncodeTile {
+                color,
+                origin: [region.left(), region.top()],
+            };
+            let tile_rects = damage_scissors(&rects, region, full);
+            encode_draws.extend(tile_rects.map(|scissor| Draw {
+                pipeline: PipelineKind::Encode,
+                scissor,
+                push,
+                source: Some(Source::CursorTile),
+                second: None,
+            }));
+            cursor_pass_needed |=
+                encode.cursor == TileRead::Frame && encode_draws.len() > rects.len();
         }
         encode_passes
             .extend(DrawPass::new(load, encode_draws).map(|pass| Pass::Encode { target, pass }));
@@ -1931,7 +1927,8 @@ impl<A, S> SceneDraws<A, S> {
         A: Fn(&BackdropKey) -> Option<Drawable>,
         S: Fn(&T) -> Size<i32, Buffer>,
     {
-        let mut draws = Vec::new();
+        // A draw for each damage rectangle, unless a shape's hole splits some.
+        let mut draws = Vec::with_capacity(ops.iter().map(|op| op.damage().len()).sum());
         for (index, op) in (first..).zip(ops) {
             self.op(index, op, &mut draws);
         }
@@ -2097,10 +2094,8 @@ impl<A, S> SceneDraws<A, S> {
                 };
                 let push = Push::Sdf(SdfPush::new(shape, *clip, quad));
                 let hole = shape.scene_hole(map).and_then(|h| h.round_in());
-                let scissors = damage_scissors(damage, bounds, full).flat_map(|r| match &hole {
-                    Some(hole) => r.subtract(hole),
-                    None => vec![r],
-                });
+                let scissors = damage_scissors(damage, bounds, full)
+                    .flat_map(|r| outside(r, hole.as_ref()).into_iter().flatten());
                 for scissor in scissors {
                     draws.push(Draw {
                         pipeline: PipelineKind::Sdf,
@@ -2209,12 +2204,53 @@ impl<A, S> SceneDraws<A, S> {
                 }
             }
             DrawOp::Blended { blend, op } => {
-                let mut inner = Vec::new();
-                self.op(index, op, &mut inner);
-                draws.extend(aero::blended(inner, *blend, self.opaque));
+                let start = draws.len();
+                self.op(index, op, draws);
+                match BlendPass::of(*blend, self.opaque) {
+                    [] => {}
+                    &[pass] => blend_from(draws, start, pass),
+                    _ => {
+                        let inner = draws.split_off(start);
+                        draws.extend(aero::blended(inner, *blend, self.opaque));
+                    }
+                }
             }
         }
     }
+}
+
+/// The parts of `r` outside `hole`, as [`Rect::subtract`] gives them, in place.
+fn outside(
+    r: Rect<i32, Framebuffer>,
+    hole: Option<&Rect<i32, Framebuffer>>,
+) -> [Option<Rect<i32, Framebuffer>>; 4] {
+    let Some(h) = hole.and_then(|hole| r.intersection(hole).filter(|h| !h.is_empty())) else {
+        return [Some(r), None, None, None];
+    };
+    [
+        (r.left(), r.top(), r.right(), h.top()),
+        (r.left(), h.bottom(), r.right(), r.bottom()),
+        (r.left(), h.top(), h.left(), h.bottom()),
+        (h.right(), h.top(), r.right(), h.bottom()),
+    ]
+    .map(|(l, t, r, b)| Rect::from_edges(l, t, r, b).ok().filter(|r| !r.is_empty()))
+}
+
+/// Mixes the draws from `start` on by a mode of one `pass`, in place, as [`aero::blended`]
+/// does.
+fn blend_from(draws: &mut Vec<Draw>, start: usize, pass: BlendPass) {
+    let mut kept = start;
+    for at in start..draws.len() {
+        if !matches!(draws[at].pipeline, PipelineKind::Blended { .. }) {
+            let Some(base) = BlendBase::of(draws[at].pipeline) else {
+                continue;
+            };
+            draws[at].pipeline = PipelineKind::Blended { base, pass };
+        }
+        draws.swap(kept, at);
+        kept += 1;
+    }
+    draws.truncate(kept);
 }
 
 /// The quad that draws a filled rounded rectangle `shape` (in its units, within `clip`) mapped
@@ -2627,7 +2663,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::ops::{CrossfadeDraw, PlaneDraw, Premultiplied};
+    use crate::ops::{BlendMode, CrossfadeDraw, PlaneDraw, Premultiplied};
 
     const RED: Premultiplied = Premultiplied([0.5, 0.0, 0.0, 0.5]);
 
@@ -3671,7 +3707,60 @@ mod tests {
         )
     }
 
+    /// Mixed in place by a mode of one pass, an operation's draws are those of
+    /// `aero::blended`, and the draws before them stay.
+    #[test]
+    fn draws_blended_in_place_are_those_blended_apart() {
+        let draw = |pipeline, x| Draw {
+            pipeline,
+            scissor: rect(x, 0, x + 1, 1),
+            push: Push::Quad(QuadPush::solid([0.0; 4], RED.0)),
+            source: None,
+            second: None,
+        };
+        let blended = PipelineKind::Blended {
+            base: BlendBase::Sdf,
+            pass: BlendPass::Screen,
+        };
+        let inner = [
+            draw(PipelineKind::TextureReplace, 1),
+            draw(PipelineKind::Sdf, 2),
+            draw(blended, 3),
+            draw(PipelineKind::GlassOver, 4),
+            draw(PipelineKind::GradientFill, 5),
+        ];
+        for (mode, opaque) in [
+            (BlendMode::Add, true),
+            (BlendMode::Screen, false),
+            (BlendMode::Multiply, true),
+        ] {
+            let &[pass] = BlendPass::of(mode, opaque) else {
+                panic!("{mode:?} has one pass");
+            };
+            for count in 0..=inner.len() {
+                let before = draw(PipelineKind::Solid, 0);
+                let mut draws = vec![before.clone()];
+                draws.extend_from_slice(&inner[..count]);
+                blend_from(&mut draws, 1, pass);
+                let mut expected = vec![before];
+                expected.extend(aero::blended(inner[..count].to_vec(), mode, opaque));
+                assert_eq!(draws, expected, "{mode:?}, {count} draws");
+            }
+        }
+    }
+
     proptest! {
+        #[test]
+        fn the_parts_outside_a_hole_are_those_of_subtract(
+            r in any_rect(),
+            hole in any_rect(),
+        ) {
+            let parts: Vec<_> = outside(r, Some(&hole)).into_iter().flatten().collect();
+            prop_assert_eq!(parts, r.subtract(&hole));
+            let whole: Vec<_> = outside(r, None).into_iter().flatten().collect();
+            prop_assert_eq!(whole, [r]);
+        }
+
         #[test]
         fn scissors_lie_in_the_pass_area_and_the_scene(
             ops in prop::collection::vec(any_op(), 0..6),

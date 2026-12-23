@@ -8,11 +8,12 @@
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use koke_geom::{Framebuffer, Rect};
 use koke_gpu::{Section, SubmissionTimes};
 use koke_resource::retire::GpuPoint;
 
 use crate::ops::ColorPaths;
-use crate::plan::{DrawPass, PipelineKind};
+use crate::plan::{Draw, DrawPass, PipelineKind};
 
 /// The passes a frame's GPU time is split into.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -154,45 +155,40 @@ impl PassTimes {
     }
 }
 
+/// A run of a scene pass's draws that is recorded as a pass of its own ([`timed_runs`]).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct TimedRun<'p> {
+    /// The pass it is timed as.
+    pub(crate) timed: Pass,
+    pub(crate) load: koke_gpu::Load,
+    pub(crate) area: Rect<i32, Framebuffer>,
+    pub(crate) draws: &'p [Draw],
+}
+
 /// The runs of scene pass `pass`'s draws, in order, each a pass of its own and the pass it is
 /// timed as: its users' shaders' draws [`Pass::User`], the rest [`Pass::Scene`] (M7, J-7198).
 /// The first run loads as `pass` does, the others keep what the runs before drew; each covers
 /// `pass`'s area. A pass without a user draw (even one without draws) is one run, as it was.
-pub(crate) fn timed_runs(pass: &DrawPass) -> Vec<(Pass, DrawPass)> {
-    if !pass
-        .draws
-        .iter()
-        .any(|d| matches!(d.pipeline, PipelineKind::User(_)))
-    {
-        return vec![(Pass::Scene, pass.clone())];
-    }
-    let mut runs: Vec<(Pass, DrawPass)> = Vec::new();
-    for draw in &pass.draws {
-        let timed = match draw.pipeline {
-            PipelineKind::User(_) => Pass::User,
-            _ => Pass::Scene,
-        };
-        match runs.last_mut() {
-            Some((last, run)) if *last == timed => run.draws.push(draw.clone()),
-            _ => {
-                let load = if runs.is_empty() {
-                    pass.load
-                } else {
-                    koke_gpu::Load::Preserve
-                };
-                let draws = vec![draw.clone()];
-                runs.push((
-                    timed,
-                    DrawPass {
-                        load,
-                        area: pass.area,
-                        draws,
-                    },
-                ));
-            }
-        }
-    }
-    runs
+pub(crate) fn timed_runs(pass: &DrawPass) -> impl Iterator<Item = TimedRun<'_>> {
+    let of_user = |draw: &Draw| matches!(draw.pipeline, PipelineKind::User(_));
+    let without_draws = pass.draws.is_empty().then_some(&pass.draws[..]);
+    without_draws
+        .into_iter()
+        .chain(pass.draws.chunk_by(move |a, b| of_user(a) == of_user(b)))
+        .enumerate()
+        .map(move |(i, draws)| TimedRun {
+            timed: match draws.first() {
+                Some(first) if of_user(first) => Pass::User,
+                _ => Pass::Scene,
+            },
+            load: if i == 0 {
+                pass.load
+            } else {
+                koke_gpu::Load::Preserve
+            },
+            area: pass.area,
+            draws,
+        })
 }
 
 /// What the timestamps say of a frame ([`Renderer::frame_times`](crate::Renderer::frame_times)).
@@ -264,7 +260,7 @@ mod tests {
     use koke_gpu::{Section, SubmissionTimes};
     use koke_resource::retire::GpuPoint;
 
-    use super::{ColorPathLog, ColorPaths, FrameTimes, Pass, PassTimes, timed_runs};
+    use super::{ColorPathLog, ColorPaths, FrameTimes, Pass, PassTimes, TimedRun, timed_runs};
 
     fn section(pass: Pass, start_us: u64, end_us: u64) -> Section {
         Section {
@@ -417,7 +413,18 @@ mod tests {
             draw(PipelineKind::Solid, 0),
             draw(PipelineKind::Solid, 10),
         ]);
-        assert_eq!(timed_runs(&plain), [(Pass::Scene, plain.clone())]);
+        let whole = |pass| TimedRun {
+            timed: Pass::Scene,
+            load: Load::Discard,
+            area,
+            draws: pass,
+        };
+        let runs: Vec<_> = timed_runs(&plain).collect();
+        assert_eq!(runs, [whole(&plain.draws)]);
+        assert!(
+            std::ptr::eq(runs[0].draws, &plain.draws[..]),
+            "the pass's own draws"
+        );
 
         let mixed = pass(vec![
             draw(PipelineKind::Solid, 0),
@@ -426,13 +433,11 @@ mod tests {
             draw(PipelineKind::TextureOver, 30),
             draw(user, 40),
         ]);
-        let runs = timed_runs(&mixed);
-        let shape: Vec<(Pass, Load, Vec<i32>)> = runs
-            .iter()
-            .map(|(timed, run)| {
+        let shape: Vec<(Pass, Load, Vec<i32>)> = timed_runs(&mixed)
+            .map(|run| {
                 assert_eq!(run.area, area);
                 let xs = run.draws.iter().map(|d| d.scissor.left()).collect();
-                (*timed, run.load, xs)
+                (run.timed, run.load, xs)
             })
             .collect();
         assert_eq!(
@@ -445,9 +450,10 @@ mod tests {
             ]
         );
         let first_user = pass(vec![draw(user, 0)]);
-        assert_eq!(timed_runs(&first_user)[0].1.load, Load::Discard);
+        let first = timed_runs(&first_user).next().expect("a run");
+        assert_eq!((first.timed, first.load), (Pass::User, Load::Discard));
         let empty = pass(Vec::new());
-        assert_eq!(timed_runs(&empty), [(Pass::Scene, empty.clone())]);
+        assert_eq!(timed_runs(&empty).collect::<Vec<_>>(), [whole(&[])]);
     }
 
     /// The layer passes a submission records after its uploads count as layer time.

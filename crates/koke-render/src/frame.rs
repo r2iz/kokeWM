@@ -691,22 +691,22 @@ pub(crate) fn record_offscreen<'p>(
             Some((index.expect("every sampled texture is an input"), filter))
         }
     };
-    for (timed, run) in timed_runs(pass) {
+    for run in timed_runs(pass) {
         let area = px_rect(run.area);
         let render = match phase {
             Phase::Snapshot => {
                 s.render_before_uploads(Target::Image(image), run.load, area, &inputs)?
             }
             Phase::Layer | Phase::Thumbnail => {
-                if timed == Pass::User {
+                if run.timed == Pass::User {
                     s.mark_time(Pass::Layer.tag());
                     s.begin_exact_section();
                 }
                 s.render(Target::Image(image), run.load, area, &inputs)?
             }
         };
-        record_draws(render, &run, pipeline, texture)?;
-        if timed == Pass::User {
+        record_draws(render, run.draws, pipeline, texture)?;
+        if run.timed == Pass::User {
             s.end_exact_section(Pass::User.tag());
         }
     }
@@ -1091,24 +1091,22 @@ fn record_scene_pass<'p>(
     };
     // M7 (J-7198): the user draws are timed apart, each run of them an exact section (CX15-3);
     // the caller's mark ends the last run of the scene's own draws.
-    let runs = timed_runs(pass);
-    let last = runs.len() - 1;
-    for (i, (timed, run)) in runs.into_iter().enumerate() {
-        if timed == Pass::User {
+    let mut runs = timed_runs(pass).peekable();
+    while let Some(run) = runs.next() {
+        if run.timed == Pass::User {
             s.begin_exact_section();
         }
-        record_pass(
-            s,
+        let render = s.render(
             Target::Image(scene.image()),
-            &run,
+            run.load,
+            px_rect(run.area),
             &inputs,
-            pipeline,
-            texture,
         )?;
-        if timed == Pass::User {
-            s.end_exact_section(timed.tag());
-        } else if i < last {
-            s.mark_time(timed.tag());
+        record_draws(render, run.draws, pipeline, texture)?;
+        if run.timed == Pass::User {
+            s.end_exact_section(run.timed.tag());
+        } else if runs.peek().is_some() {
+            s.mark_time(run.timed.tag());
         }
     }
     Ok(())
@@ -1257,18 +1255,18 @@ fn record_pass<'s, 'p>(
     texture: impl Fn(Source) -> Option<(usize, Filter)>,
 ) -> Result<(), GpuError> {
     let render = s.render(target, pass.load, px_rect(pass.area), inputs)?;
-    record_draws(render, pass, pipeline, texture)
+    record_draws(render, &pass.draws, pipeline, texture)
 }
 
-/// Records the draws of `pass` into `render`, the pass begun: their scissors, pipelines and
-/// push constants. `texture` gives the input index and filter a draw's source samples.
+/// Records `draws` into `render`, the pass begun: their scissors, pipelines and push
+/// constants. `texture` gives the input index and filter a draw's source samples.
 fn record_draws<'p>(
     mut render: koke_gpu::RenderPass<'_>,
-    pass: &DrawPass,
+    draws: &[plan::Draw],
     pipeline: impl Fn(PipelineKind) -> &'p koke_gpu::Pipeline,
     texture: impl Fn(Source) -> Option<(usize, Filter)>,
 ) -> Result<(), GpuError> {
-    for draw in &pass.draws {
+    for draw in draws {
         render.scissor(px_rect(draw.scissor));
         let p = pipeline(draw.pipeline);
         let mut push = draw.push.bytes();

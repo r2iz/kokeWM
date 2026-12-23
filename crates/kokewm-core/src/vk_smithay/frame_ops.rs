@@ -17,6 +17,7 @@
 //! their corners), a plane's map is conjugated by the output's map, and a plane is drawn on
 //! the framebuffer exactly where it is drawn on the output, turned.
 
+use std::borrow::Cow;
 use std::sync::Once;
 
 use koke_geom::{
@@ -86,21 +87,20 @@ impl FrameSpace {
         dst: Rect<i32, OutputPhysical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Vec<Rect<i32, Framebuffer>> {
-        damage
-            .iter()
-            .filter_map(|d| {
-                let d = rect_from_smithay(*d).ok()?;
-                let abs = Rect::new(
-                    Point::new(
-                        dst.left().checked_add(d.left())?,
-                        dst.top().checked_add(d.top())?,
-                    ),
-                    d.size(),
-                )
-                .ok()?;
-                self.visible(abs.intersection(&dst)?)
-            })
-            .collect()
+        let mut on_framebuffer = Vec::with_capacity(damage.len());
+        on_framebuffer.extend(damage.iter().filter_map(|d| {
+            let d = rect_from_smithay(*d).ok()?;
+            let abs = Rect::new(
+                Point::new(
+                    dst.left().checked_add(d.left())?,
+                    dst.top().checked_add(d.top())?,
+                ),
+                d.size(),
+            )
+            .ok()?;
+            self.visible(abs.intersection(&dst)?)
+        }));
+        on_framebuffer
     }
 }
 
@@ -232,16 +232,16 @@ fn shrinks(src: Size<f64, Buffer>, dst: Size<i32, Physical>, src_transform: Tran
 }
 
 impl FrameSpace {
-    /// The operations that `call` draws on the scene, textures sampled with the filter
-    /// that `filters` gives for the draw's scale.
+    /// The operations that `call` draws on the scene (at most two), textures sampled with the
+    /// filter that `filters` gives for the draw's scale.
     pub(crate) fn ops<T: Clone>(
         &self,
         call: FrameCall<'_, T>,
         filters: TextureFilters,
-    ) -> Vec<DrawOp<T>> {
-        match call {
-            FrameCall::Clear { color, at } => clear(self, color, at),
-            FrameCall::Solid { dst, damage, color } => solid(self, dst, damage, color),
+    ) -> impl Iterator<Item = DrawOp<T>> + use<T> {
+        let ops = match call {
+            FrameCall::Clear { color, at } => [clear_op(self, color, at), None],
+            FrameCall::Solid { dst, damage, color } => [solid_op(self, dst, damage, color), None],
             FrameCall::Texture {
                 tex,
                 info,
@@ -254,7 +254,7 @@ impl FrameSpace {
                 color,
             } => {
                 let filter = filters.for_draw(src.size, dst.size, src_transform);
-                texture(
+                texture_ops(
                     self,
                     tex,
                     info,
@@ -268,60 +268,64 @@ impl FrameSpace {
                     color,
                 )
             }
-        }
+        };
+        ops.into_iter().flatten()
     }
 }
 
 /// `Frame::clear`: an unblended fill of `at`.
+fn clear_op<T>(
+    s: &FrameSpace,
+    color: Color32F,
+    at: &[Rectangle<i32, Physical>],
+) -> Option<DrawOp<T>> {
+    let at: Vec<_> = at
+        .iter()
+        .filter_map(|r| s.visible(rect_from_smithay(*r).ok()?))
+        .collect();
+    (!at.is_empty()).then(|| DrawOp::Clear {
+        color: Premultiplied(color.components()),
+        at,
+    })
+}
+
+/// [`clear_op`] as the first of a test's list of operations.
+#[cfg(test)]
 pub(crate) fn clear<T>(
     s: &FrameSpace,
     color: Color32F,
     at: &[Rectangle<i32, Physical>],
 ) -> Vec<DrawOp<T>> {
-    let at: Vec<_> = at
-        .iter()
-        .filter_map(|r| s.visible(rect_from_smithay(*r).ok()?))
-        .collect();
-    if at.is_empty() {
-        return Vec::new();
-    }
-    vec![DrawOp::Clear {
-        color: Premultiplied(color.components()),
-        at,
-    }]
+    clear_op(s, color, at).into_iter().collect()
 }
 
 /// `Frame::draw_solid`: a premultiplied fill of `dst` limited to `damage` (relative to `dst`).
-pub(crate) fn solid<T>(
+fn solid_op<T>(
     s: &FrameSpace,
     dst: Rectangle<i32, Physical>,
     damage: &[Rectangle<i32, Physical>],
     color: Color32F,
-) -> Vec<DrawOp<T>> {
-    let Ok(dst) = rect_from_smithay(dst) else {
-        return Vec::new();
-    };
+) -> Option<DrawOp<T>> {
+    let dst = rect_from_smithay(dst).ok()?;
     let damage = s.damage_on(dst, damage);
-    match s.onto_framebuffer(dst) {
-        Some(dst) if !damage.is_empty() => vec![DrawOp::Solid {
-            dst,
-            damage,
-            color: Premultiplied(color.components()),
-        }],
-        _ => Vec::new(),
-    }
+    let dst = s.onto_framebuffer(dst)?;
+    (!damage.is_empty()).then(|| DrawOp::Solid {
+        dst,
+        damage,
+        color: Premultiplied(color.components()),
+    })
 }
 
 /// `Frame::render_texture_from_to`: the same texture coordinate mapping as Smithay's
 /// `build_texture_mat` composed with Y_INVERT, split into opaque and blended parts, its
 /// samples read in `color`: a YCbCr decode draws the texture's two planes
 /// (`DrawOp::TextureYuv`), any other color the texture. An empty source or texture draws
-/// nothing.
+/// nothing. The blended part comes first.
 #[expect(
     clippy::too_many_arguments,
     reason = "mirrors Frame::render_texture_from_to, and the color"
 )]
-pub(crate) fn texture<T: Clone>(
+fn texture_ops<T: Clone>(
     s: &FrameSpace,
     tex: T,
     src_info: TextureInfo,
@@ -333,15 +337,15 @@ pub(crate) fn texture<T: Clone>(
     alpha: f32,
     filter: TextureFilter,
     color: TextureColor,
-) -> Vec<DrawOp<T>> {
+) -> [Option<DrawOp<T>>; 2] {
     if src.size.is_empty() || src_info.size.is_empty() {
-        return Vec::new();
+        return [None, None];
     }
     let (Ok(src), Ok(dst_physical)) = (buffer_src_from_smithay(src), rect_from_smithay(dst)) else {
-        return Vec::new();
+        return [None, None];
     };
     let Some(dst_fb) = s.onto_framebuffer(dst_physical) else {
-        return Vec::new();
+        return [None, None];
     };
     let shrunk = shrinks(
         Size::from((src.width(), src.height())),
@@ -368,12 +372,11 @@ pub(crate) fn texture<T: Clone>(
     };
     let yuv = color.ycbcr().is_some();
     let split = OpaqueSplit::new(damage, opaque, src_info.opaque, alpha);
-    [(split.blended, true), (split.written, false)]
-        .into_iter()
-        .filter_map(|(damage, blend)| {
-            let damage = s.damage_on(dst_physical, &damage);
+    [(split.blended, true), (split.written, false)].map(|(damage, blend)| {
+        let damage = s.damage_on(dst_physical, &damage);
+        (!damage.is_empty()).then(|| {
             let tex = tex.clone();
-            (!damage.is_empty()).then(|| match yuv {
+            match yuv {
                 true => DrawOp::TextureYuv {
                     tex,
                     draw,
@@ -386,43 +389,53 @@ pub(crate) fn texture<T: Clone>(
                     damage,
                     blend,
                 },
-            })
+            }
         })
-        .collect()
+    })
 }
 
 /// The damage of a texture draw split as Smithay's GLES renderer splits it: an opaque
 /// texture at full alpha is written everywhere; otherwise only its opaque regions at full
 /// alpha are written, and the rest is blended.
-struct OpaqueSplit {
-    blended: Vec<Rectangle<i32, Physical>>,
-    written: Vec<Rectangle<i32, Physical>>,
+struct OpaqueSplit<'d> {
+    blended: Cow<'d, [Rectangle<i32, Physical>]>,
+    written: Cow<'d, [Rectangle<i32, Physical>]>,
 }
 
-impl OpaqueSplit {
+impl<'d> OpaqueSplit<'d> {
     fn new(
-        damage: &[Rectangle<i32, Physical>],
+        damage: &'d [Rectangle<i32, Physical>],
         opaque: &[Rectangle<i32, Physical>],
         texture_opaque: bool,
         alpha: f32,
     ) -> Self {
+        const NOTHING: Cow<'_, [Rectangle<i32, Physical>]> = Cow::Borrowed(&[]);
         let full_alpha = alpha >= 1.0;
         if texture_opaque && full_alpha {
-            Self {
-                blended: Vec::new(),
-                written: damage.to_vec(),
-            }
-        } else if !full_alpha || opaque.is_empty() {
-            Self {
-                blended: damage.to_vec(),
-                written: Vec::new(),
-            }
+            return Self {
+                blended: NOTHING,
+                written: Cow::Borrowed(damage),
+            };
+        }
+        if !full_alpha || opaque.is_empty() {
+            return Self {
+                blended: Cow::Borrowed(damage),
+                written: NOTHING,
+            };
+        }
+        let blended =
+            Rectangle::subtract_rects_many_in_place(damage.to_vec(), opaque.iter().copied());
+        let written = if blended.is_empty() {
+            Cow::Borrowed(damage)
         } else {
-            let blended =
-                Rectangle::subtract_rects_many_in_place(damage.to_vec(), opaque.iter().copied());
-            let written =
-                Rectangle::subtract_rects_many_in_place(damage.to_vec(), blended.iter().copied());
-            Self { blended, written }
+            Cow::Owned(Rectangle::subtract_rects_many_in_place(
+                damage.to_vec(),
+                blended.iter().copied(),
+            ))
+        };
+        Self {
+            blended: Cow::Owned(blended),
+            written,
         }
     }
 }
@@ -602,9 +615,7 @@ impl FrameSpace {
         })
     }
 
-    /// `EffectOps::draw_plane`: the texture of `source` on `effect`'s plane, sampled with the
-    /// filter that `filters` gives for the plane's projected size, limited to `damage`
-    /// (relative to `dst`).
+    /// [`FrameSpace::plane_op`] as the list a layer or a thumbnail draws.
     pub(crate) fn plane<T>(
         &self,
         source: PlaneSource<T>,
@@ -613,19 +624,30 @@ impl FrameSpace {
         damage: &[Rectangle<i32, Physical>],
         filters: TextureFilters,
     ) -> Vec<DrawOp<T>> {
-        let Some((place, size)) = self.plane_place(effect) else {
-            return Vec::new();
-        };
-        let Some(sampling) = self.sampling(&source) else {
-            return Vec::new();
-        };
+        let op = self.plane_op(source, effect, dst, damage, filters);
+        op.into_iter().collect()
+    }
+
+    /// `EffectOps::draw_plane`: the texture of `source` on `effect`'s plane, sampled with the
+    /// filter that `filters` gives for the plane's projected size, limited to `damage`
+    /// (relative to `dst`).
+    pub(crate) fn plane_op<T>(
+        &self,
+        source: PlaneSource<T>,
+        effect: &PlaneEffect,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        filters: TextureFilters,
+    ) -> Option<DrawOp<T>> {
+        let (place, size) = self.plane_place(effect)?;
+        let sampling = self.sampling(&source)?;
         let damage = self.damage_on_dst(dst, damage);
         if damage.is_empty() {
-            return Vec::new();
+            return None;
         }
         let filter = filters.for_draw(source.src.size, size, source.src_transform);
         let shrunk = shrinks(source.src.size, size, source.src_transform);
-        vec![DrawOp::Plane {
+        Some(DrawOp::Plane {
             tex: source.tex,
             draw: PlaneDraw {
                 sampling,
@@ -635,7 +657,7 @@ impl FrameSpace {
                 color: effect.color,
             },
             damage,
-        }]
+        })
     }
 
     /// `EffectOps::draw_crossfade`: as [`FrameSpace::plane`], from `old` to `new` at `t`
@@ -653,23 +675,18 @@ impl FrameSpace {
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
         filters: TextureFilters,
-    ) -> Vec<DrawOp<T>> {
-        let Some((place, size)) = self.plane_place(effect) else {
-            return Vec::new();
-        };
-        let (Some(old_sampling), Some(new_sampling)) = (self.sampling(&old), self.sampling(&new))
-        else {
-            return Vec::new();
-        };
+    ) -> Option<DrawOp<T>> {
+        let (place, size) = self.plane_place(effect)?;
+        let (old_sampling, new_sampling) = (self.sampling(&old)?, self.sampling(&new)?);
         let damage = self.damage_on_dst(dst, damage);
         if damage.is_empty() {
-            return Vec::new();
+            return None;
         }
         let filter = filters.for_draw(new.src.size, size, new.src_transform);
         let filter = new
             .info
             .sampled_with(filter, shrinks(new.src.size, size, new.src_transform));
-        vec![DrawOp::Crossfade {
+        Some(DrawOp::Crossfade {
             old: old.tex,
             new: new.tex,
             draw: CrossfadeDraw {
@@ -682,14 +699,10 @@ impl FrameSpace {
                 adapt: effect.color.adapt,
             },
             damage,
-        }]
+        })
     }
 
-    /// `EffectOps::draw_mesh`: the texture of `source` stretched over `effect`'s surface,
-    /// mapped onto the framebuffer by the output's transform (the surface's parameters keep
-    /// the plane's own orientation, so the texture is sampled as its own transform says),
-    /// sampled with the filter that `filters` gives for the surface's reach, limited to
-    /// `damage` (relative to `dst`).
+    /// [`FrameSpace::mesh_op`] as the list a layer draws.
     pub(crate) fn mesh<T>(
         &self,
         source: PlaneSource<T>,
@@ -698,31 +711,40 @@ impl FrameSpace {
         damage: &[Rectangle<i32, Physical>],
         filters: TextureFilters,
     ) -> Vec<DrawOp<T>> {
-        let Some(map) = self.physical_map() else {
-            return Vec::new();
-        };
+        let op = self.mesh_op(source, effect, dst, damage, filters);
+        op.into_iter().collect()
+    }
+
+    /// `EffectOps::draw_mesh`: the texture of `source` stretched over `effect`'s surface,
+    /// mapped onto the framebuffer by the output's transform (the surface's parameters keep
+    /// the plane's own orientation, so the texture is sampled as its own transform says),
+    /// sampled with the filter that `filters` gives for the surface's reach, limited to
+    /// `damage` (relative to `dst`).
+    pub(crate) fn mesh_op<T>(
+        &self,
+        source: PlaneSource<T>,
+        effect: &MeshEffect,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        filters: TextureFilters,
+    ) -> Option<DrawOp<T>> {
+        let map = self.physical_map()?;
         let [row0, row1, _] = map.rows();
         let onto = Affine2::<Framebuffer>::from_rows([row0, row1]);
         let surface = effect.surface().mapped(&onto);
-        let (Some(reach), Some(size)) = (
-            surface.bounds().and_then(|b| b.round_out().ok()),
-            GeomSize::<f64, Framebuffer>::new(effect.size.w(), effect.size.h()).ok(),
-        ) else {
-            return Vec::new();
-        };
+        let reach = surface.bounds()?.round_out().ok()?;
+        let size = GeomSize::<f64, Framebuffer>::new(effect.size.w(), effect.size.h()).ok()?;
         if source.src.size.is_empty() || source.info.size.is_empty() || size.is_empty() {
-            return Vec::new();
+            return None;
         }
-        let Ok(src) = buffer_src_from_smithay(source.src) else {
-            return Vec::new();
-        };
+        let src = buffer_src_from_smithay(source.src).ok()?;
         let damage = self.damage_on_dst(dst, damage);
         if damage.is_empty() {
-            return Vec::new();
+            return None;
         }
         let reach = Size::from((reach.width(), reach.height()));
         let filter = filters.for_draw(source.src.size, reach, source.src_transform);
-        vec![DrawOp::Mesh {
+        Some(DrawOp::Mesh {
             tex: source.tex,
             draw: MeshDraw {
                 sampling: Sampling {
@@ -738,7 +760,7 @@ impl FrameSpace {
                 adapt: effect.adapt,
             },
             damage,
-        }]
+        })
     }
 
     /// `EffectOps::draw_sdf`: `shape` on the framebuffer, limited to `damage` (relative to
@@ -749,18 +771,11 @@ impl FrameSpace {
         place: &ShapePlace,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
-    ) -> Vec<DrawOp<T>> {
-        let Some(map) = self.physical_map() else {
-            return Vec::new();
-        };
-        let Some(scene_map) = framebuffer_homography(&map, &place.map) else {
-            return Vec::new();
-        };
+    ) -> Option<DrawOp<T>> {
+        let map = self.physical_map()?;
+        let scene_map = framebuffer_homography(&map, &place.map)?;
         let clip = match &place.clip {
-            Some(clip) => match map.project(*clip) {
-                Ok(on_fb) => Some(on_fb.bounds()),
-                Err(_) => return Vec::new(),
-            },
+            Some(clip) => Some(map.project(*clip).ok()?.bounds()),
             None => None,
         };
         let color = |c: &Color32F| Premultiplied(c.components());
@@ -811,19 +826,16 @@ impl FrameSpace {
                     width: *width,
                     color: color(c),
                 }),
-        };
+        }?;
         let damage = self.damage_on_dst(dst, damage);
-        match shape {
-            Some(shape) if !damage.is_empty() && shape.scene_bounds(&scene_map, clip).is_some() => {
-                vec![DrawOp::Sdf {
-                    shape,
-                    map: scene_map,
-                    clip,
-                    damage,
-                }]
+        (!damage.is_empty() && shape.scene_bounds(&scene_map, clip).is_some()).then(|| {
+            DrawOp::Sdf {
+                shape,
+                map: scene_map,
+                clip,
+                damage,
             }
-            _ => Vec::new(),
-        }
+        })
     }
 
     /// `ScanoutOps::draw_on_scanout`: as [`FrameSpace::sdf`], where the shape lies.
@@ -833,9 +845,7 @@ impl FrameSpace {
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Option<ScanoutOp<T>> {
-        let ops = self.sdf::<()>(shape, &ShapePlace::identity(), dst, damage);
-        debug_assert!(ops.len() <= 1, "a shape is one operation");
-        ops.into_iter().find_map(|op| match op {
+        match self.sdf::<()>(shape, &ShapePlace::identity(), dst, damage)? {
             DrawOp::Sdf {
                 shape,
                 map,
@@ -848,7 +858,7 @@ impl FrameSpace {
                 damage,
             }),
             _ => None,
-        })
+        }
     }
 
     /// `ScanoutOps::draw_texture_on_scanout`: `tex` upright on the output at `place` (its
@@ -931,15 +941,19 @@ impl FrameSpace {
         area: Rect<i32, Framebuffer>,
     ) -> Option<BackdropPlace> {
         let dst = rect_from_smithay(dst).ok()?;
-        let damage: Vec<_> = self
-            .damage_on(dst, damage)
-            .iter()
-            .filter_map(|d| d.intersection(&area))
-            .filter(|d| !d.is_empty())
-            .collect();
+        let mut damage = self.damage_on(dst, damage);
+        clip_damage(&mut damage, &area);
         let dst = self.onto_framebuffer(dst)?;
         (!damage.is_empty()).then_some(BackdropPlace { dst, damage })
     }
+}
+
+/// Limits `damage` to `area`; what does not reach it goes.
+pub(crate) fn clip_damage(damage: &mut Vec<Rect<i32, Framebuffer>>, area: &Rect<i32, Framebuffer>) {
+    damage.retain_mut(|d| {
+        let within = d.intersection(area).filter(|d| !d.is_empty());
+        within.map(|within| *d = within).is_some()
+    });
 }
 
 /// Where a backdrop draw lands on the framebuffer: the `dst` and `damage` of its
@@ -1009,7 +1023,7 @@ pub(crate) fn replay<T: Clone>(
                     damage,
                 } => {
                     let s = source(recorded, *src, *src_transform, &mut texture);
-                    return space.plane(s, effect, *dst, damage, filters);
+                    return [space.plane_op(s, effect, *dst, damage, filters), None];
                 }
                 RecordedOp::Crossfade {
                     old,
@@ -1021,7 +1035,10 @@ pub(crate) fn replay<T: Clone>(
                 } => {
                     let old = source(&old.0, old.1, old.2, &mut texture);
                     let new = source(&new.0, new.1, new.2, &mut texture);
-                    return space.crossfade(old, new, *t, effect, *dst, damage, filters);
+                    return [
+                        space.crossfade(old, new, *t, effect, *dst, damage, filters),
+                        None,
+                    ];
                 }
                 RecordedOp::Mesh {
                     texture: recorded,
@@ -1032,14 +1049,14 @@ pub(crate) fn replay<T: Clone>(
                     damage,
                 } => {
                     let s = source(recorded, *src, *src_transform, &mut texture);
-                    return space.mesh(s, effect, *dst, damage, filters);
+                    return [space.mesh_op(s, effect, *dst, damage, filters), None];
                 }
                 RecordedOp::Sdf {
                     shape,
                     place,
                     dst,
                     damage,
-                } => return space.sdf(shape, place, *dst, damage),
+                } => return [space.sdf(shape, place, *dst, damage), None],
                 RecordedOp::Clear { color, at } => FrameCall::Clear { color: *color, at },
                 RecordedOp::Solid { dst, damage, color } => FrameCall::Solid {
                     dst: *dst,
@@ -1087,8 +1104,10 @@ pub(crate) fn replay<T: Clone>(
                 },
                 other => panic!("{other:?} cannot be replayed by the adapter"),
             };
-            space.ops(call, filters)
+            let mut ops = space.ops(call, filters);
+            [ops.next(), ops.next()]
         })
+        .flatten()
         .collect()
 }
 
@@ -1100,6 +1119,47 @@ mod tests {
     use smithay::utils::{Buffer, Physical, Rectangle, Size, Transform};
 
     use super::*;
+
+    /// The operations of `Frame::draw_solid` as a list.
+    fn solid<T>(
+        s: &FrameSpace,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        color: Color32F,
+    ) -> Vec<DrawOp<T>> {
+        solid_op(s, dst, damage, color).into_iter().collect()
+    }
+
+    /// The operations of `Frame::render_texture_from_to` as a list.
+    #[expect(clippy::too_many_arguments, reason = "those of `texture_ops`")]
+    fn texture<T: Clone>(
+        s: &FrameSpace,
+        tex: T,
+        info: TextureInfo,
+        src: Rectangle<f64, Buffer>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque: &[Rectangle<i32, Physical>],
+        src_transform: Transform,
+        alpha: f32,
+        filter: TextureFilter,
+        color: TextureColor,
+    ) -> Vec<DrawOp<T>> {
+        let ops = texture_ops(
+            s,
+            tex,
+            info,
+            src,
+            dst,
+            damage,
+            opaque,
+            src_transform,
+            alpha,
+            filter,
+            color,
+        );
+        ops.into_iter().flatten().collect()
+    }
 
     const TRANSFORMS: [Transform; 8] = [
         Transform::Normal,
@@ -1608,7 +1668,6 @@ mod tests {
         };
         space(Transform::Normal)
             .ops(call, filters)
-            .iter()
             .map(|op| match op {
                 DrawOp::Texture { draw, .. } => draw.filter,
                 other => panic!("expected a texture op, got {other:?}"),
@@ -1646,6 +1705,7 @@ mod tests {
     #[test]
     fn frame_calls_convert_like_the_converters() {
         let s = space(Transform::_90);
+        let ops = |call, filters| s.ops::<u32>(call, filters).collect::<Vec<_>>();
         let at = [phys(0, 0, 30, 40)];
         let dst = phys(5, 10, 20, 30);
         let damage = [phys(1, 1, 5, 5)];
@@ -1656,7 +1716,7 @@ mod tests {
         };
 
         assert_eq!(
-            s.ops::<u32>(
+            ops(
                 FrameCall::Clear {
                     color: RED,
                     at: &at
@@ -1666,7 +1726,7 @@ mod tests {
             clear::<u32>(&s, RED, &at)
         );
         assert_eq!(
-            s.ops::<u32>(
+            ops(
                 FrameCall::Solid {
                     dst,
                     damage: &damage,
@@ -1688,7 +1748,7 @@ mod tests {
             color: TextureColor::BLEND_SPACE,
         };
         assert_eq!(
-            s.ops(call, filters),
+            ops(call, filters),
             texture(
                 &s,
                 3u32,
@@ -1752,7 +1812,6 @@ mod tests {
             TextureFilters::default(),
         );
         let colors: Vec<TextureColor> = ops
-            .iter()
             .map(|op| match op {
                 DrawOp::Texture { draw, .. } => draw.color,
                 other => panic!("{other:?}"),
@@ -1877,6 +1936,7 @@ mod tests {
                 },
                 TextureFilters::default(),
             )
+            .collect::<Vec<_>>()
         };
         let plain = call(TextureColor::BLEND_SPACE);
         assert_eq!(plain.len(), 2, "blended and written parts");
@@ -2728,14 +2788,14 @@ mod tests {
             };
             for shape in &shapes {
                 let reach = shape.reach().expect("a shape that draws");
-                let ops: Vec<DrawOp<u32>> = s.sdf(
+                let op: Option<DrawOp<u32>> = s.sdf(
                     shape,
                     &ShapePlace::identity(),
                     reach,
                     &[Rectangle::from_size(reach.size)],
                 );
-                let [DrawOp::Sdf { shape: drawn, .. }] = &ops[..] else {
-                    panic!("{render:?}: {ops:?}");
+                let Some(DrawOp::Sdf { shape: drawn, .. }) = &op else {
+                    panic!("{render:?}: {op:?}");
                 };
                 let bounds = drawn.bounds().expect("bounds").round_out().expect("pixels");
                 let on_fb = smithay_onto_framebuffer(&s, reach);
