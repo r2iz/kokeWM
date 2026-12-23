@@ -12,9 +12,9 @@ use std::time::Duration;
 
 use koke_dbus::mutter::{PickError, PickId, PickKind, PickRequest, PickResult, Picked};
 use koke_dbus::{Reply, ReplyError};
-use koke_geom::{Framebuffer, OutputFrame, Point, Size};
+use koke_geom::{Framebuffer, OutputFrame, Point, Rect, Size};
 
-use super::grid::SIDE;
+use super::grid::{Grid, SIDE};
 use crate::app::screenshot::op::{Phase, ScreenshotOp};
 use crate::elements::scene::ScanoutShape;
 use crate::output::capture::{
@@ -76,27 +76,31 @@ fn frame(fixture: &mut Fixture, n: usize) -> (Vec<CaptureEncode>, Vec<ScanoutSha
     )
 }
 
-/// Output `n`'s framebuffer as the fake reads it back: pixel (x, y) is (x, y, 77) in RGB,
-/// each modulo 256.
+/// Output `n`'s framebuffer as the fake reads it back ([`painted_in`]).
 fn painted(fixture: &Fixture, n: usize) -> HostImage {
-    let size = fixture
-        .state()
-        .output_frame(fixture.output_ids()[n])
-        .expect("the output")
-        .mode_size();
-    let (w, h) = (size.w() as usize, size.h() as usize);
-    let mut bytes = vec![0; w * h * 4];
-    for y in 0..h {
-        for x in 0..w {
-            let at = (y * w + x) * 4;
-            bytes[at..at + 3].copy_from_slice(&[x as u8, y as u8, 77]);
-        }
-    }
+    let frame = fixture.state().output_frame(fixture.output_ids()[n]);
+    painted_in(Rect::from_size(frame.expect("the output").mode_size()))
+}
+
+/// `region` of an output's framebuffer: pixel (x, y) is (x, y, 77) in RGB, each modulo 256.
+fn painted_in(region: Rect<i32, Framebuffer>) -> HostImage {
     HostImage {
-        size: Size::<i32, Framebuffer>::new(size.w(), size.h()).unwrap(),
-        stride: w * 4,
-        bytes,
+        size: region.size(),
+        stride: region.width() as usize * 4,
+        bytes: (region.top()..region.bottom())
+            .flat_map(|y| (region.left()..region.right()).map(move |x| (x, y)))
+            .flat_map(|(x, y)| [x as u8, y as u8, 77, 0])
+            .collect(),
     }
+}
+
+/// The color picked at `at` of the output `frame`, painted so.
+fn color_at(frame: &OutputFrame, at: (f64, f64)) -> [f64; 3] {
+    let at = Point::new(at.0, at.1);
+    let region = Grid::region(frame, at).expect("the point is on the output");
+    Grid::read(&painted_in(region), frame, at)
+        .expect("the grid is read")
+        .color()
 }
 
 /// The color the fake's pixel (x, y) answers.
@@ -161,7 +165,7 @@ fn as_f32(color: [f64; 3]) -> [f32; 3] {
 }
 
 /// m6-plan 4.6 (X4): while the color pick is active the output under the pointer is read
-/// back (the whole output, forced, without the cursor) and the magnifier shows the pixels
+/// back (its pixels around the pointer alone, forced, without the cursor) and the magnifier shows the pixels
 /// around the pointer, on its output alone, dimming nothing; once the pointer moves to the
 /// other output (another scale), that one is read and shows it.
 #[test]
@@ -176,6 +180,11 @@ fn the_magnifier_shows_the_pixels_around_the_pointer_and_follows_it() {
     assert!(
         frame(&mut fixture, 1).0.is_empty(),
         "the other output is not read"
+    );
+    assert!(
+        matches!(&carried[..], [CaptureEncode { dest: CaptureDest::Host { crop, .. }, .. }]
+            if *crop == Rect::from_edges(146, 297, 155, 306).ok()),
+        "the magnifier's pixels alone: {carried:?}"
     );
     read_back(&mut fixture, 0, carried);
     let (carried, shapes) = frame(&mut fixture, 0);
@@ -698,45 +707,22 @@ fn a_readback_whose_output_changed_after_it_rode_is_read_again() {
         let (again, _) = frame(&mut fixture, 0);
         assert_eq!(again.len(), 1, "{change}: it is read again");
         read_back(&mut fixture, 0, again);
-        let expected = super::grid::Grid::read(&painted(&fixture, 0), &now, Point::new(at.0, at.1))
-            .expect("the point is on the output")
-            .color();
+        let expected = color_at(&now, at);
         assert_ne!(expected, color_of(100, 100), "{change}: another pixel now");
         assert_eq!(answered(reply), Ok(Ok(Picked::Color(expected))), "{change}");
     }
 }
 
-/// CP-M6-4 I1-2 (a): the color pick's readback holds its output's bytes of the 512 MiB the
-/// shots under way hold (m6-plan 3 の 56): while the shots under way leave less than output
-/// 0's readback (1920x1200, 9,216,000 bytes: 16 shots of the screen and 3 of output 1 leave
-/// 4,390,912), the chosen pixel's readback on it fails the pick (`PickColor`'s error) and
-/// nothing rides for it; once they ended, a pick reads it again.
+/// CP-M6-4 I1-2 (a): the color pick's readback holds its bytes (its 9×9 pixels': 324) of the
+/// 512 MiB the shots under way hold (m6-plan 3 の 56): while those leave less, the chosen
+/// pixel's readback fails the pick (`PickColor`'s error) and nothing rides for it; once they
+/// ended, a pick reads it again.
 #[test]
 fn the_color_readback_holds_its_bytes_of_the_shots_budget() {
-    use koke_dbus::mutter::{ShotArea, ShotKind, ShotName, ShotRequest};
+    use crate::app::screenshot::limits::MAX_IN_FLIGHT;
     let (mut fixture, _client) = desk(2);
-    let shoot = |fixture: &mut Fixture, kind| {
-        let (answer, reply) = Reply::channel();
-        fixture.state_mut().take_screenshot(
-            ShotRequest {
-                kind,
-                include_cursor: false,
-                name: ShotName::parse("Screenshot").expect("a name"),
-            },
-            answer,
-        );
-        reply
-    };
-    let mut shots: Vec<_> = (0..16)
-        .map(|_| shoot(&mut fixture, ShotKind::Screen))
-        .collect();
-    let second = ShotKind::Area(ShotArea {
-        x: 1280,
-        y: 0,
-        width: 1280,
-        height: 800,
-    });
-    shots.extend((0..3).map(|_| shoot(&mut fixture, second)));
+    let in_flight = fixture.state().screenshots.in_flight.clone();
+    let shots = in_flight.reserve(MAX_IN_FLIGHT - 323).expect("within");
     let reply = begin(&mut fixture, 1);
     fixture.pointer_at(100.5, 100.5);
     fixture.button(BTN_LEFT, true);
@@ -746,8 +732,7 @@ fn the_color_readback_holds_its_bytes_of_the_shots_budget() {
         matches!(answered(reply), Ok(Err(PickError::Failed(_)))),
         "past the shots' budget"
     );
-    let (carried, _) = frame(&mut fixture, 0);
-    assert_eq!(carried.len(), 16, "the screens' parts alone ride");
+    assert!(frame(&mut fixture, 0).0.is_empty(), "nothing rides");
 
     drop(shots);
     fixture.settle(&mut []).unwrap();
@@ -759,9 +744,8 @@ fn the_color_readback_holds_its_bytes_of_the_shots_budget() {
 
 /// CP-M6-4 I1-1 and I1-2 (a), at the ride: the chosen pixel's readback waits, and the loop
 /// changes its output's mode before it draws in the same iteration (it follows the pick only
-/// at its end). The readback rides no frame of the output as it is now (it holds the old
-/// mode's bytes); the loop's look reads it again with the new mode's bytes, and the pixel
-/// answered is the one under the point now.
+/// at its end). The readback rides no frame of the output as it is now; the loop's look asks it
+/// again of the output as it is, and the pixel answered is the one under the point now.
 #[test]
 fn a_readback_rides_no_frame_of_an_output_changed_since_it_was_asked() {
     use crate::app::screenshot::limits::readback_bytes;
@@ -790,14 +774,12 @@ fn a_readback_rides_no_frame_of_an_output_changed_since_it_was_asked() {
     fixture.settle(&mut []).unwrap();
     assert_eq!(
         fixture.state().screenshots.in_flight.bytes(),
-        readback_bytes(2560, 1600),
-        "the new mode's bytes"
+        readback_bytes(9, 9),
+        "the grid's bytes, whatever the mode"
     );
     let (again, _) = frame(&mut fixture, 0);
     read_back(&mut fixture, 0, again);
-    let expected = super::grid::Grid::read(&painted(&fixture, 0), &grown, Point::new(at.0, at.1))
-        .expect("the point is on the output")
-        .color();
+    let expected = color_at(&grown, at);
     assert_eq!(answered(reply), Ok(Ok(Picked::Color(expected))));
 }
 
@@ -832,8 +814,13 @@ fn a_color_whose_caller_went_as_it_was_read_is_not_logged() {
     let [readback] = &carried[..] else {
         panic!("one readback: {carried:?}");
     };
-    let CaptureDest::Host { pixels, .. } = &readback.dest else {
-        panic!("a readback into kokeWM's memory: {readback:?}");
+    let CaptureDest::Host {
+        pixels,
+        crop: Some(crop),
+        ..
+    } = &readback.dest
+    else {
+        panic!("a readback of the grid into kokeWM's memory: {readback:?}");
     };
     readback.ticket.clone().fulfil(CaptureOutcome::Drawn(
         crate::output::capture::CaptureDrawn {
@@ -843,7 +830,7 @@ fn a_color_whose_caller_went_as_it_was_read_is_not_logged() {
             delivery: Box::new(CallerGoesAsItCompletes {
                 reply: Some(reply),
                 pixels: pixels.clone(),
-                image: Some(painted(&fixture, 0)),
+                image: Some(painted_in(*crop)),
             }),
         },
     ));

@@ -12,6 +12,8 @@
 //! [`CursorBitmap::transparent`], one pixel that draws nothing. The metadata holds an image
 //! of [`CURSOR_SIZE_MAX`] pixels a side at most.
 
+use std::sync::Arc;
+
 use pipewire::spa::sys as spa_sys;
 
 /// The largest cursor image a frame carries, in pixels a side (Mutter's: consumers ask for
@@ -42,8 +44,9 @@ pub struct CursorBitmap {
     pub width: u32,
     /// Its height, in pixels.
     pub height: u32,
-    /// Its pixels: `width * height * 4` bytes.
-    pub pixels: Vec<u8>,
+    /// Its pixels: `width * height * 4` bytes, shared by the image's clones (the frames that
+    /// carry it).
+    pub pixels: Arc<[u8]>,
 }
 
 impl CursorBitmap {
@@ -52,7 +55,7 @@ impl CursorBitmap {
         Self {
             width: 0,
             height: 0,
-            pixels: Vec::new(),
+            pixels: Arc::default(),
         }
     }
 
@@ -64,7 +67,7 @@ impl CursorBitmap {
         Self {
             width: 1,
             height: 1,
-            pixels: vec![0; 4],
+            pixels: Arc::new([0; 4]),
         }
     }
 
@@ -111,7 +114,7 @@ mod tests {
         let square = |side: u32, bytes: usize| CursorBitmap {
             width: side,
             height: side,
-            pixels: vec![0; bytes],
+            pixels: vec![0; bytes].into(),
         };
         assert!(square(24, 24 * 24 * 4).is_carried());
         assert!(square(384, 384 * 384 * 4).is_carried());
@@ -130,7 +133,7 @@ mod tests {
             (transparent.width, transparent.height, transparent.stride()),
             (1, 1, 4)
         );
-        assert_eq!(transparent.pixels, [0; 4]);
+        assert_eq!(*transparent.pixels, [0; 4]);
         assert!(transparent.is_carried());
         assert_ne!(transparent, CursorBitmap::invisible());
     }

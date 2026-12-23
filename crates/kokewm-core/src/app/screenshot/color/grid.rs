@@ -6,9 +6,10 @@
 //!
 //! The pixel under a point is the output's physical pixel the point is in (as the screenshot's
 //! `compose` samples it), found in the framebuffer through the output's transform; the grid
-//! is laid out as the user sees the output, a cell the output does not have left empty.
+//! is laid out as the user sees the output, a cell the output does not have left empty. The
+//! grid's pixels alone are read back ([`Grid::region`]).
 
-use koke_geom::{GlobalLogical, OutputFrame, OutputPhysical, Point, Rect, Size};
+use koke_geom::{Framebuffer, GlobalLogical, OutputFrame, OutputPhysical, Point, Rect, Size};
 
 use crate::output::capture::HostImage;
 
@@ -25,32 +26,41 @@ pub(crate) struct Grid {
 }
 
 impl Grid {
-    /// The grid of `image` (output `frame`'s framebuffer, read back) around the pixel under
-    /// `at`. `None` if the output does not show `at`, or the image is not of the frame's mode
-    /// (the output changed while it was read).
+    /// The part of output `frame`'s framebuffer that holds the grid around the pixel under
+    /// `at`: its pixels that the output has. `None` if the output does not show `at`.
+    pub(crate) fn region(
+        frame: &OutputFrame,
+        at: Point<f64, GlobalLogical>,
+    ) -> Option<Rect<i32, Framebuffer>> {
+        let physical = frame.physical_size();
+        let (x, y) = pixel_under(frame, at)?;
+        let span = |v: i32, extent: i32| {
+            let mid = MID as i32;
+            ((v - mid).max(0), v.saturating_add(mid + 1).min(extent))
+        };
+        let ((left, right), (top, bottom)) = (span(x, physical.w()), span(y, physical.h()));
+        frame
+            .transform()
+            .inverse_transform_rect_in(Rect::from_edges(left, top, right, bottom).ok()?, physical)
+            .ok()
+    }
+
+    /// The grid of `image` (output `frame`'s [`Self::region`] around `at`, read back) around
+    /// the pixel under `at`. `None` if the output does not show `at`, or the image is not of
+    /// the region's size.
     pub(crate) fn read(
         image: &HostImage,
         frame: &OutputFrame,
         at: Point<f64, GlobalLogical>,
     ) -> Option<Self> {
-        if image.size != frame.mode_size() || !frame.logical_rect().to_f64().contains_point(at) {
-            return None;
-        }
-        let physical: Size<i32, OutputPhysical> = frame.physical_size();
-        let scale = frame.scale().as_f64();
-        let on_output = |v: f64, origin: i32, extent: i32| {
-            ((v - f64::from(origin)) * scale)
-                .floor()
-                .clamp(0.0, f64::from(extent - 1)) as i32
-        };
-        let x = on_output(at.x(), frame.origin().x(), physical.w());
-        let y = on_output(at.y(), frame.origin().y(), physical.h());
+        let region = Self::region(frame, at).filter(|region| region.size() == image.size)?;
+        let (x, y) = pixel_under(frame, at)?;
         let mut cells = [[None; SIDE]; SIDE];
         for (row, line) in cells.iter_mut().enumerate() {
             for (column, cell) in line.iter_mut().enumerate() {
                 let px = x + column as i32 - MID as i32;
                 let py = y + row as i32 - MID as i32;
-                *cell = pixel(image, frame, physical, px, py);
+                *cell = pixel((image, region), frame, px, py);
             }
         }
         Some(Self { cells })
@@ -74,14 +84,33 @@ impl Grid {
     }
 }
 
-/// The codes of output-physical pixel (`x`, `y`) of `image`, if the output has it.
+/// The physical pixel of output `frame` that `at` is in, if the output shows it.
+fn pixel_under(frame: &OutputFrame, at: Point<f64, GlobalLogical>) -> Option<(i32, i32)> {
+    if !frame.logical_rect().to_f64().contains_point(at) {
+        return None;
+    }
+    let physical: Size<i32, OutputPhysical> = frame.physical_size();
+    let scale = frame.scale().as_f64();
+    let on_output = |v: f64, origin: i32, extent: i32| {
+        ((v - f64::from(origin)) * scale)
+            .floor()
+            .clamp(0.0, f64::from(extent - 1)) as i32
+    };
+    Some((
+        on_output(at.x(), frame.origin().x(), physical.w()),
+        on_output(at.y(), frame.origin().y(), physical.h()),
+    ))
+}
+
+/// The codes of output `frame`'s physical pixel (`x`, `y`), if the output has it, from the
+/// `image` read back of its framebuffer's `region`.
 fn pixel(
-    image: &HostImage,
+    (image, region): (&HostImage, Rect<i32, Framebuffer>),
     frame: &OutputFrame,
-    physical: Size<i32, OutputPhysical>,
     x: i32,
     y: i32,
 ) -> Option<[u8; 3]> {
+    let physical = frame.physical_size();
     if !(0..physical.w()).contains(&x) || !(0..physical.h()).contains(&y) {
         return None;
     }
@@ -90,49 +119,56 @@ fn pixel(
         .transform()
         .inverse_transform_rect_in(one, physical)
         .ok()?;
-    let start =
-        usize::try_from(in_fb.top()).ok()? * image.stride + usize::try_from(in_fb.left()).ok()? * 4;
+    let column = usize::try_from(in_fb.left() - region.left()).ok()?;
+    let row = usize::try_from(in_fb.top() - region.top()).ok()?;
+    let start = row * image.stride + column * 4;
     image.bytes.get(start..start + 3)?.try_into().ok()
 }
 
 #[cfg(test)]
 mod tests {
-    use koke_geom::{Framebuffer, Scale120, Transform};
+    use koke_geom::{Scale120, Transform};
 
     use super::*;
 
-    /// An output at `origin` of `mode` at `scale` (in 120ths) turned by `transform`, and its
-    /// framebuffer read back: pixel (x, y) is (x, y, 7) in RGB, rows padded.
+    /// An output at `origin` of `mode` at `scale` (in 120ths) turned by `transform`.
     fn output(
         origin: (i32, i32),
         mode: (i32, i32),
         scale: u32,
         transform: Transform,
-    ) -> (OutputFrame, HostImage) {
+    ) -> OutputFrame {
         let size = Size::<i32, Framebuffer>::new(mode.0, mode.1).unwrap();
-        let frame = OutputFrame::new(
+        OutputFrame::new(
             Point::new(origin.0, origin.1),
             size,
             Scale120::from_wire(scale).unwrap(),
             transform,
         )
-        .unwrap();
-        let stride = mode.0 as usize * 4 + 12;
-        let mut bytes = vec![0xee; stride * mode.1 as usize];
-        for y in 0..mode.1 as usize {
-            for x in 0..mode.0 as usize {
-                let at = y * stride + x * 4;
+        .unwrap()
+    }
+
+    /// `region` of a framebuffer read back alone: its pixel (x, y) is (x, y, 7) in RGB, rows
+    /// padded.
+    fn read_back(region: Rect<i32, Framebuffer>) -> HostImage {
+        let stride = region.width() as usize * 4 + 12;
+        let mut bytes = vec![0xee; stride * region.height() as usize];
+        for (row, y) in (region.top()..region.bottom()).enumerate() {
+            for (column, x) in (region.left()..region.right()).enumerate() {
+                let at = row * stride + column * 4;
                 bytes[at..at + 3].copy_from_slice(&[x as u8, y as u8, 7]);
             }
         }
-        (
-            frame,
-            HostImage {
-                size,
-                stride,
-                bytes,
-            },
-        )
+        HostImage {
+            size: region.size(),
+            stride,
+            bytes,
+        }
+    }
+
+    /// The grid of `frame` around `at`, from its region read back.
+    fn grid(frame: &OutputFrame, at: Point<f64, GlobalLogical>) -> Option<Grid> {
+        Grid::read(&read_back(Grid::region(frame, at)?), frame, at)
     }
 
     fn at(x: f64, y: f64) -> Point<f64, GlobalLogical> {
@@ -143,8 +179,8 @@ mod tests {
     /// shows them; the answer is the center's codes over 255.
     #[test]
     fn the_center_is_the_pixel_under_the_point_and_the_answer_its_codes() {
-        let (frame, image) = output((100, 50), (64, 48), 120, Transform::Normal);
-        let grid = Grid::read(&image, &frame, at(120.5, 60.9)).expect("a grid");
+        let frame = output((100, 50), (64, 48), 120, Transform::Normal);
+        let grid = grid(&frame, at(120.5, 60.9)).expect("a grid");
         assert_eq!(grid.center(), [20, 10, 7]);
         assert_eq!(grid.cell(0, 0), Some([16, 6, 7]));
         assert_eq!(grid.cell(8, 8), Some([24, 14, 7]));
@@ -156,8 +192,8 @@ mod tests {
     /// scale, floored; the cells are physical pixels.
     #[test]
     fn the_cells_are_physical_pixels_at_the_outputs_scale() {
-        let (frame, image) = output((0, 0), (60, 60), 180, Transform::Normal);
-        let grid = Grid::read(&image, &frame, at(10.0, 20.5)).expect("a grid");
+        let frame = output((0, 0), (60, 60), 180, Transform::Normal);
+        let grid = grid(&frame, at(10.0, 20.5)).expect("a grid");
         assert_eq!(grid.center(), [15, 30, 7]);
         assert_eq!(grid.cell(3, 4), Some([14, 30, 7]));
     }
@@ -165,8 +201,8 @@ mod tests {
     /// Past the output's edges a cell is empty; the center never is.
     #[test]
     fn a_cell_past_the_edge_is_empty() {
-        let (frame, image) = output((0, 0), (32, 32), 120, Transform::Normal);
-        let grid = Grid::read(&image, &frame, at(1.5, 31.9)).expect("a grid");
+        let frame = output((0, 0), (32, 32), 120, Transform::Normal);
+        let grid = grid(&frame, at(1.5, 31.9)).expect("a grid");
         assert_eq!(grid.center(), [1, 31, 7]);
         assert_eq!(grid.cell(0, 4), None, "left of the output");
         assert_eq!(grid.cell(2, 4), None);
@@ -180,7 +216,7 @@ mod tests {
     /// turned 90°, the framebuffer's last row is the screen's left column.
     #[test]
     fn a_turned_outputs_pixel_is_found_through_its_transform() {
-        let (frame, image) = output((0, 0), (40, 20), 120, Transform::_90);
+        let frame = output((0, 0), (40, 20), 120, Transform::_90);
         assert_eq!(
             (frame.physical_size().w(), frame.physical_size().h()),
             (20, 40)
@@ -197,18 +233,60 @@ mod tests {
             [5, 16, 7],
             "screen column 3 is framebuffer row 20 - 1 - 3"
         );
-        let grid = Grid::read(&image, &frame, at(3.5, 5.5)).expect("a grid");
+        let grid = grid(&frame, at(3.5, 5.5)).expect("a grid");
         assert_eq!(grid.center(), expected);
     }
 
-    /// A point the output does not show, or an image of another mode (the output changed
-    /// while it was read), reads nothing.
+    /// The 9×9 pixels around the point alone are read back (fewer at the output's edge), where
+    /// they are in the framebuffer: every cell the output has is read, however it is turned.
     #[test]
-    fn nothing_is_read_off_the_output_or_of_another_mode() {
-        let (frame, image) = output((100, 0), (32, 32), 120, Transform::Normal);
+    fn the_grids_pixels_alone_are_read_back() {
+        let region = |mode, scale, transform, point| {
+            let frame = output((0, 0), mode, scale, transform);
+            let r = Grid::region(&frame, point).expect("a region");
+            let grid = grid(&frame, point).expect("a grid");
+            let cells = grid.cells.iter().flatten().flatten().count();
+            assert_eq!(
+                cells as i32,
+                r.width() * r.height(),
+                "every pixel is a cell"
+            );
+            (r.left(), r.top(), r.width(), r.height())
+        };
+        let upright = Transform::Normal;
+        assert_eq!(
+            region((64, 48), 120, upright, at(20.5, 10.9)),
+            (16, 6, 9, 9)
+        );
+        assert_eq!(
+            region((64, 48), 180, upright, at(10.0, 10.0)),
+            (11, 11, 9, 9)
+        );
+        assert_eq!(region((64, 48), 120, upright, at(0.0, 0.0)), (0, 0, 5, 5));
+        assert_eq!(
+            region((64, 48), 120, upright, at(63.9, 47.9)),
+            (59, 43, 5, 5)
+        );
+        assert_eq!(region((6, 5), 120, upright, at(3.0, 2.0)), (0, 0, 6, 5));
+        assert_eq!(
+            region((40, 20), 120, Transform::_90, at(3.5, 5.5)),
+            (1, 12, 9, 8)
+        );
+        for turned in [Transform::_180, Transform::_270, Transform::Flipped270] {
+            region((40, 20), 120, turned, at(3.5, 5.5));
+        }
+    }
+
+    /// A point the output does not show, or an image of another size than the region's, reads
+    /// nothing.
+    #[test]
+    fn nothing_is_read_off_the_output_or_of_another_size() {
+        let frame = output((100, 0), (32, 32), 120, Transform::Normal);
+        assert_eq!(Grid::region(&frame, at(99.9, 5.0)), None);
+        assert_eq!(Grid::region(&frame, at(132.0, 5.0)), None);
+        let image = read_back(Grid::region(&frame, at(110.0, 5.0)).expect("a region"));
+        assert!(Grid::read(&image, &frame, at(110.0, 5.0)).is_some());
         assert_eq!(Grid::read(&image, &frame, at(99.9, 5.0)), None);
-        assert_eq!(Grid::read(&image, &frame, at(132.0, 5.0)), None);
-        let (_, other) = output((100, 0), (16, 32), 120, Transform::Normal);
-        assert_eq!(Grid::read(&other, &frame, at(110.0, 5.0)), None);
+        assert_eq!(Grid::read(&image, &frame, at(101.0, 5.0)), None);
     }
 }

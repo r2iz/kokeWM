@@ -501,7 +501,7 @@ impl Shared {
                 self.fixate(format, &modifiers)
             }
             Some(Negotiated::Fixed(format)) if self.offered(format) => self.fixed_format(format),
-            None if self.offer.offers_hdr() && format::requests_hdr(pod, &self.offer) => {
+            _ if self.offer.offers_hdr() && format::requests_hdr(pod, &self.offer) => {
                 self.reject(Rejection::InvalidHdr)
             }
             _ => self.reject(Rejection::InvalidFormat),
@@ -912,6 +912,56 @@ mod tests {
         assert!(producer.format.is_none());
         assert!(producer.format_taken(sdr.last().unwrap()).is_some());
         assert_eq!(producer.format.unwrap().fourcc, XRGB8888);
+    }
+
+    /// An HDR consumer's dmabufs: the producer fixes their modifier in kokeWM's order, then
+    /// makes them.
+    #[test]
+    fn hdr_dmabufs_are_fixed_and_made_as_the_sdr_ones() {
+        let mut producer = shared(&[I915_4_TILED]);
+        producer.offer = with_hdr(producer.offer);
+        producer.offer.formats[0].modifiers = vec![I915_4_TILED, LINEAR];
+        let hdr = format::enum_formats(&producer.offer, true);
+        let fixed = producer.format_taken(&hdr[0]).unwrap();
+        let taken = VideoFormat {
+            fourcc: crate::XRGB2101010,
+            width: 1920,
+            height: 1080,
+            max_fps: (60, 1),
+            memory: Memory::Dmabuf { modifier: LINEAR },
+        };
+        assert_eq!(
+            format::negotiated(&fixed[0]),
+            Some(Negotiated::Fixed(taken)),
+            "the first that can be made"
+        );
+        let params = producer.format_taken(&fixed[0]).unwrap();
+        assert_eq!(buffers_stride(&params), Some(7680), "the allocator's");
+        assert_eq!(producer.format, Some(taken));
+        let (_, memory, _) = producer.make_buffer().expect("a dmabuf");
+        assert_eq!(memory.memory, Memory::Dmabuf { modifier: LINEAR });
+    }
+
+    /// Dmabufs that cannot be made leave the stream HDR, in memfds; a modifier that was not
+    /// offered withdraws HDR.
+    #[test]
+    fn hdr_dmabufs_fall_back_to_hdr_memfds_then_to_sdr() {
+        let mut producer = shared(&[I915_4_TILED, LINEAR]);
+        producer.offer = with_hdr(producer.offer);
+        producer.offer.formats[0].modifiers = vec![I915_4_TILED, LINEAR];
+        let hdr = format::enum_formats(&producer.offer, true);
+        let memfds = format::enum_formats(&producer.offer, false);
+        assert_eq!(producer.format_taken(&hdr[0]), Some(memfds.clone()));
+        assert!(producer.format_taken(&memfds[0]).is_some());
+        let format = producer.format.unwrap();
+        assert_eq!(
+            (format.fourcc, format.memory),
+            (crate::XRGB2101010, Memory::Memfd)
+        );
+        let unoffered = xr30_with_modifier(&producer.offer);
+        let sdr = producer.format_taken(&unoffered).unwrap();
+        assert!(!producer.offer.offers_hdr());
+        assert_eq!(sdr, format::enum_formats(&producer.offer, true));
     }
 
     #[test]

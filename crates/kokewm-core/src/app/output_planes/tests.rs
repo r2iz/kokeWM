@@ -2435,6 +2435,7 @@ fn host_capture() -> (CaptureEncode, CaptureReceipt) {
             image: CaptureImageKey::new(),
             pixels: HostPixels::new(),
             format: HostFormat::Opaque,
+            crop: None,
         },
         damage: Vec::new(),
         cursor: false,

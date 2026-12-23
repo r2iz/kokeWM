@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! wlr-screencopy requests and events on the headless fixture.
 
+mod dmabuf;
+
 use wayland_client::backend::WaylandError;
 use wayland_client::protocol::wl_buffer::WlBuffer;
 use wayland_client::{Proxy, WEnum};
@@ -341,4 +343,78 @@ fn removing_an_output_fails_its_in_flight_copy_once() {
     drawer.complete();
     settle(&mut fixture, &mut [&mut client]);
     assert_eq!(client.screencopy_events(&frame).len(), 3);
+}
+
+/// The image the copy on the output's next frame is encoded into.
+fn copy_image(fixture: &mut Fixture, drawer: &mut FakeCaptureDrawer) -> std::rc::Weak<()> {
+    let id = fixture.output_id();
+    let captures = fixture.state_mut().scene_for(id).captures;
+    let [capture] = captures.as_slice() else {
+        panic!("one copy: {captures:?}");
+    };
+    let CaptureDest::Shm { image, .. } = &capture.dest else {
+        panic!("an shm copy: {capture:?}");
+    };
+    let image = image.downgrade();
+    assert_eq!(drawer.draw(captures), 1);
+    image
+}
+
+/// A recorder's copies (each frame's, of whatever region) are encoded into one image of the
+/// output's: no image is made for each of them. Two copies in flight have one each, and none
+/// is kept once the client is gone.
+#[test]
+fn a_recorders_copies_share_one_image() {
+    let mut fixture = Fixture::new().unwrap();
+    let mut client = fixture.connect().unwrap();
+    let manager = client.bind_screencopy(3).unwrap();
+    let mut drawer = FakeCaptureDrawer::new();
+    let mut first = None;
+    for (region, size) in [
+        (None, (1280, 800)),
+        (Some((10, 20, 30, 40)), (30, 40)),
+        (None, (1280, 800)),
+    ] {
+        let frame = client
+            .screencopy(&manager, "fixture-1", false, region)
+            .unwrap();
+        settle(&mut fixture, &mut [&mut client]);
+        let buffer = offered_buffer(&mut client, &frame, size);
+        frame.copy(&buffer);
+        settle(&mut fixture, &mut [&mut client]);
+        let image = copy_image(&mut fixture, &mut drawer);
+        let first = first.get_or_insert_with(|| image.clone());
+        assert!(first.ptr_eq(&image), "{region:?}: the image kept");
+        drawer.complete();
+        settle(&mut fixture, &mut [&mut client]);
+        assert_ready(&client.screencopy_events(&frame)[2..], None);
+        frame.destroy();
+        buffer.destroy();
+    }
+
+    let frames: Vec<Frame> = (0..2)
+        .map(|_| full_output(&mut fixture, &mut client, &manager))
+        .collect();
+    let mut images = Vec::new();
+    for frame in &frames {
+        let buffer = offered_buffer(&mut client, frame, (1280, 800));
+        frame.copy(&buffer);
+        settle(&mut fixture, &mut [&mut client]);
+        // The one before is drawn and not read back yet.
+        images.push(copy_image(&mut fixture, &mut drawer));
+    }
+    assert!(first.as_ref().is_some_and(|first| first.ptr_eq(&images[0])));
+    assert!(!images[0].ptr_eq(&images[1]), "in flight together");
+    drawer.complete();
+    settle(&mut fixture, &mut [&mut client]);
+    let kept = |images: &[std::rc::Weak<()>]| {
+        images
+            .iter()
+            .filter(|image| image.strong_count() > 0)
+            .count()
+    };
+    assert_eq!(kept(&images), 1, "one image an output");
+    fixture.disconnect(client).unwrap();
+    settle(&mut fixture, &mut []);
+    assert_eq!(kept(&images), 0);
 }

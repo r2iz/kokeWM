@@ -393,7 +393,7 @@ fn cursor_layout(
                 // An invisible cursor's bitmap has no data.
                 offset: if b.pixels.is_empty() { 0 } else { BITMAP_HEAD },
             };
-            (header, b.pixels.as_slice())
+            (header, &*b.pixels)
         });
     let header = spa_sys::spa_meta_cursor {
         id: CURSOR_ID,
@@ -564,7 +564,7 @@ mod tests {
         let image = CursorBitmap {
             width: 2,
             height: 2,
-            pixels: pixels.clone(),
+            pixels: pixels.clone().into(),
         };
         let changed_meta = on(Some(image));
         let (changed, image) = cursor_layout(&changed_meta, ROOM).expect("a header");
@@ -589,7 +589,7 @@ mod tests {
         let large = CursorBitmap {
             width: 8,
             height: 8,
-            pixels: vec![0; 256],
+            pixels: vec![0; 256].into(),
         };
         let large_meta = on(Some(large));
         let (kept, image) = cursor_layout(&large_meta, ROOM).expect("a header");

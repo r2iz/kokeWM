@@ -1727,7 +1727,7 @@ fn an_embedding_metadata_cast_shows_the_policys_cursor_in_its_pixels() {
     else {
         panic!("the transparent image");
     };
-    assert_eq!(transparent.pixels, [0; 4], "it draws nothing");
+    assert_eq!(transparent.pixels[..], [0; 4], "it draws nothing");
     let off: Vec<_> = picture((100, 50))
         .filter(|p| !green_at(&pixels, *p))
         .collect();

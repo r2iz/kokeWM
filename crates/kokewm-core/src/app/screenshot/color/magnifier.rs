@@ -162,19 +162,17 @@ mod tests {
             Transform::Normal,
         )
         .unwrap();
-        let mut bytes = vec![0; 100 * 100 * 4];
-        for py in 0..100 {
-            for px in 0..100 {
-                let at = (py * 100 + px) * 4;
-                bytes[at..at + 3].copy_from_slice(&[px as u8, py as u8, 200]);
-            }
-        }
+        let at = Point::new(x, y);
+        let region = Grid::region(&frame, at).unwrap();
         let image = HostImage {
-            size,
-            stride: 400,
-            bytes,
+            size: region.size(),
+            stride: region.width() as usize * 4,
+            bytes: (region.top()..region.bottom())
+                .flat_map(|py| (region.left()..region.right()).map(move |px| (px, py)))
+                .flat_map(|(px, py)| [px as u8, py as u8, 200, 0])
+                .collect(),
         };
-        Grid::read(&image, &frame, Point::new(x, y)).unwrap()
+        Grid::read(&image, &frame, at).unwrap()
     }
 
     /// One square of the magnifier.

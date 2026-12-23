@@ -10,8 +10,9 @@ use std::time::Duration;
 
 use koke_dbus::mutter::{ShotArea, ShotKind, ShotName, ShotRequest, ShotResult};
 use koke_dbus::{Reply, ReplyError};
-use koke_geom::{Framebuffer, Size};
+use koke_geom::{Framebuffer, Rect, Size};
 
+use super::limits::readback_bytes;
 use crate::output::capture::{CaptureDest, CaptureEncode, HostFormat, HostImage};
 use crate::testkit::fake_capture::FakeCaptureDrawer;
 use crate::testkit::fixture::{Fixture, OutputSpec};
@@ -171,8 +172,21 @@ fn an_area_is_cut_out_of_the_outputs_under_it() {
         height: 40,
     };
     let reply = shoot(&mut fixture, request(ShotKind::Area(area), false));
+    assert_eq!(
+        fixture.state().screenshots.in_flight.bytes(),
+        2 * readback_bytes(45, 60),
+        "the area's pixels read back and its picture"
+    );
+    let carried = captures(&mut fixture, 0);
+    assert!(
+        matches!(&carried[..], [CaptureEncode { dest: CaptureDest::Host { crop, .. }, .. }]
+            if *crop == Rect::from_edges(15, 30, 60, 90).ok()),
+        "the area's pixels alone: {carried:?}"
+    );
     let mut first = FakeCaptureDrawer::new();
-    draw(&mut fixture, 0, &mut first, solid(1920, 1200, [1, 2, 3]));
+    first.paint(solid(1920, 1200, [1, 2, 3]));
+    assert_eq!(first.draw(carried), 1);
+    first.complete();
     assert!(
         captures(&mut fixture, 1).is_empty(),
         "the second is not under it"

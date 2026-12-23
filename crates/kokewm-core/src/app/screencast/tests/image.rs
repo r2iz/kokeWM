@@ -213,8 +213,8 @@ fn frame(
 /// Judgment-log 140 (S4: D12, D13): under `image`, a metadata cast's cursor image is the
 /// picture of the cursor of the policy's that shows, drawn on the cast's offscreen at the
 /// cast's scale (a 16 px picture is 24 pixels at 1.5, its hotspot (8, 8) at (12, 12)), and its
-/// frames never embed it; once the policy forgets it, the plain cursor's image is drawn and
-/// told again, and so it is when the value goes back to `theme`.
+/// frames never embed it; once the policy forgets it, the plain cursor's image is told again,
+/// and so it is when the value goes back to `theme`.
 #[test]
 fn an_image_metadata_cast_tells_the_policys_picture() {
     let mut fixture = Fixture::two_outputs().unwrap();
@@ -238,7 +238,7 @@ fn an_image_metadata_cast_tells_the_policys_picture() {
     // Forgotten: the plain cursor's image.
     forget(&mut fixture);
     let (jobs, cursor) = frame(&mut fixture, &mut drawers, &stream, later(0), true);
-    assert_eq!(jobs, [(size(36, 36), scale(180), "cursor image")]);
+    assert_eq!(jobs, [], "the theme's own pixels");
     assert_eq!(cursor, Some(((300, 75), HOTSPOT, PLAIN)));
 
     // Declared again, then the value goes back to the theme: the plain cursor's image.
@@ -248,7 +248,7 @@ fn an_image_metadata_cast_tells_the_policys_picture() {
     assert_eq!(cursor, Some(((300, 75), (12, 12), picture)));
     policy_cursor(&mut fixture, PolicyCursorCapture::Theme);
     let (jobs, cursor) = frame(&mut fixture, &mut drawers, &stream, later(0), true);
-    assert_eq!(jobs, [(size(36, 36), scale(180), "cursor image")]);
+    assert_eq!(jobs, [], "the theme's own pixels");
     assert_eq!(cursor, Some(((300, 75), HOTSPOT, PLAIN)));
 }
 
@@ -288,7 +288,7 @@ fn an_image_read_back_across_a_reload_of_policy_cursor_is_not_told() {
     policy_cursor(&mut fixture, PolicyCursorCapture::Theme);
     let (jobs, cursor) = frame(&mut fixture, &mut drawers, &stream, later(0), true);
     assert_eq!(cursor, Some(((150, 75), HOTSPOT, PLAIN)));
-    assert_eq!(jobs, [(size(36, 36), scale(180), "cursor image")]);
+    assert_eq!(jobs, [], "the theme's own pixels");
 }
 
 /// Judgment-log 140 (S4: D15; the plan's P6): a live cursor's picture changes as it plays,
@@ -462,6 +462,7 @@ fn a_still_trees_picture_at_a_window_casts_own_scale_is_rastered_once() {
                 pictures.push(Rc::clone(&picture.picture.pixels));
             }
             drawer.frame(EncodeDamage::Full);
+            drawer.paint_blank(job.size);
             drawer.draw(job.captures);
         }
         drawer.complete();

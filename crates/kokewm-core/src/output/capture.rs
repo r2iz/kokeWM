@@ -18,8 +18,8 @@ use std::task::Poll;
 use koke_color::{DisplayLuminance, EncodePlan, Nits, OutputColor};
 use koke_geom::{Framebuffer, Rect, Size};
 use koke_render::EncodeDamage;
-use smithay::backend::allocator::Fourcc;
 use smithay::backend::allocator::dmabuf::Dmabuf;
+use smithay::backend::allocator::{Buffer as _, Fourcc};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::utils::{Physical, Rectangle};
 
@@ -50,9 +50,17 @@ pub(crate) struct CaptureEncode {
 }
 
 impl CaptureEncode {
-    /// This stream cannot reuse an image encoded from an SDR scene.
+    /// Its buffer is an HDR stream's (XR30, a memfd or a dmabuf): only an HDR scene's own PQ
+    /// encode fills it, so an image encoded from an SDR scene is not reused for it.
     pub(crate) fn requires_pq(&self) -> bool {
-        matches!(&self.dest, CaptureDest::Memfd(dest) if dest.format == Fourcc::Xrgb2101010)
+        let format = match &self.dest {
+            CaptureDest::Memfd(dest) => dest.format,
+            CaptureDest::Dmabuf(dmabuf) => dmabuf.format().code,
+            CaptureDest::AwaitedDmabuf(_) | CaptureDest::Shm { .. } | CaptureDest::Host { .. } => {
+                return false;
+            }
+        };
+        format == Fourcc::Xrgb2101010
     }
 
     /// XR30 carries the output's own PQ encode. A layer has no output plan and
@@ -133,12 +141,14 @@ pub(crate) enum CaptureDest {
         crop: Option<Rect<i32, Framebuffer>>,
     },
     /// The compositor's own memory (a screenshot, `app::screenshot`): the encode writes the
-    /// capture's own image (kept under `image`) in `format`, which is read back whole into
-    /// `pixels`.
+    /// capture's own image (kept under `image`) in `format`, which is read back into `pixels`.
     Host {
         image: CaptureImageKey,
         pixels: HostPixels,
         format: HostFormat,
+        /// The nonempty scene rectangle encoded and read back alone (the pixels are then its
+        /// own, from its corner), or the whole scene if absent.
+        crop: Option<Rect<i32, Framebuffer>>,
     },
     /// A memfd of kokeWM's (a PipeWire stream's buffer): as an shm buffer, through the
     /// capture's own image.
@@ -186,13 +196,36 @@ impl HostFormat {
     }
 }
 
-/// The pixels read back of a capture into the compositor's memory: rows of `size`, `stride`
-/// bytes apart, in the [`HostFormat`] its capture asked for.
+/// The pixels read back of a capture into the compositor's memory (the scene's, or its
+/// crop's): rows of `size`, `stride` bytes apart, in the [`HostFormat`] its capture asked for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct HostImage {
     pub(crate) size: Size<i32, Framebuffer>,
     pub(crate) stride: usize,
     pub(crate) bytes: Vec<u8>,
+}
+
+impl HostImage {
+    /// The pixels' rows without padding, in the allocation they were read back into; `None`
+    /// if the bytes hold fewer rows than the size, or a stride is narrower than the width.
+    pub(crate) fn into_packed(self) -> Option<Vec<u8>> {
+        let row = self.size.w().unsigned_abs() as usize * 4;
+        let rows = self.size.h().unsigned_abs() as usize;
+        let Self {
+            stride, mut bytes, ..
+        } = self;
+        let end = rows.checked_sub(1).map_or(0, |last| last * stride + row);
+        if stride < row || bytes.len() < end {
+            return None;
+        }
+        if stride > row {
+            for y in 1..rows {
+                bytes.copy_within(y * stride..y * stride + row, y * row);
+            }
+        }
+        bytes.truncate(rows * row);
+        Some(bytes)
+    }
 }
 
 impl HostPixels {
@@ -396,6 +429,29 @@ mod tests {
             code(2.0) > code(1.0) && code(2.0) < 255.0,
             "a highlight is compressed"
         );
+    }
+
+    /// The rows move up over their padding in place: no second buffer of the picture's size;
+    /// bytes that do not hold the size are none.
+    #[test]
+    fn packed_pixels_keep_their_allocation() {
+        let image = |w, h, stride, bytes: Vec<u8>| HostImage {
+            size: Size::new(w, h).expect("a size"),
+            stride,
+            bytes,
+        };
+        let padded: Vec<u8> = (0..32).collect();
+        let at = padded.as_ptr();
+        // The last row needs no padding.
+        let packed = image(2, 3, 12, padded).into_packed().expect("three rows");
+        let expected: Vec<u8> = (0..8).chain(12..20).chain(24..32).collect();
+        assert_eq!(packed, expected);
+        assert_eq!(packed.as_ptr(), at, "in place");
+        let tight: Vec<u8> = (0..16).collect();
+        assert_eq!(image(2, 2, 8, tight.clone()).into_packed(), Some(tight));
+        assert_eq!(image(2, 3, 12, vec![0; 31]).into_packed(), None, "short");
+        assert_eq!(image(2, 1, 4, vec![0; 64]).into_packed(), None, "narrow");
+        assert_eq!(image(2, 0, 8, Vec::new()).into_packed(), Some(Vec::new()));
     }
 
     /// J-3043: a wide-gamut SDR window's capture from its layer takes koke-color's

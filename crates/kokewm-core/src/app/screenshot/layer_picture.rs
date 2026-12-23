@@ -44,6 +44,7 @@ pub(crate) fn layer_readback() -> (CaptureDest, LayerPixels) {
         image: image.clone(),
         pixels: pixels.clone(),
         format: HostFormat::Alpha,
+        crop: None,
     };
     (
         dest,
@@ -84,16 +85,16 @@ fn rows_of(image: &HostImage) -> Result<Vec<&[u8]>, PictureError> {
 }
 
 /// [`picture_of`] without the cut: every pixel of `image` stays where it is, even if none of
-/// them shows anything.
-pub(super) fn uncut_picture_of(image: &HostImage) -> Result<Picture, PictureError> {
-    let rows = rows_of(image)?;
-    let mut rgba = Vec::with_capacity(rows.iter().map(|row| row.len()).sum());
-    for row in &rows {
-        rgba.extend(row.as_chunks::<4>().0.iter().flat_map(|p| straight(*p)));
+/// them shows anything. The picture is made in the read-back pixels' own memory.
+pub(super) fn uncut_picture_of(image: HostImage) -> Result<Picture, PictureError> {
+    let size = image.size;
+    let mut rgba = image.into_packed().ok_or(PictureError::Short)?;
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        *pixel = straight(*pixel);
     }
     Ok(Picture {
-        width: image.size.w().unsigned_abs(),
-        height: image.size.h().unsigned_abs(),
+        width: size.w().unsigned_abs(),
+        height: size.h().unsigned_abs(),
         rgba,
     })
 }
@@ -172,6 +173,7 @@ mod tests {
             image: key,
             pixels: delivered,
             format,
+            crop: None,
         } = dest
         else {
             panic!("into kokeWM's memory: {dest:?}");
@@ -260,17 +262,21 @@ mod tests {
     fn an_uncut_picture_keeps_every_pixel_in_its_place() {
         let padding = [7, 7, 7, 255];
         let bytes = [[0; 4], [0; 4], padding, [0; 4], [64, 32, 0, 128], padding];
+        let padded = image(2, 2, 12, bytes.as_flattened());
+        let at = padded.bytes.as_ptr();
+        let got = uncut_picture_of(padded).expect("a picture");
+        assert_eq!(got.rgba.as_ptr(), at, "made where it was read back");
         assert_eq!(
-            uncut_picture_of(&image(2, 2, 12, bytes.as_flattened())),
-            Ok(picture(2, 2, &[[0; 4], [0; 4], [0; 4], [128, 64, 0, 128]]))
+            got,
+            picture(2, 2, &[[0; 4], [0; 4], [0; 4], [128, 64, 0, 128]])
         );
         assert_eq!(
-            uncut_picture_of(&rows(2, 1, &[[0; 4], [9, 9, 9, 0]])),
+            uncut_picture_of(rows(2, 1, &[[0; 4], [9, 9, 9, 0]])),
             Ok(picture(2, 1, &[[0; 4]; 2])),
             "transparent alone keeps its size"
         );
         let short = image(2, 2, 8, &[255; 12]);
-        assert_eq!(uncut_picture_of(&short), Err(PictureError::Short));
+        assert_eq!(uncut_picture_of(short), Err(PictureError::Short));
     }
 
     #[test]

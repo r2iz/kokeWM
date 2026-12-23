@@ -3,11 +3,12 @@
 //! the formats as DRM fourcc codes with their modifiers in kokeWM's order of preference,
 //! turned into PipeWire's format parameters, and the format the consumer picked read back.
 //!
-//! - An opt-in PQ stream first offers XR30 as a linear memfd with mandatory colorimetry.
-//!   Each SDR format with modifiers is offered as dmabufs first, its modifier left to the
+//! - Each format with modifiers is offered as dmabufs first, its modifier left to the
 //!   producer (`DONT_FIXATE`, the order kept: 4_TILED and LINEAR before the compressed
 //!   ones), then every format again as memfd buffers without a modifier, the path every
 //!   consumer takes.
+//! - An opt-in PQ stream offers XR30 so before any SDR format (its dmabufs, then its
+//!   memfds), its colorimetry mandatory in both.
 //! - A consumer that took a dmabuf format leaves the modifier a choice; the producer then
 //!   fixes it by allocating ([`Negotiated::Fixate`]) and offers that one alone.
 //! - The size is the source's and the frame rate variable (0/1), up to the source's
@@ -92,8 +93,8 @@ pub struct StreamOffer {
     pub height: u32,
     /// The most frames a second the source shows (its refresh, rounded up).
     pub max_fps: u32,
-    /// The formats, most wanted first. XR30 is memfd only. SDR formats also offer
-    /// dmabufs with their listed modifiers when the stream can allocate them.
+    /// The formats, most wanted first (XR30 before the SDR ones, wherever it is listed):
+    /// memfds, and dmabufs with their listed modifiers when the stream can allocate them.
     pub formats: Vec<FormatOffer>,
     /// The frames tell the cursor as metadata ([`CursorMeta`](crate::CursorMeta)), for a
     /// consumer that draws it itself; their pixels show none, but for a frame whose
@@ -158,30 +159,30 @@ fn drm_format(format: SpaFormat) -> Option<u32> {
     FORMATS.iter().find(|(_, f)| *f == format).map(|(c, _)| *c)
 }
 
-/// An explicit HDR offer precedes the ordinary SDR dmabuf and memfd offers.
+/// The `EnumFormat` parameters of `offer`: an HDR offer's XR30, then the SDR formats, each
+/// of the two as dmabufs (if `dmabuf`) before memfds.
 pub(crate) fn enum_formats(offer: &StreamOffer, dmabuf: bool) -> Vec<Vec<u8>> {
-    let carried = || {
-        offer
-            .formats
-            .iter()
-            .filter(|f| f.fourcc != XRGB2101010)
-            .filter_map(|f| Some((f, spa_format(f.fourcc)?)))
-    };
     let mut pods = Vec::new();
-    if offer.offers_hdr() {
-        pods.push(format_pod(offer, SpaFormat::xRGB_210LE, None));
-    }
-    if dmabuf {
-        for (f, spa) in carried().filter(|(f, _)| !f.modifiers.is_empty()) {
-            pods.push(format_pod(
-                offer,
-                spa,
-                Some(Modifiers::Choice(&f.modifiers)),
-            ));
+    for hdr in [true, false] {
+        let carried = || {
+            offer
+                .formats
+                .iter()
+                .filter(move |f| (f.fourcc == XRGB2101010) == hdr)
+                .filter_map(|f| Some((f, spa_format(f.fourcc)?)))
+        };
+        if dmabuf {
+            for (f, spa) in carried().filter(|(f, _)| !f.modifiers.is_empty()) {
+                pods.push(format_pod(
+                    offer,
+                    spa,
+                    Some(Modifiers::Choice(&f.modifiers)),
+                ));
+            }
         }
-    }
-    for (_, spa) in carried() {
-        pods.push(format_pod(offer, spa, None));
+        for (_, spa) in carried() {
+            pods.push(format_pod(offer, spa, None));
+        }
     }
     pods
 }
@@ -470,9 +471,6 @@ pub(crate) fn negotiated(pod: &[u8]) -> Option<Negotiated> {
     let (width, height) = size?;
     let fourcc = fourcc?;
     if fourcc == XRGB2101010 {
-        if modifiers.is_some() {
-            return None;
-        }
         let media = [
             (
                 FormatProperties::MediaType.as_raw(),
@@ -710,6 +708,49 @@ mod tests {
             },
         )));
         assert_eq!(negotiated(&serialize(ambiguous)), None);
+    }
+
+    /// An HDR stream's dmabufs and memfds come before any SDR buffer, and its dmabufs name
+    /// the same mandatory colorimetry: a consumer that does not read PQ takes neither.
+    #[test]
+    fn hdr_dmabufs_are_offered_first_with_the_memfds_colorimetry() {
+        let mut hdr = offer();
+        hdr.formats.insert(
+            0,
+            FormatOffer {
+                fourcc: XRGB2101010,
+                modifiers: vec![I915_4_TILED, LINEAR],
+            },
+        );
+        let pods = enum_formats(&hdr, true);
+        assert_eq!(&pods[2..], enum_formats(&offer(), true));
+        let Some(Negotiated::Fixate { format, modifiers }) = negotiated(&pods[0]) else {
+            panic!("XR30's modifier is left to the producer");
+        };
+        assert_eq!(format.fourcc, XRGB2101010);
+        assert_eq!(modifiers, [I915_4_TILED, LINEAR]);
+        assert_eq!(
+            negotiated(&pods[1]),
+            Some(Negotiated::Fixed(format)),
+            "the same format in memfds"
+        );
+        let fixed = VideoFormat {
+            memory: Memory::Dmabuf { modifier: LINEAR },
+            ..format
+        };
+        let after = fixed_formats(&hdr, &fixed);
+        assert_eq!(negotiated(&after[0]), Some(Negotiated::Fixed(fixed)));
+        assert_eq!(&after[1..], enum_formats(&hdr, false));
+        for pod in [&pods[0], &after[0]] {
+            for (key, expected) in PQ_RGB {
+                let mut wrong = object(pod);
+                let p = wrong.properties.iter_mut().find(|p| p.key == key).unwrap();
+                assert_eq!(p.value, Value::Id(Id(expected)));
+                assert!(p.flags.contains(PropertyFlags::MANDATORY));
+                p.value = Value::Id(Id(0));
+                assert_eq!(negotiated(&serialize(wrong)), None);
+            }
+        }
     }
 
     /// The DRM codes are PipeWire's little-endian names: XRGB8888 is BGRx in memory.

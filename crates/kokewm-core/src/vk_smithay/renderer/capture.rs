@@ -14,11 +14,14 @@
 //!   it by an encode whose tone or cursor flag differs from the image's last one), the
 //!   capture's damage or its entire crop is read back in the same submission, and written
 //!   into the client's pool once the submission completed (`ShmBuffer::write_rows`).
+//! - The image is always of the scene's size, but a cropped capture encodes nothing outside
+//!   its crop: the image then shows the scene only there ([`Held`]).
 //! - A memfd of kokeWM's (a PipeWire stream's buffer) is drawn as an shm buffer is, and its
-//!   rows written with `pwrite` (no mapping).
+//!   rows written with `pwrite` (no mapping: `mmap` is unsafe, which this crate denies),
+//!   whole rows in one write.
 //! - A capture into the compositor's memory (a screenshot, a window's layer) is drawn through
 //!   its own image as an shm buffer is, in its `HostFormat` (an output's scene opaque, a
-//!   window's layer with its alpha), and read back whole into its pixels.
+//!   window's layer with its alpha), and it or its crop is read back whole into its pixels.
 //! - A capture redraws what changed in the scene since its previous frame, plus what its
 //!   reader asks for; it draws nothing when nothing changed, unless forced.
 
@@ -62,10 +65,40 @@ struct ImageEntry {
     key: Weak<()>,
     image: CaptureImage,
     /// What the image shows; `None` if unknown.
-    holds: Option<ScenePoint>,
+    holds: Option<Held>,
     /// How its pixels were encoded: an encode of another way draws all of it.
     way: Encoding,
     _tracked: Tracked,
+}
+
+/// What a capture's own image shows: the scene as it was at `point`, within `region` (outside
+/// it, older pixels or none).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Held {
+    point: ScenePoint,
+    region: Rect<i32, Framebuffer>,
+}
+
+/// What an encode writes into an image of the scene's `size` that shows `holds`, so that it
+/// shows `region` of the scene, whose `history` this is, as it is now; nothing outside
+/// `region`.
+fn redraw(
+    history: &CaptureHistory,
+    size: Size<i32, Framebuffer>,
+    region: Rect<i32, Framebuffer>,
+    holds: Option<Held>,
+) -> EncodeDamage {
+    let shown = holds.filter(|held| held.region.intersection(&region) == Some(region));
+    match history.since(shown.map(|held| held.point)) {
+        EncodeDamage::Full if region == Rect::from_size(size) => EncodeDamage::Full,
+        EncodeDamage::Full => EncodeDamage::Partial(vec![region]),
+        EncodeDamage::Partial(rects) => EncodeDamage::Partial(
+            rects
+                .iter()
+                .filter_map(|rect| rect.intersection(&region))
+                .collect(),
+        ),
+    }
 }
 
 /// How a capture's own image was encoded: with which tone (m5b-plan 4.11) and whether its
@@ -106,7 +139,7 @@ impl CaptureImages {
         (size, format, way): (Size<i32, Framebuffer>, DrmFourcc, Encoding),
         census: &Census,
         make: impl FnOnce() -> Result<CaptureImage, VkSmithayError>,
-    ) -> Result<(CaptureImage, Option<ScenePoint>), VkSmithayError> {
+    ) -> Result<(CaptureImage, Option<Held>), VkSmithayError> {
         let weak = key.downgrade();
         let format = fourcc_to_gpu(format);
         if let Some(e) = self.entries.iter().find(|e| e.key.ptr_eq(&weak))
@@ -130,7 +163,7 @@ impl CaptureImages {
     }
 
     /// The image of `key` shows `holds` now, encoded `way`.
-    fn held(&mut self, key: &Weak<()>, holds: Option<ScenePoint>, way: Encoding) {
+    fn held(&mut self, key: &Weak<()>, holds: Option<Held>, way: Encoding) {
         if let Some(e) = self.entries.iter_mut().find(|e| e.key.ptr_eq(key)) {
             e.holds = holds;
             e.way = way;
@@ -154,14 +187,14 @@ enum RidingDest {
     Shm {
         image: CaptureImage,
         /// What the image showed when the capture was resolved.
-        holds: Option<ScenePoint>,
+        holds: Option<Held>,
         buffer: HostRows,
         key: Weak<()>,
     },
     Host {
         image: CaptureImage,
         /// What the image showed when the capture was resolved.
-        holds: Option<ScenePoint>,
+        holds: Option<Held>,
         pixels: HostPixels,
         key: Weak<()>,
     },
@@ -169,7 +202,7 @@ enum RidingDest {
 
 impl RidingDest {
     /// The capture's own image and what it showed (the shm and host paths).
-    fn own_image(&self) -> Option<(&CaptureImage, Option<ScenePoint>, &Weak<()>)> {
+    fn own_image(&self) -> Option<(&CaptureImage, Option<Held>, &Weak<()>)> {
         match self {
             Self::Target(_) => None,
             Self::Shm {
@@ -189,14 +222,23 @@ enum HostRows {
     Memfd { fd: Rc<OwnedFd>, stride: u32 },
 }
 
+/// The part of a scene of `size` that a capture of `crop` shows; `None` for a crop that is
+/// empty or not within the scene.
+fn shown_region(
+    size: Size<i32, Framebuffer>,
+    crop: Option<Rect<i32, Framebuffer>>,
+) -> Option<Rect<i32, Framebuffer>> {
+    let full = Rect::from_size(size);
+    let region = crop.unwrap_or(full);
+    (full.intersection(&region) == Some(region)).then_some(region)
+}
+
 fn fits_shm(
     size: Size<i32, Framebuffer>,
     crop: Option<Rect<i32, Framebuffer>>,
     buffer: (i32, i32),
 ) -> bool {
-    let full = Rect::from_size(size);
-    let region = crop.unwrap_or(full);
-    full.intersection(&region) == Some(region) && buffer == (region.width(), region.height())
+    shown_region(size, crop).is_some_and(|region| buffer == (region.width(), region.height()))
 }
 
 /// Resolves `encode` for a scene of `size`: its buffer's render target, or its own image
@@ -271,20 +313,21 @@ pub(in crate::vk_smithay) fn resolve(
             image,
             pixels,
             format,
-        } => {
+            crop,
+        } => shown_region(size, *crop).and_then(|_| {
             let fourcc = format.fourcc();
-            images
+            let (image, holds) = images
                 .get(image, (size, fourcc, Encoding::of(&encode)), census, || {
                     make_image(size, fourcc)
                 })
-                .ok()
-                .map(|(image, holds)| RidingDest::Host {
-                    image,
-                    holds,
-                    pixels: pixels.clone(),
-                    key: encode_key(&encode),
-                })
-        }
+                .ok()?;
+            Some(RidingDest::Host {
+                image,
+                holds,
+                pixels: pixels.clone(),
+                key: encode_key(&encode),
+            })
+        }),
     };
     match dest {
         Some(dest) => Some(Riding { encode, dest }),
@@ -311,16 +354,19 @@ pub(in crate::vk_smithay) struct Plan {
     since: EncodeDamage,
     /// What the encode writes into the capture's target.
     encode: EncodeDamage,
+    /// What the target shows of the scene once it did.
+    region: Rect<i32, Framebuffer>,
     /// The part of the target read back (the shm path).
     readback: Option<Readback>,
 }
 
 impl Plan {
-    /// The cached image covers the scene, but a fresh client buffer needs the entire crop.
+    /// Only the crop is encoded, but a fresh buffer needs all of it read back.
     fn cropped(
         history: &CaptureHistory,
+        size: Size<i32, Framebuffer>,
         crop: Rect<i32, Framebuffer>,
-        holds: Option<ScenePoint>,
+        holds: Option<Held>,
         news_since: Option<ScenePoint>,
         force: bool,
     ) -> Option<Self> {
@@ -332,7 +378,8 @@ impl Plan {
         }
         Some(Self {
             since: EncodeDamage::Full,
-            encode: history.since(holds),
+            encode: redraw(history, size, crop, holds),
+            region: crop,
             readback: Some(Readback::Crop(crop)),
         })
     }
@@ -351,13 +398,17 @@ pub(in crate::vk_smithay) fn plan(
         .map(|r| {
             if let CaptureDest::Shm {
                 crop: Some(crop), ..
+            }
+            | CaptureDest::Host {
+                crop: Some(crop), ..
             } = &r.encode.dest
-                && let RidingDest::Shm { holds, .. } = &r.dest
+                && let Some((_, holds, _)) = r.dest.own_image()
             {
                 return Plan::cropped(
                     history,
+                    size,
                     *crop,
-                    *holds,
+                    holds,
                     r.encode.news_since.or(r.encode.since),
                     r.encode.force,
                 );
@@ -376,16 +427,19 @@ pub(in crate::vk_smithay) fn plan(
                 (RidingDest::Target(_), _) | (_, None) => Plan {
                     since,
                     encode: asked,
+                    region: full,
                     readback: None,
                 },
                 // The memory's pixels are read back whole.
                 (RidingDest::Host { .. }, Some((_, holds, _))) => Plan {
-                    encode: history.since(holds),
+                    encode: redraw(history, size, full, holds),
+                    region: full,
                     readback: Some(Readback::InPlace(full)),
                     since,
                 },
                 (RidingDest::Shm { .. }, Some((_, holds, _))) => Plan {
-                    encode: history.since(holds),
+                    encode: redraw(history, size, full, holds),
+                    region: full,
                     readback: match &asked {
                         EncodeDamage::Full => Some(full),
                         EncodeDamage::Partial(rects) => {
@@ -466,10 +520,14 @@ pub(in crate::vk_smithay) fn answer(
             r.encode.ticket.fulfil(CaptureOutcome::Refused);
             continue;
         }
+        let held = Held {
+            point: now,
+            region: plan.region,
+        };
         let delivery: Box<dyn CaptureDelivery> = match r.dest {
             RidingDest::Target(_) => Box::new(DmabufDelivery(encoded.fence.clone())),
             RidingDest::Shm { buffer, key, .. } => {
-                let holds = (hdr || !r.encode.requires_pq()).then_some(now);
+                let holds = (hdr || !r.encode.requires_pq()).then_some(held);
                 images.held(&key, holds, Encoding::of(&r.encode));
                 match (readback, plan.readback) {
                     (Some(readback), Some(copy)) => {
@@ -488,7 +546,7 @@ pub(in crate::vk_smithay) fn answer(
                 }
             }
             RidingDest::Host { pixels, key, .. } => {
-                images.held(&key, Some(now), Encoding::of(&r.encode));
+                images.held(&key, Some(held), Encoding::of(&r.encode));
                 match (readback, plan.readback) {
                     (Some(readback), Some(copy)) => {
                         let rect = copy.source();
@@ -559,6 +617,14 @@ impl Readback {
         }
     }
 
+    /// The buffer's pixel the first one goes to.
+    fn corner(self) -> (u32, u32) {
+        match self {
+            Self::InPlace(rect) => (rect.left().unsigned_abs(), rect.top().unsigned_abs()),
+            Self::Crop(_) => (0, 0),
+        }
+    }
+
     fn rows(
         self,
         bytes: &[u8],
@@ -576,15 +642,26 @@ impl Readback {
         if rows.len() < height {
             return Err(VkSmithayError::InvalidSize);
         }
-        let (x, top) = match self {
-            Self::InPlace(r) => (r.left().unsigned_abs(), r.top().unsigned_abs()),
-            Self::Crop(_) => (0, 0),
-        };
+        let (x, top) = self.corner();
         Ok(rows.take(height).zip(top..).map(move |(row, y)| SourceRow {
             x,
             y,
             bytes: &row[..width],
         }))
+    }
+
+    /// The rows as one block, if they are whole rows of a buffer of `to` bytes a row and lie
+    /// in `bytes` (`stride` bytes a row) as they do there.
+    fn block(self, bytes: &[u8], stride: usize, to: u32) -> Option<SourceRow<'_>> {
+        let rect = self.source();
+        let (x, y) = self.corner();
+        let whole = x == 0
+            && rect.width().unsigned_abs() as usize * 4 == stride
+            && usize::try_from(to).ok() == Some(stride);
+        let len = stride * rect.height().unsigned_abs() as usize;
+        whole
+            .then(|| bytes.get(..len))?
+            .map(|bytes| SourceRow { x, y, bytes })
     }
 }
 
@@ -612,16 +689,18 @@ impl CaptureDelivery for ShmDelivery {
             HostRows::Shm(buffer) => ShmBuffer::of(buffer)
                 .and_then(|shm| shm.write_rows(buffer, &mut rows))
                 .map_err(|e| DeliveryError(Box::new(e))),
-            HostRows::Memfd { fd, stride: to } => {
-                write_memfd_rows(fd, *to, rows).map_err(|e| DeliveryError(Box::new(e)))
+            HostRows::Memfd { fd, stride: to } => match self.copy.block(bytes, stride, *to) {
+                Some(block) => write_memfd_rows(fd, *to, std::iter::once(block)),
+                None => write_memfd_rows(fd, *to, rows),
             }
+            .map_err(|e| DeliveryError(Box::new(e))),
         };
         Poll::Ready(written)
     }
 }
 
-/// Writes `rows` (each at its `x` pixel of its row `y`) into the memfd
-/// `fd` of `stride` bytes a row.
+/// Writes `rows` (each at its `x` pixel of its row `y`, or a block of whole rows from there)
+/// into the memfd `fd` of `stride` bytes a row, each in one write unless the kernel takes less.
 fn write_memfd_rows<'a>(
     fd: &OwnedFd,
     stride: u32,
@@ -647,7 +726,7 @@ fn write_memfd_rows<'a>(
 #[derive(Debug)]
 struct HostDelivery {
     readback: HostReadback,
-    /// The whole scene.
+    /// The part of the scene read back.
     rect: Rect<i32, Framebuffer>,
     pixels: HostPixels,
     _tracked: Tracked,
@@ -691,7 +770,7 @@ mod tests {
     use koke_resource::census::Census;
     use smithay::backend::allocator::Fourcc as DrmFourcc;
 
-    use super::{CaptureImages, Plan, Readback, fits_shm, resolve};
+    use super::{CaptureImages, Held, Plan, Readback, fits_shm, redraw, resolve, write_memfd_rows};
     use crate::capture::CaptureHistory;
     use crate::output::capture::{
         CaptureDest, CaptureEncode, CaptureImageKey, CaptureOutcome, HostFormat, HostPixels,
@@ -738,18 +817,114 @@ mod tests {
             rect(0, 1, 2, 2),
             rect(5, 2, 7, 4),
         ]));
-        assert!(Plan::cropped(&history, crop, None, Some(last), false).is_none());
-        assert!(Plan::cropped(&history, crop, None, Some(last), true).is_some());
-        assert!(Plan::cropped(&history, crop, None, None, false).is_some());
-        let held = history.now();
-        let change = EncodeDamage::Partial(vec![rect(4, 2, 7, 4)]);
-        history.push(change.clone());
-        let plan = Plan::cropped(&history, crop, Some(held), Some(last), false).expect("overlap");
-        assert_eq!(plan.encode, change, "the cached image stays scene-sized");
+        let size = rect(0, 0, 7, 5).size();
+        let cropped = |history: &CaptureHistory, holds, since, force| {
+            Plan::cropped(history, size, crop, holds, since, force)
+        };
+        assert!(cropped(&history, None, Some(last), false).is_none());
+        assert!(cropped(&history, None, Some(last), true).is_some());
+        assert!(cropped(&history, None, None, false).is_some());
+        let held = Held {
+            point: history.now(),
+            region: crop,
+        };
+        history.push(EncodeDamage::Partial(vec![rect(4, 2, 7, 4)]));
+        let plan = cropped(&history, Some(held), Some(last), false).expect("overlap");
+        assert_eq!(
+            plan.encode,
+            EncodeDamage::Partial(vec![rect(4, 2, 5, 3)]),
+            "nothing outside the crop is drawn"
+        );
+        assert_eq!(plan.region, crop);
         assert_eq!(plan.since, EncodeDamage::Full);
         assert_eq!(plan.readback.expect("copy").source(), crop);
         history.push(EncodeDamage::Full);
-        assert!(Plan::cropped(&history, crop, None, Some(last), false).is_some());
+        assert!(cropped(&history, None, Some(last), false).is_some());
+    }
+
+    /// An image encoded within a crop shows the scene only there: a capture of more than that
+    /// draws all it shows, one within it only what changed since.
+    #[test]
+    fn an_image_is_redrawn_where_it_does_not_show_the_scene() {
+        let size = rect(0, 0, 10, 8).size();
+        let full = rect(0, 0, 10, 8);
+        let (crop, inner, other) = (rect(2, 2, 8, 6), rect(3, 3, 5, 5), rect(1, 2, 4, 4));
+        let mut history = CaptureHistory::new();
+        history.push(EncodeDamage::Full);
+        let held = |region| {
+            Some(Held {
+                point: history.now(),
+                region,
+            })
+        };
+        let (whole, part) = (held(full), held(crop));
+        let of = |rects: &[Rect<i32, Framebuffer>]| EncodeDamage::Partial(rects.to_vec());
+        assert_eq!(redraw(&history, size, full, None), EncodeDamage::Full);
+        assert_eq!(redraw(&history, size, crop, None), of(&[crop]));
+        history.push(of(&[rect(0, 0, 4, 4), rect(9, 7, 10, 8)]));
+        for (what, region, holds, expected) in [
+            ("the crop again", crop, part, of(&[rect(2, 2, 4, 4)])),
+            ("within it", inner, part, of(&[rect(3, 3, 4, 4)])),
+            ("partly outside it", other, part, of(&[other])),
+            ("all of the scene", full, part, EncodeDamage::Full),
+            (
+                "a crop of a whole image",
+                crop,
+                whole,
+                of(&[rect(2, 2, 4, 4)]),
+            ),
+            (
+                "a whole image",
+                full,
+                whole,
+                of(&[rect(0, 0, 4, 4), rect(9, 7, 10, 8)]),
+            ),
+        ] {
+            assert_eq!(redraw(&history, size, region, holds), expected, "{what}");
+        }
+    }
+
+    /// Whole rows of a memfd that were read back without padding are one write; any other rows
+    /// are written one by one: the memfd's bytes are the same either way.
+    #[test]
+    fn whole_rows_are_one_block_of_the_memfd() {
+        let bytes: Vec<u8> = (0..48).collect();
+        let copy = Readback::InPlace(rect(0, 1, 4, 4));
+        let block = copy.block(&bytes, 16, 16).expect("whole rows");
+        assert_eq!((block.x, block.y, block.bytes), (0, 1, &bytes[..]));
+        assert!(copy.block(&bytes, 16, 32).is_none(), "the memfd's padding");
+        assert!(
+            copy.block(&bytes, 24, 24).is_none(),
+            "the readback's padding"
+        );
+        assert!(copy.block(&bytes[..47], 16, 16).is_none(), "a short one");
+        let beside = Readback::InPlace(rect(1, 0, 5, 3));
+        assert!(beside.block(&bytes, 16, 16).is_none(), "not from the edge");
+
+        let written = |stride: u32, one: bool| {
+            let fd =
+                rustix::fs::memfd_create("rows", rustix::fs::MemfdFlags::CLOEXEC).expect("a memfd");
+            let len = u64::from(stride) * 4;
+            rustix::fs::ftruncate(&fd, len).expect("its size");
+            if one {
+                let block = copy.block(&bytes, 16, stride).expect("whole rows");
+                write_memfd_rows(&fd, stride, std::iter::once(block)).expect("written");
+            } else {
+                let rows = copy.rows(&bytes, 16).expect("rows");
+                write_memfd_rows(&fd, stride, rows).expect("written");
+            }
+            let mut all = vec![0; len as usize];
+            std::os::unix::fs::FileExt::read_exact_at(&std::fs::File::from(fd), &mut all, 0)
+                .expect("read");
+            all
+        };
+        let whole: Vec<u8> = [0; 16].into_iter().chain(0..48).collect();
+        assert_eq!(written(16, true), whole);
+        assert_eq!(written(16, false), whole);
+        let padded = written(20, false);
+        assert_eq!(padded[20..36], bytes[..16]);
+        assert_eq!(padded[36..40], [0; 4], "the padding is not written");
+        assert_eq!(padded[60..76], bytes[32..]);
     }
 
     #[test]
@@ -758,8 +933,9 @@ mod tests {
         let pixels = [
             1, 2, 3, 4, 5, 6, 7, 8, 99, 99, 99, 99, 9, 10, 11, 12, 13, 14, 15, 16, 99, 99, 99, 99,
         ];
-        let plan =
-            Plan::cropped(&CaptureHistory::new(), crop, None, None, true).expect("first capture");
+        let size = rect(0, 0, 7, 5).size();
+        let plan = Plan::cropped(&CaptureHistory::new(), size, crop, None, None, true)
+            .expect("first capture");
         let copy = plan.readback.expect("a crop readback");
         assert_eq!(copy.source(), crop);
         let mut rows = copy.rows(&pixels, 12).expect("a padded readback");
@@ -794,6 +970,7 @@ mod tests {
                     image: CaptureImageKey::new(),
                     pixels: HostPixels::new(),
                     format,
+                    crop: None,
                 },
                 damage: Vec::new(),
                 cursor: false,

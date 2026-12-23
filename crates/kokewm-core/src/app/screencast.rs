@@ -65,6 +65,7 @@ use koke_pipewire::{
 };
 use koke_resource::census::{Census, Tracked};
 use koke_time::{Clock as _, MonoTime};
+use smithay::backend::allocator::Fourcc;
 
 use self::allocator::CastAllocator;
 use self::sink::{CastNews, CastSink, Ride};
@@ -876,17 +877,16 @@ impl State {
             .map(|m| u32::try_from(m.refresh).unwrap_or(0).div_ceil(1000))
             .filter(|fps| *fps > 0)
             .unwrap_or(DEFAULT_FPS);
-        let dma = self.capture.dmabuf_formats();
-        let mut formats: Vec<_> = CAST_FORMATS
-            .iter()
-            .map(|code| FormatOffer {
-                fourcc: *code,
-                modifiers: dma
-                    .and_then(|d| d.iter().find(|(c, _)| *c as u32 == *code))
-                    .map(|(_, mods)| mods.iter().map(|m| u64::from(*m)).collect())
-                    .unwrap_or_default(),
-            })
-            .collect();
+        let carried = |code: u32| FormatOffer {
+            fourcc: code,
+            modifiers: Fourcc::try_from(code)
+                .map(|code| self.capture.dmabuf_modifiers(code))
+                .unwrap_or_default()
+                .iter()
+                .map(|modifier| u64::from(*modifier))
+                .collect(),
+        };
+        let mut formats: Vec<_> = CAST_FORMATS.into_iter().map(carried).collect();
         let hdr = if self.config().capture.pipewire_hdr
             && let SourceKey::Output(id) = key
             && self.pq_monitor(id)
@@ -901,13 +901,7 @@ impl State {
             Some(false)
         };
         if hdr == Some(true) {
-            formats.insert(
-                0,
-                FormatOffer {
-                    fourcc: XRGB2101010,
-                    modifiers: Vec::new(),
-                },
-            );
+            formats.insert(0, carried(XRGB2101010));
         }
         Some(SourceOffer {
             offer: StreamOffer {

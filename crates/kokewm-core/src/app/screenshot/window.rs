@@ -373,9 +373,9 @@ enum WriteTo {
 
 impl WriteTo {
     /// Its picture's size, and its file's bytes (none in memory).
-    fn write(&self, image: &HostImage) -> Result<(u32, u32, u64), String> {
+    fn write(&self, image: HostImage) -> Result<(u32, u32, u64), String> {
         match self {
-            Self::Spool(dir, ticket) => write_shot(dir, ticket, image),
+            Self::Spool(dir, ticket) => write_shot(dir, ticket, &image),
             Self::Memory(reply) => {
                 let outcome = uncut_picture_of(image)
                     .map_err(|e| PictureFailure::Failed(e.to_string()))
@@ -951,9 +951,8 @@ impl State {
                     if panics {
                         panic!("a window shot's writer stops (tests)");
                     }
-                    to.write(&image)
+                    to.write(image)
                 });
-                drop(image);
                 drop(held);
                 #[cfg(test)]
                 if let Some(gate) = gate {

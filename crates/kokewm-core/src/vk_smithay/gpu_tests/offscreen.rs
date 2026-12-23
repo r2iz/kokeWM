@@ -633,6 +633,7 @@ fn layer_host_capture(
             image: CaptureImageKey::new(),
             pixels: pixels.clone(),
             format,
+            crop: None,
         },
         damage: Vec::new(),
         cursor: false,
