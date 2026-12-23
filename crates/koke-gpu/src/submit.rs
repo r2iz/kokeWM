@@ -29,7 +29,7 @@ use crate::dmabuf::sync::{Access, export_sync_file, import_sync_file};
 use crate::dmabuf::{ForeignImage, ForeignUsage};
 use crate::error::{ContractError, GpuError, SubmitError};
 use crate::image::Image;
-use crate::memory::{HostAccess, HostBuffer};
+use crate::memory::{HostAccess, HostBuffer, Placement};
 use crate::mip;
 use crate::pipeline::{Pipeline, SharedLayout};
 use crate::spirv_iface::{MAX_PUSH_BYTES, SAMPLER_BINDINGS};
@@ -469,7 +469,7 @@ impl<'d> Submission<'d> {
         unsafe {
             self.shared().device.cmd_copy_buffer_to_image(
                 self.cb(),
-                buffer.handle(),
+                buffer.placement().buffer,
                 dst.handle(),
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 &regions,
@@ -520,6 +520,11 @@ impl<'d> Submission<'d> {
         self.check_aliases([(dst, true)].into_iter())?;
         let total = extents.iter().map(|e| e.2).sum();
         let mut buffer = HostBuffer::new(&self.device.0, total, HostAccess::OneShot)?;
+        let Placement {
+            buffer: staging,
+            offset: base,
+            ..
+        } = buffer.placement();
         let mut regions = Vec::with_capacity(planes.len());
         {
             let bytes = buffer.write();
@@ -532,7 +537,7 @@ impl<'d> Submission<'d> {
                     .unwrap_or(vk::ImageAspectFlags::PLANE_2);
                 regions.push(
                     vk::BufferImageCopy::default()
-                        .buffer_offset(offset as u64)
+                        .buffer_offset(base + offset as u64)
                         .image_subresource(
                             vk::ImageSubresourceLayers::default()
                                 .aspect_mask(aspect)
@@ -561,7 +566,7 @@ impl<'d> Submission<'d> {
         unsafe {
             self.shared().device.cmd_copy_buffer_to_image(
                 self.cb(),
-                buffer.handle(),
+                staging,
                 dst.handle(),
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 &regions,
@@ -932,8 +937,20 @@ impl<'d> Submission<'d> {
                 self.use_foreign(f, ImageUse::CopySrc, Contents::Preserve, false);
             }
         }
-        self.record_barriers(&[]);
+        let to = buffer.placement();
+        // An earlier readback that has completed may have written the same memory: the barrier
+        // orders the two writes on the queue too, in the same dependency as the image's.
+        let reused = vk::BufferMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::COPY)
+            .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::COPY)
+            .dst_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
+            .buffer(to.buffer)
+            .offset(to.offset)
+            .size(to.len);
+        self.record_barriers(&[reused]);
         let region = vk::BufferImageCopy::default()
+            .buffer_offset(to.offset)
             .image_subresource(color_layers(level))
             .image_offset(vk::Offset3D {
                 x: rect.x,
@@ -952,7 +969,7 @@ impl<'d> Submission<'d> {
                 self.cb(),
                 image,
                 vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
-                buffer.handle(),
+                to.buffer,
                 &[region],
             );
         }
@@ -963,8 +980,9 @@ impl<'d> Submission<'d> {
             .src_access_mask(vk::AccessFlags2::TRANSFER_WRITE)
             .dst_stage_mask(vk::PipelineStageFlags2::HOST)
             .dst_access_mask(vk::AccessFlags2::HOST_READ)
-            .buffer(buffer.handle())
-            .size(vk::WHOLE_SIZE);
+            .buffer(to.buffer)
+            .offset(to.offset)
+            .size(to.len);
         self.record_barriers(&[host]);
         self.pending.touch(buffer.state());
         self.keep.buffers.push(buffer.clone());
@@ -1227,6 +1245,7 @@ impl Drop for Submission<'_> {
 pub struct StagedUpload {
     dst: Image,
     buffer: HostBuffer,
+    /// From offsets in the Vulkan buffer that holds `buffer`.
     regions: Vec<vk::BufferImageCopy>,
 }
 
@@ -1273,13 +1292,14 @@ impl UploadStaging {
             return Err(ContractError::UnfilledStaging.into());
         }
         self.buffer.flush()?;
+        let base = self.buffer.placement().offset;
         let regions = self
             .layout
             .placed()
             .iter()
             .map(|p| {
                 vk::BufferImageCopy::default()
-                    .buffer_offset(p.offset)
+                    .buffer_offset(base + p.offset)
                     .image_subresource(color_layers(0))
                     .image_offset(vk::Offset3D {
                         x: p.rect.x,
@@ -1343,7 +1363,7 @@ pub(crate) fn upload_staging(
         UploadLayout::new(&rects, dst.format().pixel_bytes()).ok_or(GpuError::OutOfMemory {
             category: crate::memory::MemoryCategory::Staging,
         })?;
-    let buffer = HostBuffer::staging(shared, layout.len())?;
+    let buffer = HostBuffer::new(shared, layout.len(), HostAccess::Staging)?;
     Ok(Some(UploadStaging {
         dst: dst.clone(),
         buffer,

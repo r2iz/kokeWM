@@ -5,12 +5,11 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use ash::vk;
-use gpu_allocator::MemoryLocation;
 
 use crate::barrier::Levels;
 use crate::device::{DeviceShared, Garbage};
 use crate::error::{ContractError, GpuError};
-use crate::memory::{Block, MemoryCategory, MemoryUser};
+use crate::memory::{Block, MemoryCategory};
 use crate::mip;
 use crate::pipeline::vk_image_format;
 use crate::submit_plan::ResourceState;
@@ -324,16 +323,13 @@ pub(crate) fn create(shared: &Rc<DeviceShared>, d: &ImageDesc) -> Result<Image, 
         );
     }
     let requirements = requirements.memory_requirements;
-    let user = MemoryUser::Image {
-        image,
-        dedicated: dedicated.requires_dedicated_allocation != 0
-            || dedicated.prefers_dedicated_allocation != 0,
-    };
+    let dedicated =
+        dedicated.requires_dedicated_allocation != 0 || dedicated.prefers_dedicated_allocation != 0;
     let block = partial.block.insert(Block::allocate(
         shared,
         requirements,
-        MemoryLocation::GpuOnly,
-        user,
+        image,
+        dedicated,
         d.category,
     )?);
     // SAFETY: the memory is new, meets the image's requirements and is bound once.

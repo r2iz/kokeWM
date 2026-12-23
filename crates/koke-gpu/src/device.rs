@@ -30,10 +30,12 @@ use crate::dmabuf::{self, BoId, DmabufDesc, ForeignImage, ForeignUsage};
 use crate::error::{GpuError, ImportError, OpenError};
 use crate::format::{FormatTable, Fourcc, Modifier};
 use crate::image::{self, Image, ImageDesc};
-use crate::memory::{self, Block, IdleBuffer, MemoryCategory, MemoryReport, census_keys};
+use crate::memory::{
+    self, Block, HostAccess, HostMemory, HostSlabs, MemoryCategory, MemoryReport, census_keys,
+};
 use crate::pipeline::build::{BuildShared, BuiltPipeline, CacheIdentity, Drained, PipelineBuilder};
 use crate::pipeline::{self, Pipeline, PipelineDesc, SharedLayout};
-use crate::staging_pool::StagingPool;
+use crate::staging_pool::{Idle, StagingPool};
 use crate::submit::{self, PxRect, StagedUpload, Submission, UploadStaging};
 use crate::submit_plan::ResourceState;
 use crate::sync::{RenderFence, SyncFile};
@@ -256,8 +258,11 @@ pub(crate) struct DeviceShared {
     /// while an import holds it or its last use is pending, so a new import of the BO still
     /// waits for it.
     foreign_bos: RefCell<HashMap<BoId, Rc<ResourceState>>>,
-    /// Staging buffers whose uploads are done, for later uploads to reuse (m3-plan Z4).
-    idle_staging: RefCell<StagingPool<IdleBuffer>>,
+    /// The memory that small host buffers share.
+    pub(crate) host_slabs: HostSlabs,
+    /// Host buffers whose uploads or readbacks are done, for later ones to reuse (m3-plan
+    /// Z4).
+    idle_host: RefCell<StagingPool<HostAccess, HostMemory>>,
     latest: RefCell<Option<RenderFence>>,
     owner: ThreadId,
     /// The losses that tests inject (`crate::testing`).
@@ -288,8 +293,8 @@ pub(crate) enum Garbage {
         dmabuf: OwnedFd,
         counted: Vec<Tracked>,
     },
-    /// A host buffer and its memory.
-    Buffer { buffer: vk::Buffer, block: Block },
+    /// The memory of a host buffer.
+    Host(HostMemory),
     /// A pipeline and its census entry.
     Pipeline {
         pipeline: vk::Pipeline,
@@ -412,7 +417,8 @@ impl GpuDevice {
             render_limits: Cell::new(candidate.limits),
             texture_limits: candidate.texture_limits,
             foreign_bos: RefCell::default(),
-            idle_staging: RefCell::default(),
+            host_slabs: HostSlabs::default(),
+            idle_host: RefCell::default(),
             latest: RefCell::new(None),
             owner: std::thread::current().id(),
             #[cfg(feature = "testing")]
@@ -497,8 +503,8 @@ impl GpuDevice {
         for deferred in self.0.retire.borrow_mut().take_all() {
             self.0.destroy(deferred.garbage);
         }
-        for (idle, _) in self.0.idle_staging.borrow_mut().drain() {
-            self.0.destroy(idle.into_garbage());
+        for idle in self.0.idle_host.borrow_mut().drain() {
+            self.0.destroy(Garbage::Host(idle.item));
         }
         Ok(outcome)
     }
@@ -784,9 +790,9 @@ impl GpuDevice {
 
     /// Staging memory for an upload of `rects` into `dst`, which the caller fills row by row
     /// ([`UploadStaging::rows`]) straight from its source, then stages
-    /// ([`UploadStaging::staged`]). It is an idle staging buffer of this device whose last
-    /// upload has completed if one suits the size, so it may hold another upload's bytes
-    /// until filled. `None` if every rectangle is empty. The errors of
+    /// ([`UploadStaging::staged`]). It is memory of this device that an earlier upload may
+    /// have used and has completed with, so it may hold another upload's bytes until filled.
+    /// `None` if every rectangle is empty. The errors of
     /// [`stage_upload`](Self::stage_upload), less those of the source.
     pub fn upload_staging(
         &self,
@@ -898,28 +904,21 @@ impl DeviceShared {
         self.lost.get()
     }
 
-    /// An idle staging buffer for an upload of `len` bytes, with its capacity: one whose
-    /// last use has completed ([`StagingPool::take`]). `None` if none suits, or if the
-    /// timeline cannot be read.
-    pub(crate) fn take_idle_staging(&self, len: usize) -> Option<(IdleBuffer, usize)> {
+    /// The memory of an idle host buffer for a use of `len` bytes by `access`: one whose last
+    /// use has completed ([`StagingPool::take`]). `None` if none suits, or if the timeline
+    /// cannot be read.
+    pub(crate) fn take_idle(&self, access: HostAccess, len: usize) -> Option<HostMemory> {
         let completed = self.completed().ok()?;
-        self.idle_staging.borrow_mut().take(len, completed)
+        let idle = self.idle_host.borrow_mut().take(access, len, completed)?;
+        Some(idle.item)
     }
 
-    /// Keeps the staging buffer `idle` of `capacity` bytes, last used by the submission at
-    /// `last_use`, for reuse; what the pool's limits let go waits for its last use.
-    pub(crate) fn give_back_idle_staging(
-        &self,
-        idle: IdleBuffer,
-        capacity: usize,
-        last_use: GpuPoint,
-    ) {
-        let gone = self
-            .idle_staging
-            .borrow_mut()
-            .give_back(idle, capacity, last_use);
-        for (idle, last_use) in gone {
-            self.defer(last_use, idle.into_garbage());
+    /// Keeps the host buffer `idle` for reuse; what the pool's limits let go waits for its
+    /// last use.
+    pub(crate) fn give_back_idle(&self, idle: Idle<HostAccess, HostMemory>) {
+        let gone = self.idle_host.borrow_mut().give_back(idle);
+        for idle in gone {
+            self.defer(idle.free_at, Garbage::Host(idle.item));
         }
     }
 
@@ -1246,9 +1245,9 @@ impl DeviceShared {
         let completed = self.completed()?;
         // Before the garbage: a retired slot's range is freed at its submission's point.
         self.read_timestamps(completed);
-        let expired = self.idle_staging.borrow_mut().expire(completed);
-        for (idle, last_use) in expired {
-            self.defer(last_use, idle.into_garbage());
+        let expired = self.idle_host.borrow_mut().expire(completed);
+        for idle in expired {
+            self.defer(idle.free_at, Garbage::Host(idle.item));
         }
         let done = self.retire.borrow_mut().take_completed(completed);
         let destroyed = done.len();
@@ -1297,11 +1296,7 @@ impl DeviceShared {
                 unsafe { device.free_memory(memory, None) };
                 drop((dmabuf, counted));
             }
-            Garbage::Buffer { buffer, block } => {
-                // SAFETY: no submission uses the buffer any more.
-                unsafe { device.destroy_buffer(buffer, None) };
-                block.free(self);
-            }
+            Garbage::Host(memory) => memory.free(self),
             Garbage::Pipeline { pipeline, counted } => {
                 // SAFETY: no submission uses the pipeline any more.
                 unsafe { device.destroy_pipeline(pipeline, None) };
@@ -1400,9 +1395,10 @@ impl Drop for DeviceShared {
         for deferred in self.retire.get_mut().take_all() {
             self.destroy(deferred.garbage);
         }
-        for (idle, _) in self.idle_staging.get_mut().drain() {
-            self.destroy(idle.into_garbage());
+        for idle in self.idle_host.get_mut().drain() {
+            self.destroy(Garbage::Host(idle.item));
         }
+        std::mem::take(&mut self.host_slabs).destroy(self);
         *self.latest.get_mut() = None;
         let slots = self.slots.get_mut().drain();
         // The device is idle, so no queue uses any object below, and every object was

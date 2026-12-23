@@ -228,7 +228,9 @@ fn sync_validation_catches_missing_barrier() {
             &vk::DependencyInfo::default().image_memory_barriers(&barriers),
         );
     }
+    let from = staging.placement();
     let region = vk::BufferImageCopy::default()
+        .buffer_offset(from.offset)
         .image_subresource(
             vk::ImageSubresourceLayers::default()
                 .aspect_mask(vk::ImageAspectFlags::COLOR)
@@ -243,7 +245,7 @@ fn sync_validation_catches_missing_barrier() {
     unsafe {
         device.cmd_copy_buffer_to_image(
             cb,
-            staging.handle(),
+            from.buffer,
             texture.handle(),
             vk::ImageLayout::GENERAL,
             &[region],
