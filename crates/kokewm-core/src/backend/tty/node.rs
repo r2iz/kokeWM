@@ -2,12 +2,12 @@
 //! The GPU nodes under /dev/dri: which render node to open (pure), and the device path of
 //! the display GPU's primary node.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use koke_gpu::DrmNodeId;
-use smithay::backend::drm::DrmNode;
+use smithay::backend::drm::{DrmNode, NodeType};
 
 use super::error::TtyError;
 
@@ -135,24 +135,133 @@ fn output_rank(sys_drm: &Path, render_name: &OsString) -> u8 {
             dir_names.push(s.to_owned());
         }
     }
-    let mut rank = 0;
-    for card in cards {
-        let prefix = format!("{card}-");
-        for name in dir_names.iter().filter(|name| name.starts_with(&prefix)) {
+    cards
+        .iter()
+        .filter_map(|card| connector_rank(sys_drm, card, &dir_names))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The best connector on this card: enabled and connected, connected, or present.
+/// A render-only card has no connector rank.
+fn connector_rank(sys_drm: &Path, card: &str, names: &[String]) -> Option<u8> {
+    let prefix = format!("{card}-");
+    names
+        .iter()
+        .filter(|name| name.starts_with(&prefix))
+        .filter_map(|name| {
             let connector = sys_drm.join(name);
-            if std::fs::read_to_string(connector.join("status"))
-                .is_ok_and(|s| s.trim() == "connected")
-            {
-                if std::fs::read_to_string(connector.join("enabled"))
-                    .is_ok_and(|s| s.trim() == "enabled")
-                {
-                    return 2;
-                }
-                rank = 1;
+            let status = std::fs::read_to_string(connector.join("status")).ok()?;
+            if status.trim() != "connected" {
+                return Some(0);
+            }
+            let enabled = std::fs::read_to_string(connector.join("enabled"))
+                .is_ok_and(|value| value.trim() == "enabled");
+            Some(if enabled { 2 } else { 1 })
+        })
+        .max()
+}
+
+/// Picks an Apple DCP card from the current seat; never guess between equally ranked cards.
+fn apple_kms_card(sys_drm: &Path, cards: &[PathBuf]) -> io::Result<Option<PathBuf>> {
+    let names: Vec<String> = std::fs::read_dir(sys_drm)?
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .collect();
+    let mut best = None;
+    let mut tied = false;
+    for path in cards {
+        let Some(card) = path
+            .file_name()
+            .and_then(OsStr::to_str)
+            .filter(|name| is_card_node(name))
+        else {
+            continue;
+        };
+        let driver = std::fs::read_link(sys_drm.join(card).join("device/driver"));
+        if !driver.is_ok_and(|link| link.file_name() == Some(OsStr::new("apple-drm"))) {
+            continue;
+        }
+        let Some(rank) = connector_rank(sys_drm, card, &names) else {
+            continue;
+        };
+        match best {
+            Some((old, _)) if rank < old => (),
+            Some((old, _)) if rank == old => tied = true,
+            _ => {
+                best = Some((rank, path));
+                tied = false;
             }
         }
     }
-    rank
+    if tied {
+        return Err(io::Error::other(
+            "multiple Apple display cards match this seat; set KOKE_KMS_NODE to the desired card",
+        ));
+    }
+    Ok(best.map(|(_, path)| path.clone()))
+}
+
+fn requested_kms_card(dri: &Path, cards: &[PathBuf], requested: &Path) -> io::Result<PathBuf> {
+    let path = if requested.is_absolute() {
+        requested.to_owned()
+    } else {
+        dri.join(requested)
+    };
+    let resolved = path.canonicalize();
+    if let Ok(path) = resolved
+        && cards
+            .iter()
+            .any(|card| card.canonicalize().is_ok_and(|card| card == path))
+    {
+        return Ok(path);
+    }
+    Err(io::Error::new(
+        io::ErrorKind::NotFound,
+        format!(
+            "KOKE_KMS_NODE={} is not a DRM card on this seat",
+            requested.display()
+        ),
+    ))
+}
+
+/// The TTY display device. Normally the Vulkan GPU's own primary node; Honeykrisp
+/// exposes only a render node, so its display is provided by a separate Apple DCP card.
+pub(crate) fn session_kms_node(
+    seat: &str,
+    primary: Option<DrmNodeId>,
+    driver: &str,
+) -> Result<(DrmNodeId, PathBuf), TtyError> {
+    let requested = std::env::var_os("KOKE_KMS_NODE");
+    if requested.is_none() {
+        if let Some(primary) = primary {
+            return node_path(primary).map(|path| (primary, path));
+        }
+        if driver != "Honeykrisp" {
+            return Err(TtyError::NoDisplayGpu);
+        }
+    }
+    let cards = smithay::backend::udev::all_gpus(seat).map_err(TtyError::SelectDisplay)?;
+    let path = if let Some(requested) = requested {
+        requested_kms_card(Path::new("/dev/dri"), &cards, Path::new(&requested))
+            .map_err(TtyError::SelectDisplay)?
+    } else {
+        apple_kms_card(Path::new("/sys/class/drm"), &cards)
+            .map_err(TtyError::SelectDisplay)?
+            .ok_or_else(|| TtyError::SelectDisplay(io::Error::new(
+                io::ErrorKind::NotFound,
+                "no Apple DCP card with connectors was found on this seat; check /sys/class/drm or set KOKE_KMS_NODE",
+            )))?
+    };
+    let card = DrmNode::from_path(&path)
+        .ok()
+        .filter(|card| card.ty() == NodeType::Primary)
+        .ok_or_else(|| {
+            TtyError::SelectDisplay(io::Error::other(format!(
+                "{} is not a DRM primary node",
+                path.display(),
+            )))
+        })?;
+    Ok((DrmNodeId::from_dev(card.dev_id()), path))
 }
 
 pub(crate) fn session_render_node() -> io::Result<Option<DrmNodeId>> {
@@ -226,6 +335,75 @@ mod tests {
 
         assert_eq!(named, node);
         assert_eq!(source.kind(), io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn apple_kms_selection_ignores_other_drivers_and_requires_a_clear_winner() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let sys_drm = dir.path();
+        let cards: Vec<_> = (0..4)
+            .map(|id| PathBuf::from(format!("/dev/dri/card{id}")))
+            .collect();
+        for (id, driver) in ["simple-framebuffer", "apple-drm", "apple-drm", "asahi"]
+            .iter()
+            .enumerate()
+        {
+            let device = sys_drm.join(format!("card{id}/device"));
+            fs::create_dir_all(&device).unwrap();
+            symlink(
+                Path::new("../../drivers").join(driver),
+                device.join("driver"),
+            )
+            .unwrap();
+        }
+        let connector = |name: &str, status: &str, enabled: &str| {
+            let path = sys_drm.join(name);
+            fs::create_dir_all(&path).unwrap();
+            fs::write(path.join("status"), status).unwrap();
+            fs::write(path.join("enabled"), enabled).unwrap();
+        };
+        connector("card0-Unknown-1", "connected", "enabled");
+        connector("card1-eDP-1", "connected", "enabled");
+        connector("card2-DP-1", "connected", "disabled");
+        assert_eq!(
+            apple_kms_card(sys_drm, &cards).unwrap(),
+            Some(cards[1].clone())
+        );
+        assert_eq!(
+            apple_kms_card(sys_drm, &cards[2..]).unwrap(),
+            Some(cards[2].clone())
+        );
+        assert_eq!(apple_kms_card(sys_drm, &cards[3..]).unwrap(), None);
+
+        connector("card2-DP-1", "connected", "enabled");
+        let err = apple_kms_card(sys_drm, &cards).unwrap_err();
+        assert!(err.to_string().contains("KOKE_KMS_NODE"), "{err}");
+    }
+
+    #[test]
+    fn explicit_kms_card_can_be_a_symlink_but_must_be_on_the_seat() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::tempdir().unwrap();
+        let dri = dir.path();
+        let card = dri.join("card1");
+        let other = dri.join("card2");
+        let link = dri.join("display");
+        for path in [&card, &other] {
+            fs::write(path, "").unwrap();
+        }
+        symlink(&card, &link).unwrap();
+        for request in [Path::new("card1"), card.as_path(), link.as_path()] {
+            assert_eq!(
+                requested_kms_card(dri, std::slice::from_ref(&card), request).unwrap(),
+                card
+            );
+        }
+        assert!(requested_kms_card(dri, &[card], &other).is_err());
     }
 
     #[test]

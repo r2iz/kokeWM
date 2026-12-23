@@ -11,14 +11,14 @@
 #   KOKEWM_BUILD_ID=ID scripts/system-install.sh build
 #       build(), offline: kokewm and kokectl in the session profile (Cargo.toml: optimized,
 #       with the overflow checks and debug assertions kept), frozen, for
-#       x86_64-unknown-linux-gnu (--target: the notices bundle's triple, whatever
+#       the native x86_64 or aarch64 GNU/Linux triple (--target: the notices bundle's, whatever
 #       CARGO_BUILD_TARGET or a build.target of cargo's configuration say), with the build ID
 #       ID and the install paths /usr/share/kokewm and /usr/lib/kokewm built in, without the
 #       caller's RUSTC_WRAPPER, CARGO_BUILD_RUSTC_WRAPPER, RUSTC_WORKSPACE_WRAPPER and
 #       CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER (a build.rustc-wrapper or a
 #       build.rustc-workspace-wrapper of a cargo configuration file still applies), into
 #       target/system/cargo whatever CARGO_TARGET_DIR or cargo's configuration say (kokewm and
-#       kokectl in target/system/cargo/x86_64-unknown-linux-gnu/session); then
+#       kokectl in target/system/cargo/<triple>/session); then
 #       the skel and the policy host staged into target/system/stage (stage_tree, with ID in
 #       its BUILD); then the notices bundle (scripts/license-bundle.sh, its cargo as the
 #       build's, without those wrappers and with target/system/cargo: the crates kokewm and
@@ -66,14 +66,11 @@
 
 # shellcheck source=scripts/stage.sh
 source "$(dirname "${BASH_SOURCE[0]}")/stage.sh"
+# shellcheck source=scripts/package-target.sh
+source "$(dirname "${BASH_SOURCE[0]}")/package-target.sh"
 
 readonly SYSTEM_OUT=target/system
 readonly SYSTEM_CARGO=$SYSTEM_OUT/cargo
-# The triple the build is for: scripts/license-bundle.sh's BUNDLE_TARGET, whose crates the
-# notices bundle holds (system_install_script checks that the two agree).
-readonly SYSTEM_TARGET=x86_64-unknown-linux-gnu
-# Where cargo puts kokewm and kokectl for SYSTEM_TARGET.
-readonly SYSTEM_BINARIES=$SYSTEM_CARGO/$SYSTEM_TARGET/session
 # The caller's rustc wrappers (sccache), left out of cargo's environment (env's arguments):
 # RUSTC_WRAPPER and RUSTC_WORKSPACE_WRAPPER, and their CARGO_BUILD_ forms. A cargo
 # configuration file's build.rustc-wrapper and build.rustc-workspace-wrapper still apply.
@@ -81,6 +78,7 @@ readonly -a SYSTEM_NO_WRAPPERS=(-u RUSTC_WRAPPER -u CARGO_BUILD_RUSTC_WRAPPER
   -u RUSTC_WORKSPACE_WRAPPER -u CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER)
 readonly SYSTEM_STAGE=$SYSTEM_OUT/stage
 readonly SYSTEM_BUILD=$SYSTEM_OUT/BUILD
+readonly SYSTEM_TARGET_STAMP=$SYSTEM_OUT/TARGET
 readonly SYSTEM_LICENSES=$SYSTEM_OUT/licenses
 readonly SYSTEM_LAUNCHER=/usr/bin/kokewm-session
 # GDM's entry's name and comment (sed's replacement: neither may hold & | or \).
@@ -182,6 +180,7 @@ system_build() {
   rm -rf -- "$SYSTEM_LICENSES"
   mv -- "$SYSTEM_LICENSES.next" "$SYSTEM_LICENSES"
   system_built_of "$id" || system_fail "the build of $id is not whole"
+  echo "$SYSTEM_TARGET" >"$SYSTEM_TARGET_STAMP"
   echo "$id" >"$SYSTEM_BUILD"
   echo "system-install: built $id; scripts/system-install.sh install DESTDIR installs it"
 }
@@ -244,6 +243,8 @@ system_install() {
       "DESTDIR, as makepkg's \$pkgdir)"
   id=$(cat -- "$SYSTEM_BUILD" 2>/dev/null) ||
     system_fail "nothing is built: KOKEWM_BUILD_ID=ID scripts/system-install.sh build first"
+  [[ $(cat -- "$SYSTEM_TARGET_STAMP" 2>/dev/null) == "$SYSTEM_TARGET" ]] ||
+    system_fail "target/system was not built for $SYSTEM_TARGET: build again"
   system_built_of "$id" ||
     system_fail "target/system is not the build $id of $SYSTEM_BUILD: build again"
   local files=(
@@ -298,6 +299,10 @@ system_main() {
   local id
   SYSTEM_SELF=$(realpath "${BASH_SOURCE[0]}")
   cd "$(dirname "$SYSTEM_SELF")/.."
+  local target
+  target=$(package_target) || exit $?
+  readonly SYSTEM_TARGET=$target
+  readonly SYSTEM_BINARIES=$SYSTEM_CARGO/$SYSTEM_TARGET/session
   case ${1:-} in
     fetch)
       (($# == 1)) || system_die "$SYSTEM_USAGE"

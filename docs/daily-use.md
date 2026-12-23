@@ -619,6 +619,15 @@ TTY とヘッドレスでは、既定で番号が最も小さい render node を
 
     保存後に `~/.local/opt/kokewm/current/bin/kokewm --check-config` を実行してください。GPU の負荷と消費電力が増える場合があります。フルスクリーンのダイレクトスキャンアウトは引き続き使えます。
 
+### Apple Silicon / Asahi Linux
+
+実験段階です。現在の Asahi Linux カーネルと、Vulkan ドライバ Honeykrisp および GBM を提供する Mesa が必要です。`scripts/system-install.sh` はネイティブの `aarch64-unknown-linux-gnu` を選び、ライセンスバンドルにも同じターゲットを使います。クロスパッケージングや AUR レシピの変更は含みません。
+
+1. `uname -m` が `aarch64`、`vulkaninfo --summary` に `Honeykrisp` が出ることを確認します。
+2. TTY（仮想コンソール）にログインし、通常の Wayland セッションにする前に、ビルドした `kokewm` で `kokewm --tty-check --exit-after 10s` を実行します。画面にテストパターンが出ること、終了時にコンソールに戻ることを確認します。
+3. ログの `gpu` には描画デバイスのメジャー・マイナー番号、`kms opened` には選んだ Apple DCP の `card*` と `split=true` が出ます。Honeykrisp の GPU と DCP は別の DRM デバイスです。通常は同じ seat にある Apple DCP カードのうち、接続済みで有効な出力があるものを優先します。同じ順位のカードが複数ある場合は、`/sys/class/drm/card*-*/status` で対象を確認し、`KOKE_KMS_NODE` にその `card*` のパスを指定します。描画用のノードを手動で選ぶ場合は別に `KOKE_GPU_NODE` を指定します。ノードの番号は機種や起動によって異なります。
+4. TTY チェックが通ったら通常のセッションでウィンドウを開き、全画面表示と終了を試します。GPU と KMS が別のときはクライアントバッファの直接スキャンアウトを使わず、Vulkan で合成します。実機での DMA-BUF、サスペンド復帰、外部画面、HDR、VRR は未検証です。
+
 ## 共有するウィンドウの外観
 
 デフォルトの `window_decoration = "frame"` では、タイトルバーと枠も相手に見えます。ウィンドウの影、装飾のシェーダ、背景のぼかしは含みません。文字の影とガラスの色は残ります。HDR など色変換が必要なウィンドウには装飾が付きません。

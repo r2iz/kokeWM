@@ -34,9 +34,10 @@ const SCRIPT: &str = "scripts/system-install.sh";
 const LAUNCHER: &str = "scripts/kokewm-session.sh";
 const TEMPLATE: &str = "data/session/kokewm.desktop.in";
 /// What the script runs, sources or installs from the repository.
-const COPIED: [&str; 13] = [
+const COPIED: [&str; 14] = [
     SCRIPT,
     "scripts/license-bundle.sh",
+    "scripts/package-target.sh",
     "scripts/stage.sh",
     "scripts/policy-host.sh",
     "scripts/capped.sh",
@@ -255,7 +256,16 @@ impl Tree {
             fs::create_dir_all(dir).unwrap();
         }
         tree.stand_ins();
+        tree.native_arch("x86_64");
         tree
+    }
+
+    fn native_arch(&self, arch: &str) {
+        write(
+            &self.bin.join("uname"),
+            &format!("#!/bin/sh\necho {arch}\n"),
+            0o755,
+        );
     }
 
     /// `cargo` answers `tree` and `metadata` from [`Answers`], noting the arguments, the
@@ -733,6 +743,49 @@ fn the_build_writes_its_build_file_last() {
 
     tree.build();
     assert_eq!(read(&tree.system("BUILD")), format!("{ID}\n"));
+}
+
+#[test]
+fn native_aarch64_build_bundles_and_installs_the_same_target() {
+    let tree = Tree::new("system_install_aarch64");
+    let target = "aarch64-unknown-linux-gnu";
+    tree.native_arch("aarch64");
+    tree.build();
+    assert_eq!(read(&tree.system("TARGET")).trim(), target);
+    assert!(tree.cargo_calls()[0].contains(&format!("--target {target} ")));
+    let queries = tree.notes("cargo-queries");
+    assert!(
+        queries
+            .iter()
+            .any(|query| query.contains(&format!("--target {target} ")))
+    );
+    assert!(
+        queries
+            .iter()
+            .any(|query| query.contains(&format!("--filter-platform {target}|")))
+    );
+
+    let dest = tree.artifacts.path("dest-arm64");
+    let (status, text) = tree.run("install-arm64", &["install", dest.to_str().unwrap()], &[]);
+    assert_eq!(status, Some(0), "{text}");
+    assert_eq!(
+        read(&dest.join("usr/bin/kokewm")),
+        read(&tree.system(&format!("cargo/{target}/session/kokewm"))),
+    );
+
+    tree.native_arch("x86_64");
+    let dest = tree.artifacts.path("dest-wrong-arch");
+    let (status, text) = tree.run(
+        "install-wrong-arch",
+        &["install", dest.to_str().unwrap()],
+        &[],
+    );
+    assert_ne!(status, Some(0), "{text}");
+    assert!(
+        text.contains("was not built for x86_64-unknown-linux-gnu"),
+        "{text}"
+    );
+    assert!(!dest.join("usr").exists());
 }
 
 /// `build` compiles for the notices bundle's triple (the `--target` of its `cargo tree`)
