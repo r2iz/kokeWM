@@ -11,7 +11,7 @@ use koke_policy::FloatingPolicy;
 use koke_policy::contract::ui::{UiDecoration, UiSlotKind};
 use koke_policy::contract::{
     Answer, BindingAction, BindingDecl, CallbackId, Command, DecorationMode, Event, FromPolicy,
-    GroupDecl, GroupId, HeadIdentity, ManageHints, ManageReply, OutputInfo, OwnerKind, Point,
+    GroupDecl, GroupId, HeadIdentity, Home, ManageHints, ManageReply, OutputInfo, OwnerKind, Point,
     PolicyOutputId, PolicyWindowId, Rect, Reply, Request, RequestKind, ToPolicy, WindowInfo,
     WindowState, World, WorldDelta,
 };
@@ -273,14 +273,36 @@ fn a_session_of_version_2_is_sent_what_changed() {
 fn a_host_holds_the_world_its_version_would_be_sent() {
     type Change = fn(&mut World);
     let base = world(1);
-    let changes: [(&str, Change); 9] = [
+    let changes: [(&str, Change); 20] = [
         ("nothing", |_| {}),
         ("the serial", |w| w.serial = 9),
         ("the pointer", |w| {
             w.pointer = Some(Point { x: 7.0, y: 8.0 })
         }),
         ("an output", |w| w.outputs.push(test_output())),
-        ("a window", |w| w.windows[0].title.push('x')),
+        ("a window's id", |w| w.windows[0].id = id(7)),
+        ("a window's app id", |w| w.windows[0].app_id.push('x')),
+        ("a window's title", |w| w.windows[0].title.push('x')),
+        ("a window's place", |w| w.windows[0].rect.x = 5.0),
+        ("a window's output", |w| {
+            w.windows[0].output = Some(PolicyOutputId(3));
+        }),
+        ("a window's state", |w| {
+            w.windows[0].state = WindowState::Maximized;
+        }),
+        ("a window minimized", |w| w.windows[0].minimized = true),
+        ("a window hidden", |w| w.windows[0].hidden_by_policy = true),
+        ("a window's parent", |w| w.windows[0].parent = Some(id(7))),
+        ("a window's home", |w| {
+            w.windows[0].home = Some(Home {
+                head: test_output().identity,
+                rect: w.windows[0].rect,
+            });
+        }),
+        ("a window's tag", |w| w.windows[0].tag.push('x')),
+        ("a window's group", |w| {
+            w.windows[0].group = Some(GroupId(1))
+        }),
         ("the stack", |w| w.stack.clear()),
         ("the focus", |w| w.window_focus = None),
         ("the keyboard", |w| w.keyboard_owner_kind = OwnerKind::Lock),
