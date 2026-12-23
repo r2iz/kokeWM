@@ -323,6 +323,8 @@ pub(crate) struct Slot {
     pub(crate) queries: Option<u32>,
     /// The slot's descriptor pools and per-submission descriptor cache.
     pub(crate) descriptors: DescriptorArena,
+    /// The lists of the slot's recordings, reused by each.
+    pub(crate) scratch: submit::Scratch,
 }
 
 impl GpuDevice {
@@ -1153,6 +1155,7 @@ impl DeviceShared {
                 export,
                 queries: None,
                 descriptors: DescriptorArena::default(),
+                scratch: submit::Scratch::default(),
             }),
             Err(e) => {
                 // SAFETY: the command buffer was never recorded.

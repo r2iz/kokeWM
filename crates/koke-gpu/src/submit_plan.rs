@@ -164,12 +164,12 @@ impl OwnWait {
 /// The description of one submission.
 #[derive(Debug)]
 pub(crate) struct SubmitDesc {
-    /// The stages of the binary semaphore waits.
-    pub(crate) wait_stages: Vec<Stage>,
+    /// The stage of each binary semaphore wait.
+    pub(crate) wait_stage: Stage,
     /// The wait on the device's own timeline, and its stage.
     pub(crate) own_wait: Option<(GpuPoint, Stage)>,
     /// The timeline signal and the signal of the exportable binary semaphore.
-    pub(crate) signal_stages: Vec<Stage>,
+    pub(crate) signal_stages: [Stage; 2],
     pub(crate) point: GpuPoint,
     pub(crate) on_success: PendingState,
 }
@@ -187,22 +187,17 @@ impl SubmitDesc {
     }
 }
 
-/// Describes a submission with `waits` binary semaphore waits and the wait on its own
-/// timeline that signals `point`. Every wait and signal stage is ALL_COMMANDS: acquires from
-/// and releases to the foreign queue family happen at no defined stage, so only
-/// ALL_COMMANDS orders them against the semaphores.
-pub(crate) fn describe(
-    waits: usize,
-    own_wait: &OwnWait,
-    point: GpuPoint,
-    pending: PendingState,
-) -> SubmitDesc {
+/// Describes a submission with the wait on its own timeline that signals `point`. Every
+/// wait and signal stage is ALL_COMMANDS: acquires from and releases to the foreign queue
+/// family happen at no defined stage, so only ALL_COMMANDS orders them against the
+/// semaphores.
+pub(crate) fn describe(own_wait: &OwnWait, point: GpuPoint, pending: PendingState) -> SubmitDesc {
     SubmitDesc {
-        wait_stages: vec![vk::PipelineStageFlags2::ALL_COMMANDS; waits],
+        wait_stage: vk::PipelineStageFlags2::ALL_COMMANDS,
         own_wait: own_wait
             .point()
             .map(|p| (p, vk::PipelineStageFlags2::ALL_COMMANDS)),
-        signal_stages: vec![vk::PipelineStageFlags2::ALL_COMMANDS; 2],
+        signal_stages: [vk::PipelineStageFlags2::ALL_COMMANDS; 2],
         point,
         on_success: pending,
     }
@@ -261,28 +256,17 @@ mod tests {
 
     #[test]
     fn submit_waits_use_all_commands() {
-        for waits in 0..5 {
-            let desc = describe(
-                waits,
-                &OwnWait::default(),
-                GpuPoint::new(1),
-                PendingState::default(),
-            );
-            assert_eq!(desc.wait_stages.len(), waits);
-            assert!(
-                desc.wait_stages
-                    .iter()
-                    .all(|&s| s == vk::PipelineStageFlags2::ALL_COMMANDS),
-                "{:?}",
-                desc.wait_stages
-            );
-        }
+        let desc = describe(
+            &OwnWait::default(),
+            GpuPoint::new(1),
+            PendingState::default(),
+        );
+        assert_eq!(desc.wait_stage, vk::PipelineStageFlags2::ALL_COMMANDS);
     }
 
     #[test]
     fn submit_signals_use_all_commands() {
         let desc = describe(
-            2,
             &OwnWait::default(),
             GpuPoint::new(7),
             PendingState::default(),
@@ -320,13 +304,13 @@ mod tests {
     #[test]
     fn failed_submit_keeps_tracked_layouts_and_last_use() {
         let (target, input, pending) = recording();
-        let first = describe(0, &OwnWait::default(), GpuPoint::new(1), pending);
+        let first = describe(&OwnWait::default(), GpuPoint::new(1), pending);
         first.succeeded();
 
         let mut pending = PendingState::default();
         pending.set_usage(&target, Some(ImageUse::CopySrc));
         pending.touch(&input);
-        let failed = describe(1, &OwnWait::default(), GpuPoint::new(2), pending);
+        let failed = describe(&OwnWait::default(), GpuPoint::new(2), pending);
         drop(failed);
 
         assert_eq!(target.usage(), Some(ImageUse::ColorAttachment));
@@ -339,7 +323,7 @@ mod tests {
     fn successful_submit_writes_uses_and_points() {
         let (target, input, pending) = recording();
         let untouched = Rc::new(ResourceState::default());
-        describe(0, &OwnWait::default(), GpuPoint::new(4), pending).succeeded();
+        describe(&OwnWait::default(), GpuPoint::new(4), pending).succeeded();
         assert_eq!(target.usage(), Some(ImageUse::ColorAttachment));
         assert_eq!(input.usage(), Some(ImageUse::Sampled));
         assert_eq!(target.last_use(), GpuPoint::new(4));
@@ -352,12 +336,12 @@ mod tests {
         let image = Rc::new(ResourceState::default());
         let mut pending = PendingState::default();
         pending.set_usage(&image, Some(ImageUse::Sampled));
-        describe(0, &OwnWait::default(), GpuPoint::new(1), pending).succeeded();
+        describe(&OwnWait::default(), GpuPoint::new(1), pending).succeeded();
 
         let mut pending = PendingState::default();
         pending.touch(&image);
         assert_eq!(pending.usage(&image), Some(ImageUse::Sampled));
-        describe(0, &OwnWait::default(), GpuPoint::new(2), pending).succeeded();
+        describe(&OwnWait::default(), GpuPoint::new(2), pending).succeeded();
         assert_eq!(image.usage(), Some(ImageUse::Sampled));
         assert_eq!(image.last_use(), GpuPoint::new(2));
     }
@@ -386,14 +370,12 @@ mod tests {
     fn own_wait_uses_all_commands() {
         let mut wait = OwnWait::default();
         wait.after(GpuPoint::new(5), GpuPoint::new(1));
-        let desc = describe(1, &wait, GpuPoint::new(6), PendingState::default());
+        let desc = describe(&wait, GpuPoint::new(6), PendingState::default());
         assert_eq!(
             desc.own_wait,
             Some((GpuPoint::new(5), vk::PipelineStageFlags2::ALL_COMMANDS))
         );
-        assert_eq!(desc.wait_stages.len(), 1, "the binary waits are separate");
         let none = describe(
-            1,
             &OwnWait::default(),
             GpuPoint::new(6),
             PendingState::default(),
@@ -407,7 +389,7 @@ mod tests {
         let mut pending = PendingState::default();
         pending.set_usage(&foreign, Some(ImageUse::ColorAttachment));
         pending.set_usage(&foreign, None);
-        describe(0, &OwnWait::default(), GpuPoint::new(1), pending).succeeded();
+        describe(&OwnWait::default(), GpuPoint::new(1), pending).succeeded();
         assert_eq!(foreign.usage(), None);
         assert_eq!(foreign.last_use(), GpuPoint::new(1));
     }

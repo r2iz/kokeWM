@@ -255,6 +255,37 @@ impl Keep {
     }
 }
 
+/// Lists that every recording fills anew, kept with its slot so that recording allocates none
+/// of them once they have grown.
+#[derive(Debug, Default)]
+pub(crate) struct Scratch {
+    /// The image barriers queued for the next [`Submission::record_barriers`].
+    barriers: Vec<vk::ImageMemoryBarrier2<'static>>,
+    /// The sampled views of a render pass's inputs.
+    views: Vec<vk::ImageView>,
+    /// The semaphore waits of the submission.
+    waits: Vec<vk::SemaphoreSubmitInfo<'static>>,
+}
+
+impl Scratch {
+    /// Queues the barrier `b` of `levels` of `image`.
+    fn queue_barrier(&mut self, image: vk::Image, levels: Levels, b: &BarrierDesc) {
+        self.barriers.push(
+            vk::ImageMemoryBarrier2::default()
+                .image(image)
+                .src_stage_mask(b.src_stage)
+                .src_access_mask(b.src_access)
+                .dst_stage_mask(b.dst_stage)
+                .dst_access_mask(b.dst_access)
+                .old_layout(b.old_layout)
+                .new_layout(b.new_layout)
+                .src_queue_family_index(b.src_queue_family)
+                .dst_queue_family_index(b.dst_queue_family)
+                .subresource_range(levels.vk()),
+        );
+    }
+}
+
 /// A foreign image that the submission acquired from the foreign queue family.
 #[derive(Debug)]
 struct ForeignUse {
@@ -264,8 +295,9 @@ struct ForeignUse {
 }
 
 /// Starts a recording on `slot`.
-pub(crate) fn begin(device: &GpuDevice, slot: Slot) -> Result<Submission<'_>, GpuError> {
+pub(crate) fn begin(device: &GpuDevice, mut slot: Slot) -> Result<Submission<'_>, GpuError> {
     let shared = &device.0;
+    slot.scratch.barriers.clear();
     // SAFETY: the slot's command buffer is not in use: it is new, or its submission has
     // completed, or it was reset when its recording was dropped.
     let begun = unsafe {
@@ -312,6 +344,14 @@ impl<'d> Submission<'d> {
             .as_ref()
             .expect("a recording submission has its slot")
             .command_buffer
+    }
+
+    fn scratch(&mut self) -> &mut Scratch {
+        &mut self
+            .slot
+            .as_mut()
+            .expect("a recording submission has its slot")
+            .scratch
     }
 
     /// Ends a render pass whose [`RenderPass`] was leaked instead of dropped.
@@ -421,8 +461,8 @@ impl<'d> Submission<'d> {
             regions,
         } = staged;
         self.end_pass();
-        let barrier = self.use_image(&dst, ImageUse::CopyDst, Contents::Preserve);
-        self.barriers(&barrier.into_iter().collect::<Vec<_>>(), &[]);
+        self.use_image(&dst, ImageUse::CopyDst, Contents::Preserve);
+        self.record_barriers(&[]);
         // SAFETY: the command buffer is recording outside a render pass (ended above); the
         // staging buffer holds every region, inside the image (checked when staged), and
         // the image is in TRANSFER_DST_OPTIMAL (barrier above).
@@ -477,7 +517,7 @@ impl<'d> Submission<'d> {
             }
             .into());
         }
-        self.check_aliases(&[(dst, true)])?;
+        self.check_aliases([(dst, true)].into_iter())?;
         let total = extents.iter().map(|e| e.2).sum();
         let mut buffer = HostBuffer::new(&self.device.0, total, HostAccess::OneShot)?;
         let mut regions = Vec::with_capacity(planes.len());
@@ -512,8 +552,8 @@ impl<'d> Submission<'d> {
         buffer.flush()?;
         self.wait_for_implicit_fences(dst, Access::Write)?;
         self.end_pass();
-        let barrier = self.use_foreign(dst, ImageUse::CopyDst, Contents::Discard, true);
-        self.barriers(&barrier.into_iter().collect::<Vec<_>>(), &[]);
+        self.use_foreign(dst, ImageUse::CopyDst, Contents::Discard, true);
+        self.record_barriers(&[]);
         // SAFETY: the command buffer is recording outside a render pass (ended above); the
         // staging buffer holds every region, each a whole color plane of the image (checked
         // above), which is in TRANSFER_DST_OPTIMAL (barrier above) and was created with
@@ -611,7 +651,8 @@ impl<'d> Submission<'d> {
             }
             .into());
         }
-        let mut views = Vec::with_capacity(inputs.len());
+        let views = &mut self.scratch().views;
+        views.clear();
         for input in inputs {
             match (input, target) {
                 (Input::Image(i), Target::Image(t)) if i.same(t) => {
@@ -640,13 +681,13 @@ impl<'d> Submission<'d> {
                 }
             }
         }
-        let foreign: Vec<(&ForeignImage, bool)> = inputs
-            .iter()
-            .filter_map(Input::foreign)
-            .map(|i| (i, false))
-            .chain(target.foreign().map(|t| (t, true)))
-            .collect();
-        self.check_aliases(&foreign)?;
+        self.check_aliases(
+            inputs
+                .iter()
+                .filter_map(Input::foreign)
+                .map(|i| (i, false))
+                .chain(target.foreign().map(|t| (t, true))),
+        )?;
         let full = PxRect {
             x: 0,
             y: 0,
@@ -671,20 +712,19 @@ impl<'d> Submission<'d> {
             self.wait_for_implicit_fences(t, Access::Write)?;
         }
         self.end_pass();
-        let mut barriers = Vec::new();
         for input in inputs {
-            barriers.extend(match input {
+            match input {
                 Input::Image(i) => self.use_image(i, ImageUse::Sampled, Contents::Preserve),
                 Input::Foreign(i) | Input::Plane(i, _) => {
-                    self.use_foreign(i, ImageUse::Sampled, Contents::Preserve, false)
+                    self.use_foreign(i, ImageUse::Sampled, Contents::Preserve, false);
                 }
-            });
+            }
         }
-        barriers.extend(match target {
+        match target {
             Target::Image(t) => self.use_image(t, ImageUse::ColorAttachment, contents),
             Target::Foreign(t) => self.use_foreign(t, ImageUse::ColorAttachment, contents, true),
-        });
-        self.barriers(&barriers, &[]);
+        }
+        self.record_barriers(&[]);
 
         let (load_op, clear) = match load {
             Load::Clear(color) => (vk::AttachmentLoadOp::CLEAR, color),
@@ -740,7 +780,7 @@ impl<'d> Submission<'d> {
             open: &mut self.pass_open,
             target_format: format,
             area,
-            inputs: views,
+            inputs: &slot.scratch.views,
             scissor_empty: false,
             bound: None,
             bound_descriptor: None,
@@ -753,7 +793,7 @@ impl<'d> Submission<'d> {
     /// submission uses another import of its buffer object ([`ContractError::AliasedImport`];
     /// see [`Submission::render`]), so that a caller can leave that write out alone.
     pub fn writes_alias(&self, image: &ForeignImage) -> bool {
-        self.check_aliases(&[(image, true)]).is_err()
+        self.check_aliases([(image, true)].into_iter()).is_err()
     }
 
     /// Fills levels 1 and up of `image` from its level 0, each by a linear blit of the level
@@ -773,15 +813,14 @@ impl<'d> Submission<'d> {
         self.end_pass();
         let levels = image.mip_levels();
         if levels == 1 {
-            let barrier = self.use_image(image, ImageUse::Sampled, Contents::Preserve);
-            self.barriers(&barrier.into_iter().collect::<Vec<_>>(), &[]);
+            self.use_image(image, ImageUse::Sampled, Contents::Preserve);
+            self.record_barriers(&[]);
             return Ok(());
         }
         let from = self.pending.usage(image.state());
         self.keep.image(image);
         let handle = image.handle();
-        let with_image = |(levels, b): (Levels, BarrierDesc)| (handle, levels, b);
-        self.barriers(&barrier::mip_begin(from, levels).map(with_image), &[]);
+        self.record_level_barriers(handle, &barrier::mip_begin(from, levels));
         let corner = |(w, h): (u32, u32)| vk::Offset3D {
             x: i32::try_from(w).unwrap_or(i32::MAX),
             y: i32::try_from(h).unwrap_or(i32::MAX),
@@ -807,10 +846,10 @@ impl<'d> Submission<'d> {
             // barriers before), and both regions are whole levels.
             unsafe { self.shared().device.cmd_blit_image2(self.cb(), &info) };
             if blit.level + 1 < levels {
-                self.barriers(&[with_image(barrier::mip_level_filled(blit.level))], &[]);
+                self.record_level_barriers(handle, &[barrier::mip_level_filled(blit.level)]);
             }
         }
-        self.barriers(&barrier::mip_end(levels).map(with_image), &[]);
+        self.record_level_barriers(handle, &barrier::mip_end(levels));
         self.pending
             .set_usage(image.state(), Some(ImageUse::Sampled));
         Ok(())
@@ -874,7 +913,7 @@ impl<'d> Submission<'d> {
             .into());
         }
         if let Some(f) = src.foreign() {
-            self.check_aliases(&[(f, false)])?;
+            self.check_aliases([(f, false)].into_iter())?;
         }
         let stride = rect.width * bpp;
         let len = usize::try_from(u64::from(stride) * u64::from(rect.height)).map_err(|_| {
@@ -887,13 +926,13 @@ impl<'d> Submission<'d> {
             self.wait_for_implicit_fences(f, Access::Read)?;
         }
         self.end_pass();
-        let barrier = match src {
+        match src {
             Input::Image(i) => self.use_image(i, ImageUse::CopySrc, Contents::Preserve),
             Input::Foreign(f) | Input::Plane(f, _) => {
-                self.use_foreign(f, ImageUse::CopySrc, Contents::Preserve, false)
+                self.use_foreign(f, ImageUse::CopySrc, Contents::Preserve, false);
             }
-        };
-        self.barriers(&barrier.into_iter().collect::<Vec<_>>(), &[]);
+        }
+        self.record_barriers(&[]);
         let region = vk::BufferImageCopy::default()
             .image_subresource(color_layers(level))
             .image_offset(vk::Offset3D {
@@ -926,7 +965,7 @@ impl<'d> Submission<'d> {
             .dst_access_mask(vk::AccessFlags2::HOST_READ)
             .buffer(buffer.handle())
             .size(vk::WHOLE_SIZE);
-        self.barriers(&[], &[host]);
+        self.record_barriers(&[host]);
         self.pending.touch(buffer.state());
         self.keep.buffers.push(buffer.clone());
         Ok(HostReadback { buffer, stride })
@@ -941,25 +980,21 @@ impl<'d> Submission<'d> {
         }
         self.mark(Mark::Finish);
         let shared = self.shared();
-        let releases: Vec<(vk::Image, Levels, BarrierDesc)> = self
-            .foreign
-            .iter()
-            .map(|f| {
-                let from = self
-                    .pending
-                    .usage(f.image.state())
-                    .expect("an acquired foreign image has a use");
-                (
-                    f.image.handle(),
-                    Levels::all(1),
-                    barrier::release_foreign(from, shared.queue_family),
-                )
-            })
-            .collect();
+        let slot = self
+            .slot
+            .as_mut()
+            .expect("a recording submission has its slot");
         for f in &self.foreign {
+            let from = self
+                .pending
+                .usage(f.image.state())
+                .expect("an acquired foreign image has a use");
+            let release = barrier::release_foreign(from, shared.queue_family);
+            slot.scratch
+                .queue_barrier(f.image.handle(), Levels::all(1), &release);
             self.pending.set_usage(f.image.state(), None);
         }
-        self.barriers(&releases, &[]);
+        self.record_barriers(&[]);
         let cb = self.cb();
         // SAFETY: the command buffer is recording and no render pass is open (a dropped
         // pass ended itself, `end_pass` above ended a leaked one).
@@ -971,18 +1006,14 @@ impl<'d> Submission<'d> {
         }
 
         let point = shared.last_submitted().next();
-        let desc = submit_plan::describe(
-            self.waits.len(),
-            &self.own_wait,
-            point,
-            std::mem::take(&mut self.pending),
-        );
-        let export = self
+        let desc = submit_plan::describe(&self.own_wait, point, std::mem::take(&mut self.pending));
+        let slot = self
             .slot
-            .as_ref()
-            .expect("a recording submission has its slot")
-            .export;
-        let waits = wait_infos(&self.waits, &desc, shared.timeline);
+            .as_mut()
+            .expect("a recording submission has its slot");
+        let export = slot.export;
+        let waits = &mut slot.scratch.waits;
+        fill_wait_infos(waits, &self.waits, &desc, shared.timeline);
         let signals = [
             vk::SemaphoreSubmitInfo::default()
                 .semaphore(shared.timeline)
@@ -994,7 +1025,7 @@ impl<'d> Submission<'d> {
         ];
         let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(cb)];
         let submit = vk::SubmitInfo2::default()
-            .wait_semaphore_infos(&waits)
+            .wait_semaphore_infos(waits)
             .command_buffer_infos(&commands)
             .signal_semaphore_infos(&signals);
         // SAFETY: every handle belongs to this device (resources of other devices are
@@ -1043,17 +1074,16 @@ impl<'d> Submission<'d> {
         Ok(fence)
     }
 
-    /// The barrier that moves `image` to `to`, recorded as a pending use.
-    fn use_image(
-        &mut self,
-        image: &Image,
-        to: ImageUse,
-        contents: Contents,
-    ) -> Option<(vk::Image, Levels, BarrierDesc)> {
+    /// Queues the barrier that moves `image` to `to`, if it needs one, recorded as a pending
+    /// use.
+    fn use_image(&mut self, image: &Image, to: ImageUse, contents: Contents) {
         let from = self.pending.usage(image.state());
         self.pending.set_usage(image.state(), Some(to));
         self.keep.image(image);
-        barrier::transition(from, to, contents).map(|b| (image.handle(), image.levels(), b))
+        if let Some(b) = barrier::transition(from, to, contents) {
+            self.scratch()
+                .queue_barrier(image.handle(), image.levels(), &b);
+        }
     }
 
     /// Before `access` of a foreign image, waits for its pending implicit fences, once per
@@ -1091,34 +1121,28 @@ impl<'d> Submission<'d> {
     /// another import of its BO, used by this submission or earlier in `uses`, are not both
     /// only read. Each import is acquired and released on its own, and nothing orders the
     /// acquire of one import against the writes through another.
-    fn check_aliases(&self, uses: &[(&ForeignImage, bool)]) -> Result<(), ContractError> {
-        for (i, &(image, written)) in uses.iter().enumerate() {
-            let mut used = self
-                .foreign
-                .iter()
-                .map(|f| (&f.image, f.written))
-                .chain(uses[..i].iter().copied());
-            if used
-                .any(|(u, u_written)| u.same_bo(image) && !u.same(image) && (written || u_written))
-            {
+    fn check_aliases<'i>(
+        &self,
+        uses: impl Iterator<Item = (&'i ForeignImage, bool)> + Clone,
+    ) -> Result<(), ContractError> {
+        for (i, (image, written)) in uses.clone().enumerate() {
+            let conflicts = |used: &ForeignImage, used_written: bool| {
+                used.same_bo(image) && !used.same(image) && (written || used_written)
+            };
+            let earlier_uses = self.foreign.iter().any(|f| conflicts(&f.image, f.written));
+            if earlier_uses || uses.clone().take(i).any(|(u, w)| conflicts(u, w)) {
                 return Err(ContractError::AliasedImport);
             }
         }
         Ok(())
     }
 
-    /// The barrier that moves a foreign image to `to`: an acquire from the foreign queue
-    /// family on its first use in this submission, a local transition after that. The
-    /// first use also waits for the BO's pending last use on the device's own timeline, and
-    /// makes this submission the BO's last use.
+    /// Queues the barrier that moves a foreign image to `to`: an acquire from the foreign
+    /// queue family on its first use in this submission, a local transition (if it needs one)
+    /// after that. The first use also waits for the BO's pending last use on the device's own
+    /// timeline, and makes this submission the BO's last use.
     /// `write` marks it as rendered to, so that it gets the write fence after the submit.
-    fn use_foreign(
-        &mut self,
-        image: &ForeignImage,
-        to: ImageUse,
-        contents: Contents,
-        write: bool,
-    ) -> Option<(vk::Image, Levels, BarrierDesc)> {
+    fn use_foreign(&mut self, image: &ForeignImage, to: ImageUse, contents: Contents, write: bool) {
         let barrier = match self.foreign.iter().position(|f| f.image.same(image)) {
             Some(i) => {
                 self.foreign[i].written |= write;
@@ -1144,42 +1168,39 @@ impl<'d> Submission<'d> {
             }
         };
         self.pending.set_usage(image.state(), Some(to));
-        // An import is a single level.
-        barrier.map(|b| (image.handle(), Levels::all(1), b))
+        if let Some(b) = barrier {
+            // An import is a single level.
+            self.scratch()
+                .queue_barrier(image.handle(), Levels::all(1), &b);
+        }
     }
 
-    fn barriers(
-        &self,
-        images: &[(vk::Image, Levels, BarrierDesc)],
-        buffers: &[vk::BufferMemoryBarrier2<'_>],
-    ) {
+    /// Records `barriers` of the levels of `image`, as one dependency.
+    fn record_level_barriers(&mut self, image: vk::Image, barriers: &[(Levels, BarrierDesc)]) {
+        for (levels, b) in barriers {
+            self.scratch().queue_barrier(image, *levels, b);
+        }
+        self.record_barriers(&[]);
+    }
+
+    /// Records the queued image barriers and `buffers` as one dependency, if there are any.
+    fn record_barriers(&mut self, buffers: &[vk::BufferMemoryBarrier2<'_>]) {
+        let device = &self.shared().device;
+        let slot = self
+            .slot
+            .as_mut()
+            .expect("a recording submission has its slot");
+        let images = &mut slot.scratch.barriers;
         if images.is_empty() && buffers.is_empty() {
             return;
         }
-        let images: Vec<_> = images
-            .iter()
-            .map(|(image, levels, b)| {
-                vk::ImageMemoryBarrier2::default()
-                    .image(*image)
-                    .src_stage_mask(b.src_stage)
-                    .src_access_mask(b.src_access)
-                    .dst_stage_mask(b.dst_stage)
-                    .dst_access_mask(b.dst_access)
-                    .old_layout(b.old_layout)
-                    .new_layout(b.new_layout)
-                    .src_queue_family_index(b.src_queue_family)
-                    .dst_queue_family_index(b.dst_queue_family)
-                    .subresource_range(levels.vk())
-            })
-            .collect();
         let info = vk::DependencyInfo::default()
-            .image_memory_barriers(&images)
+            .image_memory_barriers(images)
             .buffer_memory_barriers(buffers);
         // SAFETY: the command buffer is recording outside a render pass, and the barriers
         // name images and buffers of this device that the submission keeps alive.
-        unsafe {
-            self.shared().device.cmd_pipeline_barrier2(self.cb(), &info);
-        }
+        unsafe { device.cmd_pipeline_barrier2(slot.command_buffer, &info) };
+        images.clear();
     }
 }
 
@@ -1397,7 +1418,7 @@ pub struct RenderPass<'s> {
     target_format: vk::Format,
     area: PxRect,
     /// The sampled views of the pass inputs.
-    inputs: Vec<vk::ImageView>,
+    inputs: &'s [vk::ImageView],
     scissor_empty: bool,
     bound: Option<vk::Pipeline>,
     bound_descriptor: Option<vk::DescriptorSet>,
@@ -1496,9 +1517,16 @@ impl RenderPass<'_> {
             self.bound = Some(p.handle());
         }
         if interface.push_bytes > 0 {
-            let mut bytes = [0u8; MAX_PUSH_BYTES as usize];
-            bytes[..push.len()].copy_from_slice(push);
             let len = (interface.push_bytes as usize).next_multiple_of(4);
+            let mut padded;
+            let bytes = if push.len() == len {
+                push
+            } else {
+                // What a shorter push leaves out is zero, not what an earlier draw pushed.
+                padded = [0u8; MAX_PUSH_BYTES as usize];
+                padded[..push.len()].copy_from_slice(push);
+                &padded[..len]
+            };
             // SAFETY: the range lies inside the shared layout's 256 bytes and the stages
             // are the layout's.
             unsafe {
@@ -1507,7 +1535,7 @@ impl RenderPass<'_> {
                     self.shared.layout.layout,
                     SharedLayout::STAGES,
                     0,
-                    &bytes[..len],
+                    bytes,
                 );
             }
         }
@@ -1599,32 +1627,27 @@ fn attach_fence<'a>(
     write_error.map_or(Ok(()), |e| Err(SubmitError::FenceAttach(e)))
 }
 
-/// The semaphore waits of a submission described by `desc`: each imported binary
-/// semaphore of `binary` at its stage, then the device's own `timeline` at the point of
+/// Fills `waits` with the semaphore waits of a submission described by `desc`: each imported
+/// binary semaphore of `binary`, then the device's own `timeline` at the point of
 /// `desc.own_wait`, if any.
-fn wait_infos<'a>(
+fn fill_wait_infos(
+    waits: &mut Vec<vk::SemaphoreSubmitInfo<'static>>,
     binary: &[vk::Semaphore],
     desc: &submit_plan::SubmitDesc,
     timeline: vk::Semaphore,
-) -> Vec<vk::SemaphoreSubmitInfo<'a>> {
-    let mut waits: Vec<_> = binary
-        .iter()
-        .zip(&desc.wait_stages)
-        .map(|(&semaphore, &stage)| {
-            vk::SemaphoreSubmitInfo::default()
-                .semaphore(semaphore)
-                .stage_mask(stage)
-        })
-        .collect();
-    if let Some((own, stage)) = desc.own_wait {
-        waits.push(
-            vk::SemaphoreSubmitInfo::default()
-                .semaphore(timeline)
-                .value(own.get())
-                .stage_mask(stage),
-        );
-    }
-    waits
+) {
+    waits.clear();
+    waits.extend(binary.iter().map(|&semaphore| {
+        vk::SemaphoreSubmitInfo::default()
+            .semaphore(semaphore)
+            .stage_mask(desc.wait_stage)
+    }));
+    waits.extend(desc.own_wait.map(|(own, stage)| {
+        vk::SemaphoreSubmitInfo::default()
+            .semaphore(timeline)
+            .value(own.get())
+            .stage_mask(stage)
+    }));
 }
 
 #[cfg(test)]
@@ -1638,7 +1661,7 @@ mod tests {
     use koke_resource::census::Census;
     use koke_resource::retire::GpuPoint;
 
-    use super::{attach_fence, cross_device, wait_infos};
+    use super::{attach_fence, cross_device, fill_wait_infos};
     use crate::DeviceEpoch;
     use crate::device::DeviceId;
     use crate::error::{ContractError, GpuError, SubmitError, SyncError};
@@ -1743,14 +1766,19 @@ mod tests {
         let timeline = vk::Semaphore::from_raw(9);
         let mut own = OwnWait::default();
         own.after(first, GpuPoint::new(0));
-        let desc = submit_plan::describe(1, &own, point, PendingState::default());
+        let desc = submit_plan::describe(&own, point, PendingState::default());
 
-        let waits = wait_infos(&binary, &desc, timeline);
+        // What the slot's last submission waited for is not waited for again.
+        let mut waits = vec![vk::SemaphoreSubmitInfo::default(); 3];
+        fill_wait_infos(&mut waits, &binary, &desc, timeline);
 
         let (own_point, stage) = desc.own_wait.expect("an own wait");
         assert_eq!(own_point, first);
         assert_eq!(waits.len(), 2, "the binary wait and the own wait");
-        assert_eq!(waits[0].semaphore, binary[0]);
+        assert_eq!(
+            (waits[0].semaphore, waits[0].stage_mask),
+            (binary[0], desc.wait_stage)
+        );
         assert_eq!(
             (waits[1].semaphore, waits[1].value, waits[1].stage_mask),
             (timeline, first.get(), stage)
@@ -1762,13 +1790,13 @@ mod tests {
     fn no_own_wait_submits_only_the_binary_waits() {
         let binary = [vk::Semaphore::from_raw(7)];
         let desc = submit_plan::describe(
-            1,
             &OwnWait::default(),
             GpuPoint::new(1),
             PendingState::default(),
         );
 
-        let waits = wait_infos(&binary, &desc, vk::Semaphore::from_raw(9));
+        let mut waits = Vec::new();
+        fill_wait_infos(&mut waits, &binary, &desc, vk::Semaphore::from_raw(9));
 
         assert_eq!(waits.len(), 1);
         assert_eq!(waits[0].semaphore, binary[0]);
