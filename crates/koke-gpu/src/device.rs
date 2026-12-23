@@ -29,6 +29,7 @@ use crate::diagnostics::Diagnostics;
 use crate::dmabuf::{self, BoId, DmabufDesc, ForeignImage, ForeignUsage};
 use crate::error::{GpuError, ImportError, OpenError};
 use crate::format::{FormatTable, Fourcc, Modifier};
+use crate::image::host_copy::{self, HostCopies};
 use crate::image::{self, Image, ImageDesc};
 use crate::memory::{
     self, Block, HostAccess, HostMemory, HostSlabs, MemoryCategory, MemoryReport, census_keys,
@@ -247,6 +248,8 @@ pub(crate) struct DeviceShared {
     cache_identity: CacheIdentity,
     /// How users' pipelines bound their image accesses (CX15-1).
     pub(crate) user_images: Option<crate::pipeline::ImageRobustness>,
+    /// The images that the host can fill; `None` without `VK_EXT_host_image_copy`.
+    pub(crate) host_copies: Option<HostCopies>,
     pub(crate) diagnostics: Arc<Diagnostics>,
     info: DeviceInfo,
     pub(crate) formats: FormatTable,
@@ -340,7 +343,7 @@ impl GpuDevice {
     /// queue_family_foreign, external_semaphore_fd, push_descriptor and physical_device_drm,
     /// SYNC_FD semaphores that are exportable and importable, a push constant range of 256
     /// bytes, the samplerAnisotropy feature, and the kernel's dma-buf sync_file ioctls.
-    /// memory_budget is optional.
+    /// memory_budget and host_image_copy are optional.
     pub fn open(o: DeviceOptions) -> Result<Self, OpenError> {
         Self::open_with_diagnostics(o, Arc::new(Diagnostics::default()))
     }
@@ -405,6 +408,9 @@ impl GpuDevice {
             builds: OnceCell::new(),
             cache_identity: candidate.cache_identity,
             user_images: candidate.user_images,
+            host_copies: candidate
+                .host_image_copy
+                .then(|| HostCopies::new(&instance, candidate.physical, &device)),
             diagnostics,
             info: DeviceInfo {
                 name: candidate.name,
@@ -709,7 +715,23 @@ impl GpuDevice {
 
     /// Creates a device-owned image.
     pub fn create_image(&self, d: &ImageDesc) -> Result<Image, GpuError> {
-        image::create(&self.0, d)
+        image::create(&self.0, d, vk::ImageUsageFlags::empty())
+    }
+
+    /// Creates an image of `d` that holds the pixels of `src` (rows of `stride` bytes), which
+    /// the host copies straight into it, ready to be sampled (`VK_EXT_host_image_copy`).
+    /// `None` if that does not suit: the device has no such copies, would sample the image
+    /// more slowly for them, or failed at it. The caller then creates the image and uploads
+    /// the pixels ([`create_image`](Self::create_image),
+    /// [`stage_upload`](Self::stage_upload)), which tells what is wrong if anything is.
+    ///
+    /// The driver reads `src` itself, so it must be memory of this process that nobody else
+    /// writes, never a client's.
+    pub fn image_from_pixels(&self, d: &ImageDesc, src: &[u8], stride: u32) -> Option<Image> {
+        let copies = self.0.host_copies.as_ref().filter(|c| c.suit(d))?;
+        host_copy::create_filled(&self.0, copies, d, src, stride)
+            .inspect_err(|e| tracing::debug!("a host image copy failed, uploading instead: {e}"))
+            .ok()
     }
 
     /// The bytes of memory an image of `d` takes (its `VkMemoryRequirements.size`, which the

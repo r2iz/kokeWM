@@ -52,6 +52,9 @@ pub(crate) struct DeviceFacts {
     pub(crate) robust_image_access: bool,
     /// `VK_EXT_robustness2`'s robustImageAccess2 feature (optional).
     pub(crate) robust_image_access2: bool,
+    /// `VK_EXT_host_image_copy` with its hostImageCopy feature, whose copies can leave an
+    /// image ready to be sampled (optional).
+    pub(crate) host_image_copy: bool,
 }
 
 /// How users' pipelines bound their image accesses on a device of `f` (CX15-1): per pipeline,
@@ -149,7 +152,18 @@ mod tests {
             pipeline_robustness: true,
             robust_image_access: true,
             robust_image_access2: true,
+            host_image_copy: true,
         }
+    }
+
+    /// Without host image copies textures are uploaded through staging memory.
+    #[test]
+    fn host_image_copies_are_no_requirement() {
+        let facts = DeviceFacts {
+            host_image_copy: false,
+            ..complete()
+        };
+        assert_eq!(check_requirements(&facts), Ok(()));
     }
 
     /// M4 (ADR-014 addendum M4, 2 and 8): the shared layout's 256-byte push range and the

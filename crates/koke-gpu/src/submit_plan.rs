@@ -16,7 +16,8 @@ pub(crate) type Stage = vk::PipelineStageFlags2;
 
 /// The state of one resource that submissions change: the use its image was left in by
 /// the last successful submission (`None`: undefined or owned by a foreign queue), and the
-/// point of that submission. Only [`SubmitDesc::succeeded`] writes it.
+/// point of that submission. Only [`SubmitDesc::succeeded`] writes it, and
+/// [`left_by_host`](Self::left_by_host) for an image that no submission used yet.
 #[derive(Debug, Default)]
 pub(crate) struct ResourceState {
     usage: Cell<Option<ImageUse>>,
@@ -27,6 +28,11 @@ impl ResourceState {
     /// The use of the image after the last successful submission.
     pub(crate) fn usage(&self) -> Option<ImageUse> {
         self.usage.get()
+    }
+
+    /// The host filled the new image and left it in the layout of `usage`.
+    pub(crate) fn left_by_host(&self, usage: ImageUse) {
+        self.usage.set(Some(usage));
     }
 
     /// The point of the last successful submission that used the resource.

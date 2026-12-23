@@ -14,6 +14,8 @@ use crate::mip;
 use crate::pipeline::vk_image_format;
 use crate::submit_plan::ResourceState;
 
+pub(crate) mod host_copy;
+
 /// The format of a device-owned image. Ordered only so that it can key maps (a pool's).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ImageFormat {
@@ -243,7 +245,7 @@ impl Drop for ImageInner {
 /// The memory an image of `d` takes, without creating it: the `VkMemoryRequirements.size`
 /// that [`create`] allocates and the census counts.
 pub(crate) fn bytes(shared: &DeviceShared, d: &ImageDesc) -> Result<u64, GpuError> {
-    let info = checked_info(shared, d)?;
+    let info = checked_info(shared, d, vk::ImageUsageFlags::empty())?;
     let mut requirements = vk::MemoryRequirements2::default();
     // SAFETY: a query on the live device (Vulkan 1.3 core) with a create info checked like
     // vkCreateImage's; both structures live on this frame.
@@ -256,12 +258,14 @@ pub(crate) fn bytes(shared: &DeviceShared, d: &ImageDesc) -> Result<u64, GpuErro
     Ok(requirements.memory_requirements.size)
 }
 
-/// The create info of an optimally tiled image of `d`, after the checks that make it valid
+/// The create info of an optimally tiled image of `d` with the usage `besides` its own, after
+/// the checks that make it valid
 /// for this device: a size within the format's limits, levels its format can blit and
 /// filter, and a usage.
 fn checked_info(
     shared: &DeviceShared,
     d: &ImageDesc,
+    besides: vk::ImageUsageFlags,
 ) -> Result<vk::ImageCreateInfo<'static>, GpuError> {
     if d.width == 0 || d.height == 0 {
         return Err(ContractError::OutOfBounds { what: "image size" }.into());
@@ -274,6 +278,7 @@ fn checked_info(
         }
         .into());
     }
+    let usage = usage | besides;
     let format = vk_image_format(d.format);
     let info = vk::ImageCreateInfo::default()
         .image_type(vk::ImageType::TYPE_2D)
@@ -321,10 +326,14 @@ fn checked_info(
     Ok(info)
 }
 
-/// Creates an optimally tiled image with the views its usage needs. Its memory is dedicated
-/// when the driver requires or prefers it.
-pub(crate) fn create(shared: &Rc<DeviceShared>, d: &ImageDesc) -> Result<Image, GpuError> {
-    let info = checked_info(shared, d)?;
+/// Creates an optimally tiled image, usable for `besides` too, with the views its usage
+/// needs. Its memory is dedicated when the driver requires or prefers it.
+pub(crate) fn create(
+    shared: &Rc<DeviceShared>,
+    d: &ImageDesc,
+    besides: vk::ImageUsageFlags,
+) -> Result<Image, GpuError> {
+    let info = checked_info(shared, d, besides)?;
     let format = info.format;
     let device = &shared.device;
     // SAFETY: the format, usage and extent are supported (`checked_info` queried them); the
