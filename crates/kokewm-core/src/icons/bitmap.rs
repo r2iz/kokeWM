@@ -45,7 +45,7 @@ pub(super) fn load_png(path: &Path) -> Option<IconBitmap> {
     decoder.set_ignore_iccp_chunk(true);
     decoder.set_transformations(Transformations::EXPAND | Transformations::STRIP_16);
     let (width, height) = decoder.read_header_info().ok()?.size();
-    let rgba_len = rgba_len(width, height)?;
+    rgba_len(width, height)?;
     let mut reader = decoder.read_info().ok()?;
     let mut bytes = vec![0; reader.output_buffer_size()?];
     let frame = reader.next_frame(&mut bytes).ok()?;
@@ -53,21 +53,31 @@ pub(super) fn load_png(path: &Path) -> Option<IconBitmap> {
     if (frame.width, frame.height, frame.bit_depth) != (width, height, BitDepth::Eight) {
         return None;
     }
-    let mut rgba = Vec::with_capacity(rgba_len);
-    for pixel in bytes[..frame.buffer_size()].chunks_exact(frame.color_type.samples()) {
-        let channels = match *pixel {
-            [r, g, b, a] => [r, g, b, a],
-            [r, g, b] => [r, g, b, 255],
-            [gray, a] => [gray, gray, gray, a],
-            [gray] if frame.color_type == ColorType::Grayscale => [gray, gray, gray, 255],
-            _ => return None,
-        };
-        let straight = channels.map(|channel| f64::from(channel) / 255.0);
-        rgba.extend(
-            koke_color::alpha::premultiply(straight).map(|channel| (channel * 255.0).round() as u8),
-        );
+    bytes.truncate(frame.buffer_size());
+    let mut rgba = match frame.color_type {
+        ColorType::Rgba => bytes,
+        ColorType::Rgb => widened(&bytes, |[r, g, b]| [r, g, b, 255]),
+        ColorType::GrayscaleAlpha => widened(&bytes, |[gray, a]| [gray, gray, gray, a]),
+        ColorType::Grayscale => widened(&bytes, |[gray]| [gray, gray, gray, 255]),
+        ColorType::Indexed => return None,
+    };
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        *pixel = premultiplied(*pixel);
     }
     Some(IconBitmap::new(width, height, rgba))
+}
+
+/// The pixels of `N` samples each as RGBA ones.
+fn widened<const N: usize>(samples: &[u8], rgba: impl Fn([u8; N]) -> [u8; 4]) -> Vec<u8> {
+    let pixels = samples.as_chunks::<N>().0;
+    pixels.iter().flat_map(|pixel| rgba(*pixel)).collect()
+}
+
+/// A straight RGBA8 pixel premultiplied, each channel rounded to the nearest.
+pub(super) fn premultiplied([r, g, b, a]: [u8; 4]) -> [u8; 4] {
+    // `c·a / 255` is never halfway between two integers: 255 is odd.
+    let over = |channel: u8| ((u32::from(channel) * u32::from(a) + 127) / 255) as u8;
+    [over(r), over(g), over(b), a]
 }
 
 /// Rasterizes an uncompressed SVG at the requested physical long edge.

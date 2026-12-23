@@ -263,13 +263,12 @@ impl Connection {
     /// (what a client takes). One too long is replaced by a `failed` error.
     fn queue(&mut self, response: &Response) {
         let encoder = LineCodec::new(MAX_LINE);
-        let line = encoder.encode(response).unwrap_or_else(|e| {
+        if let Err(e) = encoder.encode_into(response, &mut self.out) {
             let failed = Response::error(ErrorCode::Failed, format!("cannot send the answer: {e}"));
             encoder
-                .encode(&failed)
-                .expect("an error message fits on a line")
-        });
-        self.out.extend_from_slice(&line);
+                .encode_into(&failed, &mut self.out)
+                .expect("an error message fits on a line");
+        }
     }
 
     /// Writes the answers until done or the socket would block. An error means the client

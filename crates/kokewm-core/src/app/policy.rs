@@ -98,7 +98,7 @@ use declarations::effects::WithShaders;
 use declarations::{Declarations, Held};
 use failover::{Addressee, Failover};
 use images::{ImageBudget, ImageStore};
-use remote::{ConnectionId, Remote, RemoteError, RemoteLimits};
+use remote::{ConnectionId, Heard, Remote, RemoteError, RemoteLimits};
 use toplevel::TaskbarRequests;
 
 /// The GPU copy of a policy image that the image store keeps with it: the renderer's texture
@@ -620,9 +620,15 @@ impl State {
     /// The policy's connection `id` can be read: applies what the policy decided, and lets
     /// the input it held go on. Returns whether the connection is still open.
     pub(crate) fn policy_readable(&mut self, id: ConnectionId) -> bool {
-        let world = self.policy_world();
+        let heard = self.policy.port.primary_mut().hear(id);
+        // Most of what a host says (its answers and commands) is sent no world.
+        let world = heard
+            .as_ref()
+            .is_some_and(Heard::wants_the_world)
+            .then(|| self.policy_world());
         let now = self.policy.now();
-        let open = self.policy.port.primary_mut().readable(id, &world, now);
+        let remote = self.policy.port.primary_mut();
+        let open = heard.is_some_and(|heard| remote.take_heard(id, heard, world.as_ref(), now));
         self.follow_policy();
         open
     }
