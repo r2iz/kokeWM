@@ -580,7 +580,9 @@ impl<T: Clone> UiPaint<T> {
         output: OutputId,
         latest: Vec<(WindowId, LatestPieces<T>)>,
     ) {
-        self.latest.insert(output, latest.into_iter().collect());
+        let kept = self.latest.entry(output).or_default();
+        kept.retain(|window, _| latest.iter().any(|(made, _)| made == window));
+        kept.extend(latest);
     }
 
     /// What output `output`'s latest frame made of `window`'s decoration, if it drew it.
@@ -598,25 +600,24 @@ impl<T: Clone> UiPaint<T> {
     /// pointer that does not move may have (UB4-4: a corner's radius springing, a window that
     /// moved or fell back to its rectangle).
     pub(crate) fn adopt_input_clips(&mut self, output: OutputId) -> bool {
-        let now: BTreeMap<WindowId, AdoptedClip> = self
-            .latest
-            .get(&output)
-            .map(|made| {
-                made.iter()
-                    .map(|(window, latest)| {
-                        let clip = AdoptedClip {
-                            scale: latest.scale(),
-                            clip: latest.input_clip(),
-                        };
-                        (*window, clip)
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let before = self.adopted.remove(&output).unwrap_or_default();
-        let changed = before != now;
-        if !now.is_empty() {
-            self.adopted.insert(output, now);
+        let Some(made) = self.latest.get(&output).filter(|made| !made.is_empty()) else {
+            let before = self.adopted.remove(&output);
+            return before.is_some_and(|before| !before.is_empty());
+        };
+        let now = made.iter().map(|(window, latest)| {
+            let clip = AdoptedClip {
+                scale: latest.scale(),
+                clip: latest.input_clip(),
+            };
+            (*window, clip)
+        });
+        let adopted = self.adopted.entry(output).or_default();
+        let changed = !adopted
+            .iter()
+            .map(|(window, clip)| (*window, *clip))
+            .eq(now.clone());
+        if changed {
+            *adopted = now.collect();
         }
         changed
     }

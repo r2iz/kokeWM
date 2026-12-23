@@ -599,3 +599,63 @@ fn a_ghosts_glass_is_made_under_its_map_and_admitted_after_the_windows() {
         "the ghost's window's glass past the area"
     );
 }
+
+/// The frame is told what a window's content surely covers only for a decoration with a
+/// backdrop, whose glass and tints alone are cut around it.
+#[test]
+fn a_decoration_without_a_backdrop_is_told_no_cover() {
+    use koke_ui::Color;
+
+    use crate::app::window_layers::bent::testing::{framed, ssd};
+    use crate::elements::ui::aero::AeroFrame;
+    use crate::testkit::client::ShmContents;
+
+    let size = (64, 48);
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let (toplevel, window) = ssd(&mut fixture, &mut client, size);
+    client
+        .set_opaque_region(toplevel, [0, 0, size.0, size.1], &[])
+        .expect("an opaque region");
+    client
+        .attach_shm(
+            toplevel,
+            ShmContents::White {
+                width: size.0,
+                height: size.1,
+            },
+        )
+        .expect("a buffer");
+    client.commit(toplevel).expect("a commit");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let id = fixture.output_id();
+    let out = fixture.state().output_frame(id).expect("the output");
+    let plain = framed((size.0 as u32, size.1 as u32), Color(0xFF00_00FF), None);
+    for (revision, told) in [(plain, false), (glassy(size), true)] {
+        fixture
+            .state_mut()
+            .ui_paint
+            .published(window, Some(UiShows::Decoration(revision.clone())));
+        let mut draw = Draw::new();
+        draw.paint
+            .published(window, Some(UiShows::Decoration(revision)));
+        let mut scene = fixture.state_mut().scene_for(id);
+        assert!(
+            !scene.windows[0].surely_covered(&out).is_empty(),
+            "opaque content"
+        );
+        let physical = out.physical_size();
+        let mut frame = AeroFrame::new((physical.w(), physical.h()).into(), true);
+        attach(
+            &mut draw.paint,
+            &mut draw.images,
+            &draw.store,
+            id,
+            &out,
+            &mut scene,
+            &AtRest,
+            Some(&mut frame),
+        );
+        assert_eq!(!frame.cover(window).rects().is_empty(), told);
+    }
+}

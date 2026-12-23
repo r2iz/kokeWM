@@ -89,7 +89,8 @@ pub(crate) struct GlassElement {
     /// is drawn under that map alone; `None`: where it lies alone.
     under: Option<Affine2<OutputPhysical>>,
     place: ShapePlace,
-    pieces: Vec<Piece>,
+    /// Shared by the elements made of one piece.
+    pieces: Rc<[Piece]>,
     /// What its pieces read, px: the blur area it takes (m6-plan 4.11).
     read_area: u64,
     /// What its pieces blur, as one value ([`GlassElement::look`]).
@@ -330,7 +331,7 @@ impl<R: EffectRenderer> RenderElement<R> for GlassElement {
             // them are drawn or none.
             blurs.clear();
             let mut kept = Vec::with_capacity(self.pieces.len());
-            for piece in &self.pieces {
+            for piece in &*self.pieces {
                 kept.push(ops.glass_kept(&piece.blur, captured)?);
             }
             if draws_stale && let Some(kept) = kept.into_iter().collect::<Option<Vec<_>>>() {
@@ -348,7 +349,7 @@ impl<R: EffectRenderer> RenderElement<R> for GlassElement {
         let held = blurs.len() == self.pieces.len() && blurs.iter().all(|b| ops.holds(b));
         if !captured && !held {
             let mut kept = Vec::with_capacity(self.pieces.len());
-            for piece in &self.pieces {
+            for piece in &*self.pieces {
                 kept.push(ops.glass_kept(&piece.blur, false)?);
             }
             match kept.into_iter().collect::<Option<Vec<_>>>() {
@@ -367,7 +368,7 @@ impl<R: EffectRenderer> RenderElement<R> for GlassElement {
                 .map(|d| Rectangle::new(d.loc + dst.loc, d.size))
                 .collect();
             blurs.clear();
-            for piece in &self.pieces {
+            for piece in &*self.pieces {
                 blurs.push(ops.glass(&piece.blur, &below)?);
             }
         }
@@ -492,7 +493,7 @@ impl GlassLie {
             return None;
         }
         let glass_key = self.key;
-        let pieces: Vec<Piece> = shown
+        let pieces: Rc<[Piece]> = shown
             .iter()
             .enumerate()
             .map(|(i, clip)| Piece {
@@ -520,7 +521,7 @@ impl GlassLie {
             .into_iter()
             .reduce(|a, b| a.merge(b))
             .expect("a read region");
-        let look = commit_of(&pieces);
+        let look = commit_of(&&*pieces);
         // The table too: on another one the same glass blurs anew, which Smithay then asks of
         // it (and draws what lies under the opaque elements above it first).
         let commit = commit_of(&(&area, &shape_place, look, geometry, frame.backdrops()));
@@ -607,10 +608,10 @@ enum GlassPiece {
 }
 
 /// A stable value of `key`'s glass piece `piece` (the renderer's cache keeps its blur under
-/// it). The pieces a glass had before ghosts named theirs keep the values they had.
+/// it, for as long as the process runs).
 fn glass_id(key: &UiElementKey, piece: GlassPiece) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    format!("{key:?}").hash(&mut h);
+    key.hash(&mut h);
     match piece {
         GlassPiece::Rest(n) => n.hash(&mut h),
         GlassPiece::Mapped => usize::MAX.hash(&mut h),
