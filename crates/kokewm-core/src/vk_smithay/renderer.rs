@@ -595,8 +595,9 @@ impl VkRenderer {
     ) -> Result<VkTexture, VkSmithayError> {
         let shm = ShmBuffer::of(buffer)?;
         shm.check_size(self.gpu().max_texture_size())?;
-        let copy =
-            |staging: &mut koke_gpu::UploadStaging| shm.copy_rows(buffer, &mut staging.rows());
+        let copy = |staging: &mut koke_gpu::UploadStaging| {
+            shm.copy_rows(buffer, &mut staging.rows_from(shm.stride))
+        };
         let token = surface.map(|s| {
             s.data_map
                 .get_or_insert_threadsafe(SurfaceTextureToken::new)

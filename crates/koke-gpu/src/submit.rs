@@ -1272,6 +1272,18 @@ impl UploadStaging {
         self.layout.rows(bytes, &mut self.filled)
     }
 
+    /// [`rows`](Self::rows) for a source of the whole image whose rows start `stride` bytes
+    /// apart: the rows that such a source holds without gaps come in one piece, so that one
+    /// copy fills them. Those are a rectangle's from column 0 whose width is the whole
+    /// stride.
+    pub fn rows_from(&mut self, stride: u32) -> StagingRows<'_> {
+        let len = self.layout.len();
+        let bytes = self.buffer.write();
+        let bytes = bytes.get_mut(..len).unwrap_or_default();
+        self.layout
+            .rows_from(stride as usize, bytes, &mut self.filled)
+    }
+
     /// The bytes of every row.
     pub fn len(&self) -> usize {
         self.layout.len()
@@ -1382,8 +1394,8 @@ pub(crate) fn stage_upload(
     stride: u32,
 ) -> Result<Option<StagedUpload>, GpuError> {
     let bpp = u64::from(dst.format().pixel_bytes());
-    let stride = u64::from(stride);
-    if stride < u64::from(dst.size().0) * bpp {
+    let row_bytes = u64::from(stride);
+    if row_bytes < u64::from(dst.size().0) * bpp {
         return Err(ContractError::OutOfBounds {
             what: "upload stride",
         }
@@ -1393,11 +1405,11 @@ pub(crate) fn stage_upload(
         return Ok(None);
     };
     let in_src = |y: u32, x: u32, len: usize| {
-        let start = u64::from(y) * stride + u64::from(x) * bpp;
+        let start = u64::from(y) * row_bytes + u64::from(x) * bpp;
         let end = start + len as u64;
         (end <= src.len() as u64).then_some(start as usize..end as usize)
     };
-    for row in staging.rows() {
+    for row in staging.rows_from(stride) {
         let from = in_src(row.y, row.x, row.bytes.len()).ok_or(ContractError::OutOfBounds {
             what: "upload source",
         })?;

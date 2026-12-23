@@ -4,11 +4,15 @@
 //!
 //! Smithay lends a pool only as a raw pointer, valid while `with_buffer_contents` runs, and
 //! the client may write the pool at any time. `ShmBuffer::copy_rows` copies each row it is
-//! given, straight into its destination (the staging memory of the upload, m3-plan Z4),
-//! with one `ptr::copy_nonoverlapping` after checking the row's bytes against the buffer and
-//! the pool's length, inside that closure: the pointer never leaves it and no reference
-//! into the pool is ever made. Only a row's pixels are read, never the padding of its
-//! stride.
+//! given (or whole rows at once, where the buffer has no padding between them), straight
+//! into its destination (the staging memory of the upload, m3-plan Z4), with one
+//! `ptr::copy_nonoverlapping` after checking the bytes against the buffer and the pool's
+//! length, inside that closure: the pointer never leaves it and no reference into the pool
+//! is ever made. Only a row's pixels are read, never the padding of its stride.
+//!
+//! `ShmBuffer::of` enters the closure on its own before: the size and format it reads decide
+//! which texture and staging memory the copy fills, and making those calls Vulkan, allocates
+//! and may panic, none of which belongs inside Smithay's guard.
 //!
 //! A copy past the end of a pool's file, which its client truncated, is `BadMap`, and the
 //! client is sent `wl_shm.invalid_fd`, which disconnects it; until the disconnect is
@@ -65,11 +69,17 @@ struct PoolRows {
 
 impl PoolRows {
     /// The offset in the pool of the `len` bytes of row `y` from column `x`, if they are
-    /// pixels of the buffer. Never panics.
+    /// pixels of the buffer: a part of that row or, from column 0 of rows without padding,
+    /// that row and the ones after it. Never panics.
     fn span(&self, x: u32, y: u32, len: usize) -> Option<usize> {
         let x = usize::try_from(x).ok()?.checked_mul(BYTES_PER_PIXEL)?;
         let y = usize::try_from(y).ok()?;
-        let within = y < self.height && x.checked_add(len)? <= self.row;
+        let rows = if x == 0 && self.row == self.stride {
+            self.height.checked_sub(y)?
+        } else {
+            1
+        };
+        let within = y < self.height && x.checked_add(len)? <= self.row.checked_mul(rows)?;
         let start = self
             .offset
             .checked_add(y.checked_mul(self.stride)?)?
@@ -130,15 +140,20 @@ impl ShmBuffer {
         if stride.checked_mul(height as usize) != Some(pixels.len()) || height == 0 {
             return Err(VkSmithayError::InvalidSize);
         }
+        let piece = if self.stride as usize == stride {
+            pixels.len()
+        } else {
+            stride
+        };
         let mut rows = (0..height)
-            .zip(pixels.chunks_exact_mut(stride))
+            .zip(pixels.chunks_exact_mut(piece))
             .map(|(y, bytes)| StagingRow { x: 0, y, bytes });
         self.copy_rows(buffer, &mut rows)
     }
 
     /// Copies into each of `rows` the pixels of `buffer` (this buffer) at that row and
-    /// column: the row's `bytes.len()` bytes. An error if a row is not within the buffer's
-    /// pixels or if the client truncated the pool (`BadMap`; Smithay then disconnects the
+    /// column: the row's `bytes.len()` bytes, which may go on over the next rows of a buffer
+    /// without padding. An error if a row is not within the buffer's pixels or if the client truncated the pool (`BadMap`; Smithay then disconnects the
     /// client); the rows may then hold anything. A caller checks the size first
     /// ([`check_size`](Self::check_size)). `rows` must not panic (`koke_gpu::StagingRows`
     /// never does): they are iterated inside Smithay's guard.
@@ -149,21 +164,22 @@ impl ShmBuffer {
     pub(super) fn copy_rows(
         &self,
         buffer: &WlBuffer,
-        rows: &mut dyn Iterator<Item = StagingRow<'_>>,
+        mut rows: &mut dyn Iterator<Item = StagingRow<'_>>,
     ) -> Result<(), VkSmithayError> {
         with_buffer_contents(buffer, |pool, pool_len, data| {
             // Nothing in this closure may panic: Smithay does not reset its SIGBUS guard on
             // unwinding.
             let layout = self.pool_rows(&data, pool_len)?;
-            for StagingRow { x, y, bytes } in rows {
+            // The fences keep every copy between Smithay's setting and resetting of its SIGBUS
+            // guard, those before a row that is refused too.
+            compiler_fence(Ordering::SeqCst);
+            let copied = Iterator::try_for_each(&mut rows, |StagingRow { x, y, bytes }| {
                 let len = bytes.len();
                 let start = layout.span(x, y, len)?;
                 if start.checked_add(len)? > pool_len {
                     return None;
                 }
                 let from = pool.wrapping_add(start);
-                // Keeps the copy between Smithay's setting and resetting of its SIGBUS guard.
-                compiler_fence(Ordering::SeqCst);
                 // SAFETY:
                 // - `pool` and `pool_len` are what `with_buffer_contents` passed to this
                 //   closure, used on this thread before it returns. Smithay holds the pool's
@@ -183,9 +199,10 @@ impl ShmBuffer {
                 //   (never read again or compared), so a concurrent write can only tear
                 //   pixels; `u8` has no invalid values.
                 unsafe { ptr::copy_nonoverlapping(from, bytes.as_mut_ptr(), len) };
-                compiler_fence(Ordering::SeqCst);
-            }
-            Some(())
+                Some(())
+            });
+            compiler_fence(Ordering::SeqCst);
+            copied
         })?
         .ok_or(BufferAccessError::BadMap)?;
         Ok(())
@@ -203,21 +220,22 @@ impl ShmBuffer {
     pub(super) fn write_rows(
         &self,
         buffer: &WlBuffer,
-        rows: &mut dyn Iterator<Item = SourceRow<'_>>,
+        mut rows: &mut dyn Iterator<Item = SourceRow<'_>>,
     ) -> Result<(), VkSmithayError> {
         with_buffer_contents_mut(buffer, |pool, pool_len, data| {
             // Nothing in this closure may panic: Smithay does not reset its SIGBUS guard on
             // unwinding.
             let layout = self.pool_rows(&data, pool_len)?;
-            for SourceRow { x, y, bytes } in rows {
+            // The fences keep every copy between Smithay's setting and resetting of its SIGBUS
+            // guard, those before a row that is refused too.
+            compiler_fence(Ordering::SeqCst);
+            let copied = Iterator::try_for_each(&mut rows, |SourceRow { x, y, bytes }| {
                 let len = bytes.len();
                 let start = layout.span(x, y, len)?;
                 if start.checked_add(len)? > pool_len {
                     return None;
                 }
                 let to = pool.wrapping_add(start);
-                // Keeps the copy between Smithay's setting and resetting of its SIGBUS guard.
-                compiler_fence(Ordering::SeqCst);
                 // SAFETY:
                 // - `pool` and `pool_len` are what `with_buffer_contents_mut` passed to this
                 //   closure, used on this thread before it returns. Smithay holds the pool's
@@ -236,9 +254,10 @@ impl ShmBuffer {
                 //   never read back, so a concurrent access can only tear the client's own
                 //   pixels.
                 unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), to, len) };
-                compiler_fence(Ordering::SeqCst);
-            }
-            Some(())
+                Some(())
+            });
+            compiler_fence(Ordering::SeqCst);
+            copied
         })?
         .ok_or(BufferAccessError::BadMap)?;
         Ok(())
@@ -460,6 +479,24 @@ mod tests {
         );
     }
 
+    /// Rows without padding follow each other in the pool, so from column 0 bytes may go on
+    /// over the next rows, to the last one's end.
+    #[test]
+    fn rows_without_padding_are_one_span() {
+        let rows = buffer(5, 3, 20)
+            .pool_rows(&data(8), 68)
+            .expect("in the pool");
+        assert_eq!(rows.span(0, 0, 60), Some(8));
+        assert_eq!(rows.span(0, 1, 40), Some(8 + 20));
+        assert_eq!(rows.span(0, 1, 41), None, "past the last row");
+        assert_eq!(rows.span(1, 0, 20), None, "a part of a row ends with it");
+        assert_eq!(rows.span(0, 3, 0), None, "past the last row");
+        let padded = buffer(4, 3, 20)
+            .pool_rows(&data(8), 68)
+            .expect("in the pool");
+        assert_eq!(padded.span(0, 0, 32), None, "padding lies between the rows");
+    }
+
     /// B2-01: before the pool is read, a buffer is refused if no texture of the device can
     /// hold it. A narrow buffer of a huge stride is not refused: its copy stages its pixels
     /// alone (`width * 4` bytes a row), so a sparse pool of 2 GiB costs 64 KiB.
@@ -506,6 +543,48 @@ mod tests {
             copied(&shm, &wl_buffer, &[(60, 0, 5, 1)]).is_err(),
             "past the last column, into the stride's padding"
         );
+    }
+
+    /// A buffer without padding is copied in one piece, or in pieces of whole rows, and a
+    /// piece that faults past the end of a truncated pool is `BadMap` like a row.
+    #[test]
+    fn a_client_buffer_without_padding_is_copied_in_one_piece() {
+        const WIDTH: i32 = 100;
+        const HEIGHT: i32 = 60;
+        let mut fixture = Fixture::new().expect("the headless compositor");
+        let mut client = fixture.connect().expect("a client");
+        let contents = ShmContents::SizedPattern {
+            width: WIDTH,
+            height: HEIGHT,
+        };
+        let toplevel = fixture
+            .map_toplevel_with(&mut client, contents, |_, _| Ok(()))
+            .expect("a toplevel with an shm buffer");
+        let wl_buffer = committed_buffer(&fixture);
+        let shm = ShmBuffer::of(&wl_buffer).expect("an shm buffer");
+        assert_eq!(shm, buffer(WIDTH, HEIGHT, WIDTH as u32 * 4), "no padding");
+        let row = WIDTH as usize * 4;
+        let expected: Vec<u8> = (0..row * HEIGHT as usize).map(pattern_byte).collect();
+
+        let mut whole = vec![0; expected.len()];
+        shm.copy_packed(&wl_buffer, &mut whole).expect("readable");
+        let mut pieces = vec![0; 5 * row];
+        let (three, two) = pieces.split_at_mut(3 * row);
+        let rows = [(7, three), (58, two)].map(|(y, bytes)| StagingRow { x: 0, y, bytes });
+        shm.copy_rows(&wl_buffer, &mut rows.into_iter())
+            .expect("readable");
+
+        assert!(whole == expected);
+        assert!(pieces[..3 * row] == expected[7 * row..10 * row]);
+        assert!(pieces[3 * row..] == expected[58 * row..]);
+
+        client
+            .truncate_shm_pool(toplevel, rustix::param::page_size() as u64)
+            .expect("the pool's file is truncated");
+        assert!(matches!(
+            shm.copy_packed(&wl_buffer, &mut whole),
+            Err(VkSmithayError::ShmAccess(BufferAccessError::BadMap))
+        ));
     }
 
     /// Smithay maps a grown pool again, maybe at another address: a copy after the resize
@@ -690,8 +769,9 @@ mod tests {
     /// The production copy, `copy_rows` of a whole ARGB8888 frame, timed `COPIES` times at
     /// 4K (3840x2160, 33.2 MB) and at the size a client draws a 4K output at scale 1.5
     /// (5120x2880, 59.0 MB): out of the test client's pool, a memfd that Smithay maps shared
-    /// as a real client's pool, row by row into reused memory, as an upload into reused
-    /// staging memory does (m3-plan Z4). As anchors, a heap pool of the same size:
+    /// as a real client's pool, in one piece and row by row into reused memory, as uploads
+    /// of a buffer without padding and of one with padding into reused staging memory do
+    /// (m3-plan Z4). As anchors, a heap pool of the same size:
     /// `copy_from_slice` into a new zeroed buffer and into a reused one (as M1a acceptance
     /// 7 first measured them against the `/proc/self/mem` read), and `extend_from_slice`
     /// into a new buffer with capacity (a copy without the zero fill). Prints the rates.
@@ -755,6 +835,10 @@ mod tests {
                 )
                 .expect("readable");
             });
+            let one_piece = timed(len, || {
+                shm.copy_packed(&wl_buffer, &mut reused_buffer)
+                    .expect("readable");
+            });
             let zeroed = timed(len, || {
                 let mut bytes = vec![0; len];
                 bytes.copy_from_slice(&heap);
@@ -771,6 +855,7 @@ mod tests {
             });
             report += &format!(
                 "\n{width}x{height}, {len} bytes a copy\n\
+                 copy_rows (memfd pool, in one piece into reused memory): {one_piece}\n\
                  copy_rows (memfd pool, row by row into reused memory): {copy_rows}\n\
                  heap pool, copy_from_slice into a new zeroed buffer: {zeroed}\n\
                  heap pool, copy_from_slice into a reused buffer: {reused}\n\
