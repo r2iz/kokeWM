@@ -26,22 +26,37 @@ impl<K: Copy + PartialEq> EnterOrder<K> {
     /// window's output: forgets the outputs they left and adds the ones they entered.
     /// Returns true if `last` came before an output they entered after it: the caller makes
     /// them leave `last` and enter it again, which this takes as done.
+    #[cfg(test)]
     pub(super) fn update(&mut self, on: &[K], last: Option<K>) -> bool {
+        self.update_checked(on, last).1
+    }
+
+    /// Like [`Self::update`], returning `(changed, again)`.
+    pub(super) fn update_checked(&mut self, on: &[K], last: Option<K>) -> (bool, bool) {
+        if self.0.len() == on.len()
+            && self.0.iter().all(|output| on.contains(output))
+            && last.is_none_or(|last| !self.0.contains(&last) || self.0.last() == Some(&last))
+        {
+            return (false, false);
+        }
+        let before_len = self.0.len();
         self.0.retain(|output| on.contains(output));
+        let mut changed = self.0.len() != before_len;
         for &output in on {
             if !self.0.contains(&output) {
                 self.0.push(output);
+                changed = true;
             }
         }
         let Some(last) = last.filter(|last| self.0.contains(last)) else {
-            return false;
+            return (changed, false);
         };
         if self.0.last() == Some(&last) {
-            return false;
+            return (changed, false);
         }
         self.0.retain(|output| *output != last);
         self.0.push(last);
-        true
+        (true, true)
     }
 }
 

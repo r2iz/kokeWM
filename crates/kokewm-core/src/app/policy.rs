@@ -301,6 +301,8 @@ pub(crate) struct PolicyLink {
     pub(super) shaders: crate::app::shaders::declared::DeclaredShaders,
     /// The pipelines of the ready shaders the declared effects draw with (wave G's JOIN).
     pipelines: crate::app::shaders::pipelines::ShaderPipelines,
+    /// Last steady-state input key for [`State::follow_shader_pipelines`].
+    last_pipelines_key: Option<(u64, usize, u64, u64, u64, u64)>,
     /// The shader each declared effect names, and the one it named before (J-7229).
     named: shaders::NamedShaders,
     /// The (effect id, shader key) of the effects under way, as the last loop found them: each
@@ -373,6 +375,7 @@ impl PolicyLink {
             pipelines: crate::app::shaders::pipelines::ShaderPipelines::of_this_build(),
             #[cfg(test)]
             pipelines: crate::app::shaders::pipelines::ShaderPipelines::never(),
+            last_pipelines_key: None,
             named: shaders::NamedShaders::default(),
             running: BTreeSet::new(),
             built: std::collections::HashSet::new(),

@@ -105,6 +105,11 @@ impl<T> UiPaint<T> {
         self.shown.get(&window).map(|s| s.revision().scene())
     }
 
+    /// The current revision of what the draw path draws of `window`, if it draws one.
+    pub(crate) fn shown_revision(&self, window: WindowId) -> Option<&UiSceneRevision> {
+        self.shown.get(&window).map(UiShows::revision)
+    }
+
     pub(crate) fn client_radii(
         &self,
         window: WindowId,
@@ -119,6 +124,21 @@ impl<T> UiPaint<T> {
             Some(motion) => revision.scene_with(motion).client_radii(),
             None => revision.scene().client_radii(),
         };
+        Radii::from_logical(radii, scale)
+    }
+
+    pub(crate) fn client_radii_of(
+        &self,
+        window: WindowId,
+        scale: Scale120,
+        sampled: Option<&koke_ui::UiScene>,
+    ) -> Radii {
+        let Some(shown) = self.shown.get(&window) else {
+            return Radii::SQUARE;
+        };
+        let radii = sampled
+            .unwrap_or_else(|| shown.revision().scene())
+            .client_radii();
         Radii::from_logical(radii, scale)
     }
 }
@@ -453,6 +473,11 @@ impl<T: Clone> UiPaint<T> {
         self.fills.shaders()
     }
 
+    /// Monotonic counter bumped whenever [`Self::fill_shaders`] may have changed.
+    pub(crate) fn fill_shaders_generation(&self) -> u64 {
+        self.fills.shaders_generation()
+    }
+
     /// The keys of the UI fill shaders the output frame being painted drew.
     pub(crate) fn painted_fill_shaders(&self) -> Vec<([u8; 32], koke_render::UserDrawKey)> {
         self.fills.painted_shaders()
@@ -779,6 +804,35 @@ impl<T: Clone> UiPaint<T> {
         ops: &mut UiOps,
         motion: Option<&dyn Animator>,
         fading: &[(&UiSceneRevision, Box<dyn Animator + '_>)],
+        aero: Option<&mut AeroFrame>,
+        fills: Option<&FillsFrame<'_, T>>,
+        setup: impl FnOnce(Radii, Option<&mut AeroFrame>) -> Option<ClientClip>,
+    ) -> Option<MadePieces<T>>
+    where
+        S: UiTextureStore<Texture = T>,
+    {
+        let sampled = motion.and_then(|motion| {
+            self.shown
+                .get(&window)
+                .map(|shows| std::sync::Arc::new(shows.revision().scene_with(motion)))
+        });
+        self.pieces_over_scene(
+            window, place, viewer, store, images, ops, sampled, fading, aero, fills, setup,
+        )
+    }
+
+    /// Like [`Self::pieces_over`], using a pre-sampled (possibly cached) `sampled` scene.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn pieces_over_scene<S>(
+        &mut self,
+        window: WindowId,
+        place: &UiPlace,
+        viewer: TextViewer,
+        store: &S,
+        images: &mut ImageStore<ImageCopy<T>>,
+        ops: &mut UiOps,
+        sampled: Option<std::sync::Arc<koke_ui::UiScene>>,
+        fading: &[(&UiSceneRevision, Box<dyn Animator + '_>)],
         mut aero: Option<&mut AeroFrame>,
         fills: Option<&FillsFrame<'_, T>>,
         setup: impl FnOnce(Radii, Option<&mut AeroFrame>) -> Option<ClientClip>,
@@ -791,8 +845,7 @@ impl<T: Clone> UiPaint<T> {
         }
         let shows = self.shown.get(&window)?;
         let revision = shows.revision();
-        let sampled = motion.map(|motion| revision.scene_with(motion));
-        let scene = sampled.as_ref().unwrap_or_else(|| revision.scene());
+        let scene = sampled.as_deref().unwrap_or_else(|| revision.scene());
         let radii = Radii::from_logical(scene.client_radii(), place.scale);
         let client_clip = setup(radii, aero.as_deref_mut());
         let fills = fills.map(|frame| FillPaint {

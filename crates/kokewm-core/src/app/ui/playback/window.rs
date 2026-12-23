@@ -21,6 +21,7 @@
 //! starting from there. A chase moves within its binding's slot (no motion of the budget) and
 //! asks for frames until it lands.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -28,7 +29,7 @@ use koke_time::MonoTime;
 use koke_ui::animate::{Ending, FlipBox, Heading, Input, Reading, TrackPlay, Transition, Velocity};
 use koke_ui::{
     Animation, Animator, BindTarget, Binding, BindingSource, InputComponent, Look, NodeId,
-    PointerState, Property, SpringSpec, Trigger, UiPoint, UiRect,
+    PointerState, Property, SpringSpec, Trigger, UiPoint, UiRect, UiScene,
 };
 
 use super::Budget;
@@ -36,7 +37,7 @@ use super::channel::{self, Channel, Numbers, Shape};
 use super::prepared::{Prepared, Retarget};
 use crate::app::ui::budget::Holding;
 use crate::app::ui::motion_decl::MotionDecl;
-use crate::app::ui::revision::UiSceneRevision;
+use crate::app::ui::revision::{UiRevisionId, UiSceneRevision};
 
 /// A binding's target, as the tables of a window's bindings order them.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -268,6 +269,8 @@ pub(crate) struct WindowMotion {
     angles: BTreeMap<(NodeId, Bound), f64>,
     /// The chases of the active bindings that chase (each in its binding's slot).
     chases: BTreeMap<(NodeId, Bound), Transition<f64>>,
+    /// Cached scene for a revision whose held motions are all at rest from `MonoTime` onward.
+    settled_scene: RefCell<Option<(UiRevisionId, MonoTime, Arc<UiScene>)>>,
 }
 
 impl WindowMotion {
@@ -292,6 +295,7 @@ impl WindowMotion {
         room: Holding,
         budget: &mut Budget,
     ) -> bool {
+        self.invalidate_settled();
         let last = self.readings(now);
         let Some(before) = self.shown.take() else {
             // The window's first decoration since it mapped (or since it showed none): its
@@ -537,6 +541,7 @@ impl WindowMotion {
         budget: &mut Budget,
         triggers: bool,
     ) {
+        self.invalidate_settled();
         let last = self.readings(now);
         if let Some(p) = at {
             self.pointer.velocity.push(now, [p.x(), p.y()]);
@@ -577,6 +582,7 @@ impl WindowMotion {
 
     /// The window gained or lost the focus at `now`.
     pub(super) fn focus(&mut self, focused: bool, now: MonoTime, budget: &mut Budget) {
+        self.invalidate_settled();
         let trigger = if focused {
             Trigger::FocusGain
         } else {
@@ -592,6 +598,7 @@ impl WindowMotion {
 
     /// The window's interactive move is at `at` (none: it ended), at `now`.
     pub(super) fn dragged(&mut self, at: Option<[f64; 2]>, now: MonoTime, budget: &mut Budget) {
+        self.invalidate_settled();
         let last = self.readings(now);
         follow(&mut self.drag, at, now);
         self.refresh_bindings(now, budget, &last);
@@ -600,6 +607,7 @@ impl WindowMotion {
 
     /// The window's interactive resize is at `size` (none: it ended), at `now`.
     pub(super) fn resized(&mut self, size: Option<[f64; 2]>, now: MonoTime, budget: &mut Budget) {
+        self.invalidate_settled();
         let last = self.readings(now);
         follow(&mut self.resize, size, now);
         self.refresh_bindings(now, budget, &last);
@@ -610,6 +618,7 @@ impl WindowMotion {
     /// bindings go back from the values drawn with no velocity (or by their spin backs); under
     /// the cursor's rule the nodes pressed are released, with no CLICK.
     pub(crate) fn cancelled(&mut self, now: MonoTime, budget: &mut Budget) {
+        self.invalidate_settled();
         for (node, target) in std::mem::take(&mut self.active) {
             if let (Some(drawn), Some(binding)) = (
                 self.drawn(node, target, now),
@@ -723,27 +732,44 @@ impl WindowMotion {
             }
         }
         self.fading.retain(|f| !f.roots.is_empty());
+        let mut changed = false;
         for id in gone {
             if !self
                 .shown
                 .as_ref()
                 .is_some_and(|s| s.looks().contains_key(&id))
+                && self.nodes.remove(&id).is_some()
             {
-                self.nodes.remove(&id);
+                changed = true;
             }
         }
         for m in self.nodes.values_mut() {
+            let channels_len = m.channels.len();
             m.channels.retain(|_, (_, t)| !t.is_done(now));
+            changed |= m.channels.len() != channels_len;
             if m.flip
                 .as_ref()
                 .is_some_and(|f| f.is_done(now) && !f.is_gone(now))
             {
                 m.flip = None;
+                changed = true;
             }
+            let returns_len = m.returns.len();
             m.returns.retain(|_, r| !r.transition.is_done(now));
+            changed |= m.returns.len() != returns_len;
         }
+        let nodes_len = self.nodes.len();
         self.prune();
-        self.fading_nodes() != fading || self.fading_holding() != held
+        changed |= self.nodes.len() != nodes_len;
+        let fading_changed = self.fading_nodes() != fading || self.fading_holding() != held;
+        if changed || fading_changed {
+            self.invalidate_settled();
+        }
+        fading_changed
+    }
+
+    fn invalidate_settled(&mut self) {
+        *self.settled_scene.get_mut() = None;
     }
 
     /// Forgets the nodes with no motion (but those fading).
@@ -765,6 +791,32 @@ impl WindowMotion {
             t,
             fading: None,
         })
+    }
+
+    /// The scene of `revision` with this motion applied at `t`, reusing the cached settled
+    /// scene once all active motions and tracks are at rest. Returns `None` when the revision
+    /// can be drawn directly at rest.
+    pub(crate) fn scene(&self, revision: &UiSceneRevision, t: MonoTime) -> Option<Arc<UiScene>> {
+        if self.nodes.is_empty() && self.active.is_empty() {
+            return None;
+        }
+        let still = self.active.is_empty() && !self.moves(t);
+        if still
+            && let Some((rev_id, settled_from, ref scene)) = *self.settled_scene.borrow()
+            && rev_id == revision.id()
+            && t >= settled_from
+        {
+            return Some(Arc::clone(scene));
+        }
+        let scene = Arc::new(revision.scene_with(&Animated {
+            motion: self,
+            t,
+            fading: None,
+        }));
+        if still {
+            *self.settled_scene.borrow_mut() = Some((revision.id(), t, Arc::clone(&scene)));
+        }
+        Some(scene)
     }
 
     /// The revisions the fading nodes left, each with what draws only them at `t`.
@@ -1173,6 +1225,12 @@ pub(crate) struct Animated<'a> {
 }
 
 impl Animator for Animated<'_> {
+    fn affects(&self, node: NodeId) -> bool {
+        self.fading.is_some()
+            || self.motion.nodes.contains_key(&node)
+            || self.motion.active.iter().any(|(n, _)| *n == node)
+    }
+
     fn look(&self, node: NodeId, target: &Look) -> Option<Look> {
         if let Some(f) = self.fading {
             if f.members.contains_key(&node) && !f.roots.contains(&node) {

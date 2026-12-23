@@ -293,6 +293,17 @@ impl Playback {
         self.windows.get(&window)?.animator(t)
     }
 
+    /// The scene of `revision` with `window`'s motion applied at `t`, reusing a cached
+    /// settled scene when all motions and held tracks are at rest.
+    pub(crate) fn scene(
+        &self,
+        window: WindowId,
+        revision: &UiSceneRevision,
+        t: MonoTime,
+    ) -> Option<std::sync::Arc<koke_ui::UiScene>> {
+        self.windows.get(&window)?.scene(revision, t)
+    }
+
     /// The revisions `window`'s fading nodes left, each with what draws them alone at `t`
     /// (over the shown revision).
     pub(crate) fn fading(

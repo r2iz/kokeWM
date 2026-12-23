@@ -24,7 +24,7 @@ use ash::vk;
 use koke_resource::retire::GpuPoint;
 
 use crate::barrier::{self, BarrierDesc, Contents, ForeignAcquire, ImageUse, Levels};
-use crate::device::{DeviceShared, Garbage, GpuDevice, Mark, Marks, Slot};
+use crate::device::{DescriptorArena, DeviceShared, Garbage, GpuDevice, Mark, Marks, Slot};
 use crate::dmabuf::sync::{Access, export_sync_file, import_sync_file};
 use crate::dmabuf::{ForeignImage, ForeignUsage};
 use crate::error::{ContractError, GpuError, SubmitError};
@@ -309,6 +309,7 @@ impl<'d> Submission<'d> {
 
     fn cb(&self) -> vk::CommandBuffer {
         self.slot
+            .as_ref()
             .expect("a recording submission has its slot")
             .command_buffer
     }
@@ -706,15 +707,20 @@ impl<'d> Submission<'d> {
             min_depth: 0.0,
             max_depth: 1.0,
         };
-        let shared = self.shared();
-        let cb = self.cb();
+        let shared = &self.device.0;
+        let slot = self
+            .slot
+            .as_mut()
+            .expect("a recording submission has its slot");
+        let cb = slot.command_buffer;
+        let area_vk = area.vk();
         // SAFETY: the command buffer is recording; the view's image is in
         // COLOR_ATTACHMENT_OPTIMAL (barrier above) and the area lies inside it.
         unsafe {
             shared.device.cmd_begin_rendering(
                 cb,
                 &vk::RenderingInfo::default()
-                    .render_area(area.vk())
+                    .render_area(area_vk)
                     .layer_count(1)
                     .color_attachments(&attachments),
             );
@@ -722,12 +728,13 @@ impl<'d> Submission<'d> {
         // SAFETY: the command buffer is recording inside the pass.
         unsafe { shared.device.cmd_set_viewport(cb, 0, &[viewport]) };
         // SAFETY: as above; the scissor is the area, inside the target.
-        unsafe { shared.device.cmd_set_scissor(cb, 0, &[area.vk()]) };
+        unsafe { shared.device.cmd_set_scissor(cb, 0, &[area_vk]) };
         self.order = self.order.after(step);
         self.pass_open = true;
         Ok(RenderPass {
             shared,
             cb,
+            descriptors: &mut slot.descriptors,
             pending: &mut self.pending,
             keep: &mut self.keep,
             open: &mut self.pass_open,
@@ -736,6 +743,8 @@ impl<'d> Submission<'d> {
             inputs: views,
             scissor_empty: false,
             bound: None,
+            bound_descriptor: None,
+            bound_scissor: Some(area_vk),
             _submission: PhantomData,
         })
     }
@@ -968,7 +977,11 @@ impl<'d> Submission<'d> {
             point,
             std::mem::take(&mut self.pending),
         );
-        let slot = self.slot.expect("a recording submission has its slot");
+        let export = self
+            .slot
+            .as_ref()
+            .expect("a recording submission has its slot")
+            .export;
         let waits = wait_infos(&self.waits, &desc, shared.timeline);
         let signals = [
             vk::SemaphoreSubmitInfo::default()
@@ -976,7 +989,7 @@ impl<'d> Submission<'d> {
                 .value(point.get())
                 .stage_mask(desc.signal_stages[0]),
             vk::SemaphoreSubmitInfo::default()
-                .semaphore(slot.export)
+                .semaphore(export)
                 .stage_mask(desc.signal_stages[1]),
         ];
         let commands = [vk::CommandBufferSubmitInfo::default().command_buffer(cb)];
@@ -995,7 +1008,10 @@ impl<'d> Submission<'d> {
                 .queue_submit2(shared.queue, &[submit], vk::Fence::null())
         }
         .map_err(|e| submit_error(shared.submit2_error(e)))?;
-        self.slot = None;
+        let slot = self
+            .slot
+            .take()
+            .expect("a recording submission has its slot");
         desc.succeeded();
         if let (Some(marks), Some(timestamps)) = (self.marks.take(), shared.timestamps()) {
             timestamps.submitted(point, marks);
@@ -1373,6 +1389,7 @@ fn color_layers(level: u32) -> vk::ImageSubresourceLayers {
 pub struct RenderPass<'s> {
     shared: &'s DeviceShared,
     cb: vk::CommandBuffer,
+    descriptors: &'s mut DescriptorArena,
     pending: &'s mut PendingState,
     keep: &'s mut Keep,
     /// The submission's `pass_open`, cleared when the pass ends.
@@ -1383,6 +1400,8 @@ pub struct RenderPass<'s> {
     inputs: Vec<vk::ImageView>,
     scissor_empty: bool,
     bound: Option<vk::Pipeline>,
+    bound_descriptor: Option<vk::DescriptorSet>,
+    bound_scissor: Option<vk::Rect2D>,
     _submission: PhantomData<&'s mut ()>,
 }
 
@@ -1392,13 +1411,15 @@ impl RenderPass<'_> {
     pub fn scissor(&mut self, r: PxRect) {
         match r.intersect(&self.area) {
             Some(clamped) => {
+                let vk_rect = clamped.vk();
                 self.scissor_empty = false;
-                // SAFETY: the command buffer is recording inside the pass; the rectangle
-                // lies inside the area.
-                unsafe {
-                    self.shared
-                        .device
-                        .cmd_set_scissor(self.cb, 0, &[clamped.vk()]);
+                if self.bound_scissor != Some(vk_rect) {
+                    // SAFETY: the command buffer is recording inside the pass; the rectangle
+                    // lies inside the area.
+                    unsafe {
+                        self.shared.device.cmd_set_scissor(self.cb, 0, &[vk_rect]);
+                    }
+                    self.bound_scissor = Some(vk_rect);
                 }
             }
             None => self.scissor_empty = true,
@@ -1458,8 +1479,10 @@ impl RenderPass<'_> {
         if p.target_format() != self.target_format {
             return Err(ContractError::FormatMismatch.into());
         }
-        self.pending.touch(p.state());
-        self.keep.pipeline(p);
+        if self.bound != Some(p.handle()) {
+            self.pending.touch(p.state());
+            self.keep.pipeline(p);
+        }
         if self.scissor_empty {
             return Ok(());
         }
@@ -1488,37 +1511,24 @@ impl RenderPass<'_> {
                 );
             }
         }
-        let images: Vec<(u32, [vk::DescriptorImageInfo; 1])> = (0u32..)
-            .zip(bound_textures)
-            .filter_map(|(binding, texture)| {
-                let (view, filter) = texture?;
-                let info = vk::DescriptorImageInfo::default()
-                    .sampler(self.shared.layout.sampler(filter))
-                    .image_view(view)
-                    .image_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
-                Some((binding, [info]))
-            })
-            .collect();
-        if !images.is_empty() {
-            let writes: Vec<vk::WriteDescriptorSet<'_>> = images
-                .iter()
-                .map(|(binding, info)| {
-                    vk::WriteDescriptorSet::default()
-                        .dst_binding(*binding)
-                        .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
-                        .image_info(info)
-                })
-                .collect();
-            // SAFETY: each view is an input of this pass, in SHADER_READ_ONLY_OPTIMAL (the
-            // pass barriers), and each write matches a sampler binding of the shared layout.
-            unsafe {
-                self.shared.push_descriptor.cmd_push_descriptor_set(
-                    self.cb,
-                    vk::PipelineBindPoint::GRAPHICS,
-                    self.shared.layout.layout,
-                    0,
-                    &writes,
-                );
+        if bound_textures.iter().any(Option::is_some) {
+            let set = self
+                .descriptors
+                .get_or_create(self.shared, bound_textures)?;
+            if self.bound_descriptor != Some(set) {
+                // SAFETY: `set` was allocated and updated from `shared.layout.set_layout` for
+                // this submission's views (all in SHADER_READ_ONLY_OPTIMAL via pass barriers).
+                unsafe {
+                    device.cmd_bind_descriptor_sets(
+                        self.cb,
+                        vk::PipelineBindPoint::GRAPHICS,
+                        self.shared.layout.layout,
+                        0,
+                        &[set],
+                        &[],
+                    );
+                }
+                self.bound_descriptor = Some(set);
             }
         }
         // SAFETY: a pipeline, its push constants and descriptor, the viewport and the

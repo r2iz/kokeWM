@@ -107,25 +107,30 @@ pub(crate) const MAX_BACKDROP_NODES: usize = koke_ui::limits::MAX_BACKDROP_NODES
 /// The nodes of a scene whose backdrop leaves the client area out (`under_client: false`:
 /// the root's, m6-plan 4.3a): their fills go around it too.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct ClientLeftOut(Vec<NodeId>);
+pub(crate) struct ClientLeftOut {
+    first: Option<NodeId>,
+    rest: Vec<NodeId>,
+}
 
 impl ClientLeftOut {
     /// Those of `scene`.
     pub(crate) fn of(scene: &UiScene) -> Self {
-        Self(
-            scene
-                .items()
-                .iter()
-                .filter(|item| {
-                    matches!(&item.paint, Paint::Backdrop(b) if b.under_client == Some(false))
-                })
-                .map(|item| item.node)
-                .collect(),
-        )
+        let mut out = Self::default();
+        for item in scene.items() {
+            if matches!(&item.paint, Paint::Backdrop(b) if b.under_client == Some(false)) {
+                if out.first.is_none() {
+                    out.first = Some(item.node);
+                } else {
+                    out.rest.push(item.node);
+                }
+            }
+        }
+        out
     }
 
     fn fills_around(&self, item: &Item) -> bool {
-        matches!(item.paint, Paint::Fill(_)) && self.0.contains(&item.node)
+        matches!(item.paint, Paint::Fill(_))
+            && (self.first == Some(item.node) || self.rest.contains(&item.node))
     }
 }
 
@@ -140,8 +145,8 @@ pub(crate) fn draws(item: &Item, left_out: &ClientLeftOut) -> bool {
         || left_out.fills_around(item)
 }
 
-/// The pieces of `item`, an Aero item of `scene` (whose nodes `left_out` leave the client
-/// area out), back to front.
+/// Appends the pieces of `item`, an Aero item of `scene` (whose nodes `left_out` leave the
+/// client area out), back to front, to `out`.
 pub(crate) fn pieces<T>(
     scene: &UiScene,
     left_out: &ClientLeftOut,
@@ -149,29 +154,35 @@ pub(crate) fn pieces<T>(
     place: &UiPlace,
     draw: &mut dyn UiDraw<T>,
     ids: &mut UiElementIds,
-) -> Vec<UiPiece<T>> {
-    let mut out = Vec::new();
+    out: &mut Vec<UiPiece<T>>,
+) {
+    let start = out.len();
     match &item.paint {
         Paint::Backdrop(backdrop) => {
-            glass::item_pieces(scene, item, backdrop, place, draw, ids, &mut out)
+            glass::item_pieces(scene, item, backdrop, place, draw, ids, out)
         }
         Paint::Fill(fill @ (Fill::Gradient(_) | Fill::Image(_) | Fill::Shader(_))) => {
-            fill::item_pieces(scene, item, fill, place, draw, ids, &mut out)
+            fill::item_pieces(scene, item, fill, place, draw, ids, out)
         }
-        _ => super::item_pieces_of(item, place, draw, ids, &mut out),
+        _ => super::item_pieces_of(item, place, draw, ids, out),
     }
     if left_out.fills_around(item) {
-        out = fill::around_client(&pieces::hole_for(scene, place, draw), item, place, ids, out);
+        let taken: Vec<_> = out.drain(start..).collect();
+        out.extend(fill::around_client(
+            &pieces::hole_for(scene, place, draw),
+            item,
+            place,
+            ids,
+            taken,
+        ));
     }
-    match blend_mode(item.blend) {
-        BlendMode::Normal => out,
-        blend => out
-            .into_iter()
-            .map(|inner| UiPiece::Blended {
-                blend,
-                inner: Box::new(inner),
-            })
-            .collect(),
+    let blend = blend_mode(item.blend);
+    if blend != BlendMode::Normal {
+        let taken: Vec<_> = out.drain(start..).collect();
+        out.extend(taken.into_iter().map(|inner| UiPiece::Blended {
+            blend,
+            inner: Box::new(inner),
+        }));
     }
 }
 

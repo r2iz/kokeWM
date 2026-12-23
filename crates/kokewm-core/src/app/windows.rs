@@ -110,6 +110,11 @@ impl WindowRecord {
         &self.window
     }
 
+    /// How far its frame reached past its geometry after its latest commit while mapped.
+    pub(super) fn shown_insets(&self) -> Insets {
+        self.shown_insets
+    }
+
     /// Its frame reaches `insets` past its geometry from now on (its decoration's changed
     /// without a commit: `app::ui::drive`).
     pub(super) fn set_shown_insets(&mut self, insets: Insets) {
@@ -237,11 +242,13 @@ impl State {
         // Smithay reset the role of a toplevel that unmaps, its parent too: the parent it had
         // is the window manager's.
         let former = self.windows.parent(id);
-        let _known = self.windows.set_facts(id, facts.clone());
+        let needs_initial_placement = !toplevel.is_initial_configure_sent() && !asked;
+        let placement_facts = needs_initial_placement.then(|| facts.clone());
+        let _known = self.windows.set_facts(id, facts);
         if !toplevel.is_initial_configure_sent() {
             // Its decoration's insets size its first configure (`app::ui::drive`).
             self.decoration_mapped(id, &toplevel);
-            if !asked {
+            if let Some(facts) = placement_facts {
                 if let Some(record) = self.windows.get_mut(id) {
                     record.asked = true;
                 }
@@ -259,13 +266,16 @@ impl State {
         self.follow_mapping(id, former, applied);
         if self.windows.is_mapped(id)
             && let Some(insets) = self.windows.get(id).map(|r| self.shown_insets(r.window()))
-            && let Some(record) = self.windows.get_mut(id)
         {
-            record.shown_insets = insets;
+            self.windows.modify_payload(id, |record| {
+                let changed = record.shown_insets != insets;
+                record.shown_insets = insets;
+                (changed, ())
+            });
         }
         self.show_on_outputs(id);
         if !asked || self.windows.is_mapped(id) || self.ui_paint.icons.follows(id) {
-            self.refresh_window_icon(id, &toplevel);
+            self.refresh_window_icon_from_facts(id, &toplevel);
         }
         self.tell_focus_change(focus);
         self.poll_policy();
@@ -943,8 +953,11 @@ impl State {
             surface_tree_origin(&record.window, self.geometry_corner(&record.window, frame))
         });
         let bbox = record.window.bbox_with_popups();
-        let mut outputs: Vec<_> = self.outputs.iter().collect();
-        outputs.sort_by_key(|(output, _)| Some(*output) == chosen);
+        let outputs = self
+            .outputs
+            .iter()
+            .filter(|(output, _)| Some(*output) != chosen)
+            .chain(chosen.and_then(|c| self.outputs.get(c).map(|entry| (c, entry))));
         let mut on = Vec::new();
         for (output, entry) in outputs {
             match tree.and_then(|tree| output_in_tree(&entry.frame, tree)) {
@@ -958,8 +971,8 @@ impl State {
         let ids: Vec<OutputId> = on.iter().map(|(output, _, _)| *output).collect();
         let again = self
             .windows
-            .get_mut(id)
-            .is_some_and(|record| record.entered.update(&ids, chosen));
+            .modify_payload(id, |record| record.entered.update_checked(&ids, chosen))
+            .unwrap_or(false);
         if again
             && let Some(record) = self.windows.get(id)
             && let Some((_, output, rect)) = on.iter().find(|(o, _, _)| Some(*o) == chosen)
@@ -976,14 +989,17 @@ impl State {
         let Some(rect) = self.windows.rect(id) else {
             return;
         };
-        let outputs: Vec<(OutputId, Rect<i32, GlobalLogical>)> = self
-            .outputs
-            .iter()
-            .map(|(output, entry)| (output, entry.frame.logical_rect()))
-            .collect();
-        if let Some(record) = self.windows.get_mut(id) {
-            record.output.update(rect, outputs);
-        }
+        let outputs = &self.outputs;
+        self.windows.modify_payload(id, |record| {
+            let before = record.output.current();
+            let after = record.output.update(
+                rect,
+                outputs
+                    .iter()
+                    .map(|(output, entry)| (output, entry.frame.logical_rect())),
+            );
+            (before != after, ())
+        });
     }
 
     /// Window `id`'s output (its primary output): the one it was on when it was last placed

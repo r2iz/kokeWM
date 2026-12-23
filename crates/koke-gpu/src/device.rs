@@ -40,6 +40,7 @@ use crate::sync::{RenderFence, SyncFile};
 use crate::timing::SubmissionTimes;
 
 mod capabilities;
+mod descriptors;
 pub(crate) mod export;
 #[cfg(feature = "testing")]
 mod injection;
@@ -51,6 +52,7 @@ mod slots;
 mod timestamps;
 
 pub use capabilities::{CapabilityTable, CheckOutcome, ClientFormat};
+pub(crate) use descriptors::DescriptorArena;
 pub use export::{ExportError, ExportedDmabuf};
 #[cfg(feature = "testing")]
 pub use injection::{LossStage, SimulatedIdleWait};
@@ -211,7 +213,6 @@ pub(crate) struct DeviceShared {
     pub(crate) instance: ash::Instance,
     pub(crate) memory_fd: khr::external_memory_fd::Device,
     pub(crate) semaphore_fd: khr::external_semaphore_fd::Device,
-    pub(crate) push_descriptor: khr::push_descriptor::Device,
     pub(crate) memory_budget: bool,
     pub(crate) timeline: vk::Semaphore,
     /// The value the timeline semaphore was created at (the old device's last point on a
@@ -301,6 +302,8 @@ pub(crate) enum Garbage {
     /// The timestamp queries of a submit slot that could not be reused (the first query of
     /// its range).
     QueryRange(u32),
+    /// The descriptor pools of a submit slot that could not be reused.
+    DescriptorPools(Vec<vk::DescriptorPool>),
 }
 
 /// Garbage in the retire queue, counted as pending retirement.
@@ -310,14 +313,16 @@ struct Deferred {
     _pending: Tracked,
 }
 
-/// A submit slot: a command buffer and the binary semaphore its submission signals for the
-/// sync_file export.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// A submit slot: a command buffer, its resettable descriptor pools and the binary semaphore
+/// its submission signals for the sync_file export.
+#[derive(Debug)]
 pub(crate) struct Slot {
     pub(crate) command_buffer: vk::CommandBuffer,
     pub(crate) export: vk::Semaphore,
     /// The first of the slot's timestamp queries, if it has a range.
     pub(crate) queries: Option<u32>,
+    /// The slot's descriptor pools and per-submission descriptor cache.
+    pub(crate) descriptors: DescriptorArena,
 }
 
 impl GpuDevice {
@@ -371,7 +376,6 @@ impl GpuDevice {
             epoch: o.epoch,
             memory_fd: khr::external_memory_fd::Device::new(&instance, &device),
             semaphore_fd: khr::external_semaphore_fd::Device::new(&instance, &device),
-            push_descriptor: khr::push_descriptor::Device::new(&instance, &device),
             memory_budget: candidate.memory_budget,
             queue,
             queue_family: candidate.queue_family,
@@ -1028,7 +1032,7 @@ impl DeviceShared {
     /// After a failed export, the slot's semaphore stays signaled with nobody waiting, so
     /// it must not be signaled again (VUID-vkQueueSubmit2-semaphore-03868). Retires it at
     /// `point` and gives the slot a new one; if that fails, retires the whole slot.
-    pub(crate) fn replace_export(&self, slot: Slot, point: GpuPoint) -> Option<Slot> {
+    pub(crate) fn replace_export(&self, mut slot: Slot, point: GpuPoint) -> Option<Slot> {
         self.defer(point, Garbage::Semaphore(slot.export));
         match self.create_export_semaphore() {
             Ok(export) => Some(Slot { export, ..slot }),
@@ -1037,6 +1041,10 @@ impl DeviceShared {
                 self.defer(point, Garbage::CommandBuffer(slot.command_buffer));
                 if let Some(first) = slot.queries {
                     self.defer(point, Garbage::QueryRange(first));
+                }
+                let pools = slot.descriptors.take_pools();
+                if !pools.is_empty() {
+                    self.defer(point, Garbage::DescriptorPools(pools));
                 }
                 None
             }
@@ -1107,7 +1115,14 @@ impl DeviceShared {
         self.slots.borrow_mut().reclaim(completed);
         let take = self.slots.borrow_mut().take();
         let mut slot = match take {
-            Take::Free(slot) => slot,
+            Take::Free(mut slot) => {
+                if let Err(e) = slot.descriptors.reset(&self.device) {
+                    let err = self.error("vkResetDescriptorPool", e);
+                    self.give_back_slot(slot);
+                    return Err(err);
+                }
+                slot
+            }
             Take::Busy => return Err(GpuError::Busy),
             Take::Create => self.create_slot().inspect_err(|_| {
                 self.slots.borrow_mut().not_created();
@@ -1137,6 +1152,7 @@ impl DeviceShared {
                 command_buffer,
                 export,
                 queries: None,
+                descriptors: DescriptorArena::default(),
             }),
             Err(e) => {
                 // SAFETY: the command buffer was never recorded.
@@ -1169,12 +1185,16 @@ impl DeviceShared {
     /// the command buffer pending (VUID-vkResetCommandBuffer-commandBuffer-00045), so the
     /// slot is retired instead: the timeline no longer advances, so it is destroyed with
     /// the device, after vkDeviceWaitIdle.
-    pub(crate) fn give_back_slot(&self, slot: Slot) {
+    pub(crate) fn give_back_slot(&self, mut slot: Slot) {
         if self.lost.get() {
             self.slots.borrow_mut().not_created();
             let point = self.last_submitted();
             self.defer(point, Garbage::CommandBuffer(slot.command_buffer));
             self.defer(point, Garbage::Semaphore(slot.export));
+            let pools = slot.descriptors.take_pools();
+            if !pools.is_empty() {
+                self.defer(point, Garbage::DescriptorPools(pools));
+            }
             // No submission of a lost device runs again, nor reads the range.
             if let Some(first) = slot.queries {
                 self.destroy(Garbage::QueryRange(first));
@@ -1192,6 +1212,7 @@ impl DeviceShared {
             Err(e) => {
                 tracing::error!("vkResetCommandBuffer failed: {e}; the slot is dropped");
                 self.slots.borrow_mut().not_created();
+                slot.descriptors.destroy(&self.device);
                 // SAFETY: the command buffer is not in use by any queue.
                 unsafe {
                     self.device
@@ -1297,6 +1318,12 @@ impl DeviceShared {
                     t.free_range(first);
                 }
             }
+            Garbage::DescriptorPools(pools) => {
+                for pool in pools {
+                    // SAFETY: no submission uses any descriptor set allocated from `pool`.
+                    unsafe { device.destroy_descriptor_pool(pool, None) };
+                }
+            }
         }
     }
 
@@ -1377,7 +1404,8 @@ impl Drop for DeviceShared {
         let slots = self.slots.get_mut().drain();
         // The device is idle, so no queue uses any object below, and every object was
         // created from this device.
-        for slot in slots {
+        for mut slot in slots {
+            slot.descriptors.destroy(&self.device);
             // SAFETY: see above.
             unsafe { self.device.destroy_semaphore(slot.export, None) };
         }

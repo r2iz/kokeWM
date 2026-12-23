@@ -34,6 +34,7 @@
     )
 )]
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
@@ -144,7 +145,13 @@ pub(crate) struct UnknownImage(pub(crate) Vec<u8>);
 
 /// One holder's mark on an image (shared by all the image's pins).
 #[derive(Debug)]
-struct Pin;
+struct Pin(Rc<Cell<bool>>);
+
+impl Drop for Pin {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
+}
 
 /// Pins on a set of images: none of them is evicted while a clone of it lives.
 #[derive(Clone, Debug, Default)]
@@ -237,6 +244,8 @@ pub(crate) struct ImageStore<T> {
     clock: u64,
     /// Evicted since the last trim, in their order.
     evicted: Vec<ImageKey>,
+    /// Set by `Pin::drop` so `unpin_released` skips scanning when nothing was unpinned.
+    unpinned_dirty: Rc<Cell<bool>>,
 }
 
 impl<T> ImageStore<T> {
@@ -251,6 +260,7 @@ impl<T> ImageStore<T> {
             pinned_bytes: 0,
             clock: 0,
             evicted: Vec::new(),
+            unpinned_dirty: Rc::new(Cell::new(false)),
         }
     }
 
@@ -323,7 +333,7 @@ impl<T> ImageStore<T> {
             };
             held.used = used;
             let pin = held.pin.upgrade().unwrap_or_else(|| {
-                let pin = Rc::new(Pin);
+                let pin = Rc::new(Pin(Rc::clone(&self.unpinned_dirty)));
                 held.pin = Rc::downgrade(&pin);
                 pin
             });
@@ -404,6 +414,9 @@ impl<T> ImageStore<T> {
     /// Counts the pinned images whose last pin went as unpinned, used now (in their earlier
     /// order of use).
     fn unpin_released(&mut self) {
+        if !self.unpinned_dirty.replace(false) {
+            return;
+        }
         let mut released: Vec<(u64, ImageKey)> = self
             .pinned
             .iter()

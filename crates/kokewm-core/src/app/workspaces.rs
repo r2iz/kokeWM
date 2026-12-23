@@ -70,7 +70,7 @@ pub(crate) struct Workspaces {
     /// The `wl_output`s clients bound since the last publish, by output, which the publish
     /// enters in the groups of their outputs.
     bound_since: Vec<(OutputId, Weak<WlOutput>)>,
-    /// `(windows.generation(), outputs.generation())` as last published.
+    /// `(windows.groups_generation(), outputs.generation())` as last published.
     last_published: Option<(u64, u64)>,
     /// How many times a client's `wl_output`s of an output were listed (`client_outputs`).
     #[cfg(test)]
@@ -232,7 +232,7 @@ impl State {
     /// module documentation): first the bundles whose workspaces left their outputs' groups
     /// drop those switches, and the bundles that settles apply.
     pub(super) fn publish_workspaces(&mut self) {
-        let key = (self.windows.generation(), self.outputs.generation());
+        let key = (self.windows.groups_generation(), self.outputs.generation());
         if self.workspaces.last_published == Some(key)
             && !self.workspaces.commits.has_bundles()
             && self.workspaces.bound_since.is_empty()
@@ -252,7 +252,7 @@ impl State {
         let changes = Model::diff(&self.workspaces.told, &now);
         self.workspaces.told = now;
         self.workspaces.last_published =
-            Some((self.windows.generation(), self.outputs.generation()));
+            Some((self.windows.groups_generation(), self.outputs.generation()));
         self.tell_workspaces(&changes, None);
     }
 

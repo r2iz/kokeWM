@@ -233,6 +233,11 @@ impl UserPipelines {
         }
     }
 
+    /// Whether any pipeline build is queued or running on the worker thread.
+    pub fn has_pending(&self) -> bool {
+        self.pending > 0
+    }
+
     /// The pipeline of `key`, if it is built. A lookup only.
     pub fn get(&self, key: &UserPipelineKey) -> Option<&Pipeline> {
         match self.slots.get(key) {

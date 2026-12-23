@@ -263,6 +263,7 @@ pub(crate) struct UiFills<T> {
     frames: u64,
     serial: u64,
     made: u64,
+    shaders_gen: u64,
     warned: bool,
 }
 
@@ -293,8 +294,14 @@ impl<T: Clone> UiFills<T> {
             frames: 0,
             serial: 0,
             made: 0,
+            shaders_gen: 0,
             warned: false,
         }
+    }
+
+    /// Monotonic counter bumped whenever the set of fill shader keys held changes.
+    pub(crate) fn shaders_generation(&self) -> u64 {
+        self.shaders_gen
     }
 
     /// The caches held.
@@ -344,22 +351,29 @@ impl<T: Clone> UiFills<T> {
         store: &dyn FillStore<Texture = T>,
     ) -> Option<FillShown<T>> {
         let frames = self.frames;
+        let mut inserted = false;
         let entry = self
             .entries
             .entry((want.window, want.node, want.scale.to_bits()))
-            .or_insert_with(|| Entry {
-                cache: None,
-                queued: None,
-                since: want.now,
-                seen: frames,
-                output: want.output,
-                unseen: 0,
-                ask: None,
-                waited: 0,
-                animated: want.animated,
-                pipeline: want.pipeline,
-                key: want.key,
+            .or_insert_with(|| {
+                inserted = true;
+                Entry {
+                    cache: None,
+                    queued: None,
+                    since: want.now,
+                    seen: frames,
+                    output: want.output,
+                    unseen: 0,
+                    ask: None,
+                    waited: 0,
+                    animated: want.animated,
+                    pipeline: want.pipeline,
+                    key: want.key,
+                }
             });
+        if inserted || entry.key != want.key {
+            self.shaders_gen = self.shaders_gen.wrapping_add(1);
+        }
         if entry.unseen > 0 {
             // A frame of its output left it out: it shows again now.
             entry.since = want.now;
@@ -479,6 +493,9 @@ impl<T: Clone> UiFills<T> {
             .filter(|(slot, entry)| gone(slot, entry))
             .map(|(slot, _)| *slot)
             .collect();
+        if !slots.is_empty() {
+            self.shaders_gen = self.shaders_gen.wrapping_add(1);
+        }
         for slot in slots {
             if let Some(entry) = self.entries.remove(&slot) {
                 self.let_go(entry);
@@ -665,6 +682,9 @@ impl<T: Clone> UiFills<T> {
     /// Every cache goes without the renderer (the exit, or a lost device's rebuild: the
     /// textures are of its old generation, and their queued redraws went with it).
     pub(crate) fn let_go_of_textures(&mut self) {
+        if !self.entries.is_empty() {
+            self.shaders_gen = self.shaders_gen.wrapping_add(1);
+        }
         self.entries.clear();
         self.gone.clear();
     }

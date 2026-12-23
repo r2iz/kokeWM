@@ -165,9 +165,33 @@ impl State {
     /// helper's and the worker's results, the refusals told, and the frames' lookup anew when
     /// a pipeline landed or left (the module documentation).
     pub(crate) fn follow_shader_pipelines(&mut self, vk: &mut VkRenderer) {
+        let has_running = self.fx.has_running_shaders();
         if self.policy.shaders.is_empty()
             && self.policy.pipelines.wanted_keys().next().is_none()
-            && self.fx.running_shader_keys().is_empty()
+            && !has_running
+        {
+            return;
+        }
+        let maker = MakerFor {
+            driver: vk.gpu().cache_identity(),
+            node: vk.main_device(),
+        };
+        let generation = vk.gpu().epoch().get();
+        let key = (
+            self.policy.shaders.change_generation(),
+            self.transition_set_key(),
+            self.policy.declarations().generation(),
+            self.ui_paint.fill_shaders_generation(),
+            generation,
+            maker.node,
+        );
+        if !has_running
+            && self.policy.running.is_empty()
+            && self.policy.last_pipelines_key == Some(key)
+            && self
+                .policy
+                .pipelines
+                .is_settled(vk.user_pipelines(), generation, maker)
         {
             return;
         }
@@ -175,11 +199,6 @@ impl State {
         // G6: the decorations' shader fills want their pipelines too (the same lookup).
         needs.extend(self.fill_shader_needs());
         self.policy.pipelines.set_wanted(needs);
-        let maker = MakerFor {
-            driver: vk.gpu().cache_identity(),
-            node: vk.main_device(),
-        };
-        let generation = vk.gpu().epoch().get();
         let followed = self
             .policy
             .pipelines
@@ -197,6 +216,11 @@ impl State {
             vk.set_user_pipelines(lookup);
             self.redraw_moved();
         }
+        self.policy.last_pipelines_key = if !has_running && self.policy.running.is_empty() {
+            Some(key)
+        } else {
+            None
+        };
     }
 
     /// The ready shaders the declared effects (the set the transitions choose from) and the

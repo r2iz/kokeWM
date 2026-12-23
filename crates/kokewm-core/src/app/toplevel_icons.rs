@@ -73,19 +73,46 @@ impl XdgToplevelIconHandler for State {
 
 impl State {
     pub(super) fn refresh_window_icon(&mut self, id: WindowId, toplevel: &ToplevelSurface) {
-        let scale = self
-            .window_output(id)
-            .or_else(|| self.windows.output_of(id))
-            .and_then(|output| self.outputs.get(output))
-            .or_else(|| self.outputs.first())
-            .map_or(Scale120::ONE, |output| output.frame.scale());
         let app_id = self.client_facts(toplevel).app_id;
+        self.refresh_window_icon_with_app_id(id, toplevel, &app_id);
+    }
+
+    pub(super) fn refresh_window_icon_from_facts(
+        &mut self,
+        id: WindowId,
+        toplevel: &ToplevelSurface,
+    ) {
+        let scale = self.window_icon_scale(id);
+        let app_id = self.windows.app_id(id).unwrap_or("");
         self.ui_paint.icons.set_sources(
             id,
-            &app_id,
+            app_id,
             committed_icon(toplevel),
             IconSize::new(24.0, scale),
         );
+    }
+
+    fn refresh_window_icon_with_app_id(
+        &mut self,
+        id: WindowId,
+        toplevel: &ToplevelSurface,
+        app_id: &str,
+    ) {
+        let scale = self.window_icon_scale(id);
+        self.ui_paint.icons.set_sources(
+            id,
+            app_id,
+            committed_icon(toplevel),
+            IconSize::new(24.0, scale),
+        );
+    }
+
+    fn window_icon_scale(&self, id: WindowId) -> Scale120 {
+        self.window_output(id)
+            .or_else(|| self.windows.output_of(id))
+            .and_then(|output| self.outputs.get(output))
+            .or_else(|| self.outputs.first())
+            .map_or(Scale120::ONE, |output| output.frame.scale())
     }
 }
 

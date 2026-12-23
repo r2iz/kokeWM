@@ -42,8 +42,95 @@ pub(crate) trait DrawnBits {
 /// its kind. A value that wraps the commit of the element whose id it keeps (a blend, a shade,
 /// a fill cut around the client or moved into a layer) needs no tag: its bits start with that
 /// commit, so they equal another kind's only by a 64-bit collision.
+struct BufferedDefaultHasher {
+    buf: [u8; 256],
+    len: usize,
+    inner: DefaultHasher,
+}
+
+impl BufferedDefaultHasher {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            buf: [0u8; 256],
+            len: 0,
+            inner: DefaultHasher::new(),
+        }
+    }
+
+    #[inline]
+    fn flush(&mut self) {
+        if self.len > 0 {
+            self.inner.write(&self.buf[..self.len]);
+            self.len = 0;
+        }
+    }
+}
+
+impl Hasher for BufferedDefaultHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        if self.len + bytes.len() <= self.buf.len() {
+            self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+            self.len += bytes.len();
+            return;
+        }
+        self.flush();
+        if bytes.len() <= self.buf.len() {
+            self.buf[..bytes.len()].copy_from_slice(bytes);
+            self.len = bytes.len();
+        } else {
+            self.inner.write(bytes);
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.write(&[i]);
+    }
+
+    #[inline]
+    fn write_u16(&mut self, i: u16) {
+        self.write(&i.to_ne_bytes());
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.write(&i.to_ne_bytes());
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.write(&i.to_ne_bytes());
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.write(&i.to_ne_bytes());
+    }
+
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.write(&i.to_ne_bytes());
+    }
+
+    #[inline]
+    fn write_i64(&mut self, i: i64) {
+        self.write(&i.to_ne_bytes());
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        let mut inner = self.inner.clone();
+        if self.len > 0 {
+            inner.write(&self.buf[..self.len]);
+        }
+        inner.finish()
+    }
+}
+
 pub(crate) fn commit_of(drawn: &impl DrawnBits) -> CommitCounter {
-    let mut hasher = DefaultHasher::new();
+    let mut hasher = BufferedDefaultHasher::new();
     drawn.feed(&mut hasher);
     CommitCounter::from(hasher.finish() as usize)
 }
