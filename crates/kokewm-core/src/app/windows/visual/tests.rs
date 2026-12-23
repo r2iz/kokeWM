@@ -2175,7 +2175,10 @@ fn a_window_moving_on_one_output_asks_the_other_for_no_frame() {
     fixture.roundtrip(&mut client).expect("a roundtrip");
     let right = fixture.output_ids()[1];
     assert_eq!(
-        fixture.state().outputs_drawing(id),
+        fixture
+            .state()
+            .outputs_drawing(id)
+            .collect::<std::collections::BTreeSet<_>>(),
         std::collections::BTreeSet::from([right]),
         "it rests on the right output alone"
     );
@@ -2225,7 +2228,10 @@ fn a_turned_window_asks_no_frame_of_the_output_only_its_rest_reaches() {
         panic!("two outputs");
     };
     assert_eq!(
-        fixture.state().outputs_drawing(id),
+        fixture
+            .state()
+            .outputs_drawing(id)
+            .collect::<std::collections::BTreeSet<_>>(),
         std::collections::BTreeSet::from([left, right]),
         "its rest reaches both outputs"
     );

@@ -16,6 +16,7 @@
 //!
 //! | Once a loop ([`State::run_decorations`]) | |
 //! |---|---|
+//! | the pointer | given to what is under it, if a commit since may have changed that (`State::settle_pointer`) |
 //! | the configures sent since | each window's newest ([`UiWindows::configure`]): its states, mode, size and serial |
 //! | the loop's UI clock (`ui_clock`) | started with the loop's decoration work: the main thread's CPU time its installs, layouts and publication share, each unit after the first started only if its estimate fits, by the rates the loops before learned (kept with the CPU) |
 //! | the layout worker (`layouts::worker`) | sent what the text worker's polls learned since, in order (its copy of the measures); started at the loop after a tree first asked for it, started anew if its thread ended (the windows then ask again for what they waited for), its copy restarted if it missed a note (the windows then laid out again) |
@@ -397,11 +398,13 @@ impl State {
         }
     }
 
-    /// Window `id` committed: its title and app id, the configure it took, its size.
+    /// Window `id` committed, and the window manager knows what its client says about it: its
+    /// title and app id, the configure it took, its size.
     pub(crate) fn decoration_follows_commit(&mut self, id: WindowId, toplevel: &ToplevelSurface) {
-        let facts = self.client_facts(toplevel);
-        self.ui.windows.set_title(id, &facts.title);
-        self.ui.windows.set_app_id(id, &facts.app_id);
+        if let Some(facts) = self.windows.facts(id) {
+            self.ui.windows.set_title(id, &facts.title);
+            self.ui.windows.set_app_id(id, &facts.app_id);
+        }
         self.follow_sent_configure(id, toplevel);
         let acked = toplevel.with_cached_state(|s| s.last_acked.as_ref().map(|c| c.serial));
         if let Some(acked) = acked {
@@ -750,6 +753,9 @@ impl State {
     /// worker (`UiPaint::measure`: a run it has no shape of yet is estimated, its shape asked
     /// for, and the windows are laid out again once it came).
     pub(crate) fn run_decorations(&mut self) {
+        // A commit applied apart from the clients' requests (a frame's answers let it go) may
+        // have put something else under the pointer, whose hover the decorations follow.
+        self.settle_pointer();
         let mut ui = self.ui.cpu.clock();
         self.ui.behind = false;
         let remeasure = self.ui_paint.take_remeasure();
@@ -808,6 +814,7 @@ impl State {
     /// draw path's: the headless fixture's, by an estimate).
     #[cfg(feature = "testkit")]
     pub(crate) fn run_decorations_with(&mut self, measure: &dyn koke_ui::TextMeasure) {
+        self.settle_pointer();
         let mut ui = self.ui.cpu.clock();
         self.ui.behind = false;
         self.follow_layout_worker(false);
@@ -1104,7 +1111,8 @@ impl State {
         }
         self.windows.shown().any(|(id, _, _)| {
             self.ui.play.moves(id, t)
-                && (self.drawn_roots.drew(output, id) || self.outputs_drawing(id).contains(&output))
+                && (self.drawn_roots.drew(output, id)
+                    || self.outputs_drawing(id).any(|on| on == output))
         })
     }
 

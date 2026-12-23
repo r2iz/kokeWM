@@ -50,7 +50,11 @@ fn a_turned_windows_decoration_motion_asks_the_output_that_draws_it() {
             panic!("two outputs");
         };
         assert_eq!(
-            hosted.fixture.state().outputs_drawing(id),
+            hosted
+                .fixture
+                .state()
+                .outputs_drawing(id)
+                .collect::<BTreeSet<_>>(),
             BTreeSet::from([left]),
             "it rests on the left output alone"
         );

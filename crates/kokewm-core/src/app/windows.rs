@@ -158,6 +158,83 @@ impl std::ops::Deref for DrawnParts {
     }
 }
 
+/// The outputs a window's surfaces are on, in the order they are told: the first few lie
+/// here, so that a commit lists them without an allocation.
+#[derive(Debug)]
+struct OutputsOn {
+    few: [OutputId; Self::FEW],
+    len: usize,
+    /// All of them, once they are more than `few` holds.
+    many: Vec<OutputId>,
+}
+
+impl OutputsOn {
+    const FEW: usize = 4;
+
+    fn push(&mut self, output: OutputId) {
+        if let Some(slot) = self.few.get_mut(self.len) {
+            *slot = output;
+        } else {
+            if self.many.is_empty() {
+                self.many.extend(self.few);
+            }
+            self.many.push(output);
+        }
+        self.len += 1;
+    }
+}
+
+impl Default for OutputsOn {
+    fn default() -> Self {
+        Self {
+            few: [OutputId(0); Self::FEW],
+            len: 0,
+            many: Vec::new(),
+        }
+    }
+}
+
+impl std::ops::Deref for OutputsOn {
+    type Target = [OutputId];
+
+    fn deref(&self) -> &[OutputId] {
+        if self.many.is_empty() {
+            &self.few[..self.len]
+        } else {
+            &self.many
+        }
+    }
+}
+
+/// What a client says about its window ([`ClientFacts`]), as its toplevel holds it.
+struct SaidFacts<'a> {
+    app_id: &'a str,
+    title: &'a str,
+    parent: Option<WindowId>,
+    above: bool,
+}
+
+impl SaidFacts<'_> {
+    fn are(&self, known: &ClientFacts) -> bool {
+        let ClientFacts {
+            app_id,
+            title,
+            parent,
+            above,
+        } = known;
+        (self.app_id, self.title, self.parent, self.above) == (app_id, title, *parent, *above)
+    }
+
+    fn to_facts(&self) -> ClientFacts {
+        ClientFacts {
+            app_id: self.app_id.to_owned(),
+            title: self.title.to_owned(),
+            parent: self.parent,
+            above: self.above,
+        }
+    }
+}
+
 impl State {
     pub(super) fn register_toplevel(&mut self, toplevel: ToplevelSurface) {
         self.windows.insert(WindowRecord {
@@ -238,20 +315,20 @@ impl State {
         let Some(toplevel) = record.window.toplevel().cloned() else {
             return;
         };
-        let facts = self.client_facts(&toplevel);
         // Smithay reset the role of a toplevel that unmaps, its parent too: the parent it had
         // is the window manager's.
         let former = self.windows.parent(id);
-        let needs_initial_placement = !toplevel.is_initial_configure_sent() && !asked;
-        let placement_facts = needs_initial_placement.then(|| facts.clone());
-        let _known = self.windows.set_facts(id, facts);
+        if let Some(facts) = self.new_client_facts(id, &toplevel) {
+            let _known = self.windows.set_facts(id, facts);
+        }
         if !toplevel.is_initial_configure_sent() {
             // Its decoration's insets size its first configure (`app::ui::drive`).
             self.decoration_mapped(id, &toplevel);
-            if let Some(facts) = placement_facts {
+            if !asked {
                 if let Some(record) = self.windows.get_mut(id) {
                     record.asked = true;
                 }
+                let facts = self.client_facts(&toplevel);
                 let requested = self.windows.mode(id).unwrap_or(WindowMode::Normal);
                 self.ask_placement(id, &new_window(&toplevel, facts, requested));
             } else {
@@ -836,19 +913,22 @@ impl State {
 
     /// The outputs shown window `id` is drawn on as it rests (its frame with its shadow's
     /// reach, its surfaces and popups: [`Self::drawn_at`]); none for a hidden window.
-    pub(in crate::app) fn outputs_drawing(&self, id: WindowId) -> BTreeSet<OutputId> {
-        let Some((_, record, frame)) = self.windows.shown().find(|&(shown, ..)| shown == id) else {
-            return BTreeSet::new();
-        };
-        let parts = self.drawn_at(id, record.window(), frame);
+    pub(in crate::app) fn outputs_drawing(
+        &self,
+        id: WindowId,
+    ) -> impl Iterator<Item = OutputId> + '_ {
+        let parts = self
+            .windows
+            .shown()
+            .find(|&(shown, ..)| shown == id)
+            .map(|(_, record, frame)| self.drawn_at(id, record.window(), frame));
         self.outputs
             .iter()
-            .filter(|(_, entry)| {
+            .filter(move |(_, entry)| {
                 let area = entry.frame.logical_rect().to_f64();
-                parts.iter().any(|part| part.intersects(&area))
+                parts.is_some_and(|parts| parts.iter().any(|part| part.intersects(&area)))
             })
             .map(|(o, _)| o)
-            .collect()
     }
 
     /// Where shown window `id` (of `window`, its frame at `frame`) is drawn: its frame (with
@@ -958,27 +1038,30 @@ impl State {
             .iter()
             .filter(|(output, _)| Some(*output) != chosen)
             .chain(chosen.and_then(|c| self.outputs.get(c).map(|entry| (c, entry))));
-        let mut on = Vec::new();
+        let mut on = OutputsOn::default();
+        let mut on_chosen = None;
         for (output, entry) in outputs {
             match tree.and_then(|tree| output_in_tree(&entry.frame, tree)) {
                 Some(rect) if rect.overlaps(bbox) => {
                     surface_outputs::show_on(&record.window, &entry.output, rect);
-                    on.push((output, &entry.output, rect));
+                    on.push(output);
+                    if Some(output) == chosen {
+                        on_chosen = Some((&entry.output, rect));
+                    }
                 }
                 _ => record.window.output_leave(&entry.output),
             }
         }
-        let ids: Vec<OutputId> = on.iter().map(|(output, _, _)| *output).collect();
         let again = self
             .windows
-            .modify_payload(id, |record| record.entered.update_checked(&ids, chosen))
+            .modify_payload(id, |record| record.entered.update_checked(&on, chosen))
             .unwrap_or(false);
         if again
             && let Some(record) = self.windows.get(id)
-            && let Some((_, output, rect)) = on.iter().find(|(o, _, _)| Some(*o) == chosen)
+            && let Some((output, rect)) = on_chosen
         {
             record.window.output_leave(output);
-            surface_outputs::show_on(&record.window, output, *rect);
+            surface_outputs::show_on(&record.window, output, rect);
         }
         self.pace_window(id);
         self.tell_window_scale(id);
@@ -1187,28 +1270,41 @@ impl State {
 
     /// What the client of `toplevel` says about it.
     pub(super) fn client_facts(&self, toplevel: &ToplevelSurface) -> ClientFacts {
-        let (app_id, title) = with_states(toplevel.wl_surface(), |states| {
-            states
-                .data_map
-                .get::<XdgToplevelSurfaceData>()
-                .and_then(|data| data.lock().ok())
-                .map(|data| {
-                    (
-                        data.app_id.clone().unwrap_or_default(),
-                        data.title.clone().unwrap_or_default(),
-                    )
-                })
-                .unwrap_or_default()
-        });
+        self.read_client_facts(toplevel, |said| said.to_facts())
+    }
+
+    /// What the client of `toplevel`, window `id`, says about it, if the window manager does
+    /// not know it yet (most commits say nothing new: nothing is copied for them).
+    fn new_client_facts(&self, id: WindowId, toplevel: &ToplevelSurface) -> Option<ClientFacts> {
+        let known = self.windows.facts(id);
+        self.read_client_facts(toplevel, |said| {
+            (!known.is_some_and(|known| said.are(known))).then(|| said.to_facts())
+        })
+    }
+
+    fn read_client_facts<R>(
+        &self,
+        toplevel: &ToplevelSurface,
+        read: impl FnOnce(&SaidFacts<'_>) -> R,
+    ) -> R {
         let parent = toplevel.parent().and_then(|parent| self.window_of(&parent));
         let above = smithay::reexports::wayland_server::Resource::client(toplevel.wl_surface())
             .is_some_and(|client| ClientCaps::of(&client).contains(ClientCaps::PORTAL_DIALOG));
-        ClientFacts {
-            app_id,
-            title,
-            parent,
-            above,
-        }
+        with_states(toplevel.wl_surface(), |states| {
+            let data = states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .and_then(|data| data.lock().ok());
+            let (app_id, title) = data.as_ref().map_or((None, None), |data| {
+                (data.app_id.as_deref(), data.title.as_deref())
+            });
+            read(&SaidFacts {
+                app_id: app_id.unwrap_or_default(),
+                title: title.unwrap_or_default(),
+                parent,
+                above,
+            })
+        })
     }
 
     pub(super) fn window_of(&self, surface: &WlSurface) -> Option<WindowId> {
@@ -1402,6 +1498,61 @@ mod tests {
     use crate::testkit::fixture::Fixture;
     use crate::wm::WindowId;
     use crate::wm::ops::WmOp;
+
+    /// The outputs a window is on are listed in their order, however many they are.
+    #[test]
+    fn the_outputs_a_window_is_on_are_listed_past_the_few() {
+        use super::OutputsOn;
+        use crate::input::OutputId;
+
+        let mut on = OutputsOn::default();
+        let mut expected = Vec::new();
+        assert!(on.is_empty());
+        for n in (1..=2 * OutputsOn::FEW as u32 + 1).rev() {
+            on.push(OutputId(n));
+            expected.push(OutputId(n));
+            assert_eq!(*on, *expected);
+        }
+    }
+
+    /// What a client says is news until its window's commit takes it, once: the window
+    /// manager and the decoration know it then.
+    #[test]
+    fn what_a_client_says_is_news_until_its_commit() {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let mut client = fixture.connect().expect("a client");
+        let parent = fixture.map_toplevel(&mut client).expect("a toplevel");
+        let parent_id = only_window(&fixture);
+        let child = fixture.map_toplevel(&mut client).expect("a toplevel");
+        let id = fixture
+            .state()
+            .windows()
+            .iter()
+            .map(|(id, _)| id)
+            .find(|&id| id != parent_id)
+            .expect("the second window");
+        let news = |fixture: &Fixture| {
+            let record = fixture.state().windows.get(id).expect("the window");
+            let toplevel = record.window().toplevel().expect("a toplevel");
+            fixture.state().new_client_facts(id, toplevel)
+        };
+        assert_eq!(news(&fixture), None, "its commits said nothing");
+        client.set_title(child, "a title").expect("a title");
+        client.set_app_id(child, "an.app").expect("an app id");
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        let said = news(&fixture).expect("a new title and app id");
+        assert_eq!((&*said.title, &*said.app_id), ("a title", "an.app"));
+        client.commit(child).expect("a commit");
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        assert_eq!(news(&fixture), None);
+        assert_eq!(fixture.state().windows.facts(id), Some(&said));
+        // A new parent is known at once (`State::parent_changed`), without a commit.
+        client.set_parent(child, parent).expect("a parent");
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+        assert_eq!(news(&fixture), None);
+        let known = fixture.state().windows.facts(id).expect("known");
+        assert_eq!(known.parent, Some(parent_id));
+    }
 
     /// The wl_output names of the outputs of `Fixture::two_outputs`: the left one at 1.5
     /// (1280x800 logical at the origin) and the right one at 1 (from x = 1280).

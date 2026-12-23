@@ -347,6 +347,8 @@ impl Runtime {
                     if let Err(e) = rt.display.dispatch_clients(&mut rt.state) {
                         tracing::warn!(%e, "dispatching client requests failed");
                     }
+                    // Before any input the loop takes: it goes to what the commits put there.
+                    rt.state.settle_pointer();
                     rt.state.settle_live_cursors();
                     Ok(PostAction::Continue)
                 },
