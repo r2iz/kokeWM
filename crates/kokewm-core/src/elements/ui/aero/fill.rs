@@ -177,6 +177,11 @@ impl<T> FillElement<T> {
 }
 
 impl<T> FillElement<T> {
+    /// Whether its draw captures the scene under its node: a user's shader draws it.
+    pub(crate) fn reads_scene(&self) -> bool {
+        self.live.is_some()
+    }
+
     /// Where a live fill's binding 1 copies what lies under its node: the node's box on the
     /// output (its bounds, if its map moves it).
     fn backdrop(&self) -> Rectangle<i32, Physical> {
@@ -808,6 +813,35 @@ mod tests {
             clips: None,
             live: None,
         }
+    }
+
+    /// A fill reads the scene where a user's shader draws it over what lies under its node, and
+    /// so does one moved into its window's layer.
+    #[test]
+    fn a_live_fill_reads_the_scene_and_the_others_do_not() {
+        use koke_render::{UserDrawKey, UserFillDraw, UserVertex, ops::UserValues};
+
+        let plain = filled(GradientLine::Radial {
+            center: Point::new(20.0, 40.0),
+            radius: 20.0,
+        });
+        assert!(!plain.reads_scene());
+        let live = FillElement {
+            live: Some(Rc::new(UserFillDraw {
+                pipeline: UserDrawKey {
+                    shader: [3; 32],
+                    vertex: UserVertex::Plane,
+                },
+                size: [40.0; 4],
+                time: 0.0,
+                scale: 1.0,
+                state: 0,
+                values: UserValues::packed(&[], &[], UserVertex::Plane).expect("no values"),
+            })),
+            ..plain
+        };
+        assert!(live.reads_scene());
+        assert!(live.moved((2, 3)).reads_scene());
     }
 
     /// CP-M6-4's H5-1 (J-4544): a linear gradient and a radial one whose numbers happen to be

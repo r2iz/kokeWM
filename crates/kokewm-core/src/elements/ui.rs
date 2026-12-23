@@ -312,6 +312,17 @@ impl<R: Renderer> std::fmt::Debug for UiElement<R> {
     }
 }
 
+impl<R: Renderer> UiElement<R> {
+    /// Whether it captures the scene under it as it is drawn.
+    pub(crate) fn reads_scene(&self) -> bool {
+        match self {
+            Self::Shape(_) | Self::Opaque(..) => false,
+            Self::Plane(e) => e.reads_scene(),
+            Self::Aero(e) => e.reads_scene(),
+        }
+    }
+}
+
 /// The elements of `scene` (a window's current revision's, at rest or moving: the caller
 /// reads only the current revision) placed by `place` on one output, front to back, the
 /// colors, texts and images from `draw`, the ids from `ids`, within one output frame's

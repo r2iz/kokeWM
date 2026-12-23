@@ -38,6 +38,8 @@ pub(crate) struct OutputScene {
     cursor: Option<Rectangle<i32, Physical>>,
     /// What the next frame shows the scene through (`PostView::post_process`).
     warp: Option<koke_render::Warp>,
+    /// The next frame may go in a single pass (`OutputSceneOps::set_single_pass`).
+    single_pass: bool,
 }
 
 impl OutputScene {
@@ -54,6 +56,7 @@ impl OutputScene {
             riding: Vec::new(),
             cursor: None,
             warp: None,
+            single_pass: false,
         }
     }
 
@@ -74,6 +77,12 @@ impl OutputScene {
     /// told shows it as it is.
     pub(crate) fn take_warp(&mut self) -> Option<koke_render::Warp> {
         self.warp.take()
+    }
+
+    /// Whether the frame about to start may go in a single pass, taken: a frame that was not
+    /// told may not.
+    pub(crate) fn take_single_pass(&mut self) -> bool {
+        std::mem::take(&mut self.single_pass)
     }
 
     /// The next frame shows the cursor over `region` (`None`: no cursor), drawn or not.
@@ -155,5 +164,17 @@ impl OutputSceneOps for OutputScene {
 
     fn set_encode(&mut self, plan: &EncodePlan) {
         self.encode = *plan;
+    }
+
+    fn is_stale(&self) -> bool {
+        self.buffer.is_stale()
+    }
+
+    fn has_held_cursor(&self) -> bool {
+        self.buffer.cursor().is_some()
+    }
+
+    fn set_single_pass(&mut self, allow: bool) {
+        self.single_pass = allow;
     }
 }

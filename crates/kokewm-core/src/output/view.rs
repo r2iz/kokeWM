@@ -24,6 +24,23 @@ pub(crate) trait OutputSceneOps {
     /// presented buffers then hold stale encodings: the caller invalidates
     /// (`OutputRenderState::set_color` does both).
     fn set_encode(&mut self, plan: &EncodePlan);
+    /// Whether a part of the scene does not hold the latest frame, which went to its target in
+    /// a single pass ([`set_single_pass`](Self::set_single_pass)). A frame that reads that part
+    /// fails: the caller invalidates before a frame that reads the scene.
+    fn is_stale(&self) -> bool {
+        false
+    }
+    /// Whether the scene's tile holds the cursor of the latest frame, which the next frame may
+    /// read.
+    fn has_held_cursor(&self) -> bool {
+        false
+    }
+    /// Whether the next frame alone may go to its target in a single pass, past the scene, which
+    /// is then stale where it drew ([`is_stale`](Self::is_stale)). A frame that was not told may
+    /// not.
+    fn set_single_pass(&mut self, allow: bool) {
+        let _ = allow;
+    }
 }
 
 /// An output's view of the renderer that post-processes its frames (ADR-027 decision 12;

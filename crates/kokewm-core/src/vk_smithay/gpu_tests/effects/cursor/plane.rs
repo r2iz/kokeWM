@@ -12,11 +12,12 @@ use smithay::backend::allocator::Buffer as _;
 use smithay::backend::allocator::Fourcc as DrmFourcc;
 use smithay::utils::{Physical, Rectangle, Transform};
 
+use super::super::single_pass::{plain, plain_at};
 use super::super::{BACKGROUND, CORNER, MODE, Rig, contains, logical, overlay_solid, phys};
-use super::{CURSOR, color_at, cursor_pixels, snapshot};
+use super::{CURSOR, color_at, color_over, cursor_pixels, snapshot};
 use crate::elements::scene::SceneSnapshot;
 use crate::output::drm::ScanoutDepth;
-use crate::output::{CursorOutcome, NotTakenAt, PlaneFlags};
+use crate::output::{CursorOutcome, NotTakenAt, OutputSceneOps as _, PlaneFlags};
 use crate::testkit::fake_scanout::{FakePlanes, PlaneRefusal};
 use crate::vk_smithay::testing::read_back;
 
@@ -201,4 +202,81 @@ fn a_composited_cursor_on_a_10_bit_sdr_output_quantizes_as_the_plane_shows_it() 
         assert_eq!(actual.rgba(x, y)[..3], background, "the edge at ({x}, {y})");
     }
     rig.finish();
+}
+
+/// Enough frames to have drawn every buffer of the chain: the later ones draw what changed only.
+const EVERY_BUFFER: usize = 6;
+
+/// The scene of [`plain`], which goes in a single pass, with the cursor at `x`.
+fn plain_with_cursor(pixels: &std::rc::Rc<[u8]>, i: usize, x: f64) -> SceneSnapshot {
+    SceneSnapshot {
+        cursor: snapshot(pixels, x).cursor,
+        ..plain(i)
+    }
+}
+
+/// ADR-011 decision 9: while the plane shows the cursor, the frames under it go in a single pass,
+/// past the scene and the cursor tile, and hold no cursor, also after the cursor moved alone.
+#[test]
+fn the_frames_under_a_cursor_on_the_plane_go_in_a_single_pass() {
+    let mut rig = plane_rig("the_frames_under_a_cursor_on_the_plane_go_in_a_single_pass");
+    rig.state.enable_single_pass();
+    let pixels = cursor_pixels();
+    for i in 0..EVERY_BUFFER {
+        let what = format!("frame {i}");
+        let outcome = rig.show_with(&plain_with_cursor(&pixels, i, 4.0), CURSOR_PLANE, &what);
+        assert_eq!(outcome, CursorOutcome::OnPlane, "{what}");
+        assert!(rig.state.scene().is_stale(), "{what}: a single pass");
+        assert_eq!(on_plane(&mut rig), Some(cursor_at(4)), "{what}");
+        rig.assert_shows_by(plain_at(i), &what);
+        rig.env.settle();
+    }
+
+    let last = EVERY_BUFFER - 1;
+    let moved = plain_with_cursor(&pixels, last, 30.0);
+    let outcome = rig.show_with(&moved, CURSOR_PLANE, "moved alone");
+    assert_eq!(outcome, CursorOutcome::OnPlane);
+    assert_eq!(on_plane(&mut rig), Some(cursor_at(30)));
+    rig.assert_shows_by(plain_at(last), "the frame after the move");
+    rig.finish();
+}
+
+/// ADR-011 decision 9: a cursor that the plane refuses in a frame over a stale scene, where it was
+/// or moved, is composited exactly by that same frame, which reads no stale pixel under it. The
+/// next frame, whose tile still holds the cursor, draws all of the scene.
+#[test]
+fn a_cursor_the_plane_refuses_over_a_stale_scene_is_composited_in_the_same_frame() {
+    let pixels = cursor_pixels();
+    for x in [4, 10] {
+        let mut rig = plane_rig(
+            "a_cursor_the_plane_refuses_over_a_stale_scene_is_composited_in_the_same_frame",
+        );
+        rig.state.enable_single_pass();
+        for i in 0..EVERY_BUFFER {
+            rig.show_with(
+                &plain_with_cursor(&pixels, i, 4.0),
+                CURSOR_PLANE,
+                "on the plane",
+            );
+            rig.env.settle();
+        }
+        assert!(rig.state.scene().is_stale(), "x {x}: a single pass");
+
+        let chain = rig.state.presenter_mut().chain_mut();
+        chain.refuse_next(PlaneRefusal::Cursor(NotTakenAt::Test));
+        let last = EVERY_BUFFER - 1;
+        let refused = plain_with_cursor(&pixels, last, f64::from(x));
+        let outcome = rig.show_with(&refused, CURSOR_PLANE, "refused");
+        assert_eq!(outcome, CursorOutcome::NotTaken(NotTakenAt::Test), "x {x}");
+        assert_eq!(on_plane(&mut rig), None, "x {x}");
+        rig.assert_shows_by(color_over(plain_at(last), (x, 2)), "composited where it is");
+        rig.env.settle();
+
+        let taken = plain_with_cursor(&pixels, last + 1, f64::from(x));
+        let outcome = rig.show_with(&taken, CURSOR_PLANE, "taken again");
+        assert_eq!(outcome, CursorOutcome::OnPlane, "x {x}");
+        assert!(!rig.state.scene().is_stale(), "x {x}: the scene is drawn");
+        rig.assert_shows_by(plain_at(last + 1), "no trace in the frame");
+        rig.finish();
+    }
 }

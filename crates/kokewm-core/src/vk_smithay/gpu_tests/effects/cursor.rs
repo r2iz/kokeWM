@@ -62,15 +62,21 @@ fn cursor_pixels() -> Rc<[u8]> {
 /// What M2 showed: the cursor's texels with their top-left corner at `origin` (Physical),
 /// source-over the background.
 fn color_at(origin: (i32, i32)) -> impl Fn((i32, i32)) -> Rgb {
+    color_over(|_| BACKGROUND, origin)
+}
+
+/// The cursor's texels with their top-left corner at `origin` (Physical), source-over `under`.
+fn color_over(under: impl Fn((i32, i32)) -> Rgb, origin: (i32, i32)) -> impl Fn((i32, i32)) -> Rgb {
     move |(x, y): (i32, i32)| {
+        let under = under((x, y));
         let (ix, iy) = (x - origin.0, y - origin.1);
         if !(0..CURSOR.0).contains(&ix) || !(0..CURSOR.1).contains(&iy) {
-            return BACKGROUND;
+            return under;
         }
         let [b, g, r, a] =
             TEXELS[((iy * CURSOR.0 + ix) % 4) as usize].map(|v| f64::from(v) / 255.0);
         let top = [r, g, b];
-        std::array::from_fn(|c| top[c] + (1.0 - a) * BACKGROUND[c])
+        std::array::from_fn(|c| top[c] + (1.0 - a) * under[c])
     }
 }
 
@@ -239,7 +245,10 @@ fn the_cursor_shows_as_m2_drew_it_on_a_rotated_output() {
 
 /// The XBGR8888 pixel at `(x, y)` of a capture of the whole `MODE` output into the
 /// compositor's memory: red, green, blue.
-fn captured_at(image: &crate::output::capture::HostImage, (x, y): (i32, i32)) -> [u8; 3] {
+pub(super) fn captured_at(
+    image: &crate::output::capture::HostImage,
+    (x, y): (i32, i32),
+) -> [u8; 3] {
     let at = y as usize * image.stride + x as usize * 4;
     [image.bytes[at], image.bytes[at + 1], image.bytes[at + 2]]
 }
@@ -247,7 +256,7 @@ fn captured_at(image: &crate::output::capture::HostImage, (x, y): (i32, i32)) ->
 /// A capture of the whole output into the compositor's memory through the own image of
 /// `image`, whose pixels show the scene at `since`, showing the cursor if `cursor`: its
 /// encode, its receipt and where its pixels come.
-fn host_capture(
+pub(super) fn host_capture(
     image: &crate::output::capture::CaptureImageKey,
     since: Option<crate::capture::ScenePoint>,
     cursor: bool,
@@ -306,7 +315,7 @@ impl super::Rig {
 
     /// [`Self::capture_with`] of a capture that shows the cursor if `cursor` (else none: the
     /// metadata and hidden modes).
-    fn capture_showing(
+    pub(super) fn capture_showing(
         &mut self,
         snapshot: SceneSnapshot,
         cursor: bool,

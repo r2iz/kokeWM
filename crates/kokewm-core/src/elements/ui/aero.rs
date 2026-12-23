@@ -387,6 +387,17 @@ pub(crate) enum AeroElement<R: Renderer> {
     Blended(BlendedElement<R>),
 }
 
+impl<R: Renderer> AeroElement<R> {
+    /// Whether it captures the scene under it as it is drawn. A blended element counts whatever
+    /// it mixes: it does not tell its inner element.
+    pub(crate) fn reads_scene(&self) -> bool {
+        match self {
+            Self::Glass(_) | Self::BentGlass(_) | Self::Blended(_) => true,
+            Self::Fill(e) => e.reads_scene(),
+        }
+    }
+}
+
 impl<R: Renderer> From<AeroElement<R>> for UiElement<R> {
     fn from(e: AeroElement<R>) -> Self {
         UiElement::Aero(Box::new(e))

@@ -12,8 +12,9 @@ mod ui_textures;
 
 use std::time::Duration;
 
-use koke_geom::{Framebuffer, Size};
+use koke_geom::{Framebuffer, Rect, Size};
 use koke_gpu::{CapabilityTable, GpuDevice, ImportFault, SyncFile};
+use koke_render::ops::{DrawOp, Premultiplied};
 use koke_render::{FrameRecorder, RenderError, RenderTarget};
 use koke_resource::census::{CensusKey, Tracked};
 use smithay::backend::allocator::dmabuf::{Dmabuf, WeakDmabuf};
@@ -680,6 +681,12 @@ impl VkRenderer {
         let blue_noise = scene.blue_noise();
         let census = self.gpu().census().clone();
         let warp = scene.take_warp();
+        let single_pass = scene.take_single_pass();
+        // Smithay draws nothing under what is opaque, but an element that captures its backdrop
+        // in its own draw (a user's shader) reads there too, and Smithay knows nothing of it.
+        // The frame that repairs a stale scene clears all of it first, so that no such read
+        // meets a stale pixel, which would fail every repair the same way.
+        let clear_stale = !single_pass && scene.is_stale() && !scene.is_known();
         let shown_cursor = scene
             .take_shown_cursor()
             .map(|region| space.capture_region(region))
@@ -690,6 +697,14 @@ impl VkRenderer {
             None => self.renderer.offscreen_frame(parts.buffer, parts.backdrops),
         };
         recorder.dither_scanout(blue_noise);
+        recorder.allow_single_pass(single_pass);
+        if clear_stale {
+            // Not told to the scene's `SceneFrame`, which checks what the frame itself draws.
+            recorder.record(DrawOp::Clear {
+                color: Premultiplied([0.0, 0.0, 0.0, 1.0]),
+                at: vec![Rect::from_size(size)],
+            });
+        }
         for f in waits {
             recorder.wait_for(f);
         }
@@ -827,12 +842,13 @@ impl VkRenderer {
     }
 
     /// Encodes the captures no frame of `scene` carried from the scene as it is
-    /// (`CaptureView::capture_rest`).
+    /// (`CaptureView::capture_rest`); lets go of them, unanswered, if it does not hold the
+    /// latest frame (it is unknown, or stale since a frame in a single pass).
     pub(super) fn capture_rest(
         &mut self,
         scene: &mut OutputScene,
     ) -> Result<Option<koke_resource::retire::GpuPoint>, VkSmithayError> {
-        let known = scene.is_known();
+        let known = scene.is_known() && !scene.is_stale();
         let size = scene.size();
         let source = scene.encode_plan();
         let hdr = source.pq().is_some();
