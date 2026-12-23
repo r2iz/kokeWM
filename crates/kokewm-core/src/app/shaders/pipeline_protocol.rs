@@ -33,6 +33,7 @@ pub(super) const fn format_number(format: ImageFormat) -> u32 {
         ImageFormat::Rgba8Unorm => 3,
         ImageFormat::A2r10g10b10Unorm => 4,
         ImageFormat::A2b10g10r10Unorm => 5,
+        ImageFormat::R8Unorm => 6,
     }
 }
 

@@ -365,6 +365,7 @@ pub(crate) fn vk_image_format(f: ImageFormat) -> vk::Format {
         ImageFormat::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
         ImageFormat::A2r10g10b10Unorm => vk::Format::A2R10G10B10_UNORM_PACK32,
         ImageFormat::A2b10g10r10Unorm => vk::Format::A2B10G10R10_UNORM_PACK32,
+        ImageFormat::R8Unorm => vk::Format::R8_UNORM,
     }
 }
 

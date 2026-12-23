@@ -5,12 +5,12 @@
 
 use koke_gpu::testing::GpuTestEnv;
 use koke_gpu::{
-    ContractError, GpuDevice, Image, ImageFormat, Input, PxRect, QuiesceOutcome, StagingRow,
-    SubmitError, census_keys,
+    ContractError, Filter, GpuDevice, Image, ImageFormat, Input, Load, PxRect, QuiesceOutcome,
+    StagingRow, SubmitError, Target, census_keys,
 };
 use koke_resource::census::Census;
 
-use super::support::{Heavy, Pipelines, full, image_desc, wait};
+use super::support::{Heavy, Pipelines, full, image_desc, quad, wait};
 use super::{contract, generation_options, usage};
 
 fn rect(x: i32, y: i32, width: u32, height: u32) -> PxRect {
@@ -95,6 +95,63 @@ fn rows_filled_in_staging_memory_reach_the_image() {
         "the image holds what the rows were filled with"
     );
     drop((readback, image));
+    env.finish();
+}
+
+/// An `R8Unorm` image holds one byte a pixel, at any width, and draws sample each as white
+/// premultiplied by it.
+#[test]
+fn a_coverage_is_sampled_as_white_premultiplied_by_it() {
+    let env = GpuTestEnv::new("a_coverage_is_sampled_as_white_premultiplied_by_it");
+    let device = env.device();
+    let size = (13, 5);
+    let coverage = device
+        .create_image(&image_desc(
+            size,
+            ImageFormat::R8Unorm,
+            usage(true, false, true, true),
+        ))
+        .expect("a coverage");
+    let target = device
+        .create_image(&image_desc(
+            size,
+            ImageFormat::Rgba8Unorm,
+            usage(false, true, false, true),
+        ))
+        .expect("a target");
+    let pipelines = Pipelines::new(device, ImageFormat::Rgba8Unorm);
+    let bytes: Vec<u8> = (0..size.0 * size.1).map(|i| (i * 37) as u8).collect();
+    let mut s = device.begin_submission().expect("a slot");
+    s.upload(&coverage, &[full(size)], &bytes, size.0)
+        .expect("an upload");
+    {
+        let mut pass = s
+            .render(
+                Target::Image(&target),
+                Load::Clear([0.0; 4]),
+                full(size),
+                &[Input::Image(&coverage)],
+            )
+            .expect("a pass");
+        pass.draw(
+            &pipelines.texture,
+            &quad(full(size), size, [0.0, 0.0, 1.0, 1.0], [1.0; 4]),
+            Some((0, Filter::Nearest)),
+        )
+        .expect("the draw");
+    }
+    let held = s
+        .copy_to_host(Input::Image(&coverage), full(size))
+        .expect("a copy");
+    let drawn = s
+        .copy_to_host(Input::Image(&target), full(size))
+        .expect("a copy");
+    wait(&s.submit().expect("submit"));
+    assert_eq!(held.stride(), size.0);
+    assert_eq!(held.bytes().expect("complete"), bytes);
+    let expected: Vec<u8> = bytes.iter().flat_map(|&b| [b; 4]).collect();
+    assert_eq!(drawn.bytes().expect("complete"), expected);
+    drop((held, drawn, coverage, target, pipelines));
     env.finish();
 }
 
@@ -254,6 +311,183 @@ fn staging_memory_in_flight_is_not_reused() {
     );
     wait(&fence);
     drop((next, image, heavy, pipelines, device));
+    env.finish();
+}
+
+/// The bytes of row `y` of `generation` across an image `width` pixels wide.
+fn row(generation: u8, y: u32, width: u32) -> impl Iterator<Item = u8> {
+    (0..width * 4).map(move |i| byte(generation, y, i))
+}
+
+/// Small uploads and readbacks are ranges of memory the device already has: many of one
+/// submission each keep their own bytes, and once the first round made that memory, the
+/// next ones allocate none.
+#[test]
+fn small_uploads_and_readbacks_share_memory_and_keep_their_bytes() {
+    let mut env = GpuTestEnv::new("small_uploads_and_readbacks_share_memory_and_keep_their_bytes");
+    let device = env.device().clone();
+    let sizes: Vec<(u32, u32)> = (1..=24).map(|i| (i, 25 - i)).collect();
+    let images: Vec<Image> = sizes
+        .iter()
+        .map(|&size| {
+            device
+                .create_image(&image_desc(
+                    size,
+                    ImageFormat::Rgba8Unorm,
+                    usage(true, false, true, true),
+                ))
+                .expect("an image")
+        })
+        .collect();
+    let mut allocated = None;
+    for round in 0..3u8 {
+        let mut s = device.begin_submission().expect("a slot");
+        for (i, (image, &size)) in images.iter().zip(&sizes).enumerate() {
+            let mut staging = device
+                .upload_staging(image, &[full(size)])
+                .expect("staging memory")
+                .expect("a rectangle");
+            for StagingRow { y, bytes, .. } in staging.rows() {
+                for (b, value) in bytes.iter_mut().zip(row(round * 24 + i as u8, y, size.0)) {
+                    *b = value;
+                }
+            }
+            s.record_upload(staging.staged().expect("filled"))
+                .expect("recorded");
+        }
+        let readbacks: Vec<_> = images
+            .iter()
+            .zip(&sizes)
+            .map(|(image, &size)| {
+                s.copy_to_host(Input::Image(image), full(size))
+                    .expect("a copy")
+            })
+            .collect();
+        wait(&s.submit().expect("submit"));
+        for (i, (readback, &(w, h))) in readbacks.iter().zip(&sizes).enumerate() {
+            let expected: Vec<u8> = (0..h)
+                .flat_map(|y| row(round * 24 + i as u8, y, w))
+                .collect();
+            assert!(
+                readback.bytes().expect("complete") == expected.as_slice(),
+                "round {round}: image {i} of {w}x{h}"
+            );
+        }
+        drop(readbacks);
+        env.settle();
+        assert_eq!(counted(&env, census_keys::BUFFER_READBACK), (0, 0));
+        let now = device.memory_report().allocator_allocated;
+        assert_eq!(*allocated.get_or_insert(now), now, "round {round}");
+    }
+    drop((images, device));
+    env.finish();
+}
+
+/// More uploads than the shared memory holds are staged all the same, each with its bytes.
+#[test]
+fn uploads_past_the_shared_memory_get_memory_of_their_own() {
+    let mut env = GpuTestEnv::new("uploads_past_the_shared_memory_get_memory_of_their_own");
+    let device = env.device().clone();
+    let size = (1024, 1000);
+    let images: Vec<Image> = (0..6)
+        .map(|_| {
+            device
+                .create_image(&image_desc(
+                    size,
+                    ImageFormat::Rgba8Unorm,
+                    usage(true, false, true, true),
+                ))
+                .expect("an image")
+        })
+        .collect();
+    let staged: Vec<_> = images
+        .iter()
+        .enumerate()
+        .map(|(i, image)| {
+            let mut staging = device
+                .upload_staging(image, &[full(size)])
+                .expect("staging memory")
+                .expect("a rectangle");
+            for StagingRow { bytes, .. } in staging.rows() {
+                bytes.fill(i as u8 + 1);
+            }
+            staging.staged().expect("filled")
+        })
+        .collect();
+    assert_eq!(counted(&env, census_keys::BUFFER_STAGING).0, 6);
+    let mut s = device.begin_submission().expect("a slot");
+    for staged in staged {
+        s.record_upload(staged).expect("recorded");
+    }
+    wait(&s.submit().expect("submit"));
+    for (i, image) in images.iter().enumerate() {
+        let mut s = device.begin_submission().expect("a slot");
+        let readback = s
+            .copy_to_host(Input::Image(image), full(size))
+            .expect("a copy");
+        wait(&s.submit().expect("submit"));
+        let bytes = readback.bytes().expect("complete");
+        assert_eq!(bytes.len(), 1024 * 1000 * 4);
+        assert!(bytes.iter().all(|&b| b == i as u8 + 1), "image {i}");
+    }
+    env.settle();
+    assert!(counted(&env, census_keys::BUFFER_STAGING_IDLE).0 <= 4);
+    drop((images, device));
+    env.finish();
+}
+
+/// A readback too large for the shared memory leaves its buffer idle, counted as such, and
+/// the next one of its size takes it; its bytes are the new copy's.
+#[test]
+fn a_large_readback_is_reused_by_the_next() {
+    let mut env = GpuTestEnv::new("a_large_readback_is_reused_by_the_next");
+    let device = env.device().clone();
+    let size = (1024, 1024);
+    let image = device
+        .create_image(&image_desc(
+            size,
+            ImageFormat::Bgra8Unorm,
+            usage(true, true, false, true),
+        ))
+        .expect("an image");
+    let mut idle = None;
+    for round in 0..4u8 {
+        let level = f32::from(round * 51) / 255.0;
+        let mut s = device.begin_submission().expect("a slot");
+        s.render(
+            Target::Image(&image),
+            Load::Clear([level; 4]),
+            full(size),
+            &[],
+        )
+        .map(drop)
+        .expect("a pass");
+        let readback = s
+            .copy_to_host(Input::Image(&image), full(size))
+            .expect("a copy");
+        assert_eq!(counted(&env, census_keys::BUFFER_READBACK).0, 1);
+        assert_eq!(
+            counted(&env, census_keys::BUFFER_STAGING_IDLE),
+            (0, 0),
+            "round {round} takes the idle buffer"
+        );
+        wait(&s.submit().expect("submit"));
+        assert!(
+            readback
+                .bytes()
+                .expect("complete")
+                .iter()
+                .all(|&b| b == round * 51),
+            "round {round}"
+        );
+        drop(readback);
+        env.settle();
+        assert_eq!(counted(&env, census_keys::BUFFER_READBACK), (0, 0));
+        let now = counted(&env, census_keys::BUFFER_STAGING_IDLE);
+        assert_eq!(now.0, 1, "round {round}");
+        assert_eq!(*idle.get_or_insert(now), now, "round {round}");
+    }
+    drop((image, device));
     env.finish();
 }
 

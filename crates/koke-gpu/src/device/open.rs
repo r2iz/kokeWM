@@ -187,6 +187,8 @@ pub(crate) struct Candidate {
     pub(crate) cache_identity: CacheIdentity,
     /// How users' pipelines bound their image accesses; `None`: no user's pipeline is built.
     pub(crate) user_images: Option<ImageRobustness>,
+    /// Whether the host can fill images ([`HostCopies`](crate::image::host_copy::HostCopies)).
+    pub(crate) host_image_copy: bool,
 }
 
 /// The facts of one physical device.
@@ -253,6 +255,7 @@ pub(crate) fn select(instance: &Instance, node: DrmNodeId) -> Result<Candidate, 
             timestamps: probe.timestamps,
             cache_identity: probe.cache_identity,
             user_images: user_image_robustness(&probe.facts),
+            host_image_copy: probe.facts.host_image_copy,
             texture_limits: texture_limits(&instance.instance, physical)?,
         });
     }
@@ -310,6 +313,7 @@ fn probe(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Result<Probe
     let mut vulkan13 = vk::PhysicalDeviceVulkan13Features::default();
     let mut pipeline_robustness = vk::PhysicalDevicePipelineRobustnessFeaturesEXT::default();
     let mut robustness2 = vk::PhysicalDeviceRobustness2FeaturesEXT::default();
+    let mut host_image_copy = vk::PhysicalDeviceHostImageCopyFeaturesEXT::default();
     let mut sampler_anisotropy = false;
     if vulkan_1_3 {
         let mut features = vk::PhysicalDeviceFeatures2::default()
@@ -320,6 +324,9 @@ fn probe(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Result<Probe
         }
         if has(ext::robustness2::NAME) {
             features = features.push_next(&mut robustness2);
+        }
+        if has(ext::host_image_copy::NAME) {
+            features = features.push_next(&mut host_image_copy);
         }
         // SAFETY: a Vulkan 1.3 device knows both core structures, and the device supports
         // the extension of each other one chained; the chain lives on this frame.
@@ -374,6 +381,9 @@ fn probe(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Result<Probe
         pipeline_robustness: pipeline_robustness.pipeline_robustness != 0,
         robust_image_access: vulkan13.robust_image_access != 0,
         robust_image_access2: robustness2.robust_image_access2 != 0,
+        host_image_copy: host_image_copy.host_image_copy != 0
+            && host_copy_layouts(instance, physical)
+                .contains(&vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL),
         extensions,
     };
     Ok(Probe {
@@ -388,6 +398,28 @@ fn probe(instance: &ash::Instance, physical: vk::PhysicalDevice) -> Result<Probe
         facts,
         cache_identity,
     })
+}
+
+/// The layouts in which the host can write images of `physical`, which supports
+/// `VK_EXT_host_image_copy`.
+fn host_copy_layouts(
+    instance: &ash::Instance,
+    physical: vk::PhysicalDevice,
+) -> Vec<vk::ImageLayout> {
+    let mut host = vk::PhysicalDeviceHostImageCopyPropertiesEXT::default();
+    let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut host);
+    // SAFETY: the device supports the extension of the chained structure, whose null arrays
+    // ask for their lengths; the chain lives on this frame.
+    unsafe { instance.get_physical_device_properties2(physical, &mut properties) };
+    let mut layouts = vec![vk::ImageLayout::UNDEFINED; host.copy_dst_layout_count as usize];
+    let mut host =
+        vk::PhysicalDeviceHostImageCopyPropertiesEXT::default().copy_dst_layouts(&mut layouts);
+    let mut properties = vk::PhysicalDeviceProperties2::default().push_next(&mut host);
+    // SAFETY: as above, with the one array as long as its count says.
+    unsafe { instance.get_physical_device_properties2(physical, &mut properties) };
+    let written = host.copy_dst_layout_count as usize;
+    layouts.truncate(written);
+    layouts
 }
 
 /// The largest texture of `physical` that uploads fill ([`TextureLimits`]); a format that
@@ -431,7 +463,8 @@ impl LogicalDevice {
     /// timeline semaphores, synchronization2, dynamic rendering, pipeline creation cache
     /// control (builds that fail rather than compile), demotion to helper invocations (a
     /// user's `discard`; CX2-3), sampler anisotropy, pipeline robustness where users'
-    /// pipelines take it (no robustness for the device as a whole; CX15-1), and one queue.
+    /// pipelines take it (no robustness for the device as a whole; CX15-1), host image copies
+    /// if available, and one queue.
     pub(crate) fn new(instance: &Instance, c: &Candidate) -> Result<Self, OpenError> {
         let priorities = [1.0f32];
         let queues = [vk::DeviceQueueCreateInfo::default()
@@ -445,8 +478,13 @@ impl LogicalDevice {
         if c.user_images.is_some() {
             extensions.push(ext::pipeline_robustness::NAME.as_ptr());
         }
+        if c.host_image_copy {
+            extensions.push(ext::host_image_copy::NAME.as_ptr());
+        }
         let mut pipeline_robustness =
             vk::PhysicalDevicePipelineRobustnessFeaturesEXT::default().pipeline_robustness(true);
+        let mut host_image_copy =
+            vk::PhysicalDeviceHostImageCopyFeaturesEXT::default().host_image_copy(true);
         let mut vulkan12 = vk::PhysicalDeviceVulkan12Features::default().timeline_semaphore(true);
         let mut vulkan13 = vk::PhysicalDeviceVulkan13Features::default()
             .synchronization2(true)
@@ -462,6 +500,9 @@ impl LogicalDevice {
             .push_next(&mut vulkan13);
         if c.user_images.is_some() {
             info = info.push_next(&mut pipeline_robustness);
+        }
+        if c.host_image_copy {
+            info = info.push_next(&mut host_image_copy);
         }
         // SAFETY: the physical device meets the requirements checked in `select`; the create
         // info lives on this frame.

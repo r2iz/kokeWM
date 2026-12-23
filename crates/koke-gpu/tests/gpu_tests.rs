@@ -2945,6 +2945,7 @@ fn max_texture_size_fits_every_upload_format() {
         ImageFormat::Rgba8Unorm,
         ImageFormat::A2r10g10b10Unorm,
         ImageFormat::A2b10g10r10Unorm,
+        ImageFormat::R8Unorm,
     ];
     for format in formats {
         for size in [(width, 1), (1, height)] {

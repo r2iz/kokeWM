@@ -7,8 +7,8 @@
 //!
 //! `unsafe` is denied at the crate root and allowed only on the declarations of the
 //! modules that call Vulkan or the kernel (ADR-014). The pure modules (`format`, `mip`,
-//! `barrier`, `submit_plan`, `spirv_iface`, `error`, `timing`, `staging_pool`, `upload_layout`,
-//! `testing`) never use it.
+//! `barrier`, `submit_plan`, `spirv_iface`, `error`, `timing`, `ranges`, `staging_pool`,
+//! `upload_layout`, `testing`) never use it.
 #![deny(unsafe_code)]
 #![deny(
     unsafe_op_in_unsafe_fn,
@@ -38,6 +38,7 @@ mod barrier;
 mod error;
 mod format;
 mod mip;
+mod ranges;
 pub mod spirv_bounds;
 mod spirv_iface;
 mod staging_pool;

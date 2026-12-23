@@ -324,7 +324,7 @@ fn the_census_counts_the_masks_apart_and_a_large_one_goes_up_across_loops() {
     let h = holder(1, 3, 240);
     let mut w = want(&"kokeWM ".repeat(24), 240);
     w.room = 2400.0;
-    let spec = ShadowSpec::new(32.0, 4.0);
+    let spec = ShadowSpec::new(64.0, 4.0);
     assert!(rig.cache.shadow(h, &w, 0, spec, &generation).is_none());
     rig.pump();
     let mut loops = 0;
@@ -346,17 +346,18 @@ fn the_census_counts_the_masks_apart_and_a_large_one_goes_up_across_loops() {
         .cache
         .shadow(h, &w, 0, spec, &generation)
         .expect("drawn");
-    let bytes = |d: &TextDraw<_>| u64::from(d.size.0 * d.size.1 * 4);
+    assert!(mask.bands.len() > 1, "the mask itself goes up in bands");
+    let pixels = |d: &TextDraw<_>| u64::from(d.size.0 * d.size.1);
     let census = rig.census.snapshot();
     assert_eq!(
         census.count(UI_TEXT_SHADOW_TEXTURES),
         mask.bands.len() as u64
     );
-    assert_eq!(census.bytes(UI_TEXT_SHADOW_TEXTURES), bytes(&mask));
+    assert_eq!(census.bytes(UI_TEXT_SHADOW_TEXTURES), pixels(&mask));
     assert_eq!(census.count(UI_TEXT_TEXTURES), text.bands.len() as u64);
-    assert_eq!(census.bytes(UI_TEXT_TEXTURES), bytes(&text));
-    assert_eq!(census.bytes(UI_TEXT_SHADOW_RASTER_BYTES), bytes(&mask));
-    assert_eq!(census.bytes(UI_TEXT_RASTER_BYTES), bytes(&text));
+    assert_eq!(census.bytes(UI_TEXT_TEXTURES), pixels(&text) * 4);
+    assert_eq!(census.bytes(UI_TEXT_SHADOW_RASTER_BYTES), pixels(&mask));
+    assert_eq!(census.bytes(UI_TEXT_RASTER_BYTES), pixels(&text) * 4);
 }
 
 /// ADR-021, m8-plan 3.1: after a device rebuild a mask goes up again from its CPU copy (no
@@ -536,7 +537,7 @@ fn a_mask_is_counted_while_a_frame_still_holds_its_texture() {
             census.bytes(UI_TEXT_SHADOW_TEXTURES),
         )
     };
-    let bytes = |d: &TextDraw<_>| u64::from(d.size.0 * d.size.1 * 4);
+    let bytes = |d: &TextDraw<_>| u64::from(d.size.0 * d.size.1);
     assert_eq!(
         counted(&rig),
         (mask.bands.len() as u64, bytes(&mask)),

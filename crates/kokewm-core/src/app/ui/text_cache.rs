@@ -100,6 +100,20 @@ pub(crate) trait UiTextureStore {
         counted: Tracked,
     ) -> Result<Self::Texture, Self::Error>;
 
+    /// As [`upload`](Self::upload), a mask of one byte a pixel, `coverage`: its texture draws
+    /// as white premultiplied by it. A store without such textures takes the pixels that the
+    /// mask stands for.
+    fn upload_mask(
+        &mut self,
+        width: u32,
+        height: u32,
+        coverage: &[u8],
+        counted: Tracked,
+    ) -> Result<Self::Texture, Self::Error> {
+        let pixels: Vec<u8> = coverage.iter().flat_map(|&a| [a; 4]).collect();
+        self.upload(width, height, &pixels, counted)
+    }
+
     /// Whether `texture` is of this generation (it draws), not of an earlier one.
     fn holds(&self, texture: &Self::Texture) -> bool;
 }
@@ -684,7 +698,7 @@ impl<T: Clone> TextCache<T> {
                 break;
             }
             let (width, height) = pixels.size_px();
-            let row = width as usize * 4;
+            let row = pixels.row_bytes();
             let rows = (self.limits.band_bytes / row).max(1) as u32;
             let rows = rows.min(height - entry.next_row);
             let start = entry.next_row as usize * row;
@@ -696,7 +710,11 @@ impl<T: Clone> TextCache<T> {
             let counted = self
                 .census
                 .track_bytes(textures_of(&key), band.len() as u64);
-            match store.upload(width, rows, band, counted) {
+            let uploaded = match key.spec.paint {
+                RasterPaint::Color(_) => store.upload(width, rows, band, counted),
+                RasterPaint::Shadow(_) => store.upload_mask(width, rows, band, counted),
+            };
+            match uploaded {
                 Ok(texture) => {
                     self.failing = false;
                     entry.bands.push(Band {
@@ -1177,6 +1195,16 @@ impl UiTextureStore for crate::vk_smithay::VkRenderer {
         counted: Tracked,
     ) -> Result<Self::Texture, Self::Error> {
         self.upload_ui_texture(width, height, pixels, counted)
+    }
+
+    fn upload_mask(
+        &mut self,
+        width: u32,
+        height: u32,
+        coverage: &[u8],
+        counted: Tracked,
+    ) -> Result<Self::Texture, Self::Error> {
+        self.upload_ui_mask(width, height, coverage, counted)
     }
 
     fn holds(&self, texture: &Self::Texture) -> bool {

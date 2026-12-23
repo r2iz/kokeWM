@@ -615,7 +615,9 @@ impl Renderer {
         stride: u32,
         bytes: &[u8],
     ) -> Result<Texture, RenderError> {
-        self.upload_texture(f, size, stride, bytes, MemoryCategory::ShmTexture)
+        let category = MemoryCategory::ShmTexture;
+        let desc = upload_desc(f.image_format(), f.is_opaque(), size, category);
+        self.upload_texture(&desc, f, size, stride, bytes)
     }
 
     /// Creates a texture from the compositor's own pixels (a cursor or an overlay; census
@@ -627,7 +629,24 @@ impl Renderer {
         stride: u32,
         bytes: &[u8],
     ) -> Result<Texture, RenderError> {
-        self.upload_texture(f, size, stride, bytes, MemoryCategory::CompositorTexture)
+        let category = MemoryCategory::CompositorTexture;
+        let desc = upload_desc(f.image_format(), f.is_opaque(), size, category);
+        self.compositor_image(&desc, f, size, stride, bytes)
+    }
+
+    /// Creates a texture from a coverage of the compositor's own (a text shadow's mask), one
+    /// byte a pixel, `stride` bytes a row: draws sample each as white premultiplied by it.
+    /// Otherwise like [`Renderer::compositor_texture`], of a quarter of its memory.
+    pub fn compositor_mask(
+        &mut self,
+        size: Size<i32, Buffer>,
+        stride: u32,
+        coverage: &[u8],
+    ) -> Result<Texture, RenderError> {
+        let category = MemoryCategory::CompositorTexture;
+        let desc = upload_desc(ImageFormat::R8Unorm, false, size, category);
+        // The format of the pixels that draws sample.
+        self.compositor_image(&desc, ShmFormat::Abgr8888, size, stride, coverage)
     }
 
     /// Creates a texture of a client (census category ShmTexture) whose pixels `fill` copies
@@ -640,8 +659,11 @@ impl Renderer {
         size: Size<i32, Buffer>,
         fill: impl FnOnce(&mut UploadStaging) -> Result<(), E>,
     ) -> Result<Texture, E> {
+        let category = MemoryCategory::ShmTexture;
+        let desc = upload_desc(f.image_format(), f.is_opaque(), size, category);
         let image = self
-            .upload_image(f, size, MemoryCategory::ShmTexture)
+            .gpu
+            .create_image(&desc)
             .map_err(|e| E::from(e.into()))?;
         let texture = Texture::uploaded(image, f, size);
         self.uploads.stage_filled(
@@ -653,17 +675,34 @@ impl Renderer {
         Ok(texture)
     }
 
-    /// A sampled texture of `category` whose pixels are staged for the next submission.
-    fn upload_texture(
+    /// A texture of the compositor's own `bytes`, sampled as pixels of `f`: the host fills
+    /// the image if that suits the device, or else an upload does.
+    fn compositor_image(
         &mut self,
+        desc: &ImageDesc,
         f: ShmFormat,
         size: Size<i32, Buffer>,
         stride: u32,
         bytes: &[u8],
-        category: MemoryCategory,
     ) -> Result<Texture, RenderError> {
-        let image = self.upload_image(f, size, category)?;
+        let Some(image) = self.gpu.image_from_pixels(desc, bytes, stride) else {
+            return self.upload_texture(desc, f, size, stride, bytes);
+        };
         let texture = Texture::uploaded(image, f, size);
+        texture.mark_filled();
+        Ok(texture)
+    }
+
+    /// A texture, sampled as pixels of `f`, whose pixels are staged for the next submission.
+    fn upload_texture(
+        &mut self,
+        desc: &ImageDesc,
+        f: ShmFormat,
+        size: Size<i32, Buffer>,
+        stride: u32,
+        bytes: &[u8],
+    ) -> Result<Texture, RenderError> {
+        let texture = Texture::uploaded(self.gpu.create_image(desc)?, f, size);
         self.uploads.stage(
             &self.gpu,
             upload_dst(&texture)?,
@@ -672,29 +711,6 @@ impl Renderer {
             bytes,
         )?;
         Ok(texture)
-    }
-
-    /// An image for a texture of `f` and `size` that uploads fill.
-    fn upload_image(
-        &self,
-        f: ShmFormat,
-        size: Size<i32, Buffer>,
-        category: MemoryCategory,
-    ) -> Result<Image, GpuError> {
-        self.gpu.create_image(&ImageDesc {
-            width: size.w().unsigned_abs(),
-            height: size.h().unsigned_abs(),
-            format: f.image_format(),
-            usage: ImageUsage {
-                sampled: true,
-                render_target: false,
-                upload_dst: true,
-                copy_src: false,
-            },
-            opaque: f.is_opaque(),
-            category,
-            mip_levels: 1,
-        })
     }
 
     /// Updates the `damage` rectangles of `t` from pixels, like [`Renderer::texture_from_pixels`].
@@ -980,6 +996,30 @@ fn import_size<S>(d: &DmabufDesc<'_>) -> Result<Size<i32, S>, ImportError> {
     let w = i32::try_from(d.width).map_err(|_| ImportError::TooLarge)?;
     let h = i32::try_from(d.height).map_err(|_| ImportError::TooLarge)?;
     Size::new(w, h).map_err(|_| ImportError::TooLarge)
+}
+
+/// The image of a sampled texture of `size` that uploads write; its alpha is ignored if
+/// `opaque`.
+fn upload_desc(
+    format: ImageFormat,
+    opaque: bool,
+    size: Size<i32, Buffer>,
+    category: MemoryCategory,
+) -> ImageDesc {
+    ImageDesc {
+        width: size.w().unsigned_abs(),
+        height: size.h().unsigned_abs(),
+        format,
+        usage: ImageUsage {
+            sampled: true,
+            render_target: false,
+            upload_dst: true,
+            copy_src: false,
+        },
+        opaque,
+        category,
+        mip_levels: 1,
+    }
 }
 
 /// The image that uploads into `t` write, with the mark that `t` holds its contents once

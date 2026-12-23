@@ -65,7 +65,7 @@ GPU 時刻のクエリは送信スロットごとに 64 個を確保する。計
 
 内部画像とバッファは `gpu-allocator` で確保する。`VkMemoryDedicatedRequirements` で専用割り当てを要求または推奨された場合は専用にする。外部 DMA-BUF は fd を複製し、専用メモリとしてインポートする。
 
-ステージング領域やオフスクリーン画像は以前の使用が完了してから再利用する。`MemoryCategory` ごとに使用量を集計し、`VK_EXT_memory_budget` があれば `memory_report` にヒープ予算も含める。メモリの集計方針は [ADR-005](0005-resource-census.md) を参照。
+ステージング領域、読み戻し領域、オフスクリーン画像は以前の使用が完了してから再利用する。小さなホストバッファは一つの `VkBuffer` を `nonCoherentAtomSize` の倍数で切り分けて共有し、範囲の排他は `ranges.rs` が管理する。読み戻しは `HOST_CACHED` のメモリを優先し、非コヒーレントなら読む前に無効化する。`MemoryCategory` ごとに使用量を集計し、`VK_EXT_memory_budget` があれば `memory_report` にヒープ予算も含める。メモリの集計方針は [ADR-005](0005-resource-census.md) を参照。
 
 ### 9. 検証結果はデバイス破棄後まで確認する
 

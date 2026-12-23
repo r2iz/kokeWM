@@ -64,4 +64,5 @@ GPU 画像も同様に、アプリケーションがハンドルを破棄した�
 - `Renderer::OFFSCREEN_BUDGET` の初期値は 1 GiB。`GpuDevice::image_bytes` で取得した実際の必要量を使い、使用中、返却待ち、空きのすべてを含める。古い空き画像を解放しても足りなければ `OverBudget` を返す。
 - `Image::count_as` で `gpu.image.layer` や `gpu.image.snapshot` から `gpu.image.pool_returning`、`gpu.image.pool_idle` へ集計先を切り替える。保守処理が回収した件数は `Renderer::take_offscreen_returned` で取得する。J-12048 に対応する。
 - 保守間隔は 1 秒。1 周期使わなかったレイヤーの参照を外し、空き画像は 2 秒間使わなければ解放する。再構築時には世代ごとにプールを破棄する。
-- [ステージングバッファ](../../crates/koke-gpu/src/staging_pool.rs) は別枠。`gpu.buffer.staging_idle` は最大 4 本、合計 128 MiB まで。未使用のまま 600 回の GPU 送信が完了すると解放する。
+- [ステージングバッファと読み戻しバッファ](../../crates/koke-gpu/src/memory/host.rs) は別枠。小さいもの (アップロードは 4 MiB、読み戻しは 2 MiB まで) は、最初の使用時に作る常時マップ済みの共有領域 (それぞれ 16 MiB と 8 MiB) から切り出す。センサスには切り出した分だけを数え、共有領域の残りは `memory_report` のアロケーター合計にだけ現れる。
+- アップロード用と、専用に確保した大きな読み戻し用は、使用後も [空きとして残す](../../crates/koke-gpu/src/staging_pool.rs)。`gpu.buffer.staging_idle` は両方を合わせて最大 4 本、合計 128 MiB まで。共有領域の分から先に手放し、未使用のまま 600 回の GPU 送信が完了すると解放する。

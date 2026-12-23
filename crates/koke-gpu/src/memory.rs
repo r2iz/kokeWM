@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Memory categories, census keys and the memory report (ADR-005), device memory blocks
-//! from gpu-allocator, and host-visible buffers for staging and readback.
-
-use std::rc::Rc;
+//! from gpu-allocator, and host-visible buffers for staging and readback ([`host`]).
 
 use ash::vk;
 use gpu_allocator::MemoryLocation;
 use gpu_allocator::vulkan::{Allocation, AllocationCreateDesc, AllocationScheme};
 use koke_resource::census::{CensusKey, Tracked};
 
-use crate::device::{DeviceShared, Garbage};
+use crate::device::DeviceShared;
 use crate::error::GpuError;
-use crate::submit_plan::ResourceState;
+
+mod host;
+
+pub(crate) use host::{HostAccess, HostBuffer, HostMemory, HostSlabs, Placement};
 
 /// What a piece of GPU memory holds.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
@@ -29,7 +30,8 @@ pub enum MemoryCategory {
     SceneBuffer,
     /// Upload staging buffers.
     Staging,
-    /// Upload staging buffers kept idle for later uploads to reuse.
+    /// Staging buffers, and readback buffers with an allocation of their own, kept idle for
+    /// reuse.
     IdleStaging,
     /// Readback buffers.
     Readback,
@@ -122,8 +124,9 @@ pub mod census_keys {
     pub const IMAGE_POOL_IDLE: CensusKey = CensusKey::new("gpu.image.pool_idle");
     /// Upload staging buffers (count and bytes).
     pub const BUFFER_STAGING: CensusKey = CensusKey::new("gpu.buffer.staging");
-    /// Upload staging buffers kept idle for reuse (count and bytes; m3-plan Z4): a device
-    /// keeps a few after their uploads completed, and lets them go when they stay unused.
+    /// Host buffers kept idle for reuse (count and bytes; m3-plan Z4): staging buffers, and
+    /// the readback buffers too large to be cheap to make again. A device keeps a few after
+    /// their last use completed, and lets them go when they stay unused.
     pub const BUFFER_STAGING_IDLE: CensusKey = CensusKey::new("gpu.buffer.staging_idle");
     /// Readback buffers (count and bytes).
     pub const BUFFER_READBACK: CensusKey = CensusKey::new("gpu.buffer.readback");
@@ -223,17 +226,31 @@ fn heaps(shared: &DeviceShared) -> Vec<HeapBudget> {
         .collect()
 }
 
-/// The object that a [`Block`] is bound to.
-#[derive(Copy, Clone, Debug)]
-pub(crate) enum MemoryUser {
-    /// An optimally tiled image; `dedicated` when the driver requires or prefers a
-    /// dedicated allocation (VUID-vkBindImageMemory-image-01445).
-    Image { image: vk::Image, dedicated: bool },
-    /// A host buffer, always dedicated so that host flushes can cover the whole memory.
-    Buffer(vk::Buffer),
+/// Memory of `desc` for `category`.
+fn allocate(
+    shared: &DeviceShared,
+    desc: &AllocationCreateDesc<'_>,
+    category: MemoryCategory,
+) -> Result<Allocation, GpuError> {
+    let allocated = shared.allocator.borrow_mut().allocate(desc);
+    allocated.map_err(|e| match e {
+        gpu_allocator::AllocationError::OutOfMemory => GpuError::OutOfMemory { category },
+        _ => GpuError::Vulkan {
+            op: "gpu-allocator allocate",
+            code: vk::Result::ERROR_UNKNOWN.as_raw(),
+        },
+    })
 }
 
-/// Device memory from gpu-allocator, counted in the census by category until freed.
+/// Returns `allocation` to gpu-allocator. Only once no submission uses it any more.
+fn free(shared: &DeviceShared, allocation: Allocation) {
+    if let Err(e) = shared.allocator.borrow_mut().free(allocation) {
+        tracing::error!("gpu-allocator could not free a block: {e}");
+    }
+}
+
+/// Device memory of an image from gpu-allocator, counted in the census by category until
+/// freed.
 #[derive(Debug)]
 pub(crate) struct Block {
     allocation: Allocation,
@@ -241,41 +258,28 @@ pub(crate) struct Block {
 }
 
 impl Block {
-    /// Allocates memory for `user` at `location` and counts it in `category`.
+    /// Allocates device-local memory for the optimally tiled `image` and counts it in
+    /// `category`; `dedicated` when the driver requires or prefers a dedicated allocation
+    /// (VUID-vkBindImageMemory-image-01445).
     pub(crate) fn allocate(
         shared: &DeviceShared,
         requirements: vk::MemoryRequirements,
-        location: MemoryLocation,
-        user: MemoryUser,
+        image: vk::Image,
+        dedicated: bool,
         category: MemoryCategory,
     ) -> Result<Self, GpuError> {
-        let (allocation_scheme, linear) = match user {
-            MemoryUser::Image {
-                image,
-                dedicated: true,
-            } => (AllocationScheme::DedicatedImage(image), false),
-            MemoryUser::Image {
-                dedicated: false, ..
-            } => (AllocationScheme::GpuAllocatorManaged, false),
-            MemoryUser::Buffer(buffer) => (AllocationScheme::DedicatedBuffer(buffer), true),
+        let desc = AllocationCreateDesc {
+            name: "koke-gpu",
+            requirements,
+            location: MemoryLocation::GpuOnly,
+            linear: false,
+            allocation_scheme: if dedicated {
+                AllocationScheme::DedicatedImage(image)
+            } else {
+                AllocationScheme::GpuAllocatorManaged
+            },
         };
-        let allocation = shared
-            .allocator
-            .borrow_mut()
-            .allocate(&AllocationCreateDesc {
-                name: "koke-gpu",
-                requirements,
-                location,
-                linear,
-                allocation_scheme,
-            })
-            .map_err(|e| match e {
-                gpu_allocator::AllocationError::OutOfMemory => GpuError::OutOfMemory { category },
-                _ => GpuError::Vulkan {
-                    op: "gpu-allocator allocate",
-                    code: vk::Result::ERROR_UNKNOWN.as_raw(),
-                },
-            })?;
+        let allocation = allocate(shared, &desc, category)?;
         let counted = shared
             .census
             .track_bytes(category.census_key(), allocation.size());
@@ -303,248 +307,7 @@ impl Block {
 
     /// Returns the memory to gpu-allocator. Only once no submission uses it any more.
     pub(crate) fn free(self, shared: &DeviceShared) {
-        if let Err(e) = shared.allocator.borrow_mut().free(self.allocation) {
-            tracing::error!("gpu-allocator could not free a block: {e}");
-        }
-    }
-}
-
-/// What a host buffer is for.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum HostAccess {
-    /// Written by the host, read by copies (CpuToGpu).
-    Staging,
-    /// Written by copies, read by the host (GpuToCpu, host-cached if possible).
-    Readback,
-    /// Written by the host for one copy, and freed after it rather than kept for reuse: the
-    /// fills of YCbCr dmabufs (`Submission::fill_planes`), whose sizes are not the uploads',
-    /// so that the idle staging buffers stay what the uploads left (CpuToGpu).
-    OneShot,
-}
-
-/// A dedicated host-visible buffer. Its destruction is deferred until the last submission
-/// that used it has completed; a staging buffer goes to its device's idle staging buffers
-/// instead, for a later upload to reuse once that submission has completed.
-#[derive(Clone, Debug)]
-pub(crate) struct HostBuffer(Rc<HostBufferInner>);
-
-#[derive(Debug)]
-struct HostBufferInner {
-    shared: Rc<DeviceShared>,
-    buffer: vk::Buffer,
-    block: Option<Block>,
-    /// The bytes in use.
-    len: usize,
-    /// The bytes the buffer holds.
-    capacity: usize,
-    access: HostAccess,
-    state: Rc<ResourceState>,
-}
-
-/// An idle staging buffer and its memory, which its device keeps for reuse.
-#[derive(Debug)]
-pub(crate) struct IdleBuffer {
-    buffer: vk::Buffer,
-    block: Block,
-}
-
-impl IdleBuffer {
-    /// The Vulkan handles, to destroy once the buffer's last use has completed.
-    pub(crate) fn into_garbage(self) -> Garbage {
-        Garbage::Buffer {
-            buffer: self.buffer,
-            block: self.block,
-        }
-    }
-}
-
-impl HostBuffer {
-    /// A staging buffer of `len` bytes: an idle one of the device that suits `len`
-    /// ([`DeviceShared::take_idle_staging`]), or a new one.
-    pub(crate) fn staging(shared: &Rc<DeviceShared>, len: usize) -> Result<Self, GpuError> {
-        let Some((idle, capacity)) = shared.take_idle_staging(len) else {
-            return Self::new(shared, len, HostAccess::Staging);
-        };
-        let IdleBuffer { buffer, mut block } = idle;
-        block.count_as(MemoryCategory::Staging);
-        Ok(Self(Rc::new(HostBufferInner {
-            shared: Rc::clone(shared),
-            buffer,
-            block: Some(block),
-            len,
-            capacity,
-            access: HostAccess::Staging,
-            state: Rc::default(),
-        })))
-    }
-
-    /// A new buffer of `len` bytes for `access`.
-    pub(crate) fn new(
-        shared: &Rc<DeviceShared>,
-        len: usize,
-        access: HostAccess,
-    ) -> Result<Self, GpuError> {
-        let (usage, location, category) = match access {
-            HostAccess::Staging | HostAccess::OneShot => (
-                vk::BufferUsageFlags::TRANSFER_SRC,
-                MemoryLocation::CpuToGpu,
-                MemoryCategory::Staging,
-            ),
-            HostAccess::Readback => (
-                vk::BufferUsageFlags::TRANSFER_DST,
-                MemoryLocation::GpuToCpu,
-                MemoryCategory::Readback,
-            ),
-        };
-        let device = &shared.device;
-        // SAFETY: plain creation on a live device; the create info lives on this frame.
-        let buffer = unsafe {
-            device.create_buffer(
-                &vk::BufferCreateInfo::default()
-                    .size(len.max(1) as u64)
-                    .usage(usage),
-                None,
-            )
-        }
-        .map_err(|e| shared.allocation_error("vkCreateBuffer", e, category))?;
-        // SAFETY: the buffer was just created on this device.
-        let requirements = unsafe { device.get_buffer_memory_requirements(buffer) };
-        let user = MemoryUser::Buffer(buffer);
-        let block = match Block::allocate(shared, requirements, location, user, category) {
-            Ok(block) => block,
-            Err(e) => {
-                // SAFETY: the buffer was never used.
-                unsafe { device.destroy_buffer(buffer, None) };
-                return Err(e);
-            }
-        };
-        // SAFETY: the memory is new, meets the buffer's requirements and is bound once.
-        if let Err(e) = unsafe { device.bind_buffer_memory(buffer, block.memory(), block.offset()) }
-        {
-            block.free(shared);
-            // SAFETY: the buffer was never used.
-            unsafe { device.destroy_buffer(buffer, None) };
-            return Err(shared.allocation_error("vkBindBufferMemory", e, category));
-        }
-        Ok(Self(Rc::new(HostBufferInner {
-            shared: Rc::clone(shared),
-            buffer,
-            block: Some(block),
-            len,
-            capacity: len,
-            access,
-            state: Rc::default(),
-        })))
-    }
-
-    pub(crate) fn handle(&self) -> vk::Buffer {
-        self.0.buffer
-    }
-
-    pub(crate) fn state(&self) -> &Rc<ResourceState> {
-        &self.0.state
-    }
-
-    /// The mapped bytes for the host to write. Only before the buffer is submitted.
-    pub(crate) fn write(&mut self) -> &mut [u8] {
-        let inner =
-            Rc::get_mut(&mut self.0).expect("a staging buffer is written before it is shared");
-        let len = inner.len;
-        let block = inner.block.as_mut().expect("a live block");
-        let mapped = block
-            .allocation
-            .mapped_slice_mut()
-            .expect("host-visible memory is mapped");
-        &mut mapped[..len]
-    }
-
-    /// The bytes written by the device once the last submission that used the buffer has
-    /// completed; `None` before, or if it was never submitted.
-    pub(crate) fn read_completed(&self) -> Option<&[u8]> {
-        let point = self.0.state.last_use();
-        let completed = self.0.shared.completed().ok()?;
-        if point == koke_resource::retire::GpuPoint::ZERO || completed < point {
-            return None;
-        }
-        self.read().ok()
-    }
-
-    /// Makes host writes visible to the device (a flush for non-coherent memory).
-    pub(crate) fn flush(&self) -> Result<(), GpuError> {
-        self.sync_host(true)
-    }
-
-    /// The bytes written by the device, after invalidating non-coherent memory. Only after
-    /// the submission that wrote them has completed.
-    fn read(&self) -> Result<&[u8], GpuError> {
-        self.sync_host(false)?;
-        let block = self.0.block.as_ref().expect("a live block");
-        let mapped = block
-            .allocation
-            .mapped_slice()
-            .expect("host-visible memory is mapped");
-        Ok(&mapped[..self.0.len])
-    }
-
-    fn sync_host(&self, flush: bool) -> Result<(), GpuError> {
-        let block = self.0.block.as_ref().expect("a live block");
-        if block
-            .allocation
-            .memory_properties()
-            .contains(vk::MemoryPropertyFlags::HOST_COHERENT)
-        {
-            return Ok(());
-        }
-        // A dedicated allocation starts at offset 0, so WHOLE_SIZE covers it and meets the
-        // nonCoherentAtomSize alignment.
-        let range = [vk::MappedMemoryRange::default()
-            .memory(block.memory())
-            .offset(0)
-            .size(vk::WHOLE_SIZE)];
-        let shared = &self.0.shared;
-        let device = &shared.device;
-        let result = if flush {
-            // SAFETY: the memory is mapped and dedicated to this buffer.
-            unsafe { device.flush_mapped_memory_ranges(&range) }
-        } else {
-            // SAFETY: as above.
-            unsafe { device.invalidate_mapped_memory_ranges(&range) }
-        };
-        result.map_err(|e| {
-            let op = if flush {
-                "vkFlushMappedMemoryRanges"
-            } else {
-                "vkInvalidateMappedMemoryRanges"
-            };
-            shared.error(op, e)
-        })
-    }
-}
-
-impl Drop for HostBufferInner {
-    fn drop(&mut self) {
-        self.shared.assert_owner_thread();
-        let Some(mut block) = self.block.take() else {
-            return;
-        };
-        let last_use = self.state.last_use();
-        if self.access == HostAccess::Staging && !self.shared.is_lost() {
-            block.count_as(MemoryCategory::IdleStaging);
-            let idle = IdleBuffer {
-                buffer: self.buffer,
-                block,
-            };
-            self.shared
-                .give_back_idle_staging(idle, self.capacity, last_use);
-            return;
-        }
-        self.shared.defer(
-            last_use,
-            Garbage::Buffer {
-                buffer: self.buffer,
-                block,
-            },
-        );
+        free(shared, self.allocation);
     }
 }
 
