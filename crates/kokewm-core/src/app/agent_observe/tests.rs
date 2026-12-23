@@ -8,6 +8,7 @@ use koke_render::OffscreenUse;
 use smithay::utils::{Physical, Rectangle};
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
+use super::handover::FD_HANDS_MOST;
 use super::*;
 use crate::app::clock::pinned::Pin;
 use crate::app::overview::{End, Mode};
@@ -161,6 +162,25 @@ impl Rig {
         self.answer(viewer)
     }
 
+    /// The whole image of `id`, piece by piece.
+    fn pieces(&mut self, viewer: Viewer, id: &str) -> Vec<u8> {
+        let mut png = Vec::new();
+        let mut at = Some(0);
+        while let Some(offset) = at {
+            let chunk = self.state().agent_image_read(viewer, id, offset).unwrap();
+            assert!(chunk.data.len() <= CHUNK);
+            png.extend(chunk.data);
+            at = chunk.next;
+        }
+        png
+    }
+
+    /// Why no fd of the image of `id` is given.
+    fn no_fd(&mut self, viewer: Viewer, id: &str) -> ObserveError {
+        let handed = self.state().agent_image_fd(viewer, id);
+        handed.expect_err("no fd")
+    }
+
     fn point(
         &mut self,
         viewer: Viewer,
@@ -209,21 +229,21 @@ fn a_windows_image_is_uncut_and_its_pixels_map_onto_the_window() {
     };
     assert_eq!((window.rect.left(), window.rect.width()), (0.0, 64.0));
 
-    let mut png = Vec::new();
-    let mut at = Some(0);
-    while let Some(offset) = at {
-        let chunk = rig
-            .state()
-            .agent_image_read(viewer, &seen.id, offset)
-            .unwrap();
-        assert!(chunk.data.len() <= CHUNK);
-        png.extend(chunk.data);
-        at = chunk.next;
-    }
+    let png = rig.pieces(viewer, &seen.id);
     assert_eq!(png.len(), seen.bytes);
     let decoder = png::Decoder::new(std::io::Cursor::new(png));
     let info = decoder.read_info().unwrap().info().size();
     assert_eq!(info, (96, 72));
+    let end = rig
+        .state()
+        .agent_image_read(viewer, &seen.id, seen.bytes as u64);
+    assert_eq!(
+        end,
+        Ok(ImageChunk {
+            data: Vec::new(),
+            next: None
+        })
+    );
     let past = seen.bytes as u64 + 1;
     assert_eq!(
         rig.state().agent_image_read(viewer, &seen.id, past),
@@ -537,6 +557,7 @@ fn a_lock_ends_every_view() {
         rig.state().agent_image_read(viewer, &seen.id, 0),
         Err(ObserveError::Locked)
     );
+    assert_eq!(rig.no_fd(viewer, &seen.id), ObserveError::Locked);
     assert_eq!(rig.state().agent_observe(viewer), Err(ObserveError::Locked));
     rig.state().follow_agent_observations();
     assert!(rig.state().agent_observe.views.is_empty());
@@ -566,6 +587,65 @@ fn images_and_observations_do_not_pile_up() {
     rig.state().follow_agent_observations();
     assert!(rig.state().agent_observe.views[&1].image.is_none());
     assert_eq!(rig.point(viewer, last, (1.0, 1.0)), Ok((1.0, 1.0)));
+}
+
+/// The whole file, whose end `pread` tells.
+fn contents(fd: &OwnedFd, bytes: usize) -> Vec<u8> {
+    let mut all = vec![0; bytes + 1];
+    let read = pread(fd, &mut all, 0).unwrap();
+    all.truncate(read);
+    all
+}
+
+#[test]
+fn a_file_of_an_image_has_the_bytes_the_pieces_have_and_outlives_the_view() {
+    let mut rig = Rig::new(ONE);
+    let (_client, _, id) = rig.window((100.0, 100.0));
+    let viewer = rig.view(1, Scope::Window(id));
+    let other = rig.view(2, Scope::Window(id));
+    let seen = rig.observe(viewer).unwrap();
+    assert_eq!(rig.no_fd(viewer, "o-0"), ObserveError::StaleObservation);
+    assert_eq!(rig.no_fd(other, &seen.id), ObserveError::StaleObservation);
+    let (fd, bytes) = rig.state().agent_image_fd(viewer, &seen.id).unwrap();
+    assert_eq!(bytes, seen.bytes);
+    let png = contents(&fd, bytes);
+    assert_eq!(png.len(), bytes);
+    // Whoever has a copy moves the offset of them all.
+    rustix::fs::seek(&fd, rustix::fs::SeekFrom::End(0)).unwrap();
+    assert_eq!(rig.pieces(viewer, &seen.id), png);
+
+    let newer = rig.observe(viewer).unwrap();
+    assert_eq!(rig.no_fd(viewer, &seen.id), ObserveError::StaleObservation);
+    assert!(rig.state().agent_image_fd(viewer, &newer.id).is_ok());
+    rig.state().agent_view_end(1);
+    assert_eq!(rig.no_fd(viewer, &newer.id), ObserveError::InactiveGrant);
+    assert_eq!(contents(&fd, bytes), png);
+}
+
+#[test]
+fn past_the_files_a_grant_gets_in_a_while_its_image_is_still_read_in_pieces() {
+    let mut rig = Rig::new(ONE);
+    let (_client, _, id) = rig.window((100.0, 100.0));
+    let start = rig.state().clock.now();
+    let pin = Pin::at(start);
+    let viewer = rig.view(1, Scope::Window(id));
+    let other = rig.view(2, Scope::Window(id));
+    let seen = rig.observe(viewer).unwrap();
+    for _ in 0..FD_HANDS_MOST {
+        assert!(rig.state().agent_image_fd(viewer, &seen.id).is_ok());
+    }
+    assert_eq!(rig.no_fd(viewer, &seen.id), ObserveError::Limit);
+    assert_eq!(rig.pieces(viewer, &seen.id).len(), seen.bytes);
+    // Neither another image of this grant nor this image's limit on another grant.
+    let again = rig.observe(viewer).unwrap();
+    assert_eq!(rig.no_fd(viewer, &again.id), ObserveError::Limit);
+    let theirs = rig.observe(other).unwrap();
+    assert!(rig.state().agent_image_fd(other, &theirs.id).is_ok());
+
+    pin.set(start.checked_add(IMAGE_LIFE).unwrap());
+    assert_eq!(rig.no_fd(viewer, &again.id), ObserveError::StaleObservation);
+    let later = rig.observe(viewer).unwrap();
+    assert!(rig.state().agent_image_fd(viewer, &later.id).is_ok());
 }
 
 #[test]

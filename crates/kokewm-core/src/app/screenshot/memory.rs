@@ -8,12 +8,17 @@
 //! each draw, so that who asked can note what the picture shows.
 
 use std::fmt;
+use std::fs::File;
+use std::io::{self, Write as _};
+use std::os::fd::OwnedFd;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::task::Poll;
 
 use koke_dbus::mutter::{ShotError, ShotKind, ShotName};
 use koke_geom::{GlobalLogical, Rect, Scale120};
+use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
+use rustix::io::Errno;
 use smithay::utils::{Physical, Rectangle};
 
 use super::ShotTo;
@@ -26,9 +31,20 @@ use crate::input::OutputId;
 /// The most bytes of one encoded picture.
 pub(crate) const MAX_PNG: usize = 16 * 1024 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// What makes a memory file unchangeable, whoever holds a copy of its fd.
+const SEALS: SealFlags = SealFlags::SHRINK
+    .union(SealFlags::GROW)
+    .union(SealFlags::WRITE)
+    .union(SealFlags::SEAL);
+
+/// A PNG in a memory file that nothing can change anymore, so that another process may be
+/// handed a copy of the fd.
+#[derive(Debug)]
 pub(crate) struct PngPicture {
-    pub(crate) png: Vec<u8>,
+    /// Copies share its offset: it is only ever read with `pread`.
+    pub(crate) fd: OwnedFd,
+    /// The file's length.
+    pub(crate) bytes: usize,
     pub(crate) width: u32,
     pub(crate) height: u32,
 }
@@ -134,15 +150,33 @@ pub(crate) struct DesktopPicture {
 
 /// `picture` as a PNG in memory, within [`MAX_PNG`].
 pub(super) fn encoded(picture: &Picture) -> Outcome {
-    match save::encode_within(picture, MAX_PNG) {
-        Ok(Some(png)) => Ok(PngPicture {
-            png,
-            width: picture.width,
-            height: picture.height,
-        }),
-        Ok(None) => Err(PictureFailure::TooLarge),
-        Err(e) => Err(PictureFailure::Failed(e.to_string())),
-    }
+    let png = save::encode_within(picture, MAX_PNG)
+        .map_err(|e| PictureFailure::Failed(e.to_string()))?
+        .ok_or(PictureFailure::TooLarge)?;
+    let fd = sealed(&png).map_err(|e| PictureFailure::Failed(format!("no memory file: {e}")))?;
+    Ok(PngPicture {
+        fd,
+        bytes: png.len(),
+        width: picture.width,
+        height: picture.height,
+    })
+}
+
+/// A new memory file of `bytes`, under [`SEALS`].
+fn sealed(bytes: &[u8]) -> io::Result<OwnedFd> {
+    let create = |flags| {
+        let flags = flags | MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING;
+        memfd_create("kokewm-picture", flags)
+    };
+    let fd = match create(MemfdFlags::NOEXEC_SEAL) {
+        // Linux before 6.3 does not know the flag.
+        Err(Errno::INVAL) => create(MemfdFlags::empty()),
+        created => created,
+    }?;
+    let mut file = File::from(fd);
+    file.write_all(bytes)?;
+    fcntl_add_seals(&file, SEALS)?;
+    Ok(file.into())
 }
 
 impl State {
@@ -191,18 +225,47 @@ mod tests {
         }
     }
 
+    /// The whole file: a byte more than it should have is asked for.
+    fn contents(png: &PngPicture) -> Vec<u8> {
+        let mut bytes = vec![0; png.bytes + 1];
+        let read = rustix::io::pread(&png.fd, &mut bytes, 0).unwrap();
+        bytes.truncate(read);
+        bytes
+    }
+
     #[test]
     fn the_first_outcome_is_told_once() {
         let (reply, receipt) = picture_channel();
-        assert_eq!(receipt.poll(), Poll::Pending);
+        assert!(receipt.poll().is_pending());
         reply.settle(encoded(&picture()));
         reply.fail("too late");
         let Poll::Ready(Ok(png)) = receipt.poll() else {
             panic!("the picture");
         };
         assert_eq!((png.width, png.height), (2, 1));
-        assert!(png.png.starts_with(b"\x89PNG"));
-        assert_eq!(receipt.poll(), Poll::Pending, "taken");
+        assert!(contents(&png).starts_with(b"\x89PNG"));
+        assert!(receipt.poll().is_pending(), "taken");
+    }
+
+    #[test]
+    fn a_picture_is_a_file_that_nobody_can_change() {
+        let png = encoded(&picture()).unwrap();
+        let written = save::encode_within(&picture(), MAX_PNG).unwrap().unwrap();
+        assert_eq!(png.bytes, written.len());
+        assert_eq!(contents(&png), written);
+
+        let seals = rustix::fs::fcntl_get_seals(&png.fd).unwrap();
+        assert!(seals.contains(SEALS), "{seals:?}");
+        let copy = png.fd.try_clone().unwrap();
+        let refused = Err(Errno::PERM);
+        assert_eq!(rustix::io::pwrite(&copy, b"x", 0), refused);
+        assert_eq!(rustix::fs::ftruncate(&copy, 1), refused.map(drop));
+        let longer = png.bytes as u64 + 1;
+        assert_eq!(rustix::fs::ftruncate(&copy, longer), refused.map(drop));
+        let more = SealFlags::FUTURE_WRITE;
+        assert_eq!(rustix::fs::fcntl_add_seals(&copy, more), refused.map(drop));
+        let flags = rustix::io::fcntl_getfd(&png.fd).unwrap();
+        assert!(flags.contains(rustix::io::FdFlags::CLOEXEC));
     }
 
     #[test]

@@ -2,13 +2,14 @@
 //! Each agent's authority lives only as long as its dedicated socket connection.
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::io::{ErrorKind, Read, Write};
+use std::io::{ErrorKind, IoSlice, Read, Write};
+use std::mem::MaybeUninit;
 use std::net::Shutdown;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::rc::Rc;
@@ -20,6 +21,8 @@ use calloop::timer::{TimeoutAction, Timer};
 use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use koke_ipc::LineCodec;
 use rustix::event::{PollFd, PollFlags, Timespec};
+use rustix::io::retry_on_intr;
+use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 use serde_json::Value;
 
 use super::deferred::AppData;
@@ -32,10 +35,24 @@ pub(super) const REPLY_LIMIT: usize = 64 * 1024;
 const COMMANDS_PER_WAKE: usize = 16;
 const TICK: Duration = Duration::from_millis(200);
 
+/// What a command is answered with: a line, and the file descriptor that goes with it, if any.
+#[derive(Debug)]
+pub(super) struct AgentReply {
+    pub(super) body: Value,
+    /// The client gets a copy with the first byte of the line. `body` has to tell of it.
+    pub(super) fd: Option<OwnedFd>,
+}
+
+impl From<Value> for AgentReply {
+    fn from(body: Value) -> Self {
+        Self { body, fd: None }
+    }
+}
+
 pub(super) trait Endpoint {
     fn connect(&mut self, pid: u32) -> Option<u64>;
     /// The reply, or `None` if it comes later through [`Self::replies`].
-    fn command(&mut self, peer: u64, request: Value) -> Option<Value>;
+    fn command(&mut self, peer: u64, request: Value) -> Option<AgentReply>;
     fn disconnect(&mut self, peer: u64);
     /// Whether notices still need ticking even if the last peer has gone.
     fn tick(&mut self) -> bool;
@@ -49,7 +66,7 @@ impl<D: AppData> Endpoint for D {
         self.state_mut().agent_connect(pid)
     }
 
-    fn command(&mut self, peer: u64, request: Value) -> Option<Value> {
+    fn command(&mut self, peer: u64, request: Value) -> Option<AgentReply> {
         self.state_mut().agent_command(peer, request)
     }
 
@@ -248,16 +265,34 @@ fn ensure_wake<D: Endpoint + 'static>(
 fn send_later(sources: &HashMap<u64, Connected>, replies: Vec<(u64, Value)>) {
     for (peer, reply) in replies {
         if let Some(Connected { stream, .. }) = sources.get(&peer)
-            && send(&stream.0, &reply).is_none()
+            && send(&stream.0, &reply.into()).is_none()
         {
             let _ = stream.0.shutdown(Shutdown::Both);
         }
     }
 }
 
-fn send(mut stream: &UnixStream, reply: &Value) -> Option<()> {
-    let line = LineCodec::new(REPLY_LIMIT - 1).encode(reply).ok()?;
-    stream.write_all(&line).ok()
+fn send(mut stream: &UnixStream, reply: &AgentReply) -> Option<()> {
+    let line = LineCodec::new(REPLY_LIMIT - 1).encode(&reply.body).ok()?;
+    let sent = match &reply.fd {
+        None => 0,
+        Some(fd) => send_with(stream, &line, fd.as_fd())?,
+    };
+    stream.write_all(&line[sent..]).ok()
+}
+
+/// Sends `fd` with the start of `line`: how much of that went, which is some.
+fn send_with(stream: &UnixStream, line: &[u8], fd: BorrowedFd<'_>) -> Option<usize> {
+    let fds = [fd];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut ancillary = SendAncillaryBuffer::new(&mut space);
+    if !ancillary.push(SendAncillaryMessage::ScmRights(&fds)) {
+        return None;
+    }
+    let line = [IoSlice::new(line)];
+    retry_on_intr(|| sendmsg(stream, &line, &mut ancillary, SendFlags::NOSIGNAL))
+        .ok()
+        .filter(|&sent| sent > 0)
 }
 
 fn admit<D: Endpoint + 'static>(
@@ -321,7 +356,7 @@ fn admit<D: Endpoint + 'static>(
 fn exchange(
     mut stream: &UnixStream,
     lines: &mut LineCodec,
-    mut command: impl FnMut(Value) -> Option<Value>,
+    mut command: impl FnMut(Value) -> Option<AgentReply>,
 ) -> Option<PostAction> {
     let mut remaining = COMMANDS_PER_WAKE;
     let mut budget = REQUEST_LIMIT;

@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The C# SDK and kokectl, as built, against the State behind its real agent socket. Each asks
 //! for a grant, clicks, turns the wheel and returns it; and each gives itself a name, falls back
-//! to the user's seat and reads why the user ended its grant. A fixture stands for the outputs,
-//! so nothing here needs a GPU, a desktop or this process's environment.
+//! to the user's seat and reads why the user ended its grant. kokectl looks at its window too.
+//! A fixture stands for the outputs and fakes what is drawn, so nothing here needs a GPU, a
+//! desktop or this process's environment.
 //!
 //! Ignored because both clients are built outside of this crate: `scripts/check-cs.sh` runs
 //! them. By hand, from the repository's root: `cargo build -p kokectl`, then this crate's tests
@@ -93,6 +94,8 @@ fn serve(
     while !late && (child.try_wait().unwrap().is_none() || !f.state().agent.peers.is_empty()) {
         events.dispatch(Some(PUMP), &mut f).unwrap();
         present_and_allow(&mut f, &mut frame);
+        v2::draw_windows(&mut f);
+        f.state_mut().refresh_published();
         f.roundtrip(&mut app).unwrap();
         let new = app.take_seat_events();
         user(f.state_mut(), &new);
@@ -120,9 +123,12 @@ fn clicks(seen: &[SeatEvent]) -> Vec<(u32, bool)> {
 
 const CLICK: [(u32, bool); 2] = [(BTN_LEFT, true), (BTN_LEFT, false)];
 
-/// `client` clicks once and turns the wheel by two notches.
-fn clicks_and_scrolls_once(client: impl FnOnce(&Path, &str) -> Command) {
-    let seen = serve(client, |_, _| ());
+/// `client` clicks once and turns the wheel by two notches, while `watch` looks on.
+fn clicks_and_scrolls_once(
+    client: impl FnOnce(&Path, &str) -> Command,
+    mut watch: impl FnMut(&State),
+) {
+    let seen = serve(client, |s, _| watch(s));
     assert_eq!(clicks(&seen), CLICK);
     let notch = SeatEvent::AxisDiscrete(Axis::VerticalScroll, 1);
     assert_eq!(seen.iter().filter(|e| **e == notch).count(), 2, "{seen:?}");
@@ -195,7 +201,7 @@ await using (var input = await agent.RequestInputAsync(AgentTarget.Window(args[0
 return (await agent.GetStatusAsync()).Grants.Count == 0 ? 0 : 4;
 "#;
     let _alone = SDK.lock().unwrap_or_else(PoisonError::into_inner);
-    clicks_and_scrolls_once(|dir, window| sdk_program(PROGRAM, dir, window));
+    clicks_and_scrolls_once(|dir, window| sdk_program(PROGRAM, dir, window), |_| ());
 }
 
 #[test]
@@ -239,15 +245,23 @@ catch (AgentException e)
 fn kokectl_uses_a_window_through_a_handle_once_allowed() {
     const SCRIPT: &str = r#"
 set -eu
-h=$("$1" agent open --window "$2" --input)
+h=$("$1" agent open --window "$2" --screen --input)
 "$1" agent wait "$h" --for active
 "$1" agent status "$h" | grep -q active
+"$1" agent observe "$h" --json -o window.png >seen
+grep -q "\"bytes\":$(wc -c <window.png)[,}]" seen
+head -c 4 window.png | grep -q PNG
 "$1" agent click "$h" 5 5
 "$1" agent scroll "$h" 6 6 0 2 --notches
 "$1" agent close "$h"
 ! "$1" agent status "$h"
 "#;
-    clicks_and_scrolls_once(|_, window| kokectl_script(SCRIPT, window));
+    let mut files = 0;
+    clicks_and_scrolls_once(
+        |_, window| kokectl_script(SCRIPT, window),
+        |s| files = files.max(s.agent_observe.files_handed()),
+    );
+    assert_eq!(files, 1, "the image came as a file");
 }
 
 #[test]

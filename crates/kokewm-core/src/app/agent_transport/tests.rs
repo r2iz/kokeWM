@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-use std::io::{Read, Write};
+use std::io::{IoSliceMut, Read, Write};
+use std::mem::MaybeUninit;
 use std::net::Shutdown;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use calloop::EventLoop;
 use calloop::ping::Ping;
+use rustix::fs::{MemfdFlags, fstat, memfd_create};
+use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags, recvmsg};
 use serde_json::{Value, json};
 
-use super::{AgentServer, Endpoint, MAX_PEERS, REPLY_LIMIT, REQUEST_LIMIT};
+use super::{AgentReply, AgentServer, Endpoint, MAX_PEERS, REPLY_LIMIT, REQUEST_LIMIT, send};
 
 #[derive(Default)]
 struct Session {
@@ -21,6 +25,8 @@ struct Session {
     wake: Option<Ping>,
     later: Vec<(u64, Value)>,
     refuse: bool,
+    /// What a command `file` is answered with.
+    file: Option<OwnedFd>,
 }
 
 impl Endpoint for Session {
@@ -32,10 +38,12 @@ impl Endpoint for Session {
         Some(self.pids.len() as u64)
     }
 
-    fn command(&mut self, peer: u64, request: Value) -> Option<Value> {
+    fn command(&mut self, peer: u64, request: Value) -> Option<AgentReply> {
         let later = request["op"] == "later";
+        let fd = self.file.take_if(|_| request["op"] == "file");
         self.commands.push((peer, request));
-        (!later).then(|| json!({"peer":peer}))
+        let body = json!({"peer":peer});
+        (!later).then_some(AgentReply { body, fd })
     }
 
     fn disconnect(&mut self, peer: u64) {
@@ -190,6 +198,99 @@ fn line(stream: &mut UnixStream) -> Value {
         line.push(byte[0]);
     }
     serde_json::from_slice(&line).unwrap()
+}
+
+/// The next bytes of `stream`, at most `most`, and the fds that came with them.
+pub(in crate::app) fn receive(stream: &UnixStream, most: usize) -> (Vec<u8>, Vec<OwnedFd>) {
+    let mut bytes = vec![0; most];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
+    let mut ancillary = RecvAncillaryBuffer::new(&mut space);
+    let received = recvmsg(
+        stream,
+        &mut [IoSliceMut::new(&mut bytes)],
+        &mut ancillary,
+        RecvFlags::CMSG_CLOEXEC,
+    )
+    .unwrap();
+    assert!(!received.flags.contains(ReturnFlags::CTRUNC));
+    bytes.truncate(received.bytes);
+    let mut fds = Vec::new();
+    for message in ancillary.drain() {
+        match message {
+            RecvAncillaryMessage::ScmRights(more) => fds.extend(more),
+            _ => panic!("not a file"),
+        }
+    }
+    (bytes, fds)
+}
+
+fn same_file(a: impl AsFd, b: impl AsFd) -> bool {
+    let of = |fd| fstat(fd).map(|stat| (stat.st_dev, stat.st_ino)).unwrap();
+    of(a.as_fd()) == of(b.as_fd())
+}
+
+#[test]
+fn a_file_goes_with_the_first_byte_of_its_own_reply_alone() {
+    let mut h = Harness::start();
+    let mut client = h.connect();
+    h.dispatch();
+    let file = memfd_create("kokewm-reply-test", MemfdFlags::CLOEXEC).unwrap();
+    h.session.file = Some(file.try_clone().unwrap());
+    client.write_all(b"{}\n{\"op\":\"file\"}\n{}\n").unwrap();
+    h.dispatch();
+    let reply = b"{\"peer\":1}\n";
+    assert_eq!(receive(&client, reply.len()).0, reply);
+    let (first, fds) = receive(&client, 1);
+    assert_eq!(first, b"{");
+    let [received] = &fds[..] else {
+        panic!("one file, not {fds:?}");
+    };
+    assert!(same_file(received, &file));
+    let mut rest = Vec::new();
+    while rest.len() < 2 * reply.len() - 1 {
+        let (more, fds) = receive(&client, 64);
+        assert!(fds.is_empty() && !more.is_empty());
+        rest.extend(more);
+    }
+    assert_eq!(rest, [&reply[1..], reply].concat());
+    assert!(h.session.disconnected.is_empty());
+}
+
+/// The client reads while the rest of the line is written.
+#[test]
+fn a_reply_longer_than_the_socket_takes_at_once_keeps_its_file_and_its_end() {
+    let (client, server) = UnixStream::pair().unwrap();
+    rustix::net::sockopt::set_socket_send_buffer_size(&server, 4096).unwrap();
+    let file = memfd_create("kokewm-reply-test", MemfdFlags::CLOEXEC).unwrap();
+    let reply = AgentReply {
+        body: json!("x".repeat(REPLY_LIMIT - 3)),
+        fd: Some(file.try_clone().unwrap()),
+    };
+    let sending = std::thread::spawn(move || send(&server, &reply));
+    let (mut line, mut fds) = receive(&client, REPLY_LIMIT);
+    while !line.ends_with(b"\n") {
+        let (more, extra) = receive(&client, REPLY_LIMIT);
+        assert!(!more.is_empty());
+        line.extend(more);
+        fds.extend(extra);
+    }
+    assert_eq!(sending.join().unwrap(), Some(()));
+    assert_eq!(line.len(), REPLY_LIMIT);
+    assert!(fds.len() == 1 && same_file(&fds[0], &file));
+}
+
+#[test]
+fn a_client_that_went_or_does_not_read_costs_a_reply_with_a_file_its_connection() {
+    let file = memfd_create("kokewm-reply-test", MemfdFlags::CLOEXEC).unwrap();
+    let reply = AgentReply {
+        body: json!({"fd":true}),
+        fd: Some(file),
+    };
+    let (client, server) = UnixStream::pair().unwrap();
+    server.set_nonblocking(true).unwrap();
+    assert!((0..100_000).any(|_| send(&server, &reply).is_none()));
+    drop(client);
+    assert_eq!(send(&server, &reply), None);
 }
 
 #[test]

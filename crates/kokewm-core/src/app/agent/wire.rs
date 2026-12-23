@@ -5,6 +5,7 @@ use super::AgentName;
 use super::refusal::Refusal;
 use super::{Access, AccessKind, Action, Grant, LEASE_TTL, REQUEST_TTL, Scope, SeatMode, State};
 use super::{Authority, Bid, Ending, Scroll, ScrollUnit, views::Subject};
+use crate::app::agent_transport::AgentReply;
 use koke_time::Clock;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -90,6 +91,10 @@ enum CommandV2 {
         epoch: Option<u64>,
         observation: String,
         offset: u64,
+    },
+    ImageFd {
+        epoch: Option<u64>,
+        observation: String,
     },
     Wait {
         #[serde(rename = "for")]
@@ -178,25 +183,33 @@ pub(super) fn reply(id: impl Into<Value>, outcome: Result<Value, Refusal>) -> Va
 
 impl State {
     /// Answers a command, or returns `None` if its reply follows later.
-    pub(crate) fn agent_command(&mut self, peer: u64, mut value: Value) -> Option<Value> {
+    pub(in crate::app) fn agent_command(
+        &mut self,
+        peer: u64,
+        mut value: Value,
+    ) -> Option<AgentReply> {
         self.agent_tick();
         let v2 = self.agent.peers.get(&peer).is_some_and(|p| p.v2);
         if !v2 && value["op"] != "hello" {
-            return Some(match self.agent_route(peer, value) {
+            let reply = match self.agent_route(peer, value) {
                 Ok(reply) => reply,
                 Err(refusal) => json!({"ok":false,"error":refusal.error}),
-            });
+            };
+            return Some(reply.into());
         }
         let id = (value.as_object_mut())
             .and_then(|fields| fields.remove("id"))
             .and_then(|id| u32::try_from(id.as_u64()?).ok());
         let Some(id) = id else {
-            return Some(reply(Value::Null, Err("missing request id".into())));
+            return Some(reply(Value::Null, Err("missing request id".into())).into());
         };
         match self.agent_route_v2(peer, id, value) {
             Ok(None) => None,
-            Ok(Some(fields)) => Some(reply(id, Ok(fields))),
-            Err(refusal) => Some(reply(id, Err(refusal))),
+            Ok(Some(AgentReply { body, fd })) => Some(AgentReply {
+                body: reply(id, Ok(body)),
+                fd,
+            }),
+            Err(refusal) => Some(reply(id, Err(refusal)).into()),
         }
     }
 
@@ -473,7 +486,7 @@ impl State {
         peer: u64,
         request: u32,
         value: Value,
-    ) -> Result<Option<Value>, Refusal> {
+    ) -> Result<Option<AgentReply>, Refusal> {
         self.agent_admits(peer)?;
         let cmd = serde_json::from_value::<CommandV2>(value).map_err(|_| "invalid command")?;
         match cmd {
@@ -491,15 +504,17 @@ impl State {
                 } else {
                     "host"
                 };
-                return Ok(Some(json!({"version":VERSION,"peer":peer,
+                let fields = json!({"version":VERSION,"peer":peer,
                     "environment":environment,
                     "max_request":crate::app::agent_transport::REQUEST_LIMIT,
                     "max_reply":crate::app::agent_transport::REPLY_LIMIT,
                     "capabilities":["observe","wait","compound_input","seat_fallback",
-                                    "end_reasons","scroll_notches","agent_names"]})));
+                                    "end_reasons","scroll_notches","agent_names",
+                                    "image_fd"]});
+                return Ok(Some(fields.into()));
             }
-            CommandV2::Status {} => return Ok(Some(self.agent_status_v2(peer))),
-            CommandV2::List {} => return Ok(Some(self.agent_list(peer))),
+            CommandV2::Status {} => return Ok(Some(self.agent_status_v2(peer).into())),
+            CommandV2::List {} => return Ok(Some(self.agent_list(peer).into())),
             CommandV2::Offer {
                 peer: recipient,
                 window,
@@ -531,7 +546,7 @@ impl State {
                 let grant = self.agent_request(peer, scope, access, seat)?;
                 let mut fields = self.agent_status_v2(peer);
                 fields["grant"] = grant.into();
-                return Ok(Some(fields));
+                return Ok(Some(fields.into()));
             }
             CommandV2::Release { epoch, grant } => {
                 let id = match (epoch, grant) {
@@ -545,7 +560,10 @@ impl State {
                 }
                 self.agent_sync(rev);
             }
-            CommandV2::Observe { epoch } => return self.agent_look(peer, request, epoch),
+            CommandV2::Observe { epoch } => {
+                let fields = self.agent_look(peer, request, epoch)?;
+                return Ok(fields.map(AgentReply::from));
+            }
             CommandV2::ImageRead {
                 epoch,
                 observation,
@@ -553,6 +571,11 @@ impl State {
             } => {
                 return self
                     .agent_read_image(peer, epoch, &observation, offset)
+                    .map(|fields| Some(fields.into()));
+            }
+            CommandV2::ImageFd { epoch, observation } => {
+                return self
+                    .agent_image_fd_reply(peer, epoch, &observation)
                     .map(Some);
             }
             CommandV2::Wait {
@@ -563,7 +586,8 @@ impl State {
                 timeout_ms,
             } => {
                 let until = self.agent_wait_until(peer, subject, epoch, since, quiet_ms)?;
-                return self.agent_wait(peer, request, until, timeout_ms);
+                let fields = self.agent_wait(peer, request, until, timeout_ms)?;
+                return Ok(fields.map(AgentReply::from));
             }
             CommandV2::Move {
                 epoch,
@@ -636,6 +660,6 @@ impl State {
             } => self.agent_act(peer, epoch, Action::Key { code, pressed })?,
             CommandV2::Text { epoch, text } => self.agent_act(peer, epoch, Action::Text(text))?,
         }
-        Ok(Some(json!({})))
+        Ok(Some(json!({}).into()))
     }
 }
