@@ -30,7 +30,7 @@
 //!   shader starts no helper and no worker.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use koke_gpu::{Blend, ImageFormat};
@@ -101,22 +101,30 @@ impl GenerationTable for koke_render::UserPipelines {
 #[derive(Default)]
 pub(crate) struct MadeInbox {
     made: Mutex<Vec<(UserPipelineKey, Made)>>,
+    has_items: AtomicBool,
     wake: Mutex<Option<Wake>>,
     losses: AtomicU64,
 }
 
 impl MadeInbox {
+    fn has_items(&self) -> bool {
+        self.has_items.load(Ordering::Acquire)
+    }
+
     fn take(&self) -> Vec<(UserPipelineKey, Made)> {
-        std::mem::take(&mut *self.made.lock().unwrap_or_else(PoisonError::into_inner))
+        let mut guard = self.made.lock().unwrap_or_else(PoisonError::into_inner);
+        self.has_items.store(false, Ordering::Relaxed);
+        std::mem::take(&mut *guard)
     }
 }
 
 impl MadeSink for Arc<MadeInbox> {
     fn deliver(&self, key: UserPipelineKey, made: Made) {
-        self.made
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((key, made));
+        {
+            let mut guard = self.made.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.push((key, made));
+            self.has_items.store(true, Ordering::Release);
+        }
         let wake = self
             .wake
             .lock()
@@ -357,6 +365,24 @@ impl ShaderPipelines {
         self.wanted.get(&of_draw(key))
     }
 
+    /// Whether no work is pending for `generation` and `maker`, assuming wanted needs did
+    /// not change.
+    pub(crate) fn is_settled(
+        &self,
+        table: &koke_render::UserPipelines,
+        generation: u64,
+        maker: MakerFor,
+    ) -> bool {
+        self.generation == Some(generation)
+            && self.maker.as_ref().is_none_or(|(made, _)| *made == maker)
+            && self.unwanted.is_empty()
+            && self.making.is_empty()
+            && self.blobs.is_empty()
+            && !self.inbox.has_items()
+            && !table.has_pending()
+            && self.wanted.len() == self.requested.len()
+    }
+
     /// The wanted pipelines.
     pub(crate) fn wanted_keys(&self) -> impl Iterator<Item = (&UserPipelineKey, &Wanted)> {
         self.wanted.iter()
@@ -476,6 +502,7 @@ impl ShaderPipelines {
             .clone();
         self.inbox = Arc::new(MadeInbox {
             made: Mutex::default(),
+            has_items: AtomicBool::new(false),
             wake: Mutex::new(wake),
             losses: AtomicU64::new(0),
         });

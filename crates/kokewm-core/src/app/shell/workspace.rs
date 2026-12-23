@@ -170,6 +170,9 @@ impl Model {
     /// The changes from `before` to `after`, in the protocol's order (see the module
     /// documentation); none if they are the same.
     pub(crate) fn diff(before: &Self, after: &Self) -> Vec<Change> {
+        if before == after {
+            return Vec::new();
+        }
         let mut changes = Vec::new();
         let group_in = |model: &Self, id| model.workspace(id).and_then(|w| w.group);
         for w in &before.workspaces {

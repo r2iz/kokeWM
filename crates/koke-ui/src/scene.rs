@@ -87,6 +87,12 @@ impl Look {
 /// What the app's animations make of a node's look in this frame (m6-plan U5: springs,
 /// tracks, bindings and FLIP boxes, evaluated at the frame's target presentation time).
 pub trait Animator {
+    /// Whether this animator may modify `node`'s look. Returning `false` skips constructing
+    /// a temporary [`Look`] (and its clones) for `node`.
+    fn affects(&self, _node: NodeId) -> bool {
+        true
+    }
+
     /// What to draw `node` with instead of `target`; `None`: `target`.
     fn look(&self, node: NodeId, target: &Look) -> Option<Look>;
 }
@@ -96,6 +102,10 @@ pub trait Animator {
 pub struct AtRest;
 
 impl Animator for AtRest {
+    fn affects(&self, _: NodeId) -> bool {
+        false
+    }
+
     fn look(&self, _: NodeId, _: &Look) -> Option<Look> {
         None
     }
@@ -256,36 +266,65 @@ impl UiScene {
                 continue;
             };
             let style = &selected.style;
-            let target = Look::of(style, laid.frame);
-            let look = match animator.look(node.id, &target) {
-                Some(look) => bounded(look, &target),
-                None => target,
+            let custom = if animator.affects(node.id) {
+                let target = Look::of(style, laid.frame);
+                animator
+                    .look(node.id, &target)
+                    .map(|look| bounded(look, &target))
+            } else {
+                None
             };
+            let f = custom.as_ref().map_or(laid.frame, |look| look.frame);
+            let corner_radius = custom
+                .as_ref()
+                .map_or(style.corner_radius, |look| look.corner_radius);
             if client_area {
                 let radii = client_radii(
-                    look.frame,
-                    f64::from(look.corner_radius),
+                    f,
+                    f64::from(corner_radius),
                     composed.iter().flatten().filter_map(|a| a.rounding),
                 );
-                client_clip = (look.frame, radii);
+                client_clip = (f, radii);
                 composed.push(None);
                 continue;
             }
-            if look.scale.x == 0.0 || look.scale.y == 0.0 {
+            let scale = custom.as_ref().map_or(style.scale, |look| look.scale);
+            if scale.x == 0.0 || scale.y == 0.0 {
                 composed.push(None);
                 continue;
             }
-            let f = look.frame;
+            let offset = custom.as_ref().map_or(style.offset, |look| look.offset);
+            let rotation = custom.as_ref().map_or(style.rotation, |look| look.rotation);
+            let opacity = custom.as_ref().map_or(style.opacity, |look| look.opacity);
+            let tint = custom.as_ref().map_or(Color::WHITE, |look| look.tint);
+            let border_width = custom
+                .as_ref()
+                .map_or(style.border_width, |look| look.border_width);
+            let border_color = custom
+                .as_ref()
+                .map_or(style.border_color, |look| look.border_color);
+            let color = custom.as_ref().map_or(style.color, |look| look.color);
+            let backdrop = custom.as_ref().map_or(style.backdrop, |look| look.backdrop);
+            let fill = custom
+                .as_ref()
+                .map_or(style.fill.as_ref(), |look| look.fill.as_ref());
+            let shadows = custom
+                .as_ref()
+                .map_or(style.shadows.as_slice(), |look| look.shadows.as_slice());
+            let text_shadows = custom
+                .as_ref()
+                .map_or(style.text_shadows.as_slice(), |look| {
+                    look.text_shadows.as_slice()
+                });
             let pivot: UiPoint = Point::new(
                 f.left() + f.width() * f64::from(style.origin.x),
                 f.top() + f.height() * f64::from(style.origin.y),
             );
-            let own = Affine2::translation(f64::from(look.offset.x), f64::from(look.offset.y))
-                .then(
-                    &Affine2::scaling(f64::from(look.scale.x), f64::from(look.scale.y))
-                        .then(&Affine2::rotation(f64::from(look.rotation).to_radians()))
-                        .about(pivot),
-                );
+            let own = Affine2::translation(f64::from(offset.x), f64::from(offset.y)).then(
+                &Affine2::scaling(f64::from(scale.x), f64::from(scale.y))
+                    .then(&Affine2::rotation(f64::from(rotation).to_radians()))
+                    .about(pivot),
+            );
             let transform = match parent {
                 Some(p) => own.then(&Affine2::from_rows(p.transform)),
                 None => own,
@@ -293,42 +332,42 @@ impl UiScene {
             .rows();
             let here = Composed {
                 transform,
-                opacity: parent.map_or(1.0, |p| p.opacity) * look.opacity,
-                tint: multiply(parent.map_or(Color::WHITE, |p| p.tint), look.tint),
-                rounding: transformed_rounding(f, f64::from(look.corner_radius), transform),
+                opacity: parent.map_or(1.0, |p| p.opacity) * opacity,
+                tint: multiply(parent.map_or(Color::WHITE, |p| p.tint), tint),
+                rounding: transformed_rounding(f, f64::from(corner_radius), transform),
             };
             let item = |part, paint, blend| Item {
                 node: node.id,
                 part,
                 paint,
                 frame: f,
-                corner_radius: look.corner_radius,
+                corner_radius,
                 transform: here.transform,
                 opacity: here.opacity,
                 tint: here.tint,
                 blend,
             };
-            for (i, shadow) in look.shadows.iter().take(MAX_SHADOWS).enumerate() {
+            for (i, shadow) in shadows.iter().take(MAX_SHADOWS).enumerate() {
                 if !shadow.color.is_transparent() {
                     let blend = shadow.blend.unwrap_or_default();
                     let part = Part::Shadow(u8::try_from(i).expect("at most MAX_SHADOWS"));
                     items.push(item(part, Paint::Shadow(*shadow), blend));
                 }
             }
-            if let Some(backdrop) = look.backdrop {
+            if let Some(backdrop) = backdrop {
                 items.push(item(
                     Part::Backdrop,
                     Paint::Backdrop(backdrop),
                     Blend::Normal,
                 ));
             }
-            if let Some(fill) = &look.fill {
+            if let Some(fill) = fill {
                 items.push(item(Part::Fill, Paint::Fill(fill.clone()), style.blend));
             }
-            if look.border_width > 0.0 && !look.border_color.is_transparent() {
+            if border_width > 0.0 && !border_color.is_transparent() {
                 let border = Paint::Border {
-                    width: look.border_width,
-                    color: look.border_color,
+                    width: border_width,
+                    color: border_color,
                 };
                 items.push(item(Part::Border, border, style.blend));
             }
@@ -341,12 +380,12 @@ impl UiScene {
                             family: style.font_family.clone(),
                             size: style.font_size,
                             weight: style.font_weight,
-                            color: look.color,
+                            color,
                             align: style.text_align,
                             overflow: style.overflow,
                             measured: laid.text.unwrap_or_default(),
                         };
-                        let shadows = look.text_shadows.iter().take(MAX_TEXT_SHADOWS);
+                        let shadows = text_shadows.iter().take(MAX_TEXT_SHADOWS);
                         for (i, shadow) in shadows.enumerate() {
                             if !shadow.color.is_transparent() {
                                 let part = Part::TextShadow(
@@ -364,10 +403,7 @@ impl UiScene {
                 }
                 Content::Image(key) => Some(Paint::Image(key.clone())),
                 Content::WindowAppIcon => Some(Paint::WindowAppIcon),
-                Content::Icon(icon) => Some(Paint::Icon {
-                    icon: *icon,
-                    color: look.color,
-                }),
+                Content::Icon(icon) => Some(Paint::Icon { icon: *icon, color }),
                 Content::Box | Content::ClientArea => None,
             };
             if let Some(paint) = content {

@@ -680,6 +680,19 @@ impl<G> Fx<G> {
     /// slides, and the closing ghosts. Each draws with the shader its effect named when it
     /// started, whatever is declared after it (m7-plan 4.9; CXR2-2): the app keeps those
     /// pipelines wanted until the runs are replaced or go.
+    /// Whether any declared run under way draws with a user's shader.
+    pub(crate) fn has_running_shaders(&self) -> bool {
+        let steps = (self.transitions.values())
+            .chain(self.placed.values())
+            .filter_map(|transition| transition.steps.back())
+            .filter_map(|step| match &step.motion {
+                Motion::Declared(run) => Some(&**run),
+                Motion::Animated { .. } | Motion::AtOnce => None,
+            });
+        let ghosts = self.ghosts.iter().filter_map(Ghost::declared_run);
+        steps.chain(ghosts).any(|run| run.effect().shader.is_some())
+    }
+
     pub(crate) fn running_shader_keys(&self) -> BTreeSet<(u32, [u8; 32])> {
         let steps = (self.transitions.values())
             .chain(self.placed.values())

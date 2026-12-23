@@ -282,6 +282,14 @@ impl crate::app::ui::paint::frames::UiMotions for MotionsAt<'_> {
             .map(|a| Box::new(a) as Box<dyn koke_ui::Animator + '_>)
     }
 
+    fn scene(
+        &self,
+        window: WindowId,
+        revision: &UiSceneRevision,
+    ) -> Option<std::sync::Arc<koke_ui::UiScene>> {
+        self.play.scene(window, revision, self.t)
+    }
+
     fn fading(&self, window: WindowId) -> Vec<(&UiSceneRevision, Box<dyn koke_ui::Animator + '_>)> {
         self.play
             .fading(window, self.t)
@@ -1483,9 +1491,11 @@ impl State {
         let window = record.window().clone();
         let size = self.frame_size(&window);
         let insets = self.shown_insets(&window);
-        if let Some(record) = self.windows.get_mut(id) {
+        self.windows.modify_payload(id, |record| {
+            let changed = record.shown_insets() != insets;
             record.set_shown_insets(insets);
-        }
+            (changed, ())
+        });
         if self.windows.resize(id, size) == Ok(true) {
             self.show_on_outputs(id);
             self.tell_policy(crate::app::policy::bridge::Change::Resized(id));

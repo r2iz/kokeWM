@@ -175,6 +175,8 @@ pub struct Windows<P> {
     arrivals: Arrivals,
     /// Bumped on every mutation to windows, stack, focus, groups, or payloads.
     generation: u64,
+    /// Bumped only when group declarations, shown groups, or output slots change.
+    groups_generation: u64,
     #[cfg(test)]
     hidden_by_own_size: Option<HiddenByOwnSize>,
 }
@@ -191,6 +193,7 @@ impl<P> Default for Windows<P> {
             landing: None,
             arrivals: Arrivals::default(),
             generation: 0,
+            groups_generation: 0,
             #[cfg(test)]
             hidden_by_own_size: None,
         }
@@ -203,8 +206,17 @@ impl<P> Windows<P> {
         self.generation
     }
 
+    /// Monotonic generation bumped only when declared groups, shown groups, or outputs change.
+    pub(crate) fn groups_generation(&self) -> u64 {
+        self.groups_generation
+    }
+
     fn bump(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn bump_groups(&mut self) {
+        self.groups_generation = self.groups_generation.wrapping_add(1);
     }
 
     /// Adds a window, not mapped and not placed yet, and returns its new id.
@@ -277,6 +289,28 @@ impl<P> Windows<P> {
         let entry = self.registry.get_mut(id)?;
         self.generation = self.generation.wrapping_add(1);
         Some(&mut entry.payload)
+    }
+
+    /// Updates the payload of window `id`, bumping [`Self::generation`] only when `f` reports
+    /// that observable state changed.
+    pub(crate) fn modify_payload<R>(
+        &mut self,
+        id: WindowId,
+        f: impl FnOnce(&mut P) -> (bool, R),
+    ) -> Option<R> {
+        let entry = self.registry.get_mut(id)?;
+        let (changed, result) = f(&mut entry.payload);
+        if changed {
+            self.bump();
+        }
+        Some(result)
+    }
+
+    /// The client's `app_id` recorded for window `id`, if `id` is live.
+    pub(crate) fn app_id(&self, id: WindowId) -> Option<&str> {
+        self.registry
+            .get(id)
+            .map(|entry| entry.managed.facts.app_id.as_str())
     }
 
     /// Every window (mapped or not) and its payload, by id.
@@ -481,6 +515,9 @@ impl<P> Windows<P> {
     fn show_group(&mut self, output: OutputId, group: Option<GroupId>) {
         let switched = self.groups.shown_on(output) != group;
         self.groups.show(output, group);
+        if switched {
+            self.bump_groups();
+        }
         let groups = &self.groups;
         self.arrivals
             .end_switched(switched, |output| groups.shown_on(output));
@@ -491,6 +528,7 @@ impl<P> Windows<P> {
     pub(crate) fn declare_groups(&mut self, groups: Vec<GroupSpec>) {
         self.groups.declare(groups);
         self.settle_focus();
+        self.bump_groups();
         self.bump();
     }
 
@@ -498,6 +536,7 @@ impl<P> Windows<P> {
     pub(crate) fn set_outputs(&mut self, outputs: Vec<OutputSlot>) {
         self.groups.set_outputs(outputs);
         self.settle_focus();
+        self.bump_groups();
         self.bump();
     }
 

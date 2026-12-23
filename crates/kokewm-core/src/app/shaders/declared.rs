@@ -200,6 +200,9 @@ const COPY: u64 = u64::MAX;
 pub(crate) struct DeclaredShaders {
     states: ShaderStates,
     generation: u64,
+    /// How many times the table's declared, ready, refused, quarantined, or copied shaders
+    /// changed (for [`State::follow_shader_pipelines`]'s fast path).
+    change_gen: u64,
     connection: HashMap<ShaderKey, Held>,
     inbox: Arc<Inbox>,
     start: StartChecks,
@@ -250,6 +253,7 @@ impl DeclaredShaders {
         Self {
             states,
             generation,
+            change_gen: 0,
             connection: HashMap::new(),
             inbox: Arc::default(),
             start,
@@ -305,6 +309,15 @@ impl DeclaredShaders {
             fn forget_before(&self, _: u64) {}
         }
         Self::new(Box::new(|_| Box::new(Unanswered)))
+    }
+
+    /// Monotonic counter bumped whenever shader availability or declarations change.
+    pub(crate) fn change_generation(&self) -> u64 {
+        self.change_gen
+    }
+
+    fn bump_change(&mut self) {
+        self.change_gen = self.change_gen.wrapping_add(1);
     }
 
     /// Wakes the loop with `wake` once a result waits ([`Self::follow`]).
@@ -393,6 +406,7 @@ impl DeclaredShaders {
     fn hold(&mut self, key: ShaderKey, held: Held) {
         self.connection.insert(key, held);
         self.declared_since_reset.insert(key);
+        self.bump_change();
     }
 
     /// The host reset its declarations (`ResetDeclarations`; the final freeze's A2, J-7498):
@@ -402,6 +416,7 @@ impl DeclaredShaders {
     /// checked words, its remembered refusals and the quarantine stay: a key declared again is
     /// answered at once.
     pub(crate) fn forget_unnamed(&mut self, named: &HashSet<ShaderKey>) {
+        let before = self.connection.len();
         let since = std::mem::take(&mut self.declared_since_reset);
         let (states, held_back) = (&mut self.states, &mut self.held_back);
         self.connection.retain(|key, _| {
@@ -413,12 +428,16 @@ impl DeclaredShaders {
             }
             kept
         });
+        if self.connection.len() != before {
+            self.bump_change();
+        }
     }
 
     /// The host's connection ended (or another was welcomed): its keys are forgotten, the
     /// results of their checks dropped; the session's checked shaders and refusals stay.
     pub(crate) fn connection_ended(&mut self) {
         self.generation = self.states.connect();
+        self.bump_change();
         self.held_back.clear();
         self.declared_since_reset.clear();
         self.released_waiting.clear();
@@ -482,6 +501,7 @@ impl DeclaredShaders {
             self.copies_waiting.push_back(shader.clone());
         }
         self.reread_waiting_copies();
+        self.bump_change();
     }
 
     /// The copy keeps the shaders of `needed` alone (CXM1-1): those its tiers, the
@@ -489,11 +509,22 @@ impl DeclaredShaders {
     /// it, so without this every version a long hot reload built would stay held. A re-read
     /// under way of a key dropped here only reaches the session's bounded cache.
     pub(crate) fn retain_copies(&mut self, needed: &HashSet<ShaderKey>) {
+        let before = self.copies.len()
+            + self.copies_waiting.len()
+            + self.copies_retry.len()
+            + self.held_back_copies.len();
         self.copies.retain(|key, _| needed.contains(key));
         self.copies_waiting
             .retain(|copy| needed.contains(&copy.key));
         self.copies_retry.retain(|copy| needed.contains(&copy.key));
         self.held_back_copies.retain(|key, _| needed.contains(key));
+        let after = self.copies.len()
+            + self.copies_waiting.len()
+            + self.copies_retry.len()
+            + self.held_back_copies.len();
+        if after != before {
+            self.bump_change();
+        }
     }
 
     /// Hands the checker the copy's shaders waiting for room in its queue, while it takes
@@ -562,6 +593,7 @@ impl DeclaredShaders {
                 }
                 self.states.seed(result.ticket.key, checked);
                 self.readied = true;
+                self.bump_change();
             }
             Outcome::Rejected(rejected) => {
                 let copy = self.copies.remove(&result.ticket.key);
@@ -589,6 +621,7 @@ impl DeclaredShaders {
         let mut told = Vec::new();
         let results = self.inbox.take();
         if !results.is_empty() {
+            self.bump_change();
             self.check_waiting_released();
             self.reread_waiting_copies();
         }
@@ -658,11 +691,13 @@ impl DeclaredShaders {
             // A copy's shader no host declares, or one an effect under way started with
             // (`Self::ready`): its fallback from now on, none told.
             self.states.refuse_checked(key, &rejected);
+            self.bump_change();
             return None;
         }
         if !self.states.refuse_ready(key, rejected.clone()) {
             return None;
         }
+        self.bump_change();
         tracing::debug!(reason = ?rejected.reason, "a declared shader's pipeline is refused");
         let told = wire::rejected(policy_key(key), rejected.reason.into(), &rejected.log);
         if let Some(held) = self.connection.get_mut(&key) {
@@ -751,8 +786,12 @@ impl DeclaredShaders {
             }
         }
         let released: Vec<ShaderKey> = self.quarantined.difference(&keys).copied().collect();
+        let changed = keys != self.quarantined;
         // The copy follows: a quarantined shader leaves it, a released one comes back.
-        self.readied |= keys != self.quarantined;
+        self.readied |= changed;
+        if changed {
+            self.bump_change();
+        }
         self.quarantined = keys;
         for key in released {
             change.released = true;

@@ -287,22 +287,49 @@ fn sync_validation_catches_missing_barrier() {
     unsafe {
         device.cmd_push_constants(cb, shared.layout.layout, SharedLayout::STAGES, 0, &[0; 48]);
     }
+    let pool_sizes = [vk::DescriptorPoolSize::default()
+        .ty(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+        .descriptor_count(crate::spirv_iface::SAMPLER_BINDINGS as u32)];
+    // SAFETY: plain pool creation on a live device.
+    let descriptor_pool = unsafe {
+        device.create_descriptor_pool(
+            &vk::DescriptorPoolCreateInfo::default()
+                .max_sets(1)
+                .pool_sizes(&pool_sizes),
+            None,
+        )
+    }
+    .expect("a descriptor pool");
+    let layouts = [shared.layout.set_layout];
+    // SAFETY: pool and layout belong to this device.
+    let set = unsafe {
+        device.allocate_descriptor_sets(
+            &vk::DescriptorSetAllocateInfo::default()
+                .descriptor_pool(descriptor_pool)
+                .set_layouts(&layouts),
+        )
+    }
+    .expect("a descriptor set")[0];
     let images = [vk::DescriptorImageInfo::default()
         .sampler(shared.layout.sampler(Filter::Nearest))
         .image_view(texture.sampled_view())
         .image_layout(vk::ImageLayout::GENERAL)];
     let writes = [vk::WriteDescriptorSet::default()
+        .dst_set(set)
         .dst_binding(0)
         .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
         .image_info(&images)];
     // SAFETY: binding 0 of the shared layout; the texture is in GENERAL.
+    unsafe { device.update_descriptor_sets(&writes, &[]) };
+    // SAFETY: `set` was allocated from `shared.layout.set_layout`.
     unsafe {
-        shared.push_descriptor.cmd_push_descriptor_set(
+        device.cmd_bind_descriptor_sets(
             cb,
             vk::PipelineBindPoint::GRAPHICS,
             shared.layout.layout,
             0,
-            &writes,
+            &[set],
+            &[],
         );
     }
     // No barrier: the draw samples what the copy wrote. Synchronization validation sees
@@ -320,7 +347,9 @@ fn sync_validation_catches_missing_barrier() {
         .expect("vkQueueSubmit2");
     // SAFETY: waiting has no precondition.
     unsafe { device.queue_wait_idle(shared.queue) }.expect("vkQueueWaitIdle");
-    // SAFETY: the queue is idle, so nothing uses the command buffer any more.
+    // SAFETY: the queue is idle, so nothing uses the descriptor pool or command buffer any more.
+    unsafe { device.destroy_descriptor_pool(descriptor_pool, None) };
+    // SAFETY: as above.
     unsafe { device.destroy_command_pool(pool, None) };
     drop((staging, texture, target, pipeline));
 

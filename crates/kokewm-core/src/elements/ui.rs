@@ -356,33 +356,26 @@ pub(crate) fn scene_pieces<T>(
     // the output's blur area apart, from its lowest node: `aero::admit_frame`).
     let left_out = aero::ClientLeftOut::of(scene);
     let shadows = draw.draws_shadows();
-    let per_item: Vec<Vec<UiPiece<T>>> = scene
-        .items()
-        .iter()
+    let mut pieces = Vec::with_capacity(scene.items().len());
+    for item in scene.items() {
         // The emergency frame is Rust's least path: it draws no text shadow (m8-plan 3.1).
-        .filter(|item| !(emergency && matches!(item.paint, Paint::TextShadow { .. })))
-        .map(|item| {
-            let mut item_pieces = Vec::new();
-            if aero::draws(item, &left_out) {
-                item_pieces.extend(aero::pieces(scene, &left_out, item, place, draw, ids));
-            } else {
-                item_pieces_of(item, place, draw, ids, &mut item_pieces);
-            }
-            item_pieces
-        })
-        .collect();
-    let mut pieces = Vec::new();
-    for item_pieces in per_item.into_iter().rev() {
-        for piece in item_pieces.into_iter().rev() {
-            // A shadow left out takes no draw operation (judgment-log 144.7).
-            if !shadows && piece.is_shadow() {
-                continue;
-            }
-            if ops.take(emergency) {
-                pieces.push(piece);
-            }
+        if emergency && matches!(item.paint, Paint::TextShadow { .. }) {
+            continue;
+        }
+        if aero::draws(item, &left_out) {
+            aero::pieces(scene, &left_out, item, place, draw, ids, &mut pieces);
+        } else {
+            item_pieces_of(item, place, draw, ids, &mut pieces);
         }
     }
+    pieces.reverse();
+    pieces.retain(|piece| {
+        // A shadow left out takes no draw operation (judgment-log 144.7).
+        if !shadows && piece.is_shadow() {
+            return false;
+        }
+        ops.take(emergency)
+    });
     pieces
 }
 

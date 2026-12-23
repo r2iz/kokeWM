@@ -46,6 +46,15 @@ use crate::wm::WindowId;
 pub(crate) trait UiMotions {
     /// `window`'s motion, if any of it moves.
     fn motion(&self, window: WindowId) -> Option<Box<dyn Animator + '_>>;
+    /// `window`'s scene with motion applied, or `None` to draw `revision` at rest.
+    fn scene(
+        &self,
+        window: WindowId,
+        revision: &UiSceneRevision,
+    ) -> Option<std::sync::Arc<UiScene>> {
+        self.motion(window)
+            .map(|motion| std::sync::Arc::new(revision.scene_with(motion.as_ref())))
+    }
     /// The revisions `window`'s fading nodes left, each with what draws those nodes alone as
     /// they fade, drawn over what it shows (the oldest first).
     fn fading(&self, _window: WindowId) -> Vec<(&UiSceneRevision, Box<dyn Animator + '_>)> {
@@ -176,16 +185,18 @@ where
                 origin,
                 scale: out.scale(),
             };
-            let motion = motions.motion(window);
+            let sampled = paint
+                .shown_revision(window)
+                .and_then(|revision| motions.scene(window, revision));
             let fading = motions.fading(window);
-            paint.pieces_over(
+            paint.pieces_over_scene(
                 window,
                 &place,
                 TextViewer::Output(output),
                 store,
                 images,
                 &mut ops,
-                motion.as_deref(),
+                sampled,
                 &fading,
                 aero.as_deref_mut(),
                 fills,
@@ -225,8 +236,10 @@ where
     });
     for w in cube_windows.chain(declared_windows) {
         if let Some(ui) = w.decoration.as_mut().map(|d| &mut d.ui) {
-            let motion = motions.motion(ui.window);
-            ui.client_radii = paint.client_radii(ui.window, out.scale(), motion.as_deref());
+            let sampled = paint
+                .shown_revision(ui.window)
+                .and_then(|revision| motions.scene(ui.window, revision));
+            ui.client_radii = paint.client_radii_of(ui.window, out.scale(), sampled.as_deref());
         }
     }
     // The closed windows' ghosts' glasses, made where each ghost is drawn (judgment-log 139).
