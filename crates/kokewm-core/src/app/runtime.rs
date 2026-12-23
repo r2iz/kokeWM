@@ -1177,11 +1177,14 @@ impl Runtime {
         }
     }
 
-    /// Sends what is queued for the clients, after bringing up to date what they are shown
-    /// of the windows and the outputs (`State::refresh_published`), letting go of the
-    /// policy's images past their budget (once a loop: `State::trim_policy_images`) and
-    /// telling the policy of the shaders its checks refused (`State::follow_policy_shaders`).
+    /// Sends what is queued for the clients, after giving the pointer to what the commits the
+    /// iteration's frames let go put under it (`State::settle_pointer`: before the next
+    /// iteration's input), bringing up to date what they are shown of the windows and the
+    /// outputs (`State::refresh_published`), letting go of the policy's images past their
+    /// budget (once a loop: `State::trim_policy_images`) and telling the policy of the shaders
+    /// its checks refused (`State::follow_policy_shaders`).
     pub(crate) fn flush_clients(&mut self) {
+        self.state.settle_pointer();
         self.state.follow_policy_shaders();
         self.state.follow_shader_pipelines(&mut self.vk);
         self.state.trim_policy_images();

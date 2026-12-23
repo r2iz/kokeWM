@@ -354,7 +354,8 @@ impl State {
         if !asked || self.windows.is_mapped(id) || self.ui_paint.icons.follows(id) {
             self.refresh_window_icon_from_facts(id, &toplevel);
         }
-        self.tell_focus_change(focus);
+        // The pointer is settled after the commits of the dispatch (`commit`).
+        self.follow_focus_change(focus);
         self.poll_policy();
     }
 

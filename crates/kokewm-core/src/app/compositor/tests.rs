@@ -2,7 +2,8 @@
 //! A subsurface's place in its parent's stack (`wl_subsurface.place_above` and
 //! `place_below`) through a compositor (L2; the vendored Smithay's patch 18): a subsurface
 //! placed against itself ends its client with `bad_surface`, as the protocol says, and
-//! kokeWM serves the others; placed against a sibling or its parent, it moves there.
+//! kokeWM serves the others; placed against a sibling or its parent, it moves there. And
+//! what a commit leaves for the end of its dispatch: the pointer.
 
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::{TraversalAction, with_surface_tree_upward};
@@ -140,4 +141,29 @@ fn a_subsurface_placed_against_a_sibling_or_its_parent_moves_there() {
     client.commit(toplevel).expect("committed");
     fixture.roundtrip(&mut client).expect("no protocol error");
     assert_eq!(stack(&root), [a_surface, parent, b_surface]);
+}
+
+/// A commit that puts something else under a still pointer leaves the pointer where it was
+/// until it is settled, once for all the commits a dispatch applied.
+#[test]
+fn the_pointer_follows_the_commits_of_a_dispatch_once_settled() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = fixture
+        .map_toplevel(&mut client)
+        .expect("a mapped toplevel");
+    fixture.pointer_at(10.0, 10.0);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let under = |fixture: &Fixture| fixture.state().seat.pointer.current_focus();
+    let window = window_surface(&fixture);
+    assert_eq!(under(&fixture), Some(window.clone()));
+
+    client
+        .set_input_region(toplevel, [40, 40, 1, 1], &[])
+        .expect("a region");
+    client.commit(toplevel).expect("committed");
+    fixture.dispatch_requests(&client).expect("dispatched");
+    assert_eq!(under(&fixture), Some(window), "not at the commit");
+    fixture.state_mut().settle_pointer();
+    assert_eq!(under(&fixture), None, "its input region left the pointer");
 }

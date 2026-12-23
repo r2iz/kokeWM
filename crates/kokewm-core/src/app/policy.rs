@@ -1157,11 +1157,18 @@ impl State {
         self.policy.port.notify(event, world);
     }
 
-    /// Tells the policy of the window focus if it is no longer `before` (the next motion
-    /// within an unfocused window under the pointer is told then: `app::input::hover`), gives
-    /// the keyboard to what holds it now and the pointer to the surface under it (the windows
-    /// may have changed: this follows every change of them).
+    /// Follows a change of the windows whose focus was `before`
+    /// ([`Self::follow_focus_change`]), and gives the pointer to the surface under it.
     pub(super) fn tell_focus_change(&mut self, before: Option<WindowId>) {
+        self.follow_focus_change(before);
+        self.refresh_pointer();
+    }
+
+    /// Tells the policy of the window focus if it is no longer `before` (the next motion
+    /// within an unfocused window under the pointer is told then: `app::input::hover`), and
+    /// gives the keyboard to what holds it now. The windows may have changed under the pointer
+    /// too: that is the caller's.
+    pub(super) fn follow_focus_change(&mut self, before: Option<WindowId>) {
         let now = self.windows.focus();
         if now != before {
             self.decoration_focus(before, now);
@@ -1169,7 +1176,6 @@ impl State {
             self.hover_focus_changed();
         }
         self.follow_focus();
-        self.refresh_pointer();
     }
 
     /// Applies what the policy decided by now, and what it decides on the events that
