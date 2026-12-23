@@ -143,7 +143,7 @@ use crate::backend::tty::error::TtyError;
 use crate::backend::tty::input::LibinputSeat;
 use crate::backend::tty::kms::{HeadState, KmsDevice, KmsSession, StartState};
 use crate::backend::tty::lease::{LeaseError, LeaseHead, LeaseKms, LeaseNumber, Leased};
-use crate::backend::tty::node::{node_path, session_render_node};
+use crate::backend::tty::node::{session_kms_node, session_render_node};
 use crate::backend::tty::output_choice::{ConnectorFacts, ModeFacts, OutputChoice, choose_output};
 use crate::backend::tty::seat::{VtSwitch, open_seat};
 use crate::backend::tty::udev::{ConnectorWatch, ConnectorsChanged};
@@ -2731,7 +2731,7 @@ fn at_fd_limit() -> bool {
 }
 
 /// Start-up steps 2 to 7 of a session: the renderer on the selected render node; the KMS
-/// device of its GPU's primary node, opened through `seat` with every output off; and each
+/// device selected for the seat, opened with every output off; and each
 /// connector's facts with its EDID's (logged). Returns the parts of the TTY mode, whose
 /// chains are made on the device with the renderer's formats and whose connectors are read
 /// again on a hotplug (a connector that shows another monitor than it did is probed for
@@ -2744,13 +2744,14 @@ fn open_heads(
     let tty = |e: TtyError| LaunchError::from(LaunchErrorKind::Tty(e));
     let census = Census::default();
     let (devices, vk, primary) = open_renderer(&census, cfg)?;
-    let primary = primary.ok_or_else(|| tty(TtyError::NoDisplayGpu))?;
-    let path = node_path(primary).map_err(tty)?;
+    let (kms_node, path) =
+        session_kms_node(&seat.seat(), primary, &vk.gpu().info().driver).map_err(tty)?;
+    let split = vk.gpu().info().primary_node != Some(kms_node);
     let (kms, drm_events) =
         KmsDevice::open(&mut seat, &path, StartState::AllOff, &census).map_err(tty)?;
     let kms = ReleasedOnDrop::new(kms);
-    tracing::info!(path = %path.display(), start = "all_off", "kms opened");
-    let watch = ConnectorWatch::open(&seat.seat(), primary.as_dev())
+    tracing::info!(path = %path.display(), split, start = "all_off", "kms opened");
+    let watch = ConnectorWatch::open(&seat.seat(), kms_node.as_dev())
         .map_err(|e| tracing::warn!(%e, "udev cannot be listened to; the heads stay as they are"))
         .ok();
     let heads = read_heads(&kms, kms.connectors());
@@ -2762,12 +2763,12 @@ fn open_heads(
         })
     });
     let render_formats = vk.render_formats();
-    let render_node = if vk.gpu().info().primary_node == Some(primary) {
-        scanout_node(vk.main_device())
-    } else {
+    let render_node = if split {
         None
+    } else {
+        scanout_node(vk.main_device())
     };
-    let scanout_planes = ScanoutPlanes::on(primary.as_dev());
+    let scanout_planes = ScanoutPlanes::on(kms_node.as_dev());
     let chains: ChainMaker<KmsDevice, KmsScanout> = Box::new(DeviceChains::new(
         render_formats,
         render_node,
@@ -2857,12 +2858,13 @@ fn open_check(
     let tty = |e: TtyError| LaunchError::from(LaunchErrorKind::Tty(e));
     let census = Census::default();
     let (_, vk, primary) = open_renderer(&census, cfg)?;
-    let primary = primary.ok_or_else(|| tty(TtyError::NoDisplayGpu))?;
-    let path = node_path(primary).map_err(tty)?;
+    let (kms_node, path) =
+        session_kms_node(&seat.seat(), primary, &vk.gpu().info().driver).map_err(tty)?;
+    let split = vk.gpu().info().primary_node != Some(kms_node);
     let (kms, drm_events) =
         KmsDevice::open(&mut seat, &path, StartState::Unchanged, &census).map_err(tty)?;
     let mut kms = ReleasedOnDrop::new(kms);
-    tracing::info!(path = %path.display(), start = "unchanged", "kms opened");
+    tracing::info!(path = %path.display(), split, start = "unchanged", "kms opened");
     let choice = choose_logged(&kms, connector.as_deref()).map_err(tty)?;
     let all: Vec<HeadFacts> = kms
         .connectors()
@@ -2886,10 +2888,10 @@ fn open_check(
     let frame = output_frame(mode, scale.unwrap_or(Scale120::ONE));
     let (gbm, render_formats, cursor_size) =
         (kms.gbm().clone(), vk.render_formats(), kms.cursor_size());
-    let render_node = if vk.gpu().info().primary_node == Some(primary) {
-        scanout_node(vk.main_device())
-    } else {
+    let render_node = if split {
         None
+    } else {
+        scanout_node(vk.main_device())
     };
     let chain: ChainBuilder<KmsScanout> = Box::new(move |output| {
         let scanout = KmsScanout::new(

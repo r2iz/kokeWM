@@ -6,7 +6,7 @@
 #     crates/NAME-VERSION/   each crate kokewm and kokectl link, or that generates code into
 #                            them at build time: cargo tree's over normal and build edges
 #                            (proc-macros, build-dependencies and what they reach too; not
-#                            dev-dependencies), on x86_64-unknown-linux-gnu, offline with the
+#                            dev-dependencies), on the native GNU/Linux target, offline with the
 #                            lock frozen, but the workspace's members (kokeWM's own; the
 #                            copies under third_party/ are no members, so they are here).
 #                            Its license files as published, byte for byte: those of its root
@@ -110,7 +110,7 @@
 # environment that sets a variable libspa-sys's build reads in place of what that pkg-config
 # reads: system-deps' SYSTEM_DEPS_LIBSPA_* and SYSTEM_DEPS_LIBPIPEWIRE_*, pkg-config-rs's
 # HOST_ and TARGET_ forms of PKG_CONFIG, PKG_CONFIG_PATH, PKG_CONFIG_LIBDIR and
-# PKG_CONFIG_SYSROOT_DIR and those with the suffix _x86_64-unknown-linux-gnu, '-' or '_';
+# PKG_CONFIG_SYSROOT_DIR and those with the native target suffix, '-' or '_';
 # pkg-config failing for libspa-0.2 or naming no directory that holds spa/buffer/buffer.h, a
 # header it cannot read, one whose license tag is not MIT: a change of PipeWire's license,
 # to review, or one with a line that begins with "Copyright" but names no holder: no letter
@@ -141,7 +141,10 @@ set -euo pipefail
 export LC_ALL=C
 umask 022
 
-readonly BUNDLE_TARGET=x86_64-unknown-linux-gnu
+# shellcheck source=scripts/package-target.sh
+source "$(dirname "${BASH_SOURCE[0]}")/package-target.sh"
+bundle_target=$(package_target) || exit $?
+readonly BUNDLE_TARGET=$bundle_target
 readonly BUNDLE_LOCK=policy/Koke.Policy.Launcher/packages.lock.json
 readonly BUNDLE_FALLBACKS=data/licenses
 readonly BUNDLE_OWN=data/licenses/kokewm

@@ -28,6 +28,9 @@ pub(crate) enum TtyError {
     /// No GPU has a primary (display) node.
     #[error("no GPU with a display node under /dev/dri")]
     NoDisplayGpu,
+    /// No usable KMS card could be selected on this seat.
+    #[error("cannot select a display node: {0}")]
+    SelectDisplay(#[source] io::Error),
     /// A DRM node's device file cannot be found (it is not a DRM node, or sysfs names no
     /// device file for it).
     #[error("cannot find the device file of DRM node {}:{}: {source}", node.major, node.minor)]

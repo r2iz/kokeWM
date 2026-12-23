@@ -294,7 +294,7 @@ impl KmsScanout {
             overlay: premultiplied_overlays(&surface),
         };
         if planes.render_node.is_none() {
-            tracing::warn!("no render node: client buffers are never scanned out");
+            tracing::info!("client buffers are never scanned out on this chain");
         }
         let allocator = || GbmAllocator::new(gbm.clone(), SCANOUT_BUFFERS);
         let exporter =
