@@ -22,7 +22,9 @@
 //!   encoding, so that no capture's encode shows them.
 //!
 //! Without captures and delay this is M1a's frame: at most one scene pass and one encode
-//! pass, with M1a's encode for the SDR plan.
+//! pass, with M1a's encode for the SDR plan. A frame whose encode would only copy the 8-bit
+//! codes it draws may go to its target in one pass instead, without the scene
+//! ([`Pass::Direct`]; the module `single_pass` has the conditions).
 //!
 //! The draws place their quads in normalized device coordinates of the whole target, so
 //! the caller sets the viewport to the whole target (scene, backdrop or render target),
@@ -53,6 +55,7 @@ mod aero;
 mod blue_noise;
 mod color;
 mod mesh;
+mod single_pass;
 mod user;
 
 #[cfg(any(test, feature = "testing"))]
@@ -62,6 +65,7 @@ pub(crate) use aero::f16_value;
 pub(crate) use aero::{BlendBase, BlendPass, BlurBatch, GlassPush, PaintPush};
 pub(crate) use color::{AdaptPush, DecodePush};
 pub(crate) use mesh::{MeshGlassPush, MeshPush};
+pub(crate) use single_pass::{StaleRead, single_pass};
 pub(crate) use user::{UserPush, resolve_user_draws};
 
 /// The iterations of the delay pipeline that take about a millisecond of GPU time on the
@@ -90,6 +94,8 @@ pub(crate) struct DisplayList<T> {
     /// The iterations of the delay pass; 0 for none.
     pub(crate) delay: u32,
     pub(crate) blue_noise: bool,
+    /// Whether the frame may go to its target in a single pass ([`single_pass`]).
+    pub(crate) single_pass: bool,
     /// The cursor, if the frame draws one.
     pub(crate) cursor: Option<CursorList<T>>,
     /// What the frame draws on its own target after the target's encode, in order
@@ -135,6 +141,7 @@ impl<T> Default for DisplayList<T> {
             captures: Vec::new(),
             delay: 0,
             blue_noise: false,
+            single_pass: false,
             cursor: None,
             scanout: Vec::new(),
             batch: None,
@@ -377,6 +384,15 @@ pub(crate) enum Pass {
     },
     /// Encodes the scene into the target of the `target`th [`EncodeSpec`].
     Encode {
+        /// The index of the target's spec.
+        target: usize,
+        /// The pass.
+        pass: DrawPass,
+    },
+    /// Draws the frame's operations on the target of the `target`th [`EncodeSpec`] (the
+    /// scanout's) itself, with the pipelines of the target's format, in place of the scene's
+    /// passes and the target's encode ([`single_pass`]).
+    Direct {
         /// The index of the target's spec.
         target: usize,
         /// The pass.
@@ -5287,6 +5303,7 @@ mod tests {
                 Pass::Cursor(_) => "cursor",
                 Pass::Fill { .. } => "fill",
                 Pass::Encode { .. } => "encode",
+                Pass::Direct { .. } => "direct",
                 Pass::Scanout { .. } => "scanout",
             })
             .collect()

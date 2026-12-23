@@ -4,9 +4,10 @@
 use std::borrow::Cow;
 
 use koke_color::EncodePlan;
-use koke_geom::{Framebuffer, Point, Rect, Size};
+use koke_geom::{Buffer, Framebuffer, Point, Rect, Size};
 use koke_gpu::{
-    ContractError, Filter, GpuError, Input, PxRect, RenderFence, Submission, SyncFile, Target,
+    ContractError, Filter, GpuError, ImageFormat, Input, PxRect, RenderFence, Submission, SyncFile,
+    Target,
 };
 
 use crate::backdrop::{BackdropKey, Backdrops};
@@ -17,7 +18,7 @@ use crate::pass_times::{Pass, timed_runs};
 use crate::plan::{self, DisplayList, DrawPass, EncodeSpec, PipelineKind, Source, TileRead};
 use crate::post::Warp;
 use crate::renderer::{RenderError, Renderer, drawn_color_paths};
-use crate::scene::{RenderTarget, SceneBuffer};
+use crate::scene::{EncodeFormat, RenderTarget, SceneBuffer};
 use crate::texture::{ShmFormat, Texture};
 use crate::user_lookup::{MAX_USER_DRAWS, UserPipelineLookup};
 
@@ -131,6 +132,32 @@ impl FrameRecorder<'_> {
     /// Dither RGB at final scanout quantization. Captures retain their own encode.
     pub fn dither_scanout(&mut self, enabled: bool) {
         self.list.blue_noise = enabled;
+    }
+
+    /// Lets the frame go to its target in a single pass where that writes the same bytes: its
+    /// operations are then drawn on the target itself, and the FP16 scene is neither drawn nor
+    /// read (a third of the traffic of an 8-bit texture). Off by default. Such a frame draws
+    /// nothing but 8-bit textures 1:1 and opaque 8-bit colors, all without blending, on an
+    /// 8-bit SDR target that is not dithered; it has no capture, backdrop, glass, UI fill,
+    /// post-processing, scanout operation, delay or cursor in the cursor tile; and it draws
+    /// all of what it encodes. Any other frame is drawn in the scene and encoded as ever.
+    ///
+    /// What a single pass draws is missing from the scene, which is then stale there
+    /// ([`SceneBuffer::is_stale`]) until a later frame draws it in the scene. A submission
+    /// that reads a stale part fails before it records anything
+    /// ([`ContractError::OutOfBounds`]): a capture ([`Renderer::encode_scene`] too), a
+    /// backdrop or a glass's blur, a cursor, a post-processing. So a caller that allows single
+    /// passes:
+    /// - asks [`SceneBuffer::is_stale`] before a frame that reads the scene, and if it is,
+    ///   draws the whole scene in that frame, and does not encode the scene without a frame;
+    /// - draws what a frame draws from scratch, on every frame of the scene: the frame's
+    ///   operations give the pixels of its damage whatever was there (Smithay's damage
+    ///   tracker does), since a stale scene has older pixels under a blended operation.
+    ///
+    /// The pass is timed as the target's encode; the frame has no scene time then
+    /// ([`PassTimes`](crate::PassTimes)).
+    pub fn allow_single_pass(&mut self, allowed: bool) {
+        self.list.single_pass = allowed;
     }
 
     /// Adds an operation to the frame.
@@ -747,14 +774,29 @@ fn submit(
             scanout: e.scanout,
         })
         .collect();
-    let plan = plan::plan(
-        list,
-        scene.size(),
-        &specs,
-        |key| backdrops.as_ref().and_then(|b| b.drawable(key)),
-        Texture::sampled_size,
-    )
-    .map_err(GpuError::from)?;
+    let plan = match plan::single_pass(list, scene.size(), &specs, codes_size) {
+        Ok(plan) => plan,
+        Err(why) => {
+            if list.single_pass {
+                tracing::trace!(?why, "a frame in two passes");
+            }
+            plan::plan(
+                list,
+                scene.size(),
+                &specs,
+                |key| backdrops.as_ref().and_then(|b| b.drawable(key)),
+                Texture::sampled_size,
+            )
+            .map_err(GpuError::from)?
+        }
+    };
+    let stale = plan
+        .stale_after(&list.captures, scene.size(), scene.stale())
+        .map_err(|plan::StaleRead| {
+            GpuError::from(ContractError::OutOfBounds {
+                what: "the part of the scene it reads (stale since a single-pass frame)",
+            })
+        })?;
     if let Some(backdrops) = backdrops.as_deref_mut() {
         backdrops.prepare_images(list.captures.iter().map(|c| &c.key), |size| {
             renderer.create_backdrop(size)
@@ -966,6 +1008,25 @@ fn submit(
                 )?;
                 s.mark_time(encode.pass.tag());
             }
+            plan::Pass::Direct { target, pass } => {
+                let encode = &encodes[*target];
+                let dest = encode.target.dest;
+                let textures = pass_textures(&list.ops, pass);
+                let inputs: Vec<Input<'_>> = textures.iter().map(PassTexture::input).collect();
+                record_pass(
+                    &mut s,
+                    dest.target(),
+                    pass,
+                    &inputs,
+                    |kind| pipeline(kind, Some(dest.encode_format())),
+                    |source| {
+                        let (tex, filter) = op_source(&list.ops, source)?;
+                        let index = textures.iter().position(|t| *t == tex);
+                        Some((index.expect("every sampled texture is an input"), filter))
+                    },
+                )?;
+                s.mark_time(encode.pass.tag());
+            }
             plan::Pass::Scanout { target, pass } => {
                 let encode = &encodes[*target];
                 let dest = encode.target.dest;
@@ -1008,6 +1069,7 @@ fn submit(
     renderer.settle_uploads(&submitted);
     renderer.note_color_paths(&submitted, paths);
     let fence = submitted?;
+    scene.set_stale(stale);
     for fill in &list.fills {
         if matches!(
             fill.verdict,
@@ -1027,6 +1089,22 @@ fn submit(
         refused,
         user_drawn: Vec::new(),
     })
+}
+
+/// The size of `tex` if its texels are 8-bit codes, which a target of 8 bits can hold as they
+/// are; `None` for one of 10 bits, FP16 (a window's layer) or YCbCr.
+fn codes_size(tex: &Texture) -> Option<Size<i32, Buffer>> {
+    let codes = match tex.input(None) {
+        Input::Image(image) => matches!(
+            image.format(),
+            ImageFormat::Bgra8Unorm | ImageFormat::Rgba8Unorm
+        ),
+        Input::Foreign(image) => {
+            EncodeFormat::of(image.format()).is_some_and(|f| f.color_bits() == 8)
+        }
+        Input::Plane(..) => false,
+    };
+    codes.then(|| tex.sampled_size())
 }
 
 /// What a scene pass samples besides its operations' textures: the frame's backdrops, the

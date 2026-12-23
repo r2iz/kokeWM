@@ -62,6 +62,8 @@ mod pipeline_time;
 mod pq;
 #[path = "gpu_tests/scanout.rs"]
 mod scanout;
+#[path = "gpu_tests/single_pass.rs"]
+mod single_pass;
 #[path = "gpu_tests/snapshot.rs"]
 mod snapshot;
 #[path = "gpu_tests/split.rs"]

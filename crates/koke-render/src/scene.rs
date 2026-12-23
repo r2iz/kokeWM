@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The persistent FP16 scene buffer of an output, and the imported buffer it is encoded into.
+//! The persistent FP16 scene buffer of an output, the part of it that is stale, and the
+//! imported buffer it is encoded into.
 
 use koke_geom::{Framebuffer, Rect, Size};
 use koke_gpu::{ForeignImage, Fourcc, Image, ImageFormat};
@@ -20,6 +21,8 @@ pub struct SceneBuffer {
     held: Option<Rect<i32, Framebuffer>>,
     /// A transparent 1×1 texture, once a user draw needed one (binding 1 of a user's shader).
     blank: Option<Texture>,
+    /// The part that does not hold the latest frame ([`SceneBuffer::is_stale`]).
+    stale: Region,
 }
 
 impl SceneBuffer {
@@ -30,7 +33,30 @@ impl SceneBuffer {
             cursor: CursorTile::default(),
             held: None,
             blank: None,
+            stale: Region::default(),
         }
+    }
+
+    /// Whether part of the scene does not hold the latest frame: frames went to their
+    /// targets in a single pass ([`FrameRecorder::allow_single_pass`]) and no frame has drawn
+    /// that part in the scene since. A frame that reads it (a capture, a blur, a cursor, a
+    /// post-processing), and [`Renderer::encode_scene`], are then refused; a frame that draws
+    /// the whole scene and may not go in a single pass leaves none stale.
+    ///
+    /// [`FrameRecorder::allow_single_pass`]: crate::FrameRecorder::allow_single_pass
+    /// [`Renderer::encode_scene`]: crate::Renderer::encode_scene
+    pub fn is_stale(&self) -> bool {
+        !self.stale.is_empty()
+    }
+
+    /// The stale part ([`SceneBuffer::is_stale`]): it may hold more than that, never less.
+    pub(crate) fn stale(&self) -> &Region {
+        &self.stale
+    }
+
+    /// A frame was submitted that left `stale` of the scene stale.
+    pub(crate) fn set_stale(&mut self, stale: Region) {
+        self.stale = stale.bounded();
     }
 
     /// Its transparent 1×1 texture, if a frame made one.
@@ -91,6 +117,73 @@ impl SceneBuffer {
             (Some(region), None) if self.held == Some(region) => Some(region),
             _ => None,
         };
+    }
+}
+
+/// A part of a scene, as rectangles that may overlap.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Region(Vec<Rect<i32, Framebuffer>>);
+
+impl Region {
+    /// The rectangles a region keeps from one frame to the next ([`Region::bounded`]).
+    const KEPT: usize = 16;
+
+    /// The region of `rects`.
+    pub(crate) fn of(rects: impl IntoIterator<Item = Rect<i32, Framebuffer>>) -> Self {
+        let mut region = Self::default();
+        for r in rects {
+            region.add(r);
+        }
+        region
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Whether a pixel of `r` is in the region.
+    pub(crate) fn meets(&self, r: &Rect<i32, Framebuffer>) -> bool {
+        self.0.iter().any(|own| own.intersects(r))
+    }
+
+    /// Adds the pixels of `r`.
+    pub(crate) fn add(&mut self, r: Rect<i32, Framebuffer>) {
+        let holds = |a: &Rect<i32, Framebuffer>, b: &Rect<i32, Framebuffer>| {
+            a.left() <= b.left()
+                && a.top() <= b.top()
+                && a.right() >= b.right()
+                && a.bottom() >= b.bottom()
+        };
+        if r.is_empty() || self.0.iter().any(|own| holds(own, &r)) {
+            return;
+        }
+        self.0.retain(|own| !holds(&r, own));
+        self.0.push(r);
+    }
+
+    /// Takes the pixels of `r` out.
+    pub(crate) fn remove(&mut self, r: &Rect<i32, Framebuffer>) {
+        if self.meets(r) {
+            self.0 = self.0.iter().flat_map(|own| own.subtract(r)).collect();
+        }
+    }
+
+    /// The region, or the rectangle around it where it has more than [`Region::KEPT`]
+    /// rectangles.
+    fn bounded(self) -> Self {
+        if self.0.len() <= Self::KEPT {
+            return self;
+        }
+        let around = self.0.into_iter().reduce(|a, b| {
+            Rect::from_edges(
+                a.left().min(b.left()),
+                a.top().min(b.top()),
+                a.right().max(b.right()),
+                a.bottom().max(b.bottom()),
+            )
+            .expect("the rectangle around two rectangles")
+        });
+        Self(around.into_iter().collect())
     }
 }
 
@@ -219,6 +312,63 @@ mod tests {
                 None
             ]
         );
+    }
+
+    fn rect(l: i32, t: i32, r: i32, b: i32) -> Rect<i32, Framebuffer> {
+        Rect::from_edges(l, t, r, b).unwrap()
+    }
+
+    /// The pixels of a 40x40 scene in `region`.
+    fn pixels(region: &Region) -> Vec<(i32, i32)> {
+        (0..40 * 40)
+            .map(|i| (i % 40, i / 40))
+            .filter(|&(x, y)| region.meets(&rect(x, y, x + 1, y + 1)))
+            .collect()
+    }
+
+    #[test]
+    fn a_region_is_what_was_added_less_what_was_taken_out() {
+        let mut region = Region::of([rect(0, 0, 10, 10), rect(5, 5, 20, 20)]);
+        region.remove(&rect(8, 0, 12, 40));
+        let want: Vec<_> = (0..40 * 40)
+            .map(|i| (i % 40, i / 40))
+            .filter(|&(x, y)| {
+                ((x < 10 && y < 10) || ((5..20).contains(&x) && (5..20).contains(&y)))
+                    && !(8..12).contains(&x)
+            })
+            .collect();
+        assert_eq!(pixels(&region), want);
+        assert!(!region.meets(&rect(8, 0, 12, 40)));
+        assert!(
+            !region.meets(&rect(20, 20, 30, 30)),
+            "it only touches there"
+        );
+        region.remove(&rect(0, 0, 40, 40));
+        assert!(region.is_empty());
+    }
+
+    /// The same rectangle, or one inside it, added again (a window that animates) does not
+    /// grow the region, and an empty one adds nothing.
+    #[test]
+    fn a_region_keeps_no_rectangle_inside_another() {
+        let mut region = Region::of([rect(2, 2, 4, 4), rect(3, 3, 3, 9)]);
+        for _ in 0..100 {
+            region.add(rect(0, 0, 10, 10));
+            region.add(rect(1, 1, 5, 5));
+        }
+        assert_eq!(region, Region(vec![rect(0, 0, 10, 10)]));
+    }
+
+    /// A region of too many rectangles becomes the rectangle around them: more than it was,
+    /// never less.
+    #[test]
+    fn a_bounded_region_never_loses_a_pixel() {
+        let squares = |n: i32| Region::of((0..n).map(|i| rect(2 * i, 2 * i, 2 * i + 1, 2 * i + 1)));
+        let few = squares(Region::KEPT as i32);
+        assert_eq!(few.clone().bounded(), few);
+        let many = squares(Region::KEPT as i32 + 1);
+        let around = 2 * Region::KEPT as i32 + 1;
+        assert_eq!(many.bounded(), Region(vec![rect(0, 0, around, around)]));
     }
 
     #[test]
