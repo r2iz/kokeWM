@@ -1,16 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What a metadata cast's frames tell of the cursor (judgment-log 140): as each frame shows it
 //! (the plain cursor beside its pixels, hidden, or embedded in them), the images read back
-//! and what the consumer holds. The images are drawn by the fake drawer and read back from
-//! the cast's memfd (no GPU; the fake writes no pixels, so an image is told by its size).
+//! and what the consumer holds. The images are drawn by the fake drawer and read back (no
+//! GPU; the fake draws them blank, so an image is told by its size), but for a theme's, told
+//! from its own pixels.
 
-use koke_geom::{Point, Scale120, Size};
+use std::rc::Rc;
+
+use koke_geom::{Point, Rect, Scale120, Size};
 use koke_pipewire::{CursorBitmap, CursorMeta};
 use koke_render::EncodeDamage;
 
 use super::{CastCursor, FrameCursor, Showing};
 use crate::app::cursor::CursorCapture;
-use crate::elements::scene::{CaptureContent, OverlayKey, SceneCursor, SceneImage};
+use crate::elements::scene::{
+    CaptureContent, OverlayKey, SceneCursor, SceneCursorDecoration, SceneImage,
+};
 use crate::testkit::fake_capture::FakeCaptureDrawer;
 
 /// The stream's buffers: the frames after the transparent image that carry the plain one.
@@ -58,19 +63,43 @@ use Showing::{Embedded, Hidden, Plain};
 use Step::{Done, Frame, Hide, Lost, Shape};
 use Tells::{Image, Moved, Off};
 
-/// The plain cursor's image of `side` pixels a side, its hotspot at `hotspot`.
+/// An image of `side` pixels a side, at the offscreen's corner.
+fn image(side: i32, pixels: Rc<[u8]>) -> SceneImage {
+    SceneImage {
+        key: OverlayKey(0),
+        pixels,
+        size: Size::new(side, side).expect("a valid size"),
+        loc: Point::new(0.0, 0.0),
+    }
+}
+
+/// The plain cursor's image of `side` pixels a side, its hotspot at `hotspot`, one the GPU
+/// draws (as a client's surface; here a picture of the policy's, which needs no client).
 fn capture((side, hotspot): (i32, (i32, i32))) -> CursorCapture {
-    let size = Size::new(side, side).expect("a valid size");
     let bytes = usize::try_from(side * side * 4).expect("a small image");
+    let picture = image(side, vec![255; bytes].into());
+    let extent = Size::new(f64::from(side), f64::from(side)).expect("a valid size");
     CursorCapture {
-        content: CaptureContent::Cursor(SceneCursor::Image(SceneImage {
-            key: OverlayKey(0),
-            pixels: vec![255; bytes].into(),
-            size,
-            loc: Point::new(0.0, 0.0),
-        })),
-        size,
+        size: picture.size,
         hotspot: Point::new(hotspot.0, hotspot.1),
+        content: CaptureContent::PolicyCursor {
+            picture: SceneCursorDecoration {
+                rect: Rect::from_size(extent),
+                replaces: true,
+                brightness: 1.0,
+                picture,
+            },
+            plain: None,
+        },
+    }
+}
+
+/// The theme's image `image`, its hotspot at `hotspot`, in a capture of its size.
+fn theme(image: SceneImage, hotspot: (i32, i32)) -> CursorCapture {
+    CursorCapture {
+        size: image.size,
+        hotspot: Point::new(hotspot.0, hotspot.1),
+        content: CaptureContent::Cursor(SceneCursor::Image(image)),
     }
 }
 
@@ -112,6 +141,7 @@ fn run(steps: &[Step]) {
                     .job(Some(capture(*shape)), Scale120::ONE, changes)
                     .unwrap_or_else(|| panic!("row {row}: an image is asked for"));
                 drawer.frame(EncodeDamage::Full);
+                drawer.paint_blank(job.size);
                 assert_eq!(drawer.draw(job.captures), 1, "row {row}: drawn");
             }
             Done => {
@@ -399,4 +429,118 @@ fn a_device_lost_while_embedding_keeps_what_the_consumer_holds() {
         Frame(Plain, AT, Image(16, (8, 8))),
         Frame(Plain, AT, Moved((8, 8))),
     ]);
+}
+
+/// A plain frame's image, told at [`AT`].
+fn plain_bitmap(cursor: &mut CastCursor) -> Option<(CursorBitmap, (i32, i32))> {
+    let frame = FrameCursor {
+        place: AT,
+        showing: Plain,
+    };
+    let meta = cursor.meta(frame);
+    cursor.told(frame, &meta);
+    match meta {
+        CursorMeta::On {
+            bitmap: Some(bitmap),
+            hotspot,
+            ..
+        } => Some((bitmap, hotspot)),
+        _ => None,
+    }
+}
+
+/// A theme's image is told from its own pixels, its red and blue in the metadata's order, with
+/// no capture; not again while the theme gives the same pixels, and anew once the cursor hid,
+/// another image was told, or the policy was reloaded.
+#[test]
+fn a_themes_image_is_told_without_a_capture() {
+    let mut cursor = CastCursor::new(BUFFERS);
+    let mut changes = 0;
+    let mut show = |cursor: &mut CastCursor, capture: Option<CursorCapture>| {
+        changes += 1;
+        cursor.job(capture, Scale120::ONE, changes)
+    };
+    let one: Rc<[u8]> = vec![10, 20, 30, 40].into();
+    let arrow = || Some(theme(image(1, Rc::clone(&one)), (3, 4)));
+    let expected = CursorBitmap {
+        width: 1,
+        height: 1,
+        pixels: vec![30, 20, 10, 40].into(),
+    };
+
+    assert!(show(&mut cursor, arrow()).is_none(), "no capture");
+    assert!(!cursor.follow());
+    let (first, hotspot) = plain_bitmap(&mut cursor).expect("told at once");
+    assert_eq!((&first, hotspot), (&expected, (3, 4)));
+    assert!(show(&mut cursor, arrow()).is_none());
+    assert_eq!(plain_bitmap(&mut cursor), None, "the consumer has it");
+
+    let beam = Some(theme(image(1, vec![1, 2, 3, 4].into()), (0, 0)));
+    assert!(show(&mut cursor, beam).is_none());
+    let (beam, _) = plain_bitmap(&mut cursor).expect("another image");
+    assert_eq!(*beam.pixels, [3, 2, 1, 4]);
+
+    assert!(show(&mut cursor, arrow()).is_none());
+    assert_eq!(plain_bitmap(&mut cursor), Some((expected.clone(), (3, 4))));
+    assert!(show(&mut cursor, None).is_none(), "hidden");
+    let (hidden, _) = plain_bitmap(&mut cursor).expect("the invisible image");
+    assert_eq!(hidden, CursorBitmap::invisible());
+    assert!(show(&mut cursor, arrow()).is_none());
+    assert_eq!(plain_bitmap(&mut cursor), Some((expected.clone(), (3, 4))));
+    cursor.forget_image();
+    assert!(show(&mut cursor, arrow()).is_none());
+    assert_eq!(plain_bitmap(&mut cursor), Some((expected.clone(), (3, 4))));
+
+    // An image of the GPU's is drawn whole after one of the theme's, and the reverse is told.
+    let mut drawer = FakeCaptureDrawer::new();
+    let job = show(&mut cursor, Some(capture(ARROW))).expect("a capture");
+    assert!(job.captures[0].force && job.captures[0].since.is_none());
+    drawer.paint_blank(job.size);
+    assert_eq!(drawer.draw(job.captures), 1);
+    drawer.complete();
+    assert!(!cursor.follow());
+    let (drawn, _) = plain_bitmap(&mut cursor).expect("the one drawn");
+    assert_eq!(drawn.width, 24);
+    assert!(show(&mut cursor, arrow()).is_none());
+    assert_eq!(plain_bitmap(&mut cursor), Some((expected, (3, 4))));
+}
+
+/// The image's clones share its pixels: a frame that carries it again copies none.
+#[test]
+fn the_frames_that_carry_an_image_share_its_pixels() {
+    let mut cursor = CastCursor::new(BUFFERS);
+    let arrow = theme(image(1, vec![1, 2, 3, 4].into()), (0, 0));
+    assert!(cursor.job(Some(arrow), Scale120::ONE, 1).is_none());
+    let (first, _) = plain_bitmap(&mut cursor).expect("told");
+    let frame = |showing| FrameCursor { place: AT, showing };
+    let embedded = cursor.meta(frame(Embedded));
+    cursor.told(frame(Embedded), &embedded);
+    let (again, _) = plain_bitmap(&mut cursor).expect("told after the transparent image");
+    assert!(std::sync::Arc::ptr_eq(&first.pixels, &again.pixels));
+}
+
+/// A theme's image that does not fill the capture pixel for pixel is drawn by the GPU.
+#[test]
+fn a_themes_image_that_does_not_fill_its_capture_is_drawn() {
+    let whole = || image(2, vec![9; 16].into());
+    let larger = CursorCapture {
+        size: Size::new(4, 4).expect("a size"),
+        ..theme(whole(), (0, 0))
+    };
+    let moved = SceneImage {
+        loc: Point::new(1.0, 0.0),
+        ..whole()
+    };
+    let short = image(2, vec![9; 15].into());
+    for (what, capture) in [
+        ("larger", larger),
+        ("moved", theme(moved, (0, 0))),
+        ("short", theme(short, (0, 0))),
+    ] {
+        let mut cursor = CastCursor::new(BUFFERS);
+        assert!(
+            cursor.job(Some(capture), Scale120::ONE, 1).is_some(),
+            "{what}: a capture"
+        );
+    }
 }

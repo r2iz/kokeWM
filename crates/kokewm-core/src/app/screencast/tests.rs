@@ -548,6 +548,7 @@ fn draw_offscreens(
             if changed {
                 drawer.frame(EncodeDamage::Full);
             }
+            drawer.paint_blank(job.size);
             drawer.draw(job.captures);
             let content = match job.content {
                 CaptureContent::Window(_) => "window",
@@ -611,8 +612,8 @@ fn told(frame: &QueuedFrame) -> Option<Told> {
 /// itself (cursor-mode 2, "metadata") offers the cursor's metadata, and its frames are
 /// encoded without the cursor. Each frame tells where the cursor's hotspot is (after the
 /// output's scale, as a cursor session's position) and the hotspot in its image; the image
-/// (the cursor session's: the theme's image at the source's scale, drawn on an offscreen
-/// of the cast's) rides the frame after it was drawn, and no later frame until it changes.
+/// (the cursor session's: the theme's image at the source's scale, told from its own pixels,
+/// drawn on no offscreen) rides the next frame, and no later frame until it changes.
 /// The cursor off the output is told off.
 #[test]
 fn a_metadata_cast_tells_the_cursor_beside_frames_without_it() {
@@ -645,8 +646,8 @@ fn a_metadata_cast_tells_the_cursor_beside_frames_without_it() {
     drawer.draw(captures);
     assert_eq!(
         draw_offscreens(&mut fixture, &mut images, false),
-        [(size(36, 36), scale(180), "cursor image")],
-        "the cursor's image, drawn at the output's scale"
+        [],
+        "the theme's pixels are the cursor's image at the output's scale"
     );
     drawer.complete();
     images.complete();
@@ -669,12 +670,13 @@ fn a_metadata_cast_tells_the_cursor_beside_frames_without_it() {
         assert_eq!(told(&queued[0]), Some((position, (9, 12), None)), "{x}");
     }
 
-    // The image changes (a client's cursor surface would): the next frame carries it again.
+    // The image changes: the next frame carries it.
+    fake_cursor(&mut fixture, 48);
     fixture.pointer_at(310.0, 60.0);
-    let queued = metadata_iteration(&mut fixture, &stream, (&mut drawer, &mut images), true);
+    let queued = metadata_iteration(&mut fixture, &stream, (&mut drawer, &mut images), false);
     assert_eq!(
         told(&queued[0]),
-        Some(((465, 90), (9, 12), Some((36, 36, 36 * 36 * 4))))
+        Some(((465, 90), (18, 24), Some((72, 72, 72 * 72 * 4))))
     );
 
     // The pointer goes to the other output: the cursor is off this cast's frames.

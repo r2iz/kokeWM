@@ -266,6 +266,7 @@ fn host_capture(
             image: image.clone(),
             pixels: pixels.clone(),
             format: HostFormat::Opaque,
+            crop: None,
         },
         damage: Vec::new(),
         cursor,

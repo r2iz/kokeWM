@@ -6,9 +6,10 @@
 //! - A shot covers an area of the desktop: the outputs' bounding box (the screen), the area
 //!   asked for within it, or the focused window's frame or geometry. It is taken at the
 //!   largest scale of the outputs under it that keeps its picture within the limits
-//!   ([`PictureSize::fit`]), each of which draws its scene once into the
-//!   compositor's memory (a forced capture that rides the output's next frame or an encode
-//!   of its scene as it is: `CaptureDest::Host`), with the cursor if asked.
+//!   ([`PictureSize::fit`]), each of which draws the part of its scene the picture shows
+//!   ([`region_shown`]) once into the compositor's memory (a forced capture that rides the
+//!   output's next frame or an encode of its scene as it is: `CaptureDest::Host`), with the
+//!   cursor if asked.
 //! - A shot whose picture would be past the limits, or that would take the bytes the shots
 //!   under way hold past theirs, is refused before anything is drawn ([`limits`]).
 //! - Once every output's pixels are read back, a thread of the shot's own composes the
@@ -78,9 +79,9 @@ use std::task::Poll;
 
 use koke_dbus::Answer;
 use koke_dbus::mutter::{ShotError, ShotKind, ShotName, ShotRequest, ShotResult};
-use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Size};
+use koke_geom::{Framebuffer, GlobalLogical, OutputFrame, Point, Rect, Size};
 
-use self::compose::{OutputPicture, compose};
+use self::compose::{OutputPicture, compose, region_shown};
 use self::limits::{Held, InFlight, PictureSize, readback_bytes};
 use self::memory::{Drawn, PictureReply, Witness};
 use self::op::{PictureAnswer, PictureFacts, ScreenshotOp};
@@ -225,6 +226,8 @@ struct Part {
     output: OutputId,
     /// The output as it was asked.
     frame: OutputFrame,
+    /// The part of its framebuffer the picture shows, encoded and read back alone.
+    region: Rect<i32, Framebuffer>,
     image: CaptureImageKey,
     pixels: HostPixels,
     stage: Stage,
@@ -286,6 +289,14 @@ impl State {
         window: Option<WindowId>,
         answer: ShotTo,
     ) -> Result<(), (ShotError, ShotTo)> {
+        let scales = self.scales_under(area);
+        if scales.is_empty() {
+            return Err((ShotError("no output shows that area".into()), answer));
+        }
+        let (scale, size) = match PictureSize::fit(area, scales) {
+            Ok(fit) => fit,
+            Err(e) => return Err((ShotError(e.to_string()), answer)),
+        };
         let parts: Vec<Part> = self
             .outputs
             .iter()
@@ -293,21 +304,15 @@ impl State {
             .map(|(output, entry)| Part {
                 output,
                 frame: entry.frame,
+                region: region_shown(&entry.frame, area, scale, size),
                 image: CaptureImageKey::new(),
                 pixels: HostPixels::new(),
                 stage: Stage::Waiting,
             })
             .collect();
-        if parts.is_empty() {
-            return Err((ShotError("no output shows that area".into()), answer));
-        }
-        let (scale, size) = match PictureSize::fit(area, self.scales_under(area)) {
-            Ok(fit) => fit,
-            Err(e) => return Err((ShotError(e.to_string()), answer)),
-        };
         let readback = parts
             .iter()
-            .map(|p| readback_bytes(p.frame.mode_size().w(), p.frame.mode_size().h()))
+            .map(|p| readback_bytes(p.region.width(), p.region.height()))
             .fold(size.bytes(), u64::saturating_add);
         let held = match self.screenshots.in_flight.reserve(readback) {
             Ok(held) => held,
@@ -453,6 +458,7 @@ impl State {
                         image: part.image.clone(),
                         pixels: part.pixels.clone(),
                         format: HostFormat::Opaque,
+                        crop: Some(part.region),
                     },
                     damage: Vec::new(),
                     cursor: shot.cursor,
@@ -608,6 +614,7 @@ impl State {
             };
             pictures.push(OutputPicture {
                 frame: part.frame,
+                region: part.region,
                 image,
             });
         }
@@ -619,8 +626,7 @@ impl State {
             .name("koke-screenshot".into())
             .spawn(move || {
                 if let ShotTo::Memory(reply) = answer {
-                    let picture = compose(area, scale, size, &pictures);
-                    drop(pictures);
+                    let picture = compose(area, scale, size, pictures);
                     let outcome = memory::encoded(&picture);
                     drop((picture, held));
                     #[cfg(test)]
@@ -632,8 +638,7 @@ impl State {
                     return;
                 }
                 let result = shots_dir(dir).and_then(|dir| {
-                    let picture = compose(area, scale, size, &pictures);
-                    drop(pictures);
+                    let picture = compose(area, scale, size, pictures);
                     let facts = PictureFacts {
                         width: picture.width,
                         height: picture.height,

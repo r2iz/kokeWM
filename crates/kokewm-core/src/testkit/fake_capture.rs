@@ -3,12 +3,13 @@
 //! renderer side): it answers the captures an output's scene carries as the adapter does,
 //! on a scene of its own whose frames the test draws, and completes their GPU work when told
 //! (or never, once its device is lost). It writes no pixels into clients' buffers; a capture
-//! into the compositor's memory gets the image the test painted, if any.
+//! into the compositor's memory gets the image the test painted, if any, or its crop of it.
 
 use std::cell::Cell;
 use std::rc::Rc;
 use std::task::Poll;
 
+use koke_geom::{Framebuffer, Rect, Size};
 use koke_render::EncodeDamage;
 
 use crate::capture::CaptureHistory;
@@ -59,6 +60,16 @@ impl FakeCaptureDrawer {
         self.painted = Some(image);
     }
 
+    /// The scene shows `size` pixels of nothing (transparent black) from now on ([`Self::paint`]).
+    pub(crate) fn paint_blank(&mut self, size: Size<i32, Framebuffer>) {
+        let stride = size.w().unsigned_abs() as usize * 4;
+        self.paint(HostImage {
+            size,
+            stride,
+            bytes: vec![0; stride * size.h().unsigned_abs() as usize],
+        });
+    }
+
     /// A frame of the output changed `damage` of its scene.
     pub(crate) fn frame(&mut self, damage: EncodeDamage) {
         self.changes.push(damage);
@@ -91,10 +102,13 @@ impl FakeCaptureDrawer {
                 damage: since,
                 tone: self.hdr.then_some(capture.tone),
                 delivery: match &capture.dest {
-                    CaptureDest::Host { pixels, .. } => Box::new(FakeHostDelivery {
+                    CaptureDest::Host { pixels, crop, .. } => Box::new(FakeHostDelivery {
                         completed: self.completed.clone(),
                         pixels: pixels.clone(),
-                        image: self.painted.clone(),
+                        image: self.painted.as_ref().map(|image| match crop {
+                            Some(crop) => cut(image, crop),
+                            None => image.clone(),
+                        }),
                     }),
                     _ => Box::new(FakeDelivery(self.completed.clone())),
                 },
@@ -120,6 +134,28 @@ impl FakeCaptureDrawer {
     /// not taken yet, or a delivery): a real device's would keep that device alive.
     pub(crate) fn held(&self) -> usize {
         Rc::strong_count(&self.completed) - 1
+    }
+}
+
+/// The pixels of `image` within `crop`, as a readback of the crop alone gives them.
+///
+/// # Panics
+/// If the image does not hold the crop: a real drawer refuses such a capture.
+fn cut(image: &HostImage, crop: &Rect<i32, Framebuffer>) -> HostImage {
+    let within = Rect::from_size(image.size).intersection(crop);
+    assert_eq!(within, Some(*crop), "the crop is within the painted scene");
+    let row = crop.width() as usize * 4;
+    let left = crop.left() as usize * 4;
+    HostImage {
+        size: crop.size(),
+        stride: row,
+        bytes: (crop.top()..crop.bottom())
+            .flat_map(|y| {
+                let start = y as usize * image.stride + left;
+                &image.bytes[start..start + row]
+            })
+            .copied()
+            .collect(),
     }
 }
 

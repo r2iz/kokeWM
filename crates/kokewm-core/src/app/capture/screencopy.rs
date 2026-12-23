@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! One-shot output copies for wlr-screencopy v1–v3. The manager owns only damage
 //! history. Frames reserve a session slot at offer and start capturing on copy.
+//!
+//! A copy into an shm buffer is encoded into an image of the compositor's (`images`) and read
+//! back. A copy of a whole output into a dmabuf is encoded right into it, once the buffer's
+//! pending readers and writers are done (`super::dest_wait`, as an image-copy frame's).
 
 mod history;
+mod images;
 mod region;
 #[cfg(test)]
 mod tests;
@@ -22,13 +27,15 @@ use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::{DisplayHandle, Resource};
 
 use self::history::{History, Sample, View};
+use self::images::{Idle, IdleImages};
 use self::region::crop;
+use super::dest_wait::{DestWaitHandle, DestWaitId};
 use crate::app::outputs::Outputs;
 use crate::capture::{CursorMode, ScenePoint};
 use crate::input::OutputId;
 use crate::output::capture::{
-    CaptureDest, CaptureDrawn, CaptureEncode, CaptureImageKey, CaptureOutcome, CaptureReceipt,
-    CaptureTone, Receipt, capture_ticket,
+    CaptureDest, CaptureDrawn, CaptureEncode, CaptureOutcome, CaptureReceipt, CaptureTone, Receipt,
+    capture_ticket,
 };
 
 #[derive(Clone, Default)]
@@ -42,6 +49,7 @@ impl ManagerData {
 
 pub(super) struct Screencopy {
     pending: Vec<Pending>,
+    images: IdleImages,
 }
 
 struct Pending {
@@ -51,6 +59,8 @@ struct Pending {
     output: OutputId,
     frame: OutputFrame,
     crop: Rect<i32, Framebuffer>,
+    /// A dmabuf was offered beside the shm buffer.
+    dmabuf: bool,
     cursor: bool,
     copy: Option<CopyRequest>,
     _session: Tracked,
@@ -58,8 +68,12 @@ struct Pending {
 
 struct CopyRequest {
     buffer: WlBuffer,
-    image: CaptureImageKey,
+    /// Where it is encoded: into `buffer`, or into an image read back into it.
+    dest: CaptureDest,
+    /// What it takes of [`MAX_IN_FLIGHT`].
     bytes: u64,
+    /// `buffer`'s pending users, which it waits for before it rides.
+    until: Option<DestWaitHandle>,
     damage: bool,
     stage: Stage,
     _tracked: Tracked,
@@ -93,6 +107,7 @@ impl Screencopy {
         wire::register(display);
         Self {
             pending: Vec::new(),
+            images: IdleImages::default(),
         }
     }
 
@@ -130,12 +145,9 @@ impl Screencopy {
     }
 
     pub(super) fn waits_on(&self, output: OutputId) -> bool {
-        self.pending.iter().any(|p| {
-            p.output == output
-                && p.copy
-                    .as_ref()
-                    .is_some_and(|copy| matches!(copy.stage, Stage::Waiting))
-        })
+        self.pending
+            .iter()
+            .any(|p| p.output == output && p.copy.as_ref().is_some_and(CopyRequest::waits_to_ride))
     }
 
     pub(super) fn plan(
@@ -151,11 +163,33 @@ impl Screencopy {
             .filter_map(move |p| p.ride(tone, now))
     }
 
+    /// The wait `id` of a copy for its buffer ended: it may ride. True if it was one of these.
+    pub(super) fn dest_ready(&mut self, id: DestWaitId) -> bool {
+        self.pending
+            .iter_mut()
+            .filter_map(|p| p.copy.as_mut())
+            .find(|copy| copy.waits_for(id))
+            .and_then(|copy| copy.until.take())
+            .is_some()
+    }
+
+    /// The wait `id` of a copy for its buffer cannot be made in the loop: the copy fails.
+    /// True if it was one of these.
+    pub(super) fn dest_unwaitable(&mut self, id: DestWaitId) -> bool {
+        let waits = |p: &Pending| p.copy.as_ref().is_some_and(|copy| copy.waits_for(id));
+        let Some(index) = self.pending.iter().position(waits) else {
+            return false;
+        };
+        self.pending.remove(index).resource.failed();
+        true
+    }
+
     /// A dropped ticket needs another draw. Unchanged damage requests sleep until
     /// an output frame arrives on its own.
-    pub(super) fn follow(&mut self, outputs: &Outputs) -> bool {
+    pub(super) fn follow(&mut self, outputs: &Outputs, now: MonoTime) -> bool {
         let mut again = false;
-        self.pending.retain_mut(|p| {
+        let Self { pending, images } = self;
+        pending.retain_mut(|p| {
             if !p.resource.is_alive() {
                 return false;
             }
@@ -185,14 +219,25 @@ impl Screencopy {
                     let secs = time.as_secs();
                     p.resource
                         .ready((secs >> 32) as u32, secs as u32, time.subsec_nanos());
+                    if let CaptureDest::Shm { image, .. } = &copy.dest {
+                        images.keep(Idle {
+                            output: p.output,
+                            size: p.frame.mode_size(),
+                            image: image.clone(),
+                            manager: Arc::downgrade(&p.manager.0),
+                            since: now,
+                        });
+                    }
                     false
                 }
             }
         });
+        images.sweep(now, |output| Some(outputs.get(output)?.frame.mode_size()));
         again
     }
 
     pub(super) fn device_lost(&mut self) -> usize {
+        self.images.clear();
         let before = self.held();
         self.pending.retain(|p| {
             if p.copy.is_none() {
@@ -214,7 +259,7 @@ impl Pending {
 
     fn ride(&mut self, tone: CaptureTone, now: MonoTime) -> Option<CaptureEncode> {
         let copy = self.copy.as_mut()?;
-        if !matches!(copy.stage, Stage::Waiting) || !copy.buffer.is_alive() {
+        if !copy.waits_to_ride() || !copy.buffer.is_alive() {
             return None;
         }
         let view = View {
@@ -226,11 +271,7 @@ impl Pending {
         let (ticket, receipt) = capture_ticket();
         copy.stage = Stage::Riding(receipt, sample, now);
         Some(CaptureEncode {
-            dest: CaptureDest::Shm {
-                buffer: copy.buffer.clone(),
-                image: copy.image.clone(),
-                crop: Some(self.crop),
-            },
+            dest: copy.dest.clone(),
             // Every buffer needs a complete copy, including on copy_with_damage.
             damage: vec![self.crop],
             since: None,
@@ -240,6 +281,17 @@ impl Pending {
             tone,
             ticket,
         })
+    }
+}
+
+impl CopyRequest {
+    /// No output's frame carries it yet, and its buffer is idle.
+    fn waits_to_ride(&self) -> bool {
+        matches!(self.stage, Stage::Waiting) && self.until.is_none()
+    }
+
+    fn waits_for(&self, id: DestWaitId) -> bool {
+        self.until.as_ref().is_some_and(|wait| wait.id() == id)
     }
 }
 

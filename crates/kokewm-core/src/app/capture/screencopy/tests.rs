@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 use crate::capture::CaptureHistory;
+use crate::output::capture::CaptureImageKey;
 use koke_geom::{Point, Scale120, Size, Transform};
+use std::time::Duration;
 
 fn frame(w: i32, h: i32, scale: u32, transform: Transform) -> OutputFrame {
     OutputFrame::new(
@@ -192,4 +194,67 @@ fn pending_copies_share_a_byte_limit_and_destroy_releases_the_charge() {
     fixture.settle(&mut [&mut client]).unwrap();
     assert_eq!(client.screencopy_events(&replacement).len(), 2);
     assert_eq!(fixture.state().captures_running(), count);
+}
+
+/// The image kept for an output is handed to its next copy alone; another size's, or another
+/// output's, is not.
+#[test]
+fn a_kept_image_is_handed_to_one_copy_of_its_output() {
+    let manager = ManagerData::default();
+    let (full, other) = (Size::new(900, 600).unwrap(), Size::new(600, 900).unwrap());
+    let mut images = IdleImages::default();
+    let kept = images.take(OutputId(0), full);
+    let same = |a: &CaptureImageKey, b: &CaptureImageKey| a.downgrade().ptr_eq(&b.downgrade());
+    images.keep(idle(&kept, full, &manager));
+    assert!(!same(&images.take(OutputId(1), full), &kept));
+    assert!(!same(&images.take(OutputId(0), other), &kept));
+    assert!(same(&images.take(OutputId(0), full), &kept));
+    assert!(!same(&images.take(OutputId(0), full), &kept), "it is used");
+}
+
+/// The images no copy uses are one an output at most, and go with their manager, their
+/// output's mode, after a while and with their device.
+#[test]
+fn a_kept_image_goes_once_no_copy_will_use_it() {
+    let size = Size::new(900, 600).unwrap();
+    let at = |ms| MonoTime::from_since_origin(Duration::from_millis(ms));
+    let gone = |then: &dyn Fn(&mut IdleImages, ManagerData)| {
+        let manager = ManagerData::default();
+        let image = CaptureImageKey::new();
+        let held = image.downgrade();
+        let mut images = IdleImages::default();
+        images.keep(idle(&image, size, &manager));
+        drop(image);
+        then(&mut images, manager);
+        held.strong_count() == 0
+    };
+    assert!(!gone(
+        &|images, _manager| images.sweep(at(999), |_| Some(size))
+    ));
+    assert!(gone(
+        &|images, _manager| images.sweep(at(1000), |_| Some(size))
+    ));
+    assert!(gone(&|images, manager| {
+        drop(manager);
+        images.sweep(at(0), |_| Some(size));
+    }));
+    assert!(gone(&|images, _manager| images.sweep(at(0), |_| None)));
+    assert!(gone(
+        &|images, _manager| images.sweep(at(0), |_| Size::new(600, 900).ok())
+    ));
+    assert!(gone(&|images, _manager| images.clear()));
+    assert!(gone(&|images, manager| {
+        images.keep(idle(&CaptureImageKey::new(), size, &manager));
+    }));
+}
+
+/// `image`, last used by a copy of `manager`'s of the first output.
+fn idle(image: &CaptureImageKey, size: Size<i32, Framebuffer>, manager: &ManagerData) -> Idle {
+    Idle {
+        output: OutputId(0),
+        size,
+        image: image.clone(),
+        manager: Arc::downgrade(&manager.0),
+        since: MonoTime::ORIGIN,
+    }
 }

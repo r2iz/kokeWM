@@ -6,11 +6,13 @@
 //! - Its image is the cursor session's (`State::cursor_capture` at the cast's scale; under
 //!   `[capture] policy_cursor = "image"` the policy's cursor's picture, one past
 //!   [`CURSOR_SIZE_MAX`] pixels a side drawn at a lower scale: judgment-log 140), drawn on an
-//!   offscreen of the cast's as a cursor session's frame is (ADR-010 decision 5) into a memfd
-//!   of the cast's, and read back once its GPU work completed. The plain cursor's image past
+//!   offscreen of the cast's as a cursor session's frame is (ADR-010 decision 5) into the
+//!   compositor's memory, and told once its GPU work completed. The plain cursor's image past
 //!   that size is not told (the consumer keeps the one it has). The cast asks for a
 //!   frame of it whenever something shown changed; the drawer answers that nothing did
 //!   unless the image changed, so the image is read back only when it changed.
+//! - A theme's image at its own size is told from its own pixels, without the GPU
+//!   ([`theme_bitmap`]): they are what the offscreen's readback would give.
 //! - The next frame queued carries an image read back; the later ones carry none until it
 //!   changes again (the consumer keeps the last one). A hidden cursor is an invisible image.
 //!   A reload of `[capture] policy_cursor` asks for the image anew: one asked for or read
@@ -28,25 +30,20 @@
 //!   frame whose plain cursor is hidden tells it no image, and no frame tells it the
 //!   invisible one.
 
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::FileExt as _;
 use std::rc::Rc;
 use std::task::Poll;
 
 use koke_geom::{Framebuffer, Scale120, Size};
 use koke_pipewire::{CURSOR_SIZE_MAX, CursorBitmap, CursorMeta};
-use smithay::backend::allocator::Fourcc;
 
 use crate::app::capture::{OffscreenCapture, OffscreenKey};
 use crate::app::cursor::CursorCapture;
 use crate::capture::ScenePoint;
+use crate::elements::scene::{CaptureContent, SceneCursor, SceneImage};
 use crate::output::capture::{
     CaptureDest, CaptureDrawn, CaptureEncode, CaptureImageKey, CaptureOutcome, CaptureReceipt,
-    CaptureTone, MemfdDest, Receipt, capture_ticket,
+    CaptureTone, HostFormat, HostImage, HostPixels, Receipt, capture_ticket,
 };
-
-/// The format the image is read back in: DRM's ABGR8888, whose bytes are PipeWire's RGBA.
-const FORMAT: Fourcc = Fourcc::Abgr8888;
 
 /// The cursor as a frame shows it, as it was when the frame was asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,12 +72,11 @@ type Image = (CursorBitmap, (i32, i32));
 pub(super) struct CastCursor {
     /// The offscreen its image is drawn on, kept while the cast lives.
     offscreen: OffscreenKey,
-    /// The cast's own image the encode writes (the memfd path's).
+    /// The cast's own image the encode writes, which is read back.
     image: CaptureImageKey,
-    /// The memfd the image is read back into, of the image's size.
-    memory: Option<Memory>,
-    /// What the memfd shows; `None` if unknown (drawn whole next).
-    shows: Option<ScenePoint>,
+    /// What the newest image read back or told of is of; `None` if unknown (the next one is
+    /// drawn whole, or told).
+    shows: Option<Shown>,
     /// The changes counted when an image was last asked for.
     seen: Option<u64>,
     riding: Option<Riding>,
@@ -101,22 +97,25 @@ pub(super) struct CastCursor {
     hidden: bool,
 }
 
-struct Memory {
-    fd: Rc<OwnedFd>,
-    size: Size<i32, Framebuffer>,
+/// What an image told is of.
+enum Shown {
+    /// The offscreen as it was at this point.
+    Drawn(ScenePoint),
+    /// A theme's image: these pixels.
+    Theme(Rc<[u8]>),
 }
 
-/// An image asked for: its answer, its size and its hotspot.
+/// An image asked for: its answer, where its pixels come and its hotspot.
 struct Riding {
     receipt: CaptureReceipt,
-    size: Size<i32, Framebuffer>,
+    pixels: HostPixels,
     hotspot: (i32, i32),
 }
 
 /// An image drawn, completing.
 struct Drawn {
     drawn: CaptureDrawn,
-    size: Size<i32, Framebuffer>,
+    pixels: HostPixels,
     hotspot: (i32, i32),
 }
 
@@ -126,7 +125,6 @@ impl CastCursor {
         Self {
             offscreen: OffscreenKey::new(),
             image: CaptureImageKey::new(),
-            memory: None,
             shows: None,
             seen: None,
             riding: None,
@@ -149,7 +147,7 @@ impl CastCursor {
     /// The frame of the image to draw now, given the cursor's own image at the cast's
     /// `scale` (`None`: hidden) and the `changes` counted so far: none unless one is wanted
     /// ([`Self::wants`]; a first one is forced). A hidden cursor needs none: an invisible
-    /// image is told.
+    /// image is told; nor does a theme's image, told from its own pixels if they are others.
     pub(super) fn job(
         &mut self,
         cursor: Option<CursorCapture>,
@@ -175,21 +173,34 @@ impl CastCursor {
             tracing::debug!(side, "a cursor image too large for a cast's metadata");
             return None;
         }
-        let fd = self.memory(size)?;
+        let hotspot = (cursor.hotspot.x(), cursor.hotspot.y());
+        if let CaptureContent::Cursor(SceneCursor::Image(image)) = &cursor.content
+            && let Some(bitmap) = theme_bitmap(image, size)
+        {
+            if !matches!(&self.shows, Some(Shown::Theme(pixels)) if *pixels == image.pixels) {
+                self.shows = Some(Shown::Theme(Rc::clone(&image.pixels)));
+                self.tell((bitmap, hotspot));
+            }
+            return None;
+        }
+        let since = match &self.shows {
+            Some(Shown::Drawn(point)) => Some(*point),
+            Some(Shown::Theme(_)) | None => None,
+        };
         let (ticket, receipt) = capture_ticket();
-        let stride = u32::try_from(size.w()).ok()?.saturating_mul(4);
+        let pixels = HostPixels::new();
         let encode = CaptureEncode {
-            dest: CaptureDest::Memfd(MemfdDest {
-                fd,
-                size,
-                format: FORMAT,
-                stride,
+            dest: CaptureDest::Host {
                 image: self.image.clone(),
-            }),
+                pixels: pixels.clone(),
+                // DRM's ABGR8888, whose bytes are PipeWire's RGBA.
+                format: HostFormat::Alpha,
+                crop: None,
+            },
             damage: Vec::new(),
             cursor: false,
-            since: self.shows,
-            force: self.shows.is_none(),
+            since,
+            force: since.is_none(),
             news_since: None,
             // The cursor's image is SDR content.
             tone: CaptureTone::Clip,
@@ -197,8 +208,8 @@ impl CastCursor {
         };
         self.riding = Some(Riding {
             receipt,
-            size,
-            hotspot: (cursor.hotspot.x(), cursor.hotspot.y()),
+            pixels,
+            hotspot,
         });
         Some(OffscreenCapture {
             key: self.offscreen.clone(),
@@ -210,35 +221,10 @@ impl CastCursor {
         })
     }
 
-    /// The memfd of an image of `size`: the one kept, or a new one (the image is then drawn
-    /// whole).
-    fn memory(&mut self, size: Size<i32, Framebuffer>) -> Option<Rc<OwnedFd>> {
-        if let Some(memory) = &self.memory
-            && memory.size == size
-        {
-            return Some(Rc::clone(&memory.fd));
-        }
-        self.memory = None;
-        self.shows = None;
-        let bytes = image_bytes(size)?;
-        let made = (|| {
-            let fd =
-                rustix::fs::memfd_create("kokewm-cast-cursor", rustix::fs::MemfdFlags::CLOEXEC)?;
-            rustix::fs::ftruncate(&fd, bytes as u64)?;
-            Ok::<_, rustix::io::Errno>(fd)
-        })();
-        let fd = match made {
-            Ok(fd) => Rc::new(fd),
-            Err(e) => {
-                tracing::warn!(%e, "no memory for a cast's cursor image");
-                return None;
-            }
-        };
-        self.memory = Some(Memory {
-            fd: Rc::clone(&fd),
-            size,
-        });
-        Some(fd)
+    /// The next frame carries `image`, which shows the cursor.
+    fn tell(&mut self, image: Image) {
+        self.pending = Some(image);
+        self.hidden = false;
     }
 
     /// Takes the renderer's answer and reads back an image whose GPU work completed (it is
@@ -253,7 +239,7 @@ impl CastCursor {
                     let riding = self.riding.take().expect("an image asked for");
                     self.drawn = Some(Drawn {
                         drawn,
-                        size: riding.size,
+                        pixels: riding.pixels,
                         hotspot: riding.hotspot,
                     });
                 }
@@ -272,13 +258,15 @@ impl CastCursor {
                 Poll::Pending => {}
                 Poll::Ready(Ok(())) => {
                     let drawn = self.drawn.take().expect("an image drawn");
-                    match self.read(drawn.size) {
+                    match drawn.pixels.take().and_then(read_bitmap) {
                         Some(bitmap) => {
-                            self.shows = Some(drawn.drawn.scene);
-                            self.pending = Some((bitmap, drawn.hotspot));
-                            self.hidden = false;
+                            self.shows = Some(Shown::Drawn(drawn.drawn.scene));
+                            self.tell((bitmap, drawn.hotspot));
                         }
-                        None => self.shows = None,
+                        None => {
+                            tracing::warn!("a cast's cursor image was not read back");
+                            self.shows = None;
+                        }
                     }
                 }
                 Poll::Ready(Err(e)) => {
@@ -290,22 +278,6 @@ impl CastCursor {
             }
         }
         again
-    }
-
-    /// The image of `size` the memfd holds.
-    fn read(&self, size: Size<i32, Framebuffer>) -> Option<CursorBitmap> {
-        let memory = self.memory.as_ref().filter(|m| m.size == size)?;
-        let mut pixels = vec![0; image_bytes(size)?];
-        let file = std::fs::File::from(memory.fd.try_clone().ok()?);
-        if let Err(e) = file.read_exact_at(&mut pixels, 0) {
-            tracing::warn!(%e, "a cast's cursor image cannot be read");
-            return None;
-        }
-        Some(CursorBitmap {
-            width: u32::try_from(size.w()).ok()?,
-            height: u32::try_from(size.h()).ok()?,
-            pixels,
-        })
     }
 
     /// What a frame showing the cursor as `frame` tells: if it embeds the cursor, the
@@ -417,11 +389,35 @@ impl CastCursor {
     }
 }
 
-/// The bytes of an image of `size`, four a pixel.
-fn image_bytes(size: Size<i32, Framebuffer>) -> Option<usize> {
-    let w = usize::try_from(size.w()).ok()?;
-    let h = usize::try_from(size.h()).ok()?;
-    w.checked_mul(h)?.checked_mul(4)
+/// The image read back, as the metadata carries it.
+fn read_bitmap(image: HostImage) -> Option<CursorBitmap> {
+    Some(CursorBitmap {
+        width: u32::try_from(image.size.w()).ok()?,
+        height: u32::try_from(image.size.h()).ok()?,
+        pixels: image.into_packed()?.into(),
+    })
+}
+
+/// A theme's image as a capture of `size` would read it back, if it fills the capture pixel for
+/// pixel. The offscreen would not change it: the image is drawn alone, 1:1 over nothing; its
+/// values are the blend space's (ADR-004), which hold every 8-bit code; and SDR's encode only
+/// clamps them. The channels alone change places: DRM's ARGB8888 is blue first in memory, the
+/// metadata's RGBA red.
+fn theme_bitmap(image: &SceneImage, size: Size<i32, Framebuffer>) -> Option<CursorBitmap> {
+    let (width, height) = (u32::try_from(size.w()).ok()?, u32::try_from(size.h()).ok()?);
+    let fills = (image.size.w(), image.size.h()) == (size.w(), size.h())
+        && (image.loc.x(), image.loc.y()) == (0.0, 0.0);
+    let (pixels, rest) = image.pixels.as_chunks::<4>();
+    let whole = rest.is_empty()
+        && u64::try_from(pixels.len()).ok() == Some(u64::from(width) * u64::from(height));
+    (fills && whole).then(|| CursorBitmap {
+        width,
+        height,
+        pixels: pixels
+            .iter()
+            .flat_map(|&[blue, green, red, alpha]| [red, green, blue, alpha])
+            .collect(),
+    })
 }
 
 #[cfg(test)]

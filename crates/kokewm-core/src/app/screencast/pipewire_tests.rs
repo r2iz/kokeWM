@@ -252,6 +252,7 @@ fn cast_to_a_reader(
         let captures = fixture.state_mut().scene_for(id).captures;
         drawer.draw(captures);
         for job in fixture.state_mut().offscreen_captures() {
+            images.paint_blank(job.size);
             images.draw(job.captures);
         }
         drawer.complete();

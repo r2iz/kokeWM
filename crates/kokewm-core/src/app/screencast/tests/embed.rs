@@ -173,7 +173,7 @@ fn bitmap(frame: &QueuedFrame) -> Option<Vec<u8>> {
     match &frame.meta.cursor {
         Some(CursorMeta::On {
             bitmap: Some(b), ..
-        }) => Some(b.pixels.clone()),
+        }) => Some(b.pixels.to_vec()),
         _ => None,
     }
 }
@@ -596,6 +596,9 @@ fn the_policys_cursor_gives_way_at_the_lock_and_to_a_hidden_cursor() {
     let (mut app, _toplevel) = mapped(&mut fixture);
     fixture.pointer_at(10.0, 20.0);
     fixture.roundtrip(&mut app).unwrap();
+    app.set_cursor_surface((16, 16), (3, 5))
+        .expect("a cursor the GPU draws");
+    fixture.roundtrip(&mut app).unwrap();
     declare(&mut fixture, CursorForm::Replace);
     let stream = metadata_cast(&mut fixture);
     let mut drawers = Drawers::new();
@@ -609,7 +612,7 @@ fn the_policys_cursor_gives_way_at_the_lock_and_to_a_hidden_cursor() {
     let captures = fixture.state_mut().scene_for(id).captures;
     drawers.output.draw(captures);
     let jobs = draw_offscreens(&mut fixture, &mut drawers.images, true);
-    assert_eq!(jobs, [(size(36, 36), super::scale(180), "cursor image")]);
+    assert_eq!(jobs, [(size(24, 24), super::scale(180), "cursor surface")]);
     drawers.output.complete();
     fixture.state_mut().refresh_published();
     stream.take_queued();

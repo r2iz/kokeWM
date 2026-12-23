@@ -33,8 +33,8 @@ use std::task::Poll;
 
 use koke_geom::{Framebuffer, Rect, Scale120, Size};
 use koke_pipewire::{
-    BufferId, BufferMemory, FrameMeta, Memory, StreamError, StreamEvent, StreamOffer, VideoFormat,
-    XRGB2101010,
+    BufferId, BufferMemory, FormatOffer, FrameMeta, Memory, StreamError, StreamEvent, StreamOffer,
+    VideoFormat, XRGB2101010,
 };
 use koke_render::EncodeDamage;
 use koke_resource::census::{Census, Tracked};
@@ -58,13 +58,54 @@ use crate::output::capture::{
 /// The buffers of a stream at most (ADR-010 decision 11; koke-pipewire asks for four).
 const RING: usize = 4;
 
+/// What of its source's XR30 a cast withholds from its offers, the renderer having refused
+/// to draw it: the dmabufs first, for the memfds behind the compositor's own image, then
+/// those too (the stream turns SDR).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum HdrRefused {
+    Nothing,
+    Dmabufs,
+    All,
+}
+
+impl HdrRefused {
+    /// `offer` without what was refused.
+    fn withheld_from(self, mut offer: StreamOffer) -> StreamOffer {
+        match self {
+            Self::Nothing => {}
+            Self::Dmabufs => {
+                for format in &mut offer.formats {
+                    if format.fourcc == XRGB2101010 {
+                        format.modifiers.clear();
+                    }
+                }
+            }
+            Self::All => offer.formats.retain(|f| f.fourcc != XRGB2101010),
+        }
+        offer
+    }
+}
+
+/// The XR30 of `offer`, if it carries HDR.
+fn hdr_of(offer: &StreamOffer) -> Option<&FormatOffer> {
+    offer.formats.iter().find(|f| f.fourcc == XRGB2101010)
+}
+
+/// Whether `offer` carries HDR in buffers of `memory`.
+fn offers_hdr_in(offer: &StreamOffer, memory: Memory) -> bool {
+    hdr_of(offer).is_some_and(|format| match memory {
+        Memory::Memfd => true,
+        Memory::Dmabuf { modifier } => format.modifiers.contains(&modifier),
+    })
+}
+
 /// The sink of one cast.
 pub(super) struct CastSink {
     pub(super) id: SinkId,
     stream: Box<dyn CastStream>,
     offer: StreamOffer,
     /// A renderer refusal applies only to this output mode on this device.
-    hdr_refused: bool,
+    hdr_refused: HdrRefused,
     cursor: CursorMode,
     /// The transform of the frames asked for from now on, as PipeWire numbers it
     /// (wl_output's); each frame keeps the one it was asked for with.
@@ -208,7 +249,7 @@ impl CastSink {
             id,
             stream,
             offer,
-            hdr_refused: false,
+            hdr_refused: HdrRefused::Nothing,
             cursor,
             transform,
             format: None,
@@ -333,31 +374,31 @@ impl CastSink {
         &self.offer
     }
 
+    /// Whether `offer`, its source's now, carries another XR30 than the stream was offered,
+    /// but for what the renderer refused.
     pub(super) fn hdr_changed(&mut self, offer: &StreamOffer) -> bool {
         if !offer.offers_hdr() {
-            self.hdr_refused = false;
+            self.hdr_refused = HdrRefused::Nothing;
         }
-        self.offer.offers_hdr() != (offer.offers_hdr() && !self.hdr_refused)
+        hdr_of(&self.offer) != hdr_of(&self.hdr_refused.withheld_from(offer.clone()))
     }
 
     /// An SDR consumer keeps its negotiated rate. A refused XR30 mode can recover.
     pub(super) fn follows_refresh(&self) -> bool {
-        self.hdr() || self.hdr_refused
+        self.hdr() || self.hdr_refused != HdrRefused::Nothing
     }
 
-    pub(super) fn set_offer(&mut self, mut offer: StreamOffer) -> Result<(), StreamError> {
+    pub(super) fn set_offer(&mut self, offer: StreamOffer) -> Result<(), StreamError> {
         if (offer.width, offer.height, offer.max_fps)
             != (self.offer.width, self.offer.height, self.offer.max_fps)
         {
-            self.hdr_refused = false;
+            self.hdr_refused = HdrRefused::Nothing;
         }
-        if self.hdr_refused {
-            offer.formats.retain(|f| f.fourcc != XRGB2101010);
-        }
+        let offer = self.hdr_refused.withheld_from(offer);
         if self.format.is_some_and(|f| {
             f.width != offer.width
                 || f.height != offer.height
-                || (f.fourcc == XRGB2101010 && !offer.offers_hdr())
+                || (f.fourcc == XRGB2101010 && !offers_hdr_in(&offer, f.memory))
         }) {
             self.retire_format();
         }
@@ -366,8 +407,16 @@ impl CastSink {
         Ok(())
     }
 
+    /// The renderer cannot draw the HDR buffers the consumer took (its first refusal
+    /// withdraws the dmabufs, if it took one), or it took some that were not offered.
     pub(super) fn refuse_hdr(&mut self) -> Result<(), StreamError> {
-        self.hdr_refused = true;
+        self.hdr_refused = match self.format {
+            Some(VideoFormat {
+                memory: Memory::Dmabuf { .. },
+                ..
+            }) => HdrRefused::Dmabufs,
+            _ => HdrRefused::All,
+        };
         self.set_offer(self.offer.clone())
     }
 
@@ -411,7 +460,7 @@ impl CastSink {
                         {
                             continue;
                         }
-                        if format.memory != Memory::Memfd {
+                        if !offers_hdr_in(&self.offer, format.memory) {
                             if let Err(e) = self.refuse_hdr() {
                                 news.push(CastNews::Ended(e.to_string()));
                             }
@@ -656,7 +705,7 @@ impl CastSink {
     /// abandoned and their buffers free again; every buffer is drawn whole on the new
     /// device, and the stream offers its formats again. Returns whether a frame ended.
     pub(super) fn device_lost(&mut self) -> bool {
-        self.hdr_refused = false;
+        self.hdr_refused = HdrRefused::Nothing;
         let mut ended = false;
         if let Some(riding) = self.riding.take() {
             self.fresh.push_back(riding.buffer);
@@ -782,6 +831,7 @@ fn destination(
     let stride = memory.planes.first()?.stride;
     if memory.memory != format.memory
         || (format.fourcc == XRGB2101010
+            && format.memory == Memory::Memfd
             && (memory.planes.len() != 1
                 || memory.planes[0].offset != 0
                 || stride != format.width.checked_mul(4)?))
@@ -838,3 +888,6 @@ fn damage_rects(
             .collect(),
     }
 }
+
+#[cfg(test)]
+mod tests;

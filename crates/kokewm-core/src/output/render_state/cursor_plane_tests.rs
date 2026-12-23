@@ -553,6 +553,7 @@ fn embedding_capture() -> CaptureEncode {
             image: CaptureImageKey::new(),
             pixels: HostPixels::new(),
             format: HostFormat::Opaque,
+            crop: None,
         },
         damage: Vec::new(),
         cursor: true,

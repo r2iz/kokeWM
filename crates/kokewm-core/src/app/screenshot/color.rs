@@ -5,10 +5,10 @@
 //! an HDR output's value is its captures' SDR copy), and shown magnified next to the pointer
 //! while the user picks.
 //!
-//! - While the color pick is active, the output under the pointer is read back each time the
-//!   pointer moved (one readback at a time, of the whole output, as a screenshot's part): the
-//!   magnifier ([`magnifier`]) shows the 9×9 pixels around the pointer ([`grid`]) of the
-//!   latest one. Nothing dims the outputs: what the user sees is what is picked.
+//! - While the color pick is active, the 9×9 pixels around the pointer ([`grid`]) are read back
+//!   each time the pointer moved (one readback at a time, of those pixels alone): the magnifier
+//!   ([`magnifier`]) shows the latest ones. Nothing dims the outputs: what the user sees is what
+//!   is picked.
 //! - A left click on the cover chooses the pixel under the pointer: the output is read back
 //!   once more (the magnifier is gone from the click on, so that the frames it rides show
 //!   the desktop alone, wherever the pointer went meanwhile and however small the output), and
@@ -21,7 +21,7 @@
 //!   the pointer, the chosen pixel's fails the pick. One the renderer refuses or that cannot
 //!   be completed fails the pick ([`ScreenshotOp::fail`]: `PickColor`'s error), as does the
 //!   chosen pixel's past the bytes the shots under way may hold: each readback holds its
-//!   output's of them (`super::limits`, CP-M6-4 I1-2; the magnifier's is then not read).
+//!   own of them (`super::limits`, CP-M6-4 I1-2; the magnifier's is then not read).
 //!   The lock, the VT, the device's rebuild, an output's going and the caller's going end it
 //!   as they end every pick (`super::pick`; an output's going only if it was the last one):
 //!   the readback under way is the pick's and is let go with it at once, so that a rebuild
@@ -48,7 +48,7 @@ use koke_color::Tf;
 use koke_dbus::mutter::{PickId, PickKind, Picked};
 use koke_geom::{GlobalLogical, OutputFrame, Point};
 
-use self::grid::Grid;
+use self::grid::{Grid, SIDE};
 use super::limits::{Held, readback_bytes};
 use super::op::{Phase, ScreenshotOp};
 use crate::app::State;
@@ -240,12 +240,13 @@ impl State {
         }
         let hdr = self.output_shows_hdr(id);
         let now = self.output_frame(id);
-        let Some(reading) = self
+        let Some((reading, crop)) = self
             .screenshots
             .color
             .reading
             .as_mut()
             .filter(|r| Some(r.frame) == now)
+            .and_then(|r| Grid::region(&r.frame, r.at).map(|crop| (r, crop)))
         else {
             return Vec::new();
         };
@@ -257,6 +258,7 @@ impl State {
                 image: reading.image.clone(),
                 pixels: reading.pixels.clone(),
                 format: HostFormat::Opaque,
+                crop: Some(crop),
             },
             damage: Vec::new(),
             cursor: false,
@@ -293,13 +295,6 @@ impl State {
                         .output_frame(reading.output)
                         .filter(|f| f.logical_rect().to_f64().contains_point(reading.at));
                     match frame {
-                        // Another mode is another readback's bytes.
-                        Some(frame) if frame.mode_size() != reading.frame.mode_size() => {
-                            let (at, answers) = (reading.at, reading.answers);
-                            drop(reading);
-                            self.read_color_at(at, answers);
-                            return;
-                        }
                         Some(frame) => {
                             reading.stage = Stage::Waiting;
                             reading.frame = frame;
@@ -374,7 +369,7 @@ impl State {
         }
     }
 
-    /// Reads back the output under `at` for the answer (`answers`) or for the magnifier,
+    /// Reads back the pixels around `at` for the answer (`answers`) or for the magnifier,
     /// instead of the readback under way. Past the bytes the shots under way may hold, the
     /// answer's fails the pick and the magnifier's is not read (until the pointer moves).
     fn read_color_at(&mut self, at: Point<f64, GlobalLogical>, answers: bool) {
@@ -387,12 +382,8 @@ impl State {
         else {
             return;
         };
-        let mode = frame.mode_size();
-        let held = match self
-            .screenshots
-            .in_flight
-            .reserve(readback_bytes(mode.w(), mode.h()))
-        {
+        let grid = readback_bytes(SIDE as i32, SIDE as i32);
+        let held = match self.screenshots.in_flight.reserve(grid) {
             Ok(held) => held,
             Err(e) if answers => {
                 tracing::warn!(%e, "the chosen pixel cannot be read back");

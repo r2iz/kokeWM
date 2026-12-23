@@ -4,8 +4,9 @@
 //! and serves wlr-screencopy (`screencopy`). Both use the same capture engine (`crate::capture`).
 //!
 //! - A screencopy frame reserves a session slot until it ends. It offers one XRGB8888 shm
-//!   buffer for an output or a region and rides the output's frame once the client asks
-//!   to copy. Damage requests follow the manager's last successful copy of that output.
+//!   buffer for an output or a region (a v3 one of a whole output, a dmabuf too) and rides
+//!   the output's frame once the client asks to copy. Damage requests follow the manager's
+//!   last successful copy of that output.
 //! - A source is keyed when it is made ([`SourceKey`]): an output that shows windows by its
 //!   `OutputId`, a toplevel by its `ExportId`. A source without a key (an output of no
 //!   table, a toplevel already gone) makes a stopped session.
@@ -269,7 +270,10 @@ pub(crate) struct Capture {
     census: Census,
     /// When each sink takes its frames.
     scheduler: CaptureScheduler<Paced>,
-    /// The dmabufs the sessions may take, once the renderer offered them.
+    /// The dmabufs the renderer draws captures into, once it offered them
+    /// ([`capture_dmabuf_formats`]).
+    drawable: Vec<(Fourcc, Vec<Modifier>)>,
+    /// The dmabufs the sessions may take: those of [`DMABUF_FORMATS`].
     dma: Option<DmabufConstraints>,
     /// The next session's number (`kokectl debug capture`).
     next_id: u64,
@@ -318,6 +322,7 @@ impl Capture {
             session_caps: SessionCaps::DEFAULT,
             census: census.clone(),
             scheduler: CaptureScheduler::new(),
+            drawable: Vec::new(),
             dma: None,
             next_id: 1,
             changes: 0,
@@ -391,10 +396,13 @@ impl Capture {
         &mut self.scheduler
     }
 
-    /// The dmabuf formats and modifiers a capture takes (the renderer's, 4_TILED and LINEAR
-    /// first), once the renderer offered them.
-    pub(super) fn dmabuf_formats(&self) -> Option<&[(Fourcc, Vec<Modifier>)]> {
-        self.dma.as_ref().map(|d| d.formats.as_slice())
+    /// The modifiers of the dmabufs of `code` a capture takes (the renderer's, 4_TILED and
+    /// LINEAR first); none before the renderer offered them.
+    pub(super) fn dmabuf_modifiers(&self, code: Fourcc) -> &[Modifier] {
+        self.drawable
+            .iter()
+            .find(|(drawn, _)| *drawn == code)
+            .map_or(&[], |(_, modifiers)| modifiers)
     }
 
     /// The render node (`dev_t`) of the captures' dmabufs, once the renderer offered them.
@@ -455,8 +463,9 @@ fn key_of(source: &ImageCaptureSource) -> Option<SourceKey> {
 }
 
 /// The dmabuf formats and modifiers a capture takes, of those `render` holds: the four of
-/// [`DMABUF_FORMATS`], each with 4_TILED and LINEAR before the others (render compression
-/// last; ADR-010 decision 13). A format the renderer does not draw is left out.
+/// [`DMABUF_FORMATS`] and an HDR cast's XR30, each with 4_TILED and LINEAR before the others
+/// (render compression last; ADR-010 decision 13). A format the renderer does not draw is
+/// left out.
 fn capture_dmabuf_formats(render: &FormatSet) -> Vec<(Fourcc, Vec<Modifier>)> {
     let rank = |m: &Modifier| match *m {
         m if m == I915_4_TILED => 0,
@@ -465,6 +474,7 @@ fn capture_dmabuf_formats(render: &FormatSet) -> Vec<(Fourcc, Vec<Modifier>)> {
     };
     DMABUF_FORMATS
         .into_iter()
+        .chain([Fourcc::Xrgb2101010])
         .filter_map(|code| {
             let mut modifiers: Vec<Modifier> = render
                 .iter()
@@ -485,11 +495,13 @@ fn smithay_size(size: Size<i32, Framebuffer>) -> SmithaySize<i32, BufferCoords> 
 }
 
 impl State {
-    /// Offers dmabufs to the capture sessions: buffers of the formats and modifiers of
-    /// `render` (the renderer's render formats) on the render node `node` (`dev_t`).
-    /// Without it they take shm buffers only.
+    /// Offers dmabufs to the captures: buffers of the formats and modifiers of `render` (the
+    /// renderer's render formats) on the render node `node` (`dev_t`). Without it they take
+    /// shm buffers and memfds only.
     pub(crate) fn offer_capture_dmabuf(&mut self, node: u64, render: &FormatSet) {
-        let formats = capture_dmabuf_formats(render);
+        self.capture.drawable = capture_dmabuf_formats(render);
+        let mut formats = self.capture.drawable.clone();
+        formats.retain(|(code, _)| DMABUF_FORMATS.contains(code));
         self.capture.dma = match DrmNode::from_dev_id(node) {
             Ok(node) if !formats.is_empty() => Some(DmabufConstraints { node, formats }),
             Ok(_) => None,
@@ -932,7 +944,7 @@ impl State {
             );
         }
         again |= self.follow_casts(now);
-        again |= self.capture.screencopy.follow(&self.outputs);
+        again |= self.capture.screencopy.follow(&self.outputs, now);
         if again {
             self.redraw_capture();
         }
@@ -1456,7 +1468,8 @@ impl State {
                 .capture
                 .cursor_sessions
                 .iter_mut()
-                .any(|held| held.sink.dest_ready(id));
+                .any(|held| held.sink.dest_ready(id))
+            || self.capture.screencopy.dest_ready(id);
         if ready {
             self.redraw_capture();
         }
@@ -1474,7 +1487,8 @@ impl State {
                 .capture
                 .cursor_sessions
                 .iter_mut()
-                .any(|held| held.sink.dest_unwaitable(id));
+                .any(|held| held.sink.dest_unwaitable(id))
+            || self.capture.screencopy.dest_unwaitable(id);
         if failed {
             tracing::warn!("a capture frame failed: it cannot wait for its buffer");
         }

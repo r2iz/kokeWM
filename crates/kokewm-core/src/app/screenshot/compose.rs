@@ -4,9 +4,12 @@
 //! RGBA. Each pixel is the output's under its centre, through that output's scale and
 //! transform: the output's own pixel where its scale is the picture's, else its pixels
 //! resampled linearly (an output of another scale scaled up or down); transparent where no
-//! output is. Pure.
+//! output is. An output is read back only where the picture shows it ([`region_shown`]), and
+//! a picture that is one upright output's own pixels is made in their memory. Pure.
 
-use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Size};
+use koke_geom::{
+    Framebuffer, GlobalLogical, OutputFrame, OutputPhysical, Point, Rect, Size, Transform,
+};
 
 use super::limits::PictureSize;
 use crate::output::capture::HostImage;
@@ -15,6 +18,9 @@ use crate::output::capture::HostImage;
 #[derive(Clone, Debug)]
 pub(crate) struct OutputPicture {
     pub(crate) frame: OutputFrame,
+    /// The part of its framebuffer read back: at least the picture's ([`region_shown`]).
+    pub(crate) region: Rect<i32, Framebuffer>,
+    /// The region's pixels.
     pub(crate) image: HostImage,
 }
 
@@ -33,8 +39,92 @@ pub(crate) fn compose(
     area: Rect<i32, GlobalLogical>,
     scale: f64,
     size: PictureSize,
-    outputs: &[OutputPicture],
+    outputs: Vec<OutputPicture>,
 ) -> Picture {
+    let rgba = match in_place(area, scale, size, outputs) {
+        Ok(rgba) => rgba,
+        Err(outputs) => sampled(area, scale, size, &outputs),
+    };
+    Picture {
+        width: size.width,
+        height: size.height,
+        rgba,
+    }
+}
+
+/// The part of output `frame`'s framebuffer that a picture ([`compose`]) of `area` at `scale`
+/// of `size` shows: the pixels under the picture's pixels' centres, with their neighbours
+/// where they are resampled; at least one pixel.
+pub(crate) fn region_shown(
+    frame: &OutputFrame,
+    area: Rect<i32, GlobalLogical>,
+    scale: f64,
+    size: PictureSize,
+) -> Rect<i32, Framebuffer> {
+    let own = frame.scale().as_f64();
+    let physical = frame.physical_size();
+    let beside = if own == scale { 0.0 } else { 1.0 };
+    let span = |edge: i32, pixels: u32, origin: i32, extent: i32| {
+        let on_output = |v: f64| (f64::from(edge) + v / scale - f64::from(origin)) * own;
+        let index = |v: f64| v.floor().clamp(0.0, f64::from(extent - 1)) as i32;
+        let last = f64::from(pixels) - 0.5;
+        (
+            index(on_output(0.5) - beside),
+            index(on_output(last) + beside) + 1,
+        )
+    };
+    let (left, right) = span(area.left(), size.width, frame.origin().x(), physical.w());
+    let (top, bottom) = span(area.top(), size.height, frame.origin().y(), physical.h());
+    Rect::<i32, OutputPhysical>::from_edges(left, top, right, bottom)
+        .ok()
+        .and_then(|shown| {
+            (frame.transform())
+                .inverse_transform_rect_in(shown, physical)
+                .ok()
+        })
+        .unwrap_or_else(|| Rect::from_size(frame.mode_size()))
+}
+
+/// The picture's pixels in the memory its one output's were read back into, if that output is
+/// upright and what was read back of it is the picture, pixel for pixel; else the outputs.
+fn in_place(
+    area: Rect<i32, GlobalLogical>,
+    scale: f64,
+    size: PictureSize,
+    mut outputs: Vec<OutputPicture>,
+) -> Result<Vec<u8>, Vec<OutputPicture>> {
+    let is_the_picture = |OutputPicture { frame, region, .. }: &OutputPicture| {
+        let on_output = |edge: i32, origin: i32| (f64::from(edge) - f64::from(origin)) * scale;
+        frame.transform() == Transform::Normal
+            && frame.scale().as_f64() == scale
+            // Under 1, an area smaller than a pixel is one whose centre may be off the output.
+            && scale >= 1.0
+            && frame.logical_rect().intersection(&area) == Some(area)
+            && on_output(area.left(), frame.origin().x()) == f64::from(region.left())
+            && on_output(area.top(), frame.origin().y()) == f64::from(region.top())
+            && i64::from(region.width()) == i64::from(size.width)
+            && i64::from(region.height()) == i64::from(size.height)
+    };
+    match &outputs[..] {
+        [only] if is_the_picture(only) && only.image.size == only.region.size() => {}
+        _ => return Err(outputs),
+    }
+    let only = outputs.pop().expect("one output");
+    // Fewer bytes than their size show nothing, as they do sampled.
+    let mut rgba = only.image.into_packed().ok_or(outputs)?;
+    for [_, _, _, alpha] in rgba.as_chunks_mut::<4>().0 {
+        *alpha = u8::MAX;
+    }
+    Ok(rgba)
+}
+
+/// The picture's pixels, each sampled from the output under its centre.
+fn sampled(
+    area: Rect<i32, GlobalLogical>,
+    scale: f64,
+    size: PictureSize,
+    outputs: &[OutputPicture],
+) -> Vec<u8> {
     let PictureSize { width, height } = size;
     let mut rgba = Vec::with_capacity(usize::try_from(size.bytes()).unwrap_or(0));
     for y in 0..height {
@@ -49,11 +139,7 @@ pub(crate) fn compose(
             rgba.extend_from_slice(&pixel);
         }
     }
-    Picture {
-        width,
-        height,
-        rgba,
-    }
+    rgba
 }
 
 /// The opaque RGBA of `picture`'s output at the desktop's `at`, if it shows it, for a
@@ -104,7 +190,7 @@ fn linear(picture: &OutputPicture, x: f64, y: f64) -> Option<[u8; 3]> {
 }
 
 /// The RGB of the output's physical pixel `(x, y)` (after its transform), from its
-/// framebuffer.
+/// framebuffer; none outside what was read back.
 fn texel(picture: &OutputPicture, x: i32, y: i32) -> Option<[u8; 3]> {
     let frame = &picture.frame;
     let pixel = Rect::new(Point::new(x, y), Size::new(1, 1).ok()?).ok()?;
@@ -112,15 +198,19 @@ fn texel(picture: &OutputPicture, x: i32, y: i32) -> Option<[u8; 3]> {
         .transform()
         .inverse_transform_rect_in(pixel, frame.physical_size())
         .ok()?;
-    let image = &picture.image;
-    let start =
-        usize::try_from(in_fb.top()).ok()? * image.stride + usize::try_from(in_fb.left()).ok()? * 4;
+    let (image, region) = (&picture.image, &picture.region);
+    if !region.contains_point(in_fb.origin()) {
+        return None;
+    }
+    let column = (in_fb.left() - region.left()) as usize;
+    let row = (in_fb.top() - region.top()) as usize;
+    let start = row * image.stride + column * 4;
     image.bytes.get(start..start + 3)?.try_into().ok()
 }
 
 #[cfg(test)]
 mod tests {
-    use koke_geom::{Framebuffer, Scale120, Transform};
+    use koke_geom::Scale120;
 
     use super::*;
 
@@ -128,10 +218,40 @@ mod tests {
         Rect::new(Point::new(x, y), Size::new(w, h).unwrap()).unwrap()
     }
 
-    /// The picture of `area` at `scale` from `outputs`, at the area's size.
+    /// The picture of `area` at `scale` from `outputs`, at the area's size: the same whether
+    /// they were read back whole or only where the picture shows them.
     fn picture(area: Rect<i32, GlobalLogical>, scale: f64, outputs: &[OutputPicture]) -> Picture {
         let size = PictureSize::of(area, scale).expect("within the limits");
-        compose(area, scale, size, outputs)
+        let whole = sampled(area, scale, size, outputs);
+        let cropped = (outputs.iter())
+            .map(|output| cropped(output, region_shown(&output.frame, area, scale, size)))
+            .collect();
+        let picture = compose(area, scale, size, cropped);
+        assert_eq!(picture.rgba, whole, "the crops show what the outputs do");
+        assert_eq!(compose(area, scale, size, outputs.to_vec()), picture);
+        picture
+    }
+
+    /// `output` read back within `region` alone.
+    fn cropped(output: &OutputPicture, region: Rect<i32, Framebuffer>) -> OutputPicture {
+        let (row, stride) = (region.width() as usize * 4, output.image.stride);
+        let left = region.left() as usize * 4;
+        let bytes = (region.top()..region.bottom())
+            .flat_map(|y| {
+                let start = y as usize * stride + left;
+                &output.image.bytes[start..start + row]
+            })
+            .copied()
+            .collect();
+        OutputPicture {
+            frame: output.frame,
+            region,
+            image: HostImage {
+                size: region.size(),
+                stride: row,
+                bytes,
+            },
+        }
     }
 
     /// An output at `origin` of `mode` at `scale` (in 120ths) turned by `transform`, whose
@@ -172,6 +292,7 @@ mod tests {
         }
         OutputPicture {
             frame,
+            region: Rect::from_size(size),
             image: HostImage {
                 size,
                 stride,
@@ -198,6 +319,92 @@ mod tests {
         for y in 0..3 {
             for x in 0..4 {
                 assert_eq!(px(&picture, x, y), [x as u8, y as u8, 7, 255], "({x}, {y})");
+            }
+        }
+    }
+
+    /// An upright output's own pixels are made the picture where they were read back, without a
+    /// second buffer: the whole output, or an area of it (at a scale that keeps the area on
+    /// whole pixels).
+    #[test]
+    fn an_upright_output_at_its_own_scale_is_made_in_place() {
+        for (scale, area) in [
+            (120, rect(0, 0, 8, 6)),
+            (120, rect(3, 1, 4, 4)),
+            (240, rect(1, 2, 3, 1)),
+            (180, rect(2, 0, 2, 4)),
+        ] {
+            let out = output((0, 0), (8, 6), scale, Transform::Normal, 7);
+            let at = f64::from(scale) / 120.0;
+            let area = area.intersection(&out.frame.logical_rect()).unwrap();
+            let expected = picture(area, at, std::slice::from_ref(&out));
+            let size = PictureSize::of(area, at).unwrap();
+            let read = cropped(&out, region_shown(&out.frame, area, at, size));
+            let memory = read.image.bytes.as_ptr();
+            let made = compose(area, at, size, vec![read]);
+            assert_eq!(made, expected, "{scale}: {area:?}");
+            assert_eq!(made.rgba.as_ptr(), memory, "{scale}: {area:?}");
+        }
+    }
+
+    /// Only what the picture shows of an output is read back: an area's own pixels, turned with
+    /// the output, one more on each side where they are resampled, and never past its edge.
+    #[test]
+    fn an_output_is_read_back_where_the_picture_shows_it() {
+        let region = |scale, transform, at: f64, area| {
+            let out = output((10, 0), (40, 20), scale, transform, 0);
+            let size = PictureSize::of(area, at).unwrap();
+            let r = region_shown(&out.frame, area, at, size);
+            (r.left(), r.top(), r.width(), r.height())
+        };
+        let upright = Transform::Normal;
+        assert_eq!(region(120, upright, 1.0, rect(12, 3, 5, 4)), (2, 3, 5, 4));
+        assert_eq!(region(240, upright, 2.0, rect(12, 3, 5, 4)), (4, 6, 10, 8));
+        assert_eq!(
+            region(120, upright, 1.0, rect(0, 0, 100, 100)),
+            (0, 0, 40, 20),
+            "no more than the output"
+        );
+        assert_eq!(
+            region(120, upright, 2.0, rect(12, 3, 5, 4)),
+            (1, 2, 7, 6),
+            "resampled: a neighbour on each side"
+        );
+        // Turned 90°, the framebuffer's last row is the screen's left column.
+        assert_eq!(
+            region(120, Transform::_90, 1.0, rect(12, 3, 5, 4)),
+            (3, 13, 4, 5)
+        );
+    }
+
+    /// A picture sampled from crops is the one of the whole outputs, whatever their scales,
+    /// turns and places and the picture's area.
+    #[test]
+    fn crops_show_what_whole_outputs_do() {
+        for transform in [
+            Transform::Normal,
+            Transform::_90,
+            Transform::_180,
+            Transform::_270,
+            Transform::Flipped,
+            Transform::Flipped90,
+        ] {
+            for (first, second) in [(120, 120), (150, 120), (180, 240), (200, 160)] {
+                let left = output((-5, 2), (24, 18), first, transform, 1);
+                let edge = left.frame.logical_rect().right();
+                let right = output((edge, 0), (20, 16), second, Transform::Normal, 2);
+                let both = [left, right];
+                for area in [
+                    rect(-5, 2, 6, 5),
+                    rect(-3, 3, 1, 1),
+                    rect(edge - 3, 1, 6, 7),
+                    rect(-8, -1, 40, 30),
+                ] {
+                    for at in [first, second] {
+                        picture(area, f64::from(at) / 120.0, &both);
+                    }
+                    picture(area, f64::from(first) / 120.0, &both[..1]);
+                }
             }
         }
     }
