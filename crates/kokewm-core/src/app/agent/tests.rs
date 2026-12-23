@@ -52,7 +52,9 @@ fn allow(c: &mut Control, peer: u64, scope: Scope) -> u64 {
 impl State {
     /// The reply to a command that is answered at once.
     pub(super) fn agent_answer(&mut self, peer: u64, value: Value) -> Value {
-        self.agent_command(peer, value).expect("a reply at once")
+        let reply = self.agent_command(peer, value).expect("a reply at once");
+        assert!(reply.fd.is_none(), "{reply:?}");
+        reply.body
     }
 }
 

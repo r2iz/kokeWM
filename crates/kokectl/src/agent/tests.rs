@@ -18,6 +18,7 @@ fn only_canonical_agent_operations_cross_the_relay() {
         r#"{"op":"create"}"#,
         r#"{"op":"attach"}"#,
         r#"{"op":"close"}"#,
+        r#"{"op":"image_fd","epoch":1,"observation":"o-1"}"#,
         r#"{"op":"status","o\u0070":"offer"}"#,
         r#"{"op":"status"} {"op":"list"}"#,
         r#"{"op":"Status"}"#,
@@ -208,6 +209,41 @@ fn a_lost_server_ends_a_waiting_agent() {
         .unwrap();
     drop(server);
     assert!(mediate(child, socket, None).is_err());
+}
+
+/// The isolated agent has pipes, which carry no file descriptors.
+#[test]
+fn no_reply_tells_an_isolated_agent_that_files_are_handed_over() {
+    let told = r#"{"capabilities":["observe","image_fd","wait"],"environment":"dedicated","id":1,"ok":true}"#;
+    let passed =
+        r#"{"capabilities":["observe","wait"],"environment":"dedicated","id":1,"ok":true}"#;
+    let script = format!(
+        r#"
+echo '{{"id":1,"op":"hello","version":2}}'
+read -r first && test "$first" = '{passed}' || exit 1
+echo '{{"id":2,"op":"status"}}'
+read -r later && test "$later" = '{passed}'"#
+    );
+    for environment in [None, Some("dedicated")] {
+        let (socket, server) = UnixStream::pair().unwrap();
+        server
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let child = Command::new("/bin/sh")
+            .args(["-c", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let task = std::thread::spawn(move || mediate(child, socket, environment));
+        let mut server = BufReader::new(server);
+        for _ in 0..2 {
+            let mut line = String::new();
+            assert!(server.read_line(&mut line).unwrap() > 0, "{environment:?}");
+            writeln!(server.get_mut(), "{told}").unwrap();
+        }
+        task.join().unwrap().unwrap();
+    }
 }
 
 /// `agent run --session` checks the connection the agent uses, not another one before it.

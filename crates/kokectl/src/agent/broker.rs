@@ -8,10 +8,14 @@
 //! when kokeWM's connection ends. It never asks for a grant again that ended. Why no grant is
 //! left it writes down for the commands that come later (see [`last_words`]).
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::VecDeque;
 use std::fs::Permissions;
 use std::io::{BufReader, ErrorKind, Read as _, Write as _};
 use std::net::Shutdown;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::Arc;
@@ -23,11 +27,14 @@ use anyhow::{Context as _, ensure};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use koke_ipc::{LineCodec, Value};
 
-use super::connection::{CallError, Connection, MAX_REPLY, MAX_REQUEST, object, read_message};
+use super::connection::{
+    CallError, Connection, IMAGE_FD, MAX_REPLY, MAX_REQUEST, object, read_message,
+};
 use super::end_reason;
 use super::endpoint::Endpoint;
 use super::last_words;
 use super::private_dir::PrivateDir;
+use super::sealed;
 use crate::now;
 
 /// How often the broker looks at its grants, and how often while a command waits for them.
@@ -614,7 +621,18 @@ impl Grants {
         request: Value,
         patience: Duration,
     ) -> Result<Value, CallError> {
-        let answer = self.connection.call(request, patience);
+        self.act_fd(access, request, patience)
+            .map(|(reply, _)| reply)
+    }
+
+    /// [`Self::act`] for a request whose reply may bring a file.
+    fn act_fd(
+        &mut self,
+        access: &str,
+        request: Value,
+        patience: Duration,
+    ) -> Result<(Value, Option<OwnedFd>), CallError> {
+        let answer = self.connection.call_fd(request, patience);
         if !matches!(&answer, Err(CallError::Refused { code, .. }) if code == "inactive_grant") {
             return answer;
         }
@@ -678,14 +696,17 @@ impl Grants {
         })
     }
 
-    /// The picture of the observation `seen`, read piece by piece. Nothing else of this
-    /// connection comes between, which would replace it.
+    /// The picture of the observation `seen`: the file kokeWM keeps it in, or else read piece
+    /// by piece. Nothing else of this connection comes between, which would replace it.
     fn picture(&mut self, epoch: &Value, seen: &Value) -> Result<Vec<u8>, CallError> {
         let size = seen["image"]["bytes"]
             .as_u64()
             .and_then(|size| usize::try_from(size).ok())
             .filter(|size| (1..=MAX_PICTURE).contains(size) && seen["image"]["format"] == "png")
             .context("kokeWM told of a picture kokectl cannot take")?;
+        if let Some(picture) = self.handed_picture(epoch, seen, size)? {
+            return Ok(picture);
+        }
         let mut picture = Vec::with_capacity(size);
         while picture.len() < size {
             let request = object([
@@ -703,6 +724,35 @@ impl Grants {
             picture.extend(data);
         }
         Ok(picture)
+    }
+
+    /// The picture from the file kokeWM hands over; `None` if it has to be read piece by piece:
+    /// kokeWM gives no file, or none came that is sealed and has `size` bytes.
+    fn handed_picture(
+        &mut self,
+        epoch: &Value,
+        seen: &Value,
+        size: usize,
+    ) -> Result<Option<Vec<u8>>, CallError> {
+        if !self.connection.supports_image_fd() {
+            return Ok(None);
+        }
+        let request = object([
+            ("op", IMAGE_FD.into()),
+            ("epoch", epoch.clone()),
+            ("observation", seen["observation"].clone()),
+        ]);
+        let (reply, file) = match self.act_fd("screen", request, crate::TIMEOUT) {
+            Err(CallError::Refused { code, .. })
+                if matches!(code.as_str(), "limit" | "unsupported" | "invalid_command") =>
+            {
+                return Ok(None);
+            }
+            answer => answer?,
+        };
+        Ok(file
+            .filter(|_| reply["bytes"] == size)
+            .and_then(|file| sealed::read(file, size)))
     }
 
     /// Presses at the start and releases at the end. If it fails in between, input is given
@@ -764,19 +814,4 @@ fn ended(reason: &str) -> Value {
 
 fn wait_time(request: &Value) -> Duration {
     Duration::from_millis(request["timeout_ms"].as_u64().unwrap_or(0))
-}
-
-#[cfg(test)]
-mod tests {
-    use rustix::process::Uid;
-
-    use super::admits;
-
-    #[test]
-    fn only_the_brokers_own_user_is_admitted() {
-        let user = Uid::from_raw(1000);
-        assert!(admits(user, user));
-        assert!(!admits(Uid::ROOT, user));
-        assert!(!admits(Uid::from_raw(1001), user));
-    }
 }

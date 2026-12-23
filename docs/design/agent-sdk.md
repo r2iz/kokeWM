@@ -85,6 +85,7 @@ headless の専用セッションでは、申請が物理クリックなしで�
 ## 観測と操作
 
 - `ObserveAsync` は、その時点の PNG、座標変換、ウィンドウの一覧を返す。ウィンドウ単位の観測に背後のアプリは写らない。
+- SDK は PNG を `image_read` で 32 KiB ずつ読む。`kokectl agent observe` は、対応した kokeWM からは [memfd でまとめて受け取る](agent-control.md#画像をファイルで受け取る)。どちらも同じ画像になる。自分でソケットに接続して `image_fd` を使う場合、渡された画像は閲覧権が終わった後も読めることと、委任ごとに直近 60 秒間で 64 回、64 MiB までの制限があることに注意する。`kokectl agent run` の中では使えない。
 - `seen.At(x, y)` は PNG のピクセルを指す。縮小した画像で位置を決めた場合は、`seen.At(x, y, width, height)` に縮小後の大きさを渡す。
 - 観測を使った操作には、同じ接続で同じ対象の `screen` と `input` が必要。
 - 操作の直前に、指定位置のウィンドウや重なりが観測時と同じかを確認する。違っていれば入力を送らず `StaleObservation` で失敗する。
@@ -155,4 +156,4 @@ scripts/check-spdx.sh
 scripts/check-forbidden.sh
 ```
 
-`check-cs.sh` はポリシー側も含む C# 全体のゲートで、SDK のテストとサンプルのビルドも行う。SDK のテストには偽の kokeWM と kokectl を使う。続けて、SDK と kokectl を kokewm-core の実際のエージェント用ソケットに接続し、名前、seat の切り替え、取り戻しの理由が伝わることを確かめる。GPU は使わない。実機での許可や、実際のアプリへの入力は別途確認する。
+`check-cs.sh` はポリシー側も含む C# 全体のゲートで、SDK のテストとサンプルのビルドも行う。SDK のテストには偽の kokeWM と kokectl を使う。続けて、SDK と kokectl を kokewm-core の実際のエージェント用ソケットに接続し、名前、seat の切り替え、取り戻しの理由が伝わることと、kokectl が画像を memfd で受け取ることを確かめる。GPU は使わない。実機での許可や、実際のアプリへの入力は別途確認する。

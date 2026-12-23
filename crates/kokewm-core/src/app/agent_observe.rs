@@ -15,7 +15,11 @@
 //!   by now, just before input is delivered there.
 //! - A view's revision goes on with each applied commit of what it shows and each change of
 //!   what lies where; not every step changes a pixel.
+//! - An image is a sealed memory file. [`State::agent_image_read`] gives its bytes piece by
+//!   piece, each authorized anew; [`State::agent_image_fd`] gives a copy of the file's fd, which
+//!   no lock and no end of the grant takes back.
 
+mod handover;
 mod mapping;
 mod snapshot;
 #[cfg(all(test, feature = "testkit"))]
@@ -24,17 +28,20 @@ mod tests;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::os::fd::OwnedFd;
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
 use koke_geom::{GlobalLogical, Point, Rect};
 use koke_time::{Clock as _, MonoTime};
+use rustix::io::{pread, retry_on_intr};
 use smithay::desktop::layer_map_for_output;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::wayland::compositor::is_sync_subsurface;
 
+use self::handover::Handovers;
 pub(crate) use self::mapping::ImageMapping;
 use self::snapshot::Snapshot;
 use super::State;
@@ -178,6 +185,7 @@ struct View {
     flight: Option<Flight>,
     settled: Option<Result<Observation, ObserveError>>,
     image: Option<Image>,
+    handed: Handovers,
     notes: VecDeque<Note>,
 }
 
@@ -217,7 +225,9 @@ struct Part {
 #[derive(Debug)]
 struct Image {
     id: String,
-    png: Vec<u8>,
+    /// Read with `pread` alone: its copies share the offset.
+    fd: OwnedFd,
+    bytes: usize,
     until: MonoTime,
 }
 
@@ -237,10 +247,47 @@ impl Observations {
     }
 }
 
+#[cfg(all(test, feature = "testkit"))]
+impl Observations {
+    /// How many files the grants there are were handed within the last window.
+    pub(super) fn files_handed(&self) -> usize {
+        self.views.values().map(|view| view.handed.count()).sum()
+    }
+}
+
 impl View {
     fn changed(&mut self, now: MonoTime) {
         self.change.revision += 1;
         self.change.at = now;
+    }
+}
+
+impl Image {
+    /// Whether it is observation `id`'s and its time has not passed.
+    fn answers(&self, id: &str, now: MonoTime) -> bool {
+        self.id == id && now < self.until
+    }
+
+    /// At most [`CHUNK`] of its bytes from `offset`.
+    fn chunk(&self, offset: u64) -> Result<ImageChunk, ObserveError> {
+        let rest = (self.bytes as u64)
+            .checked_sub(offset)
+            .ok_or(ObserveError::InvalidRequest)?;
+        let mut data = vec![0; rest.min(CHUNK as u64) as usize];
+        let mut read = 0;
+        while read < data.len() {
+            let more = retry_on_intr(|| pread(&self.fd, &mut data[read..], offset + read as u64));
+            match more {
+                Ok(n) if n > 0 => read += n,
+                other => {
+                    tracing::warn!(?other, read, "an observation's image cannot be read");
+                    return Err(ObserveError::CaptureFailed);
+                }
+            }
+        }
+        let read = read as u64;
+        let next = (read < rest).then(|| offset + read);
+        Ok(ImageChunk { data, next })
     }
 }
 
@@ -326,6 +373,7 @@ impl State {
                 flight: None,
                 settled: None,
                 image: None,
+                handed: Handovers::default(),
                 notes: VecDeque::new(),
             },
         );
@@ -391,17 +439,38 @@ impl State {
         }
         let now = self.clock.now();
         let view = self.agent_observe.view(viewer)?;
-        let png = match &view.image {
-            Some(image) if image.id == id && now < image.until => &image.png,
-            _ => return Err(ObserveError::StaleObservation),
-        };
-        let rest = usize::try_from(offset)
-            .ok()
-            .and_then(|from| png.get(from..))
-            .ok_or(ObserveError::InvalidRequest)?;
-        let data = rest[..rest.len().min(CHUNK)].to_vec();
-        let next = (data.len() < rest.len()).then(|| offset + data.len() as u64);
-        Ok(ImageChunk { data, next })
+        (view.image.as_ref())
+            .filter(|image| image.answers(id, now))
+            .ok_or(ObserveError::StaleObservation)?
+            .chunk(offset)
+    }
+
+    /// A copy of the fd of `viewer`'s latest image, `id`'s, and the image's length. Whoever has
+    /// it can read the whole image from now on, whatever becomes of the grant. Past what a grant
+    /// gets within a minute ([`Handovers`]), or without an fd to spare, it is
+    /// [`ObserveError::Limit`], and [`Self::agent_image_read`] still answers.
+    pub(crate) fn agent_image_fd(
+        &mut self,
+        viewer: Viewer,
+        id: &str,
+    ) -> Result<(OwnedFd, usize), ObserveError> {
+        if self.session_locked() {
+            return Err(ObserveError::Locked);
+        }
+        let now = self.clock.now();
+        let view = self.agent_observe.view(viewer)?;
+        let image = (view.image.as_ref())
+            .filter(|image| image.answers(id, now))
+            .ok_or(ObserveError::StaleObservation)?;
+        if !view.handed.admit(image.bytes, now) {
+            return Err(ObserveError::Limit);
+        }
+        let copy = image.fd.try_clone().map_err(|e| {
+            tracing::warn!(grant = viewer.grant, %e, "an image's fd cannot be copied");
+            ObserveError::Limit
+        })?;
+        view.handed.note(image.bytes, now);
+        Ok((copy, image.bytes))
     }
 
     /// Where the pixel `at` of `viewer`'s observation `id` is, in the coordinates input to its
@@ -605,16 +674,17 @@ impl State {
         let others: usize = (self.agent_observe.views.iter())
             .filter(|(grant, _)| **grant != viewer.grant)
             .filter_map(|(_, view)| view.image.as_ref())
-            .map(|image| image.png.len())
+            .map(|image| image.bytes)
             .sum();
-        let bytes = picture.png.len();
+        let bytes = picture.bytes;
         if others + bytes > IMAGES_MOST {
             return Err(ObserveError::Limit);
         }
         let view = self.agent_observe.view(viewer)?;
         view.image = Some(Image {
             id: id.clone(),
-            png: picture.png,
+            fd: picture.fd,
+            bytes,
             until: now.checked_add(IMAGE_LIFE).unwrap_or(now),
         });
         if view.notes.len() == NOTES {

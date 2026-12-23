@@ -6,6 +6,8 @@
 //! | `commands` | the arguments of the agent commands, and what each prints |
 //! | `broker` | the process that keeps a handle's connection, and carries out commands on it |
 //! | `connection` | one version 2 connection to an agent socket |
+//! | `fd_stream` | a socket read together with the file descriptors its peer sends |
+//! | `sealed` | reads a memory file another process handed over |
 //! | `endpoint` | the kokeWM a command names: the user's, or a dedicated session's |
 //! | `end_reason` | what kokeWM's word for why a grant ended means |
 //! | `last_words` | why a handle ended, for the commands that come after |
@@ -21,9 +23,11 @@ mod commands;
 mod connection;
 mod end_reason;
 mod endpoint;
+mod fd_stream;
 mod keys;
 mod last_words;
 mod private_dir;
+mod sealed;
 mod session;
 #[cfg(test)]
 mod tests;
@@ -40,7 +44,7 @@ use anyhow::{Context, bail};
 use koke_ipc::{LineCodec, Value};
 
 pub(crate) use commands::AgentCommand;
-use connection::{MAX_REPLY, MAX_REQUEST, read_message};
+use connection::{IMAGE_FD, MAX_REPLY, MAX_REQUEST, read_message};
 
 /// Runs `argv` isolated, with `stream` as its agent connection. If an `environment` is given,
 /// the agent must start with `hello`, and gets no further unless that is where it leads.
@@ -184,6 +188,7 @@ fn relay(
         let result = (|| {
             while let Some(environment) = environment {
                 let hello = read_message(&mut reader, MAX_REPLY)?.context("no reply to hello")?;
+                let hello = without_image_fd(hello);
                 // A refused hello led nowhere, and the agent may say it another way.
                 let refused = hello["ok"] == false;
                 if !refused && (hello["ok"] != true || hello["environment"] != environment) {
@@ -196,6 +201,7 @@ fn relay(
                 }
             }
             while let Some(reply) = read_message(&mut reader, MAX_REPLY)? {
+                let reply = without_image_fd(reply);
                 replies.write_all(&LineCodec::new(MAX_REPLY - 1).encode(&reply)?)?;
             }
             bail!("agent connection closed")
@@ -203,6 +209,15 @@ fn relay(
         let _ = ended.send(result);
     })?;
     first.recv()?.context("agent relay failed")
+}
+
+/// `reply` as the isolated agent gets it: its pipes carry no file descriptors, and so
+/// [`forward`] refuses the operation too.
+fn without_image_fd(mut reply: Value) -> Value {
+    if let Some(named) = reply.get_mut("capabilities").and_then(Value::as_array_mut) {
+        named.retain(|name| name != IMAGE_FD);
+    }
+    reply
 }
 
 /// Sends on every request the agent may make, until the end of `input`.

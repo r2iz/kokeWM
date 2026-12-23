@@ -565,6 +565,7 @@ fn hello_tells_what_this_version_has() {
         "end_reasons",
         "scroll_notches",
         "agent_names",
+        "image_fd",
     ] {
         assert!(capabilities.contains(&json!(named)), "{named}");
     }

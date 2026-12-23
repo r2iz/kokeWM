@@ -59,7 +59,8 @@ impl Run {
                     let status = f
                         .state_mut()
                         .agent_command(peer, serde_json::json!({"op":"status"}))
-                        .unwrap();
+                        .unwrap()
+                        .body;
                     assert_eq!(
                         status["state"],
                         if mode == Mode::Active {

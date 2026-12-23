@@ -17,6 +17,7 @@ use crate::testkit::fake_capture::FakeCaptureDrawer;
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::{BTN_LEFT, KEY_A};
 
+mod image_fd;
 mod scroll;
 mod seats;
 
@@ -49,7 +50,9 @@ impl Rig {
     fn send(&mut self, peer: u64, mut command: Value) -> Option<Value> {
         self.request += 1;
         command["id"] = self.request.into();
-        self.state().agent_command(peer, command)
+        let reply = self.state().agent_command(peer, command)?;
+        assert!(reply.fd.is_none(), "{reply:?}");
+        Some(reply.body)
     }
 
     fn ask(&mut self, peer: u64, command: Value) -> Value {
@@ -126,42 +129,8 @@ impl Rig {
         self.state().publish_toplevels();
     }
 
-    /// Draws the window image asked for, as the runtime does, and lets it settle.
     fn draw_window(&mut self) {
-        let mut drawer = FakeCaptureDrawer::new();
-        let now = self.state().clock.now();
-        self.state().window_shots_step_begins();
-        for job in self.state().window_shot_jobs() {
-            let s = self.f.state_mut();
-            if s.window_shot_due(&job, ShotLook::Raw, now) != Due::Draw {
-                continue;
-            }
-            let geometry = layer_geometry(job.window.geometry(), job.scale);
-            let bbox = job.window.bbox_with_popups();
-            let edge = |v: i32| (f64::from(v) * job.scale.as_f64()).round() as i32;
-            let rect = Rectangle::<i32, Physical>::new(
-                (edge(bbox.loc.x), edge(bbox.loc.y)).into(),
-                (edge(bbox.size.w), edge(bbox.size.h)).into(),
-            )
-            .merge(geometry);
-            let roomy = OffscreenUse {
-                in_use: 0,
-                budget: 1 << 30,
-            };
-            let admitted = s
-                .window_shot_admit(&job, rect.size, roomy, 0, None)
-                .unwrap();
-            s.window_shot_drawn(job.n, rect, geometry);
-            let encode = s.window_shot_encode(admitted).unwrap();
-            let (w, h) = (rect.size.w, rect.size.h);
-            drawer.paint(HostImage {
-                size: Size::<i32, Framebuffer>::new(w, h).unwrap(),
-                stride: w as usize * 4,
-                bytes: vec![255; (w * h * 4) as usize],
-            });
-            drawer.draw(vec![encode]);
-            drawer.complete();
-        }
+        draw_windows(&mut self.f);
     }
 
     /// The reply that came after its command.
@@ -189,6 +158,44 @@ impl Rig {
     fn events(&mut self, client: &mut TestClient) -> Vec<SeatEvent> {
         self.f.roundtrip(client).unwrap();
         client.take_seat_events()
+    }
+}
+
+/// Draws the window images asked for, as the runtime does, and lets them settle.
+pub(super) fn draw_windows(f: &mut Fixture) {
+    let mut drawer = FakeCaptureDrawer::new();
+    let now = f.state_mut().clock.now();
+    f.state_mut().window_shots_step_begins();
+    for job in f.state_mut().window_shot_jobs() {
+        let s = f.state_mut();
+        if s.window_shot_due(&job, ShotLook::Raw, now) != Due::Draw {
+            continue;
+        }
+        let geometry = layer_geometry(job.window.geometry(), job.scale);
+        let bbox = job.window.bbox_with_popups();
+        let edge = |v: i32| (f64::from(v) * job.scale.as_f64()).round() as i32;
+        let rect = Rectangle::<i32, Physical>::new(
+            (edge(bbox.loc.x), edge(bbox.loc.y)).into(),
+            (edge(bbox.size.w), edge(bbox.size.h)).into(),
+        )
+        .merge(geometry);
+        let roomy = OffscreenUse {
+            in_use: 0,
+            budget: 1 << 30,
+        };
+        let admitted = s
+            .window_shot_admit(&job, rect.size, roomy, 0, None)
+            .unwrap();
+        s.window_shot_drawn(job.n, rect, geometry);
+        let encode = s.window_shot_encode(admitted).unwrap();
+        let (w, h) = (rect.size.w, rect.size.h);
+        drawer.paint(HostImage {
+            size: Size::<i32, Framebuffer>::new(w, h).unwrap(),
+            stride: w as usize * 4,
+            bytes: vec![255; (w * h * 4) as usize],
+        });
+        drawer.draw(vec![encode]);
+        drawer.complete();
     }
 }
 

@@ -818,7 +818,10 @@ mod in_fonts {
 
         fn tell(s: &mut State, peer: u64, mut command: Value) {
             command["id"] = 1.into();
-            let reply = s.agent_command(peer, command).expect("a reply at once");
+            let reply = s
+                .agent_command(peer, command)
+                .expect("a reply at once")
+                .body;
             assert_eq!(reply["ok"], true, "{reply}");
         }
 

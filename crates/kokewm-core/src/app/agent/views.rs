@@ -13,8 +13,8 @@ use super::refusal::Refusal;
 use super::waits::{Reason, Until, Wait};
 use super::wire::reply;
 use super::{AccessKind, Grant, State, deadline};
-use crate::app::agent_observe::{Observation, Observed, ViewChange};
-use crate::app::agent_transport::REPLY_LIMIT;
+use crate::app::agent_observe::{Observation, ObserveError, Observed, ViewChange, Viewer};
+use crate::app::agent_transport::{AgentReply, REPLY_LIMIT};
 
 const QUIET: std::ops::RangeInclusive<u64> = 200..=5_000;
 const LONGEST_WAIT_MS: u64 = 30_000;
@@ -85,6 +85,14 @@ impl State {
             "windows":windows,"windows_omitted":omitted})
     }
 
+    /// The views `peer` may mean by an observation's ID: the one of `epoch`, or all it has.
+    fn agent_viewers(&mut self, peer: u64, epoch: Option<u64>) -> Result<Vec<Viewer>, Refusal> {
+        Ok(match epoch {
+            Some(epoch) => vec![self.agent_viewed(peer, epoch)?.viewer()],
+            None => self.agent.views_of(peer).map(Grant::viewer).collect(),
+        })
+    }
+
     pub(super) fn agent_read_image(
         &mut self,
         peer: u64,
@@ -92,12 +100,8 @@ impl State {
         observation: &str,
         offset: u64,
     ) -> Result<Value, Refusal> {
-        let viewers: Vec<_> = match epoch {
-            Some(epoch) => vec![self.agent_viewed(peer, epoch)?.viewer()],
-            None => self.agent.views_of(peer).map(Grant::viewer).collect(),
-        };
         let mut refusal = Refusal::from("inactive grant");
-        for viewer in viewers {
+        for viewer in self.agent_viewers(peer, epoch)? {
             match self.agent_image_read(viewer, observation, offset) {
                 Ok(chunk) => {
                     return Ok(json!({"data":BASE64_STANDARD.encode(chunk.data),
@@ -105,6 +109,31 @@ impl State {
                 }
                 // Only the view that holds the image can find fault with the offset.
                 Err(e) if e.code() == "invalid_request" => return Err(e.into()),
+                Err(e) => refusal = e.into(),
+            }
+        }
+        Err(refusal)
+    }
+
+    /// The reply that hands over the file of `observation`'s image. The client is authorized
+    /// this once for all of it.
+    pub(super) fn agent_image_fd_reply(
+        &mut self,
+        peer: u64,
+        epoch: Option<u64>,
+        observation: &str,
+    ) -> Result<AgentReply, Refusal> {
+        let mut refusal = Refusal::from("inactive grant");
+        for viewer in self.agent_viewers(peer, epoch)? {
+            match self.agent_image_fd(viewer, observation) {
+                Ok((fd, bytes)) => {
+                    return Ok(AgentReply {
+                        body: json!({"bytes":bytes,"fd":true}),
+                        fd: Some(fd),
+                    });
+                }
+                // Only the view that holds the image can be past its limit.
+                Err(e @ ObserveError::Limit) => return Err(e.into()),
                 Err(e) => refusal = e.into(),
             }
         }
