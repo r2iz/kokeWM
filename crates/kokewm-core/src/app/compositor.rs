@@ -79,7 +79,8 @@ impl CompositorHandler for State {
         self.input_popup_committed(surface);
         self.drag_icon_committed(surface);
         self.redraw_committed(surface);
-        self.refresh_pointer();
+        // Looked at once for all the commits a dispatch applies ([`Self::settle_pointer`]).
+        self.mark_pointer_stale();
         #[cfg(all(test, feature = "testkit"))]
         super::frame_loop::count_applied(surface);
     }

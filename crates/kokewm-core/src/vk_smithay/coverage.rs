@@ -9,6 +9,9 @@ use koke_render::ops::DrawOp;
 
 use super::frame_ops::drawn_rects;
 
+/// The room a frame starts with for what it draws: a few windows' damage.
+const DRAWN_RECTS: usize = 64;
+
 /// The scene's side of one frame: begun on the scene's history when the frame starts, it
 /// collects what the frame draws and is then checked, which chooses the encode damage.
 /// Dropped before its [`CheckedSceneFrame`] is committed, it leaves the scene's contents
@@ -35,7 +38,7 @@ impl<'h> SceneFrame<'h> {
             ticket,
             contents,
             size,
-            drawn: Vec::new(),
+            drawn: Vec::with_capacity(DRAWN_RECTS),
         }
     }
 
@@ -44,13 +47,13 @@ impl<'h> SceneFrame<'h> {
         self.drawn.extend(drawn_rects(op));
     }
 
-    /// Ends the drawing: the part of the scene to encode, as [`check`] decides it for what
-    /// was recorded, and the frame ready to be committed. A frame that fails the check is
+    /// Ends the drawing: the part of the scene to encode, as [`encode_damage`] decides it for
+    /// what was recorded, and the frame ready to be committed. A frame that fails the check is
     /// dropped, so the scene stays unknown.
     pub(crate) fn check(
         self,
     ) -> Result<(EncodeDamage, CheckedSceneFrame<'h>), IncompleteSceneRepair> {
-        let encode = check(&self.drawn, self.size, self.contents)?;
+        let encode = encode_damage(self.drawn, self.size, self.contents)?;
         Ok((
             encode,
             CheckedSceneFrame {
@@ -84,22 +87,22 @@ pub(crate) struct IncompleteSceneRepair;
 /// The encode damage of a frame that drew `drawn` on a scene of `size`: Full if `drawn`
 /// covers the scene, otherwise the union of `drawn` within the scene as disjoint
 /// rectangles. An unknown scene must be covered.
-pub(crate) fn check(
-    drawn: &[Rect<i32, Framebuffer>],
+fn encode_damage(
+    drawn: Vec<Rect<i32, Framebuffer>>,
     size: Size<i32, Framebuffer>,
     contents: SceneContents,
 ) -> Result<EncodeDamage, IncompleteSceneRepair> {
     let scene = Rect::from_size(size);
     let scene_area = i64::from(scene.width()) * i64::from(scene.height());
-    let mut clipped = Vec::with_capacity(drawn.len());
-    for r in drawn {
-        let Some(r) = r.intersection(&scene) else {
-            continue;
-        };
-        if r == scene {
-            return Ok(EncodeDamage::Full);
-        }
-        clipped.push(r);
+    let mut clipped = drawn;
+    let mut whole = false;
+    clipped.retain_mut(|r| {
+        let within = r.intersection(&scene);
+        whole |= within == Some(scene);
+        within.map(|within| *r = within).is_some()
+    });
+    if whole {
+        return Ok(EncodeDamage::Full);
     }
     if clipped.is_empty() {
         return match contents {
@@ -127,9 +130,9 @@ pub(crate) fn check(
     ys.sort_unstable();
     ys.dedup();
 
-    let mut active: Vec<Rect<i32, Framebuffer>> = Vec::new();
-    let mut band_xs: Vec<(i32, i32)> = Vec::new();
-    let mut union: Vec<Rect<i32, Framebuffer>> = Vec::new();
+    let mut active: Vec<Rect<i32, Framebuffer>> = Vec::with_capacity(clipped.len());
+    let mut band_xs: Vec<(i32, i32)> = Vec::with_capacity(clipped.len());
+    let mut union: Vec<Rect<i32, Framebuffer>> = Vec::with_capacity(clipped.len());
     let mut covered: i64 = 0;
     let mut cursor = 0;
     let mut prev_band_start = 0;
@@ -195,6 +198,16 @@ pub(crate) fn check(
         SceneContents::Known => Ok(EncodeDamage::Partial(union)),
         SceneContents::Unknown => Err(IncompleteSceneRepair),
     }
+}
+
+/// [`encode_damage`] of what a test drew.
+#[cfg(test)]
+pub(crate) fn check(
+    drawn: &[Rect<i32, Framebuffer>],
+    size: Size<i32, Framebuffer>,
+    contents: SceneContents,
+) -> Result<EncodeDamage, IncompleteSceneRepair> {
+    encode_damage(drawn.to_vec(), size, contents)
 }
 
 #[cfg(test)]

@@ -574,6 +574,25 @@ fn no_release_is_dropped_when_the_host_is_late_or_goes() {
     assert!(balanced(&client), "{:?}", client.seat_events());
 }
 
+/// The world is made for the messages it is sent for alone: not for what else a host says.
+#[test]
+fn a_world_is_made_only_for_a_host_that_is_sent_it() {
+    let mut hosted = Hosted::new();
+    let serial = |hosted: &mut Hosted| hosted.fixture.state_mut().policy.serial;
+    let before = serial(&mut hosted);
+    hosted.host.send(FromPolicy::Pong { nonce: 0 });
+    assert!(hosted.readable());
+    assert_eq!(serial(&mut hosted), before, "no world for a pong");
+
+    hosted.host.send(FromPolicy::Resync);
+    assert!(hosted.readable());
+    let sent = hosted.host.pending();
+    let [ToPolicy::FullState(world)] = sent.as_slice() else {
+        panic!("the whole world: {sent:?}");
+    };
+    assert_eq!(world.serial, before + 1);
+}
+
 /// A host that does not read what it is sent is cut once too much waits for it; until
 /// another one says `Hello`, FloatingPolicy places new windows at once.
 #[test]

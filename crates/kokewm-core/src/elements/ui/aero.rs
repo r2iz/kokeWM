@@ -134,6 +134,15 @@ impl ClientLeftOut {
     }
 }
 
+/// Whether `scene` has a backdrop: its glass and tints are all that is cut around what the
+/// window's content surely covers ([`AeroFrame::window`]).
+pub(crate) fn has_backdrop(scene: &UiScene) -> bool {
+    scene
+        .items()
+        .iter()
+        .any(|item| matches!(item.paint, Paint::Backdrop(_)))
+}
+
 /// Whether `item` (of a scene whose nodes `left_out` leave the client area out) is drawn by
 /// Aero's elements.
 pub(crate) fn draws(item: &Item, left_out: &ClientLeftOut) -> bool {

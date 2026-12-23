@@ -12,6 +12,7 @@
 //! path ([`UiDraw`]); a gradient mixes its stops' straight colors.
 
 use std::hash::Hasher;
+use std::rc::Rc;
 
 use koke_geom::{OutputPhysical, Point, Rect};
 use koke_render::ops::{ImageAnchor, ImageFit};
@@ -108,11 +109,13 @@ pub(crate) struct FillElement<T> {
     reach: Rectangle<i32, Physical>,
     area: RoundedArea,
     place: ShapePlace,
-    filled: Filled<T>,
-    /// Where it is drawn, if not all of its box (the rectangles around the client area).
-    clips: Vec<Rect<f64, OutputPhysical>>,
+    /// The paint, its cuts and its live draw are shared by the elements made of one piece.
+    filled: Rc<Filled<T>>,
+    /// Where it is drawn, if not all of its box (the rectangles around the client area; none
+    /// of them: all of its box).
+    clips: Option<Rc<[Rect<f64, OutputPhysical>]>>,
     /// A shader fill that reads the backdrop: drawn into the image's texture first (G6).
-    live: Option<Box<koke_render::UserFillDraw>>,
+    live: Option<Rc<koke_render::UserFillDraw>>,
 }
 
 impl<T> FillElement<T> {
@@ -123,13 +126,14 @@ impl<T> FillElement<T> {
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), R::Error> {
-        if let (Some(live), Filled::Image { texture, .. }) = (&self.live, &self.filled) {
+        if let (Some(live), Filled::Image { texture, .. }) = (&self.live, &*self.filled) {
             R::effects(frame).draw_user_fill(texture, live, self.backdrop())?;
         }
-        if self.clips.is_empty() {
+        let clips = self.clips.as_deref().unwrap_or_default();
+        if clips.is_empty() {
             return self.draw_within::<R>(frame, &self.place, dst, damage);
         }
-        for clip in &self.clips {
+        for clip in clips {
             let place = ShapePlace {
                 clip: Some(*clip),
                 ..self.place
@@ -146,7 +150,7 @@ impl<T> FillElement<T> {
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), R::Error> {
-        let paint = match &self.filled {
+        let paint = match &*self.filled {
             Filled::Gradient(g) => FillPaint::Gradient(g),
             Filled::Image {
                 texture,
@@ -196,16 +200,23 @@ impl<T: Clone> FillElement<T> {
             Rect::new(Point::new(c.left() + dx, c.top() + dy), c.size()).ok()
         };
         Self {
+            id: self.id.clone(),
+            commit: self.commit,
+            content: self.content,
             reach: Rectangle::new(
                 self.reach.loc + smithay::utils::Point::<i32, Physical>::from(by),
                 self.reach.size,
             ),
+            area: self.area,
             place: ShapePlace {
                 map: self.place.map.then(&map),
                 clip: self.place.clip.as_ref().and_then(shift),
             },
-            clips: self.clips.iter().filter_map(shift).collect(),
-            filled: match &self.filled {
+            clips: self
+                .clips
+                .as_deref()
+                .map(|clips| clips.iter().filter_map(shift).collect()),
+            filled: match &*self.filled {
                 Filled::Image {
                     texture,
                     size,
@@ -214,7 +225,7 @@ impl<T: Clone> FillElement<T> {
                     tile,
                     tint,
                     identity,
-                } => Filled::Image {
+                } => Rc::new(Filled::Image {
                     texture: texture.clone(),
                     size: *size,
                     copy: shift(copy).unwrap_or(*copy),
@@ -222,10 +233,10 @@ impl<T: Clone> FillElement<T> {
                     tile: *tile,
                     tint: *tint,
                     identity: *identity,
-                },
-                other => other.clone(),
+                }),
+                _ => Rc::clone(&self.filled),
             },
-            ..self.clone()
+            live: self.live.clone(),
         }
         .with_layer_commit(by)
     }
@@ -250,7 +261,7 @@ impl<T: Clone> FillElement<T> {
         let back = koke_geom::Affine2::<OutputPhysical>::translation(-dx, -dy).homography();
         let map = back.then(&self.place.map).rows().map(|row| row.map(q));
         // Its kind first: a line and a circle may have the same numbers (CP-M6-4 H5-1).
-        let lies: (u8, [i64; 4]) = match &self.filled {
+        let lies: (u8, [i64; 4]) = match &*self.filled {
             Filled::Gradient(g) => match g.line {
                 GradientLine::Linear { from, to } => {
                     let ([a, b], [c, d]) = (point(from, true), point(to, true));
@@ -264,7 +275,8 @@ impl<T: Clone> FillElement<T> {
             Filled::Image { copy, anchor, .. } => (2, rect(copy, *anchor == ImageAnchor::Shape)),
         };
         let clip = self.place.clip.as_ref().map(|c| rect(c, false));
-        let clips: Vec<[i64; 4]> = self.clips.iter().map(|c| rect(c, false)).collect();
+        let clips = self.clips.as_deref().unwrap_or_default();
+        let clips: Vec<[i64; 4]> = clips.iter().map(|c| rect(c, false)).collect();
         self.commit = commit_of(&(
             self.content,
             rect(&self.area.rect, true),
@@ -483,7 +495,7 @@ pub(super) fn item_pieces<T>(
             let Some(cache) = draw.shader_fill(&run) else {
                 return;
             };
-            live = cache.live.map(Box::new);
+            live = cache.live.map(Rc::new);
             Filled::Image {
                 texture: cache.texture,
                 size: cache.size,
@@ -520,8 +532,8 @@ pub(super) fn item_pieces<T>(
         reach,
         area,
         place: shape_place,
-        filled,
-        clips: Vec::new(),
+        filled: Rc::new(filled),
+        clips: None,
         live,
     })));
 }
@@ -587,7 +599,7 @@ pub(super) fn around_client<T>(
                     continue;
                 }
                 fill.commit = commit_of(&(fill.commit, &clips));
-                fill.clips = clips;
+                fill.clips = Some(clips.into());
                 out.push(UiPiece::Fill(fill));
             }
             other => out.push(other),
@@ -598,6 +610,8 @@ pub(super) fn around_client<T>(
 
 #[cfg(test)]
 mod tests {
+    use std::rc::Rc;
+
     use koke_geom::{OutputPhysical, Point, Rect, Size};
     use smithay::backend::renderer::Color32F;
     use smithay::backend::renderer::element::Id;
@@ -787,11 +801,11 @@ mod tests {
                 radii: Radii([0.0; 4]),
             },
             place: ShapePlace::identity(),
-            filled: Filled::Gradient(GradientFill {
+            filled: Rc::new(Filled::Gradient(GradientFill {
                 line,
                 stops: vec![(0.0, [1.0, 0.0, 0.0, 1.0]), (1.0, [0.0, 0.0, 1.0, 1.0])],
-            }),
-            clips: vec![],
+            })),
+            clips: None,
             live: None,
         }
     }
@@ -820,5 +834,43 @@ mod tests {
         })
         .moved((0, 0));
         assert_eq!(linear.commit, again.commit);
+    }
+
+    /// The elements made of a fill share its paint and cuts; only an image fixed to the
+    /// target, which moves in the units its map maps onto, is of a paint of its own once moved.
+    #[test]
+    fn a_fills_elements_share_its_paint_and_cuts() {
+        let cut =
+            Rect::new(Point::new(4.0, 6.0), Size::new(8.0, 10.0).expect("a size")).expect("a cut");
+        let gradient = FillElement {
+            clips: Some(Rc::from([cut])),
+            ..filled(GradientLine::Radial {
+                center: Point::new(20.0, 40.0),
+                radius: 20.0,
+            })
+        };
+        let element = gradient.clone();
+        assert!(Rc::ptr_eq(&gradient.filled, &element.filled));
+        assert_eq!(
+            gradient.clips.as_deref().map(<[_]>::as_ptr),
+            element.clips.as_deref().map(<[_]>::as_ptr)
+        );
+        let moved = gradient.moved((3, -2));
+        assert!(Rc::ptr_eq(&gradient.filled, &moved.filled));
+        let cuts = moved.clips.as_deref().expect("its cuts");
+        assert_eq!(cuts.len(), 1);
+        assert_eq!((cuts[0].left(), cuts[0].top()), (7.0, 4.0));
+
+        let fixed = FillElement {
+            filled: Rc::new(image()),
+            ..gradient
+        };
+        let moved = fixed.moved((3, -2));
+        let copy = |fill: &FillElement<()>| match &*fill.filled {
+            Filled::Image { copy, .. } => *copy,
+            Filled::Gradient(_) => panic!("an image"),
+        };
+        assert_eq!(copy(&moved).left(), copy(&fixed).left() + 3.0);
+        assert_eq!(copy(&moved).top(), copy(&fixed).top() - 2.0);
     }
 }

@@ -59,17 +59,18 @@ impl State {
         if self.draws_across_outputs() {
             return Route::Everywhere;
         }
-        let mut outputs = match self.root_of(surface) {
+        let mut outputs = BTreeSet::new();
+        match self.root_of(surface) {
             Some(Root::Window(id)) if self.window_rests(id) => {
-                let mut outputs = self
-                    .drawn_roots
-                    .outputs_showing(id, self.outputs.iter().map(|(o, _)| o));
+                let showing = self.outputs.iter().map(|(o, _)| o);
+                outputs.extend(showing.filter(|&o| self.drawn_roots.may_show(o, id)));
                 outputs.extend(self.outputs_drawing(id));
-                outputs
             }
-            Some(Root::OnOutput(o)) => BTreeSet::from([o]),
+            Some(Root::OnOutput(o)) => {
+                outputs.insert(o);
+            }
             Some(Root::Window(_)) | None => return Route::Everywhere,
-        };
+        }
         outputs.extend(self.paced_output(surface));
         Route::Outputs(outputs)
     }

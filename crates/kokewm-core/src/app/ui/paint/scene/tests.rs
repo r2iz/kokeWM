@@ -251,3 +251,89 @@ fn the_painter_draws_shapes_shadows_for_outputs_and_shots_that_keep_them() {
     assert!(draws_shadows(shot(true)), "a shot that keeps them");
     assert!(!draws_shadows(shot(false)), "a shot without shadow");
 }
+
+/// A run compared with the want its holder has says what the want it makes would: every part
+/// of it counts, and its color's alpha, which is no part of its raster (J-4798), does not.
+#[test]
+fn a_run_is_the_want_it_makes_alone() {
+    use koke_ui::{FontFamily, GenericFamily, Overflow, TextAlign, TextPaint, TextSize};
+
+    use crate::app::ui::text_cache::TextAsk;
+    use crate::elements::ui::UiTextRun;
+
+    let base = TextPaint {
+        text: "kokeWM".into(),
+        family: FontFamily::default(),
+        size: 13.0,
+        weight: 400,
+        color: Color(0x1020_30FF),
+        align: TextAlign::Start,
+        overflow: Overflow::Ellipsis,
+        measured: TextSize {
+            width: 50.0,
+            height: 16.0,
+            baseline: 12.0,
+        },
+    };
+    let with = |change: &dyn Fn(&mut TextPaint)| {
+        let mut paint = base.clone();
+        change(&mut paint);
+        paint
+    };
+    let paints = [
+        base.clone(),
+        with(&|p| p.text = "kokeWN".into()),
+        with(&|p| p.family = FontFamily::Generic(GenericFamily::Monospace)),
+        with(&|p| p.family = FontFamily::Name("Noto Sans".into())),
+        with(&|p| p.family = FontFamily::Name("Noto Serif".into())),
+        with(&|p| {
+            p.family = FontFamily::Name("Noto Serif".into());
+            p.size = 14.0;
+        }),
+        with(&|p| {
+            p.family = FontFamily::Name("Noto Serif".into());
+            p.weight = 700;
+        }),
+        with(&|p| {
+            p.family = FontFamily::Name("Noto Serif".into());
+            p.overflow = Overflow::Clip;
+        }),
+        with(&|p| p.size = 14.0),
+        with(&|p| p.weight = 700),
+        with(&|p| p.overflow = Overflow::Clip),
+        with(&|p| p.color = Color(0x1020_31FF)),
+        with(&|p| p.color = Color(0x1020_3080)),
+    ];
+    let scale = |wire| Scale120::from_wire(wire).expect("a scale");
+    let places = [
+        (100.0, scale(120), 0),
+        (101.0, scale(120), 0),
+        (100.0, scale(180), 0),
+        (100.0, scale(120), 2),
+    ];
+    let runs: Vec<UiTextRun<'_>> = paints
+        .iter()
+        .flat_map(|paint| {
+            places.map(|(room, scale, subpixel_x)| UiTextRun {
+                window: window(1),
+                node: NodeId(3),
+                paint,
+                room,
+                scale,
+                subpixel_x,
+            })
+        })
+        .collect();
+    for run in &runs {
+        assert!(run.is(&run.want()), "{run:?}");
+        for other in &runs {
+            let held = other.want();
+            assert_eq!(run.is(&held), run.want() == held, "{run:?} of {held:?}");
+        }
+    }
+    let translucent = UiTextRun {
+        paint: paints.last().expect("the last"),
+        ..runs[0]
+    };
+    assert!(translucent.is(&runs[0].want()), "the alpha is not its own");
+}

@@ -180,6 +180,33 @@ pub(crate) struct TextWant {
     pub(crate) spec: RasterSpec,
 }
 
+impl TextWant {
+    /// Whether it is of the run `other` is of, whatever their rasters.
+    fn is_of_run_of(&self, other: &Self) -> bool {
+        self.text == other.text && self.style == other.style && self.room == other.room
+    }
+}
+
+/// What asks for a run: a [`TextWant`], or what one is made of, which a frame that asks for
+/// what its holder has already only compares.
+pub(crate) trait TextAsk {
+    /// Whether `held` is the want it makes.
+    fn is(&self, held: &TextWant) -> bool;
+
+    /// The want it makes.
+    fn want(&self) -> TextWant;
+}
+
+impl TextAsk for TextWant {
+    fn is(&self, held: &TextWant) -> bool {
+        self == held
+    }
+
+    fn want(&self) -> TextWant {
+        self.clone()
+    }
+}
+
 /// A raster to draw: its textures by row band, top to bottom.
 #[derive(Clone, Debug)]
 pub(crate) struct TextDraw<T> {
@@ -296,6 +323,8 @@ pub(crate) struct Uploaded {
 #[derive(Debug)]
 struct Holding {
     want: TextWant,
+    /// Those of `want` under the cache's font epoch.
+    keys: ShapeKeys,
     slot: SlotKey,
     asked: bool,
     /// Its result did not fit within the referenced CPU rasters' bound: it asks again once a
@@ -324,11 +353,46 @@ struct Learned {
     fits: bool,
 }
 
+/// The shapes a want may be set as under one font epoch, kept with it: a key hashes its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ShapeKeys {
+    /// Without a room limit.
+    whole: Arc<ShapeKey>,
+    /// Within the want's room.
+    within: Arc<ShapeKey>,
+}
+
+impl ShapeKeys {
+    fn new(want: &TextWant, epoch: FontEpoch) -> Self {
+        let within = ShapeKey::new(&want.text, &want.style, want.room, epoch);
+        Self {
+            whole: Arc::new(within.unbounded()),
+            within: Arc::new(within),
+        }
+    }
+
+    /// The shape a want of these keys within `room` is set as, and the room it is asked
+    /// within: without a room limit when a shape of its run told a natural width that fits its
+    /// room (J-4798), else its room.
+    fn set_within(&self, room: f32, shapes: &HashMap<ShapeKey, Learned>) -> (&Arc<ShapeKey>, f32) {
+        match shapes.get(&*self.whole) {
+            Some(learned) if learned.natural <= room => (&self.whole, f32::INFINITY),
+            _ => (&self.within, room),
+        }
+    }
+
+    /// The coverage ([`coverage_of`]) of the shape of `key`, one of these, that `fits` its room
+    /// or not.
+    fn coverage(&self, key: &Arc<ShapeKey>, fits: bool) -> Arc<ShapeKey> {
+        Arc::clone(if fits { &self.whole } else { key })
+    }
+}
+
 /// The coverage a raster is of (m8-plan 3.1, J-8428): the run's text, style and font epoch,
 /// and its cut, as the key of the shape that sets it (a run that fits in its room: its whole
 /// shape's, whatever room it was asked in and whichever id the worker gave it).
-fn coverage_of(key: &ShapeKey, fits: bool) -> ShapeKey {
-    if fits { key.unbounded() } else { key.clone() }
+fn coverage_of(key: &ShapeKey, fits: bool) -> Arc<ShapeKey> {
+    Arc::new(if fits { key.unbounded() } else { key.clone() })
 }
 
 /// What a text shadow's mask is of (judgment-log 145): its run's coverage ([`coverage_of`]) and
@@ -337,7 +401,7 @@ fn coverage_of(key: &ShapeKey, fits: bool) -> ShapeKey {
 /// given one asked within it, and another asked without: J-4798).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct MaskOf {
-    coverage: ShapeKey,
+    coverage: Arc<ShapeKey>,
     spec: RasterSpec,
 }
 
@@ -351,7 +415,7 @@ struct Band<T> {
 #[derive(Debug)]
 struct GpuRaster<T> {
     /// The run's coverage ([`coverage_of`]).
-    coverage: ShapeKey,
+    coverage: Arc<ShapeKey>,
     size: (u32, u32),
     pad: u32,
     bytes: usize,
@@ -461,46 +525,58 @@ impl<T: Clone> TextCache<T> {
     pub(crate) fn text<S>(
         &mut self,
         holder: TextHolder,
-        want: &TextWant,
+        want: &impl TextAsk,
         store: &S,
     ) -> Option<TextDraw<T>>
     where
         S: UiTextureStore<Texture = T>,
     {
         self.hold(holder, want);
-        let (shape_key, room) = self.shape_key(want);
-        let target = self.shapes.get(&shape_key).map(|learned| {
-            let mask = matches!(want.spec.paint, RasterPaint::Shadow(_)).then(|| MaskOf {
-                coverage: coverage_of(&shape_key, learned.fits),
-                spec: want.spec,
-            });
-            let key = mask
-                .and_then(|mask| self.masks.get(&mask).copied())
-                .unwrap_or(RasterKey {
-                    shape: learned.id,
-                    spec: want.spec,
-                });
-            (key, learned.fits)
-        });
+        let shown = self.settle(holder, store)?;
+        self.drawable(&shown, store)
+    }
+
+    /// Follows what `holder` wants: takes up its raster or asks the worker for it, and shows
+    /// the one that is up. Returns the raster it shows, which may be of an earlier generation.
+    fn settle<S>(&mut self, holder: TextHolder, store: &S) -> Option<RasterKey>
+    where
+        S: UiTextureStore<Texture = T>,
+    {
         let holding = &self.holders[&holder];
-        let (shown, pending, asked, slot) =
-            (holding.shown, holding.pending, holding.asked, holding.slot);
+        let spec = holding.want.spec;
+        let (shape_key, room) = holding.keys.set_within(holding.want.room, &self.shapes);
+        let target = self.shapes.get(&**shape_key).map(|learned| {
+            let mask = MaskOf {
+                coverage: holding.keys.coverage(shape_key, learned.fits),
+                spec,
+            };
+            let masked = match spec.paint {
+                RasterPaint::Shadow(_) => self.masks.get(&mask).copied(),
+                RasterPaint::Color(_) => None,
+            };
+            let key = masked.unwrap_or(RasterKey {
+                shape: learned.id,
+                spec,
+            });
+            (key, mask.coverage)
+        });
+        let (shown, pending, asked) = (holding.shown, holding.pending, holding.asked);
         match target {
             Some((key, _)) if shown == Some(key) || pending == Some(key) => {}
-            Some((key, fits)) => match self.rasters.try_acquire(&key) {
+            Some((key, coverage)) => match self.rasters.try_acquire(&key) {
                 Ok(Some(pixels)) => {
                     self.set_pending(holder, Some(key));
-                    self.gpu_acquire(key, pixels, coverage_of(&shape_key, fits));
+                    self.gpu_acquire(key, pixels, coverage);
                 }
-                Ok(None) if !asked => self.ask(holder, slot, want, room),
+                Ok(None) if !asked => self.ask(holder, room),
                 Ok(None) => {}
                 Err(_) => self.wait_for_room(holder),
             },
-            None if !asked => self.ask(holder, slot, want, room),
+            None if !asked => self.ask(holder, room),
             None => {}
         }
         if let Some(key) = self.holders[&holder].pending
-            && self.drawable(&key, store).is_some()
+            && self.is_up(&key, store)
         {
             let holding = self.holders.get_mut(&holder).expect("held");
             let old = holding.shown.replace(key);
@@ -510,8 +586,7 @@ impl<T: Clone> TextCache<T> {
             }
         }
         self.sync_census();
-        let shown = self.holders[&holder].shown?;
-        self.drawable(&shown, store)
+        self.holders[&holder].shown
     }
 
     /// What the text shadow `index` of `text`'s node (its layer [`TextLayer::Shadow`]) draws
@@ -522,7 +597,7 @@ impl<T: Clone> TextCache<T> {
     pub(crate) fn shadow<S>(
         &mut self,
         text: TextHolder,
-        want: &TextWant,
+        want: &impl TextAsk,
         index: u8,
         spec: ShadowSpec,
         store: &S,
@@ -530,21 +605,35 @@ impl<T: Clone> TextCache<T> {
     where
         S: UiTextureStore<Texture = T>,
     {
-        let shown = self.text(text, want, store).map(|drawn| drawn.key);
-        let mask = TextWant {
-            spec: RasterSpec {
-                paint: RasterPaint::Shadow(spec),
-                ..want.spec
-            },
-            ..want.clone()
-        };
+        self.hold(text, want);
+        let shown = self.settle(text, store);
+        let shown = shown.filter(|key| self.is_up(key, store));
         let layer = TextHolder {
             layer: TextLayer::Shadow(index),
             ..text
         };
-        let drawn = self.text(layer, &mask, store)?;
-        let shown = shown?;
-        (self.coverage(&drawn.key) == self.coverage(&shown)).then_some(drawn)
+        self.hold_mask(layer, text, spec);
+        let mask = self.settle(layer, store)?;
+        let drawn = self.drawable(&mask, store)?;
+        (self.coverage(&mask) == self.coverage(&shown?)).then_some(drawn)
+    }
+
+    /// Keeps `layer` with the mask `spec` of the run `text` holds, as [`Self::hold`].
+    fn hold_mask(&mut self, layer: TextHolder, text: TextHolder, spec: ShadowSpec) {
+        let run = &self.holders[&text].want;
+        let spec = RasterSpec {
+            paint: RasterPaint::Shadow(spec),
+            ..run.spec
+        };
+        let held = self.holders.get(&layer).map(|holding| &holding.want);
+        if held.is_some_and(|held| held.spec == spec && held.is_of_run_of(run)) {
+            return;
+        }
+        let mask = TextWant {
+            spec,
+            ..run.clone()
+        };
+        self.hold(layer, &mask);
     }
 
     /// What `key`'s raster covers, as a text shadow's mask and its text compare (J-8428): the
@@ -580,6 +669,9 @@ impl<T: Clone> TextCache<T> {
             let epoch = self.epoch;
             self.shapes.retain(|key, _| key.epoch() == epoch);
             self.shape_order.retain(|key| key.epoch() == epoch);
+            for holding in self.holders.values_mut() {
+                holding.keys = ShapeKeys::new(&holding.want, epoch);
+            }
             // Requests made before the first fonts loaded are answered under them.
             if !first {
                 self.holders.values_mut().for_each(Holding::ask_again);
@@ -608,7 +700,7 @@ impl<T: Clone> TextCache<T> {
             let holder = self.slots.get(&result.slot).copied().filter(|holder| {
                 let holding = &self.holders[holder];
                 holding.want.spec == key.spec
-                    && self.is_of(&holding.want, &result.key, fits)
+                    && self.is_of(holding, &result.key, fits)
                     && holding.shown != Some(key)
                     && holding.pending != Some(key)
             });
@@ -628,13 +720,11 @@ impl<T: Clone> TextCache<T> {
         unshown
     }
 
-    /// Whether a shape of `key` (one that `fits` its room or not) is of `want`'s run: asked
-    /// within its room, as it is set now, or (fitting) as its whole shape.
-    fn is_of(&self, want: &TextWant, key: &ShapeKey, fits: bool) -> bool {
-        let wanted = self.shape_key(want).0;
-        ShapeKey::new(&want.text, &want.style, want.room, self.epoch) == *key
-            || wanted == *key
-            || (fits && wanted == key.unbounded())
+    /// Whether a shape of `key` (one that `fits` its room or not) is of the run `holding` wants:
+    /// asked within its room, as it is set now, or (fitting) as its whole shape.
+    fn is_of(&self, holding: &Holding, key: &ShapeKey, fits: bool) -> bool {
+        let (wanted, _) = (holding.keys).set_within(holding.want.room, &self.shapes);
+        *holding.keys.within == *key || **wanted == *key || (fits && **wanted == key.unbounded())
     }
 
     /// The worker made no mask past one raster's bounds for `slot`'s request of the shape
@@ -651,7 +741,7 @@ impl<T: Clone> TextCache<T> {
         if !holding.asked
             || holding.waits_for_room
             || !matches!(holding.want.spec.paint, RasterPaint::Shadow(_))
-            || !self.is_of(&holding.want, key, fits)
+            || !self.is_of(holding, key, fits)
         {
             return false;
         }
@@ -837,22 +927,25 @@ impl<T: Clone> TextCache<T> {
     /// drops the raster it was waiting for and asks again, and one of another scale drops
     /// the raster shown too (it would draw at the wrong size), as does a shot's holder on any
     /// change (a shot draws no earlier text: SHOT-A#3).
-    fn hold(&mut self, holder: TextHolder, want: &TextWant) {
-        if let Some(held) = self.holders.get(&holder).map(|h| &h.want)
-            && held != want
-            && held.spec == want.spec
-            && self.shape_key(held) == self.shape_key(want)
-        {
-            // Another room the run fits in as well: the same shape and raster (J-4798).
-            self.holders.get_mut(&holder).expect("held").want = want.clone();
+    fn hold(&mut self, holder: TextHolder, ask: &impl TextAsk) {
+        let held = self.holders.get_mut(&holder);
+        if held.as_ref().is_some_and(|holding| ask.is(&holding.want)) {
             return;
         }
-        if let Some(holding) = self.holders.get_mut(&holder) {
-            if holding.want == *want {
+        let want = ask.want();
+        let keys = ShapeKeys::new(&want, self.epoch);
+        if let Some(holding) = held {
+            let was = std::mem::replace(&mut holding.want, want);
+            let were = std::mem::replace(&mut holding.keys, keys);
+            let want = &holding.want;
+            if was.spec == want.spec
+                && were.set_within(was.room, &self.shapes)
+                    == holding.keys.set_within(want.room, &self.shapes)
+            {
+                // Another room the run fits in as well: the same shape and raster (J-4798).
                 return;
             }
-            let rescaled = holding.want.spec.scale != want.spec.scale;
-            holding.want = want.clone();
+            let rescaled = was.spec.scale != want.spec.scale;
             holding.ask_again();
             let stale = rescaled || matches!(holder.viewer, TextViewer::Shot(_));
             let dropped = if stale { holding.shown.take() } else { None };
@@ -871,7 +964,8 @@ impl<T: Clone> TextCache<T> {
         self.holders.insert(
             holder,
             Holding {
-                want: want.clone(),
+                want,
+                keys,
                 slot,
                 asked: false,
                 waits_for_room: false,
@@ -881,24 +975,16 @@ impl<T: Clone> TextCache<T> {
         );
     }
 
-    /// The shape `want` is set as, and the room it is asked within: without a room limit
-    /// when a shape of its run told a natural width that fits its room (J-4798), else its
-    /// room.
-    fn shape_key(&self, want: &TextWant) -> (ShapeKey, f32) {
-        let whole = ShapeKey::new(&want.text, &want.style, f32::INFINITY, self.epoch);
-        match self.shapes.get(&whole) {
-            Some(learned) if learned.natural <= want.room => (whole, f32::INFINITY),
-            _ => (
-                ShapeKey::new(&want.text, &want.style, want.room, self.epoch),
-                want.room,
-            ),
-        }
-    }
-
-    fn ask(&mut self, holder: TextHolder, slot: SlotKey, want: &TextWant, room: f32) {
+    /// Asks the worker for what `holder` wants, set within `room`.
+    fn ask(&mut self, holder: TextHolder, room: f32) {
         if !self.rasters.has_room() {
             return;
         }
+        let Some(holding) = self.holders.get_mut(&holder) else {
+            return;
+        };
+        holding.asked = true;
+        let (slot, want) = (holding.slot, &holding.want);
         self.asks.retain(|(s, _)| *s != slot);
         self.asks.push((
             slot,
@@ -909,9 +995,6 @@ impl<T: Clone> TextCache<T> {
                 raster: Some(want.spec),
             },
         ));
-        if let Some(holding) = self.holders.get_mut(&holder) {
-            holding.asked = true;
-        }
     }
 
     /// Sets the raster `holder` waits for, releasing the one it waited for.
@@ -958,7 +1041,7 @@ impl<T: Clone> TextCache<T> {
 
     /// One more reference to `key`'s GPU raster (made of `pixels`, of the run's `coverage`, if
     /// there is none), whose CPU raster the caller referenced.
-    fn gpu_acquire(&mut self, key: RasterKey, pixels: Arc<TextRaster>, coverage: ShapeKey) {
+    fn gpu_acquire(&mut self, key: RasterKey, pixels: Arc<TextRaster>, coverage: Arc<ShapeKey>) {
         if let Some(entry) = self.gpu.get_mut(&key) {
             if entry.refs == 0 {
                 sub(&mut self.gpu_lru, entry.bytes);
@@ -972,7 +1055,7 @@ impl<T: Clone> TextCache<T> {
         if matches!(key.spec.paint, RasterPaint::Shadow(_)) {
             self.masks
                 .entry(MaskOf {
-                    coverage: coverage.clone(),
+                    coverage: Arc::clone(&coverage),
                     spec: key.spec,
                 })
                 .or_insert(key);
@@ -1051,7 +1134,7 @@ impl<T: Clone> TextCache<T> {
     fn drop_gpu(&mut self, key: &RasterKey) -> Option<GpuRaster<T>> {
         let gone = self.gpu.remove(key)?;
         let mask = MaskOf {
-            coverage: gone.coverage.clone(),
+            coverage: Arc::clone(&gone.coverage),
             spec: key.spec,
         };
         if self.masks.get(&mask) == Some(key) {
@@ -1060,15 +1143,22 @@ impl<T: Clone> TextCache<T> {
         Some(gone)
     }
 
+    /// Whether all of `key`'s raster is up in `store`'s generation.
+    fn is_up<S>(&self, key: &RasterKey, store: &S) -> bool
+    where
+        S: UiTextureStore<Texture = T>,
+    {
+        (self.gpu.get(key)).is_some_and(|entry| {
+            entry.is_whole() && entry.bands.iter().all(|b| store.holds(&b.texture))
+        })
+    }
+
     /// `key`'s raster if all of it is up in `store`'s generation.
     fn drawable<S>(&self, key: &RasterKey, store: &S) -> Option<TextDraw<T>>
     where
         S: UiTextureStore<Texture = T>,
     {
-        let entry = self.gpu.get(key)?;
-        if !entry.is_whole() || !entry.bands.iter().all(|b| store.holds(&b.texture)) {
-            return None;
-        }
+        let entry = self.gpu.get(key).filter(|_| self.is_up(key, store))?;
         Some(TextDraw {
             key: *key,
             size: entry.size,

@@ -130,6 +130,23 @@ struct Connection {
     sent_world: Option<World>,
 }
 
+/// What the host sent, read from its connection ([`Remote::hear`]) and not taken yet
+/// ([`Remote::take_heard`]).
+pub(crate) struct Heard {
+    messages: Vec<FromPolicy>,
+    /// How the read ended, after the messages.
+    status: Result<(), ChannelError>,
+}
+
+impl Heard {
+    /// Whether the host is sent the whole world for a message among it.
+    pub(crate) fn wants_the_world(&self) -> bool {
+        self.messages
+            .iter()
+            .any(|msg| matches!(msg, FromPolicy::Hello(_) | FromPolicy::Resync))
+    }
+}
+
 /// The pings of a connection.
 #[derive(Debug)]
 struct Ping {
@@ -198,12 +215,32 @@ impl Remote {
 
     /// The connection `id` can be read at `now`: takes what the host sent (`world` is what
     /// it is sent after its `Hello`). Returns whether the connection is still open.
+    #[cfg(test)]
     pub(crate) fn readable(&mut self, id: ConnectionId, world: &World, now: MonoTime) -> bool {
-        let Some(connection) = self.open(id) else {
-            return false;
-        };
+        self.hear(id)
+            .is_some_and(|heard| self.take_heard(id, heard, Some(world), now))
+    }
+
+    /// The connection `id` can be read: what the host sent, for [`Self::take_heard`]; `None`
+    /// if it is not the open one.
+    pub(crate) fn hear(&mut self, id: ConnectionId) -> Option<Heard> {
+        let connection = self.open(id)?;
         let mut messages = Vec::new();
         let status = connection.channel.receive(&mut messages);
+        Some(Heard { messages, status })
+    }
+
+    /// Takes what the host sent over the connection `id` ([`Self::hear`]) at `now`, with the
+    /// `world` it is sent if it [wants it](Heard::wants_the_world). Returns whether the
+    /// connection is still open.
+    pub(crate) fn take_heard(
+        &mut self,
+        id: ConnectionId,
+        heard: Heard,
+        world: Option<&World>,
+        now: MonoTime,
+    ) -> bool {
+        let Heard { messages, status } = heard;
         for msg in messages {
             if let Err(why) = self.take(msg, world, now) {
                 self.cut(&why);
@@ -258,13 +295,15 @@ impl Remote {
         self.connection.as_mut().filter(|c| c.id == id)
     }
 
-    /// Takes one message the host sent, read at `now`.
-    fn take(&mut self, msg: FromPolicy, world: &World, now: MonoTime) -> Result<(), Cut> {
+    /// Takes one message the host sent, read at `now`; `world` is there for one that
+    /// [wants it](Heard::wants_the_world).
+    fn take(&mut self, msg: FromPolicy, world: Option<&World>, now: MonoTime) -> Result<(), Cut> {
         let Some(connection) = &mut self.connection else {
             return Ok(());
         };
         match msg {
             FromPolicy::Hello(hello) => {
+                let world = world.expect("a hello is sent the world");
                 let [welcome, _] = self.arbiter.hello(&hello, world.clone())?;
                 let version = self.arbiter.version().unwrap_or(1);
                 tracing::info!(
@@ -331,6 +370,7 @@ impl Remote {
                     return Ok(());
                 }
                 tracing::debug!("the policy asked for the whole world");
+                let world = world.expect("a resync is sent the world");
                 send_whole_world(connection, world, 2)?;
             }
             message @ FromPolicy::DeclareShader(_) => {
@@ -494,13 +534,13 @@ fn send_world(
     world: &World,
     version: u32,
 ) -> Result<(), ChannelError> {
-    let world = world_of_version(world, version);
     let Some(sent) = &connection.sent_world else {
-        return send_whole_world(connection, &world, version);
+        return send_whole_world(connection, world, version);
     };
-    if same_world(sent, &world) {
+    if holds_world(sent, world) {
         return Ok(());
     }
+    let world = world_of_version(world, version);
     if version >= 2 {
         let change = delta::diff(sent, &world);
         connection.channel.send(ToPolicy::WorldDelta(change))?;
@@ -513,8 +553,10 @@ fn send_world(
     Ok(())
 }
 
-/// Whether two worlds are the same but for their serials.
-fn same_world(a: &World, b: &World) -> bool {
+/// Whether a host that was sent `sent` (a world as its version has it) holds `world` but for
+/// its serial. A world as any version has it is the whole one without its pointer
+/// ([`world_of_version`]), so nothing is copied to compare them.
+fn holds_world(sent: &World, world: &World) -> bool {
     let World {
         serial: _,
         outputs,
@@ -522,16 +564,15 @@ fn same_world(a: &World, b: &World) -> bool {
         stack,
         window_focus,
         keyboard_owner_kind,
-        pointer,
+        pointer: _,
         groups,
-    } = a;
-    *outputs == b.outputs
-        && *windows == b.windows
-        && *stack == b.stack
-        && *window_focus == b.window_focus
-        && *keyboard_owner_kind == b.keyboard_owner_kind
-        && *pointer == b.pointer
-        && *groups == b.groups
+    } = sent;
+    *outputs == world.outputs
+        && *windows == world.windows
+        && *stack == world.stack
+        && *window_focus == world.window_focus
+        && *keyboard_owner_kind == world.keyboard_owner_kind
+        && *groups == world.groups
 }
 
 impl PolicyPort for Remote {

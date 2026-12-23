@@ -10,7 +10,7 @@ use std::time::Duration;
 use calloop::{EventLoop, ping::make_ping};
 use png::{BitDepth, ColorType, Encoder};
 
-use super::bitmap::{MAX_PNG_BYTES, load_png, load_svg};
+use super::bitmap::{MAX_PNG_BYTES, load_png, load_svg, premultiplied};
 use super::desktop::DesktopIndex;
 use super::roots::IconRoots;
 use super::theme::ThemeLookup;
@@ -517,6 +517,18 @@ fn png_normalizes_rgb_rgba_grayscale_and_palette_with_transparency() {
         None,
     );
     assert_eq!(load_png(&path).unwrap().rgba, [0x90, 0x90, 0x90, 0xff]);
+}
+
+#[test]
+fn a_premultiplied_channel_is_the_one_of_the_float_product() {
+    for channel in 0..=255_u8 {
+        for alpha in 0..=255_u8 {
+            let straight = [channel, 0, 255, alpha].map(|v| f64::from(v) / 255.0);
+            let expected =
+                koke_color::alpha::premultiply(straight).map(|v| (v * 255.0).round() as u8);
+            assert_eq!(premultiplied([channel, 0, 255, alpha]), expected);
+        }
+    }
 }
 
 #[test]

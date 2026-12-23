@@ -377,7 +377,7 @@ impl EffectOps for &mut VkFrame<'_, '_> {
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), VkSmithayError> {
         let source = self.plane_source(texture)?;
-        for op in self.space.plane(source, effect, dst, damage, self.filters) {
+        if let Some(op) = (self.space).plane_op(source, effect, dst, damage, self.filters) {
             self.record(op);
         }
         Ok(())
@@ -393,7 +393,7 @@ impl EffectOps for &mut VkFrame<'_, '_> {
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), VkSmithayError> {
         let (old, new) = (self.plane_source(old)?, self.plane_source(new)?);
-        for op in self
+        if let Some(op) = self
             .space
             .crossfade(old, new, t, effect, dst, damage, self.filters)
         {
@@ -410,7 +410,7 @@ impl EffectOps for &mut VkFrame<'_, '_> {
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), VkSmithayError> {
         let source = self.plane_source(texture)?;
-        for op in self.space.mesh(source, effect, dst, damage, self.filters) {
+        if let Some(op) = (self.space).mesh_op(source, effect, dst, damage, self.filters) {
             self.record(op);
         }
         Ok(())
@@ -437,14 +437,13 @@ impl EffectOps for &mut VkFrame<'_, '_> {
                 koke_render::ops::UserSecond::Backdrop(backdrop.0.clone())
             }
         };
-        let ops = match surface {
-            UserSurface::Plane(effect) => {
-                self.space.plane(source, effect, dst, damage, self.filters)
-            }
-            UserSurface::Mesh(effect) => self.space.mesh(source, effect, dst, damage, self.filters),
+        let (space, filters) = (self.space, self.filters);
+        let op = match surface {
+            UserSurface::Plane(effect) => space.plane_op(source, effect, dst, damage, filters),
+            UserSurface::Mesh(effect) => space.mesh_op(source, effect, dst, damage, filters),
         };
-        for op in ops {
-            self.record(frame_ops::user_draw(op, second.clone(), shade));
+        if let Some(op) = op {
+            self.record(frame_ops::user_draw(op, second, shade));
         }
         Ok(())
     }
@@ -456,7 +455,7 @@ impl EffectOps for &mut VkFrame<'_, '_> {
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), VkSmithayError> {
-        for op in self.space.sdf(shape, place, dst, damage) {
+        if let Some(op) = self.space.sdf(shape, place, dst, damage) {
             self.record(op);
         }
         Ok(())
@@ -596,16 +595,9 @@ impl EffectOps for &mut VkFrame<'_, '_> {
             return Ok(());
         }
         let source = self.plane_source(mask)?;
-        let ops: Vec<_> = self
-            .space
-            .mesh(source, effect, dst, damage, self.filters)
-            .into_iter()
-            .filter_map(|op| aero::mesh_glass_draw(&backdrop.0, op))
-            .collect();
-        if !ops.is_empty() {
+        let mesh = (self.space).mesh_op(source, effect, dst, damage, self.filters);
+        if let Some(op) = mesh.and_then(|op| aero::mesh_glass_draw(&backdrop.0, op)) {
             self.recorder.glass_drawn(&backdrop.0);
-        }
-        for op in ops {
             self.record(op);
         }
         Ok(())

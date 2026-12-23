@@ -344,7 +344,7 @@ pub(crate) struct Picture {
 impl Picture {
     /// The picture of a declared image: its premultiplied RGBA8 as ARGB8888.
     pub(crate) fn of_image(view: ImageView<'_>) -> Self {
-        let pixels: Vec<u8> = view
+        let pixels: Rc<[u8]> = view
             .rgba
             .as_chunks::<4>()
             .0
@@ -353,7 +353,7 @@ impl Picture {
             .collect();
         let side = |px: u32| f64::from(px) * 120.0 / f64::from(view.scale120);
         Self {
-            pixels: pixels.into(),
+            pixels,
             width: view.width,
             height: view.height,
             scale120: view.scale120,

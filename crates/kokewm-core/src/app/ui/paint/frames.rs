@@ -34,7 +34,7 @@ use crate::app::ui::text_cache::{TextViewer, UiTextureStore};
 use crate::elements::declared::NodeContent;
 use crate::elements::scene::{SceneSnapshot, SceneUi, SceneWindow, ui_origin};
 use crate::elements::ui::aero::{
-    AeroFrame, ClientCover, FrameWindow, admit_frame, mapped_client_hole,
+    AeroFrame, ClientCover, FrameWindow, admit_frame, has_backdrop, mapped_client_hole,
 };
 use crate::elements::ui::{UiOps, UiPiece, UiPlace};
 use crate::input::OutputId;
@@ -79,8 +79,9 @@ impl UiMotions for AtRest {
 /// `aero` lets them (m6-plan 4.3a "ガラスと中身", 4.11): each window's pieces are made with
 /// what its own surfaces surely cover
 /// ([`crate::elements::scene::SceneWindow::surely_covered`]: the glass is left out
-/// under opaque content) and, while fx draws the window mapped with its glasses, under fx's
-/// map ([`crate::elements::scene::SceneWindow::glass_map`]: the glasses are made where fx
+/// under opaque content; not asked for a decoration without a backdrop) and, while fx draws
+/// the window mapped with its glasses, under fx's map
+/// ([`crate::elements::scene::SceneWindow::glass_map`]: the glasses are made where fx
 /// draws them, and the window's client area is counted there too; judgment-log 136), then the
 /// frame's glasses are admitted to the output's blur area in one pass (`aero::admit_frame`):
 /// the frontmost window's first (judgment-log 131: the glass seen first keeps its blur), then
@@ -170,7 +171,8 @@ where
     S: UiTextureStore<Texture = T>,
 {
     paint.icons.begin_output(output);
-    let mut made: Vec<Option<(WindowId, Vec<UiPiece<T>>)>> = Vec::new();
+    let mut made: Vec<Option<(WindowId, Vec<UiPiece<T>>)>> =
+        Vec::with_capacity(scene.windows.len());
     for w in &mut scene.windows {
         let Some(window) = w.decoration.as_ref().map(|d| d.ui.window) else {
             made.push(None);
@@ -189,6 +191,9 @@ where
                 .shown_revision(window)
                 .and_then(|revision| motions.scene(window, revision));
             let fading = motions.fading(window);
+            let shown = sampled.as_deref().or_else(|| paint.shown_scene(window));
+            // What fades out is drawn as its motion makes it: not looked through for one.
+            let glass = aero.is_some() && (!fading.is_empty() || shown.is_some_and(has_backdrop));
             paint.pieces_over_scene(
                 window,
                 &place,
@@ -204,7 +209,12 @@ where
                     w.decoration.as_mut().expect("a decoration").ui.client_radii = radii;
                     let clip = w.client_clip(w.tree_origin(out).ok()?, out.scale())?;
                     if let Some(frame) = frame {
-                        frame.window(window, ClientCover::of_rects(w.surely_covered(out)));
+                        let cover = if glass {
+                            ClientCover::of_rects(w.surely_covered(out))
+                        } else {
+                            ClientCover::none()
+                        };
+                        frame.window(window, cover);
                         let client = match w.glass_map(out) {
                             Some(mapped) => {
                                 frame.drawn_under(window, mapped);
@@ -289,7 +299,7 @@ where
             .filter(|(_, pieces)| !pieces.is_empty())
             .map(|(_, pieces)| Rc::new(pieces) as Rc<dyn Any>);
     }
-    let mut latest = Vec::new();
+    let mut latest = Vec::with_capacity(scene.windows.len());
     for (w, made) in scene.windows.iter_mut().zip(made) {
         let Some((window, pieces)) = made else {
             if let Some(ui) = w.decoration.as_mut().map(|d| &mut d.ui) {

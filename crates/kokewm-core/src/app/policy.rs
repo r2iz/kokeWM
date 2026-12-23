@@ -98,7 +98,7 @@ use declarations::effects::WithShaders;
 use declarations::{Declarations, Held};
 use failover::{Addressee, Failover};
 use images::{ImageBudget, ImageStore};
-use remote::{ConnectionId, Remote, RemoteError, RemoteLimits};
+use remote::{ConnectionId, Heard, Remote, RemoteError, RemoteLimits};
 use toplevel::TaskbarRequests;
 
 /// The GPU copy of a policy image that the image store keeps with it: the renderer's texture
@@ -620,9 +620,15 @@ impl State {
     /// The policy's connection `id` can be read: applies what the policy decided, and lets
     /// the input it held go on. Returns whether the connection is still open.
     pub(crate) fn policy_readable(&mut self, id: ConnectionId) -> bool {
-        let world = self.policy_world();
+        let heard = self.policy.port.primary_mut().hear(id);
+        // Most of what a host says (its answers and commands) is sent no world.
+        let world = heard
+            .as_ref()
+            .is_some_and(Heard::wants_the_world)
+            .then(|| self.policy_world());
         let now = self.policy.now();
-        let open = self.policy.port.primary_mut().readable(id, &world, now);
+        let remote = self.policy.port.primary_mut();
+        let open = heard.is_some_and(|heard| remote.take_heard(id, heard, world.as_ref(), now));
         self.follow_policy();
         open
     }
@@ -1151,11 +1157,18 @@ impl State {
         self.policy.port.notify(event, world);
     }
 
-    /// Tells the policy of the window focus if it is no longer `before` (the next motion
-    /// within an unfocused window under the pointer is told then: `app::input::hover`), gives
-    /// the keyboard to what holds it now and the pointer to the surface under it (the windows
-    /// may have changed: this follows every change of them).
+    /// Follows a change of the windows whose focus was `before`
+    /// ([`Self::follow_focus_change`]), and gives the pointer to the surface under it.
     pub(super) fn tell_focus_change(&mut self, before: Option<WindowId>) {
+        self.follow_focus_change(before);
+        self.refresh_pointer();
+    }
+
+    /// Tells the policy of the window focus if it is no longer `before` (the next motion
+    /// within an unfocused window under the pointer is told then: `app::input::hover`), and
+    /// gives the keyboard to what holds it now. The windows may have changed under the pointer
+    /// too: that is the caller's.
+    pub(super) fn follow_focus_change(&mut self, before: Option<WindowId>) {
         let now = self.windows.focus();
         if now != before {
             self.decoration_focus(before, now);
@@ -1163,7 +1176,6 @@ impl State {
             self.hover_focus_changed();
         }
         self.follow_focus();
-        self.refresh_pointer();
     }
 
     /// Applies what the policy decided by now, and what it decides on the events that

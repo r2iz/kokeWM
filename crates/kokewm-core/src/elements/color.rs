@@ -84,7 +84,7 @@ impl RootColor {
         let surfaces: Vec<(Id, SurfaceColor)> = match colors {
             Some(colors) => surfaces
                 .into_iter()
-                .filter_map(|s| Some((Id::from_wayland_resource(s), colors.color(s)?)))
+                .filter_map(|s| colors.color(s).map(|c| (Id::from_wayland_resource(s), c)))
                 .collect(),
             None => Vec::new(),
         };
@@ -159,6 +159,28 @@ impl RootColor {
     }
 }
 
+/// The surfaces of one root in the order its walk gives them: a surface's color is looked up
+/// after the walk, which holds the states of each surface it is at. The first few (most roots
+/// have no more) lie here without a list of their own.
+#[derive(Debug, Default)]
+struct RootSurfaces {
+    first: [Option<WlSurface>; 4],
+    rest: Vec<WlSurface>,
+}
+
+impl RootSurfaces {
+    fn push(&mut self, surface: &WlSurface) {
+        match self.first.iter_mut().find(|slot| slot.is_none()) {
+            Some(slot) => *slot = Some(surface.clone()),
+            None => self.rest.push(surface.clone()),
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &WlSurface> {
+        self.first.iter().flatten().chain(&self.rest)
+    }
+}
+
 /// The colors a scene draws its surfaces in (m5b-plan 4.2): where it finds each surface's
 /// (`None`: every surface is untagged), and the target of the output it is drawn for: the
 /// output's drawing color (its render state's, CP-M5b-0's D-4: the color of the frames from
@@ -184,31 +206,36 @@ impl SceneColor {
         self.surfaces.as_deref()
     }
 
+    /// The colors of the root whose surfaces `visit` gives to the closure it takes.
+    fn root(&self, visit: impl FnOnce(&mut dyn FnMut(&WlSurface))) -> RootColor {
+        let mut surfaces = RootSurfaces::default();
+        if self.surfaces.is_some() {
+            visit(&mut |surface| surfaces.push(surface));
+        }
+        RootColor::of(self.surfaces(), surfaces.iter(), self.target)
+    }
+
     /// The colors of `window`'s surfaces (its surface tree's and its popups': one root).
     pub(crate) fn window(&self, window: &Window) -> RootColor {
-        let mut surfaces = Vec::new();
-        window.with_surfaces(|surface, _| surfaces.push(surface.clone()));
-        RootColor::of(self.surfaces(), &surfaces, self.target)
+        self.root(|each| window.with_surfaces(|surface, _| each(surface)))
     }
 
     /// The colors of the surface tree of `root` (one root).
     pub(crate) fn tree(&self, root: &WlSurface) -> RootColor {
-        let mut surfaces = Vec::new();
-        with_surface_tree_downward(
-            root,
-            (),
-            |_, _, ()| TraversalAction::DoChildren(()),
-            |surface, _, ()| surfaces.push(surface.clone()),
-            |_, _, ()| true,
-        );
-        RootColor::of(self.surfaces(), &surfaces, self.target)
+        self.root(|each| {
+            with_surface_tree_downward(
+                root,
+                (),
+                |_, _, ()| TraversalAction::DoChildren(()),
+                |surface, _, ()| each(surface),
+                |_, _, ()| true,
+            );
+        })
     }
 
     /// The colors of `layer`'s surfaces (its tree's and its popups': one root).
     pub(crate) fn layer_surface(&self, layer: &LayerSurface) -> RootColor {
-        let mut surfaces = Vec::new();
-        layer.with_surfaces(|surface, _| surfaces.push(surface.clone()));
-        RootColor::of(self.surfaces(), &surfaces, self.target)
+        self.root(|each| layer.with_surfaces(|surface, _| each(surface)))
     }
 
     /// The adaptation of an image of decoded surfaces whose decodes were `decodes` (a
@@ -544,8 +571,58 @@ mod tests {
     use smithay::backend::renderer::Color32F;
     use smithay::backend::renderer::element::Id;
 
-    use super::{RootColor, SurfaceColor, adapted_id, solid_in};
+    use super::{RootColor, SceneColor, SurfaceColor, SurfaceColors, adapted_id, solid_in};
     use crate::elements::commit::oracle::{adaptation, assert_drawn_bits};
+    use crate::testkit::fixture::Fixture;
+
+    /// Gives every surface a color of its own, and keeps which it was asked.
+    #[derive(Debug, Default)]
+    struct EverySurface(std::cell::RefCell<Vec<(Id, Id)>>);
+
+    impl SurfaceColors for EverySurface {
+        fn color(&self, surface: &super::WlSurface) -> Option<SurfaceColor> {
+            // As the app's plans do: the surface's states are locked while it is asked.
+            smithay::wayland::compositor::with_states(surface, |_| ());
+            let id = Id::new();
+            let plain = Id::from_wayland_resource(surface);
+            self.0.borrow_mut().push((plain, id.clone()));
+            Some(SurfaceColor { decode: pq(), id })
+        }
+    }
+
+    /// Every surface of a root has its color, in the order of its tree, however many it has;
+    /// without a source of colors the root is plain.
+    #[test]
+    fn a_root_of_many_surfaces_has_the_color_of_each() {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let mut client = fixture.connect().expect("a client");
+        let toplevel = fixture.map_toplevel(&mut client).expect("a toplevel");
+        for asked in 1..=7 {
+            let window = fixture.state().windows().iter().next().expect("one").1;
+            let window = window.window().clone();
+            let colors = std::rc::Rc::new(EverySurface::default());
+            let scene = SceneColor {
+                surfaces: Some(colors.clone()),
+                target: AdaptTarget::sdr(),
+            };
+            let tree = scene.tree(window.toplevel().expect("a toplevel").wl_surface());
+            assert_eq!(tree.decodes().count(), asked);
+            colors.0.borrow_mut().clear();
+            let root = scene.window(&window);
+            let told = colors.0.borrow();
+            assert_eq!(told.len(), asked);
+            for (plain, id) in told.iter() {
+                assert_eq!(root.layer_draw(plain).expect("its color").0, *id);
+            }
+            assert!(SceneColor::default().window(&window).is_plain());
+
+            client
+                .create_subsurface(toplevel, (asked as i32, 0))
+                .expect("a subsurface");
+            client.commit(toplevel).expect("a commit");
+            fixture.roundtrip(&mut client).expect("a roundtrip");
+        }
+    }
 
     /// Judgment-log 146.1: an adaptation is fed by what `adapt_key` names (its kind, its
     /// limit's bits and its gamut), which tell apart what its Debug text did.

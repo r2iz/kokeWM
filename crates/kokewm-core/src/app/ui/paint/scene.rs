@@ -13,8 +13,8 @@
 use std::hash::{Hash, Hasher};
 
 use koke_geom::Scale120;
-use koke_text::{RasterKey, RasterPaint, RasterSpec, ShadowSpec};
-use koke_ui::{Animator, Color, TextShadow};
+use koke_text::{RasterKey, RasterPaint, RasterSpec, ShadowSpec, TextStyle};
+use koke_ui::{Animator, Color, TextPaint, TextShadow};
 use smithay::backend::renderer::Color32F;
 
 use super::fills::FillPaint;
@@ -23,7 +23,7 @@ use super::{premultiplied, raster_color, text_alpha, texture_tint};
 use crate::app::ui::revision::UiSceneRevision;
 use crate::app::ui::text_cache::measure::run_style;
 use crate::app::ui::text_cache::{
-    TextCache, TextHolder, TextLayer, TextViewer, TextWant, UiTextureStore,
+    TextAsk, TextCache, TextHolder, TextLayer, TextViewer, TextWant, UiTextureStore,
 };
 #[cfg(test)]
 use crate::elements::effect::EffectRenderer;
@@ -122,19 +122,49 @@ impl<T, S, I> Painter<'_, T, S, I> {
     }
 }
 
-/// What `run`'s glyphs are asked as: its text in its style within its room, at its scale and
+/// What a run's glyphs are asked as: its text in its style within its room, at its scale and
 /// subpixel offset, of its color opaque ([`raster_color`]).
-fn glyph_want(run: &UiTextRun<'_>) -> TextWant {
-    let paint = run.paint;
-    TextWant {
-        text: paint.text.clone(),
-        style: run_style(&paint.family, paint.size, paint.weight, paint.overflow),
-        room: run.room,
-        spec: RasterSpec {
-            scale: run.scale,
-            paint: RasterPaint::Color(raster_color(paint.color)),
-            subpixel_x: run.subpixel_x,
-        },
+impl TextAsk for UiTextRun<'_> {
+    fn is(&self, held: &TextWant) -> bool {
+        held.spec == glyph_spec(self)
+            && held.room == self.room
+            && held.text == self.paint.text
+            && is_style_of(&held.style, self.paint)
+    }
+
+    fn want(&self) -> TextWant {
+        let paint = self.paint;
+        TextWant {
+            text: paint.text.clone(),
+            style: run_style(&paint.family, paint.size, paint.weight, paint.overflow),
+            room: self.room,
+            spec: glyph_spec(self),
+        }
+    }
+}
+
+fn glyph_spec(run: &UiTextRun<'_>) -> RasterSpec {
+    RasterSpec {
+        scale: run.scale,
+        paint: RasterPaint::Color(raster_color(run.paint.color)),
+        subpixel_x: run.subpixel_x,
+    }
+}
+
+/// Whether `style` is `paint`'s ([`run_style`]); a named family is compared, not copied.
+fn is_style_of(style: &TextStyle, paint: &TextPaint) -> bool {
+    use koke_ui::{FontFamily, GenericFamily};
+    let of = |family: &FontFamily| run_style(family, paint.size, paint.weight, paint.overflow);
+    match (style.family(), &paint.family) {
+        (koke_text::FontFamily::Named(held), FontFamily::Name(name)) => {
+            let sized = of(&FontFamily::Generic(GenericFamily::SansSerif));
+            held == name
+                && style.size() == sized.size()
+                && style.weight() == sized.weight()
+                && style.overflow() == sized.overflow()
+        }
+        (koke_text::FontFamily::Named(_), _) | (_, FontFamily::Name(_)) => false,
+        (_, generic) => *style == of(generic),
     }
 }
 
@@ -164,9 +194,7 @@ where
     }
 
     fn text(&mut self, run: &UiTextRun<'_>) -> Option<UiTextBands<T>> {
-        let drawn = self
-            .texts
-            .text(self.holder(run), &glyph_want(run), self.store);
+        let drawn = self.texts.text(self.holder(run), run, self.store);
         self.unready += usize::from(drawn.is_none());
         let drawn = drawn?;
         Some(UiTextBands {
@@ -186,7 +214,7 @@ where
         let spec = ShadowSpec::new(shadow.radius, shadow.spread);
         let drawn = self
             .texts
-            .shadow(self.holder(run), &glyph_want(run), index, spec, self.store);
+            .shadow(self.holder(run), run, index, spec, self.store);
         self.unready += usize::from(drawn.is_none());
         let drawn = drawn?;
         Some(UiShadowMask {

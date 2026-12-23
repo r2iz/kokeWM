@@ -78,12 +78,26 @@ impl LineCodec {
 
     /// `value` as one line, `\n` included.
     pub fn encode(&self, value: &impl Serialize) -> Result<Vec<u8>, IpcError> {
-        let mut line = serde_json::to_vec(value).map_err(IpcError::Encode)?;
-        if line.len() > self.max {
-            return Err(IpcError::TooLong { max: self.max });
-        }
-        line.push(b'\n');
+        let mut line = Vec::with_capacity(128);
+        self.encode_into(value, &mut line)?;
         Ok(line)
+    }
+
+    /// Appends `value` to `out` as one line, `\n` included; after an error `out` is as it was.
+    pub fn encode_into(&self, value: &impl Serialize, out: &mut Vec<u8>) -> Result<(), IpcError> {
+        let start = out.len();
+        let written = serde_json::to_writer(&mut *out, value).map_err(IpcError::Encode);
+        let fits = written.and_then(|()| {
+            if out.len() - start > self.max {
+                return Err(IpcError::TooLong { max: self.max });
+            }
+            Ok(())
+        });
+        match fits {
+            Ok(()) => out.push(b'\n'),
+            Err(_) => out.truncate(start),
+        }
+        fits
     }
 
     /// The next whole line, consumed, without its `\n` (and a `\r` before it, which counts
@@ -293,6 +307,24 @@ mod tests {
             codec.encode(&BTreeMap::from([((1, 2), 3)])),
             Err(IpcError::Encode(_))
         ));
+    }
+
+    #[test]
+    fn encode_into_appends_a_line_and_leaves_nothing_of_a_refused_one() {
+        let codec = LineCodec::new(8);
+        let mut out = b"\"before\"\n".to_vec();
+        codec.encode_into(&"123456", &mut out).unwrap();
+        assert_eq!(out, b"\"before\"\n\"123456\"\n");
+        assert!(matches!(
+            codec.encode_into(&"1234567", &mut out),
+            Err(IpcError::TooLong { max: 8 })
+        ));
+        // Refused after its `{`.
+        assert!(matches!(
+            codec.encode_into(&BTreeMap::from([((1, 2), 3)]), &mut out),
+            Err(IpcError::Encode(_))
+        ));
+        assert_eq!(out, b"\"before\"\n\"123456\"\n");
     }
 
     #[test]

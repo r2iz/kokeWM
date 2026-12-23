@@ -278,10 +278,9 @@ impl SubscriberQueue {
             Phase::Live => {
                 let (seq, body) = self.queued.pop_front()?;
                 self.queued_bytes -= event_line_len(seq, &body);
-                let mut line = event_head(seq).into_bytes();
-                line.extend_from_slice(body.strip_prefix(b"{").expect("a JSON object"));
-                line.push(b'\n');
-                Some(line.into_boxed_slice())
+                let head = event_head(seq);
+                let body = body.strip_prefix(b"{").expect("a JSON object");
+                Some([head.as_bytes(), body, b"\n"].concat().into_boxed_slice())
             }
             Phase::Start | Phase::FinishLine | Phase::Lagged => None,
         }

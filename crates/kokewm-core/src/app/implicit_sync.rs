@@ -178,14 +178,16 @@ impl State {
             self.end_queue_too_long(&client.id());
             return;
         }
-        let surfaces = transaction_surfaces(surface);
+        let own = [surface.id()];
+        let tree = (!synchronized).then(|| transaction_tree(surface)).flatten();
+        let surfaces = tree.as_deref().unwrap_or(&own);
         let mut fences = client_state.pending_fences();
         // A synchronized subsurface's commit queues no transaction (its parent's next
         // commit takes the state along), but until then its blocker and wait are held.
         let counted = if synchronized {
             fences.count_synchronized_commit()
         } else {
-            fences.count_commit(&surfaces)
+            fences.count_commit(surfaces)
         };
         if let Err(e) = counted {
             drop(fences);
@@ -203,7 +205,7 @@ impl State {
         // acquire point is this commit's own.
         let implicit = acquire.is_none().then_some(&dmabuf);
         if let Some(buffer) = implicit
-            && let Some(release) = fences.share(buffer, &surfaces)
+            && let Some(release) = fences.share(buffer, surfaces)
         {
             add_blocker(surface, FenceBlocker::new(release, surface));
             self.fence_held(surface);
@@ -226,7 +228,7 @@ impl State {
         };
         match wait {
             Ok(Some((released, source))) => {
-                fences.began(implicit, &surfaces, Arc::clone(&released));
+                fences.began(implicit, surfaces, Arc::clone(&released));
                 add_blocker(surface, FenceBlocker::new(released, surface));
                 #[cfg(test)]
                 let refused = self.fence_registration_refused();
@@ -367,6 +369,7 @@ impl State {
         }
         let display = self.display.clone();
         client_state.compositor().blocker_cleared(self, &display);
+        self.settle_pointer();
     }
 }
 
@@ -398,24 +401,22 @@ fn queue_is_full(surface: &WlSurface) -> bool {
     })
 }
 
-/// The surfaces whose states a commit of `surface` puts in its transaction (Smithay's
-/// `commit`, G1c-sync-5): the surface and, unless it is a synchronized subsurface (whose
-/// commit queues no transaction of its own), the trees of its synchronized children, which
-/// the commit takes along. The walk does not recurse.
-fn transaction_surfaces(surface: &WlSurface) -> Vec<ObjectId> {
-    let mut surfaces = vec![surface.id()];
-    if is_sync_subsurface(surface) {
-        return surfaces;
+/// The surfaces whose states a commit of `surface` (no synchronized subsurface: the commit
+/// of one queues no transaction of its own) puts in its transaction with its own (Smithay's
+/// `commit`, G1c-sync-5): the surface and the trees of its synchronized children, which the
+/// commit takes along; `None` without one, its own state alone. The walk does not recurse.
+fn transaction_tree(surface: &WlSurface) -> Option<Vec<ObjectId>> {
+    let mut to_walk = get_children(surface);
+    to_walk.retain(is_sync_subsurface);
+    if to_walk.is_empty() {
+        return None;
     }
-    let mut to_walk: Vec<WlSurface> = get_children(surface)
-        .into_iter()
-        .filter(is_sync_subsurface)
-        .collect();
+    let mut surfaces = vec![surface.id()];
     while let Some(at) = to_walk.pop() {
         surfaces.push(at.id());
         to_walk.extend(get_children(&at));
     }
-    surfaces
+    Some(surfaces)
 }
 
 /// The client dmabuf the pending state of `surface` attaches, if any.

@@ -20,7 +20,9 @@ use smithay::utils::{Physical, Rectangle};
 use crate::elements::effect::{
     FillPaint, GlassBlur, GradientFill, GradientLine, RoundedArea, SdfShape, ShapePlace,
 };
-use crate::vk_smithay::frame_ops::{FrameSpace, PlaneSource, TextureFilters, TextureInfo};
+use crate::vk_smithay::frame_ops::{
+    FrameSpace, PlaneSource, TextureFilters, TextureInfo, clip_damage,
+};
 
 /// The part of the content cache's key that the frame knows (koke-render's `Glass::context`):
 /// the output's transform and size, and the blur epoch the glass's frame draws at (`epoch`:
@@ -93,7 +95,7 @@ fn shape(
         area: *area,
         color: Color32F::TRANSPARENT,
     };
-    match space.sdf::<()>(&fill, place, dst, damage).pop()? {
+    match space.sdf::<()>(&fill, place, dst, damage)? {
         DrawOp::Sdf {
             shape: RenderShape::Fill { shape, .. },
             map,
@@ -109,15 +111,15 @@ fn shape(
 /// alone draws nothing: judgment-log 145); `None` for another draw, or for one that draws
 /// nothing.
 pub(crate) fn mesh_glass_draw<T>(key: &BackdropKey, mesh: DrawOp<T>) -> Option<DrawOp<T>> {
-    let DrawOp::Mesh { tex, draw, damage } = mesh else {
+    let DrawOp::Mesh {
+        tex,
+        draw,
+        mut damage,
+    } = mesh
+    else {
         return None;
     };
-    let bounds = draw.bounds()?.round_out().ok()?;
-    let damage: Vec<_> = damage
-        .iter()
-        .filter_map(|d| d.intersection(&bounds))
-        .filter(|d| !d.is_empty())
-        .collect();
+    clip_damage(&mut damage, &draw.bounds()?.round_out().ok()?);
     (!damage.is_empty()).then(|| DrawOp::MeshGlass {
         key: key.clone(),
         mask: tex,
@@ -137,12 +139,8 @@ pub(crate) fn glass_draw<T>(
     dst: Rectangle<i32, Physical>,
     damage: &[Rectangle<i32, Physical>],
 ) -> Option<DrawOp<T>> {
-    let (shape, map, clip, damage) = shape(space, area, place, dst, damage)?;
-    let damage: Vec<_> = damage
-        .iter()
-        .filter_map(|d| d.intersection(&drawn))
-        .filter(|d| !d.is_empty())
-        .collect();
+    let (shape, map, clip, mut damage) = shape(space, area, place, dst, damage)?;
+    clip_damage(&mut damage, &drawn);
     (!damage.is_empty()).then(|| DrawOp::Glass {
         key: key.clone(),
         shape,

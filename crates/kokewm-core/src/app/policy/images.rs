@@ -180,7 +180,7 @@ pub(crate) struct SharedImage {
     width: u32,
     height: u32,
     scale120: u32,
-    rgba: Arc<[u8]>,
+    rgba: Arc<Vec<u8>>,
 }
 
 impl SharedImage {
@@ -205,8 +205,9 @@ struct Held<T> {
     width: u32,
     height: u32,
     scale120: u32,
-    /// Shared with the jobs off the loop that read it ([`SharedImage`]).
-    rgba: Arc<[u8]>,
+    /// Shared with the jobs off the loop that read it ([`SharedImage`]); the declaration's own
+    /// bytes, not copied into it.
+    rgba: Arc<Vec<u8>>,
     /// Alive while a holder's pin is.
     pin: Weak<Pin>,
     /// Counted as pinned from the first pin until the trim after the last one goes.
@@ -295,7 +296,7 @@ impl<T> ImageStore<T> {
                 width: image.width,
                 height: image.height,
                 scale120: image.scale120,
-                rgba: image.rgba.into(),
+                rgba: Arc::new(image.rgba),
                 pin: Weak::new(),
                 pinned: None,
                 used,

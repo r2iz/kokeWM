@@ -137,24 +137,28 @@ impl DrawnRoots {
             .is_some_and(|output| holds(&output.screen) || output.pending.values().any(holds))
     }
 
-    /// Of `outputs`, those whose screen or queued frames may hold window `w`: an output
-    /// without an entry, or whose screen is not known, among them.
+    /// Whether output `id`'s screen or one of its queued frames may hold window `w`: an
+    /// output without an entry, or whose screen is not known, may.
+    pub(crate) fn may_show(&self, id: OutputId, w: WindowId) -> bool {
+        let holds = |drawn: &DrawnWindows| match drawn {
+            DrawnWindows::Only(windows) => windows.contains(&w),
+            DrawnWindows::Any => true,
+        };
+        self.outputs
+            .get(&id)
+            .is_none_or(|output| holds(&output.screen) || output.pending.values().any(holds))
+    }
+
+    /// Of `outputs`, those that [`Self::may_show`] window `w`.
+    #[cfg(test)]
     pub(crate) fn outputs_showing(
         &self,
         w: WindowId,
         outputs: impl IntoIterator<Item = OutputId>,
     ) -> BTreeSet<OutputId> {
-        let holds = |drawn: &DrawnWindows| match drawn {
-            DrawnWindows::Only(windows) => windows.contains(&w),
-            DrawnWindows::Any => true,
-        };
         outputs
             .into_iter()
-            .filter(|id| {
-                self.outputs.get(id).is_none_or(|output| {
-                    holds(&output.screen) || output.pending.values().any(holds)
-                })
-            })
+            .filter(|&id| self.may_show(id, w))
             .collect()
     }
 

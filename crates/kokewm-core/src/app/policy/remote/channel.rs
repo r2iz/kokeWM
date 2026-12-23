@@ -63,7 +63,11 @@ impl Channel {
     /// Sends `msg`: writes what the peer takes now, and keeps the rest for [`Self::flush`].
     pub(super) fn send(&mut self, msg: ToPolicy) -> Result<(), ChannelError> {
         let frame = self.encoder.encode(msg)?;
-        self.outgoing.extend_from_slice(&frame);
+        if self.outgoing.is_empty() {
+            self.outgoing = frame;
+        } else {
+            self.outgoing.extend_from_slice(&frame);
+        }
         self.flush()?;
         if self.outgoing.len() > self.cap {
             return Err(ChannelError::Unread { cap: self.cap });
