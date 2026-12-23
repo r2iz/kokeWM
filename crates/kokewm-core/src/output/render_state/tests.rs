@@ -16,17 +16,20 @@ use smithay::utils::{Buffer as BufferCoords, Rectangle};
 
 use super::{
     FrameError, FrameOutcome, InvalidateReason, OutputColorEpoch, OutputRenderState, RENDER_FAILED,
-    RenderEpoch,
+    RenderEpoch, SINGLE_PASS_COOLDOWN,
 };
 use crate::backend::nested::HostError;
 use crate::backend::nested::window::CommitPlan;
 use crate::elements::effect::BackdropEffect;
 use crate::elements::scene::{
-    OverlayKey, SceneBackdrop, SceneCursor, SceneImage, SceneOverlay, SceneSnapshot, SceneSolid,
-    SceneWindow,
+    OverlayKey, PostWarp, SceneBackdrop, SceneCursor, SceneImage, SceneOverlay, ScenePost,
+    SceneSnapshot, SceneSolid, SceneWindow,
 };
 use crate::output::nested::NestedPresenter;
-use crate::output::{EncodePlan, OutputPresenter, OutputSceneOps, PresentError};
+use crate::output::{
+    EncodePlan, FrameIds, OutputPresenter, OutputSceneOps, PlaneFlags, PlaneOutcome, PresentError,
+    PresentOutcome, PresentRenderer, PresentedFrame,
+};
 use crate::testkit::fake_host::{FakeHostSurface, HostRequest};
 use crate::testkit::fake_scene::FakeOutputScene;
 use crate::testkit::fixture::Fixture;
@@ -174,6 +177,7 @@ fn every_invalidate_reason_forces_full_next_frame_and_bumps_epoch() {
         InvalidateReason::ColorChanged,
         InvalidateReason::ColorSwitch,
         InvalidateReason::DeviceRebuilt,
+        InvalidateReason::SinglePass,
     ];
     for reason in reasons {
         let mut state = state();
@@ -203,11 +207,13 @@ fn every_invalidate_reason_forces_full_next_frame_and_bumps_epoch() {
 }
 
 /// Judgment-log 134 (J-10098): the blur epoch (the glasses' kept blurs are kept under it)
-/// moves with the render epoch on every invalidation but a new path of the planes: the
+/// moves with the render epoch on every invalidation but two. On a new path of the planes the
 /// scene is stale only where a plane showed a client buffer, and no glass reads there (what
-/// lies under a glass stays off the overlay planes), so the blurs kept of it stay right.
+/// lies under a glass stays off the overlay planes); frames in a single pass draw no glass, and
+/// the frame that then draws all of the scene blurs its glasses anew. The blurs kept of it stay
+/// right.
 #[test]
-fn the_blur_epoch_moves_with_every_invalidation_but_a_new_plane_path() {
+fn the_blur_epoch_moves_with_every_invalidation_but_a_new_plane_path_and_a_single_pass() {
     let reasons = [
         InvalidateReason::Resized,
         InvalidateReason::ScaleChanged,
@@ -221,6 +227,7 @@ fn the_blur_epoch_moves_with_every_invalidation_but_a_new_plane_path() {
         InvalidateReason::Woke,
         InvalidateReason::DeviceRebuilt,
         InvalidateReason::PlanePath,
+        InvalidateReason::SinglePass,
     ];
     for reason in reasons {
         let mut state = state();
@@ -231,7 +238,10 @@ fn the_blur_epoch_moves_with_every_invalidation_but_a_new_plane_path() {
         assert_eq!(state.epoch(), next, "{reason:?}: the render epoch moves");
         let mut moved = blurs;
         moved.advance();
-        let expected = if reason == InvalidateReason::PlanePath {
+        let expected = if matches!(
+            reason,
+            InvalidateReason::PlanePath | InvalidateReason::SinglePass
+        ) {
             blurs
         } else {
             moved
@@ -1363,5 +1373,460 @@ fn same_size_pq_changes_force_full_damage_for_all_xr30_capture_points() {
             assert_eq!(changes.since(Some(point)), EncodeDamage::Full);
         }
         release(&mut state, id);
+    }
+}
+
+// ---- the single pass (ADR-011's `SinglePass`) ----
+
+/// An opaque background of `shade` over the whole output: a frame of it reads nothing of the
+/// scene.
+fn opaque_scene(shade: f32) -> SceneSnapshot {
+    SceneSnapshot {
+        overlays: vec![SceneOverlay::Solid(SceneSolid {
+            key: OverlayKey(2),
+            rect: logical(0.0, 0.0, f64::from(W), f64::from(H)),
+            color: Color32F::new(shade, shade, shade, 1.0),
+        })],
+        ..SceneSnapshot::default()
+    }
+}
+
+/// [`opaque_scene`] under a cursor image of 4x4 pixels.
+fn cursor_scene(shade: f32) -> SceneSnapshot {
+    SceneSnapshot {
+        cursor: Some(SceneCursor::Image(SceneImage {
+            key: OverlayKey(3),
+            pixels: vec![200; 4 * 4 * 4].into(),
+            size: Size::new(4, 4).expect("a valid size"),
+            loc: Point::new(6.0, 6.0),
+        })),
+        ..opaque_scene(shade)
+    }
+}
+
+/// [`opaque_scene`] carrying a capture of the whole output.
+fn captured_scene(shade: f32) -> SceneSnapshot {
+    use crate::output::capture::{
+        CaptureDest, CaptureEncode, CaptureImageKey, HostFormat, HostPixels, capture_ticket,
+    };
+    let (ticket, _receipt) = capture_ticket();
+    SceneSnapshot {
+        captures: vec![CaptureEncode {
+            dest: CaptureDest::Host {
+                image: CaptureImageKey::new(),
+                pixels: HostPixels::new(),
+                format: HostFormat::Opaque,
+                crop: None,
+            },
+            damage: Vec::new(),
+            cursor: false,
+            since: None,
+            force: true,
+            news_since: None,
+            tone: Default::default(),
+            ticket,
+        }],
+        ..opaque_scene(shade)
+    }
+}
+
+/// [`opaque_scene`] seen through a zoom.
+fn warped_scene(shade: f32) -> SceneSnapshot {
+    SceneSnapshot {
+        post: Some(ScenePost {
+            warp: Some(PostWarp::Zoom {
+                center: Point::new(10.0, 10.0),
+                factor: 2.0,
+                nearest: false,
+            }),
+            marker: smithay::backend::renderer::element::Id::new(),
+            commit: Default::default(),
+        }),
+        ..opaque_scene(shade)
+    }
+}
+
+/// Presents `scene`, whose buffer the host then releases: whether the frame could go in a
+/// single pass, and its damage (`None`: nothing changed).
+fn single_pass_of(
+    state: &mut State,
+    renderer: &mut RecordingRenderer,
+    scene: &SceneSnapshot,
+) -> (bool, Option<Vec<Rectangle<i32, BufferCoords>>>) {
+    let presented = present(state, renderer, scene);
+    if let Some((id, _)) = presented {
+        release(state, id);
+    }
+    let told = state.scene().single_pass_history().last();
+    (
+        *told.expect("the frame was told"),
+        presented.map(|(_, damage)| damage),
+    )
+}
+
+/// The shade of the `i`th of a row of frames, each unlike the one before.
+fn shade(i: u8) -> f32 {
+    if i.is_multiple_of(2) { 0.0 } else { 1.0 }
+}
+
+/// Presents frames that read nothing until the single pass is allowed again: how many were
+/// not.
+fn frames_in_two_passes(state: &mut State, renderer: &mut RecordingRenderer) -> usize {
+    (0..=2 * SINGLE_PASS_COOLDOWN)
+        .take_while(|&i| !single_pass_of(state, renderer, &opaque_scene(shade(i))).0)
+        .count()
+}
+
+/// The render state asks for no single pass until its output is told to: neither a frame that
+/// reads nothing nor any after it goes in one.
+#[test]
+fn without_being_enabled_no_frame_goes_in_a_single_pass() {
+    let mut state = state();
+    let mut renderer = RecordingRenderer::new();
+    for i in 0..3 * SINGLE_PASS_COOLDOWN {
+        single_pass_of(&mut state, &mut renderer, &opaque_scene(shade(i)));
+    }
+    single_pass_of(&mut state, &mut renderer, &effect_scene());
+    assert!(
+        !state.scene().single_pass_history().contains(&true),
+        "{:?}",
+        state.scene().single_pass_history()
+    );
+    assert_eq!(state.scene().invalidations(), 0);
+}
+
+/// Every frame that reads nothing of the scene may go in a single pass once the output is told
+/// to, on a scene that is stale since too, and nothing is invalidated for it. A new scene of the
+/// output keeps it (a new mode, a rebuilt device).
+#[test]
+fn frames_that_read_nothing_go_in_a_single_pass_once_enabled() {
+    let mut state = state();
+    state.enable_single_pass();
+    let mut renderer = RecordingRenderer::new();
+    let single = |state: &mut State, renderer: &mut RecordingRenderer, i| {
+        single_pass_of(state, renderer, &opaque_scene(shade(i))).0
+    };
+    assert!(single(&mut state, &mut renderer, 0), "the first frame");
+    state.scene_mut().set_stale(true);
+    assert!(single(&mut state, &mut renderer, 1), "on a stale scene");
+    assert_eq!(state.scene().invalidations(), 0);
+
+    state.reconfigure(frame(120), scene(), InvalidateReason::Resized);
+    assert!(single(&mut state, &mut renderer, 0), "reconfigured");
+    state.rebuild_device(scene());
+    assert!(single(&mut state, &mut renderer, 1), "rebuilt");
+}
+
+/// What a frame that reads the scene is (ADR-011): one that carries a capture, one shown through
+/// a warp, one with a backdrop, one with a cursor in the tile, and one after such a cursor, which
+/// the tile still holds.
+///
+/// Where frames in a single pass left the scene stale, it draws all of the scene itself: the
+/// render state is invalidated before it, once, its backdrops are captured, and the kept blurs
+/// stay. It goes in two passes, and so do the frames after it for a while.
+#[test]
+fn a_frame_that_reads_a_stale_scene_draws_all_of_it_and_rests_the_single_pass() {
+    type Reader = (&'static str, fn(f32) -> SceneSnapshot, bool);
+    let readers: [Reader; 5] = [
+        ("a capture", captured_scene, false),
+        ("a warp", warped_scene, false),
+        ("a backdrop", |_| effect_scene(), false),
+        ("a cursor in the tile", cursor_scene, false),
+        ("a held cursor", opaque_scene, true),
+    ];
+    for (what, reader, held) in readers {
+        let mut state = state();
+        state.enable_single_pass();
+        let mut renderer = RecordingRenderer::new();
+        for i in 0..4 {
+            let (single, _) =
+                single_pass_of(&mut state, &mut renderer, &opaque_scene(shade(i % 2)));
+            assert!(single, "{what}: frame {i} before it");
+        }
+        state.scene_mut().set_stale(true);
+        state.scene_mut().set_held_cursor(held);
+        let (mut epoch, blurs) = (state.epoch(), state.blur_epoch());
+
+        // The background is the last frame's: only the invalidation damages all of the output.
+        let (single, damage) = single_pass_of(&mut state, &mut renderer, &reader(shade(3)));
+
+        assert!(!single, "{what}: it reads the scene");
+        assert_eq!(damage, Some(full()), "{what}: drawn in full");
+        epoch.advance();
+        assert_eq!(state.epoch(), epoch, "{what}: invalidated once");
+        assert_eq!(state.scene().invalidations(), 1, "{what}");
+        assert_eq!(state.blur_epoch(), blurs, "{what}: the kept blurs stay");
+        assert_eq!(
+            captures(&renderer),
+            usize::from(what == "a backdrop"),
+            "{what}: the backdrops are captured in the same frame"
+        );
+
+        state.scene_mut().set_stale(false);
+        state.scene_mut().set_held_cursor(false);
+        assert_eq!(
+            frames_in_two_passes(&mut state, &mut renderer),
+            usize::from(SINGLE_PASS_COOLDOWN),
+            "{what}: the single pass rests"
+        );
+        assert_eq!(state.scene().invalidations(), 1, "{what}: only once");
+    }
+}
+
+/// A frame that reads a scene that holds the latest frame needs nothing drawn again, and rests
+/// the single pass all the same; another one starts the rest over.
+#[test]
+fn a_frame_that_reads_a_whole_scene_invalidates_nothing() {
+    let mut state = state();
+    state.enable_single_pass();
+    let mut renderer = RecordingRenderer::new();
+    assert!(single_pass_of(&mut state, &mut renderer, &opaque_scene(0.0)).0);
+    assert!(!single_pass_of(&mut state, &mut renderer, &effect_scene()).0);
+    for i in 0..SINGLE_PASS_COOLDOWN / 2 {
+        assert!(!single_pass_of(&mut state, &mut renderer, &opaque_scene(shade(i))).0);
+    }
+    assert!(!single_pass_of(&mut state, &mut renderer, &cursor_scene(0.0)).0);
+    assert_eq!(
+        frames_in_two_passes(&mut state, &mut renderer),
+        usize::from(SINGLE_PASS_COOLDOWN)
+    );
+    assert_eq!(state.scene().invalidations(), 0);
+    assert_eq!(state.epoch(), RenderEpoch(0));
+}
+
+/// A frame that failed rests the single pass, whatever failed: its rendering (which invalidates
+/// besides) or the host.
+#[test]
+fn a_failed_frame_rests_the_single_pass() {
+    type Failure = (&'static str, fn(&mut State, &mut RecordingRenderer));
+    let failures: [Failure; 2] = [
+        ("the rendering", |_, r| r.fail_next_finish()),
+        ("the host", |s, _| {
+            s.presenter_mut().host_mut().fail_next_commit();
+        }),
+    ];
+    for (what, fail) in failures {
+        let mut state = state();
+        state.enable_single_pass();
+        let mut renderer = RecordingRenderer::new();
+        assert!(single_pass_of(&mut state, &mut renderer, &opaque_scene(1.0)).0);
+
+        fail(&mut state, &mut renderer);
+        state
+            .present(&mut renderer, &opaque_scene(0.0), plan())
+            .expect_err("the frame fails");
+
+        assert_eq!(
+            frames_in_two_passes(&mut state, &mut renderer),
+            usize::from(SINGLE_PASS_COOLDOWN),
+            "{what}"
+        );
+    }
+}
+
+/// A display target with planes: it takes every frame, which the GPU draws only while
+/// `composites`, and counts how often it was told to forget its buffers.
+#[derive(Debug, Default)]
+struct Planes {
+    ids: FrameIds,
+    composites: bool,
+    resets: usize,
+}
+
+impl OutputPresenter for Planes {
+    type Commit = PlaneFlags;
+
+    fn present<R, E>(
+        &mut self,
+        _: &mut R,
+        _: &[E],
+        _: PlaneFlags,
+    ) -> Result<PresentOutcome, PresentError>
+    where
+        R: PresentRenderer,
+        R::TextureId: Clone + 'static,
+        R::Error: Send + Sync + 'static,
+        E: smithay::backend::renderer::element::RenderElement<R>,
+    {
+        let frame = PresentedFrame {
+            id: self.ids.next(),
+            gpu_work: self.composites.then(|| GpuPoint::new(1)),
+        };
+        Ok(PresentOutcome::Queued(frame, PlaneOutcome::default()))
+    }
+
+    fn reset_buffer_ages(&mut self) {
+        self.resets += 1;
+    }
+}
+
+/// While the planes show every frame (a client's buffer on the primary plane, a backdrop hidden
+/// under it), nothing draws the stale scene: the first frame that reads it invalidates, the next
+/// ones do not again, until the GPU drew one.
+#[test]
+fn a_stale_scene_is_invalidated_once_until_the_gpu_draws_it() {
+    let mut state = OutputRenderState::new(output(), frame(120), scene(), |_| Planes::default());
+    state.enable_single_pass();
+    let mut renderer = RecordingRenderer::new();
+    let mut show = |state: &mut OutputRenderState<FakeOutputScene, Planes>, composites: bool| {
+        state.presenter_mut().composites = composites;
+        state
+            .present(&mut renderer, &effect_scene(), PlaneFlags::COMPOSITE)
+            .expect("a queued frame");
+    };
+    state.scene_mut().set_stale(true);
+
+    for _ in 0..3 {
+        show(&mut state, false);
+        assert_eq!(state.scene().invalidations(), 1);
+        assert_eq!(state.presenter().resets, 1);
+        assert_eq!(state.epoch(), RenderEpoch(1));
+    }
+    show(&mut state, true);
+    assert_eq!(state.scene().invalidations(), 1, "the one that repairs it");
+
+    // The fake scene stays stale, as after another frame in a single pass.
+    show(&mut state, true);
+    assert_eq!(state.scene().invalidations(), 2);
+    assert_eq!(state.presenter().resets, 2);
+}
+
+/// P1: a cursor offered to the cursor plane is drawn only if the plane does not take it, so the
+/// frame may go in a single pass; one without the pixels the plane copies is always drawn.
+#[test]
+fn an_offered_cursor_reads_the_scene_only_without_pixels_for_the_plane() {
+    use smithay::backend::renderer::element::memory::MemoryBuffer;
+
+    let offered = PlaneFlags {
+        cursor: true,
+        ..PlaneFlags::COMPOSITE
+    };
+    let refused = SceneSnapshot {
+        hdr_cursor: Some(MemoryBuffer::new(Fourcc::Argb8888, (8, 8))),
+        ..cursor_scene(0.5)
+    };
+    for (what, scene_shown, flags, single) in [
+        ("offered", cursor_scene(0.5), offered, true),
+        (
+            "not offered",
+            cursor_scene(0.5),
+            PlaneFlags::COMPOSITE,
+            false,
+        ),
+        ("without its pixels", refused, offered, false),
+    ] {
+        let mut state =
+            OutputRenderState::new(output(), frame(120), scene(), |_| Planes::default());
+        state.enable_single_pass();
+        state.scene_mut().set_stale(true);
+        state
+            .present(&mut RecordingRenderer::new(), &scene_shown, flags)
+            .expect("a queued frame");
+        let told = state.scene().single_pass_history().last();
+        assert_eq!(told, Some(&single), "{what}");
+        assert_eq!(
+            state.scene().invalidations(),
+            usize::from(!single),
+            "{what}"
+        );
+    }
+}
+
+/// A cursor that the plane refuses in the frame itself, which was told it may go in a single pass,
+/// is new to Smithay's damage tracker: wherever it was on the plane, the frame draws the scene
+/// under all of it, so that the tile reads nothing stale there, without an invalidation.
+#[test]
+fn a_frame_draws_the_scene_under_a_cursor_that_the_plane_refuses() {
+    use crate::output::drm::DrmPresenter;
+    use crate::output::{CursorOutcome, NotTakenAt};
+    use crate::testkit::fake_scanout::{FakePlanes, FakeScanout, PlaneRefusal};
+    use crate::testkit::tty_journal::{DeviceState, TtyJournal};
+
+    let offered = PlaneFlags {
+        cursor: true,
+        ..PlaneFlags::COMPOSITE
+    };
+    let pixels: Rc<[u8]> = vec![200; 4 * 4 * 4].into();
+    // The `i`th frame, whose small square changes, with the cursor at `x`.
+    let scene_of = |i: u8, x: i32| {
+        let mut shown = SceneSnapshot {
+            cursor: Some(SceneCursor::Image(SceneImage {
+                key: OverlayKey(3),
+                pixels: Rc::clone(&pixels),
+                size: Size::new(4, 4).expect("a valid size"),
+                loc: Point::new(f64::from(x), 6.0),
+            })),
+            ..opaque_scene(0.5)
+        };
+        let square = SceneSolid {
+            key: OverlayKey(4),
+            rect: logical(40.0, 30.0, 8.0, 8.0),
+            color: Color32F::new(shade(i), 0.0, 0.0, 1.0),
+        };
+        shown.overlays.insert(0, SceneOverlay::Solid(square));
+        shown
+    };
+    let square = pixels_of(
+        &[Rectangle::new((40, 30).into(), (8, 8).into())],
+        (0, 0).into(),
+    );
+    for (what, x) in [("where it was", 6), ("moved", 20)] {
+        let mut state = OutputRenderState::new(output(), frame(120), scene(), |output| {
+            let formats = FormatSet::from_iter([Format {
+                code: Fourcc::Xrgb8888,
+                modifier: Modifier::Linear,
+            }]);
+            let mut chain = FakeScanout::new(
+                output,
+                MemfdAllocator::new(),
+                formats,
+                TtyJournal::new(),
+                DeviceState::new(),
+            );
+            chain.set_planes(FakePlanes {
+                cursor: true,
+                ..FakePlanes::default()
+            });
+            chain.copy_cursor_like_smithay((32, 32).into());
+            DrmPresenter::new(chain)
+        });
+        state.enable_single_pass();
+        let mut renderer = RecordingRenderer::new();
+        let mut show = |state: &mut OutputRenderState<FakeOutputScene, DrmPresenter<_>>, i, x| {
+            let shown = state.present(&mut renderer, &scene_of(i, x), offered);
+            let Ok(FrameOutcome::Queued { planes, .. }) = shown else {
+                panic!("{what}: {shown:?}");
+            };
+            assert!(state.presenter_mut().flipped().expect("a flip").is_some());
+            let drawn = renderer.frames().last().expect("a drawn frame");
+            (planes.cursor, scene_and_cursor_ops(&drawn.ops))
+        };
+        for i in 0..8 {
+            let (cursor, drawn) = show(&mut state, i, 6);
+            assert_eq!(cursor, CursorOutcome::OnPlane, "{what}, frame {i}");
+            assert!(drawn.cursors.is_empty(), "{what}, frame {i}");
+            // Every buffer was drawn: the frames draw no more than what changed.
+            assert!(i < 4 || drawn.scene == square, "{what}, frame {i}");
+        }
+        state.scene_mut().set_stale(true);
+
+        let chain = state.presenter_mut().chain_mut();
+        chain.refuse_next(PlaneRefusal::Cursor(NotTakenAt::Test));
+        let refused = CursorOutcome::NotTaken(NotTakenAt::Test);
+        let (shown, drawn) = show(&mut state, 8, x);
+        assert_eq!(shown, refused, "{what}");
+
+        assert_eq!(state.scene().single_pass_history(), [true; 9], "{what}");
+        assert_eq!(state.scene().invalidations(), 0, "{what}");
+        let [cursor] = &drawn.cursors[..] else {
+            panic!("{what}: {} cursors", drawn.cursors.len());
+        };
+        let at = Rectangle::new((x, 6).into(), (4, 4).into());
+        assert_eq!(cursor.region, at, "{what}");
+        assert!(
+            pixels_of(&[at], (0, 0).into()).is_subset(&drawn.scene),
+            "{what}: the scene is drawn under the cursor: {:?}",
+            drawn.scene
+        );
     }
 }

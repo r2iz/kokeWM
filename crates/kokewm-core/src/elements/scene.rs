@@ -1645,6 +1645,32 @@ impl<R: EffectRenderer + ImportAll> OutputElement<R> {
             _ => None,
         }
     }
+
+    /// Whether the element captures what the scene holds under it as it is drawn, asked to by
+    /// Smithay (a framebuffer effect) or in its own draw (a user's shader that reads the
+    /// backdrop). A cursor captures nothing: whether its tile reads the scene is the frame's to
+    /// tell ([`tile_region`](Self::tile_region)).
+    pub(crate) fn reads_scene(&self) -> bool {
+        match self {
+            Self::Backdrop(_) => true,
+            Self::Ui(e) => e.reads_scene(),
+            Self::Picture(e) => e.reads_scene(),
+            Self::Plane(e) => e.plane.reads_scene(),
+            // A mesh's binding 1 is always empty: a bent surface has no backdrop.
+            Self::Mesh(_)
+            | Self::Surface(_)
+            | Self::ColorSurface(_)
+            | Self::Layer(_)
+            | Self::Effect(_)
+            | Self::Image(_)
+            | Self::Solid(_)
+            | Self::Shape(_)
+            | Self::Cursor(_)
+            | Self::Ghost(_)
+            | Self::Scanout(_) => false,
+            Self::_GenericCatcher((_, never)) => match *never {},
+        }
+    }
 }
 
 /// The elements of the windows that could be placed on an output, and why the others
@@ -3911,6 +3937,228 @@ mod tests {
             placed.unplaced
         );
         placed.elements
+    }
+
+    /// What captures the scene as it is drawn, whether Smithay asks it to or it does in its own
+    /// draw: a backdrop, a glass, and a plane whose user's shader reads the backdrop, wherever
+    /// the plane is; a blended element counts, whatever it mixes. A surface, a solid, a plane
+    /// without such a shader and a mesh (a bent surface has no backdrop) do not.
+    #[test]
+    fn the_elements_that_read_the_scene_are_told_from_the_others() {
+        use koke_geom::{Affine2, Homography, Rect};
+        use koke_render::ops::{BlendMode, TextureColor, UserValues};
+        use koke_render::{UserDrawKey, UserVertex};
+        use smithay::backend::allocator::Fourcc;
+        use smithay::backend::renderer::element::solid::SolidColorRenderElement;
+        use smithay::backend::renderer::element::{Id, Kind};
+        use smithay::backend::renderer::{Color32F, ImportMem};
+        use smithay::utils::{Buffer as BufferCoords, Physical, Transform as BufferTransform};
+
+        use super::{SurfacePlane, WindowMesh};
+        use crate::elements::backdrop::BackdropElement;
+        use crate::elements::effect::{
+            BackdropEffect, GlassBlur, MeshEffect, MeshPart, MeshShape, PlaneEffect, Radii,
+            RoundedArea, UserBinding, UserShade,
+        };
+        use crate::elements::plane::{MeshElement, PlaneElement, Sampled};
+        use crate::elements::ui::UiElement;
+        use crate::elements::ui::aero::{AeroElement, BentGlassElement, BlendedElement};
+
+        type Out = OutputElement<RecordingRenderer>;
+
+        let mut renderer = RecordingRenderer::new();
+        let texture = renderer
+            .import_memory(&[0; 6 * 4 * 4], Fourcc::Argb8888, (6, 4).into(), false)
+            .expect("a texture");
+        let area = Rect::from_edges(10.0, 10.0, 50.0, 40.0).expect("a rectangle");
+        let place: Rectangle<i32, Physical> = Rectangle::new((10, 10).into(), (40, 30).into());
+        let sampled = || Sampled {
+            texture: texture.clone(),
+            src: Rectangle::<f64, BufferCoords>::from_size((6.0, 4.0).into()),
+            transform: BufferTransform::Normal,
+        };
+        let shade = |second| UserShade {
+            pipeline: UserDrawKey {
+                shader: [3; 32],
+                vertex: UserVertex::Plane,
+            },
+            time: 0.0,
+            scale: 1.0,
+            size: [40.0, 30.0, 40.0, 30.0],
+            values: UserValues::packed(&[], &[], UserVertex::Plane).expect("no values"),
+            second,
+        };
+        let plane = |second: Option<UserBinding>| {
+            let Sampled {
+                texture,
+                src,
+                transform,
+            } = sampled();
+            let plane = PlaneElement::<RecordingRenderer>::new(
+                Id::new(),
+                Default::default(),
+                texture,
+                src,
+                transform,
+                PlaneEffect {
+                    area: RoundedArea {
+                        rect: area,
+                        radii: Radii::SQUARE,
+                    },
+                    transform: Homography::identity(),
+                    tint: [1.0; 4],
+                    color: TextureColor::BLEND_SPACE,
+                },
+            )
+            .expect("a plane that draws");
+            match second {
+                Some(second) => plane.with_user(shade(second)),
+                None => plane,
+            }
+        };
+        let mesh = MeshEffect {
+            shape: MeshShape::Squeeze {
+                from: area,
+                to: Rect::from_edges(20.0, 80.0, 30.0, 90.0).expect("a target"),
+                t: 0.5,
+            },
+            map: Affine2::identity(),
+            part: MeshPart::WHOLE,
+            size: Size::new(40.0, 30.0).expect("a size"),
+            radii: Radii::SQUARE,
+            tint: [1.0; 4],
+            adapt: None,
+        };
+
+        let mut f = Fixture::new().expect("a fixture");
+        let mut client = f.connect().expect("a client");
+        f.map_toplevel(&mut client).expect("a mapped toplevel");
+        let window = f.state().windows().iter().next().expect("the window");
+        let snapshot = SceneSnapshot {
+            windows: vec![SceneWindow {
+                window: window.1.window().clone(),
+                loc: Point::new(0.0, 0.0),
+                decoration: None,
+                visual: None,
+                layer: None,
+                crossfade: None,
+            }],
+            ..SceneSnapshot::default()
+        };
+        let out = OutputFrame::new(
+            Point::new(0, 0),
+            Size::new(100, 100).expect("a size"),
+            Scale120::ONE,
+            Transform::Normal,
+        )
+        .expect("an output frame");
+        let color = super::SceneColor {
+            surfaces: None,
+            target: koke_color::AdaptTarget::sdr(),
+        };
+        let surface = expect_placed(surface_elements(&mut renderer, &snapshot, &out, &color))
+            .pop()
+            .expect("the window's surface");
+        let buffer = (surface.client_buffers().next())
+            .expect("the surface's buffer")
+            .clone();
+
+        let bent = BentGlassElement::new(
+            Id::new(),
+            Default::default(),
+            sampled(),
+            mesh,
+            GlassBlur {
+                id: 1,
+                region: place,
+                radius: 4.0,
+                saturation: 1.0,
+                multiply: [1.0; 4],
+                epoch: 0,
+            },
+            Rectangle::from_size((100, 100).into()),
+        )
+        .expect("a bent glass that draws");
+        let blended = |inner| UiElement::from(BlendedElement::new(BlendMode::Multiply, inner));
+        let reading: Vec<(&str, Out)> = vec![
+            (
+                "a backdrop",
+                BackdropElement::new(Id::new(), place, Default::default(), BackdropEffect::Invert)
+                    .into(),
+            ),
+            (
+                "a bent glass",
+                UiElement::from(AeroElement::BentGlass(Box::new(bent))).into(),
+            ),
+            (
+                "a surface shaded over its backdrop",
+                SurfacePlane::new(plane(Some(UserBinding::Backdrop)), buffer.clone()).into(),
+            ),
+            (
+                "a picture shaded over its backdrop",
+                plane(Some(UserBinding::Backdrop)).into(),
+            ),
+            (
+                "a decoration's picture shaded over its backdrop",
+                UiElement::Plane(Box::new(plane(Some(UserBinding::Backdrop)))).into(),
+            ),
+            (
+                "a blended picture shaded over its backdrop",
+                blended(UiElement::Plane(Box::new(plane(Some(
+                    UserBinding::Backdrop,
+                )))))
+                .into(),
+            ),
+            (
+                "a blended element, whose inner one is not told",
+                blended(UiElement::Plane(Box::new(plane(None)))).into(),
+            ),
+        ];
+        for (what, element) in reading {
+            assert!(element.reads_scene(), "{what}");
+        }
+
+        let mesh =
+            MeshElement::<RecordingRenderer>::new(Id::new(), Default::default(), sampled(), mesh)
+                .expect("a mesh that draws")
+                .with_user(shade(UserBinding::Backdrop));
+        let others: Vec<(&str, Out)> = vec![
+            ("a surface", surface),
+            (
+                "a solid",
+                SolidColorRenderElement::new(
+                    Id::new(),
+                    place,
+                    smithay::backend::renderer::utils::CommitCounter::default(),
+                    Color32F::BLACK,
+                    Kind::Unspecified,
+                )
+                .into(),
+            ),
+            (
+                "a surface's plane",
+                SurfacePlane::new(plane(None), buffer).into(),
+            ),
+            (
+                "a picture shaded over its old content",
+                plane(Some(UserBinding::Old)).into(),
+            ),
+            (
+                "a picture shaded alone",
+                plane(Some(UserBinding::Clear)).into(),
+            ),
+            (
+                "a decoration's picture",
+                UiElement::Plane(Box::new(plane(None))).into(),
+            ),
+            (
+                "a mesh, which has no backdrop",
+                WindowMesh { mesh, buffer: None }.into(),
+            ),
+        ];
+        for (what, element) in others {
+            assert!(!element.reads_scene(), "{what}");
+        }
     }
 
     /// One order for drawing and hit testing (m2-plan 3.16): the cursor, the start's fade

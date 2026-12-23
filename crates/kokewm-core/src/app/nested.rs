@@ -265,9 +265,10 @@ impl NestedApp {
             fourcc, modifiers, ..
         } = format;
         let frame = output_frame(&output_state);
-        let render_state = OutputRenderState::new(output, frame, scene, |output| {
+        let mut render_state = OutputRenderState::new(output, frame, scene, |output| {
             NestedPresenter::new(window, alloc, (fourcc, modifiers), output, census.clone())
         });
+        render_state.enable_single_pass();
         let output_id = state.add_output(render_state.output().clone(), frame, NESTED_HEAD);
         let mut runtime = Runtime::new(display, state, vk, census);
         if !host_presents {

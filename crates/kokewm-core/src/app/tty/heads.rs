@@ -1076,6 +1076,7 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
             chain.follow(output);
             Ok::<_, ScanoutError>(DrmPresenter::new(Failing::new(chain, faults)))
         })?;
+        render.enable_single_pass();
         hdr.start_output(&mut render)?;
         let vrr = self.heads.vrr.entry(head).or_default();
         if let Some(on) = self.vrr.of(head, self.rolling_back) {

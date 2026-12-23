@@ -7,7 +7,8 @@
 //! swapchain. Each frame on screen is read back by an independent device and compared with
 //! colors computed here from the scene (an inverted backdrop is `1 - c` of what lies under
 //! the effect). The others call the adapter's `EffectOps` directly. The child module
-//! `cursor` checks the cursor tile (m3-plan C0) with the same rig.
+//! `cursor` checks the cursor tile (m3-plan C0) with the same rig, and `single_pass` the frames
+//! that go to their target past the scene (ADR-011).
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -50,6 +51,7 @@ use crate::vk_smithay::testing::{image, read_back, read_image};
 use crate::vk_smithay::{OutputScene, VkRenderer, VkSmithayError};
 
 mod cursor;
+mod single_pass;
 
 /// The output mode, in the framebuffer's orientation.
 const MODE: (i32, i32) = (64, 48);

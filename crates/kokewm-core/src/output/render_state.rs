@@ -17,8 +17,9 @@ use std::convert::Infallible;
 use koke_color::{AdaptTarget, OutputColor};
 use koke_geom::{Framebuffer, OutputFrame, Size};
 use koke_resource::retire::GpuPoint;
-use smithay::backend::renderer::element::Element as _;
+use smithay::backend::renderer::element::{Element as _, RenderElement as _};
 use smithay::backend::renderer::utils::Buffer;
+use smithay::backend::renderer::{ImportAll, Texture};
 use smithay::output::{Mode, Output};
 
 use super::capture::CaptureView as _;
@@ -26,6 +27,7 @@ use super::presenter::{FrameId, OutputPresenter, PresentError, PresentOutcome, P
 use super::scanout_planes::{ElementOutcome, NotTakenAt, PlaneFlags, PlaneOutcome};
 use super::view::{EncodePlan, OutputSceneOps, OutputViewSource, PostView as _, UserDrawView as _};
 use crate::backend::nested::window::CommitPlan;
+use crate::elements::effect::EffectRenderer;
 use crate::elements::overlay::{OverlayCache, output_elements_at};
 use crate::elements::scene::{OutputElement, SceneSnapshot};
 use crate::geom_bridge::{
@@ -202,7 +204,18 @@ pub(crate) enum InvalidateReason {
     /// m5a-plan 4.12; judgment-log 143.3). No capture reads it there: a capture stops the
     /// overlays first.
     PlanePath,
+    /// Frames went to their target in a single pass, past the scene, which is stale where they
+    /// drew ([`OutputSceneOps::is_stale`]), and the frame about to be drawn reads the scene (a
+    /// capture, a warp, a backdrop, a glass's blur, a cursor in the tile): it draws all of the
+    /// scene. The render state invalidates itself, right before that frame's elements are made.
+    SinglePass,
 }
+
+/// How many frames that read nothing of the scene go in two passes after one that read it, or
+/// that failed, before the next may go in a single pass: what reads the scene in turns with
+/// what does not (a cursor that blinks, a capture every few frames) does not draw all of the
+/// scene again each time.
+const SINGLE_PASS_COOLDOWN: u8 = 8;
 
 /// The render state of one output.
 ///
@@ -231,6 +244,15 @@ pub(crate) struct OutputRenderState<S, P> {
     /// The frame the presenter queued last.
     last_frame: Option<FrameId>,
     cursor_rest: CursorRest,
+    /// The frames that read nothing of the scene may go in a single pass
+    /// ([`Self::enable_single_pass`]).
+    single_pass_enabled: bool,
+    /// How many more such frames go in two passes ([`SINGLE_PASS_COOLDOWN`]).
+    single_pass_cooldown: u8,
+    /// The stale scene was invalidated for a frame that reads it
+    /// ([`InvalidateReason::SinglePass`]), and the GPU has drawn no frame since (the planes
+    /// showed them): the next one draws all of the scene without another invalidation.
+    single_pass_repair: bool,
 }
 
 impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
@@ -287,11 +309,26 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
             unplaced_frames: 0,
             last_frame: None,
             cursor_rest: CursorRest::default(),
+            single_pass_enabled: false,
+            single_pass_cooldown: 0,
+            single_pass_repair: false,
         })
     }
 
-    /// Makes the view with `src.view(&mut self.scene)`, builds the element list once with
-    /// `elements::overlay` (the snapshot's cursor, its overlays, then its windows) and
+    /// From now on a frame that reads nothing of the scene may go to its target in a single
+    /// pass, past the scene ([`OutputSceneOps::set_single_pass`]), which is stale until a frame
+    /// draws it. Off at first; a new scene of the output keeps it. A frame that reads the scene
+    /// (it carries a capture, is shown through a warp, captures a backdrop, blurs a glass, or
+    /// draws a cursor into the scene's tile) goes in two passes, after an invalidation if the
+    /// scene is stale ([`InvalidateReason::SinglePass`]), and so do the next
+    /// [`SINGLE_PASS_COOLDOWN`] frames, as after a frame that failed.
+    pub(crate) fn enable_single_pass(&mut self) {
+        self.single_pass_enabled = true;
+    }
+
+    /// Makes the view with `src.view(&mut self.scene)`, builds the element list with
+    /// `elements::overlay` (the snapshot's cursor, its overlays, then its windows; once more
+    /// if the frame reads the scene after single passes: [`Self::enable_single_pass`]) and
     /// presents it. Collects copies of the elements' client buffers (the windows') for a
     /// submitted frame, and for a failed one (which may have been submitted).
     ///
@@ -335,6 +372,16 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
                     "the cursor plane did not take the cursor twice in ten frames; it rests \
                      for ten frames"
                 );
+            }
+        }
+        match &result {
+            Ok(FrameOutcome::Queued { frame, .. }) if frame.gpu_work.is_some() => {
+                self.single_pass_repair = false;
+            }
+            Ok(_) => {}
+            Err(_) => {
+                self.single_pass_repair = false;
+                self.single_pass_cooldown = SINGLE_PASS_COOLDOWN;
             }
         }
         if let Err(FrameError {
@@ -390,16 +437,19 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
         self.presenter.composite_next();
     }
 
-    /// `scene.invalidate()`, `epoch.advance()` (the blur epoch's too, but on a new plane
-    /// path: [`Self::blur_epoch`]), `presenter.reset_buffer_ages()` and new element ids for
-    /// the backdrop overlays (so that they are captured again), always together (ADR-011
-    /// decision 6). An output whose CRTC KMS drives anew (the session's
+    /// `scene.invalidate()`, `epoch.advance()` (the blur epoch's too, but on a new plane path
+    /// and after single passes: [`Self::blur_epoch`]), `presenter.reset_buffer_ages()` and new
+    /// element ids for the backdrop overlays (so that they are captured again), always together
+    /// (ADR-011 decision 6). An output whose CRTC KMS drives anew (the session's
     /// activation, a power-on, a wake) ends a rest from the cursor plane: the plane is tried
     /// again from its first frame (m5a-tables 5.3 (3)).
     pub(crate) fn invalidate_render_state(&mut self, reason: InvalidateReason) {
         self.scene.invalidate();
         self.epoch.advance();
-        if reason != InvalidateReason::PlanePath {
+        if !matches!(
+            reason,
+            InvalidateReason::PlanePath | InvalidateReason::SinglePass
+        ) {
             self.blur_epoch.advance();
         }
         self.presenter.reset_buffer_ages();
@@ -500,12 +550,14 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
     }
 
     /// The blur epoch: the render epoch's moves but a new plane path's
-    /// ([`InvalidateReason::PlanePath`]). The blurs an output keeps of its glasses are kept
+    /// ([`InvalidateReason::PlanePath`]) and a single pass's ([`InvalidateReason::SinglePass`]).
+    /// The blurs an output keeps of its glasses are kept
     /// under it (`app::effects::OutputGlasses`; judgment-log 134, J-10098): a new plane path
     /// changes the scene only where a plane showed a client buffer (stale under the primary
     /// plane's, cleared under an overlay's by Smithay's stand-in: judgment-log 143.3), and no
     /// glass reads there (what lies under a glass stays off the overlay planes), so they stay
-    /// right.
+    /// right. Frames in a single pass draw no glass, and the frame that then draws all of the
+    /// scene blurs its glasses anew, as all under them is damaged.
     pub(crate) fn blur_epoch(&self) -> RenderEpoch {
         self.blur_epoch
     }
@@ -548,18 +600,49 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
         let offer =
             commit.offers_cursor_plane() && !scene.captures.iter().any(|capture| capture.cursor);
         self.overlays.offer_cursor_plane(offer);
-        let mut view = src.view(&mut self.scene);
-        let placed = output_elements_at(
-            &mut view,
-            scene,
-            &self.frame,
-            &mut self.overlays,
-            self.target,
-        )
-        .map_err(|e| FrameError {
-            error: PresentError::Render(Box::new(e)),
-            client_buffers: Vec::new(),
-        })?;
+        let warp = scene
+            .post
+            .as_ref()
+            .and_then(|post| post.warp)
+            .and_then(|warp| warp.on(&self.frame));
+        let mut reads =
+            !scene.captures.is_empty() || warp.is_some() || self.scene.has_held_cursor();
+        // The elements borrow the scene through the view: a frame whose elements turn out to
+        // read it is told so, and a stale scene invalidated (new ids for the backdrops), before
+        // its elements are made again.
+        let (mut view, placed) = loop {
+            let to_repair = self.scene.is_stale() && !self.single_pass_repair;
+            if reads && to_repair {
+                self.invalidate_render_state(InvalidateReason::SinglePass);
+                self.single_pass_repair = true;
+            }
+            let single_pass = self.single_pass_enabled && self.single_pass_cooldown == 0 && !reads;
+            self.scene.set_single_pass(single_pass);
+            let mut view = src.view(&mut self.scene);
+            let placed = output_elements_at(
+                &mut view,
+                scene,
+                &self.frame,
+                &mut self.overlays,
+                self.target,
+            )
+            .map_err(|e| FrameError {
+                error: PresentError::Render(Box::new(e)),
+                client_buffers: Vec::new(),
+            })?;
+            if !reads && placed.elements.iter().any(|e| reads_scene(e, &mut view)) {
+                reads = true;
+                if to_repair || single_pass {
+                    continue;
+                }
+            }
+            break (view, placed);
+        };
+        self.single_pass_cooldown = if reads {
+            SINGLE_PASS_COOLDOWN
+        } else {
+            self.single_pass_cooldown.saturating_sub(1)
+        };
         if let Some(first) = placed.unplaced.first() {
             self.unplaced_frames += 1;
             if self.unplaced_frames % UNPLACED_WARNING_INTERVAL == 1 {
@@ -586,13 +669,7 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
             .filter_map(OutputElement::tile_region)
             .reduce(|a, b| a.merge(b));
         view.show_cursor(cursor);
-        view.post_process(
-            scene
-                .post
-                .as_ref()
-                .and_then(|post| post.warp)
-                .and_then(|warp| warp.on(&self.frame)),
-        );
+        view.post_process(warp);
         if !scene.captures.is_empty() {
             view.ride(scene.captures.clone());
         }
@@ -673,6 +750,25 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
                 client_buffers,
             }),
         }
+    }
+}
+
+/// Whether a frame that draws `element` reads the scene: the element captures what lies under
+/// it, or it is a cursor drawn into the scene's tile. A cursor offered to the cursor plane is
+/// taken to be on it if it has the pixels that the plane copies (P1). Where the plane refuses it
+/// all the same, the frame that draws it draws what lies under it too: the cursor is new to
+/// Smithay's damage tracker then (one that was in the tile before is a held one), so all of its
+/// place is damaged, and the tile reads no stale pixel there.
+fn reads_scene<R>(element: &OutputElement<R>, renderer: &mut R) -> bool
+where
+    R: EffectRenderer + ImportAll,
+    R::TextureId: Texture + 'static,
+{
+    match element {
+        OutputElement::Cursor(cursor) => {
+            !cursor.offered() || cursor.underlying_storage(renderer).is_none()
+        }
+        _ => element.reads_scene(),
     }
 }
 

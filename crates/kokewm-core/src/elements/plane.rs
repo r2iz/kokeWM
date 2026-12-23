@@ -135,6 +135,13 @@ impl<R: Renderer> PlaneElement<R> {
         &self.surface_ids
     }
 
+    /// Whether its draw captures the scene under it: its user's shader reads the backdrop.
+    pub(crate) fn reads_scene(&self) -> bool {
+        self.user
+            .as_ref()
+            .is_some_and(|shade| shade.second == UserBinding::Backdrop)
+    }
+
     /// `old` crossfading to `new` at `t` (grid's old contents to the window's new ones,
     /// E11), drawn as `effect` says: `old · (1 − t) + new · t`. `None` as
     /// [`PlaneElement::new`].

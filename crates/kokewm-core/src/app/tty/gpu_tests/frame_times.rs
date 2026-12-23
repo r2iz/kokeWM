@@ -19,8 +19,9 @@ use crate::app::stop::Stop;
 const PASSES: [&str; 4] = ["gpu_upload", "gpu_scene", "gpu_backdrop", "gpu_encode"];
 
 /// Every submitted frame's line has the GPU time of each pass (its flip came after the GPU
-/// finished), with the scene and the encode above zero; the frames drawn for a window's
-/// commits have the time of their first damage, no later than their render.
+/// finished), with the encode above zero (a frame in a single pass has no scene time: its pass
+/// is timed as its target's encode); the frames drawn for a window's commits have the time of
+/// their first damage, no later than their render.
 #[test]
 fn stats_lines_carry_the_damage_and_the_gpu_pass_times() {
     let _slot = GpuSlot::acquire();
@@ -49,7 +50,7 @@ fn stats_lines_carry_the_damage_and_the_gpu_pass_times() {
                 .expect("nanoseconds")
         };
         let passes = PASSES.map(ns);
-        assert!(passes[1] > 0 && passes[3] > 0, "{line:?}");
+        assert!(passes[3] > 0, "{line:?}");
         assert_eq!(line.get("gpu"), None, "{line:?}");
     }
     let damaged: Vec<_> = flipped
@@ -149,11 +150,8 @@ fn debug_frames_name_the_heads_frames_with_their_pass_times() {
     );
     for frame in &output.frames {
         match frame.gpu {
-            reply::GpuTime::Measured {
-                scene_ns,
-                encode_ns,
-                ..
-            } => assert!(scene_ns > 0 && encode_ns > 0, "{frame:?}"),
+            // No scene time for a frame in a single pass.
+            reply::GpuTime::Measured { encode_ns, .. } => assert!(encode_ns > 0, "{frame:?}"),
             other => panic!("the output is idle, its frames' times are read: {other:?}"),
         }
     }
