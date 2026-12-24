@@ -1876,7 +1876,7 @@ fn render_failures_for_want_of_fds_are_told_once_for_their_run() {
         Vec::<&crate::testkit::log_capture::LoggedEvent>::new()
     );
     assert_eq!(log.lines("presenting a frame failed; retrying").len(), 0);
-    let each = log.lines("presenting a frame failed for want of fds; retrying");
+    let each = log.lines("presenting a frame failed for now; retrying");
     assert!(each.len() >= 5, "{each:?}");
     assert!(each.iter().all(|line| line.level == Level::DEBUG));
     let told = log.lines("presenting fails: kokeWM is out of open files; retrying");
