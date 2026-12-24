@@ -65,6 +65,9 @@ pub(crate) struct Disk {
 struct Next {
     waiting: Mutex<Waiting>,
     more: Condvar,
+    /// How many times the sessions could not be written.
+    #[cfg(test)]
+    failures: std::sync::atomic::AtomicUsize,
 }
 
 #[derive(Debug, Default)]
@@ -216,10 +219,7 @@ fn read(file: &CopyFile, dir: &Path, max: usize) -> io::Result<BTreeMap<SessionI
         Ok(None) => return Ok(BTreeMap::new()),
         Ok(Some(bytes)) => match format::decode(&bytes) {
             Ok(sessions) => return Ok(sessions),
-            Err(e) => match std::error::Error::source(&e) {
-                Some(cause) => format!("{e}: {cause}"),
-                None => e.to_string(),
-            },
+            Err(e) => e.to_string(),
         },
         // The system's error says nothing about what is in the file.
         Err(e) if e.raw_os_error().is_some() => return Err(e),
@@ -245,6 +245,11 @@ impl Writer {
             unwritten = sessions
                 .or(unwritten)
                 .filter(|sessions| !self.write(sessions));
+            #[cfg(test)]
+            next.failures.fetch_add(
+                usize::from(unwritten.is_some()),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             if ended {
                 return;
             }
@@ -276,6 +281,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
 
     use super::{Disk, DiskError, Lock, Pace};
@@ -396,10 +402,9 @@ mod tests {
         // Nothing renames a file over a directory that is not empty.
         std::fs::create_dir_all(file(state.path()).join("in the way")).expect("made");
         disk.changed(one(1.0));
-        while disk.next.lock().sessions.is_some() {
+        while disk.next.failures.load(Ordering::Relaxed) == 0 {
             std::thread::sleep(Duration::from_millis(1));
         }
-        std::thread::sleep(Duration::from_millis(50));
         std::fs::remove_dir_all(file(state.path())).expect("removed");
         drop(disk);
         assert_eq!(open(state.path(), NEVER).1.len(), 1);
@@ -443,6 +448,23 @@ mod tests {
             drop(disk);
             assert_eq!(open(state.path(), NEVER).1.len(), 1, "it works after it");
         }
+    }
+
+    /// Nobody writes to it: kokeWM would never start.
+    #[test]
+    fn a_fifo_in_place_of_the_file_is_not_waited_for() {
+        let state = state_dir();
+        drop(open(state.path(), NEVER));
+        let mode = rustix::fs::Mode::from_raw_mode(0o600);
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            file(state.path()),
+            rustix::fs::FileType::Fifo,
+            mode,
+            0,
+        )
+        .expect("made");
+        assert_eq!(open(state.path(), NEVER).1, BTreeMap::new());
     }
 
     #[test]

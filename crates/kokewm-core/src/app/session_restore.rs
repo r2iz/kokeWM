@@ -10,6 +10,7 @@
 //! | [`store`] | the sessions remembered: whose they are, and how many |
 //! | [`format`], [`disk`] | their file in the state directory, which a thread of its own writes |
 //! | [`windows`] | reads the windows into the store, and puts the restored ones back |
+//! | [`workspaces`] | takes them into their workspaces once those are there |
 //!
 //! Whose a session is: the user's programs' outside any sandbox, together, or one sandboxed
 //! application's ([`store::Owner`]). A session asked for by anyone else is unknown to them: they
@@ -30,6 +31,7 @@ mod store;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
 mod windows;
+mod workspaces;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -52,7 +54,7 @@ use crate::protocols::xdg_session_management::{
 use crate::wm::WindowId;
 use disk::{Disk, DiskError, Pace};
 use store::{Limits, Owner, Store};
-pub(super) use windows::RestoredGroup;
+pub(super) use workspaces::RestoredGroup;
 
 /// How long an application takes at most to open again the windows it had: from its asking for
 /// its session, or, at login, from kokeWM's start. One it opens later is one the user asks for
@@ -136,9 +138,10 @@ impl SessionRestore {
         self.store = Store::new(Limits::SESSION, sessions, seconds_since_epoch());
     }
 
-    /// Has what changed in the store written to its file.
+    /// Has what changed in the store written to its file, until the exit began.
     fn save(&mut self) {
-        if let Some(disk) = &self.disk
+        if !self.ended
+            && let Some(disk) = &self.disk
             && let Some(sessions) = self.store.take_changed()
         {
             disk.changed(sessions);

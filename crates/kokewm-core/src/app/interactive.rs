@@ -714,6 +714,9 @@ impl State {
             self.join_dropped_group(window, on, from, arrival, &mut batch);
         }
         self.windows.set_dragged(None);
+        if drag.interaction() == Interaction::Move {
+            self.restored_window_dropped(window);
+        }
         self.decoration_interactive(window, drag.interaction(), false);
         self.fx.release(window, self.clock.now());
         if let Interaction::Resize(_) = drag.interaction()

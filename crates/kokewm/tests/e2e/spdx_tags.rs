@@ -8,7 +8,8 @@
 //! package, Translate, the contract's `proto/`, the skel, the shader and UI samples, KIR1's
 //! op table) is MIT, every other path GPL-3.0-or-later, each held by the tags in its head,
 //! the annotations that cover it and, in the MIT areas, the MSBuild items that pull files
-//! in. It passes the vendored trees, the spikes' code under `docs/research/evidence/`, the
+//! in. It passes the vendored trees, upstream's protocol XML under
+//! `crates/kokewm-core/protocols/`, the spikes' code under `docs/research/evidence/`, the
 //! copies of third parties' notices under `data/licenses/` (each under its own license, MIT
 //! too), ignored files, and prose, configuration and data outside the MIT areas unless
 //! `REUSE.toml` gives them MIT (ADR-001's addenda, m3-plan Z10). It requires the license
@@ -324,8 +325,8 @@ fn the_check_takes_only_a_tag_line_with_an_expression() {
 
 /// What `REUSE.toml` covers passes without a tag (JSON, which has no comments, and
 /// generated code, which the gates compare with a fresh generation and the annotation names
-/// file by file), and so does what the check does not look at: the vendored trees, the
-/// spikes' code, the third parties' notices the package installs (`data/licenses/`, MIT
+/// file by file), and so does what the check does not look at: the vendored trees, upstream's
+/// protocol XML, the spikes' code, the third parties' notices the package installs (`data/licenses/`, MIT
 /// among them), prose, configuration, data, and what git ignores.
 #[test]
 fn the_check_passes_what_reuse_toml_covers_and_what_is_out_of_its_range() {
@@ -338,6 +339,8 @@ fn the_check_passes_what_reuse_toml_covers_and_what_is_out_of_its_range() {
          SPDX-FileCopyrightText = \"2026 sim1222\"\nSPDX-License-Identifier = \"MIT\"\n\n\
          [[annotations]]\npath = \"crates/p/src/wire/v1/gen.rs\"\n\
          SPDX-License-Identifier = \"GPL-3.0-or-later\"\n\n\
+         [[annotations]]\npath = \"crates/kokewm-core/protocols/p-v1.xml\"\n\
+         SPDX-FileCopyrightText = \"2018 A Holder\"\nSPDX-License-Identifier = \"MIT\"\n\n\
          [[annotations]]\npath = \"data/licenses/kokewm/wlroots.txt\"\n\
          SPDX-FileCopyrightText = \"2017 A Holder\"\nSPDX-License-Identifier = \"MIT\"\n"
     );
@@ -363,6 +366,10 @@ fn the_check_passes_what_reuse_toml_covers_and_what_is_out_of_its_range() {
             (
                 "third_party/vendored/src/lib.rs",
                 "pub fn v() {}\n".to_owned(),
+            ),
+            (
+                "crates/kokewm-core/protocols/p-v1.xml",
+                "<protocol name=\"p_v1\"/>\n".to_owned(),
             ),
             (
                 "docs/research/evidence/spike/src/main.rs",
@@ -1459,6 +1466,15 @@ fn reuse_toml_gives_each_file_its_holders() {
                 "2022 Red Hat, Inc.",
                 "2022 Collabora, Ltd.",
                 "2022-2025 Red Hat, Inc.",
+            ],
+        ),
+        (
+            "crates/kokewm-core/protocols/xdg-session-management-v1.xml".into(),
+            "MIT",
+            vec![
+                "2018 Mike Blumenkrantz",
+                "2018 Samsung Electronics Co., Ltd",
+                "2018 Red Hat Inc.",
             ],
         ),
         (

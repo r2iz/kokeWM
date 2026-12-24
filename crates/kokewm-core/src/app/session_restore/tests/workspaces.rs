@@ -3,19 +3,22 @@
 //! by the policy's numbers; not shown, without the focus; and at login, before the policy
 //! declared them.
 
-use koke_policy::contract::{Command, GridCell, GroupDecl, GroupId, HeadIdentity};
+use std::path::Path;
+
+use koke_policy::contract::{Command, GridCell, GroupDecl, GroupId, HeadIdentity, PolicyOutputId};
 use koke_policy::session::PROTOCOL_VERSION;
 
 use super::{
     App, Win, apply, connect_as, ended, frame_of, long_after, place, rect, right_of_the_first,
-    started, state_dir,
+    started, state_dir, take_size, window_ids,
 };
 use crate::app::activation::Outcome;
 use crate::app::client::ClientState;
-use crate::app::policy::bridge::Effect;
+use crate::app::policy::bridge::{self, Effect};
 use crate::output::configure::HeadId;
 use crate::testkit::client::{SessionReason, TestClient, TokenSpec};
 use crate::testkit::fixture::Fixture;
+use crate::testkit::input_codes::{BTN_LEFT, KEY_LEFTMETA};
 use crate::wm::ops::WmOp;
 use crate::wm::{WindowId, groups};
 
@@ -58,6 +61,47 @@ fn shown_group(fixture: &Fixture) -> Option<u32> {
 fn send_to(fixture: &mut Fixture, app: &mut App, win: &Win, group: u32) {
     let group = Some(groups::GroupId(group));
     apply(fixture, app, win, WmOp::SetGroup(win.id, group));
+}
+
+/// The policy starts anew, as the C# host has it do: `groups` are its workspaces, the output
+/// shows the first, and so do the `windows` it knows, which are in none as far as it knows.
+fn open_policy(fixture: &mut Fixture, groups: Vec<GroupDecl>, windows: &[&Win]) {
+    let first = groups[0].id;
+    let mut commands = vec![Command::ResetDeclarations, Command::DeclareGroups(groups)];
+    commands.push(Command::ActivateGroup {
+        output: PolicyOutputId(fixture.output_id().0),
+        group: first,
+        transition: None,
+    });
+    commands.extend(windows.iter().map(|win| Command::SetGroup {
+        id: bridge::policy_window(win.id),
+        group: Some(first),
+    }));
+    fixture
+        .state_mut()
+        .apply_commands(commands, PROTOCOL_VERSION);
+}
+
+/// The first row of a grid of `columns` workspaces, their numbers from `first` on.
+fn grid(first: u32, columns: u32) -> Vec<GroupDecl> {
+    (0..columns)
+        .map(|column| group(first + column, None, column))
+        .collect()
+}
+
+/// An application whose windows `(name, column)` were left in the workspaces of a grid of
+/// `columns`, in a session of the state directory `state` that ended; its session's id.
+fn left_in(state: &Path, columns: u32, windows: &[(&str, u32)]) -> String {
+    let mut fixture = started(Fixture::new().expect("a fixture"), state);
+    open_policy(&mut fixture, grid(1, columns), &[]);
+    let mut app = App::new(&mut fixture);
+    for &(name, column) in windows {
+        let win = app.open(&mut fixture, name);
+        send_to(&mut fixture, &mut app, &win, 1 + column);
+    }
+    let id = app.id.clone();
+    ended(fixture, vec![app]);
+    id
 }
 
 /// A client whose window has the focus and an input serial (a click on it).
@@ -236,6 +280,164 @@ fn windows_that_come_before_the_workspaces_go_into_their_own() {
     assert_eq!(group_of(&fixture, second.id), Some(7));
 }
 
+/// At login the C# host declares its workspaces twice: for its built-in policy, and for the
+/// user's some seconds later, as of a world that may not know yet where the first took the
+/// windows. They stay in their own.
+#[test]
+fn a_second_declaration_at_login_leaves_the_windows_in_their_workspaces() {
+    let state = state_dir();
+    let id = left_in(state.path(), 4, &[("hidden", 1), ("shown", 0)]);
+
+    let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let hidden = app.reopen(&mut fixture, "hidden");
+    let shown = app.reopen(&mut fixture, "shown");
+    for _ in 0..2 {
+        open_policy(&mut fixture, grid(1, 4), &[&hidden, &shown]);
+        app.roundtrip(&mut fixture);
+        assert_eq!(group_of(&fixture, hidden.id), Some(2));
+        assert_eq!(group_of(&fixture, shown.id), Some(1));
+        let windows = fixture.state().windows();
+        assert!(!windows.is_shown(hidden.id));
+        assert_eq!(windows.focus(), Some(shown.id));
+        assert_eq!(shown_group(&fixture), Some(1));
+        windows.verify_invariants().expect("in order");
+    }
+    // Where the user took it since, it stays.
+    send_to(&mut fixture, &mut app, &hidden, 3);
+    open_policy(&mut fixture, grid(1, 4), &[&shown]);
+    app.roundtrip(&mut fixture);
+    assert_eq!(group_of(&fixture, hidden.id), Some(3));
+    ended(fixture, vec![app]);
+
+    let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+    open_policy(&mut fixture, grid(1, 4), &[]);
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let hidden = app.reopen(&mut fixture, "hidden");
+    assert_eq!(group_of(&fixture, hidden.id), Some(3), "remembered there");
+}
+
+/// The built-in policy's grid is the smaller one: the workspace of a window comes with the
+/// user's policy, and is not forgotten until then, wherever kokeWM ends.
+#[test]
+fn a_workspace_only_the_users_policy_has_is_waited_for_at_login() {
+    let state = state_dir();
+    let id = left_in(state.path(), 5, &[("w", 4)]);
+
+    for opened_before in [true, false] {
+        for users_policy_comes in [false, true] {
+            let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+            let again = |fixture: &mut Fixture| {
+                let mut app = App::again(fixture, RESTORE, &id);
+                let win = app.reopen(fixture, "w");
+                (app, win)
+            };
+            let early = opened_before.then(|| again(&mut fixture));
+            let known: Vec<&Win> = early.iter().map(|(_, win)| win).collect();
+            open_policy(&mut fixture, grid(1, 4), &known);
+            let (mut app, win) = early.unwrap_or_else(|| again(&mut fixture));
+            app.roundtrip(&mut fixture);
+            assert_eq!(group_of(&fixture, win.id), Some(1), "the policy's choice");
+            assert!(fixture.state().windows().is_shown(win.id));
+            if users_policy_comes {
+                open_policy(&mut fixture, grid(11, 5), &[&win]);
+                app.roundtrip(&mut fixture);
+                assert_eq!(group_of(&fixture, win.id), Some(15));
+                assert!(!fixture.state().windows().is_shown(win.id));
+                fixture.state().windows().verify_invariants().expect("ok");
+            }
+            ended(fixture, vec![app]);
+        }
+    }
+}
+
+/// Once the login is over, a policy that starts anew (the user changed it) takes no window
+/// anywhere: neither one that was in its workspace, nor one whose workspace never came.
+#[test]
+fn a_policy_that_starts_long_after_the_login_moves_no_window() {
+    let state = state_dir();
+    let id = left_in(state.path(), 5, &[("kept", 1), ("lost", 4)]);
+
+    let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+    open_policy(&mut fixture, grid(1, 4), &[]);
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let kept = app.reopen(&mut fixture, "kept");
+    let lost = app.reopen(&mut fixture, "lost");
+    assert_eq!(group_of(&fixture, kept.id), Some(2));
+    assert_eq!(group_of(&fixture, lost.id), Some(1));
+    long_after(&mut fixture);
+    open_policy(&mut fixture, grid(1, 5), &[&kept, &lost]);
+    app.roundtrip(&mut fixture);
+    assert_eq!(group_of(&fixture, kept.id), Some(1), "as the policy says");
+    assert_eq!(group_of(&fixture, lost.id), Some(1));
+    ended(fixture, vec![app]);
+}
+
+/// The user goes to the workspace of a window that is still to map: it takes the focus there,
+/// and what its application was started with holds, as for any window that opens.
+#[test]
+fn a_window_that_maps_where_the_user_went_takes_the_focus() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    declare(&mut fixture, vec![group(1, None, 0), group(2, None, 1)]);
+    let id = left_on_the_second(&mut fixture);
+    let (_client, before, started_with) = focused_client(&mut fixture);
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let toplevel = app.client.create_toplevel_without_commit().expect("one");
+    app.client
+        .restore_in_session(app.session, toplevel, "w")
+        .expect("a request");
+    app.client.commit(toplevel).expect("the first commit");
+    app.roundtrip(&mut fixture);
+    assert_eq!(fixture.state().windows().focus(), Some(before));
+
+    let output = fixture.output_id();
+    let second = Some(groups::GroupId(2));
+    fixture
+        .state_mut()
+        .apply_effect(Effect::Wm(WmOp::ShowGroup(output, second)));
+    take_size(&mut app.client, toplevel);
+    app.roundtrip(&mut fixture);
+    let window = *window_ids(&fixture).last().expect("the window");
+    let windows = fixture.state().windows();
+    assert_eq!(windows.group(window), second);
+    assert!(windows.is_shown(window));
+    assert_eq!(windows.focus(), Some(window));
+
+    app.client
+        .activate(toplevel, &started_with)
+        .expect("a request");
+    app.roundtrip(&mut fixture);
+    let outcomes = fixture.state().activation_outcomes();
+    assert_ne!(outcomes.last(), Some(&(window, Outcome::Refused)));
+}
+
+/// What an application was started with does not take its window out of the taskbar.
+#[test]
+fn a_minimized_window_stays_so_whatever_it_was_started_with() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut app = App::new(&mut fixture);
+    let win = app.open(&mut fixture, "w");
+    apply(
+        &mut fixture,
+        &mut app,
+        &win,
+        WmOp::SetMinimized(win.id, true),
+    );
+    let id = app.quit(&mut fixture);
+    let (_client, focused, started_with) = focused_client(&mut fixture);
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let win = app.reopen(&mut fixture, "w");
+    app.client
+        .activate(win.toplevel, &started_with)
+        .expect("a request");
+    app.roundtrip(&mut fixture);
+    let windows = fixture.state().windows();
+    assert!(windows.is_minimized(win.id));
+    assert_eq!(windows.focus(), Some(focused));
+    let outcomes = fixture.state().activation_outcomes();
+    assert_eq!(outcomes.last(), Some(&(win.id, Outcome::Refused)));
+}
+
 /// What an application was started with before the policy had its workspaces does not bring the
 /// user to the window's as the policy declares them.
 #[test]
@@ -386,6 +588,111 @@ fn a_workspace_of_a_monitor_that_is_away_is_kept() {
     let win = app.reopen(&mut fixture, "w");
     assert_eq!(group_of(&fixture, win.id), Some(4));
     assert_eq!(frame_of(&fixture, &win), was);
+}
+
+/// The monitor of a window comes while its client is still to draw it: it maps there, in its
+/// workspace.
+#[test]
+fn a_window_maps_on_its_monitor_though_that_came_after_its_first_commit() {
+    let state = state_dir();
+    let was = rect(1400.0, 100.0, 500.0, 300.0);
+    let mut fixture = started(Fixture::two_outputs().expect("a fixture"), state.path());
+    declare(&mut fixture, of_two_monitors(1));
+    let mut app = App::new(&mut fixture);
+    let win = app.open(&mut fixture, "w");
+    place(&mut fixture, &mut app, &win, was);
+    send_to(&mut fixture, &mut app, &win, 4);
+    let id = app.id.clone();
+    ended(fixture, vec![app]);
+
+    let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+    declare(&mut fixture, of_two_monitors(1)[..2].to_vec());
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let toplevel = app.client.create_toplevel_without_commit().expect("one");
+    app.client
+        .restore_in_session(app.session, toplevel, "w")
+        .expect("a request");
+    app.client.commit(toplevel).expect("the first commit");
+    app.roundtrip(&mut fixture);
+    let second = fixture.plug_output("fixture-2", right_of_the_first(), HeadId(7));
+    declare(&mut fixture, of_two_monitors(1));
+    take_size(&mut app.client, toplevel);
+    app.roundtrip(&mut fixture);
+    let window = *window_ids(&fixture).last().expect("the window");
+    let windows = fixture.state().windows();
+    assert_eq!(windows.rect(window), Some(was));
+    assert_eq!(windows.output_of(window), Some(second));
+    assert_eq!(windows.home(window), None);
+    assert_eq!(windows.group(window), Some(groups::GroupId(4)));
+    windows.verify_invariants().expect("in order");
+}
+
+/// Two monitors hold parts of a window: the one that holds most of it is its own, though its
+/// corner is on the other, before it maps too.
+#[test]
+fn a_window_across_two_monitors_waits_for_the_workspace_of_its_own() {
+    let state = state_dir();
+    let was = rect(1200.0, 100.0, 500.0, 300.0);
+    let mut fixture = started(Fixture::two_outputs().expect("a fixture"), state.path());
+    declare(&mut fixture, of_two_monitors(1));
+    let mut app = App::new(&mut fixture);
+    let win = app.open(&mut fixture, "w");
+    place(&mut fixture, &mut app, &win, was);
+    send_to(&mut fixture, &mut app, &win, 4);
+    let id = app.id.clone();
+    ended(fixture, vec![app]);
+
+    let mut fixture = started(Fixture::two_outputs().expect("a fixture"), state.path());
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let toplevel = app.client.create_toplevel_without_commit().expect("one");
+    app.client
+        .restore_in_session(app.session, toplevel, "w")
+        .expect("a request");
+    app.client.commit(toplevel).expect("the first commit");
+    app.roundtrip(&mut fixture);
+    declare(&mut fixture, of_two_monitors(1));
+    take_size(&mut app.client, toplevel);
+    app.roundtrip(&mut fixture);
+    let window = *window_ids(&fixture).last().expect("the window");
+    assert_eq!(group_of(&fixture, window), Some(4));
+    assert_eq!(fixture.state().windows().rect(window), Some(was));
+}
+
+/// A policy may leave the windows of a monitor that came back where they are: one the user
+/// takes home by hand is in the workspace they dropped it in, not hidden in its former one.
+#[test]
+fn a_window_the_user_takes_home_stays_in_the_workspace_shown() {
+    let state = state_dir();
+    let mut fixture = started(Fixture::two_outputs().expect("a fixture"), state.path());
+    declare(&mut fixture, of_two_monitors(1));
+    let mut app = App::new(&mut fixture);
+    let win = app.open(&mut fixture, "w");
+    let was = rect(1400.0, 100.0, 500.0, 300.0);
+    place(&mut fixture, &mut app, &win, was);
+    send_to(&mut fixture, &mut app, &win, 4);
+    let id = app.id.clone();
+    ended(fixture, vec![app]);
+
+    let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+    declare(&mut fixture, of_two_monitors(1)[..2].to_vec());
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let win = app.reopen(&mut fixture, "w");
+    let is_here = frame_of(&fixture, &win).origin();
+    fixture.key(KEY_LEFTMETA, true);
+    fixture.pointer_at(is_here.x() + 50.0, is_here.y() + 50.0);
+    fixture.button(BTN_LEFT, true);
+    fixture.key(KEY_LEFTMETA, false);
+    fixture.pointer_at(is_here.x() + 60.0, is_here.y() + 60.0);
+    fixture.plug_output("fixture-2", right_of_the_first(), HeadId(7));
+    declare(&mut fixture, of_two_monitors(1));
+    fixture.pointer_at(1600.0, 300.0);
+    app.roundtrip(&mut fixture);
+    fixture.button(BTN_LEFT, false);
+    app.roundtrip(&mut fixture);
+    assert_eq!(group_of(&fixture, win.id), Some(3));
+    let windows = fixture.state().windows();
+    assert!(windows.is_shown(win.id));
+    assert_eq!(windows.home(win.id), None);
 }
 
 /// Each monitor has workspaces of its own at the same cells.

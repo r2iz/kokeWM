@@ -392,7 +392,20 @@ impl State {
     /// ([`Self::refuse_earlier_activations`]).
     fn is_refused_as_earlier(&self, window: WindowId, made: MonoTime) -> bool {
         let since = self.activations.out_of_sight.get(&window);
-        since.is_some_and(|&since| made <= since) && !self.windows.is_shown(window)
+        since.is_some_and(|&since| made <= since) && self.is_out_of_sight(window)
+    }
+
+    /// Whether the user does not see `window` where it is, or would not were it mapped.
+    pub(super) fn is_out_of_sight(&self, window: WindowId) -> bool {
+        if self.windows.is_mapped(window) {
+            return !self.windows.is_shown(window);
+        }
+        let group = self
+            .windows
+            .group(window)
+            .zip(self.output_of_window(window));
+        self.windows.is_minimized(window)
+            || group.is_some_and(|(group, on)| self.windows.group_hides_on(group, on))
     }
 
     /// Whether the user's typing holds off the focus of `window` at `now`: the user types

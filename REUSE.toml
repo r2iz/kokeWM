@@ -165,6 +165,17 @@ SPDX-FileCopyrightText = [
 ]
 SPDX-License-Identifier = "MIT"
 
+# The copy of wayland-protocols' XML that kokewm-core generates bindings from
+# (crates/kokewm-core/protocols/README.md), with the copyright lines in its head.
+[[annotations]]
+path = "crates/kokewm-core/protocols/xdg-session-management-v1.xml"
+SPDX-FileCopyrightText = [
+  "2018 Mike Blumenkrantz",
+  "2018 Samsung Electronics Co., Ltd",
+  "2018 Red Hat Inc.",
+]
+SPDX-License-Identifier = "MIT"
+
 # The vendored crates under third_party/ (ADR-002's addenda; third_party/README.md), under
 # the MIT license as upstream publishes them, with each crate's license text beside it. The
 # copyright lines are those of each crate's license file. kokeWM's changes to them (each

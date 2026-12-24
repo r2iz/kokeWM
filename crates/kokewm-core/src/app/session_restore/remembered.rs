@@ -7,7 +7,11 @@
 //! |---|---|
 //! | is there, as it was | exactly where it was, if an output reaches that |
 //! | is there, elsewhere or at another size | as far from its corner as it was, inside its usable part (`wm::Home`) |
-//! | is away | onto the nearest output, as a window whose monitor goes (`app::output`), with its home on that monitor, which the policy takes it back to when the monitor comes |
+//! | is away, and no output is where it was | where it was if an output reaches that, else onto the nearest one, as a window whose monitor goes (`app::output`) |
+//! | is away, and its place is another output's now | onto the nearest output, as far from its corner as it was from its monitor's, inside its usable part |
+//!
+//! A window of a monitor that is away has its home there, which the policy takes it back to when
+//! the monitor comes.
 //!
 //! A window that had a home already as it was remembered (its monitor was away then) goes to
 //! that home if its monitor is there now, before where it was, in the size mode it was in last.
@@ -17,7 +21,7 @@
 
 use koke_geom::{GlobalLogical, Rect};
 
-use crate::app::output::{OutputArea, taken_in};
+use crate::app::output::{OutputArea, nearest, taken_in};
 use crate::input::OutputId;
 use crate::output::configure::HeadIdentity;
 use crate::wm::Home;
@@ -138,10 +142,10 @@ impl Remembered {
     /// On the monitor it was on, which is `output` now.
     fn where_it_was(&self, output: &There<'_>, outputs: &[There<'_>]) -> Place {
         let place = &self.place;
-        let as_it_was = output.area.area == place.monitor();
+        let as_it_was = output.area.area.size() == place.monitor().size();
         let on = |rect| on_monitor(place, rect, output, outputs);
-        // A snap and a tiling are of the area they were made in: on another the window goes
-        // back to its own size.
+        // A snap and a tiling are of the size of the area they were made in: on another the
+        // window goes back to its own size.
         let was_normal = place.was() == WindowMode::Normal;
         let edges = self.snapped.filter(|_| was_normal);
         let snapped = edges
@@ -165,8 +169,7 @@ impl Remembered {
         }
     }
 
-    /// On none of its monitors: onto the nearest of `outputs`, as far from its usable part's
-    /// corner as it was from its monitor's.
+    /// On none of its monitors: see the module's table.
     fn elsewhere(&self, outputs: &[There<'_>]) -> Place {
         let place = &self.place;
         let own = match (place.was(), self.snapped) {
@@ -174,11 +177,14 @@ impl Remembered {
             (WindowMode::Normal, Some(_)) => place.own().or(Some(place.recorded())),
             _ => place.own(),
         };
-        let taken = taken_in(
-            own.unwrap_or(place.recorded()),
-            place.monitor(),
-            &areas(outputs),
-        );
+        let rect = own.unwrap_or(place.recorded());
+        let areas = areas(outputs);
+        let is_taken = areas.iter().any(|o| o.area.intersects(&place.monitor()));
+        let taken = if is_taken {
+            nearest(rect, &areas).map(|at| (at, inside(place, rect, areas[at])))
+        } else {
+            taken_in(rect, place.monitor(), &areas)
+        };
         Place {
             output: taken.and_then(|(at, _)| Some(outputs.get(at)?.id)),
             frame: own.map(|own| taken.map_or(own, |(_, rect)| rect)),
@@ -199,7 +205,17 @@ fn on_monitor(
     output: &There<'_>,
     outputs: &[There<'_>],
 ) -> Rect<f64, GlobalLogical> {
-    let OutputArea { area, usable } = output.area;
+    let there = inside(place, rect, output.area);
+    taken_in(there, output.area.area, &areas(outputs)).map_or(there, |(_, rect)| rect)
+}
+
+/// The frame `rect`, which was on the monitor of `place`, as far from the corner of `output` and
+/// inside its usable part.
+fn inside(
+    place: &Home,
+    rect: Rect<f64, GlobalLogical>,
+    output: OutputArea,
+) -> Rect<f64, GlobalLogical> {
     let at_own_size = Home::left(
         place.head().clone(),
         place.monitor(),
@@ -207,8 +223,7 @@ fn on_monitor(
         WindowMode::Normal,
         None,
     );
-    let there = at_own_size.place_on(area, usable, WindowMode::Normal);
-    taken_in(there, area, &areas(outputs)).map_or(there, |(_, rect)| rect)
+    at_own_size.place_on(output.area, output.usable, WindowMode::Normal)
 }
 
 fn areas(outputs: &[There<'_>]) -> Vec<OutputArea> {
@@ -341,9 +356,10 @@ mod tests {
         let a = monitor("A");
         let moved = window.place_on(&[there(1, &a, area(1000.0))]);
         assert_eq!(moved.frame, Some(rect(1600.0, 500.0, 300.0, 200.0)));
-        assert_eq!(moved.tiled, None, "a tiling of another area");
+        assert_eq!(moved.tiled, Some(TiledEdges::NONE));
         let smaller = rect(0.0, 0.0, 700.0, 500.0);
         let shrunk = window.place_on(&[there(1, &a, smaller)]);
+        assert_eq!(shrunk.tiled, None, "a tiling of another area");
         assert_eq!(shrunk.frame, Some(rect(400.0, 300.0, 300.0, 200.0)));
         assert_eq!(shrunk.home, None);
     }
@@ -361,6 +377,57 @@ mod tests {
             (none.output, none.frame),
             (None, Some(window.place.recorded()))
         );
+    }
+
+    /// Another desk, or a laptop taken off its dock: what is where the monitor was is another
+    /// one, and the window is on that one whole.
+    #[test]
+    fn a_window_of_an_absent_monitor_is_inside_the_one_in_its_place() {
+        let (b, c) = (monitor("B"), monitor("C"));
+        let window = window_on(
+            "A",
+            rect(1920.0, -360.0, 2560.0, 1440.0),
+            rect(2000.0, -300.0, 800.0, 600.0),
+        );
+        let desk = [
+            there(1, &b, rect(0.0, 0.0, 1920.0, 1080.0)),
+            there(2, &c, rect(1920.0, 0.0, 2560.0, 1440.0)),
+        ];
+        let place = window.place_on(&desk);
+        assert_eq!(place.output, Some(OutputId(2)));
+        assert_eq!(place.frame, Some(rect(2000.0, 60.0, 800.0, 600.0)));
+        assert_eq!(place.home, Some(window.place.clone()));
+
+        let docked = rect(0.0, 0.0, 2560.0, 1440.0);
+        let own = there(1, &b, rect(0.0, 0.0, 1920.0, 1200.0));
+        for (was, goes) in [
+            (
+                rect(1800.0, 1000.0, 700.0, 400.0),
+                rect(1220.0, 800.0, 700.0, 400.0),
+            ),
+            (
+                rect(100.0, 100.0, 2400.0, 1300.0),
+                rect(0.0, 30.0, 1920.0, 1170.0),
+            ),
+        ] {
+            let place = window_on("A", docked, was).place_on(std::slice::from_ref(&own));
+            assert_eq!(place.frame, Some(goes));
+            let maximized = Remembered {
+                place: Home::left(
+                    monitor("A"),
+                    docked,
+                    docked,
+                    WindowMode::Maximized,
+                    Some(was),
+                ),
+                ..window.clone()
+            };
+            let place = maximized.place_on(std::slice::from_ref(&own));
+            assert_eq!(
+                (place.mode, place.frame),
+                (WindowMode::Maximized, Some(goes))
+            );
+        }
     }
 
     #[test]
@@ -518,6 +585,10 @@ mod tests {
         let kept = window.place_on(&[there(1, &a, area(0.0))]);
         assert_eq!(kept.frame, Some(half));
         assert_eq!(kept.snapped, Some((LEFT, own)));
+        let moved = window.place_on(&[there(1, &a, rect(0.0, 1000.0, 1000.0, 800.0))]);
+        assert_eq!(moved.frame, Some(rect(0.0, 1030.0, 500.0, 770.0)));
+        let own_there = rect(200.0, 1100.0, 300.0, 200.0);
+        assert_eq!(moved.snapped, Some((LEFT, own_there)), "with its monitor");
         for outputs in [
             [there(1, &a, rect(0.0, 0.0, 1200.0, 900.0))],
             [there(1, &b, area(0.0))],

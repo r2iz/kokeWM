@@ -1720,6 +1720,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.follow_output_settings();
         self.follow_device_config();
         self.follow_keyboard_leds();
+        self.runtime.state_mut().follow_restored_windows();
         // The decorations' loop: their configures, layouts, publications and notices
         // (`app::ui::drive`), before the deadlines and the frames.
         self.runtime.state_mut().run_decorations();

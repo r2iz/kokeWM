@@ -1630,7 +1630,7 @@ impl State {
             self.windows
                 .declare_groups(groups.into_iter().map(bridge::group_spec).collect());
         }
-        let restored = self.restored_groups();
+        let restored = self.restored_groups(resets_taken);
         let effects = commands
             .into_iter()
             .flat_map(|command| {
@@ -1692,7 +1692,7 @@ impl State {
         self.windows
             .declare_groups(groups.iter().cloned().map(bridge::group_spec).collect());
         let world = self.policy_world();
-        let restored = self.restored_groups();
+        let restored = self.restored_groups(true);
         let effects = groups::moves(&world)
             .into_iter()
             .map(bridge::group_move)

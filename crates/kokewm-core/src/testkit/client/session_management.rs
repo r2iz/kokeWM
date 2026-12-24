@@ -182,6 +182,13 @@ impl TestClient {
         Ok(ClientToplevelSession(key))
     }
 
+    /// Destroys the wl_surface of `toplevel`, whose role stays: out of the order the protocol
+    /// wants.
+    pub fn destroy_surface_alone(&mut self, toplevel: ClientToplevel) -> Result<(), ClientError> {
+        self.events.wl_surface(toplevel.into())?.destroy();
+        Ok(())
+    }
+
     /// Has the toplevel `name` of `session` forgotten.
     pub fn remove_from_session(&self, session: ClientSession, name: &str) {
         self.session(session).remove_toplevel(name.into());

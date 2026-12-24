@@ -345,7 +345,7 @@ impl State {
                 let facts = self.client_facts(&toplevel);
                 let requested = self.windows.mode(id).unwrap_or(WindowMode::Normal);
                 self.ask_placement(id, &new_window(&toplevel, facts, requested));
-            } else {
+            } else if !self.policy.awaits_placement(id) {
                 self.keep_state_unmapped(id);
             }
             if !self.policy.awaits_placement(id) {
@@ -411,8 +411,12 @@ impl State {
                         .map_or(Point::new(0.0, 0.0), |entry| entry.usable.origin().to_f64());
                     let _known = self.windows.apply(WmOp::Place(id, at_size(corner, size)));
                 }
+                let home = self.take_home_before_map(id, size);
                 if self.windows.map(id, size).is_ok() {
                     self.join_shown_group(id);
+                    if let Some(home) = home {
+                        self.apply_effect(Effect::Wm(WmOp::Place(id, home)));
+                    }
                     let open = self.transitions.take(TransitionTarget::Open(id));
                     self.animate_shown(id, Trigger::Open, open.map(TransitionChoice::said));
                     if focus_on_map {

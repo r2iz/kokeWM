@@ -21,7 +21,7 @@
 //! The file follows the store ([`Store::take_changed`]): what goes here goes there too.
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::remembered::Remembered;
@@ -200,6 +200,39 @@ impl Store {
         true
     }
 
+    /// The toplevels of session `id` that are open are as `windows` says (`None`: what is
+    /// remembered of that one stays).
+    pub(crate) fn remember_all(
+        &mut self,
+        id: &SessionId,
+        windows: Vec<(String, Option<Remembered>)>,
+        now: u64,
+    ) {
+        let open: BTreeSet<String> = windows.iter().map(|(name, _)| name.clone()).collect();
+        let Some(session) = self.sessions.get(id) else {
+            return;
+        };
+        let closed = session
+            .toplevels
+            .keys()
+            .filter(|name| !open.contains(*name));
+        let left = self
+            .limits
+            .toplevels
+            .saturating_sub(session.toplevels.len());
+        // A client may open far more windows than are remembered: past them each costs nothing.
+        let mut room = left + closed.count();
+        for (name, window) in windows {
+            let is_new = self.window(id, &name).is_none();
+            if let Some(window) = window.filter(|_| !is_new || room > 0)
+                && self.remember(id, &name, window, now, |name| open.contains(name))
+                && is_new
+            {
+                room -= 1;
+            }
+        }
+    }
+
     /// Session `id` was used at `now`, and its toplevels `open`.
     pub(crate) fn touch<'a>(
         &mut self,
@@ -309,7 +342,7 @@ impl Session {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{Limits, Owner, Session, Store};
+    use super::{Limits, Owner, Remembered, Session, Store};
     use crate::app::session_restore::remembered::testing::window_at;
     use crate::protocols::xdg_session_management::SessionId;
 
@@ -434,6 +467,34 @@ mod tests {
             "a name past the limit"
         );
         assert_eq!(names(&store), ["a", "c"]);
+    }
+
+    /// Of more windows than are remembered, as many as there is room for are: those that are
+    /// remembered already first of all, and one that is closed makes room.
+    #[test]
+    fn of_many_open_toplevels_those_there_is_room_for_are_remembered() {
+        let mut store = empty();
+        new_session(&mut store, &Owner::User, "s", 0);
+        let all = |names: &[&str], x: f64| -> Vec<(String, Option<Remembered>)> {
+            let windows = names.iter().map(|name| (*name).to_owned());
+            windows.map(|name| (name, Some(window_at(x)))).collect()
+        };
+        let names = |store: &Store| -> Vec<String> {
+            let session = store.sessions.get(&id("s")).expect("known");
+            session.toplevels.keys().cloned().collect()
+        };
+        store.remember_all(&id("s"), all(&["b", "c", "d"], 0.0), 1);
+        assert_eq!(names(&store), ["b", "c"]);
+        store.remember_all(&id("s"), all(&["a", "b", "c", "d"], 1.0), 2);
+        assert_eq!(names(&store), ["b", "c"], "they are open still");
+        assert_eq!(store.window(&id("s"), "c"), Some(&window_at(1.0)));
+        store.remember_all(&id("s"), all(&["a", "c", "d"], 1.0), 3);
+        assert_eq!(names(&store), ["a", "c"], "b is closed");
+        // What cannot be told of a window now takes no room.
+        let mut windows = all(&["a", "d"], 2.0);
+        windows.insert(0, ("b".to_owned(), None));
+        store.remember_all(&id("s"), windows, 4);
+        assert_eq!(names(&store), ["a", "d"]);
     }
 
     #[test]

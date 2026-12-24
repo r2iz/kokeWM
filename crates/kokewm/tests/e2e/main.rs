@@ -31,6 +31,7 @@ mod headless_effects;
 mod headless_kokectl_screenshot;
 mod headless_scheduler;
 mod headless_screenshot;
+mod headless_sessions;
 mod headless_shell_client_term;
 mod headless_shell_disconnect_census;
 mod headless_shell_edges;

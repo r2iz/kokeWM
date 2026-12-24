@@ -478,6 +478,16 @@ fn rehomed(
     Some((at.origin(), *nearest))
 }
 
+/// The place in `outputs` of the one nearest to `rect`: of those it is on, the one that holds
+/// most of it. `None`: there is none.
+pub(super) fn nearest(rect: Rect<f64, GlobalLogical>, outputs: &[OutputArea]) -> Option<usize> {
+    let nearest = outputs.iter().enumerate().min_by(|(_, a), (_, b)| {
+        let nearer = gap(rect, a.area).total_cmp(&gap(rect, b.area));
+        nearer.then_with(|| held(rect, b.area).total_cmp(&held(rect, a.area)))
+    });
+    nearest.map(|(n, _)| n)
+}
+
 /// Where a window that comes while its output is away goes, whose frame was `rect` on that
 /// output (its rectangle then: `away`): where it was if one of `outputs` reaches it there, else
 /// as [`rehomed`]. With the place in `outputs` of the output it goes onto; `None`: there is
@@ -490,15 +500,13 @@ pub(super) fn taken_in(
     let at =
         rehomed(rect, away, outputs).map_or_else(|| followed(rect, None, outputs), |(at, _)| at);
     let rect = Rect::new(at, rect.size()).unwrap_or(rect);
-    let held = |o: &OutputArea| {
-        rect.intersection(&o.area)
-            .map_or(0.0, |shared| shared.width() * shared.height())
-    };
-    outputs
-        .iter()
-        .enumerate()
-        .min_by(|(_, a), (_, b)| held(b).total_cmp(&held(a)))
-        .map(|(n, _)| (n, rect))
+    nearest(rect, outputs).map(|n| (n, rect))
+}
+
+/// How much of `rect` is on the output of rectangle `area`.
+fn held(rect: Rect<f64, GlobalLogical>, area: Rect<f64, GlobalLogical>) -> f64 {
+    let shared = rect.intersection(&area);
+    shared.map_or(0.0, |shared| shared.width() * shared.height())
 }
 
 /// Whether the window of frame `rect` is on the output of rectangle `area`: the output holds

@@ -28,11 +28,12 @@ pub(crate) const VERSION: u32 = 1;
 /// The part of the file's length one sandboxed application's sessions may take: one over this.
 const SANDBOX_SHARE: usize = 8;
 
-/// Why a file is not read.
+/// Why a file is not read. It is told in the log, and quotes nothing of the file: that has the
+/// applications' ids and the names of their windows.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FormatError {
-    #[error("not kokeWM's form")]
-    Json(#[from] serde_json::Error),
+    #[error("not kokeWM's form (line {}, column {})", .0.line(), .0.column())]
+    Json(serde_json::Error),
     #[error("version {0} (this kokeWM reads {VERSION})")]
     Version(u32),
 }
@@ -51,7 +52,7 @@ pub(crate) fn encode(sessions: &Sessions, max: usize) -> Result<(Vec<u8>, usize)
     let mut left_out = 0;
     let mut written = 0;
     for (id, session) in in_order {
-        let one = serde_json::to_vec(&SessionForm::of(id, session))?;
+        let one = serde_json::to_vec(&SessionForm::of(id, session)).map_err(FormatError::Json)?;
         let separator = if written == 0 { "" } else { ",\n" };
         let theirs = of_sandboxes.entry(&session.owner).or_default();
         let past_share = session.owner != Owner::User && *theirs + one.len() > max / SANDBOX_SHARE;
@@ -71,11 +72,11 @@ pub(crate) fn encode(sessions: &Sessions, max: usize) -> Result<(Vec<u8>, usize)
 /// The sessions of the file `bytes`.
 pub(crate) fn decode(bytes: &[u8]) -> Result<BTreeMap<SessionId, Session>, FormatError> {
     // The version first: another version's sessions may have another form.
-    let Versioned { version } = serde_json::from_slice(bytes)?;
+    let Versioned { version } = serde_json::from_slice(bytes).map_err(FormatError::Json)?;
     if version != VERSION {
         return Err(FormatError::Version(version));
     }
-    let form: FileForm = serde_json::from_slice(bytes)?;
+    let form: FileForm = serde_json::from_slice(bytes).map_err(FormatError::Json)?;
     Ok(form
         .sessions
         .into_iter()
@@ -495,6 +496,17 @@ mod tests {
         for wrong in [&written[..written.len() / 2], b"{\"version\":1}", b""] {
             assert!(matches!(decode(wrong), Err(FormatError::Json(_))));
         }
+    }
+
+    #[test]
+    fn the_error_quotes_nothing_of_the_file() {
+        let wrong = b"{\"version\":1,\"sessions\":[\n{\"id\":\"a secret\",\"used\":\"a name\"}]}";
+        let error = decode(wrong).expect_err("not the form").to_string();
+        assert!(error.starts_with("not kokeWM's form (line 2, "), "{error}");
+        assert!(
+            !error.contains("secret") && !error.contains("name"),
+            "{error}"
+        );
     }
 
     /// One window's rectangle does not cost the others theirs.

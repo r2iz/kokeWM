@@ -347,3 +347,26 @@ fn a_client_that_goes_leaves_nothing_of_the_protocol() {
     app.quit(&mut fixture);
     assert_eq!(fixture.census().count(SESSION_HANDLES), 0);
 }
+
+/// A toplevel without a window (its surface went first) has a name as any other, until it goes.
+#[test]
+fn a_toplevel_whose_surface_went_first_frees_its_name() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut app = App::new(&mut fixture);
+    let before = fixture.census().count(SESSION_HANDLES);
+    for _ in 0..2 {
+        let toplevel = app.client.create_toplevel_without_commit().expect("one");
+        app.client
+            .destroy_surface_alone(toplevel)
+            .expect("a request");
+        let named = app
+            .client
+            .add_to_session(app.session, toplevel, "w")
+            .expect("a request");
+        app.roundtrip(&mut fixture);
+        app.client.destroy_role(toplevel).expect("a request");
+        app.client.destroy_toplevel_session(named);
+        app.roundtrip(&mut fixture);
+        assert_eq!(fixture.census().count(SESSION_HANDLES), before);
+    }
+}
