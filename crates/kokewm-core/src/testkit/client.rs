@@ -1472,11 +1472,10 @@ impl TestClient {
         Ok(())
     }
 
+    /// A single-pixel buffer of the premultiplied `[r, g, b, a]`.
     #[cfg(test)]
-    pub(crate) fn attach_white_pixel(
-        &mut self,
-        top: ClientToplevel,
-    ) -> Result<WlBuffer, ClientError> {
+    pub(crate) fn pixel_buffer(&mut self, rgba: [u32; 4]) -> Result<WlBuffer, ClientError> {
+        let [r, g, b, a] = rgba;
         let manager = self
             .events
             .single_pixel
@@ -1484,16 +1483,27 @@ impl TestClient {
             .ok_or(ClientError::MissingGlobal(
                 "wp_single_pixel_buffer_manager_v1",
             ))?;
-        let buffer = manager.create_u32_rgba_buffer(
-            u32::MAX,
-            u32::MAX,
-            u32::MAX,
-            u32::MAX,
-            &self.queue.handle(),
-            (),
-        );
+        Ok(manager.create_u32_rgba_buffer(r, g, b, a, &self.queue.handle(), ()))
+    }
+
+    /// Commits a single-pixel buffer of `rgba` on `top`'s surface.
+    #[cfg(test)]
+    pub(crate) fn attach_pixel(
+        &mut self,
+        top: ClientToplevel,
+        rgba: [u32; 4],
+    ) -> Result<WlBuffer, ClientError> {
+        let buffer = self.pixel_buffer(rgba)?;
         commit_buffer(self.events.wl_surface(top.into())?, &buffer);
         Ok(buffer)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attach_white_pixel(
+        &mut self,
+        top: ClientToplevel,
+    ) -> Result<WlBuffer, ClientError> {
+        self.attach_pixel(top, [u32::MAX; 4])
     }
 
     /// Sets the buffer scale of `toplevel`'s surface; it applies with the next commit.

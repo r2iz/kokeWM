@@ -24,7 +24,9 @@ use smithay::backend::renderer::element::{
 use smithay::backend::renderer::utils::{
     Buffer, CommitCounter, DamageSet, OpaqueRegions, RendererSurfaceStateUserData,
 };
-use smithay::backend::renderer::{Color32F, ImportAll, Renderer, RendererSuper, Texture};
+use smithay::backend::renderer::{
+    Color32F, Frame as _, ImportAll, Renderer, RendererSuper, Texture,
+};
 use smithay::desktop::{LayerSurface, PopupManager, Window};
 use smithay::reexports::wayland_server::protocol::wl_buffer::WlBuffer;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -42,7 +44,7 @@ use smithay::wayland::dmabuf::get_dmabuf;
 use super::backdrop::BackdropElement;
 use super::color::{
     ColorRenderer, ColorSurfaceElement, LayerElement, RootColor, SceneColor, SurfaceColors,
-    adapt_key, adapted_id,
+    adapt_key, adapted_id, solid_in,
 };
 use super::commit::{DrawnBits, commit_of};
 use super::cursor::CursorElement;
@@ -2333,9 +2335,13 @@ where
                 rect: rect.to_f64(),
                 radii: Radii::SQUARE,
             };
+            let fill = match color {
+                Some((_, color)) => solid_in(color, *fill),
+                None => *fill,
+            };
             let shape = SdfShape::Fill {
                 area,
-                color: *fill * e.alpha(),
+                color: fill * e.alpha(),
             };
             let place = ShapePlace { map, clip: None };
             let commit = commit_of(&(0u8, e.current_commit(), &shape, &place));
@@ -2379,13 +2385,20 @@ where
                 surface_id: None,
                 direct: None,
             })),
-            (None, Some(map)) => elements.push(OutputElement::Effect(EffectElement {
-                id,
-                surface: SurfaceElement(e),
-                map,
-                color: None,
-                crop,
-            })),
+            (None, Some(map)) => {
+                // A single-pixel buffer, which no plane samples, has its color still.
+                let color =
+                    color.filter(|_| matches!(e.texture(), WaylandSurfaceTexture::SolidColor(_)));
+                elements.push(OutputElement::Effect(EffectElement {
+                    id: color
+                        .as_ref()
+                        .map_or(id, |(color_id, _)| effects.id(color_id)),
+                    surface: SurfaceElement(e),
+                    map,
+                    color: color.map(|(_, color)| color),
+                    crop,
+                }));
+            }
             (None, None) => {}
         }
     }
@@ -3897,6 +3910,9 @@ where
                 self.surface.alpha(),
                 color,
             ),
+            (Some(color), WaylandSurfaceTexture::SolidColor(solid)) => {
+                frame.draw_solid(dst, damage, solid_in(color, *solid) * self.surface.alpha())
+            }
             _ => self
                 .surface
                 .draw(frame, src, dst, damage, opaque_regions, cache),
@@ -4514,7 +4530,6 @@ mod tests {
         use super::{SceneDecoration, SceneUi};
         use crate::elements::effect::Radii;
         let mut fixture = Fixture::new().expect("a fixture");
-        fixture.offer_single_pixel_buffers();
         let mut client = fixture.connect().expect("a client");
         let top = fixture.map_toplevel(&mut client).unwrap();
         client.set_window_geometry(top, [0, 0, 1, 1]).unwrap();
@@ -4542,7 +4557,6 @@ mod tests {
         use koke_geom::Rect;
 
         let mut fixture = Fixture::new().unwrap();
-        fixture.offer_single_pixel_buffers();
         let mut client = fixture.connect().unwrap();
         let top = fixture.map_toplevel(&mut client).unwrap();
         client.set_window_geometry(top, [0, 0, 1, 1]).unwrap();
@@ -5629,3 +5643,5 @@ mod tests {
 mod commit_tests;
 #[cfg(all(test, feature = "testkit"))]
 mod scanout_tests;
+#[cfg(all(test, feature = "testkit"))]
+mod single_pixel_tests;

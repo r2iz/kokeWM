@@ -858,6 +858,24 @@ fn a_buffer_of_another_size_fails_its_frame() {
     assert_eq!(fixture.census().count(CAPTURE_FRAMES), 0);
 }
 
+/// ADR-035 decision 1: a single-pixel buffer holds no pixels to write: its frame fails
+/// (`buffer_constraints`), and the session lives on.
+#[test]
+fn a_single_pixel_buffer_fails_its_frame() {
+    let mut fixture = Fixture::new().unwrap();
+    let mut grim = fixture.connect().unwrap();
+    let capture = grim.capture_output("fixture-1", false).unwrap();
+    settle(&mut fixture, &mut [&mut grim]);
+    let pixel = grim.capture_frame_into_pixel(capture).unwrap();
+    settle(&mut fixture, &mut [&mut grim]);
+    assert_eq!(
+        grim.capture_frame_state(pixel),
+        Some(CaptureFrameState::Failed(BUFFER_CONSTRAINTS))
+    );
+    assert!(!grim.capture_stopped(capture));
+    assert_eq!(fixture.census().count(CAPTURE_FRAMES), 0);
+}
+
 /// ADR-010 decision 14: the device's loss fails the frame drawn on it (`unknown`; the
 /// client may capture again), while one that waits to be drawn rides the new device's
 /// frame.

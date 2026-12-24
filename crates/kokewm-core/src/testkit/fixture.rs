@@ -394,13 +394,6 @@ impl Fixture {
         &self.data.state
     }
 
-    #[cfg(test)]
-    pub(crate) fn offer_single_pixel_buffers(&self) {
-        smithay::wayland::single_pixel_buffer::SinglePixelBufferState::new::<State>(
-            &self.display.handle(),
-        );
-    }
-
     /// The compositor state.
     #[cfg(any(test, feature = "gpu-tests"))]
     pub(crate) fn state_mut(&mut self) -> &mut State {
