@@ -5,7 +5,8 @@
 //!
 //! - A key or a button is translated on the seat's first press and its last release
 //!   (libinput's seat counts): two keyboards that hold the same key, or two pointers that
-//!   hold the same button, make one press and one release.
+//!   hold the same button, make one press and one release. libinput counts the buttons of the
+//!   tablets' tools with a mouse's: they are taken off, for the two to go down and up apart.
 //! - Relative motion keeps libinput's accelerated and unaccelerated deltas, which are in
 //!   logical pixels; an absolute position (a tablet as a pointer, a virtual machine's
 //!   pointer) spans the [`AbsoluteSpace`] the app gives (the whole layout of the outputs, on
@@ -61,6 +62,8 @@ struct Plugged<D> {
 #[derive(Debug)]
 pub(super) struct Translator<D> {
     devices: Vec<Plugged<D>>,
+    /// The buttons down on the tablets' tools, one for each tool that holds it.
+    tools_hold: Vec<(DeviceId, u32)>,
     /// The id the next device gets.
     next: u64,
 }
@@ -69,6 +72,7 @@ impl<D> Default for Translator<D> {
     fn default() -> Self {
         Self {
             devices: Vec::new(),
+            tools_hold: Vec::new(),
             next: 0,
         }
     }
@@ -123,7 +127,10 @@ impl<D: Device + TouchpadDevice + TabletDevice> Translator<D> {
                 let pressed = event.state() == ButtonState::Pressed;
                 // As for the keys: 1 device holds the button after the seat's first press,
                 // none after its last release.
-                if event.seat_count() != u32::from(pressed) {
+                let button = event.button_code();
+                let tools = (self.tools_hold.iter()).filter(|(_, held)| *held == button);
+                let tools = u32::try_from(tools.count()).unwrap_or(u32::MAX);
+                if event.seat_count().saturating_sub(tools) != u32::from(pressed) {
                     return None;
                 }
                 InputEvent::PointerButton {
@@ -207,6 +214,12 @@ impl<D: Device + TouchpadDevice + TabletDevice> Translator<D> {
             }
             BackendEvent::TabletToolButton { event } => {
                 let pressed = event.button_state() == ButtonState::Pressed;
+                let held = (self.device_id(&event.device())?, event.button());
+                if pressed {
+                    self.tools_hold.push(held);
+                } else if let Some(at) = self.tools_hold.iter().position(|other| *other == held) {
+                    self.tools_hold.swap_remove(at);
+                }
                 self.tool_event(&event, ToolAction::Button(event.button(), pressed))?
             }
             BackendEvent::TouchDown { .. }
@@ -296,7 +309,9 @@ impl<D: Device + TouchpadDevice + TabletDevice> Translator<D> {
             .devices
             .iter()
             .position(|plugged| plugged.device == *device)?;
-        Some(self.devices.remove(at).info.id)
+        let id = self.devices.remove(at).info.id;
+        self.tools_hold.retain(|(tablet, _)| *tablet != id);
+        Some(id)
     }
 
     /// Device `id`, while it is plugged in.
@@ -501,6 +516,9 @@ mod tests {
     });
     fake_event!(FakeEnd { cancelled: bool });
 
+    /// The button of [`FakeTool`]'s events.
+    const TOOLS_BUTTON: u32 = 0x14b;
+
     /// A tablet tool's event of any kind: `on` is in proximity, down or pressed.
     #[derive(Debug)]
     struct FakeTool {
@@ -634,7 +652,7 @@ mod tests {
 
     impl TabletToolButtonEvent<Fake> for FakeTool {
         fn button(&self) -> u32 {
-            0x14b
+            TOOLS_BUTTON
         }
 
         fn seat_button_count(&self) -> u32 {
@@ -1036,6 +1054,48 @@ mod tests {
             None,
             "another device still holds it"
         );
+    }
+
+    #[test]
+    fn a_tools_button_is_none_of_the_mices() {
+        let mut translator = Translator::<FakeDevice>::default();
+        let added = BackendEvent::DeviceAdded { device: tablet() };
+        translator.translate::<Fake>(added, None);
+        let mouse = |translator: &mut Translator<FakeDevice>, pressed, count| {
+            let event = FakeButton {
+                code: TOOLS_BUTTON,
+                pressed,
+                count,
+            };
+            translator
+                .translate::<Fake>(BackendEvent::PointerButton { event }, None)
+                .is_some()
+        };
+        let tool = |translator: &mut Translator<FakeDevice>, on| {
+            let event = FakeTool {
+                capabilities: TabletToolCapabilities::empty(),
+                on,
+            };
+            translator
+                .translate::<Fake>(BackendEvent::TabletToolButton { event }, None)
+                .is_some()
+        };
+
+        // The seat counts the tool's in between.
+        assert!(mouse(&mut translator, true, 1));
+        assert!(tool(&mut translator, true));
+        assert!(mouse(&mut translator, false, 1), "the mouse's went up");
+        assert!(mouse(&mut translator, true, 2), "and down again");
+        assert!(tool(&mut translator, false));
+        assert!(!mouse(&mut translator, true, 2), "a second mouse's");
+        assert!(!mouse(&mut translator, false, 1));
+        assert!(mouse(&mut translator, false, 0));
+
+        // A tablet that goes holds nothing.
+        assert!(tool(&mut translator, true));
+        let removed = BackendEvent::DeviceRemoved { device: tablet() };
+        translator.translate::<Fake>(removed, None);
+        assert!(mouse(&mut translator, true, 1));
     }
 
     #[test]

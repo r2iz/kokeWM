@@ -8,7 +8,7 @@ use crate::testkit::client::{
     ClientPopup, ClientSurface, ConstraintEvent, ConstraintLifetime, DragEvent, PopupParent,
     PopupSpec, ResizeEdge, ShmContents,
 };
-use crate::testkit::input_codes::{BTN_LEFT, BTN_STYLUS};
+use crate::testkit::input_codes::{BTN_LEFT, BTN_STYLUS, BTN_STYLUS2};
 
 const MIME: &str = "text/plain;charset=utf-8";
 
@@ -156,6 +156,41 @@ fn a_button_that_is_no_pointers_focuses_and_opens_a_menu_that_stays() {
     open_menu(&mut f, &mut client, PopupParent::Toplevel(window));
     assert!(f.state().popup_grab_focus().is_some());
     assert_eq!(client.popups_done(), []);
+}
+
+/// The window a stroke began on keeps the focus, whatever the stroke is over when more of the
+/// tool touches.
+#[test]
+fn what_touches_later_in_a_stroke_focuses_nothing_it_crosses() {
+    let (mut f, mut client, _) = with_tablet();
+    let config = parse("[input.tablet]\nbuttons = ['none', 'none', 'back']\n").expect("valid");
+    f.state_mut().use_config(config);
+    let mut other = f.connect().expect("a client");
+    f.map_toplevel(&mut other).expect("a window");
+    let ids = window_ids(&f);
+    place_window(&mut f, ids[0], 0.0, 0.0);
+    place_window(&mut f, ids[1], 500.0, 400.0);
+    let mut pen = Hand::pen();
+    pen.comes(&mut f, 12.0, 12.0);
+    pen.button(&mut f, BTN_STYLUS, true);
+    pen.moves(&mut f, 520.0, 420.0);
+    told(&mut f, &mut client);
+    pen.button(&mut f, BTN_STYLUS2, true);
+    pen.tip(&mut f, true);
+    assert_eq!(f.state().windows.focus(), Some(ids[0]));
+    let (said, _) = told(&mut f, &mut client);
+    assert!(said.contains(&ToolSaid::Down), "{said:?}");
+    assert_eq!(told(&mut f, &mut other), (vec![], vec![]));
+    pen.tip(&mut f, false);
+    // Back on its window the tip is the pointer's press again.
+    pen.moves(&mut f, 12.0, 12.0);
+    pen.tip(&mut f, true);
+    assert_eq!(f.state().input.buttons(), [BTN_LEFT]);
+    pen.tip(&mut f, false);
+    pen.button(&mut f, BTN_STYLUS2, false);
+    pen.button(&mut f, BTN_STYLUS, false);
+    assert!(f.state().input.buttons().is_empty());
+    assert!(!f.state().seat.pointer.is_grabbed());
 }
 
 #[test]

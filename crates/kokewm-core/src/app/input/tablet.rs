@@ -524,8 +524,11 @@ fn press(state: &mut State, tool: &ToolId, contact: Contact, stage: Stage, time_
     let native = (state.input.tablets.near(tool)).is_some_and(|near| near.client.is_some());
     let owned = native && (state.popup_grab_focus().is_some() || state.pointer_constrained());
     let pen = state.config().input.tablet.pen_buttons();
+    let first = state.input.buttons.is_empty();
+    // A stroke begun with a button that presses nothing is its surface's wherever it is: what
+    // else is there is not touched.
+    let strays = native && first && strays(state, tool);
     let input = &mut state.input;
-    let first = input.buttons.is_empty();
     let Some(near) = input.tablets.near_mut(tool) else {
         return;
     };
@@ -534,12 +537,13 @@ fn press(state: &mut State, tool: &ToolId, contact: Contact, stage: Stage, time_
     }
     let button = pointer_button(contact, &pen).filter(|&button| {
         // A button two contacts stand for is the first one's.
-        !(another || owned || near.lost || input.button_sources.contains(&(TOOLS, button)))
+        let held = input.button_sources.contains(&(TOOLS, button));
+        !(another || owned || strays || near.lost || held)
     });
     near.down.push(Down { contact, button });
     if let Some(button) = button {
         pointer_press(state, button, true, stage, time_us);
-    } else if native && !another && first {
+    } else if native && !another && first && !strays {
         focus_there(state, tool);
     }
 
@@ -567,6 +571,18 @@ fn press(state: &mut State, tool: &ToolId, contact: Contact, stage: Stage, time_
     client::note_user_action(&focus.0, UserAction::ButtonPress, serial);
     state.activation_pressed(Some(&focus.0), serial);
     send_contact(state, &handle, contact, true, serial, time_us);
+}
+
+/// Whether `tool` touches a surface already, and is off it.
+fn strays(state: &State, tool: &ToolId) -> bool {
+    let near = state.input.tablets.near(tool);
+    let Some(near) = near.filter(|near| !near.down.is_empty()) else {
+        return false;
+    };
+    let hit = near.at.and_then(|at| state.hit(at));
+    let on = hit.as_ref().and_then(Hit::pointer_focus);
+    let has = near.client.as_ref().map(|client| &client.surface);
+    on.map(|(surface, _)| surface) != has
 }
 
 /// Focuses and raises what is under `tool`, as a first press of the pointer does, for a
@@ -700,10 +716,13 @@ fn leaves_client(state: &mut State, tool: &ToolId, time_us: u64) -> bool {
 /// The surface `tool` touched is gone, and with it the grab that stood for the press: the
 /// rest of the stroke is no other client's.
 fn keep_held(state: &mut State, tool: &ToolId) {
-    let Some(near) = state.input.tablets.near_mut(tool) else {
+    let input = &mut state.input;
+    let Some(near) = input.tablets.near_mut(tool) else {
         return;
     };
-    let held = near.down.iter().find_map(|down| down.button);
+    // A press that an agent's controls took holds nothing on the pointer.
+    let mut held = near.down.iter().filter_map(|down| down.button);
+    let held = held.find(|&button| input.button_sources.contains(&(TOOLS, button)));
     near.lost = !near.down.is_empty();
     // Smithay drops the grab of a surface that died at the pointer's next motion, and gives
     // that motion to what is below.
