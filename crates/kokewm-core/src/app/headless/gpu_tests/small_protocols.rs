@@ -90,8 +90,14 @@ fn a_flash_of_the_bell_is_on_the_screen_alone_and_ends() {
         .all(|at| super::shares::pixel_of(&pixels, w, at) == [255; 4]);
     assert!(white, "no capture shows it");
 
-    s.until(&mut client, "the flash ends", |s, _| s.settled());
-    assert_eq!(marked(&s.screen(0, &second)), 0, "nothing of it is left");
+    // Not `settled` alone: while the flash is whole its frames change nothing, and the outputs
+    // are settled between them.
+    let ended = (0..1000).any(|_| {
+        s.iterate(Some(&mut client));
+        marked(&s.screen(0, &second)) == 0
+    });
+    assert!(ended, "nothing of it is left");
+    s.until(&mut client, "the outputs settle", |s, _| s.settled());
     let quiet = s.app.stop.frames();
     for _ in 0..20 {
         s.iterate(Some(&mut client));
