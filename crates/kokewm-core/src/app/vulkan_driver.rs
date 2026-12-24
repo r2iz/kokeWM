@@ -27,7 +27,9 @@ const USAGE: i32 = 2;
 /// The Vulkan driver of each kernel driver kokeWM knows one for, by the name of its
 /// manifest without `.json`: ANV for i915 and xe, RADV for amdgpu, NVIDIA for nvidia.
 /// hasvk (i915's Gen7 and Gen8) is not one: it lacks kokeWM's Vulkan 1.3 device, and it would load beside ANV.
-const VULKAN_DRIVERS: [(&str, &str); 4] = [
+const VULKAN_DRIVERS: [(&str, &str); 6] = [
+    ("aurora", "aurora_icd"),
+    ("asahi", "asahi_icd"),
     ("i915", "intel_icd"),
     ("xe", "intel_icd"),
     ("amdgpu", "radeon_icd"),
@@ -362,6 +364,17 @@ mod tests {
                 driver.to_string(),
                 format!("{file} for {kernel} (renderD128)")
             );
+        }
+    }
+
+    #[test]
+    fn apple_render_drivers_pick_their_own_manifests() {
+        for kernel in ["aurora", "asahi"] {
+            let host = Host::new();
+            host.node("renderD128", Some(kernel));
+            host.arc_manifests();
+            let path = host.manifest(2, &format!("{kernel}_icd.{}.json", std::env::consts::ARCH));
+            assert_eq!(host.find(), manifest("renderD128", kernel, path));
         }
     }
 
