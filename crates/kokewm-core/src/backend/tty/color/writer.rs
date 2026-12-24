@@ -271,6 +271,7 @@ mod tests {
             }),
             hdr_output_metadata: Some(HDR_OUTPUT_METADATA),
             max_bpc: Some(MAX_BPC),
+            dcp_panel: false,
             gamma_lut: Some(GAMMA_LUT),
             degamma_lut: Some(DEGAMMA_LUT),
             ctm: Some(CTM),

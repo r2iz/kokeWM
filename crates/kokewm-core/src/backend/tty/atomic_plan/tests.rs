@@ -531,3 +531,38 @@ fn a_kept_head_is_one_the_device_has() {
 
     assert_eq!(plan(&end, &desk()), Err(PlanError::UnknownObject(999)));
 }
+
+#[test]
+fn dcp_hdr_keeps_pq_and_bt2020_without_a_writable_link_depth() {
+    let mut heads = three_heads();
+    heads[0].color = HeadColor {
+        colorspace: Colorspace::Bt2020Rgb,
+        metadata_blob: Some(BlobId(900)),
+        max_bpc: 10,
+    };
+    let mut card = desk();
+    let props = ObjectProperties::new()
+        .with("CRTC_ID", id::CRTC_ID, 151)
+        .with_entries("Colorspace", 528, 0, &[("Default", 0), ("BT2020_RGB", 9)])
+        .with("HDR_OUTPUT_METADATA", id::HDR_OUTPUT_METADATA, 0)
+        .with("PQ_REFERENCE_LUMINANCE", 52, 100);
+    card.connectors.get_mut(&DP2).unwrap().properties = props.clone();
+    assert!(matches!(
+        planned(heads.clone(), &card),
+        Err(PlanError::Color {
+            source: ColorRequestError::Missing("max bpc"),
+            ..
+        })
+    ));
+    card.connectors.get_mut(&DP2).unwrap().properties = props.with("notch", 54, 0);
+    let writes = planned(heads.clone(), &card).unwrap();
+    assert!(writes.contains(&w(DP2, 528, 9)));
+    assert!(writes.contains(&w(DP2, id::HDR_OUTPUT_METADATA, 900)));
+    assert!(
+        !writes
+            .iter()
+            .any(|p| p.object == DP2 && matches!(p.property, 52 | 54 | 527))
+    );
+    heads[0].color.metadata_blob = None;
+    assert!(planned(heads, &card).is_err());
+}

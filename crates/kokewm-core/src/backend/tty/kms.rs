@@ -668,6 +668,10 @@ fn color_properties(
         colorspace,
         hdr_output_metadata: id(&on_connector, "HDR_OUTPUT_METADATA"),
         max_bpc: id(&on_connector, "max bpc"),
+        dcp_panel: on_connector.get("notch").is_some()
+            && on_connector
+                .get("PQ_REFERENCE_LUMINANCE")
+                .is_some_and(|(_, nits)| nits > 0),
         gamma_lut: id(&on_crtc, "GAMMA_LUT"),
         degamma_lut: id(&on_crtc, "DEGAMMA_LUT"),
         ctm: id(&on_crtc, "CTM"),

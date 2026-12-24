@@ -632,6 +632,23 @@ Aurora の ARM64 マシンで `scripts/build-aurora-local.sh` を実行すると
 3. ログの `gpu` には描画デバイスのメジャー・マイナー番号、`kms opened` には選んだ Apple DCP の `card*` と `split=true` が出ます。Honeykrisp の GPU と DCP は別の DRM デバイスです。通常は同じ seat にある Apple DCP カードのうち、接続済みで有効な出力があるものを優先します。同じ順位のカードが複数ある場合は、`/sys/class/drm/card*-*/status` で対象を確認し、`KOKE_KMS_NODE` にその `card*` のパスを指定します。描画用のノードを手動で選ぶ場合は別に `KOKE_GPU_NODE` を指定します。ノードの番号は機種や起動によって異なります。
 4. TTY チェックが通ったら通常のセッションでウィンドウを開き、全画面表示と終了を試します。GPU と KMS が別のときはクライアントバッファの直接スキャンアウトを使わず、Vulkan で合成します。実機での DMA-BUF、サスペンド復帰、外部画面、HDR、VRR は未検証です。
 
+#### Aurora の内蔵 XDR パネルで HDR10 を使う
+
+内蔵パネルに `notch` と正の `PQ_REFERENCE_LUMINANCE` があり、リンクの色深度を変更する `max bpc` がない場合、HDR10 の設定時にはそのプロパティへの書き込みを省きます。PQ の EDID、BT.2020 RGB、HDR メタデータ、10 bit バッファ、KMS のテストは引き続き必要です。外部出力と 10 bit SDR の条件は変わりません。
+
+以下は J414s で `modetest -M apple -c` の `PQ_REFERENCE_LUMINANCE` が 100 の場合の例です。既存の `[[output]]` に追記し、同じコネクタを二重に登録しないでください。
+
+```toml
+# outputs.toml
+[[output]]
+match = { connector = "eDP-1" }
+hdr = false
+auto_hdr = true
+sdr_white = 100
+```
+
+120 Hz を維持するには `config.toml` の `[outputs]` に `hdr_max_refresh_hz = 120` を指定します。上限は全出力共通です。HDR の映像を全画面で表示し、`kokectl outputs` で状態を確認します。手動で試す場合は `kokectl output eDP-1 hdr on`、戻す場合は `kokectl output eDP-1 hdr off` を使います。手動指定の優先順位は「4K 144 Hz で SDR と HDR を切り替えながら VRR を使う」を参照してください。
+
 ## 共有するウィンドウの外観
 
 デフォルトの `window_decoration = "frame"` では、タイトルバーと枠も相手に見えます。ウィンドウの影、装飾のシェーダ、背景のぼかしは含みません。文字の影とガラスの色は残ります。HDR など色変換が必要なウィンドウには装飾が付きません。

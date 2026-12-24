@@ -68,6 +68,7 @@ pub(crate) fn color_properties(connector: u32, crtc: u32) -> ColorProperties {
         }),
         hdr_output_metadata: Some(dp2::HDR_OUTPUT_METADATA),
         max_bpc: Some(dp2::MAX_BPC),
+        dcp_panel: false,
         gamma_lut: Some(dp2::GAMMA_LUT),
         degamma_lut: Some(dp2::DEGAMMA_LUT),
         ctm: Some(dp2::CTM),
