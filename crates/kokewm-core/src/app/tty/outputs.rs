@@ -559,7 +559,8 @@ impl<K: HeadKms, H: ChainHolder<K>> OutputConfigurator for TtyConfigurator<'_, K
         }
         for &(head, drive) in &change.on {
             if let Err(e) = self.turn_on(head, drive) {
-                return Err(self.roll_back(&before, head, &e));
+                let asked: Vec<HeadId> = change.on.iter().map(|&(head, _)| head).collect();
+                return Err(self.roll_back(&before, &asked, head, &e));
             }
         }
         Ok(())
@@ -617,13 +618,16 @@ impl<K: HeadKms, H: ChainHolder<K>> TtyConfigurator<'_, K, H> {
     }
 
     /// KMS refused `refused` with `error`, or it could not be lit (for want of fds, or for
-    /// something else): every head is driven again as in `before` (the heads driven since
-    /// are turned off first). The error of the configuration; a failed rollback says what
-    /// `refused` failed of ([`first_failure`]). A head that could not be lit for want of fds
-    /// is told at DEBUG: the app tells the run of such refusals once (`fd_retry`).
+    /// something else): every head is driven again as in `before` (those of `asked`, the heads
+    /// the configuration turns on, are turned off first if it lit them: also one driven as
+    /// before shows something else, ADR-041). The error of the configuration; a failed
+    /// rollback says what `refused` failed of ([`first_failure`]). A head that could not be lit
+    /// for want of fds is told at DEBUG: the app tells the run of such refusals once
+    /// (`fd_retry`).
     fn roll_back(
         &mut self,
         before: &BTreeMap<HeadId, Drive>,
+        asked: &[HeadId],
         refused: HeadId,
         error: &ScanoutError,
     ) -> ConfigureError {
@@ -643,14 +647,9 @@ impl<K: HeadKms, H: ChainHolder<K>> TtyConfigurator<'_, K, H> {
             );
         }
         self.holder.rolling_back();
-        let changed: Vec<HeadId> = self
-            .heads
-            .driven
-            .iter()
-            .filter(|&(head, drive)| before.get(head) != Some(drive))
-            .map(|(&head, _)| head)
-            .collect();
-        for head in changed {
+        let lit = self.heads.driven.keys().copied();
+        let relit: Vec<HeadId> = lit.filter(|head| asked.contains(head)).collect();
+        for head in relit {
             self.turn_off(head);
         }
         let mut off = Vec::new();
@@ -1645,6 +1644,37 @@ mod tests {
             let dp4_made = journal.contains(&create(DP4, CRTC_3, false));
             assert_eq!(dp4_made, steps[0] == enable(DP4, fhd()), "{journal:?}");
         }
+    }
+
+    /// ADR-041: a head lit again in the mode it was driven in (it mirrors from now on) before
+    /// the head KMS refused is lit once more in the rollback, which shows it as it was.
+    #[test]
+    fn a_head_lit_again_in_its_mode_is_lit_as_it_was_in_the_rollback() {
+        let mut rig = Rig::two_driven();
+        let before = rig.driven();
+        rig.holder.pixel_rate_limit = Some(BANDWIDTH);
+
+        let refused = rig.apply(&[enable(HDMI, fhd()), enable(DP2, uhd_144())]);
+
+        assert!(
+            matches!(&refused, Err(ConfigureError::Refused { head, .. }) if *head == DP2),
+            "{refused:?}"
+        );
+        assert_eq!(rig.driven(), before);
+        let (_, held) = rig.take();
+        let rolled_back = held
+            .iter()
+            .position(|held| *held == Held::RollingBack)
+            .expect("a rollback");
+        assert!(
+            held[rolled_back..].starts_with(&[
+                Held::RollingBack,
+                Held::Released(HDMI),
+                Held::Adopted(DP2, drive(CRTC_1, uhd())),
+                Held::Adopted(HDMI, drive(CRTC_2, fhd())),
+            ]),
+            "{held:?}"
+        );
     }
 
     /// A first frame refused with explicit modifiers is asked for once more with implicit

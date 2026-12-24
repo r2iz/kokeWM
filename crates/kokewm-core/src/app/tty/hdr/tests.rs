@@ -2281,6 +2281,7 @@ fn deep_scanout_superseded_hdr_wish_does_not_replace_the_rollback_profile() {
                 transform: Transform::Normal,
                 color,
                 power: Power::On,
+                shows: crate::output::configure::Shows::Desktop,
             },
         );
         outputs

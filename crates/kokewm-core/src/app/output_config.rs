@@ -443,6 +443,7 @@ mod tests {
             transform: Transform::Normal,
             color: DesiredColor::Sdr,
             power: Power::On,
+            shows: crate::output::configure::Shows::Desktop,
         }
     }
 
