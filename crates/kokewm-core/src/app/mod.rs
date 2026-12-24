@@ -95,6 +95,7 @@ pub(crate) use profiles::file::Document as OutputDocument;
 mod rebuild_host;
 mod recovery;
 mod redraw;
+mod remote_desktop;
 mod render_device;
 #[cfg(all(test, feature = "gpu-tests"))]
 pub(crate) use render_device::startup_client_check;
@@ -321,6 +322,8 @@ pub struct State {
     portal: portal::PortalLink,
     /// The screen casts over PipeWire (`app::screencast`).
     screencast: screencast::Screencast,
+    /// The remote desktop sessions (`app::remote_desktop`).
+    remote_desktops: remote_desktop::RemoteDesktops,
     /// The sandboxes' listening sockets (`app::security_context`).
     security_contexts: security_context::SecurityContexts,
     /// The machine's sleep the outputs are got ready for (`app::sleep`).
@@ -442,6 +445,7 @@ impl State {
             capture,
             portal: portal::PortalLink::default(),
             screencast,
+            remote_desktops: remote_desktop::RemoteDesktops::default(),
             security_contexts: security_context::SecurityContexts::new(display),
             sleep: sleep::SleepState::default(),
             screenshots: screenshot::Screenshots::default(),
@@ -515,6 +519,7 @@ impl State {
             .collect();
         self.follow_frame_motion(now, &moving);
         self.tell_preferred_changes();
+        self.follow_remote_desktops();
     }
 
     /// The census this state counts its resources in.

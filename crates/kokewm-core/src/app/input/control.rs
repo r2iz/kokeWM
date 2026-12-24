@@ -103,6 +103,7 @@ impl State {
             || !input.control.buttons.is_empty()
             || input.router.virtual_keys_down()
             || self.remote_keys_down()
+            || input.senders.keys_down()
             || !self.seat.keyboard.pressed_keys().is_empty()
             || self.seat.keyboard.is_grabbed()
             || self.seat.pointer.is_grabbed()
@@ -415,9 +416,7 @@ fn key(state: &mut State, source: KeySource, code: Keycode, pressed: bool, stage
         if blocked {
             let live = match source {
                 KeySource::Physical => true,
-                KeySource::Remote(id) | KeySource::Auxiliary(id) => {
-                    state.virtual_keyboard_lives(id)
-                }
+                KeySource::Remote(id) | KeySource::Auxiliary(id) => state.remote_keyboard_lives(id),
             };
             if live {
                 state.input.control.keys.insert(id);

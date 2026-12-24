@@ -89,7 +89,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
 
 use koke_color::AdaptKind;
-use koke_geom::{Framebuffer, Rect, Scale120, Size};
+use koke_geom::{Framebuffer, GlobalLogical, Rect, Scale120, Size};
 use koke_resource::census::Census;
 use koke_time::{Clock as _, MonoTime};
 use smithay::backend::allocator::dmabuf::Dmabuf;
@@ -566,6 +566,20 @@ impl State {
     /// `RecordWindow`'s parameters tell); `None` once it is gone.
     pub(super) fn share_size(&self, window: WindowId) -> Option<(u32, u32)> {
         Some(self.capture_area(window)?.logical_size())
+    }
+
+    /// Where what a share of `window` shows is on the desktop; `None` while it is not shown.
+    pub(super) fn share_rect(&self, window: WindowId) -> Option<Rect<f64, GlobalLogical>> {
+        let frame = self.windows.shown_at(window)?;
+        let origin = match self.config().capture.window_decoration {
+            WindowDecorationCapture::Frame => frame,
+            WindowDecorationCapture::None => {
+                self.geometry_corner(self.windows.get(window)?.window(), frame)
+            }
+        };
+        let (width, height) = self.share_size(window)?;
+        let size = Size::new(f64::from(width), f64::from(height)).ok()?;
+        Rect::new(origin, size).ok()
     }
 
     /// The scale a session of `key` draws at: its own (`scale`, a toplevel's, fixed when it

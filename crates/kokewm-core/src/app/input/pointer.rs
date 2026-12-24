@@ -446,6 +446,9 @@ pub(super) fn button(
 
 /// One scroll, to the surface the pointer is on.
 pub(super) fn axis(state: &mut State, frame: AxisFrame) {
+    /// A thousand steps at once: Smithay adds up what a program sent, without a check, for
+    /// the clients of a wl_pointer that has no `axis_value120`.
+    const MOST_V120: i32 = 120 * 1000;
     if state.overview_wheel(&frame) || state.opacity_wheel(&frame) || state.zoom_wheel(&frame) {
         return;
     }
@@ -470,7 +473,7 @@ pub(super) fn axis(state: &mut State, frame: AxisFrame) {
                 .value(axis, value[i]);
         }
         if v120[i] != 0 {
-            details = details.v120(axis, v120[i]);
+            details = details.v120(axis, v120[i].clamp(-MOST_V120, MOST_V120));
         }
         if stop[i] {
             details = details.stop(axis);

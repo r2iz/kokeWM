@@ -56,11 +56,21 @@ struct LiveKeyboard {
 
 /// How a key pressed under a virtual keyboard's own keymap was read.
 #[derive(Copy, Clone, Debug)]
-enum Read {
+pub(in crate::app) enum Read {
     /// As this key of the seat's.
     Seat(Keycode),
     /// Typed under its own keymap, or not at all: its release is no event.
     Typed,
+}
+
+impl Read {
+    /// The key of the seat's it was read as.
+    pub(in crate::app) fn seat_key(self) -> Option<Keycode> {
+        match self {
+            Self::Seat(code) => Some(code),
+            Self::Typed => None,
+        }
+    }
 }
 
 impl State {
@@ -96,7 +106,7 @@ impl State {
     /// How a press of a key whose own keymap types `own_keysym` is read: as the seat's key
     /// that types the keysym without modifiers, else typed under the own keymap now (a key
     /// that types no keysym, not at all).
-    fn read_own_press(&mut self, own_keysym: Option<Keysym>) -> Read {
+    pub(in crate::app) fn read_own_press(&mut self, own_keysym: Option<Keysym>) -> Read {
         let Some(keysym) = own_keysym else {
             return Read::Typed;
         };
@@ -108,14 +118,18 @@ impl State {
         });
         match seat {
             Some(code) => Read::Seat(code),
-            None => {
-                self.user_activity();
-                if !self.agent_keys_blocked() {
-                    keyboard.inject_text_keysyms(self, &[keysym]);
-                }
-                Read::Typed
-            }
+            None => self.type_keysym(keysym),
         }
+    }
+
+    /// Types `keysym` under a keymap of its own for the moment, whatever modifiers are held.
+    pub(in crate::app) fn type_keysym(&mut self, keysym: Keysym) -> Read {
+        self.user_activity();
+        if !self.agent_keys_blocked() {
+            let keyboard = self.seat.keyboard.clone();
+            keyboard.inject_text_keysyms(self, &[keysym]);
+        }
+        Read::Typed
     }
 
     fn virtual_key_event(&mut self, source: KeySource, code: Keycode, pressed: bool) {

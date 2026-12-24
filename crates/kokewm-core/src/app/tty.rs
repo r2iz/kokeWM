@@ -102,7 +102,7 @@ use smithay::reexports::drm::control::Mode as DrmMode;
 use smithay::reexports::wayland_server::Display;
 
 use super::State;
-use super::actions::{self, Launcher};
+use super::actions::Launcher;
 use super::cli::{BackendConfig, LaunchConfig, ValidationMode};
 use super::clock::MonotonicClock;
 use super::clock_log;
@@ -1705,9 +1705,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         {
             self.gpu_failed(e);
         }
-        for action in self.runtime.state_mut().take_actions() {
-            actions::carry_out(action, self);
-        }
+        self.after_input();
         if self.runtime.state_mut().take_outputs_reload() {
             self.reload_outputs();
         }
