@@ -200,12 +200,26 @@
 ## The outputs are powered off after dpms_timeout seconds without input (0 to 86400; 0:
 ## never), but not while a fullscreen window is shown if disable_on_fullscreen; input
 ## powers them on again if wake_on_input. With logind = true kokeWM holds logind's delay
-## inhibitor (on the bus DBUS_SYSTEM_BUS_ADDRESS names) and powers the outputs off before
-## the machine sleeps; unset, it does so in its own session and not nested.
+## inhibitor and powers the outputs off before the machine sleeps; unset, it does so in its
+## own session and not nested. It asks logind on the system bus DBUS_SYSTEM_BUS_ADDRESS
+## names, or in its own session on the machine's where the variable is unset.
 #[power]
 #dpms_timeout = 2700
 #disable_on_fullscreen = true
 #wake_on_input = true
+
+## The program that locks the session, an ext-session-lock-v1 client such as swaylock.
+## kokeWM starts it when logind asks for a lock (loginctl lock-session), before the machine
+## sleeps if before_sleep (the sleep waits for the lock screen, within what logind allows)
+## and after so many seconds without input (after: 0 to 86400; 0: never), counted as
+## dpms_timeout is, but also while the outputs are off or another VT is shown. Without a
+## command nothing is started:
+##   [lock]
+##   command = ["swaylock", "-f"]
+##   after = 600
+#[lock]
+#before_sleep = true
+#after = 0
 
 ## Import the session's environment into systemd and D-Bus, as a desktop session does, and
 ## bring up graphical-session.target while kokeWM runs: the GNOME portal that shares the

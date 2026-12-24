@@ -990,7 +990,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// The device is active again: each head's presenter re-applies the whole state at its
     /// next commit, each output is drawn in full (after a flip still pending), the heads the
     /// app wants and no chain drives are configured again, and the VT round trip is armed
-    /// again. A head powered off stays off (`power`).
+    /// again. A head powered off stays off (`power`); one off for a sleep that nothing told
+    /// the end of is powered on at the iteration's end.
     fn resumed(&mut self) {
         let n = self.session.activated();
         self.kms_order.activated();
@@ -1001,6 +1002,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             tracing::info!(n, "session activated while exiting");
             return;
         }
+        self.runtime.state_mut().sleep_is_over("a VT switch back");
         for head in self.heads.ids() {
             let Some(h) = self.heads.get_mut(head) else {
                 continue;
@@ -1755,8 +1757,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.arm(|app| &mut app.policy_timer, deadline);
         let redraw = self.runtime.state_mut().take_redraw();
         let now = self.runtime.now();
-        let idle = self.runtime.state_mut().follow_idle(now);
-        self.arm(|app| &mut app.idle_timer, idle);
+        let session = self
+            .runtime
+            .follow_session(&self.handle, |app| &mut app.runtime, now);
+        self.arm(|app| &mut app.idle_timer, session);
         self.carry_out_power();
         // What each head's VRR policy wants now (the iteration's changes of the windows, the
         // lock, an overview, a color switch, the power; the debounce's end).
@@ -2585,6 +2589,7 @@ pub(crate) fn run(cfg: LaunchConfig, signals: SessionSignals) -> Result<ExitStat
         EventLoop::try_new().map_err(LaunchErrorKind::EventLoop)?;
     let handle = event_loop.handle();
     let mut app = TtyApp::start(&cfg, parts, handle.clone(), event_loop.get_signal())?;
+    app.runtime.on_seat();
     app.attach_libinput(libinput);
     let (mut drm, mut seat, mut input, mut udev) = (None, None, None, None);
     // The seat's events first: once in the loop, they close the seat only after the exit,

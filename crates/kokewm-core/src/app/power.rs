@@ -8,7 +8,8 @@
 //! (`app::sleep`) asks the outputs that are on off before the machine sleeps and lets them
 //! on after the wake (the input's wake is held back in between), and an output-power client
 //! asks off or on in so many words, as kokectl's `output … power` does (which reaches the
-//! loop data directly: `IpcTarget::power_outputs`). The loop takes the asks after each
+//! loop data directly: `IpcTarget::power_outputs`). Input and those asks also let on what a
+//! sleep holds off should logind never tell of its wake. The loop takes the asks after each
 //! iteration ([`State::take_power_requests`]), each output's in the order they came, and
 //! carries them out through what the app wants of the monitors and the outputs'
 //! configuration (`BackendControl::set_power`), whose pure table of [`PowerHold`] keeps why
@@ -67,6 +68,8 @@ pub(super) struct PowerState {
     /// held off for the idleness (the backend's wishes keep its monitor's reasons) is still
     /// the wake's.
     wakeable: BTreeSet<HeadId>,
+    /// The heads the asks taken last let on after a sleep, until the next take.
+    resuming: BTreeSet<HeadId>,
     controls: Controls,
 }
 
@@ -82,6 +85,7 @@ impl PowerState {
         Self {
             asks: BTreeMap::new(),
             wakeable: BTreeSet::new(),
+            resuming: BTreeSet::new(),
             controls: Controls::default(),
         }
     }
@@ -105,11 +109,17 @@ impl State {
     /// next take.
     pub(crate) fn take_power_requests(&mut self) -> Vec<(HeadId, PowerAsk)> {
         self.power.controls.asks_taken();
-        std::mem::take(&mut self.power.asks)
+        let taken: Vec<(HeadId, PowerAsk)> = std::mem::take(&mut self.power.asks)
             .into_iter()
             .filter_map(|(id, asks)| Some((self.outputs.get(id)?.head, asks)))
             .flat_map(|(head, asks)| asks.into_iter().map(move |ask| (head, ask)))
-            .collect()
+            .collect();
+        self.power.resuming = taken
+            .iter()
+            .filter(|(_, ask)| *ask == PowerAsk::Resume)
+            .map(|(head, _)| *head)
+            .collect();
+        taken
     }
 
     /// The backend powered output `id` on or off: off once it shows nothing. The policy and
@@ -126,7 +136,8 @@ impl State {
     /// The backend did not carry out the power last asked of the output on `head` (see
     /// [`PowerAnswer`]): its controls are told its mode as it stays, or, when the backend
     /// cannot power outputs, those that asked are told `failed`. An output whose power on
-    /// was refused is left to the input's wake to ask again.
+    /// was refused is left to the input's wake to ask again, and one let on after a sleep to
+    /// the next sign that the sleep is over too.
     pub(crate) fn power_answered(&mut self, head: HeadId, answer: PowerAnswer) {
         let Some(id) = self.outputs.by_head(head) else {
             return;
@@ -136,6 +147,9 @@ impl State {
                 let powered = self.outputs.get(id).is_some_and(|entry| entry.powered);
                 if !powered {
                     self.power.wakeable.insert(head);
+                    if self.power.resuming.contains(&head) {
+                        self.still_off_for_the_sleep(id);
+                    }
                 }
                 let power = if powered { Power::On } else { Power::Off };
                 self.power.controls.tell(id, power);
@@ -167,12 +181,14 @@ impl State {
     /// The user was active: with `[power] wake_on_input`, the outputs the DPMS timeout put
     /// off are asked on again ([`PowerAsk::Wake`]: not those held off from outside), unless
     /// the machine is going to sleep (`app::sleep`). A head without an output now waits for
-    /// the next input after one comes back.
+    /// the next input after one comes back. A sleep nothing told the end of is over then, with
+    /// or without `wake_on_input`.
     pub(super) fn wake_outputs(&mut self) {
-        if self.power.wakeable.is_empty()
-            || !self.config().power.wake_on_input
-            || self.sleep_holds_input(self.clock.now())
-        {
+        if self.sleep_holds_input(self.clock.now()) {
+            return;
+        }
+        self.sleep_is_over("input");
+        if self.power.wakeable.is_empty() || !self.config().power.wake_on_input {
             return;
         }
         for head in std::mem::take(&mut self.power.wakeable) {
@@ -183,6 +199,18 @@ impl State {
                 }
             }
         }
+    }
+
+    /// The asks of an output for `power` in so many words, as kokectl's `output … power`
+    /// makes them: an on also lets on what a sleep holds off, whatever was told of its end,
+    /// unless the machine still waits to sleep (the wake lets it on then).
+    pub(crate) fn explicit_asks(&self, power: Power) -> Vec<PowerAsk> {
+        let after_a_sleep =
+            (power == Power::On && !self.sleep_is_pending()).then_some(PowerAsk::Resume);
+        after_a_sleep
+            .into_iter()
+            .chain([PowerAsk::explicit(power)])
+            .collect()
     }
 
     /// Asks `ask` of every output that does not have its way already: as the backend
@@ -229,6 +257,9 @@ impl OutputPowerHandler for State {
         let Some(output) = self.power.controls.asked(id) else {
             return;
         };
+        if power == Power::On && !self.sleep_holds_input(self.clock.now()) {
+            self.sleep_is_over("an output-power client");
+        }
         let ask = PowerAsk::explicit(power);
         tracing::debug!(?ask, "an output-power client asks an output's power");
         self.request_output_power(output, ask);

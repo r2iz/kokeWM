@@ -16,8 +16,9 @@
 //! only marked off: the activation turns every CRTC off, and leaves a head that is off as
 //! it is. Powering a head on resumes it as an activation does (its presenter reads its CRTC
 //! back, it is drawn in full in a modeset, its color driver resumes); while the session is
-//! paused, the activation does. A head is not powered off while a color switch holds it,
-//! and is given no color while it is off.
+//! paused, the activation does. One that was off as the machine woke is then read back, as
+//! the heads that were on through the suspend are (`wake`). A head is not powered off while a
+//! color switch holds it, and is given no color while it is off.
 
 use koke_timing::{ClockEvent, FrameClock as _, GenerationChange};
 
@@ -261,6 +262,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         tracing::info!(connector = %h.name, "the head is powered on");
         let id = h.id;
         self.runtime.state_mut().set_output_powered(id, true);
+        let off_at_the_wake = self.suspend.was_off_at_the_wake(head);
         if !active {
             return Ok(());
         }
@@ -282,6 +284,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             self.apply(head, decision);
         }
         self.carry_out(head, driven);
+        if turned_off && off_at_the_wake {
+            self.follow_lit_head(head);
+        }
         Ok(())
     }
 }

@@ -42,7 +42,7 @@ const DP2: HeadId = HeadId(dp2::CONNECTOR);
 
 impl Session {
     /// Whether the state shows the one head's output as lit and as powered.
-    fn lit_and_powered(&mut self) -> (bool, bool) {
+    pub(super) fn lit_and_powered(&mut self) -> (bool, bool) {
         let id = self.head().id;
         let entry = self
             .app
@@ -64,7 +64,7 @@ impl Session {
 
     /// Powers every head on or off as `kokectl output * power on|off` does (through what the
     /// app wants of their monitors), and iterates once.
-    fn power_all(&mut self, on: bool) {
+    pub(super) fn power_all(&mut self, on: bool) {
         let response = ipc::answer(
             &mut self.app,
             Request::OutputPower {

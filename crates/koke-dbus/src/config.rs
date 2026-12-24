@@ -134,7 +134,8 @@ impl Faces {
 
 /// What koke-dbus does, and where: the faces it publishes on the session bus (none without
 /// its address, with a WARN), whether it takes logind's delay inhibitor on the system bus
-/// (likewise), and how long a call waits for the compositor.
+/// (likewise) and follows the lock of the app's session there, and how long a call waits for
+/// the compositor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DbusConfig {
     pub(crate) session: Option<BusAddress>,
@@ -143,6 +144,8 @@ pub struct DbusConfig {
     pub(crate) call_deadline: Duration,
     /// `Some` when logind is to be watched: the system bus's address, if there is one.
     pub(crate) logind: Option<Option<BusAddress>>,
+    /// Whether the lock of the app's session is followed on the same logind.
+    pub(crate) session_lock: bool,
 }
 
 impl DbusConfig {
@@ -155,6 +158,7 @@ impl DbusConfig {
             answer_deadline: DEFAULT_ANSWER_DEADLINE,
             call_deadline: DEFAULT_CALL_DEADLINE,
             logind: None,
+            session_lock: false,
         }
     }
 
@@ -164,6 +168,18 @@ impl DbusConfig {
     #[must_use]
     pub fn with_logind(mut self, system: Option<BusAddress>) -> Self {
         self.logind = Some(system);
+        self
+    }
+
+    /// The same, also following the lock of the logind session the app runs in, where logind
+    /// is watched ([`Self::with_logind`]): its `Lock` and `Unlock` signals are told as
+    /// [`DbusEvent`](crate::DbusEvent)s, and [`DbusService::set_locked_hint`] tells it whether
+    /// the session is locked.
+    ///
+    /// [`DbusService::set_locked_hint`]: crate::DbusService::set_locked_hint
+    #[must_use]
+    pub fn with_session_lock(mut self) -> Self {
+        self.session_lock = true;
         self
     }
 

@@ -153,8 +153,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 .collect(),
             OutputSet::One(name) => vec![self.monitor_of(name)?],
         };
-        let ask = PowerAsk::explicit(change.power);
-        let monitors: Vec<_> = monitors.into_iter().map(|monitor| (monitor, ask)).collect();
+        let asks = self.runtime.state().explicit_asks(change.power);
+        let monitors: Vec<_> = monitors
+            .iter()
+            .flat_map(|monitor| asks.iter().map(|&ask| (monitor.clone(), ask)))
+            .collect();
         let refused = self
             .power_monitors(&monitors)
             .map_err(|e| self.refusal(e))?;

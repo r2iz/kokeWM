@@ -173,9 +173,9 @@ impl OutputWishes {
     /// These wishes with the monitor of `identity` wanted `shown`, the power it shows, which
     /// the backend could not change ([`PowerHold::after_refused`]). `asked` is the last on
     /// asked of it and the wishes before that ask, when an ask led to the refused step: on
-    /// with no reason left; off after the input's wake held off for the reasons before it
-    /// (so that the next input asks it again); else off with the reasons it has, as if asked
-    /// off from outside if none (so that only an explicit on asks it again).
+    /// with no reason left; off after the input's wake or the sleep's end held off for the
+    /// reasons before it (so that it is asked again); else off with the reasons it has, as if
+    /// asked off from outside if none (so that only an explicit on asks it again).
     pub(crate) fn kept_power(
         &self,
         identity: &HeadIdentity,

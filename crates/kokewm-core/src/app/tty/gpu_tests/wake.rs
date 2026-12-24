@@ -53,7 +53,7 @@ fn driven_again(modeset: bool) -> [TtyEntry; 4] {
 
 impl Session {
     /// A session of one head with `limits`, whose machine sleeps when the test says so.
-    fn start_sleeping(limits: FlipLimits) -> (Self, FakeSleep) {
+    pub(super) fn start_sleeping(limits: FlipLimits) -> (Self, FakeSleep) {
         let cfg = config(&[]);
         let journal = TtyJournal::new();
         let (mut parts, validation) = parts_on(
@@ -69,13 +69,13 @@ impl Session {
     }
 
     /// The machine sleeps, and wakes: the next iteration (made here) sees it.
-    fn sleep_and_wake(&mut self, sleep: &FakeSleep, client: Option<&mut TestClient>) {
+    pub(super) fn sleep_and_wake(&mut self, sleep: &FakeSleep, client: Option<&mut TestClient>) {
         sleep.sleep(SLEPT);
         self.iterate(client);
     }
 
     /// Whether a head is on its way back from a suspend.
-    fn waking(&self) -> bool {
+    pub(super) fn waking(&self) -> bool {
         self.app.suspend.is_waking()
     }
 
@@ -83,7 +83,7 @@ impl Session {
     /// once the GPU has finished it. A flip still pending flips first: the read-back after
     /// a wake comes three refreshes after the full frame, which a loaded GPU may not have
     /// finished by then, and with no automatic flips no frame could be queued after it.
-    fn pend_a_flip(&mut self, client: &mut TestClient, toplevel: ClientToplevel) {
+    pub(super) fn pend_a_flip(&mut self, client: &mut TestClient, toplevel: ClientToplevel) {
         assert!(self.auto_flip);
         self.until(client, "the flip before has flipped", |s, _| {
             !s.flip_pending()
@@ -98,7 +98,7 @@ impl Session {
     }
 
     /// The color commits of the fake KMS that changed what it shows.
-    fn blocking_commits(color: &Rc<RefCell<FakeColorKms>>) -> usize {
+    pub(super) fn blocking_commits(color: &Rc<RefCell<FakeColorKms>>) -> usize {
         color
             .borrow()
             .commits()

@@ -628,8 +628,10 @@ impl NestedApp {
             self.stop
                 .stop(Stop::Fatal(LaunchErrorKind::EventLoop(e).into()));
         }
-        let idle = self.runtime.state_mut().follow_idle(now);
-        if let Err(e) = self.idle_timer.set(idle, now) {
+        let session = self
+            .runtime
+            .follow_session(&self.handle, |app| &mut app.runtime, now);
+        if let Err(e) = self.idle_timer.set(session, now) {
             tracing::error!(error = %e, "cannot arm the idle timer");
             self.stop
                 .stop(Stop::Fatal(LaunchErrorKind::EventLoop(e).into()));

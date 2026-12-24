@@ -713,8 +713,10 @@ impl HeadlessApp {
         let deadline = self.runtime.state().policy_deadline();
         self.arm(|app| &mut app.policy_timer, deadline);
         let now = self.runtime.now();
-        let idle = self.runtime.state_mut().follow_idle(now);
-        self.arm(|app| &mut app.idle_timer, idle);
+        let session = self
+            .runtime
+            .follow_session(&self.handle, |app| &mut app.runtime, now);
+        self.arm(|app| &mut app.idle_timer, session);
         // Output-management clients are told the outputs as heads; their configurations fail
         // (this backend changes no output while running).
         crate::app::shell::heads::served::serve(self);

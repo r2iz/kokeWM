@@ -74,6 +74,7 @@ mod launch;
 mod layers;
 mod line_budget;
 mod lock;
+mod locker;
 pub(crate) mod nested;
 mod output;
 mod output_bindings;
@@ -301,6 +302,8 @@ pub struct State {
     ui_paint: ui::paint::decorations::UiPaint<crate::vk_smithay::texture::VkTexture>,
     /// The session lock (`app::lock`).
     lock: lock::SessionLock,
+    /// The session's locker, when kokeWM starts it (`app::locker`).
+    locker: locker::Locker,
     /// The seat's idleness and its watchers (`app::idle`).
     idle: idle::Idle,
     /// The text inputs and the input method (`app::ime`).
@@ -331,7 +334,7 @@ pub struct State {
     screencast: screencast::Screencast,
     /// The sandboxes' listening sockets (`app::security_context`).
     security_contexts: security_context::SecurityContexts,
-    /// The machine's sleep the outputs are got ready for (`app::sleep`).
+    /// The machine's sleep the session is got ready for (`app::sleep`).
     sleep: sleep::SleepState,
     /// The screenshots being taken for the D-Bus faces (`app::screenshot`).
     screenshots: screenshot::Screenshots,
@@ -439,6 +442,7 @@ impl State {
             config: config::ConfigSlot::default(),
             ui_paint,
             lock: lock::SessionLock::default(),
+            locker: locker::Locker::default(),
             idle: idle::Idle::new(display),
             ime: ime::Ime::new(display),
             activations: activation::Activations::default(),

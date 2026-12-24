@@ -6,8 +6,8 @@
 //! gave: on the session bus it publishes the faces, tells the app when it is
 //! [`Ready`](DbusEvent::Ready), relays the compositor's notices as signals and tells the app
 //! of a name lost later ([`DbusEvent::NameLost`], with a WARN: its connection closed); on the
-//! system bus it holds logind's delay inhibitor and tells the app of each sleep
-//! ([`logind`](crate::logind)). Each call it makes on a bus waits at most the config's call
+//! system bus it holds logind's delay inhibitor, tells the app of each sleep and follows the
+//! lock of its session ([`logind`](crate::logind)). Each call it makes on a bus waits at most the config's call
 //! deadline. It ends when the [`DbusService`] is dropped, which closes the connections and
 //! so gives the names and the inhibitor back (see [`DbusService`]'s drop for what may
 //! outlive it).
@@ -27,6 +27,7 @@ use zbus::object_server::SignalEmitter;
 use zbus::proxy::CacheProperties;
 
 use crate::bus_socket::CloseOnExecStream;
+use crate::logind::session::{BusSession, watch_lock};
 use crate::logind::{BusLogind, SleepEvent, watch_sleep};
 use crate::mutter::{
     Casts, DisplayConfigFace, IdleHolds, IntrospectFace, MutterBackend, MutterHandle, Notice,
@@ -63,6 +64,8 @@ const STACK_SIZE: usize = 8 << 20;
 pub struct DbusService {
     /// Closed when the service is dropped: the thread's signal to end.
     stop: Option<async_channel::Sender<()>>,
+    /// Whether the session is locked, for logind's hint.
+    locked_hints: async_channel::Sender<bool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -139,9 +142,11 @@ impl DbusService {
             }
             system
         });
+        let (locked_hints, hinted) = async_channel::unbounded();
         if session.is_none() && system.is_none() {
             let idle = Self {
                 stop: None,
+                locked_hints,
                 thread: None,
             };
             return Ok((idle, handle));
@@ -167,7 +172,7 @@ impl DbusService {
                 };
                 let logind = async {
                     if let Some(address) = system {
-                        worker.logind(&address).await;
+                        worker.logind(&address, hinted).await;
                     }
                     pending::<()>().await;
                 };
@@ -183,9 +188,17 @@ impl DbusService {
             .map_err(DbusError::Thread)?;
         let service = Self {
             stop: Some(stop),
+            locked_hints,
             thread: Some(thread),
         };
         Ok((service, handle))
+    }
+
+    /// Tells logind whether the app's session is locked (its `LockedHint`), where the
+    /// session's lock is followed ([`DbusConfig::with_session_lock`]); nothing otherwise.
+    pub fn set_locked_hint(&self, locked: bool) {
+        // Where no session is followed, nobody reads it.
+        let _ = self.locked_hints.try_send(locked);
     }
 }
 
@@ -314,20 +327,37 @@ impl Worker<'_> {
         deadline::first(relay, watches).await;
     }
 
-    /// Connects to the system bus and holds logind's delay inhibitor until the thread is
-    /// stopped. Returns (with a WARN) if the bus cannot be reached or logind's signals end.
-    async fn logind(&self, address: &BusAddress) {
+    /// Connects to the system bus, holds logind's delay inhibitor there and, if the config
+    /// says so, follows the session's lock (`hints` is what logind is told of it), until the
+    /// thread is stopped. Returns (with a WARN) if the bus cannot be reached. Either of the
+    /// two goes on without the other.
+    async fn logind(&self, address: &BusAddress, hints: async_channel::Receiver<bool>) {
         let Some(conn) = connect(address, "system", self.config.call_deadline).await else {
             return;
         };
         self.opened.borrow_mut().push(conn.clone());
-        ticked(&conn, async {
+        let sleeps = async {
             match BusLogind::follow(&conn).await {
                 Ok(mut logind) => watch_sleep(&mut logind, self.sleep).await,
                 Err(e) => tracing::warn!(%e, "cannot follow logind: sleeps are not delayed"),
             }
-        })
-        .await;
+            pending::<()>().await;
+        };
+        let lock = async {
+            if self.config.session_lock {
+                match BusSession::follow(&conn).await {
+                    Ok(mut session) => watch_lock(&mut session, hints, self.events).await,
+                    Err(e) => tracing::warn!(
+                        %e,
+                        "logind does not give the session: its asks to lock are not heard"
+                    ),
+                }
+            } else {
+                drop(hints);
+            }
+            pending::<()>().await;
+        };
+        ticked(&conn, deadline::first(sleeps, lock)).await;
     }
 }
 

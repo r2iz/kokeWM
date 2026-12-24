@@ -27,12 +27,13 @@ pub(crate) enum PowerAsk {
     /// Off, before logind's sleep.
     SleepOff,
     /// On, asked for in so many words (an output-power client, kokectl): lets on what was
-    /// asked off from outside or by the timeout, but not what the sleep holds off.
+    /// asked off from outside or by the timeout, but not what the sleep holds off (unless the
+    /// machine still waits to sleep, [`Self::Resume`] is asked with it: `app::sleep`).
     ExplicitOn,
     /// On, by the user's input (`[power] wake_on_input`): lets on only what the timeout put
     /// off.
     Wake,
-    /// On, after logind's wake: lets on only what the sleep put off.
+    /// On, after the sleep: lets on only what the sleep put off.
     Resume,
 }
 
@@ -129,14 +130,17 @@ impl PowerHold {
     /// This hold, the one asked of a monitor, after the backend refused the power step it led
     /// to, the monitor showing `shown`. `asked` is the last on asked of it with the hold
     /// before that ask, when an ask led to the step (CP-M6-3 G1-1). On is no reason. Off
-    /// after the input's wake is the hold before it, when that held the monitor (J-4017 (a):
-    /// the next input asks it again). Off otherwise keeps the reasons left, else is as if
-    /// asked off from outside, so that only the explicit on asks it again (J-3613 (a)).
+    /// after the input's wake or the sleep's end is the hold before it, when that held the
+    /// monitor (J-4017 (a): the next input, or the next sign that the sleep is over, asks it
+    /// again). Off otherwise keeps the reasons left, else is as if asked off from outside, so
+    /// that only the explicit on asks it again (J-3613 (a)).
     #[must_use]
     pub(crate) fn after_refused(self, asked: Option<(PowerAsk, Self)>, shown: Power) -> Self {
         match (shown, asked) {
             (Power::On, _) => Self::default(),
-            (Power::Off, Some((PowerAsk::Wake, before))) if before.is_held() => before,
+            (Power::Off, Some((PowerAsk::Wake | PowerAsk::Resume, before))) if before.is_held() => {
+                before
+            }
             (Power::Off, _) if self.is_held() => self,
             (Power::Off, _) => Self::default().asked(PowerAsk::ExternalOff),
         }
@@ -270,8 +274,9 @@ mod tests {
     /// CP-M6-3 G1-1 (J-4017 (a), J-3613 (a)): the backend refused the power step of `ask`,
     /// made of every hold there can be. An off refused leaves the monitor on with no reason;
     /// the input's wake refused leaves it the timeout's again, so that the next input asks it
-    /// again (not as if asked off from outside, which only the explicit on lets on); another
-    /// on refused (the explicit on, logind's wake) holds it as if asked off from outside.
+    /// again (not as if asked off from outside, which only the explicit on lets on), and the
+    /// sleep's end refused leaves it the sleep's; the explicit on refused holds it as if asked
+    /// off from outside.
     #[test]
     fn hold_after_each_refused_step() {
         let outside = hold(true, false, false);
@@ -287,8 +292,8 @@ mod tests {
                     PowerAsk::ExternalOff | PowerAsk::IdleOff | PowerAsk::SleepOff => {
                         PowerHold::default()
                     }
-                    PowerAsk::Wake => before,
-                    PowerAsk::ExplicitOn | PowerAsk::Resume => outside,
+                    PowerAsk::Wake | PowerAsk::Resume => before,
+                    PowerAsk::ExplicitOn => outside,
                 };
                 assert_eq!(after, expected, "{before:?} refused {ask:?}");
                 assert_eq!(after.power(), shown, "{before:?} refused {ask:?}");
@@ -305,9 +310,9 @@ mod tests {
 
     /// The four rules of a refused power step, for every hold it leaves, every ask (or none:
     /// a step no ask of this configuration made) and either power the head shows: on is no
-    /// reason; off after the input's wake is the hold before it, when that held the monitor;
-    /// off keeps the reasons left, else is the outside's. The hold agrees with what the head
-    /// shows.
+    /// reason; off after the input's wake or the sleep's end is the hold before it, when that
+    /// held the monitor; off keeps the reasons left, else is the outside's. The hold agrees
+    /// with what the head shows.
     #[test]
     fn hold_after_refused_every_hold_ask_and_shown_power() {
         let asks = ASKS.map(Some).into_iter().chain([None]);
@@ -318,7 +323,11 @@ mod tests {
                     let after = now.after_refused(asks_of.map(|ask| (ask, before)), shown);
                     let expected = match (shown, asks_of) {
                         (Power::On, _) => PowerHold::default(),
-                        (Power::Off, Some(PowerAsk::Wake)) if before.is_held() => before,
+                        (Power::Off, Some(PowerAsk::Wake | PowerAsk::Resume))
+                            if before.is_held() =>
+                        {
+                            before
+                        }
                         (Power::Off, _) if now.is_held() => now,
                         (Power::Off, _) => hold(true, false, false),
                     };

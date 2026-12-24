@@ -4,7 +4,7 @@
 AUR 版のインストールと基本のキー操作は [README](../README.md) を参照してください。このページではセッションの運用、設定例、トラブルの調べ方をまとめます。
 
 - [ログインと終了](#ログインと終了)・[応答がないとき](#応答がないとき)・[更新とロールバック](#更新とロールバック)
-- [設定ファイル](#設定ファイル)・[ワークスペースとモニター](#ワークスペースとモニター)・[VRR と HDR](#vrr-と-hdr-の設定)・[ほかの機械で使う](#ほかの機械で使う)
+- [設定ファイル](#設定ファイル)・[ロックとスリープ](#ロックとスリープ)・[ワークスペースとモニター](#ワークスペースとモニター)・[VRR と HDR](#vrr-と-hdr-の設定)・[ほかの機械で使う](#ほかの機械で使う)
 - [画面共有](#画面共有)・[ウィンドウのスクリーンショット](#ウィンドウのスクリーンショット)
 - [ポリシーと装飾](#ポリシーと装飾)・[wayvnc](#wayvnc-から操作する)・[操作権](#エージェントに操作を任せる)・[フォーカス](#フォーカス)
 - [VRAM の使用量](#vram-の使用量)・[動画再生のトラブル](#動画再生のトラブル)・[描画の負荷](#描画の負荷)・[GPU が停止したとき](#gpu-が停止したとき)・[ログ](#ログ)
@@ -179,6 +179,38 @@ AUR 版は `/usr/bin/` に `kokewm`、`kokectl`、`kokewm-session` を入れる�
 kokeWM はデフォルトで fcitx5 を入力メソッド用の権限付きで起動します。systemd ユーザーサービスや自作スクリプトで二重に起動しないでください。
 
 `latest.log` に `org.fcitx.Fcitx5 is owned by pid <PID>` と出ていたら、先に起動した fcitx5 を確認します。不要なプロセスなら `kill <PID>` で終了し、`kokectl ime restart` を実行します。
+
+## ロックとスリープ
+
+デフォルトでは `Mod+Shift+Escape` で swaylock を起動したときだけロックします。スリープの前や無操作のときにもロックするには、`config.toml` に `[lock]` を追加します。
+
+```toml
+[lock]
+command = ["swaylock", "-f"]
+after = 600
+```
+
+| 項目 | 内容 |
+|---|---|
+| `command` | 起動する画面ロックのプログラムと引数。swaylock や gtklock のように ext-session-lock-v1 に対応したものを指定します。未設定なら何も起動しません。 |
+| `before_sleep` | スリープの前にロックします。デフォルトは `true` です。 |
+| `after` | ロックするまでの無操作の秒数。0〜86400、デフォルトの 0 では無操作でロックしません。画面の消灯（`[power] dpms_timeout`）と同じく、動画の再生などでアプリが抑止している間と、`disable_on_fullscreen` が有効で全画面ウィンドウを表示している間は数えません。消灯と違い、画面が消えた後や別の VT にいる間も数えます。 |
+
+`command` を設定すると、`loginctl lock-session` でもロックできます。ロック済みなら 2 つ目は起動しません。`loginctl unlock-session` では解除されず、解除できるのはロック画面だけです。
+
+スリープするときは、点灯中の全モニターにロック画面が表示されるまで待ってから画面を消します。待つ時間は logind の `InhibitDelayMaxSec` に合わせて決まり、デフォルトの 5 秒なら 2.5 秒までです。間に合わなければログに WARN を残し、**ロック画面を待たずにスリープします**。起動の遅いロック画面を使うなら `/etc/systemd/logind.conf` の `InhibitDelayMaxSec` を延ばしてください。変更は再起動後に反映されます。延ばしても、ロック画面を待つのは最長 10 秒です。
+
+- スリープから復帰しても画面が点かないときは、10 秒ほど待ってからキーを押すか、`Ctrl+Alt+F3` などで別の VT に切り替えて戻ります。
+- swayidle など別のプログラムでもロックしている場合は、どちらか片方にします。
+- `[power] logind = false` にすると、スリープ前のロックと `loginctl lock-session` は動きません。`after` は動きます。`logind` の変更は、保存しただけでは反映されません。反映には再ログインが必要です。
+- AUR 版と開発版を併用している場合は、両方が `[lock]` に対応してから追加します。対応していない版は設定ファイル全体を読み込めません。
+
+ロックされない場合は、kokeWM が logind に接続できているか確認します。1 つ目のコマンドで `kokeWM` が `sleep` と `delay` の行に表示され、2 つ目では何も表示されないのが正常です。`cannot start a program` の行は、`program=` が `command` のプログラムのときだけロックに関係します。キー割り当てなどのプログラムを起動できなかったときにも出ます。
+
+```sh
+systemd-inhibit --list | grep kokeWM
+grep -E 'WARN.*(logind|the bus|locker|lock client went|faces are not published|cannot start a program|machine sleeps)' ~/.local/state/kokewm/logs/latest.log
+```
 
 ## ワークスペースとモニター
 
@@ -1070,7 +1102,7 @@ policy.OnBell((changes, window) =>
 - `yay` なら `yay -S --rebuild kokewm-git`、`paru` なら `paru -S --rebuild=yes kokewm-git` で再ビルドして入れ直す。
 - 手で更新するなら [初回と同じ手順](../README.md#クイックスタート) で AUR のリポジトリを新しいディレクトリにクローンし、`PKGBUILD` を確認して `makepkg -si` を実行する。
 
-更新後はログインし直す。前の版に戻すには、手元に保存した信頼できる旧版のパッケージファイルを 1 つ選び、`sudo pacman -U` にそのパスを渡す。依存関係を確認してから入れ直し、再びログインする。`scripts/install-session.sh --rollback` は開発版専用。`config.toml` に `[agent]`、`[bell]`、`[lease]`、`[global_shortcuts]` のどれかを書いている場合は、[開発版の注意](#開発版の更新)に従って先に消す。
+更新後はログインし直す。前の版に戻すには、手元に保存した信頼できる旧版のパッケージファイルを 1 つ選び、`sudo pacman -U` にそのパスを渡す。依存関係を確認してから入れ直し、再びログインする。`scripts/install-session.sh --rollback` は開発版専用。`config.toml` に `[agent]`、`[bell]`、`[lease]`、`[lock]`、`[global_shortcuts]` のどれかを書いている場合は、[開発版の注意](#開発版の更新)に従って先に消す。
 
 ### 開発版の更新
 
@@ -1086,7 +1118,7 @@ scripts/install-session.sh --rollback --dry-run
 変更が反映されるのは次のログインからです。`current` は次回起動するバージョン、`previous` はその前のバージョンを指します。最新 3 件に加え、両リンクの参照先と実行中のバージョンを保持します。
 
 - ロールバック前に、戻す先で未対応の設定キーや C# API を使っていないか確認します。設定やポリシーのソースは自動では戻りません。
-- `config.toml` の `[agent]`、`[bell]`、`[lease]`、`[global_shortcuts]` に対応していない版に戻す場合は、先にそのセクションを消します。`[global_shortcuts."アプリの ID"]` も対象です。古い版は知らないセクションをエラーとして扱い、起動時にエラーがあると `config.toml` 全体を無視してデフォルトの設定で動きます。
+- `config.toml` の `[agent]`、`[bell]`、`[lease]`、`[lock]`、`[global_shortcuts]` に対応していない版に戻す場合は、先にそのセクションを消します。`[global_shortcuts."アプリの ID"]` も対象です。古い版は知らないセクションをエラーとして扱い、起動時にエラーがあると `config.toml` 全体を無視してデフォルトの設定で動きます。
 - 切り替え中に中断すると `.switch` に記録が残ります。次のインストールかロールバック時に切り替えを完了します。ロールバックの中断後に再び `--rollback` を実行しても、さらに前のバージョンには戻りません。
 
 ### 使わなくなった版を外す
