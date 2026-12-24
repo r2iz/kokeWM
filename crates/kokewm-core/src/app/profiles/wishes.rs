@@ -276,6 +276,15 @@ impl OutputWishes {
         self.with_hold(identity, held)
     }
 
+    /// The monitors the machine's sleep holds off, wherever they are now: on the connector
+    /// they were on, on another, or on none.
+    pub(crate) fn asleep(&self) -> impl Iterator<Item = &HeadIdentity> {
+        self.holds
+            .iter()
+            .filter(|(_, held)| held.is_for_sleep())
+            .map(|(identity, _)| identity)
+    }
+
     fn hold(&self, identity: &HeadIdentity) -> PowerHold {
         self.holds.get(identity).copied().unwrap_or_default()
     }

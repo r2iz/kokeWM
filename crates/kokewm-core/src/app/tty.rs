@@ -231,7 +231,7 @@ pub(crate) struct TtyApp<C: ScanoutChain, K: KmsSession + ConnectorColors, V: Vt
     desired: DesiredOutputs,
     /// What the heads show: the configuration last carried out.
     shown: DesiredOutputs,
-    /// The retries of a configuration that left heads off for want of fds (`fd_retry`).
+    /// The retries of a configuration that left heads off for now (`fd_retry`).
     fd_retry: FdRetry,
     /// Wakes the loop when that configuration is tried again.
     fd_retry_timer: DeadlineTimer<Self>,
@@ -575,18 +575,26 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
 
     /// Configures the heads from what they show to `desired`. A head KMS refuses stays off
     /// (a WARN; the app still wants it), and the others are configured again; so does a head
-    /// that could not be lit for want of fds, and the configuration is tried again
-    /// (`fd_retry`, which tells the run of such refusals); HDR above the rules' refresh is
+    /// that could not be lit for now (one lit again as it was stays so), and the configuration
+    /// is tried again (`fd_retry`, which tells the run of such refusals); HDR above the rules'
+    /// refresh is
     /// SDR (a WARN). A color or power the backend refuses is no longer wanted
     /// (`unwish_refused`), and HDR refused in the mode chosen for it (m5b-plan H1a) is undone
     /// whole: the head is configured again in the mode SDR asks (a WARN). Returns why the
     /// last head was refused, if one was.
     fn configure_wanted(&mut self, mut desired: DesiredOutputs) -> Option<String> {
         let mut last_refusal = None;
-        let mut out_of_fds = Vec::new();
+        let mut not_yet = Vec::new();
         loop {
             let wanted = self.desired.clone();
-            match self.configure_heads(&desired, &wanted, OnRefusedTest::HeadByHead) {
+            let configured = self.configure_heads_once(
+                &desired,
+                &wanted,
+                &vrr::VrrAsks::default(),
+                OnRefusedTest::HeadByHead,
+            );
+            self.forget_refused_colors();
+            match configured {
                 Ok(configured) => {
                     self.shown = configured.shown;
                     let refused_hdr: Vec<HeadId> = configured
@@ -644,7 +652,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                         ConfigureError::Refused { head, .. }
                         | ConfigureError::RollbackFailed { head, .. }
                         | ConfigureError::UnknownMode { head, .. }
-                        | ConfigureError::OutOfFds { head, .. } => *head,
+                        | ConfigureError::NotYet { head, .. } => *head,
                         ConfigureError::UnknownHead(head) | ConfigureError::NoCrtc(head) => *head,
                         // Not asked of a start, which drives the heads one at a time when the
                         // TEST is refused (`OnRefusedTest::HeadByHead`).
@@ -666,17 +674,27 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                         }
                         continue;
                     }
-                    if matches!(e, ConfigureError::OutOfFds { .. }) {
-                        tracing::debug!(connector = head.0, %e, "the head cannot be lit for want of fds; it stays off for now");
-                        out_of_fds.push(head);
+                    let waits = e.may_light_later().contains(&head);
+                    let output = desired.get(head).copied();
+                    // Lit again as it was, it goes on so until the next try, and whatever a try
+                    // finds.
+                    let lit = output.and_then(|output| {
+                        let lit = self.shown.enabled(head)?.powered(output.power);
+                        ((waits || self.fd_retry.is_trying()) && lit != output).then_some(lit)
+                    });
+                    if waits {
+                        tracing::debug!(connector = head.0, %e, "the head cannot be lit as wanted now; it stays as it is for now");
+                        not_yet.push(head);
+                    } else if lit.is_some() {
+                        tracing::warn!(connector = head.0, %e, "the head cannot be driven as wanted; it stays as it was");
                     } else {
                         tracing::warn!(connector = head.0, %e, "the head cannot be driven; it stays off");
                     }
-                    let Some(mut output) = desired.get(head).copied() else {
+                    let Some(mut output) = output else {
                         break;
                     };
                     output.enabled = false;
-                    desired.set(head, output);
+                    desired.set(head, lit.unwrap_or(output));
                     last_refusal = Some(e.to_string());
                 }
                 Err(e @ ConfigureOutputsError::Modes(_)) => {
@@ -685,7 +703,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 }
             }
         }
-        self.follow_fd_refusals(&out_of_fds);
+        self.follow_fd_refusals(&not_yet);
         last_refusal
     }
 
@@ -1106,25 +1124,26 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             h.timer = None;
             let decision = h.clock.handle(ClockEvent::Timer, now);
             self.apply(head, decision);
-            self.retry_first_frame(head);
+            self.retry_switch_step(head);
         }
         self.arm_pacing();
     }
 
-    /// Makes again the step of `head`'s color switch that failed for want of fds (its first
-    /// frame, or the rollback's SetFormat), once its clock's retry delay passed, as a failed
-    /// present of the app's own is retried (judgment-log J-10122; H1-5; W8-R3#3(b)).
-    fn retry_first_frame(&mut self, head: HeadId) {
+    /// Makes again the step of `head`'s color switch that failed for want of fds, or for a busy
+    /// GPU or KMS (its black frame, its first frame, or the rollback's SetFormat), once its
+    /// clock's retry delay passed, as a failed present of the app's own is retried
+    /// (judgment-log J-10122; H1-5; W8-R3#3(b)).
+    fn retry_switch_step(&mut self, head: HeadId) {
         if self.stop.is_stopping() {
             return;
         }
         let Some(h) = self.heads.get(head) else {
             return;
         };
-        if !h.hdr.first_frame_waits() || h.clock.retrying() {
+        if !h.hdr.step_waits() || h.clock.retrying() {
             return;
         }
-        let driven = self.drive(head, |hdr, t| hdr.retry_first(t));
+        let driven = self.drive(head, |hdr, t| hdr.retry_step(t));
         self.carry_out(head, driven);
     }
 
@@ -1347,6 +1366,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             .planes
             .wish(&facts, h.hdr.drawing_color(), &mut scene, &frame, now);
         h.prepare_immediate(self.runtime.state(), now, target.is_some());
+        let leased = !self.kms.leased_crtcs().is_empty();
         let mut on = (*self.kms).on(h.connector);
         // A switch's color commits go in the device's order (m5a-plan 4.11).
         let mut color = OrderedColor::new(&mut on, &mut self.kms_order, h.crtc);
@@ -1359,6 +1379,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             planes,
             clock: &MonotonicClock,
             at_fd_limit,
+            leased,
         };
         let result = f(&mut h.hdr, &mut target);
         h.output.presenter_mut().disarm_async_next();
@@ -1390,7 +1411,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         {
             // A step with no frame waits for fds (the rollback's SetFormat): the clock backs
             // off as from a present that failed for want of fds, whose retry makes it again
-            // (`retry_first_frame`), and the run of failures counts it (W8-R3#3(b)).
+            // (`retry_switch_step`), and the run of failures counts it (W8-R3#3(b)).
             let decision = h
                 .clock
                 .handle(ClockEvent::Presented(PresentOutcome::Failed), now);

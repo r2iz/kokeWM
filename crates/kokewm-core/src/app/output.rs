@@ -143,7 +143,7 @@ impl State {
         self.declared_draw_closed(id);
         self.annotations_output_gone(id);
         self.posts_output_gone(id);
-        self.power_output_gone(id);
+        self.power_output_gone(id, entry.head);
     }
 
     /// Follows the backend's change of output `id` to `frame` (its position, mode, scale and
@@ -327,7 +327,7 @@ impl State {
         self.screenshot_output_gone(id, entry.frame.logical_rect());
         self.annotations_output_gone(id);
         self.posts_output_gone(id);
-        self.power_output_gone(id);
+        self.power_output_gone(id, entry.head);
         true
     }
 

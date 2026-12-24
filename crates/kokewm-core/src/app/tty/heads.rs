@@ -61,7 +61,7 @@ use crate::app::frame_counts::FrameCounts;
 use crate::app::frame_times::RecentFrames;
 use crate::app::immediate::Immediate;
 use crate::app::output_planes::OutputPlanes;
-use crate::app::present_failures::FailureRun;
+use crate::app::present_failures::{FailureRun, was_busy};
 use crate::app::render_starts::{FrameStart, RenderStarts};
 use crate::app::runtime::Runtime;
 use crate::app::stats::{FrameLog, StatsWriter};
@@ -1111,6 +1111,7 @@ impl<'k, K: ConnectorColors + LeaseKms, C: ScanoutChain + 'static> ChainHolder<A
         // As late as it can be: a late event of the chain before that comes after it is taken
         // for this chain's (`TtyHead::adopted`).
         let adopted = self.runtime.now();
+        let leased = !kms.leased_crtcs().is_empty();
         let first = hdr.present(&mut Target {
             output: &mut render,
             renderer: self.runtime.renderer_mut(),
@@ -1120,6 +1121,7 @@ impl<'k, K: ConnectorColors + LeaseKms, C: ScanoutChain + 'static> ChainHolder<A
             planes: PlaneFlags::COMPOSITE,
             clock: &MonotonicClock,
             at_fd_limit: super::at_fd_limit,
+            leased,
         });
         match first.result {
             Ok(_) => {
@@ -1135,7 +1137,7 @@ impl<'k, K: ConnectorColors + LeaseKms, C: ScanoutChain + 'static> ChainHolder<A
                 if mirror.is_none() {
                     self.runtime.state_mut().discard_staged_output(id);
                 }
-                let refused = refusal(&e.error, super::at_fd_limit);
+                let refused = refusal(&e.error, super::at_fd_limit, leased);
                 self.heads.refused.push(e);
                 return Err(refused);
             }
@@ -1246,17 +1248,22 @@ fn write_start_color(
     }
 }
 
-/// The refusal of a head whose first frame failed with `error`: the session going away; the
-/// want of fds (EMFILE or ENFILE in its chain, or `at_fd_limit`: whether kokeWM's fds are at
-/// its limit, asked only when no errno is in the chain: `PresentError::out_of_fds`), after
-/// which the head may light once fds are let go (judgment-log J-11490); or KMS refusing it.
-fn refusal(error: &PresentError, at_fd_limit: impl FnOnce() -> bool) -> ScanoutError {
+/// The refusal of a head whose first frame failed with `error`: the session going away; what
+/// passes, so that the head may light later (judgment-log J-11490): the want of fds (EMFILE or
+/// ENFILE in its chain, or `at_fd_limit`: whether kokeWM's fds are at its limit, asked only
+/// when no errno is in the chain: `PresentError::out_of_fds`), or a busy GPU, or KMS busy
+/// while a part of the device is `leased` (`was_busy`); or KMS refusing it.
+fn refusal(error: &PresentError, at_fd_limit: impl FnOnce() -> bool, leased: bool) -> ScanoutError {
     if refused_for_session(error) {
         return ScanoutError::Inactive;
     }
     let failed = format!("the first frame failed: {}", error.with_causes());
+    // Asked first: a busy GPU has no errno to tell it from the want of fds at the limit.
+    if was_busy(error, leased) {
+        return ScanoutError::NotYet(format!("the GPU or KMS is busy: {failed}"));
+    }
     if error.out_of_fds(at_fd_limit) {
-        return ScanoutError::OutOfFds(failed);
+        return ScanoutError::NotYet(format!("kokeWM is out of fds: {failed}"));
     }
     ScanoutError::Kms(failed.into())
 }
@@ -1341,18 +1348,18 @@ mod tests {
         ))));
         let paused = PresentError::Kms(Box::new(ScanoutError::Inactive));
 
-        let by_errno = refusal(&emfile, || false);
-        let at_the_limit = refusal(&fence_export, || true);
-        let by_kms = refusal(&einval, || false);
-        let gone = refusal(&paused, || true);
+        let by_errno = refusal(&emfile, || false, false);
+        let at_the_limit = refusal(&fence_export, || true, false);
+        let by_kms = refusal(&einval, || false, false);
+        let gone = refusal(&paused, || true, true);
 
         assert!(
-            matches!(&by_errno, ScanoutError::OutOfFds(reason)
-                if reason.starts_with("the first frame failed: ")),
+            matches!(&by_errno, ScanoutError::NotYet(reason)
+                if reason.starts_with("kokeWM is out of fds: the first frame failed: ")),
             "EMFILE: {by_errno:?}"
         );
         assert!(
-            matches!(at_the_limit, ScanoutError::OutOfFds(_)),
+            matches!(at_the_limit, ScanoutError::NotYet(_)),
             "a VkResult at the limit: {at_the_limit:?}"
         );
         assert!(matches!(by_kms, ScanoutError::Kms(_)), "EINVAL: {by_kms:?}");
@@ -1369,12 +1376,37 @@ mod tests {
             io::Error::from_raw_os_error(Errno::INVAL.raw_os_error()),
         ))));
 
-        let refused = refusal(&einval, || true);
+        let refused = refusal(&einval, || true, true);
 
         assert!(
             matches!(refused, ScanoutError::Kms(_)),
             "EINVAL: {refused:?}"
         );
+    }
+
+    /// A head whose first frame found every submission slot of the GPU in flight, or KMS busy
+    /// while a part of the device is leased, is left for later, with the reason; KMS busy
+    /// without a lease refuses it.
+    #[test]
+    fn a_first_frame_that_found_the_gpu_or_a_leased_kms_busy_leaves_the_head_for_later() {
+        let gpu = PresentError::Render(Box::new(DamageError::Rendering(VkSmithayError::Render(
+            RenderError::Gpu(GpuError::Busy),
+        ))));
+        let kms = PresentError::Kms(Box::new(ScanoutError::Kms(Box::new(
+            io::Error::from_raw_os_error(Errno::BUSY.raw_os_error()),
+        ))));
+
+        for (error, leased) in [(&gpu, false), (&gpu, true), (&kms, true)] {
+            for at_fd_limit in [false, true] {
+                let refused = refusal(error, || at_fd_limit, leased);
+                assert!(
+                    matches!(&refused, ScanoutError::NotYet(reason) if reason.contains("busy")),
+                    "{error:?}, leased {leased}, at the limit {at_fd_limit}: {refused:?}"
+                );
+            }
+        }
+        let unleased = refusal(&kms, || false, false);
+        assert!(matches!(unleased, ScanoutError::Kms(_)), "{unleased:?}");
     }
 
     /// W9#7: a first frame KMS refused with an EINVAL wrapped by `io::Error::other` stays a
@@ -1385,7 +1417,7 @@ mod tests {
             io::Error::from_raw_os_error(Errno::INVAL.raw_os_error()),
         )))));
 
-        let refused = refusal(&wrapped, || true);
+        let refused = refusal(&wrapped, || true, true);
 
         assert!(
             matches!(refused, ScanoutError::Kms(_)),

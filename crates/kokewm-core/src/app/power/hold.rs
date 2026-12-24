@@ -67,6 +67,12 @@ impl PowerAsk {
         }
     }
 
+    /// Whether it undoes only what the session itself put off (the timeout, the sleep). Nobody
+    /// asks that again for a monitor whose output went meanwhile, so it outlives the output.
+    pub(crate) fn is_way_back(self) -> bool {
+        matches!(self, Self::Wake | Self::Resume)
+    }
+
     /// Whether this ask, made after `earlier`, leaves nothing of `earlier` standing: it adds
     /// or takes away every reason `earlier` does. Asks with those a later one supersedes
     /// left out hold a monitor as they all do, so that a monitor's asks never pile up.
@@ -144,6 +150,11 @@ impl PowerHold {
             (Power::Off, _) if self.is_held() => self,
             (Power::Off, _) => Self::default().asked(PowerAsk::ExternalOff),
         }
+    }
+
+    /// Whether the machine's sleep holds the monitor off.
+    pub(crate) fn is_for_sleep(self) -> bool {
+        self.sleep
     }
 
     /// Off while any reason holds, else on.

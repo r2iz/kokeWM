@@ -584,8 +584,8 @@ impl<K: HeadKms, H: ChainHolder<K>> TtyConfigurator<'_, K, H> {
 
     /// Drives `head` as `drive` says, asking for implicit modifiers once if KMS refuses
     /// explicit ones, in the chain's test or at the first frame (a session going away
-    /// refuses both, and a first frame that failed for want of fds is not refused by KMS:
-    /// neither is asked again).
+    /// refuses both, and a first frame that failed for want of fds, or found the GPU or KMS
+    /// busy, is not refused by KMS: neither is asked again).
     fn turn_on(&mut self, head: HeadId, mut drive: Drive) -> Result<(), ScanoutError> {
         match self.drive_with(head, drive) {
             Err(e @ ScanoutError::Kms(_)) if drive.modifiers == ScanoutModifiers::Explicit => {
@@ -625,13 +625,13 @@ impl<K: HeadKms, H: ChainHolder<K>> TtyConfigurator<'_, K, H> {
         self.holder.adopt(self.kms, head, &drive, chain)
     }
 
-    /// KMS refused `refused` with `error`, or it could not be lit (for want of fds, or for
+    /// KMS refused `refused` with `error`, or it could not be lit (for now, or for
     /// something else): every head is driven again as in `before` (those of `asked`, the heads
     /// the configuration turns on, are turned off first if it lit them: also one driven as
     /// before shows something else, ADR-041). The error of the configuration; a failed
-    /// rollback says what `refused` failed of ([`first_failure`]). A head that could not be lit
-    /// for want of fds is told at DEBUG: the app tells the run of such refusals once
-    /// (`fd_retry`).
+    /// rollback says what `refused` failed of ([`first_failure`]), and which heads may light
+    /// later. A head that could not be lit for now is told at DEBUG: the app tells the run of
+    /// such refusals once (`fd_retry`).
     fn roll_back(
         &mut self,
         before: &BTreeMap<HeadId, Drive>,
@@ -640,12 +640,14 @@ impl<K: HeadKms, H: ChainHolder<K>> TtyConfigurator<'_, K, H> {
         error: &ScanoutError,
     ) -> ConfigureError {
         let cause = first_failure(error);
-        let out_of_fds = cause == FirstFailure::OutOfFds;
-        if out_of_fds {
+        let not_now = cause == FirstFailure::NotYet;
+        let mut not_yet = Vec::new();
+        if not_now {
+            not_yet.push(refused);
             tracing::debug!(
                 connector = self.heads.name(refused),
                 %error,
-                "a head could not be lit for want of fds; driving the heads as they were"
+                "a head could not be lit for now; driving the heads as they were"
             );
         } else {
             tracing::warn!(
@@ -672,6 +674,9 @@ impl<K: HeadKms, H: ChainHolder<K>> TtyConfigurator<'_, K, H> {
                     "the head cannot be driven again as it was; it is off"
                 );
                 off.push(head);
+                if first_failure(&e) == FirstFailure::NotYet && !not_yet.contains(&head) {
+                    not_yet.push(head);
+                }
             }
         }
         self.holder.rolled_back();
@@ -682,9 +687,10 @@ impl<K: HeadKms, H: ChainHolder<K>> TtyConfigurator<'_, K, H> {
                 reason,
                 cause,
                 off,
+                not_yet,
             }
-        } else if out_of_fds {
-            ConfigureError::OutOfFds {
+        } else if not_now {
+            ConfigureError::NotYet {
                 head: refused,
                 reason,
             }
@@ -698,12 +704,12 @@ impl<K: HeadKms, H: ChainHolder<K>> TtyConfigurator<'_, K, H> {
 }
 
 /// What a head that `error` left unlit failed of (W11#6): KMS refused it (KMS's own error,
-/// or kokeWM is not the DRM master), it could not be lit for want of fds, or something else
-/// failed (its scene could not be made, for one).
+/// or kokeWM is not the DRM master), it could not be lit for now (want of fds, or the GPU or
+/// KMS busy), or something else failed (its scene could not be made, for one).
 fn first_failure(error: &ScanoutError) -> FirstFailure {
     match error {
         ScanoutError::Kms(_) | ScanoutError::NotMaster => FirstFailure::Kms,
-        ScanoutError::OutOfFds(_) => FirstFailure::OutOfFds,
+        ScanoutError::NotYet(_) => FirstFailure::NotYet,
         _ => FirstFailure::Other,
     }
 }
@@ -966,8 +972,9 @@ mod tests {
                 return Err(ScanoutError::Kms("the first frame's modeset".into()));
             }
             if self.out_of_fds.contains(&head) {
-                return Err(ScanoutError::OutOfFds(
-                    "the first frame failed: Too many open files (os error 24)".into(),
+                return Err(ScanoutError::NotYet(
+                    "kokeWM is out of fds: the first frame failed: Too many open files (os error 24)"
+                        .into(),
                 ));
             }
             // The new chain is among the device's: `create_chain` holds its CRTC.
@@ -1351,7 +1358,7 @@ mod tests {
         let refused = rig.apply(&[enable(DP2, uhd_144()), enable(DP4, fhd())]);
 
         assert!(
-            matches!(&refused, Err(ConfigureError::OutOfFds { head, .. }) if *head == DP4),
+            matches!(&refused, Err(ConfigureError::NotYet { head, .. }) if *head == DP4),
             "{refused:?}"
         );
         assert_eq!(rig.driven(), before, "the heads are as they were");
@@ -1408,8 +1415,8 @@ mod tests {
         let refused = rig.apply(&[enable(DP2, uhd_144())]);
 
         assert!(
-            matches!(&refused, Err(ConfigureError::RollbackFailed { head, off, .. })
-                if *head == DP2 && *off == [DP2]),
+            matches!(&refused, Err(ConfigureError::RollbackFailed { head, off, not_yet, .. })
+                if *head == DP2 && *off == [DP2] && not_yet.is_empty()),
             "{refused:?}"
         );
         assert_eq!(
@@ -1420,8 +1427,9 @@ mod tests {
     }
 
     /// W11 T1 (judgment-log J-12146 (1)): a head that could not be lit for want of fds, and
-    /// could not be driven again as it was either, is off; the heads change tells the failed
-    /// rollback's cause as a head that could not be lit, not as a head KMS refused.
+    /// could not be driven again as it was either, is off, and may be lit later; the heads
+    /// change tells the failed rollback's cause as a head that could not be lit, not as a head
+    /// KMS refused.
     #[test]
     fn a_rollback_that_fails_after_a_head_refused_for_want_of_fds_is_told_as_such() {
         let mut rig = Rig::two_driven();
@@ -1431,15 +1439,15 @@ mod tests {
 
         let error = refused.expect_err("DP-2 is not lit");
         assert!(
-            matches!(&error, ConfigureError::RollbackFailed { head, off, .. }
-                if *head == DP2 && *off == [DP2]),
+            matches!(&error, ConfigureError::RollbackFailed { head, off, not_yet, .. }
+                if *head == DP2 && *off == [DP2] && *not_yet == [DP2]),
             "{error:?}"
         );
         let outcome =
             HeadsChangeOutcome::from(ConfigureOutputsError::Modes(ControlError::Configure(error)));
         assert!(
             matches!(&outcome, HeadsChangeOutcome::RollbackFailed {
-                cause: HeadsChangeFailure::OutOfFds { head, .. },
+                cause: HeadsChangeFailure::NotYet { head, .. },
                 off,
             } if *head == DP2 && *off == [DP2]),
             "{outcome:?}"

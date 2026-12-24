@@ -117,6 +117,11 @@ pub(crate) struct DesiredOutput {
 }
 
 impl DesiredOutput {
+    /// As it is, but for its power.
+    pub(crate) fn powered(self, power: Power) -> Self {
+        Self { power, ..self }
+    }
+
     /// Whether the head has a place in the layout: it is driven, and shows the desktop.
     pub(crate) fn is_laid_out(&self) -> bool {
         self.enabled && self.shows == Shows::Desktop
@@ -164,7 +169,7 @@ impl DesiredOutputs {
     }
 
     /// What is wanted of `head`, if it is listed and enabled.
-    fn enabled(&self, head: HeadId) -> Option<&DesiredOutput> {
+    pub(crate) fn enabled(&self, head: HeadId) -> Option<&DesiredOutput> {
         self.get(head).filter(|output| output.enabled)
     }
 }
@@ -397,10 +402,10 @@ pub(crate) enum ConfigureError {
     /// The heads are driven as they were before.
     #[error("the display refused {head:?}: {reason}")]
     Refused { head: HeadId, reason: String },
-    /// As [`Refused`](Self::Refused) (as [`OutOfFds`](Self::OutOfFds) when `head` could not
-    /// be lit for want of fds; `head` could not be lit, with the reason, when it failed of
+    /// As [`Refused`](Self::Refused) (as [`NotYet`](Self::NotYet) when `head` could not
+    /// be lit for now; `head` could not be lit, with the reason, when it failed of
     /// something else: `cause`), but the heads `off` could not be driven again as they were:
-    /// they are off.
+    /// they are off. Those of them, and `head`, that may light later are in `not_yet`.
     #[error(
         "{}; {off:?} could not be turned on again",
         if *.cause == FirstFailure::Kms {
@@ -414,16 +419,28 @@ pub(crate) enum ConfigureError {
         reason: String,
         cause: FirstFailure,
         off: Vec<HeadId>,
+        not_yet: Vec<HeadId>,
     },
     /// The display refused the configuration as a whole before anything was changed (the
     /// TTY's TEST of the whole device, which names no head): the heads are as they were.
     #[error("the display refused the configuration: {reason}; nothing was changed")]
     TestRefused { reason: String },
     /// As [`Refused`](Self::Refused), but the display did not refuse `head`: it could not be
-    /// lit while kokeWM was out of fds, and may light once fds are let go (judgment-log
-    /// J-11490).
+    /// lit while kokeWM was out of fds, or the GPU or KMS busy, and may light once that passed
+    /// (judgment-log J-11490).
     #[error("{head:?} could not be lit: {reason}")]
-    OutOfFds { head: HeadId, reason: String },
+    NotYet { head: HeadId, reason: String },
+}
+
+impl ConfigureError {
+    /// The heads that could not be lit, but may light later.
+    pub(crate) fn may_light_later(&self) -> &[HeadId] {
+        match self {
+            Self::NotYet { head, .. } => std::slice::from_ref(head),
+            Self::RollbackFailed { not_yet, .. } => not_yet,
+            _ => &[],
+        }
+    }
 }
 
 /// What a head that a configuration could not light failed of first, as a failed rollback
@@ -432,10 +449,10 @@ pub(crate) enum ConfigureError {
 pub(crate) enum FirstFailure {
     /// The display (KMS) refused it.
     Kms,
-    /// It could not be lit while kokeWM was out of fds: the display did not refuse it
-    /// (judgment-log J-11490).
-    OutOfFds,
-    /// It could not be lit for something else than the display or the fds (its scene could
+    /// It could not be lit while kokeWM was out of fds, or the GPU or KMS busy: the display
+    /// did not refuse it (judgment-log J-11490).
+    NotYet,
+    /// It could not be lit for something else than the display or what passes (its scene could
     /// not be made, for one): the reason says what.
     Other,
 }

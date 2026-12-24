@@ -133,8 +133,9 @@ impl ChainHolder<FakeKms> for Holder {
             return Err(ScanoutError::Kms("the first frame's modeset".into()));
         }
         if self.out_of_fds.contains(&head) {
-            return Err(ScanoutError::OutOfFds(
-                "the first frame failed: Too many open files (os error 24)".into(),
+            return Err(ScanoutError::NotYet(
+                "kokeWM is out of fds: the first frame failed: Too many open files (os error 24)"
+                    .into(),
             ));
         }
         if self.unrendered.contains(&head) {
@@ -1020,7 +1021,7 @@ fn a_head_refused_for_want_of_fds_in_the_apply_is_answered_so() {
         );
 
         assert!(
-            matches!(&refused, Err(ConfigureError::OutOfFds { head, reason })
+            matches!(&refused, Err(ConfigureError::NotYet { head, reason })
                 if *head == dp4() && reason.starts_with("its first frame: ")),
             "{on_refused:?}: {refused:?}"
         );
@@ -1059,7 +1060,7 @@ fn a_rollback_that_fails_after_a_head_refused_for_want_of_fds_in_the_apply_is_to
             HeadsChangeOutcome::from(ConfigureOutputsError::Modes(ControlError::Configure(error)));
         assert!(
             matches!(&outcome, HeadsChangeOutcome::RollbackFailed {
-                cause: HeadsChangeFailure::OutOfFds { head, .. },
+                cause: HeadsChangeFailure::NotYet { head, .. },
                 off,
             } if *head == dp2() && *off == [dp2()]),
             "{on_refused:?}: {outcome:?}"

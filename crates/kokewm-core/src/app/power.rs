@@ -59,17 +59,19 @@ pub(crate) enum PowerAnswer {
 
 /// What the outputs' power is to become, and the clients' power controls.
 pub(super) struct PowerState {
-    /// The asks of each output the loop has not taken, in order; none that a later one
-    /// supersedes (so at most one of each kind).
-    asks: BTreeMap<OutputId, Vec<PowerAsk>>,
+    /// The asks of each head's output the loop has not taken, in order; none that a later one
+    /// supersedes (so at most one of each kind). Kept by head as `wakeable` is, and for the
+    /// same reason: a way back ([`PowerAsk::is_way_back`]) outlives the output it was asked
+    /// of, whose monitor stays held off until it is carried out.
+    asks: BTreeMap<HeadId, Vec<PowerAsk>>,
     /// The heads the input's wake is for: those whose output the DPMS timeout asked off (or
     /// whose power on was refused since), until the wake asks their output on. Kept by head,
     /// not by output: an output that goes (its head disabled) and comes back on the same head
     /// held off for the idleness (the backend's wishes keep its monitor's reasons) is still
     /// the wake's.
     wakeable: BTreeSet<HeadId>,
-    /// The heads the asks taken last let on after a sleep, until the next take.
-    resuming: BTreeSet<HeadId>,
+    /// The asks taken last end a sleep ([`PowerAsk::Resume`]), until the next take.
+    resuming: bool,
     controls: Controls,
 }
 
@@ -85,7 +87,7 @@ impl PowerState {
         Self {
             asks: BTreeMap::new(),
             wakeable: BTreeSet::new(),
-            resuming: BTreeSet::new(),
+            resuming: false,
             controls: Controls::default(),
         }
     }
@@ -95,30 +97,30 @@ impl State {
     /// Asks the backend to power output `id` as `ask` says (the loop carries it out). Of the
     /// asks for the output the loop has not taken, those `ask` supersedes are dropped.
     pub(crate) fn request_output_power(&mut self, id: OutputId, ask: PowerAsk) {
-        if self.outputs.get(id).is_none() {
-            return;
+        if let Some(head) = self.outputs.get(id).map(|entry| entry.head) {
+            self.request_head_power(head, ask);
         }
-        let asks = self.power.asks.entry(id).or_default();
+    }
+
+    /// [`Self::request_output_power`] of the output on `head`, or, for a way back
+    /// ([`PowerAsk::is_way_back`]), of its monitor should it show no output now.
+    pub(super) fn request_head_power(&mut self, head: HeadId, ask: PowerAsk) {
+        let asks = self.power.asks.entry(head).or_default();
         asks.retain(|&earlier| !ask.supersedes(earlier));
         asks.push(ask);
     }
 
-    /// The asks the outputs are to take, by head, in output order and each output's in the
-    /// order they came; the asks are taken. An ask for an output that went is dropped. The
-    /// backend answers what it does not carry out ([`Self::power_answered`]) before the
-    /// next take.
+    /// The asks the backend is to carry out, in head order and each head's in the order they
+    /// came; the asks are taken. A way back ([`PowerAsk::is_way_back`]) may be of a head
+    /// without an output. The backend answers what it does not carry out
+    /// ([`Self::power_answered`]) before the next take.
     pub(crate) fn take_power_requests(&mut self) -> Vec<(HeadId, PowerAsk)> {
         self.power.controls.asks_taken();
         let taken: Vec<(HeadId, PowerAsk)> = std::mem::take(&mut self.power.asks)
             .into_iter()
-            .filter_map(|(id, asks)| Some((self.outputs.get(id)?.head, asks)))
             .flat_map(|(head, asks)| asks.into_iter().map(move |ask| (head, ask)))
             .collect();
-        self.power.resuming = taken
-            .iter()
-            .filter(|(_, ask)| *ask == PowerAsk::Resume)
-            .map(|(head, _)| *head)
-            .collect();
+        self.power.resuming = taken.iter().any(|(_, ask)| *ask == PowerAsk::Resume);
         taken
     }
 
@@ -133,47 +135,54 @@ impl State {
         }
     }
 
-    /// The backend did not carry out the power last asked of the output on `head` (see
-    /// [`PowerAnswer`]): its controls are told its mode as it stays, or, when the backend
-    /// cannot power outputs, those that asked are told `failed`. An output whose power on
-    /// was refused is left to the input's wake to ask again, and one let on after a sleep to
-    /// the next sign that the sleep is over too.
+    /// The backend did not carry out the power last asked of `head` (see [`PowerAnswer`]):
+    /// its output's controls are told its mode as it stays, or, when the backend cannot power
+    /// outputs, those that asked are told `failed`. A head whose power on was refused is left
+    /// to the input's wake to ask again, and, after a sleep, to the next sign that the sleep
+    /// is over too; so is one without an output (a mirror), which the input's wake does not ask.
     pub(crate) fn power_answered(&mut self, head: HeadId, answer: PowerAnswer) {
-        let Some(id) = self.outputs.by_head(head) else {
-            return;
-        };
+        let output = self.outputs.by_head(head);
         match answer {
             PowerAnswer::Refused => {
-                let powered = self.outputs.get(id).is_some_and(|entry| entry.powered);
+                let powered = output
+                    .and_then(|id| self.outputs.get(id))
+                    .is_some_and(|entry| entry.powered);
                 if !powered {
                     self.power.wakeable.insert(head);
-                    if self.power.resuming.contains(&head) {
-                        self.still_off_for_the_sleep(id);
+                    if self.power.resuming || output.is_none() {
+                        self.still_off_for_the_sleep(head);
                     }
                 }
-                let power = if powered { Power::On } else { Power::Off };
-                self.power.controls.tell(id, power);
+                if let Some(id) = output {
+                    let power = if powered { Power::On } else { Power::Off };
+                    self.power.controls.tell(id, power);
+                }
             }
-            PowerAnswer::Unsupported => self.power.controls.fail_asked(id),
+            PowerAnswer::Unsupported => {
+                if let Some(id) = output {
+                    self.power.controls.fail_asked(id);
+                }
+            }
         }
     }
 
-    /// Output `id` went (or its head was disabled): its power controls are told `failed`.
-    /// The input's wake stays its head's, for an output that comes back there.
-    pub(super) fn power_output_gone(&mut self, id: OutputId) {
+    /// Output `id` on `head` went (or its head was disabled): its power controls are told
+    /// `failed`, and what was asked of it is dropped but for the ways back
+    /// ([`PowerAsk::is_way_back`]). The input's wake stays its head's, for an output that
+    /// comes back there.
+    pub(super) fn power_output_gone(&mut self, id: OutputId, head: HeadId) {
         self.power.controls.fail_output(id);
+        if let Some(asks) = self.power.asks.get_mut(&head) {
+            asks.retain(|ask| ask.is_way_back());
+        }
     }
 
     /// The DPMS timeout came: every output is asked off for the idleness, and is the input's
     /// wake's to ask on again.
     pub(super) fn dpms_idle(&mut self) {
-        let outputs: Vec<(OutputId, HeadId)> = self
-            .outputs
-            .iter()
-            .map(|(id, entry)| (id, entry.head))
-            .collect();
-        for (id, head) in outputs {
-            self.request_output_power(id, PowerAsk::IdleOff);
+        let heads: Vec<HeadId> = self.outputs.iter().map(|(_, entry)| entry.head).collect();
+        for head in heads {
+            self.request_head_power(head, PowerAsk::IdleOff);
             self.power.wakeable.insert(head);
         }
     }
@@ -192,11 +201,10 @@ impl State {
             return;
         }
         for head in std::mem::take(&mut self.power.wakeable) {
-            match self.outputs.by_head(head) {
-                Some(id) => self.request_output_power(id, PowerAsk::Wake),
-                None => {
-                    self.power.wakeable.insert(head);
-                }
+            if self.outputs.by_head(head).is_some() {
+                self.request_head_power(head, PowerAsk::Wake);
+            } else {
+                self.power.wakeable.insert(head);
             }
         }
     }
@@ -214,20 +222,21 @@ impl State {
     }
 
     /// Asks `ask` of every output that does not have its way already: as the backend
-    /// powered it, or as it was asked last since. Returns the outputs asked.
-    pub(super) fn ask_every_output(&mut self, ask: PowerAsk) -> Vec<OutputId> {
-        let asked: Vec<OutputId> = self
+    /// powered it, or as it was asked last since. Returns the heads of the outputs asked.
+    pub(super) fn ask_every_output(&mut self, ask: PowerAsk) -> Vec<HeadId> {
+        let asked: Vec<HeadId> = self
             .outputs
             .iter()
-            .filter(|&(id, entry)| {
+            .filter(|(_, entry)| {
                 let shown = if entry.powered { Power::On } else { Power::Off };
-                let pending = self.power.asks.get(&id).and_then(|asks| asks.last());
-                pending.map_or(shown, |last| last.power()) != ask.power()
+                let pending = self.power.asks.get(&entry.head);
+                let last = pending.and_then(|asks| asks.last());
+                last.map_or(shown, |last| last.power()) != ask.power()
             })
-            .map(|(id, _)| id)
+            .map(|(_, entry)| entry.head)
             .collect();
-        for &id in &asked {
-            self.request_output_power(id, ask);
+        for &head in &asked {
+            self.request_head_power(head, ask);
         }
         asked
     }

@@ -177,10 +177,10 @@ pub(crate) enum ApplyError {
     /// The device was inactive: nothing was applied.
     #[error("the configuration cannot be applied while the session is paused")]
     Unavailable,
-    /// As [`Failed`](Self::Failed) (as [`OutOfFds`](Self::OutOfFds) when `head` could not be
-    /// lit for want of fds; `head` could not be lit, with the reason, when it failed of
+    /// As [`Failed`](Self::Failed) (as [`NotYet`](Self::NotYet) when `head` could not be
+    /// lit for now; `head` could not be lit, with the reason, when it failed of
     /// something else: `cause`), but the heads `off` could not be driven again as they were:
-    /// they are off.
+    /// they are off. Those of them, and `head`, that may light later are in `not_yet`.
     #[error(
         "{} at {stage}: {reason}; heads left off: {off:?}",
         if *.cause == FirstFailure::Kms {
@@ -195,11 +195,12 @@ pub(crate) enum ApplyError {
         reason: String,
         cause: FirstFailure,
         off: Vec<HeadId>,
+        not_yet: Vec<HeadId>,
     },
     /// As [`Failed`](Self::Failed), but KMS did not refuse `head`: it could not be lit at
-    /// `stage` while kokeWM was out of fds (judgment-log J-11490).
+    /// `stage` while kokeWM was out of fds, or the GPU or KMS busy (judgment-log J-11490).
     #[error("head {} could not be lit at {stage}: {reason}", head.0)]
-    OutOfFds {
+    NotYet {
         head: HeadId,
         stage: ApplyStage,
         reason: String,
@@ -390,10 +391,10 @@ impl<K: ConfigurationKms, H: ChainHolder<K>> TtyConfiguration<'_, K, H> {
     /// [`ConfigureError::TestRefused`] with nothing touched, or a WARN and the
     /// configurator's head-by-head apply; so for a head KMS refuses in the apply (the heads
     /// are back as they were then): [`ConfigureError::Refused`] naming it and its stage, or a
-    /// WARN and the head-by-head apply. A head that could not be lit for want of fds in the
-    /// apply (the heads back as they were) is [`ConfigureError::OutOfFds`] whatever
+    /// WARN and the head-by-head apply. A head that could not be lit for now in the
+    /// apply (the heads back as they were) is [`ConfigureError::NotYet`] whatever
     /// `on_refused` says, and heads that could not be driven again are
-    /// [`ConfigureError::RollbackFailed`] (saying what the head failed of: KMS, the fds, or
+    /// [`ConfigureError::RollbackFailed`] (saying what the head failed of: KMS, what passes, or
     /// something else) whatever it says. A configuration that cannot be TESTed (the device inactive, the end
     /// state not planned or not read, the buffers not prepared) is applied head by head,
     /// which answers as before M5a. Steps that change nothing are not TESTed.
@@ -439,21 +440,23 @@ impl<K: ConfigurationKms, H: ChainHolder<K>> TtyConfiguration<'_, K, H> {
                     reason,
                     cause,
                     off,
+                    not_yet,
                 }) => {
                     return Err(ConfigureError::RollbackFailed {
                         head,
                         reason: format!("{stage}: {reason}"),
                         cause,
                         off,
+                        not_yet,
                     });
                 }
-                // Lighting the heads one at a time would want the same fds.
-                Err(ApplyError::OutOfFds {
+                // Lighting the heads one at a time would want the same fds, GPU and KMS.
+                Err(ApplyError::NotYet {
                     head,
                     stage,
                     reason,
                 }) => {
-                    return Err(ConfigureError::OutOfFds {
+                    return Err(ConfigureError::NotYet {
                         head,
                         reason: format!("{stage}: {reason}"),
                     });
@@ -592,7 +595,7 @@ impl<K: ConfigurationKms, H: ChainHolder<K>> TtyConfiguration<'_, K, H> {
     }
 
     /// KMS refused `head` at `stage` with `error` while `prepared` was applied, or it could
-    /// not be lit for want of fds: the heads are driven again as in `before`, those of
+    /// not be lit for now: the heads are driven again as in `before`, those of
     /// `asked` turned off first (the configurator's rollback).
     fn roll_back(
         &mut self,
@@ -604,15 +607,20 @@ impl<K: ConfigurationKms, H: ChainHolder<K>> TtyConfiguration<'_, K, H> {
     ) -> ApplyError {
         match self.configurator.roll_back(before, asked, head, error) {
             ConfigureError::RollbackFailed {
-                reason, cause, off, ..
+                reason,
+                cause,
+                off,
+                not_yet,
+                ..
             } => ApplyError::RollbackFailed {
                 head,
                 stage,
                 reason,
                 cause,
                 off,
+                not_yet,
             },
-            ConfigureError::OutOfFds { reason, .. } => ApplyError::OutOfFds {
+            ConfigureError::NotYet { reason, .. } => ApplyError::NotYet {
                 head,
                 stage,
                 reason,
