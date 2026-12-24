@@ -25,6 +25,10 @@ const YUV_MODIFIERS: [(&str, Modifier); 3] = [
 
 fn yuv_candidates(device: &koke_gpu::GpuDevice) -> Vec<(String, Modifier)> {
     let sample = device.formats().sample_modifiers(Fourcc::NV12);
+    if matches!(device.info().driver.as_str(), "Borealis" | "Honeykrisp") {
+        // Apple GPUs must support LINEAR. X_TILED and 4_TILED are Intel layouts.
+        return vec![("LINEAR".to_owned(), Modifier::LINEAR)];
+    }
     if nvidia(device) {
         sample
             .iter()
@@ -173,8 +177,8 @@ fn yuv_imports_refuse_the_modifiers_and_planes_they_do_not_take() {
     env.finish();
 }
 
-/// Planes in two BOs are refused before Vulkan sees them; mpv's planes, separate fds of one
-/// BO (m5b Y0b), import (J-2533).
+/// A nonzero UV offset from a shared allocation cannot be reused as a split import.
+/// Separate fds of one BO still import. Apple zero-offset planes are tested by koke-render.
 #[test]
 fn yuv_planes_of_one_bo_import_and_of_two_are_refused() {
     let env = GpuTestEnv::new("yuv_planes_of_one_bo_import_and_of_two_are_refused");
@@ -183,6 +187,7 @@ fn yuv_planes_of_one_bo_import_and_of_two_are_refused() {
         let a = export_dmabuf(env.device(), format, modifier, 2, (64, 64));
         let b = export_dmabuf(env.device(), format, modifier, 2, (64, 64));
         let a_planes = a.planes();
+        assert_ne!(a_planes[1].offset, 0);
         let split = [
             a_planes[0],
             DmabufPlane {
@@ -212,6 +217,49 @@ fn yuv_planes_of_one_bo_import_and_of_two_are_refused() {
             .unwrap_or_else(|e| panic!("{format:?}: two fds of one BO: {e}"));
         drop(image);
     }
+    env.finish();
+}
+
+/// A failed import must not leave a half-imported frame or accept a UV allocation
+/// that is only large enough when interpreted using the luma BO's size.
+#[test]
+fn yuv_layouts_split_nv12_rejects_short_uv_and_releases_both_images() {
+    let mut env =
+        GpuTestEnv::new("yuv_layouts_split_nv12_rejects_short_uv_and_releases_both_images");
+    if !matches!(
+        env.device().info().driver.as_str(),
+        "Borealis" | "Honeykrisp"
+    ) {
+        env.finish();
+        return;
+    }
+    let baseline = env.baseline();
+    {
+        let device = env.device();
+        let storage = |size| export_dmabuf(device, Fourcc::NV12, Modifier::LINEAR, 2, size);
+        let y = storage((640, 480));
+        let uv = storage((640, 240));
+        let small = storage((64, 64));
+        let mut planes = [y.planes()[0], uv.planes()[0]];
+        let import = |p: &[DmabufPlane<'_>]| device.import_awaited_dmabuf(&y.desc(p));
+        let frame = import(&planes).expect("split camera frame");
+        assert_eq!(frame.size(), (640, 480));
+        assert!(frame.writers_awaited());
+        drop(frame);
+        planes[1].fd = small.fd();
+        assert!(matches!(
+            import(&planes),
+            Err(ImportError::BufferTooSmall { .. })
+        ));
+        planes[1].stride = 639;
+        assert!(matches!(
+            import(&planes),
+            Err(ImportError::Stride { plane: 1 })
+        ));
+        planes[1].offset = 64;
+        assert!(matches!(import(&planes), Err(ImportError::PlaneLayout)));
+    }
+    env.assert_back_to(&baseline);
     env.finish();
 }
 
