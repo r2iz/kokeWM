@@ -34,7 +34,8 @@ pub(crate) fn render_nodes(names: impl IntoIterator<Item = OsString>) -> Vec<OsS
 /// - Resolve `KOKE_GPU_NODE` (`requested`) from an exact path, symlink, basename, or primary
 ///   `card*` node (returning an explicit `NotFound` error naming `requested` when invalid).
 /// - When `requested` is `None` and multiple render nodes exist, prefer an enabled connected output, then the lowest-minor
-///   render node whose sibling `card*` has at least one connected connector; fall back to the
+///   render node with a connected connector. For Apple SoCs the DCP owns those
+///   connectors on a different device. Fall back to the
 ///   lowest-minor render node otherwise.
 pub(crate) fn select_display_render_node(
     dri: &Path,
@@ -114,21 +115,35 @@ fn is_card_node(name: &str) -> bool {
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
 }
 
-fn output_rank(sys_drm: &Path, render_name: &OsString) -> u8 {
+/// Apple display and render platform devices have separate sysfs parents.
+fn driver_name(sys_drm: &Path, node: &OsStr) -> Option<OsString> {
+    let driver = std::fs::read_link(sys_drm.join(node).join("device/driver")).ok()?;
+    Some(driver.file_name()?.to_owned())
+}
+
+fn output_rank(sys_drm: &Path, render_name: &OsStr) -> u8 {
     let Ok(render_dev) = std::fs::canonicalize(sys_drm.join(render_name).join("device")) else {
         return 0;
     };
     let Ok(entries) = std::fs::read_dir(sys_drm) else {
         return 0;
     };
+    let apple = matches!(
+        driver_name(sys_drm, render_name)
+            .as_deref()
+            .and_then(OsStr::to_str),
+        Some("aurora" | "asahi")
+    );
     let mut cards = Vec::new();
     let mut dir_names = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
         if let Some(s) = name.to_str() {
             if is_card_node(s)
-                && std::fs::canonicalize(sys_drm.join(s).join("device"))
+                && (std::fs::canonicalize(sys_drm.join(s).join("device"))
                     .is_ok_and(|dev| dev == render_dev)
+                    || (apple
+                        && driver_name(sys_drm, &name).as_deref() == Some(OsStr::new("apple-drm"))))
             {
                 cards.push(s.to_owned());
             }
@@ -177,8 +192,7 @@ fn apple_kms_card(sys_drm: &Path, cards: &[PathBuf]) -> io::Result<Option<PathBu
         else {
             continue;
         };
-        let driver = std::fs::read_link(sys_drm.join(card).join("device/driver"));
-        if !driver.is_ok_and(|link| link.file_name() == Some(OsStr::new("apple-drm"))) {
+        if driver_name(sys_drm, OsStr::new(card)).as_deref() != Some(OsStr::new("apple-drm")) {
             continue;
         }
         let Some(rank) = connector_rank(sys_drm, card, &names) else {
@@ -390,6 +404,49 @@ mod tests {
         connector("card2-DP-1", "connected", "enabled");
         let err = apple_kms_card(sys_drm, &cards).unwrap_err();
         assert!(err.to_string().contains("KOKE_KMS_NODE"), "{err}");
+    }
+
+    #[test]
+    fn apple_render_node_inherits_dcp_outputs_but_not_another_cards_connectors() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        for driver in ["aurora", "asahi"] {
+            let dir = tempfile::tempdir().unwrap();
+            let dri = dir.path().join("dri");
+            let sys = dir.path().join("drm");
+            fs::create_dir(&dri).unwrap();
+            for (node, kernel) in [
+                ("renderD128", "virtio_gpu"),
+                ("renderD129", driver),
+                ("card3", "apple-drm"),
+            ] {
+                fs::write(dri.join(node), "").unwrap();
+                let device = sys.join(node).join("device");
+                fs::create_dir_all(&device).unwrap();
+                symlink(kernel, device.join("driver")).unwrap();
+            }
+            let connector = sys.join("card3-eDP-1");
+            fs::create_dir(&connector).unwrap();
+            let pick = |request| {
+                select_display_render_node(&dri, &sys, request)
+                    .unwrap()
+                    .unwrap()
+            };
+            fs::write(connector.join("status"), "connected").unwrap();
+            fs::write(connector.join("enabled"), "enabled").unwrap();
+            assert_eq!(pick(None), "renderD129");
+            assert_eq!(pick(Some(Path::new("renderD128"))), "renderD128");
+            fs::write(connector.join("status"), "disconnected").unwrap();
+            assert_eq!(pick(None), "renderD128");
+            fs::write(connector.join("status"), "connected").unwrap();
+            fs::rename(
+                sys.join("card3/device/driver"),
+                sys.join("card3/device/old"),
+            )
+            .unwrap();
+            symlink("amdgpu", sys.join("card3/device/driver")).unwrap();
+            assert_eq!(pick(None), "renderD128");
+        }
     }
 
     #[test]
