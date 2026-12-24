@@ -16,6 +16,12 @@ it and answer, and prints the answer for people, or, with
 as kokeWM sent it: one line of JSON,
 .B null
 if there is nothing to tell.
+If the request fails, nothing goes to standard output, with
+.B \-\-json
+neither: the reason goes to standard error as text, and the exit status tells the failures
+apart (only
+.B agent session
+prints an object with "ok" false).
 .B events
 instead streams kokeWM's events as JSON lines, without a timeout, until it is interrupted
 or kokeWM ends the stream.

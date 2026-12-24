@@ -102,7 +102,7 @@ wlogout では `/etc/wlogout/layout` を `~/.config/wlogout/layout` にコピー
 
 ```toml
 [bindings]
-"Super+Shift+Escape" = { spawn = ["wlogout"] }
+"Super+Shift+Q" = { spawn = ["wlogout"] }
 ```
 
 ### Wayland の接続先
@@ -202,15 +202,16 @@ kokectl toplevel send --focused --workspace 3                 # ID は kokectl w
 kokectl toplevel send --focused --output DP-4                 # DP-4 に表示中のワークスペースへ
 ```
 
-座標とサイズは枠を含み、影を含まない論理ピクセルです。`resize` のサイズはアプリが決めた最小・最大の範囲に収まります。`move` でも `resize` でも、ウィンドウは画面内に 32 px 以上残ります。`send` は親ウィンドウとダイアログも一緒に移し、表示中のワークスペースは切り替えません。
+座標とサイズは枠を含み、影を含まない論理ピクセルです。`resize` のサイズはアプリが決めた最小・最大の範囲に収まり、全モニターを合わせた大きさも超えません。`move` でも `resize` でも、ウィンドウは画面内に 32 px 以上残ります。`send` は親ウィンドウとダイアログも一緒に移し、表示中のワークスペースは切り替えません。
 
 - 最大化中と全画面表示中は `move` と `resize` を使えません。先に `toplevel maximize WINDOW off` などで解除してください。
 - `maximize` などの状態変更は、ポリシーに依頼した時点で完了を待たずに戻ります。直後に `move` を続けるスクリプトでは、`toplevel list` で状態を確かめてから実行してください。
 - `resize` もアプリに依頼した時点で戻ります。アプリが描き直すまで、`toplevel list` には元のサイズが出ます。
+- 消灯中のモニターには `move --output` も `send` も使えません。先に `kokectl output NAME power on` で点けてください。全モニターが消灯中なら使えます。
 - ドラッグ中のウィンドウは動かせません。画面のロック中は `move`、`resize`、`send` のどれも使えません。
 - 標準以外のポリシーは、移動の通知を受けて別の位置に置き直すことがあります。
 
-スクリプトからは `--json` を使います。`toplevel list --json` には位置とサイズ、モニター、ワークスペースが入ります。
+スクリプトからは `--json` を使います。`toplevel list --json` には位置とサイズ、モニター、ワークスペースが入ります。失敗したときは `--json` を付けても標準出力には何も出ず、理由は標準エラーに文章で出ます。成否は終了コードで判定してください（1 は拒否、2 は引数の誤り、3 は kokeWM に接続できないか応答がない）。
 
 ```bash
 kokectl toplevel list --json | jq -r '.toplevels[] | "\(.id) \(.app_id) \(.output) \(.workspace) \(.geometry.x),\(.geometry.y)"'
