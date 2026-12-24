@@ -186,7 +186,7 @@ kokeWM はデフォルトで fcitx5 を入力メソッド用の権限付きで�
 grep -iE 'set aside|lease' ~/.local/state/kokewm/logs/latest.log
 ```
 
-- `a DRM lease is refused: no CRTC is left for a connector` と出たら、GPU が同時に出力できる数を使い切っています。モニターを 1 台、`outputs.toml` の `enabled = false` で無効にしてから VR を始めてください。電源を切るだけでは空きません。
+- `a DRM lease is refused: no CRTC is left for a connector` と出たら、GPU が同時に出力できる数を使い切っています。モニターを 1 台、`outputs.toml` の `enabled = false` で無効にし、`kokectl config reload` を実行してから VR を始めてください。電源を切るだけでは空きません。VR の間に `enabled = true` へ戻して読み直すと、VR が終わったときに点灯します。
 - 別の VT に切り替えると VR は止まります。戻ってから VR のアプリを起動し直してください。
 - キーボードとマウスを操作しない間は、VR の使用中でも `[power] dpms_timeout` でモニターが消えます。ヘッドセットの表示は続きます。
 - Flatpak などのサンドボックスから、security-context を通して接続したアプリは借りられません。
@@ -198,9 +198,9 @@ grep -iE 'set aside|lease' ~/.local/state/kokewm/logs/latest.log
 connectors = ["DP-3"]
 ```
 
-点灯できるモニターが 1 台も残らない書き方をすると、リスト全体を無視してログに警告を出します。後からモニターをつないだときは、`config.toml` を保存し直すと適用されます。`[lease]` に対応していない版へ戻すときは、先にこのセクションを消してください。
+点灯できるモニターが 1 台も残らない書き方をすると、リスト全体を無視してログに警告を出します。後からモニターをつないだときは、`config.toml` を保存し直すと適用されます。適用された後で残りのモニターを抜くと、画面は 1 枚も出なくなります。`[lease]` に対応していない版へ戻すときは、先にこのセクションを消してください。
 
-ヘッドセットを普通のモニターとして使うには、`outputs.toml` で名指しして `enabled = true` を書きます。端子名だけの指定は無視します。`make` と `model` は、ログの `set aside` の行にあります。そのヘッドセットの `[[output]]` がすでにあれば、新しく書かず、そこに `enabled = true` を足してください。項目を多く指定した方が優先されるので、別に書いても効かないことがあります。
+ヘッドセットを普通のモニターとして使うには、`outputs.toml` で名指しして `enabled = true` を書き、`kokectl config reload` を実行します。端子名だけの指定は無視します。`make` と `model` は、ログの `set aside` の行にあります。そのヘッドセットの `[[output]]` がすでにあれば、新しく書かず、そこに `enabled = true` を足してください。項目を多く指定した方が優先されるので、別に書いても効かないことがあります。
 
 ```toml
 [[output]]
