@@ -33,6 +33,7 @@ use crate::output::render_state::InvalidateReason;
 use crate::testkit::client::{ClientToplevel, ParamsRequest, ShmContents, TestClient};
 use crate::testkit::fake_cursor::FakeCursorTheme;
 use crate::testkit::fake_scanout::FakePlanes;
+use crate::testkit::fake_tty::ConfigRefusal;
 use crate::testkit::tty_journal::TtyEntry;
 use crate::vk_smithay::testing::{read_image, read_image_10bit};
 use crate::wm::ops::WmOp;
@@ -485,6 +486,38 @@ fn a_change_kms_refuses_leaves_the_mirroring_as_it_was() {
     assert!(matches!(refused, Response::Error { .. }), "{refused:?}");
     assert_eq!(s.shows(DP4), Some(Shows::Mirror(DP2)));
     s.until_no_flip_pending("the frames are flipped");
+    s.end();
+}
+
+/// `kokectl output test` of a mirroring desk TESTs every head and changes nothing: the mirror
+/// goes on. A refused TEST leaves it so too, and so does a change of the mirror's own settings.
+#[test]
+fn output_test_leaves_the_mirroring_as_it_was() {
+    let env = GpuTestEnv::new("output_test_leaves_the_mirroring_as_it_was");
+    let second = env.second_device();
+    let (mut s, _dir) = mirrored();
+    let mut client = s.connect();
+    let window = s.show_white(&mut client, (0.0, 0.0), (300, 360));
+    let (driven, desired) = (s.driven(), s.app.desired.clone());
+
+    let tested = s.app.test_outputs(&[]).expect("KMS takes the heads");
+    let mut names: Vec<_> = tested.outputs.iter().map(|o| o.output.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["DP-2", "DP-4"]);
+    s.app
+        .kms
+        .refuse_configurations(ConfigRefusal::LitCrtcs { max: 1 });
+    let refused = s.app.test_outputs(&[]);
+    assert!(refused.is_err(), "{refused:?}");
+
+    assert_eq!(s.driven(), driven);
+    assert_eq!(s.app.desired, desired);
+    assert_eq!(s.shows(DP4), Some(Shows::Mirror(DP2)));
+    client
+        .fill(window, [0, 0, 255, 255], [0, 0, 300, 360])
+        .expect("a red frame");
+    s.until_at_rest(&mut client);
+    assert_eq!(rgb(&s.picture_on(DP4, &second), LEFT), [255, 0, 0]);
     s.end();
 }
 

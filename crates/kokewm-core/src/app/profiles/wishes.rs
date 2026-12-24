@@ -89,7 +89,7 @@ impl OutputWishes {
 
     /// What the app wants of `heads` ([`resolve`]), those of the monitors a reason holds off
     /// [`Power::Off`]; a head that mirrors another one is powered as that one is, and one that
-    /// is black without it is on only while a head that shows the desktop is.
+    /// is black without it is off while every head that shows the desktop is.
     pub(crate) fn desired(&self, heads: &[Head]) -> DesiredOutputs {
         let mut overrides = self.overrides();
         for id in self.automatic.keys() {
@@ -110,10 +110,12 @@ impl OutputWishes {
                 desired.set(head.id, DesiredOutput { power, ..output });
             }
         }
-        let lit = |output: &DesiredOutput| output.is_laid_out() && output.power == Power::On;
-        let desktop_lit = heads
+        let mut desktop = heads
             .iter()
-            .any(|head| desired.get(head.id).is_some_and(lit));
+            .filter_map(|head| desired.get(head.id).filter(|output| output.is_laid_out()))
+            .peekable();
+        let desktop_dark =
+            desktop.peek().is_some() && desktop.all(|output| output.power == Power::Off);
         for head in heads {
             let Some(&output) = desired.get(head.id) else {
                 continue;
@@ -121,8 +123,8 @@ impl OutputWishes {
             let power = match output.shows {
                 Shows::Desktop => continue,
                 Shows::Mirror(source) => desired.get(source).map_or(output.power, |of| of.power),
-                Shows::Black if desktop_lit => output.power,
-                Shows::Black => Power::Off,
+                Shows::Black if desktop_dark => Power::Off,
+                Shows::Black => output.power,
             };
             desired.set(head.id, DesiredOutput { power, ..output });
         }

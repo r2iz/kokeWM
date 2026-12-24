@@ -164,6 +164,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let now = self.runtime.now();
         let mut asks = VrrAsks::default();
         for head in self.heads.ids() {
+            // A mirror's VRR stays off (ADR-041).
+            if self.heads.is_mirror(head) {
+                continue;
+            }
             let Some(identity) = self.identity_of(head) else {
                 continue;
             };

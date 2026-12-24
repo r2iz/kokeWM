@@ -203,7 +203,7 @@ fn an_on_of_the_source_lets_its_mirror_on_for_good() {
 /// ADR-041 decision 9: what is black without its source is dark with the desktop, as when the
 /// session idles, and by its own power too.
 #[test]
-fn a_black_output_is_dark_while_no_desktop_is_lit() {
+fn a_black_output_is_dark_with_the_desktop() {
     let (_dir, wishes) = of_file(DP4_MIRRORS_DP2);
     let heads = [head(DP5, "S5", "DP-5"), head(DP4, "S4", "DP-4")];
     let (dp5, dp4) = (&heads[0].identity, &heads[1].identity);
@@ -219,6 +219,10 @@ fn a_black_output_is_dark_while_no_desktop_is_lit() {
     );
     let own = wishes.powered(dp4, PowerAsk::explicit(Power::Off));
     assert_eq!(power(&own), Power::Off);
+
+    let alone = wishes.desired(&heads[1..]);
+    let black = alone.get(DP4).expect("DP-4");
+    assert_eq!((black.shows, black.power), (Shows::Black, Power::On));
 }
 
 #[test]
