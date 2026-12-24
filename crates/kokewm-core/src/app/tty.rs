@@ -966,7 +966,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// The device is active again: each head's presenter re-applies the whole state at its
     /// next commit, each output is drawn in full (after a flip still pending), the heads the
     /// app wants and no chain drives are configured again, and the VT round trip is armed
-    /// again. A head powered off stays off (`power`).
+    /// again. A head powered off stays off (`power`); one off for a sleep that nothing told
+    /// the end of is powered on at the iteration's end.
     fn resumed(&mut self) {
         let n = self.session.activated();
         self.kms_order.activated();
@@ -977,6 +978,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             tracing::info!(n, "session activated while exiting");
             return;
         }
+        self.runtime.state_mut().sleep_is_over("a VT switch back");
         for head in self.heads.ids() {
             let Some(h) = self.heads.get_mut(head) else {
                 continue;

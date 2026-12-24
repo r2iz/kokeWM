@@ -12,7 +12,8 @@
 //!    once the app releases it (or logind's delay ends).
 //! 3. logind's `PrepareForSleep(false)` (the machine woke): the app hears
 //!    [`SleepEvent::Resumed`], then the D-Bus thread takes a new inhibitor for the next
-//!    sleep.
+//!    sleep. Should the signals end first (the connection closed), the app hears it then:
+//!    nothing would tell it of the wake any more.
 //!
 //! The signal is followed before the first inhibitor is taken, so that no sleep between the
 //! two goes unheard. An inhibitor logind refuses (or no logind) is a WARN: the app still
@@ -45,7 +46,7 @@ pub const DEFAULT_LONGEST_DELAY: Duration = Duration::from_secs(5);
 pub enum SleepEvent {
     /// The machine is about to sleep: it waits for this delay to be released.
     Preparing(SleepDelay),
-    /// The machine woke.
+    /// The machine woke, or logind can no longer tell when it does.
     Resumed,
 }
 
@@ -180,7 +181,9 @@ impl LoginManager for BusLogind<'_> {
 /// module's), until logind's signals end.
 pub(crate) async fn watch_sleep(logind: &mut impl LoginManager, sleep: &dyn Fn(SleepEvent)) {
     let mut held = take_delay(logind).await;
+    let mut asleep = false;
     while let Some(start) = logind.next_prepare_for_sleep().await {
+        asleep = start;
         if start {
             tracing::info!(delayed = held.holds(), "the machine is about to sleep");
             sleep(SleepEvent::Preparing(std::mem::replace(
@@ -195,7 +198,13 @@ pub(crate) async fn watch_sleep(logind: &mut impl LoginManager, sleep: &dyn Fn(S
             }
         }
     }
-    tracing::warn!("logind's signals ended: no sleep is delayed any more");
+    tracing::warn!(
+        asleep,
+        "logind's signals ended: no sleep is delayed any more"
+    );
+    if asleep {
+        sleep(SleepEvent::Resumed);
+    }
 }
 
 /// A delay inhibitor with how long logind waits for it, or an empty delay (a WARN) when
@@ -386,6 +395,32 @@ mod tests {
         );
     }
 
+    /// Signals that end between a sleep's announcement and its wake (the bus went) never tell
+    /// of the wake: the app is told that the sleep is over, once. After a wake their end tells
+    /// it nothing.
+    #[test]
+    fn signals_that_end_during_a_sleep_end_the_sleep_for_the_app() {
+        for (signals, resumed) in [
+            (&[true][..], 1),
+            (&[true, false, true], 2),
+            (&[true, false], 1),
+            (&[], 0),
+        ] {
+            let log = Log::default();
+            let mut logind = FakeLogind::new(signals, &log);
+            let events = run(&mut logind, &log);
+            let told = events
+                .iter()
+                .filter(|event| matches!(event, SleepEvent::Resumed))
+                .count();
+            assert_eq!(told, resumed, "{signals:?}");
+            assert!(
+                !matches!(events.last(), Some(SleepEvent::Preparing(_))),
+                "{signals:?}"
+            );
+        }
+    }
+
     /// The delay comes with how long logind waits for it, which the app stays below; a logind
     /// that does not say is taken to have the default.
     #[test]
@@ -398,8 +433,8 @@ mod tests {
             let mut logind = FakeLogind::new(&[true], &log);
             logind.longest = told;
             let events = run(&mut logind, &log);
-            let [SleepEvent::Preparing(delay)] = &events[..] else {
-                panic!("one announcement: {events:?}");
+            let [SleepEvent::Preparing(delay), SleepEvent::Resumed] = &events[..] else {
+                panic!("one announcement, and its end with the signals': {events:?}");
             };
             assert!(delay.holds());
             assert_eq!(delay.longest(), expected, "{told:?}");

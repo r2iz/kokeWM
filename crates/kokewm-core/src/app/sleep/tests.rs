@@ -8,13 +8,14 @@ use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
 use koke_dbus::logind::SleepDelay;
-use koke_time::{Clock, MonoTime};
+use koke_time::MonoTime;
 
 use super::{Budget, INPUT_HOLD, SETTLE_LIMIT};
-use crate::app::clock::MonotonicClock;
 use crate::app::clock::pinned::Pin;
-use crate::app::power::PowerAsk;
-use crate::output::configure::HeadId;
+use crate::app::power::{PowerAnswer, PowerAsk};
+use crate::config::{CONFIG_FILE, ModContext};
+use crate::output::configure::{HeadId, Power};
+use crate::testkit::client::POWER_ON;
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::KEY_A;
 
@@ -238,19 +239,152 @@ fn the_wake_leaves_the_timeouts_off_to_the_input() {
     );
 }
 
-/// Should logind never tell of the wake (it went away while the machine slept), input wakes
-/// the outputs again once [`INPUT_HOLD`] has passed since the announcement.
+/// The outputs of `fixture` go off for a sleep, and the machine may sleep.
+fn go_to_sleep(fixture: &mut Fixture) {
+    fixture.state_mut().prepare_for_sleep(delay().0);
+    let asked = fixture.state_mut().take_power_requests();
+    assert_eq!(heads(&asked, PowerAsk::SleepOff), 2, "{asked:?}");
+    for id in fixture.output_ids() {
+        fixture.state_mut().set_output_powered(id, false);
+    }
+    fixture.state_mut().settle_sleep(true);
+}
+
+/// Both outputs let on again after a sleep.
+const RESUMED: [(HeadId, PowerAsk); 2] =
+    [(HeadId(0), PowerAsk::Resume), (HeadId(1), PowerAsk::Resume)];
+
+/// Should logind never tell of the wake (it went away while the machine slept), input lets
+/// the outputs on again once [`INPUT_HOLD`] has passed since they were asked off, as the wake
+/// would (also without `wake_on_input`, which is about the timeout's off), and once.
 #[test]
 fn the_hold_on_input_ends_without_the_wake() {
+    for config in ["", "[power]\nwake_on_input = false\n"] {
+        let start = MonoTime::from_since_origin(Duration::from_secs(100));
+        let clock = Pin::at(start);
+        let mut fixture = Fixture::two_outputs().expect("a fixture");
+        let dir = tempfile::tempdir().expect("a directory");
+        std::fs::write(dir.path().join(CONFIG_FILE), config).expect("written");
+        fixture
+            .state_mut()
+            .start_config(Some(dir.path().to_owned()), ModContext::Tty);
+        go_to_sleep(&mut fixture);
+
+        clock.set(after(start, INPUT_HOLD - Duration::from_millis(1)));
+        fixture.key_combo(&[KEY_A]);
+        assert_eq!(fixture.state_mut().take_power_requests(), [], "too early");
+
+        clock.set(after(start, INPUT_HOLD));
+        fixture.key_combo(&[KEY_A]);
+        assert_eq!(fixture.state_mut().take_power_requests(), RESUMED);
+        fixture.key_combo(&[KEY_A]);
+        fixture.state_mut().resumed_from_sleep();
+        assert_eq!(fixture.state_mut().take_power_requests(), [], "once");
+    }
+}
+
+/// While the machine still waits to sleep nothing takes the sleep as over, however long that
+/// takes: not input, not the backend's own signs, not kokectl.
+#[test]
+fn a_sleep_that_still_waits_is_not_taken_as_over() {
+    let start = MonoTime::from_since_origin(Duration::from_secs(100));
+    let clock = Pin::at(start);
     let mut fixture = Fixture::two_outputs().expect("a fixture");
+    let (delay, mut logind) = delay();
+    fixture.state_mut().prepare_for_sleep(delay);
+    fixture.state_mut().take_power_requests();
+
+    clock.set(after(start, INPUT_HOLD * 2));
+    fixture.key_combo(&[KEY_A]);
     let state = fixture.state_mut();
-    assert!(
-        !state.sleep_holds_input(MonotonicClock.now()),
-        "no sleep yet"
+    state.sleep_is_over("a test");
+    assert_eq!(state.take_power_requests(), []);
+    assert_eq!(state.explicit_asks(Power::On), [PowerAsk::ExplicitOn]);
+    assert!(held(&mut logind), "it goes on waiting");
+
+    state.settle_sleep(true);
+    assert!(released(&mut logind));
+    state.sleep_is_over("a test");
+    assert_eq!(state.take_power_requests(), RESUMED);
+}
+
+/// A sign that the session is used again (the TTY's: a VT switch back, the time slept) lets
+/// the outputs on at once, without logind's word and without [`INPUT_HOLD`]; without a sleep
+/// it does nothing. `kokectl output … power on` lets on what a sleep holds off, whatever was
+/// told of its end.
+#[test]
+fn a_sign_that_the_sleep_is_over_lets_the_outputs_on_at_once() {
+    let mut fixture = Fixture::two_outputs().expect("a fixture");
+    fixture.state_mut().sleep_is_over("a test");
+    assert_eq!(fixture.state_mut().take_power_requests(), [], "no sleep");
+
+    go_to_sleep(&mut fixture);
+    let on = [PowerAsk::Resume, PowerAsk::ExplicitOn];
+    assert_eq!(fixture.state_mut().explicit_asks(Power::On), on);
+    assert_eq!(
+        fixture.state_mut().explicit_asks(Power::Off),
+        [PowerAsk::ExternalOff]
     );
-    state.prepare_for_sleep(SleepDelay::empty());
-    let announced = MonotonicClock.now();
-    assert!(state.sleep_holds_input(announced));
-    let later = announced.checked_add(INPUT_HOLD).expect("no overflow");
-    assert!(!state.sleep_holds_input(later));
+    fixture.state_mut().sleep_is_over("a test");
+    assert_eq!(fixture.state_mut().take_power_requests(), RESUMED);
+    fixture.state_mut().sleep_is_over("a test");
+    fixture.state_mut().resumed_from_sleep();
+    assert_eq!(fixture.state_mut().take_power_requests(), [], "once");
+}
+
+/// An output the backend refused to power on after the sleep is asked on again by the next
+/// input, as after the timeout; the others are not.
+#[test]
+fn an_output_refused_after_the_sleep_is_asked_on_again() {
+    let mut fixture = Fixture::two_outputs().expect("a fixture");
+    let [first, second] = fixture.output_ids()[..] else {
+        panic!("two outputs");
+    };
+    go_to_sleep(&mut fixture);
+    let state = fixture.state_mut();
+    state.resumed_from_sleep();
+    for _ in 0..2 {
+        let asked = fixture.state_mut().take_power_requests();
+        assert!(asked.contains(&RESUMED[0]), "{asked:?}");
+        fixture.state_mut().set_output_powered(second, true);
+        fixture
+            .state_mut()
+            .power_answered(HeadId(0), PowerAnswer::Refused);
+        fixture.key_combo(&[KEY_A]);
+    }
+
+    assert_eq!(
+        fixture.state_mut().take_power_requests(),
+        [RESUMED[0], (HeadId(0), PowerAsk::Wake)]
+    );
+    fixture.state_mut().set_output_powered(first, true);
+    fixture.key_combo(&[KEY_A]);
+    assert_eq!(fixture.state_mut().take_power_requests(), [], "it is on");
+}
+
+/// An output-power client's on is taken as input is: it lets on what the sleep holds off once
+/// [`INPUT_HOLD`] has passed, not before (a client that follows the user's activity asks it
+/// as the machine goes down).
+#[test]
+fn a_clients_on_ends_the_sleep_as_input_does() {
+    let start = MonoTime::from_since_origin(Duration::from_secs(100));
+    let clock = Pin::at(start);
+    let mut fixture = Fixture::two_outputs().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let control = client.output_power("fixture-1").expect("a control");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    go_to_sleep(&mut fixture);
+
+    client.set_output_power_mode(control, POWER_ON);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let explicit = (HeadId(0), PowerAsk::ExplicitOn);
+    assert_eq!(fixture.state_mut().take_power_requests(), [explicit]);
+
+    clock.set(after(start, INPUT_HOLD));
+    client.set_output_power_mode(control, POWER_ON);
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert_eq!(
+        fixture.state_mut().take_power_requests(),
+        [RESUMED[0], explicit, RESUMED[1]]
+    );
 }

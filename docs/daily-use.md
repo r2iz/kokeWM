@@ -172,21 +172,22 @@ after = 600
 |---|---|
 | `command` | 起動する画面ロックのプログラムと引数。swaylock や gtklock のように ext-session-lock-v1 に対応したものを指定します。未設定なら何も起動しません。 |
 | `before_sleep` | スリープの前にロックします。デフォルトは `true` です。 |
-| `after` | ロックするまでの無操作の秒数。0〜86400、デフォルトの 0 では無操作でロックしません。画面の消灯（`[power] dpms_timeout`）と同じく、動画の再生などでアプリが抑止している間と、`disable_on_fullscreen` が有効で全画面ウィンドウを表示している間は数えません。 |
+| `after` | ロックするまでの無操作の秒数。0〜86400、デフォルトの 0 では無操作でロックしません。画面の消灯（`[power] dpms_timeout`）と同じく、動画の再生などでアプリが抑止している間と、`disable_on_fullscreen` が有効で全画面ウィンドウを表示している間は数えません。消灯と違い、画面が消えた後や別の VT にいる間も数えます。 |
 
 `command` を設定すると、`loginctl lock-session` でもロックできます。ロック済みなら 2 つ目は起動しません。`loginctl unlock-session` では解除されず、解除できるのはロック画面だけです。
 
 スリープするときは、点灯中の全モニターにロック画面が表示されるまで待ってから画面を消します。待つ時間は logind の `InhibitDelayMaxSec` に合わせて決まり、デフォルトの 5 秒なら 2.5 秒までです。間に合わなければログに WARN を残し、**ロック画面を待たずにスリープします**。起動の遅いロック画面を使うなら `/etc/systemd/logind.conf` の `InhibitDelayMaxSec` を延ばしてください。変更は再起動後に反映されます。延ばしても、ロック画面を待つのは最長 10 秒です。
 
+- スリープから復帰しても画面が点かないときは、10 秒ほど待ってからキーを押すか、`Ctrl+Alt+F3` などで別の VT に切り替えて戻ります。
 - swayidle など別のプログラムでもロックしている場合は、どちらか片方にします。
-- `[power] logind = false` にすると、スリープ前のロックと `loginctl lock-session` は動きません。`after` は動きます。
+- `[power] logind = false` にすると、スリープ前のロックと `loginctl lock-session` は動きません。`after` は動きます。`logind` の変更は、保存しただけでは反映されません。反映には再ログインが必要です。
 - AUR 版と開発版を併用している場合は、両方が `[lock]` に対応してから追加します。対応していない版は設定ファイル全体を読み込めません。
 
-ロックされない場合は、kokeWM が logind に接続できているか確認します。1 つ目のコマンドで `kokeWM` が `sleep` と `delay` の行に表示され、2 つ目では何も表示されないのが正常です。
+ロックされない場合は、kokeWM が logind に接続できているか確認します。1 つ目のコマンドで `kokeWM` が `sleep` と `delay` の行に表示され、2 つ目では何も表示されないのが正常です。`cannot start a program` の行は、`program=` が `command` のプログラムのときだけロックに関係します。キー割り当てなどのプログラムを起動できなかったときにも出ます。
 
 ```sh
 systemd-inhibit --list | grep kokeWM
-grep -E 'WARN.*(logind|the bus|locker|cannot start a program|machine sleeps)' ~/.local/state/kokewm/logs/latest.log
+grep -E 'WARN.*(logind|the bus|locker|lock client went|faces are not published|cannot start a program|machine sleeps)' ~/.local/state/kokewm/logs/latest.log
 ```
 
 ## ワークスペースとモニター

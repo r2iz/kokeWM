@@ -17,12 +17,19 @@
 //! After the wake the same outputs are let on again: the asks say why (`PowerAsk::SleepOff`
 //! and `Resume`), so that the wake undoes only the sleep's off (m6-plan 3.24). No flip is then
 //! pending across the suspend, and each output comes back by its power-on (a full frame in a
-//! modeset), as from DPMS. Between the announcement and the wake the user's input does not
-//! power them on ([`State::sleep_holds_input`]; at most [`INPUT_HOLD`]).
+//! modeset), after which the TTY reads back whether it did (`app::wake`). Between the
+//! announcement and the wake the user's input does not power them on
+//! ([`State::sleep_holds_input`]; at most [`INPUT_HOLD`]).
 //!
-//! The backend's own look-out for a wake (`app::wake`, the time slept) stays the way back
-//! when logind says nothing (no logind, `[power] logind = false`); it leaves an output that
-//! is off to its power-on.
+//! logind may never tell of the wake (it went away while the machine slept). The outputs are
+//! then let on by the first sign that the session is used again ([`State::sleep_is_over`]):
+//! the backend's own look-out for a wake (the time slept) or a VT switch back, at once, and
+//! input or an output-power client's on once [`INPUT_HOLD`] has passed. kokectl's on lets on
+//! the outputs it names ([`State::explicit_asks`]). None of them ends a sleep that still
+//! waits for the session.
+//!
+//! The backend's look-out is also the way back when kokeWM hears nothing of a sleep (no
+//! logind, `[power] logind = false`).
 
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
@@ -50,10 +57,10 @@ const LOCK_LIMIT: Duration = Duration::from_secs(10);
 const LOCK_LOOK: Duration = Duration::from_millis(50);
 
 /// How long after the outputs were asked off for a sleep the user's input leaves them off,
-/// unless logind tells of the wake first: the release of the key that asked for the sleep, or
+/// unless the sleep is known to be over first: the release of the key that asked for it, or
 /// a palm on the touchpad as the lid closes, comes while the machine goes down. The monotonic
 /// clock stands still while the machine sleeps, so this bounds only the time awake: it
-/// matters when logind never tells of the wake.
+/// matters when neither logind nor another sign ([`State::sleep_is_over`]) tells of the wake.
 pub(crate) const INPUT_HOLD: Duration = Duration::from_secs(10);
 
 /// The sleep the session is got ready for.
@@ -64,7 +71,7 @@ pub(crate) struct SleepState {
     /// The outputs powered off for the sleep, to power on after it.
     powered_off: Vec<OutputId>,
     /// When the latest sleep was announced, then when the outputs were asked off for it, until
-    /// logind tells of the wake.
+    /// logind tells of the wake or a sign does ([`State::sleep_is_over`]).
     announced_at: Option<MonoTime>,
 }
 
@@ -169,11 +176,16 @@ impl State {
 
     /// Whether the user's input at `now` is to leave the outputs off (`app::power`): they
     /// were asked off for a sleep less than [`INPUT_HOLD`] ago, or the sleep still waits for
-    /// the lock, and logind has not told of the wake.
+    /// the lock, and nothing has told of the wake.
     pub(crate) fn sleep_holds_input(&self, now: MonoTime) -> bool {
         self.sleep
             .announced_at
             .is_some_and(|at| now.saturating_duration_since(at) < INPUT_HOLD)
+    }
+
+    /// Whether the machine still waits for the session to be ready for its sleep.
+    pub(super) fn sleep_is_pending(&self) -> bool {
+        self.sleep.waiting.is_some()
     }
 
     /// Whether a delay of the machine's sleep waits for the backend's outputs.
@@ -254,19 +266,42 @@ impl State {
     }
 
     /// logind told of the wake: a delay still held is released (whatever it waited for no
-    /// longer matters), the user's input wakes the outputs again, and the outputs powered off
-    /// for the sleep (and still there) are let on again (`PowerAsk::Resume`: one also held off
-    /// for another reason stays off).
+    /// longer matters), and the sleep is over.
     pub(crate) fn resumed_from_sleep(&mut self) {
         self.sleep.waiting = None;
-        self.sleep.announced_at = None;
+        self.sleep_is_over("logind");
+    }
+
+    /// `sign` tells that the session is used again after a sleep, though logind may not have
+    /// told of the wake: unless the machine still waits to sleep, the user's input wakes the
+    /// outputs again, and the outputs powered off for the sleep (and still there) are let on
+    /// again (`PowerAsk::Resume`: one also held off for another reason stays off). Nothing
+    /// without a sleep, or once another sign ended it, but for the outputs the backend refused
+    /// to power on then ([`Self::still_off_for_the_sleep`]).
+    pub(crate) fn sleep_is_over(&mut self, sign: &str) {
+        if self.sleep_is_pending() {
+            return;
+        }
+        let announced = self.sleep.announced_at.take().is_some();
         let powered_off = std::mem::take(&mut self.sleep.powered_off);
+        if !announced && powered_off.is_empty() {
+            return;
+        }
         tracing::info!(
+            sign,
             outputs = powered_off.len(),
-            "the machine woke: the outputs are powered on again"
+            "the machine's sleep is over: the outputs are powered on again"
         );
         for id in powered_off {
             self.request_output_power(id, PowerAsk::Resume);
+        }
+    }
+
+    /// The backend refused to power output `id` on after the sleep: the next sign that the
+    /// sleep is over asks it again.
+    pub(super) fn still_off_for_the_sleep(&mut self, id: OutputId) {
+        if !self.sleep.powered_off.contains(&id) {
+            self.sleep.powered_off.push(id);
         }
     }
 }

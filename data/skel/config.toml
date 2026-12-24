@@ -177,7 +177,8 @@
 ## kokeWM starts it when logind asks for a lock (loginctl lock-session), before the machine
 ## sleeps if before_sleep (the sleep waits for the lock screen, within what logind allows)
 ## and after so many seconds without input (after: 0 to 86400; 0: never), counted as
-## dpms_timeout is. Without a command nothing is started:
+## dpms_timeout is, but also while the outputs are off or another VT is shown. Without a
+## command nothing is started:
 ##   [lock]
 ##   command = ["swaylock", "-f"]
 ##   after = 600

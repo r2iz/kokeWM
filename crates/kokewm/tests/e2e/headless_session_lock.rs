@@ -286,9 +286,12 @@ fn headless_session_lock_follows_logind() {
     lock(&mut client);
     let let_go = poll(TIMEOUT, POLL, || rig.released(0).then_some(()));
     assert!(let_go.is_some(), "the machine sleeps behind the lock");
-    let log = rig.kokewm.log();
-    assert!(log.contains("the lock screen is up"));
-    assert!(!log.contains("the machine sleeps anyway"), "within limits");
+    rig.wait_for_log("the lock screen is up");
+    rig.wait_for_log("the outputs are powered off before the machine sleeps");
+    assert!(
+        !rig.kokewm.log().contains("the machine sleeps anyway"),
+        "within limits"
+    );
     rig.prepare_for_sleep(false);
     assert_eq!(
         rig.asked(2),
@@ -315,6 +318,7 @@ fn headless_session_lock_that_never_comes_lets_the_machine_sleep() {
         "kokewm lets go before logind stops waiting"
     );
     assert_eq!(rig.starts(), 1);
+    rig.wait_for_log("the outputs are powered off before the machine sleeps");
     let log = rig.kokewm.log();
     let gave_up = log.find("the lock screen was not up in time: the machine sleeps anyway");
     let dark = log.find("the outputs are powered off before the machine sleeps");
