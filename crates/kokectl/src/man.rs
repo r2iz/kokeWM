@@ -30,7 +30,11 @@ kokectl \- ask a running kokeWM to do one thing, or stream its events
 .SH DESCRIPTION
 kokectl talks to the kokeWM of the session over its IPC socket, in JSON lines.
 Each command is one request: kokectl sends it, waits up to 10 seconds for kokeWM to take
-it and answer, and prints the answer for people.
+it and answer, and prints the answer for people, or, with
+.BR \-\-json ,
+as kokeWM sent it: one line of JSON,
+.B null
+if there is nothing to tell.
 .B events
 instead streams kokeWM's events as JSON lines, without a timeout, until it is interrupted
 or kokeWM ends the stream.

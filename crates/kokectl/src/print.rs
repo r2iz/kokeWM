@@ -38,6 +38,14 @@ pub(crate) fn reply(request: &Request, payload: Value) -> Result<String, IpcErro
     })
 }
 
+/// `payload`, kokeWM's answer to `request`, as one JSON line (`--json`): as it came, what a
+/// newer kokeWM tells besides included, once it is understood as [`reply`] understands it.
+pub(crate) fn json(request: &Request, payload: Value) -> Result<String, IpcError> {
+    let line = format!("{payload}\n");
+    reply(request, payload)?;
+    Ok(line)
+}
+
 fn version(v: &Version) -> String {
     format!(
         "kokewm {} (protocol {})\nkokectl {} (protocol {PROTOCOL_VERSION})\n",

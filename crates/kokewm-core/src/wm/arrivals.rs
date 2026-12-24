@@ -4,7 +4,8 @@
 //! showed at the drop, or, for a window dropped before it went back to its own size from a
 //! maximize, to wherever that size lands it. Each lasts until the drop's batch applies
 //! ([`Arrivals::arrived`]) or something else supersedes it ([`Arrivals::forget`], and, for one
-//! to wherever a window lands, a switch of groups: [`Arrivals::end_switched`]). A newer drop of
+//! to wherever a dropped window lands, a switch of groups: [`Arrivals::end_switched`]). The
+//! places kokectl asks for arrive the same way (`app::policy::window_requests`). A newer drop of
 //! a window supersedes the older one, whose batch then no longer ends the newer one's arrival
 //! (each drop has its own ticket).
 //!
@@ -24,7 +25,8 @@ use crate::input::OutputId;
 /// Where a drop is bringing a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Arrival {
-    /// To `output`, in `group`: the one that output showed at the drop.
+    /// To `output`, in `group`: the one that output showed at the drop, or the one a request
+    /// sends the window into.
     On {
         output: OutputId,
         group: Option<GroupId>,
@@ -32,6 +34,9 @@ pub(crate) enum Arrival {
     /// Wherever the place that takes it back to its own size lands it, at the size its
     /// client takes; it left output `from`.
     Landing { from: Option<OutputId> },
+    /// Wherever the place a request gave it lands it, at the size its client takes; it was on
+    /// output `from`. It joins what that output shows then: no switch of groups ends it.
+    Placed { from: Option<OutputId> },
 }
 
 /// One drop's claim on its window's arrival: the drop's batch hands it back once it applied.
@@ -97,6 +102,11 @@ impl Arrivals {
             .map(|entry| entry.arrival)
     }
 
+    /// The arrival of `window` under way, if any.
+    pub(crate) fn of_window(&self, window: WindowId) -> Option<Arrival> {
+        self.by_window.get(&window).map(|entry| entry.arrival)
+    }
+
     /// Outputs switched their groups (`switched`: whether any did): the arrivals to an output
     /// that no longer shows the group they arrive in stop keeping their windows shown (a
     /// switch back does not make them keep them shown again), and those to wherever a window
@@ -112,6 +122,7 @@ impl Arrivals {
                 true
             }
             Arrival::Landing { .. } => !switched,
+            Arrival::Placed { .. } => true,
         });
     }
 

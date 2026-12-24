@@ -11,7 +11,11 @@ kokectl \- ask a running kokeWM to do one thing, or stream its events
 .SH DESCRIPTION
 kokectl talks to the kokeWM of the session over its IPC socket, in JSON lines.
 Each command is one request: kokectl sends it, waits up to 10 seconds for kokeWM to take
-it and answer, and prints the answer for people.
+it and answer, and prints the answer for people, or, with
+.BR \-\-json ,
+as kokeWM sent it: one line of JSON,
+.B null
+if there is nothing to tell.
 .B events
 instead streams kokeWM's events as JSON lines, without a timeout, until it is interrupted
 or kokeWM ends the stream.
@@ -26,8 +30,8 @@ tells what a window shows; with
 also the titles of the windows seen.
 .SH COMMANDS
 .TP
-\fBoutputs\fR
-the outputs as kokeWM shows them
+\fBoutputs\fR [\fB\-\-json\fR]
+the outputs as kokeWM shows them; \-\-json: kokeWM's answer as a JSON line
 .TP
 \fBoutput\fR \fINAME\fR \fBscale\fR \fISCALE\fR [\fB\-\-save\fR]
 show output NAME at SCALE (such as 1.5)
@@ -62,20 +66,35 @@ restart the policy process
 \fBconfig\fR \fBreload\fR
 read the configuration again
 .TP
-\fBtoplevel\fR \fBlist\fR
-the mapped windows as a taskbar sees them: identifier, app_id, output and states (no titles); an app_id with a space, a control, a quote or a backslash, or of \-, shows quoted as a string
+\fBtoplevel\fR \fBlist\fR [\fB\-\-json\fR]
+the mapped windows as a taskbar sees them: identifier, app_id, output and states (no titles); an app_id with a space, a control, a quote or a backslash, or of \-, shows quoted as a string; \-\-json: a JSON line, with each window's frame (geometry) and workspace too
 .TP
-\fBtoplevel\fR \fBactivate\fR \fIWINDOW\fR
+\fBtoplevel\fR \fBactivate\fR \fIWINDOW|\-\-focused\fR [\fB\-\-json\fR]
 ask to activate window WINDOW (restore it, show its group, raise and focus it) as a taskbar's click does: the policy decides, and while the session is locked it waits for the unlock
 .TP
-\fBtoplevel\fR \fBclose\fR \fIWINDOW\fR
-ask to close window WINDOW as a taskbar's close does: the policy decides, then its client is asked to close it
+\fBtoplevel\fR \fBclose\fR \fIWINDOW|\-\-focused\fR [\fB\-\-json\fR]
+ask to close window WINDOW, or the one with the focus (\-\-focused, wherever a command takes it), as a taskbar's close does: the policy decides, then its client is asked to close it
 .TP
-\fBworkspace\fR \fBlist\fR
+\fBtoplevel\fR \fBmaximize\fR|\fBminimize\fR|\fBfullscreen\fR \fIWINDOW|\-\-focused\fR \fBon\fR|\fBoff\fR|\fBtoggle\fR [\fB\-\-json\fR]
+ask to maximize, minimize or fullscreen window WINDOW (toggle: the other than it is) as a taskbar does: the policy decides, and the answer tells that it was asked; while the session is locked a restore waits for the unlock
+.TP
+\fBtoplevel\fR \fBmove\fR \fIWINDOW|\-\-focused\fR \fIX\fR \fIY\fR [\fB\-\-output\fR \fINAME\fR] [\fB\-\-json\fR]
+put the top left corner of window WINDOW's frame at X Y in the global logical space, or from the top left of output NAME, as if you had dropped it there: on another output it joins the workspace shown there, and at least 32 px of it stay on an output; refused for a maximized or fullscreen window, one you are dragging, and while the session is locked
+.TP
+\fBtoplevel\fR \fBresize\fR \fIWINDOW|\-\-focused\fR \fIWIDTH\fR \fIHEIGHT\fR [\fB\-\-json\fR]
+give window WINDOW's frame WIDTH by HEIGHT logical pixels, within the limits its client set, its top left corner where it is; refused as toplevel move
+.TP
+\fBtoplevel\fR \fBsend\fR \fIWINDOW|\-\-focused\fR [\fB\-\-workspace\fR \fIWORKSPACE\fR] [\fB\-\-output\fR \fINAME\fR] [\fB\-\-json\fR]
+send window WINDOW, its parent and its dialogs to workspace WORKSPACE, to the workspace output NAME shows, or to WORKSPACE on NAME (one of the two flags at least), without switching to it; on another output it keeps its offset from the top left inside the usable area, and a maximized or fullscreen window fills that output; refused for a workspace whose monitor is away, for a window too large for that output, for one you are dragging, and while the session is locked
+.TP
+\fBworkspace\fR \fBlist\fR [\fB\-\-json\fR]
 the workspaces as a taskbar sees them: each group the policy declared, its identifier, name, output and cell, and whether its output shows it; a name with a space, a control, a quote or a backslash, or of \-, or empty, shows quoted as a string
 .TP
-\fBworkspace\fR \fBactivate\fR \fIWORKSPACE\fR
+\fBworkspace\fR \fBactivate\fR \fIWORKSPACE\fR [\fB\-\-json\fR]
 ask to show workspace WORKSPACE on its output as a taskbar's activate and commit do: the policy decides, and while the session is locked it waits for the unlock
+.TP
+\fBsession\fR \fBexit\fR [\fB\-\-json\fR]
+end the session as the exit binding pressed twice does, asking nothing (for a logout menu); refused while the session is locked
 .TP
 \fBscreenshot\fR \fBwindow\fR [\fB\-\-focused\fR] [\fB\-\-id\fR \fIWINDOW\fR] [\fB\-\-no\-shadow\fR] [\fB\-o\fR \fIFILE|\-\fR]
 a PNG of window WINDOW (\-\-id) or of the focused one (\-\-focused; one of the two), drawn by kokeWM from the window alone with kokeWM's title bar and border and the theme's shadow (\-\-no\-shadow: the frame alone) on a transparent background, at its output's scale; \-o is required: \-o FILE writes FILE (a UTF\-8 path; whole or not at all, through .FILE.kokectl\-PID beside it, which a kokectl killed meanwhile leaves; made as the umask allows), \-o \- the standard output (nothing before the picture is written; a copy that fails midway may leave part of it); refused while the session is locked; the capture indicator shows meanwhile (unless turned off)
@@ -101,7 +120,7 @@ each window's surfaces with their color: description, representation, format, mo
 \fBdebug\fR \fBtoplevels\fR [\fB\-\-focused\fR]
 the mapped windows' identifiers and app_ids (no titles); \-\-focused prints the focused window's identifier alone (for grim \-T)
 .TP
-\fBdebug\fR \fBui\fR [\fIWINDOW\fR]
+\fBdebug\fR \fBui\fR [\fIWINDOW|\-\-focused\fR]
 the decorations: their counts, and what each window shows (its revision, insets and nodes); with WINDOW, that window alone and its decoration's text form (no titles)
 .TP
 \fBdebug\fR \fBgpu\-lost\fR

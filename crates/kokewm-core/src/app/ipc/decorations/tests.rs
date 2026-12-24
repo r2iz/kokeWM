@@ -403,6 +403,7 @@ fn a_text_form_longer_than_a_line_comes_through_a_connection_in_pages_that_join_
     let toplevels = vec![mapped("a.1", &app_id, 1)];
     let mut handler = |request: Request| match request {
         Request::DebugUi { window, text_page } => {
+            let window = window.map(String::from);
             answer(Some(&held), toplevels.clone(), window, text_page)
         }
         other => panic!("{other:?}"),

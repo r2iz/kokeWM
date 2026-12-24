@@ -42,6 +42,7 @@ use super::State;
 use super::policy::bridge::{Change, Effect};
 use super::transitions::TransitionTarget;
 use crate::input::OutputId;
+use crate::wm::groups::GroupId;
 use crate::wm::ops::{TiledEdges, WindowMode, WmOp};
 use crate::wm::{Arrival, ArrivalTicket, WindowId};
 
@@ -189,6 +190,14 @@ impl Batch {
     /// the windows where they went).
     pub(crate) fn tell(&mut self, change: Change) {
         self.told.push(change);
+    }
+
+    /// [`Self::tell`], unless the batch tells `change` already (one an older place of the
+    /// window left it: [`State::supersede_places`]).
+    pub(super) fn tell_once(&mut self, change: Change) {
+        if !self.told.contains(&change) {
+            self.tell(change);
+        }
     }
 
     /// The window of the drop of `ticket` arrives with the batch's operations: its arrival
@@ -799,6 +808,39 @@ impl State {
             .last()
     }
 
+    /// Whether the batches put window `id` back to a size only its client knows: one that
+    /// started maximized or fullscreen has none of its own until it commits one.
+    pub(super) fn awaits_own_size(&self, id: WindowId) -> bool {
+        self.txns.held().any(|held| match held {
+            Held::Op(WmOp::Place(w, rect)) => *w == id && rect.size().is_empty(),
+            Held::Centered(w, _) => *w == id,
+            _ => false,
+        })
+    }
+
+    /// Window `id`, which `batch` put on `output`, goes into `group` with that place: now if
+    /// the place applied, else once it does, as a drop's window joins its group
+    /// ([`Self::join_arrival`]). So its group hides it on neither output meanwhile, and a
+    /// newer place off `output`, or another group given to it, wins. An older arrival of the
+    /// window ends.
+    pub(super) fn join_placed(
+        &mut self,
+        id: WindowId,
+        output: OutputId,
+        group: Option<GroupId>,
+        batch: &mut Batch,
+    ) {
+        let Some(ticket) = self.windows.expect_on(id, output, group) else {
+            return;
+        };
+        if batch.waits_for(id) {
+            batch.join(ticket, None);
+        } else {
+            self.apply_now(WmOp::SetGroup(id, group));
+            self.arrived(ticket);
+        }
+    }
+
     /// Applies now what the batches that wait for fullscreen windows hold (the covers their
     /// clients did not take yet): the outputs changed, and each covers its output again from
     /// where it was going, not from where it waited to leave (`app::windows::follow_outputs`).
@@ -954,7 +996,8 @@ impl State {
     /// window stays in its group); back from a maximize, the group the output it lands on shows, at the size its client
     /// took (which the window manager may not have taken yet: a commit's batches apply first;
     /// at a batch's deadline, the size it still has), unless that is the output it left
-    /// (`wm::Arrival::Landing`). The arrival ends. A window put in another group, moved by the
+    /// (`wm::Arrival::Landing`), and so for the place a request gave it
+    /// (`wm::Arrival::Placed`). The arrival ends. A window put in another group, moved by the
     /// user or unmapped since, or whose landing a switch of groups ended, stays as it is.
     fn join_arrival(&mut self, ticket: ArrivalTicket, to: Option<Rect<f64, GlobalLogical>>) {
         let id = ticket.window();
@@ -965,7 +1008,7 @@ impl State {
             Arrival::On { output, group } => to
                 .is_none_or(|to| self.windows.output_at(to) == Some(output))
                 .then_some(group),
-            Arrival::Landing { from } => (self.windows.position(id))
+            Arrival::Landing { from } | Arrival::Placed { from } => (self.windows.position(id))
                 .zip(self.windows.get(id))
                 .and_then(|(at, record)| Rect::new(at, self.frame_size(record.window())).ok())
                 .and_then(|body| self.windows.output_at(body))

@@ -31,6 +31,8 @@ pub(crate) enum Value {
     TestChange,
     /// A mapped toplevel's identifier (`debug toplevels`').
     Window,
+    /// The same, or [`FOCUSED`] for the window with the focus.
+    WindowOrFocused,
     Seat,
     /// A workspace's identifier (`workspace list`').
     Workspace,
@@ -66,6 +68,7 @@ impl Value {
             Self::Number(name) => name,
             Self::TestChange => "NAME=SETTING[,SETTING...]",
             Self::Window => "WINDOW",
+            Self::WindowOrFocused => "WINDOW|--focused",
             Self::Seat => "existing|separate",
             Self::Workspace => "WORKSPACE",
             Self::Effect => "EFFECT",
@@ -77,7 +80,19 @@ impl Value {
             Self::Text(name) | Self::Choice { name, .. } => name,
         }
     }
+
+    /// Whether `arg`, which starts as a flag does, may be it all the same.
+    fn takes_flag(self, arg: &str) -> bool {
+        match self {
+            Self::Argument => true,
+            Self::WindowOrFocused => arg == FOCUSED,
+            _ => false,
+        }
+    }
 }
+
+/// What names the window with the focus where a command takes a window.
+pub(crate) const FOCUSED: &str = "--focused";
 
 /// A flag of a command, after its words.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -177,14 +192,16 @@ const SESSION: &[Flag] = &[
 ];
 const HANDLE: Word = V(Value::Text("HANDLE"));
 const ON_OFF: Word = OneOf(&["on", "off"]);
+const WINDOW: Word = V(Value::WindowOrFocused);
+const OUTPUT: Flag = flag_of("--output", Value::Output);
 
 /// Every command, in the order of the synopsis.
 pub(crate) const COMMANDS: &[Spec] = &[
     Spec {
         words: &[L("outputs")],
         tail: Tail::Nothing,
-        flags: &[],
-        about: "the outputs as kokeWM shows them",
+        flags: &[JSON],
+        about: "the outputs as kokeWM shows them; --json: kokeWM's answer as a JSON line",
         example: "outputs",
     },
     Spec {
@@ -292,33 +309,93 @@ pub(crate) const COMMANDS: &[Spec] = &[
     Spec {
         words: &[L("toplevel"), L("list")],
         tail: Tail::Nothing,
-        flags: &[],
+        flags: &[JSON],
         about: "the mapped windows as a taskbar sees them: identifier, app_id, output and \
                 states (no titles); an app_id with a space, a control, a quote or a \
-                backslash, or of -, shows quoted as a string",
-        example: "toplevel list",
+                backslash, or of -, shows quoted as a string; --json: a JSON line, with each \
+                window's frame (geometry) and workspace too",
+        example: "toplevel list --json",
     },
     Spec {
-        words: &[L("toplevel"), L("activate"), V(Value::Window)],
+        words: &[L("toplevel"), L("activate"), WINDOW],
         tail: Tail::Nothing,
-        flags: &[],
+        flags: &[JSON],
         about: "ask to activate window WINDOW (restore it, show its group, raise and focus it) \
                 as a taskbar's click does: the policy decides, and while the session is locked \
                 it waits for the unlock",
         example: "toplevel activate 0000002a.7",
     },
     Spec {
-        words: &[L("toplevel"), L("close"), V(Value::Window)],
+        words: &[L("toplevel"), L("close"), WINDOW],
         tail: Tail::Nothing,
-        flags: &[],
-        about: "ask to close window WINDOW as a taskbar's close does: the policy decides, then \
-                its client is asked to close it",
-        example: "toplevel close 0000002a.7",
+        flags: &[JSON],
+        about: "ask to close window WINDOW, or the one with the focus (--focused, wherever a \
+                command takes it), as a taskbar's close does: the policy decides, then its \
+                client is asked to close it",
+        example: "toplevel close --focused",
+    },
+    Spec {
+        words: &[
+            L("toplevel"),
+            OneOf(&["maximize", "minimize", "fullscreen"]),
+            WINDOW,
+            OneOf(&["on", "off", "toggle"]),
+        ],
+        tail: Tail::Nothing,
+        flags: &[JSON],
+        about: "ask to maximize, minimize or fullscreen window WINDOW (toggle: the other than \
+                it is) as a taskbar does: the policy decides, and the answer tells that it was \
+                asked; while the session is locked a restore waits for the unlock",
+        example: "toplevel maximize --focused toggle",
+    },
+    Spec {
+        words: &[
+            L("toplevel"),
+            L("move"),
+            WINDOW,
+            V(Value::Number("X")),
+            V(Value::Number("Y")),
+        ],
+        tail: Tail::Nothing,
+        flags: &[OUTPUT, JSON],
+        about: "put the top left corner of window WINDOW's frame at X Y in the global logical \
+                space, or from the top left of output NAME, as if you had dropped it there: on \
+                another output it joins the workspace shown there, and at least 32 px of it \
+                stay on an output; refused for a maximized or fullscreen window, one you are \
+                dragging, and while the session is locked",
+        example: "toplevel move 0000002a.7 40 40 --output DP-2",
+    },
+    Spec {
+        words: &[
+            L("toplevel"),
+            L("resize"),
+            WINDOW,
+            V(Value::Number("WIDTH")),
+            V(Value::Number("HEIGHT")),
+        ],
+        tail: Tail::Nothing,
+        flags: &[JSON],
+        about: "give window WINDOW's frame WIDTH by HEIGHT logical pixels, within the limits \
+                its client set, its top left corner where it is; refused as toplevel move",
+        example: "toplevel resize --focused 1280 800",
+    },
+    Spec {
+        words: &[L("toplevel"), L("send"), WINDOW],
+        tail: Tail::Nothing,
+        flags: &[flag_of("--workspace", Value::Workspace), OUTPUT, JSON],
+        about: "send window WINDOW, its parent and its dialogs to workspace WORKSPACE, to the \
+                workspace output NAME shows, or to WORKSPACE on NAME (one of the two flags at \
+                least), without switching to it; on another output it keeps its offset from \
+                the top left inside the usable area, and a maximized or fullscreen window fills \
+                that output; refused for a workspace whose monitor is away, for a window too \
+                large for that output, for one you are dragging, and while the session is \
+                locked",
+        example: "toplevel send --focused --workspace 2",
     },
     Spec {
         words: &[L("workspace"), L("list")],
         tail: Tail::Nothing,
-        flags: &[],
+        flags: &[JSON],
         about: "the workspaces as a taskbar sees them: each group the policy declared, its \
                 identifier, name, output and cell, and whether its output shows it; a name \
                 with a space, a control, a quote or a backslash, or of -, or empty, shows \
@@ -328,11 +405,19 @@ pub(crate) const COMMANDS: &[Spec] = &[
     Spec {
         words: &[L("workspace"), L("activate"), V(Value::Workspace)],
         tail: Tail::Nothing,
-        flags: &[],
+        flags: &[JSON],
         about: "ask to show workspace WORKSPACE on its output as a taskbar's activate and \
                 commit do: the policy decides, and while the session is locked it waits for \
                 the unlock",
         example: "workspace activate 2",
+    },
+    Spec {
+        words: &[L("session"), L("exit")],
+        tail: Tail::Nothing,
+        flags: &[JSON],
+        about: "end the session as the exit binding pressed twice does, asking nothing (for a \
+                logout menu); refused while the session is locked",
+        example: "session exit",
     },
     Spec {
         words: &[L("screenshot"), L("window")],
@@ -420,7 +505,7 @@ pub(crate) const COMMANDS: &[Spec] = &[
     },
     Spec {
         words: &[L("debug"), L("ui")],
-        tail: Tail::Optional(Value::Window),
+        tail: Tail::Optional(Value::WindowOrFocused),
         flags: &[],
         about: "the decorations: their counts, and what each window shows (its revision, \
                 insets and nodes); with WINDOW, that window alone and its decoration's text \
@@ -845,10 +930,10 @@ impl Spec {
             }
             let fits = match self.tail {
                 Tail::Nothing => false,
-                Tail::Optional(_) => seen.tail == 0,
-                Tail::Repeated(_) => true,
+                Tail::Optional(value) => seen.tail == 0 && takes(value, arg),
+                Tail::Repeated(value) => takes(value, arg),
             };
-            if !fits || (arg.starts_with("--") && self.tail != Tail::Repeated(Value::Argument)) {
+            if !fits {
                 return None;
             }
             seen.tail += 1;
@@ -888,12 +973,17 @@ impl Next {
     }
 }
 
+/// Whether `arg` may be `value` by how it starts.
+fn takes(value: Value, arg: &str) -> bool {
+    !arg.starts_with("--") || value.takes_flag(arg)
+}
+
 /// Whether `arg` may be `word`.
 fn accepts(word: Word, arg: &str) -> bool {
     match word {
         Word::Literal(literal) => arg == literal,
         Word::OneOf(words) => words.contains(&arg),
-        Word::Value(_) => !arg.is_empty() && !arg.starts_with("--"),
+        Word::Value(value) => !arg.is_empty() && takes(value, arg),
     }
 }
 

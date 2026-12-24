@@ -15,7 +15,7 @@ mod tests;
 
 use koke_ipc::reply::UiWindow;
 use koke_ipc::reply::{self, Ui};
-use koke_ipc::{ErrorCode, Request, Response, TextPage, Value};
+use koke_ipc::{ErrorCode, Request, Response, TextPage, Value, WindowSelector};
 
 use crate::client::Conversation;
 
@@ -34,7 +34,8 @@ pub(crate) enum UiPagesEnd {
 /// The pages of one window's text form, joined as they come.
 #[derive(Debug)]
 pub(crate) struct UiPages {
-    window: String,
+    /// The window asked for: by its identifier once the first page told whose it is.
+    window: WindowSelector,
     /// The answer of the first page, its text joined with the pages read since.
     joined: Option<Ui>,
     /// The starts left after this one.
@@ -43,7 +44,7 @@ pub(crate) struct UiPages {
 
 impl UiPages {
     /// The pages of `window`'s text form.
-    pub(crate) fn of(window: String) -> Self {
+    pub(crate) fn of(window: WindowSelector) -> Self {
         Self {
             window,
             joined: None,
@@ -77,9 +78,10 @@ impl UiPages {
                 "its first page does not contain exactly one window",
             ));
         };
-        if window.id != self.window {
+        if matches!(&self.window, WindowSelector::Id(id) if *id != window.id) {
             return Err(UiPagesEnd::Malformed("its first page is of another window"));
         }
+        self.window = WindowSelector::Id(window.id.clone());
         match (window.revision, window.text_next) {
             (Some(revision), Some(from)) => {
                 if next_start(window, 0) != Some(from) {

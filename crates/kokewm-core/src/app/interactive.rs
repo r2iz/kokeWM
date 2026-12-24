@@ -166,6 +166,11 @@ impl InteractiveState {
         self.drag.is_some()
     }
 
+    /// The window of the move or resize going on.
+    pub(super) fn window(&self) -> Option<WindowId> {
+        self.drag.map(|dragging| dragging.window)
+    }
+
     /// The cursor of the move or resize going on.
     pub(super) fn cursor(&self) -> Option<CursorIcon> {
         self.drag.map(|d| match d.drag.interaction() {
@@ -539,6 +544,12 @@ impl State {
             let scale = self.wobble_scale(id);
             self.fx.drag_to(id, rect, scale, self.clock.now());
         }
+    }
+
+    /// The sizes the client of window `id` allows its frame.
+    pub(super) fn frame_limits(&self, id: WindowId) -> Option<SizeLimits> {
+        let window = self.windows.get(id)?.window();
+        Some(size_limits(window.toplevel()?, self.shown_insets(window)))
     }
 
     /// Whether the pointer resizes window `id` now.
