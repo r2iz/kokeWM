@@ -164,6 +164,7 @@ use smithay::render_elements;
 use smithay::utils::{Physical, Point, Rectangle, Scale, Size, Transform};
 use smithay::wayland::dmabuf::get_dmabuf;
 use smithay::wayland::shm;
+use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 
 use super::fake_color_kms::dp2;
 use super::fake_tty::FakeCrtc;
@@ -1372,10 +1373,12 @@ fn primary_takes_format(buffer: &Buffer, swapchain: Format) -> bool {
 /// Whether Smithay's exporter makes a framebuffer of the client buffer `buffer`, which any
 /// plane but the cursor's needs: of a dmabuf with an explicit modifier only
 /// (`exporter/gbm.rs`'s `can_add_framebuffer`, `framebuffer_from_wayland_buffer`); an shm
-/// buffer, or a dmabuf of the implicit modifier (`INVALID`; cp-m5a-3-review E1-3), is
-/// composited without a reason. The fake's other client buffers stand for dmabufs.
+/// buffer, a single-pixel buffer, or a dmabuf of the implicit modifier (`INVALID`;
+/// cp-m5a-3-review E1-3), is composited without a reason. The fake's other client buffers
+/// stand for dmabufs.
 fn makes_framebuffer(buffer: &Buffer) -> bool {
     !is_shm(buffer)
+        && get_single_pixel_buffer(buffer).is_err()
         && get_dmabuf(buffer).map_or(true, |dmabuf| dmabuf.format().modifier != Modifier::Invalid)
 }
 

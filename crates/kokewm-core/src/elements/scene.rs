@@ -23,6 +23,7 @@ use smithay::backend::renderer::element::{
 };
 use smithay::backend::renderer::utils::{
     Buffer, CommitCounter, DamageSet, OpaqueRegions, RendererSurfaceStateUserData,
+    with_renderer_surface_state,
 };
 use smithay::backend::renderer::{
     Color32F, Frame as _, ImportAll, Renderer, RendererSuper, Texture,
@@ -40,6 +41,7 @@ use smithay::wayland::compositor::{
     SurfaceData, TraversalAction, with_states, with_surface_tree_downward,
 };
 use smithay::wayland::dmabuf::get_dmabuf;
+use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 
 use super::backdrop::BackdropElement;
 use super::color::{
@@ -1231,19 +1233,12 @@ impl SceneWindow {
         let [placed] = placed.as_slice() else {
             return true;
         };
-        let single_pixel = smithay::backend::renderer::utils::with_renderer_surface_state(
-            &placed.surface,
-            |state| {
-                state.buffer().is_some_and(|buffer| {
-                    smithay::wayland::single_pixel_buffer::get_single_pixel_buffer(buffer).is_ok()
-                })
-            },
-        )
-        .unwrap_or(false);
         let ycbcr = root
             .surface_draw(&Id::from_wayland_resource(&placed.surface))
             .is_some_and(|(_, color)| color.ycbcr().is_some());
-        single_pixel || ycbcr || self.client_geometry(origin, scale) != Some(placed.geometry)
+        shows_single_pixel(&placed.surface)
+            || ycbcr
+            || self.client_geometry(origin, scale) != Some(placed.geometry)
     }
 
     /// Where the origin of the window's surface tree goes on `out`: its geometry's corner at
@@ -1254,6 +1249,14 @@ impl SceneWindow {
     ) -> Result<SmithayPoint<i32, Physical>, GeomError> {
         tree_origin_at(&self.window, self.loc, out)
     }
+}
+
+/// Whether `surface` shows a single-pixel buffer, which has no texture to sample.
+pub(crate) fn shows_single_pixel(surface: &WlSurface) -> bool {
+    with_renderer_surface_state(surface, |state| {
+        (state.buffer()).is_some_and(|buffer| get_single_pixel_buffer(buffer).is_ok())
+    })
+    .unwrap_or(false)
 }
 
 /// Where the origin of `window`'s surface tree goes on `out` when its geometry's corner rests
@@ -2199,7 +2202,7 @@ fn layer_element<T: Clone + 'static>(
 /// decoration and shadow mapped likewise. Nothing but the popups at alpha 0.
 ///
 /// A surface of a single color (a single-pixel buffer: no texture to put on a plane) is
-/// Smithay's element scaled in whole pixels, or a projected fill while tilted.
+/// Smithay's element scaled in whole pixels, or a projected fill while turned or tilted.
 /// A window on a mesh (wobbling, squeezing) is drawn by [`mesh_window_elements`].
 ///
 /// Each surface's plane draws it in its color (`root`): its decode and the window's
@@ -2324,9 +2327,8 @@ where
             continue;
         }
         let id = effects.id(e.id());
-        if !visual.tilt.is_flat()
-            && let WaylandSurfaceTexture::SolidColor(fill) = e.texture()
-        {
+        let turned = !visual.tilt.is_flat() || visual.rotation != 0.0;
+        if turned && let WaylandSurfaceTexture::SolidColor(fill) = e.texture() {
             let rect = match crop {
                 Some(crop) => crop.place,
                 None => rect_from_smithay(e.geometry(scale))?,
@@ -2419,12 +2421,13 @@ where
 /// a target), its surface tree's origin at `loc` at rest: its popups as they are, in front,
 /// then its surfaces stretched over their parts of the mesh of its frame, at its alpha, and
 /// its decoration mapped onto the box of the mesh's corners (ADR-027's known difference: a
-/// decoration is not bent). A window of several surfaces (or with popups) is one image on the
+/// decoration is not bent). A window of several surfaces (or with popups, or of a single
+/// pixel, which has no texture to bend) is one image on the
 /// mesh, its raw layer, when the scene carries it at the output's scale (no seams between the
 /// surfaces, no subsurface showing through another; its popups, which the layer shows, are
 /// bent with it); without it (the frame before its layer is drawn) each surface is bent on
-/// its own part. Squeezing wins over wobbling. A surface of a single
-/// color is Smithay's element mapped onto the box of the corners instead.
+/// its own part, one of a single color as Smithay's element mapped onto the box of the
+/// corners. Squeezing wins over wobbling.
 ///
 /// A mesh adapts and does not decode: the layer of a window with a color-managed surface
 /// (which the runtime attaches) is adapted by the window's adaptation (`root`); without it,
@@ -2516,8 +2519,7 @@ where
         rect_to_smithay(frame.round_out()?),
     ));
     let boxed = box_map(frame, corners).then(&map);
-    // A surface of a single color is moved and scaled with the window but not turned, as
-    // `effect_window_elements` draws it.
+    // A surface drawn without the mesh is moved and scaled with the window, but not turned.
     let single = || -> Result<EffectMap, GeomError> {
         let straight = effect_map(
             out,
@@ -2541,7 +2543,7 @@ where
             toplevel.wl_surface(),
             loc,
             scale,
-            1.0,
+            alpha,
             Kind::Unspecified,
         );
         let layer = w
@@ -2622,11 +2624,11 @@ where
                         _ if decoded.is_some() => None,
                         (WaylandSurfaceTexture::Texture(texture), Some(part)) => {
                             let client = radii != Radii::SQUARE && clip == Some(place);
-                            // The element was made at an alpha of 1: its own is the surface's
-                            // wp_alpha_modifier_v1 multiplier (F3-4).
+                            // The window's alpha times the surface's wp_alpha_modifier_v1
+                            // multiplier (F3-4): the element was made at the window's.
                             let effect = MeshEffect {
                                 radii: if client { radii } else { Radii::SQUARE },
-                                tint: [alpha * e.alpha(); 4],
+                                tint: [e.alpha(); 4],
                                 ..effect(part, place)
                             };
                             let sampled = Sampled {
