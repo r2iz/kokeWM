@@ -19,6 +19,8 @@
 //! - a closing window's glass blurs under its ghost where fx draws the ghost, at its alpha, as
 //!   the CPU reference of the same frame does, and goes with it (judgment-log 139).
 
+mod client_glass;
+
 use std::time::Duration;
 
 use koke_anim::Curve;

@@ -363,3 +363,12 @@
 #speed_spin_vert = 0.02
 #speed_zoom = 0.07
 #background = "#1A1A1AFF"
+
+## The blur that applications ask for behind their windows and panels (a terminal's or a
+## launcher's setting; ext-background-effect-v1 and KDE's blur protocol). false: they are told
+## that there is none. The blur's radius in logical pixels (0 to 64), and how saturated the
+## background shows through it (0 to 2; 1: as it is).
+#[effects.client_blur]
+#enabled = true
+#radius = 20
+#saturation = 1.3

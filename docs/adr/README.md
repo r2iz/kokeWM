@@ -46,6 +46,7 @@
 | [ADR-035](0035-small-window-protocols-and-tier-7.md) | 単色バッファ、ダイアログ、ウィンドウのタグ、ベルと Tier 7 | 提案。対応アプリでの確認待ち |
 | [ADR-037](0037-global-shortcuts-portal.md) | アプリのグローバルショートカット | 提案。実際のアプリでの確認待ち |
 | [ADR-039](0039-toplevel-drag.md) | ドラッグに付いたウィンドウの移動 | 提案。実機での確認待ち |
+| [ADR-040](0040-client-background-blur.md) | アプリが求める背景のぼかし | 提案。実機での確認待ち |
 | [ADR-041](0041-output-mirroring.md) | 出力のミラーリング | 提案 |
 | [ADR-042](0042-remote-desktop-and-input-capture.md) | リモート操作と入力の持ち出し | 提案。実際のアプリでの確認待ち |
 | [ADR-043](0043-drawing-tablets.md) | ペンタブレットの入力 | 提案。実機とアプリでの確認待ち |

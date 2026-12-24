@@ -9,6 +9,7 @@ mod agent_observe;
 mod agent_transport;
 mod agent_ui;
 mod arrange;
+mod background_effect;
 mod bell;
 mod capture;
 mod census_curve;
@@ -345,6 +346,8 @@ pub struct State {
     input_captures: input_capture::InputCaptures,
     /// What the EI connections of both share (`app::ei_connections`).
     ei_connections: ei_connections::EiConnections,
+    /// The blurs clients ask for behind their surfaces (`app::background_effect`).
+    background_effects: crate::protocols::background_effect::BackgroundEffects,
     /// The sandboxes' listening sockets (`app::security_context`).
     security_contexts: security_context::SecurityContexts,
     /// The machine's sleep the session is got ready for (`app::sleep`).
@@ -474,6 +477,10 @@ impl State {
             remote_desktops: remote_desktop::RemoteDesktops::default(),
             input_captures: input_capture::InputCaptures::default(),
             ei_connections: ei_connections::EiConnections::default(),
+            background_effects: crate::protocols::background_effect::BackgroundEffects::new::<Self>(
+                display,
+                crate::config::ClientBlurConfig::default().enabled,
+            ),
             security_contexts: security_context::SecurityContexts::new(display),
             sleep: sleep::SleepState::default(),
             screenshots: screenshot::Screenshots::default(),

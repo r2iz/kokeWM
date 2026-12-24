@@ -147,6 +147,10 @@ pub(crate) struct SceneSnapshot {
     /// Where its surfaces' colors are found (`app::color`'s plans); `None`: every surface
     /// is untagged. The output's drawing color is who draws it's ([`SceneColor`]).
     pub(crate) surface_colors: Option<Rc<dyn SurfaceColors>>,
+    /// The blur clients asked for behind their surfaces, as the frame's preparation made and
+    /// admitted it (ADR-040), but the lowest of each decorated window: that one is among its
+    /// decoration's pieces.
+    pub(crate) client_glasses: super::client_glass::SceneClientGlasses,
 }
 
 /// The surfaces whose elements a frame offers to the planes (m5a-tables 1.3, ADR-028
@@ -299,7 +303,8 @@ impl SceneSnapshot {
                 let Some(shown) = placed.geometry.intersection(output) else {
                     continue;
                 };
-                if Some(&placed.surface) == primary || !video(&placed.surface) || placed.faded {
+                if Some(&placed.surface) == primary || !video(&placed.surface) || placed.alpha < 1.0
+                {
                     continue;
                 }
                 let facts = SourceFacts {
@@ -453,22 +458,24 @@ impl SceneSnapshot {
 /// `opaque_regions`): its physical geometry and opaque regions, and its buffer as far as
 /// scanout cares.
 #[derive(Clone, Debug)]
-struct PlacedSurface {
-    surface: WlSurface,
-    geometry: Rectangle<i32, Physical>,
+pub(super) struct PlacedSurface {
+    pub(super) surface: WlSurface,
+    /// Where its (0, 0) goes, before its element rounds it.
+    pub(super) at: SmithayPoint<f64, Physical>,
+    pub(super) geometry: Rectangle<i32, Physical>,
     /// On the output, as the frame reads them ([`SurfaceElement`]'s).
-    opaque: Vec<Rectangle<i32, Physical>>,
+    pub(super) opaque: Vec<Rectangle<i32, Physical>>,
     buffer: SourceBuffer,
-    /// Drawn at an alpha-modifier under 1 (wp_alpha_modifier_v1): it covers nothing, and a
-    /// plane would show it at full alpha.
-    faded: bool,
+    /// Its alpha-modifier (wp_alpha_modifier_v1): under 1 it covers nothing, and a plane would
+    /// show it at full alpha.
+    pub(super) alpha: f32,
 }
 
 impl PlacedSurface {
     /// The surfaces of the tree of `root` with a buffer, front to back, the tree's origin at
     /// `origin` at `scale`, as Smithay places their elements; their dmabufs with what
     /// `color` says of them.
-    fn of_tree(
+    pub(super) fn of_tree(
         root: &WlSurface,
         origin: SmithayPoint<i32, Physical>,
         scale: Scale<f64>,
@@ -531,10 +538,11 @@ impl PlacedSurface {
                 };
                 placed.push(Self {
                     surface: surface.clone(),
+                    at: location,
                     geometry,
                     opaque,
                     buffer: source_buffer(states, buffer, color),
-                    faded: alpha < 1.0,
+                    alpha,
                 });
             },
             |_, _, _| true,
@@ -3823,7 +3831,7 @@ impl SurfaceCrop {
 #[derive(Debug)]
 pub(crate) struct EffectElement<R: Renderer> {
     id: Id,
-    surface: SurfaceElement<R>,
+    pub(super) surface: SurfaceElement<R>,
     map: EffectMap,
     color: Option<TextureColor>,
     crop: Option<SurfaceCrop>,

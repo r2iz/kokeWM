@@ -465,19 +465,19 @@ where
             }
             SceneLayer::Windows => {
                 let windows = surface_elements(r, scene, out, &color);
-                elements.extend(windows.elements);
+                elements.extend(scene.client_glasses.behind(scene, windows.elements));
                 unplaced.extend(windows.unplaced);
                 continue;
             }
             SceneLayer::Fullscreen => {
                 let windows = fullscreen_elements(r, scene, out, &color);
-                elements.extend(windows.elements);
+                elements.extend(scene.client_glasses.behind(scene, windows.elements));
                 unplaced.extend(windows.unplaced);
                 continue;
             }
             SceneLayer::Overlay | SceneLayer::Top | SceneLayer::Bottom | SceneLayer::Background => {
                 let panels = layer_elements(r, scene, layer, out, &color);
-                elements.extend(panels.elements);
+                elements.extend(scene.client_glasses.behind(scene, panels.elements));
                 unplaced.extend(panels.unplaced);
                 continue;
             }
@@ -503,7 +503,7 @@ where
             SceneLayer::ImePopup => {
                 for tree in &scene.ime_popups {
                     let popup = surface_tree_elements(r, tree, out, &color);
-                    elements.extend(popup.elements);
+                    elements.extend(scene.client_glasses.behind(scene, popup.elements));
                     unplaced.extend(popup.unplaced);
                 }
                 continue;
@@ -1228,6 +1228,7 @@ mod tests {
         let picture = pixels(8, 8);
         let scene = SceneSnapshot {
             mirrored: None,
+            client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
             scanout_shapes: Vec::new(),
@@ -1509,6 +1510,7 @@ mod tests {
         let cursor = pixels(4, 4);
         let scene = SceneSnapshot {
             mirrored: None,
+            client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
             scanout_shapes: Vec::new(),
@@ -1900,6 +1902,7 @@ mod tests {
         let picture = pixels(4, 4);
         let scene = SceneSnapshot {
             mirrored: None,
+            client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
             scanout_shapes: Vec::new(),
@@ -1972,6 +1975,7 @@ mod tests {
         };
         let scene = SceneSnapshot {
             mirrored: None,
+            client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
             scanout_shapes: Vec::new(),

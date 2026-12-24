@@ -417,7 +417,7 @@ impl World {
             .zip(made.iter_mut())
             .rev()
             .map(|(w, pieces)| FrameWindow {
-                window: w.place.window,
+                holder: w.place.window.into(),
                 drawn: true,
                 pieces,
             })

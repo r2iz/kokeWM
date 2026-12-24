@@ -1,0 +1,9 @@
+# wayland-protocols-plasma 0.3.12: the license files it keeps below its root
+# (scripts/license-bundle.sh; data/licenses/README.md). Four fields between tabs: take or
+# skip, the path in the crate, its license (- when skipped), why.
+take	plasma-wayland-protocols/LICENSES/LGPL-2.1-or-later.txt	LGPL-2.1-or-later	The license of KDE's blur protocol (plasma-wayland-protocols/src/protocols/blur.xml, LGPL-2.1-or-later), from which the crate generates protocol code kokewm links; its holders are in PROTOCOL-COPYRIGHT.txt.
+skip	plasma-wayland-protocols/COPYING.LIB	-	The same license (the GNU LGPL version 2.1) as LICENSES/LGPL-2.1-or-later.txt, which is taken.
+skip	plasma-wayland-protocols/LICENSES/MIT-CMU.txt	-	Of protocols kokewm does not use: only the crate's blur module is.
+skip	plasma-wayland-protocols/LICENSES/MIT.txt	-	Of protocols kokewm does not use: only the crate's blur module is.
+skip	plasma-wayland-protocols/LICENSES/BSD-3-Clause.txt	-	Of the CMake files and of a protocol kokewm does not use (surface-extension.xml): only the crate's blur module is.
+skip	plasma-wayland-protocols/LICENSES/CC0-1.0.txt	-	Of the CI configuration, which is not built.

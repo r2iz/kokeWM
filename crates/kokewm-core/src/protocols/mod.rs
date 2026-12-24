@@ -6,6 +6,7 @@
 //! `no_memory` ends a client with wl_display's `no_memory` error for any of them and for the
 //! app (judgment-log 135).
 
+pub(crate) mod background_effect;
 pub(crate) mod color_management;
 pub(crate) mod color_representation;
 pub(crate) mod drm_lease;

@@ -3807,6 +3807,7 @@ fn the_repositorys_bundle_is_complete() {
         "wayland-protocols",
         "wayland-protocols-wlr",
         "wayland-protocols-misc",
+        "wayland-protocols-plasma",
     ] {
         assert!(
             noticed

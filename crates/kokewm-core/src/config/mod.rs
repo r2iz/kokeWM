@@ -45,6 +45,7 @@ pub(crate) use animations::{AnimationEffect, AnimationsConfig, Easing, Timing, W
 pub(crate) use bell::BellConfig;
 pub(crate) use bindings::{BindingsConfig, ConfigBindings, ModContext, SwitcherKeys};
 pub(crate) use diagnostics::diagnose_outputs;
+pub(crate) use effects::ClientBlurConfig;
 pub(crate) use effects::{EffectsConfig, Rgba8, SnapPreviewConfig};
 pub(crate) use global_shortcuts::{GlobalShortcutsConfig, ShortcutSetting};
 pub(crate) use load::{CONFIG_FILE, LoadError, load};

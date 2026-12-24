@@ -87,6 +87,7 @@ fn all_numeric_options_reject_nonfinite_values() {
         ("input.touchpad", "accel_speed"),
         ("outputs", "hdr_max_refresh_hz"),
         ("effects.zoom", "speed"),
+        ("effects.client_blur", "radius"),
         ("vrr", "limiter_headroom_hz"),
     ] {
         for number in ["nan", "inf", "-inf"] {

@@ -483,6 +483,85 @@ fn a_rounded_client_and_translucent_popup_are_adapted_as_one_composite() {
     assert_ne!(layer.id(), &id);
 }
 
+/// ADR-040: a window's layer shows its popup and its subsurface with its lowest surface, so
+/// that nothing lies between them to blur: of the glasses their surfaces ask for the lowest's
+/// alone is drawn, right behind the layer; as the window rests, and as fx fades it.
+#[test]
+fn only_the_lowest_surfaces_glass_lies_behind_a_layer() {
+    use crate::app::ui::paint::testing::attach_recorded_in;
+    use crate::elements::ui::UiElement;
+    use crate::elements::ui::aero::AeroElement;
+    use crate::testkit::client::{PopupParent, PopupSpec};
+
+    let white = |width, height| ShmContents::White { width, height };
+    for faded in [false, true] {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let (mut client, manager, top, color) = colored_toplevel(&mut fixture);
+        client.attach_shm(top, white(64, 48)).expect("translucent");
+        tag(&mut fixture, &mut client, manager, color, top, &pq());
+        let child = client.create_subsurface(top, (10, 10)).expect("one");
+        client
+            .attach_subsurface_shm(child, white(20, 20))
+            .expect("contents");
+        client
+            .set_blur_region(child, Some(&[(0, 0, 20, 20)]))
+            .expect("asked");
+        client.commit_subsurface(child).expect("a commit");
+        // While fx draws the window, a popup keeps it from its layer.
+        if !faded {
+            let spec = PopupSpec::at((30, 30), (12, 12));
+            let popup = client
+                .create_popup(PopupParent::Toplevel(top), spec)
+                .expect("a popup");
+            client.commit_popup(popup).expect("its initial commit");
+            fixture.roundtrip(&mut client).expect("a roundtrip");
+            client
+                .set_blur_region(popup, Some(&[(0, 0, 12, 12)]))
+                .expect("asked");
+            client
+                .ack_popup_and_attach(popup, white(12, 12))
+                .expect("mapped");
+        }
+        client
+            .set_blur_region(top, Some(&[(0, 0, 64, 48)]))
+            .expect("asked");
+        client.commit(top).expect("a commit");
+        fixture.roundtrip(&mut client).expect("a roundtrip");
+
+        let mut renderer = RecordingRenderer::new();
+        let mut scene = scene(&mut fixture);
+        let window = &mut scene.windows[0];
+        window.layer = Some(layer_texture(&mut renderer, 64, 48));
+        if faded {
+            let size = Size::new(64.0, 48.0).expect("a size");
+            let rest = Rect::new(window.loc, size).expect("a rect");
+            window.visual = Some(VisualState {
+                alpha: 0.5,
+                ..VisualState::identity(rest)
+            });
+        }
+        let output = fixture.output_id();
+        let size = frame(&fixture).physical_size();
+        let state = fixture.state_mut();
+        let mut glasses =
+            state.glass_frame(output, (size.w(), size.h()).into(), Default::default());
+        attach_recorded_in(state, output, &mut scene, Some(&mut glasses));
+        let elements = elements_at(&fixture, &mut renderer, &scene, AdaptTarget::sdr());
+        let [
+            OutputElement::Layer(_) | OutputElement::Picture(_),
+            OutputElement::Ui(UiElement::Aero(behind)),
+        ] = elements.as_slice()
+        else {
+            panic!("{faded}: the layer and one glass: {elements:?}");
+        };
+        let AeroElement::Glass(glass) = &**behind else {
+            panic!("{faded}: {behind:?}");
+        };
+        let shown: Vec<_> = glass.shown().map(|r| (r.size.w, r.size.h)).collect();
+        assert_eq!(shown, [(64, 48)], "{faded}");
+    }
+}
+
 /// m5b-plan 4.2 step 4 (L2): a window fx draws (here half faded) is its surfaces on planes,
 /// each in its color: the plane of a PQ surface decodes it and adapts it.
 #[test]
