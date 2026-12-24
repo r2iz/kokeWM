@@ -594,7 +594,9 @@ const STAGE5_ENUMS: [&str; 1] = ["HoverCause"];
 fn the_frozen_stages_are_in_the_schema_unchanged() {
     let dir = temporary();
     let now = compiled(Path::new(PROTO_ROOT), dir.path());
-    for stage in ["tier1", "tier2", "tier3", "tier4", "tier5", "tier6"] {
+    for stage in [
+        "tier1", "tier2", "tier3", "tier4", "tier5", "tier6", "tier7",
+    ] {
         let frozen = frozen(stage);
         assert!(!frozen.messages.is_empty(), "{stage} has messages");
         assert_eq!(now.breaks(&frozen), Vec::<String>::new(), "{stage}");
@@ -1021,6 +1023,40 @@ fn stage_six_adds_only_its_commands_and_tiled_edges_to_stage_five() {
         );
     }
     assert_eq!(frozen("tier6"), expected);
+}
+
+/// Stage 7 adds to stage 6's record what a client says of its toplevel (three fields of
+/// `WindowInfo` and the same of `ManageHints`), one event (`bell`) and its message (`Bell`),
+/// and nothing else.
+#[test]
+fn stage_seven_adds_only_what_clients_say_of_toplevels_and_the_bell_to_stage_six() {
+    let mut expected = frozen("tier6");
+    let mut add = |message: &str, number, shape: FieldShape| {
+        let fields = expected
+            .messages
+            .get_mut(&format!("kokewm.policy.v1.{message}"))
+            .unwrap();
+        let name = shape.name.clone();
+        assert!(fields.insert(number, shape).is_none(), "{message}.{name}");
+    };
+    let text = |name| FieldShape {
+        kind: Some(Type::String),
+        ..field(name, None, None)
+    };
+    for (message, first) in [("WindowInfo", 13), ("ManageHints", 8)] {
+        add(message, first, field("modal", None, None));
+        add(message, first + 1, text("toplevel_tag"));
+        add(message, first + 2, text("toplevel_description"));
+    }
+    add("Event", 17, field("bell", Some("Bell"), Some("kind")));
+    let bell = "kokewm.policy.v1.Bell".to_owned();
+    expected.reserved.insert(bell.clone(), Vec::new());
+    expected.reserved_names.insert(bell.clone(), Vec::new());
+    expected.messages.insert(
+        bell,
+        [(1, field("window", Some("PolicyWindowId"), None))].into(),
+    );
+    assert_eq!(frozen("tier7"), expected);
     let dir = temporary();
     assert_eq!(compiled(Path::new(PROTO_ROOT), dir.path()), expected);
 }
@@ -1454,7 +1490,8 @@ fn every_host_and_kokewm_talk_at_the_highest_stage_they_share() {
     let m6 = Versions::new(2, 3).expect("stages 2 and 3");
     let m7 = Versions::new(2, 4).expect("stages 2 to 4");
     let m8 = Versions::new(2, 5).unwrap();
-    assert_eq!(PROTOCOL_VERSIONS, Versions::new(2, 6).unwrap());
+    let six = Versions::new(2, 6).unwrap();
+    assert_eq!(PROTOCOL_VERSIONS, Versions::new(2, 7).unwrap());
     let hosts = [
         ("M2 and M3-0", hello(1, 0)),
         ("M3", hello(1, 1)),
@@ -1466,22 +1503,34 @@ fn every_host_and_kokewm_talk_at_the_highest_stage_they_share() {
         ("stage 4 alone", hello(4, 4)),
         ("M8 as shipped", hello(5, 2)),
         ("stage 5 alone", hello(5, 5)),
-        ("current", hello(6, 2)),
+        ("stage 6 as shipped", hello(6, 2)),
         ("stage 6 alone", hello(6, 6)),
+        ("current", hello(7, 2)),
+        ("stage 7 alone", hello(7, 7)),
     ];
     let expected = [
-        [Some(1), Some(1), None, None, None, None],
-        [Some(1), Some(1), None, None, None, None],
-        [Some(1), Some(2), Some(2), Some(2), Some(2), Some(2)],
-        [None, Some(2), Some(3), Some(3), Some(3), Some(3)],
-        [None, None, Some(3), Some(3), Some(3), Some(3)],
-        [None, None, Some(3), Some(4), Some(4), Some(4)],
-        [None, Some(2), Some(3), Some(4), Some(4), Some(4)],
-        [None, None, None, Some(4), Some(4), Some(4)],
-        [None, Some(2), Some(3), Some(4), Some(5), Some(5)],
-        [None, None, None, None, Some(5), Some(5)],
-        [None, Some(2), Some(3), Some(4), Some(5), Some(6)],
-        [None, None, None, None, None, Some(6)],
+        [Some(1), Some(1), None, None, None, None, None],
+        [Some(1), Some(1), None, None, None, None, None],
+        [
+            Some(1),
+            Some(2),
+            Some(2),
+            Some(2),
+            Some(2),
+            Some(2),
+            Some(2),
+        ],
+        [None, Some(2), Some(3), Some(3), Some(3), Some(3), Some(3)],
+        [None, None, Some(3), Some(3), Some(3), Some(3), Some(3)],
+        [None, None, Some(3), Some(4), Some(4), Some(4), Some(4)],
+        [None, Some(2), Some(3), Some(4), Some(4), Some(4), Some(4)],
+        [None, None, None, Some(4), Some(4), Some(4), Some(4)],
+        [None, Some(2), Some(3), Some(4), Some(5), Some(5), Some(5)],
+        [None, None, None, None, Some(5), Some(5), Some(5)],
+        [None, Some(2), Some(3), Some(4), Some(5), Some(6), Some(6)],
+        [None, None, None, None, None, Some(6), Some(6)],
+        [None, Some(2), Some(3), Some(4), Some(5), Some(6), Some(7)],
+        [None, None, None, None, None, None, Some(7)],
     ];
     assert_eq!(hosts.len(), expected.len(), "a row for each host");
     for ((name, hello), want) in hosts.iter().zip(expected) {
@@ -1491,6 +1540,7 @@ fn every_host_and_kokewm_talk_at_the_highest_stage_they_share() {
             chosen(m6, hello),
             chosen(m7, hello),
             chosen(m8, hello),
+            chosen(six, hello),
             chosen(PROTOCOL_VERSIONS, hello),
         ]
         .map(|r| match r {
@@ -1501,7 +1551,7 @@ fn every_host_and_kokewm_talk_at_the_highest_stage_they_share() {
         assert_eq!(
             got, want,
             "the host of {name}: with M3's kokeWM, with M4's to M5b's, with M6's, with M7's, \
-             with M8's and with the current version"
+             with M8's, with stage 6's and with the current version"
         );
     }
 }

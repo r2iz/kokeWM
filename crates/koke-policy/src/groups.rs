@@ -217,6 +217,9 @@ mod tests {
             home: None,
             tag: String::new(),
             group: group.map(GroupId),
+            modal: false,
+            toplevel_tag: String::new(),
+            toplevel_description: String::new(),
         }
     }
 

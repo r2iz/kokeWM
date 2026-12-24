@@ -45,6 +45,15 @@ public sealed class NewWindow
     /// <summary>Its parent window, when it is a dialog of a window in the world.</summary>
     public WindowInfo? Parent { get; }
 
+    /// <summary>Whether its client says it is a modal dialog of its parent (stage 7; <see cref="WindowInfo.Modal"/>).</summary>
+    public bool Modal => Hints.Modal;
+
+    /// <summary>What its client calls this toplevel among its own (stage 7; <see cref="WindowInfo.ToplevelTag"/>); empty: it said nothing.</summary>
+    public string ToplevelTag => Hints.ToplevelTag;
+
+    /// <summary>The same for a person to read (stage 7; <see cref="WindowInfo.ToplevelDescription"/>); empty: it said nothing.</summary>
+    public string ToplevelDescription => Hints.ToplevelDescription;
+
     /// <summary>The size it will have, when it is known: the window rules', else its client's.</summary>
     public Size? Size { get; }
 

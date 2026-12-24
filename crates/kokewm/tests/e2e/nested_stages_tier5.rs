@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The contract's stages 4 and 5 in a session (m8-stage5-freeze 6.2's (i)–(iv); m8-plan
 //! chapter 7's stage 5 matrix; the L2 rows are `kokewm_core::app::policy::tests::tier5*`): the
-//! kokewm under test (stages 2 to 6) with M7's host, M7's kokewm (`scripts/tier4-subject.sh`'s
+//! kokewm under test (stages 2 to 7) with M7's host, M7's kokewm (`scripts/tier4-subject.sh`'s
 //! build of the user's installed m7, stages 2 to 4) with the shipped host of the fifth stage,
 //! hosts of stages 5, 4 and 5 in one session, and M6's host on a copy of the fifth stage's
 //! default package. Which builds meet is said in `nested_stages`' module doc. An older build's

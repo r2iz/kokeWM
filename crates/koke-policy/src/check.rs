@@ -78,6 +78,12 @@ pub const MAX_TITLE: usize = 512;
 /// The longest app id kokeWM tells a policy, in bytes (of UTF-8).
 pub const MAX_APP_ID: usize = 255;
 
+/// The longest tag of a client's toplevel kokeWM tells a policy, in bytes (of UTF-8).
+pub const MAX_TOPLEVEL_TAG: usize = 128;
+
+/// The longest description of a client's toplevel kokeWM tells a policy, in bytes (of UTF-8).
+pub const MAX_TOPLEVEL_DESCRIPTION: usize = 256;
+
 /// `text`, cut at a character's boundary to at most `max` bytes.
 pub fn clipped(text: &str, max: usize) -> &str {
     if text.len() <= max {
@@ -618,6 +624,9 @@ mod tests {
             home: None,
             tag: String::new(),
             group: None,
+            modal: false,
+            toplevel_tag: String::new(),
+            toplevel_description: String::new(),
         }
     }
 

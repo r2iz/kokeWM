@@ -582,6 +582,9 @@ impl From<WindowInfo> for pb::WindowInfo {
             home,
             tag,
             group,
+            modal,
+            toplevel_tag,
+            toplevel_description,
         }: WindowInfo,
     ) -> Self {
         Self {
@@ -597,6 +600,9 @@ impl From<WindowInfo> for pb::WindowInfo {
             home: home.map(Into::into),
             tag,
             group: group.map(Into::into),
+            modal,
+            toplevel_tag,
+            toplevel_description,
         }
     }
 }
@@ -618,6 +624,9 @@ impl TryFrom<pb::WindowInfo> for WindowInfo {
             home,
             tag,
             group,
+            modal,
+            toplevel_tag,
+            toplevel_description,
         }: pb::WindowInfo,
     ) -> Result<Self, WireError> {
         Ok(Self {
@@ -633,6 +642,9 @@ impl TryFrom<pb::WindowInfo> for WindowInfo {
             home: home.map(Home::try_from).transpose()?,
             tag,
             group: group.map(Into::into),
+            modal,
+            toplevel_tag,
+            toplevel_description,
         })
     }
 }
@@ -777,6 +789,9 @@ impl From<Event> for pb::Event {
                 cause: pb::HoverCause::from(cause) as i32,
                 pointer: Some(pointer.into()),
             }),
+            Event::Bell(window) => event::Kind::Bell(pb::Bell {
+                window: window.map(Into::into),
+            }),
         };
         Self { kind: Some(kind) }
     }
@@ -874,6 +889,7 @@ impl TryFrom<pb::Event> for Event {
                 cause: hover_cause(cause, "PointerHover.cause")?,
                 pointer: required(pointer, "PointerHover.pointer")?.into(),
             },
+            event::Kind::Bell(pb::Bell { window }) => Self::Bell(window.map(Into::into)),
         })
     }
 }
@@ -890,6 +906,9 @@ impl From<ManageHints> for pb::ManageHints {
             min_size,
             max_size,
             requested,
+            modal,
+            toplevel_tag,
+            toplevel_description,
         }: ManageHints,
     ) -> Self {
         Self {
@@ -900,6 +919,9 @@ impl From<ManageHints> for pb::ManageHints {
             min_size: min_size.map(Into::into),
             max_size: max_size.map(Into::into),
             requested: pb::WindowState::from(requested) as i32,
+            modal,
+            toplevel_tag,
+            toplevel_description,
         }
     }
 }
@@ -916,6 +938,9 @@ impl TryFrom<pb::ManageHints> for ManageHints {
             min_size,
             max_size,
             requested,
+            modal,
+            toplevel_tag,
+            toplevel_description,
         }: pb::ManageHints,
     ) -> Result<Self, WireError> {
         Ok(Self {
@@ -926,6 +951,9 @@ impl TryFrom<pb::ManageHints> for ManageHints {
             min_size: min_size.map(Into::into),
             max_size: max_size.map(Into::into),
             requested: window_state(requested, "ManageHints.requested")?,
+            modal,
+            toplevel_tag,
+            toplevel_description,
         })
     }
 }

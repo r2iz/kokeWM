@@ -506,6 +506,9 @@ mod tests {
             home: None,
             tag: String::new(),
             group: None,
+            modal: false,
+            toplevel_tag: String::new(),
+            toplevel_description: String::new(),
         }
     }
 
@@ -548,6 +551,9 @@ mod tests {
             min_size: None,
             max_size: None,
             requested: WindowState::Normal,
+            modal: false,
+            toplevel_tag: String::new(),
+            toplevel_description: String::new(),
         }
     }
 

@@ -119,6 +119,9 @@ fn a_batch_s_world_keeps_or_drops_the_home_on_every_case_of_the_shared_table() {
             }),
             tag: String::new(),
             group: None,
+            modal: false,
+            toplevel_tag: String::new(),
+            toplevel_description: String::new(),
         };
         for place in &case.places {
             super::placed(&mut window, *place, &outputs);
