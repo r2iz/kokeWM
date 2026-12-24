@@ -35,6 +35,7 @@ mod dirs;
 pub(crate) mod dmabuf;
 mod dnd;
 mod drawn_roots;
+mod drm_lease;
 pub(crate) mod effects;
 mod immediate;
 /// The default package for fx's own look tests on the declared path (J-6280).
@@ -309,6 +310,8 @@ pub struct State {
     /// What the outputs' power is to become, and the clients' power controls
     /// (`app::power`).
     power: power::PowerState,
+    /// The lease device's global and its clients' leases (`app::drm_lease`).
+    drm_leases: crate::protocols::drm_lease::DrmLeases,
     /// The toplevel list other programs read (`app::toplevel_list`).
     toplevel_list: toplevel_list::ToplevelList,
     /// The taskbars of wlr-foreign-toplevel (`app::shell::toplevels::taskbars`).
@@ -436,6 +439,7 @@ impl State {
             transitions: transitions::Transitions::default(),
             layers: layers::Layers::default(),
             power: power::PowerState::new(display),
+            drm_leases: crate::protocols::drm_lease::DrmLeases::default(),
             toplevel_list,
             taskbars: shell::toplevels::taskbars::Taskbars::new(display),
             workspaces,

@@ -718,3 +718,38 @@ fn hdr_mode_is_the_mode_while_hdr_and_mode_otherwise() {
         mode(3840, 2160, 143_998)
     );
 }
+
+/// ADR-044: only a profile that names the monitor itself and says `enabled = true` makes a VR
+/// headset the desktop's; the one that applies decides.
+#[test]
+fn a_monitor_is_claimed_by_a_profile_that_names_it_and_turns_it_on() {
+    let enabled = |enabled| OutputSettings {
+        enabled,
+        ..OutputSettings::default()
+    };
+    let profile = |make: Option<&str>, connector: Option<&str>, on| Profile {
+        matcher: HeadMatch {
+            make: make.map(str::to_owned),
+            connector: connector.map(str::to_owned),
+            ..HeadMatch::default()
+        },
+        settings: enabled(on),
+    };
+    let headset = HeadIdentity {
+        make: "VRC".into(),
+        model: "Headset".into(),
+        serial: String::new(),
+        connector: "DP-3".into(),
+    };
+    let claims = |outputs: Vec<Profile>| Profiles { outputs }.claims(&headset);
+    assert!(!claims(vec![]));
+    assert!(claims(vec![profile(Some("VRC"), None, Some(true))]));
+    assert!(!claims(vec![profile(Some("VRC"), None, None)]), "not said");
+    assert!(!claims(vec![profile(Some("VRC"), None, Some(false))]));
+    assert!(!claims(vec![profile(None, Some("DP-3"), Some(true))]));
+    assert!(!claims(vec![profile(Some("IOC"), None, Some(true))]));
+    assert!(!claims(vec![
+        profile(Some("VRC"), None, Some(true)),
+        profile(Some("VRC"), Some("DP-3"), Some(false)),
+    ]));
+}

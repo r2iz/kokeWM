@@ -115,6 +115,11 @@ impl<K> TtyHotplug<K> {
         }
     }
 
+    /// The connector `--connector` names, if it was given.
+    pub(super) fn chosen(&self) -> Option<&str> {
+        self.wants.connector.as_deref()
+    }
+
     /// The connected heads as the app took them, in the device's order.
     fn connected(&self) -> Vec<HeadFacts> {
         let applied: Vec<(HeadId, &HeadFacts)> = self.debouncer.applied().collect();
@@ -155,15 +160,22 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// Reads the connectors and reports the connected ones to the debouncer (a WARN when
     /// they cannot be read).
     pub(super) fn scan_heads(&mut self) {
-        let now = self.runtime.now();
+        self.leases.device_changed();
         match (self.hotplug.scan)(&mut self.kms) {
-            Ok(facts) => {
-                self.hotplug.order = facts.iter().map(|f| HeadId(f.connector.id)).collect();
-                self.hotplug.debouncer.report(as_reported(&facts), now);
+            Ok(read) => {
+                let facts = self.left_to_desktop(read);
+                self.report_heads(&facts);
             }
             Err(e) => tracing::warn!(%e, "the connectors cannot be read"),
         }
         self.arm_hotplug();
+    }
+
+    /// Reports the connectors that are the desktop's, as they are now, to the debouncer.
+    pub(super) fn report_heads(&mut self, facts: &[HeadFacts]) {
+        let now = self.runtime.now();
+        self.hotplug.order = facts.iter().map(|f| HeadId(f.connector.id)).collect();
+        self.hotplug.debouncer.report(as_reported(facts), now);
     }
 
     /// The hotplug's timer fired: the globals of the heads let go whose time came are
@@ -174,6 +186,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.hotplug_timer.fired();
         let now = self.runtime.now();
         self.heads.remove_due_globals(now);
+        self.leases.remove_due_globals(self.runtime.state(), now);
         if self.settles_hotplug() {
             let changes = self.hotplug.debouncer.settle(now);
             self.heads_changed(&changes);
@@ -187,10 +200,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         !self.stop.is_stopping() && self.session.is_active()
     }
 
-    /// Arms the hotplug's timer at the debouncer's deadline (none while stopping or paused)
-    /// or the next destruction of a global, whichever comes first. The debouncer first learns
-    /// which heads are powered off (DPMS, `power`: off or turning off; a head not driven
-    /// counts as on).
+    /// Arms the hotplug's timer at the debouncer's deadline (none while stopping or paused),
+    /// the next destruction of a global or the leases' deadline, whichever comes first. The
+    /// debouncer first learns which heads are powered off (DPMS, `power`: off or turning off;
+    /// a head not driven counts as on).
     pub(super) fn arm_hotplug(&mut self) {
         let now = self.runtime.now();
         let powers: Vec<(HeadId, bool)> = self
@@ -209,10 +222,14 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             .settles_hotplug()
             .then(|| self.hotplug.debouncer.deadline())
             .flatten();
-        let deadline = [settles, self.heads.next_global_removal()]
-            .into_iter()
-            .flatten()
-            .min();
+        let deadline = [
+            settles,
+            self.heads.next_global_removal(),
+            self.leases.deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min();
         self.arm(|app| &mut app.hotplug_timer, deadline);
     }
 

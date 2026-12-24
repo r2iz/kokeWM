@@ -47,6 +47,7 @@ use crate::app::stop::Stop;
 use crate::app::supervisor::ServiceId;
 use crate::backend::tty::color::ConnectorColors;
 use crate::backend::tty::kms::KmsSession;
+use crate::backend::tty::lease::LeaseKms as _;
 use crate::backend::tty::seat::VtSwitch;
 use crate::output::InvalidateReason;
 use crate::output::configure::{
@@ -405,9 +406,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// Reads `outputs.toml` again (a reload of the configuration) and configures the heads
     /// for what it asks now, under the runtime changes. A file that cannot be read, or that
     /// asks for what the heads cannot be driven as, leaves the outputs as they are (a WARN);
-    /// while the session is paused, the activation configures the heads.
+    /// while the session is paused, the activation configures the heads. One no CRTC was left
+    /// for while a lease has one is read again as a lease ends (`serve_leases`).
     pub(super) fn reload_outputs(&mut self) {
         self.auto_hdr.reset_timers();
+        self.reload_waits_for_lease = false;
         let wishes = match self.wishes.reloaded() {
             Ok(Some(wishes)) => wishes,
             Ok(None) => return,
@@ -423,10 +426,20 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
         match self.want(wishes) {
             Ok(_refused) => tracing::info!("outputs.toml reloaded"),
-            Err(e) => tracing::warn!(
-                %e,
-                "the outputs cannot be driven as outputs.toml asks; they stay as they are"
-            ),
+            Err(e) => {
+                self.reload_waits_for_lease = !self.kms.leased_crtcs().is_empty()
+                    && matches!(
+                        e,
+                        ConfigureOutputsError::Modes(ControlError::Configure(
+                            ConfigureError::NoCrtc(_)
+                        ))
+                    );
+                tracing::warn!(
+                    %e,
+                    again_after_the_lease = self.reload_waits_for_lease,
+                    "the outputs cannot be driven as outputs.toml asks; they stay as they are"
+                );
+            }
         }
     }
 

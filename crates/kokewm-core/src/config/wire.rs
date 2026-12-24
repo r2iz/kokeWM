@@ -95,6 +95,8 @@ pub(super) struct Settings {
     ui: UiConfig,
     #[serde(deserialize_with = "table")]
     agent: AgentConfig,
+    #[serde(deserialize_with = "table")]
+    lease: LeaseConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -320,6 +322,7 @@ impl Settings {
             capture: self.capture,
             ui: self.ui,
             agent: self.agent,
+            lease: self.lease,
         }
     }
 }

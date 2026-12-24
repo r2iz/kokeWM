@@ -42,6 +42,7 @@ use crate::backend::tty::edid::vrr::{VrrRange, VrrRangeError};
 use crate::backend::tty::edid::{self, HdrSink};
 use crate::backend::tty::error::TtyError;
 use crate::backend::tty::kms::{KmsBlob, KmsDevice};
+use crate::backend::tty::lease::LeaseKms;
 use crate::backend::tty::output_choice::{ConnectorFacts, ModeFacts};
 use crate::output::configure::{
     ConfigureError, FirstFailure, Head, HeadId, HeadIdentity, KmsStep, Mode, OutputConfigurator,
@@ -80,6 +81,9 @@ pub(crate) trait HeadKms {
     /// [`ScanoutError::Kms`] if KMS refuses it; [`ScanoutError::Inactive`] or
     /// [`ScanoutError::NotMaster`] while the session is away.
     fn create_chain(&mut self, connector: u32, drive: &Drive) -> Result<Self::Chain, ScanoutError>;
+
+    /// The CRTCs leased to a client (`LeaseKms`), which no head may take.
+    fn leased_crtcs(&self) -> BTreeSet<u32>;
 }
 
 /// The KMS device of the TTY mode as the configurator drives it: a head's chain is a
@@ -102,6 +106,10 @@ impl HeadKms for DeviceHeads<'_> {
         let formats = self.chain_formats(drive.modifiers);
         let (gbm, cursor_size) = (self.kms.gbm().clone(), self.kms.cursor_size());
         KmsScanout::for_surface(surface, &gbm, formats, cursor_size, self.render_node)
+    }
+
+    fn leased_crtcs(&self) -> BTreeSet<u32> {
+        LeaseKms::leased_crtcs(self.kms)
     }
 }
 
@@ -548,11 +556,11 @@ impl<K: HeadKms, H: ChainHolder<K>> OutputConfigurator for TtyConfigurator<'_, K
     }
 
     fn test(&self, kms: &[KmsStep]) -> Result<(), ConfigureError> {
-        self.heads.change(kms).map(drop)
+        self.heads.change(kms, &self.kms.leased_crtcs()).map(drop)
     }
 
     fn apply(&mut self, kms: &[KmsStep]) -> Result<(), ConfigureError> {
-        let change = self.heads.change(kms)?;
+        let change = self.heads.change(kms, &self.kms.leased_crtcs())?;
         let before = self.heads.driven.clone();
         for &head in &change.off {
             self.turn_off(head);
@@ -712,9 +720,9 @@ struct Change {
 impl TtyHeads {
     /// What `kms` changes, or why it cannot be done (checked without touching KMS): every
     /// head to turn on must be connected and offer its mode, and the heads to turn on must
-    /// each get a CRTC that can drive it and that no driven head keeps. A disable of a head
-    /// that is not driven changes nothing.
-    fn change(&self, kms: &[KmsStep]) -> Result<Change, ConfigureError> {
+    /// each get a CRTC that can drive it and that no driven head keeps and no client leased
+    /// (`leased`). A disable of a head that is not driven changes nothing.
+    fn change(&self, kms: &[KmsStep], leased: &BTreeSet<u32>) -> Result<Change, ConfigureError> {
         let mut off: Vec<HeadId> = Vec::new();
         let mut on: Vec<(HeadId, Mode)> = Vec::new();
         for step in kms {
@@ -745,6 +753,7 @@ impl TtyHeads {
             .iter()
             .filter(|(head, _)| !off.contains(head))
             .map(|(_, drive)| drive.crtc)
+            .chain(leased.iter().copied())
             .collect();
         let wants: Vec<(HeadId, Vec<u32>)> = on
             .iter()
@@ -795,7 +804,10 @@ impl TtyHeads {
 /// CRTC, moving an earlier head to another of its CRTCs when that leaves room (a bipartite
 /// matching by augmenting paths). The first head left without one if there is no such
 /// assignment.
-fn assign_crtcs(wants: &[(HeadId, Vec<u32>)], taken: &BTreeSet<u32>) -> Result<Vec<u32>, HeadId> {
+pub(super) fn assign_crtcs(
+    wants: &[(HeadId, Vec<u32>)],
+    taken: &BTreeSet<u32>,
+) -> Result<Vec<u32>, HeadId> {
     /// Finds a CRTC for `wants[i]`, moving the heads `owner` gave CRTCs to if needed.
     fn augment(
         i: usize,
@@ -848,6 +860,7 @@ mod tests {
     use crate::app::output_config::ConfigureOutputsError;
     use crate::backend::tty::error::TtyError;
     use crate::backend::tty::kms::KmsSession as _;
+    use crate::backend::tty::lease::{LeaseHead, LeaseKms as _};
     use crate::backend::tty::output_choice::{ConnectorFacts, ModeFacts};
     use crate::output::configure::{ConfigureError, HeadId, KmsStep, Mode, OutputConfigurator};
     use crate::output::drm::ScanoutError;
@@ -1523,6 +1536,33 @@ mod tests {
                 (HDMI, drive(CRTC_1, fhd())),
             ])
         );
+    }
+
+    /// ADR-044: a CRTC leased to a client is no head's, neither one that can use others nor
+    /// one that cannot, until the lease is over.
+    #[test]
+    fn a_leased_crtc_is_left_to_its_lessee() {
+        let mut dp4 = dp4_connector();
+        dp4.possible_crtcs = vec![CRTC_1];
+        dp4.current_crtc = None;
+        let mut rig = Rig::new(vec![hdmi_a2_connector(), dp2_connector(), dp4]);
+        let headset = LeaseHead {
+            connector: 600,
+            crtc: CRTC_1,
+        };
+        let lease = rig.kms.lease(&[headset]).expect("a lease");
+
+        rig.apply(&[enable(DP2, uhd())]).expect("DP-2 is driven");
+        let driven = rig.driven();
+        assert_ne!(driven[&DP2].crtc, CRTC_1, "where its connector was");
+        assert_eq!(
+            rig.apply(&[enable(DP4, fhd())]),
+            Err(ConfigureError::NoCrtc(DP4))
+        );
+
+        rig.kms.end_lease(lease.number).expect("the lease ends");
+        rig.apply(&[enable(DP4, fhd())]).expect("DP-4 is driven");
+        assert_eq!(rig.driven()[&DP4].crtc, CRTC_1);
     }
 
     /// m2-plan 15.2 (O1): KMS refuses the third head only at its first frame's modeset (the

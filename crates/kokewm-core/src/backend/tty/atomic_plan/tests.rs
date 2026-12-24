@@ -8,6 +8,8 @@ use super::*;
 const DP2: u32 = 521;
 const HDMI: u32 = 544;
 const DP4: u32 = 548;
+const DP4_COLORSPACE: u32 = 554;
+const DP4_MAX_BPC: u32 = 553;
 /// DP-1, not connected.
 const DP1: u32 = 508;
 const CRTCS: [u32; 4] = [151, 269, 387, 505];
@@ -125,7 +127,7 @@ fn desk() -> DeviceSnapshot {
             (DP1, connector(0, 516, 515, 12)),
             (DP2, connector(CRTCS[0], 528, 527, 8)),
             (HDMI, connector(CRTCS[1], 545, 546, 8)),
-            (DP4, connector(CRTCS[2], 554, 553, 8)),
+            (DP4, connector(CRTCS[2], DP4_COLORSPACE, DP4_MAX_BPC, 8)),
         ]),
         crtcs: BTreeMap::from([
             (CRTCS[0], crtc(true, 600, true)),
@@ -530,4 +532,121 @@ fn a_kept_head_is_one_the_device_has() {
     };
 
     assert_eq!(plan(&end, &desk()), Err(PlanError::UnknownObject(999)));
+}
+
+/// DP-4 with its CRTC and planes, as a lease hands them over.
+fn dp4_leased() -> LeasedHead {
+    LeasedHead {
+        connector: DP4,
+        crtc: CRTCS[2],
+        primary: PRIMARIES[2],
+        cursor: Some(CURSORS[2]),
+    }
+}
+
+/// ADR-044: what a client leased is in no request, neither to turn it off nor to light it.
+#[test]
+fn what_is_leased_out_is_not_written() {
+    let mut leased = crate::backend::tty::lease::LeasedOut::default();
+    leased.lend(
+        crate::backend::tty::lease::LesseeId(1),
+        vec![dp4_leased()],
+        (),
+    );
+    let left = leased.left_of(desk());
+
+    let writes = planned(vec![head(DP2, 0, (3840, 2160))], &left).unwrap();
+
+    let written: Vec<u32> = writes.iter().map(|w| w.object).collect();
+    for object in dp4_leased().objects() {
+        assert!(!written.contains(&object), "{object} is written");
+    }
+    assert!(written.contains(&HDMI), "HDMI-A-2 is still turned off");
+    assert_eq!(
+        planned(vec![head(DP4, 2, (1920, 1080))], &left),
+        Err(PlanError::UnknownObject(DP4))
+    );
+    assert_eq!(
+        planned(vec![head(HDMI, 2, (1920, 1080))], &left),
+        Err(PlanError::UnknownObject(CRTCS[2]))
+    );
+}
+
+#[test]
+fn what_was_left_on_is_turned_off_alone() {
+    let mut now = desk();
+    let dp4 = &mut now.connectors.get_mut(&DP4).unwrap().properties;
+    assert!(dp4.set(DP4_COLORSPACE, 9) && dp4.set(id::HDR_OUTPUT_METADATA, 78));
+    assert!(dp4.set(DP4_MAX_BPC, 10));
+    now.crtcs.insert(
+        CRTCS[2],
+        crtc(true, 602, true).with("GAMMA_LUT", id::GAMMA_LUT, 77),
+    );
+
+    let plan = cleared(&[dp4_leased()], &now).expect("something to turn off");
+
+    let mut expected = vec![
+        w(DP4, id::CRTC_ID, 0),
+        w(DP4, id::HDR_OUTPUT_METADATA, 0),
+        w(DP4, DP4_COLORSPACE, 0),
+        w(CRTCS[2], id::ACTIVE, 0),
+        w(CRTCS[2], id::MODE_ID, 0),
+        w(CRTCS[2], id::VRR_ENABLED, 0),
+        w(CRTCS[2], id::GAMMA_LUT, 0),
+    ];
+    expected.extend(off_plane(PRIMARIES[2]));
+    expected.extend(off_plane(CURSORS[2]));
+    assert_eq!(plan.writes(), sorted(expected));
+}
+
+/// The head was turned off in SDR before its lease, or the connector went with its
+/// dock: nothing is written for it.
+#[test]
+fn nothing_is_written_for_what_is_off_or_gone() {
+    let mut now = desk();
+    let off = LeasedHead {
+        connector: DP1,
+        crtc: CRTCS[3],
+        primary: PRIMARIES[3],
+        cursor: None,
+    };
+    assert_eq!(cleared(&[off], &now), None);
+
+    now.connectors.remove(&DP4);
+    let plan = cleared(&[dp4_leased()], &now).expect("the CRTC is still on");
+    assert!(plan.writes().iter().all(|w| w.object != DP4));
+}
+
+/// Kept from a lease that KMS could not end at once: the desktop took the connector back
+/// meanwhile and drives it with another CRTC.
+#[test]
+fn a_connector_the_desktop_drives_again_is_left_alone() {
+    let mut now = desk();
+    let dp4 = &mut now.connectors.get_mut(&DP4).unwrap().properties;
+    assert!(dp4.set(id::CRTC_ID, u64::from(CRTCS[0])));
+    assert!(dp4.set(id::HDR_OUTPUT_METADATA, 78));
+
+    let plan = cleared_after_lease(&[dp4_leased()], &now).expect("the lease's CRTC is on");
+
+    assert!(plan.writes().iter().all(|w| w.object != DP4));
+    assert!(plan.writes().contains(&w(CRTCS[2], id::ACTIVE, 0)));
+    let still_the_lessees = cleared_after_lease(&[dp4_leased()], &desk()).unwrap();
+    assert_eq!(
+        still_the_lessees.writes(),
+        cleared(&[dp4_leased()], &desk()).unwrap().writes()
+    );
+}
+
+#[test]
+fn only_the_planes_are_taken_off_without_a_modeset() {
+    let plan = planes_off(&[dp4_leased()], &desk()).expect("the primary plane is on");
+
+    let planes = [PRIMARIES[2], CURSORS[2]];
+    assert!(plan.writes().iter().all(|w| planes.contains(&w.object)));
+    let mut off = desk();
+    for plane in planes {
+        let properties = &mut off.planes.get_mut(&plane).unwrap().properties;
+        assert!(properties.set(id::FB_ID, 0) && properties.set(id::CRTC_ID, 0));
+    }
+    assert_eq!(planes_off(&[dp4_leased()], &off), None);
 }

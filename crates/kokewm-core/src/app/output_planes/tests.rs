@@ -25,7 +25,7 @@ use crate::app::census_keys::SCANOUT_HOLDS;
 use crate::app::clock::MonotonicClock;
 use crate::app::color::surface_color_plan;
 use crate::app::dmabuf::OutputFeedback;
-use crate::app::present_failures::{FailureRun, Verdict};
+use crate::app::present_failures::{Cause, FailureRun, Verdict};
 use crate::app::scanout_holds::HoldState;
 use crate::app::stats::{CursorLine, PlaneLine};
 use crate::config::{Config, parse};
@@ -2218,7 +2218,7 @@ fn a_render_failure_that_persists_still_ends_the_session_at_the_ninth() {
                 .fail_next_draw(DrawFailure::Render);
             let failed = rig.try_frame(Capture::None).expect_err("injected");
             assert!(matches!(failed, PresentError::Render(_)), "{failed:?}");
-            run.failed(false, in_a_row, now())
+            run.failed(Cause::Other, in_a_row, now())
         })
         .collect();
 

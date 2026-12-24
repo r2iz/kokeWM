@@ -38,6 +38,8 @@ pub(crate) mod fake_cursor;
 pub mod fake_gpu;
 pub mod fake_host;
 #[cfg(test)]
+pub(crate) mod fake_leases;
+#[cfg(test)]
 pub(crate) mod fake_policy;
 #[cfg(test)]
 pub(crate) mod fake_scanout;

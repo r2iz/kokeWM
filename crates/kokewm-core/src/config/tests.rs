@@ -1464,3 +1464,12 @@ fn gesture_bindings_are_opt_in_and_unambiguous() {
     assert!(parse("[input.gestures]\ndistance = 0").is_err());
     assert!(parse("[input.gestures]\ninertia_ms = 1000").is_err());
 }
+
+#[test]
+fn the_lease_section_lists_connectors() {
+    assert!(Config::default().lease.connectors.is_empty());
+    let config = parse("[lease]\nconnectors = [\"DP-3\", \"DP-4\"]").expect("a list");
+    assert_eq!(config.lease.connectors, ["DP-3", "DP-4"]);
+    assert!(parse("[lease]\nconnectors = \"DP-3\"").is_err());
+    assert!(parse("[lease]\nconnector = [\"DP-3\"]").is_err());
+}

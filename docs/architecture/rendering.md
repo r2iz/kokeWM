@@ -41,6 +41,7 @@ GPU による読み取りと、ディスプレイコントローラーによる�
 ## モニター構成の変更
 
 - [ホットプラグ](../../crates/kokewm-core/src/app/tty/hotplug.rs) — コネクターの状態が安定してから変更を反映する。別の VT に切り替わっている間は KMS を操作せず、セッション復帰時に再検出する。
+- [DRM リース](../../crates/kokewm-core/src/app/tty/leases.rs) — VR ヘッドセットと `[lease] connectors` のコネクターを、読み取った直後にデスクトップの一覧から外し、`drm-lease-v1` のクライアントに貸す。貸している CRTC、プレーン、コネクターは構成の TEST と割り当てから除く。[ADR-044](../adr/0044-drm-lease-for-vr-headsets.md) を参照。
 - [出力の一括設定](../../crates/kokewm-core/src/app/tty/heads_change.rs) — `wlr-output-management` の要求は接続中の全モニターについて検証する。途中で失敗した場合は元の構成への復元を試みる。設定は `outputs.toml` に保存しない。
 - [可変リフレッシュレート](../../crates/kokewm-core/src/app/tty/vrr.rs) — 要求した値、切り替え待ちの値、実際に適用された値を区別する。フレームクロックとカーソルの制御には最後のページフリップで適用された値を使う。
 

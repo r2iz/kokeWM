@@ -4,6 +4,8 @@
 //! resuming it with the session. Runs on real hardware only; the TTY app sees it through
 //! [`KmsSession`] and [`ConnectorColors`].
 
+mod lease;
+
 use std::collections::BTreeMap;
 use std::io;
 use std::os::fd::AsFd;
@@ -12,7 +14,9 @@ use std::path::{Path, PathBuf};
 use koke_resource::census::Census;
 use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::allocator::gbm::GbmDevice;
-use smithay::backend::drm::{DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmError, DrmSurface};
+use smithay::backend::drm::{
+    DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmError, DrmSurface, PlaneClaim,
+};
 use smithay::backend::session::Session;
 use smithay::backend::session::libseat::Error as SeatError;
 use smithay::reexports::drm::control::atomic::AtomicModeReq;
@@ -23,6 +27,7 @@ use smithay::reexports::drm::control::{
 use smithay::reexports::rustix::fs::OFlags;
 use smithay::utils::{Buffer as BufferCoords, DeviceFd, Size};
 
+use super::atomic_plan::DeviceSnapshot;
 use super::card::{
     ConnectorScan, Properties, connector_facts, in_fence_supported, primary_plane,
     primary_plane_formats, probed_connector_facts,
@@ -37,22 +42,23 @@ use super::color::{
 use super::dp_link::{DpLink, hdr_shortfall};
 
 use super::error::TtyError;
+use super::lease::{LeaseKms, LeasedOut};
 use super::output_choice::{ConnectorFacts, ModeFacts, OutputChoice};
 
 /// What the TTY app needs of the display device while the seat pauses and resumes it, and
 /// what it reads of the heads after a suspend. The device holds no color policy: the app
 /// says which color state to write to which connector.
-pub(crate) trait KmsSession {
+pub(crate) trait KmsSession: LeaseKms {
     /// The session was paused: stop using the device (`DrmDevice::pause`).
     fn pause(&mut self);
-    /// The session is active again: turn every output off (`DrmDevice::activate(true)`),
-    /// then write each of `colors` (a connector and its state) to its connector, in order,
-    /// unless KMS reports it already (another DRM master may have changed it while the
-    /// session was paused). A connector without a writer is skipped; the first write that
-    /// fails is [`TtyError::HeadColor`].
+    /// The session is active again: revoke every lease (`super::lease`), turn every output
+    /// off (`DrmDevice::activate(true)`), then write each of `colors` (a connector and its
+    /// state) to its connector, in order, unless KMS reports it already (another DRM master
+    /// may have changed it while the session was paused). A connector without a writer is
+    /// skipped; the first write that fails is [`TtyError::HeadColor`].
     fn activate(&mut self, colors: &[(u32, ConnectorColorState)]) -> Result<(), TtyError>;
-    /// After a failed [`activate`](Self::activate): turn every output off again
-    /// (`DrmDevice::reset_state`), then write `colors` as `activate` does.
+    /// After a failed [`activate`](Self::activate): revoke every lease and turn every output
+    /// off again (`DrmDevice::reset_state`), then write `colors` as `activate` does.
     fn reset(&mut self, colors: &[(u32, ConnectorColorState)]) -> Result<(), TtyError>;
     /// What KMS shows now of the head of `connector` on `crtc` (reads only; M2 O6, the way
     /// back from a suspend).
@@ -105,6 +111,8 @@ pub(crate) struct KmsDevice {
     /// The color writer of each connector a surface was made for, with the CRTC whose
     /// color properties it writes.
     colors: BTreeMap<u32, (u32, ColorWriter)>,
+    /// What clients leased, with the claims that keep its planes from the device's surfaces.
+    leases: LeasedOut<Vec<PlaneClaim>>,
 }
 
 impl KmsDevice {
@@ -142,6 +150,7 @@ impl KmsDevice {
             master: true,
             census: census.clone(),
             colors: BTreeMap::new(),
+            leases: LeasedOut::default(),
         };
         Ok((device, notifier))
     }
@@ -173,6 +182,11 @@ impl KmsDevice {
     /// TEST, `device_test`).
     pub(super) fn device_fd(&self) -> &DrmDeviceFd {
         self.drm.device_fd()
+    }
+
+    /// `snapshot` of the device without what clients leased.
+    pub(super) fn not_leased(&self, snapshot: DeviceSnapshot) -> DeviceSnapshot {
+        self.leases.left_of(snapshot)
     }
 
     /// Whether the seat has the session paused (and has not activated it since).
@@ -463,6 +477,7 @@ impl KmsSession for KmsDevice {
 
     fn activate(&mut self, colors: &[(u32, ConnectorColorState)]) -> Result<(), TtyError> {
         self.paused = false;
+        self.revoke_leases();
         self.drm.activate(true)?;
         tracing::debug!(path = %self.path.display(), after = "activation", "kms state reset");
         self.write_activated_colors(colors)?;
@@ -473,7 +488,11 @@ impl KmsSession for KmsDevice {
     /// Resets the state `activate` could not (see [`Retry`]). While the seat has the
     /// session paused it touches nothing and fails with `DeviceInactive`.
     fn reset(&mut self, colors: &[(u32, ConnectorColorState)]) -> Result<(), TtyError> {
-        match Retry::after_failed_activation(self.paused, self.drm.is_active()) {
+        let retry = Retry::after_failed_activation(self.paused, self.drm.is_active());
+        if retry.is_some() {
+            self.revoke_leases();
+        }
+        match retry {
             None => return Err(DrmError::DeviceInactive.into()),
             Some(Retry::ResetState) => self.drm.reset_state()?,
             Some(Retry::Activate) => self.drm.activate(true)?,
@@ -878,6 +897,7 @@ mod tests {
             possible_crtcs: vec![151, 269, 387, 505],
             current_crtc: Some(151),
             size_mm: (0, 0),
+            non_desktop: false,
         }
     }
 

@@ -402,7 +402,8 @@ impl<K: ConfigurationKms, H: ChainHolder<K>> TtyConfiguration<'_, K, H> {
         candidate: &CandidateConfig,
         on_refused: OnRefusedTest,
     ) -> Result<(), ConfigureError> {
-        let change = self.configurator.heads.change(&candidate.kms)?;
+        let leased = self.configurator.kms.leased_crtcs();
+        let change = self.configurator.heads.change(&candidate.kms, &leased)?;
         if change.off.is_empty() && change.on.is_empty() {
             return Ok(());
         }
@@ -539,7 +540,7 @@ impl<K: ConfigurationKms, H: ChainHolder<K>> TtyConfiguration<'_, K, H> {
         fallback: usize,
     ) -> Result<Prepared<K>, PrepareError> {
         let TtyConfigurator { heads, kms, .. } = &mut self.configurator;
-        let change = heads.change(&candidate.kms)?;
+        let change = heads.change(&candidate.kms, &kms.leased_crtcs())?;
         let render = kms.render_formats();
         let mut asks = Vec::with_capacity(change.on.len());
         for &(head, drive) in &change.on {

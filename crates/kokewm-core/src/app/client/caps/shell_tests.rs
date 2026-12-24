@@ -194,3 +194,17 @@ fn the_output_manager_is_listed_to_ordinary_clients_only() {
         "[launcher, input method, sandboxed, portal dialog]"
     );
 }
+
+/// drm-lease-v1's global (ADR-044), once the TTY mode lists it: to the launcher and fcitx5's
+/// connection, not to a sandboxed client nor the portal dialogs' connection.
+#[test]
+fn the_lease_device_is_listed_to_ordinary_clients_only() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    fixture.state_mut().list_lease_device(true);
+    let connections = Connections::open(&mut fixture);
+    assert_eq!(
+        connections.listing("wp_drm_lease_device_v1"),
+        [true, true, false, false],
+        "[launcher, input method, sandboxed, portal dialog]"
+    );
+}

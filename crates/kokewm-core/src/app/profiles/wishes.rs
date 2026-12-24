@@ -95,6 +95,20 @@ impl OutputWishes {
         desired
     }
 
+    /// Whether `outputs.toml` turns the monitor of `identity` on by name
+    /// ([`Profiles::claims`]).
+    pub(crate) fn claims(&self, identity: &HeadIdentity) -> bool {
+        self.saved.claims(identity)
+    }
+
+    /// Whether the monitor of `identity` is wanted off (disabled, not merely powered off).
+    pub(crate) fn leaves_off(&self, identity: &HeadIdentity) -> bool {
+        [&self.runtime, &self.session]
+            .into_iter()
+            .find_map(|layer| layer.get(identity)?.enabled)
+            .map_or_else(|| self.saved.leaves_off(identity), |enabled| !enabled)
+    }
+
     /// How the VRR of the monitor of `identity` runs (m5a-tables 4.1): the runtime change's
     /// mode, else the session's, else its profile's, else on demand.
     pub(crate) fn vrr_mode(&self, identity: &HeadIdentity) -> VrrMode {

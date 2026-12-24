@@ -23,7 +23,7 @@
 //! (m2-plan 3.25: 5 s), so that a client's bind racing its removal still finds it.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::Duration;
@@ -69,6 +69,7 @@ use crate::backend::tty::card::primary_plane_formats;
 use crate::backend::tty::color::{ColorApplyError, ConnectorColorState, ConnectorColors};
 use crate::backend::tty::device_test::TestError;
 use crate::backend::tty::kms::KmsDevice;
+use crate::backend::tty::lease::LeaseKms;
 use crate::elements::scene::SceneSnapshot;
 use crate::geom_bridge::mode_size_to_smithay;
 use crate::input::OutputId;
@@ -950,15 +951,19 @@ pub(crate) struct AppKms<'a, K, C> {
     pub(crate) make: &'a mut ChainMaker<K, C>,
 }
 
-impl<K, C> HeadKms for AppKms<'_, K, C> {
+impl<K: LeaseKms, C> HeadKms for AppKms<'_, K, C> {
     type Chain = C;
 
     fn create_chain(&mut self, connector: u32, drive: &Drive) -> Result<C, ScanoutError> {
         self.make.create(self.kms, connector, drive)
     }
+
+    fn leased_crtcs(&self) -> BTreeSet<u32> {
+        self.kms.leased_crtcs()
+    }
 }
 
-impl<K, C> ConfigurationKms for AppKms<'_, K, C> {
+impl<K: LeaseKms, C> ConfigurationKms for AppKms<'_, K, C> {
     type Prepared = PreparedChain<K, C>;
 
     fn render_formats(&self) -> FormatSet {
@@ -989,7 +994,7 @@ impl<K, C> ConfigurationKms for AppKms<'_, K, C> {
     }
 }
 
-impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K, C>>
+impl<'k, K: ConnectorColors + LeaseKms, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K, C>>
     for Adoption<'_, C>
 {
     fn rolling_back(&mut self) {
