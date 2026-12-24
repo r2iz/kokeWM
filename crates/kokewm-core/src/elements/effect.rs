@@ -65,6 +65,14 @@ pub(crate) trait EffectRenderer: ColorRenderer {
         let _ = key;
         None
     }
+
+    /// The texture of the scene the renderer shares under `key` (what a mirror shows:
+    /// ADR-041), whose contents fill all of it: `None` if the renderer shares no such scene
+    /// (another generation's, or one whose handles are all gone).
+    fn shared_scene_texture(&self, key: SharedSceneKey) -> Option<Self::TextureId> {
+        let _ = key;
+        None
+    }
 }
 
 /// Names one snapshot of a renderer (a copy of a window's surfaces, M4 N4): plain data that
@@ -78,6 +86,12 @@ pub(crate) struct SnapshotKey(pub(crate) u64);
 /// thumbnail ([`EffectRenderer::thumbnail_texture`]). Never reused within a process.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct ThumbnailKey(pub(crate) u64);
+
+/// Names one scene a renderer shares with the frames of other outputs (ADR-041): plain data
+/// that a scene carries, which the renderer resolves while it is shared
+/// ([`EffectRenderer::shared_scene_texture`]). Never reused within a process.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct SharedSceneKey(pub(crate) u64);
 
 /// What a framebuffer effect does to the backdrop it captures.
 ///

@@ -104,14 +104,23 @@ impl State {
         self.redraw_scanout();
     }
 
+    /// Whether the outputs show the badge.
+    pub(crate) fn capture_indicator_shown(&self) -> bool {
+        self.capture.indicator.shown
+    }
+
     /// The badge of output `id`'s scene while it shows; `None` otherwise, or for an output
     /// not in the table.
     pub(crate) fn scene_indicator(&self, id: OutputId) -> Option<SceneIndicator> {
+        self.indicator_on(&self.output_frame(id)?.logical_rect())
+    }
+
+    /// The badge on a screen of `area` while it shows.
+    pub(crate) fn indicator_on(&self, area: &Rect<i32, GlobalLogical>) -> Option<SceneIndicator> {
         if !self.capture.indicator.shown {
             return None;
         }
-        let area = self.output_frame(id)?.logical_rect().to_f64();
-        let (center, radius) = badge_circle(&area);
+        let (center, radius) = badge_circle(&area.to_f64());
         Some(SceneIndicator {
             id: self.capture.indicator.id.clone(),
             center,

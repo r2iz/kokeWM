@@ -5,6 +5,7 @@
 pub(crate) mod capture;
 pub(crate) mod generation;
 pub(crate) mod layers;
+pub(crate) mod shared_scenes;
 pub(crate) mod shm;
 pub(crate) mod snapshots;
 pub(crate) mod thumbnails;
@@ -29,6 +30,7 @@ use smithay::wayland::compositor::SurfaceData;
 
 use self::capture::CaptureImages;
 use self::generation::{OffscreenImage, OffscreenInputs};
+use self::shared_scenes::SharedSceneTable;
 use self::shm::ShmBuffer;
 use self::snapshots::{LastImport, SnapshotTable};
 use self::thumbnails::ThumbnailTable;
@@ -104,6 +106,8 @@ pub(crate) struct VkRenderer {
     snapshots: SnapshotTable,
     /// The thumbnails of windows, by key (`renderer::thumbnails`).
     thumbnails: ThumbnailTable,
+    /// The scenes other outputs' frames draw, by key (`renderer::shared_scenes`).
+    shared_scenes: SharedSceneTable,
     /// The user pipelines its frames' user draws draw with (`set_user_pipelines`): the
     /// generation's table, which a rebuilt renderer starts without.
     user_pipelines: Option<std::rc::Rc<dyn koke_render::UserPipelineLookup>>,
@@ -152,6 +156,7 @@ impl VkRenderer {
             offscreen_inputs: OffscreenInputs::default(),
             snapshots: SnapshotTable::default(),
             thumbnails: ThumbnailTable::default(),
+            shared_scenes: SharedSceneTable::default(),
             user_pipelines: None,
             user_drawn: Vec::new(),
             offscreen_leases: 0,
@@ -363,6 +368,7 @@ impl VkRenderer {
     fn sweep_textures(&mut self) {
         self.snapshots.sweep();
         self.thumbnails.sweep();
+        self.shared_scenes.sweep();
         let renderer = &mut self.renderer;
         self.textures
             .sweep_with(|texture| renderer.return_offscreen(texture));

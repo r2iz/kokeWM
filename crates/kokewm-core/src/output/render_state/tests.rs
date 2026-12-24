@@ -910,6 +910,7 @@ fn overlays_cover_the_windows_and_the_cursor_covers_them() {
     let (_fixture, _client, windows) = mapped_windows(1);
     let pixels: Rc<[u8]> = vec![255; 4 * 4 * 4].into();
     let snapshot = SceneSnapshot {
+        mirrored: None,
         indicator: None,
         scanout_panels: Vec::new(),
         scanout_shapes: Vec::new(),

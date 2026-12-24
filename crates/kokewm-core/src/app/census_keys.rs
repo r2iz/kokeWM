@@ -86,6 +86,9 @@ pub const CAPTURE_WAITS: CensusKey = CensusKey::new("capture.waits");
 /// The offscreens of the captures of windows and of the cursor's own image (count and
 /// bytes), from a session's first frame until its session goes (ADR-010 decision 17).
 pub const CAPTURE_OFFSCREENS: CensusKey = CensusKey::new("capture.offscreens");
+/// The images the mirrors show (count and bytes): each its source's scene composed again
+/// (ADR-041), while its output mirrors.
+pub const MIRROR_IMAGES: CensusKey = CensusKey::new("mirror.images");
 /// Screen casts (the ScreenCast face's, each a PipeWire stream), from their start until they
 /// stop (m3-plan P5).
 pub const SCREENCAST_CASTS: CensusKey = CensusKey::new("screencast.casts");

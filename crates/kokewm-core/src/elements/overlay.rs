@@ -30,6 +30,7 @@ use super::cursor::{CursorIdentity, CursorPiece};
 use super::declared::declared_elements;
 use super::effect::{BackdropEffect, EffectRenderer, PlaneEffect, Radii, RoundedArea, SdfShape};
 use super::image::ImageElement;
+use super::mirrored::MirroredElement;
 use super::overview::overview_elements;
 use super::plane::{PlaneElement, ShapeElement};
 use super::scanout::{ScanoutElement, ScanoutShapeElement, ScanoutTexture};
@@ -515,6 +516,13 @@ where
             }
         }
     }
+    if let Some(image) = &scene.mirrored {
+        let size = out.physical_size();
+        elements.extend(
+            MirroredElement::new(r, image, (size.w(), size.h()).into())
+                .map(OutputElement::Mirrored),
+        );
+    }
     Ok(SceneElements { elements, unplaced })
 }
 
@@ -598,7 +606,8 @@ where
                     unplaced: Vec::new(),
                 },
             };
-            match policy_cursor_plane(r, picture, out, cache, false)? {
+            let hdr = color.target.gamut() == TargetGamut::Bt2020;
+            match policy_cursor_plane(r, picture, out, cache, hdr)? {
                 Ok(plane) => placed.elements.extend(plane.map(OutputElement::Picture)),
                 Err(e) => placed.unplaced.push(e),
             }
@@ -1218,6 +1227,7 @@ mod tests {
         let cursor = pixels(4, 4);
         let picture = pixels(8, 8);
         let scene = SceneSnapshot {
+            mirrored: None,
             indicator: None,
             scanout_panels: Vec::new(),
             scanout_shapes: Vec::new(),
@@ -1498,6 +1508,7 @@ mod tests {
             .clone();
         let cursor = pixels(4, 4);
         let scene = SceneSnapshot {
+            mirrored: None,
             indicator: None,
             scanout_panels: Vec::new(),
             scanout_shapes: Vec::new(),
@@ -1888,6 +1899,7 @@ mod tests {
         .expect("the toplevel's committed buffer");
         let picture = pixels(4, 4);
         let scene = SceneSnapshot {
+            mirrored: None,
             indicator: None,
             scanout_panels: Vec::new(),
             scanout_shapes: Vec::new(),
@@ -1959,6 +1971,7 @@ mod tests {
             color: Color32F::new(0.0, 0.0, 0.0, 1.0),
         };
         let scene = SceneSnapshot {
+            mirrored: None,
             indicator: None,
             scanout_panels: Vec::new(),
             scanout_shapes: Vec::new(),

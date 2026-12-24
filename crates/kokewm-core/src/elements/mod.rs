@@ -10,6 +10,7 @@ pub(crate) mod effect;
 pub(crate) mod ghost;
 pub(crate) mod image;
 pub(crate) mod layer;
+pub(crate) mod mirrored;
 pub(crate) mod overlay;
 pub(crate) mod overview;
 pub(crate) mod plane;

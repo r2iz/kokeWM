@@ -496,7 +496,6 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
 
     /// What the frames ask of the windows they show ([`set_color`](Self::set_color)): the
     /// drawing color's target, which the elements adapt to (CP-M5b-0's D-4).
-    #[cfg(test)]
     pub(crate) fn adapt_target(&self) -> AdaptTarget {
         self.target
     }

@@ -54,6 +54,7 @@ use super::effect::{MeshEffect, MeshPart, MeshShape, Radii, UserBinding, UserSha
 use super::ghost::{GhostElement, GhostGlass};
 use super::image::ImageElement;
 use super::layer::{ClientClip, layer_geometry};
+use super::mirrored::{MirroredElement, SceneMirrored};
 use super::plane::{
     MeshElement, PlaneElement, Sampled, ShapeElement, cropped_src, rounded_coverage, surely_opaque,
 };
@@ -136,6 +137,9 @@ pub(crate) struct SceneSnapshot {
     pub(crate) scanout: Option<ScanoutTarget>,
     /// Plane-only encoded pixels. The renderer still draws the original cursor on refusal.
     pub(crate) hdr_cursor: Option<smithay::backend::renderer::element::memory::MemoryBuffer>,
+    /// On a mirror: the image of the output it shows, behind the capture indicator's badge
+    /// and in the place of everything else.
+    pub(crate) mirrored: Option<SceneMirrored>,
     /// Where its surfaces' colors are found (`app::color`'s plans); `None`: every surface
     /// is untagged. The output's drawing color is who draws it's ([`SceneColor`]).
     pub(crate) surface_colors: Option<Rc<dyn SurfaceColors>>,
@@ -1605,6 +1609,8 @@ render_elements! {
     /// Shapes and texts on the output's scanout alone: the capture indicator (m6-plan 4.6),
     /// the agents' controls.
     Scanout = ScanoutElement<<R as RendererSuper>::TextureId>,
+    /// The image of another output, on its mirror (ADR-041).
+    Mirrored = MirroredElement<<R as RendererSuper>::TextureId>,
 }
 
 impl<R: EffectRenderer + ImportAll> OutputElement<R> {
@@ -1667,7 +1673,8 @@ impl<R: EffectRenderer + ImportAll> OutputElement<R> {
             | Self::Shape(_)
             | Self::Cursor(_)
             | Self::Ghost(_)
-            | Self::Scanout(_) => false,
+            | Self::Scanout(_)
+            | Self::Mirrored(_) => false,
             Self::_GenericCatcher((_, never)) => match *never {},
         }
     }
