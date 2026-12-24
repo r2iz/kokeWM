@@ -74,14 +74,6 @@ impl Session {
         (Self::from_parts(&cfg, parts, journal, validation), sleep)
     }
 
-    /// The first frame is flipped, and with it whatever was queued after it: the journal
-    /// begins with the wake.
-    fn first_frame_alone(&mut self) {
-        self.first_frame();
-        self.until_app("no flip is pending", |s| !s.flip_pending());
-        self.journal.take();
-    }
-
     /// The machine sleeps, and wakes: the next iteration (made here) sees it.
     pub(super) fn sleep_and_wake(&mut self, sleep: &FakeSleep, client: Option<&mut TestClient>) {
         sleep.sleep(SLEPT);

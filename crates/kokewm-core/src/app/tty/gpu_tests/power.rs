@@ -177,7 +177,7 @@ fn a_head_powered_off_shows_nothing_until_it_is_powered_on() {
 fn a_head_powered_on_is_flipped_by_an_event_without_a_time() {
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&[]);
-    s.first_frame();
+    s.first_frame_alone();
     s.app.set_power(DP2, Power::Off).expect("powered off");
     assert!(s.journal.take().contains(&TtyEntry::TurnOff));
     s.auto_flip = false;
@@ -275,7 +275,7 @@ fn frame_callbacks_and_fifo_go_on_while_the_head_is_off() {
 fn a_head_powered_off_stays_off_after_a_vt_round_trip() {
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&[]);
-    s.first_frame();
+    s.first_frame_alone();
     s.app.set_power(DP2, Power::Off).expect("powered off");
     s.journal.take();
 

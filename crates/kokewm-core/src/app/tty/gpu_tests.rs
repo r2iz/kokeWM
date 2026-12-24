@@ -784,6 +784,14 @@ impl Session {
         self.journal.take();
     }
 
+    /// The first frame is flipped, and with it whatever was queued after it: the journal
+    /// begins with what comes next.
+    fn first_frame_alone(&mut self) {
+        self.first_frame();
+        self.until_app("no flip is pending", |s| !s.flip_pending());
+        self.journal.take();
+    }
+
     fn pause(&mut self) {
         self.app.on_session(SessionEvent::PauseSession);
     }
