@@ -15,6 +15,9 @@ pub(crate) trait Launcher {
     /// of the session. A program that cannot be started is only logged.
     fn start_program(&mut self, argv: &[String]);
 
+    /// Starts `argv`, the bell's command, as a program, unless the last one still runs.
+    fn start_bell_command(&mut self, argv: &[String]);
+
     /// Restarts the supervised service `svc` (`app::services`). A restart that cannot be
     /// done (no such service, or its start check refuses) is only logged.
     fn restart_service(&mut self, svc: ServiceId);
@@ -52,6 +55,7 @@ pub(crate) fn carry_out(action: Action, backend: &mut (impl BackendControl + Lau
             tracing::warn!("the state reloads the configuration, not the loop");
         }
         Action::Spawn(argv) => backend.start_program(&argv),
+        Action::BellCommand(argv) => backend.start_bell_command(&argv),
         Action::FastSwitcher { .. } | Action::Switcher { .. } | Action::Expo => {
             tracing::warn!("the state's overview modes switch windows, not the loop");
         }
@@ -94,6 +98,10 @@ mod tests {
     impl Launcher for Recorder {
         fn start_program(&mut self, argv: &[String]) {
             self.programs.push(argv.to_vec());
+        }
+
+        fn start_bell_command(&mut self, _argv: &[String]) {
+            panic!("no binding rings the bell")
         }
 
         fn restart_service(&mut self, svc: ServiceId) {

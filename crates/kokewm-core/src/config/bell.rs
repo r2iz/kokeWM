@@ -10,7 +10,8 @@ pub(crate) struct BellConfig {
     /// output under the pointer for a program that names no window.
     pub(crate) visual: bool,
     /// `command` (default none): a program started at a ring, with its arguments (no shell):
-    /// a player of a sound, say.
+    /// a player of a sound, say. A ring while the last one still runs starts none.
+    #[cfg_attr(test, schemars(length(min = 1)))]
     pub(crate) command: Option<Vec<String>>,
 }
 

@@ -3,7 +3,8 @@
 //! it rings for, or an output's edge, starts `[bell] command`, and is told to the policy.
 //!
 //! - A client's rings count [`RING_SPACING`] apart; one that comes sooner does nothing. The
-//!   command starts that far apart too, and so does a window or an edge flash, whoever rings.
+//!   command is asked for that far apart too, and starts unless the last one still runs; and
+//!   so far apart are the flashes at one place, whoever rings.
 //! - While the session is locked, a ring is told to the policy alone.
 //! - A flash is drawn on the scanouts alone (as a pick's cover: `app::screenshot`): no
 //!   capture shows it, and an output that shows one scans no client buffer out directly
@@ -18,6 +19,7 @@ mod flash;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use koke_geom::{GlobalLogical, Rect};
@@ -28,10 +30,11 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::State;
 use super::client::ClientState;
-use super::policy::bridge::{Change, Effect};
+use super::policy::bridge::Change;
 use super::windows::root_surface;
 use crate::elements::scene::{ScanoutShape, SceneScanoutShape};
 use crate::input::OutputId;
+use crate::input::binding::Action;
 use crate::protocols::system_bell::SystemBellHandler;
 use crate::wm::WindowId;
 use crate::wm::ops::WindowMode;
@@ -119,12 +122,13 @@ impl State {
             && let Some(marked) = self.marked_by(window)
             && self.bell.flashes.start(marked, now)
         {
-            self.redraw_scanout();
+            let outputs = self.outputs_flashing(marked);
+            self.redraw_scanout_of(outputs);
         }
         if let Some(command) = command
             && self.bell.command.admits(now)
         {
-            self.apply_effect(Effect::Spawn(command));
+            self.ask_backend(Action::BellCommand(command));
         }
     }
 
@@ -138,6 +142,21 @@ impl State {
                 .or_else(|| self.outputs.iter().next().map(|(id, _)| id))
                 .map(Marked::Output),
         }
+    }
+
+    /// The outputs that show a flash of `marked`.
+    fn outputs_flashing(&self, marked: Marked) -> BTreeSet<OutputId> {
+        let shows = |id: &OutputId| {
+            self.output_frame(*id).is_some_and(|frame| {
+                let area = frame.logical_rect().to_f64();
+                self.flash_rect(marked, *id, &area).is_some()
+            })
+        };
+        self.outputs
+            .iter()
+            .map(|(id, _)| id)
+            .filter(shows)
+            .collect()
     }
 
     /// The flashes output `id`, of `area`, shows in its scene for `target`, front to back.
@@ -162,6 +181,9 @@ impl State {
             } else {
                 rect
             };
+            if !self.bell.flashes.has_room(id, &flash, rect) {
+                continue;
+            }
             self.bell.flashes.drew(id, &flash);
             let a = flash.opacity(target);
             let [r, g, b] = COLOR.map(|c| c * a);

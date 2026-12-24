@@ -467,6 +467,17 @@ impl State {
             .damaged(self.clock.now(), DamageCause::Scanout, &Route::Everywhere);
     }
 
+    /// [`Self::redraw_scanout`] of `outputs` alone: the others' pacing hears of nothing.
+    pub(super) fn redraw_scanout_of(&mut self, outputs: BTreeSet<OutputId>) {
+        if !outputs.is_empty() {
+            self.redraw.damaged(
+                self.clock.now(),
+                DamageCause::Scanout,
+                &Route::Outputs(outputs),
+            );
+        }
+    }
+
     /// Records damage caused by `cause` now, asked where `route` says: those outputs may
     /// show something new, and so may every capture's offscreen (`app::capture`).
     fn damaged(&mut self, cause: DamageCause, route: Route) {

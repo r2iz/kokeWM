@@ -6,20 +6,23 @@ use std::time::Duration;
 
 use koke_geom::{GlobalLogical, Point, Rect, Size};
 use koke_time::MonoTime;
+use smithay::backend::input::AxisRelativeDirection;
 
 use super::{RING_SPACING, Spacing, WIDTH, Windows};
 use crate::app::clock::pinned::Pin;
 use crate::app::policy::bridge::Effect;
 use crate::app::presentation::Redraw;
+use crate::app::trial::{TrialPlace, Trials};
 use crate::config::{BellConfig, Config};
 use crate::elements::scene::{ScanoutShape, SceneScanoutShape};
-use crate::input::OutputId;
 use crate::input::binding::Action;
+use crate::input::{AxisFrame, AxisSource, InputEvent, OutputId};
 use crate::output::FrameId;
 use crate::testkit::client::{
     ClientSurface, ClientToplevel, PopupParent, PopupSpec, ShmContents, TestClient,
 };
 use crate::testkit::fixture::Fixture;
+use crate::testkit::input_codes::KEY_LEFTMETA;
 use crate::wm::WindowId;
 use crate::wm::ops::{WindowMode, WmOp};
 
@@ -88,6 +91,27 @@ impl Desk {
 
     fn ring(&mut self) {
         self.ring_for(Some(self.top.into()));
+    }
+
+    /// Magnifies the output the pointer is on, by Super and the wheel.
+    fn zoom(&mut self) {
+        self.fixture
+            .state_mut()
+            .start_effects(Trials::open(TrialPlace {
+                state: None,
+                bypass: true,
+                build: None,
+            }));
+        self.fixture.key(KEY_LEFTMETA, true);
+        self.fixture.inject(InputEvent::PointerAxis(AxisFrame {
+            source: AxisSource::Wheel,
+            relative_direction: [AxisRelativeDirection::Identical; 2],
+            value: [0.0, -15.0],
+            v120: [0, -120],
+            stop: [false, false],
+            time_us: 5_000,
+        }));
+        self.fixture.key(KEY_LEFTMETA, false);
     }
 
     /// The edges flashed on output `id` in its scene for `t`, and how opaque each is.
@@ -187,7 +211,8 @@ fn an_idle_desk_draws_for_a_flash_and_stops() {
     assert!(!desk.redraw_pending());
     desk.ring();
     let asked = desk.fixture.state_mut().take_redraw();
-    assert!(asked.iteration_damage().is_some(), "the first frame");
+    assert!(asked.damage_of(left).is_some(), "the first frame");
+    assert!(asked.damage_of(right).is_none(), "it shows none of it");
     let mut frame = |id, at: u64| {
         desk.pin.set(ms(at));
         let flashes = desk.flashed(id, ms(at)).len();
@@ -209,8 +234,9 @@ fn a_client_that_rings_on_is_held() {
     let mut desk = Desk::new();
     let [left, _] = desk.outputs();
     desk.ring();
+    let second = desk.fixture.map_toplevel(&mut desk.client).expect("mapped");
     desk.pin.set(ms(1450));
-    desk.ring();
+    desk.ring_for(Some(second.into()));
     assert_eq!(desk.flashed(left, ms(1450)), [], "too soon");
 
     let mut other = desk.fixture.connect().expect("a client");
@@ -295,6 +321,42 @@ fn a_ring_on_a_zoomed_output_flashes_its_edge() {
     assert_eq!(edges(warped), [], "it shows none of the window");
 }
 
+/// Many clients' windows on a zoomed output share its edge: it flashes once for their rings,
+/// not at each.
+#[test]
+fn rings_of_many_windows_flash_a_zoomed_outputs_edge_once() {
+    let mut desk = Desk::new();
+    let [left, _] = desk.outputs();
+    desk.fixture.pointer_at(400.0, 300.0);
+    desk.zoom();
+    let warped = |desk: &mut Desk, t| {
+        let scene = desk.fixture.state_mut().scene_at(left, t);
+        scene.post.is_some_and(|post| post.warp.is_some())
+    };
+    let edge = {
+        let frame = desk.fixture.state().output_frame(left).expect("an output");
+        frame.logical_rect().to_f64()
+    };
+    let mut others = [(); 2].map(|()| {
+        let mut client = desk.fixture.connect().expect("a client");
+        let top = desk.fixture.map_toplevel(&mut client).expect("mapped");
+        (client, top)
+    });
+
+    desk.pin.set(ms(2000));
+    assert!(warped(&mut desk, ms(2000)), "zoomed");
+    desk.ring();
+    assert_eq!(desk.flashed(left, ms(2000)), [(edge, 1.0)]);
+    for ((client, top), t) in others.iter_mut().zip([2160, 2320]) {
+        desk.pin.set(ms(t));
+        client.ring_bell(Some((*top).into())).expect("a request");
+        desk.fixture.roundtrip(client).expect("settled");
+        assert_eq!(desk.flashed(left, ms(t)).len(), 1, "the first one's");
+    }
+    assert_eq!(desk.flashed(left, ms(2410)), [], "it ended");
+    assert!(!desk.fixture.state().bell_needs_frame(left, ms(2410)));
+}
+
 /// Behind the lock, a ring neither shows nor starts anything, then or at the unlock.
 #[test]
 fn a_ring_does_nothing_on_a_locked_screen() {
@@ -347,11 +409,15 @@ fn the_configuration_chooses_what_a_ring_does() {
     other.ring_bell(None).expect("a request");
     desk.fixture.roundtrip(&mut other).expect("settled");
     let started = desk.fixture.state_mut().take_actions();
-    assert_eq!(started, [Action::Spawn(argv.clone())], "once for both");
+    assert_eq!(
+        started,
+        [Action::BellCommand(argv.clone())],
+        "once for both"
+    );
     desk.pin.set(ms(1500));
     desk.ring();
     let started = desk.fixture.state_mut().take_actions();
-    assert_eq!(started, [Action::Spawn(argv)]);
+    assert_eq!(started, [Action::BellCommand(argv)]);
 
     let mut silent = Desk::new();
     silent.ring();

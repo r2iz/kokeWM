@@ -827,6 +827,16 @@ impl Runtime {
         ServiceLoop::new(handle.clone(), runtime).start_program(self, argv);
     }
 
+    /// Starts `argv` as the bell's command: see [`ServiceLoop::start_bell_command`].
+    pub(crate) fn start_bell_command<D: 'static>(
+        &mut self,
+        handle: &LoopHandle<'static, D>,
+        runtime: RuntimeOf<D>,
+        argv: &[String],
+    ) {
+        ServiceLoop::new(handle.clone(), runtime).start_bell_command(self, argv);
+    }
+
     /// Reaps the started clients that exited (on SIGCHLD), and the services' processes whose
     /// exits could not be watched ([`Services::reap_unwatched`]).
     pub(crate) fn reap_clients(&mut self) {

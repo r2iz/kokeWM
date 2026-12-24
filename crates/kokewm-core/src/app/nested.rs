@@ -1135,6 +1135,12 @@ impl Launcher for NestedApp {
             .start_program(&handle, |app| &mut app.runtime, argv);
     }
 
+    fn start_bell_command(&mut self, argv: &[String]) {
+        let handle = self.handle.clone();
+        self.runtime
+            .start_bell_command(&handle, |app| &mut app.runtime, argv);
+    }
+
     fn restart_service(&mut self, svc: ServiceId) {
         let handle = self.handle.clone();
         let restarted = self

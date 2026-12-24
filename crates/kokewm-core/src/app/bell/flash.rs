@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use koke_geom::{GlobalLogical, Rect};
 use koke_time::MonoTime;
 use smithay::backend::renderer::element::Id;
 
@@ -56,6 +57,16 @@ pub(super) struct Flashes {
     going: Vec<Flash>,
     /// When the last to begin of the flashes each output's latest scene drew did.
     drawn: BTreeMap<OutputId, MonoTime>,
+    /// The flashes each output showed last.
+    shown: BTreeMap<OutputId, Vec<Shown>>,
+}
+
+/// A flash an output showed.
+#[derive(Debug)]
+struct Shown {
+    id: Id,
+    began: MonoTime,
+    at: Rect<f64, GlobalLogical>,
 }
 
 impl Flashes {
@@ -86,6 +97,34 @@ impl Flashes {
             .collect()
     }
 
+    /// Whether output `id` shows `flash` around `at`: not if another flash is or was there that
+    /// did not begin [`super::RING_SPACING`] or longer before it (another maximized window's,
+    /// or any window's on a zoomed output, where all flash its edge).
+    pub(super) fn has_room(
+        &mut self,
+        id: OutputId,
+        flash: &Flash,
+        at: Rect<f64, GlobalLogical>,
+    ) -> bool {
+        let shown = self.shown.entry(id).or_default();
+        shown.retain(|other| {
+            flash.began.saturating_duration_since(other.began) < super::RING_SPACING
+        });
+        if shown
+            .iter()
+            .any(|other| other.id != flash.id && other.at == at)
+        {
+            return false;
+        }
+        shown.retain(|other| other.id != flash.id);
+        shown.push(Shown {
+            id: flash.id.clone(),
+            began: flash.began,
+            at,
+        });
+        true
+    }
+
     /// Output `id`'s scene draws `flash`.
     pub(super) fn drew(&mut self, id: OutputId, flash: &Flash) {
         let began = self.drawn.entry(id).or_insert(flash.began);
@@ -107,11 +146,14 @@ impl Flashes {
     /// Output `id` went.
     pub(super) fn output_gone(&mut self, id: OutputId) {
         self.drawn.remove(&id);
+        self.shown.remove(&id);
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use koke_geom::{Point, Size};
+
     use super::*;
 
     const LEFT: OutputId = OutputId(1);
@@ -152,6 +194,43 @@ mod tests {
         assert!(!flashes.start(window(1), ms(499)), "too soon after it");
         assert!(flashes.start(window(1), ms(500)));
         assert_eq!(flashes.going.len(), 2, "the first is forgotten");
+    }
+
+    /// Flashes of windows at one place (maximized ones, say) are as far apart there as a
+    /// window's own are.
+    #[test]
+    fn a_place_shows_one_flash_at_a_time() {
+        let window = |n| Marked::Window(WindowId::from_parts(n, 0));
+        let at = |x| {
+            Rect::new(Point::new(x, 0.0), Size::new(9.0, 9.0).expect("a size")).expect("a rect")
+        };
+        let mut flashes = Flashes::default();
+        let shown = |flashes: &mut Flashes, id, t| -> Vec<Marked> {
+            let going = flashes.begin(id, ms(t));
+            going
+                .into_iter()
+                .filter(|flash| flashes.has_room(id, flash, at(0.0)))
+                .map(|flash| flash.marked)
+                .collect()
+        };
+        for (n, at) in [(1, 0), (2, 160), (3, 320)] {
+            flashes.start(window(n), ms(at));
+            assert_eq!(shown(&mut flashes, LEFT, at), [window(1)], "at {at}");
+        }
+        assert_eq!(shown(&mut flashes, LEFT, 410), [], "the first ended");
+        assert_eq!(
+            shown(&mut flashes, RIGHT, 410),
+            [window(3)],
+            "its own places"
+        );
+        let third = flashes.begin(LEFT, ms(410)).remove(0);
+        assert!(flashes.has_room(LEFT, &third, at(5.0)), "another place");
+        flashes.start(window(4), ms(499));
+        assert_eq!(shown(&mut flashes, LEFT, 499), [], "too soon after it");
+        flashes.start(window(5), ms(500));
+        assert_eq!(shown(&mut flashes, LEFT, 500), [window(5)]);
+        flashes.output_gone(LEFT);
+        assert_eq!(flashes.shown.len(), 1);
     }
 
     /// An output draws on while a scene of its had a flash that did not end, its end too, and
