@@ -194,11 +194,17 @@ fn started(mut fixture: Fixture, state: &Path) -> Fixture {
 /// More time has passed than the applications take to start again, since kokeWM started and
 /// since they asked for their sessions.
 fn long_after(fixture: &mut Fixture) {
+    login_is_over(fixture);
     let restore = &mut fixture.state_mut().session_restore;
-    let asked = restore.asked.values_mut().map(|(_, asked)| asked);
-    for at in asked.chain(&mut restore.started) {
-        *at = MonoTime::from_since_origin(Duration::ZERO);
+    for (_, asked) in restore.asked.values_mut() {
+        *asked = MonoTime::from_since_origin(Duration::ZERO);
     }
+}
+
+/// More time has passed since kokeWM started than the applications take to start again.
+fn login_is_over(fixture: &mut Fixture) {
+    let restore = &mut fixture.state_mut().session_restore;
+    restore.started = Some(MonoTime::from_since_origin(Duration::ZERO));
 }
 
 /// kokeWM ends: its clients go after what is remembered is settled, and its file is written.

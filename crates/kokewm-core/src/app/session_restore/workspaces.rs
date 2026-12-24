@@ -7,8 +7,9 @@
 //! |---|---|
 //! | the policy declared no groups yet, or its monitor is away | is placed as the policy has it, and goes into its workspace in the batch that declares it, or once it is home |
 //! | the login ([`State::is_login`]) | is kept in it: the policy host declares its groups for its built-in policy first and for the user's once that runs, which may have another grid, and puts the windows of the world it knows, not always the latest, into the groups shown |
-//! | it was moved into another group since the policy declared them, or the user dropped it where it belongs | stays there |
+//! | it was moved into another group since the policy declared them, or the user dropped it, and its monitor is not away | stays there |
 //! | the user moves or resizes it | stays in their hand |
+//! | it is still to map | follows its workspace until then, and maps in it |
 //!
 //! Until the window is in its workspace, that one stays the remembered one.
 
@@ -54,8 +55,9 @@ struct Awaited {
 enum Until {
     /// Until its workspace is there.
     ItIsThere,
-    /// Until the login ends, or it is moved out of the group it was left in, if it is in one:
-    /// that of its workspace, or the one the policy chose as it has no such workspace so far.
+    /// Until the login ended and it is mapped, or it is moved out of the group it was left in, if
+    /// it is in one: that of its workspace, or the one the policy chose as it has no such
+    /// workspace so far.
     LoginEnds(Option<GroupId>),
 }
 
@@ -63,13 +65,6 @@ impl Awaiting {
     /// Window `id` is left where it is.
     pub(super) fn forget(&mut self, id: WindowId) {
         self.0.remove(&id);
-    }
-}
-
-impl Awaited {
-    /// Whether it was moved out of the group it was left in; `group` is its group now.
-    fn was_taken_out(&self, group: Option<GroupId>) -> bool {
-        matches!(self.until, Until::LoginEnds(Some(left)) if group != Some(left))
     }
 }
 
@@ -83,8 +78,7 @@ impl State {
     ) {
         let until = match group {
             None => Until::ItIsThere,
-            Some(_) if self.is_login() => Until::LoginEnds(group),
-            Some(_) => return,
+            Some(_) => Until::LoginEnds(group),
         };
         let awaiting = &mut self.session_restore.windows.awaiting;
         awaiting.0.insert(id, Awaited { workspace, until });
@@ -93,9 +87,27 @@ impl State {
     /// The workspace window `id` is remembered in though it may not be in it.
     pub(super) fn awaited_workspace(&self, id: WindowId) -> Option<&Workspace> {
         let awaited = self.session_restore.windows.awaiting.0.get(&id)?;
-        let is_over = matches!(awaited.until, Until::LoginEnds(_)) && !self.is_login();
-        let is_elsewhere = awaited.was_taken_out(self.windows.group(id));
-        (!is_over && !is_elsewhere).then_some(&awaited.workspace)
+        self.is_awaited(id, awaited).then_some(&awaited.workspace)
+    }
+
+    /// Whether window `id` is still to go into its workspace, or to be kept in it.
+    fn is_awaited(&self, id: WindowId, awaited: &Awaited) -> bool {
+        // Nobody took one still to map anywhere: it may get its group only as it maps.
+        !self.windows.is_mapped(id)
+            || match awaited.until {
+                Until::ItIsThere => true,
+                Until::LoginEnds(left) => {
+                    self.is_login() && left.is_none_or(|left| self.windows.group(id) == Some(left))
+                }
+            }
+    }
+
+    /// The group window `id` is left in as its workspace is not there; `None`: the policy is
+    /// still to choose, as it starts `anew`, or no longer has the one the window is in.
+    fn left_in(&self, id: WindowId, anew: bool) -> Option<GroupId> {
+        let group = self.windows.group(id).filter(|_| !anew)?;
+        let mut declared = self.windows.declared_groups().iter();
+        (self.windows.is_mapped(id) && declared.any(|spec| spec.id == group)).then_some(group)
     }
 
     /// Takes the restored windows that came home, or whose workspace is there, into it. Every
@@ -117,25 +129,22 @@ impl State {
     /// [`Self::groups_restored`].
     pub(in crate::app) fn restored_groups(&mut self, anew: bool) -> Vec<RestoredGroup> {
         let awaiting = std::mem::take(&mut self.session_restore.windows.awaiting);
-        let is_login = self.is_login();
         let mut kept = Awaiting::default();
         let mut restored = Vec::new();
         for (window, mut awaited) in awaiting.0 {
+            if !self.is_awaited(window, &awaited) {
+                continue;
+            }
             if self.interactive.holds(window) {
+                if awaited.until != Until::ItIsThere {
+                    awaited.until = Until::LoginEnds(self.left_in(window, anew));
+                }
                 kept.0.insert(window, awaited);
                 continue;
             }
-            // One still to map may get its group only then: nobody took it anywhere.
-            let now = self.windows.group(window);
-            let is_mapped = self.windows.is_mapped(window);
-            let is_over = matches!(awaited.until, Until::LoginEnds(_)) && !is_login;
-            if is_over || (is_mapped && awaited.was_taken_out(now)) {
-                continue;
-            }
             let on = self.output_of_restored(window);
-            let group = self.group_of(&awaited.workspace, on);
-            if let Some(group) = group {
-                let stays = now == Some(group);
+            awaited.until = if let Some(group) = self.group_of(&awaited.workspace, on) {
+                let stays = self.windows.group(window) == Some(group);
                 if anew || !stays {
                     restored.push(RestoredGroup {
                         window,
@@ -143,14 +152,11 @@ impl State {
                         stays,
                     });
                 }
-            }
-            awaited.until = match group {
-                Some(_) if is_login => Until::LoginEnds(group),
-                Some(_) => continue,
-                None if self.may_come(&awaited.workspace, window, on) => Until::ItIsThere,
-                // Where the policy leaves it as it starts anew.
-                None if is_login => Until::LoginEnds(now.filter(|_| is_mapped && !anew)),
-                None => continue,
+                Until::LoginEnds(Some(group))
+            } else if self.may_come(&awaited.workspace, window, on) {
+                Until::ItIsThere
+            } else {
+                Until::LoginEnds(self.left_in(window, anew))
             };
             kept.0.insert(window, awaited);
         }
