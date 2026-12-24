@@ -5,7 +5,7 @@
 
 use koke_dbus::shortcuts::{AskedShortcut, BindRequest, BoundShortcut, SessionId};
 
-use super::assign::{Assignment, assign};
+use super::assign::{Assignment, assign, configured};
 use crate::config::GlobalShortcutsConfig;
 use crate::input::shortcut_keys::{ShortcutKey, ShortcutNumber};
 use crate::input::table::BindingTable;
@@ -24,6 +24,8 @@ pub(super) struct Registry {
     retired: Vec<(ShortcutNumber, SessionId, String)>,
     /// What each application asked for last, the latest one last.
     known: Vec<Known>,
+    /// The reasons told ([`Changes::problems`]) that still hold.
+    told: Vec<String>,
 }
 
 /// An application that bound shortcuts this run.
@@ -40,7 +42,8 @@ pub(super) struct Known {
 pub(super) struct Changes {
     /// The sessions in which a shortcut has other keys now.
     pub(super) sessions: Vec<SessionId>,
-    /// Why shortcuts do not get the keys the user gave them, each new reason once.
+    /// Why shortcuts do not get the keys the user gave them: each reason once for as long as
+    /// the configuration and the bindings give it, however often an application binds.
     pub(super) problems: Vec<String>,
 }
 
@@ -149,6 +152,10 @@ impl Registry {
             .flat_map(|s| s.shortcuts.iter().map(|c| (s.app_id.as_str(), &c.asked)))
             .collect();
         let mut assigned = assign(config, table, &asked).into_iter();
+        let holding: Vec<_> = (config.settings())
+            .filter_map(|(app_id, id)| configured(config, table, app_id, id)?.problem)
+            .collect();
+        self.told.retain(|told| holding.contains(told));
         let mut changes = Changes::default();
         for session in &mut self.sessions {
             for shortcut in &mut session.shortcuts {
@@ -159,9 +166,9 @@ impl Registry {
                     changes.sessions.push(session.id);
                 }
                 if let Some(problem) = &assignment.problem
-                    && shortcut.assignment.problem.as_ref() != Some(problem)
-                    && !changes.problems.contains(problem)
+                    && !self.told.contains(problem)
                 {
+                    self.told.push(problem.clone());
                     changes.problems.push(problem.clone());
                 }
                 shortcut.assignment = assignment;
@@ -327,6 +334,15 @@ mod tests {
         let table = BindingTable::new(ModKey::Super);
         assert_eq!(registry.assign(&refused, &table).problems.len(), 1);
         assert_eq!(registry.assign(&refused, &table), Changes::default());
+
+        registry.close(SessionId::from_raw(1));
+        registry.bind(request(3, "app", &["talk"]));
+        let again = registry.assign(&refused, &table);
+        assert_eq!(again, Changes::default(), "the application asks on and on");
+
+        assign_with(&mut registry, TALK);
+        let broken_again = registry.assign(&refused, &table);
+        assert_eq!(broken_again.problems.len(), 1);
     }
 
     #[test]

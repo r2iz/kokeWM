@@ -40,6 +40,16 @@ fn serve(address: BusAddress) -> Served<FakeShortcutsBackend> {
 }
 
 fn serve_with<B: ShortcutsBackend + 'static>(config: DbusConfig, backend: B) -> Served<B> {
+    let (served, events) = launch(config, backend);
+    assert_eq!(events.recv_timeout(TIMEOUT), Ok(DbusEvent::Ready));
+    served
+}
+
+/// The D-Bus thread of `config`, and what it tells of its faces.
+fn launch<B: ShortcutsBackend + 'static>(
+    config: DbusConfig,
+    backend: B,
+) -> (Served<B>, mpsc::Receiver<DbusEvent>) {
     let backend = Arc::new(backend);
     let (shortcuts, handle) = GlobalShortcuts::new(Arc::clone(&backend) as Arc<_>);
     let (events_tx, events) = mpsc::channel();
@@ -54,12 +64,12 @@ fn serve_with<B: ShortcutsBackend + 'static>(config: DbusConfig, backend: B) -> 
         |_| {},
     )
     .expect("the D-Bus thread");
-    assert_eq!(events.recv_timeout(TIMEOUT), Ok(DbusEvent::Ready));
-    Served {
+    let served = Served {
         backend,
         handle,
         service,
-    }
+    };
+    (served, events)
 }
 
 fn wait_until(what: &str, done: impl Fn() -> bool) {
@@ -292,6 +302,26 @@ fn the_sessions_end_with_their_frontend_and_with_the_bus() {
     wait_until("the sessions of the bus that went", || {
         served.backend.closed_sessions() == sessions() && !served.handle.is_served()
     });
+}
+
+/// The compositor can tell that nobody asks through the portal (`kokectl shortcuts list` says
+/// so): its face is not asked for, or another process has its name.
+#[test]
+fn a_portal_that_is_not_published_is_not_served() {
+    let sandbox = Sandbox::for_test("gs-taken").expect("a sandbox");
+    let bus = PrivateBus::start(&sandbox, BusKind::Session, &[]).expect("a bus");
+    let address = BusAddress::parse(bus.address().to_str().expect("UTF-8")).expect("a path");
+    let not_asked = DbusConfig::new(Some(address.clone()), Faces::none());
+    let served = serve_with(not_asked, FakeShortcutsBackend::default());
+    assert!(!served.handle.is_served());
+
+    let other = connect(&address);
+    other.request_name(BACKEND).expect("the backend's name");
+    let taken = DbusConfig::new(Some(address), Faces::none().with(Face::GlobalShortcuts));
+    let (served, events) = launch(taken, FakeShortcutsBackend::default());
+    let lost = events.recv_timeout(TIMEOUT);
+    assert_eq!(lost, Ok(DbusEvent::NameLost(BACKEND)));
+    wait_until("the shortcuts let go", || !served.handle.is_served());
 }
 
 /// A compositor that never answers, and hears of the sessions that close.

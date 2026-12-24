@@ -13,8 +13,8 @@ pub(super) fn shortcuts(s: &Shortcuts) -> String {
     let mut text = String::new();
     if !s.portal {
         text.push_str(
-            "kokeWM serves no GlobalShortcuts portal now ([portal] mutter in config.toml): no \
-             application can ask for shortcuts\n",
+            "kokeWM serves no GlobalShortcuts portal now, so no application can ask for \
+             shortcuts: [portal] mutter in config.toml is off, or kokeWM's log says why\n",
         );
     }
     if s.apps.is_empty() {
