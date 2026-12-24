@@ -11,6 +11,7 @@ use smithay::utils::{Physical, Rectangle};
 use super::{OutputElement, surface_elements};
 use crate::app::color::scanout_eligibility;
 use crate::elements::color::SceneColor;
+use crate::elements::layer::window_layer_elements;
 use crate::output::planes::{CursorFacts, SourceBuffer};
 use crate::testkit::client::{ClientToplevel, TestClient};
 use crate::testkit::fixture::Fixture;
@@ -69,7 +70,7 @@ fn element(fixture: &mut Fixture) -> OutputElement<RecordingRenderer> {
     surfaces.remove(0)
 }
 
-fn drawn(element: &OutputElement<RecordingRenderer>) -> Vec<RecordedOp> {
+fn drawn(element: &impl RenderElement<RecordingRenderer>) -> Vec<RecordedOp> {
     let mut renderer = RecordingRenderer::new();
     let mut framebuffer = RecordingFramebuffer::new((1280, 800).into());
     let dst = element.geometry(1.0.into());
@@ -94,13 +95,12 @@ fn drawn(element: &OutputElement<RecordingRenderer>) -> Vec<RecordedOp> {
     renderer.frames()[0].ops.clone()
 }
 
-#[test]
-fn a_pixel_is_drawn_as_a_solid_of_the_viewports_size() {
-    let (mut fixture, _client, _top) = mapped([FULL, 0, HALF, FULL]);
-    let element = element(&mut fixture);
-    let dst = element.geometry(1.0.into());
-    assert_eq!(dst.size, SHOWN.into());
-    let [RecordedOp::Solid { dst: at, color, .. }] = &drawn(&element)[..] else {
+/// `element` draws the premultiplied (1, 0, 0.5, 1) at `dst` alone.
+fn assert_drawn_solid(
+    element: &(impl RenderElement<RecordingRenderer> + std::fmt::Debug),
+    dst: Rectangle<i32, Physical>,
+) {
+    let [RecordedOp::Solid { dst: at, color, .. }] = &drawn(element)[..] else {
         panic!("a solid: {element:?}");
     };
     assert_eq!(*at, dst);
@@ -108,6 +108,36 @@ fn a_pixel_is_drawn_as_a_solid_of_the_viewports_size() {
     for (got, want) in color.components().into_iter().zip(want.components()) {
         assert!((got - want).abs() < 1e-6, "{color:?}");
     }
+}
+
+#[test]
+fn a_pixel_is_drawn_as_a_solid_of_the_viewports_size() {
+    let (mut fixture, _client, _top) = mapped([FULL, 0, HALF, FULL]);
+    let element = element(&mut fixture);
+    let dst = element.geometry(1.0.into());
+    assert_eq!(dst.size, SHOWN.into());
+    assert_drawn_solid(&element, dst);
+}
+
+/// A window's capture and its thumbnail are made of its raw layer: the solid is in it too.
+#[test]
+fn a_pixel_is_a_solid_in_its_windows_layer() {
+    let (mut fixture, _client, _top) = mapped([FULL, 0, HALF, FULL]);
+    let id = fixture.output_id();
+    let scene = fixture
+        .state_mut()
+        .scene_at(id, MonoTime::from_since_origin(std::time::Duration::ZERO));
+    let layer = window_layer_elements(
+        &mut RecordingRenderer::new(),
+        &scene.windows[0].window,
+        (0, 0).into(),
+        1.0.into(),
+        &SceneColor::default(),
+    );
+    let [element] = &layer[..] else {
+        panic!("one surface: {layer:?}");
+    };
+    assert_drawn_solid(element, Rectangle::from_size(SHOWN.into()));
 }
 
 /// Only a pixel of full alpha hides what is behind it.

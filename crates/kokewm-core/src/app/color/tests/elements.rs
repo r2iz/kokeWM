@@ -11,7 +11,7 @@
 use koke_color::{AdaptKind, AdaptTarget, DisplayLuminance, Nits, OutputColor, SurfaceDecode, Tf};
 use koke_geom::{OutputFrame, Rect, Scale120, Size};
 use koke_render::ops::TextureColor;
-use smithay::backend::renderer::element::{Element, Id};
+use smithay::backend::renderer::element::{Element, Id, RenderElement};
 use smithay::backend::renderer::{Frame, ImportMem, Renderer};
 use smithay::utils::Rectangle;
 use wayland_protocols::wp::color_management::v1::client::wp_color_manager_v1::{
@@ -20,6 +20,7 @@ use wayland_protocols::wp::color_management::v1::client::wp_color_manager_v1::{
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 use super::{bound, children, described, gamma22, named, pq, window_surface};
+use crate::app::color::planned_colors;
 use crate::elements::overlay::{OverlayCache, output_elements_at};
 use crate::elements::scene::{OutputElement, SceneSnapshot, SceneWindowLayer};
 use crate::fx::VisualState;
@@ -228,10 +229,9 @@ fn a_pq_window_is_drawn_decoded_and_adapted_to_its_outputs_target() {
 /// Draws `element` whole on a frame of `out` of `renderer`: what the frame records.
 fn draw_whole(
     renderer: &mut RecordingRenderer,
-    element: &OutputElement<RecordingRenderer>,
+    element: &impl RenderElement<RecordingRenderer>,
     out: &OutputFrame,
 ) -> Vec<RecordedOp> {
-    use smithay::backend::renderer::element::RenderElement;
     let size = out.mode_size();
     let mut framebuffer = RecordingFramebuffer::new((size.w(), size.h()).into());
     let scale = smithay::utils::Scale::from(1.0);
@@ -731,7 +731,8 @@ fn solid_drawn(fixture: &Fixture, elements: &Elements) -> [f32; 4] {
 }
 
 /// ADR-035 decision 1: a single-pixel buffer in PQ is drawn as its color decoded and adapted,
-/// as a buffer of pixels is, also faded, tilted and on a cube's face.
+/// as a buffer of pixels is, also faded, tilted and on a cube's face; in its window's raw layer
+/// (a capture of the window, a thumbnail) it is decoded.
 #[test]
 fn a_pq_single_pixel_is_its_decoded_solid_wherever_it_is_drawn() {
     use crate::fx::Tilt;
@@ -780,8 +781,31 @@ fn a_pq_single_pixel_is_its_decoded_solid_wherever_it_is_drawn() {
     });
     assert_solid(&scene, whole, "tilted");
     scene.windows[0].visual = None;
+    let window = scene.windows[0].window.clone();
     on_a_cube(&mut scene);
     assert_solid(&scene, whole, "on a cube");
+
+    let layer = crate::elements::layer::window_layer_elements(
+        &mut RecordingRenderer::new(),
+        &window,
+        (0, 0).into(),
+        1.0.into(),
+        &planned_colors(),
+    );
+    let [pixel] = &layer[..] else {
+        panic!("one surface: {layer:?}");
+    };
+    let ops = draw_whole(&mut RecordingRenderer::new(), pixel, &frame(&fixture));
+    let [RecordedOp::Solid { color, .. }] = &ops[..] else {
+        panic!("a solid: {ops:?}");
+    };
+    let want = decode.apply([value, value, value, 1.0]);
+    for (got, want) in color.components().into_iter().zip(want) {
+        assert!(
+            (f64::from(got) - want).abs() < 1e-4,
+            "in its layer: {ops:?}"
+        );
+    }
 }
 
 /// The colors of the planes among `elements` that draw a surface, and of those that draw a
