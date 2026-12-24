@@ -84,6 +84,8 @@ mod taskbar;
 mod tearing_control;
 mod text_input;
 mod timing;
+#[cfg(test)]
+mod toplevel_drag;
 mod toplevel_list;
 mod virtual_keyboard;
 mod virtual_pointer;
@@ -130,6 +132,8 @@ pub use syncobj::{ClientTimeline, TimelinePoint};
 pub use taskbar::{ClientTaskbar, RectangleOn, TaskbarEvent, TaskbarRequest, TaskbarToplevel};
 pub use text_input::{ClientTextInput, TextInputEvent, TextInputRequest};
 pub use timing::{ClientFeedback, FeedbackEvent, PresentedFeedback};
+#[cfg(test)]
+pub(crate) use toplevel_drag::ClientToplevelDrag;
 pub use toplevel_list::ForeignToplevel;
 pub use workspace::{
     CAN_ACTIVATE, ClientWorkspaces, ToldGroup, ToldWorkspace, WORKSPACE_ACTIVE, WorkspaceEvent,
@@ -479,6 +483,8 @@ struct Events {
     content_types: content_type::ContentTypes,
     #[cfg(test)]
     tearing: Option<tearing_control::Manager>,
+    #[cfg(test)]
+    toplevel_drag: Option<toplevel_drag::Manager>,
     /// What the surfaces multiply their alpha by.
     alpha_modifiers: alpha_modifier::AlphaModifiers,
     /// The color managers and image descriptions, and what they were told.
@@ -2333,6 +2339,10 @@ impl Dispatch<WlRegistry, ()> for Events {
             #[cfg(test)]
             "wp_tearing_control_manager_v1" => {
                 events.tearing = Some(registry.bind(name, 1, qh, ()))
+            }
+            #[cfg(test)]
+            "xdg_toplevel_drag_manager_v1" => {
+                events.toplevel_drag = Some(registry.bind(name, 1, qh, ()))
             }
             "wp_content_type_manager_v1" => {
                 events.content_types.manager = Some(registry.bind(name, 1, qh, ()));

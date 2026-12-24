@@ -265,9 +265,8 @@ fn a_drag_released_over_nothing_is_cancelled() {
     assert_eq!(t.fixture.census().count(DRAGS), 0);
 }
 
-/// A drag whose source the client destroys (as it does to cancel it) ends at the next
-/// input: it leaves the surface it is over, and the pointer goes back to the surface
-/// under it.
+/// A drag whose source the client destroys (as it does to cancel it) ends right away: it
+/// leaves the surface it is over, and the pointer goes back to the surface under it.
 #[test]
 fn a_drag_whose_source_goes_ends() {
     let mut t = TwoClients::new();
@@ -277,10 +276,10 @@ fn a_drag_whose_source_goes_ends() {
 
     t.source.destroy_drag_source().expect("destroyed");
     t.both();
-    t.move_to((82.0, 72.0));
 
     assert_eq!(t.target.drag_events().last(), Some(&DragEvent::Leave));
     assert_eq!(t.fixture.census().count(DRAGS), 0);
+    t.move_to((82.0, 72.0));
     assert_eq!(
         pointer(t.target.seat_events()),
         [
@@ -688,4 +687,48 @@ fn a_policy_warp_cannot_retarget_a_drag() {
     assert_eq!(t.fixture.state().pointer_location(), before);
     assert!(t.target.drag_events().is_empty());
     t.release();
+}
+
+/// A client starts a drag on the press its open menu's grab is of: with the button down still, the
+/// drag takes the pointer from the menu, which goes, and ends as any other; without, there is
+/// none, and the menu stays.
+#[test]
+fn a_drag_on_an_open_menus_press_ends_the_menu() {
+    for held in [true, false] {
+        let mut t = TwoClients::new();
+        t.fixture.pointer_at(10.0, 10.0);
+        t.fixture.button(BTN_LEFT, true);
+        t.both();
+        let menu = t
+            .source
+            .create_popup(
+                PopupParent::Toplevel(t.source_window),
+                PopupSpec::at((20, 20), (30, 20)),
+            )
+            .expect("a popup");
+        t.source.grab_popup(menu).expect("a grab request");
+        t.source.commit_popup(menu).expect("the initial commit");
+        t.both();
+        assert!(t.fixture.state().seat.pointer.is_grabbed());
+        if !held {
+            t.release();
+        }
+        t.source
+            .start_drag(t.source_window, MIME, DATA, false)
+            .expect("a request");
+        t.both();
+
+        assert_eq!(t.fixture.census().count(DRAGS), u64::from(held));
+        if held {
+            assert_eq!(t.source.popups_done(), [menu]);
+            t.move_to((80.0, 70.0));
+            t.release();
+            assert_eq!(t.take_drop(), DATA);
+        } else {
+            assert_eq!(t.source.popups_done(), []);
+            assert_eq!(t.source.source_events(), [SourceEvent::Cancelled]);
+        }
+        assert_eq!(t.fixture.census().count(DRAGS), 0);
+        assert!(t.fixture.state().drag.is_none());
+    }
 }

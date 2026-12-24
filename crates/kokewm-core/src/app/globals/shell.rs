@@ -6,7 +6,8 @@
 //! `app::decoration`. With xdg-foreign (v1 and v2, kokeWM's own `protocols::xdg_foreign`,
 //! one table), a client exports its toplevel's handle and another client (a portal) imports
 //! it and makes it the parent of a dialog of its own: the dialog is then a dialog of that
-//! window (`app::xdg_foreign`). The panels, wallpapers and launchers of wlr-layer-shell are
+//! window (`app::xdg_foreign`). With xdg-toplevel-drag, a client's drag carries a window
+//! (`app::toplevel_drag`). The panels, wallpapers and launchers of wlr-layer-shell are
 //! `app::layers`.
 
 #[cfg(all(test, feature = "testkit"))]
@@ -23,6 +24,7 @@ use smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager;
 
 use crate::app::State;
 use crate::protocols::xdg_foreign::{self, XdgForeign};
+use crate::protocols::xdg_toplevel_drag;
 
 pub(crate) struct ShellGlobals {
     pub(crate) compositor: CompositorState,
@@ -40,6 +42,7 @@ impl ShellGlobals {
     /// says otherwise (`State::config_applied`).
     pub(super) fn new(display: &DisplayHandle) -> Self {
         xdg_foreign::create_globals::<State>(display);
+        xdg_toplevel_drag::create_global::<State>(display);
         let mut toplevel_icon = XdgToplevelIconManager::new::<State>(display);
         toplevel_icon.replace_icon_sizes([16, 24, 32, 48, 64]);
         Self {

@@ -121,6 +121,7 @@ pub(crate) mod stats;
 mod stop;
 pub(crate) mod supervisor;
 pub(crate) mod thumbnails;
+mod toplevel_drag;
 mod toplevel_icons;
 mod toplevel_list;
 mod transitions;
@@ -215,6 +216,8 @@ pub struct State {
     drag: Option<dnd::Drag>,
     /// The release just handled dropped a drag where a client took it (`app::dnd`).
     drop_taken: bool,
+    /// The windows clients attach to their drags (`app::toplevel_drag`).
+    toplevel_drag: toplevel_drag::ToplevelDrag,
     /// Where input goes, and what it asked of the backend.
     input: InputState,
     deferred: Deferred,
@@ -390,6 +393,7 @@ impl State {
             cursor,
             drag: None,
             drop_taken: false,
+            toplevel_drag: toplevel_drag::ToplevelDrag::default(),
             input: InputState::default(),
             deferred: Deferred::default(),
             dmabuf_buffers,

@@ -436,7 +436,7 @@ impl State {
                 match (own, before) {
                     // A window that started fullscreen has no place of its own (the one it
                     // mapped at was chosen without its size).
-                    (None, WindowMode::Fullscreen) => {
+                    (None, WindowMode::Fullscreen) if !self.restores_under_pointer(id) => {
                         self.output_area_of(id, None).map(Goes::Centered)
                     }
                     _ => restore.map(Goes::To),

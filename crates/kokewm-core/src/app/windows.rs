@@ -262,6 +262,7 @@ impl State {
         }
         self.dismiss_popups(surface);
         self.agent_window_gone(id);
+        self.detach_from_drag(id);
         self.hand_dialogs_up(id, self.windows.parent(id).filter(|_| mapped));
         if let Some(record) = self.windows.remove(id) {
             for (_, entry) in self.outputs.iter() {
@@ -354,6 +355,7 @@ impl State {
         if !asked || self.windows.is_mapped(id) || self.ui_paint.icons.follows(id) {
             self.refresh_window_icon_from_facts(id, &toplevel);
         }
+        self.follow_toplevel_drag();
         // The pointer is settled after the commits of the dispatch (`commit`).
         self.follow_focus_change(focus);
         self.poll_policy();
@@ -389,6 +391,7 @@ impl State {
         let focus_on_map = record.focus_on_map;
         match (mapped, self.windows.is_mapped(id)) {
             (true, false) => {
+                self.map_where_dragged(id);
                 if self.windows.position(id).is_none() {
                     // The policy has not answered (or its answer was refused).
                     let corner = self
@@ -418,6 +421,7 @@ impl State {
                     self.decoration_mapped(id, &toplevel);
                 }
                 self.agent_window_gone(id);
+                self.detach_from_drag(id);
                 let _known = self.windows.unmap(id);
                 // A pick of it that awaits the policy's answer is as refused, as when it goes (a
                 // client's activation of it still waits for its next mapping).
@@ -564,7 +568,7 @@ impl State {
     /// sends the initial configure that waited for the decision.
     pub(super) fn placement_decided(&mut self, id: WindowId, placement: Option<Placement>) {
         if let Some(placement) = placement {
-            self.place_new(id, placement);
+            self.place_new(id, self.placed_by_drag(id, placement));
         }
         self.send_initial_configure(id);
     }
@@ -897,12 +901,14 @@ impl State {
     /// What `at` is on among the fullscreen windows in front on the output there (see
     /// [`Self::front_fullscreen`]).
     pub(super) fn fullscreen_hit(&self, at: Point<f64, GlobalLogical>) -> Option<Hit<WlSurface>> {
+        let dragged = self.dragged_window();
         let area = self
             .outputs
             .iter()
             .map(|(_, entry)| entry.frame.logical_rect().to_f64())
             .find(|area| area.contains_point(at))?;
-        self.front_fullscreen(&area).into_iter().find_map(|id| {
+        let front = self.front_fullscreen(&area).into_iter();
+        front.filter(|&id| Some(id) != dragged).find_map(|id| {
             let (surface, origin) = self.surface_under(id, at)?;
             Some(Hit::Surface {
                 target: FocusTarget::Window(id),

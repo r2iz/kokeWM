@@ -195,6 +195,12 @@ impl PointerCursor {
         }
     }
 
+    /// kokeWM's own shape, while it is set.
+    #[cfg(test)]
+    pub(crate) fn overridden(&self) -> Option<CursorIcon> {
+        self.overridden
+    }
+
     /// What shows: the compositor's shape, else what was asked for (the default shape for a
     /// cursor surface that is gone).
     fn shown(&self) -> CursorImageStatus {

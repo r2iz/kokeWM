@@ -46,11 +46,14 @@
 //! channels where the move or resize is while it goes on, and they return at the release's
 //! velocity, read as it ends (J-6146), or still for a cancel.
 //!
+//! A window attached to a client's drag moves the same way, without this grab ([`carry`]).
+//!
 //! The grab's callbacks run inside Smithay's pointer: what they do must not use the pointer
 //! (its lock is held). What follows a move's step and the end of a grab waits for
 //! [`State::finish_interactive`], which the input path calls after it hands each event to the
 //! pointer.
 
+mod carry;
 mod snap;
 mod velocity;
 
@@ -86,6 +89,7 @@ use crate::wm::interactive::{Drag, Interaction, ResizeEdges, SizeLimits};
 use crate::wm::ops::{WindowMode, WmOp};
 use crate::wm::snap::{Grip, far_enough};
 use crate::wm::{ArrivalTicket, WindowId};
+pub(super) use carry::CarryEnd;
 use snap::{SnapPreview, Snapped};
 pub(crate) use velocity::Following;
 
@@ -122,6 +126,7 @@ pub(super) struct InteractiveState {
 #[derive(Copy, Clone, Debug)]
 struct Dragging {
     window: WindowId,
+    held_by: HeldBy,
     drag: Drag,
     /// Where the grab saw the pointer last.
     pointer: Point<f64, GlobalLogical>,
@@ -131,6 +136,15 @@ struct Dragging {
     restore: Option<Rect<f64, GlobalLogical>>,
     /// The output the window was on when the move started.
     from: Option<OutputId>,
+}
+
+/// What has the pointer while a window is moved or resized.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum HeldBy {
+    /// kokeWM's grab, from the press of this button.
+    Press(u32),
+    /// The grab of the client's drag the window is attached to ([`carry`]).
+    Drag,
 }
 
 /// How far a move took a maximized window out of its maximize.
@@ -199,10 +213,11 @@ impl InteractiveState {
     }
 }
 
-/// kokeWM's grab of the pointer while the user moves or resizes `window`.
+/// kokeWM's grab of the pointer while the user moves or resizes `window`, or, with none, for
+/// the rest of a click that is no client's ([`State::swallow_click`]).
 struct InteractiveGrab {
     start: GrabStartData<State>,
-    window: WindowId,
+    window: Option<WindowId>,
 }
 
 impl State {
@@ -217,16 +232,21 @@ impl State {
         interaction: Interaction,
         button: u32,
     ) -> bool {
-        !self.agent_blocked(id) && self.start_interactive(id, interaction, button)
+        !self.agent_blocked(id) && self.start_interactive(id, interaction, HeldBy::Press(button))
     }
 
     pub(super) fn begin_delegated_move(&mut self, id: WindowId) -> bool {
         !self.agent_desktop()
             && self.agent_blocked(id)
-            && self.start_interactive(id, Interaction::Move, BTN_LEFT)
+            && self.start_interactive(id, Interaction::Move, HeldBy::Press(BTN_LEFT))
     }
 
-    fn start_interactive(&mut self, id: WindowId, interaction: Interaction, button: u32) -> bool {
+    fn start_interactive(
+        &mut self,
+        id: WindowId,
+        interaction: Interaction,
+        held_by: HeldBy,
+    ) -> bool {
         if self.interactive.drag.is_some() {
             return false;
         }
@@ -251,6 +271,10 @@ impl State {
             (Some(WindowMode::Maximized), Interaction::Move) => {
                 (Stage::Maximized(Grip::new(start, pointer)), None)
             }
+            // The user's move leaves a fullscreen window alone; the client asks for this one.
+            (Some(WindowMode::Fullscreen), Interaction::Move) if held_by == HeldBy::Drag => {
+                (Stage::Maximized(Grip::new(start, pointer)), None)
+            }
             _ => return false,
         };
         if snapped && interaction != Interaction::Move {
@@ -265,6 +289,7 @@ impl State {
         );
         self.interactive.drag = Some(Dragging {
             window: id,
+            held_by,
             drag,
             pointer,
             stage,
@@ -274,7 +299,10 @@ impl State {
         self.interactive.tracked = Some(velocity::Tracked::new(id));
         self.interactive.released_at = None;
         self.interactive.cancelling = false;
-        let picked = self.pick_move(id);
+        let picked = match held_by {
+            HeldBy::Press(_) => self.pick_move(id),
+            HeldBy::Drag => SimulationChoice::None,
+        };
         self.interactive.picked = Some((id, picked));
         // The window follows the pointer where it rests: its crossfade (and its unsnap's, or
         // a maximize's end, which seed none) ends now.
@@ -297,20 +325,9 @@ impl State {
             });
             toplevel.send_pending_configure();
         }
-        let pointer = self.seat.pointer.clone();
-        let grab = InteractiveGrab {
-            start: GrabStartData {
-                // No surface: the grab outlives a window that goes (`forget_interactive`)
-                // until the buttons are up, and holds none of its surfaces.
-                focus: None,
-                button,
-                location: pointer.current_location(),
-            },
-            window: id,
-        };
-        pointer.set_grab(self, grab, SERIAL_COUNTER.next_serial(), Focus::Clear);
-        // A popup's grab ends: this grab took the pointer from it.
-        self.follow_focus();
+        if let HeldBy::Press(button) = held_by {
+            self.hold_pointer(Some(id), button);
+        }
         self.override_cursor(self.interactive.cursor());
         self.tell_held_move_end(id);
         self.tell_policy(Change::InteractiveStarted(id, interaction));
@@ -861,6 +878,31 @@ impl State {
         }
     }
 
+    /// Takes the pointer from the grab in progress and from the clients until the buttons down
+    /// are up.
+    pub(super) fn swallow_click(&mut self) {
+        if let Some(start) = self.seat.pointer.grab_start_data() {
+            self.hold_pointer(None, start.button);
+        }
+    }
+
+    fn hold_pointer(&mut self, window: Option<WindowId>, button: u32) {
+        let pointer = self.seat.pointer.clone();
+        let grab = InteractiveGrab {
+            start: GrabStartData {
+                // No surface: the grab outlives a window that goes (`forget_interactive`)
+                // until the buttons are up, and holds none of its surfaces.
+                focus: None,
+                button,
+                location: pointer.current_location(),
+            },
+            window,
+        };
+        pointer.set_grab(self, grab, SERIAL_COUNTER.next_serial(), Focus::Clear);
+        // A popup's grab ends: this grab took the pointer from it.
+        self.follow_focus();
+    }
+
     /// Tells the policy now how window `id`'s last move ended, if a batch still holds that (a
     /// window back from a maximize that waits for its size): before a new move or resize of
     /// it starts.
@@ -891,11 +933,13 @@ impl PointerGrab<State> for InteractiveGrab {
         event: &MotionEvent,
     ) {
         handle.motion(data, None, event);
-        data.drag_to(
-            self.window,
-            global_point_f64_from_smithay(event.location),
-            event.time.micros(),
-        );
+        if let Some(window) = self.window {
+            data.drag_to(
+                window,
+                global_point_f64_from_smithay(event.location),
+                event.time.micros(),
+            );
+        }
     }
 
     fn relative_motion(
@@ -1005,7 +1049,11 @@ impl PointerGrab<State> for InteractiveGrab {
 
     /// Inside the pointer: what follows waits for [`State::finish_interactive`].
     fn unset(&mut self, data: &mut State) {
-        data.interactive.released = true;
+        if self.window.is_some() {
+            data.interactive.released = true;
+        } else {
+            data.mark_pointer_stale();
+        }
     }
 }
 

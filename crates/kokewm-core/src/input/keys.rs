@@ -8,10 +8,12 @@
 //!    wherever it goes and whoever took its press (the switcher's modifier let go);
 //! 2. the bindings, unless the screen is locked or a client inhibits the shortcuts (a
 //!    binding's flags may allow either; this is stage 3, the shortcuts inhibitor);
+//!    2. (b) Escape while a client's drag may carry a window (`app::toplevel_drag`), which it
+//!    cancels, unless the screen is locked;
 //! 4. the input method's keyboard grab, never while the screen is locked;
 //! 5. the client with the keyboard focus.
 //!
-//! The router keeps a ledger of the presses that stages 1, 1b, 2 and 4 took, and only of
+//! The router keeps a ledger of the presses that stages 1, 1b, 2, 2b and 4 took, and only of
 //! those: their releases are swallowed, or go to the input method that took the press,
 //! whatever changed in between (a press the mode took has its release swallowed even
 //! after the mode ended). Presses that reached the client are Smithay's (its
@@ -26,7 +28,7 @@
 mod virtual_keys;
 
 use koke_time::MonoTime;
-use smithay::input::keyboard::Keycode;
+use smithay::input::keyboard::{Keycode, Keysym};
 
 use super::KeyInput;
 use super::binding::{Action, BindingFlags, EmergencyAction, ModKey, Mods};
@@ -46,6 +48,8 @@ pub(crate) struct RouteContext {
     pub(crate) im_grab: bool,
     /// An overview mode owns the keyboard (`app::overview`).
     pub(crate) overview: bool,
+    /// Escape cancels the drag in progress (`app::toplevel_drag`).
+    pub(crate) escape_cancels_drag: bool,
 }
 
 impl RouteContext {
@@ -72,6 +76,8 @@ pub(crate) enum KeyRoute {
     Action(Action),
     /// To the overview mode that owns the keyboard.
     Overview,
+    /// Nowhere; the drag in progress is cancelled.
+    CancelDrag,
 }
 
 /// Where the release of a press the router took goes.
@@ -175,6 +181,8 @@ impl KeyRouter {
                 self.repeat.start(k.code, binding.clone(), k.time);
             }
             (Release::Swallow, KeyRoute::Action(action))
+        } else if cx.escape_cancels_drag && !cx.locked && k.syms.contains(&Keysym::Escape) {
+            (Release::Swallow, KeyRoute::CancelDrag)
         } else if cx.im_grab && !cx.locked {
             (Release::InputMethod, KeyRoute::InputMethod)
         } else {
@@ -325,24 +333,28 @@ mod tests {
         shortcuts_inhibited: false,
         im_grab: false,
         overview: false,
+        escape_cancels_drag: false,
     };
     const INHIBITED: RouteContext = RouteContext {
         locked: false,
         shortcuts_inhibited: true,
         im_grab: false,
         overview: false,
+        escape_cancels_drag: false,
     };
     const GRAB: RouteContext = RouteContext {
         locked: false,
         shortcuts_inhibited: false,
         im_grab: true,
         overview: false,
+        escape_cancels_drag: false,
     };
     const FREE: RouteContext = RouteContext {
         locked: false,
         shortcuts_inhibited: false,
         im_grab: false,
         overview: false,
+        escape_cancels_drag: false,
     };
     /// An overview mode owns the keyboard (while the input method would grab it).
     const MODE: RouteContext = RouteContext {
@@ -506,6 +518,7 @@ mod tests {
             shortcuts_inhibited: true,
             im_grab: true,
             overview: true,
+            escape_cancels_drag: true,
         };
         let esc = [sym(keysyms::KEY_Escape)];
         let p = [sym(keysyms::KEY_p)];
@@ -1160,6 +1173,44 @@ mod tests {
         };
         assert_eq!(
             router.route(&key(KEY_A, true, NONE, &a), &locked_mode),
+            KeyRoute::Client
+        );
+    }
+
+    /// While a client's drag may carry a window, Escape cancels it: no client and no input
+    /// method gets the press nor, once the drag is gone, its release. A binding goes first, and
+    /// the lock.
+    #[test]
+    fn escape_cancels_a_drag_and_goes_nowhere() {
+        let mut router = router_with(&[plain("Super+Escape", Action::Exit)]);
+        let dragging = RouteContext {
+            escape_cancels_drag: true,
+            ..GRAB
+        };
+        let esc = [sym(keysyms::KEY_Escape)];
+        let a = [sym(keysyms::KEY_a)];
+        assert_eq!(
+            router.route(&key(KEY_ESC, true, NONE, &esc), &dragging),
+            KeyRoute::CancelDrag
+        );
+        assert_eq!(
+            router.route(&key(KEY_ESC, false, NONE, &esc), &FREE),
+            KeyRoute::Swallow
+        );
+        assert_eq!(
+            router.route(&key(KEY_A, true, NONE, &a), &dragging),
+            KeyRoute::InputMethod
+        );
+        assert_eq!(
+            router.route(&key(KEY_ESC, true, SUPER, &esc), &dragging),
+            KeyRoute::Action(Action::Exit)
+        );
+        let locked = RouteContext {
+            escape_cancels_drag: true,
+            ..LOCKED
+        };
+        assert_eq!(
+            router.route(&key(KEY_ESC, true, NONE, &esc), &locked),
             KeyRoute::Client
         );
     }

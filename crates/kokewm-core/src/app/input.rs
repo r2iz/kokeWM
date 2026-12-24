@@ -396,6 +396,7 @@ impl State {
             shortcuts_inhibited: self.shortcuts_inhibited(),
             im_grab: self.input_method_grabs_keys(),
             overview: self.mode_owns_keyboard(),
+            escape_cancels_drag: self.drags_toplevels(),
         }
     }
 }
@@ -582,6 +583,7 @@ fn key(
     let mut to_client = false;
     let mut to_mode = None;
     let mut opening = None;
+    let mut cancels_drag = false;
     // Smithay skips the filter for a key held by another source. Check the physical
     // combination first and let the filter take it only if this is a new seat press.
     let mut emergency = physical_override.and_then(|mods| state.input.router.emergency(code, mods));
@@ -645,17 +647,22 @@ fn key(
             if pressed && matches!(route, KeyRoute::Action(_)) {
                 opening = Some(mode_key());
             }
+            cancels_drag = route == KeyRoute::CancelDrag;
             match route {
                 KeyRoute::Client => FilterResult::Forward,
-                KeyRoute::InputMethod | KeyRoute::Swallow | KeyRoute::Overview => {
-                    FilterResult::Intercept(None)
-                }
+                KeyRoute::InputMethod
+                | KeyRoute::Swallow
+                | KeyRoute::Overview
+                | KeyRoute::CancelDrag => FilterResult::Intercept(None),
                 KeyRoute::Action(action) => FilterResult::Intercept(Some(action)),
             }
         },
     );
     if to_client {
         note_key(&keyboard, pressed, serial);
+    }
+    if cancels_drag {
+        state.cancel_toplevel_drag();
     }
     if let Some(mode_key) = to_mode {
         // A pick goes first: an overview mode open when it started closes meanwhile, and its
