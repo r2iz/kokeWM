@@ -140,6 +140,14 @@ impl FdRetry {
         self.run.take().is_some()
     }
 
+    /// The session is back at `now` from a pause, in which nothing was tried: the run's time
+    /// counts from now.
+    pub(crate) fn resumed(&mut self, now: MonoTime) {
+        if let Some(run) = &mut self.run {
+            run.since = now;
+        }
+    }
+
     /// Whether a try of the run is under way.
     pub(crate) fn is_trying(&self) -> bool {
         self.tried
@@ -223,24 +231,31 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 Retry::GivenUp => tracing::warn!(?connectors, "{FD_GIVEN_UP}"),
             }
         }
-        let deadline = self.fd_retry.deadline();
-        self.arm(|app| &mut app.fd_retry_timer, deadline);
+        self.arm_fd_retry();
     }
 
     /// The retry is due: the configuration the app wants now is tried again while the run
     /// goes on ([`FdRetry::due`]; `configure_wanted`, which follows the refusals), and the
-    /// outputs are laid out again. While stopping or paused the run ends: an activation
-    /// configures the heads for what the app wants.
+    /// outputs are laid out again. While stopping the run ends. While paused the try waits for
+    /// the activation: that configures the heads for what the app wants, but as a whole, which
+    /// a head KMS refuses keeps dark.
     pub(super) fn on_fd_retry_timer(&mut self) {
         self.fd_retry_timer.fired();
         let now = self.runtime.now();
-        if self.stop.is_stopping() || !self.session.is_active() {
+        if self.stop.is_stopping() {
             self.fd_retry.ended();
+        } else if !self.session.is_active() {
+            return;
         } else if self.fd_retry.due(&self.desired, &self.shown, now) {
             tracing::debug!("{FD_RETRY}");
             self.configure_wanted(self.desired.clone());
             self.lay_out_heads();
         }
+        self.arm_fd_retry();
+    }
+
+    /// Arms the retry's timer for the run's next try, if one is under way.
+    pub(super) fn arm_fd_retry(&mut self) {
         let deadline = self.fd_retry.deadline();
         self.arm(|app| &mut app.fd_retry_timer, deadline);
     }
@@ -341,6 +356,23 @@ mod tests {
             Retry::Starts { at: at(71_000) },
             "a later refusal starts a run of its own"
         );
+    }
+
+    /// Nothing was tried while another VT was shown, for however long: a run has its 60 s from
+    /// the session's return.
+    #[test]
+    fn a_run_kept_over_a_pause_counts_its_time_from_the_return() {
+        let mut retry = FdRetry::default();
+        let on = wanted(true);
+        retry.refused(&on, &[A], at(0));
+
+        retry.resumed(at(90_000));
+
+        assert_eq!(
+            retry.refused(&on, &[A], at(150_000)),
+            Retry::Again { at: at(151_000) }
+        );
+        assert_eq!(retry.refused(&on, &[A], at(150_001)), Retry::GivenUp);
     }
 
     /// The app wanting another configuration, which no longer wants the head the run left off

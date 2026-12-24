@@ -90,7 +90,7 @@ impl Session {
     }
 
     /// `client` leases the connector it was, or is still to be, offered as `at`.
-    fn leases(&mut self, client: &mut TestClient, at: usize) -> ClientLease {
+    pub(super) fn leases(&mut self, client: &mut TestClient, at: usize) -> ClientLease {
         self.until(client, "the connector is offered", |_, c| {
             c.lease_offers() > at
         });

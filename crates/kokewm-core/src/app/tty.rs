@@ -1070,7 +1070,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             self.apply(head, decision);
             self.carry_out(head, driven);
         }
+        self.fd_retry.resumed(self.runtime.now());
         self.reapply_desired();
+        self.arm_fd_retry();
         self.follow_sdr_fallbacks();
         // The connectors may have changed while another VT was shown.
         self.scan_heads();

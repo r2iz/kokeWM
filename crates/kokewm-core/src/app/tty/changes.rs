@@ -499,15 +499,23 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
 
     /// [`Self::want`] of `wishes`, which `asks` (each monitor's power asks, in order) made of
     /// the wishes now: a monitor's power the backend refused is unwished by the last on
-    /// asked of it ([`Self::unwish_refused_asks`]).
+    /// asked of it ([`Self::unwish_refused_asks`]), and no head's power waits for a mode the
+    /// app wants and KMS refused, or was busy for ([`DesiredOutputs::power_alone`]).
     fn want_asked(
         &mut self,
         wishes: OutputWishes,
         asks: &[(HeadIdentity, PowerAsk)],
     ) -> Result<Vec<RefusedOutputStep>, ConfigureOutputsError> {
-        let desired = self.wanted(&wishes, &self.shown);
+        let mut desired = self.wanted(&wishes, &self.shown);
+        let power_alone = !asks.is_empty();
+        if power_alone {
+            desired = desired.power_alone(&self.desired);
+        }
         let heads = self.configured.heads();
-        let target = refused_kept_off(heads, &desired, &self.desired, &self.shown, &[]);
+        let mut target = refused_kept_off(heads, &desired, &self.desired, &self.shown, &[]);
+        if power_alone {
+            target = target.power_alone(&self.shown);
+        }
         let vrr = self.vrr_asks_of(&wishes);
         let configured = self.configure_heads_keeping_refused_colors(
             &target,
