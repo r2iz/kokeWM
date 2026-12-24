@@ -488,6 +488,11 @@ impl Services {
         self.running.get(&svc).map(|i| i.pid)
     }
 
+    /// Whether `pid`, a program [`ServiceLoop::start_program`] started, has not exited.
+    pub(crate) fn runs_program(&self, pid: Pid) -> bool {
+        self.programs.contains_key(&pid)
+    }
+
     /// The pids of the programs that have not exited.
     #[cfg(test)]
     pub(crate) fn program_pids(&self) -> Vec<Pid> {

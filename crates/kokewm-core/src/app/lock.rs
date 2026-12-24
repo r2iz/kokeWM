@@ -22,17 +22,22 @@
 //! the window manager and gets the keyboard at the unlock, and no window gets the keyboard
 //! or the pointer before. A lock client that goes without unlocking leaves the session
 //! locked under a cover of its own color; another lock client may take it over.
+//!
+//! The client is told it locked as soon as the desktop is hidden, by the cover if its lock
+//! surface is not drawn yet. Whether the lock screen itself is on the screen is known apart
+//! ([`State::lock_presented`]): the machine's sleep waits for that (`app::sleep`).
 
 mod state;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use koke_geom::{GlobalLogical, OutputFrame, Point};
 use koke_policy::contract::SessionEvent;
 use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::element::Id;
+use smithay::backend::renderer::utils::with_renderer_surface_state;
 use smithay::input::pointer::CursorImageStatus;
 use smithay::output::Output;
 use smithay::reexports::wayland_server::Resource;
@@ -69,6 +74,11 @@ pub(super) struct SessionLock {
     locker: Option<SessionLocker>,
     /// The lock surfaces of the lock, by output.
     surfaces: BTreeMap<OutputId, LockSurface>,
+    /// The outputs whose latest scene draws a lock surface with contents, not the cover
+    /// alone.
+    drawn: BTreeSet<OutputId>,
+    /// Those of them whose frame reached the screen.
+    presented: BTreeSet<OutputId>,
     covers: Covers,
 }
 
@@ -127,6 +137,15 @@ impl State {
                 surface: surface.wl_surface().clone(),
                 loc: origin,
             });
+        let has_contents = surface.as_ref().is_some_and(|scene| {
+            with_renderer_surface_state(&scene.surface, |state| state.buffer().is_some())
+                == Some(true)
+        });
+        if has_contents {
+            self.lock.drawn.insert(id);
+        } else {
+            self.lock.drawn.remove(&id);
+        }
         let cover = if self.lock.state.lock().is_some() {
             SceneCover {
                 id: self.lock.covers.locked.clone(),
@@ -144,7 +163,43 @@ impl State {
     /// A frame of output `id` whose scene was locked ([`Self::scene_lock`] gave it a lock)
     /// reached the screen, or was not drawn because the screen already showed the same.
     pub(crate) fn lock_frame_shown(&mut self, id: OutputId) {
+        if self.lock.drawn.contains(&id) {
+            self.lock.presented.insert(id);
+        } else {
+            self.lock.presented.remove(&id);
+        }
         self.lock_covered(id);
+    }
+
+    /// Whether the lock screen is up: a lock client was told it locked, and every lit output
+    /// shows its lock surface (with every output dark, the lock alone counts: whatever lights
+    /// up shows it first).
+    pub(super) fn lock_presented(&mut self) -> bool {
+        self.settle_lock();
+        matches!(self.lock.state, LockState::Locked { .. })
+            && self
+                .outputs
+                .lit()
+                .all(|(id, _)| self.lock.presented.contains(&id))
+    }
+
+    /// Whether a live lock client locks or locked the session: not while it is unlocked, nor
+    /// once its lock client went without unlocking.
+    pub(super) fn lock_held(&mut self) -> bool {
+        self.settle_lock();
+        self.lock.state.lock().is_some()
+    }
+
+    /// Whether the session is locked as other programs are told: from the time a lock client
+    /// was told it locked until the unlock, also once that client went. `None` while a client
+    /// is locking it: what held before still does (a locked session that another client takes
+    /// over never opened).
+    pub(super) fn lock_holds(&self) -> Option<bool> {
+        match self.lock.state {
+            LockState::Unlocked => Some(false),
+            LockState::Locking { .. } => None,
+            LockState::Locked { .. } | LockState::Abandoned => Some(true),
+        }
     }
 
     /// Whether the desktop is hidden by the session lock.
@@ -253,9 +308,15 @@ impl State {
         }
     }
 
+    /// Output `id` went dark: it shows no lock surface any more, and hides the desktop.
+    pub(super) fn lock_output_dark(&mut self, id: OutputId) {
+        self.lock.presented.remove(&id);
+        self.lock_covered(id);
+    }
+
     /// Output `id` shows the lock, or no longer has to: the client is told it locked once
     /// no output holds it back.
-    pub(super) fn lock_covered(&mut self, id: OutputId) {
+    fn lock_covered(&mut self, id: OutputId) {
         if self.lock.state.covered(&id)
             && let Some(locker) = self.lock.locker.take()
         {
@@ -290,6 +351,7 @@ impl State {
         self.lock.state.abandon(&lock);
         self.lock.locker = None;
         self.lock.surfaces.clear();
+        self.lock.presented.clear();
         self.follow_focus();
         self.refresh_pointer();
         self.redraw_scene();
@@ -334,6 +396,7 @@ impl State {
         input::cancel_gesture(self);
         tracing::info!("session unlocked");
         self.lock.surfaces.clear();
+        self.lock.presented.clear();
         self.tell_policy(Change::Session(SessionEvent::Unlocked));
         self.follow_focus();
         self.refresh_pointer();

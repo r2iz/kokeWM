@@ -15,6 +15,7 @@ mod diagnostics;
 mod effects;
 pub(crate) mod gestures;
 mod load;
+mod lock;
 #[cfg(test)]
 mod schema_tests;
 mod vrr;
@@ -41,6 +42,7 @@ pub(crate) use bindings::{BindingsConfig, ConfigBindings, ModContext, SwitcherKe
 pub(crate) use diagnostics::diagnose_outputs;
 pub(crate) use effects::{EffectsConfig, Rgba8, SnapPreviewConfig};
 pub(crate) use load::{CONFIG_FILE, LoadError, load};
+pub(crate) use lock::LockConfig;
 #[cfg(test)]
 pub(crate) use vrr::{NamePattern, VrrRule};
 pub(crate) use vrr::{RuleVrr, VrrConfig, VrrImmediatePolicy, VrrPacingTuning};
@@ -65,6 +67,8 @@ pub(crate) struct Config {
     pub(crate) policy: PolicyConfig,
     pub(crate) selection: SelectionConfig,
     pub(crate) power: PowerConfig,
+    /// `[lock]`.
+    pub(crate) lock: LockConfig,
     pub(crate) session: SessionConfig,
     pub(crate) outputs: OutputsConfig,
     pub(crate) portal: PortalConfig,
@@ -572,8 +576,8 @@ pub(crate) struct PowerConfig {
     pub(crate) disable_on_fullscreen: bool,
     /// Input powers the outputs on again.
     pub(crate) wake_on_input: bool,
-    /// `logind`: hold logind's delay inhibitor and power the outputs off before the machine
-    /// sleeps (m3-plan R3; `app::sleep`); `None` leaves it to the session (`app::portal`: on
+    /// `logind`: hold logind's delay inhibitor, power the outputs off before the machine
+    /// sleeps (m3-plan R3; `app::sleep`) and follow the session's lock there; `None` leaves it to the session (`app::portal`: on
     /// in a TTY session, off nested). Only the start's value counts.
     pub(crate) logind: Option<bool>,
 }

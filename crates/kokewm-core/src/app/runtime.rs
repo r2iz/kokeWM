@@ -50,6 +50,7 @@ use super::fd_pressure::{FdSampler, follow_sample};
 use super::ime_service::{self, Busctl};
 use super::ipc::{self, IpcTarget};
 use super::launch::{ClientEnv, ClientLauncher};
+use super::locker::LockReason;
 use super::policy::remote::{ConnectionId, POLICY_FD_ENV, host_exit};
 use super::policy_host::{SOURCE_DIR, policy_host};
 use super::portal::{
@@ -63,7 +64,6 @@ use super::services::{
     ChannelError, ChannelId, ChannelReady, EndingGroups, RestartError, ServiceHost, ServiceLink,
     ServiceLoop, ServiceSpec, Services, plain_exit,
 };
-use super::sleep::SETTLE_LIMIT;
 use super::supervisor::{RestartMode, ServiceId, StartupEntry};
 use super::thumbnails::Thumbnails;
 use super::ui::paint::captures::SharePieces;
@@ -83,6 +83,7 @@ use crate::vk_smithay::texture::VkTexture;
 
 mod agent_session;
 mod clients;
+mod login_session;
 mod shots;
 mod sockets;
 
@@ -501,9 +502,9 @@ impl Runtime {
     }
 
     /// Publishes the D-Bus faces of `session` and watches logind (`app::portal`,
-    /// `app::sleep`), then starts the supervised services as clients of the socket `socket`
-    /// (see [`Self::start_services_now`]): at once without koke-dbus, else once the faces'
-    /// names are taken (or found taken; at once without faces) or after
+    /// `app::sleep`, `app::locker`), then starts the supervised services as clients of the
+    /// socket `socket` (see [`Self::start_services_now`]): at once without koke-dbus, else
+    /// once the faces' names are taken (or found taken; at once without faces) or after
     /// [`PORTAL_READY_DEADLINE`], so that what the services start finds the names before the
     /// portal is activated (design 6.4). The main loop never waits for D-Bus.
     pub(crate) fn start_services<D: 'static>(
@@ -650,17 +651,11 @@ impl Runtime {
             PortalMessage::Event(DbusEvent::NameLost(name)) => {
                 tracing::debug!(name, "a D-Bus face is not published");
             }
+            PortalMessage::Event(DbusEvent::LockAsked) => self.state.ask_lock(LockReason::Logind),
+            PortalMessage::Event(DbusEvent::UnlockAsked) => self.state.unlock_asked(),
+            // Its limits are the idle timer's (`follow_session`).
             PortalMessage::Sleep(SleepEvent::Preparing(delay)) => {
-                let announced = self.state.prepare_for_sleep(delay);
-                let limit =
-                    handle.insert_source(Timer::from_duration(SETTLE_LIMIT), move |_, _, data| {
-                        runtime(data).state.expire_sleep_delay(announced);
-                        TimeoutAction::Drop
-                    });
-                if let Err(e) = limit {
-                    tracing::warn!(error = %e.error, "no timer for the sleep's delay");
-                    self.state.expire_sleep_delay(announced);
-                }
+                self.state.prepare_for_sleep(delay);
             }
             PortalMessage::Sleep(SleepEvent::Resumed) => self.state.resumed_from_sleep(),
         }

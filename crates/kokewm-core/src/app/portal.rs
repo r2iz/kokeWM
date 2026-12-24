@@ -7,7 +7,7 @@
 //! the programs that hold the idleness back (`app::idle`), and the notices of the outputs'
 //! and the windows' changes. koke-dbus owns D-Bus on its own thread; its questions reach the
 //! main loop as [`PortalMessage`]s and are answered there without waiting. The same thread
-//! watches logind when asked (`app::sleep`).
+//! watches logind when asked (`app::sleep`, `app::locker`).
 //!
 //! The buses are the ones the environment names. The one exception is the system bus of a
 //! session on the machine's own seat, which login managers leave unnamed: it is at its
@@ -40,7 +40,6 @@ use crate::output::configure::HeadIdentity;
 pub(crate) const SESSION_BUS_ENV: &str = "DBUS_SESSION_BUS_ADDRESS";
 /// The variable that names the system bus to the app.
 pub(crate) const SYSTEM_BUS_ENV: &str = "DBUS_SYSTEM_BUS_ADDRESS";
-
 /// Where the system bus is on a machine whose environment does not name it.
 const STANDARD_SYSTEM_BUS: &str = "unix:path=/run/dbus/system_bus_socket";
 
@@ -169,7 +168,9 @@ pub(crate) fn system_bus(named: Option<OsString>, on_seat: bool) -> Option<OsStr
 /// says so, else when kokeWM runs its own session (on in a TTY session, off nested: m3-plan
 /// 3 の 17), on the session bus, ScreenCast only when `casts` are served (a PipeWire was
 /// named: m3-plan 3 の 47); and logind's delay inhibitor when `logind` (`[power] logind`)
-/// says so, else likewise in kokeWM's own session, on the system bus (m3-plan R3).
+/// says so, else likewise in kokeWM's own session, on the system bus (m3-plan R3), where the
+/// session's lock is followed too, but not nested: the login session around a nested kokeWM
+/// is its host's, whose lock is not kokeWM's.
 /// The buses are those `addresses` name (the app's environment; m3-plan 3 の 47): an
 /// address that is not one unix socket path is not used (a WARN); without one, koke-dbus
 /// does nothing on that bus (it WARNs).
@@ -196,10 +197,13 @@ pub(crate) fn dbus_config(
         Faces::none()
     };
     let config = DbusConfig::new(bus_address(addresses.session, SESSION_BUS_ENV), faces);
-    Some(if logind {
-        config.with_logind(bus_address(addresses.system, SYSTEM_BUS_ENV))
-    } else {
-        config
+    if !logind {
+        return Some(config);
+    }
+    let config = config.with_logind(bus_address(addresses.system, SYSTEM_BUS_ENV));
+    Some(match session {
+        SessionKind::Own | SessionKind::Headless => config.with_session_lock(),
+        SessionKind::Nested => config,
     })
 }
 
@@ -414,6 +418,8 @@ impl State {
     }
 }
 
+#[cfg(test)]
+mod login_session_tests;
 #[cfg(test)]
 mod system_bus_tests;
 #[cfg(test)]

@@ -266,7 +266,7 @@ impl State {
     pub(crate) fn set_output_lit(&mut self, id: OutputId, lit: bool) {
         if self.outputs.set_lit(id, lit) && !lit {
             self.ui_paint.icons.release_output(id);
-            self.lock_covered(id);
+            self.lock_output_dark(id);
             self.ghosts_output_cleared(id);
         }
     }

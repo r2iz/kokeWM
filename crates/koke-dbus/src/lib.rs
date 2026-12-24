@@ -9,7 +9,7 @@
 //! changes. Questions reach the compositor as typed calls whose [`Reply`] it fills from its
 //! own thread; the D-Bus thread waits for each with a deadline and never blocks. On the
 //! system bus, when the config asks for it, the same thread holds logind's delay inhibitor
-//! of sleep and tells the app of each sleep ([`logind`]). zbus stays inside: no zbus type or
+//! of sleep, tells the app of each sleep and follows the lock of its session ([`logind`]). zbus stays inside: no zbus type or
 //! error is part of this API (ADR-007, M3-0 addendum 1).
 #![warn(missing_docs)]
 

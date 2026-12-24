@@ -301,7 +301,8 @@ impl State {
     /// differs, every window is negotiated again (`decoration_configured`); the first
     /// configuration chooses the primary selection (`selection_configured`); when `[ui]`
     /// differs, the decorations' fonts follow it; `[power]` sets
-    /// the DPMS timeout (`configure_dpms`, which counts it down again only when it changed);
+    /// the DPMS timeout (`configure_dpms`, which counts it down again only when it changed)
+    /// and `[lock]` the idle lock (`locker_configured`);
     /// and, when `input.keyboard` differs, the seat's keyboard gets its keymap and repeat
     /// (not otherwise: the repeat reaches every client, and the xkb state starts again). When
     /// `capture.policy_cursor` differs, the pictures recorded for `image` are forgotten and the
@@ -333,6 +334,7 @@ impl State {
         self.selection_configured();
         let power = self.config().power.clone();
         self.configure_dpms(&power);
+        self.locker_configured(&previous.lock);
         let predictive = self.config().scheduler.predictive;
         if predictive != previous.scheduler.predictive {
             tracing::info!(predictive, by = "configuration", "scheduler predictive");

@@ -76,6 +76,8 @@ pub(super) struct Settings {
     #[serde(deserialize_with = "table")]
     power: Power,
     #[serde(deserialize_with = "table")]
+    lock: lock::Settings,
+    #[serde(deserialize_with = "table")]
     session: SessionConfig,
     #[serde(deserialize_with = "table")]
     outputs: OutputsConfig,
@@ -219,6 +221,7 @@ impl Settings {
             });
         }
         validate_section("power", &self.power, problems);
+        validate_section("lock", &self.lock, problems);
         validate_section("outputs", &self.outputs, problems);
         validate_section("input.pointer", &self.input.pointer, problems);
         validate_section("input.touchpad", &self.input.touchpad, problems);
@@ -286,6 +289,9 @@ impl Settings {
         }
         check_command("ime.command".into(), &self.ime.command, problems);
         check_command("xwayland.command".into(), &self.xwayland.command, problems);
+        if let Some(command) = &self.lock.command {
+            check_command("lock.command".into(), command, problems);
+        }
         if let Some(command) = &self.policy.host {
             check_command("policy.host".into(), command, problems);
         }
@@ -310,6 +316,7 @@ impl Settings {
             policy: self.policy,
             selection: self.selection,
             power: self.power.into(),
+            lock: self.lock.into(),
             session: self.session,
             outputs: self.outputs,
             portal: self.portal,

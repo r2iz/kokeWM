@@ -34,6 +34,9 @@
     "input": {
       "$ref": "#/definitions/Input"
     },
+    "lock": {
+      "$ref": "#/definitions/LockSettings"
+    },
     "outputs": {
       "$ref": "#/definitions/OutputsConfig"
     },
@@ -738,6 +741,33 @@
         "variant": {
           "type": "string",
           "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "LockSettings": {
+      "description": "`[lock]` as the file writes it.",
+      "type": "object",
+      "properties": {
+        "after": {
+          "description": "Seconds without input until the session is locked. Zero never locks it.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "maximum": 86400,
+          "minimum": 0
+        },
+        "before_sleep": {
+          "description": "Lock before the machine sleeps.",
+          "type": "boolean",
+          "default": true
+        },
+        "command": {
+          "description": "The program that locks the session (an ext-session-lock-v1 client) and its arguments.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false

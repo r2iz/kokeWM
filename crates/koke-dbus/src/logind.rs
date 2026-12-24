@@ -2,7 +2,8 @@
 //! logind's sleep (m3-plan R3, 4.4; ADR-024): koke-dbus holds a delay inhibitor of sleep
 //! (`org.freedesktop.login1.Manager.Inhibit("sleep", …, "delay")`) on the system bus, so
 //! that the machine waits, up to logind's `InhibitDelayMaxSec`, for the compositor to get
-//! ready before it sleeps (its outputs off, no flip left pending across the suspend).
+//! ready before it sleeps (its session locked if it is asked to, its outputs off, no flip
+//! left pending across the suspend).
 //!
 //! The order, for each sleep:
 //! 1. While awake, the D-Bus thread holds the inhibitor.
@@ -17,16 +18,27 @@
 //! two goes unheard. An inhibitor logind refuses (or no logind) is a WARN: the app still
 //! hears each sleep, with a [`SleepDelay`] that holds nothing, and the next resume tries
 //! again. The app's own look-out for a wake (the time slept) stays its way back when logind
-//! says nothing.
+//! says nothing. How long logind waits at most is read before each inhibitor is taken, and
+//! comes with it ([`SleepDelay::longest`]).
+//!
+//! The lock of the app's own session (logind's `Lock` and `Unlock` signals, and the hint
+//! that it is locked) is [`session`]'s.
 
 use std::fmt::Display;
 use std::future::poll_fn;
 use std::os::fd::OwnedFd;
 use std::pin::Pin;
+use std::time::Duration;
 
 use zbus::Connection;
 use zbus::export::futures_core::Stream;
 use zbus::proxy::{CacheProperties, SignalStream};
+
+pub(crate) mod session;
+
+/// How long logind waits for a delay inhibitor unless its configuration says otherwise
+/// (logind.conf(5), `InhibitDelayMaxSec`).
+pub const DEFAULT_LONGEST_DELAY: Duration = Duration::from_secs(5);
 
 /// A sleep, as logind announces it.
 #[derive(Debug)]
@@ -40,31 +52,47 @@ pub enum SleepEvent {
 /// The machine's wait before it sleeps: logind's delay inhibitor, released when this is
 /// dropped (or by [`Self::release`]).
 #[derive(Debug)]
-pub struct SleepDelay(Option<OwnedFd>);
+pub struct SleepDelay {
+    inhibitor: Option<OwnedFd>,
+    longest: Duration,
+}
 
 impl SleepDelay {
-    /// A delay that holds `inhibitor` (an inhibitor fd logind gave).
-    pub(crate) fn new(inhibitor: Option<OwnedFd>) -> Self {
-        Self(inhibitor)
-    }
-
     /// A delay that holds `inhibitor` (tests: one end of a pipe or socket, whose other end
-    /// tells when it is released).
+    /// tells when it is released), of a logind that waits [`DEFAULT_LONGEST_DELAY`].
     #[cfg(any(test, feature = "testing"))]
     pub fn holding(inhibitor: OwnedFd) -> Self {
-        Self(Some(inhibitor))
+        Self {
+            inhibitor: Some(inhibitor),
+            longest: DEFAULT_LONGEST_DELAY,
+        }
     }
 
-    /// A delay that holds nothing (tests: no inhibitor could be taken).
+    /// The same delay, of a logind that waits `longest` (tests).
     #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn with_longest(self, longest: Duration) -> Self {
+        Self { longest, ..self }
+    }
+
+    /// A delay that holds nothing: no inhibitor could be taken, or it was given away.
     pub fn empty() -> Self {
-        Self(None)
+        Self {
+            inhibitor: None,
+            longest: DEFAULT_LONGEST_DELAY,
+        }
     }
 
     /// Whether it holds an inhibitor: false when none could be taken, so the machine does
     /// not wait.
     pub fn holds(&self) -> bool {
-        self.0.is_some()
+        self.inhibitor.is_some()
+    }
+
+    /// How long after its announcement logind lets the machine sleep even if this is still
+    /// held (its `InhibitDelayMaxSec`).
+    pub fn longest(&self) -> Duration {
+        self.longest
     }
 
     /// Lets the machine sleep (the same as dropping it).
@@ -81,6 +109,9 @@ pub(crate) trait LoginManager {
     /// Takes a delay inhibitor of sleep.
     async fn inhibit_sleep(&self) -> Result<OwnedFd, Self::Error>;
 
+    /// How long logind waits for a delay inhibitor at most.
+    async fn longest_delay(&self) -> Result<Duration, Self::Error>;
+
     /// logind's next `PrepareForSleep`: true before a sleep, false after it; `None` once
     /// they end (the connection closed).
     async fn next_prepare_for_sleep(&mut self) -> Option<bool>;
@@ -92,7 +123,7 @@ const LOGIND_PATH: &str = "/org/freedesktop/login1";
 const MANAGER: &str = "org.freedesktop.login1.Manager";
 /// Who holds the inhibitor and why, as `systemd-inhibit --list` shows them.
 const WHO: &str = "kokeWM";
-const WHY: &str = "Turns the outputs off and lets their flips finish before the machine sleeps";
+const WHY: &str = "Gets the session ready (its lock, the outputs off) before the machine sleeps";
 
 /// logind on a system bus connection.
 pub(crate) struct BusLogind<'c> {
@@ -127,6 +158,13 @@ impl LoginManager for BusLogind<'_> {
         Ok(fd.into())
     }
 
+    async fn longest_delay(&self) -> zbus::Result<Duration> {
+        self.proxy
+            .get_property("InhibitDelayMaxUSec")
+            .await
+            .map(Duration::from_micros)
+    }
+
     async fn next_prepare_for_sleep(&mut self) -> Option<bool> {
         loop {
             let message = poll_fn(|cx| Pin::new(&mut self.signals).poll_next(cx)).await?;
@@ -141,29 +179,40 @@ impl LoginManager for BusLogind<'_> {
 /// Holds a delay inhibitor of `logind` and tells `sleep` of each sleep (the order is the
 /// module's), until logind's signals end.
 pub(crate) async fn watch_sleep(logind: &mut impl LoginManager, sleep: &dyn Fn(SleepEvent)) {
-    let mut held = inhibit(logind).await;
+    let mut held = take_delay(logind).await;
     while let Some(start) = logind.next_prepare_for_sleep().await {
         if start {
-            tracing::info!(delayed = held.is_some(), "the machine is about to sleep");
-            sleep(SleepEvent::Preparing(SleepDelay::new(held.take())));
+            tracing::info!(delayed = held.holds(), "the machine is about to sleep");
+            sleep(SleepEvent::Preparing(std::mem::replace(
+                &mut held,
+                SleepDelay::empty(),
+            )));
         } else {
             tracing::info!("the machine woke");
             sleep(SleepEvent::Resumed);
-            if held.is_none() {
-                held = inhibit(logind).await;
+            if !held.holds() {
+                held = take_delay(logind).await;
             }
         }
     }
     tracing::warn!("logind's signals ended: no sleep is delayed any more");
 }
 
-/// A delay inhibitor, or `None` (a WARN) when logind gives none.
-async fn inhibit(logind: &impl LoginManager) -> Option<OwnedFd> {
+/// A delay inhibitor with how long logind waits for it, or an empty delay (a WARN) when
+/// logind gives none.
+async fn take_delay(logind: &impl LoginManager) -> SleepDelay {
+    let longest = logind.longest_delay().await.unwrap_or_else(|e| {
+        tracing::info!(%e, assumed = ?DEFAULT_LONGEST_DELAY, "logind does not say how long it waits");
+        DEFAULT_LONGEST_DELAY
+    });
     match logind.inhibit_sleep().await {
-        Ok(fd) => Some(fd),
+        Ok(fd) => SleepDelay {
+            inhibitor: Some(fd),
+            longest,
+        },
         Err(e) => {
             tracing::warn!(%e, "logind gives no delay inhibitor: sleeps are not delayed");
-            None
+            SleepDelay::empty()
         }
     }
 }
@@ -186,6 +235,7 @@ mod tests {
     struct FakeLogind {
         signals: VecDeque<bool>,
         refuse: bool,
+        longest: Result<Duration, &'static str>,
         kept: RefCell<Vec<UnixStream>>,
         log: Log,
     }
@@ -195,6 +245,7 @@ mod tests {
             Self {
                 signals: signals.iter().copied().collect(),
                 refuse: false,
+                longest: Ok(Duration::from_secs(30)),
                 kept: RefCell::new(Vec::new()),
                 log: Rc::clone(log),
             }
@@ -220,6 +271,10 @@ mod tests {
             let (kept, given) = UnixStream::pair().unwrap();
             self.kept.borrow_mut().push(kept);
             Ok(OwnedFd::from(given))
+        }
+
+        async fn longest_delay(&self) -> Result<Duration, Self::Error> {
+            self.longest
         }
 
         async fn next_prepare_for_sleep(&mut self) -> Option<bool> {
@@ -329,5 +384,25 @@ mod tests {
             2,
             "at the start and after the wake"
         );
+    }
+
+    /// The delay comes with how long logind waits for it, which the app stays below; a logind
+    /// that does not say is taken to have the default.
+    #[test]
+    fn the_delay_tells_how_long_logind_waits() {
+        for (told, expected) in [
+            (Ok(Duration::from_secs(30)), Duration::from_secs(30)),
+            (Err("no such property"), DEFAULT_LONGEST_DELAY),
+        ] {
+            let log = Log::default();
+            let mut logind = FakeLogind::new(&[true], &log);
+            logind.longest = told;
+            let events = run(&mut logind, &log);
+            let [SleepEvent::Preparing(delay)] = &events[..] else {
+                panic!("one announcement: {events:?}");
+            };
+            assert!(delay.holds());
+            assert_eq!(delay.longest(), expected, "{told:?}");
+        }
     }
 }

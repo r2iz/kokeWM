@@ -5,12 +5,14 @@
 use std::io::Read;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::time::Duration;
 
 use koke_dbus::logind::SleepDelay;
-use koke_time::Clock;
+use koke_time::{Clock, MonoTime};
 
-use super::INPUT_HOLD;
+use super::{Budget, INPUT_HOLD, SETTLE_LIMIT};
 use crate::app::clock::MonotonicClock;
+use crate::app::clock::pinned::Pin;
 use crate::app::power::PowerAsk;
 use crate::output::configure::HeadId;
 use crate::testkit::fixture::Fixture;
@@ -43,6 +45,10 @@ fn released(logind: &mut UnixStream) -> bool {
 /// Whether logind's end does not read end-of-file now: the delay is held.
 fn held(logind: &mut UnixStream) -> bool {
     !matches!(logind.read(&mut [0]), Ok(0))
+}
+
+fn after(at: MonoTime, d: Duration) -> MonoTime {
+    at.checked_add(d).expect("no overflow")
 }
 
 fn heads(asked: &[(HeadId, PowerAsk)], ask: PowerAsk) -> usize {
@@ -98,24 +104,62 @@ fn an_output_off_before_the_announcement_stays_off_after_the_wake() {
     assert_eq!(heads(&asked, PowerAsk::Resume), 1);
 }
 
-/// The machine waits at most the limit: the loop's timer of the announcement releases its
-/// delay, not the delay of a later announcement.
+/// The machine waits for the outputs at most their limit, counted from its own announcement,
+/// not from an earlier one's.
 #[test]
-fn the_limit_releases_only_its_own_delay() {
+fn the_outputs_limit_releases_the_delay() {
+    let start = MonoTime::from_since_origin(Duration::from_secs(100));
+    let clock = Pin::at(start);
     let mut fixture = Fixture::two_outputs().expect("a fixture");
     let state = fixture.state_mut();
     let (first, mut first_logind) = delay();
-    let announced = state.prepare_for_sleep(first);
+    state.prepare_for_sleep(first);
+    assert_eq!(state.follow_sleep(start), Some(after(start, SETTLE_LIMIT)));
     state.resumed_from_sleep();
     assert!(released(&mut first_logind), "the wake lets it go");
+    assert_eq!(state.follow_sleep(start), None);
 
+    let later = after(start, Duration::from_secs(1));
+    clock.set(later);
     let (second, mut second_logind) = delay();
-    let later = state.prepare_for_sleep(second);
-    state.expire_sleep_delay(announced);
-    assert!(held(&mut second_logind), "not the earlier limit's");
-    state.expire_sleep_delay(later);
+    state.prepare_for_sleep(second);
+    let limit = after(later, SETTLE_LIMIT);
+    assert_eq!(
+        state.follow_sleep(after(start, SETTLE_LIMIT)),
+        Some(limit),
+        "not the earlier limit's"
+    );
+    assert!(held(&mut second_logind));
+    assert_eq!(state.follow_sleep(limit), None);
     assert!(released(&mut second_logind), "its own limit");
     assert!(!state.sleep_waits());
+}
+
+/// A logind that waits less than the outputs' own limit is not outwaited: the delay is let go
+/// a tenth before logind would no longer wait.
+#[test]
+fn the_limits_stay_below_what_logind_waits() {
+    let secs = Duration::from_secs;
+    let ms = Duration::from_millis;
+    for (longest, lock, whole) in [
+        (secs(5), ms(2500), ms(4500)),
+        (secs(2), ms(900), ms(1800)),
+        (secs(30), secs(10), secs(27)),
+        (secs(1), ms(450), ms(900)),
+        (Duration::ZERO, Duration::ZERO, Duration::ZERO),
+    ] {
+        assert_eq!(Budget::of(longest), Budget { lock, whole }, "{longest:?}");
+    }
+
+    let start = MonoTime::from_since_origin(secs(100));
+    let _clock = Pin::at(start);
+    let mut fixture = Fixture::two_outputs().expect("a fixture");
+    let state = fixture.state_mut();
+    let (delay, mut logind) = delay();
+    state.prepare_for_sleep(delay.with_longest(secs(1)));
+    assert_eq!(state.follow_sleep(start), Some(after(start, ms(900))));
+    state.follow_sleep(after(start, ms(900)));
+    assert!(released(&mut logind));
 }
 
 /// Without an inhibitor (logind gave none) the outputs still go off; nothing waits.

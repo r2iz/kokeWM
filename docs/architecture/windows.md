@@ -61,7 +61,8 @@ C# ホストが `Hello` で対応バージョンの範囲を送り、[`koke-poli
 
 - [`app::input`](../../crates/kokewm-core/src/app/input.rs) は libinput、Nested のホスト、テストからの入力を同じ経路で処理する。キーをショートカットとして消費した場合、キーを離したイベントだけがクライアントに届くことはない。
 - [`app::activation`](../../crates/kokewm-core/src/app/activation.rs) はアクティベーション要求時にトークンの有効期限を確認する。ポリシーの応答を待つ間にも入力やロック状態は変わるため、適用前にもう一度フォーカスを移せるか判定する。
-- [ロック中](../../crates/kokewm-core/src/app/lock.rs) は各出力を不透明な背景で覆う。入力先はロック画面に限定し、IME にキーやテキストを渡さない。点灯中の全出力でロック画面が表示されてからロック完了を通知する。
+- [ロック中](../../crates/kokewm-core/src/app/lock.rs) は各出力を不透明な背景で覆う。入力先はロック画面に限定し、IME にキーやテキストを渡さない。点灯中の全出力でロック画面か背景が表示されてからロック完了を通知する。
+- [`app::locker`](../../crates/kokewm-core/src/app/locker.rs) は logind の `Lock`、スリープの前、無操作の時間で `[lock]` のプログラムを起動し、ロックの状態を logind に伝える。解除はロック画面のクライアントだけができる([ADR-024](../adr/0024-portal-and-dbus-faces.md) の決定 20)。
 
 ## 装飾とエフェクト
 

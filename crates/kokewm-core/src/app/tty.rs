@@ -1729,8 +1729,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.arm(|app| &mut app.policy_timer, deadline);
         let redraw = self.runtime.state_mut().take_redraw();
         let now = self.runtime.now();
-        let idle = self.runtime.state_mut().follow_idle(now);
-        self.arm(|app| &mut app.idle_timer, idle);
+        let session = self
+            .runtime
+            .follow_session(&self.handle, |app| &mut app.runtime, now);
+        self.arm(|app| &mut app.idle_timer, session);
         self.carry_out_power();
         // What each head's VRR policy wants now (the iteration's changes of the windows, the
         // lock, an overview, a color switch, the power; the debounce's end).
