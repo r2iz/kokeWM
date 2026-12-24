@@ -7,9 +7,10 @@
 //!
 //! A keysym goes as the seat's key that types it under the modifiers held now, so that
 //! shortcuts work; text no key types then is typed as it is (`State::type_keysym`), and
-//! what is no text goes as the key that types it without modifiers.
+//! what is no text goes as the key that types it without modifiers. A release may name its
+//! key by another keysym than the press did (`Sender::pressed_by_another_name`).
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use koke_geom::{GlobalLogical, Point, Rect};
 use koke_time::Clock;
@@ -90,8 +91,8 @@ pub(super) struct Senders {
 
 #[derive(Default)]
 struct Sender {
-    /// The seat's key that each key it holds presses.
-    keys: HashMap<SentKey, Keycode>,
+    /// The seat's key that each key it holds presses, in the order of the presses.
+    keys: Vec<(SentKey, Keycode)>,
     /// The latest keysyms whose press was no key of the seat's: nor are their releases.
     keyless: VecDeque<Keysym>,
     buttons: HashSet<u32>,
@@ -100,7 +101,7 @@ struct Sender {
 }
 
 /// A key as a sender names it.
-#[derive(Copy, Clone, PartialEq, Eq, Hash)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 enum SentKey {
     Code(u32),
     Keysym(Keysym),
@@ -243,11 +244,10 @@ impl State {
     /// leaves nothing down, and each further press types it again.
     fn sent_press(&mut self, id: SenderId, key: SentKey) -> Option<Keycode> {
         let keys = &self.input.senders.live.get(&id)?.keys;
-        if keys.contains_key(&key) {
+        if keys.iter().any(|(sent, _)| *sent == key) {
             return None;
         }
         let code = match key {
-            _ if keys.len() >= HELD_KEYS => None,
             SentKey::Code(code) => Some(Keycode::new(code + XKB_OFFSET)),
             SentKey::Keysym(keysym) => self.read_sent_keysym(keysym).seat_key(),
         };
@@ -315,8 +315,11 @@ fn in_a_keymap(keysym: u32) -> Keysym {
 }
 
 impl Sender {
-    /// Its `key` presses the seat's key `code`, if any; returns the one that goes down with it.
+    /// Its `key` presses the seat's key `code`, if any; returns the one that goes down with
+    /// it. One key more than it may hold is none.
     fn press(&mut self, key: SentKey, code: Option<Keycode>) -> Option<Keycode> {
+        let full = self.keys.len() >= HELD_KEYS;
+        let code = code.filter(|code| !full || self.holds(*code));
         if let SentKey::Keysym(keysym) = key {
             self.keyless.retain(|known| *known != keysym);
             if code.is_none() {
@@ -326,44 +329,70 @@ impl Sender {
             }
         }
         let code = code?;
-        let down = self.keys.values().any(|held| *held == code);
+        let down = self.holds(code);
         if matches!(key, SentKey::Keysym(_)) {
             // The key repeats, and types another keysym by now.
             self.keys
-                .retain(|sent, held| matches!(sent, SentKey::Code(_)) || *held != code);
+                .retain(|(sent, held)| matches!(sent, SentKey::Code(_)) || *held != code);
         }
-        self.keys.insert(key, code);
+        self.keys.push((key, code));
         (!down).then_some(code)
     }
 
     /// The seat's key that goes up with its `key`: with the last of those that press it.
     fn release(&mut self, key: SentKey, keymap: Option<&SeatKeymap>) -> Option<Keycode> {
-        let code = match (self.keys.remove(&key), key) {
-            (Some(code), _) => code,
-            (None, SentKey::Keysym(keysym)) => self.release_by_another_name(keysym, keymap?)?,
+        let at = match (self.keys.iter().position(|(sent, _)| *sent == key), key) {
+            (Some(at), _) => at,
+            (None, SentKey::Keysym(keysym)) => self.pressed_by_another_name(keysym, keymap)?,
             (None, SentKey::Code(_)) => return None,
         };
-        let down = self.keys.values().any(|held| *held == code);
-        (!down).then_some(code)
+        let (_, code) = self.keys.remove(at);
+        (!self.holds(code)).then_some(code)
     }
 
-    /// The modifiers may have changed since the press: clients name a key by what it types
-    /// at its release. One that types both names in one layout is meant before others.
-    fn release_by_another_name(&mut self, by: Keysym, keymap: &SeatKeymap) -> Option<Keycode> {
+    fn holds(&self, code: Keycode) -> bool {
+        self.keys.iter().any(|(_, held)| *held == code)
+    }
+
+    /// Which of `keys` a release names as `by`, which no press did. The modifiers may have
+    /// changed since: clients name a key by what it types at its release. One that types both
+    /// names in one layout is meant before others.
+    ///
+    /// The client's layout may be another than the seat's, so that nothing tells which key is
+    /// meant: the first pressed goes up then. It may go early, but none stays down once each
+    /// press has had its release. Modifiers are let go of without a press, and mean none.
+    fn pressed_by_another_name(
+        &mut self,
+        by: Keysym,
+        keymap: Option<&SeatKeymap>,
+    ) -> Option<usize> {
         if let Some(at) = self.keyless.iter().position(|keysym| *keysym == by) {
             self.keyless.remove(at);
             return None;
         }
-        let named = self.keys.iter().filter_map(|(sent, &code)| {
-            let SentKey::Keysym(pressed) = *sent else {
-                return None;
-            };
-            let layouts = keymap.layouts_typing(code, by);
-            let both = layouts & keymap.layouts_typing(code, pressed);
-            (layouts != 0).then_some((both == 0, code, *sent))
+        let keysyms = || {
+            let keys = self.keys.iter().enumerate();
+            keys.filter_map(|(at, (sent, code))| match sent {
+                SentKey::Keysym(pressed) => Some((at, *pressed, *code)),
+                SentKey::Code(_) => None,
+            })
+        };
+        let typing = keymap.and_then(|keymap| {
+            let named = keysyms().filter_map(|(at, pressed, code)| {
+                let layouts = keymap.layouts_typing(code, by);
+                let both = layouts & keymap.layouts_typing(code, pressed);
+                (layouts != 0).then_some((both == 0, at))
+            });
+            named.min().map(|(_, at)| at)
         });
-        let (_, _, sent) = named.min_by_key(|(other, code, _)| (*other, *code))?;
-        self.keys.remove(&sent)
+        if typing.is_some() || by.is_modifier_key() {
+            return typing;
+        }
+        let first = keysyms().find(|(_, pressed, _)| !pressed.is_modifier_key());
+        if first.is_none() {
+            self.keyless.pop_front();
+        }
+        first.map(|(at, ..)| at)
     }
 
     /// The frame of `scroll`, if it says anything: a stop only of an axis that scrolled.

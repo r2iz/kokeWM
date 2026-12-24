@@ -396,14 +396,14 @@ impl State {
 
     /// When [`repeat`] has something to do next (a binding's repeat, an overview mode to
     /// move on), a paste waited long enough for its remote desktop session, which the
-    /// iteration lets go, or an input capture's client is sent the rest: the loop's input
+    /// iteration lets go, or an EI connection's client is sent the rest: the loop's input
     /// timer.
     pub(crate) fn input_deadline(&self) -> Option<MonoTime> {
         let due = [
             self.input.router.next_repeat(),
             self.overview_deadline(),
             self.paste_deadline(),
-            self.capture_client_deadline(),
+            self.ei_deadline(),
         ];
         due.into_iter().flatten().min()
     }

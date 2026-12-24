@@ -272,6 +272,12 @@ impl State {
         }
     }
 
+    /// Whether an EI connection's client has not taken all it was told.
+    pub(super) fn remote_client_is_behind(&self) -> bool {
+        let mut connections = self.remote_desktops.connections.iter();
+        connections.any(|c| c.ei.is_behind())
+    }
+
     /// Makes the EI connections' devices follow the desktop, and tells the sessions of the
     /// lock keys (once per loop iteration).
     pub(super) fn follow_remote_desktops(&mut self) {

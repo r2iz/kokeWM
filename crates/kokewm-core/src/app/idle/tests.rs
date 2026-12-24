@@ -645,6 +645,11 @@ fn programs_over_dbus_hold_the_notification_back() {
     clock.set(due);
     follow(&mut fixture, &mut client, &clock);
     assert_eq!(client.idle_events(held), [IdleEvent::Idled]);
+
+    // Nobody can let go of them once the faces are gone.
+    fixture.state_mut().programs_hold_idle(1);
+    fixture.state_mut().end_portal_sessions();
+    assert_eq!(fixture.census().count(IDLE_DBUS_HOLDS), 0);
 }
 
 #[test]

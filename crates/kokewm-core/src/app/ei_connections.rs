@@ -5,11 +5,16 @@
 
 use std::io;
 use std::os::fd::{BorrowedFd, OwnedFd};
+use std::time::Duration;
 
+use koke_time::{Clock as _, MonoTime};
 use smithay::input::keyboard::SerializedMods;
 
 use super::State;
 use crate::ei::{EiKeymap, Modifiers};
+
+/// How soon a client's full socket is tried again.
+const RETRY: Duration = Duration::from_millis(20);
 
 /// Names an EI connection to the loop: never the same for two of them.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -55,6 +60,12 @@ impl State {
     pub(crate) fn lose_ei(&mut self, id: EiConnectionId) {
         self.lose_remote_ei(id);
         self.lose_capture_ei(id);
+    }
+
+    /// When the clients whose socket was full are sent the rest: the loop's input timer.
+    pub(super) fn ei_deadline(&self) -> Option<MonoTime> {
+        let behind = self.remote_client_is_behind() || self.full_captures().next().is_some();
+        behind.then(|| self.clock.now().checked_add(RETRY))?
     }
 
     /// The seat's keymap for an EI keyboard; the same one until it changes.

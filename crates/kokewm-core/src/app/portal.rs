@@ -401,12 +401,13 @@ impl State {
         Ok(OwnedFd::from(client))
     }
 
-    /// Ends the remote desktops, the input captures and the screen casts: nobody could ask
-    /// for their end any more.
+    /// Ends the remote desktops, the input captures, the screen casts and the holds of the
+    /// idleness: nobody could ask for their end any more.
     pub(super) fn end_portal_sessions(&mut self) {
         self.end_remote_desktops();
         self.end_input_captures();
         self.end_casts();
+        self.programs_hold_idle(0);
     }
 
     /// The faces' handle, while they are published.
