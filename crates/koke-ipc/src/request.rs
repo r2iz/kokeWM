@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::EventKind;
 use crate::reply::Mode;
+use crate::window::{StateChange, WindowSelector, WindowState};
 
 /// One request to kokeWM, as JSON: `{"request":"output_scale","output":"DP-2","scale":1.5,
 /// "save":true}`. The fields of each request are those of its variant; `save` may be left
@@ -172,9 +173,9 @@ pub enum Request {
     /// [`DebugToplevels`](Self::DebugToplevels)), that window alone with its decoration's
     /// text form (`not_found` for one that is not mapped). Never a title.
     DebugUi {
-        /// The toplevel's identifier.
+        /// The toplevel (`focused`: the one with the focus).
         #[serde(default)]
-        window: Option<String>,
+        window: Option<WindowSelector>,
         /// With `window`: the page of its text form that starts at a byte of a revision (left
         /// out: the first page of the revision it shows). The text form comes in pages of at
         /// most 128 KiB, cut at a character's boundary, so that every answer fits on a line;
@@ -199,24 +200,87 @@ pub enum Request {
     },
     /// The mapped toplevels as a taskbar sees them: their identifiers (those of
     /// [`DebugToplevels`](Self::DebugToplevels)), app_ids, outputs and states, in the order
-    /// they mapped, never their titles ([`reply::ToplevelList`](crate::reply::ToplevelList);
-    /// m6-plan I4).
+    /// they mapped, with where each one is and its workspace, never their titles
+    /// ([`reply::ToplevelList`](crate::reply::ToplevelList); m6-plan I4).
     ToplevelList,
     /// Asks to activate toplevel `id` (restore it, show its group, raise and focus it) as a
     /// taskbar's activate does: the policy decides, as it decides a taskbar's request, and
     /// an activate while the session is locked waits for the unlock. The answer (`null`)
     /// tells that it was asked, not what the policy decided; `not_found` for an identifier
-    /// of no mapped toplevel.
+    /// of no mapped toplevel, or `focused` while none has the focus.
     ToplevelActivate {
-        /// The toplevel's identifier.
-        id: String,
+        /// The toplevel.
+        id: WindowSelector,
     },
     /// Asks to close toplevel `id` as a taskbar's close does (the policy decides, then its
     /// client is asked to close it); answered as
     /// [`ToplevelActivate`](Self::ToplevelActivate).
     ToplevelClose {
-        /// The toplevel's identifier.
-        id: String,
+        /// The toplevel.
+        id: WindowSelector,
+    },
+    /// Asks to maximize, minimize or fullscreen toplevel `id`, or to take it out of that
+    /// state, as a taskbar does: the policy decides, as for
+    /// [`ToplevelActivate`](Self::ToplevelActivate), and the answer (`null`) tells that it was
+    /// asked. A change to the state the toplevel has asks nothing. Allowed, the restore of a
+    /// minimized toplevel activates it, which waits for the unlock while the session is locked.
+    ToplevelState {
+        /// The toplevel.
+        id: WindowSelector,
+        /// The state.
+        state: WindowState,
+        /// On, off, or the other than it is.
+        to: StateChange,
+    },
+    /// Puts the top left corner of toplevel `id`'s frame at (`x`, `y`) in the global logical
+    /// space, or from the top left of `output`, as if the user had dropped it there: on another
+    /// output it joins the workspace that output shows, at least 32 px of it stay on an output,
+    /// and the policy is told. `not_found` for no such toplevel or output; `refused` for a
+    /// maximized or fullscreen toplevel, one the user is moving or resizing, one just back
+    /// from a mode it started in, whose client has not chosen its size, and while the session
+    /// is locked; `bad_request` for a place that is no finite number.
+    ToplevelMove {
+        /// The toplevel.
+        id: WindowSelector,
+        /// The left edge of its frame.
+        x: f64,
+        /// The top edge of its frame.
+        y: f64,
+        /// The output's connector name `x` and `y` count from.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+    },
+    /// Gives toplevel `id`'s frame `width` by `height` logical pixels, within the limits its
+    /// client set, its top left corner where it is; refused as
+    /// [`ToplevelMove`](Self::ToplevelMove). The answer tells that the client was asked: the
+    /// toplevel has the size once the client drew it, and the client may take another one.
+    ToplevelResize {
+        /// The toplevel.
+        id: WindowSelector,
+        /// The width of its frame, over 0.
+        width: f64,
+        /// The height of its frame, over 0.
+        height: f64,
+    },
+    /// Sends toplevel `id`, with its parent and dialogs on the same output, to `workspace` (a
+    /// group's identifier, as [`WorkspaceList`](Self::WorkspaceList) tells), to `output`, or to
+    /// both; at least one is given. Without `output`, it is the workspace's own (one any output
+    /// may show: the toplevel's); without `workspace`, the one `output` shows. On its own
+    /// output the toplevel keeps its place, on another one its offset from the top left, inside
+    /// the usable area; a maximized or fullscreen one fills that output. The workspace is not
+    /// switched to. `not_found` for no such toplevel, workspace or output; `refused` for a
+    /// workspace whose monitor is away or that is another output's, for a window too large to
+    /// be on the other output at its own size, for one the user is moving or resizing, and
+    /// while the session is locked.
+    ToplevelSend {
+        /// The toplevel.
+        id: WindowSelector,
+        /// The group's identifier.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<u32>,
+        /// The output's connector name.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
     },
     /// The workspaces as ext-workspace shows them: each group the policy declared, with the
     /// output it is a workspace of and whether that output shows it
@@ -232,6 +296,9 @@ pub enum Request {
         /// The group's identifier.
         id: u32,
     },
+    /// Ends the session as the exit binding pressed twice does; `refused` while the session is
+    /// locked. The answer (`null`) comes before the session ends.
+    SessionExit,
     /// A picture of `window` (the window with the focus when absent) drawn from its own
     /// layers, kokeWM's frame and, with `shadow`, its theme's shadow, on a transparent
     /// background. Answers a ticket at once
@@ -361,6 +428,7 @@ mod tests {
     };
     use crate::event::EventKind;
     use crate::reply::Mode;
+    use crate::window::{StateChange, WindowSelector, WindowState};
 
     /// The JSON of each request, as clients write it (the documented shapes).
     fn table() -> Vec<(Request, serde_json::Value)> {
@@ -537,6 +605,66 @@ mod tests {
                 Request::ToplevelClose { id: "6e3f".into() },
                 json!({"request": "toplevel_close", "id": "6e3f"}),
             ),
+            (
+                Request::ToplevelActivate {
+                    id: WindowSelector::Focused,
+                },
+                json!({"request": "toplevel_activate", "id": "focused"}),
+            ),
+            (
+                Request::ToplevelState {
+                    id: "6e3f".into(),
+                    state: WindowState::Fullscreen,
+                    to: StateChange::Toggle,
+                },
+                json!({"request": "toplevel_state", "id": "6e3f", "state": "fullscreen",
+                    "to": "toggle"}),
+            ),
+            (
+                Request::ToplevelMove {
+                    id: "6e3f".into(),
+                    x: -10.5,
+                    y: 20.0,
+                    output: None,
+                },
+                json!({"request": "toplevel_move", "id": "6e3f", "x": -10.5, "y": 20.0}),
+            ),
+            (
+                Request::ToplevelMove {
+                    id: "6e3f".into(),
+                    x: 0.0,
+                    y: 20.0,
+                    output: Some("DP-2".into()),
+                },
+                json!({"request": "toplevel_move", "id": "6e3f", "x": 0.0, "y": 20.0,
+                    "output": "DP-2"}),
+            ),
+            (
+                Request::ToplevelResize {
+                    id: WindowSelector::Focused,
+                    width: 800.0,
+                    height: 600.0,
+                },
+                json!({"request": "toplevel_resize", "id": "focused", "width": 800.0,
+                    "height": 600.0}),
+            ),
+            (
+                Request::ToplevelSend {
+                    id: "6e3f".into(),
+                    workspace: Some(2),
+                    output: None,
+                },
+                json!({"request": "toplevel_send", "id": "6e3f", "workspace": 2}),
+            ),
+            (
+                Request::ToplevelSend {
+                    id: "6e3f".into(),
+                    workspace: None,
+                    output: Some("DP-4".into()),
+                },
+                json!({"request": "toplevel_send", "id": "6e3f", "output": "DP-4"}),
+            ),
+            (Request::SessionExit, json!({"request": "session_exit"})),
             (Request::WorkspaceList, json!({"request": "workspace_list"})),
             (
                 Request::WorkspaceActivate { id: 2 },
@@ -696,6 +824,11 @@ mod tests {
             json!({"request": "output_vrr", "output": "DP-2", "mode": "sometimes"}),
             json!({"request": "subscribe", "events": ["weather"]}),
             json!({"request": "toplevel_activate"}),
+            json!({"request": "toplevel_state", "id": "6e3f", "state": "maximized"}),
+            json!({"request": "toplevel_state", "id": "6e3f", "state": "hidden", "to": "on"}),
+            json!({"request": "toplevel_move", "id": "6e3f", "x": 0.0}),
+            json!({"request": "toplevel_resize", "id": "6e3f", "width": 800.0}),
+            json!({"request": "toplevel_send", "workspace": 2}),
             json!({"request": "workspace_activate", "id": "2"}),
             json!({"request": "screenshot_window"}),
             json!({"request": "screenshot_window", "window": "0000002a.7"}),

@@ -31,7 +31,7 @@ use super::hdr::HdrDriver;
 use super::outputs::configuration::OnRefusedTest;
 use super::power::HeadPower;
 use super::vrr::VrrAsks;
-use crate::app::control::ControlError;
+use crate::app::control::{BackendControl as _, ControlError};
 use crate::app::entry::LaunchErrorKind;
 use crate::app::ipc::IpcTarget;
 use crate::app::output_change::{
@@ -677,6 +677,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             .and_then(|h| h.hdr.hdr_to_keep())
             .or_else(|| self.color_to_keep(head))
             .unwrap_or(shown.color)
+    }
+
+    fn end_session(&mut self) -> bool {
+        self.request_exit();
+        true
     }
 
     fn allow_gpu_lost(&self) -> bool {

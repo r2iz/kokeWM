@@ -7,13 +7,14 @@ use std::fmt::Write as _;
 use koke_ipc::reply::{ToplevelList, Workspaces};
 
 /// One window a line: `ID APP_ID on OUTPUT`, then its states in parentheses (an empty app_id
-/// and no output show as `-`; an app_id as a [`word`]).
+/// and no output show as `-`; an app_id as a [`word`]). Where it is and its workspace are
+/// `--json`'s to tell.
 pub(super) fn toplevels(t: &ToplevelList) -> String {
     let mut text = String::new();
     if t.toplevels.is_empty() {
         text.push_str("no mapped windows\n");
     }
-    for toplevel in &t.toplevels {
+    for toplevel in t.toplevels.iter().map(|listed| &listed.info) {
         let app_id = if toplevel.app_id.is_empty() {
             Cow::Borrowed("-")
         } else {
@@ -74,19 +75,33 @@ fn word(name: &str) -> Cow<'_, str> {
 #[cfg(test)]
 mod tests {
     use koke_ipc::event::ToplevelInfo;
-    use koke_ipc::reply::{ToplevelList, Workspace, Workspaces};
+    use koke_ipc::reply::{Geometry, ListedToplevel, ToplevelList, Workspace, Workspaces};
 
     use super::{toplevels, workspaces};
 
+    fn listed(info: ToplevelInfo) -> ListedToplevel {
+        ListedToplevel {
+            info,
+            geometry: Some(Geometry {
+                x: 10.0,
+                y: 20.0,
+                width: 800.0,
+                height: 600.0,
+            }),
+            workspace: Some(2),
+        }
+    }
+
     #[test]
     fn a_window_a_line_with_its_output_and_states() {
-        let toplevel =
-            |id: &str, app_id: &str, output: Option<&str>, state: &[&str]| ToplevelInfo {
+        let toplevel = |id: &str, app_id: &str, output: Option<&str>, state: &[&str]| {
+            listed(ToplevelInfo {
                 id: id.into(),
                 app_id: app_id.into(),
                 output: output.map(Into::into),
                 state: state.iter().map(|&s| s.into()).collect(),
-            };
+            })
+        };
         let list = ToplevelList {
             toplevels: vec![
                 toplevel("a.1", "foot", Some("DP-2"), &["activated", "maximized"]),
@@ -148,24 +163,24 @@ mod tests {
     fn a_name_that_would_read_two_ways_shows_quoted() {
         let list = ToplevelList {
             toplevels: vec![
-                ToplevelInfo {
+                listed(ToplevelInfo {
                     id: "a.1".into(),
                     app_id: "my app\non DP-9".into(),
                     output: Some("DP-2".into()),
                     state: vec![],
-                },
-                ToplevelInfo {
+                }),
+                listed(ToplevelInfo {
                     id: "a.2".into(),
                     app_id: "-".into(),
                     output: None,
                     state: vec![],
-                },
-                ToplevelInfo {
+                }),
+                listed(ToplevelInfo {
                     id: "a.3".into(),
                     app_id: "say \"hi\"\t".into(),
                     output: None,
                     state: vec![],
-                },
+                }),
             ],
         };
         assert_eq!(

@@ -20,7 +20,7 @@ M9 の設計候補。実装方式と権限モデルは未決。4 章の Q1〜Q11
 | 一時的な seat | `ext_transient_seat_manager_v1` は kokeWM、Smithay とも未対応。wayland-protocols の staging に XML とバインディングがある。 |
 | [画面キャプチャ](../../crates/kokewm-core/src/app/capture.rs) | `CAPTURE` 権限で ext-image-copy-capture と wlr-screencopy v3 を利用できる。ext はモニター、toplevel、カーソルの各セッションに、wlr は出力全体と出力内の指定領域に対応する。上限はクライアントごとに 64、全体で 1024。 |
 | [シェル関連のプロトコル](../adr/0030-shell-protocols.md) | ext-foreign-toplevel-list、wlr-foreign-toplevel、wlr-output-management、output-power、wlr と ext の data-control に対応。 |
-| [IPC](../../crates/koke-ipc/src/request.rs) | `SO_PEERCRED` で同じ UID に限定。ウィンドウ一覧、アクティブ化、終了要求、ワークスペース操作、イベント購読、`kokectl screenshot window` に対応。ID は ext-foreign-toplevel の identifier と共通で、タイトルは返さない。入力を送る API はない。 |
+| [IPC](../../crates/koke-ipc/src/request.rs) | `SO_PEERCRED` で同じ UID に限定。ウィンドウの一覧、アクティブ化、終了要求、移動、サイズと状態の変更、ワークスペース操作、セッションの終了、イベント購読、`kokectl screenshot window` に対応。ID は ext-foreign-toplevel の identifier と共通で、タイトルは返さない。入力を送る API はない。 |
 | [RemoteDesktop](../../crates/koke-dbus/src/mutter/screen_cast.rs) と libei | RemoteDesktop のセッション ID を指定すると `NotSupported` を返す。Smithay の libei バックエンドは無効。 |
 
 [`ClientCaps`](../../crates/kokewm-core/src/app/client/caps.rs) は `u16` のうち 13 ビットを使用し、残りは 3 ビット。security-context 経由で接続するサンドボックス内のクライアントには権限を付与しない。

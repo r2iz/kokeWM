@@ -166,6 +166,11 @@ impl InteractiveState {
         self.drag.is_some()
     }
 
+    /// The window of the move or resize going on.
+    pub(super) fn window(&self) -> Option<WindowId> {
+        self.drag.map(|dragging| dragging.window)
+    }
+
     /// The cursor of the move or resize going on.
     pub(super) fn cursor(&self) -> Option<CursorIcon> {
         self.drag.map(|d| match d.drag.interaction() {
@@ -541,6 +546,19 @@ impl State {
         }
     }
 
+    /// The sizes the client of window `id` allows its frame, which holds at least a pixel of the
+    /// client's inside its decoration (a client asked for none chooses its size itself).
+    pub(super) fn frame_limits(&self, id: WindowId) -> Option<SizeLimits> {
+        let window = self.windows.get(id)?.window();
+        let limits = size_limits(window.toplevel()?, self.shown_insets(window));
+        let (w, h) = self.configured_insets(window).extent();
+        let min = Size::new(limits.min.w().max(w + 1.0), limits.min.h().max(h + 1.0));
+        Some(SizeLimits {
+            min: min.unwrap_or(limits.min),
+            ..limits
+        })
+    }
+
     /// Whether the pointer resizes window `id` now.
     fn resizing(&self, id: WindowId) -> bool {
         self.interactive
@@ -853,9 +871,9 @@ impl State {
         let Some(ticket) = self.windows.expect_landing(id, from) else {
             return;
         };
-        if let Some(Held::Join(ticket, _)) = self
+        if let Some(Held::Join(ticket, ..)) = self
             .txns
-            .hold_with(|held| held.places(id), Held::Join(ticket, None))
+            .hold_with(|held| held.places(id), Held::Join(ticket, None, None))
         {
             self.windows.arrived(ticket);
         }

@@ -6,7 +6,9 @@
 //! new size at once, and its new position and the batch's stacking apply in the dispatch of
 //! the commit that brings the size, or after 100 ms. So the window is never drawn at its
 //! new position with its old size, nor the other way round. A move that keeps the size, and
-//! everything else, applies at once.
+//! everything else, applies at once. A window kokectl sends to another output changes its group
+//! only there: if its old size still puts it on the output it left after those 100 ms, the group
+//! waits on for the commit ([`State::join_arrival`]).
 //!
 //! The size modes: maximized is the usable part of the window's output (the one it is on,
 //! `State::output_of_window`, or the one the user dropped it at: `State::maximize_on`), and
@@ -36,12 +38,14 @@ use koke_time::{Clock, MonoTime};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::Serial;
-use smithay::wayland::shell::xdg::ToplevelSurface;
+use smithay::wayland::compositor::with_states;
+use smithay::wayland::shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData};
 
 use super::State;
 use super::policy::bridge::{Change, Effect};
 use super::transitions::TransitionTarget;
 use crate::input::OutputId;
+use crate::wm::groups::GroupId;
 use crate::wm::ops::{TiledEdges, WindowMode, WmOp};
 use crate::wm::{Arrival, ArrivalTicket, WindowId};
 
@@ -87,8 +91,13 @@ pub(super) enum Held {
     Arrived(ArrivalTicket),
     /// A drop's window joins the group the drop brings it into ([`State::join_arrival`]), if
     /// it lands where the drop brings it: the place of the drop does; a newer place that took
-    /// the place of the drop's (at the rectangle) does if it is on the drop's output.
-    Join(ArrivalTicket, Option<Rect<f64, GlobalLogical>>),
+    /// the place of the drop's (at the rectangle) does if it is on the drop's output. With the
+    /// configure the batch waited for the window to commit, if it did.
+    Join(
+        ArrivalTicket,
+        Option<Rect<f64, GlobalLogical>>,
+        Option<Serial>,
+    ),
     Tell(Change),
 }
 
@@ -103,7 +112,7 @@ impl Held {
     fn superseded_for(self, id: WindowId) -> Superseded {
         match self {
             Self::Op(WmOp::Place(w, _)) | Self::Centered(w, _) if w == id => Superseded::Goes,
-            Self::Arrived(ticket) | Self::Join(ticket, _) if ticket.window() == id => {
+            Self::Arrived(ticket) | Self::Join(ticket, ..) if ticket.window() == id => {
                 Superseded::Follows(self)
             }
             Self::Tell(Change::Interactive(w, _)) if w == id => Superseded::Follows(self),
@@ -191,6 +200,14 @@ impl Batch {
         self.told.push(change);
     }
 
+    /// [`Self::tell`], unless the batch tells `change` already (one an older place of the
+    /// window left it: [`State::supersede_places`]).
+    pub(super) fn tell_once(&mut self, change: Change) {
+        if !self.told.contains(&change) {
+            self.tell(change);
+        }
+    }
+
     /// The window of the drop of `ticket` arrives with the batch's operations: its arrival
     /// ends once they applied (`wm::Windows::arrived`).
     pub(crate) fn arrive(&mut self, ticket: ArrivalTicket) {
@@ -265,6 +282,14 @@ impl State {
                 let _sent = toplevel.send_pending_configure();
             }
         }
+        let configure = |id| {
+            (waiting.iter().rev())
+                .find(|&&(w, _)| w == id)
+                .map(|&(_, serial)| serial)
+        };
+        let joins: Vec<_> = (joins.into_iter())
+            .map(|(ticket, to)| Held::Join(ticket, to, configure(ticket.window())))
+            .collect();
         let held = held
             .into_iter()
             .map(Held::Op)
@@ -274,7 +299,7 @@ impl State {
                     .map(|(id, area)| Held::Centered(id, area)),
             )
             .chain(stacking.into_iter().map(Held::Op))
-            .chain(joins.into_iter().map(|(ticket, to)| Held::Join(ticket, to)))
+            .chain(joins)
             .chain(arrivals.into_iter().map(Held::Arrived))
             .chain(told.into_iter().map(Held::Tell))
             .collect();
@@ -351,7 +376,7 @@ impl State {
         batch.superseded(id, to);
         for held in follows {
             match held {
-                Held::Join(ticket, _) => batch.join(ticket, Some(to)),
+                Held::Join(ticket, ..) => batch.join(ticket, Some(to)),
                 Held::Arrived(ticket) => batch.arrive(ticket),
                 Held::Tell(change) => batch.tell(change),
                 Held::Op(_) | Held::Centered(..) => {}
@@ -406,7 +431,7 @@ impl State {
             (WindowMode::Fullscreen, _) => {
                 // For a maximize from fullscreen, and its end, to go back to the window's own
                 // place.
-                self.windows.keep_restore(id);
+                self.keep_restore(id);
                 toplevel.with_pending_state(|state| {
                     state.states.unset(xdg_toplevel::State::Maximized);
                     state.states.set(xdg_toplevel::State::Fullscreen);
@@ -414,7 +439,7 @@ impl State {
                 self.fullscreen_cover(id).map(Goes::To)
             }
             (WindowMode::Maximized, _) => {
-                self.windows.keep_restore(id);
+                self.keep_restore(id);
                 let area = self.output_area_of(id, output);
                 toplevel.with_pending_state(|state| {
                     state.states.unset(xdg_toplevel::State::Fullscreen);
@@ -742,7 +767,7 @@ impl State {
     /// size ([`Self::end_applied`], from `follow_mapping`): the focus is settled with the
     /// size the commit gives the window, not the size it had.
     pub(super) fn follow_configure(&mut self, id: WindowId, toplevel: &ToplevelSurface) -> Applied {
-        let acked = toplevel.with_cached_state(|state| state.last_acked.as_ref().map(|c| c.serial));
+        let acked = committed_configure(toplevel);
         self.anchor_resized(id, acked);
         let ready = self.txns.committed(id, acked);
         let applied = self.apply_held_ops(ready);
@@ -797,6 +822,141 @@ impl State {
                 _ => None,
             })
             .last()
+    }
+
+    /// The frame of window `id`, at the place and size it waits for its client to take if it
+    /// waits: also once the batch with its place applied without the size.
+    pub(super) fn going_frame(&self, id: WindowId) -> Option<Rect<f64, GlobalLogical>> {
+        let placed = |frame: Rect<f64, GlobalLogical>| match self.asked_size(id) {
+            Some(size) => Rect::new(frame.origin(), size).unwrap_or(frame),
+            None => frame,
+        };
+        self.held_place(id)
+            .filter(|held| !held.size().is_empty())
+            .or_else(|| self.windows.rect(id).map(placed))
+    }
+
+    /// The size window `id`'s frame takes once its client commits the newest configure it was
+    /// sent, if that asks for another size than the one it committed last; `None` also if the
+    /// client chooses.
+    fn asked_size(&self, id: WindowId) -> Option<Size<f64, GlobalLogical>> {
+        let window = self.windows.get(id)?.window();
+        let toplevel = window.toplevel()?;
+        let taken = toplevel
+            .with_cached_state(|state| state.last_acked.as_ref().map(|c| (c.serial, c.state.size)));
+        let asked = with_states(toplevel.wl_surface(), |states| {
+            let role = states.data_map.get::<XdgToplevelSurfaceData>()?;
+            let role = role.lock().ok()?;
+            let newest = (role.pending_configures().last()).or(role.last_acked.as_ref())?;
+            Some((newest.serial, newest.state.size))
+        })?;
+        let (_, size) = Some(asked).filter(|&(serial, size)| {
+            taken.is_none_or(|(before, had)| serial > before && size != had)
+        })?;
+        let (w, h) = self.configured_insets(window).extent();
+        size.filter(|size| size.w > 0 && size.h > 0)
+            .and_then(|size| Size::new(f64::from(size.w) + w, f64::from(size.h) + h).ok())
+    }
+
+    /// Asks the client of window `id` for the size inside a frame of `size` if it has yet to take
+    /// another one it was asked for, also if its frame has `size` still ([`Self::resize_to`] asks
+    /// for none then). Nothing waits for it.
+    pub(super) fn recall_size(&self, id: WindowId, size: Size<f64, GlobalLogical>) {
+        if self.asked_size(id).is_none_or(|asked| asked == size) {
+            return;
+        }
+        if let Some(window) = self.windows.get(id).map(|record| record.window())
+            && let Some(toplevel) = window.toplevel()
+        {
+            let inside = self.client_size(window, size);
+            toplevel.with_pending_state(|state| state.size = Some(inside));
+            let _sent = toplevel.send_pending_configure();
+        }
+    }
+
+    /// The output window `id` is on, for its size modes ([`Self::output_of_window`]); while a
+    /// request brings it somewhere, the one it goes to.
+    pub(super) fn output_bound_for(&self, id: WindowId) -> Option<OutputId> {
+        (self.requested_frame(id))
+            .and_then(|frame| self.windows.output_at(frame))
+            .or_else(|| self.output_of_window(id))
+    }
+
+    /// Where a request takes window `id` (`app::policy::window_requests`), until it arrives.
+    fn requested_frame(&self, id: WindowId) -> Option<Rect<f64, GlobalLogical>> {
+        (self.windows.arriving(id))
+            .filter(|arrival| matches!(arrival, Arrival::Sent { .. } | Arrival::Placed { .. }))
+            .filter(|_| !self.awaits_own_size(id))
+            .and_then(|_| self.going_frame(id))
+    }
+
+    /// Remembers where window `id` goes back to from a size mode (`wm::Windows::keep_restore`):
+    /// for one a request takes somewhere, that place.
+    fn keep_restore(&mut self, id: WindowId) {
+        if let Some(there) = self.requested_frame(id) {
+            self.windows.remember_restore(id, there);
+        }
+        self.windows.keep_restore(id);
+    }
+
+    /// Whether the batches put window `id` back to a size only its client knows: one that
+    /// started maximized or fullscreen has none of its own until it commits one.
+    pub(super) fn awaits_own_size(&self, id: WindowId) -> bool {
+        self.txns.held().any(|held| match held {
+            Held::Op(WmOp::Place(w, rect)) => *w == id && rect.size().is_empty(),
+            Held::Centered(w, _) => *w == id,
+            _ => false,
+        })
+    }
+
+    /// Window `id`, which `batch` put on `output`, `from` another one, goes into `group` with
+    /// that place: now if the place applied, else once its client took the size that goes with
+    /// it ([`Self::join_arrival`]). So its group hides it on neither output meanwhile, and a
+    /// newer place off `output`, or another group given to it, wins. An older arrival of the
+    /// window ends.
+    pub(super) fn join_sent(
+        &mut self,
+        id: WindowId,
+        output: OutputId,
+        group: Option<GroupId>,
+        from: Option<OutputId>,
+        batch: &mut Batch,
+    ) {
+        let Some(ticket) = self.windows.expect_sent(id, output, group, from) else {
+            return;
+        };
+        if batch.waits_for(id) {
+            batch.join(ticket, None);
+        } else {
+            self.join_sent_group(id, output, group, from);
+            self.arrived(ticket);
+        }
+    }
+
+    /// Window `id`, sent from output `from`, is on `output`: it goes into `group`. If `output`
+    /// does not show that, the focus the window had goes to the front window left on `from`, as
+    /// a send on one output leaves it (`app::overview`), if there is one.
+    fn join_sent_group(
+        &mut self,
+        id: WindowId,
+        output: OutputId,
+        group: Option<GroupId>,
+        from: Option<OutputId>,
+    ) {
+        if self.windows.group(id) != group {
+            self.apply_now(WmOp::SetGroup(id, group));
+        }
+        if self.windows.focus() != Some(id) || self.windows.shown_group(output) == group {
+            return;
+        }
+        let front = from
+            .and_then(|from| Some((from, self.windows.shown_group(from)?)))
+            .and_then(|(from, shown)| self.windows.shown_with(from, shown).first().copied())
+            .map(|(front, _)| front)
+            .filter(|&front| front != id);
+        if front.is_some() {
+            self.apply_now(WmOp::Focus(front));
+        }
     }
 
     /// Applies now what the batches that wait for fullscreen windows hold (the covers their
@@ -867,10 +1027,17 @@ impl State {
                     self.arrived(ticket);
                     applied = true;
                 }
-                Held::Join(ticket, to) => {
-                    self.join_arrival(ticket, to);
+                Held::Join(ticket, to, configure) => {
+                    // The policy learns the group a sent window joined before the size it took:
+                    // the size alone would show it on an output in the group of another. A join
+                    // that waited on applies after its batch told of the place.
+                    let change = Change::Interactive(ticket.window(), None);
+                    if self.join_arrival(ticket, to, configure) && !told.contains(&change) {
+                        told.push(change);
+                    }
                     applied = true;
                 }
+                Held::Tell(change) if told.contains(&change) => {}
                 Held::Tell(change) => told.push(change),
             }
         }
@@ -954,21 +1121,55 @@ impl State {
     /// window stays in its group); back from a maximize, the group the output it lands on shows, at the size its client
     /// took (which the window manager may not have taken yet: a commit's batches apply first;
     /// at a batch's deadline, the size it still has), unless that is the output it left
-    /// (`wm::Arrival::Landing`). The arrival ends. A window put in another group, moved by the
+    /// (`wm::Arrival::Landing`), and so for the place a request gave it
+    /// (`wm::Arrival::Placed`). The arrival ends. A window put in another group, moved by the
     /// user or unmapped since, or whose landing a switch of groups ended, stays as it is.
-    fn join_arrival(&mut self, ticket: ArrivalTicket, to: Option<Rect<f64, GlobalLogical>>) {
+    ///
+    /// A window a request sent (`wm::Arrival::Sent`) goes into its new group only where it is
+    /// on its new output at the size it has. If the batch's deadline passed before its client
+    /// committed `configure`, and the old size still puts it elsewhere, it stays in the group it
+    /// was in, and the join alone waits on for that commit. Returns whether a sent window joined.
+    fn join_arrival(
+        &mut self,
+        ticket: ArrivalTicket,
+        to: Option<Rect<f64, GlobalLogical>>,
+        configure: Option<Serial>,
+    ) -> bool {
         let id = ticket.window();
         let Some(arrival) = self.windows.arrival(ticket) else {
-            return;
+            return false;
         };
+        let lands_on = || {
+            let record = self.windows.get(id)?;
+            let size = self.frame_size(record.window());
+            self.windows
+                .output_at(Rect::new(self.windows.position(id)?, size).ok()?)
+        };
+        let mut sent = false;
         let group = match arrival {
+            Arrival::Sent {
+                output,
+                group,
+                from,
+            } => {
+                let goes = to.is_none_or(|to| self.windows.output_at(to) == Some(output));
+                if goes && lands_on() == Some(output) {
+                    self.join_sent_group(id, output, group, from);
+                    sent = true;
+                } else if goes
+                    && let Some(serial) = configure
+                    && self.committed_before(id, serial)
+                {
+                    let join = Held::Join(ticket, to, configure);
+                    self.txns.hold_until(join, id, serial);
+                    return false;
+                }
+                None
+            }
             Arrival::On { output, group } => to
                 .is_none_or(|to| self.windows.output_at(to) == Some(output))
                 .then_some(group),
-            Arrival::Landing { from } => (self.windows.position(id))
-                .zip(self.windows.get(id))
-                .and_then(|(at, record)| Rect::new(at, self.frame_size(record.window())).ok())
-                .and_then(|body| self.windows.output_at(body))
+            Arrival::Landing { from } | Arrival::Placed { from } => lands_on()
                 .filter(|&on| Some(on) != from)
                 .map(|on| self.windows.shown_group(on)),
         };
@@ -978,6 +1179,16 @@ impl State {
             self.apply_now(WmOp::SetGroup(id, group));
         }
         self.arrived(ticket);
+        sent
+    }
+
+    /// Whether window `id` is mapped and its client has yet to commit the configure of `serial`
+    /// (or a newer one).
+    fn committed_before(&self, id: WindowId, serial: Serial) -> bool {
+        self.windows.is_mapped(id)
+            && (self.windows.get(id))
+                .and_then(|record| record.window().toplevel())
+                .is_some_and(|toplevel| committed_configure(toplevel) < Some(serial))
     }
 
     /// A drop's batch applied: the window's arrival ends, and with it the group may hide the
@@ -1049,7 +1260,7 @@ impl State {
         id: WindowId,
         output: Option<OutputId>,
     ) -> Option<Rect<f64, GlobalLogical>> {
-        let output = output.or_else(|| self.output_of_window(id))?;
+        let output = output.or_else(|| self.output_bound_for(id))?;
         Some(self.outputs.get(output)?.usable.to_f64())
     }
 }
@@ -1080,12 +1291,17 @@ fn tile(states: &mut smithay::wayland::shell::xdg::ToplevelStateSet, edges: Tile
     }
 }
 
+/// The newest configure whose state the client of `toplevel` committed, if any since it mapped.
+fn committed_configure(toplevel: &ToplevelSurface) -> Option<Serial> {
+    toplevel.with_cached_state(|state| state.last_acked.as_ref().map(|c| c.serial))
+}
+
 /// Whether `toplevel` was sent a configure it has not acked yet.
 fn awaits_answer(toplevel: &ToplevelSurface) -> bool {
-    smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+    with_states(toplevel.wl_surface(), |states| {
         states
             .data_map
-            .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+            .get::<XdgToplevelSurfaceData>()
             .and_then(|data| data.lock().ok())
             .is_some_and(|role| !role.pending_configures().is_empty())
     })

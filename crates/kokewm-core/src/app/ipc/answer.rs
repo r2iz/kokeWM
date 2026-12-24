@@ -15,7 +15,8 @@ use koke_color::{
 };
 use koke_geom::{Scale120, Transform};
 use koke_ipc::{
-    ErrorCode, FlickerMitigationMode, OutputSelector, PROTOCOL_VERSION, Request, Response, reply,
+    ErrorCode, FlickerMitigationMode, OutputSelector, PROTOCOL_VERSION, Request, Response,
+    WindowSelector, reply,
 };
 use koke_render::FrameTimes;
 use koke_resource::census::CensusSnapshot;
@@ -58,6 +59,7 @@ use crate::input::OutputId;
 use crate::output::configure::{ConfigureError, DesiredColor, HeadId, Power};
 use crate::output::vrr::VrrMode;
 use crate::vk_smithay::renderer::capture::{CAPTURE_BUFFERS, CAPTURE_READBACK};
+use crate::wm::groups::GroupId;
 
 /// How far, in 120ths, a scale may be from the nearest one kokeWM shows and still be taken
 /// as that one: the decimal digits of a 120th (1.3333 is 160/120, 1.333 is refused).
@@ -144,6 +146,12 @@ pub(crate) trait IpcTarget: AppData {
         self.state_mut().blur_status()
     }
 
+    /// Ends the session at the end of this loop iteration, as the exit binding does (`session
+    /// exit`). Returns whether it does: false unless a backend overrides it.
+    fn end_session(&mut self) -> bool {
+        false
+    }
+
     /// The windows' decorations (`debug ui`, m6-plan 3 の 49): as the app's `State` holds
     /// them, with their counts (`None`: none, every window `unknown`).
     fn decorations(&mut self) -> Option<&dyn ShowsDecorations> {
@@ -180,6 +188,27 @@ pub(crate) fn answer(target: &mut impl IpcTarget, request: Request) -> Response 
         Request::ToplevelClose { id } => {
             shell::toplevel_action(target.state_mut(), &id, TaskbarAction::Close)
         }
+        Request::ToplevelState { id, state, to } => {
+            shell::toplevel_state(target.state_mut(), &id, state, to)
+        }
+        Request::ToplevelMove { id, x, y, output } => {
+            shell::toplevel_request(target.state_mut(), &id, |state, id| {
+                state.move_window(id, (x, y), output.as_deref())
+            })
+        }
+        Request::ToplevelResize { id, width, height } => {
+            shell::toplevel_request(target.state_mut(), &id, |state, id| {
+                state.resize_window(id, (width, height))
+            })
+        }
+        Request::ToplevelSend {
+            id,
+            workspace,
+            output,
+        } => shell::toplevel_request(target.state_mut(), &id, |state, id| {
+            state.send_window(id, workspace.map(GroupId), output.as_deref())
+        }),
+        Request::SessionExit => shell::session_exit(target),
         Request::WorkspaceList => Response::ok(&shell::workspace_list(target.state_mut())),
         Request::WorkspaceActivate { id } => shell::workspace_activate(target.state_mut(), id),
         Request::EffectsStatus => Response::ok(&effects(target)),
@@ -538,10 +567,18 @@ fn toplevels(state: &mut State, focused: bool) -> Response {
 /// one), as [`decorations::answer`] says.
 fn debug_ui(
     target: &mut impl IpcTarget,
-    window: Option<String>,
+    window: Option<WindowSelector>,
     text_page: Option<koke_ipc::TextPage>,
 ) -> Response {
     let state = target.state_mut();
+    let window = match window {
+        Some(WindowSelector::Focused) => match shell::focused(state) {
+            Ok(id) => Some(id),
+            Err(missing) => return missing,
+        },
+        Some(WindowSelector::Id(id)) => Some(id),
+        None => None,
+    };
     state.refresh_published();
     let list = state.toplevel_list();
     let toplevels: Vec<Mapped> = list
@@ -2698,7 +2735,7 @@ mod tests {
 
         let mpv = expected[1].0.clone();
         let one: reply::Ui = reply::decode(ok(target.answer(Request::DebugUi {
-            window: Some(mpv.clone()),
+            window: Some(mpv.as_str().into()),
             text_page: None,
         })))
         .unwrap();

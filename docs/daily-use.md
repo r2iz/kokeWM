@@ -79,9 +79,31 @@ sudo install -D -m 644 ~/.local/opt/kokewm/share/wayland-sessions/kokewm-dev.des
 
 - ログアウトし、GDM のパスワード欄の歯車から、AUR 版なら「kokeWM」、開発版なら「kokeWM (dev)」を選んでログインする。
 - 自動ログインで別のセッションに入ったときも、一度ログアウトして選び直す。元に戻すときは歯車から前のセッション(たとえば「Wayfire」)を選んでログインする。
-- 終わり: Mod+Shift+E を 2 秒以内に 2 回。kokeWM と、その中のすべてのプログラムが終わり、GDM に戻る。
+- 終わり: Mod+Shift+E を 2 秒以内に 2 回。kokeWM と、その中のすべてのプログラムが終わり、GDM に戻る。コマンドからは `kokectl session exit`([ログアウトメニューから終了する](#ログアウトメニューから終了する))。
 - 起動役は `--print` で、どの版のどの kokewm を何の引数と Vulkan のドライバで起動するかとログの場所を出す(セッションは起動せず、何も書かない): `~/.local/opt/kokewm/current/bin/kokewm-session --print`(パッケージは `/usr/bin/kokewm-session --print`)。
 - 起動役は、使う版の `bin/` が `PATH` にないときだけ先頭に足す。AUR 版の `/usr/bin` はふつうすでにある。`command -v kokectl` でどの版のコマンドを使うか確かめられる。
+
+### ログアウトメニューから終了する
+
+`kokectl session exit` は確認なしでセッションを終了します。保存していない内容は失われるので、キーに割り当てるより wlogout などのメニューから呼ぶのが安全です。画面のロック中は終了しません。
+
+wlogout では `/etc/wlogout/layout` を `~/.config/wlogout/layout` にコピーし、`logout` の項目を次のように書き換えます。
+
+```json
+{
+    "label" : "logout",
+    "action" : "kokectl session exit",
+    "text" : "Logout",
+    "keybind" : "e"
+}
+```
+
+メニューは `config.toml` のキー割り当てから開けます。
+
+```toml
+[bindings]
+"Super+Shift+Q" = { spawn = ["wlogout"] }
+```
 
 ### Wayland の接続先
 
@@ -165,6 +187,37 @@ kokeWM はデフォルトで fcitx5 を入力メソッド用の権限付きで�
 - タイルの外か別のモニターで離すと移動をキャンセルします。ドラッグ中に `Escape` または `Super+E` を押すと Expo も閉じます。
 - 移動後に元へ戻すには、元のタイルへドラッグし直すか、Expo を閉じて `Ctrl+Shift+Mod+矢印` を使います。
 - `Alt+Tab` でウィンドウを切り替えます。`Alt+Escape` では切り替えを開始したモニターの対象ウィンドウが薄くなります。複数のモニターにまたがるウィンドウは両方で薄くなります。
+
+### コマンドでウィンドウを動かす
+
+`kokectl toplevel` でウィンドウの移動やサイズ変更ができます。対象は `kokectl toplevel list` に表示される ID か、フォーカス中のウィンドウを指す `--focused` で指定します。
+
+```bash
+kokectl toplevel move --focused 100 80                        # 全モニター共通の座標
+kokectl toplevel move --focused 0 0 --output DP-2             # DP-2 の左上から数える
+kokectl toplevel resize --focused 1280 800
+kokectl toplevel maximize --focused toggle                    # fullscreen も同じ
+kokectl toplevel minimize --focused on                        # 戻すときは ID を指定して off
+kokectl toplevel send --focused --workspace 3                 # ID は kokectl workspace list で調べる
+kokectl toplevel send --focused --output DP-4                 # DP-4 に表示中のワークスペースへ
+```
+
+座標とサイズは枠を含み、影を含まない論理ピクセルです。`resize` のサイズはアプリが決めた最小・最大の範囲に収まり、全モニターを合わせた大きさも超えません。`move` でも `resize` でも、ウィンドウは画面内に 32 px 以上残ります。`send` は親ウィンドウとダイアログも一緒に移し、表示中のワークスペースは切り替えません。
+
+- 最大化中と全画面表示中は `move` と `resize` を使えません。先に `toplevel maximize WINDOW off` などで解除してください。
+- `maximize` などの状態変更は、ポリシーに依頼した時点で完了を待たずに戻ります。直後に `move` を続けるスクリプトでは、`toplevel list` で状態を確かめてから実行してください。
+- `resize` もアプリに依頼した時点で戻ります。アプリが描き直すまで、`toplevel list` には元のサイズが出ます。
+- 消灯中のモニターには `move --output` も `send` も使えません。先に `kokectl output NAME power on` で点けてください。全モニターが消灯中なら使えます。
+- ドラッグ中のウィンドウは動かせません。画面のロック中は `move`、`resize`、`send` のどれも使えません。
+- 標準以外のポリシーは、移動の通知を受けて別の位置に置き直すことがあります。
+
+スクリプトからは `--json` を使います。`toplevel list --json` には位置とサイズ、モニター、ワークスペースが入ります。失敗したときは `--json` を付けても標準出力には何も出ず、理由は標準エラーに文章で出ます。成否は終了コードで判定してください（1 は拒否、2 は引数の誤り、3 は kokeWM に接続できないか応答がない）。
+
+```bash
+kokectl toplevel list --json | jq -r '.toplevels[] | "\(.id) \(.app_id) \(.output) \(.workspace) \(.geometry.x),\(.geometry.y)"'
+```
+
+### モニターを外したとき
 
 モニターの切断は 5 秒待って判定します。切断したモニターのウィンドウは、非表示のワークスペースにあるものも含めて隣のモニターに移ります。
 

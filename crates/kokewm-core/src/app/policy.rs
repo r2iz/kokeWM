@@ -59,6 +59,7 @@ mod shaders;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
 pub(crate) mod toplevel;
+pub(crate) mod window_requests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::net::UnixStream;

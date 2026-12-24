@@ -20,7 +20,6 @@
 //! the same output keep it.
 
 use koke_geom::{GlobalLogical, OutputPhysical, Point, Rect, Size};
-use koke_policy::contract::OverviewModeId;
 use koke_time::Clock as _;
 
 use super::super::Choice;
@@ -212,7 +211,8 @@ impl State {
             .filter_map(|g| Some((g.id, self.declared_drawn_at(g.id)?)))
             .collect();
         if !goes.is_empty() {
-            self.send_applied(&goes, to, output, mode, send.follow);
+            let told = |id| Change::OverviewSent(id, mode);
+            self.send_applied(&goes, to, output, told, send.follow);
             self.overview.sends.sent = self.overview.sends.sent.saturating_add(1);
         }
         for (window, (template, from)) in departures {
@@ -221,6 +221,39 @@ impl State {
         if send.follow {
             self.declared_ask(Choice::Group { output, group: to });
         }
+    }
+
+    /// Sends windows `family` ([`Self::sent_with`]) into `to` on their own output `output`, as
+    /// a mode's send that is no drop does (the module's table: every place kept, raised, the
+    /// focus handed on, the group not switched to), and tells the policy `told` of each window
+    /// whose group changed: kokectl's `toplevel send` (`app::policy::window_requests`), which
+    /// checked that `output` may show `to`.
+    pub(in crate::app) fn send_to_group(
+        &mut self,
+        family: &[WindowId],
+        output: OutputId,
+        to: GroupId,
+        told: impl Fn(WindowId) -> Change,
+    ) {
+        let goes: Vec<_> = (family.iter())
+            .filter(|&&id| self.windows.group(id) != Some(to))
+            .map(|&id| Goes {
+                id,
+                group: true,
+                place: None,
+            })
+            .collect();
+        if !goes.is_empty() {
+            self.send_applied(&goes, to, output, told, false);
+        }
+    }
+
+    /// The windows of `on` (an output's, front to back) that go with window `id` when it is
+    /// sent, itself among them: its family there (the module's table).
+    pub(in crate::app) fn sent_with(&self, id: WindowId, on: &[WindowId]) -> Vec<WindowId> {
+        family(id, on, |w| {
+            self.windows.parent(w).filter(|p| on.contains(p))
+        })
     }
 
     /// The check just before a send of window `id` into `to` from the mode open on `output`
@@ -254,10 +287,7 @@ impl State {
         to: GroupId,
         drop_at: Option<((f64, f64), Point<f64, GlobalLogical>)>,
     ) -> Vec<Goes> {
-        let on = self.windows.on_output(output);
-        let members = family(id, &on, |w| {
-            self.windows.parent(w).filter(|p| on.contains(p))
-        });
+        let members = self.sent_with(id, &self.windows.on_output(output));
         let area = self
             .output_frame(output)
             .map(|frame| frame.logical_rect().to_f64());
@@ -307,14 +337,13 @@ impl State {
     }
 
     /// Applies `goes` (front to back) into `to` as one reassignment, raises them in their order,
-    /// settles the focus, then tells the policy each window's change by mode `mode` (the
-    /// module's table).
+    /// settles the focus, then tells the policy `told` of each window (the module's table).
     fn send_applied(
         &mut self,
         goes: &[Goes],
         to: GroupId,
         output: OutputId,
-        mode: OverviewModeId,
+        told: impl Fn(WindowId) -> Change,
         follow: bool,
     ) {
         let before = self.windows.focus();
@@ -350,7 +379,7 @@ impl State {
         }
         self.tell_focus_change(before);
         for g in goes {
-            self.tell_policy(Change::OverviewSent(g.id, mode));
+            self.tell_policy(told(g.id));
         }
     }
 

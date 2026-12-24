@@ -145,6 +145,11 @@ fn values(value: Value, current: &str, names: &Asked<'_>) -> Vec<String> {
             _ => names.outputs().iter().map(|n| format!("{n}=")).collect(),
         },
         Value::Window => names.windows().to_vec(),
+        Value::WindowOrFocused => {
+            let mut all = names.windows().to_vec();
+            all.push(table::FOCUSED.into());
+            all
+        }
         Value::Seat => listed("", table::SEATS),
         Value::Effect => names.effects().to_vec(),
         Value::Workspace => names.workspaces().to_vec(),

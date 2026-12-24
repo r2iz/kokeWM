@@ -603,6 +603,33 @@ impl<P> Windows<P> {
         self.expect(id, Arrival::Landing { from })
     }
 
+    /// A request places mapped window `id`, which is on output `from`: it arrives wherever that
+    /// place lands it, at the size its client takes ([`Arrival::Placed`]).
+    pub(crate) fn expect_placed(
+        &mut self,
+        id: WindowId,
+        from: Option<OutputId>,
+    ) -> Option<ArrivalTicket> {
+        self.expect(id, Arrival::Placed { from })
+    }
+
+    /// A request sends mapped window `id` from output `from` to `output`, into `group`, which
+    /// that output need not show ([`Arrival::Sent`]).
+    pub(crate) fn expect_sent(
+        &mut self,
+        id: WindowId,
+        output: OutputId,
+        group: Option<GroupId>,
+        from: Option<OutputId>,
+    ) -> Option<ArrivalTicket> {
+        let sent = Arrival::Sent {
+            output,
+            group,
+            from,
+        };
+        self.expect(id, sent)
+    }
+
     fn expect(&mut self, id: WindowId, arrival: Arrival) -> Option<ArrivalTicket> {
         if !self.is_mapped(id) {
             return None;
@@ -614,6 +641,11 @@ impl<P> Windows<P> {
     /// Where the drop of `ticket` brings its window, while its arrival goes on.
     pub(crate) fn arrival(&self, ticket: ArrivalTicket) -> Option<Arrival> {
         self.arrivals.of(ticket)
+    }
+
+    /// Where a drop or a request is bringing window `id`, while its arrival goes on.
+    pub(crate) fn arriving(&self, id: WindowId) -> Option<Arrival> {
+        self.arrivals.of_window(id)
     }
 
     /// The batch of the drop of `ticket` applied ([`Self::drop_onto`]): the window's arrival
@@ -706,6 +738,11 @@ impl<P> Windows<P> {
     /// The groups the policy declared, in its order.
     pub(crate) fn declared_groups(&self) -> &[GroupSpec] {
         self.groups.declared()
+    }
+
+    /// Whether output `output` may show `group` ([`Groups::may_show`]).
+    pub(crate) fn may_show(&self, output: OutputId, group: GroupId) -> bool {
+        self.groups.may_show(output, group)
     }
 
     /// The output window `id` overlaps most (the one its group is shown on), if any.
@@ -853,6 +890,15 @@ impl<P> Windows<P> {
         if let Ok(managed) = self.managed_mut(id) {
             managed.going_back =
                 (managed.going_back).map(|back| Rect::new(at, back.size()).unwrap_or(back));
+        }
+    }
+
+    /// Window `id`, going back to its place ([`Self::take_restore`]) before its client took
+    /// that place's size, goes to `to` instead, whatever its size: until it is there, that is
+    /// what it remembers ([`Self::keep_restore`]).
+    pub(crate) fn redirect_going_back(&mut self, id: WindowId, to: Rect<f64, GlobalLogical>) {
+        if let Ok(managed) = self.managed_mut(id) {
+            managed.going_back = managed.going_back.map(|_| to);
         }
     }
 
@@ -1205,7 +1251,8 @@ fn shows_in<'a, P>(
 
 /// Whether window `id`'s group hides it where it is ([`Groups::hides`]): never while it is
 /// the one `dragged`, nor while a drop is bringing it to another output that still shows the
-/// group it is in and arrives in ([`Windows::drop_onto`]).
+/// group it is in and arrives in ([`Windows::drop_onto`]), nor while a request sends it to
+/// another output and the one it left still shows its group ([`Windows::expect_sent`]).
 fn group_hides(
     groups: &Groups,
     dragged: Option<WindowId>,
@@ -1222,7 +1269,11 @@ fn group_hides(
                 && groups.shown_on(output) == group
                 && groups.output_of(rect) != Some(output)
         }
-        Arrival::Landing { .. } => false,
+        Arrival::Sent { output, from, .. } => {
+            from.is_some_and(|from| groups.shown_on(from) == m.group)
+                && groups.output_of(rect) != Some(output)
+        }
+        Arrival::Landing { .. } | Arrival::Placed { .. } => false,
     });
     dragged != Some(id) && !arriving && groups.hides(m.group, rect)
 }

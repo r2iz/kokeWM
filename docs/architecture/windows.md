@@ -40,6 +40,12 @@ C# ホストが `Hello` で対応バージョンの範囲を送り、[`koke-poli
 
 新しいポリシーが試用中に例外を繰り返すと、直前の世代か C# ホスト内蔵のポリシーに戻る。ホスト自体が応答できない場合は Rust 側で処理する。詳細は [ADR-023](../adr/0023-csharp-policy-source-and-hot-reload.md) を参照。
 
+### `kokectl` からの操作
+
+`kokectl toplevel` の状態変更は、タスクバーと同じ [`app::policy::toplevel`](../../crates/kokewm-core/src/app/policy/toplevel.rs) を通ってポリシーに尋ねる。移動、サイズ変更、別のワークスペースや出力への移動は [`app::policy::window_requests`](../../crates/kokewm-core/src/app/policy/window_requests.rs) がその場で実行し、ドラッグの終わりと同じ `WindowChanged{INTERACTIVE}` でポリシーに伝える。移動とサイズ変更には、ポリシーの `Place` と同じ検証をかける。
+
+別の出力へ送ったウィンドウは `wm::Arrival::Sent` で追う。`app::arrange` の `join_arrival` は、実際のサイズで送り先に載ったときだけワークスペースを変える。100 ms の期限で位置を当てても元の出力に載ったままなら、`Held::Join` だけを `wm::txn` の `hold_until` で持ち直し、送ったときの configure の commit を期限なしで待つ。待つ間は元の出力が前のワークスペースを表示している限り隠さない。ユーザーのドラッグ、ポリシーの `SetGroup`、新しい要求、アンマップで待ちは終わる。入ったときは、サイズの `GeometryTaken` より先に `WindowChanged{INTERACTIVE}` で新しいワークスペースを伝える。サイズだけが先に届くと、標準のポリシーは前のワークスペースのままモニターを移ったと見なし、表示中のワークスペースへ入れ直してしまう。
+
 ## Tier 6 のカーソル移動とタイル配置
 
 ### カーソル移動

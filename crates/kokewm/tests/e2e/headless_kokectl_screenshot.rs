@@ -208,7 +208,7 @@ fn headless_kokectl_screenshot_window() {
             &session,
             &kokewm,
             &Request::DebugUi {
-                window: Some(id.clone()),
+                window: Some(id.as_str().into()),
                 text_page: None,
             },
         );

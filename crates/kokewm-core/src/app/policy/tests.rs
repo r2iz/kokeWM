@@ -1277,6 +1277,8 @@ fn an_emergency_combination_works_while_the_host_decides_a_binding() {
 
 // kokectl's toplevel and workspace commands through the decision points (m6-plan I4).
 mod kokectl;
+// kokectl's requests that move, resize, send and change windows, and its exit (ADR-020).
+mod kokectl_windows;
 // The policy's cursors through the contract (m6-plan 4.8, J-4653).
 mod cursors;
 mod tier2;

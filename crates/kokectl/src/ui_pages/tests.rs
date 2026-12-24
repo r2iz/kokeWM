@@ -3,7 +3,7 @@
 //! asked for in turn and joined; a changed revision starts again, a few times.
 
 use koke_ipc::reply::{Ui, UiInsets, UiWindow};
-use koke_ipc::{ErrorCode, Request, Response, TextPage};
+use koke_ipc::{ErrorCode, Request, Response, TextPage, WindowSelector};
 
 use super::{UiPages, UiPagesEnd};
 use crate::client::Conversation as _;
@@ -64,6 +64,26 @@ fn the_pages_are_asked_in_turn_and_joined_into_one_answer() {
         pages.answer(page(7, "e", None)),
         answered(page(7, "abcde", None))
     );
+}
+
+/// The focus may move between the pages: they are all of the window the first one named.
+#[test]
+fn the_later_pages_of_the_focused_window_are_asked_by_its_identifier() {
+    let mut pages = UiPages::of(WindowSelector::Focused);
+    let first = Request::DebugUi {
+        window: Some(WindowSelector::Focused),
+        text_page: None,
+    };
+    assert_eq!(pages.first(), first);
+    assert_eq!(pages.answer(page(7, "ab", Some(2))), Ok(asks(7, 2)));
+    assert_eq!(pages.answer(page(7, "cd", Some(4))), Ok(asks(7, 4)));
+    // Another revision: again from the first page, still of that window.
+    let again = Request::DebugUi {
+        window: Some("a.1".into()),
+        text_page: None,
+    };
+    assert_eq!(pages.answer(refused()), Ok(again));
+    assert!(malformed(pages.answer(page_of("b.2", 8, "xy", None))));
 }
 
 #[test]

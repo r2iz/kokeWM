@@ -62,12 +62,43 @@ fn no_content_type() -> String {
 }
 
 /// The payload of [`Request::ToplevelList`](crate::Request::ToplevelList): the mapped
-/// toplevels in the order they mapped, as a subscriber's `toplevels` tells them (m6-plan I4).
-/// Titles are never given.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// toplevels in the order they mapped, as a subscriber's `toplevels` tells them (m6-plan I4),
+/// with where they are. Titles are never given.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToplevelList {
     /// The toplevels.
-    pub toplevels: Vec<crate::event::ToplevelInfo>,
+    pub toplevels: Vec<ListedToplevel>,
+}
+
+/// One toplevel of a [`ToplevelList`]: the fields of a subscriber's, and where it is (which
+/// no event tells).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ListedToplevel {
+    /// Its identifier, app_id, output and states.
+    #[serde(flatten)]
+    pub info: crate::event::ToplevelInfo,
+    /// Its frame (its decoration included, its shadow not), where it is or, minimized or in a
+    /// workspace not shown, would be; what `toplevel_move` and `toplevel_resize` take. Absent
+    /// (an older kokeWM) or `null`: not known.
+    #[serde(default)]
+    pub geometry: Option<Geometry>,
+    /// The identifier of the workspace it is in; `null` for none (the policy declared no
+    /// groups), and absent from an older kokeWM.
+    #[serde(default)]
+    pub workspace: Option<u32>,
+}
+
+/// A rectangle in the global logical space, in logical pixels (not always whole).
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Geometry {
+    /// The left edge.
+    pub x: f64,
+    /// The top edge.
+    pub y: f64,
+    /// The width.
+    pub width: f64,
+    /// The height.
+    pub height: f64,
 }
 
 /// The payload of [`Request::WorkspaceList`](crate::Request::WorkspaceList): every group the
@@ -2139,22 +2170,44 @@ mod tests {
         assert_eq!(decode::<super::Ui>(value).unwrap(), ui);
     }
 
-    /// m6-plan I4: the toplevels as a subscriber's `toplevels`, and the workspaces with their
-    /// groups' identifiers.
+    /// m6-plan I4: the toplevels as a subscriber's `toplevels` with where they are, and the
+    /// workspaces with their groups' identifiers.
     #[test]
     fn toplevel_and_workspace_lists_have_their_documented_json() {
-        let toplevels = super::ToplevelList {
-            toplevels: vec![crate::event::ToplevelInfo {
-                id: "6e3f".into(),
-                app_id: "foot".into(),
-                output: Some("DP-2".into()),
-                state: vec!["activated".into()],
+        let toplevel = |geometry, workspace| super::ToplevelList {
+            toplevels: vec![super::ListedToplevel {
+                info: crate::event::ToplevelInfo {
+                    id: "6e3f".into(),
+                    app_id: "foot".into(),
+                    output: Some("DP-2".into()),
+                    state: vec!["activated".into()],
+                },
+                geometry,
+                workspace,
             }],
         };
+        let toplevels = toplevel(
+            Some(super::Geometry {
+                x: -10.5,
+                y: 20.0,
+                width: 800.0,
+                height: 600.0,
+            }),
+            Some(2),
+        );
         let value = json!({"toplevels": [{"id": "6e3f", "app_id": "foot", "output": "DP-2",
-            "state": ["activated"]}]});
+            "state": ["activated"],
+            "geometry": {"x": -10.5, "y": 20.0, "width": 800.0, "height": 600.0},
+            "workspace": 2}]});
         assert_eq!(serde_json::to_value(&toplevels).unwrap(), value);
         assert_eq!(decode::<super::ToplevelList>(value).unwrap(), toplevels);
+        // An older kokeWM's.
+        let value = json!({"toplevels": [{"id": "6e3f", "app_id": "foot", "output": "DP-2",
+            "state": ["activated"]}]});
+        assert_eq!(
+            decode::<super::ToplevelList>(value).unwrap(),
+            toplevel(None, None)
+        );
 
         let workspaces = super::Workspaces {
             workspaces: vec![

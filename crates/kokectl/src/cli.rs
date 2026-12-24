@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! kokectl's arguments: one command, which is one request to kokeWM.
 
+mod shell;
+
 use std::ffi::OsString;
 use std::fmt;
 
@@ -22,6 +24,8 @@ pub(crate) enum Command {
     Help(Vec<String>),
     /// Send this request and print its answer.
     Request(Request),
+    /// Send this request and print its answer as kokeWM gave it, a JSON line.
+    Json(Request),
     /// Subscribe to these kinds of events (every kind for none) and print the stream.
     Events(Vec<EventKind>),
     /// Print this shell's completion script.
@@ -89,7 +93,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
                     UsageError(format!("completions: {shell:?} is not bash, zsh or fish"))
                 });
         }
-        ["outputs"] => Request::Outputs,
+        ["outputs" | "toplevel" | "workspace" | "session", ..] => return shell::parse(&words),
         ["output", "status"] => Request::OutputStatus,
         ["output", "test", changes @ ..] => Request::OutputTest {
             changes: changes
@@ -101,22 +105,6 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
         ["ime", "restart"] => Request::ImeRestart,
         ["policy", "restart"] => Request::PolicyRestart,
         ["config", "reload"] => Request::ConfigReload,
-        ["toplevel", "list"] => Request::ToplevelList,
-        ["toplevel", "activate", id] if !id.starts_with('-') => Request::ToplevelActivate {
-            id: (*id).to_owned(),
-        },
-        ["toplevel", "close", id] if !id.starts_with('-') => Request::ToplevelClose {
-            id: (*id).to_owned(),
-        },
-        ["workspace", "list"] => Request::WorkspaceList,
-        ["workspace", "activate", id] => Request::WorkspaceActivate {
-            id: id.parse().map_err(|_| {
-                UsageError(format!(
-                    "workspace activate: {id:?} is no workspace's identifier (a number of \
-                     workspace list)"
-                ))
-            })?,
-        },
         ["debug", "census"] => Request::DebugCensus,
         ["debug", "frames"] => Request::DebugFrames,
         ["debug", "vrr"] => Request::DebugVrr,
@@ -132,8 +120,8 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
             window: None,
             text_page: None,
         },
-        ["debug", "ui", window] if !window.starts_with('-') => Request::DebugUi {
-            window: Some((*window).to_owned()),
+        ["debug", "ui", window] => Request::DebugUi {
+            window: Some(shell::window(window)?),
             text_page: None,
         },
         ["effects", "status"] => Request::EffectsStatus,
@@ -757,6 +745,13 @@ mod tests {
                     text_page: None,
                 },
             ),
+            (
+                "debug ui --focused",
+                Request::DebugUi {
+                    window: Some(koke_ipc::WindowSelector::Focused),
+                    text_page: None,
+                },
+            ),
             ("toplevel list", Request::ToplevelList),
             (
                 "toplevel activate 0000002a.7",
@@ -808,7 +803,7 @@ mod tests {
     /// conversation).
     fn command_of(request: &Request) -> Option<String> {
         let synopsis = match request {
-            Request::Outputs => "outputs",
+            Request::Outputs => "outputs [--json]",
             Request::OutputScale { .. } => "output NAME scale SCALE [--save]",
             Request::OutputHdr { .. } | Request::OutputHdrToggle { .. } => {
                 "output NAME hdr on|off|toggle [--sdr-white N] [--peak N] [--min N] [--save]"
@@ -830,12 +825,25 @@ mod tests {
             Request::DebugSurfaces => "debug surfaces",
             Request::DebugSchedulerPredictive { .. } => "debug scheduler predictive on|off",
             Request::DebugToplevels { .. } => "debug toplevels [--focused]",
-            Request::DebugUi { .. } => "debug ui [WINDOW]",
-            Request::ToplevelList => "toplevel list",
-            Request::ToplevelActivate { .. } => "toplevel activate WINDOW",
-            Request::ToplevelClose { .. } => "toplevel close WINDOW",
-            Request::WorkspaceList => "workspace list",
-            Request::WorkspaceActivate { .. } => "workspace activate WORKSPACE",
+            Request::DebugUi { .. } => "debug ui [WINDOW|--focused]",
+            Request::ToplevelList => "toplevel list [--json]",
+            Request::ToplevelActivate { .. } => "toplevel activate WINDOW|--focused [--json]",
+            Request::ToplevelClose { .. } => "toplevel close WINDOW|--focused [--json]",
+            Request::ToplevelState { .. } => {
+                "toplevel maximize|minimize|fullscreen WINDOW|--focused on|off|toggle [--json]"
+            }
+            Request::ToplevelMove { .. } => {
+                "toplevel move WINDOW|--focused X Y [--output NAME] [--json]"
+            }
+            Request::ToplevelResize { .. } => {
+                "toplevel resize WINDOW|--focused WIDTH HEIGHT [--json]"
+            }
+            Request::ToplevelSend { .. } => {
+                "toplevel send WINDOW|--focused [--workspace WORKSPACE] [--output NAME] [--json]"
+            }
+            Request::WorkspaceList => "workspace list [--json]",
+            Request::WorkspaceActivate { .. } => "workspace activate WORKSPACE [--json]",
+            Request::SessionExit => "session exit [--json]",
             Request::Version => "version",
             Request::EffectsStatus => "effects status",
             Request::EffectsReset { .. } => "effects reset [EFFECT]",
@@ -854,7 +862,7 @@ mod tests {
     fn every_command_of_the_table_parses_its_example() {
         for spec in table::COMMANDS {
             match parse(&args(spec.example)) {
-                Ok(Command::Request(request)) => {
+                Ok(Command::Request(request) | Command::Json(request)) => {
                     assert_eq!(
                         command_of(&request),
                         Some(spec.synopsis()),
@@ -1173,7 +1181,7 @@ mod tests {
             "debug toplevels --focused --focused",
             "debug toplevels --titles",
             "debug ui a b",
-            "debug ui --focused",
+            "debug ui --all",
             "debug scheduler",
             "debug scheduler predictive",
             "debug scheduler predictive yes",
@@ -1185,7 +1193,6 @@ mod tests {
             "toplevel list extra",
             "toplevel activate",
             "toplevel activate a b",
-            "toplevel activate --focused",
             "toplevel close",
             "toplevel minimize 0000002a.7",
             "workspace",

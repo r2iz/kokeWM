@@ -77,7 +77,10 @@ fn values_come_from_kokewm_and_words_from_the_table() {
     );
     assert_eq!(complete("output DP-2 hdr on --save --p"), ["--peak"]);
     assert_eq!(complete("output DP-2 scale "), Vec::<String>::new());
-    assert_eq!(complete("debug ui "), ["0000002a.7", "0000002a.8"]);
+    assert_eq!(
+        complete("debug ui "),
+        ["0000002a.7", "0000002a.8", "--focused"]
+    );
     assert_eq!(complete("effects reset e"), ["expo"]);
     assert_eq!(
         complete("agent offer 5 --window 0000002a.7 "),
@@ -103,9 +106,44 @@ fn values_come_from_kokewm_and_words_from_the_table() {
 /// m6-plan I4: the windows and workspaces come from kokeWM.
 #[test]
 fn toplevels_and_workspaces_complete_kokewms_names() {
-    assert_eq!(complete("toplevel "), ["list", "activate", "close"]);
-    assert_eq!(complete("toplevel activate "), ["0000002a.7", "0000002a.8"]);
-    assert_eq!(complete("toplevel close 0000002a.8 "), Vec::<String>::new());
+    assert_eq!(
+        complete("toplevel "),
+        [
+            "list",
+            "activate",
+            "close",
+            "maximize",
+            "minimize",
+            "fullscreen",
+            "move",
+            "resize",
+            "send"
+        ]
+    );
+    assert_eq!(
+        complete("toplevel activate "),
+        ["0000002a.7", "0000002a.8", "--focused"]
+    );
+    assert_eq!(complete("toplevel activate --"), ["--focused"]);
+    assert_eq!(complete("toplevel close 0000002a.8 "), ["--json"]);
+    assert_eq!(
+        complete("toplevel maximize --focused "),
+        ["on", "off", "toggle"]
+    );
+    assert_eq!(complete("toplevel move --focused "), Vec::<String>::new());
+    assert_eq!(
+        complete("toplevel move --focused 0 0 --output D"),
+        ["DP-2", "DP-4"]
+    );
+    assert_eq!(
+        complete("toplevel send --focused "),
+        ["--workspace", "--output", "--json"]
+    );
+    assert_eq!(
+        complete("toplevel send --focused --workspace 1"),
+        ["1", "13"]
+    );
+    assert_eq!(complete("session "), ["exit"]);
     assert_eq!(complete("workspace "), ["list", "activate"]);
     assert_eq!(complete("workspace activate 1"), ["1", "13"]);
 }
