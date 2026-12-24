@@ -79,6 +79,19 @@ impl State {
         id
     }
 
+    /// An id for a head the backend drives as a mirror: no output of the table ever has it.
+    pub(crate) fn reserve_output_id(&mut self) -> OutputId {
+        self.outputs.reserve_id()
+    }
+
+    /// The backend drives no mirror `id` any longer: the lock does not wait for it, and what
+    /// its frames left goes.
+    pub(crate) fn mirror_gone(&mut self, id: OutputId) {
+        self.set_mirror_lit(id, false);
+        self.frames_dropped(id);
+        self.effects.output_gone(id);
+    }
+
     /// Shows windows on the staged output `id`, whose first frame showed (see
     /// [`add_output`](Self::add_output)), and draws the scene again: that frame was drawn
     /// before the windows and the policy followed the output.

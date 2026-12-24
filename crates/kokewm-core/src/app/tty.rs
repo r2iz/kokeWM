@@ -64,6 +64,7 @@ pub(crate) mod hotplug;
 mod input;
 pub(crate) mod kms_order;
 mod late_events;
+mod mirror;
 pub(crate) mod outputs;
 mod power;
 mod roundtrip;
@@ -748,6 +749,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             }
             if let Some(epoch) = h.flip_epoch.take()
                 && let Some(shows) = h.color_shown(epoch)
+                && h.mirror.is_none()
             {
                 self.runtime.state_mut().output_color_presented(h.id, shows);
             }
@@ -868,8 +870,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.kms_order.paused();
         for (_, h) in self.heads.iter_mut() {
             let state = self.runtime.state_mut();
-            state.set_output_paced(h.id, false);
-            state.set_output_lit(h.id, false);
+            h.tell_paced(state, false);
+            h.tell_lit(state, false);
             h.color_at_pause = *self.kms.written_on(h.connector);
         }
         let census = self.settled_census();
@@ -991,8 +993,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 self.runtime.state_mut().set_output_powered(id, false);
                 continue;
             }
-            let id = h.id;
-            self.runtime.state_mut().set_output_paced(id, true);
+            h.tell_paced(self.runtime.state_mut(), true);
             if let Err(e) = h.output.presenter_mut().resume() {
                 tracing::error!(%e, connector = %h.name, "the output cannot be resumed");
                 self.stop
@@ -1001,7 +1002,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             }
             h.output
                 .invalidate_render_state(InvalidateReason::SessionResumed);
-            self.runtime.state_mut().set_output_lit(id, true);
+            h.tell_lit(self.runtime.state_mut(), true);
             let driven = self.drive(head, |hdr, t| hdr.resumed(t));
             let now = self.runtime.now();
             self.vrr_transition(head, LfcCancelReason::PausedOrHeld);
@@ -1276,7 +1277,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         if let (Some(stats), Some(commit)) = (&mut self.heads.get_mut(head)?.stats, commit) {
             stats.shows_first(commit);
         }
-        let mut scene = self.scene(head, now, target.unwrap_or(now))?;
+        let mut scene = self.scene(head, now, target)?;
         let capture = either(
             self.runtime.state().capture_on_output(id),
             riding(&scene.captures),
@@ -1300,6 +1301,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         // The capture indicator's badge and a pick's cover are drawn on the composited
         // scanout (m6-plan 4.12, 4.6).
         facts.indicator = scene.indicator.is_some() || !scene.scanout_shapes.is_empty();
+        // So is all that a mirror shows (ADR-041).
+        facts.indicator |= h.mirror.is_some();
         // The planes the configuration lets the policy try (`[scanout]`, `[cursor] plane`),
         // read on each frame so that a reload takes from the next one.
         facts.settings = plane_settings(self.runtime.state().config());
@@ -1323,6 +1326,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         };
         let result = f(&mut h.hdr, &mut target);
         h.output.presenter_mut().disarm_async_next();
+        self.hand_to_mirrors(head, scene, frame);
         Some(result)
     }
 
@@ -1596,6 +1600,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         if !self.recovery.blocks_rendering() || self.stop.is_stopping() {
             return false;
         }
+        // The images are of the device that goes.
+        for mirror in self.heads.iter_mut().filter_map(|(_, h)| h.mirror.as_mut()) {
+            mirror.forget();
+        }
         let outputs = self.heads.iter_mut().map(|(_, h)| (h.id, &mut h.output));
         let host = OutputsRebuild::new(&mut self.runtime, &self.handle, outputs);
         #[cfg(test)]
@@ -1665,6 +1673,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 .map(|candidate| &candidate.identity);
             let permission = match identity {
                 None => Err("unknown_output"),
+                Some(_) if h.mirror.is_some() => Err("mirror"),
                 Some(id) if !self.wishes.allows_tearing(id) => Err("tearing_disabled"),
                 Some(_) if !h.output.presenter().supports_async_page_flip() => {
                     Err("unsupported_device")
@@ -1684,6 +1693,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 h.output
                     .invalidate_render_state(InvalidateReason::ColorChanged);
                 self.runtime.state_mut().redraw_scene();
+                if let Some(mirror) = &mut h.mirror {
+                    mirror.redraw();
+                }
             }
         }
     }
@@ -1716,6 +1728,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         // m6-plan 4.13), each answer followed by the heads it changed.
         crate::app::shell::heads::served::serve(self);
         self.follow_sdr_fallbacks();
+        self.follow_unlit_sources();
         self.follow_auto_hdr();
         self.follow_output_settings();
         self.follow_device_config();
@@ -1810,6 +1823,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 self.apply(head, decision);
             }
         }
+        self.follow_mirrors();
         self.render_due();
         // The captures drawn on offscreens of their own (ADR-010 decision 5).
         if !self.stop.is_stopping() && !self.recovery.blocks_rendering() {
@@ -1860,9 +1874,19 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     }
 
     /// The scene of `head`'s output at `now` for the frame of `target` (`Runtime::scene_at`),
-    /// with the debug overlay.
+    /// with the debug overlay; that of a color operation without one. A mirror's is its image
+    /// ([`mirror_scene`](Self::mirror_scene)).
     /// `None` for a head that is not driven.
-    fn scene(&mut self, head: HeadId, now: MonoTime, target: MonoTime) -> Option<SceneSnapshot> {
+    fn scene(
+        &mut self,
+        head: HeadId,
+        now: MonoTime,
+        target: Option<MonoTime>,
+    ) -> Option<SceneSnapshot> {
+        if self.heads.is_mirror(head) {
+            return self.mirror_scene(head, target.is_some());
+        }
+        let target = target.unwrap_or(now);
         let h = self.heads.get(head)?;
         let id = h.id;
         let t = now.saturating_duration_since(self.started);
@@ -1871,20 +1895,43 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         Some(snapshot)
     }
 
-    /// Draws the heads whose renders the clocks ask for and whose planned starts came, the
-    /// earliest target first (m5a-plan 4.7), after telling each head's starts what started
-    /// on its output (an effect, a capture: a waiting frame is drawn at once); then arms the
-    /// start timer at the next planned start after the look
+    /// Draws the heads whose renders the clocks ask for and whose planned starts came, then
+    /// the mirrors (ADR-041), those that a source of theirs asked for a frame just now too;
+    /// then arms the start timer at the next planned start after the look
     /// ([`arm_starts_after`](Self::arm_starts_after)).
     fn render_due(&mut self) {
         let now = self.runtime.now();
-        let predictive = self.runtime.state().predictive();
+        let repeat_heads: Vec<HeadId> = (self.heads.iter())
+            .filter(|(_, h)| h.clock.repeat_due())
+            .map(|(head, _)| head)
+            .collect();
+        for mirrors in [false, true] {
+            for head in self.due_heads(now, mirrors) {
+                if self.stop.is_stopping() {
+                    break;
+                }
+                self.render(head);
+            }
+        }
+        for head in repeat_heads {
+            if self.stop.is_stopping() {
+                break;
+            }
+            self.render_repeat(head);
+        }
+        self.arm_starts_after(now);
+    }
+
+    /// The heads whose planned starts came at `now`, of the mirrors or of the others, the
+    /// earliest target first (m5a-plan 4.7), after telling each head's starts what started
+    /// on its output (an effect, a capture: a waiting frame is drawn at once).
+    fn due_heads(&mut self, now: MonoTime, mirrors: bool) -> Vec<HeadId> {
         let state = self.runtime.state();
+        let predictive = state.predictive();
         let mut due = Vec::new();
-        let mut repeat_heads = Vec::new();
         for (head, h) in self.heads.iter_mut() {
-            if h.clock.repeat_due() {
-                repeat_heads.push(head);
+            if h.mirror.is_some() != mirrors {
+                continue;
             }
             h.starts.watch(Watch {
                 animating: state.output_animating(h.id),
@@ -1899,19 +1946,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 due.push((head, planned));
             }
         }
-        for head in draw_order(due) {
-            if self.stop.is_stopping() {
-                break;
-            }
-            self.render(head);
-        }
-        for head in repeat_heads {
-            if self.stop.is_stopping() {
-                break;
-            }
-            self.render_repeat(head);
-        }
-        self.arm_starts_after(now);
+        draw_order(due).into_iter().collect()
     }
 
     /// Drop a missed opportunity. A repeat never gets deferred behind another KMS operation.
@@ -2079,10 +2114,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 let Some(h) = self.heads.get_mut(head) else {
                     return;
                 };
-                latched = self
-                    .runtime
-                    .state_mut()
-                    .output_redrawn(h.id, Redraw::Submitted(frame.id));
+                latched = h.tell_redrawn(self.runtime.state_mut(), Redraw::Submitted(frame.id));
                 self.runtime
                     .state_mut()
                     .frame_scanned_out(h.id, frame.id, zero_copy(&planes));
@@ -2177,10 +2209,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 if let FrameOutcome::Captured { point } = outcome {
                     h.recent.captured(point, t_render);
                 }
-                latched = self
-                    .runtime
-                    .state_mut()
-                    .output_redrawn(h.id, Redraw::Unchanged);
+                latched = h.tell_redrawn(self.runtime.state_mut(), Redraw::Unchanged);
                 // The screen shows the same as the scene: the last flip's frame.
                 if h.locked_scene {
                     self.runtime.state_mut().lock_frame_shown(h.id);

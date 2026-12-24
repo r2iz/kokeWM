@@ -96,11 +96,15 @@ pub struct Workspace {
 }
 
 /// The payload of [`Request::Outputs`](crate::Request::Outputs): the outputs that show
-/// windows, in the order kokeWM added them.
+/// windows, in the order kokeWM added them, and those that mirror another one instead.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Outputs {
     /// The outputs.
     pub outputs: Vec<Output>,
+    /// The outputs that mirror another one, none of them among `outputs`. Absent (an older
+    /// kokeWM): none.
+    #[serde(default)]
+    pub mirrors: Vec<Mirror>,
 }
 
 /// One output as kokeWM shows it.
@@ -136,6 +140,29 @@ pub struct Output {
     /// The luminance SDR content is shown at in HDR, in cd/m²; `null` in SDR.
     #[serde(default)]
     pub sdr_white: Option<f64>,
+}
+
+/// One output that shows the image of another. It is no part of the desktop: it has no
+/// windows, position or scale.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mirror {
+    /// The connector name, such as `HDMI-A-1`.
+    pub name: String,
+    /// The monitor's maker, as its EDID names it (empty if unknown).
+    pub make: String,
+    /// The monitor's model (empty if unknown).
+    pub model: String,
+    /// The monitor's serial number (empty if unknown).
+    pub serial: String,
+    /// The mode it is driven at.
+    pub mode: Mode,
+    /// The transform, as in [`Output::transform`].
+    pub transform: String,
+    /// Whether it shows HDR10 (false: SDR); during a switch, the color it switches to.
+    pub hdr: bool,
+    /// The connector name of the output it mirrors; `null` while that is unplugged or turned
+    /// off and it shows black.
+    pub source: Option<String>,
 }
 
 /// The payload of [`Request::OutputColor`](crate::Request::OutputColor): the image
@@ -1280,7 +1307,7 @@ pub fn decode<T: DeserializeOwned>(value: Value) -> Result<T, IpcError> {
 mod tests {
     use serde_json::json;
 
-    use super::{Census, CensusKind, Mode, Output, Outputs, Version, decode};
+    use super::{Census, CensusKind, Mirror, Mode, Output, Outputs, Version, decode};
     use crate::IpcError;
 
     fn dp2() -> Output {
@@ -1302,6 +1329,23 @@ mod tests {
             height: 1440,
             hdr: true,
             sdr_white: Some(203.0),
+        }
+    }
+
+    fn hdmi1(source: Option<&str>) -> Mirror {
+        Mirror {
+            name: "HDMI-A-1".into(),
+            make: "Maker".into(),
+            model: "Projector".into(),
+            serial: String::new(),
+            mode: Mode {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: Some(60_000),
+            },
+            transform: "180".into(),
+            hdr: false,
+            source: source.map(Into::into),
         }
     }
 
@@ -2476,6 +2520,7 @@ mod tests {
         );
         let outputs = Outputs {
             outputs: vec![dp2()],
+            mirrors: vec![],
         };
         assert_eq!(
             serde_json::to_value(&outputs).unwrap(),
@@ -2485,7 +2530,39 @@ mod tests {
                 "scale": 1.5, "transform": "normal",
                 "x": 1920, "y": 0, "width": 2560, "height": 1440,
                 "hdr": true, "sdr_white": 203.0
-            }]})
+            }], "mirrors": []})
+        );
+    }
+
+    #[test]
+    fn mirrors_have_their_documented_json() {
+        for (source, told) in [(Some("DP-2"), json!("DP-2")), (None, json!(null))] {
+            let outputs = Outputs {
+                outputs: vec![],
+                mirrors: vec![hdmi1(source)],
+            };
+            let value = serde_json::to_value(&outputs).unwrap();
+            assert_eq!(
+                value,
+                json!({"outputs": [], "mirrors": [{
+                    "name": "HDMI-A-1", "make": "Maker", "model": "Projector", "serial": "",
+                    "mode": {"width": 1920, "height": 1080, "refresh_mhz": 60000},
+                    "transform": "180", "hdr": false, "source": told
+                }]})
+            );
+            assert_eq!(decode::<Outputs>(value).unwrap(), outputs);
+        }
+    }
+
+    #[test]
+    fn outputs_without_their_mirrors_have_none() {
+        let value = json!({"outputs": [serde_json::to_value(dp2()).unwrap()]});
+        assert_eq!(
+            decode::<Outputs>(value).unwrap(),
+            Outputs {
+                outputs: vec![dp2()],
+                mirrors: vec![],
+            }
         );
     }
 
@@ -2513,6 +2590,7 @@ mod tests {
         );
         let outputs = serde_json::to_value(Outputs {
             outputs: vec![dp2()],
+            mirrors: vec![],
         })
         .unwrap();
         assert_eq!(decode::<Outputs>(outputs).unwrap().outputs, [dp2()]);

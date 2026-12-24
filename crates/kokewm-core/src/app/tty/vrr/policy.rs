@@ -95,9 +95,12 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             .iter()
             .find(|h| h.id == head)?
             .identity;
-        let mode = self.wishes.vrr_mode(identity);
         let settings = self.wishes.vrr_pacing(identity);
         let h = self.heads.get(head)?;
+        let mode = match &h.mirror {
+            Some(_) => VrrMode::Off,
+            None => self.wishes.vrr_mode(identity),
+        };
         let state = self.runtime.state();
         let async_active = h.immediate_due(state, now);
         self.configure_head_vrr_pacing(head, settings, state.config().vrr.pacing, async_active);

@@ -43,6 +43,7 @@ use super::color::{ColorChoiceError, HdrMode, choose, color_description};
 use super::hdr::{ColorSchedule, DrivenFrame, Failing, Faults, HdrDriver, Target, apply_failure};
 use super::hdr_toggle::HdrSchedule;
 use super::late_events::{FlipEvent, LateEvents};
+use super::mirror::{HeadMirror, mirror_showing};
 use super::outputs::configuration::{ConfigurationKms, HeadStart, PrepareError, PreparedIds};
 use super::outputs::{ChainHolder, DeviceHeads, Drive, HeadFacts, HeadKms};
 use super::power::HeadPower;
@@ -248,8 +249,10 @@ impl HeadChains<KmsDevice, KmsScanout> for DeviceChains {
 
 /// One driven head: its output, and the pacing, color, stats and global of that output.
 pub(crate) struct TtyHead<C: ScanoutChain> {
-    /// The head's output in the state's outputs.
+    /// The head's output in the state's outputs; a mirror's names none of them.
     pub(super) id: OutputId,
+    /// What it shows instead of a part of the desktop, if it mirrors another head (ADR-041).
+    pub(super) mirror: Option<HeadMirror>,
     pub(super) connector: u32,
     /// The CRTC whose vblanks pace it.
     pub(super) crtc: u32,
@@ -281,7 +284,7 @@ pub(crate) struct TtyHead<C: ScanoutChain> {
     refused_color: Option<RefusedColor>,
     /// The connector's color state written at the latest pause.
     pub(super) color_at_pause: ConnectorColorState,
-    /// The latest scene had the session lock.
+    /// The latest scene had the session lock, or showed nothing of the desktop on a mirror.
     pub(super) locked_scene: bool,
     /// The pending flip shows the session lock.
     pub(super) locked_flip: bool,
@@ -319,7 +322,8 @@ pub(crate) struct TtyHead<C: ScanoutChain> {
     pub(super) cursor_path: CursorPathLog,
     /// The dmabuf feedback the output gives the surface its planes try.
     pub(super) feedback: OutputFeedback,
-    global: OutputGlobal,
+    /// `None` for a mirror.
+    global: Option<OutputGlobal>,
     _counted: Tracked,
 }
 
@@ -1012,13 +1016,18 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
         }
         self.heads.late_events.let_go(gone.crtc, flip_pending);
         self.heads.released_crtcs.push(gone.crtc);
-        self.runtime.state_mut().remove_output(gone.id);
-        self.heads
-            .display
-            .disable_global::<State>(gone.global.id.clone());
-        let now = self.runtime.now();
-        let due = now.checked_add(self.heads.global_linger).unwrap_or(now);
-        self.heads.lingering.push((due, gone.global));
+        match gone.global.take() {
+            Some(global) => {
+                self.runtime.state_mut().remove_output(gone.id);
+                self.heads
+                    .display
+                    .disable_global::<State>(global.id.clone());
+                let now = self.runtime.now();
+                let due = now.checked_add(self.heads.global_linger).unwrap_or(now);
+                self.heads.lingering.push((due, global));
+            }
+            None => self.runtime.state_mut().mirror_gone(gone.id),
+        }
         tracing::info!(connector = %gone.name, "the head's output is gone");
     }
 
@@ -1078,17 +1087,25 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
         })?;
         render.enable_single_pass();
         hdr.start_output(&mut render)?;
+        let mirror = mirror_showing(wanted.shows);
         let vrr = self.heads.vrr.entry(head).or_default();
-        if let Some(on) = self.vrr.of(head, self.rolling_back) {
+        let asked = match mirror {
+            Some(_) => Some(false),
+            None => self.vrr.of(head, self.rolling_back),
+        };
+        if let Some(on) = asked {
             vrr.ask_at_adoption(on);
         }
         let vrr = vrr.adopted(&facts, drive.mode.refresh_mhz);
         render.presenter_mut().want_vrr(vrr);
-        let id = self
-            .runtime
-            .state_mut()
-            .stage_output(render.output().clone(), frame, head);
-        let scene = (self.scene)(self.runtime, id, &render);
+        let state = self.runtime.state_mut();
+        // A mirror starts black: its source has handed it no scene yet.
+        let (id, scene) = if mirror.is_some() {
+            (state.reserve_output_id(), SceneSnapshot::default())
+        } else {
+            let id = state.stage_output(render.output().clone(), frame, head);
+            (id, (self.scene)(self.runtime, id, &render))
+        };
         // As late as it can be: a late event of the chain before that comes after it is taken
         // for this chain's (`TtyHead::adopted`).
         let adopted = self.runtime.now();
@@ -1104,25 +1121,33 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
         });
         match first.result {
             Ok(_) => {
-                self.runtime.state_mut().publish_output(id);
+                let state = self.runtime.state_mut();
+                match mirror {
+                    Some(_) => state.set_mirror_lit(id, true),
+                    None => state.publish_output(id),
+                }
                 // Its modeset set the CRTC anew.
                 self.heads.crtc_set(Some(drive.crtc));
             }
             Err(e) => {
-                self.runtime.state_mut().discard_staged_output(id);
+                if mirror.is_none() {
+                    self.runtime.state_mut().discard_staged_output(id);
+                }
                 let refused = refusal(&e.error, super::at_fd_limit);
                 self.heads.refused.push(e);
                 return Err(refused);
             }
         };
 
-        // What the output's color objects are told it shows: its start color (m5b-plan Q4).
-        let shows = color_description(hdr.presented(), facts.primaries.as_ref());
-        self.runtime.state_mut().output_color_presented(id, shows);
-        let global = OutputGlobal {
-            id: render.output().create_global::<State>(&self.heads.display),
-            _counted: self.heads.census.track(OUTPUT_GLOBALS),
-        };
+        let global = mirror.is_none().then(|| {
+            // What the output's color objects are told it shows: its start color (m5b-plan Q4).
+            let shows = color_description(hdr.presented(), facts.primaries.as_ref());
+            self.runtime.state_mut().output_color_presented(id, shows);
+            OutputGlobal {
+                id: render.output().create_global::<State>(&self.heads.display),
+                _counted: self.heads.census.track(OUTPUT_GLOBALS),
+            }
+        });
         let stats = self.heads.stats.as_ref().and_then(|writer| {
             writer
                 .for_output(&facts.connector.name)
@@ -1139,18 +1164,21 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
                 .feedback(main_device, &render_formats, drive.crtc)
         };
         let color_at_pause = *kms.kms.written_on(head.0);
+        let locked_scene = scene.lock.is_some() || mirror.is_some();
         tracing::info!(
             connector = %facts.connector.name,
             output = id.0,
             x = frame.origin().x(),
             y = frame.origin().y(),
             scale = frame.scale().as_f64(),
+            shows = ?wanted.shows,
             "the head shows an output"
         );
         self.heads.heads.insert(
             head,
             TtyHead {
                 id,
+                mirror,
                 connector: head.0,
                 crtc: drive.crtc,
                 name: facts.connector.name.clone(),
@@ -1167,7 +1195,7 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
                 hdr,
                 refused_color,
                 color_at_pause,
-                locked_scene: scene.lock.is_some(),
+                locked_scene,
                 locked_flip: false,
                 flip_epoch: None,
                 primaries: facts.primaries,
@@ -1241,6 +1269,7 @@ fn default_output(mode: Mode) -> DesiredOutput {
         transform: Transform::Normal,
         color: DesiredColor::Sdr,
         power: Power::On,
+        shows: crate::output::configure::Shows::Desktop,
     }
 }
 

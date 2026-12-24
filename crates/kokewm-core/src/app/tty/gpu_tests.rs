@@ -102,6 +102,7 @@ mod heads;
 mod hotplug;
 mod input;
 mod kms_order;
+mod mirror;
 mod output_change;
 mod output_management;
 mod power;

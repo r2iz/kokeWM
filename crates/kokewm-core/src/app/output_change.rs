@@ -25,7 +25,7 @@ use smithay::backend::allocator::Format;
 use super::control::ControlError;
 use super::output_config::{ConfigureOutputsError, Step};
 use super::profiles::file::ProfilesError;
-use super::profiles::{ModeSpec, OutputSettings};
+use super::profiles::{MirrorProblem, ModeSpec, OutputSettings};
 use crate::output::configure::{
     ConfigureError, DesiredColor, FirstFailure, Head, HeadId, HeadIdentity, Mode, PlanError, Power,
 };
@@ -51,6 +51,27 @@ pub(crate) struct OutputChange {
 pub(crate) struct PowerChange {
     pub(crate) outputs: OutputSet,
     pub(crate) power: Power,
+}
+
+/// A change of what one output mirrors (ADR-041).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MirrorChange {
+    pub(crate) output: String,
+    /// The output it mirrors; `None`: none.
+    pub(crate) source: Option<String>,
+    /// Also writes it into the monitor's profile of `outputs.toml`.
+    pub(crate) save: bool,
+}
+
+/// An output that mirrors another one, as it is shown.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShownMirror {
+    pub(crate) identity: HeadIdentity,
+    pub(crate) mode: Mode,
+    pub(crate) transform: Transform,
+    pub(crate) color: DesiredColor,
+    /// The output it mirrors; `None` while that is away and it shows black.
+    pub(crate) source: Option<String>,
 }
 
 /// The outputs a change acts on.
@@ -109,6 +130,15 @@ pub(crate) enum OutputChangeError {
     /// The change applies, but `outputs.toml` was not written.
     #[error("the change applies but is not saved: {0}")]
     NotSaved(ProfilesError),
+    /// The output cannot mirror what the change asks: nothing changed.
+    #[error("{output}: {problem}")]
+    Mirror {
+        output: String,
+        problem: MirrorProblem,
+    },
+    /// The power asked of `output` alone is that of the output it mirrors.
+    #[error("{output} mirrors {mirrored}, whose power it follows")]
+    MirrorPower { output: String, mirrored: String },
     /// The configuration could not be TESTed (`kokectl output test`): the device's state
     /// could not be read or planned, or its buffers not prepared.
     #[error("the configuration cannot be TESTed: {0}")]

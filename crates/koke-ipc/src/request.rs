@@ -8,7 +8,8 @@ use crate::reply::Mode;
 
 /// One request to kokeWM, as JSON: `{"request":"output_scale","output":"DP-2","scale":1.5,
 /// "save":true}`. The fields of each request are those of its variant; `save` may be left
-/// out (false) and so may `sdr_white`, `peak` and `min` (kokeWM keeps the ones it has).
+/// out (false) and so may `sdr_white`, `peak` and `min` (kokeWM keeps the ones it has) and
+/// `source` (none).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case")]
 pub enum Request {
@@ -113,6 +114,20 @@ pub enum Request {
         #[serde(default)]
         flicker: Option<FlickerMitigationMode>,
         /// Also keep the changes in `outputs.toml`.
+        #[serde(default)]
+        save: bool,
+    },
+    /// Shows the image of the output `source` on `output`, which then has no windows of its
+    /// own, or ends that (`source` left out or `null`): `output` shows windows again; `save`
+    /// also keeps it in `outputs.toml`. Refused when `output` would mirror itself, a mirror
+    /// would be mirrored or `source` is turned off, and by a kokeWM that is not on a TTY.
+    OutputMirror {
+        /// The connector name of the output that mirrors.
+        output: String,
+        /// The connector name of the output it mirrors; `None`: it mirrors none.
+        #[serde(default)]
+        source: Option<String>,
+        /// Also keep it in `outputs.toml`.
         #[serde(default)]
         save: bool,
     },
@@ -451,6 +466,24 @@ mod tests {
                        "flicker": "clamp", "save": true}),
             ),
             (
+                Request::OutputMirror {
+                    output: "HDMI-A-1".into(),
+                    source: Some("DP-2".into()),
+                    save: true,
+                },
+                json!({"request": "output_mirror", "output": "HDMI-A-1", "source": "DP-2",
+                       "save": true}),
+            ),
+            (
+                Request::OutputMirror {
+                    output: "HDMI-A-1".into(),
+                    source: None,
+                    save: false,
+                },
+                json!({"request": "output_mirror", "output": "HDMI-A-1", "source": null,
+                       "save": false}),
+            ),
+            (
                 Request::OutputTest {
                     changes: vec![
                         OutputTestChange {
@@ -635,6 +668,27 @@ mod tests {
     }
 
     #[test]
+    fn the_source_and_save_of_a_mirror_may_be_left_out() {
+        let mirror = |source: Option<&str>| Request::OutputMirror {
+            output: "HDMI-A-1".into(),
+            source: source.map(Into::into),
+            save: false,
+        };
+        for (value, request) in [
+            (
+                json!({"request": "output_mirror", "output": "HDMI-A-1", "source": "DP-2"}),
+                mirror(Some("DP-2")),
+            ),
+            (
+                json!({"request": "output_mirror", "output": "HDMI-A-1"}),
+                mirror(None),
+            ),
+        ] {
+            assert_eq!(serde_json::from_value::<Request>(value).unwrap(), request);
+        }
+    }
+
+    #[test]
     fn the_effect_of_a_reset_may_be_left_out() {
         assert_eq!(
             serde_json::from_value::<Request>(json!({"request": "effects_reset"})).unwrap(),
@@ -694,6 +748,7 @@ mod tests {
             json!({"request": "reboot"}),
             json!({"request": "output_scale", "output": "DP-2"}),
             json!({"request": "output_vrr", "output": "DP-2", "mode": "sometimes"}),
+            json!({"request": "output_mirror", "source": "DP-2"}),
             json!({"request": "subscribe", "events": ["weather"]}),
             json!({"request": "toplevel_activate"}),
             json!({"request": "workspace_activate", "id": "2"}),

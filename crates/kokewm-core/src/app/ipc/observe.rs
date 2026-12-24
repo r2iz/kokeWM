@@ -68,8 +68,7 @@ fn outputs<A: IpcTarget + ShowsHeads>(app: &mut A) -> Vec<OutputInfo> {
         .heads()
         .iter()
         .map(|head| {
-            let hdr =
-                head.shown.is_some() && matches!(app.output_color(head.id), DesiredColor::Hdr(_));
+            let color = app.output_color(head.id);
             let state = app.state_mut();
             let entry = state
                 .outputs
@@ -77,26 +76,27 @@ fn outputs<A: IpcTarget + ShowsHeads>(app: &mut A) -> Vec<OutputInfo> {
                 .map(|(_, entry)| entry)
                 .find(|entry| entry.head == head.id);
             let logical = entry.map(|entry| entry.frame.logical_rect());
+            // A mirror's head is told with its source's place (ADR-041), and shows no windows.
+            let shown = head.shown.filter(|_| entry.is_some());
             OutputInfo {
                 name: head.identity.connector.clone(),
-                enabled: head.shown.is_some(),
+                enabled: shown.is_some(),
                 powered: entry.is_some_and(|entry| entry.powered),
-                mode: head.shown.map(|shown| Mode {
+                mode: shown.map(|shown| Mode {
                     width: shown.mode.size.w(),
                     height: shown.mode.size.h(),
                     refresh_mhz: Some(shown.mode.refresh_mhz).filter(|&mhz| mhz > 0),
                 }),
-                scale: head.shown.map_or(1.0, |shown| shown.scale.as_f64()),
+                scale: shown.map_or(1.0, |shown| shown.scale.as_f64()),
                 transform: transform_name(
-                    head.shown
-                        .map_or(koke_geom::Transform::Normal, |shown| shown.transform),
+                    shown.map_or(koke_geom::Transform::Normal, |shown| shown.transform),
                 )
                 .into(),
-                x: head.shown.map_or(0, |shown| shown.position.x()),
-                y: head.shown.map_or(0, |shown| shown.position.y()),
+                x: shown.map_or(0, |shown| shown.position.x()),
+                y: shown.map_or(0, |shown| shown.position.y()),
                 width: logical.map_or(0, |rect| rect.width()),
                 height: logical.map_or(0, |rect| rect.height()),
-                hdr,
+                hdr: shown.is_some() && matches!(color, DesiredColor::Hdr(_)),
             }
         })
         .collect()

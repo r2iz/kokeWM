@@ -10,7 +10,8 @@
 //! `when_locked`, no input method). The client is told it locked (`state::LockState`) once
 //! every lit output has shown the lock: the backend tells the state of each frame of a
 //! locked scene that reached the screen ([`State::lock_frame_shown`]), and of each output
-//! that goes dark ([`State::set_output_lit`]).
+//! that goes dark ([`State::set_output_lit`]). A lit mirror (ADR-041) holds the lock back in
+//! the same way, though it is no output here ([`State::set_mirror_lit`]).
 //!
 //! The input held for the answer to a policy's binding (`app::input`) goes on at the lock
 //! and at the unlock, before either: what was made on the desktop goes to the desktop, and
@@ -27,7 +28,7 @@ mod state;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use koke_geom::{GlobalLogical, OutputFrame, Point};
 use koke_policy::contract::SessionEvent;
@@ -70,6 +71,9 @@ pub(super) struct SessionLock {
     /// The lock surfaces of the lock, by output.
     surfaces: BTreeMap<OutputId, LockSurface>,
     covers: Covers,
+    /// The mirrors that are lit: their backend shows an output's image on them, and they are
+    /// not in the outputs table.
+    mirrors: BTreeSet<OutputId>,
 }
 
 /// The element ids of the two covers, kept across frames.
@@ -238,6 +242,7 @@ impl State {
             LockState::Locking { waiting, .. } => waiting
                 .iter()
                 .copied()
+                .filter(|id| !self.lock.mirrors.contains(id))
                 .filter(|id| self.outputs.get(*id).is_none_or(|entry| !entry.lit))
                 .collect(),
             _ => Vec::new(),
@@ -250,6 +255,16 @@ impl State {
                 configure(surface, entry.frame);
                 surface.send_configure();
             }
+        }
+    }
+
+    /// The mirror `id` (a [reserved](Self::reserve_output_id) id) shows an image from now on,
+    /// or none (it went dark or away).
+    pub(crate) fn set_mirror_lit(&mut self, id: OutputId, lit: bool) {
+        if lit {
+            self.lock.mirrors.insert(id);
+        } else if self.lock.mirrors.remove(&id) {
+            self.lock_covered(id);
         }
     }
 
@@ -366,7 +381,10 @@ impl SessionLockHandler for State {
             input::let_held_go(self);
             input::release_remote_keys(self, None);
         }
-        let lit: Vec<OutputId> = self.outputs.lit().map(|(id, _)| id).collect();
+        let mirrors = self.lock.mirrors.iter().copied();
+        let lit: Vec<OutputId> = (self.outputs.lit().map(|(id, _)| id))
+            .chain(mirrors)
+            .collect();
         let lock = confirmation.ext_session_lock().clone();
         match self.lock.state.request(lock, lit) {
             LockRequest::Refused => {
