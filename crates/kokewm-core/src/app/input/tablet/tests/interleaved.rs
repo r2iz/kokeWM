@@ -77,7 +77,8 @@ struct Desk {
     own: TestClient,
     others: TestClient,
     agents: WindowId,
-    badge: Option<Point<f64, GlobalLogical>>,
+    /// The agent's connection, and where the badge of its window is.
+    agent: Option<(u64, Point<f64, GlobalLogical>)>,
     pen: Hand,
     locker: Option<TestClient>,
     awaited: Option<crate::app::policy::RequestId>,
@@ -101,19 +102,20 @@ impl Desk {
         let ids = window_ids(&f);
         place_window(&mut f, ids[0], 0.0, 0.0);
         place_window(&mut f, ids[1], 500.0, 400.0);
-        let badge = agent.then(|| {
-            delegate(&mut f, Scope::Window(ids[1]));
-            find(|at| {
+        let agent = agent.then(|| {
+            let peer = delegate(&mut f, Scope::Window(ids[1]));
+            let badge = find(|at| {
                 f.state().agent_badge_at(at) == Some(ids[1])
                     && f.state().agent_button_at(at).is_none()
-            })
+            });
+            (peer, badge)
         });
         Self {
             f,
             own,
             others,
             agents: ids[1],
-            badge,
+            agent,
             pen: Hand::pen(),
             locker: None,
             awaited: None,
@@ -124,7 +126,10 @@ impl Desk {
         match place {
             Own => (10.0, 20.0),
             Agents => (700.0, 650.0),
-            Badge => self.badge.map(|at| (at.x(), at.y())).expect("an agent"),
+            Badge => {
+                let (_, at) = self.agent.expect("an agent");
+                (at.x(), at.y())
+            }
         }
     }
 
@@ -159,7 +164,7 @@ impl Desk {
     }
 
     /// Does `steps`, then sees that nothing is held and that a click and a tap work, on the
-    /// lock if the session stays locked.
+    /// lock if the session stays locked (until the end).
     fn plays(&mut self, steps: &[Step]) {
         self.sets_out();
         let badge = steps
@@ -185,10 +190,8 @@ impl Desk {
             assert!(dragged, "no drag in {steps:?}");
         }
         self.rests(steps);
-        // A lock has taken the window back from the agent.
-        if !steps.contains(&Step::Lock) {
-            self.sets_out();
-        }
+        // The badge may have taken it over the user's.
+        place_window(&mut self.f, self.agents, 500.0, 400.0);
         let (x, y) = self.at(Own);
         let clicked = [true, false].map(|pressed| SeatEvent::Button {
             button: BTN_LEFT,
@@ -210,17 +213,22 @@ impl Desk {
             "a tap after {steps:?}: {said:?} {pointer:?}"
         );
         self.rests(steps);
+        self.does(Step::Unlock);
         told(&mut self.f, &mut self.others);
     }
 
-    /// The agent's window in its place and its badge on screen.
+    /// The agent has its window, whose badge is on screen: a lock took both away.
     fn sets_out(&mut self) {
-        let Some(badge) = self.badge else {
+        let Some((peer, badge)) = &mut self.agent else {
             return;
         };
-        place_window(&mut self.f, self.agents, 500.0, 400.0);
-        show_controls(&mut self.f);
-        assert_eq!(self.f.state().agent_badge_at(badge), Some(self.agents));
+        if self.f.state().agent_blocked(self.agents) {
+            show_controls(&mut self.f);
+        } else {
+            self.f.state_mut().agent_disconnect(*peer);
+            *peer = delegate(&mut self.f, Scope::Window(self.agents));
+        }
+        assert_eq!(self.f.state().agent_badge_at(*badge), Some(self.agents));
     }
 
     /// What the user's window, or the lock before it, was told since the last time.
@@ -286,29 +294,45 @@ fn nor_does_one_while_an_agent_has_a_window() {
 
 #[test]
 fn nor_does_one_across_a_lock_or_on_it() {
-    for agent in [false, true] {
-        let places = if agent { Agents } else { Own };
-        for steps in orders(&[pen(Own, places), mouse(places, Own)]) {
-            for steps in around(&steps, Step::Lock, Step::Unlock) {
-                Desk::new(true, agent).plays(&steps);
-            }
-            let stays: Vec<_> = (0..=steps.len())
-                .map(|i| [&steps[..i], &[Step::Lock], &steps[i..]].concat())
-                .collect();
-            for steps in stays {
-                Desk::new(true, agent).plays(&steps);
+    let plays = |agent: bool, hands: &[[Step; 2]], comes_and_goes: bool| {
+        let mut desk = Desk::new(true, agent);
+        for steps in orders(hands) {
+            let locked = if comes_and_goes {
+                around(&steps, Step::Lock, Step::Unlock)
+            } else {
+                (0..=steps.len())
+                    .map(|i| [&steps[..i], &[Step::Lock], &steps[i..]].concat())
+                    .collect()
+            };
+            for steps in locked {
+                desk.plays(&steps);
             }
         }
+    };
+    for comes_and_goes in [true, false] {
+        plays(false, &[pen(Own, Own), mouse(Own, Own)], comes_and_goes);
+        plays(
+            true,
+            &[pen(Own, Agents), mouse(Agents, Own)],
+            comes_and_goes,
+        );
+        plays(true, &[pen(Badge, Own), PAD], comes_and_goes);
     }
+    plays(true, &[pen(Own, Own), mouse(Agents, Own), PAD], false);
 }
 
 #[test]
 fn nor_does_one_while_the_policys_answer_is_awaited() {
     for (agent, down) in [(false, Own), (true, Own), (true, Agents), (true, Badge)] {
         let mut desk = Desk::new(true, agent);
-        for steps in orders(&[pen(down, Own), mouse(Agents, Own)]) {
-            for steps in around(&steps, Step::Await, Step::Answer) {
-                desk.plays(&steps);
+        for hands in [
+            [pen(down, Own), mouse(Agents, Own)],
+            [pen(down, Agents), PAD],
+        ] {
+            for steps in orders(&hands) {
+                for steps in around(&steps, Step::Await, Step::Answer) {
+                    desk.plays(&steps);
+                }
             }
         }
     }

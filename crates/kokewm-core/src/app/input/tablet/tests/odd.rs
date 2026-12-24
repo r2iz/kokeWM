@@ -269,6 +269,29 @@ fn a_stroke_whose_client_died_is_nobodys_until_all_is_up() {
     }
 }
 
+/// A button that an agent's controls took during the stroke is up with it.
+#[test]
+fn a_client_that_dies_under_a_button_the_controls_took_leaves_nothing_held() {
+    let (mut f, client, _) = with_tablet();
+    let mut others = f.connect().expect("a client");
+    f.map_toplevel(&mut others).expect("a window");
+    let ids = window_ids(&f);
+    place_window(&mut f, ids[0], 0.0, 0.0);
+    place_window(&mut f, ids[1], 500.0, 400.0);
+    delegate(&mut f, Scope::Window(ids[1]));
+    let mut pen = Hand::pen();
+    pen.comes(&mut f, 10.0, 20.0);
+    pen.tip(&mut f, true);
+    pen.moves(&mut f, 520.0, 420.0);
+    pen.button(&mut f, BTN_STYLUS, true);
+    pen.tip(&mut f, false);
+    f.disconnect(client).expect("gone");
+    pen.moves(&mut f, 521.0, 420.0);
+    pen.button(&mut f, BTN_STYLUS, false);
+    assert_at_rest(&f);
+    assert!(!f.state().agent_input_busy());
+}
+
 #[test]
 fn a_mouse_works_on_beside_a_stroke_whose_client_died() {
     let (mut f, mut pen, mut below, window) = lost_stroke(false);

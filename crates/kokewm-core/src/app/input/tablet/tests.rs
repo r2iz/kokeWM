@@ -221,14 +221,15 @@ fn show_controls(f: &mut Fixture) {
     state.agent_shown(id, frame);
 }
 
-/// An agent has `scope` of the desktop.
-fn delegate(f: &mut Fixture, scope: Scope) {
+/// An agent has `scope` of the desktop: its connection.
+fn delegate(f: &mut Fixture, scope: Scope) -> u64 {
     let peer = f.state_mut().agent_connect(200).expect("an agent");
     f.state_mut().agent_propose(peer, scope).expect("asked");
     show_controls(f);
     let revision = f.state().agent_revision();
     f.state_mut().agent_decide(revision, Decision::Allow);
     show_controls(f);
+    peer
 }
 
 /// The first point of a grid over the output that `is` holds for.

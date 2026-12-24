@@ -2,16 +2,22 @@
 //! A tool as the pointer: on clients that take no tablet, and on what is kokeWM's own, whose
 //! press a client that has the tool loses it for.
 
+use std::time::Duration;
+
 use smithay::input::pointer::CursorIcon;
 
 use koke_policy::contract::{Command, GridCell, GroupDecl, GroupId, PolicyOutputId};
+use koke_time::Clock as _;
 
 use super::*;
+use crate::app::clock::pinned::Pin;
 use crate::app::input::{Origin, handle_from, release_held};
 use crate::app::policy::bridge::policy_window;
 use crate::config::parse;
 use crate::testkit::client::{ClientSurface, DecorationMode, LayerSpec};
-use crate::testkit::input_codes::{BTN_LEFT, BTN_RIGHT, BTN_STYLUS, BTN_STYLUS2, KEY_LEFTMETA};
+use crate::testkit::input_codes::{
+    BTN_LEFT, BTN_RIGHT, BTN_STYLUS, BTN_STYLUS2, KEY_A, KEY_LEFTMETA,
+};
 use smithay::input::pointer::CursorImageStatus;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
@@ -455,19 +461,30 @@ fn a_press_that_waited_for_the_policy_approves_nothing() {
     let allow = find(|at| {
         (f.state().agent_button_at(at)).is_some_and(|(_, d)| matches!(d, Decision::Allow))
     });
+    let beside = find(|at| f.state().agent_panel_at(at) && f.state().agent_button_at(at).is_none());
+    let armed = f.state().clock.now().checked_add(Duration::from_secs(1));
+    let _armed = Pin::at(armed.expect("a time"));
     let mut pen = Hand::pen();
     pen.comes(&mut f, allow.x(), allow.y());
     pen.tip(&mut f, true);
-    // Its release waits behind a motion, and so does the next press, off the button.
+    assert!(f.state().agent_cued().is_some_and(|(_, cue)| cue.pressed));
+    // A key waits, and behind it the way off the button, the release and the next press.
     let awaited = f.state_mut().policy.pretend_awaiting();
-    pen.moves(&mut f, allow.x(), allow.y() + 1.0);
+    f.key(KEY_A, true);
+    pen.moves(&mut f, beside.x(), beside.y());
     pen.tip(&mut f, false);
+    pen.tip(&mut f, true);
     f.state_mut().policy.pretend_answered(awaited);
     release_held(f.state_mut());
-    let cued = f.state().agent_cued();
-    assert!(cued.is_none_or(|(_, cue)| !cue.pressed), "{cued:?}");
-    assert!(!f.state().agent_blocked(id));
+    f.key(KEY_A, false);
+    pen.moves(&mut f, allow.x(), allow.y());
+    pen.tip(&mut f, false);
+    assert!(!f.state().agent_blocked(id), "it began beside the button");
     assert!(!f.state().agent_input_busy());
+
+    pen.tip(&mut f, true);
+    pen.tip(&mut f, false);
+    assert!(f.state().agent_blocked(id), "a whole tap on it approves");
 }
 
 #[test]
