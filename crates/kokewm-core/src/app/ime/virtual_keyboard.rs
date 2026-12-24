@@ -122,10 +122,11 @@ impl State {
         }
     }
 
-    /// Types `keysym` under a keymap of its own for the moment, whatever modifiers are held.
+    /// Types `keysym` under a keymap of its own for the moment, whatever modifiers are held;
+    /// nowhere while an input capture goes on, as all that a program injects.
     pub(in crate::app) fn type_keysym(&mut self, keysym: Keysym) -> Read {
         self.user_activity();
-        if !self.agent_keys_blocked() {
+        if !self.agent_keys_blocked() && !self.captures_input() {
             let keyboard = self.seat.keyboard.clone();
             keyboard.inject_text_keysyms(self, &[keysym]);
         }

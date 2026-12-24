@@ -11,7 +11,7 @@ use zbus::zvariant::{OwnedFd, OwnedObjectPath, Str, Value};
 
 use super::*;
 use crate::app::census_keys::{EI_CONNECTIONS, REMOTE_DESKTOPS};
-use crate::app::remote_desktop::ConnectionId;
+use crate::app::ei_connections::EiConnectionId;
 use crate::testkit::client::SeatEvent;
 use crate::testkit::ei_client::EiClient;
 use crate::testkit::fake_cast_stream::FakeCastStreams;
@@ -23,22 +23,22 @@ const REMOTE_SESSION: &str = "org.gnome.Mutter.RemoteDesktop.Session";
 const CLIPBOARD: &str = "org.gnome.Mutter.Clipboard";
 const TEXT: &str = "text/plain;charset=utf-8";
 
-const ACCESS_DENIED: &str = "org.freedesktop.DBus.Error.AccessDenied";
+pub(super) const ACCESS_DENIED: &str = "org.freedesktop.DBus.Error.AccessDenied";
 
 /// A window on the compositor, the faces on a private bus, and the portal backend there.
-struct Desk {
-    fixture: Fixture,
+pub(super) struct Desk {
+    pub(super) fixture: Fixture,
     app: TestClient,
     event_loop: EventLoop<'static, Fixture>,
-    portal: Connection,
+    pub(super) portal: Connection,
     // Dropped in this order: the service leaves the bus before the bus ends.
     _service: DbusService,
-    bus: PrivateBus,
+    pub(super) bus: PrivateBus,
     _sandbox: Sandbox,
 }
 
 impl Desk {
-    fn new(test: &str) -> Self {
+    pub(super) fn new(test: &str) -> Self {
         let sandbox = sandbox(test);
         let bus = PrivateBus::start(&sandbox, BusKind::Session, &[]).expect("a bus");
         let mut fixture = Fixture::two_outputs().expect("a fixture");
@@ -65,7 +65,7 @@ impl Desk {
     }
 
     /// Runs `call` elsewhere while the main loop answers the faces.
-    fn during<T: Send>(&mut self, call: impl FnOnce() -> T + Send) -> T {
+    pub(super) fn during<T: Send>(&mut self, call: impl FnOnce() -> T + Send) -> T {
         thread::scope(|scope| {
             let call = scope.spawn(call);
             pump_until(&mut self.event_loop, &mut self.fixture, |_| {
@@ -76,7 +76,7 @@ impl Desk {
     }
 
     /// Lets the main loop run until `done`.
-    fn until(&mut self, done: impl FnMut(&mut Fixture) -> bool) {
+    pub(super) fn until(&mut self, done: impl FnMut(&mut Fixture) -> bool) {
         pump_until(&mut self.event_loop, &mut self.fixture, done);
     }
 
@@ -105,7 +105,7 @@ impl Desk {
 
     /// The program's end of a socket of the session at `path`, its devices offered, and what
     /// the loop knows the socket by.
-    fn connect(&mut self, path: &str) -> (ConnectionId, EiClient) {
+    fn connect(&mut self, path: &str) -> (EiConnectionId, EiClient) {
         let types: Props = [("device-types".to_owned(), OwnedValue::from(7_u32))].into();
         let answer = self.call(path, "ConnectToEIS", &(types,));
         let socket: OwnedFd = answer.expect("a socket").body().deserialize().unwrap();
@@ -116,7 +116,7 @@ impl Desk {
     }
 
     /// Lets both ends of `client`'s socket take in all there is; false once it is closed.
-    fn pump(&mut self, id: ConnectionId, client: &mut EiClient) -> bool {
+    pub(super) fn pump(&mut self, id: EiConnectionId, client: &mut EiClient) -> bool {
         let mut up = true;
         for _ in 0..8 {
             up &= client.pump();
@@ -126,7 +126,7 @@ impl Desk {
     }
 
     /// The keys the window got since the last call.
-    fn keys(&mut self) -> Vec<(u32, bool)> {
+    pub(super) fn keys(&mut self) -> Vec<(u32, bool)> {
         self.fixture.roundtrip(&mut self.app).expect("settled");
         let key = |event| match event {
             SeatEvent::Key { key, pressed } => Some((key, pressed)),
@@ -137,7 +137,12 @@ impl Desk {
     }
 
     /// The signals `member` of `interface` at the session `path`, as the portal hears them.
-    fn signals(&self, path: &str, interface: &str, member: &str) -> mpsc::Receiver<zbus::Message> {
+    pub(super) fn signals(
+        &self,
+        path: &str,
+        interface: &str,
+        member: &str,
+    ) -> mpsc::Receiver<zbus::Message> {
         let rule = zbus::MatchRule::builder()
             .msg_type(zbus::message::Type::Signal)
             .interface(interface)
@@ -155,7 +160,7 @@ impl Desk {
     }
 
     /// The next of `signals`.
-    fn next(&mut self, signals: &mpsc::Receiver<zbus::Message>) -> zbus::Message {
+    pub(super) fn next(&mut self, signals: &mpsc::Receiver<zbus::Message>) -> zbus::Message {
         let mut heard = None;
         self.until(|_| {
             heard = heard.take().or_else(|| signals.try_recv().ok());

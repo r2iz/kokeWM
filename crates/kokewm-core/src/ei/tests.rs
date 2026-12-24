@@ -7,8 +7,8 @@ use std::os::fd::AsFd;
 use koke_geom::{Point, Rect};
 use reis::event::{DeviceCapability, EiEvent};
 
-use super::sender::{EiInput, EiSender, Scroll};
-use super::{Desk, EiGone, EiKeymap, Kinds, Modifiers, Region};
+use super::sender::{EiInput, EiSender};
+use super::{Desk, EiGone, EiKeymap, Kinds, Modifiers, Region, Scroll};
 use crate::testkit::ei_client::EiClient;
 
 const BOTH: Kinds = Kinds {
@@ -429,4 +429,40 @@ fn a_closed_device_stays_closed_and_an_unknown_code_is_nothing() {
     assert_eq!(did(&mut sender), []);
     client.pump();
     assert!(client.device(DeviceCapability::Keyboard).is_some());
+}
+
+/// A client may ask for one capability after another: its device is made anew with them all,
+/// and what it held is let go of.
+#[test]
+fn a_device_has_what_was_bound_last() {
+    let (mut sender, mut client) = connected(BOTH, desk());
+    let pointer = DeviceCapability::Pointer;
+    client.bind(pointer.into());
+    assert_eq!(did(&mut sender), []);
+    client.pump();
+    assert_eq!(client.devices().len(), 1);
+    assert!(client.device(DeviceCapability::Button).is_none());
+
+    client.bind(pointer | DeviceCapability::Button);
+    assert_eq!(did(&mut sender), []);
+    client.pump();
+    assert_eq!(client.devices().len(), 1);
+    client.start(pointer);
+    client.button(pointer, 0x110, true);
+    client.bind(pointer | DeviceCapability::Button | DeviceCapability::Scroll);
+    let button = |pressed| EiInput::Button {
+        code: 0x110,
+        pressed,
+    };
+    assert_eq!(did(&mut sender), [button(true), button(false)]);
+    client.pump();
+    assert!(client.device(DeviceCapability::Scroll).is_some());
+}
+
+#[test]
+fn a_client_that_gives_the_seat_back_is_over() {
+    let (mut sender, client) = connected(BOTH, desk());
+    client.release_seat();
+    let over = sender.read(&mut Vec::new());
+    assert!(matches!(over, Err(EiGone::Left)), "{over:?}");
 }

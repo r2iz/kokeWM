@@ -32,7 +32,7 @@ impl OwnKeymap {
     }
 }
 
-fn compile(text: &str) -> Option<xkb::Keymap> {
+pub(super) fn compile(text: &str) -> Option<xkb::Keymap> {
     let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
     xkb::Keymap::new_from_string(
         &context,

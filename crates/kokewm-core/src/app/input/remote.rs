@@ -19,6 +19,8 @@ use smithay::input::keyboard::{Keycode, Keysym, xkb};
 use super::{Origin, State, handle_from, micros, physical_mods, release_remote_keys};
 use crate::app::agent::Decision;
 use crate::app::ime::virtual_keyboard::Read;
+use crate::app::input_capture::CaptureEnd;
+use crate::input::binding::Mods;
 use crate::input::constraint::onto_desktop;
 use crate::input::own_keymap::SeatKeymap;
 use crate::input::{AxisFrame, AxisSource, InputEvent, KeySource, emergency};
@@ -282,7 +284,7 @@ impl State {
     }
 
     /// The motion of a pointer to `at`, or to the nearest point an output shows.
-    fn motion_to(&self, at: Point<f64, GlobalLogical>) -> Option<InputEvent> {
+    pub(super) fn motion_to(&self, at: Point<f64, GlobalLogical>) -> Option<InputEvent> {
         if !(at.x().is_finite() && at.y().is_finite()) {
             return None;
         }
@@ -336,9 +338,10 @@ impl Sender {
     }
 }
 
-/// Mod+Shift+F12 on the seat's own keyboard ends every remote desktop session, and the
-/// agents' control with them (`control`'s take-back); returns whether `event` did. The
-/// press is nobody else's.
+/// Mod+Shift+F12 on the seat's own keyboard ends every remote desktop session and the input
+/// capture that goes on, and the agents' control with them (`control`'s take-back); returns
+/// whether `event` did. The press is nobody else's, nor is another one of F12 while the
+/// modifiers of the last are held: no client would see them with it.
 pub(super) fn take_back(state: &mut State, event: &InputEvent) -> bool {
     let InputEvent::Key {
         code,
@@ -349,20 +352,24 @@ pub(super) fn take_back(state: &mut State, event: &InputEvent) -> bool {
     else {
         return false;
     };
-    if !emergency::reclaim_code(code) || !state.remotely_controlled() {
+    if !emergency::reclaim_code(code) {
         return false;
     }
-    let physical = state.input.physical_keys();
-    let withheld = state.input.control.physical_keys();
-    let down = state.input.held.keys_down(physical.chain(withheld));
-    if down.contains(&code) {
-        return false;
+    let taken = state.captures_input() || state.remotely_controlled();
+    if !taken {
+        let withheld: Vec<_> = state.input.control.physical_keys().collect();
+        let modifiers = physical_mods(state, &withheld).unwrap_or_default();
+        if state.agent_controls() || modifiers == Mods::default() {
+            return false;
+        }
     }
+    let down = state.input.user_down.keys.clone();
     let mods = physical_mods(state, &down).unwrap_or_default();
     if mods != state.input.router.reclaim_mods() {
         return false;
     }
     state.input.control.withhold(code);
+    state.end_capture(CaptureEnd::Disabled);
     state.end_remote_desktops();
     if state.agent_controls() {
         state.agent_decide(state.agent_revision(), Decision::TakeAll);

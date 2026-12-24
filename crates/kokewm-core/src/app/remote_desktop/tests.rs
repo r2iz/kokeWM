@@ -14,8 +14,9 @@ use koke_geom::Point;
 use reis::event::{DeviceCapability, EiEvent};
 use wayland_client::protocol::wl_pointer::{Axis, AxisSource as WlAxisSource};
 
-use super::{CONNECTIONS, ConnectionId};
+use super::CONNECTIONS;
 use crate::app::census_keys::{EI_CONNECTIONS, REMOTE_DESKTOPS};
+use crate::app::ei_connections::EiConnectionId;
 use crate::testkit::client::{SeatEvent, TestClient};
 use crate::testkit::ei_client::EiClient;
 use crate::testkit::fake_cast_stream::FakeCastStreams;
@@ -123,7 +124,7 @@ impl Desk {
 }
 
 struct Ei {
-    id: ConnectionId,
+    id: EiConnectionId,
     client: EiClient,
 }
 

@@ -35,6 +35,7 @@ use crate::testkit::daemons::{BusKind, PrivateBus};
 use crate::testkit::fixture::Fixture;
 use crate::testkit::sandbox::Sandbox;
 
+mod input_capture;
 mod remote;
 
 const TIMEOUT: Duration = Duration::from_secs(10);

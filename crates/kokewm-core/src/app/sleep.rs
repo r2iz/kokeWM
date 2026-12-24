@@ -23,6 +23,7 @@ use koke_dbus::logind::SleepDelay;
 use koke_time::{Clock, MonoTime};
 
 use super::State;
+use super::input_capture::CaptureEnd;
 use super::power::PowerAsk;
 use crate::input::OutputId;
 
@@ -60,6 +61,7 @@ impl State {
     /// carries it out), and `delay` is held until the backend reports them settled, or the loop's timer
     /// of [`SETTLE_LIMIT`] expires it. Returns the announcement the timer names.
     pub(crate) fn prepare_for_sleep(&mut self, delay: SleepDelay) -> Announcement {
+        self.end_capture(CaptureEnd::Interrupted);
         let sleep = &mut self.sleep;
         sleep.announced = Announcement(sleep.announced.0.wrapping_add(1));
         let announced = sleep.announced;

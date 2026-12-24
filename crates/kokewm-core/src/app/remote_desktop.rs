@@ -26,9 +26,10 @@ use koke_resource::census::Tracked;
 
 use super::State;
 use super::census_keys::{EI_CONNECTIONS, REMOTE_DESKTOPS};
+use super::ei_connections::{EiConnectionId, ei_modifiers};
 use super::input::remote::{SenderId, SenderInput, SenderScroll};
 use crate::ei::sender::{EiInput, EiSender};
-use crate::ei::{Desk, EiGone, EiKeymap, Kinds, Modifiers, Region};
+use crate::ei::{Desk, EiGone, Kinds, Region};
 use crate::input::AxisSource;
 
 /// How many EI connections one session may hold.
@@ -42,12 +43,6 @@ const STEP_PIXELS: f64 = 15.0;
 pub(super) struct RemoteDesktops {
     sessions: BTreeMap<RemoteId, Session>,
     connections: Vec<Connection>,
-    /// The number of the last connection (never used twice).
-    connected: u64,
-    /// The sockets the loop does not watch yet.
-    unwatched: Vec<(ConnectionId, OwnedFd)>,
-    /// The seat's keymap as the connections were given it.
-    keymap: Option<EiKeymap>,
     /// The lock keys as the sessions were told last.
     locks: LockKeys,
     clipboard: clipboard::Clipboard,
@@ -59,12 +54,8 @@ struct Session {
     _tracked: Tracked,
 }
 
-/// Names an EI connection to the loop.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ConnectionId(u64);
-
 struct Connection {
-    id: ConnectionId,
+    id: EiConnectionId,
     session: RemoteId,
     sender: SenderId,
     ei: EiSender,
@@ -214,23 +205,17 @@ impl State {
             keyboard: kinds.keyboard,
             pointer: kinds.pointer,
         };
-        let opened = EiSender::open(kinds, self.desk()).and_then(|(ei, client)| {
-            let watched = ei.as_fd().try_clone_to_owned()?;
-            Ok((ei, watched, client))
-        });
-        let (ei, watched, client) = match opened {
+        let opened = EiSender::open(kinds, self.desk())
+            .and_then(|(ei, client)| Ok((self.ei_connections.watch(ei.as_fd())?, ei, client)));
+        let (connection, ei, client) = match opened {
             Ok(opened) => opened,
             Err(e) => {
                 tracing::warn!(%e, "no EI connection for a remote desktop session");
                 return None;
             }
         };
-        self.remote_desktops.connected += 1;
-        let connection = ConnectionId(self.remote_desktops.connected);
         let sender = self.open_sender();
-        let desktops = &mut self.remote_desktops;
-        desktops.unwatched.push((connection, watched));
-        desktops.connections.push(Connection {
+        self.remote_desktops.connections.push(Connection {
             id: connection,
             session: id,
             sender,
@@ -240,14 +225,9 @@ impl State {
         Some(client)
     }
 
-    /// The sockets of the new EI connections, for the loop to watch (once each).
-    pub(crate) fn take_ei_watches(&mut self) -> Vec<(ConnectionId, OwnedFd)> {
-        std::mem::take(&mut self.remote_desktops.unwatched)
-    }
-
-    /// EI connection `id` has something to read: what its client does is done. Returns false
-    /// once it is over (its socket is not watched any more).
-    pub(crate) fn dispatch_ei(&mut self, id: ConnectionId) -> bool {
+    /// EI connection `id` has something to read, if it is a remote desktop's: what its client
+    /// does is done. Returns whether it is there still.
+    pub(super) fn dispatch_remote_ei(&mut self, id: EiConnectionId) -> bool {
         self.with_connection(id, EiSender::read)
     }
 
@@ -255,7 +235,7 @@ impl State {
     /// over goes. Returns whether it is there still.
     fn with_connection(
         &mut self,
-        id: ConnectionId,
+        id: EiConnectionId,
         take: impl FnOnce(&mut EiSender, &mut Vec<EiInput>) -> Result<(), EiGone>,
     ) -> bool {
         let connections = &mut self.remote_desktops.connections;
@@ -295,7 +275,7 @@ impl State {
             return;
         }
         let desk = self.desk();
-        let ids: Vec<ConnectionId> = self
+        let ids: Vec<EiConnectionId> = self
             .remote_desktops
             .connections
             .iter()
@@ -317,26 +297,10 @@ impl State {
                 scale: entry.frame.scale().as_f64(),
             })
             .collect();
-        let known = &mut self.remote_desktops.keymap;
-        match self.ime.keymap_text() {
-            Some(text) if known.as_ref().is_some_and(|keymap| keymap.is(text)) => {}
-            Some(text) => {
-                *known = EiKeymap::new(text)
-                    .inspect_err(|e| tracing::warn!(%e, "no keymap for the EI keyboards"))
-                    .ok();
-            }
-            None => *known = None,
-        }
-        let held = self.seat.keyboard.modifier_state().serialized;
         Desk {
             regions,
-            keymap: known.clone(),
-            modifiers: Modifiers {
-                depressed: held.depressed,
-                latched: held.latched,
-                locked: held.locked,
-                group: held.layout_effective,
-            },
+            keymap: self.ei_keymap(),
+            modifiers: ei_modifiers(&self.seat.keyboard.modifier_state().serialized),
         }
     }
 }

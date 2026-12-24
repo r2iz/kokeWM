@@ -13,7 +13,9 @@
 //! module knows neither.
 
 mod axis;
+pub(crate) mod barrier;
 pub(crate) mod binding;
+pub(crate) mod captured_keys;
 pub(crate) mod constraint;
 pub(crate) mod device;
 pub(crate) mod emergency;

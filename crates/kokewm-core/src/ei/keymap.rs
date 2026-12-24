@@ -2,9 +2,12 @@
 //! The seat's keymap as EI hands it to a client: a read-only file of xkb's text.
 
 use std::io::{self, Write as _};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::AsFd as _;
 use std::sync::Arc;
 
+use reis::eis;
+use reis::eis::keyboard::KeymapType;
+use reis::request::Device;
 use rustix::fs::{MemfdFlags, SealFlags, fcntl_add_seals, memfd_create};
 
 /// A keymap in a sealed file, shared by the connections it is offered on.
@@ -53,19 +56,16 @@ impl EiKeymap {
         self.0.file.try_clone().is_ok()
     }
 
-    pub(super) fn len(&self) -> u32 {
-        self.0.len
+    /// Says that it is the keymap of the new keyboard `device`, before that is done.
+    pub(super) fn describe(&self, device: &Device) {
+        if let Some(keyboard) = device.interface::<eis::Keyboard>() {
+            keyboard.keymap(KeymapType::Xkb, self.0.len, self.0.file.as_fd());
+        }
     }
 }
 
 impl PartialEq for EiKeymap {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0) || self.0.text == other.0.text
-    }
-}
-
-impl AsFd for EiKeymap {
-    fn as_fd(&self) -> BorrowedFd<'_> {
-        self.0.file.as_fd()
     }
 }

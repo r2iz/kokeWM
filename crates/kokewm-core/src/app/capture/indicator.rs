@@ -8,9 +8,9 @@
 //! unless `[capture] indicator = "none"` (the count still includes them). `kokectl debug
 //! capture` lists the sessions alone: a window shot is not one.
 //!
-//! While a remote desktop session may act (`app::remote_desktop`), the badge is amber
-//! instead and shows whatever the configuration says: who acts matters more than who looks
-//! (ADR-042).
+//! While a remote desktop session may act (`app::remote_desktop`), or a program has the
+//! user's input (`app::input_capture`), the badge is amber instead and shows whatever the
+//! configuration says: who acts matters more than who looks (ADR-042).
 //!
 //! - The badge follows the captures whenever the loop owner takes the redraw requests, before
 //!   it draws the outputs' frames ([`State::follow_capture_indicator`] in
@@ -53,7 +53,8 @@ const CONTROL_COLOR: Color32F = Color32F::new(1.0, 0.6, 0.0, 1.0);
 enum Badge {
     /// Something captures the screen.
     Captured,
-    /// A remote desktop session may act on it.
+    /// The input goes another way than usual: a remote desktop session may act, or a program
+    /// has the user's.
     Controlled,
 }
 
@@ -103,10 +104,10 @@ impl State {
             + self.desktop_pictures_under_way()
     }
 
-    /// The badge wanted now: a remote desktop session's, else the captures' if the
-    /// configuration shows it.
+    /// The badge wanted now: a remote desktop session's or an input capture's, else the
+    /// screen captures' if the configuration shows it.
     fn indicator_wanted(&self) -> Option<Badge> {
-        if self.remotely_controlled() {
+        if self.remotely_controlled() || self.captures_input() {
             return Some(Badge::Controlled);
         }
         let shows = self.config().capture.indicator == IndicatorStyle::Badge;

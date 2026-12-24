@@ -67,6 +67,7 @@
 //!
 //! The policy hears of the window under the pointer when it changes (`hover`).
 
+pub(super) mod capture;
 mod constraint;
 mod control;
 mod gestures;
@@ -93,6 +94,7 @@ use smithay::utils::{SERIAL_COUNTER, Serial};
 
 use super::State;
 use super::client::{self, UserAction};
+use super::input_capture::CaptureEnd;
 use super::overview::{End, ModeKey};
 use super::screenshot::Abort;
 use crate::input::binding::{Action, EmergencyAction, ModKey, Mods};
@@ -123,6 +125,7 @@ pub(super) struct InputState {
     button_sources: HashSet<(Option<u64>, u32)>,
     virtual_pointers: virtual_pointer::Pointers,
     senders: remote::Senders,
+    user_down: capture::UserDown,
     /// The pointer is on an output (it moved there and did not leave).
     pointer_inside: bool,
     /// What is under the pointer may have changed where it could not be looked at then
@@ -161,6 +164,7 @@ impl Default for InputState {
             button_sources: Default::default(),
             virtual_pointers: Default::default(),
             senders: Default::default(),
+            user_down: Default::default(),
             pointer_inside: false,
             pointer_stale: false,
             pointer_given: None,
@@ -218,14 +222,20 @@ pub(crate) fn handle(state: &mut State, event: InputEvent) {
 }
 
 fn handle_from(state: &mut State, event: InputEvent, origin: Origin) {
+    state.input.user_down.follow(&event, origin);
     state.idle_input(&event);
     state.redraw_input();
     state.end_drag_without_source();
+    let crossing = capture::crossed(state, &event, origin);
     if !remote::take_back(state, &event)
+        && !capture::intercept(state, &event, origin)
         && !control::intercept(state, &event, origin, control::Stage::Arrival)
     {
         release_held(state);
         hold_or_dispatch(state, event, origin);
+    }
+    if let Some(crossing) = crossing {
+        capture::start(state, crossing);
     }
     state.settle_pointer();
     state.settle_live_cursors();
@@ -377,6 +387,7 @@ impl State {
     /// held on a mode's cover is not replayed onto the window under it). The backend resets
     /// the input after it (`InputEvent::KeyboardReset`, `InputEvent::PointerReset`).
     pub(crate) fn session_pausing(&mut self) {
+        self.end_capture(CaptureEnd::Interrupted);
         let_held_go(self);
         gestures::cancel(self);
         self.end_overview(End::VtLeft);
@@ -384,13 +395,15 @@ impl State {
     }
 
     /// When [`repeat`] has something to do next (a binding's repeat, an overview mode to
-    /// move on), or a paste waited long enough for its remote desktop session, which the
-    /// iteration lets go: the loop's input timer.
+    /// move on), a paste waited long enough for its remote desktop session, which the
+    /// iteration lets go, or an input capture's client is sent the rest: the loop's input
+    /// timer.
     pub(crate) fn input_deadline(&self) -> Option<MonoTime> {
         let due = [
             self.input.router.next_repeat(),
             self.overview_deadline(),
             self.paste_deadline(),
+            self.capture_client_deadline(),
         ];
         due.into_iter().flatten().min()
     }
@@ -568,8 +581,11 @@ fn key(
         None
     } else if held_mods.is_some() {
         held_mods
-    } else if keyboard.pressed_keys().len() > state.input.physical_keys().count() {
-        let down: Vec<_> = state.input.physical_keys().collect();
+    } else if keyboard.pressed_keys().len() > state.input.physical_keys().count()
+        || state.input.control.withholds_a_key()
+    {
+        let withheld = state.input.control.physical_keys();
+        let down: Vec<_> = state.input.physical_keys().chain(withheld).collect();
         Some(physical_mods(state, &down).unwrap_or_default())
     } else {
         None

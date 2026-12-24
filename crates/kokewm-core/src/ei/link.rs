@@ -9,7 +9,7 @@ use reis::eis;
 use reis::eis::connection::DisconnectReason;
 use reis::eis::handshake::ContextType;
 use reis::handshake::{EisHandshakeResp, EisHandshaker};
-use reis::request::{Connection, EisRequest, EisRequestConverter};
+use reis::request::{Connection, DeviceCapability, EisRequest, EisRequestConverter};
 use rustix::io::Errno;
 
 use super::relay::Relay;
@@ -35,6 +35,8 @@ pub(crate) enum EiGone {
     Direction,
     #[error("the client sends more than is kept for it")]
     Flood,
+    #[error("the client does not take in what it is sent")]
+    Stalled,
 }
 
 /// What a read of the socket brought.
@@ -116,6 +118,11 @@ impl Link {
     }
 
     fn take(&mut self, request: eis::Request, steps: &mut Vec<Step>) -> Result<(), EiGone> {
+        // The seat is the only one: without it the client has nothing left, and `reis` tells
+        // of its release no more than the client.
+        if matches!(request, eis::Request::Seat(_, eis::seat::Request::Release)) {
+            return Err(EiGone::Left);
+        }
         let broke = |e: &dyn std::error::Error| EiGone::Protocol(e.to_string());
         match &mut self.phase {
             Phase::Handshake(handshaker) => {
@@ -208,6 +215,19 @@ fn waits_for_a_frame(request: &eis::Request) -> bool {
             | eis::Request::Touchscreen(..)
             | eis::Request::Text(..)
     )
+}
+
+/// The interface through which a device has `capability`.
+pub(super) fn interface(capability: DeviceCapability) -> &'static str {
+    match capability {
+        DeviceCapability::Pointer => "ei_pointer",
+        DeviceCapability::PointerAbsolute => "ei_pointer_absolute",
+        DeviceCapability::Keyboard => "ei_keyboard",
+        DeviceCapability::Touch => "ei_touchscreen",
+        DeviceCapability::Scroll => "ei_scroll",
+        DeviceCapability::Button => "ei_button",
+        DeviceCapability::Text => "ei_text",
+    }
 }
 
 impl AsFd for Link {

@@ -12,18 +12,16 @@ use std::collections::HashSet;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use koke_geom::{GlobalLogical, Point};
-use reis::eis;
 use reis::eis::button::ButtonState;
 use reis::eis::device::DeviceType;
 use reis::eis::handshake::ContextType;
-use reis::eis::keyboard::{KeyState, KeymapType};
+use reis::eis::keyboard::KeyState;
 use reis::enumflags2::BitFlags;
 use reis::request::{Connection, Device, DeviceCapability, EisRequest, Seat};
 
-use super::link::{Link, Step};
-use super::{Desk, EiGone, EiKeymap, Kinds, Region};
+use super::link::{Link, Step, interface};
+use super::{Desk, EiGone, EiKeymap, Kinds, Region, SEAT, Scroll};
 
-const SEAT: &str = "seat0";
 /// The last evdev code there is (Linux's `KEY_MAX`).
 const LAST_CODE: u32 = 0x2ff;
 /// The version of `ei_device` that has a region's mapping id.
@@ -49,16 +47,6 @@ pub(crate) enum EiInput {
     },
     MotionAbsolute(Point<f64, GlobalLogical>),
     Scroll(Scroll),
-}
-
-/// All one frame scrolled, horizontal first.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub(crate) struct Scroll {
-    /// In logical pixels.
-    pub(crate) smooth: [f64; 2],
-    /// In 120ths of a wheel's step.
-    pub(crate) v120: [i32; 2],
-    pub(crate) stop: [bool; 2],
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -93,6 +81,7 @@ impl Role {
 struct Offered {
     role: Role,
     device: Device,
+    capabilities: BitFlags<DeviceCapability>,
     emulating: bool,
     /// The keys or buttons it holds down.
     down: HashSet<u32>,
@@ -195,8 +184,14 @@ impl EiSender {
         match request {
             EisRequest::Bind(bind) => {
                 self.bound = bind.capabilities;
+                // One that has other capabilities now is another device.
                 for role in Role::ALL {
-                    if !self.binds(role) {
+                    let wanted = self.capabilities(role);
+                    if self
+                        .devices
+                        .iter()
+                        .any(|o| o.role == role && o.capabilities != wanted)
+                    {
                         self.withdraw(role, did);
                     }
                 }
@@ -244,8 +239,14 @@ impl EiSender {
         self.devices.iter_mut().find(|o| o.device == *device)
     }
 
-    fn binds(&self, role: Role) -> bool {
-        self.bound.contains(role.capabilities()[0])
+    /// What the device of `role` can do for the client, which binds the first of it if any.
+    fn capabilities(&self, role: Role) -> BitFlags<DeviceCapability> {
+        let capabilities = role.capabilities();
+        if !self.bound.contains(capabilities[0]) {
+            return BitFlags::empty();
+        }
+        let bound = capabilities.iter().copied();
+        bound.filter(|c| self.bound.contains(*c)).collect()
     }
 
     /// Makes the devices the client binds and does not have.
@@ -260,11 +261,10 @@ impl EiSender {
                 Role::Absolute => !self.desk.regions.is_empty(),
                 Role::Keyboard => self.desk.keymap.as_ref().is_some_and(EiKeymap::can_be_sent),
             };
-            if there || !possible || !self.allows(role) || !self.binds(role) {
+            let capabilities = self.capabilities(role);
+            if there || !possible || !self.allows(role) || capabilities.is_empty() {
                 continue;
             }
-            let bound = role.capabilities().iter().copied();
-            let capabilities = bound.filter(|c| self.bound.contains(*c)).collect();
             let device = seat.add_device(
                 Some(role.name()),
                 DeviceType::Virtual,
@@ -275,6 +275,7 @@ impl EiSender {
             self.devices.push(Offered {
                 role,
                 device,
+                capabilities,
                 emulating: false,
                 down: HashSet::new(),
                 scroll: None,
@@ -310,32 +311,17 @@ impl EiSender {
                 }
             }
             Role::Keyboard => {
-                if let Some(keymap) = &self.desk.keymap
-                    && let Some(keyboard) = device.interface::<eis::Keyboard>()
-                {
-                    keyboard.keymap(KeymapType::Xkb, keymap.len(), keymap.as_fd());
+                if let Some(keymap) = &self.desk.keymap {
+                    keymap.describe(device);
                 }
             }
         }
     }
 
     fn tell_modifiers(&self) {
-        let modifiers = self.desk.modifiers;
-        let keyboard = self
-            .devices
-            .iter()
-            .find(|offered| offered.role == Role::Keyboard)
-            .and_then(|offered| offered.device.interface::<eis::Keyboard>());
+        let keyboard = self.devices.iter().find(|o| o.role == Role::Keyboard);
         if let (Some(keyboard), Some(connection)) = (keyboard, self.link.connection()) {
-            connection.with_next_serial(|serial| {
-                keyboard.modifiers(
-                    serial,
-                    modifiers.depressed,
-                    modifiers.locked,
-                    modifiers.latched,
-                    modifiers.group,
-                );
-            });
+            self.desk.modifiers.tell(connection, &keyboard.device);
         }
     }
 
@@ -439,16 +425,4 @@ impl Offered {
 fn origin(regions: &[Region]) -> (i32, i32) {
     let least = |edge: fn(&Region) -> i32| regions.iter().map(edge).min().unwrap_or(0);
     (least(|r| r.area.left()), least(|r| r.area.top()))
-}
-
-fn interface(capability: DeviceCapability) -> &'static str {
-    match capability {
-        DeviceCapability::Pointer => "ei_pointer",
-        DeviceCapability::PointerAbsolute => "ei_pointer_absolute",
-        DeviceCapability::Keyboard => "ei_keyboard",
-        DeviceCapability::Touch => "ei_touchscreen",
-        DeviceCapability::Scroll => "ei_scroll",
-        DeviceCapability::Button => "ei_button",
-        DeviceCapability::Text => "ei_text",
-    }
 }

@@ -45,6 +45,16 @@ impl Control {
         self.keys.contains(&(KeySource::Physical, code))
     }
 
+    /// The user's key `code` went up elsewhere: nothing waits for it here.
+    pub(super) fn forget(&mut self, code: Keycode) {
+        self.keys.remove(&(KeySource::Physical, code));
+    }
+
+    /// Whether the release of a key's press is waited for.
+    pub(super) fn withholds_a_key(&self) -> bool {
+        self.physical_keys().next().is_some()
+    }
+
     pub(super) fn forget_remote_keys(&mut self) {
         self.keys
             .retain(|(source, _)| !matches!(source, KeySource::Remote(_)));

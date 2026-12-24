@@ -92,6 +92,8 @@ mod presentation;
 mod profiles;
 #[cfg(test)]
 pub(crate) use profiles::file::Document as OutputDocument;
+mod ei_connections;
+mod input_capture;
 mod rebuild_host;
 mod recovery;
 mod redraw;
@@ -324,6 +326,10 @@ pub struct State {
     screencast: screencast::Screencast,
     /// The remote desktop sessions (`app::remote_desktop`).
     remote_desktops: remote_desktop::RemoteDesktops,
+    /// The input capture sessions (`app::input_capture`).
+    input_captures: input_capture::InputCaptures,
+    /// What the EI connections of both share (`app::ei_connections`).
+    ei_connections: ei_connections::EiConnections,
     /// The sandboxes' listening sockets (`app::security_context`).
     security_contexts: security_context::SecurityContexts,
     /// The machine's sleep the outputs are got ready for (`app::sleep`).
@@ -446,6 +452,8 @@ impl State {
             portal: portal::PortalLink::default(),
             screencast,
             remote_desktops: remote_desktop::RemoteDesktops::default(),
+            input_captures: input_capture::InputCaptures::default(),
+            ei_connections: ei_connections::EiConnections::default(),
             security_contexts: security_context::SecurityContexts::new(display),
             sleep: sleep::SleepState::default(),
             screenshots: screenshot::Screenshots::default(),
@@ -520,6 +528,7 @@ impl State {
         self.follow_frame_motion(now, &moving);
         self.tell_preferred_changes();
         self.follow_remote_desktops();
+        self.follow_input_captures(now);
     }
 
     /// The census this state counts its resources in.

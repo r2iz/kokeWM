@@ -682,8 +682,8 @@ impl Runtime {
         }
     }
 
-    /// Watches the new EI connections of the remote desktop sessions; one that is over is no
-    /// longer watched (its session's end shuts its socket down).
+    /// Watches the new EI connections of the remote desktop and input capture sessions; one
+    /// that is over is no longer watched (its session's end shuts its socket down).
     fn watch_ei<D: 'static>(&mut self, handle: &LoopHandle<'static, D>, runtime: RuntimeOf<D>) {
         for (id, fd) in self.state.take_ei_watches() {
             let source = Generic::new(fd, Interest::READ, Mode::Level);
@@ -1562,8 +1562,10 @@ impl Runtime {
             sockets.close(handle);
         }
         self.waiting_services = None;
-        // The remote desktops and the casts end first, so that the faces close their sessions.
+        // The remote desktops, the input captures and the casts end first, so that the faces
+        // close their sessions.
         self.state.end_remote_desktops();
+        self.state.end_input_captures();
         self.state.end_casts();
         if let Some(token) = self.pipewire.take() {
             handle.remove(token);
