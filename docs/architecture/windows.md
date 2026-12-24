@@ -78,6 +78,18 @@ C# ホストが `Hello` で対応バージョンの範囲を送り、[`koke-poli
 - [ロック中](../../crates/kokewm-core/src/app/lock.rs) は各出力を不透明な背景で覆う。入力先はロック画面に限定し、IME にキーやテキストを渡さない。点灯中の全出力(ミラー中のモニターを含む)でロック画面か背景が表示されてからロック完了を通知する。
 - [`app::locker`](../../crates/kokewm-core/src/app/locker.rs) は logind の `Lock`、スリープの前、無操作の時間で `[lock]` のプログラムを起動し、ロックの状態を logind に伝える。解除はロック画面のクライアントだけができる([ADR-024](../adr/0024-portal-and-dbus-faces.md) の決定 20)。
 
+### ドラッグに付いたウィンドウ
+
+クライアントが `xdg_toplevel_drag_v1` でドラッグに付けたウィンドウ(切り離したタブなど)は、ドラッグの間ポインターについて動く。
+
+- [`protocols::xdg_toplevel_drag`](../../crates/kokewm-core/src/protocols/xdg_toplevel_drag.rs) が、データソースごとに付いているウィンドウとオフセットを持つ。
+- [`app::toplevel_drag`](../../crates/kokewm-core/src/app/toplevel_drag.rs) の `follow_toplevel_drag` が、[`app::dnd`](../../crates/kokewm-core/src/app/dnd.rs) のドラッグに付いているウィンドウを見て、マップ済みなら運び始める。ドラッグの開始、`attach`、コミット、外れたときに呼ぶ。
+- 移動は [`app::interactive`](../../crates/kokewm-core/src/app/interactive.rs) のものを使う。ポインターは Smithay のドラッグが掴んだままなので、`HeldBy::Drag` として始める。
+- `scene_hit` と `fullscreen_hit` は付いているウィンドウを飛ばす。ドロップ先は背後のサーフェスになる。
+- Smithay は `dropped` と `cancelled` をポインターのロックを持ったまま呼ぶ。そこでは結果だけを記録し、移動は `finish_interactive` が終える。入力の後のほか、ディスパッチの後の `settle_drag` からも呼ぶ。
+
+詳細は [ADR-039](../adr/0039-toplevel-drag.md) を参照。
+
 ## 装飾とエフェクト
 
 [`app::ui`](../../crates/kokewm-core/src/app/ui.rs) はポリシーの宣言を UI ツリーに変換する。ウィンドウごとにレイアウト結果と描画要素、ヒット領域をまとめて公開する。描画とヒットテストで同じリビジョンを使うため、レイアウトの更新中もボタンの位置とクリック判定が一致する。

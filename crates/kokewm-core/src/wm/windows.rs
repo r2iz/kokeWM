@@ -577,6 +577,12 @@ impl<P> Windows<P> {
         self.bump();
     }
 
+    /// The window the user drags ([`Self::set_dragged`]).
+    #[cfg(test)]
+    pub(crate) fn dragged(&self) -> Option<WindowId> {
+        self.dragged
+    }
+
     /// The user drags window `id` (or none): its group does not hide it meanwhile, and the
     /// places of the drag keep its home; the drop (none, or another window) settles the home
     /// of the window dragged until then, from the output it was on when the drag started to

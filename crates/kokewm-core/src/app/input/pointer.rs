@@ -306,7 +306,7 @@ fn dispatch_motion(
     } else {
         state.cursor_moved();
     }
-    state.drag_pointer_moved();
+    state.drag_pointer_moved(time_us);
     state.finish_interactive();
     state.finish_effect_drag();
     show_compositor_cursor(state, hit.as_ref());
@@ -386,12 +386,14 @@ pub(super) fn button(
         state.input.buttons.retain(|&b| b != button);
         if state.input.buttons.is_empty() {
             state.overview_released();
+            state.drag_released();
             pick_release = true;
         }
     }
     // A live cursor counts any press (m8-plan 3.2): its own buttons' first down, last up.
     state.live_cursors_buttons(&held_before);
     let pointer = state.seat.pointer.clone();
+    let dragged = state.dragged_window();
     let event = ButtonEvent {
         serial: SERIAL_COUNTER.next_serial(),
         time: InputTime::from_micros(time_us),
@@ -432,6 +434,12 @@ pub(super) fn button(
     }
     state.finish_interactive();
     state.finish_effect_drag();
+    // The window a drag had is under the pointer again once it is dropped.
+    let hit = if dragged.is_some() && state.dragged_window().is_none() {
+        state.hit(state.pointer_location())
+    } else {
+        hit
+    };
     show_compositor_cursor(state, hit.as_ref());
     // The last button up of a press no surface had (Smithay's click grab ends on none), or
     // of one whose grab kept the pointer where something else is under it now: the pointer
@@ -539,6 +547,7 @@ pub(super) fn left(state: &mut State) {
 /// the surface that has the pointer sees them go up, and a decoration's button they pressed
 /// does nothing (as when it is released off the button), nor does a move's snap.
 fn release_buttons(state: &mut State) {
+    state.cancel_toplevel_drag();
     state.input.control.moving = None;
     state.input.button_sources.clear();
     let pointer = state.seat.pointer.clone();
@@ -736,6 +745,7 @@ impl State {
         if self.mode_owns_pointer() && !self.session_locked() {
             return Some(Hit::Cover);
         }
+        let dragged = self.dragged_window();
         SceneLayer::FRONT_TO_BACK
             .into_iter()
             .filter(|layer| layer.hittable())
@@ -752,8 +762,12 @@ impl State {
                 | SceneLayer::Background => self.layer_hit(layer, at),
                 // The input method's candidate popups: the pointer goes to its client.
                 SceneLayer::ImePopup => self.input_popup_hit(at),
-                // Each window with its popups, in front of it.
+                // Each window with its popups, in front of it; not the one a drag takes along,
+                // whose target is what is behind.
                 SceneLayer::Windows => self.windows.shown().find_map(|(id, _, _)| {
+                    if Some(id) == dragged {
+                        return None;
+                    }
                     let Some((surface, origin)) = self.surface_under(id, at) else {
                         return self
                             .decoration_at(id, at)
@@ -791,7 +805,7 @@ impl State {
                 .current_focus()
                 .is_some_and(|surface| surface.is_alive());
         self.input.pointer_stale = grabbed;
-        if !self.input.pointer_inside || self.interactive.is_active() {
+        if !self.input.pointer_inside || self.interactive.grabs_pointer() {
             return;
         }
         let at = self.pointer_location();
@@ -852,6 +866,7 @@ impl State {
     /// it was last looked at ([`Self::mark_pointer_stale`]; see [`Self::refresh_pointer`]).
     /// Called where Smithay holds neither the pointer nor the keyboard.
     pub(crate) fn settle_pointer(&mut self) {
+        self.settle_drag();
         if self.input.pointer_stale {
             self.refresh_pointer();
         }
@@ -884,7 +899,7 @@ impl State {
     /// grab was just taken away ([`Self::end_pointer_grab`]). A pointer outside the outputs
     /// stays out.
     pub(crate) fn repoint(&mut self) {
-        if self.input.pointer_inside && !self.interactive.is_active() {
+        if self.input.pointer_inside && !self.interactive.grabs_pointer() {
             let window = move_to(self, self.pointer_location(), micros(self.clock.now()));
             self.hover_looked(window);
         }
@@ -892,7 +907,7 @@ impl State {
 
     /// Focuses (or its modal dialog in its stead) and raises `window`, as the wm does the
     /// policy's commands, and tells the policy.
-    pub(super) fn focus_and_raise(&mut self, window: WindowId) {
+    pub(in crate::app) fn focus_and_raise(&mut self, window: WindowId) {
         let focus = self.windows.focus();
         self.apply_effect(Effect::Wm(WmOp::Raise(window)));
         self.apply_effect(Effect::Wm(WmOp::FocusFront(window)));

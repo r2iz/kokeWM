@@ -61,7 +61,7 @@ use smithay::desktop::{
     find_popup_root_surface, get_popup_toplevel_coords,
 };
 use smithay::input::Seat;
-use smithay::input::pointer::Focus;
+use smithay::input::pointer::{Focus, PointerGrab};
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_wm_base;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
@@ -430,7 +430,7 @@ impl State {
                 && shown
                 && matches!(self.keyboard_owner(), Some(FocusTarget::Popup(_)))
                 && self.seat.keyboard.has_grab(serial)
-                && self.seat.pointer.has_grab(serial)
+                && self.popups_have_pointer(serial)
         });
         if holds {
             return;
@@ -442,7 +442,7 @@ impl State {
             let _top = grab.ungrab(PopupUngrabStrategy::All);
         }
         let pointer = self.seat.pointer.clone();
-        if pointer.has_grab(grab.serial()) {
+        if self.popups_have_pointer(grab.serial()) {
             let time = InputTime::from_micros(micros(self.clock.now()));
             pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
         }
@@ -451,6 +451,15 @@ impl State {
             keyboard.unset_grab(self);
         }
         self.redraw_scene();
+    }
+
+    /// Whether the popup grab of `serial` holds the pointer: a drag the client starts from that
+    /// very press has the same serial.
+    fn popups_have_pointer(&self, serial: Serial) -> bool {
+        let popups = |held, grab: &dyn PointerGrab<Self>| {
+            held == serial && grab.is::<PopupPointerGrab<Self>>()
+        };
+        self.seat.pointer.with_grab(popups).unwrap_or(false)
     }
 
     /// After a press: if it ended the popup grab (Smithay's pointer grab dismissed the

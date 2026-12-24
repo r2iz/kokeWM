@@ -16,6 +16,7 @@ use crate::testkit::client::{
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::{BTN_LEFT, BTN_RIGHT, KEY_LEFTCTRL, KEY_LEFTMETA, KEY_R};
 use crate::wm::WindowId;
+use crate::wm::interactive::Interaction;
 use crate::wm::ops::{WindowMode, WmOp};
 
 fn rect(x: f64, y: f64, w: f64, h: f64) -> Rect<f64, GlobalLogical> {
@@ -517,6 +518,32 @@ fn cancel_interactive_ends_the_drag_and_swallows_the_rest_of_the_click() {
     fixture.click(150.0, 120.0);
     fixture.roundtrip(&mut client).expect("a roundtrip");
     assert_eq!(buttons(client.seat_events()), 2);
+}
+
+/// With the button of a move the policy ended down still, another button moves the window: the
+/// grab it takes over from does not end it.
+#[test]
+fn a_move_starts_while_the_click_of_a_cancelled_one_goes_on() {
+    let (mut fixture, _client, _toplevel) = one_window_at(100.0, 100.0);
+    let id = only_window(&fixture);
+    mod_press(&mut fixture, BTN_RIGHT, (110.0, 110.0), &[]);
+    fixture
+        .state_mut()
+        .apply_effect(Effect::CancelInteractive(id));
+    fixture.button(BTN_LEFT, true);
+    assert!(
+        fixture
+            .state_mut()
+            .begin_interactive(id, Interaction::Move, BTN_LEFT)
+    );
+    fixture.pointer_at(120.0, 115.0);
+    fixture.pointer_at(140.0, 130.0);
+
+    assert_eq!(window_rect(&fixture), rect(130.0, 120.0, 64.0, 48.0));
+    assert!(fixture.state().interactive.is_active());
+    fixture.button(BTN_LEFT, false);
+    fixture.button(BTN_RIGHT, false);
+    assert!(!fixture.state().interactive.is_active());
 }
 
 /// A window maximized while the user drags it (Mod+Up during a Mod+drag, or its client's

@@ -31,6 +31,7 @@ fn globals_satisfy_foot_and_gtk4_requirements() -> TestResult {
         ("xdg_wm_dialog_v1", 1),
         ("xdg_toplevel_tag_manager_v1", 1),
         ("xdg_system_bell_v1", 1),
+        ("xdg_toplevel_drag_manager_v1", 1),
     ] {
         let version = client
             .global_version(interface)

@@ -2447,7 +2447,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                         error = %error.with_causes(),
                         "presenting a frame failed for now; retrying"
                     ),
-                    Cause::Other => {
+                    Cause::BusyWithLease { .. } | Cause::Other => {
                         tracing::warn!(connector, error = %error.with_causes(), "{RENDER_FAILED}");
                         tracing::warn!(%error, "presenting a frame failed; retrying");
                     }

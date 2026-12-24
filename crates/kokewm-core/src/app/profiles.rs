@@ -268,7 +268,9 @@ impl Profiles {
     /// a wired VR headset the desktop's (ADR-044).
     pub(crate) fn claims(&self, identity: &HeadIdentity) -> bool {
         self.matching(identity).is_some_and(|index| {
-            let Profile { matcher, settings } = &self.outputs[index];
+            let Profile {
+                matcher, settings, ..
+            } = &self.outputs[index];
             let monitor = [&matcher.make, &matcher.model, &matcher.serial];
             settings.enabled == Some(true) && monitor.iter().any(|field| field.is_some())
         })

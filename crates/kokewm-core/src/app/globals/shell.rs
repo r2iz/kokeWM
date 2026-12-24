@@ -9,7 +9,8 @@
 //! window (`app::xdg_foreign`). What a client says beside about its toplevels: that a dialog
 //! is modal (xdg-dialog, `app::xdg_shell`) and what the toplevel is, for policies
 //! (xdg-toplevel-tag, `app::toplevel_tag`); and the bell it rings for them (xdg-system-bell,
-//! kokeWM's own `protocols::system_bell`; `app::bell`). The panels, wallpapers and launchers of
+//! kokeWM's own `protocols::system_bell`; `app::bell`). With xdg-toplevel-drag, a client's
+//! drag carries a window (`app::toplevel_drag`). The panels, wallpapers and launchers of
 //! wlr-layer-shell are `app::layers`.
 
 #[cfg(all(test, feature = "testkit"))]
@@ -29,6 +30,7 @@ use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager;
 use crate::app::State;
 use crate::protocols::system_bell;
 use crate::protocols::xdg_foreign::{self, XdgForeign};
+use crate::protocols::xdg_toplevel_drag;
 
 pub(crate) struct ShellGlobals {
     pub(crate) compositor: CompositorState,
@@ -49,6 +51,7 @@ impl ShellGlobals {
     pub(super) fn new(display: &DisplayHandle) -> Self {
         xdg_foreign::create_globals::<State>(display);
         system_bell::create_global::<State>(display);
+        xdg_toplevel_drag::create_global::<State>(display);
         let mut toplevel_icon = XdgToplevelIconManager::new::<State>(display);
         toplevel_icon.replace_icon_sizes([16, 24, 32, 48, 64]);
         Self {
