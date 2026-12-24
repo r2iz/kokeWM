@@ -178,6 +178,31 @@ fn an_output_that_goes_dark_or_away_counts_as_covered() {
     }
 }
 
+/// ADR-041 decision 4: a lit mirror still shows the desktop at the request, so the client is
+/// told it locked only once the mirror shows none of it either, or goes dark.
+#[test]
+fn a_lit_mirror_holds_the_lock_back_until_it_hides_the_desktop_or_goes_dark() {
+    for dark in [false, true] {
+        let (mut fixture, _client, _toplevel, mut locker) = locked_desktop();
+        let mirror = fixture.state_mut().reserve_output_id();
+        fixture.state_mut().set_mirror_lit(mirror, true);
+        lock_with(&mut fixture, &mut locker, &[LEFT, RIGHT]);
+
+        let outputs = outputs(&fixture);
+        show_frames(&mut fixture, &outputs);
+        fixture.roundtrip(&mut locker).expect("a roundtrip");
+        assert!(!locker.is_locked(), "the mirror shows the desktop");
+
+        if dark {
+            fixture.state_mut().set_mirror_lit(mirror, false);
+        } else {
+            fixture.state_mut().lock_frame_shown(mirror);
+        }
+        fixture.roundtrip(&mut locker).expect("a roundtrip");
+        assert!(locker.is_locked(), "dark: {dark}");
+    }
+}
+
 /// A request to lock while no output is lit (on another VT, say) holds at once, and the
 /// outputs show the lock first when they light up.
 #[test]

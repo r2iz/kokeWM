@@ -104,6 +104,7 @@ mod input;
 mod kms_order;
 mod leases;
 mod logind_sleep;
+mod mirror;
 mod output_change;
 mod output_management;
 mod power;

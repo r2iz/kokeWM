@@ -592,16 +592,17 @@ impl<K: ConfigurationKms, H: ChainHolder<K>> TtyConfiguration<'_, K, H> {
     }
 
     /// KMS refused `head` at `stage` with `error` while `prepared` was applied, or it could
-    /// not be lit for want of fds: the heads are driven again as in `before` (the
-    /// configurator's rollback).
+    /// not be lit for want of fds: the heads are driven again as in `before`, those of
+    /// `asked` turned off first (the configurator's rollback).
     fn roll_back(
         &mut self,
         before: &BTreeMap<HeadId, Drive>,
+        asked: &[HeadId],
         head: HeadId,
         stage: ApplyStage,
         error: &ScanoutError,
     ) -> ApplyError {
-        match self.configurator.roll_back(before, head, error) {
+        match self.configurator.roll_back(before, asked, head, error) {
             ConfigureError::RollbackFailed {
                 reason, cause, off, ..
             } => ApplyError::RollbackFailed {
@@ -654,6 +655,7 @@ impl<K: ConfigurationKms, H: ChainHolder<K>> OutputConfiguration for TtyConfigur
         for head in off {
             self.configurator.turn_off(head);
         }
+        let asked: Vec<HeadId> = on.iter().map(|on| on.head).collect();
         let mut on = on.into_iter();
         while let Some(PreparedHead {
             head,
@@ -674,7 +676,7 @@ impl<K: ConfigurationKms, H: ChainHolder<K>> OutputConfiguration for TtyConfigur
                 Ok(()) => self.configurator.driven_as(head, drive),
                 Err((stage, e)) => {
                     drop(on);
-                    return Err(self.roll_back(&before, head, stage, &e));
+                    return Err(self.roll_back(&before, &asked, head, stage, &e));
                 }
             }
         }

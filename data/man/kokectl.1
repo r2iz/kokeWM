@@ -57,6 +57,9 @@ run output NAME's VRR never, while its content asks for it, or always
 \fBoutput\fR \fINAME\fR \fBpacing\fR [\fISETTING\fR ...] [\fB\-\-save\fR]
 configure opt\-in VRR pacing on output NAME; SETTING: limiter=on|off, max\-fps=HZ, headroom=HZ, lfc=on|off or flicker=off|clamp|hold\-fixed
 .TP
+\fBoutput\fR \fINAME\fR \fBmirror\fR \fISOURCE|off\fR [\fB\-\-save\fR]
+show on output NAME the image of output SOURCE instead of windows of its own, scaled to fit, or (off) its own windows again
+.TP
 \fBoutput\fR \fBstatus\fR
 each output's VRR: its mode, range, and whether it runs and why
 .TP

@@ -2,9 +2,11 @@
 //! When failed presents end a TTY session (judgment-log 135, F7): after more than
 //! [`MAX_OTHER_FAILURES`] in a row, as since M1 (J-214); but a present that failed because
 //! kokeWM is out of fds (EMFILE or ENFILE: `PresentError::out_of_fds`) does not count to
-//! them, nor does one KMS was too busy for while it had leased a part of itself out (ADR-044):
-//! that ends the session once it went on as long as a flip may take. Failures for want of fds
-//! end the session only once they went on for more than
+//! them, nor does one that found the GPU busy with the frames before it: the GPU makes room as
+//! it goes on, and one that hangs ends the session by the flip it does not finish, or by the
+//! device it loses. One KMS was too busy for while it had leased a part of itself out (ADR-044)
+//! does not count either: that ends the session once it went on as long as a flip may take.
+//! Failures for want of fds end the session only once they went on for more than
 //! [`OUT_OF_FDS_FOR`] with no present between: the time for the fds clients hold to be let
 //! go (a leaking client's end, the fd pressure's shed, a client ended for fds it sent at the
 //! limit). The other failures within such a run still count. The run is the frame clock's:
@@ -40,6 +42,8 @@ pub(crate) struct FailureRun {
 pub(crate) enum Cause {
     /// kokeWM, or the system, is out of fds.
     OutOfFds,
+    /// The GPU had no room for another submission (`vk_smithay::frame::is_gpu_busy`).
+    GpuBusy,
     /// KMS was busy (`PresentError::kms_busy`) while a part of the device is leased: a modeset
     /// of the lessee's may take in the desktop's CRTCs, which take flips again once it is
     /// done. `lost`: how long that may go on, which is as long as a flip may be pending.
@@ -77,6 +81,7 @@ impl FailureRun {
         };
         match cause {
             Cause::OutOfFds => {}
+            Cause::GpuBusy => return retry,
             Cause::BusyWithLease { lost } => {
                 let since = *self.busy_since.get_or_insert(now);
                 return if now.saturating_duration_since(since) >= lost {
@@ -230,6 +235,20 @@ mod tests {
         assert_eq!(run.failed(busy, 1, at(100)), RETRY, "a new run");
         assert_eq!(run.failed(busy, 2, at(111)), RETRY);
         assert_eq!(run.failed(busy, 3, at(112)), Verdict::StopFailing);
+    }
+
+    /// ADR-041: a present that finds every submit slot in flight is tried again for as long as
+    /// that lasts, and does not count to the other failures of its run.
+    #[test]
+    fn a_busy_gpu_does_not_end_the_session() {
+        let mut failures: Vec<(Cause, u64)> = (0..8).map(|second| (Cause::Other, second)).collect();
+        failures.extend((8..100).map(|second| (Cause::GpuBusy, second)));
+        failures.push((Cause::Other, 100));
+
+        let verdicts = run(&failures);
+
+        assert!(verdicts[..100].iter().all(|&v| v == RETRY), "{verdicts:?}");
+        assert_eq!(verdicts[100], Verdict::StopFailing, "the ninth other");
     }
 
     /// judgment-log 135.7: at the edge of the limit presents fail and succeed in turn, and

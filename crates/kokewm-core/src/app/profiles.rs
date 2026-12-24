@@ -6,14 +6,16 @@
 //! Pure but for the file.
 
 pub(crate) mod file;
+mod mirror;
 #[cfg(test)]
 mod tests;
 mod wishes;
 
+pub(crate) use mirror::{MirrorFallback, MirrorProblem, MirrorWish, Mirroring};
 pub(crate) use wishes::{OutputPacingSettings, OutputWishes};
 
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use koke_color::Nits;
 use koke_geom::{
@@ -90,12 +92,44 @@ impl HeadMatch {
             && field(&self.connector, &identity.connector)
     }
 
+    /// Whether it can match one monitor only: by its serial, or the connector it is on.
+    fn names_one(&self) -> bool {
+        self.serial.is_some() || self.connector.is_some()
+    }
+
     /// How many fields it names: of two profiles for a head, the one that names more wins.
     fn specificity(&self) -> usize {
         [&self.make, &self.model, &self.serial, &self.connector]
             .into_iter()
             .filter(|field| field.is_some())
             .count()
+    }
+
+    /// Whether `other` names every field it names, with the same value: it matches every head
+    /// that `other` matches.
+    fn is_named_by(&self, other: &Self) -> bool {
+        self.pairs(other)
+            .all(|(own, others)| own.is_none() || own == others)
+    }
+
+    /// Whether some head could match both it and `other`: they name no field differently.
+    fn is_compatible(&self, other: &Self) -> bool {
+        self.pairs(other)
+            .all(|(own, others)| own.is_none() || others.is_none() || own == others)
+    }
+
+    fn pairs<'a>(
+        &'a self,
+        other: &'a Self,
+    ) -> impl Iterator<Item = (Option<&'a str>, Option<&'a str>)> {
+        [
+            (&self.make, &other.make),
+            (&self.model, &other.model),
+            (&self.serial, &other.serial),
+            (&self.connector, &other.connector),
+        ]
+        .into_iter()
+        .map(|(own, others)| (own.as_deref(), others.as_deref()))
     }
 
     /// Whether it names no field (and so would be for every head).
@@ -208,6 +242,7 @@ impl OutputSettings {
 pub(crate) struct Profile {
     pub(crate) matcher: HeadMatch,
     pub(crate) settings: OutputSettings,
+    pub(crate) mirror: Mirroring,
 }
 
 /// The profiles of `outputs.toml`, in the file's order.
@@ -272,10 +307,34 @@ impl Profiles {
                 let profile = Profile {
                     matcher: HeadMatch::alone(identity, connected, over.map(|p| &p.matcher)),
                     settings: over.map_or(settings, |p| settings.over(p.settings)),
+                    mirror: over
+                        .map_or_else(Mirroring::default, |p| p.mirror.of_one(identity, connected)),
                 };
                 self.outputs.push(profile);
             }
         }
+    }
+
+    /// Sets what the monitor of `identity` mirrors in its profile, which must be its own
+    /// ([`Self::merge`] sees to it).
+    fn merge_mirror(&mut self, identity: &HeadIdentity, wish: &MirrorWish) {
+        if let Some(index) = self.matching(identity) {
+            // Only one profile applies to a monitor: one that mirrors none says nothing.
+            self.outputs[index].mirror.wish = (*wish != MirrorWish::Off).then(|| wish.clone());
+        }
+    }
+
+    /// What the profile of the monitor of `identity` says of mirroring ([`Self::matching`]).
+    fn mirror(&self, identity: &HeadIdentity) -> Mirroring {
+        self.matching(identity)
+            .map(|index| self.outputs[index].mirror.clone())
+            .unwrap_or_default()
+    }
+
+    /// Whether the profile of the monitor of `identity` ([`Self::matching`]) can be for no other.
+    fn is_for_one(&self, identity: &HeadIdentity) -> bool {
+        self.matching(identity)
+            .is_some_and(|index| self.outputs[index].matcher.names_one())
     }
 
     /// The settings for the monitor of `identity` ([`Self::matching`]).
@@ -289,6 +348,9 @@ impl Profiles {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Overrides {
     by_monitor: BTreeMap<HeadIdentity, OutputSettings>,
+    mirrors: BTreeMap<HeadIdentity, MirrorWish>,
+    /// The heads that could not be lit, which nothing mirrors.
+    unlit: BTreeSet<HeadId>,
 }
 
 impl Overrides {
@@ -310,7 +372,18 @@ impl Overrides {
         for (identity, &settings) in &self.by_monitor {
             layered.change(identity, settings);
         }
+        layered.mirrors.extend(self.mirrors.clone());
         layered
+    }
+
+    /// Changes what the monitor of `identity` mirrors.
+    fn set_mirror(&mut self, identity: HeadIdentity, wish: MirrorWish) {
+        self.mirrors.insert(identity, wish);
+    }
+
+    /// What the monitor of `identity` was changed to mirror, if it was.
+    fn mirror(&self, identity: &HeadIdentity) -> Option<&MirrorWish> {
+        self.mirrors.get(identity)
     }
 
     pub(super) fn get(&self, identity: &HeadIdentity) -> Option<OutputSettings> {
@@ -319,12 +392,18 @@ impl Overrides {
 
     /// The monitors changed.
     fn monitors(&self) -> impl Iterator<Item = &HeadIdentity> {
-        self.by_monitor.keys()
+        let mirrors = self.mirrors.keys();
+        self.by_monitor
+            .keys()
+            .chain(mirrors.filter(|identity| !self.by_monitor.contains_key(identity)))
     }
 
     /// The changes of the monitor known as `from` become those of `to` (the same monitor on
     /// another connector).
     fn moved(&mut self, from: &HeadIdentity, to: HeadIdentity) {
+        if let Some(wish) = self.mirrors.remove(from) {
+            self.mirrors.insert(to.clone(), wish);
+        }
         if let Some(settings) = self.by_monitor.remove(from) {
             self.by_monitor.insert(to, settings);
         }
@@ -363,8 +442,10 @@ fn left_behind<'a>(
 /// on). A head in HDR is driven in its `hdr_mode` if one is set, else in its `mode` (which
 /// the rules may lower: `output_config::hdr_modes`). A head without modes is left out. Outputs without a position go to the right of the
 /// others, and the enabled outputs are then packed without gaps or overlaps
-/// ([`koke_geom::repack`]; the first head with a position keeps it).
+/// ([`koke_geom::repack`]; the first head with a position keeps it). A head that mirrors
+/// another one has no place among them, and keeps the position asked for it.
 pub(crate) fn resolve(heads: &[Head], saved: &Profiles, runtime: &Overrides) -> DesiredOutputs {
+    let shows = mirror::shows(&mirror_candidates(heads, saved, runtime));
     let mut chosen = Vec::new();
     for head in heads {
         let Some(&preferred) = head.modes.first() else {
@@ -408,13 +489,14 @@ pub(crate) fn resolve(heads: &[Head], saved: &Profiles, runtime: &Overrides) -> 
             transform: settings.transform.unwrap_or(Transform::Normal),
             color,
             power: Power::On,
+            shows: shows.get(&head.id).copied().unwrap_or_default(),
         };
         chosen.push((head.id, output, settings.position.is_some()));
     }
 
     let mut slots: Vec<Slot> = chosen
         .iter()
-        .filter(|(_, output, _)| output.enabled)
+        .filter(|(_, output, _)| output.is_laid_out())
         .map(|(head, output, positioned)| Slot {
             head: *head,
             position: positioned.then_some(output.position),
@@ -433,6 +515,35 @@ pub(crate) fn resolve(heads: &[Head], saved: &Profiles, runtime: &Overrides) -> 
         desired.set(head, output);
     }
     desired
+}
+
+/// The heads of `heads` that can be driven, with whether each is wanted on and what it
+/// mirrors.
+fn mirror_candidates<'a>(
+    heads: &'a [Head],
+    saved: &Profiles,
+    runtime: &Overrides,
+) -> Vec<mirror::Candidate<'a>> {
+    heads
+        .iter()
+        .filter(|head| !head.modes.is_empty())
+        .map(|head| {
+            let identity = &head.identity;
+            let settings = runtime
+                .get(identity)
+                .unwrap_or_default()
+                .over(saved.for_head(identity).unwrap_or_default());
+            let profile = saved.mirror(identity);
+            mirror::Candidate {
+                head: head.id,
+                identity,
+                enabled: settings.enabled.unwrap_or(true) && !runtime.unlit.contains(&head.id),
+                mirror: runtime.mirror(identity).cloned().or(profile.wish),
+                alone: runtime.mirror(identity).is_some() || saved.is_for_one(identity),
+                fallback: profile.fallback.unwrap_or_default(),
+            }
+        })
+        .collect()
 }
 
 /// The output's size in the layout.

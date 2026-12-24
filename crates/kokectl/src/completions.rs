@@ -139,6 +139,11 @@ fn values(value: Value, current: &str, names: &Asked<'_>) -> Vec<String> {
             all.push("*".into());
             all
         }
+        Value::MirrorSource => {
+            let mut sources = names.outputs().to_vec();
+            sources.push("off".into());
+            sources
+        }
         Value::Number(_) => Vec::new(),
         Value::TestChange => match current.rfind([',', '=']) {
             Some(at) if current.contains('=') => listed(&current[..=at], SETTINGS),

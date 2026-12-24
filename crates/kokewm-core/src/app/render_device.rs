@@ -26,8 +26,11 @@ use crate::vk_smithay::{
     settled_by_session,
 };
 
-/// How many frames the renderer keeps in flight.
-const MAX_IN_FLIGHT: u32 = 4;
+/// How many submissions the renderer keeps in flight at most; past it one is refused
+/// (`GpuError::Busy`). An output of the desktop has one, a mirror two (the image it composes and
+/// its frame: ADR-041), and a captured window its own: this is room for three outputs with two
+/// mirrors and a captured window. The slots are made as they are needed.
+const MAX_IN_FLIGHT: u32 = 8;
 
 /// The time each GPU wait of the start-up check of the client formats has (ADR-029 decision
 /// 30, J-2859): the check takes about 0.1 s on an idle A770 and stays well under this with

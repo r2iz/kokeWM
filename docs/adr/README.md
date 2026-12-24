@@ -45,6 +45,7 @@
 | [ADR-034](0034-agent-seats-names-and-switch.md) | エージェントの seat、名前、有効化の設定 | 提案。実際のアプリでの確認待ち |
 | [ADR-035](0035-small-window-protocols-and-tier-7.md) | 単色バッファ、ダイアログ、ウィンドウのタグ、ベルと Tier 7 | 提案。対応アプリでの確認待ち |
 | [ADR-037](0037-global-shortcuts-portal.md) | アプリのグローバルショートカット | 提案。実際のアプリでの確認待ち |
+| [ADR-041](0041-output-mirroring.md) | 出力のミラーリング | 提案 |
 | [ADR-043](0043-drawing-tablets.md) | ペンタブレットの入力 | 提案。実機とアプリでの確認待ち |
 | [ADR-044](0044-drm-lease-for-vr-headsets.md) | VR ヘッドセットと DRM リース | 提案。実機での確認待ち |
 

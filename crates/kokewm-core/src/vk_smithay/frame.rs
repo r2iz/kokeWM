@@ -31,6 +31,7 @@ use crate::elements::effect::{
     RoundedArea, SdfShape, ShapePlace, UserSecond, UserShade, UserSurface,
 };
 use crate::elements::scanout::ScanoutOps;
+use crate::output::PresentError;
 
 /// A frame being recorded on one output.
 ///
@@ -336,16 +337,34 @@ pub(crate) fn is_blur_allocation(e: &VkSmithayError) -> bool {
     )
 }
 
-/// Whether `e`, the failure a presenter boxed (the adapter's own, or the damage tracker's
-/// wrapping it), is its blur images' memory running out ([`is_blur_allocation`]).
+/// Whether `e`, the failure a presenter boxed, is its blur images' memory running out
+/// ([`is_blur_allocation`]).
 pub(crate) fn is_blur_allocation_failure(e: &(dyn std::error::Error + 'static)) -> bool {
+    adapter_error(e).is_some_and(is_blur_allocation)
+}
+
+/// Whether a frame failed with `e` because the GPU device has every submit slot in flight:
+/// nothing was submitted, and there is room again once the GPU is done with one.
+pub(crate) fn is_gpu_busy(e: &PresentError) -> bool {
+    use koke_render::RenderError;
+    let PresentError::Render(e) = e else {
+        return false;
+    };
+    matches!(
+        adapter_error(&**e),
+        Some(VkSmithayError::Render(RenderError::Gpu(
+            koke_gpu::GpuError::Busy
+        )))
+    )
+}
+
+/// The adapter's error in `e`, a failure a presenter boxed: its own, or the one the damage
+/// tracker's wraps.
+fn adapter_error<'e>(e: &'e (dyn std::error::Error + 'static)) -> Option<&'e VkSmithayError> {
     use smithay::backend::renderer::damage::Error as DamageError;
-    match (
-        e.downcast_ref::<VkSmithayError>(),
-        e.downcast_ref::<DamageError<VkSmithayError>>(),
-    ) {
-        (Some(e), _) | (_, Some(DamageError::Rendering(e))) => is_blur_allocation(e),
-        _ => false,
+    match e.downcast_ref::<DamageError<VkSmithayError>>() {
+        Some(DamageError::Rendering(e)) => Some(e),
+        _ => e.downcast_ref::<VkSmithayError>(),
     }
 }
 

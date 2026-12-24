@@ -17,20 +17,23 @@ use std::thread;
 use std::time::Duration;
 
 use calloop::EventLoop;
+use koke_ipc::event::EventKind;
 use koke_ipc::reply::{self, Census, Outputs, Version};
 use koke_ipc::{LineCodec, PROTOCOL_VERSION, Request, Response, Value};
 use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
 use rustix::process::{Uid, getuid};
 use tempfile::TempDir;
 
+use super::observe::observe;
 use super::{IpcServer, IpcSetupError, IpcTarget};
 use crate::app::State;
 use crate::app::deferred::AppData;
 use crate::app::output_change::{OutputChange, OutputChangeError, PowerChange};
 use crate::app::services::RestartError;
-use crate::app::shell::heads::Snapshot;
 use crate::app::shell::heads::served::{ShowsHeads, outputs_snapshot};
+use crate::app::shell::heads::{HeadView, Snapshot};
 use crate::app::supervisor::{ServiceId, SupervisorError};
+use crate::output::configure::HeadId;
 use crate::testkit::fixture::Fixture;
 
 /// The display the tests' sockets are named after.
@@ -42,6 +45,8 @@ const ROUNDS: usize = 50;
 struct Served {
     fixture: Fixture,
     answered: usize,
+    /// The heads told beside the outputs' (ADR-041).
+    mirrors: Vec<HeadView>,
 }
 
 /// The answers of a compositor whose backend changes no output and that runs no service.
@@ -53,7 +58,8 @@ impl AppData for Served {
 
 impl ShowsHeads for Served {
     fn heads_snapshot(&mut self) -> Snapshot {
-        outputs_snapshot(&self.fixture.state().outputs)
+        let outputs = outputs_snapshot(&self.fixture.state().outputs);
+        Snapshot::new([outputs.heads(), &self.mirrors].concat())
     }
 }
 
@@ -121,6 +127,7 @@ fn served(fixture: Fixture) -> Served {
     Served {
         fixture,
         answered: 0,
+        mirrors: Vec::new(),
     }
 }
 
@@ -167,6 +174,32 @@ fn ok(response: Option<Response>) -> Value {
         Some(Response::Ok(value)) => value,
         other => panic!("{other:?}"),
     }
+}
+
+/// ADR-041: a mirror's head is told at its source's place, where it shows no windows.
+#[test]
+fn a_mirror_is_observed_as_an_output_without_windows() {
+    let mut served = served(Fixture::two_outputs().unwrap());
+    let mut mirror = served.heads_snapshot().heads()[1].clone();
+    mirror.id = HeadId(99);
+    mirror.identity.connector = "mirror-1".into();
+    served.mirrors.push(mirror);
+
+    let observed = observe(&mut served, &[EventKind::Outputs].into());
+
+    let outputs = observed.snapshot.outputs.expect("the outputs");
+    let enabled = outputs.iter().map(|o| (o.name.as_str(), o.enabled));
+    assert_eq!(
+        enabled.collect::<Vec<_>>(),
+        [
+            ("fixture-1", true),
+            ("fixture-2", true),
+            ("mirror-1", false)
+        ]
+    );
+    let mirror = &outputs[2];
+    assert_eq!((mirror.mode, mirror.powered), (None, false));
+    assert_eq!((mirror.x, mirror.width), (0, 0));
 }
 
 #[test]

@@ -51,8 +51,8 @@ use crate::elements::color::ColorRenderer;
 use crate::elements::cursor::CursorOps;
 use crate::elements::effect::{
     BackdropEffect, EffectOps, EffectRenderer, FillPaint, GlassBlur, GradientFill, MeshEffect,
-    PlaneEffect, PlaneTexture, RoundedArea, SdfShape, ShapePlace, SnapshotKey, ThumbnailKey,
-    UserSecond, UserShade, UserSurface,
+    PlaneEffect, PlaneTexture, RoundedArea, SdfShape, ShapePlace, SharedSceneKey, SnapshotKey,
+    ThumbnailKey, UserSecond, UserShade, UserSurface,
 };
 use crate::elements::scanout::ScanoutOps;
 use crate::output::{OutputViewSource, PresentRenderer};
@@ -484,6 +484,8 @@ pub struct RecordingRenderer {
     snapshots: Vec<(SnapshotKey, RecordingTexture)>,
     /// The thumbnails it resolves ([`RecordingRenderer::add_thumbnail`]).
     thumbnails: Vec<(ThumbnailKey, RecordingTexture)>,
+    /// The scenes it shares ([`RecordingRenderer::add_shared_scene`]).
+    shared_scenes: Vec<(SharedSceneKey, RecordingTexture)>,
     /// The captures its views were given to carry and did not answer yet, once it keeps them
     /// ([`RecordingRenderer::keep_captures`]); `None`: it drops them.
     riding: Option<Vec<crate::output::capture::CaptureEncode>>,
@@ -509,6 +511,7 @@ impl RecordingRenderer {
             unsignaled: Vec::new(),
             snapshots: Vec::new(),
             thumbnails: Vec::new(),
+            shared_scenes: Vec::new(),
             riding: None,
         }
     }
@@ -610,6 +613,18 @@ impl RecordingRenderer {
     ) -> RecordingTexture {
         let texture = self.issue_texture(size, Some(Fourcc::Argb8888), false);
         self.thumbnails.push((key, texture.clone()));
+        texture
+    }
+
+    /// Shares a scene of `size` under `key` from now on, whose new texture it returns.
+    #[cfg(test)]
+    pub(crate) fn add_shared_scene(
+        &mut self,
+        key: SharedSceneKey,
+        size: Size<i32, Buffer>,
+    ) -> RecordingTexture {
+        let texture = self.issue_texture(size, Some(Fourcc::Abgr16161616f), false);
+        self.shared_scenes.push((key, texture.clone()));
         texture
     }
 
@@ -1528,6 +1543,13 @@ impl EffectRenderer for RecordingRenderer {
             .find(|(k, _)| *k == key)
             .map(|(_, texture)| texture.clone())
     }
+
+    fn shared_scene_texture(&self, key: SharedSceneKey) -> Option<RecordingTexture> {
+        self.shared_scenes
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, texture)| texture.clone())
+    }
 }
 
 /// A per-output view of a [`RecordingRenderer`], shaped like the output-scoped renderer
@@ -1758,6 +1780,10 @@ impl EffectRenderer for RecordingOutputRenderer<'_> {
 
     fn thumbnail_texture(&self, key: ThumbnailKey) -> Option<RecordingTexture> {
         self.renderer.thumbnail_texture(key)
+    }
+
+    fn shared_scene_texture(&self, key: SharedSceneKey) -> Option<RecordingTexture> {
+        self.renderer.shared_scene_texture(key)
     }
 }
 

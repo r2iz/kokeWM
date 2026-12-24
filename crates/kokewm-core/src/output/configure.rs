@@ -90,6 +90,18 @@ pub(crate) enum Power {
     Off,
 }
 
+/// What an enabled head shows (ADR-041).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Shows {
+    /// Its own part of the desktop: it has a place in the layout.
+    #[default]
+    Desktop,
+    /// The image of another head, which shows the desktop. It has no place in the layout.
+    Mirror(HeadId),
+    /// Black: the head it mirrors is not there. It has no place in the layout.
+    Black,
+}
+
 /// What the app wants of one head.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct DesiredOutput {
@@ -101,9 +113,15 @@ pub(crate) struct DesiredOutput {
     pub(crate) transform: Transform,
     pub(crate) color: DesiredColor,
     pub(crate) power: Power,
+    pub(crate) shows: Shows,
 }
 
 impl DesiredOutput {
+    /// Whether the head has a place in the layout: it is driven, and shows the desktop.
+    pub(crate) fn is_laid_out(&self) -> bool {
+        self.enabled && self.shows == Shows::Desktop
+    }
+
     /// The frame its output is shown in: its mode at its position, scale and transform.
     pub(crate) fn frame(&self) -> Result<OutputFrame, GeomError> {
         OutputFrame::new(self.position, self.mode.size, self.scale, self.transform)
@@ -130,6 +148,19 @@ impl DesiredOutputs {
     /// What is wanted of `head`, if it is listed.
     pub(crate) fn get(&self, head: HeadId) -> Option<&DesiredOutput> {
         self.heads.get(&head)
+    }
+
+    /// The heads enabled here that `shown` does not show.
+    pub(crate) fn unlit_in(&self, shown: &Self) -> impl Iterator<Item = HeadId> {
+        self.heads
+            .iter()
+            .filter(|(head, output)| output.enabled && shown.enabled(**head).is_none())
+            .map(|(head, _)| *head)
+    }
+
+    /// Whether a head has a place in the layout.
+    pub(crate) fn has_a_desktop(&self) -> bool {
+        self.heads.values().any(DesiredOutput::is_laid_out)
     }
 
     /// What is wanted of `head`, if it is listed and enabled.
@@ -177,8 +208,11 @@ pub(crate) struct Plan {
     pub(crate) kms: Vec<KmsStep>,
     /// For every head of an enable and every other head whose color changes.
     pub(crate) color: Vec<ColorStep>,
-    /// The outputs' layout changed (a position, scale or transform, or the set of
-    /// enabled heads): the windows and the outputs' frames follow.
+    /// The dark mirrors whose color changes: a dark head takes none, and only its source decides
+    /// when a mirror is lit (ADR-041). The plan that lights one has its color step.
+    pub(crate) color_once_lit: Vec<HeadId>,
+    /// The outputs' layout changed (a position, scale or transform, what a head shows, or
+    /// the set of enabled heads): the windows and the outputs' frames follow.
     pub(crate) relayout: bool,
     /// For every head whose power changes; a modeset leaves a head on, so also for every
     /// head of an enable that is wanted off.
@@ -262,8 +296,10 @@ pub(crate) fn plan(
             return Err(refused);
         }
         // A modeset makes the head anew and on (3.22): its color and power are set again
-        // after it.
-        let modeset = was.is_none_or(|was| was.mode != want.mode);
+        // after it. A head that gets a place in the layout, or loses it, is made anew too
+        // (ADR-041): it is another output, or none.
+        let modeset =
+            was.is_none_or(|was| was.mode != want.mode || was.is_laid_out() != want.is_laid_out());
         if modeset {
             enables.push(KmsStep::Enable {
                 head,
@@ -271,16 +307,21 @@ pub(crate) fn plan(
             });
         }
         if modeset || was.is_some_and(|was| was.color != want.color) {
-            plan.color.push(ColorStep {
-                head,
-                color: want.color,
-            });
+            if want.is_laid_out() || want.power == Power::On {
+                plan.color.push(ColorStep {
+                    head,
+                    color: want.color,
+                });
+            } else {
+                plan.color_once_lit.push(head);
+            }
         }
         plan.relayout |= was.is_none_or(|was| {
             was.mode.size != want.mode.size
                 || was.position != want.position
                 || was.scale != want.scale
                 || was.transform != want.transform
+                || was.shows != want.shows
         });
         let power_before = was.filter(|_| !modeset).map_or(Power::On, |was| was.power);
         if power_before != want.power {
@@ -427,8 +468,8 @@ mod tests {
 
     use super::{
         ColorOverrides, ColorStep, DesiredColor, DesiredOutput, DesiredOutputs, HeadId,
-        HeadIdentity, KmsStep, Mode, Plan, PlanError, Power, PowerStep, Rules, hdr_within_rules,
-        plan,
+        HeadIdentity, KmsStep, Mode, Plan, PlanError, Power, PowerStep, Rules, Shows,
+        hdr_within_rules, plan,
     };
 
     fn monitor(make: &str, model: &str, serial: &str, connector: &str) -> HeadIdentity {
@@ -519,6 +560,7 @@ mod tests {
             transform: Transform::Normal,
             color: DesiredColor::Sdr,
             power: Power::On,
+            shows: crate::output::configure::Shows::Desktop,
         }
     }
 
@@ -695,6 +737,104 @@ mod tests {
         assert!(plan_turn.relayout, "a transform turns the output's frame");
     }
 
+    /// ADR-041: a head that starts or ends mirroring is made anew in its mode, with its color
+    /// and power set again; one that mirrors another head than before is not, and only the
+    /// layout follows.
+    #[test]
+    fn a_head_that_gets_or_loses_its_place_in_the_layout_is_made_anew() {
+        let desktop = output(1920);
+        let shows = |shows| DesiredOutput { shows, ..desktop };
+        let (mirror, black) = (Shows::Mirror(HeadId(1)), Shows::Black);
+        for (was, want) in [
+            (Shows::Desktop, mirror),
+            (Shows::Desktop, black),
+            (mirror, Shows::Desktop),
+            (black, Shows::Desktop),
+        ] {
+            let current = outputs(&[(1, output(0)), (2, shows(was))]);
+            let desired = outputs(&[(1, output(0)), (2, hdr(shows(want)))]);
+            assert_eq!(
+                plan(&current, &desired, &RULES),
+                Ok(Plan {
+                    kms: vec![enable(2, desktop.mode)],
+                    color: vec![color(2, hdr(desktop).color)],
+                    relayout: true,
+                    ..Plan::default()
+                }),
+                "{was:?} to {want:?}"
+            );
+        }
+        for (was, want) in [(mirror, black), (black, Shows::Mirror(HeadId(3)))] {
+            let current = outputs(&[(1, output(0)), (2, shows(was))]);
+            let desired = outputs(&[(1, output(0)), (2, shows(want))]);
+            assert_eq!(
+                plan(&current, &desired, &RULES),
+                Ok(Plan {
+                    relayout: true,
+                    ..Plan::default()
+                }),
+                "{was:?} to {want:?}"
+            );
+        }
+    }
+
+    /// ADR-041: a mirror that is dark, or goes dark, is not asked for a color it cannot take;
+    /// the plan that lights it asks. An output of the desktop is asked either way, for its
+    /// power is what was asked of it.
+    #[test]
+    fn a_dark_mirror_takes_its_color_once_lit() {
+        let mirror = DesiredOutput {
+            shows: Shows::Mirror(HeadId(1)),
+            ..output(0)
+        };
+        let to = |was, want| {
+            let [was, want] = [was, want].map(|o| outputs(&[(1, output(0)), (2, o)]));
+            plan(&was, &want, &RULES).expect("a plan")
+        };
+        let asked = vec![color(2, hdr(mirror).color)];
+
+        let begun = to(output(0), powered_off(hdr(mirror)));
+        assert_eq!(
+            (begun.color, begun.color_once_lit),
+            (vec![], vec![HeadId(2)])
+        );
+        assert_eq!(begun.power, [power(2, Power::Off)]);
+        let dark = to(powered_off(mirror), powered_off(hdr(mirror)));
+        assert_eq!((dark.color, dark.color_once_lit), (vec![], vec![HeadId(2)]));
+
+        let lit = to(powered_off(mirror), hdr(mirror));
+        assert_eq!((lit.color, lit.color_once_lit), (asked.clone(), vec![]));
+        let desktop = to(powered_off(output(0)), powered_off(hdr(output(0))));
+        assert_eq!((desktop.color, desktop.color_once_lit), (asked, vec![]));
+    }
+
+    #[test]
+    fn a_desktop_needs_a_head_that_shows_it() {
+        let shows = |shows| DesiredOutput { shows, ..output(0) };
+        let mirror = shows(Shows::Mirror(HeadId(1)));
+        assert!(outputs(&[(1, output(0)), (2, mirror)]).has_a_desktop());
+        assert!(!outputs(&[(2, shows(Shows::Black))]).has_a_desktop());
+        let off = DesiredOutput {
+            enabled: false,
+            ..output(0)
+        };
+        assert!(!outputs(&[(1, off), (2, mirror)]).has_a_desktop());
+        assert!(!DesiredOutputs::default().has_a_desktop());
+    }
+
+    #[test]
+    fn the_unlit_heads_are_those_wanted_on_that_are_not_shown() {
+        let off = DesiredOutput {
+            enabled: false,
+            ..output(0)
+        };
+        let wanted = outputs(&[(1, output(0)), (2, output(1920)), (3, off), (4, output(0))]);
+        let shown = outputs(&[(1, powered_off(output(0))), (2, off), (3, off)]);
+        let unlit: Vec<_> = wanted.unlit_in(&shown).collect();
+        assert_eq!(unlit, [HeadId(2), HeadId(4)]);
+        assert_eq!(wanted.unlit_in(&wanted).count(), 0);
+    }
+
     fn hdr(mut output: DesiredOutput) -> DesiredOutput {
         output.color = DesiredColor::Hdr(ColorOverrides::default());
         output
@@ -754,6 +894,7 @@ mod tests {
                     color: vec![color(1, sdr)],
                     relayout: true,
                     power: vec![],
+                    ..Plan::default()
                 },
             ),
             (
@@ -765,6 +906,7 @@ mod tests {
                     color: vec![color(1, sdr)],
                     relayout: true,
                     power: vec![power(1, Power::Off)],
+                    ..Plan::default()
                 },
             ),
             (
@@ -776,6 +918,7 @@ mod tests {
                     color: vec![color(1, sdr)],
                     relayout: false,
                     power: vec![power(1, Power::Off)],
+                    ..Plan::default()
                 },
             ),
             (
@@ -839,6 +982,7 @@ mod tests {
                     color: vec![color(1, sdr)],
                     relayout: true,
                     power: vec![],
+                    ..Plan::default()
                 },
             ),
             (
@@ -850,6 +994,7 @@ mod tests {
                     color: vec![color(1, hdr(output(0)).color)],
                     relayout: true,
                     power: vec![],
+                    ..Plan::default()
                 },
             ),
         ];

@@ -75,6 +75,7 @@ mod layers;
 mod line_budget;
 mod lock;
 mod locker;
+mod mirroring;
 pub(crate) mod nested;
 mod output;
 mod output_bindings;

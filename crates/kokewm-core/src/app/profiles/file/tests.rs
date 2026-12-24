@@ -10,11 +10,12 @@ use koke_geom::{Framebuffer, Point, Scale120, ScaleError, Size, Transform};
 
 use super::{Document, EntryProblem, ProfilesError, load, save, write_first};
 use crate::app::profiles::{
-    HeadMatch, ModeSpec, OutputSettings, Overrides, Profile, Profiles, resolve,
+    HeadMatch, MirrorFallback, MirrorProblem, MirrorWish, Mirroring, ModeSpec, OutputSettings,
+    Overrides, Profile, Profiles, resolve,
 };
 use crate::output::configure::{
     ColorOverrides, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadId, HeadIdentity, Mode,
-    Power,
+    Power, Shows,
 };
 
 /// The `outputs.toml` of the M2 plan's appendix B.
@@ -80,6 +81,7 @@ fn the_example_of_the_plan_reads() {
                         vrr: None,
                         ..Default::default()
                     },
+                    mirror: Mirroring::default(),
                 },
                 Profile {
                     matcher: HeadMatch {
@@ -96,6 +98,7 @@ fn the_example_of_the_plan_reads() {
                         scale: Some(Scale120::ONE),
                         ..OutputSettings::default()
                     },
+                    mirror: Mirroring::default(),
                 },
             ],
         }
@@ -398,6 +401,15 @@ fn bundled_schema_checks_profile_names_ranges_and_matching() {
         ("min = -0.01", false),
         ("vrr_headroom_hz = 61", false),
         ("vrr_max_fps = 0", false),
+        ("mirror = 'DP-2'", true),
+        ("mirror = 'off'", true),
+        ("mirror = { make = 'IOC', serial = 'S1' }", true),
+        ("mirror = ''", false),
+        ("mirror = {}", false),
+        ("mirror = { name = 'DP-2' }", false),
+        ("mirror = 2", false),
+        ("mirror_fallback = 'black'", true),
+        ("mirror_fallback = 'off'", false),
     ] {
         let matcher = if line.starts_with("match") {
             ""
@@ -581,6 +593,7 @@ fn running() -> DesiredOutputs {
         transform,
         color,
         power: Power::On,
+        shows: Shows::Desktop,
     };
     let mut desired = DesiredOutputs::default();
     desired.set(
@@ -824,6 +837,7 @@ fn every_kind() -> Profiles {
                     vrr: Some(VrrMode::OnDemand),
                     ..Default::default()
                 },
+                mirror: Mirroring::default(),
             },
             Profile {
                 matcher: HeadMatch {
@@ -842,6 +856,7 @@ fn every_kind() -> Profiles {
                     vrr: Some(VrrMode::Off),
                     ..OutputSettings::default()
                 },
+                mirror: Mirroring::default(),
             },
             Profile {
                 matcher: HeadMatch {
@@ -851,6 +866,14 @@ fn every_kind() -> Profiles {
                     connector: Some("DP-4".into()),
                 },
                 settings: OutputSettings::default(),
+                mirror: Mirroring {
+                    wish: Some(MirrorWish::Of(HeadMatch {
+                        make: Some("IOC".into()),
+                        serial: Some("SN \"1\"".into()),
+                        ..HeadMatch::default()
+                    })),
+                    fallback: Some(MirrorFallback::Black),
+                },
             },
         ],
     }
@@ -1017,4 +1040,42 @@ fn a_save_follows_a_chain_of_forty_symlinks() {
     assert_eq!(load(&forty).expect("reads"), Some(every_kind()));
     assert!(matches!(refused, ProfilesError::Io { .. }), "{refused}");
     assert!(!forty_one.join("link-41").exists());
+}
+
+/// ADR-041: `mirror` names an output by its connector or as `match` does, and the outputs a
+/// file makes mirror themselves or one that mirrors another are refused, each by its place.
+#[test]
+fn a_mirror_reads_and_a_chain_is_refused() {
+    let output = |connector: &str, mirror: &str| {
+        format!("[[output]]\nmatch = {{ connector = \"{connector}\" }}\nmirror = {mirror}\n")
+    };
+    let by_name = parse(&output("DP-4", "\"DP-2\"")).expect("reads");
+    assert_eq!(
+        by_name.outputs[0].mirror.wish,
+        Some(MirrorWish::Of(HeadMatch {
+            connector: Some("DP-2".into()),
+            ..HeadMatch::default()
+        }))
+    );
+    let off = parse(&output("DP-4", "\"off\"")).expect("reads");
+    assert_eq!(off.outputs[0].mirror.wish, Some(MirrorWish::Off));
+
+    let itself = parse(&output("DP-4", "\"DP-4\"")).expect_err("itself");
+    assert!(matches!(
+        itself,
+        ProfilesError::Entry {
+            index: 0,
+            problem: EntryProblem::Mirror(MirrorProblem::Itself),
+        }
+    ));
+    let chain = [output("DP-4", "\"DP-2\""), output("DP-2", "\"DP-1\"")].concat();
+    assert_eq!(
+        parse(&chain).expect_err("a chain").to_string(),
+        "outputs.toml, [[output]] 1: mirror: [[output]] 2 mirrors another output itself, so it \
+         cannot be mirrored"
+    );
+    let cycle = [output("DP-4", "\"DP-2\""), output("DP-2", "\"DP-4\"")].concat();
+    let cycle = parse(&cycle).expect_err("a cycle").to_string();
+    assert_eq!(cycle.lines().count(), 2, "{cycle}");
+    assert!(cycle.contains("cannot mirror each other"), "{cycle}");
 }

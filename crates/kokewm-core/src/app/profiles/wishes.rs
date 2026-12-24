@@ -12,16 +12,22 @@
 //! session's changes stay with their connectors.
 
 #[cfg(test)]
+mod mirror_tests;
+#[cfg(test)]
 mod tests;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use super::file::{self, ProfilesError};
-use super::{OutputSettings, Overrides, Profiles, left_behind, resolve};
+use super::{
+    HeadMatch, MirrorProblem, MirrorWish, OutputSettings, Overrides, Profiles, left_behind, mirror,
+    mirror_candidates, resolve,
+};
 use crate::app::power::{PowerAsk, PowerHold};
 use crate::output::configure::{
-    ColorOverrides, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadIdentity, Power,
+    ColorOverrides, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadId, HeadIdentity, Power,
+    Shows,
 };
 use crate::output::vrr::VrrMode;
 use koke_timing::FlickerPolicyMode;
@@ -48,6 +54,8 @@ pub(crate) struct OutputWishes {
     automatic: BTreeMap<HeadIdentity, AutomaticHdr>,
     /// The monitors powered off while running, each with its reasons (none is not kept).
     holds: BTreeMap<HeadIdentity, PowerHold>,
+    /// The heads wanted on that could not be lit: there is nothing on them to mirror.
+    unlit: BTreeSet<HeadId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,13 +75,23 @@ impl OutputWishes {
             runtime: Overrides::default(),
             automatic: BTreeMap::new(),
             holds: BTreeMap::new(),
+            unlit: BTreeSet::new(),
         }
     }
 
+    /// The heads wanted on that could not be lit are `unlit` from now on: what mirrors one
+    /// shows what it does without it. Whether they changed.
+    pub(crate) fn cannot_light(&mut self, unlit: BTreeSet<HeadId>) -> bool {
+        let changed = self.unlit != unlit;
+        self.unlit = unlit;
+        changed
+    }
+
     /// What the app wants of `heads` ([`resolve`]), those of the monitors a reason holds off
-    /// [`Power::Off`].
+    /// [`Power::Off`]; a head that mirrors another one is powered as that one is, and one that
+    /// is black without it is off while every head that shows the desktop is.
     pub(crate) fn desired(&self, heads: &[Head]) -> DesiredOutputs {
-        let mut overrides = self.runtime.over(&self.session);
+        let mut overrides = self.overrides();
         for id in self.automatic.keys() {
             if self.owns_hdr(id) {
                 overrides.change(
@@ -92,6 +110,24 @@ impl OutputWishes {
                 desired.set(head.id, DesiredOutput { power, ..output });
             }
         }
+        let mut desktop = heads
+            .iter()
+            .filter_map(|head| desired.get(head.id).filter(|output| output.is_laid_out()))
+            .peekable();
+        let desktop_dark =
+            desktop.peek().is_some() && desktop.all(|output| output.power == Power::Off);
+        for head in heads {
+            let Some(&output) = desired.get(head.id) else {
+                continue;
+            };
+            let power = match output.shows {
+                Shows::Desktop => continue,
+                Shows::Mirror(source) => desired.get(source).map_or(output.power, |of| of.power),
+                Shows::Black if desktop_dark => Power::Off,
+                Shows::Black => output.power,
+            };
+            desired.set(head.id, DesiredOutput { power, ..output });
+        }
         desired
     }
 
@@ -107,6 +143,41 @@ impl OutputWishes {
             .into_iter()
             .find_map(|layer| layer.get(identity)?.enabled)
             .map_or_else(|| self.saved.leaves_off(identity), |enabled| !enabled)
+    }
+
+    /// These wishes with the monitor of `identity` mirroring the one of `source` (one of the
+    /// `connected` heads), or none.
+    pub(crate) fn mirrored(
+        &self,
+        identity: &HeadIdentity,
+        source: Option<&HeadIdentity>,
+        connected: &[Head],
+    ) -> Self {
+        let wish = source.map_or(MirrorWish::Off, |source| {
+            MirrorWish::Of(HeadMatch::alone(source, connected, None))
+        });
+        let mut mirrored = self.clone();
+        mirrored.runtime.set_mirror(identity.clone(), wish);
+        mirrored
+    }
+
+    /// Why the monitor of `identity` cannot mirror what it is wished to, `heads` being
+    /// connected.
+    pub(crate) fn mirror_problem(
+        &self,
+        identity: &HeadIdentity,
+        heads: &[Head],
+    ) -> Option<MirrorProblem> {
+        let head = heads.iter().find(|head| head.identity == *identity)?;
+        let overrides = self.overrides();
+        mirror::problem(&mirror_candidates(heads, &self.saved, &overrides), head.id)
+    }
+
+    /// The runtime changes over the session's.
+    fn overrides(&self) -> Overrides {
+        let mut overrides = self.runtime.over(&self.session);
+        overrides.unlit.clone_from(&self.unlit);
+        overrides
     }
 
     /// How the VRR of the monitor of `identity` runs (m5a-tables 4.1): the runtime change's
@@ -168,6 +239,32 @@ impl OutputWishes {
     pub(crate) fn powered(&self, identity: &HeadIdentity, ask: PowerAsk) -> Self {
         let held = self.hold(identity).asked(ask);
         self.with_hold(identity, held)
+    }
+
+    /// These wishes after `asks`, each of a monitor, in order ([`Self::powered`]). An on is
+    /// asked of the `heads` that mirror its monitor in `shown` too: what held one off before it
+    /// mirrored does not hold it once it ends (ADR-041).
+    pub(crate) fn powered_many(
+        &self,
+        asks: &[(HeadIdentity, PowerAsk)],
+        heads: &[Head],
+        shown: &DesiredOutputs,
+    ) -> Self {
+        let mut powered = self.clone();
+        for (identity, ask) in asks {
+            powered = powered.powered(identity, *ask);
+            let Some(source) = heads.iter().find(|head| head.identity == *identity) else {
+                continue;
+            };
+            let mirrors = heads.iter().filter(|head| {
+                let shows = shown.get(head.id).map(|output| output.shows);
+                ask.power() == Power::On && shows == Some(Shows::Mirror(source.id))
+            });
+            for mirror in mirrors {
+                powered = powered.powered(&mirror.identity, *ask);
+            }
+        }
+        powered
     }
 
     /// These wishes with the monitor of `identity` wanted `shown`, the power it shows, which
@@ -319,8 +416,9 @@ impl OutputWishes {
     /// Writes the runtime changes of the monitor of `identity` into its profile of
     /// `outputs.toml` as the file is now (a new profile for a monitor without one), keeping
     /// the rest of that profile and the other profiles. The session's changes are not
-    /// written, and what is wanted stays as it is. Refused without a directory, and for a
-    /// file that cannot be read, which is left as it is.
+    /// written, and what is wanted stays as it is. Refused without a directory, for a file
+    /// that cannot be read, and for a change that the file's other profiles rule out (an
+    /// output it mirrors mirrors another one there): the file is left as it is.
     pub(crate) fn save(
         &self,
         identity: &HeadIdentity,
@@ -330,6 +428,11 @@ impl OutputWishes {
         let mut profiles = file::load(dir)?.unwrap_or_default();
         let settings = self.runtime.get(identity).unwrap_or_default();
         profiles.merge(identity, settings, connected);
+        if let Some(wish) = self.runtime.mirror(identity) {
+            profiles.merge_mirror(identity, wish);
+            profiles.check_mirror_of(identity, connected)?;
+        }
+        profiles.check_mirrors()?;
         file::save(dir, &profiles)
     }
 }

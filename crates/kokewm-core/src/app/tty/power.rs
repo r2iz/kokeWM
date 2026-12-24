@@ -230,8 +230,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         if off {
             state.set_output_powered(id, false);
         }
-        state.set_output_lit(id, false);
-        state.set_output_paced(id, false);
+        h.tell_lit(state, false);
+        h.tell_paced(state, false);
         self.vrr_transition(head, koke_timing::LfcCancelReason::PausedOrHeld);
         let now = self.runtime.now();
         if let Some(h) = self.heads.get_mut(head) {
@@ -267,9 +267,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             return Ok(());
         }
         self.flips_can_come();
-        let state = self.runtime.state_mut();
-        state.set_output_paced(id, true);
-        state.set_output_lit(id, true);
+        if let Some(h) = self.heads.get_mut(head) {
+            let state = self.runtime.state_mut();
+            h.tell_paced(state, true);
+            h.tell_lit(state, true);
+        }
         // A head turned off missed the color driver's resume of an activation it was off
         // through; within the session the resume changes nothing.
         let driven = turned_off
