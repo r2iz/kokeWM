@@ -14,14 +14,16 @@
 //! - A change of the outputs drops every barrier: the program reads the new zones and sets
 //!   others.
 //!
-//! What starts a capture and what it takes of the input is `app::input::capture`'s.
+//! What starts a capture and what it takes of the input is `app::input::capture`'s; the
+//! clipboard of the sessions whose user let them have it is `app::session_clipboard`'s.
 
 use std::collections::BTreeMap;
 use std::os::fd::{AsFd, OwnedFd};
 use std::time::Duration;
 
 use koke_dbus::mutter::{
-    BarrierRefusal, CaptureId, CaptureNotice, CaptureRequest, DeviceKinds, Line, Zone, Zones,
+    BarrierRefusal, CaptureId, CaptureNotice, CaptureRequest, ClipboardUser, DeviceKinds, Line,
+    Zone, Zones,
 };
 use koke_geom::{GlobalLogical, Point, Rect};
 use koke_resource::census::Tracked;
@@ -111,9 +113,7 @@ impl State {
             CaptureRequest::Open(id, kinds) => self.open_capture(id, kinds),
             CaptureRequest::Close(id) => {
                 self.release_capture(id);
-                if self.input_captures.sessions.remove(&id).is_some() {
-                    tracing::info!(session = id.get(), "an input capture session closed");
-                }
+                self.close_input_capture(id);
             }
             CaptureRequest::Zones(id, answer) => {
                 if self.input_captures.sessions.contains_key(&id) {
@@ -180,6 +180,20 @@ impl State {
         let keymap = self.ei_keymap();
         let session = self.input_captures.sessions.get_mut(&id)?;
         if session.client.is_some() {
+    pub(super) fn input_capture_is_open(&self, id: CaptureId) -> bool {
+        self.input_captures.sessions.contains_key(&id)
+    }
+
+    /// Session `id`, which captures nothing now, goes. Returns whether it was there.
+    fn close_input_capture(&mut self, id: CaptureId) -> bool {
+        if self.input_captures.sessions.remove(&id).is_none() {
+            return false;
+        }
+        self.leave_clipboard(ClipboardUser::Capture(id));
+        tracing::info!(session = id.get(), "an input capture session closed");
+        true
+    }
+
             return None;
         }
         let opened = EiReceiver::open(session.kinds, keymap)
@@ -499,7 +513,9 @@ impl State {
         if let Some((id, _)) = self.stop_capture() {
             self.flush_capture_client(id, self.clock.now());
         }
-        for (id, _) in std::mem::take(&mut self.input_captures.sessions) {
+        let ids: Vec<CaptureId> = self.input_captures.sessions.keys().copied().collect();
+        for id in ids {
+            self.close_input_capture(id);
             self.tell_capture(CaptureNotice::Closed(id));
         }
     }

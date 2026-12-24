@@ -15,7 +15,7 @@ mod tests;
 
 use std::os::fd::OwnedFd;
 
-use koke_dbus::mutter::RemoteId;
+use koke_dbus::mutter::ClipboardUser;
 use smithay::input::Seat;
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::wayland::selection::data_device::{DataDeviceHandler, DataDeviceState};
@@ -134,8 +134,9 @@ impl State {
 }
 
 impl SelectionHandler for State {
-    /// The remote desktop session that offers the selection: no other of the compositor's.
-    type SelectionUserData = RemoteId;
+    /// The remote desktop or input capture session that offers the selection: no other of
+    /// the compositor's.
+    type SelectionUserData = ClipboardUser;
 
     fn new_selection(
         &mut self,
@@ -152,7 +153,7 @@ impl SelectionHandler for State {
         mime_type: String,
         fd: OwnedFd,
         _seat: Seat<Self>,
-        session: &RemoteId,
+        session: &ClipboardUser,
     ) {
         self.paste_from_session(*session, mime_type, fd);
     }

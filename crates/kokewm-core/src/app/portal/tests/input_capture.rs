@@ -174,3 +174,12 @@ fn a_capture_ends_with_the_vt_and_the_session_with_its_caller() {
     desk.fixture.key_combo(&[KEY_B]);
     assert_eq!(desk.keys(), [(KEY_B, true), (KEY_B, false)]);
 }
+
+/// The clipboard of a capture session, as of a remote desktop session, whether it captures or
+/// not: xdg-desktop-portal lets its program have it.
+#[test]
+fn a_capture_sessions_clipboard_goes_both_ways_through_the_face() {
+    let mut desk = Desk::new("icb");
+    let session = create(&desk.portal, 3).expect("a session");
+    desk.clipboard_goes_both_ways(INPUT_CAPTURE, &session);
+}

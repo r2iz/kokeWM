@@ -27,22 +27,22 @@ use crate::testkit::input_codes::{
     KEY_LEFTSHIFT, KEY_P, KEY_R, KEY_TAB,
 };
 
-pub(super) const LONG: Duration = Duration::from_secs(5);
+pub(in crate::app) const LONG: Duration = Duration::from_secs(5);
 const KEY_F12: u32 = 88;
 
 /// A window with the keyboard and the pointer, and what the faces are told.
-pub(super) struct Desk {
-    pub(super) fixture: Fixture,
-    pub(super) app: TestClient,
-    pub(super) notices: NoticeLog,
+pub(in crate::app) struct Desk {
+    pub(in crate::app) fixture: Fixture,
+    pub(in crate::app) app: TestClient,
+    pub(in crate::app) notices: NoticeLog,
 }
 
-pub(super) fn session(n: u64) -> RemoteId {
+pub(in crate::app) fn session(n: u64) -> RemoteId {
     RemoteId::from_raw(n)
 }
 
 impl Desk {
-    pub(super) fn new() -> Self {
+    pub(in crate::app) fn new() -> Self {
         Self::on(Fixture::new().expect("a fixture"))
     }
 
@@ -61,11 +61,11 @@ impl Desk {
         desk
     }
 
-    pub(super) fn ask(&mut self, request: RemoteRequest) {
+    pub(in crate::app) fn ask(&mut self, request: RemoteRequest) {
         self.fixture.state_mut().remote_desktop(request);
     }
 
-    pub(super) fn start(&mut self, n: u64) -> LockKeys {
+    pub(in crate::app) fn start(&mut self, n: u64) -> LockKeys {
         let (answer, reply) = Reply::channel();
         self.ask(RemoteRequest::Start(session(n), answer));
         reply.wait_blocking(LONG).expect("started")

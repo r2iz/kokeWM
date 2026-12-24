@@ -110,6 +110,7 @@ mod seat;
 pub(crate) mod security_context;
 mod selfcheck;
 mod services;
+mod session_clipboard;
 #[cfg_attr(
     not(test),
     expect(
@@ -328,6 +329,8 @@ pub struct State {
     remote_desktops: remote_desktop::RemoteDesktops,
     /// The input capture sessions (`app::input_capture`).
     input_captures: input_capture::InputCaptures,
+    /// The clipboard of both (`app::session_clipboard`).
+    session_clipboard: session_clipboard::SessionClipboard,
     /// What the EI connections of both share (`app::ei_connections`).
     ei_connections: ei_connections::EiConnections,
     /// The sandboxes' listening sockets (`app::security_context`).
@@ -453,6 +456,7 @@ impl State {
             screencast,
             remote_desktops: remote_desktop::RemoteDesktops::default(),
             input_captures: input_capture::InputCaptures::default(),
+            session_clipboard: session_clipboard::SessionClipboard::default(),
             ei_connections: ei_connections::EiConnections::default(),
             security_contexts: security_context::SecurityContexts::new(display),
             sleep: sleep::SleepState::default(),
@@ -529,6 +533,7 @@ impl State {
         self.tell_preferred_changes();
         self.follow_remote_desktops();
         self.follow_input_captures(now);
+        self.expire_pastes(now);
     }
 
     /// The census this state counts its resources in.

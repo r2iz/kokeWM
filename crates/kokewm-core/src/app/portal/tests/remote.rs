@@ -3,7 +3,7 @@
 //! under them, called as xdg-desktop-portal-gnome calls them.
 
 use std::fs::File;
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 
 use reis::event::DeviceCapability;
 use zbus::blocking::{Connection, MessageIterator, fdo::PropertiesProxy};
@@ -16,6 +16,7 @@ use crate::testkit::client::SeatEvent;
 use crate::testkit::ei_client::EiClient;
 use crate::testkit::fake_cast_stream::FakeCastStreams;
 use crate::testkit::input_codes::{KEY_A, KEY_B};
+use crate::testkit::pipe::read_all;
 
 pub(super) const REMOTE_DESKTOP: &str = "org.gnome.Mutter.RemoteDesktop";
 const REMOTE_DESKTOP_PATH: &str = "/org/gnome/Mutter/RemoteDesktop";
@@ -71,7 +72,12 @@ impl Desk {
             pump_until(&mut self.event_loop, &mut self.fixture, |_| {
                 call.is_finished()
             });
-            call.join().expect("the call")
+            let answer = call.join().expect("the call");
+            // What it asked for without an answer waits still.
+            let now = Some(Duration::ZERO);
+            let dispatched = self.event_loop.dispatch(now, &mut self.fixture);
+            dispatched.expect("a dispatch");
+            answer
         })
     }
 
@@ -89,13 +95,71 @@ impl Desk {
         self.during(move || call(&portal, path, REMOTE_SESSION, method, body))
     }
 
-    /// A call of the clipboard of the session at `path` by the portal backend.
-    fn clipboard<B>(&mut self, path: &str, method: &str, body: &B) -> zbus::Result<zbus::Message>
+    /// A call of the clipboard of `service`'s session at `path` by the portal backend.
+    pub(super) fn clipboard<B>(
+        &mut self,
+        (service, path): (&str, &str),
+        method: &str,
+        body: &B,
+    ) -> zbus::Result<zbus::Message>
     where
         B: serde::Serialize + zbus::zvariant::DynamicType + Sync,
     {
         let portal = self.portal.clone();
-        self.during(move || call(&portal, path, CLIPBOARD, method, body))
+        self.during(move || portal.call_method(Some(service), path, Some(CLIPBOARD), method, body))
+    }
+
+    /// The clipboard of `service`'s running session at `path`, not enabled yet: it is the
+    /// session's owner's alone and once it is enabled, the session reads what the window
+    /// copied, and the window pastes what the session offers.
+    pub(super) fn clipboard_goes_both_ways(&mut self, service: &str, path: &str) {
+        let of = (service, path);
+        let by_session = |told: &zbus::Message| {
+            let (options,): (Props,) = told.body().deserialize().unwrap();
+            bool::try_from(&options["session-is-owner"]).unwrap()
+        };
+        let pipe = |answer: zbus::Result<zbus::Message>| {
+            let fd: OwnedFd = answer.expect("a pipe").body().deserialize().unwrap();
+            std::os::fd::OwnedFd::from(fd)
+        };
+        self.app.create_data_device().unwrap();
+        let owners = self.signals(path, CLIPBOARD, "SelectionOwnerChanged");
+        let transfers = self.signals(path, CLIPBOARD, "SelectionTransfer");
+        let types = OwnedValue::try_from(Value::from(vec![TEXT])).unwrap();
+        let offer: Props = [("mime-types".to_owned(), types)].into();
+        let early = self.clipboard(of, "SetSelection", &(&offer,));
+        assert_eq!(error_name(early), ACCESS_DENIED);
+        let other = Client::connect(&address(&self.bus)).unwrap().conn;
+        let enable = (Props::new(),);
+        let stranger = other.call_method(Some(service), path, Some(CLIPBOARD), "Enable", &enable);
+        assert_eq!(error_name(stranger), ACCESS_DENIED);
+
+        self.clipboard(of, "Enable", &enable).expect("enabled");
+        self.app.set_selection(TEXT, b"copied here").unwrap();
+        self.fixture.roundtrip(&mut self.app).unwrap();
+        assert!(!by_session(&self.next(&owners)));
+        let from = pipe(self.clipboard(of, "SelectionRead", &(TEXT,)));
+        self.fixture.roundtrip(&mut self.app).unwrap();
+        assert_eq!(read_all(from, TIMEOUT), "copied here");
+
+        self.clipboard(of, "SetSelection", &(&offer,))
+            .expect("offered");
+        assert!(by_session(&self.next(&owners)));
+        self.fixture.roundtrip(&mut self.app).unwrap();
+        let pasted = self.app.receive_selection(TEXT).unwrap();
+        self.fixture.roundtrip(&mut self.app).unwrap();
+        let asked = self.next(&transfers);
+        let (mime_type, serial): (String, u32) = asked.body().deserialize().unwrap();
+        assert_eq!(mime_type, TEXT);
+        let into = pipe(self.clipboard(of, "SelectionWrite", &(serial,)));
+        File::from(into).write_all(b"copied far away").unwrap();
+        assert_eq!(read_all(pasted, TIMEOUT), "copied far away");
+    }
+
+    /// Kills the bus, which tells nobody of the callers' going.
+    pub(super) fn kill_bus(&self) {
+        let daemon = nix::unistd::Pid::from_raw(i32::try_from(self.bus.pid()).expect("a pid"));
+        nix::sys::signal::kill(daemon, nix::sys::signal::Signal::SIGKILL).expect("killed");
     }
 
     /// A new session, not started.
@@ -289,66 +353,19 @@ fn the_sessions_end_with_the_session_bus() {
     assert!(desk.pump(id, &mut client));
     assert_eq!(desk.keys(), [(KEY_B, true)]);
 
-    let daemon = nix::unistd::Pid::from_raw(i32::try_from(desk.bus.pid()).expect("a pid"));
-    nix::sys::signal::kill(daemon, nix::sys::signal::Signal::SIGKILL).expect("killed");
+    desk.kill_bus();
     desk.until(|f| !f.state().remotely_controlled());
     assert_eq!(desk.keys(), [(KEY_B, false)]);
     assert!(!desk.pump(id, &mut client), "the socket is closed");
 }
 
-/// The clipboard, on the interface xdg-desktop-portal-gnome 51 calls: the session reads what
-/// the window copied, and the window pastes what the session offers.
+/// The clipboard, on the interface xdg-desktop-portal-gnome 51 calls.
 #[test]
 fn the_clipboard_goes_both_ways_through_the_face() {
-    let by_session = |told: &zbus::Message| {
-        let (options,): (Props,) = told.body().deserialize().unwrap();
-        bool::try_from(&options["session-is-owner"]).unwrap()
-    };
-    let pipe = |answer: zbus::Result<zbus::Message>| {
-        let fd: OwnedFd = answer.expect("a pipe").body().deserialize().unwrap();
-        File::from(std::os::fd::OwnedFd::from(fd))
-    };
-    let all = |mut from: File| {
-        let mut text = String::new();
-        from.read_to_string(&mut text).unwrap();
-        text
-    };
     let mut desk = Desk::new("cb");
-    desk.app.create_data_device().unwrap();
     let session = desk.create();
-    let owners = desk.signals(&session, CLIPBOARD, "SelectionOwnerChanged");
-    let transfers = desk.signals(&session, CLIPBOARD, "SelectionTransfer");
     desk.call(&session, "Start", &()).expect("started");
-    let types = OwnedValue::try_from(Value::from(vec![TEXT])).unwrap();
-    let offer: Props = [("mime-types".to_owned(), types)].into();
-    let early = desk.clipboard(&session, "SetSelection", &(&offer,));
-    assert_eq!(error_name(early), ACCESS_DENIED);
-    let other = Client::connect(&address(&desk.bus)).unwrap().conn;
-    let stranger = call(&other, &session, CLIPBOARD, "Enable", &(Props::new(),));
-    assert_eq!(error_name(stranger), ACCESS_DENIED);
-
-    desk.clipboard(&session, "Enable", &(Props::new(),))
-        .expect("enabled");
-    desk.app.set_selection(TEXT, b"copied here").unwrap();
-    desk.fixture.roundtrip(&mut desk.app).unwrap();
-    assert!(!by_session(&desk.next(&owners)));
-    let from = pipe(desk.clipboard(&session, "SelectionRead", &(TEXT,)));
-    desk.fixture.roundtrip(&mut desk.app).unwrap();
-    assert_eq!(all(from), "copied here");
-
-    desk.clipboard(&session, "SetSelection", &(&offer,))
-        .expect("offered");
-    assert!(by_session(&desk.next(&owners)));
-    desk.fixture.roundtrip(&mut desk.app).unwrap();
-    let pasted = desk.app.receive_selection(TEXT).unwrap();
-    desk.fixture.roundtrip(&mut desk.app).unwrap();
-    let asked = desk.next(&transfers);
-    let (mime_type, serial): (String, u32) = asked.body().deserialize().unwrap();
-    assert_eq!(mime_type, TEXT);
-    pipe(desk.clipboard(&session, "SelectionWrite", &(serial,)))
-        .write_all(b"copied far away")
-        .unwrap();
-    assert_eq!(all(pasted.into()), "copied far away");
+    desk.clipboard_goes_both_ways(REMOTE_DESKTOP, &session);
 }
 
 /// A screen cast session made with a remote desktop session's id starts and ends with it,

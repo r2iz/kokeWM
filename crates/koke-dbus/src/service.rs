@@ -29,8 +29,8 @@ use zbus::proxy::CacheProperties;
 use crate::bus_socket::CloseOnExecStream;
 use crate::logind::{BusLogind, SleepEvent, watch_sleep};
 use crate::mutter::{
-    Captures, Casts, DisplayConfigFace, IdleHolds, InputCaptureFace, IntrospectFace, MutterBackend,
-    MutterHandle, Notice, PowerManagementFace, RemoteDesktopFace, Remotes,
+    Captures, Casts, Clipboards, DisplayConfigFace, IdleHolds, InputCaptureFace, IntrospectFace,
+    MutterBackend, MutterHandle, Notice, PowerManagementFace, RemoteDesktopFace, Remotes,
     SCREEN_SAVER_LEGACY_PATH, ScreenCastFace, ScreenSaverFace, ScreenshotFace, ServiceChannelFace,
 };
 use crate::publish::{FaceHost, publish};
@@ -224,16 +224,19 @@ impl Worker<'_> {
         );
         // One holds of the idleness for the faces that give them (ScreenSaver, PowerManagement).
         let holds = Arc::new(IdleHolds::new(Arc::clone(&self.mutter), self.later.clone()));
+        let clipboards = Clipboards::new(Arc::clone(&self.mutter), self.config.answer_deadline);
         let host = BusHost {
             conn,
             mutter: &self.mutter,
             deadline: self.config.answer_deadline,
             serial: &serial,
+            Arc::clone(&clipboards),
             casts: &casts,
             remotes: &remotes,
             captures: &captures,
             holds: &holds,
         };
+            Arc::clone(&clipboards),
         // Followed from before the names are taken: a loss right after Ready is told too.
         let losses = name_losses(conn).await;
         let published = publish(&host, &self.config.faces, self.events).await;
@@ -284,6 +287,7 @@ impl Worker<'_> {
         let Some(conn) = connect(address, "system", self.config.call_deadline).await else {
             return;
         };
+                    Notice::Clipboard(user, notice) => clipboards.told(conn, user, notice).await,
         self.opened.borrow_mut().push(conn.clone());
         ticked(&conn, async {
             match BusLogind::follow(&conn).await {

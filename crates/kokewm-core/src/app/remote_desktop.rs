@@ -7,19 +7,18 @@
 //! - An EI connection's devices follow the desktop once per loop iteration
 //!   ([`State::follow_remote_desktops`]): a region per output, the seat's keymap and its
 //!   modifiers. The sessions are told of the lock keys then too.
-//! - A session whose user let it have the clipboard takes part in it (`clipboard`).
+//! - A session whose user let it have the clipboard takes part in it
+//!   (`app::session_clipboard`).
 //! - The user takes the control back with Mod+Shift+F12 (`app::input::remote`'s
 //!   `take_back`): every session closes. The capture badge has another color meanwhile
 //!   (`app::capture`'s indicator).
-
-mod clipboard;
 
 use std::collections::BTreeMap;
 use std::os::fd::{AsFd, OwnedFd};
 
 use koke_dbus::mutter::{
-    AxisSource as WireAxis, CastId, DeviceKinds, LockKeys, RemoteId, RemoteInput, RemoteNotice,
-    RemoteRequest,
+    AxisSource as WireAxis, CastId, ClipboardUser, DeviceKinds, LockKeys, RemoteId, RemoteInput,
+    RemoteNotice, RemoteRequest,
 };
 use koke_geom::Point;
 use koke_resource::census::Tracked;
@@ -45,7 +44,6 @@ pub(super) struct RemoteDesktops {
     connections: Vec<Connection>,
     /// The lock keys as the sessions were told last.
     locks: LockKeys,
-    clipboard: clipboard::Clipboard,
 }
 
 struct Session {
@@ -98,11 +96,10 @@ impl State {
                     }
                     None => drop(answer),
                 }
-            }
-            RemoteRequest::Clipboard(id, request) => {
-                if self.remote_desktops.sessions.contains_key(&id) {
-                    self.remote_clipboard(id, request);
-                }
+    pub(super) fn remote_desktop_runs(&self, id: RemoteId) -> bool {
+        self.remote_desktops.sessions.contains_key(&id)
+    }
+
             }
         }
     }
@@ -137,7 +134,7 @@ impl State {
             self.close_sender(connection.sender);
         }
         self.close_sender(session.sender);
-        self.leave_clipboard(id);
+        self.leave_clipboard(ClipboardUser::Remote(id));
         true
     }
 
@@ -264,7 +261,6 @@ impl State {
         if !self.remotely_controlled() {
             return;
         }
-        self.expire_pastes();
         let locks = self.lock_keys();
         if std::mem::replace(&mut self.remote_desktops.locks, locks) != locks
             && let Some(handle) = self.portal_handle()
@@ -357,4 +353,4 @@ fn wheel(v120: [i32; 2]) -> SenderInput {
 }
 
 #[cfg(all(test, feature = "testkit"))]
-mod tests;
+pub(super) mod tests;
