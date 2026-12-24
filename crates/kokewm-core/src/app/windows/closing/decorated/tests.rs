@@ -12,10 +12,10 @@
 
 use std::rc::Rc;
 
-use koke_geom::{OutputFrame, Point, Scale120, Size, Transform};
+use koke_geom::{OutputFrame, Point, Rect, Scale120, Size, Transform};
 use koke_ui::{Backdrop, Color, Shadow, Style};
 use smithay::backend::allocator::Fourcc;
-use smithay::backend::renderer::element::Element;
+use smithay::backend::renderer::element::{Element, Id};
 use smithay::backend::renderer::{Color32F, ImportMem as _};
 use smithay::utils::{Logical, Physical, Rectangle, Scale};
 
@@ -27,8 +27,8 @@ use crate::app::ui::paint::decorations::LatestPieces;
 use crate::app::ui::revision::UiSceneRevision;
 use crate::app::window_layers::bent::testing::{INSETS, framed};
 use crate::app::windows::closing::WaitingSeed;
-use crate::elements::effect::SdfShape;
-use crate::elements::ui::aero::{AeroFrame, ClientCover};
+use crate::elements::effect::{Radii, RoundedArea, SdfShape};
+use crate::elements::ui::aero::{AeroFrame, ClientCover, ClientGlass, GlassLie, GlassRegion};
 use crate::elements::ui::{
     UiDraw, UiElement, UiElementIds, UiImage, UiOps, UiPiece, UiPlace, UiTextBands, UiTextRun,
     bent_elements, scene_pieces, ui_elements,
@@ -271,6 +271,46 @@ fn a_ghost_is_decorated_only_from_its_outputs_latest_pieces_of_a_plain_window_at
         Err(Undressed::NothingDrawn),
         "a box of nothing"
     );
+}
+
+/// ADR-040: the blur a client asked for goes with its closing window though the decoration draws
+/// nothing: the ghost is dressed in it alone.
+#[test]
+fn a_ghost_is_dressed_in_its_clients_blur_alone() {
+    let client = GlassLie::of_client(ClientGlass {
+        surface: 7,
+        window: Some(window()),
+        shape: RoundedArea {
+            rect: Rect::from_edges(43.0, 40.0, 107.0, 88.0).expect("a rect"),
+            radii: Radii::SQUARE,
+        },
+        region: GlassRegion::new(vec![Rectangle::new((43, 40).into(), SIZE.into())])
+            .expect("a region"),
+        radius: 12.0,
+        saturation: 1.5,
+        alpha: 1.0,
+    });
+    let frame = AeroFrame::new((400, 300).into(), true);
+    let glass = client
+        .glass(None, &[None], &frame, Id::new)
+        .expect("a glass");
+    let latest = LatestPieces::<RecordingTexture>::new(
+        Rc::new(vec![UiPiece::Glass(Box::new(glass))]),
+        (43, 40).into(),
+        Scale120::ONE,
+        the_covers(),
+        geometry(),
+    );
+    let dressed = GhostDecoration::of::<RecordingRenderer>(
+        window(),
+        Some(&latest),
+        Scale120::ONE,
+        surfaces(),
+        true,
+        geometry(),
+    )
+    .expect("dressed");
+    assert_eq!(dressed.glasses.len(), 1, "blurred under the ghost");
 }
 
 /// Judgment-log 141 (T-W2), 145: a ghost is dressed only if the window's geometry is still the
@@ -564,7 +604,6 @@ fn the_decorated_image_draws_the_pieces_behind_the_snapshot_moved_by_whole_px() 
 /// decoration's corners.
 #[test]
 fn a_rounded_windows_ghost_image_draws_its_client_through_its_corners() {
-    use crate::elements::effect::{Radii, RoundedArea};
     use crate::elements::layer::ClientClip;
     use crate::testkit::recording::{RecordedOp, RecordingFramebuffer};
     use koke_geom::{OutputPhysical, Rect};
@@ -1039,7 +1078,6 @@ fn a_screen_or_multiply_piece_is_mixed_inside_the_ghosts_image() {
 #[test]
 fn a_ghost_of_the_surfaces_alone_keeps_its_clients_rounded_box() {
     use super::{SeedImage, client_in_image};
-    use crate::elements::effect::Radii;
     use crate::elements::layer::ClientClip;
     use crate::testkit::client::ShmContents;
     use crate::testkit::fixture::Fixture;
@@ -1131,7 +1169,6 @@ fn a_ghost_of_the_surfaces_alone_keeps_its_clients_rounded_box() {
 #[test]
 fn a_declared_crossfades_old_contents_are_drawn_through_the_clients_corners() {
     use super::masked_old_contents;
-    use crate::elements::effect::Radii;
     use crate::elements::layer::ClientClip;
 
     let clip = ClientClip {
@@ -1180,7 +1217,6 @@ fn a_declared_crossfades_old_contents_are_drawn_through_the_clients_corners() {
 #[test]
 fn a_masked_old_image_is_sampled_over_its_client_box() {
     use super::{OldContents, masked_old_contents};
-    use crate::elements::effect::Radii;
     use crate::elements::layer::ClientClip;
 
     let clip = ClientClip {
@@ -1231,7 +1267,7 @@ fn a_refused_ghost_seed_alone_draws_a_clipped_plane() {
     use smithay::backend::renderer::element::Id;
 
     use crate::elements::color::SceneColor;
-    use crate::elements::effect::{Radii, SnapshotKey};
+    use crate::elements::effect::SnapshotKey;
     use crate::elements::layer::ClientClip;
     use crate::elements::scene::ghost_elements;
     use crate::elements::scene::{EffectNamespace, OutputElement, SceneGhost, SceneSnapshot};

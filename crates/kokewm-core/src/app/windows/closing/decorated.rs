@@ -16,8 +16,8 @@
 //! the seed's scale, around the window's geometry of now (judgment-log 141, 145: a commit no
 //! frame drew, of a buffer or of the geometry alone, may have changed it), of a window whose
 //! surfaces need no adaptation (`RootColor::is_plain`, the bent layer's rule: one image cannot
-//! be adapted for its surfaces and not for its decoration), draws something in a layer, and
-//! fits the coordinates ([`Undressed`]).
+//! be adapted for its surfaces and not for its decoration), draws something in a layer or blurs
+//! for the window's client (ADR-040), and fits the coordinates ([`Undressed`]).
 //!
 //! The ghost holds one image, the composed layer (counted as a layer: only a layer's image is
 //! drawn through the layer view), until fx lets it go at the ghost's end; the grown snapshot it
@@ -97,7 +97,7 @@ pub(crate) enum Undressed {
     Resized,
     /// Its surfaces need adaptation (a managed decode).
     ManagedColor,
-    /// Its pieces draw nothing in an image (none, or glasses alone).
+    /// Its pieces draw nothing in an image (none, or the decoration's glasses alone).
     NothingDrawn,
     /// The image's box, or the pieces' move from the output into it, does not fit the
     /// coordinates (judgment-log 145: a client places its subsurfaces, and its window's
@@ -118,12 +118,19 @@ impl std::fmt::Display for Undressed {
     }
 }
 
+/// Whether a ghost is dressed for `piece`: it draws something in the ghost's image, or is the
+/// blur the window's client asked for (ADR-040), which goes with the ghost whatever the
+/// decoration draws.
+fn dresses_a_ghost<T>(piece: &UiPiece<T>) -> bool {
+    piece.draws_in_an_image() || matches!(piece, UiPiece::Glass(glass) if glass.is_clients())
+}
+
 impl<T: Clone> GhostDecoration<T> {
     /// What window `window`'s closing ghost is dressed in, its seed covering `surfaces`
     /// (physical px from the tree's origin) at `scale`: `latest`, what its output's latest
     /// frame drew of it, if that is at `scale`, the window's geometry (`geometry`, now) is the
-    /// one `latest` was drawn around, its surfaces are `plain` (need no adaptation), its pieces
-    /// draw something in an image (drawn by `R`), and the image's box and the pieces' move
+    /// one `latest` was drawn around, its surfaces are `plain` (need no adaptation), one of its
+    /// pieces dresses a ghost ([`dresses_a_ghost`]), and the image's box and the pieces' move
     /// into it fit the coordinates; else why not. The image's box holds the surfaces, the box
     /// the pieces were kept within (`LatestPieces::covers`) and every piece's element as `R`
     /// draws it moved into the image.
@@ -149,7 +156,7 @@ impl<T: Clone> GhostDecoration<T> {
             return Err(Undressed::ManagedColor);
         }
         let covers = latest.covers();
-        if covers.is_empty() || !latest.pieces().iter().any(UiPiece::draws_in_an_image) {
+        if covers.is_empty() || !latest.pieces().iter().any(dresses_a_ghost) {
             return Err(Undressed::NothingDrawn);
         }
         let tree = latest.tree();

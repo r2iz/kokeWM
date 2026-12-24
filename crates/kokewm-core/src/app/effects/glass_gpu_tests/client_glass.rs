@@ -4,7 +4,8 @@
 //! glasses:
 //!
 //! - a region of rectangles under a transparent client blurs the edge behind the window where
-//!   the region says and nowhere else, as the CPU reference does, at a scale of 1 and of 1.5,
+//!   the region says and nowhere else, as the CPU reference does, and to the pixel at a scale
+//!   of 1.5,
 //! - the color of a decorated window's frame lies evenly over its client's blur and is not in it,
 //! - while a zoom opens a decorated window, its client's blur goes with it, at its alpha, and
 //!   under its ghost while it closes.
@@ -66,35 +67,65 @@ fn clear(size: (u32, u32)) -> UiSceneRevision {
     framed_looking(size, Style::default(), None)
 }
 
+/// Across the red and blue windows' edge (`edge`, physical px) at `y` (logical px from the
+/// client's top) in a frame of `scale`, two px from it on the one side and one on the other.
+fn step_at(image: &Image8, scale: f64, y: f64) -> i32 {
+    let edge = (f64::from(RED.0) * scale) as u32;
+    let y = ((FRONT_AT.1 + y) * scale) as u32;
+    i32::from(image.rgba(edge - 2, y)[0]) - i32::from(image.rgba(edge + 1, y)[0])
+}
+
+fn assert_blurred_in_its_region_alone(image: &Image8, scale: f64) {
+    let inside = step_at(image, scale, 25.0);
+    assert!(inside < SHARP / 2, "blurred: {inside}");
+    for outside in [4.0, 46.0, 60.0] {
+        let step = step_at(image, scale, outside);
+        assert!(step >= SHARP - 4, "sharp at {outside}: {step}");
+    }
+}
+
 #[test]
 fn a_clients_region_blurs_through_the_app() {
-    let scales = [("1", 120, 1.0), ("1.5", 180, 1.5)];
-    for (what, wire, scale) in scales {
-        let mut s = asking(
-            "a_clients_region_blurs_through_the_app",
-            Scale120::from_wire(wire).expect("a scale"),
-        );
-        let actual = s.frame();
-        let expected = s.reference(|_, _| [0; 4]);
-        assert_matches(
-            &mut s.gpu,
-            &format!("client-glass-{what}"),
-            &expected,
-            &actual,
-            Tolerance::FILTERED,
-        );
-        let edge = (f64::from(RED.0) * scale) as u32;
-        let step = |y: f64| {
-            let y = ((FRONT_AT.1 + y) * scale) as u32;
-            i32::from(actual.rgba(edge - 2, y)[0]) - i32::from(actual.rgba(edge + 1, y)[0])
-        };
-        assert!(step(25.0) < SHARP / 2, "{what}: blurred: {}", step(25.0));
-        for outside in [4.0, 46.0, 60.0] {
-            let step = step(outside);
-            assert!(step >= SHARP - 4, "{what}: sharp at {outside}: {step}");
+    let mut s = asking("a_clients_region_blurs_through_the_app", Scale120::ONE);
+    let actual = s.frame();
+    let expected = s.reference(|_, _| [0; 4]);
+    assert_matches(
+        &mut s.gpu,
+        "client-glass",
+        &expected,
+        &actual,
+        Tolerance::FILTERED,
+    );
+    assert_blurred_in_its_region_alone(&actual, 1.0);
+    s.finish();
+}
+
+/// The reference draws a client's buffer at a scale of 1 only, so this looks at the frame alone:
+/// the blur's saturation changes every pixel it covers, and nothing else does.
+#[test]
+fn a_clients_region_blurs_at_a_fractional_scale_through_the_app() {
+    let scale = 1.5;
+    let mut s = asking(
+        "a_clients_region_blurs_at_a_fractional_scale_through_the_app",
+        Scale120::from_wire(180).expect("a scale"),
+    );
+    let actual = s.frame();
+    assert_blurred_in_its_region_alone(&actual, scale);
+    let ranges = REGION.map(|(x, y, w, h)| {
+        let px = |at: f64, v: i32| ((at + f64::from(v)) * scale) as u32;
+        let (left, top) = (px(FRONT_AT.0, x), px(FRONT_AT.1, y));
+        (left..px(FRONT_AT.0, x + w), top..px(FRONT_AT.1, y + h))
+    });
+    let edge = (f64::from(RED.0) * scale) as u32;
+    let (red, blue) = (actual.rgba(0, 0), actual.rgba(actual.width - 1, 0));
+    for y in 0..actual.height {
+        for x in 0..actual.width {
+            let behind = if x < edge { red } else { blue };
+            let blurred = ranges.iter().any(|(h, v)| h.contains(&x) && v.contains(&y));
+            assert_eq!(actual.rgba(x, y) != behind, blurred, "at {x}, {y}");
         }
-        s.finish();
     }
+    s.finish();
 }
 
 #[test]
