@@ -182,6 +182,16 @@ impl PresentError {
             _ => false,
         }
     }
+
+    /// Whether KMS refused the frame for a commit before it that is not done yet (EBUSY).
+    /// kokeWM queues no frame before its last flip: the commit is another's.
+    pub(crate) fn kms_busy(&self) -> bool {
+        let busy = rustix::io::Errno::BUSY.raw_os_error();
+        match self {
+            Self::Kms(e) => causes(e.as_ref()).filter_map(errno_of).any(|e| e == busy),
+            _ => false,
+        }
+    }
 }
 
 /// Whether a failure with `error` was for want of fds: EMFILE or ENFILE anywhere in its chain;
@@ -388,6 +398,16 @@ mod tests {
         assert_eq!(samples.get(), 0, "the errno or the kind told");
         assert!(fence_export.out_of_fds(at_the_limit));
         assert_eq!(samples.get(), 1, "no errno told");
+    }
+
+    /// ADR-044: only a refusal of KMS's with EBUSY in its chain is one.
+    #[test]
+    fn a_frame_refused_with_ebusy_found_kms_busy() {
+        let kms = |e: io::Error| PresentError::Kms(Box::new(ScanoutError::Kms(Box::new(e))));
+        assert!(kms(errno(rustix::io::Errno::BUSY)).kms_busy());
+        assert!(!kms(errno(rustix::io::Errno::INVAL)).kms_busy());
+        assert!(!PresentError::Kms(Box::new(ScanoutError::FlipPending)).kms_busy());
+        assert!(!PresentError::Allocate(errno(rustix::io::Errno::BUSY)).kms_busy());
     }
 
     /// W8-R3#2: an errno in the chain that is not EMFILE or ENFILE tells a failure that was not
