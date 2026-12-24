@@ -64,12 +64,12 @@ fn dragging(attached: Attached) -> (Tabs, ClientToplevelDrag, Option<(ClientTopl
 
 /// Ends a drag with `abort` for each of what may be attached. The client is told of the
 /// cancel (not of a drop) if `told`; `after` puts back what the abort changed besides.
-fn aborts(told: bool, abort: impl Fn(&mut Tabs), after: impl Fn(&mut Tabs)) {
+fn aborts(told: bool, abort: impl Fn(&mut Tabs, &ClientToplevelDrag), after: impl Fn(&mut Tabs)) {
     for attached in ATTACHED {
         let (mut tabs, drag, tab) = dragging(attached);
         let carried = attached == Attached::Carried;
         assert_eq!(tabs.fixture.state().interactive.is_active(), carried);
-        abort(&mut tabs);
+        abort(&mut tabs, &drag);
         tabs.both();
 
         tabs.assert_nothing_dragged();
@@ -102,6 +102,7 @@ fn aborts(told: bool, abort: impl Fn(&mut Tabs), after: impl Fn(&mut Tabs)) {
             assert_eq!(there, attached != Attached::Unmapped, "{attached:?}");
         }
         assert!(tabs.fixture.state().toplevel_drag.landing.is_none());
+        assert_eq!(tabs.fixture.state().toplevel_drag.placed, None);
         tabs.assert_nothing_dragged();
         drag.destroy();
         tabs.both();
@@ -114,7 +115,7 @@ fn aborts(told: bool, abort: impl Fn(&mut Tabs), after: impl Fn(&mut Tabs)) {
 fn escape_cancels_the_drag() {
     aborts(
         true,
-        |tabs| {
+        |tabs, _| {
             tabs.browser.take_seat_events();
             tabs.fixture.key(KEY_ESC, true);
         },
@@ -129,15 +130,26 @@ fn escape_cancels_the_drag() {
     );
 }
 
-/// The rest of the click belongs to the drag that Escape ended: the client under the pointer,
-/// which never saw the press, sees no release, and has the pointer after it.
+/// The rest of the click belongs to the drag that Escape or its client ended: the client under
+/// the pointer, which never saw the press, sees no release, and has the pointer after it.
 #[test]
-fn the_click_that_escape_ended_reaches_no_client() {
-    let (mut tabs, _, _, _) = Tabs::carrying();
+fn the_click_of_a_drag_given_up_reaches_no_client() {
+    the_rest_of_the_click_after(|tabs, _| {
+        tabs.fixture.key(KEY_ESC, true);
+        tabs.fixture.key(KEY_ESC, false);
+    });
+    the_rest_of_the_click_after(|tabs, drag| {
+        drag.destroy();
+        tabs.both();
+    });
+}
+
+fn the_rest_of_the_click_after(give_up: impl FnOnce(&mut Tabs, &ClientToplevelDrag)) {
+    let (mut tabs, drag, _, _) = Tabs::carrying();
     tabs.move_to(TARGET);
     tabs.other.take_seat_events();
-    tabs.fixture.key(KEY_ESC, true);
-    tabs.fixture.key(KEY_ESC, false);
+    give_up(&mut tabs, &drag);
+    tabs.assert_nothing_dragged();
     tabs.place(tabs.target_id, (300.0, 200.0));
     tabs.move_to((310.0, 210.0));
     assert_eq!(tabs.other.seat_events(), [], "no pointer yet");
@@ -224,7 +236,7 @@ fn escape_reaches_the_client_of_a_plain_drag() {
 fn the_source_going_ends_the_drag() {
     aborts(
         false,
-        |tabs| tabs.browser.destroy_drag_source().expect("destroyed"),
+        |tabs, _| tabs.browser.destroy_drag_source().expect("destroyed"),
         |_| {},
     );
 }
@@ -233,7 +245,7 @@ fn the_source_going_ends_the_drag() {
 fn the_lock_ends_the_drag() {
     aborts(
         true,
-        |tabs| tabs.other.lock_session().expect("a lock"),
+        |tabs, _| tabs.other.lock_session().expect("a lock"),
         |tabs| {
             let output = tabs.fixture.output_id();
             assert!(tabs.fixture.state_mut().scene_lock(output).is_some());
@@ -250,7 +262,7 @@ fn the_lock_ends_the_drag() {
 fn the_sessions_pause_ends_the_drag() {
     aborts(
         true,
-        |tabs| tabs.fixture.inject(InputEvent::PointerReset),
+        |tabs, _| tabs.fixture.inject(InputEvent::PointerReset),
         |_| {},
     );
 }
@@ -260,7 +272,7 @@ fn the_sessions_pause_ends_the_drag() {
 fn the_pointer_leaving_ends_the_drag() {
     aborts(
         true,
-        |tabs| tabs.fixture.inject(InputEvent::PointerLeft),
+        |tabs, _| tabs.fixture.inject(InputEvent::PointerLeft),
         |tabs| tabs.fixture.pointer_at(AT_THE_TOP.0, AT_THE_TOP.1),
     );
 }
@@ -269,7 +281,7 @@ fn the_pointer_leaving_ends_the_drag() {
 fn an_overview_mode_ends_the_drag() {
     aborts(
         true,
-        |tabs| {
+        |tabs, _| {
             let output = tabs.fixture.output_id();
             tabs.fixture
                 .state_mut()
@@ -282,32 +294,198 @@ fn an_overview_mode_ends_the_drag() {
     );
 }
 
+/// XML's `ongoing_drag`, which kokeWM lets pass: the client is done with the drag.
+#[test]
+fn the_toplevel_drag_going_ends_the_drag() {
+    aborts(true, |_, drag| drag.destroy(), |_| {});
+}
+
+/// As Chromium does when its carried window, or the one the drag is over, closes: the toplevel
+/// drag goes just before its source.
+#[test]
+fn a_client_that_tears_its_drag_down_lives_on() {
+    for (over, carried_goes) in [(NOWHERE, true), (NOWHERE, false), (TARGET, false)] {
+        let (mut tabs, drag, tab, _) = Tabs::carrying();
+        tabs.move_to(over);
+        if carried_goes {
+            tabs.browser.destroy_toplevel(tab).expect("closed");
+        } else if over == TARGET {
+            let target = tabs.target;
+            tabs.other.destroy_toplevel(target).expect("closed");
+            tabs.both();
+        }
+        drag.destroy();
+        tabs.browser.destroy_drag_source().expect("destroyed");
+        tabs.both();
+
+        tabs.assert_nothing_dragged();
+        assert!(tabs.browser.protocol_error().is_none());
+        tabs.assert_over();
+    }
+}
+
 /// The client goes with everything it had: its windows, its source, its toplevel drag.
 #[test]
 fn the_client_going_ends_the_drag() {
     for attached in ATTACHED {
         let (tabs, _, _) = dragging(attached);
-        let Tabs {
-            mut fixture,
-            browser,
-            mut other,
-            target_id,
-            ..
-        } = tabs;
-        fixture.disconnect(browser).expect("disconnected");
-        fixture.settle(&mut [&mut other]).expect("settled");
+        the_browser_goes(tabs);
+    }
+}
 
-        let state = fixture.state();
-        assert!(state.drag.is_none(), "{attached:?}");
-        assert!(!state.interactive.is_active());
-        assert_eq!(state.cursor.overridden(), None);
-        assert!(state.toplevel_drag.landing.is_none());
-        assert_eq!(fixture.census().count(DRAGS), 0);
-        fixture.button(BTN_LEFT, false);
-        fixture.click(TARGET.0, TARGET.1);
-        fixture.settle(&mut [&mut other]).expect("settled");
-        assert_eq!(fixture.state().windows().focus(), Some(target_id));
-        assert!(other.press_serial().is_some(), "the click arrives");
+fn the_browser_goes(tabs: Tabs) {
+    let Tabs {
+        mut fixture,
+        browser,
+        mut other,
+        target_id,
+        ..
+    } = tabs;
+    fixture.disconnect(browser).expect("disconnected");
+    fixture.settle(&mut [&mut other]).expect("settled");
+
+    let state = fixture.state();
+    assert!(state.drag.is_none(), "a drag goes on");
+    assert!(!state.interactive.is_active());
+    assert_eq!(state.cursor.overridden(), None);
+    assert!(state.toplevel_drag.landing.is_none());
+    assert_eq!(fixture.census().count(DRAGS), 0);
+    fixture.button(BTN_LEFT, false);
+    fixture.click(TARGET.0, TARGET.1);
+    fixture.settle(&mut [&mut other]).expect("settled");
+    assert_eq!(fixture.state().windows().focus(), Some(target_id));
+    assert!(other.press_serial().is_some(), "the click arrives");
+}
+
+/// What may end a drag, or come after it with the button down still.
+#[derive(Copy, Clone, Debug)]
+enum WayOut {
+    Release,
+    Escape,
+    Lock,
+    SourceGoes,
+    ClientGoes,
+}
+
+const WAYS_OUT: [WayOut; 5] = [
+    WayOut::Release,
+    WayOut::Escape,
+    WayOut::Lock,
+    WayOut::SourceGoes,
+    WayOut::ClientGoes,
+];
+
+/// Goes `way` out of the browser's `drag`: nothing is left of it, and its client may let the
+/// toplevel drag go.
+fn leaves_by(mut tabs: Tabs, drag: &ClientToplevelDrag, way: WayOut) {
+    match way {
+        WayOut::Release => tabs.release(),
+        WayOut::Escape => {
+            tabs.fixture.key(KEY_ESC, true);
+            tabs.fixture.key(KEY_ESC, false);
+        }
+        WayOut::Lock => {
+            tabs.other.lock_session().expect("a lock");
+            tabs.both();
+            tabs.assert_nothing_dragged();
+            let output = tabs.fixture.output_id();
+            assert!(tabs.fixture.state_mut().scene_lock(output).is_some());
+            tabs.fixture.state_mut().lock_frame_shown(output);
+            tabs.both();
+            tabs.release();
+            tabs.other.unlock_session().expect("an unlock");
+        }
+        // The client of a drag that was cancelled has none any more.
+        WayOut::SourceGoes if tabs.browser.drag_source().is_none() => tabs.release(),
+        WayOut::SourceGoes => tabs.browser.destroy_drag_source().expect("destroyed"),
+        WayOut::ClientGoes => return the_browser_goes(tabs),
+    }
+    tabs.both();
+    tabs.assert_nothing_dragged();
+    drag.destroy();
+    tabs.both();
+    assert!(tabs.browser.protocol_error().is_none(), "{way:?}");
+    tabs.assert_over();
+}
+
+/// The pressed surface goes, and a window is attached before the pointer moves: kokeWM giving
+/// that window the focus is what has Smithay end the drag, and nothing carries it then.
+#[test]
+fn a_window_attached_after_the_pressed_surface_went_is_not_carried() {
+    for way in WAYS_OUT {
+        for of_a_subsurface in [true, false] {
+            let mut tabs = Tabs::new();
+            let strip = tabs.strip;
+            let (tab, id) = tabs.new_tab();
+            tabs.map(tab);
+            tabs.place(id, (300.0, 200.0));
+            let part = of_a_subsurface.then(|| {
+                let part = tabs.browser.create_subsurface(strip, (0, 0));
+                let part = part.expect("a subsurface");
+                tabs.browser
+                    .attach_subsurface_shm(part, ShmContents::Zero)
+                    .expect("attached");
+                tabs.browser.commit(strip).expect("its place");
+                tabs.both();
+                part
+            });
+            let drag = tabs.drag();
+            if part.is_none() {
+                // Behind the browser's window, which the pointer is on.
+                tabs.place(id, (0.0, 0.0));
+            }
+            let there = tabs.rect(id);
+            match part {
+                Some(part) => {
+                    let gone = tabs.browser.destroy_subsurface_role(part);
+                    gone.expect("destroyed");
+                    let gone = tabs.browser.destroy_subsurface_surface(part);
+                    gone.expect("destroyed");
+                }
+                None => tabs.browser.destroy_toplevel(strip).expect("destroyed"),
+            }
+            tabs.attach(&drag, tab);
+
+            tabs.assert_nothing_dragged();
+            let told = tabs.browser.source_events();
+            assert_eq!(told.last(), Some(&SourceEvent::Cancelled));
+            assert!(!told.contains(&SourceEvent::DropPerformed), "{told:?}");
+            tabs.move_to(TARGET);
+            assert_eq!(tabs.rect(id), there, "{way:?}, {of_a_subsurface}");
+            leaves_by(tabs, &drag, way);
+        }
+    }
+}
+
+/// A drag on the press that opened its client's menu, whose grab has the pointer: it carries
+/// its window and ends as any other.
+#[test]
+fn a_drag_on_an_open_menus_press_carries_its_window() {
+    for way in WAYS_OUT {
+        let mut tabs = Tabs::new();
+        let strip = tabs.strip;
+        let (tab, id) = tabs.new_tab();
+        tabs.map(tab);
+        let drag = tabs.browser.prepare_toplevel_drag(MIME).expect("a drag");
+        tabs.attach(&drag, tab);
+        tabs.press();
+        let menu = tabs
+            .browser
+            .create_popup(
+                PopupParent::Toplevel(strip),
+                PopupSpec::at((20, 20), (30, 20)),
+            )
+            .expect("a popup");
+        tabs.browser.grab_popup(menu).expect("a grab request");
+        tabs.browser.commit_popup(menu).expect("the initial commit");
+        tabs.both();
+        assert!(tabs.fixture.state().seat.pointer.is_grabbed());
+        tabs.start();
+        assert_eq!(tabs.browser.popups_done(), [menu]);
+        assert!(tabs.is_carried(id));
+        tabs.move_to(NOWHERE);
+        assert_eq!(tabs.rect(id), Tabs::held_at(NOWHERE));
+        leaves_by(tabs, &drag, way);
     }
 }
 

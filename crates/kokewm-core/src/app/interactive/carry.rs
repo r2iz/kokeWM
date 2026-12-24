@@ -20,10 +20,8 @@ use crate::wm::ops::WmOp;
 /// How the drag that carried a window ended.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(in crate::app) enum CarryEnd {
-    /// The user let the window go over nothing that takes the drag: as a move's drop.
+    /// The user let the window go: as a move's drop, also where a client takes the drag.
     Dropped,
-    /// A client took the drop: the window stays where it is, in no snap zone.
-    Taken,
     /// The drag was cancelled.
     Cancelled,
 }
@@ -52,7 +50,6 @@ impl InteractiveState {
         self.released_at = Some(time_us);
         match end {
             CarryEnd::Dropped => {}
-            CarryEnd::Taken => self.preview = None,
             CarryEnd::Cancelled => self.forget_snap(),
         }
     }

@@ -135,6 +135,10 @@ impl WaylandDndGrabHandler for State {
         self.follow_focus();
         // So does the move of the window that drag carried.
         self.finish_interactive();
+        if !pointer.has_grab(serial) {
+            // One of these gave the pointer up again, which cancelled the drag.
+            return;
+        }
         self.drag = Some(Drag {
             icon: icon.map(|surface| DragIcon {
                 surface,
@@ -162,12 +166,7 @@ impl DndGrabHandler for State {
     ) {
         // A window the drag carries keeps the focus.
         self.drop_taken = validated && self.interactive.carried().is_none();
-        let end = if validated {
-            CarryEnd::Taken
-        } else {
-            CarryEnd::Dropped
-        };
-        self.toplevel_drag_ended(end, global_point_f64_from_smithay(location));
+        self.toplevel_drag_ended(CarryEnd::Dropped, global_point_f64_from_smithay(location));
         self.forget_drag();
     }
 
@@ -186,6 +185,7 @@ impl State {
             let pointer = self.seat.pointer.clone();
             let time = InputTime::from_micros(micros(self.clock.now()));
             pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+            pointer.frame(self);
             self.finish_interactive();
         }
     }
@@ -200,8 +200,8 @@ impl State {
     }
 
     /// Cancels the drag in progress if its client may attach windows to it: the user gave it
-    /// up (Escape), or the buttons go up without the user. The rest of its click reaches no
-    /// client.
+    /// up (Escape), or its client did, or the buttons go up without the user. The rest of its
+    /// click reaches no client. Outside the pointer.
     pub(super) fn cancel_toplevel_drag(&mut self) {
         if self.drags_toplevels() {
             // Replacing the drag's grab ends it (`cancelled` above).

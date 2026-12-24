@@ -327,6 +327,8 @@ impl State {
         }
         if let HeldBy::Press(button) = held_by {
             self.hold_pointer(Some(id), button);
+            // A grab it took over from (the policy ended its move) does not end this one.
+            self.interactive.released = false;
         }
         self.override_cursor(self.interactive.cursor());
         self.tell_held_move_end(id);

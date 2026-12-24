@@ -7,14 +7,17 @@ mod aborts;
 
 use koke_geom::{GlobalLogical, Point, Rect, Size};
 use koke_policy::contract::{
-    Answer, ChangeReason, DecorationMode as PolicyDecoration, Event, FromPolicy, InteractiveKind,
-    ManageReply, Reply, RequestKind, TiledEdges, ToPolicy, WindowState,
+    Answer, ChangeReason, Command, DecorationMode as PolicyDecoration, Event, FractionRect,
+    FromPolicy, GroupDecl, GroupId as PolicyGroupId, InteractiveKind, ManageReply, Reply,
+    RequestKind, SnapEdge, SnapResult, SnapTrigger, SnapZone, SnapZoneId, TiledEdges, ToPolicy,
+    WindowState,
 };
+use koke_time::MonoTime;
 use smithay::input::pointer::CursorIcon;
 
 use crate::app::census_keys::DRAGS;
 use crate::app::focus::{FocusTarget, Hit};
-use crate::app::policy::bridge::Effect;
+use crate::app::policy::bridge::{Effect, policy_window};
 use crate::app::policy::remote::ConnectionId;
 use crate::testkit::client::{
     ClientToplevel, ClientToplevelDrag, DecorationMode, DragEvent, PopupParent, PopupSpec,
@@ -104,7 +107,11 @@ impl Tabs {
 
     /// Presses the left button on the browser's window.
     fn press(&mut self) {
-        self.fixture.pointer_at(PRESS.0, PRESS.1);
+        self.press_at(PRESS);
+    }
+
+    fn press_at(&mut self, at: (f64, f64)) {
+        self.fixture.pointer_at(at.0, at.1);
         self.fixture.button(BTN_LEFT, true);
         self.both();
     }
@@ -193,6 +200,43 @@ impl Tabs {
             .attach_shm(tab, ShmContents::SizedPattern { width, height })
             .expect("committed");
         self.both();
+    }
+
+    /// The policy has the workspaces 1 and 2, for every output.
+    fn declare_groups(&mut self) {
+        let groups = [1, 2].map(|id| GroupDecl {
+            id: PolicyGroupId(id),
+            name: String::new(),
+            output: None,
+            cell: None,
+        });
+        self.fixture
+            .state_mut()
+            .apply_commands(vec![Command::DeclareGroups(groups.to_vec())], 2);
+    }
+
+    /// The policy has one snap zone: the left edge, for the left half.
+    fn snap_at_the_left(&mut self) {
+        let zone = SnapZone {
+            id: SnapZoneId(4),
+            outputs: Vec::new(),
+            trigger: SnapTrigger {
+                edge: SnapEdge::Left,
+                depth: 10.0,
+                corner: 100.0,
+                inner_edges: true,
+            },
+            result: SnapResult::Rect(FractionRect {
+                x: 0.0,
+                y: 0.0,
+                width: 0.5,
+                height: 1.0,
+            }),
+            transition: None,
+        };
+        self.fixture
+            .state_mut()
+            .apply_commands(vec![Command::DeclareSnapZones(vec![zone])], 2);
     }
 
     fn rect(&self, id: WindowId) -> Rect<f64, GlobalLogical> {
@@ -317,18 +361,6 @@ fn a_second_window_is_refused_while_one_is_attached() {
     let error = tabs.browser.protocol_error().expect("an error");
     assert_eq!(error.object_interface, "xdg_toplevel_drag_v1");
     assert_eq!(error.code, 0, "toplevel_attached");
-}
-
-#[test]
-fn a_toplevel_drag_outlives_its_drag() {
-    let mut tabs = Tabs::new();
-    let drag = tabs.drag();
-    drag.destroy();
-
-    assert!(tabs.fixture.roundtrip(&mut tabs.browser).is_err());
-    let error = tabs.browser.protocol_error().expect("an error");
-    assert_eq!(error.object_interface, "xdg_toplevel_drag_v1");
-    assert_eq!(error.code, 1, "ongoing_drag");
 }
 
 /// Before its drag starts (which the client may give up, or kokeWM deny without a word) and
@@ -497,6 +529,7 @@ fn a_window_mapped_again_is_in_the_workspace_under_the_pointer() {
     let mut tabs = Tabs::on(Fixture::two_outputs().expect("a fixture"));
     let outputs = tabs.fixture.output_ids();
     let groups = [GroupId(1), GroupId(2)];
+    tabs.declare_groups();
     for (&output, group) in outputs.iter().zip(groups) {
         let shown = Effect::Wm(WmOp::ShowGroup(output, Some(group)));
         tabs.fixture.state_mut().apply_effect(shown);
@@ -540,6 +573,59 @@ fn the_toplevel_drags_do_not_pile_up() {
     assert!(tabs.browser.protocol_error().is_none());
     let known = tabs.fixture.state().toplevel_drag.drags.len();
     assert!(known <= 16, "{known}");
+}
+
+/// A client asks for both a maximize and a fullscreen before its first commit: the window maps at
+/// its own size under the pointer (or where it was) all the same.
+#[test]
+fn a_new_window_that_asks_for_every_mode_maps_at_its_size() {
+    for fullscreen_first in [false, true] {
+        for ended in [false, true] {
+            let mut tabs = Tabs::new();
+            let drag = tabs.drag();
+            let (tab, id) = tabs.new_tab();
+            if fullscreen_first {
+                tabs.browser.set_fullscreen(tab).expect("asked");
+                tabs.browser.set_maximized(tab).expect("asked");
+            } else {
+                tabs.browser.set_maximized(tab).expect("asked");
+                tabs.browser.set_fullscreen(tab).expect("asked");
+            }
+            tabs.attach(&drag, tab);
+            tabs.move_to(NOWHERE);
+            if ended {
+                tabs.release();
+            }
+            tabs.map(tab);
+
+            let what = (fullscreen_first, ended);
+            assert_eq!(tabs.mode(id), WindowMode::Normal, "{what:?}");
+            assert_eq!(tabs.rect(id), Tabs::held_at(NOWHERE), "{what:?}");
+            assert_eq!(tabs.is_carried(id), !ended);
+        }
+    }
+}
+
+/// Out of a fullscreen window, in front of it.
+#[test]
+fn a_tab_of_a_fullscreen_window_is_in_front_of_it() {
+    let mut tabs = Tabs::new();
+    let (strip, strip_id) = (tabs.strip, tabs.strip_id);
+    tabs.browser.set_fullscreen(strip).expect("asked");
+    tabs.both();
+    tabs.take_size(strip);
+    assert_eq!(tabs.mode(strip_id), WindowMode::Fullscreen);
+    let drag = tabs.drag();
+    tabs.move_to(NOWHERE);
+    let (tab, id) = tabs.new_tab();
+    tabs.attach(&drag, tab);
+    tabs.map(tab);
+
+    assert_eq!(tabs.front(), id);
+    tabs.release();
+    assert_eq!(tabs.front(), id);
+    assert_eq!(tabs.mode(strip_id), WindowMode::Fullscreen);
+    assert_eq!(tabs.rect(id), Tabs::held_at(NOWHERE));
 }
 
 /// The client's offset may be any number: the pointer stays on the window.
@@ -782,17 +868,23 @@ fn a_drop_in_a_snap_zone_snaps() {
     tabs.assert_nothing_dragged();
 }
 
-/// A client takes the drop: it decides, not a snap zone; the window still attached stays
-/// where it is, with the focus.
+/// A client takes the drop where the preview shows: the window still attached, whose place is a
+/// move's (as the protocol has it), snaps there, with the focus.
 #[test]
-fn a_drop_a_client_takes_snaps_nothing() {
-    let (mut tabs, _, _, id) = Tabs::carrying();
+fn a_drop_a_client_takes_in_a_snap_zone_snaps() {
+    let (mut tabs, _, tab, id) = Tabs::carrying();
+    tabs.snap_at_the_left();
     let target = tabs.target_id;
-    tabs.place(target, (280.0, 0.0));
-    tabs.move_to((300.0, 0.0));
+    tabs.place(target, (0.0, 380.0));
+    tabs.move_to((3.0, 400.0));
+    assert!(matches!(
+        tabs.other.drag_events(),
+        [DragEvent::Enter { .. }]
+    ));
     let output = tabs.fixture.output_id();
     assert!(tabs.fixture.state().scene_snap_preview(output).is_some());
     tabs.release();
+    assert!(tabs.fixture.state().scene_snap_preview(output).is_none());
     let pipe = tabs.other.receive_drop(MIME).expect("the drop");
     tabs.both();
     let mut data = [0; 16];
@@ -801,14 +893,48 @@ fn a_drop_a_client_takes_snaps_nothing() {
     tabs.both();
 
     assert_eq!(&data[..read], DATA);
-    assert_eq!(tabs.mode(id), WindowMode::Normal);
-    assert_eq!(tabs.rect(id), Tabs::held_at((300.0, 0.0)));
+    tabs.take_size(tab);
+    assert_eq!(tabs.rect(id), rect(0.0, 0.0, 640.0, 800.0));
     assert_eq!(tabs.fixture.state().windows().focus(), Some(id));
     assert_eq!(tabs.front(), id);
     assert_eq!(
         tabs.browser.source_events().last(),
         Some(&SourceEvent::Finished)
     );
+    tabs.assert_nothing_dragged();
+}
+
+/// The browser takes its own tab back in a snap zone, and closes the tab's window right after
+/// the drop, before it took the zone's size: nothing waits for it.
+#[test]
+fn a_window_closed_right_after_a_taken_drop_leaves_nothing() {
+    let (mut tabs, drag, tab, id) = Tabs::carrying();
+    tabs.browser.accept_drags(MIME);
+    let (strip, strip_id) = (tabs.strip, tabs.strip_id);
+    tabs.place(strip_id, (280.0, 0.0));
+    tabs.move_to((300.0, 0.0));
+    let output = tabs.fixture.output_id();
+    assert!(tabs.fixture.state().scene_snap_preview(output).is_some());
+    tabs.release();
+    let configure = tabs.browser.last_configure(tab).expect("configured");
+    assert!(configure.maximized, "the zone's size is waited for");
+    tabs.browser.destroy_toplevel(tab).expect("docked");
+    tabs.browser.finish_drop().expect("finished");
+    drag.destroy();
+    tabs.both();
+
+    assert!(tabs.browser.protocol_error().is_none());
+    assert!(!tabs.window_ids().contains(&id));
+    assert!(tabs.fixture.state().scene_snap_preview(output).is_none());
+    assert_eq!(
+        tabs.browser.source_events().last(),
+        Some(&SourceEvent::Finished)
+    );
+    assert_eq!(tabs.mode(strip_id), WindowMode::Normal);
+    let focus = tabs.fixture.state().windows().focus();
+    assert_eq!(focus, Some(tabs.front()), "a window left has the focus");
+    tabs.browser.commit(strip).expect("it goes on");
+    tabs.both();
     tabs.assert_over();
 }
 
@@ -889,6 +1015,50 @@ fn a_window_dropped_before_it_maps_maps_at_the_drop() {
     }
 }
 
+/// Long after its drag it is a window like any other, unless the drag placed it before that:
+/// a client that is slow to draw still has it at the drop.
+#[test]
+fn a_window_committed_long_after_its_drag_is_placed_as_any() {
+    #[derive(Copy, Clone, Debug, PartialEq)]
+    enum Committed {
+        InTheDrag,
+        SoonAfter,
+        Late,
+    }
+    for committed in [Committed::InTheDrag, Committed::SoonAfter, Committed::Late] {
+        let mut tabs = Tabs::new();
+        let drag = tabs.drag();
+        let (tab, id) = tabs.new_tab();
+        tabs.attach(&drag, tab);
+        if committed == Committed::InTheDrag {
+            tabs.browser.commit(tab).expect("the initial commit");
+            tabs.both();
+        }
+        tabs.move_to(NOWHERE);
+        tabs.release();
+        if committed == Committed::SoonAfter {
+            tabs.browser.commit(tab).expect("the initial commit");
+            tabs.both();
+        }
+        let landing = tabs.fixture.state_mut().toplevel_drag.landing.as_mut();
+        landing.expect("the place is kept").until = MonoTime::ORIGIN;
+        if committed == Committed::Late {
+            tabs.map(tab);
+        } else {
+            tabs.browser
+                .ack_configure_and_attach(tab)
+                .expect("configured");
+            tabs.both();
+        }
+
+        let at_the_drop = tabs.rect(id) == Tabs::held_at(NOWHERE);
+        assert_eq!(at_the_drop, committed != Committed::Late, "{committed:?}");
+        let drag = &tabs.fixture.state().toplevel_drag;
+        assert!(drag.landing.is_none() && drag.placed.is_none());
+        tabs.assert_over();
+    }
+}
+
 /// The output it was dropped on went before it mapped: it maps where the user sees it.
 #[test]
 fn a_window_dropped_on_an_output_that_went_maps_on_the_one_left() {
@@ -938,6 +1108,100 @@ fn a_window_crosses_outputs_of_different_scales() {
     assert_eq!(tabs.fixture.state().windows.output_of(id), Some(outputs[1]));
     assert_eq!(tabs.browser.preferred_scales(tab), scales);
     tabs.assert_over();
+}
+
+/// Dropped on another output, the window is in the workspace shown there.
+#[test]
+fn a_drop_on_another_output_puts_the_window_in_its_workspace() {
+    let mut tabs = Tabs::on(Fixture::two_outputs().expect("a fixture"));
+    let outputs = tabs.fixture.output_ids();
+    let groups = [GroupId(1), GroupId(2)];
+    tabs.declare_groups();
+    for (&output, group) in outputs.iter().zip(groups) {
+        let shown = Effect::Wm(WmOp::ShowGroup(output, Some(group)));
+        tabs.fixture.state_mut().apply_effect(shown);
+    }
+    let drag = tabs.drag();
+    tabs.move_to(NOWHERE);
+    let (tab, id) = tabs.new_tab();
+    tabs.attach(&drag, tab);
+    tabs.map(tab);
+    let group = |tabs: &Tabs| tabs.fixture.state().windows().group(id);
+    assert_eq!(group(&tabs), Some(groups[0]));
+
+    tabs.move_to((1500.0, 200.0));
+    tabs.release();
+    assert_eq!(group(&tabs), Some(groups[1]));
+    assert_eq!(tabs.rect(id), Tabs::held_at((1500.0, 200.0)));
+    assert_eq!(tabs.front(), id);
+    tabs.assert_over();
+}
+
+/// The workspace of the output changes during the drag, and the client then lets the source and
+/// its toplevel drag go: the window goes with its workspace, and the policy and the keyboard
+/// hear which one has the focus.
+#[test]
+fn the_focus_a_window_let_go_loses_is_told() {
+    let mut tabs = Tabs::new();
+    let output = tabs.fixture.output_id();
+    tabs.declare_groups();
+    let show = |tabs: &mut Tabs, group| {
+        let shown = Effect::Wm(WmOp::ShowGroup(output, Some(GroupId(group))));
+        tabs.fixture.state_mut().apply_effect(shown);
+        tabs.both();
+    };
+    show(&mut tabs, 1);
+    let (target, target_id) = (tabs.target, tabs.target_id);
+    for (id, group) in [(tabs.strip_id, 1), (target_id, 2)] {
+        let into = Effect::Wm(WmOp::SetGroup(id, Some(GroupId(group))));
+        tabs.fixture.state_mut().apply_effect(into);
+    }
+    tabs.both();
+    let drag = tabs.drag();
+    tabs.move_to(NOWHERE);
+    let (tab, id) = tabs.new_tab();
+    tabs.attach(&drag, tab);
+    tabs.map(tab);
+    show(&mut tabs, 2);
+    assert_eq!(tabs.fixture.state().windows().focus(), Some(id));
+    tabs.other.take_seat_events();
+    tabs.browser.destroy_drag_source().expect("destroyed");
+    drag.destroy();
+    tabs.both();
+
+    assert_eq!(tabs.fixture.state().windows().focus(), Some(target_id));
+    let told = tabs.fixture.state().policy_events();
+    let focus = told.iter().rev().find_map(|event| match event {
+        Event::FocusChanged(focus) => Some(*focus),
+        _ => None,
+    });
+    assert_eq!(focus, Some(Some(policy_window(target_id))));
+    assert!(tabs.other.seat_events().iter().any(
+        |e| matches!(e, SeatEvent::KeyboardEnter { surface, .. } if *surface == Some(target))
+    ));
+    tabs.assert_nothing_dragged();
+}
+
+/// A snapped window goes back to its own size as well, and is tiled no more.
+#[test]
+fn a_snapped_window_goes_back_to_its_size_under_the_pointer() {
+    leaves_its_mode_at((20.0, 400.0), 600.0, |tabs, id| {
+        tabs.snap_at_the_left();
+        let (strip, at) = (tabs.strip, tabs.rect(id).origin());
+        tabs.fixture.key(KEY_LEFTMETA, true);
+        tabs.fixture.pointer_at(at.x() + 5.0, at.y() + 5.0);
+        tabs.fixture.button(BTN_LEFT, true);
+        tabs.fixture.key(KEY_LEFTMETA, false);
+        tabs.fixture.pointer_at(100.0, 400.0);
+        tabs.fixture.pointer_at(3.0, 400.0);
+        tabs.release();
+        assert!(tabs.fixture.state().windows().is_snapped(id));
+        assert_eq!(
+            tabs.browser.tiled(strip),
+            [true, false, true, true],
+            "left, top, bottom"
+        );
+    });
 }
 
 /// A maximized window goes back to its own size once the pointer took it far enough, held as
@@ -1018,23 +1282,30 @@ fn a_fullscreen_window_without_a_size_of_its_own_comes_under_the_pointer() {
 /// Attaches the browser's window, in the mode `enter` puts it in, to a drag from it, and moves
 /// it out.
 fn leaves_its_mode(enter: impl FnOnce(&mut Tabs, WindowId)) {
+    leaves_its_mode_at(PRESS, 1000.0, enter);
+}
+
+/// The same with the window pressed at `press`, and wider than `full_width` in its mode.
+fn leaves_its_mode_at(press: (f64, f64), full_width: f64, enter: impl FnOnce(&mut Tabs, WindowId)) {
     let mut tabs = Tabs::new();
     let (strip, id) = (tabs.strip, tabs.strip_id);
     enter(&mut tabs, id);
     tabs.both();
     tabs.take_size(strip);
     let full = tabs.rect(id);
-    assert!(full.width() > 1000.0, "{full:?}");
+    assert!(full.width() > full_width, "{full:?}");
     let drag = tabs.browser.prepare_toplevel_drag(MIME).expect("a drag");
     tabs.attach(&drag, strip);
-    tabs.press();
+    tabs.press_at(press);
     tabs.start();
-    tabs.move_to((PRESS.0 + 4.0, PRESS.1 + 4.0));
+    tabs.move_to((press.0 + 4.0, press.1 + 4.0));
     assert_eq!(tabs.rect(id), full, "not far enough");
 
     tabs.move_to((300.0, 200.0));
     tabs.take_size(strip);
     assert_eq!(tabs.mode(id), WindowMode::Normal);
+    assert!(!tabs.fixture.state().windows().is_snapped(id));
+    assert_eq!(tabs.browser.tiled(strip), [false; 4]);
     let held = tabs.rect(id);
     assert_eq!((held.width(), held.height()), (64.0, 48.0));
     assert!(
@@ -1124,7 +1395,63 @@ fn the_cursor_is_a_closed_hand_while_a_window_is_carried() {
     assert_eq!(shown(&tabs), None);
 }
 
-/// A policy host that answers when the test says so.
+/// Dropped over another window's title bar, the window under the pointer is the one dropped: its
+/// client's cursor shows, not the title bar's.
+#[test]
+fn the_cursor_after_the_drop_is_the_dropped_windows() {
+    let mut tabs = Tabs::new();
+    let (framed, framed_id) = tabs.new_tab();
+    tabs.browser
+        .decorate(framed, Some(DecorationMode::Server))
+        .expect("a decoration");
+    tabs.map(framed);
+    tabs.place(framed_id, (300.0, 200.0));
+    let drag = tabs.drag();
+    let (tab, id) = tabs.new_tab();
+    tabs.attach(&drag, tab);
+    tabs.map(tab);
+    let at = Point::new(320.0, 204.0);
+    tabs.move_to((at.x(), at.y()));
+    let behind = tabs.fixture.state().hit(at);
+    assert!(matches!(behind, Some(Hit::Decoration(on, _)) if on == framed_id));
+    tabs.fixture.button(BTN_LEFT, false);
+
+    assert_eq!(tabs.fixture.state().cursor.overridden(), None);
+    assert_eq!(tabs.rect(id), Tabs::held_at((at.x(), at.y())));
+    tabs.both();
+    tabs.assert_nothing_dragged();
+}
+
+/// The window does not wobble, though one the user moves does.
+#[test]
+fn a_carried_window_does_not_wobble() {
+    let mut tabs = Tabs::new();
+    tabs.fixture.bypass_trial_markers();
+    tabs.fixture.state_mut().animate_as_configured();
+    tabs.fixture.state_mut().hold_the_default_wobbly();
+    let (strip, id) = (tabs.strip, tabs.strip_id);
+    let drag = tabs.browser.prepare_toplevel_drag(MIME).expect("a drag");
+    tabs.press();
+    tabs.start();
+    tabs.attach(&drag, strip);
+    for x in [50.0, 100.0, 200.0, 300.0] {
+        tabs.move_to((x, 200.0));
+        assert!(!tabs.fixture.state().fx().wobbles(id), "at {x}");
+    }
+    tabs.release();
+    assert!(!tabs.fixture.state().fx().wobbles(id), "dropped");
+
+    let at = tabs.rect(id).origin();
+    tabs.fixture.key(KEY_LEFTMETA, true);
+    tabs.fixture.pointer_at(at.x() + 5.0, at.y() + 5.0);
+    tabs.fixture.button(BTN_LEFT, true);
+    tabs.fixture.key(KEY_LEFTMETA, false);
+    tabs.fixture.pointer_at(at.x() + 60.0, at.y() + 5.0);
+    assert!(tabs.fixture.state().fx().wobbles(id), "moved by the user");
+    tabs.release();
+}
+
+/// A policy host that answers when the test says so, with workspace 1 of two shown.
 struct SlowPolicy {
     host: FakePolicy,
     conn: ConnectionId,
@@ -1135,13 +1462,18 @@ impl SlowPolicy {
         let (ours, mut host) = FakePolicy::pair().expect("a socket pair");
         let state = tabs.fixture.state_mut();
         let conn = state.connect_policy(ours).expect("connected");
-        host.hello();
+        host.hello_in(6);
         assert!(tabs.fixture.state_mut().policy_readable(conn));
         host.pending();
+        tabs.declare_groups();
+        let output = tabs.fixture.output_id();
+        let shown = Effect::Wm(WmOp::ShowGroup(output, Some(GroupId(1))));
+        tabs.fixture.state_mut().apply_effect(shown);
         Self { host, conn }
     }
 
-    /// Answers the request to place a window with somewhere else, maximized.
+    /// Answers the request to place a window with somewhere else, maximized, tiled and in
+    /// workspace 2, which no output shows.
     fn place_elsewhere(&mut self, tabs: &mut Tabs) {
         let seq = self
             .host
@@ -1167,8 +1499,11 @@ impl SlowPolicy {
                 focus: false,
                 decoration: PolicyDecoration::Client,
                 open: None,
-                group: None,
-                tiled: TiledEdges::NONE,
+                group: Some(PolicyGroupId(2)),
+                tiled: TiledEdges {
+                    left: true,
+                    ..TiledEdges::NONE
+                },
             }),
             along: Vec::new(),
         }));
@@ -1177,8 +1512,8 @@ impl SlowPolicy {
     }
 }
 
-/// The policy says maximized, elsewhere, without the focus: the window maps at its own size
-/// under the pointer all the same, with it.
+/// The policy says maximized, tiled, elsewhere, in a workspace not shown, without the focus: the
+/// window maps at its own size under the pointer all the same, in the one shown, with it.
 #[test]
 fn the_policys_place_waits_for_no_dragged_window() {
     let mut tabs = Tabs::new();
@@ -1194,12 +1529,16 @@ fn the_policys_place_waits_for_no_dragged_window() {
 
     let configure = tabs.browser.last_configure(tab).expect("configured");
     assert_eq!((configure.size, configure.maximized), ((0, 0), false));
+    assert_eq!(tabs.browser.tiled(tab), [false; 4]);
     tabs.browser
         .ack_configure_and_attach(tab)
         .expect("configured");
     tabs.both();
     assert_eq!(tabs.mode(id), WindowMode::Normal);
     assert_eq!(tabs.rect(id), Tabs::held_at(NOWHERE));
-    assert_eq!(tabs.fixture.state().windows().focus(), Some(id));
+    let windows = tabs.fixture.state().windows();
+    assert_eq!(windows.focus(), Some(id));
+    assert_eq!(windows.group(id), Some(GroupId(1)));
+    assert_eq!(tabs.front(), id);
     assert!(tabs.is_carried(id));
 }

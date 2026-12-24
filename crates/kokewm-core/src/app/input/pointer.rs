@@ -388,6 +388,7 @@ pub(super) fn button(
     // A live cursor counts any press (m8-plan 3.2): its own buttons' first down, last up.
     state.live_cursors_buttons(&held_before);
     let pointer = state.seat.pointer.clone();
+    let dragged = state.dragged_window();
     let event = ButtonEvent {
         serial: SERIAL_COUNTER.next_serial(),
         time: InputTime::from_micros(time_us),
@@ -428,6 +429,12 @@ pub(super) fn button(
     }
     state.finish_interactive();
     state.finish_effect_drag();
+    // The window a drag had is under the pointer again once it is dropped.
+    let hit = if dragged.is_some() && state.dragged_window().is_none() {
+        state.hit(state.pointer_location())
+    } else {
+        hit
+    };
     show_compositor_cursor(state, hit.as_ref());
     // The last button up of a press no surface had (Smithay's click grab ends on none), or
     // of one whose grab kept the pointer where something else is under it now: the pointer

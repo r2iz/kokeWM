@@ -568,7 +568,8 @@ impl State {
     /// sends the initial configure that waited for the decision.
     pub(super) fn placement_decided(&mut self, id: WindowId, placement: Option<Placement>) {
         if let Some(placement) = placement {
-            self.place_new(id, self.placed_by_drag(id, placement));
+            let placement = self.placed_by_drag(id, placement);
+            self.place_new(id, placement);
         }
         self.send_initial_configure(id);
     }

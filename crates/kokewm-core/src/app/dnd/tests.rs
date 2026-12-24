@@ -9,8 +9,8 @@ use koke_geom::Point;
 use crate::app::census_keys::DRAGS;
 use crate::assert_census_eq;
 use crate::testkit::client::{
-    ClientSurface, ClientToplevel, DragEvent, PopupParent, PopupSpec, SeatEvent, ShmContents,
-    SourceEvent, TestClient,
+    ClientSurface, ClientToplevel, DragEvent, PointerFrame, PopupParent, PopupSpec, SeatEvent,
+    ShmContents, SourceEvent, TestClient,
 };
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::{BTN_LEFT, BTN_RIGHT, KEY_A};
@@ -731,4 +731,24 @@ fn a_drag_on_an_open_menus_press_ends_the_menu() {
         assert_eq!(t.fixture.census().count(DRAGS), 0);
         assert!(t.fixture.state().drag.is_none());
     }
+}
+
+/// The client under the pointer has it again as the drag's source goes, in a whole frame: a
+/// client takes nothing before the frame ends.
+#[test]
+fn the_pointer_comes_back_in_a_frame_after_the_source_went() {
+    let mut t = TwoClients::new();
+    t.start_drag(false);
+    t.move_to((80.0, 70.0));
+    t.target.take_pointer_frames();
+    t.source.destroy_drag_source().expect("destroyed");
+    t.both();
+
+    assert!(t.fixture.state().drag.is_none());
+    let frames = t.target.take_pointer_frames();
+    let entered = |frame: &PointerFrame| {
+        let mut events = frame.events.iter();
+        events.any(|e| matches!(e, SeatEvent::PointerEnter { .. }))
+    };
+    assert!(frames.iter().any(entered), "{frames:?}");
 }

@@ -5,15 +5,19 @@
 //!
 //! This module speaks the protocol and keeps which toplevel is attached to which source; the
 //! drag itself, and what moves with it, are the handler's. A source has one toplevel drag
-//! ever (`invalid_source`), a toplevel drag has one toplevel until that goes or unmaps
-//! ([`ToplevelDrags::toplevel_unmapped`]; else `toplevel_attached`), and it outlives its
-//! source's drag (`ongoing_drag`).
+//! ever (`invalid_source`), and a toplevel drag has one toplevel until that goes or unmaps
+//! ([`ToplevelDrags::toplevel_unmapped`]; else `toplevel_attached`).
 //!
-//! What the protocol asks for beyond that and kokeWM does not enforce: a source whose drag
-//! never started or was denied lets its toplevel drag go without an error (nothing would tell
-//! the client that such a drag ended); a toplevel drag made after `start_drag` works; and a
-//! source with a toplevel drag that a client sets as the selection is a selection (Smithay
-//! does not say which source that is).
+//! What the protocol asks for beyond that and kokeWM does not enforce:
+//!
+//! - A toplevel drag let go during its source's drag ends the drag, not the client
+//!   (`ongoing_drag`): Chromium 159 lets it go just before the source as a window of the drag
+//!   closes, and would lose all its windows.
+//! - One of a drag that never started or was denied goes without that error too: nothing would
+//!   tell the client that such a drag ended.
+//! - A toplevel drag made after `start_drag` works.
+//! - A source with a toplevel drag that a client sets as the selection is a selection (Smithay
+//!   does not say which source that is).
 
 use std::collections::HashMap;
 
@@ -35,8 +39,8 @@ pub(crate) trait ToplevelDragHandler {
     /// The toplevel drags the clients made.
     fn toplevel_drags(&mut self) -> &mut ToplevelDrags;
 
-    /// Whether a drag of `source` goes on.
-    fn is_dragged(&self, source: &WlDataSource) -> bool;
+    /// The client let the toplevel drag of `source` go: a drag of it that goes on ends.
+    fn toplevel_drag_let_go(&mut self, source: &WlDataSource);
 
     /// A toplevel was attached to a toplevel drag, or a toplevel drag went.
     fn attachment_changed(&mut self);
@@ -230,11 +234,7 @@ where
                     );
                 }
             }
-            drag::Request::Destroy => {
-                if state.is_dragged(source) {
-                    resource.post_error(drag::Error::OngoingDrag, "the drag has not ended");
-                }
-            }
+            drag::Request::Destroy => state.toplevel_drag_let_go(source),
             _ => unreachable!(),
         }
     }
