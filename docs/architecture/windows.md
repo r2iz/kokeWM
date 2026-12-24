@@ -14,7 +14,7 @@
 
 ## ポリシーへの問い合わせ
 
-C# ホストが `Hello` で対応バージョンの範囲を送り、[`koke-policy::session`](../../crates/koke-policy/src/session.rs) が双方で使える最新バージョンを選ぶ。コンポジタはバージョン 2〜6 に対応する。共通のバージョンがなければ接続を拒否する。
+C# ホストが `Hello` で対応バージョンの範囲を送り、[`koke-policy::session`](../../crates/koke-policy/src/session.rs) が双方で使える最新バージョンを選ぶ。コンポジタはバージョン 2〜7 に対応する。共通のバージョンがなければ接続を拒否する。
 
 接続時にウィンドウや出力の状態をまとめた `World` を送り、その後は要求やイベントに先立って差分を送る。ホストが `Resync` を要求すると全体を再送する。
 
@@ -44,7 +44,7 @@ C# ホストが `Hello` で対応バージョンの範囲を送り、[`koke-poli
 
 ### カーソル移動
 
-- `Changes.WarpCursor(Point)` が `Command.WarpCursor` を組み、ホストの `WireMapping` が `Command.warp_cursor` に写す。ホストと kokeWM はともに段 2–6 を話す。段 5 以下には `TierGate` がこの命令だけを外す。古い接続から届いても `bundle::check` が断る。宣言やその保存形式は変わらない。
+- `Changes.WarpCursor(Point)` が `Command.WarpCursor` を組み、ホストの `WireMapping` が `Command.warp_cursor` に写す。段 5 以下には `TierGate` がこの命令だけを外す。古い接続から届いても `bundle::check` が断る。宣言やその保存形式は変わらない。
 - `app::policy::bridge` から `Effect::WarpCursor` を受けた `app::arrange::Batch` は最後の有効な点だけを保つ。`commit_batch` で今すぐ反映できる窓の変更を済ませてから一度だけ動かす。サイズ変更の確定を待つ取引には残さない。後から届く commit でマウスの操作を巻き戻さないため。
 - `app::input::pointer` の `State::warp_cursor` が掴み、ロックと制約を確かめ、相対移動と同じ `onto_desktop` で出力内に収める。`move_to` が移動先を当て直し、座席の motion と frame、デコレーション、カーソルの更新を行う。`cursor_moved` から通常のカーソルの再描画が全出力に届く。装置からの入力や相対移動は作らない。束の最後の `refresh_pointer` が窓の変化だけを `Scene` で知らせる。
 
@@ -54,6 +54,14 @@ C# ホストが `Hello` で対応バージョンの範囲を送り、[`koke-poli
 - `app::policy::bridge` が `Effect::Tiled(id, wm::ops::TiledEdges)` と `Placement.tiled` に写す。辺は `wm::Windows` が窓ごとに持つ(`set_tiled`、`tiled`)。スナップの辺も `wm::Windows` が持つ(`set_snapped(id, Option<TiledEdges>)`、`snapped`)。どちらも値が変わったときだけ `generation` を進める。
 - `app::arrange` の `retile` だけが、クライアントの次の configure に載せる `tiled_*` を決める: 最大化と全画面はなし、スナップした窓はスナップの辺、ほかはポリシーの辺。載せる辺で装飾の insets(`configured_insets`)が変わるときは、保留の大きさを、それを求めた枠のまま新しい insets の内側に直す(保留の大きさがなければ `held_place` か今の枠)。`set_mode_on`、`forget_snapped`、`unsnap`、`snap_to`、ポリシーの `Place`(`batch_effect`)、`commit_batch`、`place_new` がそれを呼ぶ。`set_tiled` は辺を覚えて束に印(`Batch::retile`)を付けるだけで、configure の状態には触らない(束の最大化が取り消す大きさ変えの configure に途中の辺が乗らない)。`apply_batch` は束の `Effect::Tiled` を先に当てるので、同じ窓の `Place` や大きさの状態の configure に辺が乗る。印の付いた窓(`SetTiled` と、スナップを終えた `Place` と `SetState`)には `commit_batch` が `retile` して辺だけの configure を送り、待たない。`resize_to` は枠が同じでも、次の configure の insets が見えている insets と違うか、前の束がまだその窓を待つなら configure を送り(状態が前と同じなら新しい serial で)、`Place` はそれを待つ(古い束の置き場が後の `Place` を上書きしない)。新しい置き場(`Place`、大きさの状態の置き場、スナップの戻し)は `supersede_places` で、待つ束と同じ束が持つその窓の `Place` と真ん中への置きを外し、その窓の落としの到着・加わり・動かしの終わりを新しい束へ移す。加わり(`Held::Join`)は落としを外した最も新しい置き場の矩形を持ち(同じ束の後の置き場は `Batch::superseded` が書き換える)、当たるときに `join_arrival` がそれを見て、落としの出力の上なら加わり、ほかでは到着を終えるだけにする(J-12838)。同じ束の 2 つ目の `Place` は、束がもう待つ configure に乗るが、その大きさが前に求めたものと違えば `resize_to` が求め直す(J-12836、J-12837)。
 - kokeWM の装飾の状態 `SnappedLeft` などは、`ui::drive` の `window_states` がクライアントの状態から読むので、ポリシーの辺も映す。
+
+## クライアントが伝えるウィンドウの情報(Tier 7)
+
+- [`app::xdg_shell`](../../crates/kokewm-core/src/app/xdg_shell.rs) が xdg-dialog の `modal` を `ClientFacts` に入れ、[`app::toplevel_tag`](../../crates/kokewm-core/src/app/toplevel_tag.rs) が xdg-toplevel-tag の識別子と説明を契約の上限で切って `wm::Windows` に渡す。識別子と説明はアンマップで消える。
+- クリックと許可したアクティブ化は `WmOp::FocusFront` でフォーカスを移す。親に表示中のモーダルダイアログがあれば、`wm::Windows::modal_front` がその先を選ぶ。ポリシーの `Command::Focus` は `WmOp::Focus` のまま。
+- [`app::bell`](../../crates/kokewm-core/src/app/bell.rs) がクライアントごとの間隔を確かめ、ポリシーへの通知、枠の光、`[bell] command` の起動を行う。光はスキャンアウトだけの図形として場面に加わり、出力が描いている間だけ次のフレームを求める。
+
+上限や条件は [ADR-035](../adr/0035-small-window-protocols-and-tier-7.md) にある。
 
 ## 入力とフォーカス
 

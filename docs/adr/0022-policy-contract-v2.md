@@ -23,6 +23,7 @@ kokeWM と C# ポリシーホストは別々に更新できる。同じ [Protobu
 | 4 | M7 | エフェクト、シミュレーション、オーバービュー、シェーダ |
 | 5 | M8 | テキストの影、ライブカーソル、ウィンドウの移動、共有状態とアイコン、ホバー通知、クリック由来のトークン |
 | 6 | 2026-12-17 | カーソル移動、タイルの辺の指定 |
+| 7 | 2026-12-24 | モーダルダイアログ、クライアントが付けたタグ、ベル |
 
 送信側はメッセージだけでなく、oneof、列挙値、フィールドを省略したときの意味も交渉済みの Tier に合わせる。kokeWM が未対応のコマンドを受信した場合は、その種類ごとに 1 回警告して拒否し、接続を維持する。
 
@@ -46,7 +47,8 @@ kokeWM と C# ポリシーホストは別々に更新できる。同じ [Protobu
 | M6 | [2, 3] | [2, 3] |
 | M7 | [2, 4] | [2, 4] |
 | M8 | [2, 5] | [2, 5] |
-| 現行 | [2, 6] | [2, 6] |
+| 2026-12-17 以降 | [2, 6] | [2, 6] |
+| 現行 | [2, 7] | [2, 7] |
 
 ### 5. 送信しなくなったフィールドもスキーマに残す
 
@@ -231,7 +233,7 @@ Tier 2 以降は `Answer.along` に応答と同時に決めたコマンドを入
 | `DeclareGroups.groups` | 256 | 超過分を拒否 |
 | `GridCell` | 列・行ともに 64 まで | そのグループを拒否 |
 
-文字列は UTF-8 の文字境界で切る。`MAX_TAG` は 256 バイト。すべてのフィールドが最大長で各ウィンドウが home を持つ場合、700 ウィンドウの `World` は 1 MiB に収まるが、1000 では収まらない。約 740 ウィンドウまで収まると推定しているが、保証はしない（J-757、J-1062）。
+文字列は UTF-8 の文字境界で切る。`MAX_TAG` は 256 バイト。すべてのフィールドが最大長で各ウィンドウが home を持つ場合、700 ウィンドウの `World` は 1 MiB に収まるが、1000 では収まらない。約 740 ウィンドウまで収まると推定しているが、保証はしない（J-757、J-1062）。Tier 7 のタグ（128 バイト）と説明（256 バイト）も最大長にした場合は、550 ウィンドウまで収まる。
 
 タグを途中で切ると復元用の情報が失われるため、完全な `World` が収まらない場合は警告してホストを切断し、`FloatingPolicy` に移る。再接続後も同じ状態が続くと `GiveUp` に達する。
 
@@ -601,9 +603,9 @@ ANGLE の不感帯とドラッグ開始距離は記述子に含まれず、操�
 
 ### カーソル移動
 
-kokeWM とホストの版の範囲は [2, 6]、SDK API は 6。カーソル移動には `Command.kind` の `Point warp_cursor = 25` を使う。段 5 以下の相手に未知の oneof を送ると、同じ束のほかの命令や答えも失いうる。ホストは交渉した版でこの命令だけを外して一度警告する。段 6 の記述子と両言語で読む見本は `frozen/tier6.binpb` と `testdata/tier6/warp-cursor.frames`。
+導入時の版の範囲は kokeWM とホストともに [2, 6]、SDK API は 6。カーソル移動には `Command.kind` の `Point warp_cursor = 25` を使う。段 5 以下の相手に未知の oneof を送ると、同じ束のほかの命令や答えも失いうる。ホストは交渉した版でこの命令だけを外して一度警告する。段 6 の記述子と両言語で読む見本は `frozen/tier6.binpb` と `testdata/tier6/warp-cursor.frames`。
 
-`compatibility.rs` の `the_frozen_stages_are_in_the_schema_unchanged` は段 1–6 を調べる。今のスキーマと凍結の表を比べる検査は、段 5 の `the_fifth_stage_s_entries_are_the_freeze_table_s` から `stage_six_adds_only_its_commands_and_tiled_edges_to_stage_five`(前の名は `stage_six_adds_only_warp_cursor_to_stage_five`)に移した。段 6 の記述子と今のスキーマのどちらも、段 5 の記録にカーソル移動とタイル配置のフィールドと型だけを足した形であることを確かめる。
+`compatibility.rs` の `the_frozen_stages_are_in_the_schema_unchanged` は、凍結した段と候補の全部を調べる。凍結の表を比べる検査は、段 5 の `the_fifth_stage_s_entries_are_the_freeze_table_s` から `stage_six_adds_only_its_commands_and_tiled_edges_to_stage_five`(前の名は `stage_six_adds_only_warp_cursor_to_stage_five`)に移した。段 6 の記述子が、段 5 の記録にカーソル移動とタイル配置のフィールドと型だけを足した形であることを確かめる。
 
 座標は `OutputInfo.rect` と同じ大域の論理ピクセル。NaN と無限大を含む命令は個別に断る。束の最後の有効な点を現在の出力の和集合に収める。右端と下端は含めない。出力がない、ポインタが外にある、移動先が同じ、セッションがロック中、ボタン押下や窓の移動・大きさ変え、popup やドラッグなどの掴み、概観や画面の選択、クライアントの有効な lock または confine の間は何もしない。後で再生しない。移動の前に、同じ束でほかの出力にキーボードのフォーカスが移ったときも、フォーカスを失った窓の制約を解除する。
 
@@ -620,3 +622,32 @@ Sway のようなタイルのポリシーが、窓のクライアントに xdg-s
 - 辺と装飾の内側(2026-12-17、Codex の見直しの M1): 装飾の内側の幅(insets)が辺で変わるとき(`Snapped*` の状態で縁を外す装飾)、configure はそれが伝える辺の insets の内側の大きさを求める。辺だけが変わる configure と、今の枠と同じ大きさの `Place` は、求めていた枠(クライアントが大きさを選んだ窓は、待つ `Place` か見えている枠)を新しい insets の内側で求め直し(同じ大きさの `Place` もその configure を待つ)、新しい窓の最初の configure は答えの大きさから辺の insets を引く。insets の変わらない辺の変わりは大きさを変えず、束はその configure を待たない。前の束がまだ待つ窓への `Place` は、枠が同じでも自分の configure を待つので、前の束の置き場が後の `Place` を上書きしない(2026-12-17、Codex の 2 回目の見直しの M1。J-12835)。さらに新しい置き場は、待つ束(ほかの窓も待つ束を含む)と同じ束が持つその窓の置き場を外すので、ほかの窓を待って後で当たる古い束も窓を戻さない(Codex の 3 回目の見直しの M1。J-12836)。外された置き場と一緒に終わるもの(その窓の落としの到着、ワークスペースへの加わり、動かしの終わりの知らせ)は新しい置き場の束へ移り、加わるかどうかは、束が当たるときに、落としを外した最も新しい置き場が落としの出力の上にあるかで決まる(Codex の 5 回目の見直しの M1。J-12838)。同じ束で前の操作がもう大きさを求めた窓の `Place` は、枠が同じでも自分の大きさを求め直す(Codex の 4 回目の見直しの M1〜M3。J-12837)。
 - 新しい窓: `ManageReply.tiled` は最初の configure に、答えの大きさと状態と一緒に乗る(最大化か全画面で始まる窓には伝えず、そこから出たときに伝える)。窓は地図に載るまで世界にないので、`Answer.along` の `SetTiled` は前のとおり断られる。
 - kokeWM が描く装飾の状態 `SNAPPED_LEFT` などは、クライアントに伝える辺をそのまま映す。ポリシーが辺を言った窓も、スナップした窓と同じ見た目の状態になる。
+
+## Tier 7 のダイアログ、タグ、ベル
+
+kokeWM とホストの版の範囲は [2, 7]、SDK API は 7。値の決め方と画面での動作は [ADR-035](0035-small-window-protocols-and-tier-7.md) を参照。
+
+### 追加フィールド
+
+| 定義 | 内容 |
+|---|---|
+| `WindowInfo.modal = 13`、`ManageHints.modal = 8` | 親のあるモーダルダイアログ。親がなければ常に `false` |
+| `WindowInfo.toplevel_tag = 14`、`ManageHints.toplevel_tag = 9` | クライアントが付けた識別子。128 バイトまで。空文字列は未設定と同じ |
+| `WindowInfo.toplevel_description = 15`、`ManageHints.toplevel_description = 10` | クライアントが付けた説明。256 バイトまで |
+| `Event.bell = 17`、`Bell.window = 1` | 1 つのクライアントにつき 0.5 秒に 1 回まで。サーフェスの指定がないか、マップ中のウィンドウのものでなければ `window` を省略 |
+
+`WindowInfo.tag` はポリシーが `SetTag` で付ける値で、クライアントの `toplevel_tag` とは関係しない。長すぎる文字列はエラーにせず、UTF-8 の文字の境界で切る。
+
+ポリシーから送るコマンドは増えていない。
+
+### 送信条件と互換性
+
+- kokeWM は Tier 6 以下のホストに `modal` `toplevel_tag` `toplevel_description` を送らず、`Bell` はイベントごと送らない。新しい値だけが変わった場合も、旧 Tier には差分を送らない。`Resync` への応答も、交渉した Tier に合わせる。
+- `ManageHints` の値は最初に管理を尋ねるときのもの。後からの変更は `WorldDelta` で伝える。
+- ベルはロック中も、`[bell] visual = false` でも伝える。
+- 新しいホストが古い kokeWM に接続すると、SDK の `Modal` は `false`、`ToplevelTag` と `ToplevelDescription` は空文字列のままで、`OnBell` は呼ばれない。
+- 宣言スナップショットの形式は変わらない。
+
+### 記述子と通信テスト
+
+記述子の候補は `tier7.binpb`（48,113 バイト、SHA-256 `b8b205d8c1b7fc9ecb202b2ce36ec4bb362abff6e30d585fd914ac53cf291ca0`）。Rust の `tier7.rs` と C# の `Tier7Tests` が、同じ `testdata/tier7/toplevels-and-bell.frames` を読む。`stage_seven_adds_only_what_clients_say_of_toplevels_and_the_bell_to_stage_six` で、Tier 6 からの差が上の表だけであることを確認する。
