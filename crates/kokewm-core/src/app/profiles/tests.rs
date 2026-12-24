@@ -743,6 +743,7 @@ fn a_monitor_is_claimed_by_a_profile_that_names_it_and_turns_it_on() {
             ..HeadMatch::default()
         },
         settings: enabled(on),
+        mirror: Mirroring::default(),
     };
     let headset = HeadIdentity {
         make: "VRC".into(),
