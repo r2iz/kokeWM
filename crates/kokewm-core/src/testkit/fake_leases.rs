@@ -15,7 +15,7 @@ use smithay::reexports::rustix::io::Errno;
 use super::fake_color_kms::dp2;
 use super::fake_tty::{CRTCS, CURSOR_PLANES, FakeKms, PRIMARY_PLANES};
 use super::tty_journal::TtyEntry;
-use crate::backend::tty::atomic_plan::{DeviceSnapshot, cleared};
+use crate::backend::tty::atomic_plan::{AtomicPlan, DeviceSnapshot, cleared, cleared_after_lease};
 use crate::backend::tty::color::writer::{ColorKms as _, CommitMode};
 use crate::backend::tty::lease::{
     LeaseError, LeaseHead, LeaseKms, LeaseNumber, Leased, LeasedHead, LeasedOut, LesseeId,
@@ -142,14 +142,18 @@ impl FakeKms {
         if let Some(errno) = self.leases.refuse_next_end.take() {
             return Err(io::Error::from(errno).into());
         }
-        self.clear(&heads)?;
+        self.clear(&heads, cleared_after_lease)?;
         self.leases.out.take_back(lease);
         Ok(())
     }
 
-    /// Commits what clears `heads`: nothing of anyone else is written.
-    fn clear(&mut self, heads: &[LeasedHead]) -> io::Result<()> {
-        let Some(plan) = cleared(heads, &self.snapshot()) else {
+    /// Commits what `plan` clears of `heads`: nothing of anyone else is written.
+    fn clear(
+        &mut self,
+        heads: &[LeasedHead],
+        plan: fn(&[LeasedHead], &DeviceSnapshot) -> Option<AtomicPlan>,
+    ) -> io::Result<()> {
+        let Some(plan) = plan(heads, &self.snapshot()) else {
             return Ok(());
         };
         let theirs: Vec<u32> = heads.iter().flat_map(LeasedHead::objects).collect();
@@ -216,7 +220,7 @@ impl LeaseKms for FakeKms {
         {
             return Err(io::Error::from(Errno::BUSY).into());
         }
-        self.clear(&leased)?;
+        self.clear(&leased, cleared)?;
         let (ours, theirs) = UnixStream::pair()?;
         let living = self.leases.living();
         let lessee = (1..)

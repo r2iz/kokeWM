@@ -616,3 +616,37 @@ fn nothing_is_written_for_what_is_off_or_gone() {
     let plan = cleared(&[dp4_leased()], &now).expect("the CRTC is still on");
     assert!(plan.writes().iter().all(|w| w.object != DP4));
 }
+
+/// Kept from a lease that KMS could not end at once: the desktop took the connector back
+/// meanwhile and drives it with another CRTC.
+#[test]
+fn a_connector_the_desktop_drives_again_is_left_alone() {
+    let mut now = desk();
+    let dp4 = &mut now.connectors.get_mut(&DP4).unwrap().properties;
+    assert!(dp4.set(id::CRTC_ID, u64::from(CRTCS[0])));
+    assert!(dp4.set(id::HDR_OUTPUT_METADATA, 78));
+
+    let plan = cleared_after_lease(&[dp4_leased()], &now).expect("the lease's CRTC is on");
+
+    assert!(plan.writes().iter().all(|w| w.object != DP4));
+    assert!(plan.writes().contains(&w(CRTCS[2], id::ACTIVE, 0)));
+    let still_the_lessees = cleared_after_lease(&[dp4_leased()], &desk()).unwrap();
+    assert_eq!(
+        still_the_lessees.writes(),
+        cleared(&[dp4_leased()], &desk()).unwrap().writes()
+    );
+}
+
+#[test]
+fn only_the_planes_are_taken_off_without_a_modeset() {
+    let plan = planes_off(&[dp4_leased()], &desk()).expect("the primary plane is on");
+
+    let planes = [PRIMARIES[2], CURSORS[2]];
+    assert!(plan.writes().iter().all(|w| planes.contains(&w.object)));
+    let mut off = desk();
+    for plane in planes {
+        let properties = &mut off.planes.get_mut(&plane).unwrap().properties;
+        assert!(properties.set(id::FB_ID, 0) && properties.set(id::CRTC_ID, 0));
+    }
+    assert_eq!(planes_off(&[dp4_leased()], &off), None);
+}

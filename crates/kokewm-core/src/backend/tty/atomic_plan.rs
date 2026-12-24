@@ -300,13 +300,39 @@ pub(crate) fn plan(end: &EndState, now: &DeviceSnapshot) -> Result<AtomicPlan, P
     Ok(AtomicPlan(writes))
 }
 
-/// The atomic request that leaves nothing on `heads` of what the device `now` shows there (a
-/// head of the desktop before a lease, the lessee's after one): the connectors off their
-/// CRTCs with the default colorimetry and no HDR metadata, the CRTCs off without LUTs, CTM and
-/// VRR, the planes off. A connector's max bpc stays: it is a limit alone, whose default is the
-/// driver's own. None if nothing is left. An object that is gone (the connector of a dock)
-/// needs nothing.
+/// The atomic request that leaves nothing on `heads`, about to be leased, of what the device
+/// `now` shows there: the connectors off their CRTCs with the default colorimetry and no HDR
+/// metadata, the CRTCs off without LUTs, CTM and VRR, the planes off. A connector's max bpc
+/// stays: it is a limit alone, whose default is the driver's own. None if nothing is left. An
+/// object that is gone (the connector of a dock) needs nothing.
 pub(crate) fn cleared(heads: &[LeasedHead], now: &DeviceSnapshot) -> Option<AtomicPlan> {
+    cleared_objects(heads.iter().flat_map(LeasedHead::objects), now)
+}
+
+/// [`cleared`] for `heads` whose lease is over. A connector the desktop drives again, with a
+/// CRTC of its own, is left alone: only the lease's CRTCs are still to be turned off.
+pub(crate) fn cleared_after_lease(
+    heads: &[LeasedHead],
+    now: &DeviceSnapshot,
+) -> Option<AtomicPlan> {
+    let driven_again = |object: u32| {
+        let connector = now.connectors.get(&object);
+        let crtc = connector.map_or(0, |c| c.properties.value("CRTC_ID"));
+        crtc != 0 && heads.iter().all(|head| u64::from(head.crtc) != crtc)
+    };
+    let objects = heads.iter().flat_map(LeasedHead::objects);
+    cleared_objects(objects.filter(|&object| !driven_again(object)), now)
+}
+
+/// The part of [`cleared`] that takes the planes of `heads` off, which needs no modeset.
+pub(crate) fn planes_off(heads: &[LeasedHead], now: &DeviceSnapshot) -> Option<AtomicPlan> {
+    let planes = heads
+        .iter()
+        .flat_map(|head| [head.primary].into_iter().chain(head.cursor));
+    cleared_objects(planes, now)
+}
+
+fn cleared_objects(objects: impl Iterator<Item = u32>, now: &DeviceSnapshot) -> Option<AtomicPlan> {
     const OF_CONNECTOR: &[&str] = &["CRTC_ID", "HDR_OUTPUT_METADATA", COLORSPACE];
     const COLORSPACE: &str = "Colorspace";
     const OF_CRTC: &[&str] = &[
@@ -319,7 +345,7 @@ pub(crate) fn cleared(heads: &[LeasedHead], now: &DeviceSnapshot) -> Option<Atom
     ];
     const OF_PLANE: &[&str] = &["FB_ID", "CRTC_ID"];
     let mut writes = Vec::new();
-    for object in heads.iter().flat_map(LeasedHead::objects) {
+    for object in objects {
         let (properties, set) = if let Some(connector) = now.connectors.get(&object) {
             (&connector.properties, OF_CONNECTOR)
         } else if let Some(crtc) = now.crtcs.get(&object) {

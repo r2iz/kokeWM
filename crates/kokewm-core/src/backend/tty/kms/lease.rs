@@ -5,6 +5,8 @@ use std::collections::BTreeSet;
 use std::fs::OpenOptions;
 use std::io;
 use std::os::fd::{AsFd as _, OwnedFd};
+use std::thread;
+use std::time::Duration;
 
 use rustix::io::Errno;
 use smithay::backend::drm::{DrmDeviceFd, PlaneClaim};
@@ -12,13 +14,18 @@ use smithay::reexports::drm::control::{
     self, AtomicCommitFlags, Device as _, LeaseId, RawResourceHandle, crtc,
 };
 
-use super::super::atomic_plan::cleared;
+use super::super::atomic_plan::{AtomicPlan, cleared, cleared_after_lease, planes_off};
 use super::super::card::primary_plane;
 use super::super::device_test::read_snapshot;
 use super::super::lease::{
     LeaseError, LeaseHead, LeaseKms, LeaseNumber, Leased, LeasedHead, LesseeId,
 };
 use super::{KmsDevice, atomic_request};
+
+/// How often, and how far apart, the end of a lease asks whether the lessee's last frame is
+/// shown: for some refreshes.
+const LAST_FRAME_ASKS: u32 = 10;
+const LAST_FRAME_ASK: Duration = Duration::from_millis(4);
 
 /// Revokes the kernel's lease of `lessee`, or finds it gone with its lessee's fd.
 fn revoke(fd: &DrmDeviceFd, LesseeId(lessee): LesseeId) -> io::Result<()> {
@@ -28,15 +35,34 @@ fn revoke(fd: &DrmDeviceFd, LesseeId(lessee): LesseeId) -> io::Result<()> {
     }
 }
 
-/// Turns `heads` off and clears what was set on them, if anything is left.
-fn clear(fd: &DrmDeviceFd, heads: &[LeasedHead]) -> io::Result<()> {
-    match cleared(heads, &read_snapshot(fd)?) {
-        Some(plan) => fd.atomic_commit(
-            AtomicCommitFlags::ALLOW_MODESET,
-            atomic_request(plan.writes())?,
-        ),
-        None => Ok(()),
+/// Commits `plan`, a modeset, once what was committed to its CRTCs before is done.
+fn modeset(fd: &DrmDeviceFd, plan: Option<AtomicPlan>) -> io::Result<()> {
+    let Some(plan) = plan else {
+        return Ok(());
+    };
+    let request = atomic_request(plan.writes())?;
+    fd.atomic_commit(AtomicCommitFlags::ALLOW_MODESET, request)
+}
+
+/// Commits `plan`, planes to take off, once the lessee's last frame is shown: with EBUSY it
+/// fails when that is not soon. A frame whose GPU work hangs is not shown before the kernel
+/// resets the GPU, and a [`modeset`] would hold the session up until then.
+fn take_off(fd: &DrmDeviceFd, plan: Option<AtomicPlan>) -> io::Result<()> {
+    let Some(plan) = plan else {
+        return Ok(());
+    };
+    let request = atomic_request(plan.writes())?;
+    for _ in 0..LAST_FRAME_ASKS {
+        match fd.atomic_commit(AtomicCommitFlags::NONBLOCK, request.clone()) {
+            Err(e) if Errno::from_io_error(&e) == Some(Errno::BUSY) => {
+                thread::sleep(LAST_FRAME_ASK);
+            }
+            // A driver may refuse a CRTC without its primary plane: the modeset tells whether
+            // the CRTC goes off.
+            _ => return Ok(()),
+        }
     }
+    Err(Errno::BUSY.into())
 }
 
 impl KmsDevice {
@@ -105,7 +131,8 @@ impl LeaseKms for KmsDevice {
             leased.push(head);
             held.extend(claims);
         }
-        clear(self.device_fd(), &leased)?;
+        let fd = self.device_fd();
+        modeset(fd, cleared(&leased, &read_snapshot(fd)?))?;
         let objects: Vec<RawResourceHandle> = leased
             .iter()
             .flat_map(LeasedHead::objects)
@@ -135,7 +162,9 @@ impl LeaseKms for KmsDevice {
         let Some(heads) = self.leases.revoke(lease, |lessee| revoke(fd, lessee))? else {
             return Ok(());
         };
-        clear(fd, heads)?;
+        let now = read_snapshot(fd)?;
+        take_off(fd, planes_off(heads, &now))?;
+        modeset(fd, cleared_after_lease(heads, &now))?;
         self.leases.take_back(lease);
         Ok(())
     }

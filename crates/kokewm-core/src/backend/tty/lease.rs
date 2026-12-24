@@ -103,7 +103,8 @@ pub(crate) trait LeaseKms {
 
     /// Revokes `lease` unless it is gone already, turns its CRTCs off, clears what its lessee
     /// set and takes the objects back. On an error they stay leased out: it is to be asked
-    /// again. A lease the device does not know is ended.
+    /// again; so it is while a frame of the lessee's is still to be shown, which is not waited
+    /// for. A lease the device does not know is ended.
     fn end_lease(&mut self, lease: LeaseNumber) -> Result<(), LeaseError>;
 
     /// The CRTCs leased out.
