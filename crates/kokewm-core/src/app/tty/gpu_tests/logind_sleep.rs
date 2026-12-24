@@ -4,9 +4,9 @@
 //! and read back as one that was on through the suspend is (`wake`), with the same tries
 //! again. Should logind never tell of the wake, the time slept, a VT switch back and kokectl
 //! each light the head. A head made anew while the machine slept (its mode changed, it began
-//! or ended to mirror, it was turned off and on, it went and came back) is lit after the wake
-//! as one that was not is. logind is played by the test, and the machine never sleeps
-//! (`FakeSleep`).
+//! or ended to mirror, it was turned off and on, it went and came back, it was leased) is lit
+//! after the wake as one that was not is. logind is played by the test, and the machine never
+//! sleeps (`FakeSleep`).
 
 use std::io::Read as _;
 use std::os::fd::OwnedFd;
@@ -23,7 +23,9 @@ use super::output_change::{DESK, DP2, DP4, mode, on};
 use super::{LIMITS, Session, one_line};
 use crate::app::ipc::answer;
 use crate::app::tty::power::HeadPower;
+use crate::backend::tty::lease::LeaseKms as _;
 use crate::output::configure::{HeadId, Mode, Shows};
+use crate::testkit::client::{ClientLease, LeaseAnswer, TestClient};
 use crate::testkit::fake_color_kms::dp2;
 use crate::testkit::log_capture::capture;
 use crate::testkit::tty_journal::TtyEntry;
@@ -34,6 +36,9 @@ const POWERED_ON: [TtyEntry; 3] = [
     TtyEntry::Draw { full: true },
     TtyEntry::Queue { modeset: true },
 ];
+
+/// The `config.toml` that lists DP-4 for leases.
+const DP4_FOR_LEASE: &str = "[lease]\nconnectors = [\"DP-4\"]\n";
 
 /// logind's end of a delay inhibitor.
 struct Logind(UnixStream);
@@ -99,6 +104,28 @@ impl Session {
     fn dp4_is_to(&mut self, dir: &Path, asked: &str) {
         std::fs::write(dir.join("outputs.toml"), format!("{DESK}{asked}\n")).expect("written");
         self.app.reload_outputs();
+    }
+
+    /// `client` leases DP-4, listed for it; `offered` counts the connectors offered to it
+    /// before.
+    fn dp4_is_leased(&mut self, client: &mut TestClient, offered: usize) -> ClientLease {
+        let lease = self.leases(client, offered);
+        assert_eq!(client.lease_answers(lease), [LeaseAnswer::Granted]);
+        assert!(!self.driven().contains_key(&DP4), "the lessee's");
+        lease
+    }
+
+    /// DP-4 is taken back from its lessee.
+    fn dp4_is_given_back(&mut self, dir: &Path) {
+        self.config_is(dir, "");
+        self.until_app("DP-4 is driven again", |s| s.driven().contains_key(&DP4));
+    }
+
+    /// `config.toml` in `dir` is `config`, and is read again.
+    fn config_is(&mut self, dir: &Path, config: &str) {
+        std::fs::write(dir.join("config.toml"), config).expect("written");
+        let state = self.app.runtime.state_mut();
+        state.reload_config().expect("reloaded");
     }
 
     fn mode_of(&self, head: HeadId) -> Option<Mode> {
@@ -322,6 +349,40 @@ fn a_head_that_begins_or_ends_to_mirror_while_the_machine_sleeps_is_lit_after_it
     s.app.runtime.state_mut().resumed_from_sleep();
     s.until_both_are_lit("DP-4 is on the desktop after the wake");
     assert_eq!(shows(&s), Some(Shows::Desktop));
+    s.end();
+}
+
+/// DP-4 is let go for a lease only once it is on again after the sleep it was listed in: until
+/// then it may as well be in a deep sleep of its own. Leased, it is not the wake's to light, and
+/// given back it is lit: at once after the wake, and by the wake during a sleep.
+#[test]
+fn a_monitor_leased_around_a_sleep_is_lit_once_it_is_given_back() {
+    let _slot = GpuSlot::acquire();
+    let (mut s, dir) = on(DESK);
+    let mut client = s.connect();
+
+    s.every_head_to_sleep();
+    s.config_is(dir.path(), DP4_FOR_LEASE);
+    s.app.runtime.state_mut().resumed_from_sleep();
+    let lease = s.dp4_is_leased(&mut client, 0);
+    s.until(&mut client, "DP-2 is lit", |s, _| s.heads_on() == [DP2]);
+
+    s.every_head_to_sleep();
+    s.app.runtime.state_mut().resumed_from_sleep();
+    s.until(&mut client, "DP-2 is lit again", |s, _| {
+        s.heads_on() == [DP2]
+    });
+    assert_eq!(client.lease_answers(lease), [LeaseAnswer::Granted]);
+    assert_eq!(s.app.kms.leased_crtcs().len(), 1, "still the lessee's");
+    s.dp4_is_given_back(dir.path());
+    s.until_both_are_lit("DP-4 is given back after the wake");
+
+    s.config_is(dir.path(), DP4_FOR_LEASE);
+    s.dp4_is_leased(&mut client, 1);
+    s.every_head_to_sleep();
+    s.dp4_is_given_back(dir.path());
+    s.app.runtime.state_mut().resumed_from_sleep();
+    s.until_both_are_lit("DP-4 was given back during the sleep");
     s.end();
 }
 
