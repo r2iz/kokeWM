@@ -3,7 +3,8 @@
 //! the nested host's seat and the testkit all hand over [`InputEvent`]s, which go through
 //! one path in the app. Pure: the bindings (`binding`, `table`, `emergency`), the routing
 //! of keys with the presses it took, the virtual keyboards' among them, and the repeat of
-//! bindings (`keys`, `repeat`), the queue that holds input while the policy decides a
+//! bindings (`keys`, `repeat`), the keys of the applications' global shortcuts
+//! (`shortcut_keys`), the queue that holds input while the policy decides a
 //! binding (`hold`), the exit binding's confirmation (`exit`), what each device is set to
 //! (`device`), what a motion does while a client constrains the pointer (`constraint`), the
 //! keysyms of a virtual keyboard's own keymap (`own_keymap`) and which changes of the window
@@ -24,6 +25,7 @@ pub(crate) mod hover;
 pub(crate) mod keys;
 pub(crate) mod own_keymap;
 pub(crate) mod repeat;
+pub(crate) mod shortcut_keys;
 pub(crate) mod table;
 
 use koke_geom::{GlobalLogical, OutputLogical, Point};

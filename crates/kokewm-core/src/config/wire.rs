@@ -54,6 +54,8 @@ pub(super) struct Settings {
     input: Input,
     #[serde(deserialize_with = "table")]
     bindings: bindings::Settings,
+    #[serde(deserialize_with = "table")]
+    global_shortcuts: global_shortcuts::Settings,
     /// `[[startup]]`: the commands started once the session serves, in this order.
     #[serde(deserialize_with = "tables")]
     startup: Vec<StartupCommand>,
@@ -300,6 +302,7 @@ impl Settings {
         Config {
             input: self.input.into_config(problems),
             bindings: self.bindings.into_config(problems),
+            global_shortcuts: self.global_shortcuts.into_config(problems),
             startup: self.startup,
             cursor: self.cursor,
             icons: self.icons,

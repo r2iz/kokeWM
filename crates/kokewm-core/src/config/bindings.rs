@@ -454,7 +454,7 @@ impl BindingValue {
     }
 }
 
-fn key_segment(key: &str) -> String {
+pub(super) fn key_segment(key: &str) -> String {
     if !key.is_empty()
         && key
             .bytes()

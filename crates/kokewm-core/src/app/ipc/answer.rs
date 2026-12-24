@@ -192,6 +192,7 @@ pub(crate) fn answer(target: &mut impl IpcTarget, request: Request) -> Response 
         ),
         Request::Outputs => Response::ok(&outputs(target)),
         Request::ConfigReload => reload_config(target.state_mut()),
+        Request::ShortcutsList => Response::ok(&target.state_mut().global_shortcuts_list()),
         Request::OutputScale {
             output,
             scale,

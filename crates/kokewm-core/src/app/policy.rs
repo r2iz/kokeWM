@@ -752,7 +752,8 @@ impl State {
     /// that were `refused` (FloatingPolicy's are only logged). A declaration whose keys a
     /// default binding of the configuration holds is kokeWM's choice (the switcher's Alt+Tab
     /// before the policy's: m4-plan 12 の 8), logged without a warning; one whose keys the
-    /// user configured is warned of.
+    /// user configured is warned of. The applications' global shortcuts get their keys anew:
+    /// every change of the configuration's, the policy's and the Mod key comes by here.
     fn install_policy_bindings(&mut self, table: BindingTable, refused: Vec<Refused>) {
         let mod_key = table.mod_key();
         let configured = |spec: &str| {
@@ -774,6 +775,7 @@ impl State {
             }
         }
         self.input.set_bindings(table);
+        self.assign_global_shortcuts();
         if self.policy.declarations.bindings.declarer() == Declarer::Policy {
             self.tell_policy_event(bridge::bindings_refused(&refused));
         }

@@ -548,6 +548,7 @@ fn the_faces_and_logind_are_on_as_the_session_and_the_configuration_say() {
                 .with(Face::Screenshot)
                 .with(Face::ScreenSaver)
                 .with(Face::PowerManagement)
+                .with(Face::GlobalShortcuts)
         ))
     );
 
@@ -791,6 +792,12 @@ fn start(
     )
     .expect("the D-Bus thread");
     (service, handle, events)
+}
+
+/// The faces [`start`] publishes: all but the global shortcuts', which it gives no
+/// shortcuts to (`app::global_shortcuts` tests them).
+fn started_faces() -> impl Iterator<Item = Face> {
+    (Face::ALL.iter().copied()).filter(|face| *face != Face::GlobalShortcuts)
 }
 
 /// m3-plan P2 and P3 on a private bus: `GetCurrentState` answers from the compositor's
@@ -2073,12 +2080,10 @@ fn the_faces_tell_of_their_names_lost_when_the_bus_goes() {
 
     drop(bus);
 
-    let lost: Vec<_> = Face::ALL
-        .iter()
+    let lost: Vec<_> = started_faces()
         .map(|_| events.recv_timeout(TIMEOUT))
         .collect();
-    let names: Vec<_> = Face::ALL
-        .iter()
+    let names: Vec<_> = started_faces()
         .map(|face| Ok(DbusEvent::NameLost(face.bus_name())))
         .collect();
     assert_eq!(lost, names);
@@ -2147,7 +2152,7 @@ fn the_idle_holds_are_released_when_the_session_bus_closes() {
     let daemon = nix::unistd::Pid::from_raw(i32::try_from(bus.pid()).expect("a pid"));
     nix::sys::signal::kill(daemon, nix::sys::signal::Signal::SIGKILL).expect("killed");
 
-    for face in Face::ALL {
+    for face in started_faces() {
         assert_eq!(
             events.recv_timeout(TIMEOUT),
             Ok(DbusEvent::NameLost(face.bus_name()))

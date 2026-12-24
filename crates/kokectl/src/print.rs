@@ -2,6 +2,7 @@
 //! What kokectl prints of kokeWM's answer, for people.
 
 mod shell;
+mod shortcuts;
 mod ui;
 
 use std::fmt::Write as _;
@@ -30,6 +31,7 @@ pub(crate) fn reply(request: &Request, payload: Value) -> Result<String, IpcErro
         Request::DebugSurfaces => surfaces(&reply::decode(payload)?),
         Request::DebugToplevels { focused } => toplevels(&reply::decode(payload)?, *focused),
         Request::DebugUi { .. } => ui::ui(&reply::decode(payload)?),
+        Request::ShortcutsList => shortcuts::shortcuts(&reply::decode(payload)?),
         Request::ToplevelList => shell::toplevels(&reply::decode(payload)?),
         Request::WorkspaceList => shell::workspaces(&reply::decode(payload)?),
         Request::EffectsStatus | Request::EffectsReset { .. } => effects(&reply::decode(payload)?),
