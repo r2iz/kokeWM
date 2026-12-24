@@ -235,7 +235,9 @@ pub(super) fn check(profiles: &[Profile]) -> Vec<(usize, MirrorProblem)> {
         else {
             continue;
         };
-        let mirrors_another = |other: &Profile| source(other).is_some_and(|of| of != *wanted);
+        // What it mirrors may be the wanted output itself, which then mirrors none.
+        let mirrors_another =
+            |other: &Profile| source(other).is_some_and(|of| !of.is_compatible(wanted));
         let certain = profiles
             .iter()
             .filter(|other| {

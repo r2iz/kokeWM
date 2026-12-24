@@ -248,9 +248,20 @@ fn a_files_certain_chains_and_cycles_are_found() {
                     connector("A"),
                     Some(MirrorWish::Of(product("X", Some("1")))),
                 ),
-                profile(product("X", None), of("C")),
+                profile(product("X", None), Some(MirrorWish::Of(product("Y", None)))),
             ],
             vec![(0, MirrorProblem::Chain(output(2)))],
+        ),
+        // Serial 1 may be on C, which every head of the model mirrors but itself.
+        (
+            vec![
+                profile(
+                    connector("A"),
+                    Some(MirrorWish::Of(product("X", Some("1")))),
+                ),
+                profile(product("X", None), of("C")),
+            ],
+            vec![],
         ),
     ] {
         assert_eq!(check(&profiles), expected, "{profiles:?}");

@@ -173,6 +173,33 @@ fn a_mirror_is_powered_as_its_source() {
     assert_eq!(power(&own.mirrored(dp4, None, &heads)), Power::Off);
 }
 
+/// The session idled or slept, or all was turned off, before an output became a mirror. It is
+/// lit with its source, and stays lit once it mirrors none.
+#[test]
+fn an_on_of_the_source_lets_its_mirror_on_for_good() {
+    let heads = heads();
+    let (dp2, dp4) = (&heads[0].identity, &heads[1].identity);
+    let desktop = unset();
+    for (off, on) in [
+        (PowerAsk::IdleOff, PowerAsk::Wake),
+        (PowerAsk::SleepOff, PowerAsk::Resume),
+        (PowerAsk::ExternalOff, PowerAsk::ExplicitOn),
+    ] {
+        let asks = [(dp2.clone(), off), (dp4.clone(), off)];
+        let dark = desktop.powered_many(&asks, &heads, &desktop.desired(&heads));
+        let mirroring = dark.mirrored(dp4, Some(dp2), &heads);
+        let shown = mirroring.desired(&heads);
+
+        let lit = mirroring.powered_many(&[(dp2.clone(), on)], &heads, &shown);
+
+        let ended = lit.mirrored(dp4, None, &heads).desired(&heads);
+        assert_eq!(ended.get(DP4).expect("DP-4").power, Power::On, "{on:?}");
+        let off_again = lit.powered_many(&[(dp2.clone(), off)], &heads, &shown);
+        let ended = off_again.mirrored(dp4, None, &heads).desired(&heads);
+        assert_eq!(ended.get(DP4).expect("DP-4").power, Power::On, "{off:?}");
+    }
+}
+
 /// ADR-041 decision 9: what is black without its source is dark with the desktop, as when the
 /// session idles, and by its own power too.
 #[test]
@@ -260,6 +287,22 @@ fn a_save_of_the_source_of_a_shared_profile_leaves_the_wish_out() {
         let next = OutputWishes::new(None, read, Overrides::default());
         assert_eq!(desk(&next), [Shows::Desktop, Shows::Mirror(DP2)]);
     }
+}
+
+/// One of the monitors of such a profile says itself what it mirrors: the same.
+#[test]
+fn a_save_beside_a_shared_profile_that_names_a_connector_is_kept() {
+    let (dir, wishes) = of_file("[[output]]\nmatch = { make = \"IOC\" }\nmirror = \"DP-2\"\n");
+    let heads = heads();
+    let (dp2, dp4) = (&heads[0].identity, &heads[1].identity);
+
+    let mirrored = wishes.mirrored(dp4, Some(dp2), &heads);
+    mirrored.save(dp4, &heads).expect("saved");
+
+    let read = load(dir.path()).expect("readable").expect("a file");
+    let next = OutputWishes::new(None, read, Overrides::default());
+    assert_eq!(shows(&next, &heads, DP2), Shows::Desktop);
+    assert_eq!(shows(&next, &heads, DP4), Shows::Mirror(DP2));
 }
 
 /// The file's own wishes rule the change out: it applies while running, and is not saved.

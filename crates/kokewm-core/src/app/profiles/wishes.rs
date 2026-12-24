@@ -225,6 +225,32 @@ impl OutputWishes {
         self.with_hold(identity, held)
     }
 
+    /// These wishes after `asks`, each of a monitor, in order ([`Self::powered`]). An on is
+    /// asked of the `heads` that mirror its monitor in `shown` too: what held one off before it
+    /// mirrored does not hold it once it ends (ADR-041).
+    pub(crate) fn powered_many(
+        &self,
+        asks: &[(HeadIdentity, PowerAsk)],
+        heads: &[Head],
+        shown: &DesiredOutputs,
+    ) -> Self {
+        let mut powered = self.clone();
+        for (identity, ask) in asks {
+            powered = powered.powered(identity, *ask);
+            let Some(source) = heads.iter().find(|head| head.identity == *identity) else {
+                continue;
+            };
+            let mirrors = heads.iter().filter(|head| {
+                let shows = shown.get(head.id).map(|output| output.shows);
+                ask.power() == Power::On && shows == Some(Shows::Mirror(source.id))
+            });
+            for mirror in mirrors {
+                powered = powered.powered(&mirror.identity, *ask);
+            }
+        }
+        powered
+    }
+
     /// These wishes with the monitor of `identity` wanted `shown`, the power it shows, which
     /// the backend could not change ([`PowerHold::after_refused`]). `asked` is the last on
     /// asked of it and the wishes before that ask, when an ask led to the refused step: on

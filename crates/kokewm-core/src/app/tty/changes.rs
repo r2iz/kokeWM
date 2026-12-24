@@ -180,11 +180,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         asks: &[(HeadIdentity, PowerAsk)],
     ) -> Result<Vec<RefusedOutputStep>, ConfigureOutputsError> {
         self.follow_driven_colors();
-        let wishes = asks
-            .iter()
-            .fold(self.wishes.clone(), |wishes, (monitor, ask)| {
-                wishes.powered(monitor, *ask)
-            });
+        let heads = self.configured.heads();
+        let wishes = self.wishes.powered_many(asks, heads, &self.shown);
         self.want_asked(wishes, asks)
     }
 
@@ -523,7 +520,16 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         for RefusedStep { head, step, error } in refused {
             let identity = heads.iter().find(|h| h.id == head).map(|h| &h.identity);
             if let (Some(identity), Some(shown)) = (identity, self.shown.get(head)) {
+                let asked_itself =
+                    || asked.is_some_and(|(_, asks)| asks.iter().any(|(m, _)| m == identity));
                 self.wishes = match step {
+                    // It follows other heads' power (ADR-041): nothing it wishes was refused.
+                    Step::Power(_)
+                        if matches!(shown.shows, Shows::Mirror(_))
+                            || (shown.shows == Shows::Black && !asked_itself()) =>
+                    {
+                        self.wishes.clone()
+                    }
                     Step::Power(_) => {
                         let last_on = asked.and_then(|(before, asks)| {
                             asks.iter()

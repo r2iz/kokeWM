@@ -27,6 +27,7 @@ use crate::testkit::memfd::MemfdAllocator;
 use crate::testkit::recording::{RecordedOp, RecordingRenderer};
 use crate::testkit::tty_journal::{DeviceState, TtyJournal};
 
+type Area = Rectangle<i32, Physical>;
 type Screen = OutputRenderState<FakeOutputScene, DrmPresenter<FakeScanout<MemfdAllocator>>>;
 
 /// The source is 4:3; on the mirror its picture is 53 pixels wide, 13 from the left.
@@ -70,7 +71,7 @@ fn screen((w, h): (i32, i32)) -> Screen {
 
 /// A scene the source drew: what changed in it, and whether the session was locked.
 struct Drawn {
-    damage: Vec<Rectangle<i32, Physical>>,
+    damage: Vec<Area>,
     locked: bool,
 }
 
@@ -239,16 +240,14 @@ fn square_at(x: i32) -> SceneSnapshot {
 }
 
 /// Where a frame drew the picture, and which parts of the output it drew of it.
-fn picture(
-    ops: &[RecordedOp],
-) -> Option<(Rectangle<i32, Physical>, Vec<Rectangle<i32, Physical>>)> {
+fn picture(ops: &[RecordedOp]) -> Option<(Area, Vec<Area>)> {
     ops.iter().find_map(|op| match op {
         RecordedOp::Texture { dst, damage, .. } => Some((*dst, damage.clone())),
         _ => None,
     })
 }
 
-fn place() -> Rectangle<i32, Physical> {
+fn place() -> Area {
     let (x, y, w, h) = PLACE;
     Rectangle::new((x, y).into(), (w, h).into())
 }
