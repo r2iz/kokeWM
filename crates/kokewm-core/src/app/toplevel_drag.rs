@@ -215,15 +215,18 @@ impl State {
     }
 
     /// Window `id` is about to map: places it as [`Self::placed_by_drag`] did, now that it has
-    /// its size (or was attached since), in the workspace shown there.
-    pub(super) fn map_where_dragged(&mut self, id: WindowId) {
+    /// its size (or was attached since), in the workspace shown there. Returns whether a drag has
+    /// it: nothing else says where it goes then.
+    pub(super) fn map_where_dragged(&mut self, id: WindowId) -> bool {
         let held = self.held_unmapped(id);
         let drag = &mut self.toplevel_drag;
         drag.placed.take_if(|placed| *placed == id);
         drag.landing.take_if(|landing| landing.held.window == id);
         let Some((held, pointer)) = held else {
-            return;
+            return false;
         };
+        self.forget_restored(id);
+        let _known = self.windows.apply(WmOp::SetMinimized(id, false));
         self.transitions
             .choose(TransitionTarget::Open(id), TransitionChoice::AtOnce);
         if self.windows.mode(id) == Some(WindowMode::Normal)
@@ -234,6 +237,7 @@ impl State {
         // The one the policy named, or it was in before it unmapped, may hide it. A window
         // that maps in none joins the one shown.
         let _known = self.windows.apply(WmOp::SetGroup(id, None));
+        true
     }
 
     /// Whether a drag has window `id`, which has not mapped, or had it as it ended.

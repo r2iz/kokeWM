@@ -217,6 +217,14 @@ impl State {
         self.session_restore.windows.coming.remove(&id);
     }
 
+    /// Window `id`, which was put back but did not map yet, goes elsewhere after all: nothing of
+    /// where it was counts any more.
+    pub(in crate::app) fn forget_restored(&mut self, id: WindowId) {
+        let windows = &mut self.session_restore.windows;
+        windows.placed_on.remove(&id);
+        windows.awaiting.forget(id);
+    }
+
     /// What window `id`, whose first commit it is, comes back as, if its client asked for that
     /// in a session it is still in.
     fn take_coming(&mut self, id: WindowId) -> Option<(Remembered, Scope)> {

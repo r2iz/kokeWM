@@ -276,12 +276,6 @@ impl Profiles {
         })
     }
 
-    /// Whether the profile of the monitor of `identity` leaves it off (`enabled = false`).
-    pub(crate) fn leaves_off(&self, identity: &HeadIdentity) -> bool {
-        self.for_head(identity)
-            .is_some_and(|settings| settings.enabled == Some(false))
-    }
-
     /// Merges `settings` into the profile of the monitor of `identity` ([`Self::matching`]),
     /// over what it sets. A monitor without one, or whose profile applies to another monitor
     /// of `connected` (the connected heads) too, gets a new profile at the end that applies

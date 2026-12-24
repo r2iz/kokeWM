@@ -9,7 +9,8 @@ use koke_resource::census::Census;
 use koke_time::MonoTime;
 use smithay::reexports::rustix::io::Errno;
 
-use super::{ASK_AGAIN, Desktop, LeaseRules, Leases, Served};
+use super::{ASK_AGAIN, Desktop, LeaseRules, Leases, Served, shows_desktop};
+use crate::app::profiles::{OutputWishes, Overrides, Profiles};
 use crate::app::tty::outputs::HeadFacts;
 use crate::backend::tty::color::{
     Colorspace, ConnectorColorState, ConnectorColors as _, HdrStaticMetadata,
@@ -65,11 +66,16 @@ fn nobody(_: &HeadIdentity) -> bool {
     false
 }
 
+/// Whether one of `left` is not on `connector`, whose monitor is off.
+fn any_but(connector: &str, left: &[HeadFacts]) -> bool {
+    left.iter().any(|f| f.identity.connector != connector)
+}
+
 const DEFAULTS: LeaseRules<'static> = LeaseRules {
     chosen: None,
     listed: &[],
     claimed: &nobody,
-    off: &nobody,
+    shows_desktop: &|left| !left.is_empty(),
 };
 
 const IGNORED: &str = "[lease] connectors would leave the desktop without a monitor; it is ignored";
@@ -137,12 +143,36 @@ fn a_monitor_that_is_off_does_not_count_as_one_left() {
     let listed = ["DP-2".to_owned()];
     let rules = LeaseRules {
         listed: &listed,
-        off: &|identity| identity.connector == "HDMI-A-2",
+        shows_desktop: &|left| any_but("HDMI-A-2", left),
         ..DEFAULTS
     };
     let (names, log) = capture(|| left(vec![hdmi(), dp2()], rules));
     assert_eq!(names, ["HDMI-A-2", "DP-2"]);
     assert!(said(&log, IGNORED));
+}
+
+/// The monitor left would be black without the listed one it mirrors: there would be no desktop,
+/// and no way to unlock it.
+#[test]
+fn a_mirror_that_would_be_black_does_not_count_as_a_monitor_left() {
+    let listed = ["DP-2".to_owned()];
+    for (fallback, names) in [
+        ("black", &["HDMI-A-2", "DP-2"][..]),
+        ("normal", &["HDMI-A-2"][..]),
+    ] {
+        let saved = Profiles::parse(&format!(
+            "[[output]]\nmatch = {{ connector = \"HDMI-A-2\" }}\nmirror = \"DP-2\"\n\
+             mirror_fallback = \"{fallback}\"\n"
+        ))
+        .expect("valid");
+        let wishes = OutputWishes::new(None, saved, Overrides::default());
+        let rules = LeaseRules {
+            listed: &listed,
+            shows_desktop: &|left| shows_desktop(&wishes, left),
+            ..DEFAULTS
+        };
+        assert_eq!(left(vec![hdmi(), dp2()], rules), names, "{fallback}");
+    }
 }
 
 /// The list is read while the only monitor looks unplugged (switched off, behind a KVM switch),
@@ -172,7 +202,7 @@ fn a_list_read_without_a_monitor_is_judged_as_one_comes() {
     assert_eq!(leases.aside.len(), 1);
 
     let turned_off = LeaseRules {
-        off: &|identity| identity.connector == "DP-2",
+        shows_desktop: &|left| any_but("DP-2", left),
         ..rules
     };
     let (mut leases, _) = Leases::new(vec![dp2()], turned_off, LINGER);

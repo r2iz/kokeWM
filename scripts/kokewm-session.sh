@@ -62,6 +62,15 @@ readonly ROOT
 readonly KOKEWM=$ROOT/bin/kokewm
 readonly LOG_FILTER=${KOKEWM_LOG:-info}
 readonly LOGS_KEPT=10
+# The lines of kokewm-portals.conf that came after the first ones, whose portals only work in
+# kokeWM with the backend they name: the global shortcuts (ADR-037), and the remote desktop, the
+# input capture and their clipboard (ADR-042). (The same list is in scripts/install-session.sh.)
+readonly PORTAL_LINES=(
+  org.freedesktop.impl.portal.GlobalShortcuts=kokewm
+  org.freedesktop.impl.portal.RemoteDesktop=gnome
+  org.freedesktop.impl.portal.InputCapture=gnome
+  org.freedesktop.impl.portal.Clipboard=gnome
+)
 # The session's variables kokewm imports into the user's service managers at its start and
 # puts back at its end (app::launch's SESSION_KEYS; a test holds this list to it).
 readonly IMPORTED='^(WAYLAND_DISPLAY|DISPLAY|XDG_CURRENT_DESKTOP|XDG_SESSION_TYPE|XCURSOR_THEME|XCURSOR_SIZE|XMODIFIERS|QT_IM_MODULES)='
@@ -183,12 +192,12 @@ notes() {
       echo "note: $picks (in the repository: $how; docs/daily-use.md)"
     fi
   fi
-  local unnamed
-  unnamed=$(portals_without_shortcuts)
-  if [[ -n $unnamed ]]; then
-    echo "note: $unnamed names no backend of the global shortcuts, so what applications ask" \
-      "may not reach kokeWM: add the line org.freedesktop.impl.portal.GlobalShortcuts=kokewm under" \
-      "[preferred] and log in again (docs/daily-use.md)"
+  local lacking
+  mapfile -t lacking < <(portal_lines_lacking)
+  if ((${#lacking[@]} > 0)); then
+    echo "note: ${lacking[0]} names no backend for some of what kokeWM serves, so what" \
+      "applications ask may not work: add under [preferred] and log in again" \
+      "(docs/daily-use.md): ${lacking[*]:1}"
   fi
   if [[ -f $config ]] && policy_host_named "$config"; then
     echo "note: $config names a [policy] host: it runs instead of this version's policy host"
@@ -238,17 +247,21 @@ portals_configured() {
   return 1
 }
 
-# The kokewm-portals.conf xdg-desktop-portal reads, when it names no backend of the global
-# shortcuts (ADR-037): its default answers for them then, and kokeWM is not asked. (The same
-# function is in scripts/install-session.sh and scripts/kokewm-session.sh.)
-portals_without_shortcuts() {
-  local dir
+# The kokewm-portals.conf xdg-desktop-portal reads, and each of PORTAL_LINES whose portal it
+# names no backend for, a line each: its default answers for those then, and what applications
+# ask of them does not reach kokeWM. Nothing when it lacks none. (The same function is in
+# scripts/install-session.sh and scripts/kokewm-session.sh.)
+portal_lines_lacking() {
+  local dir line key lacking=()
   while IFS= read -r dir; do
-    if [[ -f $dir/kokewm-portals.conf ]]; then
-      grep -q '^[[:space:]]*org\.freedesktop\.impl\.portal\.GlobalShortcuts[[:space:]]*=' \
-        -- "$dir/kokewm-portals.conf" || echo "$dir/kokewm-portals.conf"
-      return 0
-    fi
+    [[ -f $dir/kokewm-portals.conf ]] || continue
+    for line in "${PORTAL_LINES[@]}"; do
+      key=${line%%=*}
+      grep -q "^[[:space:]]*${key//./\\.}[[:space:]]*=" -- "$dir/kokewm-portals.conf" ||
+        lacking+=("$line")
+    done
+    ((${#lacking[@]} == 0)) || printf '%s\n' "$dir/kokewm-portals.conf" "${lacking[@]}"
+    return 0
   done < <(portal_config_dirs)
 }
 

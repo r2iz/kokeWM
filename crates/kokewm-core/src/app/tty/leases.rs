@@ -20,6 +20,8 @@
 
 mod session;
 
+pub(super) use session::shows_desktop;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
@@ -48,8 +50,9 @@ pub(super) struct LeaseRules<'a> {
     /// Whether `outputs.toml` turns the monitor on by name
     /// ([`Profiles::claims`](crate::app::profiles::Profiles::claims)).
     pub(super) claimed: &'a dyn Fn(&HeadIdentity) -> bool,
-    /// Whether the desktop leaves the monitor off (`enabled = false`).
-    pub(super) off: &'a dyn Fn(&HeadIdentity) -> bool,
+    /// Whether one of the connected monitors would show the desktop if they were all there is:
+    /// one that is off does not, nor does a mirror that is black without its source.
+    pub(super) shows_desktop: &'a dyn Fn(&[HeadFacts]) -> bool,
 }
 
 impl LeaseRules<'_> {
@@ -63,11 +66,10 @@ impl LeaseRules<'_> {
             || (connector.non_desktop && !(self.claimed)(&facts.identity))
     }
 
-    /// Whether they leave the desktop a monitor of `facts` it would light.
-    fn leave_a_head(&self, facts: &[HeadFacts]) -> bool {
-        facts
-            .iter()
-            .any(|f| f.connector.connected && !self.set_aside(f) && !(self.off)(&f.identity))
+    /// Whether they leave a monitor of `facts` that would show the desktop.
+    fn leave_a_desktop(&self, facts: &[HeadFacts]) -> bool {
+        let left = (facts.iter()).filter(|f| f.connector.connected && !self.set_aside(f));
+        (self.shows_desktop)(&left.cloned().collect::<Vec<_>>())
     }
 }
 
@@ -219,14 +221,14 @@ impl Leases {
     }
 
     /// Decides what of `[lease] connectors` applies to the connectors `read`: all of it, or
-    /// none, with a WARN, where it alone would leave the desktop without a monitor to light.
+    /// none, with a WARN, where it alone would leave no monitor to show the desktop.
     fn judge(&mut self, read: &[HeadFacts], rules: LeaseRules<'_>) {
         let without = LeaseRules {
             listed: &[],
             ..rules
         };
-        let leaves_one = rules.leave_a_head(read);
-        self.judged_without_monitor = !leaves_one && !without.leave_a_head(read);
+        let leaves_one = rules.leave_a_desktop(read);
+        self.judged_without_monitor = !leaves_one && !without.leave_a_desktop(read);
         self.listed = rules.listed.to_vec();
         self.applied = if leaves_one || self.judged_without_monitor {
             self.listed.clone()

@@ -413,7 +413,7 @@ impl State {
         let focus_on_map = record.focus_on_map;
         match (mapped, self.windows.is_mapped(id)) {
             (true, false) => {
-                self.map_where_dragged(id);
+                let dragged = self.map_where_dragged(id);
                 if self.windows.position(id).is_none() {
                     // The policy has not answered (or its answer was refused).
                     let corner = self
@@ -422,7 +422,11 @@ impl State {
                         .map_or(Point::new(0.0, 0.0), |entry| entry.usable.origin().to_f64());
                     let _known = self.windows.apply(WmOp::Place(id, at_size(corner, size)));
                 }
-                let home = self.take_home_before_map(id, size);
+                let home = if dragged {
+                    None
+                } else {
+                    self.take_home_before_map(id, size)
+                };
                 if self.windows.map(id, size).is_ok() {
                     self.join_shown_group(id);
                     if let Some(home) = home {

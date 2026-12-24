@@ -23,6 +23,8 @@ pub(crate) enum Word {
 pub(crate) enum Value {
     /// An output's connector name.
     Output,
+    /// The connector name of an output that shows the desktop, not of a mirror.
+    DesktopOutput,
     /// An output's connector name, or `*` for all of them.
     OutputOrAll,
     /// The connector name of the output to mirror, or `off` for none.
@@ -65,7 +67,7 @@ impl Value {
     /// How the synopsis names it.
     pub(crate) fn placeholder(self) -> &'static str {
         match self {
-            Self::Output => "NAME",
+            Self::Output | Self::DesktopOutput => "NAME",
             Self::OutputOrAll => "NAME|*",
             Self::MirrorSource => "SOURCE|off",
             Self::Number(name) => name,
@@ -196,7 +198,7 @@ const SESSION: &[Flag] = &[
 const HANDLE: Word = V(Value::Text("HANDLE"));
 const ON_OFF: Word = OneOf(&["on", "off"]);
 const WINDOW: Word = V(Value::WindowOrFocused);
-const OUTPUT: Flag = flag_of("--output", Value::Output);
+const OUTPUT: Flag = flag_of("--output", Value::DesktopOutput);
 
 /// Every command, in the order of the synopsis.
 pub(crate) const COMMANDS: &[Spec] = &[

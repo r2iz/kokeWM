@@ -137,14 +137,6 @@ impl OutputWishes {
         self.saved.claims(identity)
     }
 
-    /// Whether the monitor of `identity` is wanted off (disabled, not merely powered off).
-    pub(crate) fn leaves_off(&self, identity: &HeadIdentity) -> bool {
-        [&self.runtime, &self.session]
-            .into_iter()
-            .find_map(|layer| layer.get(identity)?.enabled)
-            .map_or_else(|| self.saved.leaves_off(identity), |enabled| !enabled)
-    }
-
     /// These wishes with the monitor of `identity` mirroring the one of `source` (one of the
     /// `connected` heads), or none.
     pub(crate) fn mirrored(

@@ -2059,28 +2059,43 @@ fn the_installer_links_kokewms_portal_backend_and_keeps_anothers() {
     assert!(text.contains(&kept), "{text}");
 }
 
-/// ADR-037: a portals' configuration from before kokeWM's own backend stays as it is, and the
-/// installer says the line it lacks.
+/// ADR-037 and ADR-042: a portals' configuration from before what kokeWM serves now stays as
+/// it is, and the installer says each line it lacks, and no line it has.
 #[test]
-fn a_portals_conf_without_the_global_shortcuts_is_told_of_its_line() {
-    let repo = Repo::new("install_session_shortcuts_line");
+fn a_portals_conf_of_before_is_told_of_the_lines_it_lacks() {
+    let repo = Repo::new("install_session_portal_lines");
     let portals = repo
         .home
         .join(".config/xdg-desktop-portal/kokewm-portals.conf");
-    let line = "org.freedesktop.impl.portal.GlobalShortcuts=kokewm";
-    write(&portals, "[preferred]\ndefault=kde\n", 0o644);
-    for (output, args) in [("dry-run.txt", &["--dry-run"][..]), ("install.txt", &[])] {
+    let shortcuts = "org.freedesktop.impl.portal.GlobalShortcuts=kokewm";
+    let remote = "org.freedesktop.impl.portal.RemoteDesktop=gnome \
+                  org.freedesktop.impl.portal.InputCapture=gnome \
+                  org.freedesktop.impl.portal.Clipboard=gnome";
+    let old = "[preferred]\ndefault=kde\n";
+    let named = format!("{old}{shortcuts}\n");
+    for (output, args, has, lacks) in [
+        (
+            "dry-run.txt",
+            &["--dry-run"][..],
+            old,
+            format!("{shortcuts} {remote}"),
+        ),
+        ("install.txt", &[], old, format!("{shortcuts} {remote}")),
+        ("some.txt", &[], named.as_str(), remote.to_owned()),
+    ] {
+        write(&portals, has, 0o644);
         let (code, text) = repo.install(output, args);
         assert_eq!(code, Some(0), "{text}");
         let told = text.lines().any(|l| {
-            l.starts_with("note: ")
-                && l.contains(&portals.display().to_string())
-                && l.contains(line)
+            l.starts_with(&format!("note: {} ", portals.display()))
+                && l.ends_with(&format!(": {lacks}"))
         });
         assert!(told, "{text}");
+        assert_eq!(read(&portals), has);
     }
 
-    write(&portals, &format!("[preferred]\n{line}\n"), 0o644);
+    let lines = remote.replace(' ', "\n");
+    write(&portals, &format!("{named}{lines}\n"), 0o644);
     let (code, text) = repo.install("named.txt", &[]);
     assert_eq!(code, Some(0), "{text}");
     assert!(!text.contains("note: "), "{text}");

@@ -124,7 +124,7 @@ use super::output_config::{self, ConfigureOutputsError, Step};
 use super::output_planes::{either, output_facts, plane_settings, riding, zero_copy};
 use super::present_failures::{Cause, OUT_OF_FDS_FOR, Verdict};
 use super::presentation::{Redraw, Shown};
-use super::profiles::{OutputSettings, OutputWishes};
+use super::profiles::{OutputSettings, OutputWishes, Overrides};
 use super::rebuild_host::OutputsRebuild;
 use super::recovery::{LostCause, Recovery, RecoveryStep, RenderDeviceFactory};
 use super::redraw::{DamageCause, DamageCauses};
@@ -176,7 +176,7 @@ use hotplug::{HeadScanner, HotplugParts, SessionWants, TtyHotplug};
 use input::TtyInput;
 use kms_order::{Admission, KmsOp, KmsOrder, OrderedColor};
 use late_events::VblankTime;
-use leases::{LeaseRules, Leases};
+use leases::{LeaseRules, Leases, shows_desktop};
 use outputs::configuration::OnRefusedTest;
 use outputs::{HeadFacts, KnownMonitors, TtyHeads};
 use power::HeadPower;
@@ -439,13 +439,14 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
 
         let global_linger = hotplug.global_linger;
         let profiles = start::saved_profiles(cfg.dirs.config.as_deref());
+        let saved = OutputWishes::new(None, profiles, Overrides::default());
         let (leases, heads) = Leases::new(
             heads,
             LeaseRules {
                 chosen: connector.as_deref(),
                 listed: &runtime.state().config().lease.connectors,
-                claimed: &|identity| profiles.claims(identity),
-                off: &|identity| profiles.leaves_off(identity),
+                claimed: &|identity| saved.claims(identity),
+                shows_desktop: &|left| shows_desktop(&saved, left),
             },
             global_linger,
         );

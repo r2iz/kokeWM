@@ -174,7 +174,8 @@ impl State {
         }
     }
 
-    /// The user dropped window `id`. If that settled where it belongs (it has no home on another
+    /// The user put window `id` where it is (they dropped it, or moved it by `kokectl`; giving it
+    /// a size does not count). If that settled where it belongs (it has no home on another
     /// monitor), it stays in the workspace they see it in.
     pub(in crate::app) fn restored_window_dropped(&mut self, id: WindowId) {
         if self.windows.home(id).is_none() {

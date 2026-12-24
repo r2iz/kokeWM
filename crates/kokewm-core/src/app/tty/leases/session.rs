@@ -5,13 +5,21 @@
 use std::collections::BTreeSet;
 
 use super::{Desktop, LeaseRules, Served};
+use crate::app::profiles::OutputWishes;
 use crate::app::tty::TtyApp;
-use crate::app::tty::outputs::HeadFacts;
+use crate::app::tty::outputs::{HeadFacts, TtyHeads};
 use crate::backend::tty::color::ConnectorColors;
 use crate::backend::tty::kms::KmsSession;
 use crate::backend::tty::lease::LeaseKms as _;
 use crate::backend::tty::seat::VtSwitch;
 use crate::output::drm::ScanoutChain;
+
+/// Whether one of the monitors `left` would show the desktop as `wishes` have it, with no other.
+pub(in crate::app::tty) fn shows_desktop(wishes: &OutputWishes, left: &[HeadFacts]) -> bool {
+    wishes
+        .desired(TtyHeads::new(left).heads())
+        .has_a_desktop()
+}
 
 impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: VtSwitch + 'static>
     TtyApp<C, K, V>
@@ -22,7 +30,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             chosen: self.hotplug.chosen(),
             listed: &self.runtime.state().config().lease.connectors,
             claimed: &|identity| self.wishes.claims(identity),
-            off: &|identity| self.wishes.leaves_off(identity),
+            shows_desktop: &|left| shows_desktop(&self.wishes, left),
         };
         self.leases.connectors_read(read, rules)
     }
@@ -34,7 +42,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             chosen: self.hotplug.chosen(),
             listed: &self.runtime.state().config().lease.connectors,
             claimed: &|identity| self.wishes.claims(identity),
-            off: &|identity| self.wishes.leaves_off(identity),
+            shows_desktop: &|left| shows_desktop(&self.wishes, left),
         };
         if let Some(left) = self.leases.rules_read(rules) {
             self.report_heads(&left);

@@ -92,8 +92,10 @@ complete -c kokectl -f -a '(__kokectl_complete)'
 
 /// The names of what kokeWM has that values complete to.
 pub(crate) trait Names {
-    /// The outputs' connector names.
+    /// The outputs' connector names, the mirrors among them.
     fn outputs(&self) -> Vec<String>;
+    /// Those of the outputs that show the desktop: no mirror.
+    fn desktop_outputs(&self) -> Vec<String>;
     /// The mapped toplevels' identifiers.
     fn windows(&self) -> Vec<String>;
     /// The heavy effects' names.
@@ -134,6 +136,7 @@ pub(crate) fn candidates(typed: &[String], names: &dyn Names) -> Vec<String> {
 fn values(value: Value, current: &str, names: &Asked<'_>) -> Vec<String> {
     match value {
         Value::Output => names.outputs().to_vec(),
+        Value::DesktopOutput => names.desktop_outputs().to_vec(),
         Value::OutputOrAll => {
             let mut all = names.outputs().to_vec();
             all.push("*".into());
@@ -207,6 +210,7 @@ fn listed<const N: usize>(prefix: &str, words: [&str; N]) -> Vec<String> {
 struct Asked<'a> {
     names: &'a dyn Names,
     outputs: OnceCell<Vec<String>>,
+    desktop_outputs: OnceCell<Vec<String>>,
     windows: OnceCell<Vec<String>>,
     effects: OnceCell<Vec<String>>,
     workspaces: OnceCell<Vec<String>>,
@@ -217,6 +221,7 @@ impl<'a> Asked<'a> {
         Self {
             names,
             outputs: OnceCell::new(),
+            desktop_outputs: OnceCell::new(),
             windows: OnceCell::new(),
             effects: OnceCell::new(),
             workspaces: OnceCell::new(),
@@ -225,6 +230,11 @@ impl<'a> Asked<'a> {
 
     fn outputs(&self) -> &[String] {
         self.outputs.get_or_init(|| self.names.outputs())
+    }
+
+    fn desktop_outputs(&self) -> &[String] {
+        self.desktop_outputs
+            .get_or_init(|| self.names.desktop_outputs())
     }
 
     fn windows(&self) -> &[String] {

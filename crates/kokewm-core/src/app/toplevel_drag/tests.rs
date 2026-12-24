@@ -640,6 +640,44 @@ fn a_window_the_drag_has_does_not_go_where_it_was() {
     assert!(tabs.is_carried(id));
 }
 
+/// The same when the drag gets the window after it was put back where it was, minimized, and
+/// before it maps.
+#[test]
+fn a_window_attached_after_it_was_put_back_is_carried() {
+    let mut tabs = Tabs::new();
+    let session = (tabs.browser)
+        .get_session(SessionReason::Launch, None)
+        .expect("the global");
+    tabs.both();
+    let (before, was) = tabs.new_tab();
+    let named = tabs.browser.add_to_session(session, before, "tab");
+    named.expect("in the session");
+    tabs.map(before);
+    let minimized = Effect::Wm(WmOp::SetMinimized(was, true));
+    tabs.fixture.state_mut().apply_effect(minimized);
+    tabs.both();
+    tabs.browser.destroy_toplevel(before).expect("it goes");
+    tabs.both();
+
+    let drag = tabs.drag();
+    let (tab, id) = tabs.new_tab();
+    let named = tabs.browser.restore_in_session(session, tab, "tab");
+    named.expect("asked for");
+    tabs.browser.commit(tab).expect("the initial commit");
+    tabs.both();
+    assert!(tabs.fixture.state().windows().is_minimized(id));
+    tabs.attach(&drag, tab);
+    tabs.move_to(NOWHERE);
+    tabs.browser
+        .ack_configure_and_attach(tab)
+        .expect("configured");
+    tabs.both();
+
+    assert!(!tabs.fixture.state().windows().is_minimized(id));
+    assert_eq!(tabs.rect(id), Tabs::held_at(NOWHERE));
+    assert!(tabs.is_carried(id));
+}
+
 /// Out of a fullscreen window, in front of it.
 #[test]
 fn a_tab_of_a_fullscreen_window_is_in_front_of_it() {

@@ -70,10 +70,10 @@ sudo install -D -m 644 ~/.local/opt/kokewm/share/wayland-sessions/kokewm-dev.des
    - 終わった後(2026-11-21。judgment-log 125.7 の J-8354): 画面の共有かスクリーンショットを使ったセッションの後は、`systemctl --user --failed` に `xdg-desktop-portal-gnome.service` が failed と出ることがある。GNOME の portal は GTK の Wayland のクライアントで、kokeWM との接続を失うと 0 でない終了コードで終わるため(この机では見ていない。前の `tail --pid` の形でも同じ)。そのあと target も止まり、動くものは残らないので害はない。次のセッションでは、求めがあれば普通に起動する。記録を消すなら `systemctl --user reset-failed xdg-desktop-portal-gnome.service`。
 2. `[policy]` に開発用の `host` が残っていれば、削除するかコメントアウトする。インストール先の `lib/kokewm/policy/` のホストより優先され、通信仕様が合わないことがある。既定では初回起動時に `~/.config/kokewm/policy/` に C# のソースをコピーする。[別のディレクトリを使う場合](#ポリシーのソースディレクトリ)は `path` を指定する。
 3. 入力メソッド: `[ime]` は既定で `fcitx5` を kokeWM 自身が起動する(入力メソッドの権限つきの接続で)。何も書かなくてよい。ほかの道(systemd のユーザーのユニット、自分のスクリプト)で fcitx5 を起動しないこと: 先に動いている fcitx5 がいると kokeWM は自分のものを起動せず、その fcitx5 には入力メソッドの権限がない。fcitx5 自身の設定(`~/.config/fcitx5/`)は Wayfire と同じものをそのまま使う。入力メソッドが効かないときは、`latest.log` に `org.fcitx.Fcitx5 is owned by pid <PID>` の行がないかを見る。あれば別の fcitx5(Wayfire のセッションから残ったものや、D-Bus が起動したもの)が動いているので、`kill <PID>` の後に `kokectl ime restart`。
-4. portal の設定: AUR 版は `/usr/share/xdg-desktop-portal/kokewm-portals.conf` を含む。開発版のインストーラは、xdg-desktop-portal が設定を読む dir(`~/.config/xdg-desktop-portal/`、`/etc/xdg/xdg-desktop-portal/`、`/etc/xdg-desktop-portal/`、`~/.local/share/xdg-desktop-portal/`、`/usr/local/share/xdg-desktop-portal/`、`/usr/share/xdg-desktop-portal/`。`XDG_CONFIG_HOME`、`XDG_CONFIG_DIRS`、`XDG_DATA_HOME`、`XDG_DATA_DIRS` があればそれに従う)のどれにも `kokewm-portals.conf` がないときだけ、版の写しを `$XDG_CONFIG_HOME/xdg-desktop-portal/kokewm-portals.conf`(`XDG_CONFIG_HOME` が絶対パスのとき。ないか相対パスなら `~/.config/xdg-desktop-portal/kokewm-portals.conf`。2026-12-12 に正した、151 章の CP3 の段 N、W9#11: 前は `~/.config` の方だけを書いていた)に入れ、`installed:` の行を出す。あるファイルは上書きしない(W8 から: その path に何かあれば、壊れたリンクでもそのまま。書く間に現れたファイルも残し、`kept:` の行を出す)。消すと、次の install がまた入れる。パッケージ(下の「パッケージと並べる」)の `/usr/share/xdg-desktop-portal/kokewm-portals.conf` も探す dir の中にあるので、それがあればインストーラは入れず、起動役も下の注を書かない(2026-12-08 から)。探す dir はセッションの XDG の変数で決まるもので、xdg-desktop-portal の開発用の上書き `XDG_DESKTOP_PORTAL_DIR` は追わない。設定の dir に書けないとき(親が普通のファイル、権限、満ち)は、版を入れたまま WARN `install-session: could not write …; the version is installed: copy … there by hand` を出して GDM の行へ進む(W8 から。前は終了コード 1 で、初めての install では GDM の行も出なかった)。手で入れるなら `install -D -m 644 data/kokewm-portals.conf ~/.config/xdg-desktop-portal/kokewm-portals.conf`(`install -D` は親の dir も作る。入れた版の `~/.local/opt/kokewm/current/share/xdg-desktop-portal/kokewm-portals.conf` も同じもの)。`XDG_CURRENT_DESKTOP` は `kokeWM` で、xdg-desktop-portal はそれを小文字にした名前のファイルを読む。画面のキャプチャは xdg-desktop-portal-gnome が kokeWM の Mutter 互換の D-Bus の面を通して行い、Inhibit(プログラムが画面を点けておく頼み)は 2026-12-10 から xdg-desktop-portal-gtk に送り(入れておく)、ほかの portal は KDE のもの。前に入れたファイルは上書きされないので、Inhibit の行は自分で足す(下の「動画の間に画面が消える件と idle の抑え」の「portal の選び」)。GlobalShortcuts の行も同じで、足りなければインストーラと起動役が `note:` で足す行を言う([アプリのグローバルショートカット](#アプリのグローバルショートカット))。2026-12-24 からはリモート操作と[別のマシンの操作](#別のマシンに入力を送る)のための行も加わった。これも自分で足す([ポータル経由のリモート操作](#ポータル経由のリモート操作))。
+4. portal の設定: AUR 版は `/usr/share/xdg-desktop-portal/kokewm-portals.conf` を含む。開発版のインストーラは、xdg-desktop-portal が設定を読む dir(`~/.config/xdg-desktop-portal/`、`/etc/xdg/xdg-desktop-portal/`、`/etc/xdg-desktop-portal/`、`~/.local/share/xdg-desktop-portal/`、`/usr/local/share/xdg-desktop-portal/`、`/usr/share/xdg-desktop-portal/`。`XDG_CONFIG_HOME`、`XDG_CONFIG_DIRS`、`XDG_DATA_HOME`、`XDG_DATA_DIRS` があればそれに従う)のどれにも `kokewm-portals.conf` がないときだけ、版の写しを `$XDG_CONFIG_HOME/xdg-desktop-portal/kokewm-portals.conf`(`XDG_CONFIG_HOME` が絶対パスのとき。ないか相対パスなら `~/.config/xdg-desktop-portal/kokewm-portals.conf`。2026-12-12 に正した、151 章の CP3 の段 N、W9#11: 前は `~/.config` の方だけを書いていた)に入れ、`installed:` の行を出す。あるファイルは上書きしない(W8 から: その path に何かあれば、壊れたリンクでもそのまま。書く間に現れたファイルも残し、`kept:` の行を出す)。消すと、次の install がまた入れる。パッケージ(下の「パッケージと並べる」)の `/usr/share/xdg-desktop-portal/kokewm-portals.conf` も探す dir の中にあるので、それがあればインストーラは入れず、起動役も下の注を書かない(2026-12-08 から)。探す dir はセッションの XDG の変数で決まるもので、xdg-desktop-portal の開発用の上書き `XDG_DESKTOP_PORTAL_DIR` は追わない。設定の dir に書けないとき(親が普通のファイル、権限、満ち)は、版を入れたまま WARN `install-session: could not write …; the version is installed: copy … there by hand` を出して GDM の行へ進む(W8 から。前は終了コード 1 で、初めての install では GDM の行も出なかった)。手で入れるなら `install -D -m 644 data/kokewm-portals.conf ~/.config/xdg-desktop-portal/kokewm-portals.conf`(`install -D` は親の dir も作る。入れた版の `~/.local/opt/kokewm/current/share/xdg-desktop-portal/kokewm-portals.conf` も同じもの)。`XDG_CURRENT_DESKTOP` は `kokeWM` で、xdg-desktop-portal はそれを小文字にした名前のファイルを読む。画面のキャプチャは xdg-desktop-portal-gnome が kokeWM の Mutter 互換の D-Bus の面を通して行い、Inhibit(プログラムが画面を点けておく頼み)は 2026-12-10 から xdg-desktop-portal-gtk に送り(入れておく)、ほかの portal は KDE のもの。前に入れたファイルは上書きされないので、Inhibit の行は自分で足す(下の「動画の間に画面が消える件と idle の抑え」の「portal の選び」)。GlobalShortcuts([アプリのグローバルショートカット](#アプリのグローバルショートカット))と、2026-12-24 に加わった RemoteDesktop、InputCapture、Clipboard([ポータル経由のリモート操作](#ポータル経由のリモート操作)、[別のマシンの操作](#別のマシンに入力を送る))の行も同じ。足りなければ、インストーラと起動役が `note:` で足す行をまとめて言う。
 5. `outputs.toml`(モニタのモード、スケール、位置)は、なければ kokeWM が既定から書く。`kokectl output ... --save` が書き直す。
 
-起動役は、上の dir のどれにも `kokewm-portals.conf` がないとき(版の写しを入れる `install -D -m 644 …` の命令(path は引用つき。そのまま貼って打てる)と、インストーラでの入れ直しを名指す。W8 から、xdg-desktop-portal は「another portals configuration or its defaults」で backend を選ぶと言う)と、その設定に `GlobalShortcuts` の行がないとき([アプリのグローバルショートカット](#アプリのグローバルショートカット))と、`config.toml` が `[policy] host` を名指すときに、ログの頭に `note:` の行を書く。
+起動役は、上の dir のどれにも `kokewm-portals.conf` がないとき(版の写しを入れる `install -D -m 644 …` の命令(path は引用つき。そのまま貼って打てる)と、インストーラでの入れ直しを名指す。W8 から、xdg-desktop-portal は「another portals configuration or its defaults」で backend を選ぶと言う)と、その設定に上の 4 つの portal の行が足りないときと、`config.toml` が `[policy] host` を名指すときに、ログの頭に `note:` の行を書く。
 
 ## ログインと終了
 
@@ -283,7 +283,7 @@ grep -iE 'set aside|lease' ~/.local/state/kokewm/logs/latest.log
 connectors = ["DP-3"]
 ```
 
-点灯できるモニターが 1 台も残らない書き方をすると、リスト全体を無視してログに警告を出します。後からモニターをつないだときは、`config.toml` を保存し直すと適用されます。適用された後で残りのモニターを抜くと、画面は 1 枚も出なくなります。`[lease]` に対応していない版へ戻すときは、先にこのセクションを消してください。
+デスクトップを映せるモニターが 1 台も残らない書き方をすると(残りが、元のモニターのないミラーとして黒くなる場合も含む)、リスト全体を無視してログに警告を出します。後からモニターをつないだときは、`config.toml` を保存し直すと適用されます。適用された後で残りのモニターを抜くと、画面は 1 枚も出なくなります。`[lease]` に対応していない版へ戻すときは、先にこのセクションを消してください。
 
 ヘッドセットを普通のモニターとして使うには、`outputs.toml` で名指しして `enabled = true` を書き、`kokectl config reload` を実行します。端子名だけの指定は無視します。`make` と `model` は、ログの `set aside` の行にあります。そのヘッドセットの `[[output]]` がすでにあれば、新しく書かず、そこに `enabled = true` を足してください。項目を多く指定した方が優先されるので、別に書いても効かないことがあります。
 
@@ -324,7 +324,7 @@ restore = false
 
 - 変更は 1 秒から 10 秒後に書き込みます。kokeWM が異常終了すると、その間の変更は残りません。通常の終了では失われません。
 - 動いている kokeWM の中で 2 つ目の kokeWM を起動した場合、2 つ目の記録はその kokeWM を終了すると消えます。
-- `restore` に対応していない古い版へ戻すときは、先に `restore` の行を消してください。残っていると設定ファイル全体がエラーになります。
+- `restore` に対応していない古い版へ戻すときは、先に `restore` の行を消してください([開発版の更新](#開発版の更新))。
 
 ## タブを切り離して動かす
 
@@ -927,7 +927,8 @@ AUR 版の `/usr/share` の設定をそのまま使っている場合、この�
   - 概要表示モードの間
   - スクリーンショットの対象を選んでいる間
   - エージェントにデスクトップを任せている間と、エージェントに任せたウィンドウにフォーカスがある間
-- wayvnc などの仮想キーボードからは反応しません。
+  - [別のマシンに入力を送っている](#別のマシンに入力を送る)間
+- wayvnc などの仮想キーボードと、ポータル経由のリモート操作のキーからは反応しません。
 
 アプリの画面からキーを変えようとしても、kokeWM には設定画面がないため、`config.toml` を案内する 1 行がログに出るだけです。ショートカットを押したアプリが自分のウィンドウを前面に出すこともできません。
 
@@ -1229,6 +1230,7 @@ policy.OnBell((changes, window) =>
 
 - `WindowInfo` と、新しいウィンドウの `NewWindow` に `Modal` `ToplevelTag` `ToplevelDescription` があります。`WindowInfo.Tag` はポリシーが自分で付ける値で、アプリが付ける `ToplevelTag` とは別です。
 - `ToplevelTag` は 128 バイト、`ToplevelDescription` は 256 バイトまでで、超えた分は切り捨てます。ウィンドウを閉じるか、アプリが表示を取り下げると消えます。
+- [前回の場所に戻る](#アプリを起動し直したときにウィンドウを元の場所へ戻す)ウィンドウでは、位置、サイズ、状態、ワークスペースについては、`ToplevelTag` などで決めた規則より記録が優先されます。
 - `NewWindow` の値は、アプリが最初のコミットの前に設定した場合だけ入ります。後から設定した値は `WindowInfo` で受け取れます。値が変わっただけでは `OnWindowChanged` は呼ばれず、次の呼び出しの `World` に反映されます。
 - `OnBell` はロック中のベルや、`visual = false` のときのベルでも呼ばれます。ウィンドウが分からなければ `window` は `null` です。
 - 段 6 以下の接続では、値は空のままで `OnBell` は呼ばれません。
@@ -1264,7 +1266,7 @@ policy.OnBell((changes, window) =>
 - `yay` なら `yay -S --rebuild kokewm-git`、`paru` なら `paru -S --rebuild=yes kokewm-git` で再ビルドして入れ直す。
 - 手で更新するなら [初回と同じ手順](../README.md#クイックスタート) で AUR のリポジトリを新しいディレクトリにクローンし、`PKGBUILD` を確認して `makepkg -si` を実行する。
 
-更新後はログインし直す。前の版に戻すには、手元に保存した信頼できる旧版のパッケージファイルを 1 つ選び、`sudo pacman -U` にそのパスを渡す。依存関係を確認してから入れ直し、再びログインする。`scripts/install-session.sh --rollback` は開発版専用。`config.toml` に `[agent]`、`[bell]`、`[lease]`、`[lock]`、`[global_shortcuts]` のどれかを書いている場合は、[開発版の注意](#開発版の更新)に従って先に消す。
+更新後はログインし直す。前の版に戻すには、手元に保存した信頼できる旧版のパッケージファイルを 1 つ選び、`sudo pacman -U` にそのパスを渡す。依存関係を確認してから入れ直し、再びログインする。`scripts/install-session.sh --rollback` は開発版専用。前の版が知らない設定を書いている場合は、[開発版の注意](#開発版の更新)に従って先に消す。
 
 ### 開発版の更新
 
@@ -1280,7 +1282,9 @@ scripts/install-session.sh --rollback --dry-run
 変更が反映されるのは次のログインからです。`current` は次回起動するバージョン、`previous` はその前のバージョンを指します。最新 3 件に加え、両リンクの参照先と実行中のバージョンを保持します。
 
 - ロールバック前に、戻す先で未対応の設定キーや C# API を使っていないか確認します。設定やポリシーのソースは自動では戻りません。
-- `config.toml` の `[agent]`、`[bell]`、`[lease]`、`[lock]`、`[global_shortcuts]` に対応していない版に戻す場合は、先にそのセクションを消します。`[global_shortcuts."アプリの ID"]` も対象です。古い版は知らないセクションをエラーとして扱い、起動時にエラーがあると `config.toml` 全体を無視してデフォルトの設定で動きます。
+- 戻す先の版が知らない設定は、先に消します。古い版は知らない項目をエラーとして扱い、起動時にエラーがあるとそのファイル全体を無視してデフォルトの設定で動きます。次の項目は 2026-12 に加わりました。
+  - `config.toml`: `[agent]`、`[bell]`、`[lease]`、`[lock]`、`[global_shortcuts]`(`[global_shortcuts."アプリの ID"]` も)、`[input.tablet]`、`[effects.client_blur]` の各セクションと、`[session]` の `restore`
+  - `outputs.toml`: `mirror` と `mirror_fallback`。残すと、全モニターのモード、スケール、位置、HDR がデフォルトに戻ります。`kokectl output … mirror … --save` で書いたものも同じです。
 - 切り替え中に中断すると `.switch` に記録が残ります。次のインストールかロールバック時に切り替えを完了します。ロールバックの中断後に再び `--rollback` を実行しても、さらに前のバージョンには戻りません。
 
 ### 使わなくなった版を外す

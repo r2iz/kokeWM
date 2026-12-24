@@ -19,6 +19,11 @@ impl Names for Told {
         vec!["DP-2".into(), "DP-4".into(), "HDMI-A-2".into()]
     }
 
+    fn desktop_outputs(&self) -> Vec<String> {
+        self.asked.set(self.asked.get() + 1);
+        vec!["DP-2".into(), "HDMI-A-2".into()]
+    }
+
     fn windows(&self) -> Vec<String> {
         self.asked.set(self.asked.get() + 1);
         vec!["0000002a.7".into(), "0000002a.8".into()]
@@ -137,8 +142,9 @@ fn toplevels_and_workspaces_complete_kokewms_names() {
     );
     assert_eq!(complete("toplevel move --focused "), Vec::<String>::new());
     assert_eq!(
-        complete("toplevel move --focused 0 0 --output D"),
-        ["DP-2", "DP-4"]
+        complete("toplevel move --focused 0 0 --output "),
+        ["DP-2", "HDMI-A-2"],
+        "no mirror"
     );
     assert_eq!(
         complete("toplevel send --focused "),

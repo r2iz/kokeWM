@@ -73,7 +73,15 @@ readonly PORTALS_SRC=data/kokewm-portals.conf
 readonly PORTALS_REL=share/xdg-desktop-portal/kokewm-portals.conf
 readonly BACKEND_SRC=data/kokewm.portal
 readonly BACKEND_REL=share/xdg-desktop-portal/portals/kokewm.portal
-readonly SHORTCUTS_LINE=org.freedesktop.impl.portal.GlobalShortcuts=kokewm
+# The lines of kokewm-portals.conf that came after the first ones, whose portals only work in
+# kokeWM with the backend they name: the global shortcuts (ADR-037), and the remote desktop, the
+# input capture and their clipboard (ADR-042). (The same list is in scripts/kokewm-session.sh.)
+readonly PORTAL_LINES=(
+  org.freedesktop.impl.portal.GlobalShortcuts=kokewm
+  org.freedesktop.impl.portal.RemoteDesktop=gnome
+  org.freedesktop.impl.portal.InputCapture=gnome
+  org.freedesktop.impl.portal.Clipboard=gnome
+)
 readonly DOTNET_PROJECT=policy/Koke.Policy.Launcher/Koke.Policy.Launcher.csproj
 readonly SYSTEM_ENTRY=/usr/local/share/wayland-sessions/kokewm-dev.desktop
 readonly OLD_SYSTEM_ENTRY=/usr/share/wayland-sessions/kokewm.desktop
@@ -517,17 +525,21 @@ install_portals_conf() {
   rm -f -- "$tmp"
 }
 
-# The kokewm-portals.conf xdg-desktop-portal reads, when it names no backend of the global
-# shortcuts (ADR-037): its default answers for them then, and kokeWM is not asked. (The same
-# function is in scripts/install-session.sh and scripts/kokewm-session.sh.)
-portals_without_shortcuts() {
-  local dir
+# The kokewm-portals.conf xdg-desktop-portal reads, and each of PORTAL_LINES whose portal it
+# names no backend for, a line each: its default answers for those then, and what applications
+# ask of them does not reach kokeWM. Nothing when it lacks none. (The same function is in
+# scripts/install-session.sh and scripts/kokewm-session.sh.)
+portal_lines_lacking() {
+  local dir line key lacking=()
   while IFS= read -r dir; do
-    if [[ -f $dir/kokewm-portals.conf ]]; then
-      grep -q '^[[:space:]]*org\.freedesktop\.impl\.portal\.GlobalShortcuts[[:space:]]*=' \
-        -- "$dir/kokewm-portals.conf" || echo "$dir/kokewm-portals.conf"
-      return 0
-    fi
+    [[ -f $dir/kokewm-portals.conf ]] || continue
+    for line in "${PORTAL_LINES[@]}"; do
+      key=${line%%=*}
+      grep -q "^[[:space:]]*${key//./\\.}[[:space:]]*=" -- "$dir/kokewm-portals.conf" ||
+        lacking+=("$line")
+    done
+    ((${#lacking[@]} == 0)) || printf '%s\n' "$dir/kokewm-portals.conf" "${lacking[@]}"
+    return 0
   done < <(portal_config_dirs)
 }
 
@@ -562,14 +574,14 @@ link_backend() {
   echo "linked: $dst"
 }
 
-# Says what the user's portals configuration lacks for the global shortcuts, if anything.
-shortcuts_step() {
-  local conf
-  conf=$(portals_without_shortcuts)
-  [[ -n $conf ]] || return 0
-  echo "note: $conf names no backend of the global shortcuts, so what applications ask may" \
-    "not reach kokeWM: add the line $SHORTCUTS_LINE under [preferred] and log in again" \
-    "(docs/daily-use.md)"
+# Says what the user's portals configuration lacks for what this version serves, if anything.
+portals_step() {
+  local lacking
+  mapfile -t lacking < <(portal_lines_lacking)
+  ((${#lacking[@]} > 0)) || return 0
+  echo "note: ${lacking[0]} names no backend for some of what kokeWM serves, so what" \
+    "applications ask may not work: add under [preferred] and log in again" \
+    "(docs/daily-use.md): ${lacking[*]:1}"
 }
 
 # Writes GDM's entry into the prefix by a rename.
@@ -668,7 +680,7 @@ install_commit() {
     fi
     if git -C "$REPO" cat-file -e "$commit:$BACKEND_SRC" 2>/dev/null; then
       [[ -e $(backend_path) || -L $(backend_path) ]] || echo "would link: $(backend_path)"
-      shortcuts_step
+      portals_step
     fi
     gdm_step "$OLD_SYSTEM_ENTRY" "$SYSTEM_ENTRY"
     return
@@ -717,7 +729,7 @@ install_commit() {
   link_backend "$out" ||
     echo "install-session: could not link $(backend_path); the version is installed, without" \
       "global shortcuts for applications (docs/daily-use.md)" >&2
-  [[ ! -f $out/$BACKEND_REL ]] || shortcuts_step
+  [[ ! -f $out/$BACKEND_REL ]] || portals_step
   gdm_step "$OLD_SYSTEM_ENTRY" "$SYSTEM_ENTRY"
 }
 

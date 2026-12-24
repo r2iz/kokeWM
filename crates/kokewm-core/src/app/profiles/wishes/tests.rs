@@ -1117,25 +1117,3 @@ vrr_flicker = "clamp"
     assert_eq!(pacing.headroom_mhz, Some(2750));
     assert_eq!(pacing.flicker, koke_timing::FlickerPolicyMode::Clamp);
 }
-
-/// A monitor is left off by the topmost layer that says whether it is enabled, not by its
-/// power.
-#[test]
-fn a_monitor_is_left_off_where_the_topmost_word_on_it_disables_it() {
-    let enabled = |enabled| OutputSettings {
-        enabled: Some(enabled),
-        ..Default::default()
-    };
-    let monitors = heads();
-    let (dp2, dp4) = (&monitors[0].identity, &monitors[1].identity);
-    let mut session = Overrides::default();
-    session.set(dp4.clone(), enabled(false));
-    let wishes = OutputWishes::new(None, Profiles::default(), session);
-    assert!(!wishes.leaves_off(dp2), "nothing is said of it");
-    assert!(wishes.leaves_off(dp4));
-    let wishes = wishes
-        .changed(dp2, enabled(false))
-        .changed(dp4, enabled(true));
-    assert!(wishes.leaves_off(dp2));
-    assert!(!wishes.leaves_off(dp4));
-}

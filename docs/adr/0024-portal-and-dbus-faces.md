@@ -83,7 +83,7 @@ xdp-gnome は名前を取得する前にこの接続を開くため、呼び出�
 
 ### 11. 画面やウィンドウを公開する操作では所有者を照合する
 
-[`require_portal_backend`](../../crates/koke-dbus/src/caller.rs) が呼び出しごとに `GetNameOwner("org.freedesktop.impl.portal.desktop.gnome")` を問い合わせ、メッセージの送信元と一致するか確認する。GlobalShortcuts では、代わりにフロントエンドの `org.freedesktop.portal.Desktop` の所有者と照合する（[ADR-037](0037-global-shortcuts-portal.md)）。対象は `Introspect.GetWindows`、`ScreenCast.CreateSession`、`RemoteDesktop.CreateSession`、`InputCapture.CreateSession`、Shell.Screenshot の操作。作成後のセッションは作成者の unique name に限定する。
+[`require_portal_backend`](../../crates/koke-dbus/src/caller.rs) が呼び出しごとに `GetNameOwner("org.freedesktop.impl.portal.desktop.gnome")` を問い合わせ、メッセージの送信元と一致するか確認する。対象は `Introspect.GetWindows`、`ScreenCast.CreateSession`、`RemoteDesktop.CreateSession`、`InputCapture.CreateSession`、Shell.Screenshot の操作。作成後のセッションは作成者の unique name に限定する。GlobalShortcuts だけは、フロントエンドの `org.freedesktop.portal.Desktop` の所有者と照合する（[ADR-037](0037-global-shortcuts-portal.md)）。
 
 ### 12. logind とサスペンドを調整する
 

@@ -879,13 +879,13 @@ fn a_window_taken_elsewhere_between_the_declarations_stays_there() {
 }
 
 /// A window kokectl moves is where the user put it, as one they drag there: it does not go to
-/// the workspace it waited for.
+/// the workspace it waited for. One it gives a size does.
 #[test]
 fn a_window_kokectl_moves_does_not_go_to_its_workspace() {
     let state = state_dir();
     let id = left_in(state.path(), 5, &[("w", 4)]);
 
-    for moves in [false, true] {
+    for (moves, resizes) in [(false, false), (false, true), (true, false)] {
         let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
         let mut app = App::again(&mut fixture, RESTORE, &id);
         let win = app.reopen(&mut fixture, "w");
@@ -895,6 +895,10 @@ fn a_window_kokectl_moves_does_not_go_to_its_workspace() {
         if moves {
             let moved = fixture.state_mut().move_window(win.id, (30.0, 40.0), None);
             assert_eq!(moved, Ok(()));
+        }
+        if resizes {
+            let resized = fixture.state_mut().resize_window(win.id, (300.0, 200.0));
+            assert_eq!(resized, Ok(()));
         }
         open_policy(&mut fixture, grid(1, 5), &[]);
         app.roundtrip(&mut fixture);

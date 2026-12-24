@@ -71,7 +71,7 @@ fn a_pen_points_at_what_a_mirror_shows_under_it() {
     let mut f = two();
     let source = f.output_ids()[1];
     let id = f.state_mut().reserve_output_id();
-    let mut shows = |f: &mut Fixture, size, turn, source| {
+    let shows = |f: &mut Fixture, size, turn, source| {
         let view = MirrorView {
             connector: "DP-9".into(),
             source,

@@ -38,11 +38,12 @@ const AMD_DRIVER: &str =
     "radeon_icd.json for amdgpu (renderD128)\n/usr/share/vulkan/icd.d/radeon_icd.json\n";
 /// How many session logs the launcher keeps.
 const LOGS_KEPT: usize = 10;
-/// The line of a portals' configuration that gives kokeWM the global shortcuts.
-const SHORTCUTS_LINE: &str = "org.freedesktop.impl.portal.GlobalShortcuts=kokewm";
 /// A user's portals' configuration that lacks nothing.
-const PORTALS_CONF: &str =
-    "[preferred]\ndefault=kde\norg.freedesktop.impl.portal.GlobalShortcuts=kokewm\n";
+const PORTALS_CONF: &str = "[preferred]\ndefault=kde\n\
+    org.freedesktop.impl.portal.GlobalShortcuts=kokewm\n\
+    org.freedesktop.impl.portal.RemoteDesktop=gnome\n\
+    org.freedesktop.impl.portal.InputCapture=gnome\n\
+    org.freedesktop.impl.portal.Clipboard=gnome\n";
 /// A value of the launcher's environment that no log may carry.
 const PRIVATE: &str = "a-private-value-7f3c";
 
@@ -1006,17 +1007,18 @@ fn the_notes_name_a_policy_host_and_the_missing_portals_configuration() {
 }
 
 /// The `kokewm-portals.conf` xdg-desktop-portal reads (the first it finds) is noted, with the
-/// line to add, while it names no backend of the global shortcuts (ADR-037).
+/// lines to add, while it names no backend of a portal that needs one of its own (ADR-037,
+/// ADR-042).
 #[test]
-fn a_portals_conf_without_the_global_shortcuts_is_noted() {
-    let installed = Installed::new("kokewm_session_portals_shortcuts");
+fn a_portals_conf_that_lacks_lines_is_noted() {
+    let installed = Installed::new("kokewm_session_portals_lines");
     let own = installed
         .home
         .join(".config/xdg-desktop-portal/kokewm-portals.conf");
     let hidden = installed
         .config_dirs
         .join("xdg-desktop-portal/kokewm-portals.conf");
-    let old = "[preferred]\ndefault=kde\n#org.freedesktop.impl.portal.GlobalShortcuts=kokewm\n";
+    let old = &PORTALS_CONF.replace("org.freedesktop", "#org.freedesktop");
     write(&hidden, old, 0o644);
     write(&own, PORTALS_CONF, 0o644);
     let (_, text) = installed.run("named.txt", &["--print"], &[]);
@@ -1028,7 +1030,15 @@ fn a_portals_conf_without_the_global_shortcuts_is_noted() {
     let notes: Vec<&str> = text.lines().filter(|l| l.starts_with("note: ")).collect();
     assert_eq!(notes.len(), 1, "{text}");
     assert!(notes[0].contains(&own.display().to_string()), "{text}");
-    assert!(notes[0].contains(SHORTCUTS_LINE), "{text}");
+    for line in PORTALS_CONF.lines().skip(2) {
+        assert!(notes[0].contains(line), "{line}: {text}");
+    }
+
+    write(&own, &PORTALS_CONF.replace("Clipboard", "Other"), 0o644);
+    let (_, text) = installed.run("one.txt", &["--print"], &[]);
+    let lacks = ": org.freedesktop.impl.portal.Clipboard=gnome";
+    let noted = |l: &str| l.starts_with("note: ") && l.ends_with(lacks);
+    assert!(text.lines().any(noted), "{text}");
 }
 
 /// A `kokewm-portals.conf` in one of xdg-desktop-portal's configuration directories (here a

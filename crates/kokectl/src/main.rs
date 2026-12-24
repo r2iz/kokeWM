@@ -286,6 +286,13 @@ impl completions::Names for KokewmNames {
             .unwrap_or_default()
     }
 
+    fn desktop_outputs(&self) -> Vec<String> {
+        self.ask(&Request::Outputs)
+            .and_then(|v| reply::decode::<reply::Outputs>(v).ok())
+            .map(|o| o.outputs.into_iter().map(|o| o.name).collect())
+            .unwrap_or_default()
+    }
+
     fn windows(&self) -> Vec<String> {
         self.ask(&Request::DebugToplevels { focused: false })
             .and_then(|v| reply::decode::<reply::Toplevels>(v).ok())

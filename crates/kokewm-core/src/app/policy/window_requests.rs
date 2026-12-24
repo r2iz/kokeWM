@@ -83,7 +83,10 @@ impl State {
             None => Point::new(0.0, 0.0),
         };
         let at = Point::new(from.x() + at.0, from.y() + at.1);
-        self.place_on_request(id, at, frame.size())
+        self.place_on_request(id, at, frame.size())?;
+        self.restored_window_dropped(id);
+        self.poll_policy();
+        Ok(())
     }
 
     /// Gives window `id`'s frame the size nearest `size` that its client allows, its top left
@@ -104,7 +107,9 @@ impl State {
         let size = self
             .frame_limits(id)
             .map_or(size, |limits| limits.nearest(size));
-        self.place_on_request(id, frame.origin(), size)
+        self.place_on_request(id, frame.origin(), size)?;
+        self.poll_policy();
+        Ok(())
     }
 
     /// Sends window `id`, with its family, into group `workspace` (without one, the group its
@@ -231,8 +236,6 @@ impl State {
             }
             batch.tell_once(Change::Interactive(id, None));
         });
-        self.restored_window_dropped(id);
-        self.poll_policy();
         Ok(())
     }
 
