@@ -11,8 +11,8 @@
 //! What the protocol asks for beyond that and kokeWM does not enforce:
 //!
 //! - A toplevel drag let go during its source's drag ends the drag, not the client
-//!   (`ongoing_drag`): Chromium 159 lets it go just before the source as a window of the drag
-//!   closes, and would lose all its windows.
+//!   (`ongoing_drag`): Chromium 159 has a path that lets it go just before the source, as a
+//!   window of the drag is destroyed, and would lose all its windows.
 //! - One of a drag that never started or was denied goes without that error too: nothing would
 //!   tell the client that such a drag ended.
 //! - A toplevel drag made after `start_drag` works.
