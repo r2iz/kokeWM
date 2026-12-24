@@ -2550,6 +2550,7 @@ pub(crate) fn run(cfg: LaunchConfig, signals: SessionSignals) -> Result<ExitStat
         EventLoop::try_new().map_err(LaunchErrorKind::EventLoop)?;
     let handle = event_loop.handle();
     let mut app = TtyApp::start(&cfg, parts, handle.clone(), event_loop.get_signal())?;
+    app.runtime.on_seat();
     app.attach_libinput(libinput);
     let (mut drm, mut seat, mut input, mut udev) = (None, None, None, None);
     // The seat's events first: once in the loop, they close the seat only after the exit,

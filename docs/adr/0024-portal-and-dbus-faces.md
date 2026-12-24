@@ -27,6 +27,8 @@ ScreenCast、DisplayConfig、Introspect、ServiceChannel、Screenshot、ScreenSa
 
 `config.toml` の `[portal] mutter` は TTY でデフォルト有効、ネストでは無効。アプリが `DBUS_SESSION_BUS_ADDRESS` を明示的に渡し、ライブラリ側で別のバスを探さない。
 
+システムバスも同じで、`DBUS_SYSTEM_BUS_ADDRESS` があればその値をそのまま使う。未設定のとき、実機の seat で動く TTY セッションだけが標準の `unix:path=/run/dbus/system_bus_socket` を使う（2026-12-24）。ログインマネージャーはこの変数を設定しないため、以前は実際のセッションで logind に一度も接続していなかった。判断は [`portal::system_bus`](../../crates/kokewm-core/src/app/portal.rs) にあり、`tty::run` だけが `Runtime::on_seat` を呼ぶ。ネスト、headless、seat の代役で動く TTY のテストは、変数がなければ接続しない。
+
 `BusAddress::parse` は `unix:path=` 形式のアドレス 1 件だけを受け付ける。`guid` は指定可能で、`%XX` をデコードしたパスは絶対パスに限る。別のトランスポート、`runtime=`、複数候補は受け付けない。
 
 ### 4. サービスの起動は公開処理を待つ
@@ -85,7 +87,7 @@ xdp-gnome は名前を取得する前にこの接続を開くため、呼び出�
 
 ### 12. logind とサスペンドを調整する
 
-`[power] logind` は TTY でデフォルト有効、ネストと headless では無効。`DBUS_SYSTEM_BUS_ADDRESS` を `DbusConfig::with_logind` に渡し、同じスレッドでシステムバスに接続する。未設定なら警告する。
+`[power] logind` は TTY でデフォルト有効、ネストと headless では無効。決定 3 のアドレスを `DbusConfig::with_logind` に渡し、同じスレッドでシステムバスに接続する。アドレスがないか使えない値なら警告する。
 
 [`watch_sleep`](../../crates/koke-dbus/src/logind.rs) は `PrepareForSleep` の購読後に `Inhibit("sleep", "kokeWM", 理由, "delay")` を取得する。失敗時も空の `SleepDelay` で通知を続け、復帰後に再取得する。
 

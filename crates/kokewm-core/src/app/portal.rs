@@ -8,8 +8,13 @@
 //! and the windows' changes. koke-dbus owns D-Bus on its own thread; its questions reach the
 //! main loop as [`PortalMessage`]s and are answered there without waiting. The same thread
 //! watches logind when asked (`app::sleep`).
+//!
+//! The buses are the ones the environment names. The one exception is the system bus of a
+//! session on the machine's own seat, which login managers leave unnamed: it is at its
+//! standard address then ([`system_bus`]). Nested, headless and test sessions reach the
+//! system bus only where the environment names one.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
@@ -35,6 +40,9 @@ use crate::output::configure::HeadIdentity;
 pub(crate) const SESSION_BUS_ENV: &str = "DBUS_SESSION_BUS_ADDRESS";
 /// The variable that names the system bus to the app.
 pub(crate) const SYSTEM_BUS_ENV: &str = "DBUS_SYSTEM_BUS_ADDRESS";
+
+/// Where the system bus is on a machine whose environment does not name it.
+const STANDARD_SYSTEM_BUS: &str = "unix:path=/run/dbus/system_bus_socket";
 
 /// What the D-Bus thread sends the main loop.
 #[derive(Debug)]
@@ -148,6 +156,13 @@ impl MutterBackend for PortalBackend {
     fn idle_holds(&self, holds: usize) {
         self.ask(PortalQuery::IdleHolds(holds));
     }
+}
+
+/// The system bus's address, unread: the one the environment names (`named`), else, for a
+/// session on the machine's own seat (`on_seat`), the standard one. An address that is named
+/// is taken as it is, also an empty or unusable one: it says not to use the standard bus.
+pub(crate) fn system_bus(named: Option<OsString>, on_seat: bool) -> Option<OsString> {
+    named.or_else(|| on_seat.then(|| STANDARD_SYSTEM_BUS.into()))
 }
 
 /// What koke-dbus is to do, or `None` when nothing: the Mutter faces when `[portal] mutter`
@@ -399,5 +414,7 @@ impl State {
     }
 }
 
+#[cfg(test)]
+mod system_bus_tests;
 #[cfg(test)]
 mod tests;

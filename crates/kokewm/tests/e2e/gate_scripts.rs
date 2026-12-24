@@ -281,11 +281,11 @@ fn sourced_in(dir: &Path, script: &str, snippet: &str, env: &[(&str, &str)]) -> 
 }
 
 /// B10-06: the gates run with a runtime directory of their own, `target/gate-run` (0700,
-/// neither `target/` itself nor a parent of the e2e's `target/e2e-rt`), and a session bus
-/// address in it on which nobody listens; no display reaches them. HOME stays (the offline
-/// gates read rustup's proxy, `~/.cargo` and `~/.nuget/packages`; B10-UD3).
+/// neither `target/` itself nor a parent of the e2e's `target/e2e-rt`), and a session and a
+/// system bus address in it on which nobody listens; no display reaches them. HOME stays (the
+/// offline gates read rustup's proxy, `~/.cargo` and `~/.nuget/packages`; B10-UD3).
 #[test]
-fn the_gates_run_with_a_runtime_dir_and_a_session_bus_of_their_own() {
+fn the_gates_run_with_a_runtime_dir_and_buses_of_their_own() {
     let artifacts = Artifacts::new("gate_env");
     let root = artifacts.path("repo");
     fs::create_dir_all(root.join("scripts")).unwrap();
@@ -295,7 +295,13 @@ fn the_gates_run_with_a_runtime_dir_and_a_session_bus_of_their_own() {
     let run = root.join("target/gate-run");
     fs::create_dir_all(&run).unwrap();
     fs::set_permissions(&run, fs::Permissions::from_mode(0o755)).unwrap();
-    let stale = std::os::unix::net::UnixListener::bind(run.join("bus")).unwrap();
+    let stale = ["bus", "system-bus"].map(|bus| {
+        // Bound where its path is short: a worktree's may leave no room for the gates' own.
+        let short = artifacts.path("s");
+        let listener = std::os::unix::net::UnixListener::bind(&short).unwrap();
+        fs::rename(&short, run.join(bus)).unwrap();
+        listener
+    });
 
     let out = sourced_in(
         &root,
@@ -307,6 +313,10 @@ fn the_gates_run_with_a_runtime_dir_and_a_session_bus_of_their_own() {
             ("DISPLAY", ":0"),
             ("XDG_RUNTIME_DIR", "/run/user/1000"),
             ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+            (
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                "unix:path=/run/dbus/system_bus_socket",
+            ),
             ("HOME", "/home/someone"),
         ],
     );
@@ -324,16 +334,22 @@ fn the_gates_run_with_a_runtime_dir_and_a_session_bus_of_their_own() {
         var("DBUS_SESSION_BUS_ADDRESS"),
         Some(format!("unix:path={}/bus", run.display()))
     );
+    assert_eq!(
+        var("DBUS_SYSTEM_BUS_ADDRESS"),
+        Some(format!("unix:path={}/system-bus", run.display()))
+    );
     for gone in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY"] {
         assert_eq!(var(gone), None, "{gone}");
     }
     assert_eq!(var("HOME").as_deref(), Some("/home/someone"));
     let mode = fs::metadata(&run).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o700);
-    assert!(
-        !run.join("bus").exists(),
-        "nobody listens where the gates' bus would be"
-    );
+    for bus in ["bus", "system-bus"] {
+        assert!(
+            !run.join(bus).exists(),
+            "nobody listens where the gates' {bus} would be"
+        );
+    }
     assert!(!root.join("target/e2e-rt").starts_with(&run));
 }
 
@@ -352,7 +368,7 @@ fn the_gate_env_refuses_a_symlinked_runtime_dir_or_bus() {
     // The gate's runtime directory (its parent made by the case), and how to place what is
     // refused there.
     type Case = (&'static str, fn(&Path, &Path));
-    let cases: [Case; 4] = [
+    let cases: [Case; 5] = [
         ("gate-run a symlink", |run, elsewhere| {
             std::os::unix::fs::symlink(elsewhere, run).unwrap();
         }),
@@ -363,6 +379,10 @@ fn the_gate_env_refuses_a_symlinked_runtime_dir_or_bus() {
         }),
         ("bus a directory", |run, _| {
             fs::create_dir_all(run.join("bus")).unwrap();
+        }),
+        ("system-bus a symlink", |run, elsewhere| {
+            fs::create_dir_all(run).unwrap();
+            std::os::unix::fs::symlink(elsewhere.join("bus"), run.join("system-bus")).unwrap();
         }),
     ];
     for (i, (name, place)) in cases.into_iter().enumerate() {

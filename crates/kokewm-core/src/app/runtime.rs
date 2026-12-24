@@ -144,6 +144,8 @@ pub(crate) struct Runtime {
     /// The session's environment imported into the user's service managers, with the
     /// graphical session it brought up, undone at the exit.
     imported: Option<Imported<UserManagers>>,
+    /// The session is on the machine's own seat ([`Self::on_seat`]).
+    on_seat: bool,
     /// The channel of an agent's own session, until the session listens.
     agent_channel: Option<AgentChannel>,
     /// What the environment says in place of `[agent] control`, as of the listen.
@@ -240,6 +242,7 @@ impl Runtime {
             dirs: Dirs::default(),
             x_sockets: None,
             imported: None,
+            on_seat: false,
             agent_channel: None,
             agent_control_forced: None,
             sockets: None,
@@ -490,6 +493,13 @@ impl Runtime {
         Ok(())
     }
 
+    /// The session is on the machine's own seat: where the environment names no system bus,
+    /// logind is asked on the standard one (`portal::system_bus`). Only the TTY mode's start on
+    /// a real seat says so; without it no session, and no test, finds that bus by itself.
+    pub(crate) fn on_seat(&mut self) {
+        self.on_seat = true;
+    }
+
     /// Publishes the D-Bus faces of `session` and watches logind (`app::portal`,
     /// `app::sleep`), then starts the supervised services as clients of the socket `socket`
     /// (see [`Self::start_services_now`]): at once without koke-dbus, else once the faces'
@@ -505,7 +515,7 @@ impl Runtime {
         session: SessionKind,
     ) {
         let session_bus = std::env::var_os(SESSION_BUS_ENV);
-        let system_bus = std::env::var_os(SYSTEM_BUS_ENV);
+        let system_bus = portal::system_bus(std::env::var_os(SYSTEM_BUS_ENV), self.on_seat);
         let addresses = BusAddresses {
             session: session_bus.as_deref(),
             system: system_bus.as_deref(),
