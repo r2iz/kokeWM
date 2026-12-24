@@ -34,6 +34,9 @@
     "input": {
       "$ref": "#/definitions/Input"
     },
+    "lease": {
+      "$ref": "#/definitions/LeaseConfig"
+    },
     "outputs": {
       "$ref": "#/definitions/OutputsConfig"
     },
@@ -738,6 +741,21 @@
         "variant": {
           "type": "string",
           "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "LeaseConfig": {
+      "description": "`[lease]`: the monitors a client may drive itself (drm-lease-v1; ADR-044). A VR headset\nneeds no entry here.",
+      "type": "object",
+      "properties": {
+        "connectors": {
+          "description": "Connectors to offer besides the headsets', such as `\"DP-3\"`. They are not outputs of\nthe desktop.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false

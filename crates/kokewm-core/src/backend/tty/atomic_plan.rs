@@ -22,6 +22,10 @@
 //! | primary lit | zpos, FB_DAMAGE_CLIPS, IN_FENCE_FD | not written |
 //! | any other plane enabled now (cursor, overlay, another CRTC's primary) | FB_ID, CRTC_ID | 0 (required) |
 //! | a kept head's connector, CRTC and the planes on that CRTC now | anything | not written: kept |
+//! | an object leased to a client (`super::lease`) | anything | not written: the snapshot leaves it out |
+//!
+//! [`cleared`] is the request that clears what is leased, before a client gets it and once it
+//! gave it back.
 //!
 //! A connector or primary plane that cannot drive its CRTC (`possible_crtcs`), a plane that
 //! is no primary, and two heads (lit or kept) on one connector, CRTC or plane are refused
@@ -42,6 +46,7 @@ use super::color::request::{
     BlobId, ColorProperties, ColorRequestError, ColorspaceProperty, LinkStatusProperty,
     PropertyWrite, color_request,
 };
+use super::lease::LeasedHead;
 
 /// One property of a KMS object as KMS shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -293,6 +298,53 @@ pub(crate) fn plan(end: &EndState, now: &DeviceSnapshot) -> Result<AtomicPlan, P
     writes.sort_by_key(|w| (w.object, w.property));
     writes.dedup();
     Ok(AtomicPlan(writes))
+}
+
+/// The atomic request that leaves nothing on `heads` of what the device `now` shows there (a
+/// head of the desktop before a lease, the lessee's after one): the connectors off their
+/// CRTCs with the default colorimetry and no HDR metadata, the CRTCs off without LUTs, CTM and
+/// VRR, the planes off. A connector's max bpc stays: it is a limit alone, whose default is the
+/// driver's own. None if nothing is left. An object that is gone (the connector of a dock)
+/// needs nothing.
+pub(crate) fn cleared(heads: &[LeasedHead], now: &DeviceSnapshot) -> Option<AtomicPlan> {
+    const OF_CONNECTOR: &[&str] = &["CRTC_ID", "HDR_OUTPUT_METADATA", COLORSPACE];
+    const COLORSPACE: &str = "Colorspace";
+    const OF_CRTC: &[&str] = &[
+        "ACTIVE",
+        "MODE_ID",
+        "VRR_ENABLED",
+        "GAMMA_LUT",
+        "DEGAMMA_LUT",
+        "CTM",
+    ];
+    const OF_PLANE: &[&str] = &["FB_ID", "CRTC_ID"];
+    let mut writes = Vec::new();
+    for object in heads.iter().flat_map(LeasedHead::objects) {
+        let (properties, set) = if let Some(connector) = now.connectors.get(&object) {
+            (&connector.properties, OF_CONNECTOR)
+        } else if let Some(crtc) = now.crtcs.get(&object) {
+            (crtc, OF_CRTC)
+        } else if let Some(plane) = now.planes.get(&object) {
+            (&plane.properties, OF_PLANE)
+        } else {
+            continue;
+        };
+        writes.extend(set.iter().filter_map(|&name| {
+            let property = properties.get(name)?;
+            let value = if name == COLORSPACE {
+                property.entry("Default")?
+            } else {
+                0
+            };
+            (property.value != value).then_some(PropertyWrite {
+                object,
+                property: property.id,
+                value,
+            })
+        }));
+    }
+    writes.sort_by_key(|w| (w.object, w.property));
+    (!writes.is_empty()).then_some(AtomicPlan(writes))
 }
 
 /// The writes that light `head` on its connector, CRTC and primary plane.

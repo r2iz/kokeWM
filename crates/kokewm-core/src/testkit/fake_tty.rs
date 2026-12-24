@@ -21,6 +21,7 @@ use smithay::reexports::rustix::fs::OFlags;
 use smithay::reexports::rustix::io::Errno;
 
 use super::fake_color_kms::{FakeColorKms, color_properties, dp2, dp2_color_properties};
+use super::fake_leases::FakeLeases;
 use super::tty_journal::{DeviceState, TtyEntry, TtyJournal};
 use crate::app::tty::outputs::configuration::{ConfigurationKms, PrepareError, PreparedIds};
 use crate::app::tty::outputs::{Drive, HeadKms, ScanoutModifiers};
@@ -192,6 +193,8 @@ pub(crate) struct FakeKms {
     refused_framebuffer_modifiers: Vec<Modifier>,
     /// The VRR_ENABLED each CRTC was written in the last configuration's TEST.
     tested_vrr: Vec<(u32, bool)>,
+    /// What clients leased (`fake_leases`).
+    pub(super) leases: FakeLeases,
 }
 
 /// The first buffers prepared on a [`FakeKms`] that live (by framebuffer id), and how many
@@ -296,7 +299,13 @@ impl FakeKms {
             refused_framebuffers: BTreeSet::new(),
             refused_framebuffer_modifiers: Vec::new(),
             tested_vrr: Vec::new(),
+            leases: FakeLeases::default(),
         }
+    }
+
+    /// Records `entry` among the device's calls.
+    pub(super) fn record(&self, entry: TtyEntry) {
+        self.journal.record(entry);
     }
 
     /// The device reports `connectors` from now on.
@@ -520,11 +529,11 @@ impl FakeKms {
             planes.insert(PRIMARY_PLANES[index], plane(PlaneKind::Primary, crtc, fb));
             planes.insert(CURSOR_PLANES[index], plane(PlaneKind::Cursor, crtc, 0));
         }
-        DeviceSnapshot {
+        self.leases.shown_on(DeviceSnapshot {
             connectors,
             crtcs,
             planes,
-        }
+        })
     }
 
     /// A TEST_ONLY | ALLOW_MODESET commit of `plan`, recorded
@@ -551,6 +560,11 @@ impl FakeKms {
         }
         let mut end = self.snapshot();
         for w in plan.writes() {
+            assert!(
+                !(self.leases.out.heads()).any(|h| h.objects().any(|o| o == w.object)),
+                "the configuration writes object {}, which a client leased",
+                w.object
+            );
             let properties = if let Some(c) = end.connectors.get_mut(&w.object) {
                 &mut c.properties
             } else if let Some(p) = end.planes.get_mut(&w.object) {
@@ -567,6 +581,9 @@ impl FakeKms {
         let blobs = self.mode_blobs.borrow();
         let mut lit = Vec::new();
         for (&crtc, properties) in &end.crtcs {
+            if self.leases.out.crtcs().contains(&crtc) {
+                continue;
+            }
             let blob = properties.value("MODE_ID");
             let mode = u32::try_from(blob).ok().and_then(|id| blobs.get(&id));
             if blob != 0 && mode.is_none() {
@@ -754,9 +771,11 @@ impl FakeKms {
             self.failing_activations -= 1;
             return Err(TtyError::Color(ColorApplyError::NotMaster));
         }
+        self.revoke_leases();
         self.device.set_active(true);
         if outputs_off {
             self.device.turn_outputs_off();
+            self.leases.outputs_off();
         }
         for (connector, color) in colors {
             self.show_vrr_to_color_writes(*connector);
@@ -873,7 +892,7 @@ impl DeviceTestKms for FakeKms {
     }
 
     fn snapshot(&self) -> std::io::Result<DeviceSnapshot> {
-        Ok(FakeKms::snapshot(self))
+        Ok(self.leases.out.left_of(FakeKms::snapshot(self)))
     }
 
     fn test_only(&mut self, plan: &AtomicPlan) -> Result<(), Errno> {
@@ -940,6 +959,10 @@ impl HeadKms for FakeKms {
     fn create_chain(&mut self, connector: u32, drive: &Drive) -> Result<FakeCrtc, ScanoutError> {
         self.make_chain(connector, drive, None)
     }
+
+    fn leased_crtcs(&self) -> BTreeSet<u32> {
+        self.leases.out.crtcs()
+    }
 }
 
 impl FakeKms {
@@ -976,6 +999,9 @@ impl FakeKms {
         }
         if !facts.modes.iter().any(|m| is_mode(m, drive)) {
             return refusal("the connector has no such mode");
+        }
+        if self.leases.out.crtcs().contains(&drive.crtc) {
+            return refusal("a client leased the CRTC");
         }
         if heads.driven.contains_key(&drive.crtc) {
             return refusal("another surface holds the CRTC's primary plane");
@@ -1239,6 +1265,7 @@ pub(crate) fn dp2_connector() -> ConnectorFacts {
         possible_crtcs: CRTCS.to_vec(),
         current_crtc: Some(dp2::CRTC),
         size_mm: (600, 340),
+        non_desktop: false,
     }
 }
 
@@ -1255,6 +1282,7 @@ pub(crate) fn hdmi_a2_connector() -> ConnectorFacts {
         possible_crtcs: CRTCS.to_vec(),
         current_crtc: Some(CRTCS[1]),
         size_mm: (1600, 900),
+        non_desktop: false,
     }
 }
 
@@ -1271,6 +1299,7 @@ pub(crate) fn dp4_connector() -> ConnectorFacts {
         possible_crtcs: CRTCS.to_vec(),
         current_crtc: Some(CRTCS[2]),
         size_mm: (530, 300),
+        non_desktop: false,
     }
 }
 

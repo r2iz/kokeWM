@@ -228,6 +228,23 @@ impl Profiles {
             .map(|(index, _)| index)
     }
 
+    /// Whether the profile of the monitor of `identity` names the monitor itself (its make,
+    /// model or serial, not its connector alone) and turns it on in so many words: what makes
+    /// a wired VR headset the desktop's (ADR-044).
+    pub(crate) fn claims(&self, identity: &HeadIdentity) -> bool {
+        self.matching(identity).is_some_and(|index| {
+            let Profile { matcher, settings } = &self.outputs[index];
+            let monitor = [&matcher.make, &matcher.model, &matcher.serial];
+            settings.enabled == Some(true) && monitor.iter().any(|field| field.is_some())
+        })
+    }
+
+    /// Whether the profile of the monitor of `identity` leaves it off (`enabled = false`).
+    pub(crate) fn leaves_off(&self, identity: &HeadIdentity) -> bool {
+        self.for_head(identity)
+            .is_some_and(|settings| settings.enabled == Some(false))
+    }
+
     /// Merges `settings` into the profile of the monitor of `identity` ([`Self::matching`]),
     /// over what it sets. A monitor without one, or whose profile applies to another monitor
     /// of `connected` (the connected heads) too, gets a new profile at the end that applies

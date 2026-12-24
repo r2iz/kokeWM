@@ -102,6 +102,7 @@ mod heads;
 mod hotplug;
 mod input;
 mod kms_order;
+mod leases;
 mod output_change;
 mod output_management;
 mod power;
@@ -210,6 +211,7 @@ fn test_head_at(mode: (i32, i32), refresh_mhz: u32) -> HeadFacts {
     let connector = ConnectorFacts {
         modes: vec![mode_facts(side(mode.0), side(mode.1), refresh_mhz, true)],
         size_mm: (0, 0),
+        non_desktop: false,
         ..dp2_connector()
     };
     let mut facts = HeadFacts::read(connector, None);

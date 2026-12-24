@@ -225,6 +225,13 @@
 #[agent]
 #control = false
 
+## A wired VR headset is no monitor of the desktop: SteamVR leases it and drives it itself
+## (outputs.toml can make it one: an [[output]] that names its make or model, with
+## enabled = true). connectors: monitors to offer to such programs besides, by their
+## connectors ("DP-3"); the desktop does not use them then.
+#[lease]
+#connectors = []
+
 ## The decorations' fonts: the families the generic names sans-serif, serif and monospace
 ## map to (1 to 64 bytes each), among fontconfig's fonts (kokewm --font-dir DIR reads DIR's
 ## alone). CJK text falls back by the locale (LC_ALL, LC_CTYPE or LANG).

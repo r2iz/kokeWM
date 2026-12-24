@@ -64,6 +64,7 @@ pub(crate) mod hotplug;
 mod input;
 pub(crate) mod kms_order;
 mod late_events;
+mod leases;
 pub(crate) mod outputs;
 mod power;
 mod roundtrip;
@@ -76,8 +77,10 @@ mod wake;
 #[cfg(all(test, feature = "gpu-tests"))]
 mod gpu_tests;
 
+use std::collections::BTreeSet;
 use std::io::{self, Write as _};
 use std::ops::{Deref, DerefMut};
+use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::time::Duration;
 
@@ -139,6 +142,7 @@ use crate::backend::tty::color::{
 use crate::backend::tty::error::TtyError;
 use crate::backend::tty::input::LibinputSeat;
 use crate::backend::tty::kms::{HeadState, KmsDevice, KmsSession, StartState};
+use crate::backend::tty::lease::{LeaseError, LeaseHead, LeaseKms, LeaseNumber, Leased};
 use crate::backend::tty::node::{node_path, render_nodes};
 use crate::backend::tty::output_choice::{ConnectorFacts, ModeFacts, OutputChoice, choose_output};
 use crate::backend::tty::seat::{VtSwitch, open_seat};
@@ -170,6 +174,7 @@ use hotplug::{HeadScanner, HotplugParts, SessionWants, TtyHotplug};
 use input::TtyInput;
 use kms_order::{Admission, KmsOp, KmsOrder, OrderedColor};
 use late_events::VblankTime;
+use leases::{LeaseRules, Leases};
 use outputs::configuration::OnRefusedTest;
 use outputs::{HeadFacts, KnownMonitors, TtyHeads};
 use power::HeadPower;
@@ -211,6 +216,8 @@ pub(crate) struct TtyApp<C: ScanoutChain, K: KmsSession + ConnectorColors, V: Vt
     wishes: OutputWishes,
     /// The heads as hotplug changes them (`hotplug`).
     hotplug: TtyHotplug<K>,
+    /// The connectors that are not the desktop's, and the clients' leases of them.
+    leases: Leases,
     /// Wakes the loop when a change of the heads settles or a global of a head let go is
     /// due to be destroyed.
     hotplug_timer: DeadlineTimer<Self>,
@@ -420,6 +427,18 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             .transpose()
             .map_err(LaunchErrorKind::Io)?;
 
+        let global_linger = hotplug.global_linger;
+        let profiles = start::saved_profiles(cfg.dirs.config.as_deref());
+        let (leases, heads) = Leases::new(
+            heads,
+            LeaseRules {
+                chosen: connector.as_deref(),
+                listed: &runtime.state().config().lease.connectors,
+                claimed: &|identity| profiles.claims(identity),
+                off: &|identity| profiles.leaves_off(identity),
+            },
+            global_linger,
+        );
         let configured = TtyHeads::new(&heads);
         let flags = SessionFlags {
             connector: connector.as_deref(),
@@ -439,7 +458,6 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             configured.heads(),
             &output_config::rules(&runtime.state().config().outputs),
         );
-        let global_linger = hotplug.global_linger;
         let hotplug = TtyHotplug::new(hotplug, &heads, SessionWants::new(&flags));
         let heads: DrivenHeads<C> = DrivenHeads::new(HeadsSetup {
             facts: heads,
@@ -466,6 +484,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             configured,
             wishes,
             hotplug,
+            leases,
             hotplug_timer: DeadlineTimer::new(handle.clone(), Self::on_hotplug_timer),
             desired: desired.clone(),
             shown: DesiredOutputs::default(),
@@ -864,6 +883,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// The outputs, the heads and what the app wants of them stay as they are.
     fn pause(&mut self) {
         self.runtime.state_mut().agent_display_failed();
+        self.pause_leases();
         self.kms.pause();
         self.kms_order.paused();
         for (_, h) in self.heads.iter_mut() {
@@ -1710,7 +1730,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
         if self.runtime.state_mut().take_outputs_reload() {
             self.reload_outputs();
+            self.follow_lease_rules();
         }
+        self.serve_leases();
         // The heads as output-management clients see them now, then the configurations
         // they applied or tested in the dispatch (synchronous turns, as kokectl's changes:
         // m6-plan 4.13), each answer followed by the heads it changed.
@@ -2502,10 +2524,12 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 let TtyApp {
                     runtime,
                     heads,
+                    mut leases,
                     mut kms,
                     ..
                 } = app;
                 drop(heads);
+                leases.end_all(&mut kms, runtime.now());
                 tracing::debug!("the outputs are off; letting the KMS device go");
                 kms.release();
                 runtime
@@ -2887,6 +2911,7 @@ fn log_connector(c: &ConnectorFacts) {
         name = %c.name,
         id = c.id,
         connected = c.connected,
+        non_desktop = c.non_desktop,
         current_crtc = ?c.current_crtc,
         ?modes,
         "connector"
@@ -3168,6 +3193,28 @@ impl<K: KmsSession + ConnectorColors> KmsSession for ReleasedOnDrop<K> {
 
     fn head_state(&self, connector: u32, crtc: u32) -> Result<HeadState, TtyError> {
         self.kms.head_state(connector, crtc)
+    }
+}
+
+impl<K: KmsSession + ConnectorColors> LeaseKms for ReleasedOnDrop<K> {
+    fn open_viewer(&self) -> io::Result<OwnedFd> {
+        self.kms.open_viewer()
+    }
+
+    fn lease(&mut self, heads: &[LeaseHead]) -> Result<Leased, LeaseError> {
+        self.kms.lease(heads)
+    }
+
+    fn living_leases(&self) -> Result<BTreeSet<LeaseNumber>, LeaseError> {
+        self.kms.living_leases()
+    }
+
+    fn end_lease(&mut self, lease: LeaseNumber) -> Result<(), LeaseError> {
+        self.kms.end_lease(lease)
+    }
+
+    fn leased_crtcs(&self) -> BTreeSet<u32> {
+        self.kms.leased_crtcs()
     }
 }
 

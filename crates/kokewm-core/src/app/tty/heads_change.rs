@@ -577,6 +577,7 @@ mod tests {
             possible_crtcs: vec![1],
             current_crtc: Some(1),
             size_mm: (600, 340),
+            non_desktop: false,
         };
         let facts = HeadFacts::read(connector, None);
         let configured = TtyHeads::new(&[facts]);

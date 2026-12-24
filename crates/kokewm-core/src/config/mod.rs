@@ -82,6 +82,19 @@ pub(crate) struct Config {
     pub(crate) ui: UiConfig,
     /// `[agent]`.
     pub(crate) agent: AgentConfig,
+    /// `[lease]`.
+    pub(crate) lease: LeaseConfig,
+}
+
+/// `[lease]`: the monitors a client may drive itself (drm-lease-v1; ADR-044). A VR headset
+/// needs no entry here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct LeaseConfig {
+    /// Connectors to offer besides the headsets', such as `"DP-3"`. They are not outputs of
+    /// the desktop.
+    pub(crate) connectors: Vec<String>,
 }
 
 /// `[agent]`: the programs that ask to see and operate windows for the user (kokectl agent).
