@@ -25,6 +25,8 @@ pub(crate) enum Value {
     Output,
     /// An output's connector name, or `*` for all of them.
     OutputOrAll,
+    /// The connector name of the output to mirror, or `off` for none.
+    MirrorSource,
     /// A number, named by its placeholder.
     Number(&'static str),
     /// A change of `output test`: `NAME=SETTING[,SETTING...]`.
@@ -63,6 +65,7 @@ impl Value {
         match self {
             Self::Output => "NAME",
             Self::OutputOrAll => "NAME|*",
+            Self::MirrorSource => "SOURCE|off",
             Self::Number(name) => name,
             Self::TestChange => "NAME=SETTING[,SETTING...]",
             Self::Window => "WINDOW",
@@ -252,6 +255,19 @@ pub(crate) const COMMANDS: &[Spec] = &[
         about: "configure opt-in VRR pacing on output NAME; SETTING: limiter=on|off, \
                 max-fps=HZ, headroom=HZ, lfc=on|off or flicker=off|clamp|hold-fixed",
         example: "output DP-2 pacing limiter=on headroom=3 flicker=clamp",
+    },
+    Spec {
+        words: &[
+            L("output"),
+            V(Value::Output),
+            L("mirror"),
+            V(Value::MirrorSource),
+        ],
+        tail: Tail::Nothing,
+        flags: &[SAVE],
+        about: "show on output NAME the image of output SOURCE instead of windows of its own, \
+                scaled to fit, or (off) its own windows again",
+        example: "output HDMI-A-1 mirror DP-2 --save",
     },
     Spec {
         words: &[L("output"), L("status")],

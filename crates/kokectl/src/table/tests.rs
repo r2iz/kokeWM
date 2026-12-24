@@ -27,6 +27,7 @@ fn the_synopsis_shows_words_values_tails_and_flags() {
         "output NAME hdr on|off|toggle [--sdr-white N] [--peak N] [--min N] [--save]",
         "output NAME|* power on|off",
         "output NAME vrr off|on-demand|always [--save]",
+        "output NAME mirror SOURCE|off [--save]",
         "output test [NAME=SETTING[,SETTING...] ...]",
         "events [--kind KIND[,KIND...]]...",
         "debug toplevels [--focused]",
@@ -55,6 +56,8 @@ fn what_has_no_commands_shape_matches_none() {
         "output DP-2 scale 1.5 --save=yes",
         "output DP-2 scale 1.5 extra",
         "output DP-2 hdr on --peak",
+        "output DP-2 mirror",
+        "output DP-2 mirror --save",
         "output status extra",
         "version --save",
         "events extra",
@@ -107,7 +110,7 @@ fn what_may_come_next_follows_the_words_then_the_flags_and_tail() {
         assert!(output.contains(&next), "{next:?}: {output:?}");
     }
     let named = next("output DP-2");
-    for word in ["scale", "hdr", "color", "power", "vrr"] {
+    for word in ["scale", "hdr", "color", "power", "vrr", "mirror"] {
         assert!(named.contains(&Next::Word(word)), "{word}: {named:?}");
     }
     assert_eq!(
@@ -126,6 +129,11 @@ fn what_may_come_next_follows_the_words_then_the_flags_and_tail() {
         next("output DP-2 hdr on --peak"),
         [Next::Value(Value::Number("N"))]
     );
+    assert_eq!(
+        next("output DP-2 mirror"),
+        [Next::Value(Value::MirrorSource)]
+    );
+    assert_eq!(next("output DP-2 mirror off"), [Next::Word("--save")]);
     assert_eq!(
         next("events --kind toplevels"),
         [Next::Word("--kind")],
@@ -169,7 +177,7 @@ fn a_topic_is_the_commands_that_start_with_its_words() {
     assert_eq!(synopses("").len(), COMMANDS.len());
     assert_eq!(synopses("debug ui"), ["debug ui [WINDOW]"]);
     let output = synopses("output");
-    assert_eq!(output.len(), 8, "{output:#?}");
+    assert_eq!(output.len(), 9, "{output:#?}");
     assert!(
         output.iter().all(|s| s.starts_with("output ")),
         "{output:#?}"

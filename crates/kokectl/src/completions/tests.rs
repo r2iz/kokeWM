@@ -68,7 +68,7 @@ fn values_come_from_kokewm_and_words_from_the_table() {
     assert_eq!(complete("output D"), ["DP-2", "DP-4"]);
     assert_eq!(
         complete("output DP-2 "),
-        ["scale", "hdr", "color", "power", "vrr", "pacing"]
+        ["scale", "hdr", "color", "power", "vrr", "pacing", "mirror"]
     );
     assert_eq!(complete("output DP-2 hdr "), ["on", "off", "toggle"]);
     assert_eq!(
@@ -77,6 +77,11 @@ fn values_come_from_kokewm_and_words_from_the_table() {
     );
     assert_eq!(complete("output DP-2 hdr on --save --p"), ["--peak"]);
     assert_eq!(complete("output DP-2 scale "), Vec::<String>::new());
+    assert_eq!(
+        complete("output HDMI-A-2 mirror "),
+        ["DP-2", "DP-4", "HDMI-A-2", "off"]
+    );
+    assert_eq!(complete("output HDMI-A-2 mirror off "), ["--save"]);
     assert_eq!(complete("debug ui "), ["0000002a.7", "0000002a.8"]);
     assert_eq!(complete("effects reset e"), ["expo"]);
     assert_eq!(
@@ -133,7 +138,7 @@ fn helps_topic_completes_the_next_word_of_its_commands() {
     assert_eq!(complete("help output "), ["status", "test"]);
     assert_eq!(
         complete("help output DP-2 "),
-        ["scale", "hdr", "color", "power", "vrr", "pacing"]
+        ["scale", "hdr", "color", "power", "vrr", "pacing", "mirror"]
     );
     assert_eq!(complete("help workspace a"), ["activate"]);
     assert_eq!(complete("help reboot "), Vec::<String>::new());

@@ -350,7 +350,7 @@ fn the_socket_is_found_from_the_runtime_dir_and_the_display() {
 /// nothing, and its refusal exits 1 with its code and reason.
 #[test]
 fn the_commands_that_act_exit_0_when_done_and_1_with_the_reason_when_refused() {
-    let table: [(&[&str], &str); 6] = [
+    let table: [(&[&str], &str); 8] = [
         (
             &["output", "DP-2", "scale", "2"],
             r#"{"request":"output_scale","output":"DP-2","scale":2.0,"save":false}"#,
@@ -366,6 +366,14 @@ fn the_commands_that_act_exit_0_when_done_and_1_with_the_reason_when_refused() {
         (
             &["output", "DP-4", "power", "on"],
             r#"{"request":"output_power","output":"DP-4","on":true}"#,
+        ),
+        (
+            &["output", "HDMI-A-1", "mirror", "DP-2", "--save"],
+            r#"{"request":"output_mirror","output":"HDMI-A-1","source":"DP-2","save":true}"#,
+        ),
+        (
+            &["output", "HDMI-A-1", "mirror", "off"],
+            r#"{"request":"output_mirror","output":"HDMI-A-1","source":null,"save":false}"#,
         ),
         (&["ime", "restart"], r#"{"request":"ime_restart"}"#),
         (&["policy", "restart"], r#"{"request":"policy_restart"}"#),
@@ -387,6 +395,25 @@ fn the_commands_that_act_exit_0_when_done_and_1_with_the_reason_when_refused() {
             "{args:?}: {said}"
         );
     }
+}
+
+/// An output that mirrors is not among the outputs, yet it is what `mirror off` names.
+#[test]
+fn the_names_of_outputs_complete_with_those_that_mirror() {
+    let (output, request) = against_fake(
+        &["__complete", "--", "output", ""],
+        Some(concat!(
+            r#"{"ok":{"outputs":[{"name":"DP-2","make":"","model":"","serial":"","#,
+            r#""mode":{"width":3840,"height":2160,"refresh_mhz":null},"scale":1.0,"#,
+            r#""transform":"normal","x":0,"y":0,"width":3840,"height":2160}],"#,
+            r#""mirrors":[{"name":"HDMI-A-1","make":"","model":"","serial":"","#,
+            r#""mode":{"width":1920,"height":1080,"refresh_mhz":60000},"#,
+            r#""transform":"normal","hdr":false,"source":"DP-2"}]}}"#
+        )),
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(stdout(&output), "DP-2\nHDMI-A-1\n*\nstatus\ntest\n");
+    assert_eq!(request.as_deref(), Some("{\"request\":\"outputs\"}\n"));
 }
 
 /// A kokeWM that takes no connections, its backlog full (its loop is stuck): kokectl gives

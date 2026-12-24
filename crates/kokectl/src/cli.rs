@@ -319,8 +319,19 @@ fn output(name: &str, rest: &[&str]) -> Result<Request, UsageError> {
                 save: flags.save,
             })
         }
+        ["mirror", source, flags @ ..] if !source.starts_with('-') => {
+            let flags = OutputFlags::parse(flags, false)?;
+            Ok(Request::OutputMirror {
+                output: one_output(name, "mirror")?,
+                source: match *source {
+                    "off" => None,
+                    source => Some(one_output(source, "mirror")?),
+                },
+                save: flags.save,
+            })
+        }
         [] => Err(UsageError(format!(
-            "output {name} needs scale, hdr, color, power, vrr or pacing"
+            "output {name} needs scale, hdr, color, power, vrr, pacing or mirror"
         ))),
         _ => Err(UsageError(format!(
             "unknown output command {:?}",
@@ -401,7 +412,7 @@ fn test_mode(text: &str) -> Result<Mode, UsageError> {
     })
 }
 
-/// The flags after `output NAME scale|hdr|vrr VALUE`.
+/// The flags after `output NAME scale|hdr|vrr|mirror VALUE`.
 #[derive(Default)]
 struct OutputFlags {
     save: bool,
@@ -628,6 +639,14 @@ mod tests {
         }
     }
 
+    fn mirror(output: &str, source: Option<&str>, save: bool) -> Request {
+        Request::OutputMirror {
+            output: output.into(),
+            source: source.map(Into::into),
+            save,
+        }
+    }
+
     fn power(output: OutputSelector, on: bool) -> Request {
         Request::OutputPower { output, on }
     }
@@ -717,6 +736,22 @@ mod tests {
                     flicker: Some(FlickerMitigationMode::Clamp),
                     save: true,
                 },
+            ),
+            (
+                "output HDMI-A-1 mirror DP-2",
+                mirror("HDMI-A-1", Some("DP-2"), false),
+            ),
+            (
+                "output HDMI-A-1 mirror DP-2 --save",
+                mirror("HDMI-A-1", Some("DP-2"), true),
+            ),
+            (
+                "output HDMI-A-1 mirror off",
+                mirror("HDMI-A-1", None, false),
+            ),
+            (
+                "output HDMI-A-1 mirror off --save",
+                mirror("HDMI-A-1", None, true),
             ),
             ("debug vrr", Request::DebugVrr),
             ("ime restart", Request::ImeRestart),
@@ -818,6 +853,7 @@ mod tests {
             Request::OutputStatus => "output status",
             Request::OutputVrr { .. } => "output NAME vrr off|on-demand|always [--save]",
             Request::OutputVrrPacing { .. } => "output NAME pacing [SETTING ...] [--save]",
+            Request::OutputMirror { .. } => "output NAME mirror SOURCE|off [--save]",
             Request::OutputTest { .. } => "output test [NAME=SETTING[,SETTING...] ...]",
             Request::ImeRestart => "ime restart",
             Request::PolicyRestart => "policy restart",
@@ -1134,6 +1170,14 @@ mod tests {
             "output DP-2 vrr on",
             "output DP-2 vrr always --sdr-white 200",
             "output * vrr always",
+            "output DP-2 mirror",
+            "output DP-2 mirror --save",
+            "output DP-2 mirror *",
+            "output DP-2 mirror DP-4 --save --save",
+            "output DP-2 mirror DP-4 --sdr-white 200",
+            "output DP-2 mirror DP-4 HDMI-A-1",
+            "output * mirror DP-4",
+            "output * mirror off",
             "output status extra",
             "output DP-2 scale 1.5 --sdr-white 203",
             "output DP-2 scale 1.5 extra",
@@ -1218,5 +1262,7 @@ mod tests {
         assert!(error.to_string().contains("big"), "{error}");
         let error = parse(&args("reboot")).unwrap_err();
         assert!(error.to_string().contains("reboot"), "{error}");
+        let error = parse(&args("output DP-2")).unwrap_err();
+        assert!(error.to_string().contains("mirror"), "{error}");
     }
 }

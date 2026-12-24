@@ -7,7 +7,7 @@ mod ui;
 use std::fmt::Write as _;
 
 use koke_ipc::reply::{
-    self, Captures, Census, Chromaticities, Effects, FrameStart, FrameTime, Frames, GpuTime,
+    self, Captures, Census, Chromaticities, Effects, FrameStart, FrameTime, Frames, GpuTime, Mode,
     Output, OutputColor, OutputCounts, OutputStatuses, Outputs, Scheduler, SurfaceColor,
     SurfaceDescription, Surfaces, TestedOutputs, Toplevels, Version, VrrDiagnostics, VrrStatus,
 };
@@ -48,27 +48,19 @@ fn version(v: &Version) -> String {
 }
 
 /// One line per output: `NAME: MODE scale S TRANSFORM at X,Y (WxH logical) COLOR MONITOR`,
-/// where COLOR is `SDR` or `HDR (SDR white N)`.
+/// where COLOR is `SDR` or `HDR (SDR white N)`. Then one per output that mirrors another:
+/// `NAME: MODE TRANSFORM mirrors SOURCE COLOR MONITOR`, or `black (its source is away)` for
+/// `mirrors SOURCE`.
 fn outputs(o: &Outputs) -> String {
     let mut text = String::new();
     for output in &o.outputs {
         let Output {
             name, mode, scale, ..
         } = output;
-        let refresh = mode
-            .refresh_mhz
-            .map(|mhz| format!("@{}Hz", f64::from(mhz) / 1000.0))
-            .unwrap_or_default();
-        let monitor: Vec<&str> = [&output.make, &output.model, &output.serial]
-            .into_iter()
-            .map(String::as_str)
-            .filter(|s| !s.is_empty())
-            .collect();
         let _ = write!(
             text,
-            "{name}: {}x{}{refresh} scale {scale} {} at {},{} ({}x{})",
-            mode.width,
-            mode.height,
+            "{name}: {} scale {scale} {} at {},{} ({}x{})",
+            size_and_refresh(mode),
             output.transform,
             output.x,
             output.y,
@@ -82,12 +74,40 @@ fn outputs(o: &Outputs) -> String {
             (true, None) => text.push_str(" HDR"),
             (false, _) => text.push_str(" SDR"),
         }
-        if !monitor.is_empty() {
-            let _ = write!(text, " {}", monitor.join(" "));
-        }
+        text += &monitor([&output.make, &output.model, &output.serial]);
         text.push('\n');
     }
+    for mirror in &o.mirrors {
+        let shows = match &mirror.source {
+            Some(source) => format!("mirrors {source}"),
+            None => "black (its source is away)".to_owned(),
+        };
+        let _ = writeln!(
+            text,
+            "{}: {} {} {shows} {}{}",
+            mirror.name,
+            size_and_refresh(&mirror.mode),
+            mirror.transform,
+            if mirror.hdr { "HDR" } else { "SDR" },
+            monitor([&mirror.make, &mirror.model, &mirror.serial])
+        );
+    }
     text
+}
+
+/// A mode as `WIDTHxHEIGHT[@HZHz]`.
+fn size_and_refresh(mode: &Mode) -> String {
+    let refresh = mode
+        .refresh_mhz
+        .map(|mhz| format!("@{}Hz", f64::from(mhz) / 1000.0))
+        .unwrap_or_default();
+    format!("{}x{}{refresh}", mode.width, mode.height)
+}
+
+/// What is known of a monitor's maker, model and serial number, each after a space.
+fn monitor(identity: [&str; 3]) -> String {
+    let known = identity.into_iter().filter(|part| !part.is_empty());
+    known.map(|part| format!(" {part}")).collect()
 }
 
 /// Each output's name on a line of its own (`NAME:`), then its status a line each, indented:
@@ -1175,7 +1195,7 @@ fn captures(c: &Captures) -> String {
 
 #[cfg(test)]
 mod tests {
-    use koke_ipc::reply::{Census, CensusKind, Mode, Output, Outputs, Version};
+    use koke_ipc::reply::{Census, CensusKind, Mirror, Mode, Output, Outputs, Version};
     use koke_ipc::{IpcError, PROTOCOL_VERSION, Request, Response, Value};
 
     use super::reply;
@@ -1262,12 +1282,64 @@ mod tests {
                 output("DP-2", 1.5, 1920, Some(143_998), Some(203.0)),
                 output("DP-4", 1.0, 4480, None, None),
             ],
+            mirrors: vec![],
         }));
         let text = reply(&Request::Outputs, payload).unwrap();
         assert_eq!(
             text,
             "DP-2: 3840x2160@143.998Hz scale 1.5 normal at 1920,0 (2560x1440) HDR (SDR white 203) Maker 27M2V\n\
              DP-4: 3840x2160 scale 1 normal at 4480,0 (2560x1440) SDR Maker 27M2V\n"
+        );
+    }
+
+    #[test]
+    fn the_outputs_that_mirror_follow_the_others() {
+        let mirror = |name: &str, model: &str, hdr, source: Option<&str>| Mirror {
+            name: name.into(),
+            make: "Maker".into(),
+            model: model.into(),
+            serial: String::new(),
+            mode: Mode {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: Some(59_940),
+            },
+            transform: "normal".into(),
+            hdr,
+            source: source.map(Into::into),
+        };
+        let shown = Output {
+            name: "DP-2".into(),
+            make: String::new(),
+            model: String::new(),
+            serial: String::new(),
+            mode: Mode {
+                width: 3840,
+                height: 2160,
+                refresh_mhz: None,
+            },
+            scale: 1.0,
+            transform: "normal".into(),
+            x: 0,
+            y: 0,
+            width: 3840,
+            height: 2160,
+            hdr: false,
+            sdr_white: None,
+        };
+        let payload = value(Response::ok(&Outputs {
+            outputs: vec![shown],
+            mirrors: vec![
+                mirror("HDMI-A-1", "Projector", false, Some("DP-2")),
+                mirror("DP-4", "", true, None),
+            ],
+        }));
+        let text = reply(&Request::Outputs, payload).unwrap();
+        assert_eq!(
+            text,
+            "DP-2: 3840x2160 scale 1 normal at 0,0 (3840x2160) SDR\n\
+             HDMI-A-1: 1920x1080@59.94Hz normal mirrors DP-2 SDR Maker Projector\n\
+             DP-4: 1920x1080@59.94Hz normal black (its source is away) HDR Maker\n"
         );
     }
 
