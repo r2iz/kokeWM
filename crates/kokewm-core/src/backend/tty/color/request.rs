@@ -87,6 +87,8 @@ pub(crate) struct ColorProperties {
     pub(crate) colorspace: Option<ColorspaceProperty>,
     pub(crate) hdr_output_metadata: Option<u32>,
     pub(crate) max_bpc: Option<u32>,
+    /// Aurora internal DCP panel with a reference white and no link-depth control.
+    pub(crate) dcp_panel: bool,
     pub(crate) gamma_lut: Option<u32>,
     pub(crate) degamma_lut: Option<u32>,
     pub(crate) ctm: Option<u32>,
@@ -105,6 +107,7 @@ impl ColorProperties {
             colorspace: None,
             hdr_output_metadata: None,
             max_bpc: None,
+            dcp_panel: false,
             gamma_lut: None,
             degamma_lut: None,
             ctm: None,
@@ -171,6 +174,15 @@ pub(crate) fn color_request(
     };
     let max_bpc_write = match properties.max_bpc {
         Some(id) => on_connector(id, u64::from(max_bpc)),
+        // The internal link has no writable max bpc. Keep the PQ blob,
+        // BT.2020 and 10-bit framebuffer requirements and the KMS test commit.
+        None if properties.dcp_panel
+            && max_bpc == 10
+            && colorspace == Colorspace::Bt2020Rgb
+            && metadata_blob.is_some() =>
+        {
+            None
+        }
         None => lacking("max bpc", max_bpc == sdr.max_bpc)?,
     };
     let link_write = properties
@@ -220,6 +232,7 @@ mod tests {
             }),
             hdr_output_metadata: Some(HDR_OUTPUT_METADATA),
             max_bpc: Some(MAX_BPC),
+            dcp_panel: false,
             gamma_lut: Some(GAMMA_LUT),
             degamma_lut: Some(DEGAMMA_LUT),
             ctm: Some(CTM),
