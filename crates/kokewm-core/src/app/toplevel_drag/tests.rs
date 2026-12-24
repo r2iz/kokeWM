@@ -621,6 +621,7 @@ fn a_window_the_drag_has_does_not_go_where_it_was() {
     tabs.map(before);
     let maximized = Effect::Wm(WmOp::SetMode(was, WindowMode::Maximized));
     tabs.fixture.state_mut().apply_effect(maximized);
+    tabs.both();
     tabs.take_size(before);
     assert_eq!(tabs.mode(was), WindowMode::Maximized);
     tabs.browser.destroy_toplevel(before).expect("it goes");
