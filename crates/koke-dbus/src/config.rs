@@ -19,7 +19,8 @@ pub const DEFAULT_CALL_DEADLINE: Duration = Duration::from_secs(25);
 ///
 /// The variants are declared in the order their names are requested (m3-plan 4.4:
 /// ScreenCast, DisplayConfig, Introspect, ServiceChannel, Screenshot, ScreenSaver; then
-/// PowerManagement, judgment-log 138); the faces of later items come in at their place in it.
+/// PowerManagement, judgment-log 138, and RemoteDesktop, ADR-042); the faces of later items
+/// come in at their place in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Face {
@@ -40,6 +41,9 @@ pub enum Face {
     /// `org.freedesktop.PowerManagement`: programs that hold the idleness back through its
     /// `Inhibit` interface, in the same holds as ScreenSaver's (judgment-log 138).
     PowerManagement,
+    /// `org.gnome.Mutter.RemoteDesktop`: programs that use the keyboard and the pointer, for
+    /// the portal backend only (ADR-042).
+    RemoteDesktop,
 }
 
 impl Face {
@@ -52,6 +56,7 @@ impl Face {
         Face::Screenshot,
         Face::ScreenSaver,
         Face::PowerManagement,
+        Face::RemoteDesktop,
     ];
 
     /// The well-known name the face is published under.
@@ -64,6 +69,7 @@ impl Face {
             Self::Screenshot => "org.gnome.Shell.Screenshot",
             Self::ScreenSaver => "org.freedesktop.ScreenSaver",
             Self::PowerManagement => "org.freedesktop.PowerManagement",
+            Self::RemoteDesktop => "org.gnome.Mutter.RemoteDesktop",
         }
     }
 
@@ -78,6 +84,7 @@ impl Face {
             Self::Screenshot => "/org/gnome/Shell/Screenshot",
             Self::ScreenSaver => "/org/freedesktop/ScreenSaver",
             Self::PowerManagement => "/org/freedesktop/PowerManagement/Inhibit",
+            Self::RemoteDesktop => "/org/gnome/Mutter/RemoteDesktop",
         }
     }
 }
@@ -225,6 +232,10 @@ mod tests {
                 (
                     "org.freedesktop.PowerManagement",
                     "/org/freedesktop/PowerManagement/Inhibit"
+                ),
+                (
+                    "org.gnome.Mutter.RemoteDesktop",
+                    "/org/gnome/Mutter/RemoteDesktop"
                 ),
             ]
         );

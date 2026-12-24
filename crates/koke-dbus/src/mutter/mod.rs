@@ -10,12 +10,16 @@
 //! files is copied (ADR-001, M3-0 addendum 3).
 
 mod cast_table;
+mod clipboard;
 mod display_config;
 #[cfg(feature = "testing")]
 mod fake;
 mod idle_holds;
 mod introspect;
 mod power_management;
+mod remote;
+mod remote_desktop;
+mod remote_table;
 mod screen_cast;
 mod screen_saver;
 mod screenshot;
@@ -25,10 +29,15 @@ use std::os::fd::OwnedFd;
 
 pub(crate) use display_config::DisplayConfigFace;
 #[cfg(feature = "testing")]
-pub use fake::{FakeAnswers, FakeMutterBackend, NoticeLog};
+pub use fake::{ClipboardAsked, FakeAnswers, FakeMutterBackend, NoticeLog, RemoteAsked};
 pub(crate) use idle_holds::IdleHolds;
 pub(crate) use introspect::IntrospectFace;
 pub(crate) use power_management::PowerManagementFace;
+pub use remote::{
+    AxisSource, ClipboardRequest, DeviceKinds, LockKeys, RemoteId, RemoteInput, RemoteNotice,
+    RemoteRequest,
+};
+pub(crate) use remote_desktop::{RemoteDesktopFace, Remotes};
 pub(crate) use screen_cast::{Casts, ScreenCastFace};
 pub(crate) use screen_saver::{LEGACY_PATH as SCREEN_SAVER_LEGACY_PATH, ScreenSaverFace};
 pub(crate) use screenshot::ScreenshotFace;
@@ -80,6 +89,12 @@ pub trait MutterBackend: Send + Sync {
     /// through ScreenSaver's or PowerManagement's `Inhibit` (0: none does any more). Told on
     /// each change.
     fn idle_holds(&self, holds: usize);
+
+    /// Carries out what a remote desktop session asks (`RemoteDesktop`), in the order asked.
+    /// A compositor without them drops it, which refuses it.
+    fn remote_desktop(&self, request: RemoteRequest) {
+        drop(request);
+    }
 }
 
 /// A screen cast of a session: never the same for two casts of one service.
@@ -279,7 +294,7 @@ pub enum Transform {
 pub struct MutterHandle(async_channel::Sender<Notice>);
 
 /// A change the compositor told the faces of.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Notice {
     MonitorsChanged,
     WindowsChanged,
@@ -289,6 +304,10 @@ pub(crate) enum Notice {
     /// Whether any program holds the idleness back over D-Bus changed
     /// (`PowerManagement.HasInhibitChanged`).
     IdleHeld(bool),
+    /// What the compositor tells a remote desktop session.
+    Remote(RemoteNotice),
+    /// The remote desktop session's `Stop` asked for it to close (after its call).
+    CloseRemote(RemoteId),
 }
 
 impl MutterHandle {
@@ -314,6 +333,17 @@ impl MutterHandle {
     /// closes (`ScreenCast.Session.Closed`). Nothing happens if it is not there any more.
     pub fn cast_closed(&self, id: CastId) {
         let _ = self.0.try_send(Notice::CastClosed(id));
+    }
+
+    /// Tells a remote desktop session of `notice`. Nothing happens if it is not there any
+    /// more.
+    pub fn remote(&self, notice: RemoteNotice) {
+        let _ = self.0.try_send(Notice::Remote(notice));
+    }
+
+    /// The remote desktop session `id` is to close (its `Stop` returned).
+    pub(crate) fn close_remote(&self, id: RemoteId) {
+        let _ = self.0.try_send(Notice::CloseRemote(id));
     }
 
     /// The screen cast session `n` is to close (its `Stop` returned).

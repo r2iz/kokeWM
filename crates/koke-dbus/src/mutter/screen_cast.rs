@@ -14,9 +14,13 @@
 //! leaving the bus closes the session: its casts stop, it signals `Closed()` and its objects
 //! go.
 //!
+//! A session made with the `SessionId` of a remote desktop session (`remote-desktop-session-id`,
+//! ADR-042) goes with that one: it starts and closes with it, and its own `Start` and `Stop`
+//! are refused.
+//!
 //! The session answers the unique name that made it, which had to be the portal backend
 //! (`caller`). Version 4 of the API: `RecordArea` and `RecordVirtual` are not offered (m3-
-//! plan 11 章), nor is a session of RemoteDesktop.
+//! plan 11 章).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -28,13 +32,15 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Str, Value};
 use zbus::{Connection, fdo};
 
 use super::cast_table::{CastTable, TableError};
+use super::remote_desktop::Remotes;
 use super::{
-    CastId, CastSource, CursorMode, DisplayState, MutterBackend, MutterHandle, Transform,
-    call_error,
+    CastId, CastRequest, CastSource, CursorMode, DisplayState, MutterBackend, MutterHandle,
+    Transform, call_error,
 };
 use crate::caller::require_portal_backend;
 
-type Props = HashMap<String, OwnedValue>;
+/// A call's options, or an object's parameters.
+pub(super) type Props = HashMap<String, OwnedValue>;
 
 /// The API version GNOME's 50 reports (X5's record), whose methods xdg-desktop-portal-gnome
 /// 50 calls.
@@ -95,9 +101,85 @@ impl Casts {
         }
     }
 
+    /// Closes every session.
+    pub(super) async fn close_all(&self, conn: &Connection) {
+        let sessions = self.table().all();
+        for n in sessions {
+            self.close(conn, n, None).await;
+        }
+    }
+
+    /// The number of the session `cast` belongs to.
+    pub(super) fn session_of(&self, cast: CastId) -> Option<u64> {
+        self.table().session_of(cast)
+    }
+
+    /// The cast of the stream at `path` in the session `n`.
+    pub(super) fn cast_at(&self, n: u64, path: &str) -> Option<CastId> {
+        let stream = path.strip_prefix(STREAM_PATH)?.parse().ok()?;
+        self.table().cast_of(n, stream)
+    }
+
+    /// Records `source` in the session `n` of `caller`: the stream's number.
+    pub(super) fn record_stream(
+        &self,
+        n: u64,
+        caller: Option<&str>,
+        source: CastSource,
+        cursor: CursorMode,
+    ) -> fdo::Result<u64> {
+        self.table()
+            .record(n, caller, source, cursor)
+            .map_err(refused)
+    }
+
+    /// The streams of the session `n` to start ([`Self::start_streams`]) with the remote
+    /// desktop session it goes with.
+    pub(super) fn start_with_remote(&self, n: u64) -> fdo::Result<Vec<(u64, CastRequest)>> {
+        self.table().start_with_remote(n).map_err(refused)
+    }
+
+    /// Has the compositor make the cast of each of the `streams` (their numbers and
+    /// requests) of the session `n`: each signals its node. If one cannot be made, the
+    /// session closes.
+    pub(super) async fn start_streams(
+        &self,
+        conn: &Connection,
+        n: u64,
+        streams: Vec<(u64, CastRequest)>,
+    ) -> fdo::Result<()> {
+        for (stream, request) in streams {
+            let id = request.id;
+            let started = self.backend.start_cast(request).wait(self.deadline).await;
+            let started = match started {
+                Ok(started) => started,
+                Err(e) => {
+                    tracing::warn!(%e, "a screen cast could not start; its session closes");
+                    // The compositor may still start it (the deadline passed): nothing else
+                    // would stop it once its session is gone. A refused cast is not there.
+                    self.backend.stop_cast(id);
+                    self.close(conn, n, None).await;
+                    return Err(call_error(e));
+                }
+            };
+            if !self.table().cast_started(id) {
+                // The session closed meanwhile (its owner left).
+                self.backend.stop_cast(id);
+                return Err(fdo::Error::Failed("the session closed".into()));
+            }
+            let path = format!("{STREAM_PATH}{stream}");
+            if let Ok(emitter) = SignalEmitter::new(conn, path.as_str()) {
+                StreamFace::pipe_wire_stream_added(&emitter, started.node)
+                    .await
+                    .map_err(|e| fdo::Error::Failed(e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Closes the session `n`: the compositor stops its casts (but `ended`, which it ended
     /// itself), it signals `Closed`, and its objects go.
-    async fn close(&self, conn: &Connection, n: u64, ended: Option<CastId>) {
+    pub(super) async fn close(&self, conn: &Connection, n: u64, ended: Option<CastId>) {
         let Some(closed) = self.table().close(n) else {
             return;
         };
@@ -124,12 +206,31 @@ impl Casts {
 /// The `ScreenCast` face's object.
 pub(crate) struct ScreenCastFace {
     casts: Arc<Casts>,
+    remotes: Arc<Remotes>,
 }
 
 impl ScreenCastFace {
-    /// The face of `casts`.
-    pub(crate) fn new(casts: Arc<Casts>) -> Self {
-        Self { casts }
+    /// The face of `casts`, whose sessions may go with one of `remotes`.
+    pub(crate) fn new(casts: Arc<Casts>, remotes: Arc<Remotes>) -> Self {
+        Self { casts, remotes }
+    }
+
+    /// A new session of `owner`, which goes with the remote desktop session `properties`
+    /// name, if they name one: its number.
+    pub(super) fn create(&self, owner: &str, properties: &Props) -> fdo::Result<u64> {
+        let remote = properties.get("remote-desktop-session-id");
+        let remote = remote.map(<&str>::try_from).transpose().map_err(|_| {
+            fdo::Error::InvalidArgs("remote-desktop-session-id is no string".into())
+        })?;
+        let n = self.casts.table().create(owner);
+        if let Some(remote) = remote {
+            if let Err(e) = self.remotes.link(remote, Some(owner), n) {
+                self.casts.table().close(n);
+                return Err(e);
+            }
+            self.casts.table().set_remote(n);
+        }
+        Ok(n)
     }
 }
 
@@ -143,16 +244,11 @@ impl ScreenCastFace {
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<OwnedObjectPath> {
         require_portal_backend(conn, &header).await?;
-        if properties.contains_key("remote-desktop-session-id") {
-            return Err(fdo::Error::NotSupported(
-                "kokeWM has no remote desktop session".into(),
-            ));
-        }
         let owner = header
             .sender()
             .map(|s| s.as_str().to_owned())
             .ok_or_else(|| fdo::Error::AccessDenied("a caller without a name".into()))?;
-        let n = self.casts.table().create(&owner);
+        let n = self.create(&owner, &properties)?;
         let path = owned_path(SESSION_PATH, n)?;
         let session = SessionFace {
             n,
@@ -214,6 +310,8 @@ impl SessionFace {
                 "output-name",
                 OwnedValue::from(Str::from(connector.clone())),
             ),
+            // The name of the monitor's region on an EI socket.
+            ("mapping-id", OwnedValue::from(Str::from(connector.clone()))),
         ]
         .into_iter()
         .map(|(k, v)| (k.to_owned(), v))
@@ -270,43 +368,12 @@ impl SessionFace {
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<()> {
         let caller = sender(&header);
-        let casts = self
+        let streams = self
             .casts
             .table()
             .start(self.n, caller.as_deref())
             .map_err(refused)?;
-        for (stream, request) in casts {
-            let id = request.id;
-            let started = self
-                .casts
-                .backend
-                .start_cast(request)
-                .wait(self.casts.deadline)
-                .await;
-            let started = match started {
-                Ok(started) => started,
-                Err(e) => {
-                    tracing::warn!(%e, "a screen cast could not start; its session closes");
-                    // The compositor may still start it (the deadline passed): nothing else
-                    // would stop it once its session is gone. A refused cast is not there.
-                    self.casts.backend.stop_cast(id);
-                    self.casts.close(conn, self.n, None).await;
-                    return Err(call_error(e));
-                }
-            };
-            if !self.casts.table().cast_started(id) {
-                // The session closed meanwhile (its owner left).
-                self.casts.backend.stop_cast(id);
-                return Err(fdo::Error::Failed("the session closed".into()));
-            }
-            let path = format!("{STREAM_PATH}{stream}");
-            if let Ok(emitter) = SignalEmitter::new(conn, path.as_str()) {
-                StreamFace::pipe_wire_stream_added(&emitter, started.node)
-                    .await
-                    .map_err(|e| fdo::Error::Failed(e.to_string()))?;
-            }
-        }
-        Ok(())
+        self.casts.start_streams(conn, self.n, streams).await
     }
 
     /// Stops the session: it closes.
@@ -314,7 +381,7 @@ impl SessionFace {
         let caller = sender(&header);
         self.casts
             .table()
-            .check(self.n, caller.as_deref())
+            .check_alone(self.n, caller.as_deref())
             .map_err(refused)?;
         // Its object goes once this call returned.
         self.casts.later.close_session(self.n);
@@ -336,11 +403,7 @@ impl SessionFace {
         cursor: CursorMode,
         parameters: Props,
     ) -> fdo::Result<OwnedObjectPath> {
-        let stream = self
-            .casts
-            .table()
-            .record(self.n, caller, source, cursor)
-            .map_err(refused)?;
+        let stream = self.casts.record_stream(self.n, caller, source, cursor)?;
         let path = owned_path(STREAM_PATH, stream)?;
         conn.object_server()
             .at(&path, StreamFace { parameters })
@@ -357,8 +420,8 @@ pub(crate) struct StreamFace {
 
 #[zbus::interface(name = "org.gnome.Mutter.ScreenCast.Stream")]
 impl StreamFace {
-    /// Where the source is: a monitor's `position`, `size` (logical pixels) and
-    /// `output-name`; a window's `size`.
+    /// Where the source is: a monitor's `position`, `size` (logical pixels), `output-name`
+    /// and `mapping-id`; a window's `size`.
     #[zbus(property)]
     fn parameters(&self) -> Props {
         self.parameters
@@ -384,7 +447,7 @@ fn sender(header: &Header<'_>) -> Option<String> {
     header.sender().map(|s| s.as_str().to_owned())
 }
 
-fn owned_path(prefix: &str, n: u64) -> fdo::Result<OwnedObjectPath> {
+pub(super) fn owned_path(prefix: &str, n: u64) -> fdo::Result<OwnedObjectPath> {
     ObjectPath::try_from(format!("{prefix}{n}"))
         .map(OwnedObjectPath::from)
         .map_err(|e| fdo::Error::Failed(e.to_string()))
@@ -394,7 +457,9 @@ fn refused(e: TableError) -> fdo::Error {
     match e {
         TableError::NotOwner => fdo::Error::AccessDenied(e.to_string()),
         TableError::NoSession => fdo::Error::UnknownObject(e.to_string()),
-        TableError::Started | TableError::Empty => fdo::Error::Failed(e.to_string()),
+        TableError::Started | TableError::Empty | TableError::Remote => {
+            fdo::Error::Failed(e.to_string())
+        }
     }
 }
 

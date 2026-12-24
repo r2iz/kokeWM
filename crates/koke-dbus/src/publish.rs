@@ -142,6 +142,8 @@ mod tests {
                 "request org.freedesktop.ScreenSaver",
                 "serve PowerManagement",
                 "request org.freedesktop.PowerManagement",
+                "serve RemoteDesktop",
+                "request org.gnome.Mutter.RemoteDesktop",
             ]
         );
     }
@@ -165,6 +167,7 @@ mod tests {
                 .with(Face::Screenshot)
                 .with(Face::ScreenSaver)
                 .with(Face::PowerManagement)
+                .with(Face::RemoteDesktop)
         );
         assert_eq!(
             events,
