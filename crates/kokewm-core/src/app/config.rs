@@ -298,7 +298,9 @@ impl State {
     /// one place where what follows the configuration takes it up. The key router gets the
     /// configuration's bindings with the policy's declared again on top; when `cursor`
     /// differs from `previous`'s, the cursor's theme and size follow it; when `[decoration]`
-    /// differs, every window is negotiated again (`decoration_configured`); the first
+    /// differs, every window is negotiated again (`decoration_configured`); when
+    /// `[effects.client_blur]` differs, the clients are told whether their blurs are drawn
+    /// and the outputs draw again (`client_blur_configured`); the first
     /// configuration chooses the primary selection (`selection_configured`); when `[ui]`
     /// differs, the decorations' fonts follow it; `[power]` sets
     /// the DPMS timeout (`configure_dpms`, which counts it down again only when it changed);
@@ -323,6 +325,7 @@ impl State {
         }
         self.decoration_configured(&previous.decoration);
         self.declared_config_applied();
+        self.client_blur_configured(&previous.effects.client_blur);
         if self.config().ui != previous.ui {
             self.fonts_configured();
         }

@@ -52,6 +52,7 @@ use wayland_protocols::xdg::toplevel_icon::v1::client::{
 
 mod activation;
 mod alpha_modifier;
+mod background_effect;
 mod capture;
 mod color;
 mod color_output;
@@ -91,6 +92,9 @@ mod workspace;
 mod xdg_output;
 
 pub use activation::{ClientToken, TokenSpec};
+pub use background_effect::{
+    BlurRect, ClientBackgroundEffect, ClientBackgroundEffects, ClientKdeBlur,
+};
 pub use capture::{
     CaptureConstraints, CaptureFrameState, ClientCapture, ClientCaptureFrame, CursorEvent,
     CursorTold, ReadyFrame,
@@ -481,6 +485,8 @@ struct Events {
     tearing: Option<tearing_control::Manager>,
     /// What the surfaces multiply their alpha by.
     alpha_modifiers: alpha_modifier::AlphaModifiers,
+    /// The blur asked for behind the surfaces.
+    background_effects: background_effect::BackgroundEffects,
     /// The color managers and image descriptions, and what they were told.
     color: color::ColorObjects,
     /// The color-representation manager and the surfaces' objects.
@@ -2329,6 +2335,11 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "wp_alpha_modifier_v1" => {
                 events.alpha_modifiers.manager = Some(registry.bind(name, 1, qh, ()));
+            }
+            "ext_background_effect_manager_v1" | "org_kde_kwin_blur_manager" => {
+                events
+                    .background_effects
+                    .announced(registry, &interface, name);
             }
             #[cfg(test)]
             "wp_tearing_control_manager_v1" => {

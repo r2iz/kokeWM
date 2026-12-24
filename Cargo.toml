@@ -57,6 +57,9 @@ wayland-client = "0.31.15"
 # client: nested backend. server: the fake host of testkit. staging: fractional-scale.
 # unstable: xdg-decoration.
 wayland-protocols = { version = "0.32.13", features = ["client", "server", "staging", "unstable"] }
+# KDE's blur protocol (kokewm-core's protocols::background_effect; the client side with its
+# testkit). Its other modules are not used.
+wayland-protocols-plasma = { version = "0.3.12", features = ["server"] }
 
 # M4 (ADR-007, M4 addendum; m4-plan 3 の 13): koke-geom's projective maps, inside koke-geom
 # only. The package is Smithay's (already in Cargo.lock); no new package resolves.

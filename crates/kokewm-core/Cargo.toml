@@ -16,6 +16,7 @@ testkit = [
   "koke-gpu/testing",
   "dep:wayland-protocols-wlr",
   "dep:wayland-protocols-misc",
+  "wayland-protocols-plasma/client",
 ]
 # Builds the in-crate `gpu_tests` modules. A GPU is then required; run them through
 # scripts/check-gpu.sh.
@@ -59,6 +60,7 @@ koke-text.workspace = true
 smithay = { workspace = true, features = ["wayland_frontend", "desktop", "backend_drm", "backend_gbm", "backend_session_libseat", "backend_libinput", "backend_udev"] }
 wayland-client.workspace = true
 wayland-protocols.workspace = true
+wayland-protocols-plasma.workspace = true
 calloop = { workspace = true, features = ["signals"] }
 calloop-wayland-source.workspace = true
 # net: SO_PEERCRED (testkit's host_input guard, the IPC socket; M2's privileged clients),

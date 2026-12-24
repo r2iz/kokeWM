@@ -9,6 +9,7 @@ mod agent_observe;
 mod agent_transport;
 mod agent_ui;
 mod arrange;
+mod background_effect;
 mod capture;
 mod census_curve;
 pub mod census_keys;
@@ -321,6 +322,8 @@ pub struct State {
     portal: portal::PortalLink,
     /// The screen casts over PipeWire (`app::screencast`).
     screencast: screencast::Screencast,
+    /// The blurs clients ask for behind their surfaces (`app::background_effect`).
+    background_effects: crate::protocols::background_effect::BackgroundEffects,
     /// The sandboxes' listening sockets (`app::security_context`).
     security_contexts: security_context::SecurityContexts,
     /// The machine's sleep the outputs are got ready for (`app::sleep`).
@@ -442,6 +445,10 @@ impl State {
             capture,
             portal: portal::PortalLink::default(),
             screencast,
+            background_effects: crate::protocols::background_effect::BackgroundEffects::new::<Self>(
+                display,
+                crate::config::ClientBlurConfig::default().enabled,
+            ),
             security_contexts: security_context::SecurityContexts::new(display),
             sleep: sleep::SleepState::default(),
             screenshots: screenshot::Screenshots::default(),

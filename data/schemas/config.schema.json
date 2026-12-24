@@ -393,6 +393,30 @@
         "clickfinger"
       ]
     },
+    "ClientBlurSettings": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Draw the blurs that applications ask for.",
+          "type": "boolean"
+        },
+        "radius": {
+          "description": "Deviation of the Gaussian blur in logical pixels. Zero does not blur.",
+          "type": "number",
+          "format": "double",
+          "maximum": 64.0,
+          "minimum": 0.0
+        },
+        "saturation": {
+          "description": "Saturation of the blurred background. One keeps its colors, zero makes it gray.",
+          "type": "number",
+          "format": "double",
+          "maximum": 2.0,
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
     "CloseEffect": {
       "type": "string",
       "enum": [
@@ -533,6 +557,14 @@
           "allOf": [
             {
               "$ref": "#/definitions/AnnotateSettings"
+            }
+          ]
+        },
+        "client_blur": {
+          "description": "Blur of the background that applications ask for behind their windows.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ClientBlurSettings"
             }
           ]
         },

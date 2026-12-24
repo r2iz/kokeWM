@@ -27,6 +27,8 @@ fn globals_satisfy_foot_and_gtk4_requirements() -> TestResult {
         ("wp_viewporter", 1),
         ("wp_tearing_control_manager_v1", 1),
         ("wp_pointer_warp_v1", 1),
+        ("ext_background_effect_manager_v1", 1),
+        ("org_kde_kwin_blur_manager", 1),
     ] {
         let version = client
             .global_version(interface)
@@ -97,5 +99,47 @@ fn tearing_control_v1_request_inventory_matches_the_dispatchers() {
         assert!(interface.events.is_empty());
         let names: Vec<_> = interface.requests.iter().map(|r| r.name).collect();
         assert_eq!(names, requests, "{}", interface.name);
+    }
+}
+
+#[test]
+fn the_blur_protocols_request_inventory_matches_the_dispatchers() {
+    use smithay::reexports::wayland_server::Resource;
+    use wayland_protocols::ext::background_effect::v1::server::{
+        ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1,
+        ext_background_effect_surface_v1::ExtBackgroundEffectSurfaceV1,
+    };
+    use wayland_protocols_plasma::blur::server::{
+        org_kde_kwin_blur::OrgKdeKwinBlur, org_kde_kwin_blur_manager::OrgKdeKwinBlurManager,
+    };
+
+    let inventory: [(_, &[&str], &[&str]); 4] = [
+        (
+            ExtBackgroundEffectManagerV1::interface(),
+            &["destroy", "get_background_effect"],
+            &["capabilities"],
+        ),
+        (
+            ExtBackgroundEffectSurfaceV1::interface(),
+            &["destroy", "set_blur_region"],
+            &[],
+        ),
+        (
+            OrgKdeKwinBlurManager::interface(),
+            &["create", "unset"],
+            &[],
+        ),
+        (
+            OrgKdeKwinBlur::interface(),
+            &["commit", "set_region", "release"],
+            &[],
+        ),
+    ];
+    for (interface, requests, events) in inventory {
+        assert_eq!(interface.version, 1);
+        let names: Vec<_> = interface.requests.iter().map(|r| r.name).collect();
+        assert_eq!(names, requests, "{}", interface.name);
+        let names: Vec<_> = interface.events.iter().map(|e| e.name).collect();
+        assert_eq!(names, events, "{}", interface.name);
     }
 }
