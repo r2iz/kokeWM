@@ -9,7 +9,7 @@
 //! shortcuts work; text no key types then is typed as it is (`State::type_keysym`), and
 //! what is no text goes as the key that types it without modifiers.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use koke_geom::{GlobalLogical, Point, Rect};
 use koke_time::Clock;
@@ -90,8 +90,10 @@ pub(super) struct Senders {
 
 #[derive(Default)]
 struct Sender {
-    /// How each key it holds was read: its release goes the same way.
-    keys: HashMap<SentKey, Read>,
+    /// The seat's key that each key it holds presses.
+    keys: HashMap<SentKey, Keycode>,
+    /// The latest keysyms whose press was no key of the seat's: nor are their releases.
+    keyless: VecDeque<Keysym>,
     buttons: HashSet<u32>,
     /// The axes whose smooth scroll it has not stopped.
     scrolling: [bool; 2],
@@ -101,7 +103,7 @@ struct Sender {
 #[derive(Copy, Clone, PartialEq, Eq, Hash)]
 enum SentKey {
     Code(u32),
-    Keysym(u32),
+    Keysym(Keysym),
 }
 
 impl Senders {
@@ -167,7 +169,7 @@ impl State {
                 self.sender_key(id, SentKey::Code(code), pressed);
             }
             SenderInput::Keysym { keysym, pressed } => {
-                self.sender_key(id, SentKey::Keysym(keysym), pressed);
+                self.sender_key(id, SentKey::Keysym(in_a_keymap(keysym)), pressed);
             }
             SenderInput::Button { code, .. } if !(FIRST_BUTTON..=LAST_CODE).contains(&code) => {}
             SenderInput::Button { code, pressed } => {
@@ -219,26 +221,12 @@ impl State {
     }
 
     fn sender_key(&mut self, id: SenderId, key: SentKey, pressed: bool) {
-        let Some(sender) = self.input.senders.live.get_mut(&id) else {
-            return;
-        };
         let code = if pressed {
-            if sender.keys.contains_key(&key) || sender.keys.len() >= HELD_KEYS {
-                return;
-            }
-            let read = match key {
-                SentKey::Code(code) => Read::Seat(Keycode::new(code + XKB_OFFSET)),
-                SentKey::Keysym(keysym) => self.read_sent_keysym(Keysym::new(keysym)),
-            };
-            if let Some(sender) = self.input.senders.live.get_mut(&id) {
-                sender.keys.insert(key, read);
-            }
-            read.seat_key()
+            self.sent_press(id, key)
         } else {
-            let read = sender.keys.remove(&key);
-            // Two of its keys can be one of the seat's: it goes up with the last.
-            read.and_then(Read::seat_key)
-                .filter(|code| !sender.keys.values().any(|r| r.seat_key() == Some(*code)))
+            let senders = &mut self.input.senders;
+            let sender = senders.live.get_mut(&id);
+            sender.and_then(|sender| sender.release(key, senders.keymap.as_ref()))
         };
         if let Some(code) = code {
             let time_us = micros(self.clock.now());
@@ -251,14 +239,23 @@ impl State {
         }
     }
 
+    /// The seat's key that goes down as sender `id` presses `key`. Text is typed here: that
+    /// leaves nothing down, and each further press types it again.
+    fn sent_press(&mut self, id: SenderId, key: SentKey) -> Option<Keycode> {
+        let keys = &self.input.senders.live.get(&id)?.keys;
+        if keys.contains_key(&key) {
+            return None;
+        }
+        let code = match key {
+            _ if keys.len() >= HELD_KEYS => None,
+            SentKey::Code(code) => Some(Keycode::new(code + XKB_OFFSET)),
+            SentKey::Keysym(keysym) => self.read_sent_keysym(keysym).seat_key(),
+        };
+        self.input.senders.live.get_mut(&id)?.press(key, code)
+    }
+
     /// How a press of `keysym` is read (see the module documentation).
     fn read_sent_keysym(&mut self, keysym: Keysym) -> Read {
-        // Clients name a character by its Unicode keysym too, which no keymap has for those
-        // that have an older name.
-        let keysym = match keysym.raw() {
-            raw @ 0x0100_0000..=0x0110_ffff => xkb::utf32_to_keysym(raw & 0x00ff_ffff),
-            _ => keysym,
-        };
         let modifiers = self.seat.keyboard.modifier_state();
         let senders = &mut self.input.senders;
         if let Some(text) = self.ime.keymap_text()
@@ -308,7 +305,67 @@ impl State {
     }
 }
 
+/// The keysym as a keymap has it: clients name a character by its Unicode keysym too, which
+/// no keymap has for those that have an older name.
+fn in_a_keymap(keysym: u32) -> Keysym {
+    match keysym {
+        0x0100_0000..=0x0110_ffff => xkb::utf32_to_keysym(keysym & 0x00ff_ffff),
+        _ => Keysym::new(keysym),
+    }
+}
+
 impl Sender {
+    /// Its `key` presses the seat's key `code`, if any; returns the one that goes down with it.
+    fn press(&mut self, key: SentKey, code: Option<Keycode>) -> Option<Keycode> {
+        if let SentKey::Keysym(keysym) = key {
+            self.keyless.retain(|known| *known != keysym);
+            if code.is_none() {
+                self.keyless.push_back(keysym);
+                let over = self.keyless.len().saturating_sub(HELD_KEYS);
+                self.keyless.drain(..over);
+            }
+        }
+        let code = code?;
+        let down = self.keys.values().any(|held| *held == code);
+        if matches!(key, SentKey::Keysym(_)) {
+            // The key repeats, and types another keysym by now.
+            self.keys
+                .retain(|sent, held| matches!(sent, SentKey::Code(_)) || *held != code);
+        }
+        self.keys.insert(key, code);
+        (!down).then_some(code)
+    }
+
+    /// The seat's key that goes up with its `key`: with the last of those that press it.
+    fn release(&mut self, key: SentKey, keymap: Option<&SeatKeymap>) -> Option<Keycode> {
+        let code = match (self.keys.remove(&key), key) {
+            (Some(code), _) => code,
+            (None, SentKey::Keysym(keysym)) => self.release_by_another_name(keysym, keymap?)?,
+            (None, SentKey::Code(_)) => return None,
+        };
+        let down = self.keys.values().any(|held| *held == code);
+        (!down).then_some(code)
+    }
+
+    /// The modifiers may have changed since the press: clients name a key by what it types
+    /// at its release. One that types both names in one layout is meant before others.
+    fn release_by_another_name(&mut self, by: Keysym, keymap: &SeatKeymap) -> Option<Keycode> {
+        if let Some(at) = self.keyless.iter().position(|keysym| *keysym == by) {
+            self.keyless.remove(at);
+            return None;
+        }
+        let named = self.keys.iter().filter_map(|(sent, &code)| {
+            let SentKey::Keysym(pressed) = *sent else {
+                return None;
+            };
+            let layouts = keymap.layouts_typing(code, by);
+            let both = layouts & keymap.layouts_typing(code, pressed);
+            (layouts != 0).then_some((both == 0, code, *sent))
+        });
+        let (_, _, sent) = named.min_by_key(|(other, code, _)| (*other, *code))?;
+        self.keys.remove(&sent)
+    }
+
     /// The frame of `scroll`, if it says anything: a stop only of an axis that scrolled.
     fn scroll(&mut self, scroll: SenderScroll, time_us: u64) -> Option<AxisFrame> {
         let SenderScroll {

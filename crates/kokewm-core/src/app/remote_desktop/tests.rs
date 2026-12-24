@@ -17,13 +17,14 @@ use wayland_client::protocol::wl_pointer::{Axis, AxisSource as WlAxisSource};
 use super::CONNECTIONS;
 use crate::app::census_keys::{EI_CONNECTIONS, REMOTE_DESKTOPS};
 use crate::app::ei_connections::EiConnectionId;
+use crate::config::KeyboardConfig;
 use crate::testkit::client::{SeatEvent, TestClient};
 use crate::testkit::ei_client::EiClient;
 use crate::testkit::fake_cast_stream::FakeCastStreams;
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::{
     BTN_LEFT, KEY_A, KEY_B, KEY_C, KEY_CAPSLOCK, KEY_F1, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
-    KEY_LEFTSHIFT,
+    KEY_LEFTSHIFT, KEY_P, KEY_R, KEY_TAB,
 };
 
 pub(super) const LONG: Duration = Duration::from_secs(5);
@@ -355,6 +356,104 @@ fn a_keysym_is_the_key_that_types_it() {
         assert_eq!(desk.app.keymaps().len(), before + 2, "its own, the seat's");
     }
     assert!(!desk.fixture.state().agent_input_busy(), "nothing is held");
+}
+
+/// A client may name a key by what it types at its release, or as it repeats: the modifiers
+/// changed since the press.
+#[test]
+fn a_keysyms_key_goes_up_whatever_it_types_by_then() {
+    const A: u32 = 0x61;
+    const CAPITAL_A: u32 = 0x41;
+    const SHIFT_L: u32 = 0xffe1;
+    const TAB: u32 = 0xff09;
+    const ISO_LEFT_TAB: u32 = 0xfe20;
+    const HIRAGANA_A: u32 = 0x0100_3042;
+    let mut desk = Desk::new();
+    desk.start(1);
+    for (first, second, key) in [(CAPITAL_A, A, KEY_A), (ISO_LEFT_TAB, TAB, KEY_TAB)] {
+        for repeats in [false, true] {
+            desk.keysym(SHIFT_L, true);
+            desk.keysym(first, true);
+            desk.keysym(SHIFT_L, false);
+            if repeats {
+                desk.keysym(second, true);
+            }
+            desk.keysym(second, false);
+            assert_eq!(
+                desk.keys(),
+                [
+                    (KEY_LEFTSHIFT, true),
+                    (key, true),
+                    (KEY_LEFTSHIFT, false),
+                    (key, false)
+                ]
+            );
+        }
+    }
+    desk.keysym(A, true);
+    desk.keysym(SHIFT_L, true);
+    desk.keysym(CAPITAL_A, false);
+    desk.keysym(SHIFT_L, false);
+    assert_eq!(
+        desk.keys(),
+        [
+            (KEY_A, true),
+            (KEY_LEFTSHIFT, true),
+            (KEY_A, false),
+            (KEY_LEFTSHIFT, false)
+        ]
+    );
+    // Text that is typed at its press is not held until a release that may never match.
+    for n in 0..70 {
+        desk.keysym(HIRAGANA_A + n, true);
+    }
+    desk.events();
+    assert!(!desk.fixture.state().agent_input_busy());
+    desk.keysym(A, true);
+    assert_eq!(desk.keys(), [(KEY_A, true)]);
+}
+
+/// Only the key that is meant goes up with a keysym no press had: not one that types it too.
+#[test]
+fn a_keysyms_release_takes_no_other_key_with_it() {
+    const KEY_1: u32 = 2;
+    const ONE: u32 = 0x31;
+    const EXCLAMATION: u32 = 0x21;
+    const R: u32 = 0x72;
+    const P: u32 = 0x70;
+    const CAPITAL_P: u32 = 0x50;
+    const SHIFT_L: u32 = 0xffe1;
+    let mut desk = Desk::new();
+    desk.start(1);
+    // Without Shift, `!` is typed as text.
+    desk.keysym(ONE, true);
+    desk.keysym(EXCLAMATION, true);
+    desk.events();
+    desk.keysym(EXCLAMATION, false);
+    assert_eq!(desk.keys(), []);
+    desk.keysym(ONE, false);
+    assert_eq!(desk.keys(), [(KEY_1, false)]);
+
+    // Dvorak's `p` is on the key of `r`.
+    let keyboard = KeyboardConfig {
+        layout: "us,us".into(),
+        variant: ",dvorak".into(),
+        ..KeyboardConfig::default()
+    };
+    desk.fixture.state_mut().set_xkb(&keyboard).unwrap();
+    for (keysym, pressed) in [
+        (R, true),
+        (SHIFT_L, true),
+        (CAPITAL_P, true),
+        (SHIFT_L, false),
+    ] {
+        desk.keysym(keysym, pressed);
+    }
+    desk.events();
+    desk.keysym(P, false);
+    assert_eq!(desk.keys(), [(KEY_P, false)]);
+    desk.keysym(R, false);
+    assert_eq!(desk.keys(), [(KEY_R, false)]);
 }
 
 /// What a session holds goes up with it, and only that: the user's own keys and the other
