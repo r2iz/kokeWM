@@ -42,6 +42,7 @@ GPU による読み取りと、ディスプレイコントローラーによる�
 
 - [ホットプラグ](../../crates/kokewm-core/src/app/tty/hotplug.rs) — コネクターの状態が安定してから変更を反映する。別の VT に切り替わっている間は KMS を操作せず、セッション復帰時に再検出する。
 - [出力の一括設定](../../crates/kokewm-core/src/app/tty/heads_change.rs) — `wlr-output-management` の要求は接続中の全モニターについて検証する。途中で失敗した場合は元の構成への復元を試みる。設定は `outputs.toml` に保存しない。
+- [ミラーリング](../../crates/kokewm-core/src/app/tty/mirror.rs) — ミラー中のモニターは `State` の出力に含めない。ミラー元が描いたシーンを受け取り、専用の画像に合成し直して縦横比を保って映す。[ADR-041](../adr/0041-output-mirroring.md) を参照。
 - [可変リフレッシュレート](../../crates/kokewm-core/src/app/tty/vrr.rs) — 要求した値、切り替え待ちの値、実際に適用された値を区別する。フレームクロックとカーソルの制御には最後のページフリップで適用された値を使う。
 
 ## 画面共有とスクリーンショット

@@ -43,7 +43,7 @@
 | [ADR-032](0032-csharp-effects-and-shaders.md) | C# で定義するエフェクト、物理シミュレーション、オーバービュー、シェーダ | 承認済み |
 | [ADR-033](0033-wayland-socket.md) | Wayland ソケット名の自動選択 | 承認済み |
 | [ADR-034](0034-agent-seats-names-and-switch.md) | エージェントの seat、名前、有効化の設定 | 提案。実際のアプリでの確認待ち |
-| [ADR-041](0041-output-mirroring.md) | 出力のミラーリング | 草案 |
+| [ADR-041](0041-output-mirroring.md) | 出力のミラーリング | 提案 |
 
 ## 書き方
 
