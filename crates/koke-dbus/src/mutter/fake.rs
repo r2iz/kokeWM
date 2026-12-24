@@ -8,9 +8,10 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Mutex, PoisonError};
 
 use super::{
-    CastId, CastRequest, CastStarted, ClipboardRequest, DeviceKinds, DisplayState, LockKeys,
-    MutterBackend, MutterHandle, Notice, PickId, PickRequest, PickResult, RemoteId, RemoteInput,
-    RemoteNotice, RemoteRequest, ShotError, ShotRequest, ShotResult, WindowEntry,
+    BarrierRefusal, CaptureId, CaptureNotice, CaptureRequest, CastId, CastRequest, CastStarted,
+    ClipboardRequest, DeviceKinds, DisplayState, Line, LockKeys, MutterBackend, MutterHandle,
+    Notice, PickId, PickRequest, PickResult, RemoteId, RemoteInput, RemoteNotice, RemoteRequest,
+    ShotError, ShotRequest, ShotResult, WindowEntry, Zones,
 };
 use crate::{Answer, Reply};
 
@@ -59,6 +60,30 @@ pub enum ClipboardAsked {
     WriteDone(u32, bool),
 }
 
+/// What an input capture session asked of a [`FakeMutterBackend`]: a [`CaptureRequest`]
+/// without where to answer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CaptureAsked {
+    /// [`CaptureRequest::Open`].
+    Open(CaptureId, DeviceKinds),
+    /// [`CaptureRequest::Close`].
+    Close(CaptureId),
+    /// [`CaptureRequest::Zones`].
+    Zones(CaptureId),
+    /// [`CaptureRequest::AddBarrier`], with the serial of its zones.
+    AddBarrier(CaptureId, u32, Line),
+    /// [`CaptureRequest::ClearBarriers`].
+    ClearBarriers(CaptureId),
+    /// [`CaptureRequest::Enable`].
+    Enable(CaptureId),
+    /// [`CaptureRequest::Disable`].
+    Disable(CaptureId),
+    /// [`CaptureRequest::Release`].
+    Release(CaptureId, Option<(f64, f64)>),
+    /// [`CaptureRequest::ConnectToEis`].
+    ConnectToEis(CaptureId),
+}
+
 /// A compositor whose monitors are a fixed [`DisplayState`] (until [`Self::set_state`]) and
 /// whose windows a fixed list (until [`Self::set_windows`]); it serves each connection it
 /// opens for the portal's dialogs by keeping its end ([`Self::served_connections`]),
@@ -67,7 +92,9 @@ pub enum ClipboardAsked {
 /// ([`Self::take_picks`]) and records the picks withdrawn ([`Self::abandoned_picks`]), and
 /// what it is told of the idle holds ([`Self::idle_holds_told`]). It records what remote
 /// desktop sessions ask ([`Self::remote_requests`]) and keeps its ends of their EI sockets
-/// ([`Self::take_eis_sockets`]) and of the clipboard's pipes ([`Self::take_clipboard_pipes`]).
+/// ([`Self::take_eis_sockets`]) and of the clipboard's pipes ([`Self::take_clipboard_pipes`]);
+/// so it does with what input capture sessions ask ([`Self::capture_requests`]), whose zones
+/// are as [`Self::set_zones`] says and whose barriers it all takes.
 #[derive(Debug)]
 pub struct FakeMutterBackend {
     state: Mutex<DisplayState>,
@@ -86,6 +113,8 @@ pub struct FakeMutterBackend {
     locks: Mutex<LockKeys>,
     eis: Mutex<Vec<UnixStream>>,
     clipboard: Mutex<Vec<(ClipboardAsked, OwnedFd)>>,
+    captures: Mutex<Vec<CaptureAsked>>,
+    zones: Mutex<Zones>,
 }
 
 impl FakeMutterBackend {
@@ -107,7 +136,32 @@ impl FakeMutterBackend {
             locks: Mutex::new(LockKeys::default()),
             eis: Mutex::new(Vec::new()),
             clipboard: Mutex::new(Vec::new()),
+            captures: Mutex::new(Vec::new()),
+            zones: Mutex::new(Zones::default()),
         }
+    }
+
+    /// What input capture sessions asked so far, in order.
+    pub fn capture_requests(&self) -> Vec<CaptureAsked> {
+        self.captures
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// The zones input capture sessions are told from now on. A barrier for others is refused.
+    pub fn set_zones(&self, zones: Zones) {
+        *self.zones.lock().unwrap_or_else(PoisonError::into_inner) = zones;
+    }
+
+    /// One end of a new pair of sockets, whose other end is kept.
+    fn eis_socket(&self) -> Option<OwnedFd> {
+        let (served, client) = UnixStream::pair().ok()?;
+        self.eis
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(served);
+        Some(OwnedFd::from(client))
     }
 
     /// What remote desktop sessions asked so far, in order.
@@ -388,14 +442,7 @@ impl MutterBackend for FakeMutterBackend {
             RemoteRequest::Stop(id) => RemoteAsked::Stop(id),
             RemoteRequest::Input(id, input) => RemoteAsked::Input(id, input),
             RemoteRequest::ConnectToEis(id, kinds, answer) => {
-                self.answer(answer, || {
-                    let (served, client) = UnixStream::pair().ok()?;
-                    self.eis
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .push(served);
-                    Some(OwnedFd::from(client))
-                });
+                self.answer(answer, || self.eis_socket());
                 RemoteAsked::ConnectToEis(id, kinds)
             }
             RemoteRequest::Clipboard(id, request) => {
@@ -403,6 +450,52 @@ impl MutterBackend for FakeMutterBackend {
             }
         };
         self.remotes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(asked);
+    }
+
+    fn input_capture(&self, request: CaptureRequest) {
+        let zones = || {
+            self.zones
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        };
+        let asked = match request {
+            CaptureRequest::Open(id, kinds) => CaptureAsked::Open(id, kinds),
+            CaptureRequest::Close(id) => CaptureAsked::Close(id),
+            CaptureRequest::Zones(id, answer) => {
+                self.answer(answer, || Some(zones()));
+                CaptureAsked::Zones(id)
+            }
+            CaptureRequest::AddBarrier {
+                id,
+                serial,
+                line,
+                answer,
+            } => {
+                let before = self.capture_requests();
+                let barriers = before
+                    .iter()
+                    .filter(|asked| matches!(asked, CaptureAsked::AddBarrier(..)));
+                let new = u32::try_from(barriers.count() + 1).ok();
+                self.answer(answer, || match serial == zones().serial {
+                    true => new.map(Ok),
+                    false => Some(Err(BarrierRefusal::OldZones)),
+                });
+                CaptureAsked::AddBarrier(id, serial, line)
+            }
+            CaptureRequest::ClearBarriers(id) => CaptureAsked::ClearBarriers(id),
+            CaptureRequest::Enable(id) => CaptureAsked::Enable(id),
+            CaptureRequest::Disable(id) => CaptureAsked::Disable(id),
+            CaptureRequest::Release(id, cursor) => CaptureAsked::Release(id, cursor),
+            CaptureRequest::ConnectToEis(id, answer) => {
+                self.answer(answer, || self.eis_socket());
+                CaptureAsked::ConnectToEis(id)
+            }
+        };
+        self.captures
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(asked);
@@ -450,6 +543,17 @@ impl NoticeLog {
         std::iter::from_fn(|| self.0.try_recv().ok())
             .filter_map(|notice| match notice {
                 Notice::Remote(notice) => Some(notice),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What input capture sessions were told since the last call, in order; the other
+    /// notices since then are dropped.
+    pub fn captures(&self) -> Vec<CaptureNotice> {
+        std::iter::from_fn(|| self.0.try_recv().ok())
+            .filter_map(|notice| match notice {
+                Notice::Capture(notice) => Some(notice),
                 _ => None,
             })
             .collect()

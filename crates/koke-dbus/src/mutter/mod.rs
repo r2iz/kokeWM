@@ -9,12 +9,14 @@
 //! record of X5 (docs/research/evidence/m3-x5/README.md); none of Mutter's or GNOME Shell's
 //! files is copied (ADR-001, M3-0 addendum 3).
 
+mod capture;
 mod cast_table;
 mod clipboard;
 mod display_config;
 #[cfg(feature = "testing")]
 mod fake;
 mod idle_holds;
+mod input_capture;
 mod introspect;
 mod power_management;
 mod remote;
@@ -27,10 +29,14 @@ mod service_channel;
 
 use std::os::fd::OwnedFd;
 
+pub use capture::{BarrierRefusal, CaptureId, CaptureNotice, CaptureRequest, Line, Zone, Zones};
 pub(crate) use display_config::DisplayConfigFace;
 #[cfg(feature = "testing")]
-pub use fake::{ClipboardAsked, FakeAnswers, FakeMutterBackend, NoticeLog, RemoteAsked};
+pub use fake::{
+    CaptureAsked, ClipboardAsked, FakeAnswers, FakeMutterBackend, NoticeLog, RemoteAsked,
+};
 pub(crate) use idle_holds::IdleHolds;
+pub(crate) use input_capture::{Captures, InputCaptureFace};
 pub(crate) use introspect::IntrospectFace;
 pub(crate) use power_management::PowerManagementFace;
 pub use remote::{
@@ -93,6 +99,12 @@ pub trait MutterBackend: Send + Sync {
     /// Carries out what a remote desktop session asks (`RemoteDesktop`), in the order asked.
     /// A compositor without them drops it, which refuses it.
     fn remote_desktop(&self, request: RemoteRequest) {
+        drop(request);
+    }
+
+    /// Carries out what an input capture session asks (`InputCapture`), in the order asked.
+    /// A compositor without them drops it, which refuses it.
+    fn input_capture(&self, request: CaptureRequest) {
         drop(request);
     }
 }
@@ -294,7 +306,7 @@ pub enum Transform {
 pub struct MutterHandle(async_channel::Sender<Notice>);
 
 /// A change the compositor told the faces of.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Notice {
     MonitorsChanged,
     WindowsChanged,
@@ -308,6 +320,10 @@ pub(crate) enum Notice {
     Remote(RemoteNotice),
     /// The remote desktop session's `Stop` asked for it to close (after its call).
     CloseRemote(RemoteId),
+    /// What the compositor tells an input capture session.
+    Capture(CaptureNotice),
+    /// The input capture session's `Close` asked for it to close (after its call).
+    CloseCapture(CaptureId),
 }
 
 impl MutterHandle {
@@ -344,6 +360,17 @@ impl MutterHandle {
     /// The remote desktop session `id` is to close (its `Stop` returned).
     pub(crate) fn close_remote(&self, id: RemoteId) {
         let _ = self.0.try_send(Notice::CloseRemote(id));
+    }
+
+    /// Tells an input capture session of `notice`. Nothing happens if it is not there any
+    /// more.
+    pub fn capture(&self, notice: CaptureNotice) {
+        let _ = self.0.try_send(Notice::Capture(notice));
+    }
+
+    /// The input capture session `id` is to close (its `Close` returned).
+    pub(crate) fn close_capture(&self, id: CaptureId) {
+        let _ = self.0.try_send(Notice::CloseCapture(id));
     }
 
     /// The screen cast session `n` is to close (its `Stop` returned).

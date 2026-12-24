@@ -23,7 +23,7 @@ use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedFd, Value};
 use zbus::{Connection, fdo};
 
-use super::remote_desktop::{RemoteSessionFace, Remotes, caller, emitter_to, refused};
+use super::remote_desktop::{RemoteSessionFace, Remotes, caller, emitter_to, path_of, refused};
 use super::screen_cast::Props;
 use super::{ClipboardRequest, RemoteId, RemoteRequest};
 
@@ -214,7 +214,7 @@ impl Remotes {
             return;
         };
         let told = async {
-            let emitter = emitter_to(conn, id, &owner)?;
+            let emitter = emitter_to(conn, path_of(id), &owner)?;
             let options = || owner_options(&mime_types, by_session);
             ClipboardFace::selection_owner_changed(&emitter, options()).await?;
             RemoteSessionFace::selection_owner_changed(&emitter, options()).await
@@ -236,7 +236,7 @@ impl Remotes {
             return;
         };
         let told = async {
-            let emitter = emitter_to(conn, id, &owner)?;
+            let emitter = emitter_to(conn, path_of(id), &owner)?;
             ClipboardFace::selection_transfer(&emitter, mime_type, serial).await?;
             RemoteSessionFace::selection_transfer(&emitter, mime_type, serial).await
         };

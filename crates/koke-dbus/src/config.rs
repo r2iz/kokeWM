@@ -19,7 +19,7 @@ pub const DEFAULT_CALL_DEADLINE: Duration = Duration::from_secs(25);
 ///
 /// The variants are declared in the order their names are requested (m3-plan 4.4:
 /// ScreenCast, DisplayConfig, Introspect, ServiceChannel, Screenshot, ScreenSaver; then
-/// PowerManagement, judgment-log 138, and RemoteDesktop, ADR-042); the faces of later items
+/// PowerManagement, judgment-log 138, RemoteDesktop and InputCapture, ADR-042); the faces of later items
 /// come in at their place in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
@@ -44,6 +44,9 @@ pub enum Face {
     /// `org.gnome.Mutter.RemoteDesktop`: programs that use the keyboard and the pointer, for
     /// the portal backend only (ADR-042).
     RemoteDesktop,
+    /// `org.gnome.Mutter.InputCapture`: programs that take the user's input once the pointer
+    /// leaves the desktop, for the portal backend only (ADR-042).
+    InputCapture,
 }
 
 impl Face {
@@ -57,6 +60,7 @@ impl Face {
         Face::ScreenSaver,
         Face::PowerManagement,
         Face::RemoteDesktop,
+        Face::InputCapture,
     ];
 
     /// The well-known name the face is published under.
@@ -70,6 +74,7 @@ impl Face {
             Self::ScreenSaver => "org.freedesktop.ScreenSaver",
             Self::PowerManagement => "org.freedesktop.PowerManagement",
             Self::RemoteDesktop => "org.gnome.Mutter.RemoteDesktop",
+            Self::InputCapture => "org.gnome.Mutter.InputCapture",
         }
     }
 
@@ -85,6 +90,7 @@ impl Face {
             Self::ScreenSaver => "/org/freedesktop/ScreenSaver",
             Self::PowerManagement => "/org/freedesktop/PowerManagement/Inhibit",
             Self::RemoteDesktop => "/org/gnome/Mutter/RemoteDesktop",
+            Self::InputCapture => "/org/gnome/Mutter/InputCapture",
         }
     }
 }
@@ -236,6 +242,10 @@ mod tests {
                 (
                     "org.gnome.Mutter.RemoteDesktop",
                     "/org/gnome/Mutter/RemoteDesktop"
+                ),
+                (
+                    "org.gnome.Mutter.InputCapture",
+                    "/org/gnome/Mutter/InputCapture"
                 ),
             ]
         );

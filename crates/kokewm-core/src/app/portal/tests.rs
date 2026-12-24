@@ -551,6 +551,7 @@ fn the_faces_and_logind_are_on_as_the_session_and_the_configuration_say() {
                 .with(Face::ScreenSaver)
                 .with(Face::PowerManagement)
                 .with(Face::RemoteDesktop)
+                .with(Face::InputCapture)
         ))
     );
 
@@ -914,6 +915,7 @@ fn a_face_whose_name_another_process_owns_is_not_published() {
         SCREEN_SAVER,
         POWER_MANAGEMENT,
         remote::REMOTE_DESKTOP,
+        "org.gnome.Mutter.InputCapture",
     ] {
         assert_eq!(events.recv_timeout(TIMEOUT), Ok(DbusEvent::NameLost(name)));
     }

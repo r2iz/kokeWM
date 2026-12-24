@@ -295,7 +295,7 @@ impl Remotes {
         let sessions = self.table().all();
         for (id, owner) in sessions {
             let told = async {
-                let emitter = emitter_to(conn, id, &owner)?;
+                let emitter = emitter_to(conn, path_of(id), &owner)?;
                 let interface = conn
                     .object_server()
                     .interface::<_, RemoteSessionFace>(path_of(id))
@@ -666,17 +666,17 @@ pub(super) fn caller<'h>(header: &'h Header<'_>) -> Option<&'h str> {
 }
 
 /// The path of the session `id`'s object.
-fn path_of(id: RemoteId) -> String {
+pub(super) fn path_of(id: RemoteId) -> String {
     format!("{SESSION_PATH}{}", id.get())
 }
 
-/// Where the signals of the session `id` go that only its `owner` is to hear.
+/// Where the signals of the session at `path` go that only its `owner` is to hear.
 pub(super) fn emitter_to<'a>(
     conn: &Connection,
-    id: RemoteId,
+    path: String,
     owner: &'a str,
 ) -> zbus::Result<SignalEmitter<'a>> {
-    Ok(SignalEmitter::new(conn, path_of(id))?.set_destination(BusName::try_from(owner)?))
+    Ok(SignalEmitter::new(conn, path)?.set_destination(BusName::try_from(owner)?))
 }
 
 /// The D-Bus error of a step the table refused.

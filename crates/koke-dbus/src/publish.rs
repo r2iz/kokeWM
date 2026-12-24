@@ -144,6 +144,8 @@ mod tests {
                 "request org.freedesktop.PowerManagement",
                 "serve RemoteDesktop",
                 "request org.gnome.Mutter.RemoteDesktop",
+                "serve InputCapture",
+                "request org.gnome.Mutter.InputCapture",
             ]
         );
     }
@@ -168,6 +170,7 @@ mod tests {
                 .with(Face::ScreenSaver)
                 .with(Face::PowerManagement)
                 .with(Face::RemoteDesktop)
+                .with(Face::InputCapture)
         );
         assert_eq!(
             events,
