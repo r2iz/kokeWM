@@ -40,6 +40,10 @@ C# ホストが `Hello` で対応バージョンの範囲を送り、[`koke-poli
 
 新しいポリシーが試用中に例外を繰り返すと、直前の世代か C# ホスト内蔵のポリシーに戻る。ホスト自体が応答できない場合は Rust 側で処理する。詳細は [ADR-023](../adr/0023-csharp-policy-source-and-hot-reload.md) を参照。
 
+### `kokectl` からの操作
+
+`kokectl toplevel` の状態変更は、タスクバーと同じ [`app::policy::toplevel`](../../crates/kokewm-core/src/app/policy/toplevel.rs) を通ってポリシーに尋ねる。移動、サイズ変更、別のワークスペースや出力への移動は [`app::policy::window_requests`](../../crates/kokewm-core/src/app/policy/window_requests.rs) がその場で実行し、ドラッグの終わりと同じ `WindowChanged{INTERACTIVE}` でポリシーに伝える。移動とサイズ変更には、ポリシーの `Place` と同じ検証をかける。
+
 ## Tier 6 のカーソル移動とタイル配置
 
 ### カーソル移動
