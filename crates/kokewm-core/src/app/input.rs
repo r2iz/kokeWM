@@ -12,7 +12,9 @@
 //! configuration's reload are carried out here at once; what a binding asks of the backend
 //! (a VT switch, the exit) waits in the state for the loop, which carries it out after the
 //! dispatch (`app::actions`). When every modifier is released, the policy is told (Alt+Tab
-//! ends there). A client with the keyboard may inhibit the shortcuts (`shortcuts`).
+//! ends there). A client with the keyboard may inhibit the shortcuts (`shortcuts`). The
+//! applications' global shortcuts a physical key sets off, and their releases, are told to
+//! their portal (`app::global_shortcuts`).
 //!
 //! Each button press and key that reaches a client is noted with its client
 //! (`client::note_user_action`): the requests a client makes on a user action (a popup's
@@ -102,6 +104,7 @@ use crate::input::exit::{ExitConfirm, ExitPress};
 use crate::input::hold::{HoldQueue, Origin};
 use crate::input::keys::{KeyRoute, KeyRouter, RouteContext, VirtualRoute};
 use crate::input::repeat::RepeatInfo;
+use crate::input::shortcut_keys::ShortcutKeys;
 use crate::input::table::BindingTable;
 use crate::input::{InputEvent, KeyInput, KeySource};
 
@@ -193,6 +196,16 @@ impl InputState {
     /// Routes keys with `table` from now on.
     pub(super) fn set_bindings(&mut self, table: BindingTable) {
         self.router.set_bindings(table);
+    }
+
+    /// The bindings keys are routed with.
+    pub(super) fn bindings(&self) -> &BindingTable {
+        self.router.bindings()
+    }
+
+    /// The applications' global shortcuts (`app::global_shortcuts`).
+    pub(super) fn shortcut_keys(&mut self) -> &mut ShortcutKeys {
+        self.router.shortcuts()
     }
 
     /// Repeats bindings as `info` says from now on.
@@ -393,9 +406,11 @@ impl State {
     /// the policy goes on first, without the answer ([`let_held_go`]), to the overview mode or
     /// the window pick it was made for; then the overview and the pick end (W8-R2#8: a press
     /// held on a mode's cover is not replayed onto the window under it). The backend resets
-    /// the input after it (`InputEvent::KeyboardReset`, `InputEvent::PointerReset`).
+    /// the input after it (`InputEvent::KeyboardReset`, `InputEvent::PointerReset`). No
+    /// global shortcut stays held.
     pub(crate) fn session_pausing(&mut self) {
         let_held_go(self);
+        self.release_global_shortcuts();
         gestures::cancel(self);
         self.end_overview(End::VtLeft);
         self.end_pick(Abort::VtLeft);
@@ -613,6 +628,9 @@ fn key(
         state.input.keys.push((source, code));
     } else {
         state.input.keys.retain(|&pair| pair != (source, code));
+        if physical {
+            state.input.shortcut_keys().release(code);
+        }
     }
     let modifiers = keyboard.modifier_state();
     let held_modifiers = any_modifier(&modifiers);
@@ -652,11 +670,11 @@ fn key(
             };
             let route = if !physical {
                 state.input.router.route_remote(&key, &cx)
-            } else if physical_override.is_some() {
+            } else if let Some(held) = physical_override {
                 state
                     .input
                     .router
-                    .route_physical(&key, &cx, emergency.take())
+                    .route_physical(&key, &cx, held, emergency.take())
             } else {
                 state.input.router.route(&key, &cx)
             };
@@ -699,6 +717,9 @@ fn key(
             }
         },
     );
+    if physical {
+        state.tell_shortcut_edges(time_us);
+    }
     if to_client {
         note_key(&keyboard, pressed, serial);
     }

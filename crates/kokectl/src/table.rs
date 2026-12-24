@@ -307,6 +307,15 @@ pub(crate) const COMMANDS: &[Spec] = &[
         example: "config reload",
     },
     Spec {
+        words: &[L("shortcuts"), L("list")],
+        tail: Tail::Nothing,
+        flags: &[],
+        about: "the applications' global shortcuts and their keys, each application under its \
+                [global_shortcuts] heading and each shortcut by its id, as config.toml takes \
+                them",
+        example: "shortcuts list",
+    },
+    Spec {
         words: &[L("toplevel"), L("list")],
         tail: Tail::Nothing,
         flags: &[JSON],

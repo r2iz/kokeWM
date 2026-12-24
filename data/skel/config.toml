@@ -116,6 +116,21 @@
 #[bindings]
 #mod = "auto"
 
+## The keys of the applications' global shortcuts (push to talk, a recorder's start and
+## stop), which work whatever window has the focus: by the application's id and the
+## shortcut's, as `kokectl shortcuts list` shows them once the application asked. Keys are
+## written as in [bindings], or "none"; a table adds flags. consume = false passes the key on
+## to the focused window too (then it may be a modifier alone, "Control_R", and other
+## modifiers may be held with it); when_inhibited = true keeps the shortcut while a window
+## inhibits the shortcuts (a remote desktop, a game). auto_assign gives a shortcut without
+## keys here those its application asks for, if nothing has them and they hold Super, or
+## Ctrl and Alt:
+##   [global_shortcuts."org.example.Talk"]
+##   push-to-talk = { key = "F13", consume = false }
+##   toggle-mute = "Ctrl+Alt+M"
+#[global_shortcuts]
+#auto_assign = false
+
 ## Commands started once the session serves its clients, in this order; restart is
 ## "never" (the default) or "on-failure":
 ##   [[startup]]

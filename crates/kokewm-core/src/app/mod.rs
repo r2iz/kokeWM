@@ -58,6 +58,7 @@ mod frame_counts;
 #[cfg(all(test, feature = "testkit"))]
 mod frame_loop;
 mod frame_times;
+mod global_shortcuts;
 mod globals;
 pub(crate) mod headless;
 mod idle;
@@ -322,6 +323,7 @@ pub struct State {
     capture: capture::Capture,
     /// The D-Bus faces the outputs' changes are told to (`app::portal`).
     portal: portal::PortalLink,
+    global_shortcuts: global_shortcuts::GlobalShortcuts,
     /// The screen casts over PipeWire (`app::screencast`).
     screencast: screencast::Screencast,
     /// The sandboxes' listening sockets (`app::security_context`).
@@ -445,6 +447,7 @@ impl State {
             workspaces,
             capture,
             portal: portal::PortalLink::default(),
+            global_shortcuts: global_shortcuts::GlobalShortcuts::default(),
             screencast,
             security_contexts: security_context::SecurityContexts::new(display),
             sleep: sleep::SleepState::default(),

@@ -85,7 +85,7 @@ impl BindingTable {
         spec: BindingSpec,
         action: Action,
     ) -> Result<Option<Binding>, BindingRefused> {
-        if emergency::reserved(self.mod_key).any(|keys| keys.same_keys(&spec)) {
+        if self.holder(&spec) == Some(Tier::Emergency) {
             return Err(BindingRefused::Held(Tier::Emergency));
         }
         if let Trigger::Key(sym) = spec.trigger
@@ -105,6 +105,16 @@ impl BindingTable {
         let at = self.entries.partition_point(|b| b.tier <= tier);
         self.entries.insert(at, Binding { tier, spec, action });
         Ok(pushed_out)
+    }
+
+    /// The tier that holds the keys of `spec`, if any does: the emergency combinations or a
+    /// binding of them, written the same way.
+    pub(crate) fn holder(&self, spec: &BindingSpec) -> Option<Tier> {
+        if emergency::reserved(self.mod_key).any(|keys| keys.same_keys(spec)) {
+            return Some(Tier::Emergency);
+        }
+        let held = self.entries.iter().find(|b| b.spec.same_keys(spec));
+        held.map(|b| b.tier)
     }
 
     /// The binding that `k` sets off, among those `allowed`: the strongest tier with a
@@ -134,6 +144,15 @@ impl BindingTable {
 pub(crate) fn matches(spec: &BindingSpec, k: &KeyInput<'_>) -> bool {
     let ime = is_ime_input(k);
     levels(k).iter().any(|level| sets_off(spec, k, ime, level))
+}
+
+/// [`matches`], whatever modifiers are held besides those of `spec`.
+pub(crate) fn matches_among_more(spec: &BindingSpec, k: &KeyInput<'_>) -> bool {
+    let held = BindingSpec {
+        mods: k.mods,
+        ..*spec
+    };
+    spec.mods.within(k.mods) && matches(&held, k)
 }
 
 /// The levels `k` is matched at, in order.
@@ -173,7 +192,7 @@ impl Level<'_> {
 
 /// Whether `sym` is a key of the input method: the Japanese (Kanji…Eisu_toggle) and the
 /// Korean (Hangul…Hangul_Special) input keys.
-fn is_ime_key(sym: Keysym) -> bool {
+pub(crate) fn is_ime_key(sym: Keysym) -> bool {
     (keysyms::KEY_Kanji..=keysyms::KEY_Hangul_Special).contains(&sym.raw())
 }
 

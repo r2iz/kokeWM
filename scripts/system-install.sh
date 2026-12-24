@@ -52,7 +52,7 @@
 #       GDM's entry share/wayland-sessions/kokewm.desktop
 #       (data/session/kokewm.desktop.in, named kokeWM, its Exec /usr/bin/kokewm-session; a
 #       development install's is kokewm-dev.desktop in /usr/local/share/wayland-sessions/),
-#       share/xdg-desktop-portal/kokewm-portals.conf, the
+#       share/xdg-desktop-portal/kokewm-portals.conf and portals/kokewm.portal beside it, the
 #       man page and the completions of kokectl, and the notices bundle
 #       (target/system/licenses/bundle) in share/licenses/LICENSE_NAME/ (default kokewm; a
 #       PKGBUILD gives $pkgname), its files 644 whatever their modes
@@ -251,6 +251,8 @@ system_install() {
     "$SYSTEM_BINARIES/kokectl" usr/bin/kokectl 755
     scripts/kokewm-session.sh usr/bin/kokewm-session 755
     data/kokewm-portals.conf usr/share/xdg-desktop-portal/kokewm-portals.conf 644
+    "$SYSTEM_STAGE/usr/share/xdg-desktop-portal/portals/kokewm.portal"
+    usr/share/xdg-desktop-portal/portals/kokewm.portal 644
     data/man/kokectl.1 usr/share/man/man1/kokectl.1 644
     data/completions/kokectl.bash usr/share/bash-completion/completions/kokectl 644
     data/completions/_kokectl usr/share/zsh/site-functions/_kokectl 644

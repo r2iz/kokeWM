@@ -25,6 +25,9 @@
     "effects": {
       "$ref": "#/definitions/EffectsSettings"
     },
+    "global_shortcuts": {
+      "$ref": "#/definitions/GlobalShortcutSettings"
+    },
     "icons": {
       "$ref": "#/definitions/IconsConfig"
     },
@@ -645,6 +648,23 @@
       },
       "additionalProperties": false
     },
+    "GlobalShortcutSettings": {
+      "description": "The keys of the applications' global shortcuts, by application id and shortcut id. Both are listed by kokectl shortcuts list.",
+      "type": "object",
+      "properties": {
+        "auto_assign": {
+          "description": "Give shortcuts without keys here those their applications ask for, if they are free and hold Super or both Ctrl and Alt.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/definitions/ShortcutValue"
+        }
+      }
+    },
     "GroupSwitchEffect": {
       "type": "string",
       "enum": [
@@ -718,6 +738,29 @@
         }
       },
       "additionalProperties": false
+    },
+    "KeyTable": {
+      "type": "object",
+      "properties": {
+        "consume": {
+          "description": "Take the key from the focused window. When false, the key also goes on to the window, and may be a modifier (\"Control_R\").",
+          "type": "boolean",
+          "default": true
+        },
+        "key": {
+          "description": "Keys as in the bindings, such as \"Ctrl+Alt+M\" or \"F13\".",
+          "type": "string"
+        },
+        "when_inhibited": {
+          "description": "Allow this shortcut while a client inhibits shortcuts.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key"
+      ]
     },
     "Keyboard": {
       "type": "object",
@@ -1062,6 +1105,18 @@
         }
       },
       "additionalProperties": false
+    },
+    "ShortcutValue": {
+      "description": "The keys, \"none\" for no keys, or a table with the keys and flags.",
+      "anyOf": [
+        {
+          "description": "Keys as in the bindings, such as \"Ctrl+Alt+M\", or \"none\".",
+          "type": "string"
+        },
+        {
+          "$ref": "#/definitions/KeyTable"
+        }
+      ]
     },
     "SnapPreviewSettings": {
       "type": "object",

@@ -2,8 +2,9 @@
 //! kokeWM's configuration, `config.toml` (m2-plan 3.38, 4.9, appendix B): what it holds and
 //! how a text becomes one (`parse`: every problem with its key path, unknown keys refused,
 //! every range checked), how its file is read (`load`; `app::dirs` says where it is), how
-//! its bindings become the Config tier of the binding table (`bindings`), and how its file
-//! is watched (`watch`). `[vrr]` is `vrr`'s; `[scheduler]` says whether the renders' starts
+//! its bindings become the Config tier of the binding table (`bindings`), the keys of the
+//! applications' global shortcuts (`global_shortcuts`), and how its file is watched
+//! (`watch`). `[vrr]` is `vrr`'s; `[scheduler]` says whether the renders' starts
 //! are predicted (m5a-plan T2).
 //!
 //! A configuration is used whole or not at all: the app starts with the built-in defaults
@@ -14,6 +15,7 @@ mod bindings;
 mod diagnostics;
 mod effects;
 pub(crate) mod gestures;
+mod global_shortcuts;
 mod load;
 #[cfg(test)]
 mod schema_tests;
@@ -41,6 +43,7 @@ pub(crate) use animations::{AnimationEffect, AnimationsConfig, Easing, Timing, W
 pub(crate) use bindings::{BindingsConfig, ConfigBindings, ModContext, SwitcherKeys};
 pub(crate) use diagnostics::diagnose_outputs;
 pub(crate) use effects::{EffectsConfig, Rgba8, SnapPreviewConfig};
+pub(crate) use global_shortcuts::{GlobalShortcutsConfig, ShortcutSetting};
 pub(crate) use load::{CONFIG_FILE, LoadError, load};
 #[cfg(test)]
 pub(crate) use vrr::{NamePattern, VrrRule};
@@ -54,6 +57,8 @@ use wire::validate_section;
 pub(crate) struct Config {
     pub(crate) input: InputConfig,
     pub(crate) bindings: BindingsConfig,
+    /// `[global_shortcuts]`.
+    pub(crate) global_shortcuts: GlobalShortcutsConfig,
     /// `[[startup]]`: the commands started once the session serves, in this order.
     pub(crate) startup: Vec<StartupCommand>,
     pub(crate) cursor: CursorConfig,

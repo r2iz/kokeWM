@@ -133,6 +133,9 @@ pub enum Request {
     PolicyRestart,
     /// Reads the configuration again and applies it if it is valid.
     ConfigReload,
+    /// The applications' global shortcuts and their keys
+    /// ([`reply::Shortcuts`](crate::reply::Shortcuts)).
+    ShortcutsList,
     /// The resource counts of kokeWM's census ([`reply::Census`](crate::reply::Census)).
     DebugCensus,
     /// Injects a GPU device loss, to exercise the device-loss recovery. Refused unless
@@ -486,6 +489,7 @@ mod tests {
                 json!({"request": "output_power", "output": "HDMI-A-2", "on": true}),
             ),
             (Request::OutputStatus, json!({"request": "output_status"})),
+            (Request::ShortcutsList, json!({"request": "shortcuts_list"})),
             (
                 Request::OutputVrr {
                     output: "DP-2".into(),

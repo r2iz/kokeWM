@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{IpcError, Value};
 
+mod shortcuts;
+
+pub use shortcuts::{Shortcut, ShortcutApp, Shortcuts};
+
 /// The payload of [`Request::Version`](crate::Request::Version).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version {

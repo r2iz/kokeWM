@@ -142,6 +142,8 @@ mod tests {
                 "request org.freedesktop.ScreenSaver",
                 "serve PowerManagement",
                 "request org.freedesktop.PowerManagement",
+                "serve GlobalShortcuts",
+                "request org.freedesktop.impl.portal.desktop.kokewm",
             ]
         );
     }
@@ -165,6 +167,7 @@ mod tests {
                 .with(Face::Screenshot)
                 .with(Face::ScreenSaver)
                 .with(Face::PowerManagement)
+                .with(Face::GlobalShortcuts)
         );
         assert_eq!(
             events,

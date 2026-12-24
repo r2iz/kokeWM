@@ -40,6 +40,10 @@ pub enum Face {
     /// `org.freedesktop.PowerManagement`: programs that hold the idleness back through its
     /// `Inhibit` interface, in the same holds as ScreenSaver's (judgment-log 138).
     PowerManagement,
+    /// `org.freedesktop.impl.portal.GlobalShortcuts`, for the portal's frontend only
+    /// (ADR-037), under the name of kokeWM's own portal backend. Published only with the
+    /// compositor's shortcuts ([`crate::DbusService::start_with_shortcuts`]).
+    GlobalShortcuts,
 }
 
 impl Face {
@@ -52,6 +56,7 @@ impl Face {
         Face::Screenshot,
         Face::ScreenSaver,
         Face::PowerManagement,
+        Face::GlobalShortcuts,
     ];
 
     /// The well-known name the face is published under.
@@ -64,6 +69,7 @@ impl Face {
             Self::Screenshot => "org.gnome.Shell.Screenshot",
             Self::ScreenSaver => "org.freedesktop.ScreenSaver",
             Self::PowerManagement => "org.freedesktop.PowerManagement",
+            Self::GlobalShortcuts => "org.freedesktop.impl.portal.desktop.kokewm",
         }
     }
 
@@ -78,6 +84,7 @@ impl Face {
             Self::Screenshot => "/org/gnome/Shell/Screenshot",
             Self::ScreenSaver => "/org/freedesktop/ScreenSaver",
             Self::PowerManagement => "/org/freedesktop/PowerManagement/Inhibit",
+            Self::GlobalShortcuts => "/org/freedesktop/portal/desktop",
         }
     }
 }
@@ -194,7 +201,8 @@ mod tests {
 
     /// The names and paths are the Mutter ones that xdg-desktop-portal-gnome 50 asks for
     /// (docs/research/evidence/m3-x5/README.md, 1), then the freedesktop ones programs call
-    /// to hold the idleness back (Firefox's libxul names PowerManagement's: judgment-log 138).
+    /// to hold the idleness back (Firefox's libxul names PowerManagement's: judgment-log 138),
+    /// then the one `kokewm.portal` gives xdg-desktop-portal (ADR-037).
     #[test]
     fn each_face_has_its_mutter_name_and_path() {
         let named: Vec<(&str, &str)> = Face::ALL
@@ -225,6 +233,10 @@ mod tests {
                 (
                     "org.freedesktop.PowerManagement",
                     "/org/freedesktop/PowerManagement/Inhibit"
+                ),
+                (
+                    "org.freedesktop.impl.portal.desktop.kokewm",
+                    "/org/freedesktop/portal/desktop"
                 ),
             ]
         );

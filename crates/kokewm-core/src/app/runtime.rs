@@ -22,6 +22,7 @@ use calloop::generic::Generic;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use koke_dbus::logind::SleepEvent;
+use koke_dbus::shortcuts::GlobalShortcuts;
 use koke_dbus::{DbusConfig, DbusError, DbusEvent, DbusService};
 use koke_gpu::{GpuDevice, GpuError};
 use koke_resource::census::Census;
@@ -567,9 +568,12 @@ impl Runtime {
             .map_err(|e| PortalStartError::EventLoop(e.error))?;
         let events = sender.clone();
         let sleeps = sender.clone();
-        let started = DbusService::start(
+        let backend = Arc::new(PortalBackend::new(sender));
+        let (shortcuts, keys) = GlobalShortcuts::new(Arc::clone(&backend) as Arc<_>);
+        let started = DbusService::start_with_shortcuts(
             config,
-            Arc::new(PortalBackend::new(sender)),
+            backend,
+            shortcuts,
             move |event| {
                 let _ = events.send(PortalMessage::Event(event));
             },
@@ -585,6 +589,7 @@ impl Runtime {
             }
         };
         self.state.link_portal(mutter);
+        self.state.link_shortcuts(keys);
         let loop_handle = handle.clone();
         let deadline = handle
             .insert_source(

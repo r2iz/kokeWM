@@ -3,6 +3,8 @@
 //! (m2-plan 3.5). The table of bindings is `table`; the fixed emergency combinations are
 //! `emergency`.
 
+use std::fmt;
+
 use smithay::input::keyboard::{Keycode, Keysym, xkb};
 
 /// The key that `Mod` stands for (m2-plan 3.6).
@@ -39,6 +41,14 @@ impl Mods {
                 Keysym::Super_L | Keysym::Super_R => Self { logo: true, ..mods },
                 _ => mods,
             })
+    }
+
+    /// Whether all of these are held where `held` are.
+    pub(crate) fn within(self, held: Self) -> bool {
+        (!self.ctrl || held.ctrl)
+            && (!self.alt || held.alt)
+            && (!self.shift || held.shift)
+            && (!self.logo || held.logo)
     }
 }
 
@@ -103,6 +113,17 @@ impl BindingSpec {
     /// is not a key of its own: bindings of modifiers alone are not made (m2-plan 3.5). The
     /// flags are the defaults.
     pub(crate) fn parse(s: &str, m: ModKey) -> Result<Self, BindingError> {
+        let spec = Self::parse_watched(s, m)?;
+        match spec.trigger {
+            Trigger::Key(sym) if sym.is_modifier_key() => Err(BindingError::ModifiersOnly),
+            _ => Ok(spec),
+        }
+    }
+
+    /// Reads keys that are only watched, not taken (a global shortcut's, ADR-037): as
+    /// [`Self::parse`] does, but the key may be one that changes the modifier or lock state,
+    /// by its keysym (`Control_R`).
+    pub(crate) fn parse_watched(s: &str, m: ModKey) -> Result<Self, BindingError> {
         let mut parts: Vec<&str> = s.split('+').collect();
         if parts.iter().any(|part| part.is_empty()) {
             return Err(BindingError::EmptyPart);
@@ -134,6 +155,32 @@ impl BindingSpec {
     /// Whether `other` is set off by the same keys.
     pub(crate) fn same_keys(&self, other: &Self) -> bool {
         self.trigger == other.trigger && self.mods == other.mods
+    }
+}
+
+/// The keys as they are written, with `Super` or `Alt` for `Mod`; not the flags.
+impl fmt::Display for BindingSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Mods {
+            ctrl,
+            alt,
+            shift,
+            logo,
+        } = self.mods;
+        for (held, name) in [
+            (logo, "Super"),
+            (ctrl, "Ctrl"),
+            (alt, "Alt"),
+            (shift, "Shift"),
+        ] {
+            if held {
+                write!(f, "{name}+")?;
+            }
+        }
+        match self.trigger {
+            Trigger::Key(sym) => f.write_str(&xkb::keysym_get_name(sym)),
+            Trigger::Code(code) => write!(f, "{CODE_PREFIX}{}", code.raw()),
+        }
     }
 }
 
@@ -245,11 +292,9 @@ fn trigger_named(name: &str) -> Result<Trigger, BindingError> {
             _ => Err(BindingError::BadKeycode(name.into())),
         };
     }
-    let sym = keysym_named(name).ok_or_else(|| BindingError::UnknownKey(name.into()))?;
-    if sym.is_modifier_key() {
-        return Err(BindingError::ModifiersOnly);
-    }
-    Ok(Trigger::Key(sym))
+    keysym_named(name)
+        .map(Trigger::Key)
+        .ok_or_else(|| BindingError::UnknownKey(name.into()))
 }
 
 /// The keysym named `name` (in its case if that names one, else in any case), with a
@@ -369,6 +414,48 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn keys_that_are_only_watched_may_be_a_modifiers_own() {
+        let watched = |s| BindingSpec::parse_watched(s, ModKey::Super);
+        let right = watched("Control_R").expect("a key");
+        assert_eq!(right.trigger, key(keysyms::KEY_Control_R));
+        assert_eq!(right.mods, Mods::default());
+        assert_eq!(
+            watched("Mod+F9"),
+            BindingSpec::parse("Mod+F9", ModKey::Super)
+        );
+        assert_eq!(watched("Ctrl"), Err(BindingError::ModifiersOnly));
+        assert_eq!(watched("Mod+Ctrl"), Err(BindingError::ModifiersOnly));
+    }
+
+    #[test]
+    fn keys_are_written_as_they_are_read() {
+        for (keys, m, written) in [
+            (
+                "shift+ctrl+alt+super+Q",
+                ModKey::Super,
+                "Super+Ctrl+Alt+Shift+q",
+            ),
+            ("Mod+F9", ModKey::Super, "Super+F9"),
+            ("Mod+F9", ModKey::Alt, "Alt+F9"),
+            ("CTRL+ALT+return", ModKey::Super, "Ctrl+Alt+Return"),
+            ("Code:49", ModKey::Super, "code:49"),
+        ] {
+            let spec = BindingSpec::parse(keys, m).expect("a binding");
+            assert_eq!(spec.to_string(), written);
+            assert_eq!(BindingSpec::parse(written, m), Ok(spec));
+        }
+    }
+
+    #[test]
+    fn modifiers_are_within_themselves_and_more() {
+        let ctrl = mods(true, false, false, false);
+        let ctrl_shift = mods(true, false, true, false);
+        assert!(ctrl.within(ctrl) && ctrl.within(ctrl_shift));
+        assert!(Mods::default().within(ctrl));
+        assert!(!ctrl_shift.within(ctrl) && !ctrl.within(Mods::default()));
     }
 
     #[test]

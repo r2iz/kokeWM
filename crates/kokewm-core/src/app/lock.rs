@@ -313,6 +313,7 @@ impl State {
         self.activation_lock_changed(true);
         self.workspace_lock_changed(true);
         self.input.forget_exit_press();
+        self.release_global_shortcuts();
         self.end_pointer_grab();
         // The decorations' bindings go back still (m6-plan 4.3a: a lock cancels them), and so
         // does a live cursor's press (RELEASE, no CLICK: m8-plan 3.2).

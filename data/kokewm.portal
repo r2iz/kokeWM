@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# kokeWM's own backend of xdg-desktop-portal (docs/adr/0037-global-shortcuts-portal.md): kokeWM
+# itself answers for global shortcuts, on the session bus. No D-Bus service file starts it: the
+# name is there while kokeWM runs. kokewm-portals.conf chooses it.
+[portal]
+DBusName=org.freedesktop.impl.portal.desktop.kokewm
+Interfaces=org.freedesktop.impl.portal.GlobalShortcuts;
+UseIn=kokeWM

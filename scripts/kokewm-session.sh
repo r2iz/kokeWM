@@ -183,6 +183,13 @@ notes() {
       echo "note: $picks (in the repository: $how; docs/daily-use.md)"
     fi
   fi
+  local unnamed
+  unnamed=$(portals_without_shortcuts)
+  if [[ -n $unnamed ]]; then
+    echo "note: $unnamed names no backend of the global shortcuts, so what applications ask" \
+      "may not reach kokeWM: add the line org.freedesktop.impl.portal.GlobalShortcuts=kokewm under" \
+      "[preferred] and log in again (docs/daily-use.md)"
+  fi
   if [[ -f $config ]] && policy_host_named "$config"; then
     echo "note: $config names a [policy] host: it runs instead of this version's policy host"
   fi
@@ -229,6 +236,20 @@ portals_configured() {
     [[ ! -f $dir/kokewm-portals.conf ]] || return 0
   done < <(portal_config_dirs)
   return 1
+}
+
+# The kokewm-portals.conf xdg-desktop-portal reads, when it names no backend of the global
+# shortcuts (ADR-037): its default answers for them then, and kokeWM is not asked. (The same
+# function is in scripts/install-session.sh and scripts/kokewm-session.sh.)
+portals_without_shortcuts() {
+  local dir
+  while IFS= read -r dir; do
+    if [[ -f $dir/kokewm-portals.conf ]]; then
+      grep -q '^[[:space:]]*org\.freedesktop\.impl\.portal\.GlobalShortcuts[[:space:]]*=' \
+        -- "$dir/kokewm-portals.conf" || echo "$dir/kokewm-portals.conf"
+      return 0
+    fi
+  done < <(portal_config_dirs)
 }
 
 # Whether the TOML file $1 sets `host` in its [policy] table (enough for a note).

@@ -4,7 +4,8 @@
 //! addresses the app was given), the answers to koke-dbus's questions from the outputs
 //! table and the toplevel list (`wm::export`, the list ext-foreign-toplevel-list shows), the
 //! connections of the portal's dialogs (ServiceChannel), the screenshots (`app::screenshot`),
-//! the programs that hold the idleness back (`app::idle`), and the notices of the outputs'
+//! the programs that hold the idleness back (`app::idle`), the applications' global
+//! shortcuts (`app::global_shortcuts`), and the notices of the outputs'
 //! and the windows' changes. koke-dbus owns D-Bus on its own thread; its questions reach the
 //! main loop as [`PortalMessage`]s and are answered there without waiting. The same thread
 //! watches logind when asked (`app::sleep`).
@@ -27,6 +28,7 @@ use smithay::reexports::wayland_server::Resource;
 use super::State;
 use super::client::{ClientCaps, sandbox_of};
 use super::env_import::SessionKind;
+use super::global_shortcuts::ShortcutsQuery;
 use super::outputs::{OutputEntry, Outputs};
 use crate::config::PortalConfig;
 use crate::output::configure::HeadIdentity;
@@ -68,6 +70,8 @@ pub(crate) enum PortalQuery {
     PickAbandoned(PickId),
     /// Programs hold the idleness back over D-Bus with so many cookies now (0: none does).
     IdleHolds(usize),
+    /// Of the applications' global shortcuts (`app::global_shortcuts`).
+    Shortcuts(ShortcutsQuery),
 }
 
 /// The bus addresses the app was given (its environment's), unread.
@@ -94,7 +98,7 @@ impl PortalBackend {
     }
 
     /// Sends `query`; a loop that is gone drops it, which fails the call at once.
-    fn ask(&self, query: PortalQuery) {
+    pub(super) fn ask(&self, query: PortalQuery) {
         let sender = self.sender.lock().unwrap_or_else(|e| e.into_inner());
         let _ = sender.send(PortalMessage::Query(query));
     }
@@ -330,6 +334,7 @@ impl State {
             PortalQuery::Pick(request, answer) => self.begin_pick(request, answer),
             PortalQuery::PickAbandoned(id) => self.pick_abandoned(id),
             PortalQuery::IdleHolds(holds) => self.programs_hold_idle(holds),
+            PortalQuery::Shortcuts(query) => self.answer_shortcuts(query),
         }
     }
 
