@@ -13,7 +13,6 @@ use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::Res
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::utils::Serial;
-use smithay::wayland::shell::xdg::dialog::{ToplevelDialogHint, XdgDialogHandler};
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
 };
@@ -131,7 +130,7 @@ impl XdgShellHandler for State {
 
 impl XdgDialogHandler for State {
     /// `set_modal` and its end count at once: the next click of the parent goes by them.
-    fn dialog_hint_changed(&mut self, toplevel: ToplevelSurface, _: ToplevelDialogHint) {
+    fn dialog_hint_changed(&mut self, toplevel: ToplevelSurface) {
         if let Some(id) = self.window_of(toplevel.wl_surface()) {
             let _known = self.windows.set_facts(id, self.client_facts(&toplevel));
         }
