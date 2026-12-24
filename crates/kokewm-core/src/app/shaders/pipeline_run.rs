@@ -32,6 +32,9 @@ use crate::app::launch::{Program, spawn_program};
 
 /// How often a running helper's memory and CPU time are read.
 pub(crate) const WATCH: Duration = Duration::from_millis(10);
+/// The flag of a process that did not reach its program yet (`PF_FORKNOEXEC` of the kernel's
+/// `sched.h`), among those of its `/proc/<pid>/stat`.
+const FORKED_NO_EXEC: u64 = 0x40;
 /// The `/proc` clock ticks per second of CPU time (`USER_HZ`, 100 on Linux).
 const TICKS_PER_SECOND: u64 = 100;
 
@@ -271,13 +274,20 @@ struct Usage {
 }
 
 impl Usage {
-    /// Of `pid`; zeros for what cannot be read (it may just have ended).
+    /// Of `pid`; zeros for what cannot be read (it may just have ended). The spawn returns a
+    /// moment before the helper lets kokeWM's memory go, which it shares until then: that is
+    /// not the helper's. What tells it is read first, so that no reading of before passes for
+    /// one of after.
     fn of(pid: Pid) -> Self {
         let raw = pid.as_raw_nonzero().get();
-        let status = std::fs::read_to_string(format!("/proc/{raw}/status")).unwrap_or_default();
         let stat = std::fs::read_to_string(format!("/proc/{raw}/stat")).unwrap_or_default();
+        let status = std::fs::read_to_string(format!("/proc/{raw}/status")).unwrap_or_default();
         Self {
-            rss_kib: rss_kib(&status),
+            rss_kib: if runs_its_program(&stat) {
+                rss_kib(&status)
+            } else {
+                0
+            },
             cpu_ticks: cpu_ticks(&stat),
         }
     }
@@ -292,16 +302,23 @@ fn rss_kib(status: &str) -> u64 {
         .unwrap_or(0)
 }
 
-/// `utime + stime` of a `/proc/<pid>/stat` (fields 14 and 15, after the command in
-/// parentheses, which may hold spaces and parentheses itself).
+/// Whether the process of a `/proc/<pid>/stat` runs its own program, not still the image of
+/// the one that started it (its flags are field 9).
+fn runs_its_program(stat: &str) -> bool {
+    stat_field(stat, 9).is_some_and(|flags| flags & FORKED_NO_EXEC == 0)
+}
+
+/// `utime + stime` of a `/proc/<pid>/stat` (fields 14 and 15).
 fn cpu_ticks(stat: &str) -> u64 {
-    let Some((_, rest)) = stat.rsplit_once(')') else {
-        return 0;
-    };
-    let fields: Vec<&str> = rest.split_whitespace().collect();
-    // `rest` starts at field 3 (the state): utime is field 14, stime field 15.
-    let field = |n: usize| fields.get(n - 3).and_then(|f| f.parse::<u64>().ok());
-    field(14).unwrap_or(0) + field(15).unwrap_or(0)
+    stat_field(stat, 14).unwrap_or(0) + stat_field(stat, 15).unwrap_or(0)
+}
+
+/// Field `n` (from 4 on) of a `/proc/<pid>/stat`, if it is a number that is not negative. The
+/// command in parentheses, field 2, may hold spaces and parentheses itself.
+fn stat_field(stat: &str, n: usize) -> Option<u64> {
+    let (_, rest) = stat.rsplit_once(')')?;
+    // `rest` starts at field 3 (the state).
+    rest.split_whitespace().nth(n - 3)?.parse().ok()
 }
 
 /// The helper starts as the checking child does: an empty signal mask, the default
@@ -421,7 +438,9 @@ mod tests {
 
     use koke_time::Clock as _;
 
-    use super::{HelperFailed, HelperRun, Over, SpawnedHelper, cpu_ticks, rss_kib};
+    use super::{
+        HelperFailed, HelperRun, Over, SpawnedHelper, cpu_ticks, rss_kib, runs_its_program,
+    };
     use crate::app::clock::MonotonicClock;
     use crate::app::shaders::pipeline_helper::HelperLimits;
 
@@ -584,5 +603,10 @@ mod tests {
         let stat = "123 (a (b) c) R 1 2 3 4 5 6 7 8 9 10 250 50 0 0 20 0 4 0";
         assert_eq!(cpu_ticks(stat), 300);
         assert_eq!(cpu_ticks("garbage"), 0);
+        // The flags of kernel 7.3: a process that runs its program, one still to reach it.
+        let flags = |flags: u32| format!("123 (a (b) c) R 1 2 3 4 5 {flags} 7 8 9 10 250 50");
+        assert!(runs_its_program(&flags(0x0040_0000)));
+        assert!(!runs_its_program(&flags(0x0040_0040)));
+        assert!(!runs_its_program("garbage"));
     }
 }
