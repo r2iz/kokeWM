@@ -5,8 +5,10 @@
 use koke_policy::check::MAX_TOPLEVEL_TAG;
 use koke_policy::contract::{Event, ManageHints, RequestKind, ToPolicy, WindowInfo};
 
+use wayland_protocols::xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1;
+
 use super::{Hosted, placed};
-use crate::app::policy::bridge::policy_window;
+use crate::app::policy::bridge::{Change, policy_window};
 use crate::app::policy::remote::RemoteLimits;
 use crate::testkit::client::{ClientToplevel, TestClient};
 use crate::testkit::fixture::Fixture;
@@ -16,16 +18,23 @@ fn hosted(version: u32) -> Hosted {
     Hosted::speaking(fixture, RemoteLimits::default(), version)
 }
 
-/// A window with a dialog that says all it can before its first commit, both placed: what
-/// the host was asked about the dialog, and what it was told as it mapped.
-fn dialog(
-    hosted: &mut Hosted,
-    client: &mut TestClient,
-) -> (ClientToplevel, ManageHints, WindowInfo) {
+/// A dialog of a window.
+struct Dialog {
+    top: ClientToplevel,
+    object: XdgDialogV1,
+    /// What the host was asked about it.
+    hints: ManageHints,
+    /// What the host was told as it mapped.
+    info: WindowInfo,
+}
+
+/// A window with a dialog that says all it can before its first commit, both placed.
+fn dialog(hosted: &mut Hosted, client: &mut TestClient) -> Dialog {
     let parent = hosted.map_placed(client, 0.0, 0.0);
     let top = client.create_toplevel_without_commit().expect("a toplevel");
     client.set_parent(top, parent).expect("a request");
-    client.xdg_dialog(top).expect("a dialog").set_modal();
+    let object = client.xdg_dialog(top).expect("a dialog");
+    object.set_modal();
     let long = "t".repeat(MAX_TOPLEVEL_TAG + 1);
     client.set_toplevel_tag(top, &long).expect("a request");
     client
@@ -46,7 +55,12 @@ fn dialog(
         ToPolicy::Event(Event::WindowMapped(info)) => Some(info),
         _ => None,
     });
-    (top, hints, mapped.expect("told of the window"))
+    Dialog {
+        top,
+        object,
+        hints,
+        info: mapped.expect("told of the window"),
+    }
 }
 
 /// The bells the host was told since it last read.
@@ -64,7 +78,7 @@ fn bells(hosted: &mut Hosted) -> Vec<Option<koke_policy::contract::PolicyWindowI
 fn a_host_is_told_what_a_client_says_of_its_dialog() {
     let mut hosted = hosted(7);
     let mut client = hosted.fixture.connect().expect("a client");
-    let (_, hints, info) = dialog(&mut hosted, &mut client);
+    let Dialog { hints, info, .. } = dialog(&mut hosted, &mut client);
     let tag = "t".repeat(MAX_TOPLEVEL_TAG);
     assert!(hints.modal && info.modal);
     assert!(hints.parent.is_some());
@@ -80,7 +94,9 @@ fn a_lower_host_is_told_none_of_it() {
     for version in 2..=6 {
         let mut hosted = hosted(version);
         let mut client = hosted.fixture.connect().expect("a client");
-        let (top, hints, info) = dialog(&mut hosted, &mut client);
+        let Dialog {
+            top, hints, info, ..
+        } = dialog(&mut hosted, &mut client);
         assert!(!hints.modal && !info.modal, "stage {version}");
         for said in [
             hints.toplevel_tag,
@@ -93,6 +109,42 @@ fn a_lower_host_is_told_none_of_it() {
         client.ring_bell(Some(top.into())).expect("a request");
         hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
         assert_eq!(bells(&mut hosted), [], "stage {version}");
+    }
+}
+
+/// What a client says anew of a mapped dialog comes with the next message's world; below the
+/// seventh stage the window is not told again for it.
+#[test]
+fn a_later_change_comes_with_the_next_message() {
+    for version in [6, 7] {
+        let mut hosted = hosted(version);
+        let mut client = hosted.fixture.connect().expect("a client");
+        let dialog = dialog(&mut hosted, &mut client);
+        dialog.object.unset_modal();
+        client
+            .set_toplevel_tag(dialog.top, "later")
+            .expect("a request");
+        hosted.fixture.roundtrip(&mut client).expect("a roundtrip");
+        assert_eq!(hosted.host.pending(), [], "no message of its own");
+
+        let state = hosted.fixture.state_mut();
+        let other = (state.windows().world().stack)
+            .into_iter()
+            .find(|&id| policy_window(id) != dialog.info.id)
+            .expect("its parent");
+        state.tell_policy(Change::ClientChanged(other));
+        let told: Vec<_> = (hosted.host.pending().into_iter())
+            .filter_map(|msg| match msg {
+                ToPolicy::WorldDelta(delta) => Some(delta.windows),
+                _ => None,
+            })
+            .flatten()
+            .filter(|info| info.id == dialog.info.id)
+            .map(|info| (info.modal, info.toplevel_tag))
+            .collect();
+        let anew = [(false, "later".to_owned())];
+        let expected = if version == 7 { &anew[..] } else { &[] };
+        assert_eq!(told, expected, "stage {version}");
     }
 }
 

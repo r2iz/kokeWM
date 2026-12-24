@@ -122,7 +122,11 @@ public sealed record WindowInfo
     /// <summary>Its group; null: none, it shows with every group of its output (stage 2 of the contract).</summary>
     public GroupId? Group { get; init; }
 
-    /// <summary>Its client says it is a modal dialog of its <see cref="Parent"/> (xdg-dialog-v1; stage 7); false without a parent.</summary>
+    /// <summary>
+    /// Its client says it is a modal dialog of its <see cref="Parent"/> (xdg-dialog-v1; stage 7);
+    /// false without a parent. A later change of this, or of <see cref="ToplevelTag"/> and
+    /// <see cref="ToplevelDescription"/>, is no event: it is in the next call's world.
+    /// </summary>
     public bool Modal { get; init; }
 
     /// <summary>
