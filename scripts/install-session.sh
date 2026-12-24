@@ -5,7 +5,8 @@
 #   scripts/install-session.sh [--prefix DIR] [--commit REV] [--build-dir DIR] [--no-lock]
 #                              [--offline] [--dry-run]
 #       builds REV (default HEAD), installs kokewm-portals.conf if none is installed yet,
-#       and makes it the current version
+#       and makes it the current version; links kokewm.portal where xdg-desktop-portal looks
+#       in the user's data directory, unless something is there
 #   scripts/install-session.sh [--prefix DIR] --rollback [--dry-run]
 #       makes the previous version current again (and the current one previous)
 #   scripts/install-session.sh [--prefix DIR] --list
@@ -18,8 +19,9 @@
 #                    clean tree of the commit): bin/kokewm, bin/kokectl, bin/kokewm-session
 #                    (the launcher, scripts/kokewm-session.sh of the same commit),
 #                    share/kokewm/ and lib/kokewm/ (the data directory with the skel and the
-#                    library directory with the C# policy host, as scripts/stage.sh stages
-#                    them from the same tree), BUILD, COMMIT, CURRENT_SINCE
+#                    library directory with the C# policy host) and
+#                    share/xdg-desktop-portal/portals/kokewm.portal, as scripts/stage.sh
+#                    stages them from the same tree, BUILD, COMMIT, CURRENT_SINCE
 #   current          a relative link to the version GDM starts, switched by a rename (a
 #                    running session keeps the version it started with)
 #   previous         the version current pointed at before, for --rollback
@@ -69,6 +71,9 @@ readonly TEMPLATE=$REPO/data/session/kokewm.desktop.in
 readonly LAUNCHER=scripts/kokewm-session.sh
 readonly PORTALS_SRC=data/kokewm-portals.conf
 readonly PORTALS_REL=share/xdg-desktop-portal/kokewm-portals.conf
+readonly BACKEND_SRC=data/kokewm.portal
+readonly BACKEND_REL=share/xdg-desktop-portal/portals/kokewm.portal
+readonly SHORTCUTS_LINE=org.freedesktop.impl.portal.GlobalShortcuts=kokewm
 readonly DOTNET_PROJECT=policy/Koke.Policy.Launcher/Koke.Policy.Launcher.csproj
 readonly SYSTEM_ENTRY=/usr/local/share/wayland-sessions/kokewm-dev.desktop
 readonly OLD_SYSTEM_ENTRY=/usr/share/wayland-sessions/kokewm.desktop
@@ -406,6 +411,10 @@ build_version() {
   if [[ -f $tree/$PORTALS_SRC ]]; then
     install -D -m 644 -- "$tree/$PORTALS_SRC" "$partial/$PORTALS_REL"
   fi
+  # A commit from before ADR-037 has none.
+  if [[ -f $stage/$BACKEND_REL ]]; then
+    install -D -m 644 -- "$stage/$BACKEND_REL" "$partial/$BACKEND_REL"
+  fi
   echo "$commit" >"$partial/COMMIT"
   echo "$id" >"$partial/BUILD"
   # An incomplete version of the ID (maybe current, maybe running) goes only now, once its
@@ -508,6 +517,61 @@ install_portals_conf() {
   rm -f -- "$tmp"
 }
 
+# The kokewm-portals.conf xdg-desktop-portal reads, when it names no backend of the global
+# shortcuts (ADR-037): its default answers for them then, and kokeWM is not asked. (The same
+# function is in scripts/install-session.sh and scripts/kokewm-session.sh.)
+portals_without_shortcuts() {
+  local dir
+  while IFS= read -r dir; do
+    if [[ -f $dir/kokewm-portals.conf ]]; then
+      grep -q '^[[:space:]]*org\.freedesktop\.impl\.portal\.GlobalShortcuts[[:space:]]*=' \
+        -- "$dir/kokewm-portals.conf" || echo "$dir/kokewm-portals.conf"
+      return 0
+    fi
+  done < <(portal_config_dirs)
+}
+
+# Where xdg-desktop-portal looks first for the backends' .portal files, for kokeWM's: the
+# data directories of a session do not hold the prefix.
+backend_path() {
+  local base=${XDG_DATA_HOME:-}
+  [[ $base == /* ]] || base=$HOME/.local/share
+  echo "$base/xdg-desktop-portal/portals/kokewm.portal"
+}
+
+# Links the current version's kokewm.portal at backend_path, unless the version $1 has none
+# or something is there. The link follows `current`; where a version without the file is made
+# current, it leads nowhere and xdg-desktop-portal passes over it with a warning. Returns 1
+# when it cannot.
+link_backend() {
+  local out=$1 dst target=$prefix/current/$BACKEND_REL
+  [[ -f $out/$BACKEND_REL ]] || return 0
+  dst=$(backend_path)
+  if [[ -L $dst && $(readlink -- "$dst") == "$target" ]]; then
+    return 0
+  fi
+  if [[ -e $dst ]]; then
+    echo "kept: $dst (it is not this install's: kokeWM's global shortcuts use what it says)"
+    return 0
+  elif [[ -L $dst ]]; then
+    echo "kept: $dst (a link that leads nowhere, so applications have no global shortcuts:" \
+      "remove it and install again)"
+    return 0
+  fi
+  mkdir -p -- "${dst%/*}" && ln -s -T -- "$target" "$dst" || return 1
+  echo "linked: $dst"
+}
+
+# Says what the user's portals configuration lacks for the global shortcuts, if anything.
+shortcuts_step() {
+  local conf
+  conf=$(portals_without_shortcuts)
+  [[ -n $conf ]] || return 0
+  echo "note: $conf names no backend of the global shortcuts, so applications cannot use" \
+    "them in kokeWM: add the line $SHORTCUTS_LINE under [preferred] and log in again" \
+    "(docs/daily-use.md)"
+}
+
 # Writes GDM's entry into the prefix by a rename.
 write_entry() {
   local entry=$prefix/$ENTRY
@@ -602,6 +666,10 @@ install_commit() {
     if portals_wanted && git -C "$REPO" cat-file -e "$commit:$PORTALS_SRC" 2>/dev/null; then
       echo "would install: $(portals_config_path)"
     fi
+    if git -C "$REPO" cat-file -e "$commit:$BACKEND_SRC" 2>/dev/null; then
+      [[ -e $(backend_path) || -L $(backend_path) ]] || echo "would link: $(backend_path)"
+      shortcuts_step
+    fi
     gdm_step "$OLD_SYSTEM_ENTRY" "$SYSTEM_ENTRY"
     return
   fi
@@ -646,6 +714,10 @@ install_commit() {
   install_portals_conf "$commit" "$out" ||
     echo "install-session: could not write $(portals_config_path); the version is installed:" \
       "copy $shipped there by hand (docs/daily-use.md)" >&2
+  link_backend "$out" ||
+    echo "install-session: could not link $(backend_path); the version is installed, without" \
+      "global shortcuts for applications (docs/daily-use.md)" >&2
+  [[ ! -f $out/$BACKEND_REL ]] || shortcuts_step
   gdm_step "$OLD_SYSTEM_ENTRY" "$SYSTEM_ENTRY"
 }
 

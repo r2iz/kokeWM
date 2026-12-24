@@ -38,6 +38,11 @@ const AMD_DRIVER: &str =
     "radeon_icd.json for amdgpu (renderD128)\n/usr/share/vulkan/icd.d/radeon_icd.json\n";
 /// How many session logs the launcher keeps.
 const LOGS_KEPT: usize = 10;
+/// The line of a portals' configuration that gives kokeWM the global shortcuts.
+const SHORTCUTS_LINE: &str = "org.freedesktop.impl.portal.GlobalShortcuts=kokewm";
+/// A user's portals' configuration that lacks nothing.
+const PORTALS_CONF: &str =
+    "[preferred]\ndefault=kde\norg.freedesktop.impl.portal.GlobalShortcuts=kokewm\n";
 /// A value of the launcher's environment that no log may carry.
 const PRIVATE: &str = "a-private-value-7f3c";
 
@@ -995,9 +1000,35 @@ fn the_notes_name_a_policy_host_and_the_missing_portals_configuration() {
         "[policy]\nwatch = true\n#host = [\"dotnet\"]\n",
         0o644,
     );
-    write(&portals, "[preferred]\ndefault=kde\n", 0o644);
+    write(&portals, PORTALS_CONF, 0o644);
     let (_, text) = installed.run("no-notes.txt", &["--print"], &[]);
     assert!(!text.contains("note: "), "{text}");
+}
+
+/// The `kokewm-portals.conf` xdg-desktop-portal reads (the first it finds) is noted, with the
+/// line to add, while it names no backend of the global shortcuts (ADR-037).
+#[test]
+fn a_portals_conf_without_the_global_shortcuts_is_noted() {
+    let installed = Installed::new("kokewm_session_portals_shortcuts");
+    let own = installed
+        .home
+        .join(".config/xdg-desktop-portal/kokewm-portals.conf");
+    let hidden = installed
+        .config_dirs
+        .join("xdg-desktop-portal/kokewm-portals.conf");
+    let old = "[preferred]\ndefault=kde\n#org.freedesktop.impl.portal.GlobalShortcuts=kokewm\n";
+    write(&hidden, old, 0o644);
+    write(&own, PORTALS_CONF, 0o644);
+    let (_, text) = installed.run("named.txt", &["--print"], &[]);
+    assert!(!text.contains("note: "), "{text}");
+
+    write(&own, old, 0o644);
+    let (code, text) = installed.run("unnamed.txt", &["--print"], &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let notes: Vec<&str> = text.lines().filter(|l| l.starts_with("note: ")).collect();
+    assert_eq!(notes.len(), 1, "{text}");
+    assert!(notes[0].contains(&own.display().to_string()), "{text}");
+    assert!(notes[0].contains(SHORTCUTS_LINE), "{text}");
 }
 
 /// A `kokewm-portals.conf` in one of xdg-desktop-portal's configuration directories (here a
@@ -1017,7 +1048,7 @@ fn a_portals_conf_in_one_of_the_portals_directories_is_not_noted() {
     .enumerate()
     {
         let found = dir.join("kokewm-portals.conf");
-        write(&found, "[preferred]\ndefault=kde\n", 0o644);
+        write(&found, PORTALS_CONF, 0o644);
 
         let (code, text) = installed.run(&format!("notes-{n}.txt"), &["--print"], &[]);
 
@@ -1036,7 +1067,7 @@ fn a_portals_conf_at_a_config_home_with_a_newline_is_not_noted() {
     let installed = Installed::new("kokewm_session_portals_newline");
     let config_home = installed.artifacts.path("a\nb");
     let portals = config_home.join("xdg-desktop-portal/kokewm-portals.conf");
-    write(&portals, "[preferred]\ndefault=kde\n", 0o644);
+    write(&portals, PORTALS_CONF, 0o644);
 
     let (code, text) = installed.run(
         "notes.txt",

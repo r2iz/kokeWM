@@ -6,7 +6,9 @@
 # kokeWM, without its samples' builds), and DIR/usr/lib/kokewm, the library directory, with
 # agent-sdk/ (Koke.Agent.Sdk's assembly and its documentation) and policy/ (the C# policy
 # host Koke.Policy.Launcher, published as scripts/policy-host.sh publishes, offline and framework-dependent, with the source tree's build ID in
-# policy/BUILD). The e2e tests and the S7 session run kokewm with
+# policy/BUILD); and DIR/usr/share/xdg-desktop-portal/portals/kokewm.portal, which tells
+# xdg-desktop-portal of kokeWM's own backend (ADR-037). The e2e tests and the S7 session run
+# kokewm with
 #   --data-dir DIR/usr/share/kokewm --lib-dir DIR/usr/lib/kokewm
 # Usage:
 #   scripts/stage.sh [DIR]     DIR (default target/stage; a relative one is taken from the
@@ -43,6 +45,8 @@ stage_tree() {
   cp -R -- data/skills "$share/skills" || return 1
   find "$share/skills" -type d \( -name bin -o -name obj \) -prune -exec rm -rf -- {} + ||
     return 1
+  install -D -m 644 -- data/kokewm.portal \
+    "$dir/usr/share/xdg-desktop-portal/portals/kokewm.portal" || return 1
   stage_agent_sdk "$lib/agent-sdk" "$id" || return 1
   POLICY_HOST_PROJECT=$STAGE_HOST_PROJECT POLICY_HOST_DLL=$STAGE_HOST_DLL \
     policy_host_publish "$lib/policy" "$id"
