@@ -70,7 +70,7 @@ sudo install -D -m 644 ~/.local/opt/kokewm/share/wayland-sessions/kokewm-dev.des
    - 終わった後(2026-11-21。judgment-log 125.7 の J-8354): 画面の共有かスクリーンショットを使ったセッションの後は、`systemctl --user --failed` に `xdg-desktop-portal-gnome.service` が failed と出ることがある。GNOME の portal は GTK の Wayland のクライアントで、kokeWM との接続を失うと 0 でない終了コードで終わるため(この机では見ていない。前の `tail --pid` の形でも同じ)。そのあと target も止まり、動くものは残らないので害はない。次のセッションでは、求めがあれば普通に起動する。記録を消すなら `systemctl --user reset-failed xdg-desktop-portal-gnome.service`。
 2. `[policy]` に開発用の `host` が残っていれば、削除するかコメントアウトする。インストール先の `lib/kokewm/policy/` のホストより優先され、通信仕様が合わないことがある。既定では初回起動時に `~/.config/kokewm/policy/` に C# のソースをコピーする。[別のディレクトリを使う場合](#ポリシーのソースディレクトリ)は `path` を指定する。
 3. 入力メソッド: `[ime]` は既定で `fcitx5` を kokeWM 自身が起動する(入力メソッドの権限つきの接続で)。何も書かなくてよい。ほかの道(systemd のユーザーのユニット、自分のスクリプト)で fcitx5 を起動しないこと: 先に動いている fcitx5 がいると kokeWM は自分のものを起動せず、その fcitx5 には入力メソッドの権限がない。fcitx5 自身の設定(`~/.config/fcitx5/`)は Wayfire と同じものをそのまま使う。入力メソッドが効かないときは、`latest.log` に `org.fcitx.Fcitx5 is owned by pid <PID>` の行がないかを見る。あれば別の fcitx5(Wayfire のセッションから残ったものや、D-Bus が起動したもの)が動いているので、`kill <PID>` の後に `kokectl ime restart`。
-4. portal の設定: AUR 版は `/usr/share/xdg-desktop-portal/kokewm-portals.conf` を含む。開発版のインストーラは、xdg-desktop-portal が設定を読む dir(`~/.config/xdg-desktop-portal/`、`/etc/xdg/xdg-desktop-portal/`、`/etc/xdg-desktop-portal/`、`~/.local/share/xdg-desktop-portal/`、`/usr/local/share/xdg-desktop-portal/`、`/usr/share/xdg-desktop-portal/`。`XDG_CONFIG_HOME`、`XDG_CONFIG_DIRS`、`XDG_DATA_HOME`、`XDG_DATA_DIRS` があればそれに従う)のどれにも `kokewm-portals.conf` がないときだけ、版の写しを `$XDG_CONFIG_HOME/xdg-desktop-portal/kokewm-portals.conf`(`XDG_CONFIG_HOME` が絶対パスのとき。ないか相対パスなら `~/.config/xdg-desktop-portal/kokewm-portals.conf`。2026-12-12 に正した、151 章の CP3 の段 N、W9#11: 前は `~/.config` の方だけを書いていた)に入れ、`installed:` の行を出す。あるファイルは上書きしない(W8 から: その path に何かあれば、壊れたリンクでもそのまま。書く間に現れたファイルも残し、`kept:` の行を出す)。消すと、次の install がまた入れる。パッケージ(下の「パッケージと並べる」)の `/usr/share/xdg-desktop-portal/kokewm-portals.conf` も探す dir の中にあるので、それがあればインストーラは入れず、起動役も下の注を書かない(2026-12-08 から)。探す dir はセッションの XDG の変数で決まるもので、xdg-desktop-portal の開発用の上書き `XDG_DESKTOP_PORTAL_DIR` は追わない。設定の dir に書けないとき(親が普通のファイル、権限、満ち)は、版を入れたまま WARN `install-session: could not write …; the version is installed: copy … there by hand` を出して GDM の行へ進む(W8 から。前は終了コード 1 で、初めての install では GDM の行も出なかった)。手で入れるなら `install -D -m 644 data/kokewm-portals.conf ~/.config/xdg-desktop-portal/kokewm-portals.conf`(`install -D` は親の dir も作る。入れた版の `~/.local/opt/kokewm/current/share/xdg-desktop-portal/kokewm-portals.conf` も同じもの)。`XDG_CURRENT_DESKTOP` は `kokeWM` で、xdg-desktop-portal はそれを小文字にした名前のファイルを読む。画面のキャプチャは xdg-desktop-portal-gnome が kokeWM の Mutter 互換の D-Bus の面を通して行い、Inhibit(プログラムが画面を点けておく頼み)は 2026-12-10 から xdg-desktop-portal-gtk に送り(入れておく)、ほかの portal は KDE のもの。前に入れたファイルは上書きされないので、Inhibit の行は自分で足す(下の「動画の間に画面が消える件と idle の抑え」の「portal の選び」)。
+4. portal の設定: AUR 版は `/usr/share/xdg-desktop-portal/kokewm-portals.conf` を含む。開発版のインストーラは、xdg-desktop-portal が設定を読む dir(`~/.config/xdg-desktop-portal/`、`/etc/xdg/xdg-desktop-portal/`、`/etc/xdg-desktop-portal/`、`~/.local/share/xdg-desktop-portal/`、`/usr/local/share/xdg-desktop-portal/`、`/usr/share/xdg-desktop-portal/`。`XDG_CONFIG_HOME`、`XDG_CONFIG_DIRS`、`XDG_DATA_HOME`、`XDG_DATA_DIRS` があればそれに従う)のどれにも `kokewm-portals.conf` がないときだけ、版の写しを `$XDG_CONFIG_HOME/xdg-desktop-portal/kokewm-portals.conf`(`XDG_CONFIG_HOME` が絶対パスのとき。ないか相対パスなら `~/.config/xdg-desktop-portal/kokewm-portals.conf`。2026-12-12 に正した、151 章の CP3 の段 N、W9#11: 前は `~/.config` の方だけを書いていた)に入れ、`installed:` の行を出す。あるファイルは上書きしない(W8 から: その path に何かあれば、壊れたリンクでもそのまま。書く間に現れたファイルも残し、`kept:` の行を出す)。消すと、次の install がまた入れる。パッケージ(下の「パッケージと並べる」)の `/usr/share/xdg-desktop-portal/kokewm-portals.conf` も探す dir の中にあるので、それがあればインストーラは入れず、起動役も下の注を書かない(2026-12-08 から)。探す dir はセッションの XDG の変数で決まるもので、xdg-desktop-portal の開発用の上書き `XDG_DESKTOP_PORTAL_DIR` は追わない。設定の dir に書けないとき(親が普通のファイル、権限、満ち)は、版を入れたまま WARN `install-session: could not write …; the version is installed: copy … there by hand` を出して GDM の行へ進む(W8 から。前は終了コード 1 で、初めての install では GDM の行も出なかった)。手で入れるなら `install -D -m 644 data/kokewm-portals.conf ~/.config/xdg-desktop-portal/kokewm-portals.conf`(`install -D` は親の dir も作る。入れた版の `~/.local/opt/kokewm/current/share/xdg-desktop-portal/kokewm-portals.conf` も同じもの)。`XDG_CURRENT_DESKTOP` は `kokeWM` で、xdg-desktop-portal はそれを小文字にした名前のファイルを読む。画面のキャプチャは xdg-desktop-portal-gnome が kokeWM の Mutter 互換の D-Bus の面を通して行い、Inhibit(プログラムが画面を点けておく頼み)は 2026-12-10 から xdg-desktop-portal-gtk に送り(入れておく)、ほかの portal は KDE のもの。前に入れたファイルは上書きされないので、Inhibit の行は自分で足す(下の「動画の間に画面が消える件と idle の抑え」の「portal の選び」)。GlobalShortcuts の行も同じで、足りなければインストーラと起動役が `note:` で足す行を言う([アプリのグローバルショートカット](#アプリのグローバルショートカット))。
 5. `outputs.toml`(モニタのモード、スケール、位置)は、なければ kokeWM が既定から書く。`kokectl output ... --save` が書き直す。
 
 起動役は、上の dir のどれにも `kokewm-portals.conf` がないとき(版の写しを入れる `install -D -m 644 …` の命令(path は引用つき。そのまま貼って打てる)と、インストーラでの入れ直しを名指す。W8 から、xdg-desktop-portal は「another portals configuration or its defaults」で backend を選ぶと言う)と、`config.toml` が `[policy] host` を名指すときに、ログの頭に `note:` の行を書く。
@@ -554,13 +554,76 @@ kokectl agent session close "$s"
 
 `--headless` では起動した側が所有者になるため、画面での許可は不要。`--nested` は開いたウィンドウの中で許可する。指定したセッションに接続できなければ失敗し、普段のデスクトップには接続しない。
 
+## アプリのグローバルショートカット
+
+通話アプリのプッシュトゥトークや録画ソフトの開始と停止を、別のウィンドウを使っている間もキーで操作できます。アプリがポータルの GlobalShortcuts に対応している必要があります。
+
+### 準備
+
+`~/.config/xdg-desktop-portal/kokewm-portals.conf` が以前の版のままだと、アプリの要求が KDE のバックエンドへ送られて何も起きません。`[preferred]` に次の行を追加して、ログインし直してください。行が足りなければ、インストール時と起動時のログにも `note:` で表示されます。
+
+  ```ini
+  org.freedesktop.impl.portal.GlobalShortcuts=kokewm
+  ```
+
+AUR 版の `/usr/share` の設定をそのまま使っている場合、この作業は不要です。
+
+開発版では、インストーラが `~/.local/share/xdg-desktop-portal/portals/kokewm.portal` にリンクを作ります。xdg-desktop-portal はこのファイルで kokeWM のバックエンドを見つけます。
+
+### キーを割り当てる
+
+1. アプリを起動し、設定画面でグローバルショートカットを有効にします。
+2. 端末で ID を調べます。
+
+  ```sh
+  kokectl shortcuts list
+  ```
+
+  ```text
+  [global_shortcuts."org.example.Talk"] (running)
+    "push-to-talk": no keys (it asks for CTRL+ALT+t) - Push to talk
+    "toggle-mute": no keys - Toggle mute
+  ```
+
+3. 表示された見出しと ID を `config.toml` に写し、キーを書きます。保存するとすぐに反映されます。
+
+  ```toml
+  [global_shortcuts."org.example.Talk"]
+  push-to-talk = { key = "F13", consume = false }
+  toggle-mute = "Ctrl+Alt+F9"
+  ```
+
+キーの書き方は `[bindings]` と同じで、`F13` のように修飾キーのない単独のキーも使えます。
+
+| 書き方 | 動作 |
+|---|---|
+| `"F13"` | キーをアプリのショートカットだけに使います。ウィンドウには届きません |
+| `{ key = "F13", consume = false }` | ウィンドウにも届きます。Shift などを一緒に押していても反応し、`Control_R` のような修飾キーだけの指定もできます |
+| `{ key = "F13", when_inhibited = true }` | リモートデスクトップやゲームがショートカットを抑止している間も反応します |
+| `"none"` | キーを割り当てません |
+
+ゲーム中のプッシュトゥトークには `{ key = "...", consume = false, when_inhibited = true }` が向いています。文字キーを `consume = false` なしで指定すると、その文字を入力できなくなります。
+
+`[global_shortcuts]` に `auto_assign = true` と書くと、設定のないショートカットにアプリが希望するキーを割り当てます。採用するのは、Super を含むか、Ctrl と Alt の両方を含み、kokeWM とポリシーのどちらも使っていないキーだけです。デフォルトでは無効です。
+
+### 反応しないとき
+
+- `kokectl shortcuts list` にアプリが出ない場合は、準備の行を確認してからアプリを起動し直します。アプリがポータルを使わず、X11 でキーを読んでいる可能性もあります。
+- `no keys` の後に理由が出る場合は、`[bindings]` か kokeWM の緊急操作が同じキーを使っています。別のキーに変えてください。`code:67` のように keycode で書いたキーは競合を調べられないので、理由が出ないまま反応しないことがあります。
+- 見出しが `[global_shortcuts.""]` になる場合は、ポータルがアプリを識別できていません。この見出しのまま設定できますが、識別できないほかのアプリとも共有になります。
+- ロック中、概要表示モードの間、エージェントにデスクトップを任せている間は反応しません。wayvnc などの仮想キーボードからも反応しません。
+
+アプリの画面からキーを変えようとしても、kokeWM には設定画面がないため、`config.toml` を案内する 1 行がログに出るだけです。ショートカットを押したアプリが自分のウィンドウを前面に出すこともできません。
+
+設計は [ADR-037](adr/0037-global-shortcuts-portal.md) にあります。
+
 ## 画面共有
 
 ### 共有する画面を選べないとき
 
 1. `config.toml` の `[session]` で `import_environment` を省略するか `true` にします。TTY と GDM ではデフォルトで systemd と D-Bus にセッション環境を渡します。ネストと headless ではホスト環境を変更しません。
 2. `systemctl --user is-active graphical-session.target` が `active` を返すことを確認します。起動に失敗した場合は `grep graphical-session ~/.local/state/kokewm/logs/latest.log` で原因を調べます。
-3. `kokewm-portals.conf` を確認します。付属の設定では画面共有とスクリーンショットに GNOME、Inhibit に GTK、それ以外に KDE のバックエンドを使います。
+3. `kokewm-portals.conf` を確認します。付属の設定では画面共有とスクリーンショットに GNOME、Inhibit に GTK、グローバルショートカットに kokeWM 自身、それ以外に KDE のバックエンドを使います。
 
 `graphical-session.target` と `graphical-session-pre.target` に登録したユーザーサービスも起動します。`xwayland-satellite.service` が有効だと `[xwayland]` で起動したプロセスと重複する場合があります。`systemctl --user list-dependencies graphical-session.target` で確認できます。
 
