@@ -10,7 +10,9 @@ static class Native
     const int AF_UNIX = 1, SOCK_STREAM = 1, SOCK_CLOEXEC = 0x80000;
     const int F_GETFD = 1, F_SETFD = 2, FD_CLOEXEC = 1;
     const int AT_FDCWD = -100, AT_SYMLINK_NOFOLLOW = 0x100, STATX_MODE = 0x2, STATX_UID = 0x8;
-    const int O_RDONLY = 0, O_DIRECTORY = 0x10000, O_CLOEXEC = 0x80000;
+    const int O_RDONLY = 0, O_CLOEXEC = 0x80000;
+    // Linux arm64 uses 0x10000 for O_DIRECT, not O_DIRECTORY.
+    static readonly int O_DIRECTORY = RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 0x4000 : 0x10000;
 
     [DllImport("libc", SetLastError = true)]
     static extern int socketpair(int domain, int type, int protocol, int[] sv);
