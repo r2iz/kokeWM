@@ -19,7 +19,7 @@
 
 ### 2. インターフェースごとにバス名を取得する
 
-ScreenCast、DisplayConfig、Introspect、ServiceChannel、Screenshot、ScreenSaver、PowerManagement、RemoteDesktop の順に処理する（RemoteDesktop は [ADR-042](0042-remote-desktop-and-input-capture.md) で追加）。[`publish`](../../crates/koke-dbus/src/publish.rs) はオブジェクトを先に登録してから `DO_NOT_QUEUE` で名前を要求し、取得直後の呼び出しに備える。
+ScreenCast、DisplayConfig、Introspect、ServiceChannel、Screenshot、ScreenSaver、PowerManagement、RemoteDesktop、InputCapture の順に処理する（最後の 2 つは [ADR-042](0042-remote-desktop-and-input-capture.md) で追加）。[`publish`](../../crates/koke-dbus/src/publish.rs) はオブジェクトを先に登録してから `DO_NOT_QUEUE` で名前を要求し、取得直後の呼び出しに備える。
 
 取得失敗や名前の衝突時は該当オブジェクトだけを外して警告し、`DbusEvent::NameLost(name)` を通知する。公開対象がない場合や接続失敗時も、最後に `DbusEvent::Ready` を 1 回送る。
 
@@ -81,7 +81,7 @@ xdp-gnome は名前を取得する前にこの接続を開くため、呼び出�
 
 ### 11. 画面やウィンドウを公開する操作では所有者を照合する
 
-[`require_portal_backend`](../../crates/koke-dbus/src/caller.rs) が呼び出しごとに `GetNameOwner("org.freedesktop.impl.portal.desktop.gnome")` を問い合わせ、メッセージの送信元と一致するか確認する。対象は `Introspect.GetWindows`、`ScreenCast.CreateSession`、`RemoteDesktop.CreateSession`、Shell.Screenshot の操作。作成後のセッションは作成者の unique name に限定する。
+[`require_portal_backend`](../../crates/koke-dbus/src/caller.rs) が呼び出しごとに `GetNameOwner("org.freedesktop.impl.portal.desktop.gnome")` を問い合わせ、メッセージの送信元と一致するか確認する。対象は `Introspect.GetWindows`、`ScreenCast.CreateSession`、`RemoteDesktop.CreateSession`、`InputCapture.CreateSession`、Shell.Screenshot の操作。作成後のセッションは作成者の unique name に限定する。
 
 ### 12. logind とサスペンドを調整する
 
@@ -157,7 +157,7 @@ xdp-gnome は名前を取得する前にこの接続を開くため、呼び出�
 
 ### 19. セッション開始時にポータルの環境を更新する
 
-[設定例](../../data/kokewm-portals.conf) は `default=kde`、ScreenCast と Screenshot は `gnome`、Inhibit は `gtk` とする（J-12540）。RemoteDesktop と Clipboard も `gnome` とする（ADR-042）。GNOME の AccessDialog は GNOME Shell に依存するので Access は KDE に任せる。`Inhibit=none` はポータル自体を無効にする設定で、アプリ側のフォールバックは保証しない。
+[設定例](../../data/kokewm-portals.conf) は `default=kde`、ScreenCast と Screenshot は `gnome`、Inhibit は `gtk` とする（J-12540）。RemoteDesktop、Clipboard、InputCapture も `gnome` とする（ADR-042）。GNOME の AccessDialog は GNOME Shell に依存するので Access は KDE に任せる。`Inhibit=none` はポータル自体を無効にする設定で、アプリ側のフォールバックは保証しない。
 
 `[session] import_environment` を有効にした TTY セッションでは次の順で処理する。ネストと headless では環境をインポートしない。
 

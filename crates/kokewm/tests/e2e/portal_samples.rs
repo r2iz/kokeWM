@@ -67,7 +67,8 @@ fn a_line_that_starts_with_a_semicolon_is_no_comment() {
 /// hands its dialog to GNOME Shell, which kokeWM is not: a Screenshot without a permission
 /// would fail). Inhibit is gtk's (judgment-log 150): KDE's asks PowerDevil, which a kokeWM
 /// session lacks, while gtk's is inferred to call org.freedesktop.ScreenSaver, which kokeWM
-/// serves. RemoteDesktop and its clipboard are gnome's over kokeWM's face (ADR-042).
+/// serves. RemoteDesktop with its clipboard and InputCapture are
+/// gnome's over kokeWM's faces (ADR-042).
 #[test]
 fn the_portals_sample_gives_gnome_the_screen_capture_and_gtk_the_inhibit() {
     let sections = ini("kokewm-portals.conf");
@@ -78,6 +79,7 @@ fn the_portals_sample_gives_gnome_the_screen_capture_and_gtk_the_inhibit() {
         ("org.freedesktop.impl.portal.ScreenCast", "gnome"),
         ("org.freedesktop.impl.portal.Screenshot", "gnome"),
         ("org.freedesktop.impl.portal.RemoteDesktop", "gnome"),
+        ("org.freedesktop.impl.portal.InputCapture", "gnome"),
         ("org.freedesktop.impl.portal.Clipboard", "gnome"),
         ("org.freedesktop.impl.portal.Inhibit", "gtk"),
     ]
@@ -87,8 +89,8 @@ fn the_portals_sample_gives_gnome_the_screen_capture_and_gtk_the_inhibit() {
     assert_eq!(preferred, &expected);
 }
 
-/// The way back keeps the Inhibit and the RemoteDesktop of the main sample: switching samples
-/// must not drop them.
+/// The way back keeps the Inhibit, the RemoteDesktop and the InputCapture of the main sample:
+/// switching samples must not drop them.
 #[test]
 fn the_xdpw_portals_sample_gives_wlr_the_screen_capture_and_gtk_the_inhibit() {
     let sections = ini("kokewm-portals-wlr.conf");
@@ -99,6 +101,7 @@ fn the_xdpw_portals_sample_gives_wlr_the_screen_capture_and_gtk_the_inhibit() {
         ("org.freedesktop.impl.portal.ScreenCast", "wlr"),
         ("org.freedesktop.impl.portal.Screenshot", "wlr"),
         ("org.freedesktop.impl.portal.RemoteDesktop", "gnome"),
+        ("org.freedesktop.impl.portal.InputCapture", "gnome"),
         ("org.freedesktop.impl.portal.Clipboard", "gnome"),
         ("org.freedesktop.impl.portal.Inhibit", "gtk"),
     ]
