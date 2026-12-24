@@ -14,6 +14,7 @@ use reis::ei::keyboard::KeyState;
 use reis::event::{Connection, Device, DeviceCapability, EiEvent, EiEventConverter, Seat};
 use reis::handshake::EiHandshaker;
 use reis::{PendingRequestResult, enumflags2::BitFlags};
+use rustix::net::{Shutdown, shutdown};
 
 /// A client of one EI socket.
 pub struct EiClient {
@@ -22,6 +23,8 @@ pub struct EiClient {
     open: bool,
     events: Vec<EiEvent>,
     seat: Option<Seat>,
+    /// The same, to give it back.
+    raw_seat: Option<ei::Seat>,
     devices: Vec<Device>,
     sequence: u32,
 }
@@ -72,6 +75,7 @@ impl EiClient {
             open: true,
             events: Vec::new(),
             seat: None,
+            raw_seat: None,
             devices: Vec::new(),
             sequence: 0,
         }
@@ -96,7 +100,12 @@ impl EiClient {
                         self.phase = Phase::Up(Box::new(converter));
                     }
                 }
-                Phase::Up(converter) => converter.handle_event(event).expect("an EI event"),
+                Phase::Up(converter) => {
+                    if let ei::Event::Connection(_, ei::connection::Event::Seat { seat }) = &event {
+                        self.raw_seat = Some(seat.clone());
+                    }
+                    converter.handle_event(event).expect("an EI event");
+                }
             }
         }
         while let Phase::Up(converter) = &mut self.phase
@@ -192,6 +201,21 @@ impl EiClient {
         for _ in 0..n {
             self.connection().connection().sync(1);
         }
+        self.flush();
+    }
+
+    /// Binds these capabilities, and no others.
+    pub fn bind(&self, capabilities: BitFlags<DeviceCapability>) {
+        self.seat
+            .as_ref()
+            .expect("the seat")
+            .bind_capabilities(capabilities);
+        self.flush();
+    }
+
+    /// Gives the seat back.
+    pub fn release_seat(&self) {
+        self.raw_seat.as_ref().expect("the seat").release();
         self.flush();
     }
 
@@ -294,5 +318,13 @@ impl EiClient {
 
     fn flush(&self) {
         self.context.flush().expect("the server reads");
+    }
+}
+
+impl Drop for EiClient {
+    /// The server sees the end at once: a process that another test starts may have a copy of
+    /// the socket for a moment.
+    fn drop(&mut self) {
+        let _ = shutdown(&self.context, Shutdown::Both);
     }
 }
