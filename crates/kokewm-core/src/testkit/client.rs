@@ -61,6 +61,8 @@ mod content_type;
 mod cursor;
 mod data_control;
 mod decoration;
+#[cfg(test)]
+mod drm_lease;
 mod foreign;
 mod gestures;
 mod idle;
@@ -109,6 +111,8 @@ pub use content_type::ContentKind;
 pub use cursor::CursorShape;
 pub use data_control::ControlledSelection;
 pub use decoration::{DecorationMode, KdeDecorationMode};
+#[cfg(test)]
+pub(crate) use drm_lease::{ClientLease, ClientLeaseConnector, LeaseAnswer, LeaseTold};
 pub use foreign::{ClientExport, ClientImport, ForeignVersion};
 pub use gestures::ReceivedGesture;
 pub use idle::{ClientIdleInhibitor, ClientIdleNotification, IdleEvent};
@@ -471,6 +475,9 @@ struct Events {
     idle: idle::IdleObjects,
     /// The output power manager and controls (wlr-output-power-management).
     output_powers: output_power::OutputPowers,
+    /// The lease devices, their connectors and the leases (drm-lease-v1).
+    #[cfg(test)]
+    leases: drm_lease::LeaseObjects,
     /// The xdg_output manager and the xdg_outputs.
     xdg_outputs: xdg_output::XdgOutputs,
     /// The presentation feedback, fifo barriers and commit timers.
@@ -2317,6 +2324,8 @@ impl Dispatch<WlRegistry, ()> for Events {
             "zwlr_output_power_manager_v1" => {
                 events.output_powers.manager = Some(registry.bind(name, 1, qh, ()));
             }
+            #[cfg(test)]
+            "wp_drm_lease_device_v1" => events.leases.bind(registry, name, qh),
             "wp_presentation" => {
                 events.timing.presentation = Some(registry.bind(name, 1, qh, ()));
                 events.timing.presentation_global = Some((registry.clone(), name, version));
