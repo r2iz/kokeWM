@@ -3,9 +3,11 @@
 //! binds everything it is offered, keeps the devices it has and the events it was sent, and
 //! never waits ([`EiClient::pump`] takes in what is there).
 
+use std::cell::Cell;
 use std::io;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::rc::Rc;
 
 use reis::ei;
 use reis::ei::button::ButtonState;
@@ -27,6 +29,10 @@ pub struct EiClient {
     raw_seat: Option<ei::Seat>,
     devices: Vec<Device>,
     sequence: u32,
+    /// How many of the client's syncs were answered.
+    answered: Rc<Cell<usize>>,
+    /// How many of `events` there were at each of the last answers.
+    answers: Vec<usize>,
 }
 
 enum Phase {
@@ -78,6 +84,8 @@ impl EiClient {
             raw_seat: None,
             devices: Vec::new(),
             sequence: 0,
+            answered: Rc::default(),
+            answers: Vec::new(),
         }
     }
 
@@ -107,12 +115,15 @@ impl EiClient {
                     converter.handle_event(event).expect("an EI event");
                 }
             }
-        }
-        while let Phase::Up(converter) = &mut self.phase
-            && let Some(event) = converter.next_event()
-        {
-            self.follow(&event);
-            self.events.push(event);
+            while let Phase::Up(converter) = &mut self.phase
+                && let Some(event) = converter.next_event()
+            {
+                self.follow(&event);
+                self.events.push(event);
+            }
+            if self.answered.take() > 0 {
+                self.answers.push(self.events.len());
+            }
         }
         let _ = self.context.flush();
         self.open
@@ -130,8 +141,9 @@ impl EiClient {
         }
     }
 
-    /// The events so far; they are taken.
+    /// The events so far; they are taken, and the answers' places among them.
     pub fn take_events(&mut self) -> Vec<EiEvent> {
+        self.answers.clear();
         std::mem::take(&mut self.events)
     }
 
@@ -196,6 +208,21 @@ impl EiClient {
         self.flush();
     }
 
+    /// Asks the server for an answer to all that was sent so far ([`EiClient::answers`]).
+    pub fn sync(&mut self) {
+        let callback = self.connection().connection().sync(1);
+        let answered = self.answered.clone();
+        if let Phase::Up(converter) = &mut self.phase {
+            converter.add_callback_handler(callback, move |_| answered.set(answered.get() + 1));
+        }
+        self.flush();
+    }
+
+    /// The answers since the events were taken: how many events came before each.
+    pub fn answers(&self) -> &[usize] {
+        &self.answers
+    }
+
     /// Asks the server `n` times for an answer, reading none.
     pub fn ask_again(&self, n: usize) {
         for _ in 0..n {
@@ -210,6 +237,13 @@ impl EiClient {
             .as_ref()
             .expect("the seat")
             .bind_capabilities(capabilities);
+        self.flush();
+    }
+
+    /// Asks for a device with these capabilities.
+    pub fn request_device(&self, capabilities: BitFlags<DeviceCapability>) {
+        let seat = self.raw_seat.as_ref().expect("the seat");
+        seat.request_device(capabilities.bits());
         self.flush();
     }
 

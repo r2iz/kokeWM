@@ -19,7 +19,7 @@ use reis::eis::keyboard::KeyState;
 use reis::enumflags2::BitFlags;
 use reis::request::{Connection, Device, DeviceCapability, EisRequest, Seat};
 
-use super::link::{Link, Step, interface};
+use super::link::{Link, Step, Synced, interface};
 use super::{Desk, EiGone, EiKeymap, Kinds, Region, SEAT, Scroll};
 
 /// The last evdev code there is (Linux's `KEY_MAX`).
@@ -96,6 +96,8 @@ pub(crate) struct EiSender {
     seat: Option<Seat>,
     bound: BitFlags<DeviceCapability>,
     devices: Vec<Offered>,
+    /// The syncs to answer once what the client did is done.
+    synced: Vec<Synced>,
 }
 
 impl EiSender {
@@ -112,11 +114,13 @@ impl EiSender {
             seat: None,
             bound: BitFlags::empty(),
             devices: Vec::new(),
+            synced: Vec::new(),
         };
         Ok((sender, client))
     }
 
-    /// Takes in what the client sent: what it did is added to `did`, in order.
+    /// Takes in what the client sent: what it did is added to `did`, in order. A client that
+    /// waits until it is done hears so at the next [`Self::follow`], after what came of it.
     ///
     /// # Errors
     /// The connection is over; `did` has what came before.
@@ -127,6 +131,7 @@ impl EiSender {
             match step {
                 Step::Up(connection) => self.seat = Some(self.offer_seat(&connection)),
                 Step::Request(request) => self.request(request, did)?,
+                Step::Sync(synced) => self.synced.push(synced),
             }
         }
         read?;
@@ -139,12 +144,16 @@ impl EiSender {
     /// # Errors
     /// The connection is over.
     pub(crate) fn follow(&mut self, desk: Desk, did: &mut Vec<EiInput>) -> Result<(), EiGone> {
-        if self.desk == desk {
-            return match self.link.is_behind() {
-                true => self.link.flush().map(drop),
-                false => Ok(()),
-            };
+        if self.desk != desk {
+            self.change_desk(desk, did);
+        } else if self.synced.is_empty() && !self.link.is_behind() {
+            return Ok(());
         }
+        self.synced.drain(..).for_each(Synced::answer);
+        self.link.flush().map(drop)
+    }
+
+    fn change_desk(&mut self, desk: Desk, did: &mut Vec<EiInput>) {
         let moved = self.desk.regions != desk.regions;
         let rekeyed = self.desk.keymap != desk.keymap;
         let modified = self.desk.modifiers != desk.modifiers;
@@ -158,7 +167,6 @@ impl EiSender {
             self.tell_modifiers();
         }
         self.offer_devices();
-        self.link.flush().map(drop)
     }
 
     fn offer_seat(&self, connection: &Connection) -> Seat {
@@ -182,29 +190,12 @@ impl EiSender {
 
     fn request(&mut self, request: EisRequest, did: &mut Vec<EiInput>) -> Result<(), EiGone> {
         match request {
-            EisRequest::Bind(bind) => {
-                self.bound = bind.capabilities;
-                // One that has other capabilities now is another device.
-                for role in Role::ALL {
-                    let wanted = self.capabilities(role);
-                    if self
-                        .devices
-                        .iter()
-                        .any(|o| o.role == role && o.capabilities != wanted)
-                    {
-                        self.withdraw(role, did);
-                    }
-                }
-                self.offer_devices();
-                // The devices of the next one would have a keymap's descriptor each.
-                if !self.link.flush()? {
-                    return Err(EiGone::Flood);
-                }
-            }
+            EisRequest::Bind(bind) => self.bind(bind.capabilities, did)?,
+            EisRequest::RequestDevice(more) => self.bind(self.bound | more.capabilities, did)?,
             EisRequest::DeviceClosed(closed) => {
                 if let Some(role) = self.offered(&closed.device).map(|offered| offered.role) {
                     self.withdraw(role, did);
-                    // It comes back when the client binds again.
+                    // It comes back when the client binds again, or asks for it.
                     self.bound.remove(role.capabilities()[0]);
                 }
             }
@@ -222,6 +213,26 @@ impl EiSender {
             other => self.input(&other, did),
         }
         Ok(())
+    }
+
+    /// The client wants devices for `capabilities`, and for no others.
+    fn bind(
+        &mut self,
+        capabilities: BitFlags<DeviceCapability>,
+        did: &mut Vec<EiInput>,
+    ) -> Result<(), EiGone> {
+        self.bound = capabilities;
+        // One that has other capabilities now is another device.
+        for role in Role::ALL {
+            let wanted = self.capabilities(role);
+            let mut devices = self.devices.iter();
+            if devices.any(|o| o.role == role && o.capabilities != wanted) {
+                self.withdraw(role, did);
+            }
+        }
+        self.offer_devices();
+        // The devices of the next one would have a keymap's descriptor each.
+        self.link.flush_all()
     }
 
     fn input(&mut self, request: &EisRequest, did: &mut Vec<EiInput>) {
@@ -256,21 +267,28 @@ impl EiSender {
         };
         for role in Role::ALL {
             let there = self.devices.iter().any(|offered| offered.role == role);
-            let possible = match role {
-                Role::Pointer => true,
-                Role::Absolute => !self.desk.regions.is_empty(),
-                Role::Keyboard => self.desk.keymap.as_ref().is_some_and(EiKeymap::can_be_sent),
-            };
             let capabilities = self.capabilities(role);
-            if there || !possible || !self.allows(role) || capabilities.is_empty() {
+            if there || !self.allows(role) || capabilities.is_empty() {
                 continue;
             }
-            let device = seat.add_device(
-                Some(role.name()),
-                DeviceType::Virtual,
-                capabilities,
-                |device| self.describe(role, device),
-            );
+            let (name, kind) = (Some(role.name()), DeviceType::Virtual);
+            let device = match role {
+                Role::Pointer => seat.add_device(name, kind, capabilities, |_| {}),
+                Role::Absolute if self.desk.regions.is_empty() => continue,
+                Role::Absolute => {
+                    seat.add_device(name, kind, capabilities, |device| self.tell_regions(device))
+                }
+                Role::Keyboard => {
+                    let keymap = self.desk.keymap.as_ref();
+                    let Some(keymap) = keymap.and_then(EiKeymap::for_a_client) else {
+                        continue;
+                    };
+                    let keyboard =
+                        seat.add_device(name, kind, capabilities, |device| keymap.tell(device));
+                    self.link.keymap_told(&keyboard);
+                    keyboard
+                }
+            };
             device.resumed();
             self.devices.push(Offered {
                 role,
@@ -286,35 +304,25 @@ impl EiSender {
         }
     }
 
-    /// Says what a new device is, before it is done.
-    fn describe(&self, role: Role, device: &Device) {
-        match role {
-            Role::Pointer => {}
-            Role::Absolute => {
-                let (left, top) = origin(&self.desk.regions);
-                let version = self
-                    .link
-                    .connection()
-                    .and_then(|c| c.interface_version("ei_device"));
-                for region in &self.desk.regions {
-                    if version >= Some(MAPPING_ID_SINCE) {
-                        device.device().region_mapping_id(&region.mapping_id);
-                    }
-                    let area = region.area;
-                    device.device().region(
-                        (area.left() - left).unsigned_abs(),
-                        (area.top() - top).unsigned_abs(),
-                        area.width().unsigned_abs(),
-                        area.height().unsigned_abs(),
-                        region.scale as f32,
-                    );
-                }
+    /// Says where the new absolute pointer `device` may be, before it is done.
+    fn tell_regions(&self, device: &Device) {
+        let (left, top) = origin(&self.desk.regions);
+        let version = self
+            .link
+            .connection()
+            .and_then(|c| c.interface_version("ei_device"));
+        for region in &self.desk.regions {
+            if version >= Some(MAPPING_ID_SINCE) {
+                device.device().region_mapping_id(&region.mapping_id);
             }
-            Role::Keyboard => {
-                if let Some(keymap) = &self.desk.keymap {
-                    keymap.describe(device);
-                }
-            }
+            let area = region.area;
+            device.device().region(
+                (area.left() - left).unsigned_abs(),
+                (area.top() - top).unsigned_abs(),
+                area.width().unsigned_abs(),
+                area.height().unsigned_abs(),
+                region.scale as f32,
+            );
         }
     }
 

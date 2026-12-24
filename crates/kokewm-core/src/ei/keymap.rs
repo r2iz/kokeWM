@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The seat's keymap as EI hands it to a client: a read-only file of xkb's text.
 
+use std::fs::File;
 use std::io::{self, Write as _};
-use std::os::fd::AsFd as _;
+use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
 use std::sync::Arc;
 
 use reis::eis;
@@ -17,7 +18,7 @@ pub(crate) struct EiKeymap(Arc<Inner>);
 #[derive(Debug)]
 struct Inner {
     text: String,
-    file: std::fs::File,
+    file: File,
     len: u32,
 }
 
@@ -33,7 +34,7 @@ impl EiKeymap {
             "kokewm-ei-keymap",
             MemfdFlags::CLOEXEC | MemfdFlags::ALLOW_SEALING,
         )?;
-        let mut file = std::fs::File::from(fd);
+        let mut file = File::from(fd);
         file.write_all(text.as_bytes())?;
         file.write_all(&[0])?;
         let seals = SealFlags::SHRINK | SealFlags::GROW | SealFlags::WRITE | SealFlags::SEAL;
@@ -50,16 +51,39 @@ impl EiKeymap {
         self.0.text == text
     }
 
-    /// Whether there is a descriptor for the copy `reis` makes of the file's to send it,
-    /// without which it panics.
-    pub(super) fn can_be_sent(&self) -> bool {
-        self.0.file.try_clone().is_ok()
+    /// The keymap for one client, unless kokeWM is out of descriptors.
+    pub(super) fn for_a_client(&self) -> Option<SentKeymap> {
+        let opened = || {
+            let path = format!("/proc/self/fd/{}", self.0.file.as_raw_fd());
+            let file = File::open(path)?;
+            let spare = file.as_fd().try_clone_to_owned()?;
+            io::Result::Ok(SentKeymap {
+                file,
+                len: self.0.len,
+                spare,
+            })
+        };
+        opened()
+            .inspect_err(|e| tracing::warn!(%e, "no keymap for an EI keyboard"))
+            .ok()
     }
+}
 
+/// A keymap on its way to one client, opened for it alone: it may read the file from where
+/// the descriptor stands, which clients of the same one would move for each other.
+pub(super) struct SentKeymap {
+    file: File,
+    len: u32,
+    /// Kept for the copy `reis` makes of the descriptor: without one left it panics.
+    spare: OwnedFd,
+}
+
+impl SentKeymap {
     /// Says that it is the keymap of the new keyboard `device`, before that is done.
-    pub(super) fn describe(&self, device: &Device) {
+    pub(super) fn tell(self, device: &Device) {
         if let Some(keyboard) = device.interface::<eis::Keyboard>() {
-            keyboard.keymap(KeymapType::Xkb, self.0.len, self.0.file.as_fd());
+            drop(self.spare);
+            keyboard.keymap(KeymapType::Xkb, self.len, self.file.as_fd());
         }
     }
 }

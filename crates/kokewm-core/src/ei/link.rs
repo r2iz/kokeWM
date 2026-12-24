@@ -4,12 +4,12 @@
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
-use reis::PendingRequestResult;
 use reis::eis;
 use reis::eis::connection::DisconnectReason;
 use reis::eis::handshake::ContextType;
 use reis::handshake::{EisHandshakeResp, EisHandshaker};
-use reis::request::{Connection, DeviceCapability, EisRequest, EisRequestConverter};
+use reis::request::{Connection, Device, DeviceCapability, EisRequest, EisRequestConverter};
+use reis::{Interface as _, PendingRequestResult};
 use rustix::io::Errno;
 
 use super::relay::Relay;
@@ -39,11 +39,35 @@ pub(crate) enum EiGone {
     Stalled,
 }
 
-/// What a read of the socket brought.
+impl EiGone {
+    /// Why, as the client is told.
+    fn reason(&self) -> DisconnectReason {
+        match self {
+            Self::Left => DisconnectReason::Disconnected,
+            Self::Io(_) => DisconnectReason::Transport,
+            Self::Protocol(_) => DisconnectReason::Protocol,
+            Self::Direction => DisconnectReason::Mode,
+            Self::Flood | Self::Stalled => DisconnectReason::Error,
+        }
+    }
+}
+
+/// What a read of the socket brought, in order.
 pub(super) enum Step {
     /// The handshake is done.
     Up(Connection),
     Request(EisRequest),
+    /// The client waits for the answer to all it sent before: [`Synced::answer`].
+    Sync(Synced),
+}
+
+/// A client's wish to know when what it sent so far was done.
+pub(super) struct Synced(eis::Callback);
+
+impl Synced {
+    pub(super) fn answer(self) {
+        self.0.done(0);
+    }
 }
 
 enum Phase {
@@ -62,6 +86,8 @@ pub(super) struct Link {
     unframed: usize,
     /// The requests and flushes since the client was last sent all there was.
     unsent: usize,
+    /// Why it is over, if it is.
+    over: Option<(DisconnectReason, String)>,
 }
 
 impl Link {
@@ -77,6 +103,7 @@ impl Link {
             direction,
             unframed: 0,
             unsent: 0,
+            over: None,
         };
         // The server's version is out already: a client may wait for it before it says more.
         link.flush().map_err(io::Error::other)?;
@@ -94,6 +121,11 @@ impl Link {
     /// Takes a piece of what the client sent into `steps`, without waiting for more. What
     /// came before the end of the connection is there with the error.
     pub(super) fn read(&mut self, steps: &mut Vec<Step>) -> Result<(), EiGone> {
+        let read = self.take_in(steps);
+        self.ends_with(read)
+    }
+
+    fn take_in(&mut self, steps: &mut Vec<Step>) -> Result<(), EiGone> {
         if !self.relay.take_in()? {
             return Err(EiGone::Left);
         }
@@ -118,6 +150,18 @@ impl Link {
     }
 
     fn take(&mut self, request: eis::Request, steps: &mut Vec<Step>) -> Result<(), EiGone> {
+        // `reis` would answer before what came with it was done.
+        if let (
+            Phase::Up(_),
+            eis::Request::Connection(_, eis::connection::Request::Sync { callback }),
+        ) = (&self.phase, &request)
+        {
+            if callback.version() != 1 {
+                return Err(EiGone::Protocol("no such version of ei_callback".into()));
+            }
+            steps.push(Step::Sync(Synced(callback.clone())));
+            return Ok(());
+        }
         // The seat is the only one: without it the client has nothing left, and `reis` tells
         // of its release no more than the client.
         if matches!(request, eis::Request::Seat(_, eis::seat::Request::Release)) {
@@ -175,6 +219,21 @@ impl Link {
     /// Sends the client what it was told; false while its socket is full (the rest is kept
     /// for the next call).
     pub(super) fn flush(&mut self) -> Result<bool, EiGone> {
+        let sent = self.send_out();
+        self.ends_with(sent)
+    }
+
+    /// Sends the client all it was told. One that does not take it is over: this is for what
+    /// is not kept for it.
+    pub(super) fn flush_all(&mut self) -> Result<(), EiGone> {
+        let sent = self.send_out().and_then(|all| match all {
+            true => Ok(()),
+            false => Err(EiGone::Flood),
+        });
+        self.ends_with(sent)
+    }
+
+    fn send_out(&mut self) -> Result<bool, EiGone> {
         let failed = |e: Errno| EiGone::Io(e.into());
         loop {
             let handed_on = match self.context.flush() {
@@ -195,6 +254,18 @@ impl Link {
                 return Ok(true);
             }
         }
+    }
+
+    /// The new `device`, if a keyboard, was told its keymap (`keymap::SentKeymap::tell`).
+    pub(super) fn keymap_told(&mut self, device: &Device) {
+        if let Some(keyboard) = device.interface::<eis::Keyboard>() {
+            self.relay.keymap_told(keyboard.as_object().id());
+        }
+    }
+
+    /// `done`; the client hears why with the end of the connection, if that is it.
+    fn ends_with<T>(&mut self, done: Result<T, EiGone>) -> Result<T, EiGone> {
+        done.inspect_err(|why| self.over = Some((why.reason(), why.to_string())))
     }
 
     /// Whether the client may not have been sent all it was told.
@@ -239,9 +310,11 @@ impl AsFd for Link {
 impl Drop for Link {
     fn drop(&mut self) {
         if let Phase::Up(converter) = &self.phase {
-            converter
-                .handle()
-                .disconnected(DisconnectReason::Disconnected, None);
+            let connection = converter.handle();
+            match &self.over {
+                Some((reason, why)) => connection.disconnected(*reason, Some(why)),
+                None => connection.disconnected(DisconnectReason::Disconnected, None),
+            }
             let _ = self.relay.send_out();
         }
     }
