@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! L0/L2 of a closing window's decorated ghost image (judgment-log 139): a ghost is dressed
 //! only in what its output's latest frame drew of a window whose surfaces need no adaptation,
-//! at the seed's scale, and only if that draws something in an image; the image is the
-//! snapshot in front of the pieces, moved into it by whole px as the bent layer moves them
+//! at the seed's scale, and only if that draws something in an image or blurs for the window's
+//! client (ADR-040); the image is the snapshot in front of the pieces, moved into it by whole px as the bent layer moves them
 //! (the glass left out, its tint kept, the shadow inside it); its area is the window's frame
 //! grown by its decoration's reach. The image carries the decoration's glasses, moved into it,
 //! to be blurred under it; one that fell back to its surfaces carries none. The image holds
@@ -179,8 +179,8 @@ fn surfaces() -> Rectangle<i32, Physical> {
 /// Judgment-log 139 (D4): a ghost is dressed in what its output's latest frame drew of its
 /// window (the image's box: the surfaces and the pieces' box; the pieces moved by minus the
 /// box's corner and the tree's origin on the output), only if there is such a frame, at the
-/// seed's scale, the surfaces need no adaptation, and the pieces draw something in an image;
-/// else it keeps its surfaces alone, and says why.
+/// seed's scale, the surfaces need no adaptation, and the pieces draw something in an image (or
+/// blur for the client: the next test); else it keeps its surfaces alone, and says why.
 #[test]
 fn a_ghost_is_decorated_only_from_its_outputs_latest_pieces_of_a_plain_window_at_its_scale() {
     let latest = latest(true);
@@ -274,18 +274,22 @@ fn a_ghost_is_decorated_only_from_its_outputs_latest_pieces_of_a_plain_window_at
 }
 
 /// ADR-040: the blur a client asked for goes with its closing window though the decoration draws
-/// nothing: the ghost is dressed in it alone.
+/// nothing: the ghost is dressed in it alone, and its image is the snapshot as it is, shown
+/// through the client's corners, with no other composed of it.
 #[test]
 fn a_ghost_is_dressed_in_its_clients_blur_alone() {
+    use crate::elements::layer::ClientClip;
+
+    let radii = Radii([8.0; 4]);
+    let rect = Rectangle::new((43, 40).into(), SIZE.into());
     let client = GlassLie::of_client(ClientGlass {
         surface: 7,
         window: Some(window()),
         shape: RoundedArea {
             rect: Rect::from_edges(43.0, 40.0, 107.0, 88.0).expect("a rect"),
-            radii: Radii::SQUARE,
+            radii,
         },
-        region: GlassRegion::new(vec![Rectangle::new((43, 40).into(), SIZE.into())])
-            .expect("a region"),
+        region: GlassRegion::new(vec![rect]).expect("a region"),
         radius: 12.0,
         saturation: 1.5,
         alpha: 1.0,
@@ -296,11 +300,12 @@ fn a_ghost_is_dressed_in_its_clients_blur_alone() {
         .expect("a glass");
     let latest = LatestPieces::<RecordingTexture>::new(
         Rc::new(vec![UiPiece::Glass(Box::new(glass))]),
-        (43, 40).into(),
+        rect.loc,
         Scale120::ONE,
         the_covers(),
         geometry(),
-    );
+    )
+    .with_client_clip(Some(ClientClip { rect, radii }));
     let dressed = GhostDecoration::of::<RecordingRenderer>(
         window(),
         Some(&latest),
@@ -310,7 +315,16 @@ fn a_ghost_is_dressed_in_its_clients_blur_alone() {
         geometry(),
     )
     .expect("dressed");
-    assert_eq!(dressed.glasses.len(), 1, "blurred under the ghost");
+    let compose = |_: &&str| -> Result<&str, String> { panic!("nothing to compose") };
+    let (image, glasses, clip) = dressed_image("the snapshot", compose, &dressed);
+    assert_eq!(image, "the snapshot");
+    assert_eq!(glasses.len(), 1, "blurred under the ghost");
+    let clip = clip.expect("its corners");
+    let client = Rectangle::new(
+        rect.loc + smithay::utils::Point::from(dressed.by),
+        rect.size,
+    );
+    assert_eq!((clip.rect, clip.radii), (client, radii));
 }
 
 /// Judgment-log 141 (T-W2), 145: a ghost is dressed only if the window's geometry is still the
@@ -606,7 +620,7 @@ fn the_decorated_image_draws_the_pieces_behind_the_snapshot_moved_by_whole_px() 
 fn a_rounded_windows_ghost_image_draws_its_client_through_its_corners() {
     use crate::elements::layer::ClientClip;
     use crate::testkit::recording::{RecordedOp, RecordingFramebuffer};
-    use koke_geom::{OutputPhysical, Rect};
+    use koke_geom::OutputPhysical;
     use smithay::backend::renderer::damage::OutputDamageTracker;
 
     let (l, t) = (INSETS.left as i32, INSETS.top as i32);
@@ -1263,9 +1277,6 @@ fn a_masked_old_image_is_sampled_over_its_client_box() {
 /// refusal carries (a refusal and a success look alike on the GPU).
 #[test]
 fn a_refused_ghost_seed_alone_draws_a_clipped_plane() {
-    use koke_geom::Rect;
-    use smithay::backend::renderer::element::Id;
-
     use crate::elements::color::SceneColor;
     use crate::elements::effect::SnapshotKey;
     use crate::elements::layer::ClientClip;

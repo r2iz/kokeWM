@@ -8,7 +8,7 @@
 //! | Step | When | What |
 //! |---|---|---|
 //! | dress ([`dress`], [`dressed_area`]) | the closing commit, as the ghost starts ([`GhostDecoration::of`]) | the output's latest pieces of the window ([`LatestPieces`]); the seed grown to their box (what they draw, as the bent layer sizes its image, and at least the decorated box grown by the decoration's reach); its area on the output's pixel grid where the window's frame lay |
-//! | compose ([`draw`], [`dressed_image`]) | after the loop's copies are queued ([`seeds_imaged`]), before any submission | a layer of the snapshot's size: the snapshot whole, the pieces behind it moved by whole px into the image ([`bent_elements`]: a glass left out, its tint drawn); the image carries the glasses the frame admitted, where they lay, moved into it ([`GhostGlass`]) |
+//! | compose ([`draw`], [`dressed_image`]) | after the loop's copies are queued ([`seeds_imaged`]), before any submission | a layer of the snapshot's size: the snapshot whole, the pieces behind it moved by whole px into the image ([`bent_elements`]: a glass left out, its tint drawn); the image carries the glasses the frame admitted, where they lay, moved into it ([`GhostGlass`]); none is composed for a client's blur alone (ADR-040), which the grown snapshot carries |
 //! | blur | each output's frame while the ghost is drawn | the glasses made under the ghost's map at its alpha, behind it (`elements::scene::SceneGhostGlass`, `app::ui::paint::frames`; judgment-log 139's 139.3) |
 //! | fall back | either step | not dressed: the ghost as before (surfaces alone; one DEBUG line for a window decorated now); not composed: the grown snapshot (surfaces alone, the same area, no glass; one DEBUG line) |
 //!
@@ -123,6 +123,14 @@ impl std::fmt::Display for Undressed {
 /// decoration draws.
 fn dresses_a_ghost<T>(piece: &UiPiece<T>) -> bool {
     piece.draws_in_an_image() || matches!(piece, UiPiece::Glass(glass) if glass.is_clients())
+}
+
+impl<T> GhostDecoration<T> {
+    /// Whether it draws anything beside the snapshot in the ghost's image: a client's blur alone
+    /// does not, and the snapshot is that image then.
+    fn draws_in_the_image(&self) -> bool {
+        self.pieces.iter().any(UiPiece::draws_in_an_image)
+    }
 }
 
 impl<T: Clone> GhostDecoration<T> {
@@ -345,7 +353,8 @@ pub(crate) fn seeds_imaged<V, W, I, T, E: std::fmt::Display>(
 
 /// What a ghost dressed in `decoration` is given, its grown `snapshot`'s copy queued: the
 /// image `compose` draws of it with the decoration, and the decoration's glasses (blurred under
-/// the image where it is drawn); if that cannot be drawn, `snapshot` itself (the surfaces
+/// the image where it is drawn); if it draws nothing but its client's blur, `snapshot` itself
+/// with that and the client box as below; if the image cannot be drawn, `snapshot` (the surfaces
 /// alone, the same area: judgment-log 139's D5), no glass, and the client box the frame
 /// clipped through its rounded corners (UB4-7's rest), with one DEBUG line.
 pub(crate) fn dressed_image<I, T, E: std::fmt::Display>(
@@ -353,6 +362,9 @@ pub(crate) fn dressed_image<I, T, E: std::fmt::Display>(
     compose: impl FnOnce(&I) -> Result<I, E>,
     decoration: &GhostDecoration<T>,
 ) -> (I, Rc<[GhostGlass]>, Option<ClientClip>) {
+    if !decoration.draws_in_the_image() {
+        return (snapshot, decoration.glasses.clone(), decoration.client);
+    }
     match compose(&snapshot) {
         Ok(image) => (image, decoration.glasses.clone(), None),
         Err(e) => {

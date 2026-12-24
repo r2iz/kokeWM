@@ -5,7 +5,8 @@
 //!
 //! - a region of rectangles under a transparent client blurs the edge behind the window where
 //!   the region says and nowhere else, as the CPU reference does, and to the pixel at a scale
-//!   of 1.5,
+//!   of 1.5 (where the region's edges lie on whole px: how others are rounded is the CPU's
+//!   tests'),
 //! - the color of a decorated window's frame lies evenly over its client's blur and is not in it,
 //! - while a zoom opens a decorated window, its client's blur goes with it, at its alpha, and
 //!   under its ghost while it closes.
