@@ -77,7 +77,7 @@ EI の `stop_emulating` では離さない。押したままデバイスを切�
 
 ### 8. クリップボードは要求されたときだけつなぐ
 
-`org.gnome.Mutter.Clipboard` を、RemoteDesktop と InputCapture の両方のセッションのオブジェクトに置く。InputCapture でもポータルのダイアログがクリップボードの許可を尋ねるため。[`app::session_clipboard`](../../crates/kokewm-core/src/app/session_clipboard.rs) が両方をまとめて扱う。`Enable` を呼んだセッションだけが、`Disable` かセッションの終わりまで、クリップボードの変化を知り、読み書きできる。InputCapture のセッションでは、持ち出し中かどうかを kokeWM は見ない。いつ使えるかはポータルが判断する。`RemoteDesktop.Session` にある古い名前のメソッドも同じ処理につなぐ。
+`org.gnome.Mutter.Clipboard` を、RemoteDesktop と InputCapture の両方のセッションのオブジェクトに置く。InputCapture でもポータルのダイアログがクリップボードの許可を尋ねるため。[`app::session_clipboard`](../../crates/kokewm-core/src/app/session_clipboard.rs) が両方をまとめて扱う。`Enable` を呼んだセッションだけが、`Disable` かセッションの終わりまで、クリップボードの変化を知り、読み書きできる。InputCapture のセッションでは、持ち出し中かどうかを kokeWM は見ない。いつ使えるかはポータルが判断する。xdg-desktop-portal 1.22.2 は、読み書きを持ち出している間だけに限る。`RemoteDesktop.Session` にある古い名前のメソッドも同じ処理につなぐ。
 
 データは kokeWM が中継せず、パイプを渡す。アプリが貼り付けたときは、セッションに `SelectionTransfer` で知らせ、書き込み用の fd を `SelectionWrite` で渡す。10 秒以内に取りに来なければ、貼り付けたアプリのパイプを閉じる。fd を渡した後は kokeWM から閉じられないので、書き込まないセッションが相手だと、貼り付けたアプリは待ち続けることがある。1 つのセッションが待たせられる貼り付けは 16 件まで、MIME タイプは 64 種類まで。
 
@@ -143,7 +143,7 @@ InputCapture は、画面の端からポインターが出たら、以後の入�
 
 `Ctrl+Alt+F1`〜`F12` は、持ち出しを終えてから VT を切り替える。ほかの緊急の組は相手に送る。相手のマシンでも同じ組を使いたい場合があり、手元に戻す方法は `Mod+Shift+F12` で足りるため。
 
-相手のソケットがいっぱいになっても kokeWM は待たない。送れなかった分を残して 20 ms 後に試し、2 秒続いたら接続を切り、セッションを終える。リモート操作の接続でも 20 ms ごとに試すが、時間では切らず、溜まった量で切る。
+相手のソケットがいっぱいになっても kokeWM は待たない。送れなかった分を残して 20 ms 後に試し、2 秒続いたら接続を切り、セッションを終える。リモート操作の接続でも 20 ms ごとに試し、続けて送れなかった回数が 32768 回を超えたら切る。相手がまったく読まず、ほかに何も起きなければ、切れるまで約 11 分かかる。
 
 ### 14. 持ち出し中も橙色の印を出す
 
