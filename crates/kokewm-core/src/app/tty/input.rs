@@ -111,6 +111,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         for action in self.runtime.state_mut().take_actions() {
             actions::carry_out(action, self);
         }
+        self.arm_input_timer();
+    }
+
+    /// Sets the input timer for what the input next waits for.
+    pub(super) fn arm_input_timer(&mut self) {
         let deadline = self.runtime.state().input_deadline();
         self.arm(|app| &mut app.input.timer, deadline);
     }

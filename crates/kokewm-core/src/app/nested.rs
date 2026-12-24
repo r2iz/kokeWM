@@ -454,6 +454,11 @@ impl NestedApp {
     /// Carries out what the input asked of the backend, and arms the input timer.
     fn after_input(&mut self) {
         self.carry_out_actions();
+        self.arm_input_timer();
+    }
+
+    /// Sets the input timer for what the input next waits for.
+    fn arm_input_timer(&mut self) {
         let now = self.runtime.now();
         let deadline = self.runtime.state().input_deadline();
         if let Err(e) = self.input_timer.set(deadline, now) {
@@ -732,6 +737,9 @@ impl NestedApp {
         }
         // The IPC subscribers hear what the iteration changed (`app::ipc`).
         crate::app::ipc::publish_events(self);
+        // After the flush, which may find an input capture's client behind
+        // (`app::input_capture`): it is sent the rest then.
+        self.arm_input_timer();
         // After the flush, where the captures took their frames.
         let deadline = self.runtime.state().capture_deadline();
         if let Err(e) = self.capture_timer.set(deadline, self.runtime.now()) {

@@ -5,7 +5,9 @@ use std::io::Read as _;
 use std::os::fd::AsFd;
 
 use koke_geom::{Point, Rect};
-use reis::event::{DeviceCapability, EiEvent};
+use reis::ei::connection::DisconnectReason;
+use reis::enumflags2::BitFlags;
+use reis::event::{Device, DeviceCapability, EiEvent};
 
 use super::sender::{EiInput, EiSender};
 use super::{Desk, EiGone, EiKeymap, Kinds, Modifiers, Region, Scroll};
@@ -95,11 +97,28 @@ fn a_client_is_offered_a_pointer_an_absolute_one_and_a_keyboard() {
         .expect("a keyboard");
     let keymap = keyboard.keymap().expect("a keymap");
     assert_eq!(keymap.size as usize, KEYMAP.len());
+    assert_eq!(read_on(keyboard), KEYMAP);
+}
+
+/// The keymap `keyboard` came with, read from where its descriptor stands.
+fn read_on(keyboard: &Device) -> String {
+    let keymap = keyboard.keymap().expect("a keymap");
     let mut file = std::fs::File::from(keymap.fd.as_fd().try_clone_to_owned().unwrap());
     let mut text = String::new();
-    std::io::Seek::rewind(&mut file).unwrap();
     file.read_to_string(&mut text).unwrap();
-    assert_eq!(text.strip_suffix('\0'), Some(KEYMAP));
+    let text = text.strip_suffix('\0');
+    text.expect("a NUL after the text").to_owned()
+}
+
+/// Clients share kokeWM's keymap, not the place where they read it.
+#[test]
+fn each_client_reads_the_keymap_from_its_start() {
+    let desk = desk();
+    let ends = [(); 2].map(|()| connected(BOTH, desk.clone()));
+    for (_, client) in &ends {
+        let keyboard = client.device(DeviceCapability::Keyboard).unwrap();
+        assert_eq!(read_on(keyboard), KEYMAP);
+    }
 }
 
 #[test]
@@ -271,6 +290,58 @@ fn a_new_client_is_greeted_first() {
     assert!(socket.read(&mut [0; 64]).expect("a greeting") > 0);
 }
 
+/// A client that asks when what it sent was done hears so after what came of it: the devices
+/// it bound, and the modifiers its key made.
+#[test]
+fn a_sync_is_answered_after_what_came_before_it() {
+    const KEY_LEFTSHIFT: u32 = 42;
+    let mut desk = desk();
+    let (mut sender, mut client) = connected(BOTH, desk.clone());
+    client.bind(BitFlags::empty());
+    assert_eq!(did(&mut sender), []);
+    client.pump();
+    client.take_events();
+
+    client.bind(DeviceCapability::Keyboard.into());
+    client.sync();
+    client.bind(BitFlags::empty());
+    client.sync();
+    assert_eq!(did(&mut sender), []);
+    client.pump();
+    assert!(client.answers().is_empty());
+    follow(&mut sender, desk.clone());
+    client.pump();
+    let answers = client.answers().to_vec();
+    let added = |event: &EiEvent| match event {
+        EiEvent::DeviceAdded(_) => Some(true),
+        EiEvent::DeviceRemoved(_) => Some(false),
+        _ => None,
+    };
+    let events = client.take_events();
+    let devices: Vec<_> = events.iter().filter_map(added).collect();
+    assert_eq!(devices, [true, false], "{events:?}");
+    assert_eq!(answers, [events.len(); 2]);
+
+    client.bind(DeviceCapability::Keyboard.into());
+    did(&mut sender);
+    client.pump();
+    client.start(DeviceCapability::Keyboard);
+    client.key(KEY_LEFTSHIFT, true);
+    client.sync();
+    client.take_events();
+    let shift = EiInput::Key {
+        code: KEY_LEFTSHIFT,
+        pressed: true,
+    };
+    assert_eq!(did(&mut sender), [shift]);
+    desk.modifiers.depressed = 1;
+    follow(&mut sender, desk);
+    client.pump();
+    assert_eq!(client.answers(), [1]);
+    let events = client.take_events();
+    assert!(matches!(&events[..], [EiEvent::KeyboardModifiers(_)]));
+}
+
 #[test]
 fn a_client_that_asks_for_the_other_direction_is_refused() {
     let (mut sender, socket) = EiSender::open(BOTH, desk()).unwrap();
@@ -292,12 +363,31 @@ fn a_dropped_connection_ends_the_client_also_under_a_duplicate_descriptor() {
     drop(sender);
     client.pump();
     assert!(!client.pump());
-    let ended = client
-        .take_events()
-        .iter()
-        .any(|event| matches!(event, EiEvent::Disconnected(_)));
-    assert!(ended, "it is told");
+    assert_eq!(told_why(&mut client), DisconnectReason::Disconnected);
     drop(polled);
+}
+
+/// Why the client was told that its connection is over.
+fn told_why(client: &mut EiClient) -> DisconnectReason {
+    let ended = |event: EiEvent| match event {
+        EiEvent::Disconnected(why) => Some(why.reason),
+        _ => None,
+    };
+    let mut events = client.take_events().into_iter();
+    events.find_map(ended).expect("it is told")
+}
+
+/// A client whose connection kokeWM ends for what it did can find out what that was.
+#[test]
+fn a_client_is_told_why_it_is_over() {
+    let (mut sender, mut client) = connected(BOTH, desk());
+    // Its seat has no touch.
+    client.request_device(DeviceCapability::Touch.into());
+    let over = sender.read(&mut Vec::new());
+    assert!(matches!(over, Err(EiGone::Protocol(_))), "{over:?}");
+    drop(sender);
+    client.pump();
+    assert_eq!(told_why(&mut client), DisconnectReason::Protocol);
 }
 
 #[test]
@@ -306,9 +396,10 @@ fn a_client_that_leaves_or_floods_is_over() {
     drop(client);
     assert!(matches!(sender.read(&mut Vec::new()), Err(EiGone::Left)));
 
-    let (mut sender, mut client) = connected(BOTH, desk());
+    let desk = desk();
+    let (mut sender, mut client) = connected(BOTH, desk.clone());
     client.start(DeviceCapability::Pointer);
-    let over = until_over(&mut sender, || {
+    let over = until_over(&mut sender, &desk, || {
         client.unframed(DeviceCapability::Pointer, |device| {
             let pointer = device.interface::<reis::ei::Pointer>().unwrap();
             (0..100).for_each(|_| pointer.motion_relative(1.0, 0.0));
@@ -317,11 +408,14 @@ fn a_client_that_leaves_or_floods_is_over() {
     assert!(matches!(over, EiGone::Flood), "{over:?}");
 }
 
-/// The end of the connection while the client does `again` and again.
-fn until_over(sender: &mut EiSender, mut again: impl FnMut()) -> EiGone {
+/// The end of the connection while the client does `again` and again, on a desktop that stays
+/// as it is.
+fn until_over(sender: &mut EiSender, desk: &Desk, mut again: impl FnMut()) -> EiGone {
     for _ in 0..1000 {
         again();
-        if let Err(e) = sender.read(&mut Vec::new()) {
+        let mut did = Vec::new();
+        let read = sender.read(&mut did);
+        if let Err(e) = read.and_then(|()| sender.follow(desk.clone(), &mut did)) {
             return e;
         }
     }
@@ -332,12 +426,13 @@ fn until_over(sender: &mut EiSender, mut again: impl FnMut()) -> EiGone {
 /// answers to what it asks nor the devices of its binds.
 #[test]
 fn a_client_that_does_not_read_is_over() {
-    let (mut sender, client) = connected(BOTH, desk());
-    let over = until_over(&mut sender, || client.ask_again(400));
+    let desk = desk();
+    let (mut sender, client) = connected(BOTH, desk.clone());
+    let over = until_over(&mut sender, &desk, || client.ask_again(400));
     assert!(matches!(over, EiGone::Flood), "{over:?}");
 
-    let (mut sender, client) = connected(BOTH, desk());
-    let over = until_over(&mut sender, || client.bind_again(100));
+    let (mut sender, client) = connected(BOTH, desk.clone());
+    let over = until_over(&mut sender, &desk, || client.bind_again(100));
     assert!(matches!(over, EiGone::Flood), "{over:?}");
 }
 
@@ -425,6 +520,12 @@ fn a_closed_device_stays_closed_and_an_unknown_code_is_nothing() {
     );
     client.pump();
     assert!(client.device(DeviceCapability::Keyboard).is_none());
+    client.request_device(DeviceCapability::Keyboard.into());
+    assert_eq!(did(&mut sender), []);
+    client.pump();
+    assert!(client.device(DeviceCapability::Keyboard).is_some());
+    client.close(DeviceCapability::Keyboard);
+    assert_eq!(did(&mut sender), []);
     client.bind_again(1);
     assert_eq!(did(&mut sender), []);
     client.pump();

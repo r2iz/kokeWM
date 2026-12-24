@@ -646,7 +646,7 @@ fn a_window_the_drag_has_does_not_go_where_it_was() {
 fn a_window_attached_after_it_was_put_back_is_carried() {
     let mut tabs = Tabs::new();
     let session = (tabs.browser)
-        .get_session(SessionReason::Launch, None)
+        .get_session(SessionReason::SessionRestore, None)
         .expect("the global");
     tabs.both();
     let (before, was) = tabs.new_tab();

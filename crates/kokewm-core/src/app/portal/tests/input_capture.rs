@@ -174,3 +174,54 @@ fn a_capture_ends_with_the_vt_and_the_session_with_its_caller() {
     desk.fixture.key_combo(&[KEY_B]);
     assert_eq!(desk.keys(), [(KEY_B, true), (KEY_B, false)]);
 }
+
+/// The program going, whose socket is the only one it can have, closes the session.
+#[test]
+fn a_session_closes_with_its_program() {
+    let mut desk = Desk::new("icg");
+    let session = create(&desk.portal, 3).expect("a session");
+    let closed = desk.signals(&session, CAPTURE_SESSION, "Closed");
+    let (id, client) = desk.receive(&session);
+    drop(client);
+    assert!(!desk.fixture.state_mut().dispatch_ei(id));
+    desk.next(&closed);
+    assert_eq!(desk.fixture.census().count(INPUT_CAPTURES), 0);
+    let gone = desk.capture(&session, "Enable", &());
+    assert_eq!(error_name(gone), "org.freedesktop.DBus.Error.UnknownObject");
+}
+
+/// The clipboard of a capture session, as of a remote desktop session, whether it captures or
+/// not: xdg-desktop-portal lets its program have it.
+#[test]
+fn a_capture_sessions_clipboard_goes_both_ways_through_the_face() {
+    let mut desk = Desk::new("icb");
+    let session = create(&desk.portal, 3).expect("a session");
+    desk.clipboard_goes_both_ways(INPUT_CAPTURE, &session);
+}
+
+/// The session bus going ends the capture with its session, and the input is the desktop's
+/// again: nobody could end it any more.
+#[test]
+fn a_capture_ends_with_the_session_bus() {
+    let mut desk = Desk::new("icd");
+    let session = create(&desk.portal, 3).expect("a session");
+    let zones = desk.capture(&session, "GetZones", &()).expect("the zones");
+    let (serial, zones): (u32, Vec<Zone>) = zones.body().deserialize().unwrap();
+    let left = zones.iter().min_by_key(|z| z.2).unwrap();
+    let (x, y) = (left.2, left.3);
+    desk.capture(&session, "AddBarrier", &(serial, (x, y, x, y + 99)))
+        .expect("a barrier");
+    let (id, mut client) = desk.receive(&session);
+    desk.capture(&session, "Enable", &()).expect("enabled");
+    desk.fixture
+        .pointer_at(f64::from(x) + 5.0, f64::from(y) + 50.0);
+    desk.fixture.pointer_by(-8.0, 0.0);
+    assert!(desk.fixture.state().captures_input());
+
+    desk.kill_bus();
+    desk.until(|f| f.census().count(INPUT_CAPTURES) == 0);
+    assert!(!desk.fixture.state().captures_input());
+    assert!(!desk.pump(id, &mut client), "the socket is closed");
+    desk.fixture.key_combo(&[KEY_B]);
+    assert_eq!(desk.keys(), [(KEY_B, true), (KEY_B, false)]);
+}

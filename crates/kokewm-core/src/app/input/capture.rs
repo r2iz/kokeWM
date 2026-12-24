@@ -195,10 +195,12 @@ fn scroll(frame: &AxisFrame) -> Scroll {
 
 impl State {
     /// The pointer goes to `at`, or the nearest point an output shows: the program that had
-    /// the input says where the user comes back.
+    /// the input says where the user comes back. The user's own hand did not put it there: it
+    /// confirms nothing to an agent until it moves again.
     pub(in crate::app) fn warp_after_capture(&mut self, at: Point<f64, GlobalLogical>) {
         if let Some(motion) = self.motion_to(at) {
             super::handle_from(self, motion, Origin::Backend);
+            self.input.control.synthetic_motion();
         }
     }
 }

@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The RemoteDesktop face's sessions (ADR-042): who owns each, whether it started, the
-//! screen cast session that goes with it, and whether it takes part in the clipboard. Pure:
-//! the face's objects ask it and act on the bus.
+//! The RemoteDesktop face's sessions (ADR-042): who owns each, whether it started and the
+//! screen cast session that goes with it. Pure: the face's objects ask it and act on the bus.
 
 use super::RemoteId;
 
 /// What a session's id is made of, before its number.
 const ID_PREFIX: &str = "remote-desktop-";
+
+/// The most sessions one caller has at a time. The portal backend makes one as soon as a
+/// program asks for it, before the user is asked.
+const PER_CALLER: usize = 64;
 
 /// The sessions of the RemoteDesktop face.
 #[derive(Debug, Default)]
@@ -26,7 +29,6 @@ struct Session {
     started: bool,
     /// The number of the screen cast session that goes with it.
     casts: Option<u64>,
-    clipboard: bool,
 }
 
 /// Why the table refused a step.
@@ -44,8 +46,8 @@ pub(crate) enum RemoteError {
     NotStarted,
     #[error("the remote desktop session has a screen cast session already")]
     HasCasts,
-    #[error("the clipboard is not enabled")]
-    NoClipboard,
+    #[error("the caller has {PER_CALLER} remote desktop sessions, the most one may")]
+    TooMany,
 }
 
 /// A session that was closed: what is left to end.
@@ -69,6 +71,9 @@ impl RemoteTable {
         if self.shut {
             return Err(RemoteError::Shut);
         }
+        if self.owned_by(owner).len() >= PER_CALLER {
+            return Err(RemoteError::TooMany);
+        }
         let id = RemoteId(self.next);
         self.next += 1;
         self.sessions.push(Session {
@@ -76,7 +81,6 @@ impl RemoteTable {
             owner: owner.to_owned(),
             started: false,
             casts: None,
-            clipboard: false,
         });
         Ok(id)
     }
@@ -162,39 +166,6 @@ impl RemoteTable {
         }
     }
 
-    /// The started session `id` of `caller` takes part in the clipboard from now on, or no
-    /// more: whether that changed.
-    pub(crate) fn set_clipboard(
-        &mut self,
-        id: RemoteId,
-        caller: Option<&str>,
-        on: bool,
-    ) -> Result<bool, RemoteError> {
-        self.check_started(id, caller)?;
-        let session = self.session(id, caller)?;
-        Ok(std::mem::replace(&mut session.clipboard, on) != on)
-    }
-
-    /// Checks that the session `id` of `caller` takes part in the clipboard.
-    pub(crate) fn check_clipboard(
-        &mut self,
-        id: RemoteId,
-        caller: Option<&str>,
-    ) -> Result<(), RemoteError> {
-        match self.session(id, caller)?.clipboard {
-            true => Ok(()),
-            false => Err(RemoteError::NoClipboard),
-        }
-    }
-
-    /// Who owns the session `id`, if it takes part in the clipboard: whom to tell of it.
-    pub(crate) fn clipboard_owner(&self, id: RemoteId) -> Option<String> {
-        self.sessions
-            .iter()
-            .find(|s| s.id == id && s.clipboard)
-            .map(|s| s.owner.clone())
-    }
-
     /// The screen cast session that goes with the session `id`.
     pub(crate) fn casts_of(&self, id: RemoteId) -> Option<u64> {
         self.sessions.iter().find(|s| s.id == id)?.casts
@@ -253,11 +224,6 @@ mod tests {
             assert_eq!(t.check_started(id, caller), Err(RemoteError::NotOwner));
             assert_eq!(t.startable(id, caller), Err(RemoteError::NotOwner));
             assert_eq!(
-                t.set_clipboard(id, caller, true),
-                Err(RemoteError::NotOwner)
-            );
-            assert_eq!(t.check_clipboard(id, caller), Err(RemoteError::NotOwner));
-            assert_eq!(
                 t.link(&session_id(id), caller, 3),
                 Err(RemoteError::NotOwner)
             );
@@ -298,25 +264,18 @@ mod tests {
         assert_eq!(t.link(&session_id(a), OWNER, 9), Err(RemoteError::Started));
     }
 
-    /// Only a started session takes part in the clipboard; what it does with it is refused
-    /// before and after.
+    /// A caller that makes one session after another is refused at some point, and no other is.
     #[test]
-    fn a_started_session_takes_part_in_the_clipboard() {
+    fn a_caller_has_so_many_sessions() {
         let mut t = RemoteTable::default();
-        let id = t.create(":1.4").unwrap();
-        assert_eq!(
-            t.set_clipboard(id, OWNER, true),
-            Err(RemoteError::NotStarted)
-        );
-        t.start(id);
-        assert_eq!(t.check_clipboard(id, OWNER), Err(RemoteError::NoClipboard));
-        assert_eq!(t.clipboard_owner(id), None);
-        assert_eq!(t.set_clipboard(id, OWNER, true), Ok(true));
-        assert_eq!(t.set_clipboard(id, OWNER, true), Ok(false));
-        assert_eq!(t.check_clipboard(id, OWNER), Ok(()));
-        assert_eq!(t.clipboard_owner(id).as_deref(), OWNER);
-        assert_eq!(t.set_clipboard(id, OWNER, false), Ok(true));
-        assert_eq!(t.check_clipboard(id, OWNER), Err(RemoteError::NoClipboard));
+        let first = t.create(":1.4").unwrap();
+        for _ in 1..PER_CALLER {
+            t.create(":1.4").unwrap();
+        }
+        assert_eq!(t.create(":1.4"), Err(RemoteError::TooMany));
+        t.create(":1.5").unwrap();
+        t.close(first);
+        t.create(":1.4").unwrap();
     }
 
     /// A session closes once, leaving what the compositor started for it and its screen

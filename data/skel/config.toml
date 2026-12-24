@@ -252,6 +252,8 @@
 ## While anything captures (a screenshot tool's or a recorder's session, a screen cast),
 ## every output shows a red badge at its top-right corner, on the screen alone: no capture
 ## shows it, and no window is scanned out directly meanwhile. indicator: "badge" or "none".
+## While a program controls this desktop or has its input (the RemoteDesktop and InputCapture
+## portals), the badge is amber and shows with "none" as well.
 ## policy_cursor: what a screen share whose app draws the cursor itself (the cursor as
 ## "metadata", as Discord and OBS ask) gets while a cursor of the policy's shows: "theme"
 ## (the theme's cursor; the policy's shows on the screen alone), "embed" (a share of an

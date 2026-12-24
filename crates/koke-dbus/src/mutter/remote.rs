@@ -71,8 +71,6 @@ pub enum RemoteRequest {
     /// A socket the caller speaks EI on, for devices of these kinds. Dropping the answer
     /// refuses it.
     ConnectToEis(RemoteId, DeviceKinds, Answer<OwnedFd>),
-    /// What the session does with the clipboard.
-    Clipboard(RemoteId, ClipboardRequest),
 }
 
 /// One input of a session (`Notify*`).
@@ -156,50 +154,11 @@ pub struct LockKeys {
     pub num: bool,
 }
 
-/// What a session does with the clipboard (`org.gnome.Mutter.Clipboard`).
-#[derive(Debug)]
-pub enum ClipboardRequest {
-    /// The session takes part in the clipboard from now on: it is told of each owner
-    /// ([`RemoteNotice::SelectionOwner`]), starting with the present one.
-    Enable,
-    /// It takes no part any more: what it offered goes.
-    Disable,
-    /// It offers the clipboard in these types; none gives up what it offered.
-    Offer(Vec<String>),
-    /// Reads the clipboard in this type: the end of a pipe its owner writes to. Dropping the
-    /// answer refuses it (nothing is offered in the type).
-    Read(String, Answer<OwnedFd>),
-    /// Where the data asked for with this serial ([`RemoteNotice::SelectionTransfer`]) are
-    /// written. Dropping the answer refuses it (nobody waits for them).
-    Write(u32, Answer<OwnedFd>),
-    /// The session wrote all it writes for the serial (whether it could).
-    WriteDone(u32, bool),
-}
-
 /// What the compositor tells a session.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RemoteNotice {
     /// The compositor ended the session (`Closed`).
     Closed(RemoteId),
     /// The lock keys changed; told to every session.
     LockKeys(LockKeys),
-    /// The clipboard is offered in these types now (none: it is empty).
-    SelectionOwner {
-        /// The session told.
-        id: RemoteId,
-        /// The types it is offered in.
-        mime_types: Vec<String>,
-        /// The session offers it itself.
-        by_session: bool,
-    },
-    /// A program pastes what the session offers: it is to write the data in this type
-    /// ([`ClipboardRequest::Write`]).
-    SelectionTransfer {
-        /// The session told.
-        id: RemoteId,
-        /// The type asked for.
-        mime_type: String,
-        /// Names the transfer.
-        serial: u32,
-    },
 }

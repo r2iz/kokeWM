@@ -100,6 +100,7 @@ impl EiReceiver {
             match step {
                 Step::Up(connection) => self.seat = Some(self.offer_seat(&connection)),
                 Step::Request(request) => self.request(&request)?,
+                Step::Sync(synced) => synced.answer(),
             }
         }
         read?;
@@ -199,23 +200,8 @@ impl EiReceiver {
 
     fn request(&mut self, request: &EisRequest) -> Result<(), EiGone> {
         match request {
-            EisRequest::Bind(bind) => {
-                self.bound = bind.capabilities;
-                // One that has other capabilities now is another device.
-                for (offered, wanted) in [
-                    (&mut self.pointer, among(bind.capabilities, &POINTER)),
-                    (&mut self.keyboard, among(bind.capabilities, &KEYBOARD)),
-                ] {
-                    if offered.as_ref().is_some_and(|o| o.capabilities != wanted) {
-                        withdraw(offered, self.time);
-                    }
-                }
-                self.offer_devices();
-                // The keyboard of the next one would have a keymap's descriptor of its own.
-                if !self.link.flush()? {
-                    return Err(EiGone::Flood);
-                }
-            }
+            EisRequest::Bind(bind) => self.bind(bind.capabilities)?,
+            EisRequest::RequestDevice(more) => self.bind(self.bound | more.capabilities)?,
             EisRequest::DeviceClosed(closed) => {
                 for (offered, capability) in [
                     (&mut self.pointer, DeviceCapability::Pointer),
@@ -223,7 +209,7 @@ impl EiReceiver {
                 ] {
                     if offered.as_ref().is_some_and(|o| o.device == closed.device) {
                         withdraw(offered, self.time);
-                        // It comes back when the client binds again.
+                        // It comes back when the client binds again, or asks for it.
                         self.bound.remove(capability);
                     }
                 }
@@ -234,40 +220,65 @@ impl EiReceiver {
         Ok(())
     }
 
+    /// The client wants devices for `capabilities`, and for no others.
+    fn bind(&mut self, capabilities: BitFlags<DeviceCapability>) -> Result<(), EiGone> {
+        self.bound = capabilities;
+        // One that has other capabilities now is another device.
+        for (offered, wanted) in [
+            (&mut self.pointer, among(capabilities, &POINTER)),
+            (&mut self.keyboard, among(capabilities, &KEYBOARD)),
+        ] {
+            if offered.as_ref().is_some_and(|o| o.capabilities != wanted) {
+                withdraw(offered, self.time);
+            }
+        }
+        self.offer_devices();
+        // The keyboard of the next one would have a keymap's descriptor of its own.
+        self.link.flush_all()
+    }
+
     /// Makes the devices the client binds and does not have.
     fn offer_devices(&mut self) {
         let Some(seat) = self.seat.clone() else {
             return;
         };
-        let add = |name, capabilities, describe: &dyn Fn(&Device)| {
-            let kind = DeviceType::Virtual;
-            let device = seat.add_device(Some(name), kind, capabilities, |d| describe(d));
-            device.resumed();
-            if let Some(sequence) = self.sequence {
-                device.start_emulating(sequence);
-            }
-            Offered {
-                device,
-                capabilities,
-                down: BTreeSet::new(),
-                scrolls: [false; 2],
-            }
-        };
         let pointer = among(self.bound, &POINTER);
         if self.kinds.pointer && !pointer.is_empty() && self.pointer.is_none() {
-            self.pointer = Some(add("kokeWM captured pointer", pointer, &|_| {}));
+            let name = "kokeWM captured pointer";
+            self.pointer = Some(self.offer(&seat, name, pointer, |_| {}));
         }
         let keyboard = among(self.bound, &KEYBOARD);
         if self.kinds.keyboard
             && !keyboard.is_empty()
             && self.keyboard.is_none()
-            && let Some(keymap) = self.keymap.as_ref().filter(|k| k.can_be_sent())
+            && let Some(keymap) = self.keymap.as_ref().and_then(EiKeymap::for_a_client)
         {
-            let keyboard = add("kokeWM captured keyboard", keyboard, &|device| {
-                keymap.describe(device);
-            });
+            let name = "kokeWM captured keyboard";
+            let keyboard = self.offer(&seat, name, keyboard, |device| keymap.tell(device));
+            self.link.keymap_told(&keyboard.device);
             self.keyboard = Some(keyboard);
             self.tell_modifiers();
+        }
+    }
+
+    /// A new device, which `describe` says more of before it is done.
+    fn offer(
+        &self,
+        seat: &Seat,
+        name: &str,
+        capabilities: BitFlags<DeviceCapability>,
+        describe: impl FnOnce(&Device),
+    ) -> Offered {
+        let device = seat.add_device(Some(name), DeviceType::Virtual, capabilities, describe);
+        device.resumed();
+        if let Some(sequence) = self.sequence {
+            device.start_emulating(sequence);
+        }
+        Offered {
+            device,
+            capabilities,
+            down: BTreeSet::new(),
+            scrolls: [false; 2],
         }
     }
 

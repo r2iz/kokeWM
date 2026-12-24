@@ -9,9 +9,9 @@ use std::sync::{Mutex, PoisonError};
 
 use super::{
     BarrierRefusal, CaptureId, CaptureNotice, CaptureRequest, CastId, CastRequest, CastStarted,
-    ClipboardRequest, DeviceKinds, DisplayState, Line, LockKeys, MutterBackend, MutterHandle,
-    Notice, PickId, PickRequest, PickResult, RemoteId, RemoteInput, RemoteNotice, RemoteRequest,
-    ShotError, ShotRequest, ShotResult, WindowEntry, Zones,
+    ClipboardNotice, ClipboardRequest, ClipboardUser, DeviceKinds, DisplayState, Line, LockKeys,
+    MutterBackend, MutterHandle, Notice, PickId, PickRequest, PickResult, RemoteId, RemoteInput,
+    RemoteNotice, RemoteRequest, ShotError, ShotRequest, ShotResult, WindowEntry, Zones,
 };
 use crate::{Answer, Reply};
 
@@ -38,8 +38,6 @@ pub enum RemoteAsked {
     Input(RemoteId, RemoteInput),
     /// [`RemoteRequest::ConnectToEis`].
     ConnectToEis(RemoteId, DeviceKinds),
-    /// [`RemoteRequest::Clipboard`].
-    Clipboard(RemoteId, ClipboardAsked),
 }
 
 /// What a session asked to do with the clipboard: a [`ClipboardRequest`] without where to
@@ -92,9 +90,11 @@ pub enum CaptureAsked {
 /// ([`Self::take_picks`]) and records the picks withdrawn ([`Self::abandoned_picks`]), and
 /// what it is told of the idle holds ([`Self::idle_holds_told`]). It records what remote
 /// desktop sessions ask ([`Self::remote_requests`]) and keeps its ends of their EI sockets
-/// ([`Self::take_eis_sockets`]) and of the clipboard's pipes ([`Self::take_clipboard_pipes`]);
-/// so it does with what input capture sessions ask ([`Self::capture_requests`]), whose zones
-/// are as [`Self::set_zones`] says and whose barriers it all takes.
+/// ([`Self::take_eis_sockets`]); so it does with what input capture sessions ask
+/// ([`Self::capture_requests`]), whose zones are as [`Self::set_zones`] says and whose
+/// barriers it all takes, and with what either does with the clipboard
+/// ([`Self::clipboard_requests`]), whose pipes' ends it keeps
+/// ([`Self::take_clipboard_pipes`]).
 #[derive(Debug)]
 pub struct FakeMutterBackend {
     state: Mutex<DisplayState>,
@@ -112,7 +112,8 @@ pub struct FakeMutterBackend {
     remotes: Mutex<Vec<RemoteAsked>>,
     locks: Mutex<LockKeys>,
     eis: Mutex<Vec<UnixStream>>,
-    clipboard: Mutex<Vec<(ClipboardAsked, OwnedFd)>>,
+    clipboard: Mutex<Vec<(ClipboardUser, ClipboardAsked)>>,
+    pipes: Mutex<Vec<(ClipboardAsked, OwnedFd)>>,
     captures: Mutex<Vec<CaptureAsked>>,
     zones: Mutex<Zones>,
 }
@@ -136,6 +137,7 @@ impl FakeMutterBackend {
             locks: Mutex::new(LockKeys::default()),
             eis: Mutex::new(Vec::new()),
             clipboard: Mutex::new(Vec::new()),
+            pipes: Mutex::new(Vec::new()),
             captures: Mutex::new(Vec::new()),
             zones: Mutex::new(Zones::default()),
         }
@@ -182,16 +184,19 @@ impl FakeMutterBackend {
         std::mem::take(&mut *self.eis.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// What the sessions did with the clipboard so far, in order.
+    pub fn clipboard_requests(&self) -> Vec<(ClipboardUser, ClipboardAsked)> {
+        self.clipboard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     /// The compositor's ends of the clipboard's pipes given so far, in order: where to write
     /// what a [`ClipboardAsked::Read`] reads, and to read what a [`ClipboardAsked::Write`]
     /// writes. They are taken.
     pub fn take_clipboard_pipes(&self) -> Vec<(ClipboardAsked, OwnedFd)> {
-        std::mem::take(
-            &mut *self
-                .clipboard
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        )
+        std::mem::take(&mut *self.pipes.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Answers `answer` as [`FakeAnswers`] says, with `value()` when it answers.
@@ -215,7 +220,7 @@ impl FakeMutterBackend {
     /// whose other end it keeps.
     fn clipboard_asked(&self, request: ClipboardRequest) -> ClipboardAsked {
         let keep = |asked: &ClipboardAsked, end: OwnedFd| {
-            self.clipboard
+            self.pipes
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push((asked.clone(), end));
@@ -445,9 +450,6 @@ impl MutterBackend for FakeMutterBackend {
                 self.answer(answer, || self.eis_socket());
                 RemoteAsked::ConnectToEis(id, kinds)
             }
-            RemoteRequest::Clipboard(id, request) => {
-                RemoteAsked::Clipboard(id, self.clipboard_asked(request))
-            }
         };
         self.remotes
             .lock()
@@ -499,6 +501,14 @@ impl MutterBackend for FakeMutterBackend {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(asked);
+    }
+
+    fn clipboard(&self, user: ClipboardUser, request: ClipboardRequest) {
+        let asked = self.clipboard_asked(request);
+        self.clipboard
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push((user, asked));
     }
 }
 
@@ -554,6 +564,17 @@ impl NoticeLog {
         std::iter::from_fn(|| self.0.try_recv().ok())
             .filter_map(|notice| match notice {
                 Notice::Capture(notice) => Some(notice),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What sessions were told of the clipboard since the last call, in order; the other
+    /// notices since then are dropped.
+    pub fn clipboards(&self) -> Vec<(ClipboardUser, ClipboardNotice)> {
+        std::iter::from_fn(|| self.0.try_recv().ok())
+            .filter_map(|notice| match notice {
+                Notice::Clipboard(user, notice) => Some((user, notice)),
                 _ => None,
             })
             .collect()

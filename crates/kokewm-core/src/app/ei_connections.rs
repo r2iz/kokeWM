@@ -51,6 +51,12 @@ impl State {
         self.dispatch_remote_ei(id) || self.dispatch_capture_ei(id)
     }
 
+    /// The loop cannot watch EI connection `id`: its session ends, as when its client goes.
+    pub(crate) fn lose_ei(&mut self, id: EiConnectionId) {
+        self.lose_remote_ei(id);
+        self.lose_capture_ei(id);
+    }
+
     /// The seat's keymap for an EI keyboard; the same one until it changes.
     pub(super) fn ei_keymap(&mut self) -> Option<EiKeymap> {
         let known = &mut self.ei_connections.keymap;

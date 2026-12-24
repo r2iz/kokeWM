@@ -80,6 +80,19 @@ impl SeatKeymap {
             .map(Keycode::new)
             .find(|&code| self.state.key_get_syms(code) == [keysym])
     }
+
+    /// The layouts in which key `code` types `keysym` under some modifiers, a bit each.
+    pub(crate) fn layouts_typing(&self, code: Keycode, keysym: Keysym) -> u32 {
+        let keymap = self.state.get_keymap();
+        let types = |layout: &u32| {
+            (0..keymap.num_levels_for_key(code, *layout)).any(|level| {
+                let types = keymap.key_get_syms_by_level(code, *layout, level);
+                types.contains(&keysym)
+            })
+        };
+        let layouts = (0..keymap.num_layouts_for_key(code)).filter(types);
+        layouts.fold(0, |all, layout| all | 1 << layout)
+    }
 }
 
 /// The lowest keycode whose base level types `keysym` alone, of the keys whose base level
@@ -148,8 +161,8 @@ mod tests {
             &context,
             "",
             "pc105",
-            "us",
-            "",
+            "us,us",
+            ",dvorak",
             None,
             xkb::KEYMAP_COMPILE_NO_FLAGS,
         )
@@ -172,5 +185,13 @@ mod tests {
         // Escape has one level: the modifiers do not matter.
         let escape = Some(Keycode::new(1 + 8));
         assert_eq!(keymap.key_typing(sym(keysyms::KEY_Escape), &shift), escape);
+
+        let a = Keycode::new(30 + 8);
+        assert_eq!(keymap.layouts_typing(a, sym(keysyms::KEY_a)), 0b11);
+        assert_eq!(keymap.layouts_typing(a, sym(keysyms::KEY_A)), 0b11);
+        assert_eq!(keymap.layouts_typing(a, sym(keysyms::KEY_Escape)), 0);
+        let r = Keycode::new(19 + 8);
+        assert_eq!(keymap.layouts_typing(r, sym(keysyms::KEY_R)), 0b01);
+        assert_eq!(keymap.layouts_typing(r, sym(keysyms::KEY_P)), 0b10);
     }
 }

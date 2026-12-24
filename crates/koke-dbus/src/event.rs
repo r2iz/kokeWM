@@ -19,4 +19,7 @@ pub enum DbusEvent {
     /// logind asks the session to unlock itself (`loginctl unlock-session`, a display manager
     /// after the user signed in there again).
     UnlockAsked,
+    /// The thread of the faces panicked: nobody asks for anything through them any more, nor
+    /// for the end of what they asked for before.
+    Panicked,
 }

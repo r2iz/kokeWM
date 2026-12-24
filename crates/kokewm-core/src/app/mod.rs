@@ -116,6 +116,7 @@ mod seat;
 pub(crate) mod security_context;
 mod selfcheck;
 mod services;
+mod session_clipboard;
 mod session_restore;
 #[cfg_attr(
     not(test),
@@ -348,6 +349,8 @@ pub struct State {
     remote_desktops: remote_desktop::RemoteDesktops,
     /// The input capture sessions (`app::input_capture`).
     input_captures: input_capture::InputCaptures,
+    /// The clipboard of both (`app::session_clipboard`).
+    session_clipboard: session_clipboard::SessionClipboard,
     /// What the EI connections of both share (`app::ei_connections`).
     ei_connections: ei_connections::EiConnections,
     /// The blurs clients ask for behind their surfaces (`app::background_effect`).
@@ -482,6 +485,7 @@ impl State {
             screencast,
             remote_desktops: remote_desktop::RemoteDesktops::default(),
             input_captures: input_capture::InputCaptures::default(),
+            session_clipboard: session_clipboard::SessionClipboard::default(),
             ei_connections: ei_connections::EiConnections::default(),
             background_effects: crate::protocols::background_effect::BackgroundEffects::new::<Self>(
                 display,
@@ -564,6 +568,7 @@ impl State {
         self.tell_preferred_changes();
         self.follow_remote_desktops();
         self.follow_input_captures(now);
+        self.expire_pastes(now);
     }
 
     /// The census this state counts its resources in.

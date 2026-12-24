@@ -1717,6 +1717,31 @@ fn agent_ui_coordinates_ignore_virtual_motion_even_when_the_policy_queues_it() {
     assert!(f.state().physical_pointer_here());
 }
 
+/// The user's hand did not put the pointer where a program that had the input left it: a
+/// click there answers no agent.
+#[test]
+fn agent_consent_is_not_where_a_capture_gave_the_pointer_back() {
+    use crate::app::agent::{Decision, Scope};
+    let (mut f, _app, _, _) = two_windows();
+    agent_request(&mut f, Scope::Desktop);
+    let allow = control_at(&f, Decision::Allow);
+    let _clock = after_consent_delay(&f);
+    f.pointer_at(100., 100.);
+    f.state_mut().warp_after_capture(allow);
+    assert_eq!(f.state().pointer_location(), allow);
+    for pressed in [true, false] {
+        f.button(BTN_LEFT, pressed);
+    }
+    assert!(!f.state().agent_desktop());
+    f.pointer_by(1., 0.);
+    let moved = Point::new(allow.x() + 1., allow.y());
+    assert_eq!(f.state().pointer_location(), moved, "on from there");
+    for pressed in [true, false] {
+        f.button(BTN_LEFT, pressed);
+    }
+    assert!(f.state().agent_desktop());
+}
+
 /// A point of the control on screen that decides `decision`.
 fn control_at(f: &Fixture, decision: crate::app::agent::Decision) -> Point<f64, GlobalLogical> {
     let points = (0..200).flat_map(|y| (0..320).map(move |x| (x, y)));

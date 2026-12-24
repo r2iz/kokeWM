@@ -17,31 +17,32 @@ use wayland_client::protocol::wl_pointer::{Axis, AxisSource as WlAxisSource};
 use super::CONNECTIONS;
 use crate::app::census_keys::{EI_CONNECTIONS, REMOTE_DESKTOPS};
 use crate::app::ei_connections::EiConnectionId;
+use crate::config::KeyboardConfig;
 use crate::testkit::client::{SeatEvent, TestClient};
 use crate::testkit::ei_client::EiClient;
 use crate::testkit::fake_cast_stream::FakeCastStreams;
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::{
     BTN_LEFT, KEY_A, KEY_B, KEY_C, KEY_CAPSLOCK, KEY_F1, KEY_LEFTALT, KEY_LEFTCTRL, KEY_LEFTMETA,
-    KEY_LEFTSHIFT,
+    KEY_LEFTSHIFT, KEY_P, KEY_R, KEY_TAB,
 };
 
-pub(super) const LONG: Duration = Duration::from_secs(5);
+pub(in crate::app) const LONG: Duration = Duration::from_secs(5);
 const KEY_F12: u32 = 88;
 
 /// A window with the keyboard and the pointer, and what the faces are told.
-pub(super) struct Desk {
-    pub(super) fixture: Fixture,
-    pub(super) app: TestClient,
-    pub(super) notices: NoticeLog,
+pub(in crate::app) struct Desk {
+    pub(in crate::app) fixture: Fixture,
+    pub(in crate::app) app: TestClient,
+    pub(in crate::app) notices: NoticeLog,
 }
 
-pub(super) fn session(n: u64) -> RemoteId {
+pub(in crate::app) fn session(n: u64) -> RemoteId {
     RemoteId::from_raw(n)
 }
 
 impl Desk {
-    pub(super) fn new() -> Self {
+    pub(in crate::app) fn new() -> Self {
         Self::on(Fixture::new().expect("a fixture"))
     }
 
@@ -60,11 +61,11 @@ impl Desk {
         desk
     }
 
-    pub(super) fn ask(&mut self, request: RemoteRequest) {
+    pub(in crate::app) fn ask(&mut self, request: RemoteRequest) {
         self.fixture.state_mut().remote_desktop(request);
     }
 
-    pub(super) fn start(&mut self, n: u64) -> LockKeys {
+    pub(in crate::app) fn start(&mut self, n: u64) -> LockKeys {
         let (answer, reply) = Reply::channel();
         self.ask(RemoteRequest::Start(session(n), answer));
         reply.wait_blocking(LONG).expect("started")
@@ -357,6 +358,104 @@ fn a_keysym_is_the_key_that_types_it() {
     assert!(!desk.fixture.state().agent_input_busy(), "nothing is held");
 }
 
+/// A client may name a key by what it types at its release, or as it repeats: the modifiers
+/// changed since the press.
+#[test]
+fn a_keysyms_key_goes_up_whatever_it_types_by_then() {
+    const A: u32 = 0x61;
+    const CAPITAL_A: u32 = 0x41;
+    const SHIFT_L: u32 = 0xffe1;
+    const TAB: u32 = 0xff09;
+    const ISO_LEFT_TAB: u32 = 0xfe20;
+    const HIRAGANA_A: u32 = 0x0100_3042;
+    let mut desk = Desk::new();
+    desk.start(1);
+    for (first, second, key) in [(CAPITAL_A, A, KEY_A), (ISO_LEFT_TAB, TAB, KEY_TAB)] {
+        for repeats in [false, true] {
+            desk.keysym(SHIFT_L, true);
+            desk.keysym(first, true);
+            desk.keysym(SHIFT_L, false);
+            if repeats {
+                desk.keysym(second, true);
+            }
+            desk.keysym(second, false);
+            assert_eq!(
+                desk.keys(),
+                [
+                    (KEY_LEFTSHIFT, true),
+                    (key, true),
+                    (KEY_LEFTSHIFT, false),
+                    (key, false)
+                ]
+            );
+        }
+    }
+    desk.keysym(A, true);
+    desk.keysym(SHIFT_L, true);
+    desk.keysym(CAPITAL_A, false);
+    desk.keysym(SHIFT_L, false);
+    assert_eq!(
+        desk.keys(),
+        [
+            (KEY_A, true),
+            (KEY_LEFTSHIFT, true),
+            (KEY_A, false),
+            (KEY_LEFTSHIFT, false)
+        ]
+    );
+    // Text that is typed at its press is not held until a release that may never match.
+    for n in 0..70 {
+        desk.keysym(HIRAGANA_A + n, true);
+    }
+    desk.events();
+    assert!(!desk.fixture.state().agent_input_busy());
+    desk.keysym(A, true);
+    assert_eq!(desk.keys(), [(KEY_A, true)]);
+}
+
+/// Only the key that is meant goes up with a keysym no press had: not one that types it too.
+#[test]
+fn a_keysyms_release_takes_no_other_key_with_it() {
+    const KEY_1: u32 = 2;
+    const ONE: u32 = 0x31;
+    const EXCLAMATION: u32 = 0x21;
+    const R: u32 = 0x72;
+    const P: u32 = 0x70;
+    const CAPITAL_P: u32 = 0x50;
+    const SHIFT_L: u32 = 0xffe1;
+    let mut desk = Desk::new();
+    desk.start(1);
+    // Without Shift, `!` is typed as text.
+    desk.keysym(ONE, true);
+    desk.keysym(EXCLAMATION, true);
+    desk.events();
+    desk.keysym(EXCLAMATION, false);
+    assert_eq!(desk.keys(), []);
+    desk.keysym(ONE, false);
+    assert_eq!(desk.keys(), [(KEY_1, false)]);
+
+    // Dvorak's `p` is on the key of `r`.
+    let keyboard = KeyboardConfig {
+        layout: "us,us".into(),
+        variant: ",dvorak".into(),
+        ..KeyboardConfig::default()
+    };
+    desk.fixture.state_mut().set_xkb(&keyboard).unwrap();
+    for (keysym, pressed) in [
+        (R, true),
+        (SHIFT_L, true),
+        (CAPITAL_P, true),
+        (SHIFT_L, false),
+    ] {
+        desk.keysym(keysym, pressed);
+    }
+    desk.events();
+    desk.keysym(P, false);
+    assert_eq!(desk.keys(), [(KEY_P, false)]);
+    desk.keysym(R, false);
+    assert_eq!(desk.keys(), [(KEY_R, false)]);
+}
+
 /// What a session holds goes up with it, and only that: the user's own keys and the other
 /// sessions' stay down.
 #[test]
@@ -453,6 +552,40 @@ fn the_lock_and_the_emergency_keys_are_not_a_sessions() {
         desk.key(1, code, false);
     }
     assert_eq!(desk.keys(), [], "nothing of the lock's reaches the window");
+}
+
+/// On the lock, a session's EI input is the lock's, and the user takes the control back there
+/// too.
+#[test]
+fn the_user_takes_the_desktop_back_on_the_lock() {
+    let mut desk = Desk::new();
+    desk.start(1);
+    let mut ei = desk.connect(1, DeviceKinds::ALL);
+    ei.client.start(DeviceCapability::Keyboard);
+    let mut locker = desk.fixture.connect().unwrap();
+    locker.lock_session().unwrap();
+    let surface = locker.lock_surface("fixture-1").unwrap();
+    desk.fixture.roundtrip(&mut locker).unwrap();
+    locker.ack_lock_surface_and_attach(surface).unwrap();
+    desk.fixture.roundtrip(&mut locker).unwrap();
+    let output = desk.fixture.output_id();
+    assert!(desk.fixture.state_mut().scene_lock(output).is_some());
+    desk.fixture.state_mut().lock_frame_shown(output);
+    desk.fixture.roundtrip(&mut locker).unwrap();
+    assert!(locker.is_locked());
+    ei.client.key(KEY_B, true);
+    assert!(desk.pump(&mut ei));
+    desk.fixture.roundtrip(&mut locker).unwrap();
+    assert_eq!(locker.keys(), [(KEY_B, true)]);
+
+    desk.fixture
+        .key_combo(&[KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_F12]);
+    assert!(!desk.fixture.state().remotely_controlled());
+    assert!(!desk.pump(&mut ei), "the socket is closed");
+    desk.fixture.roundtrip(&mut locker).unwrap();
+    assert!(locker.keys().contains(&(KEY_B, false)));
+    assert!(desk.fixture.state().session_locked());
+    assert_eq!(desk.keys(), []);
 }
 
 /// Mod+Shift+F12 on the user's own keyboard ends every session, whatever it holds; a
@@ -591,7 +724,41 @@ fn an_ei_clients_input_reaches_the_window_and_goes_with_it() {
     assert_eq!(desk.keys(), [(KEY_B, true), (KEY_B, false), (KEY_A, false)]);
     assert!(desk.fixture.state().input.buttons().is_empty());
     assert_eq!(desk.fixture.census().count(EI_CONNECTIONS), 0);
-    assert!(desk.fixture.state().remotely_controlled(), "D-Bus still");
+    // Its program can make no other connection through the portal: the session ends with it.
+    assert!(!desk.fixture.state().remotely_controlled());
+    assert_eq!(desk.notices.remotes(), [RemoteNotice::Closed(session(1))]);
+}
+
+/// A connection whose caller waited no more is none: the session goes on, and may have
+/// another.
+#[test]
+fn a_connection_nobody_waits_for_is_none() {
+    let mut desk = Desk::new();
+    desk.start(1);
+    let (answer, reply) = Reply::channel();
+    drop(reply);
+    let kinds = DeviceKinds::ALL;
+    desk.ask(RemoteRequest::ConnectToEis(session(1), kinds, answer));
+    assert_eq!(desk.fixture.census().count(EI_CONNECTIONS), 0);
+    for (id, _) in desk.fixture.state_mut().take_ei_watches() {
+        assert!(!desk.fixture.state_mut().dispatch_ei(id));
+    }
+    assert!(desk.fixture.state().remotely_controlled());
+    desk.connect(1, kinds);
+    assert_eq!(desk.notices.remotes(), []);
+}
+
+/// A connection the loop cannot watch is as one whose client went.
+#[test]
+fn a_connection_that_is_not_watched_ends_its_session() {
+    let mut desk = Desk::new();
+    desk.start(1);
+    desk.start(2);
+    let mut ei = desk.connect(2, DeviceKinds::ALL);
+    desk.fixture.state_mut().lose_ei(ei.id);
+    assert_eq!(desk.notices.remotes(), [RemoteNotice::Closed(session(2))]);
+    assert!(desk.fixture.state().remotely_controlled(), "session 1");
+    assert!(!desk.pump(&mut ei), "the socket is closed");
 }
 
 /// The end of a session ends its EI connections, and what they hold.

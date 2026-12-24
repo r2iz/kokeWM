@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The clipboard of the remote desktop sessions whose user let them have it (ADR-042): a
-//! session offers its own data as the seat's selection, is asked for them when a client
-//! pastes, and reads what the clients offer. The data go through pipes between the client
-//! and the session; kokeWM holds none of them.
+//! The clipboard of the remote desktop and input capture sessions whose user let them have it
+//! (ADR-042): a session offers its own data as the seat's selection, is asked for them when a
+//! client pastes, and reads what the clients offer. The data go through pipes between the
+//! client and the session; kokeWM holds none of them.
 //!
 //! A client that pastes waits for the session at the pipe it gave: the pipe is closed (the
 //! paste is empty) once the session has not come for it within [`PATIENCE`]. Then the pipe is
@@ -13,7 +13,7 @@
 use std::os::fd::OwnedFd;
 use std::time::Duration;
 
-use koke_dbus::mutter::{ClipboardRequest, RemoteId, RemoteNotice};
+use koke_dbus::mutter::{ClipboardNotice, ClipboardRequest, ClipboardUser};
 use koke_time::{Clock, MonoTime};
 use rustix::pipe::{PipeFlags, pipe_with};
 use smithay::input::Seat;
@@ -22,7 +22,7 @@ use smithay::wayland::selection::data_device::{
 };
 use smithay::wayland::selection::{SelectionSource, SelectionTarget};
 
-use crate::app::State;
+use super::State;
 
 /// How long a client that pastes waits for the session that has the data.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -31,9 +31,9 @@ const WAITING: usize = 16;
 
 /// What the sessions and the clients offer each other.
 #[derive(Default)]
-pub(super) struct Clipboard {
+pub(super) struct SessionClipboard {
     /// The sessions that take part.
-    members: Vec<RemoteId>,
+    members: Vec<ClipboardUser>,
     owner: Option<Owner>,
     /// The number of the last paste.
     serial: u32,
@@ -43,7 +43,7 @@ pub(super) struct Clipboard {
 /// Who offers the seat's selection, as it was set last.
 enum Owner {
     Client(SelectionSource),
-    Session(RemoteId, Vec<String>),
+    Session(ClipboardUser, Vec<String>),
 }
 
 impl Owner {
@@ -54,7 +54,7 @@ impl Owner {
         }
     }
 
-    fn is_session(&self, id: RemoteId) -> bool {
+    fn is_session(&self, id: ClipboardUser) -> bool {
         matches!(self, Self::Session(owner, _) if *owner == id)
     }
 }
@@ -62,15 +62,22 @@ impl Owner {
 /// A client waits for the data a session offers.
 struct Paste {
     serial: u32,
-    session: RemoteId,
+    session: ClipboardUser,
     into: OwnedFd,
     since: MonoTime,
 }
 
 impl State {
-    /// Carries out what session `id`, which runs, does with the clipboard.
-    pub(super) fn remote_clipboard(&mut self, id: RemoteId, request: ClipboardRequest) {
-        let clipboard = &mut self.remote_desktops.clipboard;
+    /// Carries out what session `id` does with the clipboard; one that ended does nothing.
+    pub(super) fn session_clipboard(&mut self, id: ClipboardUser, request: ClipboardRequest) {
+        let runs = match id {
+            ClipboardUser::Remote(id) => self.remote_desktop_runs(id),
+            ClipboardUser::Capture(id) => self.input_capture_is_open(id),
+        };
+        if !runs {
+            return;
+        }
+        let clipboard = &mut self.session_clipboard;
         let takes_part = clipboard.members.contains(&id);
         match request {
             ClipboardRequest::Enable => {
@@ -111,14 +118,14 @@ impl State {
     }
 
     /// Session `id` takes no part in the clipboard any more: what it offered goes.
-    pub(super) fn leave_clipboard(&mut self, id: RemoteId) {
-        let clipboard = &mut self.remote_desktops.clipboard;
+    pub(super) fn leave_clipboard(&mut self, id: ClipboardUser) {
+        let clipboard = &mut self.session_clipboard;
         clipboard.members.retain(|member| *member != id);
         self.withdraw_offer(id);
     }
 
-    fn withdraw_offer(&mut self, id: RemoteId) {
-        let clipboard = &mut self.remote_desktops.clipboard;
+    fn withdraw_offer(&mut self, id: ClipboardUser) {
+        let clipboard = &mut self.session_clipboard;
         clipboard.pastes.retain(|paste| paste.session != id);
         if clipboard.owner.as_ref().is_some_and(|o| o.is_session(id)) {
             clipboard.owner = None;
@@ -128,7 +135,7 @@ impl State {
     }
 
     /// A client set the selection of `seat`, or cleared it.
-    pub(in crate::app) fn client_selected(
+    pub(super) fn client_selected(
         &mut self,
         target: SelectionTarget,
         source: Option<SelectionSource>,
@@ -137,16 +144,16 @@ impl State {
         if target != SelectionTarget::Clipboard || *seat != self.seat.seat {
             return;
         }
-        let clipboard = &mut self.remote_desktops.clipboard;
+        let clipboard = &mut self.session_clipboard;
         clipboard.owner = source.map(Owner::Client);
         clipboard.pastes.clear();
         self.clipboard_owner_changed();
     }
 
     /// A client pastes what session `id` offers, in `mime_type`, into `into`.
-    pub(in crate::app) fn paste_from_session(
+    pub(super) fn paste_from_session(
         &mut self,
-        id: RemoteId,
+        id: ClipboardUser,
         mime_type: String,
         into: OwnedFd,
     ) {
@@ -154,7 +161,7 @@ impl State {
         let Some(handle) = self.portal_handle().cloned() else {
             return;
         };
-        let clipboard = &mut self.remote_desktops.clipboard;
+        let clipboard = &mut self.session_clipboard;
         if !clipboard.members.contains(&id) {
             return;
         }
@@ -172,17 +179,13 @@ impl State {
             into,
             since,
         });
-        handle.remote(RemoteNotice::SelectionTransfer {
-            id,
-            mime_type,
-            serial,
-        });
+        handle.clipboard(id, ClipboardNotice::Transfer { mime_type, serial });
     }
 
     /// The end of a pipe that what the clipboard offers in `mime_type` comes out of, for
     /// session `id`; `None` if nothing is, or the session offers it itself.
-    fn read_clipboard(&mut self, id: RemoteId, mime_type: String) -> Option<OwnedFd> {
-        let owner = self.remote_desktops.clipboard.owner.as_ref()?;
+    fn read_clipboard(&mut self, id: ClipboardUser, mime_type: String) -> Option<OwnedFd> {
+        let owner = self.session_clipboard.owner.as_ref()?;
         if owner.is_session(id) || !owner.mime_types().contains(&mime_type) {
             return None;
         }
@@ -204,36 +207,32 @@ impl State {
     }
 
     /// When [`Self::expire_pastes`] has one to let go next.
-    pub(in crate::app) fn paste_deadline(&self) -> Option<MonoTime> {
-        let pastes = &self.remote_desktops.clipboard.pastes;
+    pub(super) fn paste_deadline(&self) -> Option<MonoTime> {
+        let pastes = &self.session_clipboard.pastes;
         pastes.first()?.since.checked_add(PATIENCE)
     }
 
     /// Lets go of the pastes no session came for (once per loop iteration).
-    pub(super) fn expire_pastes(&mut self) {
-        let pastes = &mut self.remote_desktops.clipboard.pastes;
-        if pastes.is_empty() {
-            return;
-        }
-        let now = self.clock.now();
+    pub(super) fn expire_pastes(&mut self, now: MonoTime) {
+        let pastes = &mut self.session_clipboard.pastes;
         pastes.retain(|paste| now.saturating_duration_since(paste.since) < PATIENCE);
     }
 
     fn clipboard_owner_changed(&self) {
-        for &id in &self.remote_desktops.clipboard.members {
+        for &id in &self.session_clipboard.members {
             self.tell_clipboard_owner(id);
         }
     }
 
     /// Tells session `id` who offers what.
-    fn tell_clipboard_owner(&self, id: RemoteId) {
-        let owner = self.remote_desktops.clipboard.owner.as_ref();
+    fn tell_clipboard_owner(&self, id: ClipboardUser) {
+        let owner = self.session_clipboard.owner.as_ref();
         if let Some(handle) = self.portal_handle() {
-            handle.remote(RemoteNotice::SelectionOwner {
-                id,
+            let notice = ClipboardNotice::Owner {
                 mime_types: owner.map(Owner::mime_types).unwrap_or_default(),
                 by_session: owner.is_some_and(|owner| owner.is_session(id)),
-            });
+            };
+            handle.clipboard(id, notice);
         }
     }
 }

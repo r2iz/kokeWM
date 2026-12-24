@@ -69,6 +69,8 @@ pub(crate) mod own_process;
 pub(crate) mod paced_display;
 #[cfg(test)]
 pub(crate) mod pinned_log;
+#[cfg(test)]
+pub(crate) mod pipe;
 pub mod recording;
 #[cfg(test)]
 pub(crate) mod resume_cycles;

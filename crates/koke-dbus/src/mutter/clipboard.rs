@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `org.gnome.Mutter.Clipboard` (ADR-042): what a remote desktop session does with the
-//! clipboard, on the session's own object. xdg-desktop-portal-gnome 51 calls this interface
-//! when the user let the program have the clipboard; the same calls and signals are on
-//! `org.gnome.Mutter.RemoteDesktop.Session` under their older names (`EnableClipboard`, …),
-//! and both signal every change.
+//! `org.gnome.Mutter.Clipboard` (ADR-042): what a remote desktop or an input capture session
+//! does with the clipboard, on the session's own object. xdg-desktop-portal-gnome 51 calls
+//! this interface when the user let the program have the clipboard; a remote desktop session
+//! has the same calls and signals on `org.gnome.Mutter.RemoteDesktop.Session` under their
+//! older names (`EnableClipboard`, …), and both signal every change.
 //!
 //! The session offers its own data with `SetSelection`: when a program pastes them, it is
 //! asked with `SelectionTransfer(mime_type, serial)`, writes them to the fd of
@@ -11,21 +11,26 @@
 //! clipboard's owner with `SelectionOwnerChanged` and reads what that offers through the fd of
 //! `SelectionRead`. Only its owner hears its signals: they tell what the clipboard holds.
 //!
-//! Everything but `Enable` is refused (`AccessDenied`) while the clipboard is not enabled,
-//! and `Enable` before the session started (`Failed`): the backend enables it after `Start`,
-//! and the compositor knows no session before.
+//! Everything but `Enable` is refused (`AccessDenied`) while the clipboard is not enabled, and
+//! all of it unless the session runs (`Failed`): the backend enables a remote desktop's after
+//! `Start`, and the compositor knows no session before.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedFd, Value};
 use zbus::{Connection, fdo};
 
-use super::remote_desktop::{RemoteSessionFace, Remotes, caller, emitter_to, path_of, refused};
+use super::remote_desktop::{RemoteSessionFace, caller, emitter_to};
 use super::screen_cast::Props;
-use super::{ClipboardRequest, RemoteId, RemoteRequest};
+use super::{
+    ClipboardNotice, ClipboardRequest, ClipboardUser, MutterBackend, call_error, input_capture,
+    remote_desktop,
+};
+use crate::Reply;
 
 /// How many types a session offers at most.
 const MAX_MIME_TYPES: usize = 64;
@@ -34,14 +39,14 @@ const MAX_MIME_TYPE_LEN: usize = 256;
 
 /// A session's `Clipboard` interface.
 pub(crate) struct ClipboardFace {
-    id: RemoteId,
-    remotes: Arc<Remotes>,
+    user: ClipboardUser,
+    clipboards: Arc<Clipboards>,
 }
 
 impl ClipboardFace {
-    /// The clipboard of the session `id` of `remotes`.
-    pub(super) fn new(id: RemoteId, remotes: Arc<Remotes>) -> Self {
-        Self { id, remotes }
+    /// The clipboard of the session `user`, one of `clipboards`.
+    pub(super) fn new(user: ClipboardUser, clipboards: Arc<Clipboards>) -> Self {
+        Self { user, clipboards }
     }
 }
 
@@ -51,20 +56,18 @@ impl ClipboardFace {
     /// The session takes part in the clipboard from now on. With `mime-types` it offers its
     /// data in them at once, as `SetSelection` does.
     fn enable(&self, options: Props, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
-        self.remotes
-            .enable_clipboard(self.id, caller(&header), &options)
+        self.clipboards.enable(self.user, caller(&header), &options)
     }
 
     /// It takes no part any more: what it offered goes.
     fn disable(&self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
-        self.remotes.disable_clipboard(self.id, caller(&header))
+        self.clipboards.disable(self.user, caller(&header))
     }
 
     /// The session offers its data in the types of `mime-types`; without any it gives up what
     /// it offered. At most 64 types, each of at most 256 bytes.
     fn set_selection(&self, options: Props, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
-        self.remotes
-            .set_selection(self.id, caller(&header), &options)
+        self.clipboards.offer(self.user, caller(&header), &options)
     }
 
     /// The end of a pipe the data the clipboard offers in `mime_type` are read from.
@@ -73,8 +76,8 @@ impl ClipboardFace {
         mime_type: String,
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<OwnedFd> {
-        self.remotes
-            .selection_read(self.id, caller(&header), mime_type)
+        self.clipboards
+            .read(self.user, caller(&header), mime_type)
             .await
     }
 
@@ -84,8 +87,8 @@ impl ClipboardFace {
         serial: u32,
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<OwnedFd> {
-        self.remotes
-            .selection_write(self.id, caller(&header), serial)
+        self.clipboards
+            .write(self.user, caller(&header), serial)
             .await
     }
 
@@ -96,8 +99,8 @@ impl ClipboardFace {
         success: bool,
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<()> {
-        self.remotes
-            .selection_write_done(self.id, caller(&header), serial, success)
+        self.clipboards
+            .write_done(self.user, caller(&header), serial, success)
     }
 
     /// The clipboard has another owner: the types it offers (`mime-types`, `(as)`; without it
@@ -117,131 +120,214 @@ impl ClipboardFace {
     ) -> zbus::Result<()>;
 }
 
-/// What the calls and signals of both interfaces do.
-impl Remotes {
-    fn ask_clipboard(&self, id: RemoteId, request: ClipboardRequest) {
-        self.ask(RemoteRequest::Clipboard(id, request));
+/// The sessions that may take part in the clipboard, and what they do with it.
+pub(crate) struct Clipboards {
+    sessions: Mutex<BTreeMap<ClipboardUser, Session>>,
+    backend: Arc<dyn MutterBackend>,
+    deadline: Duration,
+}
+
+struct Session {
+    /// The unique bus name that made it, the only one it answers and tells.
+    owner: String,
+    /// It takes part.
+    enabled: bool,
+}
+
+/// Why a session may not do what it asks.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+enum Refusal {
+    #[error("the session does not run")]
+    Stopped,
+    #[error("the session belongs to another caller")]
+    Foreign,
+    #[error("the clipboard is not enabled")]
+    Disabled,
+}
+
+impl From<Refusal> for fdo::Error {
+    fn from(refusal: Refusal) -> Self {
+        match refusal {
+            Refusal::Stopped => Self::Failed(refusal.to_string()),
+            Refusal::Foreign | Refusal::Disabled => Self::AccessDenied(refusal.to_string()),
+        }
+    }
+}
+
+impl Clipboards {
+    /// The clipboard of `backend`, waiting `deadline` for each of its answers.
+    pub(crate) fn new(backend: Arc<dyn MutterBackend>, deadline: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            sessions: Mutex::default(),
+            backend,
+            deadline,
+        })
+    }
+
+    /// The session `user` of `owner` runs from now on, and may take part.
+    pub(super) fn admit(&self, user: ClipboardUser, owner: &str) {
+        let session = Session {
+            owner: owner.to_owned(),
+            enabled: false,
+        };
+        self.sessions().insert(user, session);
+    }
+
+    /// The session `user` ended.
+    pub(super) fn dismiss(&self, user: ClipboardUser) {
+        self.sessions().remove(&user);
+    }
+
+    fn sessions(&self) -> MutexGuard<'_, BTreeMap<ClipboardUser, Session>> {
+        self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The session `user` of `caller` takes part from now on, or no more: whether it did.
+    fn switch(&self, user: ClipboardUser, caller: Option<&str>, on: bool) -> Result<bool, Refusal> {
+        let mut sessions = self.sessions();
+        let session = sessions.get_mut(&user).ok_or(Refusal::Stopped)?;
+        if caller != Some(session.owner.as_str()) {
+            return Err(Refusal::Foreign);
+        }
+        Ok(std::mem::replace(&mut session.enabled, on))
+    }
+
+    /// Hands the compositor `request` of the session `user` of `caller`, which takes part.
+    fn ask(
+        &self,
+        user: ClipboardUser,
+        caller: Option<&str>,
+        request: ClipboardRequest,
+    ) -> Result<(), Refusal> {
+        match self.sessions().get(&user) {
+            None => return Err(Refusal::Stopped),
+            Some(session) if caller != Some(session.owner.as_str()) => {
+                return Err(Refusal::Foreign);
+            }
+            Some(session) if !session.enabled => return Err(Refusal::Disabled),
+            Some(_) => {}
+        }
+        self.backend.clipboard(user, request);
+        Ok(())
+    }
+
+    /// The fd the compositor answers `request` with, asked with where to answer.
+    async fn fd(
+        &self,
+        user: ClipboardUser,
+        caller: Option<&str>,
+        request: impl FnOnce(crate::Answer<std::os::fd::OwnedFd>) -> ClipboardRequest,
+    ) -> fdo::Result<OwnedFd> {
+        let (answer, reply) = Reply::channel();
+        self.ask(user, caller, request(answer))?;
+        let fd = reply.wait(self.deadline).await.map_err(call_error)?;
+        Ok(OwnedFd::from(fd))
     }
 
     /// Enabling twice is no error: what the second offers counts.
-    pub(super) fn enable_clipboard(
+    pub(super) fn enable(
         &self,
-        id: RemoteId,
+        user: ClipboardUser,
         caller: Option<&str>,
         options: &Props,
     ) -> fdo::Result<()> {
-        self.table().check_started(id, caller).map_err(refused)?;
         let offered = mime_types(options)?;
-        let enabled = self.table().set_clipboard(id, caller, true);
-        if enabled.map_err(refused)? {
-            self.ask_clipboard(id, ClipboardRequest::Enable);
+        if !self.switch(user, caller, true)? {
+            self.ask(user, caller, ClipboardRequest::Enable)?;
         }
-        if let Some(offered) = offered {
-            self.ask_clipboard(id, ClipboardRequest::Offer(offered));
+        match offered {
+            Some(offered) => Ok(self.ask(user, caller, ClipboardRequest::Offer(offered))?),
+            None => Ok(()),
         }
+    }
+
+    pub(super) fn disable(&self, user: ClipboardUser, caller: Option<&str>) -> fdo::Result<()> {
+        self.ask(user, caller, ClipboardRequest::Disable)?;
+        self.switch(user, caller, false)?;
         Ok(())
     }
 
-    pub(super) fn disable_clipboard(&self, id: RemoteId, caller: Option<&str>) -> fdo::Result<()> {
-        self.table().check_clipboard(id, caller).map_err(refused)?;
-        let disabled = self.table().set_clipboard(id, caller, false);
-        disabled.map_err(refused)?;
-        self.ask_clipboard(id, ClipboardRequest::Disable);
-        Ok(())
-    }
-
-    pub(super) fn set_selection(
+    pub(super) fn offer(
         &self,
-        id: RemoteId,
+        user: ClipboardUser,
         caller: Option<&str>,
         options: &Props,
     ) -> fdo::Result<()> {
-        self.table().check_clipboard(id, caller).map_err(refused)?;
         let offered = mime_types(options)?.unwrap_or_default();
-        self.ask_clipboard(id, ClipboardRequest::Offer(offered));
-        Ok(())
+        Ok(self.ask(user, caller, ClipboardRequest::Offer(offered))?)
     }
 
-    pub(super) async fn selection_read(
+    pub(super) async fn read(
         &self,
-        id: RemoteId,
+        user: ClipboardUser,
         caller: Option<&str>,
         mime_type: String,
     ) -> fdo::Result<OwnedFd> {
-        self.table().check_clipboard(id, caller).map_err(refused)?;
-        let fd = self
-            .answer(|answer| {
-                RemoteRequest::Clipboard(id, ClipboardRequest::Read(mime_type, answer))
-            })
-            .await?;
-        Ok(OwnedFd::from(fd))
+        let read = |answer| ClipboardRequest::Read(mime_type, answer);
+        self.fd(user, caller, read).await
     }
 
-    pub(super) async fn selection_write(
+    pub(super) async fn write(
         &self,
-        id: RemoteId,
+        user: ClipboardUser,
         caller: Option<&str>,
         serial: u32,
     ) -> fdo::Result<OwnedFd> {
-        self.table().check_clipboard(id, caller).map_err(refused)?;
-        let fd = self
-            .answer(|answer| RemoteRequest::Clipboard(id, ClipboardRequest::Write(serial, answer)))
-            .await?;
-        Ok(OwnedFd::from(fd))
+        let write = |answer| ClipboardRequest::Write(serial, answer);
+        self.fd(user, caller, write).await
     }
 
-    pub(super) fn selection_write_done(
+    pub(super) fn write_done(
         &self,
-        id: RemoteId,
+        user: ClipboardUser,
         caller: Option<&str>,
         serial: u32,
         success: bool,
     ) -> fdo::Result<()> {
-        self.table().check_clipboard(id, caller).map_err(refused)?;
-        self.ask_clipboard(id, ClipboardRequest::WriteDone(serial, success));
-        Ok(())
+        Ok(self.ask(user, caller, ClipboardRequest::WriteDone(serial, success))?)
     }
 
-    /// Signals `SelectionOwnerChanged` to the session `id`, if it takes part.
-    pub(super) async fn selection_owner_changed(
+    /// The compositor tells the session `user` of the clipboard: it is signalled so, if it
+    /// takes part.
+    pub(crate) async fn told(
         &self,
         conn: &Connection,
-        id: RemoteId,
-        mime_types: Vec<String>,
-        by_session: bool,
+        user: ClipboardUser,
+        notice: ClipboardNotice,
     ) {
-        let Some(owner) = self.table().clipboard_owner(id) else {
-            return;
+        let owner = match self.sessions().get(&user) {
+            Some(session) if session.enabled => session.owner.clone(),
+            _ => return,
         };
+        let path = match user {
+            ClipboardUser::Remote(id) => remote_desktop::path_of(id),
+            ClipboardUser::Capture(id) => input_capture::path_of(id),
+        };
+        let older_names = matches!(user, ClipboardUser::Remote(_));
         let told = async {
-            let emitter = emitter_to(conn, path_of(id), &owner)?;
-            let options = || owner_options(&mime_types, by_session);
-            ClipboardFace::selection_owner_changed(&emitter, options()).await?;
-            RemoteSessionFace::selection_owner_changed(&emitter, options()).await
+            let to = emitter_to(conn, path, &owner)?;
+            match &notice {
+                ClipboardNotice::Owner {
+                    mime_types,
+                    by_session,
+                } => {
+                    let options = || owner_options(mime_types, *by_session);
+                    ClipboardFace::selection_owner_changed(&to, options()).await?;
+                    if older_names {
+                        RemoteSessionFace::selection_owner_changed(&to, options()).await?;
+                    }
+                }
+                ClipboardNotice::Transfer { mime_type, serial } => {
+                    ClipboardFace::selection_transfer(&to, mime_type, *serial).await?;
+                    if older_names {
+                        RemoteSessionFace::selection_transfer(&to, mime_type, *serial).await?;
+                    }
+                }
+            }
+            zbus::Result::Ok(())
         };
         if let Err(e) = told.await {
-            tracing::debug!(%e, "cannot tell a session of the clipboard's owner");
-        }
-    }
-
-    /// Signals `SelectionTransfer` to the session `id`, if it takes part.
-    pub(super) async fn selection_transfer(
-        &self,
-        conn: &Connection,
-        id: RemoteId,
-        mime_type: &str,
-        serial: u32,
-    ) {
-        let Some(owner) = self.table().clipboard_owner(id) else {
-            return;
-        };
-        let told = async {
-            let emitter = emitter_to(conn, path_of(id), &owner)?;
-            ClipboardFace::selection_transfer(&emitter, mime_type, serial).await?;
-            RemoteSessionFace::selection_transfer(&emitter, mime_type, serial).await
-        };
-        if let Err(e) = told.await {
-            tracing::debug!(%e, "cannot ask a session for its data");
+            tracing::debug!(%e, "cannot tell a session of the clipboard");
         }
     }
 }
@@ -293,30 +379,30 @@ fn mime_types(options: &Props) -> fdo::Result<Option<Vec<String>>> {
 #[cfg(test)]
 mod tests {
     use std::io::{Read, Write};
-    use std::time::Duration;
 
     use zbus::zvariant::OwnedValue;
 
     use super::*;
-    use crate::mutter::screen_cast::Casts;
     use crate::mutter::{
-        ClipboardAsked, DisplayState, FakeAnswers, FakeMutterBackend, MutterHandle, RemoteAsked,
+        CaptureId, ClipboardAsked, DisplayState, FakeAnswers, FakeMutterBackend, RemoteId,
     };
 
     const OWNER: Option<&str> = Some(":1.4");
     const TEXT: &str = "text/plain;charset=utf-8";
 
-    fn desk() -> (Arc<Remotes>, Arc<FakeMutterBackend>, RemoteId) {
+    /// A remote desktop session that started, and an input capture session.
+    const USERS: [ClipboardUser; 2] = [
+        ClipboardUser::Remote(RemoteId(3)),
+        ClipboardUser::Capture(CaptureId(3)),
+    ];
+
+    fn desk() -> (Arc<Clipboards>, Arc<FakeMutterBackend>) {
         let backend = Arc::new(FakeMutterBackend::new(
             DisplayState::default(),
             FakeAnswers::Answer,
         ));
-        let (later, _) = MutterHandle::channel();
-        let deadline = Duration::from_secs(5);
-        let casts = Casts::new(Arc::clone(&backend) as _, deadline, later.clone());
-        let remotes = Remotes::new(Arc::clone(&backend) as _, deadline, later, casts);
-        let id = remotes.table().create(":1.4").unwrap();
-        (remotes, backend, id)
+        let clipboards = Clipboards::new(Arc::clone(&backend) as _, Duration::from_secs(5));
+        (clipboards, backend)
     }
 
     fn owned(value: Value<'_>) -> OwnedValue {
@@ -379,61 +465,69 @@ mod tests {
         assert!(!empty.contains_key("mime-types"));
     }
 
-    /// Nothing before `Enable` or after `Disable` reaches the compositor.
+    /// Nothing before `Enable` or after `Disable` reaches the compositor, and nothing at all
+    /// unless the session runs.
     #[test]
     fn the_clipboard_is_used_between_enable_and_disable() {
-        let (remotes, backend, id) = desk();
-        let none = Props::new();
-        assert!(matches!(
-            remotes.enable_clipboard(id, OWNER, &none),
-            Err(fdo::Error::Failed(_))
-        ));
-        remotes.table().start(id);
-        let all_refused = || {
-            let denied = |r: fdo::Result<()>| matches!(r, Err(fdo::Error::AccessDenied(_)));
-            let read = async_io::block_on(remotes.selection_read(id, OWNER, TEXT.into()));
-            let write = async_io::block_on(remotes.selection_write(id, OWNER, 1));
-            denied(remotes.set_selection(id, OWNER, &none))
-                && denied(remotes.disable_clipboard(id, OWNER))
-                && denied(remotes.selection_write_done(id, OWNER, 1, true))
-                && denied(read.map(drop))
-                && denied(write.map(drop))
-        };
-        assert!(all_refused());
-        assert!(backend.remote_requests().is_empty());
+        for user in USERS {
+            let (clipboards, backend) = desk();
+            let none = Props::new();
+            assert!(matches!(
+                clipboards.enable(user, OWNER, &none),
+                Err(fdo::Error::Failed(_))
+            ));
+            clipboards.admit(user, ":1.4");
+            let all_refused = || {
+                let denied = |r: fdo::Result<()>| matches!(r, Err(fdo::Error::AccessDenied(_)));
+                let read = async_io::block_on(clipboards.read(user, OWNER, TEXT.into()));
+                let write = async_io::block_on(clipboards.write(user, OWNER, 1));
+                denied(clipboards.offer(user, OWNER, &none))
+                    && denied(clipboards.disable(user, OWNER))
+                    && denied(clipboards.write_done(user, OWNER, 1, true))
+                    && denied(read.map(drop))
+                    && denied(write.map(drop))
+            };
+            assert!(all_refused());
+            assert!(backend.clipboard_requests().is_empty());
 
-        remotes.enable_clipboard(id, OWNER, &none).unwrap();
-        let offered = offer("mime-types", &[TEXT]);
-        remotes.enable_clipboard(id, OWNER, &offered).unwrap();
-        remotes.set_selection(id, OWNER, &none).unwrap();
-        remotes.selection_write_done(id, OWNER, 7, false).unwrap();
-        remotes.disable_clipboard(id, OWNER).unwrap();
-        assert_eq!(
-            backend.remote_requests(),
-            [
-                ClipboardAsked::Enable,
-                ClipboardAsked::Offer(vec![TEXT.into()]),
-                ClipboardAsked::Offer(vec![]),
-                ClipboardAsked::WriteDone(7, false),
-                ClipboardAsked::Disable,
-            ]
-            .map(|asked| RemoteAsked::Clipboard(id, asked))
-        );
-        assert!(all_refused());
-        assert!(matches!(
-            remotes.enable_clipboard(id, Some(":1.5"), &none),
-            Err(fdo::Error::AccessDenied(_))
-        ));
+            clipboards.enable(user, OWNER, &none).unwrap();
+            let offered = offer("mime-types", &[TEXT]);
+            clipboards.enable(user, OWNER, &offered).unwrap();
+            clipboards.offer(user, OWNER, &none).unwrap();
+            clipboards.write_done(user, OWNER, 7, false).unwrap();
+            clipboards.disable(user, OWNER).unwrap();
+            assert_eq!(
+                backend.clipboard_requests(),
+                [
+                    ClipboardAsked::Enable,
+                    ClipboardAsked::Offer(vec![TEXT.into()]),
+                    ClipboardAsked::Offer(vec![]),
+                    ClipboardAsked::WriteDone(7, false),
+                    ClipboardAsked::Disable,
+                ]
+                .map(|asked| (user, asked))
+            );
+            assert!(all_refused());
+            for stranger in [Some(":1.5"), None] {
+                assert!(matches!(
+                    clipboards.enable(user, stranger, &none),
+                    Err(fdo::Error::AccessDenied(_))
+                ));
+            }
+            clipboards.dismiss(user);
+            assert!(clipboards.enable(user, OWNER, &none).is_err());
+        }
     }
 
     /// The data are read from, and written to, the compositor's pipes.
     #[test]
     fn the_data_go_through_the_compositors_pipes() {
-        let (remotes, backend, id) = desk();
-        remotes.table().start(id);
-        remotes.enable_clipboard(id, OWNER, &Props::new()).unwrap();
+        let (clipboards, backend) = desk();
+        let user = USERS[1];
+        clipboards.admit(user, ":1.4");
+        clipboards.enable(user, OWNER, &Props::new()).unwrap();
 
-        let fd = async_io::block_on(remotes.selection_read(id, OWNER, TEXT.into())).unwrap();
+        let fd = async_io::block_on(clipboards.read(user, OWNER, TEXT.into())).unwrap();
         let (asked, end) = backend.take_clipboard_pipes().pop().expect("a pipe");
         assert_eq!(asked, ClipboardAsked::Read(TEXT.into()));
         std::fs::File::from(end).write_all(b"copied").unwrap();
@@ -443,7 +537,7 @@ mod tests {
             .unwrap();
         assert_eq!(got, "copied");
 
-        let fd = async_io::block_on(remotes.selection_write(id, OWNER, 9)).unwrap();
+        let fd = async_io::block_on(clipboards.write(user, OWNER, 9)).unwrap();
         let (asked, end) = backend.take_clipboard_pipes().pop().expect("a pipe");
         assert_eq!(asked, ClipboardAsked::Write(9));
         std::fs::File::from(std::os::fd::OwnedFd::from(fd))

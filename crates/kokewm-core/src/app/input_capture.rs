@@ -9,19 +9,24 @@
 //! - It ends when its program releases or disables it (which the program is not told
 //!   again), and at once when the screen locks, the VT leaves, the machine sleeps or the
 //!   keymap changes ([`CaptureEnd::Interrupted`]), or when the user takes the input back, the
-//!   outputs change, or its client goes, gives its devices back or does not keep up
-//!   ([`CaptureEnd::Disabled`]: no other starts until the program enables it again).
+//!   outputs change or its client gives its devices back ([`CaptureEnd::Disabled`]: no other
+//!   starts until the program enables it again).
+//! - A client that goes or does not keep up closes its session: the program can make no other
+//!   connection of it through the portal.
 //! - A change of the outputs drops every barrier: the program reads the new zones and sets
 //!   others.
 //!
-//! What starts a capture and what it takes of the input is `app::input::capture`'s.
+//! What starts a capture and what it takes of the input is `app::input::capture`'s; the
+//! clipboard of the sessions whose user let them have it is `app::session_clipboard`'s.
 
 use std::collections::BTreeMap;
 use std::os::fd::{AsFd, OwnedFd};
 use std::time::Duration;
 
+use koke_dbus::Answer;
 use koke_dbus::mutter::{
-    BarrierRefusal, CaptureId, CaptureNotice, CaptureRequest, DeviceKinds, Line, Zone, Zones,
+    BarrierRefusal, CaptureId, CaptureNotice, CaptureRequest, ClipboardUser, DeviceKinds, Line,
+    Zone, Zones,
 };
 use koke_geom::{GlobalLogical, Point, Rect};
 use koke_resource::census::Tracked;
@@ -41,7 +46,7 @@ use crate::input::captured_keys::CapturedKeys;
 const XKB_OFFSET: u32 = 8;
 /// How many barriers one session may have: more than the edges of a desk full of outputs.
 const BARRIERS: usize = 256;
-/// How long a client's socket may stay full before its capture ends.
+/// How long a client's socket may stay full before its session closes.
 const PATIENCE: Duration = Duration::from_secs(2);
 /// How soon a full socket is tried again.
 const RETRY: Duration = Duration::from_millis(20);
@@ -111,9 +116,7 @@ impl State {
             CaptureRequest::Open(id, kinds) => self.open_capture(id, kinds),
             CaptureRequest::Close(id) => {
                 self.release_capture(id);
-                if self.input_captures.sessions.remove(&id).is_some() {
-                    tracing::info!(session = id.get(), "an input capture session closed");
-                }
+                self.close_input_capture(id);
             }
             CaptureRequest::Zones(id, answer) => {
                 if self.input_captures.sessions.contains_key(&id) {
@@ -126,8 +129,15 @@ impl State {
                 line,
                 answer,
             } => {
-                if let Some(added) = self.input_captures.add_barrier(id, serial, line) {
-                    answer.send(added);
+                let Some(added) = self.input_captures.add_barrier(id, serial, line) else {
+                    return;
+                };
+                // A caller that waits no more does not know of it, and would not take it away.
+                if !answer.send(added)
+                    && let Ok(barrier) = added
+                    && let Some(session) = self.input_captures.sessions.get_mut(&id)
+                {
+                    session.barriers.retain(|(number, _)| *number != barrier);
                 }
             }
             CaptureRequest::ClearBarriers(id) => {
@@ -150,12 +160,7 @@ impl State {
                     }
                 }
             }
-            CaptureRequest::ConnectToEis(id, answer) => match self.connect_capture(id) {
-                Some(fd) => {
-                    answer.send(fd);
-                }
-                None => drop(answer),
-            },
+            CaptureRequest::ConnectToEis(id, answer) => self.connect_capture(id, answer),
         }
     }
 
@@ -175,29 +180,42 @@ impl State {
         tracing::info!(session = id.get(), "an input capture session opened");
     }
 
-    /// The client's end of the EI connection of session `id`, one at a time.
-    fn connect_capture(&mut self, id: CaptureId) -> Option<OwnedFd> {
-        let keymap = self.ei_keymap();
-        let session = self.input_captures.sessions.get_mut(&id)?;
-        if session.client.is_some() {
-            return None;
+    pub(super) fn input_capture_is_open(&self, id: CaptureId) -> bool {
+        self.input_captures.sessions.contains_key(&id)
+    }
+
+    /// Session `id`, which captures nothing now, goes. Returns whether it was there.
+    fn close_input_capture(&mut self, id: CaptureId) -> bool {
+        if self.input_captures.sessions.remove(&id).is_none() {
+            return false;
         }
+        self.leave_clipboard(ClipboardUser::Capture(id));
+        tracing::info!(session = id.get(), "an input capture session closed");
+        true
+    }
+
+    /// The client's end of the EI connection of session `id`, one at a time.
+    fn connect_capture(&mut self, id: CaptureId, to: Answer<OwnedFd>) {
+        let keymap = self.ei_keymap();
+        let session = self.input_captures.sessions.get_mut(&id);
+        let Some(session) = session.filter(|s| s.client.is_none()) else {
+            return;
+        };
         let opened = EiReceiver::open(session.kinds, keymap)
             .and_then(|(ei, client)| Ok((self.ei_connections.watch(ei.as_fd())?, ei, client)));
         match opened {
             Ok((connection, ei, client)) => {
-                session.client = Some(Client {
-                    connection,
-                    ei,
-                    full: None,
-                    _tracked: self.census.track(EI_CONNECTIONS),
-                });
-                Some(client)
+                // A caller that waits no more has none: it may ask again.
+                if to.send(client) {
+                    session.client = Some(Client {
+                        connection,
+                        ei,
+                        full: None,
+                        _tracked: self.census.track(EI_CONNECTIONS),
+                    });
+                }
             }
-            Err(e) => {
-                tracing::warn!(%e, "no EI connection for an input capture session");
-                None
-            }
+            Err(e) => tracing::warn!(%e, "no EI connection for an input capture session"),
         }
     }
 
@@ -219,25 +237,33 @@ impl State {
                 true
             }
             Some((session, Err(why))) => {
-                self.lose_capture_client(session, &why);
+                tracing::info!(session = session.get(), %why, "an input capture's EI connection is over");
+                self.lose_capture_client(session);
                 false
             }
         }
     }
 
-    /// The client of session `id` went, and nothing is captured until the program enables the
-    /// session again.
-    fn lose_capture_client(&mut self, id: CaptureId, why: &EiGone) {
-        tracing::debug!(%why, "an input capture's EI connection is over");
-        let goes_on = self.input_captures.active_is(id);
-        let Some(session) = self.input_captures.sessions.get_mut(&id) else {
-            return;
-        };
-        session.client = None;
-        if goes_on {
-            self.end_capture(CaptureEnd::Disabled);
-        } else if std::mem::take(&mut session.enabled) {
-            self.tell_capture(CaptureNotice::Disabled(id));
+    /// The loop cannot watch EI connection `id`, if it is a capture's: its session closes.
+    pub(super) fn lose_capture_ei(&mut self, id: EiConnectionId) {
+        let is = |s: &Session| s.client.as_ref().is_some_and(|c| c.connection == id);
+        let mut sessions = self.input_captures.sessions.iter();
+        if let Some((&session, _)) = sessions.find(|(_, s)| is(s)) {
+            self.lose_capture_client(session);
+        }
+    }
+
+    /// The client of session `id` went: so does the session, whose program can make no other
+    /// connection through the portal.
+    fn lose_capture_client(&mut self, id: CaptureId) {
+        if let Some(session) = self.input_captures.sessions.get_mut(&id) {
+            session.client = None;
+        }
+        if self.input_captures.active_is(id) {
+            self.end_capture(CaptureEnd::Interrupted);
+        }
+        if self.close_input_capture(id) {
+            self.tell_capture(CaptureNotice::Closed(id));
         }
     }
 
@@ -397,7 +423,7 @@ impl State {
     }
 
     /// Sends the client of session `id` what it was told; one that is gone, or whose socket
-    /// was full for [`PATIENCE`], loses its connection.
+    /// was full for [`PATIENCE`], is over.
     fn flush_capture_client(&mut self, id: CaptureId, now: MonoTime) {
         let session = self.input_captures.sessions.get_mut(&id);
         let Some(client) = session.and_then(|s| s.client.as_mut()) else {
@@ -417,7 +443,8 @@ impl State {
             }
             Err(gone) => gone,
         };
-        self.lose_capture_client(id, &gone);
+        tracing::info!(session = id.get(), why = %gone, "an input capture's EI connection is over");
+        self.lose_capture_client(id);
     }
 
     /// The sessions whose client's socket is full.
@@ -482,11 +509,14 @@ impl State {
                 Ok(false) => {
                     client.full.get_or_insert(now);
                 }
-                Err(why) => gone.push((id, why)),
+                Err(why) => {
+                    tracing::info!(session = id.get(), %why, "an input capture's EI connection is over");
+                    gone.push(id);
+                }
             }
         }
-        for (id, why) in gone {
-            self.lose_capture_client(id, &why);
+        for id in gone {
+            self.lose_capture_client(id);
         }
         let full: Vec<CaptureId> = self.full_captures().collect();
         for id in full {
@@ -499,7 +529,9 @@ impl State {
         if let Some((id, _)) = self.stop_capture() {
             self.flush_capture_client(id, self.clock.now());
         }
-        for (id, _) in std::mem::take(&mut self.input_captures.sessions) {
+        let ids: Vec<CaptureId> = self.input_captures.sessions.keys().copied().collect();
+        for id in ids {
+            self.close_input_capture(id);
             self.tell_capture(CaptureNotice::Closed(id));
         }
     }

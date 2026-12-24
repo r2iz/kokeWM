@@ -30,8 +30,8 @@ use crate::bus_socket::CloseOnExecStream;
 use crate::logind::session::{BusSession, watch_lock};
 use crate::logind::{BusLogind, SleepEvent, watch_sleep};
 use crate::mutter::{
-    Captures, Casts, DisplayConfigFace, IdleHolds, InputCaptureFace, IntrospectFace, MutterBackend,
-    MutterHandle, Notice, PowerManagementFace, RemoteDesktopFace, Remotes,
+    Captures, Casts, Clipboards, DisplayConfigFace, IdleHolds, InputCaptureFace, IntrospectFace,
+    MutterBackend, MutterHandle, Notice, PowerManagementFace, RemoteDesktopFace, Remotes,
     SCREEN_SAVER_LEGACY_PATH, ScreenCastFace, ScreenSaverFace, ScreenshotFace, ServiceChannelFace,
 };
 use crate::publish::{FaceHost, publish};
@@ -156,6 +156,7 @@ impl DbusService {
             .name("koke-dbus".into())
             .stack_size(STACK_SIZE)
             .spawn(move || {
+                let _tells = TellsOfPanic(&events);
                 let worker = Worker {
                     config,
                     mutter,
@@ -213,6 +214,18 @@ impl Drop for DbusService {
     }
 }
 
+/// Tells the app of the panic that unwinds the D-Bus thread. Its connections and the backend
+/// may stay behind then, which would tell it nothing.
+struct TellsOfPanic<'a>(&'a dyn Fn(DbusEvent));
+
+impl Drop for TellsOfPanic<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            (self.0)(DbusEvent::Panicked);
+        }
+    }
+}
+
 /// What the D-Bus thread runs.
 struct Worker<'a> {
     config: DbusConfig,
@@ -266,16 +279,19 @@ impl Worker<'_> {
             self.config.answer_deadline,
             self.later.clone(),
         );
+        let clipboards = Clipboards::new(Arc::clone(&self.mutter), self.config.answer_deadline);
         let remotes = Remotes::new(
             Arc::clone(&self.mutter),
             self.config.answer_deadline,
             self.later.clone(),
             Arc::clone(&casts),
+            Arc::clone(&clipboards),
         );
         let captures = Captures::new(
             Arc::clone(&self.mutter),
             self.config.answer_deadline,
             self.later.clone(),
+            Arc::clone(&clipboards),
         );
         // One holds of the idleness for the faces that give them (ScreenSaver, PowerManagement).
         let holds = Arc::new(IdleHolds::new(Arc::clone(&self.mutter), self.later.clone()));
@@ -329,6 +345,7 @@ impl Worker<'_> {
                     Notice::CloseRemote(id) => remotes.close_session(conn, id).await,
                     Notice::Capture(notice) => captures.told(conn, notice).await,
                     Notice::CloseCapture(id) => captures.close_session(conn, id).await,
+                    Notice::Clipboard(user, notice) => clipboards.told(conn, user, notice).await,
                 }
             }
             pending::<()>().await;
@@ -761,5 +778,25 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(10)).expect("an event");
         drop(service);
         assert_eq!(*events.lock().unwrap(), [DbusEvent::Ready]);
+    }
+
+    /// The app hears of the thread's panic (here its own, in what it does on Ready).
+    #[test]
+    fn a_panic_of_the_thread_is_told() {
+        let address = BusAddress::parse("unix:path=/nonexistent/koke-dbus-test/bus").unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let (_service, _handle) = DbusService::start(
+            DbusConfig::new(Some(address), Faces::all()),
+            backend(),
+            move |e| {
+                let _ = tell.send(e);
+                assert_ne!(e, DbusEvent::Ready, "a panic for the test");
+            },
+            |_| {},
+        )
+        .expect("a service");
+        let next = || told.recv_timeout(Duration::from_secs(10));
+        assert_eq!(next(), Ok(DbusEvent::Ready));
+        assert_eq!(next(), Ok(DbusEvent::Panicked));
     }
 }

@@ -22,9 +22,10 @@ use std::sync::Mutex;
 
 use koke_dbus::logind::SleepEvent;
 use koke_dbus::mutter::{
-    CaptureRequest, CastId, CastRequest, CastStarted, DisplayState, LogicalMonitor, Monitor,
-    MonitorId, MonitorMode, MutterBackend, MutterHandle, PickId, PickRequest, PickResult,
-    RemoteRequest, ShotRequest, ShotResult, Transform, WindowEntry,
+    CaptureRequest, CastId, CastRequest, CastStarted, ClipboardRequest, ClipboardUser,
+    DisplayState, LogicalMonitor, Monitor, MonitorId, MonitorMode, MutterBackend, MutterHandle,
+    PickId, PickRequest, PickResult, RemoteRequest, ShotRequest, ShotResult, Transform,
+    WindowEntry,
 };
 use koke_dbus::{Answer, BusAddress, DbusConfig, DbusEvent, Face, Faces, Reply};
 use koke_geom::Transform as GeomTransform;
@@ -83,6 +84,8 @@ pub(crate) enum PortalQuery {
     RemoteDesktop(RemoteRequest),
     /// What an input capture session asks (`app::input_capture`).
     InputCapture(CaptureRequest),
+    /// What a session does with the clipboard (`app::session_clipboard`).
+    Clipboard(ClipboardUser, ClipboardRequest),
 }
 
 /// The bus addresses the app was given (its environment's), unread.
@@ -170,6 +173,10 @@ impl MutterBackend for PortalBackend {
 
     fn input_capture(&self, request: CaptureRequest) {
         self.ask(PortalQuery::InputCapture(request));
+    }
+
+    fn clipboard(&self, user: ClipboardUser, request: ClipboardRequest) {
+        self.ask(PortalQuery::Clipboard(user, request));
     }
 }
 
@@ -368,6 +375,7 @@ impl State {
             PortalQuery::Shortcuts(query) => self.answer_shortcuts(query),
             PortalQuery::RemoteDesktop(request) => self.remote_desktop(request),
             PortalQuery::InputCapture(request) => self.input_capture(request),
+            PortalQuery::Clipboard(user, request) => self.session_clipboard(user, request),
         }
     }
 
@@ -415,6 +423,14 @@ impl State {
         self.insert_client_with(served, ClientCaps::PORTAL_DIALOG)?;
         tracing::info!("a connection for the portal's dialogs is open");
         Ok(OwnedFd::from(client))
+    }
+
+    /// Ends the remote desktops, the input captures and the screen casts: nobody could ask
+    /// for their end any more.
+    pub(super) fn end_portal_sessions(&mut self) {
+        self.end_remote_desktops();
+        self.end_input_captures();
+        self.end_casts();
     }
 
     /// The faces' handle, while they are published.

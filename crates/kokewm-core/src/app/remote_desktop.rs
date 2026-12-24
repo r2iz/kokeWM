@@ -7,19 +7,19 @@
 //! - An EI connection's devices follow the desktop once per loop iteration
 //!   ([`State::follow_remote_desktops`]): a region per output, the seat's keymap and its
 //!   modifiers. The sessions are told of the lock keys then too.
-//! - A session whose user let it have the clipboard takes part in it (`clipboard`).
+//! - A session whose user let it have the clipboard takes part in it
+//!   (`app::session_clipboard`).
 //! - The user takes the control back with Mod+Shift+F12 (`app::input::remote`'s
 //!   `take_back`): every session closes. The capture badge has another color meanwhile
 //!   (`app::capture`'s indicator).
 
-mod clipboard;
-
 use std::collections::BTreeMap;
 use std::os::fd::{AsFd, OwnedFd};
 
+use koke_dbus::Answer;
 use koke_dbus::mutter::{
-    AxisSource as WireAxis, CastId, DeviceKinds, LockKeys, RemoteId, RemoteInput, RemoteNotice,
-    RemoteRequest,
+    AxisSource as WireAxis, CastId, ClipboardUser, DeviceKinds, LockKeys, RemoteId, RemoteInput,
+    RemoteNotice, RemoteRequest,
 };
 use koke_geom::Point;
 use koke_resource::census::Tracked;
@@ -45,7 +45,6 @@ pub(super) struct RemoteDesktops {
     connections: Vec<Connection>,
     /// The lock keys as the sessions were told last.
     locks: LockKeys,
-    clipboard: clipboard::Clipboard,
 }
 
 struct Session {
@@ -92,19 +91,13 @@ impl State {
                 }
             }
             RemoteRequest::ConnectToEis(id, kinds, answer) => {
-                match self.connect_remote_desktop(id, kinds) {
-                    Some(fd) => {
-                        answer.send(fd);
-                    }
-                    None => drop(answer),
-                }
-            }
-            RemoteRequest::Clipboard(id, request) => {
-                if self.remote_desktops.sessions.contains_key(&id) {
-                    self.remote_clipboard(id, request);
-                }
+                self.connect_remote_desktop(id, kinds, answer);
             }
         }
+    }
+
+    pub(super) fn remote_desktop_runs(&self, id: RemoteId) -> bool {
+        self.remote_desktops.sessions.contains_key(&id)
     }
 
     /// Whether a remote desktop session may act now.
@@ -116,11 +109,18 @@ impl State {
     pub(super) fn end_remote_desktops(&mut self) {
         let ids: Vec<RemoteId> = self.remote_desktops.sessions.keys().copied().collect();
         for id in ids {
-            self.end_remote_desktop(id);
-            tracing::info!(session = id.get(), "a remote desktop session ended");
-            if let Some(handle) = self.portal_handle() {
-                handle.remote(RemoteNotice::Closed(id));
-            }
+            self.close_remote_desktop(id);
+        }
+    }
+
+    /// Ends session `id`, if it is there, and has the faces close it.
+    fn close_remote_desktop(&mut self, id: RemoteId) {
+        if !self.end_remote_desktop(id) {
+            return;
+        }
+        tracing::info!(session = id.get(), "a remote desktop session ended");
+        if let Some(handle) = self.portal_handle() {
+            handle.remote(RemoteNotice::Closed(id));
         }
     }
 
@@ -137,7 +137,7 @@ impl State {
             self.close_sender(connection.sender);
         }
         self.close_sender(session.sender);
-        self.leave_clipboard(id);
+        self.leave_clipboard(ClipboardUser::Remote(id));
         true
     }
 
@@ -195,11 +195,11 @@ impl State {
     }
 
     /// A new EI connection of session `id`, and its client's end.
-    fn connect_remote_desktop(&mut self, id: RemoteId, kinds: DeviceKinds) -> Option<OwnedFd> {
+    fn connect_remote_desktop(&mut self, id: RemoteId, kinds: DeviceKinds, to: Answer<OwnedFd>) {
         let desktops = &self.remote_desktops;
         let held = desktops.connections.iter().filter(|c| c.session == id);
         if !desktops.sessions.contains_key(&id) || held.count() >= CONNECTIONS {
-            return None;
+            return;
         }
         let kinds = Kinds {
             keyboard: kinds.keyboard,
@@ -211,9 +211,13 @@ impl State {
             Ok(opened) => opened,
             Err(e) => {
                 tracing::warn!(%e, "no EI connection for a remote desktop session");
-                return None;
+                return;
             }
         };
+        // A caller that waits no more has none: the session goes on without.
+        if !to.send(client) {
+            return;
+        }
         let sender = self.open_sender();
         self.remote_desktops.connections.push(Connection {
             id: connection,
@@ -222,7 +226,6 @@ impl State {
             ei,
             _tracked: self.census.track(EI_CONNECTIONS),
         });
-        Some(client)
     }
 
     /// EI connection `id` has something to read, if it is a remote desktop's: what its client
@@ -232,7 +235,8 @@ impl State {
     }
 
     /// Lets connection `id` take in something, and does what comes out of it; one that is
-    /// over goes. Returns whether it is there still.
+    /// over ends its session, whose program can make no other through the portal. Returns
+    /// whether it is there still.
     fn with_connection(
         &mut self,
         id: EiConnectionId,
@@ -242,20 +246,30 @@ impl State {
         let Some(at) = connections.iter().position(|c| c.id == id) else {
             return false;
         };
-        let sender = connections[at].sender;
+        let Connection {
+            session,
+            sender,
+            ref mut ei,
+            ..
+        } = connections[at];
         let mut did = Vec::new();
-        let taken = take(&mut connections[at].ei, &mut did);
-        if taken.is_err() {
-            connections.remove(at);
-        }
+        let taken = take(ei, &mut did);
         for input in did.into_iter().flat_map(emulated) {
             self.sender_acts(sender, input);
         }
         if let Err(why) = &taken {
-            tracing::debug!(%why, "an EI connection is over");
-            self.close_sender(sender);
+            tracing::info!(session = session.get(), %why, "a remote desktop's EI connection is over");
+            self.close_remote_desktop(session);
         }
         taken.is_ok()
+    }
+
+    /// The loop cannot watch EI connection `id`, if it is a remote desktop's: its session ends.
+    pub(super) fn lose_remote_ei(&mut self, id: EiConnectionId) {
+        let mut connections = self.remote_desktops.connections.iter();
+        if let Some(session) = connections.find(|c| c.id == id).map(|c| c.session) {
+            self.close_remote_desktop(session);
+        }
     }
 
     /// Makes the EI connections' devices follow the desktop, and tells the sessions of the
@@ -264,7 +278,6 @@ impl State {
         if !self.remotely_controlled() {
             return;
         }
-        self.expire_pastes();
         let locks = self.lock_keys();
         if std::mem::replace(&mut self.remote_desktops.locks, locks) != locks
             && let Some(handle) = self.portal_handle()
@@ -357,4 +370,4 @@ fn wheel(v120: [i32; 2]) -> SenderInput {
 }
 
 #[cfg(all(test, feature = "testkit"))]
-mod tests;
+pub(super) mod tests;

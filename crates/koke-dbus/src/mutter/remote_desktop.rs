@@ -26,12 +26,12 @@ use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedFd, OwnedObjectPath, Value};
 use zbus::{Connection, fdo};
 
-use super::clipboard::ClipboardFace;
+use super::clipboard::{ClipboardFace, Clipboards};
 use super::remote_table::{RemoteError, RemoteTable, session_id};
 use super::screen_cast::{Casts, Props, owned_path};
 use super::{
-    AxisSource, CastId, DeviceKinds, LockKeys, MutterBackend, MutterHandle, RemoteId, RemoteInput,
-    RemoteNotice, RemoteRequest, call_error,
+    AxisSource, CastId, ClipboardUser, DeviceKinds, LockKeys, MutterBackend, MutterHandle,
+    RemoteId, RemoteInput, RemoteNotice, RemoteRequest, call_error,
 };
 use crate::Reply;
 use crate::caller::{require_portal_backend, sender_of};
@@ -48,6 +48,7 @@ pub(crate) struct Remotes {
     /// The lock keys as the compositor last told of them.
     locks: Mutex<LockKeys>,
     casts: Arc<Casts>,
+    clipboards: Arc<Clipboards>,
     backend: Arc<dyn MutterBackend>,
     deadline: Duration,
     /// Where `Stop` asks for its session to close once its call returned.
@@ -67,18 +68,20 @@ enum End {
 
 impl Remotes {
     /// The sessions of `backend`, waiting `deadline` for each of its answers, that `casts`'
-    /// sessions may go with; those `Stop` closes are closed by whoever reads `later`'s
-    /// notices.
+    /// sessions may go with and that `clipboards` admits once they start; those `Stop` closes
+    /// are closed by whoever reads `later`'s notices.
     pub(crate) fn new(
         backend: Arc<dyn MutterBackend>,
         deadline: Duration,
         later: MutterHandle,
         casts: Arc<Casts>,
+        clipboards: Arc<Clipboards>,
     ) -> Arc<Self> {
         Arc::new(Self {
             table: Mutex::new(RemoteTable::default()),
             locks: Mutex::new(LockKeys::default()),
             casts,
+            clipboards,
             backend,
             deadline,
             later,
@@ -94,12 +97,12 @@ impl Remotes {
     }
 
     /// Hands `request` to the compositor.
-    pub(super) fn ask(&self, request: RemoteRequest) {
+    fn ask(&self, request: RemoteRequest) {
         self.backend.remote_desktop(request);
     }
 
     /// The compositor's answer to `request`, asked with where to answer.
-    pub(super) async fn answer<T>(
+    async fn answer<T>(
         &self,
         request: impl FnOnce(crate::Answer<T>) -> RemoteRequest,
     ) -> fdo::Result<T> {
@@ -165,6 +168,9 @@ impl Remotes {
             None => None,
         };
         self.table().start(id);
+        if let Some(owner) = caller {
+            self.clipboards.admit(ClipboardUser::Remote(id), owner);
+        }
         let started = async {
             let locks = self
                 .answer(|answer| RemoteRequest::Start(id, answer))
@@ -235,21 +241,6 @@ impl Remotes {
         match notice {
             RemoteNotice::Closed(id) => self.close(conn, id, End::Compositor).await,
             RemoteNotice::LockKeys(locks) => self.locks_changed(conn, locks).await,
-            RemoteNotice::SelectionOwner {
-                id,
-                mime_types,
-                by_session,
-            } => {
-                self.selection_owner_changed(conn, id, mime_types, by_session)
-                    .await;
-            }
-            RemoteNotice::SelectionTransfer {
-                id,
-                mime_type,
-                serial,
-            } => {
-                self.selection_transfer(conn, id, &mime_type, serial).await;
-            }
         }
     }
 
@@ -260,6 +251,7 @@ impl Remotes {
         let Some(closed) = self.table().close(id) else {
             return;
         };
+        self.clipboards.dismiss(ClipboardUser::Remote(id));
         if closed.started && !matches!(end, End::Compositor) {
             self.ask(RemoteRequest::Stop(id));
         }
@@ -344,7 +336,10 @@ impl RemoteDesktopFace {
             id,
             remotes: Arc::clone(&self.remotes),
         };
-        let clipboard = ClipboardFace::new(id, Arc::clone(&self.remotes));
+        let clipboard = ClipboardFace::new(
+            ClipboardUser::Remote(id),
+            Arc::clone(&self.remotes.clipboards),
+        );
         let server = conn.object_server();
         let made = async {
             server.at(&path, session).await?;
@@ -550,16 +545,20 @@ impl RemoteSessionFace {
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<()> {
         self.remotes
-            .enable_clipboard(self.id, caller(&header), &options)
+            .clipboards
+            .enable(self.clipboard(), caller(&header), &options)
     }
 
     fn disable_clipboard(&self, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
-        self.remotes.disable_clipboard(self.id, caller(&header))
+        self.remotes
+            .clipboards
+            .disable(self.clipboard(), caller(&header))
     }
 
     fn set_selection(&self, options: Props, #[zbus(header)] header: Header<'_>) -> fdo::Result<()> {
         self.remotes
-            .set_selection(self.id, caller(&header), &options)
+            .clipboards
+            .offer(self.clipboard(), caller(&header), &options)
     }
 
     async fn selection_read(
@@ -568,7 +567,8 @@ impl RemoteSessionFace {
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<OwnedFd> {
         self.remotes
-            .selection_read(self.id, caller(&header), mime_type)
+            .clipboards
+            .read(self.clipboard(), caller(&header), mime_type)
             .await
     }
 
@@ -578,7 +578,8 @@ impl RemoteSessionFace {
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<OwnedFd> {
         self.remotes
-            .selection_write(self.id, caller(&header), serial)
+            .clipboards
+            .write(self.clipboard(), caller(&header), serial)
             .await
     }
 
@@ -589,7 +590,8 @@ impl RemoteSessionFace {
         #[zbus(header)] header: Header<'_>,
     ) -> fdo::Result<()> {
         self.remotes
-            .selection_write_done(self.id, caller(&header), serial, success)
+            .clipboards
+            .write_done(self.clipboard(), caller(&header), serial, success)
     }
 
     /// The session ended.
@@ -634,6 +636,10 @@ impl RemoteSessionFace {
 }
 
 impl RemoteSessionFace {
+    fn clipboard(&self) -> ClipboardUser {
+        ClipboardUser::Remote(self.id)
+    }
+
     fn input(&self, header: &Header<'_>, input: RemoteInput) -> fdo::Result<()> {
         self.remotes.input(self.id, caller(header), input)
     }
@@ -680,9 +686,10 @@ pub(super) fn emitter_to<'a>(
 }
 
 /// The D-Bus error of a step the table refused.
-pub(super) fn refused(e: RemoteError) -> fdo::Error {
+fn refused(e: RemoteError) -> fdo::Error {
     match e {
-        RemoteError::NotOwner | RemoteError::NoClipboard => fdo::Error::AccessDenied(e.to_string()),
+        RemoteError::NotOwner => fdo::Error::AccessDenied(e.to_string()),
+        RemoteError::TooMany => fdo::Error::LimitsExceeded(e.to_string()),
         RemoteError::NoSession => fdo::Error::UnknownObject(e.to_string()),
         RemoteError::Shut
         | RemoteError::Started
@@ -767,6 +774,7 @@ mod tests {
             deadline,
             later,
             Arc::clone(&casts),
+            Clipboards::new(Arc::clone(&backend) as _, deadline),
         );
         Desk {
             remotes,

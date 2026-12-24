@@ -13,7 +13,7 @@
 //! owner leaving the bus closes the session: it signals `Closed()` and its object goes.
 //!
 //! A session answers the unique name that made it, which had to be the portal backend, and
-//! only that hears its signals.
+//! only that hears its signals. The clipboard, on the same object, is `clipboard`'s.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -23,17 +23,21 @@ use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedFd, OwnedObjectPath, Value};
 use zbus::{Connection, fdo};
 
+use super::clipboard::{ClipboardFace, Clipboards};
 use super::remote_desktop::{caller, emitter_to};
 use super::screen_cast::{Props, owned_path};
 use super::{
-    BarrierRefusal, CaptureId, CaptureNotice, CaptureRequest, DeviceKinds, Line, MutterBackend,
-    MutterHandle, call_error,
+    BarrierRefusal, CaptureId, CaptureNotice, CaptureRequest, ClipboardUser, DeviceKinds, Line,
+    MutterBackend, MutterHandle, call_error,
 };
 use crate::Reply;
 use crate::caller::{require_portal_backend, sender_of};
 
 /// Mutter's path of the sessions (`u<number>`).
 const SESSION_PATH: &str = "/org/gnome/Mutter/InputCapture/Session/u";
+
+/// The most sessions one caller has at a time.
+const PER_CALLER: usize = 64;
 
 /// An output as `GetZones` tells it: width, height, x, y.
 type WireZone = (u32, u32, i32, i32);
@@ -42,6 +46,7 @@ type WireZone = (u32, u32, i32, i32);
 /// waited for.
 pub(crate) struct Captures {
     table: Mutex<Table>,
+    clipboards: Arc<Clipboards>,
     backend: Arc<dyn MutterBackend>,
     deadline: Duration,
     /// Where `Close` asks for its session to close once its call returned.
@@ -59,15 +64,18 @@ struct Table {
 }
 
 impl Captures {
-    /// The sessions of `backend`, waiting `deadline` for each of its answers; those `Close`
-    /// closes are closed by whoever reads `later`'s notices.
+    /// The sessions of `backend`, waiting `deadline` for each of its answers, that
+    /// `clipboards` admits; those `Close` closes are closed by whoever reads `later`'s
+    /// notices.
     pub(crate) fn new(
         backend: Arc<dyn MutterBackend>,
         deadline: Duration,
         later: MutterHandle,
+        clipboards: Arc<Clipboards>,
     ) -> Arc<Self> {
         Arc::new(Self {
             table: Mutex::default(),
+            clipboards,
             backend,
             deadline,
             later,
@@ -86,10 +94,17 @@ impl Captures {
                 "kokeWM cannot tell when a caller leaves the bus".into(),
             ));
         }
+        let owned = table.sessions.iter().filter(|(_, of)| of == owner);
+        if owned.count() >= PER_CALLER {
+            return Err(fdo::Error::LimitsExceeded(format!(
+                "the caller has {PER_CALLER} input capture sessions, the most one may"
+            )));
+        }
         let id = CaptureId(table.next);
         table.next += 1;
         table.sessions.push((id, owner.to_owned()));
         self.backend.input_capture(CaptureRequest::Open(id, kinds));
+        self.clipboards.admit(ClipboardUser::Capture(id), owner);
         Ok(id)
     }
 
@@ -239,6 +254,7 @@ impl Captures {
             };
             table.sessions.remove(at).1
         };
+        self.clipboards.dismiss(ClipboardUser::Capture(id));
         let path = path_of(id);
         if let Ok(to) = emitter_to(conn, path.clone(), &owner)
             && let Err(e) = CaptureSessionFace::closed(&to).await
@@ -246,6 +262,7 @@ impl Captures {
             tracing::debug!(%e, "cannot signal the session's end");
         }
         let server = conn.object_server();
+        let _ = server.remove::<ClipboardFace, _>(path.as_str()).await;
         let _ = server.remove::<CaptureSessionFace, _>(path.as_str()).await;
         tracing::debug!(session = id.get(), "an input capture session closed");
         true
@@ -288,8 +305,15 @@ impl InputCaptureFace {
             id,
             captures: Arc::clone(&self.captures),
         };
+        let clipboards = Arc::clone(&self.captures.clipboards);
+        let clipboard = ClipboardFace::new(ClipboardUser::Capture(id), clipboards);
         let path = owned_path(SESSION_PATH, id.get())?;
-        if let Err(e) = conn.object_server().at(&path, session).await {
+        let server = conn.object_server();
+        let made = async {
+            server.at(&path, session).await?;
+            server.at(&path, clipboard).await
+        };
+        if let Err(e) = made.await {
             self.captures.close_session(conn, id).await;
             return Err(fdo::Error::Failed(e.to_string()));
         }
@@ -406,7 +430,7 @@ impl CaptureSessionFace {
 }
 
 /// The path of the session `id`'s object.
-fn path_of(id: CaptureId) -> String {
+pub(super) fn path_of(id: CaptureId) -> String {
     format!("{SESSION_PATH}{}", id.get())
 }
 
@@ -441,7 +465,8 @@ mod tests {
         let backend = Arc::new(FakeMutterBackend::new(DisplayState::default(), answers));
         let (later, _) = MutterHandle::channel();
         let deadline = Duration::from_millis(200);
-        let captures = Captures::new(Arc::clone(&backend) as _, deadline, later);
+        let clipboards = Clipboards::new(Arc::clone(&backend) as _, deadline);
+        let captures = Captures::new(Arc::clone(&backend) as _, deadline, later, clipboards);
         let id = captures.open(":1.4", DeviceKinds::ALL).unwrap();
         (captures, backend, id)
     }
@@ -466,6 +491,17 @@ mod tests {
             ]
         );
         assert_ne!(captures.open(":1.4", DeviceKinds::ALL).unwrap(), id);
+    }
+
+    #[test]
+    fn a_caller_has_so_many_sessions() {
+        let (captures, _backend, _) = desk(FakeAnswers::Answer);
+        let open = |owner| captures.open(owner, DeviceKinds::ALL);
+        for _ in 1..PER_CALLER {
+            open(":1.4").unwrap();
+        }
+        assert!(matches!(open(":1.4"), Err(fdo::Error::LimitsExceeded(_))));
+        open(":1.5").unwrap();
     }
 
     #[test]

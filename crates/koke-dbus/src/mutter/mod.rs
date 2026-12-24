@@ -25,11 +25,13 @@ mod remote_table;
 mod screen_cast;
 mod screen_saver;
 mod screenshot;
+mod selection;
 mod service_channel;
 
 use std::os::fd::OwnedFd;
 
 pub use capture::{BarrierRefusal, CaptureId, CaptureNotice, CaptureRequest, Line, Zone, Zones};
+pub(crate) use clipboard::Clipboards;
 pub(crate) use display_config::DisplayConfigFace;
 #[cfg(feature = "testing")]
 pub use fake::{
@@ -40,8 +42,7 @@ pub(crate) use input_capture::{Captures, InputCaptureFace};
 pub(crate) use introspect::IntrospectFace;
 pub(crate) use power_management::PowerManagementFace;
 pub use remote::{
-    AxisSource, ClipboardRequest, DeviceKinds, LockKeys, RemoteId, RemoteInput, RemoteNotice,
-    RemoteRequest,
+    AxisSource, DeviceKinds, LockKeys, RemoteId, RemoteInput, RemoteNotice, RemoteRequest,
 };
 pub(crate) use remote_desktop::{RemoteDesktopFace, Remotes};
 pub(crate) use screen_cast::{Casts, ScreenCastFace};
@@ -51,6 +52,7 @@ pub use screenshot::{
     PICK_BUSY, PICK_CANCELLED, PickError, PickId, PickKind, PickRequest, PickResult, Picked,
     ShotArea, ShotError, ShotKind, ShotName, ShotNameError, ShotRequest, ShotResult,
 };
+pub use selection::{ClipboardNotice, ClipboardRequest, ClipboardUser};
 pub(crate) use service_channel::ServiceChannelFace;
 use zbus::fdo;
 
@@ -106,6 +108,13 @@ pub trait MutterBackend: Send + Sync {
     /// A compositor without them drops it, which refuses it.
     fn input_capture(&self, request: CaptureRequest) {
         drop(request);
+    }
+
+    /// Carries out what a session does with the clipboard (`Clipboard`), in the order asked:
+    /// also between its other requests. A compositor without a clipboard for them drops it,
+    /// which refuses it.
+    fn clipboard(&self, user: ClipboardUser, request: ClipboardRequest) {
+        drop((user, request));
     }
 }
 
@@ -324,6 +333,8 @@ pub(crate) enum Notice {
     Capture(CaptureNotice),
     /// The input capture session's `Close` asked for it to close (after its call).
     CloseCapture(CaptureId),
+    /// What the compositor tells a session of the clipboard.
+    Clipboard(ClipboardUser, ClipboardNotice),
 }
 
 impl MutterHandle {
@@ -371,6 +382,12 @@ impl MutterHandle {
     /// The input capture session `id` is to close (its `Close` returned).
     pub(crate) fn close_capture(&self, id: CaptureId) {
         let _ = self.0.try_send(Notice::CloseCapture(id));
+    }
+
+    /// Tells the session `user` of the clipboard. Nothing happens if it takes no part in it
+    /// any more.
+    pub fn clipboard(&self, user: ClipboardUser, notice: ClipboardNotice) {
+        let _ = self.0.try_send(Notice::Clipboard(user, notice));
     }
 
     /// The screen cast session `n` is to close (its `Stop` returned).
