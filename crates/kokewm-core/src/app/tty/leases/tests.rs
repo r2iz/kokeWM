@@ -145,6 +145,41 @@ fn a_monitor_that_is_off_does_not_count_as_one_left() {
     assert!(said(&log, IGNORED));
 }
 
+/// The list is read while the only monitor looks unplugged (switched off, behind a KVM switch),
+/// and would take it as it comes back. A monitor beside it keeps the list.
+#[test]
+fn a_list_read_without_a_monitor_is_judged_as_one_comes() {
+    let listed = ["DP-2".to_owned()];
+    let rules = LeaseRules {
+        listed: &listed,
+        ..DEFAULTS
+    };
+    let gone = || vec![unplugged(dp2()), unplugged(hdmi())];
+
+    let (mut leases, _) = Leases::new(vec![dp2(), unplugged(hdmi())], DEFAULTS, LINGER);
+    leases.connectors_read(gone(), DEFAULTS);
+    leases.rules_read(rules);
+    let (left, log) = capture(|| leases.connectors_read(vec![dp2(), unplugged(hdmi())], rules));
+    assert!(left.iter().any(|f| f.connector.id == DP2), "{left:?}");
+    assert!(leases.aside.is_empty());
+    assert!(said(&log, IGNORED), "{log:?}");
+
+    let (mut leases, _) = Leases::new(vec![dp2(), unplugged(hdmi())], DEFAULTS, LINGER);
+    leases.connectors_read(gone(), DEFAULTS);
+    leases.rules_read(rules);
+    let left = leases.connectors_read(vec![dp2(), hdmi()], rules);
+    assert!(left.iter().all(|f| f.connector.id != DP2), "{left:?}");
+    assert_eq!(leases.aside.len(), 1);
+
+    let turned_off = LeaseRules {
+        off: &|identity| identity.connector == "DP-2",
+        ..rules
+    };
+    let (mut leases, _) = Leases::new(vec![dp2()], turned_off, LINGER);
+    assert_eq!(leases.aside.len(), 1, "the desktop would not light it");
+    assert_eq!(leases.rules_read(rules), Some(vec![dp2()]));
+}
+
 /// A list that was ignored applies once another monitor is there and the configuration is
 /// read again; one that applies is not taken back as that monitor goes.
 #[test]
@@ -682,8 +717,10 @@ fn a_pause_ends_the_leases_and_the_activation_revokes_them() {
 fn a_lease_is_revoked_by_the_activation_that_succeeds() {
     let mut rig = Rig::with_headset();
     rig.ask(&[0]);
-    rig.kms.pause();
+    // As logind and the session do it.
+    rig.kms.lose_master();
     rig.serve_while(false);
+    rig.kms.pause();
     rig.journal.take();
 
     rig.kms.fail_next_activations(1);
@@ -701,6 +738,8 @@ fn a_lease_is_revoked_by_the_activation_that_succeeds() {
         ]
     );
     assert_eq!(rig.offered(), ["DP-4"]);
+    rig.roundtrip();
+    assert_eq!(rig.client.lease_offers(), 2, "offered anew");
 }
 
 #[test]
@@ -762,8 +801,9 @@ fn the_end_of_the_session_ends_every_lease() {
     rig.kms.lessee_lights();
     rig.journal.take();
     let now = rig.now;
+    rig.kms.refuse_next_end_of_lease(Errno::BUSY);
     rig.leases.end_all(&mut rig.kms, now);
-    assert_eq!(rig.journal.take(), [ended(1, false)]);
+    assert_eq!(rig.journal.take(), [ended(1, true), ended(1, false)]);
     assert!(rig.kms.lit_by_lessees().is_empty());
 }
 

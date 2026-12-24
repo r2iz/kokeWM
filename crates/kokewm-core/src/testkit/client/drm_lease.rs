@@ -87,6 +87,11 @@ impl TestClient {
         std::mem::take(&mut self.events.leases.told)
     }
 
+    /// How many connectors it was offered so far, withdrawn ones too.
+    pub(crate) fn lease_offers(&self) -> usize {
+        self.events.leases.connectors.len()
+    }
+
     /// A lease request made of the device bound last, with `connectors` requested and not
     /// submitted.
     pub(crate) fn lease_request(

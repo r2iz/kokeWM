@@ -7,14 +7,19 @@
 use std::time::Duration;
 
 use koke_gpu::testing::GpuSlot;
+use smithay::reexports::rustix::io::Errno;
 
 use super::Session;
 use super::heads::{edid, small};
+use crate::app::present_failures::MAX_OTHER_FAILURES;
 use crate::app::tty::outputs::HeadFacts;
 use crate::backend::tty::lease::LeaseKms as _;
 use crate::output::configure::HeadId;
 use crate::output::hotplug::Settle;
-use crate::testkit::client::{ClientLease, ClientLeaseConnector, LeaseAnswer, TestClient};
+use crate::testkit::client::{
+    ClientLease, ClientLeaseConnector, LeaseAnswer, ShmContents, TestClient,
+};
+use crate::testkit::fake_scanout::CommitFailure;
 use crate::testkit::fake_tty::{CRTCS, dp2_connector, dp4_connector, hdmi_a2_connector};
 use crate::testkit::tty_journal::{DeviceState, TtyEntry, TtyJournal};
 
@@ -63,8 +68,11 @@ impl Session {
         self.app.heads.ids()
     }
 
-    /// `client` leases the connector it was offered as `at`.
+    /// `client` leases the connector it was, or is still to be, offered as `at`.
     fn leases(&mut self, client: &mut TestClient, at: usize) -> ClientLease {
+        self.until(client, "the connector is offered", |_, c| {
+            c.lease_offers() > at
+        });
         let lease = client
             .ask_lease(&[ClientLeaseConnector(at)])
             .expect("a request");
@@ -93,17 +101,33 @@ fn a_headset_is_no_head_and_its_lease_ends_with_the_pause() {
     assert!(s.app.heads.iter().all(|(_, h)| !leased.contains(&h.crtc)));
     s.app.kms.lessee_lights();
 
+    s.app.kms.lose_master();
     s.pause();
     s.until(&mut client, "the lease is over", |_, c| {
         c.lease_answers(lease) == [LeaseAnswer::Granted, LeaseAnswer::Finished]
     });
+    assert_eq!(
+        s.app.kms.leased_crtcs(),
+        leased,
+        "not without the DRM master"
+    );
     // Not the DRM master yet: the lease is revoked by the reset that retries.
     s.app.kms.fail_next_activations(1);
+    s.journal.take();
     s.activate();
     s.until(&mut client, "the lease is taken back", |s, _| {
         s.app.kms.leased_crtcs().is_empty()
     });
     assert!(s.app.kms.lit_by_lessees().is_empty());
+    let journal = s.journal.take();
+    let at = |wanted: fn(&TtyEntry) -> bool| journal.iter().position(wanted);
+    let reset = at(|e| matches!(e, TtyEntry::KmsReset));
+    let revoked = at(|e| matches!(e, TtyEntry::RevokeLease { .. }));
+    let ended = at(|e| matches!(e, TtyEntry::EndLease { refused: false, .. }));
+    assert!(
+        reset.is_some() && reset < revoked && revoked < ended,
+        "{journal:?}"
+    );
     let again = s.leases(&mut client, 1);
     assert_eq!(client.lease_answers(again), [LeaseAnswer::Granted]);
     assert_eq!(s.heads_driven(), [DP2]);
@@ -142,15 +166,17 @@ fn a_listed_monitor_leaves_the_desktop_is_leased_and_comes_back() {
     s.end();
 }
 
+/// `facts` of a connector only one CRTC, the same for all of them, can drive.
+fn on_one_crtc(mut facts: HeadFacts) -> HeadFacts {
+    facts.connector.possible_crtcs = vec![CRTCS[1]];
+    facts.connector.current_crtc = None;
+    facts
+}
+
 #[test]
 fn a_monitor_no_crtc_was_left_for_is_driven_after_the_lease() {
     let _slot = GpuSlot::acquire();
     let dir = tempfile::tempdir().expect("a directory");
-    let on_one_crtc = |mut facts: HeadFacts| {
-        facts.connector.possible_crtcs = vec![CRTCS[1]];
-        facts.connector.current_crtc = None;
-        facts
-    };
     let heads = vec![on_one_crtc(hdmi(false)), dp2(), on_one_crtc(headset())];
     let mut s = on(&dir, "", heads);
     let mut client = s.connect();
@@ -176,5 +202,63 @@ fn a_monitor_no_crtc_was_left_for_is_driven_after_the_lease() {
     );
     assert!(end.is_some() && end < lit, "{journal:?}");
     s.until_no_flip_pending("the frames are flipped");
+    s.end();
+}
+
+/// `outputs.toml` is read again while the CRTC of the monitor it turns on is leased: the reload is
+/// refused, and carried out once the lease is over.
+#[test]
+fn a_monitor_turned_on_during_a_lease_is_driven_after_it() {
+    let _slot = GpuSlot::acquire();
+    let dir = tempfile::tempdir().expect("a directory");
+    let outputs = dir.path().join("outputs.toml");
+    let hdmi_enabled = |enabled: bool| {
+        let matched = "[[output]]\nmatch = { connector = \"HDMI-A-2\" }\n";
+        std::fs::write(&outputs, format!("{matched}enabled = {enabled}\n")).expect("written");
+    };
+    hdmi_enabled(false);
+    let heads = vec![on_one_crtc(hdmi(true)), dp2(), on_one_crtc(headset())];
+    let mut s = on(&dir, "", heads);
+    assert_eq!(s.heads_driven(), [DP2]);
+    let mut client = s.connect();
+    let lease = s.leases(&mut client, 0);
+    assert_eq!(client.lease_answers(lease), [LeaseAnswer::Granted]);
+
+    hdmi_enabled(true);
+    s.app.runtime.state_mut().reload_config().expect("reloaded");
+    s.until(&mut client, "the reload waits", |s, _| {
+        s.app.reload_waits_for_lease
+    });
+    assert_eq!(s.heads_driven(), [DP2]);
+
+    client.destroy_lease(lease);
+    s.until(&mut client, "HDMI-A-2 is driven", |s, _| {
+        s.heads_driven().contains(&HDMI)
+    });
+    assert!(!s.app.reload_waits_for_lease);
+    s.until_no_flip_pending("the frames are flipped");
+    s.end();
+}
+
+/// A lessee's modeset that takes in the desktop's CRTC refuses more frames in a row than end the
+/// session without a lease.
+#[test]
+fn a_lessees_modeset_that_keeps_kms_busy_does_not_end_the_session() {
+    let _slot = GpuSlot::acquire();
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut s = on(&dir, "", vec![dp2(), headset()]);
+    let mut client = s.connect();
+    let toplevel = s.map_window(&mut client);
+    let lease = s.leases(&mut client, 0);
+    assert_eq!(client.lease_answers(lease), [LeaseAnswer::Granted]);
+
+    client
+        .attach_shm(toplevel, ShmContents::Zero)
+        .expect("a commit");
+    let refusals = usize::try_from(MAX_OTHER_FAILURES).expect("a small limit") + 1;
+    s.fail_queues(&mut client, CommitFailure::Errno(Errno::BUSY), refusals);
+    assert!(!s.app.stop.is_stopping(), "{:?}", s.app.stop.reason());
+    let queued = s.queued();
+    s.until(&mut client, "a frame is queued", |s, _| s.queued() > queued);
     s.end();
 }

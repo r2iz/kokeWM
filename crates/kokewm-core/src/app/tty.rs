@@ -218,6 +218,9 @@ pub(crate) struct TtyApp<C: ScanoutChain, K: KmsSession + ConnectorColors, V: Vt
     hotplug: TtyHotplug<K>,
     /// The connectors that are not the desktop's, and the clients' leases of them.
     leases: Leases,
+    /// `outputs.toml` asked for a monitor no CRTC is left for while a lease has one: it is read
+    /// again once a lease gave one back.
+    reload_waits_for_lease: bool,
     /// Wakes the loop when a change of the heads settles or a global of a head let go is
     /// due to be destroyed.
     hotplug_timer: DeadlineTimer<Self>,
@@ -485,6 +488,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             wishes,
             hotplug,
             leases,
+            reload_waits_for_lease: false,
             hotplug_timer: DeadlineTimer::new(handle.clone(), Self::on_hotplug_timer),
             desired: desired.clone(),
             shown: DesiredOutputs::default(),

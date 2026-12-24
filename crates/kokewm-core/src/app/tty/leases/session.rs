@@ -9,6 +9,7 @@ use crate::app::tty::TtyApp;
 use crate::app::tty::outputs::HeadFacts;
 use crate::backend::tty::color::ConnectorColors;
 use crate::backend::tty::kms::KmsSession;
+use crate::backend::tty::lease::LeaseKms as _;
 use crate::backend::tty::seat::VtSwitch;
 use crate::output::drm::ScanoutChain;
 
@@ -40,15 +41,23 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
     }
 
-    /// Serves the leases (each iteration). A monitor no CRTC was left for is driven once a
-    /// lease freed one.
+    /// Serves the leases (each iteration). The monitors no CRTC was left for are driven once a
+    /// lease freed one, as far as the CRTCs go, and so is what `outputs.toml` asked meanwhile.
     pub(in crate::app::tty) fn serve_leases(&mut self) {
         let active = self.session.is_active() && !self.stop.is_stopping();
-        if self.leases.is_idle(self.runtime.state_mut()) {
+        let idle = self.leases.is_idle(self.runtime.state_mut());
+        let freed = !idle && self.serve_leases_while(active).freed;
+        if !active {
             return;
         }
-        if self.serve_leases_while(active).freed && active {
-            self.reapply_desired();
+        // The leases a pause ended freed their CRTCs with the activation.
+        if self.reload_waits_for_lease && (freed || self.kms.leased_crtcs().is_empty()) {
+            self.reload_outputs();
+            self.follow_lease_rules();
+        }
+        if freed && self.shown != self.desired {
+            self.configure_wanted(self.desired.clone());
+            self.lay_out_heads();
         }
     }
 

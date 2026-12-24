@@ -34,6 +34,9 @@ use crate::protocols::drm_lease::{DrmLeaseHandler as _, LeaseAsk, LeaseId, Offer
 
 /// How long after the device refused something it is asked again.
 const ASK_AGAIN: Duration = Duration::from_secs(1);
+/// How often the end of the session tries to end a lease: there is no later. The device waits
+/// a little for the lessee's last frame each time.
+const LAST_TRIES: u32 = 10;
 
 /// What sets a connector aside, or keeps it the desktop's.
 #[derive(Copy, Clone)]
@@ -126,9 +129,11 @@ impl Asking {
 pub(super) struct Leases {
     /// Every connector as it was last read.
     read: Vec<HeadFacts>,
-    /// `[lease] connectors`, and what of it applies ([`usable`]).
+    /// `[lease] connectors`, and what of it applies ([`Self::judge`]).
     listed: Vec<String>,
     applied: Vec<String>,
+    /// The desktop had no monitor to light as the list was judged, with it or without it.
+    judged_without_monitor: bool,
     /// The connected connectors set aside.
     aside: Vec<HeadFacts>,
     held: BTreeMap<LeaseId, Held>,
@@ -157,8 +162,9 @@ impl Leases {
         linger: Duration,
     ) -> (Self, Vec<HeadFacts>) {
         let mut leases = Self {
-            applied: usable(&read, rules),
-            listed: rules.listed.to_vec(),
+            listed: Vec::new(),
+            applied: Vec::new(),
+            judged_without_monitor: false,
             read: Vec::new(),
             aside: Vec::new(),
             held: BTreeMap::new(),
@@ -170,6 +176,8 @@ impl Leases {
             lingering: Vec::new(),
             linger,
         };
+        tell_unknown(&read, rules.listed);
+        leases.judge(&read, rules);
         let left = leases.split(read, rules);
         (leases, left)
     }
@@ -180,29 +188,55 @@ impl Leases {
         self.changed = true;
     }
 
-    /// The connectors were `read` again: what is left of them to the desktop.
+    /// The connectors were `read` again: what is left of them to the desktop. A list judged
+    /// without a monitor is judged again: it may be the one that came that the list takes.
     pub(super) fn connectors_read(
         &mut self,
         read: Vec<HeadFacts>,
         rules: LeaseRules<'_>,
     ) -> Vec<HeadFacts> {
+        if self.judged_without_monitor {
+            self.judge(&read, rules);
+        }
         self.split(read, rules)
     }
 
     /// The configuration or `outputs.toml` was read again: what is left to the desktop now,
-    /// if that is not what it was. A list that was ignored is judged again; one that applies
-    /// stays so.
+    /// if that is not what it was. A list that was ignored, or judged without a monitor, is
+    /// judged again; one that applies stays so.
     pub(super) fn rules_read(&mut self, rules: LeaseRules<'_>) -> Option<Vec<HeadFacts>> {
-        if self.listed != rules.listed || self.applied != self.listed {
-            self.listed = rules.listed.to_vec();
-            self.applied = usable(&self.read, rules);
+        let read = std::mem::take(&mut self.read);
+        let settled = self.applied == self.listed && !self.judged_without_monitor;
+        if self.listed != rules.listed || !settled {
+            tell_unknown(&read, rules.listed);
+            self.judge(&read, rules);
         }
         let connectors =
             |aside: &[HeadFacts]| -> Vec<u32> { aside.iter().map(|f| f.connector.id).collect() };
         let was = connectors(&self.aside);
-        let read = std::mem::take(&mut self.read);
         let left = self.split(read, rules);
         (connectors(&self.aside) != was).then_some(left)
+    }
+
+    /// Decides what of `[lease] connectors` applies to the connectors `read`: all of it, or
+    /// none, with a WARN, where it alone would leave the desktop without a monitor to light.
+    fn judge(&mut self, read: &[HeadFacts], rules: LeaseRules<'_>) {
+        let without = LeaseRules {
+            listed: &[],
+            ..rules
+        };
+        let leaves_one = rules.leave_a_head(read);
+        self.judged_without_monitor = !leaves_one && !without.leave_a_head(read);
+        self.listed = rules.listed.to_vec();
+        self.applied = if leaves_one || self.judged_without_monitor {
+            self.listed.clone()
+        } else {
+            tracing::warn!(
+                listed = ?rules.listed,
+                "[lease] connectors would leave the desktop without a monitor; it is ignored"
+            );
+            Vec::new()
+        };
     }
 
     fn split(&mut self, read: Vec<HeadFacts>, rules: LeaseRules<'_>) -> Vec<HeadFacts> {
@@ -491,7 +525,12 @@ impl Leases {
         for held in std::mem::take(&mut self.held).into_values() {
             self.ending.insert(held.number, Vec::new());
         }
-        self.end_over(kms, now);
+        for _ in 0..LAST_TRIES {
+            self.end_over(kms, now);
+            if self.ending.is_empty() {
+                break;
+            }
+        }
     }
 
     /// When a global is to be destroyed or something asked of the device again.
@@ -512,27 +551,13 @@ impl Leases {
     }
 }
 
-/// What of `[lease] connectors` applies to the connectors `read`: all of it (a WARN for a
-/// name no connector has), or none, with a WARN, where it alone would leave the desktop
-/// without a monitor.
-fn usable(read: &[HeadFacts], rules: LeaseRules<'_>) -> Vec<String> {
-    for name in rules.listed {
+/// A WARN for each name `listed` in `[lease] connectors` that none of the connectors `read` has.
+fn tell_unknown(read: &[HeadFacts], listed: &[String]) {
+    for name in listed {
         if !read.iter().any(|f| f.connector.name == *name) {
             tracing::warn!(%name, "[lease] connectors names no connector of the KMS device");
         }
     }
-    let without = LeaseRules {
-        listed: &[],
-        ..rules
-    };
-    if !rules.leave_a_head(read) && without.leave_a_head(read) {
-        tracing::warn!(
-            listed = ?rules.listed,
-            "[lease] connectors would leave the desktop without a monitor; it is ignored"
-        );
-        return Vec::new();
-    }
-    rules.listed.to_vec()
 }
 
 /// What the clients are told of the connector of `facts`.

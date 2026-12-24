@@ -375,6 +375,11 @@ impl FakeKms {
         self.master
     }
 
+    /// logind takes the DRM master away, which it does before it tells kokeWM about the pause.
+    pub(crate) fn lose_master(&mut self) {
+        self.master = false;
+    }
+
     /// What the device reports of `connector` now.
     pub(crate) fn connector(&self, connector: u32) -> Option<ConnectorFacts> {
         self.heads
