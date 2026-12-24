@@ -21,7 +21,7 @@ M9 の設計候補。実装方式と権限モデルは未決。4 章の Q1〜Q11
 | [画面キャプチャ](../../crates/kokewm-core/src/app/capture.rs) | `CAPTURE` 権限で ext-image-copy-capture と wlr-screencopy v3 を利用できる。ext はモニター、toplevel、カーソルの各セッションに、wlr は出力全体と出力内の指定領域に対応する。上限はクライアントごとに 64、全体で 1024。 |
 | [シェル関連のプロトコル](../adr/0030-shell-protocols.md) | ext-foreign-toplevel-list、wlr-foreign-toplevel、wlr-output-management、output-power、wlr と ext の data-control に対応。 |
 | [IPC](../../crates/koke-ipc/src/request.rs) | `SO_PEERCRED` で同じ UID に限定。ウィンドウ一覧、アクティブ化、終了要求、ワークスペース操作、イベント購読、`kokectl screenshot window` に対応。ID は ext-foreign-toplevel の identifier と共通で、タイトルは返さない。入力を送る API はない。 |
-| [RemoteDesktop](../../crates/koke-dbus/src/mutter/screen_cast.rs) と libei | RemoteDesktop のセッション ID を指定すると `NotSupported` を返す。Smithay の libei バックエンドは無効。 |
+| [RemoteDesktop](../../crates/koke-dbus/src/mutter/screen_cast.rs) と libei | この調査の時点では `NotSupported` を返していた。2026-12-24 に [ADR-042](../adr/0042-remote-desktop-and-input-capture.md) で実装した。 |
 
 [`ClientCaps`](../../crates/kokewm-core/src/app/client/caps.rs) は `u16` のうち 13 ビットを使用し、残りは 3 ビット。security-context 経由で接続するサンドボックス内のクライアントには権限を付与しない。
 
@@ -69,7 +69,7 @@ wayvnc のバイナリと man ページから整理した要件。実際の接�
 | P1-3 | 大 | 複数の seat に対応し、`ext-transient-seat-v1` の `ext_transient_seat_manager_v1` を独自実装する。ロック中はすべての VNC 用 seat の入力先をロック画面に限定する。Smithay の変更条件は 3 章を参照。 |
 | P1-4 | 完了 | [#32](https://github.com/sim1222/kokeWM/issues/32) の wayfreeze 対応で [wlr-screencopy v3](../adr/0010-capture-scheduling.md#wlr-screencopy-v3) を追加した。 |
 
-RemoteDesktop ポータルと libei は別途検討する。この計画では [ADR-024](../adr/0024-portal-and-dbus-faces.md) の `NotSupported` を維持する。
+RemoteDesktop ポータルと libei はこの計画に含めず、[ADR-042](../adr/0042-remote-desktop-and-input-capture.md) で扱う。
 
 ## 3. P2 — エージェント向けの操作 API
 
