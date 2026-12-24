@@ -403,7 +403,7 @@ impl State {
         let group = self
             .windows
             .group(window)
-            .zip(self.output_of_window(window));
+            .zip(self.output_of_restored(window));
         self.windows.is_minimized(window)
             || group.is_some_and(|(group, on)| self.windows.group_hides_on(group, on))
     }

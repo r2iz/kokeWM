@@ -57,6 +57,8 @@ struct Coming {
 #[derive(Debug, Default)]
 pub(super) struct Restoring {
     coming: BTreeMap<WindowId, Coming>,
+    /// The outputs those still to map were placed on: they have no size yet to tell.
+    placed_on: BTreeMap<WindowId, OutputId>,
     /// Those that are to go into a workspace.
     pub(super) awaiting: Awaiting,
     /// The generations of the windows, their groups and the outputs as the windows were read
@@ -139,6 +141,7 @@ impl State {
         let restore = &mut self.session_restore;
         restore.sessions.toplevel_gone(toplevel);
         restore.windows.coming.remove(&id);
+        restore.windows.placed_on.remove(&id);
         restore.windows.awaiting.forget(id);
     }
 
@@ -268,7 +271,11 @@ impl State {
             self.windows.may_show_group(output?, group).then_some(group)
         });
         if let Some(workspace) = workspace {
-            self.await_workspace(id, workspace, output, its_own);
+            self.await_workspace(id, workspace, its_own);
+        }
+        if let Some(output) = output {
+            let placed_on = &mut self.session_restore.windows.placed_on;
+            placed_on.insert(id, output);
         }
         let minimized = scope == Scope::Whole && remembered.minimized;
         let is_hidden = |group| output.is_some_and(|on| self.windows.group_hides_on(group, on));
@@ -310,22 +317,42 @@ impl State {
         None
     }
 
+    /// The output window `id` is on, or was placed on if it was restored and is still to map.
+    pub(in crate::app) fn output_of_restored(&self, id: WindowId) -> Option<OutputId> {
+        let placed_on = self.session_restore.windows.placed_on.get(&id).copied();
+        placed_on
+            .filter(|&output| self.outputs.get(output).is_some())
+            .or_else(|| self.output_of_window(id))
+    }
+
     /// Window `id` is about to map at `size`. If it has its home on a monitor that is there now
     /// (it came since the window was placed: the policy, which brings windows home, knows of
-    /// mapped ones alone), it goes onto that monitor, in no group yet. Returns its frame there.
+    /// mapped ones alone), it goes onto that monitor and into its workspace, else out of a group
+    /// that monitor does not show. Returns its frame there.
     pub(in crate::app) fn take_home_before_map(
         &mut self,
         id: WindowId,
         size: Size<f64, GlobalLogical>,
     ) -> Option<Rect<f64, GlobalLogical>> {
+        self.session_restore.windows.placed_on.remove(&id);
         let home = self.windows.home(id)?;
         let mode = self.windows.mode(id)?;
-        let (_, entry) = (self.outputs.iter()).find(|(_, entry)| home.is_on(&entry.identity))?;
+        let (output, entry) =
+            (self.outputs.iter()).find(|(_, entry)| home.is_on(&entry.identity))?;
         let area = entry.frame.logical_rect().to_f64();
         let frame = home.place_on(area, entry.usable.to_f64(), mode);
         let there = Rect::new(frame.origin(), size).ok()?;
+        let its_own = self
+            .awaited_workspace(id)
+            .and_then(|workspace| self.group_of(workspace, Some(output)));
+        let placed_in = self.windows.group(id);
+        let group =
+            its_own.or(placed_in.filter(|&group| self.windows.may_show_group(output, group)));
         self.windows.apply(WmOp::Place(id, there)).ok()?;
-        let _known = self.windows.apply(WmOp::SetGroup(id, None));
+        let _known = self.windows.apply(WmOp::SetGroup(id, group));
+        if its_own.is_some_and(|group| self.windows.group_hides_on(group, output)) {
+            self.refuse_earlier_activations(id);
+        }
         Some(frame)
     }
 

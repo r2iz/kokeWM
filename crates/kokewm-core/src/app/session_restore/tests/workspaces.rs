@@ -5,6 +5,7 @@
 
 use std::path::Path;
 
+use koke_geom::{GlobalLogical, Rect};
 use koke_policy::contract::{Command, GridCell, GroupDecl, GroupId, HeadIdentity, PolicyOutputId};
 use koke_policy::session::PROTOCOL_VERSION;
 
@@ -16,7 +17,7 @@ use crate::app::activation::Outcome;
 use crate::app::client::ClientState;
 use crate::app::policy::bridge::{self, Effect};
 use crate::output::configure::HeadId;
-use crate::testkit::client::{SessionReason, TestClient, TokenSpec};
+use crate::testkit::client::{ClientToplevel, SeatEvent, SessionReason, TestClient, TokenSpec};
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::{BTN_LEFT, KEY_LEFTMETA};
 use crate::wm::ops::WmOp;
@@ -590,41 +591,96 @@ fn a_workspace_of_a_monitor_that_is_away_is_kept() {
     assert_eq!(frame_of(&fixture, &win), was);
 }
 
-/// The monitor of a window comes while its client is still to draw it: it maps there, in its
-/// workspace.
-#[test]
-fn a_window_maps_on_its_monitor_though_that_came_after_its_first_commit() {
-    let state = state_dir();
-    let was = rect(1400.0, 100.0, 500.0, 300.0);
-    let mut fixture = started(Fixture::two_outputs().expect("a fixture"), state.path());
+/// An application whose window was at `was`, on the second of two monitors, in group `group` of
+/// [`of_two_monitors`], in a session of the state directory `state` that ended; its session's id.
+fn left_on_two_monitors(state: &Path, was: Rect<f64, GlobalLogical>, group: u32) -> String {
+    let mut fixture = started(Fixture::two_outputs().expect("a fixture"), state);
     declare(&mut fixture, of_two_monitors(1));
     let mut app = App::new(&mut fixture);
     let win = app.open(&mut fixture, "w");
     place(&mut fixture, &mut app, &win, was);
-    send_to(&mut fixture, &mut app, &win, 4);
+    send_to(&mut fixture, &mut app, &win, group);
     let id = app.id.clone();
     ended(fixture, vec![app]);
+    id
+}
 
-    let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
-    declare(&mut fixture, of_two_monitors(1)[..2].to_vec());
-    let mut app = App::again(&mut fixture, RESTORE, &id);
+/// The first commit of the window "w" as it was; its client is still to draw it.
+fn commit_first(fixture: &mut Fixture, app: &mut App) -> ClientToplevel {
     let toplevel = app.client.create_toplevel_without_commit().expect("one");
     app.client
         .restore_in_session(app.session, toplevel, "w")
         .expect("a request");
     app.client.commit(toplevel).expect("the first commit");
-    app.roundtrip(&mut fixture);
-    let second = fixture.plug_output("fixture-2", right_of_the_first(), HeadId(7));
-    declare(&mut fixture, of_two_monitors(1));
-    take_size(&mut app.client, toplevel);
-    app.roundtrip(&mut fixture);
-    let window = *window_ids(&fixture).last().expect("the window");
-    let windows = fixture.state().windows();
-    assert_eq!(windows.rect(window), Some(was));
-    assert_eq!(windows.output_of(window), Some(second));
-    assert_eq!(windows.home(window), None);
-    assert_eq!(windows.group(window), Some(groups::GroupId(4)));
-    windows.verify_invariants().expect("in order");
+    app.roundtrip(fixture);
+    toplevel
+}
+
+/// The windows go into their workspaces before a loop iteration's frames, and what is read of
+/// them after the frames moves nothing: nobody would draw that until something else changes.
+#[test]
+fn a_window_that_is_home_moves_before_the_frames() {
+    let state = state_dir();
+    let id = left_on_two_monitors(state.path(), rect(1400.0, 100.0, 500.0, 300.0), 4);
+
+    let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+    declare(&mut fixture, of_two_monitors(1)[..2].to_vec());
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let win = app.reopen(&mut fixture, "w");
+    fixture.plug_output("fixture-2", right_of_the_first(), HeadId(7));
+    assert_eq!(fixture.state().windows().home(win.id), None, "it is home");
+    let state = fixture.state_mut();
+    // As when its place waited for its size, and the policy's batch did not.
+    let groups = of_two_monitors(1).into_iter().map(bridge::group_spec);
+    state.windows.declare_groups(groups.collect());
+    let _drawn = state.take_redraw();
+    state.refresh_published();
+    assert!(!state.redraw_pending());
+    assert_ne!(state.windows().group(win.id), Some(groups::GroupId(4)));
+    state.follow_restored_windows();
+    assert_eq!(state.windows().group(win.id), Some(groups::GroupId(4)));
+    assert!(state.redraw_pending());
+}
+
+/// The monitor of a window comes while its client is still to draw it: it maps there, in its
+/// workspace, whether or not the policy kept that while the monitor was away. It takes no
+/// focus, and what its application was started with does not bring the user there.
+#[test]
+fn a_window_maps_on_its_monitor_though_that_came_after_its_first_commit() {
+    let state = state_dir();
+    let was = rect(1400.0, 100.0, 500.0, 300.0);
+    let id = left_on_two_monitors(state.path(), was, 4);
+
+    for kept in [2, 4] {
+        let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+        declare(&mut fixture, of_two_monitors(1)[..kept].to_vec());
+        let (_client, focused, started_with) = focused_client(&mut fixture);
+        let mut app = App::again(&mut fixture, RESTORE, &id);
+        let toplevel = commit_first(&mut fixture, &mut app);
+        let second = fixture.plug_output("fixture-2", right_of_the_first(), HeadId(7));
+        declare(&mut fixture, of_two_monitors(1));
+        take_size(&mut app.client, toplevel);
+        app.roundtrip(&mut fixture);
+        let window = *window_ids(&fixture).last().expect("the window");
+        let windows = fixture.state().windows();
+        assert_eq!(windows.rect(window), Some(was));
+        assert_eq!(windows.output_of(window), Some(second));
+        assert_eq!(windows.home(window), None);
+        assert_eq!(windows.group(window), Some(groups::GroupId(4)));
+        assert_eq!(windows.focus(), Some(focused));
+        windows.verify_invariants().expect("in order");
+        let mut told = app.client.seat_events().iter();
+        let is_focus = |event: &SeatEvent| matches!(event, SeatEvent::KeyboardEnter { .. });
+        assert!(!told.any(is_focus), "not even for a moment");
+
+        app.client
+            .activate(toplevel, &started_with)
+            .expect("a request");
+        app.roundtrip(&mut fixture);
+        let outcomes = fixture.state().activation_outcomes();
+        assert_eq!(outcomes.last(), Some(&(window, Outcome::Refused)));
+        ended(fixture, vec![app]);
+    }
 }
 
 /// Two monitors hold parts of a window: the one that holds most of it is its own, though its
@@ -633,23 +689,11 @@ fn a_window_maps_on_its_monitor_though_that_came_after_its_first_commit() {
 fn a_window_across_two_monitors_waits_for_the_workspace_of_its_own() {
     let state = state_dir();
     let was = rect(1200.0, 100.0, 500.0, 300.0);
-    let mut fixture = started(Fixture::two_outputs().expect("a fixture"), state.path());
-    declare(&mut fixture, of_two_monitors(1));
-    let mut app = App::new(&mut fixture);
-    let win = app.open(&mut fixture, "w");
-    place(&mut fixture, &mut app, &win, was);
-    send_to(&mut fixture, &mut app, &win, 4);
-    let id = app.id.clone();
-    ended(fixture, vec![app]);
+    let id = left_on_two_monitors(state.path(), was, 4);
 
     let mut fixture = started(Fixture::two_outputs().expect("a fixture"), state.path());
     let mut app = App::again(&mut fixture, RESTORE, &id);
-    let toplevel = app.client.create_toplevel_without_commit().expect("one");
-    app.client
-        .restore_in_session(app.session, toplevel, "w")
-        .expect("a request");
-    app.client.commit(toplevel).expect("the first commit");
-    app.roundtrip(&mut fixture);
+    let toplevel = commit_first(&mut fixture, &mut app);
     declare(&mut fixture, of_two_monitors(1));
     take_size(&mut app.client, toplevel);
     app.roundtrip(&mut fixture);
@@ -658,31 +702,94 @@ fn a_window_across_two_monitors_waits_for_the_workspace_of_its_own() {
     assert_eq!(fixture.state().windows().rect(window), Some(was));
 }
 
+/// Its own monitor shows its workspace: what its application was started with holds, though the
+/// monitor its corner is on shows another.
+#[test]
+fn a_window_across_two_monitors_is_in_sight_on_its_own() {
+    let state = state_dir();
+    let id = left_on_two_monitors(state.path(), rect(1200.0, 100.0, 500.0, 300.0), 3);
+
+    let mut fixture = started(Fixture::two_outputs().expect("a fixture"), state.path());
+    let (_client, _, started_with) = focused_client(&mut fixture);
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let toplevel = commit_first(&mut fixture, &mut app);
+    declare(&mut fixture, of_two_monitors(1));
+    app.client
+        .activate(toplevel, &started_with)
+        .expect("a request");
+    app.roundtrip(&mut fixture);
+    let window = *window_ids(&fixture).last().expect("the window");
+    assert_eq!(group_of(&fixture, window), Some(3));
+    let outcomes = fixture.state().activation_outcomes();
+    assert_eq!(outcomes.last(), Some(&(window, Outcome::UntilMapped)));
+}
+
+/// Drags `win` by `by` from inside it, up to the drop: the button is still down.
+fn drag(fixture: &mut Fixture, win: &Win, by: (f64, f64)) {
+    let at = frame_of(fixture, win).origin();
+    fixture.key(KEY_LEFTMETA, true);
+    fixture.pointer_at(at.x() + 5.0, at.y() + 5.0);
+    fixture.button(BTN_LEFT, true);
+    fixture.key(KEY_LEFTMETA, false);
+    fixture.pointer_at(at.x() + 5.0 + by.0, at.y() + 5.0 + by.1);
+    assert!(fixture.state().interactive.holds(win.id));
+}
+
+/// The policy declares its workspaces while the user drags a window that waits for its own: it
+/// does not vanish from their hand, nor as they drop it.
+#[test]
+fn a_window_the_user_drags_does_not_go_to_its_workspace() {
+    let state = state_dir();
+    let id = left_in(state.path(), 4, &[("w", 1)]);
+
+    let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let win = app.reopen(&mut fixture, "w");
+    drag(&mut fixture, &win, (40.0, 30.0));
+    for _ in 0..2 {
+        open_policy(&mut fixture, grid(1, 4), &[&win]);
+        app.roundtrip(&mut fixture);
+        assert_eq!(group_of(&fixture, win.id), Some(1));
+    }
+    fixture.button(BTN_LEFT, false);
+    app.roundtrip(&mut fixture);
+    open_policy(&mut fixture, grid(1, 4), &[&win]);
+    app.roundtrip(&mut fixture);
+    assert_eq!(group_of(&fixture, win.id), Some(1));
+    assert!(fixture.state().windows().is_shown(win.id));
+}
+
+/// The built-in policy has no such workspace, and the user takes the window to another of its
+/// before their own policy, which has it, runs: the window stays where they took it.
+#[test]
+fn a_window_taken_elsewhere_between_the_declarations_stays_there() {
+    let state = state_dir();
+    let id = left_in(state.path(), 5, &[("w", 4)]);
+
+    let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let win = app.reopen(&mut fixture, "w");
+    open_policy(&mut fixture, grid(1, 4), &[&win]);
+    app.roundtrip(&mut fixture);
+    assert_eq!(group_of(&fixture, win.id), Some(1));
+    send_to(&mut fixture, &mut app, &win, 3);
+    open_policy(&mut fixture, grid(1, 5), &[]);
+    app.roundtrip(&mut fixture);
+    assert_eq!(group_of(&fixture, win.id), Some(3));
+}
+
 /// A policy may leave the windows of a monitor that came back where they are: one the user
 /// takes home by hand is in the workspace they dropped it in, not hidden in its former one.
 #[test]
 fn a_window_the_user_takes_home_stays_in_the_workspace_shown() {
     let state = state_dir();
-    let mut fixture = started(Fixture::two_outputs().expect("a fixture"), state.path());
-    declare(&mut fixture, of_two_monitors(1));
-    let mut app = App::new(&mut fixture);
-    let win = app.open(&mut fixture, "w");
-    let was = rect(1400.0, 100.0, 500.0, 300.0);
-    place(&mut fixture, &mut app, &win, was);
-    send_to(&mut fixture, &mut app, &win, 4);
-    let id = app.id.clone();
-    ended(fixture, vec![app]);
+    let id = left_on_two_monitors(state.path(), rect(1400.0, 100.0, 500.0, 300.0), 4);
 
     let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
     declare(&mut fixture, of_two_monitors(1)[..2].to_vec());
     let mut app = App::again(&mut fixture, RESTORE, &id);
     let win = app.reopen(&mut fixture, "w");
-    let is_here = frame_of(&fixture, &win).origin();
-    fixture.key(KEY_LEFTMETA, true);
-    fixture.pointer_at(is_here.x() + 50.0, is_here.y() + 50.0);
-    fixture.button(BTN_LEFT, true);
-    fixture.key(KEY_LEFTMETA, false);
-    fixture.pointer_at(is_here.x() + 60.0, is_here.y() + 60.0);
+    drag(&mut fixture, &win, (10.0, 10.0));
     fixture.plug_output("fixture-2", right_of_the_first(), HeadId(7));
     declare(&mut fixture, of_two_monitors(1));
     fixture.pointer_at(1600.0, 300.0);
