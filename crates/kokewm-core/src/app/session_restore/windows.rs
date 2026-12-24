@@ -322,18 +322,20 @@ impl State {
         None
     }
 
-    /// The output window `id` is on, or was placed on if it was restored and is still to map.
+    /// The output window `id` is on (the one that holds most of it, as its group sees it), or
+    /// was placed on if it was restored and is still to map.
     pub(in crate::app) fn output_of_restored(&self, id: WindowId) -> Option<OutputId> {
         let placed_on = self.session_restore.windows.placed_on.get(&id).copied();
         placed_on
             .filter(|&output| self.outputs.get(output).is_some())
+            .or_else(|| self.windows.output_of(id))
             .or_else(|| self.output_of_window(id))
     }
 
     /// Window `id` is about to map at `size`. If it has its home on a monitor that is there now
     /// (it came since the window was placed: the policy, which brings windows home, knows of
-    /// mapped ones alone), it goes onto that monitor and into its workspace, else out of a group
-    /// that monitor does not show. Returns its frame there.
+    /// mapped ones alone), it goes onto that monitor and into its workspace; if that is not
+    /// there, into no group, to join the one shown as it maps. Returns its frame there.
     pub(in crate::app) fn take_home_before_map(
         &mut self,
         id: WindowId,
@@ -347,15 +349,12 @@ impl State {
         let area = entry.frame.logical_rect().to_f64();
         let frame = home.place_on(area, entry.usable.to_f64(), mode);
         let there = Rect::new(frame.origin(), size).ok()?;
-        let its_own = self
+        let group = self
             .awaited_workspace(id)
             .and_then(|workspace| self.group_of(workspace, Some(output)));
-        let placed_in = self.windows.group(id);
-        let group =
-            its_own.or(placed_in.filter(|&group| self.windows.may_show_group(output, group)));
         self.windows.apply(WmOp::Place(id, there)).ok()?;
         let _known = self.windows.apply(WmOp::SetGroup(id, group));
-        if its_own.is_some_and(|group| self.windows.group_hides_on(group, output)) {
+        if group.is_some_and(|group| self.windows.group_hides_on(group, output)) {
             self.refuse_earlier_activations(id);
         }
         Some(frame)

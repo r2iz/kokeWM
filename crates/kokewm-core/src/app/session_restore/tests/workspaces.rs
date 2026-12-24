@@ -10,8 +10,8 @@ use koke_policy::contract::{Command, GridCell, GroupDecl, GroupId, HeadIdentity,
 use koke_policy::session::PROTOCOL_VERSION;
 
 use super::{
-    App, Win, apply, connect_as, ended, frame_of, long_after, place, rect, right_of_the_first,
-    started, state_dir, take_size, window_ids,
+    App, Win, apply, connect_as, ended, frame_of, login_is_over, long_after, place, rect,
+    right_of_the_first, started, state_dir, take_size, window_ids,
 };
 use crate::app::activation::Outcome;
 use crate::app::client::ClientState;
@@ -19,7 +19,7 @@ use crate::app::policy::bridge::{self, Effect};
 use crate::output::configure::HeadId;
 use crate::testkit::client::{ClientToplevel, SeatEvent, SessionReason, TestClient, TokenSpec};
 use crate::testkit::fixture::Fixture;
-use crate::testkit::input_codes::{BTN_LEFT, KEY_LEFTMETA};
+use crate::testkit::input_codes::{BTN_LEFT, BTN_RIGHT, KEY_LEFTMETA};
 use crate::wm::ops::WmOp;
 use crate::wm::{WindowId, groups};
 
@@ -550,45 +550,41 @@ fn of_two_monitors(first: u32) -> Vec<GroupDecl> {
 /// in this run or a later one.
 #[test]
 fn a_workspace_of_a_monitor_that_is_away_is_kept() {
-    let state = state_dir();
-    let was = rect(1400.0, 100.0, 500.0, 300.0);
-    let mut fixture = started(Fixture::two_outputs().expect("a fixture"), state.path());
-    declare(&mut fixture, of_two_monitors(1));
-    let mut app = App::new(&mut fixture);
-    let win = app.open(&mut fixture, "w");
-    place(&mut fixture, &mut app, &win, was);
-    send_to(&mut fixture, &mut app, &win, 4);
-    let id = app.id.clone();
-    ended(fixture, vec![app]);
+    // The second is across both monitors, a little more of it on its own.
+    for x in [1400.0, 1060.0] {
+        let state = state_dir();
+        let was = rect(x, 100.0, 500.0, 300.0);
+        let id = left_on_two_monitors(state.path(), was, 4);
 
-    for back in [false, true] {
-        let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
-        declare(&mut fixture, of_two_monitors(1)[..2].to_vec());
+        for back in [false, true] {
+            let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+            declare(&mut fixture, of_two_monitors(1)[..2].to_vec());
+            let mut app = App::again(&mut fixture, RESTORE, &id);
+            let win = app.reopen(&mut fixture, "w");
+            assert_eq!(
+                group_of(&fixture, win.id),
+                Some(1),
+                "of the monitor it is on"
+            );
+            assert!(fixture.state().windows().is_shown(win.id));
+            if back {
+                fixture.plug_output("fixture-2", right_of_the_first(), HeadId(7));
+                app.roundtrip(&mut fixture);
+                assert_eq!(frame_of(&fixture, &win), was);
+                declare(&mut fixture, of_two_monitors(1));
+                app.roundtrip(&mut fixture);
+                assert_eq!(group_of(&fixture, win.id), Some(4));
+                assert!(!fixture.state().windows().is_shown(win.id));
+            }
+            ended(fixture, vec![app]);
+        }
+        let mut fixture = started(Fixture::two_outputs().expect("a fixture"), state.path());
+        declare(&mut fixture, of_two_monitors(1));
         let mut app = App::again(&mut fixture, RESTORE, &id);
         let win = app.reopen(&mut fixture, "w");
-        assert_eq!(
-            group_of(&fixture, win.id),
-            Some(1),
-            "of the monitor it is on"
-        );
-        assert!(fixture.state().windows().is_shown(win.id));
-        if back {
-            fixture.plug_output("fixture-2", right_of_the_first(), HeadId(7));
-            app.roundtrip(&mut fixture);
-            assert_eq!(frame_of(&fixture, &win), was);
-            declare(&mut fixture, of_two_monitors(1));
-            app.roundtrip(&mut fixture);
-            assert_eq!(group_of(&fixture, win.id), Some(4));
-            assert!(!fixture.state().windows().is_shown(win.id));
-        }
-        ended(fixture, vec![app]);
+        assert_eq!(group_of(&fixture, win.id), Some(4));
+        assert_eq!(frame_of(&fixture, &win), was);
     }
-    let mut fixture = started(Fixture::two_outputs().expect("a fixture"), state.path());
-    declare(&mut fixture, of_two_monitors(1));
-    let mut app = App::again(&mut fixture, RESTORE, &id);
-    let win = app.reopen(&mut fixture, "w");
-    assert_eq!(group_of(&fixture, win.id), Some(4));
-    assert_eq!(frame_of(&fixture, &win), was);
 }
 
 /// An application whose window was at `was`, on the second of two monitors, in group `group` of
@@ -651,8 +647,11 @@ fn a_window_maps_on_its_monitor_though_that_came_after_its_first_commit() {
     let was = rect(1400.0, 100.0, 500.0, 300.0);
     let id = left_on_two_monitors(state.path(), was, 4);
 
-    for kept in [2, 4] {
+    for (kept, at_login) in [(2, true), (4, true), (2, false), (4, false)] {
         let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+        if !at_login {
+            login_is_over(&mut fixture);
+        }
         declare(&mut fixture, of_two_monitors(1)[..kept].to_vec());
         let (_client, focused, started_with) = focused_client(&mut fixture);
         let mut app = App::again(&mut fixture, RESTORE, &id);
@@ -683,6 +682,46 @@ fn a_window_maps_on_its_monitor_though_that_came_after_its_first_commit() {
     }
 }
 
+/// The policy opened a launched window in the workspace shown on the monitor the user is at; its
+/// own monitor, which came since, shows another of the same ones: it is seen there.
+#[test]
+fn a_launched_window_is_seen_on_its_monitor_that_came_since() {
+    let state = state_dir();
+    let mut fixture = started(Fixture::two_outputs().expect("a fixture"), state.path());
+    let any_monitors = || vec![group(1, None, 0), group(2, None, 1)];
+    declare(&mut fixture, any_monitors());
+    let mut app = App::new(&mut fixture);
+    let win = app.open(&mut fixture, "w");
+    let was = rect(1400.0, 100.0, 500.0, 300.0);
+    place(&mut fixture, &mut app, &win, was);
+    let id = app.id.clone();
+    ended(fixture, vec![app]);
+
+    let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+    declare(&mut fixture, any_monitors());
+    let (first, second) = (fixture.output_id(), Some(groups::GroupId(2)));
+    fixture
+        .state_mut()
+        .apply_effect(Effect::Wm(WmOp::ShowGroup(first, second)));
+    let client = fixture.connect().expect("a client");
+    let mut app = App::asking(&mut fixture, client, SessionReason::Launch, Some(&id));
+    let toplevel = commit_first(&mut fixture, &mut app);
+    let window = *window_ids(&fixture).last().expect("the window");
+    // As a policy that names a workspace in its answer has it.
+    let windows = &mut fixture.state_mut().windows;
+    windows
+        .apply(WmOp::SetGroup(window, second))
+        .expect("known");
+    let own = fixture.plug_output("fixture-2", right_of_the_first(), HeadId(7));
+    take_size(&mut app.client, toplevel);
+    app.roundtrip(&mut fixture);
+    let windows = fixture.state().windows();
+    assert_eq!(windows.rect(window), Some(was));
+    assert_eq!(windows.group(window), windows.shown_group(own));
+    assert_ne!(windows.group(window), second);
+    assert_eq!(windows.focus(), Some(window));
+}
+
 /// Two monitors hold parts of a window: the one that holds most of it is its own, though its
 /// corner is on the other, before it maps too.
 #[test]
@@ -694,10 +733,11 @@ fn a_window_across_two_monitors_waits_for_the_workspace_of_its_own() {
     let mut fixture = started(Fixture::two_outputs().expect("a fixture"), state.path());
     let mut app = App::again(&mut fixture, RESTORE, &id);
     let toplevel = commit_first(&mut fixture, &mut app);
+    let window = *window_ids(&fixture).last().expect("the window");
     declare(&mut fixture, of_two_monitors(1));
+    assert_eq!(group_of(&fixture, window), Some(4));
     take_size(&mut app.client, toplevel);
     app.roundtrip(&mut fixture);
-    let window = *window_ids(&fixture).last().expect("the window");
     assert_eq!(group_of(&fixture, window), Some(4));
     assert_eq!(fixture.state().windows().rect(window), Some(was));
 }
@@ -724,12 +764,13 @@ fn a_window_across_two_monitors_is_in_sight_on_its_own() {
     assert_eq!(outcomes.last(), Some(&(window, Outcome::UntilMapped)));
 }
 
-/// Drags `win` by `by` from inside it, up to the drop: the button is still down.
-fn drag(fixture: &mut Fixture, win: &Win, by: (f64, f64)) {
+/// Moves (`BTN_LEFT`) or resizes (`BTN_RIGHT`) `win` by `by` from inside it, up to the drop:
+/// the button is still down.
+fn drag(fixture: &mut Fixture, win: &Win, button: u32, by: (f64, f64)) {
     let at = frame_of(fixture, win).origin();
     fixture.key(KEY_LEFTMETA, true);
     fixture.pointer_at(at.x() + 5.0, at.y() + 5.0);
-    fixture.button(BTN_LEFT, true);
+    fixture.button(button, true);
     fixture.key(KEY_LEFTMETA, false);
     fixture.pointer_at(at.x() + 5.0 + by.0, at.y() + 5.0 + by.1);
     assert!(fixture.state().interactive.holds(win.id));
@@ -745,7 +786,7 @@ fn a_window_the_user_drags_does_not_go_to_its_workspace() {
     let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
     let mut app = App::again(&mut fixture, RESTORE, &id);
     let win = app.reopen(&mut fixture, "w");
-    drag(&mut fixture, &win, (40.0, 30.0));
+    drag(&mut fixture, &win, BTN_LEFT, (40.0, 30.0));
     for _ in 0..2 {
         open_policy(&mut fixture, grid(1, 4), &[&win]);
         app.roundtrip(&mut fixture);
@@ -757,6 +798,65 @@ fn a_window_the_user_drags_does_not_go_to_its_workspace() {
     app.roundtrip(&mut fixture);
     assert_eq!(group_of(&fixture, win.id), Some(1));
     assert!(fixture.state().windows().is_shown(win.id));
+}
+
+/// The user's policy numbers its workspaces anew while they resize a window whose workspace the
+/// built-in policy does not have: where the policy puts it meanwhile is nobody's choice.
+#[test]
+fn a_window_the_user_resizes_goes_to_its_workspace_afterwards() {
+    let state = state_dir();
+    let id = left_in(state.path(), 5, &[("w", 4)]);
+
+    let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let win = app.reopen(&mut fixture, "w");
+    open_policy(&mut fixture, grid(1, 4), &[&win]);
+    app.roundtrip(&mut fixture);
+    drag(&mut fixture, &win, BTN_RIGHT, (10.0, 10.0));
+    open_policy(&mut fixture, grid(11, 5), &[&win]);
+    app.roundtrip(&mut fixture);
+    assert_eq!(group_of(&fixture, win.id), Some(11), "in their hand");
+    fixture.button(BTN_RIGHT, false);
+    app.roundtrip(&mut fixture);
+    assert_eq!(group_of(&fixture, win.id), Some(15));
+}
+
+/// The policy puts a window that waits into the workspace shown each time it starts anew, which
+/// may be another one: nobody moved it.
+#[test]
+fn a_window_that_waits_is_where_the_policy_puts_it_as_it_starts() {
+    let state = state_dir();
+    let id = left_in(state.path(), 5, &[("w", 4)]);
+
+    let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let win = app.reopen(&mut fixture, "w");
+    let mut from_the_second = grid(1, 4);
+    from_the_second.rotate_left(1);
+    for (groups, on) in [(grid(1, 4), 1), (from_the_second, 2), (grid(1, 5), 5)] {
+        open_policy(&mut fixture, groups, &[&win]);
+        app.roundtrip(&mut fixture);
+        assert_eq!(group_of(&fixture, win.id), Some(on));
+    }
+}
+
+/// A policy may number its workspaces anew without starting anew: the window it takes along is
+/// not one somebody moved.
+#[test]
+fn a_window_that_waits_is_followed_through_other_numbers() {
+    let state = state_dir();
+    let id = left_in(state.path(), 5, &[("w", 4)]);
+
+    let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+    let mut app = App::again(&mut fixture, RESTORE, &id);
+    let win = app.reopen(&mut fixture, "w");
+    open_policy(&mut fixture, grid(1, 4), &[&win]);
+    app.roundtrip(&mut fixture);
+    for (first, columns, on) in [(11, 4, 11), (21, 5, 25)] {
+        declare(&mut fixture, grid(first, columns));
+        app.roundtrip(&mut fixture);
+        assert_eq!(group_of(&fixture, win.id), Some(on));
+    }
 }
 
 /// The built-in policy has no such workspace, and the user takes the window to another of its
@@ -814,7 +914,7 @@ fn a_window_the_user_takes_home_stays_in_the_workspace_shown() {
     declare(&mut fixture, of_two_monitors(1)[..2].to_vec());
     let mut app = App::again(&mut fixture, RESTORE, &id);
     let win = app.reopen(&mut fixture, "w");
-    drag(&mut fixture, &win, (10.0, 10.0));
+    drag(&mut fixture, &win, BTN_LEFT, (10.0, 10.0));
     fixture.plug_output("fixture-2", right_of_the_first(), HeadId(7));
     declare(&mut fixture, of_two_monitors(1));
     fixture.pointer_at(1600.0, 300.0);
