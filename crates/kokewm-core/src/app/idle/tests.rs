@@ -11,13 +11,15 @@ use std::time::Duration;
 
 use koke_geom::Point;
 use koke_time::{Clock, ManualClock, MonoTime};
+use smithay::backend::input::{TabletToolCapabilities, TabletToolDescriptor, TabletToolType};
 use tracing::Level;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 use crate::app::census_keys::{IDLE_DBUS_HOLDS, IDLE_INHIBITORS, SURFACES};
 use crate::app::policy::bridge::Effect;
 use crate::assert_census_eq;
-use crate::input::{GestureEvent, InputEvent};
+use crate::input::tablet::{ToolAction, ToolAxes, ToolEvent};
+use crate::input::{DeviceId, GestureEvent, InputEvent};
 use crate::testkit::client::{
     ClientIdleNotification, ClientSurface, ClientToplevel, IdleEvent, LayerSpec, ShmContents,
     TestClient,
@@ -148,7 +150,7 @@ fn pointer_motion_is_activity() {
 /// A device's motion that does not move the pointer (the nested host's relative pointer)
 /// and a touchpad's gesture are activity too (B5, D5).
 #[test]
-fn relative_motion_and_gestures_are_activity() {
+fn relative_motion_gestures_and_a_tablets_tool_are_activity() {
     let mut fixture = Fixture::new().expect("a fixture");
     let mut client = fixture.connect().expect("a client");
     let (notification, clock) = notified(&mut fixture, &mut client, false);
@@ -162,6 +164,21 @@ fn relative_motion_and_gestures_are_activity() {
             fingers: 3,
             time_us: 0,
         }),
+        InputEvent::Tablet(Box::new(ToolEvent {
+            tablet: DeviceId(1),
+            tool: TabletToolDescriptor {
+                tool_type: TabletToolType::Pen,
+                hardware_serial: 1,
+                hardware_id_wacom: 0,
+                capabilities: TabletToolCapabilities::empty(),
+            },
+            action: ToolAction::Axis,
+            at: [0.5, 0.5],
+            delta: [0.0, 0.0],
+            axes: ToolAxes::default(),
+            wheel: (0.0, 0),
+            time_us: 0,
+        })),
     ];
     clock.advance(ms(1));
     follow(&mut fixture, &mut client, &clock);

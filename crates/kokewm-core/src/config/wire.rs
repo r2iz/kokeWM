@@ -109,6 +109,8 @@ struct Input {
     pointer: PointerConfig,
     #[serde(deserialize_with = "table")]
     touchpad: TouchpadConfig,
+    #[serde(deserialize_with = "table")]
+    tablet: tablet::TabletConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -339,10 +341,12 @@ impl From<Power> for PowerConfig {
 impl Input {
     fn into_config(self, problems: &mut Vec<Problem>) -> InputConfig {
         self.gestures.validate(problems);
+        self.tablet.validate(problems);
         InputConfig {
             gestures: self.gestures,
             pointer: self.pointer,
             touchpad: self.touchpad,
+            tablet: self.tablet,
             keyboard: self
                 .keyboard
                 .map(|k| k.into_config(problems))

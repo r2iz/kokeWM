@@ -56,6 +56,26 @@
 ##     { fingers = 4, gesture = "swipe-right", action = "cube" },
 ##   ]
 
+## The drawing tablets: what they span ("layout", "focused" (the output of the window with
+## the focus) or an output's name), the part of the tablet in use (x, y, width, height, as
+## fractions), the pressures sent as none and as full, and the pointer buttons a pen's
+## buttons stand for in an application that takes no tablet ("left", "right", "middle",
+## "back", "forward" or "none"). A tablet with a picture beside other monitors needs its
+## own output's name. relative (tools move the cursor as a mouse; by default only a tablet's
+## mouse and lens do) and display (the tablet turns with its output; by default as the
+## device says) are true or false:
+##   [input.tablet]
+##   output = "DP-2"
+##   relative = false
+##   display = true
+#[input.tablet]
+#output = "layout"
+#area = [0.0, 0.0, 1.0, 1.0]
+#keep_aspect = false
+#left_handed = false
+#pressure_range = [0.0, 1.0]
+#buttons = ["right", "middle", "back"]
+
 ## Key bindings. Mod is Super on the TTY; nested in another compositor, "auto" is Super
 ## when the host can be asked to pass its shortcuts, else Alt. A binding is an action's
 ## name ("exit", "reload-config", "fast-switcher" and "fast-switcher-backward" (the next

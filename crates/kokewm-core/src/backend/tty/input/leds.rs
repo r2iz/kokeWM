@@ -88,6 +88,7 @@ mod tests {
             keyboard,
             pointer: !keyboard,
             touchpad: false,
+            tablet: None,
         }
     }
 

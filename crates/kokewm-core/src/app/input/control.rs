@@ -64,6 +64,11 @@ impl Control {
         None
     }
 
+    /// Whether the controls took the user's press of `button`, and wait for its release.
+    pub(super) fn captures(&self, button: u32) -> bool {
+        self.buttons.contains(&(None, button))
+    }
+
     pub(super) fn synthetic_motion(&mut self) {
         self.synthetic = true;
         self.confirm = None;
@@ -85,12 +90,15 @@ impl InputState {
 }
 
 impl State {
-    // Smithay can enter this surface on the last button-up without another motion.
+    // Smithay can enter this surface on the last button-up without another motion; one that
+    // has a tablet's tool gets the pointer when the tool goes.
     pub(in crate::app) fn agent_pending_pointer(&self) -> Option<WlSurface> {
-        self.input
-            .pointer_given
-            .clone()
-            .filter(|_| self.seat.pointer.is_grabbed())
+        self.input.tablets.client().cloned().or_else(|| {
+            self.input
+                .pointer_given
+                .clone()
+                .filter(|_| self.seat.pointer.is_grabbed())
+        })
     }
 
     pub(crate) fn agent_input_busy(&self) -> bool {
@@ -109,6 +117,7 @@ impl State {
             || self.drag.is_some()
             || self.interactive.is_active()
             || input.gesture.is_some()
+            || input.tablets.touches()
             || self.mode_owns_keyboard()
             || self.mode_owns_pointer()
     }

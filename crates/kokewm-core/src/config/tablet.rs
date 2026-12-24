@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `[input.tablet]`: where the drawing tablets are on the desktop, and what their tools do
+//! where they stand in for the pointer (ADR-043).
+
+use serde::Deserialize;
+
+use super::Problem;
+use crate::input::tablet::PenButtons;
+use crate::input::tablet::mapping::Fit;
+
+/// `[input.tablet]`, for every tablet.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct TabletConfig {
+    /// What the tablet spans: `layout` (every output), `focused` (the output of the window
+    /// with the focus), or an output by its connector's name (every output while it is away).
+    pub(crate) output: String,
+    /// The part of the tablet in use: x, y, width and height, as fractions of the tablet.
+    pub(crate) area: [f64; 4],
+    /// Cut the part in use to the shape of what it spans, so that a circle stays one.
+    pub(crate) keep_aspect: bool,
+    /// The tablet lies the other way round.
+    pub(crate) left_handed: bool,
+    /// The pressures sent as none and as full, as fractions of the tablet's own.
+    pub(crate) pressure_range: [f64; 2],
+    /// The tool moves the cursor as a mouse does (by default only a tablet's mouse does).
+    pub(crate) relative: Option<bool>,
+    /// The tablet is a display that turns with its output (by default as the kernel says).
+    pub(crate) display: Option<bool>,
+    /// The pointer buttons a pen's first, second and third button stand for, where the
+    /// application does not take the tablet itself.
+    pub(crate) buttons: [PenButton; 3],
+}
+
+/// A pointer button for a pen's button.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(field_identifier, rename_all = "kebab-case")]
+pub(crate) enum PenButton {
+    Left,
+    Right,
+    Middle,
+    Back,
+    Forward,
+    None,
+}
+
+impl Default for TabletConfig {
+    fn default() -> Self {
+        Self {
+            output: "layout".into(),
+            area: [0.0, 0.0, 1.0, 1.0],
+            keep_aspect: false,
+            left_handed: false,
+            pressure_range: [0.0, 1.0],
+            relative: None,
+            display: None,
+            buttons: [PenButton::Right, PenButton::Middle, PenButton::Back],
+        }
+    }
+}
+
+impl TabletConfig {
+    pub(crate) fn fit(&self) -> Fit {
+        Fit {
+            area: self.area,
+            keep_aspect: self.keep_aspect,
+            left_handed: self.left_handed,
+        }
+    }
+
+    /// The pointer buttons of a pen's buttons, as evdev codes.
+    pub(crate) fn pen_buttons(&self) -> PenButtons {
+        self.buttons.map(|button| match button {
+            PenButton::Left => Some(0x110),
+            PenButton::Right => Some(0x111),
+            PenButton::Middle => Some(0x112),
+            // BTN_SIDE and BTN_EXTRA, as mice have them.
+            PenButton::Back => Some(0x113),
+            PenButton::Forward => Some(0x114),
+            PenButton::None => None,
+        })
+    }
+
+    pub(super) fn validate(&self, problems: &mut Vec<Problem>) {
+        let mut invalid = |key: &str, message: &str| {
+            problems.push(Problem {
+                path: format!("input.tablet.{key}"),
+                message: message.into(),
+            });
+        };
+        if self.output.is_empty() {
+            invalid(
+                "output",
+                "expected \"layout\", \"focused\" or an output's name",
+            );
+        }
+        // NaN is in no range.
+        let [x, y, w, h] = self.area;
+        let part = |from: f64, size: f64| {
+            (0.0..1.0).contains(&from) && size > 0.0 && from + size <= 1.0 + 1e-9
+        };
+        if !(part(x, w) && part(y, h)) {
+            invalid(
+                "area",
+                "expected x, y, width and height within the tablet (0 to 1), not empty",
+            );
+        }
+        let [low, high] = self.pressure_range;
+        if !((0.0..1.0).contains(&low) && high > low && high <= 1.0) {
+            invalid(
+                "pressure_range",
+                "expected two rising pressures from 0 to 1",
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{ConfigError, parse};
+
+    #[test]
+    fn without_a_section_a_tablet_spans_the_layout() {
+        let config = parse("").expect("valid").input.tablet;
+        assert_eq!(config, TabletConfig::default());
+        assert_eq!(config.output, "layout");
+        assert_eq!(
+            config.pen_buttons(),
+            [Some(0x111), Some(0x112), Some(0x113)]
+        );
+    }
+
+    #[test]
+    fn a_whole_section_is_read() {
+        let config = parse(
+            "[input.tablet]\noutput = 'DP-2'\narea = [0, 0.25, 0.5, 0.5]\nkeep_aspect = true\n\
+             left_handed = true\npressure_range = [0.1, 0.8]\nrelative = false\ndisplay = true\n\
+             buttons = ['middle', 'none', 'forward']",
+        )
+        .expect("valid")
+        .input
+        .tablet;
+        assert_eq!(
+            config,
+            TabletConfig {
+                output: "DP-2".into(),
+                area: [0.0, 0.25, 0.5, 0.5],
+                keep_aspect: true,
+                left_handed: true,
+                pressure_range: [0.1, 0.8],
+                relative: Some(false),
+                display: Some(true),
+                buttons: [PenButton::Middle, PenButton::None, PenButton::Forward],
+            }
+        );
+        assert_eq!(config.pen_buttons(), [Some(0x112), None, Some(0x114)]);
+    }
+
+    #[test]
+    fn what_no_tablet_can_do_is_refused_by_its_key() {
+        for (line, key) in [
+            ("output = ''", "output"),
+            ("area = [0, 0, 0, 1]", "area"),
+            ("area = [0.5, 0, 0.6, 1]", "area"),
+            ("area = [-0.1, 0, 0.5, 1]", "area"),
+            ("area = [0, 0, nan, 1]", "area"),
+            ("area = [0, 0, 1, inf]", "area"),
+            ("pressure_range = [0.5, 0.5]", "pressure_range"),
+            ("pressure_range = [nan, 1]", "pressure_range"),
+            ("pressure_range = [0, 1.5]", "pressure_range"),
+        ] {
+            let Err(ConfigError::Invalid(problems)) = parse(&format!("[input.tablet]\n{line}"))
+            else {
+                panic!("{line} was taken");
+            };
+            let paths: Vec<_> = problems.iter().map(|p| p.path.as_str()).collect();
+            assert_eq!(paths, [format!("input.tablet.{key}")], "{line}");
+        }
+        for line in [
+            "area = [0, 0, 1]",
+            "buttons = ['up', 'none', 'none']",
+            "x = 1",
+        ] {
+            assert!(parse(&format!("[input.tablet]\n{line}")).is_err(), "{line}");
+        }
+    }
+}

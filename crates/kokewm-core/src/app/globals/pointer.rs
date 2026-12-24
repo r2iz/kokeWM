@@ -5,7 +5,8 @@
 //! pointer's constraints (zwp_pointer_constraints_v1), which the input path's gate holds to
 //! (`app::input::constraint`); its relative motions (zwp_relative_pointer_manager_v1) and
 //! touchpad gestures (zwp_pointer_gestures_v1), which Smithay sends to the surface the
-//! pointer is on.
+//! pointer is on; and drawing tablets (zwp_tablet_manager_v2, without pads), whose tools the
+//! input path hands to the clients that take them (`app::input::tablet`).
 
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::wayland::cursor_shape::CursorShapeManagerState;
@@ -13,6 +14,7 @@ use smithay::wayland::pointer_constraints::PointerConstraintsState;
 use smithay::wayland::pointer_gestures::PointerGesturesState;
 use smithay::wayland::pointer_warp::PointerWarpManager;
 use smithay::wayland::relative_pointer::RelativePointerManagerState;
+use smithay::wayland::tablet_manager::TabletManagerState;
 
 use crate::app::State;
 use crate::app::client::ClientCaps;
@@ -25,6 +27,7 @@ pub(crate) struct PointerGlobals {
     _warp: PointerWarpManager,
     _relative: RelativePointerManagerState,
     _gestures: PointerGesturesState,
+    _tablets: TabletManagerState,
 }
 
 impl PointerGlobals {
@@ -39,6 +42,7 @@ impl PointerGlobals {
             _warp: PointerWarpManager::new::<State>(display),
             _relative: RelativePointerManagerState::new::<State>(display),
             _gestures: PointerGesturesState::new::<State>(display),
+            _tablets: TabletManagerState::new::<State>(display),
         }
     }
 }

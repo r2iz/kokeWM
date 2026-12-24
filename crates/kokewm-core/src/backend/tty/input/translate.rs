@@ -13,16 +13,23 @@
 //! - A scroll carries its value per axis and, from a wheel, its clicks times 120; a
 //!   finger's (or a continuous device's) scroll of 0 stops that axis (kinetic scrolling).
 //! - The devices get ids as they are added (never reused), which [`Translator`] keeps with
-//!   what each can do until it is removed. Touch, tablets and switches are not translated.
+//!   what each can do until it is removed. Touch and switches are not translated.
+//! - A drawing tablet's tool keeps its place as fractions of the tablet, and every axis it has
+//!   (the app lays the tablet onto the desktop: `input::tablet`). libinput's seat counts are
+//!   not looked at: two tools may hold the same button.
 
 use koke_geom::{OutputLogical, Point, Rect};
 use smithay::backend::input::{
     AbsolutePositionEvent, ButtonState, Device, DeviceCapability, Event, GestureBeginEvent,
     GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend,
     InputEvent as BackendEvent, KeyState, KeyboardKeyEvent, PointerButtonEvent, PointerMotionEvent,
+    ProximityState, TabletToolButtonEvent, TabletToolCapabilities, TabletToolEvent,
+    TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
 };
 
 use super::configure::{TouchpadDefaults, TouchpadDevice};
+use super::tablet::TabletDevice;
+use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
 use crate::input::{
     AxisFrame, DeviceId, DeviceInfo, GestureEvent, InputEvent, KeySource, OutputId,
 };
@@ -67,7 +74,7 @@ impl<D> Default for Translator<D> {
     }
 }
 
-impl<D: Device + TouchpadDevice> Translator<D> {
+impl<D: Device + TouchpadDevice + TabletDevice> Translator<D> {
     /// `event` as kokeWM's event, if kokeWM takes it; absolute positions span `absolute`.
     pub(crate) fn translate<B: InputBackend<Device = D>>(
         &mut self,
@@ -186,18 +193,64 @@ impl<D: Device + TouchpadDevice> Translator<D> {
                     time_us: event.time().micros(),
                 },
             ),
+            BackendEvent::TabletToolProximity { event } => {
+                let action = match event.state() {
+                    ProximityState::In => ToolAction::ProximityIn,
+                    ProximityState::Out => ToolAction::ProximityOut,
+                };
+                self.tool_event(&event, action)?
+            }
+            BackendEvent::TabletToolAxis { event } => self.tool_event(&event, ToolAction::Axis)?,
+            BackendEvent::TabletToolTip { event } => {
+                let down = event.tip_state() == TabletToolTipState::Down;
+                self.tool_event(&event, ToolAction::Tip(down))?
+            }
+            BackendEvent::TabletToolButton { event } => {
+                let pressed = event.button_state() == ButtonState::Pressed;
+                self.tool_event(&event, ToolAction::Button(event.button(), pressed))?
+            }
             BackendEvent::TouchDown { .. }
             | BackendEvent::TouchMotion { .. }
             | BackendEvent::TouchUp { .. }
             | BackendEvent::TouchCancel { .. }
             | BackendEvent::TouchFrame { .. }
-            | BackendEvent::TabletToolAxis { .. }
-            | BackendEvent::TabletToolProximity { .. }
-            | BackendEvent::TabletToolTip { .. }
-            | BackendEvent::TabletToolButton { .. }
             | BackendEvent::SwitchToggle { .. }
             | BackendEvent::Special(_) => return None,
         })
+    }
+
+    /// `event` of a tablet's tool, which did `action`; none of a device that is not plugged in.
+    fn tool_event<B: InputBackend<Device = D>>(
+        &self,
+        event: &impl TabletToolEvent<B>,
+        action: ToolAction,
+    ) -> Option<InputEvent> {
+        let tool = event.tool();
+        let has = |capability| tool.capabilities.contains(capability);
+        Some(InputEvent::Tablet(Box::new(ToolEvent {
+            tablet: self.device_id(&event.device())?,
+            action,
+            at: [event.x_transformed(1), event.y_transformed(1)],
+            delta: [event.delta_x(), event.delta_y()],
+            axes: ToolAxes {
+                pressure: has(TabletToolCapabilities::PRESSURE).then(|| event.pressure()),
+                distance: has(TabletToolCapabilities::DISTANCE).then(|| event.distance()),
+                tilt: has(TabletToolCapabilities::TILT).then(|| [event.tilt_x(), event.tilt_y()]),
+                rotation: has(TabletToolCapabilities::ROTATION).then(|| event.rotation()),
+                slider: has(TabletToolCapabilities::SLIDER).then(|| event.slider_position()),
+            },
+            // libinput repeats the last turn on the proximity and the buttons that follow it.
+            wheel: if has(TabletToolCapabilities::WHEEL)
+                && event.wheel_has_changed()
+                && matches!(action, ToolAction::Axis | ToolAction::Tip(_))
+            {
+                (event.wheel_delta(), event.wheel_delta_discrete())
+            } else {
+                (0.0, 0)
+            },
+            time_us: event.time().micros(),
+            tool,
+        })))
     }
 
     fn device_id(&self, device: &D) -> Option<DeviceId> {
@@ -219,6 +272,15 @@ impl<D: Device + TouchpadDevice> Translator<D> {
             pointer,
             touchpad: pointer
                 && (device.has_capability(DeviceCapability::Gesture) || device.supports_tapping()),
+            tablet: device
+                .has_capability(DeviceCapability::TabletTool)
+                .then(|| TabletInfo {
+                    size_mm: device.size_mm(),
+                    // Smithay gives the product first.
+                    usb_id: device.usb_id().map(|(product, vendor)| (vendor, product)),
+                    display: device.is_display(),
+                    syspath: device.syspath(),
+                }),
         };
         self.devices.push(Plugged {
             defaults: info.touchpad.then(|| device.touchpad_defaults()),
@@ -274,10 +336,14 @@ mod tests {
         GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent,
         GestureSwipeUpdateEvent, InputBackend, InputEvent as BackendEvent, InputTime, KeyState,
         KeyboardKeyEvent, Keycode, PointerAxisEvent, PointerButtonEvent,
-        PointerMotionAbsoluteEvent, PointerMotionEvent, UnusedEvent,
+        PointerMotionAbsoluteEvent, PointerMotionEvent, ProximityState, TabletToolAxisEvent,
+        TabletToolButtonEvent, TabletToolCapabilities, TabletToolDescriptor, TabletToolEvent,
+        TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState, TabletToolType,
+        UnusedEvent,
     };
 
     use super::{AbsoluteSpace, SeatButtonCount, Translator};
+    use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
     use crate::input::{
         AxisFrame, AxisSource, DeviceId, DeviceInfo, GestureEvent, InputEvent, KeySource, OutputId,
     };
@@ -296,6 +362,7 @@ mod tests {
         Pointer,
         Gesture,
         Tap,
+        TabletTool,
     }
 
     impl super::TouchpadDevice for FakeDevice {
@@ -305,6 +372,16 @@ mod tests {
 
         fn touchpad_defaults(&self) -> super::TouchpadDefaults {
             crate::backend::tty::input::configure::TEST_DEFAULTS
+        }
+    }
+
+    impl super::TabletDevice for FakeDevice {
+        fn size_mm(&self) -> Option<[f64; 2]> {
+            Some([224.0, 148.0])
+        }
+
+        fn is_display(&self) -> bool {
+            false
         }
     }
 
@@ -324,12 +401,14 @@ mod tests {
                     (FakeCapability::Keyboard, DeviceCapability::Keyboard)
                         | (FakeCapability::Pointer, DeviceCapability::Pointer)
                         | (FakeCapability::Gesture, DeviceCapability::Gesture)
+                        | (FakeCapability::TabletTool, DeviceCapability::TabletTool)
                 )
             })
         }
 
         fn usb_id(&self) -> Option<(u32, u32)> {
-            None
+            // The product, then the vendor, as libinput's devices give them to Smithay.
+            Some((0x0374, 0x056a))
         }
 
         fn syspath(&self) -> Option<PathBuf> {
@@ -355,6 +434,13 @@ mod tests {
         FakeDevice {
             name: "a touchpad",
             capabilities: vec![FakeCapability::Pointer, FakeCapability::Gesture],
+        }
+    }
+
+    fn tablet() -> FakeDevice {
+        FakeDevice {
+            name: "a tablet",
+            capabilities: vec![FakeCapability::TabletTool],
         }
     }
 
@@ -414,6 +500,164 @@ mod tests {
         rotation: f64
     });
     fake_event!(FakeEnd { cancelled: bool });
+
+    /// A tablet tool's event of any kind: `on` is in proximity, down or pressed.
+    #[derive(Debug)]
+    struct FakeTool {
+        capabilities: TabletToolCapabilities,
+        on: bool,
+    }
+
+    impl Event<Fake> for FakeTool {
+        fn time(&self) -> InputTime {
+            InputTime::from_micros(TIME_US)
+        }
+
+        fn device(&self) -> FakeDevice {
+            tablet()
+        }
+    }
+
+    impl AbsolutePositionEvent<Fake> for FakeTool {
+        fn x(&self) -> f64 {
+            56.0
+        }
+
+        fn y(&self) -> f64 {
+            111.0
+        }
+
+        fn x_transformed(&self, width: i32) -> f64 {
+            0.25 * f64::from(width)
+        }
+
+        fn y_transformed(&self, height: i32) -> f64 {
+            0.75 * f64::from(height)
+        }
+    }
+
+    impl TabletToolEvent<Fake> for FakeTool {
+        fn tool(&self) -> TabletToolDescriptor {
+            pen(self.capabilities)
+        }
+
+        fn delta_x(&self) -> f64 {
+            3.0
+        }
+
+        fn delta_y(&self) -> f64 {
+            -4.0
+        }
+
+        fn distance(&self) -> f64 {
+            0.1
+        }
+
+        fn distance_has_changed(&self) -> bool {
+            false
+        }
+
+        fn pressure(&self) -> f64 {
+            0.6
+        }
+
+        fn pressure_has_changed(&self) -> bool {
+            true
+        }
+
+        fn slider_position(&self) -> f64 {
+            -0.5
+        }
+
+        fn slider_has_changed(&self) -> bool {
+            false
+        }
+
+        fn tilt_x(&self) -> f64 {
+            12.0
+        }
+
+        fn tilt_x_has_changed(&self) -> bool {
+            false
+        }
+
+        fn tilt_y(&self) -> f64 {
+            -7.0
+        }
+
+        fn tilt_y_has_changed(&self) -> bool {
+            false
+        }
+
+        fn rotation(&self) -> f64 {
+            90.0
+        }
+
+        fn rotation_has_changed(&self) -> bool {
+            false
+        }
+
+        fn wheel_delta(&self) -> f64 {
+            30.0
+        }
+
+        fn wheel_delta_discrete(&self) -> i32 {
+            2
+        }
+
+        fn wheel_has_changed(&self) -> bool {
+            self.on
+        }
+    }
+
+    impl TabletToolAxisEvent<Fake> for FakeTool {}
+
+    impl TabletToolProximityEvent<Fake> for FakeTool {
+        fn state(&self) -> ProximityState {
+            if self.on {
+                ProximityState::In
+            } else {
+                ProximityState::Out
+            }
+        }
+    }
+
+    impl TabletToolTipEvent<Fake> for FakeTool {
+        fn tip_state(&self) -> TabletToolTipState {
+            if self.on {
+                TabletToolTipState::Down
+            } else {
+                TabletToolTipState::Up
+            }
+        }
+    }
+
+    impl TabletToolButtonEvent<Fake> for FakeTool {
+        fn button(&self) -> u32 {
+            0x14b
+        }
+
+        fn seat_button_count(&self) -> u32 {
+            2
+        }
+
+        fn button_state(&self) -> ButtonState {
+            if self.on {
+                ButtonState::Pressed
+            } else {
+                ButtonState::Released
+            }
+        }
+    }
+
+    fn pen(capabilities: TabletToolCapabilities) -> TabletToolDescriptor {
+        TabletToolDescriptor {
+            tool_type: TabletToolType::Pen,
+            hardware_serial: 0x1234,
+            hardware_id_wacom: 0x802,
+            capabilities,
+        }
+    }
 
     impl KeyboardKeyEvent<Fake> for FakeKey {
         fn key_code(&self) -> Keycode {
@@ -587,10 +831,10 @@ mod tests {
         type TouchMotionEvent = UnusedEvent;
         type TouchCancelEvent = UnusedEvent;
         type TouchFrameEvent = UnusedEvent;
-        type TabletToolAxisEvent = UnusedEvent;
-        type TabletToolProximityEvent = UnusedEvent;
-        type TabletToolTipEvent = UnusedEvent;
-        type TabletToolButtonEvent = UnusedEvent;
+        type TabletToolAxisEvent = FakeTool;
+        type TabletToolProximityEvent = FakeTool;
+        type TabletToolTipEvent = FakeTool;
+        type TabletToolButtonEvent = FakeTool;
         type SwitchToggleEvent = UnusedEvent;
         type SpecialEvent = ();
     }
@@ -972,6 +1216,7 @@ mod tests {
                 keyboard: true,
                 pointer: false,
                 touchpad: false,
+                tablet: None,
             }))
         );
         assert_eq!(
@@ -982,6 +1227,7 @@ mod tests {
                 keyboard: false,
                 pointer: true,
                 touchpad: false,
+                tablet: None,
             }))
         );
         assert_eq!(
@@ -992,6 +1238,7 @@ mod tests {
                 keyboard: false,
                 pointer: true,
                 touchpad: true,
+                tablet: None,
             }))
         );
         assert_eq!(
@@ -1023,8 +1270,111 @@ mod tests {
                 keyboard: false,
                 pointer: true,
                 touchpad: false,
+                tablet: None,
             })),
             "plugged in again: a new id"
+        );
+    }
+
+    #[test]
+    fn a_tablets_tool_says_where_it_is_and_the_axes_it_has() {
+        let mut translator = Translator::default();
+        let Some(InputEvent::DeviceAdded(info)) =
+            translator.translate::<Fake>(BackendEvent::DeviceAdded { device: tablet() }, None)
+        else {
+            panic!("no tablet");
+        };
+        assert_eq!(
+            info.tablet,
+            Some(TabletInfo {
+                size_mm: Some([224.0, 148.0]),
+                usb_id: Some((0x056a, 0x0374)),
+                syspath: None,
+                display: false,
+            }),
+            "the vendor first"
+        );
+        let all = TabletToolCapabilities::all();
+        let bare = TabletToolCapabilities::empty();
+        let axes = ToolAxes {
+            pressure: Some(0.6),
+            distance: Some(0.1),
+            tilt: Some([12.0, -7.0]),
+            rotation: Some(90.0),
+            slider: Some(-0.5),
+        };
+        let event = |action, capabilities, axes, wheel| {
+            Some(InputEvent::Tablet(Box::new(ToolEvent {
+                tablet: info.id,
+                tool: pen(capabilities),
+                action,
+                at: [0.25, 0.75],
+                delta: [3.0, -4.0],
+                axes,
+                wheel,
+                time_us: TIME_US,
+            })))
+        };
+        let tool = |capabilities, on| FakeTool { capabilities, on };
+        let mut translate = |event| translator.translate::<Fake>(event, None);
+        for (on, action) in [
+            (true, ToolAction::ProximityIn),
+            (false, ToolAction::ProximityOut),
+        ] {
+            assert_eq!(
+                translate(BackendEvent::TabletToolProximity {
+                    event: tool(all, on)
+                }),
+                event(action, all, axes, (0.0, 0))
+            );
+        }
+        for on in [true, false] {
+            assert_eq!(
+                translate(BackendEvent::TabletToolTip {
+                    event: tool(all, on)
+                }),
+                event(
+                    ToolAction::Tip(on),
+                    all,
+                    axes,
+                    if on { (30.0, 2) } else { (0.0, 0) }
+                )
+            );
+            assert_eq!(
+                translate(BackendEvent::TabletToolButton {
+                    event: tool(all, on)
+                }),
+                event(ToolAction::Button(0x14b, on), all, axes, (0.0, 0)),
+                "the wheel's last turn is not its own"
+            );
+        }
+        assert_eq!(
+            translate(BackendEvent::TabletToolAxis {
+                event: tool(all, true)
+            }),
+            event(ToolAction::Axis, all, axes, (30.0, 2))
+        );
+        assert_eq!(
+            translate(BackendEvent::TabletToolAxis {
+                event: tool(all, false)
+            }),
+            event(ToolAction::Axis, all, axes, (0.0, 0)),
+            "the wheel did not turn"
+        );
+        assert_eq!(
+            translate(BackendEvent::TabletToolAxis {
+                event: tool(bare, false)
+            }),
+            event(ToolAction::Axis, bare, ToolAxes::default(), (0.0, 0)),
+            "a tool without axes gives none"
+        );
+        translate(BackendEvent::DeviceRemoved { device: tablet() });
+        assert_eq!(
+            translate(BackendEvent::TabletToolAxis {
+                event: tool(all, false)
+            }),
+            None,
+            "the tablet went"
         );
     }
 

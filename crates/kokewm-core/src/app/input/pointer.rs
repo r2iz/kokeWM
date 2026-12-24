@@ -27,7 +27,7 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
 
-use super::{Origin, State, micros};
+use super::{Origin, State, micros, tablet};
 use crate::app::client::{self, UserAction};
 use crate::app::decoration::part_cursor;
 use crate::app::focus::{FocusTarget, Hit};
@@ -249,8 +249,10 @@ fn dispatch_motion(
     time_us: u64,
     hit: Option<Hit<WlSurface>>,
 ) -> Option<WindowId> {
-    // A window crossing a sibling must not displace that client's agent seat.
-    let hit = hit.filter(|_| state.input.control.moving.is_none());
+    // A window crossing a sibling must not displace that client's agent seat; what a tool's
+    // stroke crosses is the stroke's client's still.
+    let hit = hit
+        .filter(|_| state.input.control.moving.is_none() && !state.input.tablets.held_by_client());
     let under = hit.clone().and_then(window_of);
     let held = state.turned_click_target(hit.as_ref());
     if held.is_some() {
@@ -259,6 +261,8 @@ fn dispatch_motion(
     let target = held.as_ref().or(hit.as_ref());
     let turned = state.turned_motion_origin(target, at);
     state.input.turned_origin = turned;
+    // A client that has a tablet's tool gets nothing of the pointer that follows it.
+    let target = target.filter(|_| state.input.tablets.client().is_none());
     let focus = target.and_then(|hit| {
         hit.pointer_focus().map(|(surface, origin)| {
             (
@@ -594,7 +598,7 @@ pub(super) fn window_of(hit: Hit<WlSurface>) -> Option<WindowId> {
 impl State {
     // Smithay subtracts the supplied origin from the global pointer position.
     // Keep that position intact while delivering the inverse-turned local point.
-    fn turned_motion_origin(
+    pub(super) fn turned_motion_origin(
         &self,
         hit: Option<&Hit<WlSurface>>,
         at: Point<f64, GlobalLogical>,
@@ -694,6 +698,7 @@ impl State {
         {
             return;
         }
+        tablet::gives_lead(self);
         self.input.control.synthetic_motion();
         let under = move_to(self, at, micros(self.clock.now()));
         self.hover_looked(under);
@@ -793,12 +798,17 @@ impl State {
             }
             return;
         }
+        if tablet::refresh(self) {
+            return;
+        }
         let hit = self.hit(at);
         let under = hit
             .as_ref()
             .and_then(|hit| hit.pointer_focus().map(|(surface, _)| surface.clone()));
         // A drag's grab holds no focus of the pointer: its target is what it was given.
-        let on = if self.drag.is_some() {
+        let on = if self.input.tablets.client().is_some() {
+            under.clone()
+        } else if self.drag.is_some() {
             self.input.pointer_given.clone()
         } else {
             self.seat.pointer.current_focus()
@@ -847,6 +857,7 @@ impl State {
     /// the buttons still down go up for no client. [`Self::repoint`] then gives the pointer
     /// to what is under it.
     pub(crate) fn end_pointer_grab(&mut self) {
+        tablet::leave_clients(self);
         if self.input.control.moving.is_some() {
             // Clear the press through its own grab before a lock or pick takes focus.
             reset(self);
@@ -875,7 +886,7 @@ impl State {
 
     /// Focuses and raises `window`, as the wm does the policy's commands, and tells the
     /// policy.
-    fn focus_and_raise(&mut self, window: WindowId) {
+    pub(super) fn focus_and_raise(&mut self, window: WindowId) {
         let focus = self.windows.focus();
         self.apply_effect(Effect::Wm(WmOp::Raise(window)));
         self.apply_effect(Effect::Wm(WmOp::Focus(Some(window))));

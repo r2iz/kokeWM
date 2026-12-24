@@ -17,6 +17,7 @@ pub(crate) mod gestures;
 mod load;
 #[cfg(test)]
 mod schema_tests;
+pub(crate) mod tablet;
 mod vrr;
 mod watch;
 mod wire;
@@ -223,6 +224,7 @@ pub(crate) struct InputConfig {
     pub(crate) keyboard: KeyboardConfig,
     pub(crate) pointer: PointerConfig,
     pub(crate) touchpad: TouchpadConfig,
+    pub(crate) tablet: tablet::TabletConfig,
 }
 
 impl InputConfig {
