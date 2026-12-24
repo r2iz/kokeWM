@@ -517,7 +517,7 @@ impl State {
             .and_then(|record| record.fullscreen_output.take())
             .filter(|&output| self.outputs.get(output).is_some());
         let frame = asked
-            .or_else(|| self.output_of_window(id))
+            .or_else(|| self.output_bound_for(id))
             .and_then(|output| self.output_frame(output));
         self.windows
             .get(id)

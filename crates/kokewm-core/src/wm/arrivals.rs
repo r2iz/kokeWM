@@ -7,7 +7,8 @@
 //! to wherever a dropped window lands, a switch of groups: [`Arrivals::end_switched`]). The
 //! places kokectl asks for arrive the same way (`app::policy::window_requests`). A newer drop of
 //! a window supersedes the older one, whose batch then no longer ends the newer one's arrival
-//! (each drop has its own ticket).
+//! (each drop has its own ticket). A window kokectl sends to another output ([`Arrival::Sent`])
+//! arrives when its client took the size it has there, however late that is.
 //!
 //! An arrival to an output also keeps its window shown meanwhile ([`Arrivals::showing`]), until
 //! that output switches to another group than the one it arrives in. That ends only the
@@ -25,11 +26,18 @@ use crate::input::OutputId;
 /// Where a drop is bringing a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Arrival {
-    /// To `output`, in `group`: the one that output showed at the drop, or the one a request
-    /// sends the window into.
+    /// To `output`, in `group`: the one that output showed at the drop.
     On {
         output: OutputId,
         group: Option<GroupId>,
+    },
+    /// A request sends it to `output`, into `group` (which that output need not show), once the
+    /// size its client takes puts it there. Until then it is in the group it was in, and shows
+    /// wherever its old size puts it, as long as the output it left, `from`, shows that group.
+    Sent {
+        output: OutputId,
+        group: Option<GroupId>,
+        from: Option<OutputId>,
     },
     /// Wherever the place that takes it back to its own size lands it, at the size its
     /// client takes; it left output `from`.
@@ -75,7 +83,7 @@ impl Arrivals {
         let entry = Entry {
             drop: self.drops,
             arrival,
-            shows: matches!(arrival, Arrival::On { .. }),
+            shows: matches!(arrival, Arrival::On { .. } | Arrival::Sent { .. }),
         };
         self.by_window.insert(window, entry);
         ArrivalTicket {
@@ -122,7 +130,7 @@ impl Arrivals {
                 true
             }
             Arrival::Landing { .. } => !switched,
-            Arrival::Placed { .. } => true,
+            Arrival::Sent { .. } | Arrival::Placed { .. } => true,
         });
     }
 
@@ -133,7 +141,7 @@ impl Arrivals {
     }
 
     /// The arrival of `window` that keeps it shown, if one does: one to an output whose
-    /// group did not switch since the drop.
+    /// group did not switch since the drop, or a request's send.
     pub(crate) fn showing(&self, window: WindowId) -> Option<Arrival> {
         (self.by_window.get(&window))
             .filter(|entry| entry.shows)

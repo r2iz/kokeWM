@@ -7,19 +7,19 @@ use crate::testkit::fixture::OutputSpec;
 
 /// 1280x800 and 1000x700 logical, side by side: a window that fills one takes another size on
 /// the other.
-fn uneven() -> Fixture {
+pub(super) fn uneven() -> Fixture {
     let mode = |mode| OutputSpec { mode, scale: 120 };
     Fixture::with_outputs(&[mode((1280, 800)), mode((1000, 700))]).expect("a fixture")
 }
 
 /// The batches waited long enough: they apply without their windows' sizes.
-fn time_is_up(desk: &mut Desk) {
+pub(super) fn time_is_up(desk: &mut Desk) {
     let state = desk.hosted.fixture.state_mut();
     let deadline = state.txn_deadline().expect("a batch waits");
     state.apply_due_batches(deadline);
 }
 
-fn shown_in(desk: &Desk, at: usize) -> (Option<u32>, bool) {
+pub(super) fn shown_in(desk: &Desk, at: usize) -> (Option<u32>, bool) {
     (desk.group(at), desk.shown(at))
 }
 
@@ -278,6 +278,95 @@ fn a_move_on_the_way_out_of_a_maximize_is_where_it_goes_back_to() {
     assert_eq!(desk.rect(0), (0.0, 0.0, 1280.0, 800.0));
     desk.set_state(0, WindowState::Normal);
     assert_eq!(desk.rect(0), (700.0, 70.0, 400.0, 300.0));
+}
+
+/// Its client has not taken the size it has there: the window fills the output it was sent to,
+/// not the one it is still on.
+#[test]
+fn a_window_filled_right_after_a_send_fills_the_output_it_goes_to() {
+    let there = |desk: &mut Desk| {
+        assert_eq!(desk.ask(send(&desk.name(0), None, Some("fixture-2"))), DONE);
+    };
+    let filled = |desk: &mut Desk, state: WindowState| {
+        desk.ask_state(0, state);
+        desk.takes(0);
+        assert_eq!(desk.rect(0), (1280.0, 0.0, 1000.0, 700.0), "{state:?}");
+        assert_eq!(shown_in(desk, 0), (Some(21), true));
+        desk.set_state(0, WindowState::Normal);
+        let id = desk.windows[0].id;
+        if desk.hosted.fixture.state().windows().mode(id) == Some(WindowMode::Maximized) {
+            // Out of the fullscreen, into the maximize before it.
+            desk.set_state(0, WindowState::Normal);
+        }
+        let (x, _, width, height) = desk.rect(0);
+        assert_eq!((width, height), (400.0, 300.0));
+        assert!(x >= 1280.0, "{state:?}: back there, not at {x}");
+    };
+    for (state, next) in [
+        (WindowState::Maximized, WindowState::Fullscreen),
+        (WindowState::Fullscreen, WindowState::Maximized),
+    ] {
+        let mut desk = Desk::on(uneven(), &[((600.0, 50.0, 400.0, 300.0), 11)]);
+        desk.set_state(0, state);
+        there(&mut desk);
+        filled(&mut desk, next);
+
+        let mut desk = Desk::on(uneven(), &[((100.0, 50.0, 400.0, 300.0), 11)]);
+        desk.snap_left(0, 300.0, 100.0);
+        there(&mut desk);
+        filled(&mut desk, next);
+    }
+}
+
+#[test]
+fn a_window_filled_right_after_a_resize_or_a_move_goes_back_to_what_was_asked() {
+    let mut desk = Desk::on(uneven(), &[((100.0, 50.0, 400.0, 300.0), 11)]);
+    assert_eq!(desk.ask(sized(&desk.name(0), 500.0, 320.0)), DONE);
+    desk.set_state(0, WindowState::Maximized);
+    assert_eq!(desk.rect(0), (0.0, 0.0, 1280.0, 800.0));
+    desk.set_state(0, WindowState::Normal);
+    assert_eq!(desk.rect(0), (100.0, 50.0, 500.0, 320.0));
+
+    assert_eq!(desk.ask(sized(&desk.name(0), 400.0, 300.0)), DONE);
+    let there = to(&desk.name(0), 20.0, 30.0, Some("fixture-2"));
+    assert_eq!(desk.ask(there), DONE);
+    desk.set_state(0, WindowState::Maximized);
+    assert_eq!(desk.rect(0), (1280.0, 0.0, 1000.0, 700.0));
+    assert_eq!(shown_in(&desk, 0), (Some(21), true));
+    desk.set_state(0, WindowState::Normal);
+    assert_eq!(desk.rect(0), (1300.0, 30.0, 400.0, 300.0));
+    assert_eq!(shown_in(&desk, 0), (Some(21), true));
+}
+
+/// Its client has not answered in time: the newest size it was asked for still counts.
+#[test]
+fn a_request_after_a_size_that_is_late_goes_on_from_that_size() {
+    let mut desk = Desk::new(&[((100.0, 50.0, 400.0, 300.0), 11)]);
+    assert_eq!(desk.ask(sized(&desk.name(0), 800.0, 600.0)), DONE);
+    time_is_up(&mut desk);
+    assert_eq!(desk.ask(sized(&desk.name(0), 400.0, 300.0)), DONE);
+    desk.takes(0);
+    assert_eq!(desk.rect(0), (100.0, 50.0, 400.0, 300.0), "back");
+
+    assert_eq!(desk.ask(sized(&desk.name(0), 800.0, 600.0)), DONE);
+    time_is_up(&mut desk);
+    assert_eq!(desk.ask(to(&desk.name(0), 10.0, 20.0, None)), DONE);
+    desk.takes(0);
+    assert_eq!(desk.rect(0), (10.0, 20.0, 800.0, 600.0));
+
+    // One that chose a size of its own since is moved at that size.
+    let contents = ShmContents::Sparse {
+        width: 500,
+        height: 400,
+        stride: 2000,
+    };
+    (desk.client)
+        .attach_shm(desk.windows[0].toplevel, contents)
+        .expect("attached");
+    desk.roundtrip();
+    assert_eq!(desk.ask(to(&desk.name(0), 30.0, 40.0, None)), DONE);
+    desk.roundtrip();
+    assert_eq!(desk.rect(0), (30.0, 40.0, 500.0, 400.0));
 }
 
 /// A window that started maximized or fullscreen has no size of its own to go back to.

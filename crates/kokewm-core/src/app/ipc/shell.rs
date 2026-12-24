@@ -175,6 +175,7 @@ fn request_code(e: &WindowRequestError) -> ErrorCode {
         | E::Fullscreen
         | E::NotPlaced
         | E::NotSized
+        | E::OutputOff(_)
         | E::MonitorAway(_)
         | E::NotForOutput { .. }
         | E::TooLarge(_) => ErrorCode::Refused,

@@ -613,15 +613,21 @@ impl<P> Windows<P> {
         self.expect(id, Arrival::Placed { from })
     }
 
-    /// Mapped window `id`, whose place on `output` waits for its size, arrives there in
-    /// `group`, which that output need not show ([`Arrival::On`]).
-    pub(crate) fn expect_on(
+    /// A request sends mapped window `id` from output `from` to `output`, into `group`, which
+    /// that output need not show ([`Arrival::Sent`]).
+    pub(crate) fn expect_sent(
         &mut self,
         id: WindowId,
         output: OutputId,
         group: Option<GroupId>,
+        from: Option<OutputId>,
     ) -> Option<ArrivalTicket> {
-        self.expect(id, Arrival::On { output, group })
+        let sent = Arrival::Sent {
+            output,
+            group,
+            from,
+        };
+        self.expect(id, sent)
     }
 
     fn expect(&mut self, id: WindowId, arrival: Arrival) -> Option<ArrivalTicket> {
@@ -1245,7 +1251,8 @@ fn shows_in<'a, P>(
 
 /// Whether window `id`'s group hides it where it is ([`Groups::hides`]): never while it is
 /// the one `dragged`, nor while a drop is bringing it to another output that still shows the
-/// group it is in and arrives in ([`Windows::drop_onto`]).
+/// group it is in and arrives in ([`Windows::drop_onto`]), nor while a request sends it to
+/// another output and the one it left still shows its group ([`Windows::expect_sent`]).
 fn group_hides(
     groups: &Groups,
     dragged: Option<WindowId>,
@@ -1260,6 +1267,10 @@ fn group_hides(
         Arrival::On { output, group } => {
             group == m.group
                 && groups.shown_on(output) == group
+                && groups.output_of(rect) != Some(output)
+        }
+        Arrival::Sent { output, from, .. } => {
+            from.is_some_and(|from| groups.shown_on(from) == m.group)
                 && groups.output_of(rect) != Some(output)
         }
         Arrival::Landing { .. } | Arrival::Placed { .. } => false,

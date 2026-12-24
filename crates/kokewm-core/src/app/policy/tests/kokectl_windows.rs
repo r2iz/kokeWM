@@ -36,6 +36,10 @@ use crate::wm::WindowId;
 use crate::wm::groups::GroupId;
 use crate::wm::ops::WindowMode;
 
+/// What a request refuses or bounds: outputs that are off, sizes too small or too large.
+mod bounds;
+/// Windows sent to another output whose clients take their size there late.
+mod late;
 /// The windows on their way: a request while a client has not taken its size yet.
 mod pending;
 
@@ -295,17 +299,24 @@ impl Desk {
 
     /// [`Self::snap_left`] before the client took the size.
     fn drop_left(&mut self, at: usize, x: f64, y: f64) {
+        self.drop_at(at, (x, y), (SnapEdge::Left, 0.0));
+    }
+
+    /// The user drops window `at`, held at `held`, at the left or right `edge` of an output,
+    /// which is at `x`: it snaps to that half of the output. Its client has not taken the size.
+    fn drop_at(&mut self, at: usize, held: (f64, f64), (edge, x): (SnapEdge, f64)) {
+        let half = if edge == SnapEdge::Left { 0.0 } else { 0.5 };
         (self.hosted).send(vec![Command::DeclareSnapZones(vec![SnapZone {
             id: SnapZoneId(1),
             outputs: Vec::new(),
             trigger: SnapTrigger {
-                edge: SnapEdge::Left,
+                edge,
                 depth: 10.0,
                 corner: 100.0,
                 inner_edges: true,
             },
             result: SnapResult::Rect(FractionRect {
-                x: 0.0,
+                x: half,
                 y: 0.0,
                 width: 0.5,
                 height: 1.0,
@@ -313,10 +324,10 @@ impl Desk {
             transition: None,
         }])]);
         let fixture = &mut self.hosted.fixture;
-        fixture.pointer_at(x, y);
+        fixture.pointer_at(held.0, held.1);
         fixture.key(KEY_LEFTMETA, true);
         fixture.button(BTN_LEFT, true);
-        fixture.pointer_at(0.0, 300.0);
+        fixture.pointer_at(x, 300.0);
         fixture.button(BTN_LEFT, false);
         fixture.key(KEY_LEFTMETA, false);
         assert!(self.snapped(at));

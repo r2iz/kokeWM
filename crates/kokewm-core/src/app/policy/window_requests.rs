@@ -7,11 +7,11 @@
 //!
 //! | What | How |
 //! |---|---|
-//! | the checks | nothing while the session is locked, for a window the user drags (or sends the family of), or, for a move or a resize, for a maximized or fullscreen one |
-//! | the place | checked and applied as the policy's own `Place` (`koke_policy::check`: enough of the window stays on an output; a snapped window leaves its snap; a new size waits for the client's commit). A size stays within the client's limits |
+//! | the checks | nothing while the session is locked, for a window the user drags (or sends the family of), to an output that is off while another is on, or, for a move or a resize, for a maximized or fullscreen one |
+//! | the place | checked and applied as the policy's own `Place` (`koke_policy::check`: enough of the window stays on an output; a snapped window leaves its snap; a new size waits for the client's commit). A size stays within the client's limits and the outputs' together |
 //! | another output | a window that lands on another output than it was on, at the size its client takes, joins the group that output shows, as a drop there does |
 //! | a send on its output | the overview's send that is no drop (`State::send_to_group`): the family goes too, keeps its places and is raised, the focus is handed on, and the group is not switched to |
-//! | a send to another output | the family goes to the same offset from that output's top left, inside its usable part, each window into the group with its place; a snapped window goes at its own size; a maximized or fullscreen one fills that output, and goes back to its own size there |
+//! | a send to another output | the family goes to the same offset from that output's top left, inside its usable part, each window into the group with its place, however late its client takes the size it has there; the focus of one that is out of sight there goes to the front window left on the output it came from; a snapped window goes at its own size; a maximized or fullscreen one fills that output, and goes back to its own size there |
 //! | a window on its way | one that waits for its client's size counts as where that puts it: a request right after another goes on from there |
 //! | nothing changes | nobody is told |
 
@@ -44,6 +44,8 @@ pub(crate) enum WindowRequestError {
     NotSized,
     #[error("no output is named {0:?}")]
     UnknownOutput(String),
+    #[error("output {0:?} is off: turn it on first (output NAME power on)")]
+    OutputOff(String),
     #[error("the policy declared no workspace {0}")]
     UnknownWorkspace(u32),
     #[error("the monitor of workspace {0} is away")]
@@ -96,6 +98,9 @@ impl State {
             .ok()
             .filter(|size| !size.is_empty())
             .ok_or(Rejected::EmptySize)?;
+        let size = (self.desktop_size())
+            .and_then(|all| Size::new(size.w().min(all.w()), size.h().min(all.h())).ok())
+            .unwrap_or(size);
         let size = self
             .frame_limits(id)
             .map_or(size, |limits| limits.nearest(size));
@@ -162,14 +167,6 @@ impl State {
         }
     }
 
-    /// The frame of window `id`, at the place and size it waits for its client to take if it
-    /// waits.
-    fn going_frame(&self, id: WindowId) -> Option<Rect<f64, GlobalLogical>> {
-        self.held_place(id)
-            .filter(|held| !held.size().is_empty())
-            .or_else(|| self.windows.rect(id))
-    }
-
     /// The output window `id` is on, or goes to with the size it waits for: the one it overlaps
     /// most, whose group hides it (`wm::Windows::output_of`).
     fn going_output(&self, id: WindowId) -> Option<OutputId> {
@@ -211,7 +208,7 @@ impl State {
         // One on its way joins as that says: the place takes its arrival along.
         let joins = match self.windows.arriving(id) {
             Some(Arrival::Landing { .. } | Arrival::Placed { .. }) => false,
-            Some(Arrival::On { output, .. }) => {
+            Some(Arrival::On { output, .. } | Arrival::Sent { output, .. }) => {
                 to.and_then(|to| self.windows.output_at(to)) != Some(output)
             }
             None => true,
@@ -222,6 +219,9 @@ impl State {
             }
             for effect in effects {
                 state.batch_effect(effect, batch);
+            }
+            if let Some(to) = to {
+                state.recall_size(id, to.size());
             }
             if joins && let Some(ticket) = state.windows.expect_placed(id, here) {
                 batch.join(ticket, None);
@@ -255,12 +255,38 @@ impl State {
             .ok_or_else(|| WindowRequestError::UnknownOutput(name.to_owned()))
     }
 
+    /// The size of the outputs together, gaps between them too.
+    fn desktop_size(&self) -> Option<Size<f64, GlobalLogical>> {
+        (self.outputs.iter())
+            .map(|(_, entry)| entry.frame.logical_rect().to_f64())
+            .reduce(|all, next| {
+                let (left, top) = (all.left().min(next.left()), all.top().min(next.top()));
+                let (right, bottom) = (
+                    all.right().max(next.right()),
+                    all.bottom().max(next.bottom()),
+                );
+                Rect::from_edges(left, top, right, bottom).unwrap_or(all)
+            })
+            .map(|all| all.size())
+    }
+
     fn output_with_connector(&self, name: &str) -> Result<OutputId, WindowRequestError> {
         self.outputs
             .iter()
             .find(|(_, entry)| entry.identity.connector == name)
             .map(|(id, _)| id)
             .ok_or_else(|| WindowRequestError::UnknownOutput(name.to_owned()))
+            .and_then(|id| self.lit(id))
+    }
+
+    /// Output `id`, unless it is off while another is on: a window there is out of reach
+    /// (`koke_policy::check` puts none there either).
+    fn lit(&self, id: OutputId) -> Result<OutputId, WindowRequestError> {
+        let off = (self.outputs.get(id)).is_some_and(|entry| !entry.powered);
+        if off && self.outputs.iter().any(|(_, entry)| entry.powered) {
+            return Err(WindowRequestError::OutputOff(self.connector_of(id)));
+        }
+        Ok(id)
     }
 
     /// Where a send of a window on output `here` into `workspace` on the output named `on`
@@ -290,7 +316,10 @@ impl State {
         if of_a_monitor && own.is_none() {
             return Err(WindowRequestError::MonitorAway(group.0));
         }
-        let output = named.or(own).unwrap_or(here);
+        let output = match named.or(own) {
+            Some(output) if output != here => self.lit(output)?,
+            output => output.unwrap_or(here),
+        };
         if !self.windows.may_show(output, group) {
             return Err(WindowRequestError::NotForOutput {
                 workspace: group.0,
@@ -324,10 +353,15 @@ impl State {
             .ok_or_else(|| WindowRequestError::UnknownOutput(self.connector_of(to.output)))?;
         let mut goes = Vec::new();
         for &id in family {
-            goes.push((id, self.sent_place(id, &crossing, to.output)?));
+            // One still on its way shows where the send before this one found it.
+            let left = match self.windows.arriving(id) {
+                Some(Arrival::Sent { from, .. }) => from,
+                _ => self.windows.output_of(id),
+            };
+            goes.push((id, self.sent_place(id, &crossing, to.output)?, left));
         }
         self.request_batch(|state, batch| {
-            for &(id, place) in &goes {
+            for &(id, place, left) in &goes {
                 match place {
                     SentPlace::At(there) => {
                         state.windows.redirect_going_back(id, there);
@@ -352,12 +386,12 @@ impl State {
                         }
                     }
                 }
-                state.join_placed(id, to.output, to.group, batch);
+                state.join_sent(id, to.output, to.group, left, batch);
             }
-            for &(id, _) in goes.iter().rev() {
+            for &(id, ..) in goes.iter().rev() {
                 state.batch_op(WmOp::Raise(id), batch);
             }
-            for &(id, _) in &goes {
+            for &(id, ..) in &goes {
                 batch.tell_once(Change::Interactive(id, None));
             }
         });

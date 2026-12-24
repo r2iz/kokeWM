@@ -5,7 +5,9 @@
 //! and the stacking) until each of those windows has committed the configure that asked
 //! for its new size, or until [`TIMEOUT`] passed. The app then applies them in the dispatch
 //! of that commit, so that a window's new position and its new size show in the same frame.
-//! A batch that changes no size is not held here: the app applies it at once.
+//! A batch that changes no size is not held here: the app applies it at once. What only counts
+//! once a window took its size, however late, waits for its commit without a deadline
+//! ([`Transactions::hold_until`]).
 //!
 //! Configures are named by their serial `S`, which only needs an order: a commit that acked
 //! a newer configure also took the older one's place. What a batch holds, `O`, is the app's
@@ -31,7 +33,8 @@ struct Batch<S, O> {
     ops: Vec<O>,
     /// The windows not ready yet, each with the serial of the configure it is to commit.
     waiting: Vec<(WindowId, S)>,
-    deadline: MonoTime,
+    /// `None`: it waits as long as it takes ([`Transactions::hold_until`]).
+    deadline: Option<MonoTime>,
 }
 
 impl<S, O> Default for Transactions<S, O> {
@@ -66,9 +69,19 @@ impl<S: PartialOrd + Copy, O> Transactions<S, O> {
         self.batches.push(Batch {
             ops,
             waiting: newest,
-            deadline: now.checked_add(TIMEOUT).unwrap_or(now),
+            deadline: Some(now.checked_add(TIMEOUT).unwrap_or(now)),
         });
         Vec::new()
+    }
+
+    /// Holds `op` until window `id` has committed the configure of `serial` (or a newer one),
+    /// however long that takes, or until the window goes ([`Self::forget`]).
+    pub(crate) fn hold_until(&mut self, op: O, id: WindowId, serial: S) {
+        self.batches.push(Batch {
+            ops: vec![op],
+            waiting: vec![(id, serial)],
+            deadline: None,
+        });
     }
 
     /// Window `id` committed, having acked the configure `acked` (`None`: none since it
@@ -90,7 +103,7 @@ impl<S: PartialOrd + Copy, O> Transactions<S, O> {
     /// first.
     pub(crate) fn due(&mut self, now: MonoTime) -> Vec<O> {
         for batch in &mut self.batches {
-            if batch.deadline <= now {
+            if batch.deadline.is_some_and(|deadline| deadline <= now) {
                 batch.waiting.clear();
             }
         }
@@ -106,7 +119,8 @@ impl<S: PartialOrd + Copy, O> Transactions<S, O> {
     }
 
     /// Puts what `change` makes of each held operation in its place, and drops those it makes
-    /// nothing of: each batch still waits as it did and applies what it then holds.
+    /// nothing of: each batch still waits as it did and applies what it then holds. One without a
+    /// deadline that holds nothing any more ends.
     pub(crate) fn rework(&mut self, mut change: impl FnMut(O) -> Option<O>) {
         for batch in &mut self.batches {
             batch.ops = std::mem::take(&mut batch.ops)
@@ -114,6 +128,8 @@ impl<S: PartialOrd + Copy, O> Transactions<S, O> {
                 .filter_map(&mut change)
                 .collect();
         }
+        self.batches
+            .retain(|batch| batch.deadline.is_some() || !batch.ops.is_empty());
     }
 
     /// Holds `op` in the newest batch that holds an operation `with` picks, to apply with it
@@ -140,7 +156,7 @@ impl<S: PartialOrd + Copy, O> Transactions<S, O> {
 
     /// The earliest deadline of a waiting batch.
     pub(crate) fn deadline(&self) -> Option<MonoTime> {
-        self.batches.iter().map(|batch| batch.deadline).min()
+        self.batches.iter().filter_map(|batch| batch.deadline).min()
     }
 
     /// Stops waiting for the windows `done` says are ready, and takes the operations of
@@ -336,6 +352,28 @@ mod tests {
         assert!(txns.waits_for(a) && txns.waits_for(b), "still waiting");
         assert_eq!(txns.committed(b, Some(4)), [place(a, 9.0), place(b, 3.0)]);
         assert_eq!(txns.due(at_ms(100)), [place(a, 9.0), WmOp::Raise(a)]);
+    }
+
+    #[test]
+    fn what_is_held_until_a_commit_has_no_deadline() {
+        let [a, b] = windows(2)[..] else {
+            unreachable!()
+        };
+        let mut txns = Transactions::default();
+        txns.hold_until(WmOp::Raise(a), a, 5);
+        assert_eq!(txns.deadline(), None);
+        assert_eq!(txns.due(at_ms(60_000)), []);
+        assert_eq!(txns.committed(a, Some(4)), [], "an older configure");
+        assert_eq!(txns.committed(a, Some(6)), [WmOp::Raise(a)]);
+
+        txns.hold_until(WmOp::Raise(a), a, 7);
+        assert_eq!(txns.forget(a), [WmOp::Raise(a)], "it went");
+
+        // Nothing left to hold: it does not wait on for a client that never answers.
+        txns.hold_until(WmOp::Raise(a), a, 8);
+        txns.hold_until(WmOp::Raise(b), b, 9);
+        txns.rework(|op| (op != WmOp::Raise(a)).then_some(op));
+        assert!(!txns.waits_for(a) && txns.waits_for(b));
     }
 
     #[test]
