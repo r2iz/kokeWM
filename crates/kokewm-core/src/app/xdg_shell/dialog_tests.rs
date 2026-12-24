@@ -10,6 +10,7 @@ use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::Keybo
 
 use crate::app::activation::Outcome;
 use crate::app::agent::{Decision, Scope};
+use crate::app::census_keys::SURFACES;
 use crate::app::overview::Picked;
 use crate::app::policy::bridge::Effect;
 use crate::output::FrameId;
@@ -343,6 +344,31 @@ fn a_dialog_object_outlives_its_toplevel() {
     s.click_parent();
     assert_eq!(s.focus(), Some(s.parent_id), "a modal window of no parent");
     s.fixture.disconnect(s.app).expect("gone");
+}
+
+/// A client that ends without destroying its dialog objects leaves nothing of its windows
+/// behind, as GTK 4's do, which make one for each window.
+#[test]
+fn a_client_that_ends_with_a_dialog_object_leaves_no_surface() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let base = fixture.census().count(SURFACES);
+    for destroys_the_window in [false, true] {
+        let mut app = fixture.connect().expect("a client");
+        let window = fixture.map_toplevel(&mut app).expect("mapped");
+        let hint = app.xdg_dialog(window).expect("a dialog object");
+        hint.set_modal();
+        fixture.roundtrip(&mut app).expect("a roundtrip");
+        if destroys_the_window {
+            app.destroy_toplevel(window).expect("destroyed");
+            fixture.roundtrip(&mut app).expect("a roundtrip");
+        }
+        fixture.disconnect(app).expect("gone");
+        assert_eq!(
+            fixture.census().count(SURFACES),
+            base,
+            "destroys the window: {destroys_the_window}"
+        );
+    }
 }
 
 /// The protocol's error for a second dialog object of a toplevel; after the first is
