@@ -10,7 +10,7 @@
 //! | dress ([`dress`], [`dressed_area`]) | the closing commit, as the ghost starts ([`GhostDecoration::of`]) | the output's latest pieces of the window ([`LatestPieces`]); the seed grown to their box (what they draw, as the bent layer sizes its image, and at least the decorated box grown by the decoration's reach); its area on the output's pixel grid where the window's frame lay |
 //! | compose ([`draw`], [`dressed_image`]) | after the loop's copies are queued ([`seeds_imaged`]), before any submission | a layer of the snapshot's size: the snapshot whole, the pieces behind it moved by whole px into the image ([`bent_elements`]: a glass left out, its tint drawn); the image carries the glasses the frame admitted, where they lay, moved into it ([`GhostGlass`]); none is composed for a client's blur alone (ADR-040), which the grown snapshot carries |
 //! | blur | each output's frame while the ghost is drawn | the glasses made under the ghost's map at its alpha, behind it (`elements::scene::SceneGhostGlass`, `app::ui::paint::frames`; judgment-log 139's 139.3) |
-//! | fall back | either step | not dressed: the ghost as before (surfaces alone; one DEBUG line for a window decorated now); not composed: the grown snapshot (surfaces alone, the same area, no glass; one DEBUG line) |
+//! | fall back | either step | not dressed: the ghost as before (surfaces alone; one DEBUG line for a window decorated now); a composition refused: the grown snapshot (surfaces alone, the same area, no glass; one DEBUG line) |
 //!
 //! A ghost is dressed only when what its output's latest frame drew of the window is there, at
 //! the seed's scale, around the window's geometry of now (judgment-log 141, 145: a commit no
@@ -21,7 +21,8 @@
 //!
 //! The ghost holds one image, the composed layer (counted as a layer: only a layer's image is
 //! drawn through the layer view), until fx lets it go at the ghost's end; the grown snapshot it
-//! samples goes back to the pool once the submission that composes it completes.
+//! samples goes back to the pool once the submission that composes it completes. Where none is
+//! composed, that image is the grown snapshot itself.
 //!
 //! A piece mixed by a blend is mixed in the image, with what the image holds under it (the
 //! bent layer's isolated group: J-3547), and the image is mixed normally on the output: a
@@ -126,8 +127,8 @@ fn dresses_a_ghost<T>(piece: &UiPiece<T>) -> bool {
 }
 
 impl<T> GhostDecoration<T> {
-    /// Whether it draws anything beside the snapshot in the ghost's image: a client's blur alone
-    /// does not, and the snapshot is that image then.
+    /// Whether it draws anything beside the snapshot in the ghost's image: glasses alone do not,
+    /// and the snapshot is that image then.
     fn draws_in_the_image(&self) -> bool {
         self.pieces.iter().any(UiPiece::draws_in_an_image)
     }
@@ -302,14 +303,14 @@ pub(crate) struct SeedImage<W, I> {
     pub(crate) clip: Option<ClientClip>,
 }
 
-/// The images of a loop's seeds ([`WaitingSeed`]s: each with what it is for, a closing
-/// window's ghost's decoration if it is dressed, and the client box its image shows if not), as
-/// the renderer `renderer` makes them: every seed's copy queued first (`copy`, told what it is for;
-/// `None`: it cannot be, which ends what it is for), and only then each
-/// dressed ghost's image composed of its copy ([`dressed_image`], `compose`): a composition
-/// never takes the room a later seed's copy needs (judgment-log 139.5), and a ghost whose
-/// composition is refused keeps its copy (showing its client through its corners). In the
-/// seeds' order, each with the glasses its image holds.
+/// The images of a loop's seeds ([`WaitingSeed`]s: each with what it is for, a closing window's
+/// ghost's decoration if it is dressed, and the client box its image shows if not), as the
+/// renderer `renderer` makes them: every seed's copy queued first (`copy`, told what it is for;
+/// `None`: it cannot be, which ends what it is for), and only then each dressed ghost's image
+/// composed of its copy where one is ([`dressed_image`], `compose`): a composition never takes
+/// the room a later seed's copy needs (judgment-log 139.5), and a ghost whose composition is
+/// refused keeps its copy (showing its client through its corners). In the seeds' order, each
+/// with the glasses its image holds.
 pub(crate) fn seeds_imaged<V, W, I, T, E: std::fmt::Display>(
     renderer: &mut V,
     seeds: Vec<WaitingSeed<W, T>>,
@@ -351,12 +352,12 @@ pub(crate) fn seeds_imaged<V, W, I, T, E: std::fmt::Display>(
         .collect()
 }
 
-/// What a ghost dressed in `decoration` is given, its grown `snapshot`'s copy queued: the
-/// image `compose` draws of it with the decoration, and the decoration's glasses (blurred under
-/// the image where it is drawn); if it draws nothing but its client's blur, `snapshot` itself
-/// with that and the client box as below; if the image cannot be drawn, `snapshot` (the surfaces
-/// alone, the same area: judgment-log 139's D5), no glass, and the client box the frame
-/// clipped through its rounded corners (UB4-7's rest), with one DEBUG line.
+/// What a ghost dressed in `decoration` is given, its grown `snapshot`'s copy queued: the image
+/// `compose` draws of it with the decoration, and the decoration's glasses (blurred under the
+/// image where it is drawn); if it draws nothing in the image, `snapshot` itself with the
+/// glasses and the client box as below; if the image cannot be drawn, `snapshot` (the surfaces
+/// alone, the same area: judgment-log 139's D5), no glass, and the client box the frame clipped
+/// through its rounded corners (UB4-7's rest), with one DEBUG line.
 pub(crate) fn dressed_image<I, T, E: std::fmt::Display>(
     snapshot: I,
     compose: impl FnOnce(&I) -> Result<I, E>,

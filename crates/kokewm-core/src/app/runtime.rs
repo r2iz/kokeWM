@@ -1811,8 +1811,9 @@ enum PortalStartError {
 /// submission (`app::windows::closing`), and gives `state` their snapshots; a closing window's
 /// ghost dressed in its decoration gets its image composed from its snapshot and the
 /// decoration, drawn after every copy of the loop is queued (a composition does not take a
-/// later copy's room), with the decoration's glasses, or the snapshot alone without them if
-/// that cannot be had (judgment-log 139: `decorated::seeds_imaged`). Under
+/// later copy's room), with the decoration's glasses; or the snapshot with them if the
+/// decoration draws nothing in an image, or alone if the image cannot be had (judgment-log 139:
+/// `decorated::seeds_imaged`). Under
 /// the session lock (no snapshot pass runs under the lock, m4-plan 4.8) or while every output
 /// is dark (no frame would record them, CP-M4-3 Q3-1), the ghosts and crossfades end and every
 /// copy no submission recorded is cancelled, letting go of the client buffers it read.

@@ -982,7 +982,7 @@ pub(crate) struct SceneGhost {
     pub(crate) glass: SceneGhostGlass,
     /// Its window's client box in its image (the image's px) and its rounded corners, for an
     /// image of the window's surfaces as they are: only that box is drawn, through them
-    /// (UB4-7's rest: a ghost not dressed in its decoration); `None`: its image whole.
+    /// (UB4-7's rest: a ghost no image is composed for); `None`: its image whole.
     pub(crate) clip: Option<ClientClip>,
 }
 
