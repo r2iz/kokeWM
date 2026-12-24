@@ -586,9 +586,7 @@ fn every_end_lets_go_at_the_client() {
             d.fixture.roundtrip(&mut locker).unwrap();
         }),
         ("the sleep", |d| {
-            d.fixture
-                .state_mut()
-                .prepare_for_sleep(SleepDelay::empty());
+            d.fixture.state_mut().prepare_for_sleep(SleepDelay::empty());
         }),
         ("the outputs", |d| {
             let id = d.fixture.output_id();
