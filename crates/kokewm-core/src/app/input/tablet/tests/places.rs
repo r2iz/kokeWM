@@ -223,6 +223,29 @@ fn a_tablets_mouse_and_a_relative_tablet_move_the_pointer_by_their_way() {
     assert_eq!(f.state().pointer_location(), Point::new(640.0, 400.0));
 }
 
+#[test]
+fn a_tablets_mouse_pushed_against_the_edge_still_moves_relatively() {
+    let (mut f, mut client, _) = without_support();
+    let id = window_ids(&f)[0];
+    place_window(&mut f, id, SCREEN.0 - 64.0, 0.0);
+    client
+        .create_relative_pointer()
+        .expect("a relative pointer");
+    f.pointer_at(SCREEN.0 - 10.0, 20.0);
+    f.roundtrip(&mut client).expect("a roundtrip");
+    let mut mouse = Hand::new(TABLET, tool(TabletToolType::Mouse, 9));
+    for _ in 0..3 {
+        mouse.delta = [20.0, 0.0];
+        mouse.does(&mut f, ToolAction::Axis);
+    }
+    mouse.does(&mut f, ToolAction::Axis);
+    f.roundtrip(&mut client).expect("a roundtrip");
+    let moved: Vec<_> = (client.relative_motions().iter())
+        .map(|m| (m.dx, m.dy))
+        .collect();
+    assert_eq!(moved, [(20.0, 0.0); 3]);
+}
+
 /// The last place a tool was told to be on its surface.
 fn last_motion(said: &[ToolSaid]) -> Option<(f64, f64)> {
     said.iter().rev().find_map(|said| match said {

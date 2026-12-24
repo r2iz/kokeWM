@@ -251,8 +251,8 @@ fn dispatch_motion(
 ) -> Option<WindowId> {
     // A window crossing a sibling must not displace that client's agent seat; what a tool's
     // stroke crosses is the stroke's client's still.
-    let hit = hit
-        .filter(|_| state.input.control.moving.is_none() && !state.input.tablets.held_by_client());
+    let stroke = state.input.tablets.held_by_client();
+    let hit = hit.filter(|_| state.input.control.moving.is_none() && !stroke);
     let under = hit.clone().and_then(window_of);
     let held = state.turned_click_target(hit.as_ref());
     if held.is_some() {
@@ -296,7 +296,8 @@ fn dispatch_motion(
     });
     state.overview_pointer_moved(at);
     state.screenshot_pointer_moved(at);
-    if state.windows.generation() == windows_gen
+    if !stroke
+        && state.windows.generation() == windows_gen
         && state.outputs.generation() == outputs_gen
         && state.mode_owns_pointer() == mode_owns
         && state.session_locked() == locked
@@ -448,9 +449,14 @@ pub(super) fn button(
     }
 }
 
+/// Whether `frame` is kokeWM's own: a mode's, the opacity's or the zoom's.
+pub(super) fn takes_wheel(state: &mut State, frame: &AxisFrame) -> bool {
+    state.overview_wheel(frame) || state.opacity_wheel(frame) || state.zoom_wheel(frame)
+}
+
 /// One scroll, to the surface the pointer is on.
 pub(super) fn axis(state: &mut State, frame: AxisFrame) {
-    if state.overview_wheel(&frame) || state.opacity_wheel(&frame) || state.zoom_wheel(&frame) {
+    if takes_wheel(state, &frame) {
         return;
     }
     let AxisFrame {

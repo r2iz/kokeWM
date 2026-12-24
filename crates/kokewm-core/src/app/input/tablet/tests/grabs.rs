@@ -3,6 +3,7 @@
 //! constraints of the pointer.
 
 use super::*;
+use crate::config::parse;
 use crate::testkit::client::{
     ClientPopup, ClientSurface, ConstraintEvent, ConstraintLifetime, DragEvent, PopupParent,
     PopupSpec, ResizeEdge, ShmContents,
@@ -117,15 +118,44 @@ fn a_menu_opened_by_the_pen_keeps_it_and_a_touch_elsewhere_closes_it() {
     let (said, _) = told(&mut f, &mut client);
     assert!(entered(&said, window.into()) && said.contains(&ToolSaid::Down));
 
-    // Off it the menus go, and the other client gets nothing of that touch.
-    f.roundtrip(&mut other).expect("a roundtrip");
-    other.take_seat_events();
+    // Off it the menus go, and what is there gets the press, as a mouse's.
+    told(&mut f, &mut other);
     pen.moves(&mut f, 610.0, 420.0);
     pen.tip(&mut f, true);
     pen.tip(&mut f, false);
     f.roundtrip(&mut client).expect("a roundtrip");
     assert_eq!(client.popups_done().len(), 2, "both");
     assert!(f.state().popup_grab_focus().is_none());
+    let (_, pointer) = told(&mut f, &mut other);
+    let button = |pressed| SeatEvent::Button {
+        button: BTN_LEFT,
+        pressed,
+    };
+    assert!(
+        matches!(pointer[..], [SeatEvent::PointerEnter { .. }, ref press, ref release]
+            if *press == button(true) && *release == button(false)),
+        "{pointer:?}"
+    );
+}
+
+#[test]
+fn a_button_that_is_no_pointers_focuses_and_opens_a_menu_that_stays() {
+    let (mut f, mut client, window) = with_tablet();
+    let config = parse("[input.tablet]\nbuttons = ['none', 'middle', 'back']\n").expect("valid");
+    f.state_mut().use_config(config);
+    let id = window_ids(&f)[0];
+    let mut other = f.connect().expect("a client");
+    f.map_toplevel(&mut other).expect("a window");
+    assert_ne!(f.state().windows.focus(), Some(id));
+    let mut pen = Hand::pen();
+    pen.comes(&mut f, 12.0, 12.0);
+    pen.button(&mut f, BTN_STYLUS, true);
+    assert_eq!(f.state().windows.focus(), Some(id));
+    pen.button(&mut f, BTN_STYLUS, false);
+    told(&mut f, &mut client);
+    open_menu(&mut f, &mut client, PopupParent::Toplevel(window));
+    assert!(f.state().popup_grab_focus().is_some());
+    assert_eq!(client.popups_done(), []);
 }
 
 #[test]

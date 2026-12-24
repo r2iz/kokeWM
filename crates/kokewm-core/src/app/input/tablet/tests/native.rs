@@ -2,11 +2,17 @@
 //! What a client that takes tablets is told: the tablets, their tools and everything a tool
 //! does on its surfaces.
 
+use koke_policy::contract::ui::{UiFill, UiLength, UiNode, UiNodeId, UiStyle};
+use koke_policy::contract::{CursorDecl, CursorLive, CursorLook, WindowMatch};
+use koke_time::Clock as _;
 use smithay::input::pointer::{CursorIcon, CursorImageStatus};
 
 use super::*;
+use crate::app::clock::MonotonicClock;
+use crate::app::cursor::declared::{CursorDeclaration, CursorForm, CursorId, CursorScope};
 use crate::testkit::client::{ClientSurface, CursorShape, ToolCapability, ToolType};
-use crate::testkit::input_codes::{BTN_STYLUS, BTN_STYLUS2};
+use crate::testkit::fake_cursor::FakeCursorTheme;
+use crate::testkit::input_codes::{BTN_STYLUS, BTN_STYLUS2, KEY_LEFTMETA};
 
 fn on(window: ClientToplevel) -> ToolSaid {
     ToolSaid::ProximityIn(Some(ClientSurface::Toplevel(window)), 0)
@@ -118,6 +124,25 @@ fn the_buttons_and_the_wheel_go_by_their_own_codes() {
         ]
     );
     assert_eq!(pointer, []);
+}
+
+#[test]
+fn a_wheel_with_the_keys_that_zoom_is_kokewms() {
+    let (mut f, mut client, _) = with_tablet();
+    let mut brush = Hand::new(TABLET, tool(TabletToolType::Airbrush, 5));
+    brush.comes(&mut f, 10.0, 20.0);
+    told(&mut f, &mut client);
+    f.key(KEY_LEFTMETA, true);
+    brush.wheel = (-15.0, -1);
+    brush.does(&mut f, ToolAction::Axis);
+    f.key(KEY_LEFTMETA, false);
+    let (said, pointer) = told(&mut f, &mut client);
+    let turned = |said: &[ToolSaid]| said.iter().any(|s| matches!(s, ToolSaid::Wheel(..)));
+    assert!(!turned(&said), "{said:?}");
+    assert_eq!(pointer, []);
+    brush.wheel = (-15.0, -1);
+    brush.does(&mut f, ToolAction::Axis);
+    assert!(turned(&told(&mut f, &mut client).0));
 }
 
 #[test]
@@ -387,6 +412,12 @@ fn the_tools_cursor_shows_while_its_client_has_it() {
         client.cursor_output_names().expect("a cursor"),
         ["fixture-1"]
     );
+    f.state_mut().take_redraw();
+    client
+        .set_tool_cursor_hotspot(FIRST, (2, 2))
+        .expect("a hotspot");
+    f.roundtrip(&mut client).expect("a roundtrip");
+    assert!(f.state().redraw_pending(), "the same surface elsewhere");
     client.hide_tool_cursor(FIRST).expect("no cursor");
     f.roundtrip(&mut client).expect("a roundtrip");
     assert!(matches!(
@@ -490,4 +521,49 @@ fn a_cursor_surface_of_the_tool_survives_a_mouse_in_between() {
     pen.tip(&mut f, false);
     f.roundtrip(&mut client).expect("a roundtrip");
     assert_eq!(shape(&f), Some(CursorIcon::Default), "on the desktop");
+}
+
+/// The policy's cursor for windows stays on the window a stroke is on, though the pointer is
+/// on none meanwhile.
+#[test]
+fn a_live_cursor_of_the_policy_shows_through_a_stroke() {
+    let (mut f, _client, _) = with_tablet();
+    f.state_mut()
+        .use_cursor_images(Box::new(FakeCursorTheme::with(&["default"])), 24);
+    let root = UiNode {
+        style: Some(UiStyle {
+            width: Some(UiLength::Px(16.0)),
+            height: Some(UiLength::Px(16.0)),
+            fill: Some(UiFill::Solid(0xFF00_00FF)),
+            ..UiStyle::default()
+        }),
+        ..UiNode::new(UiNodeId(1))
+    };
+    let (root, _) = koke_policy::ui::check::cursor_tree(root, true).expect("a tree");
+    let cursor = CursorDecl {
+        look: CursorLook::Tree(Box::new(root)),
+        hotspot: koke_policy::contract::Point { x: 0.0, y: 0.0 },
+        scope: CursorScope::Windows(WindowMatch {
+            app_id: String::new(),
+            roles: Vec::new(),
+        }),
+        form: CursorForm::Replace,
+        brightness: 1.0,
+        live: Some(CursorLive { buttons: 0 }),
+    };
+    let cursor = CursorDeclaration::of(CursorId(1), &cursor).expect("a look");
+    (f.state_mut().declare_policy_cursor(cursor)).expect("declared");
+    let shows = |f: &mut Fixture| {
+        let (id, now) = (f.output_id(), MonotonicClock.now());
+        f.state_mut().scene_at(id, now).cursor_decoration.is_some()
+    };
+    let mut pen = Hand::pen();
+    pen.comes(&mut f, 10.0, 20.0);
+    assert!(shows(&mut f));
+    pen.tip(&mut f, true);
+    assert!(shows(&mut f));
+    pen.moves(&mut f, 30.0, 40.0);
+    assert!(shows(&mut f), "during the stroke");
+    pen.tip(&mut f, false);
+    assert!(shows(&mut f));
 }

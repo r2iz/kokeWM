@@ -7,8 +7,7 @@ use smithay::input::pointer::CursorIcon;
 use koke_policy::contract::{Command, GridCell, GroupDecl, GroupId, PolicyOutputId};
 
 use super::*;
-use crate::app::agent::{Decision, Scope};
-use crate::app::input::release_held;
+use crate::app::input::{Origin, handle_from, release_held};
 use crate::app::policy::bridge::policy_window;
 use crate::config::parse;
 use crate::testkit::client::{ClientSurface, DecorationMode, LayerSpec};
@@ -307,15 +306,7 @@ fn the_lock_gets_the_pointer_alone_and_the_desktop_nothing() {
     pen.comes(&mut f, 10.0, 20.0);
     pen.tip(&mut f, true);
     told(&mut f, &mut client);
-    let mut locker = f.connect().expect("a lock client");
-    locker.take_tablets().expect("the tablets");
-    locker.lock_session().expect("a lock");
-    f.roundtrip(&mut locker).expect("a roundtrip");
-    let surface = locker.lock_surface("fixture-1").expect("a lock surface");
-    f.roundtrip(&mut locker).expect("a roundtrip");
-    locker.ack_lock_surface_and_attach(surface).expect("drawn");
-    f.roundtrip(&mut locker).expect("a roundtrip");
-    assert!(f.state().session_locked());
+    let mut locker = lock(&mut f);
     let (said, pointer) = told(&mut f, &mut client);
     assert!(said.contains(&ToolSaid::Up) && left(&said), "{said:?}");
     assert_eq!(pointer, []);
@@ -337,34 +328,10 @@ fn the_lock_gets_the_pointer_alone_and_the_desktop_nothing() {
     let (said, pointer) = told(&mut f, &mut client);
     assert_eq!((said, pointer), (vec![], vec![]));
 
-    let output = f.output_id();
-    assert!(f.state_mut().scene_lock(output).is_some());
-    f.state_mut().lock_frame_shown(output);
-    f.roundtrip(&mut locker).expect("a roundtrip");
-    locker.unlock_session().expect("unlocked");
-    f.roundtrip(&mut locker).expect("a roundtrip");
+    unlock(&mut f, &mut locker);
     pen.moves(&mut f, 12.0, 20.0);
     let (said, _) = told(&mut f, &mut client);
     assert!(said.contains(&ToolSaid::Motion(12.0, 20.0)), "{said:?}");
-}
-
-fn show_controls(f: &mut Fixture) {
-    let id = f.output_id();
-    let state = f.state_mut();
-    assert!(!state.agent_panels(id).is_empty());
-    let frame = crate::output::FrameId(state.agent_revision());
-    state.agent_submitted(id, frame);
-    state.agent_shown(id, frame);
-}
-
-/// An agent has `scope` of the desktop.
-fn delegate(f: &mut Fixture, scope: Scope) {
-    let peer = f.state_mut().agent_connect(200).expect("an agent");
-    f.state_mut().agent_propose(peer, scope).expect("asked");
-    show_controls(f);
-    let revision = f.state().agent_revision();
-    f.state_mut().agent_decide(revision, Decision::Allow);
-    show_controls(f);
 }
 
 #[test]
@@ -406,17 +373,6 @@ fn what_an_agent_has_gets_nothing_of_the_pen() {
     }
 }
 
-/// The button of an agent's panel that takes back what it has.
-fn take_back(f: &Fixture) -> Point<f64, koke_geom::GlobalLogical> {
-    let points = (0..200).flat_map(|y| (0..320).map(move |x| (x, y)));
-    points
-        .map(|(x, y)| Point::new(f64::from(x) * 4.0 + 1.0, f64::from(y) * 4.0 + 1.0))
-        .find(|&at| {
-            (f.state().agent_button_at(at)).is_some_and(|(_, d)| matches!(d, Decision::Take(_)))
-        })
-        .expect("a button to take it back")
-}
-
 #[test]
 fn the_pen_works_an_agents_panel_whatever_the_policy_does() {
     for waits in [false, true] {
@@ -439,6 +395,79 @@ fn the_pen_works_an_agents_panel_whatever_the_policy_does() {
         let (said, pointer) = told(&mut f, &mut client);
         assert_eq!((said, pointer), (vec![], vec![]));
     }
+}
+
+#[test]
+fn a_mouses_button_and_a_remote_one_leave_the_pen_its_own_press() {
+    let (mut f, mut client, _) = with_tablet();
+    let mut other = f.connect().expect("a client");
+    f.map_toplevel(&mut other).expect("a window");
+    let [id, agents] = window_ids(&f)[..] else {
+        panic!("two windows")
+    };
+    place_window(&mut f, id, 0.0, 0.0);
+    place_window(&mut f, agents, 500.0, 400.0);
+    delegate(&mut f, Scope::Window(agents));
+    // The mouse's is held on what the agent has, where the controls took it.
+    f.pointer_at(510.0, 420.0);
+    f.button(BTN_LEFT, true);
+    let mut pen = Hand::pen();
+    pen.comes(&mut f, 10.0, 20.0);
+    told(&mut f, &mut client);
+    pen.tip(&mut f, true);
+    pen.tip(&mut f, false);
+    let (said, _) = told(&mut f, &mut client);
+    assert!(said.contains(&ToolSaid::Down) && !left(&said), "{said:?}");
+    f.button(BTN_LEFT, false);
+    assert!(!f.state().agent_input_busy());
+
+    // A remote pointer's keeps the user's pen from no panel.
+    let remote = |f: &mut Fixture, pressed| {
+        let event = InputEvent::VirtualButton {
+            pointer: 5,
+            button: BTN_LEFT,
+            pressed,
+            time_us: 0,
+        };
+        handle_from(f.state_mut(), event, Origin::VirtualPointer);
+    };
+    remote(&mut f, true);
+    assert_eq!(f.state().input.buttons(), [BTN_LEFT]);
+    let take = take_back(&f);
+    pen.comes(&mut f, take.x(), take.y());
+    pen.tip(&mut f, true);
+    assert!(!f.state().agent_blocked(agents), "taken back");
+    pen.tip(&mut f, false);
+    remote(&mut f, false);
+    assert!(!f.state().agent_input_busy());
+}
+
+#[test]
+fn a_press_that_waited_for_the_policy_approves_nothing() {
+    let (mut f, _client, _) = with_tablet();
+    let id = window_ids(&f)[0];
+    place_window(&mut f, id, 500.0, 400.0);
+    let peer = f.state_mut().agent_connect(200).expect("an agent");
+    f.state_mut()
+        .agent_propose(peer, Scope::Window(id))
+        .expect("asked");
+    show_controls(&mut f);
+    let allow = find(|at| {
+        (f.state().agent_button_at(at)).is_some_and(|(_, d)| matches!(d, Decision::Allow))
+    });
+    let mut pen = Hand::pen();
+    pen.comes(&mut f, allow.x(), allow.y());
+    pen.tip(&mut f, true);
+    // Its release waits behind a motion, and so does the next press, off the button.
+    let awaited = f.state_mut().policy.pretend_awaiting();
+    pen.moves(&mut f, allow.x(), allow.y() + 1.0);
+    pen.tip(&mut f, false);
+    f.state_mut().policy.pretend_answered(awaited);
+    release_held(f.state_mut());
+    let cued = f.state().agent_cued();
+    assert!(cued.is_none_or(|(_, cue)| !cue.pressed), "{cued:?}");
+    assert!(!f.state().agent_blocked(id));
+    assert!(!f.state().agent_input_busy());
 }
 
 #[test]

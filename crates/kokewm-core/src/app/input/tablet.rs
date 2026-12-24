@@ -44,7 +44,7 @@ use smithay::utils::{SERIAL_COUNTER, Serial};
 use self::grab::ToolGrab;
 use self::tool::{Down, Near, Place, Tool, axis_frame, send_contact, send_leave};
 use super::control::{self, Stage};
-use super::{Origin, State, micros, pointer};
+use super::{Origin, State, TOOLS, micros, pointer};
 use crate::app::client::{self, UserAction};
 use crate::app::focus::{FocusTarget, Hit};
 use crate::input::constraint::{Motion, RelativeMotion, onto_desktop};
@@ -56,10 +56,6 @@ use crate::input::{AxisFrame, AxisSource, DeviceId, DeviceInfo, InputEvent};
 
 /// What tells a tool from the others: its descriptor, as [`identity`] makes it unique.
 type ToolId = TabletToolDescriptor;
-
-/// Holds the pointer's buttons for the tools (`InputState::button_sources`), beside those of
-/// the mice (`None`) and of the virtual pointers (their numbers).
-const SOURCE: Option<u64> = Some(u64::MAX);
 
 /// The tablets plugged in, and the tools met on them.
 #[derive(Default)]
@@ -340,10 +336,13 @@ fn moved(state: &mut State, tool: &ToolId, event: &ToolEvent) {
     let place = place(state, tool, at);
     let on = state.input.tablets.near(tool).and_then(Near::surface);
     let acts = event.presses() || event.wheel != (0.0, 0);
+    let emulates = place.is_none();
+    // A client hears how a mouse moves at the desktop's edge too.
+    let pushes = emulates && relative && to.is_some() && (dx, dy) != (0.0, 0.0);
     let follows = before != Some(at)
         || on != place.as_ref().map(|(surface, _)| surface)
-        || (acts && !(leads && here == at));
-    let emulates = place.is_none();
+        || (acts && !(leads && here == at))
+        || pushes;
     let by = |x: f64, y: f64| {
         let delta = Point::new(x, y);
         let unaccel = delta;
@@ -448,14 +447,15 @@ fn goes_on(
     }
 }
 
-/// Whether something but `tool` holds the pointer: another tool's touch, or a button of a
-/// mouse. The first to hold it does.
+/// Whether something else of the user's holds the pointer: another tool's touch, or a button
+/// of a mouse. The first to hold it does. A remote pointer's button keeps no tool away, as it
+/// keeps no mouse: the user can always reach an agent's controls.
 fn held_by_another(state: &State, tool: &ToolId) -> bool {
     let tablets = &state.input.tablets;
     let holds =
         tablets.leads(tool) && (tablets.near(tool)).is_some_and(|near| !near.down.is_empty());
     let mut buttons = state.input.button_sources.iter();
-    !holds && (tablets.another_touches(tool) || buttons.any(|&(source, _)| source != SOURCE))
+    !holds && (tablets.another_touches(tool) || buttons.any(|&(source, _)| source.is_none()))
 }
 
 /// Moves the pointer with `tool`: it leads from now on. It does not while something else
@@ -481,8 +481,18 @@ fn lead_pointer(state: &mut State, tool: &ToolId, lead: Lead, time_us: u64) {
     }
 }
 
-/// The wheel of `tool` turned: its client's, or the pointer's scroll.
+/// The wheel of `tool` turned: kokeWM's (as a mouse's with the keys that zoom), else its
+/// client's, or the pointer's scroll.
 fn wheel(state: &mut State, tool: &ToolId, event: &ToolEvent) {
+    let leads = state.input.tablets.leads(tool);
+    let frame = AxisFrame {
+        source: AxisSource::Wheel,
+        relative_direction: [AxisRelativeDirection::Identical; 2],
+        value: [0.0, event.wheel.0],
+        v120: [0, event.wheel_v120()],
+        stop: [false; 2],
+        time_us: event.time_us,
+    };
     let Some(known) = state.input.tablets.tools.get(tool) else {
         return;
     };
@@ -492,22 +502,16 @@ fn wheel(state: &mut State, tool: &ToolId, event: &ToolEvent) {
         .is_some_and(|near| near.client.is_some())
     {
         let handle = known.handle.clone();
-        let mut frame = axis_frame(ToolAxes::default());
-        frame.wheel = Some(event.wheel);
-        handle.axis(state, frame);
+        if !(leads && pointer::takes_wheel(state, &frame)) {
+            let mut turned = axis_frame(ToolAxes::default());
+            turned.wheel = Some(event.wheel);
+            handle.axis(state, turned);
+        }
         return;
     }
-    if !state.input.tablets.leads(tool) {
+    if !leads {
         return;
     }
-    let frame = AxisFrame {
-        source: AxisSource::Wheel,
-        relative_direction: [AxisRelativeDirection::Identical; 2],
-        value: [0.0, event.wheel.0],
-        v120: [0, event.wheel_v120()],
-        stop: [false; 2],
-        time_us: event.time_us,
-    };
     let scroll = InputEvent::PointerAxis(frame);
     if !control::intercept(state, &scroll, Origin::Backend, Stage::Dispatch) {
         pointer::axis(state, frame);
@@ -530,12 +534,12 @@ fn press(state: &mut State, tool: &ToolId, contact: Contact, stage: Stage, time_
     }
     let button = pointer_button(contact, &pen).filter(|&button| {
         // A button two contacts stand for is the first one's.
-        !(another || owned || near.lost || input.button_sources.contains(&(SOURCE, button)))
+        !(another || owned || near.lost || input.button_sources.contains(&(TOOLS, button)))
     });
     near.down.push(Down { contact, button });
     if let Some(button) = button {
         pointer_press(state, button, true, stage, time_us);
-    } else if owned && !another && first {
+    } else if native && !another && first {
         focus_there(state, tool);
     }
 
@@ -626,16 +630,11 @@ fn framed(state: &mut State, tool: &ToolId, time_us: u64) {
 
 /// A press or release of `button` as a mouse's: an agent's controls may take it first.
 fn pointer_press(state: &mut State, button: u32, pressed: bool, stage: Stage, time_us: u64) {
-    let event = InputEvent::PointerButton {
-        button,
-        pressed,
-        time_us,
-    };
     let taken = (stage == Stage::Arrival
-        && control::intercept(state, &event, Origin::Backend, Stage::Arrival))
-        || control::intercept(state, &event, Origin::Backend, Stage::Dispatch);
+        && control::tool_button(state, button, pressed, Stage::Arrival))
+        || control::tool_button(state, button, pressed, Stage::Dispatch);
     if !taken {
-        pointer::button(state, SOURCE, button, pressed, time_us);
+        pointer::button(state, TOOLS, button, pressed, time_us);
     }
 }
 
@@ -740,6 +739,8 @@ impl TabletSeatHandler for State {
         if let Some(client) = near.and_then(|near| near.client.as_mut()) {
             client.image = image;
             show_cursor(self);
+            // The same surface may have another hotspot.
+            self.redraw_scene();
         }
     }
 }
@@ -813,7 +814,7 @@ pub(super) fn touches_panel(state: &State, event: &ToolEvent) -> bool {
         let mut down = near.down.iter().filter(|down| down.contact == contact);
         down.any(|down| {
             down.button
-                .is_some_and(|button| state.input.control.captures(button))
+                .is_some_and(|button| state.input.control.captures_tools(button))
         })
     }
 }

@@ -8,7 +8,7 @@ use koke_time::Clock;
 use smithay::input::keyboard::Keycode;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
-use super::{InputState, Origin, State, physical_mods, run};
+use super::{InputState, Origin, State, TOOLS, physical_mods, run, users_own};
 use crate::app::agent::{Cue, Decision};
 use crate::app::focus::Hit;
 use crate::input::binding::{Action, ModKey, Mods};
@@ -64,9 +64,9 @@ impl Control {
         None
     }
 
-    /// Whether the controls took the user's press of `button`, and wait for its release.
-    pub(super) fn captures(&self, button: u32) -> bool {
-        self.buttons.contains(&(None, button))
+    /// Whether the controls took a tool's press of `button`, and wait for its release.
+    pub(super) fn captures_tools(&self, button: u32) -> bool {
+        self.buttons.contains(&(TOOLS, button))
     }
 
     pub(super) fn synthetic_motion(&mut self) {
@@ -239,7 +239,7 @@ impl State {
                 .control
                 .buttons
                 .iter()
-                .any(|(source, _)| source.is_none())
+                .any(|&(source, _)| users_own(source))
             || self.input_waits()
             || !self.input.held.is_empty()
         {
@@ -355,15 +355,30 @@ pub(super) fn intercept(
     }
 }
 
+/// Whether the controls take a tablet's tool's press or release of `code`.
+pub(super) fn tool_button(state: &mut State, code: u32, pressed: bool, stage: Stage) -> bool {
+    #[cfg(test)]
+    if state.input.control.bypass_motion_hooks {
+        return false;
+    }
+    (state.agent_pointer_checks() || !state.input.control.buttons.is_empty())
+        && button(state, TOOLS, code, pressed, stage)
+}
+
 fn button(state: &mut State, source: Option<u64>, code: u32, pressed: bool, stage: Stage) -> bool {
     let id = (source, code);
+    let users_left = users_own(source) && code == LEFT;
+    if users_left && stage == Stage::Dispatch {
+        // A press or release that waited, or that the controls did not take, confirms nothing.
+        state.input.control.confirm = None;
+    }
     let capture = &mut state.input.control.buttons;
     // Until an earlier motion is dispatched the current hit may be a different button.
     if stage == Stage::Arrival
         && (state.input.held.pointer_motion_pending()
             || (state.input.control.moving.is_some() && !state.input.held.is_empty()))
     {
-        if source.is_none() && code == LEFT {
+        if users_left {
             state.input.control.confirm = None;
         }
         return if pressed {
@@ -385,10 +400,7 @@ fn button(state: &mut State, source: Option<u64>, code: u32, pressed: bool, stag
         if state.input.button_sources.contains(&id) || !state.pointer_blocked() {
             return false;
         }
-        if source.is_none()
-            && code == LEFT
-            && let Some(window) = state.delegated_move_target()
-        {
+        if users_left && let Some(window) = state.delegated_move_target() {
             state.input.control.confirm = None;
             if stage == Stage::Arrival {
                 return false;
@@ -402,7 +414,7 @@ fn button(state: &mut State, source: Option<u64>, code: u32, pressed: bool, stag
     } else if !capture.remove(&id) {
         return false;
     }
-    if stage == Stage::Arrival && source.is_none() && code == LEFT {
+    if stage == Stage::Arrival && users_left {
         let hit = state.control_button();
         if let Some((revision, decision)) = state.input.control.click(pressed, hit) {
             state.agent_decide(revision, decision);

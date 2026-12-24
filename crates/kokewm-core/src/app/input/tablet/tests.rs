@@ -4,13 +4,15 @@
 
 mod emulation;
 mod grabs;
+mod interleaved;
 mod native;
 mod odd;
 mod places;
 
-use koke_geom::{Point, Rect, Transform};
+use koke_geom::{GlobalLogical, Point, Rect, Transform};
 use smithay::backend::input::{TabletToolCapabilities, TabletToolDescriptor, TabletToolType};
 
+use crate::app::agent::{Decision, Scope};
 use crate::app::policy::bridge::Effect;
 use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
 use crate::input::{DeviceId, DeviceInfo, InputEvent};
@@ -184,6 +186,63 @@ fn place_window(f: &mut Fixture, id: WindowId, x: f64, y: f64) {
 fn focus(f: &mut Fixture, id: WindowId) {
     f.state_mut()
         .apply_effect(Effect::Wm(WmOp::Focus(Some(id))));
+}
+
+/// A lock's client that takes tablets has locked the session, and its surface shows.
+fn lock(f: &mut Fixture) -> TestClient {
+    let mut locker = f.connect().expect("a lock client");
+    locker.take_tablets().expect("the tablets");
+    locker.lock_session().expect("a lock");
+    f.roundtrip(&mut locker).expect("a roundtrip");
+    let surface = locker.lock_surface("fixture-1").expect("a lock surface");
+    f.roundtrip(&mut locker).expect("a roundtrip");
+    locker.ack_lock_surface_and_attach(surface).expect("drawn");
+    f.roundtrip(&mut locker).expect("a roundtrip");
+    assert!(f.state().session_locked());
+    locker
+}
+
+fn unlock(f: &mut Fixture, locker: &mut TestClient) {
+    let output = f.output_id();
+    assert!(f.state_mut().scene_lock(output).is_some());
+    f.state_mut().lock_frame_shown(output);
+    f.roundtrip(locker).expect("a roundtrip");
+    locker.unlock_session().expect("unlocked");
+    f.roundtrip(locker).expect("a roundtrip");
+    assert!(!f.state().session_locked());
+}
+
+fn show_controls(f: &mut Fixture) {
+    let id = f.output_id();
+    let state = f.state_mut();
+    assert!(!state.agent_panels(id).is_empty());
+    let frame = crate::output::FrameId(state.agent_revision());
+    state.agent_submitted(id, frame);
+    state.agent_shown(id, frame);
+}
+
+/// An agent has `scope` of the desktop.
+fn delegate(f: &mut Fixture, scope: Scope) {
+    let peer = f.state_mut().agent_connect(200).expect("an agent");
+    f.state_mut().agent_propose(peer, scope).expect("asked");
+    show_controls(f);
+    let revision = f.state().agent_revision();
+    f.state_mut().agent_decide(revision, Decision::Allow);
+    show_controls(f);
+}
+
+/// The first point of a grid over the output that `is` holds for.
+fn find(is: impl Fn(Point<f64, GlobalLogical>) -> bool) -> Point<f64, GlobalLogical> {
+    let points = (0..200).flat_map(|y| (0..320).map(move |x| (x, y)));
+    points
+        .map(|(x, y)| Point::new(f64::from(x) * 4.0 + 1.0, f64::from(y) * 4.0 + 1.0))
+        .find(|&at| is(at))
+        .expect("such a point")
+}
+
+/// The button of an agent's panel that takes back what it has.
+fn take_back(f: &Fixture) -> Point<f64, GlobalLogical> {
+    find(|at| (f.state().agent_button_at(at)).is_some_and(|(_, d)| matches!(d, Decision::Take(_))))
 }
 
 /// The windows, in the order they were made if none has gone (its place is used again).

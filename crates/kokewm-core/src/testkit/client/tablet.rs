@@ -171,6 +171,19 @@ impl TestClient {
         Ok(())
     }
 
+    /// Asks for the client's cursor surface again as the cursor of `tool`, with `hotspot`.
+    pub fn set_tool_cursor_hotspot(
+        &mut self,
+        tool: ClientTool,
+        hotspot: (i32, i32),
+    ) -> Result<(), ClientError> {
+        let (proxy, serial) = self.events.tablets.entered(tool)?;
+        let surface = self.events.cursor.wl_surface();
+        let surface = surface.ok_or(ClientError::UnknownBuffer)?;
+        proxy.set_cursor(serial, Some(surface), hotspot.0, hotspot.1);
+        Ok(())
+    }
+
     /// Hides the cursor of `tool`.
     pub fn hide_tool_cursor(&mut self, tool: ClientTool) -> Result<(), ClientError> {
         let (proxy, serial) = self.events.tablets.entered(tool)?;

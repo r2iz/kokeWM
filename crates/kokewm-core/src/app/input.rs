@@ -105,6 +105,16 @@ use crate::input::repeat::RepeatInfo;
 use crate::input::table::BindingTable;
 use crate::input::{InputEvent, KeyInput, KeySource};
 
+/// The source of the buttons that a tablet's tools hold, beside the virtual pointers' IDs. The
+/// button holds and the controls' captures both name a press by it, so that no other device's
+/// release is taken for a tool's.
+const TOOLS: Option<u64> = Some(u64::MAX);
+
+/// Whether the buttons of `source` are the user's own: a mouse's, a touchpad's or a tool's.
+fn users_own(source: Option<u64>) -> bool {
+    source.is_none() || source == TOOLS
+}
+
 /// The input path's state: the key router, the input held for the policy's answer, the
 /// exit binding's first press, what the loop carries out next, the pointer's held
 /// buttons, and what the policy was told of the window under the pointer.
@@ -120,7 +130,8 @@ pub(super) struct InputState {
     actions: Vec<Action>,
     /// The pointer's buttons that are down, in the order they went down.
     buttons: Vec<u32>,
-    /// Button holds by virtual pointer ID (`None` for the backend) and button code.
+    /// Button holds by virtual pointer ID (`None` for the backend, [`TOOLS`] for a tablet's
+    /// tools) and button code.
     button_sources: HashSet<(Option<u64>, u32)>,
     virtual_pointers: virtual_pointer::Pointers,
     /// The pointer is on an output (it moved there and did not leave).
