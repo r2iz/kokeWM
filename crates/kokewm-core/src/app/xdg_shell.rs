@@ -18,6 +18,7 @@ use smithay::wayland::shell::xdg::{
 };
 
 use super::State;
+use crate::protocols::xdg_dialog::XdgDialogHandler;
 use crate::protocols::xdg_session_management::SessionManagementHandler as _;
 use crate::wm::interactive::{Interaction, ResizeEdges};
 use crate::wm::ops::WindowMode;
