@@ -8,8 +8,8 @@
 //! shortcut off. This module keeps whose shortcut is whose (`registry`), gives the router
 //! the keys again when the shortcuts, the configuration or the policy's bindings change,
 //! and tells the portal each press and its release. The release always follows: it comes
-//! with the key's own, or before it when the screen locks, the VT leaves, or the shortcut
-//! is bound no longer or has other keys.
+//! with the key's own, or before it when the screen locks, the VT leaves, the input goes to
+//! another machine (`input_capture`), or the shortcut is bound no longer or has other keys.
 
 mod assign;
 #[cfg(all(test, feature = "testkit"))]

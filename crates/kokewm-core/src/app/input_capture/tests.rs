@@ -3,6 +3,8 @@
 //! (`CaptureRequest`), with the testkit's EI client as the program: the pointer that leaves
 //! over a barrier takes the input with it, and whatever ends the capture gives it back.
 
+mod pens;
+
 use koke_dbus::Reply;
 use koke_dbus::logind::SleepDelay;
 use koke_dbus::mutter::{

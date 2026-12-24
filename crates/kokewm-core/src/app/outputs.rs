@@ -32,6 +32,17 @@ pub(crate) struct OutputEntry {
     pub(crate) powered: bool,
 }
 
+/// What a mirror (ADR-041), which is no output of the table, shows of one.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct MirrorView {
+    /// The mirror's connector.
+    pub(crate) connector: String,
+    /// The output it shows.
+    pub(crate) source: OutputId,
+    /// The mirror's own mode and transform.
+    pub(crate) frame: OutputFrame,
+}
+
 /// The outputs that show windows, by id. Ids are never reused.
 #[derive(Debug, Default)]
 pub(crate) struct Outputs {
@@ -43,6 +54,8 @@ pub(crate) struct Outputs {
     place: Option<Rect<i32, GlobalLogical>>,
     /// The outputs staged and not yet published or discarded.
     staged: BTreeSet<OutputId>,
+    /// The mirrors, by their [reserved](Self::reserve_id) ids.
+    mirrors: BTreeMap<OutputId, MirrorView>,
     /// Bumped on every mutation to the table so per-iteration publishers can fast-path.
     generation: u64,
 }
@@ -74,6 +87,20 @@ impl Outputs {
         let id = OutputId(self.next);
         self.next = self.next.checked_add(1).expect("output ids exhausted");
         id
+    }
+
+    /// The mirror `id` shows `view` from now on, or no output.
+    pub(crate) fn set_mirror(&mut self, id: OutputId, view: Option<MirrorView>) {
+        match view {
+            Some(view) => self.mirrors.insert(id, view),
+            None => self.mirrors.remove(&id),
+        };
+    }
+
+    /// What the mirror on `connector` shows: its own frame and the output's.
+    pub(crate) fn mirrored_on(&self, connector: &str) -> Option<(&OutputFrame, &OutputEntry)> {
+        let mirror = self.mirrors.values().find(|m| m.connector == connector)?;
+        Some((&mirror.frame, self.get(mirror.source)?))
     }
 
     /// Adds `output` of `head`, shown in `frame`, and returns its new id; the windows' place

@@ -18,6 +18,19 @@ pub(crate) struct Fit {
     pub(crate) left_handed: bool,
 }
 
+impl Fit {
+    /// This fit of a tablet whose screen shows what it is laid onto in `picture` of itself
+    /// alone (x, y, width and height, as fractions), black around it.
+    pub(crate) fn within(self, picture: [f64; 4]) -> Self {
+        let [x, y, w, h] = self.area;
+        let [left, top, width, height] = picture;
+        Self {
+            area: [x + left * w, y + top * h, width * w, height * h],
+            ..self
+        }
+    }
+}
+
 /// A tablet laid onto a rectangle of the desktop.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct Space {

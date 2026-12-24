@@ -27,6 +27,7 @@ use crate::app::entry::LaunchErrorKind;
 use crate::app::mirroring::image::{Composed, MirrorImage, SourceScene};
 use crate::app::mirroring::{Around, HidesDesktop, Mirror};
 use crate::app::output_change::{MirrorChange, OutputChangeError};
+use crate::app::outputs::MirrorView;
 use crate::app::presentation::Redraw;
 use crate::app::stop::Stop;
 use crate::backend::tty::color::ConnectorColors;
@@ -217,7 +218,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
 
     /// Asks each mirror that is on for a frame when what shows around its image changed (the
     /// session's lock, the capture indicator), and its source for a scene when it has no image
-    /// of the color it shows.
+    /// of the color it shows. The state is told what each shows.
     pub(super) fn follow_mirrors(&mut self) {
         if !self.session.is_active() || self.recovery.blocks_rendering() {
             return;
@@ -229,11 +230,19 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 continue;
             };
             let target = h.output.adapt_target();
+            let (id, connector, frame) = (h.id, h.name.clone(), *h.output.frame());
             let Some(mirror) = &mut h.mirror else {
                 continue;
             };
+            let shown = mirror.source();
             let behind = mirror.is_behind(around);
             let source = mirror.ask_source(|image| image.is_for(target));
+            let view = (shown.and_then(|head| self.heads.get(head))).map(|h| MirrorView {
+                connector,
+                source: h.id,
+                frame,
+            });
+            self.runtime.state_mut().mirror_shows(id, view);
             if behind {
                 self.damage_head(head);
             }

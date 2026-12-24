@@ -29,7 +29,7 @@ mod tool;
 
 use std::collections::{BTreeMap, HashMap};
 
-use koke_geom::{GlobalLogical, Point, Rect, Transform};
+use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Transform};
 use koke_time::Clock;
 use smithay::backend::input::{
     AxisRelativeDirection, InputTime, TabletToolCapabilities, TabletToolDescriptor, TabletToolType,
@@ -47,6 +47,7 @@ use super::control::{self, Stage};
 use super::{Origin, State, TOOLS, micros, pointer};
 use crate::app::client::{self, UserAction};
 use crate::app::focus::{FocusTarget, Hit};
+use crate::elements::mirrored::letterbox;
 use crate::input::constraint::{Motion, RelativeMotion, onto_desktop};
 use crate::input::tablet::mapping::Space;
 use crate::input::tablet::{
@@ -969,15 +970,45 @@ fn laid(state: &State, tablet: DeviceId, desktop: &[Rect<f64, GlobalLogical>]) -
             .find(|(_, entry)| entry.output.name() == name)
             .map(|(_, entry)| entry.frame),
     };
+    let shows = config.display.unwrap_or(info.display);
+    if output.is_none()
+        && let Some((mirror, source)) = state.outputs.mirrored_on(&config.output)
+    {
+        let target = source.frame.logical_rect().to_f64();
+        let (fit, turn) = if shows {
+            let fit = config.fit().within(picture(mirror, &source.frame));
+            (fit, mirror.transform())
+        } else {
+            (config.fit(), Transform::Normal)
+        };
+        return Some(Space::new(&fit, info.size_mm, turn, target));
+    }
     // The layout of one output is that output.
     let only = (state.outputs.first()).filter(|_| desktop.len() == 1);
     let (turn, target) = match output.or(only.map(|entry| entry.frame)) {
         Some(frame) => (frame.transform(), frame.logical_rect().to_f64()),
         None => (Transform::Normal, bounds(desktop)?),
     };
-    let shows = config.display.unwrap_or(info.display);
     let turn = if shows { turn } else { Transform::Normal };
     Some(Space::new(&config.fit(), info.size_mm, turn, target))
+}
+
+/// The part of the screen of `mirror`, as the user sees it, that shows `source` (x, y, width
+/// and height, as fractions).
+fn picture(mirror: &OutputFrame, source: &OutputFrame) -> [f64; 4] {
+    let upright = |frame: &OutputFrame| {
+        let size = frame.physical_size();
+        (size.w(), size.h()).into()
+    };
+    let screen = upright(mirror);
+    let place = letterbox(upright(source), screen).to_f64();
+    let (w, h) = (f64::from(screen.w), f64::from(screen.h));
+    [
+        place.loc.x / w,
+        place.loc.y / h,
+        place.size.w / w,
+        place.size.h / h,
+    ]
 }
 
 /// The rectangle around `rects`.

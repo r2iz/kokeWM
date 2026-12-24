@@ -187,7 +187,7 @@ impl InteractiveState {
 
     /// Whether the user moves or resizes window `id`.
     pub(super) fn holds(&self, id: WindowId) -> bool {
-        self.drag.is_some_and(|dragging| dragging.window == id)
+        self.window() == Some(id)
     }
 
     /// The cursor of the move or resize going on.

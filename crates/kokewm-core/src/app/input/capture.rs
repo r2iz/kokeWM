@@ -8,7 +8,8 @@
 //!   acts, or the screen is locked.
 //! - While it goes on, the user's keys, buttons, motions and scrolls go to its client and
 //!   nowhere else ([`intercept`]). What programs inject goes nowhere: it is not the user's
-//!   to send away, and two programs that capture and inject would feed each other.
+//!   to send away, and two programs that capture and inject would feed each other. The user's
+//!   pens do nothing meanwhile: the protocol of the capture has none.
 //! - Ctrl+Alt+F1 to F12 end it and switch the VT; Mod+Shift+F12 ends it
 //!   (`super::remote::take_back`). The other emergency combinations are the client's.
 
@@ -18,7 +19,7 @@ use koke_geom::{GlobalLogical, Point};
 use koke_time::Clock as _;
 use smithay::input::keyboard::Keycode;
 
-use super::{Origin, State, physical_mods};
+use super::{Origin, State, physical_mods, tablet};
 use crate::app::input_capture::{CaptureEnd, Captured};
 use crate::ei::Scroll;
 use crate::input::binding::{Action, EmergencyAction};
@@ -90,6 +91,7 @@ fn free(state: &State) -> bool {
         && input.button_sources.is_empty()
         && input.user_down.buttons.is_empty()
         && input.gesture.is_none()
+        && !input.tablets.touches()
         && !state.seat.pointer.is_grabbed()
         && !state.pointer_constrained()
         && state.drag.is_none()
@@ -106,6 +108,8 @@ pub(super) fn start(state: &mut State, crossing: Crossing) {
     if free(state)
         && let Some(over) = state.barrier_crossed(crossing.from, crossing.to, landed)
     {
+        // The capture takes the pens' events and tells its client none of them.
+        tablet::reset(state);
         state.start_capture(over, crossing.to);
     }
 }

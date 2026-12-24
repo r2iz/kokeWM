@@ -28,7 +28,7 @@ use koke_geom::{GlobalLogical, OutputFrame, Point, Rect};
 use smithay::output::Output;
 
 use super::State;
-use super::outputs::OutputEntry;
+use super::outputs::{MirrorView, OutputEntry};
 use super::policy::bridge::Change;
 use crate::input::OutputId;
 use crate::output::configure::HeadId;
@@ -84,10 +84,17 @@ impl State {
         self.outputs.reserve_id()
     }
 
+    /// What the mirror `id` (a [reserved](Self::reserve_output_id) id) shows now; `None` for
+    /// one that is black.
+    pub(crate) fn mirror_shows(&mut self, id: OutputId, view: Option<MirrorView>) {
+        self.outputs.set_mirror(id, view);
+    }
+
     /// The backend drives no mirror `id` any longer: the lock does not wait for it, and what
     /// its frames left goes.
     pub(crate) fn mirror_gone(&mut self, id: OutputId) {
         self.set_mirror_lit(id, false);
+        self.outputs.set_mirror(id, None);
         self.frames_dropped(id);
         self.effects.output_gone(id);
     }

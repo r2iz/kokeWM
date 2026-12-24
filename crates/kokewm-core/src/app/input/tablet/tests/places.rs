@@ -5,6 +5,7 @@
 use koke_geom::OutputFrame;
 
 use super::*;
+use crate::app::outputs::MirrorView;
 use crate::config::parse;
 use crate::input::OutputId;
 use crate::testkit::client::{ClientSurface, ShmContents};
@@ -61,6 +62,46 @@ fn a_tablet_spans_the_layout_or_the_output_it_is_told_to() {
     assert_eq!(pointed(&mut f, [0.75, 0.25]), (1920.0, 200.0), "it is away");
     f.remove_output(second);
     assert_eq!(pointed(&mut f, [0.5, 0.5]), (640.0, 400.0));
+}
+
+/// A tablet whose own screen mirrors an output (ADR-041) is on no output of the desktop: a
+/// pen points at what the mirror shows under it, whatever the shapes and the turns of both.
+#[test]
+fn a_pen_points_at_what_a_mirror_shows_under_it() {
+    let mut f = two();
+    let source = f.output_ids()[1];
+    let id = f.state_mut().reserve_output_id();
+    let mut shows = |f: &mut Fixture, size, turn, source| {
+        let view = MirrorView {
+            connector: "DP-9".into(),
+            source,
+            frame: frame(0, size, 120, turn),
+        };
+        f.state_mut().mirror_shows(id, Some(view));
+    };
+    configure(&mut f, "output = 'DP-9'\ndisplay = true");
+    // 1280x800 in the middle of 1280x1000: a tenth of the height is black above and below.
+    shows(&mut f, (1280, 1000), Transform::Normal, source);
+    assert!(near(pointed(&mut f, [0.0, 0.1]), (1280.0, 0.0)));
+    assert!(near(pointed(&mut f, [0.25, 0.3]), (1600.0, 200.0)));
+    assert!(
+        near(pointed(&mut f, [0.25, 0.0]), (1600.0, 0.0)),
+        "on a bar"
+    );
+
+    // The mirror's own turn counts, not its source's.
+    let turned = frame(1280, (1280, 800), 120, Transform::_180);
+    f.state_mut().output_changed(source, turned);
+    assert!(near(pointed(&mut f, [0.25, 0.3]), (1600.0, 200.0)));
+    shows(&mut f, (1280, 1000), Transform::_180, source);
+    assert!(near(pointed(&mut f, [0.75, 0.7]), (1600.0, 200.0)));
+
+    // A tablet without a screen has no bars to leave out.
+    configure(&mut f, "output = 'DP-9'\ndisplay = false");
+    assert!(near(pointed(&mut f, [0.25, 0.25]), (1600.0, 200.0)));
+
+    f.state_mut().mirror_gone(id);
+    assert_eq!(pointed(&mut f, [0.75, 0.25]), (1920.0, 200.0), "the layout");
 }
 
 #[test]
