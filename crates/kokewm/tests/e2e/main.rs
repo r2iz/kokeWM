@@ -29,6 +29,7 @@ mod gate_scripts;
 mod headless;
 mod headless_effects;
 mod headless_kokectl_screenshot;
+mod headless_kokectl_windows;
 mod headless_scheduler;
 mod headless_screenshot;
 mod headless_shell_client_term;

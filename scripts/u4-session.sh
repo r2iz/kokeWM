@@ -73,8 +73,8 @@ readonly LOG_FILTER=${KOKEWM_LOG:-info}
 readonly WRITE_PID_AND_EXEC='echo "$$" >"$0" && exec "$@"'
 # The variables env.txt keeps: a login's environment may hold private values.
 readonly ENV_KEPT='^(HOME|PATH|USER|LANG|LC_[A-Z_]+|TERM|NO_COLOR|XDG_[A-Z_]+|XCURSOR_[A-Z_]+|WAYLAND_[A-Z_]+|DISPLAY|DBUS_SESSION_BUS_ADDRESS|VK_[A-Z_]+|MESA_[A-Z_]+|ANV_[A-Z_]+|INTEL_[A-Z_]+|KOKEWM_[A-Z_]+|RUST_[A-Z_]+)='
-# The lines that tell how the session stopped (app::stop, app::tty, app::actions).
-readonly ENDINGS='exiting on a binding|exiting on a signal|the session failed'
+# The lines that tell how the session stopped (app::stop, app::tty, app::actions, app::ipc::shell).
+readonly ENDINGS='exiting on a binding|exiting on kokectl'\''s request|exiting on a signal|the session failed'
 # The session's variables kokewm imports into the user's service managers at its start and
 # puts back at its exit (app::env_import): a crash leaves them imported.
 readonly IMPORTED='^(WAYLAND_DISPLAY|DISPLAY|XDG_CURRENT_DESKTOP|XCURSOR_THEME|XCURSOR_SIZE|XMODIFIERS|QT_IM_MODULES)='
