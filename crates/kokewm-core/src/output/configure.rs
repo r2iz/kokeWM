@@ -122,6 +122,12 @@ impl DesiredOutput {
         Self { power, ..self }
     }
 
+    /// Whether the head is in the same mode as `other`, and in the same role (showing the
+    /// desktop or a mirror): no modeset is between the two, if both are driven.
+    pub(crate) fn is_driven_as(&self, other: &Self) -> bool {
+        self.mode == other.mode && self.is_laid_out() == other.is_laid_out()
+    }
+
     /// Whether the head has a place in the layout: it is driven, and shows the desktop.
     pub(crate) fn is_laid_out(&self) -> bool {
         self.enabled && self.shows == Shows::Desktop
@@ -166,6 +172,26 @@ impl DesiredOutputs {
     /// Whether a head has a place in the layout.
     pub(crate) fn has_a_desktop(&self) -> bool {
         self.heads.values().any(DesiredOutput::is_laid_out)
+    }
+
+    /// These, made for a change of the heads' power alone, after `before` (what the heads show, or
+    /// what was wanted of them): a power takes no modeset of a lit head. If one would need it, for
+    /// what is wanted apart from the power, each lit head stays as `before` but for its power:
+    /// the rest (a mode, the layout with it, a color) waits for a change that asks for it.
+    pub(crate) fn power_alone(mut self, before: &Self) -> Self {
+        let lit = |head| Some((*self.enabled(head)?, *before.enabled(head)?));
+        let lit: Vec<_> = (before.heads.keys())
+            .filter_map(|&head| lit(head).map(|(asked, before)| (head, asked, before)))
+            .collect();
+        if lit
+            .iter()
+            .any(|(_, asked, before)| !asked.is_driven_as(before))
+        {
+            for (head, asked, before) in lit {
+                self.set(head, before.powered(asked.power));
+            }
+        }
+        self
     }
 
     /// What is wanted of `head`, if it is listed and enabled.
@@ -303,8 +329,7 @@ pub(crate) fn plan(
         // A modeset makes the head anew and on (3.22): its color and power are set again
         // after it. A head that gets a place in the layout, or loses it, is made anew too
         // (ADR-041): it is another output, or none.
-        let modeset =
-            was.is_none_or(|was| was.mode != want.mode || was.is_laid_out() != want.is_laid_out());
+        let modeset = was.is_none_or(|was| !was.is_driven_as(want));
         if modeset {
             enables.push(KmsStep::Enable {
                 head,
@@ -850,6 +875,34 @@ mod tests {
         let unlit: Vec<_> = wanted.unlit_in(&shown).collect();
         assert_eq!(unlit, [HeadId(2), HeadId(4)]);
         assert_eq!(wanted.unlit_in(&wanted).count(), 0);
+    }
+
+    /// A power asked while a lit head lacks the mode, or the role, wanted of it: no modeset goes
+    /// with it, nor another head's place or color. Without such a head all that is wanted goes
+    /// with the power, and what is wanted of a dark head always does.
+    #[test]
+    fn a_power_asks_no_modeset_of_a_lit_head() {
+        let shown = outputs(&[(1, output(0)), (2, output(1920)), (3, disabled(output(0)))]);
+        let mirror = DesiredOutput {
+            shows: Shows::Mirror(HeadId(2)),
+            ..output(0)
+        };
+        let moved = powered_off(hdr(output(2560)));
+        for owed in [
+            in_mode(hdr(output(0)), mode(3840, 2160, 60_000)),
+            hdr(mirror),
+        ] {
+            let wanted = outputs(&[(1, powered_off(owed)), (2, moved), (3, output(5000))]);
+            let kept = [
+                (1, powered_off(output(0))),
+                (2, powered_off(output(1920))),
+                (3, output(5000)),
+            ];
+            assert_eq!(wanted.power_alone(&shown), outputs(&kept));
+        }
+
+        let wanted = outputs(&[(1, output(0)), (2, moved), (3, output(5000))]);
+        assert_eq!(wanted.clone().power_alone(&shown), wanted);
     }
 
     fn hdr(mut output: DesiredOutput) -> DesiredOutput {

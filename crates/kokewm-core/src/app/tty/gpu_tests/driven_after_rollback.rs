@@ -11,6 +11,7 @@ use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
 use std::rc::Rc;
+use std::time::Duration;
 
 use koke_gpu::testing::GpuSlot;
 use koke_ipc::{Request, Response, Value};
@@ -298,6 +299,38 @@ fn a_head_whose_new_mode_kms_refuses_at_a_later_try_stays_lit() {
     s.end();
 }
 
+/// DP-4 stays lit without the mode wanted of it, for which the GPU is busy, or which KMS refused
+/// at a later try: every head is powered off and on all the same, DP-4 in the mode it is in.
+#[test]
+fn a_head_owed_a_mode_keeps_no_head_from_its_power() {
+    let _slot = GpuSlot::acquire();
+    for kms_refuses in [false, true] {
+        let busy = BusyChains::default();
+        let (mut s, dir) = on_a_busy_desk(&busy);
+        let was = s.mode_of_dp4();
+        busy.borrow_mut().extend([true, false]);
+        s.dp4_is_asked_while_away(&dir, "mode = \"640x480@60\"");
+        if kms_refuses {
+            let refused = mode_facts(640, 480, 60_000, false);
+            s.app.kms.refuse_chains_in(DP4.0, refused);
+            s.until_app("the try", |s| !s.app.fd_retry_timer.is_armed());
+        } else {
+            busy.borrow_mut().push_back(true);
+        }
+
+        for (on, power) in [(false, Power::Off), (true, Power::On)] {
+            s.power_all(on);
+            for head in [DP2, DP4] {
+                let shown = s.power_shown_and_driven(head);
+                assert_eq!(shown, (power, on), "{head:?}, KMS refuses: {kms_refuses}");
+            }
+            assert_eq!(s.mode_of_dp4(), was);
+            s.until_no_flip_pending("the heads' power is as asked");
+        }
+        s.end();
+    }
+}
+
 /// The activation turns DP-4 on, which finds the GPU busy: nobody asks for it again, and a later
 /// try lights it.
 #[test]
@@ -314,6 +347,38 @@ fn a_head_the_activation_turns_on_while_the_gpu_is_busy_is_lit_later() {
     assert!(!s.driven().contains_key(&DP4));
     s.until_app("DP-4 is lit", |s| s.driven().contains_key(&DP4));
     assert_eq!(s.app.shown, s.app.desired);
+    s.until_no_flip_pending("the frames are flipped");
+    s.end();
+}
+
+/// The activation can light neither DP-4, for which the GPU is busy, nor HDMI-A-2, which KMS
+/// refuses for good. Another VT is shown again as DP-4's next try comes: it is made once the
+/// session is back, whose own configuration HDMI-A-2 fails.
+#[test]
+fn a_try_that_came_while_another_vt_was_shown_is_made_after_it() {
+    let _slot = GpuSlot::acquire();
+    let busy = BusyChains::default();
+    let (mut s, dir) = on_a_busy_desk(&busy);
+    s.dp4_is_asked_while_away(&dir, "enabled = false");
+    for modifiers in [ScanoutModifiers::Explicit, ScanoutModifiers::Implicit] {
+        s.app.kms.refuse_chains(HDMI.0, modifiers);
+    }
+    s.app.kms.refuse_prepared_chains(HDMI.0);
+    busy.borrow_mut().push_back(true);
+    s.pause();
+    let every_head = DESK.replace("enabled = false\n", "");
+    fs::write(dir.path().join("outputs.toml"), every_head).expect("written");
+    s.app.reload_outputs();
+    s.activate();
+    assert!(!s.driven().contains_key(&DP4));
+    assert!(s.app.fd_retry_timer.is_armed());
+
+    s.pause();
+    s.run_for(Duration::from_millis(1100));
+    s.activate();
+
+    s.until_app("DP-4 is lit", |s| s.driven().contains_key(&DP4));
+    assert!(!s.driven().contains_key(&HDMI), "KMS refuses it");
     s.until_no_flip_pending("the frames are flipped");
     s.end();
 }
