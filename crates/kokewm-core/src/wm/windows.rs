@@ -30,6 +30,8 @@
 //! the Alt+Tab cycle reaches it through the stack; no focus, stack, history or parent names
 //! a window that is gone.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use koke_geom::{GlobalLogical, Point, Rect, Size};
 
 use super::arrivals::{Arrival, ArrivalTicket, Arrivals};
@@ -478,15 +480,22 @@ impl<P> Windows<P> {
                 self.forget_hidden_by_own_size(None);
             }
             WmOp::FocusFront(id) => {
+                self.mapped(id)?;
+                if !self.is_shown(id) {
+                    return Err(WmError::NotShown(id));
+                }
                 let dialogs = self.modal_dialogs(id);
                 if let Some(&front) = dialogs.last() {
                     self.stack.raise(front, parent_in(&self.registry));
                 }
-                // Each in turn, so that the focus goes back along them as they close.
-                self.apply(WmOp::Focus(Some(id)))?;
-                for dialog in dialogs {
-                    self.apply(WmOp::Focus(Some(dialog)))?;
-                }
+                // The focus goes back along them as they close.
+                let mut chain = self.modal_parents(id);
+                chain.reverse();
+                chain.push(id);
+                chain.extend(dialogs);
+                self.focus.set_last_of(&chain);
+                #[cfg(test)]
+                self.forget_hidden_by_own_size(None);
             }
             WmOp::Raise(id) => {
                 self.mapped(id)?;
@@ -1001,23 +1010,74 @@ impl<P> Windows<P> {
     }
 
     /// The modal dialogs in front of window `id` while it is shown: the frontmost of its own
-    /// that are shown, then that dialog's, and so on.
+    /// that are shown, then that dialog's, and so on. One pass over the stack: a client may
+    /// chain thousands.
     fn modal_dialogs(&self, id: WindowId) -> Vec<WindowId> {
-        let mut dialogs = Vec::new();
-        let mut of = id;
-        while self.is_shown(of)
-            && let Some(dialog) = self.stack.front_to_back().iter().copied().find(|&w| {
-                self.facts(w)
-                    .is_some_and(|f| f.modal && f.parent == Some(of))
-                    && self.is_shown(w)
-            })
-            && dialog != id
-            && !dialogs.contains(&dialog)
-        {
-            dialogs.push(dialog);
-            of = dialog;
+        if !self.is_shown(id) {
+            return Vec::new();
         }
-        dialogs
+        let mut frontmost = self.frontmost_dialogs();
+        // Each link is taken once, so that a loop of dialogs ends.
+        std::iter::successors(frontmost.remove(&id), |of| frontmost.remove(of))
+            .take_while(|&dialog| dialog != id)
+            .collect()
+    }
+
+    /// The [`Self::modal_front`] of every shown window that has a modal dialog in front of it,
+    /// each link between them followed once.
+    pub(crate) fn modal_fronts(&self) -> BTreeMap<WindowId, WindowId> {
+        let mut dialogs = self.frontmost_dialogs();
+        dialogs.retain(|&parent, _| self.is_shown(parent));
+        let mut fronts = BTreeMap::new();
+        for &id in dialogs.keys() {
+            let mut way = BTreeSet::new();
+            let mut at = id;
+            while !fronts.contains_key(&at)
+                && let Some(&dialog) = dialogs.get(&at)
+                && way.insert(at)
+            {
+                at = dialog;
+            }
+            let front = fronts.get(&at).copied().unwrap_or(at);
+            fronts.extend(way.into_iter().map(|id| (id, front)));
+        }
+        fronts
+    }
+
+    /// Of each window with shown modal dialogs, the frontmost of its own.
+    fn frontmost_dialogs(&self) -> BTreeMap<WindowId, WindowId> {
+        let mut frontmost = BTreeMap::new();
+        for &dialog in self.stack.front_to_back() {
+            if let Some(parent) = self.modal_parent(dialog)
+                && self.is_shown(dialog)
+            {
+                frontmost.entry(parent).or_insert(dialog);
+            }
+        }
+        frontmost
+    }
+
+    /// The focus does not go back to window `id` until it is focused again.
+    pub(crate) fn focus_passes_over(&mut self, id: WindowId) {
+        self.focus.pass_over(id);
+    }
+
+    /// The shown windows window `id` is a modal dialog of: its parent, then that one's if it is
+    /// a modal dialog too, and so on.
+    pub(crate) fn modal_parents(&self, id: WindowId) -> Vec<WindowId> {
+        let shown = |id| {
+            self.modal_parent(id)
+                .filter(|&parent| self.is_shown(parent))
+        };
+        let mut seen = BTreeSet::from([id]);
+        std::iter::successors(shown(id), |&parent| shown(parent))
+            .take_while(|&parent| seen.insert(parent))
+            .collect()
+    }
+
+    /// The window that window `id` says it is a modal dialog of.
+    fn modal_parent(&self, id: WindowId) -> Option<WindowId> {
+        self.facts(id).filter(|facts| facts.modal)?.parent
     }
 
     /// Where window `id` is drawn: its position while it is shown (see the module

@@ -243,6 +243,13 @@ impl State {
             .then(|| surface.clone())
     }
 
+    /// The user activated a window: a layer surface they gave the keyboard to gives it back.
+    pub(super) fn layers_give_keys_back(&mut self) {
+        if self.layers.on_demand.take().is_some() {
+            self.follow_focus();
+        }
+    }
+
     /// A first button went down on `hit`: a layer surface that takes the keyboard gets it,
     /// and a window (or its decoration) takes it back from the layer surfaces (the caller
     /// focuses that window).

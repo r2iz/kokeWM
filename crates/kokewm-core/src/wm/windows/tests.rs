@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use std::collections::BTreeMap;
+
 use koke_geom::{GlobalLogical, Point, Rect, Size};
 use proptest::prelude::*;
 
@@ -294,6 +296,12 @@ fn a_modal_dialog_takes_the_focus_of_its_activated_parent() {
     );
 
     let inner = map_dialog(&mut windows, "inner", modal, true);
+    let fronts = [(parent, inner), (modal, inner), (plain, of_plain)];
+    assert_eq!(windows.modal_fronts(), BTreeMap::from(fronts));
+    for (id, _) in windows.iter() {
+        let front = windows.modal_fronts().get(&id).copied().unwrap_or(id);
+        assert_eq!(windows.modal_front(id), front, "one by one or at once");
+    }
     windows.apply(WmOp::FocusFront(parent)).expect("focused");
     assert_eq!(windows.focus(), Some(inner), "the innermost modal dialog");
     windows.unmap(inner).expect("unmapped");
@@ -363,6 +371,7 @@ fn a_loop_of_modal_dialogs_ends() {
     };
     windows.set_facts(a, of_b).expect("known");
     assert!([a, b].contains(&windows.modal_front(a)));
+    assert_eq!(windows.modal_fronts().len(), 2);
 }
 
 /// xdg-toplevel-tag: a client's tag is the window's until it unmaps, one set before it maps

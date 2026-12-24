@@ -117,7 +117,10 @@ public abstract record OverviewAction
     /// <summary>Shows the chosen window (kokeWM asks with the mode's <see cref="OverviewMode.WindowSource"/>).</summary>
     public sealed record ShowWindow : OverviewAction;
 
-    /// <summary>Moves the choice by <paramref name="By"/> (-1 or +1; not 0).</summary>
+    /// <summary>
+    /// Moves the choice by <paramref name="By"/> (-1 or +1; not 0), past the windows whose modal
+    /// dialog is in the mode too: showing one gives the focus to that dialog.
+    /// </summary>
     public sealed record Step(int By) : OverviewAction;
 
     /// <summary>Moves the choice to item <paramref name="Place"/> (1 on).</summary>

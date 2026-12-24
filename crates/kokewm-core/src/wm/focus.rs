@@ -6,6 +6,8 @@
 //! Which surface gets the keys is not decided here: `app::focus::effective` puts the lock,
 //! the panels and a popup's grab before this focus.
 
+use std::collections::BTreeSet;
+
 use super::WindowId;
 
 /// The window the policy focused, and the ones it focused before.
@@ -35,6 +37,25 @@ impl Focus {
             self.history.push(id);
         }
         self.current = id;
+    }
+
+    /// Focuses the last of `chain`, the others before it in the order given: the focus goes
+    /// back along them. One pass, however long a client makes the chain.
+    pub(crate) fn set_last_of(&mut self, chain: &[WindowId]) {
+        let mut seen = BTreeSet::new();
+        let latest_first: Vec<WindowId> = (chain.iter().rev().copied())
+            .filter(|&id| seen.insert(id))
+            .collect();
+        self.history.retain(|id| !seen.contains(id));
+        self.history.extend(latest_first.into_iter().rev());
+        self.current = chain.last().copied();
+    }
+
+    /// The focus does not go back to window `id` until it is focused again.
+    pub(crate) fn pass_over(&mut self, id: WindowId) {
+        if self.current != Some(id) {
+            self.history.retain(|&w| w != id);
+        }
     }
 
     /// Window `id` cannot have the focus for now (it was minimized or hidden): if it has
@@ -99,6 +120,22 @@ mod tests {
         focus.forget(b, |_| true);
         assert_eq!(focus.current(), None);
         assert!(focus.history().is_empty());
+    }
+
+    #[test]
+    fn the_focus_goes_back_along_a_chain() {
+        let [a, b, c, d] = ids(4)[..] else {
+            unreachable!()
+        };
+        let mut focus = Focus::default();
+        for id in [c, a, d] {
+            focus.set(Some(id));
+        }
+        focus.set_last_of(&[a, b, c]);
+        assert_eq!(focus.current(), Some(c));
+        assert_eq!(focus.history(), [d, a, b, c]);
+        focus.set_last_of(&[b, a, b]);
+        assert_eq!(focus.history(), [d, c, a, b], "each once");
     }
 
     #[test]

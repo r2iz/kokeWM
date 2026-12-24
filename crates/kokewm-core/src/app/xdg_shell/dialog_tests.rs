@@ -5,11 +5,17 @@
 
 use koke_geom::{GlobalLogical, Point, Rect, Size};
 use wayland_protocols::xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_surface_v1::KeyboardInteractivity;
 
+use crate::app::activation::Outcome;
 use crate::app::agent::{Decision, Scope};
+use crate::app::overview::Picked;
 use crate::app::policy::bridge::Effect;
 use crate::output::FrameId;
-use crate::testkit::client::{ClientSurface, ClientToplevel, SeatEvent, ShmContents, TestClient};
+use crate::testkit::client::{
+    ClientSurface, ClientToplevel, LayerSpec, SeatEvent, ShmContents, TestClient,
+};
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::{BTN_LEFT, KEY_LEFTMETA};
 use crate::wm::WindowId;
@@ -92,6 +98,42 @@ impl Dialog {
         self.fixture.click(110.0, 410.0);
         self.sync();
         assert_eq!(self.focus(), Some(self.other_id));
+    }
+
+    /// The user picks `window` in a switcher.
+    fn pick(&mut self, window: WindowId) {
+        let state = self.fixture.state_mut();
+        state.ask_picked_activation(window, Picked::Switcher, None);
+        self.sync();
+    }
+
+    /// A new window of the client, lent to an agent, then made a modal dialog of the parent.
+    fn lend_a_modal_dialog(&mut self) -> WindowId {
+        let lent = self.fixture.map_toplevel(&mut self.app).expect("mapped");
+        let windows = self.fixture.state().windows();
+        let id = windows.iter().map(|(id, _)| id).last().expect("a window");
+        self.apply(WmOp::Place(id, rect(700.0, 100.0, 64.0, 48.0)));
+        self.lend(id);
+
+        self.app.set_parent(lent, self.parent).expect("a request");
+        let hint = self.app.xdg_dialog(lent).expect("a dialog object");
+        hint.set_modal();
+        self.sync();
+        id
+    }
+
+    /// Lends window `id` to an agent.
+    fn lend(&mut self, id: WindowId) {
+        let output = self.fixture.output_id();
+        let state = self.fixture.state_mut();
+        let peer = state.agent_connect(80).expect("a peer");
+        state.agent_propose(peer, Scope::Window(id)).expect("asked");
+        assert!(!state.agent_panels(output).is_empty());
+        let frame = FrameId(1);
+        state.agent_submitted(output, frame);
+        state.agent_shown(output, frame);
+        state.agent_decide(state.agent_revision(), Decision::Allow);
+        assert!(self.fixture.state().agent_blocked(id));
     }
 
     fn apply(&mut self, op: WmOp) {
@@ -194,30 +236,90 @@ fn a_minimized_or_hidden_modal_dialog_leaves_its_parent_the_focus() {
 #[test]
 fn a_modal_dialog_lent_to_an_agent_leaves_its_parent_the_focus() {
     let mut s = Dialog::new();
-    let lent = s.fixture.map_toplevel(&mut s.app).expect("mapped");
-    let windows = s.fixture.state().windows();
-    let lent_id = windows.iter().map(|(id, _)| id).last().expect("a window");
-    s.apply(WmOp::Place(lent_id, rect(700.0, 100.0, 64.0, 48.0)));
-    let output = s.fixture.output_id();
-    let state = s.fixture.state_mut();
-    let peer = state.agent_connect(80).expect("a peer");
-    state
-        .agent_propose(peer, Scope::Window(lent_id))
-        .expect("asked");
-    assert!(!state.agent_panels(output).is_empty());
-    let frame = FrameId(1);
-    state.agent_submitted(output, frame);
-    state.agent_shown(output, frame);
-    state.agent_decide(state.agent_revision(), Decision::Allow);
-
-    s.app.set_parent(lent, s.parent).expect("a request");
-    let hint = s.app.xdg_dialog(lent).expect("a dialog object");
-    hint.set_modal();
-    s.sync();
-    assert!(s.fixture.state().agent_blocked(lent_id));
+    let lent = s.lend_a_modal_dialog();
+    assert!(s.fixture.state().agent_blocked(lent));
     s.click_parent();
     assert_eq!(s.focus(), Some(s.parent_id));
     assert_eq!(s.app.keyboard_focus(), Some(ClientSurface::from(s.parent)));
+}
+
+/// So does a parent that the activation itself shows again: the dialog is in front of it only
+/// from then on.
+#[test]
+fn a_restored_parent_keeps_the_focus_from_a_dialog_lent_to_an_agent() {
+    for away in [WmOp::SetMinimized, WmOp::SetHidden] {
+        let mut s = Dialog::new();
+        let lent = s.lend_a_modal_dialog();
+        s.click_other();
+        let parent = s.parent_id;
+        s.apply(away(parent, true));
+        s.pick(parent);
+        assert!(s.fixture.state().windows().is_shown(parent));
+        assert!(s.fixture.state().agent_blocked(lent));
+        assert_eq!(s.focus(), Some(parent));
+        let outcomes = s.fixture.state().activation_outcomes();
+        assert!(matches!(outcomes, [.., (_, Outcome::Activated)]));
+    }
+}
+
+/// When a modal dialog closes, the focus goes to its parent, also when the user had gone to
+/// the dialog itself.
+#[test]
+fn a_closed_modal_dialog_gives_the_focus_to_its_parent() {
+    let mut s = Dialog::new();
+    s.hint.set_modal();
+    s.sync();
+    s.fixture.click(410.0, 110.0);
+    s.sync();
+    assert_eq!(s.focus(), Some(s.dialog_id));
+    s.app.destroy_toplevel(s.dialog).expect("destroyed");
+    s.sync();
+    assert_eq!(s.focus(), Some(s.parent_id), "not the window before");
+}
+
+/// But not to a parent whose input an agent holds: the focus goes to the window before.
+#[test]
+fn a_closed_modal_dialog_gives_the_focus_to_no_parent_lent_to_an_agent() {
+    let mut s = Dialog::new();
+    s.hint.set_modal();
+    s.sync();
+    let parent = s.parent_id;
+    s.lend(parent);
+    // Away from the panel that tells of the agent.
+    let dialog = s.dialog_id;
+    s.apply(WmOp::Place(dialog, rect(700.0, 600.0, 64.0, 48.0)));
+    s.click_other();
+    s.fixture.click(710.0, 610.0);
+    s.sync();
+    assert_eq!(s.focus(), Some(s.dialog_id));
+    s.app.destroy_toplevel(s.dialog).expect("destroyed");
+    s.sync();
+    assert_eq!(s.focus(), Some(s.other_id));
+}
+
+/// A panel that has the keyboard as long as the window focus stays gives it back when the user
+/// picks the parent in it, though the dialog keeps the focus.
+#[test]
+fn a_panel_gives_the_keyboard_back_to_the_dialog_that_had_the_focus() {
+    let mut s = Dialog::new();
+    s.hint.set_modal();
+    s.sync();
+    s.click_parent();
+    let mut shell = s.fixture.connect().expect("a client");
+    let spec = LayerSpec::centered(Layer::Top, (200, 100), KeyboardInteractivity::OnDemand);
+    let panel = shell.create_layer_surface(&spec).expect("a layer surface");
+    s.fixture.roundtrip(&mut shell).expect("a roundtrip");
+    shell.ack_layer_and_attach(panel).expect("attached");
+    s.fixture.roundtrip(&mut shell).expect("a roundtrip");
+    let of_panel = ClientSurface::Layer(panel);
+    assert_eq!(shell.keyboard_focus(), Some(of_panel));
+
+    let parent = s.parent_id;
+    s.pick(parent);
+    s.fixture.roundtrip(&mut shell).expect("a roundtrip");
+    assert_eq!(s.focus(), Some(s.dialog_id));
+    assert_eq!(shell.keyboard_focus(), None);
+    assert_eq!(s.app.keyboard_focus(), Some(ClientSurface::from(s.dialog)));
 }
 
 /// A dialog object that outlives its toplevel, or its surface, is inert; so are requests of a

@@ -878,7 +878,7 @@ impl State {
     fn focus_and_raise(&mut self, window: WindowId) {
         let focus = self.windows.focus();
         self.apply_effect(Effect::Wm(WmOp::Raise(window)));
-        self.apply_effect(Effect::Wm(self.focus_front(window)));
+        self.apply_effect(Effect::Wm(WmOp::FocusFront(window)));
         self.tell_focus_change(focus);
         self.poll_policy();
     }

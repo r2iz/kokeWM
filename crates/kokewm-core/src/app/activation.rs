@@ -439,15 +439,12 @@ impl State {
         self.go_on_with_activation(window, Waiting::Allowed { along, asker }, now);
     }
 
-    /// What focuses `window` as the user activates it: its modal dialog in its stead
-    /// (ADR-035), unless an agent holds that dialog's input, which would leave the user's keys
-    /// nowhere to go.
-    pub(crate) fn focus_front(&self, window: WindowId) -> WmOp {
-        if self.agent_blocked(self.windows.modal_front(window)) {
-            WmOp::Focus(Some(window))
-        } else {
-            WmOp::FocusFront(window)
-        }
+    /// The modal dialog that has the focus in `window`'s stead once the user activates or
+    /// clicks it as it is now (ADR-035). None if an agent holds that dialog's input, which
+    /// would leave the user's keys nowhere to go.
+    pub(crate) fn dialog_in_front(&self, window: WindowId) -> Option<WindowId> {
+        let front = self.windows.modal_front(window);
+        (front != window && !self.agent_blocked(front)).then_some(front)
     }
 
     /// Activates `window`, which the policy allowed with `along`: after the commands along
@@ -479,7 +476,7 @@ impl State {
         effects.push(Effect::Wm(WmOp::ShowGroupOf(window)));
         effects.extend([
             Effect::Wm(WmOp::Raise(window)),
-            Effect::Wm(self.focus_front(window)),
+            Effect::Wm(WmOp::FocusFront(window)),
         ]);
         let Along {
             commands, version, ..
@@ -496,7 +493,12 @@ impl State {
             self.tell_policy(Change::ClientChanged(window));
         }
         let focus = self.windows.focus();
-        let outcome = if focus == Some(window) || focus == Some(self.windows.modal_front(window)) {
+        let outcome = if focus == Some(window) {
+            Outcome::Activated
+        } else if focus.is_some() && focus == self.dialog_in_front(window) {
+            // The dialog may have had it all along: a panel the user picked the window in gives
+            // the keyboard back all the same.
+            self.layers_give_keys_back();
             Outcome::Activated
         } else {
             Outcome::NotFocused

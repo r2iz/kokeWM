@@ -24,22 +24,28 @@ use super::product_tests::{FAST_SWITCHER, SWITCHER, product};
 use super::switcher::{BACKDROP, DIMMED, SPEED};
 use crate::app::client::ClientCaps;
 use crate::app::clock::MonotonicClock;
-use crate::app::policy::bridge::policy_window;
+use crate::app::policy::bridge::{Effect, policy_window};
 use crate::elements::scene::SceneSnapshot;
 use crate::testkit::client::{
-    ClientToplevel, GrabEvent, ImEvent, SeatEvent, TestClient, TextInputRequest,
+    ClientToplevel, GrabEvent, ImEvent, SeatEvent, ShmContents, TestClient, TextInputRequest,
 };
 use crate::testkit::fixture::Fixture;
 use crate::testkit::input_codes::{KEY_ESC, KEY_LEFTALT, KEY_LEFTSHIFT, KEY_RIGHTALT, KEY_TAB};
 use crate::wm::WindowId;
 use crate::wm::groups::GroupId;
+use crate::wm::ops::WmOp;
 
 /// Three windows of one client, and their ids front to back; the heavy effects' trial
 /// markers bypassed (the switcher runs).
 fn three() -> (Fixture, TestClient, Vec<ClientToplevel>, [WindowId; 3]) {
     let mut fixture = Fixture::new().expect("a fixture");
-    fixture.bypass_trial_markers();
     product(&mut fixture);
+    three_in(fixture)
+}
+
+/// [`three`] in `fixture`.
+fn three_in(mut fixture: Fixture) -> (Fixture, TestClient, Vec<ClientToplevel>, [WindowId; 3]) {
+    fixture.bypass_trial_markers();
     let mut client = fixture.connect().expect("a client");
     let toplevels: Vec<ClientToplevel> = (0..3)
         .map(|_| fixture.map_toplevel(&mut client).expect("a toplevel"))
@@ -140,6 +146,77 @@ fn alt_tab_goes_through_the_windows_and_letting_alt_go_activates_one() {
         "{keys:?}"
     );
     let _ = toplevels;
+}
+
+/// ADR-035 decision 2: from a modal dialog, one step leads past its parent, which would give
+/// the focus back to the dialog, to the next window, and a step back over it to the dialog;
+/// Alt+Escape's switcher too. While the dialog is minimized, its parent is a stop (the second:
+/// the switcher shows minimized windows).
+#[test]
+fn a_switcher_steps_past_the_parent_of_a_modal_dialog() {
+    steps_past_the_parent_of_a_modal_dialog(three());
+}
+
+/// So do kokeWM's own switchers, which stand in without the default package's.
+#[test]
+fn a_built_in_switcher_steps_past_the_parent_of_a_modal_dialog() {
+    let fixture = Fixture::new().expect("a fixture");
+    steps_past_the_parent_of_a_modal_dialog(three_in(fixture));
+}
+
+fn steps_past_the_parent_of_a_modal_dialog(
+    (mut fixture, mut client, toplevels, [front, middle, _]): (
+        Fixture,
+        TestClient,
+        Vec<ClientToplevel>,
+        [WindowId; 3],
+    ),
+) {
+    let dialog = fixture
+        .map_toplevel_with(&mut client, ShmContents::Zero, |c, top| {
+            c.set_parent(top, toplevels[2])
+        })
+        .expect("a dialog");
+    let hint = client.xdg_dialog(dialog).expect("a dialog object");
+    hint.set_modal();
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let dialog = fixture.state().windows().world().stack[0];
+    let focus_after = |fixture: &mut Fixture, keys: &[&[u32]]| {
+        fixture
+            .state_mut()
+            .apply_effect(Effect::Wm(WmOp::Raise(front)));
+        (fixture.state_mut()).apply_effect(Effect::Wm(WmOp::Focus(Some(dialog))));
+        assert_eq!(
+            fixture.state().windows().world().stack[..2],
+            [dialog, front]
+        );
+        fixture.key(KEY_LEFTALT, true);
+        for combo in keys {
+            fixture.key_combo(combo);
+        }
+        fixture.key(KEY_LEFTALT, false);
+        fixture.state().windows().focus()
+    };
+    let (tab, back_tab): (&[u32], &[u32]) = (&[KEY_TAB], &[KEY_LEFTSHIFT, KEY_TAB]);
+    for (keys, want) in [
+        (vec![tab], middle),
+        (vec![tab, tab, back_tab], middle),
+        (vec![tab, back_tab], dialog),
+        (vec![&[KEY_ESC]], middle),
+    ] {
+        assert_eq!(focus_after(&mut fixture, &keys), Some(want), "{keys:?}");
+    }
+
+    let minimize = Effect::Wm(WmOp::SetMinimized(dialog, true));
+    fixture.state_mut().apply_effect(minimize);
+    let state = fixture.state_mut();
+    state.apply_effect(Effect::Wm(WmOp::Raise(middle)));
+    state.apply_effect(Effect::Wm(WmOp::Focus(Some(middle))));
+    fixture.key(KEY_LEFTALT, true);
+    fixture.key_combo(tab);
+    fixture.key_combo(tab);
+    fixture.key(KEY_LEFTALT, false);
+    assert_eq!(fixture.state().windows().focus(), Some(front), "a stop");
 }
 
 /// Escape closes the switcher without a choice: the focus stays.

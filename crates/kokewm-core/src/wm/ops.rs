@@ -45,7 +45,8 @@ pub(crate) enum WmOp {
     /// Focuses a window, or no window.
     Focus(Option<WindowId>),
     /// Focuses a window the user activated or clicked, or the modal dialog that stands for it
-    /// (`Windows::modal_front`), which goes in front of the window's other dialogs.
+    /// (`Windows::modal_front`), which goes in front of the window's other dialogs. The focus
+    /// goes back from it along the windows it is a dialog of.
     FocusFront(WindowId),
     /// Puts a window in front.
     Raise(WindowId),

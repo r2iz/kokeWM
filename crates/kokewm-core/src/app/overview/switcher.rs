@@ -177,8 +177,9 @@ impl State {
         if self.overview_shown() != Some((Mode::Switcher, output)) {
             return;
         }
+        let passed = self.passed_over(&order);
         let mut round = Round::new(order, self.windows.focus(), held);
-        round.step(backward);
+        round.step(backward, &passed);
         let now = self.clock.now();
         let row = Row::open(area, round.at(), now);
         self.overview.switcher = Some(Switcher { round, row });
@@ -220,8 +221,9 @@ impl State {
                 _ => None,
             });
         let now = self.clock.now();
+        let passed = self.passed_over(switcher.round.order());
         if let (Some(backward), Some(switcher)) = (step, &mut self.overview.switcher) {
-            switcher.round.step(backward);
+            switcher.round.step(backward, &passed);
             switcher.row.slide_to(switcher.round.at(), now);
             self.redraw_moved();
         }
