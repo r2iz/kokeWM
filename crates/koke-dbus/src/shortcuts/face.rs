@@ -25,7 +25,7 @@ use zbus::proxy::CacheProperties;
 use zbus::zvariant::{ObjectPath, OwnedValue, Value};
 use zbus::{Connection, fdo};
 
-use super::sessions::{RefusedSession, Session, SessionTable};
+use super::sessions::{RefusedSession, Session, SessionTable, node_above};
 use super::{
     AskedShortcut, BindRequest, BoundShortcut, GlobalShortcuts, Notice, Press, SessionId,
     ShortcutsBackend, ShortcutsHandle, intake,
@@ -84,7 +84,11 @@ impl Portal {
     }
 
     /// Signals what the compositor tells until its handles are gone.
-    pub(crate) async fn relay(&self, conn: &Connection, notices: async_channel::Receiver<Notice>) {
+    pub(crate) async fn relay(
+        self: &Arc<Self>,
+        conn: &Connection,
+        notices: async_channel::Receiver<Notice>,
+    ) {
         while let Ok(notice) = notices.recv().await {
             let sent = match notice {
                 Notice::Activated(press) => self.signal_press(conn, press, true).await,
@@ -135,8 +139,9 @@ impl Portal {
     }
 
     /// Closes the sessions of each frontend whose name goes to another process or to none.
-    /// Once the connection ends, so do they all: nobody is left to be told or to close one.
-    pub(crate) async fn watch_frontend(&self, conn: &Connection) {
+    /// Once the connection ends, or if the name cannot be followed, so do they all: nobody
+    /// would be there to be told or to close one, and the keys would be taken for nothing.
+    pub(crate) async fn watch_frontend(self: &Arc<Self>, conn: &Connection) {
         let changes = async {
             // No property cache: its task would hold the connection.
             let proxy = DBusProxy::builder(conn)
@@ -152,8 +157,9 @@ impl Portal {
             Err(e) => {
                 tracing::warn!(
                     %e,
-                    "cannot follow the portal's frontend: its sessions outlive it"
+                    "cannot follow the portal's frontend: applications get no global shortcuts"
                 );
+                self.end();
                 return;
             }
         };
@@ -168,18 +174,62 @@ impl Portal {
                 self.remove_object(conn, &session.path).await;
             }
         }
-        for session in self.sessions().close_all_but(None) {
+        self.end();
+    }
+
+    /// The portal is served no longer.
+    fn end(&self) {
+        let closed = self.sessions().end();
+        for session in closed {
             self.backend.closed(session.id);
         }
         self.later.ended();
     }
 
-    /// Takes the object at `path` away, unless a new session has the path.
-    async fn remove_object(&self, conn: &Connection, path: &str) {
-        if self.sessions().at(path).is_some() {
-            return;
+    /// Takes the object of the session that was at `path` away, and the nodes above it, up to
+    /// one that a session is at or below. zbus drops an object with all that is below it, and
+    /// the frontend puts a session whose name is in use below the one that has it: that one's
+    /// object stays until those below closed.
+    async fn remove_object(self: &Arc<Self>, conn: &Connection, path: &str) {
+        let server = conn.object_server();
+        let (mut next, mut gone) = (Some(path), None);
+        while let Some(node) = next.filter(|node| self.sessions().within(node).is_empty()) {
+            // Only a node that loses an interface goes: the application's has none.
+            let _ = server.at(node, self.session_face(node)).await;
+            let _ = server.remove::<SessionFace, _>(node).await;
+            gone = Some(node);
+            next = node_above(node);
         }
-        let _ = conn.object_server().remove::<SessionFace, _>(path).await;
+        // A session made meanwhile lost its object with the node above.
+        let made = gone.map_or_else(Vec::new, |node| self.sessions().within(node));
+        for path in made {
+            let _ = server.at(path.as_str(), self.session_face(&path)).await;
+        }
+    }
+
+    fn session_face(self: &Arc<Self>, path: &str) -> SessionFace {
+        SessionFace {
+            path: path.to_owned(),
+            portal: Arc::clone(self),
+        }
+    }
+
+    /// Closes a session of `app_id` that was never used, if it has as many as it may.
+    async fn make_room(self: &Arc<Self>, conn: &Connection, app_id: &str) {
+        let Some(session) = self.sessions().make_room(app_id) else {
+            return;
+        };
+        tracing::debug!("an unused session of global shortcuts makes room for another");
+        self.backend.closed(session.id);
+        let told = async {
+            let to = BusName::try_from(session.owner.as_str())?;
+            let emitter = SignalEmitter::new(conn, session.path.as_str())?.set_destination(to);
+            SessionFace::closed(&emitter).await
+        };
+        if let Err(e) = told.await {
+            tracing::debug!(%e, "cannot signal the portal's frontend");
+        }
+        self.remove_object(conn, &session.path).await;
     }
 
     /// The session at `path` that `caller` made, or the call's refusal.
@@ -282,19 +332,15 @@ impl GlobalShortcutsFace {
             return Ok((FAILED, Props::new()));
         }
         let path = session_handle.as_str();
+        self.portal.make_room(conn, &app_id).await;
         let made = self.portal.sessions().create(path, &caller, &app_id);
         if let Err(e) = made {
             self.portal.tell_refused(&e);
             return Ok((FAILED, Props::new()));
         }
-        let server = conn.object_server();
-        // The object of a session that closed here just now may not have gone yet.
-        let _ = server.remove::<SessionFace, _>(path).await;
-        let session = SessionFace {
-            path: path.to_owned(),
-            portal: Arc::clone(&self.portal),
-        };
-        if let Err(e) = server.at(path, session).await {
+        // The object of a session that closed here just now may be there yet, and serves.
+        let object = self.portal.session_face(path);
+        if let Err(e) = conn.object_server().at(path, object).await {
             tracing::warn!(%e, "cannot serve a session of global shortcuts");
             self.portal.sessions().close(path, &caller);
             return Ok((FAILED, Props::new()));
@@ -321,6 +367,7 @@ impl GlobalShortcutsFace {
         require_portal_frontend(conn, &header).await?;
         let caller = sender_of(&header)?;
         let session = self.portal.owned(&session_handle, &caller)?;
+        self.portal.sessions().mark_used(session);
         let app_id = (self.portal.sessions().get(session))
             .map(|s| s.app_id.clone())
             .unwrap_or_default();
@@ -425,8 +472,7 @@ impl SessionFace {
         Ok(())
     }
 
-    /// The session ended by itself (never: kokeWM closes none that its frontend is there
-    /// for).
+    /// The session ended by itself: it made room ([`Portal::make_room`]).
     #[zbus(signal)]
     async fn closed(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 

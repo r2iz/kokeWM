@@ -13,6 +13,7 @@ use koke_dbus::shortcuts::{
     ShortcutsHandle,
 };
 use koke_dbus::{Answer, BusAddress, DbusConfig, DbusEvent, DbusService, Face, Faces, Reply};
+use zbus::blocking::Connection;
 use zbus::zvariant::{ObjectPath, Value};
 
 use super::portal_app::{DESKTOP, DESKTOP_PATH, PortalApp, PortalBus, Props, Told};
@@ -24,6 +25,8 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 const QUIET: Duration = Duration::from_millis(300);
 const BACKEND: &str = "org.freedesktop.impl.portal.desktop.kokewm";
 const IMPL: &str = "org.freedesktop.impl.portal.GlobalShortcuts";
+/// Where the frontend puts its sessions.
+const SESSIONS: &str = "/org/freedesktop/portal/desktop/session";
 const TALK: &str = "org.example.Talk";
 const OTHER: &str = "org.example.Other";
 
@@ -154,83 +157,9 @@ fn an_application_binds_hears_and_closes_through_the_real_frontend() {
     drop(served.service);
 }
 
-/// A client of the bus that hears every signal the bus lets it hear learns nothing of a
-/// press, and a call from another than the frontend is refused.
-#[test]
-fn only_the_frontend_is_answered_and_told() {
-    let Some(bus) = PortalBus::start("gs-only", &[TALK]) else {
-        return;
-    };
-    let served = serve(bus.address());
-    let talk = PortalApp::register(&bus, TALK);
-    let session = talk.create_session().expect("a session");
-    talk.bind(&session, &[("talk", "Push to talk", None)])
-        .expect("bound");
-    let id = served.backend.bound()[0].session;
-
-    let nosy = bus.connect();
-    let rule = zbus::MatchRule::builder()
-        .msg_type(zbus::message::Type::Signal)
-        .interface(IMPL)
-        .expect("an interface")
-        .build();
-    let signals =
-        zbus::blocking::MessageIterator::for_match_rule(rule, &nosy, None).expect("a match rule");
-    let (heard_tx, heard) = mpsc::channel();
-    std::thread::spawn(move || {
-        for message in signals.flatten() {
-            let _ = heard_tx.send(message.header().member().map(ToString::to_string));
-        }
-    });
-    served.handle.activated(id, "talk".into(), 1);
-    assert_eq!(talk.told(), Told::Activated("talk".into(), 1));
-    assert!(
-        heard.recv_timeout(QUIET).is_err(),
-        "a signal for the frontend"
-    );
-
-    let options = HashMap::<&str, Value<'_>>::new;
-    let path = |p: &'static str| ObjectPath::try_from(p).expect("a path");
-    let mine = "/org/freedesktop/portal/desktop/session/1_1/mine";
-    let request = path("/org/freedesktop/portal/desktop/request/1_1/r");
-    let call = |member: &str, body: &dyn Fn() -> zbus::Result<zbus::Message>| match body() {
-        Err(zbus::Error::MethodError(name, _, _)) => name.to_string(),
-        other => panic!("{member} is answered: {other:?}"),
-    };
-    let denied = "org.freedesktop.DBus.Error.AccessDenied";
-    let to = |member: &'static str| (Some(BACKEND), DESKTOP_PATH, Some(IMPL), member);
-    let created = call("CreateSession", &|| {
-        let (name, at, interface, member) = to("CreateSession");
-        nosy.call_method(
-            name,
-            at,
-            interface,
-            member,
-            &(&request, path(mine), TALK, options()),
-        )
-    });
-    assert_eq!(created, denied);
-    let listed = call("ListShortcuts", &|| {
-        let (name, at, interface, member) = to("ListShortcuts");
-        nosy.call_method(name, at, interface, member, &(&request, &session))
-    });
-    assert_eq!(listed, denied);
-    let closed = call("Close", &|| {
-        nosy.call_method(
-            Some(BACKEND),
-            &session,
-            Some("org.freedesktop.impl.portal.Session"),
-            "Close",
-            &(),
-        )
-    });
-    assert_eq!(closed, denied);
-    assert_eq!(served.backend.closed_sessions(), [] as [SessionId; 0]);
-}
-
 /// A stand-in for the frontend: a client of the bus that has its name and calls the backend
 /// as it does.
-struct Frontend(zbus::blocking::Connection);
+struct Frontend(Connection);
 
 impl Frontend {
     fn start(address: &BusAddress) -> Self {
@@ -239,38 +168,172 @@ impl Frontend {
         Self(conn)
     }
 
-    fn session(name: &str) -> ObjectPath<'_> {
-        let path = format!("/org/freedesktop/portal/desktop/session/1_1/{name}");
-        ObjectPath::try_from(path).expect("a path")
-    }
-
-    /// The response to `member`, called with `body`.
-    fn call<B>(&self, member: &str, body: &B) -> u32
-    where
-        B: serde::Serialize + zbus::zvariant::DynamicType,
-    {
-        let reply = (self.0)
-            .call_method(Some(BACKEND), DESKTOP_PATH, Some(IMPL), member, body)
-            .unwrap_or_else(|e| panic!("{member}: {e}"));
-        let (response, _): (u32, Props) = reply.body().deserialize().expect("(ua{sv})");
-        response
-    }
-
     /// Makes the session `name` and binds `talk` to it: the response to the binding.
     fn bind(&self, name: &str) -> u32 {
-        let request =
-            ObjectPath::try_from("/org/freedesktop/portal/desktop/request/1_1/r").expect("a path");
-        let options = HashMap::<&str, Value<'_>>::new;
-        let session = Self::session(name);
-        let created = self.call("CreateSession", &(&request, &session, TALK, options()));
-        assert_eq!(created, 0);
-        let shortcuts = vec![("talk", options())];
-        let body = (&request, &session, shortcuts, "", options());
-        self.call("BindShortcuts", &body)
+        assert_eq!(create(&self.0, name), Ok(0));
+        bind(&self.0, name).expect("an answer")
     }
 }
 
-fn connect(address: &BusAddress) -> zbus::blocking::Connection {
+/// The path of the session `name`.
+fn session(name: &str) -> ObjectPath<'static> {
+    ObjectPath::try_from(format!("{SESSIONS}/1_1/{name}")).expect("a path")
+}
+
+/// The response to `member`, called with `body` from `conn`, or the name of its error.
+fn call<B>(conn: &Connection, member: &str, body: &B) -> Result<u32, String>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
+    let reply = named(conn.call_method(Some(BACKEND), DESKTOP_PATH, Some(IMPL), member, body))?;
+    let response: Result<(u32, Props), _> = reply.body().deserialize();
+    // ConfigureShortcuts answers with nothing.
+    Ok(response.map_or(0, |(response, _)| response))
+}
+
+fn named(reply: zbus::Result<zbus::Message>) -> Result<zbus::Message, String> {
+    reply.map_err(|e| match e {
+        zbus::Error::MethodError(name, _, _) => name.to_string(),
+        other => panic!("no answer: {other}"),
+    })
+}
+
+fn options() -> HashMap<&'static str, Value<'static>> {
+    HashMap::new()
+}
+
+fn request() -> ObjectPath<'static> {
+    ObjectPath::try_from("/org/freedesktop/portal/desktop/request/1_1/r").expect("a path")
+}
+
+fn create(conn: &Connection, name: &str) -> Result<u32, String> {
+    let body = (request(), session(name), TALK, options());
+    call(conn, "CreateSession", &body)
+}
+
+fn bind(conn: &Connection, name: &str) -> Result<u32, String> {
+    let body = (
+        request(),
+        session(name),
+        vec![("talk", options())],
+        "",
+        options(),
+    );
+    call(conn, "BindShortcuts", &body)
+}
+
+fn close(conn: &Connection, name: &str) -> Result<(), String> {
+    let interface = Some("org.freedesktop.impl.portal.Session");
+    named(conn.call_method(Some(BACKEND), session(name), interface, "Close", &())).map(drop)
+}
+
+/// The signals of `interface` that `conn` gets from now on: their names.
+fn signals(conn: &Connection, interface: &'static str) -> mpsc::Receiver<String> {
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::Signal)
+        .interface(interface)
+        .expect("an interface")
+        .build();
+    let signals =
+        zbus::blocking::MessageIterator::for_match_rule(rule, conn, None).expect("a match rule");
+    let (heard_tx, heard) = mpsc::channel();
+    std::thread::spawn(move || {
+        for message in signals.flatten() {
+            let member = message.header().member().expect("a signal").to_string();
+            let _ = heard_tx.send(member);
+        }
+    });
+    heard
+}
+
+/// Another client of the bus is refused every call, and hears nothing of a press though it
+/// asks for every signal.
+#[test]
+fn only_the_frontend_is_answered_and_told() {
+    let sandbox = Sandbox::for_test("gs-only").expect("a sandbox");
+    let bus = PrivateBus::start(&sandbox, BusKind::Session, &[]).expect("a bus");
+    let address = BusAddress::parse(bus.address().to_str().expect("UTF-8")).expect("a path");
+    let served = serve(address.clone());
+    let frontend = Frontend::start(&address);
+    assert_eq!(frontend.bind("a"), 0);
+    let id = served.backend.bound()[0].session;
+
+    let nosy = connect(&address);
+    let (told, heard) = (signals(&frontend.0, IMPL), signals(&nosy, IMPL));
+    served.handle.activated(id, "talk".into(), 1);
+    served.handle.deactivated(id, "talk".into(), 2);
+    assert_eq!(told.recv_timeout(TIMEOUT).as_deref(), Ok("Activated"));
+    assert_eq!(told.recv_timeout(TIMEOUT).as_deref(), Ok("Deactivated"));
+    assert!(heard.recv_timeout(QUIET).is_err(), "it is the frontend's");
+
+    let denied = Err("org.freedesktop.DBus.Error.AccessDenied".to_owned());
+    assert_eq!(create(&nosy, "mine"), denied);
+    assert_eq!(bind(&nosy, "a"), denied);
+    let listed = call(&nosy, "ListShortcuts", &(request(), session("a")));
+    assert_eq!(listed, denied);
+    let configure = (session("a"), "", options());
+    assert_eq!(call(&nosy, "ConfigureShortcuts", &configure), denied);
+    assert_eq!(close(&nosy, "a").map(|()| 0), denied);
+    assert_eq!(served.backend.bound().len(), 1);
+    assert_eq!(served.backend.configured(), [] as [SessionId; 0]);
+    assert_eq!(served.backend.closed_sessions(), [] as [SessionId; 0]);
+
+    assert_eq!(call(&frontend.0, "ConfigureShortcuts", &configure), Ok(0));
+    assert_eq!(close(&frontend.0, "a"), Ok(()));
+}
+
+/// The frontend puts a session whose token is in use below the one that has it. That one's
+/// end takes neither the other's object nor its shortcuts, and once both closed nothing of
+/// theirs stays on the bus.
+#[test]
+fn a_session_below_another_outlives_it() {
+    let sandbox = Sandbox::for_test("gs-below").expect("a sandbox");
+    let bus = PrivateBus::start(&sandbox, BusKind::Session, &[]).expect("a bus");
+    let address = BusAddress::parse(bus.address().to_str().expect("UTF-8")).expect("a path");
+    let served = serve(address.clone());
+    let frontend = Frontend::start(&address);
+    let nodes = || {
+        let introspectable = Some("org.freedesktop.DBus.Introspectable");
+        let reply = (frontend.0)
+            .call_method(Some(BACKEND), SESSIONS, introspectable, "Introspect", &())
+            .expect("an answer");
+        reply.body().deserialize::<String>().expect("XML")
+    };
+    for names in [["tok", "tok/7"], ["tok/7", "tok"]] {
+        let before = served.backend.closed_sessions().len();
+        assert_eq!(frontend.bind("tok"), 0);
+        assert_eq!(frontend.bind("tok/7"), 0);
+        assert!(nodes().contains("1_1"), "{}", nodes());
+        assert_eq!(close(&frontend.0, names[0]), Ok(()));
+        // The object of the first goes, or not, after its answer.
+        std::thread::sleep(QUIET);
+        assert_eq!(close(&frontend.0, names[1]), Ok(()), "{names:?}");
+        assert_eq!(served.backend.closed_sessions().len(), before + 2);
+        wait_until("their nodes", || !nodes().contains("1_1"));
+    }
+}
+
+/// Sessions that were left before they were made, which nobody closes, do not shut their
+/// application out: the oldest unused one goes, and the frontend is told.
+#[test]
+fn unused_sessions_make_room_for_new_ones() {
+    let sandbox = Sandbox::for_test("gs-room").expect("a sandbox");
+    let bus = PrivateBus::start(&sandbox, BusKind::Session, &[]).expect("a bus");
+    let address = BusAddress::parse(bus.address().to_str().expect("UTF-8")).expect("a path");
+    let served = serve(address.clone());
+    let frontend = Frontend::start(&address);
+    let told = signals(&frontend.0, "org.freedesktop.impl.portal.Session");
+    let made: Vec<_> = (0..17)
+        .map(|n| create(&frontend.0, &format!("s{n}")))
+        .collect();
+    assert_eq!(made, vec![Ok(0); 17]);
+    assert_eq!(told.recv_timeout(TIMEOUT).as_deref(), Ok("Closed"));
+    assert_eq!(served.backend.closed_sessions().len(), 1);
+    assert_eq!(bind(&frontend.0, "s16"), Ok(0));
+    assert!(bind(&frontend.0, "s0").is_err(), "it went");
+}
+
+fn connect(address: &BusAddress) -> Connection {
     zbus::blocking::connection::Builder::address(address.as_str())
         .expect("an address")
         .build()
