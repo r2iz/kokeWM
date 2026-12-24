@@ -47,6 +47,7 @@
 | [ADR-037](0037-global-shortcuts-portal.md) | アプリのグローバルショートカット | 提案。実際のアプリでの確認待ち |
 | [ADR-039](0039-toplevel-drag.md) | ドラッグに付いたウィンドウの移動 | 提案。実機での確認待ち |
 | [ADR-041](0041-output-mirroring.md) | 出力のミラーリング | 提案 |
+| [ADR-042](0042-remote-desktop-and-input-capture.md) | リモート操作と入力の持ち出し | 提案。実際のアプリでの確認待ち |
 | [ADR-043](0043-drawing-tablets.md) | ペンタブレットの入力 | 提案。実機とアプリでの確認待ち |
 | [ADR-044](0044-drm-lease-for-vr-headsets.md) | VR ヘッドセットと DRM リース | 提案。実機での確認待ち |
 

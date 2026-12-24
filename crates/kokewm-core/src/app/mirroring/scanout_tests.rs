@@ -14,6 +14,7 @@ use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::utils::{Physical, Rectangle};
 
 use super::{Around, HidesDesktop, Mirror};
+use crate::app::capture::Badge;
 use crate::elements::effect::SharedSceneKey;
 use crate::elements::mirrored::SceneMirrored;
 use crate::elements::scene::{OverlayKey, SceneIndicator, SceneOverlay, SceneSnapshot, SceneSolid};
@@ -162,7 +163,7 @@ impl Desk {
         let image = self.mirror.image(self.around.locked);
         let scene = SceneSnapshot {
             mirrored: image.map(|picture| picture.shown.clone()),
-            indicator: self.around.indicator.then(|| SceneIndicator {
+            indicator: self.around.indicator.map(|_| SceneIndicator {
                 id: self.badge.clone(),
                 center: Point::new(74.0, 6.0),
                 radius: 4.0,
@@ -302,7 +303,7 @@ fn the_badge_comes_and_goes_without_the_source() {
     let source_frames = desk.source.presenter_mut().chain_mut().queued().len();
 
     for shown in [true, false] {
-        desk.around.indicator = shown;
+        desk.around.indicator = shown.then_some(Badge::Captured);
         assert!(desk.mirror.is_behind(desk.around), "a frame to draw");
         assert!(desk.draw_mirror().is_some(), "the badge: {shown}");
         assert!(!desk.mirror.is_behind(desk.around));

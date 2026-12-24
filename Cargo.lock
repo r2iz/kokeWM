@@ -1410,6 +1410,7 @@ dependencies = [
  "proptest",
  "prost",
  "prost-types",
+ "reis",
  "resvg",
  "rustix 1.1.5",
  "schemars",

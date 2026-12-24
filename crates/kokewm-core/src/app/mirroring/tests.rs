@@ -2,6 +2,7 @@
 //! What a mirror composes, shows and asks for, without a renderer.
 
 use super::{Around, HidesDesktop, Mirror};
+use crate::app::capture::Badge;
 use crate::output::configure::HeadId;
 
 /// A scene or an image: its number, and whether it is of a locked session.
@@ -77,7 +78,7 @@ fn a_change_around_the_image_is_a_frame_to_draw() {
     assert!(!mirror.is_behind(plain));
 
     let badge = Around {
-        indicator: true,
+        indicator: Some(Badge::Captured),
         ..plain
     };
     let locked = Around {
@@ -87,6 +88,11 @@ fn a_change_around_the_image_is_a_frame_to_draw() {
     assert!(mirror.is_behind(badge) && mirror.is_behind(locked));
     mirror.drew(badge);
     assert!(!mirror.is_behind(badge));
+    let controlled = Around {
+        indicator: Some(Badge::Controlled),
+        ..plain
+    };
+    assert!(mirror.is_behind(controlled), "the badge's color changes");
 }
 
 #[test]

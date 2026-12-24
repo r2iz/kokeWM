@@ -6,7 +6,7 @@ AUR 版のインストールと基本のキー操作は [README](../README.md) �
 - [ログインと終了](#ログインと終了)・[応答がないとき](#応答がないとき)・[更新とロールバック](#更新とロールバック)
 - [設定ファイル](#設定ファイル)・[ロックとスリープ](#ロックとスリープ)・[ワークスペースとモニター](#ワークスペースとモニター)・[VRR と HDR](#vrr-と-hdr-の設定)・[ほかの機械で使う](#ほかの機械で使う)
 - [画面共有](#画面共有)・[ウィンドウのスクリーンショット](#ウィンドウのスクリーンショット)
-- [ポリシーと装飾](#ポリシーと装飾)・[wayvnc](#wayvnc-から操作する)・[操作権](#エージェントに操作を任せる)・[フォーカス](#フォーカス)
+- [ポリシーと装飾](#ポリシーと装飾)・[wayvnc](#wayvnc-から操作する)・[リモート操作](#ポータル経由のリモート操作)・[別のマシンの操作](#別のマシンに入力を送る)・[操作権](#エージェントに操作を任せる)・[フォーカス](#フォーカス)
 - [VRAM の使用量](#vram-の使用量)・[動画再生のトラブル](#動画再生のトラブル)・[描画の負荷](#描画の負荷)・[GPU が停止したとき](#gpu-が停止したとき)・[ログ](#ログ)
 
 本文は GPL-3.0-or-later です。この文書のポリシーとシェーダのコード例は [MIT](../LICENSES/MIT.txt) で利用できます。コピーする際は MIT のライセンス表記と Copyright (c) 2026 sim1222 を残してください。
@@ -70,7 +70,7 @@ sudo install -D -m 644 ~/.local/opt/kokewm/share/wayland-sessions/kokewm-dev.des
    - 終わった後(2026-11-21。judgment-log 125.7 の J-8354): 画面の共有かスクリーンショットを使ったセッションの後は、`systemctl --user --failed` に `xdg-desktop-portal-gnome.service` が failed と出ることがある。GNOME の portal は GTK の Wayland のクライアントで、kokeWM との接続を失うと 0 でない終了コードで終わるため(この机では見ていない。前の `tail --pid` の形でも同じ)。そのあと target も止まり、動くものは残らないので害はない。次のセッションでは、求めがあれば普通に起動する。記録を消すなら `systemctl --user reset-failed xdg-desktop-portal-gnome.service`。
 2. `[policy]` に開発用の `host` が残っていれば、削除するかコメントアウトする。インストール先の `lib/kokewm/policy/` のホストより優先され、通信仕様が合わないことがある。既定では初回起動時に `~/.config/kokewm/policy/` に C# のソースをコピーする。[別のディレクトリを使う場合](#ポリシーのソースディレクトリ)は `path` を指定する。
 3. 入力メソッド: `[ime]` は既定で `fcitx5` を kokeWM 自身が起動する(入力メソッドの権限つきの接続で)。何も書かなくてよい。ほかの道(systemd のユーザーのユニット、自分のスクリプト)で fcitx5 を起動しないこと: 先に動いている fcitx5 がいると kokeWM は自分のものを起動せず、その fcitx5 には入力メソッドの権限がない。fcitx5 自身の設定(`~/.config/fcitx5/`)は Wayfire と同じものをそのまま使う。入力メソッドが効かないときは、`latest.log` に `org.fcitx.Fcitx5 is owned by pid <PID>` の行がないかを見る。あれば別の fcitx5(Wayfire のセッションから残ったものや、D-Bus が起動したもの)が動いているので、`kill <PID>` の後に `kokectl ime restart`。
-4. portal の設定: AUR 版は `/usr/share/xdg-desktop-portal/kokewm-portals.conf` を含む。開発版のインストーラは、xdg-desktop-portal が設定を読む dir(`~/.config/xdg-desktop-portal/`、`/etc/xdg/xdg-desktop-portal/`、`/etc/xdg-desktop-portal/`、`~/.local/share/xdg-desktop-portal/`、`/usr/local/share/xdg-desktop-portal/`、`/usr/share/xdg-desktop-portal/`。`XDG_CONFIG_HOME`、`XDG_CONFIG_DIRS`、`XDG_DATA_HOME`、`XDG_DATA_DIRS` があればそれに従う)のどれにも `kokewm-portals.conf` がないときだけ、版の写しを `$XDG_CONFIG_HOME/xdg-desktop-portal/kokewm-portals.conf`(`XDG_CONFIG_HOME` が絶対パスのとき。ないか相対パスなら `~/.config/xdg-desktop-portal/kokewm-portals.conf`。2026-12-12 に正した、151 章の CP3 の段 N、W9#11: 前は `~/.config` の方だけを書いていた)に入れ、`installed:` の行を出す。あるファイルは上書きしない(W8 から: その path に何かあれば、壊れたリンクでもそのまま。書く間に現れたファイルも残し、`kept:` の行を出す)。消すと、次の install がまた入れる。パッケージ(下の「パッケージと並べる」)の `/usr/share/xdg-desktop-portal/kokewm-portals.conf` も探す dir の中にあるので、それがあればインストーラは入れず、起動役も下の注を書かない(2026-12-08 から)。探す dir はセッションの XDG の変数で決まるもので、xdg-desktop-portal の開発用の上書き `XDG_DESKTOP_PORTAL_DIR` は追わない。設定の dir に書けないとき(親が普通のファイル、権限、満ち)は、版を入れたまま WARN `install-session: could not write …; the version is installed: copy … there by hand` を出して GDM の行へ進む(W8 から。前は終了コード 1 で、初めての install では GDM の行も出なかった)。手で入れるなら `install -D -m 644 data/kokewm-portals.conf ~/.config/xdg-desktop-portal/kokewm-portals.conf`(`install -D` は親の dir も作る。入れた版の `~/.local/opt/kokewm/current/share/xdg-desktop-portal/kokewm-portals.conf` も同じもの)。`XDG_CURRENT_DESKTOP` は `kokeWM` で、xdg-desktop-portal はそれを小文字にした名前のファイルを読む。画面のキャプチャは xdg-desktop-portal-gnome が kokeWM の Mutter 互換の D-Bus の面を通して行い、Inhibit(プログラムが画面を点けておく頼み)は 2026-12-10 から xdg-desktop-portal-gtk に送り(入れておく)、ほかの portal は KDE のもの。前に入れたファイルは上書きされないので、Inhibit の行は自分で足す(下の「動画の間に画面が消える件と idle の抑え」の「portal の選び」)。GlobalShortcuts の行も同じで、足りなければインストーラと起動役が `note:` で足す行を言う([アプリのグローバルショートカット](#アプリのグローバルショートカット))。
+4. portal の設定: AUR 版は `/usr/share/xdg-desktop-portal/kokewm-portals.conf` を含む。開発版のインストーラは、xdg-desktop-portal が設定を読む dir(`~/.config/xdg-desktop-portal/`、`/etc/xdg/xdg-desktop-portal/`、`/etc/xdg-desktop-portal/`、`~/.local/share/xdg-desktop-portal/`、`/usr/local/share/xdg-desktop-portal/`、`/usr/share/xdg-desktop-portal/`。`XDG_CONFIG_HOME`、`XDG_CONFIG_DIRS`、`XDG_DATA_HOME`、`XDG_DATA_DIRS` があればそれに従う)のどれにも `kokewm-portals.conf` がないときだけ、版の写しを `$XDG_CONFIG_HOME/xdg-desktop-portal/kokewm-portals.conf`(`XDG_CONFIG_HOME` が絶対パスのとき。ないか相対パスなら `~/.config/xdg-desktop-portal/kokewm-portals.conf`。2026-12-12 に正した、151 章の CP3 の段 N、W9#11: 前は `~/.config` の方だけを書いていた)に入れ、`installed:` の行を出す。あるファイルは上書きしない(W8 から: その path に何かあれば、壊れたリンクでもそのまま。書く間に現れたファイルも残し、`kept:` の行を出す)。消すと、次の install がまた入れる。パッケージ(下の「パッケージと並べる」)の `/usr/share/xdg-desktop-portal/kokewm-portals.conf` も探す dir の中にあるので、それがあればインストーラは入れず、起動役も下の注を書かない(2026-12-08 から)。探す dir はセッションの XDG の変数で決まるもので、xdg-desktop-portal の開発用の上書き `XDG_DESKTOP_PORTAL_DIR` は追わない。設定の dir に書けないとき(親が普通のファイル、権限、満ち)は、版を入れたまま WARN `install-session: could not write …; the version is installed: copy … there by hand` を出して GDM の行へ進む(W8 から。前は終了コード 1 で、初めての install では GDM の行も出なかった)。手で入れるなら `install -D -m 644 data/kokewm-portals.conf ~/.config/xdg-desktop-portal/kokewm-portals.conf`(`install -D` は親の dir も作る。入れた版の `~/.local/opt/kokewm/current/share/xdg-desktop-portal/kokewm-portals.conf` も同じもの)。`XDG_CURRENT_DESKTOP` は `kokeWM` で、xdg-desktop-portal はそれを小文字にした名前のファイルを読む。画面のキャプチャは xdg-desktop-portal-gnome が kokeWM の Mutter 互換の D-Bus の面を通して行い、Inhibit(プログラムが画面を点けておく頼み)は 2026-12-10 から xdg-desktop-portal-gtk に送り(入れておく)、ほかの portal は KDE のもの。前に入れたファイルは上書きされないので、Inhibit の行は自分で足す(下の「動画の間に画面が消える件と idle の抑え」の「portal の選び」)。GlobalShortcuts の行も同じで、足りなければインストーラと起動役が `note:` で足す行を言う([アプリのグローバルショートカット](#アプリのグローバルショートカット))。2026-12-24 からはリモート操作と[別のマシンの操作](#別のマシンに入力を送る)のための行も加わった。これも自分で足す([ポータル経由のリモート操作](#ポータル経由のリモート操作))。
 5. `outputs.toml`(モニタのモード、スケール、位置)は、なければ kokeWM が既定から書く。`kokectl output ... --save` が書き直す。
 
 起動役は、上の dir のどれにも `kokewm-portals.conf` がないとき(版の写しを入れる `install -D -m 644 …` の命令(path は引用つき。そのまま貼って打てる)と、インストーラでの入れ直しを名指す。W8 から、xdg-desktop-portal は「another portals configuration or its defaults」で backend を選ぶと言う)と、その設定に `GlobalShortcuts` の行がないとき([アプリのグローバルショートカット](#アプリのグローバルショートカット))と、`config.toml` が `[policy] host` を名指すときに、ログの頭に `note:` の行を書く。
@@ -660,9 +660,53 @@ kokeWM のセッション内で wayvnc を起動すると、通常の Wayland �
 - 遠隔入力でも idle の時間を数え直し、DPMS で消えた画面を点ける。ロック中はロック画面だけを操作でき、IME とショートカットは働かない。解除後は通常のショートカットと IME が使える。VT 切り替えやポリシーの切り替えなど緊急の組は物理キーボード専用。
 - 動作確認では、各画面の隅への移動、ドラッグ、縦横のスクロール、文字の変換と確定、ボタンを押したままの切断を試す。入力を無効にする `-d` は付けない。
 
+## ポータル経由のリモート操作
+
+デスクトップポータルの RemoteDesktop に対応したリモートデスクトップのサーバーから、kokeWM のセッションを操作できる。画面の共有、キーボード、ポインター、クリップボードを 1 回の許可でまとめて渡す。`xdg-desktop-portal-gnome` が必要。
+
+以前のバージョンから使っている場合は、`kokewm-portals.conf` を自分で直す。インストーラは既存のファイルを上書きしない。`~/.config/xdg-desktop-portal/kokewm-portals.conf` があれば、`[preferred]` に次の 2 行を足す。
+
+```ini
+org.freedesktop.impl.portal.RemoteDesktop=gnome
+org.freedesktop.impl.portal.Clipboard=gnome
+```
+
+足した後はログインし直す。この行がないと KDE のバックエンドに頼むことになり、操作を始められない。
+
+アプリが操作を求めると、GNOME のダイアログが開く。渡すデバイスと画面を選んで許可すると始まる。許可している間は、画面の右上に橙色の印が出る。`[capture] indicator = "none"` でもこの印は消えない。
+
+**手元で止めるには、物理キーボードで `Mod+Shift+F12` を押す。** ポータル経由の操作がすべて終わり、押したままのキーとボタンも離れる。エージェントに操作を任せていれば、それも同時に取り戻す。アプリ側から切断しても、アプリが落ちても終わる。
+
+- ロック中はロック画面だけを操作でき、IME とショートカットは働かない。緊急の組と VT の切り替えは物理キーボード専用。どちらも wayvnc と同じ。
+- タッチ操作には対応していない。
+- クリップボードはアプリが求めたときだけ共有する。許可した相手は、コピーした内容をいつでも読める。ロック中も同じ。
+- ウィンドウを共有した場合も、キーはフォーカスのあるウィンドウに届く。操作できる範囲はそのウィンドウに限られない。
+
+操作を求めてもダイアログが出ず、すぐに失敗するときは `systemctl --user restart xdg-desktop-portal` を試す。
+
+## 別のマシンに入力を送る
+
+ポータルの InputCapture に対応したアプリ（Input Leap、Deskflow など）を使うと、画面の端からポインターを出して、別のマシンを手元のキーボードとマウスで操作できる。`xdg-desktop-portal-gnome` が必要。
+
+以前のバージョンから使っている場合は、[リモート操作](#ポータル経由のリモート操作)と同じように `kokewm-portals.conf` へ次の行を足し、ログインし直す。
+
+```ini
+org.freedesktop.impl.portal.InputCapture=gnome
+```
+
+アプリが端を使い始めると GNOME のダイアログが開く。許可した後、アプリが設定した端からポインターを出すと、以後の入力はすべて相手に届く。その間は画面の右上に橙色の印が出る。手元のウィンドウとショートカットには何も届かない。
+
+**手元に戻すには、物理キーボードで `Mod+Shift+F12` を押す。** 相手のアプリが固まっていても戻る。ふだんは、相手の画面の端からポインターを戻せばアプリが入力を返す。
+
+- `Ctrl+Alt+F1`〜`F12` は、手元に戻してから VT を切り替える。それ以外のキーは、ほかの緊急の組も含めて相手に届く。
+- 画面のロック、サスペンド、モニターの構成の変更でも手元に戻る。モニターの構成が変わると、アプリが端を設定し直すまで使えない。
+- 使えるのは、外側に別の画面がない端だけ。モニターの間の境目は使えない。
+- 端を越える前から押していたキーは、押し直すまで相手に届かない。`Mod+Shift+F12` と `Ctrl+Alt+F1`〜`F12` は、押したまま越えても効く。
+- ボタンを押している間やドラッグの途中、アプリがポインターを固定している間、エージェントに操作を任せている間は、端から出ない。
+
 ## エージェントに操作を任せる
 
-**操作を取り戻すには、画面上部の「取り戻す」を押す。全件を取り戻すには物理キーボードで `Mod+Shift+F12` を押す。** 通常のクリックでは操作権は移らない。wayvnc からは許可も取り戻しもできないので、手元で操作できる環境で使う。
+**操作を取り戻すには、画面上部の「取り戻す」を押す。全件を取り戻すには物理キーボードで `Mod+Shift+F12` を押す。** この組は[ポータル経由のリモート操作](#ポータル経由のリモート操作)も終わらせる。 通常のクリックでは操作権は移らない。wayvnc からは許可も取り戻しもできないので、手元で操作できる環境で使う。
 
 デフォルトでは無効。使うには `config.toml` に次のように書いて保存する。ログインし直す必要はない。`false` に戻すと、許可中の操作と閲覧もその場で終わる。
 
@@ -836,7 +880,7 @@ AUR 版の `/usr/share` の設定をそのまま使っている場合、この�
 
 1. `config.toml` の `[session]` で `import_environment` を省略するか `true` にします。TTY と GDM ではデフォルトで systemd と D-Bus にセッション環境を渡します。ネストと headless ではホスト環境を変更しません。
 2. `systemctl --user is-active graphical-session.target` が `active` を返すことを確認します。起動に失敗した場合は `grep graphical-session ~/.local/state/kokewm/logs/latest.log` で原因を調べます。
-3. `kokewm-portals.conf` を確認します。付属の設定では画面共有とスクリーンショットに GNOME、Inhibit に GTK、グローバルショートカットに kokeWM 自身、それ以外に KDE のバックエンドを使います。
+3. `kokewm-portals.conf` を確認します。付属の設定では画面共有、スクリーンショット、リモート操作とそのクリップボードに GNOME、Inhibit に GTK、グローバルショートカットに kokeWM 自身、それ以外に KDE のバックエンドを使います。
 
 `graphical-session.target` と `graphical-session-pre.target` に登録したユーザーサービスも起動します。`xwayland-satellite.service` が有効だと `[xwayland]` で起動したプロセスと重複する場合があります。`systemctl --user list-dependencies graphical-session.target` で確認できます。
 

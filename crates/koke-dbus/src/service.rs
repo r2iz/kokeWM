@@ -30,9 +30,9 @@ use crate::bus_socket::CloseOnExecStream;
 use crate::logind::session::{BusSession, watch_lock};
 use crate::logind::{BusLogind, SleepEvent, watch_sleep};
 use crate::mutter::{
-    Casts, DisplayConfigFace, IdleHolds, IntrospectFace, MutterBackend, MutterHandle, Notice,
-    PowerManagementFace, SCREEN_SAVER_LEGACY_PATH, ScreenCastFace, ScreenSaverFace, ScreenshotFace,
-    ServiceChannelFace,
+    Captures, Casts, DisplayConfigFace, IdleHolds, InputCaptureFace, IntrospectFace, MutterBackend,
+    MutterHandle, Notice, PowerManagementFace, RemoteDesktopFace, Remotes,
+    SCREEN_SAVER_LEGACY_PATH, ScreenCastFace, ScreenSaverFace, ScreenshotFace, ServiceChannelFace,
 };
 use crate::publish::{FaceHost, publish};
 use crate::shortcuts::{GlobalShortcuts, GlobalShortcutsFace, Portal};
@@ -266,6 +266,17 @@ impl Worker<'_> {
             self.config.answer_deadline,
             self.later.clone(),
         );
+        let remotes = Remotes::new(
+            Arc::clone(&self.mutter),
+            self.config.answer_deadline,
+            self.later.clone(),
+            Arc::clone(&casts),
+        );
+        let captures = Captures::new(
+            Arc::clone(&self.mutter),
+            self.config.answer_deadline,
+            self.later.clone(),
+        );
         // One holds of the idleness for the faces that give them (ScreenSaver, PowerManagement).
         let holds = Arc::new(IdleHolds::new(Arc::clone(&self.mutter), self.later.clone()));
         let shortcuts = shortcuts.map(|s| Portal::new(s, self.config.answer_deadline));
@@ -275,6 +286,8 @@ impl Worker<'_> {
             deadline: self.config.answer_deadline,
             serial: &serial,
             casts: &casts,
+            remotes: &remotes,
+            captures: &captures,
             holds: &holds,
             shortcuts: shortcuts.as_ref().map(|(portal, _)| portal),
         };
@@ -285,8 +298,11 @@ impl Worker<'_> {
         // On this thread's future, not a task of the connection's executor: a task would
         // hold the connection, which would then outlive the service (and keep the names).
         let owners = async {
-            if published.contains(Face::ScreenCast) {
-                watch_owners(conn, &casts).await;
+            let sessions = [Face::ScreenCast, Face::RemoteDesktop, Face::InputCapture];
+            if sessions.into_iter().any(|face| published.contains(face)) {
+                watch_owners(conn, &remotes, &captures).await;
+                remotes.owners_unknown(conn).await;
+                captures.owners_unknown(conn).await;
             }
             pending::<()>().await;
         };
@@ -306,9 +322,13 @@ impl Worker<'_> {
                         signal(conn, &published, Face::DisplayConfig).await;
                     }
                     Notice::WindowsChanged => signal(conn, &published, Face::Introspect).await,
-                    Notice::CastClosed(id) => casts.cast_closed(conn, id).await,
+                    Notice::CastClosed(id) => remotes.cast_closed(conn, id).await,
                     Notice::CloseSession(n) => casts.close_session(conn, n).await,
                     Notice::IdleHeld(held) => tell_has_inhibit(conn, &published, held).await,
+                    Notice::Remote(notice) => remotes.told(conn, notice).await,
+                    Notice::CloseRemote(id) => remotes.close_session(conn, id).await,
+                    Notice::Capture(notice) => captures.told(conn, notice).await,
+                    Notice::CloseCapture(id) => captures.close_session(conn, id).await,
                 }
             }
             pending::<()>().await;
@@ -409,9 +429,10 @@ async fn ticked(conn: &Connection, work: impl Future<Output = ()>) {
     deadline::first(ticks, work).await;
 }
 
-/// Closes the screen cast sessions of each unique name that leaves the bus (Mutter closes
-/// a session whose owner is gone), until the connection ends.
-async fn watch_owners(conn: &Connection, casts: &Casts) {
+/// Closes the remote desktop, screen cast and input capture sessions of each unique name that leaves the
+/// bus (Mutter closes a session whose owner is gone), until the connection ends or if the
+/// names cannot be followed at all.
+async fn watch_owners(conn: &Connection, remotes: &Remotes, captures: &Captures) {
     let changes = async {
         // No property cache: its task would hold the connection.
         let proxy = DBusProxy::builder(conn)
@@ -423,7 +444,7 @@ async fn watch_owners(conn: &Connection, casts: &Casts) {
     let mut changes = match changes.await {
         Ok(changes) => changes,
         Err(e) => {
-            tracing::warn!(%e, "cannot follow the bus's names: a session outlives its caller");
+            tracing::warn!(%e, "cannot follow the bus's names: no remote desktop or input capture is given");
             return;
         }
     };
@@ -432,7 +453,8 @@ async fn watch_owners(conn: &Connection, casts: &Casts) {
             continue;
         };
         if args.new_owner().is_none() && args.name().starts_with(':') {
-            casts.owner_gone(conn, args.name()).await;
+            remotes.owner_gone(conn, args.name()).await;
+            captures.owner_gone(conn, args.name()).await;
         }
     }
 }
@@ -528,6 +550,8 @@ async fn signal(conn: &Connection, published: &Faces, face: Face) {
             | Face::Screenshot
             | Face::ScreenSaver
             | Face::PowerManagement
+            | Face::RemoteDesktop
+            | Face::InputCapture
             | Face::GlobalShortcuts => Ok(()),
         },
         Err(e) => Err(e),
@@ -544,6 +568,8 @@ struct BusHost<'a> {
     deadline: Duration,
     serial: &'a Arc<AtomicU32>,
     casts: &'a Arc<Casts>,
+    remotes: &'a Arc<Remotes>,
+    captures: &'a Arc<Captures>,
     holds: &'a Arc<IdleHolds>,
     shortcuts: Option<&'a Arc<Portal>>,
 }
@@ -557,9 +583,8 @@ impl FaceHost for BusHost<'_> {
         let path = face.object_path();
         match face {
             Face::ScreenCast => {
-                server
-                    .at(path, ScreenCastFace::new(Arc::clone(self.casts)))
-                    .await?;
+                let face = ScreenCastFace::new(Arc::clone(self.casts), Arc::clone(self.remotes));
+                server.at(path, face).await?;
             }
             Face::DisplayConfig => {
                 let object =
@@ -591,6 +616,16 @@ impl FaceHost for BusHost<'_> {
             Face::PowerManagement => {
                 server
                     .at(path, PowerManagementFace::new(Arc::clone(self.holds)))
+                    .await?;
+            }
+            Face::RemoteDesktop => {
+                server
+                    .at(path, RemoteDesktopFace::new(Arc::clone(self.remotes)))
+                    .await?;
+            }
+            Face::InputCapture => {
+                server
+                    .at(path, InputCaptureFace::new(Arc::clone(self.captures)))
                     .await?;
             }
             Face::GlobalShortcuts => {
@@ -632,6 +667,8 @@ impl FaceHost for BusHost<'_> {
                 server.remove::<ScreenSaverFace, _>(path).await.and(legacy)
             }
             Face::PowerManagement => server.remove::<PowerManagementFace, _>(path).await,
+            Face::RemoteDesktop => server.remove::<RemoteDesktopFace, _>(path).await,
+            Face::InputCapture => server.remove::<InputCaptureFace, _>(path).await,
             Face::GlobalShortcuts => server.remove::<GlobalShortcutsFace, _>(path).await,
         };
         if let Err(e) = removed {

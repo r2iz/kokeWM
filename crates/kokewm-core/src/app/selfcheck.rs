@@ -20,6 +20,7 @@ use super::census_keys::{
     SHELL_TOPLEVEL_HANDLES, SHELL_WORKSPACE_HANDLES, SHELL_WORKSPACE_MANAGERS, SURFACES, TOPLEVELS,
     TTY_OUTPUTS, VIRTUAL_POINTERS,
 };
+use super::census_keys::{EI_CONNECTIONS, INPUT_CAPTURES, REMOTE_DESKTOPS};
 use crate::backend::tty::color::writer::PROPERTY_BLOB;
 use crate::output::nested::chain::{HOST_BUFFERS, IN_FLIGHT};
 use crate::vk_smithay::cache::{DMABUF_CACHE, SURFACE_TEXTURES, TARGET_CACHE};
@@ -27,8 +28,9 @@ use crate::vk_smithay::renderer::capture::{CAPTURE_BUFFERS, CAPTURE_READBACK};
 use crate::vk_smithay::renderer::generation::OFFSCREEN_PENDING;
 
 /// Kinds owned by clients: zero once every client is ended and the GPU has finished. The
-/// screen casts end with the clients (`Runtime::close_clients`). The client buffers that
-/// pending offscreen draws read are a client's too (ADR-005's M4 addendum, 3). The pool's
+/// screen casts, the remote desktops and the input captures end with the clients
+/// (`Runtime::close_clients`). The client buffers that pending offscreen draws read are a client's too (ADR-005's M4
+/// addendum, 3). The pool's
 /// images (`gpu.image.layer`, `snapshot`, `pool_returning`, `pool_idle`) are in neither
 /// scope: they are the renderer generation's, device-wide, and go with the renderer. Nor
 /// are the image-description records (`color.image_descriptions`): kokeWM's description of
@@ -38,7 +40,7 @@ use crate::vk_smithay::renderer::generation::OFFSCREEN_PENDING;
 /// dmabufs whose wl_buffer lives, and those by their release state, are client-scoped
 /// (G1c-sync-12); the dmabufs alive past their wl_buffer (`app.dmabuf_destroyed_alive`) are
 /// kokeWM's holds, in neither scope.
-const CLIENT_SCOPED: [CensusKey; 43] = [
+const CLIENT_SCOPED: [CensusKey; 46] = [
     CLIENTS,
     SURFACES,
     TOPLEVELS,
@@ -82,6 +84,9 @@ const CLIENT_SCOPED: [CensusKey; 43] = [
     SHELL_WORKSPACE_MANAGERS,
     SHELL_OUTPUT_POWERS,
     IDLE_INHIBITORS,
+    REMOTE_DESKTOPS,
+    INPUT_CAPTURES,
+    EI_CONNECTIONS,
 ];
 
 /// Kinds owned by outputs: zero once the outputs and their presenters are destroyed (the

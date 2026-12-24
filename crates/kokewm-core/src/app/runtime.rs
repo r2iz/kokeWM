@@ -642,6 +642,7 @@ impl Runtime {
             PortalMessage::Query(query) => {
                 self.state.answer_portal(query);
                 self.watch_casts(handle, runtime);
+                self.watch_ei(handle, runtime);
             }
             PortalMessage::Event(DbusEvent::Ready) => {
                 if let Some(token) = self.portal.as_mut().and_then(|p| p.deadline.take()) {
@@ -688,6 +689,24 @@ impl Runtime {
         match inserted {
             Ok(token) => self.pipewire = Some(token),
             Err(e) => tracing::warn!(error = %e.error, "PipeWire is not watched: no screen cast"),
+        }
+    }
+
+    /// Watches the new EI connections of the remote desktop and input capture sessions; one
+    /// that is over is no longer watched (its session's end shuts its socket down).
+    fn watch_ei<D: 'static>(&mut self, handle: &LoopHandle<'static, D>, runtime: RuntimeOf<D>) {
+        for (id, fd) in self.state.take_ei_watches() {
+            let source = Generic::new(fd, Interest::READ, Mode::Level);
+            let inserted = handle.insert_source(source, move |_, _, data| {
+                Ok(if runtime(data).state.dispatch_ei(id) {
+                    PostAction::Continue
+                } else {
+                    PostAction::Remove
+                })
+            });
+            if let Err(e) = inserted {
+                tracing::warn!(error = %e.error, "an EI connection is not watched");
+            }
         }
     }
 
@@ -1563,7 +1582,10 @@ impl Runtime {
             sockets.close(handle);
         }
         self.waiting_services = None;
-        // The casts end first, so that the faces close their sessions.
+        // The remote desktops, the input captures and the casts end first, so that the faces
+        // close their sessions.
+        self.state.end_remote_desktops();
+        self.state.end_input_captures();
         self.state.end_casts();
         if let Some(token) = self.pipewire.take() {
             handle.remove(token);

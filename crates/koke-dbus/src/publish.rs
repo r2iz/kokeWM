@@ -142,6 +142,10 @@ mod tests {
                 "request org.freedesktop.ScreenSaver",
                 "serve PowerManagement",
                 "request org.freedesktop.PowerManagement",
+                "serve RemoteDesktop",
+                "request org.gnome.Mutter.RemoteDesktop",
+                "serve InputCapture",
+                "request org.gnome.Mutter.InputCapture",
                 "serve GlobalShortcuts",
                 "request org.freedesktop.impl.portal.desktop.kokewm",
             ]
@@ -167,6 +171,8 @@ mod tests {
                 .with(Face::Screenshot)
                 .with(Face::ScreenSaver)
                 .with(Face::PowerManagement)
+                .with(Face::RemoteDesktop)
+                .with(Face::InputCapture)
                 .with(Face::GlobalShortcuts)
         );
         assert_eq!(

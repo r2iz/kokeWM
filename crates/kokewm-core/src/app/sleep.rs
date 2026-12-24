@@ -40,6 +40,7 @@ use koke_dbus::logind::SleepDelay;
 use koke_time::{Clock, MonoTime};
 
 use super::State;
+use super::input_capture::CaptureEnd;
 use super::power::PowerAsk;
 use crate::input::OutputId;
 
@@ -126,6 +127,7 @@ impl State {
     /// ([`Self::follow_sleep`]). A delay that holds nothing waits for no lock: the locker
     /// starts, and the outputs go off at once.
     pub(crate) fn prepare_for_sleep(&mut self, delay: SleepDelay) {
+        self.end_capture(CaptureEnd::Interrupted);
         let now = self.clock.now();
         if !delay.holds()
             && self

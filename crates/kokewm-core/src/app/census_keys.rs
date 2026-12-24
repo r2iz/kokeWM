@@ -54,6 +54,12 @@ pub const IME_INPUT_METHODS: CensusKey = CensusKey::new("app.ime.input_methods")
 pub const IME_KEYBOARD_GRABS: CensusKey = CensusKey::new("app.ime.keyboard_grabs");
 /// Virtual pointer devices until destruction or disconnect.
 pub const VIRTUAL_POINTERS: CensusKey = CensusKey::new("app.input.virtual_pointers");
+/// Remote desktop sessions (ADR-042), from their start until they end.
+pub const REMOTE_DESKTOPS: CensusKey = CensusKey::new("app.remote_desktops");
+/// Input capture sessions (ADR-042), until their program or kokeWM closes them.
+pub const INPUT_CAPTURES: CensusKey = CensusKey::new("app.input_captures");
+/// The EI connections of both kinds of session, until they or their session end.
+pub const EI_CONNECTIONS: CensusKey = CensusKey::new("app.ei_connections");
 /// Virtual keyboards (one per activation of fcitx5), until they or their client go.
 pub const IME_VIRTUAL_KEYBOARDS: CensusKey = CensusKey::new("app.ime.virtual_keyboards");
 /// The seat's input method's popup surfaces, until their role or their input method goes.

@@ -35,6 +35,9 @@ use crate::testkit::daemons::{BusKind, PrivateBus};
 use crate::testkit::fixture::Fixture;
 use crate::testkit::sandbox::Sandbox;
 
+mod input_capture;
+mod remote;
+
 const TIMEOUT: Duration = Duration::from_secs(10);
 const DISPLAY_CONFIG: &str = "org.gnome.Mutter.DisplayConfig";
 const DISPLAY_CONFIG_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
@@ -561,6 +564,8 @@ fn the_faces_and_logind_are_on_as_the_session_and_the_configuration_say() {
                 .with(Face::Screenshot)
                 .with(Face::ScreenSaver)
                 .with(Face::PowerManagement)
+                .with(Face::RemoteDesktop)
+                .with(Face::InputCapture)
                 .with(Face::GlobalShortcuts)
         ))
     );
@@ -938,6 +943,8 @@ fn a_face_whose_name_another_process_owns_is_not_published() {
         SCREENSHOT,
         SCREEN_SAVER,
         POWER_MANAGEMENT,
+        remote::REMOTE_DESKTOP,
+        "org.gnome.Mutter.InputCapture",
     ] {
         assert_eq!(events.recv_timeout(TIMEOUT), Ok(DbusEvent::NameLost(name)));
     }

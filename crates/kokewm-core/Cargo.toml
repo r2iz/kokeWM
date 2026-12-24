@@ -71,6 +71,8 @@ nix.workspace = true
 # AUTH_MAGIC(0) in output::drm::kms (whether a refused modeset lost the DRM master); tests
 # also build drm::control::Mode values with it, which drm-rs has no constructor for.
 drm-ffi.workspace = true
+# The EI sockets of the remote desktop and input capture portals (`ei`, ADR-042).
+reis.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 # outputs.toml (app::profiles) and config.toml (M2 stage 1, A8).

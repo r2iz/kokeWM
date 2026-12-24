@@ -20,6 +20,8 @@ struct Session {
     owner: String,
     streams: Vec<Stream>,
     started: bool,
+    /// It goes with a remote desktop session, which starts and stops it.
+    remote: bool,
 }
 
 #[derive(Debug)]
@@ -43,6 +45,8 @@ pub(crate) enum TableError {
     Started,
     #[error("the session records nothing")]
     Empty,
+    #[error("the session starts and stops with its remote desktop session")]
+    Remote,
 }
 
 /// A session that was closed: the casts the compositor started for it, and the numbers of
@@ -69,8 +73,16 @@ impl CastTable {
             owner: owner.to_owned(),
             streams: Vec::new(),
             started: false,
+            remote: false,
         });
         n
+    }
+
+    /// The session `n` goes with a remote desktop session from now on.
+    pub(crate) fn set_remote(&mut self, n: u64) {
+        if let Some(session) = self.sessions.iter_mut().find(|s| s.n == n) {
+            session.remote = true;
+        }
     }
 
     fn session(&mut self, n: u64, caller: Option<&str>) -> Result<&mut Session, TableError> {
@@ -88,6 +100,14 @@ impl CastTable {
     /// Checks that `caller` owns the session `n`.
     pub(crate) fn check(&mut self, n: u64, caller: Option<&str>) -> Result<(), TableError> {
         self.session(n, caller).map(|_| ())
+    }
+
+    /// Checks that `caller` owns the session `n` and may start and stop it itself.
+    pub(crate) fn check_alone(&mut self, n: u64, caller: Option<&str>) -> Result<(), TableError> {
+        match self.session(n, caller)?.remote {
+            true => Err(TableError::Remote),
+            false => Ok(()),
+        }
     }
 
     /// Records `source` in the session `n` of `caller`: the stream's number. Not once the
@@ -115,13 +135,28 @@ impl CastTable {
     }
 
     /// Starts the session `n` of `caller`: the casts to ask the compositor for, each with
-    /// its stream's number. Once only, and not without a stream.
+    /// its stream's number. Once only, not without a stream, and not one of a remote desktop
+    /// session.
     pub(crate) fn start(
         &mut self,
         n: u64,
         caller: Option<&str>,
     ) -> Result<Vec<(u64, CastRequest)>, TableError> {
-        let session = self.session(n, caller)?;
+        self.check_alone(n, caller)?;
+        self.start_with_remote(n)
+    }
+
+    /// Starts the session `n` as [`Self::start`] does, for the remote desktop session it goes
+    /// with.
+    pub(crate) fn start_with_remote(
+        &mut self,
+        n: u64,
+    ) -> Result<Vec<(u64, CastRequest)>, TableError> {
+        let session = self
+            .sessions
+            .iter_mut()
+            .find(|s| s.n == n)
+            .ok_or(TableError::NoSession)?;
         if session.started {
             return Err(TableError::Started);
         }
@@ -171,12 +206,24 @@ impl CastTable {
         })
     }
 
+    /// The cast of the stream numbered `stream` in the session `n`.
+    pub(crate) fn cast_of(&self, n: u64, stream: u64) -> Option<CastId> {
+        let session = self.sessions.iter().find(|s| s.n == n)?;
+        let stream = session.streams.iter().find(|s| s.n == stream)?;
+        Some(stream.cast)
+    }
+
     /// The session `cast` belongs to.
     pub(crate) fn session_of(&self, cast: CastId) -> Option<u64> {
         self.sessions
             .iter()
             .find(|s| s.streams.iter().any(|st| st.cast == cast))
             .map(|s| s.n)
+    }
+
+    /// Every session.
+    pub(crate) fn all(&self) -> Vec<u64> {
+        self.sessions.iter().map(|s| s.n).collect()
     }
 
     /// The sessions `owner` made.
@@ -242,6 +289,30 @@ mod tests {
             t.record(n, Some(":1.4"), monitor(), CursorMode::Hidden),
             Err(TableError::Started)
         );
+    }
+
+    /// ADR-042: a session that goes with a remote desktop session is started and stopped by
+    /// that one only.
+    #[test]
+    fn a_session_of_a_remote_desktop_session_starts_with_that_one() {
+        let mut t = CastTable::default();
+        let n = t.create(":1.4");
+        assert_eq!(t.check_alone(n, Some(":1.4")), Ok(()));
+        t.set_remote(n);
+        assert_eq!(t.check(n, Some(":1.4")), Ok(()));
+        assert_eq!(t.check_alone(n, Some(":1.4")), Err(TableError::Remote));
+        assert_eq!(t.check_alone(n, Some(":1.5")), Err(TableError::NotOwner));
+        assert_eq!(t.start_with_remote(n), Err(TableError::Empty));
+        let stream = t
+            .record(n, Some(":1.4"), monitor(), CursorMode::Hidden)
+            .unwrap();
+        assert_eq!(t.start(n, Some(":1.4")), Err(TableError::Remote));
+        let casts = t.start_with_remote(n).unwrap();
+        assert_eq!(casts[0].0, stream);
+        assert_eq!(t.cast_of(n, stream), Some(casts[0].1.id));
+        assert_eq!(t.cast_of(n, stream + 100), None);
+        assert_eq!(t.cast_of(n + 100, stream), None);
+        assert_eq!(t.start_with_remote(n), Err(TableError::Started));
     }
 
     /// A closed session leaves the casts the compositor started to stop, and its streams'

@@ -19,7 +19,8 @@ pub const DEFAULT_CALL_DEADLINE: Duration = Duration::from_secs(25);
 ///
 /// The variants are declared in the order their names are requested (m3-plan 4.4:
 /// ScreenCast, DisplayConfig, Introspect, ServiceChannel, Screenshot, ScreenSaver; then
-/// PowerManagement, judgment-log 138); the faces of later items come in at their place in it.
+/// PowerManagement, judgment-log 138, RemoteDesktop and InputCapture, ADR-042); the faces of later items
+/// come in at their place in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Face {
@@ -40,6 +41,12 @@ pub enum Face {
     /// `org.freedesktop.PowerManagement`: programs that hold the idleness back through its
     /// `Inhibit` interface, in the same holds as ScreenSaver's (judgment-log 138).
     PowerManagement,
+    /// `org.gnome.Mutter.RemoteDesktop`: programs that use the keyboard and the pointer, for
+    /// the portal backend only (ADR-042).
+    RemoteDesktop,
+    /// `org.gnome.Mutter.InputCapture`: programs that take the user's input once the pointer
+    /// leaves the desktop, for the portal backend only (ADR-042).
+    InputCapture,
     /// `org.freedesktop.impl.portal.GlobalShortcuts`, for the portal's frontend only
     /// (ADR-037), under the name of kokeWM's own portal backend. Published only with the
     /// compositor's shortcuts ([`crate::DbusService::start_with_shortcuts`]).
@@ -56,6 +63,8 @@ impl Face {
         Face::Screenshot,
         Face::ScreenSaver,
         Face::PowerManagement,
+        Face::RemoteDesktop,
+        Face::InputCapture,
         Face::GlobalShortcuts,
     ];
 
@@ -69,6 +78,8 @@ impl Face {
             Self::Screenshot => "org.gnome.Shell.Screenshot",
             Self::ScreenSaver => "org.freedesktop.ScreenSaver",
             Self::PowerManagement => "org.freedesktop.PowerManagement",
+            Self::RemoteDesktop => "org.gnome.Mutter.RemoteDesktop",
+            Self::InputCapture => "org.gnome.Mutter.InputCapture",
             Self::GlobalShortcuts => "org.freedesktop.impl.portal.desktop.kokewm",
         }
     }
@@ -84,6 +95,8 @@ impl Face {
             Self::Screenshot => "/org/gnome/Shell/Screenshot",
             Self::ScreenSaver => "/org/freedesktop/ScreenSaver",
             Self::PowerManagement => "/org/freedesktop/PowerManagement/Inhibit",
+            Self::RemoteDesktop => "/org/gnome/Mutter/RemoteDesktop",
+            Self::InputCapture => "/org/gnome/Mutter/InputCapture",
             Self::GlobalShortcuts => "/org/freedesktop/portal/desktop",
         }
     }
@@ -249,6 +262,14 @@ mod tests {
                 (
                     "org.freedesktop.PowerManagement",
                     "/org/freedesktop/PowerManagement/Inhibit"
+                ),
+                (
+                    "org.gnome.Mutter.RemoteDesktop",
+                    "/org/gnome/Mutter/RemoteDesktop"
+                ),
+                (
+                    "org.gnome.Mutter.InputCapture",
+                    "/org/gnome/Mutter/InputCapture"
                 ),
                 (
                     "org.freedesktop.impl.portal.desktop.kokewm",

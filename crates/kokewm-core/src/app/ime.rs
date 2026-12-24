@@ -25,7 +25,7 @@ mod held_key_tests;
 mod popup;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
-mod virtual_keyboard;
+pub(super) mod virtual_keyboard;
 
 use std::collections::HashMap;
 
@@ -124,6 +124,11 @@ impl Ime {
                 }
             }
         }
+    }
+
+    /// The text of the keymap the seat's keyboard reads keys with, if it compiles.
+    pub(super) fn keymap_text(&mut self) -> Option<&str> {
+        self.grab.keymap_text()
     }
 
     /// Whether `id` is the seat's input method (not one that is unavailable).

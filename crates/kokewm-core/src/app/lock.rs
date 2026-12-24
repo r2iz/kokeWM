@@ -51,6 +51,7 @@ use wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSe
 
 use super::focus::{FocusTarget, Hit, LockFocus};
 use super::input;
+use super::input_capture::CaptureEnd;
 use super::overview::End;
 use super::policy::bridge::Change;
 use super::screenshot::Abort;
@@ -380,6 +381,7 @@ impl State {
     /// move's snap is no drop), the keyboard and the pointer leave the desktop for the lock,
     /// and the cursor a client set is the default shape again.
     fn lock_began(&mut self) {
+        self.end_capture(CaptureEnd::Interrupted);
         input::cancel_gesture(self);
         tracing::info!("session locking");
         self.end_overview(End::Lock);

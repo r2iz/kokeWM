@@ -22,9 +22,9 @@ use std::sync::Mutex;
 
 use koke_dbus::logind::SleepEvent;
 use koke_dbus::mutter::{
-    CastId, CastRequest, CastStarted, DisplayState, LogicalMonitor, Monitor, MonitorId,
-    MonitorMode, MutterBackend, MutterHandle, PickId, PickRequest, PickResult, ShotRequest,
-    ShotResult, Transform, WindowEntry,
+    CaptureRequest, CastId, CastRequest, CastStarted, DisplayState, LogicalMonitor, Monitor,
+    MonitorId, MonitorMode, MutterBackend, MutterHandle, PickId, PickRequest, PickResult,
+    RemoteRequest, ShotRequest, ShotResult, Transform, WindowEntry,
 };
 use koke_dbus::{Answer, BusAddress, DbusConfig, DbusEvent, Face, Faces, Reply};
 use koke_geom::Transform as GeomTransform;
@@ -79,6 +79,10 @@ pub(crate) enum PortalQuery {
     IdleHolds(usize),
     /// Of the applications' global shortcuts (`app::global_shortcuts`).
     Shortcuts(ShortcutsQuery),
+    /// What a remote desktop session asks (`app::remote_desktop`).
+    RemoteDesktop(RemoteRequest),
+    /// What an input capture session asks (`app::input_capture`).
+    InputCapture(CaptureRequest),
 }
 
 /// The bus addresses the app was given (its environment's), unread.
@@ -158,6 +162,14 @@ impl MutterBackend for PortalBackend {
 
     fn idle_holds(&self, holds: usize) {
         self.ask(PortalQuery::IdleHolds(holds));
+    }
+
+    fn remote_desktop(&self, request: RemoteRequest) {
+        self.ask(PortalQuery::RemoteDesktop(request));
+    }
+
+    fn input_capture(&self, request: CaptureRequest) {
+        self.ask(PortalQuery::InputCapture(request));
     }
 }
 
@@ -354,6 +366,8 @@ impl State {
             PortalQuery::PickAbandoned(id) => self.pick_abandoned(id),
             PortalQuery::IdleHolds(holds) => self.programs_hold_idle(holds),
             PortalQuery::Shortcuts(query) => self.answer_shortcuts(query),
+            PortalQuery::RemoteDesktop(request) => self.remote_desktop(request),
+            PortalQuery::InputCapture(request) => self.input_capture(request),
         }
     }
 

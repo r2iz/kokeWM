@@ -19,6 +19,7 @@ mod tests;
 
 use std::rc::Rc;
 
+use crate::app::capture::Badge;
 use crate::output::configure::HeadId;
 
 /// How many scenes in a row may fail to compose before a mirror waits for its source's next
@@ -42,8 +43,8 @@ impl<T: HidesDesktop> HidesDesktop for Rc<T> {
 pub(crate) struct Around {
     /// The session is locked.
     pub(crate) locked: bool,
-    /// The capture indicator's badge shows.
-    pub(crate) indicator: bool,
+    /// The capture indicator's badge that shows.
+    pub(crate) indicator: Option<Badge>,
 }
 
 /// A mirror: the head whose image it shows, the scene of it to compose next (`S`) and the

@@ -8,6 +8,10 @@
 //! unless `[capture] indicator = "none"` (the count still includes them). `kokectl debug
 //! capture` lists the sessions alone: a window shot is not one.
 //!
+//! While a remote desktop session may act (`app::remote_desktop`), or a program has the
+//! user's input (`app::input_capture`), the badge is amber instead and shows whatever the
+//! configuration says: who acts matters more than who looks (ADR-042).
+//!
 //! - The badge follows the captures whenever the loop owner takes the redraw requests, before
 //!   it draws the outputs' frames ([`State::follow_capture_indicator`] in
 //!   `State::take_redraw`): a badge that comes or goes (the last capture ended, or the
@@ -41,18 +45,40 @@ const MARGIN: f64 = 12.0;
 /// white on an HDR output; inferred).
 const COLOR: Color32F = Color32F::new(0.9, 0.1, 0.1, 1.0);
 
-/// Whether the badge shows, and its element's identity.
+/// The badge's color while someone else acts on the desktop: an opaque amber.
+const CONTROL_COLOR: Color32F = Color32F::new(1.0, 0.6, 0.0, 1.0);
+
+/// What the badge tells.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Badge {
+    /// Something captures the screen.
+    Captured,
+    /// The input goes another way than usual: a remote desktop session may act, or a program
+    /// has the user's.
+    Controlled,
+}
+
+impl Badge {
+    fn color(self) -> Color32F {
+        match self {
+            Self::Captured => COLOR,
+            Self::Controlled => CONTROL_COLOR,
+        }
+    }
+}
+
+/// The badge that shows, and its element's identity.
 #[derive(Debug)]
 pub(crate) struct CaptureIndicator {
-    /// Whether the outputs' scenes carry the badge.
-    shown: bool,
+    /// The badge the outputs' scenes carry.
+    shown: Option<Badge>,
     id: Id,
 }
 
 impl Default for CaptureIndicator {
     fn default() -> Self {
         Self {
-            shown: false,
+            shown: None,
             id: Id::new(),
         }
     }
@@ -78,9 +104,14 @@ impl State {
             + self.desktop_pictures_under_way()
     }
 
-    /// Whether the badge is wanted now: something captures and the configuration shows it.
-    fn indicator_wanted(&self) -> bool {
-        self.captures_running() > 0 && self.config().capture.indicator == IndicatorStyle::Badge
+    /// The badge wanted now: a remote desktop session's or an input capture's, else the
+    /// screen captures' if the configuration shows it.
+    fn indicator_wanted(&self) -> Option<Badge> {
+        if self.remotely_controlled() || self.captures_input() {
+            return Some(Badge::Controlled);
+        }
+        let shows = self.config().capture.indicator == IndicatorStyle::Badge;
+        (shows && self.captures_running() > 0).then_some(Badge::Captured)
     }
 
     /// Whether the badge no longer follows the captures and the configuration: a capture
@@ -100,12 +131,17 @@ impl State {
             return;
         }
         self.capture.indicator.shown = wanted;
-        tracing::info!(shown = wanted, captures = running, "capture indicator");
+        tracing::info!(
+            shown = wanted.is_some(),
+            captures = running,
+            controlled = wanted == Some(Badge::Controlled),
+            "capture indicator"
+        );
         self.redraw_scanout();
     }
 
-    /// Whether the outputs show the badge.
-    pub(crate) fn capture_indicator_shown(&self) -> bool {
+    /// The badge the outputs show, if one.
+    pub(crate) fn capture_indicator_shown(&self) -> Option<Badge> {
         self.capture.indicator.shown
     }
 
@@ -117,15 +153,13 @@ impl State {
 
     /// The badge on a screen of `area` while it shows.
     pub(crate) fn indicator_on(&self, area: &Rect<i32, GlobalLogical>) -> Option<SceneIndicator> {
-        if !self.capture.indicator.shown {
-            return None;
-        }
+        let badge = self.capture.indicator.shown?;
         let (center, radius) = badge_circle(&area.to_f64());
         Some(SceneIndicator {
             id: self.capture.indicator.id.clone(),
             center,
             radius,
-            color: COLOR,
+            color: badge.color(),
         })
     }
 }

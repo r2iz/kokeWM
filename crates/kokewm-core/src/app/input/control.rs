@@ -45,6 +45,16 @@ impl Control {
         self.keys.contains(&(KeySource::Physical, code))
     }
 
+    /// The user's key `code` went up elsewhere: nothing waits for it here.
+    pub(super) fn forget(&mut self, code: Keycode) {
+        self.keys.remove(&(KeySource::Physical, code));
+    }
+
+    /// Whether the release of a key's press is waited for.
+    pub(super) fn withholds_a_key(&self) -> bool {
+        self.physical_keys().next().is_some()
+    }
+
     pub(super) fn forget_remote_keys(&mut self) {
         self.keys
             .retain(|(source, _)| !matches!(source, KeySource::Remote(_)));
@@ -111,6 +121,7 @@ impl State {
             || !input.control.buttons.is_empty()
             || input.router.virtual_keys_down()
             || self.remote_keys_down()
+            || input.senders.keys_down()
             || !self.seat.keyboard.pressed_keys().is_empty()
             || self.seat.keyboard.is_grabbed()
             || self.seat.pointer.is_grabbed()
@@ -436,9 +447,7 @@ fn key(state: &mut State, source: KeySource, code: Keycode, pressed: bool, stage
         if blocked {
             let live = match source {
                 KeySource::Physical => true,
-                KeySource::Remote(id) | KeySource::Auxiliary(id) => {
-                    state.virtual_keyboard_lives(id)
-                }
+                KeySource::Remote(id) | KeySource::Auxiliary(id) => state.remote_keyboard_lives(id),
             };
             if live {
                 state.input.control.keys.insert(id);
