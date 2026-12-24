@@ -456,6 +456,73 @@ fn a_keysyms_release_takes_no_other_key_with_it() {
     assert_eq!(desk.keys(), [(KEY_R, false)]);
 }
 
+/// Whatever a client calls its keys, none stays down once each press has had its release: its
+/// layout may be another one than the seat's.
+#[test]
+fn no_keysyms_key_stays_down_after_its_release() {
+    const KEY_2: u32 = 3;
+    const KEY_7: u32 = 8;
+    const KEY_APOSTROPHE: u32 = 40;
+    const QUOTE: u32 = 0x22;
+    const AMPERSAND: u32 = 0x26;
+    const TWO: u32 = 0x32;
+    const SIX: u32 = 0x36;
+    const HIRAGANA_A: u32 = 0x0100_3042;
+    const HIRAGANA_I: u32 = 0x0100_3044;
+    const SHIFT_L: u32 = 0xffe1;
+    const ALT_L: u32 = 0xffe9;
+    let mut desk = Desk::new();
+    desk.start(1);
+    // On a Japanese keyboard `"` is on the key of 2, and `&` on that of 6.
+    for (keysym, pressed) in [
+        (SHIFT_L, true),
+        (QUOTE, true),
+        (AMPERSAND, true),
+        (SHIFT_L, false),
+    ] {
+        desk.keysym(keysym, pressed);
+    }
+    desk.events();
+    // Clients let go of modifiers they have not pressed.
+    desk.keysym(ALT_L, false);
+    assert_eq!(desk.keys(), []);
+    desk.keysym(SIX, false);
+    desk.keysym(TWO, false);
+    let up = desk.keys();
+    assert_eq!(up, [(KEY_APOSTROPHE, false), (KEY_7, false)]);
+
+    // This may be the text's release or the key's: the key does not wait for another.
+    desk.keysym(HIRAGANA_A, true);
+    desk.events();
+    desk.keysym(TWO, true);
+    desk.keysym(HIRAGANA_I, false);
+    desk.keysym(TWO, false);
+    assert_eq!(desk.keys(), [(KEY_2, true), (KEY_2, false)]);
+}
+
+/// A sender that holds as many keys as it may can still repeat them, and let go of them.
+#[test]
+fn a_key_repeats_among_as_many_as_there_may_be() {
+    const A: u32 = 0x61;
+    const CAPITAL_A: u32 = 0x41;
+    const CAPITAL_B: u32 = 0x42;
+    const SHIFT_L: u32 = 0xffe1;
+    let mut desk = Desk::new();
+    desk.start(1);
+    desk.keysym(A, true);
+    desk.keysym(SHIFT_L, true);
+    for code in 0x200..0x23e {
+        desk.key(1, code, true);
+    }
+    desk.events();
+    desk.keysym(CAPITAL_B, true);
+    desk.keysym(CAPITAL_B, false);
+    assert_eq!(desk.keys(), [], "one too many");
+    desk.keysym(CAPITAL_A, true);
+    desk.keysym(CAPITAL_A, false);
+    assert_eq!(desk.keys(), [(KEY_A, false)]);
+}
+
 /// What a session holds goes up with it, and only that: the user's own keys and the other
 /// sessions' stay down.
 #[test]
@@ -746,6 +813,30 @@ fn a_connection_nobody_waits_for_is_none() {
     assert!(desk.fixture.state().remotely_controlled());
     desk.connect(1, kinds);
     assert_eq!(desk.notices.remotes(), []);
+}
+
+/// The loop tries the full socket of a client again by itself: the client may only wait for
+/// the rest.
+#[test]
+fn a_client_that_was_behind_is_sent_the_rest() {
+    let mut desk = Desk::new();
+    desk.start(1);
+    let mut ei = desk.connect(1, DeviceKinds::ALL);
+    assert_eq!(desk.fixture.state().input_deadline(), None);
+    for _ in 0..1000 {
+        ei.client.ask_again(400);
+        assert!(desk.fixture.state_mut().dispatch_ei(ei.id));
+        desk.fixture.state_mut().refresh_published();
+        if desk.fixture.state().ei_deadline().is_some() {
+            break;
+        }
+    }
+    let due = desk.fixture.state().input_deadline();
+    assert!(due.is_some(), "its socket is full");
+    ei.client.sync();
+    assert!(desk.pump(&mut ei));
+    assert_eq!(ei.client.answers().len(), 1);
+    assert_eq!(desk.fixture.state().input_deadline(), None);
 }
 
 /// A connection the loop cannot watch is as one whose client went.

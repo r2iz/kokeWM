@@ -153,6 +153,11 @@ impl EiSender {
         self.link.flush().map(drop)
     }
 
+    /// Whether the client may not have been sent all it was told: [`EiSender::follow`] goes on.
+    pub(crate) fn is_behind(&self) -> bool {
+        self.link.is_behind()
+    }
+
     fn change_desk(&mut self, desk: Desk, did: &mut Vec<EiInput>) {
         let moved = self.desk.regions != desk.regions;
         let rekeyed = self.desk.keymap != desk.keymap;

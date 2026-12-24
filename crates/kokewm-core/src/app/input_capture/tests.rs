@@ -505,7 +505,7 @@ fn a_program_that_goes_or_stalls_loses_the_input() {
     assert_eq!(desk.fixture.state().input_deadline(), None);
     for _ in 0..100_000 {
         desk.fixture.pointer_by(1.0, 0.0);
-        if desk.fixture.state().capture_client_deadline().is_some() {
+        if desk.fixture.state().ei_deadline().is_some() {
             break;
         }
     }
@@ -518,7 +518,7 @@ fn a_program_that_goes_or_stalls_loses_the_input() {
     state.follow_input_captures(now.checked_add(PATIENCE * 2).unwrap());
     assert!(!desk.captured());
     assert_eq!(desk.told(), closed(1));
-    assert!(desk.fixture.state().capture_client_deadline().is_none());
+    assert!(desk.fixture.state().ei_deadline().is_none());
 }
 
 /// A barrier whose caller waits for its number no more does not stand: nobody could take it

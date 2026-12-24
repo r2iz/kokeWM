@@ -48,8 +48,6 @@ const XKB_OFFSET: u32 = 8;
 const BARRIERS: usize = 256;
 /// How long a client's socket may stay full before its session closes.
 const PATIENCE: Duration = Duration::from_secs(2);
-/// How soon a full socket is tried again.
-const RETRY: Duration = Duration::from_millis(20);
 
 /// The input capture sessions, and the capture that goes on.
 #[derive(Default)]
@@ -448,15 +446,9 @@ impl State {
     }
 
     /// The sessions whose client's socket is full.
-    fn full_captures(&self) -> impl Iterator<Item = CaptureId> + '_ {
+    pub(super) fn full_captures(&self) -> impl Iterator<Item = CaptureId> + '_ {
         let sessions = self.input_captures.sessions.iter();
         sessions.filter_map(|(id, s)| s.client.as_ref()?.full.map(|_| *id))
-    }
-
-    /// When a client's full socket is tried again: the loop's input timer.
-    pub(super) fn capture_client_deadline(&self) -> Option<MonoTime> {
-        self.full_captures().next()?;
-        self.clock.now().checked_add(RETRY)
     }
 
     /// Makes the zones follow the outputs: once they changed, no barrier stands and nothing
