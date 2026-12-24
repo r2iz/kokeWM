@@ -341,7 +341,7 @@ where
         aero::admit_frame(
             frame,
             &mut [aero::FrameWindow {
-                window: place.window,
+                holder: place.window.into(),
                 drawn: true,
                 pieces: &mut pieces,
             }],

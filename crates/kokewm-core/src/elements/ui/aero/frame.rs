@@ -33,6 +33,51 @@ pub(crate) struct GlassMap {
     pub(crate) alpha: f32,
 }
 
+/// How an output's frame blurs what clients ask it to, behind their surfaces
+/// (`[effects.client_blur]`; ADR-040).
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct ClientBlur {
+    /// Logical px.
+    pub(crate) radius: f64,
+    pub(crate) saturation: f32,
+}
+
+/// The most glasses one [`GlassHolder`]'s clients blur; any after them are left out.
+pub(crate) const MAX_CLIENT_GLASSES: usize = 8;
+
+/// Whose glasses a frame admits together ([`super::admit_frame`]).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum GlassHolder {
+    /// A window kokeWM decorates: its decoration's, and its client's lowest.
+    Window(WindowId),
+    /// A window without a decoration, by its number in the frame.
+    Bare(usize),
+    /// Surfaces that lie over the windows' own (a panel, popups, subsurfaces), by their number
+    /// in the frame.
+    Over(usize),
+}
+
+impl GlassHolder {
+    pub(super) fn is_window(self) -> bool {
+        !matches!(self, Self::Over(_))
+    }
+}
+
+impl From<WindowId> for GlassHolder {
+    fn from(window: WindowId) -> Self {
+        Self::Window(window)
+    }
+}
+
+/// How many of a frame's clients' glasses lay past the output's blur area.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ClientsPast {
+    /// Those that draw the blur their output kept.
+    pub(crate) kept: usize,
+    /// Those that draw nothing: the surface shows what is behind it unblurred.
+    pub(crate) unblurred: usize,
+}
+
 /// What a window's content surely covers on an output this frame, the output's physical px:
 /// the opaque regions of its surfaces' elements. An element reports a pixel opaque only
 /// where it draws it whole and opaque (Smithay's surface elements: the opaque region or a
@@ -305,7 +350,8 @@ pub(crate) struct PastArea {
     pub(crate) kept: bool,
 }
 
-/// The glasses of one output's decorations in one frame: see the module documentation.
+/// The glasses of one output's decorations and clients in one frame: see the module
+/// documentation.
 ///
 /// The caller makes one for each frame of an output, tells it the output's kept blurs
 /// ([`AeroFrame::with_kept`]) and, before it makes a window's decoration's pieces, what the
@@ -350,6 +396,12 @@ pub(crate) struct AeroFrame {
     /// The glasses made mapped with their windows that were admitted to blur (judgment-log
     /// 136).
     mapped_blurs: u64,
+    /// The clients' glasses (ADR-040): how they blur (`None`: none is made), how many of each
+    /// holder's were admitted, those admitted (their pieces' glass ids) and those past the area.
+    client_blur: Option<ClientBlur>,
+    client_glasses: BTreeMap<GlassHolder, usize>,
+    clients_blurred: BTreeSet<u64>,
+    clients_past: ClientsPast,
 }
 
 impl AeroFrame {
@@ -377,7 +429,25 @@ impl AeroFrame {
             clients: BTreeMap::new(),
             areas: BTreeMap::new(),
             mapped_blurs: 0,
+            client_blur: None,
+            client_glasses: BTreeMap::new(),
+            clients_blurred: BTreeSet::new(),
+            clients_past: ClientsPast::default(),
         }
+    }
+
+    /// The frame blurs what clients ask as `blur` tells (until told: not at all).
+    pub(crate) fn with_client_blur(self, blur: Option<ClientBlur>) -> Self {
+        Self {
+            client_blur: blur,
+            ..self
+        }
+    }
+
+    /// How the frame blurs what clients ask; `None`: not at all (switched off, never asked, or
+    /// the output's blur fell back).
+    pub(crate) fn client_blur(&self) -> Option<ClientBlur> {
+        self.client_blur.filter(|_| self.blurs)
     }
 
     /// The frame draws its glasses with `backdrops` (the output's scene's; until told, a
@@ -492,17 +562,54 @@ impl AeroFrame {
             return Admission::Refused;
         }
         *glasses += 1;
-        if area > self.area_left {
-            self.past_area.push(PastArea {
-                window,
-                read: area,
-                left: self.area_left,
-                kept: !wait.is_some_and(|w| w.expired),
-            });
-            return Admission::KeptOnly;
+        if self.takes(area) {
+            return Admission::Blurs;
         }
-        self.area_left -= area;
-        Admission::Blurs
+        self.past_area.push(PastArea {
+            window,
+            read: area,
+            left: self.area_left,
+            kept: !wait.is_some_and(|w| w.expired),
+        });
+        Admission::KeptOnly
+    }
+
+    /// As [`Self::admit`], of a glass a client of `holder` asked for: from the same area, but
+    /// [`MAX_CLIENT_GLASSES`] a holder, apart from its decoration's.
+    pub(crate) fn admit_client(
+        &mut self,
+        holder: GlassHolder,
+        area: u64,
+        wait: Option<Wait>,
+    ) -> Admission {
+        if !self.blurs {
+            return Admission::Refused;
+        }
+        let glasses = self.client_glasses.entry(holder).or_default();
+        if *glasses >= MAX_CLIENT_GLASSES {
+            return Admission::Refused;
+        }
+        *glasses += 1;
+        if self.takes(area) {
+            return Admission::Blurs;
+        }
+        if wait.is_some_and(|w| w.expired) {
+            self.clients_past.unblurred += 1;
+        } else {
+            self.clients_past.kept += 1;
+        }
+        Admission::KeptOnly
+    }
+
+    /// Takes `area` px of the blur area left, if that much is.
+    fn takes(&mut self, area: u64) -> bool {
+        match self.area_left.checked_sub(area) {
+            Some(left) => {
+                self.area_left = left;
+                true
+            }
+            None => false,
+        }
     }
 
     /// The frontmost window's glasses were admitted: what is left of the area now is what a
@@ -534,6 +641,22 @@ impl AeroFrame {
     /// blurs.
     pub(crate) fn blurred(&mut self, window: WindowId, ids: impl IntoIterator<Item = u64>) {
         self.blurred.entry(window).or_default().extend(ids);
+    }
+
+    /// A client's glass of these glass ids was admitted: the output keeps its blurs while its
+    /// frames admit it.
+    pub(crate) fn client_blurred(&mut self, ids: impl IntoIterator<Item = u64>) {
+        self.clients_blurred.extend(ids);
+    }
+
+    /// The clients' glasses admitted in this frame, taken.
+    pub(crate) fn take_clients_blurred(&mut self) -> BTreeSet<u64> {
+        std::mem::take(&mut self.clients_blurred)
+    }
+
+    /// The clients' glasses past the output's blur area.
+    pub(crate) fn clients_past(&self) -> ClientsPast {
+        self.clients_past
     }
 
     /// `window`'s glass admitted blurs `regions` (its pieces', absolute): counted in its area.

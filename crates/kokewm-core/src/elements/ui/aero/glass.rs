@@ -8,6 +8,10 @@
 //! filter being in its commit (judgment-log 136). A frame makes it from where it lies
 //! ([`GlassLie`]), which a closing window's ghost keeps of its decoration's glasses to make
 //! them anew under its own map (judgment-log 139).
+//!
+//! The blur a client asks for behind a surface is a glass too ([`GlassLie::of_client`];
+//! ADR-040): it has a region ([`GlassRegion`]) in place of the pieces a decoration's box is
+//! cut into, is computed for a few boxes that hold the region, and is drawn on it alone.
 
 use std::cell::RefCell;
 use std::hash::{Hash, Hasher};
@@ -20,6 +24,7 @@ use smithay::backend::renderer::utils::CommitCounter;
 use smithay::utils::{Buffer, Physical, Rectangle, Scale, user_data::UserDataMap};
 
 use super::pieces::{self, reach, read_region};
+use super::region::{GlassRegion, MAX_BOXES, MAX_HOLES, Shown, boxes, cut, largest};
 use super::{AeroFrame, GlassMap};
 use crate::elements::commit::{DrawnBits, commit_of};
 use crate::elements::effect::{
@@ -34,17 +39,20 @@ use crate::wm::WindowId;
 pub(crate) const MAX_RADIUS: f32 = 64.0;
 
 /// One piece of a glass: its blur, and where it is drawn (`None`: anywhere in the box).
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Piece {
     blur: GlassBlur,
     clip: Option<Rect<f64, koke_geom::OutputPhysical>>,
+    /// The rectangles of a client's region it is drawn on; `None`: not a client's.
+    shows: Option<Shown>,
 }
 
 impl DrawnBits for Piece {
     fn feed<H: Hasher>(&self, h: &mut H) {
-        let Self { blur, clip } = self;
+        let Self { blur, clip, shows } = self;
         blur.feed(h);
         clip.feed(h);
+        shows.feed(h);
     }
 }
 
@@ -192,6 +200,32 @@ impl GlassElement {
         };
     }
 
+    /// Whether a client asked for it ([`GlassLie::of_client`]), else it is a decoration's.
+    pub(crate) fn is_clients(&self) -> bool {
+        self.lie.region.is_some()
+    }
+
+    /// Where it draws while its window rests (absolute physical px, out to whole ones): its
+    /// pieces, or the whole box of one made under fx's map, which is not cut.
+    pub(crate) fn rest_regions(&self) -> Vec<Rectangle<i32, Physical>> {
+        match self.under {
+            None => self.regions().collect(),
+            Some(_) => self
+                .lie
+                .placed(None)
+                .map(|p| p.bounds)
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    /// The rectangles of a client's region it draws on, absolute physical px; none for a
+    /// decoration's.
+    pub(crate) fn shown(&self) -> impl Iterator<Item = Rectangle<i32, Physical>> + '_ {
+        let shows = self.pieces.iter().filter_map(|p| p.shows.as_ref());
+        shows.flat_map(|s| s.rects().iter().copied())
+    }
+
     /// Where its pieces blur, absolute physical px.
     pub(crate) fn regions(&self) -> impl Iterator<Item = Rectangle<i32, Physical>> + '_ {
         self.pieces.iter().map(|p| p.blur.region)
@@ -201,6 +235,15 @@ impl GlassElement {
     /// blurs).
     pub(crate) fn glass_ids(&self) -> impl Iterator<Item = u64> + '_ {
         self.pieces.iter().map(|p| p.blur.id)
+    }
+
+    /// The glass ids a client's glass made under fx's map has where it rests: the blurs the
+    /// output kept of it there are drawn again once its window rests. None for another glass.
+    pub(crate) fn resting_ids(&self) -> impl Iterator<Item = u64> + '_ {
+        let made_mapped = self.is_clients() && self.under.is_some();
+        (0..MAX_BOXES)
+            .filter(move |_| made_mapped)
+            .map(|n| glass_id(&self.lie.key, GlassPiece::Rest, n))
     }
 
     /// Its blur as one glass (a bent window's: [`super::BentGlassElement`]): its first
@@ -214,24 +257,32 @@ impl GlassElement {
     /// request of 2026-11-16): its box on each piece, but `holes` (absolute: what the
     /// window's content surely covers, m6-plan 4.3a's rule) cut out of the pieces of a glass
     /// that lies where its item does (a glass moved by its item's map draws its whole box, as
-    /// its pieces do).
+    /// its pieces do). A client's glass covers its region but `holes`.
     pub(crate) fn coverage<T>(&self, holes: &[Rectangle<i32, Physical>]) -> Vec<UiPiece<T>> {
         let white = smithay::backend::renderer::Color32F::new(1.0, 1.0, 1.0, 1.0);
         let shape = SdfShape::Fill {
             area: self.area,
             color: white,
         };
-        let clips: Vec<Option<Rectangle<i32, Physical>>> = self
-            .pieces
-            .iter()
-            .flat_map(|piece| match piece.clip {
-                None => vec![None],
-                Some(_) => pieces::pieces(piece.blur.region, holes)
-                    .into_iter()
-                    .map(Some)
-                    .collect(),
-            })
-            .collect();
+        let clips: Vec<Option<Rectangle<i32, Physical>>> = match &self.lie.region {
+            // All of it, off the output too: the mesh may bring that onto it.
+            Some(region) => {
+                let holes = largest(holes.iter().copied(), MAX_HOLES);
+                let left = cut(region.rects().to_vec(), holes);
+                left.into_iter().map(Some).collect()
+            }
+            None => self
+                .pieces
+                .iter()
+                .flat_map(|piece| match piece.clip {
+                    None => vec![None],
+                    Some(_) => pieces::pieces(piece.blur.region, holes)
+                        .into_iter()
+                        .map(Some)
+                        .collect(),
+                })
+                .collect(),
+        };
         clips
             .into_iter()
             .map(|clip| UiPiece::Shape {
@@ -260,7 +311,16 @@ impl GlassElement {
                 clip: piece.clip,
                 ..self.place
             };
-            ops.draw_glass(blur, &self.area, &place, dst, damage)?;
+            let Some(shows) = &piece.shows else {
+                ops.draw_glass(blur, &self.area, &place, dst, damage)?;
+                continue;
+            };
+            // Whole pixels, as damage is: edges the shape's coverage blended would show where
+            // two of the region's rectangles meet.
+            let shown = shows.cut(dst, damage);
+            if !shown.is_empty() {
+                ops.draw_glass(blur, &self.area, &place, dst, &shown)?;
+            }
         }
         Ok(())
     }
@@ -386,7 +446,7 @@ impl<R: EffectRenderer> RenderElement<R> for GlassElement {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GlassLie {
     /// Its glass's key: the renderer keeps its blurs under ids of it ([`glass_id`]).
-    key: UiElementKey,
+    key: GlassKey,
     /// Its shape where its item lies, before its item's map.
     area: RoundedArea,
     /// Its item's map on the output.
@@ -399,12 +459,65 @@ pub(crate) struct GlassLie {
     /// The piece its blur is kept as when it is made under fx's map ([`GlassPiece::Mapped`],
     /// or a ghost's own: [`GlassLie::for_ghost`]).
     mapped_piece: GlassPiece,
+    /// Where in its shape a client's region lets it draw; `None`: a decoration's.
+    region: Option<GlassRegion>,
+}
+
+/// What a glass is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum GlassKey {
+    /// A decoration's backdrop.
+    Backdrop(UiElementKey),
+    /// The blur a client asked for behind a surface.
+    Surface {
+        /// The surface's own number ([`ClientGlass::surface`]).
+        surface: u64,
+        window: Option<WindowId>,
+    },
+}
+
+/// The blur a client asked for behind one of its surfaces, where it lies on an output, in its
+/// physical px ([`GlassLie::of_client`]).
+#[derive(Clone, Debug)]
+pub(crate) struct ClientGlass {
+    /// The surface's own number, for as long as the process runs.
+    pub(crate) surface: u64,
+    /// The window it is the lowest glass of, if kokeWM decorates that window.
+    pub(crate) window: Option<WindowId>,
+    /// The shape the surface shows in (its window's client's corners).
+    pub(crate) shape: RoundedArea,
+    /// Where in that shape.
+    pub(crate) region: GlassRegion,
+    pub(crate) radius: f64,
+    pub(crate) saturation: f32,
+    /// How opaque it is where it lies, in `[0, 1]`.
+    pub(crate) alpha: f32,
 }
 
 impl GlassLie {
-    /// Its window.
-    pub(crate) fn window(&self) -> WindowId {
-        self.key.window
+    /// The glass of the blur a client asked for.
+    pub(crate) fn of_client(glass: ClientGlass) -> Self {
+        Self {
+            key: GlassKey::Surface {
+                surface: glass.surface,
+                window: glass.window,
+            },
+            area: glass.shape,
+            item_map: Affine2::identity(),
+            radius: glass.radius,
+            saturation: glass.saturation,
+            multiply: [glass.alpha; 4],
+            mapped_piece: GlassPiece::Mapped,
+            region: Some(glass.region),
+        }
+    }
+
+    /// Its window; `None` for a client's that is not its decorated window's lowest.
+    pub(crate) fn window(&self) -> Option<WindowId> {
+        match self.key {
+            GlassKey::Backdrop(key) => Some(key.window),
+            GlassKey::Surface { window, .. } => window,
+        }
     }
 
     /// The same glass moved by `by` whole physical px (into a closing window's ghost's image,
@@ -414,7 +527,12 @@ impl GlassLie {
         let (x, y) = (f64::from(by.0), f64::from(by.1));
         let rect = self.area.rect;
         let rect = Rect::new(Point::new(rect.left() + x, rect.top() + y), rect.size()).ok()?;
+        let region = match &self.region {
+            Some(region) => Some(region.moved(by)?),
+            None => None,
+        };
         Some(Self {
+            region,
             area: RoundedArea { rect, ..self.area },
             item_map: Affine2::translation(-x, -y)
                 .then(&self.item_map)
@@ -447,7 +565,8 @@ impl GlassLie {
     /// Its glass in `frame` (an output's: whether its glasses blur, the output, its backdrops
     /// table), where it lies or `under` fx's map (judgment-log 136: its item's map then fx's,
     /// one whole piece, its multiply times fx's alpha), on each of `clips` (its pieces; `None`:
-    /// its whole box) that lies on the output, its element's id `id`'s: none if the output's
+    /// its whole box; a client's draws on its region instead) that lies on the output, its
+    /// element's id `id`'s: none if the output's
     /// glasses do not blur, it has no radius, it is drawn at an alpha of 0 or folded to nothing
     /// by the map, or it reads nothing on the output. The frame admits it later
     /// ([`super::admit_frame`]).
@@ -478,45 +597,51 @@ impl GlassLie {
         }
         let reach = reach(radius);
         let output = frame.output();
+        let kept_as = if under.is_some() {
+            self.mapped_piece
+        } else {
+            GlassPiece::Rest
+        };
+        let piece = |i, region, clip: Option<Rectangle<i32, Physical>>, shows| Piece {
+            blur: GlassBlur {
+                id: glass_id(&self.key, kept_as, i),
+                region,
+                radius,
+                saturation: self.saturation,
+                multiply,
+                epoch: frame.backdrops().blur_epoch(),
+            },
+            clip: clip
+                .and_then(|c| rect_from_smithay(c).ok())
+                .map(|c| c.to_f64()),
+            shows,
+        };
         // The pieces on the output blur; one off it draws nothing (its tint is clipped too).
-        let shown: Vec<Option<Rectangle<i32, Physical>>> = clips
+        let pieces: Rc<[Piece]> = match &self.region {
+            Some(region) => {
+                let on_output = region.on_output(&area.rect, under.map(|u| u.map).as_ref(), output);
+                boxes(on_output, reach, output)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, b)| piece(i, b.bounds, None, Some(b.shows)))
+                    .collect()
+            }
+            None => clips
+                .iter()
+                .map(|clip| (clip.unwrap_or(bounds), *clip))
+                .filter(|(region, _)| region.overlaps(output))
+                .enumerate()
+                .map(|(i, (region, clip))| piece(i, region, clip, None))
+                .collect(),
+        };
+        let reads: Vec<_> = pieces
             .iter()
-            .copied()
-            .filter(|clip| clip.unwrap_or(bounds).overlaps(output))
-            .collect();
-        let reads: Vec<_> = shown
-            .iter()
-            .filter_map(|clip| read_region(clip.unwrap_or(bounds), reach, output))
+            .filter_map(|piece| read_region(piece.blur.region, reach, output))
             .collect();
         let read_area = reads.iter().copied().map(pieces::area).sum();
         if reads.is_empty() {
             return None;
         }
-        let glass_key = self.key;
-        let pieces: Rc<[Piece]> = shown
-            .iter()
-            .enumerate()
-            .map(|(i, clip)| Piece {
-                blur: GlassBlur {
-                    id: glass_id(
-                        &glass_key,
-                        if under.is_some() {
-                            self.mapped_piece
-                        } else {
-                            GlassPiece::Rest(i)
-                        },
-                    ),
-                    region: clip.unwrap_or(bounds),
-                    radius,
-                    saturation: self.saturation,
-                    multiply,
-                    epoch: frame.backdrops().blur_epoch(),
-                },
-                clip: clip
-                    .and_then(|c| rect_from_smithay(c).ok())
-                    .map(|c| c.to_f64()),
-            })
-            .collect();
         let geometry = reads
             .into_iter()
             .reduce(|a, b| a.merge(b))
@@ -592,34 +717,26 @@ struct Placed {
 
 /// Which of a glass's blurs a piece keeps: the renderer's cache keeps each under an id of its
 /// own ([`glass_id`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum GlassPiece {
-    /// The `n`th piece of the glass where it rests.
-    Rest(usize),
-    /// The one whole piece of the glass made under fx's map: apart from the pieces of the
-    /// glass where it rests, so that a blur it makes while fx draws its window mapped (faded,
-    /// moving) never takes the place of the blur its resting glass kept, nor marks that one
-    /// stale (judgment-log 136, J-10264).
+    /// The glass where it rests.
+    Rest,
+    /// The glass made under fx's map (a decoration's is one whole piece then): apart from the
+    /// pieces of the glass where it rests, so that a blur it makes while fx draws its window
+    /// mapped (faded, moving) never takes the place of the blur its resting glass kept, nor
+    /// marks that one stale (judgment-log 136, J-10264).
     Mapped,
-    /// The one whole piece of a closed window's ghost's glass, the ghost named by its image's
+    /// A closed window's ghost's glass (one whole piece likewise), the ghost named by its image's
     /// key: apart from its window's (which may show again, mapped, while the ghost lasts:
     /// judgment-log 139.5) and from another ghost's of the same window (judgment-log 145).
     Ghost(SnapshotKey),
 }
 
-/// A stable value of `key`'s glass piece `piece` (the renderer's cache keeps its blur under
-/// it, for as long as the process runs).
-fn glass_id(key: &UiElementKey, piece: GlassPiece) -> u64 {
+/// A stable value of the `n`th piece of `key`'s glass kept as `piece` (the renderer's cache
+/// keeps its blur under it, for as long as the process runs).
+fn glass_id(key: &GlassKey, piece: GlassPiece, n: usize) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    key.hash(&mut h);
-    match piece {
-        GlassPiece::Rest(n) => n.hash(&mut h),
-        GlassPiece::Mapped => usize::MAX.hash(&mut h),
-        GlassPiece::Ghost(ghost) => {
-            (usize::MAX - 1).hash(&mut h);
-            ghost.hash(&mut h);
-        }
-    }
+    (key, piece, n).hash(&mut h);
     h.finish()
 }
 
@@ -640,13 +757,14 @@ pub(super) fn item_pieces<T>(
     out: &mut Vec<UiPiece<T>>,
 ) {
     let s = place.scale.as_f64();
+    let backdrop_key = UiElementKey {
+        window: place.window,
+        node: item.node,
+        part: Part::Backdrop,
+        piece: 0,
+    };
     let lie = GlassLie {
-        key: UiElementKey {
-            window: place.window,
-            node: item.node,
-            part: Part::Backdrop,
-            piece: 0,
-        },
+        key: GlassKey::Backdrop(backdrop_key),
         area: RoundedArea {
             rect: place.rect(item.frame),
             radii: Radii([f64::from(item.corner_radius) * s; 4]),
@@ -656,12 +774,16 @@ pub(super) fn item_pieces<T>(
         saturation: backdrop.saturation.unwrap_or(1.0),
         multiply: draw.texture_tint(item.opacity, item.tint),
         mapped_piece: GlassPiece::Mapped,
+        region: None,
     };
     let under = draw.aero().and_then(|f| f.glass_map(place.window));
     let Some(Placed { whole, bounds, .. }) = lie.placed(under) else {
         return;
     };
-    let key = |piece: u16| UiElementKey { piece, ..lie.key };
+    let key = |piece: u16| UiElementKey {
+        piece,
+        ..backdrop_key
+    };
     let tint = draw.shape_color(backdrop.tint, item.opacity, item.tint);
     let explicit_hole = (backdrop.under_client == Some(false) && !whole)
         .then(|| pieces::hole_for(scene, place, draw));

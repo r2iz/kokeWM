@@ -29,8 +29,8 @@ use smithay::utils::{Physical, Rectangle, Scale, Transform};
 
 use super::pieces::{MAX_PIECES, area, pieces, reach, read_region};
 use super::{
-    Admission, AeroElement, AeroFrame, BackdropTable, ClientCover, GlassMap, GlassRights,
-    MAX_BACKDROP_NODES, PastArea,
+    Admission, AeroElement, AeroFrame, BackdropTable, ClientCover, GlassHolder, GlassMap,
+    GlassRights, MAX_BACKDROP_NODES, PastArea,
 };
 use crate::app::effects::kept::{KeptGlasses, REFRESH_AFTER_FRAMES};
 use crate::elements::effect::{
@@ -336,7 +336,7 @@ fn admit_windows(
         .iter()
         .zip(made.iter_mut())
         .map(|((_, place, drawn), pieces)| super::FrameWindow {
-            window: place.window,
+            holder: place.window.into(),
             drawn: *drawn,
             pieces,
         })
@@ -560,6 +560,25 @@ fn a_glass_past_the_area_and_past_kept_for_draws_nothing_counts_as_tint_and_chan
     );
     let (_, again, _) = frame_of(Some(expired));
     assert_eq!(again, late, "once");
+}
+
+/// ADR-040: a client's glass past the area is counted by what is left of it: the blur its
+/// output kept, or nothing once that is stale for too long.
+#[test]
+fn a_clients_glass_past_the_area_is_counted_as_kept_or_as_not_blurred() {
+    let mut frame = AeroFrame::new(OUTPUT.into(), true).with_blur_area(10);
+    let mut admit = |window, wait| frame.admit_client(GlassHolder::Bare(window), 10, wait);
+    assert_eq!(admit(0, None), Admission::Blurs);
+    assert_eq!(admit(1, None), Admission::KeptOnly);
+    assert_eq!(admit(2, Some(waiting(1, false))), Admission::KeptOnly);
+    let expired = super::Wait {
+        expired: true,
+        ..waiting(1, false)
+    };
+    assert_eq!(admit(3, Some(expired)), Admission::KeptOnly);
+    let past = frame.clients_past();
+    assert_eq!((past.kept, past.unblurred), (2, 1));
+    assert!(frame.past_area().is_empty(), "no decoration's");
 }
 
 /// Judgment-log 134 (J-10050, J-10095): the frame tells each glass it made admissible (a
@@ -1255,7 +1274,7 @@ fn a_windows_lowest_glass_takes_the_area_before_the_glasses_over_it() {
     super::admit_frame(
         &mut frame,
         &mut [super::FrameWindow {
-            window: place.window,
+            holder: place.window.into(),
             drawn: true,
             pieces: &mut pieces,
         }],
@@ -1390,7 +1409,7 @@ fn mapped_as_its_tints_are(place: UiPlace) {
         super::admit_frame(
             &mut frame,
             &mut [super::FrameWindow {
-                window: place.window,
+                holder: place.window.into(),
                 drawn: true,
                 pieces: &mut pieces,
             }],
@@ -1506,7 +1525,7 @@ fn a_fading_windows_glass_blurs_at_its_alpha() {
         super::admit_frame(
             &mut frame,
             &mut [super::FrameWindow {
-                window: place.window,
+                holder: place.window.into(),
                 drawn: true,
                 pieces: &mut pieces,
             }],
@@ -1611,7 +1630,7 @@ fn the_frame_counts_the_glasses_that_blur_mapped() {
         .iter()
         .zip(pieces.iter_mut())
         .map(|((place, _), pieces)| super::FrameWindow {
-            window: place.window,
+            holder: place.window.into(),
             drawn: true,
             pieces,
         })
@@ -2610,7 +2629,7 @@ fn window_elements(
         super::admit_frame(
             frame,
             &mut [super::FrameWindow {
-                window: place.window,
+                holder: place.window.into(),
                 drawn: true,
                 pieces: &mut pieces,
             }],
@@ -2758,7 +2777,7 @@ impl Rig {
             .zip(made.iter_mut())
             .rev()
             .map(|((_, place, _), pieces)| super::FrameWindow {
-                window: place.window,
+                holder: place.window.into(),
                 drawn: true,
                 pieces,
             })

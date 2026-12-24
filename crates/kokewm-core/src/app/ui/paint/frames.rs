@@ -14,6 +14,9 @@
 //! the frame makes the pieces of its overview's cards (`app::ui::paint::cards`: the
 //! windows an overview shows from their thumbnails, decorated; judgment-log 142), which the
 //! frame's preparation gives the thumbnails (`app::thumbnails`).
+//!
+//! The blur the clients asked for behind their surfaces is made and admitted here too, with the
+//! decorations' glasses (`elements::client_glass`; ADR-040).
 
 use std::any::Any;
 use std::rc::Rc;
@@ -31,10 +34,12 @@ use crate::app::decoration::decoration_reach;
 use crate::app::policy::images::ImageStore;
 use crate::app::ui::revision::UiSceneRevision;
 use crate::app::ui::text_cache::{TextViewer, UiTextureStore};
+use crate::elements::client_glass::{SceneClientGlasses, client_glasses};
 use crate::elements::declared::NodeContent;
 use crate::elements::scene::{SceneSnapshot, SceneUi, SceneWindow, ui_origin};
 use crate::elements::ui::aero::{
-    AeroFrame, ClientCover, FrameWindow, admit_frame, has_backdrop, mapped_client_hole,
+    AeroFrame, ClientCover, FrameWindow, GlassElement, GlassHolder, admit_frame, has_backdrop,
+    mapped_client_hole,
 };
 use crate::elements::ui::{UiOps, UiPiece, UiPlace};
 use crate::input::OutputId;
@@ -96,7 +101,11 @@ impl UiMotions for AtRest {
 /// ([`crate::elements::scene::SceneGhost::glass`]) are made where each ghost is drawn (under
 /// its map, at its alpha, their radius at the output's scale) and admitted after every
 /// window's, the moving ones among the glasses made mapped (judgment-log 139: the windows that
-/// stay keep their blur first). Then the pieces of the scene's overview's cards
+/// stay keep their blur first). What the clients asked to be blurred behind their surfaces is
+/// admitted in the same pass, in the place of its windows and panels
+/// ([`client_glasses`]; ADR-040): the lowest glass of a decorated window is the front piece of
+/// its decoration, the others are the scene's ([`SceneSnapshot::client_glasses`]). Then the
+/// pieces of the scene's overview's cards
 /// ([`card_pieces`], within a share of draw operations of their own: judgment-log 142), which
 /// it returns.
 #[allow(clippy::too_many_arguments)]
@@ -252,6 +261,32 @@ where
             ui.client_radii = paint.client_radii_of(ui.window, out.scale(), sampled.as_deref());
         }
     }
+    let clients = aero.as_deref().map(|frame| {
+        client_glasses(scene, out, frame, |at| {
+            let (_, pieces) = made[at].as_ref()?;
+            Some(
+                pieces
+                    .iter()
+                    .filter_map(glass_of)
+                    .flat_map(|g| g.rest_regions())
+                    .collect(),
+            )
+        })
+    });
+    let clients = clients.unwrap_or_default();
+    for (at, glass) in clients.lowest {
+        if let Some((_, pieces)) = &mut made[at] {
+            pieces.insert(0, UiPiece::Glass(Box::new(glass)));
+        }
+    }
+    let mut held: Vec<_> = clients
+        .held
+        .into_iter()
+        .map(|held| {
+            let pieces = held.pieces::<T>();
+            (held, pieces)
+        })
+        .collect();
     // The closed windows' ghosts' glasses, made where each ghost is drawn (judgment-log 139).
     let mut ghosts: Vec<Option<(WindowId, Vec<UiPiece<T>>)>> = scene
         .ghosts
@@ -259,7 +294,11 @@ where
         .map(|ghost| {
             let frame = aero.as_deref()?;
             let map = ghost.glass.map?;
-            let window = ghost.glass.glasses.first()?.window();
+            let window = ghost
+                .glass
+                .glasses
+                .iter()
+                .find_map(|glass| glass.window())?;
             let pieces: Vec<UiPiece<T>> = ghost
                 .glass
                 .glasses
@@ -271,21 +310,28 @@ where
         })
         .collect();
     if let Some(frame) = aero {
-        let mut windows: Vec<FrameWindow<'_, T>> = scene
-            .windows
-            .iter()
-            .zip(made.iter_mut())
-            .filter_map(|(w, made)| {
-                made.as_mut().map(|(window, pieces)| FrameWindow {
-                    window: *window,
-                    drawn: w.glass_is_drawn(),
+        let mut windows: Vec<FrameWindow<'_, T>> = Vec::with_capacity(made.len());
+        let mut held = held.iter_mut().peekable();
+        let shown = scene.windows.iter().zip(made.iter_mut()).map(Some);
+        // One place more than the windows: what lies behind them all.
+        for (at, shown) in shown.chain([None]).enumerate() {
+            while let Some((of, pieces)) = held.next_if(|(of, _)| of.before <= at) {
+                windows.push(FrameWindow {
+                    holder: of.holder,
+                    drawn: true,
                     pieces,
-                })
-            })
-            .collect();
+                });
+            }
+            let made = shown.and_then(|(w, made)| Some((w, made.as_mut()?)));
+            windows.extend(made.map(|(w, (window, pieces))| FrameWindow {
+                holder: GlassHolder::Window(*window),
+                drawn: w.glass_is_drawn(),
+                pieces,
+            }));
+        }
         let ghosts = ghosts.iter_mut().filter_map(|made| {
             made.as_mut().map(|(window, pieces)| FrameWindow {
-                window: *window,
+                holder: GlassHolder::Window(*window),
                 drawn: true,
                 pieces,
             })
@@ -294,6 +340,7 @@ where
         windows.extend(ghosts);
         admit_frame(frame, &mut windows);
     }
+    scene.client_glasses = SceneClientGlasses::admitted(held);
     for (ghost, made) in scene.ghosts.iter_mut().zip(ghosts) {
         ghost.glass.pieces = made
             .filter(|(_, pieces)| !pieces.is_empty())
@@ -338,6 +385,13 @@ where
     );
     paint.icons.finish_output();
     cards
+}
+
+fn glass_of<T>(piece: &UiPiece<T>) -> Option<&GlassElement> {
+    match piece {
+        UiPiece::Glass(glass) => Some(glass),
+        _ => None,
+    }
 }
 
 /// Where window `w`'s decoration (`scene`, `insets` around the window's geometry) may draw on
@@ -568,6 +622,8 @@ fn fill_shader(
     })
 }
 
+#[cfg(all(test, feature = "testkit"))]
+mod client_tests;
 #[cfg(all(test, feature = "gpu-tests"))]
 mod gpu_tests;
 #[cfg(all(test, feature = "testkit"))]

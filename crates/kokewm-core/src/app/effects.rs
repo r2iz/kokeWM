@@ -91,7 +91,7 @@ use super::trial::{
     Admission, BuildId, BuiltinEffect, ExeStamp, Markers, MarkersOff, TrialKey, TrialPlace,
     TrialState, Trials,
 };
-use crate::elements::ui::aero::{AeroFrame, BackdropTable};
+use crate::elements::ui::aero::{AeroFrame, BackdropTable, ClientBlur};
 use crate::input::OutputId;
 use crate::output::render_state::FrameError;
 use crate::vk_smithay::OutputScene;
@@ -573,20 +573,26 @@ impl Effects {
     /// s11-glass), whether the frame then draws it or not (J-5056), and of those past the
     /// output's blur area each window's first that draws its kept blur and first that draws
     /// its tint alone are logged, and both are counted (judgment-log 131, 134), as are those
-    /// made mapped with their windows that blur (judgment-log 136).
-    pub(crate) fn glasses_made(&mut self, output: OutputId, frame: AeroFrame) {
+    /// made mapped with their windows that blur (judgment-log 136). The clients' glasses
+    /// (ADR-040) are counted with them, and kept while the output's frames admit them.
+    pub(crate) fn glasses_made(&mut self, output: OutputId, mut frame: AeroFrame) {
         self.glass_log.frame(output, &frame.areas());
         let past = frame.past_area();
         self.glass_log.past_area(output, past, frame.blur_area());
+        let clients = frame.clients_past();
         let kept = past.iter().filter(|glass| glass.kept).count();
+        let unblurred = past.len() - kept + clients.unblurred;
+        let kept = kept + clients.kept;
         let counts = self.past_area.entry(output).or_default();
-        counts.latest = u64::try_from(past.len() - kept).unwrap_or(u64::MAX);
+        counts.latest = u64::try_from(unblurred).unwrap_or(u64::MAX);
         counts.session = counts.session.saturating_add(counts.latest);
         counts.kept = u64::try_from(kept).unwrap_or(u64::MAX);
         let mapped = self.mapped.entry(output).or_default();
         mapped.latest = frame.mapped_blurs();
         mapped.session = mapped.session.saturating_add(mapped.latest);
         self.kept.made(output, frame.kept_report());
+        self.glasses
+            .clients_blurred(output, frame.take_clients_blurred());
         self.glasses.blurred(output, frame.into_blurred());
     }
 
@@ -846,6 +852,7 @@ impl State {
     /// output of `size` (physical px, as it is shown) whose scene keeps their blurs in
     /// `backdrops` ([`OutputGlasses::backdrop_table`]): blur, as its [`BlurGuard`] says, within
     /// twice its pixels, the stale ones whose wait is over in turn ([`KeptGlasses::view`]).
+    /// What clients ask to be blurred is, as `[effects.client_blur]` tells (ADR-040).
     /// The render path makes one for each frame of an output and tells it each window's cover
     /// in the windows' drawing order ([`AeroFrame::window`]).
     pub(crate) fn glass_frame(
@@ -858,6 +865,10 @@ impl State {
         AeroFrame::new(size, self.effects.glass_blurs(output, now))
             .drawn_with(backdrops)
             .with_kept(self.effects.kept.view(output, now))
+            .with_client_blur(self.client_blur_settings().map(|client| ClientBlur {
+                radius: client.radius,
+                saturation: client.saturation as f32,
+            }))
     }
 
     /// After output `output`'s frame (drawn, skipped or failed: `failed`), its scene's

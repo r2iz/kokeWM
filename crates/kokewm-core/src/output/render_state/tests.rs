@@ -2,6 +2,8 @@
 //! The render state over a fake scene, the recording renderer and the nested presenter on
 //! a fake host (L2).
 
+mod client_glass;
+
 use koke_color::{DisplayLuminance, Nits, OutputColor};
 use std::rc::Rc;
 
@@ -910,6 +912,7 @@ fn overlays_cover_the_windows_and_the_cursor_covers_them() {
     let (_fixture, _client, windows) = mapped_windows(1);
     let pixels: Rc<[u8]> = vec![255; 4 * 4 * 4].into();
     let snapshot = SceneSnapshot {
+        client_glasses: Default::default(),
         indicator: None,
         scanout_panels: Vec::new(),
         scanout_shapes: Vec::new(),
