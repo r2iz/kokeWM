@@ -378,3 +378,25 @@ fn a_head_that_went_while_the_machine_slept_is_lit_once_it_is_back() {
     s.until_both_are_lit("DP-4 is back");
     s.end();
 }
+
+/// The GPU is busy as DP-4 is made anew while the machine sleeps, and still as it wakes: DP-4
+/// could be lit neither then nor by the wake, and is by a later try, once the GPU has room.
+#[test]
+fn a_head_that_finds_the_gpu_busy_around_the_wake_is_lit() {
+    let _slot = GpuSlot::acquire();
+    let (mut s, dir) = on(DESK);
+    let gpu = s.app.runtime.renderer_mut().gpu().clone();
+
+    s.every_head_to_sleep();
+    let recorded = gpu.begin_submission().expect("a submission");
+    s.dp4_is_to(dir.path(), "mode = \"640x480@60\"");
+    assert!(!s.driven().contains_key(&DP4), "no frame lights it");
+    s.app.runtime.state_mut().resumed_from_sleep();
+    s.run_for(Duration::from_millis(200));
+    assert!(!s.driven().contains_key(&DP4));
+    drop(recorded);
+    drop(gpu);
+    s.until_both_are_lit("DP-4 is lit once the GPU has room");
+    assert_eq!(s.mode_of(DP4), Some(mode(320, 240, 60_000)), "as it was");
+    s.end();
+}

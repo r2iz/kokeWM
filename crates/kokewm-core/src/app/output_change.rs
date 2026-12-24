@@ -371,12 +371,12 @@ pub(crate) enum HeadsChangeFailure {
     /// `ConfigureError::RollbackFailed` of `FirstFailure::Kms`).
     #[error("KMS refused head {}: {reason}", head.0)]
     Head { head: HeadId, reason: String },
-    /// A head could not be lit on the way while kokeWM was out of fds
-    /// (`ConfigureError::OutOfFds`, a `ConfigureError::RollbackFailed` of
-    /// `FirstFailure::OutOfFds`): KMS did not refuse it.
+    /// A head could not be lit on the way while kokeWM was out of fds, or the GPU or KMS busy
+    /// (`ConfigureError::NotYet`, a `ConfigureError::RollbackFailed` of
+    /// `FirstFailure::NotYet`): KMS did not refuse it.
     #[error("head {} could not be lit: {reason}", head.0)]
-    OutOfFds { head: HeadId, reason: String },
-    /// A head could not be lit on the way, and neither KMS nor the fds were why (a
+    NotYet { head: HeadId, reason: String },
+    /// A head could not be lit on the way, and neither KMS nor what passes was why (a
     /// `ConfigureError::RollbackFailed` of `FirstFailure::Other`: its scene could not be
     /// made, for one); the reason says what (W11#6).
     #[error("head {} could not be lit: {reason}", head.0)]
@@ -398,7 +398,7 @@ impl HeadsChangeFailure {
     pub(crate) fn head(&self) -> HeadId {
         match *self {
             Self::Head { head, .. }
-            | Self::OutOfFds { head, .. }
+            | Self::NotYet { head, .. }
             | Self::Unlit { head, .. }
             | Self::Step { head, .. }
             | Self::HdrPlan { head } => head,
@@ -409,7 +409,7 @@ impl HeadsChangeFailure {
 impl From<ConfigureOutputsError> for HeadsChangeOutcome {
     /// What a configuration that was not carried out is for a heads change
     /// (m6-output-change 1): what the rules and KMS refused before anything was touched is a
-    /// refusal; a head KMS refused on the way, or one that could not be lit for want of fds,
+    /// refusal; a head KMS refused on the way, or one that could not be lit for now,
     /// the heads driven again in the modes they had, is rolled back (the backend puts their
     /// power and color back too); a rollback that left heads off is that.
     fn from(error: ConfigureOutputsError) -> Self {
@@ -435,18 +435,19 @@ impl From<ConfigureOutputsError> for HeadsChangeOutcome {
             ConfigureError::Refused { head, reason } => {
                 Self::RolledBack(HeadsChangeFailure::Head { head, reason })
             }
-            ConfigureError::OutOfFds { head, reason } => {
-                Self::RolledBack(HeadsChangeFailure::OutOfFds { head, reason })
+            ConfigureError::NotYet { head, reason } => {
+                Self::RolledBack(HeadsChangeFailure::NotYet { head, reason })
             }
             ConfigureError::RollbackFailed {
                 head,
                 reason,
                 cause,
                 off,
+                ..
             } => Self::RollbackFailed {
                 cause: match cause {
                     FirstFailure::Kms => HeadsChangeFailure::Head { head, reason },
-                    FirstFailure::OutOfFds => HeadsChangeFailure::OutOfFds { head, reason },
+                    FirstFailure::NotYet => HeadsChangeFailure::NotYet { head, reason },
                     FirstFailure::Other => HeadsChangeFailure::Unlit { head, reason },
                 },
                 off,

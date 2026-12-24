@@ -21,10 +21,11 @@ use super::heads::{desk, small};
 use super::{LIMITS, Session, one_line};
 use crate::app::output_change::{
     HeadMode, HeadScale, HeadSettings, HeadWanted, HeadsBackend as _, HeadsChange,
-    HeadsChangeFailure, HeadsChangeOutcome, HeadsChangeRefusal, OutputSet, PowerChange,
+    HeadsChangeFailure, HeadsChangeOutcome, HeadsChangeRefusal, OutputChange, OutputSet,
+    PowerChange,
 };
 use crate::app::output_config::Step;
-use crate::app::profiles::OutputSettings;
+use crate::app::profiles::{ModeSpec, OutputSettings};
 use crate::app::tty::outputs::HeadFacts;
 use crate::backend::tty::color::writer::CommitMode;
 use crate::output::configure::{DesiredColor, HeadId, Mode, PlanError, Power};
@@ -1081,5 +1082,61 @@ fn each_configuration_turn_tells_how_long_it_held_the_loop() {
     let p99 = p99(held);
     eprintln!("the heads change's p99 on the fake device: {p99:?}");
     assert!(p99 < Duration::from_millis(250), "{p99:?}");
+    s.end();
+}
+
+/// Every submission slot of the GPU is in flight as DP-4's mode changes, by an
+/// output-management client or by kokectl: neither the new mode's first frame nor the old one's
+/// can be drawn, which leaves DP-4 dark. Nobody asks for it again: a later try lights it as it
+/// was once the GPU has room.
+#[test]
+fn a_head_left_dark_by_a_mode_change_on_a_busy_gpu_is_lit_again_as_it_was() {
+    let _slot = GpuSlot::acquire();
+    let (mut s, _dir) = on(DESK);
+    let gpu = s.app.runtime.renderer_mut().gpu().clone();
+    let before = s.app.shown.clone();
+
+    for by_client in [true, false] {
+        // While a submission is recorded, the device refuses another one.
+        let recorded = gpu.begin_submission().expect("a submission");
+        if by_client {
+            let change = s.heads_change(&[(DP4, enabled(in_mode(mode(640, 480, 60_000))))]);
+            let outcome = s.app.change_heads(&change);
+            assert!(
+                matches!(&outcome, HeadsChangeOutcome::RollbackFailed {
+                    cause: HeadsChangeFailure::NotYet { head: DP4, .. },
+                    off,
+                } if *off == [DP4]),
+                "{outcome:?}"
+            );
+        } else {
+            let mode = ModeSpec {
+                width: 640,
+                height: 480,
+                refresh_mhz: None,
+            };
+            let change = OutputChange {
+                output: "DP-4".into(),
+                settings: OutputSettings {
+                    mode: Some(mode),
+                    ..OutputSettings::default()
+                },
+                save: false,
+            };
+            let refused = s.app.change_output(&change).expect_err("a busy GPU");
+            assert!(refused.to_string().contains("busy"), "{refused}");
+        }
+        assert!(!s.driven().contains_key(&DP4), "DP-4 is dark");
+        s.run_for(Duration::from_millis(1_200));
+        assert!(!s.driven().contains_key(&DP4), "the GPU is still busy");
+        drop(recorded);
+
+        s.until_app("DP-4 is lit", |s| s.driven().contains_key(&DP4));
+        assert_eq!(s.app.shown, before, "by a client: {by_client}");
+        assert!(!s.app.fd_retry_timer.is_armed());
+        assert!(!s.app.stop.is_stopping(), "{:?}", s.app.stop.reason());
+        s.until_no_flip_pending("the frames are flipped");
+    }
+    drop(gpu);
     s.end();
 }

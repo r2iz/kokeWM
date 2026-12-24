@@ -187,7 +187,7 @@ pub(crate) enum InvalidateReason {
     ColorChanged,
     /// A color switch draws its black frame over the whole output, so that it flips, or
     /// presents the first frame of its new color again in full (one that failed for want of
-    /// fds: `HdrDriver::retry_first`).
+    /// fds: `HdrDriver::retry_step`).
     ColorSwitch,
     /// The output was powered on again (DPMS): its CRTC was off.
     PowerOn,

@@ -21,10 +21,10 @@ use smithay::reexports::rustix::io::Errno;
 use tracing::Level;
 
 use super::{
-    ColorSchedule, DISAGREE, Driven, DrivenFrame, FIRST_FRAME_RETRY, FIRST_FRAME_WAITS, Failing,
-    Faults, HdrDriver, INJECTED_FIRST_FRAME, PEAK_BELOW_SDR_WHITE, RESUME_FAILED, RESUME_FALLBACK,
-    ROLLBACK_FAILED, STEP_FAILED, SWITCH_ABANDONED, SWITCH_COMPLETED_ON_RESUME, SWITCH_DONE,
-    SWITCH_STARTED, SwitchRecord, Target, applied, scanout_step,
+    BUSY_FOR, ColorSchedule, DISAGREE, Driven, DrivenFrame, FIRST_FRAME_RETRY, FRAME_WAITS,
+    Failing, Faults, HdrDriver, INJECTED_FIRST_FRAME, PEAK_BELOW_SDR_WHITE, RESUME_FAILED,
+    RESUME_FALLBACK, ROLLBACK_FAILED, STEP_FAILED, SWITCH_ABANDONED, SWITCH_COMPLETED_ON_RESUME,
+    SWITCH_DONE, SWITCH_STARTED, SwitchRecord, Target, applied, scanout_step,
 };
 use crate::app::color::outputs::OutputColorEpoch;
 use crate::app::tty::ReleasedOnDrop;
@@ -145,6 +145,8 @@ struct Display {
     shade: f32,
     /// Whether kokeWM's open fds are at its limit ([`Target::at_fd_limit`]).
     at_fd_limit: fn() -> bool,
+    /// Whether a part of the device is leased ([`Target::leased`]).
+    leased: bool,
 }
 
 impl Display {
@@ -186,6 +188,7 @@ impl Display {
             color,
             shade: 1.0,
             at_fd_limit: || false,
+            leased: false,
         }
     }
 
@@ -216,6 +219,7 @@ impl Display {
             planes: PlaneFlags::COMPOSITE,
             clock: &self.clock,
             at_fd_limit: self.at_fd_limit,
+            leased: self.leased,
         }
     }
 }
@@ -294,6 +298,7 @@ impl Rig {
             kms,
             clock,
             at_fd_limit,
+            leased,
             ..
         } = &mut self.d;
         let mut gated = Gated { kms, open };
@@ -306,6 +311,7 @@ impl Rig {
             planes: PlaneFlags::COMPOSITE,
             clock,
             at_fd_limit: *at_fd_limit,
+            leased: *leased,
         };
         f(&mut self.driver, &mut target)
     }
@@ -346,9 +352,9 @@ impl Rig {
 
     /// The app retries the first frame that failed for want of fds (its clock's retry
     /// delay passed).
-    fn retry_first(&mut self) -> Driven {
+    fn retry_step(&mut self) -> Driven {
         let scene = self.d.scene();
-        self.driver.retry_first(&mut self.d.target(&scene))
+        self.driver.retry_step(&mut self.d.target(&scene))
     }
 
     /// The pending flip happens: the presenter takes it, then the driver.
@@ -1016,22 +1022,22 @@ fn a_first_frame_failing_for_want_of_fds_waits_and_the_switch_completes() {
     assert!(!first.fatal, "{log:?}");
     assert_eq!(first.frames.len(), 1, "refused once, not again at once");
     assert!(first.frames[0].result.is_err());
-    assert!(rig.driver.first_frame_waits());
+    assert!(rig.driver.step_waits());
     assert!(rig.driver.held());
-    assert_eq!(one_line(&log, FIRST_FRAME_WAITS).level, Level::DEBUG);
+    assert_eq!(one_line(&log, FRAME_WAITS).level, Level::DEBUG);
     assert!(log.lines(FIRST_FRAME_RETRY).is_empty(), "{log:?}");
     assert!(log.lines(STEP_FAILED).is_empty(), "{log:?}");
     for n in 1..=3 {
-        let (retried, log) = capture(|| rig.retry_first());
+        let (retried, log) = capture(|| rig.retry_step());
         assert!(!retried.fatal, "retry {n}: {log:?}");
         assert_eq!(retried.frames.len(), 1, "retry {n}");
         assert!(retried.frames[0].result.is_err(), "retry {n}");
-        assert!(rig.driver.first_frame_waits(), "retry {n}");
+        assert!(rig.driver.step_waits(), "retry {n}");
     }
     rig.chain().fail_draws(None);
-    let retried = rig.retry_first();
+    let retried = rig.retry_step();
     assert!(queued(&retried.frames[0]), "{retried:?}");
-    assert!(!rig.driver.first_frame_waits());
+    assert!(!rig.driver.step_waits());
     let (_, done) = capture(|| rig.flip());
 
     assert_eq!(
@@ -1071,13 +1077,13 @@ fn a_rollbacks_first_frame_refused_for_want_of_fds_waits_and_the_rollback_comple
     rig.faults.refuse_queues(2);
 
     let (rollback, log) = capture(|| rig.flip());
-    let (retried, retry_log) = capture(|| rig.retry_first());
+    let (retried, retry_log) = capture(|| rig.retry_step());
 
     assert!(!rollback.fatal && !retried.fatal, "{log:?} {retry_log:?}");
     assert!(log.lines(ROLLBACK_FAILED).is_empty(), "{log:?}");
-    assert!(rig.driver.first_frame_waits());
+    assert!(rig.driver.step_waits());
     rig.d.at_fd_limit = || false;
-    let retried = rig.retry_first();
+    let retried = rig.retry_step();
     assert!(queued(&retried.frames[0]), "{retried:?}");
     let (_, done) = capture(|| rig.flip());
     let done = one_line(&done, SWITCH_DONE);
@@ -1085,6 +1091,271 @@ fn a_rollbacks_first_frame_refused_for_want_of_fds_waits_and_the_rollback_comple
     assert_eq!(done.field("shows"), Some("sdr"));
     assert!(!rig.driver.held());
     rig.assert_shows(&sdr());
+}
+
+/// What a frame of a switch finds busy.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Busy {
+    /// Every submission slot of the GPU is in flight.
+    Gpu,
+    /// KMS, with a commit of a lessee's while a part of the device is leased.
+    LeasedKms,
+}
+
+/// The frame of a switch that finds it busy.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum BusyAt {
+    Black,
+    First,
+    /// The first frame of the rollback after KMS refused the new color.
+    RollbacksFirst,
+}
+
+const BUSY_CASES: [(Busy, BusyAt); 6] = [
+    (Busy::Gpu, BusyAt::Black),
+    (Busy::Gpu, BusyAt::First),
+    (Busy::Gpu, BusyAt::RollbacksFirst),
+    (Busy::LeasedKms, BusyAt::Black),
+    (Busy::LeasedKms, BusyAt::First),
+    (Busy::LeasedKms, BusyAt::RollbacksFirst),
+];
+
+impl Rig {
+    /// The next frame finds `busy`.
+    fn find_busy(&mut self, busy: Busy) {
+        match busy {
+            Busy::Gpu => self.chain().fail_next_draw(DrawFailure::GpuBusy),
+            Busy::LeasedKms => {
+                self.d.leased = true;
+                self.chain()
+                    .fail_queues([CommitFailure::Errno(Errno::BUSY)]);
+            }
+        }
+    }
+
+    /// A switch from `initial` to the other color, up to its frame `at`, which finds `busy`.
+    fn switched_until_busy(initial: HdrMode, busy: Busy, at: BusyAt) -> (Self, Driven) {
+        let mut rig = Self::started(initial, &[20]);
+        if at == BusyAt::Black {
+            rig.find_busy(busy);
+            let driven = rig.toggle(20);
+            return (rig, driven);
+        }
+        rig.toggle(20);
+        if at == BusyAt::RollbacksFirst {
+            rig.d
+                .color
+                .borrow_mut()
+                .refuse_next(CommitMode::Test, Errno::INVAL);
+        }
+        rig.find_busy(busy);
+        let driven = rig.flip();
+        (rig, driven)
+    }
+
+    /// `d` passes.
+    fn pass(&mut self, d: Duration) {
+        let ms = u64::try_from(d.as_millis()).expect("a short time");
+        self.d.clock.0.set(self.d.clock.0.get() + ms);
+    }
+}
+
+/// The colors of a switch from `initial`: before it and after it.
+fn colors_of(initial: HdrMode) -> [OutputColorChoice; 2] {
+    match initial {
+        HdrMode::Off => [sdr(), hdr()],
+        HdrMode::On => [hdr(), sdr()],
+    }
+}
+
+/// A frame of a switch, either way, that finds the GPU busy, or KMS while a part of the device
+/// is leased, keeps the switch at its step: nothing is refused, given up or rolled back for it,
+/// the app's retries present it again, and the switch (or its rollback) completes once one is
+/// queued.
+#[test]
+fn a_switchs_frame_that_finds_the_gpu_or_a_leased_kms_busy_waits_and_the_switch_completes() {
+    for initial in [HdrMode::Off, HdrMode::On] {
+        for (busy, at) in BUSY_CASES {
+            let case = format!("from {initial:?}, {busy:?} at {at:?}");
+            let ((mut rig, found), log) = capture(|| Rig::switched_until_busy(initial, busy, at));
+
+            assert!(!found.fatal, "{case}: {log:?}");
+            assert_eq!(found.frames.len(), 1, "{case}: not again at once");
+            assert!(rig.driver.step_waits(), "{case}: {log:?}");
+            assert!(rig.driver.held(), "{case}");
+            assert_eq!(one_line(&log, FRAME_WAITS).level, Level::DEBUG, "{case}");
+            for n in 1..=3 {
+                rig.find_busy(busy);
+                let retried = rig.retry_step();
+                assert!(!retried.fatal, "{case}, retry {n}");
+                assert_eq!(retried.frames.len(), 1, "{case}, retry {n}");
+                assert!(rig.driver.step_waits(), "{case}, retry {n}");
+            }
+            let ((), log) = capture(|| {
+                let retried = rig.retry_step();
+                assert!(queued(&retried.frames[0]), "{case}: {retried:?}");
+                assert!(!rig.driver.step_waits(), "{case}");
+                while rig.driver.held() {
+                    assert!(!rig.flip().fatal, "{case}");
+                }
+            });
+
+            let [from, to] = colors_of(initial);
+            let rolled_back = at == BusyAt::RollbacksFirst;
+            let done = one_line(&log, SWITCH_DONE);
+            let told = done.field("rolled_back").map(str::to_owned);
+            assert_eq!(told, Some(rolled_back.to_string()), "{case}");
+            rig.assert_shows(if rolled_back { &from } else { &to });
+        }
+    }
+}
+
+/// KMS busy with nothing leased refuses a frame of the switch as any errno does: the black
+/// frame ends the switch, the first frame rolls it back, and the rollback's ends the session.
+#[test]
+fn a_busy_kms_without_a_lease_refuses_a_switchs_frame() {
+    let busy = |n: usize| vec![CommitFailure::Errno(Errno::BUSY); n];
+    for initial in [HdrMode::Off, HdrMode::On] {
+        let [from, _] = colors_of(initial);
+
+        let mut black = Rig::started(initial, &[20]);
+        black.chain().fail_queues(busy(1));
+        let (given_up, log) = capture(|| black.toggle(20));
+        assert!(!given_up.fatal && !black.driver.held(), "{log:?}");
+        assert_eq!(log.lines(SWITCH_ABANDONED).len(), 1, "{log:?}");
+        black.assert_shows(&from);
+
+        let mut first = Rig::started(initial, &[20]);
+        first.toggle(20);
+        first.chain().fail_queues(busy(2));
+        let (rolled_back, log) = capture(|| first.flip());
+        assert!(!rolled_back.fatal, "{log:?}");
+        assert!(!first.driver.step_waits(), "{log:?}");
+        first.flip();
+        first.assert_shows(&from);
+
+        let mut both = Rig::started(initial, &[20]);
+        both.toggle(20);
+        both.chain().fail_queues(busy(4));
+        assert!(both.flip().fatal);
+    }
+}
+
+/// A GPU or a KMS that stays busy, and a lease that goes while its KMS is busy, end the wait: the
+/// frame is refused then, and the switch ends as after any refusal. The switch does not stay
+/// black, and the rollback's first frame waits for its own time.
+#[test]
+fn a_switchs_frame_waits_only_so_long_for_a_busy_gpu_or_kms() {
+    for initial in [HdrMode::Off, HdrMode::On] {
+        for (busy, at) in BUSY_CASES {
+            let ends: &[bool] = match busy {
+                Busy::Gpu => &[false],
+                Busy::LeasedKms => &[false, true],
+            };
+            for &lease_goes in ends {
+                let case = format!("from {initial:?}, {busy:?} at {at:?}, lease {lease_goes}");
+                let (mut rig, _) = Rig::switched_until_busy(initial, busy, at);
+                rig.pass(BUSY_FOR / 2);
+                rig.find_busy(busy);
+                rig.retry_step();
+                assert!(rig.driver.step_waits(), "{case}: not yet");
+
+                if !lease_goes {
+                    rig.pass(BUSY_FOR / 2);
+                }
+                // The retry, and its own with the whole state.
+                for _ in 0..if at == BusyAt::Black { 1 } else { 2 } {
+                    rig.find_busy(busy);
+                }
+                if busy == Busy::Gpu {
+                    rig.chain().fail_draws(Some(DrawFailure::GpuBusy));
+                }
+                rig.d.leased = !lease_goes && busy == Busy::LeasedKms;
+                let (ended, log) = capture(|| rig.retry_step());
+                rig.chain().fail_draws(None);
+
+                let [from, _] = colors_of(initial);
+                match at {
+                    BusyAt::Black => {
+                        assert_eq!(log.lines(SWITCH_ABANDONED).len(), 1, "{case}: {log:?}");
+                        assert!(!rig.driver.held() && !ended.fatal, "{case}");
+                    }
+                    BusyAt::First => {
+                        one_line(&log, STEP_FAILED);
+                        assert!(!ended.fatal, "{case}: {log:?}");
+                        // The GPU, busy still, has the rollback's first frame wait anew.
+                        if busy == Busy::Gpu {
+                            assert!(rig.driver.step_waits(), "{case}: {log:?}");
+                            rig.retry_step();
+                        }
+                        rig.flip();
+                        assert!(!rig.driver.held(), "{case}");
+                    }
+                    BusyAt::RollbacksFirst => {
+                        assert!(ended.fatal, "{case}: {log:?}");
+                        assert_eq!(one_line(&log, ROLLBACK_FAILED).level, Level::ERROR);
+                        continue;
+                    }
+                }
+                rig.assert_shows(&from);
+            }
+        }
+    }
+}
+
+/// While kokeWM's fds are at its limit, a busy GPU is a busy GPU still, not a want of fds: the
+/// first frame waits for it only so long.
+#[test]
+fn a_switchs_first_frame_waits_only_so_long_for_a_busy_gpu_at_the_fd_limit() {
+    let (mut rig, _) = Rig::switched_until_busy(HdrMode::Off, Busy::Gpu, BusyAt::First);
+    rig.d.at_fd_limit = || true;
+    rig.chain().fail_draws(Some(DrawFailure::GpuBusy));
+    rig.retry_step();
+    assert!(rig.driver.step_waits(), "not yet");
+
+    rig.pass(BUSY_FOR);
+    let (_, log) = capture(|| rig.retry_step());
+
+    one_line(&log, STEP_FAILED);
+}
+
+/// A frame that finds the GPU busy again, after it failed for another reason in between, waits
+/// anew.
+#[test]
+fn a_switchs_frame_counts_only_the_busy_since_it_last_failed_otherwise() {
+    let (mut rig, _) = Rig::switched_until_busy(HdrMode::Off, Busy::Gpu, BusyAt::First);
+    rig.chain().fail_next_draw(DrawFailure::OutOfFds);
+    rig.retry_step();
+    rig.pass(BUSY_FOR);
+    rig.find_busy(Busy::Gpu);
+
+    let (_, log) = capture(|| rig.retry_step());
+
+    assert!(rig.driver.step_waits(), "{log:?}");
+    assert!(log.lines(FIRST_FRAME_RETRY).is_empty(), "{log:?}");
+}
+
+/// A pause while a frame of the switch waits for the GPU ends the wait: nothing is presented
+/// again for it, and the resume completes the switch.
+#[test]
+fn a_pause_ends_the_wait_of_a_switchs_frame() {
+    for at in [BusyAt::Black, BusyAt::First, BusyAt::RollbacksFirst] {
+        let (mut rig, _) = Rig::switched_until_busy(HdrMode::Off, Busy::Gpu, at);
+        assert!(rig.driver.step_waits(), "{at:?}");
+
+        rig.pause();
+
+        assert!(!rig.driver.step_waits(), "{at:?}");
+        assert!(rig.retry_step().frames.is_empty(), "{at:?}");
+        rig.resume();
+        let goal = if at == BusyAt::RollbacksFirst {
+            sdr()
+        } else {
+            hdr()
+        };
+        assert!(!rig.driver.held(), "{at:?}");
+        rig.assert_shows(&goal);
+    }
 }
 
 /// W8-R3#2: KMS refuses the first frame of the new color and its retry with EINVAL while
@@ -1102,10 +1373,10 @@ fn an_einval_first_frame_refusal_at_the_fd_limit_rolls_back() {
 
     assert!(!rollback.fatal, "{log:?}");
     assert!(
-        !rig.driver.first_frame_waits(),
+        !rig.driver.step_waits(),
         "refused, not waiting for fds: {log:?}"
     );
-    assert!(log.lines(FIRST_FRAME_WAITS).is_empty(), "{log:?}");
+    assert!(log.lines(FRAME_WAITS).is_empty(), "{log:?}");
     assert_eq!(
         one_line(&log, STEP_FAILED).field("step"),
         Some("first_frame")
@@ -1142,17 +1413,14 @@ fn a_rollback_setformat_out_of_fds_is_retried_not_fatal() {
         log.lines(ROLLBACK_FAILED).is_empty(),
         "no failed rollback is logged: {log:?}"
     );
-    assert!(
-        rig.driver.first_frame_waits(),
-        "the rollback's SetFormat waits"
-    );
+    assert!(rig.driver.step_waits(), "the rollback's SetFormat waits");
     assert!(rollback.waits_for_fds, "{rollback:?}");
     assert!(rig.driver.held());
-    let (retried, retry_log) = capture(|| rig.retry_first());
+    let (retried, retry_log) = capture(|| rig.retry_step());
     assert!(!retried.fatal, "{retry_log:?}");
     assert!(!retried.waits_for_fds);
     assert!(queued(&retried.frames[0]), "{retried:?}");
-    assert!(!rig.driver.first_frame_waits());
+    assert!(!rig.driver.step_waits());
     let (_, done) = capture(|| rig.flip());
 
     assert_eq!(
@@ -1192,7 +1460,7 @@ fn a_forward_setformat_out_of_fds_rolls_back_and_a_refused_rollback_setformat_is
     let (_, done) = capture(|| rig.flip());
     let done = one_line(&done, SWITCH_DONE);
     assert_eq!(done.field("rolled_back"), Some("true"));
-    assert!(!rig.driver.first_frame_waits());
+    assert!(!rig.driver.step_waits());
     rig.assert_shows(&sdr());
 
     let mut rig = Rig::started(HdrMode::Off, &[20]);
@@ -1205,7 +1473,7 @@ fn a_forward_setformat_out_of_fds_rolls_back_and_a_refused_rollback_setformat_is
         rollback.fatal,
         "a rollback's SetFormat refused for another reason is fatal: {log:?}"
     );
-    assert!(!rig.driver.first_frame_waits());
+    assert!(!rig.driver.step_waits());
     assert_eq!(one_line(&log, ROLLBACK_FAILED).level, Level::ERROR);
 }
 

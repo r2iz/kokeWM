@@ -2,8 +2,10 @@
 //! ADR-044: the session with a VR headset plugged in, and with a monitor `[lease] connectors`
 //! lists, through the fake udev and the fake KMS device: neither is a head while it is set
 //! aside, a client leases it, the lease ends with the pause, and a monitor no CRTC was left
-//! for is driven once the lease is over.
+//! for is driven once the lease is over. KMS busy with the lessee's modeset refuses no head.
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use koke_gpu::testing::GpuSlot;
@@ -51,6 +53,17 @@ fn headset() -> HeadFacts {
 
 /// A session on `heads` with `config` as the `config.toml` of its directory `dir`.
 fn on(dir: &tempfile::TempDir, config: &str, heads: Vec<HeadFacts>) -> Session {
+    on_busy(dir, config, heads, &Rc::default())
+}
+
+/// [`on`], where KMS is busy (EBUSY) for the first frame of each of the next `busy` chains of
+/// HDMI-A-2.
+fn on_busy(
+    dir: &tempfile::TempDir,
+    config: &str,
+    heads: Vec<HeadFacts>,
+    busy: &Rc<Cell<usize>>,
+) -> Session {
     std::fs::write(dir.path().join("config.toml"), config).expect("written");
     let path = dir.path().to_str().expect("a UTF-8 path");
     let cfg = super::config(&["--config-dir", path]);
@@ -58,6 +71,14 @@ fn on(dir: &tempfile::TempDir, config: &str, heads: Vec<HeadFacts>) -> Session {
     let (mut parts, validation) =
         super::parts_on(&cfg, super::LIMITS, &journal, DeviceState::new(), heads);
     parts.hotplug.settle = QUICK;
+    let busy = Rc::clone(busy);
+    parts.chains = super::chains_then(parts.chains, move |connector, mut chain| {
+        if connector == HDMI.0 && busy.get() > 0 {
+            busy.set(busy.get() - 1);
+            chain.fail_next_queue(CommitFailure::Errno(Errno::BUSY));
+        }
+        Ok(chain)
+    });
     let mut s = Session::from_parts(&cfg, parts, journal, validation);
     s.until_no_flip_pending("the first frames are flipped");
     s
@@ -261,4 +282,48 @@ fn a_lessees_modeset_that_keeps_kms_busy_does_not_end_the_session() {
     let queued = s.queued();
     s.until(&mut client, "a frame is queued", |s, _| s.queued() > queued);
     s.end();
+}
+
+/// The first frame of a monitor plugged in finds KMS busy. While a part of the device is leased
+/// that is the lessee's modeset, and the monitor is lit by a later try; without a lease it is a
+/// refusal, as any other of KMS.
+#[test]
+fn a_head_whose_first_frame_finds_kms_busy_is_lit_later_only_during_a_lease() {
+    let _slot = GpuSlot::acquire();
+    for leased in [true, false] {
+        let dir = tempfile::tempdir().expect("a directory");
+        let busy = Rc::new(Cell::new(if leased { 2 } else { usize::MAX }));
+        let mut s = on_busy(&dir, "", vec![hdmi(false), dp2(), headset()], &busy);
+        let mut client = s.connect();
+        if leased {
+            let lease = s.leases(&mut client, 0);
+            assert_eq!(client.lease_answers(lease), [LeaseAnswer::Granted]);
+        }
+        s.journal.take();
+
+        s.app.kms.set_connected(HDMI.0, true);
+        s.udev.connectors_changed();
+        let asked_implicitly = |s: &Session| {
+            s.journal.entries().iter().any(|e| {
+                matches!(e, TtyEntry::CreateChain { connector, implicit: true, .. }
+                    if *connector == HDMI.0)
+            })
+        };
+        if leased {
+            s.until(&mut client, "HDMI-A-2 is lit", |s, _| {
+                s.heads_driven().contains(&HDMI)
+            });
+            assert_eq!(busy.get(), 0, "two tries found KMS busy");
+            assert!(!asked_implicitly(&s), "KMS did not refuse it");
+        } else {
+            s.until(&mut client, "HDMI-A-2 is refused", |s, _| {
+                asked_implicitly(s)
+            });
+            assert_eq!(s.heads_driven(), [DP2]);
+        }
+        assert!(!s.app.fd_retry_timer.is_armed(), "leased {leased}");
+        assert!(!s.app.stop.is_stopping(), "{:?}", s.app.stop.reason());
+        s.until_no_flip_pending("the frames are flipped");
+        s.end();
+    }
 }

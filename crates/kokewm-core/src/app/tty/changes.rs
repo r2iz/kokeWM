@@ -246,6 +246,22 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         vrr: &VrrAsks,
         on_refused: OnRefusedTest,
     ) -> Result<Configured, ConfigureOutputsError> {
+        let configured = self.configure_heads_once(target, desired, vrr, on_refused);
+        if let Err(error) = &configured {
+            self.follow_heads_left_off(error);
+        }
+        configured
+    }
+
+    /// [`Self::configure_heads_keeping_refused_colors`], for `configure_wanted`: that goes on
+    /// without a head that cannot be lit for now, and follows all such heads at its end.
+    pub(super) fn configure_heads_once(
+        &mut self,
+        target: &DesiredOutputs,
+        desired: &DesiredOutputs,
+        vrr: &VrrAsks,
+        on_refused: OnRefusedTest,
+    ) -> Result<Configured, ConfigureOutputsError> {
         let shown = self.shown.clone();
         let rules = output_config::rules(&self.runtime.state().config().outputs);
         let mut backend = Configuring {
@@ -266,7 +282,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                     }
                     self.show_heads_as_driven();
                 }
-                ConfigureError::Refused { .. } | ConfigureError::OutOfFds { .. } => {
+                ConfigureError::Refused { .. } | ConfigureError::NotYet { .. } => {
                     self.show_heads_as_driven();
                 }
                 _ => {}

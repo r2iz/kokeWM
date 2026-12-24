@@ -148,13 +148,15 @@ use std::collections::VecDeque;
 use std::io;
 use std::rc::Rc;
 
+use koke_gpu::GpuError;
+use koke_render::RenderError;
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::backend::allocator::format::{FormatSet, get_opaque};
 use smithay::backend::allocator::{
     Allocator, Buffer as _, Format, Fourcc, Modifier, Slot, Swapchain,
 };
 use smithay::backend::drm::compositor::OverlayPlaneElement;
-use smithay::backend::renderer::damage::OutputDamageTracker;
+use smithay::backend::renderer::damage::{Error as DamageError, OutputDamageTracker};
 use smithay::backend::renderer::element::{Id, Kind, RenderElement, UnderlyingStorage};
 use smithay::backend::renderer::sync::SyncPoint;
 use smithay::backend::renderer::utils::{Buffer, CommitCounter};
@@ -199,6 +201,10 @@ pub(crate) enum DrawFailure {
     /// Rendering failed for want of fds (EMFILE in the error's chain, as a sync_file export
     /// that found no fd tells it): every buffer is dropped, as for [`DrawFailure::Render`].
     OutOfFds,
+    /// Rendering failed because every submission slot of the GPU is in flight, as the damage
+    /// tracker wraps the adapter's error: every buffer is dropped, as for
+    /// [`DrawFailure::Render`].
+    GpuBusy,
 }
 
 /// A failure injected into the next KMS commit of the chain: the commit of
@@ -814,6 +820,12 @@ impl<A: Allocator<Buffer = Dmabuf>> FakeScanout<A> {
                 let emfile =
                     std::io::Error::from_raw_os_error(rustix::io::Errno::MFILE.raw_os_error());
                 return Err(ScanoutError::Render(Box::new(emfile)));
+            }
+            Some(DrawFailure::GpuBusy) => {
+                self.swapchain.reset_buffers();
+                self.contents_forgotten = true;
+                let busy = VkSmithayError::Render(RenderError::Gpu(GpuError::Busy));
+                return Err(ScanoutError::Render(Box::new(DamageError::Rendering(busy))));
             }
             None => {}
         }

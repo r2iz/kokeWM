@@ -809,6 +809,32 @@ fn a_mirror_that_finds_the_gpu_busy_keeps_its_picture_and_tries_again() {
     s.end();
 }
 
+/// A mirror plugged in while every submission slot is in flight cannot draw its first (black)
+/// frame: it is lit by a later try, once the GPU has room.
+#[test]
+fn a_mirror_plugged_in_while_the_gpu_is_busy_is_lit_once_it_has_room() {
+    let _env = GpuTestEnv::new("a_mirror_plugged_in_while_the_gpu_is_busy_is_lit_once_it_has_room");
+    let (mut s, _dir) = mirrored();
+    let gpu = s.app.runtime.renderer_mut().gpu().clone();
+    s.plug_head(DP4, false);
+    s.until_app("DP-4 is let go", |s| s.shows(DP4).is_none());
+
+    let recorded = gpu.begin_submission().expect("a submission");
+    s.plug_head(DP4, true);
+    s.until_app("DP-4 is to be tried again", |s| {
+        s.app.fd_retry_timer.is_armed()
+    });
+    assert_eq!(s.shows(DP4), None);
+    drop(recorded);
+    drop(gpu);
+    s.until_app("DP-4 mirrors DP-2", |s| {
+        s.shows(DP4) == Some(Shows::Mirror(DP2))
+    });
+    assert!(!s.app.stop.is_stopping(), "{:?}", s.app.stop.reason());
+    s.until_no_flip_pending("the frames are flipped");
+    s.end();
+}
+
 /// A composition whose blur finds no memory leaves the picture before it, and the same scene is
 /// composed without blur at the next refresh: the source, idle by then, draws nothing for it.
 #[test]

@@ -6,6 +6,8 @@
 //! it goes on, and one that hangs ends the session by the flip it does not finish, or by the
 //! device it loses. One KMS was too busy for while it had leased a part of itself out (ADR-044)
 //! does not count either: that ends the session once it went on as long as a flip may take.
+//! The frames the session has no other for (a color switch's, a head's first) wait for the same
+//! two ([`was_busy`]), each kind for a time of its own (`tty::hdr`, `tty::fd_retry`).
 //! Failures for want of fds end the session only once they went on for more than
 //! [`OUT_OF_FDS_FOR`] with no present between: the time for the fds clients hold to be let
 //! go (a leaking client's end, the fd pressure's shed, a client ended for fds it sent at the
@@ -18,6 +20,9 @@
 use std::time::Duration;
 
 use koke_time::MonoTime;
+
+use crate::output::PresentError;
+use crate::vk_smithay::frame::is_gpu_busy;
 
 /// Failed presents of other causes in a row a session survives.
 pub(crate) const MAX_OTHER_FAILURES: u32 = 8;
@@ -35,6 +40,13 @@ pub(crate) struct FailureRun {
     told_at: Option<MonoTime>,
     /// When the run's first [`Cause::BusyWithLease`] was.
     busy_since: Option<MonoTime>,
+}
+
+/// Whether a present failed with `error` only because the GPU ([`Cause::GpuBusy`]) or KMS
+/// ([`Cause::BusyWithLease`]: a part of the device is `leased`) was busy. That passes: a frame
+/// the session has no other for (a color switch's, a head's first) waits for it.
+pub(crate) fn was_busy(error: &PresentError, leased: bool) -> bool {
+    is_gpu_busy(error) || (leased && error.kms_busy())
 }
 
 /// Why a present failed, as far as the session's end goes.
