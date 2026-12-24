@@ -14,6 +14,7 @@ use super::{Budget, INPUT_HOLD, SETTLE_LIMIT};
 use crate::app::clock::pinned::Pin;
 use crate::app::power::{PowerAnswer, PowerAsk};
 use crate::config::{CONFIG_FILE, ModContext};
+use crate::input::OutputId;
 use crate::output::configure::{HeadId, Power};
 use crate::testkit::client::POWER_ON;
 use crate::testkit::fixture::Fixture;
@@ -387,4 +388,86 @@ fn a_clients_on_ends_the_sleep_as_input_does() {
         fixture.state_mut().take_power_requests(),
         [RESUMED[0], explicit, RESUMED[1]]
     );
+}
+
+/// Another output takes the place of the one on `head`, as off as that was: its monitor began
+/// or ended to mirror, or changed its mode, or `outputs.toml` was read again.
+fn made_anew(fixture: &mut Fixture, head: HeadId) -> OutputId {
+    let state = fixture.state();
+    let id = state.outputs.by_head(head).expect("the head's output");
+    let frame = state.output_frame(id).expect("its frame");
+    fixture.remove_output(id);
+    let id = fixture.plug_output("anew", frame, head);
+    fixture.state_mut().set_output_powered(id, false);
+    id
+}
+
+/// An output made anew on its head during the sleep is let on whichever sign tells of the
+/// wake; so is one made anew after the sign, before the loop takes the asks.
+#[test]
+fn an_output_made_anew_is_let_on_after_the_sleep() {
+    type Sign = fn(&mut Fixture);
+    let signs: [Sign; 3] = [
+        |fixture| fixture.state_mut().resumed_from_sleep(),
+        |fixture| fixture.state_mut().sleep_is_over("a test"),
+        |fixture| fixture.key_combo(&[KEY_A]),
+    ];
+    for sign in signs {
+        let start = MonoTime::from_since_origin(Duration::from_secs(100));
+        let clock = Pin::at(start);
+        let mut fixture = Fixture::two_outputs().expect("a fixture");
+        go_to_sleep(&mut fixture);
+        clock.set(after(start, INPUT_HOLD));
+        made_anew(&mut fixture, HeadId(1));
+        sign(&mut fixture);
+        assert_eq!(fixture.state_mut().take_power_requests(), RESUMED, "before");
+
+        for id in fixture.output_ids() {
+            fixture.state_mut().set_output_powered(id, true);
+        }
+        go_to_sleep(&mut fixture);
+        clock.set(after(start, INPUT_HOLD * 2));
+        sign(&mut fixture);
+        made_anew(&mut fixture, HeadId(1));
+        assert_eq!(fixture.state_mut().take_power_requests(), RESUMED, "after");
+    }
+}
+
+/// A head whose output went during the sleep (it mirrors another now, or is disabled) is let
+/// on with the others: the reason to stay off is its monitor's, which would come back dark
+/// with nobody left to light it.
+#[test]
+fn a_head_without_an_output_is_let_on_after_the_sleep() {
+    let mut fixture = Fixture::two_outputs().expect("a fixture");
+    let second = fixture.output_ids()[1];
+    go_to_sleep(&mut fixture);
+    fixture.remove_output(second);
+
+    fixture.state_mut().resumed_from_sleep();
+
+    assert_eq!(fixture.state_mut().take_power_requests(), RESUMED);
+    fixture.state_mut().resumed_from_sleep();
+    assert_eq!(fixture.state_mut().take_power_requests(), [], "once");
+}
+
+/// A head the backend could not light after the sleep is asked on again by the next input,
+/// whatever became of its output meanwhile.
+#[test]
+fn a_head_refused_after_the_sleep_is_asked_on_again_without_its_output() {
+    let mut fixture = Fixture::two_outputs().expect("a fixture");
+    let [first, second] = fixture.output_ids()[..] else {
+        panic!("two outputs");
+    };
+    go_to_sleep(&mut fixture);
+    fixture.state_mut().resumed_from_sleep();
+    fixture.state_mut().take_power_requests();
+    fixture.state_mut().set_output_powered(first, true);
+    fixture.remove_output(second);
+    fixture
+        .state_mut()
+        .power_answered(HeadId(1), PowerAnswer::Refused);
+
+    fixture.key_combo(&[KEY_A]);
+
+    assert_eq!(fixture.state_mut().take_power_requests(), [RESUMED[1]]);
 }

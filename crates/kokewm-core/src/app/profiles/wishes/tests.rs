@@ -1139,3 +1139,31 @@ fn a_monitor_is_left_off_where_the_topmost_word_on_it_disables_it() {
     assert!(wishes.leaves_off(dp2));
     assert!(!wishes.leaves_off(dp4));
 }
+
+/// The wake lets every monitor the sleep holds off on, so it has to find them wherever they
+/// are by then: one that went, one on another connector, one asked off otherwise too.
+#[test]
+fn the_monitors_asleep_are_found_wherever_they_are() {
+    let dir = scratch();
+    let [dp2, dp4] = [heads()[0].identity.clone(), heads()[1].identity.clone()];
+    let asleep = started(dir.path())
+        .powered(&dp2, PowerAsk::SleepOff)
+        .powered(&dp4, PowerAsk::IdleOff)
+        .powered(&dp4, PowerAsk::SleepOff);
+    let found = |wishes: &OutputWishes| wishes.asleep().cloned().collect::<Vec<_>>();
+    assert_eq!(found(&asleep), [dp2.clone(), dp4.clone()]);
+
+    let gone = asleep.followed(&heads()[1..]);
+    assert_eq!(found(&gone), [dp2.clone(), dp4.clone()], "DP-2 went");
+    let followed = asleep.followed(&moved());
+    let on_its_new_connector = moved()[0].identity.clone();
+    assert!(found(&followed).contains(&on_its_new_connector));
+    assert!(!found(&followed).contains(&dp2));
+
+    let resumed = found(&gone).iter().fold(gone, |wishes, monitor| {
+        wishes.powered(monitor, PowerAsk::Resume)
+    });
+    assert_eq!(found(&resumed), []);
+    assert_eq!(power_of(&resumed, DP2), Power::On);
+    assert_eq!(power_of(&resumed, DP4), Power::Off, "the timeout's");
+}

@@ -3,18 +3,27 @@
 //! the head's CRTC is off, after the flip pending then; after the wake the head is powered on
 //! and read back as one that was on through the suspend is (`wake`), with the same tries
 //! again. Should logind never tell of the wake, the time slept, a VT switch back and kokectl
-//! each light the head. logind is played by the test, and the machine never sleeps
+//! each light the head. A head made anew while the machine slept (its mode changed, it began
+//! or ended to mirror, it was turned off and on, it went and came back) is lit after the wake
+//! as one that was not is. logind is played by the test, and the machine never sleeps
 //! (`FakeSleep`).
 
 use std::io::Read as _;
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::time::Duration;
 
 use koke_dbus::logind::SleepDelay;
 use koke_gpu::testing::GpuSlot;
+use koke_ipc::{Request, Response, Value};
 use tracing::Level;
 
+use super::output_change::{DESK, DP2, DP4, mode, on};
 use super::{LIMITS, Session, one_line};
+use crate::app::ipc::answer;
+use crate::app::tty::power::HeadPower;
+use crate::output::configure::{HeadId, Mode, Shows};
 use crate::testkit::fake_color_kms::dp2;
 use crate::testkit::log_capture::capture;
 use crate::testkit::tty_journal::TtyEntry;
@@ -50,6 +59,50 @@ impl Session {
         self.until_app("the machine may sleep", |_| logind.is_let_go());
         assert_eq!(self.lit_and_powered(), (false, false));
         assert!(self.journal.take().contains(&TtyEntry::TurnOff));
+    }
+
+    /// The machine announces a sleep, and may sleep once every head is off.
+    fn every_head_to_sleep(&mut self) {
+        let (mut logind, delay) = Logind::new();
+        self.app.runtime.state_mut().prepare_for_sleep(delay);
+        self.until_app("the machine may sleep", |_| logind.is_let_go());
+        assert_eq!(self.heads_on(), [], "every head is off");
+    }
+
+    /// The driven heads that are on, and whose output, if they show one, clients see lit.
+    fn heads_on(&self) -> Vec<HeadId> {
+        let outputs = &self.app.runtime.state().outputs;
+        let on = self.app.heads.iter().filter(|(_, h)| {
+            let seen = outputs.get(h.id).is_none_or(|o| o.lit && o.powered);
+            h.power == HeadPower::On && seen
+        });
+        on.map(|(head, _)| head).collect()
+    }
+
+    /// Iterates until DP-2 and DP-4 are on and show a frame; the sleep holds neither then.
+    fn until_both_are_lit(&mut self, what: &str) {
+        self.until_app(what, |s| s.heads_on() == [DP2, DP4]);
+        self.until_no_flip_pending(what);
+        assert_eq!(self.app.wishes.asleep().count(), 0, "{what}");
+    }
+
+    fn dp4_mirrors(&mut self, source: Option<&str>) {
+        let request = Request::OutputMirror {
+            output: "DP-4".into(),
+            source: source.map(Into::into),
+            save: false,
+        };
+        assert_eq!(answer(&mut self.app, request), Response::Ok(Value::Null));
+    }
+
+    /// `outputs.toml` in `dir` asks `asked` of DP-4, and is read again.
+    fn dp4_is_to(&mut self, dir: &Path, asked: &str) {
+        std::fs::write(dir.join("outputs.toml"), format!("{DESK}{asked}\n")).expect("written");
+        self.app.reload_outputs();
+    }
+
+    fn mode_of(&self, head: HeadId) -> Option<Mode> {
+        self.app.shown.get(head).map(|shown| shown.mode)
     }
 
     /// Iterates until the head shows the frame that lights it.
@@ -199,5 +252,129 @@ fn a_vt_switch_back_and_kokectl_light_the_head_without_logind() {
     s.go_to_sleep();
     s.power_all(true);
     s.until_lit();
+    s.end();
+}
+
+/// A head whose mode changed while the machine slept shows a new output, which is lit after
+/// the wake as the other's is; one turned off meanwhile is lit once it is turned on again.
+#[test]
+fn a_head_made_anew_while_the_machine_slept_is_lit_after_it() {
+    let _slot = GpuSlot::acquire();
+    let (mut s, dir) = on(DESK);
+    let before = s.driven();
+
+    s.every_head_to_sleep();
+    s.dp4_is_to(dir.path(), "mode = \"640x480@60\"");
+    assert_eq!(s.mode_of(DP4), Some(mode(640, 480, 60_000)));
+    assert_ne!(s.driven()[&DP4].0, before[&DP4].0, "a new output");
+    assert_eq!(s.heads_on(), [], "the machine sleeps");
+    s.app.runtime.state_mut().resumed_from_sleep();
+    s.until_both_are_lit("both are lit after a change of DP-4's mode");
+
+    s.every_head_to_sleep();
+    s.dp4_is_to(dir.path(), "enabled = false");
+    assert!(!s.driven().contains_key(&DP4));
+    s.app.runtime.state_mut().resumed_from_sleep();
+    s.until_app("DP-2 is lit", |s| s.heads_on() == [DP2]);
+    s.dp4_is_to(dir.path(), "enabled = true");
+    s.until_both_are_lit("DP-4 is lit once it is turned on");
+    s.end();
+}
+
+/// The wake is asked and the head made anew in one iteration of the loop, either first.
+#[test]
+fn a_head_made_anew_as_the_machine_wakes_is_lit() {
+    let _slot = GpuSlot::acquire();
+    let (mut s, _dir) = on(DESK);
+
+    s.every_head_to_sleep();
+    s.app.runtime.state_mut().resumed_from_sleep();
+    s.dp4_mirrors(Some("DP-2"));
+    s.until_both_are_lit("DP-4 began to mirror after the wake was asked");
+
+    s.every_head_to_sleep();
+    s.dp4_mirrors(None);
+    s.app.runtime.state_mut().resumed_from_sleep();
+    s.until_both_are_lit("DP-4 ended to mirror before the wake was asked");
+    s.end();
+}
+
+/// DP-4 begins to mirror while the machine sleeps, or ends to: it is no output of the desktop
+/// at the one end, and one the sleep never powered off at the other.
+#[test]
+fn a_head_that_begins_or_ends_to_mirror_while_the_machine_sleeps_is_lit_after_it() {
+    let _slot = GpuSlot::acquire();
+    let (mut s, _dir) = on(DESK);
+    let shows = |s: &Session| s.app.shown.get(DP4).map(|shown| shown.shows);
+
+    s.every_head_to_sleep();
+    s.dp4_mirrors(Some("DP-2"));
+    s.app.runtime.state_mut().resumed_from_sleep();
+    s.until_both_are_lit("DP-4 mirrors DP-2 after the wake");
+    assert_eq!(shows(&s), Some(Shows::Mirror(DP2)));
+    s.dp4_mirrors(None);
+    s.until_both_are_lit("DP-4 is on the desktop again after the wake");
+
+    s.dp4_mirrors(Some("DP-2"));
+    s.until_both_are_lit("DP-4 mirrors DP-2 before the sleep");
+    s.every_head_to_sleep();
+    s.dp4_mirrors(None);
+    s.app.runtime.state_mut().resumed_from_sleep();
+    s.until_both_are_lit("DP-4 is on the desktop after the wake");
+    assert_eq!(shows(&s), Some(Shows::Desktop));
+    s.end();
+}
+
+/// DP-4 mirrors DP-2 and has no power of its own, and does not come on as DP-2 does after the
+/// sleep, or by the input that ends an idle time: the next input asks it on again.
+#[test]
+fn a_mirror_refused_as_its_source_wakes_is_asked_on_again() {
+    let _slot = GpuSlot::acquire();
+    let (mut s, _dir) = on(DESK);
+    s.dp4_mirrors(Some("DP-2"));
+    s.until_both_are_lit("DP-4 mirrors DP-2");
+
+    for idle in [false, true] {
+        if idle {
+            s.app.runtime.state_mut().dpms_idle();
+            s.until_app("the heads are off", |s| s.heads_on().is_empty());
+        } else {
+            s.every_head_to_sleep();
+        }
+        let dp4 = s.app.heads.get_mut(DP4).expect("DP-4 is driven");
+        let chain = dp4.output.presenter_mut().chain_mut().inner_mut();
+        chain.fail_next_resume();
+        if idle {
+            s.app.runtime.state_mut().wake_outputs();
+        } else {
+            s.app.runtime.state_mut().resumed_from_sleep();
+        }
+        s.until_app("DP-2 is lit", |s| s.heads_on() == [DP2]);
+        s.run_for(Duration::from_millis(50));
+        assert_eq!(s.heads_on(), [DP2], "idle {idle}: DP-4 did not come on");
+
+        s.app.runtime.state_mut().wake_outputs();
+        s.until_both_are_lit("DP-4 is asked on again");
+    }
+    s.end();
+}
+
+/// DP-4 went while the machine slept with another VT shown: the activation that ends the
+/// sleep finds it gone, and it is lit when it comes back.
+#[test]
+fn a_head_that_went_while_the_machine_slept_is_lit_once_it_is_back() {
+    let _slot = GpuSlot::acquire();
+    let (mut s, _dir) = on(DESK);
+
+    s.every_head_to_sleep();
+    s.pause();
+    s.app.kms.set_connected(DP4.0, false);
+    s.activate();
+    s.until_app("DP-4 is let go, and DP-2 lit", |s| {
+        !s.driven().contains_key(&DP4) && s.heads_on() == [DP2]
+    });
+    s.app.kms.set_connected(DP4.0, true);
+    s.udev.connectors_changed();
+    s.until_both_are_lit("DP-4 is back");
     s.end();
 }
