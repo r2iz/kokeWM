@@ -22,19 +22,17 @@ use smithay::wayland::shell::kde::decoration::KdeDecorationState;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shell::wlr_layer::WlrLayerShellState;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
-use smithay::wayland::shell::xdg::dialog::XdgDialogState;
 use smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager;
 use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager;
 
 use crate::app::State;
-use crate::protocols::system_bell;
 use crate::protocols::xdg_foreign::{self, XdgForeign};
+use crate::protocols::{system_bell, xdg_dialog};
 
 pub(crate) struct ShellGlobals {
     pub(crate) compositor: CompositorState,
     pub(crate) xdg_shell: XdgShellState,
     _toplevel_icon: XdgToplevelIconManager,
-    _dialog: XdgDialogState,
     _toplevel_tag: XdgToplevelTagManager,
     #[expect(dead_code, reason = "held for its global")]
     pub(crate) xdg_decoration: XdgDecorationState,
@@ -49,13 +47,13 @@ impl ShellGlobals {
     pub(super) fn new(display: &DisplayHandle) -> Self {
         xdg_foreign::create_globals::<State>(display);
         system_bell::create_global::<State>(display);
+        xdg_dialog::create_global::<State>(display);
         let mut toplevel_icon = XdgToplevelIconManager::new::<State>(display);
         toplevel_icon.replace_icon_sizes([16, 24, 32, 48, 64]);
         Self {
             compositor: CompositorState::new_v6::<State>(display),
             xdg_shell: XdgShellState::new::<State>(display),
             _toplevel_icon: toplevel_icon,
-            _dialog: XdgDialogState::new::<State>(display),
             _toplevel_tag: XdgToplevelTagManager::new::<State>(display),
             xdg_decoration: XdgDecorationState::new::<State>(display),
             kde_decoration: KdeDecorationState::new::<State>(display, KdeDefaultMode::Client),

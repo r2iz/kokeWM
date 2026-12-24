@@ -21,6 +21,7 @@ pub(crate) mod tearing_control;
 pub(crate) mod text_input_v3;
 pub(crate) mod virtual_keyboard;
 pub(crate) mod workspace;
+pub(crate) mod xdg_dialog;
 pub(crate) mod xdg_foreign;
 
 /// Whether a seat may use protocols associated with the user's devices.
