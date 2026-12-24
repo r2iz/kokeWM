@@ -89,7 +89,7 @@ impl State {
     }
 
     /// The tree root and the surface's origin before the window's turn.
-    pub(super) fn surface_frame(
+    pub(in crate::app::input) fn surface_frame(
         &self,
         surface: &WlSurface,
     ) -> Option<(WlSurface, Point<f64, GlobalLogical>)> {

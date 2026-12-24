@@ -60,7 +60,8 @@
 //! commit, each change of the windows, and each input method's popup that followed its text
 //! cursor). While a client drags, the pointer is its drag's (`app::dnd`). Gestures go to
 //! Smithay's pointer. A reset (the TTY's pause) lets the buttons down go up, and the
-//! release of a button that is not down is nothing.
+//! release of a button that is not down is nothing. A drawing tablet's tool goes to the
+//! client under it that takes tools, else it stands in for the pointer (`tablet`).
 //!
 //! The exit binding ends the session only on its second press within 2 s (`input::exit`):
 //! the first is logged, and the loop is asked to exit on the second.
@@ -73,6 +74,7 @@ mod gestures;
 mod hover;
 mod pointer;
 mod shortcuts;
+mod tablet;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
 mod virtual_pointer;
@@ -103,6 +105,16 @@ use crate::input::repeat::RepeatInfo;
 use crate::input::table::BindingTable;
 use crate::input::{InputEvent, KeyInput, KeySource};
 
+/// The source of the buttons that a tablet's tools hold, beside the virtual pointers' IDs. The
+/// button holds and the controls' captures both name a press by it, so that no other device's
+/// release is taken for a tool's.
+const TOOLS: Option<u64> = Some(u64::MAX);
+
+/// Whether the buttons of `source` are the user's own: a mouse's, a touchpad's or a tool's.
+fn users_own(source: Option<u64>) -> bool {
+    source.is_none() || source == TOOLS
+}
+
 /// The input path's state: the key router, the input held for the policy's answer, the
 /// exit binding's first press, what the loop carries out next, the pointer's held
 /// buttons, and what the policy was told of the window under the pointer.
@@ -118,7 +130,8 @@ pub(super) struct InputState {
     actions: Vec<Action>,
     /// The pointer's buttons that are down, in the order they went down.
     buttons: Vec<u32>,
-    /// Button holds by virtual pointer ID (`None` for the backend) and button code.
+    /// Button holds by virtual pointer ID (`None` for the backend, [`TOOLS`] for a tablet's
+    /// tools) and button code.
     button_sources: HashSet<(Option<u64>, u32)>,
     virtual_pointers: virtual_pointer::Pointers,
     /// The pointer is on an output (it moved there and did not leave).
@@ -142,6 +155,7 @@ pub(super) struct InputState {
     )>,
     /// What the policy was told of the window under the pointer (`hover`).
     hover: hover::Hover,
+    tablets: tablet::Tablets,
 }
 
 impl Default for InputState {
@@ -164,6 +178,7 @@ impl Default for InputState {
             turned_origin: None,
             decoration_given: None,
             hover: hover::Hover::default(),
+            tablets: tablet::Tablets::default(),
         }
     }
 }
@@ -229,15 +244,23 @@ fn handle_from(state: &mut State, event: InputEvent, origin: Origin) {
 /// Holds `event` while an answer of the policy is awaited (`State::input_waits`), unless it
 /// presses an emergency combination or is a reset; else hands it on.
 fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
-    if !state.input_waits()
-        || (state.agent_controls()
-            && state.input.held.is_empty()
-            && matches!(
-                event,
-                InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. }
-            ))
+    let moves = match &event {
+        InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. } => true,
+        InputEvent::Tablet(event) => event.only_moves(),
+        _ => false,
+    };
+    let direct = match &event {
+        InputEvent::Tablet(event) => tablet::touches_panel(state, event),
+        _ => false,
+    };
+    if direct
+        || !state.input_waits()
+        || (state.agent_controls() && state.input.held.is_empty() && moves)
     {
-        dispatch(state, event, origin);
+        match event {
+            InputEvent::Tablet(event) => tablet::handle(state, &event, control::Stage::Arrival),
+            event => dispatch(state, event, origin),
+        }
         return;
     }
     // The input held before a reset goes on first, where it was made, then the reset lets its
@@ -269,7 +292,8 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
             ..
         } | InputEvent::PointerButton { pressed: true, .. }
             | InputEvent::VirtualButton { pressed: true, .. }
-    ) {
+    ) || matches!(&event, InputEvent::Tablet(event) if event.presses())
+    {
         state.activation_input_went_down();
     }
     if let Err(event) = state.input.held.push_from(event, origin) {
@@ -435,6 +459,20 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
     }
     if matches!(event, InputEvent::PointerReset | InputEvent::PointerLeft) {
         gestures::cancel(state);
+        tablet::reset(state);
+    }
+    if matches!(
+        event,
+        InputEvent::PointerMotion { .. }
+            | InputEvent::PointerRelative { .. }
+            | InputEvent::PointerMotionAbsolute { .. }
+            | InputEvent::PointerButton { .. }
+            | InputEvent::VirtualButton { .. }
+            | InputEvent::PointerAxis(_)
+            | InputEvent::Gesture(_)
+            | InputEvent::DeviceGesture(..)
+    ) {
+        tablet::mouse_used(state);
     }
     match event {
         InputEvent::Key {
@@ -514,15 +552,21 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
         }
         InputEvent::PointerLeft => pointer::left(state),
         InputEvent::PointerReset => pointer::reset(state),
-        // The backend sets its devices up; the app only logs them.
-        InputEvent::DeviceAdded(info) => tracing::info!(
-            id = info.id.0,
-            name = %info.name,
-            keyboard = info.keyboard,
-            pointer = info.pointer,
-            touchpad = info.touchpad,
-            "input device added"
-        ),
+        InputEvent::Tablet(event) => tablet::handle(state, &event, control::Stage::Dispatch),
+        // The backend sets its devices up; the app only logs them, and tells the clients of
+        // the tablets.
+        InputEvent::DeviceAdded(info) => {
+            tracing::info!(
+                id = info.id.0,
+                name = %info.name,
+                keyboard = info.keyboard,
+                pointer = info.pointer,
+                touchpad = info.touchpad,
+                tablet = info.tablet.is_some(),
+                "input device added"
+            );
+            tablet::plugged(state, &info);
+        }
         InputEvent::DeviceRemoved(id) => {
             if state
                 .input
@@ -532,6 +576,7 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
             {
                 gestures::cancel(state);
             }
+            tablet::unplugged(state, id);
             tracing::info!(id = id.0, "input device removed");
         }
     }

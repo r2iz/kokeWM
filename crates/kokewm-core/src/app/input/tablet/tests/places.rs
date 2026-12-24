@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Where a tablet is on the desktop (`[input.tablet]`, the outputs' places, scales and
+//! transforms), and where a tool is on a surface that is moved, turned or part of another.
+
+use koke_geom::OutputFrame;
+
+use super::*;
+use crate::config::parse;
+use crate::input::OutputId;
+use crate::testkit::client::{ClientSurface, ShmContents};
+
+/// Uses `text` as `[input.tablet]`.
+fn configure(f: &mut Fixture, text: &str) {
+    let config = parse(&format!("[input.tablet]\n{text}\n")).expect("valid");
+    f.state_mut().use_config(config);
+}
+
+/// Where the pointer is once a pen is at `at` of its tablet.
+fn pointed(f: &mut Fixture, at: [f64; 2]) -> (f64, f64) {
+    let mut pen = Hand::pen();
+    pen.at = at;
+    pen.does(f, ToolAction::Axis);
+    let at = f.state().pointer_location();
+    (at.x(), at.y())
+}
+
+fn near(a: (f64, f64), b: (f64, f64)) -> bool {
+    (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3
+}
+
+fn name(f: &Fixture, id: OutputId) -> String {
+    let (_, entry) = (f.state().outputs.iter())
+        .find(|(output, _)| *output == id)
+        .expect("an output");
+    entry.output.name()
+}
+
+/// Two outputs of 1280x800 side by side, the first at scale 1.5, and a tablet.
+fn two() -> Fixture {
+    let mut f = Fixture::two_outputs().expect("a fixture");
+    plug(&mut f, TABLET, "a tablet", TabletInfo::default());
+    f
+}
+
+#[test]
+fn a_tablet_spans_the_layout_or_the_output_it_is_told_to() {
+    let mut f = two();
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1280.0, 400.0));
+    assert_eq!(pointed(&mut f, [0.75, 0.25]), (1920.0, 200.0));
+
+    let second = f.output_ids()[1];
+    let config = format!("output = '{}'", name(&f, second));
+    configure(&mut f, &config);
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1920.0, 400.0));
+    assert_eq!(pointed(&mut f, [0.0, 0.0]), (1280.0, 0.0));
+    let edge = pointed(&mut f, [1.0, 1.0]);
+    let last = |at: f64, end: f64| at < end && end - at < 0.01;
+    assert!(last(edge.0, 2560.0) && last(edge.1, 800.0), "{edge:?}");
+
+    configure(&mut f, "output = 'DP-99'");
+    assert_eq!(pointed(&mut f, [0.75, 0.25]), (1920.0, 200.0), "it is away");
+    f.remove_output(second);
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (640.0, 400.0));
+}
+
+#[test]
+fn a_focused_tablet_follows_the_focus_but_not_during_a_stroke() {
+    let mut f = two();
+    configure(&mut f, "output = 'focused'");
+    let mut client = f.connect().expect("a client");
+    f.map_toplevel(&mut client).expect("a window");
+    let first = window_ids(&f)[0];
+    place_window(&mut f, first, 0.0, 0.0);
+    f.map_toplevel(&mut client).expect("a window");
+    let second = (window_ids(&f).into_iter())
+        .find(|id| *id != first)
+        .expect("another");
+    place_window(&mut f, second, 1300.0, 0.0);
+    focus(&mut f, first);
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (640.0, 400.0));
+    focus(&mut f, second);
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (1920.0, 400.0));
+
+    let mut pen = Hand::pen();
+    pen.at = [0.5, 0.5];
+    pen.tip(&mut f, true);
+    focus(&mut f, first);
+    pen.at = [0.25, 0.5];
+    pen.does(&mut f, ToolAction::Axis);
+    assert_eq!(f.state().pointer_location(), Point::new(1600.0, 400.0));
+    pen.tip(&mut f, false);
+    pen.does(&mut f, ToolAction::Axis);
+    assert_eq!(f.state().pointer_location(), Point::new(320.0, 400.0));
+}
+
+#[test]
+fn the_part_in_use_the_aspect_and_the_left_hand_are_the_configurations() {
+    let mut f = Fixture::new().expect("a fixture");
+    let info = TabletInfo {
+        // Twice as wide as the output's shape.
+        size_mm: Some([320.0, 100.0]),
+        ..TabletInfo::default()
+    };
+    plug(&mut f, TABLET, "a tablet", info);
+    configure(&mut f, "area = [0.5, 0.5, 0.5, 0.5]");
+    assert_eq!(pointed(&mut f, [0.75, 0.75]), (640.0, 400.0));
+    assert_eq!(pointed(&mut f, [0.1, 0.1]), (0.0, 0.0), "its edge");
+    configure(&mut f, "keep_aspect = true");
+    assert_eq!(pointed(&mut f, [0.5, 0.5]), (640.0, 400.0));
+    assert!(near(pointed(&mut f, [0.375, 0.5]), (320.0, 400.0)));
+    configure(&mut f, "left_handed = true");
+    assert!(near(pointed(&mut f, [0.25, 0.25]), (960.0, 600.0)));
+    configure(&mut f, "area = [0.0, 0.0, 0.5, 1.0]\nleft_handed = true");
+    assert!(near(pointed(&mut f, [0.75, 0.75]), (640.0, 200.0)));
+}
+
+#[test]
+fn a_tablet_on_a_scaled_and_turned_output_points_where_it_shows() {
+    // Right on the panel is down on its picture, a quarter turned.
+    for (display, tilt) in [(false, (30.0, 0.0)), (true, (0.0, 30.0))] {
+        let mut f = Fixture::new().expect("a fixture");
+        let info = TabletInfo {
+            display,
+            ..TabletInfo::default()
+        };
+        plug(&mut f, TABLET, "a tablet", info);
+        // 1200x800 at 1.5 (800x533.3), a quarter turned: 533.3x800 upright.
+        let frame: OutputFrame = frame(0, (1200, 800), 180, Transform::_90);
+        f.change_output(frame);
+        let shown = frame.logical_rect().to_f64();
+        let mut client = f.connect().expect("a client");
+        client.take_tablets().expect("the tablets");
+        let contents = ShmContents::White {
+            width: 300,
+            height: 300,
+        };
+        let window = f
+            .map_toplevel_with(&mut client, contents, |_, _| Ok(()))
+            .expect("a window");
+        let id = window_ids(&f)[0];
+        let left = if display { 200.0 } else { 0.0 };
+        place_window(&mut f, id, left, 0.0);
+        told(&mut f, &mut client);
+        let mut pen = Hand::pen();
+        pen.at = [0.1, 0.2];
+        pen.axes.tilt = Some([30.0, 0.0]);
+        pen.does(&mut f, ToolAction::Axis);
+        let expected = if display {
+            ((1.0 - 0.2) * shown.width(), 0.1 * shown.height())
+        } else {
+            (0.1 * shown.width(), 0.2 * shown.height())
+        };
+        let seen = f.state().pointer_location();
+        assert!(
+            near((seen.x(), seen.y()), expected),
+            "{seen:?} {expected:?}"
+        );
+        let (said, _) = told(&mut f, &mut client);
+        assert!(said.contains(&ToolSaid::ProximityIn(Some(window.into()), 0)));
+        assert!(said.contains(&ToolSaid::Tilt(tilt.0, tilt.1)), "{said:?}");
+        let (x, y) = last_motion(&said).expect("a motion");
+        // wl_fixed has 1/256.
+        let close = (x - (expected.0 - left)).abs() < 0.005 && (y - expected.1).abs() < 0.005;
+        assert!(close, "{x} {y} {expected:?}");
+    }
+}
+
+#[test]
+fn a_pressure_range_spreads_what_is_in_it() {
+    let (mut f, mut client, _) = with_tablet();
+    configure(&mut f, "pressure_range = [0.2, 0.6]");
+    let mut pen = Hand::pen();
+    pen.comes(&mut f, 10.0, 10.0);
+    pen.tip(&mut f, true);
+    told(&mut f, &mut client);
+    let pressures: Vec<_> = [0.1, 0.4, 0.6, 0.9]
+        .into_iter()
+        .filter_map(|raw| {
+            pen.axes.pressure = Some(raw);
+            pen.does(&mut f, ToolAction::Axis);
+            told(&mut f, &mut client).0.first().cloned()
+        })
+        .collect();
+    assert_eq!(pressures[0], ToolSaid::Pressure(0));
+    let ToolSaid::Pressure(half) = pressures[1] else {
+        panic!("{pressures:?}");
+    };
+    assert!((32766..=32768).contains(&half), "{half}");
+    assert_eq!(pressures[2], ToolSaid::Pressure(65535));
+    assert_eq!(pressures.len(), 3, "full is full: {pressures:?}");
+}
+
+#[test]
+fn a_tablets_mouse_and_a_relative_tablet_move_the_pointer_by_their_way() {
+    let (mut f, mut client, window) = with_tablet();
+    f.pointer_at(20.0, 20.0);
+    let mut mouse = Hand::new(TABLET, tool(TabletToolType::Mouse, 9));
+    mouse.delta = [5.0, -3.0];
+    mouse.does(&mut f, ToolAction::Axis);
+    assert_eq!(f.state().pointer_location(), Point::new(25.0, 17.0));
+    let (said, _) = told(&mut f, &mut client);
+    assert!(said.contains(&ToolSaid::ProximityIn(Some(window.into()), 0)));
+    assert!(said.contains(&ToolSaid::Motion(25.0, 17.0)));
+    mouse.delta = [-1000.0, 0.0];
+    mouse.does(&mut f, ToolAction::Axis);
+    mouse.delta = [5.0, 0.0];
+    mouse.does(&mut f, ToolAction::Axis);
+    assert_eq!(
+        f.state().pointer_location(),
+        Point::new(5.0, 17.0),
+        "from the edge"
+    );
+    mouse.goes(&mut f);
+
+    configure(&mut f, "relative = true");
+    let mut pen = Hand::pen();
+    pen.delta = [2.0, 2.0];
+    pen.does(&mut f, ToolAction::Axis);
+    assert_eq!(f.state().pointer_location(), Point::new(7.0, 19.0));
+    configure(&mut f, "relative = false");
+    mouse.at = [0.5, 0.5];
+    mouse.does(&mut f, ToolAction::Axis);
+    assert_eq!(f.state().pointer_location(), Point::new(640.0, 400.0));
+}
+
+#[test]
+fn a_tablets_mouse_pushed_against_the_edge_still_moves_relatively() {
+    let (mut f, mut client, _) = without_support();
+    let id = window_ids(&f)[0];
+    place_window(&mut f, id, SCREEN.0 - 64.0, 0.0);
+    client
+        .create_relative_pointer()
+        .expect("a relative pointer");
+    f.pointer_at(SCREEN.0 - 10.0, 20.0);
+    f.roundtrip(&mut client).expect("a roundtrip");
+    let mut mouse = Hand::new(TABLET, tool(TabletToolType::Mouse, 9));
+    for _ in 0..3 {
+        mouse.delta = [20.0, 0.0];
+        mouse.does(&mut f, ToolAction::Axis);
+    }
+    mouse.does(&mut f, ToolAction::Axis);
+    f.roundtrip(&mut client).expect("a roundtrip");
+    let moved: Vec<_> = (client.relative_motions().iter())
+        .map(|m| (m.dx, m.dy))
+        .collect();
+    assert_eq!(moved, [(20.0, 0.0); 3]);
+}
+
+/// The last place a tool was told to be on its surface.
+fn last_motion(said: &[ToolSaid]) -> Option<(f64, f64)> {
+    said.iter().rev().find_map(|said| match said {
+        ToolSaid::Motion(x, y) => Some((*x, *y)),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_turned_window_gets_the_stroke_where_it_shows_it() {
+    let mut f = Fixture::new().expect("a fixture");
+    plug(&mut f, TABLET, "a tablet", TabletInfo::default());
+    let mut client = f.connect().expect("a client");
+    client.take_tablets().expect("the tablets");
+    let contents = ShmContents::White {
+        width: 200,
+        height: 100,
+    };
+    f.map_toplevel_with(&mut client, contents, |_, _| Ok(()))
+        .expect("a window");
+    let id = window_ids(&f)[0];
+    place_window(&mut f, id, 100.0, 100.0);
+    let quarter = std::f64::consts::FRAC_PI_2;
+    f.state_mut().fx_mut().set_rotation(id, quarter);
+    told(&mut f, &mut client);
+
+    // The window's box at rest, but not where it is drawn.
+    let mut pen = Hand::pen();
+    pen.comes(&mut f, 120.0, 150.0);
+    assert_eq!(told(&mut f, &mut client).0, []);
+    pen.moves(&mut f, 200.0, 210.0);
+    let (said, pointer) = told(&mut f, &mut client);
+    assert_eq!(last_motion(&said), Some((160.0, 50.0)));
+    assert_eq!(pointer, []);
+    pen.tip(&mut f, true);
+    pen.moves(&mut f, 215.5, 205.25);
+    let (said, _) = told(&mut f, &mut client);
+    assert!(said.contains(&ToolSaid::Down));
+    assert_eq!(last_motion(&said), Some((155.25, 34.5)));
+    // Off the window, held.
+    pen.moves(&mut f, 120.0, 150.0);
+    let (said, _) = told(&mut f, &mut client);
+    assert_eq!(last_motion(&said), Some((100.0, 130.0)));
+    pen.tip(&mut f, false);
+    let (said, pointer) = told(&mut f, &mut client);
+    assert!(said.contains(&ToolSaid::Up) && said.contains(&ToolSaid::ProximityOut));
+    assert_eq!(pointer, []);
+
+    // Tilted out of the screen, a tool is where its picture shows it too.
+    f.state_mut().fx_mut().set_rotation(id, 0.0);
+    let tilt = crate::fx::Tilt::default().rotated(0.8, -0.3);
+    f.state_mut().fx_mut().set_tilt(id, tilt);
+    let output = f.output_id();
+    let scene = f.state_mut().scene_for(output);
+    let plane = scene.windows[0]
+        .visual
+        .as_ref()
+        .expect("a visual")
+        .projection();
+    let shown = plane.map(Point::new(130.0, 160.0)).expect("a point");
+    pen.moves(&mut f, shown.x(), shown.y());
+    pen.tip(&mut f, true);
+    let (said, _) = told(&mut f, &mut client);
+    let (x, y) = last_motion(&said).expect("a motion");
+    assert!(
+        (x - 30.0).abs() < 0.01 && (y - 60.0).abs() < 0.01,
+        "{x} {y}"
+    );
+    assert!(said.contains(&ToolSaid::Down));
+    pen.tip(&mut f, false);
+}
+
+#[test]
+fn a_subsurface_gets_the_tool_in_its_own_place() {
+    let (mut f, mut client, window) = with_tablet();
+    let child = client.create_subsurface(window, (20, 16)).expect("a child");
+    let contents = ShmContents::White {
+        width: 16,
+        height: 16,
+    };
+    client
+        .attach_subsurface_shm(child, contents)
+        .expect("drawn");
+    client.commit(window).expect("committed");
+    f.roundtrip(&mut client).expect("a roundtrip");
+    let mut pen = Hand::pen();
+    pen.comes(&mut f, 10.0, 10.0);
+    pen.moves(&mut f, 24.0, 20.0);
+    let (said, _) = told(&mut f, &mut client);
+    let child = ClientSurface::Subsurface(child);
+    let into = |surface| ToolSaid::ProximityIn(Some(surface), 0);
+    let ins: Vec<_> = (said.iter())
+        .filter(|said| matches!(said, ToolSaid::ProximityIn(..)))
+        .cloned()
+        .collect();
+    assert_eq!(ins, [into(window.into()), into(child)]);
+    assert_eq!(last_motion(&said), Some((4.0, 4.0)));
+    pen.tip(&mut f, true);
+    pen.moves(&mut f, 10.0, 10.0);
+    let (said, _) = told(&mut f, &mut client);
+    assert_eq!(last_motion(&said), Some((-10.0, -6.0)), "the stroke's");
+    pen.tip(&mut f, false);
+    let (said, _) = told(&mut f, &mut client);
+    assert!(said.contains(&into(window.into())));
+}
+
+#[test]
+fn an_output_that_goes_during_a_stroke_leaves_the_tool_on_the_rest() {
+    let mut f = two();
+    let mut pen = Hand::pen();
+    pen.at = [0.75, 0.5];
+    pen.tip(&mut f, true);
+    assert_eq!(f.state().pointer_location(), Point::new(1920.0, 400.0));
+    let second = f.output_ids()[1];
+    f.remove_output(second);
+    pen.at = [0.8, 0.5];
+    pen.does(&mut f, ToolAction::Axis);
+    let at = f.state().pointer_location();
+    assert!(at.x() < 1280.0, "{at:?}");
+    pen.tip(&mut f, false);
+    pen.at = [0.5, 0.5];
+    pen.does(&mut f, ToolAction::Axis);
+    assert_eq!(f.state().pointer_location(), Point::new(640.0, 400.0));
+}
+
+#[test]
+fn a_tablet_whose_output_changes_goes_along() {
+    let (mut f, mut client, _) = with_tablet();
+    let mut pen = Hand::pen();
+    pen.comes(&mut f, 640.0, 400.0);
+    f.change_output(frame(0, (1920, 1200), 120, Transform::Normal));
+    pen.does(&mut f, ToolAction::Axis);
+    assert_eq!(f.state().pointer_location(), Point::new(960.0, 600.0));
+    told(&mut f, &mut client);
+}
