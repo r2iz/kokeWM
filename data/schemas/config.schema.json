@@ -10,6 +10,9 @@
     "animations": {
       "$ref": "#/definitions/AnimationsSettings"
     },
+    "bell": {
+      "$ref": "#/definitions/BellConfig"
+    },
     "bindings": {
       "$ref": "#/definitions/BindingSettings"
     },
@@ -231,6 +234,26 @@
           "format": "double",
           "maximum": 64.0,
           "minimum": 0.5
+        }
+      },
+      "additionalProperties": false
+    },
+    "BellConfig": {
+      "description": "`[bell]`: what a program's bell does (xdg-system-bell). kokeWM makes no sound of its own.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "`command` (default none): a program started at a ring, with its arguments (no shell):\na player of a sound, say. A ring while the last one still runs starts none.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "visual": {
+          "description": "`visual` (default true): flash the frame of the window that rings, or the edge of the\noutput under the pointer for a program that names no window.",
+          "type": "boolean",
+          "default": true
         }
       },
       "additionalProperties": false

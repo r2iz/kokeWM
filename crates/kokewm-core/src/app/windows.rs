@@ -56,10 +56,12 @@ use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Rectangle};
 use smithay::wayland::compositor::{get_parent, is_sync_subsurface, with_states};
+use smithay::wayland::shell::xdg::dialog::ToplevelDialogHint;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData};
 
 use super::State;
 use super::arrange::{Applied, Batch};
+use super::bell;
 use super::census_keys::TOPLEVELS;
 use super::client::ClientCaps;
 use super::drawn_roots::DrawnWindows;
@@ -81,7 +83,7 @@ use crate::input::binding::Action;
 use crate::wm::export::WindowOutputs;
 use crate::wm::groups::OutputSlot;
 use crate::wm::ops::{WindowMode, WmOp};
-use crate::wm::{ClientFacts, WindowId};
+use crate::wm::{ClientFacts, ToplevelTag, WindowId};
 use enter_order::EnterOrder;
 
 /// The window manager's record of one window. It counts the window in the census for as
@@ -211,6 +213,7 @@ struct SaidFacts<'a> {
     app_id: &'a str,
     title: &'a str,
     parent: Option<WindowId>,
+    modal: bool,
     above: bool,
 }
 
@@ -220,9 +223,11 @@ impl SaidFacts<'_> {
             app_id,
             title,
             parent,
+            modal,
             above,
         } = known;
-        (self.app_id, self.title, self.parent, self.above) == (app_id, title, *parent, *above)
+        (self.app_id, self.title) == (app_id, title)
+            && (self.parent, self.modal, self.above) == (*parent, *modal, *above)
     }
 
     fn to_facts(&self) -> ClientFacts {
@@ -230,6 +235,7 @@ impl SaidFacts<'_> {
             app_id: self.app_id.to_owned(),
             title: self.title.to_owned(),
             parent: self.parent,
+            modal: self.modal,
             above: self.above,
         }
     }
@@ -330,7 +336,9 @@ impl State {
                 }
                 let facts = self.client_facts(&toplevel);
                 let requested = self.windows.mode(id).unwrap_or(WindowMode::Normal);
-                self.ask_placement(id, &new_window(&toplevel, facts, requested));
+                let toplevel_tag = self.windows.toplevel_tag(id).cloned().unwrap_or_default();
+                let new = new_window(&toplevel, facts, requested, toplevel_tag);
+                self.ask_placement(id, &new);
             } else {
                 self.keep_state_unmapped(id);
             }
@@ -805,6 +813,16 @@ impl State {
         // declared mode draws windows away from where they rest.
         let away =
             snapshot.overview.is_some() || snapshot.cube.is_some() || snapshot.declared.is_some();
+        let warp = snapshot.post.as_ref().and_then(|post| post.warp.as_ref());
+        let windows = if away || snapshot.lock.is_some() {
+            bell::Windows::Away
+        } else if warp.is_some() {
+            bell::Windows::Warped
+        } else {
+            bell::Windows::InPlace
+        };
+        let flashes = self.scene_flashes(id, &area, target, windows);
+        snapshot.scanout_shapes.extend(flashes);
         if !away && !snapshot.scanout_panels.is_empty() {
             self.add_agent_cursors(id, target, &mut snapshot);
         }
@@ -1299,10 +1317,12 @@ impl State {
             let (app_id, title) = data.as_ref().map_or((None, None), |data| {
                 (data.app_id.as_deref(), data.title.as_deref())
             });
+            let hint = data.as_ref().map(|data| data.dialog_hint);
             read(&SaidFacts {
                 app_id: app_id.unwrap_or_default(),
                 title: title.unwrap_or_default(),
                 parent,
+                modal: hint == Some(ToplevelDialogHint::Modal),
                 above,
             })
         })
@@ -1318,8 +1338,13 @@ impl State {
 
 /// What kokeWM knows of `toplevel` on its first commit: what its client says, the size
 /// it set (its window geometry), its minimum and maximum sizes (each only when set both
-/// ways), and the size mode it asked for.
-fn new_window(toplevel: &ToplevelSurface, facts: ClientFacts, requested: WindowMode) -> NewWindow {
+/// ways), the size mode it asked for and what it tagged it with.
+fn new_window(
+    toplevel: &ToplevelSurface,
+    facts: ClientFacts,
+    requested: WindowMode,
+    toplevel_tag: ToplevelTag,
+) -> NewWindow {
     let cached = with_states(toplevel.wl_surface(), |states| {
         *states.cached_state.get::<SurfaceCachedState>().current()
     });
@@ -1334,6 +1359,7 @@ fn new_window(toplevel: &ToplevelSurface, facts: ClientFacts, requested: WindowM
         min_size: set(cached.min_size),
         max_size: set(cached.max_size),
         requested,
+        toplevel_tag,
     }
 }
 

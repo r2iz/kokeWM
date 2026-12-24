@@ -392,6 +392,9 @@ fn world_at_the_caps(n: u32, tag: &str, homes: bool) -> koke_policy::contract::W
             }),
             tag: tag.into(),
             group: Some(GroupId(u32::MAX)),
+            modal: false,
+            toplevel_tag: String::new(),
+            toplevel_description: String::new(),
         })
         .collect::<Vec<_>>();
     let groups = (0..MAX_GROUPS as u32)
@@ -444,20 +447,29 @@ fn the_largest_world_fits_a_frame() {
     assert!(frame.len() <= MAX_FRAME + 3, "{} bytes", frame.len());
 }
 
-/// The bound of the whole world (ADR-022's addendum of M4's stage 2, 6; J-757): with every
-/// tag at `MAX_TAG` and every window away from its home, the world of 700 windows fits a
+/// The bound of the whole world (ADR-022's addendum of M4's stage 2, 6; J-757; ADR-035): with
+/// every tag at `MAX_TAG` and every window away from its home, the world of 700 windows fits a
 /// frame and that of 1000 does not (kokeWM then cuts the host, and FloatingPolicy decides).
+/// With the clients' tags and descriptions (version 7) at their caps too, that of 550 does.
 #[test]
 fn a_world_of_the_longest_tags_fits_a_frame_up_to_700_windows() {
-    use koke_policy::check::MAX_TAG;
+    use koke_policy::check::{MAX_TAG, MAX_TOPLEVEL_DESCRIPTION, MAX_TOPLEVEL_TAG};
     let tag = "t".repeat(MAX_TAG);
-    let fits = |n: u32| {
+    let fits = |n: u32, toplevel_tag: usize, description: usize| {
+        let mut world = world_at_the_caps(n, &tag, true);
+        for window in &mut world.windows {
+            window.modal = true;
+            window.toplevel_tag = "t".repeat(toplevel_tag);
+            window.toplevel_description = "d".repeat(description);
+        }
         Encoder::default()
-            .encode(ToPolicy::FullState(world_at_the_caps(n, &tag, true)))
+            .encode(ToPolicy::FullState(world))
             .is_ok()
     };
-    assert!(fits(700));
-    assert!(!fits(1000));
+    assert!(fits(700, 0, 0));
+    assert!(!fits(1000, 0, 0));
+    assert!(fits(550, MAX_TOPLEVEL_TAG, MAX_TOPLEVEL_DESCRIPTION));
+    assert!(!fits(700, MAX_TOPLEVEL_TAG, MAX_TOPLEVEL_DESCRIPTION));
 }
 
 // --- Version 3 (m6-stage3-freeze 1, 4's samples 11). ---

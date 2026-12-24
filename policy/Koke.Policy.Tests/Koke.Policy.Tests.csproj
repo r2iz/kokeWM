@@ -62,6 +62,10 @@
     <None Include="../../proto/kokewm/policy/v1/testdata/tier6/*.frames" LinkBase="tier6" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The version 7 frames (what clients say of their toplevels, the bell) are shared with koke-policy's tests. -->
+    <None Include="../../proto/kokewm/policy/v1/testdata/tier7/*.frames" LinkBase="tier7" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <!-- koke-ir's shared data (the E0/E1 join): KIR1's op table, its typed semantics' cases, the grid
          of the sample effects (Effects/Kir1OpTableTests, Kir1SemanticsTests, EffectGridTests) and the
          translated simulation sample (Simulations/SimulationGoldenTests, TranslatorSemanticsTests). -->

@@ -243,6 +243,17 @@ fn mismatching_shm_attributes_are_invalid_buffers() {
 }
 
 #[test]
+fn a_single_pixel_buffer_is_an_invalid_buffer() {
+    let mut fixture = Fixture::new().unwrap();
+    let mut client = fixture.connect().unwrap();
+    let manager = client.bind_screencopy(3).unwrap();
+    let frame = full_output(&mut fixture, &mut client, &manager);
+    let buffer = client.pixel_buffer([u32::MAX; 4]).unwrap();
+    frame.copy(&buffer);
+    assert_frame_error(&mut fixture, &mut client, Error::InvalidBuffer);
+}
+
+#[test]
 fn copy_and_copy_with_damage_share_the_one_use_limit() {
     let mut fixture = Fixture::new().unwrap();
     let mut client = fixture.connect().unwrap();

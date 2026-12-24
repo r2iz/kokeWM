@@ -27,6 +27,10 @@ fn globals_satisfy_foot_and_gtk4_requirements() -> TestResult {
         ("wp_viewporter", 1),
         ("wp_tearing_control_manager_v1", 1),
         ("wp_pointer_warp_v1", 1),
+        ("wp_single_pixel_buffer_manager_v1", 1),
+        ("xdg_wm_dialog_v1", 1),
+        ("xdg_toplevel_tag_manager_v1", 1),
+        ("xdg_system_bell_v1", 1),
     ] {
         let version = client
             .global_version(interface)

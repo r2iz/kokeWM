@@ -11,7 +11,7 @@
 use koke_color::{AdaptKind, AdaptTarget, DisplayLuminance, Nits, OutputColor, SurfaceDecode, Tf};
 use koke_geom::{OutputFrame, Rect, Scale120, Size};
 use koke_render::ops::TextureColor;
-use smithay::backend::renderer::element::{Element, Id};
+use smithay::backend::renderer::element::{Element, Id, RenderElement};
 use smithay::backend::renderer::{Frame, ImportMem, Renderer};
 use smithay::utils::Rectangle;
 use wayland_protocols::wp::color_management::v1::client::wp_color_manager_v1::{
@@ -20,6 +20,7 @@ use wayland_protocols::wp::color_management::v1::client::wp_color_manager_v1::{
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 use super::{bound, children, described, gamma22, named, pq, window_surface};
+use crate::app::color::planned_colors;
 use crate::elements::overlay::{OverlayCache, output_elements_at};
 use crate::elements::scene::{OutputElement, SceneSnapshot, SceneWindowLayer};
 use crate::fx::VisualState;
@@ -228,10 +229,9 @@ fn a_pq_window_is_drawn_decoded_and_adapted_to_its_outputs_target() {
 /// Draws `element` whole on a frame of `out` of `renderer`: what the frame records.
 fn draw_whole(
     renderer: &mut RecordingRenderer,
-    element: &OutputElement<RecordingRenderer>,
+    element: &impl RenderElement<RecordingRenderer>,
     out: &OutputFrame,
 ) -> Vec<RecordedOp> {
-    use smithay::backend::renderer::element::RenderElement;
     let size = out.mode_size();
     let mut framebuffer = RecordingFramebuffer::new((size.w(), size.h()).into());
     let scale = smithay::utils::Scale::from(1.0);
@@ -700,6 +700,112 @@ fn on_a_cube(scene: &mut SceneSnapshot) {
             windows: vec![window],
         }],
     });
+}
+
+/// The color of the one solid `elements` draw that is no black behind the windows, whatever
+/// draws it.
+fn solid_drawn(fixture: &Fixture, elements: &Elements) -> [f32; 4] {
+    use crate::elements::effect::SdfShape;
+    let mut solids = Vec::new();
+    for element in elements {
+        match element {
+            OutputElement::Shape(shape) => match shape.shape() {
+                SdfShape::Fill { color, .. }
+                    if *color == smithay::backend::renderer::Color32F::BLACK => {}
+                SdfShape::Fill { color, .. } => solids.push(color.components()),
+                other => panic!("a fill: {other:?}"),
+            },
+            OutputElement::ColorSurface(_) | OutputElement::Effect(_) => {
+                match &draw_whole(&mut RecordingRenderer::new(), element, &frame(fixture))[..] {
+                    [RecordedOp::Solid { color, .. }] => solids.push(color.components()),
+                    other => panic!("a solid: {other:?}"),
+                }
+            }
+            _ => {}
+        }
+    }
+    let [solid] = solids[..] else {
+        panic!("one solid: {elements:?}");
+    };
+    solid
+}
+
+/// ADR-035 decision 1: a single-pixel buffer in PQ is drawn as its color decoded and adapted,
+/// as a buffer of pixels is, also faded, tilted and on a cube's face; in its window's raw layer
+/// (a capture of the window, a thumbnail) it is decoded.
+#[test]
+fn a_pq_single_pixel_is_its_decoded_solid_wherever_it_is_drawn() {
+    use crate::fx::Tilt;
+    let mut fixture = Fixture::new().expect("a fixture");
+    let (mut client, manager, toplevel, color) = colored_toplevel(&mut fixture);
+    let value = 0.6_f64;
+    let code = (value * f64::from(u32::MAX)) as u32;
+    client
+        .set_viewport(toplevel, None, Some((64, 48)))
+        .expect("a viewport");
+    let _pixel = client
+        .attach_pixel(toplevel, [code, code, code, u32::MAX])
+        .expect("a pixel");
+    tag(&mut fixture, &mut client, manager, color, toplevel, &pq());
+
+    let decode = pq_decode();
+    let adapt = koke_color::OutputAdapt::for_window(AdaptTarget::sdr(), [&decode]);
+    let whole = adapt
+        .apply(decode.apply([value, value, value, 1.0]))
+        .map(|v| v as f32);
+    assert!((f64::from(whole[0]) - value).abs() > 0.01, "not its code");
+    let mut scene = scene(&mut fixture);
+    let assert_solid = |scene: &SceneSnapshot, want: [f32; 4], what: &str| {
+        let mut renderer = RecordingRenderer::new();
+        let elements = elements_at(&fixture, &mut renderer, scene, AdaptTarget::sdr());
+        let got = solid_drawn(&fixture, &elements);
+        for (got, want) in got.into_iter().zip(want) {
+            assert!((got - want).abs() < 1e-4, "{what}: {got} {want}");
+        }
+    };
+
+    assert_solid(&scene, whole, "as it is");
+    let rest = {
+        let window = &scene.windows[0];
+        let size = Size::new(64.0, 48.0).expect("a size");
+        Rect::new(window.loc, size).expect("a rect")
+    };
+    scene.windows[0].visual = Some(VisualState {
+        alpha: 0.5,
+        ..VisualState::identity(rest)
+    });
+    assert_solid(&scene, whole.map(|v| v * 0.5), "faded");
+    scene.windows[0].visual = Some(VisualState {
+        tilt: Tilt::default().rotated(0.4, 0.2),
+        ..VisualState::identity(rest)
+    });
+    assert_solid(&scene, whole, "tilted");
+    scene.windows[0].visual = None;
+    let window = scene.windows[0].window.clone();
+    on_a_cube(&mut scene);
+    assert_solid(&scene, whole, "on a cube");
+
+    let layer = crate::elements::layer::window_layer_elements(
+        &mut RecordingRenderer::new(),
+        &window,
+        (0, 0).into(),
+        1.0.into(),
+        &planned_colors(),
+    );
+    let [pixel] = &layer[..] else {
+        panic!("one surface: {layer:?}");
+    };
+    let ops = draw_whole(&mut RecordingRenderer::new(), pixel, &frame(&fixture));
+    let [RecordedOp::Solid { color, .. }] = &ops[..] else {
+        panic!("a solid: {ops:?}");
+    };
+    let want = decode.apply([value, value, value, 1.0]);
+    for (got, want) in color.components().into_iter().zip(want) {
+        assert!(
+            (f64::from(got) - want).abs() < 1e-4,
+            "in its layer: {ops:?}"
+        );
+    }
 }
 
 /// The colors of the planes among `elements` that draw a surface, and of those that draw a

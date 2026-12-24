@@ -1066,7 +1066,20 @@ impl State {
     /// takes the window off a slide of the output it left (CP-M4-3 Q2-3). The switchers'
     /// rounds follow the windows (CP-M4-3 Q3-4, J-1261). What is drawn changes without a
     /// commit.
-    fn apply_now(&mut self, op: WmOp) {
+    fn apply_now(&mut self, mut op: WmOp) {
+        // The windows the focus passes on its way to a dialog, whose input an agent holds.
+        let mut held = Vec::new();
+        if let WmOp::FocusFront(id) = op {
+            // Looked at only now, as an op before it may have shown the window. The focus goes,
+            // and goes back, only where the user's keys have an effect.
+            let front = self.windows.modal_front(id);
+            if front != id && self.agent_blocked(front) {
+                op = WmOp::Focus(Some(id));
+            } else {
+                held = self.windows.modal_parents(front);
+                held.retain(|&parent| self.agent_blocked(parent));
+            }
+        }
         let shown_before = match op {
             WmOp::SetMinimized(id, _) => Some(self.windows.shown_at(id).is_some()),
             _ => None,
@@ -1078,6 +1091,9 @@ impl State {
         if let Err(e) = self.windows.apply(op) {
             tracing::debug!(%e, "not applying a window operation");
             return;
+        }
+        for parent in held {
+            self.windows.focus_passes_over(parent);
         }
         if let WmOp::Place(id, _) = op {
             self.placed_elsewhere(id);
@@ -1108,7 +1124,7 @@ impl State {
                 }
                 self.redraw_scene();
             }
-            WmOp::Raise(_) | WmOp::Lower(_) => self.redraw_scene(),
+            WmOp::Raise(_) | WmOp::Lower(_) | WmOp::FocusFront(_) => self.redraw_scene(),
             WmOp::Focus(_) | WmOp::SetMode(..) => {}
         }
         self.switchers_follow_windows();

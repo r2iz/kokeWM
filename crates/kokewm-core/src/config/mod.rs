@@ -11,6 +11,7 @@
 //! when the file is bad, and keeps the current configuration when a reload is bad.
 
 mod animations;
+mod bell;
 mod bindings;
 mod diagnostics;
 mod effects;
@@ -40,6 +41,7 @@ use crate::input::device::{
 };
 use crate::input::repeat::RepeatInfo;
 pub(crate) use animations::{AnimationEffect, AnimationsConfig, Easing, Timing, WindowAnimation};
+pub(crate) use bell::BellConfig;
 pub(crate) use bindings::{BindingsConfig, ConfigBindings, ModContext, SwitcherKeys};
 pub(crate) use diagnostics::diagnose_outputs;
 pub(crate) use effects::{EffectsConfig, Rgba8, SnapPreviewConfig};
@@ -88,6 +90,8 @@ pub(crate) struct Config {
     pub(crate) ui: UiConfig,
     /// `[agent]`.
     pub(crate) agent: AgentConfig,
+    /// `[bell]`.
+    pub(crate) bell: BellConfig,
     /// `[lease]`.
     pub(crate) lease: LeaseConfig,
 }

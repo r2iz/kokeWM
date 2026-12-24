@@ -87,6 +87,8 @@ mod taskbar;
 mod tearing_control;
 mod text_input;
 mod timing;
+#[cfg(test)]
+mod toplevel_hints;
 mod toplevel_list;
 mod virtual_keyboard;
 mod virtual_pointer;
@@ -490,6 +492,8 @@ struct Events {
     content_types: content_type::ContentTypes,
     #[cfg(test)]
     tearing: Option<tearing_control::Manager>,
+    #[cfg(test)]
+    hints: toplevel_hints::ToplevelHints,
     /// What the surfaces multiply their alpha by.
     alpha_modifiers: alpha_modifier::AlphaModifiers,
     /// The color managers and image descriptions, and what they were told.
@@ -1483,11 +1487,10 @@ impl TestClient {
         Ok(())
     }
 
+    /// A single-pixel buffer of the premultiplied `[r, g, b, a]`.
     #[cfg(test)]
-    pub(crate) fn attach_white_pixel(
-        &mut self,
-        top: ClientToplevel,
-    ) -> Result<WlBuffer, ClientError> {
+    pub(crate) fn pixel_buffer(&mut self, rgba: [u32; 4]) -> Result<WlBuffer, ClientError> {
+        let [r, g, b, a] = rgba;
         let manager = self
             .events
             .single_pixel
@@ -1495,16 +1498,27 @@ impl TestClient {
             .ok_or(ClientError::MissingGlobal(
                 "wp_single_pixel_buffer_manager_v1",
             ))?;
-        let buffer = manager.create_u32_rgba_buffer(
-            u32::MAX,
-            u32::MAX,
-            u32::MAX,
-            u32::MAX,
-            &self.queue.handle(),
-            (),
-        );
+        Ok(manager.create_u32_rgba_buffer(r, g, b, a, &self.queue.handle(), ()))
+    }
+
+    /// Commits a single-pixel buffer of `rgba` on `top`'s surface.
+    #[cfg(test)]
+    pub(crate) fn attach_pixel(
+        &mut self,
+        top: ClientToplevel,
+        rgba: [u32; 4],
+    ) -> Result<WlBuffer, ClientError> {
+        let buffer = self.pixel_buffer(rgba)?;
         commit_buffer(self.events.wl_surface(top.into())?, &buffer);
         Ok(buffer)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attach_white_pixel(
+        &mut self,
+        top: ClientToplevel,
+    ) -> Result<WlBuffer, ClientError> {
+        self.attach_pixel(top, [u32::MAX; 4])
     }
 
     /// Sets the buffer scale of `toplevel`'s surface; it applies with the next commit.
@@ -2350,6 +2364,14 @@ impl Dispatch<WlRegistry, ()> for Events {
             "wp_tearing_control_manager_v1" => {
                 events.tearing = Some(registry.bind(name, 1, qh, ()))
             }
+            #[cfg(test)]
+            "xdg_wm_dialog_v1" => events.hints.dialogs = Some(registry.bind(name, 1, qh, ())),
+            #[cfg(test)]
+            "xdg_toplevel_tag_manager_v1" => {
+                events.hints.tags = Some(registry.bind(name, 1, qh, ()));
+            }
+            #[cfg(test)]
+            "xdg_system_bell_v1" => events.hints.bell = Some(registry.bind(name, 1, qh, ())),
             "wp_content_type_manager_v1" => {
                 events.content_types.manager = Some(registry.bind(name, 1, qh, ()));
             }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The contract's compatibility between its stages in a session (ADR-022's addenda of M4's
 //! stage 2 and M6's stage 3, their matrix; m6-plan 2.1's 8, K5; m6-stage3-freeze 6): kokewm
-//! speaks stages 2 to 6 (k = 2; M7 added the fourth, m7-stage4-freeze 2, and M8 the fifth,
+//! speaks stages 2 to 7 (k = 2; M7 added the fourth, m7-stage4-freeze 2, and M8 the fifth,
 //! m8-stage5-freeze 2), and the C# default host, limited by `KOKE_POLICY_HIGHEST_VERSION` (which
 //! `nested_policy`'s setup reads from a file at each start of the host), speaks the second stage
 //! alone, as M5b's host does, or the second and third, as M6's host does (unlimited, it spoke 2
@@ -33,7 +33,7 @@
 //! M7's fourth stage (m7-stage4-freeze 6.2) is `nested_stages_tier4`'s, and M8's fifth
 //! (m8-stage5-freeze 6.2) `nested_stages_tier5`'s, its rollbacks `nested_rollback_tier5`'s. Which builds meet (the names keep M6's
 //! matrix, whose kokeWM of the third stage is the subject, M8's today; a host "of stage N" is
-//! the C# default host held to N, the shipped one speaks 2 to 6; M7's and M6's hosts are those
+//! the C# default host held to N, the shipped one speaks 2 to 7; M7's and M6's hosts are those
 //! builds' C# default hosts):
 //!
 //! | kokewm | host | test |
@@ -190,7 +190,7 @@ fn nested_stage1_host_is_refused() {
         Launch::default(),
         |_| {},
     );
-    let refused = "a policy speaks protocol versions 1, kokeWM 2 to 6";
+    let refused = "a policy speaks protocol versions 1, kokeWM 2 to 7";
     let cut = poll(CUT_TIMEOUT, Duration::from_millis(20), || {
         s.kokewm
             .log()

@@ -24,6 +24,15 @@ public sealed record ManageHints
 
     /// <summary>The size mode its client asked for, <see cref="WindowState.Unspecified"/> when none.</summary>
     public WindowState Requested { get; init; }
+
+    /// <summary>Its client says it is a modal dialog of its <see cref="Parent"/> (stage 7), as <see cref="WindowInfo.Modal"/>.</summary>
+    public bool Modal { get; init; }
+
+    /// <summary>What its client calls this toplevel among its own (stage 7), as <see cref="WindowInfo.ToplevelTag"/>; empty: it said nothing.</summary>
+    public string ToplevelTag { get; init; } = "";
+
+    /// <summary>The same for a person to read (stage 7), as <see cref="WindowInfo.ToplevelDescription"/>; empty: it said nothing.</summary>
+    public string ToplevelDescription { get; init; } = "";
 }
 
 /// <summary>What kokeWM knows of the client that asked to activate a window.</summary>

@@ -121,6 +121,26 @@ public sealed record WindowInfo
 
     /// <summary>Its group; null: none, it shows with every group of its output (stage 2 of the contract).</summary>
     public GroupId? Group { get; init; }
+
+    /// <summary>
+    /// Its client says it is a modal dialog of its <see cref="Parent"/> (xdg-dialog-v1; stage 7);
+    /// false without a parent. A later change of this, or of <see cref="ToplevelTag"/> and
+    /// <see cref="ToplevelDescription"/>, is no event: it is in the next call's world.
+    /// </summary>
+    public bool Modal { get; init; }
+
+    /// <summary>
+    /// What its client calls this toplevel among its own (<c>main window</c>, <c>settings</c>),
+    /// untranslated, for rules (xdg-toplevel-tag-v1; stage 7); at most 128 bytes, empty: it said
+    /// nothing. Not <see cref="Tag"/>, which is the policy's.
+    /// </summary>
+    public string ToplevelTag { get; init; } = "";
+
+    /// <summary>
+    /// What its client calls this toplevel for a person to read, translated by the client
+    /// (xdg-toplevel-tag-v1; stage 7); at most 256 bytes, empty: it said nothing.
+    /// </summary>
+    public string ToplevelDescription { get; init; } = "";
 }
 
 /// <summary>What holds the keyboard.</summary>

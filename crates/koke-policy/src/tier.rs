@@ -2,11 +2,15 @@
 //! What a session of each version of the contract is sent (ADR-022 decisions 2, 5, 7, 10;
 //! m4-stage2-freeze 5; m6-stage3-freeze 2; m7-stage4-freeze 2; m8-stage5-freeze 2): kokeWM
 //! makes every message in the shape of its latest version, and [`outgoing`] leaves out what the
-//! session's version does not have. kokeWM speaks versions 2 to 6 (k = 2, J-273: version 1's
+//! session's version does not have. kokeWM speaks versions 2 to 7 (k = 2, J-273: version 1's
 //! sessions are refused at the handshake), and stage 6 adds only what the policy sends (two
 //! commands and a field of a manage reply).
 //!
-//! | What | Version 2 | Version 3 | Version 4 | Versions 5 and 6 |
+//! Version 7's parts are left out of every lower session: `Event::Bell`, and `modal`,
+//! `toplevel_tag` and `toplevel_description` of each `WindowInfo` and of `ManageHints`. The
+//! rest is:
+//!
+//! | What | Version 2 | Version 3 | Version 4 | Versions 5 to 7 |
 //! |---|---|---|---|---|
 //! | `World.pointer` (deprecated) | left out | left out | left out | left out |
 //! | `Activate`'s token | only a client's | only a client's | only a client's | only a client's |
@@ -20,12 +24,12 @@
 //! | `ActivationToken.from_press` | left out | left out | left out | sent |
 
 use crate::contract::{
-    ActivationSource, ActivationToken, DeclarationRefusal, Event, RefusedDeclaration, Request,
-    RequestKind, ToPolicy, WindowInfo, World,
+    ActivationSource, ActivationToken, DeclarationRefusal, Event, ManageHints, RefusedDeclaration,
+    Request, RequestKind, ToPolicy, WindowInfo, World, WorldDelta,
 };
 use crate::groups;
 
-/// `msg` as a session of `version` (2 to 6) is sent it; `None` when that version has no such
+/// `msg` as a session of `version` (2 to 7) is sent it; `None` when that version has no such
 /// message.
 pub fn outgoing(msg: ToPolicy, version: u32) -> Option<ToPolicy> {
     let msg = match msg {
@@ -39,6 +43,10 @@ pub fn outgoing(msg: ToPolicy, version: u32) -> Option<ToPolicy> {
         }),
         msg => msg,
     };
+    if version >= 7 {
+        return Some(msg);
+    }
+    let msg = of_version_6(msg)?;
     if version >= 5 {
         return Some(msg);
     }
@@ -51,6 +59,101 @@ pub fn outgoing(msg: ToPolicy, version: u32) -> Option<ToPolicy> {
         Some(msg)
     } else {
         of_version_2(msg)
+    }
+}
+
+/// `msg` of version 6: without the bell, and without what a client says of its toplevel by
+/// version 7's protocols, wherever a window is told.
+fn of_version_6(msg: ToPolicy) -> Option<ToPolicy> {
+    let windows = |windows: Vec<WindowInfo>| windows.into_iter().map(window_of_version_6).collect();
+    Some(match msg {
+        ToPolicy::FullState(world) => ToPolicy::FullState(World {
+            windows: windows(world.windows),
+            ..world
+        }),
+        ToPolicy::WorldDelta(delta) => ToPolicy::WorldDelta(WorldDelta {
+            windows: windows(delta.windows),
+            ..delta
+        }),
+        ToPolicy::Event(Event::Bell(_)) => return None,
+        ToPolicy::Event(Event::WindowMapped(info)) => {
+            ToPolicy::Event(Event::WindowMapped(window_of_version_6(info)))
+        }
+        ToPolicy::Event(Event::WindowChanged {
+            info,
+            reason,
+            snap_zone,
+            overview,
+        }) => ToPolicy::Event(Event::WindowChanged {
+            info: window_of_version_6(info),
+            reason,
+            snap_zone,
+            overview,
+        }),
+        ToPolicy::Request(Request {
+            seq,
+            budget_ms,
+            kind: RequestKind::Manage { id, hints, pointer },
+        }) => ToPolicy::Request(Request {
+            seq,
+            budget_ms,
+            kind: RequestKind::Manage {
+                id,
+                hints: ManageHints {
+                    modal: false,
+                    toplevel_tag: String::new(),
+                    toplevel_description: String::new(),
+                    ..hints
+                },
+                pointer,
+            },
+        }),
+        msg => msg,
+    })
+}
+
+/// Whether a session of `version` is told `a` and `b` as the same.
+pub fn told_alike(a: &WindowInfo, b: &WindowInfo, version: u32) -> bool {
+    if version >= 7 {
+        return a == b;
+    }
+    let WindowInfo {
+        id,
+        app_id,
+        title,
+        rect,
+        output,
+        state,
+        minimized,
+        hidden_by_policy,
+        parent,
+        home,
+        tag,
+        group,
+        modal: _,
+        toplevel_tag: _,
+        toplevel_description: _,
+    } = a;
+    *id == b.id
+        && *app_id == b.app_id
+        && *title == b.title
+        && *rect == b.rect
+        && *output == b.output
+        && *state == b.state
+        && *minimized == b.minimized
+        && *hidden_by_policy == b.hidden_by_policy
+        && *parent == b.parent
+        && *home == b.home
+        && *tag == b.tag
+        && *group == b.group
+}
+
+fn window_of_version_6(info: WindowInfo) -> WindowInfo {
+    WindowInfo {
+        modal: false,
+        toplevel_tag: String::new(),
+        toplevel_description: String::new(),
+        ..info
     }
 }
 
@@ -508,6 +611,9 @@ mod tests {
             home: None,
             tag: String::new(),
             group: group.map(GroupId),
+            modal: false,
+            toplevel_tag: String::new(),
+            toplevel_description: String::new(),
         }
     }
 
@@ -562,6 +668,9 @@ mod tests {
             min_size: None,
             max_size: None,
             requested: WindowState::Normal,
+            modal: false,
+            toplevel_tag: String::new(),
+            toplevel_description: String::new(),
         }
     }
 

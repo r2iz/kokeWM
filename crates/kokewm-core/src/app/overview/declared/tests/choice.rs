@@ -4,12 +4,35 @@
 //! J-6694) included; a grid with holes numbers its cells and steps past its holes as today's
 //! expo does (J-6687); the INDEX of an item at its place.
 
-use super::super::choice::{Move, index, moved, row};
+use super::super::choice::{Move, index, moved, row, stepped};
 use super::super::mode::{Action, Direction};
 
 /// A 3×2 grid, row by row: items 0 1 2 on row 0, 3 4 5 on row 1.
 fn grid() -> Vec<(i64, i64)> {
     vec![(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)]
+}
+
+/// ADR-035: a step goes past the items another has the focus of, from a stop or from one of
+/// them, either way round.
+#[test]
+fn a_step_goes_past_what_it_may_not_stop_on() {
+    // [dialog, its parent, other, another parent, its dialog]
+    let passes = |i: usize| i == 1 || i == 3;
+    for (from, by, to) in [
+        (0, 1, Some(2)),
+        (2, -1, Some(0)),
+        (0, -1, Some(4)),
+        (0, 2, Some(4)),
+        (0, 3, None),
+        (1, 1, Some(2)),
+        (1, -1, Some(0)),
+        (3, 2, Some(0)),
+        (3, 0, None),
+    ] {
+        assert_eq!(stepped(from, by, 5, passes), to, "{from} by {by}");
+    }
+    assert_eq!(stepped(0, 1, 2, |_| true), None);
+    assert_eq!(stepped(0, 1, 2, |i| i == 1), None, "no other");
 }
 
 #[test]

@@ -222,6 +222,8 @@ pub(crate) struct PolicyBindingId(pub(crate) u32);
 pub(crate) enum Action {
     Emergency(EmergencyAction),
     Spawn(Vec<String>),
+    /// Starts `[bell] command`, which no binding does (`app::bell`).
+    BellCommand(Vec<String>),
     Exit,
     Lock,
     ReloadConfig,

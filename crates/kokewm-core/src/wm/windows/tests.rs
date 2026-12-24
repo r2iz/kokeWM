@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+use std::collections::BTreeMap;
+
 use koke_geom::{GlobalLogical, Point, Rect, Size};
 use proptest::prelude::*;
 
-use super::{ArrivalTicket, ClientFacts, Home, WindowView, Windows, WmError};
+use super::{ArrivalTicket, ClientFacts, Home, ToplevelTag, WindowView, Windows, WmError};
 use crate::input::OutputId;
 use crate::output::configure::HeadIdentity;
 use crate::wm::WindowId;
@@ -179,6 +181,7 @@ fn a_removed_window_is_gone_from_every_part() {
         app_id: "foot".into(),
         title: String::new(),
         parent: Some(parent),
+        modal: false,
         above: false,
     };
     assert_eq!(windows.set_facts(dialog, facts.clone()), Ok(true));
@@ -249,6 +252,157 @@ fn a_dialog_stays_right_in_front_of_its_parent() {
     assert!(windows.is_dialog_of(dialog, parent));
     assert!(!windows.is_dialog_of(parent, dialog) && !windows.is_dialog_of(parent, parent));
     windows.verify_invariants().expect("the invariants hold");
+}
+
+/// Maps a dialog of `parent`, modal or not, in front.
+fn map_dialog(
+    windows: &mut Windows<&'static str>,
+    name: &'static str,
+    parent: WindowId,
+    modal: bool,
+) -> WindowId {
+    let dialog = windows.insert(name);
+    let facts = ClientFacts {
+        modal,
+        ..dialog_of(parent)
+    };
+    windows.set_facts(dialog, facts).expect("known");
+    windows.apply(place(dialog, 0.0, 0.0)).expect("placed");
+    windows.map(dialog, size(10.0, 10.0)).expect("mapped");
+    dialog
+}
+
+/// xdg-dialog: a window the user activates gives the focus to its modal dialog, which goes
+/// in front of the window's other dialogs, and that one to its own; a dialog that is not
+/// modal, or a modal one of another window, takes nothing.
+#[test]
+fn a_modal_dialog_takes_the_focus_of_its_activated_parent() {
+    let mut windows = Windows::default();
+    let parent = mapped(&mut windows, "parent", 0.0, 0.0);
+    let other = mapped(&mut windows, "other", 0.0, 0.0);
+    let modal = map_dialog(&mut windows, "modal", parent, true);
+    let plain = map_dialog(&mut windows, "plain", parent, false);
+    let of_plain = map_dialog(&mut windows, "modal of the plain one", plain, true);
+    windows.apply(WmOp::Focus(Some(other))).expect("focused");
+    assert_eq!(windows.modal_front(other), other);
+    assert_eq!(windows.modal_front(plain), of_plain);
+
+    windows.apply(WmOp::FocusFront(parent)).expect("focused");
+    assert_eq!(windows.focus(), Some(modal));
+    assert_eq!(
+        windows.world().stack,
+        [modal, of_plain, plain, parent, other],
+        "in front of its siblings"
+    );
+
+    let inner = map_dialog(&mut windows, "inner", modal, true);
+    let fronts = [(parent, inner), (modal, inner), (plain, of_plain)];
+    assert_eq!(windows.modal_fronts(), BTreeMap::from(fronts));
+    for (id, _) in windows.iter() {
+        let front = windows.modal_fronts().get(&id).copied().unwrap_or(id);
+        assert_eq!(windows.modal_front(id), front, "one by one or at once");
+    }
+    windows.apply(WmOp::FocusFront(parent)).expect("focused");
+    assert_eq!(windows.focus(), Some(inner), "the innermost modal dialog");
+    windows.unmap(inner).expect("unmapped");
+    assert_eq!(
+        windows.focus(),
+        Some(modal),
+        "not the window focused before"
+    );
+    windows.unmap(modal).expect("unmapped");
+    assert_eq!(windows.focus(), Some(parent));
+    windows.map(modal, size(10.0, 10.0)).expect("mapped");
+    windows.apply(WmOp::Focus(Some(parent))).expect("focused");
+    assert_eq!(windows.focus(), Some(parent), "a plain focus is as it was");
+    windows.verify_invariants().expect("the invariants hold");
+}
+
+/// A modal dialog the user cannot see leaves its parent the focus, whatever hides it.
+#[test]
+fn a_modal_dialog_that_is_not_shown_takes_no_focus() {
+    let mut windows = Windows::default();
+    grouped_desk(&mut windows);
+    let parent = mapped(&mut windows, "parent", 0.0, 0.0);
+    let modal = map_dialog(&mut windows, "modal", parent, true);
+
+    let (away, back) = (Some(GroupId(2)), Some(GroupId(1)));
+    for (hide, show) in [
+        (
+            WmOp::SetMinimized(modal, true),
+            WmOp::SetMinimized(modal, false),
+        ),
+        (WmOp::SetHidden(modal, true), WmOp::SetHidden(modal, false)),
+        (WmOp::SetGroup(modal, away), WmOp::SetGroup(modal, back)),
+    ] {
+        windows.apply(hide).expect("hidden");
+        windows.apply(WmOp::FocusFront(parent)).expect("focused");
+        assert_eq!(windows.focus(), Some(parent), "{hide:?}");
+        windows.apply(show).expect("shown");
+        windows.apply(WmOp::FocusFront(parent)).expect("focused");
+        assert_eq!(windows.focus(), Some(modal), "{show:?}");
+    }
+    windows
+        .apply(WmOp::SetMinimized(parent, true))
+        .expect("minimized");
+    assert_eq!(
+        windows.apply(WmOp::FocusFront(parent)),
+        Err(WmError::NotShown(parent)),
+        "a parent that is not shown"
+    );
+    windows
+        .apply(WmOp::SetMinimized(parent, false))
+        .expect("restored");
+    windows.unmap(modal).expect("unmapped");
+    windows.apply(WmOp::FocusFront(parent)).expect("focused");
+    assert_eq!(windows.focus(), Some(parent), "an unmapped dialog");
+    windows.verify_invariants().expect("the invariants hold");
+}
+
+/// Two windows that call each other their parent (which no client can do) end the search.
+#[test]
+fn a_loop_of_modal_dialogs_ends() {
+    let mut windows = Windows::default();
+    let a = mapped(&mut windows, "a", 0.0, 0.0);
+    let b = map_dialog(&mut windows, "b", a, true);
+    let of_b = ClientFacts {
+        modal: true,
+        ..dialog_of(b)
+    };
+    windows.set_facts(a, of_b).expect("known");
+    assert!([a, b].contains(&windows.modal_front(a)));
+    assert_eq!(windows.modal_fronts().len(), 2);
+}
+
+/// xdg-toplevel-tag: a client's tag is the window's until it unmaps, one set before it maps
+/// again counts, and the policy's tag is another.
+#[test]
+fn a_clients_tag_goes_when_the_window_unmaps() {
+    let mut windows = Windows::default();
+    let a = mapped(&mut windows, "a", 0.0, 0.0);
+    windows.set_tag(a, "the policy's".into()).expect("known");
+    let said = ToplevelTag {
+        tag: "settings".into(),
+        description: "The settings".into(),
+    };
+    assert_eq!(windows.set_toplevel_tag(a, said.clone()), Ok(true));
+    let generation = windows.generation();
+    assert_eq!(windows.set_toplevel_tag(a, said.clone()), Ok(false));
+    assert_eq!(windows.generation(), generation, "nothing changed");
+    assert_eq!(windows.world().windows[0].toplevel_tag, said);
+
+    windows.unmap(a).expect("unmapped");
+    assert_eq!(windows.toplevel_tag(a), Some(&ToplevelTag::default()));
+    windows.set_toplevel_tag(a, said.clone()).expect("known");
+    windows.unmap(a).expect("it is unmapped already");
+    windows.map(a, size(10.0, 10.0)).expect("mapped");
+    let view = &windows.world().windows[0];
+    assert_eq!(view.toplevel_tag, said);
+    assert_eq!(view.tag, "the policy's");
+
+    windows.remove(a);
+    assert_eq!(windows.toplevel_tag(a), None);
+    assert_eq!(windows.set_toplevel_tag(a, said), Err(WmError::Unknown(a)));
 }
 
 /// m3-plan P4's remainder (J-421): a window its client says to keep above (a portal's

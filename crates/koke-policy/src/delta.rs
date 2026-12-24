@@ -257,6 +257,9 @@ mod tests {
             home: None,
             tag: String::new(),
             group: None,
+            modal: false,
+            toplevel_tag: String::new(),
+            toplevel_description: String::new(),
         }
     }
 

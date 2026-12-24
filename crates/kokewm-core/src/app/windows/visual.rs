@@ -267,7 +267,8 @@ impl State {
     /// Whether output `id`'s latest frame drew something in motion that asks for its next
     /// frame: a window or a ghost (fx), the overview or the cube, a decoration (moving now: a
     /// backend watches what starts), a live cursor, a stale glass past the blur area that
-    /// waits to blur again (judgment-log 134), a button of the agent controls.
+    /// waits to blur again (judgment-log 134), a button of the agent controls, a flash of the
+    /// bell.
     pub(crate) fn output_animating(&self, id: OutputId) -> bool {
         self.output_animating_at(id, self.clock.now())
     }
@@ -282,6 +283,7 @@ impl State {
             || self.cursor_animating(id)
             || self.kept_glasses_need_frame(id)
             || self.agent_ui_moves(id, target)
+            || self.bell_needs_frame(id, target)
     }
 
     /// Output `id`'s frame for `target` begins (its scene is made): when it is told drawn
@@ -295,6 +297,7 @@ impl State {
     pub(in crate::app) fn animations_output_gone(&mut self, id: OutputId) {
         self.animation_targets.remove(&id);
         self.animation_ticks.remove(&id);
+        self.bell_output_gone(id);
     }
 
     /// Output `id` redrew as `redraw`: if it drew a window in motion, it asks for the next

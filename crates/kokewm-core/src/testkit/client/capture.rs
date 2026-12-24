@@ -300,6 +300,26 @@ impl TestClient {
         Ok(frame)
     }
 
+    /// Captures a frame of `capture` into a single-pixel buffer.
+    #[cfg(test)]
+    pub(crate) fn capture_frame_into_pixel(
+        &mut self,
+        capture: ClientCapture,
+    ) -> Result<ClientCaptureFrame, ClientError> {
+        let buffer = self.pixel_buffer([u32::MAX; 4])?;
+        let frame = self.create_capture_frame(capture)?;
+        let entry = self
+            .events
+            .capture
+            .frames
+            .get_mut(frame.0)
+            .ok_or(ClientError::UnknownBuffer)?;
+        entry.object.attach_buffer(&buffer);
+        entry.object.damage_buffer(0, 0, 1, 1);
+        entry.object.capture();
+        Ok(frame)
+    }
+
     /// Attaches a new ARGB8888 shm buffer of `width` x `height` to `frame`, all of it
     /// damaged, without capturing it.
     pub fn attach_capture_buffer(

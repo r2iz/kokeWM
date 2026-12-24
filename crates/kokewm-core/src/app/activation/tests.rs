@@ -6,6 +6,7 @@
 
 use std::time::Duration;
 
+use koke_geom::{Point, Rect, Size};
 use koke_policy::contract::{ChangeReason, Event};
 use tracing::Level;
 use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
@@ -126,6 +127,34 @@ impl Session {
             .map(|&(_, outcome)| outcome)
             .collect()
     }
+}
+
+/// ADR-035 decision 2: an activation of a window with a modal dialog in front gives the dialog
+/// the keyboard, and counts; when the dialog goes, the window has it.
+#[test]
+fn an_activated_window_gives_the_keyboard_to_its_modal_dialog() {
+    let mut s = Session::new();
+    let (dialog, dialog_id) = s.map_dialog(false);
+    let hint = s.b.xdg_dialog(dialog).expect("a dialog object");
+    hint.set_modal();
+    s.settle();
+    // Off `a`'s window, which it would cover.
+    let size = Size::new(64.0, 48.0).expect("a size");
+    let beside = Rect::new(Point::new(400.0, 400.0), size).expect("a rect");
+    let place = Effect::Wm(WmOp::Place(dialog_id, beside));
+    s.fixture.state_mut().apply_effect(place);
+    s.fixture.click(80.0, 70.0);
+    s.settle();
+    assert_eq!(s.focus(), Some(s.ida));
+    let token = s.token_of_a();
+    s.b_activates(s.wb, &token);
+    assert_eq!(s.focus(), Some(dialog_id));
+    assert_eq!(s.front(), dialog_id);
+    assert_eq!(s.outcomes().last(), Some(&Outcome::Activated));
+
+    s.b.destroy_toplevel(dialog).expect("destroyed");
+    s.settle();
+    assert_eq!(s.focus(), Some(s.idb), "not the window focused before");
 }
 
 /// The application of the link a user opened in `a` (which holds the keyboard) passes `a`'s

@@ -201,6 +201,10 @@ impl Launcher for FixtureBackend {
         self.programs.push(argv.to_vec());
     }
 
+    fn start_bell_command(&mut self, argv: &[String]) {
+        self.programs.push(argv.to_vec());
+    }
+
     fn restart_service(&mut self, svc: ServiceId) {
         self.restarts.push(svc);
     }
@@ -392,13 +396,6 @@ impl Fixture {
     /// The compositor state, for queries.
     pub fn state(&self) -> &State {
         &self.data.state
-    }
-
-    #[cfg(test)]
-    pub(crate) fn offer_single_pixel_buffers(&self) {
-        smithay::wayland::single_pixel_buffer::SinglePixelBufferState::new::<State>(
-            &self.display.handle(),
-        );
     }
 
     /// The compositor state.

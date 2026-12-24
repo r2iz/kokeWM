@@ -349,6 +349,9 @@ fn recipe_world(windows: u32, title: usize, last: usize) -> World {
                 home: None,
                 tag: String::new(),
                 group: None,
+                modal: false,
+                toplevel_tag: String::new(),
+                toplevel_description: String::new(),
             })
             .collect(),
         stack: Vec::new(),

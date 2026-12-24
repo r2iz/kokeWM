@@ -24,4 +24,4 @@ pub(crate) use arrivals::{Arrival, ArrivalTicket};
 pub(crate) use home::Home;
 pub use registry::{WindowId, WindowRegistry};
 pub use windows::Windows;
-pub(crate) use windows::{ClientFacts, Snapshot, WindowView};
+pub(crate) use windows::{ClientFacts, Snapshot, ToplevelTag, WindowView};

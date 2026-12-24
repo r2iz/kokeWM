@@ -115,6 +115,7 @@ static partial class WireMapping
         W.Event.KindOneofCase.OverviewCustom => ToSdk(e.OverviewCustom),
         W.Event.KindOneofCase.ShaderRejected => ToSdk(e.ShaderRejected),
         W.Event.KindOneofCase.PointerHover => ToSdk(e.PointerHover),
+        W.Event.KindOneofCase.Bell => new Sdk.Event.Bell(ToSdkOrNull(e.Bell.Window)),
         _ => null,
     };
 
@@ -329,6 +330,9 @@ static partial class WireMapping
         Home = window.Home is { } home ? new Sdk.Home(ToSdk(home.Head), ToSdk(home.Rect)) : null,
         Tag = window.Tag,
         Group = window.Group is { } group ? ToSdk(group) : null,
+        Modal = window.Modal,
+        ToplevelTag = window.ToplevelTag,
+        ToplevelDescription = window.ToplevelDescription,
     };
 
     static Sdk.ManageHints ToSdk(W.ManageHints hints) => new()
@@ -340,6 +344,9 @@ static partial class WireMapping
         MinSize = hints.MinSize is { } min ? ToSdk(min) : null,
         MaxSize = hints.MaxSize is { } max ? ToSdk(max) : null,
         Requested = (Sdk.WindowState)hints.Requested,
+        Modal = hints.Modal,
+        ToplevelTag = hints.ToplevelTag,
+        ToplevelDescription = hints.ToplevelDescription,
     };
 
     static Sdk.HeadIdentity ToSdk(W.HeadIdentity? head) => head is null
