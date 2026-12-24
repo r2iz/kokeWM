@@ -119,7 +119,7 @@ use super::frame_callbacks::FramePace;
 use super::frame_counts::{Attempt, IterationAsks};
 use super::output_config::{self, ConfigureOutputsError, Step};
 use super::output_planes::{either, output_facts, plane_settings, riding, zero_copy};
-use super::present_failures::{OUT_OF_FDS_FOR, Verdict};
+use super::present_failures::{Cause, OUT_OF_FDS_FOR, Verdict};
 use super::presentation::{Redraw, Shown};
 use super::profiles::{OutputSettings, OutputWishes};
 use super::rebuild_host::OutputsRebuild;
@@ -160,6 +160,7 @@ use crate::output::render_state::{FrameError, FrameOutcome, RENDER_FAILED, show_
 use crate::output::{
     InvalidateReason, OutputRenderState, OutputViewSource as _, PlaneFlags, PresentError,
 };
+use crate::vk_smithay::frame::is_gpu_busy;
 use crate::vk_smithay::{OutputScene, VkRenderer};
 use changes::HDR_PLAN_UNDONE;
 use color::HdrMode;
@@ -1358,7 +1359,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             let decision = h
                 .clock
                 .handle(ClockEvent::Presented(PresentOutcome::Failed), now);
-            self.present_failure_counted(head, true, now);
+            self.present_failure_counted(head, Cause::OutOfFds, now);
             self.apply(head, decision);
         }
         if let Some(h) = self.heads.get_mut(head)
@@ -2091,8 +2092,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         // A fifo barrier the redraw latched clears at the output's next frame.
         let mut scene_submit = None;
         let mut latched = false;
-        // The present failed for want of fds (`app::present_failures`).
-        let mut out_of_fds = false;
+        // Why the present failed, if it did (`app::present_failures`).
+        let mut cause = Cause::Other;
         let kind = match result {
             Ok(FrameOutcome::Queued {
                 frame,
@@ -2240,8 +2241,14 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                     h.drawing = None;
                     h.name.clone()
                 });
-                out_of_fds = e.error.out_of_fds(at_fd_limit);
-                match self.present_failed(e, of, out_of_fds, connector.as_deref()) {
+                cause = if is_gpu_busy(&e.error) {
+                    Cause::GpuBusy
+                } else if e.error.out_of_fds(at_fd_limit) {
+                    Cause::OutOfFds
+                } else {
+                    Cause::Other
+                };
+                match self.present_failed(e, of, cause, connector.as_deref()) {
                     Some(kind) => kind,
                     None => return,
                 }
@@ -2253,7 +2260,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let decision = h.clock.handle_presentation(kind, scene_submit, now);
         if kind == PresentOutcome::Failed {
             self.vrr_present_failed(head);
-            self.present_failure_counted(head, out_of_fds, now);
+            self.present_failure_counted(head, cause, now);
         }
         self.apply(head, decision);
         if latched && let Some(h) = self.heads.get_mut(head) {
@@ -2263,17 +2270,18 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.observe_vrr(head);
     }
 
-    /// A failed present of `head` (`out_of_fds`: for want of fds), which its clock was told
+    /// A failed present of `head` (for `cause`), which its clock was told
     /// of, joins its run of failures (`app::present_failures`): the session goes on, the
     /// want of fds is told, or the session ends.
-    fn present_failure_counted(&mut self, head: HeadId, out_of_fds: bool, now: MonoTime) {
+    fn present_failure_counted(&mut self, head: HeadId, cause: Cause, now: MonoTime) {
         let Some(h) = self.heads.get_mut(head) else {
             return;
         };
-        match h
-            .failures
-            .failed(out_of_fds, h.clock.consecutive_failures(), now)
-        {
+        let in_a_row = h.clock.consecutive_failures();
+        if cause == Cause::GpuBusy && in_a_row == 1 {
+            tracing::warn!(connector = %h.name, "{NO_ROOM}");
+        }
+        match h.failures.failed(cause, in_a_row, now) {
             Verdict::Retry {
                 tell_out_of_fds: false,
             } => {}
@@ -2326,15 +2334,14 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
     }
 
-    /// What a failed present of a frame `of` (for want of fds if `out_of_fds`:
-    /// `PresentError::out_of_fds`) on the head of `connector` (for the log) means for the
-    /// pacing; `None` if the session ends. The frame's client buffers stay alive until the GPU
-    /// is done when it may have been submitted (CT-6).
+    /// What a failed present of a frame `of` (for `cause`) on the head of `connector` (for the
+    /// log) means for the pacing; `None` if the session ends. The frame's client buffers stay
+    /// alive until the GPU is done when it may have been submitted (CT-6).
     fn present_failed(
         &mut self,
         e: FrameError,
         of: FrameOf,
-        out_of_fds: bool,
+        cause: Cause,
         connector: Option<&str>,
     ) -> Option<PresentOutcome> {
         if let Some(point) = e.hold_point(self.runtime.last_submitted()) {
@@ -2366,7 +2373,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 Some(PresentOutcome::Failed)
             }
             // One WARN for a run of failures for want of fds (`presented`), the rest at DEBUG.
-            error @ PresentError::Kms(_) if out_of_fds => {
+            error @ PresentError::Kms(_) if cause == Cause::OutOfFds => {
                 tracing::debug!(%error, "KMS refused a frame for want of fds; retrying");
                 Some(PresentOutcome::Failed)
             }
@@ -2381,17 +2388,19 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                         return None;
                     }
                 }
-                // One WARN for a run of failures for want of fds (`presented`), the rest at
-                // DEBUG (H1-7).
-                if out_of_fds {
-                    tracing::debug!(
+                // One WARN for a run of failures for want of fds, or of room on the GPU
+                // (`present_failure_counted`), the rest at DEBUG (H1-7).
+                match cause {
+                    Cause::OutOfFds | Cause::GpuBusy => tracing::debug!(
                         connector,
+                        ?cause,
                         error = %error.with_causes(),
-                        "presenting a frame failed for want of fds; retrying"
-                    );
-                } else {
-                    tracing::warn!(connector, error = %error.with_causes(), "{RENDER_FAILED}");
-                    tracing::warn!(%error, "presenting a frame failed; retrying");
+                        "presenting a frame failed for now; retrying"
+                    ),
+                    Cause::Other => {
+                        tracing::warn!(connector, error = %error.with_causes(), "{RENDER_FAILED}");
+                        tracing::warn!(%error, "presenting a frame failed; retrying");
+                    }
                 }
                 Some(PresentOutcome::Failed)
             }
@@ -2626,6 +2635,9 @@ pub(crate) fn run(cfg: LaunchConfig, signals: SessionSignals) -> Result<ExitStat
     }
     status
 }
+
+/// The log line of the first of a run of presents that found the GPU busy.
+const NO_ROOM: &str = "the GPU is behind: no room for another frame until it is done with one";
 
 /// Whether kokeWM's open fds are at its limit now (judgment-log 135.7): asked of a failed
 /// present whose errno does not tell whether it failed for want of fds.
