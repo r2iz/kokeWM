@@ -621,10 +621,14 @@ TTY とヘッドレスでは、既定で番号が最も小さい render node を
 
 ### Apple Silicon / Asahi Linux
 
-実験段階です。現在の Asahi Linux カーネルと、Vulkan ドライバ Honeykrisp および GBM を提供する Mesa が必要です。`scripts/system-install.sh` はネイティブの `aarch64-unknown-linux-gnu` を選び、ライセンスバンドルにも同じターゲットを使います。クロスパッケージングや AUR レシピの変更は含みません。
+Aurora Silicon の Borealis と Asahi Linux の Honeykrisp では、Vulkan の描画用 GPU と画面出力用 Apple DCP を別々に選びます。Borealis が GPU 側の primary ノードを返す機種でも、出力には DCP を使います。`KOKE_KMS_NODE` を指定した場合はそちらを優先します。
 
-1. `uname -m` が `aarch64`、`vulkaninfo --summary` に `Honeykrisp` が出ることを確認します。
-2. TTY（仮想コンソール）にログインし、通常の Wayland セッションにする前に、ビルドした `kokewm` で `kokewm --tty-check --exit-after 10s` を実行します。画面にテストパターンが出ること、終了時にコンソールに戻ることを確認します。
+Aurora の ARM64 マシンで `scripts/build-aurora-local.sh` を実行すると、Rust の実行ファイルを `target/release/` にビルドし、重複した転送先を持つ LDP 命令の検査と D-Bus のテストを行います。システムへのインストールや C# ポリシーのビルドは別途必要です。
+
+実験段階です。現在の Asahi Linux カーネルと、Vulkan ドライバ Honeykrisp または Borealis、および GBM を提供する Mesa が必要です。`scripts/system-install.sh` はネイティブの `aarch64-unknown-linux-gnu` を選び、ライセンスバンドルにも同じターゲットを使います。クロスパッケージングや AUR レシピの変更は含みません。
+
+1. `uname -m` が `aarch64`、`vulkaninfo --summary` に `Honeykrisp` または `Borealis` が出ることを確認します。
+2. TTY（仮想コンソール）にログインし、通常の Wayland セッションにする前に、ビルドした `kokewm` で `kokewm --backend tty --tty-check` を実行します。画面を切り替えずに、GPU と出力の初期化を確認できます。
 3. ログの `gpu` には描画デバイスのメジャー・マイナー番号、`kms opened` には選んだ Apple DCP の `card*` と `split=true` が出ます。Honeykrisp の GPU と DCP は別の DRM デバイスです。通常は同じ seat にある Apple DCP カードのうち、接続済みで有効な出力があるものを優先します。同じ順位のカードが複数ある場合は、`/sys/class/drm/card*-*/status` で対象を確認し、`KOKE_KMS_NODE` にその `card*` のパスを指定します。描画用のノードを手動で選ぶ場合は別に `KOKE_GPU_NODE` を指定します。ノードの番号は機種や起動によって異なります。
 4. TTY チェックが通ったら通常のセッションでウィンドウを開き、全画面表示と終了を試します。GPU と KMS が別のときはクライアントバッファの直接スキャンアウトを使わず、Vulkan で合成します。実機での DMA-BUF、サスペンド復帰、外部画面、HDR、VRR は未検証です。
 

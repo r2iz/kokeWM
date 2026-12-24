@@ -224,21 +224,22 @@ fn requested_kms_card(dri: &Path, cards: &[PathBuf], requested: &Path) -> io::Re
     ))
 }
 
-/// The TTY display device. Normally the Vulkan GPU's own primary node; Honeykrisp
-/// exposes only a render node, so its display is provided by a separate Apple DCP card.
+/// Borealis exposes a primary node on the GPU, but the connectors belong to
+/// Apple DCP. Honeykrisp can also expose just a render node.
+fn uses_apple_dcp(driver: &str) -> bool {
+    matches!(driver, "Honeykrisp" | "Borealis")
+}
+
+/// Prefer an explicit selection, then Apple DCP or the GPU's own primary node.
 pub(crate) fn session_kms_node(
     seat: &str,
     primary: Option<DrmNodeId>,
     driver: &str,
 ) -> Result<(DrmNodeId, PathBuf), TtyError> {
     let requested = std::env::var_os("KOKE_KMS_NODE");
-    if requested.is_none() {
-        if let Some(primary) = primary {
-            return node_path(primary).map(|path| (primary, path));
-        }
-        if driver != "Honeykrisp" {
-            return Err(TtyError::NoDisplayGpu);
-        }
+    if requested.is_none() && !uses_apple_dcp(driver) {
+        let primary = primary.ok_or(TtyError::NoDisplayGpu)?;
+        return node_path(primary).map(|path| (primary, path));
     }
     let cards = smithay::backend::udev::all_gpus(seat).map_err(TtyError::SelectDisplay)?;
     let path = if let Some(requested) = requested {
@@ -296,6 +297,14 @@ mod tests {
 
     fn names(names: &[&str]) -> Vec<OsString> {
         names.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn apple_drivers_use_dcp_even_when_the_gpu_has_a_primary_node() {
+        assert!(uses_apple_dcp("Borealis"));
+        assert!(uses_apple_dcp("Honeykrisp"));
+        assert!(!uses_apple_dcp("radv"));
+        assert!(!uses_apple_dcp(""));
     }
 
     #[test]
