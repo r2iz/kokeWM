@@ -2,12 +2,18 @@
 //! xdg_wm_base handling: the toplevels' requests here, the popups' in `app::popups`.
 //!
 //! A toplevel's requests for a size mode, to be minimized, and to be moved or resized go the
-//! ways of `app::arrange` and `app::interactive`.
+//! ways of `app::arrange` and `app::interactive`. Whether a dialog is modal (xdg-dialog) is
+//! one of the facts its client says of it, as its parent is; what a modal dialog does is
+//! `wm::Windows::modal_front`'s.
+
+#[cfg(all(test, feature = "testkit"))]
+mod dialog_tests;
 
 use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge;
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_seat::WlSeat;
 use smithay::utils::Serial;
+use smithay::wayland::shell::xdg::dialog::{ToplevelDialogHint, XdgDialogHandler};
 use smithay::wayland::shell::xdg::{
     PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
 };
@@ -115,6 +121,15 @@ impl XdgShellHandler for State {
             && let Some(edges) = resize_edges(edges)
         {
             self.client_interactive(&surface, serial, Interaction::Resize(edges));
+        }
+    }
+}
+
+impl XdgDialogHandler for State {
+    /// `set_modal` and its end count at once: the next click of the parent goes by them.
+    fn dialog_hint_changed(&mut self, toplevel: ToplevelSurface, _: ToplevelDialogHint) {
+        if let Some(id) = self.window_of(toplevel.wl_surface()) {
+            let _known = self.windows.set_facts(id, self.client_facts(&toplevel));
         }
     }
 }

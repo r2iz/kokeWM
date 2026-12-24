@@ -225,6 +225,15 @@
 #[agent]
 #control = false
 
+## A program's bell (xdg-system-bell). kokeWM makes no sound of its own. visual flashes the
+## frame of the window that rings, or the edge of the output under the pointer for a program
+## that names no window. command starts a program with its arguments (not a shell line). Both
+## at most every half second, and neither on a locked screen:
+##   [bell]
+##   command = ["pw-play", "/usr/share/sounds/freedesktop/stereo/bell.oga"]
+#[bell]
+#visual = true
+
 ## The decorations' fonts: the families the generic names sans-serif, serif and monospace
 ## map to (1 to 64 bytes each), among fontconfig's fonts (kokewm --font-dir DIR reads DIR's
 ## alone). CJK text falls back by the locale (LC_ALL, LC_CTYPE or LANG).

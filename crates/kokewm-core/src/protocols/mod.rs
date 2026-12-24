@@ -16,6 +16,7 @@ pub(crate) mod output_management;
 pub(crate) mod output_power;
 #[cfg(test)]
 pub(crate) mod protocol_xml;
+pub(crate) mod system_bell;
 pub(crate) mod tearing_control;
 pub(crate) mod text_input_v3;
 pub(crate) mod virtual_keyboard;

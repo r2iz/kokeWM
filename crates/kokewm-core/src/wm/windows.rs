@@ -48,9 +48,21 @@ pub(crate) struct ClientFacts {
     pub(crate) title: String,
     /// The window it is a dialog of.
     pub(crate) parent: Option<WindowId>,
+    /// It says it is modal (xdg-dialog), which counts only while it is a dialog of a window.
+    pub(crate) modal: bool,
     /// Its client is the portal's dialogs' (`ClientCaps::PORTAL_DIALOG`): it stays in front
     /// of the other windows, with its family ([`Stack`]).
     pub(crate) above: bool,
+}
+
+/// What a client tagged its toplevel with (xdg-toplevel-tag; empty: nothing), until it
+/// unmaps. The policy's own tag of a window is another thing ([`WindowView::tag`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ToplevelTag {
+    /// The same in every run of the client and every language.
+    pub(crate) tag: String,
+    /// For the user to read.
+    pub(crate) description: String,
 }
 
 /// One mapped window, as the window manager sees it.
@@ -68,6 +80,8 @@ pub(crate) struct WindowView {
     pub(crate) home: Option<Home>,
     /// The policy's tag (empty: none).
     pub(crate) tag: String,
+    /// Its client's.
+    pub(crate) toplevel_tag: ToplevelTag,
     /// Its group, if any.
     pub(crate) group: Option<GroupId>,
     /// The output it overlaps most, if any.
@@ -143,6 +157,7 @@ struct Managed {
     going_back: Option<Rect<f64, GlobalLogical>>,
     /// The policy's tag, kept for the window's life whichever policy decides.
     tag: String,
+    toplevel_tag: ToplevelTag,
     group: Option<GroupId>,
     /// A move's drop snapped it to a part of an output (a zone that does not maximize), at
     /// the edges of the output its part touches: a move takes it back to its own size, as
@@ -237,6 +252,7 @@ impl<P> Windows<P> {
                 restore: None,
                 going_back: None,
                 tag: String::new(),
+                toplevel_tag: ToplevelTag::default(),
                 group: None,
                 snapped: None,
                 tiled: TiledEdges::NONE,
@@ -371,14 +387,15 @@ impl<P> Windows<P> {
         Ok(())
     }
 
-    /// Unmaps window `id`: it leaves the stack, and the focus if it had it. It keeps its
-    /// place for when it maps again.
+    /// Unmaps window `id`: it leaves the stack, and the focus if it had it, and loses its
+    /// client's tag. It keeps its place for when it maps again.
     pub(crate) fn unmap(&mut self, id: WindowId) -> Result<(), WmError> {
         let managed = self.managed_mut(id)?;
         if !managed.mapped {
             return Ok(());
         }
         managed.mapped = false;
+        managed.toplevel_tag = ToplevelTag::default();
         self.stack.remove(id, parent_in(&self.registry));
         self.arrivals.forget(id);
         let shows = shows_in(&self.registry, &self.groups, self.dragged, &self.arrivals);
@@ -459,6 +476,17 @@ impl<P> Windows<P> {
                 self.focus.set(Some(id));
                 #[cfg(test)]
                 self.forget_hidden_by_own_size(None);
+            }
+            WmOp::FocusFront(id) => {
+                let dialogs = self.modal_dialogs(id);
+                if let Some(&front) = dialogs.last() {
+                    self.stack.raise(front, parent_in(&self.registry));
+                }
+                // Each in turn, so that the focus goes back along them as they close.
+                self.apply(WmOp::Focus(Some(id)))?;
+                for dialog in dialogs {
+                    self.apply(WmOp::Focus(Some(dialog)))?;
+                }
             }
             WmOp::Raise(id) => {
                 self.mapped(id)?;
@@ -770,6 +798,26 @@ impl<P> Windows<P> {
         Ok(changed)
     }
 
+    /// The client of window `id` tagged it with `toplevel_tag`. Returns whether that changed.
+    pub(crate) fn set_toplevel_tag(
+        &mut self,
+        id: WindowId,
+        toplevel_tag: ToplevelTag,
+    ) -> Result<bool, WmError> {
+        let managed = self.managed_mut(id)?;
+        let changed = managed.toplevel_tag != toplevel_tag;
+        managed.toplevel_tag = toplevel_tag;
+        if changed {
+            self.bump();
+        }
+        Ok(changed)
+    }
+
+    /// What the client of window `id` tagged it with, if `id` is live.
+    pub(crate) fn toplevel_tag(&self, id: WindowId) -> Option<&ToplevelTag> {
+        self.managed(id).ok().map(|managed| &managed.toplevel_tag)
+    }
+
     /// Moves window `id` to `at`, off a monitor that went away, and remembers `home` (where
     /// it was) unless it keeps one from a monitor that went before. What it goes back to from
     /// its mode moves as far, kept inside `within` (the output it goes to) if given.
@@ -946,6 +994,32 @@ impl<P> Windows<P> {
             .any(|p| p == of)
     }
 
+    /// The window to focus when the user activates window `id`: the last of
+    /// [`Self::modal_dialogs`], or `id` itself without one.
+    pub(crate) fn modal_front(&self, id: WindowId) -> WindowId {
+        self.modal_dialogs(id).last().copied().unwrap_or(id)
+    }
+
+    /// The modal dialogs in front of window `id` while it is shown: the frontmost of its own
+    /// that are shown, then that dialog's, and so on.
+    fn modal_dialogs(&self, id: WindowId) -> Vec<WindowId> {
+        let mut dialogs = Vec::new();
+        let mut of = id;
+        while self.is_shown(of)
+            && let Some(dialog) = self.stack.front_to_back().iter().copied().find(|&w| {
+                self.facts(w)
+                    .is_some_and(|f| f.modal && f.parent == Some(of))
+                    && self.is_shown(w)
+            })
+            && dialog != id
+            && !dialogs.contains(&dialog)
+        {
+            dialogs.push(dialog);
+            of = dialog;
+        }
+        dialogs
+    }
+
     /// Where window `id` is drawn: its position while it is shown (see the module
     /// documentation).
     pub(crate) fn shown_at(&self, id: WindowId) -> Option<Point<f64, GlobalLogical>> {
@@ -1027,6 +1101,7 @@ impl<P> Windows<P> {
                     hidden: m.hidden,
                     home: m.home.clone(),
                     tag: m.tag.clone(),
+                    toplevel_tag: m.toplevel_tag.clone(),
                     group: m.group,
                     output: self.groups.output_of(rect),
                 })

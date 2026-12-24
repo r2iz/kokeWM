@@ -6,8 +6,11 @@
 //! `app::decoration`. With xdg-foreign (v1 and v2, kokeWM's own `protocols::xdg_foreign`,
 //! one table), a client exports its toplevel's handle and another client (a portal) imports
 //! it and makes it the parent of a dialog of its own: the dialog is then a dialog of that
-//! window (`app::xdg_foreign`). The panels, wallpapers and launchers of wlr-layer-shell are
-//! `app::layers`.
+//! window (`app::xdg_foreign`). What a client says beside about its toplevels: that a dialog
+//! is modal (xdg-dialog, `app::xdg_shell`) and what the toplevel is, for policies
+//! (xdg-toplevel-tag, `app::toplevel_tag`); and the bell it rings for them (xdg-system-bell,
+//! kokeWM's own `protocols::system_bell`; `app::bell`). The panels, wallpapers and launchers of
+//! wlr-layer-shell are `app::layers`.
 
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
@@ -19,15 +22,20 @@ use smithay::wayland::shell::kde::decoration::KdeDecorationState;
 use smithay::wayland::shell::xdg::XdgShellState;
 use smithay::wayland::shell::wlr_layer::WlrLayerShellState;
 use smithay::wayland::shell::xdg::decoration::XdgDecorationState;
+use smithay::wayland::shell::xdg::dialog::XdgDialogState;
 use smithay::wayland::xdg_toplevel_icon::XdgToplevelIconManager;
+use smithay::wayland::xdg_toplevel_tag::XdgToplevelTagManager;
 
 use crate::app::State;
+use crate::protocols::system_bell;
 use crate::protocols::xdg_foreign::{self, XdgForeign};
 
 pub(crate) struct ShellGlobals {
     pub(crate) compositor: CompositorState,
     pub(crate) xdg_shell: XdgShellState,
     _toplevel_icon: XdgToplevelIconManager,
+    _dialog: XdgDialogState,
+    _toplevel_tag: XdgToplevelTagManager,
     #[expect(dead_code, reason = "held for its global")]
     pub(crate) xdg_decoration: XdgDecorationState,
     pub(crate) kde_decoration: KdeDecorationState,
@@ -40,12 +48,15 @@ impl ShellGlobals {
     /// says otherwise (`State::config_applied`).
     pub(super) fn new(display: &DisplayHandle) -> Self {
         xdg_foreign::create_globals::<State>(display);
+        system_bell::create_global::<State>(display);
         let mut toplevel_icon = XdgToplevelIconManager::new::<State>(display);
         toplevel_icon.replace_icon_sizes([16, 24, 32, 48, 64]);
         Self {
             compositor: CompositorState::new_v6::<State>(display),
             xdg_shell: XdgShellState::new::<State>(display),
             _toplevel_icon: toplevel_icon,
+            _dialog: XdgDialogState::new::<State>(display),
+            _toplevel_tag: XdgToplevelTagManager::new::<State>(display),
             xdg_decoration: XdgDecorationState::new::<State>(display),
             kde_decoration: KdeDecorationState::new::<State>(display, KdeDefaultMode::Client),
             xdg_foreign: XdgForeign::default(),

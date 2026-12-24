@@ -1324,6 +1324,8 @@ mod tier5_hover;
 mod tier5_activation;
 // A new window's and a window's tiled edges, taken from the sixth stage alone.
 mod tier6_tiled;
+// What clients say of their toplevels, and the bell, from the seventh stage alone.
+mod tier7;
 mod workspace;
 // The homes end to end with the C# default host (m7 dog2, J-8150).
 mod homes_csharp;

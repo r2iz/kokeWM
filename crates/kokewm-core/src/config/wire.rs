@@ -95,6 +95,8 @@ pub(super) struct Settings {
     ui: UiConfig,
     #[serde(deserialize_with = "table")]
     agent: AgentConfig,
+    #[serde(deserialize_with = "table")]
+    bell: BellConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -289,6 +291,9 @@ impl Settings {
         if let Some(command) = &self.policy.host {
             check_command("policy.host".into(), command, problems);
         }
+        if let Some(command) = &self.bell.command {
+            check_command("bell.command".into(), command, problems);
+        }
         if let Some(path) = &self.policy.path
             && (path.trim().is_empty() || path.contains('\0'))
         {
@@ -320,6 +325,7 @@ impl Settings {
             capture: self.capture,
             ui: self.ui,
             agent: self.agent,
+            bell: self.bell,
         }
     }
 }

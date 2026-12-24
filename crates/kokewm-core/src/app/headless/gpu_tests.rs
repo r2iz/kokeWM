@@ -42,6 +42,7 @@ mod losses;
 mod shader_losses;
 mod shares;
 mod shots;
+mod small_protocols;
 mod starts;
 mod text_shadows;
 

@@ -9,6 +9,7 @@ mod agent_observe;
 mod agent_transport;
 mod agent_ui;
 mod arrange;
+mod bell;
 mod capture;
 mod census_curve;
 pub mod census_keys;
@@ -123,6 +124,7 @@ pub(crate) mod supervisor;
 pub(crate) mod thumbnails;
 mod toplevel_icons;
 mod toplevel_list;
+mod toplevel_tag;
 mod transitions;
 mod trial;
 pub(crate) mod tty;
@@ -209,6 +211,7 @@ pub struct State {
     agent_seats: agent_delivery::AgentSeats,
     agent_observe: agent_observe::Observations,
     agent_ui: agent_ui::AgentUi,
+    bell: bell::Bell,
     /// The pointer's cursor (`app::cursor`).
     cursor: cursor::PointerCursor,
     /// The drag between clients in progress (`app::dnd`).
@@ -387,6 +390,7 @@ impl State {
             agent_seats: agent_delivery::AgentSeats::default(),
             agent_observe: agent_observe::Observations::default(),
             agent_ui: agent_ui::AgentUi::default(),
+            bell: bell::Bell::default(),
             cursor,
             drag: None,
             drop_taken: false,

@@ -941,7 +941,7 @@ impl State {
                 }
                 self.redraw_scene();
             }
-            WmOp::Raise(_) | WmOp::Lower(_) => self.redraw_scene(),
+            WmOp::Raise(_) | WmOp::Lower(_) | WmOp::FocusFront(_) => self.redraw_scene(),
             WmOp::Focus(_) | WmOp::SetMode(..) => {}
         }
         self.switchers_follow_windows();

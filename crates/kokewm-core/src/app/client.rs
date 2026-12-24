@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use koke_resource::census::{Census, Tracked};
+use koke_time::MonoTime;
 use rustix::pipe::{PipeFlags, pipe_with};
 use smithay::reexports::wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
@@ -19,6 +20,7 @@ use smithay::reexports::wayland_server::{Client, DisplayHandle, Resource};
 use smithay::utils::Serial;
 use smithay::wayland::compositor::CompositorClientState;
 
+use super::bell::Spacing;
 use super::census_keys::CLIENTS;
 use super::dmabuf::rejection::RejectionKind;
 pub(crate) use caps::ClientCaps;
@@ -47,6 +49,7 @@ pub(crate) struct ClientState {
     departure: Departure,
     fences: Mutex<PendingFences>,
     user_serials: Mutex<UserSerials>,
+    bell: Mutex<Spacing>,
     /// The kinds of dmabuf rejections the client's log line was written for
     /// ([`RejectionKind::bit`]).
     dmabuf_rejections_told: AtomicU32,
@@ -93,6 +96,7 @@ impl ClientState {
             departure: Departure { watched, signalled },
             fences: Mutex::default(),
             user_serials: Mutex::default(),
+            bell: Mutex::default(),
             dmabuf_rejections_told: AtomicU32::new(0),
             warnings_told: AtomicU32::new(0),
             pid: None,
@@ -125,6 +129,14 @@ impl ClientState {
     /// The sandbox of a client of a security context, `None` for any other client.
     pub(crate) fn sandbox(&self) -> Option<&ClientSandbox> {
         self.sandbox.as_ref()
+    }
+
+    /// Whether a ring of the client's bell at `now` counts ([`Spacing`]).
+    pub(crate) fn bell_counts(&self, now: MonoTime) -> bool {
+        self.bell
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .admits(now)
     }
 
     pub(crate) fn compositor(&self) -> &CompositorClientState {

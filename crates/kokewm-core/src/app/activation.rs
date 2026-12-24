@@ -21,7 +21,8 @@
 //! - else is the policy's to decide (`RequestKind::Activate`; FloatingPolicy allows the
 //!   tokens of a client that held the keyboard). The window it allows is restored if it was
 //!   minimized, shown if the policy hid it (as FloatingPolicy's Alt+Tab shows it: m2-plan
-//!   3.12), raised and focused.
+//!   3.12), raised and focused; a modal dialog of it that is shown takes the focus in its
+//!   stead (ADR-035).
 //!
 //! The policy's answer may come later than the request (the policy host's within its
 //! deadline, or FloatingPolicy's in its stead at the deadline): an allowed activation goes
@@ -126,7 +127,7 @@ pub(crate) enum Outcome {
     Typing,
     /// The policy refused it.
     Refused,
-    /// The window was activated.
+    /// The window was activated (a modal dialog of it that is shown has the focus instead).
     Activated,
     /// The policy allowed it, but the window does not have the focus after it: the commands
     /// along the answer hid or minimized it or focused another window, or it unmapped.
@@ -438,6 +439,17 @@ impl State {
         self.go_on_with_activation(window, Waiting::Allowed { along, asker }, now);
     }
 
+    /// What focuses `window` as the user activates it: its modal dialog in its stead
+    /// (ADR-035), unless an agent holds that dialog's input, which would leave the user's keys
+    /// nowhere to go.
+    pub(crate) fn focus_front(&self, window: WindowId) -> WmOp {
+        if self.agent_blocked(self.windows.modal_front(window)) {
+            WmOp::Focus(Some(window))
+        } else {
+            WmOp::FocusFront(window)
+        }
+    }
+
     /// Activates `window`, which the policy allowed with `along`: after the commands along
     /// the answer, in the same batch, it is shown if it was minimized or hidden by the policy
     /// (one the C# host hid, now that FloatingPolicy answers in its stead; the host itself
@@ -467,7 +479,7 @@ impl State {
         effects.push(Effect::Wm(WmOp::ShowGroupOf(window)));
         effects.extend([
             Effect::Wm(WmOp::Raise(window)),
-            Effect::Wm(WmOp::Focus(Some(window))),
+            Effect::Wm(self.focus_front(window)),
         ]);
         let Along {
             commands, version, ..
@@ -483,7 +495,8 @@ impl State {
         if minimized || hidden || regrouped {
             self.tell_policy(Change::ClientChanged(window));
         }
-        let outcome = if self.windows.focus() == Some(window) {
+        let focus = self.windows.focus();
+        let outcome = if focus == Some(window) || focus == Some(self.windows.modal_front(window)) {
             Outcome::Activated
         } else {
             Outcome::NotFocused

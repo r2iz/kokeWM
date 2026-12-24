@@ -1242,6 +1242,41 @@ fn the_scheduler_is_predictive_unless_turned_off() {
     );
 }
 
+/// `[bell]` (ADR-035): a ring flashes and starts nothing unless the user says so; the command
+/// is checked as the other commands are.
+#[test]
+fn a_bell_flashes_and_starts_nothing_unless_told_to() {
+    let bell = Config::default().bell;
+    assert!(bell.visual);
+    assert_eq!(bell.command, None);
+    let config = parse("[bell]\nvisual = false\ncommand = [\"pw-play\", \"bell.oga\"]\n")
+        .expect("a configuration");
+    assert!(!config.bell.visual);
+    assert_eq!(
+        config.bell.command,
+        Some(vec!["pw-play".to_owned(), "bell.oga".to_owned()])
+    );
+    assert!(
+        parse("[bell]\ncommand = [\"true\"]\n")
+            .expect("a configuration")
+            .bell
+            .visual
+    );
+    for (text, path) in [
+        ("[bell]\nvisual = \"yes\"\n", "bell.visual"),
+        ("[bell]\ncommand = []\n", "bell.command"),
+        ("[bell]\ncommand = [\"\"]\n", "bell.command"),
+        ("[bell]\ncommand = \"pw-play\"\n", "bell.command"),
+        ("[bell]\nsound = true\n", "bell.sound"),
+    ] {
+        assert_eq!(
+            problem_paths(text),
+            BTreeSet::from([path.to_owned()]),
+            "{text}"
+        );
+    }
+}
+
 /// `[capture]` (m6-plan 3 の 41, X5): `indicator` is `"badge"` (the default) or `"none"`;
 /// another value or key is a problem at its path.
 #[test]

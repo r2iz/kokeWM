@@ -873,12 +873,12 @@ impl State {
         }
     }
 
-    /// Focuses and raises `window`, as the wm does the policy's commands, and tells the
-    /// policy.
+    /// Focuses (or its modal dialog in its stead) and raises `window`, as the wm does the
+    /// policy's commands, and tells the policy.
     fn focus_and_raise(&mut self, window: WindowId) {
         let focus = self.windows.focus();
         self.apply_effect(Effect::Wm(WmOp::Raise(window)));
-        self.apply_effect(Effect::Wm(WmOp::Focus(Some(window))));
+        self.apply_effect(Effect::Wm(self.focus_front(window)));
         self.tell_focus_change(focus);
         self.poll_policy();
     }

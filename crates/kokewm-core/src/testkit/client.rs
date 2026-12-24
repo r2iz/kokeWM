@@ -84,6 +84,8 @@ mod taskbar;
 mod tearing_control;
 mod text_input;
 mod timing;
+#[cfg(test)]
+mod toplevel_hints;
 mod toplevel_list;
 mod virtual_keyboard;
 mod virtual_pointer;
@@ -479,6 +481,8 @@ struct Events {
     content_types: content_type::ContentTypes,
     #[cfg(test)]
     tearing: Option<tearing_control::Manager>,
+    #[cfg(test)]
+    hints: toplevel_hints::ToplevelHints,
     /// What the surfaces multiply their alpha by.
     alpha_modifiers: alpha_modifier::AlphaModifiers,
     /// The color managers and image descriptions, and what they were told.
@@ -2344,6 +2348,14 @@ impl Dispatch<WlRegistry, ()> for Events {
             "wp_tearing_control_manager_v1" => {
                 events.tearing = Some(registry.bind(name, 1, qh, ()))
             }
+            #[cfg(test)]
+            "xdg_wm_dialog_v1" => events.hints.dialogs = Some(registry.bind(name, 1, qh, ())),
+            #[cfg(test)]
+            "xdg_toplevel_tag_manager_v1" => {
+                events.hints.tags = Some(registry.bind(name, 1, qh, ()));
+            }
+            #[cfg(test)]
+            "xdg_system_bell_v1" => events.hints.bell = Some(registry.bind(name, 1, qh, ())),
             "wp_content_type_manager_v1" => {
                 events.content_types.manager = Some(registry.bind(name, 1, qh, ()));
             }
