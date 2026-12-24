@@ -208,6 +208,9 @@ pub(crate) struct Plan {
     pub(crate) kms: Vec<KmsStep>,
     /// For every head of an enable and every other head whose color changes.
     pub(crate) color: Vec<ColorStep>,
+    /// The dark mirrors whose color changes: a dark head takes none, and only its source decides
+    /// when a mirror is lit (ADR-041). The plan that lights one has its color step.
+    pub(crate) color_once_lit: Vec<HeadId>,
     /// The outputs' layout changed (a position, scale or transform, what a head shows, or
     /// the set of enabled heads): the windows and the outputs' frames follow.
     pub(crate) relayout: bool,
@@ -304,10 +307,14 @@ pub(crate) fn plan(
             });
         }
         if modeset || was.is_some_and(|was| was.color != want.color) {
-            plan.color.push(ColorStep {
-                head,
-                color: want.color,
-            });
+            if want.is_laid_out() || want.power == Power::On {
+                plan.color.push(ColorStep {
+                    head,
+                    color: want.color,
+                });
+            } else {
+                plan.color_once_lit.push(head);
+            }
         }
         plan.relayout |= was.is_none_or(|was| {
             was.mode.size != want.mode.size
@@ -745,14 +752,14 @@ mod tests {
             (black, Shows::Desktop),
         ] {
             let current = outputs(&[(1, output(0)), (2, shows(was))]);
-            let desired = outputs(&[(1, output(0)), (2, powered_off(hdr(shows(want))))]);
+            let desired = outputs(&[(1, output(0)), (2, hdr(shows(want)))]);
             assert_eq!(
                 plan(&current, &desired, &RULES),
                 Ok(Plan {
                     kms: vec![enable(2, desktop.mode)],
                     color: vec![color(2, hdr(desktop).color)],
                     relayout: true,
-                    power: vec![power(2, Power::Off)],
+                    ..Plan::default()
                 }),
                 "{was:?} to {want:?}"
             );
@@ -769,6 +776,36 @@ mod tests {
                 "{was:?} to {want:?}"
             );
         }
+    }
+
+    /// ADR-041: a mirror that is dark, or goes dark, is not asked for a color it cannot take;
+    /// the plan that lights it asks. An output of the desktop is asked either way, for its
+    /// power is what was asked of it.
+    #[test]
+    fn a_dark_mirror_takes_its_color_once_lit() {
+        let mirror = DesiredOutput {
+            shows: Shows::Mirror(HeadId(1)),
+            ..output(0)
+        };
+        let to = |was, want| {
+            let [was, want] = [was, want].map(|o| outputs(&[(1, output(0)), (2, o)]));
+            plan(&was, &want, &RULES).expect("a plan")
+        };
+        let asked = vec![color(2, hdr(mirror).color)];
+
+        let begun = to(output(0), powered_off(hdr(mirror)));
+        assert_eq!(
+            (begun.color, begun.color_once_lit),
+            (vec![], vec![HeadId(2)])
+        );
+        assert_eq!(begun.power, [power(2, Power::Off)]);
+        let dark = to(powered_off(mirror), powered_off(hdr(mirror)));
+        assert_eq!((dark.color, dark.color_once_lit), (vec![], vec![HeadId(2)]));
+
+        let lit = to(powered_off(mirror), hdr(mirror));
+        assert_eq!((lit.color, lit.color_once_lit), (asked.clone(), vec![]));
+        let desktop = to(powered_off(output(0)), powered_off(hdr(output(0))));
+        assert_eq!((desktop.color, desktop.color_once_lit), (asked, vec![]));
     }
 
     #[test]
@@ -857,6 +894,7 @@ mod tests {
                     color: vec![color(1, sdr)],
                     relayout: true,
                     power: vec![],
+                    ..Plan::default()
                 },
             ),
             (
@@ -868,6 +906,7 @@ mod tests {
                     color: vec![color(1, sdr)],
                     relayout: true,
                     power: vec![power(1, Power::Off)],
+                    ..Plan::default()
                 },
             ),
             (
@@ -879,6 +918,7 @@ mod tests {
                     color: vec![color(1, sdr)],
                     relayout: false,
                     power: vec![power(1, Power::Off)],
+                    ..Plan::default()
                 },
             ),
             (
@@ -942,6 +982,7 @@ mod tests {
                     color: vec![color(1, sdr)],
                     relayout: true,
                     power: vec![],
+                    ..Plan::default()
                 },
             ),
             (
@@ -953,6 +994,7 @@ mod tests {
                     color: vec![color(1, hdr(output(0)).color)],
                     relayout: true,
                     power: vec![],
+                    ..Plan::default()
                 },
             ),
         ];

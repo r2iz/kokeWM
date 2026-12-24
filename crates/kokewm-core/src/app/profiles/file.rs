@@ -370,7 +370,8 @@ impl Profiles {
     }
 
     /// Refuses what the monitor of `identity` mirrors if these profiles alone rule it out
-    /// with the `connected` heads. A source they turn off does not: it is mirrored once on.
+    /// with the `connected` heads. A head they turn off, the source or the monitor itself, does
+    /// not: it mirrors, or is mirrored, once on.
     pub(super) fn check_mirror_of(
         &self,
         identity: &HeadIdentity,
@@ -379,7 +380,7 @@ impl Profiles {
         let heads = mirror_candidates(connected, self, &Overrides::default());
         let head = connected.iter().find(|head| head.identity == *identity);
         match head.and_then(|head| mirror::problem(&heads, head.id)) {
-            None | Some(MirrorProblem::Off(_)) => Ok(()),
+            None | Some(MirrorProblem::Off(_) | MirrorProblem::Disabled) => Ok(()),
             Some(problem) => Err(ProfilesError::Entry {
                 index: self.matching(identity).unwrap_or_default(),
                 problem: EntryProblem::Mirror(problem),

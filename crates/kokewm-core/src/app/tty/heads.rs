@@ -1089,13 +1089,10 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
         hdr.start_output(&mut render)?;
         let mirror = mirror_showing(wanted.shows);
         let vrr = self.heads.vrr.entry(head).or_default();
-        let asked = match mirror {
-            Some(_) => Some(false),
-            None => self.vrr.of(head, self.rolling_back),
-        };
-        if let Some(on) = asked {
+        if let Some(on) = self.vrr.of(head, self.rolling_back) {
             vrr.ask_at_adoption(on);
         }
+        vrr.mirrors_at_adoption(mirror.is_some());
         let vrr = vrr.adopted(&facts, drive.mode.refresh_mhz);
         render.presenter_mut().want_vrr(vrr);
         let state = self.runtime.state_mut();

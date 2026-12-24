@@ -257,10 +257,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 .get(head.id)
                 .is_some_and(|o| matches!(o.color, DesiredColor::Hdr(_)));
             let mut settings = wanted.output_settings(head, hdr, wishes.vrr_mode(identity))?;
-            // A client is told a mirror lies where its source does: it keeps its own position
-            // for when it ends (ADR-041).
+            // A client is told a mirror lies where its source does and runs at a fixed refresh:
+            // it keeps its own position and VRR mode for when it ends (ADR-041).
             if shown.get(head.id).is_some_and(mirrors) {
                 settings.position = None;
+                settings.vrr = None;
             }
             asks.push((identity.clone(), settings));
         }

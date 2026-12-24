@@ -170,7 +170,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             })
             .map(|(head, mode)| {
                 let color = desired.get(head).map_or(DesiredColor::Sdr, |o| o.color);
-                let asked = vrr.of(head, false);
+                // A mirror runs at a fixed refresh (ADR-041).
+                let asked = match desired.get(head) {
+                    Some(output) if !output.is_laid_out() => Some(false),
+                    _ => vrr.of(head, false),
+                };
                 (
                     head,
                     self.heads.start_of(head, color, mode.refresh_mhz, asked),

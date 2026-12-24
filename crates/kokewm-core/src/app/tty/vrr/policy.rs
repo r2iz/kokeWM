@@ -23,7 +23,7 @@ use super::super::vrr_pacing::VrrDrive;
 use super::{HeadVrr, VrrAsks, VrrCapability, VrrToggle, on_off};
 use crate::app::profiles::OutputWishes;
 use crate::app::vrr::{
-    OutputVrrPolicy, VrrPolicyStep, VrrReason, VrrReport, content_ask, mode_ask,
+    OutputVrrPolicy, VrrFacts, VrrPolicyStep, VrrReason, VrrReport, content_ask, mode_ask,
 };
 use crate::backend::tty::color::ConnectorColors;
 use crate::backend::tty::kms::KmsSession;
@@ -97,10 +97,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             .identity;
         let settings = self.wishes.vrr_pacing(identity);
         let h = self.heads.get(head)?;
-        let mode = match &h.mirror {
-            Some(_) => VrrMode::Off,
-            None => self.wishes.vrr_mode(identity),
-        };
+        let mirrors = h.mirror.is_some();
+        let mode = self.wishes.vrr_mode(identity);
         let state = self.runtime.state();
         let async_active = h.immediate_due(state, now);
         self.configure_head_vrr_pacing(head, settings, state.config().vrr.pacing, async_active);
@@ -113,7 +111,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let policy = self.vrr_policies.policies.entry(head).or_default();
         let step = policy.follow(ask, now);
         let wanted = policy.wanted();
-        if capable {
+        if capable && !mirrors {
             log_step(name, step);
         } else if step != VrrPolicyStep::Held {
             tracing::debug!(output = %name, ?step, "vrr step of a head that cannot vary its refresh");
@@ -127,7 +125,12 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// pacing; `None` for a head that is not driven.
     fn vrr_ask(&self, head: HeadId, mode: VrrMode) -> Option<((VrrAsk, VrrReason), VrrDrive)> {
         let h = self.heads.get(head)?;
-        let mut facts = self.runtime.state().vrr_facts(h.id);
+        // A mirror is asked what an output without windows is, for when it ends (ADR-041): the
+        // head runs at a fixed refresh until then (`HeadVrr::mirrors_at_adoption`).
+        let mut facts = match &h.mirror {
+            Some(_) => VrrFacts::default(),
+            None => self.runtime.state().vrr_facts(h.id),
+        };
         facts.inactive |= !self.session.is_active();
         facts.stopped |= !self.head_on(head);
         facts.color_switch = h.hdr.switching();
@@ -164,10 +167,6 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let now = self.runtime.now();
         let mut asks = VrrAsks::default();
         for head in self.heads.ids() {
-            // A mirror's VRR stays off (ADR-041).
-            if self.heads.is_mirror(head) {
-                continue;
-            }
             let Some(identity) = self.identity_of(head) else {
                 continue;
             };

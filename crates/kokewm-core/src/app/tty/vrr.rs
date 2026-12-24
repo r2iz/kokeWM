@@ -159,6 +159,8 @@ pub(crate) struct HeadVrr {
     logged: Option<VrrCapability>,
     /// VRR is asked of the head.
     asked: bool,
+    /// It mirrors another head (ADR-041): it runs at a fixed refresh, whatever is asked of it.
+    mirrors: bool,
     toggle: VrrToggle,
     /// The presenter's refused carries when the head last started trying.
     refusals_base: u32,
@@ -189,6 +191,7 @@ impl HeadVrr {
             capability: VrrCapability::NotCapable,
             logged: None,
             asked: false,
+            mirrors: false,
             toggle: VrrToggle::Unknown,
             refusals_base: 0,
             resting: false,
@@ -239,7 +242,7 @@ impl HeadVrr {
     }
 
     /// The value [`adopted`](Self::adopted) would have the first modeset carry were the head
-    /// adopted showing the monitor of `facts` in a mode of `refresh_mhz`, VRR asked of it as
+    /// adopted, as one that mirrors none, showing the monitor of `facts` in a mode of `refresh_mhz`, VRR asked of it as
     /// `asked` says (`None`: as now; a configuration's own ask, [`VrrAsks`]): what a
     /// configuration's TEST tests of it (m5a-plan 4.8). Nothing changes.
     pub(crate) fn wanted_on(
@@ -263,10 +266,16 @@ impl HeadVrr {
         self.asked = on;
     }
 
+    /// The head is about to be adopted as one that `mirrors` another, or not. What is asked of
+    /// it is kept meanwhile, for the modeset that ends the mirroring.
+    pub(crate) fn mirrors_at_adoption(&mut self, mirrors: bool) {
+        self.mirrors = mirrors;
+    }
+
     /// The value wanted of the head (`D`): asked, where the head can run at a variable
-    /// refresh.
+    /// refresh and mirrors none.
     pub(crate) fn wanted(&self) -> bool {
-        self.asked && self.capability.is_capable()
+        self.asked && self.capability.is_capable() && !self.mirrors
     }
 
     pub(crate) fn capability(&self) -> VrrCapability {

@@ -86,6 +86,8 @@ pub(crate) enum MirrorProblem {
     Cycle(String),
     #[error("{0} mirrors this output, so this one cannot mirror another")]
     Mirrored(String),
+    #[error("the output is turned off, so it cannot mirror another one")]
+    Disabled,
 }
 
 /// A connected head, with what is wanted of it.
@@ -95,6 +97,8 @@ pub(super) struct Candidate<'a> {
     pub(super) identity: &'a HeadIdentity,
     pub(super) enabled: bool,
     pub(super) mirror: Option<MirrorWish>,
+    /// The wish is for this monitor alone, not of a profile that may be for others too.
+    pub(super) alone: bool,
     pub(super) fallback: MirrorFallback,
 }
 
@@ -146,9 +150,28 @@ impl Source<'_, '_> {
     }
 }
 
+/// The first of `heads` that is on and mirrors `head`.
+fn mirror_of<'c, 'a>(heads: &'c [Candidate<'a>], head: HeadId) -> Option<&'c Candidate<'a>> {
+    heads.iter().find(|other| {
+        other.enabled && matches!(other.source(heads), Source::Head(of) if of.head == head)
+    })
+}
+
+/// Whether `head` is asked to mirror itself: by a wish for it alone, a profile for several
+/// monitors being free to name one of them as what they mirror.
+fn mirrors_itself(heads: &[Candidate<'_>], head: &Candidate<'_>) -> bool {
+    head.alone && matches!(head.source(heads), Source::Itself)
+}
+
 /// What each of `heads` shows while it is enabled.
 pub(super) fn shows(heads: &[Candidate<'_>]) -> BTreeMap<HeadId, Shows> {
     let shown = |head: &Candidate<'_>| {
+        if head.enabled && mirrors_itself(heads, head) {
+            warn!(
+                connector = %head.identity.connector,
+                "the output is asked to mirror itself; it shows the desktop"
+            );
+        }
         let without_source = match head.fallback {
             MirrorFallback::Normal => Shows::Desktop,
             MirrorFallback::Black => Shows::Black,
@@ -201,10 +224,10 @@ pub(super) fn problem(heads: &[Candidate<'_>], head: HeadId) -> Option<MirrorPro
             }
         }
     }
-    heads
-        .iter()
-        .find(|other| matches!(other.source(heads), Source::Head(of) if of.head == head.head))
-        .map(|other| MirrorProblem::Mirrored(name(other)))
+    match mirror_of(heads, head.head) {
+        Some(other) => Some(MirrorProblem::Mirrored(name(other))),
+        None => (!head.enabled).then_some(MirrorProblem::Disabled),
+    }
 }
 
 /// The wishes of `profiles` that cannot be granted whatever is connected, each with the place

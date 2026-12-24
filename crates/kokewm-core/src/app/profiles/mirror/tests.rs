@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 use std::collections::BTreeMap;
 
-use super::{Candidate, MirrorFallback, MirrorProblem, MirrorWish, Mirroring, check, problem};
+use super::{
+    Candidate, MirrorFallback, MirrorProblem, MirrorWish, Mirroring, check, mirrors_itself, problem,
+};
 use crate::app::profiles::{HeadMatch, OutputSettings, Profile};
 use crate::output::configure::{HeadId, HeadIdentity, Shows};
 
@@ -41,6 +43,7 @@ fn heads<'a>(
             identity: &identities[head.0 as usize - 1],
             enabled: *enabled,
             mirror: mirror.clone(),
+            alone: true,
             fallback: MirrorFallback::Normal,
         })
         .collect()
@@ -132,12 +135,39 @@ fn a_mirror_is_not_mirrored() {
     );
     assert_eq!(problem(&cycle, A), Some(MirrorProblem::Cycle("B".into())));
 
-    let itself = heads(&ids, &[(A, true, of("A")), (B, true, of("A"))]);
+    let mut itself = heads(&ids, &[(A, true, of("A")), (B, true, of("A"))]);
+    assert!(mirrors_itself(&itself, &itself[0]), "told of");
+    assert!(!mirrors_itself(&itself, &itself[1]));
+    itself[0].alone = false;
+    assert!(!mirrors_itself(&itself, &itself[0]), "a profile for both");
     assert_eq!(
         shows(&itself),
         BTreeMap::from([(A, Shows::Desktop), (B, Shows::Mirror(A))])
     );
     assert_eq!(problem(&itself, A), Some(MirrorProblem::Itself));
+}
+
+/// What an output that is turned off is to mirror binds no other output, and it cannot start to
+/// mirror one while it is off.
+#[test]
+fn an_output_that_is_off_mirrors_none() {
+    let ids = identities();
+    let off = heads(
+        &ids,
+        &[(A, true, of("C")), (B, false, of("A")), (C, true, None)],
+    );
+    assert_eq!(shows(&off)[&A], Shows::Mirror(C));
+    assert_eq!(problem(&off, A), None);
+    assert_eq!(
+        problem(&off, B),
+        Some(MirrorProblem::Chain("A".into())),
+        "nor once it is on"
+    );
+
+    let off = heads(&ids, &[(A, true, None), (B, false, of("A"))]);
+    assert_eq!(problem(&off, B), Some(MirrorProblem::Disabled));
+    let none = heads(&ids, &[(A, true, None), (B, false, None)]);
+    assert_eq!(problem(&none, B), None, "it stops mirroring");
 }
 
 #[test]

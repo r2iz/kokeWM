@@ -92,6 +92,11 @@ impl HeadMatch {
             && field(&self.connector, &identity.connector)
     }
 
+    /// Whether it can match one monitor only: by its serial, or the connector it is on.
+    fn names_one(&self) -> bool {
+        self.serial.is_some() || self.connector.is_some()
+    }
+
     /// How many fields it names: of two profiles for a head, the one that names more wins.
     fn specificity(&self) -> usize {
         [&self.make, &self.model, &self.serial, &self.connector]
@@ -309,6 +314,12 @@ impl Profiles {
             .unwrap_or_default()
     }
 
+    /// Whether the profile of the monitor of `identity` ([`Self::matching`]) can be for no other.
+    fn is_for_one(&self, identity: &HeadIdentity) -> bool {
+        self.matching(identity)
+            .is_some_and(|index| self.outputs[index].matcher.names_one())
+    }
+
     /// The settings for the monitor of `identity` ([`Self::matching`]).
     pub(super) fn for_head(&self, identity: &HeadIdentity) -> Option<OutputSettings> {
         self.matching(identity)
@@ -511,6 +522,7 @@ fn mirror_candidates<'a>(
                 identity,
                 enabled: settings.enabled.unwrap_or(true) && !runtime.unlit.contains(&head.id),
                 mirror: runtime.mirror(identity).cloned().or(profile.wish),
+                alone: runtime.mirror(identity).is_some() || saved.is_for_one(identity),
                 fallback: profile.fallback.unwrap_or_default(),
             }
         })
