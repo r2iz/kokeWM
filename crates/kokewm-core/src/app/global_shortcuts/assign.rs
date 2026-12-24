@@ -39,6 +39,14 @@ impl Assignment {
             .unwrap_or_default()
     }
 
+    /// Whether the keys are those of `other`, for people.
+    pub(super) fn has_keys_of(&self, other: &Self) -> bool {
+        match (&self.keys, &other.keys) {
+            (Some(own), Some(others)) => own.spec.same_keys(&others.spec),
+            (own, others) => own.is_none() && others.is_none(),
+        }
+    }
+
     fn refused(problem: String) -> Self {
         Self {
             keys: None,
@@ -142,7 +150,7 @@ fn liked(shortcut: &AskedShortcut, table: &BindingTable) -> Option<BindingSpec> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::parse;
+    use crate::config::{ModContext, parse};
     use crate::input::binding::{Action, BindingFlags, ModKey, PolicyBindingId};
 
     fn config(text: &str) -> GlobalShortcutsConfig {
@@ -182,6 +190,63 @@ mod tests {
             .iter()
             .map(Assignment::text)
             .collect()
+    }
+
+    /// The TOML examples of `text`: a document's blocks, or the settings of the template, that
+    /// give shortcuts keys.
+    fn examples(text: &str) -> Vec<String> {
+        let mut examples = vec![String::new()];
+        for line in text.lines() {
+            let line = line.strip_prefix("##   ").unwrap_or(line).trim_start();
+            if line.starts_with("```") || line.starts_with('#') {
+                examples.push(String::new());
+            } else {
+                let example = examples.last_mut().expect("an example");
+                example.push_str(line);
+                example.push('\n');
+            }
+        }
+        examples
+            .retain(|e| e.starts_with("[global_shortcuts") || e.contains("\n[global_shortcuts."));
+        examples
+    }
+
+    /// What the documents tell the user to write gives the shortcuts keys: nothing of
+    /// kokeWM's own has them.
+    #[test]
+    fn the_documents_examples_are_keys_a_shortcut_gets() {
+        for (name, text) in [
+            (
+                "the template",
+                include_str!("../../../../../data/skel/config.toml"),
+            ),
+            (
+                "daily-use.md",
+                include_str!("../../../../../docs/daily-use.md"),
+            ),
+            (
+                "ADR-037",
+                include_str!("../../../../../docs/adr/0037-global-shortcuts-portal.md"),
+            ),
+        ] {
+            let mut given = 0;
+            for example in examples(text) {
+                // The list's own output has headings too, but no settings.
+                let Ok(config) = parse(&example) else {
+                    assert!(example.contains(": no keys"), "{name}: {example}");
+                    continue;
+                };
+                let table = config.bindings.table(ModContext::Tty).table;
+                let shortcuts = config.global_shortcuts;
+                for (app_id, id) in shortcuts.settings() {
+                    let assignment = configured(&shortcuts, &table, app_id, id);
+                    let assignment = assignment.expect("a setting");
+                    assert_eq!(assignment.problem, None, "{name}: {id}");
+                    given += usize::from(assignment.keys.is_some());
+                }
+            }
+            assert!(given >= 2, "{name}: {given} keys");
+        }
     }
 
     const AUTO: &str = "[global_shortcuts]\nauto_assign = true\n";

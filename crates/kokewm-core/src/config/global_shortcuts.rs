@@ -74,9 +74,9 @@ impl ConfiguredKeys {
         })
     }
 
-    /// Why the keys cannot be used, whatever else is bound.
-    fn problem(&self) -> Option<String> {
-        match self.spec(ModKey::Super) {
+    /// Why the keys cannot be used with `m` as Mod, whatever else is bound.
+    fn problem(&self, m: ModKey) -> Option<String> {
+        match self.spec(m) {
             Err(BindingError::ModifiersOnly) if self.consume => Some(
                 "a modifier alone can only be watched: add consume = false, and name one key \
                  (Control_R)"
@@ -114,7 +114,7 @@ pub(super) struct Settings {
 #[serde(untagged)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 enum ShortcutValue {
-    /// Keys as in the bindings, such as "Ctrl+Alt+F9", or "none".
+    /// Keys as in the bindings, such as "Ctrl+Alt+M", or "none".
     Keys(String),
     #[serde(deserialize_with = "super::wire::table")]
     Table(KeyTable),
@@ -124,7 +124,7 @@ enum ShortcutValue {
 #[serde(deny_unknown_fields)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 struct KeyTable {
-    /// Keys as in the bindings, such as "Ctrl+Alt+F9" or "F13".
+    /// Keys as in the bindings, such as "Ctrl+Alt+M" or "F13".
     key: String,
     /// Take the key from the focused window. When false, the key also goes on to the window, and may be a modifier ("Control_R").
     #[serde(default = "taken")]
@@ -139,7 +139,12 @@ fn taken() -> bool {
 }
 
 impl Settings {
-    pub(super) fn into_config(self, problems: &mut Vec<Problem>) -> GlobalShortcutsConfig {
+    /// The settings, whose keys are read with `m` as Mod for `problems`.
+    pub(super) fn into_config(
+        self,
+        m: ModKey,
+        problems: &mut Vec<Problem>,
+    ) -> GlobalShortcutsConfig {
         let apps = self
             .apps
             .into_iter()
@@ -149,7 +154,7 @@ impl Settings {
                     .map(|(id, value)| {
                         let setting = value.into_setting();
                         if let ShortcutSetting::Keys(keys) = &setting
-                            && let Some(message) = keys.problem()
+                            && let Some(message) = keys.problem(m)
                         {
                             let path = [&app, &id].map(|key| key_segment(key)).join(".");
                             problems.push(Problem {
@@ -211,7 +216,7 @@ mod tests {
         let config = parse(
             r#"
             [global_shortcuts."org.example.Talk"]
-            mute = "Ctrl+Alt+F9"
+            mute = "Ctrl+Alt+M"
             deafen = "none"
             "push-to-talk" = { key = "F13", consume = false }
             game = { key = "Mod+F1", when_inhibited = true }
@@ -230,7 +235,7 @@ mod tests {
             other => panic!("{id}: {other:?}"),
         };
         let talk = "org.example.Talk";
-        assert_eq!(keys(talk, "mute"), ("Ctrl+Alt+F9".into(), true, false));
+        assert_eq!(keys(talk, "mute"), ("Ctrl+Alt+m".into(), true, false));
         assert_eq!(keys(talk, "push-to-talk"), ("F13".into(), false, false));
         assert_eq!(keys(talk, "game"), ("Super+F1".into(), true, true));
         assert_eq!(keys("", "an id with spaces"), ("F14".into(), true, false));
@@ -269,6 +274,14 @@ mod tests {
         assert_eq!(paths, [at("\"b c\""), at("a"), at("d"), at("e")]);
         assert!(problems[2].1.contains("consume = false"), "{problems:?}");
         assert!(problems[3].1.contains("consume = false"), "{problems:?}");
+    }
+
+    #[test]
+    fn mod_is_the_key_the_bindings_make_it() {
+        let with =
+            |keys: &str| format!("[bindings]\nmod = 'alt'\n[global_shortcuts.app]\na = '{keys}'");
+        parse(&with("Mod+Super+F9")).expect("Alt and Super");
+        assert_eq!(problems(&with("Mod+Alt+F9"))[0].0, "global_shortcuts.app.a");
     }
 
     #[test]

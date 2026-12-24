@@ -160,7 +160,7 @@ impl Registry {
         for session in &mut self.sessions {
             for shortcut in &mut session.shortcuts {
                 let assignment = assigned.next().expect("one for each shortcut");
-                if assignment.text() != shortcut.assignment.text()
+                if !assignment.has_keys_of(&shortcut.assignment)
                     && changes.sessions.last() != Some(&session.id)
                 {
                     changes.sessions.push(session.id);

@@ -107,7 +107,7 @@
 ## Ctrl and Alt:
 ##   [global_shortcuts."org.example.Talk"]
 ##   push-to-talk = { key = "F13", consume = false }
-##   toggle-mute = "Ctrl+Alt+F9"
+##   toggle-mute = "Ctrl+Alt+M"
 #[global_shortcuts]
 #auto_assign = false
 

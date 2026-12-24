@@ -299,10 +299,13 @@ impl Settings {
                 message: "expected a nonblank directory path without NUL characters".into(),
             });
         }
+        let input = self.input.into_config(problems);
+        let bindings = self.bindings.into_config(problems);
+        let mod_key = bindings.mod_setting.resolve(ModContext::Tty);
         Config {
-            input: self.input.into_config(problems),
-            bindings: self.bindings.into_config(problems),
-            global_shortcuts: self.global_shortcuts.into_config(problems),
+            input,
+            bindings,
+            global_shortcuts: self.global_shortcuts.into_config(mod_key, problems),
             startup: self.startup,
             cursor: self.cursor,
             icons: self.icons,

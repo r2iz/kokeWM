@@ -5,8 +5,8 @@ use std::fmt::Write as _;
 
 use koke_ipc::reply::{Shortcut, Shortcuts};
 
-/// Each application's heading in `config.toml` (`[global_shortcuts."APP_ID"]`, with
-/// `(running)` while it has its shortcuts bound), then its shortcuts a line each, indented:
+/// Each application's heading in `config.toml` (`[global_shortcuts."APP_ID"]`, with the
+/// comment `# running` while it has its shortcuts bound), then its shortcuts a line each, indented:
 /// `"ID": KEYS (NOTE, NOTE) - DESCRIPTION`. The ids are written as TOML strings, so that they
 /// can be copied into the configuration.
 pub(super) fn shortcuts(s: &Shortcuts) -> String {
@@ -26,7 +26,7 @@ pub(super) fn shortcuts(s: &Shortcuts) -> String {
     for app in &s.apps {
         let _ = write!(text, "[global_shortcuts.{}]", toml_string(&app.app_id));
         if app.connected {
-            text.push_str(" (running)");
+            text.push_str(" # running");
         }
         text.push('\n');
         for shortcut in &app.shortcuts {
@@ -153,7 +153,7 @@ mod tests {
         };
         assert_eq!(
             shortcuts(&list(vec![talk, other])),
-            "[global_shortcuts.\"org.example.Talk\"] (running)\n\
+            "[global_shortcuts.\"org.example.Talk\"] # running\n\
              \x20 \"talk\": F13 (the focused window gets them too) - Push to talk\n\
              \x20 \"mute\": Ctrl+Alt+m (by auto_assign)\n\
              \x20 \"deafen\": no keys (it asks for t) - Deafen\n\

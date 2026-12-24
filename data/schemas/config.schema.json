@@ -742,7 +742,7 @@
           "default": true
         },
         "key": {
-          "description": "Keys as in the bindings, such as \"Ctrl+Alt+F9\" or \"F13\".",
+          "description": "Keys as in the bindings, such as \"Ctrl+Alt+M\" or \"F13\".",
           "type": "string"
         },
         "when_inhibited": {
@@ -1077,7 +1077,7 @@
       "description": "The keys, \"none\" for no keys, or a table with the keys and flags.",
       "anyOf": [
         {
-          "description": "Keys as in the bindings, such as \"Ctrl+Alt+F9\", or \"none\".",
+          "description": "Keys as in the bindings, such as \"Ctrl+Alt+M\", or \"none\".",
           "type": "string"
         },
         {

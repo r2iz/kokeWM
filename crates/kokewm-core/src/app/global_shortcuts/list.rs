@@ -3,7 +3,7 @@
 //! this run, whether it still runs or not, and those only the configuration names (a wrong
 //! id shows there).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use koke_dbus::shortcuts::{AskedShortcut, ShortcutsHandle};
 use koke_ipc::reply;
@@ -25,29 +25,31 @@ impl State {
         let given = |app_id: &str, id: &str| {
             configured(config, self.input.bindings(), app_id, id).unwrap_or_default()
         };
-        let mut apps: BTreeMap<&str, reply::ShortcutApp> = BTreeMap::new();
+        let mut apps: BTreeMap<&str, Listed<'_>> = BTreeMap::new();
         for session in registry.sessions() {
             let app = entry(&mut apps, &session.app_id);
-            app.connected = true;
+            app.reply.connected = true;
             for shortcut in &session.shortcuts {
-                add(app, asked(&shortcut.asked, &shortcut.assignment));
+                app.add(&shortcut.asked.id, || {
+                    asked(&shortcut.asked, &shortcut.assignment)
+                });
             }
         }
         for known in registry.known() {
             let app = entry(&mut apps, &known.app_id);
             for shortcut in &known.shortcuts {
-                add(app, asked(shortcut, &given(&known.app_id, &shortcut.id)));
+                app.add(&shortcut.id, || {
+                    asked(shortcut, &given(&known.app_id, &shortcut.id))
+                });
             }
         }
         for (app_id, id) in config.settings() {
-            let named = reply::Shortcut {
+            entry(&mut apps, app_id).add(id, || reply::Shortcut {
                 id: id.to_owned(),
                 ..with_keys(&given(app_id, id))
-            };
-            add(entry(&mut apps, app_id), named);
+            });
         }
-        let mut apps: Vec<_> = apps.into_values().collect();
-        let left_out = bound(&mut apps);
+        let (apps, left_out) = bounded(apps.into_values());
         let portal = self.global_shortcuts.portal.as_ref();
         reply::Shortcuts {
             portal: portal.is_some_and(ShortcutsHandle::is_served),
@@ -58,34 +60,52 @@ impl State {
     }
 }
 
-/// Cuts `apps` to the bounds of the list; how many shortcuts went.
-fn bound(apps: &mut [reply::ShortcutApp]) -> usize {
-    let (mut room, mut left_out) = (MAX_LISTED, 0);
-    for app in apps {
-        let kept = app.shortcuts.len().min(MAX_OF_APP).min(room);
-        left_out += app.shortcuts.len() - kept;
-        room -= kept;
-        app.shortcuts.truncate(kept);
+/// An application's part of the list.
+struct Listed<'a> {
+    reply: reply::ShortcutApp,
+    /// The ids of its shortcuts, those left out too.
+    ids: HashSet<&'a str>,
+}
+
+impl<'a> Listed<'a> {
+    fn new(app_id: &str) -> Self {
+        Self {
+            reply: reply::ShortcutApp {
+                app_id: app_id.to_owned(),
+                connected: false,
+                shortcuts: Vec::new(),
+            },
+            ids: HashSet::new(),
+        }
     }
-    left_out
+
+    /// Lists the shortcut `id`, unless it is or there are too many.
+    fn add(&mut self, id: &'a str, shortcut: impl FnOnce() -> reply::Shortcut) {
+        if self.ids.insert(id) && self.reply.shortcuts.len() < MAX_OF_APP {
+            self.reply.shortcuts.push(shortcut());
+        }
+    }
 }
 
 fn entry<'a, 'k>(
-    apps: &'a mut BTreeMap<&'k str, reply::ShortcutApp>,
+    apps: &'a mut BTreeMap<&'k str, Listed<'k>>,
     app_id: &'k str,
-) -> &'a mut reply::ShortcutApp {
-    apps.entry(app_id).or_insert_with(|| reply::ShortcutApp {
-        app_id: app_id.to_owned(),
-        connected: false,
-        shortcuts: Vec::new(),
-    })
+) -> &'a mut Listed<'k> {
+    apps.entry(app_id).or_insert_with(|| Listed::new(app_id))
 }
 
-/// Adds `shortcut` unless `app` has one of its id.
-fn add(app: &mut reply::ShortcutApp, shortcut: reply::Shortcut) {
-    if app.shortcuts.iter().all(|s| s.id != shortcut.id) {
-        app.shortcuts.push(shortcut);
-    }
+/// The list of `apps` within its bound; how many shortcuts are left out.
+fn bounded<'a>(apps: impl Iterator<Item = Listed<'a>>) -> (Vec<reply::ShortcutApp>, usize) {
+    let (mut room, mut left_out) = (MAX_LISTED, 0);
+    let apps = apps
+        .map(|Listed { mut reply, ids }| {
+            reply.shortcuts.truncate(room);
+            room -= reply.shortcuts.len();
+            left_out += ids.len() - reply.shortcuts.len();
+            reply
+        })
+        .collect();
+    (apps, left_out)
 }
 
 fn asked(shortcut: &AskedShortcut, assignment: &Assignment) -> reply::Shortcut {
@@ -113,31 +133,30 @@ fn with_keys(assignment: &Assignment) -> reply::Shortcut {
 mod tests {
     use super::*;
 
-    fn app(shortcuts: usize) -> reply::ShortcutApp {
-        let shortcut = |n: usize| reply::Shortcut {
-            id: n.to_string(),
-            ..reply::Shortcut::default()
-        };
-        reply::ShortcutApp {
-            app_id: "app".into(),
-            connected: true,
-            shortcuts: (0..shortcuts).map(shortcut).collect(),
-        }
+    /// The shortcuts listed of each of `apps` (how many ids each has), and those left out.
+    fn listed(apps: &[usize]) -> (Vec<usize>, usize) {
+        let ids: Vec<_> = (0..1000).map(|n| n.to_string()).collect();
+        let apps = apps.iter().map(|&count| {
+            let mut app = Listed::new("app");
+            for id in ids[..count].iter().chain(&ids[..1]) {
+                app.add(id, reply::Shortcut::default);
+            }
+            app
+        });
+        let (apps, left_out) = bounded(apps);
+        (apps.iter().map(|a| a.shortcuts.len()).collect(), left_out)
     }
 
     #[test]
     fn one_application_does_not_crowd_the_others_out_of_the_list() {
-        let mut apps = vec![app(MAX_OF_APP + 7), app(3)];
-        assert_eq!(bound(&mut apps), 7);
-        let listed: Vec<_> = apps.iter().map(|app| app.shortcuts.len()).collect();
-        assert_eq!(listed, [MAX_OF_APP, 3]);
+        assert_eq!(listed(&[MAX_OF_APP + 7, 3]), (vec![MAX_OF_APP, 3], 7));
     }
 
     #[test]
     fn the_whole_list_is_bounded() {
-        let mut apps = vec![app(MAX_OF_APP); 5];
-        assert_eq!(bound(&mut apps), 5 * MAX_OF_APP - MAX_LISTED);
-        assert_eq!(apps[4].shortcuts, []);
+        let (apps, left_out) = listed(&[MAX_OF_APP; 5]);
+        assert_eq!(apps.iter().sum::<usize>(), MAX_LISTED);
+        assert_eq!(left_out, 5 * MAX_OF_APP - MAX_LISTED);
     }
 
     /// The longest strings of the longest list, each character escaped, fit the IPC's line.
