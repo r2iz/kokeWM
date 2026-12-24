@@ -401,6 +401,14 @@ impl State {
         Ok(OwnedFd::from(client))
     }
 
+    /// Ends the remote desktops, the input captures and the screen casts: nobody could ask
+    /// for their end any more.
+    pub(super) fn end_portal_sessions(&mut self) {
+        self.end_remote_desktops();
+        self.end_input_captures();
+        self.end_casts();
+    }
+
     /// The faces' handle, while they are published.
     pub(super) fn portal_handle(&self) -> Option<&MutterHandle> {
         self.portal.handle.as_ref()

@@ -641,6 +641,7 @@ impl Runtime {
             PortalMessage::Event(DbusEvent::NameLost(name)) => {
                 tracing::debug!(name, "a D-Bus face is not published");
             }
+            PortalMessage::Event(DbusEvent::Panicked) => self.state.end_portal_sessions(),
             PortalMessage::Sleep(SleepEvent::Preparing(delay)) => {
                 let announced = self.state.prepare_for_sleep(delay);
                 let limit =
@@ -695,7 +696,8 @@ impl Runtime {
                 })
             });
             if let Err(e) = inserted {
-                tracing::warn!(error = %e.error, "an EI connection is not watched");
+                tracing::warn!(error = %e.error, "an EI connection cannot be watched: its session ends");
+                self.state.lose_ei(id);
             }
         }
     }
@@ -1562,11 +1564,8 @@ impl Runtime {
             sockets.close(handle);
         }
         self.waiting_services = None;
-        // The remote desktops, the input captures and the casts end first, so that the faces
-        // close their sessions.
-        self.state.end_remote_desktops();
-        self.state.end_input_captures();
-        self.state.end_casts();
+        // First, so that the faces close them.
+        self.state.end_portal_sessions();
         if let Some(token) = self.pipewire.take() {
             handle.remove(token);
         }

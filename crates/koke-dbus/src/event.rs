@@ -13,4 +13,7 @@ pub enum DbusEvent {
     /// after [`Self::Ready`], the face lost it (the connection to the bus closed, or the bus
     /// took it away: judgment-log 138). Sent once a name.
     NameLost(&'static str),
+    /// The thread of the faces panicked: nobody asks for anything through them any more, nor
+    /// for the end of what they asked for before.
+    Panicked,
 }

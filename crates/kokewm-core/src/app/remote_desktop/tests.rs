@@ -554,6 +554,40 @@ fn the_lock_and_the_emergency_keys_are_not_a_sessions() {
     assert_eq!(desk.keys(), [], "nothing of the lock's reaches the window");
 }
 
+/// On the lock, a session's EI input is the lock's, and the user takes the control back there
+/// too.
+#[test]
+fn the_user_takes_the_desktop_back_on_the_lock() {
+    let mut desk = Desk::new();
+    desk.start(1);
+    let mut ei = desk.connect(1, DeviceKinds::ALL);
+    ei.client.start(DeviceCapability::Keyboard);
+    let mut locker = desk.fixture.connect().unwrap();
+    locker.lock_session().unwrap();
+    let surface = locker.lock_surface("fixture-1").unwrap();
+    desk.fixture.roundtrip(&mut locker).unwrap();
+    locker.ack_lock_surface_and_attach(surface).unwrap();
+    desk.fixture.roundtrip(&mut locker).unwrap();
+    let output = desk.fixture.output_id();
+    assert!(desk.fixture.state_mut().scene_lock(output).is_some());
+    desk.fixture.state_mut().lock_frame_shown(output);
+    desk.fixture.roundtrip(&mut locker).unwrap();
+    assert!(locker.is_locked());
+    ei.client.key(KEY_B, true);
+    assert!(desk.pump(&mut ei));
+    desk.fixture.roundtrip(&mut locker).unwrap();
+    assert_eq!(locker.keys(), [(KEY_B, true)]);
+
+    desk.fixture
+        .key_combo(&[KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_F12]);
+    assert!(!desk.fixture.state().remotely_controlled());
+    assert!(!desk.pump(&mut ei), "the socket is closed");
+    desk.fixture.roundtrip(&mut locker).unwrap();
+    assert!(locker.keys().contains(&(KEY_B, false)));
+    assert!(desk.fixture.state().session_locked());
+    assert_eq!(desk.keys(), []);
+}
+
 /// Mod+Shift+F12 on the user's own keyboard ends every session, whatever it holds; a
 /// session's own never does. The face is told, and the window sees no F12.
 #[test]
@@ -690,7 +724,41 @@ fn an_ei_clients_input_reaches_the_window_and_goes_with_it() {
     assert_eq!(desk.keys(), [(KEY_B, true), (KEY_B, false), (KEY_A, false)]);
     assert!(desk.fixture.state().input.buttons().is_empty());
     assert_eq!(desk.fixture.census().count(EI_CONNECTIONS), 0);
-    assert!(desk.fixture.state().remotely_controlled(), "D-Bus still");
+    // Its program can make no other connection through the portal: the session ends with it.
+    assert!(!desk.fixture.state().remotely_controlled());
+    assert_eq!(desk.notices.remotes(), [RemoteNotice::Closed(session(1))]);
+}
+
+/// A connection whose caller waited no more is none: the session goes on, and may have
+/// another.
+#[test]
+fn a_connection_nobody_waits_for_is_none() {
+    let mut desk = Desk::new();
+    desk.start(1);
+    let (answer, reply) = Reply::channel();
+    drop(reply);
+    let kinds = DeviceKinds::ALL;
+    desk.ask(RemoteRequest::ConnectToEis(session(1), kinds, answer));
+    assert_eq!(desk.fixture.census().count(EI_CONNECTIONS), 0);
+    for (id, _) in desk.fixture.state_mut().take_ei_watches() {
+        assert!(!desk.fixture.state_mut().dispatch_ei(id));
+    }
+    assert!(desk.fixture.state().remotely_controlled());
+    desk.connect(1, kinds);
+    assert_eq!(desk.notices.remotes(), []);
+}
+
+/// A connection the loop cannot watch is as one whose client went.
+#[test]
+fn a_connection_that_is_not_watched_ends_its_session() {
+    let mut desk = Desk::new();
+    desk.start(1);
+    desk.start(2);
+    let mut ei = desk.connect(2, DeviceKinds::ALL);
+    desk.fixture.state_mut().lose_ei(ei.id);
+    assert_eq!(desk.notices.remotes(), [RemoteNotice::Closed(session(2))]);
+    assert!(desk.fixture.state().remotely_controlled(), "session 1");
+    assert!(!desk.pump(&mut ei), "the socket is closed");
 }
 
 /// The end of a session ends its EI connections, and what they hold.

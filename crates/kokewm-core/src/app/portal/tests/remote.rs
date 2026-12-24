@@ -340,8 +340,22 @@ fn an_ei_socket_from_the_face_ends_with_its_caller() {
     assert!(!desk.pump(id, &mut client), "the socket is closed");
 }
 
-/// The session bus going (here its daemon is killed, which tells nobody of the callers'
-/// going) ends the sessions with their EI sockets: nobody could end them any more.
+/// The program going, whose socket is the only one it can have, closes the session.
+#[test]
+fn a_session_closes_with_its_ei_connection() {
+    let mut desk = Desk::new("eig");
+    let session = desk.create();
+    desk.call(&session, "Start", &()).expect("started");
+    let closed = desk.signals(&session, REMOTE_SESSION, "Closed");
+    let (id, client) = desk.connect(&session);
+    drop(client);
+    assert!(!desk.fixture.state_mut().dispatch_ei(id));
+    desk.next(&closed);
+    let gone = desk.call(&session, "NotifyKeyboardKeycode", &(KEY_A, true));
+    assert_eq!(error_name(gone), "org.freedesktop.DBus.Error.UnknownObject");
+}
+
+/// The session bus going ends the sessions with their EI sockets: nobody could end them any more.
 #[test]
 fn the_sessions_end_with_the_session_bus() {
     let mut desk = Desk::new("bus");

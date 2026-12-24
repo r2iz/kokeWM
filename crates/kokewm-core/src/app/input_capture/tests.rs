@@ -13,12 +13,17 @@ use koke_geom::Point;
 use smithay::backend::input::AxisRelativeDirection;
 
 use super::{PATIENCE, State};
+use crate::app::agent::{Decision, Scope};
 use crate::app::census_keys::{EI_CONNECTIONS, INPUT_CAPTURES};
 use crate::app::ei_connections::EiConnectionId;
 use crate::app::input::remote::SenderInput;
+use crate::app::overview::Mode;
 use crate::config::KeyboardConfig;
-use crate::input::{AxisFrame, AxisSource, InputEvent};
-use crate::testkit::client::{ClientToplevel, SeatEvent, TestClient};
+use crate::input::{AxisFrame, AxisSource, GestureEvent, InputEvent};
+use crate::output::FrameId;
+use crate::testkit::client::{
+    ClientToplevel, ConstraintLifetime, PopupParent, PopupSpec, SeatEvent, TestClient,
+};
 use crate::testkit::ei_client::{EiClient, Received};
 use crate::testkit::fixture::{Fixture, OutputSpec};
 use crate::testkit::input_codes::{
@@ -174,6 +179,11 @@ fn connect(fixture: &mut Fixture) -> (EiClient, EiConnectionId) {
 fn deactivated(activation: u32) -> CaptureNotice {
     let id = ID;
     CaptureNotice::Deactivated { id, activation }
+}
+
+/// What a program is told of a capture whose client went.
+fn closed(activation: u32) -> [CaptureNotice; 2] {
+    [deactivated(activation), CaptureNotice::Closed(ID)]
 }
 
 /// What a program is told of a capture that ended and is off.
@@ -445,7 +455,8 @@ fn a_change_of_the_outputs_drops_the_barriers() {
     );
 }
 
-/// The program's end gives the input back, and so does one that takes nothing in.
+/// The program's end closes its session and gives the input back, and so does one that takes
+/// nothing in: it can make no other connection through the portal.
 #[test]
 fn a_program_that_goes_or_stalls_loses_the_input() {
     let mut desk = Desk::new();
@@ -454,19 +465,19 @@ fn a_program_that_goes_or_stalls_loses_the_input() {
     desk.client = None;
     desk.pump();
     assert!(!desk.captured());
-    assert_eq!(desk.told(), ended(1));
-    assert_eq!(desk.fixture.census().count(EI_CONNECTIONS), 0);
+    assert_eq!(desk.told(), closed(1));
+    let census = desk.fixture.census();
+    assert_eq!(census.count(EI_CONNECTIONS), 0);
+    assert_eq!(census.count(INPUT_CAPTURES), 0);
 
-    // Between captures it is off as well, until it is enabled for the next program.
+    // Between captures as well, and one the loop cannot watch is as one that went.
     let mut desk = Desk::new();
     desk.client = None;
     desk.pump();
-    assert_eq!(desk.told(), [CaptureNotice::Disabled(ID)]);
-    let (client, connection) = connect(&mut desk.fixture);
-    (desk.client, desk.connection) = (Some(client), connection);
-    desk.pump();
-    desk.cross(1.0);
-    assert!(!desk.captured());
+    assert_eq!(desk.told(), [CaptureNotice::Closed(ID)]);
+    let mut desk = Desk::new();
+    desk.fixture.state_mut().lose_ei(desk.connection);
+    assert_eq!(desk.told(), [CaptureNotice::Closed(ID)]);
 
     // One that gives its devices back receives nothing any more.
     let mut desk = Desk::new();
@@ -478,6 +489,13 @@ fn a_program_that_goes_or_stalls_loses_the_input() {
     desk.pump();
     assert!(!desk.captured());
     assert_eq!(desk.told(), ended(1));
+    // It can ask for them again.
+    let client = desk.client.as_ref().unwrap();
+    client.request_device(DeviceCapability::Pointer.into());
+    desk.pump();
+    desk.ask(CaptureRequest::Enable(ID));
+    desk.cross(1.0);
+    assert!(desk.captured());
 
     let mut desk = Desk::new();
     desk.cross(1.0);
@@ -497,8 +515,202 @@ fn a_program_that_goes_or_stalls_loses_the_input() {
     let state = desk.fixture.state_mut();
     state.follow_input_captures(now.checked_add(PATIENCE * 2).unwrap());
     assert!(!desk.captured());
-    assert_eq!(desk.told(), ended(1));
+    assert_eq!(desk.told(), closed(1));
     assert!(desk.fixture.state().capture_client_deadline().is_none());
+}
+
+/// A barrier whose caller waits for its number no more does not stand: nobody could take it
+/// away.
+#[test]
+fn a_barrier_nobody_hears_of_does_not_stand() {
+    let mut desk = Desk::on(Fixture::new().unwrap(), |_| Vec::new());
+    let serial = desk.zones().serial;
+    let (width, height) = desk.size;
+    let line = (width, 0, width, height - 1);
+    let (answer, reply) = Reply::channel();
+    drop(reply);
+    desk.ask(CaptureRequest::AddBarrier {
+        id: ID,
+        serial,
+        line,
+        answer,
+    });
+    desk.cross(1.0);
+    assert!(!desk.captured());
+    desk.barrier(line).expect("a barrier");
+    desk.cross(1.0);
+    assert!(desk.captured());
+}
+
+/// A connection whose caller waited no more is none: the session goes on, and may have
+/// another.
+#[test]
+fn a_connection_nobody_waits_for_is_none() {
+    let mut fixture = Fixture::new().unwrap();
+    let open = CaptureRequest::Open(ID, DeviceKinds::ALL);
+    fixture.state_mut().input_capture(open);
+    let (answer, reply) = Reply::channel();
+    drop(reply);
+    let connect_it = CaptureRequest::ConnectToEis(ID, answer);
+    fixture.state_mut().input_capture(connect_it);
+    assert_eq!(fixture.census().count(EI_CONNECTIONS), 0);
+    for (id, _) in fixture.state_mut().take_ei_watches() {
+        assert!(!fixture.state_mut().dispatch_ei(id));
+    }
+    connect(&mut fixture);
+    assert_eq!(fixture.census().count(INPUT_CAPTURES), 1);
+}
+
+/// However a capture ends but by the loss of its client, what the user held in it goes up
+/// there.
+#[test]
+fn every_end_lets_go_at_the_client() {
+    type End = fn(&mut Desk);
+    let ends: [(&str, End); 11] = [
+        ("released", |d| d.ask(CaptureRequest::Release(ID, None))),
+        ("disabled", |d| d.ask(CaptureRequest::Disable(ID))),
+        ("cleared", |d| d.ask(CaptureRequest::ClearBarriers(ID))),
+        ("closed", |d| d.ask(CaptureRequest::Close(ID))),
+        ("nobody asks", |d| {
+            d.fixture.state_mut().end_portal_sessions()
+        }),
+        ("taken back", |d| {
+            d.fixture.key_combo(&[KEY_LEFTMETA, KEY_LEFTSHIFT, KEY_F12]);
+        }),
+        ("the VT", |d| d.fixture.state_mut().session_pausing()),
+        ("the lock", |d| {
+            let mut locker = d.fixture.connect().unwrap();
+            locker.lock_session().unwrap();
+            d.fixture.roundtrip(&mut locker).unwrap();
+        }),
+        ("the sleep", |d| {
+            let state = d.fixture.state_mut();
+            let _ = state.prepare_for_sleep(SleepDelay::empty());
+        }),
+        ("the outputs", |d| {
+            let id = d.fixture.output_id();
+            let frame = d.fixture.state().output_frame(id).unwrap();
+            let turned = koke_geom::OutputFrame::new(
+                frame.origin(),
+                frame.mode_size(),
+                frame.scale(),
+                koke_geom::Transform::_90,
+            );
+            d.fixture.change_output(turned.unwrap());
+        }),
+        ("the keymap", |d| {
+            let keyboard = KeyboardConfig {
+                layout: "jp".into(),
+                ..KeyboardConfig::default()
+            };
+            d.fixture.state_mut().set_xkb(&keyboard).unwrap();
+        }),
+    ];
+    for (name, end) in ends {
+        let mut desk = Desk::new();
+        desk.cross(1.0);
+        desk.fixture.key(KEY_B, true);
+        desk.fixture.button(BTN_LEFT, true);
+        let received = desk.received();
+        assert!(received.contains(&Received::Key(KEY_B, true)), "{name}");
+        end(&mut desk);
+        let received = desk.received();
+        assert!(!desk.captured(), "{name}");
+        for up in [
+            Received::Key(KEY_B, false),
+            Received::Button(BTN_LEFT, false),
+        ] {
+            assert!(received.contains(&up), "{name}: {received:?}");
+        }
+        assert_eq!(received.last(), Some(&Received::Stop), "{name}");
+        desk.fixture.key(KEY_B, false);
+        desk.fixture.button(BTN_LEFT, false);
+        assert_eq!(desk.window(), [], "{name}");
+    }
+}
+
+/// What is somebody's holds a capture back: an agent's window, an answer of the policy that
+/// is awaited, the overview, a gesture, a menu, a pointer constraint, a window that is moved.
+#[test]
+fn a_pointer_that_is_taken_starts_no_capture() {
+    type Take = fn(&mut Desk);
+    let takes: [(&str, Take); 7] = [
+        ("an agent", |d| {
+            let output = d.fixture.output_id();
+            let state = d.fixture.state_mut();
+            let peer = state.agent_connect(80).unwrap();
+            let window = state.windows().focus().unwrap();
+            state.agent_propose(peer, Scope::Window(window)).unwrap();
+            assert!(!state.agent_panels(output).is_empty());
+            state.agent_submitted(output, FrameId(1));
+            state.agent_shown(output, FrameId(1));
+            state.agent_decide(state.agent_revision(), Decision::Allow);
+            assert!(state.agent_blocked(window));
+        }),
+        ("the policy", |d| {
+            d.fixture.state_mut().policy.pretend_awaiting();
+        }),
+        ("the overview", |d| {
+            let output = d.fixture.output_id();
+            let state = d.fixture.state_mut();
+            state.open_overview(Mode::Expo, output, None);
+        }),
+        ("a gesture", |d| {
+            let (fingers, time_us) = (3, 1);
+            let begin = GestureEvent::SwipeBegin { fingers, time_us };
+            d.fixture.inject(InputEvent::Gesture(begin));
+        }),
+        ("a menu", |d| {
+            d.fixture.click(10.0, 10.0);
+            d.window();
+            let parent = PopupParent::Toplevel(d.window);
+            let spec = PopupSpec::at((8, 8), (20, 20));
+            let menu = d.app.create_popup(parent, spec).unwrap();
+            d.app.grab_popup(menu).unwrap();
+            d.app.commit_popup(menu).unwrap();
+            d.window();
+        }),
+        ("a constraint", |d| {
+            let lifetime = ConstraintLifetime::Persistent;
+            d.app.lock_pointer(d.window, None, lifetime).unwrap();
+            d.window();
+        }),
+        ("a move", |d| {
+            d.fixture.key(KEY_LEFTMETA, true);
+            d.fixture.button(BTN_LEFT, true);
+            assert!(d.fixture.state().interactive.is_active());
+        }),
+    ];
+    for (name, take) in takes {
+        let mut desk = Desk::new();
+        take(&mut desk);
+        desk.cross(1.0);
+        assert!(!desk.captured(), "{name}");
+    }
+}
+
+/// A key another program holds down goes up at the start, as the user's own do.
+#[test]
+fn a_programs_key_goes_up_at_the_start() {
+    let mut desk = Desk::new();
+    let state = desk.fixture.state_mut();
+    let sender = state.open_sender();
+    let key = |pressed| SenderInput::Key {
+        code: KEY_B,
+        pressed,
+    };
+    state.sender_acts(sender, key(true));
+    assert_eq!(desk.window(), [(KEY_B, true)]);
+    desk.cross(1.0);
+    assert!(desk.captured());
+    assert_eq!(desk.window(), [(KEY_B, false)]);
+    desk.ask(CaptureRequest::Release(ID, None));
+    let state = desk.fixture.state_mut();
+    state.sender_acts(sender, key(false));
+    assert_eq!(desk.window(), []);
+    let state = desk.fixture.state_mut();
+    state.sender_acts(sender, key(true));
+    assert_eq!(desk.window(), [(KEY_B, true)], "it types again");
 }
 
 /// A button that was down when the input came back is no free pointer yet.
