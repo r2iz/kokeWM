@@ -16,9 +16,7 @@ use crate::output::drm::ScanoutChain;
 
 /// Whether one of the monitors `left` would show the desktop as `wishes` have it, with no other.
 pub(in crate::app::tty) fn shows_desktop(wishes: &OutputWishes, left: &[HeadFacts]) -> bool {
-    wishes
-        .desired(TtyHeads::new(left).heads())
-        .has_a_desktop()
+    wishes.desired(TtyHeads::new(left).heads()).has_a_desktop()
 }
 
 impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: VtSwitch + 'static>

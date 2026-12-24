@@ -151,10 +151,10 @@ fn states(session: &HeadlessSession, kokewm: &Kokewm, app_id: &str) -> Vec<Strin
         };
         let list: reply::ToplevelList = reply::decode(payload).expect("the windows");
         let mut windows = list.toplevels.into_iter();
-        windows.find(|window| window.app_id == app_id)
+        windows.find(|window| window.info.app_id == app_id)
     });
     let window = found.unwrap_or_else(|| panic!("{app_id}: no window within {TIMEOUT:?}"));
-    window.state
+    window.info.state
 }
 
 fn is_minimized(states: &[String]) -> bool {
