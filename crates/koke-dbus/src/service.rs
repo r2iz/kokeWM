@@ -34,6 +34,7 @@ use crate::mutter::{
     ServiceChannelFace,
 };
 use crate::publish::{FaceHost, publish};
+use crate::shortcuts::{GlobalShortcuts, GlobalShortcutsFace, Portal};
 use crate::{BusAddress, DbusConfig, DbusError, DbusEvent, Face, Faces, deadline};
 
 /// How long connecting to a bus may take (a socket whose daemon does not answer).
@@ -84,6 +85,34 @@ impl DbusService {
         events: impl Fn(DbusEvent) + Send + 'static,
         sleep: impl Fn(SleepEvent) + Send + 'static,
     ) -> Result<(Self, MutterHandle), DbusError> {
+        Self::launch(config, mutter, None, events, sleep)
+    }
+
+    /// As [`Self::start`], with `shortcuts` behind [`Face::GlobalShortcuts`], which is not
+    /// published without them.
+    ///
+    /// # Errors
+    /// As [`Self::start`]'s.
+    pub fn start_with_shortcuts(
+        config: DbusConfig,
+        mutter: Arc<dyn MutterBackend>,
+        shortcuts: GlobalShortcuts,
+        events: impl Fn(DbusEvent) + Send + 'static,
+        sleep: impl Fn(SleepEvent) + Send + 'static,
+    ) -> Result<(Self, MutterHandle), DbusError> {
+        Self::launch(config, mutter, Some(shortcuts), events, sleep)
+    }
+
+    fn launch(
+        mut config: DbusConfig,
+        mutter: Arc<dyn MutterBackend>,
+        shortcuts: Option<GlobalShortcuts>,
+        events: impl Fn(DbusEvent) + Send + 'static,
+        sleep: impl Fn(SleepEvent) + Send + 'static,
+    ) -> Result<(Self, MutterHandle), DbusError> {
+        if shortcuts.is_none() {
+            config.faces.remove(Face::GlobalShortcuts);
+        }
         let (handle, notices) = MutterHandle::channel();
         let later_handle = handle.clone();
         let session = if config.faces.is_empty() {
@@ -99,6 +128,9 @@ impl DbusService {
         if session.is_none() {
             events(DbusEvent::Ready);
         }
+        // Dropped where nobody will ask through them, which their handle tells.
+        let shortcuts =
+            shortcuts.filter(|_| session.is_some() && config.faces.contains(Face::GlobalShortcuts));
         let system = config.logind.clone().and_then(|system| {
             if system.is_none() {
                 tracing::warn!(
@@ -129,7 +161,7 @@ impl DbusService {
                 };
                 let faces = async {
                     if let Some(address) = session {
-                        worker.faces(&address, notices).await;
+                        worker.faces(&address, notices, shortcuts).await;
                     }
                     pending::<()>().await;
                 };
@@ -195,16 +227,26 @@ impl Worker<'_> {
 
     /// Connects to the session bus, publishes, then relays `notices` until the thread is
     /// stopped. Returns at once (after Ready) if the bus cannot be reached.
-    async fn faces(&self, address: &BusAddress, notices: async_channel::Receiver<Notice>) {
+    async fn faces(
+        &self,
+        address: &BusAddress,
+        notices: async_channel::Receiver<Notice>,
+        shortcuts: Option<GlobalShortcuts>,
+    ) {
         let Some(conn) = connect(address, "session", self.config.call_deadline).await else {
             (self.events)(DbusEvent::Ready);
             return;
         };
         self.opened.borrow_mut().push(conn.clone());
-        ticked(&conn, self.serve(&conn, notices)).await;
+        ticked(&conn, self.serve(&conn, notices, shortcuts)).await;
     }
 
-    async fn serve(&self, conn: &Connection, notices: async_channel::Receiver<Notice>) {
+    async fn serve(
+        &self,
+        conn: &Connection,
+        notices: async_channel::Receiver<Notice>,
+        shortcuts: Option<GlobalShortcuts>,
+    ) {
         let serial = Arc::new(AtomicU32::new(1));
         let casts = Casts::new(
             Arc::clone(&self.mutter),
@@ -213,6 +255,7 @@ impl Worker<'_> {
         );
         // One holds of the idleness for the faces that give them (ScreenSaver, PowerManagement).
         let holds = Arc::new(IdleHolds::new(Arc::clone(&self.mutter), self.later.clone()));
+        let shortcuts = shortcuts.map(|s| Portal::new(s, self.config.answer_deadline));
         let host = BusHost {
             conn,
             mutter: &self.mutter,
@@ -220,10 +263,12 @@ impl Worker<'_> {
             serial: &serial,
             casts: &casts,
             holds: &holds,
+            shortcuts: shortcuts.as_ref().map(|(portal, _)| portal),
         };
         // Followed from before the names are taken: a loss right after Ready is told too.
         let losses = name_losses(conn).await;
         let published = publish(&host, &self.config.faces, self.events).await;
+        let shortcuts = shortcuts.filter(|_| published.contains(Face::GlobalShortcuts));
         // On this thread's future, not a task of the connection's executor: a task would
         // hold the connection, which would then outlive the service (and keep the names).
         let owners = async {
@@ -255,7 +300,18 @@ impl Worker<'_> {
             }
             pending::<()>().await;
         };
-        deadline::first(relay, deadline::first(owners, names)).await;
+        let shortcuts = async {
+            if let Some((portal, notices)) = &shortcuts {
+                let frontend = async {
+                    portal.watch_frontend(conn).await;
+                    pending::<()>().await;
+                };
+                deadline::first(portal.relay(conn, notices.clone()), frontend).await;
+            }
+            pending::<()>().await;
+        };
+        let watches = deadline::first(owners, deadline::first(names, shortcuts));
+        deadline::first(relay, watches).await;
     }
 
     /// Connects to the system bus and holds logind's delay inhibitor until the thread is
@@ -441,7 +497,8 @@ async fn signal(conn: &Connection, published: &Faces, face: Face) {
             | Face::ServiceChannel
             | Face::Screenshot
             | Face::ScreenSaver
-            | Face::PowerManagement => Ok(()),
+            | Face::PowerManagement
+            | Face::GlobalShortcuts => Ok(()),
         },
         Err(e) => Err(e),
     };
@@ -458,6 +515,7 @@ struct BusHost<'a> {
     serial: &'a Arc<AtomicU32>,
     casts: &'a Arc<Casts>,
     holds: &'a Arc<IdleHolds>,
+    shortcuts: Option<&'a Arc<Portal>>,
 }
 
 impl FaceHost for BusHost<'_> {
@@ -505,6 +563,13 @@ impl FaceHost for BusHost<'_> {
                     .at(path, PowerManagementFace::new(Arc::clone(self.holds)))
                     .await?;
             }
+            Face::GlobalShortcuts => {
+                if let Some(portal) = self.shortcuts {
+                    server
+                        .at(path, GlobalShortcutsFace::new(Arc::clone(portal)))
+                        .await?;
+                }
+            }
         }
         Ok(())
     }
@@ -537,6 +602,7 @@ impl FaceHost for BusHost<'_> {
                 server.remove::<ScreenSaverFace, _>(path).await.and(legacy)
             }
             Face::PowerManagement => server.remove::<PowerManagementFace, _>(path).await,
+            Face::GlobalShortcuts => server.remove::<GlobalShortcutsFace, _>(path).await,
         };
         if let Err(e) = removed {
             tracing::debug!(%e, ?face, "cannot withdraw the face's object");
