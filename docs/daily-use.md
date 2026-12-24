@@ -632,6 +632,22 @@ Aurora の ARM64 マシンで `scripts/build-aurora-local.sh` を実行すると
 3. ログの `gpu` には描画デバイスのメジャー・マイナー番号、`kms opened` には選んだ Apple DCP の `card*` と `split=true` が出ます。Honeykrisp の GPU と DCP は別の DRM デバイスです。通常は同じ seat にある Apple DCP カードのうち、接続済みで有効な出力があるものを優先します。同じ順位のカードが複数ある場合は、`/sys/class/drm/card*-*/status` で対象を確認し、`KOKE_KMS_NODE` にその `card*` のパスを指定します。描画用のノードを手動で選ぶ場合は別に `KOKE_GPU_NODE` を指定します。ノードの番号は機種や起動によって異なります。
 4. TTY チェックが通ったら通常のセッションでウィンドウを開き、全画面表示と終了を試します。GPU と KMS が別のときはクライアントバッファの直接スキャンアウトを使わず、Vulkan で合成します。実機での DMA-BUF、サスペンド復帰、外部画面、HDR、VRR は未検証です。
 
+#### Firefox の通話映像が黒くなる場合
+
+Firefox は WebRTC の NV12 映像を、輝度と色差が別々の DMA-BUF に入った形で渡す場合があります。Borealis と Honeykrisp では起動時にリニアな R8 と RG8 の取り込みとフィルタリングが可能か確認します。両方に対応する GPU では、各プレーンがオフセット 0 から始まるリニア NV12 を 2 枚の Vulkan 画像として読み込みます。CPU での合成は不要です。1 個の DMA-BUF を共有する映像や P010 では従来の処理を使います。
+
+映像が黒い場合は、kokeWM のログで `dmabuf import rejected` の行にある `fourcc`、`modifier`、`planes`、`bos` を確認してください。`fourcc=NV12 modifier=Linear` かつ `planes=2 bos=2` がこの経路の対象です。カメラの認識やサイトへのアクセス許可は別途確認してください。
+
+実機での描画テストには、Vulkan 検証レイヤーと GPU へのアクセスが必要です。リポジトリのルートで次を実行します。テストは合成画像で行うため、カメラは使用しません。対象ドライバでは比較した解像度を表示します。
+
+```sh
+mkdir -p target/locks target/tmp
+KOKEWM_LOCK_DIR="$PWD/target/locks" TMPDIR="$PWD/target/tmp" \
+  RUSTC_WORKSPACE_WRAPPER="$PWD/scripts/aurora-rustc.sh" \
+  cargo test --release --locked -p koke-render --features gpu-tests \
+  --test gpu_tests apple_split_nv12_matches_reference -- --nocapture
+```
+
 #### Aurora の内蔵 XDR パネルで HDR10 を使う
 
 内蔵パネルに `notch` と正の `PQ_REFERENCE_LUMINANCE` があり、リンクの色深度を変更する `max bpc` がない場合、HDR10 の設定時にはそのプロパティへの書き込みを省きます。PQ の EDID、BT.2020 RGB、HDR メタデータ、10 bit バッファ、KMS のテストは引き続き必要です。外部出力と 10 bit SDR の条件は変わりません。

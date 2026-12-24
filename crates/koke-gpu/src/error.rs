@@ -236,8 +236,8 @@ pub enum ImportError {
         /// The given planes.
         got: u32,
     },
-    /// The planes are not the same buffer object; only single-BO dmabufs are imported.
-    #[error("the planes are not one buffer object")]
+    /// The planes cannot be bound as one image or as supported separate images.
+    #[error("unsupported dma-buf plane layout")]
     PlaneLayout,
     /// A plane fd is not a dma-buf.
     #[error("a plane fd is not a dma-buf")]

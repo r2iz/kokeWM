@@ -247,6 +247,7 @@ pub(crate) struct DeviceShared {
     pub(crate) diagnostics: Arc<Diagnostics>,
     info: DeviceInfo,
     pub(crate) formats: FormatTable,
+    pub(crate) split_nv12: Option<[(u32, u32); 2]>,
     /// Read at open; a `Cell` only so that GPU tests can lower it.
     render_limits: Cell<RenderLimits>,
     /// Read at open.
@@ -358,6 +359,8 @@ impl GpuDevice {
             code: vk::Result::ERROR_INITIALIZATION_FAILED.as_raw(),
         })?;
         let formats = dmabuf::probe_formats(&instance, candidate.physical);
+        let split_nv12 =
+            dmabuf::split_nv12::probe(&instance, candidate.physical, &candidate.driver);
         // SAFETY: the device was created with one queue in this family.
         let queue = unsafe { device.get_device_queue(candidate.queue_family, 0) };
         let (major, minor, patch) = (
@@ -403,6 +406,7 @@ impl GpuDevice {
                 primary_node: candidate.primary_node,
             },
             formats,
+            split_nv12,
             render_limits: Cell::new(candidate.limits),
             texture_limits: candidate.texture_limits,
             foreign_bos: RefCell::default(),
@@ -603,8 +607,9 @@ impl GpuDevice {
         memory::report(&self.0)
     }
 
-    /// Imports a single-BO dmabuf for `usage`. Submissions wait on the GPU for the other
-    /// users of its buffer object (its implicit fences) before they use it: for its pending
+    /// Imports a dmabuf for `usage`. Sampled linear NV12 on supported Apple GPUs may
+    /// have separate zero-offset Y and UV allocations. Submissions wait for the other
+    /// users of each buffer object (its implicit fences) before they use it: for its pending
     /// writers before they read it, for its pending readers and writers before they render
     /// to it.
     pub fn import_dmabuf(
@@ -615,7 +620,7 @@ impl GpuDevice {
         dmabuf::import(&self.0, d, usage, false)
     }
 
-    /// Imports a single-BO dmabuf to sample whose pending writers the caller has already
+    /// Imports a dmabuf to sample whose pending writers on every plane the caller has already
     /// waited for, and whose owner does not write it while it may be sampled, such as a
     /// Wayland client buffer: its commit is applied only once the buffer is readable, and
     /// the client must not write it again until it is released. Like

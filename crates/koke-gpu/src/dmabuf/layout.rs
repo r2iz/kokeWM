@@ -149,11 +149,61 @@ fn color_span(
     (start, start + u64::from(span.stride) * u64::from(rows))
 }
 
+/// A zero-offset linear plane in its own allocation. Never borrow padding from the other BO.
+pub(super) fn check_split_plane(
+    color: ColorPlane,
+    extent: (u32, u32),
+    stride: u32,
+    size: u64,
+    plane: u32,
+) -> Result<(), ImportError> {
+    if !check_stride(color, Tiling::Linear, extent, stride) {
+        return Err(ImportError::Stride { plane });
+    }
+    let (_, needed) = color_span(
+        color,
+        Tiling::Linear,
+        extent,
+        PlaneSpan { offset: 0, stride },
+    );
+    if needed > size {
+        return Err(ImportError::BufferTooSmall { size, needed });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{PlaneSpan, check_planes, image_extent};
     use crate::error::ImportError;
     use crate::format::{Fourcc, Modifier};
+
+    #[test]
+    fn split_nv12_checks_both_allocations_and_padded_chroma() {
+        let colors = crate::format::color_planes(Fourcc::NV12);
+        let extent = image_extent(Fourcc::NV12, (853, 479));
+        assert_eq!(extent, (854, 480));
+        for (index, pitch, rows) in [(0, 896, 480), (1, 896, 240)] {
+            let check = |stride, size| {
+                super::check_split_plane(
+                    colors[index],
+                    extent,
+                    stride,
+                    size,
+                    u32::try_from(index).unwrap(),
+                )
+            };
+            let bytes = u64::from(pitch) * rows;
+            check(pitch, bytes).unwrap();
+            assert!(matches!(check(pitch, bytes - 1),
+                Err(ImportError::BufferTooSmall { needed, .. }) if needed == bytes));
+            assert!(matches!(check(852, bytes), Err(ImportError::Stride { .. })));
+        }
+        assert!(matches!(
+            super::check_split_plane(colors[1], extent, 855, u64::MAX, 1),
+            Err(ImportError::Stride { plane: 1 })
+        ));
+    }
 
     fn spans(planes: &[(u32, u32)]) -> Vec<PlaneSpan> {
         planes

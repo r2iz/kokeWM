@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Importing single-BO dmabufs as render targets or sampled textures.
+//! Importing dmabufs as render targets or sampled textures.
 //!
 //! An import is a `DRM_FORMAT_MODIFIER` image with the explicit plane layout of the
 //! dmabuf, bound to a dedicated import of a dup of its fd, with the views of its use: one
 //! view of an RGB image, or one view per color plane of a YCbCr image (NV12, P010; the shader
 //! path of ADR-029 decision 29), created `MUTABLE_FORMAT` with the plane views' formats. It
-//! also keeps a dup of the fd for the implicit sync ioctls. Every plane of an import lies in
-//! one buffer object; `DISJOINT` images are not used (D5 is deferred, m5b-plan 4.7).
+//! also keeps a dup of the fd for the implicit sync ioctls. Each image binds one BO. Linear NV12
+//! from Firefox on Apple GPUs can use two separate images, each with its own fences,
+//! state and lifetime; no Vulkan DISJOINT binding or CPU copy is required.
 //!
 //! The fds and the layout are checked before Vulkan sees them (it takes them as valid): each
-//! fd must be a dma-buf, all of one buffer object (BO), and the layout must fit the format,
+//! fd must be a dma-buf and the layout must fit the format,
 //! the modifier and the BO ([`layout`]). A 4:2:0 dmabuf of odd size is imported as an image
 //! of even extent whose top-left part is the picture ([`ForeignImage::extent`]). Every import of one BO shares the BO's state, so the
 //! last use of a BO is known whichever import used it; the layout of each import's image is
@@ -18,6 +19,7 @@
 #[cfg(all(test, feature = "gpu-tests"))]
 mod extent_probe;
 mod layout;
+pub(crate) mod split_nv12;
 pub(crate) mod sync;
 
 use std::os::fd::{AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
@@ -38,7 +40,7 @@ use layout::PlaneSpan;
 /// One memory plane of a dmabuf.
 #[derive(Copy, Clone, Debug)]
 pub struct DmabufPlane<'a> {
-    /// The dmabuf fd of the plane. Every plane of one import must be the same BO.
+    /// The dmabuf fd of the plane. All planes of one Vulkan image share a BO.
     pub fd: BorrowedFd<'a>,
     /// The byte offset of the plane.
     pub offset: u32,
@@ -190,6 +192,8 @@ pub struct ForeignImage(Rc<ForeignImageInner>);
 
 #[derive(Debug)]
 struct ForeignImageInner {
+    /// Only present on the luma image of a two-BO linear NV12 import.
+    chroma: Option<ForeignImage>,
     shared: Rc<DeviceShared>,
     bo: BoId,
     image: vk::Image,
@@ -270,7 +274,7 @@ impl ForeignImage {
     ///
     /// # Panics
     /// If the import is multi-planar ([`ForeignImage::is_planar`]); its planes have a view
-    /// each ([`ForeignImage::plane_views`]).
+    /// each ([`ForeignImage::plane_view`]).
     pub(crate) fn view(&self) -> vk::ImageView {
         assert!(
             !self.is_planar(),
@@ -287,7 +291,27 @@ impl ForeignImage {
         )
     }
 
-    /// The views of a multi-planar import's color planes, Y then CbCr; empty for RGB.
+    /// Resolve the actual image before checking aliases, waiting or recording barriers.
+    pub(crate) fn backing(&self, plane: u32) -> &Self {
+        if plane == 1 {
+            self.0.chroma.as_ref().unwrap_or(self)
+        } else {
+            self
+        }
+    }
+
+    pub(crate) fn plane_view(&self, plane: u32) -> Option<vk::ImageView> {
+        if plane == 1
+            && let Some(chroma) = &self.0.chroma
+        {
+            return chroma.0.views.first().copied();
+        }
+        self.plane_views()
+            .get(usize::try_from(plane).ok()?)
+            .copied()
+    }
+
+    /// The plane views owned by this Vulkan image only; empty for RGB.
     pub(crate) fn plane_views(&self) -> &[vk::ImageView] {
         if self.is_planar() { &self.0.views } else { &[] }
     }
@@ -405,8 +429,19 @@ pub(crate) fn import(
     let info = supported(&shared.formats, d, usage)?;
     let shape = ImportShape::of(d.format, usage).ok_or(unsupported)?;
     check_plane_count(d, &info)?;
-    let bo = plane_bo(d)?;
-    import_shaped(shared, d, bo, usage, awaited, info, shape)
+    match plane_bo(d) {
+        Err(ImportError::PlaneLayout)
+            if usage == ForeignUsage::Sampled
+                && d.format == Fourcc::NV12
+                && d.modifier == Modifier::LINEAR
+                && d.planes.len() == 2
+                && d.planes.iter().all(|p| p.offset == 0)
+                && let Some(limits) = shared.split_nv12 =>
+        {
+            split_nv12::import(shared, d, awaited, info, limits)
+        }
+        result => import_shaped(shared, d, result?, usage, awaited, info, shape),
+    }
 }
 
 /// Imports the YCbCr dmabuf `d`, which the device exported itself, to fill its color planes
@@ -484,6 +519,19 @@ fn import_shaped(
     if extent.0 > info.max_extent.0 || extent.1 > info.max_extent.1 {
         return Err(ImportError::TooLarge);
     }
+    import_checked(shared, d, bo, usage, awaited, extent, shape)
+}
+
+/// All memory spans and device limits have been checked for this image.
+fn import_checked(
+    shared: &Rc<DeviceShared>,
+    d: &DmabufDesc<'_>,
+    bo: PlaneBo,
+    usage: ForeignUsage,
+    awaited: bool,
+    extent: (u32, u32),
+    shape: ImportShape,
+) -> Result<ForeignImage, ImportError> {
     let category = usage.category();
     let dmabuf = d.planes[0]
         .fd
@@ -589,6 +637,14 @@ fn import_shaped(
     }
     let mut plane_views_counted = Vec::new();
     match FormatTable::sample_path(d.format) {
+        Some(SamplePath::Planes(_)) if shape.view_formats.is_empty() => {
+            let view =
+                create_view(device, image, shape.format, false, Levels::all(1)).map_err(|e| {
+                    shared.allocation_error("vkCreateImageView(split NV12)", e, category)
+                })?;
+            partial.views.push(view);
+            plane_views_counted.push(shared.census.track(census_keys::IMAGE_PLANE_VIEWS));
+        }
         Some(SamplePath::Planes(_)) => {
             let planes = format::color_planes(d.format);
             for (i, plane) in planes.iter().enumerate() {
@@ -625,6 +681,7 @@ fn import_shaped(
     }
     let views = partial.finish();
     Ok(ForeignImage(Rc::new(ForeignImageInner {
+        chroma: None,
         shared: Rc::clone(shared),
         bo: bo.id,
         image,
@@ -717,7 +774,7 @@ fn check_plane_count(d: &DmabufDesc<'_>, info: &ModifierInfo) -> Result<(), Impo
 
 /// The BO of the planes of `d` and its size: every plane fd must be a dma-buf of one BO.
 /// Separate fds of one BO (mpv's planes, m5b Y0b) are one BO; planes in two BOs are
-/// `PlaneLayout`, the YCbCr ones too (no `DISJOINT` import, m5b-plan 4.7).
+/// `PlaneLayout` here. A supported split NV12 import checks each BO separately.
 fn plane_bo(d: &DmabufDesc<'_>) -> Result<PlaneBo, ImportError> {
     let first = d.planes.first().ok_or(ImportError::PlaneLayout)?;
     let ids = d

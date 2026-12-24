@@ -149,7 +149,8 @@ impl<'a> Input<'a> {
 
     fn foreign(&self) -> Option<&'a ForeignImage> {
         match *self {
-            Input::Foreign(f) | Input::Plane(f, _) => Some(f),
+            Input::Foreign(f) => Some(f),
+            Input::Plane(f, plane) => Some(f.backing(plane)),
             Input::Image(_) => None,
         }
     }
@@ -696,7 +697,7 @@ impl<'d> Submission<'d> {
                 (Input::Image(i), Target::Image(t)) if i.same(t) => {
                     return Err(ContractError::TargetIsInput.into());
                 }
-                (Input::Foreign(i) | Input::Plane(i, _), Target::Foreign(t)) if i.same_bo(t) => {
+                (_, Target::Foreign(t)) if input.foreign().is_some_and(|i| i.same_bo(t)) => {
                     return Err(ContractError::TargetIsInput.into());
                 }
                 (Input::Image(i), _) if !i.usage().sampled => return Err(missing("sampled")),
@@ -711,11 +712,10 @@ impl<'d> Submission<'d> {
                 (Input::Image(i), _) => views.push(i.sampled_view()),
                 (Input::Foreign(i), _) => views.push(i.view()),
                 (Input::Plane(i, plane), _) => {
-                    let view = usize::try_from(*plane)
-                        .ok()
-                        .and_then(|p| i.plane_views().get(p))
-                        .ok_or(ContractError::ColorPlane { plane: *plane })?;
-                    views.push(*view);
+                    views.push(
+                        i.plane_view(*plane)
+                            .ok_or(ContractError::ColorPlane { plane: *plane })?,
+                    );
                 }
             }
         }
@@ -754,9 +754,12 @@ impl<'d> Submission<'d> {
         for input in inputs {
             barriers.extend(match input {
                 Input::Image(i) => self.use_image(i, ImageUse::Sampled, Contents::Preserve),
-                Input::Foreign(i) | Input::Plane(i, _) => {
-                    self.use_foreign(i, ImageUse::Sampled, Contents::Preserve, false)
-                }
+                Input::Foreign(_) | Input::Plane(_, _) => self.use_foreign(
+                    input.foreign().expect("foreign input"),
+                    ImageUse::Sampled,
+                    Contents::Preserve,
+                    false,
+                ),
             });
         }
         barriers.extend(match target {

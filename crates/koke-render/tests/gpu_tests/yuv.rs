@@ -1035,3 +1035,80 @@ fn odd_yuv_buffers_draw_their_crop() {
     drop(renderer);
     env.finish();
 }
+
+/// Firefox uploads camera luma and interleaved chroma at offset zero in separate
+/// linear dma-bufs. The second export's Y rows carry the packed UV bytes, so a
+/// mistaken binding of the first BO for both planes cannot pass this comparison.
+#[test]
+fn apple_split_nv12_matches_reference() {
+    let env = GpuTestEnv::new("apple_split_nv12_matches_reference");
+    if !matches!(
+        env.device().info().driver.as_str(),
+        "Borealis" | "Honeykrisp"
+    ) {
+        env.finish();
+        return;
+    }
+    let second = env.second_device();
+    let mut renderer = Renderer::new(env.device()).expect("renderer");
+    for (w, h) in [(320, 240), (640, 480), (854, 480)] {
+        eprintln!(
+            "{}: comparing split NV12 {w}x{h}",
+            env.device().info().driver
+        );
+        let depth = CodeDepth::Bits8;
+        let pic = picture((w, h), depth);
+        let [luma, chroma] = pic.plane_bytes();
+        let export = |data: &[u8], rows| {
+            renderer
+                .gpu()
+                .export_filled_ycbcr(
+                    Fourcc::NV12,
+                    Modifier::LINEAR,
+                    (w, rows),
+                    &[data, &vec![128; (w * rows / 2) as usize]],
+                )
+                .expect("plane storage")
+        };
+        let y = export(&luma, h);
+        let uv = export(&chroma, h / 2);
+        let planes = [y.planes()[0], uv.planes()[0]];
+        assert_eq!((planes[0].offset, planes[1].offset), (0, 0));
+        let desc = y.desc(&planes);
+        let texture = if w == 320 {
+            renderer.import_texture(&desc)
+        } else {
+            renderer.import_awaited_texture(&desc)
+        }
+        .expect("two independent planes");
+        drop((y, uv));
+        let dst = rect(0, 0, w as i32, h as i32);
+        let color = decode(
+            depth,
+            YcbcrModel::new(YcbcrCoefficients::Bt709, YcbcrRange::Limited),
+            ChromaLocation::Type0,
+        );
+        let draw = yuv_draw(whole(w, h), dst, Transform::Normal, Filter::Nearest, color);
+        let drawn = draw_both(
+            &env,
+            &second,
+            &mut renderer,
+            (w, h),
+            depth,
+            &[pic],
+            &[texture],
+            &[(0, draw)],
+        );
+        within(
+            &env,
+            "split_nv12",
+            (&drawn.0, &drawn.1),
+            dst,
+            PLUS_MINUS_1,
+            (2, 2, 0.0),
+        )
+        .unwrap();
+    }
+    drop(renderer);
+    env.finish();
+}
