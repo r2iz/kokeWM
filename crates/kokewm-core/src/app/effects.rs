@@ -747,6 +747,16 @@ impl Effects {
     }
 }
 
+/// Whether `failed` failed because the images of its blur could not be allocated.
+fn out_of_blur_images(failed: &FrameError) -> bool {
+    match &failed.error {
+        crate::output::PresentError::Render(e) => {
+            crate::vk_smithay::frame::is_blur_allocation_failure(&**e)
+        }
+        _ => false,
+    }
+}
+
 /// Tells of `change` of an output's blur: a fallback is warned of, a restore logged.
 fn tell_blur(change: &BlurChange) {
     match change {
@@ -891,15 +901,28 @@ impl State {
             .into_iter()
             .map(|(id, marks)| (id.0, marks));
         self.effects.kept.frame_done(output, stale, now);
-        let out_of_blur_images = failed.is_some_and(|f| match &f.error {
-            crate::output::PresentError::Render(e) => {
-                crate::vk_smithay::frame::is_blur_allocation_failure(&**e)
-            }
-            _ => false,
-        });
-        if out_of_blur_images {
+        if failed.is_some_and(out_of_blur_images) {
             self.effects.blur_allocation_failed(output, now);
         }
+    }
+
+    /// Whether mirror `id` (a reserved id: ADR-041) blurs the glasses of the scene it composes
+    /// now; their tint alone shows else, for a while after its blur's images could not be
+    /// allocated ([`Self::mirror_blur_failed`]).
+    pub(crate) fn mirror_blurs(&mut self, id: OutputId) -> bool {
+        let now = koke_time::Clock::now(&self.clock);
+        self.effects.glass_blurs(id, now)
+    }
+
+    /// Mirror `id` could not compose a scene (`failed`). If its blur's images could not be
+    /// allocated, its blur falls back to the tint, as an output's does; returns whether.
+    pub(crate) fn mirror_blur_failed(&mut self, id: OutputId, failed: &FrameError) -> bool {
+        let fell_back = out_of_blur_images(failed);
+        if fell_back {
+            let now = koke_time::Clock::now(&self.clock);
+            self.effects.blur_allocation_failed(id, now);
+        }
+        fell_back
     }
 
     /// Whether output `output`'s latest frame attempt left a glass past its blur area stale

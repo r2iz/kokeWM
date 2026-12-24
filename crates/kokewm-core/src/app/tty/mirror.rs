@@ -37,6 +37,7 @@ use crate::output::InvalidateReason;
 use crate::output::configure::{HeadId, Shows};
 use crate::output::drm::ScanoutChain;
 use crate::output::render_state::FrameError;
+use crate::vk_smithay::frame::is_gpu_busy;
 
 /// What a head that mirrors shows.
 pub(super) type HeadMirror = Mirror<Rc<SourceScene>, MirrorImage>;
@@ -65,10 +66,14 @@ impl<C: ScanoutChain> TtyHead<C> {
         }
     }
 
-    /// Tells `state` that the head redrew its output, and whether a barrier waits for its next
-    /// frame. No surface, control or animation of the state is on a mirror.
+    /// Tells `state` that the head redrew its output, and whether something waits for its next
+    /// frame: a barrier, or on a mirror (which has no surface, control or animation of the
+    /// state) the scene its frame could not compose.
     pub(super) fn tell_redrawn(&self, state: &mut State, redraw: Redraw) -> bool {
-        self.mirror.is_none() && state.output_redrawn(self.id, redraw)
+        match &self.mirror {
+            None => state.output_redrawn(self.id, redraw),
+            Some(mirror) => mirror.has_next(),
+        }
     }
 
     /// Tells `state` whether the head paces the clients on its output; a mirror has none.
@@ -105,11 +110,12 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
         let around = self.around_mirrors();
         let h = self.heads.get_mut(head)?;
+        let target = h.output.adapt_target();
         let mirror = h.mirror.as_mut()?;
         if draws {
             mirror.drew(around);
         }
-        let image = mirror.image(around.locked);
+        let image = (mirror.image(around.locked)).filter(|image| image.is_for(target));
         h.locked_scene = image.is_none_or(HidesDesktop::hides_desktop);
         Some(SceneSnapshot {
             mirrored: image.map(MirrorImage::shown),
@@ -125,22 +131,34 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let Some(h) = self.heads.get_mut(head) else {
             return;
         };
-        let target = h.output.adapt_target();
+        let (id, target) = (h.id, h.output.adapt_target());
         let Some(mirror) = &mut h.mirror else {
             return;
         };
         let Some(source) = mirror.take_next(locked) else {
             return;
         };
+        let blurs = self.runtime.state_mut().mirror_blurs(id);
         let vk = self.runtime.renderer_mut();
-        match MirrorImage::compose(mirror.image_mut(), vk, &census, &source, target) {
+        #[cfg(test)]
+        let fault = self.compose_fault.take();
+        #[cfg(not(test))]
+        let fault: Option<FrameError> = None;
+        let composed = fault.map_or_else(
+            || MirrorImage::compose(mirror.image_mut(), vk, &census, &source, target, blurs),
+            Err,
+        );
+        match composed {
             Ok(composed) => {
                 mirror.composed();
                 self.mirror_composed(composed);
             }
             Err(e) => {
+                // Worth trying the same scene again: with a submit slot free, or without blur.
+                let passes = is_gpu_busy(&e.error)
+                    || (blurs && self.runtime.state_mut().mirror_blur_failed(id, &e));
                 let connector = &h.name;
-                if mirror.compose_failed() {
+                if mirror.compose_failed(passes.then_some(source)) {
                     tracing::warn!(%connector, error = %e.error.with_causes(), "{NOT_COMPOSED}");
                 } else {
                     tracing::debug!(%connector, error = %e.error.with_causes(), "{NOT_COMPOSED}");
@@ -282,7 +300,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// A head that is wanted on and could not be lit has nothing to mirror: when these heads
     /// changed (one was refused, or lit again), the heads that would mirror them are configured
     /// for what they show then (`mirror_fallback`). If KMS refuses that too, they stay as they
-    /// are until the next change of the outputs.
+    /// are until the heads are next configured, which asks it again (`fd_retry` does so while
+    /// fds are short).
     pub(super) fn follow_unlit_sources(&mut self) {
         if !self.session.is_active() || self.stop.is_stopping() {
             return;
@@ -295,7 +314,21 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
         if let Err(e) = self.want(self.wishes.clone()) {
             tracing::warn!(%e, "the mirrors of an output that cannot be lit stay as they are");
+            self.desired = self.wanted(&self.wishes, &self.shown);
         }
+    }
+
+    /// Tells, once, that no head that is on shows the desktop: each is black without the head
+    /// it mirrors (`mirror_fallback = "black"`).
+    pub(super) fn tell_no_desktop(&mut self) {
+        let black = !self.heads.is_empty() && !self.shown.has_a_desktop();
+        if black && !self.no_desktop {
+            tracing::warn!(
+                "no output shows the desktop: each connected one is black without the output it \
+                 mirrors (mirror_fallback)"
+            );
+        }
+        self.no_desktop = black;
     }
 
     /// Makes `change.output` (a connected head) mirror `change.source`, or none, and saves that
@@ -337,4 +370,4 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     }
 }
 
-const NOT_COMPOSED: &str = "the image a mirror shows could not be composed";
+pub(super) const NOT_COMPOSED: &str = "the image a mirror shows could not be composed";

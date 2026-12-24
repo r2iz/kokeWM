@@ -276,12 +276,17 @@ pub(crate) struct TtyApp<C: ScanoutChain, K: KmsSession + ConnectorColors, V: Vt
     /// The head whose new scene fails at a rebuild, for the tests of a failed rebuild.
     #[cfg(test)]
     rebuild_scene_fault: Option<usize>,
+    /// What the next composition of a mirror fails with, for the tests.
+    #[cfg(test)]
+    compose_fault: Option<FrameError>,
     /// `--debug-allow-gpu-lost`: whether `kokectl debug gpu-lost` may inject a loss.
     debug_allow_gpu_lost: bool,
     /// A head's driver fell back to SDR from the HDR the app wants of it (an activation or a
     /// resume could not show it): the app takes it once no switch runs
     /// (`follow_sdr_fallbacks`, CP-M5b-2 I4-02).
     sdr_fallbacks: bool,
+    /// No head that is on shows the desktop, which was told (`tell_no_desktop`).
+    no_desktop: bool,
     /// Wakes the loop at once when the end of an iteration left redraw requests.
     wake: LoopSignal,
     /// The frames the GPU may still render, of every head, for the stats.
@@ -508,8 +513,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             recovery_timer: DeadlineTimer::new(handle.clone(), Self::on_recovery_timer),
             #[cfg(test)]
             rebuild_scene_fault: None,
+            #[cfg(test)]
+            compose_fault: None,
             debug_allow_gpu_lost: cfg.debug_allow_gpu_lost,
             sdr_fallbacks: false,
+            no_desktop: false,
             frames_in_flight: FramesInFlight::default(),
             realtime_vblanks: false,
             vblanks_without_time: false,
@@ -1510,6 +1518,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         };
         h.render_target = d.render;
         h.timer = d.timer;
+        // A scene its latest frame could not compose (ADR-041) waits for the next refresh, as
+        // the clients' frame callbacks do.
+        let compose = d.send_client_frames && h.mirror.as_ref().is_some_and(|m| m.has_next());
 
         let late_dropped = h.late_dropped;
         let check_limiter = limiter_hold_entered || (d.render.is_some() && h.scene_dirty);
@@ -1563,6 +1574,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             None => {}
         }
         if let Some(decision) = retry {
+            self.apply(head, decision);
+        }
+        if compose && let Some(h) = self.heads.get_mut(head) {
+            let decision = h.clock.handle(ClockEvent::Damage, now);
             self.apply(head, decision);
         }
     }
@@ -1730,6 +1745,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         crate::app::shell::heads::served::serve(self);
         self.follow_sdr_fallbacks();
         self.follow_unlit_sources();
+        self.tell_no_desktop();
         self.follow_auto_hdr();
         self.follow_output_settings();
         self.follow_device_config();
@@ -2519,6 +2535,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         for (_, h) in self.heads.iter_mut() {
             if let Some(stats) = &mut h.stats {
                 stats.flush();
+            }
+            // The scene a mirror waits to compose holds windows, which are counted before the
+            // heads are dropped.
+            if let Some(mirror) = &mut h.mirror {
+                mirror.forget();
             }
         }
         if self.stop.is_orderly() {

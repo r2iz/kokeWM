@@ -143,8 +143,7 @@ fn a_composition_that_keeps_failing_waits_for_the_sources_next_frame() {
     let fail = |mirror: &mut Mirror<Shown, Shown>| {
         mirror.hand_over(Shown(1, false));
         assert!(mirror.take_next(false).is_some());
-        *mirror.image_mut() = None;
-        mirror.compose_failed()
+        mirror.compose_failed(None)
     };
     assert!(fail(&mut mirror), "the first of a run");
     assert_eq!(ask(&mut mirror), Some(SOURCE));
@@ -161,10 +160,57 @@ fn a_composition_that_keeps_failing_waits_for_the_sources_next_frame() {
     assert_eq!(ask(&mut mirror), Some(SOURCE));
 }
 
-/// An image of a color the mirror no longer shows stays until its source's next scene, which
+/// The image stays when the next scene cannot be composed, as an output's last frame does; its
+/// source is asked for a scene that replaces it.
+#[test]
+fn a_composition_that_fails_leaves_the_image() {
+    let mut mirror = mirror();
+    mirror.hand_over(Shown(1, false));
+    compose(&mut mirror, false);
+    mirror.hand_over(Shown(2, false));
+    assert!(mirror.take_next(false).is_some());
+    mirror.compose_failed(None);
+
+    assert_eq!(mirror.image(false), Some(&Shown(1, false)));
+    assert_eq!(mirror.image(true), None, "locked");
+    assert!(!mirror.has_next());
+    assert_eq!(ask(&mut mirror), Some(SOURCE), "the image is behind");
+
+    mirror.hand_over(Shown(3, false));
+    compose(&mut mirror, false);
+    assert_eq!(ask(&mut mirror), None);
+}
+
+/// A scene whose failure passes by itself is composed by the next frame, its source not asked;
+/// one of the desktop is not, once the session is locked.
+#[test]
+fn a_scene_given_back_is_composed_next() {
+    let mut mirror = mirror();
+    let give_back = |mirror: &mut Mirror<Shown, Shown>| {
+        let scene = mirror.take_next(false).expect("a scene");
+        mirror.compose_failed(Some(scene))
+    };
+    mirror.hand_over(Shown(1, false));
+    assert!(give_back(&mut mirror), "the first of a run");
+    for _ in 0..5 {
+        assert!(!give_back(&mut mirror));
+        assert!(mirror.has_next());
+        assert_eq!(ask(&mut mirror), None);
+    }
+    assert!(compose(&mut mirror, false));
+    assert_eq!(mirror.image(false), Some(&Shown(1, false)));
+
+    mirror.hand_over(Shown(2, false));
+    give_back(&mut mirror);
+    assert!(!compose(&mut mirror, true), "the session is locked");
+    assert_eq!(mirror.image(true), None);
+    assert_eq!(ask(&mut mirror), Some(SOURCE));
+}
+
+/// An image of a color the mirror no longer shows is kept until its source's next scene, which
 /// is asked for.
 #[test]
-fn an_image_that_no_longer_fits_stays_until_the_next_scene() {
+fn an_image_that_no_longer_fits_is_kept_until_the_next_scene() {
     let mut mirror = mirror();
     mirror.hand_over(Shown(1, false));
     compose(&mut mirror, false);

@@ -110,6 +110,8 @@ pub(crate) struct MirrorImage {
     changes: DamageBag<i32, Physical>,
     view: Rectangle<f64, Physical>,
     hides_desktop: bool,
+    /// The latest scene was not composed whole: the next one is drawn all over.
+    torn: bool,
     _tracked: Tracked,
 }
 
@@ -148,6 +150,7 @@ impl MirrorImage {
             changes: DamageBag::default(),
             view: whole(size),
             hides_desktop: false,
+            torn: false,
             _tracked: census.track_bytes(MIRROR_IMAGES, pixels * BYTES_PER_PIXEL),
         })
     }
@@ -169,22 +172,25 @@ impl MirrorImage {
 
     /// Composes `source` into `image` with `vk`, for a mirror whose color asks `target`: into
     /// the image kept, drawing what changed, or into a new one (another geometry or color).
-    /// `None` when nothing changed. After a failure there is no image: the next scene is
-    /// composed whole.
+    /// Its glasses are blurred if it `blurs`, else only tinted. `None` when nothing changed.
+    /// After a failure the image shows what it did, unless there was no memory for a new one:
+    /// what it held is then let go.
     pub(crate) fn compose(
         image: &mut Option<Self>,
         vk: &mut VkRenderer,
         census: &Census,
         source: &SourceScene,
         target: AdaptTarget,
+        blurs: bool,
     ) -> Result<Option<Composed>, FrameError> {
         let frame = upright(&source.frame).map_err(render_error)?;
-        let kept = (image.take()).filter(|image| image.frame == frame && image.is_for(target));
-        let mut made = match kept {
-            Some(kept) => kept,
-            None => Self::new(vk, census, frame, target)?,
-        };
-        let composed = made.draw(vk, source)?;
+        if let Some(kept) =
+            (image.as_mut()).filter(|image| image.frame == frame && image.is_for(target))
+        {
+            return kept.draw(vk, source, blurs);
+        }
+        let mut made = Self::new(vk, census, frame, target).inspect_err(|_| *image = None)?;
+        let composed = made.draw(vk, source, blurs)?;
         *image = Some(made);
         Ok(composed)
     }
@@ -193,17 +199,19 @@ impl MirrorImage {
         &mut self,
         vk: &mut VkRenderer,
         source: &SourceScene,
+        blurs: bool,
     ) -> Result<Option<Composed>, FrameError> {
         let scene = &source.scene;
-        self.hides_desktop = source.hides_desktop();
-        self.show(zoomed(&self.frame, source.warp));
+        // Until the scene is known to be composed, the image may hold either one.
+        self.hides_desktop &= source.hides_desktop();
         // No glass of the source is kept here: what its frames marked stale goes.
         self.scene.retain_stale(&|_| false);
         let color = SceneColor {
             surfaces: scene.surface_colors.clone(),
             target: self.target,
         };
-        let age = usize::from(self.scene.is_known());
+        let torn = std::mem::replace(&mut self.torn, true);
+        let age = usize::from(self.scene.is_known() && !torn);
         let mut view = vk.view(&mut self.scene);
         let mut elements: Vec<OutputElement<OutputRenderer<'_>>> = Vec::new();
         if let Some(cursor) = &source.cursor {
@@ -220,6 +228,9 @@ impl MirrorImage {
         )
         .map_err(render_error)?;
         elements.extend(placed.elements);
+        if !blurs {
+            elements.retain(|element| !element.is_glass());
+        }
         let client_buffers: Vec<Buffer> = elements
             .iter()
             .flat_map(OutputElement::client_buffers)
@@ -234,18 +245,26 @@ impl MirrorImage {
         );
         match rendered {
             Ok(result) => {
-                let Some(damage) = result.damage else {
-                    return Ok(None);
+                let composed = match result.damage {
+                    None => None,
+                    Some(damage) => {
+                        self.changes.add(damage.iter().copied());
+                        let Some(point) = OutputRenderer::completion_point(&result.sync) else {
+                            return Err(FrameError {
+                                error: PresentError::NonExportableRenderFence,
+                                client_buffers,
+                            });
+                        };
+                        Some(Composed {
+                            point,
+                            client_buffers,
+                        })
+                    }
                 };
-                self.changes.add(damage.iter().copied());
-                let point = OutputRenderer::completion_point(&result.sync).ok_or(FrameError {
-                    error: PresentError::NonExportableRenderFence,
-                    client_buffers: client_buffers.clone(),
-                })?;
-                Ok(Some(Composed {
-                    point,
-                    client_buffers,
-                }))
+                self.torn = false;
+                self.hides_desktop = source.hides_desktop();
+                self.show(zoomed(&self.frame, source.warp));
+                Ok(composed)
             }
             Err(e) => Err(FrameError {
                 error: PresentError::Render(Box::new(e)),

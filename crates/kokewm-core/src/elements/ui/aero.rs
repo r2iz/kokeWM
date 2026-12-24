@@ -396,6 +396,12 @@ impl<R: Renderer> AeroElement<R> {
             Self::Fill(e) => e.reads_scene(),
         }
     }
+
+    /// Whether it is a backdrop's glass, bent or not: the blur alone, its tint being a shape
+    /// of its own.
+    pub(crate) fn is_glass(&self) -> bool {
+        matches!(self, Self::Glass(_) | Self::BentGlass(_))
+    }
 }
 
 impl<R: Renderer> From<AeroElement<R>> for UiElement<R> {

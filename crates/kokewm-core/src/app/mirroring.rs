@@ -56,6 +56,8 @@ pub(crate) struct Mirror<S, I> {
     image: Option<I>,
     /// The image is older than what the source shows: the mirror was dark since.
     stale: bool,
+    /// A later scene than the image's could not be composed: the image shows until one is.
+    behind: bool,
     /// Its source was asked for a scene and has not handed one over since.
     asked: bool,
     /// How many scenes in a row could not be composed.
@@ -72,6 +74,7 @@ impl<S: HidesDesktop, I: HidesDesktop> Mirror<S, I> {
             next: None,
             image: None,
             stale: false,
+            behind: false,
             asked: false,
             failures: 0,
             drawn: None,
@@ -131,11 +134,16 @@ impl<S: HidesDesktop, I: HidesDesktop> Mirror<S, I> {
         self.drawn = None;
     }
 
+    /// Whether a scene waits to be composed.
+    pub(crate) fn has_next(&self) -> bool {
+        self.next.is_some()
+    }
+
     /// The head to ask for a scene, once: its source, while it has no scene to compose and no
     /// image, or one that is old or no longer `fits` it.
     pub(crate) fn ask_source(&mut self, fits: impl FnOnce(&I) -> bool) -> Option<HeadId> {
         let source = self.source?;
-        let fits = self.image.as_ref().is_some_and(fits) && !self.stale;
+        let fits = self.image.as_ref().is_some_and(fits) && !self.stale && !self.behind;
         if self.asked || self.next.is_some() || fits {
             return None;
         }
@@ -147,14 +155,21 @@ impl<S: HidesDesktop, I: HidesDesktop> Mirror<S, I> {
     pub(crate) fn composed(&mut self) {
         self.failures = 0;
         self.stale = false;
+        self.behind = false;
     }
 
-    /// The scene taken could not be composed. The source is asked for another a few times;
-    /// after [`MAX_FAILURES`] in a row, only its next frame brings one. Whether it is the first
-    /// of a run.
-    pub(crate) fn compose_failed(&mut self) -> bool {
+    /// The scene taken could not be composed; the image stays. With `again`, that scene for a
+    /// failure that passes by itself, the next frame composes it. Without, the source is asked
+    /// for another a few times; after [`MAX_FAILURES`] in a row, only its next frame brings
+    /// one. Whether it is the first of a run.
+    pub(crate) fn compose_failed(&mut self, again: Option<S>) -> bool {
         self.failures = self.failures.saturating_add(1);
-        self.asked = self.failures >= MAX_FAILURES;
+        self.behind = true;
+        if again.is_some() {
+            self.next = again;
+        } else {
+            self.asked = self.failures >= MAX_FAILURES;
+        }
         self.failures == 1
     }
 

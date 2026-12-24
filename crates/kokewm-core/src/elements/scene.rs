@@ -1652,6 +1652,11 @@ impl<R: EffectRenderer + ImportAll> OutputElement<R> {
         }
     }
 
+    /// Whether the element is a glass's blur (its tint is another element).
+    pub(crate) fn is_glass(&self) -> bool {
+        matches!(self, Self::Ui(UiElement::Aero(e)) if e.is_glass())
+    }
+
     /// Whether the element captures what the scene holds under it as it is drawn, asked to by
     /// Smithay (a framebuffer effect) or in its own draw (a user's shader that reads the
     /// backdrop). A cursor captures nothing: whether its tile reads the scene is the frame's to
