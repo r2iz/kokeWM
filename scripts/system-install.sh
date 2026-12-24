@@ -52,7 +52,7 @@
 #       GDM's entry share/wayland-sessions/kokewm.desktop
 #       (data/session/kokewm.desktop.in, named kokeWM, its Exec /usr/bin/kokewm-session; a
 #       development install's is kokewm-dev.desktop in /usr/local/share/wayland-sessions/),
-#       share/xdg-desktop-portal/kokewm-portals.conf, the
+#       share/xdg-desktop-portal/kokewm-portals.conf and portals/kokewm.portal beside it, the
 #       man page and the completions of kokectl, and the notices bundle
 #       (target/system/licenses/bundle) in share/licenses/LICENSE_NAME/ (default kokewm; a
 #       PKGBUILD gives $pkgname), its files 644 whatever their modes

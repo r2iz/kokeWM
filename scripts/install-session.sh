@@ -567,8 +567,8 @@ shortcuts_step() {
   local conf
   conf=$(portals_without_shortcuts)
   [[ -n $conf ]] || return 0
-  echo "note: $conf names no backend of the global shortcuts, so applications cannot use" \
-    "them in kokeWM: add the line $SHORTCUTS_LINE under [preferred] and log in again" \
+  echo "note: $conf names no backend of the global shortcuts, so what applications ask may" \
+    "not reach kokeWM: add the line $SHORTCUTS_LINE under [preferred] and log in again" \
     "(docs/daily-use.md)"
 }
 

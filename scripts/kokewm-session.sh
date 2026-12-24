@@ -186,8 +186,8 @@ notes() {
   local unnamed
   unnamed=$(portals_without_shortcuts)
   if [[ -n $unnamed ]]; then
-    echo "note: $unnamed names no backend of the global shortcuts, so applications cannot use" \
-      "them: add the line org.freedesktop.impl.portal.GlobalShortcuts=kokewm under" \
+    echo "note: $unnamed names no backend of the global shortcuts, so what applications ask" \
+      "may not reach kokeWM: add the line org.freedesktop.impl.portal.GlobalShortcuts=kokewm under" \
       "[preferred] and log in again (docs/daily-use.md)"
   fi
   if [[ -f $config ]] && policy_host_named "$config"; then
