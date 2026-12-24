@@ -537,12 +537,13 @@ fn a_window_shot_touches_no_stream() {
     fixture
         .settle(&mut [&mut client, &mut lister])
         .expect("settled");
+    // Before the first share: the look turns on a second after that.
+    let t0 = now();
+    let pin = Pin::at(t0);
     let _session = lister.capture_foreign_toplevel(0).expect("a session");
     fixture
         .settle(&mut [&mut client, &mut lister])
         .expect("settled");
-    let t0 = now();
-    let pin = Pin::at(t0);
     let streams = FakeCastStreams::default();
     fixture.state_mut().serve_casts(Box::new(streams.clone()));
     let published = fixture.state().portal_windows()[0].id;
