@@ -24,10 +24,14 @@ use crate::wm::WindowId;
 
 /// Judgment-log 139 (D14): the scene draws a closed window's ghost's glass right behind the
 /// ghost, under the map it was made for (the one its scene holds), named in the output's
-/// effect namespace from the id the ghost's image keeps; a ghost without glasses (an
-/// undecorated window's) is its image alone.
+/// effect namespace from the id the ghost's image keeps, also behind an image shown through its
+/// client's corners (ADR-040); a ghost without glasses (an undecorated window's) is its image
+/// alone.
 #[test]
 fn a_ghosts_glass_is_drawn_under_its_image_named_in_the_outputs_namespace() {
+    use crate::elements::effect::Radii;
+    use crate::elements::layer::ClientClip;
+
     let out = OutputFrame::new(
         Point::new(0, 0),
         Size::new(640, 480).expect("a size"),
@@ -46,7 +50,7 @@ fn a_ghosts_glass_is_drawn_under_its_image_named_in_the_outputs_namespace() {
     )
     .expect("a rectangle");
     let effects = EffectNamespace::of(OutputId(3));
-    let scene_with = |glasses: Vec<GhostGlass>| {
+    let scene_with = |glasses: Vec<GhostGlass>, clip| {
         let mut ghost = SceneGhost {
             key,
             id: Id::new(),
@@ -55,7 +59,7 @@ fn a_ghosts_glass_is_drawn_under_its_image_named_in_the_outputs_namespace() {
             alpha: 0.5,
             decodes: Vec::new(),
             glass: Default::default(),
-            clip: None,
+            clip,
         }
         .with_glasses(glasses.into(), &out);
         // As the frame's preparation makes them (`app::ui::paint::frames`).
@@ -84,7 +88,7 @@ fn a_ghosts_glass_is_drawn_under_its_image_named_in_the_outputs_namespace() {
         }
     };
 
-    let scene = scene_with(vec![glass.clone()]);
+    let scene = scene_with(vec![glass.clone()], None);
     let elements = ghost_elements(&mut renderer, &scene, &out, &SceneColor::default()).elements;
     let [ghost, behind] = elements.as_slice() else {
         panic!("the ghost and its glass: {elements:?}");
@@ -112,7 +116,18 @@ fn a_ghosts_glass_is_drawn_under_its_image_named_in_the_outputs_namespace() {
         "under the map it was made for"
     );
 
-    let scene = scene_with(Vec::new());
+    let clip = ClientClip {
+        rect: smithay::utils::Rectangle::new((3, 28).into(), (64, 48).into()),
+        radii: Radii([8.0; 4]),
+    };
+    let scene = scene_with(vec![glass.clone()], Some(clip));
+    let elements = ghost_elements(&mut renderer, &scene, &out, &SceneColor::default()).elements;
+    let [OutputElement::Picture(_), behind] = elements.as_slice() else {
+        panic!("the client through its corners and its glass: {elements:?}");
+    };
+    assert_eq!(behind.id(), &effects.id(glass.id()));
+
+    let scene = scene_with(Vec::new(), None);
     let elements = ghost_elements(&mut renderer, &scene, &out, &SceneColor::default()).elements;
     assert!(
         matches!(elements.as_slice(), [OutputElement::Ghost(_)]),

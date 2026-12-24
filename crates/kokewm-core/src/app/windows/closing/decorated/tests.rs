@@ -2,13 +2,13 @@
 //! L0/L2 of a closing window's decorated ghost image (judgment-log 139): a ghost is dressed
 //! only in what its output's latest frame drew of a window whose surfaces need no adaptation,
 //! at the seed's scale, and only if that draws something in an image or blurs for the window's
-//! client (ADR-040); the image is the snapshot in front of the pieces, moved into it by whole px as the bent layer moves them
-//! (the glass left out, its tint kept, the shadow inside it); its area is the window's frame
-//! grown by its decoration's reach. The image carries the decoration's glasses, moved into it,
-//! to be blurred under it; one that fell back to its surfaces carries none. The image holds
-//! every piece the frame drew (a shadow still springing too), its area lies on its output's
-//! pixel grid, and a loop's compositions never take the room of its copies (judgment-log
-//! 139.5).
+//! client (ADR-040); the image is the snapshot in front of the pieces, moved into it by whole
+//! px as the bent layer moves them (the glass left out, its tint kept, the shadow inside it);
+//! its area is the window's frame grown by its decoration's reach. The image carries the
+//! decoration's glasses, moved into it, to be blurred under it; one that fell back to its
+//! surfaces carries none. The image holds every piece the frame drew (a shadow still springing
+//! too), its area lies on its output's pixel grid, and a loop's compositions never take the
+//! room of its copies (judgment-log 139.5).
 
 use std::rc::Rc;
 
