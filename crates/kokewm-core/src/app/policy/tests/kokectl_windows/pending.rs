@@ -205,6 +205,55 @@ fn a_send_back_to_the_workspace_it_is_still_in_ends_the_sends_before_it() {
 }
 
 #[test]
+fn a_send_right_after_a_resize_leaves_the_focus_on_its_output() {
+    let mut desk = Desk::new(&[
+        ((100.0, 50.0, 400.0, 300.0), 11),
+        ((1380.0, 60.0, 320.0, 240.0), 21),
+        ((600.0, 50.0, 400.0, 300.0), 11),
+    ]);
+    assert_eq!(desk.ask(sized(&desk.name(2), 500.0, 320.0)), DONE);
+    assert_eq!(desk.ask(send(&desk.name(2), Some(12), None)), DONE);
+    assert_eq!(shown_in(&desk, 2), (Some(12), false));
+    assert_eq!(
+        desk.focus(),
+        Some(0),
+        "not the other output's, focused later"
+    );
+    desk.takes(2);
+    assert_eq!(desk.rect(2), (600.0, 50.0, 500.0, 320.0));
+    assert_eq!(shown_in(&desk, 2), (Some(12), false));
+    assert_eq!(desk.focus(), Some(0));
+}
+
+#[test]
+fn a_send_to_where_a_resize_leaves_a_window_goes_by_the_size_its_client_takes() {
+    let mut desk = Desk::new(&[((1000.0, 50.0, 600.0, 300.0), 21)]);
+    assert_eq!(desk.ask(sized(&desk.name(0), 900.0, 300.0)), DONE);
+    assert_eq!(desk.ask(send(&desk.name(0), None, Some("fixture-2"))), DONE);
+    desk.roundtrip();
+    desk.draw(desk.windows[0].toplevel, (500, 300));
+    assert_eq!(desk.rect(0), (1000.0, 50.0, 500.0, 300.0));
+    assert_eq!(shown_in(&desk, 0), (Some(11), true));
+    assert_eq!(desk.focus(), Some(0));
+}
+
+#[test]
+fn a_send_to_the_workspace_of_a_family_that_waits_changes_nothing() {
+    let mut desk = Desk::new(&[((100.0, 50.0, 400.0, 300.0), 11)]);
+    desk.map((120.0, 80.0, 100.0, 80.0), 11, Some(0));
+    desk.map((600.0, 50.0, 400.0, 300.0), 11, None);
+    let _ = desk.told();
+    let stack = |desk: &Desk| desk.hosted.fixture.state().windows().world().stack;
+    let before = stack(&desk);
+    assert_eq!(desk.ask(sized(&desk.name(1), 200.0, 150.0)), DONE);
+    assert_eq!(desk.ask(send(&desk.name(0), Some(11), None)), DONE);
+    desk.takes(1);
+    assert_eq!(desk.rect(1), (120.0, 80.0, 200.0, 150.0));
+    assert_eq!(stack(&desk), before, "not raised");
+    assert_eq!(desk.told_interactive(), [1], "of its resize alone");
+}
+
+#[test]
 fn a_send_to_where_a_drop_is_snapping_a_window_keeps_the_snap() {
     let mut desk = Desk::new(&[((100.0, 50.0, 400.0, 300.0), 11)]);
     desk.drop_left(0, 300.0, 100.0);

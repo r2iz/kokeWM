@@ -122,9 +122,12 @@ impl State {
         if (self.interactive.window()).is_some_and(|dragged| family.contains(&dragged)) {
             return Err(WindowRequestError::Dragged);
         }
-        // The overview's send is of windows that are on the output, not on their way to a place.
+        // The overview's send is of windows on the output, whether or not they wait for a new
+        // size there; not of one on its way into a workspace, which this send replaces.
         let there = |&w: &WindowId| {
-            self.windows.output_of(w) == Some(here) && self.windows.arriving(w).is_none()
+            let arriving = self.windows.arriving(w);
+            self.windows.output_of(w) == Some(here)
+                && matches!(arriving, None | Some(Arrival::Placed { .. }))
         };
         if to.output != here || !family.iter().all(there) {
             self.send_to_output(&family, here, to)?;
