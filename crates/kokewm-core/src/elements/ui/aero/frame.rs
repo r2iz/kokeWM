@@ -45,6 +45,11 @@ pub(crate) struct ClientBlur {
 /// The most glasses one [`GlassHolder`]'s clients blur; any after them are left out.
 pub(crate) const MAX_CLIENT_GLASSES: usize = 8;
 
+/// The most glasses all clients blur in one frame, and the most rectangles these draw on (one
+/// draw each for each rectangle of the damage); any past either are left out.
+const MAX_FRAME_CLIENT_GLASSES: usize = 32;
+const MAX_FRAME_CLIENT_RECTS: usize = 2048;
+
 /// Whose glasses a frame admits together ([`super::admit_frame`]).
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum GlassHolder {
@@ -400,6 +405,7 @@ pub(crate) struct AeroFrame {
     /// holder's were admitted, those admitted (their pieces' glass ids) and those past the area.
     client_blur: Option<ClientBlur>,
     client_glasses: BTreeMap<GlassHolder, usize>,
+    client_rects: usize,
     clients_blurred: BTreeSet<u64>,
     clients_past: ClientsPast,
 }
@@ -431,6 +437,7 @@ impl AeroFrame {
             mapped_blurs: 0,
             client_blur: None,
             client_glasses: BTreeMap::new(),
+            client_rects: 0,
             clients_blurred: BTreeSet::new(),
             clients_past: ClientsPast::default(),
         }
@@ -574,15 +581,19 @@ impl AeroFrame {
         Admission::KeptOnly
     }
 
-    /// As [`Self::admit`], of a glass a client of `holder` asked for: from the same area, but
-    /// [`MAX_CLIENT_GLASSES`] a holder, apart from its decoration's.
+    /// As [`Self::admit`], of a glass a client of `holder` asked for, that draws on `rects`
+    /// rectangles: from the same area, but [`MAX_CLIENT_GLASSES`] a holder, apart from its
+    /// decoration's, within [`MAX_FRAME_CLIENT_GLASSES`] and [`MAX_FRAME_CLIENT_RECTS`].
     pub(crate) fn admit_client(
         &mut self,
         holder: GlassHolder,
         area: u64,
+        rects: usize,
         wait: Option<Wait>,
     ) -> Admission {
-        if !self.blurs {
+        let in_all: usize = self.client_glasses.values().sum();
+        let rects = self.client_rects + rects;
+        if !self.blurs || in_all >= MAX_FRAME_CLIENT_GLASSES || rects > MAX_FRAME_CLIENT_RECTS {
             return Admission::Refused;
         }
         let glasses = self.client_glasses.entry(holder).or_default();
@@ -590,6 +601,7 @@ impl AeroFrame {
             return Admission::Refused;
         }
         *glasses += 1;
+        self.client_rects = rects;
         if self.takes(area) {
             return Admission::Blurs;
         }

@@ -4,7 +4,7 @@
 //! draws, and how it shares the output's blur area with the decorations'.
 
 use super::{AtRest, attach};
-use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Scale120, Size, Transform};
+use koke_geom::{Affine2, GlobalLogical, OutputFrame, Point, Rect, Scale120, Size, Transform};
 use koke_resource::census::Census;
 use koke_ui::{Backdrop, Color, Style};
 use smithay::backend::renderer::Color32F;
@@ -19,9 +19,13 @@ use crate::app::ui::paint::testing::RecordingStore;
 use crate::app::ui::revision::UiSceneRevision;
 use crate::app::ui::text_cache::testing::library;
 use crate::app::window_layers::bent::testing::{framed, framed_looking, ssd};
+use crate::elements::effect::SnapshotKey;
+use crate::elements::ghost::GhostGlass;
 use crate::elements::overlay::{OverlayCache, output_elements};
 use crate::elements::scene::{OutputElement, SceneSnapshot};
-use crate::elements::ui::aero::{AeroElement, AeroFrame, ClientBlur, GlassElement, GlassRights};
+use crate::elements::ui::aero::{
+    AeroElement, AeroFrame, ClientBlur, GlassElement, GlassMap, GlassRights,
+};
 use crate::elements::ui::{UiElement, UiPiece};
 use crate::fx::{Tilt, VisualState};
 use crate::testkit::client::{
@@ -35,9 +39,9 @@ use crate::wm::ops::WmOp;
 
 type Elements = Vec<OutputElement<RecordingRenderer>>;
 
-/// 2 logical px reach far less than the windows are apart.
+/// 4 logical px reach far less than the windows are apart.
 const BLUR: ClientBlur = ClientBlur {
-    radius: 2.0,
+    radius: 4.0,
     saturation: 1.3,
 };
 
@@ -268,13 +272,18 @@ fn decorated(
     (toplevel, window)
 }
 
+/// A frame of a translucent color, under the client too, as the default decoration's.
 fn plain_frame() -> UiSceneRevision {
-    framed((64, 48), Color(0xFF00_00FF), None)
+    framed((64, 48), Color(0xFF00_0080), None)
 }
 
 /// A frame whose root is a glass, under the client too unless `under_client` says no.
 fn glass_frame(under_client: Option<bool>, corner_radius: Option<f32>) -> UiSceneRevision {
-    let look = Style {
+    framed_looking((64, 48), glass_look(under_client, corner_radius), None)
+}
+
+fn glass_look(under_client: Option<bool>, corner_radius: Option<f32>) -> Style {
+    Style {
         backdrop: Some(Backdrop {
             blur_radius: 12.0,
             saturation: None,
@@ -283,8 +292,7 @@ fn glass_frame(under_client: Option<bool>, corner_radius: Option<f32>) -> UiScen
         }),
         corner_radius,
         ..Style::default()
-    };
-    framed_looking((64, 48), look, None)
+    }
 }
 
 #[test]
@@ -307,7 +315,7 @@ fn a_region_is_blurred_right_behind_its_surface_within_it() {
         panic!("one glass: {elements:?}");
     };
     assert_eq!(shown(glass), [px(14, 26, 20, 10), px(60, 50, 14, 8)]);
-    assert_eq!(glass.blurs()[0].radius, 2.0);
+    assert_eq!(glass.blurs()[0].radius, 4.0);
     assert_eq!(glass.blurs()[0].saturation, 1.3);
     assert!(glass.is_framebuffer_effect());
 
@@ -347,7 +355,7 @@ fn a_region_lies_on_the_surfaces_pixels_at_a_fractional_scale() {
     };
     assert_eq!(left.merge(right), surface);
     assert_eq!(left.loc.x + left.size.w, right.loc.x, "no gap, no overlap");
-    assert_eq!(glass.blurs()[0].radius, 3.0, "in the output's px");
+    assert_eq!(glass.blurs()[0].radius, 6.0, "in the output's px");
 }
 
 /// What the surface covers opaquely is not blurred; all of it opaque, or seen through nothing,
@@ -443,8 +451,121 @@ fn a_surface_hidden_behind_opaque_windows_is_not_blurred() {
     );
 }
 
-/// The blur of the lowest surface of a decorated window lies in front of its decoration, on
-/// what no glass of the decoration covers.
+/// A blur of next to nothing is as strong as the renderer keeps in small images; one of nothing
+/// is none.
+#[test]
+fn a_blur_has_a_least_radius_unless_it_is_none() {
+    use koke_render::ops::BlurFilter;
+
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = bare(&mut fixture, &mut client, (0.0, 0.0));
+    blur(&mut fixture, &mut client, toplevel, &[(0, 0, 64, 48)]);
+    let mut radii = |radius| -> Vec<f64> {
+        let asked = Some(ClientBlur { radius, ..BLUR });
+        let mut frame = frame_of(&fixture).with_client_blur(asked);
+        let mut scene = scene_of(&mut fixture);
+        let elements = drawn_in(&mut fixture, &mut scene, &mut frame);
+        let made = glasses(&elements);
+        made.iter().map(|g| g.blurs()[0].radius).collect()
+    };
+    let least = radii(0.5)[0];
+    assert!(BlurFilter::new(least).level() >= 2, "{least}");
+    assert_eq!(radii(20.0), [20.0]);
+    assert!(radii(0.0).is_empty());
+
+    // Its window's ghost on an output of a smaller scale too.
+    let mut scene = scene_of(&mut fixture);
+    let asked = Some(ClientBlur {
+        radius: 2.0,
+        ..BLUR
+    });
+    let mut frame = frame_of(&fixture).with_client_blur(asked);
+    let elements = drawn_in(&mut fixture, &mut scene, &mut frame);
+    let twice = Scale120::from_wire(240).expect("a scale");
+    let ghost = GhostGlass::of(glasses(&elements)[0], (0, 0), twice).expect("in the image");
+    let map = GlassMap {
+        map: Affine2::identity(),
+        alpha: 1.0,
+    };
+    let there = ghost.glass(SnapshotKey(9203), map, Scale120::ONE, &frame);
+    assert_eq!(there.expect("its glass").blurs()[0].radius, least);
+}
+
+/// Parts of a region far apart are glasses of their own, so that what changes between them asks
+/// none of them to blur again; each keeps its id where it moves.
+#[test]
+fn parts_of_a_region_far_apart_are_glasses_of_their_own() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let panel = client
+        .create_layer_surface(&LayerSpec::top_panel(Layer::Overlay, 700))
+        .expect("a panel");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    client.ack_layer_and_attach(panel).expect("mapped");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    let parts = [(0, 0, 600, 20), (0, 650, 600, 20)];
+    blur(&mut fixture, &mut client, panel, &parts);
+    let out = output(&fixture).physical_size();
+    let made = |fixture: &mut Fixture, down: f64| {
+        let mut scene = scene_of(fixture);
+        let at = scene.layers[0].loc;
+        scene.layers[0].loc = Point::new(at.x(), at.y() + down);
+        let mut frame = frame_of(fixture);
+        let elements = drawn_in(fixture, &mut scene, &mut frame);
+        assert_eq!(order(&elements), "sgg", "{out:?}");
+        let made = glasses(&elements);
+        let made = made
+            .iter()
+            .map(|g| (g.id().clone(), g.glass_ids().collect(), shown(g)));
+        made.collect::<Vec<(Id, Vec<u64>, _)>>()
+    };
+    let rest = made(&mut fixture, 0.0);
+    let shows: Vec<_> = rest.iter().map(|(_, _, shown)| shown.clone()).collect();
+    assert_eq!(shows, [[px(0, 0, 600, 20)], [px(0, 650, 600, 20)]]);
+    assert_ne!(rest[0].0, rest[1].0);
+    assert_ne!(rest[0].1, rest[1].1, "their blurs are kept apart");
+    let moved = made(&mut fixture, 30.0);
+    for (rest, moved) in rest.iter().zip(&moved) {
+        assert_eq!((&rest.0, &rest.1), (&moved.0, &moved.1));
+    }
+}
+
+/// A decorated window's lowest surface keeps one glass, which bends and closes with the window;
+/// of another the parts of one surface leave some glasses to the others.
+#[test]
+fn the_parts_of_a_region_leave_the_other_surfaces_their_glasses() {
+    let islands = |n: i32| -> Vec<_> { (0..n).map(|i| (100 * i, 100 * i, 8, 8)).collect() };
+    let cases = [
+        ("decorated", true, 4, 1),
+        ("bare", false, 4, 4),
+        ("bare, more than its share", false, 5, 1),
+    ];
+    for (what, with_decoration, parts, expected) in cases {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let mut client = fixture.connect().expect("a client");
+        let toplevel = if with_decoration {
+            decorated(&mut fixture, &mut client, plain_frame()).0
+        } else {
+            bare(&mut fixture, &mut client, (0.0, 0.0))
+        };
+        let size = ShmContents::White {
+            width: 600,
+            height: 500,
+        };
+        client.attach_shm(toplevel, size).expect("contents");
+        blur(&mut fixture, &mut client, toplevel, &islands(parts));
+        popup(&mut fixture, &mut client, toplevel);
+        let elements = drawn(&mut fixture);
+        let popup = shown(glasses(&elements)[0]);
+        assert_eq!(covered(&popup), 30 * 20, "{what}: the popup's");
+        assert_eq!(glasses(&elements).len(), 1 + expected, "{what}");
+    }
+}
+
+/// The blur of the lowest surface of a decorated window lies behind all of its decoration, on
+/// what no glass of the decoration covers: it is of what is behind the window, and the frame's
+/// own color does not run into it.
 #[test]
 fn a_decorations_glass_is_not_blurred_again() {
     let whole = px(103, 128, 64, 48);
@@ -461,9 +582,100 @@ fn a_decorations_glass_is_not_blurred_again() {
         let made: Vec<_> = glasses(&elements).iter().map(|g| shown(g)).collect();
         assert_eq!(made, Vec::from_iter(expected.map(|r| vec![r])), "{what}");
         if expected.is_some() {
-            assert!(order(&elements).starts_with("sg-"), "{what}: {elements:?}");
+            let order = order(&elements);
+            assert!(order.starts_with("s-"), "{what}: {elements:?}");
+            assert_eq!(order.find('g'), Some(order.len() - 1), "{what}: {order}");
         }
     }
+}
+
+/// Under an opaque decoration nothing shows through the client: no blur of it reads the scene.
+#[test]
+fn nothing_is_blurred_under_an_opaque_decoration() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let opaque = framed((64, 48), Color(0xFF00_00FF), None);
+    let (toplevel, _) = decorated(&mut fixture, &mut client, opaque);
+    let elements = drawn(&mut fixture);
+    assert!(!elements.iter().any(OutputElement::reads_scene));
+
+    // What lies between it and the client is still blurred.
+    let sub = client.create_subsurface(toplevel, (10, 10)).expect("one");
+    client
+        .attach_subsurface_shm(sub, white(20, 20))
+        .expect("contents");
+    client.commit(toplevel).expect("a commit");
+    blur(&mut fixture, &mut client, sub, &[(0, 0, 20, 20)]);
+    let elements = drawn(&mut fixture);
+    assert!(order(&elements).starts_with("sgs-"), "{elements:?}");
+}
+
+/// An opaque decoration of a window drawn translucent lets what is behind through: there it is
+/// blurred, as it is under a translucent one.
+#[test]
+fn an_opaque_decoration_that_fades_with_its_window_leaves_the_blur() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let opaque = framed((64, 48), Color(0xFF00_00FF), None);
+    let (_, window) = decorated(&mut fixture, &mut client, opaque);
+    let rest = rest_of(&fixture, window);
+    for (alpha, blurred) in [(1.0, 0), (0.6, 1)] {
+        let mut scene = scene_of(&mut fixture);
+        scene.windows[0].visual = Some(VisualState {
+            alpha,
+            ..VisualState::identity(rest)
+        });
+        let mut frame = frame_of(&fixture);
+        let elements = drawn_in(&mut fixture, &mut scene, &mut frame);
+        assert_eq!(glasses(&elements).len(), blurred, "{alpha}");
+    }
+}
+
+/// A decoration whose glass is itself translucent (it fades in) hides nothing: the client's
+/// blur stays until the glass is all there.
+#[test]
+fn a_translucent_glass_of_the_decoration_leaves_the_clients_blur() {
+    for (opacity, blurred) in [(0.0, 1), (0.5, 1), (1.0, 0)] {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let mut client = fixture.connect().expect("a client");
+        let look = Style {
+            opacity: Some(opacity),
+            ..glass_look(None, None)
+        };
+        let look = framed_looking((64, 48), look, None);
+        decorated(&mut fixture, &mut client, look);
+        let elements = drawn(&mut fixture);
+        assert_eq!(glasses(&elements).len(), blurred, "{opacity}");
+    }
+}
+
+/// Short of blur area a decoration keeps its own, whatever its client asks for under it.
+#[test]
+fn a_decoration_has_the_blur_area_before_its_client() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    decorated(&mut fixture, &mut client, glass_frame(Some(false), None));
+    let rights = |fixture: &mut Fixture, area: Option<u64>| {
+        let mut scene = scene_of(fixture);
+        let mut frame = frame_of(fixture);
+        if let Some(area) = area {
+            frame = frame.with_blur_area(area);
+        }
+        attached(fixture, &mut scene, &mut frame);
+        let ui = scene.windows[0].decoration.as_ref().map(|d| &d.ui);
+        let made = glass_pieces(ui.and_then(|ui| ui.pieces.as_ref()));
+        let made = made
+            .iter()
+            .map(|g| (g.is_clients(), g.rights(), g.read_area()));
+        made.collect::<Vec<_>>()
+    };
+    let [(false, _, decorations), (true, ..)] = rights(&mut fixture, None)[..] else {
+        panic!("the client's under the decoration's");
+    };
+    let short = rights(&mut fixture, Some(decorations));
+    let kept = GlassRights::KeptOnly { draws_stale: true };
+    let made: Vec<_> = short.iter().map(|(_, rights, _)| *rights).collect();
+    assert_eq!(made, [GlassRights::Blurs, kept]);
 }
 
 /// A client drawn through its decoration's round corners is blurred through them.
@@ -541,6 +753,38 @@ fn a_window_has_a_share_of_surfaces_looked_at() {
         blur(&mut fixture, &mut client, toplevel, &[(0, 0, 64, 48)]);
         let elements = drawn(&mut fixture);
         assert_eq!(glasses(&elements).len(), blurred, "{opaque}");
+    }
+}
+
+/// Of all windows together 64 surfaces are looked at, from the front.
+#[test]
+fn a_frame_has_a_most_of_surfaces_looked_at() {
+    for (windows, blurred) in [(3, 1), (4, 0)] {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let mut client = fixture.connect().expect("a client");
+        let last = bare(&mut fixture, &mut client, (0.0, 0.0));
+        blur(&mut fixture, &mut client, last, &[(0, 0, 64, 48)]);
+        for n in 1..=windows {
+            let at = (100.0 * f64::from(n), 100.0);
+            let toplevel = bare(&mut fixture, &mut client, at);
+            for _ in 0..16 {
+                let sub = client.create_subsurface(toplevel, (4, 4)).expect("one");
+                client
+                    .set_opaque_region(sub, [0, 0, 2, 2], &[])
+                    .expect("an opaque region");
+                client
+                    .attach_subsurface_shm(sub, white(2, 2))
+                    .expect("contents");
+                client
+                    .set_blur_region(sub, Some(&[(0, 0, 2, 2)]))
+                    .expect("asked");
+                client.commit_surface(sub).expect("a commit");
+            }
+            client.commit(toplevel).expect("a commit");
+            fixture.roundtrip(&mut client).expect("a roundtrip");
+        }
+        let elements = drawn(&mut fixture);
+        assert_eq!(glasses(&elements).len(), blurred, "{windows}");
     }
 }
 
@@ -722,7 +966,9 @@ fn the_blur_goes_with_a_window_fx_scales_moves_and_fades() {
             let [glass] = made[..] else {
                 panic!("{what}, {with_decoration}: {elements:?}");
             };
-            assert!(order(&elements).starts_with("sg"), "{what}: {elements:?}");
+            let order = order(&elements);
+            assert!(order.starts_with('s'), "{what}: {elements:?}");
+            assert_eq!(order.find('g'), Some(order.len() - 1), "{what}: {order}");
             let expected = if with_decoration {
                 // The client's corner is (3, 28) from its frame's.
                 px(301, 214, 32, 24)
@@ -790,12 +1036,45 @@ fn on_a_mesh_only_a_decorated_windows_glass_is_left_to_bend() {
     }
 }
 
+/// The popup of a window with rounded corners does not bend with it: it stays as it is, and so
+/// does its blur.
+#[test]
+fn on_a_mesh_a_rounded_windows_popup_keeps_its_blur() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let mut client = fixture.connect().expect("a client");
+    let look = Style {
+        corner_radius: Some(12.0),
+        ..Style::default()
+    };
+    let look = framed_looking((64, 48), look, None);
+    let (toplevel, window) = decorated(&mut fixture, &mut client, look);
+    popup(&mut fixture, &mut client, toplevel);
+    let resting = drawn(&mut fixture);
+    let popups = shown(glasses(&resting)[0]);
+    let rest = rest_of(&fixture, window);
+    let mut scene = scene_of(&mut fixture);
+    scene.windows[0].visual = Some(VisualState {
+        squeeze: Some(crate::fx::Squeeze {
+            into: Rect::new(Point::new(600.0, 700.0), rest.size()).expect("a target"),
+            t: 0.4,
+        }),
+        in_place: 0.5,
+        ..VisualState::identity(rest)
+    });
+    let mut frame = frame_of(&fixture);
+    let elements = drawn_in(&mut fixture, &mut scene, &mut frame);
+    assert!(order(&elements).starts_with("sg"), "{elements:?}");
+    let [glass] = glasses(&elements)[..] else {
+        panic!("the popup's: {elements:?}");
+    };
+    assert_eq!(shown(glass), popups);
+    assert_eq!(glass.blurs()[0].multiply, [0.5; 4]);
+}
+
 /// A decorated window's blur goes into its ghost as it closes: moved into the ghost's image,
 /// blurred where the ghost is drawn, at its alpha.
 #[test]
 fn the_blur_goes_with_a_closing_window() {
-    use crate::elements::effect::SnapshotKey;
-    use crate::elements::ghost::GhostGlass;
     use crate::elements::scene::SceneGhost;
 
     let mut fixture = Fixture::new().expect("a fixture");
@@ -835,7 +1114,6 @@ fn the_blur_goes_with_a_closing_window() {
 /// In a crossfade the blur lies behind the one plane that draws both contents.
 #[test]
 fn the_blur_lies_behind_a_crossfade() {
-    use crate::elements::effect::SnapshotKey;
     use crate::elements::scene::{SceneCrossfade, SceneSample};
 
     let mut fixture = Fixture::new().expect("a fixture");

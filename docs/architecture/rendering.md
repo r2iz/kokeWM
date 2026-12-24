@@ -30,9 +30,9 @@
 
 装飾の [`UiBackdrop`](../adr/0031-ui-tree-and-text.md) と、[アプリが頼むぼかし](../adr/0040-client-background-blur.md)は同じ[ガラスの要素](../../crates/kokewm-core/src/elements/ui/aero/glass.rs)で描く。ガラスは自分より後ろに描かれたシーンを読むため、画面に 1 つでもあるフレームは単一パスにできない。
 
-1. [`frames`](../../crates/kokewm-core/src/app/ui/paint/frames.rs) が出力のフレームごとに装飾のガラスを作り、続けて [`client_glass`](../../crates/kokewm-core/src/elements/client_glass.rs) がアプリの領域からガラスを作る。装飾のガラスに重なる部分と、不透明な内容に隠れる部分は除く。
+1. [`frames`](../../crates/kokewm-core/src/app/ui/paint/frames.rs) が出力のフレームごとに装飾のガラスを作り、続けて [`client_glass`](../../crates/kokewm-core/src/elements/client_glass.rs) がアプリの領域からガラスを作る。装飾のガラスや不透明な塗りに重なる部分と、不透明な内容に隠れる部分は除く。
 2. [`AeroFrame`](../../crates/kokewm-core/src/elements/ui/aero/frame.rs) が最前面から順に、1 フレームでぼかせる面積を割り当てる。上限は装飾とアプリの合計で決まる。
-3. ウィンドウのいちばん下のサーフェスのガラスは、そのウィンドウの装飾と一緒に動かす。ほかのガラスは、それぞれのサーフェスのすぐ後ろに入れる。
+3. 装飾のあるウィンドウでは、いちばん下のサーフェスのガラスを装飾のいちばん奥に入れ、装飾と一緒に動かす。ほかのガラスは、それぞれのサーフェスのすぐ後ろに入れる。
 
 ## バッファを解放できるタイミング
 

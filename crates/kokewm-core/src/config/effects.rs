@@ -30,8 +30,8 @@
 //!   our distance (J-1188).
 //! - `[effects.client_blur]`: the blur clients ask for behind their surfaces
 //!   (`protocols::background_effect`): whether it is drawn (`enabled`), the `radius` of its
-//!   Gaussian (the deviation, in logical pixels, 0 to 64) and the `saturation` of what it
-//!   blurs (0 to 2).
+//!   Gaussian (the deviation, in logical pixels, 0 to 64: none at 0, else an output's glasses
+//!   blur by at least 3 of its own) and the `saturation` of what it blurs (0 to 2).
 
 use std::time::Duration;
 

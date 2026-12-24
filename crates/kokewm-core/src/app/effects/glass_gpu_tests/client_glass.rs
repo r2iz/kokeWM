@@ -5,11 +5,12 @@
 //!
 //! - a region of rectangles under a transparent client blurs the edge behind the window where
 //!   the region says and nowhere else, as the CPU reference does, at a scale of 1 and of 1.5,
+//! - the color of a decorated window's frame lies evenly over its client's blur and is not in it,
 //! - while a zoom opens a decorated window, its client's blur goes with it, at its alpha, and
 //!   under its ghost while it closes.
 
 use super::*;
-use crate::app::window_layers::bent::testing::framed_looking;
+use crate::app::window_layers::bent::testing::{framed, framed_looking};
 use koke_geom::Scale120;
 use koke_ui::Style;
 
@@ -94,6 +95,37 @@ fn a_clients_region_blurs_through_the_app() {
         }
         s.finish();
     }
+}
+
+#[test]
+fn a_frames_color_stays_out_of_its_clients_blur_through_the_app() {
+    let name = "a_frames_color_stays_out_of_its_clients_blur_through_the_app";
+    let green = |size| framed(size, Color(0x00FF_0080), None);
+    let mut s = GlassScene::decorated(GpuFixture::new(name), transparent_front(), green);
+    ask(&mut s.gpu, &mut s.client, s.front.0, &[(0, 0, 120, 80)]);
+    let actual = s.frame();
+    let expected = s.reference(|_, _| [0; 4]);
+    assert_matches(
+        &mut s.gpu,
+        "client-glass-frame-color",
+        &expected,
+        &actual,
+        Tolerance::FILTERED,
+    );
+    // A column of the client near its left edge, with nothing but red behind it as far as the
+    // blur reaches: the client (from 58 to 138) is of one color up to its edges, where the frame
+    // ends 3 px past them.
+    let middle = actual.rgba(75, 98);
+    assert!(middle[1] > 100, "under the green frame: {middle:?}");
+    for y in 58..138 {
+        let at = actual.rgba(75, y);
+        let off = (0..3).map(|c| at[c].abs_diff(middle[c])).max();
+        assert!(off <= Some(3), "at {y}: {at:?}, {middle:?} in the middle");
+    }
+    // Under a frame of half its color what is sharp would be a step of half as much.
+    let edge = step(&actual, 98.0);
+    assert!(edge < SHARP / 4, "blurred: {edge}");
+    s.finish();
 }
 
 #[test]

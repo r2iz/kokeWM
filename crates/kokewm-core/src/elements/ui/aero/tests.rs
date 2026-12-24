@@ -567,7 +567,7 @@ fn a_glass_past_the_area_and_past_kept_for_draws_nothing_counts_as_tint_and_chan
 #[test]
 fn a_clients_glass_past_the_area_is_counted_as_kept_or_as_not_blurred() {
     let mut frame = AeroFrame::new(OUTPUT.into(), true).with_blur_area(10);
-    let mut admit = |window, wait| frame.admit_client(GlassHolder::Bare(window), 10, wait);
+    let mut admit = |window, wait| frame.admit_client(GlassHolder::Bare(window), 10, 1, wait);
     assert_eq!(admit(0, None), Admission::Blurs);
     assert_eq!(admit(1, None), Admission::KeptOnly);
     assert_eq!(admit(2, Some(waiting(1, false))), Admission::KeptOnly);
@@ -579,6 +579,25 @@ fn a_clients_glass_past_the_area_is_counted_as_kept_or_as_not_blurred() {
     let past = frame.clients_past();
     assert_eq!((past.kept, past.unblurred), (2, 1));
     assert!(frame.past_area().is_empty(), "no decoration's");
+}
+
+/// ADR-040: however many windows ask, a frame blurs so many clients' glasses, and draws them on
+/// so many rectangles; the decorations' are not among them.
+#[test]
+fn a_frame_has_a_most_of_clients_glasses_and_of_their_rectangles() {
+    let blurred = |rects: usize| {
+        let mut frame = AeroFrame::new(OUTPUT.into(), true);
+        let admitted: Vec<_> = (0..100)
+            .map(|holder| frame.admit_client(GlassHolder::Over(holder), 1, rects, None))
+            .collect();
+        assert_eq!(frame.admit(window(1), 1, None), Admission::Blurs);
+        let blurs = admitted.iter().filter(|a| **a == Admission::Blurs).count();
+        let first = admitted[..blurs].iter().all(|a| *a == Admission::Blurs);
+        assert!(first, "from the front");
+        blurs
+    };
+    assert_eq!(blurred(1), 32);
+    assert_eq!(blurred(1000), 2);
 }
 
 /// Judgment-log 134 (J-10050, J-10095): the frame tells each glass it made admissible (a

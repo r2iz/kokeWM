@@ -223,6 +223,8 @@ struct Asked {
     /// Its place among its window's glasses, the lowest node's first.
     rank: usize,
     read: u64,
+    /// How many rectangles of a client's region it draws on.
+    rects: usize,
     wait: Option<Wait>,
     /// Whether it is one of the frontmost window's glasses, or of the surfaces' over it.
     front: bool,
@@ -247,7 +249,9 @@ struct Asked {
 /// is kept of the new look, so past the area it shows its tints alone, where a stale glass
 /// draws the blur it kept) go ahead of (ii), from the front, after (i) (J-10265). A window's
 /// glasses go from its lowest node (the glass under the others, the root's, before those
-/// drawn over it); those of surfaces that lie apart (popups, subsurfaces) from the front.
+/// drawn over it), then that of its client's lowest surface, though it lies under all of them:
+/// short of area the decoration is blurred first (ADR-040; but in (ii), where the lower goes
+/// first); those of surfaces that lie apart (popups, subsurfaces) go from the front.
 ///
 /// A glass past the output's blur area stays and draws only the blur its output kept of it
 /// (nothing once that is too old: judgment-log 134); one past the window's glasses, or of an
@@ -268,9 +272,12 @@ pub(crate) fn admit_frame<T>(frame: &mut AeroFrame, windows: &mut [FrameWindow<'
                 _ => None,
             });
         let mut glasses: Vec<_> = glasses.rev().enumerate().collect();
-        // Surfaces' own (a menu over a panel, subsurfaces): what the user sees in front first.
-        if !matches!(window.holder, GlassHolder::Window(_)) {
-            glasses.reverse();
+        match window.holder {
+            // The decoration's, then its client's, which lie under them.
+            GlassHolder::Window(_) => glasses.sort_by_key(|(_, (_, glass))| glass.is_clients()),
+            // Surfaces' own (a menu over a panel, subsurfaces): what the user sees in front
+            // first.
+            _ => glasses.reverse(),
         }
         for (rank, (piece, glass)) in glasses {
             let key = glass.glass_ids().next().unwrap_or_default();
@@ -279,6 +286,7 @@ pub(crate) fn admit_frame<T>(frame: &mut AeroFrame, windows: &mut [FrameWindow<'
                 piece,
                 rank,
                 read: glass.read_area(),
+                rects: glass.shown().count(),
                 wait: frame.kept().wait(glass.glass_ids()),
                 front: false,
                 client: glass.is_clients(),
@@ -295,7 +303,7 @@ pub(crate) fn admit_frame<T>(frame: &mut AeroFrame, windows: &mut [FrameWindow<'
     let ask = |frame: &mut AeroFrame, a: &mut Asked| {
         a.admission = Some(match windows[a.window].holder {
             GlassHolder::Window(window) if !a.client => frame.admit(window, a.read, a.wait),
-            holder => frame.admit_client(holder, a.read, a.wait),
+            holder => frame.admit_client(holder, a.read, a.rects, a.wait),
         });
     };
     let in_front = |at: usize| front.is_some_and(|front| at <= front) && windows[at].drawn;

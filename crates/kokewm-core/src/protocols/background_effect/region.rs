@@ -8,9 +8,9 @@ use smithay::utils::{Logical, Rectangle};
 use smithay::wayland::compositor::{RectangleKind, RegionAttributes};
 
 /// How many rectangles a client may add and subtract in one region.
-const MAX_OPERATIONS: usize = 1024;
+const MAX_OPERATIONS: usize = 512;
 /// How many disjoint rectangles a region may take, at any step.
-const MAX_RECTS: usize = 1024;
+const MAX_RECTS: usize = 512;
 
 /// A region of more operations or rectangles than kokeWM follows.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, thiserror::Error)]
@@ -20,8 +20,8 @@ pub(super) struct TooComplex;
 type Rects = Arc<[Rectangle<i32, Logical>]>;
 
 /// A client's region as it was when a request named it. Its rectangles are made as they are
-/// first read, and once: a request costs its client a few bytes and they may cost a million
-/// steps, so only a region that a commit applied is worth them.
+/// first read, and once: a request costs its client a few bytes and they may cost a quarter of
+/// a million steps, so only a region that a commit applied is worth them.
 #[derive(Debug, Default)]
 pub(super) struct CopiedRegion {
     region: RegionAttributes,
@@ -281,9 +281,9 @@ mod tests {
     #[test]
     fn a_region_past_the_bounds_is_refused() {
         let row = |n: usize| -> Vec<_> { (0..n as i32).map(|i| (ADD, (i * 2, 0, 1, 1))).collect() };
-        assert_eq!(rects(&row(1024)).len(), 1024);
+        assert_eq!(rects(&row(512)).len(), 512);
         assert!(
-            CopiedRegion::new(region(&row(1025))).is_err(),
+            CopiedRegion::new(region(&row(513))).is_err(),
             "before any rectangle is made"
         );
 
@@ -293,9 +293,9 @@ mod tests {
             operations.extend((0..holes).map(|i| (SUBTRACT, (i * 4 + 1, i * 4 + 1, 1, 1))));
             operations
         };
-        assert_eq!(rects(&holed(341)).len(), 1024);
-        assert_eq!(read(region(&holed(342))), Err(TooComplex));
-        let mut covered = holed(342);
+        assert_eq!(rects(&holed(170)).len(), 511);
+        assert_eq!(read(region(&holed(171))), Err(TooComplex));
+        let mut covered = holed(171);
         covered.push((ADD, (0, 0, 10_000, 10_000)));
         assert_eq!(
             read(region(&covered)),

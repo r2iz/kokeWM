@@ -26,7 +26,7 @@ const B: BlurRect = (20, 0, 5, 7);
 
 /// One rectangle more than a region may have.
 fn too_many() -> Vec<BlurRect> {
-    (0..1025).map(|i| (i * 2, 0, 1, 1)).collect()
+    (0..513).map(|i| (i * 2, 0, 1, 1)).collect()
 }
 
 /// A client's mapped window.

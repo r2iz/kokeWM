@@ -38,8 +38,7 @@ use crate::elements::client_glass::{SceneClientGlasses, client_glasses};
 use crate::elements::declared::NodeContent;
 use crate::elements::scene::{SceneSnapshot, SceneUi, SceneWindow, ui_origin};
 use crate::elements::ui::aero::{
-    AeroFrame, ClientCover, FrameWindow, GlassElement, GlassHolder, admit_frame, has_backdrop,
-    mapped_client_hole,
+    AeroFrame, ClientCover, FrameWindow, GlassHolder, admit_frame, has_backdrop, mapped_client_hole,
 };
 use crate::elements::ui::{UiOps, UiPiece, UiPlace};
 use crate::input::OutputId;
@@ -103,8 +102,8 @@ impl UiMotions for AtRest {
 /// window's, the moving ones among the glasses made mapped (judgment-log 139: the windows that
 /// stay keep their blur first). What the clients asked to be blurred behind their surfaces is
 /// admitted in the same pass, in the place of its windows and panels
-/// ([`client_glasses`]; ADR-040): the lowest glass of a decorated window is the front piece of
-/// its decoration, the others are the scene's ([`SceneSnapshot::client_glasses`]). Then the
+/// ([`client_glasses`]; ADR-040): that of the lowest surface of a decorated window lies behind the
+/// pieces of its decoration, the others are the scene's ([`SceneSnapshot::client_glasses`]). Then the
 /// pieces of the scene's overview's cards
 /// ([`card_pieces`], within a share of draw operations of their own: judgment-log 142), which
 /// it returns.
@@ -264,19 +263,15 @@ where
     let clients = aero.as_deref().map(|frame| {
         client_glasses(scene, out, frame, |at| {
             let (_, pieces) = made[at].as_ref()?;
-            Some(
-                pieces
-                    .iter()
-                    .filter_map(glass_of)
-                    .flat_map(|g| g.rest_regions())
-                    .collect(),
-            )
+            let alpha = scene.windows[at].visual.as_ref().map_or(1.0, |v| v.alpha);
+            Some(pieces.iter().flat_map(|p| p.hides(alpha)).collect())
         })
     });
     let clients = clients.unwrap_or_default();
     for (at, glass) in clients.lowest {
         if let Some((_, pieces)) = &mut made[at] {
-            pieces.insert(0, UiPiece::Glass(Box::new(glass)));
+            // Under all of the decoration: in front of its fills it would blur them.
+            pieces.push(UiPiece::Glass(Box::new(glass)));
         }
     }
     let mut held: Vec<_> = clients
@@ -385,13 +380,6 @@ where
     );
     paint.icons.finish_output();
     cards
-}
-
-fn glass_of<T>(piece: &UiPiece<T>) -> Option<&GlassElement> {
-    match piece {
-        UiPiece::Glass(glass) => Some(glass),
-        _ => None,
-    }
 }
 
 /// Where window `w`'s decoration (`scene`, `insets` around the window's geometry) may draw on

@@ -266,6 +266,31 @@ impl<T> UiPiece<T> {
         }
     }
 
+    /// Where nothing of what lies behind it shows as it is, in whole physical px of the output
+    /// where its window rests, the window drawn at `alpha`: a glass ([`GlassElement::hides`]), or
+    /// an opaque fill (with square corners) unless it fades with the window.
+    ///
+    /// [`GlassElement::hides`]: aero::GlassElement::hides
+    pub(crate) fn hides(&self, alpha: f64) -> Vec<Rectangle<i32, Physical>> {
+        match self {
+            Self::Glass(glass) => glass.hides(),
+            Self::Shape {
+                shape: SdfShape::Fill { area, .. },
+                clip,
+                opaque: true,
+                ..
+            } if alpha >= 1.0 => {
+                let drawn = match clip {
+                    Some(clip) => area.rect.intersection(clip),
+                    None => Some(area.rect),
+                };
+                let covered = drawn.and_then(|r| r.round_in());
+                covered.map(rect_to_smithay).into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     /// Whether it is a shadow's shape ([`SdfShape::Shadow`]), mixed or not.
     pub(crate) fn is_shadow(&self) -> bool {
         match self {

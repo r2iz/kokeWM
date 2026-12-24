@@ -205,10 +205,12 @@ impl GlassElement {
         self.lie.region.is_some()
     }
 
-    /// Where it draws while its window rests (absolute physical px, out to whole ones): its
-    /// pieces, or the whole box of one made under fx's map, which is not cut.
-    pub(crate) fn rest_regions(&self) -> Vec<Rectangle<i32, Physical>> {
+    /// Where it hides what lies behind it while its window rests, under a blur of it (absolute
+    /// physical px, out to whole ones): its pieces, or the whole box of one made under fx's map,
+    /// which is not cut. Nowhere while its own item is translucent, as one that fades in.
+    pub(crate) fn hides(&self) -> Vec<Rectangle<i32, Physical>> {
         match self.under {
+            _ if self.lie.multiply[3] < 1.0 => Vec::new(),
             None => self.regions().collect(),
             Some(_) => self
                 .lie
@@ -463,6 +465,11 @@ pub(crate) struct GlassLie {
     region: Option<GlassRegion>,
 }
 
+/// The least radius, physical px, of the blur of a client's glass that blurs at all: below it the
+/// renderer keeps the glass's image at half the output's resolution, and a few windows as large as
+/// the output fill its memory for them, which stops every blur of the output for a while.
+const MIN_CLIENT_RADIUS: f64 = 3.0;
+
 /// What a glass is of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum GlassKey {
@@ -472,6 +479,8 @@ enum GlassKey {
     Surface {
         /// The surface's own number ([`ClientGlass::surface`]).
         surface: u64,
+        /// Which part of the surface's region ([`GlassLie::parts`]).
+        part: usize,
         window: Option<WindowId>,
     },
 }
@@ -500,6 +509,7 @@ impl GlassLie {
         Self {
             key: GlassKey::Surface {
                 surface: glass.surface,
+                part: 0,
                 window: glass.window,
             },
             area: glass.shape,
@@ -509,6 +519,40 @@ impl GlassLie {
             multiply: [glass.alpha; 4],
             mapped_piece: GlassPiece::Mapped,
             region: Some(glass.region),
+        }
+    }
+
+    /// The same glass as at most `most`, each of a part of its client's region
+    /// ([`GlassRegion::parts`]).
+    pub(crate) fn parts(self, most: usize) -> Vec<Self> {
+        let (
+            Some(region),
+            GlassKey::Surface {
+                surface, window, ..
+            },
+        ) = (&self.region, self.key)
+        else {
+            return vec![self];
+        };
+        let parts = region.parts(self.blurs_by(), most).into_iter().enumerate();
+        parts
+            .map(|(part, region)| Self {
+                key: GlassKey::Surface {
+                    surface,
+                    part,
+                    window,
+                },
+                region: Some(region),
+                ..self.clone()
+            })
+            .collect()
+    }
+
+    /// The radius of its blur on the output, physical px (none at 0).
+    fn blurs_by(&self) -> f64 {
+        match self.region {
+            Some(_) if self.radius > 0.0 => self.radius.max(MIN_CLIENT_RADIUS),
+            _ => self.radius,
         }
     }
 
@@ -584,7 +628,7 @@ impl GlassLie {
             ..
         } = self.placed(under)?;
         let area = self.area;
-        let radius = self.radius;
+        let radius = self.blurs_by();
         // Mapped, the glass is drawn at the window's alpha, as its tints are (J-10232): at 0
         // none.
         let alpha = under.map_or(1.0, |u| u.alpha);
