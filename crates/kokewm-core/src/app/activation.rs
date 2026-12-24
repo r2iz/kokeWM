@@ -52,6 +52,10 @@
 //! its activation is the policy's to decide. The tokens of a client that went wait for that
 //! look too, as tokens asked for without a surface always did.
 //!
+//! A window an application's session put back out of the user's sight (on a workspace not
+//! shown, or minimized: `app::session_restore`) is not brought to them, nor they to it, by a
+//! token made before that: what its client was started with.
+//!
 //! An activation of a window that does nothing (refused, held off by the typing, past its
 //! token's deadline, or with a token kokeWM does not know) is told at INFO, with the
 //! window's id, who asked and what its token claimed, never a title, an app id or the token
@@ -225,6 +229,9 @@ pub(crate) struct Activations {
     latest_press: Option<u32>,
     /// Where the windows open from.
     launches: launch::Launches,
+    /// The windows put back out of the user's sight, and when: what was asked for before that
+    /// does not bring the user to them ([`State::refuse_earlier_activations`]).
+    out_of_sight: BTreeMap<WindowId, MonoTime>,
     /// How many more activations that do nothing are told at INFO.
     told: Told,
     /// The activations' clock in the tests: the real clock's time at its first reading,
@@ -361,6 +368,33 @@ impl State {
         let _shown = self.windows.apply(op);
     }
 
+    /// Window `window` was put back out of the user's sight (`app::session_restore`): the
+    /// activations of it with the tokens made until now (what its client was started with) are
+    /// refused while it is not shown, and those a client asked for that wait are dropped.
+    pub(super) fn refuse_earlier_activations(&mut self, window: WindowId) {
+        let now = self.activation_now();
+        self.activations.out_of_sight.insert(window, now);
+        self.policy.forget_client_activations(window);
+        let until_unlocked = &mut self.activations.until_unlocked;
+        let locked = until_unlocked.extract_if(.., |(waits, waiting)| {
+            *waits == window && matches!(waiting.asker(), Asker::Client(_))
+        });
+        let mut waiting: Vec<Waiting> = locked.map(|(_, waiting)| waiting).collect();
+        waiting.extend(self.activations.until_mapped.remove(&window));
+        for waiting in waiting {
+            self.activations
+                .record_held(window, Outcome::Refused, waiting.asker());
+            self.drop_waiting(waiting);
+        }
+    }
+
+    /// Whether a token made at `made` does not activate `window`
+    /// ([`Self::refuse_earlier_activations`]).
+    fn is_refused_as_earlier(&self, window: WindowId, made: MonoTime) -> bool {
+        let since = self.activations.out_of_sight.get(&window);
+        since.is_some_and(|&since| made <= since) && !self.windows.is_shown(window)
+    }
+
     /// Whether the user's typing holds off the focus of `window` at `now`: the user types
     /// into the focused window, and `window` is none of its dialogs (which the keys typed
     /// into it open, as Shift+Del opens a file manager's confirmation).
@@ -409,6 +443,9 @@ impl State {
         self.activations
             .launches
             .retain(|window| windows.get(window).is_some());
+        self.activations
+            .out_of_sight
+            .retain(|&window, _| windows.get(window).is_some());
         for waiting in gone
             .into_values()
             .chain(gone_locked.into_iter().map(|(_, w)| w))
@@ -646,6 +683,12 @@ impl State {
             let asker = Asker::Client(facts.claim);
             self.activations
                 .record_held(window, Outcome::Expired, asker);
+            return;
+        }
+        if self.is_refused_as_earlier(window, facts.made) {
+            let asker = Asker::Client(facts.claim);
+            self.activations
+                .record_held(window, Outcome::Refused, asker);
             return;
         }
         if let Some(press) = facts.press {

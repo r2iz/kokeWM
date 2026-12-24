@@ -331,6 +331,7 @@ impl State {
             .reload_theme(self.config.current.icons.theme.clone());
         self.animations_configured();
         self.selection_configured();
+        self.session_restore_configured();
         let power = self.config().power.clone();
         self.configure_dpms(&power);
         let predictive = self.config().scheduler.predictive;

@@ -36,7 +36,7 @@ use super::agent::Authority;
 use super::capture::Offscreens;
 use super::census_curve::{CensusCurve, ProcessUsage};
 use super::census_keys::CLIENTS;
-use super::client::{ClientCaps, ClientSandbox};
+use super::client::{ClientCaps, ClientSandbox, ClientState};
 use super::clock::MonotonicClock;
 use super::completion::{CompletionWatch, GpuLost, SettleError};
 use super::config::{ConfigChanged, ConfigSource};
@@ -317,6 +317,7 @@ impl Runtime {
             }
         });
         self.state.start_config(dir.map(Path::to_path_buf), mods);
+        self.state.start_session_restore(dirs.state.as_deref());
         if let Some(source) = source {
             handle
                 .insert_source(source, move |ConfigChanged, (), data| {
@@ -426,7 +427,10 @@ impl Runtime {
         if caps.contains(ClientCaps::XWAYLAND) {
             tracing::info!("xwayland-satellite connected");
         }
-        let id = self.state.insert_client_with(stream, caps)?.id;
+        let data = ClientState::new(&self.census)?
+            .with_caps(caps)
+            .of_login(self.is_of_login(&stream));
+        let id = self.state.insert_client_data(stream, data)?.id;
         self.track_client(id.clone());
         if !self.is_service_client(id.clone()) {
             self.had_clients = true;
@@ -873,6 +877,17 @@ impl Runtime {
         services.service_of(Pid::from_raw(peer.pid.as_raw_nonzero().get()))
     }
 
+    /// Whether the peer of `stream` is a program the user's session starts with: a process a
+    /// service started ([`Services::has_started`]) that connects as the session starts.
+    fn is_of_login(&self, stream: &UnixStream) -> bool {
+        let peer = rustix::net::sockopt::socket_peercred(stream);
+        let services = self.services.as_ref();
+        self.state.is_login()
+            && services.zip(peer.ok()).is_some_and(|(services, peer)| {
+                services.has_started(Pid::from_raw(peer.pid.as_raw_nonzero().get()))
+            })
+    }
+
     /// Whether the process of `client` is one of the services' ([`Services::serves`]).
     fn is_service_client(&self, client: ClientId) -> bool {
         let Some(services) = &self.services else {
@@ -933,7 +948,8 @@ impl Runtime {
         stream: UnixStream,
         sandbox: ClientSandbox,
     ) -> Result<(), InsertClientError> {
-        let client = self.state.insert_sandboxed_client(stream, sandbox)?;
+        let of_login = self.is_of_login(&stream);
+        let client = (self.state).insert_sandboxed_client(stream, sandbox, of_login)?;
         self.track_client(client.id);
         self.had_clients = true;
         Ok(())
@@ -1531,6 +1547,7 @@ impl Runtime {
         into_runtime: impl FnOnce(D) -> Runtime,
     ) -> ExitChecks {
         runtime(&mut data).log_census_at_exit();
+        runtime(&mut data).state.end_session_restore();
         let terminated = runtime(&mut data).close_clients(handle);
         dispatch_once(&mut data);
         let (gpu, clients) = runtime(&mut data).clients_closed();

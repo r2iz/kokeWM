@@ -107,6 +107,7 @@ mod seat;
 pub(crate) mod security_context;
 mod selfcheck;
 mod services;
+mod session_restore;
 #[cfg_attr(
     not(test),
     expect(
@@ -315,6 +316,9 @@ pub struct State {
     taskbars: shell::toplevels::taskbars::Taskbars,
     /// The workspaces taskbars see and activate (`app::workspaces`).
     workspaces: workspaces::Workspaces,
+    /// The applications' sessions, whose windows come back where they were
+    /// (`app::session_restore`).
+    session_restore: session_restore::SessionRestore,
     /// The capture globals and sessions (`app::capture`).
     capture: capture::Capture,
     /// The D-Bus faces the outputs' changes are told to (`app::portal`).
@@ -368,6 +372,7 @@ impl State {
         );
         let capture = capture::Capture::new(display, &census);
         let workspaces = workspaces::Workspaces::new(display, &census);
+        let session_restore = session_restore::SessionRestore::new(display, &census);
         let screencast = screencast::Screencast::new(&census);
         let color = color::ColorState::new(&census);
         let policy = PolicyLink::new(&census);
@@ -439,6 +444,7 @@ impl State {
             toplevel_list,
             taskbars: shell::toplevels::taskbars::Taskbars::new(display),
             workspaces,
+            session_restore,
             capture,
             portal: portal::PortalLink::default(),
             screencast,
@@ -496,13 +502,15 @@ impl State {
         })
     }
 
-    /// Brings up to date what other programs are shown of the windows and the outputs: the
+    /// Brings up to date what the applications' sessions remember (`app::session_restore`)
+    /// and what other programs are shown of the windows and the outputs: the
     /// toplevel list (`app::toplevel_list`), the workspaces (`app::workspaces`), the capture
     /// sessions' sources (`app::capture`), then which shared windows wear their decoration's
     /// Captured look (`app::capture`'s, set on the decorations: `app::ui::drive`), and the
     /// surfaces' preferred image descriptions (`app::color`). Every loop iteration calls it
     /// before the clients are flushed.
     pub(crate) fn refresh_published(&mut self) {
+        self.remember_windows();
         self.publish_toplevels();
         self.publish_workspaces();
         self.follow_capture_sources();

@@ -1026,6 +1026,11 @@
         "import_environment": {
           "description": "Import the session's environment into systemd and D-Bus and bring up\n`graphical-session.target` (m2-plan 3.37, fix 4); `None` leaves it to the session\n(`app::runtime`: on in a TTY session, off nested and headless). Only the start's\nvalue counts.",
           "type": "boolean"
+        },
+        "restore": {
+          "description": "Remember where the windows of the applications that ask for it are\n(xdg-session-management), and put them back when the application or the session starts\nagain (ADR-038).",
+          "type": "boolean",
+          "default": true
         }
       },
       "additionalProperties": false

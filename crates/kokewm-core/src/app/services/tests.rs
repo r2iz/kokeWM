@@ -1133,9 +1133,13 @@ fn a_startup_entry_that_exits_cleanly_keeps_its_children() {
 
     harness.pump_for(grace * 2);
     let child_runs = running(holder);
+    let services = harness.host.services().unwrap();
+    let (serves, has_started) = (services.serves(holder), services.has_started(holder));
     kill_holders(&harness);
 
     assert!(child_runs, "the entry's child was ended");
+    assert!(!serves, "the entry is over");
+    assert!(has_started, "it is of the session's start all the same");
 }
 
 /// B5-05: an instance whose exit cannot be watched (kokeWM out of fds) is killed at once

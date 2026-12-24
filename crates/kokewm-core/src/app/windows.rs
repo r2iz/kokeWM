@@ -110,6 +110,16 @@ impl WindowRecord {
         &self.window
     }
 
+    /// The output its client asked it to be fullscreen on, until it covers it.
+    pub(super) fn fullscreen_output(&self) -> Option<OutputId> {
+        self.fullscreen_output
+    }
+
+    /// Whether its first commit happened.
+    pub(super) fn is_committed(&self) -> bool {
+        self.asked
+    }
+
     /// How far its frame reached past its geometry after its latest commit while mapped.
     pub(super) fn shown_insets(&self) -> Insets {
         self.shown_insets
@@ -257,6 +267,10 @@ impl State {
         };
         let focus = self.windows.focus();
         let mapped = self.windows.is_mapped(id);
+        if let Some(toplevel) = self.windows.get(id).and_then(|r| r.window.toplevel()) {
+            let toplevel = toplevel.xdg_toplevel().clone();
+            self.restored_window_gone(id, &toplevel);
+        }
         if mapped {
             self.close_animated(id);
         }
@@ -560,10 +574,11 @@ impl State {
     }
 
     /// The policy decided where new window `id` goes (`None`: its answer cannot be used,
-    /// and the window maps where the first output's usable area starts): places it, then
-    /// sends the initial configure that waited for the decision.
+    /// and the window maps where the first output's usable area starts): places it, or puts it
+    /// back where it was (`app::session_restore`), then sends the initial configure that waited
+    /// for the decision.
     pub(super) fn placement_decided(&mut self, id: WindowId, placement: Option<Placement>) {
-        if let Some(placement) = placement {
+        if let Some(placement) = self.place_restored(id, placement) {
             self.place_new(id, placement);
         }
         self.send_initial_configure(id);

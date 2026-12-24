@@ -871,7 +871,7 @@ impl Fixture {
             contexts,
             &self.event_loop.handle(),
             |data: &mut LoopData, stream, sandbox| {
-                if let Err(e) = data.state.insert_sandboxed_client(stream, sandbox) {
+                if let Err(e) = data.state.insert_sandboxed_client(stream, sandbox, false) {
                     tracing::warn!(%e, "cannot add a sandboxed client");
                 }
             },

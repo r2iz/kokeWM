@@ -73,6 +73,9 @@ pub const SHELL_OUTPUT_MODES: CensusKey = CensusKey::new("shell.output_modes");
 /// The wlr-output-management configurations, from their creation until their client
 /// destroys them or goes.
 pub const SHELL_OUTPUT_CONFIGURATIONS: CensusKey = CensusKey::new("shell.output_configurations");
+/// The objects of xdg-session-management (managers, sessions and toplevel sessions), until
+/// their client destroys them or goes (ADR-038).
+pub const SESSION_HANDLES: CensusKey = CensusKey::new("shell.session_handles");
 /// Capture sessions (ext-image-copy-capture's, cursor sessions included), from their start
 /// until they stop or their client destroys them (ADR-010 decision 17).
 pub const CAPTURE_SESSIONS: CensusKey = CensusKey::new("capture.sessions");

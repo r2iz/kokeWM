@@ -724,6 +724,16 @@ impl<P> Windows<P> {
         self.groups.cells_for(output)
     }
 
+    /// Whether output `output` may show `group`.
+    pub(crate) fn may_show_group(&self, output: OutputId, group: GroupId) -> bool {
+        self.groups.may_show(output, group)
+    }
+
+    /// Whether `group` hides a window of it that will be on `output`.
+    pub(crate) fn group_hides_on(&self, group: GroupId, output: OutputId) -> bool {
+        self.groups.hides_on(group, output)
+    }
+
     /// The windows output `output` would show were it to show `group` (an overview's tile
     /// of the group: m4-plan E9), front to back: mapped, neither minimized nor hidden by the
     /// policy, on the output (the one they overlap most), and not hidden by their group
@@ -890,6 +900,11 @@ impl<P> Windows<P> {
         self.managed(id).ok().map(|managed| managed.mode)
     }
 
+    /// Whether window `id` is minimized.
+    pub(crate) fn is_minimized(&self, id: WindowId) -> bool {
+        self.managed(id).is_ok_and(|managed| managed.minimized)
+    }
+
     /// The size mode window `id` leaves fullscreen to: the one it had when it became
     /// fullscreen, or the one its client asked for since (normal for a window that is not
     /// fullscreen).
@@ -905,8 +920,10 @@ impl<P> Windows<P> {
         if let Ok(managed) = self.managed_mut(id)
             && managed.mode == WindowMode::Fullscreen
             && mode != WindowMode::Fullscreen
+            && managed.after_fullscreen != mode
         {
             managed.after_fullscreen = mode;
+            self.bump();
         }
     }
 

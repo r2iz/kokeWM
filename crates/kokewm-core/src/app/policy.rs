@@ -87,6 +87,7 @@ use super::effects::declared::FxCompiles;
 use super::effects::simulations::FxSimulates;
 use super::overview::modes::contract::SceneChecks;
 use super::overview::{Asked, Picked};
+use super::session_restore::RestoredGroup;
 use super::transitions::TransitionChoice;
 use crate::input::OutputId;
 use crate::input::binding::{BindingSpec, ModKey, PolicyBindingId, Tier};
@@ -464,6 +465,12 @@ impl PolicyLink {
             self.picked.remove(request);
         }
         !gone.is_empty()
+    }
+
+    /// The answers about window `id`'s activations that clients asked for are dropped.
+    pub(super) fn forget_client_activations(&mut self, id: WindowId) {
+        self.activating
+            .retain(|_, (window, asker)| *window != id || !matches!(asker, Asker::Client(_)));
     }
 
     /// Window `id` went: an answer about its placement or its activation is dropped.
@@ -1623,6 +1630,7 @@ impl State {
             self.windows
                 .declare_groups(groups.into_iter().map(bridge::group_spec).collect());
         }
+        let restored = self.restored_groups();
         let effects = commands
             .into_iter()
             .flat_map(|command| {
@@ -1631,9 +1639,11 @@ impl State {
                     .unwrap_or_default()
             })
             .chain(moves.into_iter().map(bridge::group_move))
+            .chain(restored.iter().map(RestoredGroup::effect))
             .chain(then)
             .collect();
         self.apply_batch(effects);
+        self.groups_restored(&restored);
         self.forget_gone_switches();
         if groups_declared {
             self.overview_groups_changed();
@@ -1682,11 +1692,14 @@ impl State {
         self.windows
             .declare_groups(groups.iter().cloned().map(bridge::group_spec).collect());
         let world = self.policy_world();
+        let restored = self.restored_groups();
         let effects = groups::moves(&world)
             .into_iter()
             .map(bridge::group_move)
+            .chain(restored.iter().map(RestoredGroup::effect))
             .collect();
         self.apply_batch(effects);
+        self.groups_restored(&restored);
         self.overview_groups_changed();
     }
 

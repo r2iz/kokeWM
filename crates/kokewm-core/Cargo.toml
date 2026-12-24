@@ -59,6 +59,8 @@ koke-text.workspace = true
 smithay = { workspace = true, features = ["wayland_frontend", "desktop", "backend_drm", "backend_gbm", "backend_session_libseat", "backend_libinput", "backend_udev"] }
 wayland-client.workspace = true
 wayland-protocols.workspace = true
+# The bindings of xdg-session-management (`protocols::xdg_session_management::wire`; ADR-038).
+wayland-scanner.workspace = true
 calloop = { workspace = true, features = ["signals"] }
 calloop-wayland-source.workspace = true
 # net: SO_PEERCRED (testkit's host_input guard, the IPC socket; M2's privileged clients),
