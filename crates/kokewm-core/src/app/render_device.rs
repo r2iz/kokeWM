@@ -488,9 +488,13 @@ mod gpu_tests {
         env.finish();
     }
 
-    /// Frames of `renderer` that keep its device busy: each holds the GPU for the delay
-    /// pass's largest delay (about 40 ms on the A770), as many as it keeps in flight, as a
-    /// session of the GPU tests with `--debug-gpu-delay 40` does.
+    /// How many frames of about 40 ms load the GPU: [`super::CLIENT_FORMAT_CHECK_DEADLINE`] was
+    /// measured beside these (J-2860).
+    const LOAD_FRAMES: u32 = 4;
+
+    /// [`LOAD_FRAMES`] frames of `renderer` that keep its device busy: each holds the GPU for the
+    /// delay pass's largest delay (about 40 ms on the A770), as a session of the GPU tests with
+    /// `--debug-gpu-delay 40` does.
     fn busy_frames(
         renderer: &mut koke_render::Renderer,
         scene: &mut koke_render::SceneBuffer,
@@ -498,7 +502,7 @@ mod gpu_tests {
     ) -> Vec<koke_render::Encoded> {
         let plan = koke_color::OutputColor::Sdr.encode_plan();
         let mut backdrops = koke_render::Backdrops::new();
-        (0..super::MAX_IN_FLIGHT)
+        (0..LOAD_FRAMES)
             .map(|_| {
                 let mut frame = renderer.offscreen_frame(scene, &mut backdrops);
                 frame
@@ -557,7 +561,7 @@ mod gpu_tests {
                 node: env.device().info().render_node,
                 census: Census::default(),
                 validation: Validation::Off,
-                max_in_flight: NonZeroU32::new(super::MAX_IN_FLIGHT).expect("not zero"),
+                max_in_flight: NonZeroU32::new(LOAD_FRAMES).expect("not zero"),
                 epoch: DeviceEpoch::FIRST,
                 timeline_from: GpuPoint::ZERO,
             },
