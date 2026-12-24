@@ -778,6 +778,31 @@ fn a_window_taken_elsewhere_between_the_declarations_stays_there() {
     assert_eq!(group_of(&fixture, win.id), Some(3));
 }
 
+/// A window kokectl moves is where the user put it, as one they drag there: it does not go to
+/// the workspace it waited for.
+#[test]
+fn a_window_kokectl_moves_does_not_go_to_its_workspace() {
+    let state = state_dir();
+    let id = left_in(state.path(), 5, &[("w", 4)]);
+
+    for moves in [false, true] {
+        let mut fixture = started(Fixture::new().expect("a fixture"), state.path());
+        let mut app = App::again(&mut fixture, RESTORE, &id);
+        let win = app.reopen(&mut fixture, "w");
+        open_policy(&mut fixture, grid(1, 4), &[&win]);
+        app.roundtrip(&mut fixture);
+        assert_eq!(group_of(&fixture, win.id), Some(1));
+        if moves {
+            let moved = fixture.state_mut().move_window(win.id, (30.0, 40.0), None);
+            assert_eq!(moved, Ok(()));
+        }
+        open_policy(&mut fixture, grid(1, 5), &[]);
+        app.roundtrip(&mut fixture);
+        let group = if moves { 1 } else { 5 };
+        assert_eq!(group_of(&fixture, win.id), Some(group));
+    }
+}
+
 /// A policy may leave the windows of a monitor that came back where they are: one the user
 /// takes home by hand is in the workspace they dropped it in, not hidden in its former one.
 #[test]

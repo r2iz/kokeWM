@@ -21,7 +21,7 @@ use crate::app::policy::bridge::{Effect, policy_window};
 use crate::app::policy::remote::ConnectionId;
 use crate::testkit::client::{
     ClientToplevel, ClientToplevelDrag, DecorationMode, DragEvent, PopupParent, PopupSpec,
-    SeatEvent, ShmContents, SourceEvent, TestClient,
+    SeatEvent, SessionReason, ShmContents, SourceEvent, TestClient,
 };
 use crate::testkit::fake_policy::FakePolicy;
 use crate::testkit::fixture::Fixture;
@@ -604,6 +604,39 @@ fn a_new_window_that_asks_for_every_mode_maps_at_its_size() {
             assert_eq!(tabs.is_carried(id), !ended);
         }
     }
+}
+
+/// A window a drag has is under the pointer at its size, though its client asks for where it
+/// was, maximized, too (xdg-session-management).
+#[test]
+fn a_window_the_drag_has_does_not_go_where_it_was() {
+    let mut tabs = Tabs::new();
+    let session = (tabs.browser)
+        .get_session(SessionReason::Launch, None)
+        .expect("the global");
+    tabs.both();
+    let (before, was) = tabs.new_tab();
+    let named = tabs.browser.add_to_session(session, before, "tab");
+    named.expect("in the session");
+    tabs.map(before);
+    let maximized = Effect::Wm(WmOp::SetMode(was, WindowMode::Maximized));
+    tabs.fixture.state_mut().apply_effect(maximized);
+    tabs.take_size(before);
+    assert_eq!(tabs.mode(was), WindowMode::Maximized);
+    tabs.browser.destroy_toplevel(before).expect("it goes");
+    tabs.both();
+
+    let drag = tabs.drag();
+    let (tab, id) = tabs.new_tab();
+    let named = tabs.browser.restore_in_session(session, tab, "tab");
+    named.expect("asked for");
+    tabs.attach(&drag, tab);
+    tabs.move_to(NOWHERE);
+    tabs.map(tab);
+
+    assert_eq!(tabs.mode(id), WindowMode::Normal);
+    assert_eq!(tabs.rect(id), Tabs::held_at(NOWHERE));
+    assert!(tabs.is_carried(id));
 }
 
 /// Out of a fullscreen window, in front of it.
