@@ -45,6 +45,7 @@
 | [ADR-034](0034-agent-seats-names-and-switch.md) | エージェントの seat、名前、有効化の設定 | 提案。実際のアプリでの確認待ち |
 | [ADR-035](0035-small-window-protocols-and-tier-7.md) | 単色バッファ、ダイアログ、ウィンドウのタグ、ベルと Tier 7 | 提案。対応アプリでの確認待ち |
 | [ADR-037](0037-global-shortcuts-portal.md) | アプリのグローバルショートカット | 提案。実際のアプリでの確認待ち |
+| [ADR-038](0038-session-restore.md) | アプリの再起動後のウィンドウの復元 | 提案。実際のセッションでの確認待ち |
 | [ADR-039](0039-toplevel-drag.md) | ドラッグに付いたウィンドウの移動 | 提案。実機での確認待ち |
 | [ADR-040](0040-client-background-blur.md) | アプリが求める背景のぼかし | 提案。実機での確認待ち |
 | [ADR-041](0041-output-mirroring.md) | 出力のミラーリング | 提案 |

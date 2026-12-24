@@ -60,6 +60,13 @@ pub(crate) const DRM_LEASE: XmlCopy = XmlCopy {
     sha256: "18f325e92285473eca0567ea1038abb16849b8638b36e458ff551f3ca68ef80c",
 };
 
+/// xdg-session-management-v1 of wayland-protocols 0.32.13 (staging), which its module's
+/// bindings are generated from (ADR-038).
+pub(crate) const XDG_SESSION_MANAGEMENT: XmlCopy = XmlCopy {
+    path: "crates/kokewm-core/protocols/xdg-session-management-v1.xml",
+    sha256: "3674591ca8e68f76297c535e8edd6783d84b59086c38ebe08ff5ff1f2dec5bae",
+};
+
 /// A version range of a protocol element: `since` (1 when the XML gives none) and
 /// `deprecated-since`.
 #[derive(Copy, Clone, Debug)]

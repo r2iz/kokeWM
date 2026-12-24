@@ -19,6 +19,7 @@ use smithay::wayland::shell::xdg::{
 };
 
 use super::State;
+use crate::protocols::xdg_session_management::SessionManagementHandler as _;
 use crate::wm::interactive::{Interaction, ResizeEdges};
 use crate::wm::ops::WindowMode;
 
@@ -43,6 +44,9 @@ impl XdgShellHandler for State {
         super::toplevel_icons::forget_role(&surface);
         self.foreign_toplevel_gone(surface.wl_surface());
         self.forget_toplevel(surface.wl_surface());
+        // Also of one whose surface went before it, which has no window.
+        let sessions = self.xdg_sessions();
+        sessions.toplevel_gone(surface.xdg_toplevel());
     }
 
     fn new_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {

@@ -227,6 +227,12 @@
 ## its own session and not nested:
 ##   [session]
 ##   import_environment = false
+##
+## Give the windows of an application that asks for them (xdg-session-management) their
+## places, size modes and workspaces back when it starts again. false: nothing is remembered
+## from then on.
+##   [session]
+##   restore = false
 #[session]
 
 ## The fastest refresh an output is driven at in HDR (1 to 1000 Hz). HDR asked of an output

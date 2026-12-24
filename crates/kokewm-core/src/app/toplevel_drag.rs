@@ -236,6 +236,11 @@ impl State {
         let _known = self.windows.apply(WmOp::SetGroup(id, None));
     }
 
+    /// Whether a drag has window `id`, which has not mapped, or had it as it ended.
+    pub(super) fn is_held_unmapped(&self, id: WindowId) -> bool {
+        self.held_unmapped(id).is_some()
+    }
+
     /// How the pointer holds window `id`, which has not mapped, and where: with the drag in
     /// progress, or as its drag ended (if it is not too late, and an output is there still).
     fn held_unmapped(&self, id: WindowId) -> Option<(Held, Point<f64, GlobalLogical>)> {

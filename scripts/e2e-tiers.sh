@@ -149,6 +149,7 @@ E2E_FULL=(
   headless_screenshot::headless_screenshot_limits_at_their_edge
   headless_kokectl_screenshot::headless_kokectl_screenshot_window
   headless_kokectl_windows::headless_kokectl_moves_a_window_and_ends_the_session
+  headless_sessions::headless_windows_come_back_after_a_restart
   nested_shell::nested_shell_edges
   nested_shell::nested_shell_device_lost
   nested_ui_last_good::nested_ui_last_good_restart

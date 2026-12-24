@@ -132,13 +132,17 @@ impl State {
         std::mem::take(&mut self.security_contexts.made)
     }
 
-    /// Adds a client connected over `stream` to a listener made for `sandbox`.
+    /// Adds a client connected over `stream` to a listener made for `sandbox`; it is
+    /// (`of_login`) one of those the user's session starts with.
     pub(crate) fn insert_sandboxed_client(
         &mut self,
         stream: UnixStream,
         sandbox: ClientSandbox,
+        of_login: bool,
     ) -> Result<AddedClient, InsertClientError> {
-        let data = ClientState::new(&self.census)?.sandboxed(sandbox);
+        let data = ClientState::new(&self.census)?
+            .sandboxed(sandbox)
+            .of_login(of_login);
         self.insert_client_data(stream, data)
     }
 }

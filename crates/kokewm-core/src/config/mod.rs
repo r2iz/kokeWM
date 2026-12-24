@@ -619,15 +619,28 @@ impl Default for PowerConfig {
 }
 
 /// `[session]`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct SessionConfig {
+    /// Remember where the windows of the applications that ask for it are
+    /// (xdg-session-management), and put them back when the application or the session starts
+    /// again (ADR-038).
+    pub(crate) restore: bool,
     /// Import the session's environment into systemd and D-Bus and bring up
     /// `graphical-session.target` (m2-plan 3.37, fix 4); `None` leaves it to the session
     /// (`app::runtime`: on in a TTY session, off nested and headless). Only the start's
     /// value counts.
     pub(crate) import_environment: Option<bool>,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            restore: true,
+            import_environment: None,
+        }
+    }
 }
 
 /// `[portal]`: the D-Bus faces for the desktop portal (m3-plan 3 の 17, 4.4).

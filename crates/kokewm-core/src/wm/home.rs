@@ -54,6 +54,21 @@ impl Home {
         self.rect
     }
 
+    /// The monitor's logical rectangle when it went.
+    pub(crate) fn monitor(&self) -> Rect<f64, GlobalLogical> {
+        self.monitor
+    }
+
+    /// The window's size mode then.
+    pub(crate) fn was(&self) -> WindowMode {
+        self.was
+    }
+
+    /// What the window went back to then from a maximize, a fullscreen or a snap.
+    pub(crate) fn own(&self) -> Option<Rect<f64, GlobalLogical>> {
+        self.own
+    }
+
     /// Whether `head` shows the monitor the window was on.
     pub(crate) fn is_on(&self, head: &HeadIdentity) -> bool {
         self.head.is_same_monitor(head)

@@ -618,6 +618,7 @@ impl NestedApp {
             self.gpu_failed(e);
         }
         self.after_input();
+        self.runtime.state_mut().follow_restored_windows();
         // The decorations' loop: their configures, layouts, publications and notices
         // (`app::ui::drive`), before the deadlines and the frames.
         self.runtime.state_mut().run_decorations();

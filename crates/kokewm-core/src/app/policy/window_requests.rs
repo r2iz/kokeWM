@@ -139,6 +139,9 @@ impl State {
         } else if let Some(group) = to.group {
             self.send_to_group(&family, here, group, |id| Change::Interactive(id, None));
         }
+        for &id in &family {
+            self.restored_window_dropped(id);
+        }
         self.poll_policy();
         Ok(())
     }
@@ -228,6 +231,7 @@ impl State {
             }
             batch.tell_once(Change::Interactive(id, None));
         });
+        self.restored_window_dropped(id);
         self.poll_policy();
         Ok(())
     }

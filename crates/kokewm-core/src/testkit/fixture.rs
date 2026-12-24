@@ -868,11 +868,12 @@ impl Fixture {
             contexts,
             &self.event_loop.handle(),
             |data: &mut LoopData, stream, sandbox| {
-                if let Err(e) = data.state.insert_sandboxed_client(stream, sandbox) {
+                if let Err(e) = data.state.insert_sandboxed_client(stream, sandbox, false) {
                     tracing::warn!(%e, "cannot add a sandboxed client");
                 }
             },
         );
+        self.data.state.follow_restored_windows();
         // What a runtime's loop iteration runs before its frames (`app::ui::drive`).
         // The fixture has no draw path: the decorations' texts are measured by an estimate.
         self.data

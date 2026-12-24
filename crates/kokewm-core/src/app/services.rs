@@ -246,6 +246,9 @@ pub(crate) struct Services {
     /// The started processes whose exits could not be watched, sent SIGKILL and not reaped
     /// yet.
     unwatched: Vec<Pid>,
+    /// The process groups the instances that are over left (`sh -c 'waybar &'`), while there
+    /// are processes in them.
+    left: Vec<Pid>,
     /// Tests: how many of the next watches of a started process's exit fail.
     #[cfg(test)]
     exit_watches_to_fail: usize,
@@ -274,6 +277,7 @@ impl Services {
             bell: None,
             activations: BTreeMap::new(),
             unwatched: Vec::new(),
+            left: Vec::new(),
             #[cfg(test)]
             exit_watches_to_fail: 0,
         }
@@ -458,7 +462,9 @@ impl Services {
         if self.running.get(&svc).is_some_and(|i| {
             i.exit_watch.is_none() && i.departure_watch.is_none() && i.draining.is_none()
         }) {
-            self.running.remove(&svc);
+            let over = self.running.remove(&svc);
+            self.left.extend(over.map(|instance| instance.pid));
+            self.left.retain(|&group| !group_is_gone(group));
         }
     }
 
@@ -470,6 +476,13 @@ impl Services {
         self.running
             .values()
             .any(|instance| instance.pid == pid || group == Some(instance.pid))
+    }
+
+    /// Whether a service started the process `pid`: [`Self::serves`], or what an instance that
+    /// is over left in its process group.
+    pub(crate) fn has_started(&self, pid: Pid) -> bool {
+        let group = nix::unistd::getpgid(Some(pid));
+        self.serves(pid) || group.is_ok_and(|group| self.left.contains(&group))
     }
 
     /// The service whose running instance is the process `pid` itself (not one of its

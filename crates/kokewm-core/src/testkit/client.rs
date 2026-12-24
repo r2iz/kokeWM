@@ -80,6 +80,7 @@ mod scale;
 mod screencopy;
 mod seat;
 mod security_context;
+mod session_management;
 mod shortcuts;
 mod syncobj;
 mod tablet;
@@ -138,6 +139,7 @@ pub use popup::{ClientPopup, ClientSurface, PopupConfigure, PopupParent, PopupSp
 pub use scale::PreferredScales;
 pub use seat::{DragEvent, PointerFrame, SeatChoice, SeatEvent, SourceEvent};
 pub use security_context::SandboxSpec;
+pub use session_management::{ClientSession, ClientToplevelSession, SessionEvent, SessionReason};
 pub use shortcuts::ClientShortcutsInhibitor;
 pub use syncobj::{ClientTimeline, TimelinePoint};
 pub use tablet::{ClientTool, ToldTablet, ToldTool, ToolCapability, ToolSaid, ToolType};
@@ -467,6 +469,8 @@ struct Events {
     taskbars: taskbar::Taskbars,
     /// The workspace managers (ext-workspace) and what they told.
     workspaces: workspace::Workspaces,
+    /// The application's sessions (xdg-session-management) and what they were told.
+    sessions: session_management::Sessions,
     /// The capture sources, sessions and frames.
     capture: capture::CaptureObjects,
     #[cfg(test)]
@@ -2442,6 +2446,7 @@ impl Dispatch<WlRegistry, ()> for Events {
                 events.taskbars.announced(registry, name, version);
             }
             "ext_workspace_manager_v1" => events.workspaces.announced(registry, name),
+            "xdg_session_manager_v1" => events.sessions.announced(registry, name),
             "wp_color_manager_v1" => events.color.announced(registry, name, version),
             "wp_color_representation_manager_v1" => {
                 events.representation.announced(registry, name, version);

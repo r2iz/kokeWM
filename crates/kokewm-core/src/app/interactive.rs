@@ -185,6 +185,11 @@ impl InteractiveState {
         self.drag.map(|dragging| dragging.window)
     }
 
+    /// Whether the user moves or resizes window `id`.
+    pub(super) fn holds(&self, id: WindowId) -> bool {
+        self.drag.is_some_and(|dragging| dragging.window == id)
+    }
+
     /// The cursor of the move or resize going on.
     pub(super) fn cursor(&self) -> Option<CursorIcon> {
         self.drag.map(|d| match d.drag.interaction() {
@@ -751,6 +756,9 @@ impl State {
             self.join_dropped_group(window, on, from, arrival, &mut batch);
         }
         self.windows.set_dragged(None);
+        if drag.interaction() == Interaction::Move {
+            self.restored_window_dropped(window);
+        }
         self.decoration_interactive(window, drag.interaction(), false);
         self.fx.release(window, self.clock.now());
         if let Interaction::Resize(_) = drag.interaction()

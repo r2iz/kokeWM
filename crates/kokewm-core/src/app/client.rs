@@ -46,6 +46,8 @@ pub(crate) struct ClientState {
     caps: ClientCaps,
     /// The sandbox of a client of a security context.
     sandbox: Option<ClientSandbox>,
+    /// A `[[startup]]` entry's, connected as the user's session started.
+    of_login: bool,
     departure: Departure,
     fences: Mutex<PendingFences>,
     user_serials: Mutex<UserSerials>,
@@ -93,6 +95,7 @@ impl ClientState {
             compositor: CompositorClientState::default(),
             caps: ClientCaps::NONE,
             sandbox: None,
+            of_login: false,
             departure: Departure { watched, signalled },
             fences: Mutex::default(),
             user_serials: Mutex::default(),
@@ -124,6 +127,16 @@ impl ClientState {
             sandbox: Some(sandbox),
             ..self
         }
+    }
+
+    /// The same, for a client that is (`of_login`) one of those the user's session starts with.
+    pub(crate) fn of_login(self, of_login: bool) -> Self {
+        Self { of_login, ..self }
+    }
+
+    /// Whether it is one of the clients the user's session starts with.
+    pub(crate) fn is_of_login(&self) -> bool {
+        self.of_login
     }
 
     /// The sandbox of a client of a security context, `None` for any other client.

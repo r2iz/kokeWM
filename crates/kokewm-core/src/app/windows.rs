@@ -112,6 +112,16 @@ impl WindowRecord {
         &self.window
     }
 
+    /// The output its client asked it to be fullscreen on, until it covers it.
+    pub(super) fn fullscreen_output(&self) -> Option<OutputId> {
+        self.fullscreen_output
+    }
+
+    /// Whether its first commit happened.
+    pub(super) fn is_committed(&self) -> bool {
+        self.asked
+    }
+
     /// How far its frame reached past its geometry after its latest commit while mapped.
     pub(super) fn shown_insets(&self) -> Insets {
         self.shown_insets
@@ -263,6 +273,10 @@ impl State {
         };
         let focus = self.windows.focus();
         let mapped = self.windows.is_mapped(id);
+        if let Some(toplevel) = self.windows.get(id).and_then(|r| r.window.toplevel()) {
+            let toplevel = toplevel.xdg_toplevel().clone();
+            self.restored_window_gone(id, &toplevel);
+        }
         if mapped {
             self.close_animated(id);
         }
@@ -340,7 +354,7 @@ impl State {
                 let toplevel_tag = self.windows.toplevel_tag(id).cloned().unwrap_or_default();
                 let new = new_window(&toplevel, facts, requested, toplevel_tag);
                 self.ask_placement(id, &new);
-            } else {
+            } else if !self.policy.awaits_placement(id) {
                 self.keep_state_unmapped(id);
             }
             if !self.policy.awaits_placement(id) {
@@ -408,8 +422,12 @@ impl State {
                         .map_or(Point::new(0.0, 0.0), |entry| entry.usable.origin().to_f64());
                     let _known = self.windows.apply(WmOp::Place(id, at_size(corner, size)));
                 }
+                let home = self.take_home_before_map(id, size);
                 if self.windows.map(id, size).is_ok() {
                     self.join_shown_group(id);
+                    if let Some(home) = home {
+                        self.apply_effect(Effect::Wm(WmOp::Place(id, home)));
+                    }
                     let open = self.transitions.take(TransitionTarget::Open(id));
                     self.animate_shown(id, Trigger::Open, open.map(TransitionChoice::said));
                     if focus_on_map {
@@ -572,9 +590,17 @@ impl State {
     }
 
     /// The policy decided where new window `id` goes (`None`: its answer cannot be used,
-    /// and the window maps where the first output's usable area starts): places it, then
-    /// sends the initial configure that waited for the decision.
+    /// and the window maps where the first output's usable area starts): places it, or puts it
+    /// back where it was (`app::session_restore`), then sends the initial configure that waited
+    /// for the decision.
     pub(super) fn placement_decided(&mut self, id: WindowId, placement: Option<Placement>) {
+        // A window the user drags out goes where they hold it, whatever is remembered of it.
+        let placement = if self.is_held_unmapped(id) {
+            self.forget_coming(id);
+            placement
+        } else {
+            self.place_restored(id, placement)
+        };
         if let Some(placement) = placement {
             let placement = self.placed_by_drag(id, placement);
             self.place_new(id, placement);
