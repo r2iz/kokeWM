@@ -79,6 +79,7 @@ mod seat;
 mod security_context;
 mod shortcuts;
 mod syncobj;
+mod tablet;
 mod taskbar;
 #[cfg(test)]
 mod tearing_control;
@@ -127,6 +128,7 @@ pub use seat::{DragEvent, PointerFrame, SeatChoice, SeatEvent, SourceEvent};
 pub use security_context::SandboxSpec;
 pub use shortcuts::ClientShortcutsInhibitor;
 pub use syncobj::{ClientTimeline, TimelinePoint};
+pub use tablet::{ClientTool, ToldTablet, ToldTool, ToolCapability, ToolSaid, ToolType};
 pub use taskbar::{ClientTaskbar, RectangleOn, TaskbarEvent, TaskbarRequest, TaskbarToplevel};
 pub use text_input::{ClientTextInput, TextInputEvent, TextInputRequest};
 pub use timing::{ClientFeedback, FeedbackEvent, PresentedFeedback};
@@ -463,6 +465,8 @@ struct Events {
     inhibitors: shortcuts::ClientInhibitors,
     /// The pointer's gestures.
     gestures: gestures::ClientGestures,
+    /// The drawing tablets and what their tools did.
+    tablets: tablet::ClientTablets,
     /// The session lock and its surfaces.
     lock: lock::LockObjects,
     /// The layer shell and the layer surfaces.
@@ -2301,6 +2305,9 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "zwp_pointer_gestures_v1" => {
                 events.gestures.manager = Some(registry.bind(name, version.min(3), qh, ()));
+            }
+            "zwp_tablet_manager_v2" => {
+                events.tablets.manager = Some(registry.bind(name, 1, qh, ()));
             }
             "ext_session_lock_manager_v1" => {
                 events.lock.manager = Some(registry.bind(name, 1, qh, ()));

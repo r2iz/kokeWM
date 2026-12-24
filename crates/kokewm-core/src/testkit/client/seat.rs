@@ -328,6 +328,13 @@ impl SeatDevices {
         self.input_serial
     }
 
+    /// A tablet's tool was pressed as `serial`: a popup grabs with it, and a drag, a move or
+    /// a resize is asked with it.
+    pub(super) fn pressed_by_tool(&mut self, serial: u32) {
+        self.input_serial = Some(serial);
+        self.button_serial = Some(serial);
+    }
+
     /// The serial of the latest keyboard enter, which a selection is set with.
     pub(super) fn enter_serial(&self) -> Option<u32> {
         self.enter_serial
