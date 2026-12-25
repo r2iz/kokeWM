@@ -25,6 +25,7 @@ fn view(id: WindowId, app_id: &str, title: &str) -> WindowView {
             app_id: app_id.into(),
             title: title.into(),
             parent: None,
+            modal: false,
             above: false,
         },
         rect: Rect::new(Point::new(0.0, 0.0), Size::new(64.0, 48.0).unwrap()).unwrap(),
@@ -33,6 +34,7 @@ fn view(id: WindowId, app_id: &str, title: &str) -> WindowView {
         hidden: false,
         home: None,
         tag: String::new(),
+        toplevel_tag: Default::default(),
         group: None,
         output: None,
     }

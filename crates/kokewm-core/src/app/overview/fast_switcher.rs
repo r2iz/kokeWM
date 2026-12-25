@@ -9,10 +9,11 @@
 //! without a choice (CP-M4-3 Q3-4; the switcher's round too: J-1261). A built-in mode of `app::overview`: while it is open the
 //! keyboard is the mode's, so no client sees the modifier go up.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use smithay::input::keyboard::Keysym;
 
+use super::declared::choice::stepped;
 use super::{Choice, ModeKey, Picked};
 use crate::app::State;
 use crate::fx::InPlace;
@@ -60,17 +61,13 @@ impl Round {
         self.at
     }
 
-    /// One step forward, or back.
-    pub(super) fn step(&mut self, backward: bool) {
-        let n = self.order.len();
-        if n == 0 {
-            return;
+    /// One step forward, or back, past the windows of `passed` ([`State::passed_over`]).
+    pub(super) fn step(&mut self, backward: bool, passed: &BTreeSet<WindowId>) {
+        let by = if backward { -1 } else { 1 };
+        let passes = |i: usize| passed.contains(&self.order[i]);
+        if let Some(to) = stepped(self.at, by, self.order.len(), passes) {
+            self.at = to;
         }
-        self.at = if backward {
-            (self.at + n - 1) % n
-        } else {
-            (self.at + 1) % n
-        };
     }
 
     /// The window it is on.
@@ -128,8 +125,9 @@ impl State {
         if self.overview_shown() != Some((super::Mode::FastSwitcher, output)) {
             return;
         }
+        let passed = self.passed_over(&order);
         let mut round = Round::new(order, self.windows.focus(), held);
-        round.step(backward);
+        round.step(backward, &passed);
         self.overview.round = Some(round);
         self.fast_switcher_in_place();
     }
@@ -171,8 +169,9 @@ impl State {
             self.cancel_overview();
             return;
         }
+        let passed = self.passed_over(round.order());
         if let (Some(backward), Some(round)) = (step, &mut self.overview.round) {
-            round.step(backward);
+            round.step(backward, &passed);
             self.fast_switcher_in_place();
         }
     }
@@ -244,6 +243,18 @@ impl State {
             shift: mods.shift,
             logo: mods.logo,
         }
+    }
+
+    /// The windows of `round` a switcher's step goes past: choosing one gives the focus to its
+    /// modal dialog ([`State::dialog_in_front`]), which the round has too. A switcher that
+    /// stopped on it would lead from the dialog to the dialog.
+    pub(super) fn passed_over(&self, round: &[WindowId]) -> BTreeSet<WindowId> {
+        let round: BTreeSet<WindowId> = round.iter().copied().collect();
+        (self.windows.modal_fronts().into_iter())
+            .filter(|(id, front)| id != front && round.contains(id) && round.contains(front))
+            .filter(|&(_, front)| !self.agent_blocked(front))
+            .map(|(id, _)| id)
+            .collect()
     }
 
     /// The windows shown on `output`, front to back.

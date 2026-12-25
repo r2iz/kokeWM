@@ -5,13 +5,17 @@
 //! suspend whose event comes late is taken, one whose event does not come is abandoned three
 //! refreshes after the wake (the flip watchdog does not end the session, and a late event of
 //! it is ignored), and a link left bad or a CRTC without a mode are driven again. A wake
-//! while the session is paused leaves the heads to the activation. A hundred wakes leave the
-//! census at its baseline (the resume test frame, `testkit::resume_cycles`).
+//! while the session is paused leaves the heads to the activation. A program that has the
+//! user's input gives it back (ADR-042). A hundred wakes leave the census at its baseline
+//! (the resume test frame, `testkit::resume_cycles`).
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use koke_dbus::Reply;
+use koke_dbus::mutter::{CaptureId, CaptureRequest, DeviceKinds};
+use koke_geom::Point;
 use koke_gpu::testing::GpuSlot;
 use koke_time::Clock as _;
 use koke_timing::FlipLimits;
@@ -23,7 +27,9 @@ use crate::app::clock::MonotonicClock;
 use crate::app::wake::FLIP_REFRESHES;
 use crate::backend::tty::color::ConnectorColorState;
 use crate::backend::tty::color::writer::CommitMode;
+use crate::input::InputEvent;
 use crate::testkit::client::{ClientToplevel, ShmContents, TestClient};
+use crate::testkit::ei_client::{EiClient, Received};
 use crate::testkit::fake_color_kms::{FakeColorKms, dp2};
 use crate::testkit::fake_sleep::FakeSleep;
 use crate::testkit::log_capture::capture;
@@ -53,7 +59,7 @@ fn driven_again(modeset: bool) -> [TtyEntry; 4] {
 
 impl Session {
     /// A session of one head with `limits`, whose machine sleeps when the test says so.
-    fn start_sleeping(limits: FlipLimits) -> (Self, FakeSleep) {
+    pub(super) fn start_sleeping(limits: FlipLimits) -> (Self, FakeSleep) {
         let cfg = config(&[]);
         let journal = TtyJournal::new();
         let (mut parts, validation) = parts_on(
@@ -69,13 +75,13 @@ impl Session {
     }
 
     /// The machine sleeps, and wakes: the next iteration (made here) sees it.
-    fn sleep_and_wake(&mut self, sleep: &FakeSleep, client: Option<&mut TestClient>) {
+    pub(super) fn sleep_and_wake(&mut self, sleep: &FakeSleep, client: Option<&mut TestClient>) {
         sleep.sleep(SLEPT);
         self.iterate(client);
     }
 
     /// Whether a head is on its way back from a suspend.
-    fn waking(&self) -> bool {
+    pub(super) fn waking(&self) -> bool {
         self.app.suspend.is_waking()
     }
 
@@ -83,7 +89,7 @@ impl Session {
     /// once the GPU has finished it. A flip still pending flips first: the read-back after
     /// a wake comes three refreshes after the full frame, which a loaded GPU may not have
     /// finished by then, and with no automatic flips no frame could be queued after it.
-    fn pend_a_flip(&mut self, client: &mut TestClient, toplevel: ClientToplevel) {
+    pub(super) fn pend_a_flip(&mut self, client: &mut TestClient, toplevel: ClientToplevel) {
         assert!(self.auto_flip);
         self.until(client, "the flip before has flipped", |s, _| {
             !s.flip_pending()
@@ -98,7 +104,7 @@ impl Session {
     }
 
     /// The color commits of the fake KMS that changed what it shows.
-    fn blocking_commits(color: &Rc<RefCell<FakeColorKms>>) -> usize {
+    pub(super) fn blocking_commits(color: &Rc<RefCell<FakeColorKms>>) -> usize {
         color
             .borrow()
             .commits()
@@ -115,7 +121,7 @@ impl Session {
 fn a_wake_drives_the_head_again_in_full_and_reads_it_back() {
     let _slot = GpuSlot::acquire();
     let (mut s, sleep) = Session::start_sleeping(LIMITS);
-    s.first_frame();
+    s.first_frame_alone();
 
     let ((), log) = capture(|| {
         s.sleep_and_wake(&sleep, None);
@@ -361,7 +367,7 @@ fn a_link_left_bad_by_the_suspend_is_trained_again() {
 fn a_crtc_without_a_mode_after_the_suspend_is_driven_again() {
     let _slot = GpuSlot::acquire();
     let (mut s, sleep) = Session::start_sleeping(LIMITS);
-    s.first_frame();
+    s.first_frame_alone();
     s.chain().turn_outputs_off();
     s.app.kms.show_no_mode(1);
 
@@ -453,5 +459,60 @@ fn a_hundred_wakes_leave_the_census_at_its_baseline() {
     cycles.finish(&s.app.settled_census());
     assert!(!s.app.stop.is_stopping());
     s.journal.take();
+    s.end();
+}
+
+/// ADR-042: a program that has the user's input gives it back at the wake, for a suspend
+/// that logind did not tell of before it began.
+#[test]
+fn a_wake_gives_the_captured_input_back() {
+    let _slot = GpuSlot::acquire();
+    let (mut s, sleep) = Session::start_sleeping(LIMITS);
+    s.first_frame();
+    let id = CaptureId::from_raw(1);
+    let (answer, socket) = Reply::channel();
+    let state = s.app.runtime.state_mut();
+    state.input_capture(CaptureRequest::Open(id, DeviceKinds::ALL));
+    state.input_capture(CaptureRequest::ConnectToEis(id, answer));
+    // The loop watches a new connection when a D-Bus call made it, and this is none.
+    let (connection, _) = state.take_ei_watches().remove(0);
+    let mut program = EiClient::receiver(socket.wait_blocking(SLEPT).expect("a socket"));
+    s.until_app("the program has the devices", |s| {
+        program.pump();
+        assert!(s.app.runtime.state_mut().dispatch_ei(connection));
+        program.devices().len() == 2
+    });
+    let (answer, zones) = Reply::channel();
+    let state = s.app.runtime.state_mut();
+    state.input_capture(CaptureRequest::Zones(id, answer));
+    let zones = zones.wait_blocking(SLEPT).expect("the zones");
+    let (left, top) = (zones.zones[0].x, zones.zones[0].y);
+    let bottom = top + i32::try_from(zones.zones[0].height).unwrap() - 1;
+    let (answer, barrier) = Reply::channel();
+    state.input_capture(CaptureRequest::AddBarrier {
+        id,
+        serial: zones.serial,
+        line: (left, top, left, bottom),
+        answer,
+    });
+    assert_eq!(barrier.wait_blocking(SLEPT).expect("an answer"), Ok(1));
+    state.input_capture(CaptureRequest::Enable(id));
+    s.app.on_input(InputEvent::PointerMotion {
+        delta: Point::new(-10_000.0, 0.0),
+        unaccel: Point::new(-10_000.0, 0.0),
+        time_us: 1_000,
+    });
+    assert!(s.app.runtime.state().captures_input());
+
+    s.sleep_and_wake(&sleep, None);
+    assert!(s.waking(), "the wake is seen");
+    assert!(!s.app.runtime.state().captures_input());
+    s.until_app("the head is back", |s| !s.waking());
+    program.pump();
+    let (start, stop) = (Received::Start(1), Received::Stop);
+    let received = program.take_received();
+    assert_eq!(received, [start, start, stop, stop], "of both devices");
+    let state = s.app.runtime.state_mut();
+    state.input_capture(CaptureRequest::Close(id));
     s.end();
 }

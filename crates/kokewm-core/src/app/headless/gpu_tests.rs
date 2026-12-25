@@ -42,6 +42,7 @@ mod losses;
 mod shader_losses;
 mod shares;
 mod shots;
+mod small_protocols;
 mod starts;
 mod text_shadows;
 
@@ -639,10 +640,15 @@ fn under_badge(x: usize, y: usize) -> bool {
 /// The badge's middle on the first output.
 const BADGE_MIDDLE: (usize, usize) = (296, 24);
 
-/// Whether the XRGB8888 pixel `(x, y)` of `screen` is the badge's red.
-fn badge_red(screen: &Image8, (x, y): (usize, usize)) -> bool {
+/// The blue, green and red of the XRGB8888 pixel `(x, y)` of `screen`.
+fn bgr(screen: &Image8, (x, y): (usize, usize)) -> [u8; 3] {
     let at = y * screen.stride as usize + x * 4;
-    let [b, g, r] = [screen.bytes[at], screen.bytes[at + 1], screen.bytes[at + 2]];
+    [screen.bytes[at], screen.bytes[at + 1], screen.bytes[at + 2]]
+}
+
+/// Whether the pixel `at` of `screen` is the badge's red.
+fn badge_red(screen: &Image8, at: (usize, usize)) -> bool {
+    let [b, g, r] = bgr(screen, at);
     r > 200 && g < 50 && b < 50
 }
 
@@ -763,6 +769,40 @@ fn an_output_capture_shows_what_the_output_shows() {
     s.until(&mut client, "the outputs settle", |s, _| s.settled());
     assert!(!badge_red(&s.screen(0, &second), BADGE_MIDDLE), "no badge");
     drop(client);
+    s.end();
+    drop(second);
+    env.finish();
+}
+
+/// ADR-042: the outputs show the badge in amber from the start of a remote desktop session
+/// to its end, though nothing captures.
+#[test]
+fn the_badge_is_amber_while_a_remote_desktop_session_may_act() {
+    use koke_dbus::Reply;
+    use koke_dbus::mutter::{RemoteId, RemoteRequest};
+
+    let env = GpuTestEnv::new("the_badge_is_amber_while_a_remote_desktop_session_may_act");
+    let second = env.second_device();
+    let mut s = Session::start(&env, &[]);
+    s.until_alone("the outputs settle", |s| s.settled());
+    let before = bgr(&s.screen(0, &second), BADGE_MIDDLE);
+    let after = |s: &mut Session, request| {
+        s.app.runtime.state_mut().remote_desktop(request);
+        for _ in 0..10 {
+            s.iterate(None);
+        }
+        s.until_alone("the outputs settle", |s| s.settled());
+        bgr(&s.screen(0, &second), BADGE_MIDDLE)
+    };
+
+    let id = RemoteId::from_raw(1);
+    let (answer, _started) = Reply::channel();
+    let [b, g, r] = after(&mut s, RemoteRequest::Start(id, answer));
+    assert!(
+        r > 200 && (120..200).contains(&g) && b < 50,
+        "amber: {r} {g} {b}"
+    );
+    assert_eq!(after(&mut s, RemoteRequest::Stop(id)), before);
     s.end();
     drop(second);
     env.finish();

@@ -8,18 +8,23 @@
 //! The selection goes to the client with the keyboard (`app::seat`); drags are `app::dnd`'s.
 //! A selection lives as long as its source: once the client that set it ends, there is none,
 //! and every client that was offered it is told so (a clipboard manager may set it again).
+//! A remote desktop session may offer it too (`app::remote_desktop::clipboard`).
 
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
 
+use std::os::fd::OwnedFd;
+
+use koke_dbus::mutter::ClipboardUser;
+use smithay::input::Seat;
 use smithay::reexports::wayland_server::DisplayHandle;
-use smithay::wayland::selection::SelectionHandler;
 use smithay::wayland::selection::data_device::{DataDeviceHandler, DataDeviceState};
 use smithay::wayland::selection::ext_data_control;
 use smithay::wayland::selection::primary_selection::{
     PrimarySelectionHandler, PrimarySelectionState,
 };
 use smithay::wayland::selection::wlr_data_control;
+use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
 
 use crate::app::State;
 use crate::app::client::ClientCaps;
@@ -129,7 +134,29 @@ impl State {
 }
 
 impl SelectionHandler for State {
-    type SelectionUserData = ();
+    /// The remote desktop or input capture session that offers the selection: no other of
+    /// the compositor's.
+    type SelectionUserData = ClipboardUser;
+
+    fn new_selection(
+        &mut self,
+        target: SelectionTarget,
+        source: Option<SelectionSource>,
+        seat: Seat<Self>,
+    ) {
+        self.client_selected(target, source, &seat);
+    }
+
+    fn send_selection(
+        &mut self,
+        _target: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        _seat: Seat<Self>,
+        session: &ClipboardUser,
+    ) {
+        self.paste_from_session(*session, mime_type, fd);
+    }
 }
 
 impl DataDeviceHandler for State {

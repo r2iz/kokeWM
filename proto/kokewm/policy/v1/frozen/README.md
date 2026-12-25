@@ -1,6 +1,6 @@
 # 契約の段の凍った記述子
 
-段ごとに凍結したスキーマの `protoc` の記述子(`FileDescriptorSet`)。作り直さない。`crates/koke-policy/tests/compatibility.rs` が、ここの全部のメッセージ、フィールド(番号、名前、型、ラベル、oneof の所属、proto3 の optional)、列挙の値が今の `policy.proto` に同じ形であることを見る(足したものは通り、消した、番号や名前や型を変えた、oneof に入れたものは落ちる)。ADR-022 の決定 1 と、追記「M4 の段 2(凍結の候補)」「M6 の段 3(凍結の候補)」「M7 の段 4(凍結)」「M8 の段 5(凍結の候補)」「段 6 のカーソル移動」。
+段ごとに凍結したスキーマの `protoc` の記述子(`FileDescriptorSet`)。作り直さない。`crates/koke-policy/tests/compatibility.rs` が、ここの全部のメッセージ、フィールド(番号、名前、型、ラベル、oneof の所属、proto3 の optional)、列挙の値が今の `policy.proto` に同じ形であることを見る(足したものは通り、消した、番号や名前や型を変えた、oneof に入れたものは落ちる)。ADR-022 の決定 1 と、追記「M4 の段 2(凍結の候補)」「M6 の段 3(凍結の候補)」「M7 の段 4(凍結)」「M8 の段 5(凍結の候補)」「段 6 のカーソル移動」、「Tier 7 のダイアログ、タグ、ベル」。
 
 | ファイル | 段 | 元のスキーマ | 作り方 |
 |---|---|---|---|
@@ -10,7 +10,9 @@
 | `tier4.binpb` | 4(M7。**最後の凍結 2026-11-16**(ユーザーの 2026-11-16 の答え A1–A12 の後。A9 の `OverviewBody` の `reserved 6;` で候補から作り直した)。45,579 バイト、SHA-256 `3a8ca5102f633c22357b03dda339c94ad90f0bc9cd10780d69f0d942f0612f7b`。前の凍結の候補は F の 2 段目、2026-11-15、45,573 バイト、`266dc366…412e1c05`(edb1c816 の `policy.proto`)) | 2125750e の `policy.proto` に A9 の `reserved 6;` と A6、A11 の注を足した木(この記述子と同じコミットのスキーマ) | `protoc --include_imports --proto_path=proto --descriptor_set_out=tier4.binpb kokewm/policy/v1/policy.proto` |
 | `tier5.binpb` | 5(M8 の**凍結の候補**。段 5 の 5 度目の改め、2026-12-06。47,402 バイト、SHA-256 `19d5d9b02f45863898ab1b07c81566b22ff592a01474af2c4ce4b844dcf11c35`。前の候補は下の注を参照。最後の凍結は R の後) | `policy.proto` に `ActivationToken.from_press = 2` を足した木(この記述子と同じコミットのスキーマ。前の候補は `Event.pointer_hover = 16`、`PointerHover`、`HoverCause` まで) | `protoc --include_imports --proto_path=proto --descriptor_set_out=proto/kokewm/policy/v1/frozen/tier5.binpb kokewm/policy/v1/policy.proto` |
 | `tier6.binpb` | 6(**凍結の候補**、2026-12-17。47,785 バイト、SHA-256 `bbf334f9ace7c680498068ea7eaa822d84018b32a60820d8a45c8c8dffa7f230`。前の候補は同じ日の 47,462 バイト、`f7aa86e2…41c6f`(`warp_cursor` まで)) | 段 5 に `Command.warp_cursor = 25`、`Command.set_tiled = 26`、`ManageReply.tiled = 9`、`SetTiled`、`TiledEdges` を足した `policy.proto` | `protoc --include_imports --proto_path=proto --descriptor_set_out=proto/kokewm/policy/v1/frozen/tier6.binpb kokewm/policy/v1/policy.proto` |
+| `tier7.binpb` | 7(**凍結の候補**、2026-12-24。48,113 バイト、SHA-256 `b8b205d8c1b7fc9ecb202b2ce36ec4bb362abff6e30d585fd914ac53cf291ca0`) | 段 6 に `WindowInfo` の `modal = 13`、`toplevel_tag = 14`、`toplevel_description = 15`、`ManageHints` の 8、9、10(同じ 3 つ)、`Event.bell = 17`、`Bell` を足した `policy.proto` | `protoc --include_imports --proto_path=proto --descriptor_set_out=proto/kokewm/policy/v1/frozen/tier7.binpb kokewm/policy/v1/policy.proto` |
 
+- 段 7 の候補は段 6 の候補(2026-12-17)が変わらないことを前提にしている。段 6 を改めるときは `tier7.binpb` も作り直す。作成には `protoc` 36.1 を使い、同じ道具で `tier6.binpb` を作り直すとバイトまで同じになることを先に確かめた。
 - 段 6 の候補は段 5 の候補(2026-12-06)が変わらないことを前提にしている。`stage_six_adds_only_its_commands_and_tiled_edges_to_stage_five` が段 5 との差を確かめる。
 - 注(2026-12-17、段 6 のタイルの辺。judgment-log 154 章): 段 6 はまだ凍結していないので、タイルの辺を同じ段 6 に足し、`tier6.binpb` を上の作り方(`protoc` 36.1、`--include_imports`、ソースの情報なし)で作り直した。2 回作って同じバイト、37.0 で作ってもバイトまで同じ。前の候補の文と `protoc --decode` で比べると、差は足しだけ(足した行 67、消えた行 0)。`tier1.binpb`–`tier5.binpb` は `origin/main` とバイトまで同じ。
 - 作成には `protoc` 36.1 を使った。段 6 は 37.0 で作り直してもバイトまで同じ。記述子はソースの情報を持たない(`--include_source_info` なし)。比べるのは形だけで、バイトは比べない。

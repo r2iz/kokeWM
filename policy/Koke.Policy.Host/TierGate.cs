@@ -12,7 +12,7 @@ namespace Koke.Policy.Host;
 /// window's tiled edges, version 6's) is left
 /// out, and so is a later version's message of its own (an image of the UI, version 3); each
 /// kind is warned of once, in the log (kokeWM would refuse it, or drop the whole message it is
-/// in).
+/// in). Version 7 adds nothing a host sends, only what it hears (<see cref="Hears"/>).
 /// </summary>
 sealed class TierGate(uint version, TextWriter log, string name)
 {
@@ -263,9 +263,9 @@ sealed class TierGate(uint version, TextWriter log, string name)
     /// <summary>
     /// Whether the session's version has <paramref name="e"/>: kokeWM sends a session of a lower
     /// version no event of a later one (a ShaderRejected before version 4, a PointerHover before
-    /// version 5), and the host reads none. The host takes an event's pointer before it asks
-    /// (<c>WireMapping.PointerOf</c>), so a PointerHover sent below version 5 would still move the
-    /// world's pointer; kokeWM sends none there.
+    /// version 5, a Bell before version 7), and the host reads none. The host takes an event's
+    /// pointer before it asks (<c>WireMapping.PointerOf</c>), so a PointerHover sent below version 5
+    /// would still move the world's pointer; kokeWM sends none there.
     /// </summary>
     public bool Hears(W.Event e)
     {
@@ -273,6 +273,7 @@ sealed class TierGate(uint version, TextWriter log, string name)
         {
             W.Event.KindOneofCase.ShaderRejected => 4u,
             W.Event.KindOneofCase.PointerHover => 5u,
+            W.Event.KindOneofCase.Bell => 7u,
             _ => 1u,
         };
         if (version >= since) return true;

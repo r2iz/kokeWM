@@ -3,7 +3,7 @@
 //! types (handles are `u32`, a mode is an index into its connector's modes).
 //!
 //! The connector is the named one, which must exist and be connected, or else the first
-//! connected one in resource order. The mode is the first preferred one, or else the
+//! connected one in resource order that is no headset's (`non_desktop`). The mode is the first preferred one, or else the
 //! largest, then the highest refresh. The CRTC is the connector's current one if it can
 //! drive the connector (it is in `possible_crtcs`), or else the first possible one that no
 //! other connector is on, or else the first possible one: the connector keeps the CRTC it
@@ -34,6 +34,9 @@ pub(crate) struct ConnectorFacts {
     pub(crate) current_crtc: Option<u32>,
     /// The physical size in millimetres, as KMS reports it ((0, 0) if unknown).
     pub(crate) size_mm: (u32, u32),
+    /// What it shows is no part of a desktop, as the kernel tells of a headset (the
+    /// connector's `non-desktop` property).
+    pub(crate) non_desktop: bool,
 }
 
 /// The output to drive.
@@ -105,7 +108,7 @@ pub(crate) fn choose_output(
             c
         }
         None => connected()
-            .next()
+            .find(|c| !c.non_desktop)
             .ok_or(OutputChoiceError::NothingConnected)?,
     };
     let mode = mode_to_drive(chosen).ok_or_else(|| OutputChoiceError::NoMode {
@@ -205,6 +208,7 @@ mod tests {
             possible_crtcs: vec![151, 269, 387, 505],
             current_crtc,
             size_mm: (0, 0),
+            non_desktop: false,
         }
     }
 
@@ -311,6 +315,27 @@ mod tests {
         );
         assert_eq!(
             choose_output(&[], None),
+            Err(OutputChoiceError::NothingConnected)
+        );
+    }
+
+    /// A headset in a connector before the monitors' is chosen by its name alone.
+    #[test]
+    fn a_headset_is_not_the_default() {
+        let headset = ConnectorFacts {
+            non_desktop: true,
+            ..connector(508, "DP-1", true, None)
+        };
+        let mut connectors = this_machine();
+        connectors[0] = headset.clone();
+
+        assert_eq!(choose_output(&connectors, None).unwrap().name, "DP-2");
+        assert_eq!(
+            choose_output(&connectors, Some("DP-1")).unwrap().name,
+            "DP-1"
+        );
+        assert_eq!(
+            choose_output(&[headset], None),
             Err(OutputChoiceError::NothingConnected)
         );
     }

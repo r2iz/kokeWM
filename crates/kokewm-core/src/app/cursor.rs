@@ -8,7 +8,8 @@
 //!   cursor-shape-v1 (a shape of the theme), or nothing if the client hid it. Where no client
 //!   is under the pointer (Smithay asks for the default shape when the pointer leaves a
 //!   surface), or once the cursor surface is gone, the default shape. The compositor's own
-//!   shape ([`State::override_cursor`]) wins while it is set. While the session is locked,
+//!   shape ([`State::override_cursor`]) wins while it is set, then that of a tablet's tool
+//!   a client has ([`State::tool_cursor`]). While the session is locked,
 //!   a cursor surface of any client but the lock's shows as the default shape.
 //! - The theme and size: `[cursor]` of the configuration, else `XCURSOR_THEME` and
 //!   `XCURSOR_SIZE` of kokeWM's environment, else `default` and 24. The clients kokeWM starts
@@ -87,7 +88,6 @@ use koke_resource::census::Census;
 use koke_time::{Clock, MonoTime};
 use smithay::desktop::utils::bbox_from_surface_tree;
 use smithay::input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData};
-use smithay::input::tablet::TabletSeatHandler;
 use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Point as SmithayPoint};
@@ -149,6 +149,9 @@ pub(super) struct PointerCursor {
     /// What the client under the pointer asked for (Smithay asks for the default shape when
     /// the pointer leaves a surface).
     requested: CursorImageStatus,
+    /// What the client that has the tool of a tablet asked for, shown instead while one has
+    /// the tool that leads the pointer.
+    tool: Option<CursorImageStatus>,
     /// The compositor's own shape, shown instead while set.
     overridden: Option<CursorIcon>,
     settings: CursorSettings,
@@ -181,6 +184,7 @@ impl PointerCursor {
         let settings = settings(&CursorConfig::default(), |key| std::env::var_os(key));
         Self {
             requested: CursorImageStatus::default_named(),
+            tool: None,
             overridden: None,
             images: theme_images(&settings, census),
             settings,
@@ -195,16 +199,27 @@ impl PointerCursor {
         }
     }
 
+    /// kokeWM's own shape, while it is set.
+    #[cfg(test)]
+    pub(crate) fn overridden(&self) -> Option<CursorIcon> {
+        self.overridden
+    }
+
     /// What shows: the compositor's shape, else what was asked for (the default shape for a
     /// cursor surface that is gone).
     fn shown(&self) -> CursorImageStatus {
-        match (&self.overridden, &self.requested) {
+        match (&self.overridden, self.asked()) {
             (Some(shape), _) => CursorImageStatus::Named(*shape),
             (None, CursorImageStatus::Surface(surface)) if !surface.is_alive() => {
                 CursorImageStatus::default_named()
             }
-            (None, requested) => requested.clone(),
+            (None, asked) => asked.clone(),
         }
+    }
+
+    /// What the client under the tool, else the one under the pointer, asked for.
+    fn asked(&self) -> &CursorImageStatus {
+        self.tool.as_ref().unwrap_or(&self.requested)
     }
 }
 
@@ -892,13 +907,43 @@ impl State {
     /// shows later (the pointer's next move, button or refresh, or the next frame): Smithay
     /// asks for the default shape from inside the pointer's own lock (a leave, a grab's
     /// start), where reading the pointer's place would wait on that lock for ever.
+    ///
+    /// While a client has the tablet's tool that leads the pointer, no client has the pointer:
+    /// it has the default shape, and the tool's cursor is not looked at here.
     pub(super) fn cursor_requested(&mut self, image: CursorImageStatus) {
+        let tool = self.cursor.tool.is_some();
+        let image = if tool {
+            CursorImageStatus::default_named()
+        } else {
+            image
+        };
         if let CursorImageStatus::Surface(old) = &self.cursor.requested
             && image != self.cursor.requested
         {
             self.hide_pointer_surface(old);
         }
         self.cursor.requested = image;
+        self.cursor.live_follow = true;
+        if !tool {
+            self.show_pointer_surfaces();
+        }
+        self.redraw_scene();
+    }
+
+    /// Shows `image`, which the client that has a tablet's tool asked for, instead of what
+    /// the client under the pointer did, or stops (`None`: no client has the tool that leads
+    /// the pointer).
+    pub(super) fn tool_cursor(&mut self, image: Option<CursorImageStatus>) {
+        if self.cursor.tool == image {
+            return;
+        }
+        let before = self.cursor_surface();
+        self.cursor.tool = image;
+        if let Some((old, _)) = before
+            && self.cursor_surface().is_none_or(|(now, _)| now != old)
+        {
+            self.hide_pointer_surface(&old);
+        }
         self.cursor.live_follow = true;
         self.show_pointer_surfaces();
         self.redraw_scene();
@@ -947,7 +992,7 @@ impl State {
     /// The cursor surface a client asked for, while it lives, and whether it is drawn (the
     /// compositor's own shape hides it): for its frame callbacks.
     pub(super) fn cursor_surface(&self) -> Option<(WlSurface, bool)> {
-        let CursorImageStatus::Surface(surface) = &self.cursor.requested else {
+        let CursorImageStatus::Surface(surface) = self.cursor.asked() else {
             return None;
         };
         surface
@@ -1086,10 +1131,4 @@ fn move_hotspot(surface: &WlSurface) {
                 .hotspot -= offset;
         }
     });
-}
-
-/// Required by cursor-shape-v1, whose devices may be of a tablet tool too; kokeWM offers no
-/// tablet.
-impl TabletSeatHandler for State {
-    type ToolFocus = WlSurface;
 }

@@ -22,12 +22,19 @@
 //! - The connectors are read again (`hotplug`), so that a monitor plugged or unplugged while
 //!   the machine slept is driven or let go, and its windows follow.
 //!
+//! A head that was off as the machine woke, as every head is after a sleep logind announced
+//! (`app::sleep`), is left to its power-on. That drives it in full, and its way back starts
+//! there: it is read back once its frame is shown, and driven again as above if it is not
+//! back.
+//!
+//! The wake is also a sign that the sleep is over, should logind not tell of it
+//! (`State::sleep_is_over`).
+//!
 //! While the session is paused nothing is driven: the activation drives every head again
 //! (a flip pending across the suspend is still abandoned, which takes no device) and reads
-//! the connectors. A head powered off is left to its power-on. While stopping, a wake is
-//! only logged.
+//! the connectors. While stopping, a wake is only logged.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use koke_time::MonoTime;
@@ -36,6 +43,7 @@ use koke_timing::{ClockEvent, FrameClock as _};
 use super::power::HeadPower;
 use super::{TtyApp, refresh_interval};
 use crate::app::deadline::DeadlineTimer;
+use crate::app::input_capture::CaptureEnd;
 use crate::app::wake::{HeadWake, SleepClock, Verdict, WakeDetector, WakeStep};
 use crate::backend::tty::color::{ConnectorColor as _, ConnectorColors};
 use crate::backend::tty::kms::{HeadState, KmsSession};
@@ -50,6 +58,8 @@ pub(super) struct TtyWake<D> {
     detector: WakeDetector,
     /// The heads on their way back, by head.
     heads: BTreeMap<HeadId, HeadWake>,
+    /// The heads that were off as the machine woke, until they are powered on.
+    off: BTreeSet<HeadId>,
     /// When each head's flip was abandoned: a vblank stamped earlier is that flip's late
     /// event.
     abandoned: BTreeMap<HeadId, MonoTime>,
@@ -69,6 +79,7 @@ impl<D: 'static> TtyWake<D> {
             clock,
             detector,
             heads: BTreeMap::new(),
+            off: BTreeSet::new(),
             abandoned: BTreeMap::new(),
             timer,
         }
@@ -89,6 +100,11 @@ impl<D: 'static> TtyWake<D> {
                 .clock
                 .slept()
                 .is_some_and(|slept| self.detector.sees_a_wake(slept))
+    }
+
+    /// Whether `head`, powered on now, was off as the machine woke last; it no longer is.
+    pub(super) fn was_off_at_the_wake(&mut self, head: HeadId) -> bool {
+        self.off.remove(&head)
     }
 
     /// When the next step of a way back is due.
@@ -126,14 +142,23 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         );
         // The simulation jumps at its next advance (ADR-006 decision 5).
         self.runtime.state_mut().animations_woke();
+        // logind may not have told of the sleep.
+        self.runtime
+            .state_mut()
+            .end_capture(CaptureEnd::Interrupted);
         if self.stop.is_stopping() {
             return;
         }
+        self.runtime.state_mut().sleep_is_over("the time slept");
         let now = self.runtime.now();
+        self.suspend.off.clear();
         for head in self.heads.ids() {
             let Some((pacing, _, h)) = self.heads.pacing_of(head) else {
                 continue;
             };
+            if h.power != HeadPower::On {
+                self.suspend.off.insert(head);
+            }
             h.recent.reset_timing(now);
             let flip_pending = h.output.presenter_mut().flip_pending();
             let refresh = refresh_interval(h.output.output());
@@ -181,6 +206,19 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             wake.flipped(now);
             self.follow_wakes();
         }
+    }
+
+    /// `head`, off as the machine woke, was powered on, which drives it in full: its way back
+    /// starts at the read-back. One on its way back already (its flip pending across the
+    /// suspend) goes on.
+    pub(super) fn follow_lit_head(&mut self, head: HeadId) {
+        let Some(h) = self.heads.get(head) else {
+            return;
+        };
+        let wake = HeadWake::powered_on(refresh_interval(h.output.output()), self.runtime.now());
+        self.suspend.heads.entry(head).or_insert(wake);
+        let deadline = self.suspend.deadline();
+        self.arm(|app| &mut app.suspend.timer, deadline);
     }
 
     /// Carries out the steps of the heads' ways back that are due, and arms the timer for

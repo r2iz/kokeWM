@@ -12,7 +12,9 @@
 //! configuration's reload are carried out here at once; what a binding asks of the backend
 //! (a VT switch, the exit) waits in the state for the loop, which carries it out after the
 //! dispatch (`app::actions`). When every modifier is released, the policy is told (Alt+Tab
-//! ends there). A client with the keyboard may inhibit the shortcuts (`shortcuts`).
+//! ends there). A client with the keyboard may inhibit the shortcuts (`shortcuts`). The
+//! applications' global shortcuts a physical key sets off, and their releases, are told to
+//! their portal (`app::global_shortcuts`).
 //!
 //! Each button press and key that reaches a client is noted with its client
 //! (`client::note_user_action`): the requests a client makes on a user action (a popup's
@@ -60,19 +62,23 @@
 //! commit, each change of the windows, and each input method's popup that followed its text
 //! cursor). While a client drags, the pointer is its drag's (`app::dnd`). Gestures go to
 //! Smithay's pointer. A reset (the TTY's pause) lets the buttons down go up, and the
-//! release of a button that is not down is nothing.
+//! release of a button that is not down is nothing. A drawing tablet's tool goes to the
+//! client under it that takes tools, else it stands in for the pointer (`tablet`).
 //!
 //! The exit binding ends the session only on its second press within 2 s (`input::exit`):
 //! the first is logged, and the loop is asked to exit on the second.
 //!
 //! The policy hears of the window under the pointer when it changes (`hover`).
 
+pub(super) mod capture;
 mod constraint;
 mod control;
 mod gestures;
 mod hover;
 mod pointer;
+pub(super) mod remote;
 mod shortcuts;
+mod tablet;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
 mod virtual_pointer;
@@ -92,6 +98,7 @@ use smithay::utils::{SERIAL_COUNTER, Serial};
 
 use super::State;
 use super::client::{self, UserAction};
+use super::input_capture::CaptureEnd;
 use super::overview::{End, ModeKey};
 use super::screenshot::Abort;
 use crate::input::binding::{Action, EmergencyAction, ModKey, Mods};
@@ -100,8 +107,19 @@ use crate::input::exit::{ExitConfirm, ExitPress};
 use crate::input::hold::{HoldQueue, Origin};
 use crate::input::keys::{KeyRoute, KeyRouter, RouteContext, VirtualRoute};
 use crate::input::repeat::RepeatInfo;
+use crate::input::shortcut_keys::ShortcutKeys;
 use crate::input::table::BindingTable;
 use crate::input::{InputEvent, KeyInput, KeySource};
+
+/// The source of the buttons that a tablet's tools hold, beside the virtual pointers' IDs. The
+/// button holds and the controls' captures both name a press by it, so that no other device's
+/// release is taken for a tool's.
+const TOOLS: Option<u64> = Some(u64::MAX);
+
+/// Whether the buttons of `source` are the user's own: a mouse's, a touchpad's or a tool's.
+fn users_own(source: Option<u64>) -> bool {
+    source.is_none() || source == TOOLS
+}
 
 /// The input path's state: the key router, the input held for the policy's answer, the
 /// exit binding's first press, what the loop carries out next, the pointer's held
@@ -118,9 +136,12 @@ pub(super) struct InputState {
     actions: Vec<Action>,
     /// The pointer's buttons that are down, in the order they went down.
     buttons: Vec<u32>,
-    /// Button holds by virtual pointer ID (`None` for the backend) and button code.
+    /// Button holds by virtual pointer ID (`None` for the backend, [`TOOLS`] for a tablet's
+    /// tools) and button code.
     button_sources: HashSet<(Option<u64>, u32)>,
     virtual_pointers: virtual_pointer::Pointers,
+    senders: remote::Senders,
+    user_down: capture::UserDown,
     /// The pointer is on an output (it moved there and did not leave).
     pointer_inside: bool,
     /// What is under the pointer may have changed where it could not be looked at then
@@ -142,6 +163,7 @@ pub(super) struct InputState {
     )>,
     /// What the policy was told of the window under the pointer (`hover`).
     hover: hover::Hover,
+    tablets: tablet::Tablets,
 }
 
 impl Default for InputState {
@@ -158,12 +180,15 @@ impl Default for InputState {
             buttons: Vec::new(),
             button_sources: Default::default(),
             virtual_pointers: Default::default(),
+            senders: Default::default(),
+            user_down: Default::default(),
             pointer_inside: false,
             pointer_stale: false,
             pointer_given: None,
             turned_origin: None,
             decoration_given: None,
             hover: hover::Hover::default(),
+            tablets: tablet::Tablets::default(),
         }
     }
 }
@@ -178,6 +203,16 @@ impl InputState {
     /// Routes keys with `table` from now on.
     pub(super) fn set_bindings(&mut self, table: BindingTable) {
         self.router.set_bindings(table);
+    }
+
+    /// The bindings keys are routed with.
+    pub(super) fn bindings(&self) -> &BindingTable {
+        self.router.bindings()
+    }
+
+    /// The applications' global shortcuts (`app::global_shortcuts`).
+    pub(super) fn shortcut_keys(&mut self) -> &mut ShortcutKeys {
+        self.router.shortcuts()
     }
 
     /// Repeats bindings as `info` says from now on.
@@ -215,12 +250,20 @@ pub(crate) fn handle(state: &mut State, event: InputEvent) {
 }
 
 fn handle_from(state: &mut State, event: InputEvent, origin: Origin) {
+    state.input.user_down.follow(&event, origin);
     state.idle_input(&event);
     state.redraw_input();
     state.end_drag_without_source();
-    if !control::intercept(state, &event, origin, control::Stage::Arrival) {
+    let crossing = capture::crossed(state, &event, origin);
+    if !remote::take_back(state, &event)
+        && !capture::intercept(state, &event, origin)
+        && !control::intercept(state, &event, origin, control::Stage::Arrival)
+    {
         release_held(state);
         hold_or_dispatch(state, event, origin);
+    }
+    if let Some(crossing) = crossing {
+        capture::start(state, crossing);
     }
     state.settle_pointer();
     state.settle_live_cursors();
@@ -229,15 +272,23 @@ fn handle_from(state: &mut State, event: InputEvent, origin: Origin) {
 /// Holds `event` while an answer of the policy is awaited (`State::input_waits`), unless it
 /// presses an emergency combination or is a reset; else hands it on.
 fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
-    if !state.input_waits()
-        || (state.agent_controls()
-            && state.input.held.is_empty()
-            && matches!(
-                event,
-                InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. }
-            ))
+    let moves = match &event {
+        InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. } => true,
+        InputEvent::Tablet(event) => event.only_moves(),
+        _ => false,
+    };
+    let direct = match &event {
+        InputEvent::Tablet(event) => tablet::touches_panel(state, event),
+        _ => false,
+    };
+    if direct
+        || !state.input_waits()
+        || (state.agent_controls() && state.input.held.is_empty() && moves)
     {
-        dispatch(state, event, origin);
+        match event {
+            InputEvent::Tablet(event) => tablet::handle(state, &event, control::Stage::Arrival),
+            event => dispatch(state, event, origin),
+        }
         return;
     }
     // The input held before a reset goes on first, where it was made, then the reset lets its
@@ -269,7 +320,8 @@ fn hold_or_dispatch(state: &mut State, event: InputEvent, origin: Origin) {
             ..
         } | InputEvent::PointerButton { pressed: true, .. }
             | InputEvent::VirtualButton { pressed: true, .. }
-    ) {
+    ) || matches!(&event, InputEvent::Tablet(event) if event.presses())
+    {
         state.activation_input_went_down();
     }
     if let Err(event) = state.input.held.push_from(event, origin) {
@@ -315,6 +367,7 @@ pub(super) fn release_keys(state: &mut State) {
 pub(super) fn release_remote_keys(state: &mut State, keyboard: Option<u64>) {
     if keyboard.is_none() {
         state.forget_remote_presses();
+        state.input.senders.forget_presses();
         state.input.control.forget_remote_keys();
     }
     let time_us = micros(state.clock.now());
@@ -369,22 +422,34 @@ impl State {
     /// the policy goes on first, without the answer ([`let_held_go`]), to the overview mode or
     /// the window pick it was made for; then the overview and the pick end (W8-R2#8: a press
     /// held on a mode's cover is not replayed onto the window under it). The backend resets
-    /// the input after it (`InputEvent::KeyboardReset`, `InputEvent::PointerReset`).
+    /// the input after it (`InputEvent::KeyboardReset`, `InputEvent::PointerReset`). No
+    /// global shortcut stays held.
     pub(crate) fn session_pausing(&mut self) {
+        self.end_capture(CaptureEnd::Interrupted);
         let_held_go(self);
+        self.release_global_shortcuts();
         gestures::cancel(self);
         self.end_overview(End::VtLeft);
         self.end_pick(Abort::VtLeft);
     }
 
     /// When [`repeat`] has something to do next (a binding's repeat, an overview mode to
-    /// move on): the loop's input timer.
+    /// move on), a paste waited long enough for its remote desktop session, which the
+    /// iteration lets go, or an EI connection's client is sent the rest: the loop's input
+    /// timer.
     pub(crate) fn input_deadline(&self) -> Option<MonoTime> {
-        let repeat = self.input.router.next_repeat();
-        match (repeat, self.overview_deadline()) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let due = [
+            self.input.router.next_repeat(),
+            self.overview_deadline(),
+            self.paste_deadline(),
+            self.ei_deadline(),
+        ];
+        due.into_iter().flatten().min()
+    }
+
+    /// Whether remote keyboard `id` (a virtual keyboard, or a sender of `remote`) lives.
+    fn remote_keyboard_lives(&self, id: u64) -> bool {
+        self.input.senders.lives(id) || self.virtual_keyboard_lives(id)
     }
 
     /// What the routing of keys depends on: the session lock, whether the client with the
@@ -396,6 +461,7 @@ impl State {
             shortcuts_inhibited: self.shortcuts_inhibited(),
             im_grab: self.input_method_grabs_keys(),
             overview: self.mode_owns_keyboard(),
+            escape_cancels_drag: self.drags_toplevels(),
         }
     }
 }
@@ -435,6 +501,20 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
     }
     if matches!(event, InputEvent::PointerReset | InputEvent::PointerLeft) {
         gestures::cancel(state);
+        tablet::reset(state);
+    }
+    if matches!(
+        event,
+        InputEvent::PointerMotion { .. }
+            | InputEvent::PointerRelative { .. }
+            | InputEvent::PointerMotionAbsolute { .. }
+            | InputEvent::PointerButton { .. }
+            | InputEvent::VirtualButton { .. }
+            | InputEvent::PointerAxis(_)
+            | InputEvent::Gesture(_)
+            | InputEvent::DeviceGesture(..)
+    ) {
+        tablet::mouse_used(state);
     }
     match event {
         InputEvent::Key {
@@ -449,7 +529,7 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
             time_us,
             source: KeySource::Remote(id),
         } => {
-            if state.virtual_keyboard_lives(id) {
+            if state.remote_keyboard_lives(id) {
                 key(
                     state,
                     KeyboardSource::Auxiliary(id),
@@ -514,15 +594,21 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
         }
         InputEvent::PointerLeft => pointer::left(state),
         InputEvent::PointerReset => pointer::reset(state),
-        // The backend sets its devices up; the app only logs them.
-        InputEvent::DeviceAdded(info) => tracing::info!(
-            id = info.id.0,
-            name = %info.name,
-            keyboard = info.keyboard,
-            pointer = info.pointer,
-            touchpad = info.touchpad,
-            "input device added"
-        ),
+        InputEvent::Tablet(event) => tablet::handle(state, &event, control::Stage::Dispatch),
+        // The backend sets its devices up; the app only logs them, and tells the clients of
+        // the tablets.
+        InputEvent::DeviceAdded(info) => {
+            tracing::info!(
+                id = info.id.0,
+                name = %info.name,
+                keyboard = info.keyboard,
+                pointer = info.pointer,
+                touchpad = info.touchpad,
+                tablet = info.tablet.is_some(),
+                "input device added"
+            );
+            tablet::plugged(state, &info);
+        }
         InputEvent::DeviceRemoved(id) => {
             if state
                 .input
@@ -532,6 +618,7 @@ fn dispatch(state: &mut State, event: InputEvent, origin: Origin) {
             {
                 gestures::cancel(state);
             }
+            tablet::unplugged(state, id);
             tracing::info!(id = id.0, "input device removed");
         }
     }
@@ -555,8 +642,11 @@ fn key(
         None
     } else if held_mods.is_some() {
         held_mods
-    } else if keyboard.pressed_keys().len() > state.input.physical_keys().count() {
-        let down: Vec<_> = state.input.physical_keys().collect();
+    } else if keyboard.pressed_keys().len() > state.input.physical_keys().count()
+        || state.input.control.withholds_a_key()
+    {
+        let withheld = state.input.control.physical_keys();
+        let down: Vec<_> = state.input.physical_keys().chain(withheld).collect();
         Some(physical_mods(state, &down).unwrap_or_default())
     } else {
         None
@@ -568,6 +658,9 @@ fn key(
         state.input.keys.push((source, code));
     } else {
         state.input.keys.retain(|&pair| pair != (source, code));
+        if physical {
+            state.input.shortcut_keys().release(code);
+        }
     }
     let modifiers = keyboard.modifier_state();
     let held_modifiers = any_modifier(&modifiers);
@@ -582,6 +675,7 @@ fn key(
     let mut to_client = false;
     let mut to_mode = None;
     let mut opening = None;
+    let mut cancels_drag = false;
     // Smithay skips the filter for a key held by another source. Check the physical
     // combination first and let the filter take it only if this is a new seat press.
     let mut emergency = physical_override.and_then(|mods| state.input.router.emergency(code, mods));
@@ -607,11 +701,11 @@ fn key(
             };
             let route = if !physical {
                 state.input.router.route_remote(&key, &cx)
-            } else if physical_override.is_some() {
+            } else if let Some(held) = physical_override {
                 state
                     .input
                     .router
-                    .route_physical(&key, &cx, emergency.take())
+                    .route_physical(&key, &cx, held, emergency.take())
             } else {
                 state.input.router.route(&key, &cx)
             };
@@ -645,17 +739,25 @@ fn key(
             if pressed && matches!(route, KeyRoute::Action(_)) {
                 opening = Some(mode_key());
             }
+            cancels_drag = route == KeyRoute::CancelDrag;
             match route {
                 KeyRoute::Client => FilterResult::Forward,
-                KeyRoute::InputMethod | KeyRoute::Swallow | KeyRoute::Overview => {
-                    FilterResult::Intercept(None)
-                }
+                KeyRoute::InputMethod
+                | KeyRoute::Swallow
+                | KeyRoute::Overview
+                | KeyRoute::CancelDrag => FilterResult::Intercept(None),
                 KeyRoute::Action(action) => FilterResult::Intercept(Some(action)),
             }
         },
     );
+    if physical {
+        state.tell_shortcut_edges(time_us);
+    }
     if to_client {
         note_key(&keyboard, pressed, serial);
+    }
+    if cancels_drag {
+        state.cancel_toplevel_drag();
     }
     if let Some(mode_key) = to_mode {
         // A pick goes first: an overview mode open when it started closes meanwhile, and its

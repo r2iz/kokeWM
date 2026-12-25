@@ -46,6 +46,7 @@
 | Tier 4 | [C# エフェクトとシェーダ](m7-stage4-freeze.md) |
 | Tier 5 | [テキストの影、カーソル、ワークスペース間の移動など](m8-stage5-freeze.md)・凍結候補 |
 | Tier 6 | [カーソル移動とタイル配置](../adr/0022-policy-contract-v2.md) |
+| Tier 7 | [ダイアログ、タグ、ベル](../adr/0022-policy-contract-v2.md#tier-7-のダイアログタグベル)・凍結候補 |
 
 仕様変更時は [ADR-022](../adr/0022-policy-contract-v2.md) と[互換性テスト用の記述子](../../proto/kokewm/policy/v1/frozen/README.md)を確認する。
 

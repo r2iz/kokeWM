@@ -45,6 +45,9 @@ enum Source {
     /// An offscreen image of the renderer's pool (a layer or a snapshot): FP16, drawn by
     /// offscreen passes, sampled as premultiplied pixels.
     Offscreen(Image),
+    /// The image of a scene ([`SceneBuffer::texture`](crate::SceneBuffer::texture)): FP16,
+    /// drawn by the scene's frames, sampled as premultiplied pixels. Never the pool's.
+    Scene(Image),
 }
 
 impl Texture {
@@ -87,6 +90,17 @@ impl Texture {
         }))
     }
 
+    /// The image of a scene of `size`, which its frames draw.
+    pub(crate) fn scene(image: Image, size: Size<i32, Buffer>) -> Self {
+        Self(Rc::new(TextureInner {
+            source: Source::Scene(image),
+            size,
+            sampled: size,
+            opaque: false,
+            filled: Rc::new(Cell::new(true)),
+        }))
+    }
+
     /// True for an offscreen image of the renderer's pool (a layer, a snapshot or a
     /// thumbnail; [`Renderer::lease_offscreen`](crate::Renderer::lease_offscreen)).
     pub fn is_offscreen(&self) -> bool {
@@ -103,7 +117,7 @@ impl Texture {
     pub(crate) fn offscreen_image(&self) -> Option<&Image> {
         match &self.0.source {
             Source::Offscreen(image) => Some(image),
-            Source::Uploaded(_) | Source::Imported(_) => None,
+            Source::Uploaded(_) | Source::Imported(_) | Source::Scene(_) => None,
         }
     }
 
@@ -161,7 +175,7 @@ impl Texture {
     /// offscreen images.
     pub fn writers_awaited(&self) -> bool {
         match &self.0.source {
-            Source::Uploaded(_) | Source::Offscreen(_) => false,
+            Source::Uploaded(_) | Source::Offscreen(_) | Source::Scene(_) => false,
             Source::Imported(image) => image.writers_awaited(),
         }
     }
@@ -170,7 +184,7 @@ impl Texture {
     pub(crate) fn upload_image(&self) -> Option<&Image> {
         match &self.0.source {
             Source::Uploaded(image) => Some(image),
-            Source::Imported(_) | Source::Offscreen(_) => None,
+            Source::Imported(_) | Source::Offscreen(_) | Source::Scene(_) => None,
         }
     }
 
@@ -183,7 +197,7 @@ impl Texture {
                 FormatTable::sample_path(image.format()),
                 Some(SamplePath::Planes(_))
             ),
-            Source::Uploaded(_) | Source::Offscreen(_) => false,
+            Source::Uploaded(_) | Source::Offscreen(_) | Source::Scene(_) => false,
         }
     }
 
@@ -191,7 +205,9 @@ impl Texture {
     /// `plane` of a YCbCr one (`None` for the whole of it, which koke-gpu refuses).
     pub(crate) fn input(&self, plane: Option<u32>) -> Input<'_> {
         match (&self.0.source, plane) {
-            (Source::Uploaded(image) | Source::Offscreen(image), _) => Input::Image(image),
+            (Source::Uploaded(image) | Source::Offscreen(image) | Source::Scene(image), _) => {
+                Input::Image(image)
+            }
             (Source::Imported(image), None) => Input::Foreign(image),
             (Source::Imported(image), Some(plane)) => Input::Plane(image, plane),
         }

@@ -291,4 +291,11 @@ public abstract record Event
     /// where it is. <see cref="PolicyBuilder.FocusFollowsMouse"/> gives such a window the focus.
     /// </summary>
     public sealed record PointerHover(WindowId? Window, HoverCause Cause) : Event;
+
+    /// <summary>
+    /// A client rang the bell for <paramref name="Window"/> (xdg-system-bell-v1; stage 7); null: it
+    /// named no window, or one not mapped. kokeWM tells at most one ring of a client in 500 ms,
+    /// also while the screen is locked and whether or not it shows the bell itself.
+    /// </summary>
+    public sealed record Bell(WindowId? Window) : Event;
 }

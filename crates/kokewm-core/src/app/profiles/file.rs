@@ -20,9 +20,12 @@ use koke_geom::{GlobalLogical, Point, Scale120, ScaleError, Transform};
 use koke_timing::FlickerPolicyMode;
 use serde::Deserialize;
 
-use super::{HeadMatch, ModeSpec, OutputSettings, Profile, Profiles};
+use super::{
+    HeadMatch, MirrorFallback, MirrorProblem, MirrorWish, Mirroring, ModeSpec, OutputSettings,
+    Overrides, Profile, Profiles, mirror, mirror_candidates,
+};
 use crate::app::tty::color::{MIN_RANGE, PEAK_RANGE, REFERENCE_WHITE_RANGE};
-use crate::output::configure::{ColorOverrides, DesiredColor, DesiredOutputs, Head};
+use crate::output::configure::{ColorOverrides, DesiredColor, DesiredOutputs, Head, HeadIdentity};
 use crate::output::vrr::VrrMode;
 
 /// The file's name in the configuration directory.
@@ -105,6 +108,12 @@ pub(crate) enum EntryProblem {
     VrrHeadroom(f64),
     #[error("vrr_flicker {0:?} is not off, clamp or hold-fixed")]
     VrrFlicker(String),
+    #[error("mirror is empty: name an output, or \"off\"")]
+    MirrorEmpty,
+    #[error("mirror: {0}")]
+    Mirror(MirrorProblem),
+    #[error("mirror_fallback {0:?} is not normal or black")]
+    MirrorFallback(String),
     #[error(
         "sdr_white {value} is outside {min}..={max} cd/m²",
         value = .0,
@@ -211,6 +220,49 @@ struct Entry {
     #[garde(inner(custom(known_name(FlickerPolicyMode::NAMED, EntryProblem::VrrFlicker))))]
     #[cfg_attr(test, schemars(extend("enum" = FlickerPolicyMode::NAMED.map(|(name, _)| name))))]
     vrr_flicker: Option<String>,
+    /// Show the image of another output: its connector name, or a table as in match.
+    /// "off" shows the desktop, which is the default.
+    #[garde(inner(custom(named_mirror)))]
+    mirror: Option<MirrorEntry>,
+    /// What to show while the mirrored output is unplugged or turned off: the desktop
+    /// (normal, the default) or black.
+    #[garde(inner(custom(known_name(MirrorFallback::NAMED, EntryProblem::MirrorFallback))))]
+    #[cfg_attr(test, schemars(extend("enum" = MirrorFallback::NAMED.map(|(name, _)| name))))]
+    mirror_fallback: Option<String>,
+}
+
+/// The value of `mirror` that mirrors none.
+const MIRROR_OFF: &str = "off";
+
+/// The output to mirror.
+#[derive(Clone, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(
+    untagged,
+    expecting = "expected a connector name, \"off\", or a table of make, model, serial and connector"
+)]
+enum MirrorEntry {
+    /// Its connector name, such as DP-1, or off.
+    Named(#[cfg_attr(test, schemars(length(min = 1)))] String),
+    /// Every specified field must match. At least one field is required.
+    Matched(#[serde(with = "Match")] HeadMatch),
+}
+
+impl MirrorEntry {
+    fn wish(self) -> Result<MirrorWish, EntryProblem> {
+        let source = match self {
+            Self::Named(name) if name == MIRROR_OFF => return Ok(MirrorWish::Off),
+            Self::Named(name) => HeadMatch {
+                connector: (!name.is_empty()).then_some(name),
+                ..HeadMatch::default()
+            },
+            Self::Matched(source) => source,
+        };
+        if source.is_empty() {
+            return Err(EntryProblem::MirrorEmpty);
+        }
+        Ok(MirrorWish::Of(source))
+    }
 }
 
 #[derive(Deserialize)]
@@ -233,6 +285,10 @@ fn nonempty_match(matcher: &HeadMatch, _: &()) -> garde::Result {
         return Err(garde::Error::new(EntryProblem::EmptyMatch));
     }
     Ok(())
+}
+
+fn named_mirror(value: &MirrorEntry, _: &()) -> garde::Result {
+    value.clone().wish().map(|_| ()).map_err(garde::Error::new)
 }
 
 fn valid_mode(value: &str, _: &()) -> garde::Result {
@@ -302,10 +358,51 @@ impl Profiles {
             })
             .collect::<Result<_, _>>();
         match (outputs, problems.len()) {
-            (Ok(outputs), 0) => Ok(Self { outputs }),
+            (Ok(outputs), 0) => {
+                let profiles = Self { outputs };
+                profiles.check_mirrors()?;
+                Ok(profiles)
+            }
             // A single conversion error carries the original typed problem.
             (Err(error), 0 | 1) => Err(error),
             _ => Err(ProfilesError::Validation(problems)),
+        }
+    }
+
+    /// Refuses what the monitor of `identity` mirrors if these profiles alone rule it out
+    /// with the `connected` heads. A head they turn off, the source or the monitor itself, does
+    /// not: it mirrors, or is mirrored, once on.
+    pub(super) fn check_mirror_of(
+        &self,
+        identity: &HeadIdentity,
+        connected: &[Head],
+    ) -> Result<(), ProfilesError> {
+        let heads = mirror_candidates(connected, self, &Overrides::default());
+        let head = connected.iter().find(|head| head.identity == *identity);
+        match head.and_then(|head| mirror::problem(&heads, head.id)) {
+            None | Some(MirrorProblem::Off(_) | MirrorProblem::Disabled) => Ok(()),
+            Some(problem) => Err(ProfilesError::Entry {
+                index: self.matching(identity).unwrap_or_default(),
+                problem: EntryProblem::Mirror(problem),
+            }),
+        }
+    }
+
+    /// Refuses the outputs that mirror themselves, or an output that mirrors another one.
+    pub(super) fn check_mirrors(&self) -> Result<(), ProfilesError> {
+        let mut refused: Vec<ProfilesError> = mirror::check(&self.outputs)
+            .into_iter()
+            .map(|(index, problem)| ProfilesError::Entry {
+                index,
+                problem: EntryProblem::Mirror(problem),
+            })
+            .collect();
+        match refused.len() {
+            0 => Ok(()),
+            1 => Err(refused.remove(0)),
+            _ => Err(ProfilesError::Validation(
+                refused.iter().map(ToString::to_string).collect(),
+            )),
         }
     }
 }
@@ -382,7 +479,23 @@ impl Entry {
                 })
                 .transpose()?,
         };
-        Ok(Profile { matcher, settings })
+        let mirror = Mirroring {
+            wish: self.mirror.map(MirrorEntry::wish).transpose()?,
+            fallback: self
+                .mirror_fallback
+                .map(|name| {
+                    (MirrorFallback::NAMED.iter())
+                        .find(|(known, _)| *known == name)
+                        .map(|&(_, fallback)| fallback)
+                        .ok_or(EntryProblem::MirrorFallback(name))
+                })
+                .transpose()?,
+        };
+        Ok(Profile {
+            matcher,
+            settings,
+            mirror,
+        })
     }
 }
 
@@ -594,6 +707,10 @@ const HEADER: &str = "\
 #   vrr        off, on-demand (VRR while a fullscreen window, a game or a [[vrr.rule]] of
 #              config.toml asks for it; the default) or always
 #   tearing    true to opt in to atomic async page flips for eligible fullscreen surfaces
+#   mirror     another output whose image this one shows: its connector (\"DP-2\") or a table
+#              as in match; the output then has no place of its own on the desktop
+#   mirror_fallback  what it shows while that output is not there: normal (the desktop; the
+#              default) or black
 ";
 
 /// The profiles of the first `outputs.toml`: what `desired` wants of each head of `heads`
@@ -638,6 +755,7 @@ fn running(heads: &[Head], desired: &DesiredOutputs) -> Profiles {
             Some(Profile {
                 matcher: HeadMatch::of(&head.identity),
                 settings,
+                mirror: Mirroring::default(),
             })
         })
         .collect();
@@ -649,7 +767,7 @@ fn render(profiles: &Profiles) -> String {
     let string = |value: &str| toml::Value::String(value.to_owned()).to_string();
     let float = |value: f64| toml::Value::Float(value).to_string();
     let mut text = HEADER.to_owned();
-    for Profile { matcher, settings } in &profiles.outputs {
+    let table = |matcher: &HeadMatch| {
         let fields: Vec<String> = [
             ("make", &matcher.make),
             ("model", &matcher.model),
@@ -659,10 +777,15 @@ fn render(profiles: &Profiles) -> String {
         .into_iter()
         .filter_map(|(key, value)| Some(format!("{key} = {}", string(value.as_deref()?))))
         .collect();
-        text.push_str(&format!(
-            "\n[[output]]\nmatch = {{ {} }}\n",
-            fields.join(", ")
-        ));
+        format!("{{ {} }}", fields.join(", "))
+    };
+    for Profile {
+        matcher,
+        settings,
+        mirror,
+    } in &profiles.outputs
+    {
+        text.push_str(&format!("\n[[output]]\nmatch = {}\n", table(matcher)));
         if let Some(enabled) = settings.enabled {
             text.push_str(&format!("enabled = {enabled}\n"));
         }
@@ -730,6 +853,20 @@ fn render(profiles: &Profiles) -> String {
         }
         if let Some(flicker) = settings.vrr_flicker {
             text.push_str(&format!("vrr_flicker = \"{}\"\n", flicker.name()));
+        }
+        match &mirror.wish {
+            Some(MirrorWish::Of(source)) => {
+                text.push_str(&format!("mirror = {}\n", table(source)));
+            }
+            Some(MirrorWish::Off) => text.push_str(&format!("mirror = \"{MIRROR_OFF}\"\n")),
+            None => {}
+        }
+        if let Some(fallback) = mirror.fallback {
+            let (name, _) = MirrorFallback::NAMED
+                .iter()
+                .find(|(_, known)| *known == fallback)
+                .expect("every fallback has a name");
+            text.push_str(&format!("mirror_fallback = \"{name}\"\n"));
         }
     }
     text

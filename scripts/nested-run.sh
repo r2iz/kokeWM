@@ -115,8 +115,8 @@ readonly BUS_CONFIG='<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus C
 # Smithay's drm-master WARN once at the start (the explicit sync's import device, F4, opens
 # the render node with DrmDeviceFd, which tries SET_MASTER).
 readonly ALLOWED=' WARN .*(calloop(::[a-z_]+)*: Received an event for non-existent source|smithay::backend::drm::device::fd: Unable to become drm master, assuming unprivileged mode$)'
-# The lines that tell how the session stopped (app::stop, app::nested, app::actions).
-readonly ENDINGS='the host closed the window|exiting on a binding|exiting after the requested time|exiting on a signal|every client is gone|lost the host|the session failed'
+# The lines that tell how the session stopped (app::stop, app::nested, app::actions, app::ipc::shell).
+readonly ENDINGS='the host closed the window|exiting on a binding|exiting on kokectl'\''s request|exiting after the requested time|exiting on a signal|every client is gone|lost the host|the session failed'
 # The variables env.txt keeps: the desktop terminal's environment may hold private values.
 readonly ENV_KEPT='^(HOME|PATH|USER|LANG|LC_[A-Z_]+|TERM|NO_COLOR|XDG_[A-Z_]+|XCURSOR_[A-Z_]+|WAYLAND_[A-Z_]+|DISPLAY|DBUS_SESSION_BUS_ADDRESS|VK_[A-Z_]+|MESA_[A-Z_]+|ANV_[A-Z_]+|INTEL_[A-Z_]+|KOKEWM_[A-Z_]+|RUST_[A-Z_]+)='
 

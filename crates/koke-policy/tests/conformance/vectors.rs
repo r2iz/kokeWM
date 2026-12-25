@@ -371,6 +371,9 @@ fn window(value: &Value, at: &str) -> WindowInfo {
         }),
         tag: m.string("tag"),
         group: m.optional("group", group_id),
+        modal: false,
+        toplevel_tag: String::new(),
+        toplevel_description: String::new(),
     }
 }
 
@@ -423,6 +426,9 @@ fn hints(value: &Value, at: &str) -> ManageHints {
         min_size: m.optional("minSize", size),
         max_size: m.optional("maxSize", size),
         requested: m.enumeration("requested", WINDOW_STATES),
+        modal: false,
+        toplevel_tag: String::new(),
+        toplevel_description: String::new(),
     }
 }
 

@@ -170,6 +170,9 @@ fn world_of(fixture: &Value) -> World {
                     home: None,
                     tag: String::new(),
                     group: None,
+                    modal: false,
+                    toplevel_tag: String::new(),
+                    toplevel_description: String::new(),
                 })
                 .collect()
         })

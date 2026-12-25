@@ -240,7 +240,7 @@ impl Event {
 pub struct OutputInfo {
     /// The connector name, such as `DP-2`.
     pub name: String,
-    /// Whether it shows windows.
+    /// Whether it shows windows (false also for one that mirrors another output).
     pub enabled: bool,
     /// Whether its screen is on (false: powered off, by kokectl, a client or idleness).
     pub powered: bool,

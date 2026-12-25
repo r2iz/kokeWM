@@ -273,6 +273,7 @@ fn a_configuration_not_carried_out_is_a_refusal_a_rollback_or_a_failed_rollback(
                 reason: "making its chain: EINVAL".into(),
                 cause: crate::output::configure::FirstFailure::Kms,
                 off: vec![DP2, HeadId(535)],
+                not_yet: Vec::new(),
             }),
             HeadsChangeOutcome::RollbackFailed {
                 cause: HeadsChangeFailure::Head {
@@ -295,7 +296,7 @@ fn a_configuration_not_carried_out_is_a_refusal_a_rollback_or_a_failed_rollback(
 fn a_head_left_off_for_want_of_fds_is_not_told_as_a_kms_refusal() {
     let reason = "its first frame: kokeWM is out of fds: exporting the render fence: EMFILE";
 
-    let outcome = HeadsChangeOutcome::from(modes(ConfigureError::OutOfFds {
+    let outcome = HeadsChangeOutcome::from(modes(ConfigureError::NotYet {
         head: DP2,
         reason: reason.into(),
     }));

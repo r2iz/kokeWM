@@ -1,29 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The configuration tried again after it left heads off for want of fds (H1-5 (a),
-//! judgment-log J-11490; W9): a head whose first frame failed because kokeWM was out of fds
-//! (`ConfigureError::OutOfFds`) stays off but wanted, and the configuration the app wants is
-//! tried again [`RETRY_AFTER`] later, and again each time it leaves heads off so, until no
-//! head is left off so, none of the heads the run left off is both wanted on and shown off
-//! any more, or the run went on for longer than presents may fail for want of fds
+//! The configuration tried again after it left heads off for something that passes: a want of
+//! fds (H1-5 (a), judgment-log J-11490; W9), or a GPU or KMS that was busy
+//! (`present_failures::was_busy`). A head whose first frame failed so
+//! (`ConfigureError::may_light_later`) stays off but wanted, and the configuration the app
+//! wants is tried again [`RETRY_AFTER`] later, and again each time it leaves heads off so,
+//! until no head is left off so, each head the run left off is shown as wanted or no longer
+//! wanted on, or the run went on for longer than presents may fail for want of fds
 //! ([`OUT_OF_FDS_FOR`], J-10122, from its first refusal): the head then stays off until the
-//! heads are configured again. A change of the outputs (kokectl, output management, the
+//! heads are configured again. The same bound for a busy GPU or KMS: nothing is lost by a try,
+//! and a dark monitor nobody lights is the worst end. A head that was lit, and that the
+//! configuration's rollback lit again as it was, stays so between the tries, and whatever they
+//! end in. A configuration whose rollback could not drive a head again starts a run too, for the
+//! head as the app wanted it before. A change of the outputs (kokectl, output management, the
 //! colors the heads drive) keeps such a head off as any refused head, unless an
-//! output-management client enables it again (`refused_kept_off`); while the app still wants
-//! the head on, the run goes on and its next try configures what the app wants then (W10,
-//! judgment-log J-12128 (1)). A try may change what the app wants as it goes (an HDR head
-//! falls back to SDR, a refused step is unwished): its refusal of a head the run left off
-//! goes on with the run, its 60 s counted from the run's first refusal (W9#9, W10#1). A
-//! hotplug's configuration is tried whole and may start a run of its own. A run is told once
-//! (a WARN), each refusal after its first at DEBUG; it ends at INFO when a try leaves no head
-//! off so, and unannounced at its next try when the app no longer wants its heads on, or they
-//! are shown on (W10#2). Output-management clients are answered the refusal as before; a head
-//! lit by a retry comes to them as the heads change.
+//! output-management client enables it again (`refused_kept_off`); while the app still wants the
+//! head on, the run goes on and its next try configures what the app wants then (W10,
+//! judgment-log J-12128 (1)). A try may change what the app wants as it goes (an HDR head falls
+//! back to SDR, a refused step is unwished): its refusal of a head the run left off goes on with
+//! the run, its 60 s counted from the run's first refusal (W9#9, W10#1). A hotplug's
+//! configuration is tried whole and may start a run of its own. A run is told once (a WARN),
+//! each refusal after its first at DEBUG; it ends at INFO when a try leaves no head off so, and
+//! unannounced at its next try when the app no longer wants its heads on, or they are shown as
+//! wanted (W10#2). Output-management clients are answered the refusal as before; a head lit by a
+//! retry comes to them as the heads change.
 
 use std::time::Duration;
 
 use koke_time::MonoTime;
 
 use super::TtyApp;
+use crate::app::control::ControlError;
+use crate::app::output_config::ConfigureOutputsError;
 use crate::app::present_failures::OUT_OF_FDS_FOR;
 use crate::backend::tty::color::ConnectorColors;
 use crate::backend::tty::kms::KmsSession;
@@ -31,25 +38,24 @@ use crate::backend::tty::seat::VtSwitch;
 use crate::output::configure::{DesiredOutputs, HeadId};
 use crate::output::drm::ScanoutChain;
 
-/// How long after a configuration left heads off for want of fds it is tried again.
+/// How long after a configuration left heads off for now it is tried again.
 const RETRY_AFTER: Duration = Duration::from_secs(1);
 
-/// A run starts: heads could not be lit for want of fds (a WARN, once for the run).
-pub(super) const FD_REFUSED: &str =
-    "a head cannot be lit while kokeWM is out of open files; its configuration is tried again";
+/// A run starts: heads could not be lit for now (a WARN, once for the run).
+pub(super) const FD_REFUSED: &str = "a head cannot be lit for now (kokeWM is out of open files, \
+     or the GPU or KMS is busy); its configuration is tried again";
 /// Each later refusal of the run (DEBUG).
 pub(super) const FD_REFUSED_AGAIN: &str =
-    "a head still cannot be lit for want of fds; its configuration is tried again";
+    "a head still cannot be lit; its configuration is tried again";
 /// The run went on for too long (a WARN).
-pub(super) const FD_GIVEN_UP: &str = "a head could not be lit for want of fds for more than 60 s; \
-     it stays off until the heads are configured again";
+pub(super) const FD_GIVEN_UP: &str = "a head could not be lit for more than 60 s; it stays off \
+     until the heads are configured again";
 /// A try of the run (DEBUG).
-pub(super) const FD_RETRY: &str =
-    "trying again the configuration that left heads off for want of fds";
-/// The run ended: the configuration left no head off for want of fds (INFO).
-pub(super) const FD_RETRY_ENDED: &str = "no head is left off for want of fds";
+pub(super) const FD_RETRY: &str = "trying again the configuration that left heads off for now";
+/// The run ended: the configuration left no head off for now (INFO).
+pub(super) const FD_RETRY_ENDED: &str = "no head is left off for now";
 
-/// The run of configurations that left heads off for want of fds, if one is under way.
+/// The run of configurations that left heads off for now, if one is under way.
 #[derive(Debug, Default)]
 pub(crate) struct FdRetry {
     run: Option<Run>,
@@ -58,7 +64,7 @@ pub(crate) struct FdRetry {
     tried: bool,
 }
 
-/// A run of refusals for want of fds of one configuration.
+/// A run of refusals of one configuration for what passes.
 #[derive(Debug)]
 struct Run {
     /// When its first configuration left heads off.
@@ -72,7 +78,7 @@ struct Run {
     at: MonoTime,
 }
 
-/// What a configuration that left heads off for want of fds leads to.
+/// What a configuration that left heads off for now leads to.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Retry {
     /// A run starts (it is told): the configuration is tried again at `at`.
@@ -86,7 +92,7 @@ pub(crate) enum Retry {
 
 impl FdRetry {
     /// A configuration of `wanted` (what the app wants of the heads) left the heads of
-    /// `heads` off for want of fds at `now`: the run of `wanted` goes on, or a run of it
+    /// `heads` off for now at `now`: the run of `wanted` goes on, or a run of it
     /// starts. A try of the run that refused one of the heads the run left off goes on with
     /// the run whatever it wanted then (the try changed what the app wants as it went).
     pub(crate) fn refused(
@@ -97,6 +103,10 @@ impl FdRetry {
     ) -> Retry {
         let at = now.checked_add(RETRY_AFTER).unwrap_or(now);
         let tried = std::mem::take(&mut self.tried);
+        // Those the run left off before may be owed still ([`Self::due`]).
+        let earlier = self.run.iter().flat_map(|run| run.heads.iter().copied());
+        let mut left_off = heads.to_vec();
+        left_off.extend(earlier.filter(|head| !heads.contains(head)));
         match &mut self.run {
             Some(run)
                 if run.wanted == *wanted
@@ -107,7 +117,7 @@ impl FdRetry {
                     self.run = None;
                     return Retry::GivenUp;
                 }
-                run.heads = heads.to_vec();
+                run.heads = left_off;
                 run.at = at;
                 Retry::Again { at }
             }
@@ -115,7 +125,7 @@ impl FdRetry {
                 self.run = Some(Run {
                     since: now,
                     wanted: wanted.clone(),
-                    heads: heads.to_vec(),
+                    heads: left_off,
                     at,
                 });
                 Retry::Starts { at }
@@ -123,11 +133,24 @@ impl FdRetry {
         }
     }
 
-    /// A configuration left no head off for want of fds: the run ends. Whether one was
+    /// A configuration left no head off for now: the run ends. Whether one was
     /// under way.
     pub(crate) fn ended(&mut self) -> bool {
         self.tried = false;
         self.run.take().is_some()
+    }
+
+    /// The session is back at `now` from a pause, in which nothing was tried: the run's time
+    /// counts from now.
+    pub(crate) fn resumed(&mut self, now: MonoTime) {
+        if let Some(run) = &mut self.run {
+            run.since = now;
+        }
+    }
+
+    /// Whether a try of the run is under way.
+    pub(crate) fn is_trying(&self) -> bool {
+        self.tried
     }
 
     /// When the configuration is to be tried again.
@@ -136,9 +159,9 @@ impl FdRetry {
     }
 
     /// Whether the configuration is to be tried again at `now`, the app wanting `wanted` of
-    /// the heads and the heads showing `shown`: once its time came, while the app still wants
-    /// on a head the run left off and that head is not shown on (otherwise the run ends). The
-    /// app wanting something else goes on with the run, which then tries `wanted`.
+    /// the heads and the heads showing `shown`: once its time came, while a head the run left
+    /// off is owed what the app wants of it still ([`is_owed`]; otherwise the run ends). The app
+    /// wanting something else goes on with the run, which then tries `wanted`.
     pub(crate) fn due(
         &mut self,
         wanted: &DesiredOutputs,
@@ -148,12 +171,7 @@ impl FdRetry {
         let Some(run) = &mut self.run else {
             return false;
         };
-        let on = |outputs: &DesiredOutputs, head| outputs.get(head).is_some_and(|o| o.enabled);
-        if !run
-            .heads
-            .iter()
-            .any(|&head| on(wanted, head) && !on(shown, head))
-        {
+        if !run.heads.iter().any(|&head| is_owed(wanted, shown, head)) {
             self.run = None;
             self.tried = false;
             return false;
@@ -166,10 +184,37 @@ impl FdRetry {
     }
 }
 
+/// Whether `head` is `wanted` on, and not `shown` so, whatever its power: it is dark, or lit as
+/// it was before.
+fn is_owed(wanted: &DesiredOutputs, shown: &DesiredOutputs, head: HeadId) -> bool {
+    wanted.enabled(head).is_some_and(|wanted| {
+        let shown = shown.get(head).map(|shown| shown.powered(wanted.power));
+        shown != Some(*wanted)
+    })
+}
+
 impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: VtSwitch + 'static>
     TtyApp<C, K, V>
 {
-    /// A configuration of what the app wants left the heads of `refused` off for want of fds
+    /// A configuration failed with `error`: its heads that may light later, and are owed what
+    /// the app wants of them, are tried again ([`Self::follow_fd_refusals`]). None when the app
+    /// wants only what it did, and the heads are as they were: what was asked is refused then.
+    pub(super) fn follow_heads_left_off(&mut self, error: &ConfigureOutputsError) {
+        let ConfigureOutputsError::Modes(ControlError::Configure(error)) = error else {
+            return;
+        };
+        let left_off: Vec<HeadId> = error
+            .may_light_later()
+            .iter()
+            .copied()
+            .filter(|&head| is_owed(&self.desired, &self.shown, head))
+            .collect();
+        if !left_off.is_empty() {
+            self.follow_fd_refusals(&left_off);
+        }
+    }
+
+    /// A configuration of what the app wants left the heads of `refused` off for now
     /// (none: it left none so): the run of retries goes on, starts or ends (each told as the
     /// module says), and the retry is armed.
     pub(super) fn follow_fd_refusals(&mut self, refused: &[HeadId]) {
@@ -186,24 +231,31 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 Retry::GivenUp => tracing::warn!(?connectors, "{FD_GIVEN_UP}"),
             }
         }
-        let deadline = self.fd_retry.deadline();
-        self.arm(|app| &mut app.fd_retry_timer, deadline);
+        self.arm_fd_retry();
     }
 
     /// The retry is due: the configuration the app wants now is tried again while the run
     /// goes on ([`FdRetry::due`]; `configure_wanted`, which follows the refusals), and the
-    /// outputs are laid out again. While stopping or paused the run ends: an activation
-    /// configures the heads for what the app wants.
+    /// outputs are laid out again. While stopping the run ends. While paused the try waits for
+    /// the activation: that configures the heads for what the app wants, but as a whole, which
+    /// a head KMS refuses keeps dark.
     pub(super) fn on_fd_retry_timer(&mut self) {
         self.fd_retry_timer.fired();
         let now = self.runtime.now();
-        if self.stop.is_stopping() || !self.session.is_active() {
+        if self.stop.is_stopping() {
             self.fd_retry.ended();
+        } else if !self.session.is_active() {
+            return;
         } else if self.fd_retry.due(&self.desired, &self.shown, now) {
             tracing::debug!("{FD_RETRY}");
             self.configure_wanted(self.desired.clone());
             self.lay_out_heads();
         }
+        self.arm_fd_retry();
+    }
+
+    /// Arms the retry's timer for the run's next try, if one is under way.
+    pub(super) fn arm_fd_retry(&mut self) {
         let deadline = self.fd_retry.deadline();
         self.arm(|app| &mut app.fd_retry_timer, deadline);
     }
@@ -246,6 +298,7 @@ mod tests {
                     transform: Transform::Normal,
                     color: DesiredColor::Sdr,
                     power: Power::On,
+                    shows: crate::output::configure::Shows::Desktop,
                 },
             );
         }
@@ -305,6 +358,23 @@ mod tests {
         );
     }
 
+    /// Nothing was tried while another VT was shown, for however long: a run has its 60 s from
+    /// the session's return.
+    #[test]
+    fn a_run_kept_over_a_pause_counts_its_time_from_the_return() {
+        let mut retry = FdRetry::default();
+        let on = wanted(true);
+        retry.refused(&on, &[A], at(0));
+
+        retry.resumed(at(90_000));
+
+        assert_eq!(
+            retry.refused(&on, &[A], at(150_000)),
+            Retry::Again { at: at(151_000) }
+        );
+        assert_eq!(retry.refused(&on, &[A], at(150_001)), Retry::GivenUp);
+    }
+
     /// The app wanting another configuration, which no longer wants the head the run left off
     /// on, ends the run when its try comes: nothing is tried, and a refusal of the other
     /// configuration starts a run of its own.
@@ -329,7 +399,7 @@ mod tests {
         );
     }
 
-    /// A configuration that left no head off for want of fds ends the run.
+    /// A configuration that left no head off for now ends the run.
     #[test]
     fn a_configuration_that_lights_the_heads_ends_the_run() {
         let mut retry = FdRetry::default();
@@ -445,5 +515,42 @@ mod tests {
 
         assert!(!due, "A is shown on");
         assert_eq!(retry.deadline(), None, "the run ended");
+    }
+
+    /// A head the run left off, lit meanwhile as it was before (its new mode's first frame
+    /// failed for now, the old one's did not), is owed what the app wants of it still.
+    #[test]
+    fn a_run_goes_on_while_its_head_is_lit_but_not_as_wanted() {
+        let was = heads(&[(A, true, Scale120::ONE)]);
+        let wanted = heads(&[(A, true, Scale120::from_wire(240).expect("2"))]);
+        let mut retry = FdRetry::default();
+        retry.refused(&wanted, &[A], at(0));
+
+        assert!(retry.due(&wanted, &was, at(1_000)));
+    }
+
+    /// While A waits for its try, a change leaves B off for now: the run is both heads' then,
+    /// and goes on for A when B is lit or no longer wanted.
+    #[test]
+    fn a_run_keeps_its_heads_when_another_head_is_left_off() {
+        let one = Scale120::ONE;
+        let both = heads(&[(A, true, one), (B, true, one)]);
+        let a_off = heads(&[(A, false, one), (B, true, one)]);
+        let moved = heads(&[
+            (A, true, one),
+            (B, true, Scale120::from_wire(240).expect("2")),
+        ]);
+        let moved_a_off = heads(&[
+            (A, false, one),
+            (B, true, Scale120::from_wire(240).expect("2")),
+        ]);
+        for (wanted, shown) in [(&both, &a_off), (&moved, &moved_a_off)] {
+            let mut retry = FdRetry::default();
+            retry.refused(&both, &[A], at(0));
+
+            retry.refused(wanted, &[B], at(500));
+
+            assert!(retry.due(wanted, shown, at(1_500)), "A is still off");
+        }
     }
 }

@@ -30,6 +30,8 @@
 //! the Alt+Tab cycle reaches it through the stack; no focus, stack, history or parent names
 //! a window that is gone.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use koke_geom::{GlobalLogical, Point, Rect, Size};
 
 use super::arrivals::{Arrival, ArrivalTicket, Arrivals};
@@ -48,9 +50,21 @@ pub(crate) struct ClientFacts {
     pub(crate) title: String,
     /// The window it is a dialog of.
     pub(crate) parent: Option<WindowId>,
+    /// It says it is modal (xdg-dialog), which counts only while it is a dialog of a window.
+    pub(crate) modal: bool,
     /// Its client is the portal's dialogs' (`ClientCaps::PORTAL_DIALOG`): it stays in front
     /// of the other windows, with its family ([`Stack`]).
     pub(crate) above: bool,
+}
+
+/// What a client tagged its toplevel with (xdg-toplevel-tag; empty: nothing), until it
+/// unmaps. The policy's own tag of a window is another thing ([`WindowView::tag`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ToplevelTag {
+    /// The same in every run of the client and every language.
+    pub(crate) tag: String,
+    /// For the user to read.
+    pub(crate) description: String,
 }
 
 /// One mapped window, as the window manager sees it.
@@ -68,6 +82,8 @@ pub(crate) struct WindowView {
     pub(crate) home: Option<Home>,
     /// The policy's tag (empty: none).
     pub(crate) tag: String,
+    /// Its client's.
+    pub(crate) toplevel_tag: ToplevelTag,
     /// Its group, if any.
     pub(crate) group: Option<GroupId>,
     /// The output it overlaps most, if any.
@@ -143,6 +159,7 @@ struct Managed {
     going_back: Option<Rect<f64, GlobalLogical>>,
     /// The policy's tag, kept for the window's life whichever policy decides.
     tag: String,
+    toplevel_tag: ToplevelTag,
     group: Option<GroupId>,
     /// A move's drop snapped it to a part of an output (a zone that does not maximize), at
     /// the edges of the output its part touches: a move takes it back to its own size, as
@@ -237,6 +254,7 @@ impl<P> Windows<P> {
                 restore: None,
                 going_back: None,
                 tag: String::new(),
+                toplevel_tag: ToplevelTag::default(),
                 group: None,
                 snapped: None,
                 tiled: TiledEdges::NONE,
@@ -371,14 +389,15 @@ impl<P> Windows<P> {
         Ok(())
     }
 
-    /// Unmaps window `id`: it leaves the stack, and the focus if it had it. It keeps its
-    /// place for when it maps again.
+    /// Unmaps window `id`: it leaves the stack, and the focus if it had it, and loses its
+    /// client's tag. It keeps its place for when it maps again.
     pub(crate) fn unmap(&mut self, id: WindowId) -> Result<(), WmError> {
         let managed = self.managed_mut(id)?;
         if !managed.mapped {
             return Ok(());
         }
         managed.mapped = false;
+        managed.toplevel_tag = ToplevelTag::default();
         self.stack.remove(id, parent_in(&self.registry));
         self.arrivals.forget(id);
         let shows = shows_in(&self.registry, &self.groups, self.dragged, &self.arrivals);
@@ -457,6 +476,24 @@ impl<P> Windows<P> {
                     return Err(WmError::NotShown(id));
                 }
                 self.focus.set(Some(id));
+                #[cfg(test)]
+                self.forget_hidden_by_own_size(None);
+            }
+            WmOp::FocusFront(id) => {
+                self.mapped(id)?;
+                if !self.is_shown(id) {
+                    return Err(WmError::NotShown(id));
+                }
+                let dialogs = self.modal_dialogs(id);
+                if let Some(&front) = dialogs.last() {
+                    self.stack.raise(front, parent_in(&self.registry));
+                }
+                // The focus goes back along them as they close.
+                let mut chain = self.modal_parents(id);
+                chain.reverse();
+                chain.push(id);
+                chain.extend(dialogs);
+                self.focus.set_last_of(&chain);
                 #[cfg(test)]
                 self.forget_hidden_by_own_size(None);
             }
@@ -540,6 +577,12 @@ impl<P> Windows<P> {
         self.bump();
     }
 
+    /// The window the user drags ([`Self::set_dragged`]).
+    #[cfg(test)]
+    pub(crate) fn dragged(&self) -> Option<WindowId> {
+        self.dragged
+    }
+
     /// The user drags window `id` (or none): its group does not hide it meanwhile, and the
     /// places of the drag keep its home; the drop (none, or another window) settles the home
     /// of the window dragged until then, from the output it was on when the drag started to
@@ -603,6 +646,33 @@ impl<P> Windows<P> {
         self.expect(id, Arrival::Landing { from })
     }
 
+    /// A request places mapped window `id`, which is on output `from`: it arrives wherever that
+    /// place lands it, at the size its client takes ([`Arrival::Placed`]).
+    pub(crate) fn expect_placed(
+        &mut self,
+        id: WindowId,
+        from: Option<OutputId>,
+    ) -> Option<ArrivalTicket> {
+        self.expect(id, Arrival::Placed { from })
+    }
+
+    /// A request sends mapped window `id` from output `from` to `output`, into `group`, which
+    /// that output need not show ([`Arrival::Sent`]).
+    pub(crate) fn expect_sent(
+        &mut self,
+        id: WindowId,
+        output: OutputId,
+        group: Option<GroupId>,
+        from: Option<OutputId>,
+    ) -> Option<ArrivalTicket> {
+        let sent = Arrival::Sent {
+            output,
+            group,
+            from,
+        };
+        self.expect(id, sent)
+    }
+
     fn expect(&mut self, id: WindowId, arrival: Arrival) -> Option<ArrivalTicket> {
         if !self.is_mapped(id) {
             return None;
@@ -614,6 +684,11 @@ impl<P> Windows<P> {
     /// Where the drop of `ticket` brings its window, while its arrival goes on.
     pub(crate) fn arrival(&self, ticket: ArrivalTicket) -> Option<Arrival> {
         self.arrivals.of(ticket)
+    }
+
+    /// Where a drop or a request is bringing window `id`, while its arrival goes on.
+    pub(crate) fn arriving(&self, id: WindowId) -> Option<Arrival> {
+        self.arrivals.of_window(id)
     }
 
     /// The batch of the drop of `ticket` applied ([`Self::drop_onto`]): the window's arrival
@@ -708,6 +783,11 @@ impl<P> Windows<P> {
         self.groups.declared()
     }
 
+    /// Whether output `output` may show `group` ([`Groups::may_show`]).
+    pub(crate) fn may_show(&self, output: OutputId, group: GroupId) -> bool {
+        self.groups.may_show(output, group)
+    }
+
     /// The output window `id` overlaps most (the one its group is shown on), if any.
     pub(crate) fn output_of(&self, id: WindowId) -> Option<OutputId> {
         self.groups.output_of(self.rect(id)?)
@@ -722,6 +802,16 @@ impl<P> Windows<P> {
     /// their cells (column, row): the grid of its overview (m4-plan E9).
     pub(crate) fn group_cells(&self, output: OutputId) -> Vec<(GroupId, (u32, u32))> {
         self.groups.cells_for(output)
+    }
+
+    /// Whether output `output` may show `group`.
+    pub(crate) fn may_show_group(&self, output: OutputId, group: GroupId) -> bool {
+        self.groups.may_show(output, group)
+    }
+
+    /// Whether `group` hides a window of it that will be on `output`.
+    pub(crate) fn group_hides_on(&self, group: GroupId, output: OutputId) -> bool {
+        self.groups.hides_on(group, output)
     }
 
     /// The windows output `output` would show were it to show `group` (an overview's tile
@@ -768,6 +858,26 @@ impl<P> Windows<P> {
             self.bump();
         }
         Ok(changed)
+    }
+
+    /// The client of window `id` tagged it with `toplevel_tag`. Returns whether that changed.
+    pub(crate) fn set_toplevel_tag(
+        &mut self,
+        id: WindowId,
+        toplevel_tag: ToplevelTag,
+    ) -> Result<bool, WmError> {
+        let managed = self.managed_mut(id)?;
+        let changed = managed.toplevel_tag != toplevel_tag;
+        managed.toplevel_tag = toplevel_tag;
+        if changed {
+            self.bump();
+        }
+        Ok(changed)
+    }
+
+    /// What the client of window `id` tagged it with, if `id` is live.
+    pub(crate) fn toplevel_tag(&self, id: WindowId) -> Option<&ToplevelTag> {
+        self.managed(id).ok().map(|managed| &managed.toplevel_tag)
     }
 
     /// Moves window `id` to `at`, off a monitor that went away, and remembers `home` (where
@@ -856,6 +966,15 @@ impl<P> Windows<P> {
         }
     }
 
+    /// Window `id`, going back to its place ([`Self::take_restore`]) before its client took
+    /// that place's size, goes to `to` instead, whatever its size: until it is there, that is
+    /// what it remembers ([`Self::keep_restore`]).
+    pub(crate) fn redirect_going_back(&mut self, id: WindowId, to: Rect<f64, GlobalLogical>) {
+        if let Ok(managed) = self.managed_mut(id) {
+            managed.going_back = managed.going_back.map(|_| to);
+        }
+    }
+
     /// Forgets where window `id` was to go back to, without going there.
     pub(crate) fn forget_restore(&mut self, id: WindowId) {
         if let Ok(managed) = self.managed_mut(id) {
@@ -890,6 +1009,11 @@ impl<P> Windows<P> {
         self.managed(id).ok().map(|managed| managed.mode)
     }
 
+    /// Whether window `id` is minimized.
+    pub(crate) fn is_minimized(&self, id: WindowId) -> bool {
+        self.managed(id).is_ok_and(|managed| managed.minimized)
+    }
+
     /// The size mode window `id` leaves fullscreen to: the one it had when it became
     /// fullscreen, or the one its client asked for since (normal for a window that is not
     /// fullscreen).
@@ -905,8 +1029,10 @@ impl<P> Windows<P> {
         if let Ok(managed) = self.managed_mut(id)
             && managed.mode == WindowMode::Fullscreen
             && mode != WindowMode::Fullscreen
+            && managed.after_fullscreen != mode
         {
             managed.after_fullscreen = mode;
+            self.bump();
         }
     }
 
@@ -944,6 +1070,83 @@ impl<P> Windows<P> {
         std::iter::successors(parent(id), |&p| parent(p))
             .take(self.registry.len())
             .any(|p| p == of)
+    }
+
+    /// The window to focus when the user activates window `id`: the last of
+    /// [`Self::modal_dialogs`], or `id` itself without one.
+    pub(crate) fn modal_front(&self, id: WindowId) -> WindowId {
+        self.modal_dialogs(id).last().copied().unwrap_or(id)
+    }
+
+    /// The modal dialogs in front of window `id` while it is shown: the frontmost of its own
+    /// that are shown, then that dialog's, and so on. One pass over the stack: a client may
+    /// chain thousands.
+    fn modal_dialogs(&self, id: WindowId) -> Vec<WindowId> {
+        if !self.is_shown(id) {
+            return Vec::new();
+        }
+        let mut frontmost = self.frontmost_dialogs();
+        // Each link is taken once, so that a loop of dialogs ends.
+        std::iter::successors(frontmost.remove(&id), |of| frontmost.remove(of))
+            .take_while(|&dialog| dialog != id)
+            .collect()
+    }
+
+    /// The [`Self::modal_front`] of every shown window that has a modal dialog in front of it,
+    /// each link between them followed once.
+    pub(crate) fn modal_fronts(&self) -> BTreeMap<WindowId, WindowId> {
+        let mut dialogs = self.frontmost_dialogs();
+        dialogs.retain(|&parent, _| self.is_shown(parent));
+        let mut fronts = BTreeMap::new();
+        for &id in dialogs.keys() {
+            let mut way = BTreeSet::new();
+            let mut at = id;
+            while !fronts.contains_key(&at)
+                && let Some(&dialog) = dialogs.get(&at)
+                && way.insert(at)
+            {
+                at = dialog;
+            }
+            let front = fronts.get(&at).copied().unwrap_or(at);
+            fronts.extend(way.into_iter().map(|id| (id, front)));
+        }
+        fronts
+    }
+
+    /// Of each window with shown modal dialogs, the frontmost of its own.
+    fn frontmost_dialogs(&self) -> BTreeMap<WindowId, WindowId> {
+        let mut frontmost = BTreeMap::new();
+        for &dialog in self.stack.front_to_back() {
+            if let Some(parent) = self.modal_parent(dialog)
+                && self.is_shown(dialog)
+            {
+                frontmost.entry(parent).or_insert(dialog);
+            }
+        }
+        frontmost
+    }
+
+    /// The focus does not go back to window `id` until it is focused again.
+    pub(crate) fn focus_passes_over(&mut self, id: WindowId) {
+        self.focus.pass_over(id);
+    }
+
+    /// The shown windows window `id` is a modal dialog of: its parent, then that one's if it is
+    /// a modal dialog too, and so on.
+    pub(crate) fn modal_parents(&self, id: WindowId) -> Vec<WindowId> {
+        let shown = |id| {
+            self.modal_parent(id)
+                .filter(|&parent| self.is_shown(parent))
+        };
+        let mut seen = BTreeSet::from([id]);
+        std::iter::successors(shown(id), |&parent| shown(parent))
+            .take_while(|&parent| seen.insert(parent))
+            .collect()
+    }
+
+    /// The window that window `id` says it is a modal dialog of.
+    fn modal_parent(&self, id: WindowId) -> Option<WindowId> {
+        self.facts(id).filter(|facts| facts.modal)?.parent
     }
 
     /// Where window `id` is drawn: its position while it is shown (see the module
@@ -1027,6 +1230,7 @@ impl<P> Windows<P> {
                     hidden: m.hidden,
                     home: m.home.clone(),
                     tag: m.tag.clone(),
+                    toplevel_tag: m.toplevel_tag.clone(),
                     group: m.group,
                     output: self.groups.output_of(rect),
                 })
@@ -1205,7 +1409,8 @@ fn shows_in<'a, P>(
 
 /// Whether window `id`'s group hides it where it is ([`Groups::hides`]): never while it is
 /// the one `dragged`, nor while a drop is bringing it to another output that still shows the
-/// group it is in and arrives in ([`Windows::drop_onto`]).
+/// group it is in and arrives in ([`Windows::drop_onto`]), nor while a request sends it to
+/// another output and the one it left still shows its group ([`Windows::expect_sent`]).
 fn group_hides(
     groups: &Groups,
     dragged: Option<WindowId>,
@@ -1222,7 +1427,11 @@ fn group_hides(
                 && groups.shown_on(output) == group
                 && groups.output_of(rect) != Some(output)
         }
-        Arrival::Landing { .. } => false,
+        Arrival::Sent { output, from, .. } => {
+            from.is_some_and(|from| groups.shown_on(from) == m.group)
+                && groups.output_of(rect) != Some(output)
+        }
+        Arrival::Landing { .. } | Arrival::Placed { .. } => false,
     });
     dragged != Some(id) && !arriving && groups.hides(m.group, rect)
 }

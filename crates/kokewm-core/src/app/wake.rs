@@ -9,7 +9,9 @@
 //! written with link-status Good, which trains a link the suspend left bad again; its
 //! CRTC's state read back from KMS; a full frame), and what KMS shows of it is read back a
 //! few refreshes later. A bad link, or a CRTC without a mode (0x0), drives it again after a
-//! delay that doubles, [`MAX_RETRIES`] times at most.
+//! delay that doubles, [`MAX_RETRIES`] times at most. A head that was off as the machine woke
+//! is driven by its power-on, whenever that comes; its way back starts there, at the
+//! read-back ([`HeadWake::powered_on`]).
 
 use std::time::Duration;
 
@@ -24,6 +26,10 @@ pub(crate) const FLIP_REFRESHES: u32 = 3;
 /// How many refreshes after a head is driven again what KMS shows of it is read back: its
 /// full frame has been queued and flipped by then.
 const READ_BACK_REFRESHES: u32 = 3;
+/// How long the frame that lights a head powered on after the wake is waited for before the
+/// head is read back all the same: a modeset that trains a slow monitor's link takes a good
+/// part of a second.
+const LIGHT_LIMIT: Duration = Duration::from_secs(2);
 /// The delay before a head that is not back is driven again the first time; it doubles each
 /// time after.
 const FIRST_RETRY: Duration = Duration::from_millis(250);
@@ -78,6 +84,8 @@ pub(crate) struct HeadWake {
 enum Step {
     /// Waits for the flip pending at the wake until `until`.
     AwaitFlip { until: MonoTime },
+    /// Waits for the flip of the frame that lights the head until `until`.
+    AwaitLight { until: MonoTime },
     /// Drives the head again at `at`.
     Drive { at: MonoTime },
     /// Reads back what KMS shows of the head at `at`.
@@ -125,18 +133,41 @@ impl HeadWake {
         }
     }
 
+    /// The way back of a head refreshing every `refresh` that was off as the machine woke and
+    /// was powered on at `now`. The power-on drives it in full, so it is only read back, once
+    /// the frame that lights it is shown: its link is trained by then.
+    pub(crate) fn powered_on(refresh: Duration, now: MonoTime) -> Self {
+        Self {
+            refresh,
+            step: Step::AwaitLight {
+                until: after(now, LIGHT_LIMIT),
+            },
+            retries: 0,
+        }
+    }
+
     /// When the next step is due.
     pub(crate) fn deadline(&self) -> MonoTime {
         match self.step {
-            Step::AwaitFlip { until } => until,
+            Step::AwaitFlip { until } | Step::AwaitLight { until } => until,
             Step::Drive { at } | Step::ReadBack { at } => at,
         }
     }
 
-    /// The flip pending at the wake came: the head is driven at once.
+    /// A flip of the head came: after the one pending at the wake the head is driven at
+    /// once; after the one that lights it, it is read back a few refreshes later.
     pub(crate) fn flipped(&mut self, now: MonoTime) {
-        if let Step::AwaitFlip { .. } = self.step {
-            self.step = Step::Drive { at: now };
+        match self.step {
+            Step::AwaitFlip { .. } => self.step = Step::Drive { at: now },
+            Step::AwaitLight { .. } => self.step = self.read_back_after(now),
+            Step::Drive { .. } | Step::ReadBack { .. } => {}
+        }
+    }
+
+    /// The read-back of a head whose frame was asked, or shown, at `now`.
+    fn read_back_after(&self, now: MonoTime) -> Step {
+        Step::ReadBack {
+            at: after(now, self.refresh.saturating_mul(READ_BACK_REFRESHES)),
         }
     }
 
@@ -153,12 +184,10 @@ impl HeadWake {
                 Some(WakeStep::AbandonFlip)
             }
             Step::Drive { .. } => {
-                self.step = Step::ReadBack {
-                    at: after(now, self.refresh.saturating_mul(READ_BACK_REFRESHES)),
-                };
+                self.step = self.read_back_after(now);
                 Some(WakeStep::Drive)
             }
-            Step::ReadBack { .. } => Some(WakeStep::ReadBack),
+            Step::AwaitLight { .. } | Step::ReadBack { .. } => Some(WakeStep::ReadBack),
         }
     }
 
@@ -203,8 +232,8 @@ mod tests {
     use koke_time::MonoTime;
 
     use super::{
-        FIRST_RETRY, FLIP_REFRESHES, HeadWake, MAX_RETRIES, MIN_SLEEP, READ_BACK_REFRESHES,
-        Verdict, WakeDetector, WakeStep,
+        FIRST_RETRY, FLIP_REFRESHES, HeadWake, LIGHT_LIMIT, MAX_RETRIES, MIN_SLEEP,
+        READ_BACK_REFRESHES, Verdict, WakeDetector, WakeStep,
     };
 
     const REFRESH: Duration = Duration::from_micros(16_667);
@@ -384,6 +413,58 @@ mod tests {
         now += refreshes(READ_BACK_REFRESHES);
         assert_eq!(wake.due(t(now)), Some(WakeStep::ReadBack));
         assert_eq!(wake.read_back(true, t(now)), Verdict::Back { retries: 3 });
+    }
+
+    /// A head that was off as the machine woke is driven by its power-on: it is not driven
+    /// again, but read back a few refreshes after the frame that lights it is on the screen
+    /// (its link is trained by then, however long that took).
+    #[test]
+    fn a_head_powered_on_after_the_wake_is_read_back_once_its_frame_is_shown() {
+        let mut wake = HeadWake::powered_on(REFRESH, t(WOKE));
+        let lit = WOKE + refreshes(40);
+        assert!(lit < WOKE + LIGHT_LIMIT);
+        assert_eq!(wake.due(t(lit)), None, "its frame is not shown yet");
+
+        wake.flipped(t(lit));
+
+        let read_at = lit + refreshes(READ_BACK_REFRESHES);
+        assert_eq!(wake.deadline(), t(read_at));
+        assert_eq!(wake.due(t(read_at - NS)), None);
+        wake.flipped(t(read_at - NS));
+        assert_eq!(wake.deadline(), t(read_at), "a later flip changes nothing");
+        assert_eq!(wake.due(t(read_at)), Some(WakeStep::ReadBack));
+        assert_eq!(
+            wake.read_back(true, t(read_at)),
+            Verdict::Back { retries: 0 }
+        );
+    }
+
+    /// A head powered on after the wake that is not back (its link did not train) is driven
+    /// again as one that was on through the suspend; one whose frame is never shown is read
+    /// back at the limit.
+    #[test]
+    fn a_head_powered_on_after_the_wake_that_is_not_back_is_driven_again() {
+        let mut wake = HeadWake::powered_on(REFRESH, t(WOKE));
+        let limit = WOKE + LIGHT_LIMIT;
+        assert_eq!(wake.deadline(), t(limit));
+        assert_eq!(wake.due(t(limit - NS)), None);
+        assert_eq!(wake.due(t(limit)), Some(WakeStep::ReadBack));
+
+        let retry_at = limit + FIRST_RETRY;
+        assert_eq!(
+            wake.read_back(false, t(limit)),
+            Verdict::Retry {
+                retry: 1,
+                at: t(retry_at)
+            }
+        );
+        assert_eq!(wake.due(t(retry_at)), Some(WakeStep::Drive));
+        let read_at = retry_at + refreshes(READ_BACK_REFRESHES);
+        assert_eq!(wake.due(t(read_at)), Some(WakeStep::ReadBack));
+        assert_eq!(
+            wake.read_back(true, t(read_at)),
+            Verdict::Back { retries: 1 }
+        );
     }
 
     /// The way back ends once the head is still not back after the last retry.

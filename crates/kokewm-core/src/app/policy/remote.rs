@@ -361,17 +361,17 @@ impl Remote {
                     .push_back((now, Decision::Commands { commands, version }));
             }
             FromPolicy::Resync => {
-                let version = self.arbiter.version();
+                let version = self.arbiter.version().unwrap_or(1);
                 if self.arbiter.link() != Link::Ready {
                     return Err(SessionError::OutOfOrder("a resync").into());
                 }
-                if version < Some(2) {
+                if version < 2 {
                     tracing::debug!("the policy asked for Resync, which version 1 does not have");
                     return Ok(());
                 }
                 tracing::debug!("the policy asked for the whole world");
                 let world = world.expect("a resync is sent the world");
-                send_whole_world(connection, world, 2)?;
+                send_whole_world(connection, world, version)?;
             }
             message @ FromPolicy::DeclareShader(_) => {
                 if self.arbiter.link() != Link::Ready {
@@ -537,7 +537,7 @@ fn send_world(
     let Some(sent) = &connection.sent_world else {
         return send_whole_world(connection, world, version);
     };
-    if holds_world(sent, world) {
+    if holds_world(sent, world, version) {
         return Ok(());
     }
     let world = world_of_version(world, version);
@@ -553,10 +553,11 @@ fn send_world(
     Ok(())
 }
 
-/// Whether a host that was sent `sent` (a world as its version has it) holds `world` but for
-/// its serial. A world as any version has it is the whole one without its pointer
-/// ([`world_of_version`]), so nothing is copied to compare them.
-fn holds_world(sent: &World, world: &World) -> bool {
+/// Whether a host that was sent `sent` (a world as its `version` has it) holds `world` but for
+/// its serial. A world as any version has it is the whole one without its pointer and with its
+/// windows as the version has them ([`world_of_version`]), so nothing is copied to compare
+/// them.
+fn holds_world(sent: &World, world: &World, version: u32) -> bool {
     let World {
         serial: _,
         outputs,
@@ -568,7 +569,9 @@ fn holds_world(sent: &World, world: &World) -> bool {
         groups,
     } = sent;
     *outputs == world.outputs
-        && *windows == world.windows
+        && windows.len() == world.windows.len()
+        && (windows.iter().zip(&world.windows))
+            .all(|(sent, window)| tier::told_alike(sent, window, version))
         && *stack == world.stack
         && *window_focus == world.window_focus
         && *keyboard_owner_kind == world.keyboard_owner_kind

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 using Koke.Policy.Sdk;
 
-[assembly: KokeSdkApi(6)]
+[assembly: KokeSdkApi(7)]
 
 namespace Koke.Policy.Sdk;
 
@@ -62,8 +62,9 @@ public sealed class PolicyContext
     /// The stage of the policy contract kokeWM chose for the session (ADR-022): 1 is the contract
     /// of M2, 2 of M4, 3 of M6 (the UI tree and the taskbars' requests), 4 of M7 (the policy's
     /// effects), 5 of M8 (text shadows, live cursors, the overview's sends, the window under the
-    /// pointer). Higher stages bring
-    /// more to declare, which the SDK sends only when kokeWM chose them.
+    /// pointer), 6 (cursor warps and tiled edges) and 7 (modal dialogs, the clients' toplevel tags
+    /// and the bell). Higher stages bring more to declare, which the SDK sends only when kokeWM
+    /// chose them.
     /// </summary>
     public uint ProtocolVersion { get; init; } = 1;
 

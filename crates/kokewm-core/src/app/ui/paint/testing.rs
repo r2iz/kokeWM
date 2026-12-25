@@ -282,6 +282,17 @@ pub(crate) fn attach_recorded(
     output: crate::input::OutputId,
     scene: &mut crate::elements::scene::SceneSnapshot,
 ) {
+    attach_recorded_in(state, output, scene, None);
+}
+
+/// [`attach_recorded`], the glasses of the decorations and the clients made and admitted as
+/// `aero` lets them.
+pub(crate) fn attach_recorded_in(
+    state: &mut crate::app::State,
+    output: crate::input::OutputId,
+    scene: &mut crate::elements::scene::SceneSnapshot,
+    aero: Option<&mut crate::elements::ui::aero::AeroFrame>,
+) {
     use super::decorations::{UiPaint, UiShows};
     use super::frames::{AtRest, attach};
     use crate::app::policy::images::{ImageBudget, ImageStore};
@@ -315,7 +326,7 @@ pub(crate) fn attach_recorded(
         &out,
         scene,
         &AtRest,
-        None,
+        aero,
     );
 }
 

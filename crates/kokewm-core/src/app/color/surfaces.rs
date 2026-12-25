@@ -41,6 +41,7 @@ use smithay::reexports::wayland_server::{Resource, Weak};
 use smithay::wayland::compositor::{BufferAssignment, SurfaceAttributes, SurfaceData, with_states};
 use smithay::wayland::dmabuf::get_dmabuf;
 use smithay::wayland::shm::{shm_format_to_fourcc, with_buffer_contents};
+use smithay::wayland::single_pixel_buffer::get_single_pixel_buffer;
 use wayland_protocols::wp::color_management::v1::server::wp_color_management_surface_feedback_v1::WpColorManagementSurfaceFeedbackV1;
 
 use super::descriptions::DescriptionRef;
@@ -317,7 +318,8 @@ fn committed_format(surface: &WlSurface) -> Option<BufferFormat> {
     }
 }
 
-/// The format of `buffer`, if kokeWM knows it.
+/// The format of `buffer`, if kokeWM knows it. A single-pixel buffer's color is UNORM RGB, as
+/// far as a decode cares what 8-bit RGB's values are.
 fn format_of(buffer: &WlBuffer) -> Option<BufferFormat> {
     if let Ok(dmabuf) = get_dmabuf(buffer) {
         let format = dmabuf.format();
@@ -326,9 +328,13 @@ fn format_of(buffer: &WlBuffer) -> Option<BufferFormat> {
             modifier: Some(format.modifier),
         });
     }
-    let fourcc = with_buffer_contents(buffer, |_, _, data| shm_format_to_fourcc(data.format))
-        .ok()
-        .flatten()?;
+    let fourcc = if get_single_pixel_buffer(buffer).is_ok() {
+        Fourcc::Argb8888
+    } else {
+        with_buffer_contents(buffer, |_, _, data| shm_format_to_fourcc(data.format))
+            .ok()
+            .flatten()?
+    };
     Some(BufferFormat {
         fourcc,
         modifier: None,

@@ -56,10 +56,12 @@ use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{Logical, Rectangle};
 use smithay::wayland::compositor::{get_parent, is_sync_subsurface, with_states};
+use smithay::wayland::shell::xdg::dialog::ToplevelDialogHint;
 use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgToplevelSurfaceData};
 
 use super::State;
 use super::arrange::{Applied, Batch};
+use super::bell;
 use super::census_keys::TOPLEVELS;
 use super::client::ClientCaps;
 use super::drawn_roots::DrawnWindows;
@@ -81,7 +83,7 @@ use crate::input::binding::Action;
 use crate::wm::export::WindowOutputs;
 use crate::wm::groups::OutputSlot;
 use crate::wm::ops::{WindowMode, WmOp};
-use crate::wm::{ClientFacts, WindowId};
+use crate::wm::{ClientFacts, ToplevelTag, WindowId};
 use enter_order::EnterOrder;
 
 /// The window manager's record of one window. It counts the window in the census for as
@@ -108,6 +110,16 @@ impl WindowRecord {
     /// The window this record is about.
     pub fn window(&self) -> &Window {
         &self.window
+    }
+
+    /// The output its client asked it to be fullscreen on, until it covers it.
+    pub(super) fn fullscreen_output(&self) -> Option<OutputId> {
+        self.fullscreen_output
+    }
+
+    /// Whether its first commit happened.
+    pub(super) fn is_committed(&self) -> bool {
+        self.asked
     }
 
     /// How far its frame reached past its geometry after its latest commit while mapped.
@@ -211,6 +223,7 @@ struct SaidFacts<'a> {
     app_id: &'a str,
     title: &'a str,
     parent: Option<WindowId>,
+    modal: bool,
     above: bool,
 }
 
@@ -220,9 +233,11 @@ impl SaidFacts<'_> {
             app_id,
             title,
             parent,
+            modal,
             above,
         } = known;
-        (self.app_id, self.title, self.parent, self.above) == (app_id, title, *parent, *above)
+        (self.app_id, self.title) == (app_id, title)
+            && (self.parent, self.modal, self.above) == (*parent, *modal, *above)
     }
 
     fn to_facts(&self) -> ClientFacts {
@@ -230,6 +245,7 @@ impl SaidFacts<'_> {
             app_id: self.app_id.to_owned(),
             title: self.title.to_owned(),
             parent: self.parent,
+            modal: self.modal,
             above: self.above,
         }
     }
@@ -257,11 +273,16 @@ impl State {
         };
         let focus = self.windows.focus();
         let mapped = self.windows.is_mapped(id);
+        if let Some(toplevel) = self.windows.get(id).and_then(|r| r.window.toplevel()) {
+            let toplevel = toplevel.xdg_toplevel().clone();
+            self.restored_window_gone(id, &toplevel);
+        }
         if mapped {
             self.close_animated(id);
         }
         self.dismiss_popups(surface);
         self.agent_window_gone(id);
+        self.detach_from_drag(id);
         self.hand_dialogs_up(id, self.windows.parent(id).filter(|_| mapped));
         if let Some(record) = self.windows.remove(id) {
             for (_, entry) in self.outputs.iter() {
@@ -330,8 +351,10 @@ impl State {
                 }
                 let facts = self.client_facts(&toplevel);
                 let requested = self.windows.mode(id).unwrap_or(WindowMode::Normal);
-                self.ask_placement(id, &new_window(&toplevel, facts, requested));
-            } else {
+                let toplevel_tag = self.windows.toplevel_tag(id).cloned().unwrap_or_default();
+                let new = new_window(&toplevel, facts, requested, toplevel_tag);
+                self.ask_placement(id, &new);
+            } else if !self.policy.awaits_placement(id) {
                 self.keep_state_unmapped(id);
             }
             if !self.policy.awaits_placement(id) {
@@ -354,6 +377,7 @@ impl State {
         if !asked || self.windows.is_mapped(id) || self.ui_paint.icons.follows(id) {
             self.refresh_window_icon_from_facts(id, &toplevel);
         }
+        self.follow_toplevel_drag();
         // The pointer is settled after the commits of the dispatch (`commit`).
         self.follow_focus_change(focus);
         self.poll_policy();
@@ -389,6 +413,7 @@ impl State {
         let focus_on_map = record.focus_on_map;
         match (mapped, self.windows.is_mapped(id)) {
             (true, false) => {
+                let dragged = self.map_where_dragged(id);
                 if self.windows.position(id).is_none() {
                     // The policy has not answered (or its answer was refused).
                     let corner = self
@@ -397,8 +422,16 @@ impl State {
                         .map_or(Point::new(0.0, 0.0), |entry| entry.usable.origin().to_f64());
                     let _known = self.windows.apply(WmOp::Place(id, at_size(corner, size)));
                 }
+                let home = if dragged {
+                    None
+                } else {
+                    self.take_home_before_map(id, size)
+                };
                 if self.windows.map(id, size).is_ok() {
                     self.join_shown_group(id);
+                    if let Some(home) = home {
+                        self.apply_effect(Effect::Wm(WmOp::Place(id, home)));
+                    }
                     let open = self.transitions.take(TransitionTarget::Open(id));
                     self.animate_shown(id, Trigger::Open, open.map(TransitionChoice::said));
                     if focus_on_map {
@@ -418,6 +451,7 @@ impl State {
                     self.decoration_mapped(id, &toplevel);
                 }
                 self.agent_window_gone(id);
+                self.detach_from_drag(id);
                 let _known = self.windows.unmap(id);
                 // A pick of it that awaits the policy's answer is as refused, as when it goes (a
                 // client's activation of it still waits for its next mapping).
@@ -517,7 +551,7 @@ impl State {
             .and_then(|record| record.fullscreen_output.take())
             .filter(|&output| self.outputs.get(output).is_some());
         let frame = asked
-            .or_else(|| self.output_of_window(id))
+            .or_else(|| self.output_bound_for(id))
             .and_then(|output| self.output_frame(output));
         self.windows
             .get(id)
@@ -560,10 +594,19 @@ impl State {
     }
 
     /// The policy decided where new window `id` goes (`None`: its answer cannot be used,
-    /// and the window maps where the first output's usable area starts): places it, then
-    /// sends the initial configure that waited for the decision.
+    /// and the window maps where the first output's usable area starts): places it, or puts it
+    /// back where it was (`app::session_restore`), then sends the initial configure that waited
+    /// for the decision.
     pub(super) fn placement_decided(&mut self, id: WindowId, placement: Option<Placement>) {
+        // A window the user drags out goes where they hold it, whatever is remembered of it.
+        let placement = if self.is_held_unmapped(id) {
+            self.forget_coming(id);
+            placement
+        } else {
+            self.place_restored(id, placement)
+        };
         if let Some(placement) = placement {
+            let placement = self.placed_by_drag(id, placement);
             self.place_new(id, placement);
         }
         self.send_initial_configure(id);
@@ -805,6 +848,16 @@ impl State {
         // declared mode draws windows away from where they rest.
         let away =
             snapshot.overview.is_some() || snapshot.cube.is_some() || snapshot.declared.is_some();
+        let warp = snapshot.post.as_ref().and_then(|post| post.warp.as_ref());
+        let windows = if away || snapshot.lock.is_some() {
+            bell::Windows::Away
+        } else if warp.is_some() {
+            bell::Windows::Warped
+        } else {
+            bell::Windows::InPlace
+        };
+        let flashes = self.scene_flashes(id, &area, target, windows);
+        snapshot.scanout_shapes.extend(flashes);
         if !away && !snapshot.scanout_panels.is_empty() {
             self.add_agent_cursors(id, target, &mut snapshot);
         }
@@ -897,12 +950,14 @@ impl State {
     /// What `at` is on among the fullscreen windows in front on the output there (see
     /// [`Self::front_fullscreen`]).
     pub(super) fn fullscreen_hit(&self, at: Point<f64, GlobalLogical>) -> Option<Hit<WlSurface>> {
+        let dragged = self.dragged_window();
         let area = self
             .outputs
             .iter()
             .map(|(_, entry)| entry.frame.logical_rect().to_f64())
             .find(|area| area.contains_point(at))?;
-        self.front_fullscreen(&area).into_iter().find_map(|id| {
+        let front = self.front_fullscreen(&area).into_iter();
+        front.filter(|&id| Some(id) != dragged).find_map(|id| {
             let (surface, origin) = self.surface_under(id, at)?;
             Some(Hit::Surface {
                 target: FocusTarget::Window(id),
@@ -1299,10 +1354,12 @@ impl State {
             let (app_id, title) = data.as_ref().map_or((None, None), |data| {
                 (data.app_id.as_deref(), data.title.as_deref())
             });
+            let hint = data.as_ref().map(|data| data.dialog_hint);
             read(&SaidFacts {
                 app_id: app_id.unwrap_or_default(),
                 title: title.unwrap_or_default(),
                 parent,
+                modal: hint == Some(ToplevelDialogHint::Modal),
                 above,
             })
         })
@@ -1318,8 +1375,13 @@ impl State {
 
 /// What kokeWM knows of `toplevel` on its first commit: what its client says, the size
 /// it set (its window geometry), its minimum and maximum sizes (each only when set both
-/// ways), and the size mode it asked for.
-fn new_window(toplevel: &ToplevelSurface, facts: ClientFacts, requested: WindowMode) -> NewWindow {
+/// ways), the size mode it asked for and what it tagged it with.
+fn new_window(
+    toplevel: &ToplevelSurface,
+    facts: ClientFacts,
+    requested: WindowMode,
+    toplevel_tag: ToplevelTag,
+) -> NewWindow {
     let cached = with_states(toplevel.wl_surface(), |states| {
         *states.cached_state.get::<SurfaceCachedState>().current()
     });
@@ -1334,6 +1396,7 @@ fn new_window(toplevel: &ToplevelSurface, facts: ClientFacts, requested: WindowM
         min_size: set(cached.min_size),
         max_size: set(cached.max_size),
         requested,
+        toplevel_tag,
     }
 }
 

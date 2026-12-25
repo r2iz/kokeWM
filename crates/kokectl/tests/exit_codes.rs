@@ -350,7 +350,7 @@ fn the_socket_is_found_from_the_runtime_dir_and_the_display() {
 /// nothing, and its refusal exits 1 with its code and reason.
 #[test]
 fn the_commands_that_act_exit_0_when_done_and_1_with_the_reason_when_refused() {
-    let table: [(&[&str], &str); 6] = [
+    let table: [(&[&str], &str); 8] = [
         (
             &["output", "DP-2", "scale", "2"],
             r#"{"request":"output_scale","output":"DP-2","scale":2.0,"save":false}"#,
@@ -366,6 +366,14 @@ fn the_commands_that_act_exit_0_when_done_and_1_with_the_reason_when_refused() {
         (
             &["output", "DP-4", "power", "on"],
             r#"{"request":"output_power","output":"DP-4","on":true}"#,
+        ),
+        (
+            &["output", "HDMI-A-1", "mirror", "DP-2", "--save"],
+            r#"{"request":"output_mirror","output":"HDMI-A-1","source":"DP-2","save":true}"#,
+        ),
+        (
+            &["output", "HDMI-A-1", "mirror", "off"],
+            r#"{"request":"output_mirror","output":"HDMI-A-1","source":null,"save":false}"#,
         ),
         (&["ime", "restart"], r#"{"request":"ime_restart"}"#),
         (&["policy", "restart"], r#"{"request":"policy_restart"}"#),
@@ -387,6 +395,25 @@ fn the_commands_that_act_exit_0_when_done_and_1_with_the_reason_when_refused() {
             "{args:?}: {said}"
         );
     }
+}
+
+/// An output that mirrors is not among the outputs, yet it is what `mirror off` names.
+#[test]
+fn the_names_of_outputs_complete_with_those_that_mirror() {
+    let (output, request) = against_fake(
+        &["__complete", "--", "output", ""],
+        Some(concat!(
+            r#"{"ok":{"outputs":[{"name":"DP-2","make":"","model":"","serial":"","#,
+            r#""mode":{"width":3840,"height":2160,"refresh_mhz":null},"scale":1.0,"#,
+            r#""transform":"normal","x":0,"y":0,"width":3840,"height":2160}],"#,
+            r#""mirrors":[{"name":"HDMI-A-1","make":"","model":"","serial":"","#,
+            r#""mode":{"width":1920,"height":1080,"refresh_mhz":60000},"#,
+            r#""transform":"normal","hdr":false,"source":"DP-2"}]}}"#
+        )),
+    );
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert_eq!(stdout(&output), "DP-2\nHDMI-A-1\n*\nstatus\ntest\n");
+    assert_eq!(request.as_deref(), Some("{\"request\":\"outputs\"}\n"));
 }
 
 /// A kokeWM that takes no connections, its backlog full (its loop is stuck): kokectl gives
@@ -433,5 +460,49 @@ fn a_kokewm_that_takes_no_connections_exits_3() {
     assert!(
         stderr(&output).contains("did not take the request"),
         "{output:?}"
+    );
+}
+
+/// `--json`: the same request, and kokeWM's answer as one JSON line, what kokectl does not
+/// know included; refusals and answers it does not understand end as without it.
+#[test]
+fn json_prints_the_answer_as_it_came() {
+    let list = r#"{"ok":{"toplevels":[{"id":"a.1","app_id":"foot","output":"DP-2","state":[],"geometry":{"x":-8.5,"y":0.0,"width":800.0,"height":600.0},"workspace":2,"later":1}]}}"#;
+    let (output, request) = against_fake(&["toplevel", "list", "--json"], Some(list));
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        request.as_deref(),
+        Some("{\"request\":\"toplevel_list\"}\n")
+    );
+    let printed = stdout(&output);
+    assert_eq!(printed.lines().count(), 1, "{printed}");
+    let printed: serde_json::Value = serde_json::from_str(&printed).expect("JSON");
+    let answered: serde_json::Value = serde_json::from_str(list).expect("JSON");
+    assert_eq!(printed, answered["ok"]);
+
+    let args = ["toplevel", "move", "--focused", "-10", "0", "--json"];
+    let (output, request) = against_fake(&args, Some(r#"{"ok":null}"#));
+    assert_eq!(
+        (output.status.code(), stdout(&output).as_str()),
+        (Some(0), "null\n")
+    );
+    let request: serde_json::Value = serde_json::from_str(&request.expect("a request")).unwrap();
+    assert_eq!(
+        request,
+        serde_json::json!({"request": "toplevel_move", "id": "focused", "x": -10.0, "y": 0.0})
+    );
+
+    let refused = r#"{"error":{"code":"refused","message":"the session is locked"}}"#;
+    let (output, _) = against_fake(&["session", "exit", "--json"], Some(refused));
+    assert_eq!(
+        (output.status.code(), stdout(&output).as_str()),
+        (Some(1), "")
+    );
+    assert!(stderr(&output).contains("the session is locked"));
+
+    let (output, _) = against_fake(&["outputs", "--json"], Some(r#"{"ok":{"no":"outputs"}}"#));
+    assert_eq!(
+        (output.status.code(), stdout(&output).as_str()),
+        (Some(3), "")
     );
 }

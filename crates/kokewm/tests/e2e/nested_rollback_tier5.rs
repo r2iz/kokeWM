@@ -196,9 +196,9 @@ fn count(s: &NestedSession, matches: impl Fn(&str) -> bool) -> usize {
 fn m8_runs_the_sample(artifacts: Artifacts, source: &Source<'_>, state: &Path) {
     let (mut p, _) = policy_source::start_logging(artifacts, source, SOURCE_LOG);
     assert_eq!(
-        hellos_in(&p, 6),
+        hellos_in(&p, 7),
         1,
-        "the current launcher negotiates the sixth stage"
+        "the current launcher negotiates the seventh stage"
     );
     decorated_by_the_host(&mut p);
     expect_title(
@@ -361,9 +361,9 @@ fn nested_m8_m7_m8_round_trip_with_the_users_policy() {
 
     let (mut p, _) = policy_source::start_logging(artifacts, &setup, SOURCE_LOG);
     assert_eq!(
-        hellos_in(&p, 6),
+        hellos_in(&p, 7),
         1,
-        "the current launcher negotiates the sixth stage"
+        "the current launcher negotiates the seventh stage"
     );
     p.wait_for("the skel's batch after the launcher's own", 1, |l| {
         l.contains(RESET) && l.contains(" resets=2")
@@ -453,7 +453,7 @@ fn nested_m8_m7_m8_round_trip_with_the_users_policy() {
         "M8 starts on M7's copy of the fourth stage"
     );
     assert_eq!(p.count(|l| l.contains(COPY_NOT_USED)), 0);
-    assert_eq!(hellos_in(&p, 6), 1);
+    assert_eq!(hellos_in(&p, 7), 1);
     assert_eq!(
         compiled(&cache),
         both,
@@ -541,7 +541,7 @@ fn nested_m8_m7_m8_round_trip_with_an_sdk5_source() {
         &Build::this_tree(),
         source_runs,
     );
-    assert_eq!(hellos_in(&p, 6), 1);
+    assert_eq!(hellos_in(&p, 7), 1);
     expect_trusted(&p, "its own");
     assert_eq!(
         compiled(&cache),

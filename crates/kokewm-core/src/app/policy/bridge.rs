@@ -38,7 +38,7 @@ use crate::wm::groups::{GroupId, GroupSpec};
 use crate::wm::interactive::{Interaction, ResizeEdges};
 use crate::wm::ops::{TiledEdges, WindowMode, WmOp};
 use crate::wm::snap;
-use crate::wm::{ClientFacts, Snapshot, WindowId, WindowView};
+use crate::wm::{ClientFacts, Snapshot, ToplevelTag, WindowId, WindowView};
 
 /// What happened to the windows or the outputs, which the policy is told of.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -68,6 +68,8 @@ pub(crate) enum Change {
     Session(SessionEvent),
     /// The window under the pointer (`None`: none), told for the cause (`input::hover`).
     Hover(Option<WindowId>, hover::HoverCause),
+    /// A client rang the bell, for the window if it named one.
+    Bell(Option<WindowId>),
 }
 
 /// What the app does for a checked command.
@@ -121,6 +123,8 @@ pub(crate) struct NewWindow {
     pub(crate) max_size: Option<Size<f64, GlobalLogical>>,
     /// The size mode its client asked for.
     pub(crate) requested: WindowMode,
+    /// What its client tagged it with.
+    pub(crate) toplevel_tag: ToplevelTag,
 }
 
 pub(crate) fn policy_window(id: WindowId) -> PolicyWindowId {
@@ -262,6 +266,7 @@ pub(crate) fn event(change: Change, world: &World) -> Option<Event> {
             cause: hover_cause(cause),
             pointer: world.pointer?,
         },
+        Change::Bell(window) => Event::Bell(window.map(policy_window)),
     })
 }
 
@@ -364,11 +369,17 @@ pub(crate) fn manage(id: WindowId, new: &NewWindow, pointer: contract::Point) ->
         min_size,
         max_size,
         requested,
+        toplevel_tag:
+            ToplevelTag {
+                tag: toplevel_tag,
+                description,
+            },
     } = new;
     let ClientFacts {
         app_id,
         title,
         parent,
+        modal: _,
         above: _,
     } = facts;
     RequestKind::Manage {
@@ -381,6 +392,9 @@ pub(crate) fn manage(id: WindowId, new: &NewWindow, pointer: contract::Point) ->
             min_size: min_size.map(policy_size),
             max_size: max_size.map(policy_size),
             requested: policy_state(*requested),
+            modal: is_modal(facts),
+            toplevel_tag: toplevel_tag.clone(),
+            toplevel_description: description.clone(),
         },
         pointer: Some(pointer),
     }
@@ -822,6 +836,11 @@ fn window_info(view: &WindowView, monitors: &[Monitor<'_>]) -> WindowInfo {
         hidden,
         home,
         tag,
+        toplevel_tag:
+            ToplevelTag {
+                tag: toplevel_tag,
+                description,
+            },
         group,
         output,
     } = view;
@@ -847,7 +866,16 @@ fn window_info(view: &WindowView, monitors: &[Monitor<'_>]) -> WindowInfo {
         }),
         tag: tag.clone(),
         group: group.map(policy_group),
+        modal: is_modal(facts),
+        toplevel_tag: toplevel_tag.clone(),
+        toplevel_description: description.clone(),
     }
+}
+
+/// Whether the policy is told a window is modal: xdg-dialog's hint has no effect on a
+/// toplevel without a parent.
+fn is_modal(facts: &ClientFacts) -> bool {
+    facts.modal && facts.parent.is_some()
 }
 
 fn head_identity(head: &configure::HeadIdentity) -> HeadIdentity {
@@ -944,7 +972,7 @@ mod tests {
     use crate::wm::groups::{GroupId, GroupSpec};
     use crate::wm::interactive::{Interaction, ResizeEdges};
     use crate::wm::ops::{TiledEdges, WindowMode, WmOp};
-    use crate::wm::{ClientFacts, Home, Snapshot, WindowId, WindowView};
+    use crate::wm::{ClientFacts, Home, Snapshot, ToplevelTag, WindowId, WindowView};
 
     fn grect(x: f64, y: f64, w: f64, h: f64) -> Rect<f64, GlobalLogical> {
         Rect::new(Point::new(x, y), Size::new(w, h).expect("a valid size")).expect("a valid rect")
@@ -982,6 +1010,7 @@ mod tests {
                 app_id: "foot".into(),
                 title: "~".into(),
                 parent: None,
+                modal: false,
                 above: false,
             },
             rect: at,
@@ -990,6 +1019,7 @@ mod tests {
             hidden: false,
             home: None,
             tag: String::new(),
+            toplevel_tag: ToplevelTag::default(),
             group: None,
             output: None,
         }
@@ -1336,12 +1366,17 @@ mod tests {
                 app_id: "org.gnome.Nautilus".into(),
                 title: "Files".into(),
                 parent: Some(a),
+                modal: true,
                 above: false,
             },
             size: Some(Size::new(640.0, 480.0).expect("a valid size")),
             min_size: None,
             max_size: Some(Size::new(1000.0, 800.0).expect("a valid size")),
             requested: WindowMode::Fullscreen,
+            toplevel_tag: ToplevelTag {
+                tag: "main-window".into(),
+                description: "The file manager".into(),
+            },
         };
 
         let pointer = contract::Point { x: 3.0, y: 4.0 };
@@ -1363,6 +1398,58 @@ mod tests {
         assert_eq!(hints.min_size, None);
         assert_eq!(hints.max_size.map(|s| s.width), Some(1000.0));
         assert_eq!(hints.requested, WindowState::Fullscreen);
+        assert!(hints.modal);
+        assert_eq!(hints.toplevel_tag, "main-window");
+        assert_eq!(hints.toplevel_description, "The file manager");
+
+        let of_none = NewWindow {
+            facts: ClientFacts {
+                parent: None,
+                ..new.facts.clone()
+            },
+            ..new.clone()
+        };
+        let pointer = contract::Point { x: 3.0, y: 4.0 };
+        let RequestKind::Manage { hints, .. } = manage(b, &of_none, pointer) else {
+            panic!("a manage request");
+        };
+        assert!(!hints.modal, "a hint that has no effect without a parent");
+    }
+
+    #[test]
+    fn a_window_is_told_with_its_clients_tag_and_whether_it_is_modal() {
+        let outputs = outputs();
+        let (a, b) = ids();
+        let mut told = snapshot();
+        let said = ToplevelTag {
+            tag: "settings".into(),
+            description: "The settings".into(),
+        };
+        told.windows = [(a, None), (b, Some(a))]
+            .into_iter()
+            .map(|(id, parent)| {
+                let mut view = view(id, grect(0.0, 0.0, 10.0, 10.0));
+                view.facts.parent = parent;
+                view.facts.modal = true;
+                view.tag = "the policy's".into();
+                view.toplevel_tag = said.clone();
+                view
+            })
+            .collect();
+
+        let w = world::<u32>(1, &told, outputs.iter(), None, Point::new(0.0, 0.0));
+
+        let modal: Vec<bool> = w.windows.iter().map(|window| window.modal).collect();
+        assert_eq!(
+            modal,
+            [false, true],
+            "a modal window is a dialog of another"
+        );
+        for window in &w.windows {
+            assert_eq!(window.tag, "the policy's");
+            assert_eq!(window.toplevel_tag, said.tag);
+            assert_eq!(window.toplevel_description, said.description);
+        }
     }
 
     #[test]
@@ -1555,7 +1642,7 @@ mod tests {
                 group: contract::GroupId(group.expect("a group").0),
                 transition: None,
             },
-            WmOp::ShowGroupOf(_) => unreachable!("kokeWM's own"),
+            WmOp::ShowGroupOf(_) | WmOp::FocusFront(_) => unreachable!("kokeWM's own"),
         }
     }
 

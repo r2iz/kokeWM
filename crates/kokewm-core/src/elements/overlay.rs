@@ -30,6 +30,7 @@ use super::cursor::{CursorIdentity, CursorPiece};
 use super::declared::declared_elements;
 use super::effect::{BackdropEffect, EffectRenderer, PlaneEffect, Radii, RoundedArea, SdfShape};
 use super::image::ImageElement;
+use super::mirrored::MirroredElement;
 use super::overview::overview_elements;
 use super::plane::{PlaneElement, ShapeElement};
 use super::scanout::{ScanoutElement, ScanoutShapeElement, ScanoutTexture};
@@ -464,19 +465,19 @@ where
             }
             SceneLayer::Windows => {
                 let windows = surface_elements(r, scene, out, &color);
-                elements.extend(windows.elements);
+                elements.extend(scene.client_glasses.behind(scene, windows.elements));
                 unplaced.extend(windows.unplaced);
                 continue;
             }
             SceneLayer::Fullscreen => {
                 let windows = fullscreen_elements(r, scene, out, &color);
-                elements.extend(windows.elements);
+                elements.extend(scene.client_glasses.behind(scene, windows.elements));
                 unplaced.extend(windows.unplaced);
                 continue;
             }
             SceneLayer::Overlay | SceneLayer::Top | SceneLayer::Bottom | SceneLayer::Background => {
                 let panels = layer_elements(r, scene, layer, out, &color);
-                elements.extend(panels.elements);
+                elements.extend(scene.client_glasses.behind(scene, panels.elements));
                 unplaced.extend(panels.unplaced);
                 continue;
             }
@@ -502,7 +503,7 @@ where
             SceneLayer::ImePopup => {
                 for tree in &scene.ime_popups {
                     let popup = surface_tree_elements(r, tree, out, &color);
-                    elements.extend(popup.elements);
+                    elements.extend(scene.client_glasses.behind(scene, popup.elements));
                     unplaced.extend(popup.unplaced);
                 }
                 continue;
@@ -514,6 +515,13 @@ where
                 Err(e) => unplaced.push(e),
             }
         }
+    }
+    if let Some(image) = &scene.mirrored {
+        let size = out.physical_size();
+        elements.extend(
+            MirroredElement::new(r, image, (size.w(), size.h()).into())
+                .map(OutputElement::Mirrored),
+        );
     }
     Ok(SceneElements { elements, unplaced })
 }
@@ -598,7 +606,8 @@ where
                     unplaced: Vec::new(),
                 },
             };
-            match policy_cursor_plane(r, picture, out, cache, false)? {
+            let hdr = color.target.gamut() == TargetGamut::Bt2020;
+            match policy_cursor_plane(r, picture, out, cache, hdr)? {
                 Ok(plane) => placed.elements.extend(plane.map(OutputElement::Picture)),
                 Err(e) => placed.unplaced.push(e),
             }
@@ -1218,6 +1227,8 @@ mod tests {
         let cursor = pixels(4, 4);
         let picture = pixels(8, 8);
         let scene = SceneSnapshot {
+            mirrored: None,
+            client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
             scanout_shapes: Vec::new(),
@@ -1498,6 +1509,8 @@ mod tests {
             .clone();
         let cursor = pixels(4, 4);
         let scene = SceneSnapshot {
+            mirrored: None,
+            client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
             scanout_shapes: Vec::new(),
@@ -1888,6 +1901,8 @@ mod tests {
         .expect("the toplevel's committed buffer");
         let picture = pixels(4, 4);
         let scene = SceneSnapshot {
+            mirrored: None,
+            client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
             scanout_shapes: Vec::new(),
@@ -1959,6 +1974,8 @@ mod tests {
             color: Color32F::new(0.0, 0.0, 0.0, 1.0),
         };
         let scene = SceneSnapshot {
+            mirrored: None,
+            client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
             scanout_shapes: Vec::new(),

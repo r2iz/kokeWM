@@ -42,6 +42,7 @@ use crate::backend::tty::edid::vrr::{VrrRange, VrrRangeError};
 use crate::backend::tty::edid::{self, HdrSink};
 use crate::backend::tty::error::TtyError;
 use crate::backend::tty::kms::{KmsBlob, KmsDevice};
+use crate::backend::tty::lease::LeaseKms;
 use crate::backend::tty::output_choice::{ConnectorFacts, ModeFacts};
 use crate::output::configure::{
     ConfigureError, FirstFailure, Head, HeadId, HeadIdentity, KmsStep, Mode, OutputConfigurator,
@@ -80,6 +81,9 @@ pub(crate) trait HeadKms {
     /// [`ScanoutError::Kms`] if KMS refuses it; [`ScanoutError::Inactive`] or
     /// [`ScanoutError::NotMaster`] while the session is away.
     fn create_chain(&mut self, connector: u32, drive: &Drive) -> Result<Self::Chain, ScanoutError>;
+
+    /// The CRTCs leased to a client (`LeaseKms`), which no head may take.
+    fn leased_crtcs(&self) -> BTreeSet<u32>;
 }
 
 /// The KMS device of the TTY mode as the configurator drives it: a head's chain is a
@@ -102,6 +106,10 @@ impl HeadKms for DeviceHeads<'_> {
         let formats = self.chain_formats(drive.modifiers);
         let (gbm, cursor_size) = (self.kms.gbm().clone(), self.kms.cursor_size());
         KmsScanout::for_surface(surface, &gbm, formats, cursor_size, self.render_node)
+    }
+
+    fn leased_crtcs(&self) -> BTreeSet<u32> {
+        LeaseKms::leased_crtcs(self.kms)
     }
 }
 
@@ -548,18 +556,19 @@ impl<K: HeadKms, H: ChainHolder<K>> OutputConfigurator for TtyConfigurator<'_, K
     }
 
     fn test(&self, kms: &[KmsStep]) -> Result<(), ConfigureError> {
-        self.heads.change(kms).map(drop)
+        self.heads.change(kms, &self.kms.leased_crtcs()).map(drop)
     }
 
     fn apply(&mut self, kms: &[KmsStep]) -> Result<(), ConfigureError> {
-        let change = self.heads.change(kms)?;
+        let change = self.heads.change(kms, &self.kms.leased_crtcs())?;
         let before = self.heads.driven.clone();
         for &head in &change.off {
             self.turn_off(head);
         }
         for &(head, drive) in &change.on {
             if let Err(e) = self.turn_on(head, drive) {
-                return Err(self.roll_back(&before, head, &e));
+                let asked: Vec<HeadId> = change.on.iter().map(|&(head, _)| head).collect();
+                return Err(self.roll_back(&before, &asked, head, &e));
             }
         }
         Ok(())
@@ -575,8 +584,8 @@ impl<K: HeadKms, H: ChainHolder<K>> TtyConfigurator<'_, K, H> {
 
     /// Drives `head` as `drive` says, asking for implicit modifiers once if KMS refuses
     /// explicit ones, in the chain's test or at the first frame (a session going away
-    /// refuses both, and a first frame that failed for want of fds is not refused by KMS:
-    /// neither is asked again).
+    /// refuses both, and a first frame that failed for want of fds, or found the GPU or KMS
+    /// busy, is not refused by KMS: neither is asked again).
     fn turn_on(&mut self, head: HeadId, mut drive: Drive) -> Result<(), ScanoutError> {
         match self.drive_with(head, drive) {
             Err(e @ ScanoutError::Kms(_)) if drive.modifiers == ScanoutModifiers::Explicit => {
@@ -616,24 +625,29 @@ impl<K: HeadKms, H: ChainHolder<K>> TtyConfigurator<'_, K, H> {
         self.holder.adopt(self.kms, head, &drive, chain)
     }
 
-    /// KMS refused `refused` with `error`, or it could not be lit (for want of fds, or for
-    /// something else): every head is driven again as in `before` (the heads driven since
-    /// are turned off first). The error of the configuration; a failed rollback says what
-    /// `refused` failed of ([`first_failure`]). A head that could not be lit for want of fds
-    /// is told at DEBUG: the app tells the run of such refusals once (`fd_retry`).
+    /// KMS refused `refused` with `error`, or it could not be lit (for now, or for
+    /// something else): every head is driven again as in `before` (those of `asked`, the heads
+    /// the configuration turns on, are turned off first if it lit them: also one driven as
+    /// before shows something else, ADR-041). The error of the configuration; a failed
+    /// rollback says what `refused` failed of ([`first_failure`]), and which heads may light
+    /// later. A head that could not be lit for now is told at DEBUG: the app tells the run of
+    /// such refusals once (`fd_retry`).
     fn roll_back(
         &mut self,
         before: &BTreeMap<HeadId, Drive>,
+        asked: &[HeadId],
         refused: HeadId,
         error: &ScanoutError,
     ) -> ConfigureError {
         let cause = first_failure(error);
-        let out_of_fds = cause == FirstFailure::OutOfFds;
-        if out_of_fds {
+        let not_now = cause == FirstFailure::NotYet;
+        let mut not_yet = Vec::new();
+        if not_now {
+            not_yet.push(refused);
             tracing::debug!(
                 connector = self.heads.name(refused),
                 %error,
-                "a head could not be lit for want of fds; driving the heads as they were"
+                "a head could not be lit for now; driving the heads as they were"
             );
         } else {
             tracing::warn!(
@@ -643,14 +657,9 @@ impl<K: HeadKms, H: ChainHolder<K>> TtyConfigurator<'_, K, H> {
             );
         }
         self.holder.rolling_back();
-        let changed: Vec<HeadId> = self
-            .heads
-            .driven
-            .iter()
-            .filter(|&(head, drive)| before.get(head) != Some(drive))
-            .map(|(&head, _)| head)
-            .collect();
-        for head in changed {
+        let lit = self.heads.driven.keys().copied();
+        let relit: Vec<HeadId> = lit.filter(|head| asked.contains(head)).collect();
+        for head in relit {
             self.turn_off(head);
         }
         let mut off = Vec::new();
@@ -665,6 +674,9 @@ impl<K: HeadKms, H: ChainHolder<K>> TtyConfigurator<'_, K, H> {
                     "the head cannot be driven again as it was; it is off"
                 );
                 off.push(head);
+                if first_failure(&e) == FirstFailure::NotYet && !not_yet.contains(&head) {
+                    not_yet.push(head);
+                }
             }
         }
         self.holder.rolled_back();
@@ -675,9 +687,10 @@ impl<K: HeadKms, H: ChainHolder<K>> TtyConfigurator<'_, K, H> {
                 reason,
                 cause,
                 off,
+                not_yet,
             }
-        } else if out_of_fds {
-            ConfigureError::OutOfFds {
+        } else if not_now {
+            ConfigureError::NotYet {
                 head: refused,
                 reason,
             }
@@ -691,12 +704,12 @@ impl<K: HeadKms, H: ChainHolder<K>> TtyConfigurator<'_, K, H> {
 }
 
 /// What a head that `error` left unlit failed of (W11#6): KMS refused it (KMS's own error,
-/// or kokeWM is not the DRM master), it could not be lit for want of fds, or something else
-/// failed (its scene could not be made, for one).
+/// or kokeWM is not the DRM master), it could not be lit for now (want of fds, or the GPU or
+/// KMS busy), or something else failed (its scene could not be made, for one).
 fn first_failure(error: &ScanoutError) -> FirstFailure {
     match error {
         ScanoutError::Kms(_) | ScanoutError::NotMaster => FirstFailure::Kms,
-        ScanoutError::OutOfFds(_) => FirstFailure::OutOfFds,
+        ScanoutError::NotYet(_) => FirstFailure::NotYet,
         _ => FirstFailure::Other,
     }
 }
@@ -712,9 +725,9 @@ struct Change {
 impl TtyHeads {
     /// What `kms` changes, or why it cannot be done (checked without touching KMS): every
     /// head to turn on must be connected and offer its mode, and the heads to turn on must
-    /// each get a CRTC that can drive it and that no driven head keeps. A disable of a head
-    /// that is not driven changes nothing.
-    fn change(&self, kms: &[KmsStep]) -> Result<Change, ConfigureError> {
+    /// each get a CRTC that can drive it and that no driven head keeps and no client leased
+    /// (`leased`). A disable of a head that is not driven changes nothing.
+    fn change(&self, kms: &[KmsStep], leased: &BTreeSet<u32>) -> Result<Change, ConfigureError> {
         let mut off: Vec<HeadId> = Vec::new();
         let mut on: Vec<(HeadId, Mode)> = Vec::new();
         for step in kms {
@@ -745,6 +758,7 @@ impl TtyHeads {
             .iter()
             .filter(|(head, _)| !off.contains(head))
             .map(|(_, drive)| drive.crtc)
+            .chain(leased.iter().copied())
             .collect();
         let wants: Vec<(HeadId, Vec<u32>)> = on
             .iter()
@@ -795,7 +809,10 @@ impl TtyHeads {
 /// CRTC, moving an earlier head to another of its CRTCs when that leaves room (a bipartite
 /// matching by augmenting paths). The first head left without one if there is no such
 /// assignment.
-fn assign_crtcs(wants: &[(HeadId, Vec<u32>)], taken: &BTreeSet<u32>) -> Result<Vec<u32>, HeadId> {
+pub(super) fn assign_crtcs(
+    wants: &[(HeadId, Vec<u32>)],
+    taken: &BTreeSet<u32>,
+) -> Result<Vec<u32>, HeadId> {
     /// Finds a CRTC for `wants[i]`, moving the heads `owner` gave CRTCs to if needed.
     fn augment(
         i: usize,
@@ -848,6 +865,7 @@ mod tests {
     use crate::app::output_config::ConfigureOutputsError;
     use crate::backend::tty::error::TtyError;
     use crate::backend::tty::kms::KmsSession as _;
+    use crate::backend::tty::lease::{LeaseHead, LeaseKms as _};
     use crate::backend::tty::output_choice::{ConnectorFacts, ModeFacts};
     use crate::output::configure::{ConfigureError, HeadId, KmsStep, Mode, OutputConfigurator};
     use crate::output::drm::ScanoutError;
@@ -954,8 +972,9 @@ mod tests {
                 return Err(ScanoutError::Kms("the first frame's modeset".into()));
             }
             if self.out_of_fds.contains(&head) {
-                return Err(ScanoutError::OutOfFds(
-                    "the first frame failed: Too many open files (os error 24)".into(),
+                return Err(ScanoutError::NotYet(
+                    "kokeWM is out of fds: the first frame failed: Too many open files (os error 24)"
+                        .into(),
                 ));
             }
             // The new chain is among the device's: `create_chain` holds its CRTC.
@@ -1339,7 +1358,7 @@ mod tests {
         let refused = rig.apply(&[enable(DP2, uhd_144()), enable(DP4, fhd())]);
 
         assert!(
-            matches!(&refused, Err(ConfigureError::OutOfFds { head, .. }) if *head == DP4),
+            matches!(&refused, Err(ConfigureError::NotYet { head, .. }) if *head == DP4),
             "{refused:?}"
         );
         assert_eq!(rig.driven(), before, "the heads are as they were");
@@ -1396,8 +1415,8 @@ mod tests {
         let refused = rig.apply(&[enable(DP2, uhd_144())]);
 
         assert!(
-            matches!(&refused, Err(ConfigureError::RollbackFailed { head, off, .. })
-                if *head == DP2 && *off == [DP2]),
+            matches!(&refused, Err(ConfigureError::RollbackFailed { head, off, not_yet, .. })
+                if *head == DP2 && *off == [DP2] && not_yet.is_empty()),
             "{refused:?}"
         );
         assert_eq!(
@@ -1408,8 +1427,9 @@ mod tests {
     }
 
     /// W11 T1 (judgment-log J-12146 (1)): a head that could not be lit for want of fds, and
-    /// could not be driven again as it was either, is off; the heads change tells the failed
-    /// rollback's cause as a head that could not be lit, not as a head KMS refused.
+    /// could not be driven again as it was either, is off, and may be lit later; the heads
+    /// change tells the failed rollback's cause as a head that could not be lit, not as a head
+    /// KMS refused.
     #[test]
     fn a_rollback_that_fails_after_a_head_refused_for_want_of_fds_is_told_as_such() {
         let mut rig = Rig::two_driven();
@@ -1419,15 +1439,15 @@ mod tests {
 
         let error = refused.expect_err("DP-2 is not lit");
         assert!(
-            matches!(&error, ConfigureError::RollbackFailed { head, off, .. }
-                if *head == DP2 && *off == [DP2]),
+            matches!(&error, ConfigureError::RollbackFailed { head, off, not_yet, .. }
+                if *head == DP2 && *off == [DP2] && *not_yet == [DP2]),
             "{error:?}"
         );
         let outcome =
             HeadsChangeOutcome::from(ConfigureOutputsError::Modes(ControlError::Configure(error)));
         assert!(
             matches!(&outcome, HeadsChangeOutcome::RollbackFailed {
-                cause: HeadsChangeFailure::OutOfFds { head, .. },
+                cause: HeadsChangeFailure::NotYet { head, .. },
                 off,
             } if *head == DP2 && *off == [DP2]),
             "{outcome:?}"
@@ -1523,6 +1543,33 @@ mod tests {
                 (HDMI, drive(CRTC_1, fhd())),
             ])
         );
+    }
+
+    /// ADR-044: a CRTC leased to a client is no head's, neither one that can use others nor
+    /// one that cannot, until the lease is over.
+    #[test]
+    fn a_leased_crtc_is_left_to_its_lessee() {
+        let mut dp4 = dp4_connector();
+        dp4.possible_crtcs = vec![CRTC_1];
+        dp4.current_crtc = None;
+        let mut rig = Rig::new(vec![hdmi_a2_connector(), dp2_connector(), dp4]);
+        let headset = LeaseHead {
+            connector: 600,
+            crtc: CRTC_1,
+        };
+        let lease = rig.kms.lease(&[headset]).expect("a lease");
+
+        rig.apply(&[enable(DP2, uhd())]).expect("DP-2 is driven");
+        let driven = rig.driven();
+        assert_ne!(driven[&DP2].crtc, CRTC_1, "where its connector was");
+        assert_eq!(
+            rig.apply(&[enable(DP4, fhd())]),
+            Err(ConfigureError::NoCrtc(DP4))
+        );
+
+        rig.kms.end_lease(lease.number).expect("the lease ends");
+        rig.apply(&[enable(DP4, fhd())]).expect("DP-4 is driven");
+        assert_eq!(rig.driven()[&DP4].crtc, CRTC_1);
     }
 
     /// m2-plan 15.2 (O1): KMS refuses the third head only at its first frame's modeset (the
@@ -1645,6 +1692,37 @@ mod tests {
             let dp4_made = journal.contains(&create(DP4, CRTC_3, false));
             assert_eq!(dp4_made, steps[0] == enable(DP4, fhd()), "{journal:?}");
         }
+    }
+
+    /// ADR-041: a head lit again in the mode it was driven in (it mirrors from now on) before
+    /// the head KMS refused is lit once more in the rollback, which shows it as it was.
+    #[test]
+    fn a_head_lit_again_in_its_mode_is_lit_as_it_was_in_the_rollback() {
+        let mut rig = Rig::two_driven();
+        let before = rig.driven();
+        rig.holder.pixel_rate_limit = Some(BANDWIDTH);
+
+        let refused = rig.apply(&[enable(HDMI, fhd()), enable(DP2, uhd_144())]);
+
+        assert!(
+            matches!(&refused, Err(ConfigureError::Refused { head, .. }) if *head == DP2),
+            "{refused:?}"
+        );
+        assert_eq!(rig.driven(), before);
+        let (_, held) = rig.take();
+        let rolled_back = held
+            .iter()
+            .position(|held| *held == Held::RollingBack)
+            .expect("a rollback");
+        assert!(
+            held[rolled_back..].starts_with(&[
+                Held::RollingBack,
+                Held::Released(HDMI),
+                Held::Adopted(DP2, drive(CRTC_1, uhd())),
+                Held::Adopted(HDMI, drive(CRTC_2, fhd())),
+            ]),
+            "{held:?}"
+        );
     }
 
     /// A first frame refused with explicit modifiers is asked for once more with implicit

@@ -413,6 +413,9 @@ fn a_window_mapped_again_is_another_target() {
 #[test]
 fn the_desktops_image_is_every_output_and_maps_onto_the_desktop() {
     let mut rig = Rig::new(TWO);
+    // A debug build may take seconds to encode this image, which is not what is tested.
+    let start = rig.state().clock.now();
+    let _pin = Pin::at(start);
     let (_client, _, id) = rig.window((1300.0, 100.0));
     let viewer = rig.view(1, Scope::Desktop);
     let seen = rig.observe(viewer).unwrap();
@@ -518,6 +521,9 @@ fn the_desktop_is_refused_whole_while_a_protected_window_is_open() {
 #[test]
 fn a_protected_window_gone_by_the_answer_still_refuses_it() {
     let mut rig = Rig::new(TWO);
+    // A debug build may take seconds to encode this image, which is not what is tested.
+    let start = rig.state().clock.now();
+    let _pin = Pin::at(start);
     let viewer = rig.view(1, Scope::Desktop);
     rig.state().agent_observe(viewer).unwrap();
     // Kept from the loop's looks, which would refuse it before the draw.

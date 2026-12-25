@@ -15,6 +15,7 @@ mod cursor;
 mod decor;
 mod defaults;
 mod drm_modifiers;
+mod ei;
 mod elements;
 mod fx;
 mod geom_bridge;

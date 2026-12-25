@@ -23,7 +23,7 @@
 //! (m2-plan 3.25: 5 s), so that a client's bind racing its removal still finds it.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::rc::Rc;
 use std::time::Duration;
@@ -43,6 +43,7 @@ use super::color::{ColorChoiceError, HdrMode, choose, color_description};
 use super::hdr::{ColorSchedule, DrivenFrame, Failing, Faults, HdrDriver, Target, apply_failure};
 use super::hdr_toggle::HdrSchedule;
 use super::late_events::{FlipEvent, LateEvents};
+use super::mirror::{HeadMirror, mirror_showing};
 use super::outputs::configuration::{ConfigurationKms, HeadStart, PrepareError, PreparedIds};
 use super::outputs::{ChainHolder, DeviceHeads, Drive, HeadFacts, HeadKms};
 use super::power::HeadPower;
@@ -60,7 +61,7 @@ use crate::app::frame_counts::FrameCounts;
 use crate::app::frame_times::RecentFrames;
 use crate::app::immediate::Immediate;
 use crate::app::output_planes::OutputPlanes;
-use crate::app::present_failures::FailureRun;
+use crate::app::present_failures::{FailureRun, was_busy};
 use crate::app::render_starts::{FrameStart, RenderStarts};
 use crate::app::runtime::Runtime;
 use crate::app::stats::{FrameLog, StatsWriter};
@@ -69,6 +70,7 @@ use crate::backend::tty::card::primary_plane_formats;
 use crate::backend::tty::color::{ColorApplyError, ConnectorColorState, ConnectorColors};
 use crate::backend::tty::device_test::TestError;
 use crate::backend::tty::kms::KmsDevice;
+use crate::backend::tty::lease::LeaseKms;
 use crate::elements::scene::SceneSnapshot;
 use crate::geom_bridge::mode_size_to_smithay;
 use crate::input::OutputId;
@@ -248,8 +250,10 @@ impl HeadChains<KmsDevice, KmsScanout> for DeviceChains {
 
 /// One driven head: its output, and the pacing, color, stats and global of that output.
 pub(crate) struct TtyHead<C: ScanoutChain> {
-    /// The head's output in the state's outputs.
+    /// The head's output in the state's outputs; a mirror's names none of them.
     pub(super) id: OutputId,
+    /// What it shows instead of a part of the desktop, if it mirrors another head (ADR-041).
+    pub(super) mirror: Option<HeadMirror>,
     pub(super) connector: u32,
     /// The CRTC whose vblanks pace it.
     pub(super) crtc: u32,
@@ -281,7 +285,7 @@ pub(crate) struct TtyHead<C: ScanoutChain> {
     refused_color: Option<RefusedColor>,
     /// The connector's color state written at the latest pause.
     pub(super) color_at_pause: ConnectorColorState,
-    /// The latest scene had the session lock.
+    /// The latest scene had the session lock, or showed nothing of the desktop on a mirror.
     pub(super) locked_scene: bool,
     /// The pending flip shows the session lock.
     pub(super) locked_flip: bool,
@@ -319,7 +323,8 @@ pub(crate) struct TtyHead<C: ScanoutChain> {
     pub(super) cursor_path: CursorPathLog,
     /// The dmabuf feedback the output gives the surface its planes try.
     pub(super) feedback: OutputFeedback,
-    global: OutputGlobal,
+    /// `None` for a mirror.
+    global: Option<OutputGlobal>,
     _counted: Tracked,
 }
 
@@ -950,15 +955,19 @@ pub(crate) struct AppKms<'a, K, C> {
     pub(crate) make: &'a mut ChainMaker<K, C>,
 }
 
-impl<K, C> HeadKms for AppKms<'_, K, C> {
+impl<K: LeaseKms, C> HeadKms for AppKms<'_, K, C> {
     type Chain = C;
 
     fn create_chain(&mut self, connector: u32, drive: &Drive) -> Result<C, ScanoutError> {
         self.make.create(self.kms, connector, drive)
     }
+
+    fn leased_crtcs(&self) -> BTreeSet<u32> {
+        self.kms.leased_crtcs()
+    }
 }
 
-impl<K, C> ConfigurationKms for AppKms<'_, K, C> {
+impl<K: LeaseKms, C> ConfigurationKms for AppKms<'_, K, C> {
     type Prepared = PreparedChain<K, C>;
 
     fn render_formats(&self) -> FormatSet {
@@ -989,7 +998,7 @@ impl<K, C> ConfigurationKms for AppKms<'_, K, C> {
     }
 }
 
-impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K, C>>
+impl<'k, K: ConnectorColors + LeaseKms, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K, C>>
     for Adoption<'_, C>
 {
     fn rolling_back(&mut self) {
@@ -1012,13 +1021,18 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
         }
         self.heads.late_events.let_go(gone.crtc, flip_pending);
         self.heads.released_crtcs.push(gone.crtc);
-        self.runtime.state_mut().remove_output(gone.id);
-        self.heads
-            .display
-            .disable_global::<State>(gone.global.id.clone());
-        let now = self.runtime.now();
-        let due = now.checked_add(self.heads.global_linger).unwrap_or(now);
-        self.heads.lingering.push((due, gone.global));
+        match gone.global.take() {
+            Some(global) => {
+                self.runtime.state_mut().remove_output(gone.id);
+                self.heads
+                    .display
+                    .disable_global::<State>(global.id.clone());
+                let now = self.runtime.now();
+                let due = now.checked_add(self.heads.global_linger).unwrap_or(now);
+                self.heads.lingering.push((due, global));
+            }
+            None => self.runtime.state_mut().mirror_gone(gone.id),
+        }
         tracing::info!(connector = %gone.name, "the head's output is gone");
     }
 
@@ -1078,20 +1092,26 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
         })?;
         render.enable_single_pass();
         hdr.start_output(&mut render)?;
+        let mirror = mirror_showing(wanted.shows);
         let vrr = self.heads.vrr.entry(head).or_default();
         if let Some(on) = self.vrr.of(head, self.rolling_back) {
             vrr.ask_at_adoption(on);
         }
+        vrr.mirrors_at_adoption(mirror.is_some());
         let vrr = vrr.adopted(&facts, drive.mode.refresh_mhz);
         render.presenter_mut().want_vrr(vrr);
-        let id = self
-            .runtime
-            .state_mut()
-            .stage_output(render.output().clone(), frame, head);
-        let scene = (self.scene)(self.runtime, id, &render);
+        let state = self.runtime.state_mut();
+        // A mirror starts black: its source has handed it no scene yet.
+        let (id, scene) = if mirror.is_some() {
+            (state.reserve_output_id(), SceneSnapshot::default())
+        } else {
+            let id = state.stage_output(render.output().clone(), frame, head);
+            (id, (self.scene)(self.runtime, id, &render))
+        };
         // As late as it can be: a late event of the chain before that comes after it is taken
         // for this chain's (`TtyHead::adopted`).
         let adopted = self.runtime.now();
+        let leased = !kms.leased_crtcs().is_empty();
         let first = hdr.present(&mut Target {
             output: &mut render,
             renderer: self.runtime.renderer_mut(),
@@ -1101,28 +1121,37 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
             planes: PlaneFlags::COMPOSITE,
             clock: &MonotonicClock,
             at_fd_limit: super::at_fd_limit,
+            leased,
         });
         match first.result {
             Ok(_) => {
-                self.runtime.state_mut().publish_output(id);
+                let state = self.runtime.state_mut();
+                match mirror {
+                    Some(_) => state.set_mirror_lit(id, true),
+                    None => state.publish_output(id),
+                }
                 // Its modeset set the CRTC anew.
                 self.heads.crtc_set(Some(drive.crtc));
             }
             Err(e) => {
-                self.runtime.state_mut().discard_staged_output(id);
-                let refused = refusal(&e.error, super::at_fd_limit);
+                if mirror.is_none() {
+                    self.runtime.state_mut().discard_staged_output(id);
+                }
+                let refused = refusal(&e.error, super::at_fd_limit, leased);
                 self.heads.refused.push(e);
                 return Err(refused);
             }
         };
 
-        // What the output's color objects are told it shows: its start color (m5b-plan Q4).
-        let shows = color_description(hdr.presented(), facts.primaries.as_ref());
-        self.runtime.state_mut().output_color_presented(id, shows);
-        let global = OutputGlobal {
-            id: render.output().create_global::<State>(&self.heads.display),
-            _counted: self.heads.census.track(OUTPUT_GLOBALS),
-        };
+        let global = mirror.is_none().then(|| {
+            // What the output's color objects are told it shows: its start color (m5b-plan Q4).
+            let shows = color_description(hdr.presented(), facts.primaries.as_ref());
+            self.runtime.state_mut().output_color_presented(id, shows);
+            OutputGlobal {
+                id: render.output().create_global::<State>(&self.heads.display),
+                _counted: self.heads.census.track(OUTPUT_GLOBALS),
+            }
+        });
         let stats = self.heads.stats.as_ref().and_then(|writer| {
             writer
                 .for_output(&facts.connector.name)
@@ -1139,18 +1168,21 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
                 .feedback(main_device, &render_formats, drive.crtc)
         };
         let color_at_pause = *kms.kms.written_on(head.0);
+        let locked_scene = scene.lock.is_some() || mirror.is_some();
         tracing::info!(
             connector = %facts.connector.name,
             output = id.0,
             x = frame.origin().x(),
             y = frame.origin().y(),
             scale = frame.scale().as_f64(),
+            shows = ?wanted.shows,
             "the head shows an output"
         );
         self.heads.heads.insert(
             head,
             TtyHead {
                 id,
+                mirror,
                 connector: head.0,
                 crtc: drive.crtc,
                 name: facts.connector.name.clone(),
@@ -1167,7 +1199,7 @@ impl<'k, K: ConnectorColors, C: ScanoutChain + 'static> ChainHolder<AppKms<'k, K
                 hdr,
                 refused_color,
                 color_at_pause,
-                locked_scene: scene.lock.is_some(),
+                locked_scene,
                 locked_flip: false,
                 flip_epoch: None,
                 primaries: facts.primaries,
@@ -1216,17 +1248,22 @@ fn write_start_color(
     }
 }
 
-/// The refusal of a head whose first frame failed with `error`: the session going away; the
-/// want of fds (EMFILE or ENFILE in its chain, or `at_fd_limit`: whether kokeWM's fds are at
-/// its limit, asked only when no errno is in the chain: `PresentError::out_of_fds`), after
-/// which the head may light once fds are let go (judgment-log J-11490); or KMS refusing it.
-fn refusal(error: &PresentError, at_fd_limit: impl FnOnce() -> bool) -> ScanoutError {
+/// The refusal of a head whose first frame failed with `error`: the session going away; what
+/// passes, so that the head may light later (judgment-log J-11490): the want of fds (EMFILE or
+/// ENFILE in its chain, or `at_fd_limit`: whether kokeWM's fds are at its limit, asked only
+/// when no errno is in the chain: `PresentError::out_of_fds`), or a busy GPU, or KMS busy
+/// while a part of the device is `leased` (`was_busy`); or KMS refusing it.
+fn refusal(error: &PresentError, at_fd_limit: impl FnOnce() -> bool, leased: bool) -> ScanoutError {
     if refused_for_session(error) {
         return ScanoutError::Inactive;
     }
     let failed = format!("the first frame failed: {}", error.with_causes());
+    // Asked first: a busy GPU has no errno to tell it from the want of fds at the limit.
+    if was_busy(error, leased) {
+        return ScanoutError::NotYet(format!("the GPU or KMS is busy: {failed}"));
+    }
     if error.out_of_fds(at_fd_limit) {
-        return ScanoutError::OutOfFds(failed);
+        return ScanoutError::NotYet(format!("kokeWM is out of fds: {failed}"));
     }
     ScanoutError::Kms(failed.into())
 }
@@ -1241,6 +1278,7 @@ fn default_output(mode: Mode) -> DesiredOutput {
         transform: Transform::Normal,
         color: DesiredColor::Sdr,
         power: Power::On,
+        shows: crate::output::configure::Shows::Desktop,
     }
 }
 
@@ -1310,18 +1348,18 @@ mod tests {
         ))));
         let paused = PresentError::Kms(Box::new(ScanoutError::Inactive));
 
-        let by_errno = refusal(&emfile, || false);
-        let at_the_limit = refusal(&fence_export, || true);
-        let by_kms = refusal(&einval, || false);
-        let gone = refusal(&paused, || true);
+        let by_errno = refusal(&emfile, || false, false);
+        let at_the_limit = refusal(&fence_export, || true, false);
+        let by_kms = refusal(&einval, || false, false);
+        let gone = refusal(&paused, || true, true);
 
         assert!(
-            matches!(&by_errno, ScanoutError::OutOfFds(reason)
-                if reason.starts_with("the first frame failed: ")),
+            matches!(&by_errno, ScanoutError::NotYet(reason)
+                if reason.starts_with("kokeWM is out of fds: the first frame failed: ")),
             "EMFILE: {by_errno:?}"
         );
         assert!(
-            matches!(at_the_limit, ScanoutError::OutOfFds(_)),
+            matches!(at_the_limit, ScanoutError::NotYet(_)),
             "a VkResult at the limit: {at_the_limit:?}"
         );
         assert!(matches!(by_kms, ScanoutError::Kms(_)), "EINVAL: {by_kms:?}");
@@ -1338,12 +1376,37 @@ mod tests {
             io::Error::from_raw_os_error(Errno::INVAL.raw_os_error()),
         ))));
 
-        let refused = refusal(&einval, || true);
+        let refused = refusal(&einval, || true, true);
 
         assert!(
             matches!(refused, ScanoutError::Kms(_)),
             "EINVAL: {refused:?}"
         );
+    }
+
+    /// A head whose first frame found every submission slot of the GPU in flight, or KMS busy
+    /// while a part of the device is leased, is left for later, with the reason; KMS busy
+    /// without a lease refuses it.
+    #[test]
+    fn a_first_frame_that_found_the_gpu_or_a_leased_kms_busy_leaves_the_head_for_later() {
+        let gpu = PresentError::Render(Box::new(DamageError::Rendering(VkSmithayError::Render(
+            RenderError::Gpu(GpuError::Busy),
+        ))));
+        let kms = PresentError::Kms(Box::new(ScanoutError::Kms(Box::new(
+            io::Error::from_raw_os_error(Errno::BUSY.raw_os_error()),
+        ))));
+
+        for (error, leased) in [(&gpu, false), (&gpu, true), (&kms, true)] {
+            for at_fd_limit in [false, true] {
+                let refused = refusal(error, || at_fd_limit, leased);
+                assert!(
+                    matches!(&refused, ScanoutError::NotYet(reason) if reason.contains("busy")),
+                    "{error:?}, leased {leased}, at the limit {at_fd_limit}: {refused:?}"
+                );
+            }
+        }
+        let unleased = refusal(&kms, || false, false);
+        assert!(matches!(unleased, ScanoutError::Kms(_)), "{unleased:?}");
     }
 
     /// W9#7: a first frame KMS refused with an EINVAL wrapped by `io::Error::other` stays a
@@ -1354,7 +1417,7 @@ mod tests {
             io::Error::from_raw_os_error(Errno::INVAL.raw_os_error()),
         )))));
 
-        let refused = refusal(&wrapped, || true);
+        let refused = refusal(&wrapped, || true, true);
 
         assert!(
             matches!(refused, ScanoutError::Kms(_)),

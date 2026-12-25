@@ -158,6 +158,7 @@ mod tests {
             keyboard,
             pointer,
             touchpad,
+            tablet: None,
         }
     }
 

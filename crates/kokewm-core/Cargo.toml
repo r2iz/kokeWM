@@ -16,6 +16,7 @@ testkit = [
   "koke-gpu/testing",
   "dep:wayland-protocols-wlr",
   "dep:wayland-protocols-misc",
+  "wayland-protocols-plasma/client",
 ]
 # Builds the in-crate `gpu_tests` modules. A GPU is then required; run them through
 # scripts/check-gpu.sh.
@@ -59,6 +60,9 @@ koke-text.workspace = true
 smithay = { workspace = true, features = ["wayland_frontend", "desktop", "backend_drm", "backend_gbm", "backend_session_libseat", "backend_libinput", "backend_udev"] }
 wayland-client.workspace = true
 wayland-protocols.workspace = true
+wayland-protocols-plasma.workspace = true
+# The bindings of xdg-session-management (`protocols::xdg_session_management::wire`; ADR-038).
+wayland-scanner.workspace = true
 calloop = { workspace = true, features = ["signals"] }
 calloop-wayland-source.workspace = true
 # net: SO_PEERCRED (testkit's host_input guard, the IPC socket; M2's privileged clients),
@@ -71,6 +75,8 @@ nix.workspace = true
 # AUTH_MAGIC(0) in output::drm::kms (whether a refused modeset lost the DRM master); tests
 # also build drm::control::Mode values with it, which drm-rs has no constructor for.
 drm-ffi.workspace = true
+# The EI sockets of the remote desktop and input capture portals (`ei`, ADR-042).
+reis.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 # outputs.toml (app::profiles) and config.toml (M2 stage 1, A8).

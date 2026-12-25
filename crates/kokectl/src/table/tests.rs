@@ -22,15 +22,22 @@ fn every_example_has_the_shape_of_its_command_alone() {
 fn the_synopsis_shows_words_values_tails_and_flags() {
     let synopses: Vec<String> = COMMANDS.iter().map(|spec| spec.synopsis()).collect();
     for expected in [
-        "outputs",
         "output NAME scale SCALE [--save]",
         "output NAME hdr on|off|toggle [--sdr-white N] [--peak N] [--min N] [--save]",
         "output NAME|* power on|off",
         "output NAME vrr off|on-demand|always [--save]",
+        "output NAME mirror SOURCE|off [--save]",
         "output test [NAME=SETTING[,SETTING...] ...]",
         "events [--kind KIND[,KIND...]]...",
         "debug toplevels [--focused]",
-        "debug ui [WINDOW]",
+        "debug ui [WINDOW|--focused]",
+        "outputs [--json]",
+        "toplevel activate WINDOW|--focused [--json]",
+        "toplevel maximize|minimize|fullscreen WINDOW|--focused on|off|toggle [--json]",
+        "toplevel move WINDOW|--focused X Y [--output NAME] [--json]",
+        "toplevel resize WINDOW|--focused WIDTH HEIGHT [--json]",
+        "toplevel send WINDOW|--focused [--workspace WORKSPACE] [--output NAME] [--json]",
+        "session exit [--json]",
         "effects reset [EFFECT]",
         "screenshot window [--focused] [--id WINDOW] [--no-shadow] [-o FILE|-]",
         "completions bash|zsh|fish",
@@ -55,14 +62,27 @@ fn what_has_no_commands_shape_matches_none() {
         "output DP-2 scale 1.5 --save=yes",
         "output DP-2 scale 1.5 extra",
         "output DP-2 hdr on --peak",
+        "output DP-2 mirror",
+        "output DP-2 mirror --save",
         "output status extra",
         "version --save",
         "events extra",
         "events --kind",
         "events --verbose",
         "debug ui a b",
-        "debug ui --focused",
+        "debug ui --focused 0000002a.7",
+        "debug ui --all",
         "debug toplevels --focused --focused",
+        "agent offer 1 --window --focused",
+        "toplevel activate",
+        "toplevel activate --all",
+        "toplevel activate --focused 0000002a.7",
+        "toplevel maximize --focused",
+        "toplevel move 0000002a.7 10",
+        "toplevel resize 0000002a.7 10 20 --output DP-2",
+        "toplevel list --json --json",
+        "session",
+        "session exit now",
         "effects reset zap expo",
         "completions",
         "completions bash zsh",
@@ -75,6 +95,12 @@ fn what_has_no_commands_shape_matches_none() {
         "output test",
         "output test DP-2=off DP-4=on",
         "debug ui",
+        "debug ui --focused",
+        "outputs --json",
+        "toplevel activate --focused",
+        "toplevel minimize 0000002a.7 on --json",
+        "toplevel move --focused -10 -20.5 --output=DP-2",
+        "toplevel send --focused --output DP-2 --workspace 2",
         "help",
         "help debug ui",
     ] {
@@ -107,7 +133,7 @@ fn what_may_come_next_follows_the_words_then_the_flags_and_tail() {
         assert!(output.contains(&next), "{next:?}: {output:?}");
     }
     let named = next("output DP-2");
-    for word in ["scale", "hdr", "color", "power", "vrr"] {
+    for word in ["scale", "hdr", "color", "power", "vrr", "mirror"] {
         assert!(named.contains(&Next::Word(word)), "{word}: {named:?}");
     }
     assert_eq!(
@@ -127,12 +153,21 @@ fn what_may_come_next_follows_the_words_then_the_flags_and_tail() {
         [Next::Value(Value::Number("N"))]
     );
     assert_eq!(
+        next("output DP-2 mirror"),
+        [Next::Value(Value::MirrorSource)]
+    );
+    assert_eq!(next("output DP-2 mirror off"), [Next::Word("--save")]);
+    assert_eq!(
         next("events --kind toplevels"),
         [Next::Word("--kind")],
         "--kind repeats"
     );
     assert_eq!(next("events --kind"), [Next::Value(Value::Kinds)]);
-    assert_eq!(next("debug ui"), [Next::Value(Value::Window)]);
+    assert_eq!(next("debug ui"), [Next::Value(Value::WindowOrFocused)]);
+    assert_eq!(
+        next("toplevel move --focused 10 20"),
+        [Next::Word("--output"), Next::Word("--json")]
+    );
     assert_eq!(next("debug ui 0000002a.7"), []);
     assert_eq!(
         next("output test DP-2=off"),
@@ -167,9 +202,9 @@ fn a_topic_is_the_commands_that_start_with_its_words() {
     let synopses =
         |t: &str| -> Vec<String> { topic(&words(t)).iter().map(|s| s.synopsis()).collect() };
     assert_eq!(synopses("").len(), COMMANDS.len());
-    assert_eq!(synopses("debug ui"), ["debug ui [WINDOW]"]);
+    assert_eq!(synopses("debug ui"), ["debug ui [WINDOW|--focused]"]);
     let output = synopses("output");
-    assert_eq!(output.len(), 8, "{output:#?}");
+    assert_eq!(output.len(), 9, "{output:#?}");
     assert!(
         output.iter().all(|s| s.starts_with("output ")),
         "{output:#?}"

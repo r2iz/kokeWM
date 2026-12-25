@@ -15,7 +15,8 @@ use koke_color::{
 };
 use koke_geom::{Scale120, Transform};
 use koke_ipc::{
-    ErrorCode, FlickerMitigationMode, OutputSelector, PROTOCOL_VERSION, Request, Response, reply,
+    ErrorCode, FlickerMitigationMode, OutputSelector, PROTOCOL_VERSION, Request, Response,
+    WindowSelector, reply,
 };
 use koke_render::FrameTimes;
 use koke_resource::census::CensusSnapshot;
@@ -34,7 +35,8 @@ use crate::app::effects::{Effect, Scope};
 use crate::app::frame_counts::{Attempt, FrameCounts};
 use crate::app::frame_times::RecentFrame;
 use crate::app::output_change::{
-    OutputChange, OutputChangeError, OutputSet, PowerChange, TestedOutputs,
+    MirrorChange, OutputChange, OutputChangeError, OutputSet, PowerChange, ShownMirror,
+    TestedOutputs,
 };
 use crate::app::output_config::ConfigureOutputsError;
 use crate::app::outputs::{OutputEntry, Outputs};
@@ -58,6 +60,7 @@ use crate::input::OutputId;
 use crate::output::configure::{ConfigureError, DesiredColor, HeadId, Power};
 use crate::output::vrr::VrrMode;
 use crate::vk_smithay::renderer::capture::{CAPTURE_BUFFERS, CAPTURE_READBACK};
+use crate::wm::groups::GroupId;
 
 /// How far, in 120ths, a scale may be from the nearest one kokeWM shows and still be taken
 /// as that one: the decimal digits of a 120th (1.3333 is 160/120, 1.333 is refused).
@@ -74,6 +77,17 @@ pub(crate) trait IpcTarget: AppData {
 
     /// Powers outputs on or off as `change` says (kokectl's `output NAME|* power`).
     fn power_outputs(&mut self, change: &PowerChange) -> Result<(), OutputChangeError>;
+
+    /// Changes what one output mirrors as `change` says (kokectl's `output NAME mirror`).
+    /// Unsupported unless a backend overrides it.
+    fn mirror_output(&mut self, _change: &MirrorChange) -> Result<(), OutputChangeError> {
+        Err(OutputChangeError::Unsupported)
+    }
+
+    /// The outputs that mirror another one. None unless a backend overrides it.
+    fn mirrors(&self) -> Vec<ShownMirror> {
+        Vec::new()
+    }
 
     /// Restarts the supervised service `svc` (kokectl's `ime restart` and `policy
     /// restart`): its running instance is ended and the next starts once it is over.
@@ -144,6 +158,12 @@ pub(crate) trait IpcTarget: AppData {
         self.state_mut().blur_status()
     }
 
+    /// Ends the session at the end of this loop iteration, as the exit binding does (`session
+    /// exit`). Returns whether it does: false unless a backend overrides it.
+    fn end_session(&mut self) -> bool {
+        false
+    }
+
     /// The windows' decorations (`debug ui`, m6-plan 3 の 49): as the app's `State` holds
     /// them, with their counts (`None`: none, every window `unknown`).
     fn decorations(&mut self) -> Option<&dyn ShowsDecorations> {
@@ -180,6 +200,27 @@ pub(crate) fn answer(target: &mut impl IpcTarget, request: Request) -> Response 
         Request::ToplevelClose { id } => {
             shell::toplevel_action(target.state_mut(), &id, TaskbarAction::Close)
         }
+        Request::ToplevelState { id, state, to } => {
+            shell::toplevel_state(target.state_mut(), &id, state, to)
+        }
+        Request::ToplevelMove { id, x, y, output } => {
+            shell::toplevel_request(target.state_mut(), &id, |state, id| {
+                state.move_window(id, (x, y), output.as_deref())
+            })
+        }
+        Request::ToplevelResize { id, width, height } => {
+            shell::toplevel_request(target.state_mut(), &id, |state, id| {
+                state.resize_window(id, (width, height))
+            })
+        }
+        Request::ToplevelSend {
+            id,
+            workspace,
+            output,
+        } => shell::toplevel_request(target.state_mut(), &id, |state, id| {
+            state.send_window(id, workspace.map(GroupId), output.as_deref())
+        }),
+        Request::SessionExit => shell::session_exit(target),
         Request::WorkspaceList => Response::ok(&shell::workspace_list(target.state_mut())),
         Request::WorkspaceActivate { id } => shell::workspace_activate(target.state_mut(), id),
         Request::EffectsStatus => Response::ok(&effects(target)),
@@ -192,6 +233,7 @@ pub(crate) fn answer(target: &mut impl IpcTarget, request: Request) -> Response 
         ),
         Request::Outputs => Response::ok(&outputs(target)),
         Request::ConfigReload => reload_config(target.state_mut()),
+        Request::ShortcutsList => Response::ok(&target.state_mut().global_shortcuts_list()),
         Request::OutputScale {
             output,
             scale,
@@ -255,6 +297,17 @@ pub(crate) fn answer(target: &mut impl IpcTarget, request: Request) -> Response 
                 save,
             },
         ),
+        Request::OutputMirror {
+            output,
+            source,
+            save,
+        } => target
+            .mirror_output(&MirrorChange {
+                output,
+                source,
+                save,
+            })
+            .map_or_else(output_error, |()| Response::ok(&())),
         Request::OutputTest { changes } => test_outputs(target, changes),
         Request::ImeRestart => restart(
             target,
@@ -538,10 +591,18 @@ fn toplevels(state: &mut State, focused: bool) -> Response {
 /// one), as [`decorations::answer`] says.
 fn debug_ui(
     target: &mut impl IpcTarget,
-    window: Option<String>,
+    window: Option<WindowSelector>,
     text_page: Option<koke_ipc::TextPage>,
 ) -> Response {
     let state = target.state_mut();
+    let window = match window {
+        Some(WindowSelector::Focused) => match shell::focused(state) {
+            Ok(id) => Some(id),
+            Err(missing) => return missing,
+        },
+        Some(WindowSelector::Id(id)) => Some(id),
+        None => None,
+    };
     state.refresh_published();
     let list = state.toplevel_list();
     let toplevels: Vec<Mapped> = list
@@ -1328,6 +1389,8 @@ fn output_error(error: OutputChangeError) -> Response {
             ErrorCode::Unsupported
         }
         OutputChangeError::Paused
+        | OutputChangeError::Mirror { .. }
+        | OutputChangeError::MirrorPower { .. }
         | OutputChangeError::Rules { .. }
         | OutputChangeError::Refused(_)
         | OutputChangeError::StepsRefused(_) => ErrorCode::Refused,
@@ -1390,6 +1453,7 @@ fn outputs(target: &mut impl IpcTarget) -> reply::Outputs {
         .map(|(_, entry)| entry.head)
         .collect();
     let colors: Vec<DesiredColor> = heads.iter().map(|&h| target.output_color(h)).collect();
+    let mirrors = target.mirrors().into_iter().map(mirror).collect();
     let outputs: &Outputs = &target.state_mut().outputs;
     reply::Outputs {
         outputs: outputs
@@ -1397,6 +1461,25 @@ fn outputs(target: &mut impl IpcTarget) -> reply::Outputs {
             .zip(colors)
             .map(|((_, entry), color)| output(entry, color))
             .collect(),
+        mirrors,
+    }
+}
+
+fn mirror(shown: ShownMirror) -> reply::Mirror {
+    let identity = shown.identity;
+    reply::Mirror {
+        name: identity.connector,
+        make: identity.make,
+        model: identity.model,
+        serial: identity.serial,
+        mode: reply::Mode {
+            width: shown.mode.size.w(),
+            height: shown.mode.size.h(),
+            refresh_mhz: Some(shown.mode.refresh_mhz).filter(|&mhz| mhz > 0),
+        },
+        transform: transform_name(shown.transform).into(),
+        hdr: matches!(shown.color, DesiredColor::Hdr(_)),
+        source: shown.source,
     }
 }
 
@@ -1469,11 +1552,12 @@ mod tests {
     use crate::app::control::ControlError;
     use crate::app::deferred::AppData;
     use crate::app::output_change::{
-        OutputChange, OutputChangeError, OutputSet, PowerChange, RefusedOutputStep, TestedOutputs,
+        MirrorChange, OutputChange, OutputChangeError, OutputSet, PowerChange, RefusedOutputStep,
+        ShownMirror, TestedOutputs,
     };
     use crate::app::output_config::{ConfigureOutputsError, Step};
-    use crate::app::profiles::OutputSettings;
     use crate::app::profiles::file::ProfilesError;
+    use crate::app::profiles::{MirrorProblem, OutputSettings};
     use crate::app::services::RestartError;
     use crate::app::supervisor::{ServiceId, SupervisorError};
     use crate::app::vrr::{VrrReason, VrrReport};
@@ -1491,6 +1575,9 @@ mod tests {
         fixture: Fixture,
         changes: Vec<OutputChange>,
         powers: Vec<PowerChange>,
+        mirrorings: Vec<MirrorChange>,
+        /// What `mirrors` hands out.
+        mirrors: Vec<ShownMirror>,
         restarts: Vec<ServiceId>,
         services: Vec<ServiceId>,
         refusal: Option<OutputChangeError>,
@@ -1528,6 +1615,8 @@ mod tests {
                 fixture,
                 changes: Vec::new(),
                 powers: Vec::new(),
+                mirrorings: Vec::new(),
+                mirrors: Vec::new(),
                 restarts: Vec::new(),
                 services: Vec::new(),
                 refusal: None,
@@ -1569,6 +1658,15 @@ mod tests {
         fn power_outputs(&mut self, change: &PowerChange) -> Result<(), OutputChangeError> {
             self.powers.push(change.clone());
             self.refusal.take().map_or(Ok(()), Err)
+        }
+
+        fn mirror_output(&mut self, change: &MirrorChange) -> Result<(), OutputChangeError> {
+            self.mirrorings.push(change.clone());
+            self.refusal.take().map_or(Ok(()), Err)
+        }
+
+        fn mirrors(&self) -> Vec<ShownMirror> {
+            self.mirrors.clone()
         }
 
         fn restart_service(&mut self, svc: ServiceId) -> Result<(), RestartError> {
@@ -1638,6 +1736,92 @@ mod tests {
         )> {
             self.counts.clone()
         }
+    }
+
+    /// ADR-041: the change reaches the backend whole; what cannot be mirrored, and the power of
+    /// a mirror alone, are refused with the reason.
+    #[test]
+    fn output_mirror_changes_what_the_output_mirrors_or_says_why_not() {
+        let mut target = Target::with_one_output();
+        let ask = |source: Option<&str>| Request::OutputMirror {
+            output: "DP-4".into(),
+            source: source.map(Into::into),
+            save: source.is_some(),
+        };
+
+        assert_eq!(ok(target.answer(ask(Some("DP-2")))), Value::Null);
+        assert_eq!(ok(target.answer(ask(None))), Value::Null);
+        let change = |source: Option<&str>| MirrorChange {
+            output: "DP-4".into(),
+            source: source.map(Into::into),
+            save: source.is_some(),
+        };
+        assert_eq!(target.mirrorings, [change(Some("DP-2")), change(None)]);
+
+        target.refusal = Some(OutputChangeError::Mirror {
+            output: "DP-4".into(),
+            problem: MirrorProblem::Cycle("DP-2".into()),
+        });
+        let (code, message) = error(target.answer(ask(Some("DP-2"))));
+        assert_eq!(code, ErrorCode::Refused);
+        assert_eq!(
+            message,
+            "DP-4: DP-2 mirrors this output, and two outputs cannot mirror each other"
+        );
+
+        target.refusal = Some(OutputChangeError::MirrorPower {
+            output: "DP-4".into(),
+            mirrored: "DP-2".into(),
+        });
+        let (code, message) = error(target.answer(Request::OutputPower {
+            output: OutputSelector::Named("DP-4".into()),
+            on: false,
+        }));
+        assert_eq!(code, ErrorCode::Refused);
+        assert_eq!(message, "DP-4 mirrors DP-2, whose power it follows");
+    }
+
+    /// The mirrors are listed apart from the outputs of the desktop, with what they mirror.
+    #[test]
+    fn outputs_lists_the_mirrors_apart() {
+        let mut target = Target::with_one_output();
+        let mirror = ShownMirror {
+            identity: crate::output::configure::HeadIdentity {
+                make: "IOC".into(),
+                model: "27M2V".into(),
+                serial: "S4".into(),
+                connector: "DP-4".into(),
+            },
+            mode: crate::output::configure::Mode {
+                size: Size::new(1920, 1080).unwrap(),
+                refresh_mhz: 60_000,
+            },
+            transform: Transform::_90,
+            color: DesiredColor::Hdr(ColorOverrides::default()),
+            source: Some("DP-2".into()),
+        };
+        let black = ShownMirror {
+            color: DesiredColor::Sdr,
+            source: None,
+            ..mirror.clone()
+        };
+        target.mirrors = vec![mirror, black];
+
+        let outputs: Outputs = reply::decode(ok(target.answer(Request::Outputs))).unwrap();
+
+        assert_eq!(outputs.outputs.len(), 1);
+        let [first, second] = &outputs.mirrors[..] else {
+            panic!("two mirrors, not {:?}", outputs.mirrors);
+        };
+        assert_eq!(
+            (first.name.as_str(), first.model.as_str()),
+            ("DP-4", "27M2V")
+        );
+        assert_eq!((first.mode.width, first.mode.height), (1920, 1080));
+        assert_eq!(first.transform, "90");
+        assert!(first.hdr && !second.hdr);
+        assert_eq!(first.source.as_deref(), Some("DP-2"));
+        assert_eq!(second.source, None);
     }
 
     /// m5a-plan X2 "`kokectl output test` の答え": the changes reach the backend as changes
@@ -2698,7 +2882,7 @@ mod tests {
 
         let mpv = expected[1].0.clone();
         let one: reply::Ui = reply::decode(ok(target.answer(Request::DebugUi {
-            window: Some(mpv.clone()),
+            window: Some(mpv.as_str().into()),
             text_page: None,
         })))
         .unwrap();
@@ -3016,6 +3200,7 @@ mod tests {
                         reason: "no bandwidth".into(),
                         cause: crate::output::configure::FirstFailure::Kms,
                         off: vec![HeadId(535)],
+                        not_yet: Vec::new(),
                     },
                 ))),
                 ErrorCode::Failed,
@@ -3028,6 +3213,7 @@ mod tests {
                         reason: "its first frame: rendering failed: out of memory".into(),
                         cause: crate::output::configure::FirstFailure::Other,
                         off: vec![HeadId(521)],
+                        not_yet: Vec::new(),
                     },
                 ))),
                 ErrorCode::Failed,

@@ -7,11 +7,17 @@
 //!    seat forgets it as the client's). The app tells the mode of every release meanwhile,
 //!    wherever it goes and whoever took its press (the switcher's modifier let go);
 //! 2. the bindings, unless the screen is locked or a client inhibits the shortcuts (a
-//!    binding's flags may allow either; this is stage 3, the shortcuts inhibitor);
+//!    binding's flags may allow either; this is stage 3, the shortcuts inhibitor). Before
+//!    the policy's bindings, never the configuration's, come the applications' global
+//!    shortcuts of the keys the user gave them; after them, the others (`shortcut_keys`,
+//!    ADR-037). They are a physical keyboard's alone, never while the screen is locked, and
+//!    take the key or only watch it;
+//!    2. (b) Escape while a client's drag may carry a window (`app::toplevel_drag`), which it
+//!    cancels, unless the screen is locked;
 //! 4. the input method's keyboard grab, never while the screen is locked;
 //! 5. the client with the keyboard focus.
 //!
-//! The router keeps a ledger of the presses that stages 1, 1b, 2 and 4 took, and only of
+//! The router keeps a ledger of the presses that stages 1, 1b, 2, 2b and 4 took, and only of
 //! those: their releases are swallowed, or go to the input method that took the press,
 //! whatever changed in between (a press the mode took has its release swallowed even
 //! after the mode ended). Presses that reached the client are Smithay's (its
@@ -26,12 +32,13 @@
 mod virtual_keys;
 
 use koke_time::MonoTime;
-use smithay::input::keyboard::Keycode;
+use smithay::input::keyboard::{Keycode, Keysym};
 
 use super::KeyInput;
 use super::binding::{Action, BindingFlags, EmergencyAction, ModKey, Mods};
 use super::emergency;
 use super::repeat::{BindingRepeat, RepeatInfo};
+use super::shortcut_keys::ShortcutKeys;
 use super::table::BindingTable;
 use virtual_keys::{SeatKey, VirtualKeys};
 
@@ -46,6 +53,8 @@ pub(crate) struct RouteContext {
     pub(crate) im_grab: bool,
     /// An overview mode owns the keyboard (`app::overview`).
     pub(crate) overview: bool,
+    /// Escape cancels the drag in progress (`app::toplevel_drag`).
+    pub(crate) escape_cancels_drag: bool,
 }
 
 impl RouteContext {
@@ -65,13 +74,16 @@ pub(crate) enum KeyRoute {
     Client,
     /// To the input method's keyboard grab.
     InputMethod,
-    /// Nowhere: the release of a press the router took (a binding's, an emergency
-    /// combination's, or the input method's once [`KeyRouter::im_released`] gave it up).
+    /// Nowhere: a press a global shortcut takes, or the release of a press the router took
+    /// (a shortcut's, a binding's, an emergency combination's, or the input method's once
+    /// [`KeyRouter::im_released`] gave it up).
     Swallow,
     /// Nowhere; the loop carries out the action.
     Action(Action),
     /// To the overview mode that owns the keyboard.
     Overview,
+    /// Nowhere; the drag in progress is cancelled.
+    CancelDrag,
 }
 
 /// Where the release of a press the router took goes.
@@ -90,6 +102,7 @@ pub(crate) struct KeyRouter {
     /// The presses of the virtual keyboards, until their releases.
     virtual_keys: VirtualKeys,
     repeat: BindingRepeat,
+    shortcuts: ShortcutKeys,
 }
 
 impl KeyRouter {
@@ -109,7 +122,20 @@ impl KeyRouter {
             taken: Vec::new(),
             virtual_keys: VirtualKeys::default(),
             repeat: BindingRepeat::default(),
+            shortcuts: ShortcutKeys::default(),
         }
+    }
+
+    /// The bindings.
+    pub(crate) fn bindings(&self) -> &BindingTable {
+        &self.table
+    }
+
+    /// The applications' global shortcuts. The releases of their keys are the app's to tell
+    /// ([`ShortcutKeys::release`]): some do not come through [`Self::route`] (a key another
+    /// keyboard holds too).
+    pub(crate) fn shortcuts(&mut self) -> &mut ShortcutKeys {
+        &mut self.shortcuts
     }
 
     /// The emergency combination of `code` with `mods` held, if any (see
@@ -121,29 +147,33 @@ impl KeyRouter {
 
     /// Where `k` goes (see the module documentation).
     pub(crate) fn route(&mut self, k: &KeyInput<'_>, cx: &RouteContext) -> KeyRoute {
-        self.route_physical(k, cx, self.emergency(k.code, k.mods))
+        self.route_physical(k, cx, k.mods, self.emergency(k.code, k.mods))
     }
 
-    /// A physical key whose emergency was checked separately from the seat's modifiers.
+    /// A physical key while a virtual keyboard holds keys too: `held` are the modifiers the
+    /// physical keyboards hold, which alone count for the emergency combinations (checked
+    /// separately) and the global shortcuts.
     pub(crate) fn route_physical(
         &mut self,
         k: &KeyInput<'_>,
         cx: &RouteContext,
+        held: Mods,
         emergency: Option<EmergencyAction>,
     ) -> KeyRoute {
-        self.route_press_or_release(k, cx, true, emergency)
+        self.route_press_or_release(k, cx, Some(held), emergency)
     }
 
     /// Remote key presses have no emergency privileges and are lock input only while locked.
     pub(crate) fn route_remote(&mut self, k: &KeyInput<'_>, cx: &RouteContext) -> KeyRoute {
-        self.route_press_or_release(k, cx, false, None)
+        self.route_press_or_release(k, cx, None, None)
     }
 
+    /// `physical`: the modifiers the physical keyboards hold, if `k` is one of theirs.
     fn route_press_or_release(
         &mut self,
         k: &KeyInput<'_>,
         cx: &RouteContext,
-        physical: bool,
+        physical: Option<Mods>,
         emergency: Option<EmergencyAction>,
     ) -> KeyRoute {
         if !k.pressed {
@@ -159,9 +189,10 @@ impl KeyRouter {
         self.repeat.stop();
         // A press whose release never came gives its key up.
         self.taken.retain(|(code, _)| *code != k.code);
-        if cx.locked && !physical {
+        if cx.locked && physical.is_none() {
             return KeyRoute::Client;
         }
+        let binding = self.table.find(k, |flags| cx.allows(flags));
         let (release, route) = if let Some(action) = emergency {
             (
                 Release::Swallow,
@@ -169,12 +200,23 @@ impl KeyRouter {
             )
         } else if cx.overview && !cx.locked {
             (Release::Swallow, KeyRoute::Overview)
-        } else if let Some(binding) = self.table.find(k, |flags| cx.allows(flags)) {
+        } else if let Some(mods) = physical
+            && !cx.locked
+            && (self.shortcuts).press(
+                &KeyInput { mods, ..*k },
+                cx.shortcuts_inhibited,
+                binding.map(|b| b.tier),
+            )
+        {
+            (Release::Swallow, KeyRoute::Swallow)
+        } else if let Some(binding) = binding {
             let action = binding.action.clone();
             if binding.spec.flags.repeat {
                 self.repeat.start(k.code, binding.clone(), k.time);
             }
             (Release::Swallow, KeyRoute::Action(action))
+        } else if cx.escape_cancels_drag && !cx.locked && k.syms.contains(&Keysym::Escape) {
+            (Release::Swallow, KeyRoute::CancelDrag)
         } else if cx.im_grab && !cx.locked {
             (Release::InputMethod, KeyRoute::InputMethod)
         } else {
@@ -271,9 +313,11 @@ mod tests {
 
     use super::{KeyInput, KeyRoute, KeyRouter, RouteContext, VirtualRoute};
     use crate::input::binding::{
-        Action, BindingError, BindingFlags, EmergencyAction, ModKey, Mods, PolicyBindingId, Tier,
+        Action, BindingError, BindingFlags, BindingSpec, EmergencyAction, ModKey, Mods,
+        PolicyBindingId, Tier,
     };
     use crate::input::repeat::RepeatInfo;
+    use crate::input::shortcut_keys::{Edge, ShortcutKey, ShortcutNumber};
     use crate::input::table::{BindingRefused, BindingTable, DeclareError};
 
     /// evdev codes, which xkb shifts by 8.
@@ -325,24 +369,28 @@ mod tests {
         shortcuts_inhibited: false,
         im_grab: false,
         overview: false,
+        escape_cancels_drag: false,
     };
     const INHIBITED: RouteContext = RouteContext {
         locked: false,
         shortcuts_inhibited: true,
         im_grab: false,
         overview: false,
+        escape_cancels_drag: false,
     };
     const GRAB: RouteContext = RouteContext {
         locked: false,
         shortcuts_inhibited: false,
         im_grab: true,
         overview: false,
+        escape_cancels_drag: false,
     };
     const FREE: RouteContext = RouteContext {
         locked: false,
         shortcuts_inhibited: false,
         im_grab: false,
         overview: false,
+        escape_cancels_drag: false,
     };
     /// An overview mode owns the keyboard (while the input method would grab it).
     const MODE: RouteContext = RouteContext {
@@ -395,6 +443,19 @@ mod tests {
         router.set_bindings(table);
         router
     }
+
+    /// `router` with a global shortcut of the user's keys `keys`.
+    fn with_shortcut(mut router: KeyRouter, keys: &str, consume: bool) -> KeyRouter {
+        router.shortcuts().set(vec![ShortcutKey {
+            number: SHORTCUT,
+            spec: BindingSpec::parse(keys, ModKey::Super).expect("keys"),
+            consume,
+            configured: true,
+        }]);
+        router
+    }
+
+    const SHORTCUT: ShortcutNumber = ShortcutNumber(7);
 
     fn plain(spec: &str, action: Action) -> (&str, BindingFlags, Action) {
         (spec, BindingFlags::default(), action)
@@ -506,6 +567,7 @@ mod tests {
             shortcuts_inhibited: true,
             im_grab: true,
             overview: true,
+            escape_cancels_drag: true,
         };
         let esc = [sym(keysyms::KEY_Escape)];
         let p = [sym(keysyms::KEY_p)];
@@ -1160,6 +1222,120 @@ mod tests {
         };
         assert_eq!(
             router.route(&key(KEY_A, true, NONE, &a), &locked_mode),
+            KeyRoute::Client
+        );
+    }
+
+    fn edges(router: &mut KeyRouter) -> Vec<Edge> {
+        router.shortcuts().take_edges()
+    }
+
+    /// ADR-037: a shortcut's key goes nowhere else, nor does its release, and one only
+    /// watched goes on (here to the input method).
+    #[test]
+    fn a_global_shortcut_takes_its_key_or_watches_it() {
+        let q = [sym(keysyms::KEY_q)];
+        let mut router = with_shortcut(router_with(&[]), "Q", true);
+        assert_eq!(
+            router.route(&key(KEY_Q, true, NONE, &q), &GRAB),
+            KeyRoute::Swallow
+        );
+        assert_eq!(edges(&mut router), [Edge::Down(SHORTCUT)]);
+        assert_eq!(
+            router.route(&key(KEY_Q, false, NONE, &q), &GRAB),
+            KeyRoute::Swallow
+        );
+        assert_eq!(edges(&mut router), [], "the app tells the release");
+
+        let mut router = with_shortcut(router_with(&[]), "Q", false);
+        assert_eq!(
+            router.route(&key(KEY_Q, true, NONE, &q), &GRAB),
+            KeyRoute::InputMethod
+        );
+        assert_eq!(edges(&mut router), [Edge::Down(SHORTCUT)]);
+        assert_eq!(router.im_released(), [code(KEY_Q)]);
+    }
+
+    /// ADR-037: neither a virtual keyboard, nor the lock, nor an overview mode, nor an
+    /// emergency combination sets a shortcut off, and their keys go where they went.
+    #[test]
+    fn a_global_shortcut_is_a_physical_keyboards_on_the_desktop() {
+        let q = [sym(keysyms::KEY_q)];
+        let mut router = with_shortcut(router_with(&[]), "Q", true);
+        let press = key(KEY_Q, true, NONE, &q);
+        assert_eq!(router.route_remote(&press, &FREE), KeyRoute::Client);
+        assert_eq!(router.route(&press, &LOCKED), KeyRoute::Client);
+        assert_eq!(router.route(&press, &MODE), KeyRoute::Overview);
+        assert_eq!(router.route(&press, &INHIBITED), KeyRoute::Client);
+        assert_eq!(edges(&mut router), []);
+
+        let mut router = with_shortcut(router_with(&[]), "Ctrl+Alt+F1", true);
+        assert_eq!(
+            router.route(&key(KEY_F1, true, CTRL_ALT, &[sym(keysyms::KEY_F1)]), &FREE),
+            KeyRoute::Action(Action::Emergency(EmergencyAction::SwitchVt(1)))
+        );
+        assert_eq!(edges(&mut router), []);
+    }
+
+    /// ADR-037: the user's own bindings first, then the user's keys for a shortcut, then
+    /// the policy's bindings.
+    #[test]
+    fn a_global_shortcut_comes_between_the_configurations_and_the_policys_bindings() {
+        let q = [sym(keysyms::KEY_q)];
+        let press = key(KEY_Q, true, SUPER, &q);
+        let configured = router_with(&[plain("Mod+Q", Action::Lock)]);
+        let mut router = with_shortcut(configured, "Mod+Q", true);
+        assert_eq!(router.route(&press, &FREE), KeyRoute::Action(Action::Lock));
+        assert_eq!(edges(&mut router), []);
+
+        let mut table = BindingTable::new(ModKey::Super);
+        table
+            .declare(
+                Tier::Policy,
+                "Mod+Q",
+                BindingFlags::default(),
+                Action::Policy(PolicyBindingId(1)),
+            )
+            .expect("free keys");
+        router.set_bindings(table);
+        assert_eq!(router.route(&press, &FREE), KeyRoute::Swallow);
+        assert_eq!(edges(&mut router), [Edge::Down(SHORTCUT)]);
+    }
+
+    /// While a client's drag may carry a window, Escape cancels it: no client and no input
+    /// method gets the press nor, once the drag is gone, its release. A binding goes first, and
+    /// the lock.
+    #[test]
+    fn escape_cancels_a_drag_and_goes_nowhere() {
+        let mut router = router_with(&[plain("Super+Escape", Action::Exit)]);
+        let dragging = RouteContext {
+            escape_cancels_drag: true,
+            ..GRAB
+        };
+        let esc = [sym(keysyms::KEY_Escape)];
+        let a = [sym(keysyms::KEY_a)];
+        assert_eq!(
+            router.route(&key(KEY_ESC, true, NONE, &esc), &dragging),
+            KeyRoute::CancelDrag
+        );
+        assert_eq!(
+            router.route(&key(KEY_ESC, false, NONE, &esc), &FREE),
+            KeyRoute::Swallow
+        );
+        assert_eq!(
+            router.route(&key(KEY_A, true, NONE, &a), &dragging),
+            KeyRoute::InputMethod
+        );
+        assert_eq!(
+            router.route(&key(KEY_ESC, true, SUPER, &esc), &dragging),
+            KeyRoute::Action(Action::Exit)
+        );
+        let locked = RouteContext {
+            escape_cancels_drag: true,
+            ..LOCKED
+        };
+        assert_eq!(
+            router.route(&key(KEY_ESC, true, NONE, &esc), &locked),
             KeyRoute::Client
         );
     }

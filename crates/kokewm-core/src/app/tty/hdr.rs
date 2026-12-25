@@ -33,6 +33,7 @@ use koke_time::{Clock, MonoTime};
 use super::color::{ColorChoiceError, HdrMode, OutputColorChoice, choose};
 use super::hdr_toggle::HdrSchedule;
 use crate::app::color::outputs::{OutputColorEpoch, OutputColorStates};
+use crate::app::present_failures::was_busy;
 use crate::backend::tty::color::{ColorApplyError, ConnectorColor, ConnectorColorState, ReadBack};
 use crate::backend::tty::edid::HdrSink;
 use crate::elements::scene::SceneSnapshot;
@@ -45,6 +46,7 @@ use crate::output::presenter::for_want_of_fds;
 use crate::output::render_state::{FrameError, FrameOutcome};
 use crate::output::{
     EncodePlan, InvalidateReason, OutputRenderState, OutputSceneOps, OutputViewSource, PlaneFlags,
+    PresentError,
 };
 pub(crate) use failing::{Failing, Faults};
 
@@ -62,14 +64,20 @@ pub(crate) const SWITCH_ABANDONED: &str = "color switch abandoned: the black fra
 /// not a modeset.
 pub(crate) const FIRST_FRAME_RETRY: &str =
     "the first frame of the color switch was refused; presenting it again with the whole state";
-/// The first frame of the new color failed for want of fds: the switch keeps its step and
-/// presents it again at the present's retry (judgment-log J-10122; H1-5).
-pub(crate) const FIRST_FRAME_WAITS: &str =
-    "the first frame of the color switch failed for want of fds; presenting it again later";
+/// A frame of the switch failed for want of fds (its first frame only), or found the GPU or
+/// KMS busy: the switch keeps its step and presents it again at the present's retry
+/// (judgment-log J-10122; H1-5).
+pub(crate) const FRAME_WAITS: &str =
+    "a frame of the color switch failed for now; presenting it again later";
 /// The rollback's SetFormat failed for want of fds: the rollback keeps its step and sets the
 /// format again at the present's retry (judgment-log J-11489; W8-R3#3(b)).
 pub(crate) const SET_FORMAT_WAITS: &str =
     "the rollback's scanout format failed for want of fds; setting it again later";
+/// How long a frame of a switch waits for a busy GPU or KMS before it is taken as refused: a
+/// switch is black meanwhile. Two waits (the new color's first frame, then the rollback's) end
+/// before the lasting busy KMS ends the session (`present_failures::Cause::BusyWithLease`: as
+/// long as a flip may be pending, 12 s).
+const BUSY_FOR: Duration = Duration::from_secs(5);
 /// A step failed: the switch rolls back.
 pub(crate) const STEP_FAILED: &str = "a step of the color switch failed; rolling back";
 /// The rollback failed: the session ends (exit code 4), and the guard restores SDR.
@@ -236,6 +244,9 @@ pub(crate) struct Target<'a, S, C, V, K> {
     /// rollback SetFormat whose errno does not tell whether it failed for want of fds
     /// (`presenter::for_want_of_fds`).
     pub(crate) at_fd_limit: fn() -> bool,
+    /// Whether a part of the device is leased (ADR-044): KMS may be busy then with a commit
+    /// of the lessee's.
+    pub(crate) leased: bool,
 }
 
 /// A frame the driver presented, for the app's pacing and stats: when it started, and how
@@ -263,7 +274,7 @@ pub(crate) struct Driven {
     /// what the head shows and wants of it (CP-M5b-2 I4-02).
     pub(crate) fell_back_to_sdr: bool,
     /// A step of the switch failed for want of fds and waits
-    /// ([`HdrDriver::first_frame_waits`]) with no failed frame among `frames` to tell it (a
+    /// ([`HdrDriver::step_waits`]) with no failed frame among `frames` to tell it (a
     /// rollback's SetFormat): the app counts it as a present that failed for want of fds, so
     /// that the head's clock retries it (W8-R3#3(b)).
     pub(crate) waits_for_fds: bool,
@@ -279,8 +290,10 @@ pub(crate) struct Driven {
 /// step that finds a flip pending waits for the flip. The black frame is an empty scene
 /// drawn over the whole output; the first frame is a frame of the scene, checked as every
 /// frame is. A first frame that failed for want of fds is not refused: it waits for the app
-/// to present it again ([`HdrDriver::retry_first`]) when its frame clock retries the failed
-/// present (judgment-log J-10122; H1-5). So does the rollback's SetFormat (W8-R3#3(b)).
+/// to present it again ([`HdrDriver::retry_step`]) when its frame clock retries the failed
+/// present (judgment-log J-10122; H1-5). So does the rollback's SetFormat (W8-R3#3(b)), and so
+/// does either frame that found the GPU busy, or KMS while a part of the device is leased
+/// (`present_failures::was_busy`), for up to [`BUSY_FOR`].
 #[derive(Debug)]
 pub(crate) struct HdrDriver {
     colors: ColorSchedule,
@@ -307,9 +320,12 @@ pub(crate) struct HdrDriver {
     admitted: bool,
     /// The switch frame whose flip is awaited.
     awaiting: Option<SwitchFrame>,
-    /// A step of the switch failed for want of fds: the switch keeps it, and it is made
-    /// again by [`HdrDriver::retry_first`].
+    /// A step of the switch failed for want of fds, or for a busy GPU or KMS: the switch
+    /// keeps it, and it is made again by [`HdrDriver::retry_step`].
     waiting: Option<Waiting>,
+    /// When the switch's black frame, or the first frame of the color it goes to or back to,
+    /// first found the GPU or KMS busy, with no other failure since.
+    busy_since: Option<MonoTime>,
     /// Switches started so far.
     switches: u32,
     /// `--debug-fail-hdr-first-frame N`.
@@ -324,9 +340,12 @@ pub(crate) struct HdrDriver {
     read_back_vrr: Option<bool>,
 }
 
-/// A step of a switch that failed for want of fds and waits to be made again.
+/// A step of a switch that failed for now (for want of fds, or for a busy GPU or KMS) and
+/// waits to be made again.
 #[derive(Copy, Clone, Debug)]
 enum Waiting {
+    /// The black frame.
+    Black,
     /// The first frame of the color the output now draws (`reset_state`: its retry with the
     /// whole state).
     FirstFrame { reset_state: bool },
@@ -471,6 +490,7 @@ impl HdrDriver {
             admitted: false,
             awaiting: None,
             waiting: None,
+            busy_since: None,
             switches: 0,
             fail_first_frame,
             faults,
@@ -548,19 +568,19 @@ impl HdrDriver {
         self.switching() || self.resuming
     }
 
-    /// Whether a step of the switch failed for want of fds and waits to be made again
-    /// ([`Self::retry_first`]): the first frame of the switch's color, or the rollback's
-    /// SetFormat (W8-R3#3(b)).
-    pub(crate) fn first_frame_waits(&self) -> bool {
+    /// Whether a step of the switch failed for now and waits to be made again
+    /// ([`Self::retry_step`]): the black frame, the first frame of the switch's color, or the
+    /// rollback's SetFormat (W8-R3#3(b)).
+    pub(crate) fn step_waits(&self) -> bool {
         self.waiting.is_some()
     }
 
-    /// Makes again the step that failed for want of fds: presents the first frame in full,
-    /// or sets the rollback's format; nothing if none waits ([`Self::first_frame_waits`]).
+    /// Makes again the step that failed for now: presents the black frame or the first frame
+    /// in full, or sets the rollback's format; nothing if none waits ([`Self::step_waits`]).
     /// The app calls it when the frame clock's retry of the failed present comes
-    /// (judgment-log J-10122: such failures do not count to the eight, and end the session
-    /// only after a minute; H1-5).
-    pub(crate) fn retry_first<S, C, V, K>(&mut self, t: &mut Target<'_, S, C, V, K>) -> Driven
+    /// (judgment-log J-10122: such failures do not count to the eight, and those for want of
+    /// fds end the session only after a minute; H1-5).
+    pub(crate) fn retry_step<S, C, V, K>(&mut self, t: &mut Target<'_, S, C, V, K>) -> Driven
     where
         S: OutputSceneOps,
         C: ScanoutChain,
@@ -570,6 +590,7 @@ impl HdrDriver {
         let mut driven = Driven::default();
         let event = match self.waiting.take() {
             None => return driven,
+            Some(Waiting::Black) => self.present_black(t, &mut driven),
             Some(Waiting::FirstFrame { reset_state }) => {
                 let forward = self
                     .record
@@ -828,6 +849,7 @@ impl HdrDriver {
         self.resuming = false;
         self.deferred = None;
         self.waiting = None;
+        self.busy_since = None;
         let mut driven = Driven::default();
         self.run(Event::Paused, t, &mut driven);
         if let Some(to) = self.after_resume.take() {
@@ -1050,6 +1072,7 @@ impl HdrDriver {
         self.leg = Some(self.requested);
         self.awaiting = None;
         self.waiting = None;
+        self.busy_since = None;
         self.switches = self.switches.saturating_add(1);
         let (from, to) = (*self.states.applied(), self.requested.choice);
         tracing::info!(
@@ -1062,7 +1085,25 @@ impl HdrDriver {
         (!t.output.presenter_mut().flip_pending()).then_some(Event::NoFlipPending)
     }
 
-    /// An empty scene over the whole output, so that it flips.
+    /// Whether a frame of the switch that failed with `error` waits to be presented again: the
+    /// GPU or KMS was busy, and has been for less than [`BUSY_FOR`]. Past that the frame is
+    /// refused, for the switch to end as after any refusal.
+    fn waits_for_busy<S, C, V, K>(
+        &mut self,
+        error: &PresentError,
+        t: &Target<'_, S, C, V, K>,
+    ) -> bool {
+        if !was_busy(error, t.leased) {
+            self.busy_since = None;
+            return false;
+        }
+        let now = t.clock.now();
+        let since = *self.busy_since.get_or_insert(now);
+        now.saturating_duration_since(since) < BUSY_FOR
+    }
+
+    /// An empty scene over the whole output, so that it flips. One that finds the GPU or KMS
+    /// busy waits to be presented again ([`Self::waits_for_busy`]).
     fn present_black<S, C, V, K>(
         &mut self,
         t: &mut Target<'_, S, C, V, K>,
@@ -1088,6 +1129,11 @@ impl HdrDriver {
                 None
             }
             Err(e) if refused_for_session(&e.error) => None,
+            Err(e) if self.waits_for_busy(&e.error, t) => {
+                tracing::debug!(error = %e.error.with_causes(), "{FRAME_WAITS}");
+                self.waiting = Some(Waiting::Black);
+                None
+            }
             Ok(FrameOutcome::Skipped | FrameOutcome::Captured { .. }) => {
                 tracing::warn!("{SWITCH_ABANDONED}");
                 Some(Event::BlackRefused)
@@ -1151,7 +1197,7 @@ impl HdrDriver {
     /// the chain kept its buffers); the `UseColor` that follows draws the next frame in full.
     /// The rollback's SetFormat that failed for want of fds keeps its step (instead of failing
     /// the rollback, which ends the session): it waits to be made again
-    /// ([`Self::retry_first`]), and `driven` tells the app to retry it as a failed present
+    /// ([`Self::retry_step`]), and `driven` tells the app to retry it as a failed present
     /// (judgment-log J-11489; W8-R3#3(b)).
     fn set_format<S, C, V, K>(
         &mut self,
@@ -1233,6 +1279,7 @@ impl HdrDriver {
                 return Some(self.first_frame_refused(true, forward, &e.to_string()));
             }
         } else {
+            self.busy_since = None;
             if forward {
                 self.arm_injected_refusals();
             }
@@ -1246,9 +1293,10 @@ impl HdrDriver {
     }
 
     /// Presents the first frame of the color the output now draws (`reset_state`: its retry
-    /// with the whole state). One that failed for want of fds keeps the switch at its step:
-    /// it waits to be presented again ([`Self::retry_first`]) instead of being refused, which
-    /// would roll back, and fail the session where the rollback's is refused too (H1-5).
+    /// with the whole state). One that failed for want of fds, or found the GPU or KMS busy
+    /// ([`Self::waits_for_busy`]), keeps the switch at its step: it waits to be presented again
+    /// ([`Self::retry_step`]) instead of being refused, which would roll back, and fail the
+    /// session where the rollback's is refused too (H1-5).
     fn show_first<S, C, V, K>(
         &mut self,
         reset_state: bool,
@@ -1273,8 +1321,11 @@ impl HdrDriver {
                 None
             }
             Err(e) if refused_for_session(&e.error) => None,
-            Err(e) if e.error.out_of_fds(t.at_fd_limit) => {
-                tracing::debug!(error = %e.error.with_causes(), "{FIRST_FRAME_WAITS}");
+            Err(e)
+                if self.waits_for_busy(&e.error, t)
+                    || (!was_busy(&e.error, t.leased) && e.error.out_of_fds(t.at_fd_limit)) =>
+            {
+                tracing::debug!(error = %e.error.with_causes(), "{FRAME_WAITS}");
                 self.waiting = Some(Waiting::FirstFrame { reset_state });
                 None
             }
@@ -1397,6 +1448,6 @@ pub(crate) fn scanout_step(e: &ScanoutError) -> Option<StepResult> {
         | ScanoutError::Exhausted
         | ScanoutError::NoRenderFormat(_)
         | ScanoutError::Kms(_)
-        | ScanoutError::OutOfFds(_) => Some(StepResult::Failed),
+        | ScanoutError::NotYet(_) => Some(StepResult::Failed),
     }
 }

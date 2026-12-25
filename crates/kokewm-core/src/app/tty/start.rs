@@ -95,6 +95,13 @@ pub(crate) fn session_settings(facts: &HeadFacts, flags: &SessionFlags<'_>) -> O
     }
 }
 
+/// The profiles of `dir`'s `outputs.toml` before the heads are known; none where there is no
+/// file, or one that cannot be read (which [`wanted`] warns of).
+pub(crate) fn saved_profiles(dir: Option<&Path>) -> Profiles {
+    dir.and_then(|dir| file::load(dir).ok().flatten())
+        .unwrap_or_default()
+}
+
 /// The profiles of `dir`'s `outputs.toml`; none (the defaults) when it cannot be read (a
 /// WARN), or when there is none, which is then written from the defaults of `heads`.
 fn profiles_of(dir: &Path, heads: &[Head]) -> Profiles {

@@ -27,7 +27,7 @@ use smithay::reexports::wayland_server::Resource;
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::SERIAL_COUNTER;
 
-use super::{Origin, State, micros};
+use super::{Origin, State, micros, tablet};
 use crate::app::client::{self, UserAction};
 use crate::app::decoration::part_cursor;
 use crate::app::focus::{FocusTarget, Hit};
@@ -249,8 +249,10 @@ fn dispatch_motion(
     time_us: u64,
     hit: Option<Hit<WlSurface>>,
 ) -> Option<WindowId> {
-    // A window crossing a sibling must not displace that client's agent seat.
-    let hit = hit.filter(|_| state.input.control.moving.is_none());
+    // A window crossing a sibling must not displace that client's agent seat; what a tool's
+    // stroke crosses is the stroke's client's still.
+    let stroke = state.input.tablets.held_by_client();
+    let hit = hit.filter(|_| state.input.control.moving.is_none() && !stroke);
     let under = hit.clone().and_then(window_of);
     let held = state.turned_click_target(hit.as_ref());
     if held.is_some() {
@@ -259,6 +261,8 @@ fn dispatch_motion(
     let target = held.as_ref().or(hit.as_ref());
     let turned = state.turned_motion_origin(target, at);
     state.input.turned_origin = turned;
+    // A client that has a tablet's tool gets nothing of the pointer that follows it.
+    let target = target.filter(|_| state.input.tablets.client().is_none());
     let focus = target.and_then(|hit| {
         hit.pointer_focus().map(|(surface, origin)| {
             (
@@ -292,7 +296,8 @@ fn dispatch_motion(
     });
     state.overview_pointer_moved(at);
     state.screenshot_pointer_moved(at);
-    if state.windows.generation() == windows_gen
+    if !stroke
+        && state.windows.generation() == windows_gen
         && state.outputs.generation() == outputs_gen
         && state.mode_owns_pointer() == mode_owns
         && state.session_locked() == locked
@@ -301,7 +306,7 @@ fn dispatch_motion(
     } else {
         state.cursor_moved();
     }
-    state.drag_pointer_moved();
+    state.drag_pointer_moved(time_us);
     state.finish_interactive();
     state.finish_effect_drag();
     show_compositor_cursor(state, hit.as_ref());
@@ -381,12 +386,14 @@ pub(super) fn button(
         state.input.buttons.retain(|&b| b != button);
         if state.input.buttons.is_empty() {
             state.overview_released();
+            state.drag_released();
             pick_release = true;
         }
     }
     // A live cursor counts any press (m8-plan 3.2): its own buttons' first down, last up.
     state.live_cursors_buttons(&held_before);
     let pointer = state.seat.pointer.clone();
+    let dragged = state.dragged_window();
     let event = ButtonEvent {
         serial: SERIAL_COUNTER.next_serial(),
         time: InputTime::from_micros(time_us),
@@ -427,6 +434,12 @@ pub(super) fn button(
     }
     state.finish_interactive();
     state.finish_effect_drag();
+    // The window a drag had is under the pointer again once it is dropped.
+    let hit = if dragged.is_some() && state.dragged_window().is_none() {
+        state.hit(state.pointer_location())
+    } else {
+        hit
+    };
     show_compositor_cursor(state, hit.as_ref());
     // The last button up of a press no surface had (Smithay's click grab ends on none), or
     // of one whose grab kept the pointer where something else is under it now: the pointer
@@ -444,9 +457,17 @@ pub(super) fn button(
     }
 }
 
+/// Whether `frame` is kokeWM's own: a mode's, the opacity's or the zoom's.
+pub(super) fn takes_wheel(state: &mut State, frame: &AxisFrame) -> bool {
+    state.overview_wheel(frame) || state.opacity_wheel(frame) || state.zoom_wheel(frame)
+}
+
 /// One scroll, to the surface the pointer is on.
 pub(super) fn axis(state: &mut State, frame: AxisFrame) {
-    if state.overview_wheel(&frame) || state.opacity_wheel(&frame) || state.zoom_wheel(&frame) {
+    /// A thousand steps at once: Smithay adds up what a program sent, without a check, for
+    /// the clients of a wl_pointer that has no `axis_value120`.
+    const MOST_V120: i32 = 120 * 1000;
+    if takes_wheel(state, &frame) {
         return;
     }
     let AxisFrame {
@@ -470,7 +491,7 @@ pub(super) fn axis(state: &mut State, frame: AxisFrame) {
                 .value(axis, value[i]);
         }
         if v120[i] != 0 {
-            details = details.v120(axis, v120[i]);
+            details = details.v120(axis, v120[i].clamp(-MOST_V120, MOST_V120));
         }
         if stop[i] {
             details = details.stop(axis);
@@ -529,6 +550,7 @@ pub(super) fn left(state: &mut State) {
 /// the surface that has the pointer sees them go up, and a decoration's button they pressed
 /// does nothing (as when it is released off the button), nor does a move's snap.
 fn release_buttons(state: &mut State) {
+    state.cancel_toplevel_drag();
     state.input.control.moving = None;
     state.input.button_sources.clear();
     let pointer = state.seat.pointer.clone();
@@ -594,7 +616,7 @@ pub(super) fn window_of(hit: Hit<WlSurface>) -> Option<WindowId> {
 impl State {
     // Smithay subtracts the supplied origin from the global pointer position.
     // Keep that position intact while delivering the inverse-turned local point.
-    fn turned_motion_origin(
+    pub(super) fn turned_motion_origin(
         &self,
         hit: Option<&Hit<WlSurface>>,
         at: Point<f64, GlobalLogical>,
@@ -694,6 +716,7 @@ impl State {
         {
             return;
         }
+        tablet::gives_lead(self);
         self.input.control.synthetic_motion();
         let under = move_to(self, at, micros(self.clock.now()));
         self.hover_looked(under);
@@ -725,6 +748,7 @@ impl State {
         if self.mode_owns_pointer() && !self.session_locked() {
             return Some(Hit::Cover);
         }
+        let dragged = self.dragged_window();
         SceneLayer::FRONT_TO_BACK
             .into_iter()
             .filter(|layer| layer.hittable())
@@ -741,8 +765,12 @@ impl State {
                 | SceneLayer::Background => self.layer_hit(layer, at),
                 // The input method's candidate popups: the pointer goes to its client.
                 SceneLayer::ImePopup => self.input_popup_hit(at),
-                // Each window with its popups, in front of it.
+                // Each window with its popups, in front of it; not the one a drag takes along,
+                // whose target is what is behind.
                 SceneLayer::Windows => self.windows.shown().find_map(|(id, _, _)| {
+                    if Some(id) == dragged {
+                        return None;
+                    }
                     let Some((surface, origin)) = self.surface_under(id, at) else {
                         return self
                             .decoration_at(id, at)
@@ -780,7 +808,7 @@ impl State {
                 .current_focus()
                 .is_some_and(|surface| surface.is_alive());
         self.input.pointer_stale = grabbed;
-        if !self.input.pointer_inside || self.interactive.is_active() {
+        if !self.input.pointer_inside || self.interactive.grabs_pointer() {
             return;
         }
         let at = self.pointer_location();
@@ -793,12 +821,17 @@ impl State {
             }
             return;
         }
+        if tablet::refresh(self) {
+            return;
+        }
         let hit = self.hit(at);
         let under = hit
             .as_ref()
             .and_then(|hit| hit.pointer_focus().map(|(surface, _)| surface.clone()));
         // A drag's grab holds no focus of the pointer: its target is what it was given.
-        let on = if self.drag.is_some() {
+        let on = if self.input.tablets.client().is_some() {
+            under.clone()
+        } else if self.drag.is_some() {
             self.input.pointer_given.clone()
         } else {
             self.seat.pointer.current_focus()
@@ -836,6 +869,7 @@ impl State {
     /// it was last looked at ([`Self::mark_pointer_stale`]; see [`Self::refresh_pointer`]).
     /// Called where Smithay holds neither the pointer nor the keyboard.
     pub(crate) fn settle_pointer(&mut self) {
+        self.settle_drag();
         if self.input.pointer_stale {
             self.refresh_pointer();
         }
@@ -847,6 +881,7 @@ impl State {
     /// the buttons still down go up for no client. [`Self::repoint`] then gives the pointer
     /// to what is under it.
     pub(crate) fn end_pointer_grab(&mut self) {
+        tablet::leave_clients(self);
         if self.input.control.moving.is_some() {
             // Clear the press through its own grab before a lock or pick takes focus.
             reset(self);
@@ -867,18 +902,18 @@ impl State {
     /// grab was just taken away ([`Self::end_pointer_grab`]). A pointer outside the outputs
     /// stays out.
     pub(crate) fn repoint(&mut self) {
-        if self.input.pointer_inside && !self.interactive.is_active() {
+        if self.input.pointer_inside && !self.interactive.grabs_pointer() {
             let window = move_to(self, self.pointer_location(), micros(self.clock.now()));
             self.hover_looked(window);
         }
     }
 
-    /// Focuses and raises `window`, as the wm does the policy's commands, and tells the
-    /// policy.
-    fn focus_and_raise(&mut self, window: WindowId) {
+    /// Focuses (or its modal dialog in its stead) and raises `window`, as the wm does the
+    /// policy's commands, and tells the policy.
+    pub(in crate::app) fn focus_and_raise(&mut self, window: WindowId) {
         let focus = self.windows.focus();
         self.apply_effect(Effect::Wm(WmOp::Raise(window)));
-        self.apply_effect(Effect::Wm(WmOp::Focus(Some(window))));
+        self.apply_effect(Effect::Wm(WmOp::FocusFront(window)));
         self.tell_focus_change(focus);
         self.poll_policy();
     }

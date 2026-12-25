@@ -1034,11 +1034,11 @@ fn a_refused_rounded_ghosts_surfaces_keep_their_corners_on_the_gpu() {
     gpu.finish();
 }
 
-/// Judgment-log 139 (S3's T3.2; a pin of D4 and D18): a window kokeWM does not decorate
-/// (CSD) and one whose decoration draws nothing in an image (a borderless tree: no insets,
-/// nothing painted) close as before: their ghost's image is the snapshot of their surfaces
-/// alone, its area theirs, it carries no glass, and no layer is leased for it while it lasts;
-/// at its end its snapshot goes back to the pool.
+/// Judgment-log 139 (S3's T3.2; a pin of D4 and D18): a window kokeWM does not decorate (CSD)
+/// and one whose decoration draws nothing in an image (a borderless tree: no insets, nothing
+/// painted), its client asking for no blur (ADR-040), close as before: their ghost's image is
+/// the snapshot of their surfaces alone, its area theirs, it carries no glass, and no layer is
+/// leased for it while it lasts; at its end its snapshot goes back to the pool.
 #[test]
 fn a_csd_windows_ghost_is_its_surfaces_alone_on_the_gpu() {
     // A fixture each: fx's clock follows the frames' targets, which run ahead of the time.

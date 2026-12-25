@@ -2,11 +2,14 @@
 use koke_color::Nits;
 use koke_geom::{Framebuffer, GlobalLogical, Point, Scale120, Size, Transform};
 
-use super::{HeadMatch, ModeSpec, OutputSettings, Overrides, Profile, Profiles, resolve};
+use super::{
+    HeadMatch, MirrorWish, Mirroring, ModeSpec, OutputSettings, Overrides, Profile, Profiles,
+    resolve,
+};
 use crate::backend::tty::edid::head_identity;
 use crate::output::configure::{
     ColorOverrides, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadId, HeadIdentity, Mode,
-    Power,
+    Power, Shows,
 };
 
 fn fixture(connector: &str) -> Vec<u8> {
@@ -69,6 +72,7 @@ fn default_output(mode: Mode, x: i32, y: i32) -> DesiredOutput {
         transform: Transform::Normal,
         color: DesiredColor::Sdr,
         power: Power::On,
+        shows: Shows::Desktop,
     }
 }
 
@@ -79,6 +83,7 @@ fn by_connector(connector: &str, settings: OutputSettings) -> Profile {
             ..HeadMatch::default()
         },
         settings,
+        mirror: Mirroring::default(),
     }
 }
 
@@ -91,6 +96,7 @@ fn by_monitor(identity: &HeadIdentity, settings: OutputSettings) -> Profile {
             connector: None,
         },
         settings,
+        mirror: Mirroring::default(),
     }
 }
 
@@ -230,6 +236,7 @@ fn two_panels_without_a_serial_stay_distinct() {
             ..by_monitor(identity, OutputSettings::default()).matcher
         },
         settings,
+        mirror: Mirroring::default(),
     };
     let saved = Profiles {
         outputs: vec![
@@ -566,6 +573,7 @@ fn settings_merge_into_the_monitors_profile_or_a_new_one() {
             scale: Some(scale(2.0)),
             ..OutputSettings::default()
         },
+        mirror: Mirroring::default(),
     });
     assert_eq!(profiles, expected);
     assert_eq!(
@@ -612,6 +620,7 @@ fn a_save_into_a_profile_another_connected_monitor_shares_makes_one_of_its_own()
                 transform: Some(Transform::Flipped),
                 ..OutputSettings::default()
             },
+            mirror: Mirroring::default(),
         };
         let mut profiles = Profiles {
             outputs: vec![shared.clone()],
@@ -717,4 +726,69 @@ fn hdr_mode_is_the_mode_while_hdr_and_mode_otherwise() {
         unset.get(DP2).expect("DP-2").mode,
         mode(3840, 2160, 143_998)
     );
+}
+
+/// ADR-044: only a profile that names the monitor itself and says `enabled = true` makes a VR
+/// headset the desktop's; the one that applies decides.
+#[test]
+fn a_monitor_is_claimed_by_a_profile_that_names_it_and_turns_it_on() {
+    let enabled = |enabled| OutputSettings {
+        enabled,
+        ..OutputSettings::default()
+    };
+    let profile = |make: Option<&str>, connector: Option<&str>, on| Profile {
+        matcher: HeadMatch {
+            make: make.map(str::to_owned),
+            connector: connector.map(str::to_owned),
+            ..HeadMatch::default()
+        },
+        settings: enabled(on),
+        mirror: Mirroring::default(),
+    };
+    let headset = HeadIdentity {
+        make: "VRC".into(),
+        model: "Headset".into(),
+        serial: String::new(),
+        connector: "DP-3".into(),
+    };
+    let claims = |outputs: Vec<Profile>| Profiles { outputs }.claims(&headset);
+    assert!(!claims(vec![]));
+    assert!(claims(vec![profile(Some("VRC"), None, Some(true))]));
+    assert!(!claims(vec![profile(Some("VRC"), None, None)]), "not said");
+    assert!(!claims(vec![profile(Some("VRC"), None, Some(false))]));
+    assert!(!claims(vec![profile(None, Some("DP-3"), Some(true))]));
+    assert!(!claims(vec![profile(Some("IOC"), None, Some(true))]));
+    assert!(!claims(vec![
+        profile(Some("VRC"), None, Some(true)),
+        profile(Some("VRC"), Some("DP-3"), Some(false)),
+    ]));
+}
+
+/// ADR-041: a head that mirrors another one has no place in the layout: the others are packed
+/// as if it were not there, and it keeps the place asked for it for later.
+#[test]
+fn a_mirroring_head_is_left_out_of_the_layout() {
+    let mut profiles = Profiles {
+        outputs: vec![
+            by_connector("HDMI-A-2", at(0, 0)),
+            by_connector("DP-2", at(1920, 0)),
+            by_connector("DP-4", at(5760, 0)),
+        ],
+    };
+    let normal = resolve(&desk(), &profiles, &Overrides::default());
+    assert_eq!(position(&normal, DP4), Point::new(5760, 0));
+
+    profiles.outputs[1].mirror.wish = Some(MirrorWish::Of(HeadMatch {
+        connector: Some("DP-4".into()),
+        ..HeadMatch::default()
+    }));
+    let mirrored = resolve(&desk(), &profiles, &Overrides::default());
+
+    let dp2 = mirrored.get(DP2).expect("DP-2");
+    assert!(dp2.enabled, "it is driven");
+    assert_eq!(dp2.shows, Shows::Mirror(DP4));
+    assert!(!dp2.is_laid_out());
+    assert_eq!(dp2.position, Point::new(1920, 0), "as asked");
+    assert_eq!(position(&mirrored, HDMI), Point::new(0, 0));
+    assert_eq!(position(&mirrored, DP4), Point::new(1920, 0), "next to it");
 }

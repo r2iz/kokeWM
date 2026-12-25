@@ -9,7 +9,9 @@
 //! changes. Questions reach the compositor as typed calls whose [`Reply`] it fills from its
 //! own thread; the D-Bus thread waits for each with a deadline and never blocks. On the
 //! system bus, when the config asks for it, the same thread holds logind's delay inhibitor
-//! of sleep and tells the app of each sleep ([`logind`]). zbus stays inside: no zbus type or
+//! of sleep, tells the app of each sleep and follows the lock of its session ([`logind`]).
+//! kokeWM is also a portal backend of its own, for global shortcuts ([`shortcuts`]; ADR-037).
+//! zbus stays inside: no zbus type or
 //! error is part of this API (ADR-007, M3-0 addendum 1).
 #![warn(missing_docs)]
 
@@ -27,6 +29,7 @@ pub mod mutter;
 mod publish;
 mod reply;
 mod service;
+pub mod shortcuts;
 
 pub use address::{AddressError, BusAddress};
 pub use config::{DEFAULT_ANSWER_DEADLINE, DEFAULT_CALL_DEADLINE, DbusConfig, Face, Faces};

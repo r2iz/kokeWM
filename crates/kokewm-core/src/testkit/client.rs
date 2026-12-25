@@ -52,6 +52,7 @@ use wayland_protocols::xdg::toplevel_icon::v1::client::{
 
 mod activation;
 mod alpha_modifier;
+mod background_effect;
 mod capture;
 mod color;
 mod color_output;
@@ -61,6 +62,8 @@ mod content_type;
 mod cursor;
 mod data_control;
 mod decoration;
+#[cfg(test)]
+mod drm_lease;
 mod foreign;
 mod gestures;
 mod idle;
@@ -77,13 +80,19 @@ mod scale;
 mod screencopy;
 mod seat;
 mod security_context;
+mod session_management;
 mod shortcuts;
 mod syncobj;
+mod tablet;
 mod taskbar;
 #[cfg(test)]
 mod tearing_control;
 mod text_input;
 mod timing;
+#[cfg(test)]
+mod toplevel_drag;
+#[cfg(test)]
+mod toplevel_hints;
 mod toplevel_list;
 mod virtual_keyboard;
 mod virtual_pointer;
@@ -91,6 +100,9 @@ mod workspace;
 mod xdg_output;
 
 pub use activation::{ClientToken, TokenSpec};
+pub use background_effect::{
+    BlurRect, ClientBackgroundEffect, ClientBackgroundEffects, ClientKdeBlur,
+};
 pub use capture::{
     CaptureConstraints, CaptureFrameState, ClientCapture, ClientCaptureFrame, CursorEvent,
     CursorTold, ReadyFrame,
@@ -109,6 +121,8 @@ pub use content_type::ContentKind;
 pub use cursor::CursorShape;
 pub use data_control::ControlledSelection;
 pub use decoration::{DecorationMode, KdeDecorationMode};
+#[cfg(test)]
+pub(crate) use drm_lease::{ClientLease, ClientLeaseConnector, LeaseAnswer, LeaseTold};
 pub use foreign::{ClientExport, ClientImport, ForeignVersion};
 pub use gestures::ReceivedGesture;
 pub use idle::{ClientIdleInhibitor, ClientIdleNotification, IdleEvent};
@@ -125,11 +139,15 @@ pub use popup::{ClientPopup, ClientSurface, PopupConfigure, PopupParent, PopupSp
 pub use scale::PreferredScales;
 pub use seat::{DragEvent, PointerFrame, SeatChoice, SeatEvent, SourceEvent};
 pub use security_context::SandboxSpec;
+pub use session_management::{ClientSession, ClientToplevelSession, SessionEvent, SessionReason};
 pub use shortcuts::ClientShortcutsInhibitor;
 pub use syncobj::{ClientTimeline, TimelinePoint};
+pub use tablet::{ClientTool, ToldTablet, ToldTool, ToolCapability, ToolSaid, ToolType};
 pub use taskbar::{ClientTaskbar, RectangleOn, TaskbarEvent, TaskbarRequest, TaskbarToplevel};
 pub use text_input::{ClientTextInput, TextInputEvent, TextInputRequest};
 pub use timing::{ClientFeedback, FeedbackEvent, PresentedFeedback};
+#[cfg(test)]
+pub(crate) use toplevel_drag::ClientToplevelDrag;
 pub use toplevel_list::ForeignToplevel;
 pub use workspace::{
     CAN_ACTIVATE, ClientWorkspaces, ToldGroup, ToldWorkspace, WORKSPACE_ACTIVE, WorkspaceEvent,
@@ -451,6 +469,8 @@ struct Events {
     taskbars: taskbar::Taskbars,
     /// The workspace managers (ext-workspace) and what they told.
     workspaces: workspace::Workspaces,
+    /// The application's sessions (xdg-session-management) and what they were told.
+    sessions: session_management::Sessions,
     /// The capture sources, sessions and frames.
     capture: capture::CaptureObjects,
     #[cfg(test)]
@@ -463,6 +483,8 @@ struct Events {
     inhibitors: shortcuts::ClientInhibitors,
     /// The pointer's gestures.
     gestures: gestures::ClientGestures,
+    /// The drawing tablets and what their tools did.
+    tablets: tablet::ClientTablets,
     /// The session lock and its surfaces.
     lock: lock::LockObjects,
     /// The layer shell and the layer surfaces.
@@ -471,6 +493,9 @@ struct Events {
     idle: idle::IdleObjects,
     /// The output power manager and controls (wlr-output-power-management).
     output_powers: output_power::OutputPowers,
+    /// The lease devices, their connectors and the leases (drm-lease-v1).
+    #[cfg(test)]
+    leases: drm_lease::LeaseObjects,
     /// The xdg_output manager and the xdg_outputs.
     xdg_outputs: xdg_output::XdgOutputs,
     /// The presentation feedback, fifo barriers and commit timers.
@@ -479,8 +504,14 @@ struct Events {
     content_types: content_type::ContentTypes,
     #[cfg(test)]
     tearing: Option<tearing_control::Manager>,
+    #[cfg(test)]
+    hints: toplevel_hints::ToplevelHints,
+    #[cfg(test)]
+    toplevel_drag: Option<toplevel_drag::Manager>,
     /// What the surfaces multiply their alpha by.
     alpha_modifiers: alpha_modifier::AlphaModifiers,
+    /// The blur asked for behind the surfaces.
+    background_effects: background_effect::BackgroundEffects,
     /// The color managers and image descriptions, and what they were told.
     color: color::ColorObjects,
     /// The color-representation manager and the surfaces' objects.
@@ -1472,11 +1503,10 @@ impl TestClient {
         Ok(())
     }
 
+    /// A single-pixel buffer of the premultiplied `[r, g, b, a]`.
     #[cfg(test)]
-    pub(crate) fn attach_white_pixel(
-        &mut self,
-        top: ClientToplevel,
-    ) -> Result<WlBuffer, ClientError> {
+    pub(crate) fn pixel_buffer(&mut self, rgba: [u32; 4]) -> Result<WlBuffer, ClientError> {
+        let [r, g, b, a] = rgba;
         let manager = self
             .events
             .single_pixel
@@ -1484,16 +1514,27 @@ impl TestClient {
             .ok_or(ClientError::MissingGlobal(
                 "wp_single_pixel_buffer_manager_v1",
             ))?;
-        let buffer = manager.create_u32_rgba_buffer(
-            u32::MAX,
-            u32::MAX,
-            u32::MAX,
-            u32::MAX,
-            &self.queue.handle(),
-            (),
-        );
+        Ok(manager.create_u32_rgba_buffer(r, g, b, a, &self.queue.handle(), ()))
+    }
+
+    /// Commits a single-pixel buffer of `rgba` on `top`'s surface.
+    #[cfg(test)]
+    pub(crate) fn attach_pixel(
+        &mut self,
+        top: ClientToplevel,
+        rgba: [u32; 4],
+    ) -> Result<WlBuffer, ClientError> {
+        let buffer = self.pixel_buffer(rgba)?;
         commit_buffer(self.events.wl_surface(top.into())?, &buffer);
         Ok(buffer)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attach_white_pixel(
+        &mut self,
+        top: ClientToplevel,
+    ) -> Result<WlBuffer, ClientError> {
+        self.attach_pixel(top, [u32::MAX; 4])
     }
 
     /// Sets the buffer scale of `toplevel`'s surface; it applies with the next commit.
@@ -2302,6 +2343,9 @@ impl Dispatch<WlRegistry, ()> for Events {
             "zwp_pointer_gestures_v1" => {
                 events.gestures.manager = Some(registry.bind(name, version.min(3), qh, ()));
             }
+            "zwp_tablet_manager_v2" => {
+                events.tablets.manager = Some(registry.bind(name, 1, qh, ()));
+            }
             "ext_session_lock_manager_v1" => {
                 events.lock.manager = Some(registry.bind(name, 1, qh, ()));
             }
@@ -2317,6 +2361,8 @@ impl Dispatch<WlRegistry, ()> for Events {
             "zwlr_output_power_manager_v1" => {
                 events.output_powers.manager = Some(registry.bind(name, 1, qh, ()));
             }
+            #[cfg(test)]
+            "wp_drm_lease_device_v1" => events.leases.bind(registry, name, qh),
             "wp_presentation" => {
                 events.timing.presentation = Some(registry.bind(name, 1, qh, ()));
                 events.timing.presentation_global = Some((registry.clone(), name, version));
@@ -2330,9 +2376,26 @@ impl Dispatch<WlRegistry, ()> for Events {
             "wp_alpha_modifier_v1" => {
                 events.alpha_modifiers.manager = Some(registry.bind(name, 1, qh, ()));
             }
+            "ext_background_effect_manager_v1" | "org_kde_kwin_blur_manager" => {
+                events
+                    .background_effects
+                    .announced(registry, &interface, name);
+            }
             #[cfg(test)]
             "wp_tearing_control_manager_v1" => {
                 events.tearing = Some(registry.bind(name, 1, qh, ()))
+            }
+            #[cfg(test)]
+            "xdg_wm_dialog_v1" => events.hints.dialogs = Some(registry.bind(name, 1, qh, ())),
+            #[cfg(test)]
+            "xdg_toplevel_tag_manager_v1" => {
+                events.hints.tags = Some(registry.bind(name, 1, qh, ()));
+            }
+            #[cfg(test)]
+            "xdg_system_bell_v1" => events.hints.bell = Some(registry.bind(name, 1, qh, ())),
+            #[cfg(test)]
+            "xdg_toplevel_drag_manager_v1" => {
+                events.toplevel_drag = Some(registry.bind(name, 1, qh, ()))
             }
             "wp_content_type_manager_v1" => {
                 events.content_types.manager = Some(registry.bind(name, 1, qh, ()));
@@ -2383,6 +2446,7 @@ impl Dispatch<WlRegistry, ()> for Events {
                 events.taskbars.announced(registry, name, version);
             }
             "ext_workspace_manager_v1" => events.workspaces.announced(registry, name),
+            "xdg_session_manager_v1" => events.sessions.announced(registry, name),
             "wp_color_manager_v1" => events.color.announced(registry, name, version),
             "wp_color_representation_manager_v1" => {
                 events.representation.announced(registry, name, version);

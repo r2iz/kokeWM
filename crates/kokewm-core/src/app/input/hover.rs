@@ -6,10 +6,10 @@
 //! - A motion (`pointer::motion`) and the pointer's leaving every output (`pointer::left`)
 //!   are motions; a look under a still pointer (`State::refresh_pointer`, `State::repoint`),
 //!   a policy warp and the end of a hold are looks.
-//! - The pointer is held while a button is down, while a move or resize goes on, and while
-//!   a popup's grab holds; nothing is told then. The release of the last button and a reset
-//!   settle the hold explicitly; the end of a move or of a popup's grab looks through
-//!   `refresh_pointer`.
+//! - The pointer is held while a button is down or a tablet's tool touches something, while a
+//!   move or resize goes on, and while a popup's grab holds; nothing is told then. The
+//!   release of the last button and a reset settle the hold explicitly; the end of a move or
+//!   of a popup's grab looks through `refresh_pointer`.
 //! - A policy batch makes one look, at its end (`State::one_hover_look`).
 //! - Each welcome of a policy host and each hand-back tell the window again
 //!   (`State::retell_hover`), at the end of the hold if the pointer is held; one asked inside
@@ -107,6 +107,7 @@ impl State {
     /// grab holds.
     pub(super) fn hover_held(&self) -> bool {
         !self.input.buttons.is_empty()
+            || self.input.tablets.touches()
             || self.interactive.is_active()
             || self.popup_grab_focus().is_some()
     }

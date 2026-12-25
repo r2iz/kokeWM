@@ -752,6 +752,10 @@ public sealed class PolicyBuilder
     public PolicyBuilder OnFocusChanged(Action<Changes, WindowId?> handler) =>
         On<Event.FocusChanged>((c, e) => handler(c, e.Id));
 
+    /// <summary>A client rang the bell for a window, or (null) for none (stage 7; <see cref="Event.Bell"/>).</summary>
+    public PolicyBuilder OnBell(Action<Changes, WindowId?> handler) =>
+        On<Event.Bell>((c, e) => handler(c, e.Window));
+
     /// <summary>The outputs changed: these are all of them now.</summary>
     public PolicyBuilder OnOutputsChanged(Action<Changes, IReadOnlyList<OutputInfo>> handler) =>
         On<Event.OutputsChanged>((c, e) => handler(c, e.Outputs));

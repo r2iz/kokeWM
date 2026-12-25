@@ -28,7 +28,8 @@ pub(crate) trait DeviceTestKms {
     /// Whether the session can commit to the device now: why not if it cannot.
     fn can_test(&self) -> Result<(), Unavailable>;
 
-    /// What the device shows now.
+    /// What the device shows now, without what clients leased (`super::lease`): that is not
+    /// the session's to write.
     fn snapshot(&self) -> io::Result<DeviceSnapshot>;
 
     /// Commits `plan` TEST_ONLY | ALLOW_MODESET (it changes nothing); the errno KMS refused
@@ -141,7 +142,7 @@ impl DeviceTestKms for KmsDevice {
     }
 
     fn snapshot(&self) -> io::Result<DeviceSnapshot> {
-        read_snapshot(self.device_fd())
+        read_snapshot(self.device_fd()).map(|snapshot| self.not_leased(snapshot))
     }
 
     fn test_only(&mut self, plan: &AtomicPlan) -> Result<(), Errno> {
@@ -157,7 +158,7 @@ impl DeviceTestKms for KmsDevice {
 
 /// What `dev` shows now: every connector (with the CRTCs its encoders can drive, read
 /// without a probe), CRTC and plane, with their properties.
-fn read_snapshot(dev: &DrmDeviceFd) -> io::Result<DeviceSnapshot> {
+pub(super) fn read_snapshot(dev: &DrmDeviceFd) -> io::Result<DeviceSnapshot> {
     let resources = dev.resource_handles()?;
     let mut snapshot = DeviceSnapshot::default();
     for &connector in resources.connectors() {

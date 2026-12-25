@@ -19,7 +19,8 @@ pub const DEFAULT_CALL_DEADLINE: Duration = Duration::from_secs(25);
 ///
 /// The variants are declared in the order their names are requested (m3-plan 4.4:
 /// ScreenCast, DisplayConfig, Introspect, ServiceChannel, Screenshot, ScreenSaver; then
-/// PowerManagement, judgment-log 138); the faces of later items come in at their place in it.
+/// PowerManagement, judgment-log 138, RemoteDesktop and InputCapture, ADR-042); the faces of later items
+/// come in at their place in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[non_exhaustive]
 pub enum Face {
@@ -40,6 +41,16 @@ pub enum Face {
     /// `org.freedesktop.PowerManagement`: programs that hold the idleness back through its
     /// `Inhibit` interface, in the same holds as ScreenSaver's (judgment-log 138).
     PowerManagement,
+    /// `org.gnome.Mutter.RemoteDesktop`: programs that use the keyboard and the pointer, for
+    /// the portal backend only (ADR-042).
+    RemoteDesktop,
+    /// `org.gnome.Mutter.InputCapture`: programs that take the user's input once the pointer
+    /// leaves the desktop, for the portal backend only (ADR-042).
+    InputCapture,
+    /// `org.freedesktop.impl.portal.GlobalShortcuts`, for the portal's frontend only
+    /// (ADR-037), under the name of kokeWM's own portal backend. Published only with the
+    /// compositor's shortcuts ([`crate::DbusService::start_with_shortcuts`]).
+    GlobalShortcuts,
 }
 
 impl Face {
@@ -52,6 +63,9 @@ impl Face {
         Face::Screenshot,
         Face::ScreenSaver,
         Face::PowerManagement,
+        Face::RemoteDesktop,
+        Face::InputCapture,
+        Face::GlobalShortcuts,
     ];
 
     /// The well-known name the face is published under.
@@ -64,6 +78,9 @@ impl Face {
             Self::Screenshot => "org.gnome.Shell.Screenshot",
             Self::ScreenSaver => "org.freedesktop.ScreenSaver",
             Self::PowerManagement => "org.freedesktop.PowerManagement",
+            Self::RemoteDesktop => "org.gnome.Mutter.RemoteDesktop",
+            Self::InputCapture => "org.gnome.Mutter.InputCapture",
+            Self::GlobalShortcuts => "org.freedesktop.impl.portal.desktop.kokewm",
         }
     }
 
@@ -78,6 +95,9 @@ impl Face {
             Self::Screenshot => "/org/gnome/Shell/Screenshot",
             Self::ScreenSaver => "/org/freedesktop/ScreenSaver",
             Self::PowerManagement => "/org/freedesktop/PowerManagement/Inhibit",
+            Self::RemoteDesktop => "/org/gnome/Mutter/RemoteDesktop",
+            Self::InputCapture => "/org/gnome/Mutter/InputCapture",
+            Self::GlobalShortcuts => "/org/freedesktop/portal/desktop",
         }
     }
 }
@@ -127,7 +147,8 @@ impl Faces {
 
 /// What koke-dbus does, and where: the faces it publishes on the session bus (none without
 /// its address, with a WARN), whether it takes logind's delay inhibitor on the system bus
-/// (likewise), and how long a call waits for the compositor.
+/// (likewise) and follows the lock of the app's session there, and how long a call waits for
+/// the compositor.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DbusConfig {
     pub(crate) session: Option<BusAddress>,
@@ -136,6 +157,8 @@ pub struct DbusConfig {
     pub(crate) call_deadline: Duration,
     /// `Some` when logind is to be watched: the system bus's address, if there is one.
     pub(crate) logind: Option<Option<BusAddress>>,
+    /// Whether the lock of the app's session is followed on the same logind.
+    pub(crate) session_lock: bool,
 }
 
 impl DbusConfig {
@@ -148,6 +171,7 @@ impl DbusConfig {
             answer_deadline: DEFAULT_ANSWER_DEADLINE,
             call_deadline: DEFAULT_CALL_DEADLINE,
             logind: None,
+            session_lock: false,
         }
     }
 
@@ -157,6 +181,18 @@ impl DbusConfig {
     #[must_use]
     pub fn with_logind(mut self, system: Option<BusAddress>) -> Self {
         self.logind = Some(system);
+        self
+    }
+
+    /// The same, also following the lock of the logind session the app runs in, where logind
+    /// is watched ([`Self::with_logind`]): its `Lock` and `Unlock` signals are told as
+    /// [`DbusEvent`](crate::DbusEvent)s, and [`DbusService::set_locked_hint`] tells it whether
+    /// the session is locked.
+    ///
+    /// [`DbusService::set_locked_hint`]: crate::DbusService::set_locked_hint
+    #[must_use]
+    pub fn with_session_lock(mut self) -> Self {
+        self.session_lock = true;
         self
     }
 
@@ -194,7 +230,8 @@ mod tests {
 
     /// The names and paths are the Mutter ones that xdg-desktop-portal-gnome 50 asks for
     /// (docs/research/evidence/m3-x5/README.md, 1), then the freedesktop ones programs call
-    /// to hold the idleness back (Firefox's libxul names PowerManagement's: judgment-log 138).
+    /// to hold the idleness back (Firefox's libxul names PowerManagement's: judgment-log 138),
+    /// then the one `kokewm.portal` gives xdg-desktop-portal (ADR-037).
     #[test]
     fn each_face_has_its_mutter_name_and_path() {
         let named: Vec<(&str, &str)> = Face::ALL
@@ -225,6 +262,18 @@ mod tests {
                 (
                     "org.freedesktop.PowerManagement",
                     "/org/freedesktop/PowerManagement/Inhibit"
+                ),
+                (
+                    "org.gnome.Mutter.RemoteDesktop",
+                    "/org/gnome/Mutter/RemoteDesktop"
+                ),
+                (
+                    "org.gnome.Mutter.InputCapture",
+                    "/org/gnome/Mutter/InputCapture"
+                ),
+                (
+                    "org.freedesktop.impl.portal.desktop.kokewm",
+                    "/org/freedesktop/portal/desktop"
                 ),
             ]
         );

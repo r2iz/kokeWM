@@ -20,6 +20,7 @@ use crate::testkit::input_codes::{BTN_LEFT, KEY_A};
 mod image_fd;
 mod scroll;
 mod seats;
+mod shell;
 
 struct Rig {
     f: Fixture,

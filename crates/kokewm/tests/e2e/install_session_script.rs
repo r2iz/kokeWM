@@ -31,12 +31,17 @@ const LAUNCHER: &str = "scripts/kokewm-session.sh";
 const U4: &str = "scripts/u4-session.sh";
 const TEMPLATE: &str = "data/session/kokewm.desktop.in";
 const PORTALS: &str = "data/kokewm-portals.conf";
+/// kokeWM's own backend, as xdg-desktop-portal is told of it, and where it looks for that in
+/// the user's data directory.
+const BACKEND: &str = "data/kokewm.portal";
+const BACKEND_LINK: &str = ".local/share/xdg-desktop-portal/portals/kokewm.portal";
 /// What the installer runs from the repository and from the commit's tree.
-const COPIED: [&str; 8] = [
+const COPIED: [&str; 9] = [
     INSTALLER,
     LAUNCHER,
     TEMPLATE,
     PORTALS,
+    BACKEND,
     "scripts/tty-run.sh",
     "scripts/policy-host.sh",
     "scripts/stage.sh",
@@ -2001,6 +2006,99 @@ fn the_installer_installs_portals_conf_and_restores_missing_dotnet_packages() {
     let (code, text) = repo.install("keep-portals.txt", &[]);
     assert_eq!(code, Some(0), "{text}");
     assert_eq!(read(&portals), "[preferred]\ndefault=gtk\n");
+}
+
+/// ADR-037: xdg-desktop-portal hears of kokeWM's own backend by a link in the user's data
+/// directory that follows the current version, for the session's data directories do not hold
+/// the prefix. What is there already stays.
+#[test]
+fn the_installer_links_kokewms_portal_backend_and_keeps_anothers() {
+    let repo = Repo::new("install_session_backend");
+    let link = repo.home.join(BACKEND_LINK);
+    let would = format!("would link: {}", link.display());
+
+    let (code, text) = repo.install("dry-run.txt", &["--dry-run"]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(text.contains(&would), "{text}");
+    assert!(fs::symlink_metadata(&link).is_err(), "{text}");
+
+    let (code, text) = repo.install("install.txt", &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains(&format!("linked: {}", link.display())),
+        "{text}"
+    );
+    let target = fs::read_link(&link).expect("a link");
+    assert!(
+        target.ends_with("current/share/xdg-desktop-portal/portals/kokewm.portal"),
+        "{}",
+        target.display()
+    );
+    assert_eq!(read(&link), read(&workspace().join(BACKEND)));
+
+    let (code, text) = repo.install("again.txt", &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!text.contains("kokewm.portal"), "{text}");
+    assert_eq!(fs::read_link(&link).expect("a link"), target);
+
+    fs::remove_file(&link).unwrap();
+    write(&link, "[portal]\n", 0o644);
+    let (code, text) = repo.install("kept.txt", &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains(&format!("kept: {}", link.display())),
+        "{text}"
+    );
+    assert_eq!(read(&link), "[portal]\n");
+
+    fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink("/nonexistent/kokewm.portal", &link).unwrap();
+    let (code, text) = repo.install("dangling.txt", &[]);
+    assert_eq!(code, Some(0), "{text}");
+    let kept = format!("kept: {} (a link that leads nowhere", link.display());
+    assert!(text.contains(&kept), "{text}");
+}
+
+/// ADR-037 and ADR-042: a portals' configuration from before what kokeWM serves now stays as
+/// it is, and the installer says each line it lacks, and no line it has.
+#[test]
+fn a_portals_conf_of_before_is_told_of_the_lines_it_lacks() {
+    let repo = Repo::new("install_session_portal_lines");
+    let portals = repo
+        .home
+        .join(".config/xdg-desktop-portal/kokewm-portals.conf");
+    let shortcuts = "org.freedesktop.impl.portal.GlobalShortcuts=kokewm";
+    let remote = "org.freedesktop.impl.portal.RemoteDesktop=gnome \
+                  org.freedesktop.impl.portal.InputCapture=gnome \
+                  org.freedesktop.impl.portal.Clipboard=gnome";
+    let old = "[preferred]\ndefault=kde\n";
+    let named = format!("{old}{shortcuts}\n");
+    for (output, args, has, lacks) in [
+        (
+            "dry-run.txt",
+            &["--dry-run"][..],
+            old,
+            format!("{shortcuts} {remote}"),
+        ),
+        ("install.txt", &[], old, format!("{shortcuts} {remote}")),
+        ("some.txt", &[], named.as_str(), remote.to_owned()),
+    ] {
+        write(&portals, has, 0o644);
+        let (code, text) = repo.install(output, args);
+        assert_eq!(code, Some(0), "{text}");
+        let told = text.lines().any(|l| {
+            l.starts_with(&format!("note: {} ", portals.display()))
+                && l.ends_with(&format!(": {lacks}"))
+        });
+        assert!(told, "{text}");
+        assert_eq!(read(&portals), has);
+    }
+
+    let lines = remote.replace(' ', "\n");
+    write(&portals, &format!("{named}{lines}\n"), 0o644);
+    let (code, text) = repo.install("named.txt", &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(!text.contains("note: "), "{text}");
 }
 
 /// The installer's offline restore (its look for the policy host's packages in the local

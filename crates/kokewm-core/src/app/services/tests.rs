@@ -619,6 +619,30 @@ fn a_program_runs_once_and_is_reaped() {
     );
 }
 
+/// The bell's command does not start beside itself (one that hangs would pile up), and starts
+/// again once it ended; a binding's program does not hold it.
+#[test]
+fn the_bells_command_runs_one_at_a_time() {
+    let mut harness = Harness::new(Mode::Wait, ClientCaps::NONE);
+    let ring = |harness: &mut Harness| {
+        harness
+            .services()
+            .start_bell_command(&mut harness.host, &test_child::argv())
+    };
+    let program = harness.start_program().expect("started at once");
+    let first = ring(&mut harness).expect("started at once");
+    assert_eq!(ring(&mut harness), None, "it still runs");
+    assert_eq!(harness.programs().len(), 2);
+
+    harness.pump_until("the command did not run", |h| h.report(first).is_some());
+    nix::sys::signal::killpg(first, Signal::SIGTERM).unwrap();
+    harness.pump_until("the command did not end", |h| h.programs() == [program]);
+    let second = ring(&mut harness).expect("the last one ended");
+    harness.pump_until("the command did not run again", |h| {
+        h.report(second).is_some()
+    });
+}
+
 /// kokeWM's exit sends SIGTERM to the programs that still run, as to the services, and
 /// starts none after.
 #[test]
@@ -1133,9 +1157,13 @@ fn a_startup_entry_that_exits_cleanly_keeps_its_children() {
 
     harness.pump_for(grace * 2);
     let child_runs = running(holder);
+    let services = harness.host.services().unwrap();
+    let (serves, has_started) = (services.serves(holder), services.has_started(holder));
     kill_holders(&harness);
 
     assert!(child_runs, "the entry's child was ended");
+    assert!(!serves, "the entry is over");
+    assert!(has_started, "it is of the session's start all the same");
 }
 
 /// B5-05: an instance whose exit cannot be watched (kokeWM out of fds) is killed at once

@@ -35,6 +35,9 @@ use crate::testkit::daemons::{BusKind, PrivateBus};
 use crate::testkit::fixture::Fixture;
 use crate::testkit::sandbox::Sandbox;
 
+mod input_capture;
+mod remote;
+
 const TIMEOUT: Duration = Duration::from_secs(10);
 const DISPLAY_CONFIG: &str = "org.gnome.Mutter.DisplayConfig";
 const DISPLAY_CONFIG_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
@@ -505,7 +508,11 @@ fn the_faces_and_logind_are_on_as_the_session_and_the_configuration_say() {
 
     assert_eq!(
         dbus_config(&default, None, SessionKind::Own, both, true),
-        Some(all.clone().with_logind(system_address.clone()))
+        Some(
+            all.clone()
+                .with_logind(system_address.clone())
+                .with_session_lock()
+        )
     );
     assert_eq!(
         dbus_config(&default, None, SessionKind::Nested, both, true),
@@ -526,7 +533,16 @@ fn the_faces_and_logind_are_on_as_the_session_and_the_configuration_say() {
             DbusConfig::new(session_address.clone(), Faces::none())
                 .with_logind(system_address.clone())
         ),
-        "logind alone"
+        "logind alone; the login session's lock is the host's"
+    );
+    assert_eq!(
+        dbus_config(&default, Some(true), SessionKind::Headless, both, true),
+        Some(
+            DbusConfig::new(session_address.clone(), Faces::none())
+                .with_logind(system_address.clone())
+                .with_session_lock()
+        ),
+        "headless follows the session where it is told to watch logind"
     );
     assert_eq!(
         dbus_config(&default, Some(false), SessionKind::Own, both, true),
@@ -548,6 +564,9 @@ fn the_faces_and_logind_are_on_as_the_session_and_the_configuration_say() {
                 .with(Face::Screenshot)
                 .with(Face::ScreenSaver)
                 .with(Face::PowerManagement)
+                .with(Face::RemoteDesktop)
+                .with(Face::InputCapture)
+                .with(Face::GlobalShortcuts)
         ))
     );
 
@@ -559,7 +578,11 @@ fn the_faces_and_logind_are_on_as_the_session_and_the_configuration_say() {
             BusAddresses::default(),
             true
         ),
-        Some(DbusConfig::new(None, Faces::all()).with_logind(None)),
+        Some(
+            DbusConfig::new(None, Faces::all())
+                .with_logind(None)
+                .with_session_lock()
+        ),
         "koke-dbus does nothing then, and WARNs"
     );
     for refused in [
@@ -574,7 +597,11 @@ fn the_faces_and_logind_are_on_as_the_session_and_the_configuration_say() {
         };
         assert_eq!(
             dbus_config(&default, None, SessionKind::Own, addresses, true),
-            Some(DbusConfig::new(None, Faces::all()).with_logind(None)),
+            Some(
+                DbusConfig::new(None, Faces::all())
+                    .with_logind(None)
+                    .with_session_lock()
+            ),
             "{refused:?}"
         );
     }
@@ -793,6 +820,12 @@ fn start(
     (service, handle, events)
 }
 
+/// The faces [`start`] publishes: all but the global shortcuts', which it gives no
+/// shortcuts to (`app::global_shortcuts` tests them).
+fn started_faces() -> impl Iterator<Item = Face> {
+    (Face::ALL.iter().copied()).filter(|face| *face != Face::GlobalShortcuts)
+}
+
 /// m3-plan P2 and P3 on a private bus: `GetCurrentState` answers from the compositor's
 /// outputs through the main loop, an added output brings `MonitorsChanged` and a new
 /// serial, and `ApplyMonitorsConfig` is refused.
@@ -910,6 +943,8 @@ fn a_face_whose_name_another_process_owns_is_not_published() {
         SCREENSHOT,
         SCREEN_SAVER,
         POWER_MANAGEMENT,
+        remote::REMOTE_DESKTOP,
+        "org.gnome.Mutter.InputCapture",
     ] {
         assert_eq!(events.recv_timeout(TIMEOUT), Ok(DbusEvent::NameLost(name)));
     }
@@ -1189,7 +1224,7 @@ fn logind_waits_for_the_outputs_on_a_private_system_bus() {
 
     use crate::output::configure::Power;
 
-    let sandbox = sandbox("logind");
+    let sandbox = sandbox("lg");
     let bus = PrivateBus::start(&sandbox, BusKind::System, &[]).expect("a system bus");
     let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
     let given = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2073,12 +2108,10 @@ fn the_faces_tell_of_their_names_lost_when_the_bus_goes() {
 
     drop(bus);
 
-    let lost: Vec<_> = Face::ALL
-        .iter()
+    let lost: Vec<_> = started_faces()
         .map(|_| events.recv_timeout(TIMEOUT))
         .collect();
-    let names: Vec<_> = Face::ALL
-        .iter()
+    let names: Vec<_> = started_faces()
         .map(|face| Ok(DbusEvent::NameLost(face.bus_name())))
         .collect();
     assert_eq!(lost, names);
@@ -2147,7 +2180,7 @@ fn the_idle_holds_are_released_when_the_session_bus_closes() {
     let daemon = nix::unistd::Pid::from_raw(i32::try_from(bus.pid()).expect("a pid"));
     nix::sys::signal::kill(daemon, nix::sys::signal::Signal::SIGKILL).expect("killed");
 
-    for face in Face::ALL {
+    for face in started_faces() {
         assert_eq!(
             events.recv_timeout(TIMEOUT),
             Ok(DbusEvent::NameLost(face.bus_name()))
@@ -2218,7 +2251,7 @@ impl SilentLogind {
 fn a_logind_that_never_answers_inhibit_still_tells_of_the_next_sleep() {
     use koke_dbus::logind::SleepEvent;
 
-    let sandbox = sandbox("silent");
+    let sandbox = sandbox("si");
     let bus = PrivateBus::start(&sandbox, BusKind::System, &[]).expect("a system bus");
     let (asked_tx, asked) = mpsc::channel();
     let logind = zbus::blocking::connection::Builder::address(address(&bus).as_str())

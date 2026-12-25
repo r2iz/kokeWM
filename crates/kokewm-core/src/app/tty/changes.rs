@@ -31,11 +31,12 @@ use super::hdr::HdrDriver;
 use super::outputs::configuration::OnRefusedTest;
 use super::power::HeadPower;
 use super::vrr::VrrAsks;
-use crate::app::control::ControlError;
+use crate::app::control::{BackendControl as _, ControlError};
 use crate::app::entry::LaunchErrorKind;
 use crate::app::ipc::IpcTarget;
 use crate::app::output_change::{
-    OutputChange, OutputChangeError, OutputSet, PowerChange, RefusedOutputStep,
+    MirrorChange, OutputChange, OutputChangeError, OutputSet, PowerChange, RefusedOutputStep,
+    ShownMirror,
 };
 use crate::app::output_config::{
     self, ConfigureOutputsError, Configured, HdrModePlan, RefusedStep, Step, configure,
@@ -47,11 +48,12 @@ use crate::app::stop::Stop;
 use crate::app::supervisor::ServiceId;
 use crate::backend::tty::color::ConnectorColors;
 use crate::backend::tty::kms::KmsSession;
+use crate::backend::tty::lease::LeaseKms as _;
 use crate::backend::tty::seat::VtSwitch;
 use crate::output::InvalidateReason;
 use crate::output::configure::{
     ConfigureError, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadId, HeadIdentity,
-    PlanError, Power,
+    PlanError, Power, Shows,
 };
 use crate::output::drm::ScanoutChain;
 
@@ -133,9 +135,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     }
 
     /// Powers the monitors of `change.outputs` on or off (m2-plan 3.26): one connected head,
-    /// or every head that shows an output. What the app wants of them outlives a pause and
-    /// the other changes, and the heads get it through the one path of the outputs (a power
-    /// step, `BackendControl::set_power`). A power the backend refuses is not wanted: those
+    /// or every head that shows an output (a mirror is powered as its source is). What the app
+    /// wants of them outlives a pause and the other changes, and the heads get it through the
+    /// one path of the outputs (a power step, `BackendControl::set_power`). A power the backend refuses is not wanted: those
     /// heads stay as they were, and the next change asks nothing of their power. Refused
     /// while the session is paused.
     pub(crate) fn power_outputs(&mut self, change: &PowerChange) -> Result<(), OutputChangeError> {
@@ -147,13 +149,19 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 .configured
                 .heads()
                 .iter()
-                .filter(|head| self.shown.get(head.id).is_some_and(|o| o.enabled))
+                .filter(|head| {
+                    let shown = self.shown.get(head.id).filter(|o| o.enabled);
+                    shown.is_some_and(|o| !matches!(o.shows, Shows::Mirror(_)))
+                })
                 .map(|head| head.identity.clone())
                 .collect(),
-            OutputSet::One(name) => vec![self.monitor_of(name)?],
+            OutputSet::One(name) => vec![self.monitor_with_own_power(name)?],
         };
-        let ask = PowerAsk::explicit(change.power);
-        let monitors: Vec<_> = monitors.into_iter().map(|monitor| (monitor, ask)).collect();
+        let asks = self.runtime.state().explicit_asks(change.power);
+        let monitors: Vec<_> = monitors
+            .iter()
+            .flat_map(|monitor| asks.iter().map(|&ask| (monitor.clone(), ask)))
+            .collect();
         let refused = self
             .power_monitors(&monitors)
             .map_err(|e| self.refusal(e))?;
@@ -176,11 +184,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         asks: &[(HeadIdentity, PowerAsk)],
     ) -> Result<Vec<RefusedOutputStep>, ConfigureOutputsError> {
         self.follow_driven_colors();
-        let wishes = asks
-            .iter()
-            .fold(self.wishes.clone(), |wishes, (monitor, ask)| {
-                wishes.powered(monitor, *ask)
-            });
+        let heads = self.configured.heads();
+        let wishes = self.wishes.powered_many(asks, heads, &self.shown);
         self.want_asked(wishes, asks)
     }
 
@@ -241,6 +246,22 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         vrr: &VrrAsks,
         on_refused: OnRefusedTest,
     ) -> Result<Configured, ConfigureOutputsError> {
+        let configured = self.configure_heads_once(target, desired, vrr, on_refused);
+        if let Err(error) = &configured {
+            self.follow_heads_left_off(error);
+        }
+        configured
+    }
+
+    /// [`Self::configure_heads_keeping_refused_colors`], for `configure_wanted`: that goes on
+    /// without a head that cannot be lit for now, and follows all such heads at its end.
+    pub(super) fn configure_heads_once(
+        &mut self,
+        target: &DesiredOutputs,
+        desired: &DesiredOutputs,
+        vrr: &VrrAsks,
+        on_refused: OnRefusedTest,
+    ) -> Result<Configured, ConfigureOutputsError> {
         let shown = self.shown.clone();
         let rules = output_config::rules(&self.runtime.state().config().outputs);
         let mut backend = Configuring {
@@ -261,7 +282,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                     }
                     self.show_heads_as_driven();
                 }
-                ConfigureError::Refused { .. } | ConfigureError::OutOfFds { .. } => {
+                ConfigureError::Refused { .. } | ConfigureError::NotYet { .. } => {
                     self.show_heads_as_driven();
                 }
                 _ => {}
@@ -402,12 +423,31 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             .ok_or_else(|| OutputChangeError::UnknownOutput(output.to_owned()))
     }
 
+    /// The monitor of the connected head named `output`, whose power is its own: a mirror's
+    /// follows its source's.
+    fn monitor_with_own_power(&self, output: &str) -> Result<HeadIdentity, OutputChangeError> {
+        let monitor = self.monitor_of(output)?;
+        let heads = self.configured.heads().iter();
+        let shown = heads
+            .filter(|head| head.identity == monitor)
+            .find_map(|head| self.shown.get(head.id));
+        match shown.filter(|o| o.enabled).map(|o| o.shows) {
+            Some(Shows::Mirror(source)) => Err(OutputChangeError::MirrorPower {
+                output: output.to_owned(),
+                mirrored: self.name_of(source),
+            }),
+            _ => Ok(monitor),
+        }
+    }
+
     /// Reads `outputs.toml` again (a reload of the configuration) and configures the heads
     /// for what it asks now, under the runtime changes. A file that cannot be read, or that
     /// asks for what the heads cannot be driven as, leaves the outputs as they are (a WARN);
-    /// while the session is paused, the activation configures the heads.
+    /// while the session is paused, the activation configures the heads. One no CRTC was left
+    /// for while a lease has one is read again as a lease ends (`serve_leases`).
     pub(super) fn reload_outputs(&mut self) {
         self.auto_hdr.reset_timers();
+        self.reload_waits_for_lease = false;
         let wishes = match self.wishes.reloaded() {
             Ok(Some(wishes)) => wishes,
             Ok(None) => return,
@@ -423,10 +463,20 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         }
         match self.want(wishes) {
             Ok(_refused) => tracing::info!("outputs.toml reloaded"),
-            Err(e) => tracing::warn!(
-                %e,
-                "the outputs cannot be driven as outputs.toml asks; they stay as they are"
-            ),
+            Err(e) => {
+                self.reload_waits_for_lease = !self.kms.leased_crtcs().is_empty()
+                    && matches!(
+                        e,
+                        ConfigureOutputsError::Modes(ControlError::Configure(
+                            ConfigureError::NoCrtc(_)
+                        ))
+                    );
+                tracing::warn!(
+                    %e,
+                    again_after_the_lease = self.reload_waits_for_lease,
+                    "the outputs cannot be driven as outputs.toml asks; they stay as they are"
+                );
+            }
         }
     }
 
@@ -449,15 +499,23 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
 
     /// [`Self::want`] of `wishes`, which `asks` (each monitor's power asks, in order) made of
     /// the wishes now: a monitor's power the backend refused is unwished by the last on
-    /// asked of it ([`Self::unwish_refused_asks`]).
+    /// asked of it ([`Self::unwish_refused_asks`]), and no head's power waits for a mode the
+    /// app wants and KMS refused, or was busy for ([`DesiredOutputs::power_alone`]).
     fn want_asked(
         &mut self,
         wishes: OutputWishes,
         asks: &[(HeadIdentity, PowerAsk)],
     ) -> Result<Vec<RefusedOutputStep>, ConfigureOutputsError> {
-        let desired = self.wanted(&wishes, &self.shown);
+        let mut desired = self.wanted(&wishes, &self.shown);
+        let power_alone = !asks.is_empty();
+        if power_alone {
+            desired = desired.power_alone(&self.desired);
+        }
         let heads = self.configured.heads();
-        let target = refused_kept_off(heads, &desired, &self.desired, &self.shown, &[]);
+        let mut target = refused_kept_off(heads, &desired, &self.desired, &self.shown, &[]);
+        if power_alone {
+            target = target.power_alone(&self.shown);
+        }
         let vrr = self.vrr_asks_of(&wishes);
         let configured = self.configure_heads_keeping_refused_colors(
             &target,
@@ -502,7 +560,16 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         for RefusedStep { head, step, error } in refused {
             let identity = heads.iter().find(|h| h.id == head).map(|h| &h.identity);
             if let (Some(identity), Some(shown)) = (identity, self.shown.get(head)) {
+                let asked_itself =
+                    || asked.is_some_and(|(_, asks)| asks.iter().any(|(m, _)| m == identity));
                 self.wishes = match step {
+                    // It follows other heads' power (ADR-041): nothing it wishes was refused.
+                    Step::Power(_)
+                        if matches!(shown.shows, Shows::Mirror(_))
+                            || (shown.shows == Shows::Black && !asked_itself()) =>
+                    {
+                        self.wishes.clone()
+                    }
                     Step::Power(_) => {
                         let last_on = asked.and_then(|(before, asks)| {
                             asks.iter()
@@ -589,6 +656,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// scale and transform): an output whose frame changed gets a new scene and its render
     /// state is invalidated, then the state follows the outputs that changed, all at once.
     pub(super) fn lay_out_heads(&mut self) {
+        self.lay_out_mirrors();
         let mut changed = Vec::new();
         for (head, h) in self.heads.iter_mut() {
             let Some(was) = self.runtime.state().output_frame(h.id) else {
@@ -647,6 +715,32 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         Self::power_outputs(self, change)
     }
 
+    fn mirror_output(&mut self, change: &MirrorChange) -> Result<(), OutputChangeError> {
+        self.change_mirror(change)
+    }
+
+    fn mirrors(&self) -> Vec<ShownMirror> {
+        let name = |head| self.name_of(head);
+        let heads = self.configured.heads().iter();
+        heads
+            .filter_map(|head| {
+                let shown = self.shown.get(head.id).filter(|o| o.enabled)?;
+                let source = match shown.shows {
+                    Shows::Desktop => return None,
+                    Shows::Mirror(source) => Some(name(source)),
+                    Shows::Black => None,
+                };
+                Some(ShownMirror {
+                    identity: head.identity.clone(),
+                    mode: shown.mode,
+                    transform: shown.transform,
+                    color: self.output_color(head.id),
+                    source,
+                })
+            })
+            .collect()
+    }
+
     fn restart_service(&mut self, svc: ServiceId) -> Result<(), RestartError> {
         let handle = self.handle.clone();
         self.runtime
@@ -664,6 +758,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             .and_then(|h| h.hdr.hdr_to_keep())
             .or_else(|| self.color_to_keep(head))
             .unwrap_or(shown.color)
+    }
+
+    fn end_session(&mut self) -> bool {
+        self.request_exit();
+        true
     }
 
     fn allow_gpu_lost(&self) -> bool {

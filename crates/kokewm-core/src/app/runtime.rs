@@ -22,6 +22,7 @@ use calloop::generic::Generic;
 use calloop::timer::{TimeoutAction, Timer};
 use calloop::{Interest, LoopHandle, Mode, PostAction, RegistrationToken};
 use koke_dbus::logind::SleepEvent;
+use koke_dbus::shortcuts::GlobalShortcuts;
 use koke_dbus::{DbusConfig, DbusError, DbusEvent, DbusService};
 use koke_gpu::{GpuDevice, GpuError};
 use koke_resource::census::Census;
@@ -36,7 +37,7 @@ use super::agent::Authority;
 use super::capture::Offscreens;
 use super::census_curve::{CensusCurve, ProcessUsage};
 use super::census_keys::CLIENTS;
-use super::client::{ClientCaps, ClientSandbox};
+use super::client::{ClientCaps, ClientSandbox, ClientState};
 use super::clock::MonotonicClock;
 use super::completion::{CompletionWatch, GpuLost, SettleError};
 use super::config::{ConfigChanged, ConfigSource};
@@ -50,6 +51,7 @@ use super::fd_pressure::{FdSampler, follow_sample};
 use super::ime_service::{self, Busctl};
 use super::ipc::{self, IpcTarget};
 use super::launch::{ClientEnv, ClientLauncher};
+use super::locker::LockReason;
 use super::policy::remote::{ConnectionId, POLICY_FD_ENV, host_exit};
 use super::policy_host::{SOURCE_DIR, policy_host};
 use super::portal::{
@@ -63,7 +65,6 @@ use super::services::{
     ChannelError, ChannelId, ChannelReady, EndingGroups, RestartError, ServiceHost, ServiceLink,
     ServiceLoop, ServiceSpec, Services, plain_exit,
 };
-use super::sleep::SETTLE_LIMIT;
 use super::supervisor::{RestartMode, ServiceId, StartupEntry};
 use super::thumbnails::Thumbnails;
 use super::ui::paint::captures::SharePieces;
@@ -83,6 +84,7 @@ use crate::vk_smithay::texture::VkTexture;
 
 mod agent_session;
 mod clients;
+mod login_session;
 mod shots;
 mod sockets;
 
@@ -144,6 +146,8 @@ pub(crate) struct Runtime {
     /// The session's environment imported into the user's service managers, with the
     /// graphical session it brought up, undone at the exit.
     imported: Option<Imported<UserManagers>>,
+    /// The session is on the machine's own seat ([`Self::on_seat`]).
+    on_seat: bool,
     /// The channel of an agent's own session, until the session listens.
     agent_channel: Option<AgentChannel>,
     /// What the environment says in place of `[agent] control`, as of the listen.
@@ -240,6 +244,7 @@ impl Runtime {
             dirs: Dirs::default(),
             x_sockets: None,
             imported: None,
+            on_seat: false,
             agent_channel: None,
             agent_control_forced: None,
             sockets: None,
@@ -317,6 +322,7 @@ impl Runtime {
             }
         });
         self.state.start_config(dir.map(Path::to_path_buf), mods);
+        self.state.start_session_restore(dirs.state.as_deref());
         if let Some(source) = source {
             handle
                 .insert_source(source, move |ConfigChanged, (), data| {
@@ -426,7 +432,10 @@ impl Runtime {
         if caps.contains(ClientCaps::XWAYLAND) {
             tracing::info!("xwayland-satellite connected");
         }
-        let id = self.state.insert_client_with(stream, caps)?.id;
+        let data = ClientState::new(&self.census)?
+            .with_caps(caps)
+            .of_login(self.is_of_login(&stream));
+        let id = self.state.insert_client_data(stream, data)?.id;
         self.track_client(id.clone());
         if !self.is_service_client(id.clone()) {
             self.had_clients = true;
@@ -490,10 +499,17 @@ impl Runtime {
         Ok(())
     }
 
+    /// The session is on the machine's own seat: where the environment names no system bus,
+    /// logind is asked on the standard one (`portal::system_bus`). Only the TTY mode's start on
+    /// a real seat says so; without it no session, and no test, finds that bus by itself.
+    pub(crate) fn on_seat(&mut self) {
+        self.on_seat = true;
+    }
+
     /// Publishes the D-Bus faces of `session` and watches logind (`app::portal`,
-    /// `app::sleep`), then starts the supervised services as clients of the socket `socket`
-    /// (see [`Self::start_services_now`]): at once without koke-dbus, else once the faces'
-    /// names are taken (or found taken; at once without faces) or after
+    /// `app::sleep`, `app::locker`), then starts the supervised services as clients of the
+    /// socket `socket` (see [`Self::start_services_now`]): at once without koke-dbus, else
+    /// once the faces' names are taken (or found taken; at once without faces) or after
     /// [`PORTAL_READY_DEADLINE`], so that what the services start finds the names before the
     /// portal is activated (design 6.4). The main loop never waits for D-Bus.
     pub(crate) fn start_services<D: 'static>(
@@ -505,7 +521,7 @@ impl Runtime {
         session: SessionKind,
     ) {
         let session_bus = std::env::var_os(SESSION_BUS_ENV);
-        let system_bus = std::env::var_os(SYSTEM_BUS_ENV);
+        let system_bus = portal::system_bus(std::env::var_os(SYSTEM_BUS_ENV), self.on_seat);
         let addresses = BusAddresses {
             session: session_bus.as_deref(),
             system: system_bus.as_deref(),
@@ -567,9 +583,12 @@ impl Runtime {
             .map_err(|e| PortalStartError::EventLoop(e.error))?;
         let events = sender.clone();
         let sleeps = sender.clone();
-        let started = DbusService::start(
+        let backend = Arc::new(PortalBackend::new(sender));
+        let (shortcuts, keys) = GlobalShortcuts::new(Arc::clone(&backend) as Arc<_>);
+        let started = DbusService::start_with_shortcuts(
             config,
-            Arc::new(PortalBackend::new(sender)),
+            backend,
+            shortcuts,
             move |event| {
                 let _ = events.send(PortalMessage::Event(event));
             },
@@ -585,6 +604,7 @@ impl Runtime {
             }
         };
         self.state.link_portal(mutter);
+        self.state.link_shortcuts(keys);
         let loop_handle = handle.clone();
         let deadline = handle
             .insert_source(
@@ -626,6 +646,7 @@ impl Runtime {
             PortalMessage::Query(query) => {
                 self.state.answer_portal(query);
                 self.watch_casts(handle, runtime);
+                self.watch_ei(handle, runtime);
             }
             PortalMessage::Event(DbusEvent::Ready) => {
                 if let Some(token) = self.portal.as_mut().and_then(|p| p.deadline.take()) {
@@ -640,17 +661,12 @@ impl Runtime {
             PortalMessage::Event(DbusEvent::NameLost(name)) => {
                 tracing::debug!(name, "a D-Bus face is not published");
             }
+            PortalMessage::Event(DbusEvent::LockAsked) => self.state.ask_lock(LockReason::Logind),
+            PortalMessage::Event(DbusEvent::UnlockAsked) => self.state.unlock_asked(),
+            // Its limits are the idle timer's (`follow_session`).
+            PortalMessage::Event(DbusEvent::Panicked) => self.state.end_portal_sessions(),
             PortalMessage::Sleep(SleepEvent::Preparing(delay)) => {
-                let announced = self.state.prepare_for_sleep(delay);
-                let limit =
-                    handle.insert_source(Timer::from_duration(SETTLE_LIMIT), move |_, _, data| {
-                        runtime(data).state.expire_sleep_delay(announced);
-                        TimeoutAction::Drop
-                    });
-                if let Err(e) = limit {
-                    tracing::warn!(error = %e.error, "no timer for the sleep's delay");
-                    self.state.expire_sleep_delay(announced);
-                }
+                self.state.prepare_for_sleep(delay);
             }
             PortalMessage::Sleep(SleepEvent::Resumed) => self.state.resumed_from_sleep(),
         }
@@ -678,6 +694,25 @@ impl Runtime {
         match inserted {
             Ok(token) => self.pipewire = Some(token),
             Err(e) => tracing::warn!(error = %e.error, "PipeWire is not watched: no screen cast"),
+        }
+    }
+
+    /// Watches the new EI connections of the remote desktop and input capture sessions; one
+    /// that is over is no longer watched (its session's end shuts its socket down).
+    fn watch_ei<D: 'static>(&mut self, handle: &LoopHandle<'static, D>, runtime: RuntimeOf<D>) {
+        for (id, fd) in self.state.take_ei_watches() {
+            let source = Generic::new(fd, Interest::READ, Mode::Level);
+            let inserted = handle.insert_source(source, move |_, _, data| {
+                Ok(if runtime(data).state.dispatch_ei(id) {
+                    PostAction::Continue
+                } else {
+                    PostAction::Remove
+                })
+            });
+            if let Err(e) = inserted {
+                tracing::warn!(error = %e.error, "an EI connection cannot be watched: its session ends");
+                self.state.lose_ei(id);
+            }
         }
     }
 
@@ -827,6 +862,16 @@ impl Runtime {
         ServiceLoop::new(handle.clone(), runtime).start_program(self, argv);
     }
 
+    /// Starts `argv` as the bell's command: see [`ServiceLoop::start_bell_command`].
+    pub(crate) fn start_bell_command<D: 'static>(
+        &mut self,
+        handle: &LoopHandle<'static, D>,
+        runtime: RuntimeOf<D>,
+        argv: &[String],
+    ) {
+        ServiceLoop::new(handle.clone(), runtime).start_bell_command(self, argv);
+    }
+
     /// Reaps the started clients that exited (on SIGCHLD), and the services' processes whose
     /// exits could not be watched ([`Services::reap_unwatched`]).
     pub(crate) fn reap_clients(&mut self) {
@@ -871,6 +916,17 @@ impl Runtime {
         let services = self.services.as_ref()?;
         let peer = rustix::net::sockopt::socket_peercred(stream).ok()?;
         services.service_of(Pid::from_raw(peer.pid.as_raw_nonzero().get()))
+    }
+
+    /// Whether the peer of `stream` is a program the user's session starts with: a process a
+    /// service started ([`Services::has_started`]) that connects as the session starts.
+    fn is_of_login(&self, stream: &UnixStream) -> bool {
+        let peer = rustix::net::sockopt::socket_peercred(stream);
+        let services = self.services.as_ref();
+        self.state.is_login()
+            && services.zip(peer.ok()).is_some_and(|(services, peer)| {
+                services.has_started(Pid::from_raw(peer.pid.as_raw_nonzero().get()))
+            })
     }
 
     /// Whether the process of `client` is one of the services' ([`Services::serves`]).
@@ -933,7 +989,8 @@ impl Runtime {
         stream: UnixStream,
         sandbox: ClientSandbox,
     ) -> Result<(), InsertClientError> {
-        let client = self.state.insert_sandboxed_client(stream, sandbox)?;
+        let of_login = self.is_of_login(&stream);
+        let client = (self.state).insert_sandboxed_client(stream, sandbox, of_login)?;
         self.track_client(client.id);
         self.had_clients = true;
         Ok(())
@@ -1531,6 +1588,7 @@ impl Runtime {
         into_runtime: impl FnOnce(D) -> Runtime,
     ) -> ExitChecks {
         runtime(&mut data).log_census_at_exit();
+        runtime(&mut data).state.end_session_restore();
         let terminated = runtime(&mut data).close_clients(handle);
         dispatch_once(&mut data);
         let (gpu, clients) = runtime(&mut data).clients_closed();
@@ -1543,8 +1601,8 @@ impl Runtime {
             sockets.close(handle);
         }
         self.waiting_services = None;
-        // The casts end first, so that the faces close their sessions.
-        self.state.end_casts();
+        // First, so that the faces close them.
+        self.state.end_portal_sessions();
         if let Some(token) = self.pipewire.take() {
             handle.remove(token);
         }
@@ -1753,8 +1811,9 @@ enum PortalStartError {
 /// submission (`app::windows::closing`), and gives `state` their snapshots; a closing window's
 /// ghost dressed in its decoration gets its image composed from its snapshot and the
 /// decoration, drawn after every copy of the loop is queued (a composition does not take a
-/// later copy's room), with the decoration's glasses, or the snapshot alone without them if
-/// that cannot be had (judgment-log 139: `decorated::seeds_imaged`). Under
+/// later copy's room), with the decoration's glasses; or the snapshot with them if the
+/// decoration draws nothing in an image, or alone if the image cannot be had (judgment-log 139:
+/// `decorated::seeds_imaged`). Under
 /// the session lock (no snapshot pass runs under the lock, m4-plan 4.8) or while every output
 /// is dark (no frame would record them, CP-M4-3 Q3-1), the ghosts and crossfades end and every
 /// copy no submission recorded is cancelled, letting go of the client buffers it read.

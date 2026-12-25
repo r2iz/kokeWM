@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Smithay render elements and the effect extension of the renderer they draw with.
 pub(crate) mod backdrop;
+pub(crate) mod client_glass;
 pub(crate) mod color;
 pub(crate) mod commit;
 pub(crate) mod cube;
@@ -10,6 +11,7 @@ pub(crate) mod effect;
 pub(crate) mod ghost;
 pub(crate) mod image;
 pub(crate) mod layer;
+pub(crate) mod mirrored;
 pub(crate) mod overlay;
 pub(crate) mod overview;
 pub(crate) mod plane;

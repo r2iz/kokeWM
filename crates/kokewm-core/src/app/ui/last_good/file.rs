@@ -176,7 +176,8 @@ impl CopyFile {
     pub(crate) fn read(&self, max: u64) -> io::Result<Option<Vec<u8>>> {
         let file = match OpenOptions::new()
             .read(true)
-            .custom_flags(OFlags::NOFOLLOW.bits() as i32)
+            // A FIFO in its place is not waited for.
+            .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
             .open(self.path.join(self.name))
         {
             Ok(file) => file,

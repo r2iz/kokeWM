@@ -56,6 +56,26 @@
 ##     { fingers = 4, gesture = "swipe-right", action = "cube" },
 ##   ]
 
+## The drawing tablets: what they span ("layout", "focused" (the output of the window with
+## the focus) or an output's name), the part of the tablet in use (x, y, width, height, as
+## fractions), the pressures sent as none and as full, and the pointer buttons a pen's
+## buttons stand for in an application that takes no tablet ("left", "right", "middle",
+## "back", "forward" or "none"). A tablet with a picture beside other monitors needs its
+## own output's name. relative (tools move the cursor as a mouse; by default only a tablet's
+## mouse and lens do) and display (the tablet turns with its output; by default as the
+## device says) are true or false:
+##   [input.tablet]
+##   output = "DP-2"
+##   relative = false
+##   display = true
+#[input.tablet]
+#output = "layout"
+#area = [0.0, 0.0, 1.0, 1.0]
+#keep_aspect = false
+#left_handed = false
+#pressure_range = [0.0, 1.0]
+#buttons = ["right", "middle", "back"]
+
 ## Key bindings. Mod is Super on the TTY; nested in another compositor, "auto" is Super
 ## when the host can be asked to pass its shortcuts, else Alt. A binding is an action's
 ## name ("exit", "reload-config", "fast-switcher" and "fast-switcher-backward" (the next
@@ -95,6 +115,21 @@
 ## The policy declares the window management's own bindings.
 #[bindings]
 #mod = "auto"
+
+## The keys of the applications' global shortcuts (push to talk, a recorder's start and
+## stop), which work whatever window has the focus: by the application's id and the
+## shortcut's, as `kokectl shortcuts list` shows them once the application asked. Keys are
+## written as in [bindings], or "none"; a table adds flags. consume = false passes the key on
+## to the focused window too (then it may be a modifier alone, "Control_R", and other
+## modifiers may be held with it); when_inhibited = true keeps the shortcut while a window
+## inhibits the shortcuts (a remote desktop, a game). auto_assign gives a shortcut without
+## keys here those its application asks for, if nothing has them and they hold Super, or
+## Ctrl and Alt:
+##   [global_shortcuts."org.example.Talk"]
+##   push-to-talk = { key = "F13", consume = false }
+##   toggle-mute = "Ctrl+Alt+M"
+#[global_shortcuts]
+#auto_assign = false
 
 ## Commands started once the session serves its clients, in this order; restart is
 ## "never" (the default) or "on-failure":
@@ -165,12 +200,26 @@
 ## The outputs are powered off after dpms_timeout seconds without input (0 to 86400; 0:
 ## never), but not while a fullscreen window is shown if disable_on_fullscreen; input
 ## powers them on again if wake_on_input. With logind = true kokeWM holds logind's delay
-## inhibitor (on the bus DBUS_SYSTEM_BUS_ADDRESS names) and powers the outputs off before
-## the machine sleeps; unset, it does so in its own session and not nested.
+## inhibitor and powers the outputs off before the machine sleeps; unset, it does so in its
+## own session and not nested. It asks logind on the system bus DBUS_SYSTEM_BUS_ADDRESS
+## names, or in its own session on the machine's where the variable is unset.
 #[power]
 #dpms_timeout = 2700
 #disable_on_fullscreen = true
 #wake_on_input = true
+
+## The program that locks the session, an ext-session-lock-v1 client such as swaylock.
+## kokeWM starts it when logind asks for a lock (loginctl lock-session), before the machine
+## sleeps if before_sleep (the sleep waits for the lock screen, within what logind allows)
+## and after so many seconds without input (after: 0 to 86400; 0: never), counted as
+## dpms_timeout is, but also while the outputs are off or another VT is shown. Without a
+## command nothing is started:
+##   [lock]
+##   command = ["swaylock", "-f"]
+##   after = 600
+#[lock]
+#before_sleep = true
+#after = 0
 
 ## Import the session's environment into systemd and D-Bus, as a desktop session does, and
 ## bring up graphical-session.target while kokeWM runs: the GNOME portal that shares the
@@ -178,6 +227,12 @@
 ## its own session and not nested:
 ##   [session]
 ##   import_environment = false
+##
+## Give the windows of an application that asks for them (xdg-session-management) their
+## places, size modes and workspaces back when it starts again. false: nothing is remembered
+## from then on.
+##   [session]
+##   restore = false
 #[session]
 
 ## The fastest refresh an output is driven at in HDR (1 to 1000 Hz). HDR asked of an output
@@ -197,6 +252,8 @@
 ## While anything captures (a screenshot tool's or a recorder's session, a screen cast),
 ## every output shows a red badge at its top-right corner, on the screen alone: no capture
 ## shows it, and no window is scanned out directly meanwhile. indicator: "badge" or "none".
+## While a program controls this desktop or has its input (the RemoteDesktop and InputCapture
+## portals), the badge is amber and shows with "none" as well.
 ## policy_cursor: what a screen share whose app draws the cursor itself (the cursor as
 ## "metadata", as Discord and OBS ask) gets while a cursor of the policy's shows: "theme"
 ## (the theme's cursor; the policy's shows on the screen alone), "embed" (a share of an
@@ -224,6 +281,22 @@
 ## were allowed. KOKEWM_AGENT_CONTROL=1 or 0 in kokeWM's environment decides instead.
 #[agent]
 #control = false
+
+## A wired VR headset is no monitor of the desktop: SteamVR leases it and drives it itself
+## (outputs.toml can make it one: an [[output]] that names its make or model, with
+## enabled = true). connectors: monitors to offer to such programs besides, by their
+## connectors ("DP-3"); the desktop does not use them then.
+#[lease]
+#connectors = []
+
+## A program's bell (xdg-system-bell). kokeWM makes no sound of its own. visual flashes the
+## frame of the window that rings, or the edge of the output under the pointer for a program
+## that names no window. command starts a program with its arguments (not a shell line). Both
+## at most every half second, and neither on a locked screen:
+##   [bell]
+##   command = ["pw-play", "/usr/share/sounds/freedesktop/stereo/bell.oga"]
+#[bell]
+#visual = true
 
 ## The decorations' fonts: the families the generic names sans-serif, serif and monospace
 ## map to (1 to 64 bytes each), among fontconfig's fonts (kokewm --font-dir DIR reads DIR's
@@ -298,3 +371,12 @@
 #speed_spin_vert = 0.02
 #speed_zoom = 0.07
 #background = "#1A1A1AFF"
+
+## The blur that applications ask for behind their windows and panels (a terminal's or a
+## launcher's setting; ext-background-effect-v1 and KDE's blur protocol). false: they are told
+## that there is none. The blur's radius in logical pixels (0 to 64), and how saturated the
+## background shows through it (0 to 2; 1: as it is).
+#[effects.client_blur]
+#enabled = true
+#radius = 20
+#saturation = 1.3

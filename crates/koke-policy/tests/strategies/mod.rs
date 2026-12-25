@@ -110,6 +110,12 @@ pub fn window_state() -> impl Strategy<Value = WindowState> {
     ]
 }
 
+/// What a client says of its toplevel by version 7's protocols: whether it is a modal dialog,
+/// its tag and its description.
+fn said_of_toplevel() -> impl Strategy<Value = (bool, String, String)> {
+    (any::<bool>(), text(), text())
+}
+
 /// A window with id `id`.
 pub fn window_info_of(id: PolicyWindowId) -> BoxedStrategy<WindowInfo> {
     (
@@ -123,11 +129,13 @@ pub fn window_info_of(id: PolicyWindowId) -> BoxedStrategy<WindowInfo> {
             text(),
             option::of(group_id()),
         ),
+        said_of_toplevel(),
     )
         .prop_map(
             move |(
                 (app_id, title, rect, output),
                 (state, minimized, hidden_by_policy, parent, home, tag, group),
+                (modal, toplevel_tag, toplevel_description),
             )| WindowInfo {
                 id,
                 app_id,
@@ -141,6 +149,9 @@ pub fn window_info_of(id: PolicyWindowId) -> BoxedStrategy<WindowInfo> {
                 home,
                 tag,
                 group,
+                modal,
+                toplevel_tag,
+                toplevel_description,
             },
         )
         .boxed()
@@ -529,6 +540,7 @@ pub fn event() -> BoxedStrategy<Event> {
                 cause,
                 pointer,
             }),
+        option::of(window_id()).prop_map(Event::Bell),
     ]
     .boxed()
 }
@@ -553,9 +565,15 @@ pub fn request() -> BoxedStrategy<Request> {
         (text(), text(), option::of(window_id())),
         (option::of(size()), option::of(size()), option::of(size())),
         window_state(),
+        said_of_toplevel(),
     )
         .prop_map(
-            |((app_id, title, parent), (size, min_size, max_size), requested)| ManageHints {
+            |(
+                (app_id, title, parent),
+                (size, min_size, max_size),
+                requested,
+                (modal, toplevel_tag, toplevel_description),
+            )| ManageHints {
                 app_id,
                 title,
                 parent,
@@ -563,6 +581,9 @@ pub fn request() -> BoxedStrategy<Request> {
                 min_size,
                 max_size,
                 requested,
+                modal,
+                toplevel_tag,
+                toplevel_description,
             },
         );
     let source = prop_oneof![

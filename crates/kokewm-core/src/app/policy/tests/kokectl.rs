@@ -29,7 +29,7 @@ fn listed(hosted: &mut Hosted) -> Vec<(String, WindowId)> {
     let ids: Vec<String> = shell::toplevel_list(state)
         .toplevels
         .into_iter()
-        .map(|t| t.id)
+        .map(|t| t.info.id)
         .collect();
     let list = state.toplevel_list();
     ids.into_iter()
@@ -46,7 +46,7 @@ fn listed(hosted: &mut Hosted) -> Vec<(String, WindowId)> {
 }
 
 /// The requests the host was sent and has not read.
-fn requests(hosted: &mut Hosted) -> Vec<RequestKind> {
+pub(super) fn requests(hosted: &mut Hosted) -> Vec<RequestKind> {
     hosted
         .host
         .pending()
@@ -58,7 +58,7 @@ fn requests(hosted: &mut Hosted) -> Vec<RequestKind> {
         .collect()
 }
 
-fn code(response: Response) -> Option<ErrorCode> {
+pub(super) fn code(response: Response) -> Option<ErrorCode> {
     match response {
         Response::Error { code, .. } => Some(code),
         Response::Ok(_) => None,
@@ -80,7 +80,11 @@ fn kokectls_toplevel_activate_and_close_ask_the_policy_as_a_taskbars_do() {
     let (id, window) = listed[0].clone();
     let _ = hosted.host.pending();
 
-    let asked = shell::toplevel_action(hosted.fixture.state_mut(), &id, TaskbarAction::Activate);
+    let asked = shell::toplevel_action(
+        hosted.fixture.state_mut(),
+        &id.as_str().into(),
+        TaskbarAction::Activate,
+    );
     assert_eq!(asked, Response::Ok(Value::Null), "answered once asked");
     let request = hosted.request();
     assert!(
@@ -92,7 +96,11 @@ fn kokectls_toplevel_activate_and_close_ask_the_policy_as_a_taskbars_do() {
     hosted.answer(&request, Reply::Allow(true));
     assert_eq!(hosted.fixture.state().windows.focus(), Some(window));
 
-    let asked = shell::toplevel_action(hosted.fixture.state_mut(), &id, TaskbarAction::Close);
+    let asked = shell::toplevel_action(
+        hosted.fixture.state_mut(),
+        &id.as_str().into(),
+        TaskbarAction::Close,
+    );
     assert_eq!(asked, Response::Ok(Value::Null));
     let request = hosted.request();
     assert!(
@@ -110,7 +118,7 @@ fn kokectls_toplevel_activate_and_close_ask_the_policy_as_a_taskbars_do() {
 
     let missing = shell::toplevel_action(
         hosted.fixture.state_mut(),
-        "nobody.0",
+        &"nobody.0".into(),
         TaskbarAction::Activate,
     );
     assert_eq!(code(missing), Some(ErrorCode::NotFound));
@@ -118,7 +126,7 @@ fn kokectls_toplevel_activate_and_close_ask_the_policy_as_a_taskbars_do() {
 }
 
 /// Groups 11 and 12 of fixture-1 on a grid, 21 of fixture-2, and 30 for any output.
-fn groups() -> Vec<GroupDecl> {
+pub(super) fn groups() -> Vec<GroupDecl> {
     let decl = |id, monitor: Option<u32>, cell: Option<(u32, u32)>| GroupDecl {
         id: GroupId(id),
         name: String::new(),

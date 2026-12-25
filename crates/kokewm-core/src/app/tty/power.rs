@@ -16,8 +16,9 @@
 //! only marked off: the activation turns every CRTC off, and leaves a head that is off as
 //! it is. Powering a head on resumes it as an activation does (its presenter reads its CRTC
 //! back, it is drawn in full in a modeset, its color driver resumes); while the session is
-//! paused, the activation does. A head is not powered off while a color switch holds it,
-//! and is given no color while it is off.
+//! paused, the activation does. One that was off as the machine woke is then read back, as
+//! the heads that were on through the suspend are (`wake`). A head is not powered off while a
+//! color switch holds it, and is given no color while it is off.
 
 use koke_timing::{ClockEvent, FrameClock as _, GenerationChange};
 
@@ -25,12 +26,12 @@ use super::TtyApp;
 use super::kms_order::{Admission, KmsOp};
 use crate::app::control::ControlError;
 use crate::app::output_config::Step;
-use crate::app::power::PowerAnswer;
+use crate::app::power::{PowerAnswer, PowerAsk};
 use crate::backend::tty::color::ConnectorColors;
 use crate::backend::tty::kms::KmsSession;
 use crate::backend::tty::seat::VtSwitch;
 use crate::output::InvalidateReason;
-use crate::output::configure::{ConfigureError, HeadId, Power};
+use crate::output::configure::{ConfigureError, Head, HeadId, Power};
 use crate::output::drm::{ScanoutChain, ScanoutError};
 
 /// The INFO line of each power ask the loop carries out (s11-power reads it: the connector,
@@ -54,16 +55,25 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// so (`power_monitors`), and only their power changes. A power the backend refuses is
     /// not wanted, so the next activation does not ask it again, and the state is told
     /// (`power_answered`): the output-power clients learn the mode the head kept.
+    ///
+    /// The sleep ends for every monitor at once: a [`PowerAsk::Resume`] of any head is one of
+    /// each monitor the sleep holds off (`OutputWishes::asleep`), first. One that was unplugged
+    /// meanwhile, or is on another connector now, would stay dark for a reason nobody undoes.
     pub(super) fn carry_out_power(&mut self) {
         let asked = self.runtime.state_mut().take_power_requests();
         if asked.is_empty() {
             return;
         }
-        let monitors: Vec<_> = asked
-            .into_iter()
-            .filter_map(|(head, ask)| Some((head, self.identity_of(head)?, ask)))
+        let sleep_ends = asked.iter().any(|(_, ask)| *ask == PowerAsk::Resume);
+        let asleep = self.wishes.asleep().filter(|_| sleep_ends);
+        let mut asks: Vec<_> = asleep
+            .map(|monitor| (monitor.clone(), PowerAsk::Resume))
             .collect();
-        for (_, monitor, ask) in &monitors {
+        for (head, ask) in asked {
+            let ask = self.identity_of(head).map(|monitor| (monitor, ask));
+            asks.extend(ask.filter(|ask| !asks.contains(ask)));
+        }
+        for (monitor, ask) in &asks {
             tracing::info!(
                 connector = %monitor.connector,
                 reason = ask.reason(),
@@ -71,34 +81,23 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 "{POWER_ASKED}"
             );
         }
-        let asks: Vec<_> = monitors
-            .iter()
-            .map(|(_, monitor, ask)| (monitor.clone(), *ask))
-            .collect();
-        let refused: Vec<HeadId> = match self.power_monitors(&asks) {
-            Ok(refused) => refused
-                .iter()
-                .filter(|step| matches!(step.step, Step::Power(_)))
-                .filter_map(|step| {
-                    monitors
-                        .iter()
-                        .find(|(_, monitor, _)| monitor.connector == step.output)
-                        .map(|(head, _, _)| *head)
-                })
-                .collect(),
-            Err(e) => {
-                tracing::warn!(%e, "the heads cannot be powered as asked");
-                monitors.iter().map(|(head, _, _)| *head).collect()
-            }
+        let refused = self.power_monitors(&asks);
+        if let Err(e) = &refused {
+            tracing::warn!(%e, "the heads cannot be powered as asked");
+        }
+        // A mirror has no ask of its own, and may refuse the power it follows.
+        let kept_its_power = |head: &&Head| match &refused {
+            Ok(steps) => steps.iter().any(|step| {
+                matches!(step.step, Step::Power(_)) && step.output == head.identity.connector
+            }),
+            Err(_) => asks.iter().any(|(monitor, _)| *monitor == head.identity),
         };
-        let mut answered = Vec::new();
-        for head in refused {
-            if !answered.contains(&head) {
-                answered.push(head);
-                self.runtime
-                    .state_mut()
-                    .power_answered(head, PowerAnswer::Refused);
-            }
+        let heads = self.configured.heads().iter();
+        let answered: Vec<HeadId> = heads.filter(kept_its_power).map(|head| head.id).collect();
+        for head in answered {
+            self.runtime
+                .state_mut()
+                .power_answered(head, PowerAnswer::Refused);
         }
     }
 
@@ -229,8 +228,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         if off {
             state.set_output_powered(id, false);
         }
-        state.set_output_lit(id, false);
-        state.set_output_paced(id, false);
+        h.tell_lit(state, false);
+        h.tell_paced(state, false);
         self.vrr_transition(head, koke_timing::LfcCancelReason::PausedOrHeld);
         let now = self.runtime.now();
         if let Some(h) = self.heads.get_mut(head) {
@@ -261,13 +260,16 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         tracing::info!(connector = %h.name, "the head is powered on");
         let id = h.id;
         self.runtime.state_mut().set_output_powered(id, true);
+        let off_at_the_wake = self.suspend.was_off_at_the_wake(head);
         if !active {
             return Ok(());
         }
         self.flips_can_come();
-        let state = self.runtime.state_mut();
-        state.set_output_paced(id, true);
-        state.set_output_lit(id, true);
+        if let Some(h) = self.heads.get_mut(head) {
+            let state = self.runtime.state_mut();
+            h.tell_paced(state, true);
+            h.tell_lit(state, true);
+        }
         // A head turned off missed the color driver's resume of an activation it was off
         // through; within the session the resume changes nothing.
         let driven = turned_off
@@ -282,6 +284,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             self.apply(head, decision);
         }
         self.carry_out(head, driven);
+        if turned_off && off_at_the_wake {
+            self.follow_lit_head(head);
+        }
         Ok(())
     }
 }

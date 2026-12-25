@@ -29,6 +29,11 @@
 //! shown on a lit output. It counts only while an output is lit: not while the session is
 //! paused (the user is on another VT), so that the user comes back to lit outputs, and its
 //! countdown starts again when an output lights up.
+//!
+//! The idle lock (`[lock] after`, ADR-024) counts as the DPMS timeout does, by the same
+//! activity, inhibitors and `disable_on_fullscreen`, but for one thing: dark outputs do not
+//! hold it back. The session is left alone all the same when DPMS put the outputs off before
+//! the lock was due, or when the user is on another VT, and is locked then too.
 
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
@@ -50,6 +55,7 @@ use smithay::wayland::idle_inhibit::IdleInhibitHandler;
 use super::State;
 use super::census_keys::{IDLE_DBUS_HOLDS, IDLE_INHIBITORS};
 use super::client::ClientProcess;
+use super::locker::LockReason;
 use super::windows::root_surface;
 use crate::config::PowerConfig;
 use crate::input::{InputEvent, KeySource};
@@ -64,11 +70,13 @@ enum Watch {
     Notification(IdleNotificationId),
     /// The built-in DPMS timeout.
     Dpms,
+    /// The idle lock.
+    Lock,
 }
 
-/// What the DPMS timeout's watcher counts with.
+/// What a built-in watcher (the DPMS timeout's, the idle lock's) counts with.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-struct Dpms {
+struct Countdown {
     timeout: Duration,
     /// A fullscreen window shown holds it back (`disable_on_fullscreen`).
     obeys_fullscreen: bool,
@@ -78,7 +86,9 @@ struct Dpms {
 pub(super) struct Idle {
     timers: IdleTimers<Watch>,
     /// The DPMS timeout's watcher, if there is one.
-    dpms: Option<Dpms>,
+    dpms: Option<Countdown>,
+    /// The idle lock's watcher, if there is one.
+    lock: Option<Countdown>,
     notifications: BTreeMap<IdleNotificationId, IdleNotification>,
     /// The idle inhibitors (a surface may have several).
     inhibitors: Vec<Inhibitor>,
@@ -123,6 +133,7 @@ impl Idle {
         Self {
             timers: IdleTimers::default(),
             dpms: None,
+            lock: None,
             notifications: BTreeMap::new(),
             inhibitors: Vec::new(),
             programs: Vec::new(),
@@ -136,8 +147,11 @@ impl State {
     /// again at the latest (the loop's idle timer).
     pub(crate) fn follow_idle(&mut self, now: MonoTime) -> Option<MonoTime> {
         let surfaces = self.follow_inhibitors();
-        let fullscreen =
-            self.idle.dpms.is_some_and(|dpms| dpms.obeys_fullscreen) && self.fullscreen_shown();
+        let fullscreen = [self.idle.dpms, self.idle.lock]
+            .into_iter()
+            .flatten()
+            .any(|countdown| countdown.obeys_fullscreen)
+            && self.fullscreen_shown();
         let inhibition = Inhibition {
             surfaces: surfaces || !self.idle.programs.is_empty(),
             fullscreen,
@@ -152,6 +166,7 @@ impl State {
                     }
                 }
                 Watch::Dpms => self.dpms_idle(),
+                Watch::Lock => self.ask_lock(LockReason::Idle),
             }
         }
         self.idle.timers.deadline()
@@ -221,25 +236,42 @@ impl State {
     /// `dpms_timeout` from now when that or `disable_on_fullscreen` changed (none without a
     /// timeout).
     pub(super) fn configure_dpms(&mut self, power: &PowerConfig) {
-        let dpms = power.dpms_timeout.map(|timeout| Dpms {
+        let dpms = power.dpms_timeout.map(|timeout| Countdown {
             timeout,
             obeys_fullscreen: power.disable_on_fullscreen,
         });
-        if std::mem::replace(&mut self.idle.dpms, dpms) == dpms {
+        if std::mem::replace(&mut self.idle.dpms, dpms) != dpms {
+            self.watch_countdown(Watch::Dpms, dpms, true);
+        }
+    }
+
+    /// Follows the idle lock of the configuration: its watcher counts down `after` from now
+    /// when that or `[power] disable_on_fullscreen` changed (none without it).
+    pub(super) fn configure_idle_lock(&mut self, after: Option<Duration>) {
+        let lock = after.map(|timeout| Countdown {
+            timeout,
+            obeys_fullscreen: self.config().power.disable_on_fullscreen,
+        });
+        if std::mem::replace(&mut self.idle.lock, lock) != lock {
+            self.watch_countdown(Watch::Lock, lock, false);
+        }
+    }
+
+    /// Counts `countdown` down from now for the built-in watcher `watch` (nothing for `None`),
+    /// held back by the inhibitors, by a fullscreen window if it says so, and by dark outputs
+    /// if `obeys_dark`.
+    fn watch_countdown(&mut self, watch: Watch, countdown: Option<Countdown>, obeys_dark: bool) {
+        let Some(countdown) = countdown else {
+            self.idle.timers.remove(watch);
             return;
-        }
-        match dpms {
-            None => self.idle.timers.remove(Watch::Dpms),
-            Some(dpms) => {
-                let obeys = Inhibition {
-                    surfaces: true,
-                    fullscreen: dpms.obeys_fullscreen,
-                    dark: true,
-                };
-                let now = self.clock.now();
-                self.idle.timers.add(Watch::Dpms, dpms.timeout, obeys, now);
-            }
-        }
+        };
+        let obeys = Inhibition {
+            surfaces: true,
+            fullscreen: countdown.obeys_fullscreen,
+            dark: obeys_dark,
+        };
+        let now = self.clock.now();
+        self.idle.timers.add(watch, countdown.timeout, obeys, now);
     }
 
     /// Whether a fullscreen window is shown in front on a lit output.
@@ -294,8 +326,9 @@ impl State {
 }
 
 /// Whether input `event` is the user's activity: a physical or remote key (excluding
-/// input method handback), the pointer's motion (relative too), buttons and scrolls, and touchpad gestures. A
-/// nested host's keyboard entering, the pointer leaving or a reset at a pause is not.
+/// input method handback), the pointer's motion (relative too), buttons and scrolls,
+/// touchpad gestures, and a tablet's tool. A nested host's keyboard entering, the pointer
+/// leaving or a reset at a pause is not.
 fn is_activity(event: &InputEvent) -> bool {
     match event {
         InputEvent::Key { source, .. } => !matches!(source, KeySource::Auxiliary(_)),
@@ -305,6 +338,7 @@ fn is_activity(event: &InputEvent) -> bool {
         | InputEvent::VirtualButton { .. }
         | InputEvent::PointerButton { .. }
         | InputEvent::PointerAxis(_)
+        | InputEvent::Tablet(_)
         | InputEvent::Gesture(_)
         | InputEvent::DeviceGesture(..) => true,
         InputEvent::KeyboardReset { .. }

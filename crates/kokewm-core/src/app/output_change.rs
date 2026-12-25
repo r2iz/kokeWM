@@ -25,7 +25,7 @@ use smithay::backend::allocator::Format;
 use super::control::ControlError;
 use super::output_config::{ConfigureOutputsError, Step};
 use super::profiles::file::ProfilesError;
-use super::profiles::{ModeSpec, OutputSettings};
+use super::profiles::{MirrorProblem, ModeSpec, OutputSettings};
 use crate::output::configure::{
     ConfigureError, DesiredColor, FirstFailure, Head, HeadId, HeadIdentity, Mode, PlanError, Power,
 };
@@ -51,6 +51,27 @@ pub(crate) struct OutputChange {
 pub(crate) struct PowerChange {
     pub(crate) outputs: OutputSet,
     pub(crate) power: Power,
+}
+
+/// A change of what one output mirrors (ADR-041).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct MirrorChange {
+    pub(crate) output: String,
+    /// The output it mirrors; `None`: none.
+    pub(crate) source: Option<String>,
+    /// Also writes it into the monitor's profile of `outputs.toml`.
+    pub(crate) save: bool,
+}
+
+/// An output that mirrors another one, as it is shown.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ShownMirror {
+    pub(crate) identity: HeadIdentity,
+    pub(crate) mode: Mode,
+    pub(crate) transform: Transform,
+    pub(crate) color: DesiredColor,
+    /// The output it mirrors; `None` while that is away and it shows black.
+    pub(crate) source: Option<String>,
 }
 
 /// The outputs a change acts on.
@@ -109,6 +130,15 @@ pub(crate) enum OutputChangeError {
     /// The change applies, but `outputs.toml` was not written.
     #[error("the change applies but is not saved: {0}")]
     NotSaved(ProfilesError),
+    /// The output cannot mirror what the change asks: nothing changed.
+    #[error("{output}: {problem}")]
+    Mirror {
+        output: String,
+        problem: MirrorProblem,
+    },
+    /// The power asked of `output` alone is that of the output it mirrors.
+    #[error("{output} mirrors {mirrored}, whose power it follows")]
+    MirrorPower { output: String, mirrored: String },
     /// The configuration could not be TESTed (`kokectl output test`): the device's state
     /// could not be read or planned, or its buffers not prepared.
     #[error("the configuration cannot be TESTed: {0}")]
@@ -341,12 +371,12 @@ pub(crate) enum HeadsChangeFailure {
     /// `ConfigureError::RollbackFailed` of `FirstFailure::Kms`).
     #[error("KMS refused head {}: {reason}", head.0)]
     Head { head: HeadId, reason: String },
-    /// A head could not be lit on the way while kokeWM was out of fds
-    /// (`ConfigureError::OutOfFds`, a `ConfigureError::RollbackFailed` of
-    /// `FirstFailure::OutOfFds`): KMS did not refuse it.
+    /// A head could not be lit on the way while kokeWM was out of fds, or the GPU or KMS busy
+    /// (`ConfigureError::NotYet`, a `ConfigureError::RollbackFailed` of
+    /// `FirstFailure::NotYet`): KMS did not refuse it.
     #[error("head {} could not be lit: {reason}", head.0)]
-    OutOfFds { head: HeadId, reason: String },
-    /// A head could not be lit on the way, and neither KMS nor the fds were why (a
+    NotYet { head: HeadId, reason: String },
+    /// A head could not be lit on the way, and neither KMS nor what passes was why (a
     /// `ConfigureError::RollbackFailed` of `FirstFailure::Other`: its scene could not be
     /// made, for one); the reason says what (W11#6).
     #[error("head {} could not be lit: {reason}", head.0)]
@@ -368,7 +398,7 @@ impl HeadsChangeFailure {
     pub(crate) fn head(&self) -> HeadId {
         match *self {
             Self::Head { head, .. }
-            | Self::OutOfFds { head, .. }
+            | Self::NotYet { head, .. }
             | Self::Unlit { head, .. }
             | Self::Step { head, .. }
             | Self::HdrPlan { head } => head,
@@ -379,7 +409,7 @@ impl HeadsChangeFailure {
 impl From<ConfigureOutputsError> for HeadsChangeOutcome {
     /// What a configuration that was not carried out is for a heads change
     /// (m6-output-change 1): what the rules and KMS refused before anything was touched is a
-    /// refusal; a head KMS refused on the way, or one that could not be lit for want of fds,
+    /// refusal; a head KMS refused on the way, or one that could not be lit for now,
     /// the heads driven again in the modes they had, is rolled back (the backend puts their
     /// power and color back too); a rollback that left heads off is that.
     fn from(error: ConfigureOutputsError) -> Self {
@@ -405,18 +435,19 @@ impl From<ConfigureOutputsError> for HeadsChangeOutcome {
             ConfigureError::Refused { head, reason } => {
                 Self::RolledBack(HeadsChangeFailure::Head { head, reason })
             }
-            ConfigureError::OutOfFds { head, reason } => {
-                Self::RolledBack(HeadsChangeFailure::OutOfFds { head, reason })
+            ConfigureError::NotYet { head, reason } => {
+                Self::RolledBack(HeadsChangeFailure::NotYet { head, reason })
             }
             ConfigureError::RollbackFailed {
                 head,
                 reason,
                 cause,
                 off,
+                ..
             } => Self::RollbackFailed {
                 cause: match cause {
                     FirstFailure::Kms => HeadsChangeFailure::Head { head, reason },
-                    FirstFailure::OutOfFds => HeadsChangeFailure::OutOfFds { head, reason },
+                    FirstFailure::NotYet => HeadsChangeFailure::NotYet { head, reason },
                     FirstFailure::Other => HeadsChangeFailure::Unlit { head, reason },
                 },
                 off,

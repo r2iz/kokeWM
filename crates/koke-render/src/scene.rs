@@ -78,6 +78,17 @@ impl SceneBuffer {
         &self.image
     }
 
+    /// The scene as a texture the frames of other scenes draw: what the frames submitted
+    /// before theirs left in it (without the cursor, which is never in the scene). It keeps
+    /// the scene's image alive. The frames of a scene drawn so may not go in a single pass
+    /// ([`FrameRecorder::allow_single_pass`]), which would leave it stale.
+    ///
+    /// [`FrameRecorder::allow_single_pass`]: crate::FrameRecorder::allow_single_pass
+    pub fn texture(&self) -> Texture {
+        let size = Size::new(self.size.w(), self.size.h()).expect("a scene's size is valid");
+        Texture::scene(self.image.clone(), size)
+    }
+
     pub(crate) fn cursor_tile(&self) -> &CursorTile {
         &self.cursor
     }

@@ -3,17 +3,21 @@
 //! the nested host's seat and the testkit all hand over [`InputEvent`]s, which go through
 //! one path in the app. Pure: the bindings (`binding`, `table`, `emergency`), the routing
 //! of keys with the presses it took, the virtual keyboards' among them, and the repeat of
-//! bindings (`keys`, `repeat`), the queue that holds input while the policy decides a
+//! bindings (`keys`, `repeat`), the keys of the applications' global shortcuts
+//! (`shortcut_keys`), the queue that holds input while the policy decides a
 //! binding (`hold`), the exit binding's confirmation (`exit`), what each device is set to
 //! (`device`), what a motion does while a client constrains the pointer (`constraint`), the
 //! keysyms of a virtual keyboard's own keymap (`own_keymap`) and which changes of the window
-//! under the pointer the policy is told of (`hover`).
+//! under the pointer the policy is told of (`hover`), and the drawing tablets' tools
+//! (`tablet`).
 //!
 //! Dependencies go one way: the backends make these events, the app consumes them, and this
 //! module knows neither.
 
 mod axis;
+pub(crate) mod barrier;
 pub(crate) mod binding;
+pub(crate) mod captured_keys;
 pub(crate) mod constraint;
 pub(crate) mod device;
 pub(crate) mod emergency;
@@ -24,7 +28,9 @@ pub(crate) mod hover;
 pub(crate) mod keys;
 pub(crate) mod own_keymap;
 pub(crate) mod repeat;
+pub(crate) mod shortcut_keys;
 pub(crate) mod table;
+pub(crate) mod tablet;
 
 use koke_geom::{GlobalLogical, OutputLogical, Point};
 use koke_time::MonoTime;
@@ -82,13 +88,15 @@ pub(crate) struct AxisFrame {
 }
 
 /// What an input device can do.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct DeviceInfo {
     pub(crate) id: DeviceId,
     pub(crate) name: String,
     pub(crate) keyboard: bool,
     pub(crate) pointer: bool,
     pub(crate) touchpad: bool,
+    /// What it is as a drawing tablet, if it is one.
+    pub(crate) tablet: Option<tablet::TabletInfo>,
 }
 
 /// A touchpad gesture, as libinput recognizes it: a swipe or a pinch with its updates, or
@@ -178,6 +186,8 @@ pub(crate) enum InputEvent {
         time_us: u64,
     },
     PointerAxis(AxisFrame),
+    /// A drawing tablet's tool.
+    Tablet(Box<tablet::ToolEvent>),
     /// A seat-wide gesture, as received from a nested host.
     Gesture(GestureEvent),
     /// A physical touchpad's gesture. Two devices can overlap on the same seat.

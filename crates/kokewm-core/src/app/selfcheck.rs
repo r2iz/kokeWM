@@ -14,12 +14,13 @@ use super::census_keys::{
     CLIENTS, COLOR_CREATORS, COLOR_IMAGE_DESCRIPTION_OBJECTS, COLOR_SURFACE_PLANS,
     DMABUF_ATTACHED_UNRELEASED, DMABUF_BUFFERS, DMABUF_NEVER_ATTACHED, DMABUF_RELEASED_IDLE,
     FENCE_WAITS, IDLE_INHIBITORS, IME_INPUT_METHODS, IME_KEYBOARD_GRABS, IME_POPUPS,
-    IME_TEXT_INPUTS, IME_VIRTUAL_KEYBOARDS, LAYERS, OUTPUT_GLOBALS, PENDING_DMABUF_IMPORTS, POPUPS,
-    SCANOUT_HOLDS, SCREENCAST_BUFFERS, SCREENCAST_CASTS, SHELL_OUTPUT_CONFIGURATIONS,
-    SHELL_OUTPUT_HEADS, SHELL_OUTPUT_MODES, SHELL_OUTPUT_POWERS, SHELL_TOPLEVEL_HANDLES,
-    SHELL_WORKSPACE_HANDLES, SHELL_WORKSPACE_MANAGERS, SURFACES, TOPLEVELS, TTY_OUTPUTS,
-    VIRTUAL_POINTERS,
+    IME_TEXT_INPUTS, IME_VIRTUAL_KEYBOARDS, LAYERS, MIRROR_IMAGES, OUTPUT_GLOBALS,
+    PENDING_DMABUF_IMPORTS, POPUPS, SCANOUT_HOLDS, SCREENCAST_BUFFERS, SCREENCAST_CASTS,
+    SESSION_HANDLES, SHELL_OUTPUT_CONFIGURATIONS, SHELL_OUTPUT_HEADS, SHELL_OUTPUT_MODES,
+    SHELL_OUTPUT_POWERS, SHELL_TOPLEVEL_HANDLES, SHELL_WORKSPACE_HANDLES, SHELL_WORKSPACE_MANAGERS,
+    SURFACES, TOPLEVELS, TTY_OUTPUTS, VIRTUAL_POINTERS,
 };
+use super::census_keys::{EI_CONNECTIONS, INPUT_CAPTURES, REMOTE_DESKTOPS};
 use crate::backend::tty::color::writer::PROPERTY_BLOB;
 use crate::output::nested::chain::{HOST_BUFFERS, IN_FLIGHT};
 use crate::vk_smithay::cache::{DMABUF_CACHE, SURFACE_TEXTURES, TARGET_CACHE};
@@ -27,8 +28,9 @@ use crate::vk_smithay::renderer::capture::{CAPTURE_BUFFERS, CAPTURE_READBACK};
 use crate::vk_smithay::renderer::generation::OFFSCREEN_PENDING;
 
 /// Kinds owned by clients: zero once every client is ended and the GPU has finished. The
-/// screen casts end with the clients (`Runtime::close_clients`). The client buffers that
-/// pending offscreen draws read are a client's too (ADR-005's M4 addendum, 3). The pool's
+/// screen casts, the remote desktops and the input captures end with the clients
+/// (`Runtime::close_clients`). The client buffers that pending offscreen draws read are a client's too (ADR-005's M4
+/// addendum, 3). The pool's
 /// images (`gpu.image.layer`, `snapshot`, `pool_returning`, `pool_idle`) are in neither
 /// scope: they are the renderer generation's, device-wide, and go with the renderer. Nor
 /// are the image-description records (`color.image_descriptions`): kokeWM's description of
@@ -38,7 +40,7 @@ use crate::vk_smithay::renderer::generation::OFFSCREEN_PENDING;
 /// dmabufs whose wl_buffer lives, and those by their release state, are client-scoped
 /// (G1c-sync-12); the dmabufs alive past their wl_buffer (`app.dmabuf_destroyed_alive`) are
 /// kokeWM's holds, in neither scope.
-const CLIENT_SCOPED: [CensusKey; 43] = [
+const CLIENT_SCOPED: [CensusKey; 47] = [
     CLIENTS,
     SURFACES,
     TOPLEVELS,
@@ -81,7 +83,11 @@ const CLIENT_SCOPED: [CensusKey; 43] = [
     SHELL_WORKSPACE_HANDLES,
     SHELL_WORKSPACE_MANAGERS,
     SHELL_OUTPUT_POWERS,
+    SESSION_HANDLES,
     IDLE_INHIBITORS,
+    REMOTE_DESKTOPS,
+    INPUT_CAPTURES,
+    EI_CONNECTIONS,
 ];
 
 /// Kinds owned by outputs: zero once the outputs and their presenters are destroyed (the
@@ -90,7 +96,7 @@ const CLIENT_SCOPED: [CensusKey; 43] = [
 /// the compositor's own textures with the output's render state (the cursor's and the debug
 /// overlays' images) and scene (the cursor tile). The client buffers the outputs scan out are
 /// held by the outputs, until their CRTCs are turned off (ADR-028 決定 10).
-const OUTPUT_SCOPED: [CensusKey; 11] = [
+const OUTPUT_SCOPED: [CensusKey; 12] = [
     IMAGE_SCENE,
     IMAGE_EFFECT_CACHE,
     IMAGE_COMPOSITOR,
@@ -102,6 +108,7 @@ const OUTPUT_SCOPED: [CensusKey; 11] = [
     TTY_OUTPUTS,
     OUTPUT_GLOBALS,
     SCANOUT_HOLDS,
+    MIRROR_IMAGES,
 ];
 
 /// Kinds that a pause of the TTY session leaves as they were while no client acts: what
@@ -277,9 +284,10 @@ mod tests {
     };
     use crate::app::census_keys::{
         CLIENT_BUFFERS_IN_FLIGHT, CLIENTS, FENCE_WAITS, IDLE_DBUS_HOLDS, IDLE_INHIBITORS,
-        OUTPUT_GLOBALS, PENDING_DMABUF_IMPORTS, POPUPS, SHELL_OUTPUT_CONFIGURATIONS,
-        SHELL_OUTPUT_HEADS, SHELL_OUTPUT_MODES, SHELL_OUTPUT_POWERS, SHELL_TOPLEVEL_HANDLES,
-        SHELL_WORKSPACE_HANDLES, SHELL_WORKSPACE_MANAGERS, SURFACES, TOPLEVELS,
+        OUTPUT_GLOBALS, PENDING_DMABUF_IMPORTS, POPUPS, SESSION_HANDLES,
+        SHELL_OUTPUT_CONFIGURATIONS, SHELL_OUTPUT_HEADS, SHELL_OUTPUT_MODES, SHELL_OUTPUT_POWERS,
+        SHELL_TOPLEVEL_HANDLES, SHELL_WORKSPACE_HANDLES, SHELL_WORKSPACE_MANAGERS, SURFACES,
+        TOPLEVELS,
     };
     use crate::output::nested::chain::{HOST_BUFFERS, IN_FLIGHT};
     use crate::vk_smithay::cache::{DMABUF_CACHE, SURFACE_TEXTURES, TARGET_CACHE};
@@ -581,6 +589,7 @@ mod tests {
             SHELL_WORKSPACE_HANDLES,
             SHELL_WORKSPACE_MANAGERS,
             SHELL_OUTPUT_POWERS,
+            SESSION_HANDLES,
         ] {
             assert!(CLIENT_SCOPED.contains(&key), "{}", key.name());
         }

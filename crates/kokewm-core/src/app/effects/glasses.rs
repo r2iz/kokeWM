@@ -23,6 +23,7 @@ use crate::wm::WindowId;
 pub(crate) struct WindowGlasses {
     held: BTreeMap<OutputId, BTreeMap<WindowId, BTreeSet<u64>>>,
     ghosts: BTreeMap<OutputId, Vec<(SnapshotKey, BTreeSet<u64>)>>,
+    clients: BTreeMap<OutputId, BTreeSet<u64>>,
     gone: BTreeMap<OutputId, Vec<u64>>,
 }
 
@@ -102,9 +103,32 @@ impl WindowGlasses {
         }
     }
 
+    /// `output`'s frame admitted the clients' glasses `ids` (ADR-040): those of its frame
+    /// before that are not among them are to be forgotten there. A client's surface may come
+    /// and go (a menu) or change its region while its window stays.
+    pub(crate) fn clients_blurred(&mut self, output: OutputId, ids: BTreeSet<u64>) {
+        let before = if ids.is_empty() {
+            self.clients.remove(&output)
+        } else {
+            self.clients.insert(output, ids)
+        };
+        let Some(before) = before else {
+            return;
+        };
+        let now = self.clients.get(&output);
+        let gone: Vec<u64> = before
+            .into_iter()
+            .filter(|id| !now.is_some_and(|now| now.contains(id)))
+            .collect();
+        if !gone.is_empty() {
+            self.gone.entry(output).or_default().extend(gone);
+        }
+    }
+
     /// `output` went (its scene with it).
     pub(crate) fn output_gone(&mut self, output: OutputId) {
         self.held.remove(&output);
+        self.clients.remove(&output);
         self.ghosts.remove(&output);
         self.gone.remove(&output);
     }
@@ -192,6 +216,23 @@ mod tests {
         assert_eq!(glasses.take_gone(OutputId(2)), Vec::<u64>::new());
         glasses.ghosts_drawn(OutputId(2), Vec::new());
         assert_eq!(glasses.take_gone(OutputId(2)), [60]);
+    }
+
+    #[test]
+    fn a_clients_glass_is_forgotten_once_a_frame_admits_it_no_more() {
+        let mut glasses = WindowGlasses::default();
+        glasses.clients_blurred(OutputId(1), BTreeSet::from([1, 2]));
+        glasses.clients_blurred(OutputId(2), BTreeSet::from([1]));
+        glasses.clients_blurred(OutputId(1), BTreeSet::from([2, 3]));
+        assert_eq!(glasses.take_gone(OutputId(1)), [1]);
+        assert!(glasses.take_gone(OutputId(2)).is_empty(), "drawn there");
+        glasses.clients_blurred(OutputId(1), BTreeSet::new());
+        assert_eq!(glasses.take_gone(OutputId(1)), [2, 3]);
+        glasses.clients_blurred(OutputId(1), BTreeSet::new());
+        assert!(glasses.take_gone(OutputId(1)).is_empty());
+        glasses.output_gone(OutputId(2));
+        glasses.clients_blurred(OutputId(2), BTreeSet::new());
+        assert!(glasses.take_gone(OutputId(2)).is_empty(), "went with it");
     }
 
     #[test]

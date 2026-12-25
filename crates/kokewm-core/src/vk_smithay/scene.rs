@@ -147,6 +147,11 @@ impl OutputScene {
         )
     }
 
+    /// The scene as a texture the frames of other scenes draw.
+    pub(crate) fn texture(&self) -> koke_render::Texture {
+        self.buffer.texture()
+    }
+
     /// Whether the buffer holds the latest frame (a frame must redraw it all otherwise).
     pub(crate) fn is_known(&self) -> bool {
         self.history.contents() == SceneContents::Known
