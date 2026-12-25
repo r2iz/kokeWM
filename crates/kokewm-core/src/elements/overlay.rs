@@ -38,8 +38,9 @@ use super::scene::{
     CaptureContent, EffectNamespace, OutputElement, OverlayKey, ScanoutShape, SceneAnnotations,
     SceneBackdrop, SceneCover, SceneCursor, SceneCursorDecoration, SceneElements, SceneFade,
     SceneImage, SceneIndicator, SceneLayer, SceneOverlay, ScenePost, SceneScanoutShape,
-    SceneSnapPreview, SceneSnapshot, SceneSolid, SceneWindow, SurfaceElement, fullscreen_elements,
-    layer_elements, lock_surface_elements, surface_elements, surface_tree_elements,
+    SceneSnapPreview, SceneSnapshot, SceneSolid, SceneWindow, SurfaceElement,
+    estimate_window_element_count, fullscreen_elements, fullscreen_elements_into, layer_elements,
+    lock_surface_elements, surface_elements, surface_elements_into, surface_tree_elements,
     surface_tree_surfaces, window_elements,
 };
 use crate::geom_bridge::{
@@ -307,7 +308,7 @@ where
     let overlays = || scene.overlays.iter().map(OverlayRef::from);
     let kept: Vec<OverlayKey> = cursor_image.chain(overlays().map(|o| o.key())).collect();
     cache.retain(&kept);
-    let mut elements = Vec::new();
+    let mut elements = Vec::with_capacity(estimate_window_element_count::<R>(scene));
     let mut unplaced = Vec::new();
     if let Some(indicator) = &scene.indicator {
         elements.extend(
@@ -464,15 +465,23 @@ where
                 continue;
             }
             SceneLayer::Windows => {
-                let windows = surface_elements(r, scene, out, &color);
-                elements.extend(scene.client_glasses.behind(scene, windows.elements));
-                unplaced.extend(windows.unplaced);
+                if scene.client_glasses.is_empty() {
+                    surface_elements_into(r, scene, out, &color, &mut elements, &mut unplaced);
+                } else {
+                    let windows = surface_elements(r, scene, out, &color);
+                    elements.extend(scene.client_glasses.behind(scene, windows.elements));
+                    unplaced.extend(windows.unplaced);
+                }
                 continue;
             }
             SceneLayer::Fullscreen => {
-                let windows = fullscreen_elements(r, scene, out, &color);
-                elements.extend(scene.client_glasses.behind(scene, windows.elements));
-                unplaced.extend(windows.unplaced);
+                if scene.client_glasses.is_empty() {
+                    fullscreen_elements_into(r, scene, out, &color, &mut elements, &mut unplaced);
+                } else {
+                    let windows = fullscreen_elements(r, scene, out, &color);
+                    elements.extend(scene.client_glasses.behind(scene, windows.elements));
+                    unplaced.extend(windows.unplaced);
+                }
                 continue;
             }
             SceneLayer::Overlay | SceneLayer::Top | SceneLayer::Bottom | SceneLayer::Background => {

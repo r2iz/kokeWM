@@ -27,6 +27,7 @@ pub(crate) struct SceneFrame<'h> {
     contents: SceneContents,
     size: Size<i32, Framebuffer>,
     drawn: Vec<Rect<i32, Framebuffer>>,
+    whole: bool,
 }
 
 impl<'h> SceneFrame<'h> {
@@ -39,12 +40,26 @@ impl<'h> SceneFrame<'h> {
             contents,
             size,
             drawn: Vec::with_capacity(DRAWN_RECTS),
+            whole: false,
         }
     }
 
     /// Adds what `op` draws on the scene.
     pub(crate) fn record<T>(&mut self, op: &DrawOp<T>) {
-        self.drawn.extend(drawn_rects(op));
+        if self.whole {
+            return;
+        }
+        let w = self.size.w();
+        let h = self.size.h();
+        for r in drawn_rects(op) {
+            if w > 0 && h > 0 && r.left() <= 0 && r.top() <= 0 && r.right() >= w && r.bottom() >= h
+            {
+                self.whole = true;
+                self.drawn.clear();
+                return;
+            }
+            self.drawn.push(r);
+        }
     }
 
     /// Ends the drawing: the part of the scene to encode, as [`encode_damage`] decides it for
@@ -53,7 +68,11 @@ impl<'h> SceneFrame<'h> {
     pub(crate) fn check(
         self,
     ) -> Result<(EncodeDamage, CheckedSceneFrame<'h>), IncompleteSceneRepair> {
-        let encode = encode_damage(self.drawn, self.size, self.contents)?;
+        let encode = if self.whole {
+            EncodeDamage::Full
+        } else {
+            encode_damage(self.drawn, self.size, self.contents)?
+        };
         Ok((
             encode,
             CheckedSceneFrame {
@@ -95,15 +114,30 @@ fn encode_damage(
     let scene = Rect::from_size(size);
     let scene_area = i64::from(scene.width()) * i64::from(scene.height());
     let mut clipped = drawn;
-    let mut whole = false;
-    clipped.retain_mut(|r| {
-        let within = r.intersection(&scene);
-        whole |= within == Some(scene);
-        within.map(|within| *r = within).is_some()
-    });
-    if whole {
-        return Ok(EncodeDamage::Full);
+    // Consecutive draws often share damage or paint inside the preceding
+    // decoration. Drop contained rectangles before building the sweep events.
+    let mut kept = 0;
+    for i in 0..clipped.len() {
+        let Some(r) = clipped[i].intersection(&scene) else {
+            continue;
+        };
+        if r == scene {
+            return Ok(EncodeDamage::Full);
+        }
+        if kept > 0 {
+            let prev = clipped[kept - 1];
+            if prev.left() <= r.left()
+                && prev.top() <= r.top()
+                && prev.right() >= r.right()
+                && prev.bottom() >= r.bottom()
+            {
+                continue;
+            }
+        }
+        clipped[kept] = r;
+        kept += 1;
     }
+    clipped.truncate(kept);
     if clipped.is_empty() {
         return match contents {
             _ if scene_area == 0 => Ok(EncodeDamage::Full),
@@ -225,6 +259,60 @@ mod tests {
         Rect::from_edges(l, t, r, b).expect("a valid rectangle")
     }
 
+    fn decoration_damage() -> Vec<Rect<i32, Framebuffer>> {
+        let mut drawn = Vec::with_capacity(200);
+        for i in 0..100 {
+            let x = 100 + i * 7;
+            let y = 80 + (i % 20) * 19;
+            drawn.push(rect(x, y, x + 220, y + 48));
+            drawn.push(rect(x + 12, y + 6, x + 180, y + 32));
+        }
+        drawn
+    }
+
+    #[test]
+    fn contained_damage_keeps_the_outer_rect_and_later_extensions() {
+        let drawn = [
+            rect(-2, 0, 10, 6),
+            rect(0, 0, 10, 6),
+            rect(2, 1, 3, 4),
+            rect(8, 2, 12, 5),
+        ];
+        assert_disjoint_union(
+            check(&drawn, scene(), SceneContents::Known).expect("known scene"),
+            &drawn,
+        );
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark"]
+    fn benchmark_encode_damage() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let size = Size::new(1920, 1080).unwrap();
+        let busy = decoration_damage();
+        let mut full = vec![Rect::from_size(size)];
+        full.extend_from_slice(&busy);
+        for (name, input) in [
+            ("small", &busy[..4]),
+            ("decorations", &busy[..]),
+            ("full", &full[..]),
+            ("repeated", &[busy[0]; 200][..]),
+        ] {
+            let mut samples = [0; 11];
+            for sample in &mut samples {
+                let start = Instant::now();
+                for _ in 0..5000 {
+                    black_box(check(black_box(input), size, SceneContents::Known).unwrap());
+                }
+                *sample = start.elapsed().as_nanos() / 5000;
+            }
+            samples.sort_unstable();
+            eprintln!("{name}: {} ns/frame", samples[5]);
+        }
+    }
+
     fn scene() -> Size<i32, Framebuffer> {
         Size::new(W, H).expect("a valid size")
     }
@@ -332,13 +420,7 @@ mod tests {
         // Simulates a busy frame with 200 overlapping decoration/shadow/text rects in 1920x1080:
         // must produce pairwise-disjoint rects without quadratic sliver explosion.
         let big = Size::new(1920, 1080).expect("valid 1080p size");
-        let mut drawn = Vec::with_capacity(200);
-        for i in 0..100 {
-            let x = 100 + i * 7;
-            let y = 80 + (i % 20) * 19;
-            drawn.push(rect(x, y, x + 220, y + 48));
-            drawn.push(rect(x + 12, y + 6, x + 180, y + 32));
-        }
+        let mut drawn = decoration_damage();
         let EncodeDamage::Partial(rects) =
             check(&drawn, big, SceneContents::Known).expect("known scene")
         else {

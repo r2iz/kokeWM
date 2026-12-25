@@ -150,6 +150,9 @@ pub(super) struct InputState {
     /// The surface the pointer was last given (a drag's grab takes it as the drag's target,
     /// and the pointer itself has none then).
     pointer_given: Option<WlSurface>,
+    /// Cached focus from the previous pointer move so `relative_motion` skips a redundant
+    /// `scene_hit` when nothing affecting hit-testing has changed.
+    cached_motion_focus: Option<CachedMotionFocus>,
     /// The origin sent for a turned surface, which can change under a still pointer.
     turned_origin: Option<koke_geom::Point<f64, koke_geom::GlobalLogical>>,
     /// The decoration and part the pointer was last on, and its point in the window's
@@ -164,6 +167,20 @@ pub(super) struct InputState {
     /// What the policy was told of the window under the pointer (`hover`).
     hover: hover::Hover,
     tablets: tablet::Tablets,
+}
+
+/// Cached pointer focus from the previous motion event.
+pub(super) struct CachedMotionFocus {
+    pub(super) at: koke_geom::Point<f64, koke_geom::GlobalLogical>,
+    pub(super) windows_gen: u64,
+    pub(super) outputs_gen: u64,
+    pub(super) locked: bool,
+    pub(super) mode_owns: bool,
+    pub(super) dragged: Option<crate::wm::WindowId>,
+    pub(super) focus: Option<(
+        WlSurface,
+        smithay::utils::Point<f64, smithay::utils::Logical>,
+    )>,
 }
 
 impl Default for InputState {
@@ -185,6 +202,7 @@ impl Default for InputState {
             pointer_inside: false,
             pointer_stale: false,
             pointer_given: None,
+            cached_motion_focus: None,
             turned_origin: None,
             decoration_given: None,
             hover: hover::Hover::default(),

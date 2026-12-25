@@ -58,12 +58,13 @@ impl<'a> FrameRecorder<'a> {
         target: Option<&'a RenderTarget>,
     ) -> Self {
         backdrops.begin_frame();
+        let ops_cap = scene.last_ops_len();
         Self {
             renderer,
             scene,
             backdrops,
             target,
-            list: DisplayList::default(),
+            list: DisplayList::with_ops_capacity(ops_cap),
             waits: Vec::new(),
             shown_cursor: None,
             warp: None,
@@ -1070,6 +1071,7 @@ fn submit(
     renderer.note_color_paths(&submitted, paths);
     let fence = submitted?;
     scene.set_stale(stale);
+    scene.set_last_ops_len(list.ops.len());
     for fill in &list.fills {
         if matches!(
             fill.verdict,
@@ -1126,19 +1128,129 @@ fn record_scene_pass<'p>(
     pass: &DrawPass,
     pipeline: impl Fn(PipelineKind) -> &'p koke_gpu::Pipeline,
 ) -> Result<(), GpuError> {
-    let pass = bindable(ops, pass);
-    let pass = &*users_bound(&pass, of_frame.users);
-    let textures = pass_textures(ops, pass);
-    let images = pass_backdrops(ops, pass, of_frame.backdrops);
-    let blank = of_frame
-        .blank
-        .filter(|_| pass.draws.iter().any(|d| d.second == Some(Source::Blank)));
-    let inputs: Vec<Input<'_>> = textures
-        .iter()
-        .map(PassTexture::input)
-        .chain(images.iter().map(|(_, image)| Input::Image(image)))
-        .chain(blank.map(|blank| blank.input(None)))
-        .collect();
+    let mut needs_bindable = false;
+    let mut has_user = false;
+    for draw in &pass.draws {
+        if matches!(draw.pipeline, PipelineKind::User(_)) {
+            has_user = true;
+        }
+        if !needs_bindable && (draw.source.is_some() || draw.second.is_some()) {
+            for source in [draw.source, draw.second].into_iter().flatten() {
+                if matches!(
+                    source,
+                    Source::OpTexture { .. }
+                        | Source::OpNewTexture { .. }
+                        | Source::OpChroma { .. }
+                ) && op_source(ops, source).is_none()
+                {
+                    needs_bindable = true;
+                    break;
+                }
+            }
+        }
+    }
+    let pass = if needs_bindable {
+        bindable(ops, pass)
+    } else {
+        Cow::Borrowed(pass)
+    };
+    let pass = if has_user {
+        users_bound(&pass, of_frame.users)
+    } else {
+        pass
+    };
+    let pass = &*pass;
+
+    // Single pass to collect distinct textures, backdrops, blank usage, and O(1) lookup tables.
+    let mut textures: Vec<PassTexture<'_>> = Vec::with_capacity(16);
+    let mut images: Vec<(&BackdropKey, &koke_gpu::Image)> = Vec::new();
+    let mut uses_blank = false;
+    const LUT_CAP: usize = 512;
+    const LUT_NONE: u16 = u16::MAX;
+    let use_lut = ops.len() <= LUT_CAP;
+    let mut op_tex_lut = [LUT_NONE; LUT_CAP];
+    let mut op_new_lut = [LUT_NONE; LUT_CAP];
+    let mut op_chroma_lut = [LUT_NONE; LUT_CAP];
+    let mut op_bg_lut = [LUT_NONE; LUT_CAP];
+    for draw in &pass.draws {
+        if draw.source.is_none() && draw.second.is_none() {
+            continue;
+        }
+        if draw.second == Some(Source::Blank) {
+            uses_blank = true;
+        }
+        for source in [draw.source, draw.second].into_iter().flatten() {
+            match source {
+                Source::OpTexture { op, .. }
+                | Source::OpNewTexture { op, .. }
+                | Source::OpChroma { op } => {
+                    let slot = if use_lut {
+                        match source {
+                            Source::OpTexture { .. } => Some(&mut op_tex_lut[op]),
+                            Source::OpNewTexture { .. } => Some(&mut op_new_lut[op]),
+                            Source::OpChroma { .. } => Some(&mut op_chroma_lut[op]),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    if let Some(&v) = slot.as_deref()
+                        && v != LUT_NONE
+                    {
+                        continue;
+                    }
+                    if let Some((tex, _)) = op_source(ops, source) {
+                        let idx = match textures.iter().position(|t| *t == tex) {
+                            Some(idx) => idx,
+                            None => {
+                                let idx = textures.len();
+                                textures.push(tex);
+                                idx
+                            }
+                        };
+                        if let Some(slot) = slot {
+                            *slot = u16::try_from(idx).expect("LUT_CAP guarantees idx < u16::MAX");
+                        }
+                    }
+                }
+                Source::Backdrop { op } | Source::BlurredBackdrop { op } => {
+                    if use_lut && op_bg_lut[op] != LUT_NONE {
+                        continue;
+                    }
+                    let key = backdrop_key(ops, op);
+                    let idx = match images.iter().position(|(k, _)| *k == key) {
+                        Some(idx) => idx,
+                        None => {
+                            let image = of_frame
+                                .backdrops
+                                .image(key)
+                                .expect("the plan draws only the backdrops that have an image");
+                            let idx = images.len();
+                            images.push((key, image));
+                            idx
+                        }
+                    };
+                    if use_lut {
+                        op_bg_lut[op] =
+                            u16::try_from(idx).expect("LUT_CAP guarantees idx < u16::MAX");
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let blank = of_frame.blank.filter(|_| uses_blank);
+    let tex_count = textures.len();
+    let img_count = images.len();
+    let mut inputs: Vec<Input<'_>> =
+        Vec::with_capacity(tex_count + img_count + usize::from(blank.is_some()));
+    inputs.extend(
+        textures
+            .iter()
+            .map(PassTexture::input)
+            .chain(images.iter().map(|(_, image)| Input::Image(image)))
+            .chain(blank.map(|blank| blank.input(None))),
+    );
     let users = of_frame.users;
     let pipeline = |kind| match kind {
         PipelineKind::User(key) => {
@@ -1151,16 +1263,39 @@ fn record_scene_pass<'p>(
     };
     let texture = |source| match source {
         Source::Backdrop { op } | Source::BlurredBackdrop { op } => {
-            let key = backdrop_key(ops, op);
-            let index = images.iter().position(|(k, _)| *k == key);
-            let index = index.expect("every drawn backdrop is an input");
+            let index = if use_lut {
+                let v = op_bg_lut[op];
+                debug_assert!(v != LUT_NONE, "every drawn backdrop is an input");
+                usize::from(v)
+            } else {
+                let key = backdrop_key(ops, op);
+                images
+                    .iter()
+                    .position(|(k, _)| *k == key)
+                    .expect("every drawn backdrop is an input")
+            };
             let filter = match source {
                 Source::BlurredBackdrop { .. } => Filter::Linear,
                 _ => Filter::Nearest,
             };
-            Some((textures.len() + index, filter))
+            Some((tex_count + index, filter))
         }
-        Source::Blank => blank.map(|_| (textures.len() + images.len(), Filter::Nearest)),
+        Source::Blank => blank.map(|_| (tex_count + img_count, Filter::Nearest)),
+        Source::OpTexture { op, filter } if use_lut => {
+            let v = op_tex_lut[op];
+            debug_assert!(v != LUT_NONE, "every sampled texture is an input");
+            Some((usize::from(v), filter))
+        }
+        Source::OpNewTexture { op, filter } if use_lut => {
+            let v = op_new_lut[op];
+            debug_assert!(v != LUT_NONE, "every sampled texture is an input");
+            Some((usize::from(v), filter))
+        }
+        Source::OpChroma { op } if use_lut => {
+            let v = op_chroma_lut[op];
+            debug_assert!(v != LUT_NONE, "every sampled texture is an input");
+            Some((usize::from(v), Filter::Linear))
+        }
         _ => {
             let (tex, filter) = op_source(ops, source)?;
             let index = textures.iter().position(|t| *t == tex);
@@ -1169,6 +1304,18 @@ fn record_scene_pass<'p>(
     };
     // M7 (J-7198): the user draws are timed apart, each run of them an exact section (CX15-3);
     // the caller's mark ends the last run of the scene's own draws.
+    if !has_user {
+        if !pass.draws.is_empty() {
+            let render = s.render(
+                Target::Image(scene.image()),
+                pass.load,
+                px_rect(pass.area),
+                &inputs,
+            )?;
+            record_draws(render, &pass.draws, &inputs, pipeline, texture)?;
+        }
+        return Ok(());
+    }
     let mut runs = timed_runs(pass).peekable();
     while let Some(run) = runs.next() {
         if run.timed == Pass::User {
@@ -1345,26 +1492,33 @@ fn record_draws<'p>(
     pipeline: impl Fn(PipelineKind) -> &'p koke_gpu::Pipeline,
     texture: impl Fn(Source) -> Option<(usize, Filter)>,
 ) -> Result<(), GpuError> {
+    let mut push = plan::PushBytes::new();
     for draw in draws {
         render.scissor(px_rect(draw.scissor));
         let p = pipeline(draw.pipeline);
-        let mut push = draw.push.bytes();
+        push.clear();
+        draw.push.write_into(&mut push);
         if matches!(draw.pipeline, PipelineKind::User(_)) {
             // A user's shader may declare a shorter block than ABI v1's 256 bytes: the push
             // holds what its stages read, the rest is not read.
             push.truncate(p.push_bytes() as usize);
         }
-        let bindings = [
-            draw.source.and_then(&texture),
-            draw.second.and_then(&texture),
-        ];
-        if matches!(draw.push, plan::Push::TextureColor { .. })
-            && let Some((index, _)) = bindings[1]
-            && let Some(Input::Plane(image, 1)) = inputs.get(index)
-            && image.size().1.div_ceil(2) < image.extent().1 / 2
-        {
-            push.limit_picture_rows(image.size().1);
-        }
+        let bindings = if draw.source.is_none() && draw.second.is_none() {
+            [None, None]
+        } else {
+            let bindings = [
+                draw.source.and_then(&texture),
+                draw.second.and_then(&texture),
+            ];
+            if let Some((index, _)) = bindings[1]
+                && matches!(draw.push, plan::Push::TextureColor { .. })
+                && let Some(Input::Plane(image, 1)) = inputs.get(index)
+                && image.size().1.div_ceil(2) < image.extent().1 / 2
+            {
+                push.limit_picture_rows(image.size().1);
+            }
+            bindings
+        };
         render.draw_textures(p, &push, bindings)?;
     }
     Ok(())
@@ -1454,28 +1608,6 @@ fn scanout_textures<'o>(ops: &'o [ScanoutOp<Texture>], pass: &DrawPass) -> Vec<&
         }
     }
     textures
-}
-
-/// The distinct backdrops that the draws of `pass` sample, with their images, in order of
-/// first use.
-fn pass_backdrops<'o>(
-    ops: &'o [DrawOp<Texture>],
-    pass: &DrawPass,
-    backdrops: &'o Backdrops,
-) -> Vec<(&'o BackdropKey, &'o koke_gpu::Image)> {
-    let mut images: Vec<(&BackdropKey, &koke_gpu::Image)> = Vec::new();
-    for source in pass.draws.iter().flat_map(|d| [d.source, d.second]) {
-        if let Some(Source::Backdrop { op } | Source::BlurredBackdrop { op }) = source {
-            let key = backdrop_key(ops, op);
-            if !images.iter().any(|(k, _)| *k == key) {
-                let image = backdrops
-                    .image(key)
-                    .expect("the plan draws only the backdrops that have an image");
-                images.push((key, image));
-            }
-        }
-    }
-    images
 }
 
 /// The key of the backdrop operation at `op`, which the plan samples.

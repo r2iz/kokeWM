@@ -55,6 +55,33 @@ impl EmergencyFrames {
         self.frames.is_empty()
     }
 
+    /// Number of windows currently holding an emergency frame.
+    pub(crate) fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Whether `window`'s cached emergency frame is already laid out for these exact facts
+    /// and current pointer state.
+    pub(crate) fn is_fresh(
+        &self,
+        window: WindowId,
+        size: WindowSize,
+        focused: bool,
+        maximized: bool,
+        title: &str,
+    ) -> bool {
+        let Some(frame) = self.frames.get(&window) else {
+            return false;
+        };
+        let pointer = frame.pointer.state();
+        !frame.stale
+            && frame.facts.size == size
+            && frame.facts.focused == focused
+            && frame.facts.maximized == maximized
+            && frame.facts.title == title
+            && frame.laid.as_ref().is_some_and(|(p, _)| *p == pointer)
+    }
+
     /// The windows of `shown` show the emergency frame, as their facts say (no other does):
     /// the frames to lay out are laid out, their texts measured by `measure`. The windows
     /// whose revision is new, in `shown`'s order.
@@ -63,6 +90,10 @@ impl EmergencyFrames {
         shown: Vec<(WindowId, FrameFacts)>,
         measure: &dyn TextMeasure,
     ) -> Vec<WindowId> {
+        if shown.is_empty() {
+            self.frames.clear();
+            return Vec::new();
+        }
         self.frames
             .retain(|id, _| shown.iter().any(|(window, _)| window == id));
         let mut laid = Vec::new();

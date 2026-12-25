@@ -715,7 +715,7 @@ impl State {
         let window = self.windows.get(id)?.window().clone();
         let element = self.overview_id(id);
         Some(SceneMiniature {
-            loc: self.geometry_corner(&window, frame),
+            loc: self.geometry_corner_for(id, &window, frame),
             projection: if self.overview.expo.is_some() {
                 self.window_projection(id)
             } else {

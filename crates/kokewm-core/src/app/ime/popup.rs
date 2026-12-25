@@ -161,6 +161,11 @@ impl State {
             .collect()
     }
 
+    /// Whether any input method popup is currently present.
+    pub(crate) fn has_input_popups(&self) -> bool {
+        !self.ime.popups.0.is_empty()
+    }
+
     /// What `at` is on among the input method's popups that show (by their input regions).
     pub(crate) fn input_popup_hit(&self, at: Point<f64, GlobalLogical>) -> Option<Hit<WlSurface>> {
         self.ime.popups.0.iter().find_map(|entry| {

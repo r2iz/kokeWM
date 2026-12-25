@@ -377,6 +377,16 @@ impl State {
         });
     }
 
+    /// How far window `id`'s frame reaches past its geometry as it shows now, without
+    /// searching the window table for `id`.
+    pub(super) fn shown_insets_for(&self, id: WindowId, window: &Window) -> Insets {
+        if !decorated_now(window) {
+            return Insets::NONE;
+        }
+        self.decoration_shown_insets(id)
+            .unwrap_or_else(emergency_insets)
+    }
+
     /// How far `window`'s frame reaches past its geometry as it shows now: its tree's insets,
     /// else the emergency frame's (what shows before its tree is laid out keeps them: 4.5).
     pub(super) fn shown_insets(&self, window: &Window) -> Insets {
@@ -434,7 +444,7 @@ impl State {
             return 0.0;
         }
         self.decoration_revision(id)
-            .map_or(0.0, |revision| decoration_reach(revision.scene()))
+            .map_or(0.0, |revision| revision.reach())
     }
 
     /// The part of shown window `id`'s decoration at `at` on the desktop: the role its tree
@@ -566,7 +576,7 @@ impl State {
         if let Some(adopted) = adopted {
             return adopted.clip;
         }
-        let loc = self.geometry_corner(window, self.windows.shown_at(id)?);
+        let loc = self.geometry_corner_for(id, window, self.windows.shown_at(id)?);
         let tree = tree_origin_at(window, loc, out).ok()?;
         let rect = client_geometry(window, tree, out.scale()).ok()?;
         let motions = self.ui.motions_at(koke_time::Clock::now(&self.clock));
@@ -630,7 +640,7 @@ pub(super) fn part_cursor(part: Part) -> CursorIcon {
 }
 
 /// The emergency frame's insets (4.5: the default package's too), as the frames take them.
-fn emergency_insets() -> Insets {
+pub(super) fn emergency_insets() -> Insets {
     Insets::from(emergency::INSETS)
 }
 
@@ -663,7 +673,7 @@ fn resize_edges(edge: Edge) -> ResizeEdges {
 /// as a fill moved past the box: GR-06, judgment-log 145.6); 0 if none reaches past it.
 /// [`State::shadow_reach`]'s rule for a window decorated now, and what an output's frame keeps
 /// of a decoration for a closing window's ghost (judgment-log 139).
-pub(super) fn decoration_reach(scene: &koke_ui::UiScene) -> f64 {
+pub(in crate::app) fn decoration_reach(scene: &koke_ui::UiScene) -> f64 {
     let outer = scene.outer();
     let shadow_grow = |radius: f32, spread: f32, x: f32, y: f32| {
         f64::from(radius + spread + x.abs().max(y.abs())) + 1.0
@@ -732,7 +742,7 @@ fn tree_clip(clip: ClientClip, out: &OutputFrame) -> Option<TreeClip> {
 
 /// Whether kokeWM decorates `window` as it shows now: as its client took the configure it
 /// acknowledged before its current commit, unless the client withdrew its xdg decoration.
-fn decorated_now(window: &Window) -> bool {
+pub(super) fn decorated_now(window: &Window) -> bool {
     window.toplevel().is_some_and(|toplevel| {
         toplevel.with_committed_state(|s| s.is_some_and(decorated))
             && !negotiation(toplevel.wl_surface(), |n| {

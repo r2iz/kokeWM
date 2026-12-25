@@ -32,22 +32,24 @@ fn scale(wire: u32) -> Scale120 {
 /// why, and a reason the pieces already carry passes through.
 #[test]
 fn a_share_is_dressed_only_in_pieces_that_draw_for_a_plain_window() {
-    let shape = |id| UiPiece::<RecordingTexture>::Shape {
-        id,
-        shape: SdfShape::Fill {
-            area: crate::elements::effect::RoundedArea {
-                rect: koke_geom::Rect::new(
-                    koke_geom::Point::new(0.0, 0.0),
-                    koke_geom::Size::new(10.0, 10.0).expect("a size"),
-                )
-                .expect("a rect"),
-                radii: crate::elements::effect::Radii::SQUARE,
+    let shape = |id| {
+        UiPiece::<RecordingTexture>::shape(
+            id,
+            SdfShape::Fill {
+                area: crate::elements::effect::RoundedArea {
+                    rect: koke_geom::Rect::new(
+                        koke_geom::Point::new(0.0, 0.0),
+                        koke_geom::Size::new(10.0, 10.0).expect("a size"),
+                    )
+                    .expect("a rect"),
+                    radii: crate::elements::effect::Radii::SQUARE,
+                },
+                color: smithay::backend::renderer::Color32F::new(1.0, 0.0, 0.0, 1.0),
             },
-            color: smithay::backend::renderer::Color32F::new(1.0, 0.0, 0.0, 1.0),
-        },
-        map: koke_geom::Affine2::identity(),
-        clip: None,
-        opaque: true,
+            koke_geom::Affine2::identity(),
+            None,
+            true,
+        )
     };
     let pieces = |p: Vec<UiPiece<RecordingTexture>>| Ok(CardPieces::new(Rc::new(p), (0, 0).into()));
     let id = smithay::backend::renderer::element::Id::new;

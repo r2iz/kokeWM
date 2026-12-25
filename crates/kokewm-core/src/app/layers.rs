@@ -75,6 +75,12 @@ pub(super) struct Layers {
     next_key: u64,
 }
 
+impl Layers {
+    pub(super) fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+}
+
 /// One layer surface, from its creation until its client destroys it.
 struct LayerRecord {
     surface: WlrLayerSurface,
@@ -187,6 +193,9 @@ impl State {
         layer: SceneLayer,
         at: Point<f64, GlobalLogical>,
     ) -> Option<Hit<WlSurface>> {
+        if self.layers.is_empty() {
+            return None;
+        }
         let layer = FRONT_TO_BACK
             .into_iter()
             .find(|&l| scene_layer(l) == layer)?;

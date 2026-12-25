@@ -952,6 +952,48 @@ impl State {
 
     /// The emergency frames laid out for what changed: the windows whose frame is new.
     fn lay_emergency_frames(&mut self) -> Vec<WindowId> {
+        let focus = self.windows.focus();
+        let mut count = 0usize;
+        let mut all_fresh = true;
+        for (id, record) in self.windows.iter() {
+            if !self.shows_emergency_frame(id) {
+                continue;
+            }
+            let Some(toplevel) = record.window().toplevel() else {
+                continue;
+            };
+            count += 1;
+            let size = crate::app::windows::geometry_size(record.window());
+            let win_size = WindowSize {
+                width: round(size.w()),
+                height: round(size.h()),
+            };
+            let focused = focus == Some(id);
+            let maximized = toplevel.with_committed_state(|s| {
+                s.is_some_and(|s| s.states.contains(xdg_toplevel::State::Maximized))
+            });
+            let fresh =
+                smithay::wayland::compositor::with_states(toplevel.wl_surface(), |states| {
+                    let data = states
+                        .data_map
+                        .get::<smithay::wayland::shell::xdg::XdgToplevelSurfaceData>()
+                        .and_then(|d| d.lock().ok());
+                    let title = data
+                        .as_ref()
+                        .and_then(|d| d.title.as_deref())
+                        .unwrap_or_default();
+                    self.ui
+                        .emergency
+                        .is_fresh(id, win_size, focused, maximized, title)
+                });
+            if !fresh {
+                all_fresh = false;
+                break;
+            }
+        }
+        if all_fresh && count == self.ui.emergency.len() {
+            return Vec::new();
+        }
         let shown = self.emergency_shown();
         let measure = self.ui_paint.measure();
         let laid = self.ui.emergency.follow(shown, &measure);

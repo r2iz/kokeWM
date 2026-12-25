@@ -134,6 +134,15 @@ pub(crate) struct Capture {
     pub(crate) blur: Option<BlurLayout>,
 }
 
+impl<T> DisplayList<T> {
+    pub(crate) fn with_ops_capacity(ops_cap: usize) -> Self {
+        Self {
+            ops: Vec::with_capacity(ops_cap),
+            ..Self::default()
+        }
+    }
+}
+
 impl<T> Default for DisplayList<T> {
     fn default() -> Self {
         Self {
@@ -1132,6 +1141,11 @@ impl PushBytes {
         }
     }
 
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+    }
+
     pub(crate) fn push_bytes(&mut self, src: &[u8]) {
         let end = self.len + src.len();
         debug_assert!(end <= Self::MAX, "push constant block exceeds 256 bytes");
@@ -1143,10 +1157,34 @@ impl PushBytes {
         self.push_bytes(&v.to_ne_bytes());
     }
 
+    #[inline]
     pub(crate) fn push_f32s(&mut self, values: &[f32]) {
-        for &v in values {
-            self.push_f32(v);
+        let end = self.len + values.len() * 4;
+        debug_assert!(end <= Self::MAX, "push constant block exceeds 256 bytes");
+        for (dst, &v) in self.buf[self.len..end]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(values)
+        {
+            *dst = v.to_ne_bytes();
         }
+        self.len = end;
+    }
+
+    #[inline]
+    pub(crate) fn write_u32_words<const N: usize>(&mut self, words: [u32; N]) {
+        let end = self.len + N * 4;
+        debug_assert!(end <= Self::MAX, "push constant block exceeds 256 bytes");
+        for (dst, word) in self.buf[self.len..end]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(words)
+        {
+            *dst = word.to_ne_bytes();
+        }
+        self.len = end;
     }
 
     pub(crate) fn push_u32(&mut self, v: u32) {
@@ -1227,19 +1265,27 @@ impl Push {
     /// [`ENCODE_ORIGIN_OFFSET`]; undithered SDR pushes only `opaque` and the word, and the encode of the
     /// scene no origin (koke-gpu pushes zeros past the bytes given). The color variants push
     /// their block, then the decode's or the adaptation's at its byte (`plan::color`).
+    #[cfg(test)]
     pub(crate) fn bytes(&self) -> PushBytes {
         let mut out = PushBytes::new();
+        self.write_into(&mut out);
+        out
+    }
+
+    /// Writes the push constant bytes into `out`, starting at `out`'s current length.
+    /// Callers reusing `out` should call `out.clear()` first.
+    pub(crate) fn write_into(&self, out: &mut PushBytes) {
         match self {
-            Push::Quad(q) => q.write_to(&mut out),
-            Push::Encode(color) => color.write_to(&mut out),
+            Push::Quad(q) => q.write_to(out),
+            Push::Encode(color) => color.write_to(out),
             Push::EncodeTile { color, origin } => {
-                color.write_to(&mut out);
+                color.write_to(out);
                 out.pad_to(ENCODE_ORIGIN_OFFSET);
                 out.push_i32(origin[0]);
                 out.push_i32(origin[1]);
             }
             Push::EncodeWarped { color, warp } => {
-                color.write_to(&mut out);
+                color.write_to(out);
                 out.pad_to(ENCODE_ORIGIN_OFFSET + 8);
                 out.push_u32(warp.kind);
                 out.push_f32(warp.a);
@@ -1247,55 +1293,94 @@ impl Push {
                 out.push_f32(warp.b);
             }
             Push::Delay { iterations } => out.push_u32(*iterations),
-            Push::Plane(p) => p.write_to(&mut out),
-            Push::Crossfade(c) => c.write_to(&mut out),
+            Push::Plane(p) => p.write_to(out),
+            Push::Crossfade(c) => c.write_to(out),
             Push::Sdf(p) => {
-                p.quad.write_to(&mut out);
-                out.push_f32s(&p.color);
-                out.push_f32s(&p.rect);
-                out.push_f32s(&p.radii);
-                out.push_f32s(&p.cut_rect);
-                out.push_f32s(&p.cut_radii);
-                out.push_f32(p.width);
-                out.push_f32(p.sigma);
-                out.push_u32(p.kind);
-                out.push_u32(p.cut);
-                out.push_f32s(&p.clip);
+                let q = &p.quad;
+                out.write_u32_words([
+                    q.corners[0][0].to_bits(),
+                    q.corners[0][1].to_bits(),
+                    q.corners[0][2].to_bits(),
+                    q.corners[0][3].to_bits(),
+                    q.corners[1][0].to_bits(),
+                    q.corners[1][1].to_bits(),
+                    q.corners[1][2].to_bits(),
+                    q.corners[1][3].to_bits(),
+                    q.corners[2][0].to_bits(),
+                    q.corners[2][1].to_bits(),
+                    q.corners[2][2].to_bits(),
+                    q.corners[2][3].to_bits(),
+                    q.corners[3][0].to_bits(),
+                    q.corners[3][1].to_bits(),
+                    q.corners[3][2].to_bits(),
+                    q.corners[3][3].to_bits(),
+                    q.drawn[0].to_bits(),
+                    q.drawn[1].to_bits(),
+                    q.drawn[2].to_bits(),
+                    q.drawn[3].to_bits(),
+                    p.color[0].to_bits(),
+                    p.color[1].to_bits(),
+                    p.color[2].to_bits(),
+                    p.color[3].to_bits(),
+                    p.rect[0].to_bits(),
+                    p.rect[1].to_bits(),
+                    p.rect[2].to_bits(),
+                    p.rect[3].to_bits(),
+                    p.radii[0].to_bits(),
+                    p.radii[1].to_bits(),
+                    p.radii[2].to_bits(),
+                    p.radii[3].to_bits(),
+                    p.cut_rect[0].to_bits(),
+                    p.cut_rect[1].to_bits(),
+                    p.cut_rect[2].to_bits(),
+                    p.cut_rect[3].to_bits(),
+                    p.cut_radii[0].to_bits(),
+                    p.cut_radii[1].to_bits(),
+                    p.cut_radii[2].to_bits(),
+                    p.cut_radii[3].to_bits(),
+                    p.width.to_bits(),
+                    p.sigma.to_bits(),
+                    p.kind,
+                    p.cut,
+                    p.clip[0].to_bits(),
+                    p.clip[1].to_bits(),
+                    p.clip[2].to_bits(),
+                    p.clip[3].to_bits(),
+                ]);
             }
-            Push::Mesh(p) => p.write_to(&mut out),
+            Push::Mesh(p) => p.write_to(out),
             Push::TextureColor { quad, decode } => {
-                quad.write_to(&mut out);
+                quad.write_to(out);
                 out.pad_to(64);
                 out.push_bytes(&decode.bytes());
             }
             Push::ScanoutTexture { quad, color } => {
-                quad.write_to(&mut out);
+                quad.write_to(out);
                 out.pad_to(64);
-                color.write_to(&mut out);
+                color.write_to(out);
             }
             Push::PlaneColor { plane, decode } => {
-                plane.write_to(&mut out);
+                plane.write_to(out);
                 out.pad_to(160);
                 out.push_bytes(&decode.bytes());
             }
             Push::CrossfadeAdapt { crossfade, adapt } => {
-                crossfade.write_to(&mut out);
+                crossfade.write_to(out);
                 out.pad_to(192);
                 out.push_bytes(&adapt.bytes());
             }
             Push::MeshAdapt { mesh, adapt } => {
-                mesh.write_to(&mut out);
+                mesh.write_to(out);
                 out.pad_to(240);
                 out.push_bytes(&adapt.bytes());
             }
-            Push::MeshGlass(p) => p.write_to(&mut out),
+            Push::MeshGlass(p) => p.write_to(out),
             Push::Glass(_) | Push::Paint(_) => {
-                assert!(self.write_aero_to(&mut out), "an Aero block");
+                assert!(self.write_aero_to(out), "an Aero block");
             }
-            Push::User(user) => user.write_to(&mut out),
-            Push::UserFill(fill) => fill.write_to(&mut out),
+            Push::User(user) => user.write_to(out),
+            Push::UserFill(fill) => fill.write_to(out),
         }
-        out
     }
 }
 
@@ -1303,11 +1388,22 @@ impl QuadPush {
     /// Writes the block `Quad`: dst and color (vec4), then the three vec2 of the
     /// texture coordinates (56 bytes).
     fn write_to(&self, out: &mut PushBytes) {
-        out.push_f32s(&self.dst);
-        out.push_f32s(&self.color);
-        out.push_f32s(&self.uv_origin);
-        out.push_f32s(&self.uv_s);
-        out.push_f32s(&self.uv_t);
+        out.write_u32_words([
+            self.dst[0].to_bits(),
+            self.dst[1].to_bits(),
+            self.dst[2].to_bits(),
+            self.dst[3].to_bits(),
+            self.color[0].to_bits(),
+            self.color[1].to_bits(),
+            self.color[2].to_bits(),
+            self.color[3].to_bits(),
+            self.uv_origin[0].to_bits(),
+            self.uv_origin[1].to_bits(),
+            self.uv_s[0].to_bits(),
+            self.uv_s[1].to_bits(),
+            self.uv_t[0].to_bits(),
+            self.uv_t[1].to_bits(),
+        ]);
     }
 }
 
@@ -1326,10 +1422,28 @@ impl CrossfadePush {
 impl PlaneQuad {
     /// Writes the block's prefix: four vec4 corners, then the drawn quad (80 bytes).
     pub(super) fn write_to(&self, out: &mut PushBytes) {
-        for corner in &self.corners {
-            out.push_f32s(corner);
-        }
-        out.push_f32s(&self.drawn);
+        out.write_u32_words([
+            self.corners[0][0].to_bits(),
+            self.corners[0][1].to_bits(),
+            self.corners[0][2].to_bits(),
+            self.corners[0][3].to_bits(),
+            self.corners[1][0].to_bits(),
+            self.corners[1][1].to_bits(),
+            self.corners[1][2].to_bits(),
+            self.corners[1][3].to_bits(),
+            self.corners[2][0].to_bits(),
+            self.corners[2][1].to_bits(),
+            self.corners[2][2].to_bits(),
+            self.corners[2][3].to_bits(),
+            self.corners[3][0].to_bits(),
+            self.corners[3][1].to_bits(),
+            self.corners[3][2].to_bits(),
+            self.corners[3][3].to_bits(),
+            self.drawn[0].to_bits(),
+            self.drawn[1].to_bits(),
+            self.drawn[2].to_bits(),
+            self.drawn[3].to_bits(),
+        ]);
     }
 }
 
@@ -1954,8 +2068,10 @@ impl<A, S> SceneDraws<A, S> {
         for (index, op) in (first..).zip(ops) {
             self.op(index, op, &mut draws);
         }
-        for draw in &mut draws {
-            draw.scissor = self.target.local(draw.scissor);
+        if self.target.origin != Point::new(0, 0) {
+            for draw in &mut draws {
+                draw.scissor = self.target.local(draw.scissor);
+            }
         }
         draws
     }
@@ -2097,6 +2213,9 @@ impl<A, S> SceneDraws<A, S> {
                 clip,
                 damage,
             } => {
+                if damage.is_empty() {
+                    return;
+                }
                 let Some(area) = shape.bounds() else {
                     return;
                 };
@@ -2107,25 +2226,65 @@ impl<A, S> SceneDraws<A, S> {
                     },
                     None => area,
                 };
-                let place = PlanePlace {
-                    transform: *map,
-                    ..PlanePlace::at(area)
+                let quad_bounds = if *map == Homography::identity() {
+                    if area.is_empty() {
+                        None
+                    } else {
+                        (|| {
+                            let grown = area.grown(PlaneQuad::MARGIN_PX).ok()?;
+                            let bounds = grown.round_out().ok()?;
+                            let quad = PlaneQuad {
+                                corners: [
+                                    target.clip([grown.left(), grown.top(), 1.0]),
+                                    target.clip([grown.right(), grown.top(), 1.0]),
+                                    target.clip([grown.left(), grown.bottom(), 1.0]),
+                                    target.clip([grown.right(), grown.bottom(), 1.0]),
+                                ],
+                                drawn: [grown.left(), grown.top(), grown.right(), grown.bottom()]
+                                    .map(|v| v as f32),
+                            };
+                            let finite = quad.corners.iter().flatten().all(|v| v.is_finite())
+                                && quad.drawn.iter().all(|v| v.is_finite());
+                            finite.then_some((quad, bounds))
+                        })()
+                    }
+                } else {
+                    let place = PlanePlace {
+                        transform: *map,
+                        ..PlanePlace::at(area)
+                    };
+                    PlaneQuad::new(&place, target)
                 };
-                let Some((quad, bounds)) = PlaneQuad::new(&place, target) else {
+                let Some((quad, bounds)) = quad_bounds else {
                     return;
                 };
+                let mut scissors = damage_scissors(damage, bounds, full).peekable();
+                if scissors.peek().is_none() {
+                    return;
+                }
                 let push = Push::Sdf(SdfPush::new(shape, *clip, quad));
-                let hole = shape.scene_hole(map).and_then(|h| h.round_in());
-                let scissors = damage_scissors(damage, bounds, full)
-                    .flat_map(|r| outside(r, hole.as_ref()).into_iter().flatten());
-                for scissor in scissors {
-                    draws.push(Draw {
-                        pipeline: PipelineKind::Sdf,
-                        scissor,
-                        push,
-                        source: None,
-                        second: None,
-                    });
+                if let Some(hole) = shape.scene_hole(map).and_then(|h| h.round_in()) {
+                    for scissor in
+                        scissors.flat_map(|r| outside(r, Some(&hole)).into_iter().flatten())
+                    {
+                        draws.push(Draw {
+                            pipeline: PipelineKind::Sdf,
+                            scissor,
+                            push,
+                            source: None,
+                            second: None,
+                        });
+                    }
+                } else {
+                    for scissor in scissors {
+                        draws.push(Draw {
+                            pipeline: PipelineKind::Sdf,
+                            scissor,
+                            push,
+                            source: None,
+                            second: None,
+                        });
+                    }
                 }
             }
             DrawOp::Mesh { tex, draw, damage } => {
@@ -2458,6 +2617,22 @@ impl PlaneQuad {
             return None;
         }
         let h = &place.transform;
+        if *h == Homography::identity() {
+            let bounds = plane.grown(Self::MARGIN_PX).ok()?.round_out().ok()?;
+            let drawn = plane.grown(Self::MARGIN_PX).ok().unwrap_or(plane);
+            let quad = Self {
+                corners: [
+                    target.clip([drawn.left(), drawn.top(), 1.0]),
+                    target.clip([drawn.right(), drawn.top(), 1.0]),
+                    target.clip([drawn.left(), drawn.bottom(), 1.0]),
+                    target.clip([drawn.right(), drawn.bottom(), 1.0]),
+                ],
+                drawn: [drawn.left(), drawn.top(), drawn.right(), drawn.bottom()].map(|v| v as f32),
+            };
+            let finite = quad.corners.iter().flatten().all(|v| v.is_finite())
+                && quad.drawn.iter().all(|v| v.is_finite());
+            return finite.then_some((quad, bounds));
+        }
         let projected = h.project(plane).ok()?.bounds();
         let bounds = projected.grown(Self::MARGIN_PX).ok()?.round_out().ok()?;
         let drawn = plane

@@ -1631,7 +1631,8 @@ impl RenderPass<'_> {
         push: &[u8],
         textures: Textures,
     ) -> Result<(), GpuError> {
-        if !p.belongs_to(self.shared) {
+        let already_bound = self.bound == Some(p.handle());
+        if !already_bound && !p.belongs_to(self.shared) {
             return Err(cross_device(p.device_epoch(), self.shared.epoch));
         }
         let interface = p.interface();
@@ -1643,24 +1644,30 @@ impl RenderPass<'_> {
             .into());
         }
         let mut bound_textures = [None; SAMPLER_BINDINGS];
-        for (binding, (texture, samples)) in textures.into_iter().zip(interface.samples).enumerate()
-        {
-            bound_textures[binding] = match (texture, samples) {
-                (Some(_), false) => return Err(ContractError::UndeclaredTexture.into()),
-                (None, true) => return Err(ContractError::MissingTexture.into()),
-                (None, false) => None,
-                (Some((index, filter)), true) => {
-                    let view = *self.inputs.get(index).ok_or(ContractError::OutOfBounds {
-                        what: "texture index",
-                    })?;
-                    Some((view, filter))
-                }
-            };
+        let has_samples = interface.samples != [false; SAMPLER_BINDINGS];
+        if has_samples {
+            for (binding, (texture, samples)) in
+                textures.into_iter().zip(interface.samples).enumerate()
+            {
+                bound_textures[binding] = match (texture, samples) {
+                    (Some(_), false) => return Err(ContractError::UndeclaredTexture.into()),
+                    (None, true) => return Err(ContractError::MissingTexture.into()),
+                    (None, false) => None,
+                    (Some((index, filter)), true) => {
+                        let view = *self.inputs.get(index).ok_or(ContractError::OutOfBounds {
+                            what: "texture index",
+                        })?;
+                        Some((view, filter))
+                    }
+                };
+            }
+        } else if textures.iter().any(Option::is_some) {
+            return Err(ContractError::UndeclaredTexture.into());
         }
-        if p.target_format() != self.target_format {
+        if !already_bound && p.target_format() != self.target_format {
             return Err(ContractError::FormatMismatch.into());
         }
-        if self.bound != Some(p.handle()) {
+        if !already_bound {
             self.pending.touch(p.state());
             self.keep.pipeline(p);
         }
@@ -1668,7 +1675,7 @@ impl RenderPass<'_> {
             return Ok(());
         }
         let device = &self.shared.device;
-        if self.bound != Some(p.handle()) {
+        if !already_bound {
             // SAFETY: the command buffer is recording inside a pass whose attachment format
             // is the pipeline's (checked above).
             unsafe {
@@ -1699,7 +1706,7 @@ impl RenderPass<'_> {
                 );
             }
         }
-        if bound_textures.iter().any(Option::is_some) {
+        if has_samples {
             let set = self
                 .descriptors
                 .get_or_create(self.shared, bound_textures)?;

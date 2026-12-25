@@ -45,6 +45,8 @@ pub(crate) mod ids;
 pub(crate) mod ops;
 pub(crate) mod place;
 
+use std::rc::Rc;
+
 use koke_geom::{Affine2, Homography, OutputPhysical, Point, Rect, Scale120, Size};
 use koke_render::ops::TextureColor;
 use koke_ui::{Color, Fill, Item, NodeId, Paint, Part, TextPaint, TextShadow, UiScene};
@@ -203,6 +205,8 @@ pub(crate) struct UiImage<T> {
     pub(crate) size: (u32, u32),
 }
 
+type LyingShape = (Rc<ShapeElement>, Option<Rectangle<i32, Physical>>);
+
 /// One element of a decoration before a renderer draws it (`T`: the renderer's texture):
 /// what it draws, where on the output, and under which id.
 #[derive(Clone, Debug)]
@@ -225,6 +229,9 @@ pub(crate) enum UiPiece<T> {
         /// It covers all of its area with an opaque color, where it lies (an opaque fill
         /// with square corners).
         opaque: bool,
+        /// Precomputed `Drawn::Lying` element and its opaque region, avoiding per-frame
+        /// `commit_of`, `reach_on`, and heap allocation.
+        lying: Option<LyingShape>,
     },
     /// A texture on a plane: a text's band, an image.
     Plane {
@@ -256,6 +263,33 @@ pub(crate) enum UiPiece<T> {
 }
 
 impl<T> UiPiece<T> {
+    /// Builds a [`UiPiece::Shape`] and precomputes its `Drawn::Lying` element once.
+    pub(crate) fn shape(
+        id: Id,
+        shape: SdfShape,
+        map: Affine2<OutputPhysical>,
+        clip: Option<Box<Rect<f64, OutputPhysical>>>,
+        opaque: bool,
+    ) -> Self {
+        let place = ShapePlace {
+            map: map.homography(),
+            clip: clip.as_deref().copied(),
+        };
+        let lying = ShapeElement::projected(id.clone(), commit_of(&(&shape, &place)), shape, place)
+            .map(|element| {
+                let covered = opaque.then(|| opaque_part(&shape, &element)).flatten();
+                (Rc::new(element), covered)
+            });
+        Self::Shape {
+            id,
+            shape,
+            map,
+            clip,
+            opaque,
+            lying,
+        }
+    }
+
     /// Whether it draws something in an image (moved there as [`bent_elements`] moves it):
     /// anything but a glass (a layer has no backdrop to blur), mixed or not.
     pub(crate) fn draws_in_an_image(&self) -> bool {
@@ -317,9 +351,9 @@ pub(crate) struct UiUnder<'a> {
 /// An element of a decoration.
 pub(crate) enum UiElement<R: Renderer> {
     /// A shape: a fill, a border, a shadow, an icon's stroke.
-    Shape(Box<ShapeElement>),
+    Shape(Rc<ShapeElement>),
     /// A shape that covers its whole pixels in `.1` (relative to its geometry) opaquely.
-    Opaque(Box<ShapeElement>, Rectangle<i32, Physical>),
+    Opaque(Rc<ShapeElement>, Rectangle<i32, Physical>),
     /// A texture on a plane: a text's band, an image.
     Plane(Box<PlaneElement<R>>),
     /// Aero's: a glass, a gradient or image fill, a blended element ([`aero`]).
@@ -486,14 +520,17 @@ where
             map,
             clip,
             opaque,
+            lying,
         } => {
+            if matches!(drawn, Drawn::Lying) {
+                let (element, covered) = lying.as_ref()?;
+                return Some(match covered {
+                    Some(region) => UiElement::Opaque(Rc::clone(element), *region),
+                    None => UiElement::Shape(Rc::clone(element)),
+                });
+            }
             let (id, map, shape, clip) = match drawn {
-                Drawn::Lying => (
-                    id.clone(),
-                    map.homography(),
-                    *shape,
-                    clip.as_deref().copied(),
-                ),
+                Drawn::Lying => unreachable!(),
                 Drawn::Under(under) => (
                     under.effects.id(id),
                     map.homography().then(under.map),
@@ -517,14 +554,9 @@ where
             };
             let place = ShapePlace { map, clip };
             let commit = commit_of(&(&shape, &place));
-            let element = ShapeElement::projected(id, commit, shape, place)?;
-            let covered = (*opaque && matches!(drawn, Drawn::Lying))
-                .then(|| opaque_part(&shape, &element))
-                .flatten();
-            Some(match covered {
-                Some(region) => UiElement::Opaque(Box::new(element), region),
-                None => UiElement::Shape(Box::new(element)),
-            })
+            let element = Rc::new(ShapeElement::projected(id, commit, shape, place)?);
+            let _ = opaque;
+            Some(UiElement::Shape(element))
         }
         UiPiece::Plane {
             id,
@@ -719,13 +751,13 @@ pub(super) fn item_pieces_of<T>(
         radii: Radii([f64::from(item.corner_radius) * s; 4]),
     };
     let mut shape = |shape: SdfShape, piece: u16, opaque: bool, ids: &mut UiElementIds| {
-        out.push(UiPiece::Shape {
-            id: ids.id(key(piece)),
+        out.push(UiPiece::shape(
+            ids.id(key(piece)),
             shape,
             map,
-            clip: None,
-            opaque: opaque && map.is_identity(),
-        });
+            None,
+            opaque && map.is_identity(),
+        ));
     };
     match &item.paint {
         Paint::Fill(Fill::Solid(color)) => {

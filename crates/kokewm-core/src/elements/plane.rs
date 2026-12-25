@@ -183,6 +183,44 @@ impl<R: Renderer> PlaneElement<R> {
         R: smithay::backend::renderer::ImportAll,
         R::TextureId: Clone + smithay::backend::renderer::Texture + 'static,
     {
+        Self::of_surface_inner(surface, scale, id, commit, transform, tint, radii, false)
+    }
+
+    /// As [`PlaneElement::of_surface`], using `commit` verbatim without rehashing `radii`.
+    pub(crate) fn of_surface_with_commit(
+        surface: &WaylandSurfaceRenderElement<R>,
+        scale: Scale<f64>,
+        id: Id,
+        commit: CommitCounter,
+        transform: Homography<OutputPhysical, OutputPhysical>,
+        tint: [f32; 4],
+        radii: Radii,
+    ) -> Option<Self>
+    where
+        R: smithay::backend::renderer::ImportAll,
+        R::TextureId: Clone + smithay::backend::renderer::Texture + 'static,
+    {
+        Self::of_surface_inner(surface, scale, id, commit, transform, tint, radii, true)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "shared implementation for of_surface and of_surface_with_commit"
+    )]
+    fn of_surface_inner(
+        surface: &WaylandSurfaceRenderElement<R>,
+        scale: Scale<f64>,
+        id: Id,
+        commit: CommitCounter,
+        transform: Homography<OutputPhysical, OutputPhysical>,
+        tint: [f32; 4],
+        radii: Radii,
+        commit_final: bool,
+    ) -> Option<Self>
+    where
+        R: smithay::backend::renderer::ImportAll,
+        R::TextureId: Clone + smithay::backend::renderer::Texture + 'static,
+    {
         let WaylandSurfaceTexture::Texture(texture) = surface.texture() else {
             return None;
         };
@@ -197,30 +235,51 @@ impl<R: Renderer> PlaneElement<R> {
             tint,
             color: TextureColor::BLEND_SPACE,
         };
-        let mut element = Self::new(
-            id,
-            commit,
-            texture.clone(),
-            surface.src(),
-            surface.transform(),
-            effect,
-        )?;
+        let mut element = if commit_final {
+            Self {
+                id,
+                commit,
+                texture: texture.clone(),
+                src: surface.src(),
+                src_transform: surface.transform(),
+                old: None,
+                reach: effect.reach()?,
+                clip: None,
+                effect,
+                opaque: Vec::new(),
+                surface_ids: Vec::new(),
+                user: None,
+            }
+        } else {
+            Self::new(
+                id,
+                commit,
+                texture.clone(),
+                surface.src(),
+                surface.transform(),
+                effect,
+            )?
+        };
         if transform.is_identity() && tint[3] >= 1.0 {
-            let absolute = surface
-                .opaque_regions(scale)
-                .iter()
-                .filter_map(|r| {
-                    surely_opaque(
-                        Rectangle::new(r.loc + geometry.loc, r.size),
-                        geometry,
-                        scale,
-                    )
-                })
-                .collect::<Vec<_>>();
-            element.opaque = rounded_coverage(&absolute, geometry, radii)
-                .into_iter()
-                .map(|r| Rectangle::new(r.loc - element.reach.loc, r.size))
-                .collect();
+            let opaque = surface.opaque_regions(scale);
+            if !opaque.is_empty() {
+                let absolute = opaque
+                    .iter()
+                    .filter_map(|r| {
+                        surely_opaque(
+                            Rectangle::new(r.loc + geometry.loc, r.size),
+                            geometry,
+                            scale,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                if !absolute.is_empty() {
+                    element.opaque = rounded_coverage(&absolute, geometry, radii)
+                        .into_iter()
+                        .map(|r| Rectangle::new(r.loc - element.reach.loc, r.size))
+                        .collect();
+                }
+            }
         }
         Some(element)
     }
@@ -325,47 +384,90 @@ pub(crate) fn cropped_src(
 
 /// `regions` (absolute, on the output) less the corner squares of a rectangle `rect` with
 /// `radii`: what stays opaque when the rectangle's corners are rounded off.
+#[cfg(test)]
 pub(crate) fn without_corners(
     regions: &[Rectangle<i32, Physical>],
     rect: Rect<f64, OutputPhysical>,
     radii: Radii,
 ) -> Vec<Rectangle<i32, Physical>> {
+    if regions.is_empty() {
+        return Vec::new();
+    }
+    let corners = corner_squares(rect, radii);
+    if corners.1 == 0 {
+        return regions.to_vec();
+    }
+    let mut parts = Vec::with_capacity(4);
+    let mut next = Vec::with_capacity(4);
+    let mut out = Vec::with_capacity(regions.len() + 2);
+    for r in regions {
+        let Ok(region) = rect_from_smithay(*r) else {
+            continue;
+        };
+        subtract_corners(
+            region,
+            &corners.0[..corners.1],
+            &mut parts,
+            &mut next,
+            &mut out,
+        );
+    }
+    out
+}
+
+fn corner_squares(
+    rect: Rect<f64, OutputPhysical>,
+    radii: Radii,
+) -> ([Rect<i32, OutputPhysical>; 4], usize) {
     let fitted = (rect.width().min(rect.height()) / 2.0).max(0.0);
-    let corners: Vec<Rect<i32, OutputPhysical>> = radii
-        .0
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &r)| {
-            let r = if r.is_nan() {
-                0.0
-            } else {
-                r.clamp(0.0, fitted)
-            };
-            if r <= 0.0 {
-                return None;
-            }
-            let (left, top) = match i {
-                0 => (rect.left(), rect.top()),
-                1 => (rect.right() - r, rect.top()),
-                2 => (rect.right() - r, rect.bottom() - r),
-                _ => (rect.left(), rect.bottom() - r),
-            };
-            Rect::from_edges(left, top, left + r, top + r)
-                .ok()?
-                .round_out()
-                .ok()
-        })
-        .collect();
-    regions
-        .iter()
-        .filter_map(|r| rect_from_smithay(*r).ok())
-        .flat_map(|region| {
-            corners.iter().fold(vec![region], |parts, corner| {
-                parts.iter().flat_map(|p| p.subtract(corner)).collect()
-            })
-        })
-        .map(rect_to_smithay)
-        .collect()
+    let mut corners = [Rect::from_edges(0, 0, 0, 0).expect("empty rect"); 4];
+    let mut count = 0;
+    for (i, &r) in radii.0.iter().enumerate() {
+        let r = if r.is_nan() {
+            0.0
+        } else {
+            r.clamp(0.0, fitted)
+        };
+        if r <= 0.0 {
+            continue;
+        }
+        let (left, top) = match i {
+            0 => (rect.left(), rect.top()),
+            1 => (rect.right() - r, rect.top()),
+            2 => (rect.right() - r, rect.bottom() - r),
+            _ => (rect.left(), rect.bottom() - r),
+        };
+        if let Some(square) = Rect::from_edges(left, top, left + r, top + r)
+            .ok()
+            .and_then(|s| s.round_out().ok())
+        {
+            corners[count] = square;
+            count += 1;
+        }
+    }
+    (corners, count)
+}
+
+fn subtract_corners(
+    region: Rect<i32, OutputPhysical>,
+    corners: &[Rect<i32, OutputPhysical>],
+    parts: &mut Vec<Rect<i32, OutputPhysical>>,
+    next: &mut Vec<Rect<i32, OutputPhysical>>,
+    out: &mut Vec<Rectangle<i32, Physical>>,
+) {
+    parts.clear();
+    parts.push(region);
+    for corner in corners {
+        next.clear();
+        for p in parts.iter() {
+            next.extend(p.subtract(corner));
+        }
+        std::mem::swap(parts, next);
+        if parts.is_empty() {
+            return;
+        }
+    }
+    out.extend(parts.iter().copied().map(rect_to_smithay));
 }
 
 /// The part of `opaque`, an opaque rectangle of a surface drawn at `geometry` (both in the
@@ -424,15 +526,36 @@ pub(crate) fn rounded_coverage(
     client: Rectangle<i32, Physical>,
     radii: Radii,
 ) -> Vec<Rectangle<i32, Physical>> {
+    if regions.is_empty() {
+        return Vec::new();
+    }
     let Ok(rect) = rect_from_smithay(client) else {
         return Vec::new();
     };
-    let within: Vec<_> = regions
-        .iter()
-        .filter_map(|region| rect_from_smithay(*region).ok()?.intersection(&rect))
-        .map(rect_to_smithay)
-        .collect();
-    without_corners(&within, rect.to_f64(), radii)
+    let corners = corner_squares(rect.to_f64(), radii);
+    let mut parts = Vec::with_capacity(4);
+    let mut next = Vec::with_capacity(4);
+    let mut out = Vec::with_capacity(regions.len() + 2);
+    for region in regions {
+        let Some(within) = rect_from_smithay(*region)
+            .ok()
+            .and_then(|r| r.intersection(&rect))
+        else {
+            continue;
+        };
+        if corners.1 == 0 {
+            out.push(rect_to_smithay(within));
+        } else {
+            subtract_corners(
+                within,
+                &corners.0[..corners.1],
+                &mut parts,
+                &mut next,
+                &mut out,
+            );
+        }
+    }
+    out
 }
 
 impl<R: Renderer> Element for PlaneElement<R> {

@@ -864,6 +864,10 @@ impl<G> Fx<G> {
         self.tilt.get(&id).copied().unwrap_or_default()
     }
 
+    pub(crate) fn has_any_window_turn(&self) -> bool {
+        !self.rotation.is_empty() || !self.tilt.is_empty()
+    }
+
     pub(crate) fn window_turn(&self, id: WindowId) -> WindowTurn {
         WindowTurn {
             rotation: self.rotation(id),

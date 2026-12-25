@@ -23,6 +23,8 @@ pub struct SceneBuffer {
     blank: Option<Texture>,
     /// The part that does not hold the latest frame ([`SceneBuffer::is_stale`]).
     stale: Region,
+    /// Number of operations recorded in the previous frame, used to pre-allocate the next.
+    last_ops_len: usize,
 }
 
 impl SceneBuffer {
@@ -34,7 +36,16 @@ impl SceneBuffer {
             held: None,
             blank: None,
             stale: Region::default(),
+            last_ops_len: 0,
         }
+    }
+
+    pub(crate) fn last_ops_len(&self) -> usize {
+        self.last_ops_len
+    }
+
+    pub(crate) fn set_last_ops_len(&mut self, len: usize) {
+        self.last_ops_len = len;
     }
 
     /// Whether part of the scene does not hold the latest frame: frames went to their

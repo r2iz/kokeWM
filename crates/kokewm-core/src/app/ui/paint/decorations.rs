@@ -100,11 +100,6 @@ impl UiShows {
 }
 
 impl<T> UiPaint<T> {
-    /// The scene at rest of what the draw path draws of `window`, if it draws one.
-    pub(crate) fn shown_scene(&self, window: WindowId) -> Option<&koke_ui::UiScene> {
-        self.shown.get(&window).map(|s| s.revision().scene())
-    }
-
     /// The current revision of what the draw path draws of `window`, if it draws one.
     pub(crate) fn shown_revision(&self, window: WindowId) -> Option<&UiSceneRevision> {
         self.shown.get(&window).map(UiShows::revision)
@@ -257,6 +252,64 @@ pub(crate) struct UiPaintRan {
     pub(crate) uploads_left: bool,
 }
 
+/// Cache key for static decoration pieces that depend only on revision, placement, scale,
+/// client clip, and emergency mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::app::ui::paint) struct StaticPiecesKey {
+    revision: UiRevisionId,
+    origin_x: u64,
+    origin_y: u64,
+    scale: Scale120,
+    client_clip: Option<([i32; 4], [u64; 4])>,
+    emergency: bool,
+}
+
+impl StaticPiecesKey {
+    pub(in crate::app::ui::paint) fn new(
+        revision: UiRevisionId,
+        origin: koke_geom::Point<f64, koke_geom::OutputPhysical>,
+        scale: Scale120,
+        client_clip: Option<ClientClip>,
+        emergency: bool,
+    ) -> Self {
+        Self {
+            revision,
+            origin_x: origin.x().to_bits(),
+            origin_y: origin.y().to_bits(),
+            scale,
+            client_clip: client_clip.map(|c| {
+                (
+                    [c.rect.loc.x, c.rect.loc.y, c.rect.size.w, c.rect.size.h],
+                    c.radii.0.map(f64::to_bits),
+                )
+            }),
+            emergency,
+        }
+    }
+}
+
+/// Cached static decoration pieces for one `(output, window)`.
+pub(in crate::app::ui::paint) struct CachedStaticPieces<T> {
+    pub(in crate::app::ui::paint) key: StaticPiecesKey,
+    pub(in crate::app::ui::paint) pieces: Rc<Vec<UiPiece<T>>>,
+    pub(in crate::app::ui::paint) ops_used: usize,
+    pub(in crate::app::ui::paint) radii: Radii,
+}
+
+/// True when `scene` contains only pure static items that have no external textures, no
+/// shaders, no backdrops, and no per-frame viewer side effects.
+pub(in crate::app::ui) fn is_cacheable_static_scene(scene: &koke_ui::UiScene) -> bool {
+    scene.items().iter().all(|item| {
+        matches!(
+            item.paint,
+            koke_ui::Paint::Fill(koke_ui::Fill::Solid(_))
+                | koke_ui::Paint::Border { .. }
+                | koke_ui::Paint::Shadow(_)
+                | koke_ui::Paint::Icon { .. }
+        )
+    })
+}
+
 /// The draw path's side of every window's decoration (the module's table); `T` is the
 /// renderer's texture handle.
 pub(crate) struct UiPaint<T> {
@@ -285,6 +338,8 @@ pub(crate) struct UiPaint<T> {
     shadow_work: (usize, Option<Tracked>),
     /// What each output's latest frame made of the windows' decorations.
     latest: BTreeMap<OutputId, BTreeMap<WindowId, LatestPieces<T>>>,
+    /// Cached pure-static decoration pieces per `(output, window)`.
+    static_pieces: BTreeMap<OutputId, BTreeMap<WindowId, CachedStaticPieces<T>>>,
     /// The clips the windows' input takes on each output: those of the latest frame it
     /// submitted ([`Self::adopt_input_clips`]).
     adopted: BTreeMap<OutputId, BTreeMap<WindowId, AdoptedClip>>,
@@ -307,6 +362,8 @@ impl<T> std::fmt::Debug for UiPaint<T> {
             .finish_non_exhaustive()
     }
 }
+
+pub(in crate::app::ui::paint) type CachedStaticHit<T> = (Rc<Vec<UiPiece<T>>>, usize, Radii);
 
 impl<T: Clone> UiPaint<T> {
     /// No window yet; its textures and rasters counted in `census`; its texts set in
@@ -333,6 +390,7 @@ impl<T: Clone> UiPaint<T> {
             fills: UiFills::new(census),
             shadow_work: (0, None),
             latest: BTreeMap::new(),
+            static_pieces: BTreeMap::new(),
             adopted: BTreeMap::new(),
             last_outputs_gen: None,
             last_windows_gen: None,
@@ -430,6 +488,11 @@ impl<T: Clone> UiPaint<T> {
         }
         self.fading.insert(window, fades);
         self.shown.insert(window, shows);
+        if !same_revision {
+            for cached in self.static_pieces.values_mut() {
+                cached.remove(&window);
+            }
+        }
     }
 
     /// How many publications looked for the nodes a window no longer has.
@@ -450,6 +513,7 @@ impl<T: Clone> UiPaint<T> {
         self.icons.clear_gpu();
         self.fills.let_go_of_textures();
         self.latest.clear();
+        self.static_pieces.clear();
     }
 
     /// After `output`'s frame's pieces were made: the shader fills' textures and redraws its
@@ -501,6 +565,9 @@ impl<T: Clone> UiPaint<T> {
         for made in self.latest.values_mut() {
             made.remove(&window);
         }
+        for cached in self.static_pieces.values_mut() {
+            cached.remove(&window);
+        }
         for adopted in self.adopted.values_mut() {
             adopted.remove(&window);
         }
@@ -549,6 +616,9 @@ impl<T: Clone> UiPaint<T> {
         for made in self.latest.values_mut() {
             made.retain(|window, _| now.contains(window));
         }
+        for cached in self.static_pieces.values_mut() {
+            cached.retain(|window, _| now.contains(window));
+        }
         for adopted in self.adopted.values_mut() {
             adopted.retain(|window, _| now.contains(window));
         }
@@ -569,8 +639,35 @@ impl<T: Clone> UiPaint<T> {
         }
         self.icons.follow_outputs(&drawing);
         self.latest.retain(|output, _| now.contains(output));
+        self.static_pieces.retain(|output, _| now.contains(output));
         self.adopted.retain(|output, _| now.contains(output));
         self.outputs = now;
+    }
+
+    pub(in crate::app::ui::paint) fn take_cached_static(
+        &self,
+        output: OutputId,
+        window: WindowId,
+        key: StaticPiecesKey,
+    ) -> Option<CachedStaticHit<T>> {
+        let entry = self.static_pieces.get(&output)?.get(&window)?;
+        (entry.key == key).then(|| (Rc::clone(&entry.pieces), entry.ops_used, entry.radii))
+    }
+
+    pub(in crate::app::ui::paint) fn store_cached_static(
+        &mut self,
+        output: OutputId,
+        window: WindowId,
+        entry: CachedStaticPieces<T>,
+    ) {
+        self.static_pieces
+            .entry(output)
+            .or_default()
+            .insert(window, entry);
+    }
+
+    pub(in crate::app::ui::paint) fn is_emergency(&self, window: WindowId) -> bool {
+        matches!(self.shown.get(&window), Some(UiShows::Emergency(_)))
     }
 
     /// Output `output`'s frame made `latest` of the windows' decorations: what its frames made
@@ -581,7 +678,14 @@ impl<T: Clone> UiPaint<T> {
         latest: Vec<(WindowId, LatestPieces<T>)>,
     ) {
         let kept = self.latest.entry(output).or_default();
-        kept.retain(|window, _| latest.iter().any(|(made, _)| made == window));
+        if kept.len() == latest.len() && latest.iter().all(|(window, _)| kept.contains_key(window))
+        {
+            for (window, piece) in latest {
+                *kept.get_mut(&window).expect("checked above") = piece;
+            }
+            return;
+        }
+        kept.clear();
         kept.extend(latest);
     }
 

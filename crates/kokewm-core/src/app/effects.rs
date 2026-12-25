@@ -875,10 +875,16 @@ impl State {
         AeroFrame::new(size, self.effects.glass_blurs(output, now))
             .drawn_with(backdrops)
             .with_kept(self.effects.kept.view(output, now))
-            .with_client_blur(self.client_blur_settings().map(|client| ClientBlur {
-                radius: client.radius,
-                saturation: client.saturation as f32,
-            }))
+            .with_client_blur(
+                self.background_effects
+                    .asked()
+                    .then(|| self.client_blur_settings())
+                    .flatten()
+                    .map(|client| ClientBlur {
+                        radius: client.radius,
+                        saturation: client.saturation as f32,
+                    }),
+            )
     }
 
     /// After output `output`'s frame (drawn, skipped or failed: `failed`), its scene's

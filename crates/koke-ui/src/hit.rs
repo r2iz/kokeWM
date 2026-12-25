@@ -74,6 +74,7 @@ impl Region {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HitTable {
     regions: Vec<Region>,
+    bounds: Option<UiRect>,
 }
 
 impl HitTable {
@@ -81,6 +82,7 @@ impl HitTable {
     pub fn new(tree: &Tree, selection: &Selection, layout: &Layout) -> Self {
         let mut regions: Vec<Region> = Vec::with_capacity(layout.nodes().len());
         let mut placed: Vec<Option<usize>> = Vec::with_capacity(tree.len());
+        let mut bounds: Option<(f64, f64, f64, f64)> = None;
         for visit in tree.walk() {
             let node = visit.node;
             let (Some(selected), Some(laid)) = (selection.at(visit.index), layout.get(node.id))
@@ -106,6 +108,15 @@ impl HitTable {
                 (edges, f64::from(width))
             });
             let frame = laid.frame;
+            bounds = Some(match bounds {
+                None => (frame.left(), frame.top(), frame.right(), frame.bottom()),
+                Some((l, t, r, b)) => (
+                    l.min(frame.left()),
+                    t.min(frame.top()),
+                    r.max(frame.right()),
+                    b.max(frame.bottom()),
+                ),
+            });
             let radius = f64::from(selected.style.corner_radius);
             let client_area = node.content == Content::ClientArea;
             let radii = if client_area {
@@ -130,7 +141,13 @@ impl HitTable {
                 role,
             });
         }
-        Self { regions }
+        let bounds = bounds.map(|(l, t, r, b)| crate::layout::rect(l, t, r - l, b - t));
+        Self { regions, bounds }
+    }
+
+    /// Bounding rectangle covering every region's frame in this table, if any.
+    pub fn bounds(&self) -> Option<UiRect> {
+        self.bounds
     }
 
     /// What `p` is on, if anything of the decoration.
@@ -230,6 +247,9 @@ impl HitTable {
 
     /// The region `p` is on; where `client_cut`, no client area has it.
     fn topmost(&self, p: UiPoint, client_cut: bool) -> Option<usize> {
+        if !self.bounds.is_some_and(|b| b.contains_point(p)) {
+            return None;
+        }
         let mut cutout_ancestor = None;
         let mut passive_hit = None;
         for (i, region) in self.regions.iter().enumerate().rev() {

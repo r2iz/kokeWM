@@ -136,6 +136,10 @@ impl SceneClientGlasses {
         Self(admitted)
     }
 
+    pub(super) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// `elements` (surfaces of `scene`, front to back) with each glass right behind the element
     /// that shows its surface. A glass whose surface none of them shows is left out, and one
     /// whose surface an element shows with a lower one (a window's layer, its popups in it).

@@ -142,10 +142,22 @@ fn relative_motion(
     relative: RelativeMotion,
     time_us: u64,
 ) {
-    let focus = state.hit(at).and_then(|hit| {
-        hit.pointer_focus()
-            .map(|(surface, origin)| (surface.clone(), global_point_f64_to_smithay(origin)))
-    });
+    let focus = if state.can_cache_motion_focus()
+        && let Some(cached) = &state.input.cached_motion_focus
+        && cached.at == at
+        && cached.windows_gen == state.windows.generation()
+        && cached.outputs_gen == state.outputs.generation()
+        && cached.locked == state.session_locked()
+        && cached.mode_owns == state.mode_owns_pointer()
+        && cached.dragged == state.dragged_window()
+    {
+        cached.focus.clone()
+    } else {
+        state.hit(at).and_then(|hit| {
+            hit.pointer_focus()
+                .map(|(surface, origin)| (surface.clone(), global_point_f64_to_smithay(origin)))
+        })
+    };
     let pointer = state.seat.pointer.clone();
     let event = RelativeMotionEvent {
         delta: global_point_f64_to_smithay(relative.delta),
@@ -240,6 +252,22 @@ pub(super) fn gesture(state: &mut State, event: GestureEvent) {
 /// them changes the window under an unheld motion; a change there must look again.
 fn move_to(state: &mut State, at: Point<f64, GlobalLogical>, time_us: u64) -> Option<WindowId> {
     let hit = state.hit(at);
+    state.input.cached_motion_focus =
+        state
+            .can_cache_motion_focus()
+            .then(|| super::CachedMotionFocus {
+                at,
+                windows_gen: state.windows.generation(),
+                outputs_gen: state.outputs.generation(),
+                locked: state.session_locked(),
+                mode_owns: state.mode_owns_pointer(),
+                dragged: state.dragged_window(),
+                focus: hit.as_ref().and_then(|h| {
+                    h.pointer_focus().map(|(surface, origin)| {
+                        (surface.clone(), global_point_f64_to_smithay(origin))
+                    })
+                }),
+            });
     dispatch_motion(state, at, time_us, hit)
 }
 
@@ -337,6 +365,7 @@ pub(super) fn button(
         return;
     }
     let held_before = state.input.buttons.clone();
+    state.input.cached_motion_focus = None;
     let moving = state.input.control.moving.is_some();
     let hit = if moving {
         None
@@ -505,6 +534,7 @@ pub(super) fn axis(state: &mut State, frame: AxisFrame) {
 /// The pointer's buttons are all up now (the session paused): those down go up where the
 /// pointer is, which stays there.
 pub(super) fn reset(state: &mut State) {
+    state.input.cached_motion_focus = None;
     if state.input.buttons.is_empty() {
         return;
     }
@@ -535,6 +565,7 @@ pub(super) fn left(state: &mut State) {
         time,
     };
     state.input.pointer_given = None;
+    state.input.cached_motion_focus = None;
     state.input.turned_origin = None;
     pointer.motion(state, None, &event);
     pointer.frame(state);
@@ -767,21 +798,15 @@ impl State {
                 SceneLayer::ImePopup => self.input_popup_hit(at),
                 // Each window with its popups, in front of it; not the one a drag takes along,
                 // whose target is what is behind.
-                SceneLayer::Windows => self.windows.shown().find_map(|(id, _, _)| {
-                    if Some(id) == dragged {
-                        return None;
-                    }
-                    let Some((surface, origin)) = self.surface_under(id, at) else {
-                        return self
-                            .decoration_at(id, at)
-                            .map(|part| Hit::Decoration(id, part));
-                    };
-                    Some(Hit::Surface {
-                        target: FocusTarget::Window(id),
-                        surface,
-                        origin,
+                SceneLayer::Windows => {
+                    let has_popups = self.has_popups();
+                    self.windows.shown().find_map(|(id, record, frame)| {
+                        if Some(id) == dragged {
+                            return None;
+                        }
+                        self.window_hit(id, record, frame, at, has_popups)
                     })
-                }),
+                }
                 // Never hit (filtered out above).
                 SceneLayer::Cursor
                 | SceneLayer::Fade
@@ -790,6 +815,86 @@ impl State {
                 | SceneLayer::SnapPreview
                 | SceneLayer::Overview => None,
             })
+    }
+
+    fn window_hit(
+        &self,
+        id: WindowId,
+        record: &crate::app::windows::WindowRecord,
+        frame: Point<f64, GlobalLogical>,
+        at: Point<f64, GlobalLogical>,
+        has_popups: bool,
+    ) -> Option<Hit<WlSurface>> {
+        if has_popups || self.window_projection(id).is_some() {
+            let Some((surface, origin)) = self.surface_under(id, at) else {
+                return self
+                    .decoration_at(id, at)
+                    .map(|part| Hit::Decoration(id, part));
+            };
+            return Some(Hit::Surface {
+                target: FocusTarget::Window(id),
+                surface,
+                origin,
+            });
+        }
+        let window = record.window();
+        let decorated = crate::app::decoration::decorated_now(window);
+        let insets = if decorated {
+            self.decoration_shown_insets(id)
+                .unwrap_or_else(crate::app::decoration::emergency_insets)
+        } else {
+            crate::decor::Insets::NONE
+        };
+        let geometry: Point<f64, GlobalLogical> =
+            Point::new(frame.x() + insets.left, frame.y() + insets.top);
+        let geo_loc = window.geometry().loc;
+        let tree: Point<f64, GlobalLogical> = Point::new(
+            geometry.x() - f64::from(geo_loc.x),
+            geometry.y() - f64::from(geo_loc.y),
+        );
+        let local = (at.x() - tree.x(), at.y() - tree.y());
+        let mut cutout: Option<bool> = None;
+        if window.bbox().to_f64().contains(local) {
+            let client_cut = if decorated {
+                *cutout.get_or_insert_with(|| self.client_cutout_at(id, window, at))
+            } else {
+                false
+            };
+            if !client_cut
+                && let Some((surface, offset)) = window.surface_under(
+                    local,
+                    smithay::desktop::WindowSurfaceType::TOPLEVEL
+                        | smithay::desktop::WindowSurfaceType::SUBSURFACE,
+                )
+            {
+                let offset = crate::geom_bridge::global_point_from_smithay(offset).to_f64();
+                return Some(Hit::Surface {
+                    target: FocusTarget::Window(id),
+                    surface,
+                    origin: Point::new(tree.x() + offset.x(), tree.y() + offset.y()),
+                });
+            }
+        }
+        if !decorated {
+            return None;
+        }
+        let rev = self.decoration_revision(id)?;
+        let dec_pt = koke_ui::UiPoint::new(at.x() - frame.x(), at.y() - frame.y());
+        if !rev
+            .hits()
+            .bounds()
+            .is_some_and(|b| b.contains_point(dec_pt))
+        {
+            return None;
+        }
+        let client_cut = cutout.unwrap_or_else(|| self.client_cutout_at(id, window, at));
+        HitPoint {
+            at: dec_pt,
+            client_cut,
+        }
+        .hit(rev.hits())
+        .and_then(Part::of)
+        .map(|part| Hit::Decoration(id, part))
     }
 
     /// Gives the pointer to the surface under it now, if another (during a drag, the drag
@@ -801,6 +906,7 @@ impl State {
     /// W7C-R3-4, W8-R2#5), and one that moves or resizes a window goes to no surface. Otherwise the policy hears of the window under it if another
     /// (`app::input::hover`).
     pub(crate) fn refresh_pointer(&mut self) {
+        self.input.cached_motion_focus = None;
         let grabbed = !self.input.buttons.is_empty()
             && self
                 .seat
@@ -861,8 +967,18 @@ impl State {
     /// Something under the pointer may have shown, moved or hidden (an input method's popup
     /// that followed its text cursor) where the pointer cannot be given to it at once: inside
     /// a call of Smithay's seat, which holds the pointer. [`Self::settle_pointer`] does it.
+    pub(super) fn can_cache_motion_focus(&self) -> bool {
+        !self.input.pointer_stale
+            && !self.has_popups()
+            && self.layers.is_empty()
+            && !self.has_input_popups()
+            && !self.agent_pointer_checks()
+            && !self.fx.has_any_window_turn()
+    }
+
     pub(crate) fn mark_pointer_stale(&mut self) {
         self.input.pointer_stale = true;
+        self.input.cached_motion_focus = None;
     }
 
     /// Gives the pointer to what is under it now if something there may have changed since

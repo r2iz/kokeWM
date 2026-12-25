@@ -212,6 +212,9 @@ impl PlaneEffect {
         if self.area.rect.is_empty() {
             return Err(Unprojected::Empty);
         }
+        if self.transform.is_identity() {
+            return Ok(self.area.rect);
+        }
         let quad = self
             .transform
             .project(self.area.rect)

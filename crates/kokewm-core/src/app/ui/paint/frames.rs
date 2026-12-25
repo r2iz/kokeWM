@@ -30,13 +30,12 @@ use super::decorations::{LatestPieces, UiPaint, UiPaintRan};
 use super::fills::{FillShader, FillStore, FillsFrame};
 use super::images::ImageCopy;
 use crate::app::State;
-use crate::app::decoration::decoration_reach;
 use crate::app::policy::images::ImageStore;
 use crate::app::ui::revision::UiSceneRevision;
 use crate::app::ui::text_cache::{TextViewer, UiTextureStore};
 use crate::elements::client_glass::{SceneClientGlasses, client_glasses};
 use crate::elements::declared::NodeContent;
-use crate::elements::scene::{SceneSnapshot, SceneUi, SceneWindow, ui_origin};
+use crate::elements::scene::{SceneSnapshot, SceneUi, ui_origin};
 use crate::elements::ui::aero::{
     AeroFrame, ClientCover, FrameWindow, GlassHolder, admit_frame, has_backdrop, mapped_client_hole,
 };
@@ -179,50 +178,80 @@ where
     S: UiTextureStore<Texture = T>,
 {
     paint.icons.begin_output(output);
-    let mut made: Vec<Option<(WindowId, Vec<UiPiece<T>>)>> =
-        Vec::with_capacity(scene.windows.len());
+    enum MadeWin<T> {
+        Fresh(Vec<UiPiece<T>>),
+        Cached(Rc<Vec<UiPiece<T>>>),
+    }
+    struct MadeMeta {
+        insets: koke_ui::Insets,
+        reach: f64,
+        tree: Option<smithay::utils::Point<i32, Physical>>,
+        clip: Option<crate::elements::layer::ClientClip>,
+    }
+    let mut made: Vec<Option<(WindowId, MadeWin<T>)>> = Vec::with_capacity(scene.windows.len());
+    let mut metas: Vec<Option<MadeMeta>> = Vec::with_capacity(scene.windows.len());
     for w in &mut scene.windows {
         let Some(window) = w.decoration.as_ref().map(|d| d.ui.window) else {
             made.push(None);
+            metas.push(None);
             continue;
         };
-        let origin = paint
-            .insets(window)
-            .and_then(|insets| ui_origin(w, out, insets).ok());
+        let Some(revision) = paint.shown_revision(window) else {
+            made.push(None);
+            metas.push(None);
+            continue;
+        };
+        let insets = revision.insets();
+        let reach = revision.reach();
+        let rev_id = revision.id();
+        let is_cacheable_static = revision.is_cacheable_static();
+        let rev_has_backdrop = revision.has_backdrop();
+        let origin = ui_origin(w, out, insets).ok();
+        let (sampled, fading, client_radii, glass_backdrop) = match origin {
+            Some(_) => {
+                let sampled = motions.scene(window, revision);
+                let fading = motions.fading(window);
+                let (radii, backdrop) = match sampled.as_deref() {
+                    Some(shown) => (shown.client_radii(), has_backdrop(shown)),
+                    None => (revision.scene().client_radii(), rev_has_backdrop),
+                };
+                (sampled, fading, radii, backdrop)
+            }
+            None => (None, Vec::new(), [0.0; 4], false),
+        };
+        let mut cached_tree: Option<smithay::utils::Point<i32, Physical>> = None;
+        let mut cached_clip: Option<Option<crate::elements::layer::ClientClip>> = None;
         let pieces = origin.and_then(|origin| {
             let place = UiPlace {
                 window,
                 origin,
                 scale: out.scale(),
             };
-            let sampled = paint
-                .shown_revision(window)
-                .and_then(|revision| motions.scene(window, revision));
-            let fading = motions.fading(window);
-            let shown = sampled.as_deref().or_else(|| paint.shown_scene(window));
-            // What fades out is drawn as its motion makes it: not looked through for one.
-            let glass = aero.is_some() && (!fading.is_empty() || shown.is_some_and(has_backdrop));
-            paint.pieces_over_scene(
-                window,
-                &place,
-                TextViewer::Output(output),
-                store,
-                images,
-                &mut ops,
-                sampled,
-                &fading,
-                aero.as_deref_mut(),
-                fills,
-                |radii, frame| {
-                    w.decoration.as_mut().expect("a decoration").ui.client_radii = radii;
-                    let clip = w.client_clip(w.tree_origin(out).ok()?, out.scale())?;
-                    if let Some(frame) = frame {
-                        let cover = if glass {
-                            ClientCover::of_rects(w.surely_covered(out))
-                        } else {
-                            ClientCover::none()
-                        };
-                        frame.window(window, cover);
+            // Fast path: pure static decoration pieces cached across frames for this (output, window).
+            if sampled.is_none() && fading.is_empty() && is_cacheable_static {
+                let emergency = paint.is_emergency(window);
+                let radii = crate::elements::effect::Radii::from_logical(client_radii, place.scale);
+                let tree = w.tree_origin(out).ok();
+                let clip = tree.and_then(|tree| w.client_clip(tree, out.scale()));
+                cached_tree = tree;
+                cached_clip = Some(clip);
+                let key = super::decorations::StaticPiecesKey::new(
+                    rev_id,
+                    origin,
+                    place.scale,
+                    clip,
+                    emergency,
+                );
+                if let Some((cached, ops_used, cached_radii)) =
+                    paint.take_cached_static(output, window, key)
+                    && ops.can_take(ops_used, emergency)
+                {
+                    ops.take_many(ops_used, emergency);
+                    w.decoration.as_mut().expect("a decoration").ui.client_radii = cached_radii;
+                    if let Some(frame) = aero.as_deref_mut()
+                        && let Some(clip) = clip
+                    {
+                        frame.window(window, ClientCover::none());
                         let client = match w.glass_map(out) {
                             Some(mapped) => {
                                 frame.drawn_under(window, mapped);
@@ -232,11 +261,109 @@ where
                         };
                         frame.client_area(window, client);
                     }
-                    Some(clip)
-                },
-            )
+                    return Some(MadeWin::Cached(cached));
+                }
+                let cut_before = ops.cut();
+                let fresh = paint.pieces_over_scene(
+                    window,
+                    &place,
+                    TextViewer::Output(output),
+                    store,
+                    images,
+                    &mut ops,
+                    None,
+                    &[],
+                    aero.as_deref_mut(),
+                    fills,
+                    |radii, frame| {
+                        w.decoration.as_mut().expect("a decoration").ui.client_radii = radii;
+                        let clip = clip?;
+                        if let Some(frame) = frame {
+                            frame.window(window, ClientCover::none());
+                            let client = match w.glass_map(out) {
+                                Some(mapped) => {
+                                    frame.drawn_under(window, mapped);
+                                    mapped_client_hole(clip.rect, &mapped.map)
+                                }
+                                None => clip.rect,
+                            };
+                            frame.client_area(window, client);
+                        }
+                        Some(clip)
+                    },
+                )?;
+                let ops_used = fresh.pieces.len();
+                let rc = Rc::new(fresh.pieces);
+                if ops.cut() == cut_before {
+                    paint.store_cached_static(
+                        output,
+                        window,
+                        super::decorations::CachedStaticPieces {
+                            key,
+                            pieces: Rc::clone(&rc),
+                            ops_used,
+                            radii,
+                        },
+                    );
+                }
+                return Some(MadeWin::Cached(rc));
+            }
+            // What fades out is drawn as its motion makes it: not looked through for one.
+            let glass = aero.is_some() && (!fading.is_empty() || glass_backdrop);
+            paint
+                .pieces_over_scene(
+                    window,
+                    &place,
+                    TextViewer::Output(output),
+                    store,
+                    images,
+                    &mut ops,
+                    sampled,
+                    &fading,
+                    aero.as_deref_mut(),
+                    fills,
+                    |radii, frame| {
+                        w.decoration.as_mut().expect("a decoration").ui.client_radii = radii;
+                        let tree = w.tree_origin(out).ok()?;
+                        let clip = w.client_clip(tree, out.scale())?;
+                        cached_tree = Some(tree);
+                        cached_clip = Some(Some(clip));
+                        if let Some(frame) = frame {
+                            let cover = if glass {
+                                ClientCover::of_rects(w.surely_covered(out))
+                            } else {
+                                ClientCover::none()
+                            };
+                            frame.window(window, cover);
+                            let client = match w.glass_map(out) {
+                                Some(mapped) => {
+                                    frame.drawn_under(window, mapped);
+                                    mapped_client_hole(clip.rect, &mapped.map)
+                                }
+                                None => clip.rect,
+                            };
+                            frame.client_area(window, client);
+                        }
+                        Some(clip)
+                    },
+                )
+                .map(|made| MadeWin::Fresh(made.pieces))
         });
-        made.push(pieces.map(|made| (window, made.pieces)));
+        let meta = pieces.is_some().then(|| {
+            let tree = cached_tree.or_else(|| w.tree_origin(out).ok());
+            let clip = match cached_clip {
+                Some(clip) => clip,
+                None => tree.and_then(|tree| w.client_clip(tree, out.scale())),
+            };
+            MadeMeta {
+                insets,
+                reach,
+                tree,
+                clip,
+            }
+        });
+        made.push(pieces.map(|made| (window, made)));
+        metas.push(meta);
     }
     let cube_windows = scene
         .cube
@@ -264,13 +391,32 @@ where
         client_glasses(scene, out, frame, |at| {
             let (_, pieces) = made[at].as_ref()?;
             let alpha = scene.windows[at].visual.as_ref().map_or(1.0, |v| v.alpha);
-            Some(pieces.iter().flat_map(|p| p.hides(alpha)).collect())
+            Some(
+                match pieces {
+                    MadeWin::Fresh(pieces) => pieces.as_slice(),
+                    MadeWin::Cached(pieces) => pieces.as_slice(),
+                }
+                .iter()
+                .flat_map(|p| p.hides(alpha))
+                .collect(),
+            )
         })
     });
     let clients = clients.unwrap_or_default();
     for (at, glass) in clients.lowest {
-        if let Some((_, pieces)) = &mut made[at] {
+        if let Some((_, made_win)) = &mut made[at] {
             // Under all of the decoration: in front of its fills it would blur them.
+            let pieces = match made_win {
+                MadeWin::Fresh(pieces) => pieces,
+                MadeWin::Cached(rc) => {
+                    let owned = Rc::unwrap_or_clone(Rc::clone(rc));
+                    *made_win = MadeWin::Fresh(owned);
+                    match made_win {
+                        MadeWin::Fresh(pieces) => pieces,
+                        MadeWin::Cached(_) => unreachable!(),
+                    }
+                }
+            };
             pieces.push(UiPiece::Glass(Box::new(glass)));
         }
     }
@@ -317,12 +463,13 @@ where
                     pieces,
                 });
             }
-            let made = shown.and_then(|(w, made)| Some((w, made.as_mut()?)));
-            windows.extend(made.map(|(w, (window, pieces))| FrameWindow {
-                holder: GlassHolder::Window(*window),
-                drawn: w.glass_is_drawn(),
-                pieces,
-            }));
+            if let Some((w, Some((window, MadeWin::Fresh(pieces))))) = shown {
+                windows.push(FrameWindow {
+                    holder: GlassHolder::Window(*window),
+                    drawn: w.glass_is_drawn(),
+                    pieces,
+                });
+            }
         }
         let ghosts = ghosts.iter_mut().filter_map(|made| {
             made.as_mut().map(|(window, pieces)| FrameWindow {
@@ -342,25 +489,30 @@ where
             .map(|(_, pieces)| Rc::new(pieces) as Rc<dyn Any>);
     }
     let mut latest = Vec::with_capacity(scene.windows.len());
-    for (w, made) in scene.windows.iter_mut().zip(made) {
+    for ((w, made), meta) in scene.windows.iter_mut().zip(made).zip(metas) {
         let Some((window, pieces)) = made else {
             if let Some(ui) = w.decoration.as_mut().map(|d| &mut d.ui) {
                 ui.pieces = None;
             }
             continue;
         };
-        let pieces = Rc::new(pieces);
-        let place = paint
-            .insets(window)
-            .zip(paint.shown_scene(window))
-            .and_then(|(insets, shown)| Some((w.tree_origin(out).ok()?, insets, shown)));
-        if let Some((tree, insets, shown)) = place
-            && let Some(covers) = decoration_covers(w, insets, shown, out)
+        let pieces = match pieces {
+            MadeWin::Fresh(pieces) => Rc::new(pieces),
+            MadeWin::Cached(pieces) => pieces,
+        };
+        if let Some(MadeMeta {
+            insets,
+            reach,
+            tree: Some(tree),
+            clip,
+        }) = meta
         {
             let geometry = w.window.geometry();
-            let kept = LatestPieces::new(pieces.clone(), tree, out.scale(), covers, geometry)
-                .with_client_clip(w.client_clip(tree, out.scale()));
-            latest.push((window, kept));
+            if let Some(covers) = decoration_covers(geometry, insets, reach, out) {
+                let kept = LatestPieces::new(pieces.clone(), tree, out.scale(), covers, geometry)
+                    .with_client_clip(clip);
+                latest.push((window, kept));
+            }
         }
         if let Some(ui) = w.decoration.as_mut().map(|d| &mut d.ui) {
             ui.pieces = Some(pieces as Rc<dyn Any>);
@@ -388,13 +540,11 @@ where
 /// px and one more (a shape's element reaches a pixel past its shape). `None` if it does not
 /// fit the coordinates.
 fn decoration_covers(
-    w: &SceneWindow,
+    geometry: smithay::utils::Rectangle<i32, smithay::utils::Logical>,
     insets: Insets,
-    scene: &UiScene,
+    reach: f64,
     out: &OutputFrame,
 ) -> Option<Rectangle<i32, Physical>> {
-    let geometry = w.window.geometry();
-    let reach = decoration_reach(scene);
     let s = out.scale().as_f64();
     let edge = |logical: f64, round: fn(f64) -> f64, by: f64| {
         let px = round(logical * s) + by;

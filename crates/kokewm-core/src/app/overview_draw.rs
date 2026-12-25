@@ -316,7 +316,7 @@ impl State {
                         }
                         let window = self.windows.get(wid)?.window().clone();
                         Some(SceneNodeWindow {
-                            loc: self.geometry_corner(&window, frame),
+                            loc: self.geometry_corner_for(wid, &window, frame),
                             projection: if planned.path == DrawPath::Expo {
                                 self.window_projection(wid)
                             } else {
@@ -429,7 +429,7 @@ impl State {
                     })
                 };
                 Some(SceneWindow {
-                    loc: self.geometry_corner(&window, frame),
+                    loc: self.geometry_corner_for(wid, &window, frame),
                     decoration: self.scene_decoration(wid, &window),
                     window,
                     visual,

@@ -119,6 +119,11 @@ struct HeldGrab {
 }
 
 impl State {
+    /// Whether any xdg popup is currently tracked.
+    pub(super) fn has_popups(&self) -> bool {
+        !self.popups.tracked.is_empty()
+    }
+
     /// Tracks new popup `surface` and places it as `positioner` says; one whose parents come
     /// back to it, or whose chain is too long, ends its client instead.
     pub(super) fn add_popup(&mut self, surface: PopupSurface, positioner: PositionerState) {

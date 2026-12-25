@@ -88,6 +88,9 @@ struct Parts {
     hits: HitTable,
     looks: BTreeMap<NodeId, Look>,
     motion: Arc<MotionDecl>,
+    reach: f64,
+    cacheable_static: bool,
+    has_backdrop: bool,
     /// Where the tests see it dropped.
     #[cfg(test)]
     _watch: Watch,
@@ -324,6 +327,13 @@ impl UiSceneRevision {
         if let Some(audit) = &audit {
             audit.made_revision();
         }
+        let reach = crate::app::decoration::decoration_reach(&scene);
+        let cacheable_static =
+            crate::app::ui::paint::decorations::is_cacheable_static_scene(&scene);
+        let has_backdrop = scene
+            .items()
+            .iter()
+            .any(|item| matches!(item.paint, koke_ui::Paint::Backdrop(_)));
         let inner = Arc::new(Inner {
             id,
             parts: Some(Parts {
@@ -335,6 +345,9 @@ impl UiSceneRevision {
                 hits,
                 looks,
                 motion,
+                reach,
+                cacheable_static,
+                has_backdrop,
                 #[cfg(test)]
                 _watch: Watch { id, audit },
             }),
@@ -392,6 +405,21 @@ impl UiSceneRevision {
     /// The laid-out boxes (what FLIP starts from).
     pub(crate) fn layout(&self) -> &Layout {
         &self.inner.parts().layout
+    }
+
+    /// How far past its frame the decoration at rest may draw, logical px.
+    pub(crate) fn reach(&self) -> f64 {
+        self.inner.parts().reach
+    }
+
+    /// Whether the scene at rest holds only pure static items cacheable across frames.
+    pub(crate) fn is_cacheable_static(&self) -> bool {
+        self.inner.parts().cacheable_static
+    }
+
+    /// Whether the scene at rest contains any backdrop item.
+    pub(crate) fn has_backdrop(&self) -> bool {
+        self.inner.parts().has_backdrop
     }
 
     /// What to draw with no motion: the draw path's input while nothing moves.

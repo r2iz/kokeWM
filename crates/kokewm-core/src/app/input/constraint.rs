@@ -131,11 +131,47 @@ impl State {
     }
 
     /// The outputs' rectangles, which the pointer stays on.
-    pub(super) fn desktop(&self) -> Vec<Rect<f64, GlobalLogical>> {
-        self.outputs
-            .iter()
-            .map(|(_, entry)| entry.frame.logical_rect().to_f64())
-            .collect()
+    pub(super) fn desktop(&self) -> DesktopRects {
+        let count = self.outputs.iter().count();
+        if count <= 8 {
+            let empty = Rect::from_edges(0.0, 0.0, 0.0, 0.0).expect("empty rect");
+            let mut rects = [empty; 8];
+            let mut len = 0;
+            for (_, entry) in self.outputs.iter() {
+                rects[len] = entry.frame.logical_rect().to_f64();
+                len += 1;
+            }
+            return DesktopRects::Inline { rects, len };
+        }
+        DesktopRects::Heap(
+            self.outputs
+                .iter()
+                .map(|(_, entry)| entry.frame.logical_rect().to_f64())
+                .collect(),
+        )
+    }
+}
+
+#[expect(
+    clippy::large_enum_variant,
+    reason = "keeps up to 8 outputs inline on the stack without allocating per pointer motion"
+)]
+pub(super) enum DesktopRects {
+    Inline {
+        rects: [Rect<f64, GlobalLogical>; 8],
+        len: usize,
+    },
+    Heap(Vec<Rect<f64, GlobalLogical>>),
+}
+
+impl std::ops::Deref for DesktopRects {
+    type Target = [Rect<f64, GlobalLogical>];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Inline { rects, len } => &rects[..*len],
+            Self::Heap(vec) => vec.as_slice(),
+        }
     }
 }
 

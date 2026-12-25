@@ -365,7 +365,10 @@ impl State {
         self.decoration_follows_commit(id, &toplevel);
         self.follow_mapping(id, former, applied);
         if self.windows.is_mapped(id)
-            && let Some(insets) = self.windows.get(id).map(|r| self.shown_insets(r.window()))
+            && let Some(insets) = self
+                .windows
+                .get(id)
+                .map(|r| self.shown_insets_for(id, r.window()))
         {
             self.windows.modify_payload(id, |record| {
                 let changed = record.shown_insets != insets;
@@ -756,6 +759,18 @@ impl State {
         Point::new(frame.x() + insets.left, frame.y() + insets.top)
     }
 
+    /// Where window `id`'s geometry is when its frame is at `frame`, without searching the
+    /// window table for `id`.
+    pub(super) fn geometry_corner_for(
+        &self,
+        id: WindowId,
+        window: &Window,
+        frame: Point<f64, GlobalLogical>,
+    ) -> Point<f64, GlobalLogical> {
+        let insets = self.shown_insets_for(id, window);
+        Point::new(frame.x() + insets.left, frame.y() + insets.top)
+    }
+
     /// The scene of output `id`'s frame for `target` (its target presentation time, which
     /// the animations sample: ADR-006 decision 2): while the session is locked, its lock
     /// and nothing of the windows; otherwise the windows drawn on it (front to back, where
@@ -890,7 +905,7 @@ impl State {
                 .shown()
                 .map(|(id, record, frame)| SceneWindow {
                     window: record.window.clone(),
-                    loc: self.geometry_corner(&record.window, frame),
+                    loc: self.geometry_corner_for(id, &record.window, frame),
                     decoration: self.scene_decoration(id, &record.window),
                     visual: None,
                     layer: None,
@@ -996,7 +1011,7 @@ impl State {
         window: &Window,
         frame: Point<f64, GlobalLogical>,
     ) -> DrawnParts {
-        let tree = surface_tree_origin(window, self.geometry_corner(window, frame));
+        let tree = surface_tree_origin(window, self.geometry_corner_for(id, window, frame));
         let bbox = window.bbox_with_popups();
         let surfaces = Size::new(f64::from(bbox.size.w), f64::from(bbox.size.h))
             .ok()
@@ -1086,7 +1101,10 @@ impl State {
             return;
         };
         let tree = self.windows.shown_at(id).map(|frame| {
-            surface_tree_origin(&record.window, self.geometry_corner(&record.window, frame))
+            surface_tree_origin(
+                &record.window,
+                self.geometry_corner_for(id, &record.window, frame),
+            )
         });
         let bbox = record.window.bbox_with_popups();
         let outputs = self
@@ -1191,6 +1209,9 @@ impl State {
         &self,
         id: WindowId,
     ) -> Option<Homography<GlobalLogical, GlobalLogical>> {
+        if !self.fx.has_any_window_turn() {
+            return None;
+        }
         let turn = self.fx.window_turn(id);
         if turn == Default::default() {
             return None;
@@ -1217,47 +1238,57 @@ impl State {
         at: Point<f64, GlobalLogical>,
     ) -> Option<(WlSurface, Point<f64, GlobalLogical>)> {
         let record = self.windows.get(id)?;
-        let geometry = self.geometry_corner(&record.window, self.windows.shown_at(id)?);
+        let geometry = self.geometry_corner_for(id, &record.window, self.windows.shown_at(id)?);
         let tree = surface_tree_origin(&record.window, geometry);
         // Popups are drawn above the turned plane, in desktop coordinates.
-        let (surface, offset) = record
-            .window
-            .surface_under(
+        let popup_hit = self.has_popups().then(|| {
+            record.window.surface_under(
                 (at.x() - tree.x(), at.y() - tree.y()),
                 WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE,
             )
-            .or_else(|| {
-                if self.client_cutout_at(id, &record.window, at) {
+        });
+        let (surface, offset) = popup_hit.flatten().or_else(|| {
+            let plane = self.window_projection(id);
+            if plane.is_none() {
+                let local = (at.x() - tree.x(), at.y() - tree.y());
+                if !record.window.bbox().to_f64().contains(local) {
                     return None;
                 }
-                let point = self.window_input_point(id, at)?;
-                let local = (point.x() - tree.x(), point.y() - tree.y());
-                if !self.fx.tilt(id).is_flat()
-                    && let Some(plane) = self.window_projection(id)
-                    && let Some(out) = self
-                        .outputs
-                        .lit()
-                        .map(|(_, entry)| &entry.frame)
-                        .find(|out| out.logical_rect().to_f64().contains_point(at))
-                    && !projects(&plane, out, tree, record.window.bbox())
-                    && self.input_clip_at(id, &record.window, at).is_none()
-                {
-                    let window = &record.window;
-                    let color = super::color::planned_colors().window(window);
-                    if !super::window_layers::needs_tilted_client_layer(window, &color) {
-                        let root = window.toplevel()?.wl_surface();
-                        return projected_surface_under(root, local.into(), tree, out, &plane);
-                    }
-                    // A composited layer is cropped to the client before projection.
-                    if !window.geometry().to_f64().contains(local) {
-                        return None;
-                    }
+            }
+            if self.client_cutout_at(id, &record.window, at) {
+                return None;
+            }
+            let point = match &plane {
+                None => at,
+                Some(plane) => plane.inverse()?.map(at).ok()?,
+            };
+            let local = (point.x() - tree.x(), point.y() - tree.y());
+            if !self.fx.tilt(id).is_flat()
+                && let Some(plane) = plane
+                && let Some(out) = self
+                    .outputs
+                    .lit()
+                    .map(|(_, entry)| &entry.frame)
+                    .find(|out| out.logical_rect().to_f64().contains_point(at))
+                && !projects(&plane, out, tree, record.window.bbox())
+                && self.input_clip_at(id, &record.window, at).is_none()
+            {
+                let window = &record.window;
+                let color = super::color::planned_colors().window(window);
+                if !super::window_layers::needs_tilted_client_layer(window, &color) {
+                    let root = window.toplevel()?.wl_surface();
+                    return projected_surface_under(root, local.into(), tree, out, &plane);
                 }
-                record.window.surface_under(
-                    local,
-                    WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE,
-                )
-            })?;
+                // A composited layer is cropped to the client before projection.
+                if !window.geometry().to_f64().contains(local) {
+                    return None;
+                }
+            }
+            record.window.surface_under(
+                local,
+                WindowSurfaceType::TOPLEVEL | WindowSurfaceType::SUBSURFACE,
+            )
+        })?;
         let offset = global_point_from_smithay(offset).to_f64();
         Some((
             surface,
@@ -1273,7 +1304,7 @@ impl State {
         at: Point<f64, GlobalLogical>,
     ) -> Option<(WlSurface, Point<f64, GlobalLogical>)> {
         let record = self.windows.get(id)?;
-        let geometry = self.geometry_corner(&record.window, self.windows.shown_at(id)?);
+        let geometry = self.geometry_corner_for(id, &record.window, self.windows.shown_at(id)?);
         let tree = surface_tree_origin(&record.window, geometry);
         let types = if self.client_cutout_at_rest(id, &record.window, at) {
             WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE
@@ -1299,10 +1330,10 @@ impl State {
     /// Where `surface`'s (0, 0) is on the desktop, if it is the toplevel surface or a popup
     /// surface of a shown window.
     fn window_surface_origin(&self, surface: &WlSurface) -> Option<Point<f64, GlobalLogical>> {
-        self.windows.shown().find_map(|(_, record, frame)| {
+        self.windows.shown().find_map(|(id, record, frame)| {
             let window = &record.window;
             let toplevel = window.toplevel()?.wl_surface();
-            let tree = surface_tree_origin(window, self.geometry_corner(window, frame));
+            let tree = surface_tree_origin(window, self.geometry_corner_for(id, window, frame));
             if toplevel == surface {
                 return Some(tree);
             }

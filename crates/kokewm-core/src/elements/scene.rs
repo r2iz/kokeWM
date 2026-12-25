@@ -1716,6 +1716,27 @@ pub(crate) struct SceneElements<R: Renderer> {
 ///
 /// A window whose location does not fit the output's physical coordinates is left out of
 /// the frame (and reported in `unplaced`); the other windows are still drawn.
+pub(super) fn estimate_window_element_count<R>(scene: &SceneSnapshot) -> usize
+where
+    R: EffectRenderer,
+    R::TextureId: 'static,
+{
+    let total: usize = scene
+        .windows
+        .iter()
+        .map(|w| {
+            let ui_len = w
+                .decoration
+                .as_ref()
+                .and_then(|d| d.ui.pieces.as_ref())
+                .and_then(|p| p.downcast_ref::<Vec<UiPiece<R::TextureId>>>())
+                .map_or(0, Vec::len);
+            ui_len + 2
+        })
+        .sum();
+    total + scene.ghosts.len() * 2 + 8
+}
+
 pub(crate) fn surface_elements<R>(
     r: &mut R,
     scene: &SceneSnapshot,
@@ -1726,18 +1747,36 @@ where
     R: EffectRenderer + ImportAll,
     R::TextureId: Clone + 'static,
 {
-    let mut placed = ghost_elements(r, scene, out, color);
-    let windows = window_elements(
+    let mut elements = Vec::new();
+    let mut unplaced = Vec::new();
+    surface_elements_into(r, scene, out, color, &mut elements, &mut unplaced);
+    SceneElements { elements, unplaced }
+}
+
+pub(super) fn surface_elements_into<R>(
+    r: &mut R,
+    scene: &SceneSnapshot,
+    out: &OutputFrame,
+    color: &SceneColor,
+    elements: &mut Vec<OutputElement<R>>,
+    unplaced: &mut Vec<GeomError>,
+) where
+    R: EffectRenderer + ImportAll,
+    R::TextureId: Clone + 'static,
+{
+    let placed = ghost_elements(r, scene, out, color);
+    elements.extend(placed.elements);
+    unplaced.extend(placed.unplaced);
+    window_elements_into(
         r,
         scene.windows.get(scene.fullscreen..).unwrap_or(&[]),
         out,
         scene.effects,
         scene.scanout.as_ref(),
         color,
+        elements,
+        unplaced,
     );
-    placed.elements.extend(windows.elements);
-    placed.unplaced.extend(windows.unplaced);
-    placed
 }
 
 /// The elements of the ghosts of `scene` on `out`, front to back: each the snapshot its
@@ -1890,15 +1929,34 @@ where
     R: EffectRenderer + ImportAll,
     R::TextureId: Clone + 'static,
 {
+    let mut elements = Vec::new();
+    let mut unplaced = Vec::new();
+    fullscreen_elements_into(r, scene, out, color, &mut elements, &mut unplaced);
+    SceneElements { elements, unplaced }
+}
+
+pub(super) fn fullscreen_elements_into<R>(
+    r: &mut R,
+    scene: &SceneSnapshot,
+    out: &OutputFrame,
+    color: &SceneColor,
+    elements: &mut Vec<OutputElement<R>>,
+    unplaced: &mut Vec<GeomError>,
+) where
+    R: EffectRenderer + ImportAll,
+    R::TextureId: Clone + 'static,
+{
     let front = scene.fullscreen.min(scene.windows.len());
-    window_elements(
+    window_elements_into(
         r,
         &scene.windows[..front],
         out,
         scene.effects,
         scene.scanout.as_ref(),
         color,
-    )
+        elements,
+        unplaced,
+    );
 }
 
 /// The surface elements of `windows` on `out`, front to back (see [`surface_elements`]).
@@ -1923,6 +1981,36 @@ where
 {
     let mut elements = Vec::new();
     let mut unplaced = Vec::new();
+    window_elements_into(
+        r,
+        windows,
+        out,
+        effects,
+        scanout,
+        color,
+        &mut elements,
+        &mut unplaced,
+    );
+    SceneElements { elements, unplaced }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "output slices avoid per-window element vector allocation"
+)]
+pub(super) fn window_elements_into<R>(
+    r: &mut R,
+    windows: &[SceneWindow],
+    out: &OutputFrame,
+    effects: EffectNamespace,
+    scanout: Option<&ScanoutTarget>,
+    color: &SceneColor,
+    elements: &mut Vec<OutputElement<R>>,
+    unplaced: &mut Vec<GeomError>,
+) where
+    R: EffectRenderer + ImportAll,
+    R::TextureId: Clone + 'static,
+{
     for w in windows {
         let loc = match w.tree_origin(out) {
             Ok(loc) => loc,
@@ -1932,8 +2020,11 @@ where
             }
         };
         let root = color.window(&w.window);
+        if w.visual.is_none() {
+            plain_window_elements_into(r, w, loc, out, scanout, &root, elements, unplaced);
+            continue;
+        }
         let placed = match (&w.visual, &w.crossfade) {
-            (None, _) => Ok(plain_window_elements(r, w, loc, out, scanout, &root)),
             (Some(visual), Some(crossfade)) => {
                 match crossfade_window_elements(r, w, visual, crossfade, loc, out, effects, color) {
                     Some(placed) => placed,
@@ -1941,6 +2032,7 @@ where
                 }
             }
             (Some(visual), None) => effect_window_elements(r, w, visual, loc, out, effects, &root),
+            (None, _) => unreachable!(),
         };
         match placed {
             Ok(placed) => {
@@ -1950,7 +2042,6 @@ where
             Err(e) => unplaced.push(e),
         }
     }
-    SceneElements { elements, unplaced }
 }
 
 /// The elements of window `w` as it is, its surface tree's origin at `loc`: its popups,
@@ -1959,15 +2050,20 @@ where
 /// two or more surfaces is its raw layer adapted once, when the scene carries it at the
 /// output's scale (CP-M5b-0's D-2; its popups, which the layer shows, are not drawn again);
 /// without it, its surfaces are adapted one by one.
-fn plain_window_elements<R>(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "output slices avoid per-window element vector allocation"
+)]
+fn plain_window_elements_into<R>(
     r: &mut R,
     w: &SceneWindow,
     loc: SmithayPoint<i32, Physical>,
     out: &OutputFrame,
     scanout: Option<&ScanoutTarget>,
     root: &RootColor,
-) -> SceneElements<R>
-where
+    elements: &mut Vec<OutputElement<R>>,
+    unplaced: &mut Vec<GeomError>,
+) where
     R: EffectRenderer + ImportAll,
     R::TextureId: Clone + 'static,
 {
@@ -2002,13 +2098,10 @@ where
         }
         _ => None,
     };
-    let mut elements: Vec<OutputElement<R>> = match layered {
-        Some(layer) => vec![OutputElement::Layer(layer)],
+    match layered {
+        Some(layer) => elements.push(OutputElement::Layer(layer)),
         None if radii != Radii::SQUARE => {
-            let mut elements: Vec<_> = popups
-                .into_iter()
-                .map(|e| colored_element(e, root))
-                .collect();
+            elements.extend(popups.into_iter().map(|e| colored_element(e, root)));
             if let Some(client) = rounded_client_element(
                 w,
                 loc,
@@ -2021,38 +2114,36 @@ where
                 None,
             ) {
                 elements.push(client);
-            } else {
-                if let Some(clip) = w.client_geometry(loc, out.scale()) {
-                    elements.extend(tree.into_iter().filter_map(|e| {
-                        let crop = SurfaceCrop::new(&e, scale, clip)?;
-                        let color = root.surface_draw(e.id());
-                        let id = color
-                            .as_ref()
-                            .map_or_else(|| e.id().clone(), |(id, _)| id.clone());
-                        Some(OutputElement::Effect(EffectElement {
-                            id,
-                            surface: SurfaceElement(e),
-                            map: EffectMap::IDENTITY,
-                            color: color.map(|(_, color)| color),
-                            crop: Some(crop),
-                        }))
-                    }));
-                }
+            } else if let Some(clip) = w.client_geometry(loc, out.scale()) {
+                elements.extend(tree.into_iter().filter_map(|e| {
+                    let crop = SurfaceCrop::new(&e, scale, clip)?;
+                    let color = root.surface_draw(e.id());
+                    let id = color
+                        .as_ref()
+                        .map_or_else(|| e.id().clone(), |(id, _)| id.clone());
+                    Some(OutputElement::Effect(EffectElement {
+                        id,
+                        surface: SurfaceElement(e),
+                        map: EffectMap::IDENTITY,
+                        color: color.map(|(_, color)| color),
+                        crop: Some(crop),
+                    }))
+                }));
             }
-            elements
         }
-        None => popups
-            .into_iter()
-            .chain(tree)
-            .map(|e| colored_element(e, root))
-            .collect(),
-    };
-    let mut unplaced = Vec::new();
+        None => {
+            elements.extend(
+                popups
+                    .into_iter()
+                    .chain(tree)
+                    .map(|e| colored_element(e, root)),
+            );
+        }
+    }
     match window_decoration(w, loc, out, None) {
         Ok(decoration) => elements.extend(decoration),
         Err(e) => unplaced.push(e),
     }
-    SceneElements { elements, unplaced }
 }
 
 /// Draws a rounded client as one plane, directly from a compatible surface or from its layer.
@@ -2127,6 +2218,35 @@ where
         return None;
     }
     let tint = [e.alpha(); 4];
+    if effects.is_none() {
+        let look = commit_of(&(
+            radii.0,
+            tint,
+            e.src(),
+            e.transform() as u8,
+            color.as_ref().map(|(_, color)| color),
+            (geometry.size.w, geometry.size.h),
+            (e.buffer_size().w, e.buffer_size().h),
+        ));
+        let commit = commit_of(&(look, e.current_commit()));
+        let plane = PlaneElement::of_surface_with_commit(
+            e,
+            smithay_scale,
+            e.id().clone(),
+            commit,
+            transform,
+            tint,
+            radii,
+        )?;
+        let plane = match &color {
+            Some((_, color)) => plane.with_color(*color),
+            None => plane,
+        };
+        let mut surface = SurfacePlane::new(shaded(plane), e.buffer().clone());
+        let e = surfaces.pop().expect("one direct surface");
+        surface.direct = Some(Box::new(DirectSurface { element: e, look }));
+        return Some(OutputElement::Plane(surface));
+    }
     let commit = commit_of(&(
         e.current_commit(),
         transform,
@@ -2148,24 +2268,7 @@ where
         None => plane,
     };
     let mut surface = SurfacePlane::new(shaded(plane), e.buffer().clone());
-    if effects.is_some() {
-        surface.surface_id = Some(e.id().clone());
-    } else {
-        let look = commit_of(&(
-            radii.0,
-            tint,
-            e.src(),
-            e.transform() as u8,
-            color.as_ref().map(|(_, color)| color),
-            (geometry.size.w, geometry.size.h),
-            (e.buffer_size().w, e.buffer_size().h),
-        ));
-        let e = surfaces.pop().expect("one direct surface");
-        surface.plane = surface
-            .plane
-            .with_commit(commit_of(&(look, e.current_commit())));
-        surface.direct = Some(Box::new(DirectSurface { element: e, look }));
-    }
+    surface.surface_id = Some(e.id().clone());
     Some(OutputElement::Plane(surface))
 }
 
@@ -4775,9 +4878,9 @@ mod tests {
         let (fixture, _client, windows) = mapped_windows(1);
         let (id, _) = fixture.state().windows().iter().next().unwrap();
         let mut ui = SceneUi::of(id);
-        ui.pieces = Some(Rc::new(vec![UiPiece::<RecordingTexture>::Shape {
-            id: Id::new(),
-            shape: SdfShape::Shadow {
+        ui.pieces = Some(Rc::new(vec![UiPiece::<RecordingTexture>::shape(
+            Id::new(),
+            SdfShape::Shadow {
                 area: RoundedArea {
                     rect: Rect::from_edges(0.0, 0.0, 64.0, 48.0).unwrap(),
                     radii: Radii::SQUARE,
@@ -4786,10 +4889,10 @@ mod tests {
                 color: Color32F::BLACK,
                 cutout: None,
             },
-            map: Affine2::identity(),
-            clip: None,
-            opaque: false,
-        }]));
+            Affine2::identity(),
+            None,
+            false,
+        )]));
         let rest = Rect::from_edges(0.0, 0.0, 64.0, 48.0).unwrap();
         let mut scene = SceneSnapshot {
             windows: vec![SceneWindow {

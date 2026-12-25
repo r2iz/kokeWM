@@ -587,13 +587,13 @@ pub(super) fn around_client<T>(
                 && let Some(clips) = rects(&area) =>
             {
                 for (i, clip) in clips.into_iter().enumerate() {
-                    out.push(UiPiece::Shape {
-                        id: id_of(i, ids),
+                    out.push(UiPiece::shape(
+                        id_of(i, ids),
                         shape,
                         map,
-                        clip: Some(Box::new(clip)),
-                        opaque: false,
-                    });
+                        Some(Box::new(clip)),
+                        false,
+                    ));
                 }
             }
             UiPiece::Fill(mut fill)

@@ -287,14 +287,15 @@ impl GlassElement {
         };
         clips
             .into_iter()
-            .map(|clip| UiPiece::Shape {
-                id: Id::new(),
-                shape,
-                map: self.map,
-                clip: clip
-                    .and_then(|c| rect_from_smithay(c).ok())
-                    .map(|c| Box::new(c.to_f64())),
-                opaque: false,
+            .map(|clip| {
+                UiPiece::shape(
+                    Id::new(),
+                    shape,
+                    self.map,
+                    clip.and_then(|c| rect_from_smithay(c).ok())
+                        .map(|c| Box::new(c.to_f64())),
+                    false,
+                )
             })
             .collect()
     }
@@ -857,18 +858,17 @@ pub(super) fn item_pieces<T>(
     // The tints keep their item's map: under an effect the scene maps them with the window.
     for (i, clip) in clips.iter().copied().enumerate() {
         let piece = u16::try_from(i + 1).expect("at most MAX_PIECES pieces");
-        out.push(UiPiece::Shape {
-            id: ids.id(key(piece)),
-            shape: SdfShape::Fill {
+        out.push(UiPiece::shape(
+            ids.id(key(piece)),
+            SdfShape::Fill {
                 area: lie.area,
                 color: tint,
             },
-            map: lie.item_map,
-            clip: clip
-                .and_then(|c| rect_from_smithay(c).ok())
+            lie.item_map,
+            clip.and_then(|c| rect_from_smithay(c).ok())
                 .map(|c| Box::new(c.to_f64())),
-            opaque: false,
-        });
+            false,
+        ));
     }
 }
 

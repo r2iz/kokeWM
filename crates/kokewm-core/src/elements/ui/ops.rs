@@ -52,6 +52,29 @@ impl UiOps {
         false
     }
 
+    /// Whether `count` operations can all be taken without cutting any piece.
+    pub(crate) fn can_take(&self, count: usize, emergency: bool) -> bool {
+        let avail = if emergency {
+            self.kept.saturating_add(self.shared)
+        } else {
+            self.shared
+        };
+        avail >= count
+    }
+
+    /// Takes `count` operations (caller ensured [`Self::can_take`]).
+    pub(crate) fn take_many(&mut self, mut count: usize, emergency: bool) {
+        if emergency && self.kept > 0 {
+            let from_kept = self.kept.min(count);
+            self.kept -= from_kept;
+            count -= from_kept;
+        }
+        let from_shared = self.shared.min(count);
+        self.shared -= from_shared;
+        count -= from_shared;
+        self.cut += count;
+    }
+
     /// The pieces left out so far.
     pub(crate) fn cut(&self) -> usize {
         self.cut

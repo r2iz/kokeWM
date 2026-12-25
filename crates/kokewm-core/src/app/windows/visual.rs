@@ -442,7 +442,7 @@ impl State {
                 let record = self.windows.get(id)?;
                 Some(SceneWindow {
                     window: record.window().clone(),
-                    loc: self.geometry_corner(record.window(), rest.origin()),
+                    loc: self.geometry_corner_for(id, record.window(), rest.origin()),
                     decoration: self.scene_decoration(id, record.window()),
                     visual: (!visual.is_identity()).then_some(visual),
                     layer: None,

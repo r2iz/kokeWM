@@ -76,8 +76,12 @@ impl FrameSpace {
 
     /// `r` mapped to the framebuffer (the inverse of the wl_output transform).
     fn onto_framebuffer(&self, r: Rect<i32, OutputPhysical>) -> Option<Rect<i32, Framebuffer>> {
+        let output = self.output()?;
+        if self.render_transform == Transform::Normal {
+            return retag_rect_i32(r);
+        }
         transform_from_smithay(self.output_transform())
-            .inverse_transform_rect_in(r, self.output()?.size())
+            .inverse_transform_rect_in(r, output.size())
             .ok()
     }
 
@@ -87,19 +91,44 @@ impl FrameSpace {
         dst: Rect<i32, OutputPhysical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Vec<Rect<i32, Framebuffer>> {
+        if damage.is_empty() {
+            return Vec::new();
+        }
+        let Some(output) = self.output() else {
+            return Vec::new();
+        };
         let mut on_framebuffer = Vec::with_capacity(damage.len());
-        on_framebuffer.extend(damage.iter().filter_map(|d| {
-            let d = rect_from_smithay(*d).ok()?;
-            let abs = Rect::new(
-                Point::new(
-                    dst.left().checked_add(d.left())?,
-                    dst.top().checked_add(d.top())?,
-                ),
-                d.size(),
-            )
-            .ok()?;
-            self.visible(abs.intersection(&dst)?)
-        }));
+        if self.render_transform == Transform::Normal {
+            on_framebuffer.extend(damage.iter().filter_map(|d| {
+                let d = rect_from_smithay(*d).ok()?;
+                let abs = Rect::new(
+                    Point::new(
+                        dst.left().checked_add(d.left())?,
+                        dst.top().checked_add(d.top())?,
+                    ),
+                    d.size(),
+                )
+                .ok()?;
+                let vis = abs.intersection(&dst)?.intersection(&output)?;
+                retag_rect_i32(vis)
+            }));
+        } else {
+            let inv = transform_from_smithay(self.output_transform());
+            let out_size = output.size();
+            on_framebuffer.extend(damage.iter().filter_map(|d| {
+                let d = rect_from_smithay(*d).ok()?;
+                let abs = Rect::new(
+                    Point::new(
+                        dst.left().checked_add(d.left())?,
+                        dst.top().checked_add(d.top())?,
+                    ),
+                    d.size(),
+                )
+                .ok()?;
+                let vis = abs.intersection(&dst)?.intersection(&output)?;
+                inv.inverse_transform_rect_in(vis, out_size).ok()
+            }));
+        }
         on_framebuffer
     }
 }
@@ -373,6 +402,9 @@ fn texture_ops<T: Clone>(
     let yuv = color.ycbcr().is_some();
     let split = OpaqueSplit::new(damage, opaque, src_info.opaque, alpha);
     [(split.blended, true), (split.written, false)].map(|(damage, blend)| {
+        if damage.is_empty() {
+            return None;
+        }
         let damage = s.damage_on(dst_physical, &damage);
         (!damage.is_empty()).then(|| {
             let tex = tex.clone();
@@ -443,6 +475,9 @@ impl<'d> OpaqueSplit<'d> {
 /// The source transform that draws on the framebuffer what `src_transform` draws on an
 /// output whose wl_output transform is `output`.
 fn uv_transform(output: Transform, src_transform: Transform) -> GeomTransform {
+    if output == Transform::Normal {
+        return transform_from_smithay(src_transform);
+    }
     let (output, src) = (
         transform_from_smithay(output),
         transform_from_smithay(src_transform),
@@ -591,13 +626,27 @@ impl FrameSpace {
                 return None;
             }
         };
-        let map = self.physical_map()?;
-        let back = map.inverse()?;
-        let rounded = Self::rounded_rect(&map, &effect.area)?;
-        let place = PlanePlace {
-            plane: rounded.rect,
-            transform: back.then(&effect.transform).then(&map),
-            radii: rounded.radii,
+        let place = if self.render_transform == Transform::Normal {
+            self.output()?;
+            let transform = if effect.transform.is_identity() {
+                Homography::identity()
+            } else {
+                Homography::from_rows(effect.transform.rows())
+            };
+            PlanePlace {
+                plane: retag_rect_f64(effect.area.rect)?,
+                transform,
+                radii: CornerRadii(effect.area.radii.0),
+            }
+        } else {
+            let map = self.physical_map()?;
+            let back = map.inverse()?;
+            let rounded = Self::rounded_rect(&map, &effect.area)?;
+            PlanePlace {
+                plane: rounded.rect,
+                transform: back.then(&effect.transform).then(&map),
+                radii: rounded.radii,
+            }
         };
         let size = projected.round_out().ok()?.size();
         Some((place, (size.w(), size.h()).into()))
@@ -772,61 +821,126 @@ impl FrameSpace {
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Option<DrawOp<T>> {
-        let map = self.physical_map()?;
-        let scene_map = framebuffer_homography(&map, &place.map)?;
-        let clip = match &place.clip {
-            Some(clip) => Some(map.project(*clip).ok()?.bounds()),
-            None => None,
-        };
-        let color = |c: &Color32F| Premultiplied(c.components());
-        let area = |a: &RoundedArea| Self::rounded_rect(&map, a);
-        let shape = match shape {
-            SdfShape::Fill { area: a, color: c } => area(a).map(|shape| RenderShape::Fill {
-                shape,
-                color: color(c),
-            }),
-            SdfShape::Border {
-                area: a,
-                width,
-                color: c,
-            } => area(a).map(|shape| RenderShape::Border {
-                shape,
-                width: *width,
-                color: color(c),
-            }),
-            SdfShape::Shadow {
-                area: a,
-                sigma,
-                color: c,
-                cutout,
-            } => area(a).and_then(|shape| {
-                let cutout = match cutout {
-                    Some(cut) => Some(area(cut)?),
-                    None => None,
-                };
-                Some(RenderShape::Shadow {
-                    shape,
-                    sigma: *sigma,
-                    color: color(c),
-                    cutout,
+        let (scene_map, clip, shape) = if self.render_transform == Transform::Normal {
+            self.output()?;
+            let scene_map = if place.map.is_identity() {
+                Homography::identity()
+            } else {
+                Homography::from_rows(place.map.rows())
+            };
+            let clip = match &place.clip {
+                Some(clip) => Some(retag_rect_f64(*clip)?),
+                None => None,
+            };
+            let color = |c: &Color32F| Premultiplied(c.components());
+            let area = |a: &RoundedArea| {
+                retag_rect_f64(a.rect).map(|rect| RoundedRect {
+                    rect,
+                    radii: CornerRadii(a.radii.0),
                 })
-            }),
-            SdfShape::Segment {
-                from,
-                to,
-                width,
-                color: c,
-            } => map
-                .map(*from)
-                .ok()
-                .zip(map.map(*to).ok())
-                .map(|(from, to)| RenderShape::Segment {
-                    from,
-                    to,
+            };
+            let shape = match shape {
+                SdfShape::Fill { area: a, color: c } => area(a).map(|shape| RenderShape::Fill {
+                    shape,
+                    color: color(c),
+                }),
+                SdfShape::Border {
+                    area: a,
+                    width,
+                    color: c,
+                } => area(a).map(|shape| RenderShape::Border {
+                    shape,
                     width: *width,
                     color: color(c),
                 }),
-        }?;
+                SdfShape::Shadow {
+                    area: a,
+                    sigma,
+                    color: c,
+                    cutout,
+                } => area(a).and_then(|shape| {
+                    let cutout = match cutout {
+                        Some(cut) => Some(area(cut)?),
+                        None => None,
+                    };
+                    Some(RenderShape::Shadow {
+                        shape,
+                        sigma: *sigma,
+                        color: color(c),
+                        cutout,
+                    })
+                }),
+                SdfShape::Segment {
+                    from,
+                    to,
+                    width,
+                    color: c,
+                } => Some(RenderShape::Segment {
+                    from: Point::new(from.x(), from.y()),
+                    to: Point::new(to.x(), to.y()),
+                    width: *width,
+                    color: color(c),
+                }),
+            }?;
+            (scene_map, clip, shape)
+        } else {
+            let map = self.physical_map()?;
+            let scene_map = framebuffer_homography(&map, &place.map)?;
+            let clip = match &place.clip {
+                Some(clip) => Some(map.project(*clip).ok()?.bounds()),
+                None => None,
+            };
+            let color = |c: &Color32F| Premultiplied(c.components());
+            let area = |a: &RoundedArea| Self::rounded_rect(&map, a);
+            let shape = match shape {
+                SdfShape::Fill { area: a, color: c } => area(a).map(|shape| RenderShape::Fill {
+                    shape,
+                    color: color(c),
+                }),
+                SdfShape::Border {
+                    area: a,
+                    width,
+                    color: c,
+                } => area(a).map(|shape| RenderShape::Border {
+                    shape,
+                    width: *width,
+                    color: color(c),
+                }),
+                SdfShape::Shadow {
+                    area: a,
+                    sigma,
+                    color: c,
+                    cutout,
+                } => area(a).and_then(|shape| {
+                    let cutout = match cutout {
+                        Some(cut) => Some(area(cut)?),
+                        None => None,
+                    };
+                    Some(RenderShape::Shadow {
+                        shape,
+                        sigma: *sigma,
+                        color: color(c),
+                        cutout,
+                    })
+                }),
+                SdfShape::Segment {
+                    from,
+                    to,
+                    width,
+                    color: c,
+                } => map
+                    .map(*from)
+                    .ok()
+                    .zip(map.map(*to).ok())
+                    .map(|(from, to)| RenderShape::Segment {
+                        from,
+                        to,
+                        width: *width,
+                        color: color(c),
+                    }),
+            }?;
+            (scene_map, clip, shape)
+        };
         let damage = self.damage_on_dst(dst, damage);
         (!damage.is_empty() && shape.scene_bounds(&scene_map, clip).is_some()).then(|| {
             DrawOp::Sdf {
@@ -895,6 +1009,16 @@ impl FrameSpace {
             .map(|dst| self.damage_on(dst, damage))
             .unwrap_or_default()
     }
+}
+
+/// Re-tags an output-physical rectangle as framebuffer space under `Transform::Normal`.
+fn retag_rect_i32(r: Rect<i32, OutputPhysical>) -> Option<Rect<i32, Framebuffer>> {
+    Rect::from_edges(r.left(), r.top(), r.right(), r.bottom()).ok()
+}
+
+/// Re-tags a floating output-physical rectangle as framebuffer space under `Transform::Normal`.
+fn retag_rect_f64(r: Rect<f64, OutputPhysical>) -> Option<Rect<f64, Framebuffer>> {
+    Rect::from_edges(r.left(), r.top(), r.right(), r.bottom()).ok()
 }
 
 /// `shape_map` (of the output's physical space) as the same map of the framebuffer that
