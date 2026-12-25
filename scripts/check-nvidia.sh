@@ -31,7 +31,7 @@ if (($# == 0)); then
 elif [[ $1 == --smoke ]]; then
   shift
   filter='test(yuv::) | test(yuv_planes_sample) | test(yuv_imports_have)
-    | test(yuv_client_buffers_are_offered) | test(dual_gpu)
+    | test(hdmi_forum_vrr) | test(a_ghost_after_a_dmabuf_commit) | test(yuv_client_buffers_are_offered) | test(dual_gpu)
     | test(explicit_sync) | test(dmabuf_client_all_modifiers)
     | test(ten_losses_with_color_windows) | test(a_loss_at_each_failure_stage_with_color_windows)
     | test(staged_upload_is_recorded) | test(::scanout::)

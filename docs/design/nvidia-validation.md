@@ -31,6 +31,10 @@ KOKE_GPU_NODE=/dev/dri/renderD128 KOKE_GPU_PEER=/dev/dri/renderD129 \
 
 ## 表示と性能
 
+HDMI Forum VSDB に記録された VRR の最小・最大周波数を読み取る。`kokectl output status` の `range` が `hdmi-forum` でも、実際の有効状態は `applied` で確認する。異なる範囲が併記されている場合は VRR を使わない。
+
+直接表示の切り分けには起動時に `KOKEWM_LOG=info,kokewm_core::planes=trace` を指定する。`plane selection` の `fullscreen_block` と `candidate` は合成前の判定。`queued planes` の `primary_allowed` はそのフレームで直接表示を許可したか、`primary_scanout` は実際にクライアントのバッファを選んだかを示す。ログは毎フレーム出るため、性能測定時には無効にする。
+
 稼働中のセッションで `scripts/nvidia-snapshot.sh 30` を実行すると約 1 秒ごとに 30 回記録する。出力モードは変更しない。比較する場合は同じ解像度・リフレッシュレート・負荷で、全画面とウィンドウ表示、画面共有の開始前後、圧縮の許可と禁止を分けて採取する。
 
 - `kokectl debug frames` の時間は直近のフレームの集計。絶対目標誤差は固定リフレッシュ時の推定目標とのずれで、早着と遅延の両方を含む。更新のない時間も flip 間隔に含まれる。

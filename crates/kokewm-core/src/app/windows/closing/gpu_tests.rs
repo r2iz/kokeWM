@@ -21,7 +21,7 @@ use koke_policy::contract::{
 use koke_render::reference::{Image8, Tolerance};
 use koke_time::{Clock as _, MonoTime};
 use koke_ui::{Color, Fill, Shadow, Style};
-use smithay::backend::allocator::{Fourcc as DrmFourcc, Modifier as DrmModifier};
+use smithay::backend::allocator::Fourcc as DrmFourcc;
 use wayland_protocols::wp::color_management::v1::client::wp_color_manager_v1::{
     Primaries, TransferFunction,
 };
@@ -1291,7 +1291,7 @@ fn painted(
         width: size.0,
         height: size.1,
         fourcc: DrmFourcc::Xrgb8888 as u32,
-        modifier: u64::from(DrmModifier::Linear),
+        modifier: bo.modifier().0,
         planes: planes
             .iter()
             .map(|p| DmabufSpecPlane {

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use koke_gpu::testing::{GpuTestEnv, SecondDevice, TestBuffer};
 use koke_resource::census::Census;
-use smithay::backend::allocator::{Fourcc as DrmFourcc, Modifier as DrmModifier};
+use smithay::backend::allocator::Fourcc as DrmFourcc;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::surface::{
     WaylandSurfaceRenderElement, render_elements_from_surface_tree,
@@ -639,7 +639,7 @@ fn client_dmabuf(
         width: w,
         height: h,
         fourcc: DrmFourcc::Xrgb8888 as u32,
-        modifier: u64::from(DrmModifier::Linear),
+        modifier: bo.modifier().0,
         planes: planes
             .iter()
             .map(|p| DmabufSpecPlane {
