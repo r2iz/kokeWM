@@ -14,7 +14,9 @@ use smithay::backend::allocator::{Buffer as _, Format};
 use smithay::backend::allocator::{Fourcc as DrmFourcc, Modifier as DrmModifier};
 
 use super::error::VkSmithayError;
-use crate::drm_modifiers::{I915_4_TILED, I915_4_TILED_DG2_RC_CCS, I915_4_TILED_DG2_RC_CCS_CC};
+use crate::drm_modifiers::{
+    I915_4_TILED, I915_4_TILED_DG2_RC_CCS, I915_4_TILED_DG2_RC_CCS_CC, parse_nvidia_block_linear,
+};
 
 /// The modifier stages, each adding to the previous one. MC_CCS is always excluded.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -56,7 +58,11 @@ impl ModifierPolicy {
             m if m == I915_4_TILED => Self::Tiled,
             m if m == I915_4_TILED_DG2_RC_CCS => Self::Ccs,
             m if m == I915_4_TILED_DG2_RC_CCS_CC => Self::CcsCc,
-            _ => return false,
+            m => match parse_nvidia_block_linear(m) {
+                Some(nv) if nv.is_compressed() => Self::Ccs,
+                Some(_) => Self::Tiled,
+                None => return false,
+            },
         };
         first_stage <= self
     }
@@ -93,10 +99,12 @@ const HALF_FLOAT_FORMATS: [DrmFourcc; 2] = [DrmFourcc::Abgr16161616f, DrmFourcc:
 /// none.
 const YUV_FORMATS: [DrmFourcc; 2] = [DrmFourcc::Nv12, DrmFourcc::P010];
 
-/// The modifiers of the YCbCr candidates: the ones ANV gives NV12 and P010 on DG2 (m5b Y0a;
-/// CP-M5b-1, J-2534). 4_TILED is what VA-API decodes into.
-const YUV_MODIFIERS: [DrmModifier; 3] =
-    [DrmModifier::Linear, DrmModifier::I915_x_tiled, I915_4_TILED];
+/// Whether a YCbCr candidate modifier is allowed: linear and uncompressed tiled modifiers
+/// across vendors, excluding compressed and unknown modifiers. `check_ycbcr_formats` verifies
+/// each candidate at startup before anything is advertised.
+fn yuv_modifier_allowed(m: DrmModifier) -> bool {
+    ModifierPolicy::Tiled.allows(m, FormatUse::Sample)
+}
 
 /// The client formats the start-up check takes (ADR-029 decision 30): the 10-bit and
 /// half-float RGB formats and the YCbCr candidates with each modifier the device samples them
@@ -116,7 +124,7 @@ pub(crate) fn client_format_candidates(
         table
             .sample_modifiers(fourcc_to_gpu(code))
             .iter()
-            .filter(|info| YUV_MODIFIERS.contains(&modifier_from_gpu(info.modifier)))
+            .filter(|info| yuv_modifier_allowed(modifier_from_gpu(info.modifier)))
             .map(move |info| (code, info.modifier))
     });
     rgb.chain(yuv)
@@ -295,7 +303,7 @@ impl RendererFormats {
         let checked_rgb = RGB10_FORMATS.into_iter().chain(HALF_FLOAT_FORMATS);
         let yuv = format_set(YUV_FORMATS, &sample_of)
             .into_iter()
-            .filter(|f| YUV_MODIFIERS.contains(&f.modifier));
+            .filter(|f| yuv_modifier_allowed(f.modifier));
         let supported = format_set(checked_rgb, &sample_of)
             .into_iter()
             .chain(yuv)
@@ -473,6 +481,30 @@ mod tests {
             .filter(|f| f.code == code)
             .map(|f| f.modifier)
             .collect()
+    }
+
+    #[test]
+    fn nvidia_block_linear_policy_and_yuv_filtering() {
+        let ampere = DrmModifier::Unrecognized(0x0300_0000_0060_6014);
+        let turing = DrmModifier::Unrecognized(0x0300_0000_0040_6014);
+        let maxwell = DrmModifier::Unrecognized(0x0300_0000_000f_e014);
+        let compressed = DrmModifier::Unrecognized(0x0300_0000_00e0_6014); // c=1
+        let invalid = DrmModifier::Unrecognized(0x0300_0000_0060_6016); // h=6
+
+        for m in [ampere, turing, maxwell] {
+            assert!(!ModifierPolicy::Linear.allows(m, FormatUse::Sample));
+            assert!(ModifierPolicy::Tiled.allows(m, FormatUse::Render));
+            assert!(ModifierPolicy::Tiled.allows(m, FormatUse::Sample));
+            assert!(yuv_modifier_allowed(m));
+        }
+
+        assert!(!ModifierPolicy::Tiled.allows(compressed, FormatUse::Sample));
+        assert!(ModifierPolicy::Ccs.allows(compressed, FormatUse::Render));
+        assert!(ModifierPolicy::Ccs.allows(compressed, FormatUse::Sample));
+        assert!(!yuv_modifier_allowed(compressed));
+
+        assert!(!ModifierPolicy::CcsCc.allows(invalid, FormatUse::Sample));
+        assert!(!yuv_modifier_allowed(invalid));
     }
 
     #[test]

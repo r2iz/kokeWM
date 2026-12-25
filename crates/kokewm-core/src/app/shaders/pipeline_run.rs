@@ -112,7 +112,10 @@ impl SpawnedHelper {
         let c = |bytes: &[u8]| CString::new(bytes).unwrap_or_default();
         let mut argv = vec![c(b"kokewm"), c(FLAG.as_bytes())];
         argv.extend(args.iter().map(|a| c(a.as_bytes())));
-        let mut env = vec![c(b"MESA_SHADER_CACHE_DISABLE=true")];
+        let mut env = vec![
+            c(b"MESA_SHADER_CACHE_DISABLE=true"),
+            c(b"__GL_SHADER_DISK_CACHE=0"),
+        ];
         for name in PASSED {
             if let Some(value) = std::env::var_os(name) {
                 env.push(c(&[name.as_bytes(), b"=", value.as_bytes()].concat()));
@@ -563,11 +566,13 @@ mod tests {
         assert_eq!(helper.program.as_bytes(), b"/proc/self/exe");
         assert_eq!(helper.args[1].as_bytes(), b"--make-pipeline");
         assert_eq!(helper.env[0].as_bytes(), b"MESA_SHADER_CACHE_DISABLE=true");
+        assert_eq!(helper.env[1].as_bytes(), b"__GL_SHADER_DISK_CACHE=0");
         assert!(
             helper
                 .env
                 .iter()
                 .all(|v| v.as_bytes().starts_with(b"MESA_SHADER_CACHE_DISABLE=")
+                    || v.as_bytes().starts_with(b"__GL_SHADER_DISK_CACHE=")
                     || v.as_bytes().starts_with(b"VK_")),
             "{:?}",
             helper.env

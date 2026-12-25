@@ -886,7 +886,7 @@ fn client_dmabuf(
     client: &mut TestClient,
     bo: &koke_gpu::testing::TestBuffer,
 ) -> crate::testkit::client::ClientBuffer {
-    use smithay::backend::allocator::{Fourcc as DrmFourcc, Modifier as DrmModifier};
+    use smithay::backend::allocator::Fourcc as DrmFourcc;
 
     use crate::testkit::client::{DmabufCreate, DmabufSpec, DmabufSpecPlane};
 
@@ -895,7 +895,7 @@ fn client_dmabuf(
         width: 320,
         height: 240,
         fourcc: DrmFourcc::Xrgb8888 as u32,
-        modifier: u64::from(DrmModifier::Linear),
+        modifier: bo.modifier().0,
         planes: planes
             .iter()
             .map(|p| DmabufSpecPlane {
@@ -921,7 +921,9 @@ fn capture_bo(env: &GpuTestEnv) -> koke_gpu::testing::TestBuffer {
         320,
         240,
         DrmFourcc::Xrgb8888,
-        DrmModifier::Linear,
+        DrmModifier::from(
+            koke_gpu::testing::render_modifier(env.device(), koke_gpu::Fourcc::XRGB8888).0,
+        ),
     )
 }
 
@@ -1118,7 +1120,7 @@ fn a_capture_into_the_buffer_a_window_shows_is_refused_alone() {
 /// output shows, as an independent device reads it.
 #[test]
 fn an_output_capture_into_a_dmabuf_shows_what_the_output_shows() {
-    use smithay::backend::allocator::{Fourcc as DrmFourcc, Modifier as DrmModifier};
+    use smithay::backend::allocator::Fourcc as DrmFourcc;
 
     use crate::testkit::client::{DmabufCreate, DmabufSpec, DmabufSpecPlane};
     use crate::vk_smithay::testing::render_buffer;
@@ -1142,13 +1144,21 @@ fn an_output_capture_into_a_dmabuf_shows_what_the_output_shows() {
             .contains(&(DrmFourcc::Xrgb8888 as u32))
     );
 
-    let bo = render_buffer(&env, 320, 240, DrmFourcc::Xrgb8888, DrmModifier::Linear);
+    let bo = render_buffer(
+        &env,
+        320,
+        240,
+        DrmFourcc::Xrgb8888,
+        smithay::backend::allocator::Modifier::from(
+            koke_gpu::testing::render_modifier(env.device(), koke_gpu::Fourcc::XRGB8888).0,
+        ),
+    );
     let planes = bo.planes();
     let spec = DmabufSpec {
         width: 320,
         height: 240,
         fourcc: DrmFourcc::Xrgb8888 as u32,
-        modifier: u64::from(DrmModifier::Linear),
+        modifier: bo.modifier().0,
         planes: planes
             .iter()
             .map(|p| DmabufSpecPlane {

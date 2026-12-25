@@ -11,7 +11,7 @@ use std::sync::Arc;
 use koke_geom::{Rect, Transform};
 use koke_gpu::spirv_bounds::Allowance;
 use koke_gpu::testing::{GbmUsage, GpuTestEnv, SecondDevice};
-use koke_gpu::{Fourcc, Modifier, Pipeline, PipelineDesc};
+use koke_gpu::{Fourcc, Pipeline, PipelineDesc};
 use koke_render::ops::{BackdropEffect, DrawOp, Filter, Premultiplied, TextureDraw, UserValues};
 use koke_render::reference::Image8;
 use koke_render::{
@@ -124,11 +124,11 @@ fn frame(
     before: impl FnOnce(&mut koke_render::FrameRecorder<'_>),
 ) -> Image8 {
     let (w, h) = SCENE;
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         w.unsigned_abs(),
         h.unsigned_abs(),
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = super::import_target(renderer, &buffer);

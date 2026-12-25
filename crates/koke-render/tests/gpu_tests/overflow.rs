@@ -13,8 +13,8 @@
 //! values the device may hold, and the test reports which one it found.
 
 use koke_color::EncodePlan;
+use koke_gpu::Fourcc;
 use koke_gpu::testing::{GbmUsage, GpuTestEnv, SecondDevice};
-use koke_gpu::{Fourcc, Modifier};
 use koke_render::ops::{BackdropEffect, DrawOp, Premultiplied};
 use koke_render::{Backdrops, EncodeDamage, Renderer};
 
@@ -125,13 +125,9 @@ fn drawn(
     plan: &EncodePlan,
     format: Fourcc,
 ) -> Vec<[[u16; 3]; PIXELS as usize]> {
-    let buffer = env.buffers().allocate(
-        PIXELS as u32,
-        2,
-        format,
-        Modifier::LINEAR,
-        GbmUsage::Rendering,
-    );
+    let buffer =
+        env.buffers()
+            .allocate_default(env.device(), PIXELS as u32, 2, format, GbmUsage::Rendering);
     let target = import_target(renderer, &buffer);
     let mut scene = renderer
         .create_scene(frame_size(PIXELS, 2))

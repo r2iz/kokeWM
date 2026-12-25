@@ -594,11 +594,20 @@ kokectl agent session close "$s"
 
 ## ほかの機械で使う
 
-継続的にテストしている GPU は Intel Arc A770 です。AMD RX 7900 XTX と Intel UHD 620 向けの修正もありますが、両機種での日常利用は未検証です。マルチ GPU、GLES、NVIDIA は対象外です。
+継続的にテストしている GPU は Intel Arc A770 です。AMD RX 7900 XTX と Intel UHD 620 向けの修正もありますが、両機種での日常利用は未検証です。NVIDIA 公式ドライバへの対応は実験段階です。複数の GPU にまたがる描画・出力と GLES は対象外です。
 
-ランチャーは番号が最も小さい render node のカーネルドライバを確認します。i915 と xe なら `intel_icd.json`、amdgpu なら `radeon_icd.json` を選びます。対応するマニフェストが見つからない場合やその他の GPU では Vulkan ローダーに任せます。
+TTY とヘッドレスでは、既定で番号が最も小さい render node を使います。複数の GPU がある場合、TTY と `kokewm --vulkan-driver` は接続済みで有効な出力があるカード、接続済みのカード、その他のカードの順に選びます。同順位では最小番号の render node を使います。`KOKE_GPU_NODE` に `/dev/dri/renderD129` のような絶対パス、`renderD129` のようなノード名、シンボリックリンク、または `/dev/dri/card2` のような primary node を指定すると、その GPU を使います。指定したノードが見つからない場合は起動に失敗します。TTY では選んだ GPU にモニターを接続してください。
+
+ランチャーは選んだノードのカーネルドライバを確認し、i915 と xe なら `intel_icd.json`、amdgpu なら `radeon_icd.json`、nvidia なら `nvidia_icd.json` を選びます。対応するマニフェストが見つからない場合やその他の GPU では Vulkan ローダーに任せます。
 
 - `VK_DRIVER_FILES` または `VK_ICD_FILENAMES` に空でない値があれば、その指定を優先します。`VK_ERROR_INCOMPATIBLE_DRIVER` が出たら `kokewm-session: vulkan driver:` の行を確認してください。
+- NVIDIA 公式ドライバでは、`nvidia_drm.modeset=1` と `nvidia_drm.fbdev=1` を有効にしてください。
+- NVIDIA の `DRM_FORMAT_MOD_NVIDIA_BLOCK_LINEAR_2D(c, s, g, k, h)` modifier を一般化して解釈します（非圧縮 `c=0` は `Tiled`、圧縮 `c=1..=5` は `Ccs`）。ログや `kokectl` にもデコードした名前を出します。`--modifiers linear` ではブロックリニア形式を使えません。
+- NVIDIA は `LINEAR` をサンプリング専用（`COLOR_ATTACHMENT` なし）で扱うため、起動時のクライアント形式チェックでは `LINEAR` の RGB10 / FP16 を `TRANSFER_DST` 経由で検証し、有効なものとして広告します。
+- NVIDIA GBM が 10-bit の `XR30` (`XRGB2101010`) 割り当てを拒否する場合、TTY スキャンアウトは `AR30` (`ARGB2101010`) に自動でフォールバックします。
+- NVIDIA ドライバ `620.85.02` では、非圧縮ブロックリニアの NV12 / P010 に明示的なメモリ配置を指定すると色差データが一致しません。対象の modifier を一つだけ指定し、ドライバが選んだ両面のオフセットと行ピッチを DMA-BUF と照合します。一致しないバッファの取り込みは拒否します。起動時の描画検証も引き続き行います。
+- NVIDIA 実機での [回帰テストと計測](design/nvidia-validation.md) は `scripts/check-nvidia.sh` と `scripts/nvidia-snapshot.sh` を使います。
+- GPU テストの `scripts/check-gpu.sh` は Intel のドライバを強制しません。対象ノードに合わせて、例えば `KOKE_GPU_NODE=/dev/dri/renderD129 scripts/check-gpu.sh -p koke-gpu --test gpu_tests` で実行します。
 - AMD では LINEAR バッファを使います。`a vblank without a timestamp; it is timed by now` は時刻のないイベントを受け取ったという情報ログです。
 - `rendering a frame failed` が続く場合は、切り分けのために `config.toml` でオーバーレイを無効にできます。
 

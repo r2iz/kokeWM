@@ -9,7 +9,9 @@ use koke_gpu::{
     ImportError, Input, Load, Modifier, PxRect, SamplePath, Target, census_keys,
 };
 
-use super::support::{DG2_MODIFIERS, Pipelines, full, image_desc, quad, wait};
+use super::support::{
+    DG2_MODIFIERS, Pipelines, full, image_desc, nvidia, quad, rgb_modifiers, wait,
+};
 use super::{half_to_f32, usage};
 
 const X_TILED: Modifier = Modifier(0x0100_0000_0000_0001);
@@ -20,6 +22,33 @@ const YUV_MODIFIERS: [(&str, Modifier); 3] = [
     ("X_TILED", X_TILED),
     ("4_TILED", TILE4),
 ];
+
+fn yuv_candidates(device: &koke_gpu::GpuDevice) -> Vec<(String, Modifier)> {
+    let sample = device.formats().sample_modifiers(Fourcc::NV12);
+    if nvidia(device) {
+        sample
+            .iter()
+            .map(|m| {
+                let name = if m.modifier == Modifier::LINEAR {
+                    "LINEAR".to_owned()
+                } else {
+                    format!("{:#x}", m.modifier.0)
+                };
+                (name, m.modifier)
+            })
+            .collect()
+    } else {
+        YUV_MODIFIERS
+            .iter()
+            .map(|&(name, m)| (name.to_owned(), m))
+            .collect()
+    }
+}
+
+fn yuv_modifiers(device: &koke_gpu::GpuDevice) -> Vec<(String, Modifier)> {
+    yuv_candidates(device)
+}
+
 const RGB10: [Fourcc; 4] = [
     Fourcc::ARGB2101010,
     Fourcc::XRGB2101010,
@@ -32,7 +61,7 @@ fn format_table_lists_yuv_sample_modifiers() {
     let env = GpuTestEnv::new("format_table_lists_yuv_sample_modifiers");
     let table = env.device().formats();
     for format in [Fourcc::NV12, Fourcc::P010] {
-        for (name, modifier) in YUV_MODIFIERS {
+        for (name, modifier) in yuv_modifiers(env.device()) {
             let info = table
                 .sample_modifiers(format)
                 .iter()
@@ -53,7 +82,7 @@ fn yuv_imports_have_their_plane_views_all_modifiers() {
     let mut env = GpuTestEnv::new("yuv_imports_have_their_plane_views_all_modifiers");
     let baseline = env.baseline();
     for format in [Fourcc::NV12, Fourcc::P010] {
-        for (name, modifier) in YUV_MODIFIERS {
+        for (name, modifier) in yuv_modifiers(env.device()) {
             for extent in [(16, 16), (16, 10), (1920, 1080)] {
                 let case = format!("{format:?} {name} {extent:?}");
                 let buffer = export_dmabuf(env.device(), format, modifier, 2, extent);
@@ -63,6 +92,18 @@ fn yuv_imports_have_their_plane_views_all_modifiers() {
                     .import_dmabuf(&buffer.desc(&planes), ForeignUsage::Sampled)
                     .unwrap_or_else(|e| panic!("{case}: {e}"));
                 assert_eq!(image.size(), extent, "{case}");
+                if modifier.is_nvidia_block_linear_uncompressed() && extent == (16, 16) {
+                    let mut wrong = buffer.planes();
+                    wrong[1].stride += 64;
+                    assert!(
+                        matches!(
+                            env.device()
+                                .import_dmabuf(&buffer.desc(&wrong), ForeignUsage::Sampled),
+                            Err(ImportError::PlaneLayout | ImportError::BufferTooSmall { .. })
+                        ),
+                        "{case}: never reinterpret a different chroma pitch"
+                    );
+                }
                 assert_eq!(
                     env.census()
                         .snapshot()
@@ -89,25 +130,20 @@ fn yuv_imports_have_their_plane_views_all_modifiers() {
 
 /// The YCbCr imports refuse, with typed errors, a modifier the format table does not give
 /// them (RC_CCS_CC on a real two-plane BO, and MC_CCS, which kokeWM never takes) and a plane
-/// count that is not the modifier's; the three YUV modifiers import
+/// count that is not the modifier's; the available YUV modifiers import
 /// (`yuv_imports_have_their_plane_views_all_modifiers`). The YCbCr half of the M1b import
 /// test `import_rejects_unknown_modifier_and_plane_mismatch` (m5b-plan D3).
 #[test]
 fn yuv_imports_refuse_the_modifiers_and_planes_they_do_not_take() {
     let env = GpuTestEnv::new("yuv_imports_refuse_the_modifiers_and_planes_they_do_not_take");
     let device = env.device();
-    let ccs_cc = env.buffers().allocate(
-        64,
-        64,
-        Fourcc::ARGB8888,
-        DG2_MODIFIERS[3].1,
-        GbmUsage::Rendering,
-    );
+    let ccs_cc = super::support::two_plane_buffer(device);
     let ccs_planes = ccs_cc.planes();
     let mc_ccs = Modifier(0x0100_0000_0000_000b);
     for format in [Fourcc::NV12, Fourcc::P010] {
         let mut on_ccs_cc = ccs_cc.desc(&ccs_planes);
         on_ccs_cc.format = format;
+        on_ccs_cc.modifier = DG2_MODIFIERS[3].1;
         let refused = device.import_dmabuf(&on_ccs_cc, ForeignUsage::Sampled);
         assert!(
             matches!(refused, Err(ImportError::UnsupportedModifier { format: f, .. }) if f == format),
@@ -143,8 +179,9 @@ fn yuv_imports_refuse_the_modifiers_and_planes_they_do_not_take() {
 fn yuv_planes_of_one_bo_import_and_of_two_are_refused() {
     let env = GpuTestEnv::new("yuv_planes_of_one_bo_import_and_of_two_are_refused");
     for format in [Fourcc::NV12, Fourcc::P010] {
-        let a = export_dmabuf(env.device(), format, TILE4, 2, (64, 64));
-        let b = export_dmabuf(env.device(), format, TILE4, 2, (64, 64));
+        let modifier = yuv_modifiers(env.device()).last().unwrap().1;
+        let a = export_dmabuf(env.device(), format, modifier, 2, (64, 64));
+        let b = export_dmabuf(env.device(), format, modifier, 2, (64, 64));
         let a_planes = a.planes();
         let split = [
             a_planes[0],
@@ -187,7 +224,7 @@ fn yuv_planes_of_one_bo_import_and_of_two_are_refused() {
 fn yuv_extents_are_checked_before_vulkan() {
     let env = GpuTestEnv::new("yuv_extents_are_checked_before_vulkan");
     for format in [Fourcc::NV12, Fourcc::P010] {
-        for (name, modifier) in YUV_MODIFIERS {
+        for (name, modifier) in yuv_modifiers(env.device()) {
             for (odd, even) in [((853, 480), (854, 480)), ((240, 135), (240, 136))] {
                 let buffer = export_dmabuf(env.device(), format, modifier, 2, even);
                 let planes = buffer.planes();
@@ -224,7 +261,13 @@ fn yuv_extents_are_checked_before_vulkan() {
             height: 9
         })
     ));
-    let tall = export_dmabuf(env.device(), Fourcc::NV12, TILE4, 2, (1920, 1088));
+    let tall = export_dmabuf(
+        env.device(),
+        Fourcc::NV12,
+        yuv_modifiers(env.device()).last().unwrap().1,
+        2,
+        (1920, 1088),
+    );
     let tall_planes = tall.planes();
     let mut shorter = tall.desc(&tall_planes);
     shorter.height = 1080;
@@ -444,10 +487,10 @@ fn view_sample(format: Fourcc, code: u16) -> f32 {
 }
 
 /// A YCbCr buffer the device fills with distinct codes samples, through each of its plane
-/// views (`Input::Plane`), its codes texel for texel: every format and YUV modifier.
+/// views (`Input::Plane`), its codes texel for texel: every candidate format and modifier.
 #[test]
-fn yuv_planes_sample_their_filled_codes_all_modifiers() {
-    let env = GpuTestEnv::new("yuv_planes_sample_their_filled_codes_all_modifiers");
+fn yuv_planes_sample_their_filled_codes_all_candidates() {
+    let env = GpuTestEnv::new("yuv_planes_sample_their_filled_codes_all_candidates");
     let device = env.device();
     let pipelines = Pipelines::new(device, ImageFormat::Rgba16Float);
     let extent = (16, 16);
@@ -457,7 +500,7 @@ fn yuv_planes_sample_their_filled_codes_all_modifiers() {
         let (y, chroma) = yuv_codes(extent, bits);
         let luma_bytes = plane_bytes(format, y.iter().copied());
         let chroma_bytes = plane_bytes(format, chroma.iter().flatten().copied());
-        for (name, modifier) in YUV_MODIFIERS {
+        for (name, modifier) in yuv_candidates(device) {
             let case = format!("{format:?} {name}");
             let buffer = device
                 .export_filled_ycbcr(format, modifier, extent, &[&luma_bytes, &chroma_bytes])
@@ -548,7 +591,7 @@ fn plane_inputs_need_a_plane_view() {
         16,
         16,
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
+        super::support::rgb_modifier(device),
         GbmUsage::Rendering,
     );
     let rgb_planes = rgb_buffer.planes();
@@ -676,7 +719,7 @@ fn rgb10_codes(x: u32, y: u32) -> [u32; 4] {
 
 /// D0's L3: a client's RGB10 buffer, written as another client would (through a render
 /// target import) and imported as a client buffer is, samples to its codes within one
-/// (10-bit) code, every format and DG2 modifier; an X format samples as opaque.
+/// (10-bit) code, every tested format and modifier; an X format samples as opaque.
 #[test]
 fn rgb10_client_buffers_sample_their_codes_all_modifiers() {
     let env = GpuTestEnv::new("rgb10_client_buffers_sample_their_codes_all_modifiers");
@@ -686,13 +729,15 @@ fn rgb10_client_buffers_sample_their_codes_all_modifiers() {
     let mut failures = Vec::new();
     for format in RGB10 {
         let opaque = koke_gpu::FormatTable::is_opaque(format);
-        for (name, modifier, _) in DG2_MODIFIERS {
+        for (name, modifier, _) in rgb_modifiers(env.device()) {
             let case = format!("{format:?} {name}");
+            let storage = super::support::storage_format(device, format);
             let buffer =
                 env.buffers()
-                    .allocate(size.0, size.1, format, modifier, GbmUsage::Rendering);
+                    .allocate(size.0, size.1, storage, modifier, GbmUsage::Rendering);
             let planes = buffer.planes();
-            let desc = buffer.desc(&planes);
+            let mut desc = buffer.desc(&planes);
+            desc.format = format;
             let writer = device
                 .import_dmabuf(&desc, ForeignUsage::RenderTarget)
                 .unwrap_or_else(|e| panic!("{case}: {e}"));
@@ -783,7 +828,7 @@ fn rgb10_client_buffers_sample_their_codes_all_modifiers() {
     env.finish();
 }
 
-/// The start-up check (ADR-029 decision 30) supports RGB10 on every DG2 modifier and the YUV
+/// The start-up check (ADR-029 decision 30) supports RGB10 on every tested RGB modifier and the YUV
 /// candidates as far as their imports; a modifier the table lacks and a format koke-gpu does
 /// not import are unsupported; the check leaves nothing behind.
 #[test]
@@ -798,12 +843,18 @@ fn client_format_check_supports_rgb10_and_the_yuv_candidates() {
             .expect("an empty submission"),
     );
     let baseline = env.baseline();
+    let rgb = rgb_modifiers(env.device());
     let mut candidates: Vec<(Fourcc, Modifier)> = RGB10
         .iter()
-        .flat_map(|&f| DG2_MODIFIERS.map(|(_, m, _)| (f, m)))
+        .flat_map(|&f| rgb.iter().map(move |&(_, m, _)| (f, m)))
         .collect();
+    let rgb_count = candidates.len();
     for format in [Fourcc::NV12, Fourcc::P010] {
-        candidates.extend(YUV_MODIFIERS.map(|(_, m)| (format, m)));
+        candidates.extend(
+            yuv_modifiers(env.device())
+                .into_iter()
+                .map(|(_, m)| (format, m)),
+        );
     }
     let unknown = Modifier(0x0100_0000_0000_0099);
     candidates.push((Fourcc::ARGB2101010, unknown));
@@ -827,7 +878,11 @@ fn client_format_check_supports_rgb10_and_the_yuv_candidates() {
     let nv16 = table.entries().last().expect("the last candidate");
     assert_eq!((nv16.0.path, nv16.1), (None, CheckOutcome::Unsupported));
     let paths: Vec<_> = table.entries().iter().map(|(f, _)| f.path).collect();
-    assert!(paths[..16].iter().all(|p| *p == Some(SamplePath::Rgb)));
+    assert!(
+        paths[..rgb_count]
+            .iter()
+            .all(|p| *p == Some(SamplePath::Rgb))
+    );
     env.assert_back_to(&baseline);
     env.finish();
 }
@@ -839,12 +894,13 @@ fn client_format_check_without_time_times_out() {
     let pipelines = Pipelines::new(env.device(), ImageFormat::Rgba8Unorm);
     let heavy = super::support::Heavy::new(env.device());
     let busy = heavy.submit(env.device(), &pipelines);
+    let modifier = super::support::rgb_modifier(env.device());
     let table = env.device().check_client_formats(
-        &[(Fourcc::ARGB2101010, Modifier::LINEAR)],
+        &[(Fourcc::ARGB2101010, modifier)],
         std::time::Duration::ZERO,
     );
     assert_eq!(
-        table.outcome(Fourcc::ARGB2101010, Modifier::LINEAR),
+        table.outcome(Fourcc::ARGB2101010, modifier),
         Some(CheckOutcome::Timeout)
     );
     wait(&busy);

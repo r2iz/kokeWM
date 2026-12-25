@@ -21,7 +21,7 @@ use koke_gpu::{DeviceOptions, GpuDevice, PxRect, Validation};
 use koke_render::EncodeDamage;
 use koke_render::reference::{Image8, RefTexture, Tolerance, compare, diff_image, write_ppm};
 use koke_resource::census::Census;
-use smithay::backend::allocator::{Fourcc as DrmFourcc, Modifier as DrmModifier};
+use smithay::backend::allocator::Fourcc as DrmFourcc;
 use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::damage::OutputDamageTracker;
 use smithay::backend::renderer::element::Element;
@@ -36,7 +36,6 @@ use super::selfcheck::ExitStatus;
 use super::stop::{SessionStop, Stop};
 use crate::app::census_keys::FENCE_WAITS;
 use crate::assert_census_eq;
-use crate::drm_modifiers::{I915_4_TILED, I915_4_TILED_DG2_RC_CCS, I915_4_TILED_DG2_RC_CCS_CC};
 use crate::elements::scene::surface_elements;
 use crate::testkit::client::{
     ClientToplevel, DmabufCreate, DmabufSpec, DmabufSpecPlane, PATTERN_OFFSET, PATTERN_POOL_LEN,
@@ -45,6 +44,7 @@ use crate::testkit::client::{
 use crate::testkit::gpu_fixture::GpuFixture;
 use crate::testkit::log_capture::{CapturedLog, capture};
 use crate::testkit::recording::{RecordingFramebuffer, RecordingRenderer};
+use crate::vk_smithay::formats::{FormatUse, modifier_from_gpu};
 use crate::vk_smithay::frame_ops::{TextureFilters, replay};
 use crate::vk_smithay::testing;
 use crate::vk_smithay::{ModifierPolicy, VkRenderer};
@@ -484,12 +484,21 @@ fn dmabuf_client_all_modifiers() {
     });
     let expected = at_origin(&expected_client);
 
-    let modifiers = [
-        DrmModifier::Linear,
-        I915_4_TILED,
-        I915_4_TILED_DG2_RC_CCS,
-        I915_4_TILED_DG2_RC_CCS_CC,
-    ];
+    let formats = gpu.env().device().formats();
+    let code = koke_gpu::Fourcc::XRGB8888;
+    let modifiers: Vec<_> = formats
+        .render_modifiers(code)
+        .iter()
+        .filter(|m| {
+            formats
+                .sample_modifiers(code)
+                .iter()
+                .any(|s| s.modifier == m.modifier)
+        })
+        .map(|m| modifier_from_gpu(m.modifier))
+        .filter(|&m| ModifierPolicy::CcsCc.allows(m, FormatUse::Sample))
+        .collect();
+    assert!(!modifiers.is_empty(), "no shared client/render modifier");
     let mut buffers = Vec::new();
     for (index, modifier) in modifiers.into_iter().enumerate() {
         let bo = testing::render_buffer(gpu.env(), w, h, DrmFourcc::Xrgb8888, modifier);

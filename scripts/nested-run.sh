@@ -158,10 +158,13 @@ command_of() {
   local dir=$1 modifiers=$2 rt=$1/rt session=("${U1_CLIENTS[@]}")
   ! $interactive ||
     session=(--config-dir "$dir/config" --state-dir "$dir/state" --cache-dir "$dir/cache")
+  local vk_driver=${VK_DRIVER_FILES:-}
+  [[ -n $vk_driver ]] || vk_driver=$("$SUBJECT" --vulkan-driver 2>/dev/null | sed -n '2p' || true)
   run_env=(-u DISPLAY -u WAYLAND_SOCKET WAYLAND_DISPLAY="$host" RUST_BACKTRACE=1 NO_COLOR=1
     XDG_RUNTIME_DIR="$rt" DBUS_SESSION_BUS_ADDRESS="unix:path=$rt/bus"
-    VK_LOADER_LAYERS_DISABLE='~implicit~' VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.json
+    VK_LOADER_LAYERS_DISABLE='~implicit~'
     KOKEWM_LOG="$LOG_FILTER")
+  [[ -z $vk_driver ]] || run_env+=(VK_DRIVER_FILES="$vk_driver")
   cmd=(env "${run_env[@]}"
     timeout --signal=TERM --kill-after="${KOKEWM_KILL_AFTER}s" "$((limit + KOKEWM_GRACE))s"
     sh -c "$WRITE_PID_AND_EXEC" "$dir/kokewm.pid"

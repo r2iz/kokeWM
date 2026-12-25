@@ -7,7 +7,7 @@
 
 use koke_geom::{Framebuffer, Point, Rect};
 use koke_gpu::testing::{GbmUsage, GpuTestEnv, TestBuffer};
-use koke_gpu::{Fourcc, HostReadback, MemoryCategory, Modifier};
+use koke_gpu::{Fourcc, HostReadback, MemoryCategory};
 use koke_render::ops::{DrawOp, Premultiplied};
 use koke_render::reference::{Image8, Image10, RefFrame, RefTexture};
 use koke_render::{
@@ -139,11 +139,11 @@ fn capture<'a>(
 }
 
 fn dmabuf(env: &GpuTestEnv, format: Fourcc) -> TestBuffer {
-    env.buffers().allocate(
+    env.buffers().allocate_default(
+        env.device(),
         W as u32,
         H as u32,
         format,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     )
 }
@@ -158,11 +158,11 @@ fn a_capture_of_an_hdr_output_is_its_scene_clipped_to_sdr() {
     let env = GpuTestEnv::new("a_capture_of_an_hdr_output_is_its_scene_clipped_to_sdr");
     let second = env.second_device();
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
-    let scanout = env.buffers().allocate(
+    let scanout = env.buffers().allocate_default(
+        env.device(),
         W as u32,
         H as u32,
         Fourcc::XRGB2101010,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let scanout = import_target(&renderer, &scanout);
@@ -791,11 +791,11 @@ fn a_tone_mapped_capture_compresses_an_hdr_outputs_highlights() {
             &cursor.bytes,
         )
         .expect("the cursor's texture");
-    let scanout_buffer = env.buffers().allocate(
+    let scanout_buffer = env.buffers().allocate_default(
+        env.device(),
         W as u32,
         H as u32,
         Fourcc::XRGB2101010,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let scanout = import_target(&renderer, &scanout_buffer);

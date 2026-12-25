@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The Vulkan driver of the GPU kokeWM's TTY backend opens (`kokewm --vulkan-driver`), for
 //! the session's launcher, which loads that driver alone as the gates load ANV alone on the
-//! Arc (`scripts/kokewm-session.sh`; judgment-log 143.4). The GPU is the first render node
-//! by its minor, as the TTY backend takes it (`backend::tty::node::render_nodes`); its kernel
-//! driver is the one sysfs names for that node; its Vulkan driver is the Mesa one kokeWM
+//! Arc (`scripts/kokewm-session.sh`; judgment-log 143.4). The TTY backend and this query use
+//! the same render node (`backend::tty::node::select_display_render_node`). Its kernel
+//! driver is the one sysfs names for that node; its Vulkan driver is the one kokeWM
 //! knows for the kernel driver, when its manifest is installed where the Vulkan loader
 //! looks for the system's drivers. Nothing is opened: a directory is listed, links and file
 //! types are read.
@@ -17,20 +17,21 @@ use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use crate::backend::tty::node::render_nodes;
+use crate::backend::tty::node::select_display_render_node;
 
 /// The flag that selects the query.
 pub const FLAG: &str = "--vulkan-driver";
 
 const USAGE: i32 = 2;
 
-/// The Mesa Vulkan driver of each kernel driver kokeWM knows one for, by the name of its
-/// manifest without `.json`: ANV for i915 and xe, RADV for amdgpu. hasvk (i915's Gen7 and
-/// Gen8) is not one: it lacks kokeWM's Vulkan 1.3 device, and it would load beside ANV.
-const MESA_DRIVERS: [(&str, &str); 3] = [
+/// The Vulkan driver of each kernel driver kokeWM knows one for, by the name of its
+/// manifest without `.json`: ANV for i915 and xe, RADV for amdgpu, NVIDIA for nvidia.
+/// hasvk (i915's Gen7 and Gen8) is not one: it lacks kokeWM's Vulkan 1.3 device, and it would load beside ANV.
+const VULKAN_DRIVERS: [(&str, &str); 4] = [
     ("i915", "intel_icd"),
     ("xe", "intel_icd"),
     ("amdgpu", "radeon_icd"),
+    ("nvidia", "nvidia_icd"),
 ];
 
 /// The system's directories of driver manifests, in the order the Vulkan loader reads them
@@ -49,6 +50,7 @@ const MANIFEST_DIRS: [&str; 4] = [
 pub(crate) struct Places {
     /// The device nodes (`/dev/dri`).
     dri: PathBuf,
+    requested: Option<PathBuf>,
     /// sysfs (`/sys`).
     sys: PathBuf,
     /// The directories of driver manifests, first to last.
@@ -59,6 +61,7 @@ impl Places {
     /// This host's.
     pub(crate) fn host() -> Self {
         Self {
+            requested: std::env::var_os("KOKE_GPU_NODE").map(PathBuf::from),
             dri: PathBuf::from("/dev/dri"),
             sys: PathBuf::from("/sys"),
             manifests: MANIFEST_DIRS.iter().map(PathBuf::from).collect(),
@@ -69,7 +72,7 @@ impl Places {
 /// The Vulkan driver of the GPU the TTY backend opens.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum VulkanDriver {
-    /// The installed manifest of the Mesa driver for `kernel`, the kernel driver of the
+    /// The installed manifest of the driver for `kernel`, the kernel driver of the
     /// render node `node`: the launcher loads it alone.
     Manifest {
         node: String,
@@ -100,18 +103,17 @@ pub(crate) enum NoManifest {
 impl VulkanDriver {
     /// The Vulkan driver of the GPU the TTY backend would open, as `places` show it.
     pub(crate) fn find(places: &Places) -> Self {
-        let names = std::fs::read_dir(&places.dri)
-            .into_iter()
-            .flatten()
-            .filter_map(|entry| entry.ok().map(|entry| entry.file_name()));
-        let Some(node) = render_nodes(names).into_iter().next() else {
+        let sys_drm = places.sys.join("class/drm");
+        let Ok(Some(node)) =
+            select_display_render_node(&places.dri, &sys_drm, places.requested.as_deref())
+        else {
             return Self::Loader(NoManifest::NoRenderNode);
         };
         let node = node.to_string_lossy().into_owned();
         let Some(kernel) = kernel_driver(&places.sys, &node) else {
             return Self::Loader(NoManifest::NoKernelDriver { node });
         };
-        let Some(name) = mesa_driver(&kernel) else {
+        let Some(name) = manifest_name(&kernel) else {
             return Self::Loader(NoManifest::UnknownKernelDriver { node, kernel });
         };
         match installed_manifest(&places.manifests, name) {
@@ -186,9 +188,9 @@ fn kernel_driver(sys: &Path, node: &str) -> Option<String> {
     Some(target.file_name()?.to_string_lossy().into_owned())
 }
 
-/// The manifest name of the Mesa Vulkan driver for the kernel driver `kernel`.
-fn mesa_driver(kernel: &str) -> Option<&'static str> {
-    MESA_DRIVERS
+/// The manifest name of the Vulkan driver for the kernel driver `kernel`.
+fn manifest_name(kernel: &str) -> Option<&'static str> {
+    VULKAN_DRIVERS
         .iter()
         .find(|(known, _)| *known == kernel)
         .map(|&(_, name)| name)
@@ -227,6 +229,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let root = dir.path();
             let places = Places {
+                requested: None,
                 dri: root.join("dev/dri"),
                 sys: root.join("sys"),
                 manifests: ["etc", "local", "share"]
@@ -285,6 +288,45 @@ mod tests {
             kernel: kernel.into(),
             manifest: path,
         }
+    }
+
+    #[test]
+    fn dual_gpu_selects_the_connected_nvidia_dgpu() {
+        let host = Host::new();
+        let sys_drm = host.places.sys.join("class/drm");
+        let igpu = host.places.sys.join("devices/pci-igpu");
+        let dgpu = host.places.sys.join("devices/pci-dgpu");
+        fs::create_dir_all(&igpu).unwrap();
+        fs::create_dir_all(&dgpu).unwrap();
+        for name in ["card1", "renderD128"] {
+            fs::write(host.places.dri.join(name), "").unwrap();
+            fs::create_dir_all(sys_drm.join(name)).unwrap();
+            symlink(&igpu, sys_drm.join(name).join("device")).unwrap();
+        }
+        for name in ["card2", "renderD129"] {
+            fs::write(host.places.dri.join(name), "").unwrap();
+            fs::create_dir_all(sys_drm.join(name)).unwrap();
+            symlink(&dgpu, sys_drm.join(name).join("device")).unwrap();
+        }
+        symlink("../../bus/pci/drivers/i915", igpu.join("driver")).unwrap();
+        symlink("../../bus/pci/drivers/nvidia", dgpu.join("driver")).unwrap();
+        fs::create_dir_all(sys_drm.join("card1-HDMI-A-1")).unwrap();
+        fs::write(sys_drm.join("card1-HDMI-A-1/status"), "disconnected\n").unwrap();
+        fs::create_dir_all(sys_drm.join("card2-HDMI-A-2")).unwrap();
+        fs::write(sys_drm.join("card2-HDMI-A-2/status"), "connected\n").unwrap();
+        host.arc_manifests();
+
+        fs::write(sys_drm.join("card1-HDMI-A-1/status"), "connected\n").unwrap();
+        fs::write(sys_drm.join("card2-HDMI-A-2/enabled"), "enabled\n").unwrap();
+        let driver = host.find();
+        assert_eq!(
+            driver,
+            manifest(
+                "renderD129",
+                "nvidia",
+                host.places.manifests[2].join("nvidia_icd.json")
+            )
+        );
     }
 
     /// The Arc (i915 on renderD128 beside card1) takes ANV's manifest alone, the one the

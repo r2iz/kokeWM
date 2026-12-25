@@ -55,7 +55,11 @@ fn window_on_screen(s: &mut Session, second: &SecondDevice) -> Image10 {
     };
     let (left, top) = (window.loc.x() as u32, window.loc.y() as u32);
     let buffer = s.chain().on_screen().expect("a frame on the screen");
-    assert_eq!(buffer.format().code, Fourcc::Xrgb2101010, "a 10-bit frame");
+    let code = buffer.format().code;
+    assert!(
+        matches!(code, Fourcc::Xrgb2101010 | Fourcc::Argb2101010),
+        "a 10-bit frame: {code:?}"
+    );
     let width = u32::try_from(buffer.size().w).expect("a width");
     let height = u32::try_from(buffer.size().h).expect("a height");
     assert!(
@@ -66,7 +70,7 @@ fn window_on_screen(s: &mut Session, second: &SecondDevice) -> Image10 {
         width,
         height,
         stride: width * 4,
-        format: fourcc_to_gpu(Fourcc::Xrgb2101010),
+        format: fourcc_to_gpu(code),
         bytes: read_back(second, &buffer),
     };
     Image10::from_fn(WINDOW.0, WINDOW.1, screen.format, |x, y| {
@@ -75,17 +79,16 @@ fn window_on_screen(s: &mut Session, second: &SecondDevice) -> Image10 {
 }
 
 /// The 10-bit codes `encode` gives each opaque blend-space pixel `rgba(x, y)` of the window.
-fn expected(encode: &EncodePlan, rgba: impl Fn(u32, u32) -> [f64; 4]) -> Image10 {
-    Image10::from_fn(
-        WINDOW.0,
-        WINDOW.1,
-        fourcc_to_gpu(Fourcc::Xrgb2101010),
-        |x, y| {
-            let [r, g, b, _] = rgba(x, y);
-            let [r, g, b] = encode.apply([r, g, b]).map(|v| (v * 1023.0).round() as u16);
-            [r, g, b, 3]
-        },
-    )
+fn expected(
+    encode: &EncodePlan,
+    format: koke_gpu::Fourcc,
+    rgba: impl Fn(u32, u32) -> [f64; 4],
+) -> Image10 {
+    Image10::from_fn(WINDOW.0, WINDOW.1, format, |x, y| {
+        let [r, g, b, _] = rgba(x, y);
+        let [r, g, b] = encode.apply([r, g, b]).map(|v| (v * 1023.0).round() as u16);
+        [r, g, b, 3]
+    })
 }
 
 /// The decode the protocol's description of PQ on BT.2020 gives the window's opaque 8-bit
@@ -148,7 +151,7 @@ fn a_pq_window_on_an_hdr10_output_is_on_the_screen_as_the_reference_draws_it() {
     assert!(encode.pq().is_some(), "the output encodes PQ");
 
     let untagged = window_on_screen(&mut s, &second);
-    let want = expected(&encode, pattern_sample);
+    let want = expected(&encode, untagged.format, pattern_sample);
     if let Err(diff) = compare_10bit(&want, &untagged, 1) {
         panic!("untagged: {diff:?}");
     }
@@ -179,7 +182,7 @@ fn a_pq_window_on_an_hdr10_output_is_on_the_screen_as_the_reference_draws_it() {
     let decode = pq_decode();
     let adapt = OutputAdapt::for_window(s.head().output.adapt_target(), [&decode]);
     let shown = window_on_screen(&mut s, &second);
-    let want = expected(&encode, |x, y| {
+    let want = expected(&encode, shown.format, |x, y| {
         adapt.apply(decode.apply(pattern_sample(x, y)))
     });
     let tol = PqTolerance {

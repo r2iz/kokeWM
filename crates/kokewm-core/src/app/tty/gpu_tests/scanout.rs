@@ -55,14 +55,22 @@ impl Session {
         fourcc: Fourcc,
         (w, h): (i32, i32),
     ) -> crate::testkit::client::ClientBuffer {
-        let node = self.app.runtime.renderer_mut().gpu().info().render_node;
+        let gpu = self.app.runtime.renderer_mut().gpu();
+        let node = gpu.info().render_node;
+        let modifier = Modifier::from(
+            koke_gpu::testing::render_modifier(
+                gpu,
+                crate::vk_smithay::formats::fourcc_to_gpu(fourcc),
+            )
+            .0,
+        );
         let mut allocator = host_allocator_on(node).expect("an allocator");
         let dmabuf = allocator
             .create_buffer(
                 u32::try_from(w).expect("a width"),
                 u32::try_from(h).expect("a height"),
                 fourcc,
-                &[Modifier::Linear],
+                &[modifier],
             )
             .expect("a dmabuf");
         let fd = dmabuf
@@ -75,7 +83,7 @@ impl Session {
             width: w,
             height: h,
             fourcc: fourcc as u32,
-            modifier: u64::from(Modifier::Linear),
+            modifier: u64::from(modifier),
             planes: vec![DmabufSpecPlane {
                 fd,
                 offset: dmabuf.offsets().next().expect("an offset"),

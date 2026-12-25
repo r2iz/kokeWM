@@ -4,7 +4,7 @@
 
 use koke_geom::{Framebuffer, Rect};
 use koke_gpu::testing::{GbmUsage, GpuTestEnv};
-use koke_gpu::{Fourcc, Modifier, SyncFile};
+use koke_gpu::{Fourcc, SyncFile};
 use koke_render::ops::{BackdropEffect, DrawOp, Premultiplied};
 use koke_render::reference::{RefFrame, RefTexture};
 use koke_render::{Backdrops, EncodeDamage, Renderer};
@@ -13,7 +13,7 @@ use super::support::{
     Canvas, check, check10, effect_cache, fp16_color, target_image, target_image10,
 };
 use super::{
-    BLEND, DG2_MODIFIERS, FrameFixture, SOLID_8BIT, assert_matches, frame_blended, frame_ops,
+    BLEND, FrameFixture, SOLID_8BIT, assert_matches, device_modifiers, frame_blended, frame_ops,
     frame_size, full, hdr10, import_target, rect, sdr, wait,
 };
 
@@ -85,10 +85,20 @@ fn invert_split_pass_matches_the_reference_in_one_submit() {
     let second = env.second_device();
     let mut fx = FrameFixture::new(&env, &second);
     let mut failures = Vec::new();
-    for (name, modifier) in [DG2_MODIFIERS[0], DG2_MODIFIERS[3]] {
-        let buffer =
-            env.buffers()
-                .allocate(64, 64, Fourcc::ARGB8888, modifier, GbmUsage::Rendering);
+    let mods = device_modifiers(env.device(), Fourcc::ARGB8888);
+    let split_mods = if mods.len() >= 2 {
+        vec![mods[0].clone(), mods[mods.len() - 1].clone()]
+    } else {
+        mods
+    };
+    for (name, modifier) in split_mods {
+        let buffer = env.buffers().allocate_with_fallback(
+            64,
+            64,
+            Fourcc::ARGB8888,
+            modifier,
+            GbmUsage::Rendering,
+        );
         let target = import_target(&fx.renderer, &buffer);
         let mut scene = fx
             .renderer
@@ -109,7 +119,7 @@ fn invert_split_pass_matches_the_reference_in_one_submit() {
         let mut reference = RefFrame::new(64, 64, Fourcc::ARGB8888);
         split_scene(&mut reference, &fx.client_ref, &fx.shm_ref);
         let expected = reference.finish(&EncodeDamage::Full, None);
-        failures.extend(check(&env, name, &expected, &actual, &frame_blended()).err());
+        failures.extend(check(&env, &name, &expected, &actual, &frame_blended()).err());
     }
     assert_matches(failures);
     drop((fx, second));
@@ -171,9 +181,9 @@ fn pq_invert_split_pass_within_one_code() {
         Fourcc::XBGR2101010,
         Fourcc::ARGB2101010,
     ] {
-        let buffer = env
-            .buffers()
-            .allocate(64, 64, format, Modifier::LINEAR, GbmUsage::Rendering);
+        let buffer =
+            env.buffers()
+                .allocate_default(env.device(), 64, 64, format, GbmUsage::Rendering);
         let target = import_target(&renderer, &buffer);
         let mut scene = renderer.create_scene(frame_size(64, 64)).expect("a scene");
         let mut backdrops = Backdrops::new();
@@ -249,13 +259,9 @@ fn backdrops_draw_in_later_frames_and_reuse_their_images() {
     let mut env = GpuTestEnv::new("backdrops_draw_in_later_frames_and_reuse_their_images");
     let second = env.second_device();
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
-    let buffer = env.buffers().allocate(
-        32,
-        32,
-        Fourcc::ARGB8888,
-        Modifier::LINEAR,
-        GbmUsage::Rendering,
-    );
+    let buffer =
+        env.buffers()
+            .allocate_default(env.device(), 32, 32, Fourcc::ARGB8888, GbmUsage::Rendering);
     let target = import_target(&renderer, &buffer);
     let mut scene = renderer.create_scene(frame_size(32, 32)).expect("a scene");
     let mut backdrops = Backdrops::new();
@@ -336,13 +342,9 @@ fn captures_of_failed_and_dropped_frames_never_draw() {
     let mut env = GpuTestEnv::new("captures_of_failed_and_dropped_frames_never_draw");
     let second = env.second_device();
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
-    let buffer = env.buffers().allocate(
-        32,
-        32,
-        Fourcc::ARGB8888,
-        Modifier::LINEAR,
-        GbmUsage::Rendering,
-    );
+    let buffer =
+        env.buffers()
+            .allocate_default(env.device(), 32, 32, Fourcc::ARGB8888, GbmUsage::Rendering);
     let target = import_target(&renderer, &buffer);
     let mut scene = renderer.create_scene(frame_size(32, 32)).expect("a scene");
     let mut backdrops = Backdrops::new();

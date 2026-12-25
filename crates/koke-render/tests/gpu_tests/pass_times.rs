@@ -40,13 +40,9 @@ fn a_frames_pass_times_are_measured_within_its_span() {
     let env = GpuTestEnv::new("a_frames_pass_times_are_measured_within_its_span");
     let second = env.second_device();
     let mut fx = FrameFixture::new(&env, &second);
-    let buffer = env.buffers().allocate(
-        64,
-        64,
-        Fourcc::ARGB8888,
-        Modifier::LINEAR,
-        GbmUsage::Rendering,
-    );
+    let buffer =
+        env.buffers()
+            .allocate_default(env.device(), 64, 64, Fourcc::ARGB8888, GbmUsage::Rendering);
     let target = import_target(&fx.renderer, &buffer);
     let mut scene = fx
         .renderer
@@ -108,11 +104,11 @@ fn a_color_frames_paths_and_tone_map_are_measured_within_its_span() {
     const S: i32 = 64;
     let env = GpuTestEnv::new("a_color_frames_paths_and_tone_map_are_measured_within_its_span");
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         S as u32,
         S as u32,
         Fourcc::XRGB2101010,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = import_target(&renderer, &buffer);
@@ -274,11 +270,11 @@ fn measure_the_cost_of_the_pass_timestamps() {
     const H: i32 = 2160;
     let mut env = GpuTestEnv::for_timing("measure_the_cost_of_the_pass_timestamps");
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         W as u32,
         H as u32,
         Fourcc::XRGB8888,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = import_target(&renderer, &buffer);

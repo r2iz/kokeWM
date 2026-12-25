@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use koke_geom::{Point, Rect, Transform};
 use koke_gpu::testing::{GbmUsage, GpuTestEnv, SecondDevice};
-use koke_gpu::{ContractError, Fourcc, GpuError, Modifier};
+use koke_gpu::{ContractError, Fourcc, GpuError};
 use koke_render::ops::{DrawOp, Filter, Premultiplied, TextureDraw};
 use koke_render::reference::Image8;
 use koke_render::{
@@ -66,11 +66,11 @@ fn green(w: i32, h: i32) -> DrawOp<Texture> {
 
 /// Shows `w`x`h` of `tex` 1:1 (written) on a LINEAR ARGB8888 target in a frame of its own.
 fn show(env: &GpuTestEnv, second: &SecondDevice, renderer: &mut Renderer, tex: &Texture) -> Image8 {
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         W.unsigned_abs(),
         H.unsigned_abs(),
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = import_target(renderer, &buffer);
@@ -464,11 +464,11 @@ fn shrunk(
     (src, dst): (i32, i32),
     filter: Filter,
 ) -> Image8 {
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         dst.unsigned_abs(),
         dst.unsigned_abs(),
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = import_target(renderer, &buffer);

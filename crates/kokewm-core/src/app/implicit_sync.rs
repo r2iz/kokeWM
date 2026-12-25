@@ -843,19 +843,19 @@ mod gpu_tests {
     use std::os::fd::AsFd;
 
     use koke_gpu::testing::{GbmUsage, GpuTestEnv};
-    use smithay::backend::allocator::{Fourcc as DrmFourcc, Modifier as DrmModifier};
+    use smithay::backend::allocator::Fourcc as DrmFourcc;
 
     use super::FencedPlanes;
-    use crate::vk_smithay::formats::{fourcc_to_gpu, modifier_to_gpu};
+    use crate::vk_smithay::formats::fourcc_to_gpu;
 
     #[test]
     fn a_gbm_buffer_is_a_fenced_plane_and_a_pipe_is_not() {
         let env = GpuTestEnv::new("a_gbm_buffer_is_a_fenced_plane_and_a_pipe_is_not");
-        let buffer = env.buffers().allocate(
+        let buffer = env.buffers().allocate_default(
+            env.device(),
             64,
             64,
             fourcc_to_gpu(DrmFourcc::Xrgb8888),
-            modifier_to_gpu(DrmModifier::Linear),
             GbmUsage::Rendering,
         );
         let (pipe, _writer) = rustix::pipe::pipe().expect("a pipe");

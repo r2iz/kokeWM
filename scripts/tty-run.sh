@@ -1560,7 +1560,7 @@ command_of() {
     local rt=$dir/rt
     $real || run_env+=(XDG_RUNTIME_DIR="$rt" DBUS_SESSION_BUS_ADDRESS="unix:path=$rt/bus")
     run_env+=(VK_LOADER_LAYERS_DISABLE='~implicit~'
-      VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.json KOKEWM_LOG="$log_filter")
+      VK_DRIVER_FILES="${VK_DRIVER_FILES:-/usr/share/vulkan/icd.d/intel_icd.json}" KOKEWM_LOG="$log_filter")
     ! $run_config && [[ -z $s8 ]] && ! $real || run_env+=(PATH="$dir/bin:$PATH")
     local stop=(--signal=TERM --kill-after="${KOKEWM_KILL_AFTER}s" "$((limit + KOKEWM_GRACE))s")
     case $ends in
@@ -4828,7 +4828,7 @@ hang_driver() {
     start=$(process_start "$me") && [[ $start =~ ^[0-9]+$ ]] || exit 1
     printf '%s %s\n' "$me" "$start" >"$dir/hang-tool.pid" || exit 1
     exec env KOKEWM_S7_HANG_RUN=1 VK_LOADER_LAYERS_DISABLE='~implicit~' \
-      VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.json \
+      VK_DRIVER_FILES="${VK_DRIVER_FILES:-/usr/share/vulkan/icd.d/intel_icd.json}" \
       timeout --kill-after=10s "${HANG_TOOL_LIMIT}s" "$tool" --confirm HANG >>"$log" 2>&1
   ) &
   tool_pid=$!

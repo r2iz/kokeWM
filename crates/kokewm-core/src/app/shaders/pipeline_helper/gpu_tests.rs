@@ -212,6 +212,14 @@ fn l3_a_shader_past_the_helpers_limits_is_refused_while_the_main_loop_runs() {
         GpuTestEnv::new("l3_a_shader_past_the_helpers_limits_is_refused_while_the_main_loop_runs");
     let identity = env.device().cache_identity();
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
+    // NVIDIA's Vulkan driver can reach ~230 MiB RSS even for discard.frag.spv, whereas
+    // mat215.frag.spv peaks above ~318 MiB; keep 96 MiB on Intel and use 256 MiB on NVIDIA.
+    let rss_limit_mib = if identity.vendor_id == 0x10de {
+        256
+    } else {
+        96
+    };
+    let rss_label = format!("RSS {rss_limit_mib} MiB");
     for (what, limits) in [
         (
             "CPU 1 s",
@@ -221,9 +229,9 @@ fn l3_a_shader_past_the_helpers_limits_is_refused_while_the_main_loop_runs() {
             },
         ),
         (
-            "RSS 96 MiB",
+            rss_label.as_str(),
             HelperLimits {
-                rss_bytes: 96 << 20,
+                rss_bytes: rss_limit_mib << 20,
                 ..HELPER
             },
         ),

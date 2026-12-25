@@ -179,6 +179,8 @@ pub(crate) fn turn_off_driver_disk_cache(test: &str) {
     // SAFETY: the test runs alone in its process and opens no device before this, so no
     // other thread reads the environment meanwhile.
     unsafe { std::env::set_var("MESA_SHADER_CACHE_DISABLE", "true") };
+    // SAFETY: same as above (NVIDIA's Vulkan driver disk cache toggle).
+    unsafe { std::env::set_var("__GL_SHADER_DISK_CACHE", "0") };
 }
 
 impl std::fmt::Debug for BuildShared {

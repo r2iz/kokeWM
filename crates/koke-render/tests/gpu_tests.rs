@@ -22,8 +22,8 @@ use koke_render::{
 };
 
 use support::{
-    BLEND, CLEAR_8BIT, DG2_MODIFIERS, SOLID_8BIT, assert_matches, check, frame_size, full, hdr10,
-    one_to_one, rect, sdr, staging, target_image, wait, with_desc,
+    BLEND, CLEAR_8BIT, SOLID_8BIT, assert_matches, check, device_modifiers, frame_size, full,
+    hdr10, one_to_one, rect, sdr, staging, target_image, wait, with_desc,
 };
 
 #[path = "gpu_tests/aero.rs"]
@@ -107,6 +107,28 @@ mod support {
         ("RC_CCS", Modifier(0x0100_0000_0000_000a)),
         ("RC_CCS_CC", Modifier(0x0100_0000_0000_000c)),
     ];
+
+    /// Renderable modifiers for `format` on `device`: the supported subset of
+    /// [`DG2_MODIFIERS`] when `LINEAR` is renderable (Intel), else every modifier the
+    /// device renders into `format` (e.g. NVIDIA block-linear).
+    pub fn device_modifiers(
+        device: &GpuDevice,
+        format: koke_gpu::Fourcc,
+    ) -> Vec<(String, Modifier)> {
+        let render = device.formats().render_modifiers(format);
+        if render.iter().any(|m| m.modifier == Modifier::LINEAR) {
+            DG2_MODIFIERS
+                .into_iter()
+                .filter(|&(_, m)| render.iter().any(|r| r.modifier == m))
+                .map(|(name, m)| (name.to_owned(), m))
+                .collect()
+        } else {
+            render
+                .iter()
+                .map(|m| (format!("{:#x}", m.modifier.0), m.modifier))
+                .collect()
+        }
+    }
 
     /// Exact 8-bit codes (128, 64, 192), opaque.
     pub const CLEAR_8BIT: Premultiplied =
@@ -634,11 +656,11 @@ struct FrameFixture {
 impl FrameFixture {
     fn new(env: &GpuTestEnv, second: &SecondDevice) -> Self {
         let mut renderer = Renderer::new(env.device()).expect("a renderer");
-        let client_buffer = env.buffers().allocate(
+        let client_buffer = env.buffers().allocate_default(
+            env.device(),
             32,
             32,
             Fourcc::ARGB8888,
-            Modifier::LINEAR,
             GbmUsage::Rendering,
         );
         let (client, client_written) = with_desc(&client_buffer, |d| {
@@ -710,11 +732,13 @@ fn frame_full_encode_matches_reference_all_modifiers() {
     let second = env.second_device();
     let mut fx = FrameFixture::new(&env, &second);
     let mut failures = Vec::new();
-    for (name, modifier) in DG2_MODIFIERS {
+    for (name, modifier) in device_modifiers(env.device(), Fourcc::ARGB8888) {
         for format in [Fourcc::ARGB8888, Fourcc::XRGB8888] {
             for usage in [GbmUsage::Rendering, GbmUsage::ScanoutRendering] {
                 let case = format!("{name}/{format:?}/{usage:?}");
-                let buffer = env.buffers().allocate(64, 64, format, modifier, usage);
+                let buffer = env
+                    .buffers()
+                    .allocate_with_fallback(64, 64, format, modifier, usage);
                 let target = import_target(&fx.renderer, &buffer);
                 let mut scene = fx
                     .renderer
@@ -764,10 +788,20 @@ fn partial_encode_preserves_outside_damage() {
     let mut fx = FrameFixture::new(&env, &second);
     let damage = rect(DAMAGE.0, DAMAGE.1, DAMAGE.2, DAMAGE.3);
     let mut failures = Vec::new();
-    for (name, modifier) in [DG2_MODIFIERS[0], DG2_MODIFIERS[3]] {
-        let buffer =
-            env.buffers()
-                .allocate(64, 64, Fourcc::ARGB8888, modifier, GbmUsage::Rendering);
+    let mods = device_modifiers(env.device(), Fourcc::ARGB8888);
+    let partial_mods = if mods.len() >= 2 {
+        vec![mods[0].clone(), mods[mods.len() - 1].clone()]
+    } else {
+        mods
+    };
+    for (name, modifier) in partial_mods {
+        let buffer = env.buffers().allocate_with_fallback(
+            64,
+            64,
+            Fourcc::ARGB8888,
+            modifier,
+            GbmUsage::Rendering,
+        );
         let target = import_target(&fx.renderer, &buffer);
         let mut scene = fx
             .renderer
@@ -792,7 +826,7 @@ fn partial_encode_preserves_outside_damage() {
             Fourcc::ARGB8888,
             &[(fx.ref_ops(), EncodeDamage::Full), (frame2_ops(), partial)],
         );
-        failures.extend(check(&env, name, &expected, &actual, &frame_blended()).err());
+        failures.extend(check(&env, &name, &expected, &actual, &frame_blended()).err());
     }
     assert_matches(failures);
     drop((fx, second));
@@ -804,13 +838,9 @@ fn encode_clamps_and_scrubs_nan() {
     let env = GpuTestEnv::new("encode_clamps_and_scrubs_nan");
     let second = env.second_device();
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
-    let buffer = env.buffers().allocate(
-        16,
-        16,
-        Fourcc::ARGB8888,
-        Modifier::LINEAR,
-        GbmUsage::Rendering,
-    );
+    let buffer =
+        env.buffers()
+            .allocate_default(env.device(), 16, 16, Fourcc::ARGB8888, GbmUsage::Rendering);
     let target = import_target(&renderer, &buffer);
     let mut scene = renderer.create_scene(frame_size(16, 16)).expect("a scene");
     let mut backdrops = Backdrops::new();
@@ -857,13 +887,9 @@ fn pq_encode_into_an_8_bit_target_is_refused() {
     let env = GpuTestEnv::new("pq_encode_into_an_8_bit_target_is_refused");
     let second = env.second_device();
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
-    let buffer = env.buffers().allocate(
-        8,
-        8,
-        Fourcc::XRGB8888,
-        Modifier::LINEAR,
-        GbmUsage::Rendering,
-    );
+    let buffer =
+        env.buffers()
+            .allocate_default(env.device(), 8, 8, Fourcc::XRGB8888, GbmUsage::Rendering);
     let target = import_target(&renderer, &buffer);
     let mut scene = renderer.create_scene(frame_size(8, 8)).expect("a scene");
     let mut backdrops = Backdrops::new();
@@ -917,13 +943,9 @@ fn dropped_recorder_submits_nothing() {
     let env = GpuTestEnv::new("dropped_recorder_submits_nothing");
     let second = env.second_device();
     let mut fx = FrameFixture::new(&env, &second);
-    let buffer = env.buffers().allocate(
-        64,
-        64,
-        Fourcc::ARGB8888,
-        Modifier::LINEAR,
-        GbmUsage::Rendering,
-    );
+    let buffer =
+        env.buffers()
+            .allocate_default(env.device(), 64, 64, Fourcc::ARGB8888, GbmUsage::Rendering);
     let target = import_target(&fx.renderer, &buffer);
     let mut scene = fx
         .renderer
@@ -984,13 +1006,8 @@ fn sampled_client_dmabuf_gets_read_fence() {
     let second = env.second_device();
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
     let alloc = || {
-        env.buffers().allocate(
-            32,
-            32,
-            Fourcc::ARGB8888,
-            Modifier::LINEAR,
-            GbmUsage::Rendering,
-        )
+        env.buffers()
+            .allocate_default(env.device(), 32, 32, Fourcc::ARGB8888, GbmUsage::Rendering)
     };
     let (client_buffer, target_buffer, gate_buffer) = (alloc(), alloc(), alloc());
     let target = import_target(&renderer, &target_buffer);
@@ -1086,7 +1103,7 @@ fn encode_alpha_one(
 ) -> Result<(), String> {
     let buffer = env
         .buffers()
-        .allocate(16, 16, format, Modifier::LINEAR, GbmUsage::Rendering);
+        .allocate_default(env.device(), 16, 16, format, GbmUsage::Rendering);
     let target = import_target(renderer, &buffer);
     let mut scene = renderer.create_scene(frame_size(16, 16)).expect("a scene");
     let mut backdrops = Backdrops::new();
@@ -1167,9 +1184,9 @@ fn rgba_layouts_match_reference() {
     }
     let mut failures = Vec::new();
     for format in [Fourcc::ABGR8888, Fourcc::XBGR8888] {
-        let buffer = env
-            .buffers()
-            .allocate(32, 16, format, Modifier::LINEAR, GbmUsage::Rendering);
+        let buffer =
+            env.buffers()
+                .allocate_default(env.device(), 32, 16, format, GbmUsage::Rendering);
         let target = import_target(&renderer, &buffer);
         let mut scene = renderer.create_scene(frame_size(32, 16)).expect("a scene");
         let mut backdrops = Backdrops::new();
@@ -1205,9 +1222,9 @@ fn x_formats_are_opaque() {
         assert_eq!(t.opaque(), opaque, "{format:?}");
     }
     for (format, opaque) in [(Fourcc::ARGB8888, false), (Fourcc::XRGB8888, true)] {
-        let buffer = env
-            .buffers()
-            .allocate(16, 16, format, Modifier::LINEAR, GbmUsage::Rendering);
+        let buffer =
+            env.buffers()
+                .allocate_default(env.device(), 16, 16, format, GbmUsage::Rendering);
         let texture = with_desc(&buffer, |d| renderer.import_texture(d)).expect("a texture");
         assert_eq!(texture.opaque(), opaque, "dmabuf {format:?}");
         let target = import_target(&renderer, &buffer);
@@ -1229,13 +1246,9 @@ fn x_formats_are_opaque() {
 fn imported_textures_say_who_waits_for_their_writers() {
     let env = GpuTestEnv::new("imported_textures_say_who_waits_for_their_writers");
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
-    let buffer = env.buffers().allocate(
-        16,
-        16,
-        Fourcc::ARGB8888,
-        Modifier::LINEAR,
-        GbmUsage::Rendering,
-    );
+    let buffer =
+        env.buffers()
+            .allocate_default(env.device(), 16, 16, Fourcc::ARGB8888, GbmUsage::Rendering);
     let waited = with_desc(&buffer, |d| renderer.import_texture(d)).expect("a texture");
     let awaited =
         with_desc(&buffer, |d| renderer.import_awaited_texture(d)).expect("an awaited texture");
@@ -1272,11 +1285,11 @@ fn draw_one_to_one(
     blend: bool,
 ) -> Image8 {
     let (w, h) = (texture.size().w(), texture.size().h());
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         w.unsigned_abs(),
         h.unsigned_abs(),
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = import_target(renderer, &buffer);
@@ -1514,13 +1527,9 @@ fn update_texture_with_overlapping_damage_stages_each_texel_once() {
 /// Records a frame that fails at submit, before the queue sees it: it waits for a fence
 /// that cannot be imported (a pipe, refused before Vulkan sees it).
 fn fail_a_frame(env: &GpuTestEnv, renderer: &mut Renderer) {
-    let buffer = env.buffers().allocate(
-        8,
-        8,
-        Fourcc::ARGB8888,
-        Modifier::LINEAR,
-        GbmUsage::Rendering,
-    );
+    let buffer =
+        env.buffers()
+            .allocate_default(env.device(), 8, 8, Fourcc::ARGB8888, GbmUsage::Rendering);
     let target = import_target(renderer, &buffer);
     let mut scene = renderer.create_scene(frame_size(8, 8)).expect("a scene");
     let mut backdrops = Backdrops::new();
@@ -1711,6 +1720,23 @@ fn sample_fast_cleared_client_buffers_rc_ccs_and_cc() {
         probe::serve(case);
         return;
     }
+    // This test specifically verifies Intel DG2 RC_CCS / RC_CCS_CC fast clears via
+    // INTEL_DEBUG=perf; skip cleanly when the active GPU does not advertise both modifiers.
+    {
+        let env = GpuTestEnv::new("sample_fast_cleared_client_buffers_rc_ccs_and_cc_probe");
+        let render = env.device().formats().render_modifiers(Fourcc::ARGB8888);
+        let has_dg2_ccs = render
+            .iter()
+            .any(|m| m.modifier == Modifier(0x0100_0000_0000_000a))
+            && render
+                .iter()
+                .any(|m| m.modifier == Modifier(0x0100_0000_0000_000c));
+        env.finish();
+        if !has_dg2_ccs {
+            eprintln!("skipping DG2 RC_CCS/RC_CCS_CC fast-clear proof: GPU lacks both modifiers");
+            return;
+        }
+    }
     // The probe children run first, while this process holds no GPU slot and no device:
     // each child takes a slot of its own under the machine-wide limit.
     let mut failures: Vec<String> = probe::inherited_intel_debug().into_iter().collect();
@@ -1772,11 +1798,11 @@ fn sample_client(
     let client_buffer = env
         .buffers()
         .allocate(size, size, format, modifier, GbmUsage::Rendering);
-    let target_buffer = env.buffers().allocate(
+    let target_buffer = env.buffers().allocate_default(
+        env.device(),
         size,
         size,
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = import_target(renderer, &target_buffer);
@@ -2152,15 +2178,20 @@ fn churn_textures_and_scenes_back_to_baseline() {
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
     let pixels = argb_gradient(32, 32, 7);
     let iteration = |env: &GpuTestEnv, renderer: &mut Renderer, i: usize| {
-        let (name, modifier) = DG2_MODIFIERS[i % DG2_MODIFIERS.len()];
-        let target_buffer =
-            env.buffers()
-                .allocate(32, 32, Fourcc::ARGB8888, modifier, GbmUsage::Rendering);
-        let client_buffer = env.buffers().allocate(
+        let mods = device_modifiers(env.device(), Fourcc::ARGB8888);
+        let (name, modifier) = &mods[i % mods.len()];
+        let target_buffer = env.buffers().allocate_with_fallback(
+            32,
+            32,
+            Fourcc::ARGB8888,
+            *modifier,
+            GbmUsage::Rendering,
+        );
+        let client_buffer = env.buffers().allocate_default(
+            env.device(),
             32,
             32,
             Fourcc::XRGB8888,
-            Modifier::LINEAR,
             GbmUsage::Rendering,
         );
         let target = import_target(renderer, &target_buffer);
@@ -2419,8 +2450,9 @@ fn measure_4k_fp16_frame() {
     let (w, h) = (3840, 2160);
     let mut env = GpuTestEnv::for_timing("measure_4k_fp16_frame");
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
-    let (modifier_name, modifier) = DG2_MODIFIERS[3];
-    let buffer = env.buffers().allocate(
+    let mods = device_modifiers(env.device(), Fourcc::ARGB8888);
+    let (modifier_name, modifier) = mods.last().expect("a render modifier").clone();
+    let buffer = env.buffers().allocate_with_fallback(
         w as u32,
         h as u32,
         Fourcc::ARGB8888,
@@ -2565,8 +2597,9 @@ fn measure_split_4k() {
     let (w, h) = (3840, 2160);
     let mut env = GpuTestEnv::for_timing("measure_split_4k");
     let mut renderer = Renderer::new(env.device()).expect("a renderer");
-    let (modifier_name, modifier) = DG2_MODIFIERS[3];
-    let buffer = env.buffers().allocate(
+    let mods = device_modifiers(env.device(), Fourcc::ARGB8888);
+    let (modifier_name, modifier) = mods.last().expect("a render modifier").clone();
+    let buffer = env.buffers().allocate_with_fallback(
         w as u32,
         h as u32,
         Fourcc::ARGB8888,

@@ -777,9 +777,19 @@ fn ui_titles_survive_ten_device_rebuilds() {
     let places = [place(120), place(180)];
     let mut rig: Rig<VkTexture> = Rig::new(TextCacheLimits::default());
     let mut device = own_device(&env, &census);
+    let policy = if device
+        .formats()
+        .render_modifiers(koke_gpu::Fourcc::XRGB8888)
+        .iter()
+        .any(|m| m.modifier == koke_gpu::Modifier::LINEAR)
+    {
+        crate::vk_smithay::ModifierPolicy::Linear
+    } else {
+        crate::vk_smithay::ModifierPolicy::Tiled
+    };
     let mut vk = VkRenderer::new(
         koke_render::Renderer::new(&device).expect("koke-render"),
-        crate::vk_smithay::ModifierPolicy::Linear,
+        policy,
     );
     for place in &places {
         prepare(&mut rig, &mut vk, &revision, place);
@@ -826,7 +836,7 @@ fn ui_titles_survive_ten_device_rebuilds() {
         let next_device = own_device(&env, &census);
         let next = VkRenderer::new(
             koke_render::Renderer::new(&next_device).expect("koke-render"),
-            crate::vk_smithay::ModifierPolicy::Linear,
+            policy,
         );
         for place in &places {
             let earlier = texts(&mut rig, &vk, &revision, place);

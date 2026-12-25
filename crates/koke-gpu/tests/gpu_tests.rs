@@ -15,8 +15,8 @@ use koke_gpu::{
 };
 
 use support::{
-    CLEAR, CLEAR_8BIT, DG2_MODIFIERS, Frames, Frames10, Pipelines, compare, compare_10bit, full,
-    image_desc, quad, spv, wait,
+    CLEAR, CLEAR_8BIT, Frames, Frames10, Pipelines, compare, compare_10bit, full, image_desc, quad,
+    rgb_modifier, rgb_modifiers, spv, wait,
 };
 
 #[path = "gpu_tests/client_formats.rs"]
@@ -42,6 +42,57 @@ mod support {
         ("RC_CCS", Modifier(0x0100_0000_0000_000a), 1),
         ("RC_CCS_CC", Modifier(0x0100_0000_0000_000c), 2),
     ];
+
+    pub fn nvidia(device: &GpuDevice) -> bool {
+        device.cache_identity().vendor_id == 0x10de
+    }
+
+    pub fn rgb_modifiers(device: &GpuDevice) -> Vec<(String, Modifier, u32)> {
+        let render = device.formats().render_modifiers(Fourcc::ARGB8888);
+        if nvidia(device) {
+            render
+                .iter()
+                .map(|m| (format!("{:#x}", m.modifier.0), m.modifier, m.planes))
+                .collect()
+        } else {
+            let has = |i: usize| render.iter().any(|m| m.modifier == DG2_MODIFIERS[i].1);
+            let slice = if has(2) || has(3) {
+                &DG2_MODIFIERS[..]
+            } else if has(1) {
+                &DG2_MODIFIERS[..2]
+            } else {
+                &DG2_MODIFIERS[..1]
+            };
+            slice
+                .iter()
+                .map(|&(name, modifier, planes)| (name.to_owned(), modifier, planes))
+                .collect()
+        }
+    }
+
+    pub fn rgb_modifier(device: &GpuDevice) -> Modifier {
+        rgb_modifiers(device)[0].1
+    }
+
+    pub fn clear_modifier(device: &GpuDevice) -> Modifier {
+        rgb_modifiers(device).last().expect("an RGB modifier").1
+    }
+
+    pub fn storage_format(device: &GpuDevice, format: Fourcc) -> Fourcc {
+        if nvidia(device) && format == Fourcc::XRGB2101010 {
+            Fourcc::ARGB2101010
+        } else {
+            format
+        }
+    }
+
+    pub fn two_plane_buffer(device: &GpuDevice) -> koke_gpu::ExportedDmabuf {
+        let (format, modifier) = match rgb_modifiers(device).iter().find(|m| m.2 == 2) {
+            Some(&(_, modifier, _)) => (Fourcc::ARGB8888, modifier),
+            None => (Fourcc::NV12, Modifier::LINEAR),
+        };
+        koke_gpu::testing::export_dmabuf(device, format, modifier, 2, (64, 64))
+    }
 
     /// A clear color that FP16 holds exactly.
     pub const CLEAR: [f32; 4] = [0.25, 0.5, 0.75, 1.0];
@@ -151,9 +202,10 @@ mod support {
         }
     }
 
-    /// A 64x64 heavy pass of about 20 ms (see `SecondDevice`), to keep work in flight.
+    /// A 64x64 heavy pass to keep work in flight across GPU speeds.
     pub struct Heavy {
         target: koke_gpu::Image,
+        iterations: u32,
     }
 
     impl Heavy {
@@ -164,10 +216,18 @@ mod support {
                 render_target: true,
                 ..ImageUsage::default()
             };
+            // Faster discrete GPUs (e.g. RTX 5070 Ti) finish 350k iterations in ~2 ms,
+            // racing ahead of subsequent CPU submission checks.
+            let iterations = if nvidia(device) {
+                2_000_000
+            } else {
+                Self::ITERATIONS
+            };
             Self {
                 target: device
                     .create_image(&image_desc((64, 64), ImageFormat::Rgba8Unorm, usage))
                     .expect("the heavy target"),
+                iterations,
             }
         }
 
@@ -183,7 +243,7 @@ mod support {
                         &[],
                     )
                     .expect("the heavy pass");
-                pass.draw(&pipelines.heavy, &Self::ITERATIONS.to_ne_bytes(), None)
+                pass.draw(&pipelines.heavy, &self.iterations.to_ne_bytes(), None)
                     .expect("the heavy draw");
             }
             s.submit().expect("the heavy submission")
@@ -193,7 +253,7 @@ mod support {
     /// The two frames of the dmabuf tests on a 64x64 target, and their expected pixels.
     ///
     /// Frame 1: a clear, an opaque red rectangle, a 50% gray rectangle over it and the
-    /// clear, and a 16x16 texture that the second device produced (a LINEAR ARGB8888
+    /// clear, and a 16x16 texture that the second device produced (an ARGB8888
     /// dmabuf) drawn 1:1. Frame 2: only the damage `DAMAGE` is redrawn in blue. Every
     /// color is an exact 8-bit code, and every blended channel lies a quarter code away
     /// from a rounding tie, so only blended pixels may be off by one.
@@ -212,9 +272,9 @@ mod support {
         pub const SIZE: (u32, u32) = (64, 64);
         const RED: PxRect = rect(8, 8, 24, 24);
         const BLEND: PxRect = rect(20, 20, 24, 24);
-        /// 50% gray at 50% opacity, premultiplied: over the clear and red, every channel
-        /// lands on a quarter code (x.25 or x.75).
-        const BLEND_COLOR: [f32; 4] = [0.25, 0.25, 0.25, 0.5];
+        /// Premultiplied gray in exact UNORM8 codes, including alpha, so quantizing
+        /// the source before blending does not change the reference.
+        const BLEND_COLOR: [f32; 4] = [64.0 / 255.0, 64.0 / 255.0, 64.0 / 255.0, 128.0 / 255.0];
         const TEXTURE: PxRect = rect(44, 4, 16, 16);
         const TEXTURE_CLEAR: [f32; 4] = [26.0 / 255.0, 51.0 / 255.0, 77.0 / 255.0, 1.0];
         const TEXTURE_RECT: PxRect = rect(4, 4, 8, 8);
@@ -225,7 +285,7 @@ mod support {
                 16,
                 16,
                 Fourcc::ARGB8888,
-                Modifier::LINEAR,
+                rgb_modifier(env.device()),
                 GbmUsage::Rendering,
             );
             let planes = buffer.planes();
@@ -640,8 +700,8 @@ fn open_unknown_node_fails_with_reasons() {
 }
 
 #[test]
-fn format_table_lists_dg2_render_modifiers() {
-    let env = GpuTestEnv::new("format_table_lists_dg2_render_modifiers");
+fn format_table_lists_render_modifiers() {
+    let env = GpuTestEnv::new("format_table_lists_render_modifiers");
     let table = env.device().formats();
     for format in [
         Fourcc::ARGB8888,
@@ -651,7 +711,7 @@ fn format_table_lists_dg2_render_modifiers() {
         Fourcc::ABGR2101010,
         Fourcc::XBGR2101010,
     ] {
-        for (name, modifier, planes) in DG2_MODIFIERS {
+        for (name, modifier, planes) in rgb_modifiers(env.device()) {
             for list in [
                 table.render_modifiers(format),
                 table.sample_modifiers(format),
@@ -850,7 +910,7 @@ fn wait_semaphores_retire_with_their_submission() {
 #[test]
 fn import_gbm_dmabuf_all_modifiers_as_target_and_sampled() {
     let env = GpuTestEnv::new("import_gbm_dmabuf_all_modifiers_as_target_and_sampled");
-    for (name, modifier, _) in DG2_MODIFIERS {
+    for (name, modifier, _) in rgb_modifiers(env.device()) {
         for format in [
             Fourcc::ARGB8888,
             Fourcc::XRGB8888,
@@ -860,12 +920,15 @@ fn import_gbm_dmabuf_all_modifiers_as_target_and_sampled() {
             Fourcc::XBGR2101010,
         ] {
             for gbm_usage in [GbmUsage::Rendering, GbmUsage::ScanoutRendering] {
-                let buffer = env.buffers().allocate(96, 64, format, modifier, gbm_usage);
+                let storage = support::storage_format(env.device(), format);
+                let buffer = env.buffers().allocate(96, 64, storage, modifier, gbm_usage);
                 let planes = buffer.planes();
+                let mut desc = buffer.desc(&planes);
+                desc.format = format;
                 for usage in [ForeignUsage::RenderTarget, ForeignUsage::Sampled] {
                     let image = env
                         .device()
-                        .import_dmabuf(&buffer.desc(&planes), usage)
+                        .import_dmabuf(&desc, usage)
                         .unwrap_or_else(|e| {
                             panic!("{name} {format:?} {gbm_usage:?} {usage:?}: {e}")
                         });
@@ -883,13 +946,7 @@ fn import_gbm_dmabuf_all_modifiers_as_target_and_sampled() {
 fn import_rejects_unknown_modifier_and_plane_mismatch() {
     let env = GpuTestEnv::new("import_rejects_unknown_modifier_and_plane_mismatch");
     let device = env.device();
-    let buffer = env.buffers().allocate(
-        64,
-        64,
-        Fourcc::ARGB8888,
-        DG2_MODIFIERS[3].1,
-        GbmUsage::Rendering,
-    );
+    let buffer = support::two_plane_buffer(device);
     let planes = buffer.planes();
     let mut unknown = buffer.desc(&planes);
     unknown.modifier = Modifier(0x0100_0000_0000_0099);
@@ -911,17 +968,9 @@ fn import_rejects_unknown_modifier_and_plane_mismatch() {
 }
 
 #[test]
-fn import_rejects_split_bo_ccs_cc() {
-    let env = GpuTestEnv::new("import_rejects_split_bo_ccs_cc");
-    let allocate = || {
-        env.buffers().allocate(
-            64,
-            64,
-            Fourcc::ARGB8888,
-            DG2_MODIFIERS[3].1,
-            GbmUsage::Rendering,
-        )
-    };
+fn import_rejects_split_bo_multiplane() {
+    let env = GpuTestEnv::new("import_rejects_split_bo_multiplane");
+    let allocate = || support::two_plane_buffer(env.device());
     let (a, b) = (allocate(), allocate());
     let a_planes = a.planes();
     let split = [
@@ -955,7 +1004,7 @@ fn import_rejects_split_bo_ccs_cc() {
 #[test]
 fn import_rejects_undersized_dmabuf() {
     let env = GpuTestEnv::new("import_rejects_undersized_dmabuf");
-    for (name, modifier, _) in &DG2_MODIFIERS[..2] {
+    for (name, modifier, _) in rgb_modifiers(env.device()).iter().take(2) {
         let small =
             env.buffers()
                 .allocate(256, 16, Fourcc::ARGB8888, *modifier, GbmUsage::Rendering);
@@ -984,7 +1033,7 @@ fn import_rejects_fds_that_are_not_dmabufs() {
         64,
         64,
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
+        rgb_modifier(env.device()),
         GbmUsage::Rendering,
     );
     let planes = buffer.planes();
@@ -1006,6 +1055,47 @@ fn import_rejects_fds_that_are_not_dmabufs() {
     env.finish();
 }
 
+/// Optional two-GPU transfer. The producer must render LINEAR and the peer
+/// must support sampling and transfer from that allocation.
+#[test]
+#[ignore = "requires KOKE_GPU_PEER pointing at a second physical GPU"]
+fn cross_gpu_linear_preserves_pixels_and_fences() {
+    let path = std::env::var_os("KOKE_GPU_PEER").expect("KOKE_GPU_PEER");
+    let env = GpuTestEnv::new("cross_gpu_linear_preserves_pixels_and_fences");
+    {
+        let peer = env.peer_device(DrmNodeId::from_path(path.as_ref()).expect("peer node"));
+        let local = env.second_device();
+        let mut frames = Frames::new(&env, &local);
+        let buffer = env.buffers().allocate(
+            64,
+            64,
+            Fourcc::ARGB8888,
+            Modifier::LINEAR,
+            GbmUsage::Rendering,
+        );
+        let planes = buffer.planes();
+        let desc = buffer.desc(&planes);
+        let target = env
+            .device()
+            .import_dmabuf(&desc, ForeignUsage::RenderTarget)
+            .expect("LINEAR render target");
+        for frame in [1, 2] {
+            let fence = if frame == 1 {
+                frames.frame1(env.device(), &target)
+            } else {
+                frames.frame2(env.device(), &target)
+            };
+            let bytes = peer.read_back(&desc);
+            assert!(fence.is_signaled());
+            compare(&env, "cross-gpu", &bytes, Frames::SIZE, false, |x, y| {
+                Frames::expected(frame, x, y)
+            })
+            .unwrap();
+        }
+    }
+    env.finish();
+}
+
 /// Frame 1, B reads it, frame 2 (damage only), B reads it, on every modifier, format and
 /// GBM usage. B is an independent instance and device; LINEAR is also read by the CPU.
 #[test]
@@ -1014,7 +1104,7 @@ fn independent_consumer_sees_encoded_frame_all_modifiers() {
     let second = env.second_device();
     let mut frames = Frames::new(&env, &second);
     let mut failures = Vec::new();
-    for (name, modifier, _) in DG2_MODIFIERS {
+    for (name, modifier, _) in rgb_modifiers(env.device()) {
         for format in [Fourcc::ARGB8888, Fourcc::XRGB8888] {
             for gbm_usage in [GbmUsage::Rendering, GbmUsage::ScanoutRendering] {
                 let case = format!("{name}/{format:?}/{gbm_usage:?}");
@@ -1076,7 +1166,7 @@ fn independent_consumer_sees_encoded_frame_all_modifiers() {
     env.finish();
 }
 
-/// XR30 and XB30 BOs of the render node as render targets, on every DG2 modifier and GBM
+/// XR30 and XB30 BOs of the render node as render targets, on every tested RGB modifier and GBM
 /// usage: frame 1, B reads it, frame 2 (damage only), B reads it; LINEAR is also read by
 /// the CPU through GBM. Every channel within one 10-bit code.
 #[test]
@@ -1089,15 +1179,17 @@ fn ten_bit_targets_render_known_codes_all_modifiers() {
         (Fourcc::XBGR2101010, ImageFormat::A2b10g10r10Unorm),
     ] {
         let pipelines = Pipelines::new(env.device(), image_format);
-        for (name, modifier, _) in DG2_MODIFIERS {
+        for (name, modifier, _) in rgb_modifiers(env.device()) {
             for gbm_usage in [GbmUsage::Rendering, GbmUsage::ScanoutRendering] {
                 let case = format!("{name}/{format:?}/{gbm_usage:?}");
                 let size = Frames10::SIZE;
+                let storage = support::storage_format(env.device(), format);
                 let buffer = env
                     .buffers()
-                    .allocate(size.0, size.1, format, modifier, gbm_usage);
+                    .allocate(size.0, size.1, storage, modifier, gbm_usage);
                 let planes = buffer.planes();
-                let desc = buffer.desc(&planes);
+                let mut desc = buffer.desc(&planes);
+                desc.format = format;
                 let target = env
                     .device()
                     .import_dmabuf(&desc, ForeignUsage::RenderTarget)
@@ -1146,7 +1238,7 @@ fn pending_foreign_reader_is_waited_before_rerender() {
     let second = env.second_device();
     let mut frames = Frames::new(&env, &second);
     let mut failures = Vec::new();
-    for (name, modifier, _) in DG2_MODIFIERS {
+    for (name, modifier, _) in rgb_modifiers(env.device()) {
         let buffer =
             env.buffers()
                 .allocate(64, 64, Fourcc::ARGB8888, modifier, GbmUsage::Rendering);
@@ -1205,7 +1297,7 @@ fn xrgb8888_target_renders_with_identity_view() {
         64,
         64,
         Fourcc::XRGB8888,
-        DG2_MODIFIERS[2].1,
+        support::clear_modifier(env.device()),
         GbmUsage::ScanoutRendering,
     );
     let planes = buffer.planes();
@@ -1236,7 +1328,7 @@ fn sampled_xrgb8888_ignores_the_x_byte() {
         size.0,
         size.1,
         Fourcc::XRGB8888,
-        Modifier::LINEAR,
+        rgb_modifier(env.device()),
         GbmUsage::Rendering,
     );
     let planes = buffer.planes();
@@ -1250,7 +1342,11 @@ fn sampled_xrgb8888_ignores_the_x_byte() {
     };
     let ready = second.produce_fast_cleared(&buffer.desc(&planes), texel, rect);
     let inside = |x: u32, y: u32| (4..12).contains(&x) && (4..12).contains(&y);
-    let written = buffer.cpu_read();
+    let written = if buffer.desc(&planes).modifier != Modifier::LINEAR {
+        second.read_back(&buffer.desc(&planes))
+    } else {
+        buffer.cpu_read()
+    };
     assert_eq!(written[3], 0x00, "the X byte of a cleared texel");
     assert_eq!(
         written[(5 * 16 + 5) * 4 + 3],
@@ -1318,15 +1414,19 @@ fn foreign_target_fast_clear_read_by_second_device() {
     let env = GpuTestEnv::new("foreign_target_fast_clear_read_by_second_device");
     let second = env.second_device();
     for format in [Fourcc::ARGB8888, Fourcc::XRGB8888] {
-        let buffer =
-            env.buffers()
-                .allocate(512, 512, format, DG2_MODIFIERS[3].1, GbmUsage::Rendering);
+        let buffer = env.buffers().allocate(
+            512,
+            512,
+            format,
+            support::clear_modifier(env.device()),
+            GbmUsage::Rendering,
+        );
         let planes = buffer.planes();
         let desc = buffer.desc(&planes);
         let target = env
             .device()
             .import_dmabuf(&desc, ForeignUsage::RenderTarget)
-            .expect("the RC_CCS_CC target");
+            .expect("the clear target");
         let mut s = env.device().begin_submission().expect("a slot");
         drop(
             s.render(
@@ -1793,6 +1893,7 @@ fn staged_upload_is_recorded_by_a_later_submission() {
 
     let mut s = device.begin_submission().expect("a slot");
     s.record_upload(staged).expect("recorded before any pass");
+    assert_eq!(s.transfer_bytes(), (128, 0));
     let readback = s
         .copy_to_host(Input::Image(&image), full(size))
         .expect("a copy");
@@ -1808,6 +1909,11 @@ fn staged_upload_is_recorded_by_a_later_submission() {
         contract(s.record_upload(late)),
         ContractError::UploadAfterPass
     ));
+    assert_eq!(
+        s.transfer_bytes(),
+        (128, 128),
+        "no padding or rejected upload"
+    );
     let fence = s.submit().expect("submit");
     wait(&fence);
     assert_eq!(readback.bytes().expect("complete"), expected.as_slice());
@@ -1848,7 +1954,7 @@ fn resources_of_another_device_are_refused() {
         size.0,
         size.1,
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
+        rgb_modifier(env.device()),
         GbmUsage::Rendering,
     );
     let planes = buffer.planes();
@@ -2174,7 +2280,7 @@ fn a_hundred_successive_generations_leave_one_device_and_the_memory_baseline() {
                 64,
                 64,
                 Fourcc::ARGB8888,
-                DG2_MODIFIERS[2].1,
+                support::clear_modifier(env.device()),
                 GbmUsage::ScanoutRendering,
             ),
             pixels: (0..16 * 16 * 4).map(|i| (i * 7) as u8).collect(),
@@ -2302,7 +2408,7 @@ fn target_in_inputs_is_error() {
         16,
         16,
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
+        rgb_modifier(env.device()),
         GbmUsage::Rendering,
     );
     let planes = buffer.planes();
@@ -2333,7 +2439,7 @@ fn target_and_input_of_one_bo_is_error() {
         16,
         16,
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
+        rgb_modifier(env.device()),
         GbmUsage::Rendering,
     );
     let planes = buffer.planes();
@@ -2377,7 +2483,7 @@ fn read_only_imports_of_one_bo_share_a_submission() {
         16,
         16,
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
+        rgb_modifier(env.device()),
         GbmUsage::Rendering,
     );
     let planes = buffer.planes();
@@ -2464,7 +2570,7 @@ fn a_written_bo_is_used_through_one_import_per_submission() {
         16,
         16,
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
+        rgb_modifier(env.device()),
         GbmUsage::Rendering,
     );
     let planes = buffer.planes();
@@ -2562,7 +2668,7 @@ fn sync_file_checked_constructor_accepts_only_sync_files() {
         16,
         16,
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
+        rgb_modifier(env.device()),
         GbmUsage::Rendering,
     );
     let dmabuf = buffer.fd().try_clone_to_owned().expect("dup");
@@ -3015,7 +3121,7 @@ fn pipeline_format_mismatch_is_error() {
         16,
         16,
         Fourcc::ABGR8888,
-        Modifier::LINEAR,
+        rgb_modifier(env.device()),
         GbmUsage::Rendering,
     );
     let planes = buffer.planes();
@@ -3070,7 +3176,7 @@ fn missing_usage_is_error() {
         16,
         16,
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
+        rgb_modifier(env.device()),
         GbmUsage::Rendering,
     );
     let planes = buffer.planes();
@@ -3146,11 +3252,12 @@ struct ChurnSetup {
 /// submits and drops everything.
 fn churn_iteration(env: &GpuTestEnv, setup: &ChurnSetup, i: usize) {
     let device = &setup.device;
+    let modifiers = rgb_modifiers(device);
     let texture_buffer = env.buffers().allocate(
         16,
         16,
         Fourcc::ARGB8888,
-        DG2_MODIFIERS[i % 4].1,
+        modifiers[i % modifiers.len()].1,
         GbmUsage::Rendering,
     );
     let planes = texture_buffer.planes();
@@ -3219,7 +3326,7 @@ fn churn(test: &str, iterations: usize) {
             64,
             64,
             Fourcc::ARGB8888,
-            DG2_MODIFIERS[2].1,
+            support::clear_modifier(env.device()),
             GbmUsage::ScanoutRendering,
         ),
         pixels: (0..16 * 16 * 4).map(|i| (i * 7) as u8).collect(),

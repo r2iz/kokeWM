@@ -548,7 +548,20 @@ impl<K: ConfigurationKms, H: ChainHolder<K>> TtyConfiguration<'_, K, H> {
                 .get(&head)
                 .copied()
                 .unwrap_or(HeadStart::SDR);
-            let fallbacks = ScanoutFormat::of(start.depth, &render)?.fallbacks();
+            let fallbacks = match ScanoutFormat::of(start.depth, &render) {
+                Ok(format) => format.fallbacks(),
+                Err(ScanoutError::NoRenderFormat(_)) => {
+                    match ScanoutFormat::alpha_fallback(start.depth, &render) {
+                        Some(alpha) => alpha.fallbacks(),
+                        None => {
+                            return Err(
+                                ScanoutError::NoRenderFormat(start.depth.fourccs()[0]).into()
+                            );
+                        }
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            };
             asks.push((head, drive, start, fallbacks));
         }
         let more = asks
@@ -561,7 +574,29 @@ impl<K: ConfigurationKms, H: ChainHolder<K>> TtyConfiguration<'_, K, H> {
                 drive.modifiers = ScanoutModifiers::Implicit;
             }
             let connector = heads.connectors[&head].id;
-            let (held, ids) = kms.prepare_head(connector, &drive, format, &start.color)?;
+            let prepared = match kms.prepare_head(connector, &drive, format, &start.color) {
+                Ok(ok) => ok,
+                Err(err @ (PrepareError::Kms(_) | PrepareError::NoPrimaryFormat { .. }))
+                    if format.fourcc() == start.depth.fourccs()[0] =>
+                {
+                    let Some(alpha) = ScanoutFormat::alpha_fallback(start.depth, &render) else {
+                        return Err(err);
+                    };
+                    let alpha_fallbacks = alpha.fallbacks();
+                    let alpha_format = &alpha_fallbacks[fallback.min(alpha_fallbacks.len() - 1)];
+                    if alpha_format.modifiers() == [Modifier::Invalid] {
+                        drive.modifiers = ScanoutModifiers::Implicit;
+                    }
+                    tracing::info!(
+                        fourcc = %alpha_format.fourcc(),
+                        error = %err,
+                        "retrying head preparation with alpha fourcc"
+                    );
+                    kms.prepare_head(connector, &drive, alpha_format, &start.color)?
+                }
+                Err(err) => return Err(err),
+            };
+            let (held, ids) = prepared;
             on.push(PreparedHead {
                 head,
                 connector,

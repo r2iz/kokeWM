@@ -324,7 +324,14 @@ fn released_while_running(hold: bool) -> bool {
     );
     assert!(vk.take_submitted_inputs().is_empty(), "nothing recorded it");
 
-    vk.set_gpu_delay(Duration::from_millis(30))
+    // Faster discrete GPUs (e.g. RTX 5070 Ti) run the calibrated delay loop much faster
+    // than Arc A770; use the full MAX_DELAY_ITERATIONS (40 ms) budget on NVIDIA.
+    let delay_ms = if vk.gpu().cache_identity().vendor_id == 0x10de {
+        40
+    } else {
+        30
+    };
+    vk.set_gpu_delay(Duration::from_millis(delay_ms))
         .expect("a delay");
     let mut output = scene_of(&mut vk, 16, 16);
     let bo = buffer(&env, 16, 16, DrmFourcc::Xrgb8888);
@@ -355,7 +362,7 @@ fn released_while_running(hold: bool) -> bool {
     fixture.roundtrip(&mut client).expect("roundtrip");
     assert!(
         vk.gpu().completed().expect("the timeline") < point,
-        "the 30 ms frame is still running"
+        "the {delay_ms} ms frame is still running"
     );
     let early = client.is_released(first);
     sync.wait().expect("the frame completes");
@@ -427,7 +434,18 @@ fn offscreen_images_belong_to_the_renderer_generation() {
         let census = Census::default();
         let device = own_device(&env, &census);
         let render = koke_render::Renderer::new(&device).expect("koke-render");
-        let mut vk = VkRenderer::new(render, ModifierPolicy::Linear);
+        let policy = if env
+            .device()
+            .formats()
+            .render_modifiers(koke_gpu::Fourcc::XRGB8888)
+            .iter()
+            .any(|m| m.modifier == koke_gpu::Modifier::LINEAR)
+        {
+            ModifierPolicy::Linear
+        } else {
+            ModifierPolicy::Tiled
+        };
+        let mut vk = VkRenderer::new(render, policy);
         let kept = vk
             .create_offscreen(OffscreenKind::Layer, (32, 16).into())
             .expect("a layer");

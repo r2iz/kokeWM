@@ -205,6 +205,9 @@ pub type Textures = [Option<(usize, Filter)>; SAMPLER_BINDINGS];
 /// nothing and leaves every resource's state unchanged.
 #[derive(Debug)]
 pub struct Submission<'d> {
+    /// Logical copy payloads, excluding staging padding and shader traffic.
+    upload_bytes: u64,
+    readback_bytes: u64,
     device: &'d GpuDevice,
     /// `None` once submitted.
     slot: Option<Slot>,
@@ -319,6 +322,8 @@ pub(crate) fn begin(device: &GpuDevice, mut slot: Slot) -> Result<Submission<'_>
         _ => None,
     };
     Ok(Submission {
+        upload_bytes: 0,
+        readback_bytes: 0,
         device,
         slot: Some(slot),
         pending: PendingState::default(),
@@ -335,6 +340,12 @@ pub(crate) fn begin(device: &GpuDevice, mut slot: Slot) -> Result<Submission<'_>
 }
 
 impl<'d> Submission<'d> {
+    /// Bytes recorded for uploads and readbacks, excluding row padding.
+    #[cfg(feature = "testing")]
+    pub fn transfer_bytes(&self) -> (u64, u64) {
+        (self.upload_bytes, self.readback_bytes)
+    }
+
     fn shared(&self) -> &'d DeviceShared {
         &self.device.0
     }
@@ -475,6 +486,12 @@ impl<'d> Submission<'d> {
                 &regions,
             );
         }
+        for region in &regions {
+            let size = region.image_extent;
+            self.upload_bytes += u64::from(size.width)
+                * u64::from(size.height)
+                * u64::from(dst.format().pixel_bytes());
+        }
         self.pending.touch(buffer.state());
         self.keep.buffers.push(buffer);
         self.order = self.order.after(Step::Upload);
@@ -572,6 +589,69 @@ impl<'d> Submission<'d> {
                 &regions,
             );
         }
+        self.upload_bytes += total as u64;
+        self.pending.touch(buffer.state());
+        self.keep.buffers.push(buffer);
+        self.order = self.order.after(Step::Upload);
+        Ok(())
+    }
+
+    /// Records the copy of tightly packed RGB `pixels` into `dst`, an import created to fill
+    /// a sample-only RGB dmabuf (`dmabuf::import_rgb_for_fill`). Follows the same ordering and
+    /// barrier discipline as [`Submission::fill_planes`].
+    pub(crate) fn fill_image(&mut self, dst: &ForeignImage, pixels: &[u8]) -> Result<(), GpuError> {
+        if !dst.belongs_to(self.shared()) {
+            return Err(cross_device(dst.device_epoch(), self.shared().epoch));
+        }
+        self.order.admits(Step::Upload)?;
+        if !dst.fillable() {
+            return Err(missing("upload_dst"));
+        }
+        let Some(bpp) = crate::format::pixel_bytes(dst.format()) else {
+            return Err(ContractError::FormatMismatch.into());
+        };
+        let (w, h) = dst.size();
+        let needed = u64::from(w) * u64::from(h) * u64::from(bpp);
+        if pixels.len() as u64 != needed {
+            return Err(ContractError::OutOfBounds {
+                what: "the contents of the RGB image",
+            }
+            .into());
+        }
+        self.check_aliases([(dst, true)].into_iter())?;
+        let mut buffer = HostBuffer::new(&self.device.0, pixels.len(), HostAccess::OneShot)?;
+        buffer.write()[..pixels.len()].copy_from_slice(pixels);
+        buffer.flush()?;
+        self.wait_for_implicit_fences(dst, Access::Write)?;
+        self.end_pass();
+        self.use_foreign(dst, ImageUse::CopyDst, Contents::Discard, true);
+        self.record_barriers(&[]);
+        let region = vk::BufferImageCopy::default()
+            .buffer_offset(buffer.placement().offset)
+            .image_subresource(
+                vk::ImageSubresourceLayers::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .mip_level(0)
+                    .base_array_layer(0)
+                    .layer_count(1),
+            )
+            .image_extent(vk::Extent3D {
+                width: w,
+                height: h,
+                depth: 1,
+            });
+        // SAFETY: the command buffer is outside a render pass; the staging buffer holds the
+        // whole image (`needed` bytes); `dst` is in TRANSFER_DST_OPTIMAL and has TRANSFER_DST.
+        unsafe {
+            self.shared().device.cmd_copy_buffer_to_image(
+                self.cb(),
+                buffer.placement().buffer,
+                dst.handle(),
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[region],
+            );
+        }
+        self.upload_bytes += needed;
         self.pending.touch(buffer.state());
         self.keep.buffers.push(buffer);
         self.order = self.order.after(Step::Upload);
@@ -986,6 +1066,7 @@ impl<'d> Submission<'d> {
         self.record_barriers(&[host]);
         self.pending.touch(buffer.state());
         self.keep.buffers.push(buffer.clone());
+        self.readback_bytes += len as u64;
         Ok(HostReadback { buffer, stride })
     }
 
@@ -1062,6 +1143,10 @@ impl<'d> Submission<'d> {
             .take()
             .expect("a recording submission has its slot");
         desc.succeeded();
+        tracing::trace!(target: "koke_gpu::transfers",
+            point = point.get(), upload_bytes = self.upload_bytes,
+            readback_bytes = self.readback_bytes, foreign_images = self.foreign.len(),
+            binary_waits = self.waits.len(), "GPU submission");
         if let (Some(marks), Some(timestamps)) = (self.marks.take(), shared.timestamps()) {
             timestamps.submitted(point, marks);
         }

@@ -69,11 +69,29 @@ impl TestBuffers {
         modifier: Modifier,
         usage: GbmUsage,
     ) -> TestBuffer {
+        self.allocate_as(width, height, format, format, modifier, usage)
+    }
+
+    /// Allocates a GBM buffer with `storage_format` and records `format` in the returned
+    /// [`TestBuffer`]'s import description (used when GBM refuses `XRGB2101010` and requires
+    /// `ARGB2101010`, as on NVIDIA).
+    ///
+    /// # Panics
+    /// If GBM cannot allocate the buffer with exactly this modifier.
+    pub fn allocate_as(
+        &self,
+        width: u32,
+        height: u32,
+        storage_format: Fourcc,
+        format: Fourcc,
+        modifier: Modifier,
+        usage: GbmUsage,
+    ) -> TestBuffer {
         let what = format!(
-            "GBM {width}x{height} {format:?} modifier {:#x} {usage:?}",
+            "GBM {width}x{height} {storage_format:?} modifier {:#x} {usage:?}",
             modifier.0
         );
-        let gbm_format = gbm::Format::try_from(format.0)
+        let gbm_format = gbm::Format::try_from(storage_format.0)
             .unwrap_or_else(|_| panic!("{what}: GBM does not know the format"));
         let bo = self
             .gbm
@@ -102,6 +120,90 @@ impl TestBuffers {
             format,
             modifier,
         }
+    }
+
+    /// Allocates a buffer of `format` with `modifier`, falling back from `XRGB2101010` to
+    /// `ARGB2101010` (or `XBGR2101010` to `ABGR2101010`) as GBM storage format when GBM
+    /// returns `InvalidInput` (as on NVIDIA).
+    ///
+    /// # Panics
+    /// If GBM cannot allocate the buffer with either format.
+    pub fn allocate_with_fallback(
+        &self,
+        width: u32,
+        height: u32,
+        format: Fourcc,
+        modifier: Modifier,
+        usage: GbmUsage,
+    ) -> TestBuffer {
+        let gbm_format = gbm::Format::try_from(format.0).unwrap_or_else(|_| {
+            panic!("GBM {width}x{height} {format:?}: GBM does not know the format")
+        });
+        let try_alloc = |fmt: gbm::Format| {
+            self.gbm.create_buffer_object_with_modifiers2::<()>(
+                width,
+                height,
+                fmt,
+                std::iter::once(gbm::Modifier::from(modifier.0)),
+                usage.flags(),
+            )
+        };
+        let bo = match try_alloc(gbm_format) {
+            Ok(bo) => bo,
+            Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
+                let fallback = match format {
+                    Fourcc::XRGB2101010 => Some(Fourcc::ARGB2101010),
+                    Fourcc::XBGR2101010 => Some(Fourcc::ABGR2101010),
+                    _ => None,
+                };
+                if let Some(storage) = fallback {
+                    return self.allocate_as(width, height, storage, format, modifier, usage);
+                }
+                panic!(
+                    "GBM {width}x{height} {format:?} modifier {:#x} {usage:?}: allocation failed: {e}",
+                    modifier.0
+                );
+            }
+            Err(e) => panic!(
+                "GBM {width}x{height} {format:?} modifier {:#x} {usage:?}: allocation failed: {e}",
+                modifier.0
+            ),
+        };
+        let chosen = u64::from(bo.modifier());
+        assert_eq!(
+            chosen, modifier.0,
+            "GBM {width}x{height} {format:?} modifier {:#x} {usage:?}: GBM chose modifier {chosen:#x}",
+            modifier.0
+        );
+        let fd = bo
+            .fd()
+            .unwrap_or_else(|e| panic!("GBM {width}x{height} {format:?}: no dma-buf fd: {e}"));
+        let planes = (0..bo.plane_count() as i32)
+            .map(|plane| (bo.offset(plane), bo.stride_for_plane(plane)))
+            .collect();
+        TestBuffer {
+            bo,
+            fd,
+            planes,
+            width,
+            height,
+            format,
+            modifier,
+        }
+    }
+
+    /// Allocates a buffer of `format` using [`crate::testing::render_modifier`] on `device`
+    /// and [`Self::allocate_with_fallback`].
+    pub fn allocate_default(
+        &self,
+        device: &crate::GpuDevice,
+        width: u32,
+        height: u32,
+        format: Fourcc,
+        usage: GbmUsage,
+    ) -> TestBuffer {
+        let modifier = crate::testing::render_modifier(device, format);
+        self.allocate_with_fallback(width, height, format, modifier, usage)
     }
 }
 
@@ -151,6 +253,11 @@ impl TestBuffer {
             modifier: self.modifier,
             planes,
         }
+    }
+
+    /// The modifier of the buffer.
+    pub fn modifier(&self) -> Modifier {
+        self.modifier
     }
 
     /// The dmabuf fd.

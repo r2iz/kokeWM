@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use koke_gpu::testing::{GbmUsage, GpuTestEnv, SecondDevice};
-use koke_gpu::{ContractError, Fourcc, GpuDevice, GpuError, MemoryCategory, Modifier};
+use koke_gpu::{ContractError, Fourcc, GpuDevice, GpuError, MemoryCategory};
 use koke_render::ops::{DrawOp, Premultiplied};
 use koke_render::reference::Image8;
 use koke_render::{
@@ -57,11 +57,11 @@ fn show(
     layer: &Texture,
     (w, h): (i32, i32),
 ) -> (Image8, koke_resource::retire::GpuPoint) {
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         w.unsigned_abs(),
         h.unsigned_abs(),
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = import_target(renderer, &buffer);
@@ -330,13 +330,9 @@ fn a_returned_layer_waits_for_the_submission_that_samples_it() {
     );
 
     // A slow frame samples the layer; the layer is given back while it runs.
-    let buffer = env.buffers().allocate(
-        64,
-        64,
-        Fourcc::ARGB8888,
-        Modifier::LINEAR,
-        GbmUsage::Rendering,
-    );
+    let buffer =
+        env.buffers()
+            .allocate_default(env.device(), 64, 64, Fourcc::ARGB8888, GbmUsage::Rendering);
     let target = import_target(&renderer, &buffer);
     let mut scene = renderer.create_scene(frame_size(64, 64)).expect("a scene");
     let mut backdrops = Backdrops::new();

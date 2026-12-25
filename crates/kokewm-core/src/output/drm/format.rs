@@ -88,6 +88,13 @@ impl ScanoutFormat {
         Self::for_code(fourcc, render)
     }
 
+    /// The buffers of `depth`'s alpha fourcc (`AR24`, `AR30`), used as a fallback when GBM or
+    /// the primary plane refuses the opaque fourcc (e.g. NVIDIA GBM refuses `XR30`).
+    pub(crate) fn alpha_fallback(depth: ScanoutDepth, render: &FormatSet) -> Option<Self> {
+        let [_, alpha] = depth.fourccs();
+        Self::for_code(alpha, render).ok()
+    }
+
     pub(super) fn for_code(fourcc: Fourcc, render: &FormatSet) -> Result<Self, ScanoutError> {
         let modifiers: Vec<Modifier> = render
             .iter()
@@ -587,6 +594,21 @@ mod tests {
             tiled.on_primary(&FormatSet::default()),
             None,
             "a plane without formats"
+        );
+    }
+
+    #[test]
+    fn alpha_fallback_returns_argb_with_its_render_modifiers() {
+        let render = formats(&[
+            (Fourcc::Xrgb2101010, Modifier::Linear),
+            (Fourcc::Argb2101010, I915_4_TILED),
+        ]);
+        let alpha = ScanoutFormat::alpha_fallback(ScanoutDepth::Bits10, &render).expect("AR30");
+        assert_eq!(alpha.fourcc(), Fourcc::Argb2101010);
+        assert_eq!(alpha.modifiers(), [I915_4_TILED]);
+        assert_eq!(
+            ScanoutFormat::alpha_fallback(ScanoutDepth::Bits8, &render),
+            None
         );
     }
 }

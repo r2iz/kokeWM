@@ -12,7 +12,7 @@ use std::sync::Arc;
 use koke_geom::{Affine2, Rect};
 use koke_gpu::spirv_bounds::Allowance;
 use koke_gpu::testing::{GbmUsage, GpuTestEnv, SecondDevice};
-use koke_gpu::{Fourcc, Modifier, Pipeline, PipelineDesc};
+use koke_gpu::{Fourcc, Pipeline, PipelineDesc};
 use koke_render::ops::{
     CornerRadii, DrawOp, Filter, PlaneDraw, PlanePlace, Premultiplied, Sampling, UserDraw,
     UserSecond, UserSurface, UserValues,
@@ -153,11 +153,11 @@ fn draw(
     ops: Vec<DrawOp<Texture>>,
 ) -> Image8 {
     let (w, h) = SCENE;
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         w.unsigned_abs(),
         h.unsigned_abs(),
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = super::import_target(renderer, &buffer);
@@ -591,11 +591,11 @@ fn output_frame(
     (w, h): (i32, i32),
     ops: Vec<DrawOp<Texture>>,
 ) -> Image8 {
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         w.unsigned_abs(),
         h.unsigned_abs(),
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = super::import_target(renderer, &buffer);
@@ -754,11 +754,11 @@ fn a_user_draw_on_a_layer_draws_its_shader_in_a_frame() {
         )
         .expect("the layer");
     let (w, h) = SCENE;
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         w.unsigned_abs(),
         h.unsigned_abs(),
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = super::import_target(&renderer, &buffer);
@@ -844,11 +844,11 @@ fn a_layer_user_draw_the_budget_lets_through_comes_back_as_drawn() {
         )
         .expect("the layer");
     let (w, h) = SCENE;
-    let buffer = env.buffers().allocate(
+    let buffer = env.buffers().allocate_default(
+        env.device(),
         w.unsigned_abs(),
         h.unsigned_abs(),
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
         GbmUsage::Rendering,
     );
     let target = super::import_target(&renderer, &buffer);

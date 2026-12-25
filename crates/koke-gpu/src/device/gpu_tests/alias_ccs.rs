@@ -78,11 +78,12 @@ fn read_only_aliases_of_a_fast_cleared_ccs_bo_share_a_submission() {
             geometry: Geometry::Quad,
         })
         .expect("the texture pipeline");
+    let frame_mod = crate::testing::render_modifier(device, Fourcc::ARGB8888);
     let frame = env.buffers().allocate(
         SIZE.0,
         SIZE.1,
         Fourcc::ARGB8888,
-        Modifier::LINEAR,
+        frame_mod,
         GbmUsage::Rendering,
     );
     let frame_planes = frame.planes();
@@ -101,11 +102,28 @@ fn read_only_aliases_of_a_fast_cleared_ccs_bo_share_a_submission() {
             .collect::<Vec<u8>>()
     };
 
-    let mut failures = Vec::new();
-    for (name, modifier) in [
+    let render_mods = device.formats().render_modifiers(Fourcc::ARGB8888);
+    let ccs: Vec<(&str, Modifier)> = [
         ("RC_CCS", Modifier(0x0100_0000_0000_000a)),
         ("RC_CCS_CC", Modifier(0x0100_0000_0000_000c)),
-    ] {
+    ]
+    .into_iter()
+    .filter(|&(_, m)| render_mods.iter().any(|info| info.modifier == m))
+    .collect();
+    let test_mods: Vec<(&str, Modifier)> = if !ccs.is_empty() {
+        ccs
+    } else {
+        render_mods
+            .iter()
+            .find(|info| info.modifier != Modifier::LINEAR)
+            .or_else(|| render_mods.first())
+            .map(|info| ("TILED", info.modifier))
+            .into_iter()
+            .collect()
+    };
+    assert!(!test_mods.is_empty(), "no renderable ARGB8888 modifier");
+    let mut failures = Vec::new();
+    for (name, modifier) in test_mods {
         let buffer = env.buffers().allocate(
             SIZE.0,
             SIZE.1,
