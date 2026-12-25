@@ -267,6 +267,18 @@ impl FakeChains {
     ) -> Result<FakeChain, ScanoutError> {
         let allocator =
             host_allocator_on(node).map_err(|e| ScanoutError::Kms(e.to_string().into()))?;
+        // Vulkan may render XR30 even when GBM cannot allocate it. Only
+        // narrow the fake chain's storage choices, not the client formats.
+        let gbm = allocator.0.as_ref();
+        let usage = smithay::backend::allocator::gbm::GbmBufferFlags::RENDERING;
+        let prefer_alpha = !gbm.is_format_supported(Fourcc::Xrgb2101010, usage)
+            && gbm.is_format_supported(Fourcc::Argb2101010, usage)
+            && formats.iter().any(|f| f.code == Fourcc::Argb2101010);
+        let formats = formats
+            .iter()
+            .copied()
+            .filter(|f| !prefer_alpha || f.code != Fourcc::Xrgb2101010)
+            .collect();
         let size = drive.mode.size;
         Ok(FakeScanout::on_crtc(
             crtc,

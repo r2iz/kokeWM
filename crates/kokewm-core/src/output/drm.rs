@@ -222,7 +222,7 @@ impl ScanoutDepth {
 
     /// The scanout formats of this depth, the opaque one first: KMS scans out either.
     /// `KmsScanout::new` takes the first that the primary plane and the renderer share;
-    /// a depth change asks for the opaque one only ([`ScanoutFormat::of`]).
+    /// a depth change tries the opaque format first, then the alpha format.
     pub(crate) fn fourccs(self) -> [Fourcc; 2] {
         match self {
             Self::Bits8 => [Fourcc::Xrgb8888, Fourcc::Argb8888],

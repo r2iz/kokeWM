@@ -1553,7 +1553,8 @@ impl<A: Allocator<Buffer = Dmabuf>> ScanoutChain for FakeScanout<A> {
         self.journal.record(TtyEntry::SetFormat(depth));
         let injected = (self.fail_next_set_format.take())
             .or_else(|| self.set_format_script.pop_front().flatten());
-        let format = ScanoutFormat::of(depth, &self.render_formats)?;
+        let format = ScanoutFormat::of(depth, &self.render_formats)
+            .or_else(|err| ScanoutFormat::alpha_fallback(depth, &self.render_formats).ok_or(err))?;
         let (mode, _, _): (Size<i32, Physical>, Scale<f64>, Transform) = self
             .damage
             .mode()
@@ -1571,7 +1572,9 @@ impl<A: Allocator<Buffer = Dmabuf>> ScanoutChain for FakeScanout<A> {
             Ok(Some(buf)) => buf.format(),
             Ok(None) => return Err(ScanoutError::Exhausted),
             Err(e) => {
-                let Some(alpha) = ScanoutFormat::alpha_fallback(depth, &self.render_formats) else {
+                let Some(alpha) = ScanoutFormat::alpha_fallback(depth, &self.render_formats)
+                    .filter(|alpha| alpha.fourcc() != format.fourcc())
+                else {
                     return Err(ScanoutError::Kms(
                         format!("allocating a scanout buffer: {e:?}").into(),
                     ));
@@ -2311,14 +2314,28 @@ mod tests {
         );
     }
 
-    /// Without the renderer's XR30 nothing is allocated or tested (AR30 is no substitute),
-    /// and the old swapchain stays.
+    /// KmsScanout can use AR30 storage when XR30 is unavailable.
     #[test]
-    fn set_format_to_a_fourcc_the_renderer_cannot_draw_fails_and_keeps_the_buffers() {
+    fn set_format_uses_alpha_storage_when_only_ar30_is_available() {
         let mut rig = Rig::with_render_formats(formats(&[
             (Fourcc::Xrgb8888, Modifier::Linear),
             (Fourcc::Argb2101010, Modifier::Linear),
         ]));
+        rig.settle();
+        let created = rig.created.get();
+        rig.chain.set_format(ScanoutDepth::Bits10).expect("AR30");
+        assert_eq!(
+            rig.chain.format(),
+            (Fourcc::Argb2101010, vec![Modifier::Linear])
+        );
+        assert_eq!(rig.chain.depth(), ScanoutDepth::Bits10);
+        assert_eq!(rig.created.get(), created + 1);
+    }
+
+    /// Without either ten-bit format the old swapchain stays.
+    #[test]
+    fn set_format_to_a_fourcc_the_renderer_cannot_draw_fails_and_keeps_the_buffers() {
+        let mut rig = Rig::with_render_formats(formats(&[(Fourcc::Xrgb8888, Modifier::Linear)]));
         rig.settle();
         let created = rig.created.get();
 
