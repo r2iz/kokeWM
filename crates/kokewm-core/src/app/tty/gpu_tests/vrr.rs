@@ -169,8 +169,23 @@ fn a_head_that_cannot_vary_its_refresh_makes_no_try() {
 /// end leaves it 500 ms later.
 #[test]
 fn a_fullscreen_window_enters_vrr_and_its_end_leaves_it_500_ms_later() {
+    fullscreen_cycle(vrr_head());
+}
+
+#[test]
+fn hdmi_forum_vrr_at_143969_mhz_follows_fullscreen() {
+    let mut head = super::test_head_at(MODE, 143_969).with_vrr_capable(Some(true));
+    head.vrr_range = Ok(Some(VrrRange {
+        min_hz: 48,
+        max_hz: 144,
+        source: VrrRangeSource::HdmiForum,
+    }));
+    fullscreen_cycle(head);
+}
+
+fn fullscreen_cycle(head: HeadFacts) {
     let _slot = GpuSlot::acquire();
-    let mut s = Session::start_heads(&[], LIMITS, vec![vrr_head()]);
+    let mut s = Session::start_heads(&[], LIMITS, vec![head]);
     s.first_frame();
     let mut client = s.connect();
     let toplevel = s.map_window(&mut client);

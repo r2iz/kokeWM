@@ -1070,10 +1070,53 @@ impl<'d> Submission<'d> {
         Ok(HostReadback { buffer, stride })
     }
 
+    fn finish_scanout(&mut self) -> Result<(), GpuError> {
+        for i in 0..self.foreign.len() {
+            let f = &self.foreign[i];
+            if !f.written {
+                continue;
+            }
+            let Some(dst) = f.image.scanout_copy().cloned() else {
+                continue;
+            };
+            let src = f.image.clone();
+            self.check_aliases([(&dst, true)].into_iter())?;
+            self.wait_for_implicit_fences(&dst, Access::Write)?;
+            self.end_pass();
+            self.use_foreign(&src, ImageUse::CopySrc, Contents::Preserve, false);
+            self.use_foreign(&dst, ImageUse::CopyDst, Contents::Discard, true);
+            self.record_barriers(&[]);
+            let (width, height) = src.size();
+            let region = vk::ImageCopy::default()
+                .src_subresource(color_layers(0))
+                .dst_subresource(color_layers(0))
+                .extent(vk::Extent3D {
+                    width,
+                    height,
+                    depth: 1,
+                });
+            // SAFETY: staged_scanout creates distinct, equally sized RGB images
+            // with identical format and TRANSFER_SRC / TRANSFER_DST usage.
+            // Both are acquired above and released by this submission.
+            unsafe {
+                self.shared().device.cmd_copy_image(
+                    self.cb(),
+                    src.handle(),
+                    vk::ImageLayout::TRANSFER_SRC_OPTIMAL,
+                    dst.handle(),
+                    vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                    &[region],
+                );
+            }
+        }
+        Ok(())
+    }
+
     /// Submits the recorded work and returns its completion. On failure, the resource
     /// state is left unchanged. Fails without submitting if a [`Submission::wait_for`]
     /// fence could not be imported.
     pub fn submit(mut self) -> Result<RenderFence, SubmitError> {
+        self.finish_scanout().map_err(submit_error)?;
         if let Some(e) = self.wait_error.take() {
             return Err(submit_error(e));
         }

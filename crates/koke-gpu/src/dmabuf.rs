@@ -199,7 +199,7 @@ struct ForeignImageInner {
     /// A dup of the dmabuf fd for the sync ioctls.
     dmabuf: Option<OwnedFd>,
     size: (u32, u32),
-    /// The image's extent: `size`, or a 4:2:0 import's odd side rounded up to even.
+    /// The image extent includes chroma alignment and verified decoder padding.
     extent: (u32, u32),
     format: Fourcc,
     modifier: Modifier,
@@ -219,6 +219,7 @@ struct ForeignImageInner {
     plane_views_counted: Vec<Tracked>,
     /// Created to be copied to: the import that fills a YCbCr dmabuf ([`import_for_fill`]).
     fillable: bool,
+    scanout_copy: Option<ForeignImage>,
 }
 
 /// The identity of a dma-buf buffer object: the (st_dev, st_ino) of its fds.
@@ -247,7 +248,8 @@ impl ForeignImage {
     /// The extent of the image in texels (width, height): [`size`](Self::size), or for a
     /// 4:2:0 dmabuf of odd width or height that side rounded up to even (Vulkan's 4:2:0
     /// images have even extents). The added column or row is not the picture's; texture
-    /// coordinates are fractions of this extent.
+    /// coordinates are fractions of this extent. A decoder's padded NVIDIA
+    /// allocation can also extend beyond the picture vertically.
     pub fn extent(&self) -> (u32, u32) {
         self.0.extent
     }
@@ -292,8 +294,12 @@ impl ForeignImage {
         if self.is_planar() { &self.0.views } else { &[] }
     }
 
-    /// True for the import that fills a YCbCr dmabuf ([`import_for_fill`]), which
-    /// `Submission::fill_planes` copies to.
+    /// The display card slot associated with this private render image.
+    pub(crate) fn scanout_copy(&self) -> Option<&ForeignImage> {
+        self.0.scanout_copy.as_ref()
+    }
+
+    /// True for the import that receives transfer writes.
     pub(crate) fn fillable(&self) -> bool {
         self.0.fillable
     }
@@ -409,6 +415,51 @@ pub(crate) fn import(
     import_shaped(shared, d, bo, usage, awaited, info, shape)
 }
 
+/// A private renderable image per scanout slot preserves partial updates.
+/// Copy into the display device's LINEAR allocation at the end of each write.
+pub(crate) fn staged_scanout(
+    shared: &Rc<DeviceShared>,
+    d: &DmabufDesc<'_>,
+) -> Result<ForeignImage, ImportError> {
+    let unsupported = || ImportError::UnsupportedModifier {
+        format: d.format,
+        modifier: d.modifier,
+    };
+    if d.modifier != Modifier::LINEAR
+        || d.format != Fourcc::XRGB8888 && d.format != Fourcc::ARGB8888
+    {
+        return Err(unsupported());
+    }
+    let dst = import_rgb_for_fill(shared, d)?;
+    for m in shared.formats.render_modifiers(d.format) {
+        if !m.modifier.is_nvidia_block_linear_uncompressed() {
+            continue;
+        }
+        let export = match crate::device::export::export(
+            shared,
+            d.format,
+            m.modifier,
+            m.planes,
+            (d.width, d.height),
+        ) {
+            Ok(b) => b,
+            Err(crate::device::ExportError::Gpu(e)) => return Err(e.into()),
+            Err(_) => continue,
+        };
+        let mut src = import(
+            shared,
+            &export.desc(&export.planes()),
+            ForeignUsage::RenderTarget,
+            false,
+        )?;
+        Rc::get_mut(&mut src.0)
+            .expect("new private target")
+            .scanout_copy = Some(dst);
+        return Ok(src);
+    }
+    Err(unsupported())
+}
+
 /// Imports the YCbCr dmabuf `d`, which the device exported itself, to fill its color planes
 /// (`Submission::fill_planes`) as a client's producer would write them: an import of the
 /// sampled shape that can also be copied to ([`ImportShape::fill_of`]), whose shape the
@@ -480,7 +531,8 @@ fn import_shaped(
             stride: p.stride,
         })
         .collect();
-    let extent = layout::check_planes(d.format, d.modifier, (d.width, d.height), &spans, bo.size)?;
+    let mut extent =
+        layout::check_planes(d.format, d.modifier, (d.width, d.height), &spans, bo.size)?;
     if extent.0 > info.max_extent.0 || extent.1 > info.max_extent.1 {
         return Err(ImportError::TooLarge);
     }
@@ -542,42 +594,92 @@ fn import_shaped(
         create_info = create_info.push_next(&mut view_formats);
     }
     let device = &shared.device;
-    // SAFETY: the format, modifier, flags, usage, view formats, plane count and extent were
-    // checked against the format table, which was queried with the same shape; the extent
-    // of a 4:2:0 image is even and the layout fits it in the BO; the create info lives on
-    // this frame.
-    let image = unsafe { device.create_image(&create_info, None) }
-        .map_err(|e| shared.allocation_error("vkCreateImage(dmabuf)", e, category))?;
-    let mut partial = PartialImport {
-        shared,
-        image,
-        memory: vk::DeviceMemory::null(),
-        views: Vec::new(),
-    };
-    if native {
-        if layouts.len() != 2 {
-            return Err(ImportError::PlaneLayout);
-        }
-        for (layout, aspect_mask) in layouts.iter().zip([
-            vk::ImageAspectFlags::MEMORY_PLANE_0_EXT,
-            vk::ImageAspectFlags::MEMORY_PLANE_1_EXT,
-        ]) {
-            // SAFETY: the two memory planes of the selected DRM modifier.
-            let actual = unsafe {
-                device.get_image_subresource_layout(
-                    image,
-                    vk::ImageSubresource {
-                        aspect_mask,
-                        mip_level: 0,
-                        array_layer: 0,
-                    },
-                )
-            };
-            if actual.offset != layout.offset || actual.row_pitch != layout.row_pitch {
+    // Search only even heights in the next 512 rows. Alignment padding
+    // between Y and UV means offset / pitch need not be an integer.
+    let mut low = extent.1 / 2;
+    let mut high = extent.1.saturating_add(512).min(info.max_extent.1) / 2;
+    let (image, mut partial) = loop {
+        // SAFETY: the format, modifier, flags, usage, view formats, plane count and extent were
+        // checked against the format table, which was queried with the same shape; the extent
+        // of a 4:2:0 image is even and the layout fits it in the BO; the create info lives on
+        // this frame.
+        let image = unsafe { device.create_image(&create_info, None) }
+            .map_err(|e| shared.allocation_error("vkCreateImage(dmabuf)", e, category))?;
+        let partial = PartialImport {
+            shared,
+            image,
+            memory: vk::DeviceMemory::null(),
+            views: Vec::new(),
+        };
+        if native {
+            if layouts.len() != 2 {
                 return Err(ImportError::PlaneLayout);
             }
+            let mut uv_offset = 0;
+            for (layout, aspect_mask) in layouts.iter().zip([
+                vk::ImageAspectFlags::MEMORY_PLANE_0_EXT,
+                vk::ImageAspectFlags::MEMORY_PLANE_1_EXT,
+            ]) {
+                // SAFETY: the two memory planes of the selected DRM modifier.
+                let actual = unsafe {
+                    device.get_image_subresource_layout(
+                        image,
+                        vk::ImageSubresource {
+                            aspect_mask,
+                            mip_level: 0,
+                            array_layer: 0,
+                        },
+                    )
+                };
+                if actual.row_pitch != layout.row_pitch {
+                    return Err(ImportError::PlaneLayout);
+                }
+                if aspect_mask == vk::ImageAspectFlags::MEMORY_PLANE_0_EXT {
+                    if actual.offset != layout.offset {
+                        return Err(ImportError::PlaneLayout);
+                    }
+                } else {
+                    uv_offset = actual.offset;
+                }
+            }
+            if uv_offset != layouts[1].offset {
+                if shape.usage.contains(vk::ImageUsageFlags::TRANSFER_DST) {
+                    return Err(ImportError::PlaneLayout);
+                }
+                // For a fixed block layout a taller Y plane cannot put UV
+                // earlier. Each rejected image is destroyed before the retry.
+                if uv_offset < layouts[1].offset {
+                    low = extent.1 / 2 + 1;
+                } else {
+                    high = extent.1 / 2 - 1;
+                }
+                let pitch = layouts[0].row_pitch;
+                let span = layouts[1].offset.saturating_sub(layouts[0].offset);
+                let limit = span.checked_div(pitch).ok_or(ImportError::PlaneLayout)? / 2;
+                high = high.min(u32::try_from(limit).unwrap_or(u32::MAX));
+                while low <= high {
+                    let mid = low + (high - low) / 2;
+                    if let Ok(candidate) = layout::check_planes(
+                        d.format,
+                        d.modifier,
+                        (extent.0, mid * 2),
+                        &spans,
+                        bo.size,
+                    ) {
+                        extent = candidate;
+                        break;
+                    }
+                    high = mid - 1;
+                }
+                if low > high {
+                    return Err(ImportError::PlaneLayout);
+                }
+                create_info.extent.height = extent.1;
+                continue;
+            }
         }
-    }
+        break (image, partial);
+    };
     let (memory, bytes) = import_memory(shared, image, &dmabuf, bo.size, category)?;
     partial.memory = memory;
     // SAFETY: the memory is a new dedicated import for this image and is bound once.
@@ -647,6 +749,7 @@ fn import_shaped(
         bo_state: shared.foreign_bo_state(bo.id),
         counted: Some(shared.census.track_bytes(category.census_key(), bytes)),
         plane_views_counted,
+        scanout_copy: None,
         fillable: shape.usage.contains(vk::ImageUsageFlags::TRANSFER_DST),
     })))
 }

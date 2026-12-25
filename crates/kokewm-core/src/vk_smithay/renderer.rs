@@ -81,6 +81,7 @@ pub(crate) struct VkRenderer {
     /// With the start-up check of the client formats it samples from (ADR-029 decision 30);
     /// a rebuilt device must give the same (decision 38).
     formats: RendererFormats,
+    peer_scanout: Option<FormatSet>,
     dmabuf_textures: ImportCache<VkTexture>,
     /// The client dmabufs found unusable (koke-gpu's `ImportFault::Unusable`): never
     /// imported again while they live, drawn as [`Self::blank`].
@@ -139,6 +140,7 @@ impl VkRenderer {
             filters: TextureFilters::default(),
             debug_flags: DebugFlags::empty(),
             formats,
+            peer_scanout: None,
             dmabuf_textures: ImportCache::bounded(ImportLimits::CLIENT_TEXTURES),
             unusable: ImportCache::new(),
             blank: None,
@@ -240,7 +242,32 @@ impl VkRenderer {
     /// The formats the renderer can render to, filtered by the policy (for
     /// `DrmCompositor::new` and the host's formats).
     pub(crate) fn render_formats(&self) -> FormatSet {
-        self.formats.render.clone()
+        self.peer_scanout
+            .as_ref()
+            .unwrap_or(&self.formats.render)
+            .clone()
+    }
+
+    /// Negotiate only portable SDR slots for a separate KMS GPU. Do not
+    /// expose the staging path to capture clients or change sample feedback.
+    pub(crate) fn use_peer_scanout(&mut self) {
+        let formats = [DrmFourcc::Xrgb8888, DrmFourcc::Argb8888]
+            .into_iter()
+            .map(|code| smithay::backend::allocator::Format {
+                code,
+                modifier: DrmModifier::Linear,
+            })
+            .filter(|f| {
+                self.formats.render.contains(f)
+                    || (self.formats.sample.contains(f)
+                        && self.formats.render.iter().any(|r| {
+                            r.code == f.code
+                                && koke_gpu::Modifier(u64::from(r.modifier))
+                                    .is_nvidia_block_linear_uncompressed()
+                        }))
+            })
+            .collect();
+        self.peer_scanout = Some(formats);
     }
 
     /// The formats the renderer can sample (for the linux-dmabuf feedback).
@@ -510,6 +537,23 @@ impl VkRenderer {
     /// format and modifier for rendering.
     pub(super) fn bind_target(&mut self, d: &Dmabuf) -> Result<RenderTarget, VkSmithayError> {
         let census = self.gpu().census().clone();
+        if let Some(formats) = &self.peer_scanout {
+            use smithay::backend::allocator::Buffer as _;
+            let format = d.format();
+            if !formats.contains(&format) {
+                return Err(VkSmithayError::UnsupportedFormat {
+                    fourcc: format.code,
+                    modifier: format.modifier,
+                });
+            }
+            if let Some(target) = self.dmabuf_targets.get(d) {
+                return Ok(target.clone());
+            }
+            let target = with_dmabuf_desc(d, |desc| self.renderer.import_scanout(desc))?;
+            self.dmabuf_targets
+                .insert(d, target.clone(), census.track(TARGET_CACHE));
+            return Ok(target);
+        }
         bind_capture_target(
             &mut self.dmabuf_targets,
             &self.formats,

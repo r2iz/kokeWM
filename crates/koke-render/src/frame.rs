@@ -732,7 +732,7 @@ pub(crate) fn record_offscreen<'p>(
                 s.render(Target::Image(image), run.load, area, &inputs)?
             }
         };
-        record_draws(render, run.draws, pipeline, texture)?;
+        record_draws(render, run.draws, &inputs, pipeline, texture)?;
         if run.timed == Pass::User {
             s.end_exact_section(Pass::User.tag());
         }
@@ -1180,7 +1180,7 @@ fn record_scene_pass<'p>(
             px_rect(run.area),
             &inputs,
         )?;
-        record_draws(render, run.draws, pipeline, texture)?;
+        record_draws(render, run.draws, &inputs, pipeline, texture)?;
         if run.timed == Pass::User {
             s.end_exact_section(run.timed.tag());
         } else if runs.peek().is_some() {
@@ -1333,7 +1333,7 @@ fn record_pass<'s, 'p>(
     texture: impl Fn(Source) -> Option<(usize, Filter)>,
 ) -> Result<(), GpuError> {
     let render = s.render(target, pass.load, px_rect(pass.area), inputs)?;
-    record_draws(render, &pass.draws, pipeline, texture)
+    record_draws(render, &pass.draws, inputs, pipeline, texture)
 }
 
 /// Records `draws` into `render`, the pass begun: their scissors, pipelines and push
@@ -1341,6 +1341,7 @@ fn record_pass<'s, 'p>(
 fn record_draws<'p>(
     mut render: koke_gpu::RenderPass<'_>,
     draws: &[plan::Draw],
+    inputs: &[Input<'_>],
     pipeline: impl Fn(PipelineKind) -> &'p koke_gpu::Pipeline,
     texture: impl Fn(Source) -> Option<(usize, Filter)>,
 ) -> Result<(), GpuError> {
@@ -1353,14 +1354,18 @@ fn record_draws<'p>(
             // holds what its stages read, the rest is not read.
             push.truncate(p.push_bytes() as usize);
         }
-        render.draw_textures(
-            p,
-            &push,
-            [
-                draw.source.and_then(&texture),
-                draw.second.and_then(&texture),
-            ],
-        )?;
+        let bindings = [
+            draw.source.and_then(&texture),
+            draw.second.and_then(&texture),
+        ];
+        if matches!(draw.push, plan::Push::TextureColor { .. })
+            && let Some((index, _)) = bindings[1]
+            && let Some(Input::Plane(image, 1)) = inputs.get(index)
+            && image.size().1.div_ceil(2) < image.extent().1 / 2
+        {
+            push.limit_picture_rows(image.size().1);
+        }
+        render.draw_textures(p, &push, bindings)?;
     }
     Ok(())
 }

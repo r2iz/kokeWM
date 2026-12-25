@@ -53,6 +53,25 @@ fn format(code: Fourcc, modifier: Modifier) -> Format {
     Format { code, modifier }
 }
 
+#[test]
+fn nvidia_primary_accepts_other_block_heights_only_for_uncompressed_rgb8() {
+    let slot = format(Fourcc::Xrgb8888, Modifier::from(0x0300_0000_0060_6015_u64));
+    let other = Modifier::from(0x0300_0000_0060_6013_u64);
+    assert!(super::primary_takes(slot, format(Fourcc::Abgr8888, other)));
+    assert!(!super::primary_takes(
+        slot,
+        format(Fourcc::Xrgb2101010, other)
+    ));
+    assert!(!super::primary_takes(
+        slot,
+        format(Fourcc::Xrgb8888, Modifier::Linear)
+    ));
+    assert!(!super::primary_takes(
+        slot,
+        format(Fourcc::Xrgb8888, Modifier::from(0x0300_0000_0160_6013_u64))
+    ));
+}
+
 /// What the renderer samples in these tests: XRGB8888 linear and X-tiled, ARGB8888 linear.
 fn render() -> FormatSet {
     FormatSet::from_iter([

@@ -594,9 +594,9 @@ kokectl agent session close "$s"
 
 ## ほかの機械で使う
 
-継続的にテストしている GPU は Intel Arc A770 です。AMD RX 7900 XTX と Intel UHD 620 向けの修正もありますが、両機種での日常利用は未検証です。NVIDIA 公式ドライバへの対応は実験段階です。複数の GPU にまたがる描画・出力と GLES は対象外です。
+継続的にテストしている GPU は Intel Arc A770 です。AMD RX 7900 XTX と Intel UHD 620 向けの修正もありますが、両機種での日常利用は未検証です。NVIDIA 公式ドライバへの対応は実験段階です。描画と出力に別の GPU を使う場合は、出力側の primary node を `KOKE_KMS_NODE` で指定できます（実験的、LINEAR の 8 bit SDR のみ）。GLES は対象外です。
 
-TTY とヘッドレスでは、既定で番号が最も小さい render node を使います。複数の GPU がある場合、TTY と `kokewm --vulkan-driver` は接続済みで有効な出力があるカード、接続済みのカード、その他のカードの順に選びます。同順位では最小番号の render node を使います。`KOKE_GPU_NODE` に `/dev/dri/renderD129` のような絶対パス、`renderD129` のようなノード名、シンボリックリンク、または `/dev/dri/card2` のような primary node を指定すると、その GPU を使います。指定したノードが見つからない場合は起動に失敗します。TTY では選んだ GPU にモニターを接続してください。
+TTY とヘッドレスでは、既定で番号が最も小さい render node を使います。複数の GPU がある場合、TTY と `kokewm --vulkan-driver` は接続済みで有効な出力があるカード、接続済みのカード、その他のカードの順に選びます。同順位では最小番号の render node を使います。`KOKE_GPU_NODE` に `/dev/dri/renderD129` のような絶対パス、`renderD129` のようなノード名、シンボリックリンク、または `/dev/dri/card2` のような primary node を指定すると、その GPU を使います。指定したノードが見つからない場合は起動に失敗します。TTY では出力側の GPU にモニターを接続してください。
 
 ランチャーは選んだノードのカーネルドライバを確認し、i915 と xe なら `intel_icd.json`、amdgpu なら `radeon_icd.json`、nvidia なら `nvidia_icd.json` を選びます。対応するマニフェストが見つからない場合やその他の GPU では Vulkan ローダーに任せます。
 

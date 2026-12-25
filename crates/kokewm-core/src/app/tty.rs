@@ -2637,7 +2637,11 @@ fn open_heads(
         })
     });
     let render_formats = vk.render_formats();
-    let render_node = scanout_node(vk.main_device());
+    let render_node = if vk.gpu().info().primary_node == Some(primary) {
+        scanout_node(vk.main_device())
+    } else {
+        None
+    };
     let scanout_planes = ScanoutPlanes::on(primary.as_dev());
     let chains: ChainMaker<KmsDevice, KmsScanout> = Box::new(DeviceChains::new(
         render_formats,
@@ -2757,7 +2761,11 @@ fn open_check(
     let frame = output_frame(mode, scale.unwrap_or(Scale120::ONE));
     let (gbm, render_formats, cursor_size) =
         (kms.gbm().clone(), vk.render_formats(), kms.cursor_size());
-    let render_node = scanout_node(vk.main_device());
+    let render_node = if vk.gpu().info().primary_node == Some(primary) {
+        scanout_node(vk.main_device())
+    } else {
+        None
+    };
     let chain: ChainBuilder<KmsScanout> = Box::new(move |output| {
         let scanout = KmsScanout::new(
             output,
@@ -2824,10 +2832,20 @@ fn open_renderer(
         .map_err(io_error)?
         .ok_or(LaunchErrorKind::Tty(TtyError::NoDisplayGpu))?;
     let mut devices = VkRenderDeviceFactory::new(node, census, cfg);
+    devices.display_node = crate::backend::tty::node::kms_override().map_err(io_error)?;
     let vk = devices.open_first()?;
     let info = vk.gpu().info();
     tracing::info!(render = ?info.render_node, primary = ?info.primary_node, "gpu");
-    let primary = info.primary_node;
+    let primary = devices.display_node.or(info.primary_node);
+    if primary != info.primary_node {
+        tracing::info!(?primary, "using separate KMS card with linear SDR scanout");
+        if vk.render_formats().iter().next().is_none() {
+            return Err(io_error(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "no shared LINEAR scanout formats",
+            )));
+        }
+    }
     Ok((devices, vk, primary))
 }
 

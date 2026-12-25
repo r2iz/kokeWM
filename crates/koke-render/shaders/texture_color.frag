@@ -15,6 +15,7 @@ layout(push_constant) uniform Quad {
     vec2 uv_origin;
     vec2 uv_s;
     vec2 uv_t;
+    uint picture_rows; // zero for an unpadded image
     vec4 rows[3];  // the matrix to BT.709 in xyz, the function's p0, p1, p2 in w
     ivec4 kinds;   // the function, α's form, the YUV row (0: RGB), the adaptation's flags
     vec4 levels;   // the scale s, the limit Lt, the knee k, the decode's range (0: none)
@@ -30,10 +31,19 @@ layout(location = 0) in vec2 v_uv;
 layout(location = 0) out vec4 o;
 
 void main() {
-    vec4 c = texture(tex, v_uv);
+    vec2 uv = v_uv;
+    vec2 chroma_uv = pc.chroma.xy * v_uv + pc.chroma.zw;
+    // LINEAR filtering must stop at the last visible texel of each
+    // plane. The sampler clamps at the allocation edge, past the crop.
+    if (pc.picture_rows != 0u) {
+        uv.y = min(uv.y, (float(pc.picture_rows) - 0.5) / float(textureSize(tex, 0).y));
+        chroma_uv.y = min(chroma_uv.y, (float((pc.picture_rows + 1u) / 2u) - 0.5)
+            / float(textureSize(cbcr, 0).y));
+    }
+    vec4 c = texture(tex, uv);
     vec2 chroma = vec2(0.0);
     if (pc.kinds.z > 0) {
-        chroma = texture(cbcr, pc.chroma.xy * v_uv + pc.chroma.zw).rg;
+        chroma = texture(cbcr, chroma_uv).rg;
     }
     o = decode_and_adapt(c, chroma, pc.rows, pc.kinds, pc.levels) * pc.color;
 }

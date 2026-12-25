@@ -560,9 +560,9 @@ fn yuv_1088_row_export_read_as_1080_rows_draws_right() {
     let mut failures = Vec::new();
     for format in [Fourcc::NV12, Fourcc::P010] {
         let depth = depth_of(format);
-        let tall = picture((1920, 1088), depth);
+
         let shown = picture((1920, 1080), depth);
-        let [luma, chroma] = tall.plane_bytes();
+
         let modifier = if env
             .device()
             .formats()
@@ -574,47 +574,61 @@ fn yuv_1088_row_export_read_as_1080_rows_draws_right() {
         } else {
             Modifier::LINEAR
         };
-        let export = renderer
-            .gpu()
-            .export_filled_ycbcr(format, modifier, (1920, 1088), &[&luma, &chroma])
-            .expect("a 1920 x 1088 export");
-        let planes = export.planes();
-        let mut desc = export.desc(&planes);
-        desc.height = 1080;
-        let texture = renderer.import_texture(&desc).expect("read as 1080 rows");
-        let color = decode(
-            depth,
-            YcbcrModel::new(YcbcrCoefficients::Bt709, YcbcrRange::Limited),
-            ChromaLocation::Type0,
-        );
-        let corner = Rect::from_edges(1856.0, 1016.0, 1920.0, 1080.0).expect("a rect");
-        let draw = yuv_draw(
-            corner,
-            rect(0, 0, 64, 64),
-            Transform::Normal,
-            Filter::Nearest,
-            color,
-        );
-        let drawn = draw_both(
-            &env,
-            &second,
-            &mut renderer,
-            (64, 64),
-            depth,
-            &[shown],
-            &[texture],
-            &[(0, draw)],
-        );
-        let case = format!("{format:?} 1088 rows as 1080");
-        let result = within(
-            &env,
-            &case,
-            (&drawn.0, &drawn.1),
-            draw.dst,
-            PLUS_MINUS_1,
-            (2, 2, 0.0),
-        );
-        failures.extend(result.err());
+        let nvidia = env
+            .device()
+            .formats()
+            .sample_modifiers(format)
+            .iter()
+            .find(|m| m.modifier.is_nvidia_block_linear_uncompressed())
+            .map(|m| m.modifier);
+        for (modifier, rows) in [(modifier, 1088)]
+            .into_iter()
+            .chain(nvidia.map(|m| (m, 1280)))
+        {
+            let tall = picture((1920, rows), depth);
+            let [luma, chroma] = tall.plane_bytes();
+            let export = renderer
+                .gpu()
+                .export_filled_ycbcr(format, modifier, (1920, rows), &[&luma, &chroma])
+                .expect("a padded export");
+            let planes = export.planes();
+            let mut desc = export.desc(&planes);
+            desc.height = 1080;
+            let texture = renderer.import_texture(&desc).expect("read as 1080 rows");
+            let color = decode(
+                depth,
+                YcbcrModel::new(YcbcrCoefficients::Bt709, YcbcrRange::Limited),
+                ChromaLocation::Type0,
+            );
+            let corner = Rect::from_edges(1856.0, 1016.0, 1920.0, 1080.0).expect("a rect");
+            let draw = yuv_draw(
+                corner,
+                rect(0, 0, 64, 64),
+                Transform::Normal,
+                Filter::Nearest,
+                color,
+            );
+            let drawn = draw_both(
+                &env,
+                &second,
+                &mut renderer,
+                (64, 64),
+                depth,
+                std::slice::from_ref(&shown),
+                &[texture],
+                &[(0, draw)],
+            );
+            let case = format!("{format:?} {rows} rows as 1080");
+            let result = within(
+                &env,
+                &case,
+                (&drawn.0, &drawn.1),
+                draw.dst,
+                PLUS_MINUS_1,
+                (2, 2, 0.0),
+            );
+            failures.extend(result.err());
+        }
     }
     assert_matches(failures);
     drop(renderer);

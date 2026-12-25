@@ -21,7 +21,7 @@
 //!   keeps the chain (ADR-021 decision 6). Which planes a frame may use is the frame's
 //!   [`PlaneFlags`]: [`PlaneFlags::COMPOSITE`] composites every element as before.
 //! - `draw`: `render_frame` with the [`FrameFlags`] of the frame's [`PlaneFlags`]
-//!   ([`frame_flags`]; never `ALLOW_PRIMARY_PLANE_SCANOUT_ANY`, m5a-plan 3 の 2). Smithay
+//!   ([`frame_flags`]; except for compatible NVIDIA RGB8 pairs, m5a-plan 3 の 2). Smithay
 //!   assigns the planes first and renders the elements left into the next GBM buffer (P1).
 //!   A render failure makes Smithay forget every buffer (`:2343`). The first frame of a
 //!   swapchain buffer logs its format and modifier. Each frame shows the swapchain's format
@@ -781,9 +781,32 @@ impl ScanoutChain for KmsScanout {
         E: RenderElement<R>,
     {
         self.apply_format_preference();
+        let mut options = frame_flags(flags);
+        // Smithay applies ANY to the whole frame. Restrict it to a single
+        // non-cursor element whose exact layout the primary plane can use.
+        if flags.primary
+            && self.depth() == ScanoutDepth::Bits8
+            && let Some(slot) = self.swapchain_format
+        {
+            let mut scene = elements.iter().filter(|e| e.kind() != Kind::Cursor);
+            if let Some(element) = scene.next()
+                && scene.next().is_none()
+                && let Some(UnderlyingStorage::Wayland(buffer)) = element.underlying_storage(r)
+                && let Ok(dmabuf) = get_dmabuf(buffer)
+                && super::nvidia_primary_pair(slot, dmabuf.format())
+                && self
+                    .compositor
+                    .surface()
+                    .plane_info()
+                    .formats
+                    .contains(&primary_framebuffer_format(dmabuf.format()))
+            {
+                options |= FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT_ANY;
+            }
+        }
         let frame = self
             .compositor
-            .render_frame(r, elements, CLEAR, frame_flags(flags))
+            .render_frame(r, elements, CLEAR, options)
             .map_err(|e| match e {
                 RenderFrameError::PrepareFrame(e) => {
                     frame_error(e, || is_master(self.compositor.surface()))

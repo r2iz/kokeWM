@@ -1055,6 +1055,49 @@ fn import_rejects_fds_that_are_not_dmabufs() {
     env.finish();
 }
 
+/// Render into the peer GPU’s LINEAR scanout slot, including partial damage.
+#[test]
+#[ignore = "requires KOKE_GPU_PEER pointing at a second physical GPU"]
+fn cross_gpu_scanout_preserves_pixels_and_fences() {
+    let path = std::env::var_os("KOKE_GPU_PEER").expect("KOKE_GPU_PEER");
+    let env = GpuTestEnv::new("cross_gpu_scanout_preserves_pixels_and_fences");
+    {
+        let peer = env.peer_device(DrmNodeId::from_path(path.as_ref()).expect("peer node"));
+        let local = env.second_device();
+        for format in [Fourcc::XRGB8888, Fourcc::ARGB8888] {
+            let mut frames = Frames::new(&env, &local);
+            let buffers = koke_gpu::testing::TestBuffers::open(path.as_ref());
+            let buffer =
+                buffers.allocate(64, 64, format, Modifier::LINEAR, GbmUsage::ScanoutRendering);
+            let planes = buffer.planes();
+            let desc = buffer.desc(&planes);
+            let target = env
+                .device()
+                .import_scanout(&desc)
+                .expect("LINEAR render target");
+            for frame in [1, 2] {
+                let fence = if frame == 1 {
+                    frames.frame1(env.device(), &target)
+                } else {
+                    frames.frame2(env.device(), &target)
+                };
+                let bytes = peer.read_back(&desc);
+                assert!(fence.is_signaled());
+                compare(
+                    &env,
+                    "cross-gpu",
+                    &bytes,
+                    Frames::SIZE,
+                    format == Fourcc::XRGB8888,
+                    |x, y| Frames::expected(frame, x, y),
+                )
+                .unwrap();
+            }
+        }
+    }
+    env.finish();
+}
+
 /// Optional two-GPU transfer. The producer must render LINEAR and the peer
 /// must support sampling and transfer from that allocation.
 #[test]

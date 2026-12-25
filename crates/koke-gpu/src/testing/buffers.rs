@@ -44,7 +44,7 @@ impl TestBuffers {
     ///
     /// # Panics
     /// If the node cannot be opened or GBM cannot use it.
-    pub(crate) fn open(node: &Path) -> Self {
+    pub fn open(node: &Path) -> Self {
         let file = File::options()
             .read(true)
             .write(true)

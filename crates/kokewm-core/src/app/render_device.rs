@@ -113,6 +113,7 @@ pub(crate) enum RenderDeviceError {
 /// Opens the Vulkan renderer of each generation on one render node.
 pub(crate) struct VkRenderDeviceFactory {
     node: DrmNodeId,
+    pub(super) display_node: Option<DrmNodeId>,
     census: Census,
     validation: koke_gpu::Validation,
     modifiers: ModifierPolicy,
@@ -129,6 +130,7 @@ impl VkRenderDeviceFactory {
     pub(crate) fn new(node: DrmNodeId, census: &Census, cfg: &LaunchConfig) -> Self {
         Self {
             node,
+            display_node: None,
             census: census.clone(),
             validation: cfg.validation.device_validation(),
             modifiers: cfg.modifiers,
@@ -198,6 +200,9 @@ impl VkRenderDeviceFactory {
         tell_left_out(&client)?;
         self.session.get_or_insert_with(|| client.clone());
         let mut vk = VkRenderer::with_client_formats(render, self.modifiers, client);
+        if self.display_node.is_some() && self.display_node != gpu.info().primary_node {
+            vk.use_peer_scanout();
+        }
         if let Some(delay) = self.gpu_delay {
             vk.set_gpu_delay(delay)?;
         }

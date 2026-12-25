@@ -228,12 +228,13 @@ fn scanout_formats(plane: &FormatSet, render: &FormatSet) -> FormatSet {
 }
 
 /// Whether the primary plane, its swapchain's buffers in `swapchain`, takes a client buffer
-/// in `buffer`: without `ALLOW_PRIMARY_PLANE_SCANOUT_ANY` (m5a-plan 3 の 2), Smithay's primary
+/// in `buffer`: except for uncompressed NVIDIA RGB8 pairs, without `ALLOW_PRIMARY_PLANE_SCANOUT_ANY` (m5a-plan 3 の 2), Smithay's primary
 /// plane takes it only if the framebuffer it makes of it ([`primary_framebuffer_format`]) is
 /// in the swapchain's format, and composites another one without a reason
 /// (`try_assign_primary_plane`, `:2993-3007`).
 pub(crate) fn primary_takes(swapchain: Format, buffer: Format) -> bool {
     primary_framebuffer_format(buffer) == swapchain
+        || crate::output::drm::nvidia_primary_pair(swapchain, buffer)
 }
 
 /// The formats of an output's primary scanout tranche: the pairs its primary plane takes

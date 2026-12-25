@@ -621,6 +621,22 @@ impl GpuDevice {
         memory::report(&self.0)
     }
 
+    /// Imports a LINEAR SDR scanout slot on a second GPU. When NVIDIA
+    /// cannot render directly, copy the finished frame on the same GPU queue.
+    /// The caller must redraw the entire slot on first use.
+    pub fn import_scanout(&self, d: &DmabufDesc<'_>) -> Result<ForeignImage, ImportError> {
+        if d.modifier == crate::Modifier::LINEAR
+            && self
+                .formats()
+                .render_modifiers(d.format)
+                .iter()
+                .all(|m| m.modifier != d.modifier)
+        {
+            return dmabuf::staged_scanout(&self.0, d);
+        }
+        self.import_dmabuf(d, ForeignUsage::RenderTarget)
+    }
+
     /// Imports a single-BO dmabuf for `usage`. Submissions wait on the GPU for the other
     /// users of its buffer object (its implicit fences) before they use it: for its pending
     /// writers before they read it, for its pending readers and writers before they render

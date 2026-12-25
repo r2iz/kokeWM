@@ -202,6 +202,18 @@ pub(crate) fn primary_framebuffer_format(buffer: Format) -> Format {
     }
 }
 
+/// An NVIDIA RGB8 client may use a different block height or channel
+/// order from the compositor. Keep color eligibility and KMS TEST_ONLY.
+pub(crate) fn nvidia_primary_pair(slot: Format, client: Format) -> bool {
+    [slot, client].iter().all(|f| {
+        matches!(
+            f.code,
+            Fourcc::Xrgb8888 | Fourcc::Argb8888 | Fourcc::Xbgr8888 | Fourcc::Abgr8888
+        ) && crate::drm_modifiers::parse_nvidia_block_linear(f.modifier)
+            .is_some_and(|m| !m.is_compressed())
+    })
+}
+
 /// The bits per color component of the scanout buffers.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ScanoutDepth {

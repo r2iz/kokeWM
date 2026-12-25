@@ -14,11 +14,11 @@ KOKE_GPU_NODE=/dev/dri/renderD129 scripts/check-nvidia.sh -E 'test(yuv) | test(y
 
 NVIDIA の render node が一つなら自動選択する。引数なしでは koke-gpu、koke-render、kokewm-core の通常の試験から Intel DG2 と INTEL_DEBUG に依存する旧 spike_gate を除く。`--smoke` は描画、同期、表示経路と復旧の重点試験を選択する。その他の引数は nextest に渡す。TTY 試験の KMS と座席は模擬で、Vulkan と GBM は実機を使用する。
 
-専用の GitHub Actions ランナーに `self-hosted`、`linux`、`nvidia`、`kokewm` を付け、リポジトリ変数 `KOKE_NVIDIA_RUNNER` を `enabled` にすると、既定ブランチで毎週火曜 03:23 JST と手動実行時に同じ試験を行う。ランナー側にツールと依存関係を用意する。PR を直接実行するトリガーは設けていない。
+専用の隔離された GitHub Actions ランナーに `self-hosted`、`linux`、`nvidia`、`kokewm` を付け、リポジトリ変数 `KOKE_NVIDIA_RUNNER` を `enabled` にする。ランナー側にツールと依存関係を用意する。フォークの `nvidia` に push すると対象コミットのスモークテストを行う。毎週火曜 03:23 JST と手動実行時は全件も実行する。既定ブランチ `main` からの起動でも検証するコードは `nvidia`。PR はトリガーに含めない。2枚目の GPU がある場合はリポジトリ変数 `KOKE_GPU_PEER` にその render node の絶対パスを指定すると、別 GPU のバッファへの出力も試験する。
 
 ## 描画と同期
 
-NV12 と P010 のテストは Y と UV の両方を元のコード値と比較する。620.85.02 で書き込みと読み取りを個別に切り替えたところ、片方だけをネイティブ配置にした場合も色差が不一致だった。両方で同じ modifier を指定し、両面の配置が一致する場合に既存のシェーダーを使う。色差面の追加コピーは行わない。外部デコーダーのパディングが異なる場合は取り込みに失敗する可能性がある。圧縮 YUV は広告対象外。
+NV12 と P010 のテストは Y と UV の両方を元のコード値と比較する。620.85.02 で書き込みと読み取りを個別に切り替えたところ、片方だけをネイティブ配置にした場合も色差が不一致だった。両方で同じ modifier を指定し、両面の配置が一致する場合に既存のシェーダーを使う。色差面の追加コピーは行わない。色差面の位置と輝度面の行幅から縦方向の余白を含む高さを推定できる場合、最大512行の追加を許し、偶数行に絞って二分探索する。両面の位置と行幅が一致し、バッファサイズ内に収まる場合だけ取り込む。圧縮 YUV は広告対象外。
 
 複数 GPU の検証では、LINEAR へ描画できる側を送信元に指定する。次の例は Intel から NVIDIA への ARGB8888 の初回描画と部分更新を、別の Vulkan デバイスで読み戻して画素とフェンスを調べる。
 
@@ -27,9 +27,24 @@ KOKE_GPU_NODE=/dev/dri/renderD128 KOKE_GPU_PEER=/dev/dri/renderD129 \
   scripts/check-gpu.sh -p koke-gpu --test gpu_tests --run-ignored only -E 'test(cross_gpu_linear)'
 ```
 
-この試験は DMA-BUF の暗黙同期を使う。Wayland の明示同期は上記の `explicit_sync` 試験で確認する。実セッションの描画と KMS は引き続き同じ GPU 上で動く。
+この試験は DMA-BUF の暗黙同期を使う。Wayland の明示同期は上記の `explicit_sync` 試験で確認する。通常は描画と KMS に同じ GPU を使う。
+
+### 別の GPU に接続された画面に出力する実験
+
+`KOKE_GPU_NODE` で描画側、`KOKE_KMS_NODE` で出力側の primary node（例 `/dev/dri/card1`）を選ぶ。出力側にモニターを接続し、TTY セッションの起動前に指定する。利用できるのは出力側が確保できて描画側がインポートできる LINEAR の 8 bit SDR のみ。異なるカード間でクライアントの直接表示は使わない。NVIDIA が LINEAR に直接描画できない場合、表示バッファごとに保持したブロックリニア画像から GPU 上で毎回全画面をコピーする。完了フェンスにはコピーを含む。両カードの出力を同時に駆動する機能はない。
+
+次の試験では相手側が SCANOUT と RENDERING の用途で確保した XRGB8888 と ARGB8888 の GBM バッファに描画し、部分更新後の画素と同期を検査する。コネクターや KMS の実際の切り替えは行わない。
+
+```sh
+KOKE_GPU_NODE=/dev/dri/renderD129 KOKE_GPU_PEER=/dev/dri/renderD128 \
+  scripts/check-nvidia.sh --run-ignored only -E 'test(cross_gpu_scanout)'
+```
 
 ## 表示と性能
+
+単一出力の実セッションで `scripts/check-nvidia-display.sh --fullscreen` を手動実行すると、mpv で 90 fps のテスト映像を全画面表示する。VRR を off、always、on-demand の順で試し、設定を保存せずに元のモードに戻す。各区間の fresh と direct はカウンターの差分で、直接表示が一度もない場合は失敗を返す。applied は KMS 設定の適用結果を示す。パネルの実際の追従はモニターの周波数表示でも確認する。
+
+NVIDIA の非圧縮ブロックリニア RGB8 バッファでは、カーソル以外の要素が一つで色変換やキャプチャなどの制約がなく、プライマリプレーンが該当形式をサポートすれば、合成用バッファと異なるブロック高さやチャネル順序も試す。KMS の検査で拒否された場合は合成する。
 
 HDMI Forum VSDB に記録された VRR の最小・最大周波数を読み取る。`kokectl output status` の `range` が `hdmi-forum` でも、実際の有効状態は `applied` で確認する。異なる範囲が併記されている場合は VRR を使わない。
 
@@ -45,6 +60,12 @@ HDMI Forum VSDB に記録された VRR の最小・最大周波数を読み取�
 ## GLES の判断
 
 今回の NVIDIA 向け変更は Vulkan を維持する。既存の DMA-BUF、色変換、同期と描画検証を共有でき、対象の RTX 5070 Ti で Vulkan が利用できる。GLES 専用の対象機器や Vulkan で満たせない要件が出た時点で、シェーダー、HDR、同期、テストの移植コストを再評価する。
+
+## 2026-12-25 の確認結果
+
+RTX 5070 Ti と Intel の実機で、NVIDIA から Intel の LINEAR バッファへの初回描画・部分更新・フェンスを確認した。Intel 側は全端子が未接続のため、Intel のディスプレイへの表示は未確認。NVIDIA の NV12 と P010 では、1920×1280 のバッファから 1920×1080 を取り込む試験で、余白が混入しやすい右下の画素を参照画像と比較した。
+
+直接表示の変更を入れる前の稼働セッションでは、2560×1440、143.969 Hz の HDMI 出力で 90 fps の映像を全画面再生した。VRR の off、always、on-demand で適用状態は順に off、on、on。終了時は on-demand のまま off に戻った。観測区間の flip は約144 Hz で、初回から最終サンプルまでの fresh_frames の増分は 1372、direct_scanout の増分は 0。新しい直接表示経路とパネルの追従は、変更後の TTY セッションで再検証が必要。
 
 ## RTX 5070 Ti での計測例
 

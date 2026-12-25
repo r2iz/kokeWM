@@ -164,6 +164,29 @@ pub(crate) fn session_render_node() -> io::Result<Option<DrmNodeId>> {
         .transpose()
 }
 
+/// An explicit KMS device must resolve to a primary DRM node. Do not
+/// silently drive a different card if the requested one is missing.
+pub(crate) fn kms_override() -> io::Result<Option<DrmNodeId>> {
+    let Some(path) = std::env::var_os("KOKE_KMS_NODE") else {
+        return Ok(None);
+    };
+    let path = PathBuf::from(path);
+    let path = if path.components().count() == 1 {
+        Path::new("/dev/dri").join(path)
+    } else {
+        path
+    };
+    let id = DrmNodeId::from_path(&path)?;
+    let node = DrmNode::from_dev_id(id.as_dev()).map_err(io::Error::other)?;
+    if node.ty() != smithay::backend::drm::NodeType::Primary {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "KOKE_KMS_NODE must name a primary DRM card",
+        ));
+    }
+    Ok(Some(id))
+}
+
 /// The device path of `node` (`DrmNode::from_dev_id(..).dev_path()`, as `app::nested`
 /// finds the render node). Fails with [`TtyError::NodePath`]: Smithay's
 /// `CreateDrmNodeError` as an `io::Error`, or `NotFound` when there is no device path.

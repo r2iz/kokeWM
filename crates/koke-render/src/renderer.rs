@@ -567,6 +567,19 @@ impl Renderer {
         RenderTarget::new(image, size).ok_or(unsupported.into())
     }
 
+    /// Imports a display GPU slot, staging LINEAR output when necessary.
+    pub fn import_scanout(&self, d: &DmabufDesc<'_>) -> Result<RenderTarget, RenderError> {
+        let size = import_size(d)?;
+        let image = self.gpu.import_scanout(d)?;
+        RenderTarget::new(image, size).ok_or_else(|| {
+            ImportError::UnsupportedModifier {
+                format: d.format,
+                modifier: d.modifier,
+            }
+            .into()
+        })
+    }
+
     /// Imports a client dmabuf to render to whose pending readers and writers the caller
     /// waits for before every frame that writes it (a buffer a client handed to a capture
     /// frame, drawn only once it is idle): frames do not wait for them on the GPU

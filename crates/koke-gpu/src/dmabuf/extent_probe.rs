@@ -129,6 +129,7 @@ fn raw_import(
         bo_state: shared.foreign_bo_state(bo.id),
         counted: Some(shared.census.track_bytes(category.census_key(), bytes)),
         plane_views_counted: Vec::new(),
+        scanout_copy: None,
         fillable: false,
     }));
     Ok((image, required))

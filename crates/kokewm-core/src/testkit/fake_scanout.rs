@@ -1367,6 +1367,7 @@ fn primary_takes_format(buffer: &Buffer, swapchain: Format) -> bool {
         code: get_opaque(code).unwrap_or(code),
         modifier,
     } == swapchain
+        || crate::output::drm::nvidia_primary_pair(swapchain, dmabuf.format())
 }
 
 /// Whether Smithay's exporter makes a framebuffer of the client buffer `buffer`, which any

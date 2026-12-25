@@ -1166,6 +1166,12 @@ impl PushBytes {
         self.len = offset;
     }
 
+    /// Byte 56 of TextureColor occupies padding before the decode matrix.
+    pub(crate) fn limit_picture_rows(&mut self, rows: u32) {
+        debug_assert_eq!(self.len, 160);
+        self.buf[56..60].copy_from_slice(&rows.to_ne_bytes());
+    }
+
     pub(crate) fn truncate(&mut self, len: usize) {
         if len < self.len {
             self.len = len;
