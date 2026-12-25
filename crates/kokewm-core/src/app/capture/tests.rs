@@ -409,7 +409,9 @@ fn a_hundred_sessions_of_one_window_are_not_walked_for_another_window_or_the_sha
     let surface = surface.toplevel().unwrap().wl_surface().clone();
 
     fixture.state().take_capture_source_lookups();
-    let _ = fixture.state().commit_route(&surface);
+    let _ = fixture
+        .state()
+        .commit_route(&surface, fixture.state().paced_output(&surface));
     let routed = fixture.state().take_capture_source_lookups();
     let shares = fixture.state().frame_shares();
     let shared = fixture.state().take_capture_source_lookups();

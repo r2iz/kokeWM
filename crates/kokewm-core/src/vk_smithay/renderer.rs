@@ -661,16 +661,25 @@ impl VkRenderer {
             let whole = Rectangle::from_size(shm.size);
             let all = [whole];
             let damage = if damage.is_empty() { &all[..] } else { damage };
-            let damage: Vec<_> = damage
+            let mut clipped = damage
                 .iter()
                 .filter_map(|d| d.intersection(whole))
                 .filter_map(|d| buffer_rect_from_smithay(d).ok())
-                .filter(|d| !d.is_empty())
-                .collect();
+                .filter(|d| !d.is_empty());
+            // Most clients report one damaged rectangle. Keep it on the stack.
+            let single;
+            let many;
+            let damage = if damage.len() == 1 {
+                single = clipped.next();
+                single.as_slice()
+            } else {
+                many = clipped.collect::<Vec<_>>();
+                many.as_slice()
+            };
             if !damage.is_empty() {
                 self.renderer.update_texture_filled_by(
                     self.textures.resolve(&texture)?,
-                    &damage,
+                    damage,
                     copy,
                 )?;
             }

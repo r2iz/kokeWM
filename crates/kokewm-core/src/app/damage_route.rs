@@ -51,10 +51,18 @@ enum Root {
 
 impl State {
     /// Where `surface`'s applied commit asks for frames (see the module documentation).
-    pub(super) fn commit_route(&self, surface: &WlSurface) -> Route {
+    pub(super) fn commit_route(&self, surface: &WlSurface, paced: Option<OutputId>) -> Route {
         #[cfg(test)]
         if self.route_everything {
             return Route::Everywhere;
+        }
+        // A paced commit always includes its pacer. When that already
+        // covers every output, no window geometry or tree lookup is needed.
+        if let Some(id) = paced {
+            let mut heads = self.outputs.iter();
+            if heads.next().is_some_and(|(head, _)| head == id) && heads.next().is_none() {
+                return Route::Everywhere;
+            }
         }
         if self.draws_across_outputs() {
             return Route::Everywhere;
@@ -71,7 +79,7 @@ impl State {
             }
             Some(Root::Window(_)) | None => return Route::Everywhere,
         }
-        outputs.extend(self.paced_output(surface));
+        outputs.extend(paced);
         Route::Outputs(outputs)
     }
 

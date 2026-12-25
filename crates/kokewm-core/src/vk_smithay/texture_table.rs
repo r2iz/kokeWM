@@ -17,9 +17,8 @@ use super::texture::VkTexture;
 /// yet).
 pub(crate) const TEXTURES: CensusKey = CensusKey::new("vk_smithay.textures");
 
-/// What tells one table from every other: its allocation.
-#[derive(Debug)]
-struct TableIdentity;
+/// An allocation shared by the table alone. Handles and caches only keep weak tokens.
+type TableIdentity = ();
 
 /// The part of a [`VkTexture`] that names its entry. Holds nothing alive.
 #[derive(Debug)]
@@ -53,7 +52,7 @@ impl<T> TextureTable<T> {
     /// An empty table of a renderer of the device generation `epoch`.
     pub(crate) fn new(epoch: DeviceEpoch) -> Self {
         Self {
-            identity: Rc::new(TableIdentity),
+            identity: Rc::new(()),
             next_id: 0,
             epoch,
             entries: HashMap::new(),
@@ -89,15 +88,21 @@ impl<T> TextureTable<T> {
         VkTexture::new(handle, size, format, y_invert)
     }
 
+    pub(super) fn generation(&self) -> Weak<()> {
+        Rc::downgrade(&self.identity)
+    }
+
+    /// An entry cannot be swept while its handle is alive.
+    pub(super) fn owns(&self, texture: &VkTexture) -> bool {
+        std::ptr::eq(texture.handle().owner.as_ptr(), Rc::as_ptr(&self.identity))
+    }
+
     /// The texture of `t` if this table issued it; otherwise `StaleTexture`, as for a
     /// handle of an earlier renderer or of another one.
     pub(crate) fn resolve(&self, t: &VkTexture) -> Result<&T, VkSmithayError> {
         let handle = t.handle();
-        let ours = handle
-            .owner
-            .upgrade()
-            .is_some_and(|owner| Rc::ptr_eq(&owner, &self.identity));
-        ours.then(|| self.entries.get(&handle.id))
+        self.owns(t)
+            .then(|| self.entries.get(&handle.id))
             .flatten()
             .map(|entry| &entry.texture)
             .ok_or(VkSmithayError::StaleTexture {

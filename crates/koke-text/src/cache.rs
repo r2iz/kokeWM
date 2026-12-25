@@ -6,7 +6,7 @@
 //! [`RasterCache::try_insert`] or [`RasterCache::try_acquire`]: the text is drawn without
 //! its raster).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use crate::raster::{RasterKey, RasterPaint, TextRaster};
@@ -65,6 +65,8 @@ pub struct RasterCache {
     entries: HashMap<RasterKey, Entry>,
     usage: RasterUsage,
     clock: u64,
+    // One node per idle raster, removed immediately on reuse.
+    idle: BTreeMap<u64, RasterKey>,
 }
 
 impl RasterCache {
@@ -75,6 +77,7 @@ impl RasterCache {
             entries: HashMap::new(),
             usage: RasterUsage::default(),
             clock: 0,
+            idle: BTreeMap::new(),
         }
     }
 
@@ -105,6 +108,7 @@ impl RasterCache {
         let entry = self.entries.get_mut(key)?;
         if entry.refs == 0 {
             let bytes = entry.raster.bytes();
+            self.idle.remove(&entry.released);
             sub(&mut self.usage.lru, bytes);
             add(&mut self.usage.in_use, bytes);
         }
@@ -127,17 +131,12 @@ impl RasterCache {
         }
         self.clock += 1;
         entry.released = self.clock;
+        self.idle.insert(self.clock, *key);
         let bytes = entry.raster.bytes();
         sub(&mut self.usage.in_use, bytes);
         add(&mut self.usage.lru, bytes);
         while self.usage.lru.bytes > self.limits.lru_bytes {
-            let Some(oldest) = self
-                .entries
-                .iter()
-                .filter(|(_, e)| e.refs == 0)
-                .min_by_key(|(_, e)| e.released)
-                .map(|(k, _)| *k)
-            else {
+            let Some((_, oldest)) = self.idle.pop_first() else {
                 break;
             };
             if let Some(entry) = self.entries.remove(&oldest) {

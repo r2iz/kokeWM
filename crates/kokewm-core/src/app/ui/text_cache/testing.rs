@@ -29,6 +29,7 @@ use crate::wm::WindowId;
 #[derive(Debug, Default)]
 pub(crate) struct FakeGeneration {
     pub(crate) identity: Rc<()>,
+    pub(crate) checks: Cell<usize>,
     made: RefCell<Vec<Weak<Tracked>>>,
     uploads: RefCell<Vec<usize>>,
     pub(crate) fail: Cell<bool>,
@@ -103,7 +104,12 @@ impl UiTextureStore for FakeGeneration {
         self.take(width, height, coverage, counted)
     }
 
+    fn generation(&self) -> Option<Weak<()>> {
+        Some(Rc::downgrade(&self.identity))
+    }
+
     fn holds(&self, texture: &FakeTexture) -> bool {
+        self.checks.set(self.checks.get() + 1);
         texture
             .owner
             .upgrade()

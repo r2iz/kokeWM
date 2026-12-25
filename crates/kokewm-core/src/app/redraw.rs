@@ -367,11 +367,12 @@ impl State {
     /// the tree its pacer, so a former orphan's would go unseen (W8-R1#8).
     pub(super) fn redraw_committed(&mut self, surface: &WlSurface) {
         self.pace_synchronized_commit(surface);
-        let route = self.commit_route(surface);
+        let paced = self.paced_output(surface);
+        let route = self.commit_route(surface, paced);
         self.damaged(DamageCause::Commit, route);
         let now = self.clock.now();
         let fence_wait = Self::fence_wait_of(surface, now);
-        if let Some(output) = self.paced_output(surface) {
+        if let Some(output) = paced {
             let input = self
                 .shown_first
                 .input_waiting

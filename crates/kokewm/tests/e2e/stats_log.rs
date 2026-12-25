@@ -150,7 +150,7 @@ pub(crate) enum Refresh {
 /// The classes of a plan's cost.
 const CLASSES: [&str; 3] = ["composite", "cursor-only", "scanout"];
 /// The reasons of a plan's start: `planned`, or why it was at once.
-pub(crate) const START_REASONS: [&str; 9] = [
+pub(crate) const START_REASONS: [&str; 10] = [
     "planned",
     "disabled",
     "vrr",
@@ -160,6 +160,7 @@ pub(crate) const START_REASONS: [&str; 9] = [
     "new-path-kind",
     "no-headroom",
     "not-later",
+    "sparse",
 ];
 
 impl Plan {

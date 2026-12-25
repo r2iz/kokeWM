@@ -1477,11 +1477,17 @@ pub(crate) fn upload_staging(
     if !dst.usage().upload_dst {
         return Err(missing("upload_dst"));
     }
-    let rects: Vec<PxRect> = rects
-        .iter()
-        .filter(|r| r.width > 0 && r.height > 0)
-        .copied()
-        .collect();
+    let nonempty;
+    let rects = if rects.iter().any(|r| r.width == 0 || r.height == 0) {
+        nonempty = rects
+            .iter()
+            .filter(|r| r.width > 0 && r.height > 0)
+            .copied()
+            .collect::<Vec<_>>();
+        nonempty.as_slice()
+    } else {
+        rects
+    };
     for (i, r) in rects.iter().enumerate() {
         if !r.inside(dst.size()) {
             return Err(ContractError::OutOfBounds {
@@ -1500,7 +1506,7 @@ pub(crate) fn upload_staging(
         return Ok(None);
     }
     let layout =
-        UploadLayout::new(&rects, dst.format().pixel_bytes()).ok_or(GpuError::OutOfMemory {
+        UploadLayout::new(rects, dst.format().pixel_bytes()).ok_or(GpuError::OutOfMemory {
             category: crate::memory::MemoryCategory::Staging,
         })?;
     let buffer = HostBuffer::new(shared, layout.len(), HostAccess::Staging)?;

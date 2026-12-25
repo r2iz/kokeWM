@@ -723,7 +723,7 @@ pub struct FrameStart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_ns: Option<u64>,
     /// `planned`, or why it started at once (`cold`, `untrusted`, `after-miss`,
-    /// `new-path-kind`, `no-headroom`, `not-later`, `vrr`, `disabled`).
+    /// `new-path-kind`, `no-headroom`, `not-later`, `sparse`, `vrr`, `disabled`).
     pub reason: String,
     /// How much later than the decision a planned start was.
     #[serde(default, skip_serializing_if = "Option::is_none")]

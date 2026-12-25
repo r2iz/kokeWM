@@ -37,8 +37,10 @@ impl PendingUploads {
         stride: u32,
         bytes: &[u8],
     ) -> Result<(), GpuError> {
-        let rects: Vec<PxRect> = upload_rects(rects).iter().map(px_rect).collect();
-        if let Some(staged) = gpu.stage_upload(image, &rects, bytes, stride)? {
+        let staged = with_regions(rects, |regions| {
+            gpu.stage_upload(image, regions, bytes, stride)
+        })?;
+        if let Some(staged) = staged {
             self.staged.push((staged, mark));
         }
         Ok(())
@@ -54,9 +56,10 @@ impl PendingUploads {
         rects: &[Rect<i32, Buffer>],
         fill: impl FnOnce(&mut UploadStaging) -> Result<(), E>,
     ) -> Result<(), E> {
-        let rects: Vec<PxRect> = upload_rects(rects).iter().map(px_rect).collect();
         let gpu_error = |e: GpuError| E::from(RenderError::from(e));
-        let Some(mut staging) = gpu.upload_staging(image, &rects).map_err(gpu_error)? else {
+        let staging =
+            with_regions(rects, |regions| gpu.upload_staging(image, regions)).map_err(gpu_error)?;
+        let Some(mut staging) = staging else {
             return Ok(());
         };
         fill(&mut staging)?;
@@ -98,8 +101,23 @@ impl PendingUploads {
     }
 }
 
+/// Skip both intermediate vectors for the common single-region upload.
+/// The GPU still validates the region against the destination image.
+fn with_regions<T>(rects: &[Rect<i32, Buffer>], stage: impl FnOnce(&[PxRect]) -> T) -> T {
+    match rects {
+        [] => stage(&[]),
+        [r] if r.is_empty() => stage(&[]),
+        [r] => stage(&[px_rect(r)]),
+        _ => {
+            let regions: Vec<_> = upload_rects(rects).iter().map(px_rect).collect();
+            stage(&regions)
+        }
+    }
+}
+
 /// The most rectangles that one upload copies.
-const MAX_UPLOAD_RECTS: usize = 16;
+// Keep sparse updates sparse even when more than 16 small regions arrive.
+const MAX_UPLOAD_RECTS: usize = 64;
 
 /// `damage` as pairwise disjoint rectangles that cover the same pixels, the regions of one
 /// copy, which must not write a texel twice (VUID-vkCmdCopyBufferToImage-pRegions-12483):
@@ -110,8 +128,22 @@ const MAX_UPLOAD_RECTS: usize = 16;
 fn upload_rects(damage: &[Rect<i32, Buffer>]) -> Vec<Rect<i32, Buffer>> {
     let mut disjoint: Vec<Rect<i32, Buffer>> = Vec::new();
     for r in damage.iter().filter(|r| !r.is_empty()) {
+        // The common disjoint case needs no subtraction or temporary vectors.
+        if disjoint.iter().all(|old| old.intersection(r).is_none()) {
+            if disjoint.len() == MAX_UPLOAD_RECTS {
+                return bounding(damage).into_iter().collect();
+            }
+            disjoint.push(*r);
+            continue;
+        }
         let mut parts = vec![*r];
         for before in &disjoint {
+            if parts.is_empty() {
+                break;
+            }
+            if before.intersection(r).is_none() {
+                continue;
+            }
             parts = parts.iter().flat_map(|p| subtract(p, before)).collect();
             if disjoint.len() + parts.len() > MAX_UPLOAD_RECTS {
                 return bounding(damage).into_iter().collect();
@@ -253,6 +285,22 @@ mod tests {
         // Two strips that cross at one end: the union, not the bounding rectangle.
         let strips = [rect(0, 0, 1000, 10), rect(0, 0, 10, 1000)];
         assert_eq!(area(&upload_rects(&strips)), 10_000 + 9_900);
+    }
+
+    #[test]
+    fn single_region_uploads_preserve_offsets_and_skip_empty_damage() {
+        for input in [vec![], vec![rect(1, 2, 1, 5)], vec![rect(3, 5, 8, 12)]] {
+            let expected: Vec<_> = upload_rects(&input).iter().map(super::px_rect).collect();
+            super::with_regions(&input, |regions| assert_eq!(regions, expected));
+        }
+    }
+
+    #[test]
+    fn sparse_updates_do_not_upload_the_gap_between_tiles() {
+        let tiles: Vec<_> = (0..32)
+            .map(|i| rect(i * 100, i * 50, i * 100 + 4, i * 50 + 4))
+            .collect();
+        assert_eq!(upload_rects(&tiles), tiles);
     }
 
     /// Hostile damage stays bounded: overlapping near-whole rectangles cost no more than

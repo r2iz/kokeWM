@@ -95,6 +95,8 @@ pub enum NowReason {
     NoHeadroom,
     /// The start the estimate allows is not after now: the frame is late already.
     NotLater,
+    /// Three refresh periods passed without a flip. Start the sparse update immediately.
+    Sparse,
 }
 
 /// A plan's generation: what the output's frames are seen by (its mode, whether VRR is
@@ -179,6 +181,9 @@ pub struct StartPlan {
     /// When the frame planned last has missed its target, if it is not seen yet.
     awaiting: Option<MonoTime>,
     after_miss: bool,
+    /// One bit per completed frame. Only a missed delayed start sets a bit.
+    delayed_misses: u16,
+    delayed: bool,
 }
 
 impl StartPlan {
@@ -218,13 +223,32 @@ impl StartPlan {
             (_, Err(NoEstimate::Cold)) => Start::Now(NowReason::Cold),
             _ if self.after_miss => Start::Now(NowReason::AfterMiss),
             _ if facts.new_path_kind => Start::Now(NowReason::NewPathKind),
-            (Grid::Fixed { refresh, .. }, Ok(estimate)) => {
+            (Grid::Fixed { shown, refresh }, Ok(estimate)) => {
                 if estimate + HEADROOM >= refresh {
                     Start::Now(NowReason::NoHeadroom)
                 } else {
                     match target.checked_duration_since(now) {
                         Some(ahead) if ahead > estimate && !estimate.is_zero() => {
-                            Start::At(now.checked_add(ahead - estimate).unwrap_or(now))
+                            // After a gap there is little evidence of a stream of commits
+                            // to batch. Keep the presentation target, but skip the timer.
+                            // A flip restores normal prediction for the next refresh.
+                            if shown.is_some_and(|last| {
+                                now.saturating_duration_since(last) >= refresh.saturating_mul(3)
+                            }) {
+                                Start::Now(NowReason::Sparse)
+                            } else {
+                                // Repeated misses suggest the estimate misses some
+                                // presentation jitter. Bring the timer forward by at
+                                // most one headroom interval, keeping half the
+                                // batching window even on a high-refresh output.
+                                let wait = ahead - estimate;
+                                let advance = if self.delayed_misses.count_ones() >= 2 {
+                                    HEADROOM.min(wait / 2)
+                                } else {
+                                    Duration::ZERO
+                                };
+                                Start::At(now.checked_add(wait - advance).unwrap_or(now))
+                            }
                         }
                         _ => Start::Now(NowReason::NotLater),
                     }
@@ -232,6 +256,13 @@ impl StartPlan {
             }
         };
         self.after_miss = false;
+        if !facts.predictive
+            || matches!(grid, Grid::Variable { .. })
+            || matches!(start, Start::Now(NowReason::Cold | NowReason::Sparse))
+        {
+            self.delayed_misses = 0;
+        }
+        self.delayed = matches!(start, Start::At(_));
         self.awaiting = Some(grid.miss_after(target));
         Planned {
             target,
@@ -246,6 +277,8 @@ impl StartPlan {
     pub fn shown(&mut self, at: MonoTime) {
         if let Some(limit) = self.awaiting.take() {
             self.after_miss = at > limit;
+            self.delayed_misses =
+                (self.delayed_misses << 1) | u16::from(self.delayed && self.after_miss);
         }
     }
 
@@ -256,6 +289,7 @@ impl StartPlan {
         self.last_change = Some(why);
         self.awaiting = None;
         self.after_miss = false;
+        self.delayed_misses = 0;
     }
 
     /// The output's generation now.

@@ -90,6 +90,7 @@ use smithay::wayland::compositor::{
 };
 use smithay::wayland::fifo::FifoBarrierCachedState;
 use smithay::wayland::presentation::PresentationFeedbackCachedState;
+use smithay::wayland::shell::xdg::XDG_TOPLEVEL_ROLE;
 
 use super::State;
 use super::presentation::{Redraw, take_feedback};
@@ -592,12 +593,17 @@ impl State {
         if !asks.of_pacer(Pacer::Fallback) {
             return;
         }
-        self.pace_orphan_commit(surface);
-        self.pace_synchronized_commit(surface);
-        self.pace_pointer_surfaces();
-        self.pace_lock_surfaces();
-        self.pace_layer_surfaces();
-        self.pace_input_popups();
+        // An xdg toplevel cannot also be a subsurface, cursor, layer, lock
+        // surface or input popup. Its commit only needs its own window pacer.
+        // Output redraws and callbacks still refresh the other trees.
+        if get_role(surface) != Some(XDG_TOPLEVEL_ROLE) {
+            self.pace_orphan_commit(surface);
+            self.pace_synchronized_commit(surface);
+            self.pace_pointer_surfaces();
+            self.pace_lock_surfaces();
+            self.pace_layer_surfaces();
+            self.pace_input_popups();
+        }
         let pacer = self.pacer(&with_states(surface, pacing_of));
         if !asks.of_pacer(pacer) {
             return;

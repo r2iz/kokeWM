@@ -24,8 +24,12 @@ fn d(v: f64) -> Duration {
 
 /// The fixed grid of a 100 Hz output whose last frame was seen at 1000 ms.
 fn fixed() -> Grid {
+    fixed_since(1000.0)
+}
+
+fn fixed_since(last: f64) -> Grid {
     Grid::Fixed {
-        shown: Some(ms(1000.0)),
+        shown: Some(ms(last)),
         refresh: REFRESH,
     }
 }
@@ -323,6 +327,38 @@ fn under_vrr_the_target_is_when_the_frame_is_ready() {
     assert_eq!(planned.target, ms(1004.0));
 }
 
+#[test]
+fn repeated_delayed_misses_advance_the_timer_until_the_window_recovers() {
+    let mut p = StartPlan::default();
+    let mut last = 1000.0;
+    for i in 0..22 {
+        let plan = p.decide(ms(last + 10.0), ms(last), fixed_since(last), Ok(d(4.0)), ON);
+        assert_eq!(plan.target, ms(last + 10.0));
+        let expected = match i {
+            1 | 3 => Start::Now(NowReason::AfterMiss),
+            4..=16 => Start::At(ms(last + 5.5)),
+            _ => Start::At(ms(last + 6.0)),
+        };
+        assert_eq!(plan.start, expected, "frame {i}");
+        last += if i == 0 || i == 2 { 20.0 } else { 10.0 };
+        p.shown(ms(last));
+    }
+}
+
+#[test]
+fn sparse_updates_skip_the_timer_without_shifting_the_next_frame() {
+    let mut p = StartPlan::default();
+    let estimate = Ok(d(4.0));
+    let sparse = p.decide(ms(1040.0), ms(1030.0), fixed(), estimate, ON);
+    assert_eq!(sparse.start, Start::Now(NowReason::Sparse));
+    assert_eq!(sparse.target, ms(1040.0));
+    p.shown(sparse.target);
+    let next = p.decide(ms(1050.0), ms(1040.1), fixed_since(1040.0), estimate, ON);
+    assert_eq!(next.start, Start::At(ms(1046.0)));
+    let regular = StartPlan::default().decide(ms(1030.0), ms(1020.1), fixed(), estimate, ON);
+    assert_eq!(regular.start, Start::At(ms(1026.0)));
+}
+
 /// A frame seen later than its target allows (half a refresh on a fixed grid, the shortest
 /// interval under VRR; m5a-plan 3 の 20) makes the next frame start at once, that one only.
 #[test]
@@ -340,7 +376,7 @@ fn a_miss_starts_the_next_frame_at_once_once() {
     p.shown(ms(1035.0));
     let after = p.decide(ms(1045.0), ms(1035.1), fixed(), estimate, ON);
     assert_eq!(after.start, Start::Now(NowReason::AfterMiss));
-    let again = p.decide(ms(1055.0), ms(1045.1), fixed(), estimate, ON);
+    let again = p.decide(ms(1055.0), ms(1045.1), fixed_since(1035.0), estimate, ON);
     assert_eq!(again.start, Start::At(ms(1051.0)), "once");
 
     let shortest = 6.944444;
@@ -431,7 +467,7 @@ fn a_generation_change_forgets_the_miss() {
     p.decide(ms(1010.0), ms(1000.1), fixed(), Ok(d(4.0)), ON);
     p.shown(ms(1030.0));
     p.change(GenerationChange::Mode);
-    let next = p.decide(ms(1040.0), ms(1030.1), fixed(), Ok(d(4.0)), ON);
+    let next = p.decide(ms(1040.0), ms(1030.1), fixed_since(1030.0), Ok(d(4.0)), ON);
     assert_eq!(next.start, Start::At(ms(1036.0)));
 }
 

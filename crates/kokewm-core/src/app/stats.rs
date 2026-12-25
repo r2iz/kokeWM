@@ -282,6 +282,7 @@ pub(crate) fn reason_name(reason: NowReason) -> &'static str {
         NowReason::NewPathKind => "new-path-kind",
         NowReason::NoHeadroom => "no-headroom",
         NowReason::NotLater => "not-later",
+        NowReason::Sparse => "sparse",
     }
 }
 
@@ -1420,6 +1421,7 @@ mod tests {
             NowReason::NewPathKind,
             NowReason::NoHeadroom,
             NowReason::NotLater,
+            NowReason::Sparse,
         ]
         .map(super::reason_name);
         assert_eq!(
@@ -1432,7 +1434,8 @@ mod tests {
                 "after-miss",
                 "new-path-kind",
                 "no-headroom",
-                "not-later"
+                "not-later",
+                "sparse"
             ]
         );
         assert_eq!(

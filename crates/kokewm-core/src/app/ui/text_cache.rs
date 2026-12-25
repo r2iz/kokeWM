@@ -114,6 +114,12 @@ pub(crate) trait UiTextureStore {
         self.upload(width, height, &pixels, counted)
     }
 
+    /// A stable identity if all live handles stay valid until the entire store changes.
+    /// Stores with individual invalidations keep the per-band checks.
+    fn generation(&self) -> Option<std::rc::Weak<()>> {
+        None
+    }
+
     /// Whether `texture` is of this generation (it draws), not of an earlier one.
     fn holds(&self, texture: &Self::Texture) -> bool;
 }
@@ -243,7 +249,12 @@ pub(crate) struct TextCacheLimits {
 impl Default for TextCacheLimits {
     fn default() -> Self {
         Self {
-            cpu: RasterCacheLimits::default(),
+            // High-frequency titles can fill the idle cache in seconds. Keep the
+            // working set of visible text independent of the idle budget.
+            cpu: RasterCacheLimits {
+                lru_bytes: 4 << 20,
+                ..RasterCacheLimits::default()
+            },
             gpu_lru_bytes: 32 << 20,
             gpu_lru_count: 128,
             gpu_in_use_bytes: 128 << 20,
@@ -442,6 +453,7 @@ pub(crate) struct TextCache<T> {
     shapes: HashMap<ShapeKey, Learned>,
     shape_order: VecDeque<ShapeKey>,
     rasters: RasterCache,
+    generation: Option<std::rc::Weak<()>>,
     gpu: HashMap<RasterKey, GpuRaster<T>>,
     /// The GPU rasters of the text shadows' masks by what they are of ([`MaskOf`]).
     masks: HashMap<MaskOf, RasterKey>,
@@ -497,6 +509,7 @@ impl<T: Clone> TextCache<T> {
             shapes: HashMap::new(),
             shape_order: VecDeque::new(),
             rasters: RasterCache::new(limits.cpu),
+            generation: None,
             gpu: HashMap::new(),
             masks: HashMap::new(),
             gpu_in_use: Usage::default(),
@@ -759,10 +772,25 @@ impl<T: Clone> TextCache<T> {
     where
         S: UiTextureStore<Texture = T>,
     {
+        let generation = store.generation();
+        let unchanged = generation
+            .as_ref()
+            .zip(self.generation.as_ref())
+            .is_some_and(|(now, last)| now.ptr_eq(last));
+        let stale = if unchanged {
+            0
+        } else {
+            self.renew_stale(store)
+        };
+        self.generation = generation;
         let mut done = Uploaded {
-            stale: self.renew_stale(store),
+            stale,
             ..Uploaded::default()
         };
+        if self.uploads.is_empty() {
+            self.tell_renewal();
+            return done;
+        }
         let mut resident: usize = self
             .gpu
             .values()
@@ -1295,6 +1323,10 @@ impl UiTextureStore for crate::vk_smithay::VkRenderer {
         counted: Tracked,
     ) -> Result<Self::Texture, Self::Error> {
         self.upload_ui_mask(width, height, coverage, counted)
+    }
+
+    fn generation(&self) -> Option<std::rc::Weak<()>> {
+        Some(self.ui_generation())
     }
 
     fn holds(&self, texture: &Self::Texture) -> bool {

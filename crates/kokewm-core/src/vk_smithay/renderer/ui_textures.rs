@@ -69,7 +69,11 @@ impl VkRenderer {
     /// Whether `texture` is of this renderer (it draws here); one of an earlier generation,
     /// or of another renderer, is not.
     pub(crate) fn holds_ui_texture(&self, texture: &VkTexture) -> bool {
-        self.textures.resolve(texture).is_ok()
+        self.textures.owns(texture)
+    }
+
+    pub(crate) fn ui_generation(&self) -> std::rc::Weak<()> {
+        self.textures.generation()
     }
 
     /// Queues the fill of the decoration node's cache `texture` by the user's UI fill `draw`

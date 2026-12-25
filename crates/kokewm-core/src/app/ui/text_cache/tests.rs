@@ -18,6 +18,22 @@ use super::{
 };
 
 #[test]
+fn an_idle_loop_skips_band_checks_until_the_store_changes() {
+    let mut rig = Rig::new(TextCacheLimits::default());
+    let mut store = FakeGeneration::default();
+    rig.draw(holder(1, 3, 120), &want("title", 120), &mut store);
+    store.checks.set(0);
+    for _ in 0..100 {
+        let done = rig.cache.upload(&mut store, &mut UploadBudget::per_loop());
+        assert_eq!((done.stale, done.bytes), (0, 0));
+    }
+    assert_eq!(store.checks.get(), 0);
+    let mut next = FakeGeneration::default();
+    let renewed = rig.cache.upload(&mut next, &mut UploadBudget::per_loop());
+    assert_eq!((renewed.stale, renewed.completed), (1, 1));
+}
+
+#[test]
 fn a_run_is_asked_once_and_drawn_once_all_of_it_is_up() {
     let mut rig = Rig::new(TextCacheLimits::default());
     let mut generation = FakeGeneration::default();
@@ -221,6 +237,13 @@ fn a_raster_of_16_mib_goes_up_across_loops_within_each_budget() {
     assert_eq!(drawn.bands.len(), loops);
     let rows: u32 = drawn.bands.iter().map(|b| b.2).sum();
     assert_eq!(rows, drawn.size.1);
+    rig.cache.forget_window(window(1));
+    let usage = rig.cache.usage().cpu;
+    assert_eq!(usage.in_use.bytes, 0);
+    assert_eq!(
+        usage.lru.bytes, 0,
+        "the oversized raster leaves the idle cache"
+    );
 }
 
 /// The first upload of a loop passes even past the budget (no raster waits forever).
