@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: NVIDIA GPU regression
+on:
+  push:
+    branches: [nvidia]
+  workflow_dispatch:
+  schedule:
+    - cron: '23 18 * * 1'
+permissions:
+  contents: read
+concurrency:
+  group: nvidia-hardware
+  cancel-in-progress: false
+jobs:
+  gpu:
+    # Dedicated runner only. Never run a PR ref or a caller-supplied revision.
+    if: >-
+      vars.KOKE_NVIDIA_RUNNER == 'enabled' &&
+      (github.ref == 'refs/heads/nvidia' || github.ref == 'refs/heads/main')
+    runs-on: [self-hosted, linux, nvidia, kokewm]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.ref == 'refs/heads/nvidia' && github.sha || 'refs/heads/nvidia' }}
+          persist-credentials: false
+      - run: scripts/check-nvidia.sh --smoke
+      - name: Test output on the second GPU
+        if: vars.KOKE_GPU_PEER != ''
+        env:
+          KOKE_GPU_PEER: ${{ vars.KOKE_GPU_PEER }}
+        run: scripts/check-nvidia.sh --run-ignored only -E 'test(cross_gpu_scanout)'
+      - name: Full regression
+        if: github.event_name != 'push'
+        run: scripts/check-nvidia.sh
