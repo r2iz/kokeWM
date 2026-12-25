@@ -112,6 +112,19 @@ pub struct WindowInfo {
     /// group of its output. Version 2.
     #[prost(message, optional, tag = "12")]
     pub group: ::core::option::Option<GroupId>,
+    /// Its client says it is a modal dialog of `parent` (xdg-dialog-v1); false without a
+    /// parent. Version 7.
+    #[prost(bool, tag = "13")]
+    pub modal: bool,
+    /// What its client calls this toplevel among its own, for rules and configuration
+    /// (xdg-toplevel-tag-v1: "main window", "settings"), untranslated; empty: it said nothing.
+    /// Not `tag`, which is the policy's. At most 128 bytes: kokeWM cuts a longer one. Version 7.
+    #[prost(string, tag = "14")]
+    pub toplevel_tag: ::prost::alloc::string::String,
+    /// The same for a person to read, translated by the client; empty: it said nothing. At most
+    /// 256 bytes. Version 7.
+    #[prost(string, tag = "15")]
+    pub toplevel_description: ::prost::alloc::string::String,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct World {
@@ -295,6 +308,16 @@ pub struct PointerHover {
     #[prost(message, optional, tag = "3")]
     pub pointer: ::core::option::Option<Point>,
 }
+/// A client rang the bell (xdg-system-bell-v1). kokeWM tells at most one ring of a client in
+/// 500 ms, whether or not it shows it (\[bell\] in config.toml), also while the screen is locked.
+/// A session of a lower version is not sent it. Version 7.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct Bell {
+    /// The window it rang for: the one whose surface, subsurface or popup it named. Absent: the
+    /// client named no surface, or one of no mapped window.
+    #[prost(message, optional, tag = "1")]
+    pub window: ::core::option::Option<PolicyWindowId>,
+}
 /// A declaration of the policy kokeWM did not bind.
 #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct RefusedBinding {
@@ -364,7 +387,7 @@ pub struct AnswerDropped {
 pub struct Event {
     #[prost(
         oneof = "event::Kind",
-        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 100, 101"
+        tags = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 100, 101"
     )]
     pub kind: ::core::option::Option<event::Kind>,
 }
@@ -410,6 +433,9 @@ pub mod event {
         /// The window under the pointer is another, or kokeWM tells it again. Version 5.
         #[prost(message, tag = "16")]
         PointerHover(super::PointerHover),
+        /// A client rang the bell. Version 7.
+        #[prost(message, tag = "17")]
+        Bell(super::Bell),
         /// A click on a CUSTOM node of a decoration. Version 3.
         #[prost(message, tag = "100")]
         Ui(super::UiEvent),
@@ -438,6 +464,15 @@ pub struct ManageHints {
     pub max_size: ::core::option::Option<Size>,
     #[prost(enumeration = "WindowState", tag = "7")]
     pub requested: i32,
+    /// As in WindowInfo. Version 7.
+    #[prost(bool, tag = "8")]
+    pub modal: bool,
+    /// As in WindowInfo. Version 7.
+    #[prost(string, tag = "9")]
+    pub toplevel_tag: ::prost::alloc::string::String,
+    /// As in WindowInfo. Version 7.
+    #[prost(string, tag = "10")]
+    pub toplevel_description: ::prost::alloc::string::String,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
 pub struct ActivationToken {

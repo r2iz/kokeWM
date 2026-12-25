@@ -437,6 +437,9 @@ mod tests {
                 min_size: None,
                 max_size: None,
                 requested: WindowState::Normal,
+                modal: false,
+                toplevel_tag: String::new(),
+                toplevel_description: String::new(),
             },
             pointer: None,
         }
@@ -714,6 +717,9 @@ mod tests {
             home: None,
             tag: String::new(),
             group: None,
+            modal: false,
+            toplevel_tag: String::new(),
+            toplevel_description: String::new(),
         };
         World {
             windows: vec![window(1), window(2)],

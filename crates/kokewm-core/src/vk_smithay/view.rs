@@ -27,7 +27,7 @@ use super::renderer::VkRenderer;
 use super::scene::OutputScene;
 use super::texture::{VkFramebuffer, VkTexture};
 use crate::elements::color::ColorRenderer;
-use crate::elements::effect::{EffectRenderer, SnapshotKey, ThumbnailKey};
+use crate::elements::effect::{EffectRenderer, SharedSceneKey, SnapshotKey, ThumbnailKey};
 use crate::output::PresentRenderer;
 use crate::output::capture::{CaptureEncode, CaptureView};
 
@@ -285,6 +285,10 @@ impl EffectRenderer for OutputRenderer<'_> {
 
     fn thumbnail_texture(&self, key: ThumbnailKey) -> Option<VkTexture> {
         self.renderer.thumbnail_texture(key)
+    }
+
+    fn shared_scene_texture(&self, key: SharedSceneKey) -> Option<VkTexture> {
+        self.renderer.shared_scene_texture(key)
     }
 }
 

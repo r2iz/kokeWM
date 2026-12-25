@@ -108,7 +108,14 @@ fn a_sandboxed_client_sees_no_privileged_global() {
             "{interface} is listed to a sandboxed client"
         );
     }
-    for interface in ["wl_compositor", "xdg_wm_base", "wl_shm", "wl_seat"] {
+    for interface in [
+        "wl_compositor",
+        "xdg_wm_base",
+        "wl_shm",
+        "wl_seat",
+        "ext_background_effect_manager_v1",
+        "org_kde_kwin_blur_manager",
+    ] {
         assert!(client.global_version(interface).is_some(), "{interface}");
     }
     for interface in [

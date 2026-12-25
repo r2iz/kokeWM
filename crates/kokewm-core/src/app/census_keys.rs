@@ -54,6 +54,12 @@ pub const IME_INPUT_METHODS: CensusKey = CensusKey::new("app.ime.input_methods")
 pub const IME_KEYBOARD_GRABS: CensusKey = CensusKey::new("app.ime.keyboard_grabs");
 /// Virtual pointer devices until destruction or disconnect.
 pub const VIRTUAL_POINTERS: CensusKey = CensusKey::new("app.input.virtual_pointers");
+/// Remote desktop sessions (ADR-042), from their start until they end.
+pub const REMOTE_DESKTOPS: CensusKey = CensusKey::new("app.remote_desktops");
+/// Input capture sessions (ADR-042), until their program or kokeWM closes them.
+pub const INPUT_CAPTURES: CensusKey = CensusKey::new("app.input_captures");
+/// The EI connections of both kinds of session, until they or their session end.
+pub const EI_CONNECTIONS: CensusKey = CensusKey::new("app.ei_connections");
 /// Virtual keyboards (one per activation of fcitx5), until they or their client go.
 pub const IME_VIRTUAL_KEYBOARDS: CensusKey = CensusKey::new("app.ime.virtual_keyboards");
 /// The seat's input method's popup surfaces, until their role or their input method goes.
@@ -73,6 +79,9 @@ pub const SHELL_OUTPUT_MODES: CensusKey = CensusKey::new("shell.output_modes");
 /// The wlr-output-management configurations, from their creation until their client
 /// destroys them or goes.
 pub const SHELL_OUTPUT_CONFIGURATIONS: CensusKey = CensusKey::new("shell.output_configurations");
+/// The objects of xdg-session-management (managers, sessions and toplevel sessions), until
+/// their client destroys them or goes (ADR-038).
+pub const SESSION_HANDLES: CensusKey = CensusKey::new("shell.session_handles");
 /// Capture sessions (ext-image-copy-capture's, cursor sessions included), from their start
 /// until they stop or their client destroys them (ADR-010 decision 17).
 pub const CAPTURE_SESSIONS: CensusKey = CensusKey::new("capture.sessions");
@@ -86,6 +95,9 @@ pub const CAPTURE_WAITS: CensusKey = CensusKey::new("capture.waits");
 /// The offscreens of the captures of windows and of the cursor's own image (count and
 /// bytes), from a session's first frame until its session goes (ADR-010 decision 17).
 pub const CAPTURE_OFFSCREENS: CensusKey = CensusKey::new("capture.offscreens");
+/// The images the mirrors show (count and bytes): each its source's scene composed again
+/// (ADR-041), while its output mirrors.
+pub const MIRROR_IMAGES: CensusKey = CensusKey::new("mirror.images");
 /// Screen casts (the ScreenCast face's, each a PipeWire stream), from their start until they
 /// stop (m3-plan P5).
 pub const SCREENCAST_CASTS: CensusKey = CensusKey::new("screencast.casts");

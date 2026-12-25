@@ -13,7 +13,7 @@
 //! of the addresses a test hands out, and the guard in front of input injection into a host
 //! compositor), and the run of a test alone in a process of its own (`own_process`) with
 //! its fd table full (`fd_table`), and the run of every case of a test's table to its end
-//! (`cases`).
+//! (`cases`), and a client of the EI sockets (`ei_client`).
 
 pub use crate::vk_smithay::ycbcr_export::YcbcrExport;
 
@@ -27,6 +27,7 @@ pub(crate) mod color_ab;
 pub(crate) mod combinations;
 pub mod daemons;
 pub mod declared_copy;
+pub mod ei_client;
 #[cfg(test)]
 pub(crate) mod fake_capture;
 #[cfg(test)]
@@ -37,6 +38,8 @@ pub(crate) mod fake_color_kms;
 pub(crate) mod fake_cursor;
 pub mod fake_gpu;
 pub mod fake_host;
+#[cfg(test)]
+pub(crate) mod fake_leases;
 #[cfg(test)]
 pub(crate) mod fake_policy;
 #[cfg(test)]
@@ -66,6 +69,8 @@ pub(crate) mod own_process;
 pub(crate) mod paced_display;
 #[cfg(test)]
 pub(crate) mod pinned_log;
+#[cfg(test)]
+pub(crate) mod pipe;
 pub mod recording;
 #[cfg(test)]
 pub(crate) mod resume_cycles;

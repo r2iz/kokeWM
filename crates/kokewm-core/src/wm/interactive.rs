@@ -63,6 +63,17 @@ pub(crate) struct SizeLimits {
     pub(crate) max: Size<f64, GlobalLogical>,
 }
 
+impl SizeLimits {
+    /// The size nearest `size` that the limits allow, in whole pixels, at least 1 a side.
+    pub(crate) fn nearest(&self, size: Size<f64, GlobalLogical>) -> Size<f64, GlobalLogical> {
+        Size::new(
+            within(size.w(), (self.min.w(), self.max.w())),
+            within(size.h(), (self.min.h(), self.max.h())),
+        )
+        .unwrap_or(size)
+    }
+}
+
 /// One move or resize, from where the window and the pointer were when it started.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct Drag {
@@ -283,6 +294,11 @@ fn resized(len: f64, d: f64, moves: (bool, bool), (min, max): (f64, f64)) -> f64
         (false, true) => len + d,
         (false, false) => return len,
     };
+    within(len, (min, max))
+}
+
+/// `len` in whole pixels within the (min, max) limits (0: none), at least 1.
+fn within(len: f64, (min, max): (f64, f64)) -> f64 {
     let len = len.round().max(min);
     let len = if max > 0.0 { len.min(max) } else { len };
     len.max(1.0)

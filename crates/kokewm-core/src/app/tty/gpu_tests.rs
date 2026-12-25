@@ -102,6 +102,9 @@ mod heads;
 mod hotplug;
 mod input;
 mod kms_order;
+mod leases;
+mod logind_sleep;
+mod mirror;
 mod output_change;
 mod output_management;
 mod power;
@@ -210,6 +213,7 @@ fn test_head_at(mode: (i32, i32), refresh_mhz: u32) -> HeadFacts {
     let connector = ConnectorFacts {
         modes: vec![mode_facts(side(mode.0), side(mode.1), refresh_mhz, true)],
         size_mm: (0, 0),
+        non_desktop: false,
         ..dp2_connector()
     };
     let mut facts = HeadFacts::read(connector, None);
@@ -819,6 +823,14 @@ impl Session {
         self.until_app("the first frame is flipped", |s| {
             s.journal.entries().contains(&TtyEntry::Flip)
         });
+        self.journal.take();
+    }
+
+    /// The first frame is flipped, and with it whatever was queued after it: the journal
+    /// begins with what comes next.
+    fn first_frame_alone(&mut self) {
+        self.first_frame();
+        self.until_app("no flip is pending", |s| !s.flip_pending());
         self.journal.take();
     }
 
@@ -1906,7 +1918,7 @@ fn render_failures_for_want_of_fds_are_told_once_for_their_run() {
         Vec::<&crate::testkit::log_capture::LoggedEvent>::new()
     );
     assert_eq!(log.lines("presenting a frame failed; retrying").len(), 0);
-    let each = log.lines("presenting a frame failed for want of fds; retrying");
+    let each = log.lines("presenting a frame failed for now; retrying");
     assert!(each.len() >= 5, "{each:?}");
     assert!(each.iter().all(|line| line.level == Level::DEBUG));
     let told = log.lines("presenting fails: kokeWM is out of open files; retrying");
@@ -3454,7 +3466,7 @@ fn a_switchs_first_frame_failing_for_want_of_fds_is_retried_until_it_shows() {
         s.until_app("the first frame and two retries failed", |s| {
             s.chain().drawn_flags().len() >= drawn + 3
         });
-        assert!(s.head().hdr.first_frame_waits());
+        assert!(s.head().hdr.step_waits());
         s.chain().fail_draws(None);
         s.until_app("the switch to HDR ends", |s| !s.head().hdr.held());
     });
@@ -3463,7 +3475,7 @@ fn a_switchs_first_frame_failing_for_want_of_fds_is_retried_until_it_shows() {
     assert!(log.lines(FIRST_FRAME_RETRY).is_empty(), "{log:?}");
     assert!(log.lines(STEP_FAILED).is_empty(), "{log:?}");
     assert!(log.lines(ROLLBACK_FAILED).is_empty(), "{log:?}");
-    let waits = log.lines(super::hdr::FIRST_FRAME_WAITS);
+    let waits = log.lines(super::hdr::FRAME_WAITS);
     assert!(waits.len() >= 3, "{waits:?}");
     assert_eq!(
         one_line(
@@ -3488,6 +3500,53 @@ fn a_switchs_first_frame_failing_for_want_of_fds_is_retried_until_it_shows() {
         ExitStatus::Success,
         "{log:?}"
     );
+}
+
+/// The black frame of a switch and the first frame of its new color find every submission slot
+/// of the GPU in flight, to HDR and back: each is presented again until the GPU has room, and
+/// the switch completes, without a refusal or a rollback.
+#[test]
+fn a_switchs_frames_that_find_the_gpu_busy_are_retried_until_they_show() {
+    let _slot = GpuSlot::acquire();
+    let mut s = Session::start(&["--census-check"]);
+    s.first_frame();
+
+    let ((), log) = capture(|| {
+        for color in [
+            DesiredColor::Hdr(ColorOverrides::default()),
+            DesiredColor::Sdr,
+        ] {
+            for frame in ["the black frame", "the first frame"] {
+                let drawn = s.chain().drawn_flags().len();
+                s.chain().fail_draws(Some(DrawFailure::GpuBusy));
+                if frame == "the black frame" {
+                    s.app
+                        .set_color(HeadId(dp2::CONNECTOR), color)
+                        .expect("DP-2 takes the color");
+                }
+                s.until_app(frame, |s| s.chain().drawn_flags().len() >= drawn + 3);
+                assert!(s.head().hdr.step_waits(), "{frame} of {color:?}");
+                let queued = s.queued();
+                s.chain().fail_draws(None);
+                s.until_app("the frame is queued", |s| s.queued() > queued);
+            }
+            s.until_app("the switch ends", |s| !s.head().hdr.held());
+        }
+    });
+
+    assert!(!s.app.stop.is_stopping(), "{:?}", s.app.stop.reason());
+    for refused in [FIRST_FRAME_RETRY, STEP_FAILED, ROLLBACK_FAILED] {
+        assert!(log.lines(refused).is_empty(), "{refused}: {log:?}");
+    }
+    let done = log.lines(SWITCH_DONE);
+    assert_eq!(done.len(), 2, "{done:?}");
+    assert!(
+        done.iter()
+            .all(|line| line.field("rolled_back") == Some("false")),
+        "{done:?}"
+    );
+    assert_eq!(s.screen_format(), Fourcc::Xrgb8888);
+    s.end();
 }
 
 /// W8-R3#3(b) (J-11489): the first switch's first frame and its retry are refused, and the

@@ -875,6 +875,24 @@ fn another_monitor_forgets_the_toggle_and_keeps_the_wish() {
     assert_eq!(rig.vrr.toggle(), VrrToggle::Unknown);
 }
 
+/// ADR-041: a mirror runs at a fixed refresh whatever is asked of it, and what is asked is on
+/// the modeset that ends the mirroring, which is the only one a monitor that needs one gets.
+#[test]
+fn a_mirror_runs_at_a_fixed_refresh_and_keeps_the_wish() {
+    let mut rig = Rig::dp2();
+    rig.presenter.chain_mut().set_vrr_needs_modeset(true);
+    rig.want(true);
+
+    rig.vrr.mirrors_at_adoption(true);
+    assert!(!rig.vrr.adopted(&dp2_facts(), 143_998));
+    rig.want(false);
+    rig.want(true);
+    assert!(!rig.vrr.wanted());
+
+    rig.vrr.mirrors_at_adoption(false);
+    assert!(rig.vrr.adopted(&dp2_facts(), 143_998), "the wish holds");
+}
+
 /// cp-m5a-2-review B3-1: a try that fails for another reason than a refusal (a TEST_ONLY
 /// commit's ENOMEM) on a still screen gets a composited frame of its own, after whose flip
 /// it is tried again; the value then rides on a frame of its own and is applied at its flip.

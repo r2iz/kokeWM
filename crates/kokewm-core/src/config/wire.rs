@@ -54,6 +54,8 @@ pub(super) struct Settings {
     input: Input,
     #[serde(deserialize_with = "table")]
     bindings: bindings::Settings,
+    #[serde(deserialize_with = "table")]
+    global_shortcuts: global_shortcuts::Settings,
     /// `[[startup]]`: the commands started once the session serves, in this order.
     #[serde(deserialize_with = "tables")]
     startup: Vec<StartupCommand>,
@@ -76,6 +78,8 @@ pub(super) struct Settings {
     #[serde(deserialize_with = "table")]
     power: Power,
     #[serde(deserialize_with = "table")]
+    lock: lock::Settings,
+    #[serde(deserialize_with = "table")]
     session: SessionConfig,
     #[serde(deserialize_with = "table")]
     outputs: OutputsConfig,
@@ -95,6 +99,10 @@ pub(super) struct Settings {
     ui: UiConfig,
     #[serde(deserialize_with = "table")]
     agent: AgentConfig,
+    #[serde(deserialize_with = "table")]
+    lease: LeaseConfig,
+    #[serde(deserialize_with = "table")]
+    bell: BellConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -109,6 +117,8 @@ struct Input {
     pointer: PointerConfig,
     #[serde(deserialize_with = "table")]
     touchpad: TouchpadConfig,
+    #[serde(deserialize_with = "table")]
+    tablet: tablet::TabletConfig,
 }
 
 #[derive(Default, Deserialize)]
@@ -219,6 +229,7 @@ impl Settings {
             });
         }
         validate_section("power", &self.power, problems);
+        validate_section("lock", &self.lock, problems);
         validate_section("outputs", &self.outputs, problems);
         validate_section("input.pointer", &self.input.pointer, problems);
         validate_section("input.touchpad", &self.input.touchpad, problems);
@@ -286,8 +297,14 @@ impl Settings {
         }
         check_command("ime.command".into(), &self.ime.command, problems);
         check_command("xwayland.command".into(), &self.xwayland.command, problems);
+        if let Some(command) = &self.lock.command {
+            check_command("lock.command".into(), command, problems);
+        }
         if let Some(command) = &self.policy.host {
             check_command("policy.host".into(), command, problems);
+        }
+        if let Some(command) = &self.bell.command {
+            check_command("bell.command".into(), command, problems);
         }
         if let Some(path) = &self.policy.path
             && (path.trim().is_empty() || path.contains('\0'))
@@ -297,9 +314,13 @@ impl Settings {
                 message: "expected a nonblank directory path without NUL characters".into(),
             });
         }
+        let input = self.input.into_config(problems);
+        let bindings = self.bindings.into_config(problems);
+        let mod_key = bindings.mod_setting.resolve(ModContext::Tty);
         Config {
-            input: self.input.into_config(problems),
-            bindings: self.bindings.into_config(problems),
+            input,
+            bindings,
+            global_shortcuts: self.global_shortcuts.into_config(mod_key, problems),
             startup: self.startup,
             cursor: self.cursor,
             icons: self.icons,
@@ -310,6 +331,7 @@ impl Settings {
             policy: self.policy,
             selection: self.selection,
             power: self.power.into(),
+            lock: self.lock.into(),
             session: self.session,
             outputs: self.outputs,
             portal: self.portal,
@@ -320,6 +342,8 @@ impl Settings {
             capture: self.capture,
             ui: self.ui,
             agent: self.agent,
+            lease: self.lease,
+            bell: self.bell,
         }
     }
 }
@@ -339,10 +363,12 @@ impl From<Power> for PowerConfig {
 impl Input {
     fn into_config(self, problems: &mut Vec<Problem>) -> InputConfig {
         self.gestures.validate(problems);
+        self.tablet.validate(problems);
         InputConfig {
             gestures: self.gestures,
             pointer: self.pointer,
             touchpad: self.touchpad,
+            tablet: self.tablet,
             keyboard: self
                 .keyboard
                 .map(|k| k.into_config(problems))

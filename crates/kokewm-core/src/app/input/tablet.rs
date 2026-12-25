@@ -1,0 +1,1026 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Drawing tablets on the desktop (ADR-043): each tool goes to the client under it that
+//! takes tools itself (zwp_tablet_v2), and stands in for the pointer everywhere else.
+//!
+//! - A tool near a tablet **leads** the pointer: the pointer is where the tool is, so what
+//!   follows the pointer (the hover, the panels, the modes) follows the tool. While a client
+//!   has the tool itself, the pointer is on no client, and the tool's cursor shows.
+//! - A client has the tool while it is over one of its surfaces and nothing else has the
+//!   pointer: not on the lock, on kokeWM's own (a decoration, a mode, an agent's cover),
+//!   during a grab (but the client's own popups') or while another client holds the pointer
+//!   by a constraint.
+//! - A touch (the tip, or a button) is the press of a pointer button (`pointer_button`) and
+//!   takes a mouse's whole path: the focus and the raise, the moves and resizes, the effects,
+//!   the agents' controls. A client that has the tool then gets the touch from the tool, and
+//!   the pointer keeps `grab::ToolGrab` in its place, for the requests on a press. If kokeWM
+//!   took the press, the client loses the tool. Where the pointer must not move or press (the
+//!   client's popup grab or constraint, a second tool, a mouse's button held), the touch is
+//!   **quiet**: the client's alone.
+//! - The surface touched keeps the tool until every contact is up. If something takes the
+//!   pointer from `ToolGrab` (a drag, a move), the client loses the tool, and the contact goes
+//!   on as the pointer's.
+//! - A mouse that moves or presses takes the lead back, unless the tool touches something.
+//! - Smithay has no pads: their buttons, rings and strips are not delivered.
+
+mod grab;
+#[cfg(all(test, feature = "testkit"))]
+mod tests;
+mod tool;
+
+use std::collections::{BTreeMap, HashMap};
+
+use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Transform};
+use koke_time::Clock;
+use smithay::backend::input::{
+    AxisRelativeDirection, InputTime, TabletToolCapabilities, TabletToolDescriptor, TabletToolType,
+};
+use smithay::desktop::PopupPointerGrab;
+use smithay::input::pointer::{ClickGrab, CursorImageStatus, Focus, GrabStartData};
+use smithay::input::tablet::{Tablet, TabletDescriptor, TabletSeatHandler, TabletSeatTrait};
+use smithay::reexports::wayland_server::Resource;
+use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
+use smithay::utils::{SERIAL_COUNTER, Serial};
+
+use self::grab::ToolGrab;
+use self::tool::{Down, Near, Place, Tool, axis_frame, send_contact, send_leave};
+use super::control::{self, Stage};
+use super::{Origin, State, TOOLS, micros, pointer};
+use crate::app::client::{self, UserAction};
+use crate::app::focus::{FocusTarget, Hit};
+use crate::elements::mirrored::letterbox;
+use crate::input::constraint::{Motion, RelativeMotion, onto_desktop};
+use crate::input::tablet::mapping::Space;
+use crate::input::tablet::{
+    Contact, TabletInfo, ToolAction, ToolAxes, ToolEvent, pointer_button, pressure_in,
+};
+use crate::input::{AxisFrame, AxisSource, DeviceId, DeviceInfo, InputEvent};
+
+/// What tells a tool from the others: its descriptor, as [`identity`] makes it unique.
+type ToolId = TabletToolDescriptor;
+
+/// The tablets plugged in, and the tools met on them.
+#[derive(Default)]
+pub(super) struct Tablets {
+    plugged: BTreeMap<DeviceId, Plugged>,
+    tools: HashMap<ToolId, Tool>,
+    /// The tool that leads the pointer.
+    leading: Option<ToolId>,
+    /// An event of a tool is being handled.
+    busy: bool,
+}
+
+struct Plugged {
+    info: TabletInfo,
+    descriptor: TabletDescriptor,
+    handle: Tablet,
+}
+
+/// How the pointer goes where the tool is.
+#[derive(Copy, Clone)]
+enum Lead {
+    /// The tool did it.
+    Moved(Motion),
+    /// What is under a tool that did nothing changed.
+    Looked,
+}
+
+impl Tablets {
+    fn near(&self, tool: &ToolId) -> Option<&Near> {
+        self.tools.get(tool)?.near.as_ref()
+    }
+
+    fn near_mut(&mut self, tool: &ToolId) -> Option<&mut Near> {
+        self.tools.get_mut(tool)?.near.as_mut()
+    }
+
+    fn leads(&self, tool: &ToolId) -> bool {
+        self.leading.as_ref() == Some(tool)
+    }
+
+    /// Whether a tool but `tool` touches something.
+    fn another_touches(&self, tool: &ToolId) -> bool {
+        self.tools.iter().any(|(id, other)| {
+            id != tool
+                && other
+                    .near
+                    .as_ref()
+                    .is_some_and(|near| !near.down.is_empty())
+        })
+    }
+
+    /// Whether a tool touches something.
+    pub(super) fn touches(&self) -> bool {
+        self.tools
+            .values()
+            .any(|tool| tool.near.as_ref().is_some_and(|near| !near.down.is_empty()))
+    }
+
+    /// The surface of the client that has the tool that leads the pointer.
+    pub(super) fn client(&self) -> Option<&WlSurface> {
+        self.near(self.leading.as_ref()?)?.surface()
+    }
+
+    /// Whether the client that has the leading tool holds it by a touch.
+    pub(super) fn held_by_client(&self) -> bool {
+        self.leading
+            .as_ref()
+            .and_then(|tool| self.near(tool))
+            .is_some_and(|near| near.client.is_some() && !near.down.is_empty())
+    }
+}
+
+/// Tablet `info` was plugged in, if it is one.
+pub(super) fn plugged(state: &mut State, info: &DeviceInfo) {
+    let Some(tablet) = &info.tablet else {
+        return;
+    };
+    unplugged(state, info.id);
+    let descriptor = TabletDescriptor {
+        name: info.name.clone(),
+        usb_id: tablet.usb_id,
+        syspath: tablet.syspath.clone(),
+    };
+    // Smithay knows a tablet by its descriptor alone: two alike are one to the clients.
+    let alike = state
+        .input
+        .tablets
+        .plugged
+        .values()
+        .find(|plugged| plugged.descriptor == descriptor)
+        .map(|plugged| plugged.handle.clone());
+    let handle = alike.unwrap_or_else(|| {
+        let seat = state.seat.seat.tablet_seat();
+        seat.add_wp_tablet(&state.display, &descriptor)
+    });
+    let plugged = Plugged {
+        info: tablet.clone(),
+        descriptor,
+        handle,
+    };
+    state.input.tablets.plugged.insert(info.id, plugged);
+}
+
+/// Device `id` went: if it is a tablet, so do its tools that were used on no other.
+pub(super) fn unplugged(state: &mut State, id: DeviceId) {
+    if !state.input.tablets.plugged.contains_key(&id) {
+        return;
+    }
+    let time_us = micros(state.clock.now());
+    let used: Vec<ToolId> = state
+        .input
+        .tablets
+        .tools
+        .iter()
+        .filter(|(_, tool)| tool.used_on.contains(&id))
+        .map(|(tool, _)| tool.clone())
+        .collect();
+    let seat = state.seat.seat.tablet_seat();
+    for tool in used {
+        if state
+            .input
+            .tablets
+            .near(&tool)
+            .is_some_and(|n| n.tablet == id)
+        {
+            goes(state, &tool, time_us);
+        }
+        let tools = &mut state.input.tablets.tools;
+        let over = tools.get_mut(&tool).is_some_and(|tool| {
+            tool.used_on.remove(&id);
+            tool.used_on.is_empty()
+        });
+        if over {
+            tools.remove(&tool);
+            seat.remove_tool(&tool);
+        }
+    }
+    let plugged = &mut state.input.tablets.plugged;
+    if let Some(gone) = plugged.remove(&id)
+        && plugged.values().all(|p| p.descriptor != gone.descriptor)
+    {
+        seat.remove_tablet(&gone.descriptor);
+    }
+    state.settle_pointer();
+}
+
+/// Handles `event`: see the module documentation. An event of a tool that is not near its
+/// tablet brings it there first.
+pub(super) fn handle(state: &mut State, event: &ToolEvent, stage: Stage) {
+    if !state.input.tablets.plugged.contains_key(&event.tablet) {
+        tracing::debug!(id = event.tablet.0, "dropping a tool's event on no tablet");
+        return;
+    }
+    // A press may let held events of a tool go on within this one.
+    let outer = std::mem::replace(&mut state.input.tablets.busy, true);
+    step(state, event, stage);
+    state.input.tablets.busy = outer;
+    if !outer {
+        state.settle_pointer();
+    }
+}
+
+fn step(state: &mut State, event: &ToolEvent, stage: Stage) {
+    let time_us = event.time_us;
+    let tool = identity(&event.tool, event.tablet);
+    let near = state.input.tablets.near(&tool).map(|near| near.tablet);
+    if event.action == ToolAction::ProximityOut {
+        if near == Some(event.tablet) {
+            goes(state, &tool, time_us);
+        }
+        return;
+    }
+    if near != Some(event.tablet) {
+        goes(state, &tool, time_us);
+        comes(state, &tool, event.tablet);
+    }
+    check_hold(state, &tool, time_us);
+    moved(state, &tool, event);
+    match event.action.contact() {
+        Some((contact, true)) => press(state, &tool, contact, stage, time_us),
+        Some((contact, false)) => release(state, &tool, contact, stage, time_us),
+        None => {}
+    }
+    framed(state, &tool, time_us);
+}
+
+/// `tool` with what tells it from the others: without a serial, each tablet has its own
+/// (libinput gives it one per tablet as well). Smithay knows a tool by its descriptor alone,
+/// and tells the clients of the capabilities it knows, not of these bits.
+fn identity(tool: &TabletToolDescriptor, tablet: DeviceId) -> ToolId {
+    let mut tool = tool.clone();
+    if tool.hardware_serial == 0 {
+        let own = u32::try_from(tablet.0 & 0x00ff_ffff).unwrap_or_default() << 8;
+        let bits = tool.capabilities.bits() | own;
+        tool.capabilities = TabletToolCapabilities::from_bits_retain(bits);
+    }
+    tool
+}
+
+/// `tool` comes near `tablet`; the clients are told of a tool kokeWM did not know.
+fn comes(state: &mut State, tool: &ToolId, tablet: DeviceId) {
+    if !state.input.tablets.tools.contains_key(tool) {
+        let display = state.display.clone();
+        let seat = state.seat.seat.tablet_seat();
+        let handle = seat.add_wp_tool(state, &display, tool);
+        let known = Tool {
+            handle,
+            used_on: Default::default(),
+            near: None,
+        };
+        state.input.tablets.tools.insert(tool.clone(), known);
+    }
+    if let Some(known) = state.input.tablets.tools.get_mut(tool) {
+        known.used_on.insert(tablet);
+        known.near = Some(Near::new(tablet));
+    }
+}
+
+/// `tool` goes from its tablet, if it is near one: what it holds down goes up.
+fn goes(state: &mut State, tool: &ToolId, time_us: u64) {
+    leaves_client(state, tool, time_us);
+    let tablets = &mut state.input.tablets;
+    let Some(near) = tablets.tools.get_mut(tool).and_then(|t| t.near.take()) else {
+        return;
+    };
+    if tablets.leads(tool) {
+        tablets.leading = None;
+    }
+    for button in near.down.iter().filter_map(|down| down.button) {
+        pointer_press(state, button, false, Stage::Dispatch, time_us);
+    }
+    state.mark_pointer_stale();
+}
+
+/// Takes in where `tool` is and its axes: the client under it, or the pointer, follows.
+fn moved(state: &mut State, tool: &ToolId, event: &ToolEvent) {
+    let time_us = event.time_us;
+    let free = |near: &Near| near.down.is_empty() || near.laid.is_none();
+    let desktop = state.desktop();
+    if state.input.tablets.near(tool).is_some_and(free) {
+        let laid = laid(state, event.tablet, &desktop);
+        if let Some(near) = state.input.tablets.near_mut(tool) {
+            near.laid = laid;
+        }
+    }
+    let relative = moves_as_a_mouse(state, tool);
+    // Where the pointer may not go along, a client's tool moves on by itself.
+    let alone = state.pointer_constrained() || held_by_another(state, tool);
+    let pressures = state.config().input.tablet.pressure_range;
+    let here = state.pointer_location();
+    let leads = state.input.tablets.leads(tool);
+    let Some(near) = state.input.tablets.near_mut(tool) else {
+        return;
+    };
+    let Some(laid) = &near.laid else {
+        return;
+    };
+    let before = near.at;
+    let [dx, dy] = laid.direction(event.delta);
+    let to = if !relative {
+        laid.place(event.at)
+    } else if dx.is_finite() && dy.is_finite() {
+        let own = leads || (near.client.is_some() && (alone || !near.down.is_empty()));
+        let from = before.filter(|_| own).unwrap_or(here);
+        Some(Point::new(from.x() + dx, from.y() + dy))
+    } else {
+        None
+    };
+    let to = to.and_then(|to| onto_desktop(to, &desktop));
+    let mut axes = event.axes.sane();
+    axes.pressure = axes.pressure.map(|raw| pressure_in(raw, pressures));
+    near.axes = laid.turned(axes);
+    let Some(at) = to.or(before) else {
+        return;
+    };
+    near.at = Some(at);
+
+    let place = place(state, tool, at);
+    let on = state.input.tablets.near(tool).and_then(Near::surface);
+    let acts = event.presses() || event.wheel != (0.0, 0);
+    let emulates = place.is_none();
+    // A client hears how a mouse moves at the desktop's edge too.
+    let pushes = emulates && relative && to.is_some() && (dx, dy) != (0.0, 0.0);
+    let follows = before != Some(at)
+        || on != place.as_ref().map(|(surface, _)| surface)
+        || (acts && !(leads && here == at))
+        || pushes;
+    let by = |x: f64, y: f64| {
+        let delta = Point::new(x, y);
+        let unaccel = delta;
+        RelativeMotion { delta, unaccel }
+    };
+    if let Some(before) = before
+        && follows
+        && emulates
+        && !relative
+        && state.pointer_constrained()
+    {
+        // A client that locked the pointer hears of its movements alone.
+        let motion = Motion::Relative(by(at.x() - before.x(), at.y() - before.y()));
+        lead_pointer(state, tool, Lead::Moved(motion), time_us);
+    }
+    let motion = if emulates && relative {
+        Motion::By(by(dx, dy))
+    } else {
+        Motion::To(at)
+    };
+    let lead = follows.then_some(Lead::Moved(motion));
+    goes_on(state, tool, place, lead, time_us);
+    if emulates && relative && state.input.tablets.leads(tool) {
+        // As far as a constraint let it.
+        let here = state.pointer_location();
+        if let Some(near) = state.input.tablets.near_mut(tool) {
+            near.at = Some(here);
+        }
+    }
+    if event.wheel != (0.0, 0) {
+        wheel(state, tool, event);
+    }
+}
+
+/// Whether `tool` moves the pointer by its way, not to where it is on the tablet.
+fn moves_as_a_mouse(state: &State, tool: &ToolId) -> bool {
+    let relative = state.config().input.tablet.relative;
+    relative.unwrap_or(matches!(
+        tool.tool_type,
+        TabletToolType::Mouse | TabletToolType::Lens
+    ))
+}
+
+/// Puts `tool` on the surface of `place`, or on no client, and leads the pointer there.
+fn goes_on(
+    state: &mut State,
+    tool: &ToolId,
+    place: Option<Place>,
+    lead: Option<Lead>,
+    time_us: u64,
+) {
+    let on = state.input.tablets.near(tool).and_then(Near::surface);
+    let stays = on.is_some() && on == place.as_ref().map(|(surface, _)| surface);
+    if !stays && leaves_client(state, tool, time_us) {
+        keep_held(state, tool);
+    }
+    let Some((surface, origin)) = place else {
+        if let Some(lead) = lead {
+            lead_pointer(state, tool, lead, time_us);
+        }
+        return;
+    };
+    if !stays || (lead.is_some() && !state.input.tablets.leads(tool)) {
+        state.agent_before_user_enter(&surface);
+    }
+    if !stays
+        && let Some(near) = state.input.tablets.near_mut(tool)
+        && let Some(at) = near.at
+    {
+        near.enter((surface, origin), at);
+    }
+    // The pointer leaves what it was on before the tool comes there.
+    if let Some(lead) = lead {
+        lead_pointer(state, tool, lead, time_us);
+    }
+    let tablets = &mut state.input.tablets;
+    let Some(known) = tablets.tools.get_mut(tool) else {
+        return;
+    };
+    let handle = known.handle.clone();
+    let Some(near) = &mut known.near else {
+        return;
+    };
+    let (Some(at), Some(client)) = (near.at, &mut near.client) else {
+        return;
+    };
+    if stays {
+        let motion = client
+            .moves(at, origin)
+            .then(|| (client.focus(), client.moving(time_us)));
+        let axes = client.changes(near.axes).map(axis_frame);
+        if let Some((focus, event)) = motion {
+            handle.motion(state, Some(focus), &event);
+        }
+        if let Some(axes) = axes {
+            handle.axis(state, axes);
+        }
+    } else if let Some(tablet) = tablets.plugged.get(&near.tablet) {
+        let tablet = tablet.handle.clone();
+        let (focus, event) = (client.focus(), client.entering(time_us));
+        handle.proximity_in(state, Some(focus), tablet, &event);
+    }
+}
+
+/// Whether something else of the user's holds the pointer: another tool's touch, or a button
+/// of a mouse. The first to hold it does. A remote pointer's button keeps no tool away, as it
+/// keeps no mouse: the user can always reach an agent's controls.
+fn held_by_another(state: &State, tool: &ToolId) -> bool {
+    let tablets = &state.input.tablets;
+    let holds =
+        tablets.leads(tool) && (tablets.near(tool)).is_some_and(|near| !near.down.is_empty());
+    let mut buttons = state.input.button_sources.iter();
+    !holds && (tablets.another_touches(tool) || buttons.any(|&(source, _)| source.is_none()))
+}
+
+/// Moves the pointer with `tool`: it leads from now on. It does not while something else
+/// holds the pointer, nor while its own client does by a constraint.
+fn lead_pointer(state: &mut State, tool: &ToolId, lead: Lead, time_us: u64) {
+    let near = state.input.tablets.near(tool);
+    let (native, lost) = near.map_or((false, false), |near| (near.client.is_some(), near.lost));
+    if lost || held_by_another(state, tool) {
+        return;
+    }
+    if native && state.pointer_constrained() {
+        if state.input.tablets.leads(tool) {
+            state.input.tablets.leading = None;
+        }
+        show_cursor(state);
+        return;
+    }
+    state.input.tablets.leading = Some(tool.clone());
+    show_cursor(state);
+    match lead {
+        Lead::Moved(motion) => pointer::motion(Origin::Backend, state, motion, time_us),
+        Lead::Looked => state.repoint(),
+    }
+}
+
+/// The wheel of `tool` turned: kokeWM's (as a mouse's with the keys that zoom), else its
+/// client's, or the pointer's scroll.
+fn wheel(state: &mut State, tool: &ToolId, event: &ToolEvent) {
+    let leads = state.input.tablets.leads(tool);
+    let frame = AxisFrame {
+        source: AxisSource::Wheel,
+        relative_direction: [AxisRelativeDirection::Identical; 2],
+        value: [0.0, event.wheel.0],
+        v120: [0, event.wheel_v120()],
+        stop: [false; 2],
+        time_us: event.time_us,
+    };
+    let Some(known) = state.input.tablets.tools.get(tool) else {
+        return;
+    };
+    if known
+        .near
+        .as_ref()
+        .is_some_and(|near| near.client.is_some())
+    {
+        let handle = known.handle.clone();
+        if !(leads && pointer::takes_wheel(state, &frame)) {
+            let mut turned = axis_frame(ToolAxes::default());
+            turned.wheel = Some(event.wheel);
+            handle.axis(state, turned);
+        }
+        return;
+    }
+    if !leads {
+        return;
+    }
+    let scroll = InputEvent::PointerAxis(frame);
+    if !control::intercept(state, &scroll, Origin::Backend, Stage::Dispatch) {
+        pointer::axis(state, frame);
+    }
+}
+
+/// `tool` touches `contact` where it is: a press of the pointer, and its client's.
+fn press(state: &mut State, tool: &ToolId, contact: Contact, stage: Stage, time_us: u64) {
+    let another = held_by_another(state, tool);
+    let native = (state.input.tablets.near(tool)).is_some_and(|near| near.client.is_some());
+    let owned = native && (state.popup_grab_focus().is_some() || state.pointer_constrained());
+    let pen = state.config().input.tablet.pen_buttons();
+    let first = state.input.buttons.is_empty();
+    // A stroke begun with a button that presses nothing is its surface's wherever it is: what
+    // else is there is not touched.
+    let strays = native && first && strays(state, tool);
+    let input = &mut state.input;
+    let Some(near) = input.tablets.near_mut(tool) else {
+        return;
+    };
+    if near.at.is_none() || near.down.iter().any(|down| down.contact == contact) {
+        return;
+    }
+    let button = pointer_button(contact, &pen).filter(|&button| {
+        // A button two contacts stand for is the first one's.
+        let held = input.button_sources.contains(&(TOOLS, button));
+        !(another || owned || strays || near.lost || held)
+    });
+    near.down.push(Down { contact, button });
+    if let Some(button) = button {
+        pointer_press(state, button, true, stage, time_us);
+    } else if native && !another && first && !strays {
+        focus_there(state, tool);
+    }
+
+    let Some(known) = state.input.tablets.tools.get(tool) else {
+        return;
+    };
+    let Some(client) = known.near.as_ref().and_then(|near| near.client.as_ref()) else {
+        return;
+    };
+    let (handle, focus) = (known.handle.clone(), client.focus());
+    let serial = SERIAL_COUNTER.next_serial();
+    if let Some(button) = button {
+        let clicks = state
+            .seat
+            .pointer
+            .with_grab(|_, grab| grab.is::<ClickGrab<State>>());
+        if clicks == Some(true) {
+            stand(state, tool, Some(focus.clone()), button, serial);
+        } else if first {
+            // kokeWM took the press.
+            leaves_client(state, tool, time_us);
+            return;
+        }
+    }
+    client::note_user_action(&focus.0, UserAction::ButtonPress, serial);
+    state.activation_pressed(Some(&focus.0), serial);
+    send_contact(state, &handle, contact, true, serial, time_us);
+}
+
+/// Whether `tool` touches a surface already, and is off it.
+fn strays(state: &State, tool: &ToolId) -> bool {
+    let near = state.input.tablets.near(tool);
+    let Some(near) = near.filter(|near| !near.down.is_empty()) else {
+        return false;
+    };
+    let hit = near.at.and_then(|at| state.hit(at));
+    let on = hit.as_ref().and_then(Hit::pointer_focus);
+    let has = near.client.as_ref().map(|client| &client.surface);
+    on.map(|(surface, _)| surface) != has
+}
+
+/// Focuses and raises what is under `tool`, as a first press of the pointer does, for a
+/// touch the pointer does not get.
+fn focus_there(state: &mut State, tool: &ToolId) {
+    let Some(at) = state.input.tablets.near(tool).and_then(|near| near.at) else {
+        return;
+    };
+    let hit = state.hit(at);
+    state.layers_pressed(hit.as_ref());
+    if let Some(window) = hit.and_then(pointer::window_of) {
+        state.focus_and_raise(window);
+    }
+}
+
+/// `tool` no longer touches `contact`.
+fn release(state: &mut State, tool: &ToolId, contact: Contact, stage: Stage, time_us: u64) {
+    let Some(known) = state.input.tablets.tools.get_mut(tool) else {
+        return;
+    };
+    let handle = known.handle.clone();
+    let Some(near) = &mut known.near else {
+        return;
+    };
+    let Some(i) = near.down.iter().position(|down| down.contact == contact) else {
+        return;
+    };
+    let Down { button, .. } = near.down.remove(i);
+    if let Some(client) = &mut near.client {
+        if contact == Contact::Tip {
+            client.lifted();
+        }
+        let serial = SERIAL_COUNTER.next_serial();
+        send_contact(state, &handle, contact, false, serial, time_us);
+        // The client has the whole release before what it does to the pointer.
+        framed(state, tool, time_us);
+    }
+    if let Some(button) = button {
+        pointer_press(state, button, false, stage, time_us);
+    }
+    if let Some(near) = state.input.tablets.near_mut(tool)
+        && near.down.is_empty()
+    {
+        (near.stands, near.lost) = (false, false);
+        state.mark_pointer_stale();
+    }
+}
+
+/// Ends the events sent to the client that has `tool`, if there are any.
+fn framed(state: &mut State, tool: &ToolId, time_us: u64) {
+    if let Some(known) = state.input.tablets.tools.get(tool)
+        && known
+            .near
+            .as_ref()
+            .is_some_and(|near| near.client.is_some())
+    {
+        let handle = known.handle.clone();
+        handle.frame(state, InputTime::from_micros(time_us));
+    }
+}
+
+/// A press or release of `button` as a mouse's: an agent's controls may take it first.
+fn pointer_press(state: &mut State, button: u32, pressed: bool, stage: Stage, time_us: u64) {
+    let taken = (stage == Stage::Arrival
+        && control::tool_button(state, button, pressed, Stage::Arrival))
+        || control::tool_button(state, button, pressed, Stage::Dispatch);
+    if !taken {
+        pointer::button(state, TOOLS, button, pressed, time_us);
+    }
+}
+
+/// The pointer's grab stands for the press of `tool` on `focus`, which its client gets as
+/// `serial`.
+fn stand(
+    state: &mut State,
+    tool: &ToolId,
+    focus: Option<tool::Focus>,
+    button: u32,
+    serial: Serial,
+) {
+    let pointer = state.seat.pointer.clone();
+    let start = GrabStartData {
+        focus,
+        button,
+        location: pointer.current_location(),
+    };
+    pointer.set_grab(state, ToolGrab { start }, serial, Focus::Keep);
+    if let Some(near) = state.input.tablets.near_mut(tool) {
+        near.stands = true;
+    }
+}
+
+/// Takes `tool` from its client if something took the pointer from the grab that stands for
+/// its press: a drag, a move or resize, a mode. The client's own popup grab does not.
+fn check_hold(state: &mut State, tool: &ToolId, time_us: u64) {
+    if !state
+        .input
+        .tablets
+        .near(tool)
+        .is_some_and(|near| near.stands)
+    {
+        return;
+    }
+    let ours = state
+        .seat
+        .pointer
+        .with_grab(|_, grab| grab.is::<ToolGrab>() || grab.is::<PopupPointerGrab<State>>());
+    if ours == Some(false) {
+        leaves_client(state, tool, time_us);
+    }
+}
+
+/// Takes `tool` from the client that has it: whether one did.
+fn leaves_client(state: &mut State, tool: &ToolId, time_us: u64) -> bool {
+    let Some(known) = state.input.tablets.tools.get_mut(tool) else {
+        return false;
+    };
+    let handle = known.handle.clone();
+    let Some(near) = &mut known.near else {
+        return false;
+    };
+    if near.client.take().is_none() {
+        return false;
+    }
+    near.stands = false;
+    send_leave(state, &handle, time_us);
+    show_cursor(state);
+    true
+}
+
+/// The surface `tool` touched is gone, and with it the grab that stood for the press: the
+/// rest of the stroke is no other client's.
+fn keep_held(state: &mut State, tool: &ToolId) {
+    let input = &mut state.input;
+    let Some(near) = input.tablets.near_mut(tool) else {
+        return;
+    };
+    // A press that an agent's controls took holds nothing on the pointer.
+    let mut held = near.down.iter().filter_map(|down| down.button);
+    let held = held.find(|&button| input.button_sources.contains(&(TOOLS, button)));
+    near.lost = !near.down.is_empty();
+    // Smithay drops the grab of a surface that died at the pointer's next motion, and gives
+    // that motion to what is below.
+    let lapsed = state.seat.pointer.with_grab(|_, grab| {
+        let focus = grab.start_data().focus.as_ref();
+        focus.is_some_and(|(surface, _)| !surface.is_alive())
+    });
+    if let Some(button) = held
+        && lapsed.unwrap_or(true)
+    {
+        stand(state, tool, None, button, SERIAL_COUNTER.next_serial());
+    }
+}
+
+/// Shows the cursor of the tool that leads the pointer, if a client has the tool.
+fn show_cursor(state: &mut State) {
+    let tablets = &state.input.tablets;
+    let image = tablets
+        .leading
+        .as_ref()
+        .and_then(|tool| tablets.near(tool)?.client.as_ref())
+        .map(|client| client.image.clone());
+    state.tool_cursor(image);
+}
+
+impl TabletSeatHandler for State {
+    type ToolFocus = WlSurface;
+
+    /// The client that has `tool` asked for its cursor (`zwp_tablet_tool_v2.set_cursor`, or
+    /// cursor-shape-v1's device of the tool).
+    fn tablet_tool_image(&mut self, tool: &ToolId, image: CursorImageStatus) {
+        let near = self.input.tablets.near_mut(tool);
+        if let Some(client) = near.and_then(|near| near.client.as_mut()) {
+            client.image = image;
+            show_cursor(self);
+            // The same surface may have another hotspot.
+            self.redraw_scene();
+        }
+    }
+}
+
+/// A mouse is used: it leads the pointer again, unless a tool touches something.
+pub(super) fn mouse_used(state: &mut State) {
+    let native = state.input.tablets.client().is_some();
+    if gives_lead(state) && native {
+        state.refresh_pointer();
+    }
+}
+
+/// The tool that leads the pointer no longer does (until it moves), unless it touches
+/// something: whether one did.
+pub(super) fn gives_lead(state: &mut State) -> bool {
+    let tablets = &mut state.input.tablets;
+    let mut near = tablets.tools.values().filter_map(|tool| tool.near.as_ref());
+    let strokes = near.any(|near| !near.down.is_empty() && !near.lost);
+    if strokes || tablets.leading.take().is_none() {
+        return false;
+    }
+    show_cursor(state);
+    true
+}
+
+/// Takes every tool from its client: something else is about to own the pointer.
+pub(super) fn leave_clients(state: &mut State) {
+    let time_us = micros(state.clock.now());
+    for tool in tools(state) {
+        leaves_client(state, &tool, time_us);
+    }
+}
+
+/// Forgets where every tool is and what it touches: the pointer's buttons are about to go up
+/// by themselves (a reset).
+pub(super) fn reset(state: &mut State) {
+    leave_clients(state);
+    let tablets = &mut state.input.tablets;
+    tablets.leading = None;
+    for tool in tablets.tools.values_mut() {
+        tool.near = None;
+    }
+    state.mark_pointer_stale();
+}
+
+/// Whether `event`, before which no motion waits, is a touch of an agent's panel or its end:
+/// it does not wait for the policy's answer, as a mouse's does not (`control::intercept`).
+pub(super) fn touches_panel(state: &State, event: &ToolEvent) -> bool {
+    let Some((contact, pressed)) = event.action.contact() else {
+        return false;
+    };
+    if state.session_locked()
+        || !state.agent_pointer_checks()
+        || state.input.held.pointer_motion_pending()
+    {
+        return false;
+    }
+    let tool = identity(&event.tool, event.tablet);
+    let leads = state.input.tablets.leads(&tool);
+    let Some(near) = state.input.tablets.near(&tool).filter(|_| leads) else {
+        return false;
+    };
+    if pressed {
+        let at = if moves_as_a_mouse(state, &tool) {
+            Some(state.pointer_location())
+        } else {
+            near.laid.as_ref().and_then(|laid| laid.place(event.at))
+        };
+        near.down.is_empty() && at.is_some_and(|at| state.pointer_over_panel(at))
+    } else {
+        let mut down = near.down.iter().filter(|down| down.contact == contact);
+        down.any(|down| {
+            down.button
+                .is_some_and(|button| state.input.control.captures_tools(button))
+        })
+    }
+}
+
+fn tools(state: &State) -> Vec<ToolId> {
+    state.input.tablets.tools.keys().cloned().collect()
+}
+
+/// What is under the tool that leads the pointer may have changed: whether the tool took
+/// the pointer there, or keeps it.
+pub(super) fn refresh(state: &mut State) -> bool {
+    let tablets = &state.input.tablets;
+    let Some(tool) = tablets.leading.clone() else {
+        return false;
+    };
+    if tablets.busy {
+        // Its event goes on: `handle` looks again at its end.
+        let near = tablets.near(&tool);
+        let takes = tablets.client().is_some()
+            || near.is_some_and(|near| near.lost)
+            || (near.and_then(|near| near.at)).is_some_and(|at| place(state, &tool, at).is_some());
+        if takes {
+            state.mark_pointer_stale();
+        }
+        return takes;
+    }
+    let time_us = micros(state.clock.now());
+    check_hold(state, &tool, time_us);
+    let Some(near) = state.input.tablets.near(&tool) else {
+        return false;
+    };
+    let Some(at) = near.at else {
+        return false;
+    };
+    if near.lost {
+        return true;
+    }
+    let (on, touches) = (near.surface().cloned(), !near.down.is_empty());
+    let place = place(state, &tool, at);
+    let changes = on.as_ref() != place.as_ref().map(|(surface, _)| surface);
+    goes_on(
+        state,
+        &tool,
+        place,
+        changes.then_some(Lead::Looked),
+        time_us,
+    );
+    framed(state, &tool, time_us);
+    changes || (touches && on.is_some())
+}
+
+/// The client's surface that has `tool` at `at`: the one it touches, else the one there.
+fn place(state: &State, tool: &ToolId, at: Point<f64, GlobalLogical>) -> Option<Place> {
+    let known = state.input.tablets.tools.get(tool)?;
+    let near = known.near.as_ref()?;
+    if !near.down.is_empty() {
+        let client = near.client.as_ref()?;
+        let surface = client.surface.clone();
+        let origin = state.touched_origin(&surface, at);
+        return (surface.is_alive()).then(|| (surface, origin.unwrap_or(client.origin())));
+    }
+    if state.session_locked() {
+        return None;
+    }
+    let hit = state.hit(at)?;
+    let (surface, origin) = hit.pointer_focus()?;
+    let takes_tools = known
+        .handle
+        .client_tools(&surface.client()?)
+        .next()
+        .is_some();
+    if !takes_tools || !state.pointer_free_for(surface) {
+        return None;
+    }
+    let turned = state.turned_motion_origin(Some(&hit), at);
+    Some((surface.clone(), turned.unwrap_or(origin)))
+}
+
+impl State {
+    /// Whether nothing but the client of `surface` has the pointer (its popups' grab, its
+    /// constraint, a tool's touch).
+    fn pointer_free_for(&self, surface: &WlSurface) -> bool {
+        let same = |other: &WlSurface| other.id().same_client_as(&surface.id());
+        let grab = self.seat.pointer.with_grab(|_, grab| {
+            grab.is::<ToolGrab>()
+                || (grab.is::<PopupPointerGrab<State>>()
+                    && self
+                        .popup_grab_focus()
+                        .is_some_and(|popup| same(&popup.top)))
+        });
+        grab.unwrap_or(true)
+            && (!self.pointer_constrained()
+                || self
+                    .seat
+                    .pointer
+                    .current_focus()
+                    .is_some_and(|on| same(&on)))
+    }
+
+    /// The origin of `surface`, which a tool at `at` touches, wherever the tool is: none
+    /// while the surface is not shown, or the tool is off the plane of its turned window.
+    fn touched_origin(
+        &self,
+        surface: &WlSurface,
+        at: Point<f64, GlobalLogical>,
+    ) -> Option<Point<f64, GlobalLogical>> {
+        let (root, origin) = self.surface_frame(surface)?;
+        let Some(window) = self.window_of(&root) else {
+            return Some(origin);
+        };
+        let hit = Hit::Surface {
+            target: FocusTarget::Window(window),
+            surface: surface.clone(),
+            origin,
+        };
+        let turned = self.turned_motion_origin(Some(&hit), at);
+        turned.or_else(|| self.window_projection(window).is_none().then_some(origin))
+    }
+}
+
+/// Where `tablet` is on the desktop now, as `[input.tablet]` says: none without an output.
+fn laid(state: &State, tablet: DeviceId, desktop: &[Rect<f64, GlobalLogical>]) -> Option<Space> {
+    let config = &state.config().input.tablet;
+    let info = &state.input.tablets.plugged.get(&tablet)?.info;
+    let output = match config.output.as_str() {
+        "layout" => None,
+        "focused" => (state.windows.focus())
+            .and_then(|window| state.window_output(window))
+            .or_else(|| state.pointer_output())
+            .and_then(|id| state.output_frame(id))
+            .or_else(|| state.outputs.first().map(|entry| entry.frame)),
+        name => (state.outputs.iter())
+            .find(|(_, entry)| entry.output.name() == name)
+            .map(|(_, entry)| entry.frame),
+    };
+    let shows = config.display.unwrap_or(info.display);
+    if output.is_none()
+        && let Some((mirror, source)) = state.outputs.mirrored_on(&config.output)
+    {
+        let target = source.frame.logical_rect().to_f64();
+        let (fit, turn) = if shows {
+            let fit = config.fit().within(picture(mirror, &source.frame));
+            (fit, mirror.transform())
+        } else {
+            (config.fit(), Transform::Normal)
+        };
+        return Some(Space::new(&fit, info.size_mm, turn, target));
+    }
+    // The layout of one output is that output.
+    let only = (state.outputs.first()).filter(|_| desktop.len() == 1);
+    let (turn, target) = match output.or(only.map(|entry| entry.frame)) {
+        Some(frame) => (frame.transform(), frame.logical_rect().to_f64()),
+        None => (Transform::Normal, bounds(desktop)?),
+    };
+    let turn = if shows { turn } else { Transform::Normal };
+    Some(Space::new(&config.fit(), info.size_mm, turn, target))
+}
+
+/// The part of the screen of `mirror`, as the user sees it, that shows `source` (x, y, width
+/// and height, as fractions).
+fn picture(mirror: &OutputFrame, source: &OutputFrame) -> [f64; 4] {
+    let upright = |frame: &OutputFrame| {
+        let size = frame.physical_size();
+        (size.w(), size.h()).into()
+    };
+    let screen = upright(mirror);
+    let place = letterbox(upright(source), screen).to_f64();
+    let (w, h) = (f64::from(screen.w), f64::from(screen.h));
+    [
+        place.loc.x / w,
+        place.loc.y / h,
+        place.size.w / w,
+        place.size.h / h,
+    ]
+}
+
+/// The rectangle around `rects`.
+fn bounds(rects: &[Rect<f64, GlobalLogical>]) -> Option<Rect<f64, GlobalLogical>> {
+    let least =
+        |edge: fn(&Rect<f64, GlobalLogical>) -> f64| rects.iter().map(edge).reduce(f64::min);
+    let most = |edge: fn(&Rect<f64, GlobalLogical>) -> f64| rects.iter().map(edge).reduce(f64::max);
+    Rect::from_edges(
+        least(|r| r.left())?,
+        least(|r| r.top())?,
+        most(|r| r.right())?,
+        most(|r| r.bottom())?,
+    )
+    .ok()
+}

@@ -59,6 +59,7 @@ mod shaders;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
 pub(crate) mod toplevel;
+pub(crate) mod window_requests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::unix::net::UnixStream;
@@ -87,6 +88,7 @@ use super::effects::declared::FxCompiles;
 use super::effects::simulations::FxSimulates;
 use super::overview::modes::contract::SceneChecks;
 use super::overview::{Asked, Picked};
+use super::session_restore::RestoredGroup;
 use super::transitions::TransitionChoice;
 use crate::input::OutputId;
 use crate::input::binding::{BindingSpec, ModKey, PolicyBindingId, Tier};
@@ -466,6 +468,12 @@ impl PolicyLink {
         !gone.is_empty()
     }
 
+    /// The answers about window `id`'s activations that clients asked for are dropped.
+    pub(super) fn forget_client_activations(&mut self, id: WindowId) {
+        self.activating
+            .retain(|_, (window, asker)| *window != id || !matches!(asker, Asker::Client(_)));
+    }
+
     /// Window `id` went: an answer about its placement or its activation is dropped.
     fn forget(&mut self, id: WindowId) {
         self.managing.retain(|_, window| *window != id);
@@ -752,7 +760,8 @@ impl State {
     /// that were `refused` (FloatingPolicy's are only logged). A declaration whose keys a
     /// default binding of the configuration holds is kokeWM's choice (the switcher's Alt+Tab
     /// before the policy's: m4-plan 12 の 8), logged without a warning; one whose keys the
-    /// user configured is warned of.
+    /// user configured is warned of. The applications' global shortcuts get their keys anew:
+    /// every change of the configuration's, the policy's and the Mod key comes by here.
     fn install_policy_bindings(&mut self, table: BindingTable, refused: Vec<Refused>) {
         let mod_key = table.mod_key();
         let configured = |spec: &str| {
@@ -774,6 +783,7 @@ impl State {
             }
         }
         self.input.set_bindings(table);
+        self.assign_global_shortcuts();
         if self.policy.declarations.bindings.declarer() == Declarer::Policy {
             self.tell_policy_event(bridge::bindings_refused(&refused));
         }
@@ -1623,6 +1633,7 @@ impl State {
             self.windows
                 .declare_groups(groups.into_iter().map(bridge::group_spec).collect());
         }
+        let restored = self.restored_groups(resets_taken);
         let effects = commands
             .into_iter()
             .flat_map(|command| {
@@ -1631,9 +1642,11 @@ impl State {
                     .unwrap_or_default()
             })
             .chain(moves.into_iter().map(bridge::group_move))
+            .chain(restored.iter().map(RestoredGroup::effect))
             .chain(then)
             .collect();
         self.apply_batch(effects);
+        self.groups_restored(&restored);
         self.forget_gone_switches();
         if groups_declared {
             self.overview_groups_changed();
@@ -1682,11 +1695,14 @@ impl State {
         self.windows
             .declare_groups(groups.iter().cloned().map(bridge::group_spec).collect());
         let world = self.policy_world();
+        let restored = self.restored_groups(true);
         let effects = groups::moves(&world)
             .into_iter()
             .map(bridge::group_move)
+            .chain(restored.iter().map(RestoredGroup::effect))
             .collect();
         self.apply_batch(effects);
+        self.groups_restored(&restored);
         self.overview_groups_changed();
     }
 

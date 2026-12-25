@@ -230,6 +230,15 @@ pub struct WindowInfo {
     pub tag: String,
     /// Its group; `None`: none (it shows with every group of its output). Version 2.
     pub group: Option<GroupId>,
+    /// Its client says it is a modal dialog of `parent` (xdg-dialog-v1); false without a
+    /// parent. Version 7, as the two below: a session of a lower version is not sent them
+    /// ([`crate::tier::outgoing`]).
+    pub modal: bool,
+    /// What its client calls this toplevel among its own (xdg-toplevel-tag-v1), untranslated;
+    /// empty: it said nothing. Not `tag`, which is the policy's.
+    pub toplevel_tag: String,
+    /// The same for a person to read, translated by the client; empty: it said nothing.
+    pub toplevel_description: String,
 }
 
 /// What holds the keyboard.
@@ -562,6 +571,10 @@ pub enum Event {
         /// Where the pointer is.
         pointer: Point,
     },
+    /// A client rang the bell for the window (`None`: it named no surface, or one of no mapped
+    /// window): at most one ring of a client in 500 ms is told. Version 7: a session of a
+    /// lower version is not sent it ([`crate::tier::outgoing`]).
+    Bell(Option<PolicyWindowId>),
 }
 
 impl Event {
@@ -583,6 +596,7 @@ impl Event {
             Self::ImagesEvicted { .. } | Self::Ui(_) | Self::UiState(_) => 3,
             Self::OverviewCustom(_) | Self::ShaderRejected(_) => 4,
             Self::PointerHover { .. } => 5,
+            Self::Bell(_) => 7,
         }
     }
 }
@@ -619,6 +633,12 @@ pub struct ManageHints {
     pub max_size: Option<Size>,
     /// The size mode its client asked for before mapping.
     pub requested: WindowState,
+    /// As [`WindowInfo::modal`]. Version 7.
+    pub modal: bool,
+    /// As [`WindowInfo::toplevel_tag`]. Version 7.
+    pub toplevel_tag: String,
+    /// As [`WindowInfo::toplevel_description`]. Version 7.
+    pub toplevel_description: String,
 }
 
 /// Who asks for a window to be activated.

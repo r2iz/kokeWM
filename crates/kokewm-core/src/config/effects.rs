@@ -28,6 +28,10 @@
 //!   0.0001 to 1), how far a notch of the wheel moves it (`speed_zoom`, 0.001 to 1), and
 //!   the color behind it (`background`); Wayfire's values of the same names, `zoom` read as
 //!   our distance (J-1188).
+//! - `[effects.client_blur]`: the blur clients ask for behind their surfaces
+//!   (`protocols::background_effect`): whether it is drawn (`enabled`), the `radius` of its
+//!   Gaussian (the deviation, in logical pixels, 0 to 64: none at 0, else an output's glasses
+//!   blur by at least 3 of its own) and the `saturation` of what it blurs (0 to 2).
 
 use std::time::Duration;
 
@@ -48,6 +52,29 @@ pub(crate) struct EffectsConfig {
     pub(crate) zoom: ZoomConfig,
     pub(crate) fisheye: FisheyeConfig,
     pub(crate) cube: CubeConfig,
+    pub(crate) client_blur: ClientBlurConfig,
+}
+
+/// `[effects.client_blur]`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub(crate) struct ClientBlurConfig {
+    /// Whether the blurs clients ask for are drawn.
+    pub(crate) enabled: bool,
+    /// The deviation of the Gaussian, in logical pixels.
+    pub(crate) radius: f64,
+    /// How saturated the blurred background is: 0 is gray, 1 as it is.
+    pub(crate) saturation: f64,
+}
+
+impl Default for ClientBlurConfig {
+    /// The glass of the sample policy `ui-decoration-glass`.
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            radius: 20.0,
+            saturation: 1.3,
+        }
+    }
 }
 
 /// `[effects.cube]`.
@@ -250,6 +277,10 @@ pub(super) struct Settings {
     #[garde(dive)]
     #[serde(deserialize_with = "super::wire::table")]
     cube: CubeSettings,
+    /// Blur of the background that applications ask for behind their windows.
+    #[garde(dive)]
+    #[serde(deserialize_with = "super::wire::table")]
+    client_blur: ClientBlurSettings,
 }
 
 #[cfg(test)]
@@ -356,6 +387,21 @@ struct CubeSettings {
     background: Option<String>,
 }
 
+#[derive(Default, Deserialize, Validate)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+struct ClientBlurSettings {
+    /// Draw the blurs that applications ask for.
+    #[garde(skip)]
+    enabled: Option<bool>,
+    /// Deviation of the Gaussian blur in logical pixels. Zero does not blur.
+    #[garde(range(min = 0.0, max = 64.0), custom(reject_nan))]
+    radius: Option<f64>,
+    /// Saturation of the blurred background. One keeps its colors, zero makes it gray.
+    #[garde(range(min = 0.0, max = 2.0), custom(reject_nan))]
+    saturation: Option<f64>,
+}
+
 // NaN compares neither above nor below garde's range bounds.
 fn reject_nan(value: &Option<f64>, _: &()) -> garde::Result {
     if value.is_some_and(f64::is_nan) {
@@ -459,6 +505,14 @@ impl Settings {
                 speed_spin_vert: self.cube.speed_spin_vert.unwrap_or(d.cube.speed_spin_vert),
                 speed_zoom: self.cube.speed_zoom.unwrap_or(d.cube.speed_zoom),
                 background,
+            },
+            client_blur: ClientBlurConfig {
+                enabled: self.client_blur.enabled.unwrap_or(d.client_blur.enabled),
+                radius: self.client_blur.radius.unwrap_or(d.client_blur.radius),
+                saturation: self
+                    .client_blur
+                    .saturation
+                    .unwrap_or(d.client_blur.saturation),
             },
         }
     }
@@ -795,5 +849,44 @@ grid_resolution = 6
         assert!((g - 64.0 / 255.0 * alpha).abs() < 1e-7);
         assert!((b - alpha).abs() < 1e-7);
         assert_eq!(Rgba8([9, 9, 9, 0]).premultiplied(), [0.0; 4]);
+    }
+
+    #[test]
+    fn the_client_blur_is_the_sample_glass_by_default_and_reads_its_values() {
+        let config = parse("").expect("an empty configuration");
+        assert_eq!(
+            config.effects.client_blur,
+            ClientBlurConfig {
+                enabled: true,
+                radius: 20.0,
+                saturation: 1.3,
+            }
+        );
+        let config = parse("[effects.client_blur]\nenabled = false\nradius = 64\nsaturation = 0\n")
+            .expect("a configuration");
+        assert_eq!(
+            config.effects.client_blur,
+            ClientBlurConfig {
+                enabled: false,
+                radius: 64.0,
+                saturation: 0.0,
+            }
+        );
+        for (key, value) in [
+            ("enabled", "1"),
+            ("radius", "-0.5"),
+            ("radius", "64.5"),
+            ("radius", "nan"),
+            ("saturation", "-0.1"),
+            ("saturation", "2.1"),
+            ("saturation", "inf"),
+            ("noise", "0.1"),
+        ] {
+            assert_eq!(
+                problem_paths(&format!("[effects.client_blur]\n{key} = {value}\n")),
+                BTreeSet::from([format!("effects.client_blur.{key}")]),
+                "{key} = {value}"
+            );
+        }
     }
 }

@@ -7,6 +7,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::{IpcError, Value};
 
+mod shortcuts;
+
+pub use shortcuts::{Shortcut, ShortcutApp, Shortcuts};
+
 /// The payload of [`Request::Version`](crate::Request::Version).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version {
@@ -62,12 +66,43 @@ fn no_content_type() -> String {
 }
 
 /// The payload of [`Request::ToplevelList`](crate::Request::ToplevelList): the mapped
-/// toplevels in the order they mapped, as a subscriber's `toplevels` tells them (m6-plan I4).
-/// Titles are never given.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// toplevels in the order they mapped, as a subscriber's `toplevels` tells them (m6-plan I4),
+/// with where they are. Titles are never given.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ToplevelList {
     /// The toplevels.
-    pub toplevels: Vec<crate::event::ToplevelInfo>,
+    pub toplevels: Vec<ListedToplevel>,
+}
+
+/// One toplevel of a [`ToplevelList`]: the fields of a subscriber's, and where it is (which
+/// no event tells).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ListedToplevel {
+    /// Its identifier, app_id, output and states.
+    #[serde(flatten)]
+    pub info: crate::event::ToplevelInfo,
+    /// Its frame (its decoration included, its shadow not), where it is or, minimized or in a
+    /// workspace not shown, would be; what `toplevel_move` and `toplevel_resize` take. Absent
+    /// (an older kokeWM) or `null`: not known.
+    #[serde(default)]
+    pub geometry: Option<Geometry>,
+    /// The identifier of the workspace it is in; `null` for none (the policy declared no
+    /// groups), and absent from an older kokeWM.
+    #[serde(default)]
+    pub workspace: Option<u32>,
+}
+
+/// A rectangle in the global logical space, in logical pixels (not always whole).
+#[derive(Copy, Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Geometry {
+    /// The left edge.
+    pub x: f64,
+    /// The top edge.
+    pub y: f64,
+    /// The width.
+    pub width: f64,
+    /// The height.
+    pub height: f64,
 }
 
 /// The payload of [`Request::WorkspaceList`](crate::Request::WorkspaceList): every group the
@@ -96,11 +131,15 @@ pub struct Workspace {
 }
 
 /// The payload of [`Request::Outputs`](crate::Request::Outputs): the outputs that show
-/// windows, in the order kokeWM added them.
+/// windows, in the order kokeWM added them, and those that mirror another one instead.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Outputs {
     /// The outputs.
     pub outputs: Vec<Output>,
+    /// The outputs that mirror another one, none of them among `outputs`. Absent (an older
+    /// kokeWM): none.
+    #[serde(default)]
+    pub mirrors: Vec<Mirror>,
 }
 
 /// One output as kokeWM shows it.
@@ -136,6 +175,29 @@ pub struct Output {
     /// The luminance SDR content is shown at in HDR, in cd/m²; `null` in SDR.
     #[serde(default)]
     pub sdr_white: Option<f64>,
+}
+
+/// One output that shows the image of another. It is no part of the desktop: it has no
+/// windows, position or scale.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mirror {
+    /// The connector name, such as `HDMI-A-1`.
+    pub name: String,
+    /// The monitor's maker, as its EDID names it (empty if unknown).
+    pub make: String,
+    /// The monitor's model (empty if unknown).
+    pub model: String,
+    /// The monitor's serial number (empty if unknown).
+    pub serial: String,
+    /// The mode it is driven at.
+    pub mode: Mode,
+    /// The transform, as in [`Output::transform`].
+    pub transform: String,
+    /// Whether it shows HDR10 (false: SDR); during a switch, the color it switches to.
+    pub hdr: bool,
+    /// The connector name of the output it mirrors; `null` while that is unplugged or turned
+    /// off and it shows black.
+    pub source: Option<String>,
 }
 
 /// The payload of [`Request::OutputColor`](crate::Request::OutputColor): the image
@@ -1280,7 +1342,7 @@ pub fn decode<T: DeserializeOwned>(value: Value) -> Result<T, IpcError> {
 mod tests {
     use serde_json::json;
 
-    use super::{Census, CensusKind, Mode, Output, Outputs, Version, decode};
+    use super::{Census, CensusKind, Mirror, Mode, Output, Outputs, Version, decode};
     use crate::IpcError;
 
     fn dp2() -> Output {
@@ -1302,6 +1364,23 @@ mod tests {
             height: 1440,
             hdr: true,
             sdr_white: Some(203.0),
+        }
+    }
+
+    fn hdmi1(source: Option<&str>) -> Mirror {
+        Mirror {
+            name: "HDMI-A-1".into(),
+            make: "Maker".into(),
+            model: "Projector".into(),
+            serial: String::new(),
+            mode: Mode {
+                width: 1920,
+                height: 1080,
+                refresh_mhz: Some(60_000),
+            },
+            transform: "180".into(),
+            hdr: false,
+            source: source.map(Into::into),
         }
     }
 
@@ -2139,22 +2218,44 @@ mod tests {
         assert_eq!(decode::<super::Ui>(value).unwrap(), ui);
     }
 
-    /// m6-plan I4: the toplevels as a subscriber's `toplevels`, and the workspaces with their
-    /// groups' identifiers.
+    /// m6-plan I4: the toplevels as a subscriber's `toplevels` with where they are, and the
+    /// workspaces with their groups' identifiers.
     #[test]
     fn toplevel_and_workspace_lists_have_their_documented_json() {
-        let toplevels = super::ToplevelList {
-            toplevels: vec![crate::event::ToplevelInfo {
-                id: "6e3f".into(),
-                app_id: "foot".into(),
-                output: Some("DP-2".into()),
-                state: vec!["activated".into()],
+        let toplevel = |geometry, workspace| super::ToplevelList {
+            toplevels: vec![super::ListedToplevel {
+                info: crate::event::ToplevelInfo {
+                    id: "6e3f".into(),
+                    app_id: "foot".into(),
+                    output: Some("DP-2".into()),
+                    state: vec!["activated".into()],
+                },
+                geometry,
+                workspace,
             }],
         };
+        let toplevels = toplevel(
+            Some(super::Geometry {
+                x: -10.5,
+                y: 20.0,
+                width: 800.0,
+                height: 600.0,
+            }),
+            Some(2),
+        );
         let value = json!({"toplevels": [{"id": "6e3f", "app_id": "foot", "output": "DP-2",
-            "state": ["activated"]}]});
+            "state": ["activated"],
+            "geometry": {"x": -10.5, "y": 20.0, "width": 800.0, "height": 600.0},
+            "workspace": 2}]});
         assert_eq!(serde_json::to_value(&toplevels).unwrap(), value);
         assert_eq!(decode::<super::ToplevelList>(value).unwrap(), toplevels);
+        // An older kokeWM's.
+        let value = json!({"toplevels": [{"id": "6e3f", "app_id": "foot", "output": "DP-2",
+            "state": ["activated"]}]});
+        assert_eq!(
+            decode::<super::ToplevelList>(value).unwrap(),
+            toplevel(None, None)
+        );
 
         let workspaces = super::Workspaces {
             workspaces: vec![
@@ -2476,6 +2577,7 @@ mod tests {
         );
         let outputs = Outputs {
             outputs: vec![dp2()],
+            mirrors: vec![],
         };
         assert_eq!(
             serde_json::to_value(&outputs).unwrap(),
@@ -2485,7 +2587,39 @@ mod tests {
                 "scale": 1.5, "transform": "normal",
                 "x": 1920, "y": 0, "width": 2560, "height": 1440,
                 "hdr": true, "sdr_white": 203.0
-            }]})
+            }], "mirrors": []})
+        );
+    }
+
+    #[test]
+    fn mirrors_have_their_documented_json() {
+        for (source, told) in [(Some("DP-2"), json!("DP-2")), (None, json!(null))] {
+            let outputs = Outputs {
+                outputs: vec![],
+                mirrors: vec![hdmi1(source)],
+            };
+            let value = serde_json::to_value(&outputs).unwrap();
+            assert_eq!(
+                value,
+                json!({"outputs": [], "mirrors": [{
+                    "name": "HDMI-A-1", "make": "Maker", "model": "Projector", "serial": "",
+                    "mode": {"width": 1920, "height": 1080, "refresh_mhz": 60000},
+                    "transform": "180", "hdr": false, "source": told
+                }]})
+            );
+            assert_eq!(decode::<Outputs>(value).unwrap(), outputs);
+        }
+    }
+
+    #[test]
+    fn outputs_without_their_mirrors_have_none() {
+        let value = json!({"outputs": [serde_json::to_value(dp2()).unwrap()]});
+        assert_eq!(
+            decode::<Outputs>(value).unwrap(),
+            Outputs {
+                outputs: vec![dp2()],
+                mirrors: vec![],
+            }
         );
     }
 
@@ -2513,6 +2647,7 @@ mod tests {
         );
         let outputs = serde_json::to_value(Outputs {
             outputs: vec![dp2()],
+            mirrors: vec![],
         })
         .unwrap();
         assert_eq!(decode::<Outputs>(outputs).unwrap().outputs, [dp2()]);

@@ -6,8 +6,8 @@
 //! gave: on the session bus it publishes the faces, tells the app when it is
 //! [`Ready`](DbusEvent::Ready), relays the compositor's notices as signals and tells the app
 //! of a name lost later ([`DbusEvent::NameLost`], with a WARN: its connection closed); on the
-//! system bus it holds logind's delay inhibitor and tells the app of each sleep
-//! ([`logind`](crate::logind)). Each call it makes on a bus waits at most the config's call
+//! system bus it holds logind's delay inhibitor, tells the app of each sleep and follows the
+//! lock of its session ([`logind`](crate::logind)). Each call it makes on a bus waits at most the config's call
 //! deadline. It ends when the [`DbusService`] is dropped, which closes the connections and
 //! so gives the names and the inhibitor back (see [`DbusService`]'s drop for what may
 //! outlive it).
@@ -27,13 +27,15 @@ use zbus::object_server::SignalEmitter;
 use zbus::proxy::CacheProperties;
 
 use crate::bus_socket::CloseOnExecStream;
+use crate::logind::session::{BusSession, watch_lock};
 use crate::logind::{BusLogind, SleepEvent, watch_sleep};
 use crate::mutter::{
-    Casts, DisplayConfigFace, IdleHolds, IntrospectFace, MutterBackend, MutterHandle, Notice,
-    PowerManagementFace, SCREEN_SAVER_LEGACY_PATH, ScreenCastFace, ScreenSaverFace, ScreenshotFace,
-    ServiceChannelFace,
+    Captures, Casts, Clipboards, DisplayConfigFace, IdleHolds, InputCaptureFace, IntrospectFace,
+    MutterBackend, MutterHandle, Notice, PowerManagementFace, RemoteDesktopFace, Remotes,
+    SCREEN_SAVER_LEGACY_PATH, ScreenCastFace, ScreenSaverFace, ScreenshotFace, ServiceChannelFace,
 };
 use crate::publish::{FaceHost, publish};
+use crate::shortcuts::{GlobalShortcuts, GlobalShortcutsFace, Portal};
 use crate::{BusAddress, DbusConfig, DbusError, DbusEvent, Face, Faces, deadline};
 
 /// How long connecting to a bus may take (a socket whose daemon does not answer).
@@ -62,6 +64,8 @@ const STACK_SIZE: usize = 8 << 20;
 pub struct DbusService {
     /// Closed when the service is dropped: the thread's signal to end.
     stop: Option<async_channel::Sender<()>>,
+    /// Whether the session is locked, for logind's hint.
+    locked_hints: async_channel::Sender<bool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -84,6 +88,34 @@ impl DbusService {
         events: impl Fn(DbusEvent) + Send + 'static,
         sleep: impl Fn(SleepEvent) + Send + 'static,
     ) -> Result<(Self, MutterHandle), DbusError> {
+        Self::launch(config, mutter, None, events, sleep)
+    }
+
+    /// As [`Self::start`], with `shortcuts` behind [`Face::GlobalShortcuts`], which is not
+    /// published without them.
+    ///
+    /// # Errors
+    /// As [`Self::start`]'s.
+    pub fn start_with_shortcuts(
+        config: DbusConfig,
+        mutter: Arc<dyn MutterBackend>,
+        shortcuts: GlobalShortcuts,
+        events: impl Fn(DbusEvent) + Send + 'static,
+        sleep: impl Fn(SleepEvent) + Send + 'static,
+    ) -> Result<(Self, MutterHandle), DbusError> {
+        Self::launch(config, mutter, Some(shortcuts), events, sleep)
+    }
+
+    fn launch(
+        mut config: DbusConfig,
+        mutter: Arc<dyn MutterBackend>,
+        shortcuts: Option<GlobalShortcuts>,
+        events: impl Fn(DbusEvent) + Send + 'static,
+        sleep: impl Fn(SleepEvent) + Send + 'static,
+    ) -> Result<(Self, MutterHandle), DbusError> {
+        if shortcuts.is_none() {
+            config.faces.remove(Face::GlobalShortcuts);
+        }
         let (handle, notices) = MutterHandle::channel();
         let later_handle = handle.clone();
         let session = if config.faces.is_empty() {
@@ -99,6 +131,9 @@ impl DbusService {
         if session.is_none() {
             events(DbusEvent::Ready);
         }
+        // Dropped where nobody will ask through them, which their handle tells.
+        let shortcuts =
+            shortcuts.filter(|_| session.is_some() && config.faces.contains(Face::GlobalShortcuts));
         let system = config.logind.clone().and_then(|system| {
             if system.is_none() {
                 tracing::warn!(
@@ -107,9 +142,11 @@ impl DbusService {
             }
             system
         });
+        let (locked_hints, hinted) = async_channel::unbounded();
         if session.is_none() && system.is_none() {
             let idle = Self {
                 stop: None,
+                locked_hints,
                 thread: None,
             };
             return Ok((idle, handle));
@@ -119,6 +156,7 @@ impl DbusService {
             .name("koke-dbus".into())
             .stack_size(STACK_SIZE)
             .spawn(move || {
+                let _tells = TellsOfPanic(&events);
                 let worker = Worker {
                     config,
                     mutter,
@@ -129,13 +167,13 @@ impl DbusService {
                 };
                 let faces = async {
                     if let Some(address) = session {
-                        worker.faces(&address, notices).await;
+                        worker.faces(&address, notices, shortcuts).await;
                     }
                     pending::<()>().await;
                 };
                 let logind = async {
                     if let Some(address) = system {
-                        worker.logind(&address).await;
+                        worker.logind(&address, hinted).await;
                     }
                     pending::<()>().await;
                 };
@@ -151,9 +189,17 @@ impl DbusService {
             .map_err(DbusError::Thread)?;
         let service = Self {
             stop: Some(stop),
+            locked_hints,
             thread: Some(thread),
         };
         Ok((service, handle))
+    }
+
+    /// Tells logind whether the app's session is locked (its `LockedHint`), where the
+    /// session's lock is followed ([`DbusConfig::with_session_lock`]); nothing otherwise.
+    pub fn set_locked_hint(&self, locked: bool) {
+        // Where no session is followed, nobody reads it.
+        let _ = self.locked_hints.try_send(locked);
     }
 }
 
@@ -164,6 +210,18 @@ impl Drop for DbusService {
             && thread.join().is_err()
         {
             tracing::error!("the D-Bus thread panicked");
+        }
+    }
+}
+
+/// Tells the app of the panic that unwinds the D-Bus thread. Its connections and the backend
+/// may stay behind then, which would tell it nothing.
+struct TellsOfPanic<'a>(&'a dyn Fn(DbusEvent));
+
+impl Drop for TellsOfPanic<'_> {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            (self.0)(DbusEvent::Panicked);
         }
     }
 }
@@ -195,40 +253,72 @@ impl Worker<'_> {
 
     /// Connects to the session bus, publishes, then relays `notices` until the thread is
     /// stopped. Returns at once (after Ready) if the bus cannot be reached.
-    async fn faces(&self, address: &BusAddress, notices: async_channel::Receiver<Notice>) {
+    async fn faces(
+        &self,
+        address: &BusAddress,
+        notices: async_channel::Receiver<Notice>,
+        shortcuts: Option<GlobalShortcuts>,
+    ) {
         let Some(conn) = connect(address, "session", self.config.call_deadline).await else {
             (self.events)(DbusEvent::Ready);
             return;
         };
         self.opened.borrow_mut().push(conn.clone());
-        ticked(&conn, self.serve(&conn, notices)).await;
+        ticked(&conn, self.serve(&conn, notices, shortcuts)).await;
     }
 
-    async fn serve(&self, conn: &Connection, notices: async_channel::Receiver<Notice>) {
+    async fn serve(
+        &self,
+        conn: &Connection,
+        notices: async_channel::Receiver<Notice>,
+        shortcuts: Option<GlobalShortcuts>,
+    ) {
         let serial = Arc::new(AtomicU32::new(1));
         let casts = Casts::new(
             Arc::clone(&self.mutter),
             self.config.answer_deadline,
             self.later.clone(),
         );
+        let clipboards = Clipboards::new(Arc::clone(&self.mutter), self.config.answer_deadline);
+        let remotes = Remotes::new(
+            Arc::clone(&self.mutter),
+            self.config.answer_deadline,
+            self.later.clone(),
+            Arc::clone(&casts),
+            Arc::clone(&clipboards),
+        );
+        let captures = Captures::new(
+            Arc::clone(&self.mutter),
+            self.config.answer_deadline,
+            self.later.clone(),
+            Arc::clone(&clipboards),
+        );
         // One holds of the idleness for the faces that give them (ScreenSaver, PowerManagement).
         let holds = Arc::new(IdleHolds::new(Arc::clone(&self.mutter), self.later.clone()));
+        let shortcuts = shortcuts.map(|s| Portal::new(s, self.config.answer_deadline));
         let host = BusHost {
             conn,
             mutter: &self.mutter,
             deadline: self.config.answer_deadline,
             serial: &serial,
             casts: &casts,
+            remotes: &remotes,
+            captures: &captures,
             holds: &holds,
+            shortcuts: shortcuts.as_ref().map(|(portal, _)| portal),
         };
         // Followed from before the names are taken: a loss right after Ready is told too.
         let losses = name_losses(conn).await;
         let published = publish(&host, &self.config.faces, self.events).await;
+        let shortcuts = shortcuts.filter(|_| published.contains(Face::GlobalShortcuts));
         // On this thread's future, not a task of the connection's executor: a task would
         // hold the connection, which would then outlive the service (and keep the names).
         let owners = async {
-            if published.contains(Face::ScreenCast) {
-                watch_owners(conn, &casts).await;
+            let sessions = [Face::ScreenCast, Face::RemoteDesktop, Face::InputCapture];
+            if sessions.into_iter().any(|face| published.contains(face)) {
+                watch_owners(conn, &remotes, &captures).await;
+                remotes.owners_unknown(conn).await;
+                captures.owners_unknown(conn).await;
             }
             pending::<()>().await;
         };
@@ -248,30 +338,63 @@ impl Worker<'_> {
                         signal(conn, &published, Face::DisplayConfig).await;
                     }
                     Notice::WindowsChanged => signal(conn, &published, Face::Introspect).await,
-                    Notice::CastClosed(id) => casts.cast_closed(conn, id).await,
+                    Notice::CastClosed(id) => remotes.cast_closed(conn, id).await,
                     Notice::CloseSession(n) => casts.close_session(conn, n).await,
                     Notice::IdleHeld(held) => tell_has_inhibit(conn, &published, held).await,
+                    Notice::Remote(notice) => remotes.told(conn, notice).await,
+                    Notice::CloseRemote(id) => remotes.close_session(conn, id).await,
+                    Notice::Capture(notice) => captures.told(conn, notice).await,
+                    Notice::CloseCapture(id) => captures.close_session(conn, id).await,
+                    Notice::Clipboard(user, notice) => clipboards.told(conn, user, notice).await,
                 }
             }
             pending::<()>().await;
         };
-        deadline::first(relay, deadline::first(owners, names)).await;
+        let shortcuts = async {
+            if let Some((portal, notices)) = &shortcuts {
+                let frontend = async {
+                    portal.watch_frontend(conn).await;
+                    pending::<()>().await;
+                };
+                deadline::first(portal.relay(conn, notices.clone()), frontend).await;
+            }
+            pending::<()>().await;
+        };
+        let watches = deadline::first(owners, deadline::first(names, shortcuts));
+        deadline::first(relay, watches).await;
     }
 
-    /// Connects to the system bus and holds logind's delay inhibitor until the thread is
-    /// stopped. Returns (with a WARN) if the bus cannot be reached or logind's signals end.
-    async fn logind(&self, address: &BusAddress) {
+    /// Connects to the system bus, holds logind's delay inhibitor there and, if the config
+    /// says so, follows the session's lock (`hints` is what logind is told of it), until the
+    /// thread is stopped. Returns (with a WARN) if the bus cannot be reached. Either of the
+    /// two goes on without the other.
+    async fn logind(&self, address: &BusAddress, hints: async_channel::Receiver<bool>) {
         let Some(conn) = connect(address, "system", self.config.call_deadline).await else {
             return;
         };
         self.opened.borrow_mut().push(conn.clone());
-        ticked(&conn, async {
+        let sleeps = async {
             match BusLogind::follow(&conn).await {
                 Ok(mut logind) => watch_sleep(&mut logind, self.sleep).await,
                 Err(e) => tracing::warn!(%e, "cannot follow logind: sleeps are not delayed"),
             }
-        })
-        .await;
+            pending::<()>().await;
+        };
+        let lock = async {
+            if self.config.session_lock {
+                match BusSession::follow(&conn).await {
+                    Ok(mut session) => watch_lock(&mut session, hints, self.events).await,
+                    Err(e) => tracing::warn!(
+                        %e,
+                        "logind does not give the session: its asks to lock are not heard"
+                    ),
+                }
+            } else {
+                drop(hints);
+            }
+            pending::<()>().await;
+        };
+        ticked(&conn, deadline::first(sleeps, lock)).await;
     }
 }
 
@@ -323,9 +446,10 @@ async fn ticked(conn: &Connection, work: impl Future<Output = ()>) {
     deadline::first(ticks, work).await;
 }
 
-/// Closes the screen cast sessions of each unique name that leaves the bus (Mutter closes
-/// a session whose owner is gone), until the connection ends.
-async fn watch_owners(conn: &Connection, casts: &Casts) {
+/// Closes the remote desktop, screen cast and input capture sessions of each unique name that leaves the
+/// bus (Mutter closes a session whose owner is gone), until the connection ends or if the
+/// names cannot be followed at all.
+async fn watch_owners(conn: &Connection, remotes: &Remotes, captures: &Captures) {
     let changes = async {
         // No property cache: its task would hold the connection.
         let proxy = DBusProxy::builder(conn)
@@ -337,7 +461,7 @@ async fn watch_owners(conn: &Connection, casts: &Casts) {
     let mut changes = match changes.await {
         Ok(changes) => changes,
         Err(e) => {
-            tracing::warn!(%e, "cannot follow the bus's names: a session outlives its caller");
+            tracing::warn!(%e, "cannot follow the bus's names: no remote desktop or input capture is given");
             return;
         }
     };
@@ -346,7 +470,8 @@ async fn watch_owners(conn: &Connection, casts: &Casts) {
             continue;
         };
         if args.new_owner().is_none() && args.name().starts_with(':') {
-            casts.owner_gone(conn, args.name()).await;
+            remotes.owner_gone(conn, args.name()).await;
+            captures.owner_gone(conn, args.name()).await;
         }
     }
 }
@@ -441,7 +566,10 @@ async fn signal(conn: &Connection, published: &Faces, face: Face) {
             | Face::ServiceChannel
             | Face::Screenshot
             | Face::ScreenSaver
-            | Face::PowerManagement => Ok(()),
+            | Face::PowerManagement
+            | Face::RemoteDesktop
+            | Face::InputCapture
+            | Face::GlobalShortcuts => Ok(()),
         },
         Err(e) => Err(e),
     };
@@ -457,7 +585,10 @@ struct BusHost<'a> {
     deadline: Duration,
     serial: &'a Arc<AtomicU32>,
     casts: &'a Arc<Casts>,
+    remotes: &'a Arc<Remotes>,
+    captures: &'a Arc<Captures>,
     holds: &'a Arc<IdleHolds>,
+    shortcuts: Option<&'a Arc<Portal>>,
 }
 
 impl FaceHost for BusHost<'_> {
@@ -469,9 +600,8 @@ impl FaceHost for BusHost<'_> {
         let path = face.object_path();
         match face {
             Face::ScreenCast => {
-                server
-                    .at(path, ScreenCastFace::new(Arc::clone(self.casts)))
-                    .await?;
+                let face = ScreenCastFace::new(Arc::clone(self.casts), Arc::clone(self.remotes));
+                server.at(path, face).await?;
             }
             Face::DisplayConfig => {
                 let object =
@@ -505,6 +635,23 @@ impl FaceHost for BusHost<'_> {
                     .at(path, PowerManagementFace::new(Arc::clone(self.holds)))
                     .await?;
             }
+            Face::RemoteDesktop => {
+                server
+                    .at(path, RemoteDesktopFace::new(Arc::clone(self.remotes)))
+                    .await?;
+            }
+            Face::InputCapture => {
+                server
+                    .at(path, InputCaptureFace::new(Arc::clone(self.captures)))
+                    .await?;
+            }
+            Face::GlobalShortcuts => {
+                if let Some(portal) = self.shortcuts {
+                    server
+                        .at(path, GlobalShortcutsFace::new(Arc::clone(portal)))
+                        .await?;
+                }
+            }
         }
         Ok(())
     }
@@ -537,6 +684,9 @@ impl FaceHost for BusHost<'_> {
                 server.remove::<ScreenSaverFace, _>(path).await.and(legacy)
             }
             Face::PowerManagement => server.remove::<PowerManagementFace, _>(path).await,
+            Face::RemoteDesktop => server.remove::<RemoteDesktopFace, _>(path).await,
+            Face::InputCapture => server.remove::<InputCaptureFace, _>(path).await,
+            Face::GlobalShortcuts => server.remove::<GlobalShortcutsFace, _>(path).await,
         };
         if let Err(e) = removed {
             tracing::debug!(%e, ?face, "cannot withdraw the face's object");
@@ -628,5 +778,25 @@ mod tests {
         rx.recv_timeout(Duration::from_secs(10)).expect("an event");
         drop(service);
         assert_eq!(*events.lock().unwrap(), [DbusEvent::Ready]);
+    }
+
+    /// The app hears of the thread's panic (here its own, in what it does on Ready).
+    #[test]
+    fn a_panic_of_the_thread_is_told() {
+        let address = BusAddress::parse("unix:path=/nonexistent/koke-dbus-test/bus").unwrap();
+        let (tell, told) = std::sync::mpsc::channel();
+        let (_service, _handle) = DbusService::start(
+            DbusConfig::new(Some(address), Faces::all()),
+            backend(),
+            move |e| {
+                let _ = tell.send(e);
+                assert_ne!(e, DbusEvent::Ready, "a panic for the test");
+            },
+            |_| {},
+        )
+        .expect("a service");
+        let next = || told.recv_timeout(Duration::from_secs(10));
+        assert_eq!(next(), Ok(DbusEvent::Ready));
+        assert_eq!(next(), Ok(DbusEvent::Panicked));
     }
 }

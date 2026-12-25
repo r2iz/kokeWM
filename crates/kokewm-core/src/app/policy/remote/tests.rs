@@ -65,6 +65,9 @@ fn world_at(serial: u64, x: f64, title: &str) -> World {
             home: None,
             tag: String::new(),
             group: None,
+            modal: false,
+            toplevel_tag: String::new(),
+            toplevel_description: String::new(),
         }],
         stack: vec![id(1)],
         window_focus: Some(id(1)),
@@ -89,6 +92,9 @@ fn manage() -> RequestKind {
             min_size: None,
             max_size: None,
             requested: WindowState::Normal,
+            modal: false,
+            toplevel_tag: String::new(),
+            toplevel_description: String::new(),
         },
         pointer: None,
     }
@@ -268,12 +274,13 @@ fn a_session_of_version_2_is_sent_what_changed() {
 }
 
 /// A host holds a world if it is, but for its serial, the one its version would be sent: of
-/// every version, the whole one without its pointer.
+/// every version, the whole one without its pointer, and below version 7 without what its
+/// clients say of their toplevels.
 #[test]
 fn a_host_holds_the_world_its_version_would_be_sent() {
     type Change = fn(&mut World);
     let base = world(1);
-    let changes: [(&str, Change); 20] = [
+    let changes: [(&str, Change); 23] = [
         ("nothing", |_| {}),
         ("the serial", |w| w.serial = 9),
         ("the pointer", |w| {
@@ -303,6 +310,13 @@ fn a_host_holds_the_world_its_version_would_be_sent() {
         ("a window's group", |w| {
             w.windows[0].group = Some(GroupId(1))
         }),
+        ("a window modal", |w| w.windows[0].modal = true),
+        ("a window's client's tag", |w| {
+            w.windows[0].toplevel_tag.push('x');
+        }),
+        ("a window's client's description", |w| {
+            w.windows[0].toplevel_description.push('x');
+        }),
         ("the stack", |w| w.stack.clear()),
         ("the focus", |w| w.window_focus = None),
         ("the keyboard", |w| w.keyboard_owner_kind = OwnerKind::Lock),
@@ -325,7 +339,7 @@ fn a_host_holds_the_world_its_version_would_be_sent() {
                 ..world_of_version(&now, version)
             };
             assert_eq!(
-                holds_world(&sent, &now),
+                holds_world(&sent, &now, version),
                 sent == would_be_sent,
                 "{what} changed, version {version}"
             );
@@ -359,6 +373,30 @@ fn a_resync_is_answered_with_the_whole_world() {
         [ToPolicy::Event(Event::ModifiersReleased)],
         "the host holds that world now"
     );
+}
+
+/// The world a `Resync` is answered with is the session's version's: the latest has all of it.
+#[test]
+fn a_resync_is_answered_in_the_sessions_version() {
+    for version in 2..=PROTOCOL_VERSION {
+        let (mut remote, conn, mut fake) = connected();
+        fake.hello_in(version);
+        assert!(remote.readable(conn, &world(1), at(0)));
+        fake.pending();
+        let mut now = world(2);
+        now.windows[0].toplevel_tag = "settings".into();
+        fake.send(FromPolicy::Resync);
+        assert!(remote.readable(conn, &now, at(10)));
+        let told = world_of_version(&now, version);
+        assert_eq!(told.windows[0].toplevel_tag.is_empty(), version < 7);
+        assert_eq!(fake.pending(), [ToPolicy::FullState(told)], "{version}");
+        remote.notify(Event::ModifiersReleased, &now);
+        assert_eq!(
+            fake.pending(),
+            [ToPolicy::Event(Event::ModifiersReleased)],
+            "{version}: it holds that world"
+        );
+    }
 }
 
 /// k = 2 (J-273): a host of version 1 alone (M2's and M3's) is cut at its hello, welcomed in
@@ -760,7 +798,7 @@ fn test_output() -> OutputInfo {
     }
 }
 
-/// The default C# host says hello over its channel, speaks the contract's stage 6, opens with
+/// The default C# host says hello over its channel, speaks the contract's stage 7, opens with
 /// kokeWM's declarations reset and its own in one batch (its key bindings, FloatingPolicy's among
 /// them but Mod+Up and Mod+Down, which are its grid's, its snap zones, its groups), places a new window at the top left of the first output's
 /// usable area, answers a binding it did not declare with nothing, keeps answering pings, and
@@ -777,7 +815,7 @@ fn the_csharp_default_host_serves_a_session() {
         r.poll(at(now), &mut decided);
         opening(&decided).is_some()
     });
-    assert_eq!(decided[0], Decision::Welcomed { version: 6 });
+    assert_eq!(decided[0], Decision::Welcomed { version: 7 });
     let opening = opening(&decided).expect("an opening");
     assert_eq!(opening[0], Command::ResetDeclarations);
     let declared = bindings(&opening);
@@ -905,13 +943,13 @@ fn bindings(commands: &[Command]) -> Vec<BindingDecl> {
         .expect("the host declares its bindings")
 }
 
-/// `world` as kokeWM leaves it after `commands`, one batch of a host of stage 6 (the stage
+/// `world` as kokeWM leaves it after `commands`, one batch of a host of stage 7 (the stage
 /// `start_csharp_host`'s session chooses; its opening declares the default
 /// package since M7's E4): kokeWM's check takes every command, and the groups,
 /// the windows' groups and tags, the outputs' groups and the focus are as the batch leaves them
 /// (and the groups kokeWM moves).
 fn applied(mut world: World, commands: Vec<Command>) -> World {
-    let bundle = koke_policy::bundle::check(commands, &world, 6);
+    let bundle = koke_policy::bundle::check(commands, &world, 7);
     assert_eq!(bundle.refused, [], "kokeWM takes every command");
     assert_eq!(
         bundle.declarations_refused(),

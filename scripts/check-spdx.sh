@@ -11,7 +11,8 @@
 #    `git add`), by name: Rust, C, C#, GLSL, shell, Python, .proto, MSBuild (.csproj,
 #    .props, .targets, .slnx), JSON and .conf; and any file that starts with `#!`.
 #  - Not checked: third_party/ (vendored trees under their own licenses, ADR-001's M2
-#    addendum 3), docs/research/evidence/ (the spikes' code, the user's decision of
+#    addendum 3), crates/kokewm-core/protocols/ (upstream's protocol XML as it is),
+#    docs/research/evidence/ (the spikes' code, the user's decision of
 #    2026-10-09), data/licenses/ (third parties' notices for the package's notices bundle,
 #    each under its own license, MIT among them: scripts/license-bundle.sh); outside the MIT areas, prose, configuration (TOML), data and recorded output
 #    without a tag of their own need no license (but REUSE.toml must not give them MIT).
@@ -75,7 +76,9 @@ TAG_LINE = re.compile(
 SOURCE = re.compile(
     r"\.(rs|c|h|cs|frag|vert|comp|glsl|sh|bash|py|proto|csproj|props|targets|slnx|json|conf)$"
 )
-OUT_OF_RANGE = ("third_party/", "docs/research/evidence/", "data/licenses/")
+OUT_OF_RANGE = (
+    "third_party/", "crates/kokewm-core/protocols/", "docs/research/evidence/", "data/licenses/",
+)
 
 # The areas (ADR-001's 2026-12-10 addendum). A directory by its prefix, a file by its name.
 MIT_DIRS = (

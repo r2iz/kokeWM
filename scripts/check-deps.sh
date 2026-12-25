@@ -252,7 +252,7 @@ declare -A external=(
   [koke-pipewire]="pipewire libspa thiserror tracing"
   [koke-ui]="taffy thiserror"
   [koke-text]="cosmic-text swash unicode-script sha2 thiserror tracing"
-  [kokewm-core]="base64 smithay wayland-client wayland-protocols calloop calloop-wayland-source rustix nix drm-ffi thiserror tracing xcursor toml serde serde_json serde_path_to_error garde jsonschema png resvg sha2 unicode-general-category"
+  [kokewm-core]="base64 smithay reis wayland-client wayland-protocols wayland-protocols-plasma wayland-scanner calloop calloop-wayland-source rustix nix drm-ffi thiserror tracing xcursor toml serde serde_json serde_path_to_error garde jsonschema png resvg sha2 unicode-general-category"
   [kokewm]="anyhow tracing tracing-subscriber"
   [kokectl]="anyhow base64 rustix"
 )

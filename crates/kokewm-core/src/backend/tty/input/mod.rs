@@ -3,14 +3,16 @@
 //! devices opened through the seat session, its events handed over by Smithay's
 //! `LibinputInputBackend` and translated (`translate`, pure), and its devices set as the app
 //! asks (`configure`), its keyboards' lock LEDs lit as the app's keyboard state says
-//! (`leds`). The app suspends libinput while the session is paused and resumes it on the
-//! activation; libinput then adds the devices again.
+//! (`leds`); what its drawing tablets are is asked of them in `tablet`. The app suspends
+//! libinput while the session is paused and resumes it on the activation; libinput then adds
+//! the devices again.
 //!
 //! Only `LibinputSeat` touches real devices, and only in a TTY session: the tests use the
 //! pure parts with fakes.
 
 pub(crate) mod configure;
 pub(crate) mod leds;
+mod tablet;
 pub(crate) mod translate;
 
 use smithay::backend::input::InputEvent as BackendEvent;

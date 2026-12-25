@@ -2,21 +2,26 @@
 //! kokeWM's configuration, `config.toml` (m2-plan 3.38, 4.9, appendix B): what it holds and
 //! how a text becomes one (`parse`: every problem with its key path, unknown keys refused,
 //! every range checked), how its file is read (`load`; `app::dirs` says where it is), how
-//! its bindings become the Config tier of the binding table (`bindings`), and how its file
-//! is watched (`watch`). `[vrr]` is `vrr`'s; `[scheduler]` says whether the renders' starts
+//! its bindings become the Config tier of the binding table (`bindings`), the keys of the
+//! applications' global shortcuts (`global_shortcuts`), and how its file is watched
+//! (`watch`). `[vrr]` is `vrr`'s; `[scheduler]` says whether the renders' starts
 //! are predicted (m5a-plan T2).
 //!
 //! A configuration is used whole or not at all: the app starts with the built-in defaults
 //! when the file is bad, and keeps the current configuration when a reload is bad.
 
 mod animations;
+mod bell;
 mod bindings;
 mod diagnostics;
 mod effects;
 pub(crate) mod gestures;
+mod global_shortcuts;
 mod load;
+mod lock;
 #[cfg(test)]
 mod schema_tests;
+pub(crate) mod tablet;
 mod vrr;
 mod watch;
 mod wire;
@@ -37,10 +42,14 @@ use crate::input::device::{
 };
 use crate::input::repeat::RepeatInfo;
 pub(crate) use animations::{AnimationEffect, AnimationsConfig, Easing, Timing, WindowAnimation};
+pub(crate) use bell::BellConfig;
 pub(crate) use bindings::{BindingsConfig, ConfigBindings, ModContext, SwitcherKeys};
 pub(crate) use diagnostics::diagnose_outputs;
+pub(crate) use effects::ClientBlurConfig;
 pub(crate) use effects::{EffectsConfig, Rgba8, SnapPreviewConfig};
+pub(crate) use global_shortcuts::{GlobalShortcutsConfig, ShortcutSetting};
 pub(crate) use load::{CONFIG_FILE, LoadError, load};
+pub(crate) use lock::LockConfig;
 #[cfg(test)]
 pub(crate) use vrr::{NamePattern, VrrRule};
 pub(crate) use vrr::{RuleVrr, VrrConfig, VrrImmediatePolicy, VrrPacingTuning};
@@ -53,6 +62,8 @@ use wire::validate_section;
 pub(crate) struct Config {
     pub(crate) input: InputConfig,
     pub(crate) bindings: BindingsConfig,
+    /// `[global_shortcuts]`.
+    pub(crate) global_shortcuts: GlobalShortcutsConfig,
     /// `[[startup]]`: the commands started once the session serves, in this order.
     pub(crate) startup: Vec<StartupCommand>,
     pub(crate) cursor: CursorConfig,
@@ -65,6 +76,8 @@ pub(crate) struct Config {
     pub(crate) policy: PolicyConfig,
     pub(crate) selection: SelectionConfig,
     pub(crate) power: PowerConfig,
+    /// `[lock]`.
+    pub(crate) lock: LockConfig,
     pub(crate) session: SessionConfig,
     pub(crate) outputs: OutputsConfig,
     pub(crate) portal: PortalConfig,
@@ -82,6 +95,21 @@ pub(crate) struct Config {
     pub(crate) ui: UiConfig,
     /// `[agent]`.
     pub(crate) agent: AgentConfig,
+    /// `[bell]`.
+    pub(crate) bell: BellConfig,
+    /// `[lease]`.
+    pub(crate) lease: LeaseConfig,
+}
+
+/// `[lease]`: the monitors a client may drive itself (drm-lease-v1; ADR-044). A VR headset
+/// needs no entry here.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(default, deny_unknown_fields)]
+pub(crate) struct LeaseConfig {
+    /// Connectors to offer besides the headsets', such as `"DP-3"`. They are not outputs of
+    /// the desktop.
+    pub(crate) connectors: Vec<String>,
 }
 
 /// `[agent]`: the programs that ask to see and operate windows for the user (kokectl agent).
@@ -223,6 +251,7 @@ pub(crate) struct InputConfig {
     pub(crate) keyboard: KeyboardConfig,
     pub(crate) pointer: PointerConfig,
     pub(crate) touchpad: TouchpadConfig,
+    pub(crate) tablet: tablet::TabletConfig,
 }
 
 impl InputConfig {
@@ -572,8 +601,8 @@ pub(crate) struct PowerConfig {
     pub(crate) disable_on_fullscreen: bool,
     /// Input powers the outputs on again.
     pub(crate) wake_on_input: bool,
-    /// `logind`: hold logind's delay inhibitor and power the outputs off before the machine
-    /// sleeps (m3-plan R3; `app::sleep`); `None` leaves it to the session (`app::portal`: on
+    /// `logind`: hold logind's delay inhibitor, power the outputs off before the machine
+    /// sleeps (m3-plan R3; `app::sleep`) and follow the session's lock there; `None` leaves it to the session (`app::portal`: on
     /// in a TTY session, off nested). Only the start's value counts.
     pub(crate) logind: Option<bool>,
 }
@@ -590,15 +619,28 @@ impl Default for PowerConfig {
 }
 
 /// `[session]`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct SessionConfig {
+    /// Remember where the windows of the applications that ask for it are
+    /// (xdg-session-management), and put them back when the application or the session starts
+    /// again (ADR-038).
+    pub(crate) restore: bool,
     /// Import the session's environment into systemd and D-Bus and bring up
     /// `graphical-session.target` (m2-plan 3.37, fix 4); `None` leaves it to the session
     /// (`app::runtime`: on in a TTY session, off nested and headless). Only the start's
     /// value counts.
     pub(crate) import_environment: Option<bool>,
+}
+
+impl Default for SessionConfig {
+    fn default() -> Self {
+        Self {
+            restore: true,
+            import_environment: None,
+        }
+    }
 }
 
 /// `[portal]`: the D-Bus faces for the desktop portal (m3-plan 3 の 17, 4.4).

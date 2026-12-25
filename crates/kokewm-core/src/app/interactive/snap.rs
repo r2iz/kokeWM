@@ -198,7 +198,10 @@ impl State {
         dragging.stage = Stage::Restoring(grip);
         let (id, at) = (dragging.window, dragging.pointer);
         let snapped = self.windows.is_snapped(id);
-        if self.windows.mode(id) != Some(WindowMode::Maximized) && !snapped {
+        // A fullscreen window (a drag carries it) goes to its own size too, not to the
+        // maximize it may have come from.
+        self.windows.set_after_fullscreen(id, WindowMode::Normal);
+        if self.windows.mode(id) == Some(WindowMode::Normal) && !snapped {
             if self.follow_restored(id) {
                 self.interactive.moved = true;
                 self.redraw_scene();
@@ -222,6 +225,14 @@ impl State {
             self.set_mode(id, WindowMode::Normal, &mut batch);
         }
         self.commit_batch(batch);
+    }
+
+    /// Whether the pointer took window `id` out of its size mode and waits to have it at its
+    /// own size: it goes there then, wherever a mode's end would put it.
+    pub(in crate::app) fn restores_under_pointer(&self, id: WindowId) -> bool {
+        self.interactive
+            .drag
+            .is_some_and(|d| d.window == id && matches!(d.stage, Stage::Restoring(_)))
     }
 
     /// Window `id` committed: if it came out of its maximize and follows the pointer at

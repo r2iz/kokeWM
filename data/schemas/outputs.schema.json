@@ -54,6 +54,22 @@
           "maximum": 5.0,
           "minimum": 0.0
         },
+        "mirror": {
+          "description": "Show the image of another output: its connector name, or a table as in match.\n\"off\" shows the desktop, which is the default.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/MirrorEntry"
+            }
+          ]
+        },
+        "mirror_fallback": {
+          "description": "What to show while the mirrored output is unplugged or turned off: the desktop\n(normal, the default) or black.",
+          "type": "string",
+          "enum": [
+            "normal",
+            "black"
+          ]
+        },
         "mode": {
           "description": "WIDTHxHEIGHT or WIDTHxHEIGHT@HZ. Each side is 1–65535 pixels.\nOmit the refresh rate to use the fastest available, or specify up to 1000 Hz.",
           "type": "string",
@@ -182,6 +198,24 @@
       },
       "additionalProperties": false,
       "minProperties": 1
+    },
+    "MirrorEntry": {
+      "description": "The output to mirror.",
+      "anyOf": [
+        {
+          "description": "Its connector name, such as DP-1, or off.",
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "description": "Every specified field must match. At least one field is required.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/HeadMatch"
+            }
+          ]
+        }
+      ]
     }
   }
 }

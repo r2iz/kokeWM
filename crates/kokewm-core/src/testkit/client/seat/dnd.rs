@@ -7,7 +7,7 @@ use std::os::fd::{AsFd, OwnedFd};
 
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_data_device;
-use wayland_client::protocol::wl_data_device_manager::DndAction;
+use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
 use wayland_client::protocol::wl_data_offer::WlDataOffer;
 use wayland_client::protocol::wl_data_source::{self, WlDataSource};
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -65,6 +65,8 @@ pub enum SourceEvent {
 pub(super) struct Drags {
     /// The source of the client's drag, until it ends.
     source: Option<WlDataSource>,
+    /// The source made ahead for the client's next drag.
+    prepared: Option<WlDataSource>,
     /// The icon of the client's latest drag and its buffer.
     icon: Option<(WlSurface, ShmBuffer)>,
     /// What the client's drag sources were told, in order.
@@ -133,9 +135,12 @@ impl TestClient {
         } else {
             None
         };
-        let source = manager.create_data_source(&qh, ());
-        source.offer(mime_type.into());
-        source.set_actions(DndAction::Copy | DndAction::Move);
+        let source = events
+            .seat_devices
+            .drags
+            .prepared
+            .take()
+            .unwrap_or_else(|| new_source(&manager, &qh, mime_type));
         device.start_drag(
             Some(&source),
             &origin,
@@ -153,6 +158,26 @@ impl TestClient {
             buffer.destroy();
         }
         Ok(())
+    }
+
+    /// Makes the source of the client's next drag, offering `mime_type`.
+    #[cfg(test)]
+    pub(crate) fn prepare_drag_source(&mut self, mime_type: &str) -> Result<(), ClientError> {
+        let manager = self
+            .events
+            .data_device_manager
+            .as_ref()
+            .ok_or(ClientError::MissingGlobal("wl_data_device_manager"))?;
+        let source = new_source(manager, &self.queue.handle(), mime_type);
+        self.events.seat_devices.drags.prepared = Some(source);
+        Ok(())
+    }
+
+    /// The source of the client's next drag if it was made ahead, else of the one going on.
+    #[cfg(test)]
+    pub(crate) fn drag_source(&self) -> Option<WlDataSource> {
+        let drags = &self.events.seat_devices.drags;
+        drags.prepared.as_ref().or(drags.source.as_ref()).cloned()
     }
 
     /// Moves the icon of the client's latest drag by (`dx`, `dy`), with a new attach of its
@@ -273,6 +298,16 @@ impl TestClient {
     /// Tells the source of the drop that the client is done with the data, and lets the
     /// drop's offer go.
     pub fn finish_drop(&mut self) -> Result<(), ClientError> {
+        self.end_drop(true)
+    }
+
+    /// Lets the drop's offer go without a word: the client could not take the data.
+    #[cfg(test)]
+    pub(crate) fn abandon_drop(&mut self) -> Result<(), ClientError> {
+        self.end_drop(false)
+    }
+
+    fn end_drop(&mut self, finished: bool) -> Result<(), ClientError> {
         let devices = &mut self.events.seat_devices;
         let drags = &mut devices.drags;
         let offer = drags
@@ -281,11 +316,25 @@ impl TestClient {
             .filter(|_| drags.dropped)
             .ok_or(ClientError::MissingGlobal("a drop"))?;
         drags.dropped = false;
-        offer.finish();
+        if finished {
+            offer.finish();
+        }
         offer.destroy();
         devices.offers.retain(|(o, _)| *o != offer);
         Ok(())
     }
+}
+
+/// A source of a drag in `mime_type` (copy or move).
+fn new_source(
+    manager: &WlDataDeviceManager,
+    qh: &QueueHandle<Events>,
+    mime_type: &str,
+) -> WlDataSource {
+    let source = manager.create_data_source(qh, ());
+    source.offer(mime_type.into());
+    source.set_actions(DndAction::Copy | DndAction::Move);
+    source
 }
 
 impl Events {

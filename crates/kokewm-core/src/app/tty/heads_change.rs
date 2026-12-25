@@ -62,7 +62,7 @@ use crate::backend::tty::color::ConnectorColors;
 use crate::backend::tty::kms::KmsSession;
 use crate::backend::tty::seat::VtSwitch;
 use crate::output::configure::{
-    DesiredColor, DesiredOutput, DesiredOutputs, HeadId, PlanError, hdr_within_rules,
+    DesiredColor, DesiredOutput, DesiredOutputs, HeadId, PlanError, Shows, hdr_within_rules,
 };
 use crate::output::drm::ScanoutChain;
 
@@ -256,11 +256,21 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             let hdr = desired
                 .get(head.id)
                 .is_some_and(|o| matches!(o.color, DesiredColor::Hdr(_)));
-            let settings = wanted.output_settings(head, hdr, wishes.vrr_mode(identity))?;
+            let mut settings = wanted.output_settings(head, hdr, wishes.vrr_mode(identity))?;
+            // A client is told a mirror lies where its source does and runs at a fixed refresh:
+            // it keeps its own position and VRR mode for when it ends (ADR-041).
+            if shown.get(head.id).is_some_and(mirrors) {
+                settings.position = None;
+                settings.vrr = None;
+            }
             asks.push((identity.clone(), settings));
         }
         let wishes = wishes.changed_many(&asks);
         let desired = self.wanted(&wishes, shown);
+        // A mirror left without its source may show black.
+        if !desired.has_a_desktop() {
+            return Err(HeadsChangeRefusal::AllOff);
+        }
         let rules = output_config::rules(&self.runtime.state().config().outputs);
         for (identity, wanted) in &change.heads {
             let HeadWanted::Enabled(settings) = wanted else {
@@ -410,6 +420,8 @@ fn test_refusal(error: OutputChangeError) -> HeadsChangeRefusal {
         },
         e @ (OutputChangeError::StepsRefused(_)
         | OutputChangeError::NotSaved(_)
+        | OutputChangeError::Mirror { .. }
+        | OutputChangeError::MirrorPower { .. }
         | OutputChangeError::Untested(_)) => HeadsChangeRefusal::Test(e.to_string()),
     }
 }
@@ -449,6 +461,27 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     }
 }
 
+/// Whether `output` mirrors another head.
+fn mirrors(output: &DesiredOutput) -> bool {
+    output.enabled && matches!(output.shows, Shows::Mirror(_))
+}
+
+/// How `head` is shown, as the clients are told it while it is enabled: a mirror lies where
+/// its source does (ADR-041 decision 8).
+fn shown_as(shown: &DesiredOutputs, head: HeadId) -> Option<Shown> {
+    let output = shown.get(head).filter(|o| o.enabled)?;
+    let place = match output.shows {
+        Shows::Mirror(source) => shown.get(source).unwrap_or(output),
+        Shows::Desktop | Shows::Black => output,
+    };
+    Some(Shown {
+        mode: output.mode,
+        position: place.position,
+        scale: output.scale,
+        transform: output.transform,
+    })
+}
+
 /// Builds a [`Snapshot`] from the TTY backend's configured heads, applied output settings,
 /// and per-head applied adaptive-sync state.
 fn build_heads_snapshot(
@@ -465,12 +498,7 @@ fn build_heads_snapshot(
             physical_mm: configured.size_mm(head.id),
             modes: head.modes.clone(),
             preferred: configured.preferred(head.id).to_vec(),
-            shown: shown.get(head.id).filter(|o| o.enabled).map(|o| Shown {
-                mode: o.mode,
-                position: o.position,
-                scale: o.scale,
-                transform: o.transform,
-            }),
+            shown: shown_as(shown, head.id),
             adaptive_sync: adaptive_sync(head.id),
         })
         .collect();
@@ -490,18 +518,12 @@ fn heads_match(
         return false;
     }
     configured_heads.iter().zip(prev).all(|(head, view)| {
-        let current_shown = shown.get(head.id).filter(|o| o.enabled).map(|o| Shown {
-            mode: o.mode,
-            position: o.position,
-            scale: o.scale,
-            transform: o.transform,
-        });
         view.id == head.id
             && view.identity == head.identity
             && view.physical_mm == configured.size_mm(head.id)
             && view.modes == head.modes
             && view.preferred == configured.preferred(head.id)
-            && view.shown == current_shown
+            && view.shown == shown_as(shown, head.id)
             && view.adaptive_sync == adaptive_sync(head.id)
     })
 }
@@ -540,12 +562,12 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
 mod tests {
     use koke_geom::{Point, Scale120, Size, Transform};
 
-    use super::{build_heads_snapshot, heads_match};
+    use super::{build_heads_snapshot, heads_match, shown_as};
     use crate::app::shell::heads::{HeadView, Shown, Snapshot};
     use crate::app::tty::outputs::{HeadFacts, TtyHeads};
     use crate::backend::tty::output_choice::{ConnectorFacts, ModeFacts};
     use crate::output::configure::{
-        DesiredColor, DesiredOutput, DesiredOutputs, HeadId, Mode, Power,
+        DesiredColor, DesiredOutput, DesiredOutputs, HeadId, Mode, Power, Shows,
     };
 
     fn mode(w: i32, h: i32, refresh_mhz: u32) -> Mode {
@@ -577,6 +599,7 @@ mod tests {
             possible_crtcs: vec![1],
             current_crtc: Some(1),
             size_mm: (600, 340),
+            non_desktop: false,
         };
         let facts = HeadFacts::read(connector, None);
         let configured = TtyHeads::new(&[facts]);
@@ -592,6 +615,7 @@ mod tests {
                 transform: Transform::Normal,
                 color: DesiredColor::Sdr,
                 power: Power::On,
+                shows: Shows::Desktop,
             },
         );
         (configured, shown, id)
@@ -718,6 +742,7 @@ mod tests {
                 transform: Transform::Normal,
                 color: DesiredColor::Sdr,
                 power: Power::On,
+                shows: Shows::Desktop,
             },
         );
         assert!(!heads_match(&configured, &disabled, |_| true, &baseline));
@@ -740,6 +765,45 @@ mod tests {
                 scale: Scale120::ONE,
                 transform: Transform::Normal,
             })
+        );
+    }
+
+    /// ADR-041 decision 8: a mirror lies where its source does, in its own mode, and moves
+    /// with it; one that shows black lies where its own wish puts it.
+    #[test]
+    fn a_mirror_is_told_as_an_enabled_head_at_its_sources_place() {
+        let (_, mut shown, id) = sample_heads();
+        let source = HeadId(id.0 + 1);
+        let mut output = *shown.get(id).expect("the head");
+        shown.set(
+            source,
+            DesiredOutput {
+                position: Point::new(300, 40),
+                scale: Scale120::from_wire(180).expect("1.5"),
+                transform: Transform::_90,
+                ..output
+            },
+        );
+        output.position = Point::new(5000, 0);
+        output.mode = mode(1280, 720, 60_000);
+        let mut told = |shows| {
+            shown.set(id, DesiredOutput { shows, ..output });
+            shown_as(&shown, id).expect("enabled")
+        };
+
+        let own = Shown {
+            mode: mode(1280, 720, 60_000),
+            position: Point::new(5000, 0),
+            scale: Scale120::ONE,
+            transform: Transform::Normal,
+        };
+        assert_eq!(told(Shows::Black), own);
+        assert_eq!(
+            told(Shows::Mirror(source)),
+            Shown {
+                position: Point::new(300, 40),
+                ..own
+            }
         );
     }
 }

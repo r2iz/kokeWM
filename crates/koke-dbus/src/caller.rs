@@ -10,6 +10,9 @@
 //! call, so that a backend that went and came back (another unique name) is answered, and
 //! its predecessor's name is not.
 //!
+//! kokeWM's own portal backend (`shortcuts`; ADR-037) likewise answers only the frontend, the
+//! owner of [`PORTAL_FRONTEND`].
+//!
 //! What a caller holds past its call (an idle hold, a pick under way) ends when the caller
 //! leaves the bus: a [`NameWatch`] placed on the bus waits for that, and [`name_gone`]
 //! places one and waits.
@@ -24,6 +27,9 @@ use zbus::message::Header;
 
 /// The well-known name of the portal backend the faces answer: xdg-desktop-portal-gnome.
 pub(crate) const PORTAL_BACKEND: &str = "org.freedesktop.impl.portal.desktop.gnome";
+/// The well-known name of the portal's frontend, which kokeWM's own portal backend answers
+/// (`shortcuts`): xdg-desktop-portal.
+pub(crate) const PORTAL_FRONTEND: &str = "org.freedesktop.portal.Desktop";
 
 /// The bus's own name, path and interface.
 const BUS: &str = "org.freedesktop.DBus";
@@ -36,43 +42,52 @@ pub(crate) async fn require_portal_backend(
     conn: &Connection,
     header: &Header<'_>,
 ) -> fdo::Result<()> {
-    let owner = match portal_backend_owner(conn).await {
+    require_owner(conn, header, PORTAL_BACKEND).await
+}
+
+/// Refuses the call of `header` unless its sender is the portal's frontend on `conn`'s bus.
+pub(crate) async fn require_portal_frontend(
+    conn: &Connection,
+    header: &Header<'_>,
+) -> fdo::Result<()> {
+    require_owner(conn, header, PORTAL_FRONTEND).await
+}
+
+/// Refuses the call of `header` unless its sender owns the well-known name `name` on
+/// `conn`'s bus now.
+async fn require_owner(conn: &Connection, header: &Header<'_>, name: &str) -> fdo::Result<()> {
+    let owner = match owner_of(conn, name).await {
         Ok(owner) => owner,
         Err(e) => {
-            tracing::debug!(%e, "cannot ask the bus who the portal backend is");
+            tracing::debug!(%e, name, "cannot ask the bus who owns the name");
             None
         }
     };
     let sender = header.sender().map(|name| name.as_str());
-    if is_portal_backend(sender, owner.as_deref()) {
+    if is_owner(sender, owner.as_deref()) {
         Ok(())
     } else {
         tracing::debug!(
             sender,
-            "a call from another process than the portal backend is refused"
+            name,
+            "a call from another process than the name's owner is refused"
         );
         Err(fdo::Error::AccessDenied(format!(
-            "only the owner of {PORTAL_BACKEND} is answered"
+            "only the owner of {name} is answered"
         )))
     }
 }
 
 /// Whether `sender` (a call's sender, none on a connection without a bus) is `owner` (the
-/// unique name that owns [`PORTAL_BACKEND`], none when nobody does).
-fn is_portal_backend(sender: Option<&str>, owner: Option<&str>) -> bool {
+/// unique name that owns the well-known name asked for, none when nobody does).
+fn is_owner(sender: Option<&str>, owner: Option<&str>) -> bool {
     matches!((sender, owner), (Some(sender), Some(owner)) if sender == owner)
 }
 
-/// The unique name that owns [`PORTAL_BACKEND`] on `conn`'s bus, or `None`.
-async fn portal_backend_owner(conn: &Connection) -> zbus::Result<Option<String>> {
+/// The unique name that owns `name` on `conn`'s bus, or `None`.
+async fn owner_of(conn: &Connection, name: &str) -> zbus::Result<Option<String>> {
     let reply = conn
-        .call_method(
-            Some(BUS),
-            BUS_PATH,
-            Some(BUS),
-            "GetNameOwner",
-            &(PORTAL_BACKEND,),
-        )
+        .call_method(Some(BUS), BUS_PATH, Some(BUS), "GetNameOwner", &(name,))
         .await;
     match reply {
         Ok(reply) => Ok(Some(reply.body().deserialize::<String>()?)),
@@ -159,14 +174,14 @@ mod tests {
     /// m3-plan 3 の 46: only the owner's unique name, never a caller when nobody owns the
     /// name, never a call without a sender.
     #[test]
-    fn only_the_unique_name_that_owns_the_portal_backends_name_is_it() {
-        assert!(is_portal_backend(Some(":1.7"), Some(":1.7")));
-        assert!(!is_portal_backend(Some(":1.8"), Some(":1.7")));
-        assert!(!is_portal_backend(Some(":1.7"), None));
-        assert!(!is_portal_backend(None, Some(":1.7")));
-        assert!(!is_portal_backend(None, None));
+    fn only_the_unique_name_that_owns_a_well_known_name_is_its_owner() {
+        assert!(is_owner(Some(":1.7"), Some(":1.7")));
+        assert!(!is_owner(Some(":1.8"), Some(":1.7")));
+        assert!(!is_owner(Some(":1.7"), None));
+        assert!(!is_owner(None, Some(":1.7")));
+        assert!(!is_owner(None, None));
         assert!(
-            !is_portal_backend(Some(PORTAL_BACKEND), Some(":1.7")),
+            !is_owner(Some(PORTAL_BACKEND), Some(":1.7")),
             "a well-known name is no sender"
         );
     }

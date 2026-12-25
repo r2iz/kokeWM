@@ -40,6 +40,7 @@ mod request;
 mod response;
 mod subscriber_queue;
 mod subscribers;
+mod window;
 
 pub use codec::{IpcError, LineCodec, MAX_LINE};
 pub use event_stream::{EventStream, Received, SNAPSHOT_RECEIVE_MAX, StreamError};
@@ -49,6 +50,7 @@ pub use request::{
 pub use response::{ErrorCode, Response, Value};
 pub use subscriber_queue::{QueueLimits, SubscriberQueue};
 pub use subscribers::{SubscribeError, SubscriberLimits, Subscribers};
+pub use window::{StateChange, WindowSelector, WindowState};
 
 /// The version of this contract. kokeWM reports it in [`reply::Version`]; it changes when a
 /// request or a payload changes incompatibly.

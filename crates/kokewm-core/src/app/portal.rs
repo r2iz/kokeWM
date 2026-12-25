@@ -4,21 +4,28 @@
 //! addresses the app was given), the answers to koke-dbus's questions from the outputs
 //! table and the toplevel list (`wm::export`, the list ext-foreign-toplevel-list shows), the
 //! connections of the portal's dialogs (ServiceChannel), the screenshots (`app::screenshot`),
-//! the programs that hold the idleness back (`app::idle`), and the notices of the outputs'
+//! the programs that hold the idleness back (`app::idle`), the applications' global
+//! shortcuts (`app::global_shortcuts`), and the notices of the outputs'
 //! and the windows' changes. koke-dbus owns D-Bus on its own thread; its questions reach the
 //! main loop as [`PortalMessage`]s and are answered there without waiting. The same thread
-//! watches logind when asked (`app::sleep`).
+//! watches logind when asked (`app::sleep`, `app::locker`).
+//!
+//! The buses are the ones the environment names. The one exception is the system bus of a
+//! session on the machine's own seat, which login managers leave unnamed: it is at its
+//! standard address then ([`system_bus`]). Nested, headless and test sessions reach the
+//! system bus only where the environment names one.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Mutex;
 
 use koke_dbus::logind::SleepEvent;
 use koke_dbus::mutter::{
-    CastId, CastRequest, CastStarted, DisplayState, LogicalMonitor, Monitor, MonitorId,
-    MonitorMode, MutterBackend, MutterHandle, PickId, PickRequest, PickResult, ShotRequest,
-    ShotResult, Transform, WindowEntry,
+    CaptureRequest, CastId, CastRequest, CastStarted, ClipboardRequest, ClipboardUser,
+    DisplayState, LogicalMonitor, Monitor, MonitorId, MonitorMode, MutterBackend, MutterHandle,
+    PickId, PickRequest, PickResult, RemoteRequest, ShotRequest, ShotResult, Transform,
+    WindowEntry,
 };
 use koke_dbus::{Answer, BusAddress, DbusConfig, DbusEvent, Face, Faces, Reply};
 use koke_geom::Transform as GeomTransform;
@@ -27,6 +34,7 @@ use smithay::reexports::wayland_server::Resource;
 use super::State;
 use super::client::{ClientCaps, sandbox_of};
 use super::env_import::SessionKind;
+use super::global_shortcuts::ShortcutsQuery;
 use super::outputs::{OutputEntry, Outputs};
 use crate::config::PortalConfig;
 use crate::output::configure::HeadIdentity;
@@ -35,6 +43,8 @@ use crate::output::configure::HeadIdentity;
 pub(crate) const SESSION_BUS_ENV: &str = "DBUS_SESSION_BUS_ADDRESS";
 /// The variable that names the system bus to the app.
 pub(crate) const SYSTEM_BUS_ENV: &str = "DBUS_SYSTEM_BUS_ADDRESS";
+/// Where the system bus is on a machine whose environment does not name it.
+const STANDARD_SYSTEM_BUS: &str = "unix:path=/run/dbus/system_bus_socket";
 
 /// What the D-Bus thread sends the main loop.
 #[derive(Debug)]
@@ -68,6 +78,14 @@ pub(crate) enum PortalQuery {
     PickAbandoned(PickId),
     /// Programs hold the idleness back over D-Bus with so many cookies now (0: none does).
     IdleHolds(usize),
+    /// Of the applications' global shortcuts (`app::global_shortcuts`).
+    Shortcuts(ShortcutsQuery),
+    /// What a remote desktop session asks (`app::remote_desktop`).
+    RemoteDesktop(RemoteRequest),
+    /// What an input capture session asks (`app::input_capture`).
+    InputCapture(CaptureRequest),
+    /// What a session does with the clipboard (`app::session_clipboard`).
+    Clipboard(ClipboardUser, ClipboardRequest),
 }
 
 /// The bus addresses the app was given (its environment's), unread.
@@ -94,7 +112,7 @@ impl PortalBackend {
     }
 
     /// Sends `query`; a loop that is gone drops it, which fails the call at once.
-    fn ask(&self, query: PortalQuery) {
+    pub(super) fn ask(&self, query: PortalQuery) {
         let sender = self.sender.lock().unwrap_or_else(|e| e.into_inner());
         let _ = sender.send(PortalMessage::Query(query));
     }
@@ -148,13 +166,34 @@ impl MutterBackend for PortalBackend {
     fn idle_holds(&self, holds: usize) {
         self.ask(PortalQuery::IdleHolds(holds));
     }
+
+    fn remote_desktop(&self, request: RemoteRequest) {
+        self.ask(PortalQuery::RemoteDesktop(request));
+    }
+
+    fn input_capture(&self, request: CaptureRequest) {
+        self.ask(PortalQuery::InputCapture(request));
+    }
+
+    fn clipboard(&self, user: ClipboardUser, request: ClipboardRequest) {
+        self.ask(PortalQuery::Clipboard(user, request));
+    }
+}
+
+/// The system bus's address, unread: the one the environment names (`named`), else, for a
+/// session on the machine's own seat (`on_seat`), the standard one. An address that is named
+/// is taken as it is, also an empty or unusable one: it says not to use the standard bus.
+pub(crate) fn system_bus(named: Option<OsString>, on_seat: bool) -> Option<OsString> {
+    named.or_else(|| on_seat.then(|| STANDARD_SYSTEM_BUS.into()))
 }
 
 /// What koke-dbus is to do, or `None` when nothing: the Mutter faces when `[portal] mutter`
 /// says so, else when kokeWM runs its own session (on in a TTY session, off nested: m3-plan
 /// 3 の 17), on the session bus, ScreenCast only when `casts` are served (a PipeWire was
 /// named: m3-plan 3 の 47); and logind's delay inhibitor when `logind` (`[power] logind`)
-/// says so, else likewise in kokeWM's own session, on the system bus (m3-plan R3).
+/// says so, else likewise in kokeWM's own session, on the system bus (m3-plan R3), where the
+/// session's lock is followed too, but not nested: the login session around a nested kokeWM
+/// is its host's, whose lock is not kokeWM's.
 /// The buses are those `addresses` name (the app's environment; m3-plan 3 の 47): an
 /// address that is not one unix socket path is not used (a WARN); without one, koke-dbus
 /// does nothing on that bus (it WARNs).
@@ -181,10 +220,13 @@ pub(crate) fn dbus_config(
         Faces::none()
     };
     let config = DbusConfig::new(bus_address(addresses.session, SESSION_BUS_ENV), faces);
-    Some(if logind {
-        config.with_logind(bus_address(addresses.system, SYSTEM_BUS_ENV))
-    } else {
-        config
+    if !logind {
+        return Some(config);
+    }
+    let config = config.with_logind(bus_address(addresses.system, SYSTEM_BUS_ENV));
+    Some(match session {
+        SessionKind::Own | SessionKind::Headless => config.with_session_lock(),
+        SessionKind::Nested => config,
     })
 }
 
@@ -330,6 +372,10 @@ impl State {
             PortalQuery::Pick(request, answer) => self.begin_pick(request, answer),
             PortalQuery::PickAbandoned(id) => self.pick_abandoned(id),
             PortalQuery::IdleHolds(holds) => self.programs_hold_idle(holds),
+            PortalQuery::Shortcuts(query) => self.answer_shortcuts(query),
+            PortalQuery::RemoteDesktop(request) => self.remote_desktop(request),
+            PortalQuery::InputCapture(request) => self.input_capture(request),
+            PortalQuery::Clipboard(user, request) => self.session_clipboard(user, request),
         }
     }
 
@@ -379,6 +425,15 @@ impl State {
         Ok(OwnedFd::from(client))
     }
 
+    /// Ends the remote desktops, the input captures, the screen casts and the holds of the
+    /// idleness: nobody could ask for their end any more.
+    pub(super) fn end_portal_sessions(&mut self) {
+        self.end_remote_desktops();
+        self.end_input_captures();
+        self.end_casts();
+        self.programs_hold_idle(0);
+    }
+
     /// The faces' handle, while they are published.
     pub(super) fn portal_handle(&self) -> Option<&MutterHandle> {
         self.portal.handle.as_ref()
@@ -399,5 +454,9 @@ impl State {
     }
 }
 
+#[cfg(test)]
+mod login_session_tests;
+#[cfg(test)]
+mod system_bus_tests;
 #[cfg(test)]
 mod tests;

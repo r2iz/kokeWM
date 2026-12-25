@@ -200,7 +200,7 @@ impl Session {
 
     /// Delivers the vblank of `head`'s pending flip, stamped now, once the GPU has finished
     /// its frame; nothing while no flip is pending or the GPU is not done.
-    fn flip_once_drawn(&mut self, head: HeadId) {
+    pub(super) fn flip_once_drawn(&mut self, head: HeadId) {
         let Some(h) = self.app.heads.get_mut(head) else {
             return;
         };

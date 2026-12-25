@@ -4,6 +4,7 @@
 //! services restart as in any session.
 
 use super::NestedApp;
+use crate::app::control::BackendControl as _;
 use crate::app::frame_counts::FrameCounts;
 use crate::app::frame_times::RecentFrame;
 use crate::app::ipc::IpcTarget;
@@ -30,6 +31,11 @@ impl IpcTarget for NestedApp {
         let handle = self.handle.clone();
         self.runtime
             .restart_service(&handle, |app| &mut app.runtime, svc)
+    }
+
+    fn end_session(&mut self) -> bool {
+        self.request_exit();
+        true
     }
 
     fn allow_gpu_lost(&self) -> bool {

@@ -4,9 +4,9 @@
 AUR 版のインストールと基本のキー操作は [README](../README.md) を参照してください。このページではセッションの運用、設定例、トラブルの調べ方をまとめます。
 
 - [ログインと終了](#ログインと終了)・[応答がないとき](#応答がないとき)・[更新とロールバック](#更新とロールバック)
-- [設定ファイル](#設定ファイル)・[ワークスペースとモニター](#ワークスペースとモニター)・[VRR と HDR](#vrr-と-hdr-の設定)・[ほかの機械で使う](#ほかの機械で使う)
+- [設定ファイル](#設定ファイル)・[ロックとスリープ](#ロックとスリープ)・[ワークスペースとモニター](#ワークスペースとモニター)・[VRR と HDR](#vrr-と-hdr-の設定)・[ほかの機械で使う](#ほかの機械で使う)
 - [画面共有](#画面共有)・[ウィンドウのスクリーンショット](#ウィンドウのスクリーンショット)
-- [ポリシーと装飾](#ポリシーと装飾)・[wayvnc](#wayvnc-から操作する)・[操作権](#エージェントに操作を任せる)・[フォーカス](#フォーカス)
+- [ポリシーと装飾](#ポリシーと装飾)・[wayvnc](#wayvnc-から操作する)・[リモート操作](#ポータル経由のリモート操作)・[別のマシンの操作](#別のマシンに入力を送る)・[操作権](#エージェントに操作を任せる)・[フォーカス](#フォーカス)
 - [VRAM の使用量](#vram-の使用量)・[動画再生のトラブル](#動画再生のトラブル)・[描画の負荷](#描画の負荷)・[GPU が停止したとき](#gpu-が停止したとき)・[ログ](#ログ)
 
 本文は GPL-3.0-or-later です。この文書のポリシーとシェーダのコード例は [MIT](../LICENSES/MIT.txt) で利用できます。コピーする際は MIT のライセンス表記と Copyright (c) 2026 sim1222 を残してください。
@@ -70,18 +70,40 @@ sudo install -D -m 644 ~/.local/opt/kokewm/share/wayland-sessions/kokewm-dev.des
    - 終わった後(2026-11-21。judgment-log 125.7 の J-8354): 画面の共有かスクリーンショットを使ったセッションの後は、`systemctl --user --failed` に `xdg-desktop-portal-gnome.service` が failed と出ることがある。GNOME の portal は GTK の Wayland のクライアントで、kokeWM との接続を失うと 0 でない終了コードで終わるため(この机では見ていない。前の `tail --pid` の形でも同じ)。そのあと target も止まり、動くものは残らないので害はない。次のセッションでは、求めがあれば普通に起動する。記録を消すなら `systemctl --user reset-failed xdg-desktop-portal-gnome.service`。
 2. `[policy]` に開発用の `host` が残っていれば、削除するかコメントアウトする。インストール先の `lib/kokewm/policy/` のホストより優先され、通信仕様が合わないことがある。既定では初回起動時に `~/.config/kokewm/policy/` に C# のソースをコピーする。[別のディレクトリを使う場合](#ポリシーのソースディレクトリ)は `path` を指定する。
 3. 入力メソッド: `[ime]` は既定で `fcitx5` を kokeWM 自身が起動する(入力メソッドの権限つきの接続で)。何も書かなくてよい。ほかの道(systemd のユーザーのユニット、自分のスクリプト)で fcitx5 を起動しないこと: 先に動いている fcitx5 がいると kokeWM は自分のものを起動せず、その fcitx5 には入力メソッドの権限がない。fcitx5 自身の設定(`~/.config/fcitx5/`)は Wayfire と同じものをそのまま使う。入力メソッドが効かないときは、`latest.log` に `org.fcitx.Fcitx5 is owned by pid <PID>` の行がないかを見る。あれば別の fcitx5(Wayfire のセッションから残ったものや、D-Bus が起動したもの)が動いているので、`kill <PID>` の後に `kokectl ime restart`。
-4. portal の設定: AUR 版は `/usr/share/xdg-desktop-portal/kokewm-portals.conf` を含む。開発版のインストーラは、xdg-desktop-portal が設定を読む dir(`~/.config/xdg-desktop-portal/`、`/etc/xdg/xdg-desktop-portal/`、`/etc/xdg-desktop-portal/`、`~/.local/share/xdg-desktop-portal/`、`/usr/local/share/xdg-desktop-portal/`、`/usr/share/xdg-desktop-portal/`。`XDG_CONFIG_HOME`、`XDG_CONFIG_DIRS`、`XDG_DATA_HOME`、`XDG_DATA_DIRS` があればそれに従う)のどれにも `kokewm-portals.conf` がないときだけ、版の写しを `$XDG_CONFIG_HOME/xdg-desktop-portal/kokewm-portals.conf`(`XDG_CONFIG_HOME` が絶対パスのとき。ないか相対パスなら `~/.config/xdg-desktop-portal/kokewm-portals.conf`。2026-12-12 に正した、151 章の CP3 の段 N、W9#11: 前は `~/.config` の方だけを書いていた)に入れ、`installed:` の行を出す。あるファイルは上書きしない(W8 から: その path に何かあれば、壊れたリンクでもそのまま。書く間に現れたファイルも残し、`kept:` の行を出す)。消すと、次の install がまた入れる。パッケージ(下の「パッケージと並べる」)の `/usr/share/xdg-desktop-portal/kokewm-portals.conf` も探す dir の中にあるので、それがあればインストーラは入れず、起動役も下の注を書かない(2026-12-08 から)。探す dir はセッションの XDG の変数で決まるもので、xdg-desktop-portal の開発用の上書き `XDG_DESKTOP_PORTAL_DIR` は追わない。設定の dir に書けないとき(親が普通のファイル、権限、満ち)は、版を入れたまま WARN `install-session: could not write …; the version is installed: copy … there by hand` を出して GDM の行へ進む(W8 から。前は終了コード 1 で、初めての install では GDM の行も出なかった)。手で入れるなら `install -D -m 644 data/kokewm-portals.conf ~/.config/xdg-desktop-portal/kokewm-portals.conf`(`install -D` は親の dir も作る。入れた版の `~/.local/opt/kokewm/current/share/xdg-desktop-portal/kokewm-portals.conf` も同じもの)。`XDG_CURRENT_DESKTOP` は `kokeWM` で、xdg-desktop-portal はそれを小文字にした名前のファイルを読む。画面のキャプチャは xdg-desktop-portal-gnome が kokeWM の Mutter 互換の D-Bus の面を通して行い、Inhibit(プログラムが画面を点けておく頼み)は 2026-12-10 から xdg-desktop-portal-gtk に送り(入れておく)、ほかの portal は KDE のもの。前に入れたファイルは上書きされないので、Inhibit の行は自分で足す(下の「動画の間に画面が消える件と idle の抑え」の「portal の選び」)。
+4. portal の設定: AUR 版は `/usr/share/xdg-desktop-portal/kokewm-portals.conf` を含む。開発版のインストーラは、xdg-desktop-portal が設定を読む dir(`~/.config/xdg-desktop-portal/`、`/etc/xdg/xdg-desktop-portal/`、`/etc/xdg-desktop-portal/`、`~/.local/share/xdg-desktop-portal/`、`/usr/local/share/xdg-desktop-portal/`、`/usr/share/xdg-desktop-portal/`。`XDG_CONFIG_HOME`、`XDG_CONFIG_DIRS`、`XDG_DATA_HOME`、`XDG_DATA_DIRS` があればそれに従う)のどれにも `kokewm-portals.conf` がないときだけ、版の写しを `$XDG_CONFIG_HOME/xdg-desktop-portal/kokewm-portals.conf`(`XDG_CONFIG_HOME` が絶対パスのとき。ないか相対パスなら `~/.config/xdg-desktop-portal/kokewm-portals.conf`。2026-12-12 に正した、151 章の CP3 の段 N、W9#11: 前は `~/.config` の方だけを書いていた)に入れ、`installed:` の行を出す。あるファイルは上書きしない(W8 から: その path に何かあれば、壊れたリンクでもそのまま。書く間に現れたファイルも残し、`kept:` の行を出す)。消すと、次の install がまた入れる。パッケージ(下の「パッケージと並べる」)の `/usr/share/xdg-desktop-portal/kokewm-portals.conf` も探す dir の中にあるので、それがあればインストーラは入れず、起動役も下の注を書かない(2026-12-08 から)。探す dir はセッションの XDG の変数で決まるもので、xdg-desktop-portal の開発用の上書き `XDG_DESKTOP_PORTAL_DIR` は追わない。設定の dir に書けないとき(親が普通のファイル、権限、満ち)は、版を入れたまま WARN `install-session: could not write …; the version is installed: copy … there by hand` を出して GDM の行へ進む(W8 から。前は終了コード 1 で、初めての install では GDM の行も出なかった)。手で入れるなら `install -D -m 644 data/kokewm-portals.conf ~/.config/xdg-desktop-portal/kokewm-portals.conf`(`install -D` は親の dir も作る。入れた版の `~/.local/opt/kokewm/current/share/xdg-desktop-portal/kokewm-portals.conf` も同じもの)。`XDG_CURRENT_DESKTOP` は `kokeWM` で、xdg-desktop-portal はそれを小文字にした名前のファイルを読む。画面のキャプチャは xdg-desktop-portal-gnome が kokeWM の Mutter 互換の D-Bus の面を通して行い、Inhibit(プログラムが画面を点けておく頼み)は 2026-12-10 から xdg-desktop-portal-gtk に送り(入れておく)、ほかの portal は KDE のもの。前に入れたファイルは上書きされないので、Inhibit の行は自分で足す(下の「動画の間に画面が消える件と idle の抑え」の「portal の選び」)。GlobalShortcuts([アプリのグローバルショートカット](#アプリのグローバルショートカット))と、2026-12-24 に加わった RemoteDesktop、InputCapture、Clipboard([ポータル経由のリモート操作](#ポータル経由のリモート操作)、[別のマシンの操作](#別のマシンに入力を送る))の行も同じ。足りなければ、インストーラと起動役が `note:` で足す行をまとめて言う。
 5. `outputs.toml`(モニタのモード、スケール、位置)は、なければ kokeWM が既定から書く。`kokectl output ... --save` が書き直す。
 
-起動役は、上の dir のどれにも `kokewm-portals.conf` がないとき(版の写しを入れる `install -D -m 644 …` の命令(path は引用つき。そのまま貼って打てる)と、インストーラでの入れ直しを名指す。W8 から、xdg-desktop-portal は「another portals configuration or its defaults」で backend を選ぶと言う)と、`config.toml` が `[policy] host` を名指すときに、ログの頭に `note:` の行を書く。
+起動役は、上の dir のどれにも `kokewm-portals.conf` がないとき(版の写しを入れる `install -D -m 644 …` の命令(path は引用つき。そのまま貼って打てる)と、インストーラでの入れ直しを名指す。W8 から、xdg-desktop-portal は「another portals configuration or its defaults」で backend を選ぶと言う)と、その設定に上の 4 つの portal の行が足りないときと、`config.toml` が `[policy] host` を名指すときに、ログの頭に `note:` の行を書く。
 
 ## ログインと終了
 
 - ログアウトし、GDM のパスワード欄の歯車から、AUR 版なら「kokeWM」、開発版なら「kokeWM (dev)」を選んでログインする。
 - 自動ログインで別のセッションに入ったときも、一度ログアウトして選び直す。元に戻すときは歯車から前のセッション(たとえば「Wayfire」)を選んでログインする。
-- 終わり: Mod+Shift+E を 2 秒以内に 2 回。kokeWM と、その中のすべてのプログラムが終わり、GDM に戻る。
+- 終わり: Mod+Shift+E を 2 秒以内に 2 回。kokeWM と、その中のすべてのプログラムが終わり、GDM に戻る。コマンドからは `kokectl session exit`([ログアウトメニューから終了する](#ログアウトメニューから終了する))。
 - 起動役は `--print` で、どの版のどの kokewm を何の引数と Vulkan のドライバで起動するかとログの場所を出す(セッションは起動せず、何も書かない): `~/.local/opt/kokewm/current/bin/kokewm-session --print`(パッケージは `/usr/bin/kokewm-session --print`)。
 - 起動役は、使う版の `bin/` が `PATH` にないときだけ先頭に足す。AUR 版の `/usr/bin` はふつうすでにある。`command -v kokectl` でどの版のコマンドを使うか確かめられる。
+
+### ログアウトメニューから終了する
+
+`kokectl session exit` は確認なしでセッションを終了します。保存していない内容は失われるので、キーに割り当てるより wlogout などのメニューから呼ぶのが安全です。画面のロック中は終了しません。
+
+wlogout では `/etc/wlogout/layout` を `~/.config/wlogout/layout` にコピーし、`logout` の項目を次のように書き換えます。
+
+```json
+{
+    "label" : "logout",
+    "action" : "kokectl session exit",
+    "text" : "Logout",
+    "keybind" : "e"
+}
+```
+
+メニューは `config.toml` のキー割り当てから開けます。
+
+```toml
+[bindings]
+"Super+Shift+Q" = { spawn = ["wlogout"] }
+```
 
 ### Wayland の接続先
 
@@ -158,6 +180,38 @@ kokeWM はデフォルトで fcitx5 を入力メソッド用の権限付きで�
 
 `latest.log` に `org.fcitx.Fcitx5 is owned by pid <PID>` と出ていたら、先に起動した fcitx5 を確認します。不要なプロセスなら `kill <PID>` で終了し、`kokectl ime restart` を実行します。
 
+## ロックとスリープ
+
+デフォルトでは `Mod+Shift+Escape` で swaylock を起動したときだけロックします。スリープの前や無操作のときにもロックするには、`config.toml` に `[lock]` を追加します。
+
+```toml
+[lock]
+command = ["swaylock", "-f"]
+after = 600
+```
+
+| 項目 | 内容 |
+|---|---|
+| `command` | 起動する画面ロックのプログラムと引数。swaylock や gtklock のように ext-session-lock-v1 に対応したものを指定します。未設定なら何も起動しません。 |
+| `before_sleep` | スリープの前にロックします。デフォルトは `true` です。 |
+| `after` | ロックするまでの無操作の秒数。0〜86400、デフォルトの 0 では無操作でロックしません。画面の消灯（`[power] dpms_timeout`）と同じく、動画の再生などでアプリが抑止している間と、`disable_on_fullscreen` が有効で全画面ウィンドウを表示している間は数えません。消灯と違い、画面が消えた後や別の VT にいる間も数えます。 |
+
+`command` を設定すると、`loginctl lock-session` でもロックできます。ロック済みなら 2 つ目は起動しません。`loginctl unlock-session` では解除されず、解除できるのはロック画面だけです。
+
+スリープするときは、点灯中の全モニターにロック画面が表示されるまで待ってから画面を消します。待つ時間は logind の `InhibitDelayMaxSec` に合わせて決まり、デフォルトの 5 秒なら 2.5 秒までです。間に合わなければログに WARN を残し、**ロック画面を待たずにスリープします**。起動の遅いロック画面を使うなら `/etc/systemd/logind.conf` の `InhibitDelayMaxSec` を延ばしてください。変更は再起動後に反映されます。延ばしても、ロック画面を待つのは最長 10 秒です。
+
+- スリープから復帰しても画面が点かないときは、10 秒ほど待ってからキーを押すか、`Ctrl+Alt+F3` などで別の VT に切り替えて戻ります。
+- swayidle など別のプログラムでもロックしている場合は、どちらか片方にします。
+- `[power] logind = false` にすると、スリープ前のロックと `loginctl lock-session` は動きません。`after` は動きます。`logind` の変更は、保存しただけでは反映されません。反映には再ログインが必要です。
+- AUR 版と開発版を併用している場合は、両方が `[lock]` に対応してから追加します。対応していない版は設定ファイル全体を読み込めません。
+
+ロックされない場合は、kokeWM が logind に接続できているか確認します。1 つ目のコマンドで `kokeWM` が `sleep` と `delay` の行に表示され、2 つ目では何も表示されないのが正常です。`cannot start a program` の行は、`program=` が `command` のプログラムのときだけロックに関係します。キー割り当てなどのプログラムを起動できなかったときにも出ます。
+
+```sh
+systemd-inhibit --list | grep kokeWM
+grep -E 'WARN.*(logind|the bus|locker|lock client went|faces are not published|cannot start a program|machine sleeps)' ~/.local/state/kokewm/logs/latest.log
+```
+
 ## ワークスペースとモニター
 
 `Super+E` で Expo を開き、ウィンドウを 8 px より大きくドラッグして同じモニターの別のタイルにドロップします。親ウィンドウとダイアログは一緒に移動します。最大化、フルスクリーン、スナップ中はサイズと位置を維持します。
@@ -166,13 +220,122 @@ kokeWM はデフォルトで fcitx5 を入力メソッド用の権限付きで�
 - 移動後に元へ戻すには、元のタイルへドラッグし直すか、Expo を閉じて `Ctrl+Shift+Mod+矢印` を使います。
 - `Alt+Tab` でウィンドウを切り替えます。`Alt+Escape` では切り替えを開始したモニターの対象ウィンドウが薄くなります。複数のモニターにまたがるウィンドウは両方で薄くなります。
 
+### コマンドでウィンドウを動かす
+
+`kokectl toplevel` でウィンドウの移動やサイズ変更ができます。対象は `kokectl toplevel list` に表示される ID か、フォーカス中のウィンドウを指す `--focused` で指定します。
+
+```bash
+kokectl toplevel move --focused 100 80                        # 全モニター共通の座標
+kokectl toplevel move --focused 0 0 --output DP-2             # DP-2 の左上から数える
+kokectl toplevel resize --focused 1280 800
+kokectl toplevel maximize --focused toggle                    # fullscreen も同じ
+kokectl toplevel minimize --focused on                        # 戻すときは ID を指定して off
+kokectl toplevel send --focused --workspace 3                 # ID は kokectl workspace list で調べる
+kokectl toplevel send --focused --output DP-4                 # DP-4 に表示中のワークスペースへ
+```
+
+座標とサイズは枠を含み、影を含まない論理ピクセルです。`resize` のサイズはアプリが決めた最小・最大の範囲に収まり、全モニターを合わせた大きさも超えません。`move` でも `resize` でも、ウィンドウは画面内に 32 px 以上残ります。`send` は親ウィンドウとダイアログも一緒に移し、表示中のワークスペースは切り替えません。
+
+- 最大化中と全画面表示中は `move` と `resize` を使えません。先に `toplevel maximize WINDOW off` などで解除してください。
+- `maximize` などの状態変更は、ポリシーに依頼した時点で完了を待たずに戻ります。直後に `move` を続けるスクリプトでは、`toplevel list` で状態を確かめてから実行してください。
+- `resize` もアプリに依頼した時点で戻ります。アプリが描き直すまで、`toplevel list` には元のサイズが出ます。
+- 消灯中のモニターには `move --output` も `send` も使えません。先に `kokectl output NAME power on` で点けてください。全モニターが消灯中なら使えます。
+- ドラッグ中のウィンドウは動かせません。画面のロック中は `move`、`resize`、`send` のどれも使えません。
+- 標準以外のポリシーは、移動の通知を受けて別の位置に置き直すことがあります。
+
+スクリプトからは `--json` を使います。`toplevel list --json` には位置とサイズ、モニター、ワークスペースが入ります。失敗したときは `--json` を付けても標準出力には何も出ず、理由は標準エラーに文章で出ます。成否は終了コードで判定してください（1 は拒否、2 は引数の誤り、3 は kokeWM に接続できないか応答がない）。
+
+```bash
+kokectl toplevel list --json | jq -r '.toplevels[] | "\(.id) \(.app_id) \(.output) \(.workspace) \(.geometry.x),\(.geometry.y)"'
+```
+
+### モニターを外したとき
+
 モニターの切断は 5 秒待って判定します。切断したモニターのウィンドウは、非表示のワークスペースにあるものも含めて隣のモニターに移ります。
 
 デフォルトのポリシーでは `ReturnWindowsHome()` が同じモニターの再接続時に元の位置とワークスペースを復元します。移動先で配置を変えても戻りますが、次の制約があります。
 
-- さらに別のモニターに自分で移したウィンドウと、切断中に開いたウィンドウは戻りません。
+- さらに別のモニターに自分で移したウィンドウと、切断中に新しく開いたウィンドウは戻りません。切断中に開いたウィンドウでも、[前回の場所を復元したもの](#アプリを起動し直したときにウィンドウを元の場所へ戻す)は、前回のモニターに戻ります。
 - スナップしていたウィンドウは同じ位置とサイズの通常ウィンドウに戻ります。画面構成が変わった場合は画面内に収まるように調整します。
 - シリアル番号がないモニターは接続端子で識別します。端子や AV アンプが返す情報が変わると別のモニターと判定することがあります。
+
+### VR ヘッドセットを使う
+
+ヘッドセットの実機では一度も試していません。テストで確認したのは、フェイクの DRM デバイスでの動作だけです。
+
+有線の VR ヘッドセット(カーネルが `non-desktop` と判定したもの)は、つないでもデスクトップのモニターになりません。`kokectl outputs` にも出ません。SteamVR など `drm-lease-v1` に対応したアプリが借りて、直接描画します。設定は不要です。
+
+つないだヘッドセットを kokeWM が認識したかは、ログで確認できます。
+
+```sh
+grep -iE 'set aside|lease' ~/.local/state/kokewm/logs/latest.log
+```
+
+- `a DRM lease is refused: no CRTC is left for a connector` と出たら、GPU が同時に出力できる数を使い切っています。モニターを 1 台、`outputs.toml` の `enabled = false` で無効にし、`kokectl config reload` を実行してから VR を始めてください。電源を切るだけでは空きません。VR の間に `enabled = true` へ戻して読み直すと、VR が終わったときに点灯します。
+- 別の VT に切り替えると VR は止まります。戻ってから VR のアプリを起動し直してください。
+- キーボードとマウスを操作しない間は、VR の使用中でも `[power] dpms_timeout` でモニターが消えます。ヘッドセットの表示は続きます。
+- Flatpak などのサンドボックスから、security-context を通して接続したアプリは借りられません。
+
+普通のモニターを貸し出すには、`config.toml` に端子名を書きます。書いたモニターはデスクトップから外れます。外れるまでの時間は、モニターを抜いたときと同じです。
+
+```toml
+[lease]
+connectors = ["DP-3"]
+```
+
+デスクトップを映せるモニターが 1 台も残らない書き方をすると(残りが、元のモニターのないミラーとして黒くなる場合も含む)、リスト全体を無視してログに警告を出します。後からモニターをつないだときは、`config.toml` を保存し直すと適用されます。適用された後で残りのモニターを抜くと、画面は 1 枚も出なくなります。`[lease]` に対応していない版へ戻すときは、先にこのセクションを消してください。
+
+ヘッドセットを普通のモニターとして使うには、`outputs.toml` で名指しして `enabled = true` を書き、`kokectl config reload` を実行します。端子名だけの指定は無視します。`make` と `model` は、ログの `set aside` の行にあります。そのヘッドセットの `[[output]]` がすでにあれば、新しく書かず、そこに `enabled = true` を足してください。項目を多く指定した方が優先されるので、別に書いても効かないことがあります。
+
+```toml
+[[output]]
+match = { make = "ABC", model = "Headset" }
+enabled = true
+```
+
+### アプリを起動し直したときにウィンドウを元の場所へ戻す
+
+`xdg-session-management` に対応したアプリは、起動し直すと前回の位置とサイズで開きます。最大化、フルスクリーン、スナップも戻ります。設定は不要です。
+
+2026-12-24 の時点では、普段使うアプリの多くはまだ戻りません。kokeWM の側は対応済みで、アプリやツールキットの対応が進めば戻るようになります。
+
+- mpv 0.42: `mpv --wayland-session=名前` のように、名前を付けて起動すると戻ります。同時に開く mpv には別々の名前を付けます。
+- Firefox 162: GTK 3 の新しいシグナルを必要とします。GTK 3.24.52 にはないため、復元を見送ります。
+- GTK 4.24 のアプリ: アプリから使う公開 API がまだありません。
+- Qt 6.12 のアプリ: アプリがウィンドウに復元用の ID を付け、前回のセッションの ID を `-session` で渡して起動した場合だけ戻ります。
+
+復元の動作は次のとおりです。
+
+- どのワークスペースに開くかは、アプリの求め方で決まります。通常の起動として求めたウィンドウは、いま見ているワークスペースに開きます。復元として求めたウィンドウと、ログイン時に `[[startup]]` から起動したアプリのウィンドウは、元のワークスペースに開きます。どちらも起動から 60 秒までです。
+- `[[startup]]` のコマンドで `setsid` や systemd のユニットを通して起動したアプリは、ログイン時でも普段の起動と同じ扱いになります。
+- 元のワークスペースが見えていないと、起動しても何も開かなかったように見えます。フォーカスも表示中のワークスペースも変わらないので、元のワークスペースに切り替えて確かめてください。最小化していたウィンドウは最小化したまま戻ります。
+- 前回のモニターがなければ近くのモニターに開き、接続すると `ReturnWindowsHome()` で元のモニターに戻ります。ワークスペースも戻りますが、モニターで表示中のワークスペースに入ることもあります。
+- どのウィンドウを開き直すかはアプリが決めます。kokeWM は、終了時に開いていたアプリを起動しません。
+- 対応していないアプリは、これまでどおりポリシーが配置します。
+
+使わない場合は `config.toml` に次のように書きます。保存するとすぐに反映され、動いているアプリのウィンドウも記録しなくなります。それまでの記録は残ります。
+
+```toml
+[session]
+restore = false
+```
+
+記録は `~/.local/state/kokewm/sessions/toplevels.json` にあります。ファイルが壊れていた場合は `toplevels.json.bad` に移し、空の状態から始めます。すべて忘れさせるには、kokeWM を終了してから両方のファイルを消します。
+
+- 変更は 1 秒から 10 秒後に書き込みます。kokeWM が異常終了すると、その間の変更は残りません。通常の終了では失われません。
+- 動いている kokeWM の中で 2 つ目の kokeWM を起動した場合、2 つ目の記録はその kokeWM を終了すると消えます。
+- `restore` に対応していない古い版へ戻すときは、先に `restore` の行を消してください([開発版の更新](#開発版の更新))。
+
+## タブを切り離して動かす
+
+ブラウザのタブや Qt アプリのドックをウィンドウの外へドラッグすると、切り離したウィンドウがその場で開き、ポインターについてきます。別のウィンドウのタブバーに重ねて離すと、そちらに移ります。設定は要りません。アプリが `xdg-toplevel-drag` に対応している必要があります。
+
+- 何もない場所で離すと、ウィンドウはそこに残ります。画面の端で離したときは、通常の移動と同じくスナップします。背後に元のブラウザがあっても同じです。
+- 最大化やフルスクリーンのウィンドウを丸ごと動かすと(タブが一つだけのときなど)、少し動かした時点で元のサイズに戻ります。タブを切り離した元のウィンドウは、最大化のままです。
+- `Escape` を押すと取り消します。元のタブに戻るか、ウィンドウが残るかはアプリしだいです。`Escape` にキーバインドを割り当てていると、そちらが動きます。
+- 画面をロックしたとき、オーバービューを開いたとき、VT を切り替えたときも取り消します。
+- 動かしている間は、ウィンドウは揺れません。
+- エージェントが操作中のウィンドウは動きません。
 
 ## トラックパッドとジェスチャー
 
@@ -211,6 +374,36 @@ bindings = [
 
 `[input.touchpad]` は TTY の機器に共通の設定です。タップ、ドラッグ、クリック方法、外付けマウス接続時の無効化は[機器設定の一覧](design/touchpad-settings.md)を参照してください。Nested モードではホスト側で機器を設定します。ホストが転送するジェスチャーだけが kokeWM に届きます。
 
+## ペンタブレット
+
+接続するだけで使えます。Krita、Blender、GTK 4 のアプリなど、タブレットに対応したアプリには、筆圧、傾き、消しゴム、ペンのボタンをそのまま渡します。対応していないアプリ、ウィンドウの枠、パネル、Expo、ロック画面では、ペンがマウスの代わりになります。ペン先が左クリックです。ペン先やボタンで触れたウィンドウは、クリックしたときと同じようにフォーカスを得て前面に出ます。
+
+初期設定では、タブレット全体がすべてのモニターを合わせた範囲に対応します。変えるには `~/.config/kokewm/config.toml` に書きます。液晶タブレットをほかのモニターと並べて使うときは、`output` に液晶タブレット自身の接続端子を指定してください。指定しないと、ペン先とカーソルの位置がずれます。
+
+```toml
+[input.tablet]
+output = "DP-2"
+keep_aspect = true
+```
+
+| 項目 | 指定できる値 |
+|---|---|
+| `output` | タブレットを割り当てる範囲。`"layout"` は全モニター(既定)、`"focused"` はフォーカスのあるウィンドウのモニター(ウィンドウがなければカーソルのあるモニター)、`"DP-2"` のような接続端子の名前はそのモニター。ミラーにしたモニターの名前なら、そこに映っている範囲です(黒い余白は除きます)。指定したモニターがない間は `"layout"` と同じです。 |
+| `area` | タブレットのうち使う部分。`[左, 上, 幅, 高さ]` を 0〜1 の割合で指定します。既定は `[0.0, 0.0, 1.0, 1.0]`。使わない部分にペンを置くと、画面の端を指します。 |
+| `keep_aspect` | `true` で、描いた円が円のまま画面に出るように、使う部分の縦か横を削ります。大きさを報告しないタブレットでは効きません。 |
+| `left_handed` | `true` で、180 度回して置いたタブレットとして扱います。 |
+| `pressure_range` | 筆圧 0 と最大として扱う値。軽い力で最大にしたいときは `[0.0, 0.7]` のように上限を下げます。 |
+| `relative` | `true` でマウスのように、動かした分だけカーソルを動かします。`false` では常にタブレット上の位置を指します。省略すると、タブレット用のマウスとレンズだけが相対的に動きます。 |
+| `display` | `true` で液晶タブレットとして扱い、モニターの回転に合わせて座標を回します。割り当て先が 1 台のモニターのときだけ効きます。省略すると機器の情報に従いますが、判別を誤る機種があります。モニターを回したときに向きが合わなければ、`true` か `false` を指定してください。 |
+| `buttons` | タブレットに対応していないアプリで、ペンの 1、2、3 番目のボタンが何になるか。`left`、`right`、`middle`、`back`、`forward`、`none` から選びます。既定は `["right", "middle", "back"]`。対応しているアプリには、この設定によらずペンのボタンがそのまま届きます。ただし `none` にしたボタンでは、ウィンドウの移動やドラッグを始められません。 |
+
+設定はすべてのタブレットに共通です。ストロークの途中で設定やフォーカスが変わっても、範囲はペンを離すまで変わりません。
+
+- タブレット本体のボタン、リング、ストリップには対応していません。
+- Nested モードでは、ホストが送るポインターの操作だけが届きます。
+- アプリがマウスカーソルを固定している間(3D ビューの操作など)、そのアプリの上ではペンを使ってもカーソルは動きません。ペンの操作そのものはアプリに届きます。
+- X11 アプリに筆圧が届くかどうかは `xwayland-satellite` によります。
+
 ## VRR と HDR の設定
 
 TTY でモニターに直接出力する場合の設定です。デフォルトでは SDR で表示し、対応するモニターでは必要に応じて VRR を要求します。
@@ -239,6 +432,37 @@ HDR の自動切替とブルーノイズディザリングはデフォルトで�
 | [PipeWire の HDR 共有](design/pipewire-hdr-capture.md) | `[capture]` で `pipewire_hdr = true` を指定します。デフォルトは無効です。 | HDR10 表示中のモニターを共有する際に、10 bit で描画と読み戻しができれば PQ・BT.2020 の XR30 を候補に加えます。受信側が HDR に対応していなくても SDR を選べます。ウィンドウ共有は SDR のみです。 |
 
 HDR10 の直接スキャンアウトでは、映像が申告した最大輝度を信頼して直接表示できるかどうかを判定します。実際のピクセルの輝度が申告値を超えていると、画面共有の開始時や終了時などに明るさが変わることがあります。
+
+### 別のモニターと同じ画面を映す
+
+プロジェクターなどに、別のモニターと同じ画面を映せます。DP-4 に DP-2 の画面を映すには次のようにします。
+
+```console
+$ kokectl output DP-4 mirror DP-2          # 始める
+$ kokectl output DP-4 mirror off           # やめる
+$ kokectl output DP-4 mirror DP-2 --save   # 始めて、outputs.toml に保存する
+```
+
+`outputs.toml` を編集するときは、映す側のモニターにすでにある `[[output]]` に `mirror` を 1 行追加します。1 台のモニターに使われるのは `match` の項目が最も多く合う `[[output]]` だけなので、コネクター名だけの `[[output]]` を新しく書いても使われないことがあります。
+
+```toml
+[[output]]
+match = { make = "…", model = "…", serial = "…" }   # 映す側のモニター。書き換えない
+mirror = "DP-2"
+```
+
+`mirror` にはコネクター名のほか、`match` と同じ書き方のテーブル (`mirror = { make = "…", model = "…" }`) も使えます。
+
+ミラー中のモニターはデスクトップから外れます。そこにあったウィンドウは残りのモニターに移り、ミラーをやめると戻ります。始めるときとやめるときは画面が一度消えます。
+
+- 縦横比を保って拡大・縮小し、余白は黒になります。解像度、リフレッシュレート、回転、HDR は映す側の設定に従います。HDR と SDR の組み合わせでは映す側に合わせて色を変換します。VRR とティアリングは使いません。
+- 元のモニターを外すと、普通のモニターに戻ります。代わりに黒い画面にするには `mirror_fallback = "black"` を追加します。つなぎ直すとまたミラーになります。残りのモニターがすべて黒くなる構成では、元のモニターをつなぐまで操作できず、画面のロックも解除できません。
+- 電源は元のモニターに連動します。ミラーだけを `kokectl output … power` で消すことはできません。
+- ミラーは画面共有やスクリーンショットの対象に選べません。元のモニターを選んでください。
+- 自分自身やミラー中のモニター、無効にしたモニターは指定できません。`kokectl` は理由を表示して断ります。`outputs.toml` に自分自身やミラー中のモニターを書くと、`kokewm --check-config` で見つからなくても、接続時にログへ警告を出して普通のモニターとして扱います。元のモニターを無効にしている間は、外したときと同じ扱いです。
+- 同じ画面を 2 回描くため、GPU の負荷が増えます。
+
+`kokectl outputs` はミラー中のモニターと映している元を表示します。仕組みは [ADR-041](adr/0041-output-mirroring.md) を参照してください。
 
 ### VRR の FPS 上限と明滅対策
 
@@ -403,9 +627,52 @@ new WindowTitle
   changes.ToggleState(focused.Id, WindowState.Fullscreen, Transition.Crossfade(TimeSpan.FromMilliseconds(300), Curve.WayfireCircle));
   ```
 
+### アプリの後ろをぼかす
+
+背景を半透明にしたアプリが頼むと、ウィンドウ、ポップアップ、パネルの後ろをぼかします。ポリシーの変更は要りません。`ext-background-effect-v1` と KDE の blur プロトコルに対応しています。
+
+アプリ側でも設定が必要です。
+
+  ```ini
+  # ~/.config/foot/foot.ini
+  [colors-dark]
+  alpha=0.8
+  blur=yes
+  ```
+
+  ```toml
+  # ~/.config/alacritty/alacritty.toml
+  [window]
+  opacity = 0.8
+  blur = true
+  ```
+
+Waybar では設定のバーに `"blur": true` を足し、`style.css` で背景を半透明にします。
+
+強さは `config.toml` で変えられます。保存するとすぐに反映します。
+
+  ```toml
+  [effects.client_blur]
+  enabled = true      # false ならアプリにも「ぼかしなし」と知らせる
+  radius = 20         # 論理ピクセル。0–64。0 でぼかしなし、それ以外は 3 物理ピクセル以上に揃える
+  saturation = 1.3    # 後ろの色の鮮やかさ。0–2、1 で元のまま
+  ```
+
+既定の装飾はクライアント領域の下にも半透明の色を塗るので、装飾のあるウィンドウではぼけた背景が少し暗く見えます。
+
+ぼかしの後ろやすぐ隣で動画を再生すると、動画はオーバーレイプレーンに載らず、1 フレームごとにぼかし直します。半透明のバーの下で動画を最大化したときも同じです。
+
+ぼかしが出ない場合は次を確認します。
+
+- アプリの背景が不透明なら、後ろは見えないのでぼかしません。装飾がクライアント領域の下を不透明に塗っている場合も、ぼかしは見えません。
+- 装飾が `UiBackdrop` でクライアント領域の下までぼかしている場合は、装飾のぼかしを使います。
+- 回転中のウィンドウと Expo、Cube、Switcher の中のウィンドウには付きません。装飾のないウィンドウでは、揺れている間、最小化と閉じるアニメーション中にも消えます。
+- ウィンドウの共有とスクリーンショットには写りません。モニターの共有には写ります。
+- KDE のプロトコルだけを使うアプリは、`enabled` を `true` に戻した後に再起動します。
+
 ### 背景のぼかしが止まるとき
 
-`UiBackdrop` で 1 フレームに新しくぼかせる面積は、出力ごとに物理画素数の 2 倍までです。手前のウィンドウを優先し、上限を超えた部分には前回の結果を使います。背景が変わってから 250 ms 以内に更新できない場合は `Tint` だけを描画します。
+`UiBackdrop` とアプリのぼかしで 1 フレームに新しくぼかせる面積は、合わせて出力ごとに物理画素数の 2 倍までです。手前のウィンドウを優先し、上限を超えた部分には前回の結果を使います。背景が変わってから 250 ms 以内に更新できない場合、装飾は `Tint` だけを描画し、アプリのぼかしは消えます。
 
 GPU 時間を測るには、ガラス越しに動画が見えるようにウィンドウを重ねます。次の例では `DP-2` を 60 秒間測定して `blur-time.txt` に保存します。出力名は環境に合わせて変更してください。
 
@@ -469,9 +736,58 @@ kokeWM のセッション内で wayvnc を起動すると、通常の Wayland �
 - 遠隔入力でも idle の時間を数え直し、DPMS で消えた画面を点ける。ロック中はロック画面だけを操作でき、IME とショートカットは働かない。解除後は通常のショートカットと IME が使える。VT 切り替えやポリシーの切り替えなど緊急の組は物理キーボード専用。
 - 動作確認では、各画面の隅への移動、ドラッグ、縦横のスクロール、文字の変換と確定、ボタンを押したままの切断を試す。入力を無効にする `-d` は付けない。
 
+## ポータル経由のリモート操作
+
+デスクトップポータルの RemoteDesktop に対応したリモートデスクトップのサーバーから、kokeWM のセッションを操作できる。画面の共有、キーボード、ポインター、クリップボードを 1 回の許可でまとめて渡す。`xdg-desktop-portal-gnome` が必要。
+
+以前のバージョンから使っている場合は、`kokewm-portals.conf` を自分で直す。インストーラは既存のファイルを上書きしない。`~/.config/xdg-desktop-portal/kokewm-portals.conf` があれば、`[preferred]` に次の 2 行を足す。
+
+```ini
+org.freedesktop.impl.portal.RemoteDesktop=gnome
+org.freedesktop.impl.portal.Clipboard=gnome
+```
+
+足した後はログインし直す。この行がないと KDE のバックエンドに頼むことになり、操作を始められない。
+
+アプリが操作を求めると、GNOME のダイアログが開く。操作を許すかどうかと、共有する画面を選んで許可すると始まる。許可している間は、画面の右上に橙色の印が出る。`[capture] indicator = "none"` でもこの印は消えない。
+
+**手元で止めるには、物理キーボードで `Mod+Shift+F12` を押す。** ポータル経由の操作がすべて終わり、押したままのキーとボタンも離れる。エージェントに操作を任せていれば、それも同時に取り戻す。アプリ側から切断しても、アプリが落ちても終わる。
+
+- ロック中はロック画面だけを操作でき、IME とショートカットは働かない。緊急の組と VT の切り替えは物理キーボード専用。どちらも wayvnc と同じ。
+- タッチ操作には対応していない。
+- クリップボードはアプリが求めたときだけ共有する。許可した相手は、コピーした内容をいつでも読める。ロック中も同じ。
+- ウィンドウを共有した場合も、キーはフォーカスのあるウィンドウに届く。操作できる範囲はそのウィンドウに限られない。
+- 共有しているウィンドウを閉じるか、共有しているモニターが外れると、操作も終わる。
+
+操作を求めてもダイアログが出ず、すぐに失敗するときは `systemctl --user restart xdg-desktop-portal` を試す。
+
+## 別のマシンに入力を送る
+
+ポータルの InputCapture に対応したアプリ（Input Leap、Deskflow など）を使うと、画面の端からポインターを出して、別のマシンを手元のキーボードとマウスで操作できる。`xdg-desktop-portal-gnome` が必要。
+
+以前のバージョンから使っている場合は、[リモート操作](#ポータル経由のリモート操作)と同じように `kokewm-portals.conf` へ次の行を足し、ログインし直す。`Clipboard` の行がすでにあれば、`InputCapture` だけでよい。
+
+```ini
+org.freedesktop.impl.portal.InputCapture=gnome
+org.freedesktop.impl.portal.Clipboard=gnome
+```
+
+アプリが端を使い始めると GNOME のダイアログが開く。許可した後、アプリが設定した端からポインターを出すと、以後のキーボードとマウスの入力はすべて相手に届く。その間は画面の右上に橙色の印が出る。手元のウィンドウとショートカットには何も届かない。ペンタブレットの入力は相手に送れず、その間は手元でも働かない。
+
+**手元に戻すには、物理キーボードで `Mod+Shift+F12` を押す。** 相手のアプリが固まっていても戻る。ふだんは、相手の画面の端からポインターを戻せばアプリが入力を返す。
+
+`Mod+Shift+F12` で戻した後は、アプリが有効にし直すまで端から出ない。約 1 秒で自動的に有効にし直すアプリもあるので、続けて使わないならアプリを止める。
+
+- `Ctrl+Alt+F1`〜`F12` は、手元に戻してから VT を切り替える。それ以外のキーは、ほかの緊急の組も含めて相手に届く。
+- 画面のロック、サスペンド、モニターの構成の変更でも手元に戻る。モニターの構成が変わると、アプリが端を設定し直すまで使えない。
+- 使えるのは、外側に別の画面がない端だけ。モニターの間の境目は使えない。
+- 端を越える前から押していたキーは、押し直すまで相手に届かない。`Mod+Shift+F12` と `Ctrl+Alt+F1`〜`F12` は、押したまま越えても効く。
+- ボタンを押している間やドラッグの途中、アプリがポインターを固定している間、エージェントに操作を任せている間は、端から出ない。
+- クリップボードに対応しているアプリでは、マシンの間でコピーと貼り付けができる。許可のスイッチはダイアログで最初からオンなので、渡したくなければ切る。アプリが内容を読み書きできるのは、入力を持ち出している間だけ。
+
 ## エージェントに操作を任せる
 
-**操作を取り戻すには、画面上部の「取り戻す」を押す。全件を取り戻すには物理キーボードで `Mod+Shift+F12` を押す。** 通常のクリックでは操作権は移らない。wayvnc からは許可も取り戻しもできないので、手元で操作できる環境で使う。
+**操作を取り戻すには、画面上部の「取り戻す」を押す。全件を取り戻すには物理キーボードで `Mod+Shift+F12` を押す。** この組は[ポータル経由のリモート操作](#ポータル経由のリモート操作)も終わらせる。 通常のクリックでは操作権は移らない。wayvnc からは許可も取り戻しもできないので、手元で操作できる環境で使う。
 
 デフォルトでは無効。使うには `config.toml` に次のように書いて保存する。ログインし直す必要はない。`false` に戻すと、許可中の操作と閲覧もその場で終わる。
 
@@ -554,13 +870,99 @@ kokectl agent session close "$s"
 
 `--headless` では起動した側が所有者になるため、画面での許可は不要。`--nested` は開いたウィンドウの中で許可する。指定したセッションに接続できなければ失敗し、普段のデスクトップには接続しない。
 
+## アプリのグローバルショートカット
+
+通話アプリのプッシュトゥトークや録画ソフトの開始と停止を、別のウィンドウを使っている間もキーで操作できます。アプリがポータルの GlobalShortcuts に対応している必要があります。
+
+### 準備
+
+`~/.config/xdg-desktop-portal/kokewm-portals.conf` が以前の版のままだと、アプリの要求が KDE のバックエンドへ送られて何も起きません。`[preferred]` に次の行を追加して、ログインし直してください。行が足りなければ、インストール時と起動時のログにも `note:` で表示されます。
+
+  ```ini
+  org.freedesktop.impl.portal.GlobalShortcuts=kokewm
+  ```
+
+AUR 版の `/usr/share` の設定をそのまま使っている場合、この作業は不要です。ただし、`~/.config/xdg-desktop-portal/` などに `portals.conf` を自分で置いていると、そちらの指定が先に使われることがあります。`note:` はこのファイルを調べません。
+
+開発版では、インストーラが `~/.local/share/xdg-desktop-portal/portals/kokewm.portal` にリンクを作ります。xdg-desktop-portal はこのファイルで kokeWM のバックエンドを見つけます。
+
+### キーを割り当てる
+
+1. アプリを起動し、設定画面でグローバルショートカットを有効にします。
+2. 端末で ID を調べます。
+
+  ```sh
+  kokectl shortcuts list
+  ```
+
+  ```text
+  [global_shortcuts."org.example.Talk"] # running
+    "push-to-talk": no keys (it asks for CTRL+ALT+t) - Push to talk
+    "toggle-mute": no keys - Toggle mute
+  ```
+
+3. 表示された見出しと ID を `config.toml` に写し、キーを書きます。保存するとすぐに反映されます。
+
+  ```toml
+  [global_shortcuts."org.example.Talk"]
+  push-to-talk = { key = "F13", consume = false }
+  toggle-mute = "Ctrl+Alt+M"
+  ```
+
+キーの書き方は `[bindings]` と同じで、`F13` のように修飾キーのない単独のキーも使えます。
+
+| 書き方 | 動作 |
+|---|---|
+| `"F13"` | キーをアプリのショートカットだけに使います。ウィンドウには届きません |
+| `{ key = "F13", consume = false }` | ウィンドウにも届きます。Shift などを一緒に押していても反応し、`Control_R` のような修飾キーだけの指定もできます |
+| `{ key = "F13", when_inhibited = true }` | リモートデスクトップやゲームがショートカットを抑止している間も反応します |
+| `"none"` | キーを割り当てません |
+
+ゲーム中のプッシュトゥトークには `{ key = "...", consume = false, when_inhibited = true }` が向いています。文字キーを `consume = false` なしで指定すると、その文字を入力できなくなります。
+
+`[global_shortcuts]` に `auto_assign = true` と書くと、設定のないショートカットにアプリが希望するキーを割り当てます。採用するのは、Super を含むか、Ctrl と Alt の両方を含み、kokeWM とポリシーのどちらも使っていないキーだけです。デフォルトでは無効です。
+
+### 反応しないとき
+
+- `kokectl shortcuts list` にアプリが出ない場合は、準備の行を確認してからアプリを起動し直します。それでも出なければ、下の「一覧にアプリが出ない場合」を見てください。
+- `no keys` の後に理由が出る場合は、`[bindings]` か kokeWM の緊急操作が同じキーを使っています。別のキーに変えてください。
+- キーが割り当て済みなのに反応しない場合は、書き方を確認します。競合はキーの名前と修飾キーで調べるため、`code:67` のような keycode や、`Mod+Shift+1` のバインドに対する `Mod+Shift+exclam` のような別の書き方では、競合していても理由が出ません。また、`Ctrl+Alt+plus` のように Shift が要る記号は、US 配列や JP 配列では `consume = false` にしないと反応しません。`auto_assign` で割り当てたキーにも同じことが起こります。
+- 次の間は反応しません。
+  - ロック中
+  - 概要表示モードの間
+  - スクリーンショットの対象を選んでいる間
+  - エージェントにデスクトップを任せている間と、エージェントに任せたウィンドウにフォーカスがある間
+  - [別のマシンに入力を送っている](#別のマシンに入力を送る)間
+- wayvnc などの仮想キーボードと、ポータル経由のリモート操作のキーからは反応しません。
+
+アプリの画面からキーを変えようとしても、kokeWM には設定画面がないため、`config.toml` を案内する 1 行がログに出るだけです。ショートカットを押したアプリが自分のウィンドウを前面に出すこともできません。
+
+設計は [ADR-037](adr/0037-global-shortcuts-portal.md) にあります。
+
+#### 一覧にアプリが出ない場合
+
+アプリがポータルを使わず、X11 でキーを読んでいる可能性があります。
+
+ポータルに対応したアプリでも、ポータルがアプリの ID を決められないと要求が断られ、kokeWM には届きません。Flatpak でないアプリの ID が決まるのは、次のどちらかのときです。
+
+- アプリが自分で ID をポータルに登録する。
+- `app-` で始まる systemd のユニットの中で動いていて、ID と同じ名前の `.desktop` ファイルがある。kokeWM の `[[startup]]`、ポリシー、端末から起動したアプリは、このユニットに入りません。
+
+登録するかどうかはアプリによって違います。Chromium と Electron 40 以降のバイナリには、登録用のインターフェースと GlobalShortcuts の両方の名前がありました。Electron 35〜39 には GlobalShortcuts の名前しかないため、起動する側が ID を与えないと使えないはずです。どちらも名前の有無を調べただけで、動作は確認していません。
+
+登録しないアプリは、次のように起動すると使える可能性があります。**この方法は未確認です。** `<ID>.desktop` がインストールされている必要があります。
+
+  ```sh
+  systemd-run --user --scope --unit=app-<ID>-1 <コマンド>
+  ```
+
 ## 画面共有
 
 ### 共有する画面を選べないとき
 
 1. `config.toml` の `[session]` で `import_environment` を省略するか `true` にします。TTY と GDM ではデフォルトで systemd と D-Bus にセッション環境を渡します。ネストと headless ではホスト環境を変更しません。
 2. `systemctl --user is-active graphical-session.target` が `active` を返すことを確認します。起動に失敗した場合は `grep graphical-session ~/.local/state/kokewm/logs/latest.log` で原因を調べます。
-3. `kokewm-portals.conf` を確認します。付属の設定では画面共有とスクリーンショットに GNOME、Inhibit に GTK、それ以外に KDE のバックエンドを使います。
+3. `kokewm-portals.conf` を確認します。付属の設定では画面共有、スクリーンショット、リモート操作、入力の持ち出し（InputCapture）、この 2 つが使うクリップボードに GNOME、Inhibit に GTK、グローバルショートカットに kokeWM 自身、それ以外に KDE のバックエンドを使います。
 
 `graphical-session.target` と `graphical-session-pre.target` に登録したユーザーサービスも起動します。`xwayland-satellite.service` が有効だと `[xwayland]` で起動したプロセスと重複する場合があります。`systemctl --user list-dependencies graphical-session.target` で確認できます。
 
@@ -688,7 +1090,7 @@ TTY とヘッドレスでは、既定で番号が最も小さい render node を
 - 同じ UID で IPC ソケットにアクセスできるプロセスは、最小化中や別ワークスペースのウィンドウも撮影できます。ロック中の新規撮影は拒否されます。ロック前に読み出した画像は取得されるか 30 秒経過するまで残ります。
 - 保存先に既存ファイルやシンボリックリンクがあれば置き換えます。パーミッションは umask に従います。自分だけが読めるようにするには `umask 077;` をコマンドの先頭に付けます。
 - 1 枚の上限は 32 Mi 画素です。`$XDG_RUNTIME_DIR/kokewm-<display>-shots/` に一時ファイルが 32 枚または 256 MiB あると、新規撮影を拒否します。
-- 撮影中はキャプチャのバッジが表示され、その間はダイレクトスキャンアウトが止まります。`[capture] indicator = "none"` ではバッジは表示されません。
+- 撮影中はキャプチャのバッジが表示され、その間はダイレクトスキャンアウトが止まります。`[capture] indicator = "none"` ではバッジは表示されません。ただし、リモート操作と入力の持ち出しの間は、`"none"` でも橙色のバッジが表示され、ダイレクトスキャンアウトも止まります。
 
 撮影に失敗したら次のログを確認します。
 
@@ -780,7 +1182,7 @@ changes.SetTiled(floating.Id, TiledEdges.None);
 
 ### タスクバーや通知からウィンドウを開く
 
-Waybar の `wlr/taskbar` では `on-click` に `minimize-raise` を指定できます。ポリシーが復元を許可すると、最小化していたウィンドウにフォーカスが移ります。
+Waybar の `wlr/taskbar` では `on-click` に `minimize-raise` を指定できます。ポリシーが復元を許可すると、最小化していたウィンドウにフォーカスが移ります。モーダルダイアログを開いているウィンドウは選択中の表示にならないので、`minimize-raise` では最小化できません。タイトルバーのボタンを使ってください。
 
 デフォルトの `Activation.FromFocused` では、フォーカスを持たない mako の通知をクリックしてもフォーカスが移りません。通知やパネルをクリックしたときにも許可する場合は、ポリシーの `AllowActivation` を変更します。複数指定すると最後の設定が有効です。
 
@@ -797,6 +1199,55 @@ Waybar の `wlr/taskbar` では `on-click` に `minimize-raise` を指定でき�
   ```sh
   grep "an activation" ~/.local/state/kokewm/logs/latest.log
   ```
+
+### 開いているダイアログにフォーカスを移す
+
+アプリがダイアログをモーダルと指定していれば、親のウィンドウをクリックしたり、タスクバーや切り替えから選んだりしたときに、フォーカスはダイアログに移ります。クリック自体は親にも届くので、タイトルバーのボタンや移動はそのまま使えます。
+
+`Alt+Tab` と `Alt+Escape` では、同じ画面にモーダルダイアログを開いている親を飛ばして次のウィンドウに進みます。クリックや切り替えで選んだダイアログを閉じると、親にフォーカスが戻ります。
+
+ダイアログを最小化しているときや、別のワークスペースにあるときは、親にフォーカスします。ポリシーが `Focus` で親を選んだ場合もそのままです。`FocusFollowsMouseMode.Always` では、親をクリックした後に親の中でポインターを動かすと、親にフォーカスが戻ります。モーダルの指定に対応していないアプリの動作は変わりません。
+
+## ベルが鳴ったときの表示
+
+端末などのアプリがベルを鳴らすと、そのウィンドウの枠が短く光ります。どのウィンドウか分からないベルでは、ポインターのある画面の縁が光ります。音は鳴りません。xdg-system-bell に対応したアプリが対象です。
+
+`config.toml` で変更できます。保存すると反映されます。
+
+  ```toml
+  [bell]
+  # 光らせない場合は false。
+  visual = true
+  # ベルが鳴ったときに起動するコマンド。省略すると何も起動しない。
+  command = ["pw-play", "/usr/share/sounds/freedesktop/stereo/bell.oga"]
+  ```
+
+- 続けて鳴らしても、1 つのアプリにつき 0.5 秒に 1 回だけ反応します。コマンドは全体でも 0.5 秒に 1 回までで、前のコマンドが終わるまで次は起動しません。
+- 画面のロック中は光らず、コマンドも起動しません。
+- 全画面のウィンドウの後ろにあるウィンドウや、最小化したウィンドウ、表示していないワークスペースのウィンドウは光りません。コマンドは起動します。
+- 光は画面共有やスクリーンショットには入りません。
+- 後ろのウィンドウが鳴らしても、タスクバーの表示は変わりません。残る印が必要なら、次の `OnBell` で処理してください。
+
+## アプリが付けたタグとベルをポリシーで使う(段 7)
+
+SDK 7 では、アプリが xdg-toplevel-tag で付けた識別子と説明、モーダルダイアログかどうかを配置の規則に使えます。
+
+```csharp
+// Create の中、Build() の前に(policy は今の PolicyBuilder)。
+policy.OnBell((changes, window) =>
+{
+    // 後ろのウィンドウが鳴ったら手前に出す。フォーカスは動かさない。
+    if (window is { } id)
+        changes.Raise(id);
+});
+```
+
+- `WindowInfo` と、新しいウィンドウの `NewWindow` に `Modal` `ToplevelTag` `ToplevelDescription` があります。`WindowInfo.Tag` はポリシーが自分で付ける値で、アプリが付ける `ToplevelTag` とは別です。
+- `ToplevelTag` は 128 バイト、`ToplevelDescription` は 256 バイトまでで、超えた分は切り捨てます。ウィンドウを閉じるか、アプリが表示を取り下げると消えます。
+- [前回の場所に戻る](#アプリを起動し直したときにウィンドウを元の場所へ戻す)ウィンドウでは、位置、サイズ、状態、ワークスペースについては、`ToplevelTag` などで決めた規則より記録が優先されます。
+- `NewWindow` の値は、アプリが最初のコミットの前に設定した場合だけ入ります。後から設定した値は `WindowInfo` で受け取れます。値が変わっただけでは `OnWindowChanged` は呼ばれず、次の呼び出しの `World` に反映されます。
+- `OnBell` はロック中のベルや、`visual = false` のときのベルでも呼ばれます。ウィンドウが分からなければ `window` は `null` です。
+- 段 6 以下の接続では、値は空のままで `OnBell` は呼ばれません。
 
 ## GPU が停止したとき
 
@@ -829,7 +1280,7 @@ Waybar の `wlr/taskbar` では `on-click` に `minimize-raise` を指定でき�
 - `yay` なら `yay -S --rebuild kokewm-git`、`paru` なら `paru -S --rebuild=yes kokewm-git` で再ビルドして入れ直す。
 - 手で更新するなら [初回と同じ手順](../README.md#クイックスタート) で AUR のリポジトリを新しいディレクトリにクローンし、`PKGBUILD` を確認して `makepkg -si` を実行する。
 
-更新後はログインし直す。前の版に戻すには、手元に保存した信頼できる旧版のパッケージファイルを 1 つ選び、`sudo pacman -U` にそのパスを渡す。依存関係を確認してから入れ直し、再びログインする。`scripts/install-session.sh --rollback` は開発版専用。`config.toml` に `[agent]` を書いている場合は、[開発版の注意](#開発版の更新)に従って先に消す。
+更新後はログインし直す。前の版に戻すには、手元に保存した信頼できる旧版のパッケージファイルを 1 つ選び、`sudo pacman -U` にそのパスを渡す。依存関係を確認してから入れ直し、再びログインする。`scripts/install-session.sh --rollback` は開発版専用。前の版が知らない設定を書いている場合は、[開発版の注意](#開発版の更新)に従って先に消す。
 
 ### 開発版の更新
 
@@ -845,7 +1296,9 @@ scripts/install-session.sh --rollback --dry-run
 変更が反映されるのは次のログインからです。`current` は次回起動するバージョン、`previous` はその前のバージョンを指します。最新 3 件に加え、両リンクの参照先と実行中のバージョンを保持します。
 
 - ロールバック前に、戻す先で未対応の設定キーや C# API を使っていないか確認します。設定やポリシーのソースは自動では戻りません。
-- `config.toml` の `[agent]` に対応していない版に戻す場合は、先に `[agent]` を消します。古い版は知らないセクションをエラーとして扱い、起動時にエラーがあると `config.toml` 全体を無視してデフォルトの設定で動きます。
+- 戻す先の版が知らない設定は、先に消します。古い版は知らない項目をエラーとして扱い、起動時にエラーがあるとそのファイル全体を無視してデフォルトの設定で動きます。次の項目は 2026-12 に加わりました。
+  - `config.toml`: `[agent]`、`[bell]`、`[lease]`、`[lock]`、`[global_shortcuts]`(`[global_shortcuts."アプリの ID"]` も)、`[input.tablet]`、`[effects.client_blur]` の各セクションと、`[session]` の `restore`
+  - `outputs.toml`: `mirror` と `mirror_fallback`。残すと、全モニターのモード、スケール、位置、HDR がデフォルトに戻ります。`kokectl output … mirror … --save` で書いたものも同じです。
 - 切り替え中に中断すると `.switch` に記録が残ります。次のインストールかロールバック時に切り替えを完了します。ロールバックの中断後に再び `--rollback` を実行しても、さらに前のバージョンには戻りません。
 
 ### 使わなくなった版を外す
@@ -853,7 +1306,7 @@ scripts/install-session.sh --rollback --dry-run
 Wayfire など別のセッションにログインしてから、外したい版の手順だけを行う。どちらを外しても共有の設定、状態、キャッシュは残してよい。
 
 - **AUR 版**は `sudo pacman -R kokewm-git` で外す。GDM の項目も一緒に消える。開発版を残し、`kokewm-portals.conf` がどの場所にもなくなったら、[自分の設定に要るもの](#自分の設定に要るもの) の 4 に従って開発版の写しを入れる。
-- **開発版**は、自分で登録した項目であることを確かめて `sudo rm -- /usr/local/share/wayland-sessions/kokewm-dev.desktop` で一覧から外す。以前の場所にある項目は [移行手順](#パッケージと並べる) の 1〜3 に従う。版の置き場(既定 `~/.local/opt/kokewm`)とビルド用の `target/install-session/` は、不要になったら中身を確認して片づける。専用の worktree があれば先に `git worktree remove target/install-session/tree` で外す。
+- **開発版**は、自分で登録した項目であることを確かめて `sudo rm -- /usr/local/share/wayland-sessions/kokewm-dev.desktop` で一覧から外す。`~/.local/share/xdg-desktop-portal/portals/kokewm.portal` がこの版へのリンクなら `rm` で消す。残すと、リンク先がなくなった後、xdg-desktop-portal が起動のたびに警告を書く。以前の場所にある項目は [移行手順](#パッケージと並べる) の 1〜3 に従う。版の置き場(既定 `~/.local/opt/kokewm`)とビルド用の `target/install-session/` は、不要になったら中身を確認して片づける。専用の worktree があれば先に `git worktree remove target/install-session/tree` で外す。
 
 ## ログ
 

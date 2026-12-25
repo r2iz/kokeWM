@@ -69,6 +69,12 @@
 //! to the other asks no capture, and one that blurs again without a capture draws its kept
 //! blurs first (J-10042), or nothing in that frame while a piece has none (it is then stale,
 //! and blurs anew in turn: J-10096).
+//!
+//! **The clients' glasses** (ADR-040): what a client asks to be blurred behind its surfaces is
+//! a glass like a decoration's ([`GlassLie::of_client`]), drawn on the client's region alone,
+//! made by `elements::client_glass` and admitted here with the decorations' from the same area:
+//! those of the surfaces over the frontmost window (a panel's, a popup's) with that window's,
+//! the others in their place.
 
 mod bent;
 mod blend;
@@ -76,6 +82,7 @@ mod fill;
 mod frame;
 mod glass;
 mod pieces;
+mod region;
 
 use koke_render::ops::BlendMode;
 use koke_ui::{Blend, Fill, Item, NodeId, Paint, UiScene};
@@ -87,18 +94,18 @@ pub(crate) use self::bent::BentGlassElement;
 pub(crate) use self::blend::BlendedElement;
 pub(crate) use self::fill::FillElement;
 pub(crate) use self::frame::{
-    Admission, AeroFrame, BackdropTable, ClientCover, GlassArea, GlassMap, KeptReport, KeptView,
-    MadeGlass, PastArea, Wait,
+    Admission, AeroFrame, BackdropTable, ClientBlur, ClientCover, GlassArea, GlassHolder, GlassMap,
+    KeptReport, KeptView, MAX_CLIENT_GLASSES, MadeGlass, PastArea, Wait,
 };
 #[cfg(test)]
 pub(crate) use self::glass::GlassRights;
-pub(crate) use self::glass::{GlassElement, GlassLie};
+pub(crate) use self::glass::{ClientGlass, GlassElement, GlassLie};
 pub(crate) use self::pieces::mapped_client_hole;
+pub(crate) use self::region::{GlassRegion, MAX_HOLES, cut, largest};
 use super::{UiDraw, UiElement, UiElementIds, UiPiece, UiPlace};
 use smithay::backend::renderer::Renderer;
 
 use crate::elements::effect::EffectRenderer;
-use crate::wm::WindowId;
 
 /// The most glasses one window's decoration blurs (koke-ui's `limits::MAX_BACKDROP_NODES`,
 /// which the declarations are refused past): any after them draw their tint alone.
@@ -195,9 +202,10 @@ pub(crate) fn pieces<T>(
     }
 }
 
-/// One window's decoration's pieces, as a frame admits its glasses ([`admit_frame`]).
+/// One window's decoration's pieces, or the glasses clients asked for behind some surfaces, as
+/// a frame admits its glasses ([`admit_frame`]).
 pub(crate) struct FrameWindow<'a, T> {
-    pub(crate) window: WindowId,
+    pub(crate) holder: GlassHolder,
     /// Whether the scene draws the window's glasses: where they lie, bent, or mapped with the
     /// window (`SceneWindow::glass_is_drawn`; judgment-log 136); not while fx draws the window
     /// otherwise mapped, turned for one (J-9087).
@@ -215,9 +223,13 @@ struct Asked {
     /// Its place among its window's glasses, the lowest node's first.
     rank: usize,
     read: u64,
+    /// How many rectangles of a client's region it draws on.
+    rects: usize,
     wait: Option<Wait>,
-    /// Whether it is one of the frontmost window's glasses.
+    /// Whether it is one of the frontmost window's glasses, or of the surfaces' over it.
     front: bool,
+    /// Whether a client asked for it.
+    client: bool,
     /// Whether it was made mapped and its look changed since the output's latest frame (no
     /// blur is kept of its look).
     moving: bool,
@@ -226,7 +238,8 @@ struct Asked {
 
 /// Admits the glasses of `windows` (their decorations' pieces, the windows front to back) to
 /// `frame` in one pass (judgment-log 134, J-10046): (i) the glasses of the frontmost window
-/// the scene draws that has one (the glass seen first keeps its blur: judgment-log 131); (ii)
+/// the scene draws that has one (the glass seen first keeps its blur: judgment-log 131) and,
+/// from the front, before them those of the surfaces over it (panels, popups; ADR-040); (ii)
 /// the stale glasses whose wait is over and that may go ahead ([`Wait`]), of the windows the
 /// scene draws, the oldest first (among those as old, the lowest window's, its lowest node's,
 /// first: a lower glass's refresh makes the glasses over it stale); (iii) the rest, the
@@ -236,7 +249,9 @@ struct Asked {
 /// is kept of the new look, so past the area it shows its tints alone, where a stale glass
 /// draws the blur it kept) go ahead of (ii), from the front, after (i) (J-10265). A window's
 /// glasses go from its lowest node (the glass under the others, the root's, before those
-/// drawn over it).
+/// drawn over it), then that of its client's lowest surface, though it lies under all of them:
+/// short of area the decoration is blurred first (ADR-040; but in (ii), where the lower goes
+/// first); those of surfaces that lie apart (popups, subsurfaces) go from the front.
 ///
 /// A glass past the output's blur area stays and draws only the blur its output kept of it
 /// (nothing once that is too old: judgment-log 134); one past the window's glasses, or of an
@@ -252,32 +267,47 @@ pub(crate) fn admit_frame<T>(frame: &mut AeroFrame, windows: &mut [FrameWindow<'
             .pieces
             .iter()
             .enumerate()
-            .rev()
             .filter_map(|(piece, p)| match p {
                 UiPiece::Glass(glass) => Some((piece, glass)),
                 _ => None,
             });
-        for (rank, (piece, glass)) in glasses.enumerate() {
+        let mut glasses: Vec<_> = glasses.rev().enumerate().collect();
+        match window.holder {
+            // The decoration's, then its client's, which lie under them.
+            GlassHolder::Window(_) => glasses.sort_by_key(|(_, (_, glass))| glass.is_clients()),
+            // Surfaces' own (a menu over a panel, subsurfaces): what the user sees in front
+            // first.
+            _ => glasses.reverse(),
+        }
+        for (rank, (piece, glass)) in glasses {
             let key = glass.glass_ids().next().unwrap_or_default();
             asked.push(Asked {
                 window: at,
                 piece,
                 rank,
                 read: glass.read_area(),
+                rects: glass.shown().count(),
                 wait: frame.kept().wait(glass.glass_ids()),
                 front: false,
+                client: glass.is_clients(),
                 moving: glass.made_under().is_some()
                     && frame.kept().look_changed(key, glass.look()),
                 admission: None,
             });
         }
     }
-    let front =
-        (0..windows.len()).find(|&at| windows[at].drawn && asked.iter().any(|a| a.window == at));
+    let has_glass = |at: &usize| windows[*at].drawn && asked.iter().any(|a| a.window == *at);
+    let front = (0..windows.len())
+        .find(|at| windows[*at].holder.is_window() && has_glass(at))
+        .or_else(|| (0..windows.len()).find(has_glass));
     let ask = |frame: &mut AeroFrame, a: &mut Asked| {
-        a.admission = Some(frame.admit(windows[a.window].window, a.read, a.wait));
+        a.admission = Some(match windows[a.window].holder {
+            GlassHolder::Window(window) if !a.client => frame.admit(window, a.read, a.wait),
+            holder => frame.admit_client(holder, a.read, a.rects, a.wait),
+        });
     };
-    for a in asked.iter_mut().filter(|a| Some(a.window) == front) {
+    let in_front = |at: usize| front.is_some_and(|front| at <= front) && windows[at].drawn;
+    for a in asked.iter_mut().filter(|a| in_front(a.window)) {
         a.front = true;
         ask(frame, a);
     }
@@ -313,10 +343,14 @@ pub(crate) fn admit_frame<T>(frame: &mut AeroFrame, windows: &mut [FrameWindow<'
     let mut refused: Vec<Vec<usize>> = vec![Vec::new(); windows.len()];
     for a in &asked {
         let FrameWindow {
-            window,
+            holder,
             drawn,
             pieces,
         } = &mut windows[a.window];
+        let decorated = match holder {
+            GlassHolder::Window(window) if !a.client => Some(*window),
+            _ => None,
+        };
         let UiPiece::Glass(glass) = &mut pieces[a.piece] else {
             continue;
         };
@@ -330,13 +364,18 @@ pub(crate) fn admit_frame<T>(frame: &mut AeroFrame, windows: &mut [FrameWindow<'
             }
             Admission::KeptOnly => glass.keep_only(!expired),
             Admission::Blurs => {
-                frame.blurs_regions(*window, glass.regions());
+                if let Some(window) = decorated {
+                    frame.blurs_regions(window, glass.regions());
+                }
                 if glass.made_under().is_some() {
                     frame.blurs_mapped();
                 }
             }
         }
-        frame.blurred(*window, ids.iter().copied());
+        match decorated {
+            Some(window) => frame.blurred(window, ids.iter().copied()),
+            None => frame.client_blurred(ids.iter().copied().chain(glass.resting_ids())),
+        }
         let key = ids.first().copied().unwrap_or_default();
         let refreshed = admission == Admission::Blurs && a.wait.is_some();
         let generation = frame.kept().generation(key) + u64::from(refreshed);
@@ -395,6 +434,12 @@ impl<R: Renderer> AeroElement<R> {
             Self::Glass(_) | Self::BentGlass(_) | Self::Blended(_) => true,
             Self::Fill(e) => e.reads_scene(),
         }
+    }
+
+    /// Whether it is a backdrop's glass, bent or not: the blur alone, its tint being a shape
+    /// of its own.
+    pub(crate) fn is_glass(&self) -> bool {
+        matches!(self, Self::Glass(_) | Self::BentGlass(_))
     }
 }
 

@@ -379,6 +379,11 @@ impl HeadlessApp {
     /// Carries out what the input asked of the backend, and arms the input timer.
     fn after_input(&mut self) {
         self.carry_out_actions();
+        self.arm_input_timer();
+    }
+
+    /// Sets the input timer for what the input next waits for.
+    fn arm_input_timer(&mut self) {
         let deadline = self.runtime.state().input_deadline();
         self.arm(|app| &mut app.input_timer, deadline);
     }
@@ -702,6 +707,7 @@ impl HeadlessApp {
             self.gpu_failed(e);
         }
         self.after_input();
+        self.runtime.state_mut().follow_restored_windows();
         // The decorations' loop: their configures, layouts, publications and notices
         // (`app::ui::drive`), before the deadlines and the frames.
         self.runtime.state_mut().run_decorations();
@@ -710,8 +716,10 @@ impl HeadlessApp {
         let deadline = self.runtime.state().policy_deadline();
         self.arm(|app| &mut app.policy_timer, deadline);
         let now = self.runtime.now();
-        let idle = self.runtime.state_mut().follow_idle(now);
-        self.arm(|app| &mut app.idle_timer, idle);
+        let session = self
+            .runtime
+            .follow_session(&self.handle, |app| &mut app.runtime, now);
+        self.arm(|app| &mut app.idle_timer, session);
         // Output-management clients are told the outputs as heads; their configurations fail
         // (this backend changes no output while running).
         crate::app::shell::heads::served::serve(self);
@@ -810,6 +818,9 @@ impl HeadlessApp {
         }
         // The IPC subscribers hear what the iteration changed (`app::ipc`).
         crate::app::ipc::publish_events(self);
+        // After the flush, which may find an input capture's client behind
+        // (`app::input_capture`): it is sent the rest then.
+        self.arm_input_timer();
         // After the flush, where the captures took their frames.
         let deadline = self.runtime.state().capture_deadline();
         self.arm(|app| &mut app.capture_timer, deadline);
@@ -1260,6 +1271,12 @@ impl Launcher for HeadlessApp {
         let handle = self.handle.clone();
         self.runtime
             .start_program(&handle, |app| &mut app.runtime, argv);
+    }
+
+    fn start_bell_command(&mut self, argv: &[String]) {
+        let handle = self.handle.clone();
+        self.runtime
+            .start_bell_command(&handle, |app| &mut app.runtime, argv);
     }
 
     fn restart_service(&mut self, svc: ServiceId) {

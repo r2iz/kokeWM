@@ -87,7 +87,7 @@ fn main() -> ExitCode {
 /// Carries out `command`: prints the synopsis or a completion, or asks kokeWM and prints its
 /// answer, or relays its events, or copies a window's screenshot.
 fn run(command: Command) -> Outcome {
-    let request = match command {
+    let (request, json) = match command {
         Command::Agent(command) => return command.execute(),
         Command::Help(topic) => {
             let topic: Vec<&str> = topic.iter().map(String::as_str).collect();
@@ -109,7 +109,8 @@ fn run(command: Command) -> Outcome {
         }
         Command::Events(events) => return stream_events(events),
         Command::ScreenshotWindow { request, to } => return screenshot_window(&request, &to),
-        Command::Request(request) => request,
+        Command::Request(request) => (request, false),
+        Command::Json(request) => (request, true),
     };
     let path = match socket() {
         Ok(path) => path,
@@ -130,8 +131,15 @@ fn run(command: Command) -> Outcome {
         }
         _ => client::ask(&path, &request, TIMEOUT),
     };
+    let printed = |payload| {
+        if json {
+            print::json(&request, payload)
+        } else {
+            print::reply(&request, payload)
+        }
+    };
     match answered {
-        Ok(Response::Ok(payload)) => match print::reply(&request, payload) {
+        Ok(Response::Ok(payload)) => match printed(payload) {
             Ok(text) => {
                 print!("{text}");
                 Outcome::Done
@@ -269,6 +277,16 @@ impl KokewmNames {
 
 impl completions::Names for KokewmNames {
     fn outputs(&self) -> Vec<String> {
+        self.ask(&Request::Outputs)
+            .and_then(|v| reply::decode::<reply::Outputs>(v).ok())
+            .map(|o| {
+                let shown = o.outputs.into_iter().map(|o| o.name);
+                shown.chain(o.mirrors.into_iter().map(|m| m.name)).collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn desktop_outputs(&self) -> Vec<String> {
         self.ask(&Request::Outputs)
             .and_then(|v| reply::decode::<reply::Outputs>(v).ok())
             .map(|o| o.outputs.into_iter().map(|o| o.name).collect())

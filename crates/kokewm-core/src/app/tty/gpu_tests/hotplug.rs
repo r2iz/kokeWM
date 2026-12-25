@@ -788,9 +788,12 @@ fn the_heads_are_laid_out_again_without_gaps_or_overlaps() {
 }
 
 /// A session on [`desk`] with [`OUTPUTS_TOML`] in its configuration directory `dir`, its
-/// first frames flipped and its journal taken, whose chains for HDMI-A-2 fail their draws for
-/// want of fds (EMFILE) while the flag it returns holds (it starts set).
-fn on_desk_short_of_fds_for_hdmi(dir: &tempfile::TempDir) -> (Session, Rc<Cell<bool>>) {
+/// first frames flipped and its journal taken, whose chains for HDMI-A-2 fail their draws with
+/// `failure` while the flag it returns holds (it starts set).
+fn on_desk_failing_hdmi(
+    dir: &tempfile::TempDir,
+    failure: DrawFailure,
+) -> (Session, Rc<Cell<bool>>) {
     std::fs::write(dir.path().join("outputs.toml"), OUTPUTS_TOML).expect("written");
     let path = dir.path().to_str().expect("a UTF-8 path");
     let cfg = super::config(&["--config-dir", path]);
@@ -802,18 +805,18 @@ fn on_desk_short_of_fds_for_hdmi(dir: &tempfile::TempDir) -> (Session, Rc<Cell<b
         crate::testkit::tty_journal::DeviceState::new(),
         desk(),
     );
-    let out_of_fds = Rc::new(Cell::new(true));
-    let fds = Rc::clone(&out_of_fds);
+    let fails = Rc::new(Cell::new(true));
+    let failing = Rc::clone(&fails);
     parts.chains = super::chains_then(parts.chains, move |connector, mut chain| {
-        if connector == HDMI.0 && fds.get() {
-            chain.fail_draws(Some(DrawFailure::OutOfFds));
+        if connector == HDMI.0 && failing.get() {
+            chain.fail_draws(Some(failure));
         }
         Ok(chain)
     });
     let mut s = Session::from_parts(&cfg, parts, journal, validation);
     s.until_no_flip_pending("the first frames are flipped");
     s.journal.take();
-    (s, out_of_fds)
+    (s, fails)
 }
 
 /// H1-5 (a) (judgment-log J-11490; W9): HDMI-A-2 is plugged in while kokeWM is out of fds:
@@ -826,7 +829,7 @@ fn on_desk_short_of_fds_for_hdmi(dir: &tempfile::TempDir) -> (Session, Rc<Cell<b
 fn a_head_plugged_in_while_fds_run_out_is_driven_once_they_come_back() {
     let _slot = GpuSlot::acquire();
     let dir = tempfile::tempdir().expect("a directory");
-    let (mut s, out_of_fds) = on_desk_short_of_fds_for_hdmi(&dir);
+    let (mut s, out_of_fds) = on_desk_failing_hdmi(&dir, DrawFailure::OutOfFds);
     let hdmi_chains = |s: &Session| {
         s.journal
             .entries()
@@ -886,6 +889,41 @@ fn a_head_plugged_in_while_fds_run_out_is_driven_once_they_come_back() {
     s.end();
 }
 
+/// HDMI-A-2 is plugged in while every submission slot of the GPU is in flight: as for want of
+/// fds, no refusal of KMS is told, it is not asked for again with implicit modifiers, and a
+/// later try lights it once the GPU has room.
+#[test]
+fn a_head_plugged_in_while_the_gpu_is_busy_is_driven_once_it_has_room() {
+    let _slot = GpuSlot::acquire();
+    let dir = tempfile::tempdir().expect("a directory");
+    let (mut s, busy) = on_desk_failing_hdmi(&dir, DrawFailure::GpuBusy);
+
+    let ((), log) = capture(|| {
+        s.plug(HDMI, true);
+        s.until_app("HDMI-A-2 found the GPU busy", |s| {
+            s.app.fd_retry_timer.is_armed()
+        });
+        assert!(!s.driven().contains_key(&HDMI), "HDMI-A-2 is off");
+        busy.set(false);
+        s.until_app("HDMI-A-2 is driven", |s| s.driven().contains_key(&HDMI));
+    });
+
+    let implicit = s.journal.entries().into_iter().any(|e| {
+        matches!(e, TtyEntry::CreateChain { connector, implicit: true, .. }
+            if connector == HDMI.0)
+    });
+    assert!(!implicit, "no implicit modifiers asked for");
+    for warned in [
+        "the head cannot be driven; it stays off",
+        "KMS refused a head; driving the heads as they were",
+    ] {
+        assert!(log.lines(warned).is_empty(), "{warned}: {log:?}");
+    }
+    assert!(!s.app.fd_retry_timer.is_armed(), "nothing is tried again");
+    s.until_no_flip_pending("the frames are flipped");
+    s.end();
+}
+
 /// W9#2: HDMI-A-2 is plugged in while kokeWM is out of fds: each try stages its output for
 /// the first frame and discards it when that fails, so the policy is not told of an output on
 /// HDMI-A-2 (no window goes home onto it and back); once fds are let go and it is lit, the
@@ -894,7 +932,7 @@ fn a_head_plugged_in_while_fds_run_out_is_driven_once_they_come_back() {
 fn the_policy_is_told_of_a_head_refused_for_want_of_fds_only_once_it_is_lit() {
     let _slot = GpuSlot::acquire();
     let dir = tempfile::tempdir().expect("a directory");
-    let (mut s, out_of_fds) = on_desk_short_of_fds_for_hdmi(&dir);
+    let (mut s, out_of_fds) = on_desk_failing_hdmi(&dir, DrawFailure::OutOfFds);
     let hdmi_chains = |s: &Session| {
         s.journal
             .entries()
@@ -937,7 +975,7 @@ fn the_policy_is_told_of_a_head_refused_for_want_of_fds_only_once_it_is_lit() {
 fn a_head_refused_for_want_of_fds_is_driven_after_another_outputs_change() {
     let _slot = GpuSlot::acquire();
     let dir = tempfile::tempdir().expect("a directory");
-    let (mut s, out_of_fds) = on_desk_short_of_fds_for_hdmi(&dir);
+    let (mut s, out_of_fds) = on_desk_failing_hdmi(&dir, DrawFailure::OutOfFds);
     let two = Scale120::from_wire(240).expect("2");
     let scaled = OutputChange {
         output: "DP-4".into(),

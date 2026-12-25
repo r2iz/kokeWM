@@ -9,6 +9,8 @@ mod agent_observe;
 mod agent_transport;
 mod agent_ui;
 mod arrange;
+mod background_effect;
+mod bell;
 mod capture;
 mod census_curve;
 pub mod census_keys;
@@ -35,6 +37,7 @@ mod dirs;
 pub(crate) mod dmabuf;
 mod dnd;
 mod drawn_roots;
+mod drm_lease;
 pub(crate) mod effects;
 mod immediate;
 /// The default package for fx's own look tests on the declared path (J-6280).
@@ -57,6 +60,7 @@ mod frame_counts;
 #[cfg(all(test, feature = "testkit"))]
 mod frame_loop;
 mod frame_times;
+mod global_shortcuts;
 mod globals;
 pub(crate) mod headless;
 mod idle;
@@ -71,6 +75,8 @@ mod launch;
 mod layers;
 mod line_budget;
 mod lock;
+mod locker;
+mod mirroring;
 pub(crate) mod nested;
 mod output;
 mod output_bindings;
@@ -92,9 +98,12 @@ mod presentation;
 mod profiles;
 #[cfg(test)]
 pub(crate) use profiles::file::Document as OutputDocument;
+mod ei_connections;
+mod input_capture;
 mod rebuild_host;
 mod recovery;
 mod redraw;
+mod remote_desktop;
 mod render_device;
 #[cfg(all(test, feature = "gpu-tests"))]
 pub(crate) use render_device::startup_client_check;
@@ -107,6 +116,8 @@ mod seat;
 pub(crate) mod security_context;
 mod selfcheck;
 mod services;
+mod session_clipboard;
+mod session_restore;
 #[cfg_attr(
     not(test),
     expect(
@@ -121,8 +132,10 @@ pub(crate) mod stats;
 mod stop;
 pub(crate) mod supervisor;
 pub(crate) mod thumbnails;
+mod toplevel_drag;
 mod toplevel_icons;
 mod toplevel_list;
+mod toplevel_tag;
 mod transitions;
 mod trial;
 pub(crate) mod tty;
@@ -209,12 +222,15 @@ pub struct State {
     agent_seats: agent_delivery::AgentSeats,
     agent_observe: agent_observe::Observations,
     agent_ui: agent_ui::AgentUi,
+    bell: bell::Bell,
     /// The pointer's cursor (`app::cursor`).
     cursor: cursor::PointerCursor,
     /// The drag between clients in progress (`app::dnd`).
     drag: Option<dnd::Drag>,
     /// The release just handled dropped a drag where a client took it (`app::dnd`).
     drop_taken: bool,
+    /// The windows clients attach to their drags (`app::toplevel_drag`).
+    toplevel_drag: toplevel_drag::ToplevelDrag,
     /// Where input goes, and what it asked of the backend.
     input: InputState,
     deferred: Deferred,
@@ -296,6 +312,8 @@ pub struct State {
     ui_paint: ui::paint::decorations::UiPaint<crate::vk_smithay::texture::VkTexture>,
     /// The session lock (`app::lock`).
     lock: lock::SessionLock,
+    /// The session's locker, when kokeWM starts it (`app::locker`).
+    locker: locker::Locker,
     /// The seat's idleness and its watchers (`app::idle`).
     idle: idle::Idle,
     /// The text inputs and the input method (`app::ime`).
@@ -309,21 +327,37 @@ pub struct State {
     /// What the outputs' power is to become, and the clients' power controls
     /// (`app::power`).
     power: power::PowerState,
+    /// The lease device's global and its clients' leases (`app::drm_lease`).
+    drm_leases: crate::protocols::drm_lease::DrmLeases,
     /// The toplevel list other programs read (`app::toplevel_list`).
     toplevel_list: toplevel_list::ToplevelList,
     /// The taskbars of wlr-foreign-toplevel (`app::shell::toplevels::taskbars`).
     taskbars: shell::toplevels::taskbars::Taskbars,
     /// The workspaces taskbars see and activate (`app::workspaces`).
     workspaces: workspaces::Workspaces,
+    /// The applications' sessions, whose windows come back where they were
+    /// (`app::session_restore`).
+    session_restore: session_restore::SessionRestore,
     /// The capture globals and sessions (`app::capture`).
     capture: capture::Capture,
     /// The D-Bus faces the outputs' changes are told to (`app::portal`).
     portal: portal::PortalLink,
+    global_shortcuts: global_shortcuts::GlobalShortcuts,
     /// The screen casts over PipeWire (`app::screencast`).
     screencast: screencast::Screencast,
+    /// The remote desktop sessions (`app::remote_desktop`).
+    remote_desktops: remote_desktop::RemoteDesktops,
+    /// The input capture sessions (`app::input_capture`).
+    input_captures: input_capture::InputCaptures,
+    /// The clipboard of both (`app::session_clipboard`).
+    session_clipboard: session_clipboard::SessionClipboard,
+    /// What the EI connections of both share (`app::ei_connections`).
+    ei_connections: ei_connections::EiConnections,
+    /// The blurs clients ask for behind their surfaces (`app::background_effect`).
+    background_effects: crate::protocols::background_effect::BackgroundEffects,
     /// The sandboxes' listening sockets (`app::security_context`).
     security_contexts: security_context::SecurityContexts,
-    /// The machine's sleep the outputs are got ready for (`app::sleep`).
+    /// The machine's sleep the session is got ready for (`app::sleep`).
     sleep: sleep::SleepState,
     /// The screenshots being taken for the D-Bus faces (`app::screenshot`).
     screenshots: screenshot::Screenshots,
@@ -368,6 +402,7 @@ impl State {
         );
         let capture = capture::Capture::new(display, &census);
         let workspaces = workspaces::Workspaces::new(display, &census);
+        let session_restore = session_restore::SessionRestore::new(display, &census);
         let screencast = screencast::Screencast::new(&census);
         let color = color::ColorState::new(&census);
         let policy = PolicyLink::new(&census);
@@ -387,9 +422,11 @@ impl State {
             agent_seats: agent_delivery::AgentSeats::default(),
             agent_observe: agent_observe::Observations::default(),
             agent_ui: agent_ui::AgentUi::default(),
+            bell: bell::Bell::default(),
             cursor,
             drag: None,
             drop_taken: false,
+            toplevel_drag: toplevel_drag::ToplevelDrag::default(),
             input: InputState::default(),
             deferred: Deferred::default(),
             dmabuf_buffers,
@@ -430,18 +467,30 @@ impl State {
             config: config::ConfigSlot::default(),
             ui_paint,
             lock: lock::SessionLock::default(),
+            locker: locker::Locker::default(),
             idle: idle::Idle::new(display),
             ime: ime::Ime::new(display),
             activations: activation::Activations::default(),
             transitions: transitions::Transitions::default(),
             layers: layers::Layers::default(),
             power: power::PowerState::new(display),
+            drm_leases: crate::protocols::drm_lease::DrmLeases::default(),
             toplevel_list,
             taskbars: shell::toplevels::taskbars::Taskbars::new(display),
             workspaces,
+            session_restore,
             capture,
             portal: portal::PortalLink::default(),
+            global_shortcuts: global_shortcuts::GlobalShortcuts::default(),
             screencast,
+            remote_desktops: remote_desktop::RemoteDesktops::default(),
+            input_captures: input_capture::InputCaptures::default(),
+            session_clipboard: session_clipboard::SessionClipboard::default(),
+            ei_connections: ei_connections::EiConnections::default(),
+            background_effects: crate::protocols::background_effect::BackgroundEffects::new::<Self>(
+                display,
+                crate::config::ClientBlurConfig::default().enabled,
+            ),
             security_contexts: security_context::SecurityContexts::new(display),
             sleep: sleep::SleepState::default(),
             screenshots: screenshot::Screenshots::default(),
@@ -496,13 +545,15 @@ impl State {
         })
     }
 
-    /// Brings up to date what other programs are shown of the windows and the outputs: the
+    /// Brings up to date what the applications' sessions remember (`app::session_restore`)
+    /// and what other programs are shown of the windows and the outputs: the
     /// toplevel list (`app::toplevel_list`), the workspaces (`app::workspaces`), the capture
     /// sessions' sources (`app::capture`), then which shared windows wear their decoration's
     /// Captured look (`app::capture`'s, set on the decorations: `app::ui::drive`), and the
     /// surfaces' preferred image descriptions (`app::color`). Every loop iteration calls it
     /// before the clients are flushed.
     pub(crate) fn refresh_published(&mut self) {
+        self.remember_windows();
         self.publish_toplevels();
         self.publish_workspaces();
         self.follow_capture_sources();
@@ -515,6 +566,9 @@ impl State {
             .collect();
         self.follow_frame_motion(now, &moving);
         self.tell_preferred_changes();
+        self.follow_remote_desktops();
+        self.follow_input_captures(now);
+        self.expire_pastes(now);
     }
 
     /// The census this state counts its resources in.

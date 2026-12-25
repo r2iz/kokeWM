@@ -298,12 +298,13 @@ pub(crate) enum ScanoutError {
     /// Any other KMS failure (its errno in its chain: `PresentError::out_of_fds`).
     #[error("KMS: {0}")]
     Kms(#[source] Box<dyn Error + Send + Sync>),
-    /// A head's first frame failed because kokeWM or the system is out of fds
-    /// (`PresentError::out_of_fds`): other buffers bring none back, and the head may light
-    /// once fds are let go (judgment-log J-11490). The head's adoption returns it with the
-    /// failure's causes; a chain never returns it.
-    #[error("kokeWM is out of fds: {0}")]
-    OutOfFds(String),
+    /// A head's first frame failed for something that passes, and that other buffers do not
+    /// change: kokeWM or the system is out of fds (`PresentError::out_of_fds`), or the GPU or
+    /// KMS is busy (`app::present_failures::was_busy`). The head may light later (judgment-log
+    /// J-11490). The head's adoption returns it with the failure's causes; a chain never
+    /// returns it.
+    #[error("{0}")]
+    NotYet(String),
 }
 
 /// The fence state of a queued frame: its IN_FENCE_FD is a pending sync_file (`Pending`), a
@@ -956,7 +957,7 @@ fn present_error(e: ScanoutError) -> PresentError {
         | ScanoutError::FlipPending
         | ScanoutError::NoRenderFormat(_)
         | ScanoutError::Kms(_)
-        | ScanoutError::OutOfFds(_)) => PresentError::Kms(Box::new(e)),
+        | ScanoutError::NotYet(_)) => PresentError::Kms(Box::new(e)),
     }
 }
 

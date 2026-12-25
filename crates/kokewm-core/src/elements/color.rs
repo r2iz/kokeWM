@@ -548,7 +548,7 @@ where
 }
 
 /// A premultiplied single-pixel color read by `color` into the blend space.
-fn solid_in(color: TextureColor, solid: Color32F) -> Color32F {
+pub(super) fn solid_in(color: TextureColor, solid: Color32F) -> Color32F {
     let mut rgba = solid.components().map(f64::from);
     if let Some(decode) = color.decode {
         rgba = decode.apply(rgba);

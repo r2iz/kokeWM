@@ -608,8 +608,8 @@ readonly HEAD_REFUSED=' (WARN|ERROR) .*kokewm_core::app::tty::outputs: (KMS refu
 readonly FORMAT_UNAVAILABLE=' WARN .*smithay::backend::drm::compositor: Preferred format '
 # The exit binding's line: how a run of M2's sessions ends as planned.
 readonly EXIT_BY_BINDING=' INFO .*kokewm_core::app::actions: exiting on a binding( |$)'
-# The lines that tell how a run stopped (app::stop, app::actions).
-readonly ENDINGS='exiting on a binding|exiting after the requested time|exiting on a signal|every client is gone|the session failed'
+# The lines that tell how a run stopped (app::stop, app::actions, app::ipc::shell).
+readonly ENDINGS='exiting on a binding|exiting on kokectl'\''s request|exiting after the requested time|exiting on a signal|every client is gone|the session failed'
 # kokewm's lines at INFO or above: what "kokewm's next line" means for the WARNs above.
 readonly KOKEWM_LINE=' (INFO|WARN|ERROR) .*kokewm_core(::[a-z_0-9]+)*: '
 # The guard's restore of the SDR default at kokewm's exit (M1b T2): read back, skipped while

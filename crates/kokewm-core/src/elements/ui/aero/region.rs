@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Where a client's blur region lets a glass draw (ADR-040): whole pixels where the glass
+//! lies, put on the output under its window's map, and the few boxes the blur is computed for.
+//!
+//! A region may be hundreds of rectangles (a rounded shape is one a row), and a blur of each
+//! would read the same surroundings again and again. The blur is computed for at most
+//! [`MAX_BOXES`] boxes that hold the rectangles and drawn on the rectangles alone, so that
+//! boxes cost only what they read and never show outside the region.
+
+use std::cmp::Reverse;
+use std::rc::Rc;
+
+use koke_geom::{Affine2, OutputPhysical, Point, Rect};
+use smithay::utils::{Physical, Rectangle};
+
+use super::pieces::{area, reach, read_region};
+use crate::elements::commit::DrawnBits;
+
+/// The most boxes one glass's blur is computed for.
+pub(crate) const MAX_BOXES: usize = 8;
+
+/// The most rectangles cut out of one client's region for each reason, the [`largest`] (a client
+/// declares any number of opaque ones): what the others hide is blurred and not seen.
+pub(crate) const MAX_HOLES: usize = 64;
+
+/// The most rectangles of one region: past them nothing of it is blurred, and [`cut`] makes no
+/// more of one. Twice what a client's region may have, so that what covers it can be cut out.
+const MAX_RECTS: usize = 1024;
+
+/// Past any output, and within what a rectangle's size can tell.
+const FAR: i32 = 1 << 29;
+
+/// A region: disjoint rectangles in whole physical px where its glass lies, none of them empty.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct GlassRegion(Rc<[Rectangle<i32, Physical>]>);
+
+/// A box a glass's blur is computed for, and what of the region it draws there.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct RegionBox {
+    pub(super) bounds: Rectangle<i32, Physical>,
+    pub(super) shows: Shown,
+}
+
+/// The rectangles a piece of a glass draws in, absolute.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Shown(Rc<[Rectangle<i32, Physical>]>);
+
+impl DrawnBits for Shown {
+    fn feed<H: std::hash::Hasher>(&self, h: &mut H) {
+        self.0.feed(h);
+    }
+}
+
+/// The `most` largest of `rects`, the largest first.
+pub(crate) fn largest(
+    rects: impl IntoIterator<Item = Rectangle<i32, Physical>>,
+    most: usize,
+) -> Vec<Rectangle<i32, Physical>> {
+    let mut rects: Vec<_> = rects.into_iter().filter(|r| !r.is_empty()).collect();
+    rects.sort_by_key(|r| Reverse(i64::from(r.size.w) * i64::from(r.size.h)));
+    rects.truncate(most);
+    rects
+}
+
+/// What `holes` leave of `rects`, each of them cut by each hole (Smithay's
+/// `subtract_rects_many` may pass over a rectangle once it cut another one). A hole that would
+/// make more than [`MAX_RECTS`] of them is left out, so that a client's rectangles never cost
+/// more than so many times its holes.
+pub(crate) fn cut(
+    mut rects: Vec<Rectangle<i32, Physical>>,
+    holes: impl IntoIterator<Item = Rectangle<i32, Physical>>,
+) -> Vec<Rectangle<i32, Physical>> {
+    rects.retain(|r| !r.is_empty());
+    for hole in holes {
+        if !rects.iter().any(|r| r.overlaps(hole)) {
+            continue;
+        }
+        let mut left = Vec::with_capacity(rects.len());
+        for rect in &rects {
+            if rect.overlaps(hole) {
+                left.extend(rect.subtract_rect(hole));
+            } else {
+                left.push(*rect);
+            }
+        }
+        if left.len() <= MAX_RECTS {
+            rects = left;
+        }
+    }
+    rects
+}
+
+impl GlassRegion {
+    /// The region of `rects` (disjoint); `None` if they cover nothing, or are too many.
+    pub(crate) fn new(rects: Vec<Rectangle<i32, Physical>>) -> Option<Self> {
+        let rects: Rc<[_]> = rects.into_iter().filter(|r| !r.is_empty()).collect();
+        (1..=MAX_RECTS)
+            .contains(&rects.len())
+            .then_some(Self(rects))
+    }
+
+    pub(crate) fn rects(&self) -> &[Rectangle<i32, Physical>] {
+        &self.0
+    }
+
+    /// The region in parts, each for a glass of its own that blurs by `radius` px: one glass
+    /// blurs all of its region again when anything in the bounds of what it reads changes. It
+    /// stays whole unless its parts lie so far apart that those bounds are more than twice what
+    /// the parts read, or if they are more than `most`. Where the output ends does not matter:
+    /// a glass that moves keeps its parts.
+    pub(crate) fn parts(&self, radius: f64, most: usize) -> Vec<Self> {
+        let reach = reach(radius);
+        let bounds = |rects: &[Rectangle<i32, Physical>]| {
+            let merged = rects.iter().copied().reduce(|a, b| a.merge(b));
+            merged.expect("a region has rectangles")
+        };
+        let around = |r: Rectangle<i32, Physical>| {
+            read_region(
+                r,
+                reach,
+                Rectangle::from_extremities((-FAR, -FAR), (FAR, FAR)),
+            )
+            .unwrap_or_default()
+        };
+        let everywhere = around(bounds(&self.0));
+        let boxes = boxes(self.0.to_vec(), reach, everywhere);
+        let mut parts: Vec<_> = boxes.iter().map(|b| b.shows.rects().to_vec()).collect();
+        // None of them reads what another draws.
+        while let Some((a, b)) = (0..parts.len())
+            .flat_map(|a| (a + 1..parts.len()).map(move |b| (a, b)))
+            .find(|&(a, b)| around(bounds(&parts[a])).overlaps(bounds(&parts[b])))
+        {
+            let with = parts.remove(b);
+            parts[a].extend(with);
+        }
+        let apart: u64 = parts.iter().map(|p| area(around(bounds(p)))).sum();
+        if parts.len() > most || area(everywhere) <= 2 * apart {
+            return vec![self.clone()];
+        }
+        parts.into_iter().map(|part| Self(part.into())).collect()
+    }
+
+    /// The same region moved by `by`; `None` if it does not fit the coordinates.
+    pub(super) fn moved(&self, by: (i32, i32)) -> Option<Self> {
+        let moved = |r: &Rectangle<i32, Physical>| {
+            let at = (r.loc.x.checked_add(by.0)?, r.loc.y.checked_add(by.1)?);
+            Some(Rectangle::new(at.into(), r.size))
+        };
+        self.0
+            .iter()
+            .map(moved)
+            .collect::<Option<Rc<_>>>()
+            .map(Self)
+    }
+
+    /// Where the region is drawn on `output`, its glass's shape filling `shape`, under `map`
+    /// (scaled and moved: judgment-log 136), if any. An edge within the shape goes to the
+    /// nearest pixel, the same for the two rectangles it parts; one on the shape's own edge
+    /// goes out to the whole pixel, where the shape's coverage ends it.
+    pub(super) fn on_output(
+        &self,
+        shape: &Rect<f64, OutputPhysical>,
+        map: Option<&Affine2<OutputPhysical>>,
+        output: Rectangle<i32, Physical>,
+    ) -> Vec<Rectangle<i32, Physical>> {
+        let Some(map) = map else {
+            return self
+                .0
+                .iter()
+                .filter_map(|r| r.intersection(output))
+                .filter(|r| !r.is_empty())
+                .collect();
+        };
+        let out = |from: f64, to: f64, first: bool, last: bool| {
+            let (near, far) = if from <= to { (from, to) } else { (to, from) };
+            let (first, last) = if from <= to {
+                (first, last)
+            } else {
+                (last, first)
+            };
+            let near = if first { near.floor() } else { near.round() };
+            let far = if last { far.ceil() } else { far.round() };
+            // Saturating, as `as` is: the output cuts what lies past the coordinates.
+            (near as i32, far as i32)
+        };
+        self.0
+            .iter()
+            .filter_map(|r| {
+                let (l, t) = (f64::from(r.loc.x), f64::from(r.loc.y));
+                let (right, b) = (l + f64::from(r.size.w), t + f64::from(r.size.h));
+                let (p, q) = (map.map(Point::new(l, t)), map.map(Point::new(right, b)));
+                let (x0, x1) = out(p.x(), q.x(), l <= shape.left(), right >= shape.right());
+                let (y0, y1) = out(p.y(), q.y(), t <= shape.top(), b >= shape.bottom());
+                let (ox, oy) = (output.loc.x + output.size.w, output.loc.y + output.size.h);
+                let (x0, x1) = (x0.max(output.loc.x), x1.min(ox));
+                let (y0, y1) = (y0.max(output.loc.y), y1.min(oy));
+                (x0 < x1 && y0 < y1)
+                    .then(|| Rectangle::new((x0, y0).into(), (x1 - x0, y1 - y0).into()))
+            })
+            .collect()
+    }
+}
+
+impl Shown {
+    pub(super) fn rects(&self) -> &[Rectangle<i32, Physical>] {
+        &self.0
+    }
+
+    /// The parts of `damage` (relative to `dst`'s corner) within the rectangles.
+    pub(super) fn cut(
+        &self,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Vec<Rectangle<i32, Physical>> {
+        self.0
+            .iter()
+            .map(|r| Rectangle::new(r.loc - dst.loc, r.size))
+            .flat_map(|r| damage.iter().filter_map(move |d| d.intersection(r)))
+            .filter(|r| !r.is_empty())
+            .collect()
+    }
+}
+
+/// The boxes of a blur that reaches `reach` px for `rects` on `output`: each rectangle is in
+/// one of them, and they read little more than they have to (each rectangle goes, the largest
+/// first, to the box it makes read the least more, or to one of its own if that reads less).
+pub(super) fn boxes(
+    mut rects: Vec<Rectangle<i32, Physical>>,
+    reach: i32,
+    output: Rectangle<i32, Physical>,
+) -> Vec<RegionBox> {
+    type Open = (Rectangle<i32, Physical>, Vec<Rectangle<i32, Physical>>);
+    let reads = |r: Rectangle<i32, Physical>| read_region(r, reach, output).map_or(0, area);
+    let more = |a: Rectangle<i32, Physical>, b: Rectangle<i32, Physical>| {
+        reads(a.merge(b)).saturating_sub(reads(a))
+    };
+    rects.sort_by_key(|r| (std::cmp::Reverse(area(*r)), r.loc.y, r.loc.x));
+    let mut open: Vec<Open> = Vec::new();
+    for rect in rects {
+        let least = open
+            .iter()
+            .enumerate()
+            .map(|(at, (bounds, _))| (more(*bounds, rect), at))
+            .min();
+        match least {
+            Some((more, at)) if open.len() == MAX_BOXES || more <= reads(rect) => {
+                let (bounds, held) = &mut open[at];
+                *bounds = bounds.merge(rect);
+                held.push(rect);
+            }
+            _ => open.push((rect, vec![rect])),
+        }
+    }
+    // A box that grew may have come to read what another does.
+    while let Some((a, b)) = (0..open.len())
+        .flat_map(|a| (a + 1..open.len()).map(move |b| (a, b)))
+        .find(|&(a, b)| more(open[a].0, open[b].0) <= reads(open[b].0))
+    {
+        let (bounds, held) = open.remove(b);
+        open[a].0 = open[a].0.merge(bounds);
+        open[a].1.extend(held);
+    }
+    open.into_iter()
+        .map(|(bounds, held)| RegionBox {
+            bounds,
+            shows: Shown(held.into()),
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::elements::commit::oracle::Moved;
+
+    impl Moved for Shown {
+        fn sample() -> Self {
+            Self(vec![Rectangle::sample()].into())
+        }
+
+        fn moved(&self) -> Vec<Self> {
+            let moved = self.0.to_vec().moved();
+            moved.into_iter().map(|rects| Self(rects.into())).collect()
+        }
+    }
+
+    fn rect(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Physical> {
+        Rectangle::new((x, y).into(), (w, h).into())
+    }
+
+    fn output() -> Rectangle<i32, Physical> {
+        rect(0, 0, 1000, 800)
+    }
+
+    fn shape(r: Rectangle<i32, Physical>) -> Rect<f64, OutputPhysical> {
+        crate::geom_bridge::rect_from_smithay(r).unwrap().to_f64()
+    }
+
+    fn total(rects: &[Rectangle<i32, Physical>]) -> u64 {
+        rects.iter().copied().map(area).sum()
+    }
+
+    /// The rows of a box whose corners are rounded by `r` px: one rectangle a row there, as
+    /// toolkits send a rounded region.
+    fn rounded(b: Rectangle<i32, Physical>, r: i32) -> Vec<Rectangle<i32, Physical>> {
+        let row = |y: i32| {
+            let from_edge = (r - y).max(y - (b.size.h - r - 1)).max(0);
+            let inset = r - f64::from(r * r - from_edge * from_edge).sqrt() as i32;
+            rect(b.loc.x + inset, b.loc.y + y, b.size.w - 2 * inset, 1)
+        };
+        (0..r)
+            .chain(b.size.h - r..b.size.h)
+            .map(row)
+            .chain([rect(b.loc.x, b.loc.y + r, b.size.w, b.size.h - 2 * r)])
+            .collect()
+    }
+
+    #[test]
+    fn a_cut_leaves_nothing_of_what_a_hole_covers() {
+        // Three rows: one hole cuts the first and the last into pieces, and the middle one.
+        let rows = vec![
+            rect(0, 0, 100, 10),
+            rect(0, 10, 100, 10),
+            rect(0, 20, 100, 10),
+        ];
+        let left = cut(rows, [rect(20, 0, 60, 30)]);
+        assert_eq!(total(&left), 2 * 20 * 30);
+        assert!(
+            left.iter().all(|r| !r.overlaps(rect(20, 0, 60, 30))),
+            "{left:?}"
+        );
+
+        // A rounded region under an opaque half, and a glass under the other: nothing is left.
+        let whole = rect(0, 0, 400, 300);
+        let halves = [rect(200, 0, 200, 300), rect(0, 0, 200, 300)];
+        assert_eq!(cut(rounded(whole, 12), halves), []);
+    }
+
+    #[test]
+    fn a_cut_makes_no_more_than_the_most_rectangles() {
+        let columns: Vec<_> = (0..500).map(|x| rect(2 * x, 0, 1, 600)).collect();
+        let strips = (0..60).map(|y| rect(0, 10 * y, 2000, 2));
+        let left = cut(columns, strips);
+        assert!((501..=MAX_RECTS).contains(&left.len()), "{}", left.len());
+    }
+
+    #[test]
+    fn a_region_of_nothing_or_of_too_much_is_none() {
+        assert_eq!(GlassRegion::new(Vec::new()), None);
+        assert_eq!(GlassRegion::new(vec![rect(3, 3, 0, 5)]), None);
+        let many = |n| (0..n).map(|i| rect(i, 0, 1, 1)).collect();
+        assert!(GlassRegion::new(many(MAX_RECTS as i32)).is_some());
+        assert_eq!(GlassRegion::new(many(MAX_RECTS as i32 + 1)), None);
+    }
+
+    #[test]
+    fn a_rounded_region_is_one_box_that_draws_its_rows_alone() {
+        let whole = rect(100, 100, 400, 300);
+        let rows = rounded(whole, 12);
+        let made = boxes(rows.clone(), 60, output());
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].bounds, whole);
+        let shown = made[0]
+            .shows
+            .cut(rect(40, 40, 520, 420), &[rect(0, 0, 520, 420)]);
+        assert_eq!(total(&shown), total(&rows), "each row once, nothing else");
+        assert!(total(&shown) < area(whole), "not the corners");
+    }
+
+    #[test]
+    fn parts_far_apart_are_boxes_of_their_own_and_many_share_the_most() {
+        let islands = vec![
+            rect(10, 5, 100, 30),
+            rect(450, 5, 100, 30),
+            rect(890, 5, 100, 30),
+        ];
+        let made = boxes(islands.clone(), 60, output());
+        assert_eq!(made.len(), 3);
+        let dots: Vec<_> = (0..10)
+            .flat_map(|x| (0..8).map(move |y| rect(x * 100, y * 100, 4, 4)))
+            .collect();
+        let made = boxes(dots.clone(), 6, output());
+        assert!(made.len() <= MAX_BOXES);
+        let shown: Vec<_> = made
+            .iter()
+            .flat_map(|b| b.shows.cut(output(), &[output()]))
+            .collect();
+        assert_eq!(total(&shown), total(&dots));
+        for dot in &dots {
+            assert_eq!(shown.iter().filter(|s| s.overlaps(*dot)).count(), 1);
+        }
+    }
+
+    /// Parts far apart are glasses of their own, whatever lies between them; those that read
+    /// one another's pixels, or not much less than one glass of all, stay one.
+    #[test]
+    fn a_region_far_apart_is_several_parts() {
+        let radius = 20.0;
+        let parts = |rects: &[Rectangle<i32, Physical>], most| {
+            let region = GlassRegion::new(rects.to_vec()).unwrap();
+            let parts = region.parts(radius, most);
+            let mut rects: Vec<_> = parts.iter().map(|p| p.rects().to_vec()).collect();
+            rects.iter_mut().for_each(|r| r.sort_by_key(|r| r.loc.y));
+            rects
+        };
+        let (top, bottom) = (rect(0, 0, 1900, 30), rect(0, 1050, 1900, 30));
+        assert_eq!(parts(&[top, bottom], 8), [[top], [bottom]]);
+        assert_eq!(parts(&[top, bottom], 1), [[top, bottom]], "past the most");
+        // Half of it off the output, as a window that moves there.
+        let off = [top, bottom].map(|r| rect(r.loc.x - 900, r.loc.y - 700, r.size.w, r.size.h));
+        assert_eq!(parts(&off, 8).len(), 2);
+
+        let near = [rect(0, 0, 400, 30), rect(0, 40, 400, 30)];
+        assert_eq!(parts(&near, 8), [near], "each reads the other");
+        let bar = [rect(0, 0, 600, 30), rect(800, 0, 600, 30)];
+        assert_eq!(parts(&bar, 8).len(), 1, "one blur costs little more");
+        let whole = rect(0, 0, 400, 300);
+        assert_eq!(parts(&rounded(whole, 12), 8).len(), 1);
+        // As far as a surface may reach.
+        let far = [rect(-FAR, 0, 5, 5), rect(FAR - 5, 0, 5, 5)];
+        assert_eq!(parts(&far, 8).len(), 2);
+    }
+
+    #[test]
+    fn what_a_box_draws_is_cut_to_the_damage() {
+        let made = boxes(vec![rect(100, 100, 50, 50)], 10, output());
+        let dst = rect(90, 90, 70, 70);
+        // Relative to `dst`: one part in the rectangle, one in the margin the blur reads.
+        let damage = [rect(0, 0, 20, 20), rect(65, 0, 5, 70)];
+        assert_eq!(made[0].shows.cut(dst, &damage), [rect(10, 10, 10, 10)]);
+    }
+
+    #[test]
+    fn a_region_under_a_map_has_no_seams_and_ends_where_the_shape_does() {
+        let whole = rect(10, 20, 100, 80);
+        let region = GlassRegion::new(rounded(whole, 8)).unwrap();
+        let map = Affine2::scaling(0.7331, 0.7331).then(&Affine2::translation(33.3, 11.7));
+        let drawn = region.on_output(&shape(whole), Some(&map), output());
+        for (i, a) in drawn.iter().enumerate() {
+            assert!(drawn[i + 1..].iter().all(|b| !a.overlaps(*b)), "{a:?}");
+        }
+        let bounds = drawn.iter().copied().reduce(|a, b| a.merge(b)).unwrap();
+        // 10 * 0.7331 + 33.3 = 40.631, 110 * 0.7331 + 33.3 = 113.941;
+        // 20 * 0.7331 + 11.7 = 26.362, 100 * 0.7331 + 11.7 = 85.01.
+        assert_eq!(bounds, rect(40, 26, 74, 60), "out to whole pixels");
+        // Every row of pixels between its ends is drawn: no gap between two of its rows.
+        let rows: i32 = {
+            let mut covered = [false; 60];
+            for r in &drawn {
+                for y in r.loc.y..r.loc.y + r.size.h {
+                    covered[(y - bounds.loc.y) as usize] = true;
+                }
+            }
+            covered.iter().filter(|c| **c).count() as i32
+        };
+        assert_eq!(rows, 60);
+    }
+
+    #[test]
+    fn a_region_is_cut_to_the_output() {
+        let whole = rect(-50, 700, 200, 200);
+        let region = GlassRegion::new(vec![whole]).unwrap();
+        assert_eq!(
+            region.on_output(&shape(whole), None, output()),
+            [rect(0, 700, 150, 100)]
+        );
+        let far = Affine2::translation(1.0e12, 0.0);
+        assert_eq!(region.on_output(&shape(whole), Some(&far), output()), []);
+        let moved = region.moved((i32::MAX, 0));
+        assert_eq!(
+            moved,
+            GlassRegion::new(vec![rect(i32::MAX - 50, 700, 200, 200)])
+        );
+        assert_eq!(moved.unwrap().moved((51, 0)), None);
+    }
+}

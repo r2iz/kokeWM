@@ -185,6 +185,14 @@ impl Groups {
         })
     }
 
+    /// Whether a window of `group` on `output` is hidden by its group (see the module
+    /// documentation), for one that is not placed yet.
+    pub(crate) fn hides_on(&self, group: GroupId, output: OutputId) -> bool {
+        let spec = self.declared.iter().find(|spec| spec.id == group);
+        spec.is_some_and(|spec| self.outputs.iter().any(|o| spec.is_for(&o.head)))
+            && self.shown_on(output) != Some(group)
+    }
+
     /// Whether output `output` may show `group`: the group is declared and is for the output
     /// (it names the output's monitor, or none), or it is stray (it names a monitor no output
     /// is). Never another connected monitor's group (the contract's `ActivateGroup` rule,

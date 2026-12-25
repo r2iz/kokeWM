@@ -34,7 +34,7 @@ const SCRIPT: &str = "scripts/system-install.sh";
 const LAUNCHER: &str = "scripts/kokewm-session.sh";
 const TEMPLATE: &str = "data/session/kokewm.desktop.in";
 /// What the script runs, sources or installs from the repository.
-const COPIED: [&str; 13] = [
+const COPIED: [&str; 14] = [
     SCRIPT,
     "scripts/license-bundle.sh",
     "scripts/stage.sh",
@@ -43,6 +43,7 @@ const COPIED: [&str; 13] = [
     LAUNCHER,
     TEMPLATE,
     "data/kokewm-portals.conf",
+    "data/kokewm.portal",
     "data/man/kokectl.1",
     "data/completions/kokectl.bash",
     "data/completions/_kokectl",
@@ -76,7 +77,7 @@ const LAUNCHER_PROJECT: &str = "policy/Koke.Policy.Launcher/Koke.Policy.Launcher
 /// What `install` puts under DESTDIR but the two trees and the notices bundle: each file's
 /// path, its source in the repository (none for the build's binaries and the session entry,
 /// which are checked on their own) and its mode.
-const PACKAGE_FILES: [(&str, Option<&str>, u32); 9] = [
+const PACKAGE_FILES: [(&str, Option<&str>, u32); 10] = [
     ("usr/bin/kokewm", None, 0o755),
     ("usr/bin/kokectl", None, 0o755),
     ("usr/bin/kokewm-session", Some(LAUNCHER), 0o755),
@@ -84,6 +85,11 @@ const PACKAGE_FILES: [(&str, Option<&str>, u32); 9] = [
     (
         "usr/share/xdg-desktop-portal/kokewm-portals.conf",
         Some("data/kokewm-portals.conf"),
+        0o644,
+    ),
+    (
+        "usr/share/xdg-desktop-portal/portals/kokewm.portal",
+        Some("data/kokewm.portal"),
         0o644,
     ),
     (

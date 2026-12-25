@@ -4,7 +4,8 @@
 //! It finds the GPU nodes, opens the KMS device through the seat, reads its connectors,
 //! chooses the connector, mode and CRTC to drive (pure), and pauses, resumes and switches
 //! virtual terminals with the seat. It takes the seat's input devices with libinput
-//! (`input`), and passes on the device's hotplug events from udev (`udev`). It knows
+//! (`input`), and passes on the device's hotplug events from udev (`udev`). It leases
+//! connectors to a client (`lease`). It knows
 //! neither the app layer nor the output presenters: the KMS surface and the GBM device it
 //! creates are handed over as Smithay types. koke-timing's `VblankClock` paces the frames.
 
@@ -17,6 +18,7 @@ pub(crate) mod edid;
 pub(crate) mod error;
 pub(crate) mod input;
 pub(crate) mod kms;
+pub(crate) mod lease;
 pub(crate) mod node;
 pub(crate) mod output_choice;
 pub(crate) mod seat;

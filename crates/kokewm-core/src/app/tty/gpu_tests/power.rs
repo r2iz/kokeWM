@@ -42,7 +42,7 @@ const DP2: HeadId = HeadId(dp2::CONNECTOR);
 
 impl Session {
     /// Whether the state shows the one head's output as lit and as powered.
-    fn lit_and_powered(&mut self) -> (bool, bool) {
+    pub(super) fn lit_and_powered(&mut self) -> (bool, bool) {
         let id = self.head().id;
         let entry = self
             .app
@@ -64,7 +64,7 @@ impl Session {
 
     /// Powers every head on or off as `kokectl output * power on|off` does (through what the
     /// app wants of their monitors), and iterates once.
-    fn power_all(&mut self, on: bool) {
+    pub(super) fn power_all(&mut self, on: bool) {
         let response = ipc::answer(
             &mut self.app,
             Request::OutputPower {
@@ -177,7 +177,7 @@ fn a_head_powered_off_shows_nothing_until_it_is_powered_on() {
 fn a_head_powered_on_is_flipped_by_an_event_without_a_time() {
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&[]);
-    s.first_frame();
+    s.first_frame_alone();
     s.app.set_power(DP2, Power::Off).expect("powered off");
     assert!(s.journal.take().contains(&TtyEntry::TurnOff));
     s.auto_flip = false;
@@ -275,7 +275,7 @@ fn frame_callbacks_and_fifo_go_on_while_the_head_is_off() {
 fn a_head_powered_off_stays_off_after_a_vt_round_trip() {
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&[]);
-    s.first_frame();
+    s.first_frame_alone();
     s.app.set_power(DP2, Power::Off).expect("powered off");
     s.journal.take();
 

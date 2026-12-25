@@ -187,7 +187,7 @@ pub(crate) enum InvalidateReason {
     ColorChanged,
     /// A color switch draws its black frame over the whole output, so that it flips, or
     /// presents the first frame of its new color again in full (one that failed for want of
-    /// fds: `HdrDriver::retry_first`).
+    /// fds: `HdrDriver::retry_step`).
     ColorSwitch,
     /// The output was powered on again (DPMS): its CRTC was off.
     PowerOn,
@@ -496,7 +496,6 @@ impl<S: OutputSceneOps, P: OutputPresenter> OutputRenderState<S, P> {
 
     /// What the frames ask of the windows they show ([`set_color`](Self::set_color)): the
     /// drawing color's target, which the elements adapt to (CP-M5b-0's D-4).
-    #[cfg(test)]
     pub(crate) fn adapt_target(&self) -> AdaptTarget {
         self.target
     }

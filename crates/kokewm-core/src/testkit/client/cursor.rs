@@ -9,6 +9,7 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
 pub use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::Shape as CursorShape;
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1;
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
+use wayland_protocols::wp::tablet::zv2::client::zwp_tablet_tool_v2::ZwpTabletToolV2;
 
 use super::{
     ClientError, Events, PreferredScales, ShmBuffer, ShmContents, TestClient, commit_buffer,
@@ -23,7 +24,7 @@ pub(super) struct ClientCursor {
     surface: Option<CursorSurface>,
 }
 
-struct CursorSurface {
+pub(super) struct CursorSurface {
     surface: WlSurface,
     buffer: ShmBuffer,
     frames_done: usize,
@@ -35,9 +36,27 @@ impl ClientCursor {
         self.manager = Some(manager);
     }
 
+    /// The device whose shapes are the cursor of `tool`.
+    pub(super) fn shape_device_of(
+        &self,
+        tool: &ZwpTabletToolV2,
+        qh: &QueueHandle<Events>,
+    ) -> Result<WpCursorShapeDeviceV1, ClientError> {
+        let manager = self.manager.as_ref();
+        manager
+            .map(|manager| manager.get_tablet_tool_v2(tool, qh, ()))
+            .ok_or(ClientError::MissingGlobal("wp_cursor_shape_manager_v1"))
+    }
+
     /// The cursor surface's wl_surface, if the client set one.
     pub(super) fn wl_surface(&self) -> Option<&WlSurface> {
         self.surface.as_ref().map(|c| &c.surface)
+    }
+}
+
+impl CursorSurface {
+    pub(super) fn wl_surface(&self) -> &WlSurface {
+        &self.surface
     }
 }
 
@@ -101,14 +120,8 @@ impl TestClient {
         contents: ShmContents,
         hotspot: (i32, i32),
     ) -> Result<(), ClientError> {
-        let qh = self.queue.handle();
         let serial = self.pointer_enter_serial()?;
-        let compositor = self.events.compositor()?;
-        let shm = self.events.shm()?;
-        let id = self.events.next_shm_id();
-        let buffer = ShmBuffer::new(&shm, &qh, contents, id)?;
-        let surface = compositor.create_surface(&qh, ());
-        commit_buffer(&surface, &buffer.buffer);
+        let surface = self.make_cursor_surface(contents)?;
         let (pointer, _) =
             self.events
                 .seat_devices
@@ -116,16 +129,36 @@ impl TestClient {
                 .ok_or(ClientError::MissingGlobal(
                     "a pointer that entered a surface",
                 ))?;
-        pointer.set_cursor(serial, Some(&surface), hotspot.0, hotspot.1);
-        if let Some(old) = self.events.cursor.surface.replace(CursorSurface {
+        pointer.set_cursor(serial, Some(&surface.surface), hotspot.0, hotspot.1);
+        self.keep_cursor_surface(surface);
+        Ok(())
+    }
+
+    /// A new surface holding `contents`, for a cursor.
+    pub(super) fn make_cursor_surface(
+        &mut self,
+        contents: ShmContents,
+    ) -> Result<CursorSurface, ClientError> {
+        let qh = self.queue.handle();
+        let compositor = self.events.compositor()?;
+        let shm = self.events.shm()?;
+        let id = self.events.next_shm_id();
+        let buffer = ShmBuffer::new(&shm, &qh, contents, id)?;
+        let surface = compositor.create_surface(&qh, ());
+        commit_buffer(&surface, &buffer.buffer);
+        Ok(CursorSurface {
             surface,
             buffer,
             frames_done: 0,
-        }) {
+        })
+    }
+
+    /// `surface` is the client's cursor surface now: the one before it goes.
+    pub(super) fn keep_cursor_surface(&mut self, surface: CursorSurface) {
+        if let Some(old) = self.events.cursor.surface.replace(surface) {
             old.surface.destroy();
             old.buffer.destroy();
         }
-        Ok(())
     }
 
     /// Attaches the cursor surface's buffer again at the offset (`dx`, `dy`) and commits

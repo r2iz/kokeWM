@@ -3,14 +3,16 @@
 //! dmabufs (wp_linux_drm_syncobj_manager_v1) and the alpha the surfaces' buffers are drawn
 //! at (wp_alpha_modifier_v1: Smithay keeps it in the surfaces' cached state, which the
 //! surface elements draw at and the scene reads; an alpha under 1 covers nothing and goes
-//! on no plane: `elements::scene::PlacedSurface`). Their handlers are `app::compositor`,
-//! `app::dmabuf` and `app::explicit_sync`.
+//! on no plane: `elements::scene::PlacedSurface`), and wp_single_pixel_buffer_manager_v1,
+//! whose buffers of one color the renderer fills without a texture. Their handlers are
+//! `app::compositor`, `app::dmabuf` and `app::explicit_sync`.
 
 use smithay::reexports::wayland_server::DisplayHandle;
 use smithay::wayland::alpha_modifier::AlphaModifierState;
 use smithay::wayland::dmabuf::{DmabufGlobal, DmabufState};
 use smithay::wayland::drm_syncobj::DrmSyncobjState;
 use smithay::wayland::shm::ShmState;
+use smithay::wayland::single_pixel_buffer::SinglePixelBufferState;
 
 use crate::app::State;
 
@@ -22,6 +24,7 @@ pub(crate) struct PresentGlobals {
     /// Explicit sync, once offered on a device that can wait for timeline points.
     pub(crate) syncobj: Option<DrmSyncobjState>,
     _alpha_modifier: AlphaModifierState,
+    _single_pixel: SinglePixelBufferState,
 }
 
 impl PresentGlobals {
@@ -32,6 +35,7 @@ impl PresentGlobals {
             dmabuf_global: None,
             syncobj: None,
             _alpha_modifier: AlphaModifierState::new::<State>(display),
+            _single_pixel: SinglePixelBufferState::new::<State>(display),
         }
     }
 }

@@ -21,7 +21,8 @@ pub(crate) enum Origin {
 
 /// Holds input events in order, [`HOLD_CAPACITY`] at most. A pointer motion that follows a
 /// held motion of the same kind (a device's, a relative one that does not move the pointer,
-/// an absolute one on the same output) joins it instead of taking a place.
+/// an absolute one on the same output) joins it instead of taking a place, and so does a
+/// tablet's tool that only moves on (`ToolEvent::absorb`).
 #[derive(Debug, Default)]
 pub(crate) struct HoldQueue {
     events: VecDeque<(InputEvent, Origin)>,
@@ -81,6 +82,12 @@ impl HoldQueue {
                 *last = ev;
                 return Ok(());
             }
+            (Some(InputEvent::Tablet(last)), InputEvent::Tablet(next)) => {
+                if last.absorb(&next) {
+                    return Ok(());
+                }
+                InputEvent::Tablet(next)
+            }
             (_, ev) => ev,
         };
         if self.events.len() == HOLD_CAPACITY {
@@ -104,7 +111,9 @@ impl HoldQueue {
         self.events.iter().any(|(event, _)| {
             matches!(
                 event,
-                InputEvent::PointerMotion { .. } | InputEvent::PointerMotionAbsolute { .. }
+                InputEvent::PointerMotion { .. }
+                    | InputEvent::PointerMotionAbsolute { .. }
+                    | InputEvent::Tablet(_)
             )
         })
     }
@@ -152,10 +161,12 @@ fn same_output(a: &InputEvent, b: &InputEvent) -> bool {
 #[cfg(test)]
 mod tests {
     use koke_geom::Point;
+    use smithay::backend::input::{TabletToolCapabilities, TabletToolDescriptor, TabletToolType};
     use smithay::input::keyboard::Keycode;
 
     use super::{HOLD_CAPACITY, HoldQueue};
-    use crate::input::{InputEvent, KeySource, OutputId};
+    use crate::input::tablet::{ToolAction, ToolAxes, ToolEvent};
+    use crate::input::{DeviceId, InputEvent, KeySource, OutputId};
 
     fn key(n: u32, pressed: bool) -> InputEvent {
         InputEvent::Key {
@@ -180,6 +191,46 @@ mod tests {
             at: Point::new(x, 0.0),
             time_us,
         }
+    }
+
+    fn tool(action: ToolAction, time_us: u64) -> InputEvent {
+        InputEvent::Tablet(Box::new(ToolEvent {
+            tablet: DeviceId(1),
+            tool: TabletToolDescriptor {
+                tool_type: TabletToolType::Pen,
+                hardware_serial: 1,
+                hardware_id_wacom: 0,
+                capabilities: TabletToolCapabilities::PRESSURE,
+            },
+            action,
+            at: [0.5, 0.5],
+            delta: [0.0, 0.0],
+            axes: ToolAxes::default(),
+            wheel: (0.0, 0),
+            time_us,
+        }))
+    }
+
+    #[test]
+    fn a_tool_that_moves_on_takes_one_place_and_what_it_touches_its_own() {
+        let mut queue = HoldQueue::default();
+        queue.push(tool(ToolAction::Tip(true), 0)).expect("room");
+        for time_us in 1..=(HOLD_CAPACITY as u64 + 1) {
+            queue.push(tool(ToolAction::Axis, time_us)).expect("room");
+        }
+        assert!(queue.pointer_motion_pending());
+        queue
+            .push(tool(ToolAction::Tip(false), 9999))
+            .expect("room");
+        let held: Vec<InputEvent> = queue.drain().map(|(event, _)| event).collect();
+        assert_eq!(
+            held,
+            [
+                tool(ToolAction::Tip(true), 0),
+                tool(ToolAction::Axis, HOLD_CAPACITY as u64 + 1),
+                tool(ToolAction::Tip(false), 9999)
+            ]
+        );
     }
 
     #[test]

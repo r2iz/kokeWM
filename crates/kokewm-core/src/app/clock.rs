@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The real clocks: CLOCK_MONOTONIC, the only clock of M1a, and how long the machine has
-//! slept since it booted (CLOCK_BOOTTIME − CLOCK_MONOTONIC, M2 O6).
+//! The real clocks: CLOCK_MONOTONIC, the only clock of M1a; how long the machine has
+//! slept since it booted (CLOCK_BOOTTIME − CLOCK_MONOTONIC, M2 O6); and the date, for what
+//! outlives a run ([`seconds_since_epoch`]).
 
 use std::time::Duration;
 
@@ -67,6 +68,11 @@ pub(crate) mod pinned {
             PINNED.with(|p| p.set(None));
         }
     }
+}
+
+/// The date as seconds since 1970 (CLOCK_REALTIME, which the user may set back).
+pub(crate) fn seconds_since_epoch() -> u64 {
+    u64::try_from(clock_gettime(ClockId::Realtime).tv_sec).unwrap_or(0)
 }
 
 /// Reads how long the machine has slept since it booted: CLOCK_BOOTTIME read between two

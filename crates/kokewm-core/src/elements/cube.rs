@@ -28,7 +28,7 @@ use smithay::backend::renderer::utils::CommitCounter;
 use smithay::backend::renderer::{Color32F, ImportAll};
 use smithay::utils::{Physical, Point as SmithayPoint, Rectangle, Scale, Transform};
 
-use super::color::{RootColor, SceneColor, adapt_key};
+use super::color::{RootColor, SceneColor, adapt_key, solid_in};
 use super::commit::{DrawnBits, commit_of};
 use super::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea, SdfShape, ShapePlace};
 use super::plane::{PlaneElement, ShapeElement, cropped_src};
@@ -350,6 +350,10 @@ where
     };
     if let WaylandSurfaceTexture::SolidColor(color) = e.texture() {
         let rect = rect_from_smithay(e.geometry(scale)).ok()?.to_f64();
+        let color = match root.surface_draw(e.id()) {
+            Some((_, decode)) => solid_in(decode, *color),
+            None => *color,
+        };
         let [r, g, b, a] = color.components();
         let shape = SdfShape::Fill {
             area: RoundedArea {

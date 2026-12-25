@@ -192,6 +192,10 @@ impl ConnectorReading {
             None => None,
         };
         let interface = connector::Interface::from(self.info.connector_type);
+        let non_desktop = self.connected()
+            && Properties::of(dev, handle)?
+                .get("non-desktop")
+                .is_some_and(|(_, value)| value != 0);
         Ok(ConnectorFacts {
             id: handle.into(),
             name: connector_name(interface.as_str(), self.info.connector_type_id),
@@ -205,6 +209,7 @@ impl ConnectorReading {
                 .collect(),
             current_crtc: current_crtc.map(u32::from),
             size_mm: (self.info.mm_width, self.info.mm_height),
+            non_desktop,
         })
     }
 }

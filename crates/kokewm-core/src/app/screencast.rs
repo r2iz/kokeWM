@@ -57,7 +57,7 @@ use std::time::Duration;
 use koke_color::{NamedPrimaries, Tf};
 use koke_dbus::Answer;
 use koke_dbus::mutter::{CastId, CastRequest, CastSource, CastStarted, CursorMode as WireCursor};
-use koke_geom::{Framebuffer, Scale120, Size, Transform};
+use koke_geom::{Framebuffer, GlobalLogical, Rect, Scale120, Size, Transform};
 use koke_gpu::DrmNodeId;
 use koke_pipewire::{
     ABGR8888, ARGB8888, CURSOR_SIZE_MAX, Debounce, FormatOffer, PipeWireRemote, StreamOffer,
@@ -354,6 +354,15 @@ impl State {
                 }
                 toplevel.map(SourceKey::Toplevel)
             }
+        }
+    }
+
+    /// Where what the screen cast `id` shows is on the desktop; `None` while it is not there.
+    pub(super) fn cast_rect(&self, id: CastId) -> Option<Rect<f64, GlobalLogical>> {
+        let key = self.screencast.casts.iter().find(|c| c.id == id)?.key;
+        match key {
+            SourceKey::Output(output) => Some(self.output_frame(output)?.logical_rect().to_f64()),
+            SourceKey::Toplevel(_) => self.share_rect(self.source_window(key)?),
         }
     }
 

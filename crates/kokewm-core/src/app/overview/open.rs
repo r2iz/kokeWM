@@ -102,7 +102,7 @@ use self::flight::Flights;
 use self::keys::DeclaredKey;
 use self::pointer::{Dragging, Lift, Press};
 use super::declared::check::DeclaredMode;
-use super::declared::choice::{Move, index_of, moved};
+use super::declared::choice::{Move, index_of, moved, stepped};
 use super::declared::facts::{DrawPath, draw_paths, ends_on_output_change};
 use super::declared::mode::{Action, Closing, ItemId, Source};
 use super::declared::rules::{DragAxis, page_of, snap_motion};
@@ -789,7 +789,21 @@ impl State {
         let Some(open) = &self.overview.declared else {
             return;
         };
-        if let Some(to) = moved(open.choice, by, &open.places) {
+        let to = match by {
+            Move::Step(n) => {
+                let of = |item: &ItemId| match *item {
+                    ItemId::Window(w) => Some(window(w)),
+                    ItemId::Group(_) => None,
+                };
+                let round: Vec<_> = open.items.iter().filter_map(of).collect();
+                let passed = self.passed_over(&round);
+                stepped(open.choice, n, open.items.len(), |i| {
+                    of(&open.items[i]).is_some_and(|w| passed.contains(&w))
+                })
+            }
+            Move::Number(_) | Move::Direction(_) => moved(open.choice, by, &open.places),
+        };
+        if let Some(to) = to {
             self.declared_choose_item(to);
         }
     }

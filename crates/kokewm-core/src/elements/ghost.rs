@@ -46,8 +46,8 @@ impl GhostGlass {
         })
     }
 
-    /// The window whose decoration it was of.
-    pub(crate) fn window(&self) -> WindowId {
+    /// The window whose decoration, or client, it was of.
+    pub(crate) fn window(&self) -> Option<WindowId> {
         self.lie.window()
     }
 

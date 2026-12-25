@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! kokectl's arguments: one command, which is one request to kokeWM.
 
+mod shell;
+
 use std::ffi::OsString;
 use std::fmt;
 
@@ -22,6 +24,8 @@ pub(crate) enum Command {
     Help(Vec<String>),
     /// Send this request and print its answer.
     Request(Request),
+    /// Send this request and print its answer as kokeWM gave it, a JSON line.
+    Json(Request),
     /// Subscribe to these kinds of events (every kind for none) and print the stream.
     Events(Vec<EventKind>),
     /// Print this shell's completion script.
@@ -89,7 +93,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
                     UsageError(format!("completions: {shell:?} is not bash, zsh or fish"))
                 });
         }
-        ["outputs"] => Request::Outputs,
+        ["outputs" | "toplevel" | "workspace" | "session", ..] => return shell::parse(&words),
         ["output", "status"] => Request::OutputStatus,
         ["output", "test", changes @ ..] => Request::OutputTest {
             changes: changes
@@ -101,22 +105,7 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
         ["ime", "restart"] => Request::ImeRestart,
         ["policy", "restart"] => Request::PolicyRestart,
         ["config", "reload"] => Request::ConfigReload,
-        ["toplevel", "list"] => Request::ToplevelList,
-        ["toplevel", "activate", id] if !id.starts_with('-') => Request::ToplevelActivate {
-            id: (*id).to_owned(),
-        },
-        ["toplevel", "close", id] if !id.starts_with('-') => Request::ToplevelClose {
-            id: (*id).to_owned(),
-        },
-        ["workspace", "list"] => Request::WorkspaceList,
-        ["workspace", "activate", id] => Request::WorkspaceActivate {
-            id: id.parse().map_err(|_| {
-                UsageError(format!(
-                    "workspace activate: {id:?} is no workspace's identifier (a number of \
-                     workspace list)"
-                ))
-            })?,
-        },
+        ["shortcuts", "list"] => Request::ShortcutsList,
         ["debug", "census"] => Request::DebugCensus,
         ["debug", "frames"] => Request::DebugFrames,
         ["debug", "vrr"] => Request::DebugVrr,
@@ -132,8 +121,8 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
             window: None,
             text_page: None,
         },
-        ["debug", "ui", window] if !window.starts_with('-') => Request::DebugUi {
-            window: Some((*window).to_owned()),
+        ["debug", "ui", window] => Request::DebugUi {
+            window: Some(shell::window(window)?),
             text_page: None,
         },
         ["effects", "status"] => Request::EffectsStatus,
@@ -319,8 +308,19 @@ fn output(name: &str, rest: &[&str]) -> Result<Request, UsageError> {
                 save: flags.save,
             })
         }
+        ["mirror", source, flags @ ..] if !source.starts_with('-') => {
+            let flags = OutputFlags::parse(flags, false)?;
+            Ok(Request::OutputMirror {
+                output: one_output(name, "mirror")?,
+                source: match *source {
+                    "off" => None,
+                    source => Some(one_output(source, "mirror")?),
+                },
+                save: flags.save,
+            })
+        }
         [] => Err(UsageError(format!(
-            "output {name} needs scale, hdr, color, power, vrr or pacing"
+            "output {name} needs scale, hdr, color, power, vrr, pacing or mirror"
         ))),
         _ => Err(UsageError(format!(
             "unknown output command {:?}",
@@ -401,7 +401,7 @@ fn test_mode(text: &str) -> Result<Mode, UsageError> {
     })
 }
 
-/// The flags after `output NAME scale|hdr|vrr VALUE`.
+/// The flags after `output NAME scale|hdr|vrr|mirror VALUE`.
 #[derive(Default)]
 struct OutputFlags {
     save: bool,
@@ -628,6 +628,14 @@ mod tests {
         }
     }
 
+    fn mirror(output: &str, source: Option<&str>, save: bool) -> Request {
+        Request::OutputMirror {
+            output: output.into(),
+            source: source.map(Into::into),
+            save,
+        }
+    }
+
     fn power(output: OutputSelector, on: bool) -> Request {
         Request::OutputPower { output, on }
     }
@@ -718,10 +726,27 @@ mod tests {
                     save: true,
                 },
             ),
+            (
+                "output HDMI-A-1 mirror DP-2",
+                mirror("HDMI-A-1", Some("DP-2"), false),
+            ),
+            (
+                "output HDMI-A-1 mirror DP-2 --save",
+                mirror("HDMI-A-1", Some("DP-2"), true),
+            ),
+            (
+                "output HDMI-A-1 mirror off",
+                mirror("HDMI-A-1", None, false),
+            ),
+            (
+                "output HDMI-A-1 mirror off --save",
+                mirror("HDMI-A-1", None, true),
+            ),
             ("debug vrr", Request::DebugVrr),
             ("ime restart", Request::ImeRestart),
             ("policy restart", Request::PolicyRestart),
             ("config reload", Request::ConfigReload),
+            ("shortcuts list", Request::ShortcutsList),
             ("debug census", Request::DebugCensus),
             ("debug frames", Request::DebugFrames),
             ("debug capture", Request::DebugCapture),
@@ -754,6 +779,13 @@ mod tests {
                 "debug ui 0000002a.7",
                 Request::DebugUi {
                     window: Some("0000002a.7".into()),
+                    text_page: None,
+                },
+            ),
+            (
+                "debug ui --focused",
+                Request::DebugUi {
+                    window: Some(koke_ipc::WindowSelector::Focused),
                     text_page: None,
                 },
             ),
@@ -808,7 +840,7 @@ mod tests {
     /// conversation).
     fn command_of(request: &Request) -> Option<String> {
         let synopsis = match request {
-            Request::Outputs => "outputs",
+            Request::Outputs => "outputs [--json]",
             Request::OutputScale { .. } => "output NAME scale SCALE [--save]",
             Request::OutputHdr { .. } | Request::OutputHdrToggle { .. } => {
                 "output NAME hdr on|off|toggle [--sdr-white N] [--peak N] [--min N] [--save]"
@@ -818,10 +850,12 @@ mod tests {
             Request::OutputStatus => "output status",
             Request::OutputVrr { .. } => "output NAME vrr off|on-demand|always [--save]",
             Request::OutputVrrPacing { .. } => "output NAME pacing [SETTING ...] [--save]",
+            Request::OutputMirror { .. } => "output NAME mirror SOURCE|off [--save]",
             Request::OutputTest { .. } => "output test [NAME=SETTING[,SETTING...] ...]",
             Request::ImeRestart => "ime restart",
             Request::PolicyRestart => "policy restart",
             Request::ConfigReload => "config reload",
+            Request::ShortcutsList => "shortcuts list",
             Request::DebugCensus => "debug census",
             Request::DebugGpuLost => "debug gpu-lost",
             Request::DebugFrames => "debug frames",
@@ -830,12 +864,25 @@ mod tests {
             Request::DebugSurfaces => "debug surfaces",
             Request::DebugSchedulerPredictive { .. } => "debug scheduler predictive on|off",
             Request::DebugToplevels { .. } => "debug toplevels [--focused]",
-            Request::DebugUi { .. } => "debug ui [WINDOW]",
-            Request::ToplevelList => "toplevel list",
-            Request::ToplevelActivate { .. } => "toplevel activate WINDOW",
-            Request::ToplevelClose { .. } => "toplevel close WINDOW",
-            Request::WorkspaceList => "workspace list",
-            Request::WorkspaceActivate { .. } => "workspace activate WORKSPACE",
+            Request::DebugUi { .. } => "debug ui [WINDOW|--focused]",
+            Request::ToplevelList => "toplevel list [--json]",
+            Request::ToplevelActivate { .. } => "toplevel activate WINDOW|--focused [--json]",
+            Request::ToplevelClose { .. } => "toplevel close WINDOW|--focused [--json]",
+            Request::ToplevelState { .. } => {
+                "toplevel maximize|minimize|fullscreen WINDOW|--focused on|off|toggle [--json]"
+            }
+            Request::ToplevelMove { .. } => {
+                "toplevel move WINDOW|--focused X Y [--output NAME] [--json]"
+            }
+            Request::ToplevelResize { .. } => {
+                "toplevel resize WINDOW|--focused WIDTH HEIGHT [--json]"
+            }
+            Request::ToplevelSend { .. } => {
+                "toplevel send WINDOW|--focused [--workspace WORKSPACE] [--output NAME] [--json]"
+            }
+            Request::WorkspaceList => "workspace list [--json]",
+            Request::WorkspaceActivate { .. } => "workspace activate WORKSPACE [--json]",
+            Request::SessionExit => "session exit [--json]",
             Request::Version => "version",
             Request::EffectsStatus => "effects status",
             Request::EffectsReset { .. } => "effects reset [EFFECT]",
@@ -854,7 +901,7 @@ mod tests {
     fn every_command_of_the_table_parses_its_example() {
         for spec in table::COMMANDS {
             match parse(&args(spec.example)) {
-                Ok(Command::Request(request)) => {
+                Ok(Command::Request(request) | Command::Json(request)) => {
                     assert_eq!(
                         command_of(&request),
                         Some(spec.synopsis()),
@@ -1134,6 +1181,14 @@ mod tests {
             "output DP-2 vrr on",
             "output DP-2 vrr always --sdr-white 200",
             "output * vrr always",
+            "output DP-2 mirror",
+            "output DP-2 mirror --save",
+            "output DP-2 mirror *",
+            "output DP-2 mirror DP-4 --save --save",
+            "output DP-2 mirror DP-4 --sdr-white 200",
+            "output DP-2 mirror DP-4 HDMI-A-1",
+            "output * mirror DP-4",
+            "output * mirror off",
             "output status extra",
             "output DP-2 scale 1.5 --sdr-white 203",
             "output DP-2 scale 1.5 extra",
@@ -1173,7 +1228,7 @@ mod tests {
             "debug toplevels --focused --focused",
             "debug toplevels --titles",
             "debug ui a b",
-            "debug ui --focused",
+            "debug ui --all",
             "debug scheduler",
             "debug scheduler predictive",
             "debug scheduler predictive yes",
@@ -1181,11 +1236,12 @@ mod tests {
             "effects",
             "effects status extra",
             "effects reset zap expo",
+            "shortcuts",
+            "shortcuts list extra",
             "toplevel",
             "toplevel list extra",
             "toplevel activate",
             "toplevel activate a b",
-            "toplevel activate --focused",
             "toplevel close",
             "toplevel minimize 0000002a.7",
             "workspace",
@@ -1218,5 +1274,7 @@ mod tests {
         assert!(error.to_string().contains("big"), "{error}");
         let error = parse(&args("reboot")).unwrap_err();
         assert!(error.to_string().contains("reboot"), "{error}");
+        let error = parse(&args("output DP-2")).unwrap_err();
+        assert!(error.to_string().contains("mirror"), "{error}");
     }
 }

@@ -6,9 +6,9 @@
 // alone fails to compile there), and the C# SDK is generated from it.
 //
 // Versions (ADR-022): one package, grown by adding. A version is a tier of features
-// (1: M2, 2: M4, 3: M6, 4: M7, 5: M8, 6: cursor warping and tiled edges); each addition belongs to one, and a side sends only
-// what the version the session chose has. Nothing is removed: a field no longer sent is
-// deprecated.
+// (1: M2, 2: M4, 3: M6, 4: M7, 5: M8, 6: cursor warping and tiled edges, 7: modal dialogs,
+// toplevel tags and the bell); each addition belongs to one, and a side sends only what the
+// version the session chose has. Nothing is removed: a field no longer sent is deprecated.
 //
 // Positions and sizes are global logical pixels. The ids kokeWM gives (windows, outputs) are
 // never reused while kokeWM runs; the ids a policy gives (callbacks, groups, snap zones,
@@ -29,7 +29,8 @@
 // and 4 (ActivationToken.from_press, the fifth amendment, among them), five messages, one enum
 // and one event (PointerHover, the fourth amendment; m8-stage5-freeze 1.1–1.3), no command or
 // request. Version 6 adds Command.warp_cursor and Command.set_tiled, ManageReply.tiled, and the
-// messages SetTiled and TiledEdges.
+// messages SetTiled and TiledEdges. Version 7 adds to WindowInfo and ManageHints what a client
+// says of its toplevel (modal, toplevel_tag, toplevel_description), and the event Bell.
 
 syntax = "proto3";
 
@@ -119,6 +120,16 @@ message WindowInfo {
   // The window's group (SetGroup, ManageReply.group). Absent: none; it shows with every
   // group of its output. Version 2.
   GroupId group = 12;
+  // Its client says it is a modal dialog of `parent` (xdg-dialog-v1); false without a
+  // parent. Version 7.
+  bool modal = 13;
+  // What its client calls this toplevel among its own, for rules and configuration
+  // (xdg-toplevel-tag-v1: "main window", "settings"), untranslated; empty: it said nothing.
+  // Not `tag`, which is the policy's. At most 128 bytes: kokeWM cuts a longer one. Version 7.
+  string toplevel_tag = 14;
+  // The same for a person to read, translated by the client; empty: it said nothing. At most
+  // 256 bytes. Version 7.
+  string toplevel_description = 15;
 }
 
 enum OwnerKind {
@@ -292,6 +303,15 @@ message PointerHover {
   Point pointer = 3;
 }
 
+// A client rang the bell (xdg-system-bell-v1). kokeWM tells at most one ring of a client in
+// 500 ms, whether or not it shows it ([bell] in config.toml), also while the screen is locked.
+// A session of a lower version is not sent it. Version 7.
+message Bell {
+  // The window it rang for: the one whose surface, subsurface or popup it named. Absent: the
+  // client named no surface, or one of no mapped window.
+  PolicyWindowId window = 1;
+}
+
 // Why kokeWM took no binding of a declaration.
 enum BindingRefusal {
   BINDING_REFUSAL_UNSPECIFIED = 0;
@@ -429,6 +449,8 @@ message Event {
     OverviewCustom overview_custom = 15;
     // The window under the pointer is another, or kokeWM tells it again. Version 5.
     PointerHover pointer_hover = 16;
+    // A client rang the bell. Version 7.
+    Bell bell = 17;
     // A click on a CUSTOM node of a decoration. Version 3.
     UiEvent ui = 100;
     // A window's rebuild inputs (UiDecoration.rebuild_on). Version 3.
@@ -450,6 +472,12 @@ message ManageHints {
   // Absent: no maximum.
   Size max_size = 6;
   WindowState requested = 7;
+  // As in WindowInfo. Version 7.
+  bool modal = 8;
+  // As in WindowInfo. Version 7.
+  string toplevel_tag = 9;
+  // As in WindowInfo. Version 7.
+  string toplevel_description = 10;
 }
 
 message ActivationToken {

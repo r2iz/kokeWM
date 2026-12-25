@@ -61,6 +61,12 @@ pub(crate) enum TtyEntry {
     /// `FakeKms::test_configuration`: a TEST_ONLY commit of a whole configuration; the
     /// errno KMS refused it with, none if it passed.
     TestConfiguration { refused: Option<Errno> },
+    /// `LeaseKms::lease` leased `connector` with `crtc` (one entry per connector).
+    Lease { connector: u32, crtc: u32 },
+    /// An activation revoked the kernel's lease of `lessee`.
+    RevokeLease { lessee: u32 },
+    /// `LeaseKms::end_lease` of the device's lease `number`.
+    EndLease { number: u32, refused: bool },
 }
 
 /// More entries than any test makes (a full session makes a few hundred): a loop that no

@@ -28,7 +28,7 @@ use koke_geom::{GlobalLogical, OutputFrame, Point, Rect};
 use smithay::output::Output;
 
 use super::State;
-use super::outputs::OutputEntry;
+use super::outputs::{MirrorView, OutputEntry};
 use super::policy::bridge::Change;
 use crate::input::OutputId;
 use crate::output::configure::HeadId;
@@ -79,6 +79,26 @@ impl State {
         id
     }
 
+    /// An id for a head the backend drives as a mirror: no output of the table ever has it.
+    pub(crate) fn reserve_output_id(&mut self) -> OutputId {
+        self.outputs.reserve_id()
+    }
+
+    /// What the mirror `id` (a [reserved](Self::reserve_output_id) id) shows now; `None` for
+    /// one that is black.
+    pub(crate) fn mirror_shows(&mut self, id: OutputId, view: Option<MirrorView>) {
+        self.outputs.set_mirror(id, view);
+    }
+
+    /// The backend drives no mirror `id` any longer: the lock does not wait for it, and what
+    /// its frames left goes.
+    pub(crate) fn mirror_gone(&mut self, id: OutputId) {
+        self.set_mirror_lit(id, false);
+        self.outputs.set_mirror(id, None);
+        self.frames_dropped(id);
+        self.effects.output_gone(id);
+    }
+
     /// Shows windows on the staged output `id`, whose first frame showed (see
     /// [`add_output`](Self::add_output)), and draws the scene again: that frame was drawn
     /// before the windows and the policy followed the output.
@@ -123,7 +143,7 @@ impl State {
         self.declared_draw_closed(id);
         self.annotations_output_gone(id);
         self.posts_output_gone(id);
-        self.power_output_gone(id);
+        self.power_output_gone(id, entry.head);
     }
 
     /// Follows the backend's change of output `id` to `frame` (its position, mode, scale and
@@ -266,7 +286,7 @@ impl State {
     pub(crate) fn set_output_lit(&mut self, id: OutputId, lit: bool) {
         if self.outputs.set_lit(id, lit) && !lit {
             self.ui_paint.icons.release_output(id);
-            self.lock_covered(id);
+            self.lock_output_dark(id);
             self.ghosts_output_cleared(id);
         }
     }
@@ -307,7 +327,7 @@ impl State {
         self.screenshot_output_gone(id, entry.frame.logical_rect());
         self.annotations_output_gone(id);
         self.posts_output_gone(id);
-        self.power_output_gone(id);
+        self.power_output_gone(id, entry.head);
         true
     }
 
@@ -402,9 +422,9 @@ impl State {
 
 /// An output windows may go to: its logical rectangle, and the part windows may use.
 #[derive(Copy, Clone, Debug)]
-struct OutputArea {
-    area: Rect<f64, GlobalLogical>,
-    usable: Rect<f64, GlobalLogical>,
+pub(super) struct OutputArea {
+    pub(super) area: Rect<f64, GlobalLogical>,
+    pub(super) usable: Rect<f64, GlobalLogical>,
 }
 
 /// An output that held a rectangle before a change of the outputs, with the output's logical
@@ -476,6 +496,37 @@ fn rehomed(
     );
     let at = Rect::new(there, rect.size()).ok()?.kept_inside(&usable);
     Some((at.origin(), *nearest))
+}
+
+/// The place in `outputs` of the one nearest to `rect`: of those it is on, the one that holds
+/// most of it. `None`: there is none.
+pub(super) fn nearest(rect: Rect<f64, GlobalLogical>, outputs: &[OutputArea]) -> Option<usize> {
+    let nearest = outputs.iter().enumerate().min_by(|(_, a), (_, b)| {
+        let nearer = gap(rect, a.area).total_cmp(&gap(rect, b.area));
+        nearer.then_with(|| held(rect, b.area).total_cmp(&held(rect, a.area)))
+    });
+    nearest.map(|(n, _)| n)
+}
+
+/// Where a window that comes while its output is away goes, whose frame was `rect` on that
+/// output (its rectangle then: `away`): where it was if one of `outputs` reaches it there, else
+/// as [`rehomed`]. With the place in `outputs` of the output it goes onto; `None`: there is
+/// none.
+pub(super) fn taken_in(
+    rect: Rect<f64, GlobalLogical>,
+    away: Rect<f64, GlobalLogical>,
+    outputs: &[OutputArea],
+) -> Option<(usize, Rect<f64, GlobalLogical>)> {
+    let at =
+        rehomed(rect, away, outputs).map_or_else(|| followed(rect, None, outputs), |(at, _)| at);
+    let rect = Rect::new(at, rect.size()).unwrap_or(rect);
+    nearest(rect, outputs).map(|n| (n, rect))
+}
+
+/// How much of `rect` is on the output of rectangle `area`.
+fn held(rect: Rect<f64, GlobalLogical>, area: Rect<f64, GlobalLogical>) -> f64 {
+    let shared = rect.intersection(&area);
+    shared.map_or(0.0, |shared| shared.width() * shared.height())
 }
 
 /// Whether the window of frame `rect` is on the output of rectangle `area`: the output holds

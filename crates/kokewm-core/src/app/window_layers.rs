@@ -49,7 +49,9 @@ use crate::elements::layer::{
     element_states, layer_geometry, layer_rect, layer_surface_layer_elements,
     window_layer_elements,
 };
-use crate::elements::scene::{SceneLayer, SceneSnapshot, SceneWindow, SceneWindowLayer};
+use crate::elements::scene::{
+    SceneLayer, SceneSnapshot, SceneWindow, SceneWindowLayer, shows_single_pixel,
+};
 use crate::geom_bridge::{rect_from_smithay, render_scale_to_smithay};
 use crate::vk_smithay::layer_store::{ChangeCounter, LayerRevision, LayerStore};
 use crate::vk_smithay::renderer::generation::{OffscreenImage, layer_class_bytes};
@@ -833,7 +835,9 @@ fn layer_requests<'a>(
         } else {
             match &w.visual {
                 Some(v) if v.mesh.is_some() || v.squeeze.is_some() => {
-                    has_several_surfaces(&w.window) || !root.is_plain()
+                    has_several_surfaces(&w.window)
+                        || !root.is_plain()
+                        || is_single_pixel(&w.window)
                 }
                 Some(v) if !v.tilt.is_flat() => needs_tilted_client_layer(&w.window, &root),
                 // On flat planes the layer stands for the surface tree only while there is no popup
@@ -1023,6 +1027,13 @@ impl Slot {
 /// it is drawn as one image when bent.
 fn has_several_surfaces(window: &Window) -> bool {
     tree_surfaces(window) > 1 || has_popups(window)
+}
+
+/// Whether `window`'s own surface is a single pixel, which a mesh bends only in an image.
+fn is_single_pixel(window: &Window) -> bool {
+    window
+        .toplevel()
+        .is_some_and(|t| shows_single_pixel(t.wl_surface()))
 }
 
 /// Whether `window` has popups.

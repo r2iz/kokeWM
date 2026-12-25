@@ -298,10 +298,13 @@ impl State {
     /// one place where what follows the configuration takes it up. The key router gets the
     /// configuration's bindings with the policy's declared again on top; when `cursor`
     /// differs from `previous`'s, the cursor's theme and size follow it; when `[decoration]`
-    /// differs, every window is negotiated again (`decoration_configured`); the first
+    /// differs, every window is negotiated again (`decoration_configured`); when
+    /// `[effects.client_blur]` differs, the clients are told whether their blurs are drawn
+    /// and the outputs draw again (`client_blur_configured`); the first
     /// configuration chooses the primary selection (`selection_configured`); when `[ui]`
     /// differs, the decorations' fonts follow it; `[power]` sets
-    /// the DPMS timeout (`configure_dpms`, which counts it down again only when it changed);
+    /// the DPMS timeout (`configure_dpms`, which counts it down again only when it changed)
+    /// and `[lock]` the idle lock (`locker_configured`);
     /// and, when `input.keyboard` differs, the seat's keyboard gets its keymap and repeat
     /// (not otherwise: the repeat reaches every client, and the xkb state starts again). When
     /// `capture.policy_cursor` differs, the pictures recorded for `image` are forgotten and the
@@ -323,6 +326,7 @@ impl State {
         }
         self.decoration_configured(&previous.decoration);
         self.declared_config_applied();
+        self.client_blur_configured(&previous.effects.client_blur);
         if self.config().ui != previous.ui {
             self.fonts_configured();
         }
@@ -331,8 +335,10 @@ impl State {
             .reload_theme(self.config.current.icons.theme.clone());
         self.animations_configured();
         self.selection_configured();
+        self.session_restore_configured();
         let power = self.config().power.clone();
         self.configure_dpms(&power);
+        self.locker_configured(&previous.lock);
         let predictive = self.config().scheduler.predictive;
         if predictive != previous.scheduler.predictive {
             tracing::info!(predictive, by = "configuration", "scheduler predictive");

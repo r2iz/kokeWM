@@ -93,7 +93,7 @@ fn expected(
 
 /// The decode the protocol's description of PQ on BT.2020 gives the window's opaque 8-bit
 /// buffer, built here apart from the app's plan.
-fn pq_decode() -> SurfaceDecode {
+pub(super) fn pq_decode() -> SurfaceDecode {
     let description = ImageDescription::parametric(ParametricParams {
         tf: Some(Tf::St2084Pq),
         primaries: Some(PrimariesParam::Named(NamedPrimaries::Bt2020)),

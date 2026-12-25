@@ -433,6 +433,35 @@ fn an_ask_for_an_output_that_went_is_dropped() {
     );
 }
 
+/// The input's wake is the head's until the loop takes it: an output made anew on the head
+/// meanwhile is woken, and so is a monitor whose output went. An off goes with its output.
+#[test]
+fn a_wake_the_loop_has_not_taken_outlives_its_output() {
+    let (mut fixture, _dir) = two_outputs_with_dpms("");
+    let [left, right] = fixture.output_ids()[..] else {
+        panic!("two outputs");
+    };
+    let due = dpms_deadline(&mut fixture);
+    fixture.state_mut().follow_idle(due);
+    fixture.state_mut().take_power_requests();
+    for id in [left, right] {
+        fixture.state_mut().set_output_powered(id, false);
+    }
+    fixture.key_combo(&[KEY_A]);
+    fixture
+        .state_mut()
+        .request_output_power(right, PowerAsk::ExternalOff);
+    let frame = fixture.state().output_frame(right).expect("its frame");
+    fixture.remove_output(right);
+    let anew = fixture.plug_output("anew", frame, HEADS[1]);
+    fixture.state_mut().set_output_powered(anew, false);
+
+    assert_eq!(
+        fixture.state_mut().take_power_requests(),
+        HEADS.map(|head| (head, PowerAsk::Wake))
+    );
+}
+
 #[test]
 fn remote_input_wakes_idle_outputs() {
     for keyboard in [false, true] {

@@ -2,7 +2,7 @@
 //! `scripts/stage.sh` sourced in bash (it runs nothing when sourced): the tree an installed
 //! kokeWM reads, staged in the repository's `target/` (m3-plan K2): the skel as the data
 //! directory's `skel/`, and the C# policy host published into the library directory's
-//! `policy/`; and the online restore of the host's packages that a package's build makes
+//! `policy/`, with `kokewm.portal` for xdg-desktop-portal; and the online restore of the host's packages that a package's build makes
 //! before it (`stage_restore`). A stand-in `dotnet` restores and publishes; nothing is built.
 
 use std::fs;
@@ -20,6 +20,9 @@ const SKEL: [(&str, &str); 3] = [
     ("config.toml", "#[power]\n"),
     ("policy/Default.cs", "class Default {}\n"),
 ];
+
+/// The test's repository's `data/kokewm.portal`.
+const PORTAL: &str = "[portal]\n";
 
 /// The skill of the test's repository, as `data/skills`.
 const SKILL: &str = "kokewm-computer-use/SKILL.md";
@@ -60,6 +63,7 @@ impl StageRepo {
             fs::create_dir_all(path.parent().expect("a parent")).expect("the skill");
             fs::write(path, text).expect("a file of the skill");
         }
+        fs::write(repo.join("data/kokewm.portal"), PORTAL).expect("the portal's file");
         fs::create_dir_all(repo.join("target/stage/usr/share/kokewm")).expect("an earlier stage");
         fs::write(repo.join("target/stage/usr/share/kokewm/stale"), b"").expect("a stale file");
         fs::create_dir(dir.join("outside")).expect("the directory beside it");
@@ -154,6 +158,12 @@ fn staging_copies_the_skel_and_publishes_the_launcher() {
                 "{dir}"
             );
         }
+        assert_eq!(
+            fs::read_to_string(root.join("usr/share/xdg-desktop-portal/portals/kokewm.portal"))
+                .expect("kokewm.portal"),
+            PORTAL,
+            "{dir}"
+        );
         assert!(!root.join("usr/share/kokewm/stale").exists(), "{dir}");
         let policy = root.join("usr/lib/kokewm/policy");
         assert!(policy.join("Koke.Policy.Launcher.dll").is_file(), "{dir}");

@@ -74,3 +74,7 @@ pub const KEY_LEFTMETA: u32 = 125;
 pub const BTN_LEFT: u32 = 0x110;
 /// The right button.
 pub const BTN_RIGHT: u32 = 0x111;
+/// The first button of a pen.
+pub const BTN_STYLUS: u32 = 0x14b;
+/// The second button of a pen.
+pub const BTN_STYLUS2: u32 = 0x14c;

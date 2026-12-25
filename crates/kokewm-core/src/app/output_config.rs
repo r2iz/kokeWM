@@ -122,7 +122,18 @@ pub(crate) fn configure(
         .collect();
     let colors = plan.color.iter().map(|s| (s.head, Step::Color(s.color)));
     let powers = plan.power.iter().map(|s| (s.head, Step::Power(s.power)));
+    // What a head shows before its color step: what it showed, or a new head's SDR.
+    let color_before = |head| {
+        (current.get(head).filter(|_| !made_anew.contains(&head)))
+            .map_or(DesiredColor::Sdr, |was| was.color)
+    };
     let mut shown = desired.clone();
+    for &head in &plan.color_once_lit {
+        if let Some(&output) = desired.get(head) {
+            let color = color_before(head);
+            shown.set(head, DesiredOutput { color, ..output });
+        }
+    }
     let mut refused = Vec::new();
     let mut unfinished = Vec::new();
     for (head, step) in powers.chain(colors) {
@@ -136,7 +147,7 @@ pub(crate) fn configure(
         // What the head shows instead: what it showed, or a new head's SDR and power.
         let was = current.get(head).filter(|_| !made_anew.contains(&head));
         let instead = match step {
-            Step::Color(_) => Step::Color(was.map_or(DesiredColor::Sdr, |was| was.color)),
+            Step::Color(_) => Step::Color(color_before(head)),
             Step::Power(_) => Step::Power(was.map_or(Power::On, |was| was.power)),
         };
         if instead == step {
@@ -443,6 +454,7 @@ mod tests {
             transform: Transform::Normal,
             color: DesiredColor::Sdr,
             power: Power::On,
+            shows: crate::output::configure::Shows::Desktop,
         }
     }
 
@@ -559,6 +571,33 @@ mod tests {
         assert_eq!(refused, [(DP2, Step::Color(hdr()))]);
         assert_eq!(configured.shown, outputs(&[(DP2, off)]), "made anew in SDR");
         assert_eq!(log.at_or_above(Level::WARN).len(), 1);
+    }
+
+    /// ADR-041: a dark mirror keeps the color it has and nothing is refused, so that a change
+    /// that asks HDR of one holds; the configuration that lights it gives it HDR.
+    #[test]
+    fn a_dark_mirror_shows_the_color_it_had_until_it_is_lit() {
+        let current = outputs(&[(DP2, dp2(60_000))]);
+        let mut mirror = dp2(60_000);
+        mirror.shows = crate::output::configure::Shows::Mirror(HDMI);
+        mirror.color = hdr();
+        let mut dark = mirror;
+        dark.power = Power::Off;
+        let mut dark_sdr = dark;
+        dark_sdr.color = DesiredColor::Sdr;
+        let mut backend = Backend::showing(&current);
+        backend.refuse_colors_while_off = true;
+
+        let begun = configure(&current, &outputs(&[(DP2, dark)]), &RULES, &mut backend)
+            .expect("configured");
+        assert!(begun.refused.is_empty(), "{:?}", begun.refused);
+        assert_eq!(begun.shown, outputs(&[(DP2, dark_sdr)]), "made anew in SDR");
+
+        let lit = outputs(&[(DP2, mirror)]);
+        let configured = configure(&begun.shown, &lit, &RULES, &mut backend).expect("configured");
+        assert!(configured.refused.is_empty(), "{:?}", configured.refused);
+        assert_eq!(configured.shown, lit);
+        assert_eq!(backend.colors, [(DP2, hdr())]);
     }
 
     /// A modeset makes the head anew (off, then on in its new mode), then it takes its color.

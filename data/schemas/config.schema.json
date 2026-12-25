@@ -10,6 +10,9 @@
     "animations": {
       "$ref": "#/definitions/AnimationsSettings"
     },
+    "bell": {
+      "$ref": "#/definitions/BellConfig"
+    },
     "bindings": {
       "$ref": "#/definitions/BindingSettings"
     },
@@ -25,6 +28,9 @@
     "effects": {
       "$ref": "#/definitions/EffectsSettings"
     },
+    "global_shortcuts": {
+      "$ref": "#/definitions/GlobalShortcutSettings"
+    },
     "icons": {
       "$ref": "#/definitions/IconsConfig"
     },
@@ -33,6 +39,12 @@
     },
     "input": {
       "$ref": "#/definitions/Input"
+    },
+    "lease": {
+      "$ref": "#/definitions/LeaseConfig"
+    },
+    "lock": {
+      "$ref": "#/definitions/LockSettings"
     },
     "outputs": {
       "$ref": "#/definitions/OutputsConfig"
@@ -229,6 +241,26 @@
       },
       "additionalProperties": false
     },
+    "BellConfig": {
+      "description": "`[bell]`: what a program's bell does (xdg-system-bell). kokeWM makes no sound of its own.",
+      "type": "object",
+      "properties": {
+        "command": {
+          "description": "`command` (default none): a program started at a ring, with its arguments (no shell):\na player of a sound, say. A ring while the last one still runs starts none.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1
+        },
+        "visual": {
+          "description": "`visual` (default true): flash the frame of the window that rings, or the edge of the\noutput under the pointer for a program that names no window.",
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    },
     "Binding": {
       "type": "object",
       "properties": {
@@ -393,6 +425,30 @@
         "clickfinger"
       ]
     },
+    "ClientBlurSettings": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "Draw the blurs that applications ask for.",
+          "type": "boolean"
+        },
+        "radius": {
+          "description": "Deviation of the Gaussian blur in logical pixels. Zero does not blur.",
+          "type": "number",
+          "format": "double",
+          "maximum": 64.0,
+          "minimum": 0.0
+        },
+        "saturation": {
+          "description": "Saturation of the blurred background. One keeps its colors, zero makes it gray.",
+          "type": "number",
+          "format": "double",
+          "maximum": 2.0,
+          "minimum": 0.0
+        }
+      },
+      "additionalProperties": false
+    },
     "CloseEffect": {
       "type": "string",
       "enum": [
@@ -536,6 +592,14 @@
             }
           ]
         },
+        "client_blur": {
+          "description": "Blur of the background that applications ask for behind their windows.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/ClientBlurSettings"
+            }
+          ]
+        },
         "cube": {
           "description": "Appearance and movement of the workspace cube.",
           "allOf": [
@@ -642,6 +706,23 @@
       },
       "additionalProperties": false
     },
+    "GlobalShortcutSettings": {
+      "description": "The keys of the applications' global shortcuts, by application id and shortcut id. Both are listed by kokectl shortcuts list.",
+      "type": "object",
+      "properties": {
+        "auto_assign": {
+          "description": "Give shortcuts without keys here those their applications ask for, if they are free and hold Super or both Ctrl and Alt.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": {
+          "$ref": "#/definitions/ShortcutValue"
+        }
+      }
+    },
     "GroupSwitchEffect": {
       "type": "string",
       "enum": [
@@ -707,11 +788,37 @@
         "pointer": {
           "$ref": "#/definitions/PointerConfig"
         },
+        "tablet": {
+          "$ref": "#/definitions/TabletConfig"
+        },
         "touchpad": {
           "$ref": "#/definitions/TouchpadConfig"
         }
       },
       "additionalProperties": false
+    },
+    "KeyTable": {
+      "type": "object",
+      "properties": {
+        "consume": {
+          "description": "Take the key from the focused window. When false, the key also goes on to the window, and may be a modifier (\"Control_R\").",
+          "type": "boolean",
+          "default": true
+        },
+        "key": {
+          "description": "Keys as in the bindings, such as \"Ctrl+Alt+M\" or \"F13\".",
+          "type": "string"
+        },
+        "when_inhibited": {
+          "description": "Allow this shortcut while a client inhibits shortcuts.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "key"
+      ]
     },
     "Keyboard": {
       "type": "object",
@@ -738,6 +845,48 @@
         "variant": {
           "type": "string",
           "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "LeaseConfig": {
+      "description": "`[lease]`: the monitors a client may drive itself (drm-lease-v1; ADR-044). A VR headset\nneeds no entry here.",
+      "type": "object",
+      "properties": {
+        "connectors": {
+          "description": "Connectors to offer besides the headsets', such as `\"DP-3\"`. They are not outputs of\nthe desktop.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "LockSettings": {
+      "description": "`[lock]` as the file writes it.",
+      "type": "object",
+      "properties": {
+        "after": {
+          "description": "Seconds without input until the session is locked. Zero never locks it.",
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "maximum": 86400,
+          "minimum": 0
+        },
+        "before_sleep": {
+          "description": "Lock before the machine sleeps.",
+          "type": "boolean",
+          "default": true
+        },
+        "command": {
+          "description": "The program that locks the session (an ext-session-lock-v1 client) and its arguments.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       },
       "additionalProperties": false
@@ -805,6 +954,18 @@
         }
       },
       "additionalProperties": false
+    },
+    "PenButton": {
+      "description": "A pointer button for a pen's button.",
+      "type": "string",
+      "enum": [
+        "left",
+        "right",
+        "middle",
+        "back",
+        "forward",
+        "none"
+      ]
     },
     "PointerConfig": {
       "description": "`[input.pointer]`: the pointing devices' settings; what is not given is what libinput\nsets most devices to by default (set on every pointing device all the same).",
@@ -1026,9 +1187,26 @@
         "import_environment": {
           "description": "Import the session's environment into systemd and D-Bus and bring up\n`graphical-session.target` (m2-plan 3.37, fix 4); `None` leaves it to the session\n(`app::runtime`: on in a TTY session, off nested and headless). Only the start's\nvalue counts.",
           "type": "boolean"
+        },
+        "restore": {
+          "description": "Remember where the windows of the applications that ask for it are\n(xdg-session-management), and put them back when the application or the session starts\nagain (ADR-038).",
+          "type": "boolean",
+          "default": true
         }
       },
       "additionalProperties": false
+    },
+    "ShortcutValue": {
+      "description": "The keys, \"none\" for no keys, or a table with the keys and flags.",
+      "anyOf": [
+        {
+          "description": "Keys as in the bindings, such as \"Ctrl+Alt+M\", or \"none\".",
+          "type": "string"
+        },
+        {
+          "$ref": "#/definitions/KeyTable"
+        }
+      ]
     },
     "SnapPreviewSettings": {
       "type": "object",
@@ -1089,6 +1267,75 @@
           "const": "on-failure"
         }
       ]
+    },
+    "TabletConfig": {
+      "description": "`[input.tablet]`, for every tablet.",
+      "type": "object",
+      "properties": {
+        "area": {
+          "description": "The part of the tablet in use: x, y, width and height, as fractions of the tablet.",
+          "type": "array",
+          "default": [
+            0.0,
+            0.0,
+            1.0,
+            1.0
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 4,
+          "minItems": 4
+        },
+        "buttons": {
+          "description": "The pointer buttons a pen's first, second and third button stand for, where the\napplication does not take the tablet itself.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PenButton"
+          },
+          "maxItems": 3,
+          "minItems": 3
+        },
+        "display": {
+          "description": "The tablet is a display that turns with its output (by default as the kernel says).",
+          "type": "boolean"
+        },
+        "keep_aspect": {
+          "description": "Cut the part in use to the shape of what it spans, so that a circle stays one.",
+          "type": "boolean",
+          "default": false
+        },
+        "left_handed": {
+          "description": "The tablet lies the other way round.",
+          "type": "boolean",
+          "default": false
+        },
+        "output": {
+          "description": "What the tablet spans: `layout` (every output), `focused` (the output of the window\nwith the focus), or an output by its connector's name (every output while it is away).",
+          "type": "string",
+          "default": "layout"
+        },
+        "pressure_range": {
+          "description": "The pressures sent as none and as full, as fractions of the tablet's own.",
+          "type": "array",
+          "default": [
+            0.0,
+            1.0
+          ],
+          "items": {
+            "type": "number",
+            "format": "double"
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "relative": {
+          "description": "The tool moves the cursor as a mouse does (by default only a tablet's mouse does).",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
     },
     "TapButtonMap": {
       "description": "The buttons generated by one-, two- and three-finger taps in that order.",

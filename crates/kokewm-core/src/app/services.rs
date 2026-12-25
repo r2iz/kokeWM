@@ -45,7 +45,8 @@
 //!
 //! The programs of bindings (`Action::Spawn`) start here too, once each with the services'
 //! environment through the listening socket: they are reaped the same way, never started
-//! again, and sent SIGTERM at the exit (SIGTERM only: their groups are the user's).
+//! again, and sent SIGTERM at the exit (SIGTERM only: their groups are the user's). So does
+//! the bell's command, one at a time ([`ServiceLoop::start_bell_command`]).
 //!
 //! The services live in the loop data ([`ServiceHost`]); the event sources reach them
 //! through a [`ServiceLoop`].
@@ -238,11 +239,16 @@ pub(crate) struct Services {
     /// The programs started for bindings that have not exited, with the source that hears
     /// of their exit.
     programs: BTreeMap<Pid, RegistrationToken>,
+    /// The bell's command among them, while it runs.
+    bell: Option<Pid>,
     /// The watches of the socket-activated services' sockets.
     activations: BTreeMap<ServiceId, Activation>,
     /// The started processes whose exits could not be watched, sent SIGKILL and not reaped
     /// yet.
     unwatched: Vec<Pid>,
+    /// The process groups the instances that are over left (`sh -c 'waybar &'`), while there
+    /// are processes in them.
+    left: Vec<Pid>,
     /// Tests: how many of the next watches of a started process's exit fail.
     #[cfg(test)]
     exit_watches_to_fail: usize,
@@ -268,8 +274,10 @@ impl Services {
             kills: BTreeMap::new(),
             kill_after: KILL_AFTER,
             programs: BTreeMap::new(),
+            bell: None,
             activations: BTreeMap::new(),
             unwatched: Vec::new(),
+            left: Vec::new(),
             #[cfg(test)]
             exit_watches_to_fail: 0,
         }
@@ -371,6 +379,7 @@ impl Services {
         if self.programs.remove(&pid).is_some() {
             tracing::info!(pid = pid.as_raw(), ?status, "program exited");
         }
+        self.bell = self.bell.filter(|&bell| bell != pid);
     }
 
     /// The process of the instance `pid` of `svc` exited as `status`, and was reaped.
@@ -453,7 +462,9 @@ impl Services {
         if self.running.get(&svc).is_some_and(|i| {
             i.exit_watch.is_none() && i.departure_watch.is_none() && i.draining.is_none()
         }) {
-            self.running.remove(&svc);
+            let over = self.running.remove(&svc);
+            self.left.extend(over.map(|instance| instance.pid));
+            self.left.retain(|&group| !group_is_gone(group));
         }
     }
 
@@ -465,6 +476,13 @@ impl Services {
         self.running
             .values()
             .any(|instance| instance.pid == pid || group == Some(instance.pid))
+    }
+
+    /// Whether a service started the process `pid`: [`Self::serves`], or what an instance that
+    /// is over left in its process group.
+    pub(crate) fn has_started(&self, pid: Pid) -> bool {
+        let group = nix::unistd::getpgid(Some(pid));
+        self.serves(pid) || group.is_ok_and(|group| self.left.contains(&group))
     }
 
     /// The service whose running instance is the process `pid` itself (not one of its
@@ -486,6 +504,11 @@ impl Services {
     #[cfg(test)]
     pub(crate) fn pid(&self, svc: ServiceId) -> Option<Pid> {
         self.running.get(&svc).map(|i| i.pid)
+    }
+
+    /// Whether `pid`, a program [`ServiceLoop::start_program`] started, has not exited.
+    pub(crate) fn runs_program(&self, pid: Pid) -> bool {
+        self.programs.contains_key(&pid)
     }
 
     /// The pids of the programs that have not exited.
@@ -645,6 +668,18 @@ impl<D: 'static, H: ServiceHost + 'static> ServiceLoop<D, H> {
                 None
             }
         }
+    }
+
+    /// Starts `argv`, the bell's command, as [`Self::start_program`] does, unless the last one
+    /// still runs: clients ring at will, and a command that hangs would pile up.
+    pub(crate) fn start_bell_command(&self, host: &mut H, argv: &[String]) -> Option<Pid> {
+        if let Some(running) = host.services()?.bell {
+            tracing::debug!(pid = running.as_raw(), "the bell's last command still runs");
+            return None;
+        }
+        let pid = self.start_program(host, argv)?;
+        host.services()?.bell = Some(pid);
+        Some(pid)
     }
 
     /// Carries out `action`. Returns why the start it asked for was refused, if it was (see
