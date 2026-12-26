@@ -667,6 +667,11 @@ impl ShapeElement {
         }
     }
 
+    /// Whether it draws a shadow.
+    pub(super) fn is_shadow(&self) -> bool {
+        matches!(self.shape, SdfShape::Shadow { .. })
+    }
+
     /// The shape it draws.
     #[cfg(test)]
     pub(crate) fn shape(&self) -> &SdfShape {

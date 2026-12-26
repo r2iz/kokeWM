@@ -68,6 +68,7 @@ use crate::app::color::planned_colors;
 use crate::app::effects::Effect;
 use crate::app::policy::bridge;
 use crate::app::transitions::{self, AnimationCurve, AnimationEffect};
+use crate::capture::HideFrom;
 use crate::elements::effect::Radii;
 use crate::elements::ghost::GhostGlass;
 use crate::elements::layer::ClientClip;
@@ -103,6 +104,8 @@ pub(crate) struct FxImage {
     /// corners, for an image of its surfaces as they are: a ghost drawn from it shows that
     /// box alone, through them (`None`: the image whole).
     pub(crate) clip: Option<ClientClip>,
+    /// From which captures a ghost of it is hidden: as what closed was.
+    pub(crate) hidden: Option<HideFrom>,
 }
 
 /// What a seed's snapshot is for.
@@ -183,6 +186,9 @@ pub(crate) struct Closing {
     context: Option<SeedContext>,
     seeds: Vec<WaitingSeed>,
     frozen: Vec<(GhostId, ClosingFreeze)>,
+    /// The ghosts of what the rules hid as it closed (ADR-045 decision 5), until their images
+    /// come.
+    hidden: Vec<(GhostId, HideFrom)>,
 }
 
 impl State {
@@ -293,6 +299,7 @@ impl State {
                 image: start.area,
             };
             self.freeze_close(ghost, freeze);
+            self.hide_ghost(ghost, self.window_hidden(id));
             self.redraw_moved();
         }
     }
@@ -360,8 +367,16 @@ impl State {
         }
         if let Some(ghost) = self.fx.fade_out(key, area, &choice, now) {
             self.queue_seed(SeedFor::Ghost(ghost), seed, None);
+            self.hide_ghost(ghost, self.surface_hidden(surface));
             self.redraw_moved();
         }
+    }
+
+    /// What closed as `ghost` was `hidden`.
+    fn hide_ghost(&mut self, ghost: GhostId, hidden: Option<HideFrom>) {
+        let fx = &self.fx;
+        self.closing.hidden.retain(|(g, _)| fx.has_ghost(*g));
+        self.closing.hidden.extend(hidden.map(|from| (ghost, from)));
     }
 
     /// Whether a snapshot may be taken now: some output is lit (else nothing would draw what
@@ -528,13 +543,15 @@ impl State {
         clip: Option<ClientClip>,
     ) {
         let (image, effect) = match what {
-            SeedFor::Ghost(_) => (
+            SeedFor::Ghost(ghost) => (
                 snapshot.map(|snapshot| FxImage {
                     src: smithay::utils::Rectangle::from_size(snapshot.content().to_f64()),
                     snapshot,
                     id: Id::new(),
                     glasses,
                     clip,
+                    hidden: (self.closing.hidden.iter())
+                        .find_map(|(g, from)| (*g == ghost).then_some(*from)),
                 }),
                 Effect::Zap,
             ),
@@ -545,6 +562,7 @@ impl State {
                     src,
                     glasses: Rc::from([]),
                     clip,
+                    hidden: None,
                 }),
                 Effect::Crossfade,
             ),
@@ -590,6 +608,7 @@ impl State {
     pub(crate) fn end_ghosts(&mut self) {
         self.closing.seeds.clear();
         self.closing.frozen.clear();
+        self.closing.hidden.clear();
         self.fx.end_images();
     }
 
@@ -626,6 +645,7 @@ impl State {
                 decodes: ghost.image.snapshot.decodes().to_vec(),
                 glass: Default::default(),
                 clip: ghost.image.clip,
+                hidden: ghost.image.hidden,
             };
             let scene = match &out {
                 Some(out) => scene.with_glasses(ghost.image.glasses.clone(), out),

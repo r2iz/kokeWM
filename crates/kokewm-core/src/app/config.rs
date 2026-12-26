@@ -365,6 +365,11 @@ impl State {
             // refused, and the next one drawn without waiting for the window to change.
             self.capture_changed();
         }
+        if self.config().capture.hide != previous.capture.hide {
+            let rules = self.config().capture.hide.len();
+            tracing::info!(rules, by = "configuration", "what the captures hide");
+            self.capture_rules_changed();
+        }
         if self.config().input.keyboard != previous.input.keyboard {
             let keyboard = self.config().input.keyboard.clone();
             // `parse` compiled this keymap; should it fail now, the WARN is set_xkb's and

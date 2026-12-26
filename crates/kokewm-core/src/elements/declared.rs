@@ -38,6 +38,7 @@ use super::scene::{
     EffectNamespace, OutputElement, SceneCover, SceneDecoration, SceneElements, SceneSnapshot,
     SceneThumbnail, SceneWindow,
 };
+use super::withheld::blacked_out;
 
 /// What a declared overview mode draws on its output (O2): its nodes over its background.
 #[derive(Debug)]
@@ -191,9 +192,12 @@ where
                 windows, panels, ..
             } => {
                 for w in windows {
-                    drawn
-                        .elements
-                        .extend(node_picture(r, node, w, out, ns, color));
+                    let picture = Vec::from_iter(node_picture(r, node, w, out, ns, color));
+                    (drawn.elements).extend(if color.withheld.hides_window(&w.window) {
+                        blacked_out(picture, None, out, ns)
+                    } else {
+                        picture
+                    });
                 }
                 (&[], *panels, None)
             }

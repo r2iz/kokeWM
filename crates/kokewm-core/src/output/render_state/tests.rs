@@ -953,6 +953,7 @@ fn overlays_cover_the_windows_and_the_cursor_covers_them() {
         ime_popups: Vec::new(),
         snap_preview: None,
         captures: Vec::new(),
+        redacted: Vec::new(),
         effects: Default::default(),
         fade: None,
         overview: None,

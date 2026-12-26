@@ -5,7 +5,8 @@
 //! is lost when a test says): an output's on its frames, a toplevel's and the cursor's on
 //! offscreens of their own; what paces a captured window that no output shows; the INFO
 //! lines of their starts and ends; a shared window's Captured look (`shared`); what a
-//! locked session keeps from them (`locked`).
+//! locked session keeps from them (`locked`), and the rules that hide windows and panels
+//! (`hidden`).
 
 use std::time::Duration;
 
@@ -34,6 +35,7 @@ use crate::testkit::log_capture::capture;
 use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
 
+mod hidden;
 mod locked;
 mod screencopy;
 mod shared;

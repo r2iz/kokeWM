@@ -94,7 +94,7 @@ pub(super) struct Settings {
     #[serde(deserialize_with = "table")]
     scheduler: SchedulerConfig,
     #[serde(deserialize_with = "table")]
-    capture: CaptureConfig,
+    capture: capture::Settings,
     #[serde(deserialize_with = "table")]
     ui: UiConfig,
     #[serde(deserialize_with = "table")]
@@ -339,7 +339,7 @@ impl Settings {
             animations: self.animations.into_config(problems),
             vrr: self.vrr.into_config(problems),
             scheduler: self.scheduler,
-            capture: self.capture,
+            capture: self.capture.into_config(problems),
             ui: self.ui,
             agent: self.agent,
             lease: self.lease,

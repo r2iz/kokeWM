@@ -820,7 +820,8 @@ impl State {
     /// When the capture engine is to run next (a paced sink's deadline, a cast's new size,
     /// the end of a capture tone's hold, `app::capture`'s `tone`, the next turn of a shared
     /// window's Captured look, `app::capture`'s `shared`, the next follow of a moving
-    /// decoration that a share of its window's frame shows, `app::capture`'s `motion`, the next
+    /// decoration that a share of its window's frame shows, `app::capture`'s `motion`, the end
+    /// of a wait of captures something is hidden from, `app::capture`'s `redacted`, the next
     /// step of a window shot, `app::screenshot`'s `window`): the backends wake the loop then
     /// and call [`Self::capture_deadline_passed`]. A deadline the last wake did not move on
     /// (nothing was drawn) is [`WAKE_AGAIN`] after it; a look's turn, a decoration's motion and
@@ -840,8 +841,8 @@ impl State {
     }
 
     /// When the capture engine's own work is due (a paced sink's deadline, a cast's new size,
-    /// a tone's hold's end; [`WAKE_AGAIN`] after a wake that did not move it on): the
-    /// capture deadline but for a shared window's look.
+    /// a tone's hold's end, the end of a wait since a draw that failed; [`WAKE_AGAIN`] after a
+    /// wake that did not move it on): the capture deadline but for a shared window's look.
     fn paced_capture_deadline(&self) -> Option<MonoTime> {
         let offers = self
             .screencast
@@ -855,6 +856,7 @@ impl State {
             .into_iter()
             .chain(offers)
             .chain(self.capture.tones().deadline())
+            .chain(self.redacted_captures_deadline())
             .min();
         next.map(|next| match self.screencast.woken {
             Some(woken) if next <= woken => woken.checked_add(WAKE_AGAIN).unwrap_or(woken),
@@ -873,6 +875,7 @@ impl State {
         }
         self.screencast.woken = Some(now);
         self.capture.tones_mut().woke(now);
+        self.redacted_captures_due(now);
         self.offer_due(now);
         self.redraw_moved();
     }

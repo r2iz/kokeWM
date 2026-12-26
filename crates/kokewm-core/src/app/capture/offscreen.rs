@@ -73,7 +73,7 @@ pub(crate) struct OffscreenWork {
 
 impl OffscreenWork {
     /// Captures encoded from an offscreen as it is: they sample no client buffer.
-    fn captures(point: GpuPoint) -> Self {
+    pub(super) fn captures(point: GpuPoint) -> Self {
         Self {
             point,
             client_buffers: Vec::new(),
@@ -597,7 +597,7 @@ impl Undressings {
 }
 
 /// A failure to draw an offscreen before anything was submitted.
-fn render_error(e: impl std::error::Error + Send + Sync + 'static) -> FrameError {
+pub(super) fn render_error(e: impl std::error::Error + Send + Sync + 'static) -> FrameError {
     FrameError {
         error: PresentError::Render(Box::new(e)),
         client_buffers: Vec::new(),

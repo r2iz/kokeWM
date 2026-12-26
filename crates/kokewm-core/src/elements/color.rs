@@ -39,6 +39,7 @@ use smithay::wayland::compositor::{TraversalAction, with_surface_tree_downward};
 
 use super::commit::DrawnBits;
 use super::scene::SurfaceElement;
+use super::withheld::Withheld;
 
 /// The color a surface's content is drawn in: how its samples read into the blend space,
 /// and the id of the elements that draw it so (its color revision's: another one with each
@@ -184,19 +185,22 @@ impl RootSurfaces {
 /// The colors a scene draws its surfaces in (m5b-plan 4.2): where it finds each surface's
 /// (`None`: every surface is untagged), and the target of the output it is drawn for: the
 /// output's drawing color (its render state's, CP-M5b-0's D-4: the color of the frames from
-/// the first one of a new color on, not the one advertised once a frame showed it).
+/// the first one of a new color on, not the one advertised once a frame showed it); and the
+/// roots drawn as black instead, in a scene of the captures' own.
 #[derive(Clone, Debug)]
 pub(crate) struct SceneColor {
     pub(crate) surfaces: Option<Rc<dyn SurfaceColors>>,
     pub(crate) target: AdaptTarget,
+    pub(crate) withheld: Withheld,
 }
 
 impl Default for SceneColor {
-    /// No surface has a color; an SDR output's target.
+    /// No surface has a color; an SDR output's target; every root is drawn as it is.
     fn default() -> Self {
         Self {
             surfaces: None,
             target: AdaptTarget::sdr(),
+            withheld: Withheld::default(),
         }
     }
 }
@@ -603,7 +607,7 @@ mod tests {
             let colors = std::rc::Rc::new(EverySurface::default());
             let scene = SceneColor {
                 surfaces: Some(colors.clone()),
-                target: AdaptTarget::sdr(),
+                ..SceneColor::default()
             };
             let tree = scene.tree(window.toplevel().expect("a toplevel").wl_surface());
             assert_eq!(tree.decodes().count(), asked);

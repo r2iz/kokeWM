@@ -28,6 +28,7 @@ use crate::app::ui::paint::decorations::UiShows;
 use crate::app::ui::paint::testing::decoration_for;
 use crate::app::ui::text_cache::UiTextureStore;
 use crate::app::window_layers::bent::testing::ssd;
+use crate::config::ModContext;
 use crate::output::capture::{CaptureDest, CaptureEncode, HostFormat, HostImage};
 use crate::testkit::client::{
     ClientColorManager, ClientImageDescription, ClientToplevel, DecorationMode, ParamsRequest,
@@ -1328,4 +1329,38 @@ fn a_shot_without_a_usable_spool_is_refused() {
     );
     assert!(!path.exists(), "nothing made");
     assert_eq!(fixture.state().window_shots_under_way(), 0);
+}
+
+/// ADR-045 decision 4: a shot of a window hidden from every capture is refused, and fails when
+/// the rule comes to match before it is drawn; one hidden from the shares alone is taken.
+#[test]
+fn a_shot_of_a_window_hidden_from_every_capture_is_refused() {
+    let rule = |from: &str| format!("[[capture.hide]]\ntitle = \"Vault\"\nfrom = \"{from}\"\n");
+    let config = tempfile::tempdir().expect("a directory");
+    let write = |rules: &str| fs::write(config.path().join("config.toml"), rules).expect("a file");
+    let (mut fixture, _base, _spool) = rig(false);
+    let (mut app, toplevel, _window) = mapped(&mut fixture);
+    app.set_title(toplevel, "Vault").expect("a title");
+    app.commit(toplevel).expect("a commit");
+    fixture.settle(&mut [&mut app]).expect("settled");
+    write(&rule("shares"));
+    let dir = config.path().to_owned();
+    fixture.state_mut().start_config(Some(dir), ModContext::Tty);
+    let mut drawer = FakeCaptureDrawer::new();
+    let ticket = shoot(&mut fixture, None);
+    let encodes = step(&mut fixture);
+    draw(&mut drawer, encodes);
+    written(settled(&mut fixture, &ticket));
+
+    let waiting = shoot(&mut fixture, None);
+    write(&rule("captures"));
+    fixture.state_mut().reload_config().expect("reloaded");
+    assert!(step(&mut fixture).is_empty(), "not drawn");
+    let why = failed(settled(&mut fixture, &waiting));
+    assert!(why.contains("capture.hide"), "{why}");
+    let refused = fixture.state_mut().shoot_window(None, true);
+    assert!(
+        matches!(&refused, Err(ShotRefusal::Refused(why)) if why.contains("capture.hide")),
+        "{refused:?}"
+    );
 }

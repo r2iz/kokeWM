@@ -38,10 +38,11 @@ use super::scene::{
     CaptureContent, EffectNamespace, OutputElement, OverlayKey, ScanoutShape, SceneAnnotations,
     SceneBackdrop, SceneCover, SceneCursor, SceneCursorDecoration, SceneElements, SceneFade,
     SceneImage, SceneIndicator, SceneLayer, SceneOverlay, ScenePost, SceneScanoutShape,
-    SceneSnapPreview, SceneSnapshot, SceneSolid, SceneWindow, SurfaceElement, fullscreen_elements,
-    layer_elements, lock_surface_elements, surface_elements, surface_tree_elements,
-    surface_tree_surfaces, window_elements,
+    SceneSnapPreview, SceneSnapshot, SceneSolid, SceneSurface, SceneWindow, SurfaceElement,
+    fullscreen_elements, layer_elements, lock_surface_elements, surface_elements,
+    surface_tree_elements, surface_tree_surfaces, window_elements,
 };
+use super::withheld::{Withheld, blacked_out};
 use crate::geom_bridge::{
     buffer_size_to_smithay, point_to_smithay, rect_to_smithay, render_scale_to_smithay,
 };
@@ -295,20 +296,9 @@ where
     let color = SceneColor {
         surfaces: scene.surface_colors.clone(),
         target,
+        withheld: Withheld::default(),
     };
-    let cursor_image = scene
-        .cursor
-        .iter()
-        .filter_map(|cursor| match cursor {
-            SceneCursor::Image(image) => Some(image.key),
-            SceneCursor::Surface(_) => None,
-        })
-        .chain(scene.cursor_decoration.iter().map(|d| d.picture.key));
-    let overlays = || scene.overlays.iter().map(OverlayRef::from);
-    let kept: Vec<OverlayKey> = cursor_image.chain(overlays().map(|o| o.key())).collect();
-    cache.retain(&kept);
     let mut elements = Vec::new();
-    let mut unplaced = Vec::new();
     if let Some(indicator) = &scene.indicator {
         elements.extend(
             indicator_element(indicator, out)
@@ -329,6 +319,64 @@ where
             .map(ScanoutElement::shapes)
             .map(OutputElement::Scanout),
     );
+    let shown = shown_elements(r, scene, out, cache, &color)?;
+    elements.extend(shown.elements);
+    Ok(SceneElements {
+        elements,
+        unplaced: shown.unplaced,
+    })
+}
+
+/// As [`output_elements_at`] for a scene of the captures' own (ADR-045 decision 3): what
+/// `withheld` names is black, what only the scanout shows is left out, and so is what would
+/// leave a part of this scene in the display's ([`OutputElement::writes_shared`]).
+pub(crate) fn redacted_elements<R>(
+    r: &mut R,
+    scene: &SceneSnapshot,
+    withheld: &Withheld,
+    out: &OutputFrame,
+    cache: &mut OverlayCache,
+    target: AdaptTarget,
+) -> Result<SceneElements<R>, R::Error>
+where
+    R: EffectRenderer + ImportAll + ImportMem,
+    R::TextureId: Clone + 'static,
+{
+    let color = SceneColor {
+        surfaces: scene.surface_colors.clone(),
+        target,
+        withheld: withheld.clone(),
+    };
+    let mut shown = shown_elements(r, scene, out, cache, &color)?;
+    shown.elements.retain(|e| !e.writes_shared());
+    Ok(shown)
+}
+
+/// The elements of `scene` on `out` that the captures show too, front to back, in `color`.
+fn shown_elements<R>(
+    r: &mut R,
+    scene: &SceneSnapshot,
+    out: &OutputFrame,
+    cache: &mut OverlayCache,
+    color: &SceneColor,
+) -> Result<SceneElements<R>, R::Error>
+where
+    R: EffectRenderer + ImportAll + ImportMem,
+    R::TextureId: Clone + 'static,
+{
+    let cursor_image = scene
+        .cursor
+        .iter()
+        .filter_map(|cursor| match cursor {
+            SceneCursor::Image(image) => Some(image.key),
+            SceneCursor::Surface(_) => None,
+        })
+        .chain(scene.cursor_decoration.iter().map(|d| d.picture.key));
+    let overlays = || scene.overlays.iter().map(OverlayRef::from);
+    let kept: Vec<OverlayKey> = cursor_image.chain(overlays().map(|o| o.key())).collect();
+    cache.retain(&kept);
+    let mut elements = Vec::new();
+    let mut unplaced = Vec::new();
     if let Some(post) = &scene.post {
         elements.push(OutputElement::Solid(post_marker(post, out)));
     }
@@ -367,7 +415,7 @@ where
                 // on its plane), or instead of it (m6-plan 4.8, 12 の 27).
                 let mut picture = None;
                 if let Some(decoration) = &scene.cursor_decoration {
-                    let hdr = target.gamut() == TargetGamut::Bt2020;
+                    let hdr = color.target.gamut() == TargetGamut::Bt2020;
                     match policy_cursor_plane(r, decoration, out, cache, hdr)? {
                         Ok(plane) => picture = plane.map(CursorPiece::Picture),
                         Err(e) => unplaced.push(e),
@@ -407,9 +455,9 @@ where
                 elements.extend(plain.map(OutputElement::Cursor));
                 elements.extend(policy.map(OutputElement::Cursor));
                 if let Some(icon) = &scene.drag_icon {
-                    let icon = surface_tree_elements(r, icon, out, &color);
-                    elements.extend(icon.elements);
-                    unplaced.extend(icon.unplaced);
+                    let drawn = tree_elements(r, icon, scene, out, color);
+                    elements.extend(drawn.elements);
+                    unplaced.extend(drawn.unplaced);
                 }
                 continue;
             }
@@ -426,7 +474,7 @@ where
                 };
                 if let Some(tree) = &lock.surface {
                     let surface =
-                        lock_surface_elements(r, tree, out, scene.scanout.as_ref(), &color);
+                        lock_surface_elements(r, tree, out, scene.scanout.as_ref(), color);
                     elements.extend(surface.elements);
                     unplaced.extend(surface.unplaced);
                 }
@@ -440,19 +488,19 @@ where
                 // cube drawing its faces itself, or a declared mode's nodes (O2).
                 let mut opaque = false;
                 if let Some(overview) = &scene.overview {
-                    let drawn = overview_elements(r, overview, out, scene.effects, &color);
+                    let drawn = overview_elements(r, overview, out, scene.effects, color);
                     elements.extend(drawn.elements);
                     unplaced.extend(drawn.unplaced);
                     opaque |= overview.hides_behind();
                 }
                 if let Some(cube) = &scene.cube {
-                    let drawn = cube_elements(r, cube, scene, out, scene.effects, &color);
+                    let drawn = cube_elements(r, cube, scene, out, scene.effects, color);
                     elements.extend(drawn.elements);
                     unplaced.extend(drawn.unplaced);
                     opaque |= cube.background.color.a() >= 1.0;
                 }
                 if let Some(declared) = &scene.declared {
-                    let drawn = declared_elements(r, declared, scene, out, scene.effects, &color);
+                    let drawn = declared_elements(r, declared, scene, out, scene.effects, color);
                     elements.extend(drawn.elements);
                     unplaced.extend(drawn.unplaced);
                     opaque |= declared.hides_behind();
@@ -464,19 +512,19 @@ where
                 continue;
             }
             SceneLayer::Windows => {
-                let windows = surface_elements(r, scene, out, &color);
+                let windows = surface_elements(r, scene, out, color);
                 elements.extend(scene.client_glasses.behind(scene, windows.elements));
                 unplaced.extend(windows.unplaced);
                 continue;
             }
             SceneLayer::Fullscreen => {
-                let windows = fullscreen_elements(r, scene, out, &color);
+                let windows = fullscreen_elements(r, scene, out, color);
                 elements.extend(scene.client_glasses.behind(scene, windows.elements));
                 unplaced.extend(windows.unplaced);
                 continue;
             }
             SceneLayer::Overlay | SceneLayer::Top | SceneLayer::Bottom | SceneLayer::Background => {
-                let panels = layer_elements(r, scene, layer, out, &color);
+                let panels = layer_elements(r, scene, layer, out, color);
                 elements.extend(scene.client_glasses.behind(scene, panels.elements));
                 unplaced.extend(panels.unplaced);
                 continue;
@@ -502,7 +550,7 @@ where
             }
             SceneLayer::ImePopup => {
                 for tree in &scene.ime_popups {
-                    let popup = surface_tree_elements(r, tree, out, &color);
+                    let popup = tree_elements(r, tree, scene, out, color);
                     elements.extend(scene.client_glasses.behind(scene, popup.elements));
                     unplaced.extend(popup.unplaced);
                 }
@@ -524,6 +572,26 @@ where
         );
     }
     Ok(SceneElements { elements, unplaced })
+}
+
+/// The elements of the surface tree of `tree` (a drag's icon, an input method's popup) in
+/// `scene` on `out`, black if it is withheld.
+fn tree_elements<R>(
+    r: &mut R,
+    tree: &SceneSurface,
+    scene: &SceneSnapshot,
+    out: &OutputFrame,
+    color: &SceneColor,
+) -> SceneElements<R>
+where
+    R: EffectRenderer + ImportAll,
+    R::TextureId: Clone + 'static,
+{
+    let mut placed = surface_tree_elements(r, tree, out, color);
+    if color.withheld.hides_tree(&tree.surface) {
+        placed.elements = blacked_out(placed.elements, None, out, scene.effects);
+    }
+    placed
 }
 
 /// The pieces of a client's cursor surface tree (`surfaces`, front to back) in their colors
@@ -1268,6 +1336,7 @@ mod tests {
             ime_popups: Vec::new(),
             snap_preview: None,
             captures: Vec::new(),
+            redacted: Vec::new(),
             effects: Default::default(),
             fade: None,
             overview: None,
@@ -1549,6 +1618,7 @@ mod tests {
             ime_popups: Vec::new(),
             snap_preview: None,
             captures: Vec::new(),
+            redacted: Vec::new(),
             effects: Default::default(),
             fade: None,
             overview: None,
@@ -1942,6 +2012,7 @@ mod tests {
             ime_popups: Vec::new(),
             snap_preview: None,
             captures: Vec::new(),
+            redacted: Vec::new(),
             effects: Default::default(),
             fade: None,
             overview: None,
@@ -2014,6 +2085,7 @@ mod tests {
             ime_popups: Vec::new(),
             snap_preview: None,
             captures: Vec::new(),
+            redacted: Vec::new(),
             effects: Default::default(),
             fade: None,
             overview: None,

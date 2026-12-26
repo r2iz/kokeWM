@@ -447,6 +447,7 @@ fn ghost_of(
         decodes: Vec::new(),
         glass: Default::default(),
         clip: None,
+        hidden: None,
     }
     .with_glasses(glasses.into(), out)
 }

@@ -57,6 +57,7 @@ use smithay::reexports::wayland_server::Display;
 use super::State;
 use super::actions::{self, Launcher};
 use super::agent::Authority;
+use super::capture::redacted::DrawnAs;
 use super::cli::{BackendConfig, LaunchConfig, ValidationMode};
 use super::clock::MonotonicClock;
 use super::clock_log;
@@ -86,6 +87,7 @@ use super::supervisor::ServiceId;
 use crate::backend::headless::{Flip, SyntheticVblanks};
 use crate::backend::tty::node::render_nodes;
 use crate::config::ModContext;
+use crate::elements::scene::SceneSnapshot;
 use crate::input::OutputId;
 use crate::output::configure::{DesiredColor, HeadId, KmsStep, Mode, Power};
 use crate::output::headless::OffscreenPresenter;
@@ -957,7 +959,12 @@ impl HeadlessApp {
             head.output.scene_mut(),
             result.as_ref().err(),
         );
+        let (id, drawn_as) = (head.id, DrawnAs::of(&head.output));
+        let drew = result.is_ok();
         self.presented(index, t_render, result);
+        if drew {
+            self.draw_redacted_captures(id, drawn_as, &snapshot);
+        }
     }
 
     /// Hands a present of output `index`, started at `t_render`, to its pacing and stats.
@@ -1120,6 +1127,22 @@ impl HeadlessApp {
         }
         let completed = self.runtime.completed().ok()?;
         Some(self.frames_in_flight.submitted(point, completed))
+    }
+
+    /// Draws the captures of output `id` that something in `snapshot` is hidden from, which the
+    /// output drew as `drawn_as` says (ADR-045), and keeps what they sample.
+    fn draw_redacted_captures(
+        &mut self,
+        id: OutputId,
+        drawn_as: DrawnAs,
+        snapshot: &SceneSnapshot,
+    ) {
+        if snapshot.redacted.is_empty() || self.recovery.blocks_rendering() {
+            return;
+        }
+        for (point, buffers) in (self.runtime).draw_redacted_captures(id, drawn_as, snapshot) {
+            self.hold_until(point, buffers);
+        }
     }
 
     /// Keeps a frame's client buffers until the GPU completes `point`.

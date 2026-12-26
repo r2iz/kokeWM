@@ -54,6 +54,7 @@ use super::screenshot::memory::{
     DesktopPicture, Drawn, PictureFailure, PictureReceipt, PngPicture, Witness, picture_channel,
 };
 use super::windows::{geometry_size, root_surface};
+use crate::capture::Audience;
 use crate::input::OutputId;
 use crate::wm::WindowId;
 
@@ -753,7 +754,9 @@ impl State {
             Scope::Window(id) => {
                 if !self.windows.is_mapped(id) {
                     Err(ObserveError::TargetUnavailable)
-                } else if self.window_is_protected(id) {
+                } else if self.window_is_protected(id)
+                    || self.window_hidden_from(id, Audience::Shot)
+                {
                     Err(ObserveError::ProtectedContent)
                 } else if !self.agent_eligible(id) {
                     Err(ObserveError::TargetUnavailable)

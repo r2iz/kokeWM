@@ -270,6 +270,18 @@
 ## bar and border as kokeWM draws them, without the shadow and the decoration's shader
 ## fills; glass as its tint) or "none" (the window alone, as before 2026-11-27). A running
 ## share takes a change as a new size.
+## [[capture.hide]]: a window or a panel that captures show as black, while your screen shows
+## it as ever. app_id and title pick windows (both given: a window both match), namespace picks
+## panels and notifications (layer-shell surfaces); each matches the whole name, and an
+## asterisk any characters. from: "shares" (screen shares and recorders, also tools such as
+## grim, which kokeWM cannot tell from them) or "captures" (kokeWM's own screenshots and
+## agents besides). A title and what its window shows do not change at once: hide by app_id
+## what must never show. A saved change takes effect in running shares.
+##   [[capture.hide]]
+##   app_id = "org.keepassxc.KeePassXC"
+##   from = "captures"
+##   [[capture.hide]]
+##   namespace = "notifications"
 #[capture]
 #indicator = "badge"
 #policy_cursor = "theme"

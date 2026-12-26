@@ -17,7 +17,7 @@
       "$ref": "#/definitions/BindingSettings"
     },
     "capture": {
-      "$ref": "#/definitions/CaptureConfig"
+      "$ref": "#/definitions/CaptureSettings"
     },
     "cursor": {
       "$ref": "#/definitions/CursorConfig"
@@ -381,12 +381,19 @@
         }
       ]
     },
-    "CaptureConfig": {
-      "description": "`[capture]`: what the outputs show while anything captures (m6-plan 4.6 and 3 の 41), what\na capture gets while a cursor of the policy's shows (judgment-log 140), and what a share of\na window shows around it (judgment-log 144).",
+    "CaptureSettings": {
+      "description": "What the outputs show while anything captures, and what the captures show.",
       "type": "object",
       "properties": {
+        "hide": {
+          "description": "Windows and panels that captures show as black. Any matching rule hides.",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/HideSettings"
+          }
+        },
         "indicator": {
-          "description": "`indicator`: `\"badge\"` (the default) or `\"none\"`.",
+          "description": "What the outputs show while anything captures.",
           "allOf": [
             {
               "$ref": "#/definitions/IndicatorStyle"
@@ -399,7 +406,7 @@
           "default": false
         },
         "policy_cursor": {
-          "description": "`policy_cursor`: `\"theme\"` (the default), `\"embed\"` or `\"image\"`.",
+          "description": "What a capture whose consumer draws the cursor itself gets for a cursor of the policy's.",
           "allOf": [
             {
               "$ref": "#/definitions/PolicyCursorCapture"
@@ -407,7 +414,7 @@
           ]
         },
         "window_decoration": {
-          "description": "`window_decoration`: `\"frame\"` (the default) or `\"none\"`: what a share of a window\nshows around it.",
+          "description": "What a share of a window shows around it.",
           "allOf": [
             {
               "$ref": "#/definitions/WindowDecorationCapture"
@@ -728,6 +735,74 @@
       "enum": [
         "fade",
         "slide"
+      ]
+    },
+    "HideFrom": {
+      "description": "Which captures something is hidden from: the later, the more of them.",
+      "type": "string",
+      "enum": [
+        "shares",
+        "captures"
+      ]
+    },
+    "HideSettings": {
+      "type": "object",
+      "properties": {
+        "app_id": {
+          "description": "Match a window's entire app ID. An asterisk matches any sequence of characters.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "from": {
+          "description": "Which captures show it as black.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/HideFrom"
+            }
+          ]
+        },
+        "namespace": {
+          "description": "Match a layer-shell surface's entire namespace. An asterisk matches any sequence of\ncharacters.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "title": {
+          "description": "Match a window's entire title. An asterisk matches any sequence of characters.",
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^\\u0000]+$"
+        }
+      },
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "app_id": false,
+            "title": false
+          },
+          "required": [
+            "namespace"
+          ]
+        },
+        {
+          "properties": {
+            "namespace": false
+          },
+          "anyOf": [
+            {
+              "required": [
+                "app_id"
+              ]
+            },
+            {
+              "required": [
+                "title"
+              ]
+            }
+          ]
+        }
       ]
     },
     "IconsConfig": {

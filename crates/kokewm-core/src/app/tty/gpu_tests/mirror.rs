@@ -24,6 +24,7 @@ use smithay::backend::renderer::damage::Error as DamageError;
 use wayland_protocols::wp::color_management::v1::client::wp_color_manager_v1::{
     Primaries, TransferFunction,
 };
+use wayland_protocols_wlr::layer_shell::v1::client::zwlr_layer_shell_v1::Layer;
 
 use super::heads::on_desk;
 use super::{FakeChain, Session, since};
@@ -41,7 +42,9 @@ use crate::input::InputEvent;
 use crate::output::PresentError;
 use crate::output::configure::{DesiredColor, HeadId, Shows};
 use crate::output::render_state::{FrameError, InvalidateReason, RENDER_FAILED};
-use crate::testkit::client::{ClientToplevel, ParamsRequest, ShmContents, TestClient};
+use crate::testkit::client::{
+    CaptureFrameState, ClientToplevel, LayerSpec, ParamsRequest, ShmContents, TestClient,
+};
 use crate::testkit::fake_cursor::FakeCursorTheme;
 use crate::testkit::fake_scanout::FakePlanes;
 use crate::testkit::fake_tty::ConfigRefusal;
@@ -330,6 +333,79 @@ fn the_picture_is_upright_whichever_of_the_two_is_turned() {
     for bar in [(0, 60), (85, 60), (234, 60), (319, 60)] {
         assert_eq!(rgb(&shown, bar), BLACK, "the bar at {bar:?}");
     }
+    s.end();
+}
+
+/// ADR-045: a capture of a turned output is black where a hidden window shows, and as the
+/// output everywhere else, pixel for pixel. The output shows the window, and so does its mirror
+/// (a screen of the user's, no capture).
+#[test]
+fn a_hidden_window_is_black_in_the_capture_of_a_turned_source_and_shows_on_its_mirror() {
+    const HIDDEN: (i32, i32) = (100, 80);
+    let env = GpuTestEnv::new(
+        "a_hidden_window_is_black_in_the_capture_of_a_turned_source_and_shows_on_its_mirror",
+    );
+    let second = env.second_device();
+    let dir = outputs("transform = \"90\"", "mirror = \"DP-2\"");
+    let rules = "[capture]\nindicator = \"none\"\n[[capture.hide]]\ntitle = \"*\"\n";
+    std::fs::write(dir.path().join("config.toml"), rules).expect("written");
+    let mut s = start(&dir);
+    let mut client = s.connect();
+    s.show_white(&mut client, (30.0, 140.0), HIDDEN);
+    let bar = LayerSpec::top_panel(Layer::Top, 20).on("DP-2");
+    let panel = client.create_layer_surface(&bar).expect("a panel");
+    let configured = client.sync();
+    s.until(&mut client, "the panel is configured", |_, c| {
+        c.is_synced(configured)
+    });
+    client.ack_layer_and_attach(panel).expect("a drawn panel");
+    let drawn = client.sync();
+    s.until(&mut client, "the panel is drawn", |_, c| c.is_synced(drawn));
+    s.until_at_rest(&mut client);
+
+    let session = client.capture_output("DP-2", false).expect("a session");
+    s.until(&mut client, "the session is told its buffers", |_, c| {
+        c.capture_constraints(session).is_some_and(|k| k.dones > 0)
+    });
+    let (width, height) = DP2_MODE;
+    let frame = client
+        .capture_frame(session, width, height)
+        .expect("a frame");
+    s.until(&mut client, "the frame is ready", |_, c| {
+        c.capture_frame_state(frame) == Some(CaptureFrameState::Ready)
+    });
+    s.until_at_rest(&mut client);
+    let captured = client.capture_frame_pixels(frame).expect("the buffer");
+    let screen = s.picture_on(DP2, &second);
+    let (mut hidden, mut white) = (0, 0);
+    for (n, pixel) in captured
+        .chunks(4)
+        .take((width * height) as usize)
+        .enumerate()
+    {
+        let at = (n as u32 % width as u32, n as u32 / width as u32);
+        let got = [pixel[2], pixel[1], pixel[0]];
+        let shown = rgb(&screen, at);
+        white += usize::from(shown == WHITE);
+        if got != shown {
+            assert_eq!((got, shown), (BLACK, WHITE), "{at:?}");
+            hidden += 1;
+        }
+    }
+    let of = |(w, h): (i32, i32)| (w * h) as usize;
+    assert_eq!(hidden, of(HIDDEN), "the window alone");
+    assert_eq!(
+        white,
+        of(HIDDEN) + of((360, 20)),
+        "the window and the panel"
+    );
+
+    // DP-2 shows 360x600: 0.4 of each on DP-4.
+    let mirror = s.picture_on(DP4, &second);
+    let all = (0..mirror.height).flat_map(|y| (0..mirror.width).map(move |x| (x, y)));
+    let white = all.filter(|&at| rgb(&mirror, at) == WHITE).count();
+    // The panel is 144x8 there, the window 40x32.
+    assert!(white > 142 * 6 + 38 * 30, "both on the mirror: {white}");
     s.end();
 }
 

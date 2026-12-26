@@ -38,6 +38,7 @@ mod color_budget;
 mod counts;
 mod crossfades;
 mod ghosts;
+mod hidden;
 mod locked;
 mod losses;
 mod shader_losses;

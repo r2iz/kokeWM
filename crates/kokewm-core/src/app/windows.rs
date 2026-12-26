@@ -62,6 +62,7 @@ use smithay::wayland::shell::xdg::{SurfaceCachedState, ToplevelSurface, XdgTople
 use super::State;
 use super::arrange::{Applied, Batch};
 use super::bell;
+use super::capture::CapturePlan;
 use super::census_keys::TOPLEVELS;
 use super::client::ClientCaps;
 use super::drawn_roots::DrawnWindows;
@@ -861,7 +862,8 @@ impl State {
         if !away && !snapshot.scanout_panels.is_empty() {
             self.add_agent_cursors(id, target, &mut snapshot);
         }
-        snapshot.captures = self.capture_plan(id, &snapshot);
+        let CapturePlan { riding, redacted } = self.capture_plan(id, &snapshot);
+        (snapshot.captures, snapshot.redacted) = (riding, redacted);
         self.drawn_roots.built(
             id,
             if away {

@@ -95,6 +95,9 @@ pub const CAPTURE_WAITS: CensusKey = CensusKey::new("capture.waits");
 /// The offscreens of the captures of windows and of the cursor's own image (count and
 /// bytes), from a session's first frame until its session goes (ADR-010 decision 17).
 pub const CAPTURE_OFFSCREENS: CensusKey = CensusKey::new("capture.offscreens");
+/// The scenes the captures of outputs are encoded from while the rules hide something from them
+/// (count and bytes; ADR-045), until a second after the last capture that needed one.
+pub const CAPTURE_REDACTED_SCENES: CensusKey = CensusKey::new("capture.redacted_scenes");
 /// The images the mirrors show (count and bytes): each its source's scene composed again
 /// (ADR-041), while its output mirrors.
 pub const MIRROR_IMAGES: CensusKey = CensusKey::new("mirror.images");

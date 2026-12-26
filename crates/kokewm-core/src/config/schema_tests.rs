@@ -159,6 +159,7 @@ fn a_table_cannot_be_given_as_an_ordered_list_or_a_word_as_a_table() {
         "[policy]\nsource = { none = {} }",
         "[bindings]\nmod = 0",
         "[vrr]\nrule = [['a','b','on']]",
+        "[capture]\nhide = [['a','b']]",
         "[effects]\nzoom = []",
     ];
     let accepted: Vec<_> = bad.into_iter().filter(|text| parse(text).is_ok()).collect();

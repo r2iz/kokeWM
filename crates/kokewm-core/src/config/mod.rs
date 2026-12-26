@@ -4,8 +4,8 @@
 //! every range checked), how its file is read (`load`; `app::dirs` says where it is), how
 //! its bindings become the Config tier of the binding table (`bindings`), the keys of the
 //! applications' global shortcuts (`global_shortcuts`), and how its file is watched
-//! (`watch`). `[vrr]` is `vrr`'s; `[scheduler]` says whether the renders' starts
-//! are predicted (m5a-plan T2).
+//! (`watch`). `[vrr]` is `vrr`'s, `[capture]` is `capture`'s; `[scheduler]` says whether the
+//! renders' starts are predicted (m5a-plan T2).
 //!
 //! A configuration is used whole or not at all: the app starts with the built-in defaults
 //! when the file is bad, and keeps the current configuration when a reload is bad.
@@ -13,6 +13,7 @@
 mod animations;
 mod bell;
 mod bindings;
+mod capture;
 mod diagnostics;
 mod effects;
 pub(crate) mod gestures;
@@ -44,6 +45,9 @@ use crate::input::repeat::RepeatInfo;
 pub(crate) use animations::{AnimationEffect, AnimationsConfig, Easing, Timing, WindowAnimation};
 pub(crate) use bell::BellConfig;
 pub(crate) use bindings::{BindingsConfig, ConfigBindings, ModContext, SwitcherKeys};
+pub(crate) use capture::{
+    CaptureConfig, IndicatorStyle, PolicyCursorCapture, WindowDecorationCapture,
+};
 pub(crate) use diagnostics::diagnose_outputs;
 pub(crate) use effects::ClientBlurConfig;
 pub(crate) use effects::{EffectsConfig, Rgba8, SnapPreviewConfig};
@@ -160,71 +164,6 @@ impl UiConfig {
             monospace: self.font_mono.clone(),
         }
     }
-}
-
-/// `[capture]`: what the outputs show while anything captures (m6-plan 4.6 and 3 の 41), what
-/// a capture gets while a cursor of the policy's shows (judgment-log 140), and what a share of
-/// a window shows around it (judgment-log 144).
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(default, deny_unknown_fields)]
-pub(crate) struct CaptureConfig {
-    /// Offer PQ monitor streams to compatible PipeWire consumers.
-    pub(crate) pipewire_hdr: bool,
-    /// `indicator`: `"badge"` (the default) or `"none"`.
-    pub(crate) indicator: IndicatorStyle,
-    /// `policy_cursor`: `"theme"` (the default), `"embed"` or `"image"`.
-    pub(crate) policy_cursor: PolicyCursorCapture,
-    /// `window_decoration`: `"frame"` (the default) or `"none"`: what a share of a window
-    /// shows around it.
-    pub(crate) window_decoration: WindowDecorationCapture,
-}
-
-/// What a share of a window (an ext-image-copy toplevel capture, a window's screen cast)
-/// shows around the window (`[capture] window_decoration`; judgment-log 144).
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(field_identifier, rename_all = "kebab-case")]
-pub(crate) enum WindowDecorationCapture {
-    /// The window's frame: its geometry and the title bar and border kokeWM decorates it with
-    /// (no shadow), at the frame's size.
-    #[default]
-    Frame,
-    /// The window's geometry alone.
-    None,
-}
-
-/// What a capture whose consumer draws the cursor itself (a screen cast's cursor
-/// metadata) gets while a cursor of the policy's shows (`[capture] policy_cursor`).
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(field_identifier, rename_all = "kebab-case")]
-pub(crate) enum PolicyCursorCapture {
-    /// The plain cursor (the theme's shape or the client's cursor surface), never the
-    /// policy's: the policy's cursor is drawn on the outputs alone.
-    #[default]
-    Theme,
-    /// An output's screen cast draws the policy's cursor into its frames, as a cast that
-    /// embeds the cursor does, and tells its consumer a cursor that draws nothing; a
-    /// window's cast and a cursor session keep the plain cursor.
-    Embed,
-    /// Every capture whose consumer draws the cursor itself (an output's or a window's
-    /// screen cast, a cursor session) gets the policy's cursor's picture as the cursor's
-    /// image (one that decorates the plain cursor with the plain cursor in front of it).
-    Image,
-}
-
-/// How the outputs show that something captures (`[capture] indicator`).
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Deserialize)]
-#[cfg_attr(test, derive(schemars::JsonSchema))]
-#[serde(field_identifier, rename_all = "kebab-case")]
-pub(crate) enum IndicatorStyle {
-    /// A red badge at every output's top-right corner, on its scanout alone: no capture
-    /// shows it (`app::capture::indicator`).
-    #[default]
-    Badge,
-    /// Nothing.
-    None,
 }
 
 /// `[scheduler]`: how the outputs' renders start (m5a-plan T2; ADR-006 decision 9).
