@@ -356,7 +356,7 @@ impl FramePlan {
                     }
                 }
                 // The delay leaves the scene as it is; the others read other images.
-                Pass::Delay(_) | Pass::Fill { .. } | Pass::Scanout { .. } => {}
+                Pass::Delay(_) | Pass::Fill { .. } | Pass::Cover(_) | Pass::Scanout { .. } => {}
             }
         }
         Ok(stale)

@@ -164,12 +164,11 @@ fn a_picture_is_dispensable_and_of_its_own_renderer() {
     assert_eq!(picture.geometry(Scale::from(1.0)), at);
     assert_eq!(picture.current_commit(), commit);
     assert!(picture.opaque_regions(Scale::from(1.0)).is_empty());
-    assert!(picture.is_picture() && picture.is_dispensable());
+    assert!(picture.is_dispensable());
     renderer.fail_imports(true);
     assert_eq!(shown(&mut renderer, &mut cache, &[&picture]), 1);
     assert!(!picture.upload_failed());
     let foreign = ScanoutShapeElement::picture(Id::new(), commit, "no texture", at, 0.5);
     let written = panel(vec![fill(2., 2., 10., 10.)]);
-    assert!(!written.is_picture());
     assert_eq!(shown(&mut renderer, &mut cache, &[&foreign, &written]), 2);
 }

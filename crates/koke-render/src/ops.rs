@@ -758,6 +758,17 @@ pub enum ScanoutOp<T> {
     },
 }
 
+impl<T> ScanoutOp<T> {
+    /// The parts of the scene the operation draws in.
+    pub(crate) fn drawn(&self) -> impl Iterator<Item = Rect<i32, Framebuffer>> {
+        let (damage, dst) = match self {
+            Self::Shape { damage, .. } => (damage, None),
+            Self::Texture { damage, dst, .. } => (damage, Some(dst)),
+        };
+        (damage.iter()).filter_map(move |d| dst.map_or(Some(*d), |dst| d.intersection(dst)))
+    }
+}
+
 impl<T> DrawOp<T> {
     /// The textures the operation samples: one for a texture (of one or two planes), plane or
     /// mesh, a mesh glass's mask, the old and the new one for a crossfade, none otherwise.

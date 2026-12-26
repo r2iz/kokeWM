@@ -65,6 +65,7 @@ impl SourceScene {
         // What only the source's scanout shows, and what its planes and captures were asked.
         scene.indicator = None;
         scene.scanout_panels.clear();
+        scene.scanout_overlays.clear();
         scene.scanout_shapes.clear();
         scene.scanout = None;
         scene.hdr_cursor = None;
@@ -366,11 +367,11 @@ mod tests {
         let picture =
             ScanoutShapeElement::picture(Id::new(), CommitCounter::default(), (), at, 1.0);
         let scene = SceneSnapshot {
-            scanout_panels: vec![picture],
+            scanout_overlays: vec![picture],
             ..SceneSnapshot::default()
         };
         let mirrored = SourceScene::new(scene, frame(Transform::Normal));
-        assert!(mirrored.scene.scanout_panels.is_empty());
+        assert!(mirrored.scene.scanout_overlays.is_empty());
     }
 
     #[test]

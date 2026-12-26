@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The policy's overlays in the headless mode on the real GPU (ADR-047), read back by an
 //! independent device: one is on the screen where its anchor puts it, its bar moves to a new
-//! length without a gap, a lost device draws it again, no capture shows it, and once it is gone
-//! the screen is what it was before.
+//! length without a gap, a lost device draws it again, the cursor shows in front of it, no
+//! capture shows it, and once it is gone the screen is what it was before.
 
 use std::time::Duration;
 
+use koke_geom::Point;
 use koke_gpu::census_keys::DEVICES;
 use koke_gpu::testing::GpuTestEnv;
 use koke_policy::contract::ui::{
@@ -13,7 +14,8 @@ use koke_policy::contract::ui::{
     UiStyle, UiText, UiVec2,
 };
 use koke_policy::contract::{
-    Command, DeclareImage, Overlay, OverlayAnchor, OverlayId, PolicyOutputId, ShowOverlay,
+    Command, DeclareImage, Overlay, OverlayAnchor, OverlayId, Point as PolicyPoint, PolicyOutputId,
+    ShowOverlay,
 };
 use koke_render::reference::Image8;
 
@@ -21,8 +23,11 @@ use super::Session;
 use super::losses::{count, iterate_until};
 use super::shares::{near, pixel_of};
 use crate::app::census_keys::OSD_OVERLAYS;
+use crate::app::cursor::declared::{CursorDeclaration, CursorForm, CursorId, CursorScope};
+use crate::app::cursor::look::Look;
 use crate::app::ipc::IpcTarget as _;
 use crate::app::policy::images::ImageKey;
+use crate::input::InputEvent;
 use crate::testkit::client::{CaptureFrameState, TestClient};
 
 /// The overlay's box, logical px, and its margin from the output's bottom.
@@ -284,6 +289,120 @@ fn no_capture_shows_an_overlay() {
         .collect();
     let same = (captured.iter().zip(&before)).all(|(got, want)| near(*got, *want));
     assert!(same, "the capture is the desktop without it");
+    drop(client);
+    s.end();
+    drop(second);
+    env.finish();
+}
+
+/// The place of the first output's pixels that a capture of it with the cursor shows as
+/// `wanted`.
+fn captured(s: &mut Session, client: &mut TestClient, wanted: [u8; 4]) -> Vec<(u32, u32)> {
+    let (w, h) = (320, 240);
+    let capture = (client.capture_output("HEADLESS-1", true)).expect("a capture");
+    let frame = client.capture_frame(capture, w, h).expect("a frame");
+    s.until(client, "the capture is answered", |_, c| {
+        c.capture_frame_state(frame) != Some(CaptureFrameState::Pending)
+    });
+    let answered = client.capture_frame_state(frame);
+    assert_eq!(answered, Some(CaptureFrameState::Ready));
+    let pixels = client.capture_frame_pixels(frame).expect("its pixels");
+    (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .filter(|&at| {
+            let [b, g, r, _] = pixel_of(&pixels, w, at);
+            near([r, g, b, 255], wanted)
+        })
+        .map(|(x, y)| (x as u32, y as u32))
+        .collect()
+}
+
+/// The policy's cursor shows whole in front of an overlay under it, at rest and while the
+/// overlay moves, half on it and half off it; a capture with the cursor shows it and nothing of
+/// the overlay.
+#[test]
+fn the_policys_cursor_shows_in_front_of_an_overlay() {
+    const MAGENTA: [u8; 4] = [255, 0, 255, 255];
+    const SIDE: u32 = 16;
+
+    let env = GpuTestEnv::new("the_policys_cursor_shows_in_front_of_an_overlay");
+    let second = env.second_device();
+    let mut s = Session::start(&env, &[]);
+    let mut client = s.connect();
+    s.map_white_window(&mut client);
+    let output = s.app.heads[0].id;
+    let state = s.app.runtime.state_mut();
+    let rgba = MAGENTA.repeat((SIDE * SIDE) as usize);
+    let key = ImageKey::of(SIDE, SIDE, 120, &rgba);
+    state.restore_policy_images([DeclareImage {
+        key: key.as_bytes().to_vec(),
+        width: SIDE,
+        height: SIDE,
+        scale120: 120,
+        rgba,
+    }]);
+    let cursor = CursorDeclaration {
+        id: CursorId(1),
+        look: Look::Image(key),
+        hotspot: PolicyPoint { x: 0.0, y: 0.0 },
+        scope: CursorScope::Everywhere,
+        form: CursorForm::Replace,
+        brightness: 1.0,
+        live: None,
+    };
+    state.declare_policy_cursor(cursor).expect("declared");
+
+    let magenta = |screen: &Image8| -> Vec<(u32, u32)> {
+        (0..screen.height)
+            .flat_map(|y| (0..screen.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| near(screen.rgba(x, y), MAGENTA))
+            .collect()
+    };
+    // Over the bar, and across the box's upper edge.
+    let places = [
+        (CORNER.0 + LABEL + 4, CORNER.1 + BOX.1 / 2 - 8),
+        (CORNER.0 + LABEL + 40, CORNER.1 - 8),
+    ];
+    for (step, (left, top)) in places.into_iter().enumerate() {
+        crate::app::input::handle(
+            s.app.runtime.state_mut(),
+            InputEvent::PointerMotionAbsolute {
+                output,
+                at: Point::new(f64::from(left), f64::from(top)),
+                time_us: step as u64 + 1,
+            },
+        );
+        let whole: Vec<(u32, u32)> = (top..top + SIDE)
+            .flat_map(|y| (left..left + SIDE).map(move |x| (x, y)))
+            .collect();
+        iterate_until(&mut s, &mut client, "the cursor shows", |s| {
+            magenta(&s.screen(0, &second)) == whole
+        });
+
+        // The bar ends right of the cursor at both levels.
+        volume(&mut s, "42", 80 - 60 * step as u32, LONG);
+        let corner = (CORNER.0, CORNER.1 + BOX.1 - 1);
+        let level = (CORNER.0 + LABEL + 72, CORNER.1 + BOX.1 / 2);
+        iterate_until(&mut s, &mut client, "the overlay shows", |s| {
+            let screen = s.screen(0, &second);
+            let shows = near(screen.rgba(corner.0, corner.1), BACK);
+            assert!(
+                !shows || magenta(&screen) == whole,
+                "whole over the overlay"
+            );
+            shows && near(screen.rgba(level.0, level.1), GREEN) == (step == 0)
+        });
+        rests(&mut s, &mut client, "it rests");
+        assert_eq!(magenta(&s.screen(0, &second)), whole, "whole at rest");
+        assert_eq!(
+            captured(&mut s, &mut client, MAGENTA),
+            whole,
+            "captured whole"
+        );
+        let green = captured(&mut s, &mut client, GREEN);
+        assert_eq!(green, [], "nothing of the overlay is captured");
+        show(&mut s, 1, None);
+    }
     drop(client);
     s.end();
     drop(second);

@@ -286,7 +286,7 @@ impl Default for CursorIdentity {
 
 impl CursorIdentity {
     /// The id of its elements.
-    #[cfg(all(test, feature = "gpu-tests"))]
+    #[cfg(test)]
     pub(crate) fn id(&self) -> &Id {
         &self.id
     }

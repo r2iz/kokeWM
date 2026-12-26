@@ -58,8 +58,8 @@ pub(in crate::app) struct OverlayLayers {
 }
 
 impl OverlayLayers {
-    /// Adds the overlays that output `id`'s frame for `target` shows to `scene`, behind its
-    /// panels, their pictures drawn for the frame's submission where they changed.
+    /// Adds the overlays that output `id`'s frame for `target` shows to `scene`, their
+    /// pictures drawn for the frame's submission where they changed.
     pub(in crate::app) fn attach(
         &mut self,
         state: &mut State,
@@ -83,7 +83,7 @@ impl OverlayLayers {
                 continue;
             };
             match self.element(vk, &overlay, &made, scale) {
-                Ok(element) => scene.scanout_panels.extend(element),
+                Ok(element) => scene.scanout_overlays.extend(element),
                 Err(e) => {
                     if !std::mem::replace(&mut failed, true) && !self.failing {
                         tracing::warn!(%e, "an overlay cannot be drawn: it is not shown");

@@ -99,13 +99,18 @@ pub(crate) struct SceneSnapshot {
     pub(crate) overlays: Vec<SceneOverlay>,
     /// Above everything.
     pub(crate) cursor: Option<SceneCursor>,
-    /// While anything captures: the capture indicator's badge, in front of the cursor and
-    /// everything else, on the output's scanout alone (m6-plan 4.6).
-    pub(crate) indicator: Option<SceneIndicator>,
-    /// Trusted controls on this output's scanout, front to back, under the capture badge.
+    /// What a cursor must never hide (consent to an agent's control, taking it back) and the
+    /// agents' pointers behind it, front to back: in front of the cursor and everything else,
+    /// on the output's scanout alone.
     pub(crate) scanout_panels: Vec<ScanoutShapeElement>,
-    /// While a pick is open (m6-plan 4.6): its cover's shapes, front to back, under the
-    /// capture indicator's badge and in front of everything else, on the output's scanout
+    /// While anything captures: the capture indicator's badge, in front of everything but the
+    /// panels and the cursor, on the output's scanout alone (m6-plan 4.6).
+    pub(crate) indicator: Option<SceneIndicator>,
+    /// The policy's overlays (ADR-047), front to back, under the capture indicator's badge, on
+    /// the output's scanout alone.
+    pub(crate) scanout_overlays: Vec<ScanoutShapeElement>,
+    /// While a pick is open (m6-plan 4.6): its cover's shapes, and the bell's flashes, front to
+    /// back, under the policy's overlays and in front of the scene, on the output's scanout
     /// alone (no capture shows them: CP-M6-4's J-4586).
     pub(crate) scanout_shapes: Vec<SceneScanoutShape>,
     /// A cursor of the policy's that shows on this output (m6-plan 4.8): in the cursor tile,

@@ -625,8 +625,8 @@ impl AgentUi {
             return Vec::new();
         };
         let mut elements = prepared.elements.clone();
-        // The software cursor is below the scanout pass. Keep its hotspot visible
-        // over the opaque controls even when the client supplies a hidden cursor.
+        // The cursor lies under the panels. Keep its hotspot visible over the opaque
+        // controls even when the client supplies a hidden cursor.
         if let Some(at) = at.filter(|at| prepared.layout.contains(*at))
             && let Some(pointer) = self.user_pointer(id, frame, at)
         {

@@ -47,7 +47,6 @@ use super::cursor::facts::scene_cursor_facts;
 use super::scanout_holds::{ScanoutHolds, ScanoutPlane};
 use super::stats::{CursorLine, PlaneLine};
 use crate::config::Config;
-use crate::elements::scanout::ScanoutShapeElement;
 use crate::elements::scene::{ScanoutTarget, SceneSnapshot};
 use crate::output::capture::CaptureEncode;
 use crate::output::drm::ScanoutDepth;
@@ -226,18 +225,17 @@ impl OutputPlanes {
         now: MonoTime,
     ) -> PlaneFlags {
         use koke_color::{OutputColor, ScanoutTarget as Target};
-        let with_controls;
-        let output = if scene.scanout_panels.is_empty() {
+        let covered;
+        let output = if scene.scanout_panels.is_empty() && scene.scanout_overlays.is_empty() {
             output
         } else {
-            // A client-provided hardware cursor could obscure the consent dialog.
-            let consent = !(scene.scanout_panels.iter()).all(ScanoutShapeElement::is_picture);
-            with_controls = OutputFacts {
+            covered = OutputFacts {
                 indicator: true,
-                cursor_plane: output.cursor_plane.filter(|_| !consent),
+                // A cursor on its plane could obscure the consent dialog.
+                cursor_plane: (output.cursor_plane).filter(|_| scene.scanout_panels.is_empty()),
                 ..output.clone()
             };
-            &with_controls
+            &covered
         };
         let target = match (output.depth, *color) {
             (Depth::Bits10, OutputColor::Sdr) if output.encode.code_values_pass_through => {

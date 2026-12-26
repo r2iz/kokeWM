@@ -188,8 +188,8 @@ impl ScanoutShapeElement {
 
     /// The part of `texture` (of the renderer that draws the element: premultiplied
     /// blend-space samples) that lies over `at`, one texel a pixel from its top-left texel on,
-    /// with `opacity`: a picture of the policy's ([`Self::is_picture`]). One of another
-    /// renderer's textures draws nothing.
+    /// with `opacity`: a picture of the policy's. One of another renderer's textures draws
+    /// nothing.
     pub(crate) fn picture<T: 'static>(
         id: Id,
         commit: CommitCounter,
@@ -204,12 +204,6 @@ impl ScanoutShapeElement {
             draw: Draw::Picture(Rc::new(texture), opacity),
             dispensable: true,
         }
-    }
-
-    /// Whether it is a [`Self::picture`]: nothing the user must see whole before they answer
-    /// it, as the panels kokeWM draws itself.
-    pub(crate) fn is_picture(&self) -> bool {
-        matches!(self.draw, Draw::Picture(..))
     }
 
     /// It may be missing from a frame: if a texture of its own cannot be uploaded, the scene's
@@ -279,19 +273,26 @@ impl<T> ScanoutElement<T> {
     where
         T: Clone + 'static,
     {
-        let textures = match &element.draw {
-            Draw::Picture(texture, _) => texture.downcast_ref::<T>().cloned().into_iter().collect(),
-            _ => element.textures().map(import).collect::<Result<_, E>>()?,
-        };
+        if let Draw::Picture(..) = element.draw {
+            return Ok(Self::ready(element));
+        }
+        let textures = element.textures().map(import).collect::<Result<_, E>>()?;
         Ok(Self { element, textures })
     }
 
-    /// `element`, which has no textures.
-    pub(super) fn shapes(element: ScanoutShapeElement) -> Self {
+    /// `element`, which has no texture to look up: shapes, or a picture, which brings its own.
+    pub(super) fn ready(element: ScanoutShapeElement) -> Self
+    where
+        T: Clone + 'static,
+    {
         debug_assert!(element.textures().next().is_none());
+        let own = match &element.draw {
+            Draw::Picture(texture, _) => texture.downcast_ref::<T>().cloned(),
+            _ => None,
+        };
         Self {
             element,
-            textures: Vec::new(),
+            textures: own.into_iter().collect(),
         }
     }
 }

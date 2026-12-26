@@ -918,6 +918,7 @@ fn overlays_cover_the_windows_and_the_cursor_covers_them() {
         client_glasses: Default::default(),
         indicator: None,
         scanout_panels: Vec::new(),
+        scanout_overlays: Vec::new(),
         scanout_shapes: Vec::new(),
         annotations: None,
         cursor_decoration: None,
@@ -1301,7 +1302,7 @@ fn a_picture_is_drawn_on_the_scanout_alone_with_its_opacity() {
     let id = Id::new();
     let at = Rectangle::new((2, 1).into(), (8, 4).into());
     let with = |commit: usize, opacity: f32| SceneSnapshot {
-        scanout_panels: vec![ScanoutShapeElement::picture(
+        scanout_overlays: vec![ScanoutShapeElement::picture(
             id.clone(),
             CommitCounter::from(commit),
             texture.clone(),
@@ -1338,7 +1339,7 @@ fn a_picture_is_drawn_on_the_scanout_alone_with_its_opacity() {
 
     let foreign = ScanoutShapeElement::picture(Id::new(), CommitCounter::default(), 7, at, 1.0);
     let scene = SceneSnapshot {
-        scanout_panels: vec![foreign],
+        scanout_overlays: vec![foreign],
         ..SceneSnapshot::default()
     };
     let (frame, _) = present(&mut state, &mut renderer, &scene).expect("the old one goes");

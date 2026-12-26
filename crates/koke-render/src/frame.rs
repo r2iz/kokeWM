@@ -264,6 +264,10 @@ impl FrameRecorder<'_> {
     /// `region`; a backdrop operation draws nothing. A frame draws one cursor tile: a later
     /// call shares it (back to front: its operations over the earlier ones, its region the
     /// hull of theirs), as a cursor of the policy's under the pointer's (m6-plan 4.8).
+    ///
+    /// On the frame's own target it lies in front of the scanout operations recorded before
+    /// it ([`FrameRecorder::draw_on_scanout`]) and under the later ones: where it meets an
+    /// earlier one, its colors blend with the target's code values, as those of the operation.
     pub fn draw_cursor(&mut self, region: Rect<i32, Framebuffer>, ops: Vec<DrawOp<Texture>>) {
         self.list.draw_cursor(self.scene.size(), region, ops);
     }
@@ -290,8 +294,9 @@ impl FrameRecorder<'_> {
     /// texture's alpha blend with the target's code values). An operation drawn only where
     /// the encode wrote is never blended over itself: a caller that keeps showing it draws it
     /// again in each frame, and one that stops encodes its place again (its damage). A
-    /// texture whose upload is pending shows its new pixels. The pass is timed with the
-    /// target's encode.
+    /// texture whose upload is pending shows its new pixels. The frame's cursor lies in front
+    /// of the operations recorded before it ([`FrameRecorder::draw_cursor`]). The pass is timed
+    /// with the target's encode.
     pub fn draw_on_scanout(&mut self, op: ScanoutOp<Texture>) {
         let undrawable = matches!(&op, ScanoutOp::Texture { tex, .. } if tex.is_ycbcr());
         debug_assert!(!undrawable, "a scanout texture is RGB");
@@ -813,14 +818,13 @@ fn submit(
             backdrops.prepare_chain(scene.size(), levels, |size| renderer.create_backdrop(size))?;
         }
     }
-    let cursor_tile = plan.passes.iter().find_map(|pass| match pass {
-        plan::Pass::Cursor(cursor) => Some(cursor.tile),
-        _ => None,
-    });
-    if let Some(size) = cursor_tile {
-        scene
-            .cursor_tile_mut()
-            .prepare(size, |size| renderer.create_cursor_tile(size))?;
+    for pass in &plan.passes {
+        let (image, size) = match pass {
+            plan::Pass::Cursor(cursor) => (scene.cursor_tile_mut(), cursor.tile),
+            plan::Pass::Cover(cover) => (scene.cursor_cover_mut(), cover.tile),
+            _ => continue,
+        };
+        image.prepare(size, |size| renderer.create_cursor_tile(size))?;
     }
     // The tile is an input only of a submission that draws the cursor in it or reads it.
     let reads_tile = plan.passes.iter().any(|pass| match pass {
@@ -877,6 +881,7 @@ fn submit(
         | Source::Backdrop { .. }
         | Source::BlurredBackdrop { .. }
         | Source::BlurLevel { .. }
+        | Source::CursorCover
         | Source::Blank => None,
     };
     let mut cursor_drawn = None;
@@ -947,6 +952,19 @@ fn submit(
                     |kind| pipeline(kind, scene_format),
                 )?;
                 cursor_drawn = frame_cursor.region;
+                s.mark_time(Pass::Scene.tag());
+            }
+            plan::Pass::Cover(cover) => {
+                let image = scene.cursor_cover().image();
+                let frame_cursor = list.cursor.as_ref().expect("a cover is of a cursor");
+                record_cursor_pass(
+                    &mut s,
+                    scene,
+                    image.expect("the cover's image was prepared"),
+                    &frame_cursor.ops,
+                    &cover.pass,
+                    |kind| pipeline(kind, scene_format),
+                )?;
                 s.mark_time(Pass::Scene.tag());
             }
             plan::Pass::Fill { fill, second } => {
@@ -1031,7 +1049,12 @@ fn submit(
                 let encode = &encodes[*target];
                 let dest = encode.target.dest;
                 let textures = scanout_textures(&list.scanout, pass);
-                let inputs: Vec<Input<'_>> = textures.iter().map(|t| t.input(None)).collect();
+                let mut inputs: Vec<Input<'_>> = textures.iter().map(|t| t.input(None)).collect();
+                let cover = inputs.len();
+                if (pass.draws.iter()).any(|d| d.source == Some(Source::CursorCover)) {
+                    let image = scene.cursor_cover().image();
+                    inputs.push(Input::Image(image.expect("the cover pass drew it")));
+                }
                 record_pass(
                     &mut s,
                     dest.target(),
@@ -1039,6 +1062,9 @@ fn submit(
                     &inputs,
                     |kind| pipeline(kind, Some(dest.encode_format())),
                     |source| {
+                        if source == Source::CursorCover {
+                            return Some((cover, Filter::Nearest));
+                        }
                         let (tex, filter) = scanout_source(&list.scanout, source)?;
                         let index = textures.iter().position(|t| t.same(tex));
                         Some((index.expect("every sampled texture is an input"), filter))
@@ -1232,7 +1258,7 @@ fn blank_texture(renderer: &mut Renderer, scene: &mut SceneBuffer) -> Result<Tex
 }
 
 /// Records the cursor pass `pass` of the cursor's operations `ops` on the cursor tile
-/// `tile`, sampling the scene (the copy) and the operations' textures.
+/// `tile` (or its cover), sampling the scene (the copy) and the operations' textures.
 fn record_cursor_pass<'p>(
     s: &mut Submission<'_>,
     scene: &SceneBuffer,
@@ -1554,6 +1580,7 @@ fn op_source(ops: &[DrawOp<Texture>], source: Source) -> Option<(PassTexture<'_>
         | Source::Scene
         | Source::WarpedScene { .. }
         | Source::CursorTile
+        | Source::CursorCover
         | Source::Blank => return None,
     };
     let tex = ops[op]

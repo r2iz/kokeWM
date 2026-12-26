@@ -730,7 +730,7 @@ fn an_overlay_of_the_policy_composites_and_keeps_the_cursor_plane() {
     );
     let shown = picture.clone();
     let (flags, frame, outcome, _) = rig
-        .frame_with(Capture::None, |scene| scene.scanout_panels.push(shown))
+        .frame_with(Capture::None, |scene| scene.scanout_overlays.push(shown))
         .unwrap();
     assert!(
         flags.cursor && !flags.primary && !flags.overlay,
@@ -748,7 +748,8 @@ fn an_overlay_of_the_policy_composites_and_keeps_the_cursor_plane() {
     }]);
     let (flags, frame, _, _) = rig
         .frame_with(Capture::None, |scene| {
-            scene.scanout_panels.extend([asked.unwrap(), picture]);
+            scene.scanout_panels.push(asked.unwrap());
+            scene.scanout_overlays.push(picture);
         })
         .unwrap();
     assert!(!flags.cursor && !flags.primary, "{flags:?}");

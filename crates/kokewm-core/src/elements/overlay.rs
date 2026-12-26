@@ -120,7 +120,7 @@ impl OverlayCache {
     }
 
     /// The id of the cursor's element.
-    #[cfg(all(test, feature = "gpu-tests"))]
+    #[cfg(test)]
     pub(crate) fn cursor_id(&self) -> &Id {
         self.cursor.id()
     }
@@ -247,11 +247,10 @@ impl OverlayCache {
     }
 }
 
-/// The elements of `scene` on `out`, front to back: the capture indicator's badge while it
-/// shows and a pick's cover (drawn on the scanout alone: `elements::scanout`), then by
-/// [`SceneLayer::FRONT_TO_BACK`]: the cursor (one `CursorElement` of an image, or of a
+/// The elements of `scene` on `out`, front to back: the panels that the cursor must not hide,
+/// then by [`SceneLayer::FRONT_TO_BACK`]: the cursor (one `CursorElement` of an image, or of a
 /// client's surface tree: [`surface_tree_surfaces`]; drawn into the cursor tile, not the
-/// scene), the drag's icon
+/// scene), what else the scanout alone shows ([`scanout_elements`]), the drag's icon
 /// (a surface tree: [`surface_tree_elements`]), the overlays, the input method's popups
 /// (surface trees), then the layer-shell surfaces of the overlay layer, the cube while it
 /// shows ([`cube_elements`]: nothing behind its opaque background), the fullscreen
@@ -309,24 +308,9 @@ where
     cache.retain(&kept);
     let mut elements = Vec::new();
     let mut unplaced = Vec::new();
-    if let Some(indicator) = &scene.indicator {
-        elements.extend(
-            indicator_element(indicator, out)
-                .map(ScanoutElement::shapes)
-                .map(OutputElement::Scanout),
-        );
-    }
     elements.extend(
         panel_elements(r, &scene.scanout_panels, cache)
             .into_iter()
-            .map(OutputElement::Scanout),
-    );
-    elements.extend(
-        scene
-            .scanout_shapes
-            .iter()
-            .filter_map(|shape| scanout_shape_element(shape, out))
-            .map(ScanoutElement::shapes)
             .map(OutputElement::Scanout),
     );
     if let Some(post) = &scene.post {
@@ -406,6 +390,11 @@ where
                 cache.cursors_shown = shown;
                 elements.extend(plain.map(OutputElement::Cursor));
                 elements.extend(policy.map(OutputElement::Cursor));
+                elements.extend(
+                    scanout_elements(scene, out)
+                        .map(ScanoutElement::ready)
+                        .map(OutputElement::Scanout),
+                );
                 if let Some(icon) = &scene.drag_icon {
                     let icon = surface_tree_elements(r, icon, out, &color);
                     elements.extend(icon.elements);
@@ -710,6 +699,20 @@ fn snap_preview_elements(
         .chain([fill])
         .filter_map(|(id, shape)| ShapeElement::new(id, CommitCounter::default(), shape))
         .collect())
+}
+
+/// What `scene` shows on the scanout alone (`elements::scanout`) under the cursor, front to
+/// back: the capture indicator's badge, the policy's overlays, then a pick's cover and the
+/// bell's flashes.
+fn scanout_elements(
+    scene: &SceneSnapshot,
+    out: &OutputFrame,
+) -> impl Iterator<Item = ScanoutShapeElement> {
+    let badge = (scene.indicator.as_ref()).and_then(|badge| indicator_element(badge, out));
+    badge
+        .into_iter()
+        .chain(scene.scanout_overlays.iter().cloned())
+        .chain((scene.scanout_shapes.iter()).filter_map(|s| scanout_shape_element(s, out)))
 }
 
 /// The marker of an output's post-processing ([`ScenePost`]): transparent, over all of the
@@ -1057,10 +1060,11 @@ mod tests {
     use crate::elements::color::SceneColor;
     use crate::elements::cursor::CursorPiece;
     use crate::elements::effect::{BackdropEffect, Radii, RoundedArea, SdfShape};
+    use crate::elements::scanout::ScanoutShapeElement;
     use crate::elements::scene::{
-        CaptureContent, OutputElement, OverlayKey, PostWarp, SceneBackdrop, SceneCover,
-        SceneCursor, SceneImage, SceneLock, SceneOverlay, ScenePost, SceneSnapPreview,
-        SceneSnapshot, SceneSolid, SceneSurface, SceneWindow,
+        CaptureContent, OutputElement, OverlayKey, PostWarp, ScanoutShape, SceneBackdrop,
+        SceneCover, SceneCursor, SceneImage, SceneIndicator, SceneLock, SceneOverlay, ScenePost,
+        SceneScanoutShape, SceneSnapPreview, SceneSnapshot, SceneSolid, SceneSurface, SceneWindow,
     };
     use crate::testkit::client::{ClientSurface, TestClient};
     use crate::testkit::fixture::Fixture;
@@ -1231,6 +1235,7 @@ mod tests {
             client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
+            scanout_overlays: Vec::new(),
             scanout_shapes: Vec::new(),
             annotations: None,
             cursor_decoration: None,
@@ -1513,6 +1518,7 @@ mod tests {
             client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
+            scanout_overlays: Vec::new(),
             scanout_shapes: Vec::new(),
             annotations: None,
             cursor_decoration: None,
@@ -1568,6 +1574,66 @@ mod tests {
             phys(151, 75, 96, 72),
             "the icon"
         );
+    }
+
+    /// ADR-047: the cursor lies in front of all that the scanout alone shows, as a cursor on
+    /// its plane does, but for the panels that it must not hide; and all of it is in front of
+    /// the scene.
+    #[test]
+    fn the_cursor_is_in_front_of_what_the_scanout_alone_shows_but_the_panels() {
+        let shape = |x: f64| ScanoutShape::Fill {
+            rect: rect(x, 0.0, 20.0, 20.0),
+            radius: 0.0,
+            color: Color32F::BLACK,
+        };
+        let element = |x: f64| {
+            let area = RoundedArea {
+                rect: Rect::from_edges(x, 0.0, x + 20.0, 20.0).unwrap(),
+                radii: Radii::SQUARE,
+            };
+            let color = Color32F::BLACK;
+            ScanoutShapeElement::group(vec![SdfShape::Fill { area, color }]).unwrap()
+        };
+        let (panel, overlay) = (element(0.0), element(4.0));
+        let (badge, cover, flash) = (Id::new(), Id::new(), Id::new());
+        let cursor = pixels(4, 4);
+        let scene = SceneSnapshot {
+            scanout_panels: vec![panel.clone()],
+            indicator: Some(SceneIndicator {
+                id: badge.clone(),
+                center: Point::new(10.0, 10.0),
+                radius: 8.0,
+                color: Color32F::BLACK,
+            }),
+            scanout_overlays: vec![overlay.clone()],
+            scanout_shapes: [(&cover, 6.0), (&flash, 8.0)]
+                .map(|(id, x)| SceneScanoutShape {
+                    id: id.clone(),
+                    shape: shape(x),
+                })
+                .into(),
+            cursor: Some(SceneCursor::Image(image(2, &cursor, (4, 4), (5.0, 5.0)))),
+            overlays: vec![solid(1, rect(10.0, 10.0, 20.0, 20.0), 0.5)],
+            ..SceneSnapshot::default()
+        };
+        let mut renderer = RecordingRenderer::new();
+        let mut cache = OverlayCache::new();
+        for offered in [false, true] {
+            cache.offer_cursor_plane(offered);
+            let elements = elements(&mut renderer, &scene, &frame(120), &mut cache);
+            let shown = ids(&elements);
+            let front = [
+                panel.id(),
+                &cache.cursor_id().clone(),
+                &badge,
+                overlay.id(),
+                &cover,
+                &flash,
+            ];
+            assert_eq!(shown[..6], front.map(Id::clone), "offered: {offered}");
+            assert_eq!(shown.len(), 7, "then the scene");
+            assert!(matches!(elements[1], OutputElement::Cursor(_)));
+        }
     }
 
     /// m2-plan 3.16 and I6: the input method's candidate window is drawn under the cursor and
@@ -1905,6 +1971,7 @@ mod tests {
             client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
+            scanout_overlays: Vec::new(),
             scanout_shapes: Vec::new(),
             annotations: None,
             cursor_decoration: None,
@@ -1978,6 +2045,7 @@ mod tests {
             client_glasses: Default::default(),
             indicator: None,
             scanout_panels: Vec::new(),
+            scanout_overlays: Vec::new(),
             scanout_shapes: Vec::new(),
             annotations: None,
             cursor_decoration: None,

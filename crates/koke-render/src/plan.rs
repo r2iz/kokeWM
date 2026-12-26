@@ -19,7 +19,9 @@
 //! - after the encode of the frame's own target, the scanout pass, if the frame draws
 //!   shapes or textures on its scanout ([`DisplayList::draw_on_scanout`]; m6-plan 4.6, the capture
 //!   indicator): it draws them on the target where its encode wrote, in the target's
-//!   encoding, so that no capture's encode shows them.
+//!   encoding, so that no capture's encode shows them. A cursor recorded after some of them
+//!   lies in front of those (the module `cover`): where they meet, the pass draws it from an
+//!   image of the cursor alone, which the cover pass draws before the encodes.
 //!
 //! Without captures and delay this is M1a's frame: at most one scene pass and one encode
 //! pass, with M1a's encode for the SDR plan. A frame whose encode would only copy the 8-bit
@@ -54,6 +56,7 @@ mod aero;
 #[cfg(test)]
 mod blue_noise;
 mod color;
+mod cover;
 mod mesh;
 mod single_pass;
 mod user;
@@ -64,6 +67,7 @@ pub(crate) use aero::f16_bits;
 pub(crate) use aero::f16_value;
 pub(crate) use aero::{BlendBase, BlendPass, BlurBatch, GlassPush, PaintPush};
 pub(crate) use color::{AdaptPush, DecodePush};
+use cover::Cover;
 pub(crate) use mesh::{MeshGlassPush, MeshPush};
 pub(crate) use single_pass::{StaleRead, single_pass};
 pub(crate) use user::{UserPush, resolve_user_draws};
@@ -117,6 +121,9 @@ pub(crate) struct CursorList<T> {
     pub(crate) region: Option<Rect<i32, Framebuffer>>,
     /// The cursor's operations, in the scene's coordinates.
     pub(crate) ops: Vec<DrawOp<T>>,
+    /// The number of the frame's scanout operations recorded before it: it lies in front of
+    /// them, and under the later ones.
+    pub(crate) over: usize,
 }
 
 /// A capture of the scene between two operations.
@@ -266,7 +273,8 @@ impl<T> DisplayList<T> {
     /// Draws the cursor of a frame on a scene of `scene` size: `ops` over `region` of the
     /// scene, clipped to it, after every other operation of the frame. A frame draws one
     /// cursor tile: a later call (a cursor drawn under the first, back to front, or over it)
-    /// shares it, its region the hull of both and its operations after the first's.
+    /// shares it, its region the hull of both and its operations after the first's. It lies in
+    /// front of the scanout operations recorded so far.
     pub(crate) fn draw_cursor(
         &mut self,
         scene: Size<i32, Framebuffer>,
@@ -276,9 +284,11 @@ impl<T> DisplayList<T> {
         let region = region
             .intersection(&Rect::from_size(scene))
             .filter(|r| !r.is_empty());
+        let over = self.scanout.len();
         match &mut self.cursor {
-            None => self.cursor = Some(CursorList { region, ops }),
+            None => self.cursor = Some(CursorList { region, ops, over }),
             Some(first) => {
+                first.over = over;
                 first.region = match (first.region, region) {
                     (Some(a), Some(b)) => Rect::from_edges(
                         a.left().min(b.left()),
@@ -374,6 +384,8 @@ pub(crate) enum Pass {
     Blur(BlurBatch),
     /// Composites the cursor in the cursor tile.
     Cursor(CursorPass),
+    /// Draws the cursor alone in the cursor's cover, for the scanout pass.
+    Cover(CursorPass),
     /// Draws the `fill`th UI fill drawn in the frame's order into its target, binding 1
     /// reading `second` (its backdrop, or the transparent image; G6).
     Fill {
@@ -462,8 +474,8 @@ impl EffectPass {
     }
 }
 
-/// The cursor pass: a render pass on the cursor tile, an image of `tile` size whose
-/// top-left pixel shows the scene's pixel `origin`.
+/// The cursor pass: a render pass on the cursor tile (or on the cursor's cover), an image of
+/// `tile` size whose top-left pixel shows the scene's pixel `origin`.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CursorPass {
     /// The size of the tile image ([`CursorTile::size_for`] of the cursor's region).
@@ -545,6 +557,8 @@ pub(crate) enum Source {
     Scene,
     /// The cursor tile, read by the encode 1:1 with `texelFetch`.
     CursorTile,
+    /// The cursor's cover, drawn 1:1 (nearest) by the scanout pass.
+    CursorCover,
 }
 
 /// The pipelines of the renderer. The scene pipelines draw into the FP16 scene, the
@@ -1581,8 +1595,9 @@ pub(crate) fn plan<T>(
     let frame_cursor = list
         .cursor
         .as_ref()
-        .and_then(|c| Some((c.region.as_ref().and_then(clip)?, &c.ops)));
+        .and_then(|c| Some((c.region.as_ref().and_then(clip)?, c)));
     let mut cursor_pass_needed = false;
+    let mut cover_pass = None;
     let mut encode_passes = Vec::with_capacity(encodes.len());
     for (target, (encode, color)) in encodes.iter().zip(colors).enumerate() {
         // A warped encode reads the whole scene: any change may show anywhere.
@@ -1613,6 +1628,9 @@ pub(crate) fn plan<T>(
             TileRead::Frame => frame_cursor.map(|(region, _)| region),
             TileRead::Held(region) => clip(&region),
         };
+        let cover = frame_cursor
+            .filter(|_| encode.scanout && encode.cursor == TileRead::Frame)
+            .and_then(|(region, cursor)| Cover::new(cursor, region, &list.scanout, &rects));
         let mut encode_draws: Vec<Draw> =
             Vec::with_capacity(rects.len() * if tile.is_some() { 2 } else { 1 });
         encode_draws.extend(rects.iter().map(|&scissor| Draw {
@@ -1627,29 +1645,44 @@ pub(crate) fn plan<T>(
                 color,
                 origin: [region.left(), region.top()],
             };
-            let tile_rects = damage_scissors(&rects, region, full);
-            encode_draws.extend(tile_rects.map(|scissor| Draw {
+            let mut tile_rects: Vec<_> = damage_scissors(&rects, region, full).collect();
+            cursor_pass_needed |= encode.cursor == TileRead::Frame && !tile_rects.is_empty();
+            if let Some(cover) = &cover {
+                tile_rects = tile_rects
+                    .into_iter()
+                    .flat_map(|r| cover.outside(r))
+                    .collect();
+                cover_pass = Some(cover.pass(&texture_size));
+            }
+            encode_draws.extend(tile_rects.into_iter().map(|scissor| Draw {
                 pipeline: PipelineKind::Encode,
                 scissor,
                 push,
                 source: Some(Source::CursorTile),
                 second: None,
             }));
-            cursor_pass_needed |=
-                encode.cursor == TileRead::Frame && encode_draws.len() > rects.len();
         }
         encode_passes
             .extend(DrawPass::new(load, encode_draws).map(|pass| Pass::Encode { target, pass }));
         if encode.scanout {
             encode_passes.extend(
-                scanout_pass(&list.scanout, encode.color, &rects, scene, &texture_size)?
-                    .map(|pass| Pass::Scanout { target, pass }),
+                scanout_pass(
+                    &list.scanout,
+                    cover.as_ref(),
+                    encode.color,
+                    &rects,
+                    scene,
+                    &texture_size,
+                )?
+                .map(|pass| Pass::Scanout { target, pass }),
             );
         }
     }
-    if cursor_pass_needed && let Some((region, ops)) = frame_cursor {
-        passes.push(Pass::Cursor(cursor_pass(region, ops, scene, &texture_size)));
+    if cursor_pass_needed && let Some((region, cursor)) = frame_cursor {
+        let pass = cursor_pass(region, &cursor.ops, scene, &texture_size);
+        passes.push(Pass::Cursor(pass));
     }
+    passes.extend(cover_pass.map(Pass::Cover));
     passes.extend(encode_passes);
     Ok(FramePlan { passes })
 }
@@ -1659,39 +1692,20 @@ pub(crate) fn plan<T>(
 /// colors encoded by `color` (the target's code values, which the pass writes as they are): a
 /// shape's here, a texture's by its shader; `None` if they draw nothing there. An operation
 /// blends over each pixel once however the rectangles overlap (CP-M6-4 H2-2): its scissors
-/// are made disjoint, each less the ones before it. The index of a [`Source::OpTexture`] is
-/// the operation's in `ops`.
+/// are made [`disjoint`]. The index of a [`Source::OpTexture`] is the operation's in `ops`.
+/// The cursor is drawn from its `cover`, if it has one, after the operations it lies over.
 fn scanout_pass<T>(
     ops: &[ScanoutOp<T>],
+    cover: Option<&Cover<'_, T>>,
     color: &EncodePlan,
     encoded: &[Rect<i32, Framebuffer>],
     scene: Size<i32, Framebuffer>,
     texture_size: impl Fn(&T) -> Size<i32, Buffer>,
 ) -> Result<Option<DrawPass>, ContractError> {
-    let within = |damage: &[Rect<i32, Framebuffer>]| -> Vec<Rect<i32, Framebuffer>> {
-        let mut disjoint: Vec<Rect<i32, Framebuffer>> = Vec::new();
-        let mut parts: Vec<Rect<i32, Framebuffer>> = Vec::new();
-        let mut next: Vec<Rect<i32, Framebuffer>> = Vec::new();
-        let overlapping = damage
-            .iter()
-            .flat_map(|d| encoded.iter().filter_map(move |e| d.intersection(e)))
-            .filter(|r| !r.is_empty());
-        for r in overlapping {
-            parts.clear();
-            parts.push(r);
-            for before in &disjoint {
-                next.clear();
-                for p in &parts {
-                    next.extend(p.subtract(before));
-                }
-                std::mem::swap(&mut parts, &mut next);
-                if parts.is_empty() {
-                    break;
-                }
-            }
-            disjoint.append(&mut parts);
-        }
-        disjoint
+    let within = |damage: &[Rect<i32, Framebuffer>]| {
+        disjoint(
+            (damage.iter()).flat_map(|d| encoded.iter().filter_map(move |e| d.intersection(e))),
+        )
     };
     let full = Rect::from_size(scene);
     let shapes = SceneDraws {
@@ -1702,8 +1716,14 @@ fn scanout_pass<T>(
         opaque: true,
         users: false,
     };
+    let push_color = EncodePush::new(color, false)?;
+    let cover_after = |drawn: usize| {
+        (cover.filter(|cover| cover.over() == drawn).into_iter())
+            .flat_map(|cover| cover.draws(&shapes.target, push_color))
+    };
     let mut draws = Vec::new();
     for (index, op) in ops.iter().enumerate() {
+        draws.extend(cover_after(index));
         match op {
             ScanoutOp::Shape {
                 shape,
@@ -1748,7 +1768,7 @@ fn scanout_pass<T>(
                         uv_s: uv.s,
                         uv_t: uv.t,
                     },
-                    color: EncodePush::new(color, false)?,
+                    color: push_color,
                 };
                 draws.extend(
                     damage_scissors(&within(damage), *dst, full).map(|scissor| Draw {
@@ -1765,6 +1785,7 @@ fn scanout_pass<T>(
             }
         }
     }
+    draws.extend(cover_after(ops.len()));
     Ok(DrawPass::new(Load::Preserve, draws))
 }
 
@@ -2523,6 +2544,31 @@ impl PlanePush {
             uv,
         }
     }
+}
+
+/// The pixels of `rects` as rectangles that do not overlap: each less the ones before it.
+fn disjoint(
+    rects: impl IntoIterator<Item = Rect<i32, Framebuffer>>,
+) -> Vec<Rect<i32, Framebuffer>> {
+    let mut disjoint: Vec<Rect<i32, Framebuffer>> = Vec::new();
+    let mut parts: Vec<Rect<i32, Framebuffer>> = Vec::new();
+    let mut next: Vec<Rect<i32, Framebuffer>> = Vec::new();
+    for r in rects.into_iter().filter(|r| !r.is_empty()) {
+        parts.clear();
+        parts.push(r);
+        for before in &disjoint {
+            next.clear();
+            for p in &parts {
+                next.extend(p.subtract(before));
+            }
+            std::mem::swap(&mut parts, &mut next);
+            if parts.is_empty() {
+                break;
+            }
+        }
+        disjoint.append(&mut parts);
+    }
+    disjoint
 }
 
 /// The non-empty parts of `damage` inside both `dst` and the scene.
@@ -5301,6 +5347,7 @@ mod tests {
                 Pass::Effect(_) => "effect",
                 Pass::Blur(_) => "blur",
                 Pass::Cursor(_) => "cursor",
+                Pass::Cover(_) => "cover",
                 Pass::Fill { .. } => "fill",
                 Pass::Encode { .. } => "encode",
                 Pass::Direct { .. } => "direct",

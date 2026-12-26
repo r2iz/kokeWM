@@ -10,12 +10,15 @@ use crate::encode::CursorDraw;
 use crate::texture::Texture;
 
 /// The persistent FP16 scene of one output (census category SceneBuffer), and the tile its
-/// frames composite the cursor in (CompositorTexture). The scene never holds the cursor.
+/// frames composite the cursor in, with the cursor's cover (CompositorTexture). The scene never
+/// holds the cursor.
 #[derive(Debug)]
 pub struct SceneBuffer {
     image: Image,
     size: Size<i32, Framebuffer>,
     cursor: CursorTile,
+    /// The cursor alone, for a frame that shows it in front of what it draws on its scanout.
+    cover: CursorTile,
     /// The region of the scene whose cursor the tile holds: the cursor of the latest frame
     /// as it shows on the scene as it is (`None`: no cursor, or one the tile may not show).
     held: Option<Rect<i32, Framebuffer>>,
@@ -31,6 +34,7 @@ impl SceneBuffer {
             image,
             size,
             cursor: CursorTile::default(),
+            cover: CursorTile::default(),
             held: None,
             blank: None,
             stale: Region::default(),
@@ -95,6 +99,14 @@ impl SceneBuffer {
 
     pub(crate) fn cursor_tile_mut(&mut self) -> &mut CursorTile {
         &mut self.cursor
+    }
+
+    pub(crate) fn cursor_cover(&self) -> &CursorTile {
+        &self.cover
+    }
+
+    pub(crate) fn cursor_cover_mut(&mut self) -> &mut CursorTile {
+        &mut self.cover
     }
 
     /// The cursor the scene's tile holds, as the latest frame drew it over the scene as it
