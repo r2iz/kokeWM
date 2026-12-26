@@ -33,6 +33,7 @@ use crate::app::ipc::IpcTarget as _;
 use crate::app::overview::product_tests::{CUBE, EXPO};
 use crate::app::policy::bridge::Effect;
 use crate::app::recovery::{RealLoss, Recovery, RecoveryLimits, RecoveryPolicy};
+use crate::app::shaders::source::ShaderKey;
 use crate::app::transitions::{
     Animation, AnimationCurve, AnimationEffect, TransitionChoice, TransitionTarget,
 };
@@ -50,7 +51,7 @@ const LOSSES: usize = 100;
 pub(super) const LONG: Duration = Duration::from_secs(5);
 
 /// An effect state a loss comes in the middle of, as a cycle drives it.
-trait Midway {
+pub(super) trait Midway {
     /// Starts the effect; returns once it runs, having seen it run.
     fn start(&mut self, s: &mut Session, client: &mut TestClient);
     /// After the rebuild and a frame of the new device: ends the effect, or sees that the
@@ -183,7 +184,7 @@ fn hundred_losses(env: GpuTestEnv, s: Session, client: TestClient, effect: &mut 
 }
 
 /// As [`hundred_losses`], with `count` cycles after the warm-up.
-fn losses(
+pub(super) fn losses(
     env: GpuTestEnv,
     mut s: Session,
     mut client: TestClient,
@@ -204,6 +205,13 @@ fn losses(
 fn policy_window(id: WindowId) -> PolicyWindowId {
     let (index, generation) = id.parts();
     PolicyWindowId { index, generation }
+}
+
+/// Whether every user's shader the session holds has its pipeline built.
+pub(super) fn all_built(s: &Session) -> bool {
+    let rows = s.app.runtime.state().shader_rows();
+    rows.iter()
+        .all(|row| row.pipeline == Some(crate::app::ipc::shaders::Pipeline::Built))
 }
 
 /// The first output (`HEADLESS-1`, 320x240 at scale 1).
@@ -276,7 +284,6 @@ fn map_decorated(
     s.until(client, "the buffer commit is applied", |_, c| {
         c.is_synced(applied)
     });
-    s.until(client, "the outputs settle", |s, _| s.settled());
     // The session has no policy: the window shows the emergency frame, which goes to the draw
     // path again once its texts' own measures come (the fonts load on the text worker's
     // thread), over whatever decoration a test put there before.
@@ -343,8 +350,11 @@ fn a_hundred_losses_in_the_middle_of_a_ghost() {
 
 /// The ghost of a glass window a policy's own close effect bends over 5 s: each cycle maps the
 /// window, gives it its glass decoration and closes it; the ghost runs with its image and the
-/// mask of its glass, both layers, as the loss comes, and the loss ends it.
-struct BentGhost;
+/// mask of its glass, both layers, as the loss comes, and the loss ends it. The effect's shader
+/// draws them if it has one: its glass's mask in an image of the output's scene, a layer too.
+pub(super) struct BentGhost {
+    pub(super) shader: Option<ShaderKey>,
+}
 
 impl Midway for BentGhost {
     fn start(&mut self, s: &mut Session, client: &mut TestClient) {
@@ -362,9 +372,20 @@ impl Midway for BentGhost {
         state.redraw_moved();
         // The ghost is dressed as the latest frame drew the window.
         iterate_until(s, client, "the glass is drawn", |s| glass_blurs(s) > before);
+        // An effect starts with its shader once the generation has its pipeline.
+        iterate_until(s, client, "every pipeline is built", |s| all_built(s));
+        let drawn = |s: &Session| {
+            let uses = &s.app.runtime.state().effect_uses;
+            self.shader.map(|key| uses.times_drawn(&key.0))
+        };
+        let (blurs, draws) = (glass_blurs(s), drawn(s));
         client.destroy_toplevel(toplevel).expect("the window goes");
-        iterate_until(s, client, "the ghost's image and its glass's mask", |s| {
-            count(s, IMAGE_LAYER) == 2
+        let layers = if self.shader.is_some() { 3 } else { 2 };
+        iterate_until(s, client, "the ghost's image and its glass's masks", |s| {
+            count(s, IMAGE_LAYER) == layers
+        });
+        iterate_until(s, client, "its glass blurs, by its shader if any", |s| {
+            glass_blurs(s) > blurs && (draws.is_none() || drawn(s) > draws)
         });
         let state = s.app.runtime.state();
         assert_eq!(state.fx_under_way().ghosts, 1, "a ghost");
@@ -374,7 +395,7 @@ impl Midway for BentGhost {
     fn end(&mut self, s: &mut Session, _client: &mut TestClient) {
         assert_eq!(s.app.runtime.state().fx_under_way().ghosts, 0, "it ended");
         assert_eq!(count(s, IMAGE_SNAPSHOT), 0, "its snapshot went");
-        assert_eq!(count(s, IMAGE_LAYER), 0, "its image and its mask went");
+        assert_eq!(count(s, IMAGE_LAYER), 0, "its image and its masks went");
     }
 }
 
@@ -386,7 +407,7 @@ fn losses_in_the_middle_of_a_close_that_bends_a_glass_window() {
     let env = GpuTestEnv::new("losses_in_the_middle_of_a_close_that_bends_a_glass_window");
     let (mut s, client) = session(&env);
     crate::app::windows::closing::testing::close_bent(s.app.runtime.state_mut(), None);
-    losses(env, s, client, &mut BentGhost, 3);
+    losses(env, s, client, &mut BentGhost { shader: None }, 3);
 }
 
 /// A dragged window's wobble: a window of two surfaces, so that the mesh bends its layer,

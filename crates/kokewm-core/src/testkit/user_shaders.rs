@@ -18,7 +18,8 @@ use crate::fx::{ShaderDrawn, ShaderLook};
 
 /// A window mesh's shader that keeps the window left of `p0.x` of its width, at an opacity of
 /// `p0.y`, where the window's red is at least `p0.z` (koke-render's test data).
-const CUT: &[u8] = include_bytes!("../../../koke-render/tests/gpu_tests/user/cut.frag.spv");
+pub(crate) const CUT: &[u8] =
+    include_bytes!("../../../koke-render/tests/gpu_tests/user/cut.frag.spv");
 
 /// The shader [`cutting`] the window on its mesh.
 const CUT_KEY: UserDrawKey = UserDrawKey {

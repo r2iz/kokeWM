@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use koke_policy::contract::{
     AnimationRule, AnimationSpec, AnimationTrigger, Curve, DeclareEffect, Effect as Built,
-    EffectId, EffectInput, EffectKind, EffectOutput,
+    EffectId, EffectInput, EffectKind, EffectOutput, EffectShader,
 };
 
 use crate::app::State;
@@ -75,8 +75,19 @@ fn own_bend() -> DeclareEffect {
 /// from their place into the target, linearly. The declared effects' CPU watch is off: on a busy
 /// machine it would stop the effect.
 pub(crate) fn close_bent(state: &mut State, held: Option<f32>) {
+    close_by(state, own_bend(), held);
+}
+
+/// The same from their place into the target, drawn by the policy's `shader`.
+pub(crate) fn close_bent_drawn_by(state: &mut State, shader: EffectShader) {
+    let mut bend = own_bend();
+    bend.body.as_mut().expect("its body").shader = Some(shader);
+    close_by(state, bend, None);
+}
+
+fn close_by(state: &mut State, bend: DeclareEffect, held: Option<f32>) {
     state.fx_mut().set_cpu_meter(Rc::new(Untimed));
-    let effects = EffectSet::of([own_bend()]);
+    let effects = EffectSet::of([bend]);
     state.policy.declarations_mut().declare_effects(effects);
     state.follow_declared_effects();
     let mut rule = close_rule(Built::Unspecified, 5000, Some(BEND));
