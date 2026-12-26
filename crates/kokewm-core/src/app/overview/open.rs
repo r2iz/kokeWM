@@ -101,6 +101,7 @@ use self::custom::Customs;
 use self::flight::Flights;
 use self::keys::DeclaredKey;
 use self::pointer::{Dragging, Lift, Press};
+use super::cube::declared::DeclaredCube;
 use super::declared::check::DeclaredMode;
 use super::declared::choice::{Move, index_of, moved, stepped};
 use super::declared::facts::{DrawPath, draw_paths, ends_on_output_change};
@@ -161,6 +162,8 @@ pub(crate) struct OpenDeclared {
     pub(crate) scene: Scene,
     /// The frame evaluated last ([`State::declared_overview_frame_at`]).
     pub(crate) frame: Option<ModeFrame>,
+    /// The cube its frames draw, if its mode may be one.
+    pub(super) cube: Option<DeclaredCube>,
     /// The draw paths its scene uses, each passed at the open.
     pub(crate) paths: BTreeSet<DrawPath>,
     ends_on_output_change: bool,
@@ -464,6 +467,7 @@ impl State {
             .map_or(0, |d| d.revision);
         let scene = Scene::open(Rc::clone(&mode), &self.config_now());
         let settings = scene.settings().clone();
+        let cube = DeclaredCube::of(&mode, self.config().effects.cube.zoom);
         let held = self.held_for(&mode);
         let keys = self.declared_keys(&mode);
         let (drag_x, drag_y) = drag_axes(&mode);
@@ -477,6 +481,7 @@ impl State {
             opened: self.overview.instances,
             scene,
             frame: None,
+            cube,
             paths,
             host_revision,
             open: Transition::new(
@@ -722,6 +727,11 @@ impl State {
         let mut stopped = false;
         if let Some((frame, stop)) = evaluated {
             open.follow_items(frame.items.iter().map(|item| item.id).collect(), target);
+            if let Some(cube) = &mut open.cube
+                && let Some(out) = self.output_frame(output)
+            {
+                cube.follow(out.physical_size(), &state, &frame);
+            }
             open.frame = Some(frame);
             stopped = stop.is_some();
         }

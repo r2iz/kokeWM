@@ -73,6 +73,11 @@ impl ModeFrame {
     pub(crate) fn draws(&self) -> &[Node] {
         &self.frame.nodes
     }
+
+    /// What its evaluation took.
+    pub(crate) fn measured(&self) -> super::super::declared::scene::Measured {
+        self.frame.measured
+    }
 }
 
 /// The tests' readings of a frame.
@@ -89,11 +94,6 @@ impl ModeFrame {
         p: Point<f64, koke_geom::OutputPhysical>,
     ) -> Option<super::super::declared::scene::Hit> {
         self.frame.hit(p)
-    }
-
-    /// What its evaluation took.
-    pub(crate) fn measured(&self) -> super::super::declared::scene::Measured {
-        self.frame.measured
     }
 }
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The elements of a declared overview mode on its output (O2; m7-plan 4.6 "描き"): its
 //! nodes nearest first (the scene draws them far to near: a painter's algorithm, no depth
-//! buffer), then its background over the whole output.
+//! buffer), then the scene's sky if it has one, and its background over the whole output.
 //!
 //! | A node's path | What it draws, each part through the node's map and cut at its clip |
 //! |---|---|
@@ -38,6 +38,7 @@ use super::scene::{
     EffectNamespace, OutputElement, SceneCover, SceneDecoration, SceneElements, SceneSnapshot,
     SceneThumbnail, SceneWindow,
 };
+use super::sky::SkyElement;
 
 /// What a declared overview mode draws on its output (O2): its nodes over its background.
 #[derive(Debug)]
@@ -217,6 +218,8 @@ where
         drawn.elements.extend(parts.elements);
         drawn.unplaced.extend(parts.unplaced);
     }
+    let sky = scene.sky.as_ref().and_then(|sky| SkyElement::new(sky, out));
+    drawn.elements.extend(sky.map(OutputElement::Sky));
     if let Some(cover) = &declared.background {
         drawn.elements.push(backdrop_element(cover, out));
     }

@@ -23,6 +23,8 @@ use koke_geom::{Homography, OutputPhysical, Projective, Rect, Size};
 const FIELD_OF_VIEW: f64 = PI / 4.0;
 /// How far back an open cube stands beyond its zoom, in half-heights of the output.
 pub(crate) const OPEN_BACK: f64 = 1.5;
+/// The farthest zoom, in half-heights of the output (the nearest is −[`OPEN_BACK`]).
+pub(crate) const MAX_ZOOM: f64 = 10.0;
 /// How far the cube tilts up or down.
 pub(crate) const MAX_TILT: f64 = PI / 4.0;
 /// The brightness of a face seen edge-on, with light.
@@ -127,13 +129,33 @@ impl Prism {
             ))
     }
 
-    /// The map of face `index`'s space onto the output at `pose`.
-    fn map(&self, index: usize, pose: &Pose) -> Homography<OutputPhysical, OutputPhysical> {
+    /// The map of the space of face `index`, its plane at 0 and its front above it, onto the
+    /// output at `pose`.
+    fn seen(&self, index: usize, pose: &Pose) -> Projective<OutputPhysical, OutputPhysical> {
         let (w, h) = (self.size.w() / 2.0, self.size.h() / 2.0);
         self.placed(index, pose)
             .then(&Projective::perspective(self.eye()))
             .then(&Projective::translation(w, h, 0.0))
-            .plane()
+    }
+
+    /// The map of face `index`'s plane onto the output at `pose`.
+    pub(crate) fn map(
+        &self,
+        index: usize,
+        pose: &Pose,
+    ) -> Homography<OutputPhysical, OutputPhysical> {
+        self.seen(index, pose).plane()
+    }
+
+    /// The matrix, by rows, that takes a point `(x, y, 1)` of the output to the direction the
+    /// eye sees it in, as the cube has its directions: right and down along the face shown at
+    /// rest, and ahead through it. A sky that stands still in them turns and tilts with the
+    /// cube.
+    pub(crate) fn directions(&self, pose: &Pose) -> Option<[[f64; 3]; 3]> {
+        let [x, y, _, w] = self.seen(0, pose).rows();
+        let seen: Homography<OutputPhysical, OutputPhysical> =
+            Homography::from_rows([x, y, w].map(|row| [row[0], row[1], -row[2]]));
+        seen.inverse().map(|directions| directions.rows())
     }
 
     /// The faces the eye sees at `pose` (none edge-on or from behind), nearest first; all at
@@ -404,6 +426,80 @@ mod tests {
         let top = at(front, 3840.0, 0.0).0 - at(front, 0.0, 0.0).0;
         let bottom = at(front, 3840.0, 2160.0).0 - at(front, 0.0, 2160.0).0;
         assert!(bottom > top, "{bottom} > {top}");
+    }
+
+    /// The direction that `prism` at `pose` sees output point `(x, y)` in, of length 1.
+    fn direction(prism: &Prism, pose: &Pose, x: f64, y: f64) -> [f64; 3] {
+        let rows = prism.directions(pose).expect("the eye sees");
+        let d = rows.map(|[a, b, c]| a * x + b * y + c);
+        let length = d.iter().map(|v| v * v).sum::<f64>().sqrt();
+        d.map(|v| v / length)
+    }
+
+    fn towards(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-9)
+    }
+
+    /// Through the output's middle the eye looks ahead of the cube's own directions, whatever
+    /// its distance. What lies behind the cube turns with it, as its far side does: with the
+    /// face shown a quarter turn to the right, the eye looks through the left face to the right
+    /// one; with it lifted, up from below.
+    #[test]
+    fn the_directions_turn_and_tilt_with_the_cube() {
+        let prism = uhd();
+        let middle = |pose: Pose| direction(&prism, &pose, 1920.0, 1080.0);
+        for back in [0.0, OPEN_BACK, 6.0] {
+            let pose = Pose { back, ..Pose::REST };
+            assert!(towards(middle(pose), [0.0, 0.0, 1.0]), "{back}");
+        }
+        let pose = |spin, tilt| Pose {
+            spin,
+            tilt,
+            back: OPEN_BACK,
+        };
+        assert!(towards(middle(pose(FRAC_PI_2, 0.0)), [1.0, 0.0, 0.0]));
+        let (s, c) = FRAC_PI_4.sin_cos();
+        assert!(towards(middle(pose(0.0, FRAC_PI_4)), [0.0, -s, c]));
+        let half_up = (1080.0 / prism.eye()).atan().sin_cos();
+        assert!(towards(
+            direction(&prism, &Pose::REST, 1920.0, 0.0),
+            [0.0, -half_up.0, half_up.1]
+        ));
+    }
+
+    /// The directions are those of the faces: a point far away in the plane of the face shown
+    /// is seen at the output point that shows its direction, however the cube stands.
+    #[test]
+    fn the_directions_are_where_the_faces_planes_vanish() {
+        let far = 1e12;
+        for pose in [
+            Pose {
+                spin: 0.9,
+                tilt: 0.3,
+                back: OPEN_BACK,
+            },
+            Pose {
+                spin: -0.7,
+                tilt: -MAX_TILT,
+                back: 0.4,
+            },
+        ] {
+            let prism = uhd();
+            for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (1.0, 0.2), (-1.0, -0.4)] {
+                let map = prism.map(0, &pose);
+                let Ok(p) = map.map(Point::new(dx * far, dy * far)) else {
+                    continue;
+                };
+                let length = f64::hypot(dx, dy);
+                let seen = direction(&prism, &pose, p.x(), p.y());
+                assert!(
+                    (seen[0] - dx / length).abs() < 1e-6
+                        && (seen[1] - dy / length).abs() < 1e-6
+                        && seen[2].abs() < 1e-6,
+                    "{seen:?} for ({dx}, {dy})"
+                );
+            }
+        }
     }
 
     /// No prism of fewer than two faces, nor of an empty output.

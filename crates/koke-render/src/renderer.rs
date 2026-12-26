@@ -75,6 +75,7 @@ struct Pipelines {
     mesh_glass: Pipeline,
     gradient_fill: Pipeline,
     image_fill: Pipeline,
+    sky: Pipeline,
     /// The blend modes' pipelines, by [`BlendBase::ALL`] and [`BlendPass::ALL`].
     blended: Vec<[Pipeline; 4]>,
     /// The SDF pipeline on each encode format, for the frame's scanout shapes
@@ -131,6 +132,7 @@ impl Renderer {
             mesh_glass: create(PipelineKind::MeshGlass, scene)?,
             gradient_fill: create(PipelineKind::GradientFill, scene)?,
             image_fill: create(PipelineKind::ImageFill, scene)?,
+            sky: create(PipelineKind::Sky, scene)?,
             scanout_sdf: {
                 let [a, b, c, d] =
                     EncodeFormat::ALL.map(|f| create(PipelineKind::Sdf, f.image_format()));
@@ -634,6 +636,20 @@ impl Renderer {
         self.compositor_image(&desc, f, size, stride, bytes)
     }
 
+    /// Creates a texture for the compositor's own pixels of `f` (census category
+    /// CompositorTexture) that [`Renderer::update_texture`] gives it a part at a time, over as
+    /// many submissions as the caller likes. A draw that samples a part before its pixels were
+    /// submitted shows anything there.
+    pub fn compositor_texture_to_fill(
+        &mut self,
+        f: ShmFormat,
+        size: Size<i32, Buffer>,
+    ) -> Result<Texture, RenderError> {
+        let category = MemoryCategory::CompositorTexture;
+        let desc = upload_desc(f.image_format(), f.is_opaque(), size, category);
+        Ok(Texture::uploaded(self.gpu.create_image(&desc)?, f, size))
+    }
+
     /// Creates a texture from a coverage of the compositor's own (a text shadow's mask), one
     /// byte a pixel, `stride` bytes a row: draws sample each as white premultiplied by it.
     /// Otherwise like [`Renderer::compositor_texture`], of a quarter of its memory.
@@ -953,6 +969,7 @@ impl Pipelines {
             PipelineKind::MeshGlass => &p.mesh_glass,
             PipelineKind::GradientFill => &p.gradient_fill,
             PipelineKind::ImageFill => &p.image_fill,
+            PipelineKind::Sky => &p.sky,
             PipelineKind::Blended { base, pass } => {
                 let b = BlendBase::ALL.iter().position(|&x| x == base);
                 let i = BlendPass::ALL.iter().position(|&x| x == pass);

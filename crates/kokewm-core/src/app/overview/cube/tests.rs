@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! L2: Wayfire's cube without its skydome (m4-plan E12) against the headless fixture: Alt,
+//! L2: Wayfire's cube (m4-plan E12) against the headless fixture: Alt,
 //! Ctrl and the left button open it on the output under the pointer, the groups of the row
 //! on its faces; the drag turns it, the wheel moves it back; the release turns it to the
 //! nearest face and asks the policy to show that face's group (no slide under the cube);

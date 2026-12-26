@@ -64,6 +64,8 @@ mod pq;
 mod scanout;
 #[path = "gpu_tests/single_pass.rs"]
 mod single_pass;
+#[path = "gpu_tests/sky.rs"]
+mod sky;
 #[path = "gpu_tests/snapshot.rs"]
 mod snapshot;
 #[path = "gpu_tests/split.rs"]

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Wayfire's cube without its skydome (m4-plan E12; ADR-027 decision 9): the groups of a row
+//! Wayfire's cube (m4-plan E12; ADR-027 decision 9): the groups of a row
 //! of an output's grid on the faces of a cube (a prism of as many faces as the row has
 //! groups), from Wayfire's values (`[effects.cube]`: `zoom = 0.1`, `light = true`,
 //! `initial_animation = 350ms circle`, `speed_spin_horiz` and `speed_spin_vert` 0.02,
@@ -24,11 +24,15 @@
 //!   does not slide.
 //! - **Draws** each face straight in perspective (`elements::cube`): no offscreen of its own,
 //!   so nothing on the GPU to give back or draw again after a device rebuild, which ends it
-//!   anyway (J-1187). Every frame of its output that draws it uses its trial.
+//!   anyway (J-1187); the sky behind it is [`super::sky`]'s. Every frame of its output that
+//!   draws it uses its trial.
 //!
 //! Wayfire's `deform` (1 in the user's configuration) bends the faces; ours are flat (m4-plan
 //! 3 の 12: a window plane's homography only; J-1189).
 
+pub(super) mod declared;
+#[cfg(all(test, feature = "gpu-tests"))]
+mod gpu_time;
 pub(super) mod prism;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
@@ -41,7 +45,7 @@ use koke_time::{Clock as _, MonoTime};
 use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::element::Id;
 
-use self::prism::{MAX_TILT, OPEN_BACK, Pose, Prism};
+use self::prism::{MAX_TILT, MAX_ZOOM, OPEN_BACK, Pose, Prism};
 use super::Mode;
 use super::machine::Phase;
 use crate::app::State;
@@ -274,7 +278,7 @@ impl State {
         if let Some(cube) = &mut self.overview.cube {
             cube.spin = spin;
             cube.tilt = tilt;
-            cube.zoom = (pad.zoom + zoom).clamp(-OPEN_BACK, 10.0);
+            cube.zoom = (pad.zoom + zoom).clamp(-OPEN_BACK, MAX_ZOOM);
         } else {
             self.update_declared_pad_cube(spin, tilt, zoom);
         }
@@ -397,7 +401,7 @@ impl State {
         } else {
             frame.value[1] / NOTCH_PX
         };
-        let zoom = (cube.zoom + notches * speed).clamp(-OPEN_BACK, 10.0);
+        let zoom = (cube.zoom + notches * speed).clamp(-OPEN_BACK, MAX_ZOOM);
         if zoom != cube.zoom && zoom.is_finite() {
             cube.zoom = zoom;
             self.redraw_moved();
@@ -499,6 +503,19 @@ impl State {
         let frame = self.output_frame(cube.output)?;
         let size = Rect::from_size(frame.physical_size()).to_f64().size();
         Prism::new(cube.groups.len(), Size::new(size.w(), size.h()).ok()?)
+    }
+
+    /// The cube that output `id` shows in the frame of `target`, the built-in one or a declared
+    /// mode's, as the eye sees it.
+    pub(in crate::app) fn cube_seen(
+        &self,
+        id: OutputId,
+        target: MonoTime,
+    ) -> Option<(Prism, Pose)> {
+        if let Some(cube) = self.overview.cube.as_ref().filter(|cube| cube.output == id) {
+            return Some((self.cube_prism()?, cube.pose(target, &self.cube_motion())));
+        }
+        self.open_declared(id)?.cube.as_ref()?.seen()
     }
 
     /// What the cube draws on output `id` for the frame of `target`, if it shows there: it

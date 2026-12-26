@@ -528,6 +528,7 @@ impl State {
     pub(crate) fn let_go_of_ui_textures(&mut self) {
         self.ui_paint.let_go_of_textures();
         self.policy.images_mut().let_go_of_textures();
+        self.let_go_of_sky();
     }
 
     /// Once a loop before the frames: the draw path's run into `store`'s generation

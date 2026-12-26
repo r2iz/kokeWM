@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The elements of the cube on its output (m4-plan E12): each face seen, nearest first,
 //! drawn straight in perspective (no offscreen of its own: its windows' surfaces are planes,
-//! mapped by the face's map and cut off at its edges), then the cube's background over the
-//! whole output.
+//! mapped by the face's map and cut off at its edges), then the scene's sky if it has one, and
+//! the cube's background over the whole output.
 //!
 //! A face shows, front to back: its group's windows with their persistent turns and
 //! decorations, the output's bottom and
@@ -36,6 +36,7 @@ use super::scene::{
     EffectNamespace, OutputElement, SceneCube, SceneElements, SceneLayer, SceneSnapshot,
     SceneWindow, SceneWindowLayer, SurfaceElement, SurfacePlane, plane_map, popup_elements,
 };
+use super::sky::SkyElement;
 use crate::geom_bridge::{
     global_point_from_smithay, point_to_smithay, rect_from_smithay, rect_to_smithay,
     render_scale_to_smithay,
@@ -83,6 +84,8 @@ where
         drawn.elements.extend(parts.elements);
         drawn.unplaced.extend(parts.unplaced);
     }
+    let sky = scene.sky.as_ref().and_then(|sky| SkyElement::new(sky, out));
+    drawn.elements.extend(sky.map(OutputElement::Sky));
     drawn
         .elements
         .push(OutputElement::Solid(SolidColorRenderElement::new(

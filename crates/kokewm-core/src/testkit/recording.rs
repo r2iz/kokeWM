@@ -55,6 +55,7 @@ use crate::elements::effect::{
     ThumbnailKey, UserSecond, UserShade, UserSurface,
 };
 use crate::elements::scanout::ScanoutOps;
+use crate::elements::sky::SkyLook;
 use crate::output::{OutputViewSource, PresentRenderer};
 
 /// One operation recorded by a [`RecordingRenderer`]: a frame operation, a bind or an
@@ -285,6 +286,17 @@ pub enum RecordedOp {
         area: RoundedArea,
         /// Where it is drawn.
         place: ShapePlace,
+        /// The element's geometry, in output Physical coordinates.
+        dst: Rectangle<i32, Physical>,
+        /// The damaged parts of `dst`, relative to `dst`.
+        damage: Vec<Rectangle<i32, Physical>>,
+    },
+    /// `EffectOps::draw_sky`.
+    Sky {
+        /// The image.
+        texture: RecordingTexture,
+        /// How it is seen.
+        look: SkyLook,
         /// The element's geometry, in output Physical coordinates.
         dst: Rectangle<i32, Physical>,
         /// The damaged parts of `dst`, relative to `dst`.
@@ -1372,6 +1384,22 @@ impl EffectOps for RecordingEffects<'_, '_> {
             paint,
             area: *area,
             place: *place,
+            dst,
+            damage: damage.to_vec(),
+        });
+        Ok(())
+    }
+
+    fn draw_sky(
+        &mut self,
+        texture: &RecordingTexture,
+        look: &SkyLook,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), RecordingError> {
+        self.frame.frame.ops.push(RecordedOp::Sky {
+            texture: texture.clone(),
+            look: *look,
             dst,
             damage: damage.to_vec(),
         });

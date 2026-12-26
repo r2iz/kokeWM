@@ -31,6 +31,7 @@ use crate::elements::effect::{
     RoundedArea, SdfShape, ShapePlace, UserSecond, UserShade, UserSurface,
 };
 use crate::elements::scanout::ScanoutOps;
+use crate::elements::sky::SkyLook;
 use crate::output::PresentError;
 
 /// A frame being recorded on one output.
@@ -636,6 +637,21 @@ impl EffectOps for &mut VkFrame<'_, '_> {
             Ok::<_, VkSmithayError>((textures.resolve(t)?.clone(), t.info()))
         })?;
         if let Some(op) = aero::fill(&self.space, paint, area, place, dst, damage, self.filters) {
+            self.record(op);
+        }
+        Ok(())
+    }
+
+    /// A texture of another renderer is `StaleTexture` and draws nothing.
+    fn draw_sky(
+        &mut self,
+        texture: &VkTexture,
+        look: &SkyLook,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), VkSmithayError> {
+        let tex = self.textures.resolve(texture)?.clone();
+        if let Some(op) = self.space.sky(tex, look, dst, damage) {
             self.record(op);
         }
         Ok(())

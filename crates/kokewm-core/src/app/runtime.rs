@@ -975,6 +975,7 @@ impl Runtime {
         }
         // The decorations' texts and images, once a loop before the frames (m6-plan 4.2).
         self.state.run_ui_paint(&mut self.vk);
+        self.state.run_sky(&mut self.vk);
         if self.state.agent_ui.typography.poll() {
             self.state.redraw_scanout();
         }
@@ -1484,6 +1485,7 @@ impl Runtime {
         let wake = crate::app::ui::text_cache::worker::loop_wake(handle)
             .map_err(LaunchErrorKind::EventLoop)?;
         self.state.agent_ui.typography.set_wake(wake.clone());
+        self.state.set_sky_wake(wake.clone());
         self.state.ui_paint.set_wake(wake);
         let (ping, source) = calloop::ping::make_ping()
             .map_err(|e| LaunchErrorKind::EventLoop(calloop::Error::IoError(e)))?;

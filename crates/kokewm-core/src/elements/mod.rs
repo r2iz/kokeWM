@@ -17,6 +17,7 @@ pub(crate) mod overview;
 pub(crate) mod plane;
 pub(crate) mod scanout;
 pub(crate) mod scene;
+pub(crate) mod sky;
 #[cfg_attr(
     not(test),
     expect(

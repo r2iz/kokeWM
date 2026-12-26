@@ -63,6 +63,7 @@ use super::plane::{
     MeshElement, PlaneElement, Sampled, ShapeElement, cropped_src, rounded_coverage, surely_opaque,
 };
 use super::scanout::{ScanoutElement, ScanoutShapeElement};
+use super::sky::{SceneSky, SkyElement};
 use super::ui::aero::GlassMap;
 use super::ui::{UiElement, UiPiece, UiUnder, ui_elements};
 use crate::fx::{ShaderSecond, Squeeze, VisualState};
@@ -136,6 +137,9 @@ pub(crate) struct SceneSnapshot {
     /// While a declared overview mode shows on the output: what it draws
     /// ([`SceneLayer::Overview`]; `elements::declared`).
     pub(crate) declared: Option<super::declared::SceneDeclared>,
+    /// The sky behind the cube shown (the built-in one or a declared mode's), over its
+    /// background.
+    pub(crate) sky: Option<SceneSky>,
     /// The surfaces the planes may scan out, once the plane policy tried the frame's
     /// candidates ([`SceneSnapshot::scanout_facts`]); `None`: no surface is offered to a plane.
     pub(crate) scanout: Option<ScanoutTarget>,
@@ -1610,6 +1614,8 @@ render_elements! {
     Image = ImageElement<<R as RendererSuper>::TextureId>,
     Solid = SolidColorRenderElement,
     Shape = ShapeElement,
+    /// The image behind a cube.
+    Sky = SkyElement<<R as RendererSuper>::TextureId>,
     Cursor = CursorElement<R>,
     Ghost = GhostElement<<R as RendererSuper>::TextureId>,
     Plane = SurfacePlane<R>,
@@ -1689,6 +1695,7 @@ impl<R: EffectRenderer + ImportAll> OutputElement<R> {
             | Self::Image(_)
             | Self::Solid(_)
             | Self::Shape(_)
+            | Self::Sky(_)
             | Self::Cursor(_)
             | Self::Ghost(_)
             | Self::Scanout(_)

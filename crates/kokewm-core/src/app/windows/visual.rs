@@ -278,6 +278,7 @@ impl State {
         self.fx.needs_frame(id)
             || self.overview_needs_frame(id)
             || self.cube_needs_frame(id)
+            || self.sky_needs_frame(id)
             || self.declared_draw_needs_frame(id)
             || self.decorations_animating_at(id, target)
             || self.cursor_animating(id)

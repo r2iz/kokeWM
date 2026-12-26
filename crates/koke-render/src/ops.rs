@@ -30,6 +30,9 @@
 //! [`BlurFilter`] ([`BackdropEffect::Blur`]) drawn back within a rounded rectangle
 //! ([`DrawOp::Glass`]), or on a bent surface where a mask says ([`DrawOp::MeshGlass`]: a
 //! window's glass while fx bends it).
+//!
+//! A sky ([`DrawOp::Sky`]) shows an image by the direction each pixel is seen in, behind a
+//! cube.
 
 use koke_color::{AdaptKind, OutputAdapt, SurfaceDecode, YcbcrDecode};
 use koke_geom::{Buffer, Framebuffer, Homography, Point, Rect, Size, Transform};
@@ -39,6 +42,7 @@ use crate::backdrop::BackdropKey;
 mod blur;
 mod mesh;
 mod paint;
+mod sky;
 mod user;
 
 pub use blur::{BlurFilter, Glass, GlassId};
@@ -50,6 +54,7 @@ pub use paint::{
     BlendMode, Gradient, GradientShape, GradientStop, ImageAnchor, ImageFit, ImagePaint, Paint,
     Straight,
 };
+pub use sky::{SkyDraw, SkyWrap};
 pub use user::{MAX_MESH_VALUES, MAX_PLANE_VALUES, UserDraw, UserSecond, UserSurface, UserValues};
 
 /// A color with premultiplied alpha: red, green, blue, alpha.
@@ -676,6 +681,17 @@ pub enum DrawOp<T> {
         /// The drawn parts of the scene.
         damage: Vec<Rect<i32, Framebuffer>>,
     },
+    /// Blends a texture that surrounds the eye over `draw.dst` (premultiplied source-over),
+    /// limited to `damage`: each pixel shows the direction it is seen in ([`SkyDraw`]), its
+    /// samples being blend-space values, filtered linearly.
+    Sky {
+        /// The texture.
+        tex: T,
+        /// The mapping.
+        draw: SkyDraw,
+        /// The drawn parts of `draw.dst`.
+        damage: Vec<Rect<i32, Framebuffer>>,
+    },
     /// Draws `op` mixed with the scene by `blend` instead of source-over (m6-plan 4.3a): `op`
     /// is a [`DrawOp::Solid`], a blending [`DrawOp::Texture`], a [`DrawOp::Plane`], a
     /// [`DrawOp::Sdf`] or a [`DrawOp::Paint`]; any other operation inside draws nothing. A
@@ -759,8 +775,8 @@ pub enum ScanoutOp<T> {
 }
 
 impl<T> DrawOp<T> {
-    /// The textures the operation samples: one for a texture (of one or two planes), plane or
-    /// mesh, a mesh glass's mask, the old and the new one for a crossfade, none otherwise.
+    /// The textures the operation samples: one for a texture (of one or two planes), plane,
+    /// mesh or sky, a mesh glass's mask, the old and the new one for a crossfade, none otherwise.
     pub fn textures(&self) -> impl Iterator<Item = &T> {
         let (first, second) = self.texture_pair();
         first.into_iter().chain(second)
@@ -772,6 +788,7 @@ impl<T> DrawOp<T> {
             DrawOp::Texture { tex, .. }
             | DrawOp::TextureYuv { tex, .. }
             | DrawOp::Plane { tex, .. }
+            | DrawOp::Sky { tex, .. }
             | DrawOp::Mesh { tex, .. } => (Some(tex), None),
             DrawOp::MeshGlass { mask, .. } => (Some(mask), None),
             DrawOp::Crossfade { old, new, .. } => (Some(old), Some(new)),
@@ -823,6 +840,7 @@ impl<T> DrawOp<T> {
             | DrawOp::Glass { .. }
             | DrawOp::MeshGlass { .. }
             | DrawOp::Paint { .. }
+            | DrawOp::Sky { .. }
             | DrawOp::User { .. }
             | DrawOp::Sdf { .. } => ColorPaths::NONE,
         }
@@ -842,6 +860,7 @@ impl<T> DrawOp<T> {
             | DrawOp::Glass { damage, .. }
             | DrawOp::MeshGlass { damage, .. }
             | DrawOp::Paint { damage, .. }
+            | DrawOp::Sky { damage, .. }
             | DrawOp::User { damage, .. }
             | DrawOp::Mesh { damage, .. } => damage,
             DrawOp::Blended { op, .. } => op.damage(),

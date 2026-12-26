@@ -324,6 +324,20 @@ impl RefFrame {
                     });
                 }
             }
+            DrawOp::Sky { tex, draw, damage } => {
+                if tex.is_empty() {
+                    return;
+                }
+                let size = Size::new(tex.image.width as i32, tex.image.height as i32)
+                    .expect("a texture's size");
+                let alpha = f64::from(draw.alpha);
+                for rect in damage.iter().filter_map(|d| d.intersection(&draw.dst)) {
+                    self.draw(rect, true, |p| match draw.texture_point(p, size) {
+                        Some(at) => tex.sample_at(at, false, Filter::Linear).map(|c| c * alpha),
+                        None => [0.0; 4],
+                    });
+                }
+            }
             DrawOp::Blended { blend, op } => {
                 let blends = match &*op {
                     DrawOp::Solid { .. }

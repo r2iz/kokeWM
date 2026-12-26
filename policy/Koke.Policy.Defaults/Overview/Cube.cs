@@ -86,8 +86,8 @@ public sealed class CubeFrame : OverviewFrame<CubeOutputs>
 }
 
 /// <summary>
-/// kokeWM's cube, the default package's (O4; today's <c>app/overview/cube.rs</c>, Wayfire's cube
-/// without its skydome, its values in config.toml's <c>[effects.cube]</c>): Alt, Ctrl and the left
+/// kokeWM's cube, the default package's (O4; today's <c>app/overview/cube.rs</c>, Wayfire's cube,
+/// its values in config.toml's <c>[effects.cube]</c>): Alt, Ctrl and the left
 /// button over an output open the groups of its row on a cube's faces, from the group shown; it
 /// moves back over <c>opening</c>; while the button is down a logical px across turns it by
 /// <c>speed_spin_horiz</c> and down tilts it by <c>speed_spin_vert</c> (within ±45°), the wheel moves
@@ -95,6 +95,7 @@ public sealed class CubeFrame : OverviewFrame<CubeOutputs>
 /// asks for that face's group (CUBE; the group shown asks nothing), and it comes forward over
 /// <c>opening</c>, gone once the policy answered. Its faces show their groups' panels, the
 /// switch under it does not slide, <c>background</c> is behind it. Every value by its config symbol.
+/// kokeWM draws <c>skydome_texture</c> over the background of a mode whose faces are this one's.
 /// </summary>
 public static class Cube
 {

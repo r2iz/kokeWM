@@ -21,7 +21,7 @@ pub(crate) mod diff;
 pub(crate) mod world;
 
 #[cfg(feature = "gpu-tests")]
-mod cube_gpu_tests;
+pub(in crate::app::overview) mod cube_gpu_tests;
 #[cfg(test)]
 mod cube_tests;
 #[cfg(test)]

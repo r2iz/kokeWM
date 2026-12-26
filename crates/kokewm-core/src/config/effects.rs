@@ -27,12 +27,15 @@
 //!   pointer turns it about either axis (`speed_spin_horiz`, `speed_spin_vert`, radians,
 //!   0.0001 to 1), how far a notch of the wheel moves it (`speed_zoom`, 0.001 to 1), and
 //!   the color behind it (`background`); Wayfire's values of the same names, `zoom` read as
-//!   our distance (J-1188).
+//!   our distance (J-1188). Over that color, the sky ([`SkydomeConfig`]): the PNG file
+//!   `skydome_texture` names (absolute, or from the home directory with `~/`; none if empty,
+//!   as by default), which goes round mirrored or, without `skydome_mirror`, once.
 //! - `[effects.client_blur]`: the blur clients ask for behind their surfaces
 //!   (`protocols::background_effect`): whether it is drawn (`enabled`), the `radius` of its
 //!   Gaussian (the deviation, in logical pixels, 0 to 64: none at 0, else an output's glasses
 //!   blur by at least 3 of its own) and the `saturation` of what it blurs (0 to 2).
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use garde::Validate;
@@ -52,6 +55,8 @@ pub(crate) struct EffectsConfig {
     pub(crate) zoom: ZoomConfig,
     pub(crate) fisheye: FisheyeConfig,
     pub(crate) cube: CubeConfig,
+    /// The sky behind the cube; none by default.
+    pub(crate) skydome: Option<SkydomeConfig>,
     pub(crate) client_blur: ClientBlurConfig,
 }
 
@@ -115,6 +120,15 @@ impl Default for CubeConfig {
             background: Rgba8([0x1A, 0x1A, 0x1A, 0xFF]),
         }
     }
+}
+
+/// `skydome_texture` and `skydome_mirror` of `[effects.cube]`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SkydomeConfig {
+    /// The image's file as written: an absolute path, or one from the home directory (`~/`).
+    pub(crate) texture: PathBuf,
+    /// The image covers the half turn ahead and is mirrored behind, else the whole turn.
+    pub(crate) mirror: bool,
 }
 
 /// `[effects.wobbly]`.
@@ -385,6 +399,14 @@ struct CubeSettings {
     #[cfg_attr(test, schemars(pattern(COLOR_PATTERN)))]
     #[garde(skip)]
     background: Option<String>,
+    /// PNG image shown as the sky behind the cube: an absolute path, or one that starts with ~/.
+    /// Empty shows only the background color.
+    #[garde(skip)]
+    skydome_texture: Option<String>,
+    /// Mirror the sky's image behind the viewer, so that any image joins. Otherwise the image
+    /// goes round once, as a full panorama.
+    #[garde(skip)]
+    skydome_mirror: Option<bool>,
 }
 
 #[derive(Default, Deserialize, Validate)]
@@ -460,6 +482,15 @@ impl Settings {
             self.cube.background,
             d.cube.background,
         );
+        let skydome_texture = self.cube.skydome_texture.filter(|path| !path.is_empty());
+        if let Some(path) = &skydome_texture
+            && !(path.starts_with('/') || path.starts_with("~/"))
+        {
+            problems.push(Problem {
+                path: "effects.cube.skydome_texture".to_owned(),
+                message: format!("{path:?} is neither an absolute path nor one from \"~/\""),
+            });
+        }
         if problems.len() != before {
             return d;
         }
@@ -506,6 +537,10 @@ impl Settings {
                 speed_zoom: self.cube.speed_zoom.unwrap_or(d.cube.speed_zoom),
                 background,
             },
+            skydome: skydome_texture.map(|path| SkydomeConfig {
+                texture: PathBuf::from(path),
+                mirror: self.cube.skydome_mirror.unwrap_or(true),
+            }),
             client_blur: ClientBlurConfig {
                 enabled: self.client_blur.enabled.unwrap_or(d.client_blur.enabled),
                 radius: self.client_blur.radius.unwrap_or(d.client_blur.radius),
@@ -837,6 +872,40 @@ grid_resolution = 6
             "[effects.cube]\nlight = 1\n",
         ] {
             assert_eq!(problem_paths(text).len(), 1, "{text}");
+        }
+    }
+
+    /// The cube has no sky by default; `skydome_texture` names one, mirrored as Wayfire's
+    /// unless told otherwise; an empty name is none, a relative one a problem.
+    #[test]
+    fn a_skydome_is_the_file_that_is_named() {
+        assert_eq!(parse("").expect("a configuration").effects.skydome, None);
+        let skydome = |text: &str| {
+            let text = format!("[effects.cube]\n{text}\n");
+            parse(&text).expect("a configuration").effects.skydome
+        };
+        let named = |texture: &str, mirror| {
+            Some(SkydomeConfig {
+                texture: texture.into(),
+                mirror,
+            })
+        };
+        assert_eq!(skydome("skydome_mirror = false"), None);
+        assert_eq!(skydome("skydome_texture = \"\""), None);
+        assert_eq!(
+            skydome("skydome_texture = \"/srv/sky.png\""),
+            named("/srv/sky.png", true)
+        );
+        assert_eq!(
+            skydome("skydome_texture = \"~/sky.png\"\nskydome_mirror = false"),
+            named("~/sky.png", false)
+        );
+        for path in ["sky.png", "~sky.png", "~", "./sky.png"] {
+            assert_eq!(
+                problem_paths(&format!("[effects.cube]\nskydome_texture = {path:?}\n")),
+                BTreeSet::from(["effects.cube.skydome_texture".to_owned()]),
+                "{path}"
+            );
         }
     }
 

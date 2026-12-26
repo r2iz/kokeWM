@@ -24,6 +24,7 @@ use super::color::ColorRenderer;
 use super::commit::{DebugText, DrawnBits};
 use super::cursor::CursorOps;
 use super::scanout::ScanoutOps;
+use super::sky::SkyLook;
 use crate::geom_bridge::{rect_from_smithay, rect_to_smithay};
 
 /// A renderer whose frames can record effect operations and the cursor's operations.
@@ -1082,6 +1083,16 @@ pub(crate) trait EffectOps {
         paint: FillPaint<'_, Self::Texture>,
         area: &RoundedArea,
         place: &ShapePlace,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), Self::Error>;
+
+    /// Draws `texture` as the sky seen as `look` says over `dst` (the element's geometry),
+    /// blended, limited to `damage` (relative to `dst`).
+    fn draw_sky(
+        &mut self,
+        texture: &Self::Texture,
+        look: &SkyLook,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), Self::Error>;

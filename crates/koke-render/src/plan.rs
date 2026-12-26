@@ -56,6 +56,7 @@ mod blue_noise;
 mod color;
 mod mesh;
 mod single_pass;
+mod sky;
 mod user;
 
 #[cfg(any(test, feature = "testing"))]
@@ -611,6 +612,9 @@ pub(crate) enum PipelineKind {
     /// Blends an image within a shape (`plane.vert` + `image_fill.frag`, premultiplied
     /// over).
     ImageFill,
+    /// Blends a texture by the direction each pixel is seen in (`quad.vert` + `sky.frag`,
+    /// premultiplied over).
+    Sky,
     /// Blends a texture over an encoded target in the target's code values (`quad.vert` +
     /// `scanout_texture.frag`, premultiplied over).
     ScanoutTexture,
@@ -710,6 +714,8 @@ pub(crate) enum Push {
     MeshGlass(MeshGlassPush),
     /// The push constant block `Paint` of `gradient.frag` and `image_fill.frag`.
     Paint(PaintPush),
+    /// The push constant block `Quad` of `sky.frag`.
+    Sky(sky::SkyPush),
     /// The push constant block of a user's shader (ABI v1, 256 bytes).
     User(UserPush),
     /// The push constant block of a user's UI fill (ABI v1 of `SHADER_KIND_UI_FILL`, 256
@@ -943,7 +949,8 @@ impl PipelineKind {
             | Self::TextureColorOver
             | Self::PlaneColor
             | Self::CrossfadeAdapt
-            | Self::MeshAdapt => Blend::PremultipliedOver,
+            | Self::MeshAdapt
+            | Self::Sky => Blend::PremultipliedOver,
             Self::User(_) => UserDrawKey::BLEND,
             Self::TextureColorReplace => Blend::Replace,
             #[cfg(any(test, feature = "s7-hang", feature = "gpu-tests"))]
@@ -975,7 +982,8 @@ impl PipelineKind {
             | Self::TextureColorReplace
             | Self::TextureColorOver
             | Self::PlaneColor
-            | Self::CrossfadeAdapt => Geometry::Quad,
+            | Self::CrossfadeAdapt
+            | Self::Sky => Geometry::Quad,
             Self::Mesh | Self::MeshAdapt | Self::MeshGlass => Geometry::Grid {
                 cols: crate::ops::MESH_CELLS,
                 rows: crate::ops::MESH_CELLS,
@@ -1002,7 +1010,8 @@ impl PipelineKind {
             | Self::ScanoutTexture
             | Self::Invert
             | Self::TextureColorReplace
-            | Self::TextureColorOver => &committed::QUAD_VERT,
+            | Self::TextureColorOver
+            | Self::Sky => &committed::QUAD_VERT,
             Self::Plane | Self::Crossfade | Self::Sdf | Self::PlaneColor | Self::CrossfadeAdapt => {
                 &committed::PLANE_VERT
             }
@@ -1033,6 +1042,7 @@ impl PipelineKind {
             Self::CrossfadeAdapt => &committed::CROSSFADE_ADAPT_FRAG,
             Self::MeshAdapt => &committed::MESH_ADAPT_FRAG,
             Self::MeshGlass => &committed::MESH_GLASS_FRAG,
+            Self::Sky => &committed::SKY_FRAG,
             #[cfg(any(test, feature = "s7-hang", feature = "gpu-tests"))]
             Self::BoundedLoop => &committed::HANG_FRAG,
             Self::User(_) => unreachable!(
@@ -1091,6 +1101,7 @@ mod committed {
     module!(MESH_GLASS_FRAG, "../shaders/spv/mesh_glass.frag.spv");
     module!(GRADIENT_FRAG, "../shaders/spv/gradient.frag.spv");
     module!(IMAGE_FILL_FRAG, "../shaders/spv/image_fill.frag.spv");
+    module!(SKY_FRAG, "../shaders/spv/sky.frag.spv");
     #[cfg(any(test, feature = "s7-hang", feature = "gpu-tests"))]
     module!(HANG_FRAG, "../shaders/spv/hang.frag.spv");
 
@@ -1286,6 +1297,7 @@ impl Push {
             Push::Glass(_) | Push::Paint(_) => {
                 assert!(self.write_aero_to(&mut out), "an Aero block");
             }
+            Push::Sky(sky) => sky.write_to(&mut out),
             Push::User(user) => user.write_to(&mut out),
             Push::UserFill(fill) => fill.write_to(&mut out),
         }
@@ -2215,6 +2227,24 @@ impl<A, S> SceneDraws<A, S> {
                         scissor,
                         push,
                         source,
+                        second: None,
+                    });
+                }
+            }
+            DrawOp::Sky { draw, damage, .. } => {
+                let Some(push) = sky::SkyPush::new(draw, target) else {
+                    return;
+                };
+                let source = Source::OpTexture {
+                    op: index,
+                    filter: GpuFilter::Linear,
+                };
+                for scissor in damage_scissors(damage, draw.dst, full) {
+                    draws.push(Draw {
+                        pipeline: PipelineKind::Sky,
+                        scissor,
+                        push: Push::Sky(push),
+                        source: Some(source),
                         second: None,
                     });
                 }
@@ -3690,9 +3720,10 @@ mod tests {
                 | DrawOp::Glass { .. }
                 | DrawOp::MeshGlass { .. }
                 | DrawOp::Paint { .. }
+                | DrawOp::Sky { .. }
                 | DrawOp::User { .. }
                 | DrawOp::Blended { .. } => {
-                    unreachable!("M1a had no planes, shapes, meshes nor Aero paints")
+                    unreachable!("M1a had no planes, shapes, meshes, Aero paints nor skies")
                 }
                 DrawOp::TextureYuv { .. } => unreachable!("M1a had no YCbCr textures"),
             }
@@ -4499,6 +4530,7 @@ mod tests {
             MeshGlass,
             GradientFill,
             ImageFill,
+            Sky,
             ScanoutTexture,
         ];
         for base in BlendBase::ALL {
@@ -4531,6 +4563,7 @@ mod tests {
                 | MeshGlass
                 | GradientFill
                 | ImageFill
+                | Sky
                 | ScanoutTexture
                 | Blended { .. } => {}
                 // A user pipeline is the frame's lookup's, not the renderer's.

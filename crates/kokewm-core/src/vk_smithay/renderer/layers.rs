@@ -38,6 +38,7 @@ use crate::elements::effect::{
     PlaneTexture, RoundedArea, SdfShape, ShapePlace, UserSecond, UserShade, UserSurface,
 };
 use crate::elements::scanout::ScanoutOps;
+use crate::elements::sky::SkyLook;
 use crate::vk_smithay::error::VkSmithayError;
 use crate::vk_smithay::formats::mem_formats;
 use crate::vk_smithay::frame::aero;
@@ -653,6 +654,17 @@ impl EffectOps for &mut LayerFrame<'_> {
         if let Some(op) = aero::fill(&self.space, paint, area, place, dst, damage, filters) {
             self.record([op]);
         }
+        Ok(())
+    }
+
+    /// A layer is a window's: no sky lies behind it.
+    fn draw_sky(
+        &mut self,
+        _texture: &VkTexture,
+        _look: &SkyLook,
+        _dst: Rectangle<i32, Physical>,
+        _damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), VkSmithayError> {
         Ok(())
     }
 

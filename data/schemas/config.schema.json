@@ -477,6 +477,14 @@
             }
           ]
         },
+        "skydome_mirror": {
+          "description": "Mirror the sky's image behind the viewer, so that any image joins. Otherwise the image\ngoes round once, as a full panorama.",
+          "type": "boolean"
+        },
+        "skydome_texture": {
+          "description": "PNG image shown as the sky behind the cube: an absolute path, or one that starts with ~/.\nEmpty shows only the background color.",
+          "type": "string"
+        },
         "speed_spin_horiz": {
           "description": "Horizontal rotation in radians per logical pixel.",
           "type": "number",
