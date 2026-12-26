@@ -229,7 +229,7 @@ impl Typesetter {
     }
 
     /// Shapes `text` in `style` on one line within `room` logical px (infinite: no limit),
-    /// or finds it in the cache. Line breaks in the text are set as spaces.
+    /// or finds it in the cache. Line and paragraph breaks in the text are set as spaces.
     pub fn shape(&mut self, text: &str, style: &TextStyle, room: f32) -> ShapeMetrics {
         let key = ShapeKey::new(text, style, room, self.epoch);
         self.clock += 1;
@@ -238,7 +238,7 @@ impl Typesetter {
             return shaped.metrics.clone();
         }
         self.keep_faces_bound();
-        let text = text.replace(['\n', '\r'], " ");
+        let text = text.replace(PARAGRAPH_ENDS, " ");
         let room = room_of(key.room_64);
         let baseline = self.baseline(style);
         let LaidOut {
@@ -576,6 +576,12 @@ fn matched_line(
 fn line(text: &str, attrs: AttrsList) -> BufferLine {
     BufferLine::new(text, LineEnding::None, attrs, Shaping::Advanced)
 }
+
+/// The characters that end a paragraph (bidirectional class B): cosmic-text takes a line for
+/// one paragraph, and panics where two of them run in different directions.
+const PARAGRAPH_ENDS: [char; 7] = [
+    '\n', '\r', '\u{1C}', '\u{1D}', '\u{1E}', '\u{85}', '\u{2029}',
+];
 
 const ELLIPSIS: &str = "\u{2026}";
 /// A zero width space.
