@@ -349,6 +349,12 @@ impl LfcController {
         self.last_vblank_seq = vblank_seq;
     }
 
+    /// A flip that shows neither fresh content nor a repeat (a new gamma ramp's) completed at
+    /// `vblank_seq`: the step it makes between the frames' vblanks is no driver's duplication.
+    pub fn skip_vblank(&mut self, vblank_seq: Option<u32>) {
+        self.last_vblank_seq = vblank_seq;
+    }
+
     /// Marks that a software repeat flip has been armed/scheduled.
     pub fn mark_repeat_scheduled(&mut self) {
         if self.repeat_armed {
