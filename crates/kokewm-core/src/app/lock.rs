@@ -374,8 +374,9 @@ impl State {
     }
 
     /// The desktop was just hidden: an overview mode ends at once (ADR-027 decision 9), as
-    /// does a pick (m6-plan 4.6), the window shots not read back fail (judgment-log 149.8),
-    /// and so do the closed windows' ghosts (m4-plan 4.8), the
+    /// does a pick (m6-plan 4.6), the captures' frames under way are withdrawn (ADR-010
+    /// decision 20) and the shots not read back fail (judgment-log 149.8), the closed windows'
+    /// ghosts end (m4-plan 4.8), the
     /// policy is told, activations wait for the unlock, a first press of the exit binding is
     /// forgotten, the pointer's grab (a click, a move or resize, a popup's, a drag) ends (a
     /// move's snap is no drop), the keyboard and the pointer leave the desktop for the lock,
@@ -386,7 +387,7 @@ impl State {
         tracing::info!("session locking");
         self.end_overview(End::Lock);
         self.end_pick(Abort::Lock);
-        self.window_shots_locked();
+        self.withdraw_captures();
         self.end_ghosts();
         self.tell_policy(Change::Session(SessionEvent::Locked));
         self.activation_lock_changed(true);

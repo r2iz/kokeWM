@@ -4,7 +4,8 @@
 //! engine draws them (on a fake drawer: the scene changes, the GPU completes and the device
 //! is lost when a test says): an output's on its frames, a toplevel's and the cursor's on
 //! offscreens of their own; what paces a captured window that no output shows; the INFO
-//! lines of their starts and ends; a shared window's Captured look (`shared`).
+//! lines of their starts and ends; a shared window's Captured look (`shared`); what a
+//! locked session keeps from them (`locked`).
 
 use std::time::Duration;
 
@@ -33,6 +34,7 @@ use crate::testkit::log_capture::capture;
 use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
 
+mod locked;
 mod screencopy;
 mod shared;
 mod tone;
@@ -1138,6 +1140,7 @@ fn draw_offscreens(
             drawer.draw(job.captures);
             let content = match job.content {
                 CaptureContent::Window(_) => "window",
+                CaptureContent::Withheld => "withheld",
                 CaptureContent::Cursor(SceneCursor::Image(_)) => "cursor image",
                 CaptureContent::Cursor(SceneCursor::Surface(_)) => "cursor surface",
                 CaptureContent::PolicyCursor { .. } => "policy cursor",

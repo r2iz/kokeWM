@@ -829,6 +829,8 @@ pub(crate) const OVERVIEW_PARTS: usize = 256;
 pub(crate) enum CaptureContent {
     /// A window's surfaces (its popups included), its geometry's corner at the offscreen's.
     Window(Window),
+    /// In place of a window that is not to be seen: opaque black, nothing of the window.
+    Withheld,
     /// The cursor's image (a theme's, or a client's surface tree), placed by its `loc`.
     Cursor(SceneCursor),
     /// The picture of a cursor of the policy's (`[capture] policy_cursor = "image"`:

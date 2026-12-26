@@ -5,12 +5,14 @@
 //! source and of the connection; the cursor told as metadata; a window's cast (drawn on an
 //! offscreen of its own) and what paces a cast window no output shows; the policy's cursor
 //! drawn into a metadata cast's frames (`embed`), and its picture as their cursor's image
-//! (`image`); a window cast's share of its window's Captured look (`captured`).
+//! (`image`); a window cast's share of its window's Captured look (`captured`); what a locked
+//! session keeps from the casts (`locked`).
 
 mod captured;
 mod embed;
 mod hdr;
 mod image;
+mod locked;
 
 use std::thread;
 use std::time::Duration;
@@ -552,6 +554,7 @@ fn draw_offscreens(
             drawer.draw(job.captures);
             let content = match job.content {
                 CaptureContent::Window(_) => "window",
+                CaptureContent::Withheld => "withheld",
                 CaptureContent::Cursor(SceneCursor::Image(_)) => "cursor image",
                 CaptureContent::Cursor(SceneCursor::Surface(_)) => "cursor surface",
                 CaptureContent::PolicyCursor { .. } => "policy cursor",

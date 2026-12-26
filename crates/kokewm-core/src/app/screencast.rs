@@ -73,11 +73,12 @@ use self::sink::{CastNews, CastSink, Ride};
 pub(crate) use self::stream::CastStream;
 pub(crate) use self::stream::{CastStreams, PipeWireStreams};
 use super::State;
-use super::capture::{CaptureColor, CaptureMark, OffscreenCapture, OffscreenKey, Paced, SourceKey};
+use super::capture::{
+    CaptureColor, CaptureMark, OffscreenCapture, OffscreenKey, Paced, SourceKey, WindowView,
+};
 use super::census_keys::SCREENCAST_CASTS;
 use super::env_import::SessionKind;
 use crate::capture::{CursorMode, Due, Pacing, SinkId};
-use crate::elements::scene::CaptureContent;
 use crate::input::OutputId;
 use crate::output::capture::CaptureEncode;
 use crate::wm::WindowId;
@@ -689,6 +690,15 @@ impl State {
         }
     }
 
+    /// What the casts drew or asked for until now is not queued any more, and is drawn again
+    /// ([`Self::withdraw_captures`]).
+    pub(super) fn withdraw_casts(&mut self) {
+        for cast in &mut self.screencast.casts {
+            cast.sink.withdraw();
+            cast.asked = None;
+        }
+    }
+
     /// The device was lost: the casts abandon the frames drawn on it and negotiate again.
     pub(super) fn casts_device_lost(&mut self) -> usize {
         self.screencast.generation += 1;
@@ -770,7 +780,6 @@ impl State {
         let (key, scale, asked, sink) = (cast.key, cast.scale, cast.asked, cast.sink.id);
         let offscreen = cast.offscreen.clone()?;
         let window = self.source_window(key)?;
-        let content = CaptureContent::Window(self.windows.get(window)?.window().clone());
         let size = self.source_size(key, scale)?;
         let scale = self.session_scale(key, scale)?;
         if cast.sink.size() != Some(size) {
@@ -790,7 +799,11 @@ impl State {
         if due == Due::Changed && asked == Some(changes) {
             return None;
         }
-        let color = self.window_capture_color(window, now);
+        let WindowView {
+            content,
+            frame,
+            color,
+        } = self.window_view(window, scale, now)?;
         // A window's offscreen has no cursor tile: its metadata cast keeps the plain cursor.
         let encode = self.ride_cast(sink, due, now, color, false)?;
         self.screencast.casts[index].asked = Some(changes);
@@ -799,7 +812,7 @@ impl State {
             size,
             scale,
             content,
-            frame: self.capture_frame(window, scale),
+            frame,
             captures: vec![encode],
         })
     }

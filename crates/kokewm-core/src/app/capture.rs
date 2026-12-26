@@ -70,6 +70,9 @@
 //!   and once when it came to rest, though no client commits and no output draws the window
 //!   (`motion`; judgment-log 144.7): [`State::follow_frame_motion`] tells that window's shares
 //!   alone.
+//! - From the request to lock the session until the unlock, a window's captures show black in
+//!   its place, and nothing drawn before the lock is delivered (`withheld`; ADR-010 decision
+//!   20).
 
 mod area;
 mod captured;
@@ -84,6 +87,7 @@ mod shared;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
 mod tone;
+mod withheld;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Duration;
@@ -134,6 +138,7 @@ pub(crate) use self::tone::CaptureColor;
 #[cfg(all(test, feature = "gpu-tests"))]
 pub(crate) use self::tone::TONE_HOLD;
 use self::tone::{CaptureTones, ToneSource};
+pub(super) use self::withheld::WindowView;
 use super::State;
 use super::census_keys::{CAPTURE_FRAMES, CAPTURE_SESSIONS};
 use super::client::{ClientCaps, ClientProcess, ClientWarning, first_warning_of};
@@ -253,6 +258,16 @@ struct Held<S> {
 impl<S> Drop for Held<S> {
     fn drop(&mut self) {
         self.log.ended(self.sink.counts());
+    }
+}
+
+impl<S> Held<S> {
+    /// Its frame under way is not delivered but drawn again ([`CopySink::withdraw`]).
+    fn withdraw(&mut self, scheduler: &mut CaptureScheduler<Paced>) {
+        if self.sink.withdraw() {
+            scheduler.ask(self.sink.id);
+            self.seen = None;
+        }
     }
 }
 
@@ -616,7 +631,8 @@ impl State {
 
     /// Where the cursor's hotspot is in the buffers of `key`'s source (a toplevel's at
     /// `scale`), after the source's transform; `None` while the pointer is not on the source
-    /// (on no output, off the output, off the shown window).
+    /// (on no output, off the output, off the shown window), and on a window while the session
+    /// is locked.
     pub(super) fn cursor_position(
         &self,
         key: SourceKey,
@@ -637,6 +653,7 @@ impl State {
                 let tip = frame.snap(at).ok()?;
                 Some((tip.x(), tip.y()).into())
             }
+            SourceKey::Toplevel(_) if self.cursor_withheld(key) => None,
             SourceKey::Toplevel(id) => {
                 let window = self.toplevel_list.window(id)?;
                 let frame = self.windows.shown_at(window)?;
@@ -1120,29 +1137,29 @@ impl State {
             let Some(window) = self.source_window(held.key) else {
                 continue;
             };
-            let Some(record) = self.windows.get(window) else {
-                continue;
-            };
-            let content = CaptureContent::Window(record.window().clone());
             let (Some(size), Some(scale)) = (
                 self.source_size(held.key, held.scale),
                 self.session_scale(held.key, held.scale),
             ) else {
                 continue;
             };
-            let color = self.window_capture_color(window, now);
-            let frame = self.capture_frame(window, scale);
+            let Some(view) = self.window_view(window, scale, now) else {
+                continue;
+            };
             jobs.extend(offscreen_job(
                 &due,
                 held,
-                (size, scale, content, frame),
-                (changes, color),
+                (size, scale, view.content, view.frame),
+                (changes, view.color),
                 now,
             ));
         }
         self.capture.sessions = sessions;
         let mut sessions = std::mem::take(&mut self.capture.cursor_sessions);
         for held in &mut sessions {
+            if self.cursor_withheld(held.key) {
+                continue;
+            }
             let Some(scale) = self.session_scale(held.key, held.scale) else {
                 continue;
             };

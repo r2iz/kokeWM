@@ -551,7 +551,8 @@ where
 /// theme image, or its surface tree) drawn into the scene, not into a cursor tile; or the
 /// picture of a cursor of the policy's stretched over its rectangle as the tile stretches it
 /// (its colors as declared: a capture's cursor is SDR content), the plain cursor's image in
-/// front of it if it has one (judgment-log 140). The surfaces are drawn in their colors as an
+/// front of it if it has one (judgment-log 140); or nothing, in place of a window withheld (its
+/// black is the offscreen's ground). The surfaces are drawn in their colors as an
 /// output of `color`'s target shows them (J-2918; a window's capture in the app encodes its
 /// raw layer instead). What cannot be placed is reported in `unplaced`; fails if an image
 /// cannot be imported.
@@ -571,7 +572,7 @@ where
         SceneCursor::Surface(_) => None,
     };
     let kept: Vec<OverlayKey> = match content {
-        CaptureContent::Window(_) => Vec::new(),
+        CaptureContent::Window(_) | CaptureContent::Withheld => Vec::new(),
         CaptureContent::Cursor(cursor) => plain_key(cursor).into_iter().collect(),
         CaptureContent::PolicyCursor { picture, plain } => std::iter::once(picture.picture.key)
             .chain(plain.as_ref().and_then(plain_key))
@@ -597,6 +598,10 @@ where
                 color,
             )
         }
+        CaptureContent::Withheld => SceneElements {
+            elements: Vec::new(),
+            unplaced: Vec::new(),
+        },
         CaptureContent::Cursor(cursor) => own_cursor_elements(r, cursor, out, cache, color)?,
         CaptureContent::PolicyCursor { picture, plain } => {
             let mut placed = match plain {
