@@ -369,7 +369,7 @@ fn deep_scanout_client_cursor_uses_a_snapshot_and_respects_capture() {
         .planes
         .wish(&facts, &hdr_color(), &mut scene, &rig.frame, now());
     assert!(flags.cursor);
-    assert_eq!(&scene.hdr_cursor.unwrap()[..4], &[148, 148, 148, 255]);
+    assert_eq!(&scene.encoded_cursor.unwrap()[..4], &[148, 148, 148, 255]);
     for capture in [Capture::None, Capture::NoCursor, Capture::Embedded] {
         rig.show(Fourcc::Xrgb2101010, (W, H));
         let (flags, id, planes, _) = rig.frame(capture).unwrap();
@@ -469,7 +469,7 @@ fn deep_scanout_vetoed_cursor_is_never_encoded() {
         .planes
         .wish(&facts, &hdr_color(), &mut scene, &rig.frame, now());
     assert!(!flags.cursor);
-    assert!(scene.hdr_cursor.is_none());
+    assert!(scene.encoded_cursor.is_none());
     assert_eq!(
         rig.planes.cursor.unwrap().reason,
         crate::output::planes::CursorReason::Effect

@@ -18,6 +18,9 @@
 //! nothing, a clamp, or the closed-form [`ToneCurve`] toward the output's [`AdaptTarget`],
 //! then the gamut map of its [`TargetGamut`]. The capture of an HDR output tone maps with
 //! the same function ([`OutputColor::SdrToneMapped`]).
+//!
+//! What an output's panel needs beyond its encoding is one [`Lut3`] over its code values
+//! (ADR-048): a cube of colors read by [`tetrahedral`] interpolation, as the GPU reads it.
 #![warn(missing_docs)]
 
 mod adapt;
@@ -29,6 +32,7 @@ mod decode;
 mod description;
 mod error;
 mod luminance;
+mod lut3;
 mod mat3;
 #[cfg(any(test, feature = "testing"))]
 pub mod metrics;
@@ -52,6 +56,7 @@ pub use description::{
 };
 pub use error::ColorError;
 pub use luminance::{DisplayLuminance, Nits, SignalLuminance};
+pub use lut3::{Lut3, tetrahedral};
 pub use mat3::Mat3;
 pub use output::{EncodePlan, OutputColor, PqParams};
 pub use primaries::{NamedPrimaries, Primaries, rgb_to_rgb, rgb_to_rgb_adapted};

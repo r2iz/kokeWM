@@ -55,6 +55,7 @@ mod auto_hdr;
 mod callbacks;
 mod changes;
 pub(crate) mod color;
+mod corrections;
 mod fd_retry;
 pub(crate) mod hdr;
 pub(crate) mod hdr_toggle;
@@ -1364,6 +1365,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             cursor_plane,
             h.output.cursor_rest(),
         );
+        facts.lut = h.output.scene().corrected_by().cloned();
         // A cursor-only update waits for the content: a frame that would change only the
         // cursor plane is dropped (m5a-plan 3 の 16).
         facts.cursor_plane_hdr_verified = h.output.presenter().hdr_cursor_verified();
@@ -1811,6 +1813,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.tell_no_desktop();
         self.follow_auto_hdr();
         self.follow_output_settings();
+        self.follow_luts();
         self.follow_device_config();
         self.follow_keyboard_leds();
         self.runtime.state_mut().follow_restored_windows();

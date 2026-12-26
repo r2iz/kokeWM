@@ -92,6 +92,7 @@ mod brightness;
 mod capture_tone;
 mod changes;
 mod combinations;
+mod correction;
 mod counts;
 mod device_lost;
 mod driven_after_rollback;

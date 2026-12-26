@@ -139,8 +139,9 @@ pub(crate) struct SceneSnapshot {
     /// The surfaces the planes may scan out, once the plane policy tried the frame's
     /// candidates ([`SceneSnapshot::scanout_facts`]); `None`: no surface is offered to a plane.
     pub(crate) scanout: Option<ScanoutTarget>,
-    /// Plane-only encoded pixels. The renderer still draws the original cursor on refusal.
-    pub(crate) hdr_cursor: Option<smithay::backend::renderer::element::memory::MemoryBuffer>,
+    /// The cursor's pixels as the output's encode shows them, for its plane alone. The renderer
+    /// still draws the original cursor on refusal.
+    pub(crate) encoded_cursor: Option<smithay::backend::renderer::element::memory::MemoryBuffer>,
     /// On a mirror: the image of the output it shows, behind the capture indicator's badge
     /// and in the place of everything else.
     pub(crate) mirrored: Option<SceneMirrored>,
@@ -262,6 +263,7 @@ impl SceneSnapshot {
                     .any(|o| matches!(o, SceneOverlay::Backdrop(_))),
                 post_pass: self.post.as_ref().is_some_and(|post| post.warp.is_some()),
                 cursor,
+                cursor_corrected: false,
                 cursor_decoration: self.cursor_decoration.as_ref().is_some_and(|d| !d.replaces),
                 primary_candidate: candidate,
                 overlay_candidates: Vec::new(),

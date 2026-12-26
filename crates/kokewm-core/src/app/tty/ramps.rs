@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The outputs' gamma ramps on the heads' CRTCs (ADR-046): what a client wants of an output
-//! ([`State::output_correction`](crate::app::State::output_correction)) goes to the KMS
+//! ([`State::gamma_ramp`](crate::app::State::gamma_ramp)) goes to the KMS
 //! device after each iteration, and is put on the CRTC as soon as that disturbs nothing.
 //!
 //! While a head's color stays, its ramp goes in a flip of its own, without a modeset and
@@ -140,10 +140,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     fn follow_ramp(&mut self, head: HeadId, now: MonoTime) -> Option<MonoTime> {
         let h = self.heads.get(head).filter(|h| h.mirror.is_none())?;
         let (id, connector) = (h.id, h.connector);
-        let state = self.runtime.state_mut();
-        state.set_gamma_steps(id, self.kms.ramp_steps(connector));
-        self.kms
-            .want_ramp(connector, state.output_correction(id).ramp);
+        let steps = self.kms.ramp_steps(connector);
+        self.runtime.state_mut().set_gamma_steps(id, steps);
+        let ramp = self.correction(head).ramp;
+        self.kms.want_ramp(connector, ramp);
         self.tell_ramp_refusal(head);
         let slot = self
             .kms

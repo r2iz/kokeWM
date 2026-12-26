@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! What corrects an output's picture between its composition and its display (ADR-046): one
-//! [`OutputCorrection`] an output, whose stages apply in order. The gamma ramp is the last
-//! stage, a curve of the SDR signal each channel goes through; what draws or scans out the
-//! output applies the stages, and decides where.
+//! What corrects an output's picture between its composition and its display (ADR-046, ADR-048):
+//! one [`OutputCorrection`] an output, whose stages apply in order. The LUT is the first stage
+//! and mixes the channels of the SDR signal; the gamma ramp is the last one, a curve of each
+//! channel. What draws or scans out the output applies the stages, and decides where.
 
 use std::fmt;
 use std::rc::Rc;
+use std::sync::Arc;
+
+use koke_color::Lut3;
 
 /// A gamma ramp: what each channel's signal becomes, at equally spaced steps from 0 to full.
 /// Cheap to clone.
@@ -48,6 +51,8 @@ impl fmt::Debug for GammaRamp {
 /// The corrections of one output; none by default.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct OutputCorrection {
+    /// The first stage: every correction the user set for the monitor, in one LUT.
+    pub(crate) lut: Option<Arc<Lut3>>,
     /// The last stage: a client's ramp (wlr-gamma-control).
     pub(crate) ramp: Option<GammaRamp>,
 }

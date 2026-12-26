@@ -32,7 +32,9 @@
 //! coordinates (their `w` carries a plane's perspective), grown by about a screen pixel so
 //! that the pixels its edge coverage reaches are drawn ([`PlaneQuad`]).
 
-use koke_color::EncodePlan;
+use std::sync::Arc;
+
+use koke_color::{EncodePlan, Lut3};
 use koke_geom::{Buffer, Framebuffer, Homography, Point, Rect, Size};
 use koke_gpu::{Blend, ContractError, Filter as GpuFilter, Geometry, Load, ShaderCode};
 
@@ -54,6 +56,8 @@ mod aero;
 #[cfg(test)]
 mod blue_noise;
 mod color;
+#[cfg(test)]
+mod corrected;
 mod mesh;
 mod single_pass;
 mod user;
@@ -94,6 +98,8 @@ pub(crate) struct DisplayList<T> {
     /// The iterations of the delay pass; 0 for none.
     pub(crate) delay: u32,
     pub(crate) blue_noise: bool,
+    /// What the frame's own target shows its colors through, if it is SDR.
+    pub(crate) correction: Option<Correction<T>>,
     /// Whether the frame may go to its target in a single pass ([`single_pass`]).
     pub(crate) single_pass: bool,
     /// The cursor, if the frame draws one.
@@ -107,6 +113,15 @@ pub(crate) struct DisplayList<T> {
     /// The UI fills drawn in the frame's order (they read a backdrop; G6), in the order
     /// recorded ([`crate::user_fill::LiveFill`]).
     pub(crate) fills: Vec<crate::user_fill::LiveFill<T>>,
+}
+
+/// The 3D LUT the frame's own SDR target shows its colors through (ADR-048).
+#[derive(Clone, Debug)]
+pub(crate) struct Correction<T> {
+    /// The LUT, for the colors the plan encodes itself.
+    pub(crate) lut: Arc<Lut3>,
+    /// Its image, which the shaders read ([`Source::Correction`]).
+    pub(crate) tex: T,
 }
 
 /// The cursor of a frame: operations drawn over a region of the scene in the cursor tile,
@@ -141,6 +156,7 @@ impl<T> Default for DisplayList<T> {
             captures: Vec::new(),
             delay: 0,
             blue_noise: false,
+            correction: None,
             single_pass: false,
             cursor: None,
             scanout: Vec::new(),
@@ -338,6 +354,14 @@ pub(crate) struct EncodeSpec<'a> {
     /// shapes ([`DisplayList::draw_on_scanout`]) are drawn on it after its encode. A
     /// capture's never is.
     pub(crate) scanout: bool,
+}
+
+impl EncodeSpec<'_> {
+    /// Whether the frame's [`Correction`] applies to the target: the frame's own, where its
+    /// encode writes the code values of an SDR signal.
+    fn corrects(&self) -> bool {
+        self.scanout && self.color.code_values_pass_through()
+    }
 }
 
 /// Which cursor an encode reads from the cursor tile.
@@ -545,6 +569,8 @@ pub(crate) enum Source {
     Scene,
     /// The cursor tile, read by the encode 1:1 with `texelFetch`.
     CursorTile,
+    /// The image of the target's 3D LUT, read with `texelFetch` ([`Correction`]).
+    Correction,
 }
 
 /// The pipelines of the renderer. The scene pipelines draw into the FP16 scene, the
@@ -561,6 +587,9 @@ pub(crate) enum PipelineKind {
     TextureOver,
     /// Encodes the scene (`fullscreen.vert` + `encode.frag`, replace).
     Encode,
+    /// Encodes the scene into an SDR target through the target's 3D LUT (`fullscreen.vert` +
+    /// `encode_corrected.frag`, replace; binding 1 reads the LUT).
+    EncodeCorrected,
     /// Writes the scene inverted into a backdrop (`quad.vert` + `invert.frag`, replace).
     Invert,
     /// Keeps the GPU busy and leaves the scene as it is (`fullscreen.vert` + `delay.frag`,
@@ -614,6 +643,9 @@ pub(crate) enum PipelineKind {
     /// Blends a texture over an encoded target in the target's code values (`quad.vert` +
     /// `scanout_texture.frag`, premultiplied over).
     ScanoutTexture,
+    /// As `ScanoutTexture`, through an SDR target's 3D LUT (`quad.vert` +
+    /// `scanout_texture_corrected.frag`, premultiplied over; binding 1 reads the LUT).
+    ScanoutTextureCorrected,
     /// A blending pipeline's shaders with another blend mode's blending.
     Blended {
         /// Whose shaders.
@@ -925,6 +957,7 @@ impl PipelineKind {
             Self::Clear
             | Self::TextureReplace
             | Self::Encode
+            | Self::EncodeCorrected
             | Self::Invert
             | Self::BlurDown
             | Self::GlassReplace => Blend::Replace,
@@ -935,6 +968,7 @@ impl PipelineKind {
             Self::Solid
             | Self::TextureOver
             | Self::ScanoutTexture
+            | Self::ScanoutTextureCorrected
             | Self::Delay
             | Self::Plane
             | Self::Crossfade
@@ -960,7 +994,7 @@ impl PipelineKind {
             | Self::GlassReplace
             | Self::GradientFill
             | Self::ImageFill => Geometry::Quad,
-            Self::Encode | Self::Delay => Geometry::FullscreenTriangle,
+            Self::Encode | Self::EncodeCorrected | Self::Delay => Geometry::FullscreenTriangle,
             #[cfg(any(test, feature = "s7-hang", feature = "gpu-tests"))]
             Self::BoundedLoop => Geometry::FullscreenTriangle,
             Self::Clear
@@ -968,6 +1002,7 @@ impl PipelineKind {
             | Self::TextureReplace
             | Self::TextureOver
             | Self::ScanoutTexture
+            | Self::ScanoutTextureCorrected
             | Self::Invert
             | Self::Plane
             | Self::Crossfade
@@ -992,7 +1027,7 @@ impl PipelineKind {
             Self::GlassOver | Self::GlassReplace | Self::GradientFill | Self::ImageFill => {
                 &committed::PLANE_VERT
             }
-            Self::Encode | Self::Delay => &committed::FULLSCREEN_VERT,
+            Self::Encode | Self::EncodeCorrected | Self::Delay => &committed::FULLSCREEN_VERT,
             #[cfg(any(test, feature = "s7-hang", feature = "gpu-tests"))]
             Self::BoundedLoop => &committed::FULLSCREEN_VERT,
             Self::Clear
@@ -1000,6 +1035,7 @@ impl PipelineKind {
             | Self::TextureReplace
             | Self::TextureOver
             | Self::ScanoutTexture
+            | Self::ScanoutTextureCorrected
             | Self::Invert
             | Self::TextureColorReplace
             | Self::TextureColorOver => &committed::QUAD_VERT,
@@ -1022,7 +1058,9 @@ impl PipelineKind {
             Self::Clear | Self::Solid => &committed::SOLID_FRAG,
             Self::TextureReplace | Self::TextureOver => &committed::TEXTURE_FRAG,
             Self::ScanoutTexture => &committed::SCANOUT_TEXTURE_FRAG,
+            Self::ScanoutTextureCorrected => &committed::SCANOUT_TEXTURE_CORRECTED_FRAG,
             Self::Encode => &committed::ENCODE_FRAG,
+            Self::EncodeCorrected => &committed::ENCODE_CORRECTED_FRAG,
             Self::Invert => &committed::INVERT_FRAG,
             Self::Delay => &committed::DELAY_FRAG,
             Self::Plane | Self::Mesh => &committed::PLANE_FRAG,
@@ -1071,6 +1109,14 @@ mod committed {
     module!(
         SCANOUT_TEXTURE_FRAG,
         "../shaders/spv/scanout_texture.frag.spv"
+    );
+    module!(
+        ENCODE_CORRECTED_FRAG,
+        "../shaders/spv/encode_corrected.frag.spv"
+    );
+    module!(
+        SCANOUT_TEXTURE_CORRECTED_FRAG,
+        "../shaders/spv/scanout_texture_corrected.frag.spv"
     );
     module!(INVERT_FRAG, "../shaders/spv/invert.frag.spv");
     module!(DELAY_FRAG, "../shaders/spv/delay.frag.spv");
@@ -1608,6 +1654,11 @@ pub(crate) fn plan<T>(
                 },
             ),
         };
+        let correction = list.correction.as_ref().filter(|_| encode.corrects());
+        let (pipeline, second) = match correction {
+            None => (PipelineKind::Encode, None),
+            Some(_) => (PipelineKind::EncodeCorrected, Some(Source::Correction)),
+        };
         let tile = match encode.cursor {
             TileRead::None => None,
             TileRead::Frame => frame_cursor.map(|(region, _)| region),
@@ -1616,11 +1667,11 @@ pub(crate) fn plan<T>(
         let mut encode_draws: Vec<Draw> =
             Vec::with_capacity(rects.len() * if tile.is_some() { 2 } else { 1 });
         encode_draws.extend(rects.iter().map(|&scissor| Draw {
-            pipeline: PipelineKind::Encode,
+            pipeline,
             scissor,
             push,
             source: Some(source),
-            second: None,
+            second,
         }));
         if let Some(region) = tile {
             let push = Push::EncodeTile {
@@ -1629,11 +1680,11 @@ pub(crate) fn plan<T>(
             };
             let tile_rects = damage_scissors(&rects, region, full);
             encode_draws.extend(tile_rects.map(|scissor| Draw {
-                pipeline: PipelineKind::Encode,
+                pipeline,
                 scissor,
                 push,
                 source: Some(Source::CursorTile),
-                second: None,
+                second,
             }));
             cursor_pass_needed |=
                 encode.cursor == TileRead::Frame && encode_draws.len() > rects.len();
@@ -1641,8 +1692,12 @@ pub(crate) fn plan<T>(
         encode_passes
             .extend(DrawPass::new(load, encode_draws).map(|pass| Pass::Encode { target, pass }));
         if encode.scanout {
+            let encoding = ScanoutEncoding {
+                color: encode.color,
+                lut: correction.map(|correction| &*correction.lut),
+            };
             encode_passes.extend(
-                scanout_pass(&list.scanout, encode.color, &rects, scene, &texture_size)?
+                scanout_pass(&list.scanout, &encoding, &rects, scene, &texture_size)?
                     .map(|pass| Pass::Scanout { target, pass }),
             );
         }
@@ -1654,16 +1709,32 @@ pub(crate) fn plan<T>(
     Ok(FramePlan { passes })
 }
 
-/// The scanout pass of a scene of `scene` size whose encode with `color` wrote `encoded`:
+/// What the encode of the frame's own target makes of a color.
+struct ScanoutEncoding<'e> {
+    /// The output's encode.
+    color: &'e EncodePlan,
+    /// The LUT its code values go through, if any.
+    lut: Option<&'e Lut3>,
+}
+
+impl ScanoutEncoding<'_> {
+    /// The target's code values of the blend-space color `rgb`.
+    fn apply(&self, rgb: [f64; 3]) -> [f64; 3] {
+        let codes = self.color.apply(rgb);
+        self.lut.map_or(codes, |lut| lut.apply(codes))
+    }
+}
+
+/// The scanout pass of a scene of `scene` size whose encode with `encoding` wrote `encoded`:
 /// `ops` (the frame's scanout operations) in order within their damage and `encoded`, their
-/// colors encoded by `color` (the target's code values, which the pass writes as they are): a
+/// colors as `encoding` makes them (the target's code values, which the pass writes as they are): a
 /// shape's here, a texture's by its shader; `None` if they draw nothing there. An operation
 /// blends over each pixel once however the rectangles overlap (CP-M6-4 H2-2): its scissors
 /// are made disjoint, each less the ones before it. The index of a [`Source::OpTexture`] is
 /// the operation's in `ops`.
 fn scanout_pass<T>(
     ops: &[ScanoutOp<T>],
-    color: &EncodePlan,
+    encoding: &ScanoutEncoding<'_>,
     encoded: &[Rect<i32, Framebuffer>],
     scene: Size<i32, Framebuffer>,
     texture_size: impl Fn(&T) -> Size<i32, Buffer>,
@@ -1712,7 +1783,7 @@ fn scanout_pass<T>(
                 damage,
             } => {
                 let shape: DrawOp<()> = DrawOp::Sdf {
-                    shape: encoded_shape(shape, color),
+                    shape: encoded_shape(shape, encoding),
                     map: *map,
                     clip: *clip,
                     damage: within(damage),
@@ -1740,26 +1811,35 @@ fn scanout_pass<T>(
                 let Some(uv) = TextureMap::new(&whole, size) else {
                     continue;
                 };
-                let push = Push::ScanoutTexture {
-                    quad: QuadPush {
-                        dst: shapes.target.rect(*dst),
-                        color: tint.0,
-                        uv_origin: uv.origin,
-                        uv_s: uv.s,
-                        uv_t: uv.t,
-                    },
-                    color: EncodePush::new(color, false)?,
+                let quad = QuadPush {
+                    dst: shapes.target.rect(*dst),
+                    color: tint.0,
+                    uv_origin: uv.origin,
+                    uv_s: uv.s,
+                    uv_t: uv.t,
+                };
+                let (pipeline, push, second) = match encoding.lut {
+                    None => {
+                        let color = EncodePush::new(encoding.color, false)?;
+                        let push = Push::ScanoutTexture { quad, color };
+                        (PipelineKind::ScanoutTexture, push, None)
+                    }
+                    Some(_) => (
+                        PipelineKind::ScanoutTextureCorrected,
+                        Push::Quad(quad),
+                        Some(Source::Correction),
+                    ),
                 };
                 draws.extend(
                     damage_scissors(&within(damage), *dst, full).map(|scissor| Draw {
-                        pipeline: PipelineKind::ScanoutTexture,
+                        pipeline,
                         scissor,
                         push,
                         source: Some(Source::OpTexture {
                             op: index,
                             filter: GpuFilter::Nearest,
                         }),
-                        second: None,
+                        second,
                     }),
                 );
             }
@@ -1768,16 +1848,16 @@ fn scanout_pass<T>(
     Ok(DrawPass::new(Load::Preserve, draws))
 }
 
-/// `shape` with its color in the code values `plan` encodes it to: the straight color
+/// `shape` with its color in the code values `encoding` makes of it: the straight color
 /// encoded, premultiplied by its α again (a light, α = 0, becomes transparent black).
-fn encoded_shape(shape: &SdfShape, plan: &EncodePlan) -> SdfShape {
+fn encoded_shape(shape: &SdfShape, encoding: &ScanoutEncoding<'_>) -> SdfShape {
     let encode = |c: &Premultiplied| {
         let [r, g, b, a] = c.0;
         if a <= 0.0 {
             return Premultiplied([0.0; 4]);
         }
         let straight = [r, g, b].map(|v| f64::from(v / a));
-        let [r, g, b] = plan.apply(straight).map(|v| v as f32 * a);
+        let [r, g, b] = encoding.apply(straight).map(|v| v as f32 * a);
         Premultiplied([r, g, b, a])
     };
     let mut shape = *shape;
@@ -4500,6 +4580,8 @@ mod tests {
             GradientFill,
             ImageFill,
             ScanoutTexture,
+            EncodeCorrected,
+            ScanoutTextureCorrected,
         ];
         for base in BlendBase::ALL {
             for pass in BlendPass::ALL {
@@ -4532,6 +4614,8 @@ mod tests {
                 | GradientFill
                 | ImageFill
                 | ScanoutTexture
+                | EncodeCorrected
+                | ScanoutTextureCorrected
                 | Blended { .. } => {}
                 // A user pipeline is the frame's lookup's, not the renderer's.
                 User(_) => {}

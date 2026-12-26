@@ -43,6 +43,7 @@ use smithay::utils::{Physical, Rectangle};
 
 use super::color::scanout_eligibility_for;
 use super::content_rate::looks_like_video;
+use super::cursor::encoded::{CursorEncode, EncodedCursor};
 use super::cursor::facts::scene_cursor_facts;
 use super::scanout_holds::{ScanoutHolds, ScanoutPlane};
 use super::stats::{CursorLine, PlaneLine};
@@ -51,8 +52,8 @@ use crate::elements::scene::{ScanoutTarget, SceneSnapshot};
 use crate::output::capture::CaptureEncode;
 use crate::output::drm::ScanoutDepth;
 use crate::output::planes::{
-    Candidate, Capture, CursorMisfit, CursorPath, CursorReason, CursorWish, Depth, EncodeFacts,
-    OutputFacts, PlaneSettings, decide,
+    Candidate, Capture, CursorFacts, CursorMisfit, CursorPath, CursorReason, CursorWish, Depth,
+    EncodeFacts, OutputFacts, PlaneSettings, can_encode_cursor, decide,
 };
 use crate::output::{
     CursorOutcome, ElementOutcome, FrameId, NotTakenAt, PlaneFlags, PlaneOutcome, PrimaryOutcome,
@@ -88,8 +89,9 @@ pub(crate) fn plane_settings(config: &Config) -> PlaneSettings {
 /// most (`None`: it has none), and that rests from offering the cursor to it after it failed
 /// at `cursor_rest` (the render state's `cursor_rest`, m5a-tables 2.1 row 7). Its switches
 /// are the default configuration's: the caller sets the running configuration's
-/// ([`plane_settings`]); and it shows no capture indicator: the caller sets whether the
-/// frame's scene shows it (`SceneSnapshot::indicator`).
+/// ([`plane_settings`]); and it shows no capture indicator, and nothing through a LUT: the
+/// caller sets whether the frame's scene shows it (`SceneSnapshot::indicator`), and the
+/// output's LUT.
 pub(crate) fn output_facts(
     encode: &EncodePlan,
     depth: ScanoutDepth,
@@ -101,6 +103,7 @@ pub(crate) fn output_facts(
 ) -> OutputFacts {
     OutputFacts {
         encode: EncodeFacts::of(encode),
+        lut: None,
         depth: match depth {
             ScanoutDepth::Bits8 => Depth::Bits8,
             ScanoutDepth::Bits10 => Depth::Bits10,
@@ -193,7 +196,7 @@ pub(crate) struct OutputPlanes {
     /// The last wish's cursor.
     cursor: Option<CursorWish>,
     fullscreen_block: Option<&'static str>,
-    hdr_cursor: super::cursor::hdr::HdrCursor,
+    encoded_cursor: EncodedCursor,
 }
 
 impl OutputPlanes {
@@ -205,7 +208,7 @@ impl OutputPlanes {
             considered: Vec::new(),
             cursor: None,
             fullscreen_block: Some("no_fullscreen"),
-            hdr_cursor: Default::default(),
+            encoded_cursor: EncodedCursor::default(),
         }
     }
 
@@ -272,17 +275,25 @@ impl OutputPlanes {
                 &eligible,
             )
         };
-        scene.hdr_cursor = None;
-        if crate::output::planes::can_prepare_hdr_cursor(output, &facts.frame)
+        scene.encoded_cursor = None;
+        if can_encode_cursor(output, &facts.frame)
             && let Some(image) = &scene.cursor
-            && let Some(memory) = self.hdr_cursor.prepare(image, &color.encode_plan())
         {
-            use crate::output::planes::CursorFacts;
-            scene.hdr_cursor = Some(memory);
-            match &mut facts.frame.cursor {
-                CursorFacts::Theme { binary_alpha, .. }
-                | CursorFacts::Surface { binary_alpha, .. } => *binary_alpha = true,
-                _ => {}
+            let plan = color.encode_plan();
+            let encode = match &output.lut {
+                Some(lut) => CursorEncode::Corrected(lut),
+                None => CursorEncode::Hdr(&plan),
+            };
+            scene.encoded_cursor = self.encoded_cursor.prepare(image, encode);
+        }
+        if scene.encoded_cursor.is_some() {
+            facts.frame.cursor_corrected = output.lut.is_some();
+            if let (
+                None,
+                CursorFacts::Theme { binary_alpha, .. } | CursorFacts::Surface { binary_alpha, .. },
+            ) = (&output.lut, &mut facts.frame.cursor)
+            {
+                *binary_alpha = true;
             }
         }
         self.fullscreen_block = match facts.frame.primary_candidate {
@@ -498,6 +509,7 @@ fn cursor_reason_name(reason: CursorReason) -> &'static str {
         CursorReason::EmbeddedCapture => "EmbeddedCapture",
         CursorReason::Decorated => "Decorated",
         CursorReason::HdrOutput => "HdrOutput",
+        CursorReason::Corrected => "Corrected",
         CursorReason::HdrPlaneUnverified => "HdrPlaneUnverified",
         CursorReason::Transform => "Transform",
         CursorReason::NoPlane => "NoPlane",

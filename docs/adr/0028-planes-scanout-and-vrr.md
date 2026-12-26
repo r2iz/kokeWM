@@ -15,6 +15,8 @@
 
 primary と overlay に直接載せるのは、8 ビット SDR のスワップチェーンで、入力も 8 ビット RGB の場合に限る。カーソルプレーンは 8 ビットと 10 ビットの SDR で使える。HDR では BT.2020 への変換と PQ エンコードが必要なので、カーソルも含めて合成する。可変リフレッシュレート（VRR）は SDR と HDR の両方で使える。DP-2 の HDR は 60 Hz までとする。
 
+2026-12-27 追記: 3D LUT で色を補正している SDR の出力では、ビット深度にかかわらず primary と overlay を合成する。カーソルプレーンには、CPU で同じ LUT をかけた画素を載せる（[ADR-048](0048-output-color-correction.md) の決定 5）。
+
 `config.toml` の `[scanout] direct`、`[scanout] overlay`、`[cursor] plane` はすべてデフォルトで有効にする。`app::output_planes::plane_settings` が毎フレーム設定を読み、再読み込みの次のフレームから変更を反映する（J-2163）。
 
 ### 2. 表示したフレームを GPU の処理から独立して数える

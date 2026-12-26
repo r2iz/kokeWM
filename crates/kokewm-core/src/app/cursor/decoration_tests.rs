@@ -126,6 +126,7 @@ fn wish(fixture: &mut Fixture, id: OutputId) -> (PlaneWish, SceneSnapshot) {
     let facts = scene.scanout_facts(&frame, cursor, &|_| false, &scanout_eligibility);
     let output = OutputFacts {
         encode: EncodeFacts::of(&OutputColor::Sdr.encode_plan()),
+        lut: None,
         depth: Depth::Bits8,
         transform: Transform::Normal,
         capture: Capture::None,

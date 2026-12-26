@@ -5,7 +5,7 @@
 //! The backend tells the state the steps of the ramps an output's CRTC takes
 //! ([`State::set_gamma_steps`]): the nested and headless backends tell none, so their
 //! outputs' controls are told `failed`. It reads the output's correction after each iteration
-//! ([`State::output_correction`]) and shows it when it can (ADR-046 decision 6: not while the
+//! ([`State::gamma_ramp`]) and shows it when it can (ADR-046 decision 6: not while the
 //! output shows HDR, nor while the session is paused; the control is told nothing of it), and
 //! tells of a ramp KMS does not take ([`State::gamma_ramp_refused`]).
 
@@ -19,7 +19,7 @@ use super::State;
 use super::census_keys::SHELL_GAMMA_CONTROLS;
 use super::client::ClientCaps;
 use crate::input::OutputId;
-use crate::output::correction::{GammaRamp, OutputCorrection};
+use crate::output::correction::GammaRamp;
 use crate::protocols::gamma_control::{
     self, GammaControl, GammaControlHandler, GammaControlId, MAX_STEPS,
 };
@@ -77,12 +77,10 @@ impl State {
         }
     }
 
-    /// What the backend is to do to all output `id` shows.
-    pub(crate) fn output_correction(&self, id: OutputId) -> OutputCorrection {
-        let holder = self.gamma.holders.get(&id);
-        OutputCorrection {
-            ramp: holder.and_then(|holder| holder.ramp.clone()),
-        }
+    /// The ramp output `id`'s client wants all it shows to go through.
+    pub(crate) fn gamma_ramp(&self, id: OutputId) -> Option<GammaRamp> {
+        let holder = self.gamma.holders.get(&id)?;
+        holder.ramp.clone()
     }
 
     /// KMS does not take the ramp of output `id`: its control is told `failed`, and the ramp

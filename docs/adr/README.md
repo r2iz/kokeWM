@@ -53,6 +53,7 @@
 | [ADR-043](0043-drawing-tablets.md) | ペンタブレットの入力 | 提案。実機とアプリでの確認待ち |
 | [ADR-044](0044-drm-lease-for-vr-headsets.md) | VR ヘッドセットと DRM リース | 提案。実機での確認待ち |
 | [ADR-046](0046-gamma-control.md) | 夜間モードと `wlr-gamma-control` | 提案。実機での確認待ち |
+| [ADR-048](0048-output-color-correction.md) | 出力の色の補正 | 提案。実機での確認待ち |
 
 ADR-036 は欠番です。アプリごとの systemd scope に割り当てましたが、2026-12-24 に実装しないと決めました。理由は [ADR-020](0020-processes-config-and-ipc.md) の「検討した代替案と結果」に記載しています。
 

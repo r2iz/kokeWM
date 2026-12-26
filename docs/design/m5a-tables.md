@@ -19,6 +19,7 @@
 |---|---|---|
 | `OutputFacts.encode.code_values_pass_through` | bool | `EncodePlan::code_values_pass_through()`。SDR の clamp では真、PQ と BT.2020 への変換では偽 |
 | `OutputFacts.encode.blends_in_code_space` | bool | `EncodePlan::blends_in_code_space()`。SDR の clamp では真 |
+| `OutputFacts.lut` | `Option<Arc<Lut3>>` | `OutputScene::corrected_by()`。出力のフレームにかけている 3D LUT（ADR-048）。HDR の間は `None` |
 | `OutputFacts.depth` | `Bits8` / `Bits10` | `ScanoutChain::depth()` |
 | `OutputFacts.transform` | Wayland の 8 種類の変換 | 出力の変換 |
 | `OutputFacts.capture` | `None` / `NoCursor` / `Embedded` | 出力や領域を取得するキャプチャの `CursorMode`。専用レイヤーから取得するウィンドウ共有は除く（J-1333） |
@@ -31,6 +32,7 @@
 | `FrameFacts.framebuffer_effect` | bool | 背景を読み取る要素の `is_framebuffer_effect()` |
 | `FrameFacts.post_pass` | bool | `elements::scene::ScenePost` によるズームや魚眼効果 |
 | `FrameFacts.cursor` | `Hidden` / `Theme` / `Surface` / `Decorated` | `app::cursor::facts::scene_cursor_facts`（2.2） |
+| `FrameFacts.cursor_corrected` | bool | カーソルプレーン用の画素に出力の LUT をかけ終えたか（`app::cursor::encoded`） |
 | `FrameFacts.cursor_decoration` | bool | ポリシーが追加したカーソルの装飾が見えるか |
 | `FrameFacts.primary_candidate` | `Option<SourceFacts>` | 全画面の候補（1.3） |
 | `FrameFacts.overlay_candidates` | `Vec<SourceFacts>` | 動画の候補。面積の大きい順に並べる（1.3） |
@@ -50,6 +52,7 @@
 | 2' | `indicator` | 無効 | 無効 | `Indicator` |
 | 3 | `locked` | ロック画面だけを候補に残して次の行へ | 無効 | `Locked` |
 | 4 | `code_values_pass_through` が偽(HDR) | 無効 | 無効 | `Encode(Hdr)` |
+| 4a | `lut` がある（ADR-048） | 無効 | 無効 | `Encode(Corrected)` |
 | 5 | `depth` が `Bits10` | 無効 | 無効 | `Encode(Depth10)` |
 | 6 | `framebuffer_effect` | 無効 | 無効 | `FramebufferEffect` |
 | 7 | `post_pass` | 無効 | 無効 | `PostPass` |
@@ -85,7 +88,7 @@ primary の候補はツリー内の最も手前に見えるサーフェスで、
 |---|---|
 | I1 | `capture != None` ⇒ primary と overlay のフラグは無効 |
 | I2 | `locked` ⇒ ウィンドウのサーフェスは候補から除外する（ロック画面は対象）、overlay のフラグは無効 |
-| I3 | `code_values_pass_through` が偽か `depth == Bits10` ⇒ primary と overlay のフラグは無効 |
+| I3 | `code_values_pass_through` が偽か、`lut` があるか、`depth == Bits10` ⇒ primary と overlay のフラグは無効 |
 | I4 | `ScanoutEligibility::Ineligible(_)` ⇒ その候補は `Kind::Unspecified` |
 | I5 | `blends_in_code_space` が偽 ⇒ カーソルはプレーンを要求しない |
 | I6 | `framebuffer_effect` か `post_pass` ⇒ カーソル以外のフラグは無効 |
@@ -114,6 +117,7 @@ I8 では理由とフラグの組み合わせも検査する。primary が有効
 | 6 | `cursor_plane` がない | 合成 | 描く | `NoPlane` |
 | 7 | 直近 10 フレームのうち 2 回 `NotTaken` になった後の 10 フレーム | 合成 | 描く | `Resting(点)` |
 | 8 | 2.2 の条件を満たさない | 合成 | 描く | `Misfit` に 2.2 の理由を入れる |
+| 8a | 出力に LUT があり、補正した画素がない（ADR-048） | 合成 | 描く | `Corrected` |
 | 9 | ほか | `ALLOW_CURSOR_PLANE_SCANOUT` を指定し、`cursor_throttled` なら `SKIP_CURSOR_ONLY_UPDATES` も指定する | 割り当てに失敗した場合だけ同じフレームで描画する | `Plane` / `NotTaken(点)` |
 
 休止期間はキューに入ったフレームで数え、失敗箇所が同じかどうかは問わない。`SessionResumed`、`PowerOn`、`Woke`、モードやスケール、変換の変更で休止を解除する。描画エラー、再構築、色やプレーンの切り替えだけでは解除しない。装飾を加えただけなら行 3a には該当しない。

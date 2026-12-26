@@ -50,7 +50,7 @@ fn control(fixture: &mut Fixture, client: &mut TestClient, name: &str) -> Client
 }
 
 fn ramp_of(fixture: &mut Fixture, id: OutputId) -> Option<GammaRamp> {
-    fixture.state_mut().output_correction(id).ramp
+    fixture.state_mut().gamma_ramp(id)
 }
 
 fn ramp(table: &[u16]) -> Option<GammaRamp> {

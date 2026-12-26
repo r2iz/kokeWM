@@ -43,7 +43,7 @@ i915 の CRTC は、合成の後にかかる `GAMMA_LUT` を持つ（Arc A770 �
 
 ### 3. 出力の補正の 1 段として持つ
 
-出力ごとの補正を `OutputCorrection` にまとめ、ランプをその最後の段とする。ICC プロファイルと 3D LUT は、後からこの型に前の段として加え、シェーダーでかける。ランプの段は変えない。
+出力ごとの補正を `OutputCorrection` にまとめ、ランプをその最後の段とする。ICC プロファイルと 3D LUT は、この型の前の段としてシェーダーでかける（[ADR-048](0048-output-color-correction.md)）。ランプの段は変えない。
 
 ### 4. `GAMMA_LUT` を書くのは `ColorWriter` だけ
 

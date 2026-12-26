@@ -6,8 +6,9 @@
 //! depth and the window's effects and layer.
 
 use std::os::fd::OwnedFd;
+use std::sync::Arc;
 
-use koke_color::{DisplayLuminance, Nits, OutputColor, ScanoutBlock};
+use koke_color::{DisplayLuminance, Lut3, Nits, OutputColor, ScanoutBlock};
 use koke_geom::{OutputFrame, Point, Rect, Scale120, Size, Transform};
 use koke_resource::census::Census;
 use koke_time::{Clock as _, MonoTime};
@@ -198,6 +199,8 @@ struct Rig {
     /// Whether the frames show the pointer's cursor (else the scene drops it).
     show_cursor: bool,
     deep: Option<OutputColor>,
+    /// The LUT the output's frames are shown through.
+    lut: Option<Arc<Lut3>>,
     immediate: Option<crate::app::immediate::Immediate>,
     /// The output's dmabuf feedback, once the client asked for its window's
     /// ([`Self::feed`]): it follows each queued frame as the TTY's heads make it.
@@ -267,6 +270,7 @@ impl Rig {
             frame,
             show_cursor: false,
             deep: None,
+            lut: None,
             immediate: None,
             feedback: None,
         }
@@ -398,6 +402,7 @@ impl Rig {
             cursor_plane,
             self.render.cursor_rest(),
         );
+        facts.lut.clone_from(&self.lut);
         if let Some(color) = self.deep {
             facts.settings.rgb10 = color == OutputColor::Sdr;
             facts.settings.hdr10 = color != OutputColor::Sdr;
@@ -3114,4 +3119,5 @@ fn immediate_prediction_survives_repeated_plane_vetoes_until_an_accepted_retry()
     submit(&mut rig, false, true);
 }
 
+mod correction;
 mod deep_scanout;

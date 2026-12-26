@@ -26,9 +26,10 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
-use koke_color::{ImageDescription, Primaries};
+use koke_color::{ImageDescription, Lut3, Primaries};
 use koke_geom::{OutputFrame, Point, Scale120, Transform};
 use koke_resource::census::{Census, Tracked};
 use koke_time::MonoTime;
@@ -583,6 +584,8 @@ pub(crate) struct DrivenHeads<C: ScanoutChain> {
     /// What paces each head adopted so far by its VRR, kept when it is let go
     /// (`tty::vrr_pacing`).
     pacing: BTreeMap<HeadId, HeadPacing>,
+    /// The LUT the frames of each head go through, driven or not (`tty::corrections`).
+    pub(super) luts: BTreeMap<HeadId, Arc<Lut3>>,
     /// `[vrr] cursor_max_interval_ms`: the longest a throttled cursor waits, if shorter than
     /// a head's range tells.
     cursor_max_interval: Option<Duration>,
@@ -632,6 +635,7 @@ impl<C: ScanoutChain> DrivenHeads<C> {
             scanout_planes: setup.scanout_planes,
             vrr: BTreeMap::new(),
             pacing: BTreeMap::new(),
+            luts: BTreeMap::new(),
             cursor_max_interval: None,
             released_crtcs: Vec::new(),
             unproven_off: Vec::new(),
@@ -1100,6 +1104,7 @@ impl<'k, K: ConnectorColors + LeaseKms, C: ScanoutChain + 'static> ChainHolder<A
             Ok::<_, ScanoutError>(DrmPresenter::new(Failing::new(chain, faults)))
         })?;
         render.enable_single_pass();
+        render.scene_mut().correct(self.heads.lut(head));
         hdr.start_output(&mut render)?;
         let mirror = mirror_showing(wanted.shows);
         let vrr = self.heads.vrr.entry(head).or_default();

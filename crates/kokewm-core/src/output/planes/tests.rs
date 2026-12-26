@@ -13,6 +13,7 @@ use smithay::backend::allocator::Fourcc;
 use super::*;
 
 mod color;
+mod correction;
 mod deep_scanout;
 
 fn px(w: i32, h: i32) -> Size<i32, OutputPhysical> {
@@ -45,6 +46,7 @@ const PLANE: i32 = 256;
 fn output() -> OutputFacts {
     OutputFacts {
         encode: sdr(),
+        lut: None,
         depth: Depth::Bits8,
         transform: Transform::Normal,
         capture: Capture::None,
@@ -111,6 +113,7 @@ fn frame() -> FrameFacts {
         framebuffer_effect: false,
         post_pass: false,
         cursor: theme(),
+        cursor_corrected: false,
         cursor_decoration: false,
         primary_candidate: Some(window(ELIGIBLE)),
         overlay_candidates: vec![window(ELIGIBLE)],
@@ -122,7 +125,7 @@ type Set = fn(&mut OutputFacts, &mut FrameFacts);
 // m5a-tables 1.2: the output's decision.
 
 /// The conditions of 1.2's rows, by name.
-const SCANOUT_ROWS: [(&str, Set); 11] = [
+const SCANOUT_ROWS: [(&str, Set); 12] = [
     ("direct off", |o, _| o.settings.direct = false),
     ("capture without the cursor", |o, _| {
         o.capture = Capture::NoCursor
@@ -131,6 +134,7 @@ const SCANOUT_ROWS: [(&str, Set); 11] = [
     ("capture indicator", |o, _| o.indicator = true),
     ("locked", |o, _| o.locked = true),
     ("HDR encode", |o, _| o.encode = hdr()),
+    ("corrected", |o, _| o.lut = Some(correction::swap())),
     ("10-bit buffers", |o, _| o.depth = Depth::Bits10),
     ("framebuffer effect", |_, f| f.framebuffer_effect = true),
     ("post pass", |_, f| f.post_pass = true),
@@ -162,6 +166,7 @@ fn each_row_of_the_output_scanout_table_alone() {
     use ScanoutReason::*;
     let hdr_block = Encode(EncodeBlock::Hdr);
     let depth_block = Encode(EncodeBlock::Depth10);
+    let corrected = Encode(EncodeBlock::Corrected);
     // (row, primary flag, primary reason, overlay flag, overlay reason)
     let table = [
         ("direct off", false, Disabled, false, Disabled),
@@ -171,6 +176,7 @@ fn each_row_of_the_output_scanout_table_alone() {
         // The frame's primary candidate is a window's surface, which the lock stops.
         ("locked", false, Locked, false, Locked),
         ("HDR encode", false, hdr_block, false, hdr_block),
+        ("corrected", false, corrected, false, corrected),
         ("10-bit buffers", false, depth_block, false, depth_block),
         (
             "framebuffer effect",
@@ -211,6 +217,7 @@ fn the_first_matching_row_of_the_output_scanout_table_wins() {
         ("capture without the cursor", Capture),
         ("capture indicator", Indicator),
         ("HDR encode", Encode(EncodeBlock::Hdr)),
+        ("corrected", Encode(EncodeBlock::Corrected)),
         ("10-bit buffers", Encode(EncodeBlock::Depth10)),
         ("framebuffer effect", FramebufferEffect),
         ("post pass", PostPass),
@@ -223,6 +230,7 @@ fn the_first_matching_row_of_the_output_scanout_table_wins() {
         ("capture indicator", Indicator),
         ("locked", Locked),
         ("HDR encode", Encode(EncodeBlock::Hdr)),
+        ("corrected", Encode(EncodeBlock::Corrected)),
         ("10-bit buffers", Encode(EncodeBlock::Depth10)),
         ("framebuffer effect", FramebufferEffect),
         ("post pass", PostPass),

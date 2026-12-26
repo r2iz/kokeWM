@@ -271,6 +271,11 @@ impl EncodeFormat {
         }
     }
 
+    /// Its place in [`EncodeFormat::ALL`].
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
+
     /// The bits of each color component.
     pub(crate) fn color_bits(self) -> u32 {
         match self {
