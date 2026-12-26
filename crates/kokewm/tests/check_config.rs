@@ -91,6 +91,7 @@ fn check_config_tells_which_color_files_cannot_be_used() {
     let good = profiles.join("../koke-correction/tests/profiles/matrix-para.icc");
     fs::copy(good, dir.join("good.icc")).expect("copied");
     fs::write(dir.join("broken.icc"), "no profile").expect("written");
+    fs::write(dir.join("curve.cube"), "LUT_1D_SIZE 2\n0 0 0\n1 1 1\n").expect("written");
     let output = |connector: &str, files: &str| {
         format!("[[output]]\nmatch = {{ connector = \"{connector}\" }}\n{files}\n")
     };
@@ -98,6 +99,7 @@ fn check_config_tells_which_color_files_cannot_be_used() {
         output("DP-1", "icc_profile = \"good.icc\""),
         output("DP-2", "icc_profile = \"broken.icc\""),
         output("DP-3", "icc_profile = \"/none.icc\""),
+        output("DP-4", "icc_profile = \"good.icc\"\nlut = \"curve.cube\""),
     ];
     fs::write(dir.join("outputs.toml"), outputs.concat()).expect("written");
 
@@ -111,12 +113,17 @@ fn check_config_tells_which_color_files_cannot_be_used() {
     let start = |n: usize| {
         format!("kokewm: outputs.toml, [[output]] {n}: its colors will not be corrected: ")
     };
-    let broken = dir.join("broken.icc");
+    let (broken, curve) = (dir.join("broken.icc"), dir.join("curve.cube"));
     let expected = [
         format!("{}{}: it is not an ICC profile", start(2), broken.display()),
         format!(
             "{}/none.icc: No such file or directory (os error 2)",
             start(3)
+        ),
+        format!(
+            "{}{}: it has a 1D table, and only a 3D one can be used",
+            start(4),
+            curve.display()
         ),
     ];
     assert_eq!(lines, expected);

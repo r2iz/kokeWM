@@ -616,6 +616,7 @@ fn a_save_into_a_profile_another_connected_monitor_shares_makes_one_of_its_own()
         let heads = twins(right_serial);
         let (left, right) = (&heads[0], &heads[1]);
         let correction = CorrectionFiles {
+            lut: Some("warm.cube".into()),
             icc_profile: Some("u2720q.icc".into()),
         };
         let shared = Profile {

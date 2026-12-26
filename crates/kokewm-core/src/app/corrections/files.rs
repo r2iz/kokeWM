@@ -9,15 +9,19 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use koke_color::Lut3;
-use koke_correction::{BakeError, Correction, IccError, IccProfile};
+use koke_correction::{BakeError, Correction, CubeError, CubeLut, IccError, IccProfile};
 
 /// The most a profile may have: monitors' have a few KB to a few MB.
 const MAX_PROFILE_BYTES: u64 = 16 << 20;
+/// The most a `.cube` file may have: 129 nodes an axis have some 60 MB.
+const MAX_CUBE_BYTES: u64 = 64 << 20;
 
 /// The files of one output's correction, as the user wrote them: paths, from the configuration
 /// directory if they are relative.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct CorrectionFiles {
+    /// The 3D LUT of the look the user wants, a `.cube` file.
+    pub(crate) lut: Option<String>,
     /// The monitor's ICC profile.
     pub(crate) icc_profile: Option<String>,
 }
@@ -31,6 +35,8 @@ pub(crate) enum CorrectionError {
     NotAFile(PathBuf),
     #[error("{}: more than {} MiB", .path.display(), .most >> 20)]
     TooLarge { path: PathBuf, most: u64 },
+    #[error("{}: {problem}", .path.display())]
+    Look { path: PathBuf, problem: CubeError },
     #[error("{}: {problem}", .path.display())]
     Profile { path: PathBuf, problem: IccError },
     #[error("{}: {problem}", .files)]
@@ -52,12 +58,18 @@ impl CorrectionFiles {
     /// Reads the files, from `dir` where their paths are relative, and makes their LUT:
     /// `None` if it would change no color. Takes as long as the disk and the tables do.
     pub(crate) fn load(&self, dir: &Path) -> Result<Option<Lut3>, CorrectionError> {
+        let look = self.lut.as_ref().map(|name| {
+            let path = dir.join(name);
+            let bytes = read(&path, MAX_CUBE_BYTES)?;
+            CubeLut::parse(&bytes).map_err(|problem| CorrectionError::Look { path, problem })
+        });
         let profile = self.icc_profile.as_ref().map(|name| {
             let path = dir.join(name);
             let bytes = read(&path, MAX_PROFILE_BYTES)?;
             IccProfile::parse(&bytes).map_err(|problem| CorrectionError::Profile { path, problem })
         });
         let correction = Correction {
+            look: look.transpose()?,
             profile: profile.transpose()?,
         };
         correction.bake().map_err(|problem| CorrectionError::Bake {
@@ -68,7 +80,7 @@ impl CorrectionFiles {
 
     /// The files' paths, for a message.
     pub(super) fn names(&self, dir: &Path) -> String {
-        let names = [&self.icc_profile].into_iter().flatten();
+        let names = [&self.lut, &self.icc_profile].into_iter().flatten();
         let names: Vec<String> = names
             .map(|name| dir.join(name).display().to_string())
             .collect();

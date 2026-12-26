@@ -195,6 +195,9 @@ struct Entry {
     /// ICC profile of the monitor, applied while the output is SDR. A relative path starts
     /// from the configuration directory.
     icc_profile: Option<String>,
+    /// 3D LUT (.cube) of the look you want, applied before the ICC profile and also only in
+    /// SDR. A relative path starts from the configuration directory.
+    lut: Option<String>,
     /// Allow tearing for eligible fullscreen surfaces.
     tearing: Option<bool>,
     /// SDR white level in HDR, in cd/m².
@@ -499,6 +502,7 @@ impl Entry {
             matcher,
             settings,
             correction: CorrectionFiles {
+                lut: self.lut,
                 icc_profile: self.icc_profile,
             },
             mirror,
@@ -713,6 +717,8 @@ const HEADER: &str = "\
 #              to 5 cd/m²
 #   icc_profile  the monitor's ICC profile, for its colors while it is SDR; a relative path
 #              starts from this file's directory
+#   lut        a 3D LUT (.cube) of the look you want, applied before icc_profile and named
+#              as it is
 #   vrr        off, on-demand (VRR while a fullscreen window, a game or a [[vrr.rule]] of
 #              config.toml asks for it; the default) or always
 #   tearing    true to opt in to atomic async page flips for eligible fullscreen surfaces
@@ -825,6 +831,9 @@ fn render(profiles: &Profiles) -> String {
         }
         if let Some(path) = &correction.icc_profile {
             text.push_str(&format!("icc_profile = {}\n", string(path)));
+        }
+        if let Some(path) = &correction.lut {
+            text.push_str(&format!("lut = {}\n", string(path)));
         }
         if let Some(noise) = settings.blue_noise {
             text.push_str(&format!("blue_noise = {noise}\n"));

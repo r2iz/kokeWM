@@ -130,6 +130,7 @@ fn every_field_reads() {
         tearing = true
         sdr_10bit = true
         icc_profile = "ioc.icc"
+        lut = "/luts/warm.cube"
         peak = 600
         min = 0
         vrr = "always"
@@ -142,6 +143,7 @@ fn every_field_reads() {
     assert_eq!(
         profile.correction,
         CorrectionFiles {
+            lut: Some("/luts/warm.cube".into()),
             icc_profile: Some("ioc.icc".into()),
         }
     );
@@ -848,6 +850,7 @@ fn every_kind() -> Profiles {
                     ..Default::default()
                 },
                 correction: CorrectionFiles {
+                    lut: Some("暖色.cube".into()),
                     icc_profile: Some("profiles/my \"27\" 画面.icc".into()),
                 },
                 mirror: Mirroring::default(),

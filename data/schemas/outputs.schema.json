@@ -43,6 +43,10 @@
           "description": "ICC profile of the monitor, applied while the output is SDR. A relative path starts\nfrom the configuration directory.",
           "type": "string"
         },
+        "lut": {
+          "description": "3D LUT (.cube) of the look you want, applied before the ICC profile and also only in\nSDR. A relative path starts from the configuration directory.",
+          "type": "string"
+        },
         "match": {
           "description": "Match every specified field. At least one field is required.",
           "allOf": [

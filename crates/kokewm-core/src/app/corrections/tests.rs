@@ -68,6 +68,7 @@ fn monitor(serial: &str) -> HeadIdentity {
 fn profile(name: &str) -> CorrectionFiles {
     CorrectionFiles {
         icc_profile: Some(name.into()),
+        ..CorrectionFiles::default()
     }
 }
 
@@ -75,6 +76,7 @@ fn baked(bytes: &[u8]) -> Lut3 {
     let profile = koke_correction::IccProfile::parse(bytes).expect("a profile");
     let correction = koke_correction::Correction {
         profile: Some(profile),
+        ..Default::default()
     };
     correction.bake().expect("a LUT").expect("it corrects")
 }
@@ -224,6 +226,52 @@ fn files_that_cannot_be_used_are_refused_with_the_reason() {
     assert_eq!(refused("text.icc"), ": it is not an ICC profile");
 }
 
+/// Swaps red and blue.
+const SWAP: &str = "LUT_3D_SIZE 2\n0 0 0\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n1 1 1\n";
+
+#[test]
+fn a_look_and_a_profile_make_one_lut() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let write = |name: &str, bytes: &[u8]| {
+        fs::write(dir.path().join(name), bytes).expect("written");
+    };
+    write("swap.cube", SWAP.as_bytes());
+    write("wide.icc", WIDE);
+    let look = CorrectionFiles {
+        lut: Some("swap.cube".into()),
+        icc_profile: None,
+    };
+    let alone = look.load(dir.path()).expect("read").expect("it corrects");
+    let made = alone.apply([0.75, 0.5, 0.0]);
+    assert!(
+        made.iter()
+            .zip([0.0, 0.5, 0.75])
+            .all(|(a, b)| (a - b).abs() < 1e-4),
+        "{made:?}"
+    );
+
+    let both = CorrectionFiles {
+        icc_profile: Some("wide.icc".into()),
+        ..look
+    };
+    let lut = both.load(dir.path()).expect("read").expect("it corrects");
+    let node = [16, 32, 48].map(|n| f64::from(n) / 64.0);
+    let [r, g, b] = node;
+    assert_eq!(lut.apply(node), baked(WIDE).apply([b, g, r]));
+
+    // One of them cannot be used: neither is, and the reason names it.
+    write("swap.cube", &SWAP.as_bytes()[..32]);
+    let refused = both.load(dir.path()).expect_err("it is cut short");
+    let path = dir.path().join("swap.cube");
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "{}: it needs 8 colors for its LUT_3D_SIZE, and has 3",
+            path.display()
+        )
+    );
+}
+
 /// `--check-config` runs before a session starts: it tells of every output's files, and waits
 /// for none that do not come.
 #[test]
@@ -245,4 +293,26 @@ fn a_check_tells_what_cannot_be_used_and_does_not_wait_long() {
     let late = told(Duration::ZERO).remove(0);
     let path = dir.path().join("wide.icc").display().to_string();
     assert_eq!(late, Some(format!("{path}: not read within 0 s")));
+}
+
+#[test]
+fn files_that_leave_nothing_to_read_are_named_together() {
+    let dir = tempfile::tempdir().expect("a directory");
+    let gray = format!("LUT_3D_SIZE 2\n{}", "0.5 0.5 0.5\n".repeat(8));
+    fs::write(dir.path().join("gray.cube"), gray).expect("written");
+    fs::write(dir.path().join("wide.icc"), WIDE).expect("written");
+    let files = CorrectionFiles {
+        lut: Some("gray.cube".into()),
+        icc_profile: Some("wide.icc".into()),
+    };
+    let refused = files.load(dir.path()).expect_err("it is all gray");
+    let name = |name: &str| dir.path().join(name).display().to_string();
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "{} with {}: black and white would look the same with it",
+            name("gray.cube"),
+            name("wide.icc")
+        )
+    );
 }

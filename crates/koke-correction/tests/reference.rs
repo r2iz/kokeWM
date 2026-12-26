@@ -80,6 +80,7 @@ fn the_luts_keep_close_to_the_profiles() {
     for (name, bytes) in PROFILES {
         let correction = Correction {
             profile: Some(IccProfile::parse(bytes).unwrap()),
+            ..Correction::default()
         };
         let lut = correction.bake().unwrap().expect("it corrects");
         assert_eq!(lut.size(), 65);
@@ -106,6 +107,7 @@ fn the_luts_are_near_the_profiles_everywhere() {
         let profile = IccProfile::parse(bytes).unwrap();
         let correction = Correction {
             profile: Some(profile.clone()),
+            ..Correction::default()
         };
         let lut = correction.bake().unwrap().expect("it corrects");
         let (mut sum, mut most) = (0.0, 0.0_f64);

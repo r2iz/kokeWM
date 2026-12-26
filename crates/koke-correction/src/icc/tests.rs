@@ -365,6 +365,7 @@ fn a_profile_that_would_black_the_output_out_is_refused() {
     let dark = own().with(b"vcgt", tag(b"vcgt", &[&1_u32.to_be_bytes(), &nothing]));
     let correction = Correction {
         profile: Some(dark.parse().unwrap()),
+        ..Correction::default()
     };
     assert_eq!(correction.bake().unwrap_err(), BakeError::Unreadable);
 }

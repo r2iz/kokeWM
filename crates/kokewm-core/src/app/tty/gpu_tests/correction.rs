@@ -442,8 +442,14 @@ const TINTED: &[u8] =
     include_bytes!("../../../../../koke-correction/tests/profiles/matrix-gamma-vcgt.icc");
 const TINTED_BLACK: [u8; 3] = [0, 0, 3];
 
-fn tinted() -> Lut3 {
+/// Swaps red and blue.
+const SWAP: &str = "LUT_3D_SIZE 2\n0 0 0\n0 0 1\n0 1 0\n0 1 1\n1 0 0\n1 0 1\n1 1 0\n1 1 1\n";
+
+/// The LUT of [`TINTED`], after the look `look` if there is one.
+fn tinted(look: Option<&str>) -> Lut3 {
+    let look = look.map(|text| koke_correction::CubeLut::parse(text.as_bytes()));
     let correction = koke_correction::Correction {
+        look: look.transpose().expect("a look"),
         profile: Some(koke_correction::IccProfile::parse(TINTED).expect("a profile")),
     };
     correction.bake().expect("a LUT").expect("it corrects")
@@ -457,8 +463,8 @@ fn desk_with(files: &str) -> String {
     )
 }
 
-/// `icc_profile` of `outputs.toml`: from the reload that reads it until the one that does not,
-/// but not while the file is broken, and on its own output alone.
+/// `icc_profile` and `lut` of `outputs.toml`: from the reload that reads them until the one
+/// that does not, but not while a file is broken, and on their own output alone.
 #[test]
 fn a_reload_puts_a_monitors_profile_on_and_takes_it_off() {
     let env = GpuTestEnv::new("a_reload_puts_a_monitors_profile_on_and_takes_it_off");
@@ -481,7 +487,8 @@ fn a_reload_puts_a_monitors_profile_on_and_takes_it_off() {
     s.app.reload_outputs();
     s.until(&mut client, "the profile is read", |s, _| corrected(s));
     let shown = s.resting(&mut client, DP4, &second);
-    assert_through(&tinted(), &plain, &shown, "DP-4 with its profile");
+    let profile = tinted(None);
+    assert_through(&profile, &plain, &shown, "DP-4 with its profile");
     let shown = s.picture(DP2, &second);
     assert_eq!(shown.bytes, other.bytes, "DP-2 has none");
 
@@ -492,8 +499,15 @@ fn a_reload_puts_a_monitors_profile_on_and_takes_it_off() {
     assert_eq!(shown.bytes, plain.bytes, "DP-4 with a broken profile");
 
     write("monitor.icc", TINTED);
+    write("swap.cube", SWAP.as_bytes());
+    let named = desk_with("icc_profile = \"monitor.icc\"\nlut = \"swap.cube\"");
+    write("outputs.toml", named.as_bytes());
     s.app.reload_outputs();
-    s.until(&mut client, "the file is read again", |s, _| corrected(s));
+    s.until(&mut client, "both files are read", |s, _| corrected(s));
+    let shown = s.resting(&mut client, DP4, &second);
+    let both = tinted(Some(SWAP));
+    assert_through(&both, &plain, &shown, "DP-4 with a look too");
+
     write("outputs.toml", DESK.as_bytes());
     s.app.reload_outputs();
     let shown = s.resting(&mut client, DP4, &second);
