@@ -1103,9 +1103,11 @@ fn a_rebuild_while_the_magnifier_is_read_back_cancels_the_color_pick() {
 /// the output) reads the ripple's fill around the hotspot after the rebuild; and the release
 /// is drawn by a frame newer than the last one before it, flipped. W8-R3#13: that frame draws
 /// the release's picture: once the press's motion ended (a quarter: 4 px of radius about the
-/// hotspot) a capture reads no fill 12 px right of the hotspot, and after the release (the rest
-/// picture at once: L1 `a_press_shows_its_picture_from_the_next_frame_then_asks_for_none`)
-/// one reads it there and 12 px below.
+/// hotspot) a capture reads no fill 12 px right of the hotspot, and after the release (whose
+/// track jumps back to the whole: a track that ended keeps its end value, `koke_ui::animate`)
+/// one reads it there and 12 px below. The ripple lies behind the arrow, whose tip is at the
+/// hotspot (`CursorForm::Decorate`), so the fill is read where the arrow leaves it bare: left
+/// of the hotspot, above it and beyond its slant.
 #[test]
 fn a_live_cursor_in_motion_goes_on_across_a_loss() {
     use koke_policy::contract::ui::{
@@ -1119,6 +1121,16 @@ fn a_live_cursor_in_motion_goes_on_across_a_loss() {
     use crate::app::cursor::declared::CursorDeclaration;
     use crate::testkit::input_codes::BTN_LEFT;
 
+    let scale_track = |trigger, scale, duration_ms| UiTrack {
+        trigger,
+        segments: vec![UiSegment {
+            delay_ms: 0,
+            duration_ms,
+            value: UiMotionValue::Scale(UiVec2 { x: scale, y: scale }),
+            curve: None,
+        }],
+        repeat: None,
+    };
     let _slot = GpuSlot::acquire();
     let mut s = lossy(&STILL_SCENE, MANY_LOSSES);
     s.app
@@ -1133,17 +1145,12 @@ fn a_live_cursor_in_motion_goes_on_across_a_loss() {
             corner_radius: Some(16.0),
             ..UiStyle::default()
         }),
+        // A rebuild takes a fraction of the press's time: the new device draws the rest of it.
         motion: Some(UiMotion {
-            tracks: vec![UiTrack {
-                trigger: UiTrigger::Press,
-                segments: vec![UiSegment {
-                    delay_ms: 0,
-                    duration_ms: 2000,
-                    value: UiMotionValue::Scale(UiVec2 { x: 0.25, y: 0.25 }),
-                    curve: None,
-                }],
-                repeat: None,
-            }],
+            tracks: vec![
+                scale_track(UiTrigger::Press, 0.25, 5000),
+                scale_track(UiTrigger::Release, 1.0, 0),
+            ],
         }),
         ..UiNode::new(UiNodeId(1))
     };
@@ -1172,9 +1179,22 @@ fn a_live_cursor_in_motion_goes_on_across_a_loss() {
         at: Point::new(100.0, 80.0),
         time_us: 1_000,
     });
-    s.until_app("a frame with the cursor is on the screen", |s| {
-        s.queued() > queued && !s.flip_pending()
+    s.until_app("a frame with the cursor's picture is on the screen", |s| {
+        s.queued() > queued && !s.flip_pending() && !s.app.runtime.state().output_animating(output)
     });
+    let (width, _) = super::MODE;
+    let width = usize::try_from(width).expect("a width");
+    let fill_at = |shown: &[u8], (x, y): (usize, usize)| {
+        let i = (y * width + x) * 4;
+        let rgb = [shown[i + 2], shown[i + 1], shown[i]];
+        let filled = rgb
+            .iter()
+            .zip([0x00_u8, 0xC0, 0xFF])
+            .all(|(&shown, want)| shown.abs_diff(want) <= 2);
+        (filled, rgb)
+    };
+    let (filled, tip) = fill_at(&cursor_capture(&mut s), (100, 80));
+    assert!(!filled, "the arrow's tip over the ripple: {tip:02x?}");
     let images = s.compositor_images();
     s.app.on_input(InputEvent::PointerButton {
         button: BTN_LEFT,
@@ -1193,30 +1213,24 @@ fn a_live_cursor_in_motion_goes_on_across_a_loss() {
     });
     assert_eq!(s.devices(), 1);
     let shown = cursor_capture(&mut s);
-    let (width, _) = super::MODE;
-    let width = usize::try_from(width).expect("a width");
-    let fill_at = |shown: &[u8], (x, y): (usize, usize)| {
-        let i = (y * width + x) * 4;
-        let rgb = [shown[i + 2], shown[i + 1], shown[i]];
-        let filled = rgb
-            .iter()
-            .zip([0x00_u8, 0xC0, 0xFF])
-            .all(|(&shown, want)| shown.abs_diff(want) <= 2);
-        (filled, rgb)
-    };
-    for at in [(99, 79), (100, 80), (101, 81), (99, 81), (101, 79)] {
+    for at in [(99, 79), (99, 81), (101, 79), (98, 80), (100, 78)] {
         let (filled, rgb) = fill_at(&shown, at);
         assert!(
             filled,
             "the ripple's fill at {at:?} on the new device's frame: {rgb:02x?}"
         );
     }
+    let (_, rgb) = fill_at(&shown, (100, 80));
+    assert!(
+        rgb.iter().zip(tip).all(|(a, b)| a.abs_diff(b) <= 2),
+        "the arrow's tip over the ripple as on the lost device: {rgb:02x?}, {tip:02x?} there"
+    );
     s.until_app("the press's motion ends, the ripple at a quarter", |s| {
         !s.app.runtime.state().output_animating(output)
     });
     let pressed = cursor_capture(&mut s);
-    let (filled, rgb) = fill_at(&pressed, (100, 80));
-    assert!(filled, "the quarter ripple at the hotspot: {rgb:02x?}");
+    let (filled, rgb) = fill_at(&pressed, (99, 79));
+    assert!(filled, "the quarter ripple about the hotspot: {rgb:02x?}");
     let (filled, rgb) = fill_at(&pressed, (112, 80));
     assert!(!filled, "no fill 12 px right of the hotspot: {rgb:02x?}");
     let before = s
@@ -1232,8 +1246,9 @@ fn a_live_cursor_in_motion_goes_on_across_a_loss() {
         pressed: false,
         time_us: 3_000,
     });
-    s.until_app("a frame after the release flips", |s| {
+    s.until_app("a frame of the release flips", |s| {
         !s.flip_pending()
+            && !s.app.runtime.state().output_animating(output)
             && s.head()
                 .output
                 .presenter_mut()
@@ -1241,7 +1256,7 @@ fn a_live_cursor_in_motion_goes_on_across_a_loss() {
                 .is_some_and(|last| last.frame.id > before)
     });
     let released = cursor_capture(&mut s);
-    for at in [(100, 80), (112, 80), (100, 92)] {
+    for at in [(99, 79), (112, 80), (99, 92)] {
         let (filled, rgb) = fill_at(&released, at);
         assert!(
             filled,
