@@ -65,6 +65,7 @@ mod decoration;
 #[cfg(test)]
 mod drm_lease;
 mod foreign;
+mod gamma_control;
 mod gestures;
 mod idle;
 mod input_method;
@@ -124,6 +125,7 @@ pub use decoration::{DecorationMode, KdeDecorationMode};
 #[cfg(test)]
 pub(crate) use drm_lease::{ClientLease, ClientLeaseConnector, LeaseAnswer, LeaseTold};
 pub use foreign::{ClientExport, ClientImport, ForeignVersion};
+pub use gamma_control::{ClientGammaControl, GammaEvent};
 pub use gestures::ReceivedGesture;
 pub use idle::{ClientIdleInhibitor, ClientIdleNotification, IdleEvent};
 pub use input_method::{ClientInputPopup, GrabEvent, ImEvent, ImRequest};
@@ -493,6 +495,8 @@ struct Events {
     idle: idle::IdleObjects,
     /// The output power manager and controls (wlr-output-power-management).
     output_powers: output_power::OutputPowers,
+    /// The gamma control manager and controls (wlr-gamma-control).
+    gamma_controls: gamma_control::GammaControls,
     /// The lease devices, their connectors and the leases (drm-lease-v1).
     #[cfg(test)]
     leases: drm_lease::LeaseObjects,
@@ -2360,6 +2364,9 @@ impl Dispatch<WlRegistry, ()> for Events {
             }
             "zwlr_output_power_manager_v1" => {
                 events.output_powers.manager = Some(registry.bind(name, 1, qh, ()));
+            }
+            "zwlr_gamma_control_manager_v1" => {
+                events.gamma_controls.manager = Some(registry.bind(name, 1, qh, ()));
             }
             #[cfg(test)]
             "wp_drm_lease_device_v1" => events.leases.bind(registry, name, qh),

@@ -144,6 +144,7 @@ impl State {
         self.annotations_output_gone(id);
         self.posts_output_gone(id);
         self.power_output_gone(id, entry.head);
+        self.gamma_output_gone(id);
     }
 
     /// Follows the backend's change of output `id` to `frame` (its position, mode, scale and
@@ -328,6 +329,7 @@ impl State {
         self.annotations_output_gone(id);
         self.posts_output_gone(id);
         self.power_output_gone(id, entry.head);
+        self.gamma_output_gone(id);
         true
     }
 

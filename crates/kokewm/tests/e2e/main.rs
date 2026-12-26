@@ -66,6 +66,7 @@ mod nested_effects_reload;
 mod nested_effects_source;
 mod nested_events;
 mod nested_exit;
+mod nested_gamma_control;
 mod nested_grid;
 mod nested_groups;
 mod nested_ime;

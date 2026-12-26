@@ -60,6 +60,7 @@ mod frame_counts;
 #[cfg(all(test, feature = "testkit"))]
 mod frame_loop;
 mod frame_times;
+mod gamma_control;
 mod global_shortcuts;
 mod globals;
 pub(crate) mod headless;
@@ -327,6 +328,8 @@ pub struct State {
     /// What the outputs' power is to become, and the clients' power controls
     /// (`app::power`).
     power: power::PowerState,
+    /// The clients' controls of the outputs' gamma (`app::gamma_control`).
+    gamma: gamma_control::GammaState,
     /// The lease device's global and its clients' leases (`app::drm_lease`).
     drm_leases: crate::protocols::drm_lease::DrmLeases,
     /// The toplevel list other programs read (`app::toplevel_list`).
@@ -474,6 +477,7 @@ impl State {
             transitions: transitions::Transitions::default(),
             layers: layers::Layers::default(),
             power: power::PowerState::new(display),
+            gamma: gamma_control::GammaState::new(display),
             drm_leases: crate::protocols::drm_lease::DrmLeases::default(),
             toplevel_list,
             taskbars: shell::toplevels::taskbars::Taskbars::new(display),
