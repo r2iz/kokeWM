@@ -1255,7 +1255,7 @@ impl State {
         // (batches apply oldest first), so the older place cannot come after it (CXM2-1).
         let behind = self.txns.waits_for(id);
         if !toplevel.is_initial_configure_sent()
-            || (self.frame_size(window) == size
+            || (same_size(self.frame_size(window), size)
                 && self.configured_insets(window) == self.shown_insets(window)
                 && !behind
                 && !batch.waits_for(id))
@@ -1279,6 +1279,13 @@ impl State {
         let output = output.or_else(|| self.output_bound_for(id))?;
         Some(self.outputs.get(output)?.usable.to_f64())
     }
+}
+
+/// Whether two frames are of one size. A rectangle has its size from its edges, which round it
+/// at a fractional place ([`Rect::new`]) by far less than the whole px a client is asked for.
+fn same_size(a: Size<f64, GlobalLogical>, b: Size<f64, GlobalLogical>) -> bool {
+    const ROUNDING: f64 = 1e-6;
+    (a.w() - b.w()).abs() < ROUNDING && (a.h() - b.h()).abs() < ROUNDING
 }
 
 /// The edges `states` tell the window is tiled at.

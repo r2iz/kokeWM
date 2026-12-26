@@ -643,6 +643,11 @@ fn a_bent_windows_subsurface_at_a_negative_half_pixel_lies_in_its_glass_hole_on_
     let size = state.windows().rect(id).expect("a frame").size();
     let rest = rect(REST.0 / k, REST.1 / k, size.w(), size.h());
     state.apply_effect(Effect::Wm(WmOp::Place(id, rest)));
+    // The client's own box: without it the window's geometry grows with the subsurface, and the
+    // place below, of the size it had, is a resize that waits for the client.
+    client
+        .set_window_geometry(toplevel, [0, 0, 53, 40])
+        .expect("a geometry");
     let sub = client
         .create_subsurface(toplevel, (-3, 10))
         .expect("a subsurface");
