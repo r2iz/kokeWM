@@ -31,7 +31,7 @@ use super::shader_losses::{
     BACKDROP, BAR, Checks, FILL, FILLED, Helper, declaration, filled_decoration, key_of,
     map_decorated,
 };
-use super::{Session, WINDOW, capture_first_toplevel, finish_capture, only_window};
+use super::{MAX_ITERATIONS, Session, WINDOW, capture_first_toplevel, finish_capture, only_window};
 use crate::app::cli::ValidationMode;
 use crate::app::overview::Phase;
 use crate::app::overview::open::Opening;
@@ -133,6 +133,10 @@ pub(super) fn pixel_of(pixels: &[u8], width: i32, (x, y): (i32, i32)) -> [u8; 4]
 
 /// Window `id`'s frame rests at [`AT`] and its draw path shows `revision` (published as the UI
 /// drive would); the outputs settle.
+///
+/// Whenever the text worker measured its title anew (its fonts loaded late, say), kokeWM lays
+/// its own frame of the window out again and shows it instead: `revision` is published until it
+/// stays, with nothing left to measure.
 pub(super) fn dress(
     s: &mut Session,
     client: &mut TestClient,
@@ -143,13 +147,24 @@ pub(super) fn dress(
     let size = state.windows().rect(id).expect("its frame").size();
     let frame = Rect::new(Point::new(AT.0, AT.1), size).expect("a frame");
     state.apply_effect(Effect::Wm(WmOp::Place(id, frame)));
-    state
-        .ui_paint
-        .published(id, Some(UiShows::Decoration(revision)));
-    state.redraw_moved();
-    s.until(client, "the outputs show the new look", |s, _| {
-        !s.app.runtime.state().redraw_pending() && s.settled()
-    });
+    for _ in 0..MAX_ITERATIONS {
+        let state = s.app.runtime.state_mut();
+        let shows = UiShows::Decoration(revision.clone());
+        state.ui_paint.published(id, Some(shows));
+        state.redraw_moved();
+        s.until(client, "the outputs show the new look", |s, _| {
+            let state = s.app.runtime.state();
+            let texts = state.ui_paint.service().accounts();
+            texts.is_none_or(|texts| texts.requests.count == 0)
+                && !state.redraw_pending()
+                && s.settled()
+        });
+        let shown = s.app.runtime.state().ui_paint.shown_revision(id);
+        if shown.is_some_and(|shown| shown.id() == revision.id()) {
+            return;
+        }
+    }
+    panic!("the look does not stay");
 }
 
 /// What the first output shows at `(x, y)` of a frame resting at [`AT`] (scale 1), as

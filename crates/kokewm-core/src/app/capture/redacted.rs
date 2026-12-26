@@ -275,6 +275,10 @@ impl RedactedScene {
         let DrawnAs { frame, target, .. } = self.drawn_as;
         // What the display's frames marked stale of its glasses is not this scene's.
         self.scene.retain_stale(&|_| false);
+        if !self.scene.is_known() {
+            // Its memory may be a scene's that showed what is withheld now.
+            self.scene.clear_first();
+        }
         let torn = std::mem::replace(&mut self.torn, true);
         let age = usize::from(self.scene.is_known() && !torn);
         let warp = (snapshot.post.as_ref())

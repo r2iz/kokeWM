@@ -11,6 +11,7 @@
 mod captured;
 mod embed;
 mod hdr;
+mod hidden;
 mod image;
 mod locked;
 
@@ -713,6 +714,28 @@ fn offscreen_frame(fixture: &mut Fixture, drawer: &mut FakeCaptureDrawer, change
     drawer.complete();
     fixture.state_mut().refresh_published();
     drawn
+}
+
+const WINDOW: &str = "window";
+const WITHHELD: &str = "withheld";
+
+/// The contents of the next iteration's offscreens, drawn anew by `drawer` and completed; the
+/// frames queued at its end, which the consumer gives back.
+fn iteration(
+    fixture: &mut Fixture,
+    stream: &FakeStream,
+    drawer: &mut FakeCaptureDrawer,
+) -> (Vec<&'static str>, Vec<QueuedFrame>) {
+    next_deadline();
+    let drawn = draw_offscreens(fixture, drawer, true);
+    drawer.complete();
+    fixture.state_mut().refresh_published();
+    let queued = stream.take_queued();
+    if !queued.is_empty() {
+        consume(fixture, stream);
+    }
+    let contents = drawn.into_iter().map(|(_, _, content)| content).collect();
+    (contents, queued)
 }
 
 /// The cast 7 of the window `id`, placed and negotiated as `WINDOW_FORMAT`.

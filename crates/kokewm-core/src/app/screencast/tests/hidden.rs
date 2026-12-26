@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! What the rules of `[[capture.hide]]` keep from the casts (ADR-045): a hidden window's cast
+//! streams black without ending, and a monitor's frames are drawn without the window.
+
+use koke_pipewire::CursorMeta;
+
+use super::*;
+use crate::capture::Audience;
+use crate::config::ModContext;
+
+/// The session hides the windows called "*Bank*" from the shares.
+fn hiding_banks(fixture: &mut Fixture) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("a directory");
+    let rule = "[[capture.hide]]\ntitle = \"*Bank*\"\n";
+    std::fs::write(dir.path().join("config.toml"), rule).expect("a file");
+    let state = fixture.state_mut();
+    state.start_config(Some(dir.path().to_owned()), ModContext::Tty);
+    assert!(state.config_load().refused.is_none());
+    dir
+}
+
+/// The window is called `title`, and draws something new if it `draws`.
+fn says(
+    fixture: &mut Fixture,
+    (app, toplevel): (&mut TestClient, ClientToplevel),
+    title: &str,
+    draws: bool,
+) {
+    app.set_title(toplevel, title).expect("a title");
+    if draws {
+        app.rewrite(toplevel, [0, 0, 8, 8]).expect("a commit");
+    }
+    fixture.settle(&mut [app]).expect("settled");
+}
+
+/// A window's cast goes black as its title comes to match, tells no cursor over it, and goes
+/// on with the window once it is drawn anew under another title. Its stream stays as it is.
+#[test]
+fn a_hidden_windows_cast_streams_black() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let _dir = hiding_banks(&mut fixture);
+    let mut drawer = FakeCaptureDrawer::new();
+    fake_cursor(&mut fixture, 24);
+    let (mut app, toplevel) = mapped(&mut fixture);
+    let window = (fixture.state().windows().iter())
+        .map(|(id, _)| id)
+        .next()
+        .expect("a window");
+    let at = fixture.state().windows().shown_at(window).expect("shown");
+    fixture.pointer_at(at.x() + 10.0, at.y() + 10.0);
+    let source = CastSource::Window {
+        id: published_window(&fixture),
+    };
+    let (_streams, stream, reply) = start_of(&mut fixture, source, CursorMode::Metadata);
+    placed(&mut fixture, &stream, reply, WINDOW_FORMAT, 4);
+    let mut next = |fixture: &mut Fixture| {
+        let (contents, queued) = iteration(fixture, &stream, &mut drawer);
+        assert_eq!(queued.len(), 1);
+        let windows = (contents.into_iter())
+            .filter(|content| [WINDOW, WITHHELD].contains(content))
+            .collect::<Vec<_>>();
+        (windows, queued[0].meta.cursor != Some(CursorMeta::Off))
+    };
+    assert_eq!(next(&mut fixture), (vec![WINDOW], true));
+
+    says(&mut fixture, (&mut app, toplevel), "My Bank", false);
+    assert_eq!(next(&mut fixture), (vec![WITHHELD], false), "at once");
+    says(&mut fixture, (&mut app, toplevel), "My Bank", true);
+    assert_eq!(next(&mut fixture), (vec![WITHHELD], false));
+    says(&mut fixture, (&mut app, toplevel), "News", false);
+    assert_eq!(next(&mut fixture), (vec![WITHHELD], false), "as drawn");
+    says(&mut fixture, (&mut app, toplevel), "News", true);
+    assert_eq!(next(&mut fixture), (vec![WINDOW], true));
+    assert_eq!(stream.offers().len(), 1, "nothing is negotiated again");
+}
+
+/// A monitor's cast does not ride the output's own frame while a window in it is hidden: its
+/// frame comes from the draw without the window, and is queued as any other.
+#[test]
+fn a_monitors_cast_is_drawn_without_a_hidden_window() {
+    let mut fixture = Fixture::new().expect("a fixture");
+    let _dir = hiding_banks(&mut fixture);
+    let mut drawer = FakeCaptureDrawer::new();
+    let (mut app, toplevel) = mapped(&mut fixture);
+    says(&mut fixture, (&mut app, toplevel), "My Bank", true);
+    let (_streams, stream) = streaming(&mut fixture, 4);
+    let id = fixture.output_id();
+    let mut scene = fixture.state_mut().scene_for(id);
+    assert!(scene.captures.is_empty());
+    let redacted = scene.redacted.pop().expect("captures drawn apart");
+    assert_eq!(redacted.audience, Audience::Share);
+    assert_eq!(drawer.draw(redacted.captures), 1);
+    drawer.complete();
+    fixture.state_mut().refresh_published();
+    assert_eq!(stream.take_queued().len(), 1);
+}

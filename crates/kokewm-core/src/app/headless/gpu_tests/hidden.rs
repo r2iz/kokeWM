@@ -214,12 +214,12 @@ fn a_glass_over_a_hidden_window_shows_nothing_of_it() {
     s.until(&mut client, "the outputs settle", |s, _| s.settled());
     assert_eq!(redacted_scenes(&s), 1);
     let screen = s.screen(0, &second);
-    for (x, y) in within(bar) {
-        let on_screen = bgr(&screen, (x as usize, y as usize));
-        assert!(
-            on_screen.iter().all(|&c| c > 100),
-            "({x}, {y}): {on_screen:?}"
-        );
+    for at in within(bar) {
+        let on_screen = bgr(&screen, (at.0 as usize, at.1 as usize));
+        assert!(on_screen.iter().all(|&c| c > 100), "{at:?}: {on_screen:?}");
+        // A glass's grain, on black, is a code at most.
+        let shared = bgr_of(&hidden, at);
+        assert!(shared.iter().all(|&c| c <= 1), "{at:?}: {shared:?}");
     }
 
     client.destroy_toplevel(secret).expect("it goes");
@@ -323,5 +323,43 @@ fn a_hidden_windows_ghost_is_black_in_an_outputs_capture() {
     drop(client);
     s.end();
     drop(second);
+    env.finish();
+}
+
+/// One share goes on past the end of a hidden window: black as long as its ghost fades, then
+/// what was behind it, though its client asks for the frame while the ghost is there and
+/// nothing else changes.
+#[test]
+fn a_share_shows_what_was_behind_a_hidden_window_once_its_ghost_has_gone() {
+    let env =
+        GpuTestEnv::new("a_share_shows_what_was_behind_a_hidden_window_once_its_ghost_has_gone");
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut s = Session::start(&env, &[]);
+    configure(&mut s, &dir, HIDE_SECRET);
+    closing_fade(&mut s, 500);
+    let mut client = s.connect();
+    s.map_white_window(&mut client);
+    place(&mut s, &mut client, (100, 100));
+    let secret = map_secret(&mut s, &mut client, (130, 120));
+    let capture = capture_output(&mut s, &mut client);
+    // Over the other window, and over nothing.
+    let (over, alone) = ((150, 140), (180, 160));
+    let (pixels, _) = frame_sized(&mut s, &mut client, capture, OUTPUT);
+    assert_eq!(bgr_of(&pixels, over), [0; 3]);
+    client.destroy_toplevel(secret).expect("it goes");
+    // A frame that never came would end the test (`finish_capture`).
+    loop {
+        let (pixels, _) = frame_sized(&mut s, &mut client, capture, OUTPUT);
+        assert_eq!(bgr_of(&pixels, alone), [0; 3]);
+        match bgr_of(&pixels, over) {
+            [0, 0, 0] => {}
+            shown => {
+                assert_eq!(shown, [255; 3], "the window behind it");
+                break;
+            }
+        }
+    }
+    drop(client);
+    s.end();
     env.finish();
 }

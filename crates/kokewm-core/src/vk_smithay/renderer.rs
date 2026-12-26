@@ -692,7 +692,9 @@ impl VkRenderer {
         // in its own draw (a user's shader) reads there too, and Smithay knows nothing of it.
         // The frame that repairs a stale scene clears all of it first, so that no such read
         // meets a stale pixel, which would fail every repair the same way.
-        let clear_stale = !single_pass && scene.is_stale() && !scene.is_known();
+        // So does a frame told to (`OutputScene::clear_first`).
+        let told = scene.take_clear();
+        let clear = !single_pass && (told || (scene.is_stale() && !scene.is_known()));
         let shown_cursor = scene
             .take_shown_cursor()
             .map(|region| space.capture_region(region))
@@ -704,7 +706,7 @@ impl VkRenderer {
         };
         recorder.dither_scanout(blue_noise);
         recorder.allow_single_pass(single_pass);
-        if clear_stale {
+        if clear {
             // Not told to the scene's `SceneFrame`, which checks what the frame itself draws.
             recorder.record(DrawOp::Clear {
                 color: Premultiplied([0.0, 0.0, 0.0, 1.0]),
