@@ -1,20 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The color state of a KMS connector (its colorimetry, HDR metadata and max bpc, with the
-//! CRTC's color pipeline left at identity) and the operations that write it. KMS knowledge
-//! stays here: the output layer and koke-color know none of it.
+//! CRTC's DEGAMMA_LUT and CTM left at identity), its CRTC's gamma ramp ([`ConnectorRamps`],
+//! ADR-046) and the operations that write them. KMS knowledge stays here: the output layer
+//! and koke-color know none of it.
 //!
 //! The KMS device writes the states through a [`writer::ColorWriter`], which makes the
-//! request ([`request`]), owns the HDR_OUTPUT_METADATA blob ([`hdr_metadata`]) and reads
-//! back what it wrote.
+//! request ([`request`]), owns the HDR_OUTPUT_METADATA blob ([`hdr_metadata`]) and the
+//! ramp's ([`ramp`]), and reads back what it wrote.
 
 use std::io;
 
 pub(crate) mod hdr_metadata;
+pub(crate) mod ramp;
 pub(crate) mod request;
 pub(crate) mod writer;
 
 pub(crate) use hdr_metadata::HdrStaticMetadata;
+pub(crate) use ramp::{RampCommit, RampError};
 pub(crate) use request::ColorRequestError;
+
+use crate::output::correction::GammaRamp;
 
 /// The connector's Colorspace property (the colorimetry the sink is told about).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -25,8 +30,9 @@ pub(crate) enum Colorspace {
     Bt2020Rgb,
 }
 
-/// What kokeWM writes to the driven connector. The CRTC's GAMMA_LUT, DEGAMMA_LUT and CTM are
-/// written as identity in the same commit, whatever the state.
+/// What kokeWM writes to the driven connector. The CRTC's DEGAMMA_LUT and CTM are written as
+/// identity in the same commit, whatever the state, and its GAMMA_LUT as the output's gamma
+/// ramp ([`ConnectorRamps`]), or as identity for a state with HDR metadata.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ConnectorColorState {
     pub(crate) colorspace: Colorspace,
@@ -63,6 +69,12 @@ pub(crate) trait ConnectorColor {
     /// The state written last ([`ConnectorColorState::SDR`] before any).
     fn written(&self) -> &ConnectorColorState;
 
+    /// Whether the CRTC holds another gamma ramp than it is to hold now
+    /// ([`ConnectorRamps::ramp_due`]). False where no ramp is written.
+    fn ramp_due(&self) -> bool {
+        false
+    }
+
     /// Whether a color switch's commit may be made now: false while an order of the
     /// device's operations keeps it for later, which then asks for it again (the app's
     /// `KmsOrder`). True where nothing orders the commits.
@@ -70,10 +82,11 @@ pub(crate) trait ConnectorColor {
         true
     }
 
-    /// Writes [`ConnectorColorState::SDR`] unless it is written already, for the guard that
-    /// lets the device go. Not the DRM master, or paused, is [`Restored::SessionLost`].
+    /// Writes [`ConnectorColorState::SDR`] unless it is written already with no gamma ramp
+    /// due, for the guard that lets the device go. Not the DRM master, or paused, is
+    /// [`Restored::SessionLost`].
     fn restore_default(&mut self) -> Restored {
-        if *self.written() == ConnectorColorState::SDR {
+        if *self.written() == ConnectorColorState::SDR && !self.ramp_due() {
             return Restored::AlreadyDefault;
         }
         match self.apply(&ConnectorColorState::SDR) {
@@ -84,9 +97,52 @@ pub(crate) trait ConnectorColor {
     }
 }
 
+/// The gamma ramps of a KMS device's connectors, each on its CRTC's GAMMA_LUT (ADR-046). A
+/// wanted ramp goes with the connector's color writes ([`ConnectorColors`]) and in commits of
+/// its own; the CRTC holds the identity while the connector shows HDR. A connector without a
+/// writer takes no ramp and has none due.
+pub(crate) trait ConnectorRamps {
+    /// The steps of the ramps `connector`'s CRTC takes; `None` if it takes none.
+    fn ramp_steps(&self, connector: u32) -> Option<u32>;
+
+    /// `connector` is to show `ramp` from now on, or none. Commits nothing.
+    fn want_ramp(&mut self, connector: u32, ramp: Option<GammaRamp>);
+
+    /// Whether `connector`'s CRTC holds another ramp than it is to hold now.
+    fn ramp_due(&self, connector: u32) -> bool;
+
+    /// Puts on `connector`'s CRTC the ramp it is to hold now, in a commit of its own. A ramp
+    /// KMS refuses is given up until another one is wanted
+    /// ([`take_ramp_refusal`](Self::take_ramp_refusal)).
+    fn write_ramp(&mut self, connector: u32, commit: RampCommit) -> Result<(), RampError>;
+
+    /// `connector` shows no output any more, and its CRTC is off: its ramp is no longer
+    /// wanted, and goes from the CRTC at once.
+    fn drop_ramp(&mut self, connector: u32) {
+        self.want_ramp(connector, None);
+        if self.ramp_due(connector)
+            && let Err(e) = self.write_ramp(connector, RampCommit::AtOnce)
+        {
+            tracing::warn!(%e, connector, "the gamma ramp of a head let go stays on its CRTC");
+        }
+    }
+
+    /// Whether KMS refused `connector`'s wanted ramp since this was asked last, in a commit of
+    /// its own or with a color.
+    fn take_ramp_refusal(&mut self, connector: u32) -> bool;
+
+    /// Takes the ramp off `connector`'s CRTC at once, and keeps it off, whatever is wanted or
+    /// written, until [`let_ramps_back`](Self::let_ramps_back) or the device is paused:
+    /// kokeWM is about to give the device away.
+    fn withdraw_ramp(&mut self, connector: u32) -> Result<(), RampError>;
+
+    /// Lets the [withdrawn](Self::withdraw_ramp) ramps back: they are due again.
+    fn let_ramps_back(&mut self);
+}
+
 /// The color states of a KMS device's connectors (M2 B4), each written through its own
 /// writer, which the device makes when it makes the connector's surface (on its CRTC).
-pub(crate) trait ConnectorColors {
+pub(crate) trait ConnectorColors: ConnectorRamps {
     /// Writes `state` to `connector` as [`ConnectorColor::apply`] does. A connector without
     /// a writer is refused (`NotFound`).
     fn apply_to(
@@ -128,6 +184,10 @@ impl<K: ConnectorColors> ConnectorColor for OnConnector<'_, K> {
 
     fn written(&self) -> &ConnectorColorState {
         self.colors.written_on(self.connector)
+    }
+
+    fn ramp_due(&self) -> bool {
+        self.colors.ramp_due(self.connector)
     }
 }
 
@@ -218,6 +278,7 @@ mod tests {
     /// A connector that has `written` and answers the next apply with `answer`.
     struct Connector {
         written: ConnectorColorState,
+        ramp_due: bool,
         answer: Option<Result<ReadBack, ColorApplyError>>,
         applied: Vec<ConnectorColorState>,
     }
@@ -226,6 +287,7 @@ mod tests {
         fn new(written: ConnectorColorState, answer: Result<ReadBack, ColorApplyError>) -> Self {
             Self {
                 written,
+                ramp_due: false,
                 answer: Some(answer),
                 applied: Vec::new(),
             }
@@ -244,6 +306,10 @@ mod tests {
 
         fn written(&self) -> &ConnectorColorState {
             &self.written
+        }
+
+        fn ramp_due(&self) -> bool {
+            self.ramp_due
         }
     }
 
@@ -276,6 +342,19 @@ mod tests {
 
         assert!(matches!(restored, Restored::AlreadyDefault), "{restored:?}");
         assert!(connector.applied.is_empty());
+    }
+
+    /// ADR-046 decision 7: a gamma ramp left on the CRTC is no default either.
+    #[test]
+    fn restoring_the_sdr_default_over_a_gamma_ramp_writes_it() {
+        let sdr = ConnectorColorState::SDR;
+        let mut connector = Connector::new(sdr, Ok(read_back(sdr)));
+        connector.ramp_due = true;
+
+        let restored = connector.restore_default();
+
+        assert!(matches!(restored, Restored::Written(_)), "{restored:?}");
+        assert_eq!(connector.applied, [sdr]);
     }
 
     /// logind took the DRM master, or the seat paused the device: nothing could be written,

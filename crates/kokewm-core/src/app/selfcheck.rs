@@ -21,6 +21,7 @@ use super::census_keys::{
     SHELL_WORKSPACE_MANAGERS, SURFACES, TOPLEVELS, TTY_OUTPUTS, VIRTUAL_POINTERS,
 };
 use super::census_keys::{EI_CONNECTIONS, INPUT_CAPTURES, REMOTE_DESKTOPS};
+use crate::backend::tty::color::ramp::GAMMA_BLOB;
 use crate::backend::tty::color::writer::PROPERTY_BLOB;
 use crate::output::nested::chain::{HOST_BUFFERS, IN_FLIGHT};
 use crate::vk_smithay::cache::{DMABUF_CACHE, SURFACE_TEXTURES, TARGET_CACHE};
@@ -93,11 +94,11 @@ const CLIENT_SCOPED: [CensusKey; 48] = [
 
 /// Kinds owned by outputs: zero once the outputs and their presenters are destroyed (the
 /// TTY's heads too, and the globals of those let go), and the TTY's KMS device let go (its
-/// HDR metadata blobs). The backdrop images of the effects live with the output's scene,
+/// HDR metadata and gamma ramp blobs). The backdrop images of the effects live with the output's scene,
 /// the compositor's own textures with the output's render state (the cursor's and the debug
 /// overlays' images) and scene (the cursor tile). The client buffers the outputs scan out are
 /// held by the outputs, until their CRTCs are turned off (ADR-028 決定 10).
-const OUTPUT_SCOPED: [CensusKey; 12] = [
+const OUTPUT_SCOPED: [CensusKey; 13] = [
     IMAGE_SCENE,
     IMAGE_EFFECT_CACHE,
     IMAGE_COMPOSITOR,
@@ -106,6 +107,7 @@ const OUTPUT_SCOPED: [CensusKey; 12] = [
     HOST_BUFFERS,
     IN_FLIGHT,
     PROPERTY_BLOB,
+    GAMMA_BLOB,
     TTY_OUTPUTS,
     OUTPUT_GLOBALS,
     SCANOUT_HOLDS,
@@ -280,8 +282,9 @@ mod tests {
     use koke_resource::census::Census;
 
     use super::{
-        CLIENT_SCOPED, ExitStatus, FailedChecks, OFFSCREEN_PENDING, OUTPUT_SCOPED, PROPERTY_BLOB,
-        STABLE_ACROSS_PAUSE, changes_across_pause, check_clients_gone, check_outputs_gone,
+        CLIENT_SCOPED, ExitStatus, FailedChecks, GAMMA_BLOB, OFFSCREEN_PENDING, OUTPUT_SCOPED,
+        PROPERTY_BLOB, STABLE_ACROSS_PAUSE, changes_across_pause, check_clients_gone,
+        check_outputs_gone,
     };
     use crate::app::census_keys::{
         CLIENT_BUFFERS_IN_FLIGHT, CLIENTS, FENCE_WAITS, IDLE_DBUS_HOLDS, IDLE_INHIBITORS,
@@ -316,6 +319,22 @@ mod tests {
         assert_eq!(keys, ["kms.property_blob"]);
 
         drop((shown, leaked));
+        assert!(check_outputs_gone(&census.snapshot()).is_ok());
+    }
+
+    /// The blob of a gamma ramp is the driven output's: gone once the KMS device is let go.
+    /// Across a pause it is not compared: kokeWM's own VT switch takes the ramps off, and the
+    /// resume puts them back (ADR-046).
+    #[test]
+    fn a_ramps_blob_is_output_scoped_and_comes_back_after_a_pause() {
+        let census = Census::default();
+        let at_pause = census.snapshot();
+        let shown = census.track(GAMMA_BLOB);
+
+        assert!(changes_across_pause(&at_pause, &census.snapshot()).is_empty());
+        let failure = check_outputs_gone(&census.snapshot()).unwrap_err();
+        assert!(failure.to_string().contains("kms.gamma_blob"), "{failure}");
+        drop(shown);
         assert!(check_outputs_gone(&census.snapshot()).is_ok());
     }
 
