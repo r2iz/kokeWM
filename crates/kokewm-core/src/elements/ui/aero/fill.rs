@@ -329,8 +329,9 @@ impl<T: Clone> FillElement<T> {
     }
 
     /// The fill moved by `by` whole physical px, its paint and its cuts around the client
-    /// with it (into its window's bent layer: m6-plan U9, `elements::ui::bent_elements`). An
-    /// image fixed to the target lies in the units the map maps onto: its copy moves too.
+    /// with it (into its window's bent layer: m6-plan U9, `elements::ui::bent_elements`): its
+    /// map moves them, as they lie in the units it maps from ([`ShapePlace`]). An image fixed
+    /// to the target lies in the units the map maps onto: its copy moves too.
     pub(crate) fn moved(&self, by: (i32, i32)) -> Self {
         let (dx, dy) = (f64::from(by.0), f64::from(by.1));
         let map = koke_geom::Affine2::<OutputPhysical>::translation(dx, dy).homography();
@@ -348,12 +349,9 @@ impl<T: Clone> FillElement<T> {
             area: self.area,
             place: ShapePlace {
                 map: self.place.map.then(&map),
-                clip: self.place.clip.as_ref().and_then(shift),
+                ..self.place
             },
-            clips: self
-                .clips
-                .as_deref()
-                .map(|clips| clips.iter().filter_map(shift).collect()),
+            clips: self.clips.clone(),
             filled: match &*self.filled {
                 Filled::Image {
                     texture,
@@ -382,9 +380,9 @@ impl<T: Clone> FillElement<T> {
     /// The commit of the fill moved by `by` into its window's bent layer (`self`, moved): of
     /// what it draws where it lies in the layer, at 1/256 px, so that it holds while the
     /// window moves on the output (a drag: the layer is not drawn again each frame; J-4458)
-    /// and changes with an image fixed to the screen, which moves under it. Its area, gradient
-    /// line and node-fixed copy (before its map) are taken moved by `by`, its map conjugated;
-    /// its cuts and a target-fixed copy (after the map) lie in the layer already.
+    /// and changes with an image fixed to the screen, which moves under it. Its area, cuts,
+    /// gradient line and node-fixed copy (before its map) are taken moved by `by`, its map
+    /// conjugated; a target-fixed copy (after the map) lies in the layer already.
     fn with_layer_commit(mut self, by: (i32, i32)) -> Self {
         let (dx, dy) = (f64::from(by.0), f64::from(by.1));
         let q = |v: f64| (v * 256.0).round() as i64;
@@ -415,9 +413,9 @@ impl<T: Clone> FillElement<T> {
                 (2, rect(copy, in_node))
             }
         };
-        let clip = self.place.clip.as_ref().map(|c| rect(c, false));
+        let clip = self.place.clip.as_ref().map(|c| rect(c, true));
         let clips = self.clips.as_deref().unwrap_or_default();
-        let clips: Vec<[i64; 4]> = clips.iter().map(|c| rect(c, false)).collect();
+        let clips: Vec<[i64; 4]> = clips.iter().map(|c| rect(c, true)).collect();
         self.commit = commit_of(&(
             self.content,
             rect(&self.area.rect, true),
@@ -752,7 +750,7 @@ mod tests {
 
     use koke_ui::Anchor;
 
-    use super::{FillContent, FillDrawn, FillElement, Filled, copy_lies_in};
+    use super::{FillContent, FillDrawn, FillElement, Filled, copy_lies_in, covered};
     use crate::elements::commit::commit_of;
     use crate::elements::commit::oracle::{
         Moved, assert_commits_like, neighbourhood, old_debug_commit, stream,
@@ -1014,6 +1012,43 @@ mod tests {
         assert_eq!(linear.commit, again.commit);
     }
 
+    /// A cut lies in the units a fill's map maps from: a fill moved into a layer draws on the
+    /// same part of its box there, wherever its window lies on the output (its map alone moves).
+    #[test]
+    fn a_moved_fill_is_drawn_within_its_cuts_where_it_lies() {
+        let cut =
+            Rect::new(Point::new(4.0, 6.0), Size::new(8.0, 10.0).expect("a size")).expect("a cut");
+        let drawn = |fill: &FillElement<()>, clip: Rect<f64, OutputPhysical>| {
+            let place = ShapePlace {
+                clip: Some(clip),
+                ..fill.place
+            };
+            covered(fill.area, &place).expect("within its box")
+        };
+        let fill = FillElement {
+            clips: Some(Rc::from([cut])),
+            place: ShapePlace {
+                clip: Some(cut),
+                ..ShapePlace::identity()
+            },
+            ..filled(GradientLine::Radial {
+                center: Point::new(20.0, 40.0),
+                radius: 20.0,
+            })
+        };
+        let moved = fill.moved((-15, 90));
+        // A mapped shape's reach holds a px more on each side.
+        let there = Rectangle::new((4 - 15 - 1, 6 + 90 - 1).into(), (8 + 2, 10 + 2).into());
+        assert_eq!(
+            drawn(&fill, cut),
+            Rectangle::new((4, 6).into(), (8, 10).into())
+        );
+        let cuts = moved.clips.as_deref().expect("its cuts");
+        assert_eq!(drawn(&moved, cuts[0]), there, "one of its cuts");
+        let clip = moved.place.clip.expect("its clip");
+        assert_eq!(drawn(&moved, clip), there, "its clip");
+    }
+
     /// The elements made of a fill share its paint and cuts; only an image fixed to the
     /// target, which moves in the units its map maps onto, is of a paint of its own once moved.
     #[test]
@@ -1035,9 +1070,10 @@ mod tests {
         );
         let moved = gradient.moved((3, -2));
         assert!(Rc::ptr_eq(&gradient.filled, &moved.filled));
-        let cuts = moved.clips.as_deref().expect("its cuts");
-        assert_eq!(cuts.len(), 1);
-        assert_eq!((cuts[0].left(), cuts[0].top()), (7.0, 4.0));
+        assert_eq!(
+            gradient.clips.as_deref().map(<[_]>::as_ptr),
+            moved.clips.as_deref().map(<[_]>::as_ptr)
+        );
 
         let fixed = FillElement {
             filled: Rc::new(image()),

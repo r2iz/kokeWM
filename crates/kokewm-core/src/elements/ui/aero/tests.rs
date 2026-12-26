@@ -2057,13 +2057,16 @@ fn fills_and_blends_are_their_elements() {
     }
 }
 
-/// The fills' clip rectangles of `ops`, in order.
+/// Where the fills' clips of `ops`, which lie in the units their maps map from, are drawn, in
+/// order.
 fn fill_clips(ops: &[RecordedOp]) -> Vec<(f64, f64, f64, f64)> {
     ops.iter()
         .filter_map(|op| match op {
-            RecordedOp::Fill { place, .. } => place
-                .clip
-                .map(|c| (c.left(), c.top(), c.width(), c.height())),
+            RecordedOp::Fill { place, .. } => place.clip.map(|c| {
+                let at = |x, y| place.map.map(Point::new(x, y)).expect("in front");
+                let (from, to) = (at(c.left(), c.top()), at(c.right(), c.bottom()));
+                (from.x(), from.y(), to.x() - from.x(), to.y() - from.y())
+            }),
             _ => None,
         })
         .collect()
