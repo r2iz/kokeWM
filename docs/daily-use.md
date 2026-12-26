@@ -6,7 +6,7 @@ AUR 版のインストールと基本のキー操作は [README](../README.md) �
 - [ログインと終了](#ログインと終了)・[応答がないとき](#応答がないとき)・[更新とロールバック](#更新とロールバック)
 - [設定ファイル](#設定ファイル)・[ロックとスリープ](#ロックとスリープ)・[ワークスペースとモニター](#ワークスペースとモニター)・[ミラーリング](#別のモニターと同じ画面を映す)・[VR ヘッドセット](#vr-ヘッドセットを使う)・[ペンタブレット](#ペンタブレット)・[VRR と HDR](#vrr-と-hdr-の設定)・[ほかの機械で使う](#ほかの機械で使う)
 - [画面共有](#画面共有)・[ウィンドウのスクリーンショット](#ウィンドウのスクリーンショット)
-- [ポリシーと装飾](#ポリシーと装飾)・[wayvnc](#wayvnc-から操作する)・[リモート操作](#ポータル経由のリモート操作)・[別のマシンの操作](#別のマシンに入力を送る)・[操作権](#エージェントに操作を任せる)・[グローバルショートカット](#アプリのグローバルショートカット)・[フォーカス](#フォーカス)・[ベル](#ベルが鳴ったときの表示)
+- [ポリシーと装飾](#ポリシーと装飾)・[wayvnc](#wayvnc-から操作する)・[リモート操作](#ポータル経由のリモート操作)・[別のマシンの操作](#別のマシンに入力を送る)・[操作権](#エージェントに操作を任せる)・[グローバルショートカット](#アプリのグローバルショートカット)・[フォーカス](#フォーカス)・[ベル](#ベルが鳴ったときの表示)・[音量や明るさの表示](#音量や明るさを画面に出す段-8)
 - [VRAM の使用量](#vram-の使用量)・[動画再生のトラブル](#動画再生のトラブル)・[描画の負荷](#描画の負荷)・[GPU が停止したとき](#gpu-が停止したとき)・[ログ](#ログ)
 
 本文は GPL-3.0-or-later です。この文書のポリシーとシェーダのコード例は [MIT](../LICENSES/MIT.txt) で利用できます。コピーする際は MIT のライセンス表記と Copyright (c) 2026 sim1222 を残してください。
@@ -1311,6 +1311,80 @@ policy.OnBell((changes, window) =>
 - `NewWindow` の値は、アプリが最初のコミットの前に設定した場合だけ入ります。後から設定した値は `WindowInfo` で受け取れます。値が変わっただけでは `OnWindowChanged` は呼ばれず、次の呼び出しの `World` に反映されます。
 - `OnBell` はロック中のベルや、`visual = false` のときのベルでも呼ばれます。ウィンドウが分からなければ `window` は `null` です。
 - Tier 6 以下の接続では、値は空のままで `OnBell` は呼ばれません。
+
+## 音量や明るさを画面に出す(段 8)
+
+SDK 8 では、値の変化を示す小さな表示(OSD)をポリシーから出せます。設定しなければ何も出ません。値は `kokectl policy message` でポリシーに渡します。
+
+### サンプルを使う
+
+[サンプル](../policy/samples/ui-osd/UiOsd.cs)は、音量と明るさをバーと数字で画面の下に 1.5 秒出します。自分のポリシーに組み込むには、`Level` と `Meter` をコピーし、`Create` に次の内容を加えます。
+
+```csharp
+// Create の中、Build() の前に(policy は今の PolicyBuilder)。
+policy.Overlay(out var osd);
+void Show(Changes changes, string name, string body)
+{
+    if (Level.Parse(body) is { } level)
+        osd.Show(changes, new Overlay(new Meter(name, level)) { Margin = new Point(0, 96) });
+}
+policy.OnMessage("volume", (changes, body) => Show(changes, "音量", body));
+policy.OnMessage("brightness", (changes, body) => Show(changes, "明るさ", body));
+```
+
+保存したら、ターミナルから試せます。
+
+```sh
+kokectl policy message volume 42
+kokectl policy message volume '42 muted'
+kokectl policy message brightness 80%
+```
+
+### キーから呼ぶ
+
+音量を変えてから今の値を送るスクリプトを用意します。次の例は `~/.local/bin/volume-osd` に置き、`chmod +x` で実行できるようにします。
+
+```sh
+#!/bin/sh
+# volume-osd 5%+ | 5%- | mute
+if [ "$1" = mute ]; then
+    wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle
+else
+    wpctl set-volume @DEFAULT_AUDIO_SINK@ "$1"
+fi
+kokectl policy message volume "$(wpctl get-volume @DEFAULT_AUDIO_SINK@ | awk '{ print $2 * 100, $3 }')"
+```
+
+`config.toml` の `[bindings]` で音量キーに割り当てます。同じキーの組み込みの割り当てを置き換えます。`~` は展開されないので、絶対パスで書きます。
+
+```toml
+[bindings]
+"XF86AudioRaiseVolume" = { spawn = ["/home/you/.local/bin/volume-osd", "5%+"], repeat = true }
+"XF86AudioLowerVolume" = { spawn = ["/home/you/.local/bin/volume-osd", "5%-"], repeat = true }
+"XF86AudioMute" = { spawn = ["/home/you/.local/bin/volume-osd", "mute"] }
+"XF86MonBrightnessUp" = { spawn = ["sh", "-c", 'kokectl policy message brightness "$(brightnessctl -c backlight -m set 5%+ | cut -d, -f4)"'], repeat = true }
+"XF86MonBrightnessDown" = { spawn = ["sh", "-c", 'kokectl policy message brightness "$(brightnessctl -c backlight -m set 5%- | cut -d, -f4)"'], repeat = true }
+```
+
+### 自分で書くとき
+
+- `new Overlay(ツリー)` に渡すルートには、`Width` と `Height` を 1〜640 論理ピクセルで指定します。ノードは 64 個までです。
+- 位置は `Anchor`(既定は下端の中央)、`Margin`、`Output`(既定はポインターのあるモニター)で決めます。パネルの上にも重なります。
+- `Duration` は 10 秒までで、省略すると 1.5 秒です。`Overlay(out var …)` で作れる場所は 4 つまでで、同じ場所に出し直すと内容が入れ替わり、時間が延びます。休みなく出し直しても 60 秒で一度消えます。
+- 値を滑らかに動かすには、動かすノードに `Animation` を指定し、ツリーの形を変えずに出し直します。ルートの大きさは動かず、すぐに変わります。
+- クリックやホバーには反応せず、下のウィンドウに届きます。消えない表示やボタンは作れません。常に出すものには Waybar などのパネルを使ってください。
+- スクリーンショットと画面共有には写りません。ロック中は出ません。
+- 出している間は、そのモニターのダイレクトスキャンアウトが止まります。
+
+### 出ないとき
+
+`kokectl policy message` は、ポリシーに渡せなかったときに理由を表示して終了コード 1 で終わります。
+
+- `messages need version 8` と出る場合は、ポリシーのホストが前の版です。再ログインしてください。
+- 何も言わずに終わるのに出ない場合は、`OnMessage` の名前と本文の形式を確認します。知らない名前はエラーになりません。
+- それ以外は `grep 'refused overlay' ~/.local/state/kokewm/logs/latest.log` で、表示が拒否されていないか確認します。
+
+メッセージは 1 秒に 64 件までです。同じユーザーのどのプロセスからも送れるので、本文をそのままコマンドに渡さないでください。
 
 ## GPU が停止したとき
 

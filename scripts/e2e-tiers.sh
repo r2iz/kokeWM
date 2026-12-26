@@ -25,8 +25,9 @@
 # an opening and a policy without shaders starting none of their threads (wave G's JOIN);
 # M8's text shadows end to end, the C# sample's title glowing and mixed by the pointer
 # (m8-plan 3.1, J-8453); M8's live cursor, the C# sample's ring squashed while a button
-# is held (m8-plan 3.2, J-8453); and M8's window dragged into another workspace in the
-# default package's expo (m8-plan 7, J-8453).
+# is held (m8-plan 3.2, J-8453); M8's window dragged into another workspace in the
+# default package's expo (m8-plan 7, J-8453); and the C# sample's on-screen display, from
+# kokectl's message to the screen (ADR-047).
 # shellcheck disable=SC2034 # read by the scripts that source this file
 E2E_SMOKE=(
   sway::fixture_session_bus_works
@@ -60,6 +61,7 @@ E2E_SMOKE=(
   nested_user_shaders::nested_user_shader_draws_an_opening
   nested_user_shaders::nested_no_shader_starts_no_checker
   nested_text_shadow::nested_text_shadow_sample
+  nested_osd::nested_osd_sample
   nested_cursor_live::nested_cursor_live
   nested_overview::nested_expo_drag_send
 )

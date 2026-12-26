@@ -231,3 +231,31 @@ fn a_session_of_version_8_alone_shows_overlays() {
     assert_eq!(lower.overlays, []);
     assert_eq!(lower.refused.len(), 3, "{:?}", lower.refused);
 }
+
+/// What the sample of an on-screen display (`policy/samples/ui-osd`) shows of four messages, as
+/// the C# suite writes it: kokeWM takes each whole.
+#[test]
+fn kokewm_takes_the_overlays_of_the_sample() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../proto/kokewm/policy/v1/testdata/tier8/osd-sample.frames"
+    );
+    let mut decoder = Decoder::default();
+    decoder.push(&std::fs::read(path).expect("the frames"));
+    let mut shown = Vec::new();
+    while let Some(msg) = decoder.next_message().expect("a frame decodes") {
+        let FromPolicy::Commands(commands) = msg else {
+            panic!("only commands: {msg:?}");
+        };
+        shown.extend(commands);
+    }
+    assert_eq!(shown.len(), 4);
+    for command in shown {
+        let Command::ShowOverlay(show) = command else {
+            panic!("only overlays: {command:?}");
+        };
+        let overlay = show.overlay.expect("an overlay");
+        let taken = overlay::check(overlay, &|_: &[u8]| false).expect("one kokeWM takes");
+        assert_eq!(taken.size, (320, 56));
+    }
+}

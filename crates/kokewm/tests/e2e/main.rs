@@ -74,6 +74,7 @@ mod nested_kokectl_shell;
 mod nested_layer;
 mod nested_logind_sleep;
 mod nested_mouselook;
+mod nested_osd;
 mod nested_output_management;
 mod nested_output_power;
 mod nested_overview;
