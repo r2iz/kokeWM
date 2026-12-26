@@ -33,6 +33,7 @@
 1. [`frames`](../../crates/kokewm-core/src/app/ui/paint/frames.rs) が出力のフレームごとに装飾のガラスを作り、続けて [`client_glass`](../../crates/kokewm-core/src/elements/client_glass.rs) がアプリの領域からガラスを作る。装飾のガラスや不透明な塗りに重なる部分と、不透明な内容に隠れる部分は除く。
 2. [`AeroFrame`](../../crates/kokewm-core/src/elements/ui/aero/frame.rs) が最前面から順に、1 フレームでぼかせる面積を割り当てる。上限は装飾とアプリの合計で決まる。
 3. 装飾のあるウィンドウでは、最下層のサーフェスのガラスを装飾の背面に配置し、装飾と一緒に動かす。ほかのガラスはそれぞれのサーフェスのすぐ後ろに配置する。
+4. 曲げている間は、ガラスの形を描いたマスクをウィンドウの画像と同じメッシュに貼り、マスクの α の範囲だけをぼかす。マスクは [`bent`](../../crates/kokewm-core/src/app/window_layers/bent.rs) が組み立てる。
 
 ## バッファを解放できるタイミング
 

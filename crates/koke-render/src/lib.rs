@@ -29,6 +29,7 @@ mod blur;
 mod cursor;
 mod encode;
 mod frame;
+mod mask_images;
 mod offscreen;
 mod pass_times;
 mod plan;

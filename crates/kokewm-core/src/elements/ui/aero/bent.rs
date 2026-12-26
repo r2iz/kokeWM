@@ -6,6 +6,10 @@
 //! layer's rectangle: where the glass lies in it) covers it, under the bent layer (which keeps
 //! the glass's tint). The blur follows the bent shape exactly and never shows outside it.
 //!
+//! Where a user's shader draws the window on the mesh, it draws the glass's mask there too, with
+//! the same values ([`BentGlassElement::with_user`]): the blur shows where the shader keeps the
+//! window, and none is left where it makes the window clear (J-8077).
+//!
 //! As a [`super::GlassElement`], it is a framebuffer effect whose geometry is what it reads
 //! (the mesh's bounds grown by the blur's reach): Smithay asks it to capture when anything
 //! under it changes (a moving mesh: every frame of a drag), and the output keeps its blur
@@ -18,7 +22,9 @@ use smithay::utils::{Buffer, Physical, Rectangle, Scale, user_data::UserDataMap}
 use super::glass::GlassSlot;
 use super::pieces::{reach, read_region};
 use crate::elements::commit::commit_of;
-use crate::elements::effect::{EffectOps, EffectRenderer, GlassBlur, MeshEffect, PlaneTexture};
+use crate::elements::effect::{
+    EffectOps, EffectRenderer, GlassBlur, MeshEffect, PlaneTexture, UserShade,
+};
 use crate::elements::plane::Sampled;
 
 /// The glass of a bent window drawn on its mesh: see the module documentation.
@@ -29,6 +35,8 @@ pub(crate) struct BentGlassElement<T> {
     geometry: Rectangle<i32, Physical>,
     mask: Sampled<T>,
     effect: MeshEffect,
+    /// The user's shader that draws the mask on the mesh; `None`: the mask as it lies.
+    shade: Option<UserShade>,
     /// The blur, its region the mesh's bounds.
     blur: GlassBlur,
 }
@@ -55,8 +63,17 @@ impl<T> BentGlassElement<T> {
             geometry,
             mask,
             effect,
+            shade: None,
             blur,
         })
+    }
+
+    /// The same glass where the user's shader `shade`, which draws the window on this mesh,
+    /// keeps the mask: its commit follows the shader's values too.
+    pub(crate) fn with_user(mut self, shade: UserShade) -> Self {
+        self.commit = commit_of(&(self.commit, &shade));
+        self.shade = Some(shade);
+        self
     }
 
     /// Its blur, its region the mesh's bounds.
@@ -134,6 +151,13 @@ impl<R: EffectRenderer> RenderElement<R> for BentGlassElement<R::TextureId> {
             src: self.mask.src,
             transform: self.mask.transform,
         };
-        ops.draw_mesh_glass(&blurs[0], mask, &self.effect, dst, damage)
+        ops.draw_mesh_glass(
+            &blurs[0],
+            mask,
+            &self.effect,
+            self.shade.as_ref(),
+            dst,
+            damage,
+        )
     }
 }

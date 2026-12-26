@@ -72,8 +72,10 @@ enum LayerRoot {
     /// A window's surfaces and its UI decoration in one image ([`decorated`]): as a mesh
     /// bends them ([`bent`]), or as an overview's card shows them (`app::thumbnails`).
     Decorated(Window),
-    /// A rounded window's decorated mesh layer. Popups are drawn above the mesh.
-    BentClient(Window),
+    /// A decorated layer only a mesh bends ([`bent`]), which no card shares: a rounded window's
+    /// (its popups are drawn above the mesh), or one that covers more than its pieces draw (a
+    /// clear glass's blur goes on the mesh).
+    Bent(Window),
     /// A window's surfaces and its shares' decoration in one image ([`decorated`]): what every
     /// share of the window's frame at a scale draws (judgment-log 144.3).
     Shared(Window),
@@ -104,7 +106,7 @@ impl LayerRoot {
             | Self::Client(window)
             | Self::FaceClient(window)
             | Self::Decorated(window)
-            | Self::BentClient(window)
+            | Self::Bent(window)
             | Self::Shared(window)
             | Self::RoundedClient(window)
             | Self::ShadedClient(window)
@@ -416,7 +418,7 @@ impl WindowLayers {
                 ),
                 LayerRoot::Window(window)
                 | LayerRoot::Decorated(window)
-                | LayerRoot::BentClient(window)
+                | LayerRoot::Bent(window)
                 | LayerRoot::FaceClient(window)
                 | LayerRoot::Shared(window)
                 | LayerRoot::RoundedClient(window)

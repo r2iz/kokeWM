@@ -1505,6 +1505,7 @@ fn mesh_glass_ops<T: Clone>(c: &mut dyn Canvas<T>, mask: &T, squeezed: bool) {
     c.record(DrawOp::MeshGlass {
         key,
         mask: mask.clone(),
+        shade: None,
         draw,
         damage: vec![full(W, H)],
     });

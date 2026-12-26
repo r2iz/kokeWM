@@ -981,6 +981,9 @@ impl Pipelines {
 pub(crate) struct FrameUsers<'f> {
     pub(crate) users: Option<&'f dyn crate::user_lookup::UserPipelineLookup>,
     pub(crate) blank: Option<&'f Texture>,
+    /// Whether the user draws are timed apart ([`Pass::User`]), else with the pass the
+    /// recorder marks after them.
+    pub(crate) timed_apart: bool,
 }
 
 /// The color paths the operations `ops` take where they draw (an operation without damage

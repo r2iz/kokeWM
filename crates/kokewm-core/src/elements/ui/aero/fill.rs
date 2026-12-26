@@ -267,7 +267,50 @@ impl<T> FillElement<T> {
     }
 }
 
+/// An image that lies on an output: its texture (of `size` px), where it lies there (physical
+/// px), and what names what it shows (a layer's revision).
+#[derive(Clone, Debug)]
+pub(crate) struct LyingImage<T> {
+    pub(crate) texture: T,
+    pub(crate) size: (u32, u32),
+    pub(crate) at: Rect<f64, OutputPhysical>,
+    pub(crate) identity: u64,
+}
+
 impl<T> FillElement<T> {
+    /// `area` at `place` filled with what `image` shows there, as it is; `None` if it covers
+    /// nothing.
+    pub(crate) fn showing(
+        area: RoundedArea,
+        place: ShapePlace,
+        image: LyingImage<T>,
+    ) -> Option<Self> {
+        let filled = Filled::Image {
+            texture: image.texture,
+            size: image.size,
+            copy: image.at,
+            anchor: Anchor::Window,
+            tile: false,
+            tint: [1.0; 4],
+            identity: image.identity,
+        };
+        Some(Self {
+            id: Id::new(),
+            commit: commit_of(&FillDrawn {
+                area: &area,
+                place: &place,
+                filled: &filled,
+            }),
+            content: commit_of(&FillContent(&filled)),
+            reach: covered(area, &place)?,
+            area,
+            place,
+            filled: Rc::new(filled),
+            clips: None,
+            live: None,
+        })
+    }
+
     /// Whether its draw captures the scene under its node: a user's shader draws it.
     pub(crate) fn reads_scene(&self) -> bool {
         self.live.is_some()

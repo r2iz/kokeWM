@@ -683,7 +683,7 @@ fn the_frontmost_window_s_glass_takes_the_area_first() {
 /// last (past the area: it draws only the blur it kept, judgment-log 134), and the two windows
 /// under it keep their blur. Faded where it rests (as the opacity's wheel leaves it), its glass
 /// is drawn with it at its alpha and goes first, as at rest; so does it bent on a mesh, under
-/// its bent layer; not while a user's shader draws the mesh (Q29: no glass under it).
+/// its bent layer, whether a user's shader draws the mesh or not.
 #[test]
 fn a_glass_the_frame_does_not_draw_takes_the_area_last() {
     use crate::fx::{ShaderDrawn, ShaderLook, Squeeze, VisualState};
@@ -738,7 +738,7 @@ fn a_glass_the_frame_does_not_draw_takes_the_area_last() {
                 shader: Some(users_mesh_shader()),
                 ..v
             },
-            [KEPT, BLURS, BLURS],
+            [BLURS, BLURS, KEPT],
         ),
     ];
     for (what, look, expected) in looks {
@@ -1699,8 +1699,9 @@ fn while_the_blur_falls_back_no_glass_is_kept() {
     }
 }
 
-/// Q29 (J-8271; judgment-log 125.2) takes the glass under a bent layer a user's shader draws,
-/// and no other: beside such a window, a window at rest keeps its glass where it lies.
+/// A bent window's glass is drawn on its mesh from its mask (none here: its layer is stood in
+/// for), a user's shader drawing it or not, and never where it lies: beside such a window, a
+/// window at rest keeps its glass where it lies.
 #[test]
 fn a_window_at_rest_keeps_its_glass_beside_a_mesh_a_users_shader_draws() {
     use crate::elements::scene::{SceneWindow, SceneWindowLayer};

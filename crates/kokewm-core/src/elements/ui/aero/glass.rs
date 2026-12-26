@@ -25,7 +25,7 @@ use smithay::utils::{Buffer, Physical, Rectangle, Scale, user_data::UserDataMap}
 
 use super::pieces::{self, reach, read_region};
 use super::region::{GlassRegion, MAX_BOXES, MAX_HOLES, Shown, boxes, cut, largest};
-use super::{AeroFrame, GlassMap};
+use super::{AeroFrame, FillElement, GlassMap, LyingImage};
 use crate::elements::commit::{DrawnBits, commit_of};
 use crate::elements::effect::{
     EffectOps, EffectRenderer, GlassBlur, Radii, RoundedArea, SdfShape, ShapePlace, SnapshotKey,
@@ -212,13 +212,14 @@ impl GlassElement {
         match self.under {
             _ if self.lie.multiply[3] < 1.0 => Vec::new(),
             None => self.regions().collect(),
-            Some(_) => self
-                .lie
-                .placed(None)
-                .map(|p| p.bounds)
-                .into_iter()
-                .collect(),
+            Some(_) => self.whole().into_iter().collect(),
         }
+    }
+
+    /// Its whole box where it lies (absolute physical px, out to whole ones), wherever its
+    /// pieces are cut and whatever part of it is on the output; `None` if it covers nothing.
+    pub(crate) fn whole(&self) -> Option<Rectangle<i32, Physical>> {
+        self.lie.placed(None).map(|p| p.bounds)
     }
 
     /// The rectangles of a client's region it draws on, absolute physical px; none for a
@@ -262,10 +263,41 @@ impl GlassElement {
     /// its pieces do). A client's glass covers its region but `holes`.
     pub(crate) fn coverage<T>(&self, holes: &[Rectangle<i32, Physical>]) -> Vec<UiPiece<T>> {
         let white = smithay::backend::renderer::Color32F::new(1.0, 1.0, 1.0, 1.0);
-        let shape = SdfShape::Fill {
-            area: self.area,
-            color: white,
-        };
+        self.covered(holes)
+            .into_iter()
+            .map(|clip| self.shape(white, clip))
+            .collect()
+    }
+
+    /// Its [`Self::coverage`] in the colors of `layer` (its window's bent layer where the
+    /// window rests) in place of white, over opaque black: the mask a user's shader draws as it
+    /// draws the layer. The shader finds the layer's own colors in it, so that one that keeps
+    /// or clears the window by them decides the same for the blur.
+    pub(crate) fn coverage_showing<T: Clone>(
+        &self,
+        holes: &[Rectangle<i32, Physical>],
+        layer: &LyingImage<T>,
+    ) -> Vec<UiPiece<T>> {
+        let black = smithay::backend::renderer::Color32F::new(0.0, 0.0, 0.0, 1.0);
+        self.covered(holes)
+            .into_iter()
+            .flat_map(|clip| {
+                let place = ShapePlace {
+                    map: self.map.homography(),
+                    clip,
+                };
+                let shown = FillElement::showing(self.area, place, layer.clone());
+                let shown = shown.map(|fill| UiPiece::Fill(Box::new(fill)));
+                shown.into_iter().chain([self.shape(black, clip)])
+            })
+            .collect()
+    }
+
+    /// The parts of its box it draws, `holes` cut out ([`Self::coverage`]); `None`: all of it.
+    fn covered(
+        &self,
+        holes: &[Rectangle<i32, Physical>],
+    ) -> Vec<Option<Rect<f64, OutputPhysical>>> {
         let clips: Vec<Option<Rectangle<i32, Physical>>> = match &self.lie.region {
             // All of it, off the output too: the mesh may bring that onto it.
             Some(region) => {
@@ -287,16 +319,29 @@ impl GlassElement {
         };
         clips
             .into_iter()
-            .map(|clip| UiPiece::Shape {
-                id: Id::new(),
-                shape,
-                map: self.map,
-                clip: clip
-                    .and_then(|c| rect_from_smithay(c).ok())
-                    .map(|c| Box::new(c.to_f64())),
-                opaque: false,
+            .map(|clip| {
+                clip.and_then(|c| rect_from_smithay(c).ok())
+                    .map(|c| c.to_f64())
             })
             .collect()
+    }
+
+    /// Its box in `color` within `clip`.
+    fn shape<T>(
+        &self,
+        color: smithay::backend::renderer::Color32F,
+        clip: Option<Rect<f64, OutputPhysical>>,
+    ) -> UiPiece<T> {
+        UiPiece::Shape {
+            id: Id::new(),
+            shape: SdfShape::Fill {
+                area: self.area,
+                color,
+            },
+            map: self.map,
+            clip: clip.map(Box::new),
+            opaque: false,
+        }
     }
 
     /// Draws each piece's blur of `blurs` (in its pieces' order) within its box, limited to

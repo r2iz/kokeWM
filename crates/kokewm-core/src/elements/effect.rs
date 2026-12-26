@@ -1059,11 +1059,16 @@ pub(crate) trait EffectOps {
     /// texture and `effect`'s tint, blended, limited to `damage` (relative to `dst`, the
     /// element's geometry). The surface's corners are square and the mask is not adapted. A
     /// frame with nothing under it (a layer's) draws nothing.
+    ///
+    /// With a `shade`, that user's shader (of a mesh's kind) draws the mask on the surface as
+    /// [`EffectOps::draw_user`] draws the window there, and the coverage is what it leaves of
+    /// it; where the frame cannot draw it, the glass draws nothing.
     fn draw_mesh_glass(
         &mut self,
         backdrop: &Self::Backdrop,
         mask: PlaneTexture<'_, Self::Texture>,
         effect: &MeshEffect,
+        shade: Option<&UserShade>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), Self::Error>;

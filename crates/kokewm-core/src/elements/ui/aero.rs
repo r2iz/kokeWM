@@ -94,7 +94,7 @@ use smithay::utils::{Buffer, Physical, Rectangle, Scale, user_data::UserDataMap}
 
 pub(crate) use self::bent::BentGlassElement;
 pub(crate) use self::blend::BlendedElement;
-pub(crate) use self::fill::FillElement;
+pub(crate) use self::fill::{FillElement, LyingImage};
 pub(crate) use self::frame::{
     Admission, AeroFrame, BackdropTable, ClientBlur, ClientCover, GlassArea, GlassHolder, GlassMap,
     KeptReport, KeptView, MAX_CLIENT_GLASSES, MadeGlass, PastArea, Wait,

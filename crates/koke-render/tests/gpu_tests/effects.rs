@@ -203,11 +203,13 @@ fn map_op<T, U>(op: DrawOp<T>, f: &dyn Fn(T) -> U) -> DrawOp<U> {
             DrawOp::MeshGlass {
                 key,
                 mask,
+                shade,
                 draw,
                 damage,
             } => DrawOp::MeshGlass {
                 key,
                 mask: f(mask),
+                shade,
                 draw,
                 damage,
             },

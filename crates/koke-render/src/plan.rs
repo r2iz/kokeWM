@@ -55,6 +55,7 @@ mod aero;
 mod blue_noise;
 mod color;
 mod mesh;
+mod shaded_mask;
 mod single_pass;
 mod user;
 
@@ -65,6 +66,7 @@ pub(crate) use aero::f16_value;
 pub(crate) use aero::{BlendBase, BlendPass, BlurBatch, GlassPush, PaintPush};
 pub(crate) use color::{AdaptPush, DecodePush};
 pub(crate) use mesh::{MeshGlassPush, MeshPush};
+pub(crate) use shaded_mask::{ShadedMask, resolve_shaded_masks};
 pub(crate) use single_pass::{StaleRead, single_pass};
 pub(crate) use user::{UserPush, resolve_user_draws};
 
@@ -107,6 +109,8 @@ pub(crate) struct DisplayList<T> {
     /// The UI fills drawn in the frame's order (they read a backdrop; G6), in the order
     /// recorded ([`crate::user_fill::LiveFill`]).
     pub(crate) fills: Vec<crate::user_fill::LiveFill<T>>,
+    /// The glass masks users' shaders draw before the scene passes ([`resolve_shaded_masks`]).
+    pub(crate) masks: Vec<ShadedMask<T>>,
 }
 
 /// The cursor of a frame: operations drawn over a region of the scene in the cursor tile,
@@ -146,6 +150,7 @@ impl<T> Default for DisplayList<T> {
             scanout: Vec::new(),
             batch: None,
             fills: Vec::new(),
+            masks: Vec::new(),
         }
     }
 }
@@ -2169,9 +2174,12 @@ impl<A, S> SceneDraws<A, S> {
                     });
                 }
             }
+            // A mask a user's shader draws that no frame resolved draws nothing.
+            DrawOp::MeshGlass { shade: Some(_), .. } => {}
             DrawOp::MeshGlass {
                 key,
                 mask,
+                shade: None,
                 draw,
                 damage,
             } => {

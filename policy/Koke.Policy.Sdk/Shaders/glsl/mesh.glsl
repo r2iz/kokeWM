@@ -28,7 +28,10 @@ layout(push_constant) uniform KokeMesh {
     vec4 p0;               // the user values: EffectShader.params, then the SHADER_PARAM outputs; 0 past them
 };
 
-// binding 0: the window's layer (or its last picture), premultiplied, decoded.
+// binding 0: the window's layer (or its last picture), premultiplied, decoded. The shader also
+// draws each glass of the decoration by itself: the glass's shape, opaque, in the window's place;
+// the blur behind the window shows by the alpha it writes. gl_FragCoord is not the output's
+// pixel in that draw: take a pattern from v_local.
 layout(set = 0, binding = 0) uniform sampler2D koke_window;
 #ifdef KOKE_SECOND
 // binding 1: the old content or the copy of what is behind the window (a bent layer has no

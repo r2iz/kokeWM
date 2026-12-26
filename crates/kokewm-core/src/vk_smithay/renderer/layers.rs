@@ -631,6 +631,7 @@ impl EffectOps for &mut LayerFrame<'_> {
         _backdrop: &NoBackdrop,
         _mask: PlaneTexture<'_, VkTexture>,
         _effect: &MeshEffect,
+        _shade: Option<&UserShade>,
         _dst: Rectangle<i32, Physical>,
         _damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), VkSmithayError> {

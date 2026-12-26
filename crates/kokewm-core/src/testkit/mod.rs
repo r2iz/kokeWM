@@ -85,6 +85,8 @@ pub mod timeline;
 #[cfg(test)]
 pub(crate) mod tty_journal;
 #[cfg(all(test, feature = "gpu-tests"))]
+pub(crate) mod user_shaders;
+#[cfg(all(test, feature = "gpu-tests"))]
 pub(crate) mod validation_gate;
 pub mod wsi_pattern;
 

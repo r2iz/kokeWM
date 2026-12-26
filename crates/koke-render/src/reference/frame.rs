@@ -411,9 +411,12 @@ impl RefFrame {
                     )
                 });
             }
+            // The reference runs no user's shader.
+            DrawOp::MeshGlass { shade: Some(_), .. } => {}
             DrawOp::MeshGlass {
                 key,
                 mask,
+                shade: None,
                 draw,
                 damage,
             } => {

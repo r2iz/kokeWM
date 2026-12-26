@@ -50,7 +50,9 @@ pub use paint::{
     BlendMode, Gradient, GradientShape, GradientStop, ImageAnchor, ImageFit, ImagePaint, Paint,
     Straight,
 };
-pub use user::{MAX_MESH_VALUES, MAX_PLANE_VALUES, UserDraw, UserSecond, UserSurface, UserValues};
+pub use user::{
+    MAX_MESH_VALUES, MAX_PLANE_VALUES, MaskShade, UserDraw, UserSecond, UserSurface, UserValues,
+};
 
 /// A color with premultiplied alpha: red, green, blue, alpha.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -651,11 +653,20 @@ pub enum DrawOp<T> {
     /// layer) and times `draw.tint`, its edges covered as a mesh's with square corners (the
     /// mask carries the shape: `draw.radii` and `draw.adapt` are not read). Draws nothing for
     /// a key that draws nothing in this frame, or of another effect.
+    ///
+    /// With a `shade`, a user's shader draws the mask on the surface, as it draws the window
+    /// there ([`DrawOp::User`]), and the glass's coverage is the alpha of what it drew: where
+    /// the shader makes the window clear, no blur is left. The frame counts that draw in its
+    /// common budget after its other user draws ([`UserBudget`](crate::UserBudget)); refused
+    /// there, without a ready pipeline or without an image to draw the mask in, the glass draws
+    /// nothing (never the mask as it lies).
     MeshGlass {
         /// The blurred backdrop.
         key: BackdropKey,
         /// The mask: its alpha is the glass's coverage.
         mask: T,
+        /// The user's shader that draws the mask on the surface; `None`: the mask as it lies.
+        shade: Option<MaskShade>,
         /// The surface, and how the mask is sampled.
         draw: MeshDraw,
         /// The drawn parts of the scene.

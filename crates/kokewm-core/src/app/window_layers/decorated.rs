@@ -45,7 +45,7 @@ use super::{
 };
 use crate::app::color::planned_colors;
 use crate::app::color::revision::WindowColors;
-use crate::elements::commit::commit_of;
+use crate::elements::commit::{DrawnBits, commit_of};
 use crate::elements::effect::{EffectRenderer, PlaneEffect, Radii, RoundedArea};
 use crate::elements::layer::{
     LayerSurfaceElement, bounding_rect, client_geometry, client_layer_elements, layer_geometry,
@@ -108,6 +108,15 @@ impl<T> LayerDecoration<'_, T> {
             capture: Some(capture),
             ..Self::client_only(Radii::SQUARE)
         }
+    }
+
+    /// The whole boxes of its pieces' glasses, where they lie: what a layer that a mesh bends
+    /// covers besides what its pieces draw (a clear glass draws nothing there).
+    fn glasses(&self) -> impl Iterator<Item = Rectangle<i32, Physical>> {
+        self.pieces.iter().filter_map(|piece| match piece {
+            UiPiece::Glass(glass) => glass.whole(),
+            _ => None,
+        })
     }
 
     /// The layer of `window` it draws: one key for a window's cut shares whatever their
@@ -233,11 +242,7 @@ impl WindowLayers {
         frame: LayerDecoration<'_>,
         scale: Scale120,
     ) -> Result<Option<WindowLayer>, VkSmithayError> {
-        let root = if frame.client_radii == Radii::SQUARE {
-            LayerRoot::Decorated(window.clone())
-        } else {
-            LayerRoot::BentClient(window.clone())
-        };
+        let root = bent_root::<LayerRenderer<'_>>(window, frame);
         self.root_decorated_layer(vk, &root, window, frame, scale)
             .map_err(LayerFailed::into_error)
     }
@@ -645,6 +650,17 @@ impl WindowLayers {
                     }),
             )?
         } else {
+            let glasses = if matches!(root, LayerRoot::Bent(_)) {
+                (frame.glasses())
+                    .map(|r| {
+                        let (x, y) = (r.loc.x, r.loc.y);
+                        let at = (x.checked_add(to_tree.0)?, y.checked_add(to_tree.1)?);
+                        Some(Rectangle::new(at.into(), r.size))
+                    })
+                    .collect::<Option<Vec<_>>>()?
+            } else {
+                Vec::new()
+            };
             bounding_rect(
                 surfaces
                     .iter()
@@ -653,7 +669,8 @@ impl WindowLayers {
                     .map(|e| e.geometry(smithay_scale))
                     .chain(std::iter::once(geometry))
                     .chain(clipped.then_some(clip))
-                    .chain(decoration.iter().map(|e| e.geometry(smithay_scale))),
+                    .chain(decoration.iter().map(|e| e.geometry(smithay_scale)))
+                    .chain(glasses),
             )?
         };
         // Drawn in the layer's own pixels: the tree's origin at minus the layer's corner, the
@@ -687,12 +704,12 @@ impl WindowLayers {
             revision: LayerRevision {
                 content,
                 geometry: ((rect.size.w, rect.size.h), scale.wire().get()),
-                composition: if clipped {
-                    commit_of(&(frame.client_radii.0, clip, frame.capture))
-                        .distance(Some(CommitCounter::default()))
-                        .expect("distance from the first commit") as u64
-                } else {
-                    0
+                // A bent layer's box follows its glasses too, which are no elements it counts:
+                // where it starts is told here.
+                composition: match root {
+                    LayerRoot::Bent(_) => revision_of(&(frame.client_radii.0, clip, rect)),
+                    _ if clipped => revision_of(&(frame.client_radii.0, clip, frame.capture)),
+                    _ => 0,
                 },
                 device,
             },
@@ -702,7 +719,34 @@ impl WindowLayers {
 }
 
 fn draws_popups(root: &LayerRoot) -> bool {
-    !matches!(root, LayerRoot::BentClient(_) | LayerRoot::ShadedClient(_))
+    !matches!(root, LayerRoot::Bent(_) | LayerRoot::ShadedClient(_))
+}
+
+/// The layer of `window` a mesh bends with `frame`'s pieces: the one a card shows too, but for
+/// a rounded window, whose popups lie above the mesh, and for a decoration with a glass past
+/// what its pieces draw (a clear one), which the card's layer does not cover.
+fn bent_root<R>(window: &Window, frame: LayerDecoration<'_, R::TextureId>) -> LayerRoot
+where
+    R: EffectRenderer,
+    R::TextureId: Clone,
+{
+    let scale = smithay::utils::Scale::from(1.0);
+    let drawn: Vec<UiElement<R>> = bent_elements(frame.pieces, (0, 0));
+    let drawn = bounding_rect(drawn.iter().map(|e| e.geometry(scale))).unwrap_or_default();
+    let shared = frame.client_radii == Radii::SQUARE
+        && frame.glasses().all(|glass| drawn.contains_rect(glass));
+    if shared {
+        LayerRoot::Decorated(window.clone())
+    } else {
+        LayerRoot::Bent(window.clone())
+    }
+}
+
+/// `drawn`'s [`commit_of`] as a part of a layer's revision.
+fn revision_of(drawn: &impl DrawnBits) -> u64 {
+    commit_of(drawn)
+        .distance(Some(CommitCounter::default()))
+        .expect("distance from the first commit") as u64
 }
 
 #[cfg(all(test, feature = "testkit"))]
@@ -719,9 +763,12 @@ mod tests {
     use smithay::utils::{Buffer, Physical, Rectangle, Scale};
 
     use super::super::{LayerChange, LayerKey, LayerRoot, WindowLayers};
-    use super::{LayerDecoration, refused_an_image};
+    use super::{LayerDecoration, bent_root, refused_an_image};
     use crate::app::color::revision::WindowColors;
-    use crate::app::window_layers::bent::testing::ssd;
+    use crate::app::effects::glass_tests::tinted_glass_decoration;
+    use crate::app::window_layers::bent::testing::{aero_pieces, ssd};
+    use crate::elements::effect::Radii;
+    use crate::elements::ui::UiPiece;
     use crate::testkit::fixture::Fixture;
     use crate::testkit::recording::{RecordingRenderer, RecordingTexture};
     use crate::vk_smithay::VkSmithayError;
@@ -769,6 +816,100 @@ mod tests {
             .expect("the window")
             .window()
             .clone()
+    }
+
+    /// The pieces of a decoration of the glass tests around a client of 64 × 48, its glass
+    /// tinted by `tint`: the whole decorated box at `at`, 24 px above the client and 6 px on
+    /// the other sides.
+    fn glass_pieces(tint: koke_ui::Color, at: (f64, f64)) -> Vec<UiPiece<RecordingTexture>> {
+        let revision = tinted_glass_decoration((64, 48), 6.0, tint, None, None);
+        aero_pieces(&revision, at)
+    }
+
+    /// The open item of 2026-12-26: a clear glass draws nothing of its own in a layer (its blur
+    /// goes on the mesh, under it), so what the pieces draw does not reach where it blurs. A
+    /// bent window's layer covers it all the same, whole: the mask of the layer's size then
+    /// has the glass's frame and bar, and not the client alone. Such a layer is the bent
+    /// window's own: a card's covers what it draws, as before.
+    #[test]
+    fn a_bent_windows_layer_covers_its_clear_glass_and_a_cards_does_not() {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let mut client = fixture.connect().expect("a client");
+        let window = decorated_window(&mut fixture, &mut client);
+        let mut renderer = RecordingRenderer::new();
+        let mut layers = WindowLayers::default();
+        let client_rect: Rectangle<i32, Physical> = Rectangle::from_size((64, 48).into());
+        let whole = Rectangle::new((-6, -24).into(), (76, 78).into());
+        let clear = glass_pieces(koke_ui::Color(0), (34.0, 6.0));
+        let tinted = glass_pieces(koke_ui::Color(0xFFFF_FF40), (34.0, 6.0));
+        for (pieces, root, covers) in [
+            (&clear, LayerRoot::Bent(window.clone()), whole),
+            (&tinted, LayerRoot::Decorated(window.clone()), whole),
+        ] {
+            let frame = LayerDecoration {
+                pieces,
+                tree: (40, 30).into(),
+                client_radii: Radii::SQUARE,
+                capture: None,
+            };
+            assert_eq!(
+                bent_root::<RecordingRenderer>(&window, frame),
+                root,
+                "whose layer"
+            );
+            let seen = layers
+                .decorated_seen(&mut renderer, 1, &root, &window, frame, Scale120::ONE)
+                .expect("what the bent layer shows");
+            assert_eq!(seen.rect, covers, "{root:?}");
+        }
+        let card = LayerDecoration {
+            pieces: &clear,
+            tree: (40, 30).into(),
+            client_radii: Radii::SQUARE,
+            capture: None,
+        };
+        for root in [
+            card.root(&window),
+            LayerRoot::Shared(window.clone()),
+            LayerRoot::Shot(window.clone(), 1),
+        ] {
+            let seen = layers
+                .decorated_seen(&mut renderer, 1, &root, &window, card, Scale120::ONE)
+                .expect("what the layer shows");
+            assert_eq!(seen.rect, client_rect, "as before: {root:?}");
+        }
+    }
+
+    /// A bent layer's clear glass is no element it counts, so where the layer starts is in its
+    /// revision: a glass that goes 8 px to the left, its size kept, does not find the image
+    /// drawn before, whose client lies 8 px off.
+    #[test]
+    fn a_bent_layer_whose_clear_glass_moves_is_another_one() {
+        let mut fixture = Fixture::new().expect("a fixture");
+        let mut client = fixture.connect().expect("a client");
+        let window = decorated_window(&mut fixture, &mut client);
+        let mut renderer = RecordingRenderer::new();
+        let mut layers = WindowLayers::default();
+        let root = LayerRoot::Bent(window.clone());
+        let mut seen = |glass_at: (f64, f64)| {
+            let pieces = glass_pieces(koke_ui::Color(0), glass_at);
+            let frame = LayerDecoration {
+                pieces: &pieces,
+                tree: (40, 30).into(),
+                client_radii: Radii::SQUARE,
+                capture: None,
+            };
+            layers
+                .decorated_seen(&mut renderer, 1, &root, &window, frame, Scale120::ONE)
+                .expect("what the bent layer shows")
+        };
+        let first = seen((30.0, 6.0));
+        let same = seen((30.0, 6.0));
+        assert_eq!(same.revision, first.revision, "nothing moved");
+        let moved = seen((38.0, 6.0));
+        assert_eq!(moved.rect.size, first.rect.size, "as large");
+        assert_ne!(moved.rect.loc, first.rect.loc, "it starts elsewhere");
+        assert_ne!(moved.revision, first.revision, "drawn again");
     }
 
     /// Codex's review of the step (4): the lease of a decorated layer's image is refused, not
@@ -929,8 +1070,6 @@ mod tests {
     #[test]
     fn a_share_of_a_window_of_several_surfaces_is_told_only_what_changed() {
         use super::super::LayerRoot;
-        use crate::app::window_layers::bent::testing::ssd;
-        use crate::elements::effect::Radii;
         use crate::testkit::client::ShmContents;
 
         let mut fixture = Fixture::new().expect("a fixture");

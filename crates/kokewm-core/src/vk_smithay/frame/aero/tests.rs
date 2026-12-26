@@ -195,7 +195,7 @@ fn a_mesh_glass_draws_within_its_mesh() {
             };
             s.mesh(source, &effect, dst, &[damage], TextureFilters::default())
                 .into_iter()
-                .filter_map(|op| mesh_glass_draw(&key, op))
+                .filter_map(|op| mesh_glass_draw(&key, op, None))
                 .collect()
         };
         assert!(

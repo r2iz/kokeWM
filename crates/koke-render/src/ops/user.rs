@@ -94,6 +94,17 @@ pub struct UserDraw {
     pub values: UserValues,
 }
 
+/// The user's shader that draws the mask of a glass on its bent surface
+/// ([`DrawOp::MeshGlass`]): the one that draws the window on it ([`UserVertex::Mesh`]), with the
+/// same values.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct MaskShade {
+    /// Its pipeline.
+    pub pipeline: UserDrawKey,
+    /// Its user values.
+    pub values: UserValues,
+}
+
 impl UserDraw {
     /// What draws instead of it, of `tex` limited to `damage`: the window's built-in draw of
     /// the same surface (no user pipeline ready, past the frame's user draws, or a pass that

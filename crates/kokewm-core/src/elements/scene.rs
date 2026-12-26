@@ -1080,39 +1080,30 @@ pub(crate) struct SceneWindow {
 }
 
 impl SceneWindow {
-    /// Whether its decoration's glasses blur under its bent layer while fx bends it: not while
-    /// a user's shader draws its mesh (the shader the app resolved for the frame is of the
-    /// mesh's kind: m7-plan 4.7), which draws the layer alone, the glasses' tints in it (Q29;
-    /// judgment-log J-8312).
-    pub(crate) fn glass_under_mesh(&self) -> bool {
-        !self
-            .visual
+    /// Whether a user's shader draws the window on its mesh this frame, if fx bends it: the
+    /// shader the app resolved for the frame is a mesh's (m7-plan 4.7). It draws the masks of
+    /// the decoration's glasses then, as it draws the bent layer over them.
+    pub(crate) fn shaded_on_a_mesh(&self) -> bool {
+        self.visual
             .as_ref()
             .is_some_and(|v| shader_draws(v, koke_render::UserVertex::Mesh))
     }
 
     /// Whether the scene draws its decoration's glasses: where they lie while fx does not draw
-    /// the window, under its bent layer while fx bends it on a mesh
-    /// ([`Self::glass_under_mesh`]), or mapped with it while fx draws it mapped and seen
-    /// ([`Self::glass_map`]; judgment-log 136). Otherwise (fx turns it, a user's shader draws
-    /// its plane, it is unseen) its decoration is mapped with it, the tints and not the
-    /// glasses (J-9087).
+    /// the window, under its bent layer while fx bends it on a mesh, or mapped with it while
+    /// fx draws it mapped and seen ([`Self::glass_map`]; judgment-log 136). Otherwise (fx turns
+    /// it, a user's shader draws its plane, it is unseen) its decoration is mapped with it, the
+    /// tints and not the glasses (J-9087).
     pub(crate) fn glass_is_drawn(&self) -> bool {
         self.visual.as_ref().is_none_or(|v| {
-            v.alpha > 0.0
-                && if v.mesh.is_some() || v.squeeze.is_some() {
-                    self.glass_under_mesh()
-                } else {
-                    self.glass_mapped()
-                }
+            v.alpha > 0.0 && (v.mesh.is_some() || v.squeeze.is_some() || self.glass_mapped())
         })
     }
 
     /// How fx draws the window's decoration's glasses mapped with it on `out`, if it does
     /// (judgment-log 136): while it draws the window's frame scaled about its middle and moved
     /// (no mesh, no squeeze, no turn), at its alpha (faded, in grid's crossfade, or opaque),
-    /// and no user's shader draws its plane (J-10231, as [`Self::glass_under_mesh`] for a
-    /// mesh). Its map is the one the decoration's tints are drawn under ([`effect_map`]), its
+    /// and no user's shader draws its plane (J-10231). Its map is the one the decoration's tints are drawn under ([`effect_map`]), its
     /// alpha theirs: at 0 no glass is made (J-10219).
     pub(crate) fn glass_map(&self, out: &OutputFrame) -> Option<GlassMap> {
         let visual = self.visual.as_ref().filter(|_| self.glass_mapped())?;
@@ -1387,9 +1378,8 @@ pub(crate) struct SceneUi {
     /// the pieces are drawn on their own.
     pub(crate) bent: Option<SceneWindowLayer>,
     /// The glasses of the decoration drawn on the mesh under the bent layer (the user's
-    /// request of 2026-11-16), front to back; none while it is not bent, a user's shader draws
-    /// its mesh ([`SceneWindow::glass_under_mesh`]), or its glasses do not blur (their tints,
-    /// in the bent layer, are drawn alone).
+    /// request of 2026-11-16), front to back; none while it is not bent, or its glasses do not
+    /// blur (their tints, in the bent layer, are drawn alone).
     pub(crate) bent_glasses: Vec<SceneBentGlass>,
 }
 
@@ -2508,8 +2498,8 @@ where
         )?
     {
         // The layer shows the popups, the surfaces and the decoration: nothing else is drawn
-        // but the decoration's glasses under it, on the same mesh (none under a user's shader).
-        let glasses = bent_glasses(w, bent.mesh.effect(), out, effects);
+        // but the decoration's glasses under it, on the same mesh, by the same shader.
+        let glasses = bent_glasses(w, bent.mesh.effect(), shade, out, effects);
         let bent = WindowMesh {
             mesh: shaded(bent.mesh),
             ..bent
@@ -2758,11 +2748,12 @@ where
 
 /// The glasses of window `w`'s decoration bent with it in its bent layer (the user's request
 /// of 2026-11-16), each on the mesh `effect` that draws the bent layer (its masks are of the
-/// bent layer's rectangle), front to back: none of another renderer's, and none while a
-/// user's shader draws the mesh ([`SceneWindow::glass_under_mesh`]).
+/// bent layer's rectangle), its mask drawn by the user's shader `shade` that draws the layer,
+/// if any, front to back: none of another renderer's.
 fn bent_glasses<R>(
     w: &SceneWindow,
     effect: &MeshEffect,
+    shade: Option<UserShade>,
     out: &OutputFrame,
     effects: EffectNamespace,
 ) -> Vec<OutputElement<R>>
@@ -2770,12 +2761,7 @@ where
     R: EffectRenderer + ImportAll,
     R::TextureId: Clone + 'static,
 {
-    let Some(ui) = w
-        .decoration
-        .as_ref()
-        .map(|d| &d.ui)
-        .filter(|_| w.glass_under_mesh())
-    else {
+    let Some(ui) = w.decoration.as_ref().map(|d| &d.ui) else {
         return Vec::new();
     };
     let size = out.physical_size();
@@ -2800,6 +2786,10 @@ where
                 glass.blur,
                 output,
             )?;
+            let element = match shade {
+                Some(shade) => element.with_user(shade),
+                None => element,
+            };
             let ui: crate::elements::ui::UiElement<R> =
                 crate::elements::ui::aero::AeroElement::BentGlass(Box::new(element)).into();
             Some(OutputElement::Ui(ui))
@@ -5502,8 +5492,8 @@ mod tests {
 
     /// Judgment-log 136 (J-10223, J-10230, J-10231, J-10234, J-10235; J-9087, J-8312): which
     /// windows' glasses the scene draws, and under which map of fx's. Where they lie with no
-    /// visual; under the bent layer of a squeeze, with no map (not while a user's shader draws
-    /// the mesh); mapped with the window under its tints' map (the rest frame's corners onto
+    /// visual; under the bent layer of a squeeze, with no map (a user's shader that draws the
+    /// mesh draws their masks); mapped with the window under its tints' map (the rest frame's corners onto
     /// the drawn frame's) at its alpha while fx draws it scaled and moved, opaque, faded or in
     /// a crossfade, a declared shader of the mesh's kind drawing its plane the built-in way.
     /// Not while fx turns it or a user's shader draws its plane; unseen (an alpha of 0), the
@@ -5557,7 +5547,7 @@ mod tests {
                     shader: Some(shader(UserVertex::Mesh)),
                     ..squeezed
                 }),
-                false,
+                true,
                 false,
             ),
             ("scaled and moved", Some(scaled.clone()), true, true),
