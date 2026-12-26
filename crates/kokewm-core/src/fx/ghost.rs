@@ -116,15 +116,61 @@ impl<G> Ghost<G> {
     }
 }
 
+/// How a policy's own close effect draws a ghost beyond moving, scaling and fading it: bent,
+/// turned, or by a user's shader, as an effect draws a live window.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct GhostLook {
+    /// The closed window's look, its alpha the ghost's; its shader is not resolved for the
+    /// frame yet.
+    pub(crate) visual: VisualState,
+    /// What the ghost's image covers while the window's frame rests at `visual.rest`.
+    pub(crate) area: Rect<f64, GlobalLogical>,
+}
+
+impl GhostLook {
+    /// The look as a frame draws it, once the app resolved its shader: without a shader that has
+    /// no pipeline, or a mesh's while nothing squeezes the ghost (it draws on no mesh then);
+    /// `None` if nothing is left but a move, a scale and a fade.
+    pub(crate) fn resolved(mut self) -> Option<Self> {
+        let on_a_mesh = self.visual.squeeze.is_some();
+        self.visual.shader = self.visual.shader.filter(|shader| {
+            shader
+                .drawn
+                .is_some_and(|d| on_a_mesh || d.pipeline.vertex != koke_render::UserVertex::Mesh)
+        });
+        (!self.visual.is_upright()).then_some(self)
+    }
+
+    /// The bounds of where the ghost is drawn: its image on its window's plane, and as far as a
+    /// squeeze takes it. `None` where the plane does not project.
+    fn reach(&self) -> Option<Rect<f64, GlobalLogical>> {
+        let Self { visual, area } = self;
+        let placed = visual.projection().project(*area).ok()?.bounds();
+        let Some(squeeze) = visual.squeeze else {
+            return Some(placed);
+        };
+        let squeezed = mapped(*area, visual.rest, squeeze.into);
+        Rect::from_edges(
+            placed.left().min(squeezed.left()),
+            placed.top().min(squeezed.top()),
+            placed.right().max(squeezed.right()),
+            placed.bottom().max(squeezed.bottom()),
+        )
+        .ok()
+    }
+}
+
 /// A ghost as one output's frame draws it.
 #[derive(Debug)]
 pub(crate) struct DrawnGhost<'a, G> {
     pub(crate) image: &'a G,
     pub(crate) place: GhostPlace,
-    /// Where its image is drawn.
+    /// Where its image is drawn without its `look`.
     pub(crate) drawn: Rect<f64, GlobalLogical>,
     /// In (0, 1].
     pub(crate) alpha: f64,
+    /// What its close effect does beyond that; `None`: nothing.
+    pub(crate) look: Option<GhostLook>,
 }
 
 impl<G> Fx<G> {
@@ -335,32 +381,43 @@ impl<G> Fx<G> {
                 footprint,
                 ..
             } = ghost;
-            let visual = match motion {
+            let (visual, shaped) = match motion {
                 GhostMotion::Built { look, .. } => {
-                    (!look.is_done(target)).then(|| look.sample(target).visual(*frame, None))
+                    let running = !look.is_done(target);
+                    (
+                        running.then(|| look.sample(target).visual(*frame, None)),
+                        false,
+                    )
                 }
                 GhostMotion::Declared {
                     run, evaluated_at, ..
                 } => match run.last() {
                     Some(Evaluated::Look(visual)) if *evaluated_at == Some(target) => {
-                        Some(visual.clone())
+                        (Some(visual.clone()), run.effect().shapes_ghosts())
                     }
-                    _ => None,
+                    _ => (None, false),
                 },
             };
-            let shown = image.as_ref().zip(visual).and_then(|(image, visual)| {
+            let shown = image.as_ref().zip(visual).and_then(|(image, mut visual)| {
+                visual.alpha *= *standing;
                 let at = mapped(*covers, *frame, visual.drawn);
-                let alpha = visual.alpha * *standing;
-                (alpha > 0.0 && at.intersects(area)).then_some((image, at, alpha))
+                let alpha = visual.alpha;
+                let look = (shaped && !visual.is_upright()).then_some(GhostLook {
+                    visual,
+                    area: *covers,
+                });
+                let reach = look.as_ref().map_or(Some(at), GhostLook::reach)?;
+                (alpha > 0.0 && reach.intersects(area)).then_some((image, at, alpha, look, reach))
             });
             match shown {
-                Some((image, at, alpha)) => {
-                    footprint.insert(output, at);
+                Some((image, at, alpha, look, reach)) => {
+                    footprint.insert(output, reach);
                     drawn.push(DrawnGhost {
                         image,
                         place: *place,
                         drawn: at,
                         alpha,
+                        look,
                     });
                 }
                 None => {
@@ -392,6 +449,27 @@ impl<G> Fx<G> {
     #[cfg(all(test, feature = "gpu-tests"))]
     pub(crate) fn ghost_images(&self) -> impl Iterator<Item = &G> {
         self.ghosts.iter().filter_map(|g| g.image.as_ref())
+    }
+
+    /// Whether the ghost of a close that chose declared effect `effect` is bent on a mesh.
+    pub(crate) fn bends_ghosts(&self, effect: u32) -> bool {
+        self.declared
+            .get(&effect)
+            .is_some_and(|effect| effect.bends_ghosts())
+    }
+
+    /// Whether ghost `ghost`'s close effect bends it on a mesh.
+    pub(crate) fn ghost_bends(&self, ghost: GhostId) -> bool {
+        let mut ghosts = self.ghosts.iter();
+        ghosts
+            .find(|g| g.id == ghost)
+            .and_then(Ghost::declared_run)
+            .is_some_and(|run| run.effect().bends_ghosts())
+    }
+
+    /// The images of the ghosts that have one, to change what they hold beside them.
+    pub(crate) fn ghost_images_mut(&mut self) -> impl Iterator<Item = &mut G> {
+        self.ghosts.iter_mut().filter_map(|g| g.image.as_mut())
     }
 
     /// The images `lost` holds for show nothing known (the renderer dropped their copies:

@@ -19,7 +19,8 @@ use super::kir::Kir;
 use super::start::Origin;
 use super::*;
 use crate::fx::{
-    CpuMeter, DeclaredChoice, EffectKind, Fx, TransitionChoice, TransitionSpec, VisualState,
+    CpuMeter, DeclaredChoice, EffectKind, Fx, GhostLook, TransitionChoice, TransitionSpec,
+    VisualState,
 };
 use crate::input::OutputId;
 use crate::testkit::log_capture::capture;
@@ -1208,6 +1209,147 @@ fn a_declared_close_runs_on_the_ghost_through_a_hot_reload() {
         !fx.needs_frame(OUT),
         "the frame that erased it was the last"
     );
+}
+
+/// How the frame for `t` draws each ghost beyond moving, scaling and fading it.
+fn ghost_looks(fx: &mut Fx, t: MonoTime) -> Vec<Option<GhostLook>> {
+    fx.begin_frame(OUT, t);
+    let drawn = fx.ghosts(OUT, &output(), t);
+    drawn.into_iter().map(|ghost| ghost.look).collect()
+}
+
+/// A close effect of `outputs`, each of a constant value.
+fn closing(id: u32, values: &[f64], outputs: Vec<Output>) -> DeclaredEffect {
+    let mut effect = constant_look(id, values, outputs, 0.0);
+    effect.kinds = vec![Kind::Close];
+    effect
+}
+
+/// The user's decision of 2026-12-26: a policy's own close effect that squeezes, turns or
+/// shades hands the ghost that look whole, at the ghost's alpha, with what its image covers at
+/// rest (its shadow reaches past the frame); one that moves, scales and fades alone hands none,
+/// and the ghost is drawn over its place as before.
+#[test]
+fn a_policys_own_close_effect_bends_turns_and_shades_its_ghost() {
+    let mut fx = quiet();
+    let covers = Rect::from_edges(90.0, 45.0, 512.0, 365.0).expect("a rectangle");
+    let mut shaded = closing(4, &[0.5], vec![Output::Alpha]);
+    shaded.shader = Some(ShaderParts {
+        key: [7; 32],
+        params: vec![1.5],
+        second: None,
+    });
+    fx.declare_effect(closing(
+        1,
+        &[0.5, 0.25],
+        vec![Output::Alpha, Output::Squeeze],
+    ));
+    fx.declare_effect(closing(
+        2,
+        &[0.5, 0.3],
+        vec![Output::Alpha, Output::Rotation],
+    ));
+    fx.declare_effect(closing(
+        3,
+        &[0.5, 120.0],
+        vec![Output::Alpha, Output::DrawnLeft],
+    ));
+    fx.declare_effect(shaded);
+    let mut look_of = |effect: u32, bends: bool| {
+        fx.end_ghosts();
+        let chosen = choice(effect, Kind::Close, false);
+        let ghost = fx.close(window(1), rest(), covers, &chosen, at_ms(10_000));
+        let ghost = ghost.expect("a ghost");
+        fx.give_ghost_image(ghost, Some(()));
+        assert_eq!(fx.bends_ghosts(effect), bends, "effect {effect}");
+        assert_eq!(fx.ghost_bends(ghost), bends, "the ghost of {effect}");
+        let mut looks = ghost_looks(&mut fx, at_ms(10_050));
+        assert_eq!(looks.len(), 1, "the ghost of {effect}");
+        looks.pop().expect("the ghost")
+    };
+    let squeezed = look_of(1, true).expect("squeezed");
+    assert_eq!(squeezed.area, covers);
+    assert_eq!(squeezed.visual.rest, rest());
+    assert!((squeezed.visual.alpha - 0.5).abs() < 1e-9, "{squeezed:?}");
+    assert_eq!(squeezed.visual.squeeze.map(|s| s.t), Some(0.25));
+    let turned = look_of(2, false).expect("turned");
+    assert_eq!(turned.visual.rotation, 0.3);
+    assert_eq!(look_of(3, false), None, "moved and faded alone");
+    let shaded = look_of(4, false).expect("shaded");
+    assert_eq!(shaded.visual.shader.map(|s| s.key), Some([7; 32]));
+}
+
+/// A ghost's look as a frame draws it: a shader without a pipeline is left out, and a mesh's
+/// while nothing squeezes the ghost (a squeeze of 0, or none), so that the ghost is drawn as
+/// one that only moves, its glasses' blur with it.
+#[test]
+fn a_ghosts_look_leaves_out_a_shader_its_frame_does_not_draw() {
+    use crate::fx::{ShaderDrawn, ShaderLook, Squeeze, VisualState};
+    let look = |vertex: Option<koke_render::UserVertex>, squeezed: bool| {
+        let drawn = vertex.map(|vertex| ShaderDrawn {
+            pipeline: koke_render::UserDrawKey {
+                shader: [7; 32],
+                vertex,
+            },
+            values: koke_render::ops::UserValues::packed(&[], &[], vertex).expect("no value"),
+        });
+        let mut visual = VisualState::identity(rest());
+        visual.shader = Some(ShaderLook {
+            key: [7; 32],
+            effect: 1,
+            values: Vec::new(),
+            time: 0.0,
+            second: None,
+            drawn,
+        });
+        visual.squeeze = squeezed.then(|| Squeeze {
+            t: 0.5,
+            into: rest(),
+        });
+        let area = rest();
+        GhostLook { visual, area }.resolved()
+    };
+    use koke_render::UserVertex::{Mesh, Plane};
+    assert_eq!(look(None, false), None, "no pipeline");
+    assert_eq!(look(Some(Mesh), false), None, "a mesh's on no mesh");
+    let shader = |look: Option<GhostLook>| look.expect("a look").visual.shader.is_some();
+    assert!(shader(look(Some(Mesh), true)));
+    assert!(shader(look(Some(Plane), false)));
+    assert!(!shader(look(None, true)), "squeezed without it");
+}
+
+/// The default package's close effects declare every output to go on from an interrupted look
+/// (J-6170): their ghosts are only moved, scaled and faded, as the built-ins' they stand for.
+#[test]
+fn the_default_packages_close_effects_never_bend_their_ghost() {
+    let mut fx = quiet();
+    let bend = closing(1, &[0.5, 0.25], vec![Output::Alpha, Output::Squeeze]);
+    fx.declare_effect(bend.standing_for(EffectKind::Zap));
+    let ghost = ghost(&mut fx, &choice(1, Kind::Close, false), at_ms(10_000));
+    let ghost = ghost.expect("a ghost");
+    assert!(!fx.bends_ghosts(1) && !fx.ghost_bends(ghost));
+    assert_eq!(ghost_looks(&mut fx, at_ms(10_050)), [None]);
+}
+
+/// A ghost squeezed into a target on another output than its window's shows there too: what
+/// its mesh reaches picks the outputs that draw it, not its place alone.
+#[test]
+fn a_ghost_squeezed_onto_another_output_is_drawn_there() {
+    let mut fx = quiet();
+    fx.declare_effect(closing(
+        1,
+        &[1.0, 0.25],
+        vec![Output::Alpha, Output::Squeeze],
+    ));
+    fx.declare_effect(closing(2, &[1.0], vec![Output::Alpha]));
+    let away = Rect::from_edges(2500.0, 50.0, 2900.0, 350.0).expect("a rectangle");
+    for (effect, drawn) in [(1, 1), (2, 0)] {
+        fx.end_ghosts();
+        let chosen = choice(effect, Kind::Close, false);
+        let ghost = fx.close(window(1), away, away, &chosen, at_ms(10_000));
+        fx.give_ghost_image(ghost.expect("a ghost"), Some(()));
+        assert_eq!(ghost_looks(&mut fx, at_ms(10_050)).len(), drawn, "{effect}");
+    }
 }
 
 /// m7-plan 4.9 (F's hot reload scenarios): an open whose choice names a declared effect runs

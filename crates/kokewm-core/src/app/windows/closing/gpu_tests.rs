@@ -39,6 +39,7 @@ use crate::app::ui::paint::decorations::UiShows;
 use crate::app::ui::revision::UiSceneRevision;
 use crate::app::window_layers::bent::testing::{framed_casting, framed_looking};
 use crate::app::windows::closing::decorated::Undressed;
+use crate::app::windows::closing::testing::{close_rule, sdk_samples};
 use crate::app::windows::fx_gpu_tests::Frames;
 use crate::fx::{EffectKind, EffectParams, TransitionDefaults, TransitionSpec, Trigger};
 use crate::testkit::cases::every_case;
@@ -54,12 +55,18 @@ use crate::vk_smithay::testing;
 use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
 
+mod bending;
+
 /// The window: white, 64x48.
 const WINDOW: (i32, i32) = (64, 48);
 
 /// The fixture with the heavy effects let through and the renderer's textures read by seeds.
 fn fixture(test: &str) -> GpuFixture {
-    let mut gpu = GpuFixture::new(test);
+    ready(GpuFixture::new(test))
+}
+
+/// `gpu` with the heavy effects let through and the renderer's textures read by seeds.
+fn ready(mut gpu: GpuFixture) -> GpuFixture {
     let context = gpu.renderer().borrow().seed_context();
     let state = gpu.fixture().state_mut();
     state.set_seed_context(context);
@@ -87,21 +94,6 @@ fn map_white(
     let id = state.windows().focus().expect("the new window");
     let rect = state.windows().rect(id).expect("its frame");
     (toplevel, id, rect)
-}
-
-/// The close rule for every window: `effect` over `ms`, naming `declared`.
-fn close_rule(effect: Built, ms: u32, declared: Option<EffectId>) -> AnimationRule {
-    AnimationRule {
-        trigger: AnimationTrigger::Close,
-        window_match: None,
-        spec: AnimationSpec {
-            effect,
-            duration_ms: ms,
-            curve: None,
-            params: None,
-            user_effect: declared,
-        },
-    }
 }
 
 fn after(t: MonoTime, ms: u64) -> MonoTime {
@@ -185,28 +177,6 @@ fn a_close_keeps_what_its_commit_froze_through_a_policy_hot_reload_on_the_gpu() 
     drop(client);
     gpu.settle();
     gpu.finish();
-}
-
-/// The SDK's effect samples (zoom 1, fade 2, zap 3, squeezimize 4: the wire fixture
-/// `effects-sdk`).
-fn sdk_samples() -> Vec<koke_policy::contract::DeclareEffect> {
-    use koke_policy::contract::{Command, FromPolicy};
-    let fixture = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../proto/kokewm/policy/v1/testdata/tier4/effects-sdk.frames"
-    );
-    let mut decoder = koke_policy::wire::Decoder::default();
-    decoder.push(&std::fs::read(fixture).expect("the fixture"));
-    let Ok(Some(FromPolicy::Commands(commands))) = decoder.next_message::<FromPolicy>() else {
-        panic!("the fixture's commands");
-    };
-    commands
-        .into_iter()
-        .map(|command| match command {
-            Command::DeclareEffect(declare) => *declare,
-            other => panic!("not a declaration: {other:?}"),
-        })
-        .collect()
 }
 
 /// E4 (J-6195, J-6134): a close whose rule (a fade of 300 ms) names a declared close effect fx
@@ -413,13 +383,24 @@ fn map_decorated(
     decoration: UiSceneRevision,
     at: (f64, f64),
 ) -> (ClientToplevel, WindowId) {
+    map_decorated_of(gpu, client, WINDOW, decoration, at)
+}
+
+/// [`map_decorated`], the window's client area being `size`.
+fn map_decorated_of(
+    gpu: &mut GpuFixture,
+    client: &mut TestClient,
+    size: (i32, i32),
+    decoration: UiSceneRevision,
+    at: (f64, f64),
+) -> (ClientToplevel, WindowId) {
     let toplevel = client.create_toplevel_without_commit().expect("a toplevel");
     client
         .decorate(toplevel, Some(DecorationMode::Server))
         .expect("a decoration");
     client.commit(toplevel).expect("the initial commit");
     gpu.fixture().roundtrip(client).expect("a roundtrip");
-    let (width, height) = WINDOW;
+    let (width, height) = size;
     client
         .ack_configure_and_attach_shm(toplevel, ShmContents::White { width, height })
         .expect("mapped");

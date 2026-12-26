@@ -1840,6 +1840,7 @@ pub(crate) fn queue_snapshots(state: &mut State, vk: &mut VkRenderer) {
             }
         },
         decorated::draw,
+        decorated::glass_masks,
     );
     for image in images {
         // A crossfade's seed holds its window's client box only to be drawn through its
@@ -1857,7 +1858,7 @@ pub(crate) fn queue_snapshots(state: &mut State, vk: &mut VkRenderer) {
             }
             (what, snapshot, clip) => (what, snapshot, clip),
         };
-        state.give_snapshot(what, snapshot, image.glasses, clip);
+        state.give_snapshot(what, snapshot, image.glasses, image.masks, clip);
     }
 }
 

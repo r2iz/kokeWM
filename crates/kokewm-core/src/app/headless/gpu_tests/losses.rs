@@ -38,7 +38,7 @@ use crate::app::transitions::{
 };
 use crate::fx::{EffectKind, SimulationChoice, TransitionDefaults, TransitionSpec, Trigger};
 use crate::input::{InputEvent, KeySource, OutputId};
-use crate::testkit::client::{DecorationMode, ShmContents, TestClient};
+use crate::testkit::client::{ClientToplevel, DecorationMode, ShmContents, TestClient};
 use crate::testkit::input_codes::{BTN_LEFT, KEY_LEFTALT, KEY_LEFTCTRL};
 use crate::testkit::ledger::{Counts, Ledger, counts};
 use crate::wm::WindowId;
@@ -256,7 +256,11 @@ pub(super) fn window_ids(s: &Session) -> Vec<WindowId> {
 /// it): once the outputs' screens are known, the commits of a window not shown yet ask no
 /// output for a frame (judgment-log 146.5), so the outputs may have settled before the
 /// client's commit is even read.
-fn map_decorated(s: &mut Session, client: &mut TestClient, contents: ShmContents) -> WindowId {
+fn map_decorated(
+    s: &mut Session,
+    client: &mut TestClient,
+    contents: ShmContents,
+) -> (ClientToplevel, WindowId) {
     let toplevel = client.create_toplevel_without_commit().expect("a toplevel");
     client
         .decorate(toplevel, Some(DecorationMode::Server))
@@ -273,7 +277,7 @@ fn map_decorated(s: &mut Session, client: &mut TestClient, contents: ShmContents
         c.is_synced(applied)
     });
     s.until(client, "the outputs settle", |s, _| s.settled());
-    window_ids(s)[0]
+    (toplevel, window_ids(s)[0])
 }
 
 /// Hands `event` to the session as its input would come, and carries out what it asks.
@@ -326,6 +330,54 @@ fn a_hundred_losses_in_the_middle_of_a_ghost() {
     let (mut s, client) = session(&env);
     closing_fade(&mut s, LONG.as_millis() as u64);
     hundred_losses(env, s, client, &mut Ghost);
+}
+
+/// The ghost of a glass window a policy's own close effect bends over 5 s: each cycle maps the
+/// window, gives it its glass decoration and closes it; the ghost runs with its image and the
+/// mask of its glass, both layers, as the loss comes, and the loss ends it.
+struct BentGhost;
+
+impl Midway for BentGhost {
+    fn start(&mut self, s: &mut Session, client: &mut TestClient) {
+        use crate::app::ui::paint::decorations::UiShows;
+        let (width, height) = WINDOW;
+        let white = ShmContents::White { width, height };
+        let (toplevel, id) = map_decorated(s, client, white);
+        let size = (width as u32, height as u32);
+        let glass = crate::app::effects::glass_tests::glass_decoration(size, 6.0, None, None);
+        let before = glass_blurs(s);
+        let state = s.app.runtime.state_mut();
+        state
+            .ui_paint
+            .published(id, Some(UiShows::Decoration(glass)));
+        state.redraw_moved();
+        // The ghost is dressed as the latest frame drew the window.
+        iterate_until(s, client, "the glass is drawn", |s| glass_blurs(s) > before);
+        client.destroy_toplevel(toplevel).expect("the window goes");
+        iterate_until(s, client, "the ghost's image and its glass's mask", |s| {
+            count(s, IMAGE_LAYER) == 2
+        });
+        let state = s.app.runtime.state();
+        assert_eq!(state.fx_under_way().ghosts, 1, "a ghost");
+        assert_eq!(state.fx().declared_under_way().ghosts, 1, "by its effect");
+    }
+
+    fn end(&mut self, s: &mut Session, _client: &mut TestClient) {
+        assert_eq!(s.app.runtime.state().fx_under_way().ghosts, 0, "it ended");
+        assert_eq!(count(s, IMAGE_SNAPSHOT), 0, "its snapshot went");
+        assert_eq!(count(s, IMAGE_LAYER), 0, "its image and its mask went");
+    }
+}
+
+/// Losses in the middle of a close that bends its ghost (the user's decision of 2026-12-26):
+/// each ends the ghost, its image and its glass's mask with it, and the next close bends again
+/// on the new device.
+#[test]
+fn losses_in_the_middle_of_a_close_that_bends_a_glass_window() {
+    let env = GpuTestEnv::new("losses_in_the_middle_of_a_close_that_bends_a_glass_window");
+    let (mut s, client) = session(&env);
+    crate::app::windows::closing::testing::close_bent(s.app.runtime.state_mut(), None);
+    losses(env, s, client, &mut BentGhost, 3);
 }
 
 /// A dragged window's wobble: a window of two surfaces, so that the mesh bends its layer,
@@ -651,7 +703,7 @@ fn losses_in_the_middle_of_a_wobble_that_bends_a_ui_decoration() {
         .fx_mut()
         .set_cpu_meter(std::rc::Rc::new(Untimed));
     let (width, height) = WINDOW;
-    let id = map_decorated(&mut s, &mut client, ShmContents::White { width, height });
+    let (_, id) = map_decorated(&mut s, &mut client, ShmContents::White { width, height });
     let revision = framed(
         (width as u32, height as u32),
         koke_ui::Color(0xFF00_00FF),
@@ -687,7 +739,7 @@ fn losses_in_the_middle_of_a_wobble_that_bends_a_glass_decoration() {
         height,
         stride: width * 4,
     };
-    let id = map_decorated(&mut s, &mut client, sparse);
+    let (_, id) = map_decorated(&mut s, &mut client, sparse);
     let revision = crate::app::effects::glass_tests::glass_decoration(
         (width as u32, height as u32),
         6.0,
@@ -1311,7 +1363,7 @@ fn a_glass_decoration_blurs_again_after_each_loss() {
     let env = GpuTestEnv::new("a_glass_decoration_blurs_again_after_each_loss");
     let (mut s, mut client) = session(&env);
     let (width, height) = WINDOW;
-    let id = map_decorated(&mut s, &mut client, ShmContents::White { width, height });
+    let (_, id) = map_decorated(&mut s, &mut client, ShmContents::White { width, height });
     let revision = glass_decoration((width as u32, height as u32), 6.0, None, None);
     let state = s.app.runtime.state_mut();
     state

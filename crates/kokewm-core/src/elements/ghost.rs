@@ -20,7 +20,8 @@ use smithay::utils::{Buffer, Physical, Rectangle, Scale, Transform};
 
 use super::color::ColorRenderer;
 use super::effect::SnapshotKey;
-use super::ui::aero::{AeroFrame, GlassElement, GlassLie, GlassMap};
+use super::ui::UiPiece;
+use super::ui::aero::{AeroFrame, GlassElement, GlassLie, GlassMap, LyingImage};
 use crate::wm::WindowId;
 
 /// A glass of a closed window's decoration as its ghost's image holds it (judgment-log 139):
@@ -70,6 +71,12 @@ impl GhostGlass {
         )
     }
 
+    /// Its whole shape in the image, in the colors `image` (the ghost's own, where it lies)
+    /// shows there over opaque black: what its mask holds ([`GhostMask`]), front to back.
+    pub(crate) fn coverage_showing<T: Clone>(&self, image: &LyingImage<T>) -> Vec<UiPiece<T>> {
+        self.lie.coverage_showing(image)
+    }
+
     /// Where it lies in the image (tests only).
     #[cfg(test)]
     pub(crate) fn lie(&self) -> &GlassLie {
@@ -86,6 +93,38 @@ impl GhostGlass {
     #[cfg(test)]
     pub(crate) fn scale(&self) -> Scale120 {
         self.scale
+    }
+}
+
+/// The mask of one of a ghost's glasses, for a ghost its close effect bends on a mesh: an
+/// image of the ghost's image's size that shows it in the glass's shape, clear elsewhere (`I`:
+/// the renderer's snapshot, or what a scene names it by), and its element's id while the ghost
+/// lasts.
+#[derive(Clone, Debug)]
+pub(crate) struct GhostMask<I> {
+    /// The id of the glass it is of ([`GhostGlass::glass`]'s element's).
+    pub(crate) glass: Id,
+    pub(crate) image: I,
+    pub(crate) id: Id,
+}
+
+impl<I> GhostMask<I> {
+    /// The mask of `glass` in `image`.
+    pub(crate) fn of(glass: &GhostGlass, image: I) -> Self {
+        Self {
+            glass: glass.id.clone(),
+            image,
+            id: Id::new(),
+        }
+    }
+
+    /// The same mask, its image named by what `name` gives.
+    pub(crate) fn named<J>(&self, name: impl FnOnce(&I) -> J) -> GhostMask<J> {
+        GhostMask {
+            glass: self.glass.clone(),
+            image: name(&self.image),
+            id: self.id.clone(),
+        }
     }
 }
 

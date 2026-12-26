@@ -447,8 +447,9 @@ fn ghost_of(
         decodes: Vec::new(),
         glass: Default::default(),
         clip: None,
+        look: None,
     }
-    .with_glasses(glasses.into(), out)
+    .with_glasses(glasses.into(), Vec::new(), out)
 }
 
 /// The glasses of `pieces` (a scene's `Vec<UiPiece<T>>`), front to back.

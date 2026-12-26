@@ -2,6 +2,8 @@
 //! The scene of one output as data (its windows, layer-shell surfaces, the input method's
 //! popups, overlays, cursor and drag icon), and the Smithay render elements made from it.
 
+mod ghost_look;
+
 use std::any::Any;
 use std::rc::Rc;
 use std::sync::Once;
@@ -55,7 +57,7 @@ use super::effect::{
     ThumbnailKey,
 };
 use super::effect::{MeshEffect, MeshPart, MeshShape, Radii, UserBinding, UserShade};
-use super::ghost::{GhostElement, GhostGlass};
+use super::ghost::{GhostElement, GhostGlass, GhostMask};
 use super::image::ImageElement;
 use super::layer::{ClientClip, layer_geometry};
 use super::mirrored::{MirroredElement, SceneMirrored};
@@ -65,7 +67,7 @@ use super::plane::{
 use super::scanout::{ScanoutElement, ScanoutShapeElement};
 use super::ui::aero::GlassMap;
 use super::ui::{UiElement, UiPiece, UiUnder, ui_elements};
-use crate::fx::{ShaderSecond, Squeeze, VisualState};
+use crate::fx::{GhostLook, ShaderSecond, Squeeze, VisualState};
 use crate::geom_bridge::{
     global_point_from_smithay, point_to_smithay, rect_from_smithay, rect_to_smithay,
     render_scale_to_smithay,
@@ -984,25 +986,50 @@ pub(crate) struct SceneGhost {
     /// image of the window's surfaces as they are: only that box is drawn, through them
     /// (UB4-7's rest: a ghost no image is composed for); `None`: its image whole.
     pub(crate) clip: Option<ClientClip>,
+    /// How its close effect bends, turns or shades it on this frame; `None`: it is drawn over
+    /// `drawn` as it is.
+    pub(crate) look: Option<GhostLook>,
 }
 
 impl SceneGhost {
     /// The same ghost holding `glasses`, its decoration's as its image holds them, made and
     /// drawn under its map on `out` ([`Self::glass_map`]), which is made here once for the
-    /// frame (J-10227: a glass made under a map is drawn under that same map alone).
-    pub(crate) fn with_glasses(self, glasses: Rc<[GhostGlass]>, out: &OutputFrame) -> Self {
+    /// frame (J-10227: a glass made under a map is drawn under that same map alone), with
+    /// their `masks` for a ghost bent on a mesh.
+    pub(crate) fn with_glasses(
+        self,
+        glasses: Rc<[GhostGlass]>,
+        masks: Vec<GhostMask<SnapshotKey>>,
+        out: &OutputFrame,
+    ) -> Self {
         let map = if glasses.is_empty() {
             None
         } else {
-            self.glass_map(out)
+            self.map_of_glasses(!masks.is_empty(), out)
         };
         Self {
             glass: SceneGhostGlass {
                 glasses,
                 map,
+                masks,
                 pieces: None,
             },
             ..self
+        }
+    }
+
+    /// The map its glasses are made under on `out`, `masked` if it has masks of them: where its
+    /// image is drawn. On a mesh a glass is drawn through its mask, at the mesh's alpha, so that
+    /// it is made at an alpha of 1; without masks, and on a turned plane or one a user's shader
+    /// draws, none is.
+    fn map_of_glasses(&self, masked: bool, out: &OutputFrame) -> Option<GlassMap> {
+        let map = self.glass_map(out)?;
+        match &self.look {
+            None => Some(map),
+            Some(look) if look.visual.squeeze.is_some() && masked => {
+                Some(GlassMap { alpha: 1.0, ..map })
+            }
+            Some(_) => None,
         }
     }
 
@@ -1037,6 +1064,8 @@ pub(crate) struct SceneGhostGlass {
     /// The ghost's map from its image's px to the output's, at its alpha
     /// ([`SceneGhost::glass_map`]); `None`: none drawn.
     pub(crate) map: Option<GlassMap>,
+    /// The masks of its glasses that have one, for a ghost bent on a mesh.
+    pub(crate) masks: Vec<GhostMask<SnapshotKey>>,
     /// The glasses' pieces as the frame's preparation made and admitted them (a
     /// `Vec<UiPiece<T>>` of the renderer's texture `T`: `app::ui::paint::frames`), front to
     /// back; `None`: none to draw.
@@ -1750,7 +1779,8 @@ where
 
 /// The elements of `ghosts` on `out`, front to back, as [`ghost_elements`] makes them: each
 /// adapted to `color`'s target from its snapshot's decodes, its decoration's glasses right
-/// behind it, drawn under the map they were made for ([`SceneGhostGlass`]; judgment-log 139).
+/// behind it, drawn under the map they were made for ([`SceneGhostGlass`]; judgment-log 139);
+/// one its close effect bends, turns or shades as [`ghost_look`] draws it.
 fn ghosts_on<R>(
     r: &mut R,
     ghosts: &[SceneGhost],
@@ -1768,6 +1798,14 @@ where
         let Some(texture) = r.snapshot_texture(ghost.key) else {
             continue;
         };
+        let adapt = color.adapt_of(&ghost.decodes);
+        if let Some(look) = &ghost.look {
+            match ghost_look::elements(r, ghost, look, texture, adapt, out, effects) {
+                Ok(drawn) => elements.extend(drawn),
+                Err(e) => unplaced.push(e),
+            }
+            continue;
+        }
         let geometry = match out.rect_to_physical(ghost.drawn) {
             Ok(geometry) => geometry,
             Err(e) => {
@@ -1779,7 +1817,6 @@ where
             continue;
         }
         let src = Rectangle::from_size(ghost.content.to_f64());
-        let adapt = color.adapt_of(&ghost.decodes);
         let clipped = ghost.clip.and_then(|clip| {
             clipped_ghost(
                 ghost,

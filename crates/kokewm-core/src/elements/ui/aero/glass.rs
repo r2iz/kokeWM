@@ -19,6 +19,7 @@ use std::rc::Rc;
 
 use koke_geom::{Affine2, OutputPhysical, Point, Rect, Scale120};
 use koke_ui::{Backdrop, Item, Part, UiScene};
+use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::element::{Element, Id, RenderElement};
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::utils::{Buffer, Physical, Rectangle, Scale, user_data::UserDataMap};
@@ -262,10 +263,10 @@ impl GlassElement {
     /// that lies where its item does (a glass moved by its item's map draws its whole box, as
     /// its pieces do). A client's glass covers its region but `holes`.
     pub(crate) fn coverage<T>(&self, holes: &[Rectangle<i32, Physical>]) -> Vec<UiPiece<T>> {
-        let white = smithay::backend::renderer::Color32F::new(1.0, 1.0, 1.0, 1.0);
+        let white = Color32F::new(1.0, 1.0, 1.0, 1.0);
         self.covered(holes)
             .into_iter()
-            .map(|clip| self.shape(white, clip))
+            .map(|clip| filled(self.area, self.map, clip, white))
             .collect()
     }
 
@@ -278,19 +279,7 @@ impl GlassElement {
         holes: &[Rectangle<i32, Physical>],
         layer: &LyingImage<T>,
     ) -> Vec<UiPiece<T>> {
-        let black = smithay::backend::renderer::Color32F::new(0.0, 0.0, 0.0, 1.0);
-        self.covered(holes)
-            .into_iter()
-            .flat_map(|clip| {
-                let place = ShapePlace {
-                    map: self.map.homography(),
-                    clip,
-                };
-                let shown = FillElement::showing(self.area, place, layer.clone());
-                let shown = shown.map(|fill| UiPiece::Fill(Box::new(fill)));
-                shown.into_iter().chain([self.shape(black, clip)])
-            })
-            .collect()
+        showing(self.area, self.map, self.covered(holes), layer)
     }
 
     /// The parts of its box it draws, `holes` cut out ([`Self::coverage`]); `None`: all of it.
@@ -324,24 +313,6 @@ impl GlassElement {
                     .map(|c| c.to_f64())
             })
             .collect()
-    }
-
-    /// Its box in `color` within `clip`.
-    fn shape<T>(
-        &self,
-        color: smithay::backend::renderer::Color32F,
-        clip: Option<Rect<f64, OutputPhysical>>,
-    ) -> UiPiece<T> {
-        UiPiece::Shape {
-            id: Id::new(),
-            shape: SdfShape::Fill {
-                area: self.area,
-                color,
-            },
-            map: self.map,
-            clip: clip.map(Box::new),
-            opaque: false,
-        }
     }
 
     /// Draws each piece's blur of `blurs` (in its pieces' order) within its box, limited to
@@ -481,6 +452,45 @@ impl<R: EffectRenderer> RenderElement<R> for GlassElement {
         }
         self.draw_blurs(&mut ops, &blurs, dst, damage)
     }
+}
+
+/// The parts `clips` (`None`: all) of `area` under `map` filled with `color`.
+fn filled<T>(
+    area: RoundedArea,
+    map: Affine2<OutputPhysical>,
+    clip: Option<Rect<f64, OutputPhysical>>,
+    color: Color32F,
+) -> UiPiece<T> {
+    UiPiece::Shape {
+        id: Id::new(),
+        shape: SdfShape::Fill { area, color },
+        map,
+        clip: clip.map(Box::new),
+        opaque: false,
+    }
+}
+
+/// The parts `clips` (`None`: all) of `area` under `map`, each showing `image` over opaque
+/// black, front to back.
+fn showing<T: Clone>(
+    area: RoundedArea,
+    map: Affine2<OutputPhysical>,
+    clips: Vec<Option<Rect<f64, OutputPhysical>>>,
+    image: &LyingImage<T>,
+) -> Vec<UiPiece<T>> {
+    let black = Color32F::new(0.0, 0.0, 0.0, 1.0);
+    clips
+        .into_iter()
+        .flat_map(|clip| {
+            let place = ShapePlace {
+                map: map.homography(),
+                clip,
+            };
+            let shown = FillElement::showing(area, place, image.clone());
+            let shown = shown.map(|fill| UiPiece::Fill(Box::new(fill)));
+            (shown.into_iter()).chain([filled(area, map, clip, black)])
+        })
+        .collect()
 }
 
 /// A backdrop's glass where it lies, before a frame makes it (judgment-log 139): its glass's
@@ -628,6 +638,18 @@ impl GlassLie {
                 .then(&Affine2::translation(x, y)),
             ..self.clone()
         })
+    }
+
+    /// Its whole shape where it lies, showing `image` over opaque black
+    /// ([`GlassElement::coverage_showing`]); a client's on its region.
+    pub(crate) fn coverage_showing<T: Clone>(&self, image: &LyingImage<T>) -> Vec<UiPiece<T>> {
+        let clips = match &self.region {
+            None => vec![None],
+            Some(region) => (region.rects().iter())
+                .filter_map(|r| Some(Some(rect_from_smithay(*r).ok()?.to_f64())))
+                .collect(),
+        };
+        showing(self.area, self.item_map, clips, image)
     }
 
     /// The same glass as the ghost whose image is `ghost` holds it (judgment-log 139.5, 145):

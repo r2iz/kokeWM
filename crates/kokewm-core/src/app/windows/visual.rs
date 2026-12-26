@@ -463,7 +463,17 @@ impl State {
         rest: Rect<f64, GlobalLogical>,
         target: MonoTime,
     ) -> VisualState {
-        let mut visual = self.fx.sample(output, id, rest, target);
+        let visual = self.fx.sample(output, id, rest, target);
+        self.drawn_look(output, visual)
+    }
+
+    /// `visual`, a look fx gives a window or a ghost, as output `output` draws it on this frame:
+    /// a declared effect's shader as the app draws it, the squeeze only while its path may run.
+    pub(in crate::app) fn drawn_look(
+        &mut self,
+        output: OutputId,
+        mut visual: VisualState,
+    ) -> VisualState {
         // A declared effect's shader, as the app draws it on this frame (wave G).
         if let Some(look) = visual.shader.as_mut() {
             look.drawn = self.user_shader_drawn(output, look);

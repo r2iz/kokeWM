@@ -67,6 +67,39 @@ var policy = new PolicyBuilder(context)
     .Build();
 ```
 
+### 閉じるときに変形させる
+
+`EffectKinds.Close` のエフェクトは、閉じたウィンドウの最後の画像を描画します。画像にはウィンドウの内容、装飾、影が 1 枚にまとまっています。`Squeeze` を指定すると、開くときや最小化するときと同じように画像全体が変形し、装飾のガラスも変形に合わせて背後をぼかします。
+
+```csharp
+using Koke.Policy.Sdk;
+using Koke.Policy.Sdk.Decorations;
+using Koke.Policy.Sdk.Effects;
+
+sealed class SqueezeAway : WindowEffect
+{
+    public SqueezeAway() : base(EffectKinds.Close) => Input = EffectInput.Snapshot;
+
+    protected override EffectSpec Build(EffectContext e)
+    {
+        var squeeze = new EffectValue(EffectProp.Squeeze, 0.0, 1.0);
+        return new EffectSpec
+        {
+            Values = { squeeze },
+            Animation = EffectMotion.FromTrigger(Animation.Timed(300)),
+            Squeeze = Sym.Clamp(squeeze.Current, 0.0, 1.0), // 出力の下端の中央へ縮む
+        };
+    }
+}
+```
+
+`.Effects(new SqueezeAway())` で登録し、`.Animate(AnimationTrigger.Close, Transition.Fade(...) with { UserEffect = new EffectId(1) })` のように閉じるときの規則から番号で指定します。
+
+- 自作のエフェクトでは `Rotation` と、`WindowPlane` / `WindowMesh` のシェーダも閉じるときに使えます。シェーダは装飾と影を含む画像全体を 1 回で描きます。画像は影の届く範囲まで含むため、`koke_uv` が指す範囲は表示中のウィンドウより広いことがあります。
+- `WindowMesh` のシェーダを使うには、エフェクトが `Squeeze` を出力する必要があります。縮めずにシェーダだけを使う場合は `Squeeze = 1e-6` のような小さい値を指定します。
+- 色変換が必要なウィンドウと、装飾をまとめた画像を確保できなかった角丸のウィンドウでは、シェーダを使わずに変形だけを適用します。シェーダは色変換と角丸を再現できないためです。
+- 変形には最小化の squeezimize と同じ描画経路を使います。squeezimize が試用や GPU 時間の監視で止まっている間は、規則の `UserEffect` 以外の部分（上の例ではフェード）で閉じます。
+
 ### GLSL の配置とコンパイルのタイミング
 
 ポリシーディレクトリでビルドの対象になるのは `*.cs` だけです。ホストの作業ディレクトリは kokeWM と同じで、GDM では通常 `$HOME` です。`File.ReadAllText("wave.frag")` のような相対パスでポリシー内のファイルを読むと `FileNotFoundException` が発生します。上の例のように C# の生文字列リテラル `"""` を使うか、絶対パスで読み込んでください。
