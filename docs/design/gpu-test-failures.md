@@ -28,8 +28,6 @@
 | テスト | 症状 |
 |---|---|
 | `device_lost::a_live_cursor_in_motion_goes_on_across_a_loss` | 作り直したデバイスの最初のフレームで、波紋を塗りつぶす色が合わない。10 秒でタイムアウトすることもある |
-| `device_lost::color::ten_losses_with_color_windows_on_the_screens` | デバイスロスト後に集計すると、取り付けた DMA-BUF が 2 枚解放されずに残る。何回目で失敗するかは一定しない |
-| `device_lost::color::a_loss_at_each_failure_stage_with_color_windows_on_the_screens` | 同上 |
 | `window_layers::bent::glass_gpu_tests::a_bent_windows_subsurface_at_a_negative_half_pixel_lies_in_its_glass_hole_on_the_gpu` | 前提とするウィンドウツリーの原点が、x = 104 ではなく 63 になる |
 | `windows::closing::gpu_tests::a_rounded_windows_ghost_keeps_its_corners_on_the_gpu` | 閉じる途中の角の色が期待値と合わない |
 | `windows::closing::gpu_tests::a_refused_rounded_ghosts_surfaces_keep_their_corners_on_the_gpu` | テスト終了時に GPU オブジェクトが残っている |

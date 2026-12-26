@@ -26,7 +26,7 @@ use koke_color::OutputColor;
 use koke_geom::{OutputFrame, Point, Scale120, Size, Transform};
 use koke_gpu::DrmNodeId;
 use koke_gpu::testing::GpuSlot;
-use koke_resource::census::Census;
+use koke_resource::census::{Census, CensusKey};
 use koke_time::{Clock, MonoTime};
 use koke_timing::FlipLimits;
 use nix::sys::signal::raise;
@@ -50,6 +50,9 @@ use super::outputs::{Drive, HeadFacts, HeadKms as _, KnownMonitors};
 use super::{
     ChainBuilder, CheckParts, ReleasedOnDrop, TtyApp, TtyParts, check_scanout, open_renderer,
     refresh_interval,
+};
+use crate::app::census_keys::{
+    DMABUF_ATTACHED_UNRELEASED, DMABUF_BUFFERS, DMABUF_NEVER_ATTACHED, DMABUF_RELEASED_IDLE,
 };
 use crate::app::cli::{LaunchConfig, ValidationMode};
 use crate::app::clock::MonotonicClock;
@@ -1422,6 +1425,41 @@ fn a_window_closed_just_before_a_pause_is_no_change_after_the_resume() {
 
     let compared = one_line(&log, "census after resume");
     assert_eq!(compared.field("changes"), Some("[]"));
+}
+
+/// The settled census splits the clients' dmabufs by where they stand when it is taken, not
+/// at the last idle maintenance (up to a second before): one shown since then counts as
+/// attached and unreleased, and the count of all is the same.
+#[test]
+fn the_settled_census_tells_a_dmabuf_shown_since_the_last_maintenance_as_attached() {
+    const SPLIT: [CensusKey; 4] = [
+        DMABUF_BUFFERS,
+        DMABUF_NEVER_ATTACHED,
+        DMABUF_ATTACHED_UNRELEASED,
+        DMABUF_RELEASED_IDLE,
+    ];
+    let _slot = GpuSlot::acquire();
+    let mut s = Session::start(&[]);
+    s.first_frame_alone();
+    let mut client = s.connect();
+    let toplevel = client.create_toplevel().expect("a toplevel");
+    s.until(&mut client, "the toplevel is configured", |_, c| {
+        c.is_configured(toplevel)
+    });
+    let buffer = s.fullscreen_dmabuf(&mut client);
+    let queued = s.queued();
+    client
+        .ack_configure_and_attach_buffer(toplevel, buffer)
+        .expect("the buffer commit");
+    s.until(&mut client, "the window's frame is queued", |s, _| {
+        s.queued() > queued
+    });
+    s.settle(&mut client);
+
+    let census = s.app.settled_census();
+
+    assert_eq!(SPLIT.map(|key| census.count(key)), [1, 0, 1, 0]);
+    s.end();
 }
 
 /// m2-plan 2.1 (3), O7: a hundred VT round trips with a client's window shown leave the
