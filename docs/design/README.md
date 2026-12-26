@@ -32,7 +32,6 @@
 - [エージェントの操作 API とリモート入力の検討経緯](remote-input-and-agent-plan.md) — wayvnc での操作は[実装済み](../daily-use.md#wayvnc-から操作する)です。
 - [HDR 出力のカーソル](../adr/0009-hdr-output-cursor.md) — 白の明るさと輪郭を実機で確認してから承認します。
 - Glass テーマでは、ウィンドウを `Drawn::Under` で描画すると枠のグラデーションが消えます。修正時は GPU テストを先に追加します。旧判断ログの J-12546 を参照してください。
-- `kokectl` から C# ポリシーにメッセージを送る機能 — 2026-12-24 に対応を延期しました。契約にイベントを 1 種類だけ追加し、結果は返さず、タイマーも設けない案です。定期実行は systemd timer から `kokectl` を呼べば代用できます。
 - 夜間の色温度調整 — `wlr-gamma-control` を公開していないため、wlsunset などは使えません。HDR と直接スキャンアウトを考慮すると、kokeWM の色変換に組み込む案が有力です。
 - カスタムモード — EDID にない解像度やリフレッシュレートを指定する機能です。2026-12-24 に当面は不要と判断しました。実装する場合は、確認がなければ元のモードに戻す仕組みが必要です。[ADR-030](../adr/0030-shell-protocols.md) の決定 21 に従い、output-management からの要求も適用しません。
 
@@ -52,6 +51,7 @@
 | Tier 5 | [テキストの影、カーソル、ワークスペース間の移動など](m8-stage5-freeze.md)・凍結候補 |
 | Tier 6 | [カーソル移動とタイル配置](../adr/0022-policy-contract-v2.md) |
 | Tier 7 | [ダイアログ、タグ、ベル](../adr/0022-policy-contract-v2.md#tier-7-のダイアログタグベル)・凍結候補 |
+| Tier 8 | [オーバーレイとメッセージ](../adr/0022-policy-contract-v2.md#tier-8-のオーバーレイとメッセージ)・凍結候補 |
 
 仕様変更時は [ADR-022](../adr/0022-policy-contract-v2.md) と[互換性テスト用の記述子](../../proto/kokewm/policy/v1/frozen/README.md)を確認してください。
 

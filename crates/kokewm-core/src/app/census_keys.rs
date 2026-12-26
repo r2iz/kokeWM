@@ -161,6 +161,9 @@ pub const IDLE_INHIBITORS: CensusKey = CensusKey::new("idle.inhibitors");
 /// PowerManagement's `Inhibit`), as koke-dbus last told the main loop (`app::idle`;
 /// judgment-log 138). Not client-scoped: the programs are no Wayland clients.
 pub const IDLE_DBUS_HOLDS: CensusKey = CensusKey::new("idle.dbus_holds");
+/// The overlays the policy shows (`app::osd`; ADR-047), from their first showing until they are
+/// gone. Not client-scoped.
+pub const OSD_OVERLAYS: CensusKey = CensusKey::new("osd.overlays");
 /// The IPC connections that subscribed to the events (m6-plan 4.7), from their subscription
 /// until they or their client go, with the bytes each holds of its own (its line in
 /// mid-send and its queued events; the snapshots they share are not counted). Not

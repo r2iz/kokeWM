@@ -64,6 +64,8 @@
   <ItemGroup>
     <!-- The version 7 frames (what clients say of their toplevels, the bell) are shared with koke-policy's tests. -->
     <None Include="../../proto/kokewm/policy/v1/testdata/tier7/*.frames" LinkBase="tier7" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The version 8 frames (the user's messages, the overlays) are shared with koke-policy's tests. -->
+    <None Include="../../proto/kokewm/policy/v1/testdata/tier8/*.frames" LinkBase="tier8" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <!-- koke-ir's shared data (the E0/E1 join): KIR1's op table, its typed semantics' cases, the grid

@@ -698,6 +698,66 @@ fn agent_ui_composites_only_while_the_panel_is_present() {
     assert!(matches!(outcome.primary, PrimaryOutcome::Scanout(_)));
 }
 
+/// A picture of the policy's (an overlay) is drawn over the encoded frame, so the frame is
+/// composited while it shows; the pointer keeps its plane, unless the user is asked something.
+#[test]
+fn an_overlay_of_the_policy_composites_and_keeps_the_cursor_plane() {
+    use crate::elements::effect::{Radii, RoundedArea, SdfShape};
+    use crate::elements::scanout::ScanoutShapeElement;
+    use smithay::backend::renderer::Color32F;
+    use smithay::backend::renderer::utils::CommitCounter;
+
+    let mut rig = Rig::with_planes(FakePlanes {
+        primary: true,
+        overlays: 1,
+        cursor: true,
+    });
+    rig.fixture
+        .state_mut()
+        .use_cursor_images(Box::new(FakeCursorTheme::with(&["default"])), 24);
+    rig.fixture.pointer_at(10.0, 10.0);
+    rig.settle();
+    rig.show_cursor = true;
+    let (flags, first, _, _) = rig.frame(Capture::None).unwrap();
+    assert!(flags.cursor && flags.primary);
+    rig.flip(first);
+    let picture = ScanoutShapeElement::picture(
+        Id::new(),
+        CommitCounter::default(),
+        "of no renderer: nothing to draw",
+        smithay::utils::Rectangle::new((2, 2).into(), (20, 10).into()),
+        1.0,
+    );
+    let shown = picture.clone();
+    let (flags, frame, outcome, _) = rig
+        .frame_with(Capture::None, |scene| scene.scanout_panels.push(shown))
+        .unwrap();
+    assert!(
+        flags.cursor && !flags.primary && !flags.overlay,
+        "{flags:?}"
+    );
+    assert_eq!(outcome.primary, PrimaryOutcome::Composited);
+    rig.flip(frame);
+
+    let asked = ScanoutShapeElement::group(vec![SdfShape::Fill {
+        area: RoundedArea {
+            rect: Rect::from_edges(2., 2., 50., 20.).unwrap(),
+            radii: Radii::SQUARE,
+        },
+        color: Color32F::new(0., 0.5, 0.5, 1.),
+    }]);
+    let (flags, frame, _, _) = rig
+        .frame_with(Capture::None, |scene| {
+            scene.scanout_panels.extend([asked.unwrap(), picture]);
+        })
+        .unwrap();
+    assert!(!flags.cursor && !flags.primary, "{flags:?}");
+    rig.flip(frame);
+    let (flags, _, outcome, _) = rig.frame(Capture::None).unwrap();
+    assert!(flags.primary && flags.cursor);
+    assert!(matches!(outcome.primary, PrimaryOutcome::Scanout(_)));
+}
+
 /// H-E7 and H-E8 through the planes: an abandoned flip leaves the held buffer unknown until
 /// the next flip retires it, and a turn-off retires every hold (the census back at 0).
 #[test]

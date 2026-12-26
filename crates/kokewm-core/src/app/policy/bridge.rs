@@ -405,8 +405,9 @@ pub(crate) fn manage(id: WindowId, new: &NewWindow, pointer: contract::Point) ->
 pub(crate) enum EffectError {
     #[error(transparent)]
     Geom(#[from] GeomError),
-    /// A declaration: a batch takes it apart from its commands (`koke_policy::bundle`).
-    #[error("{0} is a declaration, which a batch takes apart")]
+    /// A declaration or an overlay: a batch takes it apart from its commands
+    /// (`koke_policy::bundle`).
+    #[error("{0} is no change of the windows: a batch takes it apart")]
     Declaration(&'static str),
 }
 
@@ -484,7 +485,8 @@ pub(crate) fn effects(
         | Command::DeclareEffect(_)
         | Command::DeclareSimulation(_)
         | Command::SetSimulationRules(_)
-        | Command::DeclareOverview(_)) => {
+        | Command::DeclareOverview(_)
+        | Command::ShowOverlay(_)) => {
             return Err(EffectError::Declaration(declaration.name()));
         }
         // An answer to an open declared mode's Custom action: the app applies it at most once

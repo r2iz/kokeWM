@@ -77,6 +77,15 @@ C# ホストが `Hello` で対応バージョンの範囲を送り、[`koke-poli
 
 上限や条件は [ADR-035](../adr/0035-small-window-protocols-and-tier-7.md) を参照。
 
+## ポリシーのオーバーレイとメッセージ(Tier 8)
+
+- `kokectl policy message` の要求は [`app::ipc::answer`](../../crates/kokewm-core/src/app/ipc/answer.rs) が受け、[`app::policy::messages`](../../crates/kokewm-core/src/app/policy/messages.rs) が上限とホストの状態を確かめて `Event::Message` として送る。
+- `bundle::check` は `ShowOverlay` をほかのコマンドから取り分ける。[`koke_policy::overlay`](../../crates/koke-policy/src/overlay.rs) が 1 つずつ検査し、[`app::osd`](../../crates/kokewm-core/src/app/osd.rs) が寿命と配置を持つ。ウィンドウではないので、`wm::Windows` にも入力の当たり判定にも載らない。
+- レイアウトとモーションは装飾と同じ `koke-ui` と `app::ui::playback` で進める。`app::ui::paint` には、どのウィンドウにもない `WindowId` で載せる。
+- [`app::osd::layer`](../../crates/kokewm-core/src/app/osd/layer.rs) は、内容が変わったときだけ 1 枚のオフスクリーン画像に描く。フレームではその画像を不透明度付きでスキャンアウト専用の列に加える。フェード中は画像を描き直さない。
+
+寿命、重なり順、上限の理由は [ADR-047](../adr/0047-policy-overlays-and-messages.md) を参照。
+
 ## 入力とフォーカス
 
 ポリシーはフォーカスするウィンドウを選ぶ。キーボード入力を受け取るサーフェスは、ロック画面、パネル、ポップアップのグラブも考慮して [`app::focus`](../../crates/kokewm-core/src/app/focus.rs) が決める。

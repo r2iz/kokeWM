@@ -7,10 +7,12 @@
 //! ids and geometry at one place (`app::policy::bridge`), and the [`wire`] module converts
 //! the prost messages. A policy in another process talks to kokeWM through a [`session`].
 //! What kokeWM takes of the policy is checked here: commands and replies ([`check`]), a batch
-//! ([`bundle`]), the UI it declares ([`ui`]), its cursors ([`cursor`]) and the shape of its
+//! ([`bundle`]), the UI it declares ([`ui`]), its cursors ([`cursor`]), the overlays it shows
+//! ([`overlay`]) and the shape of its
 //! effects and simulations ([`effect`], [`simulation`]) and the wire form of its shaders
 //! ([`shader`]; version 4, whose caps are [`limits`]
-//! and whose config paths are [`config_symbols`]).
+//! and whose config paths are [`config_symbols`]), and so is what the user sends the policy
+//! ([`message`]).
 #![warn(missing_docs)]
 
 pub mod bundle;
@@ -24,6 +26,8 @@ pub mod effect;
 mod floating;
 pub mod groups;
 pub mod limits;
+pub mod message;
+pub mod overlay;
 pub mod overview;
 pub mod session;
 pub mod shader;

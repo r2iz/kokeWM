@@ -346,6 +346,8 @@ pub fn command(command: Command, world: &World) -> Result<Checked<Command>, Reje
         // Its shape is checked, and it is kept for the app, with the batch's other overview
         // changes (crate::overview).
         Command::DeclareOverview(_) => command,
+        // Checked with the batch's other overlays, after it (crate::overlay).
+        Command::ShowOverlay(_) => command,
         // The app matches it to an open mode's Custom action (or drops it).
         Command::Overview(_) => command,
         Command::WarpCursor(at) => {

@@ -79,6 +79,7 @@ mod lock;
 mod locker;
 mod mirroring;
 pub(crate) mod nested;
+mod osd;
 mod output;
 mod output_bindings;
 mod output_change;
@@ -224,6 +225,8 @@ pub struct State {
     agent_observe: agent_observe::Observations,
     agent_ui: agent_ui::AgentUi,
     bell: bell::Bell,
+    /// The overlays the policy shows for a time.
+    osd: osd::Osd,
     /// The pointer's cursor (`app::cursor`).
     cursor: cursor::PointerCursor,
     /// The drag between clients in progress (`app::dnd`).
@@ -424,6 +427,7 @@ impl State {
             agent_observe: agent_observe::Observations::default(),
             agent_ui: agent_ui::AgentUi::default(),
             bell: bell::Bell::default(),
+            osd: osd::Osd::default(),
             cursor,
             drag: None,
             drop_taken: false,

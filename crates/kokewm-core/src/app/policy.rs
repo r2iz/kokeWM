@@ -659,12 +659,13 @@ impl State {
     /// When the loop wakes for the policy next ([`Self::policy_due`]): a deadline of a
     /// request, a ping, the end of the handshake.
     pub(crate) fn policy_deadline(&self) -> Option<MonoTime> {
-        // The decorations' configures, hand-overs and notices wait on the policy's timer
-        // too (their work runs at the end of the loop it wakes: `app::ui::drive`).
+        // The decorations' configures, hand-overs and notices and the overlays wait on the
+        // policy's timer too (their work runs at the end of the loop it wakes: `app::ui::drive`).
         [
             self.policy.port.next_deadline(),
             self.decorations_deadline(),
             self.declared_copy_deadline(),
+            self.overlays_deadline(),
         ]
         .into_iter()
         .flatten()
@@ -844,6 +845,7 @@ impl State {
         let handed_over = self.policy.port.toggle_fallback();
         tracing::info!(handed_over, "handing the policy over to FloatingPolicy");
         if handed_over {
+            self.clear_overlays();
             self.overview_downgraded();
             self.freeze_last_good();
             self.freeze_declared_copy();
@@ -1540,6 +1542,7 @@ impl State {
             commands,
             declared,
             moves,
+            overlays,
             ..
         } = bundle;
         let fourth_stage = version >= 4 && !self.policy.given_up;
@@ -1651,6 +1654,7 @@ impl State {
         if groups_declared {
             self.overview_groups_changed();
         }
+        refused.extend(self.show_overlays(overlays));
         if !refused.is_empty() {
             self.tell_policy_event(Event::DeclarationsRefused(refused));
         }

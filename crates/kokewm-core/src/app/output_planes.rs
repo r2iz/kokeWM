@@ -47,6 +47,7 @@ use super::cursor::facts::scene_cursor_facts;
 use super::scanout_holds::{ScanoutHolds, ScanoutPlane};
 use super::stats::{CursorLine, PlaneLine};
 use crate::config::Config;
+use crate::elements::scanout::ScanoutShapeElement;
 use crate::elements::scene::{ScanoutTarget, SceneSnapshot};
 use crate::output::capture::CaptureEncode;
 use crate::output::drm::ScanoutDepth;
@@ -230,9 +231,10 @@ impl OutputPlanes {
             output
         } else {
             // A client-provided hardware cursor could obscure the consent dialog.
+            let consent = !(scene.scanout_panels.iter()).all(ScanoutShapeElement::is_picture);
             with_controls = OutputFacts {
                 indicator: true,
-                cursor_plane: None,
+                cursor_plane: output.cursor_plane.filter(|_| !consent),
                 ..output.clone()
             };
             &with_controls

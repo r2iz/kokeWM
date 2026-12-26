@@ -4,7 +4,7 @@
 use koke_geom::{OutputFrame, Rect, Scale120};
 
 use super::*;
-use crate::elements::effect::{Radii, RoundedArea};
+use crate::elements::effect::{Radii, RoundedArea, SharedSceneKey};
 use crate::elements::overlay::{OverlayCache, output_elements};
 use crate::elements::scene::SceneSnapshot;
 use crate::testkit::recording::{RecordedOp, RecordingRenderer};
@@ -150,4 +150,26 @@ fn a_failed_upload_of_a_dispensable_panel_hides_that_one_alone() {
     renderer.fail_imports(true);
     let next = panel(vec![text(&ScanoutTexture::new(text_raster("Deny")), 0, 0)]);
     assert_eq!(shown(&mut renderer, &mut cache, &[&name, &next]), 0);
+}
+
+/// A picture of the renderer that draws it needs no upload, and none of another's fails.
+#[test]
+fn a_picture_is_dispensable_and_of_its_own_renderer() {
+    let mut renderer = RecordingRenderer::new();
+    let mut cache = OverlayCache::new();
+    let at = Rectangle::new((30, 20).into(), (40, 10).into());
+    let texture = renderer.add_shared_scene(SharedSceneKey(1), (40, 10).into());
+    let commit = CommitCounter::from(3);
+    let picture = ScanoutShapeElement::picture(Id::new(), commit, texture, at, 0.5);
+    assert_eq!(picture.geometry(Scale::from(1.0)), at);
+    assert_eq!(picture.current_commit(), commit);
+    assert!(picture.opaque_regions(Scale::from(1.0)).is_empty());
+    assert!(picture.is_picture() && picture.is_dispensable());
+    renderer.fail_imports(true);
+    assert_eq!(shown(&mut renderer, &mut cache, &[&picture]), 1);
+    assert!(!picture.upload_failed());
+    let foreign = ScanoutShapeElement::picture(Id::new(), commit, "no texture", at, 0.5);
+    let written = panel(vec![fill(2., 2., 10., 10.)]);
+    assert!(!written.is_picture());
+    assert_eq!(shown(&mut renderer, &mut cache, &[&foreign, &written]), 2);
 }

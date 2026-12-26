@@ -39,6 +39,7 @@ mod counts;
 mod crossfades;
 mod ghosts;
 mod losses;
+mod overlays;
 mod shader_losses;
 mod shares;
 mod shots;

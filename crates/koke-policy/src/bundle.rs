@@ -23,7 +23,10 @@
 //! ([`crate::effect::check`]), and so are the simulations and their rules
 //! ([`Declared::simulations`], [`crate::simulation`]) and the overview modes
 //! ([`Declared::overviews`], [`crate::overview`]): the app applies them (m7-stage4-freeze 3).
-//! An `OverviewCommand` is no declaration: it is kept with the other commands.
+//! An `OverviewCommand` is no declaration: it is kept with the other commands. A `ShowOverlay`
+//! (version 8) is none either, but names the images a batch declares: the batch's are kept
+//! apart, in their order ([`Bundle::overlays`]), and checked as the app applies them
+//! ([`crate::overlay::check`]).
 
 use crate::check::{Checked, RefusedPart, Rejected};
 use crate::contract::{Command, OutputInfo, Rect, RefusedDeclaration, WindowInfo, World};
@@ -31,6 +34,7 @@ use crate::cursor::CursorChange;
 use crate::declarations::{Declared, Setting};
 use crate::effect::{self, EffectChange};
 use crate::groups::{self, GroupMove};
+use crate::overlay::OverlayChange;
 use crate::overview::{self, OverviewChange};
 use crate::simulation::{self, SimulationChange};
 use crate::ui::UiChange;
@@ -42,6 +46,8 @@ pub struct Bundle {
     pub commands: Vec<Checked<Command>>,
     /// What the batch does to each set of declarations.
     pub declared: Declared,
+    /// The overlays it shows and lets go, in their order.
+    pub overlays: Vec<OverlayChange>,
     /// What kokeWM changes of the groups after the batch (applied after the commands).
     pub moves: Vec<GroupMove>,
     /// The commands refused whole, by their place in the batch.
@@ -55,7 +61,7 @@ impl Bundle {
     /// declarations' items, then the effects of a wrong shape, then the simulations and rules
     /// of a wrong shape, then the overview modes of a wrong shape); empty when it took them
     /// all.
-    /// The UI's and the cursors' refusals come when they are applied.
+    /// The UI's, the cursors' and the overlays' refusals come when they are applied.
     pub fn declarations_refused(&self) -> Vec<RefusedDeclaration> {
         let mut refused = crate::check::declarations_refused(&self.refused_parts);
         refused.extend(self.declared.effects.iter().filter_map(EffectChange::told));
@@ -81,6 +87,7 @@ pub fn check(commands: Vec<Command>, world: &World, version: u32) -> Bundle {
     let mut bundle = Bundle {
         commands: Vec::new(),
         declared: Declared::default(),
+        overlays: Vec::new(),
         moves: Vec::new(),
         refused: Vec::new(),
         refused_parts: Vec::new(),
@@ -175,6 +182,13 @@ pub fn check(commands: Vec<Command>, world: &World, version: u32) -> Bundle {
                             why,
                         },
                     });
+                continue;
+            }
+            Command::ShowOverlay(show) => {
+                bundle.overlays.push(OverlayChange {
+                    index,
+                    show: show.clone(),
+                });
                 continue;
             }
             Command::ResetDeclarations => {

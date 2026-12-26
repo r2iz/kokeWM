@@ -546,7 +546,7 @@ sealed class GenerationalPolicy(
     }
 
     static bool IsUi(W.Command command) => command.KindCase is W.Command.KindOneofCase.UiDeclare
-        or W.Command.KindOneofCase.UiPatch or W.Command.KindOneofCase.DeclareCursor;
+        or W.Command.KindOneofCase.UiPatch or W.Command.KindOneofCase.DeclareCursor or W.Command.KindOneofCase.ShowOverlay;
 
     // `commands` as the policy sends them on its own: none, or one message.
     static List<W.FromPolicy> Sent(IReadOnlyList<W.Command> commands) =>

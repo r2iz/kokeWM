@@ -52,6 +52,7 @@ use super::ime_service::{self, Busctl};
 use super::ipc::{self, IpcTarget};
 use super::launch::{ClientEnv, ClientLauncher};
 use super::locker::LockReason;
+use super::osd::layer::OverlayLayers;
 use super::policy::remote::{ConnectionId, POLICY_FD_ENV, host_exit};
 use super::policy_host::{SOURCE_DIR, policy_host};
 use super::portal::{
@@ -121,6 +122,8 @@ pub(crate) struct Runtime {
     /// The thumbnails of the windows an overview mode shows, of `vk`'s generation
     /// (m4-plan E9, E13).
     thumbnails: Thumbnails,
+    /// The pictures of the overlays the policy shows, of `vk`'s generation.
+    overlays: OverlayLayers,
     completions: CompletionWatch<GpuDevice>,
     census: Census,
     /// When the census is logged (from the runtime's creation, the session's start).
@@ -230,6 +233,7 @@ impl Runtime {
             layers: WindowLayers::default(),
             frame_layers: BTreeMap::new(),
             thumbnails: Thumbnails::default(),
+            overlays: OverlayLayers::default(),
             completions,
             census,
             curve: CensusCurve::new(MonotonicClock.now()),
@@ -282,6 +286,12 @@ impl Runtime {
     #[cfg(all(test, feature = "gpu-tests"))]
     pub(crate) fn pending_ui_fills(&self) -> usize {
         self.state.ui_paint.pending_fills(&self.vk)
+    }
+
+    /// How many pictures of overlays it keeps.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn overlay_pictures(&self) -> usize {
+        self.overlays.len()
     }
 
     /// The current time of the session's clock.
@@ -1066,6 +1076,7 @@ impl Runtime {
         );
         // K6's picture gate on the frame's own pictures (D3 of judgment-log 142.1).
         self.state.declared_pictures_gate(id, &mut scene, target);
+        (self.overlays).attach(&mut self.state, &mut self.vk, id, &mut scene, target);
         scene
     }
 
@@ -1169,6 +1180,7 @@ impl Runtime {
         self.layers.dropped(&dropped);
         self.state.offscreen_dropped(&dropped);
         self.thumbnails.dropped(&dropped);
+        self.overlays.dropped(&dropped);
     }
 
     /// Whether it keeps the decorated layer of `window`'s shares at `scale` (judgment-log
@@ -1320,6 +1332,7 @@ impl Runtime {
         self.layers.new_generation();
         self.frame_layers.clear();
         self.thumbnails.clear();
+        self.overlays.clear();
         let outcome = gpu
             .discard_deferred(LOST_RETIRE_WAIT)
             .map_err(RecoveryError::Quiesce)?;
@@ -1378,10 +1391,11 @@ impl Runtime {
 
     /// The idle maintenance, in this order:
     ///
-    /// 1. sweeps the captures' offscreens, the windows' layers, the overviews' thumbnails and
-    ///    the renderer's caches ([`sweep_pictures`]: giving the offscreen images whose handles
-    ///    are gone back to its pool; ADR-005's M4 addendum), the client textures' imports no
-    ///    frame used lately, and the clients' dmabufs;
+    /// 1. sweeps the captures' offscreens, the pictures of the overlays that are gone, the
+    ///    windows' layers, the overviews' thumbnails and the renderer's caches
+    ///    ([`sweep_pictures`]: giving the offscreen images whose handles are gone back to its
+    ///    pool; ADR-005's M4 addendum), the client textures' imports no frame used lately, and
+    ///    the clients' dmabufs;
     /// 2. samples the open fds for the fd pressure (`app::fd_pressure`) and follows the
     ///    sample: a client the pressure sheds is ended (no_memory) and dispatched, which cleans
     ///    it up at once (C6-3 of judgment-log 145);
@@ -1400,6 +1414,7 @@ impl Runtime {
     /// be set up.
     fn maintain(&mut self) -> Result<(), GpuError> {
         self.offscreens.sweep();
+        self.overlays.sweep(&self.state);
         sweep_pictures(
             &self.state,
             &mut self.vk,
@@ -1673,6 +1688,7 @@ impl Runtime {
         self.vk.cancel_offscreen_draws();
         self.layers.clear();
         self.thumbnails.clear();
+        self.overlays.clear();
         self.offscreens.sweep();
         self.vk.sweep_caches();
         let gpu = gpu.and_then(|()| self.completions.settle(&self.clock, EXIT_GPU_TIMEOUT));
@@ -1702,6 +1718,7 @@ impl Runtime {
         self.offscreens.clear();
         self.layers.clear();
         self.thumbnails.clear();
+        self.overlays.clear();
         self.state.let_go_of_ui_textures();
         self.vk.sweep_caches();
         let gpu = gpu.and_then(|()| self.completions.settle(&self.clock, EXIT_GPU_TIMEOUT));

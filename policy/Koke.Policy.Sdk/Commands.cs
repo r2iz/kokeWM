@@ -188,6 +188,14 @@ public abstract record Command
     public sealed record DeclareCursor(CursorId Id, CursorDecl? Cursor) : Command;
 
     /// <summary>
+    /// Shows <paramref name="Overlay"/> as overlay <paramref name="Id"/> for its time (stage 8), in
+    /// place of what that one shows; null: it fades now. It is no declaration: a reset of the
+    /// declarations leaves it, and nothing brings it back. A policy's overlays are shown by the SDK
+    /// (<see cref="PolicyBuilder.Overlay"/>).
+    /// </summary>
+    public sealed record ShowOverlay(OverlayId Id, OverlayDecl? Overlay) : Command;
+
+    /// <summary>
     /// Declares effect <paramref name="Id"/> of the policy's (stage 4), which kokeWM runs on its
     /// own, in place of the one of that id before; null forgets it (rules that name it take their
     /// built-in effect). A reset of the declarations forgets them all. A policy's effects are

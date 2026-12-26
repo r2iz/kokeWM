@@ -96,6 +96,8 @@ public enum DeclarationKind
     Overview = 10,
     /// <summary>A shader the policy sent (stage 4): <see cref="RefusedDeclaration.Shader"/> is its key.</summary>
     Shader = 11,
+    /// <summary>An overlay the policy showed (stage 8): <see cref="RefusedDeclaration.DeclaredId"/> is its <see cref="OverlayId"/>'s value.</summary>
+    Overlay = 12,
 }
 
 /// <summary>Why kokeWM refused a declaration (stage 3).</summary>
@@ -298,4 +300,13 @@ public abstract record Event
     /// also while the screen is locked and whether or not it shows the bell itself.
     /// </summary>
     public sealed record Bell(WindowId? Window) : Event;
+
+    /// <summary>
+    /// The user sent the policy a message (<c>kokectl policy message NAME [BODY]</c>; stage 8): a
+    /// <paramref name="Name"/> of 1 to 64 UTF-8 bytes without control characters, and a
+    /// <paramref name="Body"/> of at most 4096, whose meaning is the policy's own. Any program of the
+    /// user's can send one, also while the screen is locked, so the body is input to check, not to
+    /// trust. kokeWM passes at most 64 on a second and waits for no answer.
+    /// </summary>
+    public sealed record Message(string Name, string Body) : Event;
 }

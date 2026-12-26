@@ -192,6 +192,7 @@ fn kind_name(kind: DeclarationKind) -> &'static str {
         DeclarationKind::SimulationRule => "SIMULATION_RULE",
         DeclarationKind::Overview => "OVERVIEW",
         DeclarationKind::Shader => "SHADER",
+        DeclarationKind::Overlay => "OVERLAY",
     }
 }
 

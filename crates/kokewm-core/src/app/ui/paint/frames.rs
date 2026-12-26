@@ -562,7 +562,8 @@ impl State {
                 windows.clone()
             };
             self.effects.follow_windows(&glassed);
-            self.ui_paint.follow_windows(windows);
+            let drawn: Vec<WindowId> = windows.into_iter().chain(self.overlay_keys()).collect();
+            self.ui_paint.follow_windows(drawn);
             self.ui_paint
                 .note_windows_followed(windows_gen, has_closing);
         }

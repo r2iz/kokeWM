@@ -1329,6 +1329,8 @@ mod tier5_activation;
 mod tier6_tiled;
 // What clients say of their toplevels, and the bell, from the seventh stage alone.
 mod tier7;
+// The user's messages and the overlays, from the eighth stage alone.
+mod tier8;
 mod workspace;
 // The homes end to end with the C# default host (m7 dog2, J-8150).
 mod homes_csharp;

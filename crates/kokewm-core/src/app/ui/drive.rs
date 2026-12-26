@@ -780,6 +780,7 @@ impl State {
         self.decorations_ran(ran, laid, now, &mut ui);
         self.ui.cpu.rates = ui.rates();
         self.decorations_spent(ui.finish());
+        self.run_overlays();
         self.let_go_of_released();
     }
 
@@ -798,6 +799,7 @@ impl State {
                 self.ui.windows.remeasure(id);
             }
             self.ui.emergency.remeasure();
+            self.remeasure_overlays();
         }
     }
 
@@ -832,6 +834,7 @@ impl State {
         self.decorations_ran(ran, laid, now, &mut ui);
         self.ui.cpu.rates = ui.rates();
         self.decorations_spent(ui.finish());
+        self.run_overlays();
         self.let_go_of_released();
     }
 

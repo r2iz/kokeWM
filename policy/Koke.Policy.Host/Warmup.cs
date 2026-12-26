@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Net.Sockets;
 using Koke.Policy.Sdk;
+using Koke.Policy.Sdk.Decorations;
 using Koke.Policy.Wire;
 using W = Koke.Policy.Wire.V1;
 
@@ -11,7 +12,9 @@ namespace Koke.Policy.Host;
 /// socket pair, so that kokeWM's first request is not JIT-cold (X2: the first request took
 /// 5–12 ms without it, 0.1 ms with it). It uses a policy of its own, built with the SDK's parts
 /// that a policy is made of (rules, placements, bindings, the window cycle, workspaces, event
-/// handlers), so that their code is warm too: the real policy sees only kokeWM.
+/// handlers, an overlay), so that their code is warm too: the real policy sees only kokeWM. The
+/// first overlay took 110–130 ms without it on a busy machine, past what a call may
+/// (<see cref="Watchdog.Limit"/>).
 /// </summary>
 static class Warmup
 {
@@ -20,22 +23,22 @@ static class Warmup
 
     public static async Task RunAsync()
     {
-        await InMemoryAsync();
+        await InMemoryAsync(Stream.Null);
         await OverSocketAsync();
     }
 
     static PolicySession Session(Stream input, Stream output) =>
-        new(input, output, new GenerationalPolicy(_ => Policy(), new GenerationLoader(), null, TimeProvider.System, TextWriter.Null, Name), Name);
+        new(input, output, new GenerationalPolicy(Policy, new GenerationLoader(), null, TimeProvider.System, TextWriter.Null, Name), Name);
 
-    // The parsers, the session, the mapping and the framing.
-    static async Task InMemoryAsync()
+    // The parsers, the session, the mapping and the framing. What the session sends goes to `sent`.
+    internal static async Task InMemoryAsync(Stream sent)
     {
         var input = new MemoryStream();
         var writer = new FrameWriter(input);
         await writer.WriteFrameAsync(Welcome());
         foreach (var message in Script()) await writer.WriteFrameAsync(message);
         input.Position = 0;
-        await Session(input, Stream.Null).RunAsync();
+        await Session(input, sent).RunAsync();
     }
 
     // The asynchronous socket path: awaited round trips over a private socket pair, each message
@@ -71,7 +74,7 @@ static class Warmup
     static W.ToPolicy Welcome() => new() { Welcome = new W.Welcome { ProtocolVersion = PolicySession.ProtocolVersion } };
 
     // The warm-up's policy: a little of everything the SDK builds policies of.
-    static IPolicy Policy() => new PolicyBuilder()
+    static IPolicy Policy(PolicyContext context) => new PolicyBuilder(context)
         .Place(Placement.OverParent().Or(Placement.Cascade()))
         .Rule(w => w.AppId == "warm-up-rule", r => r.Size(320, 200).Fullscreen().NoFocus())
         .CycleWindows("Alt+Tab", "Alt+Shift+Tab", includeHidden: false)
@@ -83,7 +86,33 @@ static class Warmup
         .ReturnWindowsHome()
         .Workspaces(columns: 2, rows: 2, switchWith: "Ctrl+Mod", takeWith: "Ctrl+Shift+Mod")
         .OnWindowMapped((c, w) => c.Raise(w.Id))
+        .Overlay(out var overlay)
+        .OnMessage(Name, (c, body) => overlay.Show(c, new Overlay(new Display(body)) { Margin = new Point(0, 1) }))
         .Build();
+
+    // A name, a bar and a number, as an overlay has them.
+    sealed class Display(string text) : Component
+    {
+        protected override Node Build(DecorationState state) => new Row
+        {
+            Width = 320,
+            Height = 56,
+            Padding = new UiEdges { Left = 20, Right = 20 },
+            Gap = 14,
+            AlignItems = UiAlign.Center,
+            CornerRadius = 16,
+            Background = Colour.FromHex("#101014E6"),
+            BorderWidth = 1,
+            BorderColour = Colour.White,
+            Colour = Colour.White,
+            FontSize = 14,
+            Children =
+            [
+                new Text(text) { Width = 48, TextAlign = UiTextAlign.End },
+                new Box { Key = text, RelativeWidth = 0.5f, RelativeHeight = 1, Grow = 1, Background = Colour.White, Animation = Spring.With(0.25, 1) },
+            ],
+        };
+    }
 
     // The callbacks the warm-up's policy declares (two of the cycle, one, eight of the workspaces).
     const uint Callbacks = 11;
@@ -134,5 +163,6 @@ static class Warmup
         yield return new W.ToPolicy { Event = new W.Event { ModifiersReleased = new W.Empty() } };
         yield return new W.ToPolicy { Event = new W.Event { OutputsChanged = new W.OutputsChanged { Outputs = { output } } } };
         yield return new W.ToPolicy { Event = new W.Event { WindowUnmapped = other } };
+        yield return new W.ToPolicy { Event = new W.Event { Message = new W.PolicyMessage { Name = Name, Body = Name } } };
     }
 }

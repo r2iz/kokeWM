@@ -22,7 +22,9 @@ pub mod shader;
 pub mod simulation;
 pub mod ui;
 
+use koke_policy::contract::ui::UiVec2;
 use koke_policy::contract::{DeclarationRefusal, EffectId, UiLimits, UiSlotId};
+use koke_policy::contract::{Overlay, OverlayAnchor, OverlayId, PolicyMessage, ShowOverlay};
 use proptest::collection::{btree_set, vec};
 use proptest::option;
 use proptest::prelude::*;
@@ -462,6 +464,7 @@ pub fn event() -> BoxedStrategy<Event> {
         Just(DeclarationKind::SimulationRule),
         Just(DeclarationKind::Overview),
         Just(DeclarationKind::Shader),
+        Just(DeclarationKind::Overlay),
     ];
     let refusal = prop_oneof![
         Just(DeclarationRefusal::Invalid),
@@ -541,6 +544,7 @@ pub fn event() -> BoxedStrategy<Event> {
                 pointer,
             }),
         option::of(window_id()).prop_map(Event::Bell),
+        (text(), text()).prop_map(|(name, body)| Event::Message(PolicyMessage { name, body })),
     ]
     .boxed()
 }
@@ -772,8 +776,45 @@ pub fn command() -> BoxedStrategy<Command> {
         simulation::rules().prop_map(Command::SetSimulationRules),
         overview::declare().prop_map(|declare| Command::DeclareOverview(Box::new(declare))),
         overview::command().prop_map(Command::Overview),
+        show_overlay().prop_map(|show| Command::ShowOverlay(Box::new(show))),
     ]
     .boxed()
+}
+
+/// An overlay shown or let go (version 8).
+pub fn show_overlay() -> BoxedStrategy<ShowOverlay> {
+    let anchor = prop_oneof![
+        Just(OverlayAnchor::Center),
+        Just(OverlayAnchor::Top),
+        Just(OverlayAnchor::Bottom),
+        Just(OverlayAnchor::Left),
+        Just(OverlayAnchor::Right),
+        Just(OverlayAnchor::TopLeft),
+        Just(OverlayAnchor::TopRight),
+        Just(OverlayAnchor::BottomLeft),
+        Just(OverlayAnchor::BottomRight),
+    ];
+    let margin = (-1e4_f32..1e4, -1e4_f32..1e4).prop_map(|(x, y)| UiVec2 { x, y });
+    let overlay = (
+        ui::node(),
+        option::of(output_id()),
+        anchor,
+        margin,
+        any::<u32>(),
+    )
+        .prop_map(|(tree, output, anchor, margin, duration_ms)| Overlay {
+            tree,
+            output,
+            anchor,
+            margin,
+            duration_ms,
+        });
+    (any::<u32>(), option::of(overlay))
+        .prop_map(|(id, overlay)| ShowOverlay {
+            id: OverlayId(id),
+            overlay,
+        })
+        .boxed()
 }
 
 pub fn tiled_edges() -> impl Strategy<Value = TiledEdges> {

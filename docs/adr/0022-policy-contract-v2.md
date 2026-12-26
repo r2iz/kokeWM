@@ -3,7 +3,7 @@
 
 2026-11-20 承認、一部置き換え済み（J-8260）。承認範囲はハンドシェイクと Tier 2〜4。決定 8 の GLSL と組み込みシェーダに関する 2 規定は Tier 4 から [ADR-032](0032-csharp-effects-and-shaders.md) の決定 2 を適用する。Tier 5 は実装済みの凍結候補で、最終凍結前に追加変更するにはユーザーの承認が必要になる。
 
-Tier 7 は 2026-12-24 に実装した凍結候補で、判断の理由は [ADR-035](0035-small-window-protocols-and-tier-7.md) にある。
+Tier 7 は 2026-12-24 に実装した凍結候補で、判断の理由は [ADR-035](0035-small-window-protocols-and-tier-7.md) にある。Tier 8 は 2026-12-27 に実装した凍結候補で、理由は [ADR-047](0047-policy-overlays-and-messages.md) にある。
 
 ## 背景
 
@@ -26,6 +26,7 @@ kokeWM と C# ポリシーホストは別々に更新できる。同じ [Protobu
 | 5 | M8 | テキストの影、ライブカーソル、ウィンドウの移動、共有状態とアイコン、ホバー通知、クリック由来のトークン |
 | 6 | 2026-12-17 | カーソル移動、タイルの辺の指定 |
 | 7 | 2026-12-24 | モーダルダイアログ、クライアントが付けたタグ、ベル |
+| 8 | 2026-12-27 | 一時的なオーバーレイ、ユーザーからのメッセージ |
 
 送信側はメッセージだけでなく、oneof、列挙値、フィールドを省略したときの意味も交渉済みの Tier に合わせる。kokeWM が未対応のコマンドを受信した場合は、その種類ごとに 1 回警告して拒否し、接続を維持する。
 
@@ -50,7 +51,8 @@ kokeWM と C# ポリシーホストは別々に更新できる。同じ [Protobu
 | M7 | [2, 4] | [2, 4] |
 | M8 | [2, 5] | [2, 5] |
 | 2026-12-17 以降 | [2, 6] | [2, 6] |
-| 現行 | [2, 7] | [2, 7] |
+| 2026-12-24 以降 | [2, 7] | [2, 7] |
+| 現行 | [2, 8] | [2, 8] |
 
 ### 5. 送信しなくなったフィールドもスキーマに残す
 
@@ -92,7 +94,7 @@ Tier 2 と 3 ではユーザーの GLSL を契約に含めず、組み込みシ�
 
 ### 12. UI ツリーの差分とロールを宣言する
 
-Tier 3 から `UiDeclare` で装飾を指定し、`UiPatch` で更新する。移動、リサイズ、閉じるなどのロールは Rust が処理する。`revision` が一致しない場合、スロット単位の更新には `STALE` を返し、ウィンドウ単位の更新は破棄する。`UiDeclare` の番号 3 は将来のオーバーレイ用に予約し、Tier 5 でも使用しない（J-5373、J-8400）。
+Tier 3 から `UiDeclare` で装飾を指定し、`UiPatch` で更新する。移動、リサイズ、閉じるなどのロールは Rust が処理する。`revision` が一致しない場合、スロット単位の更新には `STALE` を返し、ウィンドウ単位の更新は破棄する。`UiDeclare` の番号 3 は将来のオーバーレイ用に予約し、Tier 5 でも使用しない（J-5373、J-8400）。Tier 8 の一時的なオーバーレイは宣言ではないので、`ShowOverlay` で送り、この番号は予約のまま残す。
 
 ### 13. 外部からのウィンドウ操作はポリシーに問い合わせる
 
@@ -629,7 +631,7 @@ Sway のようなタイルのポリシーが、窓のクライアントに xdg-s
 
 ## Tier 7 のダイアログ、タグ、ベル
 
-kokeWM とホストが対応するバージョンは [2, 7]、SDK API は 7。値の決め方と画面での動作は [ADR-035](0035-small-window-protocols-and-tier-7.md) を参照。
+導入時に kokeWM とホストが対応していたバージョンはともに [2, 7]、SDK API は 7。値の決め方と画面での動作は [ADR-035](0035-small-window-protocols-and-tier-7.md) を参照。
 
 ### 追加フィールド
 
@@ -642,7 +644,7 @@ kokeWM とホストが対応するバージョンは [2, 7]、SDK API は 7。�
 
 `WindowInfo.tag` はポリシーが `SetTag` で付ける値で、クライアントの `toplevel_tag` とは関係しない。長すぎる文字列はエラーにせず、UTF-8 の文字境界で切り詰める。
 
-ポリシーから送るコマンドは増えていない。`kokectl` からポリシーにメッセージを送る機能とタイマーは、2026-12-24 にユーザーが延期を決めた。[検討中の変更](../design/README.md#検討中の変更)に残している。
+ポリシーから送るコマンドは増えていない。`kokectl` からポリシーにメッセージを送る機能は、2026-12-24 にユーザーが延期を決め、Tier 8 で加えた。タイマーは設けない。
 
 ### 送信条件と互換性
 
@@ -655,3 +657,34 @@ kokeWM とホストが対応するバージョンは [2, 7]、SDK API は 7。�
 ### 記述子と通信テスト
 
 記述子の候補は `tier7.binpb`（48,113 バイト、SHA-256 `b8b205d8c1b7fc9ecb202b2ce36ec4bb362abff6e30d585fd914ac53cf291ca0`）。Rust の `tier7.rs` と C# の `Tier7Tests` が、同じ `testdata/tier7/toplevels-and-bell.frames` を読む。`stage_seven_adds_only_what_clients_say_of_toplevels_and_the_bell_to_stage_six` で、Tier 6 からの差が上の表だけであることを確認する。
+
+## Tier 8 のオーバーレイとメッセージ
+
+kokeWM とホストが対応するバージョンは [2, 8]、SDK API は 8。寿命、描画、上限の理由は [ADR-047](0047-policy-overlays-and-messages.md) を参照。
+
+### 追加フィールド
+
+| 定義 | 内容 |
+|---|---|
+| `Event.message = 18` `PolicyMessage { name = 1; body = 2; }` | `kokectl policy message` の名前（1〜64 バイト、制御文字なし）と本文（4096 バイトまで）。全体で 1 秒に 64 件まで |
+| `Command.show_overlay = 27` `ShowOverlay` | オーバーレイを出す、出し直す、消す |
+| `ShowOverlay.id = 1` `OverlayId` | ポリシーが付ける番号。同じ番号は同じ場所を差し替える |
+| `ShowOverlay.tree = 2` | `UiNode`。省略すると消し、残りのフィールドは読まない |
+| `ShowOverlay.output = 3` | 省略するとポインターのある出力。知らない出力と消灯中の出力では何も出さない |
+| `ShowOverlay.anchor = 4` `OverlayAnchor` | 中央、4 辺、4 隅の 9 値。`tree` があれば必須 |
+| `ShowOverlay.margin = 5` | `UiVec2`。寄せた辺から内側への論理ピクセル |
+| `ShowOverlay.duration_ms = 6` | 0 は 1500。10000 に切り詰める |
+| `DeclarationKind.DECLARATION_KIND_OVERLAY = 12` | `DeclarationsRefused` の種類。`declared_id` に番号が入る |
+
+`ShowOverlay` はコマンドの束の中では宣言と同じく別に取り出す。束の画像を登録した後に検査し、拒否はほかの宣言の拒否と 1 つの `DeclarationsRefused` にまとめる。宣言ではないので、`ResetDeclarations`、宣言スナップショット、`last good` には関わらない。
+
+### 送信条件と互換性
+
+- kokeWM は Tier 7 以下のホストに `PolicyMessage` を送らず、`kokectl` に `unsupported` を返す。種類が `OVERLAY` の拒否も送らない。
+- ホストの `TierGate` は、Tier 7 以下の kokeWM へ送る束から `ShowOverlay` だけを除き、一度警告する。古いホストから届いた場合は `bundle::check` がこのコマンドだけを拒否する。
+- 新しいホストが古い kokeWM に接続すると、`OnMessage` は呼ばれず、`OverlaySlot.Show` は何も送らない。
+- 宣言スナップショットの形式は変わらない。
+
+### 記述子と通信テスト
+
+記述子の候補は `tier8.binpb`（48,972 バイト、SHA-256 `6429c7895d667991dfcc151319f18614b87ed5990d93b6ccdec0290df963cbd5`）。Rust の `tier8.rs` と C# の `Tier8Tests` が、同じ `testdata/tier8/` の `messages-to-policy.frames` と `show-overlay.frames` を読む。`osd-sample.frames` はサンプルのポリシーが実際に送る内容で、C# が書き、Rust の検査が受け入れることを確かめる。`compatibility.rs` では、Tier 7 からの差が上の表だけであることを確認する。

@@ -147,6 +147,10 @@ pub enum InvalidUi {
     /// edges, a backdrop), or more nodes than [`limits::MAX_CURSOR_NODES`].
     #[error("a cursor's tree with {0}")]
     NoCursorTree(&'static str),
+    /// An overlay's tree holds what an overlay has not (an input, a window, a backdrop), or
+    /// more nodes than [`limits::MAX_OVERLAY_NODES`]. Version 8.
+    #[error("an overlay's tree with {0}")]
+    NoOverlayTree(&'static str),
     /// A client area, or an ancestor of it, with `present`.
     #[error("node {0:?} holds the client area and has present")]
     PresentOverClientArea(UiNodeId),

@@ -13,6 +13,8 @@ use koke_resource::retire::GpuPoint;
 use smithay::backend::allocator::format::FormatSet;
 use smithay::backend::allocator::{Format, Fourcc, Modifier};
 use smithay::backend::renderer::Color32F;
+use smithay::backend::renderer::element::Id;
+use smithay::backend::renderer::utils::CommitCounter;
 use smithay::output::{Mode, Output, PhysicalProperties, Subpixel};
 use smithay::utils::{Buffer as BufferCoords, Rectangle};
 
@@ -22,7 +24,7 @@ use super::{
 };
 use crate::backend::nested::HostError;
 use crate::backend::nested::window::CommitPlan;
-use crate::elements::effect::BackdropEffect;
+use crate::elements::effect::{BackdropEffect, SharedSceneKey};
 use crate::elements::scene::{
     OverlayKey, PostWarp, SceneBackdrop, SceneCursor, SceneImage, SceneOverlay, ScenePost,
     SceneSnapshot, SceneSolid, SceneWindow,
@@ -1285,6 +1287,65 @@ fn a_panel_with_texts_is_drawn_in_order_on_the_scanout_alone() {
     assert!(!ops.iter().any(on_scanout), "{ops:?}");
     assert!(broken.upload_failed() && !first.upload_failed());
     release(&mut state, id);
+}
+
+/// A picture is drawn whole over the encoded frame with its opacity, only while something of
+/// it changes; one of another renderer's textures is not drawn.
+#[test]
+fn a_picture_is_drawn_on_the_scanout_alone_with_its_opacity() {
+    use crate::elements::scanout::ScanoutShapeElement;
+    let mut state = state();
+    let mut renderer = RecordingRenderer::new();
+    steady(&mut state, &mut renderer);
+    let texture = renderer.add_shared_scene(SharedSceneKey(1), (8, 4).into());
+    let id = Id::new();
+    let at = Rectangle::new((2, 1).into(), (8, 4).into());
+    let with = |commit: usize, opacity: f32| SceneSnapshot {
+        scanout_panels: vec![ScanoutShapeElement::picture(
+            id.clone(),
+            CommitCounter::from(commit),
+            texture.clone(),
+            at,
+            opacity,
+        )],
+        ..SceneSnapshot::default()
+    };
+    for (commit, opacity) in [(1, 0.5), (2, 1.0)] {
+        let scene = with(commit, opacity);
+        let (frame, _) = present(&mut state, &mut renderer, &scene).expect("it changed");
+        let drawn: Vec<_> = (renderer.frames().last().unwrap().ops.iter())
+            .filter(|op| !matches!(op, RecordedOp::Clear { .. }))
+            .collect();
+        let [
+            RecordedOp::ScanoutTexture {
+                texture: used,
+                at: corner,
+                tint,
+                dst,
+                damage,
+            },
+        ] = drawn[..]
+        else {
+            panic!("the picture alone: {drawn:?}");
+        };
+        assert_eq!(used, &texture);
+        assert_eq!((*corner, *dst), (at.loc, at));
+        assert_eq!(*tint, Color32F::from([opacity; 4]));
+        assert_eq!(damage[..], [Rectangle::from_size(at.size)]);
+        release(&mut state, frame);
+        assert_eq!(present(&mut state, &mut renderer, &scene), None, "at rest");
+    }
+
+    let foreign = ScanoutShapeElement::picture(Id::new(), CommitCounter::default(), 7, at, 1.0);
+    let scene = SceneSnapshot {
+        scanout_panels: vec![foreign],
+        ..SceneSnapshot::default()
+    };
+    let (frame, _) = present(&mut state, &mut renderer, &scene).expect("the old one goes");
+    let ops = &renderer.frames().last().unwrap().ops;
+    let on_scanout = |op: &RecordedOp| matches!(op, RecordedOp::ScanoutTexture { .. });
+    assert!(!ops.iter().any(on_scanout), "{ops:?}");
+    release(&mut state, frame);
 }
 
 /// J-5335, J-5350: the render state tells its scene's glass table at its render epoch, so a

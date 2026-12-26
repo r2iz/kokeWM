@@ -8,7 +8,7 @@
 //! policy gives (callbacks, groups, snap zones, cursors, UI nodes) are that policy's.
 //!
 //! The contract grows by versions (ADR-022 decision 2): what version 2 (M4), version 3 (M6),
-//! version 4 (M7) and version 5 (M8) added says so, and [`Command::version`], [`RequestKind::version`],
+//! version 4 (M7), version 5 (M8) and the versions after it added says so, and [`Command::version`], [`RequestKind::version`],
 //! [`Event::version`] and [`FromPolicy::version`] tell which version a message needs.
 
 mod animation;
@@ -18,6 +18,7 @@ mod effect;
 mod groups;
 mod image;
 mod limits;
+mod overlay;
 mod overview;
 mod shader;
 mod simulation;
@@ -41,6 +42,7 @@ pub use effect::{
 pub use groups::{ActivateGroupReply, GridCell, GroupDecl, GroupId, GroupSwitchCause};
 pub use image::DeclareImage;
 pub use limits::DeclarationLimits;
+pub use overlay::{Overlay, OverlayAnchor, OverlayId, PolicyMessage, ShowOverlay};
 pub use overview::{
     DeclareOverview, OverviewAction, OverviewBody, OverviewClosing, OverviewCommand,
     OverviewCommandKind, OverviewCustom, OverviewDrag, OverviewEntry, OverviewInput,
@@ -412,6 +414,8 @@ pub enum DeclarationKind {
     Overview,
     /// [`FromPolicy::DeclareShader`]. Version 4.
     Shader,
+    /// [`Command::ShowOverlay`]. Version 8.
+    Overlay,
 }
 
 impl DeclarationKind {
@@ -426,6 +430,7 @@ impl DeclarationKind {
             | Self::SimulationRule
             | Self::Overview
             | Self::Shader => 4,
+            Self::Overlay => 8,
         }
     }
 }
@@ -575,6 +580,9 @@ pub enum Event {
     /// window): at most one ring of a client in 500 ms is told. Version 7: a session of a
     /// lower version is not sent it ([`crate::tier::outgoing`]).
     Bell(Option<PolicyWindowId>),
+    /// The user sent the policy a message, within the bounds of [`crate::message`]. Version 8: a
+    /// session of a lower version is not sent it ([`crate::tier::outgoing`]).
+    Message(PolicyMessage),
 }
 
 impl Event {
@@ -597,6 +605,7 @@ impl Event {
             Self::OverviewCustom(_) | Self::ShaderRejected(_) => 4,
             Self::PointerHover { .. } => 5,
             Self::Bell(_) => 7,
+            Self::Message(_) => 8,
         }
     }
 }
@@ -985,6 +994,9 @@ pub enum Command {
         /// Its edges.
         edges: TiledEdges,
     },
+    /// Shows an overlay for a time, or lets it go now: no declaration, but checked, as one is,
+    /// after the batch ([`crate::overlay`]). Version 8.
+    ShowOverlay(Box<ShowOverlay>),
 }
 
 impl Command {
@@ -1019,6 +1031,7 @@ impl Command {
             Self::Overview(_) => "OverviewCommand",
             Self::WarpCursor(_) => "WarpCursor",
             Self::SetTiled { .. } => "SetTiled",
+            Self::ShowOverlay(_) => "ShowOverlay",
         }
     }
 
@@ -1066,6 +1079,7 @@ impl Command {
             | Self::SetSimulationRules(_)
             | Self::Overview(_) => 4,
             Self::WarpCursor(_) | Self::SetTiled { .. } => 6,
+            Self::ShowOverlay(_) => 8,
         }
     }
 }
