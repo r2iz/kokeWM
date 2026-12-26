@@ -1483,7 +1483,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// The census once the frames of the moment are let go of: the client buffers of the
     /// completed frames released, the renderer's caches swept of what died, and what the
     /// sweep let go of destroyed if the GPU is done with it (a retire destroys what earlier
-    /// ones deferred). The pause and the comparison after the resume measure it the same way.
+    /// ones deferred), and the clients' dmabufs told by where they stand now rather than at
+    /// the last idle maintenance. The pause and the comparison after the resume measure it
+    /// the same way.
     fn settled_census(&mut self) -> CensusSnapshot {
         let retire = |app: &mut Self| {
             if let Err(e) = app.runtime.retire() {
@@ -1493,6 +1495,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         retire(self);
         self.runtime.renderer_mut().sweep_caches();
         retire(self);
+        let now = self.runtime.now();
+        self.runtime.state_mut().sweep_dmabuf_buffers(now);
         self.runtime.state().census().snapshot()
     }
 
