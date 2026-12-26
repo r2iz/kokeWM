@@ -13,7 +13,7 @@
 | `HDR_OUTPUT_METADATA` | 0 | HDMI Static Metadata Type 1、SMPTE ST 2084、BT.2020、D65 |
 | `max bpc` | 8 | 10 |
 
-[同じリクエスト](../../crates/kokewm-core/src/backend/tty/color/request.rs) で `link-status` を Good にし、CRTC の `DEGAMMA_LUT` `CTM` `GAMMA_LUT` を恒等変換に戻す。リンクが BAD なら再トレーニングを促す。未対応のプロパティは SDR のデフォルト値を要求するときだけ省略し、その他は `Unsupported` を返す。非 atomic デバイスでは色設定を変更しない。
+[同じリクエスト](../../crates/kokewm-core/src/backend/tty/color/request.rs) で `link-status` を Good にし、CRTC の `DEGAMMA_LUT` と `CTM` を恒等変換に戻す。`GAMMA_LUT` にはクライアントのガンマランプを書き、ランプがない出力と HDR10 の出力では恒等変換に戻す（[ADR-046](0046-gamma-control.md)、2026-12-27）。リンクが BAD なら再トレーニングを促す。未対応のプロパティは SDR のデフォルト値を要求するときだけ省略し、その他は `Unsupported` を返す。非 atomic デバイスでは色設定を変更しない。
 
 `VRR_ENABLED` の値は kokeWM が決め、Smithay が書き込む。色のコミットでは読み取りに限る。切り替え後は最後のフリップで適用した値と照合し、異なれば警告して全面を再描画する。切り替え前の VRR 設定要求は新しい構成で再評価する。
 
@@ -47,7 +47,7 @@ i915 では `ALLOW_MODESET` なしのテストが 5 通りとも EINVAL にな�
 
 ### 5. 設定を適用するタイミングを限定する
 
-起動時は出力を停止し、色を設定してから最初のスキャンアウトを準備する。SDR 起動時も前のセッションの HDR 設定を消す。再有効化、リセット、スリープ復帰でも要求した色を適用する。VT を離れるときと `--tty-check` では変更しない。電源オフの出力は再点灯後に設定する。
+起動時は出力を停止し、色を設定してから最初のスキャンアウトを準備する。SDR 起動時も前のセッションの HDR 設定を消す。再有効化、リセット、スリープ復帰でも要求した色を適用する。VT を離れるときと `--tty-check` では変更しない。ただしガンマランプだけは、VT を離れる前に消す（ADR-046 の決定 7）。電源オフの出力は再点灯後に設定する。
 
 `kokectl output NAME hdr on|off [--sdr-white N] [--save]` で変更できる。`off` 時の基準白は次の HDR 用に保持する。`--save` は拒否された変更を保存しない。IPC の応答後にロールバックした場合は警告し、実際に表示している設定を次回の起点にする。
 

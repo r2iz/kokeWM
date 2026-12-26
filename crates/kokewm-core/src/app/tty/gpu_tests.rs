@@ -108,6 +108,7 @@ mod mirror;
 mod output_change;
 mod output_management;
 mod power;
+mod ramps;
 mod scanout;
 mod scene_replaced;
 mod seams;

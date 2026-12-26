@@ -16,6 +16,8 @@
 
 [`koke-color`](../../crates/koke-color/src/lib.rs) はサーフェスの色を共通の色空間へ変換する。ウィンドウごとのトーンマッピングや色域の調整は出力の特性に合わせる。最後に出力ごとの `EncodePlan` を使って SDR や HDR の信号に変換する。
 
+gammastep などのガンマランプはシェーダーではかけず、CRTC の `GAMMA_LUT` に書く。合成の後に効くため、直接スキャンアウトとカーソルプレーンはそのまま使え、キャプチャには写らない。[`app::gamma_control`](../../crates/kokewm-core/src/app/gamma_control.rs) が出力ごとのランプを持ち、[`tty::ramps`](../../crates/kokewm-core/src/app/tty/ramps.rs) がフレームの合間にランプだけのフリップで書く。[ADR-046](../adr/0046-gamma-control.md) を参照。
+
 シーンバッファで再描画する領域と、出力先バッファで更新する領域は異なる。[変更履歴](../../crates/koke-render/src/history/mod.rs) を使って、出力先が保持しているフレームからの差分を求める。
 
 | 出力先の buffer age | 更新範囲 |

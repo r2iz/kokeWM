@@ -1035,6 +1035,10 @@ impl HeadKms for FakeKms {
     fn leased_crtcs(&self) -> BTreeSet<u32> {
         self.leases.out.crtcs()
     }
+
+    fn drop_ramp(&mut self, connector: u32) {
+        ConnectorRamps::drop_ramp(self, connector);
+    }
 }
 
 impl FakeKms {

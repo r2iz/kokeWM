@@ -47,6 +47,7 @@ use super::mirror::{HeadMirror, mirror_showing};
 use super::outputs::configuration::{ConfigurationKms, HeadStart, PrepareError, PreparedIds};
 use super::outputs::{ChainHolder, DeviceHeads, Drive, HeadFacts, HeadKms};
 use super::power::HeadPower;
+use super::ramps::RampPacing;
 use super::vrr::{HeadVrr, VrrAsks, VrrCapability};
 use super::vrr_pacing::HeadPacing;
 use super::{TtyOutput, refresh_interval};
@@ -67,7 +68,9 @@ use crate::app::runtime::Runtime;
 use crate::app::stats::{FrameLog, StatsWriter};
 use crate::backend::tty::atomic_plan::EndState;
 use crate::backend::tty::card::primary_plane_formats;
-use crate::backend::tty::color::{ColorApplyError, ConnectorColorState, ConnectorColors};
+use crate::backend::tty::color::{
+    ColorApplyError, ConnectorColorState, ConnectorColors, ConnectorRamps,
+};
 use crate::backend::tty::device_test::TestError;
 use crate::backend::tty::kms::KmsDevice;
 use crate::backend::tty::lease::LeaseKms;
@@ -274,6 +277,8 @@ pub(crate) struct TtyHead<C: ScanoutChain> {
     pub(super) drawing: Option<FrameStart>,
     /// When the clock's timer is due.
     pub(super) timer: Option<MonoTime>,
+    /// When its output's gamma ramp may be written (`tty::ramps`).
+    pub(super) ramp: RampPacing,
     /// Per-output scene damage waiting to be submitted, excluding cursor-only updates.
     pub(super) scene_dirty: bool,
     pub(super) idle_wakeups: u64,
@@ -955,7 +960,7 @@ pub(crate) struct AppKms<'a, K, C> {
     pub(crate) make: &'a mut ChainMaker<K, C>,
 }
 
-impl<K: LeaseKms, C> HeadKms for AppKms<'_, K, C> {
+impl<K: LeaseKms + ConnectorRamps, C> HeadKms for AppKms<'_, K, C> {
     type Chain = C;
 
     fn create_chain(&mut self, connector: u32, drive: &Drive) -> Result<C, ScanoutError> {
@@ -965,9 +970,13 @@ impl<K: LeaseKms, C> HeadKms for AppKms<'_, K, C> {
     fn leased_crtcs(&self) -> BTreeSet<u32> {
         self.kms.leased_crtcs()
     }
+
+    fn drop_ramp(&mut self, connector: u32) {
+        self.kms.drop_ramp(connector);
+    }
 }
 
-impl<K: LeaseKms, C> ConfigurationKms for AppKms<'_, K, C> {
+impl<K: LeaseKms + ConnectorRamps, C> ConfigurationKms for AppKms<'_, K, C> {
     type Prepared = PreparedChain<K, C>;
 
     fn render_formats(&self) -> FormatSet {
@@ -1191,6 +1200,7 @@ impl<'k, K: ConnectorColors + LeaseKms, C: ScanoutChain + 'static> ChainHolder<A
                 callbacks: super::callbacks::Pacing::default(),
                 failures: FailureRun::default(),
                 render_target: None,
+                ramp: RampPacing::default(),
                 starts: RenderStarts::default(),
                 drawing: None,
                 timer: None,
