@@ -1,27 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 # 失敗することが分かっている GPU テスト
 
-2026-12-25 に Intel Arc A770 で `app::tty::gpu_tests` の全件に加え、ガラス、ミラー、閉じるアニメーション、カーソル、デバイスのテストを実行した。全 524 件中 15 件が失敗した。このうち以下の 14 件は、2026-12-24 の機能を追加する前の `bf53e7a1` でも失敗した。修正したテストは一覧から削除する。
-
-## 最初のフレームの次に、もう 1 枚のフレームが並ぶ
-
-テストでは、最初のフレームの後に保留中のフリップがないと仮定して記録を比較する。実際にはもう 1 枚がキューに入ることがある。
-
-電源とスリープ復帰のテストは、`first_frame_alone` で最初のフレームだけの状態にしてから始めるように修正した。次の 8 件も同じ方法で修正できる見込みだ。
-
-`app::tty::gpu_tests` の 7 件:
-
-- `a_failed_activation_is_retried_then_ends_the_session`
-- `a_failed_resume_ends_the_session_with_exit_code_1`
-- `a_second_activation_while_active_changes_nothing`
-- `a_vt_round_trip_is_asked_after_the_delay_rearmed_on_resume_and_stops_after_the_third`
-- `an_activation_while_a_retry_is_due_resets_the_device`
-- `an_activation_whose_hdr_state_kms_refuses_is_retried_with_sdr`
-- `without_debug_flags_an_idle_output_draws_nothing_more`
-
-`app::tty::gpu_tests::state_tables` の 1 件:
-
-- `a_hotplug_of_another_head_changes_nothing_of_this_heads_overlay_and_cursor_planes`
+2026-12-25 に Intel Arc A770 で `app::tty::gpu_tests` の全件に加え、ガラス、ミラー、閉じるアニメーション、カーソル、デバイスのテストを実行した。全 524 件中 15 件が失敗した。このうち 14 件は、2026-12-24 の機能を追加する前の `bf53e7a1` でも失敗した。修正したテストは一覧から削除し、残っているものだけを載せる。
 
 ## 原因が分かっていないもの
 
