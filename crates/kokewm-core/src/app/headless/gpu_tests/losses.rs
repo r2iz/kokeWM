@@ -277,6 +277,15 @@ fn map_decorated(
         c.is_synced(applied)
     });
     s.until(client, "the outputs settle", |s, _| s.settled());
+    // The session has no policy: the window shows the emergency frame, which goes to the draw
+    // path again once its texts' own measures come (the fonts load on the text worker's
+    // thread), over whatever decoration a test put there before.
+    s.until(
+        client,
+        "the emergency frame's texts are measured",
+        |s, _| s.app.runtime.state().ui_paint.texts_measured(),
+    );
+    s.until(client, "the outputs settle", |s, _| s.settled());
     (toplevel, window_ids(s)[0])
 }
 
