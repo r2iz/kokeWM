@@ -987,15 +987,27 @@ impl Midway for Slide {
     }
 }
 
-#[test]
-fn a_hundred_losses_in_the_middle_of_a_slide() {
-    let env = GpuTestEnv::new("a_hundred_losses_in_the_middle_of_a_slide");
-    let (mut s, mut client) = session(&env);
+/// A session with a window in each of two groups on a row, whose switch slides however long a
+/// loaded machine takes over it ([`Untimed`]).
+fn sliding_session(env: &GpuTestEnv) -> (Session, TestClient) {
+    let (mut s, mut client) = session(env);
+    s.app
+        .runtime
+        .state_mut()
+        .fx_mut()
+        .set_cpu_meter(std::rc::Rc::new(Untimed));
     s.map_white_window(&mut client);
     s.map_white_window(&mut client);
     let ids = window_ids(&s);
     groups_on_a_row(&mut s, &[(ids[0], 1), (ids[1], 2)]);
     s.until(&mut client, "the outputs settle", |s, _| s.settled());
+    (s, client)
+}
+
+#[test]
+fn a_hundred_losses_in_the_middle_of_a_slide() {
+    let env = GpuTestEnv::new("a_hundred_losses_in_the_middle_of_a_slide");
+    let (s, client) = sliding_session(&env);
     let mut slide = Slide::new(Duration::ZERO);
     hundred_losses(env, s, client, &mut slide);
     eprintln!(
@@ -1018,12 +1030,7 @@ fn losses_whose_rebuild_outlasts_the_simulations_step_in_the_middle_of_a_slide()
     let env = GpuTestEnv::new(
         "losses_whose_rebuild_outlasts_the_simulations_step_in_the_middle_of_a_slide",
     );
-    let (mut s, mut client) = session(&env);
-    s.map_white_window(&mut client);
-    s.map_white_window(&mut client);
-    let ids = window_ids(&s);
-    groups_on_a_row(&mut s, &[(ids[0], 1), (ids[1], 2)]);
-    s.until(&mut client, "the outputs settle", |s, _| s.settled());
+    let (s, client) = sliding_session(&env);
     let mut slide = Slide::new(MAX_SIM_ADVANCE + Duration::from_millis(100));
     losses(env, s, client, &mut slide, 3);
     assert_eq!(slide.jumped, 4, "each rebuild came after a jump");
