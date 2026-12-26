@@ -30,11 +30,10 @@
 | `device_lost::a_live_cursor_in_motion_goes_on_across_a_loss` | 作り直したデバイスの最初のフレームで、波紋を塗りつぶす色が合わない。10 秒でタイムアウトすることもある |
 | `device_lost::color::ten_losses_with_color_windows_on_the_screens` | デバイスロスト後に集計すると、取り付けた DMA-BUF が 2 枚解放されずに残る。何回目で失敗するかは一定しない |
 | `device_lost::color::a_loss_at_each_failure_stage_with_color_windows_on_the_screens` | 同上 |
-| `windows::closing::gpu_tests::a_rounded_windows_ghost_keeps_its_corners_on_the_gpu` | 閉じる途中の角の色が期待値と合わない |
-| `windows::closing::gpu_tests::a_refused_rounded_ghosts_surfaces_keep_their_corners_on_the_gpu` | テスト終了時に GPU オブジェクトが残っている |
 
 ## 負荷が高いと失敗することがあるもの
 
 - `power::kokectl_powers_the_heads_off_and_on` — 最初のフレームに続くフリップを待つため、消灯が遅れる。
 - `toggles_switch_the_color_and_a_refused_first_frame_rolls_back` — 実時間 600 ms 以内に 2 回の切り替えが完了することを前提にしている。
 - `effects::glass_gpu_tests::a_glass_past_the_area_keeps_its_blur_and_is_refreshed_through_the_app` — GPU が使用中だと失敗する。同じ GPU でゲームが動いているときに 1 回失敗し、単独では 8 回とも成功した。
+- `app::ui::drive::tests::loop_audit::over_many_loops_the_main_thread_builds_no_worker_tree_and_drops_no_revision` — 2000 周のうちにレイアウトのワーカーが追いつくことを前提にしている。`app::ui` などを並列に 9 回動かしたうち 1 回失敗し、単独では 10 回とも成功した。

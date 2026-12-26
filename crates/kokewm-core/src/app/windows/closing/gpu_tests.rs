@@ -680,16 +680,20 @@ fn keeps_its_frame_and_shadow_at(scale: Scale120, wire: &str, at_rest: (f64, f64
 /// UB4-7: the ghost of a window whose decoration rounds its client's corners keeps them for
 /// its close. A white window framed in opaque red with corners of 16 (its client's lower ones
 /// 13: the frame's less the insets of 3, about the same centres) closes with the zoom over the
-/// light window. A point inside the frame's arc and outside the client's (5.5 px in from the
+/// light window. A point half way between the frame's arc and the client's (5.75 in from the
 /// frame's lower-left corner on each axis) is the red frame in the last live frame and in the
 /// ghost's first (not the white client square over it); halfway, at that point of the mapped
 /// image, it is the red frame at the ghost's alpha over the light window, and the client's
-/// middle the white client at that alpha (W7C-R3-10: the colours, not a bound).
+/// middle the white client at that alpha (W7C-R3-10: the colours, not a bound). At the scale
+/// 2: the red band between the arcs is 4.5 px wide halfway, so that the pixel the mapped point
+/// falls in lies whole in it (at the scale 1 its 2.25 px leave that pixel on the arc's edge).
 #[test]
 fn a_rounded_windows_ghost_keeps_its_corners_on_the_gpu() {
+    let scale = Scale120::from_wire(240).expect("a scale");
+    let k = scale.as_f64();
     let mut gpu = desk(
         "a_rounded_windows_ghost_keeps_its_corners_on_the_gpu",
-        Scale120::ONE,
+        scale,
     );
     let mut frames = Frames::default();
     let mut client = gpu.fixture().connect().expect("a client");
@@ -703,10 +707,10 @@ fn a_rounded_windows_ghost_keeps_its_corners_on_the_gpu() {
     let rounded = framed_looking((width as u32, height as u32), look, None);
     let (toplevel, id) = map_decorated(&mut gpu, &mut client, rounded, AT);
     let frame = gpu.fixture().state().windows().rect(id).expect("its frame");
-    let corner = (frame.left() + 5.5, frame.bottom() - 5.5);
+    let corner = (frame.left() + 5.75, frame.bottom() - 5.75);
     let red = [255.0, 0.0, 0.0];
     let (live, _) = drawn_at(&mut gpu, &mut frames, MonotonicClock.now());
-    let pixel = at(&live, 1.0, corner.0, corner.1);
+    let pixel = at(&live, k, corner.0, corner.1);
     assert!(
         near(pixel, red, 2.0),
         "the live frame cuts the client's corner: {pixel:?}"
@@ -728,7 +732,7 @@ fn a_rounded_windows_ghost_keeps_its_corners_on_the_gpu() {
         "composed with its decoration: its image whole: {:?}",
         ghosts[0]
     );
-    let pixel = at(&first, 1.0, corner.0, corner.1);
+    let pixel = at(&first, k, corner.0, corner.1);
     assert!(
         near(pixel, red, 2.0),
         "the ghost's first frame keeps the client's corner cut: {pixel:?}"
@@ -744,7 +748,7 @@ fn a_rounded_windows_ghost_keeps_its_corners_on_the_gpu() {
         ghost.drawn.left() + (corner.0 - image.left()) * sx,
         ghost.drawn.top() + (corner.1 - image.top()) * sy,
     );
-    let pixel = at(&half, 1.0, x, y);
+    let pixel = at(&half, k, x, y);
     let red_halfway = over_light(red, ghost.alpha);
     assert!(
         near(pixel, red_halfway, 3.0),
@@ -758,7 +762,7 @@ fn a_rounded_windows_ghost_keeps_its_corners_on_the_gpu() {
         ghost.drawn.left() + (middle.0 - image.left()) * sx,
         ghost.drawn.top() + (middle.1 - image.top()) * sy,
     );
-    let pixel = at(&half, 1.0, x, y);
+    let pixel = at(&half, k, x, y);
     let white = over_light([255.0; 3], ghost.alpha);
     assert!(
         near(pixel, white, 3.0),
@@ -1010,6 +1014,7 @@ fn a_refused_rounded_ghosts_surfaces_keep_their_corners_on_the_gpu() {
     renderer
         .borrow_mut()
         .set_offscreen_budget(koke_render::Renderer::OFFSCREEN_BUDGET);
+    drop(renderer);
     let ghost = ghosts.first().expect("its ghost");
     assert_eq!(ghost.glasses, 0, "its surfaces alone: {ghost:?}");
     assert!(
