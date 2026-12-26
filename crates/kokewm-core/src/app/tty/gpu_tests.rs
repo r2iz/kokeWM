@@ -797,6 +797,15 @@ impl Session {
         self.journal.take();
     }
 
+    /// The HDR schedule comes to its toggle at `toggle` now, however long the session has run:
+    /// its timer fires within a millisecond.
+    fn come_to_toggle(&mut self, toggle: Duration) {
+        let now = self.app.runtime.now();
+        let just_before = toggle - Duration::from_millis(1);
+        self.app.started = MonoTime::from_since_origin(now.since_origin() - just_before);
+        self.app.arm_hdr_toggle(now);
+    }
+
     fn pause(&mut self) {
         self.app.on_session(SessionEvent::PauseSession);
     }
@@ -3325,17 +3334,29 @@ fn toggles_switch_the_color_and_a_refused_first_frame_rolls_back() {
     let stats = path.to_str().expect("a UTF-8 path");
     let mut s = Session::start(&[
         "--tty-hdr-toggle",
-        "100ms,300ms",
+        "20s,40s",
         "--debug-fail-hdr-first-frame",
         "2",
         "--stats",
         stats,
         "--census-check",
     ]);
-    s.first_frame();
+    s.first_frame_alone();
     let (counted, queued) = (debug_frames_counts(&mut s), s.queued());
 
-    let ((), log) = capture(|| s.run_for(Duration::from_millis(600)));
+    let ((), log) = capture(|| {
+        s.come_to_toggle(Duration::from_secs(20));
+        s.until_app("the switch to HDR is done", |s| {
+            *s.app.kms.written() == hdr() && !s.head().hdr.held() && !s.flip_pending()
+        });
+        assert!(s.app.hdr_timer.is_armed(), "for the next toggle");
+        s.come_to_toggle(Duration::from_secs(40));
+        s.until_app("the refused switch is rolled back", |s| {
+            debug_frames_counts(s).attempts.failed == counted.attempts.failed + 2
+                && !s.head().hdr.held()
+                && !s.flip_pending()
+        });
+    });
 
     // Judgment-log 146.3: the head counts the two refused frames (the second switch's first
     // frame and its retry) as failed attempts, and each frame the chain queued as submitted.

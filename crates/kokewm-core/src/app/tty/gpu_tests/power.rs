@@ -608,7 +608,7 @@ fn a_head_that_loses_master_while_turning_off_stays_off() {
 fn kokectl_powers_the_heads_off_and_on() {
     let _slot = GpuSlot::acquire();
     let mut s = Session::start(&[]);
-    s.first_frame();
+    s.first_frame_alone();
     s.power_all(false);
     assert!(s.journal.take().contains(&TtyEntry::TurnOff));
     assert_eq!(s.lit_and_powered(), (false, false));
