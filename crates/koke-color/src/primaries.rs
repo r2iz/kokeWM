@@ -17,6 +17,9 @@ const BRADFORD: Mat3 = Mat3([
     [0.0389, -0.0685, 1.0296],
 ]);
 
+/// The white of an ICC profile's connection space: D50, as ICC.1 writes it (7.2.16).
+pub const PCS_WHITE: [f64; 3] = [0.9642, 1.0, 0.8249];
+
 /// The CIE 1931 xy chromaticities of an RGB space's red, green and blue primaries and of
 /// its white point.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -237,7 +240,7 @@ pub fn rgb_to_rgb_adapted(from: &Primaries, to: &Primaries) -> Result<Mat3, Colo
     if from.white == to.white {
         return rgb_to_rgb(from, to);
     }
-    let adaptation = bradford(from.white, to.white)?;
+    let adaptation = bradford(white_xyz(from.white), white_xyz(to.white))?;
     let m = to.xyz_matrix()?.inverse()? * adaptation * from.xyz_matrix()?;
     if m.0.iter().flatten().all(|v| v.is_finite()) {
         Ok(m)
@@ -246,11 +249,23 @@ pub fn rgb_to_rgb_adapted(from: &Primaries, to: &Primaries) -> Result<Mat3, Colo
     }
 }
 
+/// The matrix from linear RGB in `from` to the XYZ of an ICC profile's connection space, whose
+/// white is D50 ([`PCS_WHITE`]) at Y = 1, with the Bradford chromatic adaptation.
+///
+/// Fails with [`ColorError::SingularMatrix`] if the primaries do not span a space.
+pub fn rgb_to_pcs(from: &Primaries) -> Result<Mat3, ColorError> {
+    Ok(bradford(white_xyz(from.white), PCS_WHITE)? * from.xyz_matrix()?)
+}
+
+/// The XYZ of the white point `[x, y]` at Y = 1.
+fn white_xyz([x, y]: [f64; 2]) -> [f64; 3] {
+    [x / y, 1.0, (1.0 - x - y) / y]
+}
+
 /// The Bradford adaptation of XYZ from the white `from` to the white `to` (both at Y = 1):
 /// a von Kries scaling in Bradford's cone space.
-fn bradford(from: [f64; 2], to: [f64; 2]) -> Result<Mat3, ColorError> {
-    let xyz = |[x, y]: [f64; 2]| [x / y, 1.0, (1.0 - x - y) / y];
-    let (source, target) = (BRADFORD.apply(xyz(from)), BRADFORD.apply(xyz(to)));
+fn bradford(from: [f64; 3], to: [f64; 3]) -> Result<Mat3, ColorError> {
+    let (source, target) = (BRADFORD.apply(from), BRADFORD.apply(to));
     let gain = |i: usize| target[i] / source[i];
     let scale = Mat3([
         [gain(0), 0.0, 0.0],

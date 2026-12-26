@@ -85,6 +85,7 @@ use std::io::{self, Write as _};
 use std::ops::{Deref, DerefMut};
 use std::os::fd::OwnedFd;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use calloop::{EventLoop, LoopHandle, LoopSignal};
@@ -113,6 +114,7 @@ use super::cli::{BackendConfig, LaunchConfig, ValidationMode};
 use super::clock::MonotonicClock;
 use super::clock_log;
 use super::control::{BackendControl, ConfigureMode, ControlError};
+use super::corrections::Corrections;
 use super::deadline::DeadlineTimer;
 use super::debug_scene::{DebugScene, PatternColor};
 use super::deferred::AppData;
@@ -222,6 +224,8 @@ pub(crate) struct TtyApp<C: ScanoutChain, K: KmsSession + ConnectorColors, V: Vt
     hotplug: TtyHotplug<K>,
     /// The connectors that are not the desktop's, and the clients' leases of them.
     leases: Leases,
+    /// The LUTs of the files that `wishes` corrects the monitors' colors with.
+    corrections: Corrections,
     /// `outputs.toml` asked for a monitor no CRTC is left for while a lease has one: it is read
     /// again once a lease gave one back.
     reload_waits_for_lease: bool,
@@ -503,6 +507,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             wishes,
             hotplug,
             leases,
+            corrections: Corrections::new(cfg.dirs.config.clone().unwrap_or_default(), {
+                let signal = signal.clone();
+                Arc::new(move || signal.wakeup())
+            }),
             reload_waits_for_lease: false,
             hotplug_timer: DeadlineTimer::new(handle.clone(), Self::on_hotplug_timer),
             desired: desired.clone(),
@@ -1813,6 +1821,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.tell_no_desktop();
         self.follow_auto_hdr();
         self.follow_output_settings();
+        self.follow_corrections();
         self.follow_luts();
         self.follow_device_config();
         self.follow_keyboard_leds();

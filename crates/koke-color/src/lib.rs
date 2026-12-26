@@ -59,6 +59,8 @@ pub use luminance::{DisplayLuminance, Nits, SignalLuminance};
 pub use lut3::{Lut3, tetrahedral};
 pub use mat3::Mat3;
 pub use output::{EncodePlan, OutputColor, PqParams};
-pub use primaries::{NamedPrimaries, Primaries, rgb_to_rgb, rgb_to_rgb_adapted};
+pub use primaries::{
+    NamedPrimaries, PCS_WHITE, Primaries, rgb_to_pcs, rgb_to_rgb, rgb_to_rgb_adapted,
+};
 pub use tonemap::ToneCurve;
 pub use transfer::{Tf, TransferFunction, sanitize};

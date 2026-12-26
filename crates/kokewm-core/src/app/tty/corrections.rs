@@ -22,10 +22,6 @@ use crate::output::drm::ScanoutChain;
 impl<C: ScanoutChain> DrivenHeads<C> {
     /// The frames of `head` go through `lut` from the next one on, or are shown as they are;
     /// so are those of a head that is driven later.
-    #[cfg_attr(
-        not(all(test, feature = "gpu-tests")),
-        expect(dead_code, reason = "the outputs' profiles set it (ADR-048)")
-    )]
     pub(super) fn show_through(&mut self, head: HeadId, lut: Option<Arc<Lut3>>) {
         match lut {
             Some(lut) => self.luts.insert(head, lut),
@@ -48,6 +44,18 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         OutputCorrection {
             lut: self.heads.lut(head),
             ramp: output.and_then(|h| self.runtime.state().gamma_ramp(h.id)),
+        }
+    }
+
+    /// Shows each connected monitor through the LUT of its profile's files, as far as they are
+    /// read; before a head is driven, so that its first frame is, and before the renders.
+    pub(super) fn follow_corrections(&mut self) {
+        let wanted = self.configured.heads().iter().filter_map(|head| {
+            let files = self.wishes.correction(&head.identity)?;
+            Some((head.id, &head.identity, files))
+        });
+        for (head, lut) in self.corrections.follow(wanted) {
+            self.heads.show_through(head, lut);
         }
     }
 

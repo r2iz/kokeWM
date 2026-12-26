@@ -25,6 +25,7 @@ mod compositor;
 mod config;
 mod content_rate;
 mod control;
+mod corrections;
 mod cursor;
 mod damage_route;
 mod deadline;

@@ -6,6 +6,7 @@ use super::{
     HeadMatch, MirrorWish, Mirroring, ModeSpec, OutputSettings, Overrides, Profile, Profiles,
     resolve,
 };
+use crate::app::corrections::CorrectionFiles;
 use crate::backend::tty::edid::head_identity;
 use crate::output::configure::{
     ColorOverrides, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadId, HeadIdentity, Mode,
@@ -83,6 +84,7 @@ fn by_connector(connector: &str, settings: OutputSettings) -> Profile {
             ..HeadMatch::default()
         },
         settings,
+        correction: CorrectionFiles::default(),
         mirror: Mirroring::default(),
     }
 }
@@ -96,6 +98,7 @@ fn by_monitor(identity: &HeadIdentity, settings: OutputSettings) -> Profile {
             connector: None,
         },
         settings,
+        correction: CorrectionFiles::default(),
         mirror: Mirroring::default(),
     }
 }
@@ -236,6 +239,7 @@ fn two_panels_without_a_serial_stay_distinct() {
             ..by_monitor(identity, OutputSettings::default()).matcher
         },
         settings,
+        correction: CorrectionFiles::default(),
         mirror: Mirroring::default(),
     };
     let saved = Profiles {
@@ -573,6 +577,7 @@ fn settings_merge_into_the_monitors_profile_or_a_new_one() {
             scale: Some(scale(2.0)),
             ..OutputSettings::default()
         },
+        correction: CorrectionFiles::default(),
         mirror: Mirroring::default(),
     });
     assert_eq!(profiles, expected);
@@ -610,6 +615,9 @@ fn a_save_into_a_profile_another_connected_monitor_shares_makes_one_of_its_own()
     for right_serial in ["B2", "A1"] {
         let heads = twins(right_serial);
         let (left, right) = (&heads[0], &heads[1]);
+        let correction = CorrectionFiles {
+            icc_profile: Some("u2720q.icc".into()),
+        };
         let shared = Profile {
             matcher: HeadMatch {
                 model: Some("U2720Q".into()),
@@ -620,6 +628,7 @@ fn a_save_into_a_profile_another_connected_monitor_shares_makes_one_of_its_own()
                 transform: Some(Transform::Flipped),
                 ..OutputSettings::default()
             },
+            correction: correction.clone(),
             mirror: Mirroring::default(),
         };
         let mut profiles = Profiles {
@@ -648,6 +657,7 @@ fn a_save_into_a_profile_another_connected_monitor_shares_makes_one_of_its_own()
                 ..OutputSettings::default()
             }
         );
+        assert_eq!(own.correction, correction);
         let desired = resolve(&heads, &profiles, &Overrides::default());
         let scale_of = |head: &Head| desired.get(head.id).expect("driven").scale;
         assert_eq!(scale_of(left), scale(2.0), "the saved monitor");
@@ -743,6 +753,7 @@ fn a_monitor_is_claimed_by_a_profile_that_names_it_and_turns_it_on() {
             ..HeadMatch::default()
         },
         settings: enabled(on),
+        correction: CorrectionFiles::default(),
         mirror: Mirroring::default(),
     };
     let headset = HeadIdentity {

@@ -86,6 +86,18 @@ impl OutputScene {
         !same
     }
 
+    /// Forgets a LUT that the GPU did not take: the next [`correct`](Self::correct) with it is
+    /// a change, and it is tried again.
+    pub(crate) fn forget_refused_correction(&mut self) {
+        self.correction.take_if(|c| c.is_refused());
+    }
+
+    /// As if the GPU had not taken the LUT.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn refuse_correction(&mut self) {
+        self.correction.as_mut().expect("a LUT").refuse();
+    }
+
     /// The LUT the frames are shown through now. An HDR encode shows its colors as they are:
     /// the scene keeps its LUT for a later SDR one.
     pub(crate) fn corrected_by(&self) -> Option<&Arc<Lut3>> {
@@ -211,6 +223,11 @@ impl OutputSceneOps for OutputScene {
 
     fn set_encode(&mut self, plan: &EncodePlan) {
         self.encode = *plan;
+    }
+
+    fn correct_as(&mut self, replaced: &Self) {
+        let lut = replaced.correction.as_ref().map(Correction::lut);
+        self.correction = lut.cloned().map(Correction::new);
     }
 
     fn is_stale(&self) -> bool {

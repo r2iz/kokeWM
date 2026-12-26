@@ -21,7 +21,8 @@ pub(in crate::vk_smithay) struct Correction {
 enum Image {
     NotMade,
     Made(ScanoutLut),
-    /// The frames are shown as they are, until another LUT or scene comes.
+    /// The frames are shown as they are, until another LUT or scene comes or the
+    /// configuration is reloaded.
     Refused,
 }
 
@@ -40,6 +41,12 @@ impl Correction {
     /// Whether the GPU did not take it.
     pub(super) fn is_refused(&self) -> bool {
         matches!(self.image, Image::Refused)
+    }
+
+    /// As if the GPU had not taken it.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(super) fn refuse(&mut self) {
+        self.image = Image::Refused;
     }
 
     /// Makes the image, unless it is there. An error is a lost device's.

@@ -9,6 +9,7 @@ use koke_color::Nits;
 use koke_geom::{Framebuffer, Point, Scale120, ScaleError, Size, Transform};
 
 use super::{Document, EntryProblem, ProfilesError, load, save, write_first};
+use crate::app::corrections::CorrectionFiles;
 use crate::app::profiles::{
     HeadMatch, MirrorFallback, MirrorProblem, MirrorWish, Mirroring, ModeSpec, OutputSettings,
     Overrides, Profile, Profiles, resolve,
@@ -81,6 +82,7 @@ fn the_example_of_the_plan_reads() {
                         vrr: None,
                         ..Default::default()
                     },
+                    correction: CorrectionFiles::default(),
                     mirror: Mirroring::default(),
                 },
                 Profile {
@@ -98,6 +100,7 @@ fn the_example_of_the_plan_reads() {
                         scale: Some(Scale120::ONE),
                         ..OutputSettings::default()
                     },
+                    correction: CorrectionFiles::default(),
                     mirror: Mirroring::default(),
                 },
             ],
@@ -126,6 +129,7 @@ fn every_field_reads() {
         hdr = true
         tearing = true
         sdr_10bit = true
+        icc_profile = "ioc.icc"
         peak = 600
         min = 0
         vrr = "always"
@@ -135,6 +139,12 @@ fn every_field_reads() {
 
     let profile = &profiles.outputs[0];
     assert_eq!(profile.matcher.connector.as_deref(), Some("DP-4"));
+    assert_eq!(
+        profile.correction,
+        CorrectionFiles {
+            icc_profile: Some("ioc.icc".into()),
+        }
+    );
     assert_eq!(
         profile.settings,
         OutputSettings {
@@ -837,6 +847,9 @@ fn every_kind() -> Profiles {
                     vrr: Some(VrrMode::OnDemand),
                     ..Default::default()
                 },
+                correction: CorrectionFiles {
+                    icc_profile: Some("profiles/my \"27\" 画面.icc".into()),
+                },
                 mirror: Mirroring::default(),
             },
             Profile {
@@ -856,6 +869,7 @@ fn every_kind() -> Profiles {
                     vrr: Some(VrrMode::Off),
                     ..OutputSettings::default()
                 },
+                correction: CorrectionFiles::default(),
                 mirror: Mirroring::default(),
             },
             Profile {
@@ -866,6 +880,7 @@ fn every_kind() -> Profiles {
                     connector: Some("DP-4".into()),
                 },
                 settings: OutputSettings::default(),
+                correction: CorrectionFiles::default(),
                 mirror: Mirroring {
                     wish: Some(MirrorWish::Of(HeadMatch {
                         make: Some("IOC".into()),

@@ -20,6 +20,8 @@ koke-anim = { path = "crates/koke-anim" }
 # M7 E0 (ADR-007, M7 E0 addendum; m7-plan 4.3): the intermediate form (KIR1) and its solver.
 koke-ir = { path = "crates/koke-ir" }
 koke-color = { path = "crates/koke-color" }
+# ADR-048: what the users' ICC profiles make of an output's colors.
+koke-correction = { path = "crates/koke-correction" }
 koke-resource = { path = "crates/koke-resource" }
 koke-gpu = { path = "crates/koke-gpu" }
 koke-render = { path = "crates/koke-render" }

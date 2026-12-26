@@ -81,6 +81,47 @@ fn check_config_exits_1_with_every_problem_on_its_own_line() {
     assert!(lines[1].contains("power.dpms_timeout"), "{lines:?}");
 }
 
+/// kokeWM starts with a profile it cannot use, and shows that output uncorrected.
+#[test]
+fn check_config_tells_which_color_files_cannot_be_used() {
+    let root = home();
+    let dir = root.path().join("cfg");
+    write(&dir, "");
+    let profiles = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let good = profiles.join("../koke-correction/tests/profiles/matrix-para.icc");
+    fs::copy(good, dir.join("good.icc")).expect("copied");
+    fs::write(dir.join("broken.icc"), "no profile").expect("written");
+    let output = |connector: &str, files: &str| {
+        format!("[[output]]\nmatch = {{ connector = \"{connector}\" }}\n{files}\n")
+    };
+    let outputs = [
+        output("DP-1", "icc_profile = \"good.icc\""),
+        output("DP-2", "icc_profile = \"broken.icc\""),
+        output("DP-3", "icc_profile = \"/none.icc\""),
+    ];
+    fs::write(dir.join("outputs.toml"), outputs.concat()).expect("written");
+
+    let checked = kokewm(
+        root.path(),
+        &["--check-config", "--config-dir", path(&dir)],
+        true,
+    );
+    assert_eq!(checked.status.code(), Some(0), "{checked:?}");
+    let lines: Vec<&str> = text(&checked.stderr).lines().collect();
+    let start = |n: usize| {
+        format!("kokewm: outputs.toml, [[output]] {n}: its colors will not be corrected: ")
+    };
+    let broken = dir.join("broken.icc");
+    let expected = [
+        format!("{}{}: it is not an ICC profile", start(2), broken.display()),
+        format!(
+            "{}/none.icc: No such file or directory (os error 2)",
+            start(3)
+        ),
+    ];
+    assert_eq!(lines, expected);
+}
+
 #[test]
 fn check_config_reads_the_default_directory_of_the_environment() {
     let root = home();

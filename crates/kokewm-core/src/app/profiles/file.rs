@@ -24,6 +24,7 @@ use super::{
     HeadMatch, MirrorFallback, MirrorProblem, MirrorWish, Mirroring, ModeSpec, OutputSettings,
     Overrides, Profile, Profiles, mirror, mirror_candidates,
 };
+use crate::app::corrections::CorrectionFiles;
 use crate::app::tty::color::{MIN_RANGE, PEAK_RANGE, REFERENCE_WHITE_RANGE};
 use crate::output::configure::{ColorOverrides, DesiredColor, DesiredOutputs, Head, HeadIdentity};
 use crate::output::vrr::VrrMode;
@@ -191,6 +192,9 @@ struct Entry {
     auto_hdr: Option<bool>,
     /// Enable blue-noise dithering.
     blue_noise: Option<bool>,
+    /// ICC profile of the monitor, applied while the output is SDR. A relative path starts
+    /// from the configuration directory.
+    icc_profile: Option<String>,
     /// Allow tearing for eligible fullscreen surfaces.
     tearing: Option<bool>,
     /// SDR white level in HDR, in cd/m².
@@ -494,6 +498,9 @@ impl Entry {
         Ok(Profile {
             matcher,
             settings,
+            correction: CorrectionFiles {
+                icc_profile: self.icc_profile,
+            },
             mirror,
         })
     }
@@ -704,6 +711,8 @@ const HEADER: &str = "\
 #   hdr        true for HDR10; sdr_white is SDR white in it, 80 to 480 cd/m²; peak and
 #              min are the display's luminance in it over its EDID's, 80 to 10000 and 0
 #              to 5 cd/m²
+#   icc_profile  the monitor's ICC profile, for its colors while it is SDR; a relative path
+#              starts from this file's directory
 #   vrr        off, on-demand (VRR while a fullscreen window, a game or a [[vrr.rule]] of
 #              config.toml asks for it; the default) or always
 #   tearing    true to opt in to atomic async page flips for eligible fullscreen surfaces
@@ -755,6 +764,7 @@ fn running(heads: &[Head], desired: &DesiredOutputs) -> Profiles {
             Some(Profile {
                 matcher: HeadMatch::of(&head.identity),
                 settings,
+                correction: CorrectionFiles::default(),
                 mirror: Mirroring::default(),
             })
         })
@@ -782,6 +792,7 @@ fn render(profiles: &Profiles) -> String {
     for Profile {
         matcher,
         settings,
+        correction,
         mirror,
     } in &profiles.outputs
     {
@@ -811,6 +822,9 @@ fn render(profiles: &Profiles) -> String {
                 .find(|(_, known)| *known == transform)
                 .expect("every transform has a name");
             text.push_str(&format!("transform = \"{name}\"\n"));
+        }
+        if let Some(path) = &correction.icc_profile {
+            text.push_str(&format!("icc_profile = {}\n", string(path)));
         }
         if let Some(noise) = settings.blue_noise {
             text.push_str(&format!("blue_noise = {noise}\n"));

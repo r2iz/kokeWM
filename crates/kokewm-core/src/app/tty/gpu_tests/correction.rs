@@ -2,7 +2,7 @@
 //! The LUT a head's frames go through (ADR-048), in the TTY loop on the real GPU, read back
 //! from the scanout buffers by an independent device: what the head shows and what a capture
 //! of it, a mirror, its planes and its cursor get, while it shows HDR and after, across a lost
-//! device and a new mode.
+//! device and a new mode; and the files that `outputs.toml` gives it.
 
 use std::sync::Arc;
 
@@ -14,6 +14,7 @@ use koke_timing::{ClockEvent, FrameClock as _};
 use smithay::backend::allocator::{Buffer as _, Fourcc};
 use wayland_client::protocol::wl_shm;
 
+use super::heads::edid;
 use super::output_change::{DESK, DP2, DP4, mode, on};
 use super::{MODE, Session};
 use crate::app::control::BackendControl as _;
@@ -389,6 +390,27 @@ fn a_head_starts_in_a_new_mode_with_its_lut() {
     s.end();
 }
 
+/// A new layout replaces the head's scene: the new one has the LUT at once, for a frame that
+/// is drawn before the loop's next turn.
+#[test]
+fn a_head_laid_out_again_keeps_its_lut() {
+    let _env = GpuTestEnv::new("a_head_laid_out_again_keeps_its_lut");
+    let (mut s, dir) = on(DESK);
+    let mut client = s.connect();
+    s.show_through(DP4, Some(strong()));
+    s.iterate(Some(&mut client));
+    let scale = |s: &Session| {
+        let output = &s.app.heads.get(DP4).expect("DP-4").output;
+        assert!(output.scene().corrected_by().is_some());
+        output.frame().scale()
+    };
+    let before = scale(&s);
+    std::fs::write(dir.path().join("outputs.toml"), desk_with("scale = 2")).expect("written");
+    s.app.reload_outputs();
+    assert_ne!(scale(&s), before, "the head is laid out again");
+    s.end();
+}
+
 /// A mirror composes its source's picture anew: the source's LUT is not on it, and its own is.
 #[test]
 fn a_mirror_goes_through_its_own_lut_alone() {
@@ -412,5 +434,135 @@ fn a_mirror_goes_through_its_own_lut_alone() {
     assert_through(&strong(), &mirror, &shown, "a corrected mirror");
     let shown = s.picture(DP2, &second);
     assert_eq!(shown.bytes, source.bytes, "its source");
+    s.end();
+}
+
+/// A profile whose `vcgt` takes black to [`TINTED_BLACK`].
+const TINTED: &[u8] =
+    include_bytes!("../../../../../koke-correction/tests/profiles/matrix-gamma-vcgt.icc");
+const TINTED_BLACK: [u8; 3] = [0, 0, 3];
+
+fn tinted() -> Lut3 {
+    let correction = koke_correction::Correction {
+        profile: Some(koke_correction::IccProfile::parse(TINTED).expect("a profile")),
+    };
+    correction.bake().expect("a LUT").expect("it corrects")
+}
+
+/// [`DESK`] with the lines `files` for DP-4.
+fn desk_with(files: &str) -> String {
+    DESK.replace(
+        "match = { connector = \"DP-4\" }\n",
+        &format!("match = {{ connector = \"DP-4\" }}\n{files}\n"),
+    )
+}
+
+/// `icc_profile` of `outputs.toml`: from the reload that reads it until the one that does not,
+/// but not while the file is broken, and on its own output alone.
+#[test]
+fn a_reload_puts_a_monitors_profile_on_and_takes_it_off() {
+    let env = GpuTestEnv::new("a_reload_puts_a_monitors_profile_on_and_takes_it_off");
+    let second = env.second_device();
+    let (mut s, dir) = on(DESK);
+    let mut client = s.connect();
+    s.show_windows(&mut client);
+    let (other, plain) = (
+        s.resting(&mut client, DP2, &second),
+        s.resting(&mut client, DP4, &second),
+    );
+    let write = |name: &str, bytes: &[u8]| {
+        std::fs::write(dir.path().join(name), bytes).expect("written");
+    };
+    let corrected = |s: &Session| s.app.heads.lut(DP4).is_some();
+
+    write("monitor.icc", TINTED);
+    let named = desk_with("icc_profile = \"monitor.icc\"");
+    write("outputs.toml", named.as_bytes());
+    s.app.reload_outputs();
+    s.until(&mut client, "the profile is read", |s, _| corrected(s));
+    let shown = s.resting(&mut client, DP4, &second);
+    assert_through(&tinted(), &plain, &shown, "DP-4 with its profile");
+    let shown = s.picture(DP2, &second);
+    assert_eq!(shown.bytes, other.bytes, "DP-2 has none");
+
+    write("monitor.icc", &TINTED[..300]);
+    s.app.reload_outputs();
+    s.until(&mut client, "the broken file is read", |s, _| !corrected(s));
+    let shown = s.resting(&mut client, DP4, &second);
+    assert_eq!(shown.bytes, plain.bytes, "DP-4 with a broken profile");
+
+    write("monitor.icc", TINTED);
+    s.app.reload_outputs();
+    s.until(&mut client, "the file is read again", |s, _| corrected(s));
+    write("outputs.toml", DESK.as_bytes());
+    s.app.reload_outputs();
+    let shown = s.resting(&mut client, DP4, &second);
+    assert_eq!(shown.bytes, plain.bytes, "DP-4 without a profile");
+    s.end();
+}
+
+/// The GPU did not take the LUT, for want of memory say: the colors are shown as they are
+/// until a reload, which tries again.
+#[test]
+fn a_reload_tries_a_lut_again_that_the_gpu_refused() {
+    let env = GpuTestEnv::new("a_reload_tries_a_lut_again_that_the_gpu_refused");
+    let second = env.second_device();
+    let (mut s, _dir) = on(DESK);
+    let mut client = s.connect();
+    s.show_through(DP4, Some(strong()));
+    let shown = s.resting(&mut client, DP4, &second);
+    assert_eq!(rgb(&shown, NOTHING.0, NOTHING.1), BLACK);
+
+    let h = s.app.heads.get_mut(DP4).expect("DP-4");
+    h.output.scene_mut().refuse_correction();
+    h.output
+        .invalidate_render_state(InvalidateReason::ColorChanged);
+    let id = h.id;
+    let state = s.app.runtime.state_mut();
+    state.redraw_scanout_of([id].into());
+    let shown = s.resting(&mut client, DP4, &second);
+    assert_eq!(rgb(&shown, NOTHING.0, NOTHING.1), [0; 3]);
+
+    s.app.reload_outputs();
+    let shown = s.resting(&mut client, DP4, &second);
+    assert_eq!(rgb(&shown, NOTHING.0, NOTHING.1), BLACK);
+    s.end();
+}
+
+/// The monitor that was on the connector had a profile, and the one plugged in there has none:
+/// no frame of it goes through the other's.
+#[test]
+fn a_monitor_is_never_shown_through_the_profile_of_another() {
+    let env = GpuTestEnv::new("a_monitor_is_never_shown_through_the_profile_of_another");
+    let second = env.second_device();
+    let (mut s, dir) = on(DESK);
+    let mut client = s.connect();
+    std::fs::write(dir.path().join("monitor.icc"), TINTED).expect("written");
+    let bnq =
+        "\n[[output]]\nmatch = { make = \"BNQ\", connector = \"DP-4\" }\nposition = [600, 0]\n";
+    let outputs = desk_with("icc_profile = \"monitor.icc\"") + bnq;
+    std::fs::write(dir.path().join("outputs.toml"), outputs).expect("written");
+    s.app.reload_outputs();
+    s.until(&mut client, "the profile is read", |s, _| {
+        s.app.heads.lut(DP4).is_some()
+    });
+    let shown = s.resting(&mut client, DP4, &second);
+    assert_eq!(rgb(&shown, NOTHING.0, NOTHING.1), TINTED_BLACK);
+
+    let before = s.driven()[&DP4].0;
+    s.app.kms.set_edid(DP4.0, edid("DP-4"));
+    s.udev.connectors_changed();
+    let mut blacks = Vec::new();
+    s.until(&mut client, "the other monitor shows a frame", |s, _| {
+        let swapped = s.driven().get(&DP4).is_some_and(|(id, _)| *id != before);
+        if swapped && s.chain_of(DP4).on_screen().is_some() {
+            let shown = s.picture(DP4, &second);
+            blacks.push(rgb(&shown, NOTHING.0, NOTHING.1));
+        }
+        !blacks.is_empty()
+    });
+    let shown = s.resting(&mut client, DP4, &second);
+    blacks.push(rgb(&shown, NOTHING.0, NOTHING.1));
+    assert!(blacks.iter().all(|&black| black == [0; 3]), "{blacks:?}");
     s.end();
 }
