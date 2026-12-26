@@ -3,8 +3,12 @@
 //! rasterized per scale on the CPU as premultiplied RGBA8 (ADR-031 decisions 3, 18–21; m6-plan
 //! 3 の 26, 3 の 36–38).
 //!
-//! - [`FontLibrary`]: which fonts load, the generic families' names, and the locale the
-//!   fallback chain sees (CJK by the language subtag: `ja-JP` sets kanji in Noto Sans CJK JP).
+//! - [`FontLibrary`]: which fonts load, the generic families' names, and the locale (CJK by
+//!   the language subtag: `ja-JP` sets kanji in Noto Sans CJK JP). The fonts are those a
+//!   [`FontMatcher`] orders for each style, or all of a directory's or the system's, which
+//!   the built-in fallback chain chooses among.
+//! - [`FontMatcher`]: what the caller gives to choose the fonts as the desktop's configuration
+//!   does; this crate reads the files it names and asks nothing of the desktop itself.
 //! - [`Typesetter`]: shapes runs (with the ellipsis and the fallback) into a bounded cache and
 //!   rasterizes a shape at a scale (`raster(run, scale)`): its glyphs in a color, or a text
 //!   shadow's mask of them ([`RasterPaint`], [`ShadowSpec`]; m8-plan 3.1). It is slow to make
@@ -24,8 +28,12 @@
 //! straight alpha in a [`RasterSpec`], premultiplied in a [`TextRaster`].
 
 mod cache;
+mod coverage;
+mod emoji;
+mod faces;
 mod fonts;
 mod glyphs;
+mod matching;
 mod measures;
 mod raster;
 mod shadow;
@@ -35,6 +43,7 @@ mod worker;
 
 pub use cache::{NoRoom, RasterCache, RasterCacheLimits, RasterUsage};
 pub use fonts::{Families, FontEpoch, FontLibrary};
+pub use matching::{FontFace, FontMatcher, FontQuery, MatchError};
 pub use measures::{LearnedMeasures, MeasureDiff};
 pub use raster::{
     MAX_RASTER_PIXELS, MAX_RASTER_SIDE, RasterError, RasterKey, RasterPaint, RasterSpec, RowBand,

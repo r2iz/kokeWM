@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -16,6 +17,7 @@ use super::motion::ButtonPaints;
 use super::rich::Rich;
 use super::samples::samples;
 use super::typography::{BitmapReason, Reader, SetLine, TextSet, Typeset, Typography};
+use crate::app::fontconfig::Fontconfig;
 use crate::input::OutputId;
 use crate::vk_smithay::scanout_picture::ScanoutPicture;
 
@@ -35,7 +37,7 @@ fn preview() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/panel-preview");
     std::fs::create_dir_all(&dir).unwrap();
     let mut text = Typography::default();
-    text.set_fonts(FontLibrary::system("ja_JP.UTF-8"));
+    text.set_fonts(FontLibrary::matched(Arc::new(Fontconfig), "ja_JP.UTF-8"));
     let (mut pictures, mut problems) = (Vec::new(), Vec::new());
     for (scale, name) in [(120, "1"), (150, "1.25"), (180, "1.5"), (240, "2")] {
         for sample in samples(Scale120::from_wire(scale).unwrap()) {

@@ -123,32 +123,22 @@ pub(crate) struct AgentConfig {
 }
 
 /// `[ui]`: the decorations' fonts (m6-plan 3 の 37): the names the generic families map to
-/// (`font_sans`, `font_serif`, `font_mono`), each 1 to 64 bytes.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize, garde::Validate)]
+/// (`font_sans`, `font_serif`, `font_mono`), each 1 to 64 bytes. Without one, fontconfig
+/// chooses.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Deserialize, garde::Validate)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 #[garde(allow_unvalidated)]
 pub(crate) struct UiConfig {
-    /// `font_sans` (default `"Noto Sans"`): `sans-serif`.
+    /// `font_sans` (default fontconfig's): `sans-serif`.
     #[garde(length(bytes, min = 1, max = 64))]
-    pub(crate) font_sans: String,
-    /// `font_serif` (default `"Noto Serif"`): `serif`.
+    pub(crate) font_sans: Option<String>,
+    /// `font_serif` (default fontconfig's): `serif`.
     #[garde(length(bytes, min = 1, max = 64))]
-    pub(crate) font_serif: String,
-    /// `font_mono` (default `"Noto Sans Mono"`): `monospace`.
+    pub(crate) font_serif: Option<String>,
+    /// `font_mono` (default fontconfig's): `monospace`.
     #[garde(length(bytes, min = 1, max = 64))]
-    pub(crate) font_mono: String,
-}
-
-impl Default for UiConfig {
-    fn default() -> Self {
-        let families = koke_text::Families::default();
-        Self {
-            font_sans: families.sans_serif,
-            font_serif: families.serif,
-            font_mono: families.monospace,
-        }
-    }
+    pub(crate) font_mono: Option<String>,
 }
 
 impl UiConfig {

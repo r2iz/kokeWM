@@ -281,7 +281,7 @@ impl Settings {
             ("ui.font_serif", &self.ui.font_serif),
             ("ui.font_mono", &self.ui.font_mono),
         ] {
-            if name.contains('\0') {
+            if name.as_deref().is_some_and(|name| name.contains('\0')) {
                 problems.push(Problem {
                     path: path.into(),
                     message: "a NUL character cannot be used".into(),

@@ -73,7 +73,7 @@ X11 のディスプレイ番号を確保するときは、[ソケットの管理
 
 バックエンドやポリシーとのやりとりは [`testkit`](../crates/kokewm-core/src/testkit/mod.rs) で再現できる。実際のクライアントを接続するテストは [`kokewm/tests/e2e`](../crates/kokewm/tests/e2e/) にある。
 
-文字描画のテストでは[同梱フォント](../crates/koke-text/tests/fonts/README.md)を使う。同じ太さの候補が複数あるときにファイルシステムの列挙順で字形が変わらないよう、`FontLibrary::from_dirs` は指定されたディレクトリの順に、各ディレクトリ内ではファイルパス順にフォントを登録する。通常のセッションでのシステムフォントの読み込みは fontconfig の設定に従う。
+文字描画のテストでは[同梱フォント](../crates/koke-text/tests/fonts/README.md)を使う。同じ太さの候補が複数あるときにファイルシステムの列挙順で字形が変わらないよう、`FontLibrary::from_dirs` は指定されたディレクトリの順に、各ディレクトリ内ではファイルパス順にフォントを登録する。通常のセッションでは fontconfig がフォントを選ぶ（[ADR-031](adr/0031-ui-tree-and-text.md#フォントの選択)）。`fc-match` を呼ぶテストは、同梱フォントだけを指す専用の `fonts.conf` を使う。
 
 [GitHub Actions の CI](../.github/workflows/ci.yml) はプルリクエスト、`main` への push、手動実行で起動する。HDR キャプチャのビルドに必要な PQ と HLG の定数を含む PipeWire の SPA ヘッダーを使えるよう、Ubuntu 26.04 上で次の 4 ジョブを並列に実行する。
 

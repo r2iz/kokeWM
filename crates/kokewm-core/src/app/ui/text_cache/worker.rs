@@ -21,6 +21,7 @@
 
 use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use calloop::LoopHandle;
 use calloop::ping::make_ping;
@@ -31,6 +32,7 @@ use koke_text::{
 
 use super::measure::{LayoutMeasure, MeasureCopy, MeasureFeed, MeasureNote, ShapeMeasures};
 use super::{TextCache, slot_owner};
+use crate::app::fontconfig::Fontconfig;
 use crate::wm::WindowId;
 
 /// The owner of the layouts' shape requests: no window's ([`slot_owner`] of a window has a
@@ -336,14 +338,13 @@ pub(crate) fn loop_wake<D: 'static>(
     handle
         .insert_source(source, |(), (), _| {})
         .map_err(|e| e.error)?;
-    Ok(std::sync::Arc::new(move || ping.ping()))
+    Ok(Arc::new(move || ping.ping()))
 }
 
 /// The fonts of the session's decorations (ADR-031 decision 20; m6-plan 3 の 37), the
 /// generic names mapped to `families` (`[ui]`): the fonts of `dir` alone when given
-/// (`--font-dir`: the e2e's bundled test fonts), else the system's fontconfig directories,
-/// for the locale of `LC_ALL`, `LC_CTYPE` or `LANG`; in this crate's tests the bundled test
-/// fonts only.
+/// (`--font-dir`: the e2e's bundled test fonts), else those fontconfig chooses for the locale
+/// of `LC_ALL`, `LC_CTYPE` or `LANG`; in this crate's tests the bundled test fonts only.
 pub(crate) fn session_fonts(families: Families, dir: Option<&Path>) -> FontLibrary {
     session_fonts_in(
         &session_locale(|name| std::env::var(name).ok()),
@@ -364,7 +365,7 @@ pub(crate) fn session_fonts_in(
             let bundled = Path::new(env!("CARGO_MANIFEST_DIR")).join("../koke-text/tests/fonts");
             FontLibrary::from_dirs([bundled], locale)
         }
-        None => FontLibrary::system(locale),
+        None => FontLibrary::matched(Arc::new(Fontconfig), locale),
     };
     library.with_families(families)
 }

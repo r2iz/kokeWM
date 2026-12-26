@@ -92,7 +92,7 @@ fn named_and_generic_families_map_through_the_library() {
     assert_eq!(face_at(&spans, 1), "NotoSansCJKsc-Regular");
 
     let families = Families {
-        monospace: "Noto Sans CJK JP".into(),
+        monospace: Some("Noto Sans CJK JP".into()),
         ..Families::default()
     };
     let mut t = Typesetter::load(

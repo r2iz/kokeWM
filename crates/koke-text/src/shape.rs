@@ -9,12 +9,13 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 use cosmic_text::{
-    Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Hinting, Metrics, Shaping,
-    Weight, Wrap, fontdb,
+    Attrs, AttrsList, Buffer, BufferLine, Ellipsize, EllipsizeHeightLimit, Family, FontSystem,
+    Hinting, LineEnding, Metrics, Shaping, Weight, Wrap, fontdb,
 };
 use sha2::{Digest, Sha256};
 
-use crate::fonts::{FontEpoch, FontLibrary};
+use crate::faces::{self, MatchedFaces};
+use crate::fonts::{FontEpoch, FontLibrary, LoadedFonts};
 use crate::glyphs::GlyphImages;
 use crate::raster::{self, RasterError, RasterPaint, RasterSpec, TextRaster};
 use crate::shadow::{self, ShadowWork};
@@ -155,6 +156,8 @@ struct Shaped {
     text: String,
     style: TextStyle,
     buffer: Buffer,
+    /// The bytes of the buffer's text before `text`.
+    lead: usize,
     metrics: ShapeMetrics,
     bytes: usize,
     used: u64,
@@ -166,6 +169,7 @@ struct Shaped {
 pub struct Typesetter {
     library: FontLibrary,
     fonts: FontSystem,
+    matched: Option<MatchedFaces>,
     glyphs: GlyphImages,
     epoch: FontEpoch,
     limits: TypesetterLimits,
@@ -181,9 +185,11 @@ pub struct Typesetter {
 impl Typesetter {
     /// Loads `library`'s fonts (the first epoch).
     pub fn load(library: &FontLibrary, limits: TypesetterLimits) -> Self {
+        let LoadedFonts { system, matched } = library.load();
         Self {
             library: library.clone(),
-            fonts: library.load(),
+            fonts: system,
+            matched,
             glyphs: GlyphImages::new(limits.glyph_images),
             epoch: FontEpoch::NONE.next(),
             limits,
@@ -200,7 +206,10 @@ impl Typesetter {
     /// Loads `library`'s fonts again (a new epoch): every shape of the old fonts goes.
     pub fn reload(&mut self, library: &FontLibrary) {
         self.library = library.clone();
-        self.fonts = library.load();
+        LoadedFonts {
+            system: self.fonts,
+            matched: self.matched,
+        } = library.load();
         self.glyphs = GlyphImages::new(self.limits.glyph_images);
         self.epoch = self.epoch.next();
         self.keys.clear();
@@ -214,9 +223,9 @@ impl Typesetter {
         self.epoch
     }
 
-    /// The faces the loaded fonts have.
+    /// The faces the loaded fonts have (a matcher's: those of `sans-serif`'s order).
     pub fn faces(&self) -> usize {
-        self.fonts.db().len()
+        (self.matched.as_ref()).map_or(self.fonts.db().len(), MatchedFaces::len)
     }
 
     /// Shapes `text` in `style` on one line within `room` logical px (infinite: no limit),
@@ -232,7 +241,12 @@ impl Typesetter {
         let text = text.replace(['\n', '\r'], " ");
         let room = room_of(key.room_64);
         let baseline = self.baseline(style);
-        let (buffer, natural, line) = self.lay_out(&text, style, room);
+        let LaidOut {
+            buffer,
+            lead,
+            natural,
+            line,
+        } = self.lay_out(&text, style, room);
         let ellipsized =
             style.overflow() == Overflow::Ellipsis && room.is_some_and(|room| natural > room);
         let width = match room {
@@ -240,7 +254,7 @@ impl Typesetter {
             Some(room) => natural.min(room),
             None => natural,
         };
-        let missing_glyphs = if self.fonts.db().is_empty() {
+        let missing_glyphs = if buffer.lines.is_empty() {
             !text.is_empty()
         } else {
             (buffer.layout_runs()).any(|run| run.glyphs.iter().any(|g| g.glyph_id == 0))
@@ -264,6 +278,7 @@ impl Typesetter {
                 text,
                 style: style.clone(),
                 buffer,
+                lead,
                 metrics: metrics.clone(),
                 bytes,
                 used: self.clock,
@@ -343,13 +358,15 @@ impl Typesetter {
     pub fn face_spans(&self, shape: ShapeId) -> Option<Vec<FaceSpan>> {
         let shaped = self.shapes.get(&shape)?;
         let mut spans: Vec<(Range<usize>, fontdb::ID)> = Vec::new();
-        for glyph in shaped.buffer.layout_runs().flat_map(|run| run.glyphs) {
+        let glyphs = shaped.buffer.layout_runs().flat_map(|run| run.glyphs);
+        for glyph in glyphs.filter(|glyph| glyph.start >= shaped.lead) {
+            let (start, end) = (glyph.start - shaped.lead, glyph.end - shaped.lead);
             match spans.last_mut() {
                 Some((bytes, id)) if *id == glyph.font_id => {
-                    bytes.start = bytes.start.min(glyph.start);
-                    bytes.end = bytes.end.max(glyph.end);
+                    bytes.start = bytes.start.min(start);
+                    bytes.end = bytes.end.max(end);
                 }
-                _ => spans.push((glyph.start..glyph.end, glyph.font_id)),
+                _ => spans.push((start..end, glyph.font_id)),
             }
         }
         Some(
@@ -382,33 +399,30 @@ impl Typesetter {
         self.glyphs.usage()
     }
 
-    /// `text` laid out without a room limit, then within `room` when it ellipsizes there:
-    /// the buffer, the natural width and the laid-out line's width.
-    fn lay_out(&mut self, text: &str, style: &TextStyle, room: Option<f32>) -> (Buffer, f32, f32) {
+    /// `text` laid out without a room limit, then within `room` when it ellipsizes there.
+    fn lay_out(&mut self, text: &str, style: &TextStyle, room: Option<f32>) -> LaidOut {
         let height = style.line_height();
-        if self.fonts.db().is_empty() {
+        let (line, lead) = match &mut self.matched {
+            Some(matched) => matched_line(matched, &mut self.fonts, text, style),
+            None => (table_line(&self.fonts, text, style), 0),
+        };
+        let mut buffer = Buffer::new_empty(Metrics::new(style.size(), height));
+        let Some(line) = line else {
             // No face at all (an empty `--font-dir`, a machine without fonts): cosmic-text's
             // shaping would panic on the worker's thread, so the run is set empty, without
             // glyphs or width (J-4814).
-            return (
-                Buffer::new_empty(Metrics::new(style.size(), height)),
-                0.0,
-                0.0,
-            );
-        }
-        let mut buffer = Buffer::new(&mut self.fonts, Metrics::new(style.size(), height));
-        let family = match style.family() {
-            FontFamily::SansSerif => Family::SansSerif,
-            FontFamily::Serif => Family::Serif,
-            FontFamily::Monospace => Family::Monospace,
-            FontFamily::Named(name) => Family::Name(name.as_str()),
+            return LaidOut {
+                buffer,
+                lead: 0,
+                natural: 0.0,
+                line: 0.0,
+            };
         };
-        let attrs = Attrs::new().family(family).weight(Weight(style.weight()));
+        buffer.lines = vec![line];
         let mut b = buffer.borrow_with(&mut self.fonts);
         b.set_wrap(Wrap::None);
         b.set_hinting(Hinting::Disabled);
         b.set_size(None, Some(height));
-        b.set_text(text, &attrs, Shaping::Advanced, None);
         b.shape_until_scroll(true);
         let natural = b.layout_runs().map(|run| run.line_w).fold(0.0, f32::max);
         let mut line = natural;
@@ -421,7 +435,12 @@ impl Typesetter {
             b.shape_until_scroll(true);
             line = b.layout_runs().map(|run| run.line_w).fold(0.0, f32::max);
         }
-        (buffer, natural, line)
+        LaidOut {
+            buffer,
+            lead,
+            natural,
+            line,
+        }
     }
 
     /// The primary family's baseline for `style` ("Ag" alone, so that no fallback face
@@ -435,8 +454,15 @@ impl Typesetter {
         if let Some(&baseline) = self.baselines.get(&key) {
             return baseline;
         }
-        let (buffer, _, _) = self.lay_out("Ag", style, None);
-        let baseline = buffer
+        // Clipped, no other face than the letters' is in the line, not the ellipsis's either.
+        let letters = TextStyle::new(
+            style.family().clone(),
+            style.size(),
+            style.weight(),
+            Overflow::Clip,
+        );
+        let laid_out = self.lay_out("Ag", &letters, None);
+        let baseline = (laid_out.buffer)
             .layout_runs()
             .next()
             .map_or(style.size(), |run| run.line_y);
@@ -462,7 +488,10 @@ impl Typesetter {
         for id in mapped {
             db.make_face_data_unshared(id);
         }
-        self.fonts = self.library.font_system(locale, db);
+        self.fonts = match &self.matched {
+            Some(_) => faces::font_system(locale, db),
+            None => self.library.font_system(locale, db),
+        };
         self.glyphs.release_fonts();
     }
 
@@ -486,6 +515,71 @@ impl Typesetter {
         }
     }
 }
+
+/// A run's line as cosmic-text laid it out.
+struct LaidOut {
+    buffer: Buffer,
+    /// The bytes of the buffer's text before the run's own.
+    lead: usize,
+    /// The width without a room limit.
+    natural: f32,
+    /// The width within the room.
+    line: f32,
+}
+
+/// `text` for cosmic-text to choose the faces of, from the style's family on through the
+/// library's fallback chain; none without a font.
+fn table_line(fonts: &FontSystem, text: &str, style: &TextStyle) -> Option<BufferLine> {
+    let family = match style.family() {
+        FontFamily::SansSerif => Family::SansSerif,
+        FontFamily::Serif => Family::Serif,
+        FontFamily::Monospace => Family::Monospace,
+        FontFamily::Named(name) => Family::Name(name),
+    };
+    let attrs = Attrs::new().family(family).weight(Weight(style.weight()));
+    (!fonts.db().is_empty()).then(|| line(text, AttrsList::new(&attrs)))
+}
+
+/// `text` in the faces of the matcher's order, and the bytes put before it; none when no
+/// face can be read.
+fn matched_line(
+    matched: &mut MatchedFaces,
+    fonts: &mut FontSystem,
+    text: &str,
+    style: &TextStyle,
+) -> (Option<BufferLine>, usize) {
+    // The ellipsis is a character of the style's as any other, in one face wherever it falls.
+    let ended = format!("{text}{ELLIPSIS}");
+    let mut runs = matched.set(fonts, &ended, style);
+    let Some(ellipsis) = runs.last().cloned() else {
+        return (None, 0);
+    };
+    if let Some(last) = runs.last_mut() {
+        last.bytes.end -= ELLIPSIS.len();
+    }
+    // cosmic-text sets the ellipsis in the face of the line's first character: one without
+    // a width where that is another.
+    let lead = match runs.first() {
+        Some(first) if style.overflow() == Overflow::Ellipsis && !first.same_face(&ellipsis) => {
+            NO_WIDTH
+        }
+        _ => "",
+    };
+    let mut attrs = AttrsList::new(&ellipsis.attrs());
+    for run in runs.iter().filter(|run| !run.bytes.is_empty()) {
+        let bytes = run.bytes.start + lead.len()..run.bytes.end + lead.len();
+        attrs.add_span(bytes, &run.attrs());
+    }
+    (Some(line(&format!("{lead}{text}"), attrs)), lead.len())
+}
+
+fn line(text: &str, attrs: AttrsList) -> BufferLine {
+    BufferLine::new(text, LineEnding::None, attrs, Shaping::Advanced)
+}
+
+const ELLIPSIS: &str = "\u{2026}";
+/// A zero width space.
+const NO_WIDTH: &str = "\u{200B}";
 
 /// The font files `db` holds mapped (cosmic-text maps a file when it reads a face of it):
 /// each file once, its mapping's bytes.

@@ -55,6 +55,7 @@ mod fd_limit;
 mod fd_loss_tests;
 pub(crate) mod fd_pressure;
 mod focus;
+mod fontconfig;
 mod frame_callbacks;
 mod frame_counts;
 #[cfg(all(test, feature = "testkit"))]

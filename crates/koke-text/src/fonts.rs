@@ -3,10 +3,16 @@
 //! chain (ADR-031 decision 20; m6-plan 3 の 37). Loading is the worker's: a system's fonts
 //! take tens of ms (M6 P0: 41–99 ms), never the main loop's.
 
+use std::cmp::Reverse;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use cosmic_text::{Fallback, FontSystem, PlatformFallback, fontdb};
 use unicode_script::Script;
+
+use crate::faces::MatchedFaces;
+use crate::matching::FontMatcher;
+use crate::style::FontFamily;
 
 /// Which fonts a [`Typesetter`](crate::Typesetter) or a [`TextWorker`](crate::TextWorker)
 /// loads, the names of the generic families, and the locale the fallback chain sees.
@@ -22,35 +28,53 @@ pub struct FontLibrary {
     /// Holds the worker before each shape until it is opened.
     #[cfg(test)]
     pub(crate) shape_gate: Option<std::sync::Arc<crate::worker::tests::Gate>>,
+    /// Stands for the system's font directories.
+    #[cfg(test)]
+    system_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
 enum Sources {
+    /// The faces the matcher names.
+    Matched(Arc<dyn FontMatcher>),
     /// The directories of the system's fontconfig configuration.
     System,
     /// These directories only (tests read the bundled fonts alone: m6-plan 6.5).
     Dirs(Vec<PathBuf>),
 }
 
-/// The names the generic families map to (`[ui] font_sans` and its kin).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The names the generic families map to (`[ui] font_sans` and its kin). None is the
+/// [`FontMatcher`]'s choice, or without a matcher Noto's family.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Families {
     /// `sans-serif`.
-    pub sans_serif: String,
+    pub sans_serif: Option<String>,
     /// `serif`.
-    pub serif: String,
+    pub serif: Option<String>,
     /// `monospace`.
-    pub monospace: String,
+    pub monospace: Option<String>,
 }
 
-impl Default for Families {
-    fn default() -> Self {
-        Self {
-            sans_serif: "Noto Sans".to_owned(),
-            serif: "Noto Serif".to_owned(),
-            monospace: "Noto Sans Mono".to_owned(),
-        }
+impl Families {
+    /// The families to ask a [`FontMatcher`] for when a text is to be in `family`.
+    pub(crate) fn asked_for(&self, family: &FontFamily) -> Vec<String> {
+        let (configured, generic) = match family {
+            FontFamily::SansSerif => (&self.sans_serif, "sans-serif"),
+            FontFamily::Serif => (&self.serif, "serif"),
+            FontFamily::Monospace => (&self.monospace, "monospace"),
+            FontFamily::Named(name) => return vec![name.clone()],
+        };
+        (configured.iter().cloned())
+            .chain([generic.to_owned()])
+            .collect()
     }
+}
+
+/// What a library's fonts are loaded into.
+pub(crate) struct LoadedFonts {
+    pub(crate) system: FontSystem,
+    /// The matcher's faces; none when cosmic-text chooses among the font system's.
+    pub(crate) matched: Option<MatchedFaces>,
 }
 
 /// The generation of the loaded fonts: it advances each time they are loaded, so that a
@@ -73,6 +97,12 @@ impl FontEpoch {
 }
 
 impl FontLibrary {
+    /// The faces `matcher` names, in its order, for `locale` (such as `ja_JP.UTF-8` or
+    /// `ja-JP`). When it names none as the fonts load, they are [`Self::system`]'s.
+    pub fn matched(matcher: Arc<dyn FontMatcher>, locale: &str) -> Self {
+        Self::new(Sources::Matched(matcher), locale)
+    }
+
     /// The fonts of the system's fontconfig directories, with the default families, for
     /// `locale` (such as `ja_JP.UTF-8` or `ja-JP`).
     pub fn system(locale: &str) -> Self {
@@ -95,6 +125,8 @@ impl FontLibrary {
             gate: None,
             #[cfg(test)]
             shape_gate: None,
+            #[cfg(test)]
+            system_dir: None,
         }
     }
 
@@ -114,16 +146,33 @@ impl FontLibrary {
         &self.families
     }
 
-    /// Loads the fonts into a font system: slow (it reads every font's tables), so only on
-    /// a thread that is not the main loop's.
-    pub(crate) fn load(&self) -> FontSystem {
+    /// Loads the fonts into a font system: slow (it asks the matcher, or reads every font's
+    /// tables), so only on a thread that is not the main loop's.
+    pub(crate) fn load(&self) -> LoadedFonts {
         #[cfg(test)]
         if let Some(gate) = &self.gate {
             gate.pass();
         }
+        if let Sources::Matched(matcher) = &self.sources {
+            let (matcher, families) = (matcher.clone(), self.families.clone());
+            match MatchedFaces::load(matcher, families, self.locale.clone()) {
+                Ok((system, matched)) => {
+                    return LoadedFonts {
+                        system,
+                        matched: Some(matched),
+                    };
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "the fonts could not be matched: the built-in table chooses among the system's");
+                }
+            }
+        }
         let mut db = fontdb::Database::new();
         match &self.sources {
-            Sources::System => db.load_system_fonts(),
+            Sources::System | Sources::Matched(_) => {
+                self.load_system(&mut db);
+                stand_in_weights(&mut db, self.generic_families().iter().chain(CJK_FAMILIES));
+            }
             Sources::Dirs(dirs) => {
                 for dir in dirs {
                     // Equally close fallback faces are tried in registration order.
@@ -145,10 +194,36 @@ impl FontLibrary {
                 }
             }
         }
-        db.set_sans_serif_family(self.families.sans_serif.clone());
-        db.set_serif_family(self.families.serif.clone());
-        db.set_monospace_family(self.families.monospace.clone());
-        self.font_system(self.locale.clone(), db)
+        let [sans_serif, serif, monospace] = self.generic_families();
+        db.set_sans_serif_family(sans_serif);
+        db.set_serif_family(serif);
+        db.set_monospace_family(monospace);
+        LoadedFonts {
+            system: self.font_system(self.locale.clone(), db),
+            matched: None,
+        }
+    }
+
+    /// `sans-serif`, `serif` and `monospace` without a matcher.
+    fn generic_families(&self) -> [&str; 3] {
+        let Families {
+            sans_serif,
+            serif,
+            monospace,
+        } = &self.families;
+        [
+            sans_serif.as_deref().unwrap_or("Noto Sans"),
+            serif.as_deref().unwrap_or("Noto Serif"),
+            monospace.as_deref().unwrap_or("Noto Sans Mono"),
+        ]
+    }
+
+    fn load_system(&self, db: &mut fontdb::Database) {
+        #[cfg(test)]
+        if let Some(dir) = &self.system_dir {
+            return db.load_fonts_dir(dir);
+        }
+        db.load_system_fonts();
     }
 
     /// A font system over `db` (loaded already) with the library's fallback chain.
@@ -199,28 +274,80 @@ impl Fallback for KokeFallback {
         if !matches!(script, Script::Han | Script::Bopomofo) {
             return PlatformFallback.script_fallback(script, locale);
         }
-        let locale = locale.to_ascii_lowercase();
-        let mut subtags = locale.split(['-', '_']);
-        let language = subtags.next().unwrap_or("");
-        let rest: Vec<&str> = subtags.collect();
-        match language {
-            "ja" => &["Noto Sans CJK JP"],
-            "ko" => &["Noto Sans CJK KR"],
-            "zh" if rest.contains(&"hk") || rest.contains(&"mo") => &["Noto Sans CJK HK"],
-            "zh" if rest.contains(&"tw") || rest.contains(&"hant") => &["Noto Sans CJK TC"],
+        match cjk_region(locale) {
+            Some("JP") => &["Noto Sans CJK JP"],
+            Some("KR") => &["Noto Sans CJK KR"],
+            Some("HK") => &["Noto Sans CJK HK"],
+            Some("TC") => &["Noto Sans CJK TC"],
             _ => &["Noto Sans CJK SC"],
         }
+    }
+}
+
+/// The families the fallback chain sets Han, kana and Hangul in.
+const CJK_FAMILIES: &[&str] = &[
+    "Noto Sans CJK JP",
+    "Noto Sans CJK KR",
+    "Noto Sans CJK HK",
+    "Noto Sans CJK TC",
+    "Noto Sans CJK SC",
+];
+
+/// Gives each of `families` a face of every hundredth weight it has none of: its nearest
+/// face (the heavier of two) under that weight. cosmic-text passes over a family without the
+/// weight asked for, and ends in the first face of any family, of whatever design.
+fn stand_in_weights<'a>(
+    db: &mut fontdb::Database,
+    families: impl IntoIterator<Item = &'a &'a str>,
+) {
+    for family in families {
+        let faces: Vec<fontdb::FaceInfo> = (db.faces())
+            .filter(|face| face.families.iter().any(|(name, _)| name == family))
+            .filter(|face| (face.style, face.stretch) == Default::default())
+            .cloned()
+            .collect();
+        for weight in (100..=900).step_by(100) {
+            let nearest = (faces.iter())
+                .min_by_key(|face| (face.weight.0.abs_diff(weight), Reverse(face.weight.0)));
+            if let Some(face) = nearest
+                && face.weight.0 != weight
+            {
+                db.push_face_info(fontdb::FaceInfo {
+                    weight: fontdb::Weight(weight),
+                    ..face.clone()
+                });
+            }
+        }
+    }
+}
+
+/// The region of Noto's CJK families whose forms a language (a BCP 47 tag) is written in;
+/// none for a language not written in Han.
+pub(crate) fn cjk_region(language: &str) -> Option<&'static str> {
+    let language = language.to_ascii_lowercase();
+    let mut subtags = language.split(['-', '_']);
+    let primary = subtags.next().unwrap_or("");
+    let rest: Vec<&str> = subtags.collect();
+    match primary {
+        "ja" => Some("JP"),
+        "ko" => Some("KR"),
+        "zh" if rest.contains(&"hk") || rest.contains(&"mo") => Some("HK"),
+        "zh" if rest.contains(&"tw") || rest.contains(&"hant") => Some("TC"),
+        "zh" => Some("SC"),
+        _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::matching::{FontFace, FontQuery, MatchError};
+    use crate::{Overflow, TextStyle, Typesetter, TypesetterLimits};
 
     #[test]
     fn explicit_fonts_break_fallback_ties_in_file_order() {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fonts");
-        let fonts = FontLibrary::from_dirs([dir], "ja-JP").load();
+        let fonts = FontLibrary::from_dirs([dir], "ja-JP").load().system;
         let faces: Vec<_> = fonts
             .db()
             .faces()
@@ -228,6 +355,48 @@ mod tests {
             .map(|face| face.post_script_name.as_str())
             .collect();
         assert_eq!(faces, ["NotoSansCJKjp-Regular", "NotoSansCJKsc-Regular"]);
+    }
+
+    #[derive(Debug)]
+    struct NoFontconfig;
+
+    impl FontMatcher for NoFontconfig {
+        fn faces(&self, _query: &FontQuery) -> Result<Vec<FontFace>, MatchError> {
+            Err(MatchError::new("not installed"))
+        }
+    }
+
+    /// The faces that set `text` at `weight` from `library`'s fonts.
+    fn faces_of(library: &FontLibrary, text: &str, weight: u16) -> Vec<String> {
+        let mut typesetter = Typesetter::load(library, TypesetterLimits::default());
+        let style = TextStyle::new(FontFamily::SansSerif, 20.0, weight, Overflow::Clip);
+        let shape = typesetter.shape(text, &style, f32::INFINITY);
+        let spans = typesetter
+            .face_spans(shape.id)
+            .expect("the shape is cached");
+        spans.into_iter().map(|span| span.face).collect()
+    }
+
+    /// Without fontconfig the system's fonts are chosen by the table, whose family sets a
+    /// weight it has no face of in its nearest: cosmic-text alone looks past a family without
+    /// the weight, and ended in the first face of any (the JP one here, a serif one where
+    /// the report came from).
+    #[test]
+    fn without_a_matcher_the_tables_family_sets_a_weight_it_lacks() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fonts");
+        for weight in [100, 400, 600, 900] {
+            let mut library = FontLibrary::matched(Arc::new(NoFontconfig), "zh_CN.UTF-8");
+            library.system_dir = Some(dir.clone());
+            assert_eq!(
+                faces_of(&library, "端", weight),
+                ["NotoSansCJKsc-Regular"],
+                "{weight}"
+            );
+        }
+        let mut library = FontLibrary::system("zh_CN.UTF-8");
+        library.system_dir = Some(dir);
+        assert_eq!(faces_of(&library, "k", 600), ["NotoSans-Bold"]);
+        assert_eq!(faces_of(&library, "k", 500), ["NotoSans-Regular"]);
     }
 
     #[test]

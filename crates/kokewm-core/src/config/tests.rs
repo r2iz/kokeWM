@@ -1423,7 +1423,7 @@ fn the_policy_cursor_of_captures_is_the_theme_unless_set() {
 }
 
 /// `[ui]` (m6-plan 3 の 37): `font_sans`, `font_serif` and `font_mono` name the families the
-/// generic names map to (Noto's by default); an empty name, one past 64 bytes, a NUL or
+/// generic names map to (none by default: fontconfig's choice); an empty name, one past 64 bytes, a NUL or
 /// another key is a problem at its path.
 #[test]
 fn the_ui_fonts_name_the_generic_families() {
@@ -1436,13 +1436,13 @@ fn the_ui_fonts_name_the_generic_families() {
     assert_eq!(
         config.ui.families(),
         koke_text::Families {
-            sans_serif: "Inter".into(),
-            serif: "Source Serif 4".into(),
-            monospace: "Iosevka".into(),
+            sans_serif: Some("Inter".into()),
+            serif: Some("Source Serif 4".into()),
+            monospace: Some("Iosevka".into()),
         }
     );
     let config = parse("[ui]\nfont_sans = \"Inter\"\n").expect("a configuration");
-    assert_eq!(config.ui.font_serif, defaults.serif, "the others stay");
+    assert_eq!(config.ui.font_serif, None, "the others stay");
     let long = "x".repeat(65);
     for (text, path) in [
         ("[ui]\nfont_sans = \"\"\n".to_owned(), "ui.font_sans"),

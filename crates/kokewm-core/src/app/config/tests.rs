@@ -719,11 +719,11 @@ fn the_decorations_fonts_follow_ui_and_the_font_dir() {
     assert_eq!(families(&r), koke_text::Families::default());
     let config = crate::config::parse("[ui]\nfont_sans = \"Noto Sans CJK JP\"\n").expect("ok");
     r.state.use_config(config);
-    assert_eq!(families(&r).sans_serif, "Noto Sans CJK JP");
+    assert_eq!(families(&r).sans_serif.as_deref(), Some("Noto Sans CJK JP"));
     r.state.set_font_dir(Some("/fonts/test".into()));
     assert_eq!(
-        families(&r).sans_serif,
-        "Noto Sans CJK JP",
+        families(&r).sans_serif.as_deref(),
+        Some("Noto Sans CJK JP"),
         "the families stay with another directory"
     );
     r.state.use_config(Config::default());

@@ -1443,27 +1443,24 @@
       "additionalProperties": false
     },
     "UiConfig": {
-      "description": "`[ui]`: the decorations' fonts (m6-plan 3 の 37): the names the generic families map to\n(`font_sans`, `font_serif`, `font_mono`), each 1 to 64 bytes.",
+      "description": "`[ui]`: the decorations' fonts (m6-plan 3 の 37): the names the generic families map to\n(`font_sans`, `font_serif`, `font_mono`), each 1 to 64 bytes. Without one, fontconfig\nchooses.",
       "type": "object",
       "properties": {
         "font_mono": {
-          "description": "`font_mono` (default `\"Noto Sans Mono\"`): `monospace`.",
+          "description": "`font_mono` (default fontconfig's): `monospace`.",
           "type": "string",
-          "default": "Noto Sans Mono",
           "maxLength": 64,
           "minLength": 1
         },
         "font_sans": {
-          "description": "`font_sans` (default `\"Noto Sans\"`): `sans-serif`.",
+          "description": "`font_sans` (default fontconfig's): `sans-serif`.",
           "type": "string",
-          "default": "Noto Sans",
           "maxLength": 64,
           "minLength": 1
         },
         "font_serif": {
-          "description": "`font_serif` (default `\"Noto Serif\"`): `serif`.",
+          "description": "`font_serif` (default fontconfig's): `serif`.",
           "type": "string",
-          "default": "Noto Serif",
           "maxLength": 64,
           "minLength": 1
         }

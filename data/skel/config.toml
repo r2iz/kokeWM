@@ -298,13 +298,14 @@
 #[bell]
 #visual = true
 
-## The decorations' fonts: the families the generic names sans-serif, serif and monospace
-## map to (1 to 64 bytes each), among fontconfig's fonts (kokewm --font-dir DIR reads DIR's
-## alone). CJK text falls back by the locale (LC_ALL, LC_CTYPE or LANG).
-#[ui]
-#font_sans = "Noto Sans"
-#font_serif = "Noto Serif"
-#font_mono = "Noto Sans Mono"
+## The decorations' fonts are the ones fontconfig chooses for sans-serif, serif and monospace
+## in the locale (LC_ALL, LC_CTYPE or LANG), as fc-match -s lists them. A family named here (1
+## to 64 bytes) comes before them. kokewm --font-dir DIR reads DIR's fonts alone, without
+## fontconfig:
+##   [ui]
+##   font_sans = "Noto Sans"
+##   font_serif = "Noto Serif"
+##   font_mono = "Noto Sans Mono"
 
 ## VRR. Each output's mode is outputs.toml's vrr: off, on-demand (the default: VRR while the
 ## front-most window there is fullscreen, or the focused window shown there is a game that

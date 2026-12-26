@@ -654,6 +654,33 @@ new WindowTitle
 
 1 辺が 8192 px または面積が 4 M 画素を超えるマスクは描画しません。件数は `kokectl debug ui` の `text_shadows_dropped` で確認できます。
 
+### 装飾のフォントを選ぶ
+
+ウィンドウのタイトルなど、装飾の文字には fontconfig が選んだフォントを使います。どのフォントになるかは、ほかのアプリと同じように `~/.config/fontconfig/fonts.conf` で変えられます。変更は次のログインから反映されます。
+
+選ばれる順番は次のコマンドで確認できます。上から順に、その文字を持つ最初のフォントが使われます。
+
+```sh
+fc-match -s 'sans\-serif:lang=ja:weight=80'    # 太さ 400
+fc-match -s 'sans\-serif:lang=ja:weight=180'   # 太さ 600
+```
+
+`weight` は fontconfig の目盛りです。ポリシーの太さ 400、500、600、700 は、それぞれ 80、100、180、200 にあたります。`lang` にはログイン時の `LC_ALL`、`LC_CTYPE`、`LANG` のうち、この順で最初に設定されているものを使います。
+
+Noto CJK だけは例外で、ロケールが日本語、韓国語、中国語のときは、一覧に別の地域のフォント（`Noto Sans CJK KR` など）が出ていても、その言語の字形を使います。
+
+装飾だけフォントを変えるには、`config.toml` で族を指定します。指定した族にない文字は、fontconfig の順番で補います。
+
+```toml
+[ui]
+font_sans = "Noto Sans CJK JP"
+font_mono = "Hack"
+```
+
+絵文字には、`fc-match emoji` で表示されるフォントを優先します。
+
+ログに `the fonts could not be matched` と出ているときは、`fc-match` でフォントを選べていません。`fontconfig` パッケージがインストールされているか確認してください。そのセッションでは、Noto フォントを中心とした内蔵の対応表で選びます。
+
 ### 最大化とフルスクリーンをクロスフェードする
 
 ポリシーで `return policy.Build();` の前に次のルールを追加します。
