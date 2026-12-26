@@ -104,6 +104,8 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
         ["output", name, rest @ ..] => output(name, rest)?,
         ["ime", "restart"] => Request::ImeRestart,
         ["policy", "restart"] => Request::PolicyRestart,
+        ["policy", "message", name] => policy_message(name, ""),
+        ["policy", "message", name, body] => policy_message(name, body),
         ["config", "reload"] => Request::ConfigReload,
         ["shortcuts", "list"] => Request::ShortcutsList,
         ["debug", "census"] => Request::DebugCensus,
@@ -135,6 +137,14 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Command, UsageError> {
         _ => return Err(UsageError(format!("unknown command {:?}", words.join(" ")))),
     };
     Ok(Command::Request(request))
+}
+
+/// `policy message`: any text goes as it is, `-5` too; kokeWM says what is too long.
+fn policy_message(name: &str, body: &str) -> Request {
+    Request::PolicyMessage {
+        name: name.to_owned(),
+        body: body.to_owned(),
+    }
 }
 
 /// `screenshot window`'s flags, in any order: exactly one of `--focused` and `--id WINDOW`
@@ -640,6 +650,13 @@ mod tests {
         Request::OutputPower { output, on }
     }
 
+    fn message(name: &str, body: &str) -> Request {
+        Request::PolicyMessage {
+            name: name.into(),
+            body: body.into(),
+        }
+    }
+
     #[test]
     fn every_command_makes_its_request() {
         let table = [
@@ -745,6 +762,8 @@ mod tests {
             ("debug vrr", Request::DebugVrr),
             ("ime restart", Request::ImeRestart),
             ("policy restart", Request::PolicyRestart),
+            ("policy message mute", message("mute", "")),
+            ("policy message volume -5", message("volume", "-5")),
             ("config reload", Request::ConfigReload),
             ("shortcuts list", Request::ShortcutsList),
             ("debug census", Request::DebugCensus),
@@ -854,6 +873,7 @@ mod tests {
             Request::OutputTest { .. } => "output test [NAME=SETTING[,SETTING...] ...]",
             Request::ImeRestart => "ime restart",
             Request::PolicyRestart => "policy restart",
+            Request::PolicyMessage { .. } => "policy message NAME [BODY]",
             Request::ConfigReload => "config reload",
             Request::ShortcutsList => "shortcuts list",
             Request::DebugCensus => "debug census",
@@ -1212,6 +1232,8 @@ mod tests {
             "output DP-2 vrr always --min 0",
             "output DP-2 hdr on --verbose",
             "output * hdr on",
+            "policy message",
+            "policy message volume 4 2",
             "output DP-2 power",
             "output DP-2 power standby",
             "output DP-2 power off --save",

@@ -40,6 +40,7 @@ use crate::app::output_change::{
 };
 use crate::app::output_config::ConfigureOutputsError;
 use crate::app::outputs::{OutputEntry, Outputs};
+use crate::app::policy::messages::NotSent;
 use crate::app::policy::toplevel::TaskbarAction;
 use crate::app::profiles::{ModeSpec, OutputSettings};
 use crate::app::redraw::DamageCause;
@@ -319,6 +320,7 @@ pub(crate) fn answer(target: &mut impl IpcTarget, request: Request) -> Response 
             ServiceId::PolicyHost,
             "kokeWM runs no policy process to restart (see [policy] source and host)",
         ),
+        Request::PolicyMessage { name, body } => policy_message(target.state_mut(), name, body),
         Request::ScreenshotWindow { window, shadow } => {
             screenshot_window(target.state_mut(), window.as_deref(), shadow)
         }
@@ -1412,6 +1414,19 @@ fn restart(target: &mut impl IpcTarget, svc: ServiceId, missing: &str) -> Respon
         Err(RestartError::Refused(why)) => Response::error(ErrorCode::Refused, why),
         Err(e) => Response::error(ErrorCode::Failed, e.to_string()),
     }
+}
+
+/// `policy message`: sends it to the policy process, or says why it was not sent.
+fn policy_message(state: &mut State, name: String, body: String) -> Response {
+    let Err(error) = state.send_policy_message(name, body) else {
+        return Response::ok(&());
+    };
+    let code = match &error {
+        NotSent::Invalid(_) => ErrorCode::BadRequest,
+        NotSent::OldHost(_) => ErrorCode::Unsupported,
+        NotSent::NoHost(_) | NotSent::TooMany => ErrorCode::Refused,
+    };
+    Response::error(code, error.to_string())
 }
 
 /// `config reload`: reads the configuration again, as a save of its file does. When it
@@ -3324,6 +3339,26 @@ mod tests {
             target.restarts,
             [ServiceId::PolicyHost, ServiceId::InputMethod]
         );
+    }
+
+    /// A message no policy process can take says why (one it takes: `policy::tests::tier8`).
+    #[test]
+    fn a_message_without_a_policy_process_is_refused() {
+        let mut target = Target::with_one_output();
+        let message = |name: &str| Request::PolicyMessage {
+            name: name.into(),
+            body: "42".into(),
+        };
+        let answered = |target: &mut Target, name| error(target.answer(message(name)));
+        let (code, why) = answered(&mut target, "volume");
+        assert_eq!(code, ErrorCode::Refused);
+        assert!(why.contains("no policy process answers"), "{why}");
+        target.state_mut().policy_given_up();
+        let (code, why) = answered(&mut target, "volume");
+        assert_eq!(code, ErrorCode::Refused);
+        assert!(why.contains("gave up"), "{why}");
+        assert_eq!(answered(&mut target, "").0, ErrorCode::BadRequest);
+        assert_eq!(answered(&mut target, "a\nb").0, ErrorCode::BadRequest);
     }
 
     /// m2-plan 4.8 (O3 with I5): `ime restart` whose start check refuses (another fcitx5

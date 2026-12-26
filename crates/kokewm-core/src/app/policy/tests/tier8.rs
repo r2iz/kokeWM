@@ -1,20 +1,44 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The overlays a host of the eighth stage shows; that lower ones have none.
+//! The user's messages as a host of the eighth stage gets them, and the overlays it shows; that
+//! lower ones have neither.
+
+use std::time::Duration;
 
 use koke_policy::contract::ui::{UiLength, UiNode, UiNodeId, UiStyle, UiVec2};
 use koke_policy::contract::{
     Command, DeclarationKind, DeclarationRefusal, Event, Overlay, OverlayAnchor, OverlayId,
-    ShowOverlay, ToPolicy,
+    PolicyMessage, ShowOverlay, ToPolicy,
 };
+use koke_policy::message::MOST;
 
 use super::Hosted;
 use crate::app::census_keys::OSD_OVERLAYS;
+use crate::app::policy::messages::NotSent;
 use crate::app::policy::remote::RemoteLimits;
 use crate::testkit::fixture::Fixture;
 
 fn hosted(version: u32) -> Hosted {
     let fixture = Fixture::new().expect("a fixture");
     Hosted::speaking(fixture, RemoteLimits::default(), version)
+}
+
+fn message(hosted: &mut Hosted, body: &str) -> Result<(), NotSent> {
+    let state = hosted.fixture.state_mut();
+    state.send_policy_message("volume".into(), body.into())
+}
+
+/// The bodies of the messages the host was told since it last read.
+fn bodies(hosted: &mut Hosted) -> Vec<String> {
+    let told = hosted.host.pending();
+    told.into_iter()
+        .filter_map(|msg| match msg {
+            ToPolicy::Event(Event::Message(PolicyMessage { name, body })) => {
+                assert_eq!(name, "volume");
+                Some(body)
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 fn show(id: u32, side: f32) -> Command {
@@ -56,6 +80,46 @@ fn refusals(hosted: &mut Hosted) -> Vec<(DeclarationKind, Option<u32>, Declarati
         .flatten()
         .map(|r| (r.kind, r.declared_id, r.reason.expect("a reason")))
         .collect()
+}
+
+#[test]
+fn a_message_goes_to_the_host_in_order_and_no_faster_than_its_rate() {
+    let mut hosted = hosted(8);
+    for body in ["42", "", "43"] {
+        assert_eq!(message(&mut hosted, body), Ok(()));
+    }
+    assert_eq!(bodies(&mut hosted), ["42", "", "43"]);
+    hosted.clock.advance(Duration::from_millis(400));
+    for _ in 3..MOST {
+        assert_eq!(message(&mut hosted, "44"), Ok(()));
+    }
+    assert_eq!(message(&mut hosted, "45"), Err(NotSent::TooMany));
+    assert_eq!(bodies(&mut hosted).len(), MOST - 3);
+    // The first three are a second old now, the others are not.
+    hosted.clock.advance(Duration::from_millis(600));
+    for _ in 0..3 {
+        assert_eq!(message(&mut hosted, "46"), Ok(()));
+    }
+    assert_eq!(message(&mut hosted, "47"), Err(NotSent::TooMany));
+    assert_eq!(bodies(&mut hosted), ["46"; 3]);
+}
+
+#[test]
+fn a_message_is_refused_without_a_host_that_can_take_it() {
+    let mut old = hosted(7);
+    assert_eq!(message(&mut old, "42"), Err(NotSent::OldHost(7)));
+    assert!(bodies(&mut old).is_empty());
+
+    let mut hosted = hosted(8);
+    hosted.fixture.state_mut().toggle_policy_fallback();
+    assert!(matches!(
+        message(&mut hosted, "42"),
+        Err(NotSent::NoHost(_))
+    ));
+    hosted.fixture.state_mut().toggle_policy_fallback();
+    assert!(bodies(&mut hosted).is_empty());
+    assert_eq!(message(&mut hosted, "42"), Ok(()));
+    assert_eq!(bodies(&mut hosted), ["42"]);
 }
 
 #[test]

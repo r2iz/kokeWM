@@ -54,6 +54,7 @@ pub(crate) mod bridge;
 pub(crate) mod declarations;
 pub(crate) mod failover;
 pub(crate) mod images;
+pub(crate) mod messages;
 pub(crate) mod remote;
 mod shaders;
 #[cfg(all(test, feature = "testkit"))]
@@ -329,6 +330,8 @@ pub(crate) struct PolicyLink {
     /// What is warned or said once a session: the kinds of commands refused for their version,
     /// the first declared effects, a host before the fourth stage on the emergency path.
     warned: BTreeSet<&'static str>,
+    /// When the user's messages went to the policy.
+    messages: messages::Messages,
     /// kokeWM gave up restarting the policy host, and no host was welcomed since.
     given_up: bool,
     /// How many policy hosts were welcomed, and how many batches reset the declarations,
@@ -386,6 +389,7 @@ impl PolicyLink {
             handed_back_to: None,
             rebuilds: BTreeMap::new(),
             warned: BTreeSet::new(),
+            messages: messages::Messages::default(),
             given_up: false,
             connections: 0,
             resets: 0,

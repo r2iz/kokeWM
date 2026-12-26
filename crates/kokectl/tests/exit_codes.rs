@@ -350,7 +350,7 @@ fn the_socket_is_found_from_the_runtime_dir_and_the_display() {
 /// nothing, and its refusal exits 1 with its code and reason.
 #[test]
 fn the_commands_that_act_exit_0_when_done_and_1_with_the_reason_when_refused() {
-    let table: [(&[&str], &str); 8] = [
+    let table: [(&[&str], &str); 9] = [
         (
             &["output", "DP-2", "scale", "2"],
             r#"{"request":"output_scale","output":"DP-2","scale":2.0,"save":false}"#,
@@ -377,6 +377,10 @@ fn the_commands_that_act_exit_0_when_done_and_1_with_the_reason_when_refused() {
         ),
         (&["ime", "restart"], r#"{"request":"ime_restart"}"#),
         (&["policy", "restart"], r#"{"request":"policy_restart"}"#),
+        (
+            &["policy", "message", "volume", "4 2"],
+            r#"{"request":"policy_message","name":"volume","body":"4 2"}"#,
+        ),
     ];
     for (args, line) in table {
         let (done, request) = against_fake(args, Some(r#"{"ok":null}"#));

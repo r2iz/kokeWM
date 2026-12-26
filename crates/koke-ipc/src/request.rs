@@ -146,6 +146,18 @@ pub enum Request {
     ImeRestart,
     /// Restarts the policy process.
     PolicyRestart,
+    /// Sends the policy the message `name` with `body`: text whose meaning is the policy's own,
+    /// at most 64 bytes of a name without control characters and 4096 of a body
+    /// (`bad_request`). Answered once it is sent, whatever the policy makes of it; `refused`
+    /// when no policy process decides now or too many came in the last second, `unsupported`
+    /// by one of a contract without messages.
+    PolicyMessage {
+        /// What it is about.
+        name: String,
+        /// Its content.
+        #[serde(default)]
+        body: String,
+    },
     /// Reads the configuration again and applies it if it is valid.
     ConfigReload,
     /// The applications' global shortcuts and their keys
@@ -589,6 +601,13 @@ mod tests {
             ),
             (Request::ImeRestart, json!({"request": "ime_restart"})),
             (Request::PolicyRestart, json!({"request": "policy_restart"})),
+            (
+                Request::PolicyMessage {
+                    name: "volume".into(),
+                    body: "42".into(),
+                },
+                json!({"request": "policy_message", "name": "volume", "body": "42"}),
+            ),
             (Request::ConfigReload, json!({"request": "config_reload"})),
             (Request::DebugCensus, json!({"request": "debug_census"})),
             (Request::DebugGpuLost, json!({"request": "debug_gpu_lost"})),
@@ -875,12 +894,25 @@ mod tests {
     }
 
     #[test]
+    fn a_message_may_have_no_body() {
+        assert_eq!(
+            serde_json::from_value::<Request>(json!({"request": "policy_message", "name": "mute"}))
+                .unwrap(),
+            Request::PolicyMessage {
+                name: "mute".into(),
+                body: String::new(),
+            }
+        );
+    }
+
+    #[test]
     fn unknown_requests_and_missing_fields_are_refused() {
         for value in [
             json!({"request": "reboot"}),
             json!({"request": "output_scale", "output": "DP-2"}),
             json!({"request": "output_vrr", "output": "DP-2", "mode": "sometimes"}),
             json!({"request": "output_mirror", "source": "DP-2"}),
+            json!({"request": "policy_message", "body": "42"}),
             json!({"request": "subscribe", "events": ["weather"]}),
             json!({"request": "toplevel_activate"}),
             json!({"request": "toplevel_state", "id": "6e3f", "state": "maximized"}),

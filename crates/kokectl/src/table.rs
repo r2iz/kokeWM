@@ -318,6 +318,15 @@ pub(crate) const COMMANDS: &[Spec] = &[
         example: "policy restart",
     },
     Spec {
+        words: &[L("policy"), L("message"), V(Value::Text("NAME"))],
+        tail: Tail::Optional(Value::Text("BODY")),
+        flags: &[],
+        about: "send the policy the message NAME (up to 64 bytes) with the text BODY (up to 4096 \
+                bytes, empty if left out), whose meaning is the policy's own; an error if no \
+                policy process that takes messages decides now, or after 64 in a second",
+        example: "policy message volume 42",
+    },
+    Spec {
         words: &[L("config"), L("reload")],
         tail: Tail::Nothing,
         flags: &[],

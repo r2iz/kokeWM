@@ -72,6 +72,9 @@ restart the input method
 \fBpolicy\fR \fBrestart\fR
 restart the policy process
 .TP
+\fBpolicy\fR \fBmessage\fR \fINAME\fR [\fIBODY\fR]
+send the policy the message NAME (up to 64 bytes) with the text BODY (up to 4096 bytes, empty if left out), whose meaning is the policy's own; an error if no policy process that takes messages decides now, or after 64 in a second
+.TP
 \fBconfig\fR \fBreload\fR
 read the configuration again
 .TP
