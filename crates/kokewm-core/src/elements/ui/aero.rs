@@ -3,9 +3,9 @@
 //! the backdrop's glass, the gradient and image fills, and the blends other than normal, in
 //! the scene's order. They are made as pieces with the other pieces, where the app looks
 //! textures up ([`super::scene_pieces`]), and become elements where the output's frame is made
-//! ([`super::ui_elements`]); under an effect their tints and blended shapes and planes are
-//! drawn, mapped with the window, and a glass made mapped for that effect (a fill and any
-//! other glass are left out).
+//! ([`super::ui_elements`]); under an effect their tints, fills and blended pieces are drawn,
+//! mapped with the window and faded, and a glass made mapped for that effect (any other glass
+//! is left out).
 //!
 //! | Item | Elements, back to front |
 //! |---|---|
@@ -23,7 +23,9 @@
 //! surely covers it ([`ClientCover`]: the opaque regions of its surfaces' elements this frame)
 //! and, for `under_client: false`, its client area; what is left is cut into rectangles. A
 //! glass moved by its transform, or made mapped with its window, draws its whole box (it is
-//! not cut: whatever is not sure is drawn), and so do its tints.
+//! not cut: whatever is not sure is drawn), and so do its tints. What was cut where it lies
+//! and is drawn under an effect (a fill around the client, the tints of a glass not made
+//! mapped) keeps its cuts there ([`mapped_piece`]).
 //!
 //! **What a glass reads**: its element's geometry is its pieces' read regions (each piece
 //! grown by the blur's reach), so that Smithay's damage tracker does what m6-plan 4.12 wants
@@ -100,7 +102,7 @@ pub(crate) use self::frame::{
 #[cfg(test)]
 pub(crate) use self::glass::GlassRights;
 pub(crate) use self::glass::{ClientGlass, GlassElement, GlassLie};
-pub(crate) use self::pieces::mapped_client_hole;
+pub(crate) use self::pieces::{mapped_client_hole, mapped_piece};
 pub(crate) use self::region::{GlassRegion, MAX_HOLES, cut, largest};
 use super::{UiDraw, UiElement, UiElementIds, UiPiece, UiPlace};
 use smithay::backend::renderer::Renderer;

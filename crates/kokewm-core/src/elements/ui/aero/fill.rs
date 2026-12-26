@@ -8,13 +8,16 @@
 //! | an image fixed to the node, the window (its decorated box) or the screen (the output) | that frame filled by the image's fit: stretched, tiled at its own size (logical px), or covering it, cut |
 //! | a shader (G6) | the node's cache texture (its physical size) stretched over the box, as an image fixed to the node; a fill that reads the backdrop fills the texture first, in the frame's order ([`EffectOps::draw_user_fill`]) |
 //!
+//! While an effect draws the window, the fill is mapped with it and faded
+//! ([`FillElement::under`]).
+//!
 //! A stop's or an image's color takes the item's opacity and tint through the app's one color
 //! path ([`UiDraw`]); a gradient mixes its stops' straight colors.
 
 use std::hash::Hasher;
 use std::rc::Rc;
 
-use koke_geom::{OutputPhysical, Point, Rect};
+use koke_geom::{Homography, OutputPhysical, Point, Rect};
 use koke_render::ops::{ImageAnchor, ImageFit};
 use koke_ui::{Anchor, Fill, Fit, GradientShape, Item, Part, UiScene};
 use smithay::backend::renderer::Color32F;
@@ -22,12 +25,15 @@ use smithay::backend::renderer::element::{Element, Id};
 use smithay::backend::renderer::utils::CommitCounter;
 use smithay::utils::{Buffer, Physical, Rectangle, Scale, Transform};
 
+use super::pieces::{keeps_upright, mapped_piece};
 use crate::elements::commit::{DrawnBits, commit_of};
 use crate::elements::effect::{
     EffectOps, EffectRenderer, FillPaint, GradientFill, GradientLine, ImageFill, PlaneTexture,
     Radii, RoundedArea, SdfShape, ShapePlace,
 };
-use crate::elements::ui::{UiDraw, UiElementIds, UiElementKey, UiPiece, UiPlace, UiShaderFillRun};
+use crate::elements::ui::{
+    UiDraw, UiElementIds, UiElementKey, UiPiece, UiPlace, UiShaderFillRun, UiUnder,
+};
 
 /// What a fill element fills its box with.
 #[derive(Clone, Debug)]
@@ -37,12 +43,94 @@ enum Filled<T> {
         texture: T,
         size: (u32, u32),
         copy: Rect<f64, OutputPhysical>,
-        anchor: ImageAnchor,
+        /// What it is fixed to: the units `copy` lies in ([`copy_lies_in`]), and what moves it.
+        anchor: Anchor,
         tile: bool,
         tint: [f32; 4],
         /// What the texture shows (an image's key; a shader fill's cache's commit).
         identity: u64,
     },
+}
+
+/// The units an image fixed to `anchor` lies in: the node's own, before its map, or the
+/// output's, where the window's or the screen's image lies and the node's own transform moves
+/// the node over it (ADR-031 decision 38).
+fn copy_lies_in(anchor: Anchor) -> ImageAnchor {
+    match anchor {
+        Anchor::Node => ImageAnchor::Shape,
+        Anchor::Window | Anchor::Screen => ImageAnchor::Target,
+    }
+}
+
+impl<T: Clone> Filled<T> {
+    /// The paint of a node mapped by `own` as the effect `under` draws its window: its colors
+    /// at the window's alpha, an image fixed to the window where the effect has the window. (A
+    /// window turned or tilted has no upright place on the output for the image: it lies in the
+    /// node's units then, turned with the window. A node that is itself turned within such a
+    /// window takes its image along.)
+    fn under(
+        self: &Rc<Self>,
+        own: &Homography<OutputPhysical, OutputPhysical>,
+        under: &UiUnder<'_>,
+    ) -> Rc<Self> {
+        match &**self {
+            Self::Gradient(_) if under.alpha == 1.0 => Rc::clone(self),
+            Self::Gradient(gradient) => {
+                let faded = |&(offset, [r, g, b, a]): &(f32, [f32; 4])| {
+                    // Straight colors: the alpha alone fades.
+                    (offset, [r, g, b, a * under.alpha])
+                };
+                Rc::new(Self::Gradient(GradientFill {
+                    line: gradient.line,
+                    stops: gradient.stops.iter().map(faded).collect(),
+                }))
+            }
+            Self::Image {
+                texture,
+                size,
+                copy,
+                anchor,
+                tile,
+                tint,
+                identity,
+            } => {
+                let (anchor, moves) = match anchor {
+                    Anchor::Window if keeps_upright(under.map) => {
+                        (Anchor::Window, Some(*under.map))
+                    }
+                    Anchor::Window => (Anchor::Node, own.inverse()),
+                    fixed => (*fixed, None),
+                };
+                let copy = moves
+                    .and_then(|map| upright_in(copy, &map))
+                    .unwrap_or(*copy);
+                Rc::new(Self::Image {
+                    texture: texture.clone(),
+                    size: *size,
+                    copy,
+                    anchor,
+                    tile: *tile,
+                    tint: tint.map(|channel| channel * under.alpha),
+                    identity: *identity,
+                })
+            }
+        }
+    }
+}
+
+/// `r` where `map` has it, if `map` keeps it upright.
+fn upright_in(
+    r: &Rect<f64, OutputPhysical>,
+    map: &Homography<OutputPhysical, OutputPhysical>,
+) -> Option<Rect<f64, OutputPhysical>> {
+    let there = keeps_upright(map).then(|| map.project(*r).ok()).flatten()?;
+    Some(there.bounds())
+}
+
+/// The pixels a fill of `area` drawn at `place` may change.
+fn covered(area: RoundedArea, place: &ShapePlace) -> Option<Rectangle<i32, Physical>> {
+    let color = Color32F::TRANSPARENT;
+    SdfShape::Fill { area, color }.reach_on(place)
 }
 
 // A node's fill keeps its element's id from a solid color (a shape, `SdfShape::Fill`'s tag 0)
@@ -65,7 +153,7 @@ impl<T> DrawnBits for FillContent<'_, T> {
                 tile,
                 tint,
                 identity,
-            } => (2u8, identity, size, anchor, tile, tint).feed(h),
+            } => (2u8, identity, size, copy_lies_in(*anchor), tile, tint).feed(h),
         }
     }
 }
@@ -94,7 +182,10 @@ impl<T> DrawnBits for FillDrawn<'_, T> {
                 tile,
                 tint,
                 identity,
-            } => (2u8, area, place, identity, size, copy, anchor, tile, tint).feed(h),
+            } => {
+                let lies_in = copy_lies_in(*anchor);
+                (2u8, area, place, identity, size, copy, lies_in, tile, tint).feed(h);
+            }
         }
     }
 }
@@ -167,7 +258,7 @@ impl<T> FillElement<T> {
                     transform: Transform::Normal,
                 },
                 copy: *copy,
-                anchor: *anchor,
+                anchor: copy_lies_in(*anchor),
                 tile: *tile,
                 tint: *tint,
             }),
@@ -183,18 +274,60 @@ impl<T> FillElement<T> {
     }
 
     /// Where a live fill's binding 1 copies what lies under its node: the node's box on the
-    /// output (its bounds, if its map moves it).
+    /// output (its bounds, if it is turned there: the shader reads them as its box).
     fn backdrop(&self) -> Rectangle<i32, Physical> {
-        self.area
-            .rect
-            .round_out()
-            .ok()
-            .filter(|_| self.place.map.is_identity())
+        upright_in(&self.area.rect, &self.place.map)
+            .and_then(|there| there.round_out().ok())
             .map_or(self.reach, crate::geom_bridge::rect_to_smithay)
     }
 }
 
 impl<T: Clone> FillElement<T> {
+    /// The fill as the effect `under` draws its window: mapped after its own map and faded, as
+    /// the window's shapes are, its cuts around the client with it ([`mapped_piece`]); `None`
+    /// if nothing of it is left there. An image fixed to the window moves with the window; one
+    /// fixed to the screen stays where the screen has it.
+    pub(crate) fn under(&self, under: &UiUnder<'_>) -> Option<Self> {
+        let place = ShapePlace {
+            map: self.place.map.then(under.map),
+            ..self.place
+        };
+        let clips = match self.clips.as_deref() {
+            None => None,
+            Some(cuts) => {
+                let whole = &self.area.rect;
+                let cuts: Rc<[_]> = cuts
+                    .iter()
+                    .filter_map(|cut| mapped_piece(cut, whole, &place.map))
+                    .collect();
+                // No cut at all is the whole box ([`Self::clips`]), not none of it.
+                if cuts.is_empty() {
+                    return None;
+                }
+                Some(cuts)
+            }
+        };
+        let filled = self.filled.under(&self.place.map, under);
+        Some(Self {
+            id: under.effects.id(&self.id),
+            commit: commit_of(&(
+                &FillDrawn {
+                    area: &self.area,
+                    place: &place,
+                    filled: &filled,
+                },
+                clips.as_deref(),
+            )),
+            content: commit_of(&FillContent(&filled)),
+            reach: covered(self.area, &place)?,
+            area: self.area,
+            place,
+            filled,
+            clips,
+            live: self.live.clone(),
+        })
+    }
+
     /// The fill moved by `by` whole physical px, its paint and its cuts around the client
     /// with it (into its window's bent layer: m6-plan U9, `elements::ui::bent_elements`). An
     /// image fixed to the target lies in the units the map maps onto: its copy moves too.
@@ -226,7 +359,7 @@ impl<T: Clone> FillElement<T> {
                     texture,
                     size,
                     copy,
-                    anchor: ImageAnchor::Target,
+                    anchor: anchor @ (Anchor::Window | Anchor::Screen),
                     tile,
                     tint,
                     identity,
@@ -234,7 +367,7 @@ impl<T: Clone> FillElement<T> {
                     texture: texture.clone(),
                     size: *size,
                     copy: shift(copy).unwrap_or(*copy),
-                    anchor: ImageAnchor::Target,
+                    anchor: *anchor,
                     tile: *tile,
                     tint: *tint,
                     identity: *identity,
@@ -277,7 +410,10 @@ impl<T: Clone> FillElement<T> {
                     (1, [a, b, q(radius), 0])
                 }
             },
-            Filled::Image { copy, anchor, .. } => (2, rect(copy, *anchor == ImageAnchor::Shape)),
+            Filled::Image { copy, anchor, .. } => {
+                let in_node = copy_lies_in(*anchor) == ImageAnchor::Shape;
+                (2, rect(copy, in_node))
+            }
         };
         let clip = self.place.clip.as_ref().map(|c| rect(c, false));
         let clips = self.clips.as_deref().unwrap_or_default();
@@ -438,13 +574,8 @@ pub(super) fn item_pieces<T>(
             };
             let opacity = item.opacity * image.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
             let tint = draw.texture_tint(opacity, item.tint);
-            // A window's or the screen's image lies where the node is drawn: the node's own
-            // transform moves the node over it (ADR-031 decision 38).
-            let fixed = match image.anchor.unwrap_or(Anchor::Node) {
-                Anchor::Node => ImageAnchor::Shape,
-                Anchor::Window | Anchor::Screen => ImageAnchor::Target,
-            };
-            let anchor = match image.anchor.unwrap_or(Anchor::Node) {
+            let fixed = image.anchor.unwrap_or(Anchor::Node);
+            let anchor = match fixed {
                 Anchor::Node => rect,
                 Anchor::Window => place.rect(scene.outer()),
                 Anchor::Screen => match draw.aero() {
@@ -505,7 +636,7 @@ pub(super) fn item_pieces<T>(
                 texture: cache.texture,
                 size: cache.size,
                 copy: rect,
-                anchor: ImageAnchor::Shape,
+                anchor: Anchor::Node,
                 tile: false,
                 tint: draw.texture_tint(item.opacity, item.tint),
                 identity: cache.commit,
@@ -513,11 +644,7 @@ pub(super) fn item_pieces<T>(
         }
         Fill::Solid(_) => return,
     };
-    let Some(reach) = (SdfShape::Fill {
-        area,
-        color: Color32F::TRANSPARENT,
-    })
-    .reach_on(&shape_place) else {
+    let Some(reach) = covered(area, &shape_place) else {
         return;
     };
     let key = UiElementKey {
@@ -623,9 +750,9 @@ mod tests {
     use smithay::backend::renderer::utils::CommitCounter;
     use smithay::utils::Rectangle;
 
-    use koke_render::ops::ImageAnchor;
+    use koke_ui::Anchor;
 
-    use super::{FillContent, FillDrawn, FillElement, Filled};
+    use super::{FillContent, FillDrawn, FillElement, Filled, copy_lies_in};
     use crate::elements::commit::commit_of;
     use crate::elements::commit::oracle::{
         Moved, assert_commits_like, neighbourhood, old_debug_commit, stream,
@@ -633,6 +760,8 @@ mod tests {
     use crate::elements::effect::{
         GradientFill, GradientLine, Radii, RoundedArea, SdfShape, ShapePlace,
     };
+    use crate::elements::scene::EffectNamespace;
+    use crate::elements::ui::UiUnder;
 
     impl Moved for Filled<()> {
         fn sample() -> Self {
@@ -710,7 +839,7 @@ mod tests {
             texture: (),
             size: (64, 48),
             copy: Rect::sample(),
-            anchor: ImageAnchor::Target,
+            anchor: Anchor::Window,
             tile: true,
             tint: [0.5, 0.25, 0.75, 1.0],
             identity: 0xfeed_beef,
@@ -728,7 +857,7 @@ mod tests {
                 tint,
                 identity,
                 ..
-            } => old_debug_commit(&(identity, size, anchor, tile, tint)),
+            } => old_debug_commit(&(identity, size, copy_lies_in(*anchor), tile, tint)),
         }
     }
 
@@ -744,7 +873,10 @@ mod tests {
                 tint,
                 identity,
                 ..
-            } => old_debug_commit(&(area, place, identity, size, copy, anchor, tile, tint)),
+            } => {
+                let lies_in = copy_lies_in(*anchor);
+                old_debug_commit(&(area, place, identity, size, copy, lies_in, tile, tint))
+            }
         }
     }
 
@@ -816,7 +948,8 @@ mod tests {
     }
 
     /// A fill reads the scene where a user's shader draws it over what lies under its node, and
-    /// so does one moved into its window's layer.
+    /// so does one moved into its window's layer, and one an effect draws its window's: it
+    /// copies what lies where the effect draws its box (J-12546).
     #[test]
     fn a_live_fill_reads_the_scene_and_the_others_do_not() {
         use koke_render::{UserDrawKey, UserFillDraw, UserVertex, ops::UserValues};
@@ -842,6 +975,17 @@ mod tests {
         };
         assert!(live.reads_scene());
         assert!(live.moved((2, 3)).reads_scene());
+        assert_eq!(live.backdrop(), Rectangle::from_size((40, 40).into()));
+        let map = koke_geom::Affine2::translation(100.0, 50.0).homography();
+        let under = UiUnder {
+            map: &map,
+            alpha: 0.5,
+            effects: EffectNamespace::default(),
+        };
+        let mapped = live.under(&under).expect("on the output");
+        assert!(mapped.reads_scene());
+        let there = Rectangle::new((100, 50).into(), (40, 40).into());
+        assert_eq!(mapped.backdrop(), there);
     }
 
     /// CP-M6-4's H5-1 (J-4544): a linear gradient and a radial one whose numbers happen to be

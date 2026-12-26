@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Where a glass draws and what it reads, in the output's physical px: its pieces (its box
-//! but what is left out under the client) and their reach.
+//! but what is left out under the client, there and where an effect maps it) and their reach.
 
-use koke_geom::{Affine2, Framebuffer, OutputPhysical, Point, Rect, Size};
+use koke_geom::{Affine2, Framebuffer, Homography, OutputPhysical, Point, Rect, Size};
 use koke_render::ops::BlurFilter;
 use koke_ui::UiScene;
 use smithay::utils::{Physical, Rectangle};
@@ -197,6 +197,64 @@ pub(crate) fn mapped_client_hole(
         corner(client.right(), client.bottom()),
     );
     rounded((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)))
+}
+
+/// Whether `map` keeps an upright rectangle as it stands: it scales and moves it (no turn, not
+/// by half a turn either, no tilt).
+pub(super) fn keeps_upright(map: &Homography<OutputPhysical, OutputPhysical>) -> bool {
+    let [[sx, b, _], [c, sy, _], _] = map.rows();
+    map.is_affine() && b == 0.0 && c == 0.0 && sx > 0.0 && sy > 0.0
+}
+
+/// How near a whole px an edge is taken to lie on it (what a map's rounding leaves).
+const ON_PX: f64 = 1e-3;
+
+/// Where a box `whole` is drawn on `piece`, one of its [`pieces`], when `map` draws it, in the
+/// units `map` maps from (a [`crate::elements::effect::ShapePlace`]'s clip); `None` if nothing
+/// is left of it there.
+///
+/// An edge of the piece on the box's own goes out past it, so that the box's edge is covered
+/// once, by its shape. The others, where the pieces meet each other and the client's hole, go
+/// toward the box's middle, under the client: the mapped client covers its edge's pixels in
+/// part, and what lies behind the window does not show through them. While `map` keeps them
+/// upright they go to the next whole px of the output, so that no pixel is covered in part by
+/// two pieces; else by half a px.
+pub(crate) fn mapped_piece(
+    piece: &Rect<f64, OutputPhysical>,
+    whole: &Rect<f64, OutputPhysical>,
+    map: &Homography<OutputPhysical, OutputPhysical>,
+) -> Option<Rect<f64, OutputPhysical>> {
+    let upright = keeps_upright(map);
+    let along = |piece: [f64; 2], whole: [f64; 2], scale: f64, by: f64| {
+        let ([from, to], [start, end]) = (piece, whole);
+        let (out, middle) = (end - start, (start + end) / 2.0);
+        // One edge of two pieces goes one way: by where it lies, not by whose edge it is.
+        let inward = |v: f64| {
+            let there = v * scale + by;
+            match (upright, v < middle) {
+                (true, true) => ((there - ON_PX).ceil() - by) / scale,
+                (true, false) => ((there + ON_PX).floor() - by) / scale,
+                (false, true) => v + 0.5,
+                (false, false) => v - 0.5,
+            }
+        };
+        [
+            if from <= start {
+                start - out
+            } else {
+                inward(from)
+            },
+            if to >= end { end + out } else { inward(to) },
+        ]
+    };
+    let [[sx, _, tx], [_, sy, ty], _] = map.rows();
+    let x = |r: &Rect<f64, OutputPhysical>| [r.left(), r.right()];
+    let y = |r: &Rect<f64, OutputPhysical>| [r.top(), r.bottom()];
+    let [left, right] = along(x(piece), x(whole), sx, tx);
+    let [top, bottom] = along(y(piece), y(whole), sy, ty);
+    Rect::from_edges(left, top, right, bottom)
+        .ok()
+        .filter(|r| !r.is_empty())
 }
 
 /// The whole px between the edges at `top_left` and `bottom_right`, each rounded to the
