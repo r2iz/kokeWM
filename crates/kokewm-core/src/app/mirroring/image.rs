@@ -327,8 +327,13 @@ fn zoomed(frame: &OutputFrame, warp: Option<PostWarp>) -> Rectangle<f64, Physica
 mod tests {
     use koke_geom::{OutputFrame, Point, Scale120, Size, Transform};
 
-    use super::{upright, zoomed};
-    use crate::elements::scene::PostWarp;
+    use smithay::backend::renderer::element::Id;
+    use smithay::backend::renderer::utils::CommitCounter;
+    use smithay::utils::Rectangle;
+
+    use super::{SourceScene, upright, zoomed};
+    use crate::elements::scanout::ScanoutShapeElement;
+    use crate::elements::scene::{PostWarp, SceneSnapshot};
 
     fn frame(transform: Transform) -> OutputFrame {
         OutputFrame::new(
@@ -352,6 +357,20 @@ mod tests {
         );
         let plain = frame(Transform::Normal);
         assert_eq!(upright(&plain).expect("a frame"), plain);
+    }
+
+    /// An overlay of the policy's, say (ADR-047).
+    #[test]
+    fn what_the_sources_scanout_alone_shows_is_not_mirrored() {
+        let at = Rectangle::new((0, 0).into(), (8, 8).into());
+        let picture =
+            ScanoutShapeElement::picture(Id::new(), CommitCounter::default(), (), at, 1.0);
+        let scene = SceneSnapshot {
+            scanout_panels: vec![picture],
+            ..SceneSnapshot::default()
+        };
+        let mirrored = SourceScene::new(scene, frame(Transform::Normal));
+        assert!(mirrored.scene.scanout_panels.is_empty());
     }
 
     #[test]
