@@ -28,7 +28,7 @@ mod staging_tests;
 #[cfg(all(test, feature = "testkit"))]
 mod xdg_output_tests;
 
-use koke_geom::{GlobalLogical, OutputFrame, Point, Rect};
+use koke_geom::{GlobalLogical, OutputFrame, Point, Rect, Size};
 use smithay::output::Output;
 
 use super::State;
@@ -37,7 +37,7 @@ use super::policy::bridge::Change;
 use crate::input::OutputId;
 use crate::output::configure::HeadId;
 use crate::wm::ops::{WindowMode, WmOp};
-use crate::wm::{Home, WindowId};
+use crate::wm::{Desk, Home, WindowId};
 
 /// How much of a window an output must hold, each way, for the window to be on it (m2-plan
 /// 3.13: 32 x 32 logical pixels, or all of a smaller window).
@@ -200,8 +200,10 @@ impl State {
                 // Its frames' post-processing is timed anew (ADR-027 decision 12).
                 self.effects.output_changed(id);
                 changed.push(id);
+                let desk = self.outputs.desk_of(id);
                 left.extend(
-                    (was.filter(|was| *was != frame)).map(|was| was.logical_rect().to_f64()),
+                    (was.filter(|was| *was != frame))
+                        .map(|was| (desk, was.logical_rect().to_f64())),
                 );
             }
         }
@@ -213,12 +215,13 @@ impl State {
         for &id in &changed {
             self.overview_output_changed(id);
         }
-        for area in left {
-            self.end_crossfades_in(area);
+        for &(desk, area) in &left {
+            self.end_crossfades_in(desk, area);
         }
         self.sync_group_outputs();
         self.layers_follow_outputs();
         self.windows_follow_outputs(&before);
+        self.held_places_follow_virtual(&left);
         self.follow_outputs();
         self.lock_follow_outputs();
         self.retain_cursor_sizes();
@@ -226,33 +229,30 @@ impl State {
         self.portal_monitors_changed();
     }
 
-    /// Where each placed window is, and the output it is on: its own (the one whose scale it
-    /// is drawn at) if that holds it, else the first that does.
+    /// Where each placed window is, and the output it is on: on the monitors, its own (the one
+    /// whose scale it is drawn at) if that holds it, else the first that does; a virtual
+    /// output holds the windows of its desk wherever they lie.
     fn window_places(&self) -> Vec<WindowPlace> {
         self.windows
             .iter()
             .filter_map(|(id, _)| {
                 let rect = self.windows.rect(id)?;
-                let holding = |output: OutputId| {
-                    let area = self.outputs.get(output)?.frame.logical_rect().to_f64();
-                    reaches(rect, area).then_some((output, area))
-                };
-                let on = self
-                    .window_output(id)
-                    .and_then(holding)
-                    .or_else(|| self.outputs.iter().find_map(|(output, _)| holding(output)));
-                // What it goes back to from its mode follows the output that holds it
-                // (CXM3-1): the window's own, else the first.
-                let restore = self.windows.restore(id).map(|restore| {
+                let desk = self.windows.desk(id);
+                let holder = |rect, own: Option<OutputId>| {
                     let holding = |output: OutputId| {
                         let area = self.outputs.get(output)?.frame.logical_rect().to_f64();
-                        reaches(restore, area).then_some((output, area))
+                        (desk != Desk::Monitors || reaches(rect, area)).then_some((output, area))
                     };
-                    let on = on
-                        .and_then(|(output, _)| holding(output))
-                        .or_else(|| self.outputs.iter().find_map(|(output, _)| holding(output)));
-                    (restore, on)
-                });
+                    own.and_then(holding).or_else(|| {
+                        let mut others = self.outputs.on_desk(desk);
+                        others.find_map(|(output, _)| holding(output))
+                    })
+                };
+                let on = holder(rect, self.window_output(id));
+                // What it goes back to from its mode follows the output that holds it
+                // (CXM3-1): the window's own, else the first.
+                let restore = (self.windows.restore(id))
+                    .map(|restore| (restore, holder(restore, on.map(|(output, _)| output))));
                 Some(WindowPlace {
                     window: id,
                     on,
@@ -305,6 +305,20 @@ impl State {
         }
     }
 
+    /// What the batches hold for the virtual outputs of `left`, with their rectangles until now,
+    /// goes with them, as their windows did.
+    fn held_places_follow_virtual(&mut self, left: &[(Desk, Rect<f64, GlobalLogical>)]) {
+        for &(desk, was) in left.iter().filter(|(desk, _)| *desk != Desk::Monitors) {
+            let Some(&now) = self.output_areas_on(desk).first() else {
+                continue;
+            };
+            self.held_places_follow(desk, |rect| {
+                let at = followed(rect, Some((was, now)), &[]);
+                Rect::new(at, rect.size()).unwrap_or(rect)
+            });
+        }
+    }
+
     /// Follows the backend's output `id` going dark or lighting up: its session paused or
     /// was activated, or it was powered off or on (an output that is not lit shows nothing:
     /// the session lock does not wait for it, and its windows' idle inhibitors do not
@@ -327,12 +341,16 @@ impl State {
     /// after this. False if it is not in the
     /// table.
     pub(crate) fn remove_output(&mut self, id: OutputId) -> bool {
+        let desk = self.outputs.desk_of(id);
         let Some(entry) = self.outputs.remove(id) else {
             return false;
         };
         self.color.output_gone(id);
         self.sync_group_outputs();
         self.effects.output_gone(id);
+        if entry.is_virtual {
+            self.fx.end_ghosts_of(desk);
+        }
         self.ghosts_output_cleared(id);
         self.layers_output_gone(&entry);
         self.leave_output(&entry.output);
@@ -341,9 +359,9 @@ impl State {
         self.forget_output_pacing(id);
         self.redraw_output_gone(id);
         self.animations_output_gone(id);
-        self.end_crossfades_in(entry.frame.logical_rect().to_f64());
+        self.end_crossfades_in(desk, entry.frame.logical_rect().to_f64());
         self.output_bindings.output_gone(id);
-        self.rehome_windows(&entry);
+        self.rehome_windows(id, &entry);
         self.layers_follow_outputs();
         self.follow_outputs();
         self.lock_follow_outputs();
@@ -357,18 +375,41 @@ impl State {
         true
     }
 
-    /// Moves the windows on `gone` that no monitor left reaches onto the nearest one (see
-    /// [`rehomed`]), or, when no monitor is left, leaves them where they are; each remembers
-    /// where it was, unless that was a virtual output, and the policy is told.
-    fn rehome_windows(&mut self, gone: &OutputEntry) {
+    /// Moves the windows that were on output `id`, which is `gone`, onto the monitors left: off
+    /// a monitor, those that none of them reaches go onto the nearest one (see [`rehomed`]), or
+    /// stay where they are when none is left; off a virtual output, all of its own, wherever
+    /// they lay, those no monitor reaches to where the windows wait for one when there is none.
+    /// Each remembers where it was, unless that was a virtual output, and the policy is told.
+    /// What the batches hold for a virtual output goes with it.
+    fn rehome_windows(&mut self, id: OutputId, gone: &OutputEntry) {
         let from = gone.frame.logical_rect().to_f64();
-        let outputs = self.output_areas();
-        let ids: Vec<WindowId> = self.windows.iter().map(|(id, _)| id).collect();
-        for id in ids {
+        let desk = if gone.is_virtual {
+            Desk::Virtual(id)
+        } else {
+            Desk::Monitors
+        };
+        let outputs = if gone.is_virtual {
+            self.areas_to_wait_in(from.size())
+        } else {
+            self.output_areas()
+        };
+        let off_virtual = |rect: Rect<f64, GlobalLogical>| {
+            let seen = to_be_seen(rect);
+            let from = if seen.intersects(&from) { from } else { seen };
+            rehomed(seen, from, &outputs)
+                .map_or((rect.origin(), None), |(at, onto)| (at, Some(onto.area)))
+        };
+        let ids: Vec<WindowId> = (self.windows.iter())
+            .map(|(id, _)| id)
+            .filter(|&id| self.windows.desk(id) == desk)
+            .collect();
+        for &id in &ids {
             let Some(rect) = self.windows.rect(id) else {
                 continue;
             };
-            let to = if outputs.is_empty() {
+            let to = if gone.is_virtual {
+                Some(off_virtual(rect))
+            } else if outputs.is_empty() {
                 rect.intersects(&from).then_some((rect.origin(), None))
             } else {
                 rehomed(rect, from, &outputs).map(|(at, onto)| (at, Some(onto.area)))
@@ -392,6 +433,67 @@ impl State {
                 self.moved_by_outputs(id);
             }
         }
+        if gone.is_virtual {
+            self.held_places_leave(desk, &ids, |rect| {
+                Rect::new(off_virtual(rect).0, rect.size()).unwrap_or(rect)
+            });
+        }
+    }
+
+    /// The monitors; without any, where the windows wait for one: the last one's place, or, if
+    /// there never was one, one of `size` at the origin.
+    fn areas_to_wait_in(&self, size: Size<f64, GlobalLogical>) -> Vec<OutputArea> {
+        let monitors = self.output_areas();
+        if !monitors.is_empty() {
+            return monitors;
+        }
+        let area = (self.outputs.place()).map_or_else(|| Rect::from_size(size), |p| p.to_f64());
+        vec![OutputArea { area, usable: area }]
+    }
+
+    /// Where `rect`, which names no output, puts a window that is on desk `now`: the
+    /// coordinates alone take none to a virtual output, so it stays on the one it is on while
+    /// it is there, and is on the monitors, within reach, else.
+    pub(super) fn placed_by_coordinates(
+        &self,
+        rect: Rect<f64, GlobalLogical>,
+        now: Desk,
+    ) -> (Rect<f64, GlobalLogical>, Desk) {
+        let stays = now != Desk::Monitors
+            && self.outputs.on_desk(now).any(|(_, entry)| {
+                let area = entry.frame.logical_rect().to_f64();
+                area.intersects(&rect) || area.contains_point(rect.origin())
+            });
+        let desk = if stays { now } else { Desk::Monitors };
+        (self.within_reach(desk, rect), desk)
+    }
+
+    /// Where a window of `desk` goes to be at `rect`: there if one of the desk's outputs
+    /// reaches it (its corner, while it has no size), or there is none; else into the nearest
+    /// one's usable part.
+    pub(super) fn within_reach(
+        &self,
+        desk: Desk,
+        rect: Rect<f64, GlobalLogical>,
+    ) -> Rect<f64, GlobalLogical> {
+        let at = followed(to_be_seen(rect), None, &self.output_areas_on(desk));
+        Rect::new(at, rect.size()).unwrap_or(rect)
+    }
+
+    /// Where a window that is at `rect` on virtual output desk `on` goes on desk `to`: where it
+    /// was in its output, within reach.
+    pub(super) fn taken_along(
+        &self,
+        rect: Rect<f64, GlobalLogical>,
+        on: Desk,
+        to: Desk,
+    ) -> Rect<f64, GlobalLogical> {
+        let mut own = self.outputs.on_desk(on);
+        let own = own.next().map(|(_, entry)| entry.frame.logical_rect());
+        let there =
+            own.and_then(|own| rehomed(to_be_seen(rect), own.to_f64(), &self.output_areas_on(to)));
+        let there = there.and_then(|(at, _)| Rect::new(at, rect.size()).ok());
+        there.unwrap_or_else(|| self.within_reach(to, rect))
     }
 
     /// Window `id`, off a virtual output that went, joins the group its output shows, if that
@@ -409,20 +511,17 @@ impl State {
     /// moving with them), and the policy is told. A window on a virtual output did not wait.
     fn unpark_windows(&mut self, place: Rect<f64, GlobalLogical>) {
         let outputs = self.output_areas();
-        let apart: Vec<_> = (self.outputs.iter())
-            .filter(|(_, entry)| entry.is_virtual)
-            .map(|(_, entry)| entry.frame.logical_rect().to_f64())
+        let ids: Vec<WindowId> = (self.windows.iter())
+            .map(|(id, _)| id)
+            .filter(|&id| self.windows.desk(id) == Desk::Monitors)
             .collect();
-        let ids: Vec<WindowId> = self.windows.iter().map(|(id, _)| id).collect();
         for id in ids {
             let Some(rect) = self.windows.rect(id) else {
                 continue;
             };
-            if apart.iter().any(|area| reaches(rect, *area)) {
-                continue;
-            }
-            let from = if rect.intersects(&place) { place } else { rect };
-            let Some((at, onto)) = rehomed(rect, from, &outputs) else {
+            let seen = to_be_seen(rect);
+            let from = if seen.intersects(&place) { place } else { seen };
+            let Some((at, onto)) = rehomed(seen, from, &outputs) else {
                 continue;
             };
             let moved = match self.windows.home(id).cloned() {
@@ -451,8 +550,13 @@ impl State {
 
     /// The outputs windows may go to by themselves: the monitors.
     fn output_areas(&self) -> Vec<OutputArea> {
+        self.output_areas_on(Desk::Monitors)
+    }
+
+    /// The outputs of `desk`.
+    fn output_areas_on(&self, desk: Desk) -> Vec<OutputArea> {
         self.outputs
-            .monitors()
+            .on_desk(desk)
             .map(|(_, entry)| OutputArea {
                 area: entry.frame.logical_rect().to_f64(),
                 usable: entry.usable.to_f64(),
@@ -518,6 +622,16 @@ fn followed(
         .map_or(rect.origin(), |nearest| {
             rect.kept_inside(&nearest.usable).origin()
         })
+}
+
+/// What an output has to show of a window at `rect`: its frame, or, while it has no size yet,
+/// its corner.
+fn to_be_seen(rect: Rect<f64, GlobalLogical>) -> Rect<f64, GlobalLogical> {
+    if !rect.size().is_empty() {
+        return rect;
+    }
+    let corner = Size::new(REACH, REACH).and_then(|size| Rect::new(rect.origin(), size));
+    corner.unwrap_or(rect)
 }
 
 /// Where a window whose frame is `rect` goes when the output of rectangle `gone` goes:

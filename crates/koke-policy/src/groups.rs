@@ -6,7 +6,8 @@
 //!   while groups are declared for it, shows the first of its groups in the grid's order
 //!   (rows, then columns; groups on no grid after, in their declared order), or none.
 //! - A window whose group is no longer declared goes into the group its output shows (none
-//!   without an output). Its output is the one it overlaps most ([`output_of`]).
+//!   without an output). Its output is the one it overlaps most ([`output_of`]), of the
+//!   virtual output it is on, or else the monitors (ADR-051 decision 13).
 
 use crate::contract::{
     GroupDecl, GroupId, HeadIdentity, OutputInfo, PolicyOutputId, PolicyWindowId, Rect, World,
@@ -68,10 +69,35 @@ pub fn first_for(output: &OutputInfo, groups: &[GroupDecl]) -> Option<GroupId> {
         .map(|(_, group)| group.id)
 }
 
-/// The output a window at `rect` is on, as kokeWM tells it (`WindowInfo::output`): of
-/// `outputs`, the one it overlaps most (the last of equals), or none when it overlaps none.
-pub fn output_of(rect: &Rect, outputs: &[OutputInfo]) -> Option<PolicyOutputId> {
-    overlaps(rect, outputs)
+/// Of `outputs`, those a window that is on `now` can be on when it goes to `rect`, which names
+/// none. A rectangle alone takes no window to a virtual output, where others see it
+/// ([`HeadIdentity::is_virtual`], ADR-051): on the one it is on it stays while `rect` overlaps
+/// that, and goes to the monitors else.
+pub(crate) fn in_reach<'a>(
+    rect: &Rect,
+    now: Option<PolicyOutputId>,
+    outputs: &'a [OutputInfo],
+) -> Vec<&'a OutputInfo> {
+    let stays = |o: &&OutputInfo| {
+        Some(o.id) == now && o.identity.is_virtual() && overlap(rect, &o.rect) > 0.0
+    };
+    match outputs.iter().find(stays) {
+        Some(on) => vec![on],
+        None => (outputs.iter())
+            .filter(|o| !o.identity.is_virtual())
+            .collect(),
+    }
+}
+
+/// The output a window that was on `now` is on at `rect`, as kokeWM tells it
+/// (`WindowInfo::output`): of those [in reach](in_reach) of `outputs`, the one it overlaps most
+/// (the last of equals), or none when it overlaps none.
+pub fn output_of(
+    rect: &Rect,
+    now: Option<PolicyOutputId>,
+    outputs: &[OutputInfo],
+) -> Option<PolicyOutputId> {
+    overlaps(rect, now, outputs)
         .fold(
             None,
             |best: Option<(PolicyOutputId, f64)>, (id, area)| match best {
@@ -82,13 +108,18 @@ pub fn output_of(rect: &Rect, outputs: &[OutputInfo]) -> Option<PolicyOutputId> 
         .map(|(id, _)| id)
 }
 
-/// The output a window at `rect` is on for its home, as kokeWM judges it: of `outputs`, the
-/// one it overlaps more than any other; none when it overlaps none, or two equally (outputs
-/// that overlap each other, as while a monitor comes back where another still is).
-pub(crate) fn sole_output_of(rect: &Rect, outputs: &[OutputInfo]) -> Option<PolicyOutputId> {
+/// The output a window that was on `now` is on at `rect` for its home, as kokeWM judges it: of
+/// those [in reach](in_reach) of `outputs`, the one it overlaps more than any other; none when
+/// it overlaps none, or two equally (outputs that overlap each other, as while a monitor comes
+/// back where another still is).
+pub(crate) fn sole_output_of(
+    rect: &Rect,
+    now: Option<PolicyOutputId>,
+    outputs: &[OutputInfo],
+) -> Option<PolicyOutputId> {
     let mut most: Option<(PolicyOutputId, f64)> = None;
     let mut tied = false;
-    for (id, area) in overlaps(rect, outputs) {
+    for (id, area) in overlaps(rect, now, outputs) {
         match most {
             Some((_, best)) if best > area => {}
             Some((_, best)) if best == area => tied = true,
@@ -101,19 +132,23 @@ pub(crate) fn sole_output_of(rect: &Rect, outputs: &[OutputInfo]) -> Option<Poli
     most.filter(|_| !tied).map(|(id, _)| id)
 }
 
-/// How much of `rect` each of `outputs` that overlaps it holds.
-fn overlaps<'a>(
-    rect: &'a Rect,
-    outputs: &'a [OutputInfo],
-) -> impl Iterator<Item = (PolicyOutputId, f64)> + 'a {
-    outputs
-        .iter()
-        .map(|o| {
-            let across = (rect.x + rect.width).min(o.rect.x + o.rect.width) - rect.x.max(o.rect.x);
-            let down = (rect.y + rect.height).min(o.rect.y + o.rect.height) - rect.y.max(o.rect.y);
-            (o.id, across.max(0.0) * down.max(0.0))
-        })
+/// How much of `rect` each output in reach that overlaps it holds.
+fn overlaps(
+    rect: &Rect,
+    now: Option<PolicyOutputId>,
+    outputs: &[OutputInfo],
+) -> impl Iterator<Item = (PolicyOutputId, f64)> {
+    in_reach(rect, now, outputs)
+        .into_iter()
+        .map(|o| (o.id, overlap(rect, &o.rect)))
         .filter(|&(_, area)| area > 0.0)
+}
+
+/// The area of what `a` and `b` share.
+fn overlap(a: &Rect, b: &Rect) -> f64 {
+    let across = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+    let down = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+    across.max(0.0) * down.max(0.0)
 }
 
 /// What changes in `world` (as a batch leaves it: its groups as declared, its windows' and
@@ -153,7 +188,7 @@ pub fn moves(world: &World) -> Vec<GroupMove> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GroupMove, first_for, is_for, moves, names, output_of};
+    use super::{GroupMove, first_for, is_for, moves, names, output_of, sole_output_of};
     use crate::contract::{
         GridCell, GroupDecl, GroupId, HeadIdentity, OutputInfo, OwnerKind, PolicyOutputId,
         PolicyWindowId, Rect, WindowInfo, WindowState, World,
@@ -301,25 +336,78 @@ mod tests {
             height: 100.0,
         };
         assert_eq!(
-            output_of(&at(1100.0, 100.0), &outputs),
+            output_of(&at(1100.0, 100.0), None, &outputs),
             Some(PolicyOutputId(1))
         );
         assert_eq!(
-            output_of(&at(1850.0, 200.0), &outputs),
+            output_of(&at(1850.0, 200.0), None, &outputs),
             Some(PolicyOutputId(1))
         );
         assert_eq!(
-            output_of(&at(1950.0, 200.0), &outputs),
+            output_of(&at(1950.0, 200.0), None, &outputs),
             Some(PolicyOutputId(2))
         );
         assert_eq!(
-            output_of(&at(1900.0, 200.0), &outputs),
+            output_of(&at(1900.0, 200.0), None, &outputs),
             Some(PolicyOutputId(2)),
             "the last of equals"
         );
-        assert_eq!(output_of(&at(5000.0, 100.0), &outputs), None);
-        assert_eq!(output_of(&at(900.0, 100.0), &outputs), None, "a touch");
-        assert_eq!(output_of(&at(1100.0, 100.0), &[]), None);
+        assert_eq!(output_of(&at(5000.0, 100.0), None, &outputs), None);
+        assert_eq!(
+            output_of(&at(900.0, 100.0), None, &outputs),
+            None,
+            "a touch"
+        );
+        assert_eq!(output_of(&at(1100.0, 100.0), None, &[]), None);
+    }
+
+    /// Coordinates take no window to a virtual output (ADR-051): one of a monitor is on the
+    /// monitors alone, wherever it reaches, and one of a virtual output is on that while it is
+    /// over it, and on the monitors else.
+    #[test]
+    fn a_rectangle_alone_puts_no_window_on_a_virtual_output() {
+        let shared = |n: u32| OutputInfo {
+            identity: HeadIdentity {
+                make: "kokeWM".into(),
+                model: "Virtual".into(),
+                serial: String::new(),
+                connector: format!("VIRTUAL-{n}"),
+            },
+            ..output(n, None)
+        };
+        let outputs = [output(1, None), shared(2), shared(3)];
+        let at = |x: f64, width: f64| Rect {
+            x,
+            y: 100.0,
+            width,
+            height: 100.0,
+        };
+        let (monitor, first, second) = (PolicyOutputId(1), PolicyOutputId(2), PolicyOutputId(3));
+        for (rect, now, on, why) in [
+            (at(2100.0, 100.0), None, None, "a wait for a monitor"),
+            (at(2100.0, 100.0), Some(monitor), None, "off its monitor"),
+            (at(1900.0, 900.0), Some(monitor), Some(monitor), "over both"),
+            (at(1900.0, 900.0), Some(first), Some(first), "over both"),
+            (at(2900.0, 900.0), Some(first), Some(first), "over the next"),
+            (at(3100.0, 100.0), Some(first), None, "on the next"),
+            (
+                at(1100.0, 100.0),
+                Some(first),
+                Some(monitor),
+                "to the monitor",
+            ),
+            (at(2100.0, 100.0), Some(second), None, "from one to another"),
+            (at(3100.0, 100.0), Some(second), Some(second), "where it is"),
+        ] {
+            assert_eq!(output_of(&rect, now, &outputs), on, "{why}: {rect:?}");
+            assert_eq!(sole_output_of(&rect, now, &outputs), on, "{why}: {rect:?}");
+        }
+        let gone = [output(1, None), shared(3)];
+        assert_eq!(
+            output_of(&at(3100.0, 100.0), Some(first), &gone),
+            None,
+            "its virtual output went, and another lies there"
+        );
     }
 
     /// The rows of m4-stage2-freeze 7.1 for a batch's groups.

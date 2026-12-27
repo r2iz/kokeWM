@@ -7,11 +7,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use koke_geom::{GlobalLogical, OutputFrame, Rect};
+use koke_geom::{GlobalLogical, OutputFrame, Point, Rect};
 use smithay::output::Output;
 
 use crate::input::OutputId;
 use crate::output::configure::{HeadId, HeadIdentity};
+use crate::wm::Desk;
 
 /// One output that shows windows.
 #[derive(Debug)]
@@ -291,6 +292,27 @@ impl Outputs {
     /// sees, and where what no one put anywhere goes.
     pub(crate) fn monitors(&self) -> impl Iterator<Item = (OutputId, &OutputEntry)> {
         self.iter().filter(|(_, entry)| !entry.is_virtual)
+    }
+
+    /// The desk output `id` is on: a virtual output is one of its own.
+    pub(crate) fn desk_of(&self, id: OutputId) -> Desk {
+        match self.get(id) {
+            Some(entry) if entry.is_virtual => Desk::Virtual(id),
+            _ => Desk::Monitors,
+        }
+    }
+
+    /// The outputs of `desk`, in the order they were added.
+    pub(crate) fn on_desk(&self, desk: Desk) -> impl Iterator<Item = (OutputId, &OutputEntry)> {
+        self.iter().filter(move |&(id, _)| self.desk_of(id) == desk)
+    }
+
+    /// The desk whose windows are at `at`: the virtual output's there, else the monitors'.
+    pub(crate) fn desk_at(&self, at: Point<f64, GlobalLogical>) -> Desk {
+        let there = self.iter().find(|(_, entry)| {
+            entry.is_virtual && entry.frame.logical_rect().to_f64().contains_point(at)
+        });
+        there.map_or(Desk::Monitors, |(id, _)| Desk::Virtual(id))
     }
 
     /// The monitor added first: where new windows are placed while nothing places them (M2

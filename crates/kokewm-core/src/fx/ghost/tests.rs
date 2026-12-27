@@ -16,7 +16,7 @@ use crate::fx::{
     EffectKind, EffectParams, Fx, GhostPlace, InPlace, SurfaceKey, TransitionChoice, TransitionSpec,
 };
 use crate::input::OutputId;
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 
 const LEFT: OutputId = OutputId(1);
 const RIGHT: OutputId = OutputId(2);
@@ -91,7 +91,7 @@ fn frame_of(
     target: MonoTime,
 ) -> Vec<(Image, Rect<f64, GlobalLogical>, f64)> {
     fx.begin_frame(output, target);
-    fx.ghosts(output, &output_area(output), target)
+    fx.ghosts(output, Desk::Monitors, &output_area(output), target)
         .into_iter()
         .map(|g| (g.image.clone(), g.drawn, g.alpha))
         .collect()
@@ -266,6 +266,34 @@ fn a_ghost_maps_its_area_as_the_window_frame() {
 }
 
 on_both_paths! {
+/// A closed window fades where it was shown alone: over a virtual output's place, or on it, it
+/// is on no output of another desk, and it ends with its own.
+#[test]
+fn a_ghost_shows_on_the_outputs_of_its_window_s_desk_alone() {
+    let mut fx = quiet_desktop();
+    let now = at_ms(10_000);
+    let shared = Desk::Virtual(RIGHT);
+    let image: Image = Rc::new("shared");
+    let ghost = fx
+        .close_on(shared, window(1), frame(), area(), &fade(250), now)
+        .expect("a ghost");
+    fx.give_ghost_image(ghost, Some(image.clone()));
+    let at = after(now, 7);
+    assert!(frame_of(&mut fx, LEFT, at).is_empty(), "not on a monitor");
+    let over = output_area(LEFT);
+    assert!(fx.ghosts(LEFT, Desk::Virtual(LEFT), &over, at).is_empty());
+    assert_eq!(fx.ghosts(RIGHT, shared, &over, at).len(), 1);
+
+    let monitors: Image = Rc::new("a monitor's");
+    closed(&mut fx, &fade(250), now, &monitors);
+    fx.end_ghosts_of(shared);
+    assert_eq!(Rc::strong_count(&image), 1, "let go at once");
+    let drawn = frame_of(&mut fx, LEFT, at);
+    assert_eq!(drawn.len(), 1, "the monitors' goes on");
+}
+}
+
+on_both_paths! {
 /// m4-plan 3 の 37: the image goes as soon as the ghost ends (the session locked, the
 /// device lost); the outputs that showed it ask for the frame that erases it, and that
 /// frame is their last.
@@ -427,11 +455,11 @@ fn a_surface_fades_out_as_a_ghost_of_its_own_place() {
     let now = at_ms(10_000);
     let image: Image = Rc::new("panel");
     let ghost = fx
-        .fade_out(SurfaceKey(7), area(), &zoom(250), now)
+        .fade_out(SurfaceKey(7), Desk::Monitors, area(), &zoom(250), now)
         .expect("a ghost");
     fx.give_ghost_image(ghost, Some(image.clone()));
     fx.begin_frame(LEFT, after(now, 125));
-    let drawn = fx.ghosts(LEFT, &output_area(LEFT), after(now, 125));
+    let drawn = fx.ghosts(LEFT, Desk::Monitors, &output_area(LEFT), after(now, 125));
     assert_eq!(drawn.len(), 1);
     assert_eq!(drawn[0].place, GhostPlace::Surface);
     assert_eq!(
@@ -442,14 +470,14 @@ fn a_surface_fades_out_as_a_ghost_of_its_own_place() {
     assert!((drawn[0].alpha - 0.5).abs() < 0.05, "{}", drawn[0].alpha);
     drop(drawn);
     assert!(
-        fx.fade_out(SurfaceKey(8), area(), &TransitionChoice::AtOnce, now)
+        fx.fade_out(SurfaceKey(8), Desk::Monitors, area(), &TransitionChoice::AtOnce, now)
             .is_none()
     );
 
     let mut fx = quiet_desktop();
     closed(&mut fx, &fade(250), now, &image);
     fx.begin_frame(LEFT, after(now, 7));
-    let drawn = fx.ghosts(LEFT, &output_area(LEFT), after(now, 7));
+    let drawn = fx.ghosts(LEFT, Desk::Monitors, &output_area(LEFT), after(now, 7));
     assert_eq!(drawn[0].place, GhostPlace::Window);
 }
 }

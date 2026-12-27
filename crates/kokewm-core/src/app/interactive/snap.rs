@@ -99,7 +99,7 @@ impl State {
         let target = if far_enough(drag.pointer(), at) {
             let areas: Vec<SnapArea<OutputId>> = self
                 .outputs
-                .iter()
+                .on_desk(self.outputs.desk_at(at))
                 .map(|(output, entry)| SnapArea {
                     output,
                     frame: entry.frame.logical_rect().to_f64(),
@@ -171,7 +171,10 @@ impl State {
                 self.windows.remember_restore(id, restore);
                 self.maximize_on(id, preview.output, batch);
             }
-            SnapTo::Part { .. } => self.snap_to(id, preview.area, usable, restore, batch),
+            SnapTo::Part { .. } => {
+                let on = (preview.output, usable);
+                self.snap_to(id, preview.area, on, restore, batch);
+            }
         }
         if let Some(arrival) = arrival {
             batch.arrive(arrival);
@@ -273,7 +276,8 @@ impl State {
         let Ok(rect) = Rect::new(grip.origin_for(size, at), size) else {
             return false;
         };
-        if self.windows.apply(WmOp::Place(id, rect)).is_err() {
+        let desk = self.outputs.desk_at(at);
+        if (self.windows.apply(WmOp::PlaceOn(id, rect, desk))).is_err() {
             return false;
         }
         self.interactive.drag = Some(Dragging {

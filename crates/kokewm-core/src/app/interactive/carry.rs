@@ -81,7 +81,8 @@ impl State {
         if dragging.stage == Stage::Following
             && self.fx.window_turn(id) == Default::default()
             && let Some(rect) = self.held_at(id, offset, dragging.pointer)
-            && self.windows.apply(WmOp::Place(id, rect)).is_ok()
+            && let desk = self.outputs.desk_at(dragging.pointer)
+            && self.windows.apply(WmOp::PlaceOn(id, rect, desk)).is_ok()
         {
             self.interactive.drag = Some(Dragging {
                 drag: dragging.drag.rebased(rect, dragging.pointer),

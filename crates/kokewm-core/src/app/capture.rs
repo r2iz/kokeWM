@@ -700,6 +700,9 @@ impl State {
             SourceKey::Toplevel(_) if self.cursor_withheld(key) => None,
             SourceKey::Toplevel(id) => {
                 let window = self.toplevel_list.window(id)?;
+                if self.windows.desk(window) != self.outputs.desk_at(at) {
+                    return None;
+                }
                 let frame = self.windows.shown_at(window)?;
                 let corner = self.geometry_corner(self.windows.get(window)?.window(), frame);
                 let scale = self.session_scale(key, scale)?;

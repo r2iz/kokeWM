@@ -7,6 +7,7 @@ use koke_time::Clock;
 use super::*;
 use crate::app::clock::MonotonicClock;
 use crate::app::clock::pinned::Pin;
+use crate::testkit::client::ClientToplevel;
 use crate::testkit::input_codes::KEY_A;
 use crate::testkit::log_capture::capture;
 
@@ -80,12 +81,36 @@ fn the_inhibitors_of_the_dpms_timeout_hold_the_lock_back() {
 }
 
 /// `client` maps a fullscreen window.
-fn fullscreen(fixture: &mut Fixture, client: &mut TestClient) {
+fn fullscreen(fixture: &mut Fixture, client: &mut TestClient) -> ClientToplevel {
     let toplevel = fixture.map_toplevel(client).expect("a window");
     client.set_fullscreen(toplevel).expect("a request");
     fixture.roundtrip(client).expect("a roundtrip");
     client.ack_configure_and_attach(toplevel).expect("acked");
     fixture.roundtrip(client).expect("a roundtrip");
+    toplevel
+}
+
+/// Nor does a fullscreen window that only a shared, virtual output shows (ADR-051): the desk
+/// may be left alone all the same.
+#[test]
+fn a_fullscreen_window_on_a_virtual_output_locks_too() {
+    let clock = Pin::at(START);
+    let mut fixture = idle_locked();
+    let mut client = fixture.connect().expect("a client");
+    let toplevel = fullscreen(&mut fixture, &mut client);
+    let mode = crate::app::virtual_outputs::mode(1280, 720, 60).expect("a mode");
+    (fixture.state_mut().want_virtual_output(mode)).expect("room");
+    fixture.follow_virtual_outputs();
+    assert!(!locks_at(&mut fixture, &clock, IDLE * 2), "on a monitor");
+
+    let state = fixture.state_mut();
+    let window = state.windows().focus().expect("a window");
+    (state.send_window(window, None, Some("VIRTUAL-1"))).expect("sent");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    client.ack_configure_and_attach(toplevel).expect("acked");
+    fixture.roundtrip(&mut client).expect("a roundtrip");
+    assert!(!locks_at(&mut fixture, &clock, IDLE * 2), "from now on");
+    assert!(locks_at(&mut fixture, &clock, IDLE * 3));
 }
 
 /// Dark outputs do not hold the lock back, as they do the DPMS timeout: DPMS came first, or

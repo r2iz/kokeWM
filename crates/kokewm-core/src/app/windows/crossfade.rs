@@ -42,7 +42,7 @@ use crate::fx::{EffectKind, TransitionChoice, Trigger};
 use crate::input::OutputId;
 use crate::vk_smithay::VkRenderer;
 use crate::vk_smithay::renderer::snapshots::Snapshot;
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 
 impl State {
     /// The policy's command (or a snap, or the client's request for a size state) puts
@@ -129,13 +129,14 @@ impl State {
         true
     }
 
-    /// The crossfades of the windows in `area` (an output's that went, or before its frame
-    /// changed) end now, seeded or on their way, as the user's move ends one: the outputs put
+    /// The crossfades of the windows of `desk` in `area` (an output's of the desk that went, or
+    /// before its frame changed) end now, seeded or on their way, as the user's move ends one: the outputs put
     /// the windows elsewhere at once, and a crossfade would bring them in from where no output
     /// is any more (M8 R C4-3). Called before the windows follow the outputs.
-    pub(in crate::app) fn end_crossfades_in(&mut self, area: Rect<f64, GlobalLogical>) {
+    pub(in crate::app) fn end_crossfades_in(&mut self, desk: Desk, area: Rect<f64, GlobalLogical>) {
         let now = koke_time::Clock::now(&self.clock);
         let inside: Vec<WindowId> = (self.windows.iter().map(|(id, _)| id))
+            .filter(|&id| self.windows.desk(id) == desk)
             .filter(|&id| (self.windows.rect(id)).is_some_and(|rect| rect.intersects(&area)))
             .collect();
         for id in inside {

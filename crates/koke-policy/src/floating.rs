@@ -1161,7 +1161,7 @@ mod tests {
                     w.home = w
                         .home
                         .take()
-                        .filter(|home| home.kept_by_place(&from, &rect, &outputs));
+                        .filter(|home| home.kept_by_place(w.output, &from, &rect, &outputs));
                     w.rect = rect;
                 }
                 Command::SetState { id, state, .. } => window_mut(world, id).state = state,

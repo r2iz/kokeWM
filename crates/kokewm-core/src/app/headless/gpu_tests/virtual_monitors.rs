@@ -12,7 +12,7 @@ use koke_geom::{OutputFrame, Point, Rect, Size};
 use koke_gpu::testing::GpuTestEnv;
 use koke_pipewire::{Memory, VideoFormat, XRGB8888};
 
-use super::hidden::{HIDE_SECRET, configure, map_secret, place};
+use super::hidden::{HIDE_SECRET, SLOW_FADES, configure, map_secret, place};
 use super::locked::{lock, unlock};
 use super::losses::{expect_back, session, still_census};
 use super::{MAX_ITERATIONS, Session, WINDOW};
@@ -28,7 +28,6 @@ use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
 
 const BUFFERS: usize = 4;
-const NAME: &str = "VIRTUAL-1";
 /// The sizes the consumers take.
 const SMALL: (i32, i32) = (640, 480);
 const WIDE: (i32, i32) = (800, 600);
@@ -164,8 +163,19 @@ impl Share {
 fn virtual_output(s: &Session) -> Option<(OutputId, OutputFrame)> {
     let mut outputs = s.app.runtime.state().outputs.iter();
     let (id, entry) = outputs.find(|(_, entry)| entry.is_virtual)?;
-    assert_eq!(entry.identity.connector, NAME);
     Some((id, entry.frame))
+}
+
+/// The name of the virtual output.
+fn name(s: &Session) -> String {
+    let mut outputs = s.app.runtime.state().outputs.iter();
+    let output = outputs.find(|(_, entry)| entry.is_virtual);
+    output
+        .expect("a virtual output")
+        .1
+        .identity
+        .connector
+        .clone()
 }
 
 /// The virtual output, once it shows `size`.
@@ -183,8 +193,9 @@ fn comes(s: &mut Session, client: &mut TestClient, size: (i32, i32)) -> (OutputI
 /// from its corner.
 fn put(s: &mut Session, client: &mut TestClient, id: WindowId, at: (i32, i32)) {
     let (output, frame) = virtual_output(s).expect("a virtual output");
+    let name = name(s);
     let state = s.app.runtime.state_mut();
-    state.send_window(id, None, Some(NAME)).expect("sent");
+    state.send_window(id, None, Some(&name)).expect("sent");
     s.until(client, "the window is there", |s, _| {
         s.app.runtime.state().windows().output_of(id) == Some(output)
     });
@@ -239,10 +250,7 @@ fn a_window_on_a_virtual_monitor_is_in_its_cast_and_comes_back_at_its_end() {
     put(&mut s, &mut client, white, WHITE_AT);
     put(&mut s, &mut client, secret, SECRET_AT);
     share.covered = true;
-    assert_eq!(
-        client.last_entered_output_name(toplevel).as_deref(),
-        Some(NAME)
-    );
+    assert_eq!(client.last_entered_output_name(toplevel), Some(name(&s)));
     share.stream.take_queued();
     share.shows(&mut s, &mut client, Some(WHITE_AT), BUFFERS, "the window");
 
@@ -282,6 +290,97 @@ fn a_window_on_a_virtual_monitor_is_in_its_cast_and_comes_back_at_its_end() {
     let census = s.app.runtime.state().census().snapshot();
     assert_eq!(census.count(VIRTUAL_OUTPUTS), 0);
     drop((client, locker));
+    s.end();
+    env.finish();
+}
+
+/// A window of a monitor that hangs far over its edge, to where the virtual output lies, is in
+/// none of the cast's frames.
+#[test]
+fn a_window_that_reaches_a_virtual_monitor_is_not_in_its_cast() {
+    let env = GpuTestEnv::new("a_window_that_reaches_a_virtual_monitor_is_not_in_its_cast");
+    let (mut s, mut client) = session(&env);
+    let toplevel = s.map_white_window(&mut client);
+    let wide = place(&mut s, &mut client, (10, 10));
+    let (width, height) = (7680, SMALL.1);
+    client
+        .attach_shm(toplevel, ShmContents::White { width, height })
+        .expect("a buffer");
+    let streams = FakeCastStreams::default();
+    let state = s.app.runtime.state_mut();
+    state.serve_casts(Box::new(streams.clone()));
+    let mut share = Share::start(&mut s, &streams, 1, toplevel);
+    share.take(&mut s, SMALL);
+    let (_, frame) = comes(&mut s, &mut client, SMALL);
+    let covered = |s: &Session| {
+        let rect = s.app.runtime.state().windows().rect(wide).expect("a rect");
+        rect.intersects(&frame.logical_rect().to_f64())
+    };
+    let what = "the window lies over the output";
+    s.until(&mut client, what, |s, _| covered(s));
+    share.stream.take_queued();
+    share.shows(&mut s, &mut client, None, 2, "with the window over it");
+    share.stop(&mut s, &mut client);
+    drop(client);
+    s.end();
+    env.finish();
+}
+
+/// A window that fades out on the virtual output is in the cast until a rule hides it, and in
+/// no frame after.
+#[test]
+fn a_rule_saved_as_a_window_fades_out_hides_it_in_a_virtual_monitors_cast() {
+    let env = GpuTestEnv::new("a_rule_saved_as_a_window_fades_out_hides_it_in_its_cast");
+    let dir = tempfile::tempdir().expect("a directory");
+    let mut s = Session::start(&env, &[]);
+    configure(&mut s, &dir, SLOW_FADES);
+    let mut client = s.connect();
+    let toplevel = map_secret(&mut s, &mut client, (10, 10));
+    let secret = s.app.runtime.state().windows().focus().expect("a window");
+    let streams = FakeCastStreams::default();
+    let state = s.app.runtime.state_mut();
+    state.serve_casts(Box::new(streams.clone()));
+    let mut share = Share::start(&mut s, &streams, 1, toplevel);
+    share.take(&mut s, SMALL);
+    comes(&mut s, &mut client, SMALL);
+    put(&mut s, &mut client, secret, SECRET_AT);
+    s.app.runtime.state_mut().animate_as_configured();
+    client.destroy_toplevel(toplevel).expect("it goes");
+
+    let mut next = |s: &mut Session, what: &str| {
+        for _ in 0..MAX_ITERATIONS {
+            s.app.runtime.state_mut().dispatch_casts();
+            let frame = share.stream.take_queued().pop();
+            share.stream.consume();
+            if let Some(frame) = frame {
+                return share.stream.pixels(frame.buffer).expect("a memfd");
+            }
+            s.iterate(Some(&mut client));
+        }
+        panic!("{what}: no frame within {MAX_ITERATIONS} iterations");
+    };
+    let middle = (SECRET_AT.1 + WINDOW.1 / 2) * SMALL.0 + SECRET_AT.0 + WINDOW.0 / 2;
+    let middle = (middle * 4) as usize;
+    let fades = (0..MAX_ITERATIONS).any(|_| {
+        let shown = next(&mut s, "the ghost")[middle];
+        (1..255).contains(&shown)
+    });
+    assert!(fades, "the ghost is not in the cast");
+
+    configure(&mut s, &dir, &[SLOW_FADES, HIDE_SECRET].concat());
+    share.stream.take_queued();
+    share.stream.consume();
+    for n in 0..2 * BUFFERS {
+        let pixels = next(&mut s, "the ghost, hidden");
+        share.assert_picture(&pixels, None, &format!("frame {n} after the rule"));
+    }
+    assert_eq!(
+        s.app.runtime.state().fx_under_way().ghosts,
+        1,
+        "it fades on"
+    );
+    share.stop(&mut s, &mut client);
+    drop(client);
     s.end();
     env.finish();
 }

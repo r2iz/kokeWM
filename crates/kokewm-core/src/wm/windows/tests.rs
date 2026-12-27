@@ -7,9 +7,9 @@ use proptest::prelude::*;
 use super::{ArrivalTicket, ClientFacts, Home, ToplevelTag, WindowView, Windows, WmError};
 use crate::input::OutputId;
 use crate::output::configure::HeadIdentity;
-use crate::wm::WindowId;
 use crate::wm::groups::{GroupId, GroupSpec, OutputSlot};
 use crate::wm::ops::{TiledEdges, WindowMode, WmOp};
+use crate::wm::{Desk, WindowId};
 
 fn at(x: f64, y: f64) -> Point<f64, GlobalLogical> {
     Point::new(x, y)
@@ -474,6 +474,7 @@ fn the_dialogs_of_a_window_that_unmaps_or_goes_are_handed_to_its_parent() {
 fn home_outputs(with_dp2: bool) -> Vec<OutputSlot> {
     let slot = |n: u32, x: f64| OutputSlot {
         id: OutputId(n),
+        desk: Desk::Monitors,
         head: monitor(&format!("DP-{n}")),
         rect: rect(x, 0.0, 1000.0, 800.0),
     };
@@ -712,6 +713,7 @@ fn a_place_onto_outputs_that_hold_the_window_equally_keeps_the_home() {
     let mut overlapping = home_outputs(false);
     overlapping.push(OutputSlot {
         id: OutputId(2),
+        desk: Desk::Monitors,
         head: monitor("DP-2"),
         rect: rect(0.0, 0.0, 1000.0, 800.0),
     });
@@ -1077,6 +1079,7 @@ proptest! {
 fn grouped_desk(windows: &mut Windows<&'static str>) -> (OutputId, OutputId) {
     let slot = |n: u32, x: f64| OutputSlot {
         id: OutputId(n),
+        desk: Desk::Monitors,
         head: HeadIdentity {
             make: String::new(),
             model: String::new(),
@@ -1563,6 +1566,7 @@ fn showing_another_monitors_group_puts_the_window_in_its_outputs_group() {
     let mut windows = Windows::default();
     let slot = |n: u32, x: f64| OutputSlot {
         id: OutputId(n),
+        desk: Desk::Monitors,
         head: HeadIdentity {
             make: String::new(),
             model: String::new(),

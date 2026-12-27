@@ -435,6 +435,7 @@ mod tests {
     use super::*;
     use crate::fx::both_paths::{self, Driven, Path, driven, on_both_paths};
     use crate::fx::{EffectKind, TransitionChoice};
+    use crate::wm::Desk;
 
     const OUTPUT: OutputId = OutputId(1);
     const OTHER: OutputId = OutputId(2);
@@ -775,7 +776,7 @@ mod tests {
         fx.begin_frame(OUTPUT, mid);
         let everywhere = rect(-5000.0, -5000.0, 10000.0, 10000.0);
         let drawn: Vec<_> = fx
-            .ghosts(OUTPUT, &everywhere, mid)
+            .ghosts(OUTPUT, Desk::Monitors, &everywhere, mid)
             .iter()
             .map(|g| g.drawn)
             .collect();

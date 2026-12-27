@@ -140,6 +140,6 @@ fn a_place_drops_the_home_on_its_monitor_or_on_another_output() {
         ),
     ];
     for (from, to, outputs, kept, why) in cases {
-        assert_eq!(home.kept_by_place(&from, &to, outputs), kept, "{why}");
+        assert_eq!(home.kept_by_place(None, &from, &to, outputs), kept, "{why}");
     }
 }

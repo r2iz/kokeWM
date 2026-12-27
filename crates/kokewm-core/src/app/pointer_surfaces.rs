@@ -15,6 +15,7 @@ use smithay::desktop::utils::{bbox_from_surface_tree, with_surfaces_surface_tree
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
 use super::{State, preferred_scale};
+use crate::input::OutputId;
 
 impl State {
     /// Puts the cursor surface and the drag's icon on the outputs they touch now, and tells
@@ -40,12 +41,18 @@ impl State {
         }
     }
 
+    /// Whether output `id` is one the pointer's picture shows on: those of the desk the pointer
+    /// is on, for a client's cursor or icon may be as wide as the way to another.
+    pub(super) fn shows_pointer(&self, id: OutputId) -> bool {
+        self.outputs.desk_of(id) == self.outputs.desk_at(self.pointer_location())
+    }
+
     /// Puts the tree of `root`, whose bounds on the desktop are `bounds`, on the outputs it
-    /// touches, and tells it the largest of their scales.
+    /// shows on ([`Self::shows_pointer`]), and tells it the largest of their scales.
     fn show_pointer_surface(&self, root: &WlSurface, bounds: Rect<f64, GlobalLogical>) {
         let mut largest: Option<OutputFrame> = None;
-        for (_, entry) in self.outputs.iter() {
-            let on = touches(bounds, entry.frame.logical_rect().to_f64());
+        for (id, entry) in self.outputs.iter() {
+            let on = self.shows_pointer(id) && touches(bounds, entry.frame.logical_rect().to_f64());
             with_surfaces_surface_tree(root, |surface, _| {
                 if on {
                     entry.output.enter(surface);

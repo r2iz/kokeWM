@@ -681,7 +681,8 @@ impl State {
         match drag.interaction() {
             Interaction::Move => {
                 let output_before = self.windows.output_of(window);
-                if self.windows.apply(WmOp::Place(window, rect)).is_ok() {
+                let desk = self.outputs.desk_at(at);
+                if (self.windows.apply(WmOp::PlaceOn(window, rect, desk))).is_ok() {
                     // Taken to another output, it leaves the slide of the one it left (as a
                     // place does: CP-M4-3 Q2-3; J-1255).
                     if self.windows.output_of(window) != output_before {

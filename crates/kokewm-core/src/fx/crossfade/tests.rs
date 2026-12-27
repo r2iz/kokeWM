@@ -14,7 +14,7 @@ use koke_time::MonoTime;
 use crate::fx::both_paths::{Driven, driven, on_both_paths};
 use crate::fx::{EffectKind, Fx, TransitionSpec};
 use crate::input::OutputId;
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 
 const LEFT: OutputId = OutputId(1);
 
@@ -296,7 +296,7 @@ fn a_window_closed_during_its_crossfade_leaves_its_ghost_where_it_was_drawn() {
     fx.begin_frame(LEFT, mid);
     let everywhere = rect(-5000.0, -5000.0, 10000.0, 10000.0);
     let ghosts: Vec<_> = fx
-        .ghosts(LEFT, &everywhere, mid)
+        .ghosts(LEFT, Desk::Monitors, &everywhere, mid)
         .iter()
         .map(|g| g.drawn)
         .collect();

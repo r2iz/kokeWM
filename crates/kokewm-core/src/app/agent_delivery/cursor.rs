@@ -16,6 +16,7 @@ use super::{Position, State, WindowId};
 use crate::app::agent::{Grant, Scope};
 use crate::app::focus::{FocusTarget, Hit};
 use crate::app::windows::root_surface;
+use crate::wm::Desk;
 
 /// Where a route's pointer was last delivered.
 #[derive(Debug, PartialEq)]
@@ -64,19 +65,23 @@ impl State {
     /// Whether nothing in front of `window` is at `at`, and it is there itself unless a drag
     /// `held` from it goes on elsewhere.
     fn agent_shows_at(&self, window: WindowId, at: Position, held: bool) -> bool {
-        let Some(area) = (self.outputs.lit())
-            .map(|(_, output)| output.frame.logical_rect().to_f64())
-            .find(|area| area.contains_point(at))
+        let Some((output, _)) = (self.outputs.lit())
+            .find(|(_, output)| output.frame.logical_rect().to_f64().contains_point(at))
         else {
             return false;
         };
-        let over_top = self.front_fullscreen(&area).contains(&window);
-        if self.agent_panel_drawn_at(at, over_top) {
+        let desk = self.outputs.desk_of(output);
+        if self.windows.desk(window) != desk {
+            return false;
+        }
+        let over_top = self.front_fullscreen(output).contains(&window);
+        if self.agent_panel_drawn_at(desk, at, over_top) {
             return false;
         }
         let above: Vec<WindowId> = (self.windows.shown())
             .map(|(id, ..)| id)
             .take_while(|&id| id != window)
+            .filter(|&id| self.windows.desk(id) == desk)
             .collect();
         if above.iter().any(|&id| self.agent_window_drawn_at(id, at)) {
             return false;
@@ -106,13 +111,15 @@ impl State {
         }
     }
 
-    /// Whether a surface of the layer shell in front of the windows, or an input method's
-    /// popup, draws at `at`, also where it takes no input. A window `over_top` is in front
-    /// of the top layer.
-    fn agent_panel_drawn_at(&self, at: Position, over_top: bool) -> bool {
+    /// Whether a surface of the layer shell in front of the windows of `desk`, or an input
+    /// method's popup there, draws at `at`, also where it takes no input. A window `over_top`
+    /// is in front of the top layer.
+    fn agent_panel_drawn_at(&self, desk: Desk, at: Position, over_top: bool) -> bool {
         let ime = self.input_popups_shown();
-        if (ime.iter()).any(|(root, place)| tree_draws_at(root, place.position.to_f64(), at, true))
-        {
+        if (ime.iter()).any(|(root, place)| {
+            self.outputs.desk_of(place.output) == desk
+                && tree_draws_at(root, place.position.to_f64(), at, true)
+        }) {
             return true;
         }
         let layers: &[Layer] = if over_top {
@@ -121,7 +128,8 @@ impl State {
             &[Layer::Overlay, Layer::Top]
         };
         // Collected first: finding a surface's origin locks its output's map again.
-        let roots: Vec<WlSurface> = (self.outputs.lit())
+        let roots: Vec<WlSurface> = (self.outputs.on_desk(desk))
+            .filter(|(_, output)| output.lit)
             .flat_map(|(_, output)| {
                 let map = layer_map_for_output(&output.output);
                 (layers.iter())

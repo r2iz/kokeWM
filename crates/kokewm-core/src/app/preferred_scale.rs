@@ -6,8 +6,8 @@
 //!
 //! - A window's surfaces (its subsurfaces and its popups, which follow their root window
 //!   wherever they are) are drawn for the window's output (`State::output_of_window`): the
-//!   one it overlaps most, kept until another holds 1.5 times as much of it (`app::windows`),
-//!   also while the user moves the window (m2-plan 3.17); before the window shows, the
+//!   one of its desk's it overlaps most, kept until another holds 1.5 times as much of it
+//!   (`app::windows`), also while the user moves the window (m2-plan 3.17); before the window shows, the
 //!   output its corner is on. They are told before the window's initial configure, so that
 //!   its first buffer is drawn at them (a popup's before its own initial configure,
 //!   `app::popups`); after each commit of the window (which may bring new subsurfaces);

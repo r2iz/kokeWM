@@ -31,7 +31,7 @@ use crate::fx::{
     TransitionSpec, VisualState, slide_step,
 };
 use crate::input::OutputId;
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 
 const OUT: OutputId = OutputId(1);
 /// The gate's tolerance on the continuous values.
@@ -424,13 +424,16 @@ fn a_close_draws_the_built_in_ghost_from_rest_and_mid_open() {
             };
             let built = pair.built.close(
                 id,
+                Desk::Monitors,
                 rest,
                 rest,
                 &TransitionChoice::Animate(closing.clone()),
                 closed,
             );
             let choice = declared(&pair.ids, &closing, Kind::Close, false, rest);
-            let got = pair.declared.close(id, rest, rest, &choice, closed);
+            let got = pair
+                .declared
+                .close(id, Desk::Monitors, rest, rest, &choice, closed);
             let (Some(built), Some(got)) = (built, got) else {
                 panic!("{close:?} {at:?}: both close on a ghost");
             };
@@ -442,7 +445,7 @@ fn a_close_draws_the_built_in_ghost_from_rest_and_mid_open() {
                 pair.built.begin_frame(OUT, t);
                 pair.declared.begin_frame(OUT, t);
                 let ghosts = |fx: &mut Fx| -> Vec<Vec<(&'static str, f64)>> {
-                    fx.ghosts(OUT, &output(), t)
+                    fx.ghosts(OUT, Desk::Monitors, &output(), t)
                         .iter()
                         .map(|g| {
                             vec![
@@ -1115,7 +1118,7 @@ fn ghosts_both(pair: &mut Pair, gate: &mut Gate, what: &str, t: MonoTime) {
     pair.built.begin_frame(OUT, t);
     pair.declared.begin_frame(OUT, t);
     let ghosts = |fx: &mut Fx| -> Vec<Vec<(&'static str, f64)>> {
-        fx.ghosts(OUT, &output(), t)
+        fx.ghosts(OUT, Desk::Monitors, &output(), t)
             .iter()
             .map(|g| {
                 vec![
@@ -1182,11 +1185,18 @@ fn verify_a_close_during_a_crossfade() {
         );
         let closing = spec(close, 250, Curve::wf_linear());
         let t = at_ms(10_120);
-        let built = pair
-            .built
-            .close(id, new, new, &TransitionChoice::Animate(closing.clone()), t);
+        let built = pair.built.close(
+            id,
+            Desk::Monitors,
+            new,
+            new,
+            &TransitionChoice::Animate(closing.clone()),
+            t,
+        );
         let choice = declared(&pair.ids, &closing, Kind::Close, false, new);
-        let got = pair.declared.close(id, new, new, &choice, t);
+        let got = pair
+            .declared
+            .close(id, Desk::Monitors, new, new, &choice, t);
         let (Some(built), Some(got)) = (built, got) else {
             panic!("{close:?}: both close on a ghost");
         };
@@ -1440,13 +1450,16 @@ fn verify_a_close_during_a_slide() {
         let (t, rest) = (at_ms(10_100), all[1].1);
         let built = pair.built.close(
             b,
+            Desk::Monitors,
             rest,
             rest,
             &TransitionChoice::Animate(closing.clone()),
             t,
         );
         let choice = declared(&pair.ids, &closing, Kind::Close, false, rest);
-        let got = pair.declared.close(b, rest, rest, &choice, t);
+        let got = pair
+            .declared
+            .close(b, Desk::Monitors, rest, rest, &choice, t);
         let (Some(built), Some(got)) = (built, got) else {
             panic!("{close:?}: both close on a ghost");
         };

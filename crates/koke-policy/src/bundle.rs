@@ -236,18 +236,18 @@ pub fn check(commands: Vec<Command>, world: &World, version: u32) -> Bundle {
 }
 
 /// Window `window` as a `Place` to `rect` leaves it in a batch's world: at `rect`, on the
-/// output of `outputs` it overlaps most, and keeping its home unless the place drops it
-/// ([`Home::kept_by_place`], kokeWM's rule).
+/// output of `outputs` that puts it on ([`groups::output_of`]), and keeping its home unless the
+/// place drops it ([`Home::kept_by_place`]): both kokeWM's rules.
 ///
 /// [`Home::kept_by_place`]: crate::contract::Home::kept_by_place
 fn placed(window: &mut WindowInfo, rect: Rect, outputs: &[OutputInfo]) {
-    let from = window.rect;
+    let (from, now) = (window.rect, window.output);
     window.home = window
         .home
         .take()
-        .filter(|home| home.kept_by_place(&from, &rect, outputs));
+        .filter(|home| home.kept_by_place(now, &from, &rect, outputs));
     window.rect = rect;
-    window.output = groups::output_of(&rect, outputs);
+    window.output = groups::output_of(&rect, now, outputs);
 }
 
 #[cfg(test)]

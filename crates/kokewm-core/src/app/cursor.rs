@@ -279,7 +279,7 @@ impl State {
     /// The cursor to draw on output `id`: none unless the pointer is on an output and the
     /// cursor touches this one, nor while a cursor of the policy's replaces it.
     pub(crate) fn scene_cursor(&mut self, id: OutputId) -> Option<SceneCursor> {
-        if !self.input.pointer_inside() {
+        if !self.input.pointer_inside() || !self.shows_pointer(id) {
             return None;
         }
         if self
@@ -488,6 +488,9 @@ impl State {
     ) -> Option<SceneCursorDecoration> {
         self.cursor.live_animating.remove(&id);
         self.settle_live_cursors();
+        if !self.shows_pointer(id) {
+            return None;
+        }
         let (cursor, hotspot, form, brightness) = self
             .policy_cursor_shown()
             .map(|c| (c.id, c.hotspot, c.form, c.brightness))?;

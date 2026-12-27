@@ -1378,7 +1378,9 @@ impl State {
         let placement = match reply {
             Reply::Manage(reply) => {
                 let world = self.policy_world();
-                match check::manage(reply, &world) {
+                let parent = self.windows.parent(window);
+                let beside = parent.and_then(|parent| self.windows.output_of(parent));
+                match check::manage(reply, beside.map(bridge::policy_output), &world) {
                     Ok(checked) => bridge::placement(checked, self.policy.declarations.effects())
                         .inspect_err(|e| {
                             tracing::warn!(%e, "cannot place a new window there");

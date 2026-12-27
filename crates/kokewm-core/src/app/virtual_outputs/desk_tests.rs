@@ -3,6 +3,8 @@
 //! them stay as they are when one comes and goes, its windows come back into the workspace a
 //! monitor shows, the pointer gets there only on purpose, and nothing takes one for a monitor.
 
+use std::collections::BTreeSet;
+
 use koke_geom::{GlobalLogical, OutputFrame, Point, Rect};
 use koke_policy::contract::{self, Command, GroupDecl, HeadIdentity};
 use koke_policy::session::PROTOCOL_VERSION;
@@ -24,23 +26,24 @@ use crate::wm::WindowId;
 use crate::wm::groups::GroupId;
 use crate::wm::ops::WmOp;
 
-const NAME: &str = "VIRTUAL-1";
+/// The name of the first virtual output.
+pub(super) const NAME: &str = "VIRTUAL-1";
 
 /// A virtual output of 1280x720 is wanted, and comes.
-fn come(fixture: &mut Fixture) -> (VirtualId, OutputId) {
+pub(super) fn come(fixture: &mut Fixture) -> (VirtualId, OutputId) {
     let mode = mode(1280, 720, 60).expect("a mode");
     let of = fixture.state_mut().want_virtual_output(mode).expect("room");
     let ids = fixture.follow_virtual_outputs();
     (of, *ids.last().expect("an output"))
 }
 
-fn go(fixture: &mut Fixture, of: VirtualId) {
+pub(super) fn go(fixture: &mut Fixture, of: VirtualId) {
     fixture.state_mut().drop_virtual_output(of);
     fixture.follow_virtual_outputs();
 }
 
 /// A client with a window at (`x`, `y`) on the desktop.
-fn window_at(fixture: &mut Fixture, x: f64, y: f64) -> (TestClient, WindowId) {
+pub(super) fn window_at(fixture: &mut Fixture, x: f64, y: f64) -> (TestClient, WindowId) {
     let mut client = fixture.connect().expect("a client");
     fixture.map_toplevel(&mut client).expect("a toplevel");
     let id = fixture.state().windows().focus().expect("a window");
@@ -52,24 +55,28 @@ fn window_at(fixture: &mut Fixture, x: f64, y: f64) -> (TestClient, WindowId) {
     (client, id)
 }
 
-fn rect_of(fixture: &Fixture, id: WindowId) -> Rect<f64, GlobalLogical> {
+pub(super) fn rect_of(fixture: &Fixture, id: WindowId) -> Rect<f64, GlobalLogical> {
     fixture.state().windows().rect(id).expect("placed")
 }
 
-fn area(fixture: &Fixture, id: OutputId) -> Rect<f64, GlobalLogical> {
+pub(super) fn area(fixture: &Fixture, id: OutputId) -> Rect<f64, GlobalLogical> {
     let frame = fixture.state().output_frame(id).expect("an output");
     frame.logical_rect().to_f64()
 }
 
-fn holds(area: Rect<f64, GlobalLogical>, window: Rect<f64, GlobalLogical>) -> bool {
+pub(super) fn holds(area: Rect<f64, GlobalLogical>, window: Rect<f64, GlobalLogical>) -> bool {
     area.contains_point(window.origin())
         && area.right() >= window.right()
         && area.bottom() >= window.bottom()
 }
 
-fn send(fixture: &mut Fixture, id: WindowId) {
+/// Window `id` is sent to the virtual output that came last.
+pub(super) fn send(fixture: &mut Fixture, id: WindowId) {
     let state = fixture.state_mut();
-    state.send_window(id, None, Some(NAME)).expect("sent");
+    let virtuals = state.outputs.iter().filter(|(_, entry)| entry.is_virtual);
+    let (_, last) = virtuals.last().expect("a virtual output");
+    let name = last.output.name();
+    state.send_window(id, None, Some(&name)).expect("sent");
 }
 
 fn monitors(fixture: &Fixture) -> Vec<(OutputId, OutputFrame)> {
@@ -293,16 +300,17 @@ fn a_virtual_output_is_no_head_and_no_default() {
     assert_eq!(heads, ["fixture-1"]);
 }
 
-/// Coming and going over and over keeps nothing: the names are used again, so what is kept by
-/// a monitor's name (its workspaces) does not grow either.
+/// Coming and going over and over keeps nothing, though no name is used again: neither what is
+/// counted, nor a virtual output that went.
 #[test]
 fn virtual_outputs_that_come_and_go_keep_nothing() {
     let mut fixture = Fixture::new().expect("a fixture");
     let (mut app, window) = window_at(&mut fixture, 100.0, 100.0);
+    let mut names = BTreeSet::new();
     let mut cycle = |fixture: &mut Fixture| {
         let (of, made) = come(fixture);
         let entry = fixture.state().outputs.get(made).expect("it");
-        assert_eq!(entry.identity.connector, NAME);
+        assert!(names.insert(entry.identity.connector.clone()));
         send(fixture, window);
         // The fixture's globals go at once: the client has bound this one by then.
         fixture.settle(&mut [&mut app]).expect("settled");

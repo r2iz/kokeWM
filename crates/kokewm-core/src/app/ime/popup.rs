@@ -40,6 +40,7 @@ use crate::ime::placement::{PopupArea, PopupPlacement, cursor_area, place_ime_po
 use crate::ime::relay::{InputMethodId, PopupAnchor};
 use crate::input::OutputId;
 use crate::protocols::input_method_v2::{InputPopup, InputPopupId};
+use crate::wm::Desk;
 
 /// The popup surfaces of the seat's input method.
 #[derive(Default)]
@@ -137,6 +138,9 @@ impl State {
         };
         self.input_popups_shown()
             .into_iter()
+            .filter(|(_, placement)| {
+                self.outputs.desk_of(placement.output) == self.outputs.desk_of(id)
+            })
             .map(|(surface, placement)| SceneSurface {
                 surface,
                 loc: placement.position.to_f64(),
@@ -163,8 +167,13 @@ impl State {
 
     /// What `at` is on among the input method's popups that show (by their input regions).
     pub(crate) fn input_popup_hit(&self, at: Point<f64, GlobalLogical>) -> Option<Hit<WlSurface>> {
+        let desk = self.outputs.desk_at(at);
         self.ime.popups.0.iter().find_map(|entry| {
-            let corner = entry.placement?.position.to_f64();
+            let placement = entry.placement?;
+            if self.outputs.desk_of(placement.output) != desk {
+                return None;
+            }
+            let corner = placement.position.to_f64();
             let root = entry.popup.surface();
             let (surface, offset) = under_from_surface_tree(
                 root,
@@ -181,7 +190,8 @@ impl State {
         })
     }
 
-    /// Places every popup by the text cursor: each is on the outputs it overlaps, told the
+    /// Places every popup by the text cursor: each is on the outputs it overlaps of the desk
+    /// the surface with the cursor is on, told the
     /// scale of its output (of the text cursor's before its first buffer), and told where
     /// the cursor is when that changed. The outputs draw again if a popup moved, showed or
     /// hid.
@@ -193,9 +203,11 @@ impl State {
             .input_method_popup()
             .cloned()
             .and_then(|anchor| self.text_cursor(&anchor));
+        let desk = (self.input_method_popup())
+            .map_or_else(Desk::default, |anchor| self.surface_desk(&anchor.surface));
         let areas: Vec<PopupArea<OutputId>> = self
             .outputs
-            .iter()
+            .on_desk(desk)
             .map(|(output, entry)| PopupArea {
                 output,
                 area: entry.usable,
@@ -263,11 +275,14 @@ impl State {
 }
 
 /// Puts the surface tree of popup `root`, placed at `placement` (`None`: it does not show),
-/// on the outputs of `outputs` it overlaps, and takes it off the others.
+/// on the outputs of `outputs` it overlaps on the desk it was placed on, and takes it off the
+/// others.
 fn show_on(outputs: &Outputs, root: &WlSurface, placement: Option<PopupPlacement<OutputId>>) {
     let bounds = placement.and_then(|placement| tree_bounds(root, placement.position.to_f64()));
-    for (_, entry) in outputs.iter() {
-        let on = bounds.is_some_and(|b| touches(b, entry.frame.logical_rect().to_f64()));
+    let desk = placement.map(|placement| outputs.desk_of(placement.output));
+    for (id, entry) in outputs.iter() {
+        let on = desk == Some(outputs.desk_of(id))
+            && bounds.is_some_and(|b| touches(b, entry.frame.logical_rect().to_f64()));
         with_surfaces_surface_tree(root, |surface, _| {
             if on {
                 entry.output.enter(surface);

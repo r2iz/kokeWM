@@ -132,6 +132,11 @@ pub(crate) fn policy_window(id: WindowId) -> PolicyWindowId {
     PolicyWindowId { index, generation }
 }
 
+/// Output `id` as the contract has it.
+pub(crate) fn policy_output(id: OutputId) -> PolicyOutputId {
+    PolicyOutputId(id.0)
+}
+
 pub(crate) fn window(id: PolicyWindowId) -> WindowId {
     let PolicyWindowId { index, generation } = id;
     WindowId::from_parts(index, generation)
@@ -1473,7 +1478,7 @@ mod tests {
                 ..koke_policy::contract::TiledEdges::NONE
             },
         };
-        let checked = check::manage(reply, &w).expect("a fine reply");
+        let checked = check::manage(reply, None, &w).expect("a fine reply");
 
         assert_eq!(
             placement(checked, &transition::NoDeclaredEffects),
@@ -1642,7 +1647,9 @@ mod tests {
                 group: contract::GroupId(group.expect("a group").0),
                 transition: None,
             },
-            WmOp::ShowGroupOf(_) | WmOp::FocusFront(_) => unreachable!("kokeWM's own"),
+            WmOp::PlaceOn(..) | WmOp::ShowGroupOf(_) | WmOp::FocusFront(_) => {
+                unreachable!("kokeWM's own")
+            }
         }
     }
 

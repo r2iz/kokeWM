@@ -23,7 +23,7 @@ use crate::fx::{
 };
 use crate::input::OutputId;
 use crate::testkit::log_capture::capture;
-use crate::wm::WindowId;
+use crate::wm::{Desk, WindowId};
 
 const OUT: OutputId = OutputId(1);
 const STOPPED: &str = "the CPU watch stopped a declared effect for the session: its running \
@@ -1085,6 +1085,7 @@ fn many_ghosts_of_a_cheap_close_are_not_stopped_while_a_heavy_one_still_is() {
             let ghost = fx
                 .close(
                     window(i),
+                    Desk::Monitors,
                     rest(),
                     rest(),
                     &choice(1, Kind::Close, false),
@@ -1097,7 +1098,7 @@ fn many_ghosts_of_a_cheap_close_are_not_stopped_while_a_heavy_one_still_is() {
         for frame in 1..=200 {
             let t = at_ms(10_000 + frame * 7);
             fx.begin_frame(OUT, t);
-            fewest = fewest.min(fx.ghosts(OUT, &output(), t).len());
+            fewest = fewest.min(fx.ghosts(OUT, Desk::Monitors, &output(), t).len());
         }
         (fx.cpu_watch().stops().len(), fewest)
     };
@@ -1168,7 +1169,7 @@ fn a_window_resized_mid_effect_is_followed_to_its_new_rest() {
 /// The ghost of window 1 closed at `now` as `chosen` says (resting at `rest()`), its image
 /// given; `None` if it closed at once.
 fn ghost(fx: &mut Fx, chosen: &TransitionChoice, now: MonoTime) -> Option<crate::fx::GhostId> {
-    let ghost = fx.close(window(1), rest(), rest(), chosen, now)?;
+    let ghost = fx.close(window(1), Desk::Monitors, rest(), rest(), chosen, now)?;
     fx.give_ghost_image(ghost, Some(()));
     Some(ghost)
 }
@@ -1176,7 +1177,7 @@ fn ghost(fx: &mut Fx, chosen: &TransitionChoice, now: MonoTime) -> Option<crate:
 /// The ghosts the frame for `t` draws, as (drawn, alpha).
 fn ghosts_at(fx: &mut Fx, t: MonoTime) -> Vec<(Rect<f64, GlobalLogical>, f64)> {
     fx.begin_frame(OUT, t);
-    fx.ghosts(OUT, &output(), t)
+    fx.ghosts(OUT, Desk::Monitors, &output(), t)
         .iter()
         .map(|g| (g.drawn, g.alpha))
         .collect()

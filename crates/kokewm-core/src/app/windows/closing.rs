@@ -284,7 +284,8 @@ impl State {
         if !self.admit_heavy(Effect::Zap, now) {
             return;
         }
-        if let Some(ghost) = self.fx.close(id, start.frame, start.area, &choice, now) {
+        let desk = self.windows.desk(id);
+        if let Some(ghost) = (self.fx).close(id, desk, start.frame, start.area, &choice, now) {
             let what = SeedFor {
                 image: ImageFor::Ghost(ghost),
                 of: self.picture_of_seed(id),
@@ -373,7 +374,8 @@ impl State {
         if !self.admit_heavy(Effect::Zap, now) {
             return;
         }
-        if let Some(ghost) = self.fx.fade_out(key, area, &choice, now) {
+        let desk = self.outputs.desk_of(output);
+        if let Some(ghost) = self.fx.fade_out(key, desk, area, &choice, now) {
             let what = SeedFor {
                 image: ImageFor::Ghost(ghost),
                 of: self.picture_of(surface),
@@ -638,7 +640,8 @@ impl State {
     ) -> (Vec<SceneGhost>, Vec<SceneGhost>) {
         let (mut windows, mut panels) = (Vec::new(), Vec::new());
         let out = self.output_frame(output);
-        for ghost in self.fx.ghosts(output, area, target) {
+        let desk = self.outputs.desk_of(output);
+        for ghost in self.fx.ghosts(output, desk, area, target) {
             let scene = SceneGhost {
                 key: ghost.image.snapshot.key(),
                 id: ghost.image.id.clone(),

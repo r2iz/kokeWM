@@ -12,6 +12,7 @@ use crate::app::arrange::Batch;
 use crate::app::policy::bridge::Effect;
 use crate::app::virtual_outputs;
 use crate::config::{Config, SessionConfig};
+use crate::input::OutputId;
 use crate::output::configure::HeadId;
 use crate::testkit::client::{SessionReason, ToplevelConfigure};
 use crate::testkit::fixture::{Fixture, OutputSpec};
@@ -216,7 +217,7 @@ fn a_snapped_window_goes_back_from_its_snap() {
         let usable = rect(0.0, 0.0, 1280.0, 800.0);
         let mut batch = Batch::default();
         let state = fixture.state_mut();
-        state.snap_to(win.id, half, usable, own, &mut batch);
+        state.snap_to(win.id, half, (OutputId(0), usable), own, &mut batch);
         state.commit_batch(batch);
         app.roundtrip(fixture);
         take_size(&mut app.client, win.toplevel);

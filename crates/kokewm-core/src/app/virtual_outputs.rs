@@ -4,15 +4,17 @@
 //! (`app::runtime::virtual_heads`) make, change and take away the outputs to match, once an
 //! iteration, the same under every backend.
 //!
-//! - Each lies apart from everything else, farther than a window can hang over a monitor's
-//!   edge, so that it shows only what was put on it ([`apart`]). It is no part of the desktop
-//!   the monitors make: a device's motion never enters it, and leaves it by its left edge
-//!   (`State::desktop_for`).
+//! - Each is a desk of its own (`wm::Desk`): it shows only what was put on it, wherever the
+//!   windows of the monitors reach. It lies apart from them for the clients and policies that
+//!   know only coordinates ([`apart`]), and is no part of the desktop they make: a device's
+//!   motion never enters it, and leaves it by its left edge (`State::desktop_for`).
 //! - The monitors do not move for one, and nothing goes to one by itself: the windows, the
 //!   panels and the primary output choose among the monitors (`Outputs::monitors`).
 //! - When one goes, its windows go to the nearest monitor, and are not taken back to a later
 //!   one of its name.
 
+#[cfg(all(test, feature = "testkit"))]
+mod belonging_tests;
 #[cfg(all(test, feature = "testkit"))]
 mod desk_tests;
 
@@ -241,7 +243,8 @@ impl State {
             .or_else(|| self.outputs.monitors().next().map(|(id, _)| id))
     }
 
-    fn is_monitor(&self, id: OutputId) -> bool {
+    /// Whether output `id` is one the user looks at.
+    pub(super) fn is_monitor(&self, id: OutputId) -> bool {
         self.outputs.get(id).is_some_and(|entry| !entry.is_virtual)
     }
 

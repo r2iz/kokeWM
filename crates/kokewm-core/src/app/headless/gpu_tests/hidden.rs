@@ -340,7 +340,7 @@ fn a_hidden_windows_ghost_is_black_in_an_outputs_capture() {
 }
 
 /// Closed windows and panels fade out for longer than a test takes.
-const SLOW_FADES: &str = r#"
+pub(super) const SLOW_FADES: &str = r#"
 [animations]
 open = "none"
 startup = "none"

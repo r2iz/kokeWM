@@ -70,7 +70,8 @@ struct Destination {
 
 impl State {
     /// Puts the top left of window `id`'s frame at `at`, counted from the top left of the
-    /// output named `on` if given (the module's table).
+    /// output named `on` if given (the module's table). A virtual output takes it only named,
+    /// and as long as the window is on it there.
     pub(crate) fn move_window(
         &mut self,
         id: WindowId,
@@ -78,12 +79,10 @@ impl State {
         on: Option<&str>,
     ) -> Result<(), WindowRequestError> {
         let frame = self.placeable_frame(id)?;
-        let from = match on {
-            Some(name) => self.output_frame_named(name)?.origin(),
-            None => Point::new(0.0, 0.0),
-        };
+        let on = on.map(|name| self.output_and_area(name)).transpose()?;
+        let from = on.map_or(Point::new(0.0, 0.0), |(_, area)| area.origin());
         let at = Point::new(from.x() + at.0, from.y() + at.1);
-        self.place_on_request(id, at, frame.size())?;
+        self.place_on_request(id, at, frame.size(), on.map(|(output, _)| output))?;
         self.restored_window_dropped(id);
         self.poll_policy();
         Ok(())
@@ -107,7 +106,7 @@ impl State {
         let size = self
             .frame_limits(id)
             .map_or(size, |limits| limits.nearest(size));
-        self.place_on_request(id, frame.origin(), size)?;
+        self.place_on_request(id, frame.origin(), size, None)?;
         self.poll_policy();
         Ok(())
     }
@@ -175,21 +174,29 @@ impl State {
         }
     }
 
-    /// The output window `id` is on, or goes to with the size it waits for: the one it overlaps
-    /// most, whose group hides it (`wm::Windows::output_of`).
+    /// The output window `id` is on, or goes to with the size it waits for: the one whose
+    /// group hides it (`wm::Windows::output_of`).
     pub(in crate::app) fn going_output(&self, id: WindowId) -> Option<OutputId> {
-        self.windows.output_at(self.going_frame(id)?)
+        (self.windows).output_at(self.desk_bound_for(id), self.going_frame(id)?)
     }
 
-    /// Places window `id`'s frame of `size` at `at` as the policy's `Place` would, into the
-    /// group the output it lands on shows if that is another one, and tells the policy.
+    /// Places window `id`'s frame of `size` at `at` as the policy's `Place` would of one on
+    /// output `on` (`None`: the one it goes to), into the group the output it lands on shows if
+    /// that is another one, and tells the policy.
     fn place_on_request(
         &mut self,
         id: WindowId,
         at: Point<f64, GlobalLogical>,
         size: Size<f64, GlobalLogical>,
+        on: Option<OutputId>,
     ) -> Result<(), WindowRequestError> {
-        let world = self.policy_world();
+        let mut world = self.policy_world();
+        let going = self.desk_bound_for(id);
+        let now = on.map_or(going, |on| self.outputs.desk_of(on));
+        let from = on.or_else(|| self.going_output(id));
+        if let Some(window) = (world.windows.iter_mut()).find(|w| w.id == policy_window(id)) {
+            window.output = from.map(bridge::policy_output);
+        }
         let place = check::command(
             Command::Place {
                 id: policy_window(id),
@@ -203,13 +210,21 @@ impl State {
             },
             &world,
         )?;
-        let effects = bridge::effects(place, self.policy.declarations.effects())
+        let mut effects = bridge::effects(place, self.policy.declarations.effects())
             .map_err(|_| Rejected::NotFinite)?;
-        let to = effects.iter().find_map(|effect| match effect {
-            Effect::Wm(WmOp::Place(_, rect)) => Some(*rect),
-            _ => None,
-        });
-        if to == self.going_frame(id) {
+        let mut to = None;
+        for effect in &mut effects {
+            if let Effect::Wm(op) = effect
+                && let WmOp::Place(id, rect) = *op
+            {
+                let (rect, desk) = self.placed_by_coordinates(rect, now);
+                *op = WmOp::PlaceOn(id, rect, desk);
+                to = Some((rect, desk));
+            }
+        }
+        if to.map(|(rect, _)| rect) == self.going_frame(id)
+            && to.is_none_or(|(_, desk)| desk == going)
+        {
             return Ok(());
         }
         let here = self.windows.output_of(id);
@@ -217,18 +232,18 @@ impl State {
         let joins = match self.windows.arriving(id) {
             Some(Arrival::Landing { .. } | Arrival::Placed { .. }) => false,
             Some(Arrival::On { output, .. } | Arrival::Sent { output, .. }) => {
-                to.and_then(|to| self.windows.output_at(to)) != Some(output)
+                to.and_then(|(to, desk)| self.windows.output_at(desk, to)) != Some(output)
             }
             None => true,
         };
         self.request_batch(|state, batch| {
-            if let Some(to) = to {
+            if let Some((to, _)) = to {
                 state.windows.redirect_going_back(id, to);
             }
             for effect in effects {
                 state.batch_effect(effect, batch);
             }
-            if let Some(to) = to {
+            if let Some((to, _)) = to {
                 state.recall_size(id, to.size());
             }
             if joins && let Some(ticket) = state.windows.expect_placed(id, here) {
@@ -251,14 +266,14 @@ impl State {
         self.tell_focus_change(before);
     }
 
-    /// The logical rectangle of the output named `name`.
-    fn output_frame_named(
+    /// The output named `name`, and its logical rectangle.
+    fn output_and_area(
         &self,
         name: &str,
-    ) -> Result<Rect<f64, GlobalLogical>, WindowRequestError> {
+    ) -> Result<(OutputId, Rect<f64, GlobalLogical>), WindowRequestError> {
         let output = self.output_with_connector(name)?;
         self.output_frame(output)
-            .map(|frame| frame.logical_rect().to_f64())
+            .map(|frame| (output, frame.logical_rect().to_f64()))
             .ok_or_else(|| WindowRequestError::UnknownOutput(name.to_owned()))
     }
 
@@ -358,6 +373,7 @@ impl State {
         let crossing = self
             .crossing(from, to.output)
             .ok_or_else(|| WindowRequestError::UnknownOutput(self.connector_of(to.output)))?;
+        let desk = self.outputs.desk_of(to.output);
         let mut goes = Vec::new();
         for &id in family {
             // One still on its way shows where the send before this one found it.
@@ -372,7 +388,7 @@ impl State {
                 match place {
                     SentPlace::At(there) => {
                         state.windows.redirect_going_back(id, there);
-                        let place = WmOp::Place(id, there);
+                        let place = WmOp::PlaceOn(id, there, desk);
                         if crossing.stays {
                             // Where it goes already, in a snap too: the place ends none.
                             state.batch_op(place, batch);
@@ -385,12 +401,7 @@ impl State {
                             state.windows.forget_restore(id);
                             state.windows.remember_restore(id, back);
                         }
-                        if mode == WindowMode::Fullscreen {
-                            state.set_fullscreen_output(id, Some(to.output));
-                            state.set_mode(id, mode, batch);
-                        } else {
-                            state.maximize_on(id, to.output, batch);
-                        }
+                        state.set_mode_on(id, mode, Some(to.output), batch);
                     }
                 }
                 state.join_sent(id, to.output, to.group, left, batch);
@@ -427,7 +438,8 @@ impl State {
                     .filter(|own| leaves_snap && !own.size().is_empty())
                     .map_or(frame.size(), |own| own.size());
                 let there = crossing.place(Rect::new(frame.origin(), own).unwrap_or(frame));
-                if self.windows.output_at(there) != Some(to) {
+                let desk = self.outputs.desk_of(to);
+                if self.windows.output_at(desk, there) != Some(to) {
                     return Err(WindowRequestError::TooLarge(self.connector_of(to)));
                 }
                 Ok(SentPlace::At(there))

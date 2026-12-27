@@ -10,6 +10,7 @@ use koke_policy::contract::{
 
 use crate::app::policy::bridge::Effect;
 use crate::assert_census_eq;
+use crate::input::OutputId;
 use crate::testkit::client::{
     ClientToplevel, ResizeEdge, SeatEvent, ShmContents, TestClient, ToplevelConfigure,
 };
@@ -739,7 +740,7 @@ fn an_unsnap_ends_the_crossfade_on_its_way() {
     fixture.state_mut().snap_to(
         id,
         rect(0.0, 0.0, 640.0, 800.0),
-        usable,
+        (OutputId(0), usable),
         rect(100.0, 100.0, 64.0, 48.0),
         &mut batch,
     );
