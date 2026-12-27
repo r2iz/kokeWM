@@ -411,6 +411,36 @@ fn a_head_that_is_off_takes_the_ramp_and_lights_with_it() {
     s.end();
 }
 
+/// Decision 8: a head lights with what its client set last, however short a while before, and
+/// with no ramp if its client is gone (Codex G4).
+#[test]
+fn a_head_lights_with_the_ramp_set_last() {
+    let _slot = GpuSlot::acquire();
+    for last in [Some(10_000), None] {
+        let (mut s, mut client, control) = warmed();
+        s.app.set_power(DP2, Power::Off).expect("powered off");
+        s.set_and_show(&mut client, control, 20_000, dp2::CRTC);
+        s.run_along(&mut client, Duration::from_millis(10));
+        match last {
+            Some(blue) => client.set_gamma(control, &table(blue)),
+            None => client.destroy_gamma_control(control),
+        }
+        let token = client.sync();
+        s.until(&mut client, "the client is heard", |_, c| {
+            c.is_synced(token)
+        });
+
+        let queued = s.queued();
+        s.app.set_power(DP2, Power::On).expect("powered on");
+        s.until(&mut client, "the head lights", |s, _| s.queued() > queued);
+
+        assert_eq!(s.blue(), last, "in its first frame");
+        s.settle(&mut client);
+        assert_eq!(s.blue(), last);
+        s.end();
+    }
+}
+
 /// Decision 8: whatever a suspend left on the CRTC, the wake's color write puts the ramp
 /// there again.
 #[test]
