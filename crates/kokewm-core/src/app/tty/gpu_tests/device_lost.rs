@@ -1273,8 +1273,8 @@ fn a_live_cursor_in_motion_goes_on_across_a_loss() {
 
 /// ADR-028 decision 8: a cursor of the policy's on the cursor plane needs nothing of the
 /// device: the first frame of the new one composites it as it does everything (decision 2),
-/// the next one shows it on the plane again, and its next picture is there with no work for
-/// the GPU.
+/// the next one shows it on the plane again and leaves nothing of it below, and its next
+/// picture is there with no work for the GPU.
 #[test]
 fn a_replacing_cursor_on_the_plane_stays_across_a_loss() {
     use koke_policy::contract::ui::{UiFill, UiLength, UiNode, UiNodeId, UiStyle};
@@ -1286,7 +1286,8 @@ fn a_replacing_cursor_on_the_plane_stays_across_a_loss() {
     use crate::testkit::fake_scanout::FakePlanes;
     use crate::testkit::input_codes::BTN_LEFT;
 
-    let _slot = GpuSlot::acquire();
+    let env = GpuTestEnv::new("a_replacing_cursor_on_the_plane_stays_across_a_loss");
+    let second = env.second_device();
     let mut s = lossy(&STILL_SCENE, MANY_LOSSES);
     s.app
         .runtime
@@ -1297,6 +1298,12 @@ fn a_replacing_cursor_on_the_plane_stays_across_a_loss() {
         ..FakePlanes::default()
     });
     s.chain().copy_cursor_like_smithay((64, 64).into());
+    // What the primary plane shows at a place.
+    let below = |s: &mut Session, x: u32| {
+        let buffer = s.chain().on_screen().expect("a frame on the screen");
+        let [r, g, b, _] = crate::vk_smithay::testing::read_image(&second, &buffer).rgba(x, 80);
+        [r, g, b]
+    };
     let square = UiNode {
         style: Some(UiStyle {
             fill: Some(UiFill::Solid(0x00C0_FFFF)),
@@ -1349,13 +1356,17 @@ fn a_replacing_cursor_on_the_plane_stays_across_a_loss() {
     };
     show_at(&mut s, 100, "the plane shows the picture");
     assert_eq!(s.compositor_images(), 0, "no texture, no tile");
+    let bare = below(&mut s, 100);
+    assert_ne!(bare, [0x00, 0xC0, 0xFF], "the scene's own");
 
     s.lose_at_next_submission();
     s.redraw_in_full();
     s.until_rebuilt(1);
     s.until_new_frames_flipped();
     assert_eq!(s.chain().on_screen_cursor(), None, "the first composites");
+    assert_eq!(below(&mut s, 100), [0x00, 0xC0, 0xFF], "it is in the frame");
     show_at(&mut s, 104, "the plane shows it on");
+    assert_eq!(below(&mut s, 100), bare, "and nothing of it is below");
     assert_eq!(s.devices(), 1);
 
     let at = |shown: &[u8], (x, y): (usize, usize)| {
@@ -1378,6 +1389,9 @@ fn a_replacing_cursor_on_the_plane_stays_across_a_loss() {
     assert_eq!(s.chain().on_screen_cursor(), shown_at(100));
     let last = (s.head().output.presenter_mut().last_queued()).expect("a frame");
     assert_eq!(last.frame.gpu_work, None, "nothing for the GPU");
+    let on_plane = s.chain().on_screen_cursor_pixels().expect("copied");
+    let middle = &on_plane[(16 * 32 + 16) * 4..][..4];
+    assert_eq!(middle, [0x00, 0xC0, 0xFF, 0xFF], "the pressed picture");
     let composited = cursor_capture(&mut s);
     assert_eq!(at(&composited, (100, 80)), [0xFF, 0xC0, 0x00], "pressed");
     s.end();
