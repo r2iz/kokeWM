@@ -33,7 +33,8 @@ pub struct FontFace {
 pub trait FontMatcher: Send + Sync + Debug {
     /// The faces for `query`, the best first: each character of a text is set in the first
     /// that has it. Slow work is fine: it is asked off the main loop, on the thread of the
-    /// [`Typesetter`](crate::Typesetter), once for each query until the fonts load again.
+    /// [`Typesetter`](crate::Typesetter), once for each query until the fonts load again,
+    /// and for a limited number of them.
     fn faces(&self, query: &FontQuery) -> Result<Vec<FontFace>, MatchError>;
 }
 

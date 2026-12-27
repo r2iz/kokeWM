@@ -18,7 +18,8 @@ use crate::fonts::{Families, cjk_region};
 use crate::matching::{FontFace, FontMatcher, FontQuery, MatchError};
 use crate::style::{FontFamily, TextStyle};
 
-/// The orders kept; past them all are asked for again as styles need them.
+/// The most styles the matcher is asked for until the fonts load again: matching is slow work,
+/// and no policy may make the worker do it again and again.
 const MAX_ORDERS: usize = 64;
 
 /// The family every chosen face has, which cosmic-text's fallback must never look at.
@@ -29,9 +30,12 @@ pub(crate) struct MatchedFaces {
     matcher: Arc<dyn FontMatcher>,
     families: Families,
     language: String,
-    /// `sans-serif`'s, regular: the order of a style the matcher names no faces for.
+    /// `sans-serif`'s, regular: the order of a style that has none of its own.
     base: Arc<[FontFace]>,
+    /// The order of each style asked for; none when no face of it can set a text.
     orders: HashMap<FontQuery, Option<Arc<[FontFace]>>>,
+    /// The order of emoji, once asked for: it is of no style, so it counts towards no limit.
+    emoji: Option<Option<Arc<[FontFace]>>>,
     files: FontFiles,
     /// What the font system knows each face chosen by.
     chosen: HashMap<FontFace, (fontdb::ID, Arc<str>)>,
@@ -93,6 +97,7 @@ impl MatchedFaces {
             language,
             base: base.clone(),
             orders: HashMap::from([(query, Some(base.clone()))]),
+            emoji: None,
             files: FontFiles::default(),
             chosen: HashMap::new(),
         };
@@ -120,7 +125,7 @@ impl MatchedFaces {
             weight: style.weight(),
             language: self.language.clone(),
         };
-        let order = self.order(&query).unwrap_or_else(|| self.base.clone());
+        let order = self.order(fonts, &query);
         let Some((first, first_family)) = self.first_readable(fonts, &order) else {
             return Vec::new();
         };
@@ -132,15 +137,9 @@ impl MatchedFaces {
                 covered: 0,
             })
             .collect();
-        let emoji = if parts.iter().any(|part| part.emoji) {
-            self.order(&FontQuery {
-                families: vec!["emoji".to_owned()],
-                weight: 400,
-                language: "und-zsye".to_owned(),
-            })
-        } else {
-            None
-        };
+        let emoji = (parts.iter().any(|part| part.emoji))
+            .then(|| self.emoji_order())
+            .flatten();
         if let Some(face) = emoji.as_deref().and_then(<[_]>::first) {
             self.files
                 .cover(face, parts.iter_mut().filter(|part| part.emoji));
@@ -178,25 +177,43 @@ impl MatchedFaces {
             .collect()
     }
 
-    /// The matcher's order for `query`, asked for once; none when it names no faces.
-    fn order(&mut self, query: &FontQuery) -> Option<Arc<[FontFace]>> {
-        if let Some(order) = self.orders.get(query) {
-            return order.clone();
-        }
-        let order = match self.matcher.faces(query) {
-            Ok(faces) if faces.is_empty() => None,
-            Ok(faces) => Some(Arc::from(faces)),
-            Err(error) => {
-                tracing::warn!(families = ?query.families, weight = query.weight, %error,
-                    "a style's fonts could not be matched: they are the regular sans-serif's");
-                None
+    /// The order that sets the style of `query`: the matcher's, asked for once, or the regular
+    /// sans-serif's when that has no face that can be read or too many styles were asked for.
+    fn order(&mut self, fonts: &mut FontSystem, query: &FontQuery) -> Arc<[FontFace]> {
+        if !self.orders.contains_key(query) && self.orders.len() < MAX_ORDERS {
+            self.orders
+                .insert(query.clone(), ask(&*self.matcher, query));
+            if self.orders.len() == MAX_ORDERS {
+                tracing::warn!(
+                    styles = MAX_ORDERS,
+                    "no more styles' fonts are matched: any other style has the regular sans-serif's"
+                );
             }
-        };
-        if self.orders.len() >= MAX_ORDERS {
-            self.orders.clear();
         }
-        self.orders.insert(query.clone(), order.clone());
-        order
+        if let Some(order) = self.orders.get(query).cloned().flatten() {
+            if self.first_readable(fonts, &order).is_some() {
+                return order;
+            }
+            tracing::warn!(families = ?query.families, weight = query.weight,
+                "none of a style's fonts can be read: they are the regular sans-serif's");
+            self.orders.insert(query.clone(), None);
+        }
+        self.base.clone()
+    }
+
+    /// The matcher's order for emoji, asked for once.
+    fn emoji_order(&mut self) -> Option<Arc<[FontFace]>> {
+        let matcher = &*self.matcher;
+        (self.emoji)
+            .get_or_insert_with(|| {
+                let query = FontQuery {
+                    families: vec!["emoji".to_owned()],
+                    weight: 400,
+                    language: "und-zsye".to_owned(),
+                };
+                ask(matcher, &query)
+            })
+            .clone()
     }
 
     /// The first face of `order` that can be read, and its family in `fonts`.
@@ -242,6 +259,23 @@ impl MatchedFaces {
         // cosmic-text panics on a run whose one face cannot be read.
         fonts.get_font(*id, weight)?;
         Some(family.clone())
+    }
+}
+
+/// The faces `matcher` names for `query`; none when it names none.
+fn ask(matcher: &dyn FontMatcher, query: &FontQuery) -> Option<Arc<[FontFace]>> {
+    match matcher.faces(query) {
+        Ok(faces) if faces.is_empty() => {
+            tracing::warn!(families = ?query.families, weight = query.weight,
+                "no fonts were named for a style: they are the regular sans-serif's");
+            None
+        }
+        Ok(faces) => Some(faces.into()),
+        Err(error) => {
+            tracing::warn!(families = ?query.families, weight = query.weight, %error,
+                "a style's fonts could not be matched: they are the regular sans-serif's");
+            None
+        }
     }
 }
 

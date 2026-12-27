@@ -5,6 +5,7 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
@@ -216,6 +217,79 @@ fn collection(files: &[&str]) -> Vec<u8> {
     out
 }
 
+/// The characters of a conjunct are one character to a reader, set in one face: the first that
+/// has all of them, not the first of the order for its beginning.
+#[test]
+fn a_conjunct_is_set_in_the_one_face_that_has_all_of_it() {
+    let half = with_characters(SANS, "conjunct-half.ttf", "\u{915}\u{94D}");
+    let whole = with_characters(SANS_BOLD, "conjunct-whole.ttf", "\u{915}\u{94D}\u{937}");
+    let matcher = Listed::new(&[("sans-serif", &[SANS, half, whole])]);
+    let mut t = typesetter(&matcher, "hi_IN.UTF-8");
+    let text = "\u{915}\u{94D}\u{937}";
+    let shape = t.shape(text, &title(), f32::INFINITY);
+    assert_eq!(
+        (parts(&mut t, text, &title()), shape.missing_glyphs),
+        (owned(&[(text, "NotoSans-Bold")]), false)
+    );
+}
+
+/// So is what combines into one character: a kana and its voiced mark, emoji joined into one. A
+/// kanji's variation selector asks nothing of a face.
+#[test]
+fn a_combined_character_is_set_in_the_one_face_that_has_all_of_it() {
+    let half = with_characters(SANS, "combined-half.ttf", "か端👩");
+    let whole = with_characters(SANS_BOLD, "combined-whole.ttf", "か\u{3099}端👩\u{200D}💻");
+    let matcher = Listed::new(&[("sans-serif", &[SANS, half, whole])]);
+    let mut t = typesetter(&matcher, "ja_JP.UTF-8");
+    for (character, face) in [
+        ("か\u{3099}", "NotoSans-Bold"),
+        ("👩\u{200D}💻", "NotoSans-Bold"),
+        ("端\u{E0100}", "NotoSans-Regular"),
+    ] {
+        let text = format!("端{character}端");
+        let shape = t.shape(&text, &title(), f32::INFINITY);
+        let parts = parts(&mut t, &text, &title());
+        let set = parts.iter().find(|(part, _)| part.contains(character));
+        assert_eq!(set.map(|(_, face)| &**face), Some(face), "{parts:?}");
+        assert!(!shape.missing_glyphs, "{parts:?}");
+    }
+}
+
+/// The bundled font `file` as `name`, which has `characters` alone, each with the glyph of an
+/// `A`: its bytes, then a character map in place of its own.
+fn with_characters(file: &str, name: &str, characters: &str) -> &'static str {
+    let mut font = std::fs::read(fonts_dir().join(file)).expect("a bundled font");
+    let a = swash::FontRef::from_index(&font, 0).expect("a font");
+    let glyph = u32::from(a.charmap().map('A'));
+    // The groups are looked up in the order of their characters.
+    let characters: BTreeSet<char> = characters.chars().collect();
+    let groups: Vec<u8> = (characters.into_iter().map(u32::from))
+        .flat_map(|c| [c, c, glyph].map(u32::to_be_bytes).concat())
+        .collect();
+    let count = groups.len() as u32 / 12;
+    // Version 0, one table: Unicode's full repertoire (3, 10), of format 12.
+    let mut map: Vec<u8> = [0_u16, 1, 3, 10].map(u16::to_be_bytes).concat();
+    map.extend(
+        [12, 12 << 16, 16 + 12 * count, 0, count]
+            .map(u32::to_be_bytes)
+            .concat(),
+    );
+    map.extend(groups);
+    let tables = u16::from_be_bytes([font[4], font[5]]) as usize;
+    let record = (0..tables)
+        .map(|table| 12 + 16 * table)
+        .find(|&at| &font[at..at + 4] == b"cmap")
+        .expect("a character map");
+    font.resize(font.len().next_multiple_of(4), 0);
+    let at = font.len() as u32;
+    font[record + 8..record + 12].copy_from_slice(&at.to_be_bytes());
+    font[record + 12..record + 16].copy_from_slice(&(map.len() as u32).to_be_bytes());
+    font.extend(map);
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    std::fs::write(&path, font).expect("the font");
+    path.to_str().expect("UTF-8").to_owned().leak()
+}
+
 /// An emoji is set in the first face of `emoji`, before the style's order; with a text
 /// selector (U+FE0E) it is a character of the style's as any other.
 #[test]
@@ -245,6 +319,24 @@ fn a_character_or_a_file_that_is_not_there_leaves_the_rest_set() {
         parts(&mut t, "k端", &title()),
         owned(&[("k", "NotoSans-Regular"), ("端", "NotoSansCJKjp-Regular")])
     );
+}
+
+/// A style whose faces are all gone is set as one that cannot be matched, in the regular
+/// sans-serif's: not left out, and not asked for again.
+#[test]
+fn a_style_of_which_no_file_is_there_is_set_in_the_regular_faces() {
+    let matcher = Listed::new(&[("sans-serif", &[SANS, JP]), ("Gone", &["gone.ttf"])]);
+    let mut t = typesetter(&matcher, "ja_JP.UTF-8");
+    let gone = style(FontFamily::Named("Gone".into()), 600);
+    let regular = t.shape("Ag", &title(), f32::INFINITY);
+    let shape = t.shape("Ag", &gone, f32::INFINITY);
+    assert_eq!(shape.natural_width, regular.natural_width);
+    assert!(shape.natural_width > 0.0);
+    assert_eq!(
+        parts(&mut t, "k端", &gone),
+        owned(&[("k", "NotoSans-Regular"), ("端", "NotoSansCJKjp-Regular")])
+    );
+    assert_eq!(matcher.asked("Gone").len(), 1);
 }
 
 /// What has no glyph of its own (a control, a zero width space) breaks no part and is not
@@ -338,6 +430,34 @@ fn a_styles_order_is_asked_for_once() {
     }
     assert_eq!(matcher.asked("sans-serif").len(), 1);
     assert_eq!(matcher.asked("Unknown").len(), 1);
+}
+
+/// However many styles are used, in turn and again and again, none is asked for twice: those
+/// past the most that are asked for are set as one that cannot be matched. An emoji's faces are
+/// asked for all the same.
+#[test]
+fn more_styles_than_are_asked_for_are_asked_for_once() {
+    let matcher = Listed::new(&[("sans-serif", &[SANS, SANS_BOLD]), ("emoji", &[EMOJI])]);
+    let mut t = typesetter(&matcher, "ja_JP.UTF-8");
+    for round in 0..2 {
+        for weight in 401..=433 {
+            for family in [FontFamily::SansSerif, FontFamily::Named("Unknown".into())] {
+                let text = format!("k{round}");
+                assert_eq!(
+                    parts(&mut t, &text, &style(family, weight)),
+                    owned(&[(&text, "NotoSans-Regular")])
+                );
+            }
+        }
+        assert_eq!(
+            parts(&mut t, &"🟥".repeat(round + 1), &title())[0].1,
+            "NotoColorEmoji"
+        );
+    }
+    let asked = matcher.asked.lock().unwrap();
+    let queries: Vec<&FontQuery> = asked.iter().map(|(query, _)| query).collect();
+    let twice = (queries.iter().enumerate()).find(|(at, query)| queries[..*at].contains(query));
+    assert_eq!(twice, None, "of {}", queries.len());
 }
 
 /// Matching is slow work, as loading is: only the worker's thread asks (ADR-031 decision 18).

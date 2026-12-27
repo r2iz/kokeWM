@@ -111,9 +111,13 @@ resvg = { version = "=0.47.0", default-features = false }
 # cost per node, cosmic-text's fallback chain under ja-JP). unicode-script is the version
 # cosmic-text uses: its `Script` is in the signature of cosmic-text's `Fallback`, which
 # koke-text implements (KokeFallback: CJK by the locale's language subtag).
+# unicode-segmentation is what cosmic-text splits a text by where it reads which face sets it
+# (`grapheme_indices(true)`): koke-text chooses a face for each of the same parts, so both take
+# the one version, and an update of cosmic-text is to be checked for how it splits.
 taffy = { version = "=0.12.1", default-features = false, features = ["std", "flexbox", "block_layout", "content_size"] }
 cosmic-text = { version = "=0.19.0", default-features = false, features = ["std", "swash", "fontconfig"] }
 unicode-script = "0.5.8"
+unicode-segmentation = "1.13.3"
 # The glyph image's source (a color bitmap is straight alpha, a color outline premultiplied):
 # the version and features cosmic-text 0.19.0 takes, named by koke-text's raster only.
 swash = { version = "0.2.10", default-features = false, features = ["std", "scale"] }

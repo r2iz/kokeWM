@@ -1311,6 +1311,7 @@ dependencies = [
  "thiserror",
  "tracing",
  "unicode-script",
+ "unicode-segmentation",
 ]
 
 [[package]]
