@@ -12,8 +12,8 @@ use koke_geom::{Framebuffer, Homography, OutputPhysical, Point, Rect};
 use koke_render::BackdropKey;
 use koke_render::ops::{
     BlendMode, BlurFilter, DrawOp, Filter, Glass, GlassId, Gradient, GradientShape, GradientStop,
-    ImageAnchor, ImagePaint, MaskShade, Paint, Piece, Premultiplied, RoundedRect,
-    SdfShape as RenderShape, Straight,
+    ImageAnchor, ImagePaint, Paint, Piece, Premultiplied, RoundedRect, SdfShape as RenderShape,
+    Straight,
 };
 use smithay::backend::renderer::{Color32F, TextureFilter};
 use smithay::utils::{Physical, Rectangle};
@@ -107,30 +107,32 @@ fn shape(
     }
 }
 
-/// `mesh` (a mesh's draw of a bent window's glass mask) as the glass on that mesh of the
-/// blur of `key`, the mask drawn by `shade` if any, limited to what the mesh may draw (its
-/// damage in the glass's read margin alone draws nothing: judgment-log 145); `None` for
-/// another draw, or for one that draws nothing.
-pub(crate) fn mesh_glass_draw<T>(
-    key: &BackdropKey,
-    mesh: DrawOp<T>,
-    shade: Option<MaskShade>,
-) -> Option<DrawOp<T>> {
-    let DrawOp::Mesh {
-        tex,
-        draw,
-        mut damage,
-    } = mesh
-    else {
-        return None;
+/// The glass of the blur of `key` that `drawn`, the draw of its mask, covers: a mesh's, or a
+/// user's shader's of a plane or a mesh; limited to what that draw may cover (its damage in the
+/// glass's read margin alone draws nothing: judgment-log 145). `None` for another draw, or for
+/// one that draws nothing.
+pub(crate) fn masked_glass_draw<T>(key: &BackdropKey, drawn: DrawOp<T>) -> Option<DrawOp<T>> {
+    let key = key.clone();
+    let within = |mut damage, reach: Rect<i32, Framebuffer>| {
+        clip_damage(&mut damage, &reach);
+        (!damage.is_empty()).then_some(damage)
     };
-    clip_damage(&mut damage, &draw.bounds()?.round_out().ok()?);
-    (!damage.is_empty()).then(|| DrawOp::MeshGlass {
-        key: key.clone(),
-        mask: tex,
-        shade,
-        draw,
-        damage,
+    Some(match drawn {
+        DrawOp::Mesh { tex, draw, damage } => DrawOp::MeshGlass {
+            key,
+            mask: tex,
+            damage: within(damage, draw.bounds()?.round_out().ok()?)?,
+            draw,
+        },
+        DrawOp::User {
+            tex, draw, damage, ..
+        } => DrawOp::ShadedGlass {
+            key,
+            mask: tex,
+            damage: within(damage, draw.surface.reach()?)?,
+            draw,
+        },
+        _ => return None,
     })
 }
 
@@ -167,6 +169,7 @@ pub(crate) enum ResolvedFill<'a, T> {
         copy: Rect<f64, OutputPhysical>,
         anchor: ImageAnchor,
         tile: bool,
+        over_black: bool,
         tint: [f32; 4],
     },
 }
@@ -189,6 +192,7 @@ impl<'a, T> ResolvedFill<'a, T> {
                     copy: image.copy,
                     anchor: image.anchor,
                     tile: image.tile,
+                    over_black: image.over_black,
                     tint: image.tint,
                 }
             }
@@ -241,6 +245,7 @@ pub(crate) fn fill<T>(
             copy,
             anchor,
             tile,
+            over_black,
             tint,
         } => {
             let copy = physical.project(copy).ok()?.bounds();
@@ -264,6 +269,7 @@ pub(crate) fn fill<T>(
                     copy,
                     anchor,
                     tile,
+                    over_black,
                     tint: Premultiplied(tint),
                     filter: match filter {
                         TextureFilter::Nearest => Filter::Nearest,
@@ -295,7 +301,7 @@ pub(crate) fn in_pieces<T>(pieces: Option<&[Piece]>, op: DrawOp<T>) -> DrawOp<T>
 
 /// `op` mixed by `blend`: as it is for source-over and for an operation that does not blend
 /// (koke-render's `DrawOp::Blended` draws only shapes, planes, fills, solids and blending
-/// textures).
+/// textures, and the first three in pieces).
 pub(crate) fn blended<T>(blend: Option<BlendMode>, op: DrawOp<T>) -> DrawOp<T> {
     let mixes = matches!(
         op,
@@ -304,6 +310,7 @@ pub(crate) fn blended<T>(blend: Option<BlendMode>, op: DrawOp<T>) -> DrawOp<T> {
             | DrawOp::Plane { .. }
             | DrawOp::Sdf { .. }
             | DrawOp::Paint { .. }
+            | DrawOp::Pieces { .. }
     );
     match blend {
         Some(blend) if blend != BlendMode::Normal && mixes => DrawOp::Blended {
@@ -389,15 +396,16 @@ pub(crate) fn reference_of_in(
                     record(&mut scene, op, blend, &pieces);
                 }
             }
+            RecordedOp::DrawShadedGlass { .. } => {
+                unreachable!("the reference runs no user's shader")
+            }
             RecordedOp::DrawMeshGlass {
                 backdrop,
                 mask,
                 effect,
-                shade,
                 dst,
                 damage,
             } => {
-                assert!(shade.is_none(), "the reference runs no user's shader");
                 let Some((key, _)) = blurs.get(backdrop) else {
                     continue;
                 };
@@ -408,10 +416,7 @@ pub(crate) fn reference_of_in(
                     src_transform: mask.2,
                 };
                 let ops = space.mesh(source, effect, *dst, damage, TextureFilters::default());
-                for op in ops
-                    .into_iter()
-                    .filter_map(|op| mesh_glass_draw(key, op, None))
-                {
+                for op in ops.into_iter().filter_map(|op| masked_glass_draw(key, op)) {
                     record(&mut scene, op, blend, &pieces);
                 }
             }
@@ -431,6 +436,7 @@ pub(crate) fn reference_of_in(
                         copy,
                         anchor,
                         tile,
+                        over_black,
                         tint,
                     } => ResolvedFill::Image {
                         tex: texture(t),
@@ -440,6 +446,7 @@ pub(crate) fn reference_of_in(
                         copy: *copy,
                         anchor: *anchor,
                         tile: *tile,
+                        over_black: *over_black,
                         tint: *tint,
                     },
                 };

@@ -11,7 +11,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use koke_geom::{Affine2, OutputPhysical, Point, Scale120};
+use koke_geom::{Affine2, Homography, OutputPhysical, Point, Scale120};
 use koke_render::ops::BlendMode;
 use koke_ui::{
     AtRest, Backdrop, Blend, Color, Combination, Content, Decoration, Direction, Fill,
@@ -29,13 +29,15 @@ use smithay::utils::{Physical, Rectangle, Scale, Transform};
 
 use super::pieces::{MAX_PIECES, area, pieces, reach, read_region};
 use super::{
-    Admission, AeroElement, AeroFrame, BackdropTable, ClientCover, GlassHolder, GlassMap,
-    GlassRights, MAX_BACKDROP_NODES, PastArea,
+    Admission, AeroElement, AeroFrame, BackdropTable, ClientCover, GlassDrawn, GlassHolder,
+    GlassMap, GlassRights, MAX_BACKDROP_NODES, PastArea,
 };
 use crate::app::effects::kept::{KeptGlasses, REFRESH_AFTER_FRAMES};
 use crate::elements::effect::{
     GradientLine, Radii, RoundedArea, SdfShape, ShapePlace, SnapshotKey,
 };
+use crate::elements::fold::Piece;
+use crate::elements::ghost::GhostGlass;
 use crate::elements::scene::EffectNamespace;
 use crate::elements::ui::{
     UiDraw, UiElement, UiElementIds, UiImage, UiOps, UiPiece, UiPlace, UiTextBands, UiTextRun,
@@ -666,8 +668,8 @@ fn the_frame_tells_a_glass_admissible_when_it_fits_after_the_frontmost_window_s_
     assert!(!admissible[0], "it cannot blur: {admissible:?}");
 }
 
-/// Judgment-log 134 (J-10052; J-9087): the glasses of a window fx draws mapped (the scene does
-/// not draw them) never go first, not as the frontmost window's nor as a due stale glass,
+/// Judgment-log 134 (J-10052; J-9087): the glasses of a window the scene does not draw (fx has
+/// it at an alpha of 0) never go first, not as the frontmost window's nor as a due stale glass,
 /// and take the area after those of the windows the scene draws.
 #[test]
 fn the_glasses_fx_does_not_draw_take_the_area_last_and_never_go_first() {
@@ -1110,7 +1112,7 @@ fn a_glass_covers_its_box_but_the_holes_in_white() {
                     panic!("a clipped fill: {piece:?}");
                 };
                 assert_eq!(color.components(), [1.0; 4], "opaque white");
-                let c = clip.round_out().expect("whole px");
+                let c = clip.rect().round_out().expect("whole px");
                 rect(c.left(), c.top(), c.width(), c.height())
             })
             .collect()
@@ -1414,7 +1416,7 @@ fn mapped_as_its_tints_are(place: UiPlace) {
     let made = |mapped: GlassMap| {
         let mut frame = AeroFrame::new(OUTPUT.into(), true);
         frame.window(place.window, ClientCover::none());
-        frame.drawn_under(place.window, mapped);
+        frame.draws(place.window, GlassDrawn::Mapped(mapped));
         let mut draw = AeroDraw::new(Some(frame));
         let mut pieces = scene_pieces(
             &scene,
@@ -1435,7 +1437,10 @@ fn mapped_as_its_tints_are(place: UiPlace) {
         );
         pieces
     };
-    let opaque = |map| GlassMap { map, alpha: 1.0 };
+    let opaque = |map: Affine2<OutputPhysical>| GlassMap {
+        map: map.homography(),
+        alpha: 1.0,
+    };
     let pieces = made(opaque(map));
     let elements = drawn_elements(&pieces, Some(opaque(map)));
     let glass_at = elements
@@ -1529,7 +1534,7 @@ fn a_fading_windows_glass_blurs_at_its_alpha() {
         let mut frame = AeroFrame::new(OUTPUT.into(), true);
         frame.window(place.window, ClientCover::none());
         if let Some(mapped) = mapped {
-            frame.drawn_under(place.window, mapped);
+            frame.draws(place.window, GlassDrawn::Mapped(mapped));
         }
         let mut draw = AeroDraw::new(Some(frame));
         let mut pieces = scene_pieces(
@@ -1557,7 +1562,10 @@ fn a_fading_windows_glass_blurs_at_its_alpha() {
         .expect("its glass at rest")
         .blurs()[0]
         .multiply;
-    let faded = GlassMap { map, alpha: 0.4 };
+    let faded = GlassMap {
+        map: map.homography(),
+        alpha: 0.4,
+    };
     let (pieces, _) = made(Some(faded));
     let glass = glasses_of(&pieces).next().expect("its glass, faded");
     let blurs = glass.blurs();
@@ -1572,7 +1580,10 @@ fn a_fading_windows_glass_blurs_at_its_alpha() {
         glass_of(&drawn_elements(&pieces, Some(faded))).is_some(),
         "drawn under its map"
     );
-    let (unseen, frame) = made(Some(GlassMap { map, alpha: 0.0 }));
+    let (unseen, frame) = made(Some(GlassMap {
+        alpha: 0.0,
+        ..faded
+    }));
     assert_eq!(glasses_of(&unseen).count(), 0, "at 0: no glass");
     assert!(
         frame.kept_report().glasses.is_empty(),
@@ -1595,7 +1606,7 @@ fn the_frame_counts_the_glasses_that_blur_mapped() {
     let made = |frame: &mut AeroFrame, place: &UiPlace, mapped: Option<GlassMap>| {
         frame.window(place.window, ClientCover::none());
         if let Some(mapped) = mapped {
-            frame.drawn_under(place.window, mapped);
+            frame.draws(place.window, GlassDrawn::Mapped(mapped));
         }
         let mut draw = AeroDraw::new(Some(frame.clone()));
         let pieces = scene_pieces(
@@ -1611,7 +1622,7 @@ fn the_frame_counts_the_glasses_that_blur_mapped() {
     };
     let mapped = |place: &UiPlace| {
         Some(GlassMap {
-            map: zoomed(place.rect(scene.outer()), 0.9, 5.0, 5.0),
+            map: zoomed(place.rect(scene.outer()), 0.9, 5.0, 5.0).homography(),
             alpha: 1.0,
         })
     };
@@ -1694,7 +1705,7 @@ fn a_ghosts_glass_is_its_windows_glass_mapped_by_the_ghost() {
             let mut frame = AeroFrame::new(OUTPUT.into(), true);
             frame.window(place.window, ClientCover::none());
             if let Some(mapped) = mapped {
-                frame.drawn_under(place.window, mapped);
+                frame.draws(place.window, GlassDrawn::Mapped(mapped));
             }
             let mut draw = AeroDraw::new(Some(frame));
             scene_pieces(
@@ -1713,7 +1724,7 @@ fn a_ghosts_glass_is_its_windows_glass_mapped_by_the_ghost() {
         let lie = lying.lie().clone();
         let outer = place.rect(scene.outer());
         let mapped = GlassMap {
-            map: zoomed(outer, 0.85, 15.0, 10.0),
+            map: zoomed(outer, 0.85, 15.0, 10.0).homography(),
             alpha: 0.6,
         };
         let under = made(Some(mapped));
@@ -1729,7 +1740,7 @@ fn a_ghosts_glass_is_its_windows_glass_mapped_by_the_ghost() {
         let frame = AeroFrame::new(OUTPUT.into(), true);
         let id = Id::new();
         let got = lie
-            .glass(Some(mapped), &[None], &frame, || id.clone())
+            .glass(&GlassDrawn::Mapped(mapped), &[None], &frame, || id.clone())
             .unwrap_or_else(|| panic!("at {at}: the lie's glass under the map"));
         assert_eq!(got.id(), &id, "at {at}: under the id it was given");
         assert_eq!(got.area(), want.area(), "at {at}: its shape");
@@ -1739,8 +1750,8 @@ fn a_ghosts_glass_is_its_windows_glass_mapped_by_the_ghost() {
             "at {at}: drawn where fx draws it"
         );
         assert_eq!(
-            got.made_under(),
-            Some(&mapped.map),
+            got.drawn(),
+            &GlassDrawn::Mapped(mapped),
             "at {at}: made under the map"
         );
         assert_eq!(got.blurs(), want.blurs(), "at {at}: what it blurs");
@@ -1768,7 +1779,7 @@ fn a_ghosts_glass_is_its_windows_glass_mapped_by_the_ghost() {
         assert_eq!(got.current_commit(), want.current_commit(), "at {at}");
 
         let folded = GlassMap {
-            map: zoomed(outer, 0.0, 15.0, 10.0),
+            map: zoomed(outer, 0.0, 15.0, 10.0).homography(),
             alpha: 1.0,
         };
         let unseen = GlassMap {
@@ -1782,7 +1793,8 @@ fn a_ghosts_glass_is_its_windows_glass_mapped_by_the_ghost() {
             ("the output's glasses do not blur", mapped, &tint_alone),
         ] {
             assert!(
-                lie.glass(Some(under), &[None], frame, Id::new).is_none(),
+                lie.glass(&GlassDrawn::Mapped(under), &[None], frame, Id::new)
+                    .is_none(),
                 "at {at}: {what}: no glass"
             );
         }
@@ -1805,12 +1817,12 @@ fn a_ghosts_glass_keeps_its_blur_apart_from_its_windows_mapped_glass() {
     };
     let outer = place.rect(scene.outer());
     let mapped = GlassMap {
-        map: zoomed(outer, 0.85, 15.0, 10.0),
+        map: zoomed(outer, 0.85, 15.0, 10.0).homography(),
         alpha: 0.6,
     };
     let mut frame = AeroFrame::new(OUTPUT.into(), true);
     frame.window(place.window, ClientCover::none());
-    frame.drawn_under(place.window, mapped);
+    frame.draws(place.window, GlassDrawn::Mapped(mapped));
     let mut draw = AeroDraw::new(Some(frame));
     let pieces = scene_pieces(
         &scene,
@@ -1836,11 +1848,15 @@ fn a_ghosts_glass_keeps_its_blur_apart_from_its_windows_mapped_glass() {
         false,
     );
     let lying = glasses_of(&lying).next().expect("its glass where it lies");
-    let ghost = crate::elements::ghost::GhostGlass::of(lying, (0, 0), Scale120::ONE)
-        .expect("the ghost's glass");
+    let ghost = GhostGlass::of(lying, (0, 0), Scale120::ONE).expect("the ghost's glass");
     let frame = AeroFrame::new(OUTPUT.into(), true);
     let ghosts = ghost
-        .glass(SnapshotKey(1), mapped, Scale120::ONE, &frame)
+        .glass(
+            SnapshotKey(1),
+            &GlassDrawn::Mapped(mapped),
+            Scale120::ONE,
+            &frame,
+        )
         .expect("the ghost's glass under the same map");
 
     assert_eq!(ghosts.area(), windows.area(), "the same shape");
@@ -1876,14 +1892,14 @@ fn two_ghosts_of_one_window_keep_their_glasses_blurs_apart() {
     };
     let outer = place.rect(scene.outer());
     let mapped = GlassMap {
-        map: zoomed(outer, 0.85, 15.0, 10.0),
+        map: zoomed(outer, 0.85, 15.0, 10.0).homography(),
         alpha: 0.6,
     };
     let made_under = |mapped: Option<GlassMap>| {
         let mut frame = AeroFrame::new(OUTPUT.into(), true);
         frame.window(place.window, ClientCover::none());
         if let Some(mapped) = mapped {
-            frame.drawn_under(place.window, mapped);
+            frame.draws(place.window, GlassDrawn::Mapped(mapped));
         }
         let mut draw = AeroDraw::new(Some(frame));
         scene_pieces(
@@ -1901,12 +1917,16 @@ fn two_ghosts_of_one_window_keep_their_glasses_blurs_apart() {
         .expect("the window's mapped glass");
     let lying = made_under(None);
     let lying = glasses_of(&lying).next().expect("its glass where it lies");
-    let ghost = crate::elements::ghost::GhostGlass::of(lying, (0, 0), Scale120::ONE)
-        .expect("the ghost's glass");
+    let ghost = GhostGlass::of(lying, (0, 0), Scale120::ONE).expect("the ghost's glass");
     let frame = AeroFrame::new(OUTPUT.into(), true);
     let of = |key: u64| {
         ghost
-            .glass(SnapshotKey(key), mapped, Scale120::ONE, &frame)
+            .glass(
+                SnapshotKey(key),
+                &GlassDrawn::Mapped(mapped),
+                Scale120::ONE,
+                &frame,
+            )
             .expect("a ghost's glass under the map")
     };
     let ids = |glass: &super::GlassElement| glass.glass_ids().collect::<Vec<_>>();
@@ -2449,13 +2469,195 @@ fn what_is_cut_around_the_client_keeps_its_cuts_under_an_effect() {
         }
 
         let turned = Affine2::rotation(0.4).about(Point::new(100.0, 90.0));
-        for clip in clips(under(&pieces, &turned, 1.0)) {
+        let drawn = render(under(&pieces, &turned, 1.0), &mut RecordingRenderer::new());
+        let cuts: Vec<_> = (drawn[0].iter())
+            .filter_map(|op| match op {
+                RecordedOp::BeginPieces(cuts) => Some(cuts),
+                _ => None,
+            })
+            .collect();
+        assert!(cuts.len() >= kinds, "{what}: {cuts:?}");
+        for cut in cuts.into_iter().flatten() {
+            let [from, .., to] = cut.part;
+            let part = koke_geom::Rect::from_edges(from.x(), from.y(), to.x(), to.y());
+            let part = part.expect("a part of the box");
             let within = client.grown(-1.0).expect("the client's inside");
             assert!(
-                clip.intersection(&within).is_none_or(|r| r.is_empty()),
-                "{what}: {clip:?} is around the client {client:?}"
+                part.intersection(&within).is_none_or(|r| r.is_empty()),
+                "{what}: {part:?} is around the client {client:?}"
             );
         }
+    }
+}
+
+/// What is cut around the client reaches under all of its edges wherever the client lies in the
+/// box, below its middle too (a window shorter than its title bar), and however far between two
+/// pixels an effect moves it: every pixel of the box that the client does not cover whole is
+/// filled once, and none that it does.
+#[test]
+fn what_is_cut_around_the_client_reaches_under_its_edges_wherever_it_lies() {
+    for (what, fill) in [
+        ("a gradient", red_to_clear()),
+        ("a solid fill", Fill::Solid(Color(0x2050_C080))),
+    ] {
+        let mut root = glass(0.0);
+        let backdrop = root.backdrop.as_mut().expect("a backdrop");
+        (backdrop.under_client, backdrop.tint) = (Some(false), Color(0));
+        root.fill = Some(fill);
+        let scene = decoration_sized(root, Style::default(), 80, 10);
+        let place = place_at(window(1), 20.0, 30.0);
+        let (whole, client) = (place.rect(scene.outer()), place.rect(scene.client()));
+        let middle = (whole.top() + whole.bottom()) / 2.0;
+        assert!(client.top() > middle, "{client:?} below {middle}");
+        let pieces = own_pieces(&scene, &place);
+        for (k, dx, dy) in [
+            (1.0, 0.0, 0.0),
+            (1.0, 0.0, 0.75),
+            (1.0, 0.3, -0.25),
+            (0.85, 0.3, 0.7),
+            (1.3, -0.6, 0.1),
+        ] {
+            let map = zoomed(whole, k, dx, dy);
+            let there = |r: &koke_geom::Rect<f64, OutputPhysical>| {
+                map.homography().project(*r).expect("a plane").bounds()
+            };
+            let (seen, covered) = (there(&whole), there(&client));
+            let frames = render(under(&pieces, &map, 1.0), &mut RecordingRenderer::new());
+            let clips: Vec<_> = (frames[0].iter())
+                .filter_map(|op| match op {
+                    RecordedOp::Fill { place, .. } | RecordedOp::Sdf { place, .. } => {
+                        place.clip.as_ref().map(there)
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(!clips.is_empty(), "{what}: cut around the client");
+            let holds = |r: &koke_geom::Rect<f64, OutputPhysical>, x: i32, y: i32| {
+                let (x, y) = (f64::from(x), f64::from(y));
+                let near = 1e-6;
+                (r.left() <= x + near && x + 1.0 <= r.right() + near)
+                    && (r.top() <= y + near && y + 1.0 <= r.bottom() + near)
+            };
+            // The box covers its own edge's pixels in part.
+            let (from, to) = (
+                (seen.left().ceil() as i32, seen.top().ceil() as i32),
+                (seen.right().floor() as i32, seen.bottom().floor() as i32),
+            );
+            for (x, y) in (from.1..to.1).flat_map(|y| (from.0..to.0).map(move |x| (x, y))) {
+                let filled = clips.iter().filter(|clip| holds(clip, x, y)).count();
+                let want = usize::from(!holds(&covered, x, y));
+                assert_eq!(
+                    filled, want,
+                    "{what} at {k}, moved by ({dx}, {dy}): ({x}, {y}), the client at {covered:?}: \
+                     {clips:?}"
+                );
+            }
+        }
+    }
+}
+
+/// A glass that leaves its window's client out (`under_client: false`) leaves it out of the turned
+/// window too, its blur and its tint, and out of the turned window's ghost: a window may stay
+/// turned. Only while the window is scaled or moved is it drawn whole (judgment-log 136).
+#[test]
+fn a_turned_windows_glass_keeps_around_the_client_it_leaves_out() {
+    let mut root = glass(6.0);
+    root.backdrop.as_mut().expect("a backdrop").under_client = Some(false);
+    let scene = decoration(root, Style::default());
+    let place = place_at(window(1), 100.0, 90.0);
+    let (whole, client) = (place.rect(scene.outer()), place.rect(scene.client()));
+    let made = |frame: &mut AeroFrame, drawn: GlassDrawn| {
+        frame.window(place.window, ClientCover::none());
+        frame.draws(place.window, drawn);
+        let mut draw = AeroDraw::new(Some(frame.clone()));
+        scene_pieces(
+            &scene,
+            &place,
+            &mut draw,
+            &mut UiElementIds::default(),
+            &mut UiOps::per_frame(),
+            false,
+        )
+    };
+    let mut frame = AeroFrame::new(OUTPUT.into(), true);
+    let resting = made(&mut frame, GlassDrawn::Lying);
+    let ghost = {
+        let resting = glasses_of(&resting).next().expect("its glass at rest");
+        GhostGlass::of(resting, (0, 0), Scale120::ONE).expect("it fits")
+    };
+    // What each draw of an effect that maps the window by `map` is cut to, where the window
+    // rests: `None`, not at all.
+    let drawn = |map: Affine2<OutputPhysical>| {
+        let mapped = GlassMap {
+            map: map.homography(),
+            alpha: 1.0,
+        };
+        let mut frame = AeroFrame::new(OUTPUT.into(), true);
+        let pieces = made(&mut frame, GlassDrawn::Mapped(mapped));
+        let ghosts = ghost.glass(
+            SnapshotKey(1),
+            &GlassDrawn::Mapped(mapped),
+            Scale120::ONE,
+            &frame,
+        );
+        let ghosts = [UiPiece::Glass(Box::new(ghosts.expect("the ghost's glass")))];
+        let cut = |pieces| {
+            let mut cuts = Vec::new();
+            let mut within = None;
+            let elements = drawn_elements(pieces, Some(mapped));
+            for op in &render(elements, &mut RecordingRenderer::new())[0] {
+                match op {
+                    RecordedOp::BeginPieces(pieces) => within = Some(pieces.clone()),
+                    RecordedOp::EndPieces => within = None,
+                    RecordedOp::DrawGlass { .. } => cuts.push(("glass", within.clone())),
+                    RecordedOp::Sdf { .. } => cuts.push(("tint", within.clone())),
+                    _ => {}
+                }
+            }
+            cuts
+        };
+        (cut(&pieces), cut(&ghosts))
+    };
+    let middle = |r: &koke_geom::Rect<f64, OutputPhysical>| {
+        Point::new((r.left() + r.right()) / 2.0, (r.top() + r.bottom()) / 2.0)
+    };
+    let (turned, ghosts) = drawn(Affine2::rotation(0.3).about(middle(&whole)));
+    assert!(turned.iter().any(|(what, _)| *what == "tint"), "{turned:?}");
+    assert!(
+        turned.iter().any(|(what, _)| *what == "glass"),
+        "{turned:?}"
+    );
+    assert_eq!(ghosts.len(), 1, "{ghosts:?}");
+    let bar = Point::new(middle(&whole).x(), (whole.top() + client.top()) / 2.0);
+    for kind in ["tint", "glass"] {
+        let of = |cuts: &[(&str, Option<Vec<Piece>>)]| -> Vec<Piece> {
+            let cuts = cuts.iter().filter(|(what, _)| *what == kind);
+            cuts.flat_map(|(_, pieces)| pieces.clone().expect("cut around the client"))
+                .collect()
+        };
+        for (whose, pieces) in [("window", of(&turned)), ("ghost", of(&ghosts))] {
+            if whose == "ghost" && kind == "tint" {
+                continue;
+            }
+            let holds = |p: Point<f64, OutputPhysical>| {
+                let held = pieces.iter().filter(|piece| {
+                    let [from, .., to] = piece.part;
+                    (from.x()..to.x()).contains(&p.x()) && (from.y()..to.y()).contains(&p.y())
+                });
+                held.count()
+            };
+            assert_eq!(holds(bar), 1, "the {whose}'s {kind} on the bar: {pieces:?}");
+            assert_eq!(
+                holds(middle(&client)),
+                0,
+                "the {whose}'s {kind}: {pieces:?}"
+            );
+        }
+    }
+
+    let (zoomed, ghosts) = drawn(zoomed(whole, 0.85, 3.0, 2.0));
+    for cuts in [zoomed, ghosts] {
+        assert!(!cuts.is_empty() && cuts.iter().all(|(_, pieces)| pieces.is_none()));
     }
 }
 
@@ -2922,7 +3124,7 @@ fn drawn_elements(
         Some(m) => ui_elements::<RecordingRenderer>(
             pieces,
             Some(UiUnder {
-                map: &m.map.homography(),
+                map: &m.map,
                 alpha: m.alpha,
                 effects: rig_effects(),
             }),
@@ -3002,7 +3204,7 @@ impl Rig {
             let mapped = self.maps.get(&place.window).copied();
             frame.window(place.window, rig_cover(client, mapped));
             if let Some(m) = mapped {
-                frame.drawn_under(place.window, m);
+                frame.draws(place.window, GlassDrawn::Mapped(m));
             }
             let mut draw = AeroDraw::new(Some(frame));
             let mut elements: Vec<Scene> = vec![Scene::Solid(client.element())];
@@ -3073,7 +3275,7 @@ impl Rig {
             let mapped = self.maps.get(&place.window).copied();
             frame.window(place.window, rig_cover(client, mapped));
             if let Some(m) = mapped {
-                frame.drawn_under(place.window, m);
+                frame.draws(place.window, GlassDrawn::Mapped(m));
             }
             let mut draw = AeroDraw::new(Some(frame));
             made.push(scene_pieces(
@@ -4438,7 +4640,7 @@ fn a_mapped_glass_blurs_anew_each_frame_its_map_changes_and_reuses_while_still()
         rig.maps.insert(
             window(1),
             GlassMap {
-                map: at(step),
+                map: at(step).homography(),
                 alpha: 1.0,
             },
         );
@@ -4488,7 +4690,7 @@ fn a_moving_mapped_glass_past_the_area_draws_its_tints_alone() {
     rig.maps.insert(
         window(1),
         GlassMap {
-            map: zoomed(outer, 0.85, 0.0, 0.0),
+            map: zoomed(outer, 0.85, 0.0, 0.0).homography(),
             alpha: 1.0,
         },
     );
@@ -4501,7 +4703,7 @@ fn a_moving_mapped_glass_past_the_area_draws_its_tints_alone() {
     rig.maps.insert(
         window(1),
         GlassMap {
-            map: moved,
+            map: moved.homography(),
             alpha: 1.0,
         },
     );
@@ -4546,7 +4748,7 @@ fn a_still_faded_glass_keeps_its_blur_as_a_resting_one() {
     rig.maps.insert(
         window(1),
         GlassMap {
-            map: Affine2::identity(),
+            map: Homography::identity(),
             alpha: 0.5,
         },
     );
@@ -4636,7 +4838,7 @@ fn a_dimmed_glass_s_blur_leaves_the_blur_its_resting_glass_kept() {
     let (still, _) = rig.frame_kept(&mut kept);
     assert!(still.is_empty(), "{still:?}");
     let dimmed = GlassMap {
-        map: Affine2::identity(),
+        map: Homography::identity(),
         alpha: 0.7,
     };
     rig.maps.insert(lowest, dimmed);
@@ -4699,7 +4901,7 @@ fn once_a_mapped_glass_rests_its_output_goes_idle() {
         rig.maps.insert(
             lowest,
             GlassMap {
-                map: zoomed(outer, 0.9 + 0.02 * s, 3.0 * s, 2.0 * s),
+                map: zoomed(outer, 0.9 + 0.02 * s, 3.0 * s, 2.0 * s).homography(),
                 alpha: 1.0,
             },
         );

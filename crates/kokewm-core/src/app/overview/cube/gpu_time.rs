@@ -152,7 +152,7 @@ fn the_cube_time_without_validation_against_its_budget() {
     desk(&mut gpu, &mut client);
     let dir = tempfile::tempdir().expect("a directory");
     let texture = dir.path().join("sky.png");
-    write_image(&texture, (4096, 2048));
+    write_image(&texture, (4096, 2048), 90);
     let skydome = SkydomeConfig {
         texture,
         mirror: true,

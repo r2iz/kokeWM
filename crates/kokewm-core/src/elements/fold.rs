@@ -18,9 +18,11 @@ use std::ops::Range;
 
 use koke_geom::{Homography, OutputPhysical, Point, Rect};
 use koke_render::ops::Gradient;
+use smithay::utils::{Physical, Rectangle};
 
 use super::commit::DrawnBits;
 use super::effect::{GradientFill, GradientLine};
+use crate::geom_bridge::rect_to_smithay;
 
 /// How far a drawn quad reaches past what it draws, in the output's pixels: every pixel that an
 /// edge covers has its middle within.
@@ -56,6 +58,38 @@ pub struct Piece {
     pub map: Homography<OutputPhysical, OutputPhysical>,
 }
 
+impl Piece {
+    /// All of `rect`, seen through `map`.
+    pub(crate) fn of(
+        rect: &Rect<f64, OutputPhysical>,
+        map: &Homography<OutputPhysical, OutputPhysical>,
+    ) -> Self {
+        let (left, top, right, bottom) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+        let corners = [(left, top), (right, top), (left, bottom), (right, bottom)];
+        Self {
+            part: corners.map(|(x, y)| Point::new(x, y)),
+            map: *map,
+        }
+    }
+}
+
+/// The pixels that `pieces` may change; `None` if none.
+pub(in crate::elements) fn reach(pieces: &[Piece]) -> Option<Rectangle<i32, Physical>> {
+    let mut least = [f64::INFINITY; 2];
+    let mut most = [f64::NEG_INFINITY; 2];
+    for piece in pieces {
+        for corner in piece.part {
+            let seen = piece.map.map(corner).ok()?;
+            for (i, at) in [seen.x(), seen.y()].into_iter().enumerate() {
+                least[i] = least[i].min(at);
+                most[i] = most[i].max(at);
+            }
+        }
+    }
+    let bounds = Rect::<_, OutputPhysical>::from_edges(least[0], least[1], most[0], most[1]);
+    Some(rect_to_smithay(bounds.ok()?.round_out().ok()?))
+}
+
 /// The shade that a stretch of a bent face lies in: a gradient of black across it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Shade {
@@ -83,7 +117,7 @@ struct Strip {
 
 /// How far `map` has a pixel reach across and down at its point `at`, square to the lines down
 /// and across there, in its units; not finite if it is seen edge-on.
-fn pixel(
+pub(in crate::elements) fn pixel(
     map: &Homography<OutputPhysical, OutputPhysical>,
     at: Point<f64, OutputPhysical>,
 ) -> [f64; 2] {

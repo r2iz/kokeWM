@@ -275,8 +275,21 @@ pub enum RecordedOp {
         mask: (RecordingTexture, Rectangle<f64, Buffer>, Transform),
         /// The surface and how it is drawn.
         effect: MeshEffect,
-        /// The user's shader that draws the mask, if any.
-        shade: Option<UserShade>,
+        /// The element's geometry, in output Physical coordinates.
+        dst: Rectangle<i32, Physical>,
+        /// The damaged parts of `dst`, relative to `dst`.
+        damage: Vec<Rectangle<i32, Physical>>,
+    },
+    /// `EffectOps::draw_shaded_glass`.
+    DrawShadedGlass {
+        /// The serial of the drawn blur, as recorded by its `Glass`.
+        backdrop: u64,
+        /// The mask, its sampled part and the transform of its contents.
+        mask: (RecordingTexture, Rectangle<f64, Buffer>, Transform),
+        /// The surface the shader draws the mask on.
+        surface: UserSurface,
+        /// The user's shader.
+        shade: UserShade,
         /// The element's geometry, in output Physical coordinates.
         dst: Rectangle<i32, Physical>,
         /// The damaged parts of `dst`, relative to `dst`.
@@ -778,7 +791,7 @@ pub enum RecordedFill {
     /// A gradient.
     Gradient(GradientFill),
     /// An image: its texture, sampled rectangle and contents' transform, where one copy
-    /// lies and in what units, whether it repeats, and its tint.
+    /// lies and in what units, whether it repeats and lies over black, and its tint.
     Image {
         texture: RecordingTexture,
         src: Rectangle<f64, Buffer>,
@@ -786,6 +799,7 @@ pub enum RecordedFill {
         copy: koke_geom::Rect<f64, koke_geom::OutputPhysical>,
         anchor: koke_render::ops::ImageAnchor,
         tile: bool,
+        over_black: bool,
         tint: [f32; 4],
     },
 }
@@ -1362,7 +1376,6 @@ impl EffectOps for RecordingEffects<'_, '_> {
         backdrop: &RecordingBackdrop,
         mask: PlaneTexture<'_, RecordingTexture>,
         effect: &MeshEffect,
-        shade: Option<&UserShade>,
         dst: Rectangle<i32, Physical>,
         damage: &[Rectangle<i32, Physical>],
     ) -> Result<(), RecordingError> {
@@ -1370,7 +1383,26 @@ impl EffectOps for RecordingEffects<'_, '_> {
             backdrop: backdrop.serial,
             mask: (mask.texture.clone(), mask.src, mask.transform),
             effect: *effect,
-            shade: shade.copied(),
+            dst,
+            damage: damage.to_vec(),
+        });
+        Ok(())
+    }
+
+    fn draw_shaded_glass(
+        &mut self,
+        backdrop: &RecordingBackdrop,
+        mask: PlaneTexture<'_, RecordingTexture>,
+        surface: &UserSurface,
+        shade: &UserShade,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+    ) -> Result<(), RecordingError> {
+        self.frame.frame.ops.push(RecordedOp::DrawShadedGlass {
+            backdrop: backdrop.serial,
+            mask: (mask.texture.clone(), mask.src, mask.transform),
+            surface: *surface,
+            shade: *shade,
             dst,
             damage: damage.to_vec(),
         });
@@ -1394,6 +1426,7 @@ impl EffectOps for RecordingEffects<'_, '_> {
                 copy: image.copy,
                 anchor: image.anchor,
                 tile: image.tile,
+                over_black: image.over_black,
                 tint: image.tint,
             },
         };

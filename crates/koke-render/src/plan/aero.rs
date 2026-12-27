@@ -256,7 +256,13 @@ impl PaintPush {
                         *word = bits([a as f32, b as f32, c as f32, 0.0]);
                     }
                 }
-                [Self::IMAGE, 0, u32::from(image.tile), u32::from(on_target)]
+                let over_black = u32::from(image.over_black);
+                [
+                    Self::IMAGE,
+                    over_black,
+                    u32::from(image.tile),
+                    u32::from(on_target),
+                ]
             }
         };
         Self {

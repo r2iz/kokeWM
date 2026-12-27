@@ -1239,6 +1239,12 @@ fn a_policys_own_close_effect_bends_turns_and_shades_its_ghost() {
         params: vec![1.5],
         second: None,
     });
+    let mut reads_behind = closing(5, &[0.5], vec![Output::Alpha]);
+    reads_behind.shader = Some(ShaderParts {
+        key: [8; 32],
+        params: Vec::new(),
+        second: Some(crate::fx::ShaderSecond::Backdrop),
+    });
     fx.declare_effect(closing(
         1,
         &[0.5, 0.25],
@@ -1255,28 +1261,32 @@ fn a_policys_own_close_effect_bends_turns_and_shades_its_ghost() {
         vec![Output::Alpha, Output::DrawnLeft],
     ));
     fx.declare_effect(shaded);
-    let mut look_of = |effect: u32, bends: bool| {
+    fx.declare_effect(reads_behind);
+    // Whether it bends its ghost, and whether the ghost's glasses need masks.
+    let mut look_of = |effect: u32, bends: bool, masked: bool| {
         fx.end_ghosts();
         let chosen = choice(effect, Kind::Close, false);
         let ghost = fx.close(window(1), rest(), covers, &chosen, at_ms(10_000));
         let ghost = ghost.expect("a ghost");
         fx.give_ghost_image(ghost, Some(()));
         assert_eq!(fx.bends_ghosts(effect), bends, "effect {effect}");
-        assert_eq!(fx.ghost_bends(ghost), bends, "the ghost of {effect}");
+        assert_eq!(fx.ghost_is_masked(ghost), masked, "the ghost of {effect}");
         let mut looks = ghost_looks(&mut fx, at_ms(10_050));
         assert_eq!(looks.len(), 1, "the ghost of {effect}");
         looks.pop().expect("the ghost")
     };
-    let squeezed = look_of(1, true).expect("squeezed");
+    let squeezed = look_of(1, true, true).expect("squeezed");
     assert_eq!(squeezed.area, covers);
     assert_eq!(squeezed.visual.rest, rest());
     assert!((squeezed.visual.alpha - 0.5).abs() < 1e-9, "{squeezed:?}");
     assert_eq!(squeezed.visual.squeeze.map(|s| s.t), Some(0.25));
-    let turned = look_of(2, false).expect("turned");
+    let turned = look_of(2, false, false).expect("turned");
     assert_eq!(turned.visual.rotation, 0.3);
-    assert_eq!(look_of(3, false), None, "moved and faded alone");
-    let shaded = look_of(4, false).expect("shaded");
+    assert_eq!(look_of(3, false, false), None, "moved and faded alone");
+    let shaded = look_of(4, false, true).expect("shaded");
     assert_eq!(shaded.visual.shader.map(|s| s.key), Some([7; 32]));
+    // Nothing is behind a mask to read.
+    assert!(look_of(5, false, false).is_some());
 }
 
 /// A ghost's look as a frame draws it: a shader without a pipeline is left out, and a mesh's
@@ -1327,7 +1337,7 @@ fn the_default_packages_close_effects_never_bend_their_ghost() {
     fx.declare_effect(bend.standing_for(EffectKind::Zap));
     let ghost = ghost(&mut fx, &choice(1, Kind::Close, false), at_ms(10_000));
     let ghost = ghost.expect("a ghost");
-    assert!(!fx.bends_ghosts(1) && !fx.ghost_bends(ghost));
+    assert!(!fx.bends_ghosts(1) && !fx.ghost_is_masked(ghost));
     assert_eq!(ghost_looks(&mut fx, at_ms(10_050)), [None]);
 }
 
@@ -1350,6 +1360,38 @@ fn a_ghost_squeezed_onto_another_output_is_drawn_there() {
         fx.give_ghost_image(ghost.expect("a ghost"), Some(()));
         assert_eq!(ghost_looks(&mut fx, at_ms(10_050)).len(), drawn, "{effect}");
     }
+}
+
+/// A ghost that turns as it is squeezed is drawn on every output its mesh crosses on the way:
+/// its rows leave the window's place and the target's alike, as far as the turn takes them.
+#[test]
+fn a_ghost_squeezed_as_it_turns_is_drawn_on_the_output_it_crosses() {
+    let rect = |l, t, r, b| Rect::from_edges(l, t, r, b).expect("a rectangle");
+    let (left, right) = (
+        rect(0.0, 0.0, 600.0, 1600.0),
+        rect(600.0, 0.0, 1200.0, 1600.0),
+    );
+    let window_rest = rect(250.0, 100.0, 350.0, 200.0);
+    let mut fx = quiet();
+    fx.declare_effect(closing(
+        1,
+        &[1.0, 0.25, std::f64::consts::FRAC_PI_4],
+        vec![Output::Alpha, Output::Squeeze, Output::Rotation],
+    ));
+    let mut chosen = choice(1, Kind::Close, false);
+    let TransitionChoice::Declared(declared) = &mut chosen else {
+        unreachable!("a declared choice");
+    };
+    let context = StartContext::new(Kind::Close, false, window_rest, left);
+    declared.context = Some(Box::new(context));
+    let ghost = fx.close(window(1), window_rest, window_rest, &chosen, at_ms(10_000));
+    fx.give_ghost_image(ghost.expect("a ghost"), Some(()));
+    let t = at_ms(10_050);
+    fx.begin_frame(OUT, t);
+    let look = fx.ghosts(OUT, &left, t).pop().expect("a ghost").look;
+    let squeeze = look.expect("its look").visual.squeeze.expect("a squeeze");
+    assert_eq!((squeeze.into.left(), squeeze.into.top()), (300.0, 1600.0));
+    assert_eq!(fx.ghosts(OutputId(2), &right, t).len(), 1, "it crosses it");
 }
 
 /// m7-plan 4.9 (F's hot reload scenarios): an open whose choice names a declared effect runs

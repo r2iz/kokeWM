@@ -30,12 +30,16 @@ use crate::app::ui::paint::images::ImageCopy;
 use crate::app::ui::paint::testing::RecordingStore;
 use crate::app::ui::revision::UiSceneRevision;
 use crate::app::ui::text_cache::testing::library;
-use crate::elements::effect::MeshPart;
+use crate::elements::effect::{MeshPart, SnapshotKey};
 use crate::elements::overlay::{OverlayCache, output_elements, redacted_elements};
-use crate::elements::scene::{OutputElement, SceneSnapshot, SceneWindowLayer};
+use crate::elements::scene::{
+    OutputElement, SceneCrossfade, SceneSample, SceneSnapshot, SceneWindowLayer,
+};
+use crate::elements::ui::aero::{GlassDrawn, MaskReach};
 use crate::elements::ui::{UiElement, UiPiece, bent_elements, ui_elements};
 use crate::elements::withheld::Withheld;
 use crate::fx::{ShaderDrawn, ShaderLook};
+use crate::geom_bridge::rect_to_smithay;
 use crate::testkit::fixture::Fixture;
 use crate::testkit::recording::{RecordingRenderer, RecordingTexture};
 use crate::wm::WindowId;
@@ -132,6 +136,26 @@ fn stand_in(
         scale: Scale120::ONE,
         revision: 1,
     }
+}
+
+/// Where the mesh of `scene`'s window may draw any of its bent layer: what the frame has its
+/// glasses blur ([`GlassDrawn::Masked`]).
+fn mask_region(
+    scene: &SceneSnapshot,
+    out: &OutputFrame,
+) -> Rectangle<i32, smithay::utils::Physical> {
+    let window = &scene.windows[0];
+    let rest = window.visual.as_ref().expect("it bends").rest;
+    let picture = out.rect_to_physical(rest).expect("a rectangle");
+    let GlassDrawn::Masked(reach) = window.glass_drawn(out, Some(picture.to_f64())) else {
+        panic!("through its masks");
+    };
+    reach.of(rect_to_smithay(picture)).expect("drawn")
+}
+
+/// Drawn through their masks, anywhere on the output of [`aero_pieces`].
+fn masked() -> GlassDrawn {
+    GlassDrawn::Masked(MaskReach::Anywhere(Rectangle::from_size((400, 300).into())))
 }
 
 fn kinds(elements: &[OutputElement<RecordingRenderer>]) -> Vec<&'static str> {
@@ -305,6 +329,40 @@ fn the_mesh_bends_the_bent_layer_alone_and_the_direct_path_comes_back_at_rest() 
     assert_eq!(kinds(&plain), ["surface", "ui"], "{plain:?}");
 }
 
+/// A window that cross-fades while it wobbles goes on its plane, which its glasses are made for:
+/// it wants no bent layer, and while its new contents cannot be had it is drawn as it is on that
+/// plane with its decoration, bent by no mesh.
+#[test]
+fn a_crossfade_without_its_new_contents_is_drawn_on_the_windows_plane() {
+    let (_fixture, mut scene, out, mut renderer) = bent_glass_scene();
+    assert_eq!(bent_windows(&scene, &planned_colors()), [0], "it wobbles");
+    let picture = scene.windows[0].visual.as_ref().expect("it wobbles").rest;
+    let picture = out.rect_to_physical(picture).expect("a rectangle").to_f64();
+    scene.windows[0].crossfade = Some(SceneCrossfade {
+        old: SceneSample {
+            key: SnapshotKey(9301),
+            src: Rectangle::from_size((64.0, 48.0).into()),
+            revision: 0,
+            decodes: Vec::new(),
+        },
+        new: None,
+        id: Id::new(),
+        t: 0.5,
+        old_clip: None,
+    });
+    assert!(bent_windows(&scene, &planned_colors()).is_empty());
+    let drawn = scene.windows[0].glass_drawn(&out, Some(picture));
+    assert!(matches!(drawn, GlassDrawn::Mapped(_)), "{drawn:?}");
+    let elements = output_elements(&mut renderer, &scene, &out, &mut OverlayCache::new())
+        .expect("the elements")
+        .elements;
+    let kinds = kinds(&elements);
+    assert!(
+        kinds.contains(&"surface") && kinds.contains(&"ui") && !kinds.contains(&"mesh"),
+        "{elements:?}"
+    );
+}
+
 /// A bent window's glass (the user's request of 2026-11-16): with its mask, the glass is
 /// drawn under the bent layer on the same mesh (its blur over the mesh's bounds, blurred
 /// before the mesh draws the mask's glass, the layer over it); without one (its glasses do
@@ -341,7 +399,7 @@ fn a_bent_windows_glass_is_drawn_on_its_mesh_under_its_bent_layer() {
     let mask = stand_in(&mut renderer, rect_of);
     let blur = GlassBlur {
         id: 7,
-        region: Rectangle::default(),
+        region: mask_region(&scene, &out),
         radius: 6.0,
         saturation: 1.0,
         multiply: [1.0; 4],
@@ -371,7 +429,12 @@ fn a_bent_windows_glass_is_drawn_on_its_mesh_under_its_bent_layer() {
         panic!("a bent glass: {glass:?}");
     };
     let reach = mesh.effect().reach().expect("a reach");
-    assert_eq!(glass.blur().region, reach, "it blurs under the mesh");
+    assert_eq!(
+        glass.blur().region,
+        blur.region,
+        "what the frame made it for"
+    );
+    assert!(blur.region.contains_rect(reach), "all that the mesh draws");
     assert_eq!(glass.blur().id, 7, "under its glass's id");
     assert!(glass.is_framebuffer_effect());
     let size = out.physical_size();
@@ -448,6 +511,7 @@ fn bent_glass_scene() -> (Fixture, SceneSnapshot, OutputFrame, RecordingRenderer
     let rect_of = Rectangle::new((-l, -t).into(), box_size.into());
     let layer = stand_in(&mut renderer, rect_of);
     let mask = stand_in(&mut renderer, rect_of);
+    let region = mask_region(&scene, &out);
     let ui = scene.windows[0]
         .decoration
         .as_mut()
@@ -458,7 +522,7 @@ fn bent_glass_scene() -> (Fixture, SceneSnapshot, OutputFrame, RecordingRenderer
         mask,
         blur: GlassBlur {
             id: 7,
-            region: Rectangle::default(),
+            region,
             radius: 6.0,
             saturation: 1.0,
             multiply: [1.0; 4],
@@ -578,7 +642,7 @@ fn a_users_shader_draws_the_mask_of_the_glass_under_the_bent_layer_it_draws() {
             }
         )
     });
-    let glass = (ops.iter()).position(|op| matches!(op, RecordedOp::DrawMeshGlass { .. }));
+    let glass = (ops.iter()).position(|op| matches!(op, RecordedOp::DrawShadedGlass { .. }));
     let (Some(window), Some(glass)) = (window, glass) else {
         panic!("the shader's window and its glass: {ops:?}");
     };
@@ -589,12 +653,16 @@ fn a_users_shader_draws_the_mask_of_the_glass_under_the_bent_layer_it_draws() {
             shade: drawn,
             ..
         },
-        RecordedOp::DrawMeshGlass { effect, shade, .. },
+        RecordedOp::DrawShadedGlass {
+            surface: UserSurface::Mesh(effect),
+            shade,
+            ..
+        },
     ) = (&ops[window], &ops[glass])
     else {
-        unreachable!()
+        panic!("both on the mesh: {ops:?}");
     };
-    assert_eq!((effect, shade.as_ref()), (on, Some(drawn)));
+    assert_eq!((effect, shade), (on, drawn));
 }
 
 /// A shader whose values change draws the window and the mask of its glass again, on a mesh
@@ -652,7 +720,7 @@ fn a_glasss_mask_is_drawn_as_it_lies_while_no_users_shader_draws_the_mesh() {
         );
         let ops = drawn_ops(&mut renderer, &out, &elements);
         assert!(
-            (ops.iter()).any(|op| matches!(op, RecordedOp::DrawMeshGlass { shade: None, .. })),
+            (ops.iter()).any(|op| matches!(op, RecordedOp::DrawMeshGlass { .. })),
             "{what}: its mask as it lies: {ops:?}"
         );
     }
@@ -698,7 +766,7 @@ fn the_pieces_lie_in_the_bent_layer_as_on_the_output_moved_by_whole_px() {
             ..Style::default()
         }),
     );
-    let pieces = aero_pieces(&revision, (40.0, 30.0));
+    let pieces = aero_pieces(&revision, (40.0, 30.0), GlassDrawn::Lying);
     let lying: Vec<UiElement<RecordingRenderer>> = ui_elements(&pieces, None);
     let by = (-37, 11);
     let moved: Vec<UiElement<RecordingRenderer>> = bent_elements(&pieces, by);
@@ -755,7 +823,9 @@ fn a_glass_past_the_area_makes_no_bent_glass() {
             ..Style::default()
         }),
     );
-    let mut pieces = aero_pieces(&revision, (40.0, 30.0));
+    let lying = aero_pieces(&revision, (40.0, 30.0), GlassDrawn::Lying);
+    assert_eq!(mesh_glasses(&lying).count(), 0, "one drawn where it lies");
+    let mut pieces = aero_pieces(&revision, (40.0, 30.0), masked());
     assert_eq!(mesh_glasses(&pieces).count(), 1, "a glass that blurs");
     for piece in &mut pieces {
         if let UiPiece::Glass(glass) = piece {
@@ -913,7 +983,7 @@ fn the_decoration_is_hit_on_its_rest_rectangle_while_it_bends() {
 }
 
 /// The mask that a user's shader draws holds the bent layer's own colors, opaque, in the
-/// glass's shape: on each part the plain mask covers, the layer's image over black. It is drawn
+/// glass's shape: on each part the plain mask covers, the layer's image, drawn once. It is drawn
 /// again when the layer shows something else, and not while the window moves by whole px.
 #[test]
 fn a_mask_for_a_users_shader_shows_the_bent_layer_in_the_glasss_shape() {
@@ -935,7 +1005,8 @@ fn a_mask_for_a_users_shader_shows_the_bent_layer_in_the_glasss_shape() {
         .clone();
     let scale = Scale::from(1.0);
     let mask = |at: (i32, i32), identity: u64| {
-        let pieces = aero_pieces(&revision, (f64::from(at.0), f64::from(at.1)));
+        let origin = (f64::from(at.0), f64::from(at.1));
+        let pieces = aero_pieces(&revision, origin, masked());
         let glass = (pieces.iter())
             .find_map(|piece| match piece {
                 UiPiece::Glass(glass) => Some(glass.clone()),
@@ -967,17 +1038,13 @@ fn a_mask_for_a_users_shader_shows_the_bent_layer_in_the_glasss_shape() {
     };
     let (plain, shown) = mask((40, 30), 1);
     assert!(plain.len() > 1, "cut around the hole: {plain:?}");
-    assert_eq!(shown.len(), 2 * plain.len(), "{shown:?}");
-    for (part, over) in plain.iter().zip(shown.chunks(2)) {
-        let [UiElement::Aero(image), UiElement::Shape(black)] = over else {
-            panic!("the image in front of black: {over:?}");
+    assert_eq!(shown.len(), plain.len(), "{shown:?}");
+    for (part, over) in plain.iter().zip(&shown) {
+        let UiElement::Aero(image) = over else {
+            panic!("the image: {over:?}");
         };
         assert!(matches!(&**image, AeroElement::Fill(_)), "{image:?}");
-        let there = part.geometry(scale);
-        assert_eq!(
-            (image.geometry(scale), black.geometry(scale)),
-            (there, there)
-        );
+        assert_eq!(image.geometry(scale), part.geometry(scale));
     }
     let commits = |elements: &[UiElement<RecordingRenderer>]| -> Vec<_> {
         (elements.iter())

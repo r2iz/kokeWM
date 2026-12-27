@@ -57,9 +57,7 @@ pub use paint::{
 };
 pub use piece::Piece;
 pub use sky::{SkyDraw, SkyWrap};
-pub use user::{
-    MAX_MESH_VALUES, MAX_PLANE_VALUES, MaskShade, UserDraw, UserSecond, UserSurface, UserValues,
-};
+pub use user::{MAX_MESH_VALUES, MAX_PLANE_VALUES, UserDraw, UserSecond, UserSurface, UserValues};
 
 /// A color with premultiplied alpha: red, green, blue, alpha.
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -290,6 +288,10 @@ pub struct PlanePlace {
     /// The radii of the plane's corners, in the plane's units (before `transform`).
     pub radii: CornerRadii,
 }
+
+/// How far past a plane, in screen pixels, its drawn quad reaches: the pixels whose centers lie
+/// less than half a pixel outside its edge are drawn.
+pub(crate) const PLANE_MARGIN_PX: f64 = 1.0;
 
 /// A texture drawn on a plane ([`DrawOp::Plane`]).
 #[derive(Copy, Clone, Debug, PartialEq)]
@@ -660,22 +662,30 @@ pub enum DrawOp<T> {
     /// layer) and times `draw.tint`, its edges covered as a mesh's with square corners (the
     /// mask carries the shape: `draw.radii` and `draw.adapt` are not read). Draws nothing for
     /// a key that draws nothing in this frame, or of another effect.
-    ///
-    /// With a `shade`, a user's shader draws the mask on the surface, as it draws the window
-    /// there ([`DrawOp::User`]), and the glass's coverage is the alpha of what it drew: where
-    /// the shader makes the window clear, no blur is left. The frame counts that draw in its
-    /// common budget after its other user draws ([`UserBudget`](crate::UserBudget)); refused
-    /// there, without a ready pipeline or without an image to draw the mask in, the glass draws
-    /// nothing (never the mask as it lies).
     MeshGlass {
         /// The blurred backdrop.
         key: BackdropKey,
         /// The mask: its alpha is the glass's coverage.
         mask: T,
-        /// The user's shader that draws the mask on the surface; `None`: the mask as it lies.
-        shade: Option<MaskShade>,
         /// The surface, and how the mask is sampled.
         draw: MeshDraw,
+        /// The drawn parts of the scene.
+        damage: Vec<Rect<i32, Framebuffer>>,
+    },
+    /// Blends the blurred backdrop of `key` over the scene as [`DrawOp::MeshGlass`] does, its
+    /// coverage the alpha of what a user's shader draws of `mask` on the surface of `draw`, a
+    /// plane or a bent one, as it draws the window there ([`DrawOp::User`], with a clear second
+    /// image): where the shader makes the window clear, no blur is left. The frame counts that
+    /// draw in its common budget after its other user draws
+    /// ([`UserBudget`](crate::UserBudget)); refused there, without a ready pipeline or without
+    /// an image to draw the mask in, the glass draws nothing (never the mask as it lies).
+    ShadedGlass {
+        /// The blurred backdrop.
+        key: BackdropKey,
+        /// What the shader draws, as it draws the window's texture.
+        mask: T,
+        /// The shader, its surface and its values.
+        draw: UserDraw,
         /// The drawn parts of the scene.
         damage: Vec<Rect<i32, Framebuffer>>,
     },
@@ -705,11 +715,11 @@ pub enum DrawOp<T> {
         /// The drawn parts of `draw.dst`.
         damage: Vec<Rect<i32, Framebuffer>>,
     },
-    /// Draws `op`, a [`DrawOp::Plane`], a [`DrawOp::Sdf`] or a [`DrawOp::Paint`], in `pieces`
-    /// (any other operation inside draws nothing): each draws what `op` would with the piece's
-    /// map in place of its own, at the pixels whose centers lie in the piece. A piece's edges
-    /// are hard: two that share an edge draw every pixel along it once. `op` still covers its
-    /// own edges, where a piece reaches past them.
+    /// Draws `op`, a [`DrawOp::Plane`], a [`DrawOp::Sdf`], a [`DrawOp::Paint`] or a
+    /// [`DrawOp::Glass`], in `pieces` (any other operation inside draws nothing): each draws
+    /// what `op` would with the piece's map in place of its own, at the pixels whose centers lie
+    /// in the piece. A piece's edges are hard: two that share an edge draw every pixel along it
+    /// once. `op` still covers its own edges, where a piece reaches past them.
     Pieces {
         /// What is drawn.
         op: Box<DrawOp<T>>,
@@ -718,8 +728,9 @@ pub enum DrawOp<T> {
     },
     /// Draws `op` mixed with the scene by `blend` instead of source-over (m6-plan 4.3a): `op`
     /// is a [`DrawOp::Solid`], a blending [`DrawOp::Texture`], a [`DrawOp::Plane`], a
-    /// [`DrawOp::Sdf`] or a [`DrawOp::Paint`]; any other operation inside draws nothing. A
-    /// `Blended` inside another draws with its own mode.
+    /// [`DrawOp::Sdf`] or a [`DrawOp::Paint`], or one of the last three in
+    /// [`DrawOp::Pieces`]; any other operation inside draws nothing. A `Blended` inside another
+    /// draws with its own mode.
     Blended {
         /// How it mixes.
         blend: BlendMode,
@@ -825,7 +836,7 @@ impl<T> DrawOp<T> {
             | DrawOp::Plane { tex, .. }
             | DrawOp::Sky { tex, .. }
             | DrawOp::Mesh { tex, .. } => (Some(tex), None),
-            DrawOp::MeshGlass { mask, .. } => (Some(mask), None),
+            DrawOp::MeshGlass { mask, .. } | DrawOp::ShadedGlass { mask, .. } => (Some(mask), None),
             DrawOp::Crossfade { old, new, .. } => (Some(old), Some(new)),
             DrawOp::User { tex, second, .. } => match second {
                 UserSecond::Texture(second) => (Some(tex), Some(second)),
@@ -874,6 +885,7 @@ impl<T> DrawOp<T> {
             | DrawOp::Backdrop { .. }
             | DrawOp::Glass { .. }
             | DrawOp::MeshGlass { .. }
+            | DrawOp::ShadedGlass { .. }
             | DrawOp::Paint { .. }
             | DrawOp::Sky { .. }
             | DrawOp::User { .. }
@@ -894,6 +906,7 @@ impl<T> DrawOp<T> {
             | DrawOp::Sdf { damage, .. }
             | DrawOp::Glass { damage, .. }
             | DrawOp::MeshGlass { damage, .. }
+            | DrawOp::ShadedGlass { damage, .. }
             | DrawOp::Paint { damage, .. }
             | DrawOp::Sky { damage, .. }
             | DrawOp::User { damage, .. }

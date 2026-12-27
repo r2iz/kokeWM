@@ -16,7 +16,7 @@
 //! over the plain background until then.
 
 #[cfg(all(test, feature = "gpu-tests"))]
-pub(super) mod gpu_tests;
+pub(in crate::app) mod gpu_tests;
 pub(crate) mod image;
 #[cfg(test)]
 mod tests;
@@ -41,7 +41,7 @@ use crate::input::OutputId;
 use crate::vk_smithay::texture::VkTexture;
 
 /// The textures of the skies.
-const SKY_TEXTURES: CensusKey = CensusKey::new("gpu.image.skydome");
+pub(in crate::app) const SKY_TEXTURES: CensusKey = CensusKey::new("gpu.image.skydome");
 /// How long a sky stays once no cube shows it.
 const GRACE: Duration = Duration::from_secs(10);
 /// How long a sky takes to come in.
@@ -132,19 +132,23 @@ impl<T> Stage<T> {
             | Self::Failed { of } => Some(of),
         }
     }
+
+    /// Its name in the module's table.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Reading { .. } => "reading",
+            Self::Uploading { .. } => "uploading",
+            Self::Ready { .. } => "ready",
+            Self::Failed { .. } => "failed",
+        }
+    }
 }
 
 impl<T> std::fmt::Debug for Sky<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let stage = match &self.stage {
-            Stage::None => "none",
-            Stage::Reading { .. } => "reading",
-            Stage::Uploading { .. } => "uploading",
-            Stage::Ready { .. } => "ready",
-            Stage::Failed { .. } => "failed",
-        };
         f.debug_struct("Sky")
-            .field("stage", &stage)
+            .field("stage", &self.stage.name())
             .field("of", &self.stage.of())
             .finish_non_exhaustive()
     }
@@ -378,7 +382,8 @@ impl State {
     fn cube_shows(&self) -> bool {
         let declared = self.overview.declared.as_ref();
         self.overview.cube.is_some()
-            || declared.is_some_and(|open| open.cube.is_some_and(|cube| cube.seen().is_some()))
+            || declared
+                .is_some_and(|open| (open.cube.as_ref()).is_some_and(|cube| cube.seen().is_some()))
     }
 
     /// Once a loop before the frames: the sky behind the cube moves on, its texture `store`'s
@@ -413,6 +418,12 @@ impl State {
             && self
                 .overview_shown()
                 .is_some_and(|(_, output)| output == id)
+    }
+
+    /// The stage of the sky behind the cube, by its name in the module's table.
+    #[cfg(all(test, feature = "gpu-tests"))]
+    pub(crate) fn sky_stage(&self) -> &'static str {
+        self.overview.sky.stage.name()
     }
 
     /// The device was lost, or the session ends: the sky's texture goes.

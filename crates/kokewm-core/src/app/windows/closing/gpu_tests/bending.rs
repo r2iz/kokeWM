@@ -8,11 +8,15 @@ use koke_policy::contract::Curve;
 
 use super::*;
 use crate::app::effects::Effect as Heavy;
-use crate::app::effects::glass_tests::{barred_glass_decoration, glass_decoration};
+use crate::app::effects::glass_tests::{
+    barred_glass_decoration, glass_decoration, tinted_glass_decoration,
+};
 use crate::app::trial::BuildId;
 use crate::app::windows::closing::testing::{BEND, close_bent};
 use crate::fx::{DeclaredChoice, ShaderLook};
 use crate::testkit::user_shaders::{cutting, install};
+
+mod turned;
 
 /// How far a window of [`WINDOW`] is squeezed toward the middle of the desk's bottom edge in
 /// the tests that compare it: its lower half well below its rest.
@@ -178,10 +182,10 @@ fn finish(mut gpu: GpuFixture, mut client: TestClient, open: &[ClientToplevel]) 
 
 /// A policy's own close effect bends its ghost as the same effect bends the live window: the
 /// ghost's frame is the live window's at the same squeeze, of a rounded frame with a shadow and
-/// of a clear glass whose blur is all there is of it around the client, at the scales 1 and
-/// 1.5; the ghost's glass blurs through its mask on the mesh. A user's shader that clears the
-/// window's dark parts and thins the rest does so with its ghost and the ghost's glass. Each
-/// ghost goes through an output's LUT (ADR-048) once.
+/// of a clear glass whose blur is all there is of it around the client but for its bar, at the
+/// scales 1 and 1.5, and of one without a bar; the ghost's glass blurs through its mask on the
+/// mesh. A user's shader that clears the window's dark parts and thins the rest does so with its
+/// ghost and the ghost's glass. Each ghost goes through an output's LUT (ADR-048) once.
 #[test]
 fn a_policys_own_close_bends_the_ghost_as_it_bends_the_live_window_on_the_gpu() {
     for (wire, decoration) in [
@@ -189,6 +193,7 @@ fn a_policys_own_close_bends_the_ghost_as_it_bends_the_live_window_on_the_gpu() 
         (180, "frame"),
         (120, "glass"),
         (180, "glass"),
+        (120, "bare-glass"),
     ] {
         bends_as_the_live_window(wire, decoration);
     }
@@ -200,11 +205,12 @@ fn bends_as_the_live_window(wire: u32, decoration: &str) {
     install(&mut gpu);
     let mut client = gpu.fixture().connect().expect("a client");
     let behind = map_behind(&mut gpu, &mut client);
-    let glass = decoration == "glass";
-    let revision = if glass {
-        glass_frame()
-    } else {
-        rounded_frame()
+    let glass = decoration != "frame";
+    let size = (WINDOW.0 as u32, WINDOW.1 as u32);
+    let revision = match decoration {
+        "glass" => glass_frame(),
+        "bare-glass" => tinted_glass_decoration(size, 6.0, Color(0), None, None),
+        _ => rounded_frame(),
     };
     let (toplevel, id) = map_decorated(&mut gpu, &mut client, revision, AT);
     close_bent(gpu.fixture().state_mut(), Some(FAR));
@@ -324,9 +330,17 @@ fn a_bent_ghost_the_pool_refuses_images_keeps_its_bend_on_the_gpu() {
             };
             (ghost.glass.glasses.len(), ghost.glass.masks.len())
         };
+        let images = gpu.fixture().state().fx().ghost_images();
+        let dressed: Vec<_> = images.map(|image| image.glasses.len()).collect();
+        let glasses = usize::from(room != Some(Room::Copy));
+        assert_eq!(
+            dressed,
+            [glasses],
+            "{what}: its image, its frame's tint in it"
+        );
         match room {
             Some(Room::Copy) => assert_eq!(counts(&scene), (0, 0), "its surfaces alone"),
-            Some(Room::Composition) => assert_eq!(counts(&scene), (1, 0), "no mask"),
+            Some(Room::Composition) => assert_eq!(counts(&scene), (0, 0), "no mask, no blur"),
             None => {
                 assert_eq!(counts(&scene), (1, 1), "its mask");
                 let state = gpu.fixture().state_mut();
@@ -337,7 +351,7 @@ fn a_bent_ghost_the_pool_refuses_images_keeps_its_bend_on_the_gpu() {
                 assert_eq!(draws.len(), 1, "the mask's draw");
                 state.offscreen_dropped(&draws);
                 scene = scene_of(&mut gpu, after(start, 45), None);
-                assert_eq!(counts(&scene), (1, 0), "dropped");
+                assert_eq!(counts(&scene), (0, 0), "dropped");
             }
         }
         let bent = shown(&mut gpu, &scene);

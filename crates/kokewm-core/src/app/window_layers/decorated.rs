@@ -775,6 +775,7 @@ mod tests {
     use crate::app::window_layers::bent::testing::{aero_pieces, ssd};
     use crate::elements::effect::Radii;
     use crate::elements::ui::UiPiece;
+    use crate::elements::ui::aero::GlassDrawn;
     use crate::testkit::fixture::Fixture;
     use crate::testkit::recording::{RecordingRenderer, RecordingTexture};
     use crate::vk_smithay::VkSmithayError;
@@ -829,7 +830,7 @@ mod tests {
     /// the other sides.
     fn glass_pieces(tint: koke_ui::Color, at: (f64, f64)) -> Vec<UiPiece<RecordingTexture>> {
         let revision = tinted_glass_decoration((64, 48), 6.0, tint, None, None);
-        aero_pieces(&revision, at)
+        aero_pieces(&revision, at, GlassDrawn::Lying)
     }
 
     /// The open item of 2026-12-26: a clear glass draws nothing of its own in a layer (its blur

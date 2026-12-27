@@ -76,9 +76,12 @@ impl ModeFrame {
     }
 
     /// Draws and hits `faces` (nearest first), the cube's that its nodes are, in their place:
-    /// each by its item, those whose flat face is not seen too.
-    pub(in crate::app::overview) fn bend(&mut self, faces: Vec<BentFace>) {
-        let Some(any) = self.frame.nodes.first().cloned() else {
+    /// each by its item, those whose flat face is not seen too, drawn as another is: as `face`
+    /// (one of an earlier frame) if every flat face is turned away.
+    pub(in crate::app::overview) fn bend(&mut self, faces: Vec<BentFace>, face: Option<&Node>) {
+        // A mode at fault draws no node, not a cube turned away.
+        let face = face.filter(|_| self.frame.faults.is_empty());
+        let Some(any) = self.frame.nodes.first().or(face).cloned() else {
             return;
         };
         let node = |face: BentFace| {

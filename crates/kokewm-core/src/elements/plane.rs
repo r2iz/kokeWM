@@ -12,6 +12,8 @@
 
 mod clip;
 
+use std::rc::Rc;
+
 use clip::ProjectedClip;
 use koke_geom::{Homography, OutputPhysical, Rect};
 use koke_render::ops::TextureColor;
@@ -32,6 +34,7 @@ use super::effect::{
     BackdropEffect, EffectOps, EffectRenderer, MeshEffect, PlaneEffect, PlaneTexture, Radii,
     RoundedArea, SdfShape, ShapePlace, UserBinding, UserSecond, UserShade, UserSurface,
 };
+use super::fold::{self, Piece};
 use crate::geom_bridge::{rect_from_smithay, rect_to_smithay};
 
 /// A texture drawn on a plane ([`PlaneEffect`]): placed with fractional coordinates, mapped
@@ -641,6 +644,8 @@ pub(crate) struct ShapeElement {
     place: ShapePlace,
     reach: Rectangle<i32, Physical>,
     clip: Option<Box<ProjectedClip>>,
+    /// The parts of it that are drawn; `None`: all of it.
+    pieces: Option<Rc<[Piece]>>,
 }
 
 impl ShapeElement {
@@ -663,8 +668,21 @@ impl ShapeElement {
             commit,
             reach: shape.reach_on(&place)?,
             clip: None,
+            pieces: None,
             shape,
             place,
+        })
+    }
+
+    /// The same shape drawn in `pieces` alone, each through its own map (the shape's place, or
+    /// one after it); `None` if they draw nothing of it. Its commit advances with them.
+    pub(super) fn in_pieces(self, pieces: Rc<[Piece]>) -> Option<Self> {
+        let reach = self.reach.intersection(fold::reach(&pieces)?)?;
+        (!reach.is_empty()).then(|| Self {
+            commit: commit_of(&(self.commit, &pieces[..])),
+            reach,
+            pieces: Some(pieces),
+            ..self
         })
     }
 
@@ -681,6 +699,7 @@ impl ShapeElement {
         if let SdfShape::Fill { area, .. } = &mut self.shape {
             area.rect = part;
             self.place.clip = None;
+            self.pieces = None;
         }
         self
     }
@@ -730,12 +749,20 @@ impl<R: EffectRenderer> RenderElement<R> for ShapeElement {
         _cache: Option<&UserDataMap>,
     ) -> Result<(), R::Error> {
         let clipped = self.clip.as_ref().map(|clip| clip.damage(dst, damage));
-        R::effects(frame).draw_sdf(
+        let mut ops = R::effects(frame);
+        if let Some(pieces) = &self.pieces {
+            ops.begin_pieces(pieces);
+        }
+        let drawn = ops.draw_sdf(
             &self.shape,
             &self.place,
             dst,
             clipped.as_deref().unwrap_or(damage),
-        )
+        );
+        if self.pieces.is_some() {
+            ops.end_pieces();
+        }
+        drawn
     }
 }
 

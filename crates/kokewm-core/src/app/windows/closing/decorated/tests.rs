@@ -29,7 +29,9 @@ use crate::app::window_layers::bent::testing::{INSETS, framed};
 use crate::app::windows::closing::WaitingSeed;
 use crate::elements::effect::{Radii, RoundedArea, SdfShape};
 use crate::elements::ghost::GhostMask;
-use crate::elements::ui::aero::{AeroFrame, ClientCover, ClientGlass, GlassLie, GlassRegion};
+use crate::elements::ui::aero::{
+    AeroFrame, ClientCover, ClientGlass, GlassDrawn, GlassLie, GlassRegion, LyingImage,
+};
 use crate::elements::ui::{
     UiDraw, UiElement, UiElementIds, UiImage, UiOps, UiPiece, UiPlace, UiTextBands, UiTextRun,
     bent_elements, scene_pieces, ui_elements,
@@ -181,7 +183,7 @@ fn surfaces() -> Rectangle<i32, Physical> {
 /// window (the image's box: the surfaces and the pieces' box; the pieces moved by minus the
 /// box's corner and the tree's origin on the output), only if there is such a frame, at the
 /// seed's scale, the surfaces need no adaptation, and the pieces draw something in an image (or
-/// blur for the client: the next test); else it keeps its surfaces alone, and says why.
+/// blur: the next tests); else it keeps its surfaces alone, and says why.
 #[test]
 fn a_ghost_is_decorated_only_from_its_outputs_latest_pieces_of_a_plain_window_at_its_scale() {
     let latest = latest(true);
@@ -247,19 +249,6 @@ fn a_ghost_is_decorated_only_from_its_outputs_latest_pieces_of_a_plain_window_at
         Err(Undressed::ManagedColor),
         "a managed decode"
     );
-    let glasses: Vec<UiPiece<RecordingTexture>> = latest
-        .pieces()
-        .iter()
-        .filter(|p| matches!(p, UiPiece::Glass(_)))
-        .cloned()
-        .collect();
-    assert_eq!(glasses.len(), 1, "its glass");
-    let glass_alone = LatestPieces::new(Rc::new(glasses), tree, Scale120::ONE, covers, geometry());
-    assert_eq!(
-        undressed(Some(&glass_alone), Scale120::ONE, true),
-        Err(Undressed::NothingDrawn),
-        "a glass alone draws nothing in an image"
-    );
     let empty = LatestPieces::new(
         latest.pieces().clone(),
         tree,
@@ -272,6 +261,88 @@ fn a_ghost_is_decorated_only_from_its_outputs_latest_pieces_of_a_plain_window_at
         Err(Undressed::NothingDrawn),
         "a box of nothing"
     );
+}
+
+/// A decoration that is a clear glass alone goes with its closing window: the ghost is dressed
+/// in the blur, its image is the snapshot as it is, and the glass lies whole in it, however far
+/// past the surfaces and the pieces' box.
+#[test]
+fn a_ghost_is_dressed_in_its_decorations_glass_alone() {
+    let latest = latest(true);
+    let glasses: Vec<UiPiece<RecordingTexture>> = latest
+        .pieces()
+        .iter()
+        .filter(|p| matches!(p, UiPiece::Glass(_)))
+        .cloned()
+        .collect();
+    let [UiPiece::Glass(glass)] = &glasses[..] else {
+        panic!("its glass alone: {glasses:?}");
+    };
+    let whole = glass.whole().expect("a box");
+    let tree = latest.tree();
+    let alone = LatestPieces::new(
+        Rc::new(glasses.clone()),
+        tree,
+        Scale120::ONE,
+        surfaces(),
+        geometry(),
+    );
+    let dressed = GhostDecoration::of::<RecordingRenderer>(
+        window(),
+        Some(&alone),
+        Scale120::ONE,
+        surfaces(),
+        true,
+        geometry(),
+    )
+    .expect("dressed in its glass");
+    let from_the_tree = Rectangle::new(whole.loc - tree, whole.size);
+    assert_eq!(dressed.rect(), surfaces().merge(from_the_tree));
+    let mut composed = false;
+    let compose = |_: &u32| -> Result<u32, String> {
+        composed = true;
+        Ok(2)
+    };
+    let (image, glasses, client) = dressed_image(1, compose, &dressed);
+    assert_eq!((image, glasses.len(), client), (1, 1, None));
+    assert!(!composed, "the snapshot is its image");
+}
+
+/// The mask of a ghost's glass is drawn once in the glass's shape, whatever the image under it
+/// holds there: its rounded corners' pixels are covered by the shape alone, not again by the
+/// colors over the black.
+#[test]
+fn the_mask_of_a_ghosts_glass_covers_its_shape_once() {
+    let latest = latest(true);
+    let dressed = GhostDecoration::of::<RecordingRenderer>(
+        window(),
+        Some(&latest),
+        Scale120::ONE,
+        surfaces(),
+        true,
+        geometry(),
+    )
+    .expect("dressed");
+    let [glass] = &dressed.glasses[..] else {
+        panic!("its glass alone: {:?}", dressed.glasses);
+    };
+    let size = dressed.rect().size;
+    let bytes = 4 * (size.w * size.h) as usize;
+    let image = LyingImage {
+        texture: RecordingRenderer::new()
+            .import_memory(
+                &vec![0; bytes],
+                Fourcc::Argb8888,
+                (size.w, size.h).into(),
+                false,
+            )
+            .expect("a texture"),
+        size: (size.w.unsigned_abs(), size.h.unsigned_abs()),
+        at: Rect::from_edges(0.0, 0.0, f64::from(size.w), f64::from(size.h)).expect("a rect"),
+        identity: 7,
+    };
+    let coverage = glass.coverage_showing(&image);
+    assert_eq!(coverage.len(), 1, "one draw: {coverage:?}");
 }
 
 /// ADR-040: the blur a client asked for goes with its closing window though the decoration draws
@@ -297,7 +368,7 @@ fn a_ghost_is_dressed_in_its_clients_blur_alone() {
     });
     let frame = AeroFrame::new((400, 300).into(), true);
     let glass = client
-        .glass(None, &[None], &frame, Id::new)
+        .glass(&GlassDrawn::Lying, &[None], &frame, Id::new)
         .expect("a glass");
     let latest = LatestPieces::<RecordingTexture>::new(
         Rc::new(vec![UiPiece::Glass(Box::new(glass))]),
@@ -977,7 +1048,7 @@ fn a_composition_never_takes_a_later_copys_room() {
             seed: seed(),
             decoration: Some(dressed()),
             clip: None,
-            bends: false,
+            masked: false,
         };
         let seeds = vec![waiting(0), waiting(1)];
         let images = seeds_imaged(
@@ -1034,7 +1105,7 @@ fn a_composition_never_takes_a_later_copys_room() {
 fn a_bent_ghosts_masks_come_after_every_composition() {
     let latest = latest(true);
     let white = Color32F::new(1.0, 1.0, 1.0, 1.0);
-    let waiting = |what: &'static str, bends: bool| WaitingSeed {
+    let waiting = |what: &'static str, masked: bool| WaitingSeed {
         what,
         seed: SnapshotSeed::of_solids(&[(surfaces(), white)], 1.0).expect("a seed"),
         decoration: Some(
@@ -1049,7 +1120,7 @@ fn a_bent_ghosts_masks_come_after_every_composition() {
             .expect("dressed"),
         ),
         clip: None,
-        bends,
+        masked,
     };
     let mut done = Vec::new();
     let images = seeds_imaged(
@@ -1234,14 +1305,14 @@ fn a_ghost_of_the_surfaces_alone_keeps_its_clients_rounded_box() {
                 seed: seed(),
                 decoration: None,
                 clip: Some(undressed_clip),
-                bends: false,
+                masked: false,
             },
             WaitingSeed {
                 what: 1,
                 seed: seed(),
                 decoration: Some(dressed),
                 clip: None,
-                bends: false,
+                masked: false,
             },
         ],
         |_: &mut (), what: &i32, _| Some(*what),
@@ -1405,7 +1476,7 @@ fn a_refused_ghost_seed_alone_draws_a_clipped_plane() {
                 seed: SnapshotSeed::of_solids(&[(surfaces(), white)], 1.0).expect("a seed"),
                 decoration: Some(dressed()),
                 clip: None,
-                bends: false,
+                masked: false,
             }],
             |_: &mut (), _: &(), _| Some(copy),
             |_: &mut (), _: &SnapshotKey, _| {

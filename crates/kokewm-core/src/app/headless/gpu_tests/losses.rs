@@ -54,13 +54,15 @@ pub(super) const LONG: Duration = Duration::from_secs(5);
 pub(super) trait Midway {
     /// Starts the effect; returns once it runs, having seen it run.
     fn start(&mut self, s: &mut Session, client: &mut TestClient);
+    /// Right after the loss, before anything is rebuilt: sees what it ended at once.
+    fn lost(&mut self, _s: &mut Session) {}
     /// After the rebuild and a frame of the new device: ends the effect, or sees that the
     /// loss ended it.
     fn end(&mut self, s: &mut Session, client: &mut TestClient);
 }
 
 /// A session that takes losses back to back, with one client.
-fn session(env: &GpuTestEnv) -> (Session, TestClient) {
+pub(super) fn session(env: &GpuTestEnv) -> (Session, TestClient) {
     let mut s = Session::start(env, &["--debug-allow-gpu-lost"]);
     s.app.recovery = Recovery::new(RecoveryPolicy {
         limits: RecoveryLimits {
@@ -162,6 +164,7 @@ fn cycle(s: &mut Session, client: &mut TestClient, effect: &mut impl Midway, n: 
     effect.start(s, client);
     let rebuilds = s.app.recovery.rebuilds();
     s.app.inject_gpu_lost();
+    effect.lost(s);
     s.until(client, "the device is rebuilt", |s, _| {
         s.app.recovery.rebuilds() > rebuilds || s.app.stop.is_stopping()
     });
@@ -297,7 +300,7 @@ fn map_decorated(
 }
 
 /// Hands `event` to the session as its input would come, and carries out what it asks.
-fn input(s: &mut Session, event: InputEvent) {
+pub(super) fn input(s: &mut Session, event: InputEvent) {
     crate::app::input::handle(s.app.runtime.state_mut(), event);
     s.app.after_input();
 }
@@ -1212,12 +1215,12 @@ fn a_hundred_losses_in_the_middle_of_a_crossfade() {
 /// The open cube (the default package's, on the product path): each cycle presses Alt, Ctrl
 /// and the left button over the first output (groups 1–4 on a row) and sees the cube drawn;
 /// the loss ends it, and the keys and the button are let go.
-struct Cube {
-    time_us: u64,
+pub(super) struct Cube {
+    pub(super) time_us: u64,
 }
 
 impl Cube {
-    fn next_time(&mut self) -> u64 {
+    pub(super) fn next_time(&mut self) -> u64 {
         self.time_us += 1_000;
         self.time_us
     }

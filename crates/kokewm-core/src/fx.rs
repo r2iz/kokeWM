@@ -41,6 +41,7 @@ pub(crate) mod declared;
 mod ghost;
 mod look;
 mod meshes;
+mod reach;
 #[cfg(test)]
 pub(crate) use meshes::programs as sim_programs;
 mod slide;
@@ -67,6 +68,7 @@ pub(crate) use ghost::{GhostId, GhostLook, GhostPlace};
 pub(crate) use look::{ShaderDrawn, ShaderLook, ShaderSecond, Squeeze, VisualState};
 pub(crate) use meshes::DeclaredSim;
 pub(crate) use meshes::SimulationChoice;
+pub(crate) use reach::before_placement;
 pub(crate) use slide::{GroupSwitch, slide_step};
 pub(crate) use transition::{DeclaredChoice, EffectKind, EffectParams, Said, TransitionSpec};
 pub(crate) use transition::{TransitionChoice, TransitionDefaults, Trigger};
@@ -1291,9 +1293,9 @@ impl<G> Fx<G> {
 
     /// Where window `id`, whose frame rests at `rest`, is drawn at `target`, for an output to
     /// pick the windows it draws: the bounds of `parts` (where its frame, shadow and surfaces
-    /// are at rest) and of its wobbly mesh, under its [`VisualState::projection`] (turned,
-    /// scaled, on a crossfade's way: J-1222), but not slid with its group: a slide is its
-    /// output's view of the group, drawn on that output alone.
+    /// are at rest) under its [`VisualState::projection`] (turned, scaled, on a crossfade's way:
+    /// J-1222), and on the mesh that bends it ([`VisualState::on_the_mesh`]), but not slid with
+    /// its group: a slide is its output's view of the group, drawn on that output alone.
     pub(crate) fn drawn_bounds(
         &self,
         id: WindowId,
@@ -1303,12 +1305,11 @@ impl<G> Fx<G> {
     ) -> Vec<Rect<f64, GlobalLogical>> {
         let (visual, _) = self.look_with(id, rest, target, false);
         let placement = visual.projection();
-        let mesh = visual.mesh.as_ref().map(WobblyMesh::bounds);
+        let on_the_plane = |part| Some(placement.project(part).ok()?.bounds());
         parts
             .iter()
-            .copied()
-            .chain(mesh)
-            .filter_map(|part| placement.project(part).ok().map(|quad| quad.bounds()))
+            .flat_map(|&part| [on_the_plane(part), visual.on_the_mesh(part)])
+            .flatten()
             .collect()
     }
 

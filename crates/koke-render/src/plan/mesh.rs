@@ -382,7 +382,11 @@ mod tests {
             &push.points[..4],
             &[[10.0, 20.0], [50.0, 30.0], [100.0, 90.0], [104.0, 92.0]]
         );
-        assert_eq!(draws[0].scissor, Rect::from_edges(7, 17, 107, 95).unwrap());
+        assert_eq!(
+            draws[0].scissor,
+            Rect::from_edges(97, 87, 107, 95).unwrap(),
+            "at its end it is where it goes"
+        );
     }
 
     /// m4-plan E3: a squeeze over a part of its parameters, mapped by an output's transform,
@@ -506,7 +510,6 @@ mod tests {
                 None,
             ),
             mask: tex,
-            shade: None,
             draw,
             damage,
         }

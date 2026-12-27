@@ -19,10 +19,10 @@ use super::commit::commit_of;
 use super::effect::{
     EffectOps, EffectRenderer, FillPaint, PlaneEffect, Radii, RoundedArea, SdfShape, ShapePlace,
 };
-use super::fold::{Fold, Piece, Shade};
+use super::fold::{Fold, Piece, Shade, reach};
 use super::plane::{PlaneElement, ShapeElement};
 use super::scene::{OutputElement, SurfacePlane};
-use crate::geom_bridge::{rect_from_smithay, rect_to_smithay};
+use crate::geom_bridge::rect_from_smithay;
 
 /// An element that lies on the flat face, as it is or with a turn of its own.
 pub(crate) enum Lying<R: Renderer> {
@@ -125,23 +125,6 @@ impl<R: Renderer + ImportAll> Lying<R> {
             Self::Shape(shape) => shape,
         }
     }
-}
-
-/// The pixels that `pieces` may change; `None` if none.
-fn reach(pieces: &[Piece]) -> Option<Rectangle<i32, Physical>> {
-    let mut least = [f64::INFINITY; 2];
-    let mut most = [f64::NEG_INFINITY; 2];
-    for piece in pieces {
-        for corner in piece.part {
-            let seen = piece.map.map(corner).ok()?;
-            for (i, at) in [seen.x(), seen.y()].into_iter().enumerate() {
-                least[i] = least[i].min(at);
-                most[i] = most[i].max(at);
-            }
-        }
-    }
-    let bounds = Rect::<_, OutputPhysical>::from_edges(least[0], least[1], most[0], most[1]);
-    Some(rect_to_smithay(bounds.ok()?.round_out().ok()?))
 }
 
 impl<R: Renderer> std::fmt::Debug for FoldedElement<R> {

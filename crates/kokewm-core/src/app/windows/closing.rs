@@ -107,7 +107,7 @@ pub(crate) struct FxImage {
     pub(crate) id: Id,
     pub(crate) src: smithay::utils::Rectangle<f64, smithay::utils::Buffer>,
     pub(crate) glasses: Rc<[GhostGlass]>,
-    /// The masks of those glasses that have one, for a ghost its close effect bends on a mesh.
+    /// The masks of those glasses that have one, for a ghost whose close effect draws them so.
     pub(crate) masks: Vec<GhostMask<Snapshot>>,
     /// The window's client box in the image (its px, the snapshot's) and its rounded
     /// corners, for an image of its surfaces as they are: a ghost drawn from it shows that
@@ -147,8 +147,8 @@ pub(crate) struct WaitingSeed<W = SeedFor, T = VkTexture> {
     pub(crate) seed: SnapshotSeed,
     pub(crate) decoration: Option<GhostDecoration<T>>,
     pub(crate) clip: Option<ClientClip>,
-    /// Whether its ghost's close effect bends it on a mesh: its glasses get masks.
-    pub(crate) bends: bool,
+    /// Whether its ghost's close effect draws the glasses through masks (`Fx::ghost_is_masked`).
+    pub(crate) masked: bool,
 }
 
 /// What a closing window's ghost starts from.
@@ -306,7 +306,7 @@ impl State {
                 seed: start.seed,
                 decoration: start.decoration,
                 clip: start.clip,
-                bends: self.fx.ghost_bends(ghost),
+                masked: self.fx.ghost_is_masked(ghost),
             });
             // The built-in the rule says beside its declared effect (the bridge's `UserEffect`).
             let fallback = match rules {
@@ -540,7 +540,7 @@ impl State {
             seed,
             decoration: None,
             clip,
-            bends: false,
+            masked: false,
         });
     }
 
@@ -571,7 +571,7 @@ impl State {
     /// window's decoration (judgment-log 139; a crossfade's holds none) and showing `clip`,
     /// its window's client box in it through its rounded corners, if the image is the window's
     /// surfaces as they are (UB4-7's rest), with the glasses' `masks` for a ghost its close
-    /// effect bends. The submission that records the copy runs a snapshot pass for the effect
+    /// effect bends or shades. The submission that records the copy runs a snapshot pass for the effect
     /// it is for.
     pub(crate) fn give_snapshot(
         &mut self,

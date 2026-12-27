@@ -3,13 +3,13 @@
 
 use std::convert::Infallible;
 
-use koke_geom::{Affine2, Buffer, Framebuffer, Rect, Size, Transform};
+use koke_geom::{Affine2, Buffer, Framebuffer, Homography, Rect, Size, Transform};
 
 use super::{ShadedMask, resolve_shaded_masks};
 use crate::backdrop::Backdrops;
 use crate::ops::{
-    BackdropEffect, CornerRadii, DrawOp, Filter, MaskShade, MeshDraw, MeshSurface, Premultiplied,
-    Sampling, UserSecond, UserSurface, UserValues,
+    BackdropEffect, CornerRadii, DrawOp, Filter, MeshDraw, MeshSurface, PlaneDraw, PlanePlace,
+    Premultiplied, Sampling, UserDraw, UserSecond, UserSurface, UserValues,
 };
 use crate::plan::user::resolve_user_draws;
 use crate::user_budget::{UserBudget, UserBudgetLimits, UserShaderCost};
@@ -65,18 +65,31 @@ fn bounds(draw: &MeshDraw) -> Rect<i32, Framebuffer> {
     draw.bounds().unwrap().round_out().unwrap()
 }
 
-/// A glass on `draw` whose mask shader `n` draws.
-fn glass(n: u8, draw: MeshDraw, damage: Vec<Rect<i32, Framebuffer>>) -> DrawOp<u32> {
-    DrawOp::MeshGlass {
+/// How shader `n` draws on `surface`.
+fn user(n: u8, surface: UserSurface) -> UserDraw {
+    UserDraw {
+        pipeline: key(n),
+        surface,
+        time: 0.75,
+        scale: 1.5,
+        size: [40.0, 10.0, 26.0, 7.0],
+        values: values(),
+    }
+}
+
+/// A glass whose mask `draw` draws.
+fn shaded(draw: UserDraw, damage: Vec<Rect<i32, Framebuffer>>) -> DrawOp<u32> {
+    DrawOp::ShadedGlass {
         key: Backdrops::new().reserve(None, BackdropEffect::Copy, None),
         mask: MASK,
-        shade: Some(MaskShade {
-            pipeline: key(n),
-            values: values(),
-        }),
         draw,
         damage,
     }
+}
+
+/// A glass on `draw` whose mask shader `n` draws.
+fn glass(n: u8, draw: MeshDraw, damage: Vec<Rect<i32, Framebuffer>>) -> DrawOp<u32> {
+    shaded(user(n, UserSurface::Mesh(draw)), damage)
 }
 
 /// The window over it, drawn by the same shader on the same mesh.
@@ -84,14 +97,7 @@ fn window(n: u8, draw: MeshDraw) -> DrawOp<u32> {
     DrawOp::User {
         tex: 3,
         second: UserSecond::Clear,
-        draw: crate::ops::UserDraw {
-            pipeline: key(n),
-            surface: UserSurface::Mesh(draw),
-            time: 0.0,
-            scale: 1.0,
-            size: [0.0; 4],
-            values: values(),
-        },
+        draw: user(n, UserSurface::Mesh(draw)),
         damage: vec![whole()],
     }
 }
@@ -122,7 +128,7 @@ fn resolved(
 }
 
 fn draws_nothing(op: &DrawOp<u32>) -> bool {
-    matches!(op, DrawOp::MeshGlass { shade: None, damage, .. } if damage.is_empty())
+    matches!(op, DrawOp::ShadedGlass { damage, .. } if damage.is_empty())
 }
 
 /// The shader draws the glass's mask as it draws the window: on the same mesh with the same
@@ -139,7 +145,7 @@ fn a_users_shader_draws_the_mask_in_an_image_the_glass_reads_pixel_for_pixel() {
     assert_eq!(on_scene.left(), 0);
     let damage = vec![rect(0, 0, 20, 100), rect(30, 0, 200, 100)];
     let mut ops = vec![glass(1, draw, damage.clone())];
-    let DrawOp::MeshGlass { key: blur, .. } = ops[0].clone() else {
+    let DrawOp::ShadedGlass { key: blur, .. } = ops[0].clone() else {
         unreachable!();
     };
     let (masks, sizes) = resolved(&mut ops, &mut UserBudget::new(200 * 100));
@@ -152,25 +158,23 @@ fn a_users_shader_draws_the_mask_in_an_image_the_glass_reads_pixel_for_pixel() {
     let DrawOp::User {
         tex: MASK,
         second: UserSecond::Clear,
-        draw: user,
+        draw: drew,
         damage: drawn,
     } = op
     else {
         panic!("the shader draws the mask: {op:?}");
     };
-    assert_eq!((user.pipeline, user.values), (key(1), values()));
     let top = f64::from(on_scene.top());
     let moved = MeshDraw {
         surface: draw.surface.mapped(&Affine2::translation(0.0, -top)),
         ..draw
     };
-    assert_eq!(user.surface, UserSurface::Mesh(moved), "the window's mesh");
+    assert_eq!(*drew, user(1, UserSurface::Mesh(moved)), "as the window");
     assert_eq!(drawn[..], [rect(0, 0, 20, h), rect(30, 0, w, h)]);
 
     let DrawOp::MeshGlass {
         key,
         mask: IMAGE,
-        shade: None,
         draw: flat,
         damage: glassed,
     } = &ops[0]
@@ -186,13 +190,64 @@ fn a_users_shader_draws_the_mask_in_an_image_the_glass_reads_pixel_for_pixel() {
     assert_eq!(flat.tint, Premultiplied([1.0; 4]), "tinted by the shader");
 }
 
+/// A shader that draws a window's plane, turned and tilted, draws the glass's mask on it with
+/// the time, the scale and the size it draws the window with, in an image of the pixels the
+/// plane covers on the scene.
+#[test]
+fn a_planes_shader_draws_the_mask_where_it_draws_the_plane() {
+    let place = PlanePlace {
+        transform: Homography::from_rows([[0.9, -0.3, 40.0], [0.4, 0.8, -5.0], [0.0, 0.002, 1.0]]),
+        ..PlanePlace::at(Rect::from_edges(10.0, 20.0, 50.0, 30.0).unwrap())
+    };
+    let plane = PlaneDraw {
+        sampling: mesh().sampling,
+        place,
+        tint: Premultiplied([0.5; 4]),
+        filter: Filter::Linear,
+        color: Default::default(),
+    };
+    let seen = place.transform.project(place.plane).unwrap().bounds();
+    let on_scene = seen.grown(1.0).unwrap().round_out().unwrap();
+    assert_eq!(on_scene.intersection(&whole()), Some(on_scene));
+    let mut ops = vec![shaded(user(1, UserSurface::Plane(plane)), vec![whole()])];
+    let (masks, sizes) = resolved(&mut ops, &mut UserBudget::new(200 * 100));
+
+    let size = Size::new(on_scene.width(), on_scene.height()).unwrap();
+    assert_eq!(sizes, [size]);
+    let [ShadedMask { op, .. }] = &masks[..] else {
+        panic!("one mask: {masks:?}");
+    };
+    let into_image =
+        Affine2::translation(-f64::from(on_scene.left()), -f64::from(on_scene.top())).homography();
+    let moved = PlaneDraw {
+        place: PlanePlace {
+            transform: place.transform.then(&into_image),
+            ..place
+        },
+        ..plane
+    };
+    assert!(
+        matches!(op, DrawOp::User { draw, .. } if *draw == user(1, UserSurface::Plane(moved))),
+        "{op:?}"
+    );
+    let DrawOp::MeshGlass {
+        mask: IMAGE, draw, ..
+    } = &ops[0]
+    else {
+        panic!("a glass of the image: {:?}", ops[0]);
+    };
+    assert_eq!(draw.surface, MeshSurface::flat(on_scene.to_f64()));
+}
+
 /// A glass whose mask no shader draws stays as it is, and costs nothing.
 #[test]
 fn a_glass_of_a_plain_mask_stays_as_it_is() {
-    let mut plain = glass(1, mesh(), vec![whole()]);
-    if let DrawOp::MeshGlass { shade, .. } = &mut plain {
-        *shade = None;
-    }
+    let plain = DrawOp::MeshGlass {
+        key: Backdrops::new().reserve(None, BackdropEffect::Copy, None),
+        mask: MASK,
+        draw: mesh(),
+        damage: vec![whole()],
+    };
     let mut ops = vec![plain.clone()];
     let mut budget = UserBudget::new(200 * 100);
     let (masks, sizes) = resolved(&mut ops, &mut budget);

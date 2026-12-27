@@ -14,8 +14,8 @@
 //! | only while fx bends the window, its decoration's pieces made | otherwise the decoration is drawn on its own: once the effect ends the scene asks for no bent layer, and the decoration goes straight back to the direct draw path |
 //! | only a window whose surfaces need no adaptation (`RootColor::is_plain`) | the mesh adapts the whole layer, and the decoration never goes through a window's adaptation; a color-managed window keeps M4's path (its decoration mapped onto the box of the mesh's corners) |
 //! | the pieces moved by whole px ([`bent_elements`]) | the decoration lies in the layer as it lies on the output, pixel for pixel |
-//! | a glass draws its tint in the layer, and its blur on the mesh under the layer where its mask covers it (the user's request of 2026-11-16) | a layer is drawn before any output's scene, with nothing under it to blur: each glass (that the output's frame admitted: its blur area, the output's glass rules) gets a mask of the layer's size in the same layer pass (its coverage in opaque white, moved as the pieces are; what the window's surfaces surely cover cut out while its opacity is 1, as the direct path cuts it), and the scene draws koke-render's mesh glass (`DrawOp::MeshGlass`: the blur of the backdrop under the mesh's bounds at each pixel, times the mask through the same mesh) under the layer; a glass refused, or a mask that cannot be had, leaves the tint alone (J-4417's cut candidate) |
-//! | while a user's shader draws the mesh, it draws the glasses' masks on it too, with the same values (`koke_render`'s `MaskShade`; before 2026-12-27 no glass was drawn: Q29, J-8312), and a mask holds the layer's own colors, opaque, in the glass's whole shape ([`GlassElement::coverage_showing`]: nothing cut out, as the shader may show the desktop through an opaque client) | the blur stays where the shader keeps the window and goes where it makes the window clear (J-8077), whether it decides so by the place, by its values or by the window's colors; a mask koke-render cannot draw (past the frame's common budget) leaves the tint alone |
+//! | a glass draws its tint in the layer, and its blur on the mesh under the layer where its mask covers it (the user's request of 2026-11-16) | a layer is drawn before any output's scene, with nothing under it to blur: each glass (that the output's frame admitted: its blur area, the output's glass rules) gets a mask of the layer's size in the same layer pass (its coverage in opaque white, moved as the pieces are; what the window's surfaces surely cover cut out while its opacity is 1, as the direct path cuts it), and the scene draws koke-render's mesh glass (`DrawOp::MeshGlass`: the blur of the backdrop under the glass's part of the mesh at each pixel, times the mask through the same mesh) under the layer; a glass refused, or a mask that cannot be had, leaves the tint alone (J-4417's cut candidate) |
+//! | while a user's shader draws the mesh, it draws the glasses' masks on it too, with the same values (`DrawOp::ShadedGlass`; before 2026-12-27 no glass was drawn: Q29, J-8312), and a mask holds the layer's own colors, opaque, in the glass's whole shape ([`GlassElement::coverage_showing`]: nothing cut out, as the shader may show the desktop through an opaque client) | the blur stays where the shader keeps the window and goes where it makes the window clear (J-8077), whether it decides so by the place, by its values or by the window's colors; a mask koke-render cannot draw (past the frame's common budget) leaves the tint alone |
 //! | the hit path stays on the rest rectangle | the layer is drawn only; the pointer hits the decoration where the window manager has it (ADR-027 decision 5) |
 //!
 //! The layers and their glass masks live in the renderer's generation and are kept by the
@@ -42,7 +42,7 @@ use crate::elements::effect::Radii;
 use crate::elements::layer::{client_geometry, client_layer_elements, window_layer_elements};
 use crate::elements::plane::rounded_coverage;
 use crate::elements::scene::{SceneBentGlass, SceneSnapshot, SceneWindowLayer};
-use crate::elements::ui::aero::{ClientCover, GlassElement, LyingImage};
+use crate::elements::ui::aero::{ClientCover, GlassDrawn, GlassElement, LyingImage};
 use crate::elements::ui::{UiElement, UiPiece, bent_elements};
 use crate::geom_bridge::{rect_from_smithay, render_scale_to_smithay};
 use crate::vk_smithay::layer_store::{ChangeCounter, LayerRevision};
@@ -65,10 +65,7 @@ pub(crate) fn bent_windows(scene: &SceneSnapshot, colors: &SceneColor) -> Vec<us
         .iter()
         .enumerate()
         .filter(|(_, w)| {
-            let bent = w
-                .visual
-                .as_ref()
-                .is_some_and(|v| (v.mesh.is_some() || v.squeeze.is_some()) && v.alpha > 0.0);
+            let bent = w.is_bent() && w.glass_is_drawn();
             let pieces = w
                 .decoration
                 .as_ref()
@@ -81,12 +78,16 @@ pub(crate) fn bent_windows(scene: &SceneSnapshot, colors: &SceneColor) -> Vec<us
 }
 
 /// The glasses of a bent window's decoration (`pieces`, front to back) drawn on its mesh under
-/// its bent layer: those that may blur anew (the output's frame admitted them within its blur
-/// area). A glass past the area keeps its blur only where it lies: the bent window draws its
+/// its bent layer: those made for that ([`GlassDrawn::Masked`]) that may blur anew (the output's
+/// frame admitted them within its blur area). A glass past the area keeps its blur only where it lies: the bent window draws its
 /// tint alone (judgment-log 134, J-10053).
 fn mesh_glasses<T>(pieces: &[UiPiece<T>]) -> impl Iterator<Item = &GlassElement> {
     pieces.iter().filter_map(|piece| match piece {
-        UiPiece::Glass(glass) if glass.blurs_anew() => Some(&**glass),
+        UiPiece::Glass(glass)
+            if glass.blurs_anew() && matches!(glass.drawn(), GlassDrawn::Masked(_)) =>
+        {
+            Some(&**glass)
+        }
         _ => None,
     })
 }
@@ -373,6 +374,6 @@ pub(crate) mod testing;
 mod tests;
 
 #[cfg(all(test, feature = "gpu-tests"))]
-mod glass_gpu_tests;
+pub(crate) mod glass_gpu_tests;
 #[cfg(all(test, feature = "gpu-tests"))]
 mod gpu_tests;

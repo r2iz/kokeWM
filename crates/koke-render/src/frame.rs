@@ -1613,10 +1613,15 @@ fn pass_backdrops<'o>(
 
 /// The key of the backdrop operation at `op`, which the plan samples.
 fn backdrop_key(ops: &[DrawOp<Texture>], op: usize) -> &BackdropKey {
-    match &ops[op] {
+    backdrop_key_of(&ops[op])
+}
+
+fn backdrop_key_of(op: &DrawOp<Texture>) -> &BackdropKey {
+    match op {
         DrawOp::Backdrop { key, .. }
         | DrawOp::Glass { key, .. }
         | DrawOp::MeshGlass { key, .. } => key,
+        DrawOp::Pieces { op, .. } => backdrop_key_of(op),
         DrawOp::User {
             second: UserSecond::Backdrop(key),
             ..

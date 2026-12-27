@@ -25,13 +25,15 @@ use crate::vk_smithay::testing;
 const OUTPUT: (i32, i32) = (320, 240);
 /// The image's size: a whole turn across, a half turn down, and more than one band.
 const IMAGE: (u32, u32) = (2304, 1152);
+/// The image's blue, throughout.
+const BLUE: u8 = 90;
 
 /// An image of `size`, twice as wide as high: its red tells the turn (its middle straight
-/// ahead), its green the height.
-pub(in crate::app::overview) fn write_image(path: &std::path::Path, size: (u32, u32)) {
+/// ahead), its green the height, its blue is `blue` throughout.
+pub(in crate::app) fn write_image(path: &std::path::Path, size: (u32, u32), blue: u8) {
     let of = move |at: u32, side: u32| (at * 256 / side) as u8;
     let pixels: Vec<u8> = (0..size.1)
-        .flat_map(|y| (0..size.0).flat_map(move |x| [of(x, size.0), of(y, size.1), 90]))
+        .flat_map(|y| (0..size.0).flat_map(move |x| [of(x, size.0), of(y, size.1), blue]))
         .collect();
     let file = std::fs::File::create(path).expect("a file");
     let mut encoder = png::Encoder::new(file, size.0, size.1);
@@ -97,10 +99,10 @@ fn background(image: &Image8) -> [u8; 4] {
 }
 
 /// `drawn`, but as `expected` along the edges between the black faces and the sky (whose blue
-/// is 90 throughout).
+/// is [`BLUE`] throughout).
 fn edges_aside(expected: &Image8, drawn: &Image8) -> Image8 {
     let (width, height) = (expected.width, expected.height);
-    let faces = |x: u32, y: u32| expected.rgba(x, y)[2] < 45;
+    let faces = |x: u32, y: u32| expected.rgba(x, y)[2] < BLUE / 2;
     Image8::from_fn(width, height, expected.format, |x, y| {
         let of_faces = (x.saturating_sub(1)..width.min(x + 2))
             .flat_map(|i| (y.saturating_sub(1)..height.min(y + 2)).map(move |j| (i, j)))
@@ -137,7 +139,7 @@ fn check_sky(gpu: &mut GpuFixture, what: &str, spin: f64, sky: &Image8, edges: u
         assert!(
             (f64::from(red) - turn).abs() < 1.5
                 && (f64::from(green) - height).abs() < 1.5
-                && blue.abs_diff(90) <= 1,
+                && blue.abs_diff(BLUE) <= 1,
             "{what} at ({x}, {y}): {:?} for [{turn}, {height}]",
             drawn.rgba(x, y)
         );
@@ -160,7 +162,7 @@ fn the_sky_behind_both_cubes_on_the_gpu() {
         texture: dir.path().join("sky.png"),
         mirror: false,
     };
-    write_image(&skydome.texture, IMAGE);
+    write_image(&skydome.texture, IMAGE, BLUE);
     let sky = read(&skydome).expect("the image");
     let sky = testing::image(sky.width, sky.height, DrmFourcc::Abgr8888, |x, y| {
         let at = (y * sky.width + x) as usize * 4;

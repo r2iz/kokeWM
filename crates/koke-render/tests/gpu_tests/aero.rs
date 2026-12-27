@@ -724,6 +724,23 @@ fn paint_ops<T: Clone>(tex: &T) -> Vec<DrawOp<T>> {
         uv_transform: Transform::Normal,
         y_invert: false,
     };
+    // Over black: the shape is opaque where the image is clear, and past its copy.
+    ops.push(paint(
+        shape(4.0, 20.0, 60.0, 60.0, 9.0),
+        Paint::Image {
+            tex: tex.clone(),
+            image: ImagePaint {
+                sampling,
+                copy: frect(10.0, 14.0, 54.0, 50.0),
+                anchor: ImageAnchor::Shape,
+                tile: false,
+                over_black: true,
+                tint: Premultiplied([1.0; 4]),
+                filter: Filter::Linear,
+            },
+        },
+        Homography::identity(),
+    ));
     let image_size = Size::new(24.0, 16.0).expect("a size");
     let fills = [
         // Fixed to the node's own box, stretched.
@@ -755,6 +772,7 @@ fn paint_ops<T: Clone>(tex: &T) -> Vec<DrawOp<T>> {
             copy,
             anchor: ImageAnchor::Shape,
             tile,
+            over_black: false,
             tint: Premultiplied([0.9; 4]),
             filter,
         };
@@ -780,6 +798,7 @@ fn paint_ops<T: Clone>(tex: &T) -> Vec<DrawOp<T>> {
                 copy,
                 anchor: ImageAnchor::Target,
                 tile,
+                over_black: false,
                 tint: Premultiplied([1.0; 4]),
                 filter: Filter::Linear,
             },
@@ -861,6 +880,7 @@ fn an_image_fixed_to_the_target_stays_under_its_shapes_map() {
             copy: frect(0.0, 0.0, 96.0, 64.0),
             anchor,
             tile: false,
+            over_black: false,
             tint: Premultiplied([1.0; 4]),
             filter: Filter::Linear,
         };
@@ -1505,7 +1525,6 @@ fn mesh_glass_ops<T: Clone>(c: &mut dyn Canvas<T>, mask: &T, squeezed: bool) {
     c.record(DrawOp::MeshGlass {
         key,
         mask: mask.clone(),
-        shade: None,
         draw,
         damage: vec![full(W, H)],
     });
@@ -1550,6 +1569,84 @@ fn mesh_glasses_match_the_cpu_reference() {
         failures.extend(within(&env, name, &pair, Tolerance::EDGED, 2).err());
     }
     drop(texture);
+    assert_matches(failures);
+    drop((renderer, second));
+    env.finish();
+}
+
+/// A turned and tilted glass over the busy scene, whole or cut in four pieces that go on past
+/// its box and share their edges, at an opacity of a half.
+fn tilted_glass_ops<T>(c: &mut dyn Canvas<T>, cut: bool) {
+    for op in busy(W, H, false) {
+        c.record(op);
+    }
+    let map: Homography<Framebuffer, Framebuffer> = Homography::from_rows([
+        [0.86, -0.42, 60.0],
+        [0.4, 0.9, -18.0],
+        [0.0007, 0.0004, 1.0],
+    ]);
+    let area = frect(40.0, 20.0, 170.0, 100.0);
+    let key = c.glass(&Glass {
+        id: GlassId(11),
+        context: 0,
+        region: full(W, H),
+        filter: BlurFilter::new(6.0).with_multiply(Premultiplied([0.5; 4])),
+    });
+    let op = DrawOp::Glass {
+        key,
+        shape: RoundedRect {
+            rect: area,
+            radii: CornerRadii([12.0, 0.0, 20.0, 4.0]),
+        },
+        map,
+        clip: None,
+        damage: vec![full(W, H)],
+    };
+    if !cut {
+        return c.record(op);
+    }
+    let (xs, ys) = ([30.0, 91.3, 180.0], [10.0, 47.7, 110.0]);
+    let pieces = (0..4).map(|i| {
+        let (x, y) = (i % 2, i / 2);
+        let corner = |a: usize, b: usize| Point::new(xs[x + a], ys[y + b]);
+        koke_render::ops::Piece {
+            part: [corner(0, 0), corner(1, 0), corner(0, 1), corner(1, 1)],
+            map,
+        }
+    });
+    c.record(DrawOp::Pieces {
+        op: Box::new(op),
+        pieces: pieces.collect(),
+    });
+}
+
+/// L3: a turned glass cut in pieces (what a client asked to be blurred, on a turned window) is
+/// the glass it was, as the reference draws it: no line of the unblurred scene shows where two
+/// pieces meet, and none is blurred twice.
+#[test]
+fn a_tilted_glass_in_pieces_is_the_whole_glass() {
+    let env = GpuTestEnv::new("a_tilted_glass_in_pieces_is_the_whole_glass");
+    let second = env.second_device();
+    let mut renderer = Renderer::new(env.device()).expect("a renderer");
+    let mut failures = Vec::new();
+    let mut drawn = Vec::new();
+    for (name, cut) in [("whole", false), ("in pieces", true)] {
+        let pair = draw_both(&env, &second, &mut renderer, false, |gpu, cpu| {
+            tilted_glass_ops(gpu, cut);
+            tilted_glass_ops(cpu, cut);
+        });
+        failures.extend(within(&env, name, &pair, Tolerance::EDGED, 2).err());
+        let Pair::Eight(_, gpu) = pair else {
+            unreachable!("an SDR frame has 8 bits");
+        };
+        drawn.push(gpu);
+    }
+    failures.extend(
+        // The interpolated coverage of an edge rounds otherwise in a piece's own triangles.
+        compare(&drawn[0], &drawn[1], Tolerance::BLENDED)
+            .err()
+            .map(|d| format!("in pieces as whole: {d:?}")),
+    );
     assert_matches(failures);
     drop((renderer, second));
     env.finish();

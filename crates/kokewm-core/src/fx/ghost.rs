@@ -141,22 +141,14 @@ impl GhostLook {
         (!self.visual.is_upright()).then_some(self)
     }
 
-    /// The bounds of where the ghost is drawn: its image on its window's plane, and as far as a
-    /// squeeze takes it. `None` where the plane does not project.
+    /// The bounds of where the ghost's image is drawn: on the mesh that bends its window's frame,
+    /// or on the window's plane. `None` where it is drawn nowhere.
     fn reach(&self) -> Option<Rect<f64, GlobalLogical>> {
         let Self { visual, area } = self;
-        let placed = visual.projection().project(*area).ok()?.bounds();
-        let Some(squeeze) = visual.squeeze else {
-            return Some(placed);
-        };
-        let squeezed = mapped(*area, visual.rest, squeeze.into);
-        Rect::from_edges(
-            placed.left().min(squeezed.left()),
-            placed.top().min(squeezed.top()),
-            placed.right().max(squeezed.right()),
-            placed.bottom().max(squeezed.bottom()),
-        )
-        .ok()
+        if visual.squeeze.is_some() {
+            return visual.on_the_mesh(*area);
+        }
+        Some(visual.projection().project(*area).ok()?.bounds())
     }
 }
 
@@ -457,13 +449,14 @@ impl<G> Fx<G> {
             .is_some_and(|effect| effect.bends_ghosts())
     }
 
-    /// Whether ghost `ghost`'s close effect bends it on a mesh.
-    pub(crate) fn ghost_bends(&self, ghost: GhostId) -> bool {
+    /// Whether ghost `ghost`'s close effect draws its glasses through masks: it bends the ghost
+    /// on a mesh, or draws it by a user's shader.
+    pub(crate) fn ghost_is_masked(&self, ghost: GhostId) -> bool {
         let mut ghosts = self.ghosts.iter();
         ghosts
             .find(|g| g.id == ghost)
             .and_then(Ghost::declared_run)
-            .is_some_and(|run| run.effect().bends_ghosts())
+            .is_some_and(|run| run.effect().masks_ghosts())
     }
 
     /// The images of the ghosts that have one, to change what they hold beside them.

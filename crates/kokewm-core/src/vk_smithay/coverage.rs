@@ -683,6 +683,7 @@ mod tests {
                     | DrawOp::User { .. }
                     | DrawOp::Glass { .. }
                     | DrawOp::MeshGlass { .. }
+                    | DrawOp::ShadedGlass { .. }
                     | DrawOp::Paint { .. }
                     | DrawOp::Sky { .. }
                     | DrawOp::Pieces { .. }

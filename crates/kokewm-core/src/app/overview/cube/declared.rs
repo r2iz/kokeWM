@@ -4,13 +4,15 @@
 //! the cube by what it declares (a row's groups, each whole on a node of its own, over the
 //! cube's own background) and by where its program puts them: every node where the built-in
 //! cube's face is at the mode's own drag, wheel and opening. A mode of another geometry is
-//! drawn as it declares, over its plain background. Its faces bend as the built-in cube's do.
+//! drawn as it declares, over its plain background. Its faces bend as the built-in cube's do,
+//! also in a frame where a tube shows some and every flat face is turned away.
 
 use koke_geom::{Homography, OutputPhysical, Point, Rect, Size};
 
 use super::prism::{BentFace, MAX_ZOOM, OPEN_BACK, Pose, Prism};
 use crate::app::overview::declared::check::DeclaredMode;
 use crate::app::overview::declared::mode::{Source, View};
+use crate::app::overview::declared::scene::Node;
 use crate::app::overview::modes::{ModeFrame, OpenState};
 use crate::config::CubeConfig;
 
@@ -20,12 +22,14 @@ const BACKGROUND: &str = "effects.cube.background";
 const TOLERANCE: f64 = 0.1;
 
 /// An open declared mode that may be the cube.
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub(in crate::app::overview) struct DeclaredCube {
     /// `[effects.cube]` as the mode opened: what its program reads, and how its faces bend.
     look: CubeConfig,
     /// Its frames' nodes are the cube's faces.
     is_cube: bool,
+    /// A face as the mode last drew one: what its faces look like where a frame draws none.
+    face: Option<Node>,
     seen: Option<(Prism, Pose)>,
 }
 
@@ -42,6 +46,7 @@ impl DeclaredCube {
         cube.then_some(Self {
             look,
             is_cube: false,
+            face: None,
             seen: None,
         })
     }
@@ -53,15 +58,15 @@ impl DeclaredCube {
         open: &OpenState,
         frame: &ModeFrame,
     ) {
-        let size = Size::new(f64::from(size.w()), f64::from(size.h()));
+        let size = Size::new(f64::from(size.w()), f64::from(size.h())).ok();
         // A row of one group is on a cube of two faces (`CubeFrame`).
-        let prism = size
-            .ok()
-            .and_then(|size| Prism::new(frame.items.len().max(2), size));
+        let prism = size.and_then(|size| Prism::new(frame.items.len().max(2), size));
         let Some(prism) = prism else {
             self.seen = None;
             return;
         };
+        // Of the output as it was.
+        self.face = (self.face.take()).filter(|face| Some(face.clip.size()) == size);
         let zoom = (self.look.zoom + open.wheel).clamp(-OPEN_BACK, MAX_ZOOM);
         let pose = Pose {
             spin: open.drag_x,
@@ -76,6 +81,8 @@ impl DeclaredCube {
                 node.item
                     .is_some_and(|(index, _)| same(&node.map, &prism.map(index, &pose), node.clip))
             });
+            let drawn = frame.draws().first();
+            self.face = drawn.filter(|_| self.is_cube).cloned();
         }
         self.seen = self.is_cube.then_some((prism, pose));
     }
@@ -85,8 +92,15 @@ impl DeclaredCube {
         self.seen
     }
 
+    /// Bends the faces of `frame`, the last it followed, if the cube bends them.
+    pub(in crate::app::overview) fn bend(&self, frame: &mut ModeFrame) {
+        if let Some(faces) = self.bent() {
+            frame.bend(faces, self.face.as_ref());
+        }
+    }
+
     /// Its faces as they are bent, nearest first; `None` if they are as the frame has them.
-    pub(in crate::app::overview) fn bent(&self) -> Option<Vec<BentFace>> {
+    fn bent(&self) -> Option<Vec<BentFace>> {
         let (prism, pose) = self.seen?;
         prism.bent(&pose, self.look.deform, self.look.light)
     }
