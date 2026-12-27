@@ -172,7 +172,7 @@ impl ToolEvent {
 }
 
 /// What a tool touches or holds down.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Contact {
     Tip,
     /// By its evdev code.

@@ -40,6 +40,10 @@ pub struct InputDevice {
     pub entries: Vec<usize>,
     /// What it is set to.
     pub settings: Vec<InputSetting>,
+    /// The configuration says something else for it by now, which it is set to once nothing
+    /// touches it.
+    #[serde(default)]
+    pub waits: bool,
     /// The switches of a laptop it has.
     #[serde(default)]
     pub switches: Vec<InputSwitch>,
@@ -114,6 +118,7 @@ mod tests {
                     value: "true".into(),
                     refused: Some("the device does not support it".into()),
                 }],
+                waits: true,
                 switches: vec![InputSwitch {
                     name: "lid".into(),
                     on: true,
@@ -139,6 +144,7 @@ mod tests {
                     "value": "true",
                     "refused": "the device does not support it",
                 }],
+                "waits": true,
                 "switches": [{ "name": "lid", "on": true }],
                 "mapping": { "output": "DP-2", "reason": "configured" },
             }],

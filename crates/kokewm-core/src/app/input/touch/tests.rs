@@ -9,6 +9,7 @@ mod manages;
 mod mouse;
 mod native;
 mod palm;
+mod pinned;
 mod places;
 mod screens;
 
@@ -21,6 +22,7 @@ use smithay::reexports::wayland_server::protocol::wl_seat::Capability;
 
 use crate::app::clock::MonotonicClock;
 use crate::app::policy::bridge::policy_window;
+use crate::app::shell::heads::served::outputs_snapshot;
 use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
 use crate::input::{DeviceId, DeviceInfo, InputEvent};
 use crate::testkit::client::{ClientSurface, ClientToplevel, SeatEvent, TestClient, TouchSaid};
@@ -46,6 +48,12 @@ fn plug(f: &mut Fixture, screen: DeviceInfo) {
 
 fn unplug(f: &mut Fixture, id: DeviceId) {
     f.inject(InputEvent::DeviceRemoved(id));
+}
+
+/// The monitors connected are those of the outputs, as the loop of a backend tells.
+fn connect_monitors(f: &mut Fixture) {
+    let now = outputs_snapshot(&f.state().outputs);
+    f.state_mut().heads_are(now, None);
 }
 
 /// A hand at a touch screen that spans the fixture's one output.
@@ -105,6 +113,7 @@ fn aware(f: &mut Fixture) -> (TestClient, ClientToplevel) {
 /// at the origin; what it was told so far is taken.
 fn with_panel() -> (Fixture, TestClient, ClientToplevel) {
     let mut f = Fixture::new().expect("a fixture");
+    connect_monitors(&mut f);
     plug(&mut f, touch_screen(PANEL, "a panel"));
     let (client, window) = aware(&mut f);
     (f, client, window)

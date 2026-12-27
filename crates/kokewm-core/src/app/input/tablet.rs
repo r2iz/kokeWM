@@ -44,7 +44,7 @@ use smithay::utils::{SERIAL_COUNTER, Serial};
 pub(super) use self::grab::ToolGrab;
 use self::tool::{Down, Near, Place, Tool, axis_frame, send_contact, send_leave};
 use super::control::{self, Stage};
-use super::mapping::{OwnScreen, Span, Why, screen_of};
+use super::mapping::{Laid, OwnScreen, Span, Why, screen_of};
 use super::report::PlaceReport;
 use super::{Origin, State, TOOLS, micros, pointer, touch};
 use crate::app::activation::PressKind;
@@ -52,12 +52,11 @@ use crate::app::client::{self, UserAction};
 use crate::app::focus::{FocusTarget, Hit};
 use crate::config::tablet::TabletConfig;
 use crate::input::constraint::{Motion, RelativeMotion, onto_desktop};
-use crate::input::tablet::mapping::Space;
 use crate::input::tablet::{Contact, ToolAction, ToolAxes, ToolEvent, pointer_button, pressure_in};
 use crate::input::{AxisFrame, AxisSource, DeviceId, DeviceInfo, InputEvent};
 
 /// What tells a tool from the others: its descriptor, as [`identity`] makes it unique.
-type ToolId = TabletToolDescriptor;
+pub(super) type ToolId = TabletToolDescriptor;
 
 /// The tablets plugged in, and the tools met on them.
 #[derive(Default)]
@@ -180,13 +179,20 @@ pub(super) fn plugged(state: &mut State, info: &DeviceInfo) {
     state.input.tablets.plugged.insert(info.id, plugged);
 }
 
-/// The configuration changed: each tablet follows it from its next event on.
-pub(super) fn configured(state: &mut State) {
+/// Sets each tablet that nothing touches as the configuration says now: whether that was
+/// every one.
+pub(super) fn follow_config(state: &mut State) -> bool {
     let mut plugged = std::mem::take(&mut state.input.tablets.plugged);
-    for tablet in plugged.values_mut() {
-        tablet.settings = state.config().input.tablet_settings(&tablet.info);
+    let mut every = true;
+    for (id, tablet) in &mut plugged {
+        if state.is_touched(*id) {
+            every = false;
+        } else {
+            tablet.settings = state.config().input.tablet_settings(&tablet.info);
+        }
     }
     state.input.tablets.plugged = plugged;
+    every
 }
 
 /// The connected monitors changed: a tablet may have found its own, or lost it.
@@ -220,7 +226,7 @@ pub(super) fn unplugged(state: &mut State, id: DeviceId) {
             .near(&tool)
             .is_some_and(|n| n.tablet == id)
         {
-            goes(state, &tool, time_us);
+            goes(state, &tool, Presses::TakenBack, time_us);
         }
         let tools = &mut state.input.tablets.tools;
         let over = tools.get_mut(&tool).is_some_and(|tool| {
@@ -263,12 +269,12 @@ fn step(state: &mut State, event: &ToolEvent, stage: Stage) {
     let near = state.input.tablets.near(&tool).map(|near| near.tablet);
     if event.action == ToolAction::ProximityOut {
         if near == Some(event.tablet) {
-            goes(state, &tool, time_us);
+            goes(state, &tool, Presses::GoUp, time_us);
         }
         return;
     }
     if near != Some(event.tablet) {
-        goes(state, &tool, time_us);
+        goes(state, &tool, Presses::TakenBack, time_us);
         comes(state, &tool, event.tablet);
     }
     check_hold(state, &tool, time_us);
@@ -284,7 +290,7 @@ fn step(state: &mut State, event: &ToolEvent, stage: Stage) {
 /// `tool` with what tells it from the others: without a serial, each tablet has its own
 /// (libinput gives it one per tablet as well). Smithay knows a tool by its descriptor alone,
 /// and tells the clients of the capabilities it knows, not of these bits.
-fn identity(tool: &TabletToolDescriptor, tablet: DeviceId) -> ToolId {
+pub(super) fn identity(tool: &TabletToolDescriptor, tablet: DeviceId) -> ToolId {
     let mut tool = tool.clone();
     if tool.hardware_serial == 0 {
         let own = u32::try_from(tablet.0 & 0x00ff_ffff).unwrap_or_default() << 8;
@@ -307,14 +313,17 @@ fn comes(state: &mut State, tool: &ToolId, tablet: DeviceId) {
         };
         state.input.tablets.tools.insert(tool.clone(), known);
     }
+    let laid = laid(state, tablet);
     if let Some(known) = state.input.tablets.tools.get_mut(tool) {
         known.used_on.insert(tablet);
-        known.near = Some(Near::new(tablet));
+        known.near = Some(Near {
+            laid: laid.clone(),
+            ..Near::new(tablet)
+        });
     }
     let display = state.input.tablets.plugged.get(&tablet);
-    if let Some(display) = display.filter(|tablet| tablet.is_display()) {
-        let connector = display.span(state).0.connector().map(ToOwned::to_owned);
-        touch::pen_comes(state, connector.as_deref());
+    if let Some(laid) = laid.filter(|_| display.is_some_and(Plugged::is_display)) {
+        touch::pen_comes(state, laid.connector.as_deref());
     }
 }
 
@@ -324,14 +333,31 @@ pub(super) fn pen_is_near(state: &State, connector: Option<&str>) -> bool {
     let mut near = tablets.tools.values().filter_map(|tool| tool.near.as_ref());
     near.any(|near| {
         let tablet = tablets.plugged.get(&near.tablet);
-        tablet.is_some_and(|tablet| {
-            tablet.is_display() && touch::same_output(tablet.span(state).0.connector(), connector)
-        })
+        tablet
+            .filter(|tablet| tablet.is_display())
+            .is_some_and(|tablet| {
+                // While it touches, the tablet stays where it was.
+                let touches = near.laid.as_ref().filter(|_| !near.down.is_empty());
+                let on = match touches {
+                    Some(laid) => laid.connector.as_deref(),
+                    None => tablet.span(state).0.connector(),
+                };
+                touch::same_output(on, connector)
+            })
     })
 }
 
-/// `tool` goes from its tablet, if it is near one: what it holds down goes up.
-fn goes(state: &mut State, tool: &ToolId, time_us: u64) {
+/// What becomes of the presses of a tool that goes.
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Presses {
+    /// They go up where the tool was.
+    GoUp,
+    /// Nobody lifted the tool: they click, drop and choose nothing.
+    TakenBack,
+}
+
+/// `tool` goes from its tablet, if it is near one, and what it holds down with it.
+fn goes(state: &mut State, tool: &ToolId, presses: Presses, time_us: u64) {
     leaves_client(state, tool, time_us);
     let tablets = &mut state.input.tablets;
     let Some(near) = tablets.tools.get_mut(tool).and_then(|t| t.near.take()) else {
@@ -341,7 +367,11 @@ fn goes(state: &mut State, tool: &ToolId, time_us: u64) {
         tablets.leading = None;
     }
     for button in near.down.iter().filter_map(|down| down.button) {
-        pointer_press(state, button, false, Stage::Dispatch, time_us);
+        match presses {
+            Presses::GoUp => pointer_press(state, button, false, Stage::Dispatch, time_us),
+            Presses::TakenBack if control::forget_button(state, TOOLS, button) => {}
+            Presses::TakenBack => pointer::take_back(state, TOOLS, button, time_us),
+        }
     }
     state.mark_pointer_stale();
 }
@@ -366,7 +396,7 @@ fn moved(state: &mut State, tool: &ToolId, event: &ToolEvent) {
     let Some(near) = state.input.tablets.near_mut(tool) else {
         return;
     };
-    let Some(laid) = &near.laid else {
+    let Some(laid) = near.laid.as_ref().map(|laid| laid.space) else {
         return;
     };
     let before = near.at;
@@ -861,6 +891,15 @@ pub(super) fn leave_clients(state: &mut State) {
     }
 }
 
+/// Takes back what every tool touches, and forgets where it is: nobody may tell when it goes.
+pub(super) fn forget(state: &mut State) {
+    let time_us = micros(state.clock.now());
+    for tool in tools(state) {
+        goes(state, &tool, Presses::TakenBack, time_us);
+    }
+    state.settle_pointer();
+}
+
 /// Forgets where every tool is and what it touches: the pointer's buttons are about to go up
 /// by themselves (a reset).
 pub(super) fn reset(state: &mut State) {
@@ -894,7 +933,7 @@ pub(super) fn touches_panel(state: &State, event: &ToolEvent) -> bool {
         let at = if moves_as_a_mouse(state, &tool, event.tablet) {
             Some(state.pointer_location())
         } else {
-            near.laid.as_ref().and_then(|laid| laid.place(event.at))
+            (near.laid.as_ref()).and_then(|laid| laid.space.place(event.at))
         };
         near.down.is_empty() && at.is_some_and(|at| state.pointer_over_panel(at))
     } else {
@@ -1023,11 +1062,11 @@ impl State {
 }
 
 /// Where `tablet` is on the desktop now, as its settings say: none without an output.
-fn laid(state: &State, tablet: DeviceId) -> Option<Space> {
+fn laid(state: &State, tablet: DeviceId) -> Option<Laid> {
     let tablet = state.input.tablets.plugged.get(&tablet)?;
     let (span, _) = tablet.span(state);
     let (fit, size_mm) = (tablet.settings.fit(), tablet.info.size_mm);
-    span.space(state, fit, size_mm, tablet.is_display())
+    span.lay(state, fit, size_mm, tablet.is_display())
 }
 
 /// What `kokectl input-devices` tells of tablet `id`: what it spans, and its settings.
@@ -1038,5 +1077,6 @@ pub(super) fn report(state: &State, id: DeviceId) -> Option<PlaceReport> {
         output: span.connector().map(ToOwned::to_owned),
         why: why.word(),
         settings: tablet.settings.written(),
+        waits: tablet.settings != state.config().input.tablet_settings(&tablet.info),
     })
 }

@@ -80,7 +80,7 @@ fn a_client_without_tablets_gets_a_mouse() {
 fn the_pens_buttons_are_the_configurations_and_a_wheel_scrolls() {
     let (mut f, mut client, _) = without_support();
     let text = "[input.tablet]\nbuttons = ['middle', 'none', 'forward']";
-    f.state_mut().use_config(parse(text).expect("valid"));
+    f.use_config(parse(text).expect("valid"));
     let mut pen = Hand::pen();
     pen.comes(&mut f, 10.0, 20.0);
     told(&mut f, &mut client);

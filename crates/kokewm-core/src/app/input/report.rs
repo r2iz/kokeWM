@@ -11,6 +11,8 @@ pub(crate) struct DeviceReport {
     pub(crate) settings: Vec<SettingReport>,
     /// Its switches, and whether each is on.
     pub(crate) switches: Vec<(Switch, bool)>,
+    /// The configuration says something else by now, which waits until nothing touches it.
+    pub(crate) waits: bool,
 }
 
 /// One setting, in the words of `config.toml`.
@@ -32,4 +34,6 @@ pub(crate) struct PlaceReport {
     pub(crate) why: &'static str,
     /// The keys and values of `[input.tablet]` or `[input.touch]`.
     pub(crate) settings: Vec<(&'static str, String)>,
+    /// The configuration says something else by now, which waits until nothing touches it.
+    pub(crate) waits: bool,
 }

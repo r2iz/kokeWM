@@ -47,7 +47,7 @@ fn spans(f: &Fixture) -> (Option<String>, &'static str) {
 
 /// Where a finger that comes down at `at` of the screen is on the desktop, if anywhere.
 fn touched(f: &Fixture, at: [f64; 2]) -> Option<(f64, f64)> {
-    let (laid, _) = super::super::laid(f.state(), PANEL)?;
+    let laid = super::super::laid(f.state(), PANEL)?;
     let at = super::super::place(f.state(), &laid, at)?;
     Some((at.x(), at.y()))
 }
@@ -162,7 +162,7 @@ fn a_reload_moves_no_finger_and_takes_back_those_on_a_screen_out_of_use() {
     let mut hand = Hand::new(PANEL);
     hand.down(&mut f, 0, 10.0, 10.0);
     configure(&mut f, "[input.touch]\noutput = 'focused'");
-    assert!(f.state().a_tool_or_finger_touches());
+    assert!(f.state().is_touched(PANEL));
     hand.moves(&mut f, 0, 20.0, 10.0);
     let said = fingers(&mut f, &mut client);
     let down = TouchSaid::Down(0, on(window), 10.0, 10.0);
@@ -172,7 +172,7 @@ fn a_reload_moves_no_finger_and_takes_back_those_on_a_screen_out_of_use() {
     configure(&mut f, "[input.touch]\nenabled = false");
     assert!(fingers(&mut f, &mut client).contains(&TouchSaid::Cancel));
     assert!(!offers_touch(&mut f, &mut client));
-    assert!(!f.state().a_tool_or_finger_touches());
+    assert!(!f.state().input.touches.touches());
     hand.moves(&mut f, 0, 30.0, 10.0);
     hand.up(&mut f, 0);
     hand.down(&mut f, 0, 10.0, 10.0);

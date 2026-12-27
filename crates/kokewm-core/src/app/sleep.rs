@@ -132,7 +132,7 @@ impl State {
     /// starts, and the outputs go off at once.
     pub(crate) fn prepare_for_sleep(&mut self, delay: SleepDelay) {
         self.end_capture(CaptureEnd::Interrupted);
-        input::forget_touches(self);
+        input::forget_contacts(self);
         let now = self.clock.now();
         if !delay.holds()
             && self
@@ -273,7 +273,7 @@ impl State {
     pub(crate) fn resumed_from_sleep(&mut self) {
         self.sleep.waiting = None;
         // One that landed after the announcement.
-        input::forget_touches(self);
+        input::forget_contacts(self);
         self.sleep_is_over("logind");
     }
 

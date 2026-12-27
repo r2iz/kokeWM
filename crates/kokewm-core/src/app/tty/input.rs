@@ -168,9 +168,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     /// finger touches any.
     pub(super) fn follow_device_config(&mut self) {
         let TtyInput { seat, devices, .. } = &mut self.input;
-        let state = self.runtime.state();
-        let touches = state.a_tool_or_finger_touches();
-        devices.follow(&state.config().input, touches, seat.as_mut());
+        let state = self.runtime.state_mut();
+        state.follow_placed_devices();
+        let is_touched = |id| state.is_touched(id);
+        devices.follow(&state.config().input, is_touched, seat.as_mut());
     }
 
     /// The seat's devices and their settings.

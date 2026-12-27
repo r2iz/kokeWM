@@ -28,6 +28,7 @@ fn device(state: &State, report: DeviceReport) -> reply::InputDevice {
         info,
         settings,
         switches,
+        waits,
     } = report;
     let place = (state.tablet_report(info.id)).or_else(|| state.touch_report(info.id));
     let mut settings: Vec<_> = settings
@@ -59,6 +60,7 @@ fn device(state: &State, report: DeviceReport) -> reply::InputDevice {
             .map(|(place, _)| place)
             .collect(),
         settings,
+        waits: waits || place.as_ref().is_some_and(|place| place.waits),
         switches: (switches.into_iter())
             .map(|(switch, on)| reply::InputSwitch {
                 name: switch.word().into(),

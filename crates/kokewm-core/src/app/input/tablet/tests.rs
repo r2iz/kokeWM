@@ -7,6 +7,7 @@ mod grabs;
 mod interleaved;
 mod native;
 mod odd;
+mod pinned;
 mod places;
 
 use koke_geom::{GlobalLogical, Point, Rect, Transform};
@@ -197,6 +198,14 @@ fn place_window(f: &mut Fixture, id: WindowId, x: f64, y: f64) {
 fn focus(f: &mut Fixture, id: WindowId) {
     f.state_mut()
         .apply_effect(Effect::Wm(WmOp::Focus(Some(id))));
+}
+
+/// Nothing is held and no tool touches anything.
+fn assert_at_rest(f: &Fixture) {
+    let state = f.state();
+    assert!(state.input.buttons().is_empty());
+    assert!(!state.input.tablets.touches());
+    assert!(!state.seat.pointer.is_grabbed());
 }
 
 /// A lock's client that takes tablets has locked the session, and its surface shows.

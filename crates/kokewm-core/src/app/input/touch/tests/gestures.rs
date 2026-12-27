@@ -19,7 +19,7 @@ fn started(f: &Fixture) -> usize {
 fn bind(f: &mut Fixture, gesture: &str, does: &str) {
     let text =
         format!("[[input.touch.gestures.bindings]]\nfingers = 3\ngesture = '{gesture}'\n{does}");
-    f.state_mut().use_config(parse(&text).expect("valid"));
+    f.use_config(parse(&text).expect("valid"));
 }
 
 /// Three fingers on the screen, 40 apart, the first at (`x`, `y`).
@@ -120,7 +120,7 @@ fn what_is_not_bound_is_the_clients() {
     ];
     for (what, (dx, dy)) in cases {
         if what == "a touchpad's" {
-            f.state_mut().use_config(of_the_touchpad.clone());
+            f.use_config(of_the_touchpad.clone());
         } else {
             bind(&mut f, "swipe-up", SPAWN);
         }

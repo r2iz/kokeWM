@@ -112,11 +112,11 @@ fn a_tablet_without_a_picture_or_on_another_monitor_keeps_no_finger_away() {
         pen(f, ToolAction::ProximityOut, 30.0, 30.0);
         kept
     };
-    f.state_mut().use_config(on(&names[0], &names[1]));
+    f.use_config(on(&names[0], &names[1]));
     assert!(!kept(&mut f), "another monitor");
-    f.state_mut().use_config(on(&names[1], &names[1]));
+    f.use_config(on(&names[1], &names[1]));
     assert!(kept(&mut f), "the same one");
-    f.state_mut().use_config(on("layout", &names[1]));
+    f.use_config(on("layout", &names[1]));
     assert!(kept(&mut f), "every monitor");
     unplug(&mut f, TABLET);
     plug(&mut f, tablet(false));

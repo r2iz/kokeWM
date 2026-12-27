@@ -19,9 +19,9 @@ use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 use smithay::utils::{SERIAL_COUNTER, Serial};
 
 use crate::app::State;
+use crate::app::input::mapping::Laid;
 use crate::geom_bridge::global_point_f64_to_smithay;
 use crate::input::DeviceId;
-use crate::input::tablet::mapping::Space;
 use crate::input::tablet::{Contact, ToolAxes};
 
 /// Where a client's surface has its (0, 0), with the surface.
@@ -42,7 +42,7 @@ pub(super) struct Near {
     pub(super) at: Option<Point<f64, GlobalLogical>>,
     pub(super) axes: ToolAxes,
     /// Where the tablet is on the desktop: it stays there while the tool touches something.
-    pub(super) laid: Option<Space>,
+    pub(super) laid: Option<Laid>,
     /// What it touches or holds down, in order.
     pub(super) down: Vec<Down>,
     /// The pointer has the grab that stands for the tool's press (`super::grab`).

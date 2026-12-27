@@ -52,6 +52,9 @@ fn block(device: &InputDevice) -> String {
         }
         text.push('\n');
     }
+    if device.waits {
+        text.push_str("  # config.toml says something else by now: once nothing touches it\n");
+    }
     for switch in &device.switches {
         let (name, on) = match (switch.name.as_str(), switch.on) {
             ("lid", true) => ("the lid".into(), "closed"),
@@ -130,6 +133,7 @@ mod tests {
             kinds: vec!["tablet".into()],
             size_mm: Some([223.5, 148.0]),
             settings: vec![setting("output", "\"DP-9\"", None)],
+            waits: true,
             mapping: Some(InputMapping {
                 output: None,
                 reason: "not-connected".into(),
@@ -153,6 +157,7 @@ mod tests {
              name = \"Wacom Intuos\"\n\
              \x20 # tablet, 224 x 148 mm\n\
              \x20 output = \"DP-9\"\n\
+             \x20 # config.toml says something else by now: once nothing touches it\n\
              \x20 # spans every output (the configured output is not connected)\n\
              \n\
              2 more are not listed\n"

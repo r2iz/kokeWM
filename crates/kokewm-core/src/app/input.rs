@@ -73,6 +73,7 @@
 
 pub(super) mod capture;
 mod constraint;
+mod contacts;
 mod control;
 mod gestures;
 mod hover;
@@ -172,8 +173,11 @@ pub(super) struct InputState {
     )>,
     /// What the policy was told of the window under the pointer (`hover`).
     hover: hover::Hover,
+    contacts: contacts::Contacts,
     tablets: tablet::Tablets,
     touches: touch::Touches,
+    /// A tablet or a touch screen may be set otherwise than the configuration says by now.
+    placed_devices_behind: bool,
 }
 
 impl Default for InputState {
@@ -198,8 +202,10 @@ impl Default for InputState {
             turned_origin: None,
             decoration_given: None,
             hover: hover::Hover::default(),
+            contacts: contacts::Contacts::default(),
             tablets: tablet::Tablets::default(),
             touches: touch::Touches::default(),
+            placed_devices_behind: false,
         }
     }
 }
@@ -260,7 +266,8 @@ pub(crate) fn handle(state: &mut State, event: InputEvent) {
     handle_from(state, event, Origin::Backend);
 }
 
-fn handle_from(state: &mut State, event: InputEvent, origin: Origin) {
+fn handle_from(state: &mut State, mut event: InputEvent, origin: Origin) {
+    state.input.contacts.follow(&event);
     if let InputEvent::Touch(frame) = &event
         && !touch::uses(state, frame.screen)
     {
@@ -268,6 +275,9 @@ fn handle_from(state: &mut State, event: InputEvent, origin: Origin) {
     }
     state.input.user_down.follow(&event, origin);
     state.idle_input(&event);
+    if let InputEvent::Touch(frame) = &mut event {
+        touch::leave_out_unseen(state, frame);
+    }
     state.redraw_input();
     state.end_drag_without_source();
     let crossing = capture::crossed(state, &event, origin);
@@ -431,21 +441,29 @@ pub(crate) fn repeat(state: &mut State, now: MonoTime) {
 }
 
 impl State {
-    /// The configuration changed: the drawing tablets and the touch screens follow it.
+    /// The configuration changed: a touch screen that is to be out of use is at once. All else
+    /// that it says of the tablets and the touch screens waits for
+    /// [`Self::follow_placed_devices`].
     pub(crate) fn placed_devices_configured(&mut self) {
-        tablet::configured(self);
-        touch::configured(self);
+        touch::put_out_of_use(self);
+        self.input.placed_devices_behind = true;
+    }
+
+    /// Sets each drawing tablet and touch screen as the configuration says by now, once
+    /// nothing touches it. The loop does this at the end of an iteration, with libinput's
+    /// settings: no touch may begin between the two.
+    pub(crate) fn follow_placed_devices(&mut self) {
+        if self.input.placed_devices_behind {
+            let tablets = tablet::follow_config(self);
+            let touches = touch::follow_config(self);
+            self.input.placed_devices_behind = !(tablets && touches);
+        }
     }
 
     /// The connected monitors changed: the devices with a picture under them find their own.
     pub(crate) fn monitors_changed(&mut self) {
         tablet::monitors_changed(self);
         touch::monitors_changed(self);
-    }
-
-    /// Whether a tool touches a drawing tablet, or a finger a touch screen.
-    pub(crate) fn a_tool_or_finger_touches(&self) -> bool {
-        self.input.tablets.touches() || self.input.touches.touches()
     }
 
     /// What device `id` is as a drawing tablet, if it is one.
@@ -553,9 +571,14 @@ pub(super) fn cancel_touches(state: &mut State) {
     touch::cancel(state);
 }
 
-/// Takes the fingers on the touch screens back, which may go up without a word: the machine
-/// sleeps, or did.
-pub(super) fn forget_touches(state: &mut State) {
+/// Takes back what touches the tablets and the touch screens, and what of it still waits for
+/// the policy's answer: it may go up without a word, for the machine sleeps, or did.
+pub(super) fn forget_contacts(state: &mut State) {
+    state.input.contacts.forget();
+    let touches =
+        |event: &InputEvent| matches!(event, InputEvent::Tablet(_) | InputEvent::Touch(_));
+    state.input.held.discard(touches);
+    tablet::forget(state);
     touch::forget(state);
 }
 

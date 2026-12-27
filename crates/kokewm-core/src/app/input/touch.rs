@@ -33,16 +33,17 @@ use self::hand::Hand;
 pub(super) use self::hand::gives_lead;
 use self::together::Together;
 use super::control::{Stage, pressed_by_touch};
-use super::mapping::{OwnScreen, Span, Why, screen_of};
+use super::mapping::{Laid, OwnScreen, Span, Why, screen_of};
 use super::report::PlaceReport;
 use super::{State, micros, tablet};
 use crate::app::activation::PressKind;
 use crate::app::client::{UserAction, note_user_action};
+use crate::config::gestures::ScreenGestures;
 use crate::config::touch::TouchConfig;
 use crate::input::constraint::onto_desktop;
-use crate::input::tablet::mapping::{Fit, Space};
+use crate::input::tablet::mapping::Fit;
 use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
-use crate::input::{DeviceId, DeviceInfo};
+use crate::input::{DeviceId, DeviceInfo, InputEvent};
 
 /// The touch screens plugged in, and the fingers on them.
 #[derive(Default)]
@@ -56,6 +57,8 @@ pub(super) struct Touches {
     /// The pointer is where a finger left it, on nothing.
     rests: bool,
     together: Option<Together>,
+    /// What the configuration says of the gestures on every screen.
+    gestures: ScreenGestures,
 }
 
 struct Screen {
@@ -79,7 +82,7 @@ struct Finger {
     /// Its number for the clients: no other finger's.
     id: u32,
     /// Where its screen lay on the desktop as it came down.
-    laid: Space,
+    laid: Laid,
     at: Point<f64, GlobalLogical>,
     /// What a client holds of it.
     held: Option<Held>,
@@ -115,6 +118,7 @@ pub(super) fn plugged(state: &mut State, info: &DeviceInfo) {
         own: screen_of(state, info),
     };
     state.input.touches.screens.insert(info.id, screen);
+    follow_gestures(state);
     offer_or_withdraw(state);
 }
 
@@ -129,19 +133,48 @@ fn offer_or_withdraw(state: &mut State) {
     }
 }
 
-/// The configuration changed: each screen follows it from the next finger on, and the fingers
-/// on one that is no longer used are taken back.
-pub(super) fn configured(state: &mut State) {
+/// Sets each screen that nothing touches as the configuration says now: whether that was
+/// every one.
+pub(super) fn follow_config(state: &mut State) -> bool {
     let mut screens = std::mem::take(&mut state.input.touches.screens);
-    for screen in screens.values_mut() {
-        screen.settings = state.config().input.touch_settings(&screen.info);
+    let mut every = true;
+    for (id, screen) in &mut screens {
+        if state.is_touched(*id) {
+            every = false;
+        } else {
+            screen.settings = state.config().input.touch_settings(&screen.info);
+        }
     }
-    let unused: Vec<DeviceId> = (screens.iter())
-        .filter(|(_, screen)| !screen.settings.enabled)
-        .map(|(id, _)| *id)
-        .collect();
     state.input.touches.screens = screens;
-    for id in unused {
+    follow_gestures(state);
+    offer_or_withdraw(state);
+    every
+}
+
+/// The gestures are every screen's: they follow the configuration while none is touched.
+fn follow_gestures(state: &mut State) {
+    let screens = &state.input.touches.screens;
+    if !screens.keys().any(|id| state.is_touched(*id)) {
+        state.input.touches.gestures = state.config().input.touch_gestures.clone();
+    }
+}
+
+/// Puts the screens out of use that the configuration no longer has in use, touched or not:
+/// the fingers on them are taken back, and those that wait for the policy's answer are none.
+pub(super) fn put_out_of_use(state: &mut State) {
+    let input = &state.config().input;
+    let screens = &state.input.touches.screens;
+    let unused: Vec<(DeviceId, TouchConfig)> = (screens.iter())
+        .filter(|(_, screen)| screen.settings.enabled)
+        .map(|(id, screen)| (*id, input.touch_settings(&screen.info)))
+        .filter(|(_, settings)| !settings.enabled)
+        .collect();
+    for (id, settings) in unused {
+        if let Some(screen) = state.input.touches.screens.get_mut(&id) {
+            screen.settings = settings;
+        }
+        let waits = |event: &InputEvent| matches!(event, InputEvent::Touch(f) if f.screen == id);
+        state.input.held.discard(waits);
         forget_fingers_on(state, id);
     }
     offer_or_withdraw(state);
@@ -179,6 +212,19 @@ pub(super) fn monitors_changed(state: &mut State) {
 pub(super) fn uses(state: &State, screen: DeviceId) -> bool {
     let screen = state.input.touches.screens.get(&screen);
     screen.is_some_and(|screen| screen.settings.enabled)
+}
+
+/// Leaves out of `frame`, which arrives, the fingers that come down where the screen's output
+/// shows nothing: they wake it, but are nobody's, whatever it shows by the time the frame is
+/// handled. One that was in the slot of such a finger is taken back.
+pub(super) fn leave_out_unseen(state: &State, frame: &mut TouchFrame) {
+    for change in &mut frame.changes {
+        if let FingerAction::Down(at) = change.action
+            && lands(state, frame.screen, at).is_none()
+        {
+            change.action = FingerAction::Cancel;
+        }
+    }
 }
 
 /// Handles `frame`: see the module documentation.
@@ -221,16 +267,10 @@ pub(super) fn handle(state: &mut State, frame: &TouchFrame, stage: Stage) {
 }
 
 fn down(state: &mut State, name: Name, at: [f64; 2], stage: Stage, time_us: u64) {
-    let Some((laid, connector)) = laid(state, name.screen) else {
+    let Some((laid, at)) = lands(state, name.screen, at) else {
         return;
     };
-    if tablet::pen_is_near(state, connector.as_deref()) {
-        return;
-    }
-    let Some(at) = place(state, &laid, at) else {
-        return;
-    };
-    if connector.is_none() && is_dark(state, at) {
+    if tablet::pen_is_near(state, laid.connector.as_deref()) {
         return;
     }
     let leads = hand::is_free(state);
@@ -264,6 +304,19 @@ fn down(state: &mut State, name: Name, at: [f64; 2], stage: Stage, time_us: u64)
     }
 }
 
+/// Where a finger that comes down at `at` of `screen` is, and how the screen lies: none where
+/// it shows nothing.
+fn lands(
+    state: &State,
+    screen: DeviceId,
+    at: [f64; 2],
+) -> Option<(Laid, Point<f64, GlobalLogical>)> {
+    let laid = laid(state, screen)?;
+    let at = place(state, &laid, at)?;
+    let dark = laid.connector.is_none() && is_dark(state, at);
+    (!dark).then_some((laid, at))
+}
+
 /// Whether the output at `at` shows nothing.
 fn is_dark(state: &State, at: Point<f64, GlobalLogical>) -> bool {
     let mut dark = state.outputs.iter().filter(|(_, entry)| !entry.lit);
@@ -292,10 +345,11 @@ fn land(
 }
 
 fn moved(state: &mut State, name: Name, at: [f64; 2], time_us: u64) {
-    let Some(laid) = (state.input.touches.finger_mut(name)).map(|finger| finger.laid) else {
+    let mut fingers = state.input.touches.fingers.iter();
+    let Some(finger) = fingers.find(|finger| finger.name == name) else {
         return;
     };
-    let Some(at) = place(state, &laid, at) else {
+    let Some(at) = place(state, &finger.laid, at) else {
         return;
     };
     if let Some(finger) = state.input.touches.finger_mut(name) {
@@ -384,13 +438,8 @@ pub(super) fn reset(state: &mut State) {
 /// A pen came near the display that shows output `connector`, or that may show any: the
 /// fingers there are the palm of its hand.
 pub(super) fn pen_comes(state: &mut State, connector: Option<&str>) {
-    let fingers = &state.input.touches.fingers;
-    let beside = fingers.iter().any(|finger| {
-        let screen = state.input.touches.screens.get(&finger.name.screen);
-        let on = screen.and_then(|screen| screen.span(state).0?.connector());
-        same_output(connector, on)
-    });
-    if beside {
+    let mut fingers = state.input.touches.fingers.iter();
+    if fingers.any(|finger| same_output(connector, finger.laid.connector.as_deref())) {
         cancel(state);
     }
 }
@@ -448,9 +497,8 @@ pub(super) fn touches_panel(state: &State, frame: &TouchFrame) -> bool {
     let screen = frame.screen;
     match action {
         FingerAction::Down(at) => {
-            let laid = laid(state, screen);
-            let at = laid.and_then(|(laid, _)| place(state, &laid, at));
-            hand::is_free(state) && at.is_some_and(|at| state.pointer_over_panel(at))
+            let lands = lands(state, screen, at);
+            hand::is_free(state) && lands.is_some_and(|(_, at)| state.pointer_over_panel(at))
         }
         FingerAction::Up => {
             hand::is_led_by(state, Name { screen, slot }) && pressed_by_touch(state)
@@ -474,13 +522,11 @@ impl Screen {
     }
 }
 
-/// Where `screen` is on the desktop now, as its settings say, and the connector of the output
-/// it is on if it is on one: none without an output.
-fn laid(state: &State, screen: DeviceId) -> Option<(Space, Option<String>)> {
+/// Where `screen` is on the desktop now, as its settings say: none without an output.
+fn laid(state: &State, screen: DeviceId) -> Option<Laid> {
     let screen = state.input.touches.screens.get(&screen)?;
     let span = screen.span(state).0?;
-    let laid = span.space(state, Fit::WHOLE, screen.info.size_mm, true)?;
-    Some((laid, span.connector().map(ToOwned::to_owned)))
+    span.lay(state, Fit::WHOLE, screen.info.size_mm, true)
 }
 
 /// What `kokectl input-devices` tells of touch screen `id`: what it spans, and its settings.
@@ -491,10 +537,11 @@ pub(super) fn report(state: &State, id: DeviceId) -> Option<PlaceReport> {
         output: span.and_then(|span| span.connector()).map(Into::into),
         why: why.word(),
         settings: screen.settings.written(),
+        waits: screen.settings != state.config().input.touch_settings(&screen.info),
     })
 }
 
 /// Where a finger at `at` of a screen that lies at `laid` is, on what the outputs show.
-fn place(state: &State, laid: &Space, at: [f64; 2]) -> Option<Point<f64, GlobalLogical>> {
-    onto_desktop(laid.place(at)?, &state.desktop())
+fn place(state: &State, laid: &Laid, at: [f64; 2]) -> Option<Point<f64, GlobalLogical>> {
+    onto_desktop(laid.space.place(at)?, &state.desktop())
 }

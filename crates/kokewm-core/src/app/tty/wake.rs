@@ -146,7 +146,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         // logind may not have told of the sleep.
         let state = self.runtime.state_mut();
         state.end_capture(CaptureEnd::Interrupted);
-        input::forget_touches(state);
+        input::forget_contacts(state);
         if self.stop.is_stopping() {
             return;
         }

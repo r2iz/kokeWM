@@ -51,6 +51,8 @@ use crate::app::{
 };
 #[cfg(test)]
 use crate::app::{BackendControl, ConfigureMode, ControlError, actions, input};
+#[cfg(test)]
+use crate::config::Config;
 use crate::input::OutputId;
 #[cfg(test)]
 use crate::input::{InputEvent, KeySource};
@@ -515,6 +517,14 @@ impl Fixture {
         for action in self.data.state.take_actions() {
             actions::carry_out(action, &mut self.backend);
         }
+        self.data.state.follow_placed_devices();
+    }
+
+    /// Uses `config` as a reload does, to the end of its loop iteration.
+    #[cfg(test)]
+    pub(crate) fn use_config(&mut self, config: Config) {
+        self.data.state.use_config(config);
+        self.data.state.follow_placed_devices();
     }
 
     /// Presses or releases the key of evdev code `key` (see `testkit::input_codes`).

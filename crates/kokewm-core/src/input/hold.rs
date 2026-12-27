@@ -8,7 +8,7 @@ use std::collections::VecDeque;
 use koke_geom::Point;
 use smithay::input::keyboard::Keycode;
 
-use super::{InputEvent, KeySource};
+use super::{DeviceId, InputEvent, KeySource};
 
 /// How many events are held at most.
 pub(crate) const HOLD_CAPACITY: usize = 64;
@@ -130,6 +130,21 @@ impl HoldQueue {
         self.events.is_empty()
     }
 
+    /// Whether an event of a tool on tablet `device`, or of the fingers on that touch screen, is
+    /// held.
+    pub(crate) fn has_touches_of(&self, device: DeviceId) -> bool {
+        self.events.iter().any(|(event, _)| match event {
+            InputEvent::Tablet(event) => event.tablet == device,
+            InputEvent::Touch(frame) => frame.screen == device,
+            _ => false,
+        })
+    }
+
+    /// Drops the held events that `goes` holds for. The others keep their order.
+    pub(crate) fn discard(&mut self, goes: impl Fn(&InputEvent) -> bool) {
+        self.events.retain(|(event, _)| !goes(event));
+    }
+
     /// The keys of the seat's keyboard down once the held input goes on: `down` (those down
     /// now) with the held presses and releases, in order.
     pub(crate) fn keys_down(&self, down: impl IntoIterator<Item = Keycode>) -> Vec<Keycode> {
@@ -240,6 +255,26 @@ mod tests {
                 tool(ToolAction::Tip(false), 9999)
             ]
         );
+    }
+
+    #[test]
+    fn what_touches_a_device_is_told_and_dropped_out_of_the_others() {
+        let mut queue = HoldQueue::default();
+        for event in [
+            key(30, true),
+            tool(ToolAction::Tip(true), 1),
+            fingers(2, &[(0, FingerAction::Up)], 2),
+            key(30, false),
+        ] {
+            queue.push(event).expect("room");
+        }
+        let of = |queue: &HoldQueue| [1, 2, 3].map(|id| queue.has_touches_of(DeviceId(id)));
+        assert_eq!(of(&queue), [true, true, false]);
+        queue.discard(|event| matches!(event, InputEvent::Tablet(_)));
+        assert_eq!(of(&queue), [false, true, false]);
+        queue.discard(|event| matches!(event, InputEvent::Touch(_)));
+        let held: Vec<InputEvent> = queue.drain().map(|(event, _)| event).collect();
+        assert_eq!(held, [key(30, true), key(30, false)]);
     }
 
     fn fingers(screen: u64, changes: &[(i32, FingerAction)], time_us: u64) -> InputEvent {

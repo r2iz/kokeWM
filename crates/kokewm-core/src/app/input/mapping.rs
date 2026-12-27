@@ -41,6 +41,14 @@ pub(super) enum Span<'a> {
     Mirror(&'a MirrorView, &'a OutputEntry),
 }
 
+/// Where a device's places are on the desktop, and on which output's glass.
+#[derive(Clone, Debug)]
+pub(super) struct Laid {
+    pub(super) space: Space,
+    /// The connector of the output or the mirror; every output without one.
+    pub(super) connector: Option<String>,
+}
+
 /// Why a device spans what it does.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum Why {
@@ -177,7 +185,20 @@ impl<'a> Span<'a> {
 
     /// Where the places of a device of `size_mm` are, laid as `fit` says; one that `shows` the
     /// picture turns with it. None without an output.
-    pub(super) fn space(
+    pub(super) fn lay(
+        self,
+        state: &State,
+        fit: Fit,
+        size_mm: Option<[f64; 2]>,
+        shows: bool,
+    ) -> Option<Laid> {
+        Some(Laid {
+            space: self.space(state, fit, size_mm, shows)?,
+            connector: self.connector().map(ToOwned::to_owned),
+        })
+    }
+
+    fn space(
         self,
         state: &State,
         fit: Fit,

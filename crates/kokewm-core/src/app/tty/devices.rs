@@ -32,6 +32,8 @@ struct Set {
     outcomes: Vec<Outcome>,
     /// Its switches that are on.
     on: Vec<Switch>,
+    /// The configuration changed since.
+    behind: bool,
 }
 
 impl Set {
@@ -43,6 +45,7 @@ impl Set {
             settings,
             outcomes,
             on: Vec::new(),
+            behind: false,
         }
     }
 }
@@ -50,7 +53,7 @@ impl Set {
 /// The seat's devices, set by a configuration.
 pub(super) struct Devices {
     set: BTreeMap<DeviceId, Set>,
-    /// The configuration they were set by.
+    /// The configuration they are to be set by.
     config: InputConfig,
 }
 
@@ -88,22 +91,28 @@ impl Devices {
         self.set.values().any(|set| set.on.contains(&switch))
     }
 
-    /// Sets the devices again for which `config` says something else than before. While
-    /// something `touches` one, none is: a stroke would jump.
+    /// Sets the devices again for which `config` says something else than before. One that is
+    /// touched is set once it no longer is: a stroke would jump.
     pub(super) fn follow(
         &mut self,
         config: &InputConfig,
-        touches: bool,
+        is_touched: impl Fn(DeviceId) -> bool,
         seat: Option<&mut impl SetsDevices>,
     ) {
-        if touches || *config == self.config {
-            return;
+        if *config != self.config {
+            self.config = config.clone();
+            for set in self.set.values_mut() {
+                set.behind = true;
+            }
         }
-        self.config = config.clone();
         let Some(seat) = seat else {
             return;
         };
-        for set in self.set.values_mut() {
+        for (id, set) in &mut self.set {
+            if !set.behind || is_touched(*id) {
+                continue;
+            }
+            set.behind = false;
             let settings = config.device_settings(&set.info);
             if settings != set.settings {
                 let on = std::mem::take(&mut set.on);
@@ -133,6 +142,7 @@ impl Devices {
                 switches: (set.info.switches())
                     .map(|switch| (switch, set.on.contains(&switch)))
                     .collect(),
+                waits: set.behind && self.config.device_settings(&set.info) != set.settings,
             })
             .collect()
     }
@@ -211,19 +221,149 @@ mod tests {
         devices.added(&mouse(2, "two"), &mut seat);
         assert_eq!(seat.speeds(), [(1, Some(0.0)), (2, Some(0.0))]);
 
-        devices.follow(&input(FOR_ONE), true, Some(&mut seat));
+        devices.follow(&input(FOR_ONE), |_| true, Some(&mut seat));
         assert_eq!(seat.speeds(), [], "not in a stroke");
-        devices.follow(&input(FOR_ONE), false, Some(&mut seat));
+        let waits = |devices: &Devices| [0, 1].map(|at| devices.reports()[at].waits);
+        assert_eq!(waits(&devices), [true, false]);
+        devices.follow(&input(FOR_ONE), |_| false, Some(&mut seat));
         assert_eq!(seat.speeds(), [(1, Some(0.5))], "the other's are the same");
-        devices.follow(&input(FOR_ONE), false, Some(&mut seat));
+        assert_eq!(waits(&devices), [false, false]);
+        devices.follow(&input(FOR_ONE), |_| false, Some(&mut seat));
         assert_eq!(seat.speeds(), []);
 
         devices.removed(DeviceId(1));
         devices.added(&mouse(3, "one"), &mut seat);
         assert_eq!(seat.speeds(), [(3, Some(0.5))], "plugged in again");
 
-        devices.follow(&Config::default().input, false, Some(&mut seat));
+        devices.follow(&Config::default().input, |_| false, Some(&mut seat));
         assert_eq!(seat.speeds(), [(3, Some(0.0))], "the entry is gone");
+    }
+
+    /// A stroke on one device keeps the settings of no other waiting, and its own are not
+    /// forgotten.
+    #[test]
+    fn a_device_that_is_touched_is_set_once_it_no_longer_is() {
+        let mut seat = FakeSeat::default();
+        let mut devices = Devices::new(Config::default().input);
+        devices.added(&mouse(1, "one"), &mut seat);
+        devices.added(&mouse(2, "two"), &mut seat);
+        seat.speeds();
+        let all = |speed: f64| input(&format!("[input.pointer]\naccel_speed = {speed}"));
+        let (first, then) = (all(0.25), all(0.75));
+        let one = |id| id == DeviceId(1);
+        devices.follow(&first, one, Some(&mut seat));
+        assert_eq!(seat.speeds(), [(2, Some(0.25))]);
+        devices.follow(&first, one, Some(&mut seat));
+        assert_eq!(seat.speeds(), []);
+        devices.follow(&then, one, Some(&mut seat));
+        assert_eq!(seat.speeds(), [(2, Some(0.75))]);
+        devices.follow(&then, |_| false, Some(&mut seat));
+        assert_eq!(seat.speeds(), [(1, Some(0.75))], "once, and the last");
+        devices.follow(&then, |_| false, Some(&mut seat));
+        assert_eq!(seat.speeds(), []);
+    }
+
+    /// A press waits for the policy's answer as a reload changes the calibration: the tablet
+    /// has the new one once the stroke is over, and never within it.
+    #[cfg(feature = "testkit")]
+    #[test]
+    fn a_stroke_that_waits_for_the_policy_has_one_calibration() {
+        use crate::app::input::release_held;
+        use crate::input::InputEvent;
+        use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
+        use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
+        use crate::testkit::fixture::Fixture;
+        use smithay::backend::input::{
+            TabletToolCapabilities, TabletToolDescriptor, TabletToolType,
+        };
+
+        let id = DeviceId(1);
+        let pen = |action| {
+            InputEvent::Tablet(Box::new(ToolEvent {
+                tablet: id,
+                tool: TabletToolDescriptor {
+                    tool_type: TabletToolType::Pen,
+                    hardware_serial: 1,
+                    hardware_id_wacom: 0,
+                    capabilities: TabletToolCapabilities::PRESSURE,
+                },
+                action,
+                at: [0.5, 0.5],
+                delta: [0.0, 0.0],
+                axes: ToolAxes::default(),
+                wheel: (0.0, 0),
+                time_us: 0,
+            }))
+        };
+        let finger = |action| {
+            let changes = vec![FingerChange { slot: 0, action }];
+            let screen = id;
+            InputEvent::Touch(TouchFrame {
+                screen,
+                changes,
+                time_us: 0,
+            })
+        };
+        let tablet = DeviceInfo {
+            tablet: Some(TabletInfo::default()),
+            ..DeviceInfo::new(id, "a tablet")
+        };
+        let screen = DeviceInfo {
+            touch: true,
+            ..DeviceInfo::new(id, "a screen")
+        };
+        let at = [0.5, 0.5];
+        let strokes = [
+            (
+                tablet,
+                [
+                    ToolAction::Tip(true),
+                    ToolAction::Axis,
+                    ToolAction::Tip(false),
+                ]
+                .map(pen),
+            ),
+            (
+                screen,
+                [
+                    FingerAction::Down(at),
+                    FingerAction::Motion(at),
+                    FingerAction::Up,
+                ]
+                .map(finger),
+            ),
+        ];
+        let moved = "calibration = [1.0, 0.0, 0.1, 0.0, 1.0, 0.0]";
+        let text = format!(
+            "[[input.device]]\nname = 'a tablet'\n{moved}\n\
+             [[input.device]]\nname = 'a screen'\n{moved}"
+        );
+        for (info, [down, moves, up]) in strokes {
+            let mut f = Fixture::new().expect("a fixture");
+            let mut seat = FakeSeat::default();
+            let mut devices = Devices::new(Config::default().input);
+            devices.added(&info, &mut seat);
+            f.inject(InputEvent::DeviceAdded(info));
+            seat.0.clear();
+            let config = parse(&text).expect("valid");
+            let mut set_after = |f: &mut Fixture| {
+                let state = f.state();
+                let is_touched = |id| state.is_touched(id);
+                devices.follow(&state.config().input, is_touched, Some(&mut seat));
+                std::mem::take(&mut seat.0).len()
+            };
+            let awaited = f.state_mut().policy.pretend_awaiting();
+            f.inject(down);
+            f.use_config(config);
+            assert_eq!(set_after(&mut f), 0, "it waits");
+            f.state_mut().policy.pretend_answered(awaited);
+            release_held(f.state_mut());
+            assert_eq!(set_after(&mut f), 0, "delivered");
+            f.inject(moves);
+            assert_eq!(set_after(&mut f), 0);
+            f.inject(up);
+            assert_eq!(set_after(&mut f), 1, "over");
+        }
     }
 
     #[test]
@@ -248,7 +388,7 @@ mod tests {
         assert!(devices.is_on(Switch::Lid));
         assert!(!devices.is_on(Switch::TabletMode));
         assert_eq!(devices.reports()[0].switches, [(Switch::Lid, true)]);
-        devices.follow(&input(FOR_ONE), false, Some(&mut seat));
+        devices.follow(&input(FOR_ONE), |_| false, Some(&mut seat));
         assert!(devices.is_on(Switch::Lid), "whatever the settings");
 
         devices.turned(turned(false));
@@ -266,7 +406,7 @@ mod tests {
     fn a_configuration_without_a_seat_waits_for_the_devices() {
         let mut seat = FakeSeat::default();
         let mut devices = Devices::new(Config::default().input);
-        devices.follow(&input(FOR_ONE), false, None::<&mut FakeSeat>);
+        devices.follow(&input(FOR_ONE), |_| false, None::<&mut FakeSeat>);
         devices.added(&mouse(1, "one"), &mut seat);
         assert_eq!(seat.speeds(), [(1, Some(0.5))]);
     }

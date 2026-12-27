@@ -3661,6 +3661,7 @@ mod tests {
         use crate::app::input::report::{DeviceReport, SettingReport};
         use crate::input::switch::Switch;
         use crate::input::tablet::TabletInfo;
+        use crate::input::touch::{FingerAction, FingerChange, TouchFrame};
         use crate::input::{DeviceId, DeviceInfo, InputEvent, Integration};
 
         let mut target = Target::new(Fixture::two_outputs().unwrap());
@@ -3675,7 +3676,7 @@ mod tests {
         let text = "[[input.device]]\nname = 'nothing'\n\
                     [[input.device]]\nkind = 'tablet'\ntablet = { output = 'away' }";
         let config = crate::config::parse(text).expect("valid");
-        target.state_mut().use_config(config);
+        target.fixture.use_config(config);
         let mouse = DeviceInfo {
             pointer: true,
             usb_id: Some((0x046d, 0xc08b)),
@@ -3708,21 +3709,25 @@ mod tests {
                     refused: refused.clone(),
                 }],
                 switches: Vec::new(),
+                waits: false,
             },
             DeviceReport {
                 info: tablet,
                 settings: Vec::new(),
                 switches: Vec::new(),
+                waits: false,
             },
             DeviceReport {
                 info: lid,
                 settings: Vec::new(),
                 switches: vec![(Switch::Lid, true)],
+                waits: false,
             },
             DeviceReport {
                 info: panel,
                 settings: Vec::new(),
                 switches: Vec::new(),
+                waits: false,
             },
         ];
         let devices = list(&mut target);
@@ -3772,10 +3777,29 @@ mod tests {
         let second = second.1.output.name();
         let text = format!("[input.tablet]\noutput = '{second}'");
         let config = crate::config::parse(&text).expect("valid");
-        target.state_mut().use_config(config);
+        target.fixture.use_config(config);
         let devices = list(&mut target);
         assert!(devices[1].entries.is_empty());
         assert_eq!(devices[1].mapping, mapping(Some(&second), "configured"));
+        assert!(!devices[1].waits);
+
+        // A reload while a finger is on the panel, and the mouse's in libinput's hands.
+        let down = TouchFrame {
+            screen: DeviceId(4),
+            changes: vec![FingerChange {
+                slot: 0,
+                action: FingerAction::Down([0.5, 0.5]),
+            }],
+            time_us: 0,
+        };
+        target.fixture.inject(InputEvent::Touch(down));
+        let config = crate::config::parse("[input.touch]\noutput = 'focused'").expect("valid");
+        target.fixture.use_config(config);
+        target.devices[0].waits = true;
+        let devices = list(&mut target);
+        let waits: Vec<bool> = devices.iter().map(|device| device.waits).collect();
+        assert_eq!(waits, [true, false, false, true]);
+        assert_eq!(output(&devices[3]).as_deref(), Some("\"auto\""), "as it is");
     }
 
     /// m5a-plan 4.6: `output status` tells each output's VRR, as the backend drives it, in
