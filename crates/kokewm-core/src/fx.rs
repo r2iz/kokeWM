@@ -88,7 +88,7 @@ pub(crate) trait CpuMeter: std::fmt::Debug {
 /// No meter: every evaluation takes no time (fx's own tests and a kokeWM before the app
 /// gives its clock).
 #[derive(Debug)]
-struct NoCpu;
+pub(crate) struct NoCpu;
 
 impl CpuMeter for NoCpu {
     fn taken(&self) -> Duration {

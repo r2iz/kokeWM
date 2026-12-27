@@ -346,6 +346,10 @@ impl Fixture {
         let display = Display::new()?;
         let dh = display.handle();
         let mut state = State::new(&dh, Census::default());
+        // The CPU watch's lines are a release build's: on a loaded machine an evaluation of a
+        // debug build passes them, and the watch would end the effect a test looks at.
+        #[cfg(all(test, debug_assertions))]
+        state.leave_cpu_watch_out();
         let formats: FormatSet = DMABUF_FORMATS
             .into_iter()
             .map(|code| Format {
