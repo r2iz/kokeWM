@@ -76,12 +76,13 @@ fn expo_over(gpu: &mut GpuFixture) -> (TestClient, WindowId) {
 fn tile(gpu: &mut GpuFixture, group: u32) -> Node {
     let output = gpu.fixture().output_id();
     let open = (gpu.fixture().state()).open_declared(output).expect("open");
-    *(open.frame.as_ref().expect("a frame").draws().iter())
+    (open.frame.as_ref().expect("a frame").draws().iter())
         .find(|n| {
             n.item
                 .is_some_and(|(_, item)| item == ItemId::Group(GroupId(group)))
         })
         .expect("the group's tile")
+        .clone()
 }
 
 /// Where group `group`'s tile draws the output's point (`x`, `y`) in the frame evaluated last.

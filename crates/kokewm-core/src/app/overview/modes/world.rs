@@ -33,6 +33,7 @@
 use koke_geom::{Point, Rect, Size};
 use koke_ui::Animation;
 
+use super::super::cube::prism::BentFace;
 use super::super::declared::check::{DeclaredMode, MAX_ITEMS};
 use super::super::declared::choice::{Place, index, row};
 use super::super::declared::mode::{ItemId, Source};
@@ -72,6 +73,30 @@ impl ModeFrame {
     /// The nodes drawn, far to near.
     pub(crate) fn draws(&self) -> &[Node] {
         &self.frame.nodes
+    }
+
+    /// Draws and hits `faces` (nearest first), the cube's that its nodes are, in their place:
+    /// each by its item, those whose flat face is not seen too.
+    pub(in crate::app::overview) fn bend(&mut self, faces: Vec<BentFace>) {
+        let Some(any) = self.frame.nodes.first().cloned() else {
+            return;
+        };
+        let node = |face: BentFace| {
+            let of = |node: &&Node| node.item.is_some_and(|(at, _)| at == face.index);
+            let flat = self.frame.nodes.iter().find(of).zip(face.flat);
+            let (node, dimmed) = match flat {
+                // The mode's own brightness on top of the light, if it has one.
+                Some((node, light)) => (node.clone(), node.tint.brightness / light),
+                None => {
+                    let item = self.items.get(face.index)?;
+                    let mut node = any.clone();
+                    node.item = Some((face.index, item.id));
+                    (node, 1.0)
+                }
+            };
+            Some(node.bent(face.fold, dimmed))
+        };
+        self.frame.nodes = faces.into_iter().rev().filter_map(node).collect();
     }
 
     /// What its evaluation took.

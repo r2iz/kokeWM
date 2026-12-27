@@ -32,8 +32,8 @@ use crate::input::InputEvent;
 use crate::testkit::client::{ShmContents, TestClient};
 use crate::testkit::gpu_fixture::GpuFixture;
 use crate::testkit::input_codes::{BTN_LEFT, KEY_ESC, KEY_LEFTALT, KEY_LEFTCTRL};
-use crate::testkit::recording::{RecordingFramebuffer, RecordingRenderer};
-use crate::vk_smithay::frame_ops::{TextureFilters, replay};
+use crate::testkit::recording::{RecordingFramebuffer, RecordingRenderer, RecordingTexture};
+use crate::vk_smithay::frame::aero::reference_of;
 use crate::vk_smithay::testing;
 use crate::wm::WindowId;
 use crate::wm::ops::WmOp;
@@ -82,22 +82,18 @@ pub(in crate::app::overview) fn reference_under(
         .render_output(&mut recording, &mut framebuffer, 0, &placed.elements, CLEAR)
         .expect("the recording renderer does not fail");
     let recorded = recording.frames().last().expect("a recorded frame");
-    let (w, h) = (size.w() as u32, size.h() as u32);
-    let mut reference = testing::ref_frame(w, h, DrmFourcc::Xrgb8888);
-    for op in replay(recorded, TextureFilters::default(), |texture| RefTexture {
+    let texture = |texture: &RecordingTexture| RefTexture {
         image: match sky {
             Some(sky) if *texture == recorded_sky => sky.clone(),
             _ => testing::image(512, 512, DrmFourcc::Argb8888, |_, _| [255; 4]),
         },
-    }) {
-        reference.record(op);
-    }
-    reference.finish(&EncodeDamage::Full, None)
+    };
+    reference_of(recorded, texture).finish(&EncodeDamage::Full, None)
 }
 
 /// Maps a white `width`x`height` window of `client` (decorated by kokeWM if `decorated`) with
 /// its frame at `at`; its id.
-fn white_at(
+pub(in crate::app::overview) fn white_at(
     gpu: &mut GpuFixture,
     client: &mut TestClient,
     (width, height): (i32, i32),

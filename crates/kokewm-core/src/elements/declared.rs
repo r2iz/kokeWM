@@ -33,6 +33,7 @@ use super::color::{SceneColor, adapt_key};
 use super::commit::commit_of;
 use super::cube::{Face, face_elements};
 use super::effect::{EffectRenderer, ShapePlace};
+use super::folded::SceneFold;
 use super::overview::{Pictured, Placed, backdrop_element, picture_map, picture_plane};
 use super::scene::{
     EffectNamespace, OutputElement, SceneCover, SceneDecoration, SceneElements, SceneSnapshot,
@@ -91,11 +92,12 @@ pub(crate) enum NodeContent {
         card: bool,
     },
     /// A face (the cube's path): its live windows front to back, the panels if `panels`, and
-    /// black (its element keeps `fill`).
+    /// black (its element keeps `fill`); bent as `fold` has it, in place of the node's map.
     Face {
         windows: Vec<SceneWindow>,
         panels: bool,
         fill: Id,
+        fold: Option<SceneFold>,
     },
 }
 
@@ -187,7 +189,15 @@ where
             map: node.map,
             clip: Some(node.clip),
         };
-        let (live, panels, fill): (&[SceneWindow], bool, Option<&Id>) = match &node.content {
+        let face = Face {
+            place,
+            tint: node.tint,
+            windows: &[],
+            panels: false,
+            fill: None,
+            fold: None,
+        };
+        let face = match &node.content {
             NodeContent::Thumbnails {
                 windows, panels, ..
             } => {
@@ -196,23 +206,26 @@ where
                         .elements
                         .extend(node_picture(r, node, w, out, ns, color));
                 }
-                (&[], *panels, None)
+                if !panels {
+                    continue;
+                }
+                Face {
+                    panels: true,
+                    ..face
+                }
             }
             NodeContent::Face {
                 windows,
                 panels,
                 fill,
-            } => (windows, *panels, Some(fill)),
-        };
-        if live.is_empty() && !panels && fill.is_none() {
-            continue;
-        }
-        let face = Face {
-            place,
-            tint: node.tint,
-            windows: live,
-            panels,
-            fill,
+                fold,
+            } => Face {
+                windows,
+                panels: *panels,
+                fill: Some(fill),
+                fold: fold.as_ref(),
+                ..face
+            },
         };
         let parts = face_elements(r, &face, scene, out, ns, color);
         drawn.elements.extend(parts.elements);

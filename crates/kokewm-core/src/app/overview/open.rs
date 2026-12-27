@@ -467,7 +467,7 @@ impl State {
             .map_or(0, |d| d.revision);
         let scene = Scene::open(Rc::clone(&mode), &self.config_now());
         let settings = scene.settings().clone();
-        let cube = DeclaredCube::of(&mode, self.config().effects.cube.zoom);
+        let cube = DeclaredCube::of(&mode, self.config().effects.cube);
         let held = self.held_for(&mode);
         let keys = self.declared_keys(&mode);
         let (drag_x, drag_y) = drag_axes(&mode);
@@ -725,12 +725,15 @@ impl State {
         let evaluated =
             self.evaluate_declared(&mut open.scene, output, &state, &open.order, target);
         let mut stopped = false;
-        if let Some((frame, stop)) = evaluated {
+        if let Some((mut frame, stop)) = evaluated {
             open.follow_items(frame.items.iter().map(|item| item.id).collect(), target);
             if let Some(cube) = &mut open.cube
                 && let Some(out) = self.output_frame(output)
             {
                 cube.follow(out.physical_size(), &state, &frame);
+                if let Some(faces) = cube.bent() {
+                    frame.bend(faces);
+                }
             }
             open.frame = Some(frame);
             stopped = stop.is_some();

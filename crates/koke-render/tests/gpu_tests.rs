@@ -56,6 +56,8 @@ mod offscreen;
 mod overflow;
 #[path = "gpu_tests/pass_times.rs"]
 mod pass_times;
+#[path = "gpu_tests/piece.rs"]
+mod piece;
 #[path = "gpu_tests/pipeline_time.rs"]
 mod pipeline_time;
 #[path = "gpu_tests/pq.rs"]

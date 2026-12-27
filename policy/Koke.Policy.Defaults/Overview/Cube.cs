@@ -95,7 +95,8 @@ public sealed class CubeFrame : OverviewFrame<CubeOutputs>
 /// asks for that face's group (CUBE; the group shown asks nothing), and it comes forward over
 /// <c>opening</c>, gone once the policy answered. Its faces show their groups' panels, the
 /// switch under it does not slide, <c>background</c> is behind it. Every value by its config symbol.
-/// kokeWM draws <c>skydome_texture</c> over the background of a mode whose faces are this one's.
+/// kokeWM draws <c>skydome_texture</c> over the background of a mode whose faces are this one's,
+/// and bends those faces as <c>deform</c> has them.
 /// </summary>
 public static class Cube
 {

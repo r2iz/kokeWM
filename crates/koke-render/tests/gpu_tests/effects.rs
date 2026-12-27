@@ -234,6 +234,10 @@ fn map_op<T, U>(op: DrawOp<T>, f: &dyn Fn(T) -> U) -> DrawOp<U> {
                 clip,
                 damage,
             },
+            DrawOp::Pieces { op, pieces } => DrawOp::Pieces {
+                op: Box::new(map_op(*op, f)),
+                pieces,
+            },
             DrawOp::Blended { blend, op } => DrawOp::Blended {
                 blend,
                 op: Box::new(map_op(*op, f)),

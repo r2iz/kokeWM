@@ -251,7 +251,7 @@ impl<R: Renderer> PlaneElement<R> {
         let src = if part == place {
             surface.src()
         } else {
-            cropped_src(surface.src(), surface.transform(), geometry, part)
+            cropped_src(surface.src(), surface.transform(), geometry.to_f64(), part)
         };
         let effect = PlaneEffect {
             area: RoundedArea {
@@ -280,6 +280,19 @@ impl<R: Renderer> PlaneElement<R> {
         }
     }
 
+    /// The same plane drawn over `part` of its own units instead of its rectangle (square): its
+    /// texture goes on there as it lies.
+    pub(super) fn over(mut self, part: Rect<f64, OutputPhysical>) -> Self {
+        let own = self.effect.area.rect;
+        let own = Rectangle::new(
+            (own.left(), own.top()).into(),
+            (own.width(), own.height()).into(),
+        );
+        self.src = cropped_src(self.src, self.src_transform, own, part);
+        self.effect.area.rect = part;
+        self
+    }
+
     /// How it draws.
     pub(crate) fn effect(&self) -> &PlaneEffect {
         &self.effect
@@ -302,23 +315,18 @@ pub(crate) struct Sampled<T> {
 pub(crate) fn cropped_src(
     src: Rectangle<f64, Buffer>,
     transform: Transform,
-    geometry: Rectangle<i32, Physical>,
+    geometry: Rectangle<f64, Physical>,
     part: Rect<f64, OutputPhysical>,
 ) -> Rectangle<f64, Buffer> {
     let relative = Rectangle::<f64, Physical>::new(
-        (
-            part.left() - f64::from(geometry.loc.x),
-            part.top() - f64::from(geometry.loc.y),
-        )
-            .into(),
+        (part.left() - geometry.loc.x, part.top() - geometry.loc.y).into(),
         (part.width(), part.height()).into(),
     );
-    let to_buffer = src.size / transform.invert().transform_size(geometry.size).to_f64();
-    let mut cropped = relative.to_logical(1.0).to_buffer(
-        to_buffer,
-        transform,
-        &geometry.size.to_f64().to_logical(1.0),
-    );
+    let to_buffer = src.size / transform.invert().transform_size(geometry.size);
+    let mut cropped =
+        relative
+            .to_logical(1.0)
+            .to_buffer(to_buffer, transform, &geometry.size.to_logical(1.0));
     cropped.loc += src.loc;
     cropped
 }
@@ -667,14 +675,22 @@ impl ShapeElement {
         }
     }
 
+    /// The same fill drawn over `part` of its own units instead of its rectangle (square) and
+    /// its clip; any other shape as it is.
+    pub(super) fn over(mut self, part: Rect<f64, OutputPhysical>) -> Self {
+        if let SdfShape::Fill { area, .. } = &mut self.shape {
+            area.rect = part;
+            self.place.clip = None;
+        }
+        self
+    }
+
     /// The shape it draws.
-    #[cfg(test)]
     pub(crate) fn shape(&self) -> &SdfShape {
         &self.shape
     }
 
     /// Where its shape is drawn.
-    #[cfg(test)]
     pub(crate) fn place(&self) -> ShapePlace {
         self.place
     }

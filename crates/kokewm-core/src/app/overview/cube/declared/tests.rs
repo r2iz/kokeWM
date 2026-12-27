@@ -12,10 +12,8 @@ use crate::app::overview::cube::prism::{Pose, Prism};
 use crate::app::overview::modes::OpenState;
 use crate::app::overview::modes::sample::{default_modes, modes};
 use crate::app::overview::parity::world::{GroupSpec, Side, World};
+use crate::config::CubeConfig;
 use crate::testkit::fixture::OutputSpec;
-
-/// The zoom of the default configuration.
-const ZOOM: f64 = 0.1;
 
 /// The default package's cube.
 fn default_cube() -> DeclareOverview {
@@ -66,7 +64,7 @@ fn followed(
     let state = side.fixture.state_mut();
     state.declared_overview_frame(id, output, &OpenState::default())?;
     let held = std::rc::Rc::clone(state.declared_overviews.held(id)?);
-    let mut cube = DeclaredCube::of(&held, ZOOM)?;
+    let mut cube = DeclaredCube::of(&held, CubeConfig::default())?;
     let seen = states.iter().map(|open| {
         let frame = state
             .declared_overview_frame(id, output, open)

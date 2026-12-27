@@ -17,7 +17,7 @@ use crate::app::clock::MonotonicClock;
 use crate::app::overview::Mode;
 use crate::app::overview::sky::gpu_tests::{until_in, write_image};
 use crate::app::policy::bridge::{Effect, policy_window};
-use crate::config::{Config, SkydomeConfig};
+use crate::config::{Config, Deform, SkydomeConfig};
 use crate::input::InputEvent;
 use crate::testkit::client::{LayerSpec, ShmContents, TestClient};
 use crate::testkit::gpu_fixture::GpuFixture;
@@ -157,14 +157,20 @@ fn the_cube_time_without_validation_against_its_budget() {
         texture,
         mirror: true,
     };
-    for (behind, skydome) in [("plain", None), ("sky", Some(skydome))] {
+    for (looks, skydome, deform) in [
+        ("plain", None, Deform::None),
+        ("sky", Some(skydome), Deform::None),
+        ("cylinder", None, Deform::Cylinder),
+        ("star", None, Deform::Star),
+    ] {
         let mut config = Config::default();
         config.effects.skydome = skydome;
+        config.effects.cube.deform = deform;
         gpu.fixture().state_mut().use_config(config);
         for degrees in [0.0, 30.0, 45.0] {
             let (scene, faces) = turned(&mut gpu, degrees);
             eprintln!(
-                "cube at 4K, {behind}, {degrees} degrees, {faces} faces: scene {scene:?} \
+                "cube at 4K, {looks}, {degrees} degrees, {faces} faces: scene {scene:?} \
                  (budget {BUDGET:?})"
             );
             assert!(scene < BUDGET * 10, "{scene:?}");

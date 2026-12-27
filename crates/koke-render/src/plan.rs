@@ -55,6 +55,7 @@ mod aero;
 mod blue_noise;
 mod color;
 mod mesh;
+mod piece;
 mod single_pass;
 mod sky;
 mod user;
@@ -726,10 +727,12 @@ pub(crate) enum Push {
 /// The prefix of the push constant blocks `Plane` that `plane.vert` reads: the drawn quad.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) struct PlaneQuad {
-    /// Clip `x`, `y`, 0 and `w` of the drawn quad's corners, in the strip's order: top-left,
-    /// top-right, bottom-left, bottom-right.
+    /// Clip `x`, `y`, 0 (but for a piece) and `w` of the drawn quad's corners, in the strip's
+    /// order: top-left, top-right, bottom-left, bottom-right.
     pub(crate) corners: [[f32; 4]; 4],
-    /// The drawn quad in the plane's units: left, top, right, bottom.
+    /// The drawn quad in the plane's units: left, top, right, bottom. A quad that is no
+    /// rectangle there (a piece: [`PlaneQuad::of_piece`]) has `y` of its first corner, `x` of
+    /// the second and the third, and `y` of the fourth off by its corner's third component.
     pub(crate) drawn: [f32; 4],
 }
 
@@ -2124,15 +2127,7 @@ impl<A, S> SceneDraws<A, S> {
                 let hole = shape.scene_hole(map).and_then(|h| h.round_in());
                 let scissors = damage_scissors(damage, bounds, full)
                     .flat_map(|r| outside(r, hole.as_ref()).into_iter().flatten());
-                for scissor in scissors {
-                    draws.push(Draw {
-                        pipeline: PipelineKind::Sdf,
-                        scissor,
-                        push,
-                        source: None,
-                        second: None,
-                    });
-                }
+                draws.extend(scissors.map(|scissor| Draw::shape(scissor, push)));
             }
             DrawOp::Mesh { tex, draw, damage } => {
                 self.mesh(index, draw, (self.texture_size)(tex), damage, draws);
@@ -2204,31 +2199,15 @@ impl<A, S> SceneDraws<A, S> {
                 clip,
                 damage,
             } => {
-                let (uv, source, pipeline) = match paint {
-                    Paint::Gradient(_) => (None, None, PipelineKind::GradientFill),
-                    Paint::Image { tex, image } => {
-                        let Some(uv) = plane_uv(&image.sampling, (self.texture_size)(tex)) else {
-                            return;
-                        };
-                        let source = Source::OpTexture {
-                            op: index,
-                            filter: gpu_filter(image.filter),
-                        };
-                        (Some(uv), Some(source), PipelineKind::ImageFill)
+                if let Some(drawn) = shape_quad(shape, map, clip.as_ref(), target) {
+                    self.paint(index, (shape, *clip, paint), map, drawn, damage, draws);
+                }
+            }
+            DrawOp::Pieces { op, pieces } => {
+                for piece in pieces {
+                    if let Some(drawn) = PlaneQuad::of_piece(piece, target) {
+                        self.piece(index, op, &piece.map, drawn, draws);
                     }
-                };
-                let Some((quad, bounds)) = shape_quad(shape, map, clip.as_ref(), target) else {
-                    return;
-                };
-                let push = Push::Paint(PaintPush::new(quad, shape, map, *clip, paint, uv));
-                for scissor in damage_scissors(damage, bounds, full) {
-                    draws.push(Draw {
-                        pipeline,
-                        scissor,
-                        push,
-                        source,
-                        second: None,
-                    });
                 }
             }
             DrawOp::Sky { draw, damage, .. } => {
@@ -2323,7 +2302,86 @@ fn shape_quad(
     PlaneQuad::new(&place, target)
 }
 
+/// The quad of a draw, and the pixels it may change.
+type Drawn = (PlaneQuad, Rect<i32, Framebuffer>);
+
 impl<A, S> SceneDraws<A, S> {
+    /// Adds the draws of what `op`, the operation at `index`, shows as `drawn` under `map` in
+    /// place of its own ([`DrawOp::Pieces`]).
+    fn piece<T>(
+        &self,
+        index: usize,
+        op: &DrawOp<T>,
+        map: &Homography<Framebuffer, Framebuffer>,
+        drawn: Drawn,
+        draws: &mut Vec<Draw>,
+    ) where
+        S: Fn(&T) -> Size<i32, Buffer>,
+    {
+        match op {
+            DrawOp::Plane { tex, draw, damage } => {
+                self.plane_on(index, draw, (self.texture_size)(tex), drawn, damage, draws);
+            }
+            DrawOp::Sdf {
+                shape,
+                clip,
+                damage,
+                ..
+            } => {
+                let (quad, bounds) = drawn;
+                let push = Push::Sdf(SdfPush::new(shape, *clip, quad));
+                let scissors = damage_scissors(damage, bounds, self.full);
+                draws.extend(scissors.map(|scissor| Draw::shape(scissor, push)));
+            }
+            DrawOp::Paint {
+                shape,
+                paint,
+                clip,
+                damage,
+                ..
+            } => self.paint(index, (shape, *clip, paint), map, drawn, damage, draws),
+            _ => {}
+        }
+    }
+
+    /// Adds the draws of a shape filled by a paint, the operation at `index`, mapped by `map`
+    /// and shown as `drawn`, limited to `damage`.
+    fn paint<T>(
+        &self,
+        index: usize,
+        (shape, clip, paint): (&RoundedRect, Option<Rect<f64, Framebuffer>>, &Paint<T>),
+        map: &Homography<Framebuffer, Framebuffer>,
+        (quad, bounds): Drawn,
+        damage: &[Rect<i32, Framebuffer>],
+        draws: &mut Vec<Draw>,
+    ) where
+        S: Fn(&T) -> Size<i32, Buffer>,
+    {
+        let (uv, source, pipeline) = match paint {
+            Paint::Gradient(_) => (None, None, PipelineKind::GradientFill),
+            Paint::Image { tex, image } => {
+                let Some(uv) = plane_uv(&image.sampling, (self.texture_size)(tex)) else {
+                    return;
+                };
+                let source = Source::OpTexture {
+                    op: index,
+                    filter: gpu_filter(image.filter),
+                };
+                (Some(uv), Some(source), PipelineKind::ImageFill)
+            }
+        };
+        let push = Push::Paint(PaintPush::new(quad, shape, map, clip, paint, uv));
+        for scissor in damage_scissors(damage, bounds, self.full) {
+            draws.push(Draw {
+                pipeline,
+                scissor,
+                push,
+                source,
+                second: None,
+            });
+        }
+    }
+
     /// Adds the draws of plane `draw` of the texture of `texture` size, the operation at
     /// `index` (a plane, or a user draw's fallback), limited to `damage`.
     fn plane(
@@ -2334,14 +2392,25 @@ impl<A, S> SceneDraws<A, S> {
         damage: &[Rect<i32, Framebuffer>],
         draws: &mut Vec<Draw>,
     ) {
-        let (target, full) = (&self.target, self.full);
+        if let Some(drawn) = PlaneQuad::new(&draw.place, &self.target) {
+            self.plane_on(index, draw, size, drawn, damage, draws);
+        }
+    }
+
+    /// [`Self::plane`], shown as `drawn`.
+    fn plane_on(
+        &self,
+        index: usize,
+        draw: &PlaneDraw,
+        size: Size<i32, Buffer>,
+        (quad, bounds): Drawn,
+        damage: &[Rect<i32, Framebuffer>],
+        draws: &mut Vec<Draw>,
+    ) {
         if draw.color.ycbcr().is_some() {
             return;
         }
         let Some(uv) = plane_uv(&draw.sampling, size) else {
-            return;
-        };
-        let Some((quad, bounds)) = PlaneQuad::new(&draw.place, target) else {
             return;
         };
         let plane = PlanePush::new(quad, &draw.place, draw.tint.0, uv);
@@ -2357,7 +2426,7 @@ impl<A, S> SceneDraws<A, S> {
             op: index,
             filter: gpu_filter(draw.filter),
         };
-        for scissor in damage_scissors(damage, bounds, full) {
+        for scissor in damage_scissors(damage, bounds, self.full) {
             draws.push(Draw {
                 pipeline,
                 scissor,
@@ -2595,6 +2664,17 @@ impl Draw {
             scissor,
             push: Push::Quad(push),
             source,
+            second: None,
+        }
+    }
+
+    /// The draw of a shape by its distance within `scissor`.
+    fn shape(scissor: Rect<i32, Framebuffer>, push: Push) -> Self {
+        Self {
+            pipeline: PipelineKind::Sdf,
+            scissor,
+            push,
+            source: None,
             second: None,
         }
     }
@@ -3721,6 +3801,7 @@ mod tests {
                 | DrawOp::MeshGlass { .. }
                 | DrawOp::Paint { .. }
                 | DrawOp::Sky { .. }
+                | DrawOp::Pieces { .. }
                 | DrawOp::User { .. }
                 | DrawOp::Blended { .. } => {
                     unreachable!("M1a had no planes, shapes, meshes, Aero paints nor skies")

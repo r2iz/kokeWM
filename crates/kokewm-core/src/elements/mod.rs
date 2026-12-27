@@ -8,6 +8,8 @@ pub(crate) mod cube;
 pub(crate) mod cursor;
 pub(crate) mod declared;
 pub(crate) mod effect;
+pub(crate) mod fold;
+pub(crate) mod folded;
 pub(crate) mod ghost;
 pub(crate) mod image;
 pub(crate) mod layer;

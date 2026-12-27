@@ -465,6 +465,14 @@
           "type": "string",
           "pattern": "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"
         },
+        "deform": {
+          "description": "Shape of the open cube's faces: flat (\"none\"), one round column (\"cylinder\"), or curved\ninward between the edges (\"star\").",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Deform"
+            }
+          ]
+        },
         "light": {
           "description": "Darken faces as they turn away.",
           "type": "boolean"
@@ -571,6 +579,15 @@
       "enum": [
         "client",
         "server"
+      ]
+    },
+    "Deform": {
+      "description": "How the faces of an open cube bend (Wayfire's `deform`).",
+      "type": "string",
+      "enum": [
+        "none",
+        "cylinder",
+        "star"
       ]
     },
     "DisabledAnimation": {

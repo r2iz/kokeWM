@@ -17,7 +17,7 @@ use crate::app::gpu_tests::assert_matches;
 use crate::app::overview::parity::cube_gpu_tests::{
     cube_groups, declare_defaults, end_and_let_go, forget_defaults, reference_under, turn_cube,
 };
-use crate::config::{Config, SkydomeConfig};
+use crate::config::{Config, Deform, SkydomeConfig};
 use crate::testkit::gpu_fixture::GpuFixture;
 use crate::vk_smithay::testing;
 
@@ -96,9 +96,24 @@ fn background(image: &Image8) -> [u8; 4] {
     image.rgba(1, 1)
 }
 
+/// `drawn`, but as `expected` along the edges between the black faces and the sky (whose blue
+/// is 90 throughout).
+fn edges_aside(expected: &Image8, drawn: &Image8) -> Image8 {
+    let (width, height) = (expected.width, expected.height);
+    let faces = |x: u32, y: u32| expected.rgba(x, y)[2] < 45;
+    Image8::from_fn(width, height, expected.format, |x, y| {
+        let of_faces = (x.saturating_sub(1)..width.min(x + 2))
+            .flat_map(|i| (y.saturating_sub(1)..height.min(y + 2)).map(move |j| (i, j)))
+            .map(|(i, j)| faces(i, j));
+        let edge = of_faces.clone().any(|face| face) && of_faces.clone().any(|face| !face);
+        if edge { expected } else { drawn }.rgba(x, y)
+    })
+}
+
 /// The sky of the cube open now, turned right by `spin`: the plain background first, then
-/// the image where the directions put it.
-fn check_sky(gpu: &mut GpuFixture, what: &str, spin: f64, sky: &Image8) {
+/// the image where the directions put it. The faces' edges are within `edges` of the
+/// reference, all else as a filtered draw is.
+fn check_sky(gpu: &mut GpuFixture, what: &str, spin: f64, sky: &Image8, edges: u8) {
     let target = after(MonotonicClock.now(), 400);
     assert!(gpu.present_at(target), "{what}: the plain cube");
     assert_eq!(background(&gpu.read_output()), [26, 26, 26, 255], "{what}");
@@ -108,7 +123,13 @@ fn check_sky(gpu: &mut GpuFixture, what: &str, spin: f64, sky: &Image8) {
     let path = gpu.env().artifact_dir().join(format!("{what}.ppm"));
     koke_render::reference::write_ppm(&path, &drawn).expect("the picture");
     let expected = reference_under(gpu, target, Some(sky));
-    assert_matches(gpu, what, &expected, &drawn, Tolerance::FILTERED);
+    let whole = Tolerance::Filtered {
+        max: edges,
+        mean: 0.25,
+    };
+    assert_matches(gpu, what, &expected, &drawn, whole);
+    let aside = edges_aside(&expected, &drawn);
+    assert_matches(gpu, what, &expected, &aside, Tolerance::FILTERED);
     let (right, bottom) = (OUTPUT.0 as u32 - 2, OUTPUT.1 as u32 - 2);
     for (x, y) in [(1, 1), (right, 1), (1, bottom), (right, bottom), (160, 1)] {
         let [red, green, blue, _] = drawn.rgba(x, y);
@@ -124,8 +145,8 @@ fn check_sky(gpu: &mut GpuFixture, what: &str, spin: f64, sky: &Image8) {
 }
 
 /// Behind the built-in cube and the default package's, turned 30° to the right, the sky is
-/// where the directions put it; a lost device takes it, and the next cube has it again. A file
-/// that is gone, or none configured, leaves the plain background.
+/// where the directions put it, behind bent faces as well; a lost device takes it, and the next
+/// cube has it again. A file that is gone, or none configured, leaves the plain background.
 #[test]
 fn the_sky_behind_both_cubes_on_the_gpu() {
     let mut gpu = GpuFixture::new("the_sky_behind_both_cubes_on_the_gpu");
@@ -144,19 +165,28 @@ fn the_sky_behind_both_cubes_on_the_gpu() {
     });
     let mut config = Config::default();
     config.effects.skydome = Some(skydome.clone());
-    gpu.fixture().state_mut().use_config(config);
+    gpu.fixture().state_mut().use_config(config.clone());
 
     let spin = 30f64.to_radians();
     let turn = |gpu: &mut GpuFixture| turn_cube(gpu, (160.0, 120.0), spin / 0.02);
     turn(&mut gpu);
-    check_sky(&mut gpu, "sky-built-in", spin, &sky);
+    check_sky(&mut gpu, "sky-built-in", spin, &sky, 2);
     end_and_let_go(&mut gpu);
 
     // As after a loss, whose device's textures no renderer holds.
     gpu.fixture().state_mut().effects_device_lost();
     declare_defaults(&mut gpu, |e| matches!(e.kind, OverviewOpener::Pointer(_)));
     turn(&mut gpu);
-    check_sky(&mut gpu, "sky-declared", spin, &sky);
+    check_sky(&mut gpu, "sky-declared", spin, &sky, 2);
+    end_and_let_go(&mut gpu);
+
+    config.effects.cube.deform = Deform::Cylinder;
+    gpu.fixture().state_mut().use_config(config);
+    gpu.fixture().state_mut().effects_device_lost();
+    turn(&mut gpu);
+    // The outline is nearly edge-on: there the GPU's differences between pixels and the
+    // reference's derivatives smooth it a little differently.
+    check_sky(&mut gpu, "sky-round-a-cylinder", spin, &sky, 4);
     end_and_let_go(&mut gpu);
 
     std::fs::remove_file(&skydome.texture).expect("the file");

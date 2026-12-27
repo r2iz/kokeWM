@@ -54,6 +54,7 @@ use crate::elements::effect::{
     PlaneEffect, PlaneTexture, RoundedArea, SdfShape, ShapePlace, SharedSceneKey, SnapshotKey,
     ThumbnailKey, UserSecond, UserShade, UserSurface,
 };
+use crate::elements::fold::Piece;
 use crate::elements::scanout::ScanoutOps;
 use crate::elements::sky::SkyLook;
 use crate::output::{OutputViewSource, PresentRenderer};
@@ -315,6 +316,10 @@ pub enum RecordedOp {
     BeginBlend(BlendMode),
     /// `EffectOps::end_blend`.
     EndBlend,
+    /// `EffectOps::begin_pieces`.
+    BeginPieces(Vec<Piece>),
+    /// `EffectOps::end_pieces`.
+    EndPieces,
     /// `CursorOps::begin_cursor`: the draws up to the next [`RecordedOp::EndCursor`] are
     /// the cursor's, composited in the cursor tile.
     BeginCursor {
@@ -1426,6 +1431,15 @@ impl EffectOps for RecordingEffects<'_, '_> {
 
     fn end_blend(&mut self) {
         self.frame.frame.ops.push(RecordedOp::EndBlend);
+    }
+
+    fn begin_pieces(&mut self, pieces: &[Piece]) {
+        let pieces = pieces.to_vec();
+        self.frame.frame.ops.push(RecordedOp::BeginPieces(pieces));
+    }
+
+    fn end_pieces(&mut self) {
+        self.frame.frame.ops.push(RecordedOp::EndPieces);
     }
 }
 

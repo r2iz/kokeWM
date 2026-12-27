@@ -12,7 +12,8 @@ use koke_geom::{Framebuffer, Homography, OutputPhysical, Point, Rect};
 use koke_render::BackdropKey;
 use koke_render::ops::{
     BlendMode, BlurFilter, DrawOp, Filter, Glass, GlassId, Gradient, GradientShape, GradientStop,
-    ImageAnchor, ImagePaint, Paint, Premultiplied, RoundedRect, SdfShape as RenderShape, Straight,
+    ImageAnchor, ImagePaint, Paint, Piece, Premultiplied, RoundedRect, SdfShape as RenderShape,
+    Straight,
 };
 use smithay::backend::renderer::{Color32F, TextureFilter};
 use smithay::utils::{Physical, Rectangle};
@@ -276,6 +277,17 @@ pub(crate) fn fill<T>(
     })
 }
 
+/// `op` drawn in `pieces` between `EffectOps::begin_pieces` and `end_pieces`, else whole.
+pub(crate) fn in_pieces<T>(pieces: Option<&[Piece]>, op: DrawOp<T>) -> DrawOp<T> {
+    match pieces {
+        Some(pieces) => DrawOp::Pieces {
+            op: Box::new(op),
+            pieces: pieces.to_vec(),
+        },
+        None => op,
+    }
+}
+
 /// `op` mixed by `blend`: as it is for source-over and for an operation that does not blend
 /// (koke-render's `DrawOp::Blended` draws only shapes, planes, fills, solids and blending
 /// textures).
@@ -344,8 +356,9 @@ pub(crate) fn reference_of_in(
     let bounds = Rect::<i32, Framebuffer>::from_edges(0, 0, w, h).expect("the scene");
     let mut blurs = HashMap::new();
     let mut blend = None;
-    let record = |scene: &mut RefFrame, op: DrawOp<RefTexture>, blend| {
-        scene.record(blended(blend, op));
+    let mut pieces: Option<Vec<Piece>> = None;
+    let record = |scene: &mut RefFrame, op: DrawOp<RefTexture>, blend, pieces: &Option<Vec<_>>| {
+        scene.record(blended(blend, in_pieces(pieces.as_deref(), op)));
     };
     for op in &frame.ops {
         match op {
@@ -368,7 +381,7 @@ pub(crate) fn reference_of_in(
                 if let Some((key, drawn)) = blurs.get(backdrop)
                     && let Some(op) = glass_draw(&space, key, *drawn, area, place, *dst, damage)
                 {
-                    record(&mut scene, op, blend);
+                    record(&mut scene, op, blend, &pieces);
                 }
             }
             RecordedOp::DrawMeshGlass {
@@ -389,7 +402,7 @@ pub(crate) fn reference_of_in(
                 };
                 let ops = space.mesh(source, effect, *dst, damage, TextureFilters::default());
                 for op in ops.into_iter().filter_map(|op| mesh_glass_draw(key, op)) {
-                    record(&mut scene, op, blend);
+                    record(&mut scene, op, blend, &pieces);
                 }
             }
             RecordedOp::Fill {
@@ -429,7 +442,7 @@ pub(crate) fn reference_of_in(
                     damage,
                     TextureFilters::default(),
                 ) {
-                    record(&mut scene, op, blend);
+                    record(&mut scene, op, blend, &pieces);
                 }
             }
             // A kept blur is an earlier frame's, which the reference has not: its draws draw
@@ -437,6 +450,8 @@ pub(crate) fn reference_of_in(
             RecordedOp::GlassKept { .. } => {}
             RecordedOp::BeginBlend(b) => blend = Some(*b),
             RecordedOp::EndBlend => blend = None,
+            RecordedOp::BeginPieces(p) => pieces = Some(space.pieces(p).unwrap_or_default()),
+            RecordedOp::EndPieces => pieces = None,
             other => {
                 let single = RecordedFrame {
                     output_size: frame.output_size,
@@ -444,7 +459,7 @@ pub(crate) fn reference_of_in(
                     ops: vec![other.clone()],
                 };
                 for op in replay(&single, TextureFilters::default(), &texture) {
-                    record(&mut scene, op, blend);
+                    record(&mut scene, op, blend, &pieces);
                 }
             }
         }

@@ -4,7 +4,8 @@
 //! each face as large as the output, turned about the prism's vertical axis (`spin`), tilted
 //! towards or away from the eye (`tilt`) and moved back from it (`back`). Each face is a
 //! window plane in perspective: a homography of the output's physical space onto itself
-//! (the identity for the face shown at rest), its corners always in front of the eye.
+//! (the identity for the face shown at rest), its corners always in front of the eye. A bent
+//! face ([`Prism::bent`]) is flat strips, each with a homography of its own.
 //!
 //! Our own model, from Wayfire's configured values and what its cube shows (推論; no code of
 //! Wayfire's): the eye sees the output at a vertical field of view of 45°, and stands at
@@ -15,9 +16,13 @@
 //!
 //! Pure.
 
+mod bent;
+
 use std::f64::consts::{PI, TAU};
 
 use koke_geom::{Homography, OutputPhysical, Projective, Rect, Size};
+
+pub(crate) use self::bent::BentFace;
 
 /// The vertical field of view of the eye.
 const FIELD_OF_VIEW: f64 = PI / 4.0;
@@ -42,6 +47,8 @@ pub(crate) struct Pose {
     /// How far back from where the face shown fills the output, in half-heights of the
     /// output (at least 0).
     pub(crate) back: f64,
+    /// How far its faces are bent (0 to 1), where the configuration bends them.
+    pub(crate) bend: f64,
 }
 
 impl Pose {
@@ -50,6 +57,7 @@ impl Pose {
         spin: 0.0,
         tilt: 0.0,
         back: 0.0,
+        bend: 0.0,
     };
 
     /// `self` moved `t` of the way (in [0, 1]) to `to`.
@@ -59,6 +67,7 @@ impl Pose {
             spin: lerp(self.spin, to.spin),
             tilt: lerp(self.tilt, to.tilt),
             back: lerp(self.back, to.back),
+            bend: lerp(self.bend, to.bend),
         }
     }
 }
@@ -162,40 +171,43 @@ impl Prism {
     /// full brightness without `light`.
     pub(crate) fn faces(&self, pose: &Pose, light: bool) -> Vec<FaceView> {
         let rect = Rect::from_size(self.size);
-        let eye = self.eye();
+        let middle = [self.size.w() / 2.0, self.size.h() / 2.0, 0.0];
         let mut seen: Vec<(f64, FaceView)> = (0..self.faces)
             .filter_map(|index| {
-                let placed = self.placed(index, pose).rows();
-                // The face's middle and its normal (towards its front) in the eye's space.
-                let (w, h) = (self.size.w() / 2.0, self.size.h() / 2.0);
-                let middle =
-                    [0, 1, 2].map(|row| placed[row][0] * w + placed[row][1] * h + placed[row][3]);
-                let normal = [0, 1, 2].map(|row| placed[row][2]);
-                let to_eye = [-middle[0], -middle[1], eye - middle[2]];
-                let length = to_eye.iter().map(|v| v * v).sum::<f64>().sqrt();
-                let facing = normal.iter().zip(&to_eye).map(|(n, v)| n * v).sum::<f64>() / length;
+                let facing = self.facing(index, pose, middle, [0.0, 1.0]);
                 if facing.is_nan() || facing <= FACING {
                     return None;
                 }
                 let map = self.map(index, pose);
                 map.project(rect).ok().filter(|quad| quad.faces_front())?;
-                let brightness = if light {
-                    AMBIENT + (1.0 - AMBIENT) * facing.min(1.0)
-                } else {
-                    1.0
+                let face = FaceView {
+                    index,
+                    map,
+                    brightness: lit(facing, light),
                 };
-                Some((
-                    middle[2],
-                    FaceView {
-                        index,
-                        map,
-                        brightness,
-                    },
-                ))
+                Some((self.in_eye_space(index, pose, middle)[2], face))
             })
             .collect();
         seen.sort_by(|a, b| b.0.total_cmp(&a.0));
         seen.into_iter().map(|(_, face)| face).collect()
+    }
+
+    /// The point `at` of the space of face `index` (its plane at 0), in the eye's space.
+    fn in_eye_space(&self, index: usize, pose: &Pose, at: [f64; 3]) -> [f64; 3] {
+        let [x, y, z, _] = self.placed(index, pose).rows();
+        [x, y, z].map(|row| row[0] * at[0] + row[1] * at[1] + row[2] * at[2] + row[3])
+    }
+
+    /// The cosine between the way from the point `at` of the space of face `index` to the eye
+    /// and the level `normal` of a surface there: right along the face, and out of it.
+    fn facing(&self, index: usize, pose: &Pose, at: [f64; 3], normal: [f64; 2]) -> f64 {
+        let [x, y, z] = self.in_eye_space(index, pose, at);
+        let to_eye = [-x, -y, self.eye() - z];
+        let placed = self.placed(index, pose).rows();
+        let normal = [0, 1, 2].map(|row| placed[row][0] * normal[0] + placed[row][2] * normal[1]);
+        let length = |v: [f64; 3]| v.iter().map(|v| v * v).sum::<f64>().sqrt();
+        let along: f64 = normal.iter().zip(&to_eye).map(|(n, v)| n * v).sum();
+        along / (length(normal) * length(to_eye))
     }
 
     /// The face nearest the front at `spin`, and the spin that brings it there (the nearest
@@ -233,6 +245,15 @@ impl Prism {
                     .map(|(x, y)| map.homogeneous(koke_geom::Point::new(x, y))[2])
             })
             .collect()
+    }
+}
+
+/// The brightness of what stands at the cosine `facing` to the way to the eye, with `light`.
+fn lit(facing: f64, light: bool) -> f64 {
+    if light {
+        AMBIENT + (1.0 - AMBIENT) * facing.clamp(0.0, 1.0)
+    } else {
+        1.0
     }
 }
 
@@ -390,6 +411,7 @@ mod tests {
                                 spin: f64::from(spin_step) * TAU / 72.0,
                                 tilt: f64::from(tilt_step) * MAX_TILT / 4.0,
                                 back,
+                                bend: 0.0,
                             };
                             for w in prism.corner_ws(&pose) {
                                 least = least.min(w);
@@ -456,6 +478,7 @@ mod tests {
             spin,
             tilt,
             back: OPEN_BACK,
+            bend: 0.0,
         };
         assert!(towards(middle(pose(FRAC_PI_2, 0.0)), [1.0, 0.0, 0.0]));
         let (s, c) = FRAC_PI_4.sin_cos();
@@ -477,11 +500,13 @@ mod tests {
                 spin: 0.9,
                 tilt: 0.3,
                 back: OPEN_BACK,
+                bend: 0.0,
             },
             Pose {
                 spin: -0.7,
                 tilt: -MAX_TILT,
                 back: 0.4,
+                bend: 0.0,
             },
         ] {
             let prism = uhd();

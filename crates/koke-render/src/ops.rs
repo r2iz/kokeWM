@@ -32,7 +32,7 @@
 //! window's glass while fx bends it).
 //!
 //! A sky ([`DrawOp::Sky`]) shows an image by the direction each pixel is seen in, behind a
-//! cube.
+//! cube. What a cube's bent face shows is drawn in pieces ([`DrawOp::Pieces`]).
 
 use koke_color::{AdaptKind, OutputAdapt, SurfaceDecode, YcbcrDecode};
 use koke_geom::{Buffer, Framebuffer, Homography, Point, Rect, Size, Transform};
@@ -42,6 +42,7 @@ use crate::backdrop::BackdropKey;
 mod blur;
 mod mesh;
 mod paint;
+mod piece;
 mod sky;
 mod user;
 
@@ -54,6 +55,7 @@ pub use paint::{
     BlendMode, Gradient, GradientShape, GradientStop, ImageAnchor, ImageFit, ImagePaint, Paint,
     Straight,
 };
+pub use piece::Piece;
 pub use sky::{SkyDraw, SkyWrap};
 pub use user::{MAX_MESH_VALUES, MAX_PLANE_VALUES, UserDraw, UserSecond, UserSurface, UserValues};
 
@@ -692,6 +694,17 @@ pub enum DrawOp<T> {
         /// The drawn parts of `draw.dst`.
         damage: Vec<Rect<i32, Framebuffer>>,
     },
+    /// Draws `op`, a [`DrawOp::Plane`], a [`DrawOp::Sdf`] or a [`DrawOp::Paint`], in `pieces`
+    /// (any other operation inside draws nothing): each draws what `op` would with the piece's
+    /// map in place of its own, at the pixels whose centers lie in the piece. A piece's edges
+    /// are hard: two that share an edge draw every pixel along it once. `op` still covers its
+    /// own edges, where a piece reaches past them.
+    Pieces {
+        /// What is drawn.
+        op: Box<DrawOp<T>>,
+        /// Its parts.
+        pieces: Vec<Piece>,
+    },
     /// Draws `op` mixed with the scene by `blend` instead of source-over (m6-plan 4.3a): `op`
     /// is a [`DrawOp::Solid`], a blending [`DrawOp::Texture`], a [`DrawOp::Plane`], a
     /// [`DrawOp::Sdf`] or a [`DrawOp::Paint`]; any other operation inside draws nothing. A
@@ -797,7 +810,7 @@ impl<T> DrawOp<T> {
                 UserSecond::Clear | UserSecond::Backdrop(_) => (Some(tex), None),
             },
             DrawOp::Paint { paint, .. } => (paint.texture(), None),
-            DrawOp::Blended { op, .. } => op.texture_pair(),
+            DrawOp::Pieces { op, .. } | DrawOp::Blended { op, .. } => op.texture_pair(),
             DrawOp::Clear { .. }
             | DrawOp::Solid { .. }
             | DrawOp::Backdrop { .. }
@@ -832,7 +845,7 @@ impl<T> DrawOp<T> {
                 adapt: adapts(draw.adapt),
                 ..ColorPaths::NONE
             },
-            DrawOp::Blended { op, .. } => op.color_paths(),
+            DrawOp::Pieces { op, .. } | DrawOp::Blended { op, .. } => op.color_paths(),
             // A user's shader reads the decoded layer's samples as they are (m7-plan 4.7).
             DrawOp::Clear { .. }
             | DrawOp::Solid { .. }
@@ -863,7 +876,7 @@ impl<T> DrawOp<T> {
             | DrawOp::Sky { damage, .. }
             | DrawOp::User { damage, .. }
             | DrawOp::Mesh { damage, .. } => damage,
-            DrawOp::Blended { op, .. } => op.damage(),
+            DrawOp::Pieces { op, .. } | DrawOp::Blended { op, .. } => op.damage(),
         }
     }
 }

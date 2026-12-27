@@ -30,6 +30,7 @@ use crate::elements::effect::{
     BackdropEffect, EffectOps, FillPaint, GlassBlur, MeshEffect, PlaneEffect, PlaneTexture,
     RoundedArea, SdfShape, ShapePlace, UserSecond, UserShade, UserSurface,
 };
+use crate::elements::fold::Piece;
 use crate::elements::scanout::ScanoutOps;
 use crate::elements::sky::SkyLook;
 use crate::output::PresentError;
@@ -70,6 +71,8 @@ pub(crate) struct VkFrame<'frame, 'buffer> {
     warped: bool,
     /// How the draws mix with the scene, between `EffectOps::begin_blend` and `end_blend`.
     blend: Option<BlendMode>,
+    /// What the draws are cut in, between `EffectOps::begin_pieces` and `end_pieces`.
+    pieces: Option<Vec<koke_render::ops::Piece>>,
 }
 
 impl<'frame, 'buffer> VkFrame<'frame, 'buffer> {
@@ -112,6 +115,7 @@ impl<'frame, 'buffer> VkFrame<'frame, 'buffer> {
             filters,
             encode,
             blend: None,
+            pieces: None,
         }
     }
 
@@ -180,10 +184,10 @@ impl<'frame, 'buffer> VkFrame<'frame, 'buffer> {
         Ok(())
     }
 
-    /// Records `op` (mixed by the blend set, if any) in the cursor's draws while they are
-    /// recorded, otherwise in both the GPU frame and the scene's repair.
+    /// Records `op` (in the pieces set, mixed by the blend set, if any) in the cursor's draws
+    /// while they are recorded, otherwise in both the GPU frame and the scene's repair.
     fn record(&mut self, op: DrawOp<koke_render::Texture>) {
-        let op = aero::blended(self.blend, op);
+        let op = aero::blended(self.blend, aero::in_pieces(self.pieces.as_deref(), op));
         match &mut self.cursor {
             Some(cursor) => cursor.ops.push(op),
             None => {
@@ -680,6 +684,14 @@ impl EffectOps for &mut VkFrame<'_, '_> {
 
     fn end_blend(&mut self) {
         self.blend = None;
+    }
+
+    fn begin_pieces(&mut self, pieces: &[Piece]) {
+        self.pieces = Some(self.space.pieces(pieces).unwrap_or_default());
+    }
+
+    fn end_pieces(&mut self) {
+        self.pieces = None;
     }
 }
 

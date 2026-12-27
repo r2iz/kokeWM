@@ -551,6 +551,7 @@ fn a_window_shown_only_on_a_cube_face_gets_its_decoration_pieces() {
                 windows,
                 panels: true,
                 fill: Id::new(),
+                fold: None,
             };
         } else {
             scene.cube = Some(SceneCube {
@@ -561,6 +562,7 @@ fn a_window_shown_only_on_a_cube_face_gets_its_decoration_pieces() {
                 faces: vec![SceneFace {
                     part: 0,
                     map: Homography::identity(),
+                    fold: None,
                     brightness: 1.0,
                     fill: Id::new(),
                     windows,

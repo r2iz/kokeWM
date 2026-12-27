@@ -22,14 +22,16 @@
 //!   it back to the group the output shows. It is gone once it came forward and the policy
 //!   answered. Escape turns it back the same way, asking nothing. The switch under the cube
 //!   does not slide.
-//! - **Draws** each face straight in perspective (`elements::cube`): no offscreen of its own,
-//!   so nothing on the GPU to give back or draw again after a device rebuild, which ends it
-//!   anyway (J-1187); the sky behind it is [`super::sky`]'s. Every frame of its output that
-//!   draws it uses its trial.
+//! - **Draws** each face straight in perspective (`elements::cube`), a bent one strip by strip
+//!   (`elements::fold`): no offscreen of its own, so nothing on the GPU to give back or draw
+//!   again after a device rebuild, which ends it anyway (J-1187); the sky behind it is
+//!   [`super::sky`]'s. Every frame of its output that draws it uses its trial.
 //!
-//! Wayfire's `deform` (1 in the user's configuration) bends the faces; ours are flat (m4-plan
-//! 3 の 12: a window plane's homography only; J-1189).
+//! Wayfire's `deform` bends the faces: ours are flat unless `[effects.cube] deform` names a form
+//! ([`prism`]'s bent faces). They bend as the cube opens and are flat again when it has closed.
 
+#[cfg(all(test, feature = "gpu-tests"))]
+mod bent_gpu_tests;
 pub(super) mod declared;
 #[cfg(all(test, feature = "gpu-tests"))]
 mod gpu_time;
@@ -37,20 +39,22 @@ pub(super) mod prism;
 #[cfg(all(test, feature = "testkit"))]
 mod tests;
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use koke_anim::Curve;
-use koke_geom::{GlobalLogical, Point, Rect, Size};
+use koke_geom::{GlobalLogical, Homography, Point, Rect, Size};
 use koke_time::{Clock as _, MonoTime};
 use smithay::backend::renderer::Color32F;
 use smithay::backend::renderer::element::Id;
 
-use self::prism::{MAX_TILT, MAX_ZOOM, OPEN_BACK, Pose, Prism};
+use self::prism::{BentFace, MAX_TILT, MAX_ZOOM, OPEN_BACK, Pose, Prism};
 use super::Mode;
 use super::machine::Phase;
 use crate::app::State;
 use crate::app::effects::Effect;
-use crate::config::Easing;
+use crate::config::{Deform, Easing};
+use crate::elements::folded::SceneFold;
 use crate::elements::scene::{SceneCover, SceneCube, SceneFace};
 use crate::input::{AxisFrame, OutputId};
 use crate::wm::groups::GroupId;
@@ -87,8 +91,12 @@ pub(super) struct Cube {
     /// The button that opened it is down: the pointer turns it.
     held: bool,
     closing: Option<Closing>,
+    /// How its faces bend, as configured when it opened.
+    deform: Deform,
     /// The ids of the faces' black, by face.
     fills: Vec<Id>,
+    /// Those of the shades over them while they are bent.
+    shades: Vec<Id>,
     background: Id,
     /// The target of its output's latest frame that drew it.
     drawn: Option<MonoTime>,
@@ -121,11 +129,15 @@ impl Cube {
                 };
                 closing.from.towards(&to, motion.progress(closing.start, t))
             }
-            None => Pose {
-                spin: self.spin,
-                tilt: self.tilt,
-                back: motion.progress(self.opened, t) * (OPEN_BACK + self.zoom),
-            },
+            None => {
+                let open = motion.progress(self.opened, t);
+                Pose {
+                    spin: self.spin,
+                    tilt: self.tilt,
+                    back: open * (OPEN_BACK + self.zoom),
+                    bend: open,
+                }
+            }
         }
     }
 
@@ -236,7 +248,9 @@ impl State {
         let step = -std::f64::consts::TAU / groups.len() as f64;
         self.overview.cube = Some(Cube {
             output,
+            deform: self.config().effects.cube.deform,
             fills: groups.iter().map(|_| Id::new()).collect(),
+            shades: groups.iter().map(|_| Id::new()).collect(),
             groups,
             shown,
             spin: 0.0,
@@ -532,20 +546,32 @@ impl State {
         let cube = self.overview.cube.as_ref()?;
         let pose = cube.pose(target, &motion);
         let n = cube.groups.len();
-        let faces = prism
-            .faces(&pose, look.light)
-            .into_iter()
-            .map(|face| {
-                let group = cube.groups[(cube.shown + face.index) % n];
-                SceneFace {
-                    part: face.index,
-                    map: face.map,
-                    brightness: face.brightness as f32,
-                    fill: cube.fills[face.index].clone(),
-                    windows: self.face_windows(id, Some(group)),
-                }
-            })
-            .collect();
+        let face = |index: usize, map, fold, brightness: f64| {
+            let group = cube.groups[(cube.shown + index) % n];
+            SceneFace {
+                part: index,
+                map,
+                fold,
+                brightness: brightness as f32,
+                fill: cube.fills[index].clone(),
+                windows: self.face_windows(id, Some(group)),
+            }
+        };
+        let faces = match prism.bent(&pose, cube.deform, look.light) {
+            Some(bent) => (bent.into_iter())
+                .map(|BentFace { index, fold, .. }| {
+                    let brightness = fold.brightest();
+                    let fold = SceneFold {
+                        fold: Rc::new(fold),
+                        shade: cube.shades[index].clone(),
+                    };
+                    face(index, Homography::identity(), Some(fold), brightness)
+                })
+                .collect(),
+            None => (prism.faces(&pose, look.light).iter())
+                .map(|flat| face(flat.index, flat.map, None, flat.brightness))
+                .collect(),
+        };
         let [r, g, b, a] = look.background.premultiplied();
         let background = SceneCover {
             id: cube.background.clone(),

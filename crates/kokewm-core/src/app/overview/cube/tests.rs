@@ -8,6 +8,8 @@
 //! package's declared cube, `Cube.cs`, through its pointer entry); today's Rust cube stays as
 //! the parity tool's reference (`parity::cube_tests`).
 
+mod bent;
+
 use std::time::Duration;
 
 use koke_geom::{OutputPhysical, Point, Rect};

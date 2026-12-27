@@ -26,7 +26,7 @@ use koke_geom::{
 };
 use koke_render::ops::{
     BackdropEffect as RenderEffect, CornerRadii, CrossfadeDraw, DrawOp, Filter, MeshDraw,
-    PlaneDraw, PlanePlace, Premultiplied, RoundedRect, Sampling, ScanoutOp,
+    Piece as RenderPiece, PlaneDraw, PlanePlace, Premultiplied, RoundedRect, Sampling, ScanoutOp,
     SdfShape as RenderShape, SkyDraw, TextureColor, TextureDraw,
 };
 use smithay::backend::allocator::Fourcc as DrmFourcc;
@@ -37,6 +37,7 @@ use super::formats::is_opaque;
 use crate::elements::effect::{
     BackdropEffect, MeshEffect, PlaneEffect, PlaneTexture, RoundedArea, SdfShape, ShapePlace,
 };
+use crate::elements::fold::Piece;
 use crate::elements::sky::SkyLook;
 use crate::geom_bridge::{
     buffer_size_from_smithay, buffer_src_from_smithay, rect_from_smithay, size_from_smithay,
@@ -548,6 +549,19 @@ impl<T> PlaneSource<T> {
     )
 )]
 impl FrameSpace {
+    /// `EffectOps::begin_pieces`: `pieces` on the framebuffer.
+    pub(crate) fn pieces(&self, pieces: &[Piece]) -> Option<Vec<RenderPiece>> {
+        let physical = self.physical_map()?;
+        let on_framebuffer = |piece: &Piece| {
+            let [a, b, c, d] = piece.part.map(|p| physical.map(p).ok());
+            Some(RenderPiece {
+                part: [a?, b?, c?, d?],
+                map: framebuffer_homography(&physical, &piece.map)?,
+            })
+        };
+        pieces.iter().map(on_framebuffer).collect()
+    }
+
     /// The map of output-physical points onto the framebuffer.
     pub(crate) fn physical_map(&self) -> Option<Homography<OutputPhysical, Framebuffer>> {
         let size = self.output()?.size();
@@ -1209,6 +1223,41 @@ mod tests {
     ];
 
     const RED: Color32F = Color32F::new(0.5, 0.0, 0.0, 0.5);
+
+    /// Under every output transform a piece is drawn on the framebuffer where it is on the
+    /// output, turned, whole: its corners and its middle.
+    #[test]
+    fn pieces_turn_with_the_output() {
+        let piece = Piece {
+            part: [(10.0, 5.0), (70.0, 8.0), (12.0, 55.0), (66.0, 60.0)]
+                .map(|(x, y)| Point::new(x, y)),
+            map: Homography::from_rows([[0.9, 0.1, 4.0], [-0.05, 1.1, 7.0], [1e-3, 2e-4, 1.0]]),
+        };
+        for t in TRANSFORMS {
+            let s = FrameSpace {
+                output_size: (300, 200).into(),
+                render_transform: t,
+            };
+            let physical = s.physical_map().expect("a map");
+            let drawn = s.pieces(&[piece]).expect("pieces");
+            let [on_framebuffer] = &drawn[..] else {
+                panic!("{t:?}: {drawn:?}");
+            };
+            let middle = Point::new(40.0, 32.0);
+            let points = piece.part.into_iter().chain([middle]);
+            let mapped = (on_framebuffer.part.into_iter())
+                .chain([physical.map(middle).expect("on the framebuffer")]);
+            for (p, q) in points.zip(mapped) {
+                let seen = piece.map.map(p).expect("seen");
+                let seen = physical.map(seen).expect("on the framebuffer");
+                let drawn = on_framebuffer.map.map(q).expect("drawn");
+                assert!(
+                    (drawn.x() - seen.x()).hypot(drawn.y() - seen.y()) < 1e-9,
+                    "{t:?}: {drawn:?} for {seen:?}"
+                );
+            }
+        }
+    }
 
     /// The output shows each direction of the sky at the same point, whichever of the eight
     /// ways it is turned.

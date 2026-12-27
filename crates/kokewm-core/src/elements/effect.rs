@@ -23,6 +23,7 @@ use smithay::{
 use super::color::ColorRenderer;
 use super::commit::{DebugText, DrawnBits};
 use super::cursor::CursorOps;
+use super::fold::Piece;
 use super::scanout::ScanoutOps;
 use super::sky::SkyLook;
 use crate::geom_bridge::{rect_from_smithay, rect_to_smithay};
@@ -1130,4 +1131,13 @@ pub(crate) trait EffectOps {
         )
     )]
     fn end_blend(&mut self);
+
+    /// The draws until [`EffectOps::end_pieces`] draw in `pieces`, each through the piece's map
+    /// in place of the draw's own (what lies on a bent face of the cube: `elements::fold`):
+    /// planes, shapes and fills; anything else drawn between draws nothing. A second call
+    /// replaces the first.
+    fn begin_pieces(&mut self, pieces: &[Piece]);
+
+    /// The draws are whole again.
+    fn end_pieces(&mut self);
 }

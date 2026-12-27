@@ -29,7 +29,8 @@
 //!   the color behind it (`background`); Wayfire's values of the same names, `zoom` read as
 //!   our distance (J-1188). Over that color, the sky ([`SkydomeConfig`]): the PNG file
 //!   `skydome_texture` names (absolute, or from the home directory with `~/`; none if empty,
-//!   as by default), which goes round mirrored or, without `skydome_mirror`, once.
+//!   as by default), which goes round mirrored or, without `skydome_mirror`, once. How its
+//!   faces bend while it is open (`deform`, a [`Deform`]: not at all by default).
 //! - `[effects.client_blur]`: the blur clients ask for behind their surfaces
 //!   (`protocols::background_effect`): whether it is drawn (`enabled`), the `radius` of its
 //!   Gaussian (the deviation, in logical pixels, 0 to 64: none at 0, else an output's glasses
@@ -100,6 +101,21 @@ pub(crate) struct CubeConfig {
     pub(crate) speed_zoom: f64,
     /// Behind the cube.
     pub(crate) background: Rgba8,
+    pub(crate) deform: Deform,
+}
+
+/// How the faces of an open cube bend (Wayfire's `deform`).
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(field_identifier, rename_all = "lowercase")]
+pub(crate) enum Deform {
+    /// Flat faces.
+    #[default]
+    None,
+    /// The faces make one round column.
+    Cylinder,
+    /// The faces curve inward between the cube's edges.
+    Star,
 }
 
 impl Default for CubeConfig {
@@ -118,6 +134,7 @@ impl Default for CubeConfig {
             speed_spin_vert: 0.02,
             speed_zoom: 0.07,
             background: Rgba8([0x1A, 0x1A, 0x1A, 0xFF]),
+            deform: Deform::None,
         }
     }
 }
@@ -399,6 +416,10 @@ struct CubeSettings {
     #[cfg_attr(test, schemars(pattern(COLOR_PATTERN)))]
     #[garde(skip)]
     background: Option<String>,
+    /// Shape of the open cube's faces: flat ("none"), one round column ("cylinder"), or curved
+    /// inward between the edges ("star").
+    #[garde(skip)]
+    deform: Option<Deform>,
     /// PNG image shown as the sky behind the cube: an absolute path, or one that starts with ~/.
     /// Empty shows only the background color.
     #[garde(skip)]
@@ -536,6 +557,7 @@ impl Settings {
                 speed_spin_vert: self.cube.speed_spin_vert.unwrap_or(d.cube.speed_spin_vert),
                 speed_zoom: self.cube.speed_zoom.unwrap_or(d.cube.speed_zoom),
                 background,
+                deform: self.cube.deform.unwrap_or(d.cube.deform),
             },
             skydome: skydome_texture.map(|path| SkydomeConfig {
                 texture: PathBuf::from(path),
@@ -839,13 +861,14 @@ grid_resolution = 6
                 speed_spin_vert: 0.02,
                 speed_zoom: 0.07,
                 background: Rgba8([0x1A, 0x1A, 0x1A, 0xFF]),
+                deform: Deform::None,
             }
         );
         let config = parse(
             "[effects.cube]\nzoom = 1.5\nlight = false\n\
              opening = { duration_ms = 200, curve = \"linear\" }\n\
              speed_spin_horiz = 0.01\nspeed_spin_vert = 0.03\nspeed_zoom = 0.1\n\
-             background = \"#000000\"\n",
+             background = \"#000000\"\ndeform = \"cylinder\"\n",
         )
         .expect("a configuration");
         assert_eq!(
@@ -861,9 +884,16 @@ grid_resolution = 6
                 speed_spin_vert: 0.03,
                 speed_zoom: 0.1,
                 background: Rgba8([0, 0, 0, 0xFF]),
+                deform: Deform::Cylinder,
             }
         );
+        for (name, deform) in [("none", Deform::None), ("star", Deform::Star)] {
+            let config = parse(&format!("[effects.cube]\ndeform = \"{name}\"\n"));
+            assert_eq!(config.expect("a configuration").effects.cube.deform, deform);
+        }
         for text in [
+            "[effects.cube]\ndeform = \"sphere\"\n",
+            "[effects.cube]\ndeform = 1\n",
             "[effects.cube]\nzoom = -2\n",
             "[effects.cube]\nzoom = 11\n",
             "[effects.cube]\nspeed_spin_horiz = 0\n",

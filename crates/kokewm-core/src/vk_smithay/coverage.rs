@@ -685,6 +685,7 @@ mod tests {
                     | DrawOp::MeshGlass { .. }
                     | DrawOp::Paint { .. }
                     | DrawOp::Sky { .. }
+                    | DrawOp::Pieces { .. }
                     | DrawOp::Blended { .. } => {
                         unreachable!("the model draws no textures, backdrops, planes or shapes")
                     }
