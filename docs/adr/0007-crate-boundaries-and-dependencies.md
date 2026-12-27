@@ -38,6 +38,7 @@
 |---|---|
 | `koke-time`、`koke-geom`、`koke-color`、`koke-ir`、`koke-ipc` | なし |
 | `koke-resource`、`koke-timing`、`koke-policy`、`koke-dbus`、`koke-pipewire` | `koke-time` |
+| `koke-correction` | `koke-color` |
 | `koke-anim` | `koke-time`、`koke-geom`、`koke-ir` |
 | `koke-gpu` | `koke-resource` |
 | `koke-render` | `koke-gpu`、`koke-color`、`koke-geom`、`koke-resource`、`koke-time` |

@@ -55,6 +55,7 @@ mod auto_hdr;
 mod callbacks;
 mod changes;
 pub(crate) mod color;
+mod corrections;
 mod fd_retry;
 pub(crate) mod hdr;
 pub(crate) mod hdr_toggle;
@@ -68,6 +69,7 @@ mod leases;
 mod mirror;
 pub(crate) mod outputs;
 mod power;
+mod ramps;
 mod roundtrip;
 mod session;
 mod start;
@@ -83,6 +85,7 @@ use std::io::{self, Write as _};
 use std::ops::{Deref, DerefMut};
 use std::os::fd::OwnedFd;
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use calloop::{EventLoop, LoopHandle, LoopSignal};
@@ -111,6 +114,7 @@ use super::cli::{BackendConfig, LaunchConfig, ValidationMode};
 use super::clock::MonotonicClock;
 use super::clock_log;
 use super::control::{BackendControl, ConfigureMode, ControlError};
+use super::corrections::Corrections;
 use super::deadline::DeadlineTimer;
 use super::debug_scene::{DebugScene, PatternColor};
 use super::deferred::AppData;
@@ -157,7 +161,7 @@ use crate::output::configure::{
     ConfigureError, DesiredColor, DesiredOutputs, HeadId, KmsStep, PlanError, Power,
 };
 use crate::output::drm::{
-    DrmPresenter, KmsScanout, ScanoutChain, ScanoutError, refused_for_session,
+    DrmPresenter, KmsScanout, ScanoutChain, ScanoutError, ShownAgain, refused_for_session,
 };
 use crate::output::planes::Capture as PlaneCapture;
 use crate::output::render_state::{FrameError, FrameOutcome, RENDER_FAILED, show_frame};
@@ -220,6 +224,8 @@ pub(crate) struct TtyApp<C: ScanoutChain, K: KmsSession + ConnectorColors, V: Vt
     hotplug: TtyHotplug<K>,
     /// The connectors that are not the desktop's, and the clients' leases of them.
     leases: Leases,
+    /// The LUTs of the files that `wishes` corrects the monitors' colors with.
+    corrections: Corrections,
     /// `outputs.toml` asked for a monitor no CRTC is left for while a lease has one: it is read
     /// again once a lease gave one back.
     reload_waits_for_lease: bool,
@@ -312,6 +318,11 @@ pub(crate) struct TtyApp<C: ScanoutChain, K: KmsSession + ConnectorColors, V: Vt
     vrr_policies: vrr::HeadPolicies,
     /// Wakes the loop when a head's VRR debounce or cooldown ends.
     vrr_timer: DeadlineTimer<Self>,
+    /// Wakes the loop for the next turn of a head's gamma ramp, and when `leaving_until` comes.
+    ramp_timer: DeadlineTimer<Self>,
+    /// kokeWM asked for another VT with the gamma ramps off the CRTCs: until the session is
+    /// paused, or this time (`ramps`).
+    leaving_until: Option<MonoTime>,
     auto_hdr_timer: DeadlineTimer<Self>,
     auto_hdr: auto_hdr::Policies,
     handle: LoopHandle<'static, Self>,
@@ -496,6 +507,10 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             wishes,
             hotplug,
             leases,
+            corrections: Corrections::new(cfg.dirs.config.clone().unwrap_or_default(), {
+                let signal = signal.clone();
+                Arc::new(move || signal.wakeup())
+            }),
             reload_waits_for_lease: false,
             hotplug_timer: DeadlineTimer::new(handle.clone(), Self::on_hotplug_timer),
             desired: desired.clone(),
@@ -548,6 +563,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             kms_order: KmsOrder::new(),
             vrr_policies: vrr::HeadPolicies::default(),
             vrr_timer: DeadlineTimer::new(handle.clone(), Self::on_vrr_timer),
+            ramp_timer: DeadlineTimer::new(handle.clone(), Self::on_ramp_timer),
+            leaving_until: None,
             auto_hdr_timer: DeadlineTimer::new(handle.clone(), Self::on_auto_hdr_timer),
             auto_hdr: auto_hdr::Policies::new(color.manual_hdr),
             handle,
@@ -732,7 +749,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let Some(h) = self.heads.get_mut(head) else {
             return;
         };
-        let is_repeat = h.output.presenter().repeat_pending();
+        let again = h.output.presenter().shows_again();
         let frame = match h.output.presenter_mut().flipped() {
             Ok(Some(frame)) => frame,
             // A stale vblank (the presenter logs it).
@@ -745,14 +762,14 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             }
         };
         let received = self.runtime.now();
-        if !is_repeat {
+        if again.is_none() {
             h.planes.flipped(frame.frame.id);
             h.recent
                 .flipped(frame.frame.id, time.monotonic(), received, frame.vrr);
         }
         self.kms_order.flip_done(crtc);
         let (frame, output, async_flip) = (frame.frame, h.id, frame.async_flip);
-        if !is_repeat && self.recovery.deadline().is_some() {
+        if again.is_none() && self.recovery.deadline().is_some() {
             self.recovery.flipped(output, frame);
             self.arm_recovery_timer();
         }
@@ -784,7 +801,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             );
         }
         let t = self.flip_time(time, now);
-        self.vrr_flip_completed(head, t, sequence, is_repeat);
+        match again {
+            Some(ShownAgain::Ramp) => self.vrr_ramp_flipped(head, sequence),
+            Some(ShownAgain::Repeat) => self.vrr_flip_completed(head, t, sequence, true),
+            None => self.vrr_flip_completed(head, t, sequence, false),
+        }
         let desired_vrr = self.heads.vrr(head).is_some_and(vrr::HeadVrr::wanted);
         // The flip may have applied VRR, or let it go: the clock paces by it, and the frame
         // is told at its refresh.
@@ -792,7 +813,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         let Some(h) = self.heads.get_mut(head) else {
             return;
         };
-        let decision = if is_repeat {
+        let decision = if again.is_some() {
             h.clock.complete_flip(t, now)
         } else {
             if std::mem::take(&mut h.locked_flip) {
@@ -919,6 +940,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.runtime.state_mut().agent_display_failed();
         self.pause_leases();
         self.kms.pause();
+        self.leaving_until = None;
         self.kms_order.paused();
         for (_, h) in self.heads.iter_mut() {
             let state = self.runtime.state_mut();
@@ -1200,7 +1222,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 // `n` is the active period's number, 1 for the start's.
                 let n = self.session.resumes() + 1;
                 tracing::info!(vt, n, "switching to VT");
-                if let Err(e) = self.vt.switch_vt(vt) {
+                if let Err(e) = self.leave_for_vt(vt) {
                     tracing::warn!(%e, "the VT switch failed");
                 }
             }
@@ -1351,6 +1373,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             cursor_plane,
             h.output.cursor_rest(),
         );
+        facts.lut = h.output.scene().corrected_by().cloned();
         // A cursor-only update waits for the content: a frame that would change only the
         // cursor plane is dropped (m5a-plan 3 の 16).
         facts.cursor_plane_hdr_verified = h.output.presenter().hdr_cursor_verified();
@@ -1802,6 +1825,8 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
         self.tell_no_desktop();
         self.follow_auto_hdr();
         self.follow_output_settings();
+        self.follow_corrections();
+        self.follow_luts();
         self.follow_device_config();
         self.follow_keyboard_leds();
         self.runtime.state_mut().follow_restored_windows();
@@ -1898,6 +1923,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             }
         }
         self.follow_mirrors();
+        self.follow_ramps();
         self.render_due();
         // The captures drawn on offscreens of their own (ADR-010 decision 5).
         if !self.stop.is_stopping() && !self.recovery.blocks_rendering() {
@@ -3031,8 +3057,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     BackendControl for TtyApp<C, K, V>
 {
     fn switch_vt(&mut self, vt: u32) -> Result<(), ControlError> {
-        self.vt
-            .switch_vt(vt)
+        self.leave_for_vt(vt)
             .map_err(|e| ControlError::Refused(Box::new(e)))
     }
 
@@ -3258,15 +3283,16 @@ impl<K: KmsSession + ConnectorColors> ReleasedOnDrop<K> {
     }
 
     /// Lets the device go, once: puts the SDR default back on each connector with another
-    /// color state written while the session is there (the outcome is logged per connector:
-    /// `color restore ok`, or `color restore skipped: session paused` without writing), then
-    /// pauses the device.
+    /// color state or a gamma ramp written while the session is there (the outcome is logged
+    /// per connector: `color restore ok`, or `color restore skipped: session paused` without
+    /// writing), then pauses the device.
     pub(crate) fn release(&mut self) {
         if self.released {
             return;
         }
         self.released = true;
         for connector in self.kms.colored() {
+            self.kms.want_ramp(connector, None);
             match self.kms.on(connector).restore_default() {
                 Restored::Written(read_back) => {
                     tracing::info!(connector, ?read_back, "color restore ok");
@@ -3363,11 +3389,14 @@ mod tests {
 
     use super::ReleasedOnDrop;
     use crate::assert_census_eq;
+    use crate::backend::tty::color::ramp::GAMMA_BLOB;
     use crate::backend::tty::color::writer::CommitMode;
     use crate::backend::tty::color::{
-        Colorspace, ConnectorColor as _, ConnectorColorState, HdrStaticMetadata,
+        Colorspace, ConnectorColor as _, ConnectorColorState, ConnectorRamps as _,
+        HdrStaticMetadata,
     };
     use crate::backend::tty::kms::KmsSession as _;
+    use crate::output::correction::GammaRamp;
     use crate::testkit::fake_color_kms::{FakeColorKms, dp2};
     use crate::testkit::fake_tty::FakeKms;
     use crate::testkit::log_capture::{CapturedLog, LoggedEvent, capture};
@@ -3709,5 +3738,30 @@ mod tests {
         assert_eq!(edid, None);
         assert_eq!(one_line(&log, EDID_UNREAD).level, Level::WARN);
         assert_eq!(edid_or_none(Ok(Some(vec![1, 2]))), Some(vec![1, 2]));
+    }
+
+    /// ADR-046 decision 7: a ramp on the CRTC of an SDR output, and one HDR holds back, are
+    /// gone with the device, whose next master would show them.
+    #[test]
+    fn a_release_leaves_no_gamma_ramp_on_the_crtc() {
+        let ramp = GammaRamp::from_table(&vec![9; 3 * dp2::GAMMA_LUT_SIZE as usize]);
+        for state in [SDR, hdr()] {
+            let journal = TtyJournal::new();
+            let census = Census::default();
+            let mut kms = device_counted(&journal, &census);
+            let color = kms.color_kms();
+            kms.want_ramp(dp2::CONNECTOR, ramp.clone());
+            kms.apply(&SDR).expect("the ramp comes with the color");
+            assert_ne!(color.borrow().value(dp2::CRTC, dp2::GAMMA_LUT), Some(0));
+            kms.apply(&state).expect("the color");
+
+            let ((), log) = capture(|| kms.release());
+
+            one_line(&log, "color restore ok");
+            let color = color.borrow();
+            assert_eq!(color.value(dp2::CRTC, dp2::GAMMA_LUT), Some(0));
+            assert!(color.owned_blobs().is_empty(), "{state:?}");
+            assert_eq!(census.snapshot().count(GAMMA_BLOB), 0);
+        }
     }
 }

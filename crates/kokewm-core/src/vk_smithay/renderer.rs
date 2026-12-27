@@ -698,11 +698,15 @@ impl VkRenderer {
             .take_shown_cursor()
             .map(|region| space.capture_region(region))
             .filter(|region| !region.is_empty());
+        scene.prepare_correction(&mut self.renderer)?;
         let parts = scene.frame_parts_mut();
         let mut recorder = match framebuffer.target() {
             Some(target) => self.renderer.frame(parts.buffer, parts.backdrops, target),
             None => self.renderer.offscreen_frame(parts.buffer, parts.backdrops),
         };
+        if let Some(correction) = parts.correction {
+            correction.apply(&mut recorder)?;
+        }
         recorder.dither_scanout(blue_noise);
         recorder.allow_single_pass(single_pass);
         if clear_stale {

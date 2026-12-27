@@ -31,7 +31,7 @@
 
 - [エージェントの操作 API とリモート入力の検討経緯](remote-input-and-agent-plan.md) — wayvnc での操作は[実装済み](../daily-use.md#wayvnc-から操作する)です。
 - [HDR 出力のカーソル](../adr/0009-hdr-output-cursor.md) — 白の明るさと輪郭を実機で確認してから承認します。
-- 夜間の色温度調整 — `wlr-gamma-control` を公開していないため、wlsunset などは使えません。HDR と直接スキャンアウトを考慮すると、kokeWM の色変換に組み込む案が有力です。
+- HDR 出力での夜間の色温度調整 — SDR の出力では[使えます](../daily-use.md#夜間に画面の色を暖かくする)。HDR10 の間は元の色のままです。PQ の信号の上で変換する案は [ADR-046](../adr/0046-gamma-control.md) の「検討した代替案」にあります。
 - カスタムモード — EDID にない解像度やリフレッシュレートを指定する機能です。2026-12-24 に当面は不要と判断しました。実装する場合は、確認がなければ元のモードに戻す仕組みが必要です。[ADR-030](../adr/0030-shell-protocols.md) の決定 21 に従い、output-management からの要求も適用しません。
 
 2026-12-24 に加えた機能の多くは、実機や実際のアプリでの確認待ちです。確認項目は [ADR-035](../adr/0035-small-window-protocols-and-tier-7.md) から [ADR-044](../adr/0044-drm-lease-for-vr-headsets.md) の「未確認」に記載しています。スリープとロックは [ADR-024](../adr/0024-portal-and-dbus-faces.md) の決定 12 と 20 を、実際の logind とモニターで確かめます。

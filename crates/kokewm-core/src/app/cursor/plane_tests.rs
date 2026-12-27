@@ -381,6 +381,7 @@ impl PlaneOutput {
     pub(super) fn wish(&self, scene: &SceneSnapshot) -> PlaneWish {
         let output = OutputFacts {
             encode: EncodeFacts::of(self.state.encode()),
+            lut: None,
             depth: Depth::Bits8,
             transform: self.frame.transform(),
             capture: Capture::None,
@@ -403,6 +404,7 @@ impl PlaneOutput {
             framebuffer_effect: false,
             post_pass: false,
             cursor: scene_cursor_facts(scene, self.frame.scale()),
+            cursor_corrected: false,
             cursor_decoration: (scene.cursor_decoration.as_ref())
                 .filter(|_| scene.policy_cursor_alone().is_none())
                 .map(|_| DecorationFacts::default()),

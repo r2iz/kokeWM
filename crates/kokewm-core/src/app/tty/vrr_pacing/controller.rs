@@ -230,6 +230,11 @@ impl HeadVrrPacing {
         );
     }
 
+    /// A flip that is neither a frame's nor a repeat's completed ([`LfcController::skip_vblank`]).
+    pub(crate) fn on_other_flip(&mut self, vblank_seq: Option<u32>) {
+        self.lfc.skip_vblank(vblank_seq);
+    }
+
     /// A present or flip failed: cancels pending repeats cleanly.
     pub(crate) fn on_present_failed(&mut self) {
         self.repeat_blocked = true;

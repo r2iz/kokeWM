@@ -39,7 +39,7 @@ Smithay の実装が要件を満たさずパッチが必要な場合、プロト
 | `xdg-dialog-v1` | クライアントがオブジェクトを破棄せずに終了すると、サーフェスが解放されない(ADR-035) |
 | `drm-lease-v1` | `DrmDevice` を直接受け取り、その場で貸し出しの可否を返す([ADR-044](0044-drm-lease-for-vr-headsets.md)) |
 
-`xdg-session-management-v1` と `xdg-toplevel-drag-v1` は Smithay に実装がないため、同じ場所に実装した。
+`xdg-session-management-v1`、`xdg-toplevel-drag-v1`、`wlr-gamma-control-unstable-v1`([ADR-046](0046-gamma-control.md)) は Smithay に実装がないため、同じ場所に実装した。
 
 ### 4. 新しいパッチはユーザーの承認を得る
 

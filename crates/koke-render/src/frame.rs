@@ -11,6 +11,7 @@ use koke_gpu::{
 };
 
 use crate::backdrop::{BackdropKey, Backdrops};
+use crate::correction::ScanoutLut;
 use crate::encode::{CursorDraw, EncodeDest, EncodeTarget, Encoded};
 use crate::offscreen::Phase;
 use crate::ops::{BackdropEffect, ColorPaths, DrawOp, Glass, ScanoutOp, UserSecond};
@@ -133,6 +134,20 @@ impl FrameRecorder<'_> {
     /// Dither RGB at final scanout quantization. Captures retain their own encode.
     pub fn dither_scanout(&mut self, enabled: bool) {
         self.list.blue_noise = enabled;
+    }
+
+    /// Shows the frame's own target through `lut` (ADR-048): the code values of its encode, of
+    /// what [`FrameRecorder::draw_on_scanout`] draws on it and of its cursor, before the
+    /// dither. An HDR target shows its colors as they are, and so does every capture. The
+    /// frame encodes what its damage says: a caller whose LUT changed encodes the whole
+    /// target. `lut` is of the frame's renderer. An error if the pipelines, made for the first
+    /// corrected target of its format, cannot be: the frame is then not corrected.
+    pub fn correct_scanout(&mut self, lut: &ScanoutLut) -> Result<(), RenderError> {
+        if let Some(target) = self.target {
+            self.renderer.prepare_correction(target.encode_format())?;
+            self.list.correction = Some(lut.correction());
+        }
+        Ok(())
     }
 
     /// Lets the frame go to its target in a single pass where that writes the same bytes: its
@@ -935,8 +950,10 @@ fn submit(
         | Source::BlurredBackdrop { .. }
         | Source::BlurLevel { .. }
         | Source::CursorCover
+        | Source::Correction
         | Source::Blank => None,
     };
+    let lut = list.correction.as_ref().map(|correction| &correction.tex);
     let mut cursor_drawn = None;
     let mut refused = vec![false; encodes.len()];
     for pass in &plan.passes {
@@ -1065,17 +1082,23 @@ fn submit(
                     refused[*target] = true;
                     continue;
                 }
+                let lut = lut.filter(|_| reads_correction(pass));
                 let inputs: Vec<Input<'_>> = std::iter::once(scene.image())
                     .chain(tile)
                     .map(Input::Image)
+                    .chain(lut.map(|lut| lut.input(None)))
                     .collect();
+                let last = inputs.len() - 1;
                 record_pass(
                     &mut s,
                     dest.target(),
                     pass,
                     &inputs,
                     |kind| pipeline(kind, Some(dest.encode_format())),
-                    scene_input,
+                    |source| match source {
+                        Source::Correction => Some((last, Filter::Nearest)),
+                        source => scene_input(source),
+                    },
                 )?;
                 s.mark_time(encode.pass.tag());
             }
@@ -1108,6 +1131,9 @@ fn submit(
                     let image = scene.cursor_cover().image();
                     inputs.push(Input::Image(image.expect("the cover pass drew it")));
                 }
+                let correction = inputs.len();
+                let lut = lut.filter(|_| reads_correction(pass));
+                inputs.extend(lut.map(|lut| lut.input(None)));
                 record_pass(
                     &mut s,
                     dest.target(),
@@ -1115,8 +1141,10 @@ fn submit(
                     &inputs,
                     |kind| pipeline(kind, Some(dest.encode_format())),
                     |source| {
-                        if source == Source::CursorCover {
-                            return Some((cover, Filter::Nearest));
+                        match source {
+                            Source::CursorCover => return Some((cover, Filter::Nearest)),
+                            Source::Correction => return Some((correction, Filter::Nearest)),
+                            _ => {}
                         }
                         let (tex, filter) = scanout_source(&list.scanout, source)?;
                         let index = textures.iter().position(|t| t.same(tex));
@@ -1168,6 +1196,13 @@ fn submit(
         refused,
         user_drawn: Vec::new(),
     })
+}
+
+/// Whether a draw of `pass` reads the image of the target's 3D LUT.
+fn reads_correction(pass: &DrawPass) -> bool {
+    pass.draws
+        .iter()
+        .any(|d| d.second == Some(Source::Correction))
 }
 
 /// The size of `tex` if its texels are 8-bit codes, which a target of 8 bits can hold as they
@@ -1658,6 +1693,7 @@ fn op_source(ops: &[DrawOp<Texture>], source: Source) -> Option<(PassTexture<'_>
         | Source::WarpedScene { .. }
         | Source::CursorTile
         | Source::CursorCover
+        | Source::Correction
         | Source::Blank => return None,
     };
     let tex = ops[op]

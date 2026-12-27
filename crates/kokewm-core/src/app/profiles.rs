@@ -24,6 +24,7 @@ use koke_geom::{
 use koke_timing::FlickerPolicyMode;
 use tracing::warn;
 
+use crate::app::corrections::CorrectionFiles;
 use crate::output::configure::{
     ColorOverrides, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadId, HeadIdentity, Mode,
     Power,
@@ -242,6 +243,7 @@ impl OutputSettings {
 pub(crate) struct Profile {
     pub(crate) matcher: HeadMatch,
     pub(crate) settings: OutputSettings,
+    pub(crate) correction: CorrectionFiles,
     pub(crate) mirror: Mirroring,
 }
 
@@ -303,6 +305,8 @@ impl Profiles {
                 let profile = Profile {
                     matcher: HeadMatch::alone(identity, connected, over.map(|p| &p.matcher)),
                     settings: over.map_or(settings, |p| settings.over(p.settings)),
+                    correction: over
+                        .map_or_else(CorrectionFiles::default, |p| p.correction.clone()),
                     mirror: over
                         .map_or_else(Mirroring::default, |p| p.mirror.of_one(identity, connected)),
                 };
@@ -325,6 +329,13 @@ impl Profiles {
         self.matching(identity)
             .map(|index| self.outputs[index].mirror.clone())
             .unwrap_or_default()
+    }
+
+    /// The files that correct the colors of the monitor of `identity` ([`Self::matching`]), if
+    /// it has any.
+    fn correction(&self, identity: &HeadIdentity) -> Option<&CorrectionFiles> {
+        let files = &self.outputs[self.matching(identity)?].correction;
+        (!files.is_empty()).then_some(files)
     }
 
     /// Whether the profile of the monitor of `identity` ([`Self::matching`]) can be for no other.

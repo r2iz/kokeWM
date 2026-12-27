@@ -151,9 +151,9 @@ pub(crate) struct SceneSnapshot {
     /// The surfaces the planes may scan out, once the plane policy tried the frame's
     /// candidates ([`SceneSnapshot::scanout_facts`]); `None`: no surface is offered to a plane.
     pub(crate) scanout: Option<ScanoutTarget>,
-    /// Plane-only encoded pixels, of the plain cursor or of [`Self::plane_picture`]. The
-    /// renderer still draws the original cursor on refusal.
-    pub(crate) hdr_cursor: Option<smithay::backend::renderer::element::memory::MemoryBuffer>,
+    /// The pixels of the plain cursor, or of [`Self::plane_picture`], as the output's encode shows
+    /// them, for its plane alone. The renderer still draws the original cursor on refusal.
+    pub(crate) encoded_cursor: Option<smithay::backend::renderer::element::memory::MemoryBuffer>,
     /// For the plane alone: [`Self::cursor`] and [`Self::cursor_decoration`] as one picture,
     /// which the same frame draws in place of both if the plane does not take it.
     pub(crate) joined_cursor: Option<ScenePlanePicture>,
@@ -254,7 +254,7 @@ impl SceneSnapshot {
 
     /// The picture that the cursor plane is to show on `out` if a cursor of the policy's is in
     /// it, alone or joined with the plain cursor: here alone is it chosen, for what offers it
-    /// and for what encodes it for an output ([`Self::hdr_cursor`]). `None` for one that shows
+    /// and for what encodes it for an output ([`Self::encoded_cursor`]). `None` for one that shows
     /// at another size than its own.
     pub(crate) fn plane_picture(&self, out: &OutputFrame) -> Option<ScenePlanePicture> {
         if let Some(joined) = &self.joined_cursor {
@@ -303,6 +303,7 @@ impl SceneSnapshot {
                     .any(|o| matches!(o, SceneOverlay::Backdrop(_))),
                 post_pass: self.post.as_ref().is_some_and(|post| post.warp.is_some()),
                 cursor,
+                cursor_corrected: false,
                 cursor_decoration: (self.cursor_decoration.as_ref())
                     .filter(|_| self.policy_cursor_alone().is_none())
                     .map(|_| DecorationFacts::default()),

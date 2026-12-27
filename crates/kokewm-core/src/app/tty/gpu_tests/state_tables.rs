@@ -1136,7 +1136,7 @@ const DP4: HeadId = HeadId(535);
 
 impl Session {
     /// The chain of `head`.
-    fn chain_of(&mut self, head: HeadId) -> &mut FakeScanout<HostAllocator> {
+    pub(super) fn chain_of(&mut self, head: HeadId) -> &mut FakeScanout<HostAllocator> {
         self.app
             .heads
             .get_mut(head)

@@ -285,6 +285,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             self.wishes = self.wishes_with_heads_that_came(&facts, &came);
         }
         self.wishes = self.wishes.followed(self.configured.heads());
+        self.follow_corrections();
         self.want_connected_heads();
     }
 

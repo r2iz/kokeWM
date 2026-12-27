@@ -24,6 +24,7 @@ use super::{
     HeadMatch, MirrorProblem, MirrorWish, OutputSettings, Overrides, Profiles, left_behind, mirror,
     mirror_candidates, resolve,
 };
+use crate::app::corrections::CorrectionFiles;
 use crate::app::power::{PowerAsk, PowerHold};
 use crate::output::configure::{
     ColorOverrides, DesiredColor, DesiredOutput, DesiredOutputs, Head, HeadId, HeadIdentity, Power,
@@ -444,6 +445,11 @@ impl OutputWishes {
             .for_head(id)
             .and_then(|s| s.blue_noise)
             .unwrap_or_default()
+    }
+
+    /// The files that correct the colors of the monitor of `id`, if its profile names any.
+    pub(crate) fn correction(&self, id: &HeadIdentity) -> Option<&CorrectionFiles> {
+        self.saved.correction(id)
     }
 
     /// Whether the monitor of `id` opts in to atomic async page flips (default false).

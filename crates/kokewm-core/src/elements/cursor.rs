@@ -99,7 +99,8 @@ pub(crate) struct CursorElement<R: Renderer> {
     pieces: Vec<CursorPiece<R>>,
     /// Offered to the cursor plane.
     plane: bool,
-    hdr: Option<MemoryBuffer>,
+    /// The pixels the cursor plane shows instead of the cursor's own ([`Self::encoded_pixels`]).
+    encoded: Option<MemoryBuffer>,
 }
 
 impl<R: EffectRenderer + ImportAll> CursorElement<R> {
@@ -198,7 +199,7 @@ where
         let [piece] = &self.pieces[..] else {
             return None;
         };
-        if let Some(memory) = &self.hdr {
+        if let Some(memory) = &self.encoded {
             if self.geometry.size != (memory.size().w, memory.size().h).into()
                 || piece.alpha() != 1.0
                 || !match piece {
@@ -265,7 +266,8 @@ pub(crate) struct CursorIdentity {
     plane: bool,
     /// The next element is offered to the cursor plane.
     offer: bool,
-    hdr: Option<MemoryBuffer>,
+    /// The pixels the cursor plane shows instead of the cursor's own ([`Self::encoded_pixels`]).
+    encoded: Option<MemoryBuffer>,
     /// The pixels of the image last asked for, in memory.
     memory: Option<ImageMemory>,
 }
@@ -315,7 +317,7 @@ impl Default for CursorIdentity {
             pieces: Vec::new(),
             plane: false,
             offer: false,
-            hdr: None,
+            encoded: None,
             memory: None,
         }
     }
@@ -333,11 +335,12 @@ impl CursorIdentity {
         self.offer = offer;
     }
 
-    pub(crate) fn hdr_pixels(&mut self, memory: Option<&MemoryBuffer>) {
+    /// The cursor plane shows `memory` instead of the cursor's own pixels, while it is offered.
+    pub(crate) fn encoded_pixels(&mut self, memory: Option<&MemoryBuffer>) {
         let next = memory.filter(|_| self.offer);
-        if next.map(|m| m.as_ptr()) != self.hdr.as_ref().map(|m| m.as_ptr()) {
+        if next.map(|m| m.as_ptr()) != self.encoded.as_ref().map(|m| m.as_ptr()) {
             self.commit.increment();
-            self.hdr = next.cloned();
+            self.encoded = next.cloned();
         }
     }
 
@@ -427,7 +430,7 @@ impl CursorIdentity {
             geometry,
             pieces,
             plane,
-            hdr: self.hdr.clone(),
+            encoded: self.encoded.clone(),
         })
     }
 }

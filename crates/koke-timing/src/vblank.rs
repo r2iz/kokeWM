@@ -424,6 +424,11 @@ impl VblankClock {
         self.retry_at.is_some()
     }
 
+    /// Since when a flip is pending, if one is.
+    pub fn flip_pending_since(&self) -> Option<MonoTime> {
+        self.flip_pending_since
+    }
+
     /// Pending redraw, including a throttled cursor. Callbacks alone need no draw.
     pub fn has_redraw(&self) -> bool {
         self.damage.is_some() || self.cursor_since.is_some()
@@ -686,13 +691,15 @@ impl VblankClock {
             self.repeat_due = true;
         }
 
+        // A pending flip's end looks at both again.
+        let limiter_timer = (!flip_pending).then_some(self.limiter_hold_at).flatten();
         let repeat_timer = (!flip_pending).then_some(self.repeat_at).flatten();
         let timer = [
             self.flip_deadline(),
             self.retry_at,
             self.callback_at,
             self.cursor_due(),
-            self.limiter_hold_at,
+            limiter_timer,
             repeat_timer,
         ]
         .into_iter()

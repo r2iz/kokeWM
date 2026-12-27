@@ -927,7 +927,7 @@ fn overlays_cover_the_windows_and_the_cursor_covers_them() {
         declared: None,
         sky: None,
         scanout: None,
-        hdr_cursor: None,
+        encoded_cursor: None,
         joined_cursor: None,
         surface_colors: None,
         ghosts: Vec::new(),
@@ -1770,7 +1770,7 @@ fn an_offered_cursor_reads_the_scene_only_without_pixels_for_the_plane() {
         ..PlaneFlags::COMPOSITE
     };
     let refused = SceneSnapshot {
-        hdr_cursor: Some(MemoryBuffer::new(Fourcc::Argb8888, (8, 8))),
+        encoded_cursor: Some(MemoryBuffer::new(Fourcc::Argb8888, (8, 8))),
         ..cursor_scene(0.5)
     };
     for (what, scene_shown, flags, single) in [

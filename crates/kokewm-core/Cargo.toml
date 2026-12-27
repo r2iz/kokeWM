@@ -38,6 +38,7 @@ koke-timing.workspace = true
 koke-anim.workspace = true
 koke-geom.workspace = true
 koke-color.workspace = true
+koke-correction.workspace = true
 koke-resource.workspace = true
 koke-gpu.workspace = true
 koke-render.workspace = true

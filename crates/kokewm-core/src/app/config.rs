@@ -12,10 +12,12 @@ mod tests;
 use std::env;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 pub(crate) use source::{ConfigChanged, ConfigSource};
 
 use super::State;
+use super::corrections;
 use super::dirs::Dirs;
 use super::effects::Effect;
 use super::overview::sky::image;
@@ -391,7 +393,9 @@ impl ConfigCheck {
     /// and reports what it found: to `out` if kokeWM can use it (or there is none: the
     /// defaults apply), else to `err` with one line per problem. The directory's
     /// `outputs.toml`, if there is one, is read too. Returns the exit code: 0 if both are
-    /// usable, 1 if not.
+    /// usable, 1 if not. A file that `outputs.toml` corrects an output's colors with and that
+    /// cannot be used is reported to `err` and is no failure: kokeWM starts, and shows the
+    /// output uncorrected.
     pub fn run(&self, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         let given = Dirs {
             config: self.dir.clone(),
@@ -455,12 +459,27 @@ fn check_skydome(path: &Path, config: &Config, err: &mut dyn Write) {
     }
 }
 
+/// How long [`ConfigCheck::run`] waits for the files that correct the outputs' colors: a login
+/// waits for it, and one of them may be on a network mount that does not answer.
+const COLOR_FILES_PATIENCE: Duration = Duration::from_secs(5);
+
 /// `outputs.toml` of `dir`, if there is one, for [`ConfigCheck::run`]: its exit code.
 fn check_outputs_file(dir: &Path, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     match profiles::file::load(dir) {
-        Ok(Some(_)) => {
+        Ok(Some(profiles)) => {
             let path = dir.join(profiles::file::FILE_NAME);
             let _ = writeln!(out, "kokewm: {}: ok", path.display());
+            let files = profiles.outputs.iter().map(|profile| &profile.correction);
+            let problems = corrections::check(dir, files, COLOR_FILES_PATIENCE);
+            for (problem, number) in problems.into_iter().zip(1..) {
+                if let Some(e) = problem {
+                    let _ = writeln!(
+                        err,
+                        "kokewm: outputs.toml, [[output]] {number}: its colors will not be \
+                         corrected: {e}"
+                    );
+                }
+            }
             0
         }
         Ok(None) => 0,

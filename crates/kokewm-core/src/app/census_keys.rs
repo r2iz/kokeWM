@@ -152,6 +152,10 @@ pub const SHELL_WORKSPACE_MANAGERS: CensusKey = CensusKey::new("shell.workspace_
 /// `get_output_power` on an output that is there until they are told `failed`, are
 /// destroyed, or their client goes (m6-plan 4.4a; `app::power`).
 pub const SHELL_OUTPUT_POWERS: CensusKey = CensusKey::new("shell.output_powers");
+/// The clients' gamma controls (wlr-gamma-control) that hold an output's gamma, from their
+/// `gamma_size` until they are told `failed`, are destroyed, or their client goes
+/// (`app::gamma_control`; ADR-046).
+pub const SHELL_GAMMA_CONTROLS: CensusKey = CensusKey::new("shell.gamma_controls");
 /// The clients' idle inhibitors (zwp_idle_inhibitor_v1), from `create_inhibitor` until they
 /// are destroyed or their surface's data goes (at once when their client goes;
 /// `app::idle`; judgment-log 138). Whether one holds the idleness back (its surface shown on

@@ -73,6 +73,8 @@ impl ClientCaps {
     pub(crate) const VIRTUAL_POINTER: Self = Self(1 << 13);
     /// `wp_drm_lease_device_v1`.
     pub(crate) const DRM_LEASE: Self = Self(1 << 14);
+    /// `zwlr_gamma_control_manager_v1`.
+    pub(crate) const GAMMA_CONTROL: Self = Self(1 << 15);
     /// What every client of the listening socket holds.
     pub(crate) const ORDINARY: Self = Self::SESSION_LOCK
         .union(Self::DATA_CONTROL)
@@ -85,7 +87,8 @@ impl ClientCaps {
         .union(Self::WORKSPACE)
         .union(Self::OUTPUT_MANAGEMENT)
         .union(Self::OUTPUT_POWER)
-        .union(Self::DRM_LEASE);
+        .union(Self::DRM_LEASE)
+        .union(Self::GAMMA_CONTROL);
     /// What a client of the listening socket holds: the ordinary privileges, and the mark of
     /// xwayland-satellite's connection when it is the satellite's (J-4280).
     pub(crate) const fn listening(satellite: bool) -> Self {
@@ -99,7 +102,7 @@ impl ClientCaps {
     /// What a client of a security context holds (a sandboxed application).
     pub(crate) const SANDBOXED: Self = Self::NONE;
 
-    const NAMES: [(Self, &'static str); 15] = [
+    const NAMES: [(Self, &'static str); 16] = [
         (Self::INPUT_METHOD, "input_method"),
         (Self::VIRTUAL_KEYBOARD, "virtual_keyboard"),
         (Self::VIRTUAL_POINTER, "virtual_pointer"),
@@ -114,6 +117,7 @@ impl ClientCaps {
         (Self::OUTPUT_MANAGEMENT, "output_management"),
         (Self::OUTPUT_POWER, "output_power"),
         (Self::DRM_LEASE, "drm_lease"),
+        (Self::GAMMA_CONTROL, "gamma_control"),
         (Self::XWAYLAND, "xwayland"),
     ];
 
@@ -172,7 +176,7 @@ mod tests {
     use crate::testkit::client::TestClient;
     use crate::testkit::fixture::Fixture;
 
-    const ALL: [ClientCaps; 15] = [
+    const ALL: [ClientCaps; 16] = [
         ClientCaps::INPUT_METHOD,
         ClientCaps::VIRTUAL_KEYBOARD,
         ClientCaps::VIRTUAL_POINTER,
@@ -187,6 +191,7 @@ mod tests {
         ClientCaps::OUTPUT_MANAGEMENT,
         ClientCaps::OUTPUT_POWER,
         ClientCaps::DRM_LEASE,
+        ClientCaps::GAMMA_CONTROL,
         ClientCaps::XWAYLAND,
     ];
 
@@ -208,6 +213,7 @@ mod tests {
             "output_management",
             "output_power",
             "drm_lease",
+            "gamma_control",
             "xwayland",
         ];
         for (cap, name) in ALL.into_iter().zip(names) {
@@ -238,7 +244,7 @@ mod tests {
             format!("{:?}", ClientCaps::ORDINARY | ClientCaps::INPUT_METHOD),
             "{input_method, virtual_keyboard, virtual_pointer, session_lock, data_control, capture, \
              toplevel_list, security_context, toplevel_management, workspace, \
-             output_management, output_power, drm_lease}"
+             output_management, output_power, drm_lease, gamma_control}"
         );
     }
 

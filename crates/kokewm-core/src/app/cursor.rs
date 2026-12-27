@@ -54,10 +54,10 @@ pub(super) mod declared;
 #[cfg(all(test, feature = "testkit"))]
 mod decoration_tests;
 mod drawn;
+pub(super) mod encoded;
 pub(super) mod facts;
 #[cfg(all(test, feature = "gpu-tests"))]
 mod gpu_tests;
-pub(super) mod hdr;
 pub(crate) mod live;
 #[cfg(all(test, feature = "testkit"))]
 mod live_frame_tests;

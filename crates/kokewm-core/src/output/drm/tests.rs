@@ -40,6 +40,7 @@ use crate::testkit::tty_journal::{DeviceState, TtyEntry, TtyJournal};
 
 mod async_flip;
 mod cursor_plane;
+mod ramp;
 mod vrr;
 
 const W: i32 = 64;

@@ -16,6 +16,10 @@
 
 [`koke-color`](../../crates/koke-color/src/lib.rs) はサーフェスの色を共通の色空間へ変換する。ウィンドウごとのトーンマッピングや色域の調整は出力の特性に合わせる。最後に出力ごとの `EncodePlan` を使って SDR や HDR の信号に変換する。
 
+gammastep などのガンマランプはシェーダーではかけず、CRTC の `GAMMA_LUT` に書く。合成の後に効くため、直接スキャンアウトとカーソルプレーンはそのまま使え、キャプチャには写らない。[`app::gamma_control`](../../crates/kokewm-core/src/app/gamma_control.rs) が出力ごとのランプを持ち、[`tty::ramps`](../../crates/kokewm-core/src/app/tty/ramps.rs) がフレームの合間にランプだけのフリップで書く。[ADR-046](../adr/0046-gamma-control.md) を参照。
+
+モニターごとの色の補正は、1 つの 3D LUT にまとめてエンコードの直後にかける。補正した出力では、プレーンの直接スキャンアウトとシングルパスの描画を使わない。カーソルは CPU で補正した画素をプレーンに載せる。`outputs.toml` が指定するファイルは [`app::corrections`](../../crates/kokewm-core/src/app/corrections.rs) が専用のスレッドで読み、[`koke-correction`](../../crates/koke-correction/src/lib.rs) が LUT にする。[`tty::corrections`](../../crates/kokewm-core/src/app/tty/corrections.rs) がモニターごとの LUT を持ち、[`koke_render::ScanoutLut`](../../crates/koke-render/src/correction.rs) が GPU の画像を持つ。[ADR-048](../adr/0048-output-color-correction.md) を参照。
+
 シーンバッファで再描画する領域と、出力先バッファで更新する領域は異なる。[変更履歴](../../crates/koke-render/src/history/mod.rs) を使って、出力先が保持しているフレームからの差分を求める。
 
 | 出力先の buffer age | 更新範囲 |

@@ -36,7 +36,7 @@ use smithay::backend::drm::{DrmError, DrmNode, DrmSurface};
 
 use super::color;
 use crate::backend::tty::atomic_plan::EndState;
-use crate::backend::tty::color::ConnectorColorState;
+use crate::backend::tty::color::{ConnectorColorState, ConnectorRamps};
 use crate::backend::tty::device_test::{self, TestError};
 use crate::backend::tty::edid::vrr::{VrrRange, VrrRangeError};
 use crate::backend::tty::edid::{self, HdrSink};
@@ -84,6 +84,10 @@ pub(crate) trait HeadKms {
 
     /// The CRTCs leased to a client (`LeaseKms`), which no head may take.
     fn leased_crtcs(&self) -> BTreeSet<u32>;
+
+    /// `connector`'s chain is gone: the gamma ramp of the output it showed goes from the CRTC
+    /// it was on ([`ConnectorRamps::drop_ramp`]), before another chain takes either.
+    fn drop_ramp(&mut self, connector: u32);
 }
 
 /// The KMS device of the TTY mode as the configurator drives it: a head's chain is a
@@ -110,6 +114,10 @@ impl HeadKms for DeviceHeads<'_> {
 
     fn leased_crtcs(&self) -> BTreeSet<u32> {
         LeaseKms::leased_crtcs(self.kms)
+    }
+
+    fn drop_ramp(&mut self, connector: u32) {
+        ConnectorRamps::drop_ramp(self.kms, connector);
     }
 }
 
@@ -578,6 +586,9 @@ impl<K: HeadKms, H: ChainHolder<K>> OutputConfigurator for TtyConfigurator<'_, K
 impl<K: HeadKms, H: ChainHolder<K>> TtyConfigurator<'_, K, H> {
     fn turn_off(&mut self, head: HeadId) {
         self.holder.release(head);
+        if let Some(connector) = self.heads.connectors.get(&head) {
+            self.kms.drop_ramp(connector.id);
+        }
         self.heads.driven.remove(&head);
         tracing::info!(connector = self.heads.name(head), "head turned off");
     }

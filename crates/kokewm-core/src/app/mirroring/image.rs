@@ -68,7 +68,7 @@ impl SourceScene {
         scene.scanout_overlays.clear();
         scene.scanout_shapes.clear();
         scene.scanout = None;
-        scene.hdr_cursor = None;
+        scene.encoded_cursor = None;
         scene.joined_cursor = None;
         scene.captures.clear();
         Self {

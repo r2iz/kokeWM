@@ -8,6 +8,7 @@
 
 use super::{Rig, SETTLE_FRAMES};
 use crate::output::PresentOutcome;
+use crate::output::drm::ShownAgain;
 use crate::output::vrr::{ModesetVrr, VrrState, VrrTry};
 use crate::testkit::fake_scanout::CommitFailure;
 use crate::testkit::tty_journal::TtyEntry;
@@ -271,7 +272,7 @@ fn repeat_keeps_the_displayed_planes_and_does_not_draw_or_carry_vrr_changes() {
     rig.journal.take();
     let last = rig.presenter.last_queued();
     assert!(rig.presenter.repeat_current().unwrap());
-    assert!(rig.presenter.repeat_pending());
+    assert_eq!(rig.presenter.shows_again(), Some(ShownAgain::Repeat));
     assert!(!rig.presenter.repeat_current().unwrap());
     assert!(rig.presenter.flip_pending());
     assert!(rig.present().is_err());
@@ -280,7 +281,7 @@ fn repeat_keeps_the_displayed_planes_and_does_not_draw_or_carry_vrr_changes() {
     assert!(!repeat.armed_async && !repeat.requested_async && !repeat.async_flip);
     assert_eq!(rig.presenter.last_queued(), last);
     assert!(!rig.presenter.flip_pending());
-    assert!(!rig.presenter.repeat_pending());
+    assert_eq!(rig.presenter.shows_again(), None);
     assert_eq!(rig.journal.take(), [TtyEntry::Queue { modeset: false }]);
     idle(&mut rig);
     rig.presenter.try_vrr(false).unwrap();
@@ -299,7 +300,7 @@ fn vrr_repeat_refusal_and_abandon_leave_the_displayed_frame_in_place() {
     assert!(!rig.presenter.flip_pending());
     assert!(rig.presenter.repeat_current().unwrap());
     assert!(rig.presenter.abandon_flip().unwrap().is_some());
-    assert!(!rig.presenter.repeat_pending());
+    assert_eq!(rig.presenter.shows_again(), None);
     assert_eq!(rig.presenter.flipped().unwrap(), None);
     assert_eq!(rig.presenter.last_queued(), last);
     idle(&mut rig);

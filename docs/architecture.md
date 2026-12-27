@@ -55,7 +55,7 @@ X11 のディスプレイ番号を確保するときは、[ソケットの管理
 | 分野 | ライブラリ |
 |---|---|
 | 時刻 | [`koke-time`](../crates/koke-time/src/lib.rs) は単調時刻とテスト用の時計、[`koke-timing`](../crates/koke-timing/src/lib.rs) は出力ごとのフレームクロックと共通のシミュレーション時計を扱う。 |
-| 座標と色 | [`koke-geom`](../crates/koke-geom/src/lib.rs) は座標空間を型で区別する。[`koke-color`](../crates/koke-color/src/lib.rs) は色変換の定義と GPU の結果を比較するための CPU 実装を持つ。 |
+| 座標と色 | [`koke-geom`](../crates/koke-geom/src/lib.rs) は座標空間を型で区別する。[`koke-color`](../crates/koke-color/src/lib.rs) は色変換の定義と GPU の結果を比較するための CPU 実装を持つ。[`koke-correction`](../crates/koke-correction/src/lib.rs) は利用者の ICC プロファイルと `.cube` の LUT を読み、出力の色を補正する 1 つの 3D LUT にまとめる。 |
 | UI | [`koke-ui`](../crates/koke-ui/src/lib.rs) が装飾のレイアウトとヒットテストを行い、[`koke-text`](../crates/koke-text/src/lib.rs) が文字を整形してラスタライズする。 |
 | エフェクト | [`koke-ir`](../crates/koke-ir/src/lib.rs) は中間表現 KIR1 を検証・実行する。[`koke-anim`](../crates/koke-anim/src/lib.rs) は引数で受け取った時刻からアニメーションの状態を計算する。 |
 | GPU | [`koke-render`](../crates/koke-render/src/lib.rs) が描画コマンドを組み立て、[`koke-gpu`](../crates/koke-gpu/src/lib.rs) が Vulkan デバイスと GPU オブジェクトを管理する。 |

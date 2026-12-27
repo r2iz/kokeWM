@@ -36,6 +36,8 @@ pub(crate) mod dp2 {
     pub(crate) const DEGAMMA_LUT: u32 = 26;
     pub(crate) const CTM: u32 = 28;
     pub(crate) const GAMMA_LUT: u32 = 29;
+    /// GAMMA_LUT_SIZE's value: the steps of the CRTC's ramps.
+    pub(crate) const GAMMA_LUT_SIZE: u32 = 1024;
     pub(crate) const VRR_ENABLED: u32 = 25;
 }
 
@@ -69,6 +71,7 @@ pub(crate) fn color_properties(connector: u32, crtc: u32) -> ColorProperties {
         hdr_output_metadata: Some(dp2::HDR_OUTPUT_METADATA),
         max_bpc: Some(dp2::MAX_BPC),
         gamma_lut: Some(dp2::GAMMA_LUT),
+        gamma_steps: Some(dp2::GAMMA_LUT_SIZE),
         degamma_lut: Some(dp2::DEGAMMA_LUT),
         ctm: Some(dp2::CTM),
         link_status: Some(LinkStatusProperty {
@@ -94,7 +97,7 @@ pub(crate) struct FakeColorKms {
     /// The blobs made and not destroyed.
     owned: BTreeSet<BlobId>,
     made: usize,
-    /// (object, property) → value, as the successful blocking commits left them.
+    /// (object, property) → value, as the successful commits but the tests left them.
     values: BTreeMap<(u32, u32), u64>,
     /// (object, property) → value that the driver keeps whatever a commit writes.
     kept: BTreeMap<(u32, u32), u64>,
@@ -265,7 +268,7 @@ impl ColorKms for FakeColorKms {
         if writes.iter().any(|w| self.names_a_missing_blob(w)) {
             return Err(Errno::INVAL.into());
         }
-        if mode == CommitMode::Blocking {
+        if mode != CommitMode::Test {
             for w in writes {
                 self.values.insert((w.object, w.property), w.value);
             }
@@ -298,7 +301,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_blocking_commit_changes_the_values() {
+    fn a_test_changes_no_value() {
         let mut kms = FakeColorKms::new([METADATA]);
 
         kms.commit(&[write(MAX_BPC, 10)], CommitMode::Test).unwrap();
@@ -306,7 +309,11 @@ mod tests {
         kms.commit(&[write(MAX_BPC, 10)], CommitMode::Blocking)
             .unwrap();
         assert_eq!(kms.value(CONNECTOR, MAX_BPC), Some(10));
-        assert_eq!(kms.commits().len(), 2);
+        for (mode, value) in [(CommitMode::Flip, 12), (CommitMode::AtOnce, 8)] {
+            kms.commit(&[write(MAX_BPC, value)], mode).unwrap();
+            assert_eq!(kms.value(CONNECTOR, MAX_BPC), Some(value));
+        }
+        assert_eq!(kms.commits().len(), 4);
     }
 
     #[test]

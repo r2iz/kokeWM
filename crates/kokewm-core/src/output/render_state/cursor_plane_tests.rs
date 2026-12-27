@@ -216,6 +216,7 @@ impl Rig {
     fn wish(&self, scene: &SceneSnapshot) -> PlaneWish {
         let output = OutputFacts {
             encode: EncodeFacts::of(self.state.encode()),
+            lut: None,
             depth: Depth::Bits8,
             transform: self.frame.transform(),
             capture: self.capture,
@@ -238,6 +239,7 @@ impl Rig {
             framebuffer_effect: false,
             post_pass: false,
             cursor: theme_facts(scene),
+            cursor_corrected: false,
             cursor_decoration: None,
             primary_candidate: None,
             overlay_candidates: Vec::new(),

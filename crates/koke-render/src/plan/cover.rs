@@ -12,11 +12,11 @@
 //! As a scanout texture, the cover blends with the target's code values.
 
 use koke_geom::{Buffer, Framebuffer, Rect, Size};
-use koke_gpu::Load;
+use koke_gpu::{ContractError, Load};
 
 use super::{
-    CursorList, CursorPass, Draw, DrawPass, EncodePush, Ndc, PipelineKind, Push, QuadPush,
-    SceneDraws, Source, disjoint,
+    CursorList, CursorPass, Draw, DrawPass, Ndc, QuadPush, ScanoutEncoding, SceneDraws, Source,
+    disjoint,
 };
 use crate::backdrop::BackdropKey;
 use crate::cursor::CursorTile;
@@ -88,27 +88,29 @@ impl<'a, T> Cover<'a, T> {
         }
     }
 
-    /// The draws of the cover on `target`, whose encode is `color`.
-    pub(super) fn draws(&self, target: &Ndc, color: EncodePush) -> impl Iterator<Item = Draw> {
+    /// The draws of the cover on `target`, its colors as `encoding` makes them.
+    pub(super) fn draws(
+        &self,
+        target: &Ndc,
+        encoding: &ScanoutEncoding<'_>,
+    ) -> Result<Vec<Draw>, ContractError> {
         let tile = CursorTile::size_for(self.region.size());
         let of = |part: i32, whole: i32| (f64::from(part) / f64::from(whole)) as f32;
-        let push = Push::ScanoutTexture {
-            quad: QuadPush {
-                dst: target.rect(self.region),
-                color: [1.0; 4],
-                uv_origin: [0.0; 2],
-                uv_s: [of(self.region.width(), tile.w()), 0.0],
-                uv_t: [0.0, of(self.region.height(), tile.h())],
-            },
-            color,
-        };
-        self.at.iter().map(move |&scissor| Draw {
-            pipeline: PipelineKind::ScanoutTexture,
+        let (pipeline, push, second) = encoding.texture(QuadPush {
+            dst: target.rect(self.region),
+            color: [1.0; 4],
+            uv_origin: [0.0; 2],
+            uv_s: [of(self.region.width(), tile.w()), 0.0],
+            uv_t: [0.0, of(self.region.height(), tile.h())],
+        })?;
+        let draw = |&scissor: &Rect<i32, Framebuffer>| Draw {
+            pipeline,
             scissor,
             push,
             source: Some(Source::CursorCover),
-            second: None,
-        })
+            second,
+        };
+        Ok(self.at.iter().map(draw).collect())
     }
 }
 

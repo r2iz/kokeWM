@@ -60,6 +60,12 @@ pub(crate) const DRM_LEASE: XmlCopy = XmlCopy {
     sha256: "18f325e92285473eca0567ea1038abb16849b8638b36e458ff551f3ca68ef80c",
 };
 
+/// wlr-gamma-control-unstable-v1 of wayland-protocols-wlr 0.3.12.
+pub(crate) const GAMMA_CONTROL: XmlCopy = XmlCopy {
+    path: "docs/research/evidence/gamma-control/wlr-gamma-control-unstable-v1.xml",
+    sha256: "4065cbc291a80348b7ef311168fbfb5cf245efe977a6dc32211291ef1a9529a1",
+};
+
 /// xdg-session-management-v1 of wayland-protocols 0.32.13 (staging), which its module's
 /// bindings are generated from (ADR-038).
 pub(crate) const XDG_SESSION_MANAGEMENT: XmlCopy = XmlCopy {

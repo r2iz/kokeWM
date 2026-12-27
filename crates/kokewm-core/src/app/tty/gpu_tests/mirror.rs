@@ -88,7 +88,7 @@ fn start(dir: &tempfile::TempDir) -> Session {
 }
 
 /// A session in which DP-4 mirrors DP-2.
-fn mirrored() -> (Session, tempfile::TempDir) {
+pub(super) fn mirrored() -> (Session, tempfile::TempDir) {
     let dir = outputs("", "mirror = \"DP-2\"");
     (start(&dir), dir)
 }

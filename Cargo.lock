@@ -1196,6 +1196,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "koke-correction"
+version = "0.1.0"
+dependencies = [
+ "koke-color",
+ "proptest",
+ "thiserror",
+]
+
+[[package]]
 name = "koke-dbus"
 version = "0.1.0"
 dependencies = [
@@ -1391,6 +1400,7 @@ dependencies = [
  "jsonschema",
  "koke-anim",
  "koke-color",
+ "koke-correction",
  "koke-dbus",
  "koke-geom",
  "koke-gpu",

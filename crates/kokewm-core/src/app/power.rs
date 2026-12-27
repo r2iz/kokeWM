@@ -242,7 +242,7 @@ impl State {
     }
 
     /// The output of `output`, a client's wl_output, in the outputs table.
-    fn output_of_resource(&self, output: &WlOutput) -> Option<OutputId> {
+    pub(super) fn output_of_resource(&self, output: &WlOutput) -> Option<OutputId> {
         let output = Output::from_resource(output)?;
         self.outputs
             .iter()

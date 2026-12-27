@@ -441,12 +441,17 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
     }
 
     /// Reads `outputs.toml` again (a reload of the configuration) and configures the heads
-    /// for what it asks now, under the runtime changes. A file that cannot be read, or that
-    /// asks for what the heads cannot be driven as, leaves the outputs as they are (a WARN);
-    /// while the session is paused, the activation configures the heads. One no CRTC was left
-    /// for while a lease has one is read again as a lease ends (`serve_leases`).
+    /// for what it asks now, under the runtime changes; the files it corrects their colors with
+    /// are read again too. A file that cannot be read, or that asks for what the heads cannot
+    /// be driven as, leaves the outputs as they are (a WARN); while the session is paused, the
+    /// activation configures the heads. One no CRTC was left for while a lease has one is read
+    /// again as a lease ends (`serve_leases`).
     pub(super) fn reload_outputs(&mut self) {
         self.auto_hdr.reset_timers();
+        self.corrections.read_again();
+        for (_, h) in self.heads.iter_mut() {
+            h.output.scene_mut().forget_refused_correction();
+        }
         self.reload_waits_for_lease = false;
         let wishes = match self.wishes.reloaded() {
             Ok(Some(wishes)) => wishes,

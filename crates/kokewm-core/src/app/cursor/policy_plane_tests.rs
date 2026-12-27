@@ -280,7 +280,7 @@ fn pixels_for_the_plane_alone_are_not_what_a_refusal_draws() {
     let encoded = [0x11; 16 * 16 * 4];
     let memory = MemoryBuffer::from_slice(&encoded, Fourcc::Argb8888, (16, 16));
     let mut scene = fixture.state_mut().scene_for(id);
-    scene.hdr_cursor = Some(memory.clone());
+    scene.encoded_cursor = Some(memory.clone());
     let (_, cursor, drawn) = output.present(&scene);
     assert_eq!(cursor, CursorOutcome::OnPlane);
     assert!(drawn.is_empty(), "{drawn:?}");
@@ -289,7 +289,7 @@ fn pixels_for_the_plane_alone_are_not_what_a_refusal_draws() {
     (output.state.presenter_mut().chain_mut()).refuse_next(PlaneRefusal::Cursor(NotTakenAt::Test));
     fixture.pointer_at(40.0, 20.0);
     let mut scene = fixture.state_mut().scene_for(id);
-    scene.hdr_cursor = Some(memory);
+    scene.encoded_cursor = Some(memory);
     let frames = output.renderer.frames().len();
     let (_, cursor, _) = output.present(&scene);
     assert_eq!(cursor, CursorOutcome::NotTaken(NotTakenAt::Test));

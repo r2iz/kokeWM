@@ -36,6 +36,8 @@ mod bounded_loop;
 mod capture;
 #[path = "gpu_tests/color.rs"]
 mod color;
+#[path = "gpu_tests/correction.rs"]
+mod correction;
 #[path = "gpu_tests/cursor.rs"]
 mod cursor;
 #[path = "gpu_tests/cursor_color.rs"]

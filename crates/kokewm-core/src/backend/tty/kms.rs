@@ -37,13 +37,15 @@ use super::color::request::{
 };
 use super::color::writer::{ColorKms, ColorWriter, CommitMode};
 use super::color::{
-    ColorApplyError, ConnectorColorState, ConnectorColors, HdrStaticMetadata, ReadBack,
+    ColorApplyError, ConnectorColorState, ConnectorColors, ConnectorRamps, HdrStaticMetadata,
+    RampCommit, RampError, ReadBack,
 };
 use super::dp_link::{DpLink, hdr_shortfall};
 
 use super::error::TtyError;
 use super::lease::{LeaseKms, LeasedOut};
 use super::output_choice::{ConnectorFacts, ModeFacts, OutputChoice};
+use crate::output::correction::GammaRamp;
 
 /// What the TTY app needs of the display device while the seat pauses and resumes it, and
 /// what it reads of the heads after a suspend. The device holds no color policy: the app
@@ -324,7 +326,8 @@ impl KmsDevice {
     }
 
     /// `connector`'s color is written with `properties` (of `crtc`) from now on: a writer
-    /// for another CRTC lets its blob go first; one for `crtc` is kept.
+    /// for another CRTC lets its blobs go first (its ramp left that CRTC with the head that
+    /// showed it, `app::tty::ramps`); one for `crtc` is kept.
     fn write_color_with(&mut self, connector: u32, crtc: u32, properties: ColorProperties) {
         if self
             .colors
@@ -424,6 +427,21 @@ impl KmsDevice {
         Ok(read_back)
     }
 
+    /// Does `write` with `connector`'s writer, if it has one, while the device is in use.
+    fn with_ramp_writer(
+        &mut self,
+        connector: u32,
+        write: impl FnOnce(&mut ColorWriter, &mut DeviceColorKms<'_>) -> Result<(), RampError>,
+    ) -> Result<(), RampError> {
+        if self.paused || !self.drm.is_active() {
+            return Err(RampError::paused());
+        }
+        match self.colors.get_mut(&connector) {
+            Some((_, writer)) => write(writer, &mut DeviceColorKms(self.drm.device_fd())),
+            None => Ok(()),
+        }
+    }
+
     /// WARNs once a connector turns to HDR in a mode whose 10 bits per channel do not fit a
     /// DisplayPort HBR3 x 4 link uncompressed (m5b-plan 3 の 29, an estimate): the driver
     /// then lowers the pipe's depth or compresses, which userspace cannot read back.
@@ -473,6 +491,8 @@ impl KmsSession for KmsDevice {
         self.paused = true;
         self.master = false;
         self.drm.pause();
+        // The way back writes each color with its ramp.
+        self.let_ramps_back();
     }
 
     fn activate(&mut self, colors: &[(u32, ConnectorColorState)]) -> Result<(), TtyError> {
@@ -553,6 +573,48 @@ impl ConnectorColors for KmsDevice {
     }
 }
 
+impl ConnectorRamps for KmsDevice {
+    fn ramp_steps(&self, connector: u32) -> Option<u32> {
+        let (_, writer) = self.colors.get(&connector)?;
+        writer.ramp_steps()
+    }
+
+    fn want_ramp(&mut self, connector: u32, ramp: Option<GammaRamp>) {
+        if let Some((_, writer)) = self.colors.get_mut(&connector) {
+            writer.want_ramp(ramp);
+        }
+    }
+
+    fn ramp_due(&self, connector: u32) -> bool {
+        self.colors
+            .get(&connector)
+            .is_some_and(|(_, writer)| writer.ramp_due())
+    }
+
+    /// [`RampError::NotNow`] while the seat has the session paused or the device is not
+    /// active: Smithay, which refuses its own commits then, does not see this one.
+    fn write_ramp(&mut self, connector: u32, commit: RampCommit) -> Result<(), RampError> {
+        self.with_ramp_writer(connector, |writer, kms| writer.write_ramp(kms, commit))
+    }
+
+    fn take_ramp_refusal(&mut self, connector: u32) -> bool {
+        self.colors
+            .get_mut(&connector)
+            .is_some_and(|(_, writer)| writer.take_ramp_refusal())
+    }
+
+    /// As [`write_ramp`](Self::write_ramp).
+    fn withdraw_ramp(&mut self, connector: u32) -> Result<(), RampError> {
+        self.with_ramp_writer(connector, |writer, kms| writer.withdraw_ramp(kms))
+    }
+
+    fn let_ramps_back(&mut self) {
+        for (_, writer) in self.colors.values_mut() {
+            writer.let_ramp_back();
+        }
+    }
+}
+
 impl Drop for KmsDevice {
     fn drop(&mut self) {
         // No ioctl (B3-05): the seat may have paused the device, which is then not to be
@@ -626,13 +688,16 @@ impl ColorKms for DeviceColorKms<'_> {
     }
 }
 
-/// The flags of a color commit made as `mode`: a modeset is allowed (i915 modesets for every
-/// change of a connector's color state), and the commit blocks without an event, which
-/// Smithay would take for its own flip.
+/// The flags of a commit made as `mode`. A color's allows a modeset (i915 modesets for every
+/// change of a connector's color state), and blocks without an event, which Smithay would
+/// take for its own flip. A gamma ramp's allows none; its flip's event is the app's to expect
+/// (the clock and the presenter count it as one of theirs).
 fn commit_flags(mode: CommitMode) -> AtomicCommitFlags {
     match mode {
         CommitMode::Test => AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET,
         CommitMode::Blocking => AtomicCommitFlags::ALLOW_MODESET,
+        CommitMode::Flip => AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT,
+        CommitMode::AtOnce => AtomicCommitFlags::empty(),
     }
 }
 
@@ -688,6 +753,10 @@ fn color_properties(
         hdr_output_metadata: id(&on_connector, "HDR_OUTPUT_METADATA"),
         max_bpc: id(&on_connector, "max bpc"),
         gamma_lut: id(&on_crtc, "GAMMA_LUT"),
+        gamma_steps: on_crtc
+            .get("GAMMA_LUT_SIZE")
+            .and_then(|(_, steps)| u32::try_from(steps).ok())
+            .filter(|&steps| steps > 0),
         degamma_lut: id(&on_crtc, "DEGAMMA_LUT"),
         ctm: id(&on_crtc, "CTM"),
         link_status,
@@ -700,6 +769,7 @@ fn color_properties(
             .is_some_and(|c| c.bt2020_rgb.is_some()),
         hdr_output_metadata = properties.hdr_output_metadata.is_some(),
         max_bpc = on_connector.get("max bpc").map(|(_, value)| value),
+        gamma_steps = properties.gamma_steps,
         broadcast_rgb = broadcast_rgb.as_deref(),
         "color properties"
     );
@@ -1054,6 +1124,16 @@ mod tests {
             commit_flags(CommitMode::Blocking),
             AtomicCommitFlags::ALLOW_MODESET
         );
+    }
+
+    /// A ramp never modesets: KMS refuses one that would need it.
+    #[test]
+    fn a_ramps_commit_allows_no_modeset() {
+        assert_eq!(
+            commit_flags(CommitMode::Flip),
+            AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT
+        );
+        assert_eq!(commit_flags(CommitMode::AtOnce), AtomicCommitFlags::empty());
     }
 
     const CONNECTOR: u32 = 521;
