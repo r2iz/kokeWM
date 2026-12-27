@@ -1706,6 +1706,8 @@ fn a_send_finds_the_window_and_the_workspace_on_the_group_views_alone() {
 /// (frames apart by less than the simulation's longest step, `MAX_SIM_ADVANCE`).
 #[test]
 fn a_window_sent_during_a_slide_leaves_the_slide() {
+    // The frames are apart by what they say, however long the test takes between them.
+    let _clock = Pin::at(MonotonicClock.now());
     let mut d = Desk::new(
         1,
         5,

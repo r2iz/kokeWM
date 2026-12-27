@@ -1465,7 +1465,7 @@ fn zap_after_an_end(env: &GpuTestEnv, stop: Stop, lose_at_the_stop: bool) -> Tri
         ..
     } = s;
     let _ = app.exit(&mut event_loop, true, validation);
-    Trials::<Heavy>::open(place()).state_of(Heavy::Zap)
+    Trials::<Heavy>::reopen(place).state_of(Heavy::Zap)
 }
 
 /// B5 (source A; ADR-027 decision 13's note of 2026-11-15) on the real GPU, through the

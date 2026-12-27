@@ -9,6 +9,7 @@
 //! its connection only, and nothing is left over once the children are gone.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use koke_time::{Clock as _, MonoTime};
@@ -21,7 +22,7 @@ use crate::app::clock::MonotonicClock;
 use crate::app::policy::remote::RemoteLimits;
 use crate::app::shaders::checker::Checker;
 use crate::app::shaders::declared::{DeclaredShaders, Sizes};
-use crate::app::shaders::run_child::SpawnedChild;
+use crate::app::shaders::run_child::{ChildFailed, ChildRun, SpawnedChild};
 use crate::app::shaders::state::State as ShaderState;
 use crate::testkit::fixture::Fixture;
 
@@ -32,9 +33,22 @@ fn since(start: MonoTime) -> Duration {
 
 /// The children's wall deadline: the product's (`run_child::WALL_DEADLINE`).
 const DEADLINE: Duration = crate::app::shaders::run_child::WALL_DEADLINE;
-/// How long one loop call may take: well under the deadline, so that a call that waits for a
-/// stopped child shows.
+/// How long one loop call may take while a child ends: well under the deadline, so that a call
+/// that waits for a stopped child shows.
 const PROMPT: Duration = Duration::from_millis(400);
+/// How many children of [`Counted`] ended.
+static ENDED: AtomicUsize = AtomicUsize::new(0);
+
+/// The checker's children, each counted in [`ENDED`] as it ends, before its answer is told.
+struct Counted(SpawnedChild);
+
+impl ChildRun for Counted {
+    fn run(&self, request: &[u8]) -> Result<Vec<u8>, ChildFailed> {
+        let answer = self.0.run(request);
+        ENDED.fetch_add(1, Ordering::SeqCst);
+        answer
+    }
+}
 
 /// What the checker's children run: they stop themselves, then answer what they are sent. Its
 /// comment tells them apart in `/proc/<pid>/cmdline` from the children other tests of this
@@ -54,20 +68,26 @@ fn stopped_hosted() -> Hosted {
         .state_mut()
         .set_policy_shaders(DeclaredShaders::new(Box::new(|inbox| {
             Box::new(Checker::start(
-                SpawnedChild::shell(STOPPING, DEADLINE),
+                Counted(SpawnedChild::shell(STOPPING, DEADLINE)),
                 inbox,
             ))
         })));
     hosted
 }
 
-/// Runs one loop call, which must not wait for a child.
+/// Runs one loop call, which must not wait for a child: a call that did lasted until a child
+/// ended. One during which none ended was held up by the machine alone, however long it took.
 #[track_caller]
 fn prompt<T>(what: &str, call: impl FnOnce() -> T) -> T {
+    let ended = ENDED.load(Ordering::SeqCst);
     let start = MonotonicClock.now();
     let out = call();
     let took = since(start);
-    assert!(took < PROMPT, "{what} took {took:?}");
+    let waited = ENDED.load(Ordering::SeqCst) != ended;
+    assert!(
+        !waited || took < PROMPT,
+        "{what} took {took:?}, until a child ended"
+    );
     out
 }
 
