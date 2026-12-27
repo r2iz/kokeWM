@@ -378,7 +378,8 @@ impl State {
     fn cube_shows(&self) -> bool {
         let declared = self.overview.declared.as_ref();
         self.overview.cube.is_some()
-            || declared.is_some_and(|open| open.cube.is_some_and(|cube| cube.seen().is_some()))
+            || declared
+                .is_some_and(|open| (open.cube.as_ref()).is_some_and(|cube| cube.seen().is_some()))
     }
 
     /// Once a loop before the frames: the sky behind the cube moves on, its texture `store`'s

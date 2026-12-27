@@ -170,3 +170,74 @@ fn a_frame_without_nodes_is_not_the_cube() {
     let seen = followed(4, default_cube(), &[lost]).expect("it may be the cube");
     assert!(seen[0].is_none(), "{seen:?}");
 }
+
+/// The faces of a tube are drawn and hit where no flat face is seen: two of them turned by a
+/// quarter both lie along the eye's line, and a row of one group turned away shows its back.
+#[test]
+fn a_tube_shows_its_faces_where_no_flat_one_is_seen() {
+    use std::f64::consts::{FRAC_PI_2, PI};
+
+    let look = CubeConfig {
+        deform: crate::config::Deform::Cylinder,
+        ..CubeConfig::default()
+    };
+    let size = Size::new(1280, 800).unwrap();
+    for (groups, spin) in [(2, FRAC_PI_2), (2, -FRAC_PI_2), (1, PI * 0.55)] {
+        let mode = default_cube();
+        let id = mode.id;
+        let mut side = declared(groups, mode);
+        let output = side.fixture.output_id();
+        let state = side.fixture.state_mut();
+        state.declared_overview_frame(id, output, &OpenState::default());
+        let held = state.declared_overviews.held(id).expect("the mode");
+        let mut cube = DeclaredCube::of(&std::rc::Rc::clone(held), look).expect("the cube");
+        let mut at = |spin| {
+            let open = OpenState {
+                open: 1.0,
+                drag_x: spin,
+                ..OpenState::default()
+            };
+            let mut frame = state
+                .declared_overview_frame(id, output, &open)
+                .expect("a frame");
+            let flat = frame.draws().len();
+            cube.follow(size, &open, &frame);
+            let faces = cube.bent().expect("a tube");
+            cube.bend(&mut frame);
+            (flat, faces, frame)
+        };
+        assert!(
+            !at(0.0).2.draws().is_empty(),
+            "{groups} faces from the front"
+        );
+        let (flat, mut faces, frame) = at(spin);
+        assert_eq!(
+            flat, 0,
+            "{groups} faces turned by {spin}: no flat one is seen"
+        );
+        faces.retain(|face| face.index < groups as usize);
+        assert!(!faces.is_empty(), "{groups} faces turned by {spin}: a tube");
+        assert_eq!(frame.draws().len(), faces.len());
+        let points = (0..32).flat_map(|i| (0..20).map(move |j| (i, j)));
+        let mut hits = 0;
+        for (i, j) in points {
+            let p = Point::new(f64::from(i) * 40.0 + 20.0, f64::from(j) * 40.0 + 20.0);
+            let seen = faces
+                .iter()
+                .find_map(|face| face.fold.at(p).map(|at| (face.index, at)));
+            let hit = frame.hit(p);
+            assert_eq!(
+                hit.as_ref()
+                    .and_then(|hit| hit.item)
+                    .map(|(index, _)| index),
+                seen.map(|(index, _)| index),
+                "{groups} faces turned by {spin}, at {p:?}"
+            );
+            hits += usize::from(seen.is_some());
+        }
+        assert!(
+            hits > 100,
+            "{groups} faces turned by {spin}: {hits} points hit"
+        );
+    }
+}

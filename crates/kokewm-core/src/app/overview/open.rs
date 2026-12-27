@@ -731,9 +731,7 @@ impl State {
                 && let Some(out) = self.output_frame(output)
             {
                 cube.follow(out.physical_size(), &state, &frame);
-                if let Some(faces) = cube.bent() {
-                    frame.bend(faces);
-                }
+                cube.bend(&mut frame);
             }
             open.frame = Some(frame);
             stopped = stop.is_some();
