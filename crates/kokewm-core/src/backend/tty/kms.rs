@@ -591,6 +591,12 @@ impl ConnectorRamps for KmsDevice {
             .is_some_and(|(_, writer)| writer.ramp_due())
     }
 
+    fn has_ramp(&self, connector: u32) -> bool {
+        self.colors
+            .get(&connector)
+            .is_some_and(|(_, writer)| writer.has_ramp())
+    }
+
     /// [`RampError::NotNow`] while the seat has the session paused or the device is not
     /// active: Smithay, which refuses its own commits then, does not see this one.
     fn write_ramp(&mut self, connector: u32, commit: RampCommit) -> Result<(), RampError> {
@@ -690,15 +696,18 @@ impl ColorKms for DeviceColorKms<'_> {
 
 /// The flags of a commit made as `mode`. A color's allows a modeset (i915 modesets for every
 /// change of a connector's color state), and blocks without an event, which Smithay would
-/// take for its own flip. A gamma ramp's allows none; its flip's event is the app's to expect
-/// (the clock and the presenter count it as one of theirs).
+/// take for its own flip. A gamma ramp's allows none, nor does its test; its flip's event is
+/// the app's to expect (the clock and the presenter count it as one of theirs).
 fn commit_flags(mode: CommitMode) -> AtomicCommitFlags {
-    match mode {
-        CommitMode::Test => AtomicCommitFlags::TEST_ONLY | AtomicCommitFlags::ALLOW_MODESET,
-        CommitMode::Blocking => AtomicCommitFlags::ALLOW_MODESET,
+    let mut flags = match mode {
         CommitMode::Flip => AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT,
-        CommitMode::AtOnce => AtomicCommitFlags::empty(),
-    }
+        CommitMode::Test | CommitMode::Blocking | CommitMode::AtOnce | CommitMode::TestRamp => {
+            AtomicCommitFlags::empty()
+        }
+    };
+    flags.set(AtomicCommitFlags::TEST_ONLY, mode.is_test());
+    flags.set(AtomicCommitFlags::ALLOW_MODESET, mode.allows_modeset());
+    flags
 }
 
 /// The atomic request of `writes` (drm-rs groups them by object); `InvalidInput` for an
@@ -1134,6 +1143,10 @@ mod tests {
             AtomicCommitFlags::NONBLOCK | AtomicCommitFlags::PAGE_FLIP_EVENT
         );
         assert_eq!(commit_flags(CommitMode::AtOnce), AtomicCommitFlags::empty());
+        assert_eq!(
+            commit_flags(CommitMode::TestRamp),
+            AtomicCommitFlags::TEST_ONLY
+        );
     }
 
     const CONNECTOR: u32 = 521;

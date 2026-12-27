@@ -92,7 +92,15 @@ pub(super) struct CrtcRamp {
     refusal: bool,
     /// The ramp stays off the CRTC: kokeWM is giving the device away.
     withheld: bool,
+    /// KMS did not take the identity in place of what is on the CRTC: no commit is due for it
+    /// alone.
+    stuck: bool,
+    /// The commits in a row that KMS refused although it took their test.
+    odd_refusals: u32,
 }
+
+/// The commits of a ramp that KMS may refuse in a row while it takes their test.
+const ODD_REFUSALS: u32 = 10;
 
 impl CrtcRamp {
     /// No ramp wanted, and the identity on the CRTC.
@@ -104,6 +112,8 @@ impl CrtcRamp {
             given_up: false,
             refusal: false,
             withheld: false,
+            stuck: false,
+            odd_refusals: 0,
         }
     }
 
@@ -113,6 +123,8 @@ impl CrtcRamp {
             self.wanted = ramp;
             self.given_up = false;
             self.refusal = false;
+            self.stuck = false;
+            self.odd_refusals = 0;
         }
     }
 
@@ -129,9 +141,10 @@ impl CrtcRamp {
         self.wanted.as_ref().filter(|_| !kept_off)
     }
 
-    /// Whether the CRTC holds another ramp than it is to hold now.
+    /// Whether the CRTC holds another ramp than it is to hold now, and KMS may take that one.
     pub(super) fn is_due(&self, pq: bool) -> bool {
-        self.target(pq) != self.shown.as_ref().map(|shown| &shown.ramp)
+        let target = self.target(pq);
+        target != self.shown.as_ref().map(|shown| &shown.ramp) && (target.is_some() || !self.stuck)
     }
 
     /// Whether a ramp is on the CRTC.
@@ -175,6 +188,8 @@ impl CrtcRamp {
             let replaced = mem::replace(&mut self.shown, write.made);
             destroy(kms, replaced);
         }
+        self.stuck = false;
+        self.odd_refusals = 0;
     }
 
     /// The commit of `write` was not made, or failed: the CRTC keeps what it held.
@@ -187,12 +202,20 @@ impl CrtcRamp {
     pub(super) fn give_up(&mut self) {
         self.given_up = true;
         self.refusal = self.wanted.is_some();
+        self.odd_refusals = 0;
     }
 
-    /// KMS does not take even the identity: what is on the CRTC stays, and counts as the
-    /// identity, which is not tried again.
-    pub(super) fn give_up_the_identity(&mut self, kms: &mut impl ColorKms) {
-        destroy(kms, self.shown.take());
+    /// KMS does not take even the identity: what is on the CRTC stays there for now, and no
+    /// commit is due for it. It goes with the next commit that is made anyway.
+    pub(super) fn give_up_the_identity(&mut self) {
+        self.stuck = true;
+        self.odd_refusals = 0;
+    }
+
+    /// KMS refused a commit whose test it took. Whether to try again, which ends some day.
+    pub(super) fn try_again(&mut self) -> bool {
+        self.odd_refusals += 1;
+        self.odd_refusals < ODD_REFUSALS
     }
 
     /// Whether the wanted ramp was given up since this was asked last.

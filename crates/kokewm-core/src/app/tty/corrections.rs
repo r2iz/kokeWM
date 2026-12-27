@@ -54,9 +54,17 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             let files = self.wishes.correction(&head.identity)?;
             Some((head.id, &head.identity, files))
         });
-        for (head, lut) in self.corrections.follow(wanted) {
+        let now = self.runtime.now();
+        for (head, lut) in self.corrections.follow(wanted, now) {
             self.heads.show_through(head, lut);
         }
+        let next = self.corrections.next_turn();
+        self.arm(|app| &mut app.corrections_timer, next);
+    }
+
+    /// The timer of the files' turns fired: the iteration it ends follows them.
+    pub(super) fn on_corrections_timer(&mut self) {
+        self.corrections_timer.fired();
     }
 
     /// Before the renders: a head whose LUT is another one than its scene was drawn with is

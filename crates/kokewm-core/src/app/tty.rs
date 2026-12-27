@@ -227,6 +227,8 @@ pub(crate) struct TtyApp<C: ScanoutChain, K: KmsSession + ConnectorColors, V: Vt
     leases: Leases,
     /// The LUTs of the files that `wishes` corrects the monitors' colors with.
     corrections: Corrections,
+    /// Wakes the loop for the files that wait for their turn to be read.
+    corrections_timer: DeadlineTimer<Self>,
     /// `outputs.toml` asked for a monitor no CRTC is left for while a lease has one: it is read
     /// again once a lease gave one back.
     reload_waits_for_lease: bool,
@@ -565,6 +567,7 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             vrr_policies: vrr::HeadPolicies::default(),
             vrr_timer: DeadlineTimer::new(handle.clone(), Self::on_vrr_timer),
             ramp_timer: DeadlineTimer::new(handle.clone(), Self::on_ramp_timer),
+            corrections_timer: DeadlineTimer::new(handle.clone(), Self::on_corrections_timer),
             leaving_until: None,
             auto_hdr_timer: DeadlineTimer::new(handle.clone(), Self::on_auto_hdr_timer),
             auto_hdr: auto_hdr::Policies::new(color.manual_hdr),
@@ -1374,7 +1377,9 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             cursor_plane,
             h.output.cursor_rest(),
         );
-        facts.lut = h.output.scene().corrected_by().cloned();
+        // The cursor's plane gets its pixels through the LUT that the frame goes through.
+        let renderer = self.runtime.renderer_mut();
+        facts.lut = renderer.settle_correction(h.output.scene_mut()).cloned();
         // A cursor-only update waits for the content: a frame that would change only the
         // cursor plane is dropped (m5a-plan 3 の 16).
         facts.cursor_plane_hdr_verified = h.output.presenter().hdr_cursor_verified();
@@ -3409,6 +3414,7 @@ mod tests {
 
     use super::ReleasedOnDrop;
     use crate::assert_census_eq;
+    use crate::backend::tty::color::RampCommit;
     use crate::backend::tty::color::ramp::GAMMA_BLOB;
     use crate::backend::tty::color::writer::CommitMode;
     use crate::backend::tty::color::{
@@ -3783,5 +3789,29 @@ mod tests {
             assert!(color.owned_blobs().is_empty(), "{state:?}");
             assert_eq!(census.snapshot().count(GAMMA_BLOB), 0);
         }
+    }
+
+    /// Codex G1: a ramp whose client is gone, and that KMS did not let go of then, is on the
+    /// CRTC still: the exit's color, which may set a mode, takes it off.
+    #[test]
+    fn a_release_takes_off_a_ramp_that_was_stuck() {
+        let journal = TtyJournal::new();
+        let mut kms = device(&journal);
+        let color = kms.color_kms();
+        kms.apply(&SDR).expect("the color");
+        let ramp = GammaRamp::from_table(&vec![9; 3 * dp2::GAMMA_LUT_SIZE as usize]);
+        kms.want_ramp(dp2::CONNECTOR, ramp);
+        kms.write_ramp(dp2::CONNECTOR, RampCommit::Flip).unwrap();
+        kms.want_ramp(dp2::CONNECTOR, None);
+        color.borrow_mut().needs_modeset(dp2::GAMMA_LUT, true);
+        kms.write_ramp(dp2::CONNECTOR, RampCommit::Flip)
+            .expect_err("it would need a modeset");
+
+        let ((), log) = capture(|| kms.release());
+
+        one_line(&log, "color restore ok");
+        let color = color.borrow();
+        assert_eq!(color.value(dp2::CRTC, dp2::GAMMA_LUT), Some(0));
+        assert!(color.owned_blobs().is_empty());
     }
 }

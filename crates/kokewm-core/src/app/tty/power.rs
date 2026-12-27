@@ -15,7 +15,8 @@
 //! paused device at the flip is left to the activation. While the session is paused it is
 //! only marked off: the activation turns every CRTC off, and leaves a head that is off as
 //! it is. Powering a head on resumes it as an activation does (its presenter reads its CRTC
-//! back, it is drawn in full in a modeset, its color driver resumes); while the session is
+//! back, its CRTC gets the gamma ramp set last while it is still off, it is drawn in full in a
+//! modeset, its color driver resumes); while the session is
 //! paused, the activation does. One that was off as the machine woke is then read back, as
 //! the heads that were on through the suspend are (`wake`). A head is not powered off while a
 //! color switch holds it, and is given no color while it is off.
@@ -255,7 +256,11 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
                 .resume()
                 .map_err(|e| ControlError::Refused(Box::new(e)))?;
             h.output.invalidate_render_state(InvalidateReason::PowerOn);
+            self.write_ramp_before_lighting(head);
         }
+        let Some(h) = self.heads.get_mut(head) else {
+            return Ok(());
+        };
         h.power = HeadPower::On;
         tracing::info!(connector = %h.name, "the head is powered on");
         let id = h.id;

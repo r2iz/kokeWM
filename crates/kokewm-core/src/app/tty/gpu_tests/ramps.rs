@@ -411,6 +411,36 @@ fn a_head_that_is_off_takes_the_ramp_and_lights_with_it() {
     s.end();
 }
 
+/// Decision 8: a head lights with what its client set last, however short a while before, and
+/// with no ramp if its client is gone (Codex G4).
+#[test]
+fn a_head_lights_with_the_ramp_set_last() {
+    let _slot = GpuSlot::acquire();
+    for last in [Some(10_000), None] {
+        let (mut s, mut client, control) = warmed();
+        s.app.set_power(DP2, Power::Off).expect("powered off");
+        s.set_and_show(&mut client, control, 20_000, dp2::CRTC);
+        s.run_along(&mut client, Duration::from_millis(10));
+        match last {
+            Some(blue) => client.set_gamma(control, &table(blue)),
+            None => client.destroy_gamma_control(control),
+        }
+        let token = client.sync();
+        s.until(&mut client, "the client is heard", |_, c| {
+            c.is_synced(token)
+        });
+
+        let queued = s.queued();
+        s.app.set_power(DP2, Power::On).expect("powered on");
+        s.until(&mut client, "the head lights", |s, _| s.queued() > queued);
+
+        assert_eq!(s.blue(), last, "in its first frame");
+        s.settle(&mut client);
+        assert_eq!(s.blue(), last);
+        s.end();
+    }
+}
+
 /// Decision 8: whatever a suspend left on the CRTC, the wake's color write puts the ramp
 /// there again.
 #[test]
@@ -585,7 +615,8 @@ fn a_ramp_kms_refuses_fails_the_control() {
     let (mut s, mut client, control) = warmed();
     let kms = s.app.kms.color_kms();
     kms.borrow_mut().refuse_next(CommitMode::Flip, Errno::INVAL);
-    kms.borrow_mut().refuse_next(CommitMode::Test, Errno::INVAL);
+    kms.borrow_mut()
+        .refuse_next(CommitMode::TestRamp, Errno::INVAL);
 
     client.set_gamma(control, &table(20_000));
     s.until(&mut client, "the control fails", |_, c| {
@@ -593,6 +624,35 @@ fn a_ramp_kms_refuses_fails_the_control() {
     });
     s.until(&mut client, "the identity shows", |s, _| s.blue().is_none());
 
+    s.settle(&mut client);
+    s.end();
+}
+
+/// Decision 5: a ramp that would need a modeset fails its control as well, the first time it is
+/// written (Codex G2). The one it was to replace, which cannot be taken off either, is not
+/// tried again and again, and still goes before kokeWM gives the VT away (Codex G1).
+#[test]
+fn a_ramp_that_needs_a_modeset_fails_the_control_and_the_former_one_goes_with_the_vt() {
+    let _slot = GpuSlot::acquire();
+    let (mut s, mut client, control) = warmed();
+    let kms = s.app.kms.color_kms();
+    kms.borrow_mut().needs_modeset(dp2::GAMMA_LUT, true);
+
+    client.set_gamma(control, &table(20_000));
+    s.until(&mut client, "the control fails", |_, c| {
+        c.gamma_events(control) == [SIZE, GammaEvent::Failed]
+    });
+    s.run_along(&mut client, Duration::from_millis(250));
+    assert_eq!(s.ramps(), [FLIPPED, FLIPPED], "the ramp, then the identity");
+    s.run_along(&mut client, Duration::from_millis(250));
+    assert_eq!(s.ramps().len(), 2, "neither is tried again");
+    assert_eq!(s.blue(), Some(40_000), "what the CRTC shows");
+
+    kms.borrow_mut().needs_modeset(dp2::GAMMA_LUT, false);
+    s.journal.take();
+    s.app.switch_vt(3).expect("the seat switches");
+    assert_eq!(s.blue(), None);
+    assert_eq!(s.journal.take(), [WITHDRAWN, TtyEntry::SwitchVt(3)]);
     s.settle(&mut client);
     s.end();
 }

@@ -262,6 +262,54 @@ fn the_cursor_of_a_corrected_head_is_on_its_plane_or_in_the_frame() {
     s.end();
 }
 
+/// The GPU does not take the LUT of a frame, for want of memory say: the frame's own colors
+/// stay as they are, and so do its cursor's on their plane.
+#[test]
+fn the_cursor_goes_uncorrected_with_the_frame_whose_lut_the_gpu_refused() {
+    let env =
+        GpuTestEnv::new("the_cursor_goes_uncorrected_with_the_frame_whose_lut_the_gpu_refused");
+    let second = env.second_device();
+    let mut s = Session::start(&[]);
+    s.first_frame_alone();
+    s.chain().set_planes(FakePlanes {
+        cursor: true,
+        ..FakePlanes::default()
+    });
+    s.chain().copy_cursor_like_smithay((64, 64).into());
+    let theme = Box::new(FakeCursorTheme::with(&[]));
+    s.app.runtime.state_mut().use_cursor_images(theme, 24);
+    let output = s.head().id;
+    s.app.on_input(InputEvent::PointerMotionAbsolute {
+        output,
+        at: Point::new(100.0, 80.0),
+        time_us: 1_000,
+    });
+    let mut client = s.connect();
+    let mut shown = |s: &mut Session, lut| {
+        s.show_through(DP2, lut);
+        let frame = s.resting(&mut client, DP2, &second);
+        let cursor = s.chain().on_screen_cursor_pixels();
+        let cursor = cursor.expect("the cursor is on its plane").to_vec();
+        (rgb(&frame, NOTHING.0, NOTHING.1), cursor)
+    };
+    let own = shown(&mut s, None);
+    assert_eq!(own.0, [0; 3]);
+    let corrected = shown(&mut s, Some(strong()));
+    assert_eq!(corrected.0, BLACK);
+    assert_ne!(corrected.1, own.1, "its cursor is corrected with it");
+    assert_eq!(shown(&mut s, None), own);
+
+    s.show_through(DP2, Some(strong()));
+    s.app.follow_luts();
+    let h = s.app.heads.get_mut(DP2).expect("DP-2");
+    h.output.scene_mut().refuse_correction_once_asked();
+    let queued = s.queued();
+    let refused = shown(&mut s, Some(strong()));
+    assert_eq!(s.queued(), queued + 1, "one frame");
+    assert_eq!(refused, own);
+    s.end();
+}
+
 /// Decision of ADR-048: HDR shows its colors as they are, and SDR goes through the LUT again.
 #[test]
 fn an_hdr_head_keeps_its_lut_for_sdr() {

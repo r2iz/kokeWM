@@ -6,8 +6,9 @@
 use std::cell::Cell;
 
 use super::Rig;
-use crate::output::PresentOutcome;
 use crate::output::drm::ShownAgain;
+use crate::output::{OutputPresenter as _, PresentOutcome};
+use crate::testkit::fake_scanout::CommitFailure;
 use crate::testkit::tty_journal::TtyEntry;
 
 /// Flips the ramp with a commit that goes through; whether the presenter let it.
@@ -65,6 +66,30 @@ fn a_ramp_waits_for_a_pending_flip_and_for_the_first_frame() {
     assert!(rig.presenter.flip_ramp(write).is_some());
     assert!(rig.presenter.flip_ramp(write).is_none(), "nor two at once");
     assert_eq!(asked.get(), 1);
+}
+
+/// A head powered on, or a session that is back, whose first modeset KMS refuses: its CRTC is
+/// off still, and KMS would refuse the flip of any ramp.
+#[test]
+fn a_ramp_waits_for_the_first_frame_after_the_crtc_was_off() {
+    let mut rig = Rig::warm();
+    rig.presenter.turn_off().expect("turned off");
+    assert!(!flip_ramp(&mut rig), "off");
+
+    for lights in ["powered on", "activated"] {
+        rig.presenter.resume().expect("resumed");
+        rig.presenter.reset_buffer_ages();
+        assert!(!flip_ramp(&mut rig), "{lights}: dark still");
+        rig.chain().fail_next_queue(CommitFailure::Kms);
+        rig.part.recolor();
+        rig.present().expect_err("refused");
+        assert!(!flip_ramp(&mut rig), "{lights}: dark still");
+        rig.part.recolor();
+        rig.present().expect("the first frame");
+        rig.flip();
+        assert!(flip_ramp(&mut rig), "{lights}: lit");
+        rig.presenter.flipped().unwrap().expect("the ramp's flip");
+    }
 }
 
 #[test]

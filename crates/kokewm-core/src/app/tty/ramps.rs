@@ -9,7 +9,9 @@
 //! ([`INTERVAL`]; of the ramps set meanwhile only the last is shown) and lets the output's
 //! frames go first for a while ([`YIELDS_FOR`]). It waits for a pending flip, tearing ones
 //! too, and stays away from color switches, configurations and recoveries. The ramp of a
-//! head that is off is written at once, so that the head lights with it. What the CRTC holds
+//! head that is off is written at once, so that the head lights with it; the one set last
+//! goes before the head lights, however soon after another
+//! ([`TtyApp::write_ramp_before_lighting`]). What the CRTC holds
 //! while the output shows HDR, and across a session's pause, is the color writes' matter
 //! (`backend::tty::color::writer`). A mirror shows no ramp.
 //!
@@ -154,6 +156,20 @@ impl<C: ScanoutChain + 'static, K: KmsSession + ConnectorColors + 'static, V: Vt
             Turn::Rest => None,
             Turn::At(at) => Some(at),
             Turn::Write(commit) => self.write_ramp(head, commit, now),
+        }
+    }
+
+    /// `head`, whose CRTC is still off, is about to light: the ramp its output shows by now
+    /// goes on the CRTC first, although another was written a moment ago.
+    pub(super) fn write_ramp_before_lighting(&mut self, head: HeadId) {
+        let Some(h) = self.heads.get(head).filter(|h| h.mirror.is_none()) else {
+            return;
+        };
+        let connector = h.connector;
+        let ramp = self.correction(head).ramp;
+        self.kms.want_ramp(connector, ramp);
+        if self.kms.ramp_due(connector) && self.ramp_slot(head) == Some(Slot::Off) {
+            self.write_ramp(head, RampCommit::AtOnce, self.runtime.now());
         }
     }
 

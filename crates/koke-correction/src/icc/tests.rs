@@ -313,6 +313,133 @@ fn a_file_that_is_no_monitors_profile_is_refused_with_the_reason() {
     );
 }
 
+/// The size in the header is where the profile ends: what a file has past it is not read
+/// (Codex C4).
+#[test]
+fn what_is_past_the_declared_size_is_no_part_of_the_profile() {
+    let own = own().bytes();
+    let declaring = |size: usize| {
+        let mut bytes = own.clone();
+        bytes[..4].copy_from_slice(&u32::try_from(size).unwrap().to_be_bytes());
+        IccProfile::parse(&bytes)
+    };
+    let table_end = 132 + 12 * 6;
+    for size in [0, 127, 131, 132, table_end - 1] {
+        assert_eq!(
+            declaring(size).unwrap_err().to_string(),
+            format!("its header says that it ends after {size} bytes, before its tags' table does")
+        );
+    }
+    for size in [table_end, own.len() - 4] {
+        let reason = declaring(size).unwrap_err().to_string();
+        assert!(
+            reason.ends_with("tag ends before its data does"),
+            "{reason}"
+        );
+    }
+    let mut followed = own.clone();
+    followed.extend([0xff; 64]);
+    assert!(IccProfile::parse(&followed).is_ok());
+}
+
+/// The chains that a table of version 4 may be (ICC.1:2022, 10.12 and 10.13): one without its
+/// `B` curves, or with half of another part, is no way to the monitor (Codex C4).
+#[test]
+fn a_table_of_missing_parts_is_refused() {
+    // The curves, the matrix and the color table that change nothing.
+    let curves = para(0, &[1.0]).repeat(3);
+    let matrix = numbers(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]);
+    let mut table = [[2; 3].as_slice(), &[0; 13], &[1, 0, 0, 0]].concat();
+    for node in 0..8 {
+        table.extend([4, 2, 1].map(|bit| if node & bit == 0 { 0 } else { 255 }));
+    }
+    let of = |kind: &[u8; 4], there: [bool; 5]| {
+        let (mut offsets, mut data) = (Vec::new(), Vec::new());
+        for (there, part) in there
+            .into_iter()
+            .zip([&curves, &matrix, &curves, &table, &curves])
+        {
+            let at = if there { 32 + data.len() } else { 0 };
+            offsets.extend(u32::try_from(at).unwrap().to_be_bytes());
+            if there {
+                data.extend_from_slice(part);
+            }
+        }
+        tag(kind, &[&[3, 3, 0, 0], &offsets, &data])
+    };
+    for parts in 0..32_u8 {
+        let there @ [b, matrix, m, table, a] = [1, 2, 4, 8, 16].map(|bit| parts & bit != 0);
+        let allowed = b && matrix == m && table == a;
+        let ways = [
+            own().with(b"B2A1", of(b"mBA ", there)),
+            (own().with(b"B2A1", of(b"mBA ", [true; 5]))).with(b"A2B1", of(b"mAB ", there)),
+        ];
+        for (sketch, name) in ways.into_iter().zip(["B2A1", "A2B1"]) {
+            let refused = sketch.parse().err().map(|error| error.to_string());
+            let reason = format!("its {name} tag cannot be used: it lacks some of its parts");
+            assert_eq!(refused, (!allowed).then_some(reason), "{there:?}");
+        }
+    }
+}
+
+/// A curve of two parts must not fall where they meet either: its inverse would leap over the
+/// codes between (Codex C5).
+#[test]
+fn a_curve_that_falls_at_its_break_is_refused() {
+    let with = |curve: Vec<u8>| {
+        let sketch = [b"rTRC", b"gTRC", b"bTRC"]
+            .iter()
+            .fold(own(), |sketch, name| sketch.with(name, curve.clone()));
+        sketch.parse()
+    };
+    for (why, falling) in [
+        ("to 0", para(3, &[1.0, 1.0, -0.5, 1.0, 0.5])),
+        ("a little", para(3, &[1.0, 1.0, 0.0, 1.002, 0.5])),
+        ("at white", para(3, &[1.0, 0.75, 0.0, 1.0, 1.0])),
+        (
+            "with offsets",
+            para(4, &[1.0, 1.0, 0.0, 1.0, 0.5, 0.1, 0.2]),
+        ),
+        ("after it", para(3, &[2.0, 1.0, -0.5, 0.45, 0.2])),
+    ] {
+        assert_eq!(
+            with(falling).unwrap_err().to_string(),
+            "its rTRC tag cannot be used: the tone curve does not rise",
+            "{why}"
+        );
+    }
+    // Those of sRGB, of BT.709 (whose own numbers fall by 6e-5) and of L*, one with offsets,
+    // one that leaps up, and one whose break is past white.
+    for (what, rising) in [
+        (
+            "sRGB",
+            para(3, &[2.4, 1.0 / 1.055, 0.055 / 1.055, 1.0 / 12.92, 0.04045]),
+        ),
+        (
+            "BT.709",
+            para(
+                3,
+                &[1.0 / 0.45, 1.0 / 1.099, 0.099 / 1.099, 1.0 / 4.5, 0.081],
+            ),
+        ),
+        (
+            "L*",
+            para(3, &[3.0, 1.0 / 1.16, 0.16 / 1.16, 27.0 / 243.89, 0.08]),
+        ),
+        ("offsets", para(4, &[1.0, 0.5, 0.0, 1.0, 0.5, 0.35, 0.1])),
+        ("leaps up", para(3, &[1.0, 1.0, 0.0, 0.5, 0.5])),
+        ("past white", para(3, &[1.0, 1.0, -1.5, 1.0, 1.5])),
+    ] {
+        let profile = with(rising).unwrap_or_else(|error| panic!("{what}: {error}"));
+        let mut last = 0.0;
+        for step in 0..=1000 {
+            let [code, ..] = profile.device_codes([f64::from(step) / 1000.0; 3]);
+            assert!(code >= last, "{what}: {code} after {last}");
+            last = code;
+        }
+    }
+}
+
 #[test]
 fn a_tag_that_cannot_be_used_is_named() {
     let refused = |sketch: Sketch| sketch.parse().unwrap_err().to_string();

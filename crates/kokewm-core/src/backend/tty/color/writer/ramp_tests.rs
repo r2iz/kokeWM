@@ -260,7 +260,7 @@ fn withdrawing_no_ramp_commits_nothing() {
 fn a_ramp_kms_refuses_is_given_up_until_another_is_wanted() {
     let mut rig = Rig::new(SDR, Some(ramp(40_000)));
     rig.kms.refuse_next(CommitMode::Flip, Errno::INVAL);
-    rig.kms.refuse_next(CommitMode::Test, Errno::INVAL);
+    rig.kms.refuse_next(CommitMode::TestRamp, Errno::INVAL);
 
     let refused = rig.write_ramp(RampCommit::Flip).unwrap_err();
 
@@ -297,20 +297,89 @@ fn a_ramp_kms_takes_not_now_stays_due() {
     }
 }
 
-/// The identity that KMS refuses is not tried again and again.
+/// The test that tells a ramp KMS does not take from a bad moment allows no more than the
+/// commit it is made for: with a modeset it would pass every time, and the ramp would be tried
+/// for ever (Codex G2).
 #[test]
-fn a_refused_identity_is_not_due_again() {
+fn a_ramp_that_needs_a_modeset_is_given_up() {
+    for commit in [RampCommit::Flip, RampCommit::AtOnce] {
+        let mut rig = Rig::new(SDR, Some(ramp(40_000)));
+        rig.kms.needs_modeset(dp2::GAMMA_LUT, true);
+
+        let refused = rig.write_ramp(commit).unwrap_err();
+
+        assert!(matches!(refused, RampError::Refused(_)), "{refused:?}");
+        assert!(rig.writer.take_ramp_refusal(), "{commit:?}");
+        assert!(!rig.writer.ramp_due(), "{commit:?}");
+        assert!(rig.kms.owned_blobs().is_empty(), "{commit:?}");
+    }
+}
+
+/// A refusal that no test repeats is taken for one of the moment, but not for ever; another
+/// ramp has as many tries again (Codex G2).
+#[test]
+fn a_ramp_refused_again_and_again_is_given_up_although_its_tests_pass() {
     let mut rig = Rig::new(SDR, Some(ramp(40_000)));
+    for blue in [40_000, 20_000] {
+        rig.writer.want_ramp(Some(ramp(blue)));
+        let mut tries = 0;
+        while rig.writer.ramp_due() {
+            rig.kms.refuse_next(CommitMode::Flip, Errno::INVAL);
+            rig.write_ramp(RampCommit::Flip).unwrap_err();
+            tries += 1;
+            assert!(tries <= 100, "it is tried for ever");
+        }
+        assert!(tries >= 5, "{tries} tries only");
+        assert!(rig.writer.take_ramp_refusal());
+    }
+    // A busy CRTC and a master taken away say nothing of the ramp, however often.
+    rig.writer.want_ramp(Some(ramp(30_000)));
+    for errno in [Errno::BUSY, Errno::ACCESS].repeat(50) {
+        rig.kms.refuse_next(CommitMode::Flip, errno);
+        rig.write_ramp(RampCommit::Flip).unwrap_err();
+        assert!(rig.writer.ramp_due());
+    }
     rig.write_ramp(RampCommit::Flip).expect("the ramp");
-    rig.writer.want_ramp(None);
-    rig.kms.refuse_next(CommitMode::Flip, Errno::INVAL);
-    rig.kms.refuse_next(CommitMode::Test, Errno::INVAL);
+    assert_eq!(rig.blue(), Some(30_000));
+}
 
-    rig.write_ramp(RampCommit::Flip).unwrap_err();
+/// The identity that KMS refuses is not tried again and again, but the ramp is still there
+/// (Codex G1): it goes with the next color, before the VT is given away, or as the device is.
+#[test]
+fn a_ramp_that_could_not_be_taken_off_still_goes_at_the_next_chance() {
+    let stuck = || {
+        let mut rig = Rig::new(SDR, Some(ramp(40_000)));
+        rig.write_ramp(RampCommit::Flip).expect("the ramp");
+        rig.writer.want_ramp(None);
+        rig.kms.needs_modeset(dp2::GAMMA_LUT, true);
+        rig.write_ramp(RampCommit::Flip).unwrap_err();
+        assert!(!rig.writer.ramp_due(), "not tried again");
+        assert!(!rig.writer.take_ramp_refusal(), "no ramp was refused");
+        assert_eq!(rig.blue(), Some(40_000), "what the CRTC shows");
+        assert_eq!(rig.gamma_blobs(), 1, "it is counted as long");
+        rig.kms.needs_modeset(dp2::GAMMA_LUT, false);
+        rig
+    };
 
-    assert!(!rig.writer.ramp_due());
-    assert!(!rig.writer.take_ramp_refusal(), "no ramp was refused");
+    let mut rig = stuck();
+    (rig.writer.withdraw_ramp(&mut rig.kms)).expect("the identity");
+    assert_eq!(rig.kms.value(dp2::CRTC, dp2::GAMMA_LUT), Some(0));
     assert_eq!(rig.gamma_blobs(), 0);
+
+    let mut rig = stuck();
+    rig.write(&SDR).expect("the same color");
+    assert_eq!(rig.kms.value(dp2::CRTC, dp2::GAMMA_LUT), Some(0));
+    assert_eq!(rig.gamma_blobs(), 0);
+
+    // The ramp that is there is wanted again, or another one.
+    let mut rig = stuck();
+    rig.writer.want_ramp(Some(ramp(40_000)));
+    assert!(!rig.writer.ramp_due());
+    rig.writer.want_ramp(Some(ramp(20_000)));
+    rig.write_ramp(RampCommit::Flip).expect("the next ramp");
+    assert_eq!(rig.blue(), Some(20_000));
+    rig.writer.want_ramp(None);
+    assert!(rig.writer.ramp_due(), "the identity is tried anew");
 }
 
 /// Night light keeps no output dark: a color KMS takes only without the ramp is written

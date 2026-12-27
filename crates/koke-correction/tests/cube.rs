@@ -202,6 +202,20 @@ fn values_past_the_signal_are_clamped() {
     assert_eq!(lut.apply([0.0, 0.5, 1.0]), [0.0, 1.0, 1.0]);
 }
 
+/// Between two nodes, what is past the ends does not count (Codex C2): not in the file's own
+/// table, and not in one it is sampled to, whose nodes are where the file has none.
+#[test]
+fn values_past_the_signal_do_not_bend_what_is_between_the_nodes() {
+    let ranged = "DOMAIN_MAX 1.5 1.5 1.5\n";
+    let look = read(&cube(ranged, 2, |rgb| rgb.map(|v| v * 2.0 - 1.0)));
+    let gray = [0.75; 3];
+    assert!(near(look.apply(gray), [0.5; 3], 1e-9), "{look:?}");
+    let lut = alone(look).bake().unwrap().unwrap();
+    assert_eq!(lut.size(), 65, "sampled");
+    let made = lut.apply(gray);
+    assert!(near(made, [0.5; 3], 1.0 / 65535.0), "{made:?}");
+}
+
 #[test]
 fn a_table_that_leaves_nothing_to_read_is_refused() {
     let gray = alone(read(&cube("", 2, |_| [0.5; 3])));
