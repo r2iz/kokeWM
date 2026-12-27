@@ -304,6 +304,7 @@ impl WindowLayers {
         let stored = Stored {
             image: image.clone(),
             decodes: Vec::new(),
+            names: Vec::new(),
         };
         self.store.drawing(key, stored, revision, draw);
         Ok(Some((image, revision)))

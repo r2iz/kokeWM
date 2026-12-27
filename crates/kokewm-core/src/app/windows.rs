@@ -766,8 +766,13 @@ impl State {
     /// of a drag. Empty for an output not in the table; a staged one (its first frame, W9#2)
     /// draws only the lock if the session is locked. Its surfaces are drawn in the
     /// colors of their plans (`app::color`), on SDR until who draws it sets the output's
-    /// drawing color (`OutputRenderState::set_color`).
-    pub(crate) fn scene_at(&mut self, id: OutputId, target: MonoTime) -> SceneSnapshot {
+    /// drawing color (`OutputRenderState::set_color`). It carries no captures yet: they follow
+    /// what its pictures show, once the runtime prepared them ([`Self::ride_captures`]).
+    pub(crate) fn scene_without_captures(
+        &mut self,
+        id: OutputId,
+        target: MonoTime,
+    ) -> SceneSnapshot {
         let Some(area) = self
             .output_frame(id)
             .map(|frame| frame.logical_rect().to_f64())
@@ -865,8 +870,6 @@ impl State {
         if !away && !snapshot.scanout_panels.is_empty() {
             self.add_agent_cursors(id, target, &mut snapshot);
         }
-        let CapturePlan { riding, redacted } = self.capture_plan(id, &snapshot);
-        (snapshot.captures, snapshot.redacted) = (riding, redacted);
         self.drawn_roots.built(
             id,
             if away {
@@ -876,6 +879,22 @@ impl State {
             },
         );
         snapshot
+    }
+
+    /// Has `scene`, output `id`'s for its next frame with its pictures as the frame draws them,
+    /// carry the captures the frame is for ([`Self::capture_plan`]).
+    pub(crate) fn ride_captures(&mut self, id: OutputId, scene: &mut SceneSnapshot) {
+        let CapturePlan { riding, redacted } = self.capture_plan(id, scene);
+        (scene.captures, scene.redacted) = (riding, redacted);
+    }
+
+    /// The scene of output `id`'s frame for `target`, no picture of it prepared
+    /// ([`Self::scene_without_captures`]), with its captures.
+    #[cfg(any(test, feature = "gpu-tests"))]
+    pub(crate) fn scene_at(&mut self, id: OutputId, target: MonoTime) -> SceneSnapshot {
+        let mut scene = self.scene_without_captures(id, target);
+        self.ride_captures(id, &mut scene);
+        scene
     }
 
     /// The scene of output `id` for a frame now ([`Self::scene_at`]).

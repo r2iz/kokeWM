@@ -37,9 +37,11 @@ use smithay::desktop::{LayerSurface, PopupManager, Window};
 use smithay::utils::{IsAlive as _, Physical, Rectangle};
 use smithay::wayland::compositor::{TraversalAction, with_surface_tree_downward};
 
+use crate::app::capture::names_shown;
 use crate::app::color::planned_colors;
 use crate::app::color::revision::WindowColors;
 use crate::app::ui::paint::cards::CardDecorations;
+use crate::capture::Names;
 use crate::elements::color::{ColorRenderer, RootColor, SceneColor};
 use crate::elements::commit::commit_of;
 use crate::elements::declared::NodeContent;
@@ -102,6 +104,14 @@ enum LayerRoot {
 impl LayerRoot {
     fn alive(&self) -> bool {
         match self {
+            Self::Panel(layer) => layer.alive(),
+            _ => self.window().is_some_and(|window| window.alive()),
+        }
+    }
+
+    /// The window it shows; `None`: a panel.
+    fn window(&self) -> Option<&Window> {
+        match self {
             Self::Window(window)
             | Self::Client(window)
             | Self::FaceClient(window)
@@ -112,8 +122,8 @@ impl LayerRoot {
             | Self::ShadedClient(window)
             | Self::ClippedShare(window)
             | Self::BentGlass(window, _)
-            | Self::Shot(window, _) => window.alive(),
-            Self::Panel(layer) => layer.alive(),
+            | Self::Shot(window, _) => Some(window),
+            Self::Panel(_) => None,
         }
     }
 
@@ -137,11 +147,12 @@ struct LayerKey {
 
 /// A layer's image as the store keeps it (`I`: a handle), with the decodes of the surfaces it
 /// was drawn from: what samples it adapts it from while it shows an earlier revision
-/// (F2b-a-3).
+/// (F2b-a-3). So are the names of its window's contents, which its captures go by (ADR-045).
 #[derive(Clone, Debug)]
 struct Stored<I = OffscreenImage> {
     image: I,
     decodes: Vec<SurfaceDecode>,
+    names: Vec<Rc<Names>>,
 }
 
 /// The windows' raw layers, kept by what they show.
@@ -182,6 +193,8 @@ pub(crate) struct WindowLayer {
     /// The decodes of the surfaces it shows, as it shows them (what samples it adapts it
     /// from them).
     pub(crate) decodes: Vec<SurfaceDecode>,
+    /// The names of its window's contents, as it shows them ([`names_shown`]).
+    pub(crate) names: Vec<Rc<Names>>,
 }
 
 /// Whether asking for a layer as it is kept keeps it from the maintenance's forgetting
@@ -225,6 +238,7 @@ struct Seen<E> {
     revision: LayerRevision,
     change: LayerChange,
     decodes: Vec<SurfaceDecode>,
+    names: Vec<Rc<Names>>,
 }
 
 impl WindowLayers {
@@ -289,38 +303,40 @@ impl WindowLayers {
             revision,
             change,
             decodes,
+            names,
             ..
         } = self.observe(&mut lr, device, &LayerRoot::Window(window.clone()), scale)?;
         self.kept_as(
             &key,
             &revision,
-            decodes,
+            (decodes, names),
             keeping,
-            |image, revision, decodes| WindowLayer {
-                image,
+            |stored, revision| WindowLayer {
+                image: stored.image,
                 rect,
                 geometry,
                 revision,
                 change,
-                decodes,
+                decodes: stored.decodes,
+                names: stored.names,
             },
         )
     }
 
-    /// The layer of `key`, which is to show `revision` now from surfaces of `decodes`, as the
-    /// store keeps it ([`kept_image`]), made into a layer by `layer` from the image, the
-    /// revision it shows and the decodes it shows them in.
+    /// The layer of `key`, which is to show `revision` now from surfaces of the decodes and the
+    /// names `now`, as the store keeps it ([`kept_image`]), made into a layer by `layer` from the
+    /// image, with the decodes and the names it shows them in, and the revision it shows.
     fn kept_as(
         &mut self,
         key: &LayerKey,
         revision: &LayerRevision,
-        decodes: Vec<SurfaceDecode>,
+        now: (Vec<SurfaceDecode>, Vec<Rc<Names>>),
         keeping: Keeping,
-        layer: impl FnOnce(OffscreenImage, LayerRevision, Vec<SurfaceDecode>) -> WindowLayer,
+        layer: impl FnOnce(Stored, LayerRevision) -> WindowLayer,
     ) -> Option<KeptLayer> {
-        let (stored, shows) = kept_image(&mut self.store, key, revision, decodes, keeping)?;
+        let (stored, shows) = kept_image(&mut self.store, key, revision, now, keeping)?;
         Some(KeptLayer {
-            layer: layer(stored.image, shows, stored.decodes),
+            layer: layer(stored, shows),
             current: shows == *revision,
         })
     }
@@ -343,6 +359,7 @@ impl WindowLayers {
             revision,
             change,
             decodes,
+            names,
         }) = self.observe(&mut lr, device, root, scale)
         else {
             return Ok(None);
@@ -354,6 +371,7 @@ impl WindowLayers {
             revision,
             change: change.clone(),
             decodes: decodes.clone(),
+            names: names.clone(),
         };
         if let Some(stored) = self.store.current(&key, &revision) {
             return Ok(Some(layer(stored.image)));
@@ -382,6 +400,7 @@ impl WindowLayers {
         let stored = Stored {
             image: image.clone(),
             decodes: decodes.clone(),
+            names: names.clone(),
         };
         self.store.drawing(key, stored, revision, draw);
         Ok(Some(layer(image)))
@@ -408,6 +427,7 @@ impl WindowLayers {
         };
         let smithay_scale = render_scale_to_smithay(scale);
         let color = planned_colors();
+        let names = root.window().map_or_else(Vec::new, names_shown);
         let (mut elements, decodes, geometry, colors): (Vec<LayerSurfaceElement<_>>, _, _, _) =
             match root {
                 LayerRoot::Client(window) => (
@@ -475,6 +495,7 @@ impl WindowLayers {
             revision,
             change,
             decodes,
+            names,
         })
     }
 
@@ -769,15 +790,16 @@ impl WindowLayers {
 }
 
 /// The layer of `key` as `store` keeps it, which is to show `revision` now from surfaces of
-/// `decodes` (looked up, or only peeked at, as `keeping` says): its current image, with
-/// `decodes`; else one of an earlier revision of the same size (and generation), with the
-/// decodes it was drawn with (F2b-a-3: a card waiting for its turn adapts the old pixels as
-/// they were drawn). With the revision the image shows.
+/// the decodes and the names `now` (looked up, or only peeked at, as `keeping` says): its current
+/// image, with those; else one of an earlier revision of the same size (and generation), with
+/// the decodes and the names it was drawn with (F2b-a-3: a card waiting for its turn adapts the
+/// old pixels as they were drawn; ADR-045: the captures hide them by what they show). With the
+/// revision the image shows.
 fn kept_image<K: PartialEq, I: Clone, D: PartialEq>(
     store: &mut LayerStore<K, Stored<I>, D>,
     key: &K,
     revision: &LayerRevision,
-    decodes: Vec<SurfaceDecode>,
+    (decodes, names): (Vec<SurfaceDecode>, Vec<Rc<Names>>),
     keeping: Keeping,
 ) -> Option<(Stored<I>, LayerRevision)> {
     let (stored, shows) = match keeping {
@@ -788,7 +810,15 @@ fn kept_image<K: PartialEq, I: Clone, D: PartialEq>(
         Keeping::Peek => store.peek(key)?,
     };
     if shows == *revision {
-        return Some((Stored { decodes, ..stored }, shows));
+        let image = stored.image;
+        return Some((
+            Stored {
+                image,
+                decodes,
+                names,
+            },
+            shows,
+        ));
     }
     (shows.geometry == revision.geometry && shows.device == revision.device)
         .then_some((stored, shows))

@@ -70,7 +70,7 @@ use super::sky::{SceneSky, SkyElement};
 use super::ui::aero::GlassMap;
 use super::ui::{UiElement, UiPiece, UiUnder, ui_elements};
 use super::withheld::{blacked_out, frame_box};
-use crate::capture::HideFrom;
+use crate::capture::Names;
 use crate::fx::{GhostLook, ShaderSecond, Squeeze, VisualState};
 use crate::geom_bridge::{
     global_point_from_smithay, point_to_smithay, rect_from_smithay, rect_to_smithay,
@@ -828,6 +828,9 @@ pub(crate) struct SceneThumbnail {
     /// made from, also while it waits for its turn to be drawn again and its window shows
     /// other colors already.
     pub(crate) decodes: Vec<SurfaceDecode>,
+    /// The names of what it shows, kept as the decodes are: the captures it is hidden from
+    /// follow them (ADR-045 decision 5).
+    pub(crate) names: Vec<Rc<Names>>,
 }
 
 /// A black cover over a whole output, at `alpha` (m4-plan E4: the start's fade). Its element
@@ -1048,8 +1051,6 @@ pub(crate) struct SceneGhost {
     /// How its close effect bends, turns or shades it on this frame; `None`: it is drawn over
     /// `drawn` as it is.
     pub(crate) look: Option<GhostLook>,
-    /// From which captures what closed is hidden (ADR-045 decision 5).
-    pub(crate) hidden: Option<HideFrom>,
 }
 
 impl SceneGhost {

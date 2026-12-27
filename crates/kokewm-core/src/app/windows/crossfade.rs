@@ -31,7 +31,7 @@
 use koke_geom::{GlobalLogical, OutputFrame, Rect, Scale120};
 use smithay::utils::{Buffer, Rectangle};
 
-use super::closing::{NoGhost, SeedFor, said_of};
+use super::closing::{ImageFor, NoGhost, SeedFor, said_of};
 use crate::app::State;
 use crate::app::effects::Effect;
 use crate::app::transitions::TransitionTarget;
@@ -120,7 +120,11 @@ impl State {
             TransitionChoice::Animate(_) | TransitionChoice::AtOnce => None,
         };
         if let Some(crossfade) = crossfade {
-            self.queue_seed(SeedFor::Crossfade(crossfade, src), start.seed, clip);
+            let what = SeedFor {
+                image: ImageFor::Crossfade(crossfade, src),
+                of: self.picture_of_seed(id),
+            };
+            self.queue_seed(what, start.seed, clip);
         }
         true
     }

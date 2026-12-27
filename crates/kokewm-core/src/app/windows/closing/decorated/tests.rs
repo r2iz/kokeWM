@@ -1438,7 +1438,6 @@ fn a_refused_ghost_seed_alone_draws_a_clipped_plane() {
                 glass: Default::default(),
                 clip: image.clip,
                 look: None,
-                hidden: None,
             }],
             effects: EffectNamespace::of(OutputId(3)),
             ..SceneSnapshot::default()

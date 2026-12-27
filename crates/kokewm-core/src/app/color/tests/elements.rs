@@ -692,7 +692,6 @@ fn snapshots_are_adapted_from_the_decodes_they_were_taken_with() {
         glass: Default::default(),
         clip: None,
         look: None,
-        hidden: None,
     };
     with_ghosts.ghosts = vec![ghost(old, vec![decode]), ghost(new, Vec::new())];
     let elements = elements_at(&fixture, &mut renderer, &with_ghosts, AdaptTarget::sdr());
@@ -1204,6 +1203,7 @@ fn a_thumbnail_is_adapted_from_the_decodes_it_copied() {
                     rest: Rect::new(loc, Size::new(64.0, 48.0).expect("a size")).expect("a rect"),
                     revision: 1,
                     decodes,
+                    names: Vec::new(),
                 }),
             }],
         });

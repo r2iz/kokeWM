@@ -4,12 +4,14 @@
 //! window shows around it (judgment-log 144), and what the captures are not to show
 //! (`[[capture.hide]]`; ADR-045).
 
+use std::rc::Rc;
+
 use garde::Validate;
 use serde::Deserialize;
 
 use super::vrr::{NamePattern, reject_nul};
 use super::{Problem, validate_section};
-use crate::capture::HideFrom;
+use crate::capture::{HideFrom, Names, Subject};
 
 /// `[capture]`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -67,6 +69,22 @@ impl CaptureConfig {
             Hidden::Window { .. } => false,
             Hidden::Layer { namespace: pattern } => pattern.matches(namespace),
         })
+    }
+
+    /// What a window's contents are hidden from, if a rule matches any of the `names` that count
+    /// for them.
+    pub(crate) fn hides_contents(&self, names: &[Rc<Names>]) -> Option<HideFrom> {
+        (names.iter())
+            .filter_map(|names| self.hides_window(&names.app_id, &names.title))
+            .max()
+    }
+
+    /// What `subject` is hidden from, if a rule matches it.
+    pub(crate) fn hides(&self, subject: &Subject) -> Option<HideFrom> {
+        match subject {
+            Subject::Window(names) => self.hides_contents(names),
+            Subject::Panel(namespace) => self.hides_layer(namespace),
+        }
     }
 
     /// The widest of what the rules for what `matches` hide from.
@@ -270,6 +288,35 @@ mod tests {
             None,
             "a namespace is no window's name"
         );
+    }
+
+    #[test]
+    fn a_subject_is_hidden_as_the_widest_of_its_names() {
+        let config = capture(
+            r#"
+            [[capture.hide]]
+            title = "*Bank*"
+            from = "captures"
+            [[capture.hide]]
+            app_id = "browser"
+            [[capture.hide]]
+            namespace = "notifications"
+            "#,
+        );
+        let called = |title: &str| {
+            Rc::new(Names {
+                app_id: "browser".to_owned(),
+                title: title.to_owned(),
+            })
+        };
+        let window = |titles: &[&str]| Subject::Window(titles.iter().map(|t| called(t)).collect());
+        let (shares, captures) = (Some(HideFrom::Shares), Some(HideFrom::Captures));
+        assert_eq!(config.hides(&window(&["News"])), shares);
+        assert_eq!(config.hides(&window(&["News", "My Bank"])), captures);
+        assert_eq!(config.hides(&window(&[])), None);
+        let panel = |namespace: &str| Subject::Panel(namespace.to_owned());
+        assert_eq!(config.hides(&panel("notifications")), shares);
+        assert_eq!(config.hides(&panel("My Bank")), None);
     }
 
     #[test]

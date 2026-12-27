@@ -260,7 +260,7 @@ impl GpuFixture {
         look: impl FnOnce(&mut crate::elements::scene::SceneSnapshot),
     ) -> crate::elements::scene::SceneSnapshot {
         let id = self.fixture.output_id();
-        let mut snapshot = self.fixture.state_mut().scene_at(id, target);
+        let mut snapshot = (self.fixture.state_mut()).scene_without_captures(id, target);
         look(&mut snapshot);
         self.prepared(snapshot, Some(target))
     }
@@ -269,7 +269,7 @@ impl GpuFixture {
     /// ([`Self::prepared`]).
     fn scene_at(&mut self, target: koke_time::MonoTime) -> crate::elements::scene::SceneSnapshot {
         let id = self.fixture.output_id();
-        let snapshot = self.fixture.state_mut().scene_at(id, target);
+        let snapshot = (self.fixture.state_mut()).scene_without_captures(id, target);
         self.prepared(snapshot, Some(target))
     }
 
@@ -278,7 +278,8 @@ impl GpuFixture {
     /// windows given their
     /// bent layers (with their UI decorations) or raw layers, and an overview mode's
     /// thumbnails resolved
-    /// (`app::runtime::prepare_overview`).
+    /// (`app::runtime::prepare_overview`), and, for the frame of a `target`, its captures
+    /// (`State::ride_captures`).
     fn prepared(
         &mut self,
         mut snapshot: crate::elements::scene::SceneSnapshot,
@@ -315,6 +316,7 @@ impl GpuFixture {
         );
         if let Some(target) = target {
             (self.fixture.state_mut()).declared_pictures_gate(id, &mut snapshot, target);
+            self.fixture.state_mut().ride_captures(id, &mut snapshot);
         }
         snapshot
     }

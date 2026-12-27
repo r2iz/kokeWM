@@ -72,7 +72,7 @@ use super::thumbnails::Thumbnails;
 use super::ui::paint::captures::SharePieces;
 use super::ui::paint::cards::CardDecorations;
 use super::window_layers::WindowLayers;
-use super::windows::closing::{SeedFor, decorated};
+use super::windows::closing::{ImageFor, SeedFor, decorated};
 use super::windows::crossfade::sample_crossfade_layers;
 use super::xwayland::{self, X11Sockets, XSocketPlace};
 use super::{InsertClientError, State};
@@ -1024,19 +1024,19 @@ impl Runtime {
         queue_snapshots(&mut self.state, &mut self.vk);
     }
 
-    /// The scene of output `id`'s frame for `target` (`State::scene_at`), with the windows'
-    /// layers its crossfades sample drawn and named for the frame, the layers that its
+    /// The scene of output `id`'s frame for `target` (`State::scene_without_captures`), with the
+    /// windows' layers its crossfades sample drawn and named for the frame, the layers that its
     /// windows bent as one image sample (m4-plan E5: their raw layers; m6-plan U9: their bent
-    /// layers, with their UI decorations), at the output's scale, and the
-    /// thumbnails of an overview mode there resolved (`app::thumbnails`: drawn for the
-    /// frame's submission where their windows changed; let go once no mode shows), and the
-    /// windows' UI decorations' pieces made (`State::paint_ui_decorations`, their glasses
-    /// drawn with the table `glasses` tells: the render state that draws the frame, its
-    /// scene's table at its render epoch, read here so that no backend passes another;
-    /// J-5350); then a declared mode's picture gate on the pictures it resolved
-    /// (`State::declared_pictures_gate`: a window whose card has none is drawn whole in place;
-    /// K6). The names of the outputs that went go (they would hold their layers' images until a
-    /// rebuild).
+    /// layers, with their UI decorations), at the output's scale, and the thumbnails of an overview
+    /// mode there resolved (`app::thumbnails`: drawn for the frame's submission where their windows
+    /// changed; let go once no mode shows), and the windows' UI decorations' pieces made
+    /// (`State::paint_ui_decorations`, their glasses drawn with the table `glasses` tells: the
+    /// render state that draws the frame, its scene's table at its render epoch, read here so that
+    /// no backend passes another; J-5350); then a declared mode's picture gate on the pictures it
+    /// resolved (`State::declared_pictures_gate`: a window whose card has none is drawn whole in
+    /// place; K6), and last the captures the frame carries, which are not shown what its pictures
+    /// show of what is hidden from them (`State::ride_captures`). The names of the outputs that
+    /// went go (they would hold their layers' images until a rebuild).
     pub(crate) fn scene_at(
         &mut self,
         id: OutputId,
@@ -1051,7 +1051,7 @@ impl Runtime {
         let state = &self.state;
         self.frame_layers
             .retain(|output, _| state.output_frame(*output).is_some());
-        let mut scene = self.state.scene_at(id, target);
+        let mut scene = self.state.scene_without_captures(id, target);
         // The cards' pieces too (judgment-log 142), before the fills are queued: review
         // finding 7.
         let cards =
@@ -1087,6 +1087,7 @@ impl Runtime {
         // K6's picture gate on the frame's own pictures (D3 of judgment-log 142.1).
         self.state.declared_pictures_gate(id, &mut scene, target);
         (self.overlays).attach(&mut self.state, &mut self.vk, id, &mut scene, target);
+        self.state.ride_captures(id, &mut scene);
         scene
     }
 
@@ -1923,7 +1924,7 @@ pub(crate) fn queue_snapshots(state: &mut State, vk: &mut VkRenderer) {
         |vk, what, seed| match vk.queue_snapshot(seed) {
             Ok(Some(snapshot)) => Some(snapshot),
             Ok(None) => {
-                told.seed_lost(*what);
+                told.seed_lost(what);
                 None
             }
             Err(e) => {
@@ -1937,19 +1938,21 @@ pub(crate) fn queue_snapshots(state: &mut State, vk: &mut VkRenderer) {
     for image in images {
         // A crossfade's seed holds its window's client box only to be drawn through its
         // corners (a declared effect's: a user's shader may draw it, UB4-2's rest).
-        let (what, snapshot, clip) = match (image.what, image.image, image.clip) {
-            (SeedFor::Crossfade(crossfade, src), Some(snapshot), Some(clip)) => {
+        let SeedFor { image: what, of } = image.what;
+        let (what, snapshot, clip) = match (what, image.image, image.clip) {
+            (ImageFor::Crossfade(crossfade, src), Some(snapshot), Some(clip)) => {
                 let old = decorated::masked_old_contents(snapshot, src, clip, |s, c| {
                     decorated::masked(vk, s, c)
                 });
                 (
-                    SeedFor::Crossfade(crossfade, old.src),
+                    ImageFor::Crossfade(crossfade, old.src),
                     Some(old.image),
                     old.clip,
                 )
             }
             (what, snapshot, clip) => (what, snapshot, clip),
         };
+        let what = SeedFor { image: what, of };
         state.give_snapshot(what, snapshot, image.glasses, image.masks, clip);
     }
 }

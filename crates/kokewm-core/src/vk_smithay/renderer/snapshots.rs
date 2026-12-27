@@ -196,6 +196,18 @@ impl LastImport {
         }
     }
 
+    /// Whether frames drew `surface` in its current mapping, but none its latest commit: a
+    /// seed taken now may show the one last drawn ([`Source::KeptShm`]), and its window's
+    /// decoration is the one drawn around that.
+    pub(crate) fn is_behind(surface: &SurfaceData) -> bool {
+        let Some(last) = Self::of(surface) else {
+            return false;
+        };
+        let state = surface.data_map.get::<RendererSurfaceStateUserData>();
+        (state.and_then(|state| state.lock().ok()))
+            .is_some_and(|state| state.texture(last.context).is_none())
+    }
+
     /// What was last imported of `surface`, if anything.
     fn of(surface: &SurfaceData) -> Option<Imported> {
         let last = surface.data_map.get::<LastImport>()?;

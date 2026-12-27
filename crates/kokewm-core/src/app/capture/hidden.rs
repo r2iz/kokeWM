@@ -4,10 +4,11 @@
 //!
 //! | What a scene shows | Hidden with |
 //! |---|---|
-//! | a window (in place, in a crossfade, small or on a face in an overview mode), its popups and subsurfaces | the window |
+//! | a window (in place, small or on a face in an overview mode), its popups and subsurfaces | the window |
 //! | a layer-shell surface and its popups | its namespace |
-//! | the ghost of a closed window or panel | what hid it as it closed |
-//! | a drag's icon | the window or the panel the drag started from |
+//! | the old contents of a crossfade, with their window | what it was called as they were taken |
+//! | the ghost of a closed window or panel | what it was called as it closed |
+//! | a drag's icon | the window or the panel the drag started from, as it was then and is now |
 //! | an input method's popup | the window or the panel its text is in |
 //!
 //! A window is hidden while a rule matches what its client calls it now, or called it as its
@@ -15,18 +16,25 @@
 //! that come after it, not those it came before. Contents a rule hid stay hidden while a
 //! picture may still show them: an overview's cards are drawn anew in turns, and a crossfade
 //! starts from its window's old contents.
+//!
+//! A rule may be saved after a picture was taken: each picture (a ghost's, a drag's icon, a
+//! crossfade's old contents, a card's) carries the names it goes by ([`Subject`]), which are
+//! read against the rules of the frame that captures. A rule taken back uncovers a window
+//! (unless an overview may still show what it hid), not the ghosts, the icons and the old
+//! contents it hid as they were taken ([`PictureOf`]).
 
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use smithay::desktop::{LayerSurface, Window};
 use smithay::reexports::wayland_server::protocol::wl_surface::WlSurface;
 
-use super::drawn_names;
+use super::{drawn_names, names_shown};
 use crate::app::State;
 use crate::app::windows::root_surface;
-use crate::capture::{Audience, HideFrom};
+use crate::capture::{Audience, HideFrom, Names, PictureOf, Subject};
 use crate::elements::declared::NodeContent;
-use crate::elements::scene::SceneSnapshot;
+use crate::elements::scene::{SceneSnapshot, SceneWindow};
 use crate::elements::withheld::Withheld;
 use crate::wm::WindowId;
 
@@ -37,15 +45,52 @@ impl State {
         if rules.hide.is_empty() {
             return None;
         }
-        let toplevel = self.windows.get(id)?.window().toplevel()?;
-        let pictured = (self.capture.pictured.iter())
-            .filter(|&&(window, _)| window == id && self.may_show_former_contents(id))
+        let shown = names_shown(self.windows.get(id)?.window());
+        let former = (self.capture.pictured.iter())
+            .find(|&&(window, _)| window == id && self.may_show_former_contents(id))
             .map(|&(_, from)| from);
-        drawn_names::counting(toplevel.wl_surface())
-            .iter()
-            .filter_map(|names| rules.hides_window(&names.app_id, &names.title))
-            .chain(pictured)
-            .max()
+        rules.hides_contents(&shown).max(former)
+    }
+
+    /// From whom the rules hide `picture`.
+    pub(in crate::app) fn picture_hidden(&self, picture: &PictureOf) -> Option<HideFrom> {
+        let rules = &self.config().capture;
+        rules.hides(&picture.subject).max(picture.hidden)
+    }
+
+    /// What a picture taken now of what `surface` is a part of is of: its window, or its panel.
+    pub(in crate::app) fn picture_of(&self, surface: &WlSurface) -> Option<PictureOf> {
+        let root = root_surface(surface);
+        match (self.window_of(&root)).or_else(|| self.popup_window_of(&root)) {
+            Some(window) => self.picture_of_window(window),
+            None => {
+                let panel = self.panel_of(&root)?;
+                Some(PictureOf {
+                    subject: Subject::Panel(panel.namespace().to_owned()),
+                    hidden: self.panel_hidden(&panel),
+                })
+            }
+        }
+    }
+
+    /// What a picture taken now of window `id` is of.
+    fn picture_of_window(&self, id: WindowId) -> Option<PictureOf> {
+        Some(PictureOf {
+            subject: Subject::Window(names_shown(self.windows.get(id)?.window())),
+            hidden: self.window_hidden(id),
+        })
+    }
+
+    /// What a snapshot's seed taken now of window `id` is of: it draws nothing, and may show
+    /// contents, or a title in the decoration, from before the latest commit.
+    pub(in crate::app) fn picture_of_seed(&self, id: WindowId) -> Option<PictureOf> {
+        let mut picture = self.picture_of_window(id)?;
+        let toplevel = self.windows.get(id)?.window().toplevel()?;
+        if let Subject::Window(names) = &mut picture.subject {
+            names.extend(drawn_names::left_behind(toplevel.wl_surface()));
+        }
+        picture.hidden = self.picture_hidden(&picture);
+        Some(picture)
     }
 
     /// Whether some output may draw window `id` from a picture of its former contents.
@@ -60,7 +105,7 @@ impl State {
             return;
         }
         let root = root_surface(surface);
-        let Some(former) = drawn_names::drawn_anew(&root) else {
+        let Some(former) = drawn_names::drawn_anew(surface, &root) else {
             return;
         };
         let hid = (self.config().capture).hides_window(&former.app_id, &former.title);
@@ -68,7 +113,11 @@ impl State {
             && let Some(id) = self.window_of(&root)
             && self.may_show_former_contents(id)
         {
-            self.capture.pictured.push((id, from));
+            let pictured = &mut self.capture.pictured;
+            match pictured.iter_mut().find(|(window, _)| *window == id) {
+                Some((_, widest)) => *widest = from.max(*widest),
+                None => pictured.push((id, from)),
+            }
         }
         self.capture_names_changed();
     }
@@ -110,7 +159,14 @@ impl State {
     /// more. All of them are drawn again, the windows' own too.
     pub(in crate::app) fn capture_rules_changed(&mut self) {
         self.withdraw_shares();
+        self.capture.redacted_waits.clear();
         self.redraw_scene();
+    }
+
+    /// From whom the rules hide the old contents that toplevel `root`'s window fades from.
+    fn old_contents_hidden(&self, root: &WlSurface) -> Option<HideFrom> {
+        let image = self.fx.crossfade_image(self.window_of(root)?)?;
+        self.picture_hidden(image.of.as_ref()?)
     }
 
     fn panel_hidden(&self, panel: &LayerSurface) -> Option<HideFrom> {
@@ -118,7 +174,11 @@ impl State {
     }
 
     /// What of `scene` the captures for `audience` are not shown.
-    pub(super) fn withheld_from(&self, audience: Audience, scene: &SceneSnapshot) -> Withheld {
+    pub(in crate::app) fn withheld_from(
+        &self,
+        audience: Audience,
+        scene: &SceneSnapshot,
+    ) -> Withheld {
         let mut withheld = Withheld::default();
         if self.config().capture.hide.is_empty() {
             return withheld;
@@ -168,22 +228,27 @@ impl State {
             return withheld;
         }
         let on_faces = cube.iter().flat_map(|cube| &cube.faces);
-        let small = overview.iter().flat_map(|overview| &overview.windows);
-        let mut shown: Vec<&Window> = (windows.iter())
+        let mut live: Vec<&SceneWindow> = (windows.iter())
             .chain(on_faces.flat_map(|face| &face.windows))
-            .map(|w| &w.window)
-            .chain(small.map(|w| &w.window))
             .collect();
+        let mut shown: Vec<&Window> = Vec::new();
+        let mut pictures: Vec<(&Window, &[Rc<Names>])> = Vec::new();
+        for card in overview.iter().flat_map(|overview| &overview.windows) {
+            shown.push(&card.window);
+            pictures.extend(card.thumbnail.iter().map(|t| (&card.window, &t.names[..])));
+        }
         for node in declared.iter().flat_map(|declared| &declared.nodes) {
             match &node.content {
                 NodeContent::Thumbnails { windows, .. } => {
-                    shown.extend(windows.iter().map(|w| &w.window));
+                    for card in windows {
+                        shown.push(&card.window);
+                        pictures.extend(card.picture.iter().map(|p| (&card.window, p.names())));
+                    }
                 }
-                NodeContent::Face { windows, .. } => {
-                    shown.extend(windows.iter().map(|w| &w.window));
-                }
+                NodeContent::Face { windows, .. } => live.extend(windows),
             }
         }
+        shown.extend(live.iter().map(|w| &w.window));
         // A window may show in several places at once: its names are matched once.
         let roots: HashSet<&WlSurface> = (shown.into_iter())
             .filter_map(|window| Some(window.toplevel()?.wl_surface()))
@@ -193,13 +258,31 @@ impl State {
                 withheld.root(root.clone());
             }
         }
+        // A card may wait to be drawn anew: its picture goes by the names it was drawn under.
+        for (window, names) in pictures {
+            if let Some(toplevel) = window.toplevel()
+                && hides(self.config().capture.hides_contents(names))
+            {
+                withheld.root(toplevel.wl_surface().clone());
+            }
+        }
+        for window in live.iter().filter(|w| w.crossfade.is_some()) {
+            if let Some(toplevel) = window.window.toplevel()
+                && hides(self.old_contents_hidden(toplevel.wl_surface()))
+            {
+                withheld.root(toplevel.wl_surface().clone());
+            }
+        }
         for panel in layers {
             if hides(self.panel_hidden(&panel.surface)) {
                 withheld.root(panel.surface.wl_surface().clone());
             }
         }
         for ghost in ghosts.iter().chain(overlay_ghosts) {
-            if hides(ghost.hidden) {
+            let mut images = self.fx.ghost_images();
+            let image = images.find(|image| image.snapshot.key() == ghost.key);
+            let of = image.and_then(|image| image.of.as_ref());
+            if hides(of.and_then(|of| self.picture_hidden(of))) {
                 withheld.ghost(ghost.key);
             }
         }

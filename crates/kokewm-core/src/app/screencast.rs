@@ -841,8 +841,9 @@ impl State {
     }
 
     /// When the capture engine's own work is due (a paced sink's deadline, a cast's new size,
-    /// a tone's hold's end, the end of a wait since a draw that failed; [`WAKE_AGAIN`] after a
-    /// wake that did not move it on): the capture deadline but for a shared window's look.
+    /// a tone's hold's end, the end of a wait since a draw that failed, which stands for the
+    /// deadlines of the sinks that wait; [`WAKE_AGAIN`] after a wake that did not move it on):
+    /// the capture deadline but for a shared window's look.
     fn paced_capture_deadline(&self) -> Option<MonoTime> {
         let offers = self
             .screencast
@@ -852,7 +853,7 @@ impl State {
         let next = self
             .capture
             .scheduler()
-            .next_deadline()
+            .next_deadline(|key| self.shares_wait(key))
             .into_iter()
             .chain(offers)
             .chain(self.capture.tones().deadline())
