@@ -1598,15 +1598,7 @@ impl<G> Fx<G> {
         let in_place = self.in_place_alpha(id);
         visual.alpha *= self.opacity(id) * in_place;
         visual.in_place = in_place;
-        visual.rotation = turned(visual.rotation, self.rotation(id));
-        visual.tilt = self.tilt(id);
-        // The mesh renderer is affine. Keep the tilted plane intact as it minimizes.
-        if !visual.tilt.is_flat()
-            && let Some(squeeze) = visual.squeeze.take()
-        {
-            visual.drawn = crossfade::between(visual.drawn, squeeze.into, squeeze.t);
-        }
-        (visual, moving)
+        (visual.turned_by(self.window_turn(id)), moving)
     }
 
     /// Where the default package's crossfade or slide (`place`) of window `id`, resting at
@@ -2104,21 +2096,6 @@ fn timing_of(spec: &TransitionSpec) -> Timing {
             _ => None,
         },
     }
-}
-
-/// A declared effect's rotation `effect` added to a window's own `own`, kept in (−π, π] (the
-/// own one alone as it is).
-fn turned(effect: f64, own: f64) -> f64 {
-    if effect == 0.0 {
-        return own;
-    }
-    let sum = effect + own;
-    let (pi, tau) = (std::f64::consts::PI, std::f64::consts::TAU);
-    if sum > -pi && sum <= pi {
-        return sum;
-    }
-    let kept = sum - (sum / tau).round() * tau;
-    if kept <= -pi { kept + tau } else { kept }
 }
 
 /// The mesh `wobbly` draws its window on at `target`, the window's frame resting at `rest`:

@@ -1045,8 +1045,8 @@ pub(crate) struct SceneGhost {
     /// image of the window's surfaces as they are: only that box is drawn, through them
     /// (UB4-7's rest: a ghost no image is composed for); `None`: its image whole.
     pub(crate) clip: Option<ClientClip>,
-    /// How its close effect bends, turns or shades it on this frame; `None`: it is drawn over
-    /// `drawn` as it is.
+    /// How its close effect and its window's own turn bend, turn or shade it on this frame;
+    /// `None`: it is drawn over `drawn` as it is.
     pub(crate) look: Option<GhostLook>,
     /// From which captures what closed is hidden (ADR-045 decision 5).
     pub(crate) hidden: Option<HideFrom>,
@@ -1932,7 +1932,7 @@ where
 /// The elements of `ghosts` on `out`, front to back, as [`ghost_elements`] makes them: each
 /// adapted to `color`'s target from its snapshot's decodes, its decoration's glasses right
 /// behind it, drawn under the map they were made for ([`SceneGhostGlass`]; judgment-log 139);
-/// one its close effect bends, turns or shades as [`ghost_look`] draws it.
+/// one that is bent, turned or shaded as [`ghost_look`] draws it.
 fn ghosts_on<R>(
     r: &mut R,
     ghosts: &[SceneGhost],

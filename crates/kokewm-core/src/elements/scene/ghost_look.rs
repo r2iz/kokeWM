@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A closed window's ghost that a policy's own close effect bends, turns or draws by a user's
-//! shader ([`GhostLook`]; the user's decision of 2026-12-26), on one output's frame: its image
-//! goes where a live window of the same look would.
+//! shader, or whose window the user had turned (wrot), on one output's frame ([`GhostLook`]; the
+//! user's decisions of 2026-12-26 and 2026-12-28): its image goes where a live window of the same
+//! look would.
 //!
 //! | The look | The ghost's image | Its decoration's glasses |
 //! |---|---|---|

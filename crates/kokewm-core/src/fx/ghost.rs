@@ -31,6 +31,7 @@ use super::slide::moved;
 use super::{Fx, Instead, Place, SurfaceKey, TransitionChoice, VisualState};
 use crate::input::OutputId;
 use crate::wm::WindowId;
+use crate::wm::turn::WindowTurn;
 
 #[cfg(test)]
 mod tests;
@@ -63,6 +64,9 @@ pub(super) struct Ghost<G> {
     /// Multiplies the look's alpha: the window's standing alpha when it closed (its own
     /// opacity, its alpha in place), which its look never held.
     alpha: f64,
+    /// How the user had turned the window when it closed (wrot): its look is laid over it, as a
+    /// live window's is.
+    turn: WindowTurn,
     /// Where each output's latest frame drew it.
     footprint: BTreeMap<OutputId, Rect<f64, GlobalLogical>>,
 }
@@ -116,8 +120,8 @@ impl<G> Ghost<G> {
     }
 }
 
-/// How a policy's own close effect draws a ghost beyond moving, scaling and fading it: bent,
-/// turned, or by a user's shader, as an effect draws a live window.
+/// How a ghost is drawn beyond moved, scaled and faded: bent, turned, or by a user's shader, as
+/// a live window is. A policy's own close effect does so, and the turn its window closed at.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GhostLook {
     /// The closed window's look, its alpha the ghost's; its shader is not resolved for the
@@ -161,7 +165,7 @@ pub(crate) struct DrawnGhost<'a, G> {
     pub(crate) drawn: Rect<f64, GlobalLogical>,
     /// In (0, 1].
     pub(crate) alpha: f64,
-    /// What its close effect does beyond that; `None`: nothing.
+    /// What its close effect and its window's turn do beyond that; `None`: nothing.
     pub(crate) look: Option<GhostLook>,
 }
 
@@ -170,7 +174,8 @@ impl<G> Fx<G> {
     /// drawn on as a ghost of its last contents (an image of `area`) that animates out,
     /// going on from the motion of a transition it was in, at the alpha its opacity and its
     /// alpha in place gave it then, where its crossfade and a slide under way drew it then (it
-    /// slides and moves no more: `placed_at`). `None` if it closes at once.
+    /// slides and moves no more: `placed_at`), turned as the user had it. `None` if it closes at
+    /// once.
     /// Either way fx draws nothing more of the window itself. The ghost draws nothing until
     /// it has its image. A declared close effect starts now and runs on whatever is declared
     /// after it; one fx does not have, or not for a close, takes what the choice says
@@ -184,7 +189,7 @@ impl<G> Fx<G> {
         now: MonoTime,
     ) -> Option<GhostId> {
         let now = self.change(now);
-        let alpha = self.standing_alpha(id);
+        let (alpha, turn) = (self.standing_alpha(id), self.window_turn(id));
         let (frame, area) = self.placed_at(id, frame, area, now);
         // A declared close effect runs about where the ghost is drawn (its REST).
         let placed;
@@ -207,7 +212,7 @@ impl<G> Fx<G> {
         self.transitions.remove(&id);
         self.placed.retain(|&(placed, _), _| placed != id);
         self.meshes.forget(id);
-        Some(self.add_ghost(GhostPlace::Window, frame, area, motion?, alpha))
+        Some(self.add_ghost(GhostPlace::Window, frame, area, motion?, alpha, turn))
     }
 
     /// How window `id`'s ghost animates out as `choice` says from `now`, going on from the
@@ -304,10 +309,12 @@ impl<G> Fx<G> {
             look,
             end: now.checked_add(duration),
         };
-        Some(self.add_ghost(GhostPlace::Surface, area, area, motion, 1.0))
+        let upright = WindowTurn::default();
+        Some(self.add_ghost(GhostPlace::Surface, area, area, motion, 1.0, upright))
     }
 
-    /// A new ghost, waiting for its image, its look's alpha multiplied by `alpha`.
+    /// A new ghost, waiting for its image, its look's alpha multiplied by `alpha` and laid over
+    /// `turn`.
     fn add_ghost(
         &mut self,
         place: GhostPlace,
@@ -315,6 +322,7 @@ impl<G> Fx<G> {
         area: Rect<f64, GlobalLogical>,
         motion: GhostMotion,
         alpha: f64,
+        turn: WindowTurn,
     ) -> GhostId {
         let ghost = GhostId(self.next_ghost);
         self.next_ghost += 1;
@@ -326,6 +334,7 @@ impl<G> Fx<G> {
             area,
             motion,
             alpha,
+            turn,
             footprint: BTreeMap::new(),
         });
         ghost
@@ -370,6 +379,7 @@ impl<G> Fx<G> {
                 area: covers,
                 motion,
                 alpha: standing,
+                turn,
                 footprint,
                 ..
             } = ghost;
@@ -391,10 +401,21 @@ impl<G> Fx<G> {
                 },
             };
             let shown = image.as_ref().zip(visual).and_then(|(image, mut visual)| {
+                if !shaped {
+                    // The built-ins and the default package move, scale and fade a ghost alone.
+                    visual = VisualState {
+                        drawn: visual.drawn,
+                        alpha: visual.alpha,
+                        ..VisualState::identity(visual.rest)
+                    };
+                }
+                if *turn != WindowTurn::default() {
+                    visual = visual.turned_by(*turn);
+                }
                 visual.alpha *= *standing;
                 let at = mapped(*covers, *frame, visual.drawn);
                 let alpha = visual.alpha;
-                let look = (shaped && !visual.is_upright()).then_some(GhostLook {
+                let look = (!visual.is_upright()).then_some(GhostLook {
                     visual,
                     area: *covers,
                 });

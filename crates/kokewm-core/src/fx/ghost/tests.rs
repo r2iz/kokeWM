@@ -18,6 +18,8 @@ use crate::fx::{
 use crate::input::OutputId;
 use crate::wm::WindowId;
 
+mod turned;
+
 const LEFT: OutputId = OutputId(1);
 const RIGHT: OutputId = OutputId(2);
 
