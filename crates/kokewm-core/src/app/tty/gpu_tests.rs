@@ -775,10 +775,12 @@ impl Session {
         self.app.on_vblank(crtc, Some(meta));
     }
 
-    /// Iterates until no flip is pending and nothing is left to draw or answer.
+    /// Iterates until what `client` asked for is applied, no flip is pending and nothing is left
+    /// to draw or answer.
     fn settle(&mut self, client: &mut TestClient) {
-        self.until(client, "the output is idle", |s, _| {
-            !s.flip_pending() && !s.head().clock.has_work()
+        let asked = client.sync();
+        self.until(client, "the output is idle", |s, client| {
+            client.is_synced(asked) && !s.flip_pending() && !s.head().clock.has_work()
         });
     }
 
