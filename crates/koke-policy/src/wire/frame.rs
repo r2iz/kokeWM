@@ -8,7 +8,8 @@
 
 use prost::Message;
 
-use super::{WireError, WireMessage};
+use super::{WireError, WireMessage, refusals};
+use crate::contract::ToPolicy;
 
 /// The largest body a frame may have by default: 1 MiB (m2-plan 4.3).
 pub const MAX_FRAME: usize = 1 << 20;
@@ -111,6 +112,18 @@ impl Encoder {
     /// `msg` as one frame.
     pub fn encode<M: WireMessage>(&self, msg: M) -> Result<Vec<u8>, WireError> {
         msg.encode_frame(self.max)
+    }
+
+    /// `msg` as kokeWM sends it to the policy, whole frames one after the other: one frame, but
+    /// as many as it takes for refused declarations, and with fewer of kokeWM's words on
+    /// refusals past what a policy is to read at once (`policy.proto`'s `DeclarationsRefused`
+    /// and `BindingsRefused`).
+    pub fn frames(&self, msg: ToPolicy) -> Result<Vec<u8>, WireError> {
+        let mut frames = Vec::new();
+        for msg in refusals::fitted(msg.into(), self.max) {
+            frames.extend(encode(&msg, self.max)?);
+        }
+        Ok(frames)
     }
 }
 

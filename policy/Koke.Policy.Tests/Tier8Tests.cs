@@ -45,9 +45,11 @@ public class Tier8Tests
             [new Event.Message("volume", "42"), new Event.Message("mute", ""), new Event.Message("note", "音量\n42 %")],
             frames[..3].Select(f => WireMapping.ToSdk(f.Event)));
         var refused = Assert.IsType<Event.DeclarationsRefused>(WireMapping.ToSdk(frames[3].Event));
-        var overlay = Assert.Single(refused.Declarations);
-        Assert.Equal((DeclarationKind.Overlay, 1u, 7u, DeclarationRefusal.UnknownImage), (overlay.Kind, overlay.Index, overlay.DeclaredId!.Value, overlay.Reason!.Value));
-        Assert.NotNull(overlay.Image);
+        Assert.Equal(
+            [(DeclarationKind.Overlay, 1u, 7u, DeclarationRefusal.UnknownImage), (DeclarationKind.Overlay, 64u, 8u, DeclarationRefusal.Budget)],
+            refused.Declarations.Select(r => (r.Kind, r.Index, r.DeclaredId!.Value, r.Reason!.Value)));
+        Assert.NotNull(refused.Declarations[0].Image);
+        Assert.Equal((null, ""), (refused.Declarations[1].Image, refused.Declarations[1].Detail));
     }
 
     /// <summary>What koke-policy reads is what the host writes: a tree with its place and its time, one with nothing but its size, one let go.</summary>
@@ -222,7 +224,7 @@ public class Tier8Tests
         var policy = Showing(Stage(8, log), () => new Overlay(Sized()));
         Told(policy, "show");
         Assert.Empty(policy.Notify(Empty, Refused(DeclarationRefusal.Budget)));
-        Assert.Contains("overlay 1", log.ToString());
+        Assert.Contains("refused overlay 1 of the policy's (Budget): refused", log.ToString());
     }
 
     public static TheoryData<string, Node> NoOverlays() => new()

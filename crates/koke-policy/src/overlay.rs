@@ -7,7 +7,7 @@
 //! | the tree | against [`ui::check::overlay_tree`], or a root whose width and height are not each 1 to [`MAX_SIDE`] px (INVALID); an image key of another length than 32 bytes (INVALID), or one kokeWM does not hold (UNKNOWN_IMAGE) | its numbers as a decoration's; its size to whole px |
 //! | the margin | NaN or infinite (INVALID) | clamped to ±[`MAX_MARGIN`] |
 //! | the time | | 0 is [`DEFAULT_TIME`]; clamped to [`MAX_TIME`] |
-//! | the overlays | one past [`MAX_OVERLAYS`] at once (BUDGET) | |
+//! | the overlays | one past [`MAX_OVERLAYS`] at once (BUDGET); past the first [`MAX_PER_BATCH`] commands of a batch, whatever they hold (BUDGET) | |
 //!
 //! Which ones show now, and where, is the app's.
 
@@ -22,6 +22,10 @@ use crate::ui::{self, InvalidUi, KnownImages};
 
 /// The most overlays shown at once.
 pub const MAX_OVERLAYS: usize = 4;
+
+/// The most `ShowOverlay`s of one batch kokeWM reads, those that let one go too: the last one
+/// of an id decides what it shows, so a batch needs few.
+pub const MAX_PER_BATCH: usize = 64;
 
 /// An overlay's largest side, in logical px.
 pub const MAX_SIDE: u32 = 640;
@@ -73,6 +77,9 @@ pub enum OverlayRefusal {
     /// Past [`MAX_OVERLAYS`].
     #[error("past the {MAX_OVERLAYS} overlays shown at once")]
     TooMany,
+    /// Past [`MAX_PER_BATCH`]: it was not read.
+    #[error("past the {MAX_PER_BATCH} overlay commands read of a batch")]
+    PastBatch,
     /// A tree kokeWM does not take as an overlay's.
     #[error(transparent)]
     Tree(#[from] InvalidUi),
@@ -99,7 +106,7 @@ impl OverlayRefusal {
     pub fn told(&self, index: u32, id: OverlayId) -> RefusedDeclaration {
         let (reason, image) = match self {
             Self::UnknownImage(key) => (DeclarationRefusal::UnknownImage, key.clone()),
-            Self::TooMany => (DeclarationRefusal::Budget, Vec::new()),
+            Self::TooMany | Self::PastBatch => (DeclarationRefusal::Budget, Vec::new()),
             _ => (DeclarationRefusal::Invalid, Vec::new()),
         };
         RefusedDeclaration {

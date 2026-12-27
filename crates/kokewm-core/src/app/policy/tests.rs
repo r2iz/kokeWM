@@ -1331,6 +1331,8 @@ mod tier6_tiled;
 mod tier7;
 // The user's messages and the overlays, from the eighth stage alone.
 mod tier8;
+// What is refused of one batch, however much, reaches the host.
+mod refused;
 mod workspace;
 // The homes end to end with the C# default host (m7 dog2, J-8150).
 mod homes_csharp;

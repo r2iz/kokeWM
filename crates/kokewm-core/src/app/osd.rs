@@ -32,7 +32,9 @@ use koke_policy::contract::ui::{UiDecoration, UiVec2};
 use koke_policy::contract::{
     Overlay, OverlayAnchor, OverlayId, PolicyOutputId, RefusedDeclaration, ShowOverlay,
 };
-use koke_policy::overlay::{self, CheckedOverlay, MAX_OVERLAYS, OverlayChange, OverlayRefusal};
+use koke_policy::overlay::{
+    self, CheckedOverlay, MAX_OVERLAYS, MAX_PER_BATCH, OverlayChange, OverlayRefusal,
+};
 use koke_policy::ui::limits::MAX_OVERLAY_NODES;
 use koke_resource::census::Tracked;
 use koke_time::{Clock, MonoTime};
@@ -203,13 +205,17 @@ impl State {
     pub(super) fn show_overlays(&mut self, changes: Vec<OverlayChange>) -> Vec<RefusedDeclaration> {
         let now = self.clock.now();
         let mut refused = Vec::new();
-        for OverlayChange { index, show } in changes {
+        for (place, OverlayChange { index, show }) in changes.into_iter().enumerate() {
             let ShowOverlay { id, overlay } = *show;
-            let Some(overlay) = overlay else {
-                self.end_overlay(id, now);
-                continue;
+            let taken = match overlay {
+                _ if place >= MAX_PER_BATCH => Err(OverlayRefusal::PastBatch),
+                Some(overlay) => self.show_overlay(id, overlay, now),
+                None => {
+                    self.end_overlay(id, now);
+                    Ok(())
+                }
             };
-            if let Err(why) = self.show_overlay(id, overlay, now) {
+            if let Err(why) = taken {
                 tracing::debug!(%why, overlay = id.0, "refusing an overlay of the policy's");
                 refused.push(why.told(index, id));
             }

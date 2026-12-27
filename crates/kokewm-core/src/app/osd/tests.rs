@@ -10,9 +10,9 @@ use koke_policy::contract::ui::{
 };
 use koke_policy::contract::{
     DeclarationKind, DeclarationRefusal, DeclareImage, Overlay, OverlayAnchor, OverlayId,
-    PolicyOutputId, ShowOverlay,
+    PolicyOutputId, RefusedDeclaration, ShowOverlay,
 };
-use koke_policy::overlay::{MAX_OVERLAYS, OverlayChange};
+use koke_policy::overlay::{MAX_OVERLAYS, MAX_PER_BATCH, OverlayChange};
 use koke_time::MonoTime;
 
 use super::PATIENCE;
@@ -69,6 +69,16 @@ fn labelled(text: &str) -> UiNode {
     root.children.push(UiNode {
         content: UiContent::Text(UiText::Literal(text.into())),
         ..UiNode::new(UiNodeId(3))
+    });
+    root
+}
+
+/// [`bar`] with an image kokeWM does not hold.
+fn with_unknown_image() -> UiNode {
+    let mut root = bar(50.0);
+    root.children.push(UiNode {
+        content: UiContent::ImageKey(vec![7; 32]),
+        ..UiNode::new(UiNodeId(4))
     });
     root
 }
@@ -139,22 +149,29 @@ impl Desk {
         id: OverlayId,
         overlay: impl Into<Option<Overlay>>,
     ) -> Option<DeclarationRefusal> {
-        let show = ShowOverlay {
-            id,
-            overlay: overlay.into(),
-        };
-        let change = OverlayChange {
-            index: 3,
-            show: Box::new(show),
-        };
-        let mut refused = self.fixture.state_mut().show_overlays(vec![change]);
-        self.run();
-        let refused = refused.pop()?;
+        let refused = self.batch([(id, overlay.into())]).pop()?;
         assert_eq!(
             (refused.kind, refused.index, refused.declared_id),
             (DeclarationKind::Overlay, 3, Some(id.0))
         );
         refused.reason
+    }
+
+    /// The policy shows `overlays`, or lets them go, in one batch, from its fourth command on,
+    /// and a loop runs. What of them is refused.
+    fn batch(
+        &mut self,
+        overlays: impl IntoIterator<Item = (OverlayId, Option<Overlay>)>,
+    ) -> Vec<RefusedDeclaration> {
+        let changes = (overlays.into_iter().zip(3..))
+            .map(|((id, overlay), index)| OverlayChange {
+                index,
+                show: Box::new(ShowOverlay { id, overlay }),
+            })
+            .collect();
+        let refused = self.fixture.state_mut().show_overlays(changes);
+        self.run();
+        refused
     }
 
     /// A loop's work.
@@ -370,17 +387,34 @@ fn a_fifth_overlay_and_what_kokewm_does_not_take_are_refused() {
     assert_eq!(desk.show(fifth, below(bar(50.0))), too_many);
     assert_eq!(desk.live(), MAX_OVERLAYS as u64);
     assert_eq!(desk.show(OverlayId(0), below(bar(60.0))), None, "again");
-    let image = UiNode {
-        content: UiContent::ImageKey(vec![7; 32]),
-        ..UiNode::new(UiNodeId(4))
-    };
-    let mut unknown = bar(50.0);
-    unknown.children.push(image);
-    let unknown = desk.show(OverlayId(0), below(unknown));
+    let unknown = desk.show(OverlayId(0), below(with_unknown_image()));
     assert_eq!(unknown, Some(DeclarationRefusal::UnknownImage));
     desk.run_at(2300);
     assert_eq!(desk.live(), 0);
     assert_eq!(desk.show(fifth, below(bar(50.0))), None);
+}
+
+/// A batch's first 64 are read, whatever they do; the others are refused, unread.
+#[test]
+fn a_batch_of_more_overlays_than_are_read_has_the_rest_refused() {
+    let mut desk = Desk::new();
+    let again = (0..MAX_PER_BATCH).map(|n| (VOLUME, Some(below(bar(n as f32)))));
+    let past = [(LIGHT, Some(below(with_unknown_image()))), (VOLUME, None)];
+    let refused = desk.batch(again.chain(past));
+    let told: Vec<_> = (refused.iter())
+        .map(|r| (r.kind, r.index as usize - 3, r.declared_id, r.reason))
+        .collect();
+    let kind = DeclarationKind::Overlay;
+    let budget = Some(DeclarationRefusal::Budget);
+    assert_eq!(
+        told,
+        [
+            (kind, MAX_PER_BATCH, Some(LIGHT.0), budget),
+            (kind, MAX_PER_BATCH + 1, Some(VOLUME.0), budget),
+        ]
+    );
+    assert_eq!(desk.live(), 1, "it was not let go");
+    assert_eq!(desk.bar_at(1500), (MAX_PER_BATCH - 1) as f64);
 }
 
 /// Behind the lock nothing shows, and nothing comes back at the unlock.

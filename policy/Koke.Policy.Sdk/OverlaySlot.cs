@@ -9,6 +9,7 @@ namespace Koke.Policy.Sdk;
 /// </summary>
 /// <remarks>
 /// kokeWM shows none while the screen is locked, and lets one go after a minute without a pause.
+/// Of what the policy shows and hides in answer to one event it reads the first 64.
 /// </remarks>
 public sealed class OverlaySlot
 {
@@ -69,7 +70,7 @@ public sealed class OverlaySlot
     {
         if (refused is not { Reason: DeclarationRefusal.UnknownImage, Image: { } lacked } || _retried is not { } overlay)
         {
-            _context.Log.WriteLine($"kokeWM refused overlay {_id.Value} of the policy's: {refused.Detail}");
+            _context.Log.WriteLine($"kokeWM refused overlay {_id.Value} of the policy's ({refused.Reason?.ToString() ?? "?"}): {refused.Detail}");
             return;
         }
         // The refusal of one shown before this one.
