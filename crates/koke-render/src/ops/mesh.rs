@@ -191,20 +191,12 @@ impl MeshSurface {
     }
 
     /// The part of the scene the surface's grid may draw: the bounds of its control points
-    /// (a Bézier patch lies in their convex hull) or of both rectangles of a squeeze (each
-    /// of its points is between them), grown by the reach of the boundary vertices (two
+    /// (a Bézier patch lies in their convex hull) or of the box a squeeze's rows are in `t` of
+    /// the way (which holds each of its points), grown by the reach of the boundary vertices (two
     /// margins, one along each axis at a corner) and a pixel. `None` if a value is not finite.
     pub fn bounds(&self) -> Option<Rect<f64, Framebuffer>> {
         let hull = match self {
-            Self::Bezier(points) => {
-                let (xs, ys) = (points.map(|p| p.x()), points.map(|p| p.y()));
-                let min = |v: [f64; 16]| v.into_iter().fold(f64::INFINITY, f64::min);
-                let max = |v: [f64; 16]| v.into_iter().fold(f64::NEG_INFINITY, f64::max);
-                if !xs.iter().chain(&ys).all(|v| v.is_finite()) {
-                    return None;
-                }
-                Rect::from_edges(min(xs), min(ys), max(xs), max(ys)).ok()?
-            }
+            Self::Bezier(points) => around(points)?,
             Self::Squeeze {
                 from,
                 to,
@@ -212,40 +204,37 @@ impl MeshSurface {
                 part,
                 onto,
             } => {
-                // Each point is between the parts of `from` and `to`, in the squeeze's own
-                // space: the bounds of the map of those parts' corners hold it.
-                if !t.is_finite() {
+                // In the squeeze's own space a row's ends go across at one pace and its height
+                // down at another, and both paces only grow (or only shrink) from the part's
+                // first row to its last: the points lie in the box of what the four ends
+                // give, whose corners are mapped (a turned box is not the box around the
+                // turned rectangles).
+                if !t.is_finite() || !part.v.iter().all(|v| v.is_finite()) {
                     return None;
                 }
-                let corners = [from, to].into_iter().flat_map(|r| {
-                    let xs = part.u.map(|u| mix(r.left(), r.right(), u));
-                    let ys = part.v.map(|v| mix(r.top(), r.bottom(), v));
-                    [
-                        Point::new(xs[0], ys[0]),
-                        Point::new(xs[1], ys[0]),
-                        Point::new(xs[0], ys[1]),
-                        Point::new(xs[1], ys[1]),
-                    ]
-                });
-                let mapped: Vec<_> = corners.map(|p| onto.map(p)).collect();
-                if !mapped
-                    .iter()
-                    .all(|p| p.x().is_finite() && p.y().is_finite())
-                {
-                    return None;
-                }
-                let fold = |f: fn(f64, f64) -> f64,
-                            init: f64,
-                            axis: fn(&Point<f64, Framebuffer>) -> f64| {
-                    mapped.iter().map(axis).fold(init, f)
+                let paces = part.v.map(|v| pace(from, to, *t, v));
+                let pairs = |of: [f64; 2], paces: [f64; 2]| {
+                    of.into_iter().flat_map(move |x| paces.map(|p| (x, p)))
                 };
-                Rect::from_edges(
-                    fold(f64::min, f64::INFINITY, |p| p.x()),
-                    fold(f64::min, f64::INFINITY, |p| p.y()),
-                    fold(f64::max, f64::NEG_INFINITY, |p| p.x()),
-                    fold(f64::max, f64::NEG_INFINITY, |p| p.y()),
-                )
-                .ok()?
+                let [left, right] =
+                    range(pairs(part.u, paces.map(|p| p.across)).map(|(u, across)| {
+                        let (left, right) = (
+                            mix(from.left(), to.left(), across),
+                            mix(from.right(), to.right(), across),
+                        );
+                        mix(left, right, u)
+                    }))?;
+                let [top, bottom] =
+                    range(pairs(part.v, paces.map(|p| p.down)).map(|(v, down)| {
+                        let (there, then) = (
+                            mix(from.top(), from.bottom(), v),
+                            mix(to.top(), to.bottom(), v),
+                        );
+                        mix(there, then, down)
+                    }))?;
+                let corners = [(left, top), (right, top), (left, bottom), (right, bottom)]
+                    .map(|(x, y)| onto.map(Point::new(x, y)));
+                around(&corners)?
             }
         };
         hull.grown(2.0 * MESH_MARGIN_PX + 1.0).ok()
@@ -352,14 +341,7 @@ impl MeshSurface {
                 onto,
             } => {
                 let (u, v) = (mix(part.u[0], part.u[1], u), mix(part.v[0], part.v[1], v));
-                let t = t.clamp(0.0, 1.0);
-                let below = to.top() + to.bottom() >= from.top() + from.bottom();
-                // Past the unit square (a shadow, a popup) a row leads no further than the
-                // edge: the part starts from `from` and ends in `to` (CP-M4-4 R1-2).
-                let lead = (if below { v } else { 1.0 - v }).clamp(0.0, 1.0);
-                let p = (2.0 * t - (1.0 - lead)).clamp(0.0, 1.0);
-                let across = smooth(f64::min(1.6 * p, 1.0));
-                let down = smooth((1.25 * p - 0.25).clamp(0.0, 1.0));
+                let Pace { across, down } = pace(from, to, *t, v);
                 let left = mix(from.left(), to.left(), across);
                 let right = mix(from.right(), to.right(), across);
                 let y0 = mix(from.top(), from.bottom(), v);
@@ -369,6 +351,46 @@ impl MeshSurface {
             }
         }
     }
+}
+
+/// How far the row at `v` of a squeeze `t` of the way from `from` to `to` has gone, each from
+/// 0 to 1.
+#[derive(Copy, Clone)]
+struct Pace {
+    /// Its ends, to those of `to`.
+    across: f64,
+    /// Its height, to that row's in `to`.
+    down: f64,
+}
+
+fn pace(from: &Rect<f64, Framebuffer>, to: &Rect<f64, Framebuffer>, t: f64, v: f64) -> Pace {
+    let t = t.clamp(0.0, 1.0);
+    let below = to.top() + to.bottom() >= from.top() + from.bottom();
+    // Past the unit square (a shadow, a popup) a row leads no further than the edge: the part
+    // starts from `from` and ends in `to` (CP-M4-4 R1-2).
+    let lead = (if below { v } else { 1.0 - v }).clamp(0.0, 1.0);
+    let p = (2.0 * t - (1.0 - lead)).clamp(0.0, 1.0);
+    Pace {
+        across: smooth(f64::min(1.6 * p, 1.0)),
+        down: smooth((1.25 * p - 0.25).clamp(0.0, 1.0)),
+    }
+}
+
+/// The least and the greatest of `values`; `None` if one is not finite, or there is none.
+fn range(values: impl IntoIterator<Item = f64>) -> Option<[f64; 2]> {
+    let range = values
+        .into_iter()
+        .try_fold([f64::INFINITY, f64::NEG_INFINITY], |[least, most], v| {
+            v.is_finite().then(|| [least.min(v), most.max(v)])
+        })?;
+    (range[0] <= range[1]).then_some(range)
+}
+
+/// The smallest rectangle that holds `points`; `None` if one is not finite, or there is none.
+fn around(points: &[Point<f64, Framebuffer>]) -> Option<Rect<f64, Framebuffer>> {
+    let [left, right] = range(points.iter().map(|p| p.x()))?;
+    let [top, bottom] = range(points.iter().map(|p| p.y()))?;
+    Rect::from_edges(left, top, right, bottom).ok()
 }
 
 /// The control points of the cubic of `points` over `[a, b]` of its parameter: its blossoms
@@ -686,9 +708,11 @@ mod tests {
             .prop_map(|(u, du, v, dv)| part([u, u + du], [v, v + dv]))
     }
 
-    /// One of the eight transforms of an output, and a move.
+    /// A turn by any angle (a rotated window), one of the eight transforms of an output, and a
+    /// move.
     fn any_map() -> impl Strategy<Value = Affine2<Framebuffer>> {
-        (0..8usize, coordinate(), coordinate()).prop_map(|(k, x, y)| {
+        let turn = prop_oneof![Just(0.0), -std::f64::consts::PI..std::f64::consts::PI];
+        (turn, 0..8usize, coordinate(), coordinate()).prop_map(|(turn, k, x, y)| {
             let (a, b, c, d) = [
                 (1.0, 0.0, 0.0, 1.0),
                 (0.0, -1.0, 1.0, 0.0),
@@ -699,8 +723,50 @@ mod tests {
                 (1.0, 0.0, 0.0, -1.0),
                 (0.0, 1.0, 1.0, 0.0),
             ][k];
-            Affine2::from_rows([[a, b, x], [c, d, y]])
+            let (sin, cos) = f64::sin_cos(turn);
+            Affine2::from_rows([[cos, -sin, 0.0], [sin, cos, 0.0]])
+                .then(&Affine2::from_rows([[a, b, x], [c, d, y]]))
         })
+    }
+
+    /// Codex's finding 2 on bent windows: across and down go at their own pace, so a point of
+    /// a squeeze is in the box around both of its rectangles, not between their corners.
+    #[test]
+    fn the_bounds_of_a_turned_squeeze_hold_the_corner_it_swings_through() {
+        let quarter = std::f64::consts::FRAC_PI_4;
+        let (sin, cos) = quarter.sin_cos();
+        let about = Affine2::from_rows([
+            [cos, -sin, 300.0 - cos * 300.0 + sin * 150.0],
+            [sin, cos, 150.0 - sin * 300.0 - cos * 150.0],
+        ]);
+        // The point (300, 1600) of the output, in the window's own space.
+        let into = about.inverse().unwrap().map(Point::new(300.0, 1600.0));
+        let surface = MeshSurface::squeeze(
+            frect(250.0, 100.0, 350.0, 200.0),
+            frect(into.x(), into.y(), into.x(), into.y()),
+            0.25,
+        )
+        .mapped(&about);
+        let seen = surface.point(0.5, 29.0 / 32.0);
+        let bounds = surface.bounds().unwrap();
+        assert!(bounds.contains_point(seen), "{seen:?} outside {bounds:?}");
+    }
+
+    /// A blur reads what the bounds say: early in a squeeze they are the window, not all the
+    /// way to where it goes.
+    #[test]
+    fn the_bounds_of_a_squeeze_that_starts_are_not_those_of_its_whole_way() {
+        let (from, to) = (
+            frect(0.0, 0.0, 400.0, 300.0),
+            frect(180.0, 1000.0, 220.0, 1020.0),
+        );
+        let bottom = |t| {
+            let bounds = MeshSurface::squeeze(from, to, t).bounds().unwrap();
+            bounds.bottom()
+        };
+        assert!(bottom(0.0) <= 303.0, "{}", bottom(0.0));
+        assert!(bottom(0.1) < 400.0, "{}", bottom(0.1));
+        assert!(bottom(1.0) >= 1020.0);
     }
 
     proptest! {

@@ -71,7 +71,7 @@ use super::ui::aero::GlassMap;
 use super::ui::{UiElement, UiPiece, UiUnder, ui_elements};
 use super::withheld::{blacked_out, frame_box};
 use crate::capture::HideFrom;
-use crate::fx::{GhostLook, ShaderSecond, Squeeze, VisualState};
+use crate::fx::{GhostLook, ShaderSecond, Squeeze, VisualState, before_placement};
 use crate::geom_bridge::{
     global_point_from_smithay, point_to_smithay, rect_from_smithay, rect_to_smithay,
     render_scale_to_smithay,
@@ -3028,19 +3028,13 @@ fn mesh_shape(
         )
     };
     if let Some(Squeeze { into, t }) = visual.squeeze {
-        let unplaced = map.inverse().unwrap_or(Affine2::identity());
         let corners = [
             Point::new(into.left(), into.top()),
             Point::new(into.right(), into.top()),
             Point::new(into.left(), into.bottom()),
             Point::new(into.right(), into.bottom()),
-        ]
-        .map(|p| unplaced.map(point(p)));
-        let (mut l, mut t0, mut r, mut b) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-        for p in corners {
-            (l, t0, r, b) = (l.min(p.x()), t0.min(p.y()), r.max(p.x()), b.max(p.y()));
-        }
-        let to = Rect::from_edges(l, t0, r, b).ok()?;
+        ];
+        let to = before_placement(map, corners.map(point))?;
         return Some(MeshShape::Squeeze { from: frame, to, t });
     }
     let mesh = visual.mesh.as_ref()?;

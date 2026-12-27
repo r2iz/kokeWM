@@ -1374,6 +1374,30 @@ fn a_horizontal_drag_still_turns_about_the_screen_axis_after_a_vertical_flip() {
 }
 
 on_both_paths! {
+/// A window squeezed into a target on another output shows there on its way: the outputs pick
+/// it by where its mesh is, not by its place alone.
+#[test]
+fn a_window_squeezed_onto_another_output_is_drawn_there() {
+    let mut fx = quiet_desktop();
+    let id = window(1);
+    let start = at_ms(10_000);
+    let into = Rect::from_edges(2500.0, 900.0, 2540.0, 910.0).expect("a rectangle");
+    let choice = TransitionChoice::Animate(TransitionSpec {
+        params: Some(EffectParams::Squeezimize { target: Some(into) }),
+        ..spec(EffectKind::Squeezimize, 500, Curve::wf_sigmoid())
+    });
+    fx.hide(id, &choice, start);
+    let t = after(start, 250);
+    let visual = frame(&mut fx, LEFT, id, t);
+    let squeezed = visual.squeeze.expect("squeezing");
+    assert_eq!(squeezed.into, into);
+    let there = Rect::from_edges(1920.0, 0.0, 3840.0, 1080.0).expect("a rectangle");
+    let bounds = fx.drawn_bounds(id, rest(), &[rest()], t);
+    assert!(bounds.iter().any(|b| b.intersects(&there)), "{bounds:?}");
+}
+}
+
+on_both_paths! {
 #[test]
 fn tilted_windows_stay_planar_during_a_drag_and_shrink_towards_the_minimize_target() {
     let mut fx = quiet_desktop();

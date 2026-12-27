@@ -1352,6 +1352,38 @@ fn a_ghost_squeezed_onto_another_output_is_drawn_there() {
     }
 }
 
+/// A ghost that turns as it is squeezed is drawn on every output its mesh crosses on the way:
+/// its rows leave the window's place and the target's alike, as far as the turn takes them.
+#[test]
+fn a_ghost_squeezed_as_it_turns_is_drawn_on_the_output_it_crosses() {
+    let rect = |l, t, r, b| Rect::from_edges(l, t, r, b).expect("a rectangle");
+    let (left, right) = (
+        rect(0.0, 0.0, 600.0, 1600.0),
+        rect(600.0, 0.0, 1200.0, 1600.0),
+    );
+    let window_rest = rect(250.0, 100.0, 350.0, 200.0);
+    let mut fx = quiet();
+    fx.declare_effect(closing(
+        1,
+        &[1.0, 0.25, std::f64::consts::FRAC_PI_4],
+        vec![Output::Alpha, Output::Squeeze, Output::Rotation],
+    ));
+    let mut chosen = choice(1, Kind::Close, false);
+    let TransitionChoice::Declared(declared) = &mut chosen else {
+        unreachable!("a declared choice");
+    };
+    let context = StartContext::new(Kind::Close, false, window_rest, left);
+    declared.context = Some(Box::new(context));
+    let ghost = fx.close(window(1), window_rest, window_rest, &chosen, at_ms(10_000));
+    fx.give_ghost_image(ghost.expect("a ghost"), Some(()));
+    let t = at_ms(10_050);
+    fx.begin_frame(OUT, t);
+    let look = fx.ghosts(OUT, &left, t).pop().expect("a ghost").look;
+    let squeeze = look.expect("its look").visual.squeeze.expect("a squeeze");
+    assert_eq!((squeeze.into.left(), squeeze.into.top()), (300.0, 1600.0));
+    assert_eq!(fx.ghosts(OutputId(2), &right, t).len(), 1, "it crosses it");
+}
+
 /// m7-plan 4.9 (F's hot reload scenarios): an open whose choice names a declared effect runs
 /// the revision fx had as it started until its values land; a new declaration of its ID, or
 /// its forget (a saving hot reload, a GiveUp), changes nothing of the opening under way. The
