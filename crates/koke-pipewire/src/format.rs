@@ -157,6 +157,16 @@ pub struct VideoFormat {
     pub memory: Memory,
 }
 
+impl VideoFormat {
+    /// The bytes of a stream's buffers of this format together, at the most: four a pixel (a
+    /// tiled dmabuf may have some more).
+    #[must_use]
+    pub fn buffer_bytes(&self) -> u64 {
+        let pixels = u64::from(self.width) * u64::from(self.height);
+        pixels.saturating_mul(4 * u64::from(BUFFERS.unsigned_abs()))
+    }
+}
+
 /// What a consumer's format asks of the producer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Negotiated {
@@ -655,6 +665,18 @@ mod tests {
             ],
             cursor: false,
         }
+    }
+
+    #[test]
+    fn a_formats_buffers_are_counted_together() {
+        let format = VideoFormat {
+            fourcc: XRGB8888,
+            width: 3840,
+            height: 2160,
+            max_fps: (60, 1),
+            memory: Memory::Memfd,
+        };
+        assert_eq!(format.buffer_bytes(), 3840 * 2160 * 4 * 4);
     }
 
     /// A source that takes its consumer's size offers its own first, and a range of others.

@@ -7,13 +7,14 @@
 //! drawn into a metadata cast's frames (`embed`), and its picture as their cursor's image
 //! (`image`); a window cast's share of its window's Captured look (`captured`); what a locked
 //! session keeps from the casts (`locked`); a share the user switches (`switchable`); a virtual
-//! monitor made for its cast (`virtual_monitor`).
+//! monitor made for its cast (`virtual_monitor`); how many run and what they take (`limits`).
 
 mod captured;
 mod embed;
 mod hdr;
 mod hidden;
 mod image;
+mod limits;
 mod locked;
 mod refused;
 mod switchable;

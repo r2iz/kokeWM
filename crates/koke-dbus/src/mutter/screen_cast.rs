@@ -224,7 +224,7 @@ impl ScreenCastFace {
         let remote = remote.map(<&str>::try_from).transpose().map_err(|_| {
             fdo::Error::InvalidArgs("remote-desktop-session-id is no string".into())
         })?;
-        let n = self.casts.table().create(owner);
+        let n = self.casts.table().create(owner).map_err(refused)?;
         if let Some(remote) = remote {
             if let Err(e) = self.remotes.link(remote, Some(owner), n) {
                 self.casts.table().close(n);
@@ -483,6 +483,9 @@ fn refused(e: TableError) -> fdo::Error {
     match e {
         TableError::NotOwner => fdo::Error::AccessDenied(e.to_string()),
         TableError::NoSession => fdo::Error::UnknownObject(e.to_string()),
+        TableError::TooManySessions | TableError::TooManyStreams => {
+            fdo::Error::LimitsExceeded(e.to_string())
+        }
         TableError::Started | TableError::Empty | TableError::Remote => {
             fdo::Error::Failed(e.to_string())
         }

@@ -28,6 +28,7 @@
 //!   [`switchable`]), a new size its stream refuses, a stream
 //!   that ended, or a broken connection end the cast, and the face closes its session
 //!   (`MutterHandle::cast_closed`). The face's `Stop` and the exit end it too.
+//! - So many casts run at once, and their buffers take so much memory together ([`limits`]).
 //! - What `RecordVirtual` asks for is an output made for the cast, of the size its consumer
 //!   takes ([`virtual_monitor`]).
 //! - A device loss abandons the frames drawn on the lost device and offers the formats
@@ -45,6 +46,7 @@
 
 mod allocator;
 mod cursor;
+mod limits;
 #[cfg(all(test, feature = "testkit"))]
 mod pipewire_tests;
 mod sink;
@@ -282,6 +284,9 @@ impl State {
     /// Starts the screen cast `request`, answering `answer` once its stream's node is there.
     /// A cast that cannot start drops the answer (the face's `Start` fails), with a WARN.
     pub(crate) fn start_cast(&mut self, request: CastRequest, answer: Answer<CastStarted>) {
+        if !self.screencast.has_room() {
+            return;
+        }
         let Some((subject, shows)) = self.cast_source(&request.source) else {
             return;
         };
@@ -575,9 +580,7 @@ impl State {
                         self.capture
                             .scheduler_mut()
                             .set_pacing(cast.sink.id, Pacing::Interval(fps));
-                        if matches!(cast.subject, Subject::Virtual(_)) {
-                            taken.push((cast.id, format));
-                        }
+                        taken.push((cast.id, format));
                     }
                     CastNews::Freed => self.capture.scheduler_mut().freed(cast.sink.id),
                     CastNews::Ended(why) => ended.push((cast.id, why)),
@@ -588,7 +591,11 @@ impl State {
             self.end_cast(id, &why);
         }
         for (id, format) in taken {
-            self.virtual_cast_took(id, format);
+            if self.screencast.fits(id) {
+                self.virtual_cast_took(id, format);
+            } else {
+                self.end_cast(id, "its buffers would take too much memory");
+            }
         }
     }
 

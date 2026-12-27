@@ -5,6 +5,12 @@
 
 use super::{CastId, CastRequest, CastSource, CursorMode};
 
+/// How many sessions a caller may have. The portal's backend calls for every application: far
+/// more shares at once than anyone sets up.
+const PER_CALLER: usize = 64;
+/// How many streams a session may have: a person picks each in a dialog.
+const PER_SESSION: usize = 16;
+
 /// The sessions of the ScreenCast face.
 #[derive(Debug, Default)]
 pub(crate) struct CastTable {
@@ -47,6 +53,10 @@ pub(crate) enum TableError {
     Empty,
     #[error("the session starts and stops with its remote desktop session")]
     Remote,
+    #[error("the caller has {PER_CALLER} sessions")]
+    TooManySessions,
+    #[error("the session has {PER_SESSION} streams")]
+    TooManyStreams,
 }
 
 /// A session that was closed: the casts the compositor started for it, and the numbers of
@@ -66,7 +76,10 @@ impl CastTable {
     }
 
     /// A new session of `owner`: its number.
-    pub(crate) fn create(&mut self, owner: &str) -> u64 {
+    pub(crate) fn create(&mut self, owner: &str) -> Result<u64, TableError> {
+        if self.owned_by(owner).len() >= PER_CALLER {
+            return Err(TableError::TooManySessions);
+        }
         let n = self.take_n();
         self.sessions.push(Session {
             n,
@@ -75,7 +88,7 @@ impl CastTable {
             started: false,
             remote: false,
         });
-        n
+        Ok(n)
     }
 
     /// The session `n` goes with a remote desktop session from now on.
@@ -123,6 +136,9 @@ impl CastTable {
         let session = self.session(n, caller)?;
         if session.started {
             return Err(TableError::Started);
+        }
+        if session.streams.len() >= PER_SESSION {
+            return Err(TableError::TooManyStreams);
         }
         session.streams.push(Stream {
             n: stream,
@@ -247,11 +263,29 @@ mod tests {
         }
     }
 
+    /// The portal's backend calls for every application: what one of them piles up is refused,
+    /// and there is room again once a session closed.
+    #[test]
+    fn a_caller_has_so_many_sessions_and_a_session_so_many_streams() {
+        let mut t = CastTable::default();
+        let sessions: Vec<_> = (0..PER_CALLER).map(|_| t.create(":1.4").unwrap()).collect();
+        assert_eq!(t.create(":1.4"), Err(TableError::TooManySessions));
+        t.create(":1.5").unwrap();
+        t.close(sessions[0]).unwrap();
+        let n = t.create(":1.4").unwrap();
+
+        let mut record = || t.record(n, Some(":1.4"), monitor(), CursorMode::Hidden);
+        for _ in 0..PER_SESSION {
+            record().unwrap();
+        }
+        assert_eq!(record(), Err(TableError::TooManyStreams));
+    }
+
     /// m3-plan 3 の 46: a session answers the caller that made it, no other.
     #[test]
     fn a_session_answers_its_owner_only() {
         let mut t = CastTable::default();
-        let n = t.create(":1.4");
+        let n = t.create(":1.4").unwrap();
         assert_eq!(t.check(n, Some(":1.4")), Ok(()));
         assert_eq!(t.check(n, Some(":1.5")), Err(TableError::NotOwner));
         assert_eq!(t.check(n, None), Err(TableError::NotOwner));
@@ -273,7 +307,7 @@ mod tests {
     #[test]
     fn a_session_starts_once_with_what_it_recorded() {
         let mut t = CastTable::default();
-        let n = t.create(":1.4");
+        let n = t.create(":1.4").unwrap();
         assert_eq!(t.start(n, Some(":1.4")), Err(TableError::Empty));
         let stream = t
             .record(n, Some(":1.4"), monitor(), CursorMode::Embedded)
@@ -297,7 +331,7 @@ mod tests {
     #[test]
     fn a_session_of_a_remote_desktop_session_starts_with_that_one() {
         let mut t = CastTable::default();
-        let n = t.create(":1.4");
+        let n = t.create(":1.4").unwrap();
         assert_eq!(t.check_alone(n, Some(":1.4")), Ok(()));
         t.set_remote(n);
         assert_eq!(t.check(n, Some(":1.4")), Ok(()));
@@ -321,7 +355,7 @@ mod tests {
     #[test]
     fn closing_a_session_stops_the_casts_that_started() {
         let mut t = CastTable::default();
-        let n = t.create(":1.4");
+        let n = t.create(":1.4").unwrap();
         let a = t
             .record(n, Some(":1.4"), monitor(), CursorMode::Hidden)
             .unwrap();
