@@ -4,6 +4,8 @@
 //! level that gives a setting decides it; on each level, a touchpad's own settings come before
 //! those it shares with the other pointing devices. The backend sets the devices as it finds
 //! them (`backend::tty::input`).
+//!
+//! A drawing tablet has settings of its own besides (`tablet`), which no backend takes.
 
 use super::DeviceInfo;
 
@@ -15,6 +17,24 @@ pub(crate) enum AccelProfile {
     #[default]
     Adaptive,
     Flat,
+}
+
+/// Where a place on a device counts for what it points at (libinput's calibration matrix): the
+/// place x, y, in fractions of the device, becomes a·x + b·y + c, d·x + e·y + f.
+#[derive(Copy, Clone, Debug, PartialEq, serde::Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(transparent)]
+pub(crate) struct Calibration(pub(crate) [f32; 6]);
+
+impl Calibration {
+    /// Every place counts for itself.
+    pub(crate) const NONE: Self = Self([1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+
+    /// Whether every number is one, and the device does not shrink to a line or a point.
+    pub(crate) fn is_sound(&self) -> bool {
+        let [a, b, _, d, e, _] = self.0.map(f64::from);
+        self.0.iter().all(|number| number.is_finite()) && (a * e - b * d).abs() > 1e-6
+    }
 }
 
 /// Settings of a pointing device, a touchpad too.
@@ -120,6 +140,7 @@ pub(crate) struct Leds {
 /// the device's own default.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct DeviceSettings {
+    pub(crate) calibration: Option<Calibration>,
     pub(crate) accel_profile: Option<AccelProfile>,
     pub(crate) accel_speed: Option<f64>,
     pub(crate) natural_scroll: Option<bool>,
@@ -136,6 +157,7 @@ pub(crate) struct DeviceSettings {
 /// The settings one part of the configuration gives.
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct Level<'a> {
+    pub(crate) calibration: Option<Calibration>,
     pub(crate) pointer: &'a PointerOptions,
     pub(crate) touchpad: &'a TouchpadOptions,
 }
@@ -143,15 +165,19 @@ pub(crate) struct Level<'a> {
 impl Level<'_> {
     /// What it gives `device`.
     fn settings(&self, device: &DeviceInfo) -> DeviceSettings {
+        let any = DeviceSettings {
+            calibration: self.calibration,
+            ..DeviceSettings::default()
+        };
         if !device.pointer {
-            return DeviceSettings::default();
+            return any;
         }
         let shared = self.pointer;
         let pointer = DeviceSettings {
             accel_profile: shared.accel_profile,
             accel_speed: shared.accel_speed,
             natural_scroll: shared.natural_scroll,
-            ..DeviceSettings::default()
+            ..any
         };
         if !device.touchpad {
             return pointer;
@@ -169,6 +195,7 @@ impl Level<'_> {
             scroll_method: own.scroll_method,
             disable_while_typing: own.disable_while_typing,
             send_events: own.send_events,
+            ..DeviceSettings::default()
         }
         .over(pointer)
     }
@@ -178,6 +205,7 @@ impl DeviceSettings {
     /// These settings, with `below`'s where these have none.
     fn over(self, below: Self) -> Self {
         Self {
+            calibration: self.calibration.or(below.calibration),
             accel_profile: self.accel_profile.or(below.accel_profile),
             accel_speed: self.accel_speed.or(below.accel_speed),
             natural_scroll: self.natural_scroll.or(below.natural_scroll),
@@ -193,8 +221,8 @@ impl DeviceSettings {
     }
 }
 
-/// What `device` is set to by `levels`, the one that decides first: nothing for a device that
-/// does not point.
+/// What `device` is set to by `levels`, the one that decides first: nothing but its
+/// calibration for a device that moves no pointer.
 pub(crate) fn device_settings<'a>(
     device: &DeviceInfo,
     levels: impl IntoIterator<Item = Level<'a>>,
@@ -208,8 +236,8 @@ pub(crate) fn device_settings<'a>(
 #[cfg(test)]
 mod tests {
     use super::{
-        AccelProfile, DeviceSettings, Level, PointerOptions, SendEvents, TouchpadOptions,
-        device_settings,
+        AccelProfile, Calibration, DeviceSettings, Level, PointerOptions, SendEvents,
+        TouchpadOptions, device_settings,
     };
     use crate::input::{DeviceId, DeviceInfo};
 
@@ -242,9 +270,11 @@ mod tests {
         device: &DeviceInfo,
         levels: &[(PointerOptions, TouchpadOptions)],
     ) -> DeviceSettings {
-        let levels = levels
-            .iter()
-            .map(|(pointer, touchpad)| Level { pointer, touchpad });
+        let levels = levels.iter().map(|(pointer, touchpad)| Level {
+            calibration: None,
+            pointer,
+            touchpad,
+        });
         device_settings(device, levels)
     }
 
@@ -302,6 +332,45 @@ mod tests {
                 ..DeviceSettings::default()
             }
         );
+    }
+
+    #[test]
+    fn a_calibration_is_for_any_device() {
+        let (pointer, touchpad) = (PointerOptions::default(), TouchpadOptions::default());
+        let level = |calibration| Level {
+            calibration,
+            pointer: &pointer,
+            touchpad: &touchpad,
+        };
+        let shifted = Calibration([1.0, 0.0, 0.02, 0.0, 1.0, -0.01]);
+        let levels = [
+            level(None),
+            level(Some(shifted)),
+            level(Some(Calibration::NONE)),
+        ];
+        for device in [
+            device(false, false, false),
+            device(false, true, false),
+            device(false, true, true),
+        ] {
+            let settings = device_settings(&device, levels);
+            assert_eq!(settings.calibration, Some(shifted), "{device:?}");
+        }
+    }
+
+    #[test]
+    fn a_calibration_maps_the_device_onto_an_area() {
+        for (matrix, sound) in [
+            ([1.0, 0.0, 0.0, 0.0, 1.0, 0.0], true),
+            ([0.0, -1.0, 1.0, 1.0, 0.0, 0.0], true),
+            ([1.02, 0.01, -0.03, 0.0, 0.98, 0.01], true),
+            ([0.0; 6], false),
+            ([1.0, 2.0, 0.0, 2.0, 4.0, 0.0], false),
+            ([1.0, 0.0, f32::NAN, 0.0, 1.0, 0.0], false),
+            ([1.0, 0.0, 0.0, 0.0, f32::INFINITY, 0.0], false),
+        ] {
+            assert_eq!(Calibration(matrix).is_sound(), sound, "{matrix:?}");
+        }
     }
 
     /// Each setting comes from the first level that has it, whichever of its tables has it.

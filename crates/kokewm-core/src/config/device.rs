@@ -12,7 +12,7 @@ use super::pattern::{NamePattern, no_nul};
 use super::tablet::{TabletConfig, TabletOptions};
 use super::{InputConfig, Problem, validate_section, wire};
 use crate::input::device::{
-    DeviceSettings, Level, PointerOptions, TouchpadOptions, device_settings,
+    Calibration, DeviceSettings, Level, PointerOptions, TouchpadOptions, device_settings,
 };
 use crate::input::{DeviceInfo, DeviceKind};
 
@@ -40,6 +40,11 @@ pub(crate) struct DeviceRule {
     /// Match the kind of device. `mouse` is every pointing device that is no touchpad.
     #[garde(skip)]
     kind: Option<DeviceKind>,
+    /// Correct where the device points: [a, b, c, d, e, f] turns the place x, y (from 0 to 1
+    /// across the device) into a*x + b*y + c, d*x + e*y + f. By default as udev's
+    /// LIBINPUT_CALIBRATION_MATRIX says, which this replaces.
+    #[garde(inner(custom(sound_calibration)))]
+    calibration: Option<Calibration>,
     /// The settings of `[input.pointer]`.
     #[garde(dive)]
     #[serde(deserialize_with = "wire::table")]
@@ -61,6 +66,15 @@ fn not_empty(pattern: &NamePattern, context: &()) -> garde::Result {
     no_nul(pattern.as_str(), context)
 }
 
+fn sound_calibration(calibration: &Calibration, _: &()) -> garde::Result {
+    if calibration.is_sound() {
+        return Ok(());
+    }
+    Err(garde::Error::new(
+        "expected six numbers that map the device onto an area ([1, 0, 0, 0, 1, 0] changes nothing)",
+    ))
+}
+
 impl DeviceRule {
     /// Refuses an entry for every device.
     fn is_sound(&self, _: &()) -> garde::Result {
@@ -79,15 +93,16 @@ impl DeviceRule {
     /// The keys of the settings it gives that no device of its kind takes.
     fn useless(&self) -> impl Iterator<Item = &'static str> {
         let taken: &[&str] = match self.kind {
-            None => &["pointer", "touchpad", "tablet"],
+            None => &["pointer", "touchpad", "tablet", "calibration"],
             Some(DeviceKind::Mouse) => &["pointer"],
             Some(DeviceKind::Touchpad | DeviceKind::Keyboard) => &["pointer", "touchpad"],
-            Some(DeviceKind::Tablet) => &["tablet"],
+            Some(DeviceKind::Tablet) => &["tablet", "calibration"],
         };
         [
             ("pointer", self.pointer != PointerOptions::default()),
             ("touchpad", self.touchpad != TouchpadOptions::default()),
             ("tablet", self.tablet != TabletOptions::default()),
+            ("calibration", self.calibration.is_some()),
         ]
         .into_iter()
         .filter_map(move |(key, given)| (given && !taken.contains(&key)).then_some(key))
@@ -126,14 +141,16 @@ impl InputConfig {
         (self.devices.iter().enumerate()).filter(|(_, rule)| rule.is_for(device))
     }
 
-    /// What `device` is set to as a pointing device.
+    /// What the backend sets `device` to.
     pub(crate) fn device_settings(&self, device: &DeviceInfo) -> DeviceSettings {
         let pointer = self.pointer.options();
         let entries = self.rules_for(device).map(|(_, rule)| Level {
+            calibration: rule.calibration,
             pointer: &rule.pointer,
             touchpad: &rule.touchpad,
         });
         let sections = Level {
+            calibration: None,
             pointer: &pointer,
             touchpad: &self.touchpad,
         };
@@ -155,7 +172,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use crate::config::{Config, ConfigError, parse};
-    use crate::input::device::{AccelProfile, DeviceSettings};
+    use crate::input::device::{AccelProfile, Calibration, DeviceSettings};
     use crate::input::tablet::TabletInfo;
     use crate::input::{DeviceId, DeviceInfo};
 
@@ -311,6 +328,29 @@ mod tests {
     }
 
     #[test]
+    fn a_tablet_is_calibrated_by_the_first_entry_that_does() {
+        let config = parse(
+            r#"
+            [[input.device]]
+            name = "*Cintiq*"
+            tablet = { output = "DP-2" }
+            [[input.device]]
+            vendor = 0x056a
+            calibration = [1, 0, 0.02, 0, 1.5, -0.01]
+            [[input.device]]
+            kind = "tablet"
+            calibration = [0, -1, 1, 1, 0, 0]
+            "#,
+        )
+        .expect("valid");
+        let cintiq = config.input.device_settings(&tablet("Wacom Cintiq 16 Pen"));
+        let of_wacom = Calibration([1.0, 0.0, 0.02, 0.0, 1.5, -0.01]);
+        assert_eq!(cintiq.calibration, Some(of_wacom));
+        let mouse = config.input.device_settings(&mouse("a mouse", (1, 1)));
+        assert_eq!(mouse.calibration, None);
+    }
+
+    #[test]
     fn a_mistake_is_reported_at_its_entry_and_key() {
         for (entry, paths) in [
             ("", &["input.device[1]"][..]),
@@ -337,6 +377,26 @@ mod tests {
                     "input.device[1].tablet.area",
                     "input.device[1].tablet.output",
                 ],
+            ),
+            (
+                "name = 'x'\ncalibration = [1, 0, 0, 0, 1]",
+                &["input.device[1].calibration"],
+            ),
+            (
+                "name = 'x'\ncalibration = [1, 0, 0, 1, 0, 0]",
+                &["input.device[1].calibration"],
+            ),
+            (
+                "name = 'x'\ncalibration = [1, 0, nan, 0, 1, 0]",
+                &["input.device[1].calibration"],
+            ),
+            (
+                "name = 'x'\ncalibration = [1e300, 0, 0, 0, 1, 0]",
+                &["input.device[1].calibration"],
+            ),
+            (
+                "kind = 'touchpad'\ncalibration = [1, 0, 0, 0, 1, 0]",
+                &["input.device[1].calibration"],
             ),
             (
                 "kind = 'mouse'\npointer = { accel_speed = 0 }\ntouchpad = { tap = true }",

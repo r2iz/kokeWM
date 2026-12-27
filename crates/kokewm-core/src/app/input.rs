@@ -419,6 +419,11 @@ impl State {
         tablet::monitors_changed(self);
     }
 
+    /// Whether a tool touches a drawing tablet.
+    pub(crate) fn a_tool_touches(&self) -> bool {
+        self.input.tablets.touches()
+    }
+
     /// What device `id` is as a drawing tablet, if it is one.
     pub(crate) fn tablet_report(&self, id: DeviceId) -> Option<report::TabletReport> {
         tablet::report(self, id)

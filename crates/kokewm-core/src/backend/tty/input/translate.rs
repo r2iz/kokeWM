@@ -28,7 +28,7 @@ use smithay::backend::input::{
     TabletToolProximityEvent, TabletToolTipEvent, TabletToolTipState,
 };
 
-use super::configure::{TouchpadDefaults, TouchpadDevice};
+use super::configure::{Defaults, HasDefaults};
 use super::hardware::HardwareDevice;
 use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
 use crate::input::{
@@ -55,7 +55,7 @@ pub(crate) trait SeatButtonCount {
 struct Plugged<D> {
     device: D,
     info: DeviceInfo,
-    defaults: Option<TouchpadDefaults>,
+    defaults: Defaults,
 }
 
 /// Translates a backend's input events, and knows its devices by the ids it gave them.
@@ -78,7 +78,7 @@ impl<D> Default for Translator<D> {
     }
 }
 
-impl<D: Device + TouchpadDevice + HardwareDevice> Translator<D> {
+impl<D: Device + HasDefaults + HardwareDevice> Translator<D> {
     /// `event` as kokeWM's event, if kokeWM takes it; absolute positions span `absolute`.
     pub(crate) fn translate<B: InputBackend<Device = D>>(
         &mut self,
@@ -297,7 +297,10 @@ impl<D: Device + TouchpadDevice + HardwareDevice> Translator<D> {
             ..DeviceInfo::new(id, &device.name())
         };
         self.devices.push(Plugged {
-            defaults: info.touchpad.then(|| device.touchpad_defaults()),
+            defaults: Defaults {
+                calibration: device.default_calibration(),
+                touchpad: info.touchpad.then(|| device.touchpad_defaults()),
+            },
             device,
             info: info.clone(),
         });
@@ -316,27 +319,16 @@ impl<D: Device + TouchpadDevice + HardwareDevice> Translator<D> {
     }
 
     /// Device `id`, while it is plugged in.
-    pub(super) fn device_mut(
-        &mut self,
-        id: DeviceId,
-    ) -> Option<(&mut D, Option<&TouchpadDefaults>)> {
+    pub(super) fn device_mut(&mut self, id: DeviceId) -> Option<(&mut D, &Defaults)> {
         self.devices
             .iter_mut()
             .find(|plugged| plugged.info.id == id)
-            .map(|plugged| (&mut plugged.device, plugged.defaults.as_ref()))
+            .map(|plugged| (&mut plugged.device, &plugged.defaults))
     }
 
     /// The devices plugged in, with what each can do, in the order they were added.
-    pub(super) fn devices_mut(
-        &mut self,
-    ) -> impl Iterator<Item = (&DeviceInfo, &mut D, Option<&TouchpadDefaults>)> {
-        self.devices.iter_mut().map(|plugged| {
-            (
-                &plugged.info,
-                &mut plugged.device,
-                plugged.defaults.as_ref(),
-            )
-        })
+    pub(super) fn devices_mut(&mut self) -> impl Iterator<Item = (&DeviceInfo, &mut D)> {
+        (self.devices.iter_mut()).map(|plugged| (&plugged.info, &mut plugged.device))
     }
 }
 
@@ -359,6 +351,8 @@ mod tests {
     };
 
     use super::{AbsoluteSpace, SeatButtonCount, Translator};
+    use crate::backend::tty::input::configure::TouchpadDefaults;
+    use crate::input::device::Calibration;
     use crate::input::tablet::{TabletInfo, ToolAction, ToolAxes, ToolEvent};
     use crate::input::{
         AxisFrame, AxisSource, DeviceId, DeviceInfo, GestureEvent, InputEvent, Integration,
@@ -382,12 +376,17 @@ mod tests {
         TabletTool,
     }
 
-    impl super::TouchpadDevice for FakeDevice {
+    impl super::HasDefaults for FakeDevice {
         fn supports_tapping(&self) -> bool {
             self.capabilities.contains(&FakeCapability::Tap)
         }
 
-        fn touchpad_defaults(&self) -> super::TouchpadDefaults {
+        fn default_calibration(&self) -> Option<Calibration> {
+            let tablet = self.capabilities.contains(&FakeCapability::TabletTool);
+            tablet.then_some(Calibration::NONE)
+        }
+
+        fn touchpad_defaults(&self) -> TouchpadDefaults {
             crate::backend::tty::input::configure::TEST_DEFAULTS
         }
     }
@@ -1262,8 +1261,8 @@ mod tests {
             let mut translator = Translator::default();
             let info = translator.added(device);
             assert_eq!(info.touchpad, expected);
-            let (_, _, defaults) = translator.devices_mut().next().unwrap();
-            assert_eq!(defaults.is_some(), expected);
+            let (_, defaults) = translator.device_mut(info.id).unwrap();
+            assert_eq!(defaults.touchpad.is_some(), expected);
         }
     }
 
@@ -1321,10 +1320,7 @@ mod tests {
             None,
             "removed already"
         );
-        let ids: Vec<DeviceId> = translator
-            .devices_mut()
-            .map(|(info, _, _)| info.id)
-            .collect();
+        let ids: Vec<DeviceId> = translator.devices_mut().map(|(info, _)| info.id).collect();
         assert_eq!(ids, [DeviceId(0), DeviceId(2)]);
 
         assert_eq!(

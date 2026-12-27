@@ -563,6 +563,7 @@ fn the_device_settings_are_the_pointer_and_touchpad_sections() {
             scroll_method: Some(ScrollMethod::TwoFinger),
             disable_while_typing: Some(false),
             send_events: Some(SendEvents::DisabledOnExternalMouse),
+            ..DeviceSettings::default()
         }
     );
     assert_eq!(

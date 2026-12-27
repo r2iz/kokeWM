@@ -496,6 +496,7 @@ tablet = { output = "focused", keep_aspect = true }
 | `name` | 機器の名前です。`"Wacom*"` のように `*` で任意の文字列を表せます。大文字と小文字を区別します。 |
 | `vendor` `product` | USB か Bluetooth の番号です。`0x046d` のように書きます。 |
 | `kind` | `mouse` `touchpad` `tablet` `keyboard` のどれかです。`mouse` にはトラックボールとトラックポイントも含みます。 |
+| `calibration` | ペン先と表示のずれを直す行列です。[ペン先と表示のずれを直す](#ペン先と表示のずれを直す)を参照してください。 |
 | `pointer` `touchpad` `tablet` | 変える設定です。`[input.pointer]` `[input.touchpad]` `[input.tablet]` と同じ項目を書けます。 |
 
 `name` `vendor` `product` `kind` を 2 つ以上書くと、すべてに当てはまる機器だけが対象です。
@@ -505,6 +506,25 @@ tablet = { output = "focused", keep_aspect = true }
 - 1 つの物理的な機器が、キーボードとマウスのように複数の機器として並ぶことがあります。`kind` で絞れます。
 - 名前に `*` が入っている機器は、`vendor` と `product` で選んでください。
 - 起動には libinput 1.28 以降が必要です。
+
+### ペン先と表示のずれを直す
+
+液晶タブレットで、割り当て先のモニターは正しいのにペン先とカーソルが少しずれるときは、`calibration` で直します。`kokectl input-devices` の `calibration` が `not taken` になる機器では使えません。
+
+1. モニターを回転していない状態に戻し、`calibration = [1, 0, 0, 0, 1, 0]` を設定して読み直します。以後の値は、画面の左上を原点として右と下に測ります。
+2. 画面の左上寄りと右下寄りに点を 1 つずつ決め、ペン先をまっすぐ当てます。それぞれ、ペン先の位置 `p` とカーソルの位置 `q` を定規で測ります（mm）。
+3. 横方向は、画面の幅を `W` として `a = (p2 - p1) / (q2 - q1)`、`c = (p1 - a × q1) / W` を計算します。縦方向も、画面の高さ `H` を使って同じように `e` と `f` を求めます。
+4. `calibration = [a, 0, c, 0, e, f]` を設定します。
+
+```toml
+# 幅 344 mm の画面で、カーソルが全体に右へ 2 mm ずれている
+[[input.device]]
+name = "Wacom Cintiq 16 Pen"
+calibration = [1, 0, -0.0058, 0, 1, 0]
+```
+
+- 手順 1 で向きまで変わったら、その機器には udev の `LIBINPUT_CALIBRATION_MATRIX` が設定されています。`calibration` はこれを置き換えるので、元の向きを含めた行列を書いてください。`calibration` を消すと udev の値に戻ります。
+- 向きを変える行列は、右へ 90 度が `[0, -1, 1, 1, 0, 0]`、180 度が `[-1, 0, 1, 0, -1, 1]`、270 度が `[0, 1, 0, -1, 0, 1]` です。モニターの回転には自動で合わせるので、書く必要はありません。
 
 ## VRR と HDR の設定
 

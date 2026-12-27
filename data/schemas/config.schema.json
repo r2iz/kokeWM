@@ -381,6 +381,16 @@
         }
       ]
     },
+    "Calibration": {
+      "description": "Where a place on a device counts for what it points at (libinput's calibration matrix): the\nplace x, y, in fractions of the device, becomes a·x + b·y + c, d·x + e·y + f.",
+      "type": "array",
+      "items": {
+        "type": "number",
+        "format": "float"
+      },
+      "maxItems": 6,
+      "minItems": 6
+    },
     "CaptureConfig": {
       "description": "`[capture]`: what the outputs show while anything captures (m6-plan 4.6 and 3 の 41), what\na capture gets while a cursor of the policy's shows (judgment-log 140), and what a share of\na window shows around it (judgment-log 144).",
       "type": "object",
@@ -579,6 +589,14 @@
       "description": "One `[[input.device]]`: which devices it is for (each key it gives matches), and what it\nsets on them.",
       "type": "object",
       "properties": {
+        "calibration": {
+          "description": "Correct where the device points: [a, b, c, d, e, f] turns the place x, y (from 0 to 1\nacross the device) into a*x + b*y + c, d*x + e*y + f. By default as udev's\nLIBINPUT_CALIBRATION_MATRIX says, which this replaces.",
+          "allOf": [
+            {
+              "$ref": "#/definitions/Calibration"
+            }
+          ]
+        },
         "kind": {
           "description": "Match the kind of device. `mouse` is every pointing device that is no touchpad.",
           "allOf": [

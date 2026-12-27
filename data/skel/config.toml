@@ -80,14 +80,17 @@
 ## Settings for some of the devices: `kokectl input-devices` lists them with their names and
 ## numbers. An entry is for the devices that match all of name (`*`: any characters), vendor,
 ## product and kind ("mouse", "touchpad", "tablet" or "keyboard") it gives, and sets the keys
-## of [input.pointer], [input.touchpad] and [input.tablet] on them. Of the entries for a
-## device, the first that has a setting decides it, before the sections above:
+## of [input.pointer], [input.touchpad] and [input.tablet] on them. calibration corrects where
+## a pen display points: [a, b, c, d, e, f] turns the place x, y (from 0 to 1) into
+## a*x + b*y + c, d*x + e*y + f, in place of udev's LIBINPUT_CALIBRATION_MATRIX. Of the
+## entries for a device, the first that has a setting decides it, before the sections above:
 ##   [[input.device]]
 ##   name = "Logitech G502"
 ##   pointer = { accel_speed = -0.5 }
 ##   [[input.device]]
 ##   vendor = 0x056a
 ##   kind = "tablet"
+##   calibration = [1.0, 0.0, -0.006, 0.0, 1.0, 0.0]
 ##   tablet = { output = "DP-2" }
 
 ## Key bindings. Mod is Super on the TTY; nested in another compositor, "auto" is Super

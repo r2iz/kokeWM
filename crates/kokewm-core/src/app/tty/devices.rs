@@ -69,9 +69,15 @@ impl Devices {
         self.set.remove(&id);
     }
 
-    /// Sets the devices again for which `config` says something else than before.
-    pub(super) fn follow(&mut self, config: &InputConfig, seat: Option<&mut impl SetsDevices>) {
-        if *config == self.config {
+    /// Sets the devices again for which `config` says something else than before. While
+    /// something `touches` one, none is: a stroke would jump.
+    pub(super) fn follow(
+        &mut self,
+        config: &InputConfig,
+        touches: bool,
+        seat: Option<&mut impl SetsDevices>,
+    ) {
+        if touches || *config == self.config {
             return;
         }
         self.config = config.clone();
@@ -178,16 +184,18 @@ mod tests {
         devices.added(&mouse(2, "two"), &mut seat);
         assert_eq!(seat.speeds(), [(1, Some(0.0)), (2, Some(0.0))]);
 
-        devices.follow(&input(FOR_ONE), Some(&mut seat));
+        devices.follow(&input(FOR_ONE), true, Some(&mut seat));
+        assert_eq!(seat.speeds(), [], "not in a stroke");
+        devices.follow(&input(FOR_ONE), false, Some(&mut seat));
         assert_eq!(seat.speeds(), [(1, Some(0.5))], "the other's are the same");
-        devices.follow(&input(FOR_ONE), Some(&mut seat));
+        devices.follow(&input(FOR_ONE), false, Some(&mut seat));
         assert_eq!(seat.speeds(), []);
 
         devices.removed(DeviceId(1));
         devices.added(&mouse(3, "one"), &mut seat);
         assert_eq!(seat.speeds(), [(3, Some(0.5))], "plugged in again");
 
-        devices.follow(&Config::default().input, Some(&mut seat));
+        devices.follow(&Config::default().input, false, Some(&mut seat));
         assert_eq!(seat.speeds(), [(3, Some(0.0))], "the entry is gone");
     }
 
@@ -196,7 +204,7 @@ mod tests {
     fn a_configuration_without_a_seat_waits_for_the_devices() {
         let mut seat = FakeSeat::default();
         let mut devices = Devices::new(Config::default().input);
-        devices.follow(&input(FOR_ONE), None::<&mut FakeSeat>);
+        devices.follow(&input(FOR_ONE), false, None::<&mut FakeSeat>);
         devices.added(&mouse(1, "one"), &mut seat);
         assert_eq!(seat.speeds(), [(1, Some(0.5))]);
     }

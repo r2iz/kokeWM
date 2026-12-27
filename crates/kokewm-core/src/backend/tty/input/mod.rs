@@ -72,12 +72,7 @@ impl LibinputSeat {
 
     /// The keyboards show `leds` from now on (each one, if they changed).
     pub(crate) fn show_leds(&mut self, leds: Leds) {
-        self.leds.show(
-            leds,
-            self.translator
-                .devices_mut()
-                .map(|(info, device, _)| (info, device)),
-        );
+        self.leds.show(leds, self.translator.devices_mut());
     }
 
     /// Sets device `id` as `settings` say; returns what was asked of it.

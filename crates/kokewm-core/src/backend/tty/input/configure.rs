@@ -6,12 +6,13 @@
 use smithay::reexports::input as libinput;
 
 use crate::input::device::{
-    AccelProfile, ClickMethod, DeviceSettings, ScrollMethod, SendEvents, TapButtonMap,
+    AccelProfile, Calibration, ClickMethod, DeviceSettings, ScrollMethod, SendEvents, TapButtonMap,
 };
 
 /// One setting of a device.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub(crate) enum Setting {
+    Calibration(Calibration),
     AccelProfile(AccelProfile),
     AccelSpeed(f64),
     NaturalScroll(bool),
@@ -29,6 +30,7 @@ impl Setting {
     /// Its key in `config.toml`.
     pub(crate) fn key(&self) -> &'static str {
         match self {
+            Self::Calibration(_) => "calibration",
             Self::AccelProfile(_) => "accel_profile",
             Self::AccelSpeed(_) => "accel_speed",
             Self::NaturalScroll(_) => "natural_scroll",
@@ -46,6 +48,7 @@ impl Setting {
     /// Its value as `config.toml` has it.
     pub(crate) fn value(&self) -> String {
         let word = match *self {
+            Self::Calibration(Calibration(matrix)) => return format!("{matrix:?}"),
             Self::AccelSpeed(speed) => return format!("{speed:?}"),
             Self::NaturalScroll(on)
             | Self::Tap(on)
@@ -84,7 +87,16 @@ impl Setting {
     }
 }
 
-/// The device's defaults, captured before its first configuration.
+/// What a device is set to by itself, captured before its first configuration.
+#[derive(Copy, Clone, Debug, Default)]
+pub(super) struct Defaults {
+    /// None: it cannot be calibrated.
+    pub(super) calibration: Option<Calibration>,
+    /// None: it is no touchpad.
+    pub(super) touchpad: Option<TouchpadDefaults>,
+}
+
+/// A touchpad's own settings.
 #[derive(Copy, Clone, Debug)]
 pub(super) struct TouchpadDefaults {
     tap: bool,
@@ -97,15 +109,25 @@ pub(super) struct TouchpadDefaults {
     send_events: libinput::SendEventsMode,
 }
 
-/// What a pointing device tells us beyond Smithay's gesture capability.
-pub(super) trait TouchpadDevice {
+/// What a device tells of its settings.
+pub(super) trait HasDefaults {
     fn supports_tapping(&self) -> bool;
+    /// Its calibration by udev, if it can be calibrated.
+    fn default_calibration(&self) -> Option<Calibration>;
     fn touchpad_defaults(&self) -> TouchpadDefaults;
 }
 
-impl TouchpadDevice for libinput::Device {
+impl HasDefaults for libinput::Device {
     fn supports_tapping(&self) -> bool {
         self.config_tap_finger_count() > 0
+    }
+
+    fn default_calibration(&self) -> Option<Calibration> {
+        // libinput gives no matrix where it changes nothing.
+        self.config_calibration_has_matrix().then(|| {
+            self.config_calibration_default_matrix()
+                .map_or(Calibration::NONE, Calibration)
+        })
     }
 
     fn touchpad_defaults(&self) -> TouchpadDefaults {
@@ -194,25 +216,23 @@ pub(crate) trait Configurable {
 /// A setting asked of a device, and whether it took it.
 pub(crate) type Outcome = (Setting, Result<(), SettingError>);
 
-/// Sets `device` as `settings` say, and a touchpad (which has `defaults`) back to its own
-/// defaults where they say nothing. Returns what was asked of it, in order.
+/// Sets `device` as `settings` say, and back to its own `defaults` where they say nothing.
+/// Returns what was asked of it, in order.
 pub(super) fn configure(
     device: &mut impl Configurable,
     settings: &DeviceSettings,
-    defaults: Option<&TouchpadDefaults>,
+    defaults: &Defaults,
 ) -> Vec<Outcome> {
+    let calibration = settings.calibration.or(defaults.calibration);
     [
+        calibration.map(Setting::Calibration),
         settings.accel_profile.map(Setting::AccelProfile),
         settings.accel_speed.map(Setting::AccelSpeed),
         settings.natural_scroll.map(Setting::NaturalScroll),
     ]
     .into_iter()
     .flatten()
-    .chain(
-        defaults
-            .into_iter()
-            .flat_map(|defaults| defaults.settings(settings)),
-    )
+    .chain((defaults.touchpad.iter()).flat_map(|defaults| defaults.settings(settings)))
     .map(|setting| (setting, device.set(setting)))
     .collect()
 }
@@ -220,6 +240,7 @@ pub(super) fn configure(
 impl Configurable for libinput::Device {
     fn set(&mut self, setting: Setting) -> Result<(), SettingError> {
         let result = match setting {
+            Setting::Calibration(Calibration(matrix)) => self.config_calibration_set_matrix(matrix),
             Setting::AccelProfile(profile) => self.config_accel_set_profile(match profile {
                 AccelProfile::Adaptive => libinput::AccelProfile::Adaptive,
                 AccelProfile::Flat => libinput::AccelProfile::Flat,
@@ -257,11 +278,13 @@ pub(super) const TEST_DEFAULTS: TouchpadDefaults = TouchpadDefaults {
 #[cfg(test)]
 mod tests {
     use super::{
-        Configurable, Setting, SettingError, TEST_DEFAULTS, TouchpadDefaults, configure, libinput,
+        Configurable, Defaults, Setting, SettingError, TEST_DEFAULTS, TouchpadDefaults, configure,
+        libinput,
     };
     use crate::config::parse;
     use crate::input::device::{
-        AccelProfile, ClickMethod, DeviceSettings, ScrollMethod, SendEvents, TapButtonMap,
+        AccelProfile, Calibration, ClickMethod, DeviceSettings, ScrollMethod, SendEvents,
+        TapButtonMap,
     };
     use crate::input::{DeviceId, DeviceInfo};
 
@@ -301,13 +324,17 @@ mod tests {
         }
     }
 
-    /// Sets `device` as `settings` say; what it refuses.
+    /// Sets `device`, a touchpad if it has `touchpad`, as `settings` say; what it refuses.
     fn refused(
         device: &mut FakeDevice,
         settings: &DeviceSettings,
-        defaults: Option<&TouchpadDefaults>,
+        touchpad: Option<&TouchpadDefaults>,
     ) -> Vec<(Setting, SettingError)> {
-        configure(device, settings, defaults)
+        let defaults = Defaults {
+            calibration: None,
+            touchpad: touchpad.copied(),
+        };
+        configure(device, settings, &defaults)
             .into_iter()
             .filter_map(|(setting, taken)| Some((setting, taken.err()?)))
             .collect()
@@ -466,6 +493,52 @@ mod tests {
         )));
     }
 
+    /// udev's matrix is the device's own: it is back once the configuration has none.
+    #[test]
+    fn a_calibration_replaces_the_devices_own_while_it_is_configured() {
+        let own = Calibration([0.0, -1.0, 1.0, 1.0, 0.0, 0.0]);
+        let shifted = Calibration([1.0, 0.0, 0.02, 0.0, 1.0, 0.0]);
+        let defaults = Defaults {
+            calibration: Some(own),
+            touchpad: None,
+        };
+        let mut device = FakeDevice::default();
+        for (configured, taken) in [(None, own), (Some(shifted), shifted), (None, own)] {
+            let settings = DeviceSettings {
+                calibration: configured,
+                ..DeviceSettings::default()
+            };
+            device.taken.clear();
+            configure(&mut device, &settings, &defaults);
+            assert_eq!(device.taken, [Setting::Calibration(taken)]);
+        }
+    }
+
+    #[test]
+    fn a_device_that_cannot_be_calibrated_is_asked_only_what_is_configured() {
+        let mut device = FakeDevice::default();
+        configure(
+            &mut device,
+            &DeviceSettings::default(),
+            &Defaults::default(),
+        );
+        assert!(device.taken.is_empty());
+
+        let asked = Setting::Calibration(Calibration::NONE);
+        let mut device = FakeDevice {
+            reject: Some(asked),
+            ..FakeDevice::default()
+        };
+        let settings = DeviceSettings {
+            calibration: Some(Calibration::NONE),
+            ..DeviceSettings::default()
+        };
+        assert_eq!(
+            configure(&mut device, &settings, &Defaults::default()),
+            [(asked, Err(SettingError::Unsupported))]
+        );
+    }
+
     /// What the list of the devices shows can be written into `config.toml`.
     #[test]
     fn a_setting_says_its_key_and_value_as_the_configuration_has_them() {
@@ -485,7 +558,11 @@ mod tests {
             natural_scroll: true,
             ..FakeDevice::default()
         };
-        let text: String = configure(&mut device, &settings, Some(&TEST_DEFAULTS))
+        let defaults = Defaults {
+            calibration: None,
+            touchpad: Some(TEST_DEFAULTS),
+        };
+        let text: String = configure(&mut device, &settings, &defaults)
             .iter()
             .map(|(setting, _)| format!("{} = {}\n", setting.key(), setting.value()))
             .collect();
@@ -496,5 +573,16 @@ mod tests {
         };
         let config = parse(&format!("[input.touchpad]\n{text}")).expect("its own words");
         assert_eq!(config.input.device_settings(&touchpad), settings, "{text}");
+
+        let calibration = Calibration([1.02, 1e-7, -1.0 / 3.0, 0.0, 1.0, 1.0]);
+        let setting = Setting::Calibration(calibration);
+        let text = format!(
+            "[[input.device]]\nname = 'a touchpad'\n{} = {}",
+            setting.key(),
+            setting.value()
+        );
+        let config = parse(&text).unwrap_or_else(|e| panic!("{text}: {e}"));
+        let read = config.input.device_settings(&touchpad).calibration;
+        assert_eq!(read, Some(calibration), "{text}");
     }
 }
