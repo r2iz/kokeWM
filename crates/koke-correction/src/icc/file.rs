@@ -40,6 +40,9 @@ pub enum IccError {
         /// The bytes there are.
         found: usize,
     },
+    /// Its header leaves no room for its tags' table.
+    #[error("its header says that it ends after {0} bytes, before its tags' table does")]
+    TooSmall(u32),
     /// It is of a version that is not read.
     #[error("it is of ICC version {0}; versions 2 to 4 are read")]
     Version(u8),
@@ -90,6 +93,7 @@ impl IccError {
 
 /// A monitor's profile with its tags' places.
 pub(super) struct File<'a> {
+    /// As many as its header says it has.
     bytes: &'a [u8],
     tags: &'a [[u8; 12]],
     pub(super) pcs: Pcs,
@@ -104,13 +108,11 @@ impl<'a> File<'a> {
             return Err(IccError::NotAProfile);
         }
         let declared = u32::from_be_bytes(word(0));
-        let cut_short = IccError::CutShort {
+        let bytes = bytes.get(..declared as usize).ok_or(IccError::CutShort {
             declared,
             found: bytes.len(),
-        };
-        if (bytes.len() as u64) < u64::from(declared) {
-            return Err(cut_short);
-        }
+        })?;
+        let too_small = IccError::TooSmall(declared);
         let version = header[8];
         if !(2..=4).contains(&version) {
             return Err(IccError::Version(version));
@@ -127,8 +129,9 @@ impl<'a> File<'a> {
             b"Lab " => Pcs::Lab,
             other => return Err(IccError::ConnectionSpace(Signature(*other))),
         };
-        let rest = &bytes[HEADER_BYTES..];
-        let (count, table) = rest.split_first_chunk::<4>().ok_or(cut_short)?;
+        let (count, table) = (bytes.get(HEADER_BYTES..))
+            .and_then(<[u8]>::split_first_chunk::<4>)
+            .ok_or(too_small)?;
         let count = u32::from_be_bytes(*count);
         if count > MAX_TAGS {
             return Err(IccError::NotAProfile);
@@ -137,7 +140,7 @@ impl<'a> File<'a> {
             .as_chunks::<12>()
             .0
             .get(..count as usize)
-            .ok_or(cut_short)?;
+            .ok_or(too_small)?;
         Ok(Self { bytes, tags, pcs })
     }
 

@@ -212,14 +212,19 @@ fn older(data: &mut Data<'_>, width: usize, takes: Option<Pcs>) -> Result<Vec<St
     Ok(stages)
 }
 
-/// `lutBToAType`, whose parts are each optional: curves, a matrix, curves, a color table and
-/// curves. A `lutAToBType` is laid out the same, and goes through them backwards.
+/// `lutBToAType`: curves (`B`), then perhaps a matrix and its curves (`M`), then perhaps a
+/// color table and its curves (`A`). A `lutAToBType` is laid out the same, and goes through
+/// them backwards.
 fn newer(data: &mut Data<'_>, takes: Option<Pcs>) -> Result<Vec<Stage>, IccError> {
     three_channels(data)?;
     data.u16()?;
     let mut offsets = [0; 5];
     for offset in &mut offsets {
         *offset = data.u32()?;
+    }
+    let [has_b, has_matrix, has_m, has_table, has_a] = offsets.map(|offset| offset != 0);
+    if !has_b || has_matrix != has_m || has_table != has_a {
+        return Err(data.invalid("it lacks some of its parts"));
     }
     let part = |offset: u32| (offset != 0).then(|| data.at_offset(offset));
     let curves = |mut data: Data<'_>| {

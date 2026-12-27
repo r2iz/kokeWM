@@ -3,6 +3,10 @@
 
 use super::file::{Data, IccError, Tag};
 
+/// How far a tone curve may fall where its two parts meet: what their numbers are rounded by
+/// comes to less, in a file (16 binary places) and in the standards (BT.709's fall by 6e-5).
+const MAX_FALL: f64 = 1.0 / 4096.0;
+
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Curve {
     /// Values equally spaced from 0 to 1, at least two; between them, straight lines.
@@ -11,7 +15,8 @@ pub(super) enum Curve {
 }
 
 /// `(a·x + b)^g + e` from `d` up, and `c·x + f` below it: every parametric curve is one
-/// (ICC.1:2022, 10.18).
+/// (ICC.1:2022, 10.18). Where `a·x + b` is below 0, which the standard says nothing of, it is
+/// taken as 0.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Power {
     g: f64,
@@ -38,10 +43,24 @@ impl Power {
 
     fn apply(&self, x: f64) -> f64 {
         if x >= self.d {
-            (self.a * x + self.b).powf(self.g) + self.e
+            self.above(x)
         } else {
-            self.c * x + self.f
+            self.below(x)
         }
+    }
+
+    fn above(&self, x: f64) -> f64 {
+        (self.a * x + self.b).max(0.0).powf(self.g) + self.e
+    }
+
+    fn below(&self, x: f64) -> f64 {
+        self.c * x + self.f
+    }
+
+    /// Whether it falls somewhere in [0, 1]: `a` and `g` are above 0, so below `d`, or there.
+    fn falls(&self) -> bool {
+        let breaks = self.d > 0.0 && self.d <= 1.0;
+        self.c < 0.0 || breaks && self.below(self.d) - self.above(self.d) > MAX_FALL
     }
 
     /// The least x, within the curve's two parts, that gives `y`.
@@ -132,7 +151,7 @@ impl Curve {
                 *sample = most;
             }
         }
-        let falls = matches!(&curve, Self::Power(power) if power.c < 0.0);
+        let falls = matches!(&curve, Self::Power(power) if power.falls());
         if falls || curve.apply(1.0) <= curve.apply(0.0) {
             return Err(data.invalid("the tone curve does not rise"));
         }
